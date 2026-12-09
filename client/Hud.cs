@@ -1433,27 +1433,60 @@ public partial class Hud : CanvasLayer
         _hbCanvas.DrawText(sw.Span, x, y + 11f, 12f, TextMuted, wght: 400f);
         y += 18f;
 
-        // Safe ring status
+        // Safe ring & unified Imperial clearance/aggro status (boundary exit OR camera swatting)
         float distCenter = MathF.Sqrt(player.X * player.X + player.Z * player.Z);
         float outside = distCenter - state.Spectators.SafeRadius;
         int cleared = state.Spectators.CountClearedFor(player.Id);
         int provoked = state.Spectators.CountProvokedFor(player.Id);
+        float clearanceRatio = state.Spectators.GetContenderClearanceRatio(player.Id);
+        int aggroPct = Math.Clamp((int)MathF.Round(clearanceRatio * 100f), 0, 100);
 
         sw = new SpanWriter(_scratch);
         Color safeCol;
         if (outside <= 0f)
         {
-            sw.Append("RING SAFE ("); sw.AppendFloat(-outside, "F0"); sw.Append("m margin)");
-            if (provoked > 0)
+            if (cleared > 0)
             {
-                sw.Append("  •  "); sw.AppendInt(provoked); sw.Append(" PROVOKED!");
+                sw.Append("RING SAFE ("); sw.AppendFloat(-outside, "F0"); sw.Append("m)  •  ");
+                sw.AppendInt(cleared); sw.Append(" CLEARED");
+                if (provoked > 0)
+                {
+                    sw.Append(" / "); sw.AppendInt(provoked); sw.Append(" PROVOKED!");
+                }
+                else
+                {
+                    sw.Append("!");
+                }
+                safeCol = RedCol;
             }
-            safeCol = provoked > 0 ? OrangeCol : OliveCol;
+            else if (clearanceRatio > 0.05f)
+            {
+                sw.Append("RING SAFE ("); sw.AppendFloat(-outside, "F0"); sw.Append("m)  •  AGGRO ");
+                sw.AppendInt(aggroPct); sw.Append("%");
+                if (provoked > 0)
+                {
+                    sw.Append("  •  "); sw.AppendInt(provoked); sw.Append(" PROVOKED!");
+                }
+                safeCol = clearanceRatio >= 0.65f ? RedCol : OrangeCol;
+            }
+            else
+            {
+                sw.Append("RING SAFE ("); sw.AppendFloat(-outside, "F0"); sw.Append("m margin)");
+                if (provoked > 0)
+                {
+                    sw.Append("  •  "); sw.AppendInt(provoked); sw.Append(" PROVOKED!");
+                }
+                safeCol = provoked > 0 ? OrangeCol : OliveCol;
+            }
         }
         else
         {
             sw.Append("OUTSIDE +"); sw.AppendFloat(outside, "F0"); sw.Append("m — ");
             sw.AppendInt(cleared); sw.Append(" CLEARED");
+            if (cleared == 0 && clearanceRatio > 0.05f)
+            {
+                sw.Append(" (AGGRO "); sw.AppendInt(aggroPct); sw.Append("%)");
+            }
             if (provoked > 0)
             {
                 sw.Append(" / "); sw.AppendInt(provoked); sw.Append(" PROVOKED!");

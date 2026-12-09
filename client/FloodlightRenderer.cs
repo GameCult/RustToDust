@@ -590,7 +590,7 @@ public partial class FloodlightRenderer : Node3D
         }
     }
 
-    private static ArrayMesh BuildTruncatedConeMesh(float length, float r0, float r1, int radialSegs)
+    internal static ArrayMesh BuildTruncatedConeMesh(float length, float r0, float r1, int radialSegs)
     {
         var verts = new List<Vector3>(radialSegs * 2 + 2);
         var norms = new List<Vector3>(radialSegs * 2 + 2);

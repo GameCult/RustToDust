@@ -97,6 +97,7 @@ public partial class ArenaRenderer : Node3D
     private readonly VolumetricEmitterPool _volumetrics = new();
     private GpuSparksSystem _gpuSparks = null!;
     private FloodlightRenderer _floodlights = null!;
+    private CameraDroneRenderer _cameraDrones = null!;
     private MeshInstance3D _safeRingMesh = null!;
     private ImmediateMesh _safeRingImm = null!;
 
@@ -159,6 +160,7 @@ public partial class ArenaRenderer : Node3D
     public VolumetricEmitterPool Volumetrics => _volumetrics;
     public GpuSparksSystem GpuSparks => _gpuSparks;
     public FloodlightRenderer Floodlights => _floodlights;
+    public CameraDroneRenderer CameraDrones => _cameraDrones;
     internal MultiMeshPartPool PartPool => _partPool;
     internal PomDecalPool PomDecals => _pomDecals;
     internal ClientOrdnanceMirror OrdnanceMirror => _ordnanceMirror;
@@ -172,6 +174,7 @@ public partial class ArenaRenderer : Node3D
             _playerHeadlight.Visible = false;
         }
         _floodlights?.SetAtmosphereLighting(_nightFactor, weather: null);
+        _cameraDrones?.SetAtmosphereLighting(_nightFactor, weather: null);
     }
 
     public void SetAtmosphereLighting(float nightFactor, WeatherState? weather)
@@ -182,11 +185,13 @@ public partial class ArenaRenderer : Node3D
             _playerHeadlight.Visible = false;
         }
         _floodlights?.SetAtmosphereLighting(_nightFactor, weather);
+        _cameraDrones?.SetAtmosphereLighting(_nightFactor, weather);
     }
 
     public void ApplyGraphicsSettings(GraphicsSettings settings)
     {
         _floodlights?.ApplyGraphicsSettings(settings);
+        _cameraDrones?.ApplyGraphicsSettings(settings);
     }
 
     public VehicleVisualInstance? GetContenderVisual(int contenderId) =>
@@ -238,6 +243,7 @@ public partial class ArenaRenderer : Node3D
         _particles = new ParticlePool { Name = "ParticlePool" };
         _gpuSparks = new GpuSparksSystem { Name = "GpuSparks" };
         _floodlights = new FloodlightRenderer { Name = "Floodlights" };
+        _cameraDrones = new CameraDroneRenderer { Name = "CameraDrones" };
         _particles.BindTargets(_volumetrics, _gpuSparks);
         AddChild(_staticGroup);
         AddChild(_actorsGroup);
@@ -248,6 +254,7 @@ public partial class ArenaRenderer : Node3D
         AddChild(_particles);
         AddChild(_gpuSparks);
         AddChild(_floodlights);
+        AddChild(_cameraDrones);
 
         for (int i = 0; i < _fallingTrees.Length; i++)
         {
@@ -425,6 +432,7 @@ public partial class ArenaRenderer : Node3D
         _partPool.EndFrame();
         StepFallingTrees(dt, camPos, hasCam);
         _floodlights.Sync(state, dt, camPos, hasCam);
+        _cameraDrones.Sync(session, dt, alpha, cam, hasCam, camPos, _gpuSparks);
 
         SyncTracerBeams(state);
     }
@@ -480,6 +488,7 @@ public partial class ArenaRenderer : Node3D
         ConsumeBuildingFractureEvents(state, events, camPos, hasCam);
         ConsumeTreeEvents(state, events, camPos, hasCam);
         ConsumeFloodlightEvents(state, events, camPos, hasCam);
+        ConsumeCameraDroneEvents(events, camPos, hasCam);
         for (int i = 0; i < events.Count; i++)
         {
             if (events[i] is ArenaRepairEvent)
@@ -739,6 +748,97 @@ public partial class ArenaRenderer : Node3D
         }
     }
 
+    private void ConsumeCameraDroneEvents(IReadOnlyList<ISimEvent> events, Vector3 camPos, bool hasCam)
+    {
+        for (int i = 0; i < events.Count; i++)
+        {
+            if (events[i] is not DroneDestroyedEvent dde)
+            {
+                continue;
+            }
+
+            Vector3 pos = new(dde.X, dde.Y, dde.Z);
+            if (!pos.IsFinite() || (hasCam && pos.DistanceSquaredTo(camPos) > 460f * 460f))
+            {
+                continue;
+            }
+
+            Vector3 impulse = new(dde.ImpulseX, dde.ImpulseY, dde.ImpulseZ);
+            Vector3 impDir = impulse.IsFinite() && impulse.LengthSquared() > 1e-4f
+                ? impulse.Normalized()
+                : Vector3.Up;
+            Vector3 blastOrigin = pos - impDir * 1.4f;
+            Vector3 inheritedVel = impulse.IsFinite() ? impulse * 0.65f : Vector3.Up * 3.5f;
+
+            ArrayMesh hullMesh = _cameraDrones.HullMesh;
+            Basis primaryRot = Basis.FromEuler(new Vector3(
+                NextCityDebrisFloat() * MathF.Tau,
+                NextCityDebrisFloat() * MathF.Tau,
+                NextCityDebrisFloat() * MathF.Tau)).Scaled(new Vector3(0.95f, 0.95f, 0.95f));
+            _debris.SpawnDetachedPart(
+                hullMesh,
+                new Transform3D(primaryRot, pos),
+                blastOrigin,
+                inheritedVel,
+                roleIndex: 4f,
+                impulseScale: 1.05f,
+                applyScorch: true,
+                lifetime: 5.0f);
+
+            for (int f = 0; f < 2; f++)
+            {
+                Vector3 off = new(
+                    (NextCityDebrisFloat() - 0.5f) * 0.9f,
+                    (NextCityDebrisFloat() - 0.5f) * 0.6f,
+                    (NextCityDebrisFloat() - 0.5f) * 0.9f);
+                float sx = 0.36f + NextCityDebrisFloat() * 0.24f;
+                float sy = 0.30f + NextCityDebrisFloat() * 0.22f;
+                float sz = 0.36f + NextCityDebrisFloat() * 0.26f;
+                Basis fragRot = Basis.FromEuler(new Vector3(
+                    NextCityDebrisFloat() * MathF.Tau,
+                    NextCityDebrisFloat() * MathF.Tau,
+                    NextCityDebrisFloat() * MathF.Tau)).Scaled(new Vector3(sx, sy, sz));
+                _debris.SpawnDetachedPart(
+                    hullMesh,
+                    new Transform3D(fragRot, pos + off),
+                    pos,
+                    inheritedVel * 0.8f,
+                    roleIndex: 4f,
+                    impulseScale: 1.35f,
+                    applyScorch: true,
+                    lifetime: 4.2f);
+            }
+
+            _gpuSparks.EmitSparkBurst(
+                pos,
+                impDir,
+                count: 22,
+                hdrColor: new Color(3.6f, 4.9f, 6.4f, 0.96f),
+                speed: 12.5f,
+                widthM: 0.030f);
+            _gpuSparks.EmitEmberBurst(
+                pos,
+                count: 10,
+                hdrColor: new Color(5.2f, 2.2f, 0.55f, 0.96f),
+                spreadSpeed: 6.5f,
+                widthM: 0.036f);
+
+            AddTransient(new TransientVfx
+            {
+                Shape = VfxShape.Sphere,
+                Position = pos,
+                Velocity = inheritedVel * 0.25f,
+                BaseRotation = Basis.Identity,
+                StartScale = new Vector3(0.45f, 0.45f, 0.45f),
+                EndScale = new Vector3(2.6f, 2.6f, 2.6f),
+                ColorStart = new Color(4.5f, 2.9f, 1.4f, 0.92f),
+                ColorEnd = new Color(1.6f, 0.38f, 0.08f, 0.0f),
+                Age = 0f,
+                Lifetime = 0.22f
+            });
+        }
+    }
+
     private bool TrySpawnFallingTree(
         in SionTreePlacement placement,
         float impactX,
@@ -958,6 +1058,7 @@ public partial class ArenaRenderer : Node3D
         _particles.ClearAll();
         _volumetrics.ClearAll();
         _gpuSparks.ClearAll();
+        _cameraDrones?.Clear();
         _transientVfx.Clear();
         _ordnanceMirror.Clear();
         _mirrorSpheres.Clear();

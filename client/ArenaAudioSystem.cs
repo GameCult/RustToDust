@@ -123,6 +123,7 @@ public partial class ArenaAudioSystem : Node3D
     private float _timeScale = 1.0f;
     private float _pitchMultiplier = 1.0f;
     private float _overheatAlarmCooldown;
+    private float _droneSwatAlertCooldown;
     private bool _wasAnyLocalWeaponLocked;
     private long _voiceSeq = 1;
     private uint _variantCounter;
@@ -345,6 +346,7 @@ public partial class ArenaAudioSystem : Node3D
         _recentExplosionPoints.Clear();
         _pendingCraterStamps.Clear();
         _overheatAlarmCooldown = 0f;
+        _droneSwatAlertCooldown = 0f;
         _wasAnyLocalWeaponLocked = false;
         SetTimeScale(1.0f);
     }
@@ -564,6 +566,10 @@ public partial class ArenaAudioSystem : Node3D
         {
             _overheatAlarmCooldown = MathF.Max(0f, _overheatAlarmCooldown - stepDt);
         }
+        if (_droneSwatAlertCooldown > 0f)
+        {
+            _droneSwatAlertCooldown = MathF.Max(0f, _droneSwatAlertCooldown - stepDt);
+        }
 
         var local = session.LocalContender;
         int localId = session.LocalContenderId;
@@ -684,6 +690,10 @@ public partial class ArenaAudioSystem : Node3D
 
                 case OrdnanceNodeEvent ord:
                     HandleOrdnanceNodeEvent(ord, localId, listenerPos);
+                    break;
+
+                case DroneDestroyedEvent dde:
+                    HandleDroneDestroyed(state, dde, localId, listenerPos);
                     break;
             }
         }
@@ -878,6 +888,52 @@ public partial class ArenaAudioSystem : Node3D
 
         PlayOneShot3D("impact_explosion", pos, listenerPos, PriorityLocalImpactOrKill, volumeDb: -1.5f, pitchScale: NextPitchJitter(0.94f, 1.04f), isLocalSource: false, sourceEntityId: sdet.SpectatorId);
         PlayOneShot3D("mech_eject", pos, listenerPos, PriorityNearCombat, volumeDb: -4.5f, pitchScale: 1f, isLocalSource: false, sourceEntityId: sdet.SpectatorId);
+    }
+
+    private void HandleDroneDestroyed(MatchState state, DroneDestroyedEvent dde, int localId, Vector3 listenerPos)
+    {
+        bool isLocalKiller = dde.KillerContenderId == localId;
+        Vector3 pos = new(dde.X, dde.Y, dde.Z);
+        float distSq = pos.DistanceSquaredTo(listenerPos);
+
+        if (isLocalKiller || distSq <= 320f * 320f)
+        {
+            int priority = isLocalKiller
+                ? PriorityLocalImpactOrKill
+                : (distSq <= 110f * 110f ? PriorityNearCombat : PriorityDistantCombat);
+            int sourceId = 20_000 + dde.DroneId;
+
+            PlayOneShot3D(
+                "impact_armor_crunch",
+                pos,
+                listenerPos,
+                priority,
+                volumeDb: isLocalKiller ? -2.5f : -5.5f,
+                pitchScale: NextPitchJitter(1.24f, 1.40f),
+                isLocalSource: isLocalKiller,
+                sourceEntityId: sourceId);
+            PlayOneShot3D(
+                "impact_explosion",
+                pos,
+                listenerPos,
+                priority,
+                volumeDb: isLocalKiller ? -5.0f : -8.0f,
+                pitchScale: NextPitchJitter(1.32f, 1.50f),
+                isLocalSource: isLocalKiller,
+                sourceEntityId: sourceId);
+        }
+
+        if (isLocalKiller)
+        {
+            PlayUi("ui_hit_armor", volumeDb: -4.5f, pitchScale: 1.24f);
+            bool clearanceHot = state.Spectators.CountClearedFor(localId) > 0 ||
+                state.Spectators.GetContenderClearanceRatio(localId) >= 0.65f;
+            if (clearanceHot && _droneSwatAlertCooldown <= 0f)
+            {
+                PlayUi("ui_drop_wave", volumeDb: -6.0f, pitchScale: 1.15f);
+                _droneSwatAlertCooldown = 3.0f;
+            }
+        }
     }
 
     private void HandleLoadoutChanged(IClientArenaSession session, MatchState state, ContenderLoadoutEvent loadout, int localId, Vector3 listenerPos)

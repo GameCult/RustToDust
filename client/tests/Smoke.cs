@@ -320,6 +320,7 @@ public partial class Smoke : Node
         await VerifyCut15cKillShotCamAsync(isHeadless);
         await VerifyCut17aWeatherAndShadersAsync(isHeadless);
         await VerifyCut19b2FloodlightsAsync(isHeadless);
+        await VerifyCut27CameraDroneSwarmAsync(isHeadless);
         await VerifyCut17bCloudsPrecipAudioAsync(isHeadless);
         await VerifyCut12b3aLootEconomyAndRepairHudAsync(isHeadless);
         await VerifyCut12b3bThermalHudAndLockoutAsync(isHeadless);
@@ -6725,6 +6726,260 @@ public partial class Smoke : Node
         pool.QueueFree();
 
         GD.Print($"SMOKE INFO: Cut 24b-2 MultiMesh bulk upload verified (headless={isHeadless}, initErr={maxInitialXfErr:E2}/{maxInitialColErr:E2}, grownErr={maxGrownXfErr:E2}/{maxGrownColErr:E2}, poolErr={maxPoolXfErr:E2}/{maxPoolColErr:E2})");
+    }
+
+    private async Task VerifyCut27CameraDroneSwarmAsync(bool isHeadless)
+    {
+        if (_main.Session is not LocalArenaSession localSession ||
+            localSession.ViewState.MapKind != ArenaMapKind.Sion ||
+            localSession.ViewState.CameraDrones is not { } swarm)
+        {
+            Check(false, "Cut 27b expected active Sion LocalArenaSession with CameraDrones initialized");
+            return;
+        }
+
+        Shader? hullShader = GD.Load<Shader>("res://camera_drone.gdshader");
+        Check(hullShader is not null && !string.IsNullOrWhiteSpace(hullShader.Code),
+            "Cut 27b expected res://camera_drone.gdshader to load and compile cleanly");
+        Shader? coneShader = GD.Load<Shader>("res://drone_beam_cone.gdshader");
+        Check(coneShader is not null && !string.IsNullOrWhiteSpace(coneShader.Code),
+            "Cut 27b expected res://drone_beam_cone.gdshader to load and compile cleanly");
+        Shader? floodShader = GD.Load<Shader>("res://floodlight_beam_cone.gdshader");
+        Check(floodShader is not null && !string.IsNullOrWhiteSpace(floodShader.Code),
+            "Cut 27b expected res://floodlight_beam_cone.gdshader (collapsed onto beam_cone_common.gdshaderinc) to load cleanly");
+
+        var renderer = _main.Arena.CameraDrones;
+        Check(renderer is not null, "Cut 27b expected Arena.CameraDrones renderer to be initialized");
+        if (renderer is null)
+        {
+            return;
+        }
+
+        _main.SetPhysicsProcess(false);
+        try
+        {
+            // 1. NightClear: verify <= 2 MultiMesh draw calls, 0 per-drone Node3Ds, 240 live hulls, > 0 cones, staging length exact
+            localSession.ApplyAuthoritativeWeather(WeatherPresets.NightClear);
+            _main.Atmosphere.SnapWeather(WeatherPresets.NightClear);
+            _main.Arena.SetAtmosphereLighting(_main.Atmosphere.NightFactor, _main.Atmosphere.CurrentVisualWeather);
+
+            var terr = localSession.ViewState.Terrain;
+            Vector3 prevCamPos = _main.Camera.GlobalPosition;
+            Basis prevCamBasis = _main.Camera.GlobalBasis;
+            bool prevProc = _main.IsProcessing();
+            bool prevHud = _main.Hud.Visible;
+
+            // Place camera with wide view over Sion center so natural swarm cones fall in frustum
+            Vector3 wideCamPos = new(-230.5f, terr.SampleHeight(-230.5f, -108.5f) + 6.8f, -108.5f);
+            Vector3 wideLookPt = new(-182.0f, terr.SampleHeight(-182.0f, -112.0f) + 17.5f, -112.0f);
+            _main.SetProcess(false);
+            _main.Camera.GlobalPosition = wideCamPos;
+            _main.Camera.LookAt(wideLookPt, Vector3.Up);
+            _main.Arena.Sync(_main.Session, 6.0f, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            Check(renderer.GetChildCount() == 2,
+                $"Cut 27b expected strictly 2 MultiMeshInstance3D children (0 per-drone Node3Ds), got {renderer.GetChildCount()}");
+            Check(renderer.HullMultiMesh.UseCustomData && !renderer.HullMultiMesh.UseColors,
+                "Cut 27b expected HullMultiMesh to use UseCustomData=true, UseColors=false");
+            Check(renderer.ConeMultiMesh.UseCustomData && !renderer.ConeMultiMesh.UseColors,
+                "Cut 27b expected ConeMultiMesh to use UseCustomData=true, UseColors=false");
+            Check(renderer.HullStagingLength == renderer.HullMultiMesh.InstanceCount * MultiMeshBufferHelper.Stride16,
+                $"Cut 27b expected HullStagingLength == {renderer.HullMultiMesh.InstanceCount * 16}, got {renderer.HullStagingLength}");
+            Check(renderer.ConeStagingLength == renderer.ConeMultiMesh.InstanceCount * MultiMeshBufferHelper.Stride16,
+                $"Cut 27b expected ConeStagingLength == {renderer.ConeMultiMesh.InstanceCount * 16}, got {renderer.ConeStagingLength}");
+            Check(renderer.HullVisibleCount == CameraDroneSwarm.DefaultDroneCount &&
+                  renderer.HullMultiMesh.VisibleInstanceCount == CameraDroneSwarm.DefaultDroneCount,
+                $"Cut 27b expected {CameraDroneSwarm.DefaultDroneCount} active drone hulls, got count={renderer.HullVisibleCount} mmVis={renderer.HullMultiMesh.VisibleInstanceCount}");
+            Check(renderer.CurrentActivation > 0.9f,
+                $"Cut 27b expected NightClear activation > 0.9, got {renderer.CurrentActivation:F3}");
+            Check(renderer.ConeVisibleCount > 0 && renderer.ConeVisibleCount <= CameraDroneRenderer.MaxConeInstances,
+                $"Cut 27b expected night ConeVisibleCount in [1..{CameraDroneRenderer.MaxConeInstances}], got {renderer.ConeVisibleCount}");
+            Check(renderer.ConeMultiMeshInstance.Visible && renderer.ConeMultiMesh.VisibleInstanceCount == renderer.ConeVisibleCount,
+                $"Cut 27b expected ConeMultiMeshInstance visible with {renderer.ConeVisibleCount} instances, got vis={renderer.ConeMultiMeshInstance.Visible} mmVis={renderer.ConeMultiMesh.VisibleInstanceCount}");
+
+            int nightConesObserved = renderer.ConeVisibleCount;
+
+            // 2. DroneDestroyedEvent -> DebrisSystem wreckage + GpuSparksSystem sparks + ArenaAudioSystem + HUD ClearanceAggro
+            Vector3 targetDronePos = wideCamPos + (wideLookPt - wideCamPos).Normalized() * 28f;
+            swarm.SetDronePoseForTest(
+                0,
+                new System.Numerics.Vector3(targetDronePos.X, targetDronePos.Y, targetDronePos.Z),
+                System.Numerics.Vector3.Zero,
+                CameraDroneLifecycle.Tracking,
+                CameraDroneIntensity.Skirmish);
+            _main.Arena.Sync(_main.Session, 6.05f, 1f / 60f, 1f);
+
+            int debrisBefore = _main.Arena.Debris.ActiveCount;
+            int sparksBefore = _main.Arena.GpuSparks.TotalEmittedCount;
+            var localPlayer = localSession.LocalContender;
+            var evBuf = new List<ISimEvent>(32);
+            localSession.Inner.DrainStepEvents(evBuf);
+            evBuf.Clear();
+
+            ((IOrdnanceTargetSink)localSession.Inner).ApplyAirborneTargetImpact(
+                TargetStableIds.ForCameraDrone(0),
+                new System.Numerics.Vector3(targetDronePos.X, targetDronePos.Y, targetDronePos.Z),
+                new System.Numerics.Vector3(0.8f, 0.4f, 0.4f),
+                damage: 45f,
+                shooterContender: localPlayer,
+                isSpectatorShooter: false,
+                shooterEntityId: localPlayer.Id);
+            localSession.Inner.DrainStepEvents(evBuf);
+
+            bool sawDestroyEvent = false;
+            for (int i = 0; i < evBuf.Count; i++)
+            {
+                if (evBuf[i] is DroneDestroyedEvent dde && dde.DroneId == 0)
+                {
+                    sawDestroyEvent = true;
+                    break;
+                }
+            }
+            Check(sawDestroyEvent, "Cut 27b expected DroneDestroyedEvent for DroneId 0 after lethal impact");
+
+            _main.Arena.ConsumeEvents(_main.Session, evBuf, Array.Empty<FootstepPulse>(), 1f / 60f, (_, _) => new Color(0.35f, 0.34f, 0.32f));
+            _main.Audio.UpdateFrame(_main.Session, evBuf, Array.Empty<FootstepPulse>(), wideCamPos, 1f / 60f, 1f);
+            _main.Hud.Sync(_main.Session, 1f);
+
+            Check(_main.Arena.Debris.ActiveCount >= debrisBefore + 3,
+                $"Cut 27b expected DroneDestroyedEvent to spawn >= 3 DebrisSystem hull fragments, before={debrisBefore} after={_main.Arena.Debris.ActiveCount}");
+            Check(_main.Arena.GpuSparks.TotalEmittedCount >= sparksBefore + 25,
+                $"Cut 27b expected DroneDestroyedEvent to emit sparks+embers into GpuSparksSystem, before={sparksBefore} after={_main.Arena.GpuSparks.TotalEmittedCount}");
+            Check(localSession.ViewState.Spectators.GetContenderClearanceRatio(localPlayer.Id) > 0.05f,
+                $"Cut 27b expected local ClearanceAggro ratio > 0.05 after camera swat, got {localSession.ViewState.Spectators.GetContenderClearanceRatio(localPlayer.Id):F3}");
+
+            // Step sim past DestroyedPause (0.45s) so Drone #0 launches into orbital Reentry streak
+            for (int t = 0; t < 36; t++)
+            {
+                localSession.Inner.Step();
+            }
+            Check((CameraDroneLifecycle)swarm.Lifecycle[0] == CameraDroneLifecycle.Reentry,
+                $"Cut 27b expected killed drone #0 to enter Reentry after 0.6s, got {(CameraDroneLifecycle)swarm.Lifecycle[0]}");
+            _main.Arena.Sync(_main.Session, 6.7f, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            // 3. Optional Forward+ Vulkan visual captures (sion_night_drones.png & sion_day_drones.png)
+            string? shotDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT27B_SHOT_DIR");
+            if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+            {
+                System.IO.Directory.CreateDirectory(shotDir);
+                _main.Hud.Visible = false;
+
+                // Stage a clean, readable formation of real swarm drones above Old Town Sion for visual inspection
+                var showcaseSlots = new (ushort Id, float X, float YOff, float Z, float Yaw, float Pitch, CameraDroneIntensity Intensity)[]
+                {
+                    (1, -206.0f, 15.5f, -117.5f,  0.55f, -0.78f, CameraDroneIntensity.Promising),
+                    (2, -198.5f, 19.0f, -102.0f, -2.25f, -0.72f, CameraDroneIntensity.SwatAlert),
+                    (3, -187.0f, 22.5f, -114.0f, -1.35f, -0.68f, CameraDroneIntensity.Skirmish),
+                    (4, -214.0f, 14.0f, -104.0f,  1.85f, -0.82f, CameraDroneIntensity.Skirmish),
+                    (5, -176.0f, 25.0f, -124.0f,  0.40f, -0.64f, CameraDroneIntensity.Ambient),
+                    (6, -168.0f, 24.0f, -102.0f, -2.55f, -0.70f, CameraDroneIntensity.Promising),
+                    (7, -193.0f, 16.5f, -123.5f,  0.25f, -0.85f, CameraDroneIntensity.SwatAlert),
+                    (8, -211.0f, 21.0f, -111.5f,  1.10f, -0.62f, CameraDroneIntensity.Ambient)
+                };
+                for (int s = 0; s < showcaseSlots.Length; s++)
+                {
+                    var sl = showcaseSlots[s];
+                    float gY = terr.SampleHeight(sl.X, sl.Z);
+                    swarm.SetDronePoseForTest(
+                        sl.Id,
+                        new System.Numerics.Vector3(sl.X, gY + sl.YOff, sl.Z),
+                        new System.Numerics.Vector3(0f, 0f, 0f),
+                        CameraDroneLifecycle.Tracking,
+                        sl.Intensity);
+                    swarm.Yaw[sl.Id] = sl.Yaw;
+                    swarm.PrevYaw[sl.Id] = sl.Yaw;
+                    swarm.Pitch[sl.Id] = sl.Pitch;
+                    swarm.PrevPitch[sl.Id] = sl.Pitch;
+                }
+                // Place one visible orbital reentry streak descending across the upper night sky
+                float streakGnd = terr.SampleHeight(-162.0f, -118.0f);
+                swarm.SetDronePoseForTest(
+                    9,
+                    new System.Numerics.Vector3(-162.0f, streakGnd + 36.0f, -118.0f),
+                    new System.Numerics.Vector3(-22f, -118f, -14f),
+                    CameraDroneLifecycle.Reentry,
+                    CameraDroneIntensity.SwatAlert);
+
+                _main.Camera.GlobalPosition = wideCamPos;
+                _main.Camera.LookAt(wideLookPt, Vector3.Up);
+                _main.Terrain.UpdateTileLod(wideCamPos);
+                _main.Terrain.Sync(terr, localSession.ViewState.SionMap);
+                _main.WorldCity.Sync(localSession.ViewState, wideCamPos);
+                _main.Streets.Sync(localSession.ViewState, _main.Terrain, wideCamPos);
+                _main.Props.Sync(localSession.ViewState, wideCamPos);
+                for (int f = 0; f < 6; f++)
+                {
+                    _main.Arena.Sync(_main.Session, 7.0f + f * (1f / 60f), 1f / 60f, 1f);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
+
+                var nightImg = GetViewport().GetTexture()?.GetImage();
+                if (nightImg is not null)
+                {
+                    string nightPath = System.IO.Path.Combine(shotDir, "sion_night_drones.png");
+                    var err = nightImg.SavePng(nightPath);
+                    GD.Print($"SMOKE INFO: Saved Cut 27b night camera drones screenshot {nightPath} ({nightImg.GetWidth()}x{nightImg.GetHeight()}, cones={renderer.ConeVisibleCount}, err={err})");
+                }
+            }
+
+            // 4. ClearAlpine Daytime: cones MUST deactivate completely (0 draw calls, Visible=false, ConeVisibleCount==0)
+            localSession.ApplyAuthoritativeWeather(WeatherPresets.ClearAlpine);
+            _main.Atmosphere.SnapWeather(WeatherPresets.ClearAlpine);
+            _main.Arena.SetAtmosphereLighting(_main.Atmosphere.NightFactor, _main.Atmosphere.CurrentVisualWeather);
+            _main.Arena.Sync(_main.Session, 7.5f, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            Check(renderer.CurrentActivation <= 0.01f,
+                $"Cut 27b expected ClearAlpine daytime activation <= 0.01, got {renderer.CurrentActivation:F3}");
+            Check(renderer.ConeVisibleCount == 0 &&
+                  renderer.ConeMultiMesh.VisibleInstanceCount == 0 &&
+                  !renderer.ConeMultiMeshInstance.Visible,
+                $"Cut 27b expected 0 daytime spotlight cones (hidden MultiMesh), got count={renderer.ConeVisibleCount} mmVis={renderer.ConeMultiMesh.VisibleInstanceCount} visible={renderer.ConeMultiMeshInstance.Visible}");
+            Check(renderer.HullVisibleCount >= CameraDroneSwarm.DefaultDroneCount - 1,
+                $"Cut 27b expected daytime drone hulls visible (>= {CameraDroneSwarm.DefaultDroneCount - 1}), got {renderer.HullVisibleCount}");
+
+            if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+            {
+                // Return drone #9 to normal Tracking hover for crisp daytime comparison
+                float d9Gnd = terr.SampleHeight(-170.0f, -118.0f);
+                swarm.SetDronePoseForTest(
+                    9,
+                    new System.Numerics.Vector3(-170.0f, d9Gnd + 23.0f, -118.0f),
+                    System.Numerics.Vector3.Zero,
+                    CameraDroneLifecycle.Tracking,
+                    CameraDroneIntensity.Ambient);
+                for (int f = 0; f < 8; f++)
+                {
+                    _main.Atmosphere.UpdateWeather(1f / 60f);
+                    _main.Arena.SetAtmosphereLighting(_main.Atmosphere.NightFactor, _main.Atmosphere.CurrentVisualWeather);
+                    _main.Arena.Sync(_main.Session, 7.6f + f * (1f / 60f), 1f / 60f, 1f);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
+
+                var dayImg = GetViewport().GetTexture()?.GetImage();
+                if (dayImg is not null)
+                {
+                    string dayPath = System.IO.Path.Combine(shotDir, "sion_day_drones.png");
+                    var err = dayImg.SavePng(dayPath);
+                    GD.Print($"SMOKE INFO: Saved Cut 27b daytime camera drones screenshot {dayPath} ({dayImg.GetWidth()}x{dayImg.GetHeight()}, cones={renderer.ConeVisibleCount}, err={err})");
+                }
+            }
+
+            // Restore camera/HUD/process state cleanly
+            _main.Camera.GlobalPosition = prevCamPos;
+            _main.Camera.GlobalBasis = prevCamBasis;
+            _main.Terrain.UpdateTileLod(prevCamPos);
+            _main.Hud.Visible = prevHud;
+            _main.SetProcess(prevProc);
+
+            GD.Print($"SMOKE INFO: Cut 27b camera drones verified (headless={isHeadless}, hulls={renderer.HullVisibleCount}, nightCones={nightConesObserved}, dayCones={renderer.ConeVisibleCount}, children={renderer.GetChildCount()})");
+        }
+        finally
+        {
+            _main.SetPhysicsProcess(true);
+        }
     }
 
     private void Check(bool condition, string message)
