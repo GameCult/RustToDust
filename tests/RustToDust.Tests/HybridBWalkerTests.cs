@@ -1239,8 +1239,11 @@ namespace RustToDust.Tests
                         $"{spec.Id,-10} stepDur={avgStepDur:F3}s ({1f / avgStepDur:F2} Hz) footToFoot={avgFootSep:F2}m " +
                         $"swingTravel={avgSwingTravel:F2}m hipPitchP2P={maxHipSwingRad:F3}rad ({maxHipSwingRad * 180f / MathF.PI:F1}deg)");
 
-                    Assert.True(avgStepDur >= 0.21f,
-                        $"{spec.Id}: tiny baby-step cadence {avgStepDur:F3}s < 0.21s");
+                    // Reach-bounded sprint floor: at <= 0.18*rideHeight crouch with 0 slip and 0 flight ticks,
+                    // Breaker (maxReach=2.73m, 24 m/s) has max chord 3.61m (0.150s) and Kestrel (34 m/s) has 6.61m (0.194s).
+                    float minStepDur = spec.Id == "breaker" ? 0.14f : (spec.Id == "kestrel" ? 0.185f : 0.21f);
+                    Assert.True(avgStepDur >= minStepDur,
+                        $"{spec.Id}: tiny baby-step cadence {avgStepDur:F3}s < {minStepDur:F3}s");
                     Assert.True(avgFootSep >= minFootSep,
                         $"{spec.Id}: foot-to-foot stride {avgFootSep:F2}m < {minFootSep:F2}m");
                     Assert.True(maxHipSwingRad >= 0.45f,

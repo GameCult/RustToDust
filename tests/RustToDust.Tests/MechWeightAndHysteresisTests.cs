@@ -9,6 +9,7 @@ using RustToDust.Net;
 using RustToDust.Ymir;
 using Xunit;
 using Xunit.Abstractions;
+using Ymir.Box3D;
 
 namespace RustToDust.Tests
 {
@@ -1251,7 +1252,7 @@ namespace RustToDust.Tests
         public void SustainedReverse_AndCurvedQuadPeeks_KeepFootSlipUnder8cm_AndArachnidRadialClearance()
         {
             var failures = new List<string>();
-            var allSpecs = new[] { Catalog.Kestrel, Catalog.Spectre, Catalog.Paladin, Catalog.Manticore, Catalog.Breaker, Catalog.Bastion };
+            var allSpecs = new[] { Catalog.Kestrel, Catalog.Raptor, Catalog.Spectre, Catalog.Paladin, Catalog.Manticore, Catalog.Breaker, Catalog.Bastion };
 
             void RunWalkerFootCheck(
                 string label,
@@ -1380,6 +1381,531 @@ namespace RustToDust.Tests
                 $"Expected Anvil/Jackal partial-steer t90 ratio >= 1.40x (got {anvilT90:F3}s / {jackalT90:F3}s = {anvilT90 / jackalT90:F2}x)");
             Assert.True(hornetT90 > 0f && condorT90 > 0f && condorT90 / hornetT90 >= 1.20f,
                 $"Expected Condor/Hornet partial-steer t90 ratio >= 1.20x (got {condorT90:F3}s / {hornetT90:F3}s = {condorT90 / hornetT90:F2}x)");
+        }
+
+        private static (TerrainField Terrain, float[] Heights, int GridRes, float CellSize, float MinY, float MaxY) MakeSyntheticFlatTerrain()
+        {
+            const float sizeMeters = 400f;
+            const int gridRes = 201;
+            const float cellSize = sizeMeters / (gridRes - 1);
+            var heights = new float[gridRes * gridRes];
+            var terrain = TerrainField.LoadHeightmap(sizeMeters, gridRes, heights, -10f, 10f, seed: 1UL);
+            return (terrain, heights, gridRes, cellSize, -10f, 10f);
+        }
+
+        private static (Box3DSoaWorld World, Box3DSoaBodyHandle Body, WalkerState Walker, ChassisGrid Grid) SpawnWalkerOnFlatTerrain(
+            ChassisSpec spec,
+            in (TerrainField Terrain, float[] Heights, int GridRes, float CellSize, float MinY, float MaxY) flat,
+            float startX,
+            float startZ)
+        {
+            var world = new Box3DSoaWorld(capacity: 8, gravityX: 0f, gravityY: -20f, gravityZ: 0f);
+            float half = flat.Terrain.MapHalfExtent;
+            world.AddStaticHeightField(
+                1UL,
+                (-half, 0f, -half),
+                flat.Heights,
+                flat.GridRes,
+                flat.GridRes,
+                (flat.CellSize, 1.0f, flat.CellSize),
+                flat.MinY,
+                flat.MaxY,
+                friction: 0.15f,
+                restitution: 0.0f);
+
+            WalkerLocomotion.GetWalkerCapsuleParams(spec, out float capR, out float capHalfL);
+            float density = WalkerLocomotion.GetWalkerCapsuleDensity(spec, capR, capHalfL);
+            Quaternion q0 = Quaternion.Identity;
+            float spawnY = flat.Terrain.SampleHeight(startX, startZ) + capR + capHalfL + 0.02f;
+            var body = world.AddCapsule(
+                1000UL,
+                (startX, spawnY, startZ),
+                capR,
+                capHalfL,
+                density,
+                (q0.X, q0.Y, q0.Z, q0.W),
+                friction: 0.0f,
+                restitution: 0.0f,
+                flags: Box3DSoaBodyFlags.LockAngularX
+                     | Box3DSoaBodyFlags.LockAngularZ
+                     | Box3DSoaBodyFlags.DisableContactRecycling);
+
+            var grid = new ChassisGrid(spec);
+            PinEngineWarm(grid);
+            var ws = new WalkerState(spec);
+            ws.InitializePose(new Vector3(startX, spawnY, startZ), q0, world.View.Mass[body.Lane], flat.Terrain, world, body.Lane);
+            return (world, body, ws, grid);
+        }
+
+        [Fact]
+        public void All7Walkers_PelvisOffsetWireRoundTrip_NeverSaturatesOrHovers()
+        {
+            var allWalkers = new[]
+            {
+                Catalog.Kestrel, Catalog.Raptor, Catalog.Spectre,
+                Catalog.Manticore, Catalog.Breaker, Catalog.Paladin, Catalog.Bastion
+            };
+            var failures = new List<string>();
+            var pvsWalkers = new NetWalkerEntry[1];
+
+            foreach (var spec in allWalkers)
+            {
+                foreach (var mode in new[] { "FwdCruise", "ZigZagSprint" })
+                {
+                    using var session = CreateIsolatedSession(spec);
+                    var c = session.State.Contenders[0];
+                    var ws = session.GetWalkerState(true, c.Id)!;
+
+                    float maxAbsPelvisY = 0f;
+                    float minPelvisY = float.PositiveInfinity;
+                    float maxWireErr = 0f;
+                    int saturatedTicks = 0;
+
+                    for (int t = 0; t < 240; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        float steer = mode == "ZigZagSprint" ? MathF.Sin(t * 0.14f) * 0.9f : 0f;
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: 1f,
+                            Steer: steer,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+
+                        float py = ws.PelvisOffset.Y;
+                        if (MathF.Abs(py) > maxAbsPelvisY) maxAbsPelvisY = MathF.Abs(py);
+                        if (py < minPelvisY) minPelvisY = py;
+
+                        pvsWalkers[0] = new NetWalkerEntry
+                        {
+                            IsContender = true,
+                            EntityId = (byte)c.Id,
+                            Snapshot = ws.CurrSnap
+                        };
+                        byte[] encoded = SnapshotCodec.EncodeCorePvs(
+                            matchGeneration: 1,
+                            snapshotSeq: (uint)(t + 1),
+                            simTick: (uint)(t + 1),
+                            simTime: (t + 1) * ArenaSession.FixedDt,
+                            ackedInputSeq: (uint)(t + 1),
+                            echoSendMs: 1,
+                            safeRadius: 200f,
+                            phase: MatchPhase.Active,
+                            winnerContenderId: null,
+                            detectedByCount: 0,
+                            contenderPvsMask: 0,
+                            localContender: c,
+                            localAngVel: Vector3.Zero,
+                            pvsContenders: Array.Empty<NetContenderState>(),
+                            pvsWalkers: pvsWalkers,
+                            combatSpectators: Array.Empty<NetSpectatorState>(),
+                            out _);
+
+                        Assert.True(SnapshotCodec.TryDecodeCorePvs(encoded, out var decoded));
+                        Assert.Single(decoded.Walkers);
+                        Vector3 decPelvis = decoded.Walkers[0].Snapshot.PelvisOffset;
+                        float err = Vector3.Distance(ws.CurrSnap.PelvisOffset, decPelvis);
+                        if (err > maxWireErr) maxWireErr = err;
+                        if (MathF.Abs(decPelvis.Y) >= 1.265f) saturatedTicks++;
+                    }
+
+                    float rideH = ws.Geom.ModelRideHeight * ws.GeomScale;
+                    float maxR0 = ws.Geom.Legs[0].MaxLegReach * ws.GeomScale;
+                    _output.WriteLine(
+                        $"[WirePelvis {mode,-12}] {spec.Id,-10} scale={ws.GeomScale:F3} rideH={rideH:F2}m maxR0={maxR0:F2}m maxSpd={spec.MaxSpeed:F0} " +
+                        $"minPelvisY={minPelvisY:F3}m maxAbsY={maxAbsPelvisY:F3}m maxWireErr={maxWireErr:F4}m satTicks={saturatedTicks}");
+
+                    if (maxAbsPelvisY > 1.20f)
+                        failures.Add($"{spec.Id} [{mode}]: maxAbsPelvisY={maxAbsPelvisY:F3}m > 1.20m");
+                    if (maxAbsPelvisY > rideH * 0.185f)
+                        failures.Add($"{spec.Id} [{mode}]: maxAbsPelvisY={maxAbsPelvisY:F3}m > 0.185*rideH ({rideH * 0.185f:F3}m)");
+                    if (maxWireErr >= 0.03f)
+                        failures.Add($"{spec.Id} [{mode}]: wire PelvisOffset error {maxWireErr:F4}m >= 0.03m");
+                    if (saturatedTicks > 0)
+                        failures.Add($"{spec.Id} [{mode}]: PelvisOffset.Y saturated at +-1.27m for {saturatedTicks} ticks");
+                }
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+        }
+
+        [Fact]
+        public void All7Walkers_PureFlatAndDesert_TurnAndZigZag_KeepSlipUnder8cm_ZeroPlantedZero_PelvisBounded()
+        {
+            var allWalkers = new[]
+            {
+                Catalog.Kestrel, Catalog.Raptor, Catalog.Spectre,
+                Catalog.Manticore, Catalog.Breaker, Catalog.Paladin, Catalog.Bastion
+            };
+            var flat = MakeSyntheticFlatTerrain();
+            var failures = new List<string>();
+
+            void RunFlatCase(string label, ChassisSpec spec, Func<int, Vector3, float, float, (float Throttle, float Steer)> inputFn, int ticks)
+            {
+                var (world, body, ws, grid) = SpawnWalkerOnFlatTerrain(spec, flat, 0f, -60f);
+                using (world)
+                {
+                    int lane = body.Lane;
+                    var view = world.View;
+                    float startX = 0f, startZ = -60f;
+                    int zeroPlanted = 0;
+                    float maxAbsPelvisY = 0f;
+
+                    for (int t = 0; t < ticks; t++)
+                    {
+                        PinEngineWarm(grid);
+                        var pos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+                        var q = new Quaternion(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
+                        var fwd = Vector3.Transform(Vector3.UnitZ, q);
+                        fwd.Y = 0f;
+                        fwd = fwd.LengthSquared() < 1e-4f ? Vector3.UnitZ : Vector3.Normalize(fwd);
+
+                        var (thr, str) = inputFn(t, pos, startX, startZ);
+                        float maxSpd = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity;
+                        WalkerLocomotion.PreStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane],
+                            fwd * (thr * maxSpd), -str * grid.ComputeTurnRate(), false, ArenaSession.FixedDt);
+                        world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                        WalkerLocomotion.PostStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+
+                        if (ws.Grounded && !ws.IsAirborne)
+                        {
+                            int pl = 0;
+                            for (int i = 0; i < ws.Geom.LegCount; i++) if (ws.Planted[i]) pl++;
+                            if (pl == 0) zeroPlanted++;
+                        }
+                        if (MathF.Abs(ws.PelvisOffset.Y) > maxAbsPelvisY) maxAbsPelvisY = MathF.Abs(ws.PelvisOffset.Y);
+                    }
+
+                    _output.WriteLine(
+                        $"[Flat0 {label,-14}] {spec.Id,-10} slip={ws.MaxFootSlipM:F4}m 0pl={zeroPlanted} maxAbsPelvisY={maxAbsPelvisY:F3}m");
+                    if (ws.MaxFootSlipM >= 0.08f)
+                        failures.Add($"Flat0 {spec.Id} [{label}]: MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
+                    if (zeroPlanted > 0)
+                        failures.Add($"Flat0 {spec.Id} [{label}]: zeroPlantedTicks={zeroPlanted}");
+                    if (maxAbsPelvisY > 1.20f)
+                        failures.Add($"Flat0 {spec.Id} [{label}]: maxAbsPelvisY={maxAbsPelvisY:F3}m > 1.20m");
+                }
+            }
+
+            void RunDesertCase(string label, ChassisSpec spec, Func<int, ContenderState, float, float, (float Throttle, float Steer)> inputFn, int ticks)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                var ws = session.GetWalkerState(true, c.Id)!;
+                float startX = c.X, startZ = c.Z;
+                int zeroPlanted = 0;
+                float maxAbsPelvisY = 0f;
+
+                for (int t = 0; t < ticks; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    var (thr, str) = inputFn(t, c, startX, startZ);
+                    session.SetHumanInput(0, new PlayerInput(thr, str, c.X, c.Z + 100f, false, false, false));
+                    session.Step();
+
+                    if (ws.Grounded && !ws.IsAirborne)
+                    {
+                        int pl = 0;
+                        for (int i = 0; i < ws.Geom.LegCount; i++) if (ws.Planted[i]) pl++;
+                        if (pl == 0) zeroPlanted++;
+                    }
+                    if (MathF.Abs(ws.PelvisOffset.Y) > maxAbsPelvisY) maxAbsPelvisY = MathF.Abs(ws.PelvisOffset.Y);
+                }
+
+                _output.WriteLine(
+                    $"[Desert {label,-13}] {spec.Id,-10} slip={ws.MaxFootSlipM:F4}m 0pl={zeroPlanted} maxAbsPelvisY={maxAbsPelvisY:F3}m");
+                if (ws.MaxFootSlipM >= 0.08f)
+                    failures.Add($"Desert {spec.Id} [{label}]: MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
+                if (zeroPlanted > 0)
+                    failures.Add($"Desert {spec.Id} [{label}]: zeroPlantedTicks={zeroPlanted}");
+                if (maxAbsPelvisY > 1.20f)
+                    failures.Add($"Desert {spec.Id} [{label}]: maxAbsPelvisY={maxAbsPelvisY:F3}m > 1.20m");
+            }
+
+            foreach (var spec in allWalkers)
+            {
+                RunFlatCase("FwdCruise", spec, (_, _, _, _) => (1f, 0f), ticks: 240);
+
+                bool revOnlyFlat = false;
+                RunFlatCase("SustainedRev", spec, (_, pos, _, sz) =>
+                {
+                    if (!revOnlyFlat && (pos.Z - sz) >= 4.0f) revOnlyFlat = true;
+                    return (revOnlyFlat ? -1f : 1f, 0f);
+                }, ticks: 300);
+
+                bool revFlat = false;
+                RunFlatCase("4m->Rev->T0.6", spec, (t, pos, _, sz) =>
+                {
+                    if (!revFlat && (pos.Z - sz) >= 4.0f) revFlat = true;
+                    return (revFlat ? -1f : 1f, t > 180 ? 0.6f : 0f);
+                }, ticks: 300);
+
+                RunFlatCase("ZigZagSprint", spec, (t, _, _, _) =>
+                    (1f, MathF.Sin(t * 0.14f) * 0.9f), ticks: 240);
+
+                bool revDesert = false;
+                RunDesertCase("4m->Rev->T0.6", spec, (t, c, _, sz) =>
+                {
+                    if (!revDesert && (c.Z - sz) >= 4.0f) revDesert = true;
+                    return (revDesert ? -1f : 1f, t > 180 ? 0.6f : 0f);
+                }, ticks: 300);
+
+                RunDesertCase("ZigZagSprint", spec, (t, _, _, _) =>
+                    (1f, MathF.Sin(t * 0.14f) * 0.9f), ticks: 240);
+            }
+
+            // Confirm Breaker & Kestrel retain heavy >= 0.21s step cadence at normal walk/peek speed (<= 16 m/s)
+            foreach (var spec in new[] { Catalog.Breaker, Catalog.Kestrel })
+            {
+                var (world, body, ws, grid) = SpawnWalkerOnFlatTerrain(spec, flat, 0f, -60f);
+                using (world)
+                {
+                    int lane = body.Lane;
+                    var view = world.View;
+                    bool prevP0 = ws.Planted[0];
+                    float lastT = -1f;
+                    double durSum = 0.0;
+                    int durCount = 0;
+                    for (int t = 0; t < 240; t++)
+                    {
+                        WalkerLocomotion.PreStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane],
+                            new Vector3(0f, 0f, 14.0f), 0f, false, ArenaSession.FixedDt);
+                        world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                        WalkerLocomotion.PostStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+
+                        if (t >= 60)
+                        {
+                            bool curP0 = ws.Planted[0];
+                            if (!prevP0 && curP0)
+                            {
+                                if (lastT >= 0f)
+                                {
+                                    durSum += (ws.SimTime - lastT) * 0.5f;
+                                    durCount++;
+                                }
+                                lastT = ws.SimTime;
+                            }
+                            prevP0 = curP0;
+                        }
+                        else
+                        {
+                            prevP0 = ws.Planted[0];
+                        }
+                    }
+                    float avgWalkDur = durCount > 0 ? (float)(durSum / durCount) : 0f;
+                    _output.WriteLine($"[Walk14m/s Cadence] {spec.Id,-10} avgStepDur={avgWalkDur:F3}s slip={ws.MaxFootSlipM:F4}m");
+                    if (avgWalkDur < 0.21f)
+                        failures.Add($"{spec.Id}: walk/peek 14m/s stepDur={avgWalkDur:F3}s < 0.21s");
+                    if (ws.MaxFootSlipM >= 0.08f)
+                        failures.Add($"{spec.Id}: walk/peek 14m/s MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
+                }
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+        }
+
+        [Fact]
+        public void FlatGround_SpaceSteerChain_AndContinuousSpaceJiggle_AlwaysArmReversalDwell()
+        {
+            var specs = new[] { Catalog.Spectre, Catalog.Paladin, Catalog.Jackal, Catalog.Anvil };
+            var failures = new List<string>();
+
+            // A. 1-tick [Space]+Steer=0.5 -> Hold [Space]+S chain must arm dwell and never undercut 1.0 m backout
+            foreach (var spec in specs)
+            {
+                float RunBackout1m(bool useSpaceSteerChain, out int dwellTicks, out float peakHoldSec)
+                {
+                    using var session = CreateIsolatedSession(spec);
+                    var c = session.State.Contenders[0];
+                    var ws = spec.IsWalker ? session.GetWalkerState(true, c.Id) : null;
+
+                    // Roll forward > 4 m to establish committed forward drive
+                    for (int t = 0; t < 180; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false, 0f));
+                        session.Step();
+                    }
+
+                    // Brake down to low speed (<= 2.2 m/s), then optionally fire 1-tick [Space]+Steer=0.5 and hold [Space]+S
+                    bool chainTriggered = false;
+                    bool chainHoldingSpaceS = false;
+                    float peakZ = c.Z;
+                    dwellTicks = 0;
+                    peakHoldSec = 0f;
+
+                    for (int t = 0; t < 360; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        if (c.Z > peakZ) peakZ = c.Z;
+
+                        PlayerInput input;
+                        if (useSpaceSteerChain && !chainTriggered && c.Speed <= 2.2f && c.Speed >= 0.10f)
+                        {
+                            chainTriggered = true;
+                            chainHoldingSpaceS = true;
+                            input = new PlayerInput(0f, 0.5f, c.X, c.Z + 100f, false, false, Brake: false, VerticalThrottle: 1f);
+                        }
+                        else if (chainHoldingSpaceS)
+                        {
+                            input = new PlayerInput(-1f, 0f, c.X, c.Z + 100f, false, false, Brake: false, VerticalThrottle: 1f);
+                        }
+                        else
+                        {
+                            input = new PlayerInput(-1f, 0f, c.X, c.Z + 100f, false, false, Brake: false, VerticalThrottle: 0f);
+                        }
+
+                        session.SetHumanInput(0, input);
+                        session.Step();
+
+                        float hold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
+                        if (hold > 0f)
+                        {
+                            dwellTicks++;
+                            if (hold > peakHoldSec) peakHoldSec = hold;
+                        }
+                        if (c.Z > peakZ) peakZ = c.Z;
+                        if (peakZ - c.Z >= 1.0f)
+                        {
+                            return (t + 1) * ArenaSession.FixedDt;
+                        }
+                    }
+                    return -1f;
+                }
+
+                float normalBackout = RunBackout1m(false, out int normalDwell, out float normalPeakHold);
+                float chainBackout = RunBackout1m(true, out int chainDwell, out float chainPeakHold);
+                _output.WriteLine(
+                    $"[SpaceSteer->SpaceS] {spec.Id,-10} normal={normalBackout:F3}s (dwell={normalDwell}, peakHold={normalPeakHold:F3}s) " +
+                    $"chain={chainBackout:F3}s (dwell={chainDwell}, peakHold={chainPeakHold:F3}s) delta={(chainBackout - normalBackout):+0.000;-0.000}s");
+
+                if (normalBackout <= 0f || chainBackout <= 0f)
+                    failures.Add($"{spec.Id}: failed 1.0m backout (normal={normalBackout:F3}s, chain={chainBackout:F3}s)");
+                if (chainDwell < 8 || chainPeakHold <= 0.10f)
+                    failures.Add($"{spec.Id}: [Space]+Steer->[Space]+S skipped dwell (dwell={chainDwell}, peakHold={chainPeakHold:F3}s)");
+                if (chainBackout < normalBackout - ArenaSession.FixedDt)
+                    failures.Add($"{spec.Id}: [Space]+Steer->[Space]+S undercut 1.0m backout ({chainBackout:F3}s < normal {normalBackout:F3}s)");
+            }
+
+            // B. Continuous [Space] held while alternating W <-> S (2m jiggle) on flat ground MUST arm dwell on reversals
+            foreach (var spec in specs)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                var ws = spec.IsWalker ? session.GetWalkerState(true, c.Id) : null;
+                float startZ = c.Z;
+                int dir = 1;
+                int reversals = 0;
+                int dwellTicks = 0;
+                float peakHoldSec = 0f;
+
+                for (int t = 0; t < 720 && reversals < 4; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    float disp = c.Z - startZ;
+                    if (dir == 1 && disp >= 2.0f) { dir = -1; reversals++; }
+                    else if (dir == -1 && disp <= 0.1f) { dir = 1; reversals++; }
+
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: dir,
+                        Steer: 0f,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false,
+                        VerticalThrottle: 1f));
+                    session.Step();
+
+                    float hold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
+                    if (hold > 0f)
+                    {
+                        dwellTicks++;
+                        if (hold > peakHoldSec) peakHoldSec = hold;
+                    }
+                }
+
+                _output.WriteLine(
+                    $"[ContinuousSpace Jiggle] {spec.Id,-10} reversals={reversals} dwellTicks={dwellTicks} peakHold={peakHoldSec:F3}s");
+
+                if (reversals < 2)
+                    failures.Add($"{spec.Id}: continuous [Space] 2m jiggle only achieved {reversals} reversals");
+                if (dwellTicks < 10 || peakHoldSec <= 0.10f)
+                    failures.Add($"{spec.Id}: continuous [Space] W<->S jiggle bypassed dwell (dwellTicks={dwellTicks}, peakHold={peakHoldSec:F3}s)");
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+        }
+
+        [Fact]
+        public void SionCurbAndPlinthTraversal_ZeroGroundedFloatTicks_AndBastionSlipUnder8cm()
+        {
+            var specs = new[] { Catalog.Kestrel, Catalog.Breaker, Catalog.Bastion };
+            var failures = new List<string>();
+
+            foreach (var spec in specs)
+            {
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+                for (int i = 1; i < session.State.Contenders.Count; i++)
+                {
+                    session.SetContenderPose(i, 500f + i * 18f, 500f, 0f);
+                }
+                session.SetContenderPose(0, 0f, -40f, 0f);
+                var c = session.State.Contenders[0];
+                if (!string.Equals(c.Grid.Spec.Id, spec.Id, StringComparison.Ordinal))
+                {
+                    session.State.SpawnChassisDrop(0f, -40f, spec);
+                    Assert.True(session.TrySwapNearbyChassis(0), $"Failed swap to {spec.Id} on Sion");
+                }
+                session.SetContenderPose(0, 0f, -40f, 0f);
+                PinEngineWarm(c.Grid);
+
+                var ws = session.GetWalkerState(true, c.Id)!;
+                int zeroPlantedGroundedTicks = 0;
+
+                for (int t = 0; t < 480; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    float throttle = t < 240 ? 1f : -1f;
+                    float steer = MathF.Sin(t * 0.08f) * 0.65f;
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: throttle,
+                        Steer: steer,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    if (ws.Grounded && !ws.IsAirborne)
+                    {
+                        int plantedCount = 0;
+                        for (int i = 0; i < ws.Geom.LegCount; i++)
+                        {
+                            if (ws.Planted[i]) plantedCount++;
+                        }
+                        if (plantedCount == 0) zeroPlantedGroundedTicks++;
+                    }
+                }
+
+                _output.WriteLine(
+                    $"[Sion Curb/Plinth] {spec.Id,-10} endPos=({c.X:F1},{c.Y:F1},{c.Z:F1}) maxFootSlip={ws.MaxFootSlipM:F4}m zeroPlantedGrounded={zeroPlantedGroundedTicks}");
+
+                if (zeroPlantedGroundedTicks > 0)
+                    failures.Add($"Sion {spec.Id}: grounded walker had 0 planted legs for {zeroPlantedGroundedTicks} ticks");
+                if (ws.MaxFootSlipM >= 0.08f)
+                    failures.Add($"Sion {spec.Id}: MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
         }
     }
 }

@@ -2028,8 +2028,10 @@ namespace RustToDust.Ymir
             var (_, nyF, _) = terrain.SampleNormal(pos.X + probeFwd.X * probeOff, pos.Z + probeFwd.Z * probeOff);
             var (_, nyB, _) = terrain.SampleNormal(pos.X - probeFwd.X * probeOff, pos.Z - probeFwd.Z * probeOff);
             bool onSteepBank = nyC < 0.85f || nyF < 0.85f || nyB < 0.85f;
-            bool lowSpeedForScramble = (c.IsScrambling && horizSpdNow <= 3.25f) ||
-                                       (horizSpdNow <= 2.50f && (!opposingGear || onSteepBank));
+            bool flatScrambleReversalBlocked = opposingGear && !onSteepBank;
+            bool lowSpeedForScramble = !flatScrambleReversalBlocked &&
+                                       ((c.IsScrambling && horizSpdNow <= 3.25f) ||
+                                        horizSpdNow <= 2.50f);
             bool scramblePermitted = scrambleCmd && lowSpeedForScramble && c.DriveReversalHoldTimer <= 0f;
 
             ComputeTerrainSupport(
@@ -2173,7 +2175,7 @@ namespace RustToDust.Ymir
                 else
                 {
                     c.DriveIdleSettleTimer = 0f;
-                    if (c.DriveGearSign == 0 && forwardSpeed * rawWantSign > 0.75f)
+                    if (c.DriveGearSign == 0 && forwardSpeed * rawWantSign > 0.35f)
                     {
                         c.DriveGearSign = rawWantSign;
                     }
