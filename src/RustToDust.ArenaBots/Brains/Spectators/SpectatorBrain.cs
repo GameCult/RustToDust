@@ -1,0 +1,991 @@
+using System;
+using System.Numerics;
+using RustToDust.ArenaBots.Common;
+using RustToDust.Core;
+using RustToDust.Core.Bots;
+
+namespace RustToDust.ArenaBots.Brains.Spectators
+{
+    /// <summary>
+    /// Tiered Weksa spectator tactical brain (Tourist, Patron, Exemplar).
+    /// Intentionally omits a parameterless constructor so BotRegistry.DiscoverAll()
+    /// never registers spectator brains into competitive ArenaBench contender pools.
+    /// </summary>
+    public sealed class SpectatorBrain : IBotBrain
+    {
+        private readonly SpectatorTier _tier;
+        private readonly int _ctorSeed;
+        private readonly BotNavigationController _nav = new();
+        private BotThermalController _thermal;
+
+        private SpectatorStance _lastStance = SpectatorStance.Neutral;
+        private bool _hasPerch;
+        private float _perchX;
+        private float _perchZ;
+        private float _perchSafeRadius;
+        private float _perchTransitTime;
+
+        private bool _hasAmbushSpot;
+        private StealthAmbushSpot _ambushSpot;
+        private Vector3 _ambushInterestPos;
+        private bool _hasAmbushInterest;
+        private float _ambushReplanTimer;
+
+        private bool _hasCombatGoal;
+        private float _combatGoalX;
+        private float _combatGoalZ;
+        private float _strafeSign = 1f;
+        private float _strafeFlipTimer;
+
+        private bool _hasLastPose;
+        private Vector3 _lastPos;
+        private float _lastDecisionTime;
+
+        public SpectatorBrain(SpectatorTier tier, int seed)
+        {
+            _tier = tier;
+            _ctorSeed = seed;
+        }
+
+        public string Id => _tier switch
+        {
+            SpectatorTier.Tourist => "spectator.tourist",
+            SpectatorTier.Patron => "spectator.patron",
+            _ => "spectator.exemplar"
+        };
+
+        public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
+        {
+            _ = squadId;
+            _ = mapKind;
+            _nav.Reset(slotId);
+            _thermal.Reset();
+            _lastStance = SpectatorStance.Neutral;
+            _hasPerch = false;
+            _perchX = 0f;
+            _perchZ = 0f;
+            _perchSafeRadius = -1f;
+            _perchTransitTime = 0f;
+            _hasAmbushSpot = false;
+            _ambushSpot = default;
+            _ambushInterestPos = Vector3.Zero;
+            _hasAmbushInterest = false;
+            _ambushReplanTimer = 0f;
+            _hasCombatGoal = false;
+            _combatGoalX = 0f;
+            _combatGoalZ = 0f;
+            _strafeSign = ((matchSeed ^ _ctorSeed ^ slotId) & 1) == 0 ? 1f : -1f;
+            _strafeFlipTimer = 2.5f + ((Math.Abs(slotId + _ctorSeed) % 5) * 0.4f);
+            _hasLastPose = false;
+            _lastPos = Vector3.Zero;
+            _lastDecisionTime = 0f;
+        }
+
+        public BotDecision Decide(in BotObservation obs)
+        {
+            if (obs.Spectator is not { } ctx)
+            {
+                return new BotDecision(
+                    Throttle: 0f,
+                    Steer: 0f,
+                    AimWorldX: obs.Match.SafeRingCenterX,
+                    AimWorldZ: obs.Match.SafeRingCenterZ,
+                    Fire: false,
+                    Brake: true,
+                    AimWorldY: obs.Self.Position.Y);
+            }
+
+            _nav.BeginTick(in obs);
+
+            float elapsedSec = _hasLastPose
+                ? MathF.Max(obs.Match.Dt, obs.Match.MatchTime - _lastDecisionTime)
+                : obs.Match.Dt;
+            if (_hasLastPose)
+            {
+                float maxTravel = MathF.Max(14f, (obs.Self.Chassis.MaxSpeed + 10f) * elapsedSec + 8f);
+                if (Vector3.DistanceSquared(obs.Self.Position, _lastPos) > maxTravel * maxTravel)
+                {
+                    _hasPerch = false;
+                    _hasAmbushSpot = false;
+                    _hasAmbushInterest = false;
+                    _hasCombatGoal = false;
+                    _ambushReplanTimer = 0f;
+                }
+            }
+            _hasLastPose = true;
+            _lastPos = obs.Self.Position;
+            _lastDecisionTime = obs.Match.MatchTime;
+
+            if (_lastStance != ctx.Stance)
+            {
+                _lastStance = ctx.Stance;
+                _hasCombatGoal = false;
+                _ambushReplanTimer = 0f;
+            }
+
+            float dt = MathF.Max(1f / 120f, elapsedSec);
+            if (_ambushReplanTimer > 0f)
+            {
+                _ambushReplanTimer = MathF.Max(0f, _ambushReplanTimer - dt);
+            }
+
+            if (ctx.Stance == SpectatorStance.Neutral)
+            {
+                return _tier switch
+                {
+                    SpectatorTier.Tourist => DecideNeutralTourist(in obs, in ctx),
+                    SpectatorTier.Patron => DecideNeutralPatron(in obs, in ctx),
+                    _ => DecideNeutralExemplar(in obs, in ctx)
+                };
+            }
+
+            return DecideCombat(in obs, in ctx, dt);
+        }
+
+        private BotDecision DecideNeutralTourist(in BotObservation obs, in BotSpectatorContext ctx)
+        {
+            float maxBound = MathF.Max(40f, obs.Match.ArenaHalfExtent - 18f);
+            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.5f;
+            float gx = Math.Clamp(ctx.PerimeterSlotX, -maxBound, maxBound);
+            float gz = Math.Clamp(ctx.PerimeterSlotZ, -maxBound, maxBound);
+
+            if (obs.World.IsPointBlocked(gx, gz, pad))
+            {
+                float baseAng = MathF.Atan2(gz - obs.Match.SafeRingCenterZ, gx - obs.Match.SafeRingCenterX);
+                bool found = false;
+                for (int step = 0; step <= 8 && !found; step++)
+                {
+                    float r = obs.Match.SafeRingRadius + ctx.RingOffset + step * 12f;
+                    for (int sign = -1; sign <= 1; sign += 2)
+                    {
+                        float ang = baseAng + sign * (step + 1) * 0.03f;
+                        float cx = Math.Clamp(obs.Match.SafeRingCenterX + MathF.Cos(ang) * r, -maxBound, maxBound);
+                        float cz = Math.Clamp(obs.Match.SafeRingCenterZ + MathF.Sin(ang) * r, -maxBound, maxBound);
+                        if (!obs.World.IsPointBlocked(cx, cz, pad))
+                        {
+                            gx = cx;
+                            gz = cz;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (!found && !obs.World.IsPointBlocked(obs.Self.Position.X, obs.Self.Position.Z, pad * 0.7f))
+                {
+                    gx = obs.Self.Position.X;
+                    gz = obs.Self.Position.Z;
+                }
+            }
+
+            float centerX = obs.Match.SafeRingCenterX;
+            float centerZ = obs.Match.SafeRingCenterZ;
+            float centerY = obs.World.SampleTerrainHeight(centerX, centerZ) + 2.5f;
+
+            var steering = _nav.SteerTowardGoal(
+                in obs,
+                gx,
+                gz,
+                hasCombatTarget: false,
+                aimX: centerX,
+                aimZ: centerZ,
+                slowApproach: false);
+
+            return new BotDecision(
+                Throttle: steering.Throttle,
+                Steer: steering.Steer,
+                AimWorldX: centerX,
+                AimWorldZ: centerZ,
+                Fire: false,
+                Brake: false,
+                AimWorldY: centerY,
+                VerticalThrottle: steering.VerticalThrottle,
+                ExtraSpreadRad: 0.035f,
+                FireGroupMask: 0);
+        }
+
+        private BotDecision DecideNeutralPatron(in BotObservation obs, in BotSpectatorContext ctx)
+        {
+            bool needsPerch = !_hasPerch || MathF.Abs(obs.Match.SafeRingRadius - _perchSafeRadius) >= 10f;
+            if (needsPerch && (ctx.AllowHeavyReplan || !_hasPerch))
+            {
+                float sectorAngle = MathF.Atan2(
+                    ctx.PerimeterSlotZ - obs.Match.SafeRingCenterZ,
+                    ctx.PerimeterSlotX - obs.Match.SafeRingCenterX);
+                if (BotTacticalQueries.TryFindOverwatchPerch(in obs, sectorAngle, out float px, out float pz))
+                {
+                    _perchX = px;
+                    _perchZ = pz;
+                }
+                else
+                {
+                    _perchX = ctx.PerimeterSlotX;
+                    _perchZ = ctx.PerimeterSlotZ;
+                }
+                _perchSafeRadius = obs.Match.SafeRingRadius;
+                _hasPerch = true;
+                _perchTransitTime = 0f;
+            }
+
+            float centerX = obs.Match.SafeRingCenterX;
+            float centerZ = obs.Match.SafeRingCenterZ;
+            float centerY = obs.World.SampleTerrainHeight(centerX, centerZ) + 2.5f;
+
+            float dx = _perchX - obs.Self.Position.X;
+            float dz = _perchZ - obs.Self.Position.Z;
+            float distSq = dx * dx + dz * dz;
+
+            if (distSq <= 2.4f * 2.4f || _perchTransitTime >= 11.0f || (_perchTransitTime >= 8.0f && _nav.IsRecovering))
+            {
+                if (distSq > 2.4f * 2.4f)
+                {
+                    // Settle cleanly if the ideal perch is physically blocked by a sheer cliff/obstacle
+                    _perchX = obs.Self.Position.X;
+                    _perchZ = obs.Self.Position.Z;
+                }
+                _perchTransitTime = 0f;
+                float desiredYaw = MathF.Atan2(centerX - obs.Self.Position.X, centerZ - obs.Self.Position.Z);
+                float yawErr = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
+                if (MathF.Abs(yawErr) <= 0.14f)
+                {
+                    return new BotDecision(
+                        Throttle: 0f,
+                        Steer: 0f,
+                        AimWorldX: centerX,
+                        AimWorldZ: centerZ,
+                        Fire: false,
+                        Brake: true,
+                        AimWorldY: centerY,
+                        ExtraSpreadRad: 0.015f,
+                        FireGroupMask: 0);
+                }
+
+                float turnSteer = -Math.Clamp(yawErr * 1.8f, -0.75f, 0.75f);
+                return new BotDecision(
+                    Throttle: 0f,
+                    Steer: turnSteer,
+                    AimWorldX: centerX,
+                    AimWorldZ: centerZ,
+                    Fire: false,
+                    Brake: false,
+                    AimWorldY: centerY,
+                    ExtraSpreadRad: 0.015f,
+                    FireGroupMask: 0);
+            }
+
+            _perchTransitTime += MathF.Max(obs.Match.Dt, 0.1f);
+            var steering = _nav.SteerTowardGoal(
+                in obs,
+                _perchX,
+                _perchZ,
+                hasCombatTarget: false,
+                aimX: centerX,
+                aimZ: centerZ,
+                slowApproach: true);
+
+            return new BotDecision(
+                Throttle: steering.Throttle,
+                Steer: steering.Steer,
+                AimWorldX: centerX,
+                AimWorldZ: centerZ,
+                Fire: false,
+                Brake: false,
+                AimWorldY: centerY,
+                VerticalThrottle: steering.VerticalThrottle,
+                ExtraSpreadRad: 0.015f,
+                FireGroupMask: 0);
+        }
+
+        private BotDecision DecideNeutralExemplar(in BotObservation obs, in BotSpectatorContext ctx)
+        {
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float centerX = obs.Match.SafeRingCenterX;
+            float centerZ = obs.Match.SafeRingCenterZ;
+
+            // Ruling #17 Fork 1 Option A: proactive occluded stalking toward contested drops/pods & recent gunfire
+            bool ringShifted = MathF.Abs(obs.Match.SafeRingRadius - _perchSafeRadius) >= 10f;
+            if (ctx.AllowHeavyReplan && (!_hasAmbushSpot || ringShifted || _ambushReplanTimer <= 0f))
+            {
+                bool foundHotInterest = TrySelectExemplarAmbushInterest(in obs, in ctx, out Vector3 interestPos);
+                bool interestMoved = !_hasAmbushInterest ||
+                                     Vector3.DistanceSquared(interestPos, _ambushInterestPos) > 45f * 45f;
+
+                // If already concealed near a hot perimeter choke close to the interest, avoid unnecessary repositioning
+                bool alreadyWellPositioned = _hasAmbushSpot && !ringShifted &&
+                    Vector3.DistanceSquared(
+                        new Vector3(_ambushSpot.HoldX, 0f, _ambushSpot.HoldZ),
+                        new Vector3(interestPos.X, 0f, interestPos.Z)) <= 115f * 115f;
+
+                if (!_hasAmbushSpot || ringShifted || (foundHotInterest && interestMoved && !alreadyWellPositioned))
+                {
+                    if (BotTacticalQueries.TryFindStealthAmbushSpot(
+                        in obs,
+                        interestPos,
+                        preferredAmbushRange: 68f,
+                        out StealthAmbushSpot spot))
+                    {
+                        _ambushSpot = spot;
+                        _hasAmbushSpot = true;
+                        _perchX = spot.HoldX;
+                        _perchZ = spot.HoldZ;
+                        _perchSafeRadius = obs.Match.SafeRingRadius;
+                        _ambushInterestPos = interestPos;
+                        _hasAmbushInterest = true;
+                        _perchTransitTime = 0f;
+                    }
+                    else if (!_hasAmbushSpot || ringShifted)
+                    {
+                        SelectExemplarFallbackCoverHold(in obs, in ctx, out _perchX, out _perchZ);
+                        _ambushSpot = new StealthAmbushSpot(
+                            _perchX, _perchZ, _perchX, _perchZ, interestPos.X, interestPos.Z, 0f);
+                        _hasAmbushSpot = true;
+                        _perchSafeRadius = obs.Match.SafeRingRadius;
+                        _ambushInterestPos = interestPos;
+                        _hasAmbushInterest = true;
+                        _perchTransitTime = 0f;
+                    }
+                }
+                _ambushReplanTimer = 1.0f;
+            }
+
+            float goalX = _hasAmbushSpot ? _perchX : ctx.PerimeterSlotX;
+            float goalZ = _hasAmbushSpot ? _perchZ : ctx.PerimeterSlotZ;
+            float laneAimX = _hasAmbushSpot ? _ambushSpot.LaneAimX : centerX;
+            float laneAimZ = _hasAmbushSpot ? _ambushSpot.LaneAimZ : centerZ;
+            float laneAimY = obs.World.SampleTerrainHeight(laneAimX, laneAimZ) + 2.2f;
+
+            float dx = goalX - selfX;
+            float dz = goalZ - selfZ;
+            float distSq = dx * dx + dz * dz;
+
+            if (distSq <= 2.4f * 2.4f || _perchTransitTime >= 11.0f || (_perchTransitTime >= 8.0f && _nav.IsRecovering))
+            {
+                if (distSq > 2.4f * 2.4f)
+                {
+                    _perchX = selfX;
+                    _perchZ = selfZ;
+                    _ambushSpot = _ambushSpot with { HoldX = selfX, HoldZ = selfZ };
+                }
+                _perchTransitTime = 0f;
+                float desiredYaw = MathF.Atan2(laneAimX - selfX, laneAimZ - selfZ);
+                float yawErr = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
+                if (MathF.Abs(yawErr) <= 0.16f)
+                {
+                    return new BotDecision(
+                        Throttle: 0f,
+                        Steer: 0f,
+                        AimWorldX: laneAimX,
+                        AimWorldZ: laneAimZ,
+                        Fire: false,
+                        Brake: true,
+                        AimWorldY: laneAimY,
+                        ExtraSpreadRad: 0.002f,
+                        FireGroupMask: 0);
+                }
+
+                return new BotDecision(
+                    Throttle: 0f,
+                    Steer: -Math.Clamp(yawErr * 1.8f, -0.75f, 0.75f),
+                    AimWorldX: laneAimX,
+                    AimWorldZ: laneAimZ,
+                    Fire: false,
+                    Brake: false,
+                    AimWorldY: laneAimY,
+                    ExtraSpreadRad: 0.002f,
+                    FireGroupMask: 0);
+            }
+
+            _perchTransitTime += MathF.Max(obs.Match.Dt, 0.1f);
+            float wpX = goalX;
+            float wpZ = goalZ;
+            if (distSq > 10f * 10f)
+            {
+                (wpX, wpZ, _) = BotTacticalQueries.SelectOccludedApproachWaypoint(in obs, goalX, goalZ, lookaheadM: 30f);
+            }
+
+            var steering = _nav.SteerTowardGoal(
+                in obs,
+                wpX,
+                wpZ,
+                hasCombatTarget: false,
+                aimX: laneAimX,
+                aimZ: laneAimZ,
+                slowApproach: distSq < 18f * 18f);
+
+            float vert = MaybeAssistSteepDitchScramble(in obs, steering.Throttle, steering.VerticalThrottle);
+
+            return new BotDecision(
+                Throttle: steering.Throttle,
+                Steer: steering.Steer,
+                AimWorldX: laneAimX,
+                AimWorldZ: laneAimZ,
+                Fire: false,
+                Brake: false,
+                AimWorldY: laneAimY,
+                VerticalThrottle: vert,
+                ExtraSpreadRad: 0.002f,
+                FireGroupMask: 0);
+        }
+
+        private static bool TrySelectExemplarAmbushInterest(
+            in BotObservation obs,
+            in BotSpectatorContext ctx,
+            out Vector3 interestPos)
+        {
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float centerX = obs.Match.SafeRingCenterX;
+            float centerZ = obs.Match.SafeRingCenterZ;
+
+            float minBandR = MathF.Max(140f, obs.Match.SafeRingRadius * 0.40f);
+            float maxBandR = MathF.Min(MathF.Max(60f, obs.Match.ArenaHalfExtent - 18f), obs.Match.SafeRingRadius + 80f);
+            float minBandSq = minBandR * minBandR;
+            float maxBandSq = maxBandR * maxBandR;
+            const float maxSearchSq = 380f * 380f;
+
+            // Priority 1: Closest active contested/descending orbital pod or contested ground drop in allowed band
+            float bestDistSq = float.PositiveInfinity;
+            bool foundHot = false;
+            Vector3 best = Vector3.Zero;
+
+            for (int i = 0; i < obs.VisiblePods.Length; i++)
+            {
+                ref readonly var pod = ref obs.VisiblePods[i];
+                if (!pod.IsContested && pod.PodKind == OrbitalPodKind.Contender)
+                {
+                    continue;
+                }
+                float rdx = pod.Position.X - centerX;
+                float rdz = pod.Position.Z - centerZ;
+                float r2 = rdx * rdx + rdz * rdz;
+                if (r2 < minBandSq || r2 > maxBandSq)
+                {
+                    continue;
+                }
+                float sdx = pod.Position.X - selfX;
+                float sdz = pod.Position.Z - selfZ;
+                float d2 = sdx * sdx + sdz * sdz;
+                if (d2 <= maxSearchSq && d2 < bestDistSq)
+                {
+                    bestDistSq = d2;
+                    float gy = obs.World.SampleTerrainHeight(pod.Position.X, pod.Position.Z);
+                    best = new Vector3(pod.Position.X, gy + 2.4f, pod.Position.Z);
+                    foundHot = true;
+                }
+            }
+
+            for (int i = 0; i < obs.VisibleDrops.Length; i++)
+            {
+                ref readonly var drop = ref obs.VisibleDrops[i];
+                if (!drop.IsContested)
+                {
+                    continue;
+                }
+                float rdx = drop.X - centerX;
+                float rdz = drop.Z - centerZ;
+                float r2 = rdx * rdx + rdz * rdz;
+                if (r2 < minBandSq || r2 > maxBandSq)
+                {
+                    continue;
+                }
+                float sdx = drop.X - selfX;
+                float sdz = drop.Z - selfZ;
+                float d2 = sdx * sdx + sdz * sdz;
+                if (d2 <= maxSearchSq && d2 < bestDistSq)
+                {
+                    bestDistSq = d2;
+                    best = new Vector3(drop.X, drop.Y + 2.4f, drop.Z);
+                    foundHot = true;
+                }
+            }
+
+            if (foundHot)
+            {
+                interestPos = best;
+                return true;
+            }
+
+            // Priority 2: Most recent gunfire ping within [minBandR, maxBandR] and <= 380m from self
+            float bestAge = float.PositiveInfinity;
+            for (int i = 0; i < obs.GunfirePings.Length; i++)
+            {
+                ref readonly var ping = ref obs.GunfirePings[i];
+                if (ping.AgeSeconds > 6.0f)
+                {
+                    continue;
+                }
+                float rdx = ping.X - centerX;
+                float rdz = ping.Z - centerZ;
+                float r2 = rdx * rdx + rdz * rdz;
+                if (r2 < minBandSq || r2 > maxBandSq)
+                {
+                    continue;
+                }
+                float sdx = ping.X - selfX;
+                float sdz = ping.Z - selfZ;
+                if (sdx * sdx + sdz * sdz > maxSearchSq)
+                {
+                    continue;
+                }
+                if (ping.AgeSeconds < bestAge)
+                {
+                    bestAge = ping.AgeSeconds;
+                    float gy = obs.World.SampleTerrainHeight(ping.X, ping.Z);
+                    best = new Vector3(ping.X, gy + 2.4f, ping.Z);
+                    foundHot = true;
+                }
+            }
+
+            if (foundHot)
+            {
+                interestPos = best;
+                return true;
+            }
+
+            // Priority 3: Inward perimeter choke point along the Exemplar's sector
+            float sectorAng = MathF.Atan2(ctx.PerimeterSlotZ - centerZ, ctx.PerimeterSlotX - centerX);
+            float chokeR = MathF.Max(minBandR, obs.Match.SafeRingRadius * 0.85f);
+            float cx = centerX + MathF.Cos(sectorAng) * chokeR;
+            float cz = centerZ + MathF.Sin(sectorAng) * chokeR;
+            float cy = obs.World.SampleTerrainHeight(cx, cz) + 2.4f;
+            interestPos = new Vector3(cx, cy, cz);
+            return false;
+        }
+
+        private static void SelectExemplarFallbackCoverHold(
+            in BotObservation obs,
+            in BotSpectatorContext ctx,
+            out float holdX,
+            out float holdZ)
+        {
+            float maxBound = MathF.Max(40f, obs.Match.ArenaHalfExtent - 18f);
+            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
+            float sectorAng = MathF.Atan2(
+                ctx.PerimeterSlotZ - obs.Match.SafeRingCenterZ,
+                ctx.PerimeterSlotX - obs.Match.SafeRingCenterX);
+
+            holdX = Math.Clamp(ctx.PerimeterSlotX, -maxBound, maxBound);
+            holdZ = Math.Clamp(ctx.PerimeterSlotZ, -maxBound, maxBound);
+            float bestScore = float.NegativeInfinity;
+
+            ReadOnlySpan<float> azOff = stackalloc float[] { 0f, 0.08f, -0.08f, 0.16f, -0.16f };
+            ReadOnlySpan<float> radOff = stackalloc float[] { 18f, 44f };
+
+            for (int a = 0; a < azOff.Length; a++)
+            {
+                float ang = sectorAng + azOff[a];
+                float cosA = MathF.Cos(ang);
+                float sinA = MathF.Sin(ang);
+                for (int r = 0; r < radOff.Length; r++)
+                {
+                    float rr = obs.Match.SafeRingRadius + radOff[r];
+                    float cx = Math.Clamp(obs.Match.SafeRingCenterX + cosA * rr, -maxBound, maxBound);
+                    float cz = Math.Clamp(obs.Match.SafeRingCenterZ + sinA * rr, -maxBound, maxBound);
+                    if (obs.World.IsPointBlocked(cx, cz, pad))
+                    {
+                        continue;
+                    }
+                    if (obs.World.SampleTerrainNormal(cx, cz).Ny < 0.72f)
+                    {
+                        continue;
+                    }
+                    float len = MathF.Sqrt(cx * cx + cz * cz);
+                    float inX = len > 1f ? -cx / len : -cosA;
+                    float inZ = len > 1f ? -cz / len : -sinA;
+                    float hHere = obs.World.SampleTerrainHeight(cx, cz);
+                    float hInward = obs.World.SampleTerrainHeight(cx + inX * 22f, cz + inZ * 22f);
+                    float reverseSlope = MathF.Max(0f, hInward - hHere) * 3.0f;
+                    float lowProfile = -hHere * 0.8f;
+                    float latCover = BotTacticalQueries.HasLateralCoverAdjacency(obs.World, cx, cz, inX, inZ, 6f) ? 8.0f : 0f;
+                    float score = reverseSlope + lowProfile + latCover;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        holdX = cx;
+                        holdZ = cz;
+                    }
+                }
+            }
+        }
+
+        private BotDecision DecideCombat(in BotObservation obs, in BotSpectatorContext ctx, float dt)
+        {
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            Vector3 eyePos = new(selfX, MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis), selfZ);
+
+            _strafeFlipTimer -= dt;
+            if (_strafeFlipTimer <= 0f)
+            {
+                _strafeSign = -_strafeSign;
+                _strafeFlipTimer = _tier == SpectatorTier.Exemplar ? 2.1f : 3.2f;
+            }
+
+            // Priority 1: Always check hostile incoming ordnance (60Hz reactive)
+            var ordThreat = BotTacticalQueries.AssessOrdnanceThreat(
+                in obs,
+                threatRadiusM: _tier == SpectatorTier.Exemplar ? 68f : 52f);
+            bool dodgingOrdnance = ordThreat.HasThreat &&
+                                   ordThreat.Urgency >= (_tier == SpectatorTier.Tourist ? 0.90f : 0.55f);
+
+            // Resolve visible target strictly from FoW-pure obs.VisibleContenders
+            int targetIdx = -1;
+            float bestTargetDistSq = float.PositiveInfinity;
+            for (int i = 0; i < obs.VisibleContenders.Length; i++)
+            {
+                ref readonly var c = ref obs.VisibleContenders[i];
+                if (ctx.AssignedTargetContenderId.HasValue && c.SlotId == ctx.AssignedTargetContenderId.Value)
+                {
+                    targetIdx = i;
+                    break;
+                }
+                float d2 = Vector3.DistanceSquared(obs.Self.Position, c.Position);
+                if (d2 < bestTargetDistSq)
+                {
+                    bestTargetDistSq = d2;
+                    targetIdx = i;
+                }
+            }
+
+            float extraSpread = _tier switch
+            {
+                SpectatorTier.Tourist => 0.035f,
+                SpectatorTier.Patron => 0.015f,
+                _ => 0.002f
+            };
+
+            if (targetIdx < 0)
+            {
+                // Occluded / no live LOS: NEVER fire and NEVER leak live target coordinates
+                return DecideOccludedCombat(in obs, in ctx, in ordThreat, dodgingOrdnance, extraSpread);
+            }
+
+            ref readonly var target = ref obs.VisibleContenders[targetIdx];
+            float targetDist = MathF.Sqrt(
+                (target.Position.X - selfX) * (target.Position.X - selfX) +
+                (target.Position.Z - selfZ) * (target.Position.Z - selfZ));
+
+            // Thermal policy per Weksa tier personality
+            float holdRatio;
+            float resumeRatio;
+            bool killPush;
+            switch (_tier)
+            {
+                case SpectatorTier.Tourist:
+                    holdRatio = 0.60f;
+                    resumeRatio = 0.34f;
+                    killPush = false;
+                    break;
+                case SpectatorTier.Patron:
+                    holdRatio = 0.84f;
+                    resumeRatio = 0.56f;
+                    killPush = target.CoreHpRatio < 0.25f;
+                    break;
+                default: // Exemplar
+                    holdRatio = 0.90f;
+                    resumeRatio = 0.64f;
+                    killPush = target.CoreHpRatio < 0.35f;
+                    break;
+            }
+
+            // Compute preliminary pitch for thermal group evaluation
+            Vector3 roughDelta = target.AimPosition - eyePos;
+            float roughPitch = MatchRules.ComputeLocalPitchDeg(roughDelta, obs.Self.Rotation);
+            WeaponFirePlan firePlan = _thermal.Evaluate(in obs, targetDist, roughPitch, holdRatio, resumeRatio, killPush);
+
+            byte allowedMask = firePlan.FireGroupMask != 0 ? firePlan.FireGroupMask : WeaponGroupRules.AllGroupsMask;
+            Vector3 aimPoint = BotBallistics.ComputeDesiredAimPoint(
+                in obs,
+                target.AimPosition,
+                target.Velocity,
+                targetDist,
+                allowedMask,
+                out float aimPitchDeg,
+                out bool hasReadyInArc,
+                out _);
+
+            if (MathF.Abs(aimPitchDeg - roughPitch) > 4f)
+            {
+                firePlan = _thermal.Evaluate(in obs, targetDist, aimPitchDeg, holdRatio, resumeRatio, killPush);
+            }
+
+            bool allyInLine = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, aimPoint, clearanceM: 2.6f);
+            float maxFireRange = MathF.Min(260f, MathF.Max(firePlan.MaxUsableWeaponRange * 1.04f, 160f));
+            bool shouldFire = firePlan.AnyWeaponToFire &&
+                              hasReadyInArc &&
+                              !allyInLine &&
+                              targetDist <= maxFireRange;
+
+            // Movement goal selection
+            float goalX = _hasCombatGoal ? _combatGoalX : target.Position.X;
+            float goalZ = _hasCombatGoal ? _combatGoalZ : target.Position.Z;
+
+            if (dodgingOrdnance)
+            {
+                goalX = selfX + ordThreat.EscapeX * 26f;
+                goalZ = selfZ + ordThreat.EscapeZ * 26f;
+                _combatGoalX = goalX;
+                _combatGoalZ = goalZ;
+                _hasCombatGoal = true;
+            }
+            else if (firePlan.AllUsableWeaponsHot)
+            {
+                if (_tier == SpectatorTier.Tourist)
+                {
+                    // Tourists back off when weapons run hot (early thermal-throttle cowardice)
+                    float awayX = selfX - target.Position.X;
+                    float awayZ = selfZ - target.Position.Z;
+                    float awayLen = MathF.Sqrt(awayX * awayX + awayZ * awayZ);
+                    if (awayLen > 1f)
+                    {
+                        goalX = selfX + (awayX / awayLen) * 32f;
+                        goalZ = selfZ + (awayZ / awayLen) * 32f;
+                        _combatGoalX = goalX;
+                        _combatGoalZ = goalZ;
+                        _hasCombatGoal = true;
+                    }
+                }
+                else if (ctx.AllowHeavyReplan || !_hasCombatGoal)
+                {
+                    if (_tier == SpectatorTier.Exemplar && _hasAmbushSpot &&
+                        ((_ambushSpot.HoldX - selfX) * (_ambushSpot.HoldX - selfX) +
+                         (_ambushSpot.HoldZ - selfZ) * (_ambushSpot.HoldZ - selfZ)) < 26f * 26f)
+                    {
+                        goalX = _ambushSpot.HoldX;
+                        goalZ = _ambushSpot.HoldZ;
+                    }
+                    else if (BotTacticalQueries.TryFindUrbanCoverPoint(in obs, target.AimPosition, out float cx, out float cz))
+                    {
+                        goalX = cx;
+                        goalZ = cz;
+                    }
+                    _combatGoalX = goalX;
+                    _combatGoalZ = goalZ;
+                    _hasCombatGoal = true;
+                }
+            }
+            else if (ctx.AllowHeavyReplan || !_hasCombatGoal)
+            {
+                if (_tier == SpectatorTier.Exemplar)
+                {
+                    // Exemplar: ambush corner peek, aggressive close-in flank, or lethal urban peek
+                    bool nearAmbushPeek = _hasAmbushSpot &&
+                        ((_ambushSpot.PeekX - selfX) * (_ambushSpot.PeekX - selfX) +
+                         (_ambushSpot.PeekZ - selfZ) * (_ambushSpot.PeekZ - selfZ)) < 22f * 22f &&
+                        targetDist < 120f;
+
+                    if (nearAmbushPeek)
+                    {
+                        goalX = _ambushSpot.PeekX;
+                        goalZ = _ambushSpot.PeekZ;
+                    }
+                    else if (targetDist > 42f && targetDist < 140f)
+                    {
+                        var (fx, fz, _) = BotTacticalQueries.ComputeFlankApproachPoint(in obs, in target, desiredStandOffM: 52f, _strafeSign);
+                        goalX = fx;
+                        goalZ = fz;
+                    }
+                    else if (!hasReadyInArc && BotTacticalQueries.TryFindUrbanPeekPoint(in obs, target.AimPosition, out float px, out float pz))
+                    {
+                        goalX = px;
+                        goalZ = pz;
+                    }
+                    else
+                    {
+                        (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                            in obs, in target, desiredRange: 54f, strafeRadians: 0.72f, _strafeSign, requireLos: true);
+                    }
+                }
+                else if (_tier == SpectatorTier.Patron)
+                {
+                    if (!hasReadyInArc && BotTacticalQueries.TryFindUrbanPeekPoint(in obs, target.AimPosition, out float px, out float pz))
+                    {
+                        goalX = px;
+                        goalZ = pz;
+                    }
+                    else
+                    {
+                        (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                            in obs, in target, desiredRange: 80f, strafeRadians: 0.45f, _strafeSign, requireLos: true);
+                    }
+                }
+                else
+                {
+                    // Tourist: loose standoff strafe, backing off if warm
+                    float desiredRange = obs.Self.MaxThermalRatio > 0.50f ? 115f : 92f;
+                    (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                        in obs, in target, desiredRange, strafeRadians: 0.36f, _strafeSign, requireLos: false);
+                }
+
+                _combatGoalX = goalX;
+                _combatGoalZ = goalZ;
+                _hasCombatGoal = true;
+            }
+
+            var steering = _nav.SteerTowardGoal(
+                in obs,
+                goalX,
+                goalZ,
+                hasCombatTarget: true,
+                aimX: aimPoint.X,
+                aimZ: aimPoint.Z,
+                slowApproach: false);
+
+            float vert = MaybeAssistSteepDitchScramble(in obs, steering.Throttle, steering.VerticalThrottle);
+
+            return new BotDecision(
+                Throttle: steering.Throttle,
+                Steer: steering.Steer,
+                AimWorldX: aimPoint.X,
+                AimWorldZ: aimPoint.Z,
+                Fire: shouldFire,
+                Brake: false,
+                AimWorldY: aimPoint.Y,
+                VerticalThrottle: vert,
+                ExtraSpreadRad: extraSpread,
+                DiagnosticTargetContenderId: target.SlotId,
+                FireGroupMask: shouldFire ? firePlan.FireGroupMask : (byte)0);
+        }
+
+        private BotDecision DecideOccludedCombat(
+            in BotObservation obs,
+            in BotSpectatorContext ctx,
+            in OrdnanceThreatAssessment ordThreat,
+            bool dodgingOrdnance,
+            float extraSpread)
+        {
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+
+            // Keep aim strictly on stale LastKnownTarget (never live enemy coordinates)
+            float focusX = ctx.LastKnownTargetX;
+            float focusZ = ctx.LastKnownTargetZ;
+            float focusY = float.IsFinite(ctx.LastKnownTargetY)
+                ? ctx.LastKnownTargetY
+                : obs.World.SampleTerrainHeight(focusX, focusZ) + 2.2f;
+
+            bool hasFreshMemory = ctx.TimeSinceLastSeen < SpectatorRing.TargetMemoryDuration &&
+                                  obs.RadarGhosts.Length > 0;
+
+            float goalX = _hasCombatGoal ? _combatGoalX : selfX;
+            float goalZ = _hasCombatGoal ? _combatGoalZ : selfZ;
+
+            if (dodgingOrdnance)
+            {
+                goalX = selfX + ordThreat.EscapeX * 26f;
+                goalZ = selfZ + ordThreat.EscapeZ * 26f;
+                _combatGoalX = goalX;
+                _combatGoalZ = goalZ;
+                _hasCombatGoal = true;
+            }
+            else if (hasFreshMemory)
+            {
+                if (ctx.AllowHeavyReplan || !_hasCombatGoal)
+                {
+                    if (_tier != SpectatorTier.Tourist &&
+                        BotTacticalQueries.TryFindUrbanPeekPoint(in obs, new Vector3(focusX, focusY, focusZ), out float px, out float pz))
+                    {
+                        goalX = px;
+                        goalZ = pz;
+                    }
+                    else if (_tier == SpectatorTier.Exemplar)
+                    {
+                        (goalX, goalZ, _) = BotTacticalQueries.SelectOccludedApproachWaypoint(in obs, focusX, focusZ, lookaheadM: 28f);
+                    }
+                    else
+                    {
+                        // Flank shoulder toward last-known coordinate
+                        float fdx = focusX - selfX;
+                        float fdz = focusZ - selfZ;
+                        float fLen = MathF.Sqrt(fdx * fdx + fdz * fdz);
+                        if (fLen > 8f)
+                        {
+                            float dirX = fdx / fLen;
+                            float dirZ = fdz / fLen;
+                            float perpX = -dirZ * _strafeSign;
+                            float perpZ = dirX * _strafeSign;
+                            float step = MathF.Min(36f, fLen * 0.65f);
+                            goalX = selfX + (dirX * 0.65f + perpX * 0.76f) * step;
+                            goalZ = selfZ + (dirZ * 0.65f + perpZ * 0.76f) * step;
+                        }
+                        else
+                        {
+                            goalX = ctx.PerimeterSlotX;
+                            goalZ = ctx.PerimeterSlotZ;
+                        }
+                    }
+                    _combatGoalX = goalX;
+                    _combatGoalZ = goalZ;
+                    _hasCombatGoal = true;
+                }
+            }
+            else
+            {
+                // Memory expired (>= 4.0s): search near stale last-known focus or hold sector, zero live tracking
+                if (ctx.AllowHeavyReplan || !_hasCombatGoal)
+                {
+                    float toFocusX = focusX - selfX;
+                    float toFocusZ = focusZ - selfZ;
+                    float toFocusLen = MathF.Sqrt(toFocusX * toFocusX + toFocusZ * toFocusZ);
+                    if ((focusX != 0f || focusZ != 0f) && toFocusLen > 12f && toFocusLen < 220f)
+                    {
+                        goalX = focusX;
+                        goalZ = focusZ;
+                    }
+                    else
+                    {
+                        goalX = _hasPerch ? _perchX : ctx.PerimeterSlotX;
+                        goalZ = _hasPerch ? _perchZ : ctx.PerimeterSlotZ;
+                    }
+                    _combatGoalX = goalX;
+                    _combatGoalZ = goalZ;
+                    _hasCombatGoal = true;
+                }
+            }
+
+            var steering = _nav.SteerTowardGoal(
+                in obs,
+                goalX,
+                goalZ,
+                hasCombatTarget: false,
+                aimX: focusX,
+                aimZ: focusZ,
+                slowApproach: !hasFreshMemory);
+
+            float vert = MaybeAssistSteepDitchScramble(in obs, steering.Throttle, steering.VerticalThrottle);
+
+            return new BotDecision(
+                Throttle: steering.Throttle,
+                Steer: steering.Steer,
+                AimWorldX: focusX,
+                AimWorldZ: focusZ,
+                Fire: false,
+                Brake: false,
+                AimWorldY: focusY,
+                VerticalThrottle: vert,
+                ExtraSpreadRad: extraSpread,
+                DiagnosticTargetContenderId: null,
+                FireGroupMask: 0);
+        }
+
+        private static float MaybeAssistSteepDitchScramble(
+            in BotObservation obs,
+            float throttle,
+            float navVerticalThrottle)
+        {
+            if (navVerticalThrottle > 0.5f || obs.Self.Chassis.IsVtol)
+            {
+                return navVerticalThrottle;
+            }
+            if (MathF.Abs(throttle) > 0.10f && obs.Self.Speed < 2.2f)
+            {
+                float ny = obs.World.SampleTerrainNormal(obs.Self.Position.X, obs.Self.Position.Z).Ny;
+                if (ny < 0.76f)
+                {
+                    return 1.0f;
+                }
+            }
+            return navVerticalThrottle;
+        }
+    }
+}

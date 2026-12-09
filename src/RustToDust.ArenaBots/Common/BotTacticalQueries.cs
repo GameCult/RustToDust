@@ -21,6 +21,15 @@ namespace RustToDust.ArenaBots.Common
         bool HasLineOfSight,
         bool IsAllyFocused);
 
+    public readonly record struct StealthAmbushSpot(
+        float HoldX,
+        float HoldZ,
+        float PeekX,
+        float PeekZ,
+        float LaneAimX,
+        float LaneAimZ,
+        float Score);
+
     public static class BotTacticalQueries
     {
         private static readonly float[] CoverSampleRadii = { 11f, 21f, 33f };
@@ -981,6 +990,71 @@ namespace RustToDust.ArenaBots.Common
             return (obs.Self.Position.X, obs.Self.Position.Z, flankCos);
         }
 
+        private static bool TryEvaluateCoverCandidate(
+            in BotObservation obs,
+            float cx,
+            float cz,
+            float pad,
+            float maxRingDistSq,
+            float eyeOffset,
+            float minNy,
+            out float ringDistSq,
+            out float groundY,
+            out float eyeY,
+            out float ny)
+        {
+            float rdx = cx - obs.Match.SafeRingCenterX;
+            float rdz = cz - obs.Match.SafeRingCenterZ;
+            ringDistSq = rdx * rdx + rdz * rdz;
+            if (ringDistSq > maxRingDistSq)
+            {
+                groundY = 0f;
+                eyeY = 0f;
+                ny = 0f;
+                return false;
+            }
+            if (obs.World.IsPointBlocked(cx, cz, pad))
+            {
+                groundY = 0f;
+                eyeY = 0f;
+                ny = 0f;
+                return false;
+            }
+            ny = obs.World.SampleTerrainNormal(cx, cz).Ny;
+            if (ny < minNy)
+            {
+                groundY = 0f;
+                eyeY = 0f;
+                return false;
+            }
+            groundY = obs.World.SampleTerrainHeight(cx, cz);
+            eyeY = groundY + eyeOffset;
+            return true;
+        }
+
+        public static bool HasLateralCoverAdjacency(
+            IBotWorldQuery world,
+            float cx,
+            float cz,
+            float dirX,
+            float dirZ,
+            float offsetM = 6f)
+        {
+            float orthoX = dirZ;
+            float orthoZ = -dirX;
+            return world.IsPointBlocked(cx + orthoX * offsetM, cz + orthoZ * offsetM, 0.8f) ||
+                   world.IsPointBlocked(cx - orthoX * offsetM, cz - orthoZ * offsetM, 0.8f);
+        }
+
+        private static float ResolveAllowedRingLimit(in BotObservation obs, float ringMarginBuffer)
+        {
+            if (obs.Spectator.HasValue)
+            {
+                return MathF.Min(MathF.Max(60f, obs.Match.ArenaHalfExtent - 18f), obs.Match.SafeRingRadius + 85f);
+            }
+            return MathF.Max(30f, obs.Match.SafeRingRadius - ringMarginBuffer);
+        }
+
         public static bool TryFindUrbanCoverPoint(
             in BotObservation obs,
             Vector3 threatPos,
@@ -997,7 +1071,7 @@ namespace RustToDust.ArenaBots.Common
                               obs.World.SampleTerrainHeight(selfX, selfZ);
             float clampedEyeOffset = Math.Clamp(eyeOffset, 1.6f, 6.0f);
             float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
-            float safeLimit = MathF.Max(30f, obs.Match.SafeRingRadius - ringMarginBuffer);
+            float safeLimit = ResolveAllowedRingLimit(in obs, ringMarginBuffer);
             float safeLimitSq = safeLimit * safeLimit;
 
             // Find optional secondary visible enemy far from primary threat to reward multi-threat cover
@@ -1029,25 +1103,14 @@ namespace RustToDust.ArenaBots.Common
                     float cx = selfX + sinY * rad;
                     float cz = selfZ + cosY * rad;
 
-                    float rdx = cx - obs.Match.SafeRingCenterX;
-                    float rdz = cz - obs.Match.SafeRingCenterZ;
-                    float ringDistSq = rdx * rdx + rdz * rdz;
-                    if (ringDistSq > safeLimitSq)
-                    {
-                        continue;
-                    }
-                    if (obs.World.IsPointBlocked(cx, cz, pad))
-                    {
-                        continue;
-                    }
-                    float ny = obs.World.SampleTerrainNormal(cx, cz).Ny;
-                    if (ny < 0.72f)
+                    if (!TryEvaluateCoverCandidate(
+                        in obs, cx, cz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.72f,
+                        out float ringDistSq, out _, out float cy, out float ny))
                     {
                         continue;
                     }
 
                     losProbes++;
-                    float cy = obs.World.SampleTerrainHeight(cx, cz) + clampedEyeOffset;
                     if (obs.World.HasLineOfSight(cx, cy, cz, threatPos.X, threatPos.Y, threatPos.Z))
                     {
                         continue;
@@ -1096,12 +1159,12 @@ namespace RustToDust.ArenaBots.Common
                               obs.World.SampleTerrainHeight(selfX, selfZ);
             float clampedEyeOffset = Math.Clamp(eyeOffset, 1.6f, 6.0f);
             float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
-            float safeLimit = MathF.Max(30f, obs.Match.SafeRingRadius - ringMarginBuffer);
+            float safeLimit = ResolveAllowedRingLimit(in obs, ringMarginBuffer);
             float safeLimitSq = safeLimit * safeLimit;
 
             float towardYaw = MathF.Atan2(targetPos.X - selfX, targetPos.Z - selfZ);
-            float orthoX = MathF.Cos(towardYaw);
-            float orthoZ = -MathF.Sin(towardYaw);
+            float dirX = MathF.Sin(towardYaw);
+            float dirZ = MathF.Cos(towardYaw);
 
             float bestScore = float.NegativeInfinity;
             bool found = false;
@@ -1119,34 +1182,20 @@ namespace RustToDust.ArenaBots.Common
                     float cx = selfX + sinY * rad;
                     float cz = selfZ + cosY * rad;
 
-                    float rdx = cx - obs.Match.SafeRingCenterX;
-                    float rdz = cz - obs.Match.SafeRingCenterZ;
-                    float ringDistSq = rdx * rdx + rdz * rdz;
-                    if (ringDistSq > safeLimitSq)
-                    {
-                        continue;
-                    }
-                    if (obs.World.IsPointBlocked(cx, cz, pad))
-                    {
-                        continue;
-                    }
-                    float ny = obs.World.SampleTerrainNormal(cx, cz).Ny;
-                    if (ny < 0.72f)
+                    if (!TryEvaluateCoverCandidate(
+                        in obs, cx, cz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.72f,
+                        out float ringDistSq, out _, out float cy, out float ny))
                     {
                         continue;
                     }
 
                     losProbes++;
-                    float cy = obs.World.SampleTerrainHeight(cx, cz) + clampedEyeOffset;
                     if (!obs.World.HasLineOfSight(cx, cy, cz, targetPos.X, targetPos.Y, targetPos.Z))
                     {
                         continue;
                     }
 
-                    bool adjacentToCover =
-                        obs.World.IsPointBlocked(cx + orthoX * 6f, cz + orthoZ * 6f, 0.8f) ||
-                        obs.World.IsPointBlocked(cx - orthoX * 6f, cz - orthoZ * 6f, 0.8f);
-
+                    bool adjacentToCover = HasLateralCoverAdjacency(obs.World, cx, cz, dirX, dirZ, 6f);
                     float ringMarginBonus = (safeLimit - MathF.Sqrt(ringDistSq)) * 0.004f;
                     float score = (adjacentToCover ? 1.5f : 0f) + ny + ringMarginBonus - rad * 0.025f;
                     if (score > bestScore)
@@ -1160,6 +1209,1126 @@ namespace RustToDust.ArenaBots.Common
             }
 
             return found;
+        }
+
+        private struct AmbushPreCandidate
+        {
+            public float HoldX;
+            public float HoldZ;
+            public float HoldEyeY;
+            public float PeekX;
+            public float PeekZ;
+            public float PeekEyeY;
+            public float PreScore;
+            public bool HasLateralCover;
+        }
+
+        private static bool HasClear2DBuildingLane(
+            IBotWorldQuery world,
+            float ax,
+            float az,
+            float bx,
+            float bz)
+        {
+            return !world.IsPointBlocked(ax + (bx - ax) * 0.25f, az + (bz - az) * 0.25f, 0.5f) &&
+                   !world.IsPointBlocked(ax + (bx - ax) * 0.50f, az + (bz - az) * 0.50f, 0.5f) &&
+                   !world.IsPointBlocked(ax + (bx - ax) * 0.75f, az + (bz - az) * 0.75f, 0.5f);
+        }
+
+        private static void InsertAmbushCandidate(
+            Span<AmbushPreCandidate> top,
+            ref int topCount,
+            in AmbushPreCandidate cand)
+        {
+            for (int e = 0; e < topCount; e++)
+            {
+                float ex = top[e].HoldX - cand.HoldX;
+                float ez = top[e].HoldZ - cand.HoldZ;
+                if (ex * ex + ez * ez < 7.5f * 7.5f)
+                {
+                    if (cand.PreScore > top[e].PreScore)
+                    {
+                        top[e] = cand;
+                    }
+                    return;
+                }
+            }
+
+            if (topCount < top.Length)
+            {
+                top[topCount++] = cand;
+            }
+            else
+            {
+                int worstIdx = 0;
+                for (int e = 1; e < topCount; e++)
+                {
+                    if (top[e].PreScore < top[worstIdx].PreScore)
+                    {
+                        worstIdx = e;
+                    }
+                }
+                if (cand.PreScore > top[worstIdx].PreScore)
+                {
+                    top[worstIdx] = cand;
+                }
+            }
+        }
+
+        private static void ConsiderBuildingCornerFromBlockedHit(
+            in BotObservation obs,
+            float bx,
+            float bz,
+            float radX,
+            float radZ,
+            float selfX,
+            float selfZ,
+            float interestX,
+            float interestZ,
+            float prefR,
+            float pad,
+            float safeLimitSq,
+            float clampedEyeOffset,
+            float sensorCap,
+            float sensorCapSq,
+            Span<AmbushPreCandidate> top,
+            ref int topCount)
+        {
+            // rad points outward from interestPos through the blocked building point (bx, bz)
+            // toInt = (-radX, -radZ) points from building toward interestPos
+            float toIntX = -radX;
+            float toIntZ = -radZ;
+            float tanX = -radZ;
+            float tanZ = radX;
+            ReadOnlySpan<float> nudgeFwd = stackalloc float[] { 2.0f, 3.5f, 5.0f, 3.0f, 4.5f, 6.0f, 2.5f };
+            ReadOnlySpan<float> nudgeIn = stackalloc float[] { 0f, 0f, 0f, -2.5f, -3.5f, -4.0f, 2.0f };
+
+            for (int side = -1; side <= 1; side += 2)
+            {
+                // 1. Step tangentially out of the building until we reach the open street edge (ex, ez)
+                float ex = 0f;
+                float ez = 0f;
+                bool foundEdge = false;
+                for (int step = 1; step <= 7; step++)
+                {
+                    float tx = bx + tanX * (side * step * 4.5f);
+                    float tz = bz + tanZ * (side * step * 4.5f);
+                    if (!obs.World.IsPointBlocked(tx, tz, pad))
+                    {
+                        ex = tx;
+                        ez = tz;
+                        foundEdge = true;
+                        break;
+                    }
+                }
+                if (!foundEdge)
+                {
+                    continue;
+                }
+
+                // 2. March backward away from interestPos (+rad = -toInt) along the wall edge until the rear corner ends
+                //    At the rear corner: Peek sits in the open lane (lx, lz) and Hold tucks <= 8.5m behind the building's rear face!
+                for (int bStep = 0; bStep <= 6; bStep++)
+                {
+                    float lx = ex + radX * (bStep * 4.0f);
+                    float lz = ez + radZ * (bStep * 4.0f);
+                    if (obs.World.IsPointBlocked(lx, lz, pad))
+                    {
+                        break;
+                    }
+
+                    // Candidate Hold tucked inward behind the building footprint (-side * tan)
+                    float hx = lx - tanX * (side * 6.5f);
+                    float hz = lz - tanZ * (side * 6.5f);
+                    if (obs.World.IsPointBlocked(hx, hz, pad))
+                    {
+                        continue; // still beside the building's side wall; keep marching to rear corner
+                    }
+
+                    // Verify building actually sits ahead of Hold (between Hold and interestPos) so Hold is genuinely concealed
+                    float hToIntX = interestX - hx;
+                    float hToIntZ = interestZ - hz;
+                    float hLen = MathF.Sqrt(hToIntX * hToIntX + hToIntZ * hToIntZ);
+                    if (hLen < 14f || hLen > sensorCap)
+                    {
+                        break;
+                    }
+                    hToIntX /= hLen;
+                    hToIntZ /= hLen;
+
+                    bool wallAhead = obs.World.IsPointBlocked(hx + hToIntX * 5.0f, hz + hToIntZ * 5.0f, 0.8f) ||
+                                     obs.World.IsPointBlocked(hx + hToIntX * 9.0f, hz + hToIntZ * 9.0f, 0.8f);
+                    if (!wallAhead)
+                    {
+                        continue;
+                    }
+
+                    // Check Hold & Peek validity and clear 2D lane from Peek to interestPos
+                    float hsdx = hx - selfX;
+                    float hsdz = hz - selfZ;
+                    float distFromSelfSq = hsdx * hsdx + hsdz * hsdz;
+                    float psdx = lx - selfX;
+                    float psdz = lz - selfZ;
+                    if (distFromSelfSq > sensorCapSq || psdx * psdx + psdz * psdz > sensorCapSq)
+                    {
+                        break;
+                    }
+                    if (!TryEvaluateCoverCandidate(
+                        in obs, hx, hz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.72f,
+                        out _, out _, out float holdEyeY, out float holdNy))
+                    {
+                        break;
+                    }
+                    if (!TryEvaluateCoverCandidate(
+                        in obs, lx, lz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.72f,
+                        out _, out _, out float peekEyeY, out _))
+                    {
+                        break;
+                    }
+                    if (obs.World.IsPointBlocked((hx + lx) * 0.5f, (hz + lz) * 0.5f, pad * 0.55f))
+                    {
+                        break;
+                    }
+                    if (!HasClear2DBuildingLane(obs.World, lx, lz, interestX, interestZ))
+                    {
+                        break;
+                    }
+
+                    // Hug the building corner tightly so Hold gains direct ±6m lateral wall adjacency when space permits
+                    bool latCover = HasLateralCoverAdjacency(obs.World, hx, hz, hToIntX, hToIntZ, 6f);
+                    if (!latCover)
+                    {
+                        for (int n = 0; n < nudgeFwd.Length; n++)
+                        {
+                            float nhx = hx + hToIntX * nudgeFwd[n] - tanX * (side * nudgeIn[n]);
+                            float nhz = hz + hToIntZ * nudgeFwd[n] - tanZ * (side * nudgeIn[n]);
+                            float stepDistSq = (nhx - lx) * (nhx - lx) + (nhz - lz) * (nhz - lz);
+                            if (stepDistSq > 8.6f * 8.6f) continue;
+                            if (!TryEvaluateCoverCandidate(in obs, nhx, nhz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.72f,
+                                    out _, out _, out float nHoldEyeY, out float nHoldNy))
+                            {
+                                continue;
+                            }
+                            if (obs.World.IsPointBlocked((nhx + lx) * 0.5f, (nhz + lz) * 0.5f, pad * 0.55f))
+                            {
+                                continue;
+                            }
+                            float nToIx = interestX - nhx;
+                            float nToIz = interestZ - nhz;
+                            float nLen = MathF.Sqrt(nToIx * nToIx + nToIz * nToIz);
+                            if (nLen > 12f && HasLateralCoverAdjacency(obs.World, nhx, nhz, nToIx / nLen, nToIz / nLen, 6f))
+                            {
+                                hx = nhx;
+                                hz = nhz;
+                                holdEyeY = nHoldEyeY;
+                                holdNy = nHoldNy;
+                                latCover = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    float distFromSelf = MathF.Sqrt(distFromSelfSq);
+                    float rangeErr = MathF.Abs(hLen - prefR);
+                    float preScore = 16.0f + (latCover ? 14.0f : 0f) + holdNy * 0.8f - distFromSelf * 0.012f - rangeErr * 0.015f;
+
+                    var cand = new AmbushPreCandidate
+                    {
+                        HoldX = hx,
+                        HoldZ = hz,
+                        HoldEyeY = holdEyeY,
+                        PeekX = lx,
+                        PeekZ = lz,
+                        PeekEyeY = peekEyeY,
+                        PreScore = preScore,
+                        HasLateralCover = latCover
+                    };
+                    InsertAmbushCandidate(top, ref topCount, in cand);
+                    break;
+                }
+            }
+        }
+
+        private static void ConsiderAmbushCornerFromOpenPeek(
+            in BotObservation obs,
+            float px,
+            float pz,
+            float selfX,
+            float selfZ,
+            float interestX,
+            float interestZ,
+            float prefR,
+            float pad,
+            float safeLimitSq,
+            float clampedEyeOffset,
+            float sensorCap,
+            float sensorCapSq,
+            Span<AmbushPreCandidate> top,
+            ref int topCount)
+        {
+            float psdx = px - selfX;
+            float psdz = pz - selfZ;
+            if (psdx * psdx + psdz * psdz > sensorCapSq)
+            {
+                return;
+            }
+            if (!TryEvaluateCoverCandidate(
+                in obs, px, pz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.72f,
+                out _, out _, out float peekEyeY, out _))
+            {
+                return;
+            }
+
+            float toIntX = interestX - px;
+            float toIntZ = interestZ - pz;
+            float toIntLen = MathF.Sqrt(toIntX * toIntX + toIntZ * toIntZ);
+            if (toIntLen < 16f || toIntLen > sensorCap)
+            {
+                return;
+            }
+            if (!HasClear2DBuildingLane(obs.World, px, pz, interestX, interestZ))
+            {
+                return;
+            }
+
+            toIntX /= toIntLen;
+            toIntZ /= toIntLen;
+            float orthoX = toIntZ;
+            float orthoZ = -toIntX;
+
+            // Detect building/cover wall alongside this open firing lane (left or right)
+            bool leftWall = obs.World.IsPointBlocked(px + orthoX * 5.5f, pz + orthoZ * 5.5f, 0.7f) ||
+                            obs.World.IsPointBlocked(px + orthoX * 9.0f, pz + orthoZ * 9.0f, 0.7f);
+            bool rightWall = obs.World.IsPointBlocked(px - orthoX * 5.5f, pz - orthoZ * 5.5f, 0.7f) ||
+                             obs.World.IsPointBlocked(px - orthoX * 9.0f, pz - orthoZ * 9.0f, 0.7f);
+            if (!leftWall && !rightWall)
+            {
+                return;
+            }
+
+            // March backward along the adjacent wall (-toInt) until the wall ends -> exact rear building corner!
+            // Then Hold sits tucked behind the rear corner and Peek steps <= 8.5m laterally back into the open street.
+            for (int side = -1; side <= 1; side += 2)
+            {
+                if (side > 0 && !leftWall) continue;
+                if (side < 0 && !rightWall) continue;
+
+                float wallLat = obs.World.IsPointBlocked(px + orthoX * (side * 5.5f), pz + orthoZ * (side * 5.5f), 0.7f)
+                    ? 6.2f
+                    : 8.2f;
+
+                for (int step = 1; step <= 6; step++)
+                {
+                    float back = step * 4.0f;
+                    float laneX = px - toIntX * back;
+                    float laneZ = pz - toIntZ * back;
+                    float hx = laneX + orthoX * (side * wallLat);
+                    float hz = laneZ + orthoZ * (side * wallLat);
+
+                    if (obs.World.IsPointBlocked(hx, hz, pad))
+                    {
+                        continue; // still beside the wall body; keep marching to the rear corner
+                    }
+
+                    // Found the open space immediately behind the building's rear corner!
+                    float hsdx = hx - selfX;
+                    float hsdz = hz - selfZ;
+                    float distFromSelfSq = hsdx * hsdx + hsdz * hsdz;
+                    if (distFromSelfSq > sensorCapSq)
+                    {
+                        break;
+                    }
+                    if (!TryEvaluateCoverCandidate(
+                        in obs, hx, hz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.72f,
+                        out _, out _, out float holdEyeY, out float holdNy))
+                    {
+                        break;
+                    }
+
+                    // Peek steps back out into the open street (<= 8.5m from Hold)
+                    float peekX = laneX;
+                    float peekZ = laneZ;
+                    if (!TryEvaluateCoverCandidate(
+                        in obs, peekX, peekZ, pad, safeLimitSq, clampedEyeOffset, minNy: 0.72f,
+                        out _, out _, out float cornerPeekEyeY, out _))
+                    {
+                        break;
+                    }
+                    if (obs.World.IsPointBlocked((hx + peekX) * 0.5f, (hz + peekZ) * 0.5f, pad * 0.55f))
+                    {
+                        break;
+                    }
+
+                    float hToIntX = interestX - hx;
+                    float hToIntZ = interestZ - hz;
+                    float hLen = MathF.Sqrt(hToIntX * hToIntX + hToIntZ * hToIntZ);
+                    if (hLen < 14f) break;
+                    hToIntX /= hLen;
+                    hToIntZ /= hLen;
+
+                    // Prefer corners where Hold also has lateral wall adjacency (true L/corner cover)
+                    bool latCover = HasLateralCoverAdjacency(obs.World, hx, hz, hToIntX, hToIntZ, 6f);
+                    float distFromSelf = MathF.Sqrt(distFromSelfSq);
+                    float rangeErr = MathF.Abs(hLen - prefR);
+                    float preScore = 14.0f + (latCover ? 6.0f : 0f) + holdNy * 0.8f - distFromSelf * 0.012f - rangeErr * 0.015f;
+
+                    var cand = new AmbushPreCandidate
+                    {
+                        HoldX = hx,
+                        HoldZ = hz,
+                        HoldEyeY = holdEyeY,
+                        PeekX = peekX,
+                        PeekZ = peekZ,
+                        PeekEyeY = cornerPeekEyeY,
+                        PreScore = preScore,
+                        HasLateralCover = latCover
+                    };
+                    InsertAmbushCandidate(top, ref topCount, in cand);
+                    break;
+                }
+            }
+        }
+
+        private static void ConsiderAmbushHoldCandidate(
+            in BotObservation obs,
+            float hx,
+            float hz,
+            float selfX,
+            float selfZ,
+            float interestX,
+            float interestZ,
+            float prefR,
+            float pad,
+            float safeLimitSq,
+            float clampedEyeOffset,
+            float sensorCap,
+            float sensorCapSq,
+            Span<AmbushPreCandidate> top,
+            ref int topCount)
+        {
+            float sdx = hx - selfX;
+            float sdz = hz - selfZ;
+            float distFromSelfSq = sdx * sdx + sdz * sdz;
+            if (distFromSelfSq > sensorCapSq)
+            {
+                return;
+            }
+
+            if (!TryEvaluateCoverCandidate(
+                in obs, hx, hz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.72f,
+                out _, out float holdGroundY, out float holdEyeY, out float holdNy))
+            {
+                return;
+            }
+
+            if (distFromSelfSq > 22f * 22f)
+            {
+                float m1x = selfX + sdx * 0.40f;
+                float m1z = selfZ + sdz * 0.40f;
+                float m2x = selfX + sdx * 0.75f;
+                float m2z = selfZ + sdz * 0.75f;
+                if (obs.World.SampleTerrainNormal(m1x, m1z).Ny < 0.70f ||
+                    obs.World.SampleTerrainNormal(m2x, m2z).Ny < 0.70f)
+                {
+                    return;
+                }
+            }
+
+            float toIntX = interestX - hx;
+            float toIntZ = interestZ - hz;
+            float toIntLen = MathF.Sqrt(toIntX * toIntX + toIntZ * toIntZ);
+            if (toIntLen < 16f || toIntLen > sensorCap)
+            {
+                return;
+            }
+            toIntX /= toIntLen;
+            toIntZ /= toIntLen;
+            float orthoX = toIntZ;
+            float orthoZ = -toIntX;
+
+            bool leftBlocked = obs.World.IsPointBlocked(hx + orthoX * 6f, hz + orthoZ * 6f, 0.8f);
+            bool rightBlocked = obs.World.IsPointBlocked(hx - orthoX * 6f, hz - orthoZ * 6f, 0.8f);
+            bool hasLatCover = leftBlocked || rightBlocked;
+            bool fwdBlocked = obs.World.IsPointBlocked(hx + toIntX * 6.5f, hz + toIntZ * 6.5f, 0.7f) ||
+                              obs.World.IsPointBlocked(hx + toIntX * 10.5f, hz + toIntZ * 10.5f, 0.7f);
+
+            bool foundPeek = false;
+            float bestPx = hx;
+            float bestPz = hz;
+            float bestPeekEyeY = holdEyeY;
+            float coverBonus = 0f;
+
+            // Case A: Urban / cover-box corner
+            if (hasLatCover || fwdBlocked)
+            {
+                float prefSide = leftBlocked && !rightBlocked ? -1f : (rightBlocked && !leftBlocked ? 1f : 1f);
+                ReadOnlySpan<float> sideMults = stackalloc float[] { prefSide, -prefSide, prefSide, -prefSide };
+                ReadOnlySpan<float> latDists = stackalloc float[] { 7.5f, 7.5f, 7.0f, 7.0f };
+                ReadOnlySpan<float> fwdDists = stackalloc float[] { 0f, 0f, 4.2f, 4.2f };
+
+                for (int p = 0; p < 4; p++)
+                {
+                    float px = hx + orthoX * (sideMults[p] * latDists[p]) + toIntX * fwdDists[p];
+                    float pz = hz + orthoZ * (sideMults[p] * latDists[p]) + toIntZ * fwdDists[p];
+                    float psdx = px - selfX;
+                    float psdz = pz - selfZ;
+                    if (psdx * psdx + psdz * psdz > sensorCapSq)
+                    {
+                        continue;
+                    }
+                    if (!TryEvaluateCoverCandidate(
+                        in obs, px, pz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.72f,
+                        out _, out _, out float peekEyeY, out _))
+                    {
+                        continue;
+                    }
+                    float midX = (hx + px) * 0.5f;
+                    float midZ = (hz + pz) * 0.5f;
+                    if (obs.World.IsPointBlocked(midX, midZ, pad * 0.65f))
+                    {
+                        continue;
+                    }
+
+                    bool peekFwdClear = HasClear2DBuildingLane(obs.World, px, pz, interestX, interestZ);
+                    float candCover = (hasLatCover ? 4.2f : 1.5f) +
+                                      (fwdBlocked ? 3.0f : 0f) +
+                                      (leftBlocked ^ rightBlocked ? 2.2f : 0f) +
+                                      (peekFwdClear ? 6.5f : -4.0f);
+                    if (!foundPeek || candCover > coverBonus)
+                    {
+                        foundPeek = true;
+                        bestPx = px;
+                        bestPz = pz;
+                        bestPeekEyeY = peekEyeY;
+                        coverBonus = candCover;
+                    }
+                }
+            }
+
+            // Case B: Reverse slope (Desert ridge / road berm)
+            if (!foundPeek)
+            {
+                float aheadH = obs.World.SampleTerrainHeight(hx + toIntX * 14f, hz + toIntZ * 14f);
+                if (aheadH - holdGroundY >= 1.5f)
+                {
+                    float px = hx + toIntX * 8.5f;
+                    float pz = hz + toIntZ * 8.5f;
+                    float psdx = px - selfX;
+                    float psdz = pz - selfZ;
+                    if (psdx * psdx + psdz * psdz <= sensorCapSq &&
+                        TryEvaluateCoverCandidate(
+                            in obs, px, pz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.72f,
+                            out _, out _, out float peekEyeY, out _))
+                    {
+                        foundPeek = true;
+                        bestPx = px;
+                        bestPz = pz;
+                        bestPeekEyeY = peekEyeY;
+                        coverBonus = 2.4f + MathF.Min(3.0f, (aheadH - holdGroundY) * 0.65f) - holdGroundY * 0.25f;
+                    }
+                }
+            }
+
+            if (!foundPeek)
+            {
+                return;
+            }
+
+            float distFromSelf = MathF.Sqrt(distFromSelfSq);
+            float rangeErr = MathF.Abs(toIntLen - prefR);
+            float preScore = coverBonus + holdNy * 0.8f - distFromSelf * 0.012f - rangeErr * 0.015f;
+
+            var cand = new AmbushPreCandidate
+            {
+                HoldX = hx,
+                HoldZ = hz,
+                HoldEyeY = holdEyeY,
+                PeekX = bestPx,
+                PeekZ = bestPz,
+                PeekEyeY = bestPeekEyeY,
+                PreScore = preScore,
+                HasLateralCover = hasLatCover
+            };
+            InsertAmbushCandidate(top, ref topCount, in cand);
+        }
+
+        public static bool TryFindStealthAmbushSpot(
+            in BotObservation obs,
+            Vector3 interestPos,
+            float preferredAmbushRange,
+            out StealthAmbushSpot spot,
+            float ringMarginBuffer = 16f)
+        {
+            spot = default;
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float eyeOffset = MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis) -
+                              obs.World.SampleTerrainHeight(selfX, selfZ);
+            float clampedEyeOffset = Math.Clamp(eyeOffset, 1.6f, 6.0f);
+            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 0.75f;
+            float safeLimit = ResolveAllowedRingLimit(in obs, ringMarginBuffer);
+            float safeLimitSq = safeLimit * safeLimit;
+            float sensorCap = MathF.Min(obs.World.MaxSensorRangeMeters - 8f, 380f);
+            if (sensorCap < 30f)
+            {
+                return false;
+            }
+            float sensorCapSq = sensorCap * sensorCap;
+
+            float intGroundY = obs.World.SampleTerrainHeight(interestPos.X, interestPos.Z);
+            float interestEyeY = float.IsFinite(interestPos.Y) && interestPos.Y > intGroundY + 0.5f
+                ? interestPos.Y
+                : intGroundY + 2.4f;
+
+            float toSelfX = selfX - interestPos.X;
+            float toSelfZ = selfZ - interestPos.Z;
+            float distSelfToInt = MathF.Sqrt(toSelfX * toSelfX + toSelfZ * toSelfZ);
+            float baseAngle = distSelfToInt > 1f
+                ? MathF.Atan2(toSelfZ, toSelfX)
+                : MathF.Atan2(selfZ - obs.Match.SafeRingCenterZ, selfX - obs.Match.SafeRingCenterX);
+
+            float prefR = Math.Clamp(preferredAmbushRange, 28f, 130f);
+            ReadOnlySpan<float> sectorAzimuths = stackalloc float[] { 0f, 0.22f, -0.22f, 0.45f, -0.45f, 0.72f, -0.72f, 1.05f, -1.05f, 1.45f, -1.45f };
+            ReadOnlySpan<float> sectorRadii = stackalloc float[] { MathF.Max(26f, prefR * 0.48f), prefR * 0.72f, prefR, prefR * 1.25f };
+
+            const int MaxPreCandidates = 10;
+            Span<AmbushPreCandidate> top = stackalloc AmbushPreCandidate[MaxPreCandidates];
+            int topCount = 0;
+
+            // Sample sector arcs around interestPos:
+            // - Open points with a clear lane to interestPos probe adjacent building walls to tuck a concealed corner Hold behind them.
+            // - Blocked building hits snap outward along the tangent to locate the building's real corner.
+            for (int rIdx = 0; rIdx < sectorRadii.Length; rIdx++)
+            {
+                float r = sectorRadii[rIdx];
+                for (int aIdx = 0; aIdx < sectorAzimuths.Length; aIdx++)
+                {
+                    float ang = baseAngle + sectorAzimuths[aIdx];
+                    float cx = interestPos.X + MathF.Cos(ang) * r;
+                    float cz = interestPos.Z + MathF.Sin(ang) * r;
+                    if (obs.World.IsPointBlocked(cx, cz, pad))
+                    {
+                        ConsiderBuildingCornerFromBlockedHit(
+                            in obs, cx, cz, MathF.Cos(ang), MathF.Sin(ang),
+                            selfX, selfZ, interestPos.X, interestPos.Z,
+                            prefR, pad, safeLimitSq, clampedEyeOffset, sensorCap, sensorCapSq,
+                            top, ref topCount);
+                    }
+                    else
+                    {
+                        ConsiderAmbushCornerFromOpenPeek(
+                            in obs, cx, cz,
+                            selfX, selfZ, interestPos.X, interestPos.Z,
+                            prefR, pad, safeLimitSq, clampedEyeOffset, sensorCap, sensorCapSq,
+                            top, ref topCount);
+                        ConsiderAmbushHoldCandidate(
+                            in obs, cx, cz,
+                            selfX, selfZ, interestPos.X, interestPos.Z,
+                            prefR, pad, safeLimitSq, clampedEyeOffset, sensorCap, sensorCapSq,
+                            top, ref topCount);
+                    }
+                }
+            }
+
+            // Also sample local neighborhood around self so nearby corners are never missed
+            if (distSelfToInt > 24f)
+            {
+                float towardIntYaw = MathF.Atan2(interestPos.X - selfX, interestPos.Z - selfZ);
+                ReadOnlySpan<float> localR = stackalloc float[] { 16f, 34f };
+                ReadOnlySpan<float> localA = stackalloc float[] { 0f, 0.55f, -0.55f, 1.15f, -1.15f };
+                for (int rIdx = 0; rIdx < localR.Length; rIdx++)
+                {
+                    for (int aIdx = 0; aIdx < localA.Length; aIdx++)
+                    {
+                        float yaw = MatchRules.NormalizeAngle(towardIntYaw + localA[aIdx]);
+                        ConsiderAmbushHoldCandidate(
+                            in obs,
+                            selfX + MathF.Sin(yaw) * localR[rIdx],
+                            selfZ + MathF.Cos(yaw) * localR[rIdx],
+                            selfX, selfZ,
+                            interestPos.X, interestPos.Z,
+                            prefR, pad, safeLimitSq, clampedEyeOffset, sensorCap, sensorCapSq,
+                            top, ref topCount);
+                    }
+                }
+            }
+
+            if (topCount == 0)
+            {
+                return false;
+            }
+
+            // Sort top candidates descending by PreScore (insertion sort on <= 5 elements)
+            for (int i = 1; i < topCount; i++)
+            {
+                var key = top[i];
+                int j = i - 1;
+                while (j >= 0 && top[j].PreScore < key.PreScore)
+                {
+                    top[j + 1] = top[j];
+                    j--;
+                }
+                top[j + 1] = key;
+            }
+
+            // Optional watched contender for cross-angle flank bonus & concealment check
+            Vector3? watchedPos = null;
+            Vector3 watchedVel = Vector3.Zero;
+            if (obs.VisibleContenders.Length > 0)
+            {
+                ref readonly var closestFoe = ref obs.VisibleContenders[0];
+                watchedPos = closestFoe.AimPosition;
+                watchedVel = closestFoe.Velocity;
+            }
+
+            // Spend at most 10 LOS/raycast probes across the top pre-ranked candidates
+            int losProbes = 0;
+            bool foundStrict = false;
+            float bestFinalScore = float.NegativeInfinity;
+            StealthAmbushSpot bestSpot = default;
+
+            for (int i = 0; i < topCount && losProbes < 10; i++)
+            {
+                ref readonly var c = ref top[i];
+
+                // Probe 1: Hold concealment from interestPos
+                losProbes++;
+                bool holdExposed = obs.World.HasLineOfSight(c.HoldX, c.HoldEyeY, c.HoldZ, interestPos.X, interestEyeY, interestPos.Z);
+                if (holdExposed)
+                {
+                    continue;
+                }
+
+                // Probe 2: Clean firing lane from peek spot
+                if (losProbes >= 10)
+                {
+                    break;
+                }
+                losProbes++;
+                bool peekHasLos = obs.World.HasLineOfSight(c.PeekX, c.PeekEyeY, c.PeekZ, interestPos.X, interestEyeY, interestPos.Z);
+                if (!peekHasLos)
+                {
+                    continue;
+                }
+
+                float finalScore = c.PreScore + 3.5f + 4.0f + (c.HasLateralCover ? 8.0f : 0f);
+
+                // Optional secondary concealment check & flank crossfire angle against watched contender
+                if (watchedPos.HasValue)
+                {
+                    Vector3 wp = watchedPos.Value;
+                    if (Vector3.DistanceSquared(wp, interestPos) > 16f && losProbes < 10)
+                    {
+                        losProbes++;
+                        if (!obs.World.HasLineOfSight(c.HoldX, c.HoldEyeY, c.HoldZ, wp.X, wp.Y, wp.Z))
+                        {
+                            finalScore += 1.5f;
+                        }
+                        else
+                        {
+                            finalScore -= 2.5f;
+                        }
+                    }
+
+                    float vLenSq = watchedVel.X * watchedVel.X + watchedVel.Z * watchedVel.Z;
+                    if (vLenSq > 1.0f)
+                    {
+                        float invV = 1f / MathF.Sqrt(vLenSq);
+                        float hToIx = interestPos.X - c.HoldX;
+                        float hToIz = interestPos.Z - c.HoldZ;
+                        float hLen = MathF.Sqrt(hToIx * hToIx + hToIz * hToIz);
+                        if (hLen > 1f)
+                        {
+                            float cosCross = MathF.Abs((hToIx * watchedVel.X + hToIz * watchedVel.Z) * invV / hLen);
+                            if (cosCross < 0.65f)
+                            {
+                                finalScore += 1.6f;
+                            }
+                        }
+                    }
+                }
+
+                if (finalScore > bestFinalScore)
+                {
+                    bestFinalScore = finalScore;
+                    bestSpot = new StealthAmbushSpot(
+                        HoldX: c.HoldX,
+                        HoldZ: c.HoldZ,
+                        PeekX: c.PeekX,
+                        PeekZ: c.PeekZ,
+                        LaneAimX: interestPos.X,
+                        LaneAimZ: interestPos.Z,
+                        Score: finalScore);
+                    foundStrict = true;
+                }
+            }
+
+            if (foundStrict)
+            {
+                spot = bestSpot;
+                return true;
+            }
+            return false;
+        }
+
+        public static (float WaypointX, float WaypointZ, bool IsExposed) SelectOccludedApproachWaypoint(
+            in BotObservation obs,
+            float goalX,
+            float goalZ,
+            float lookaheadM = 30f)
+        {
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float toGoalX = goalX - selfX;
+            float toGoalZ = goalZ - selfZ;
+            float distToGoal = MathF.Sqrt(toGoalX * toGoalX + toGoalZ * toGoalZ);
+            if (distToGoal < 2.0f)
+            {
+                return (goalX, goalZ, false);
+            }
+
+            float dirGoalX = toGoalX / distToGoal;
+            float dirGoalZ = toGoalZ / distToGoal;
+            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 0.75f;
+            float safeLimit = ResolveAllowedRingLimit(in obs, ringMarginBuffer: 12f);
+            float safeLimitSq = safeLimit * safeLimit;
+            float eyeOffset = Math.Clamp(
+                MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis) - obs.World.SampleTerrainHeight(selfX, selfZ),
+                1.6f,
+                6.0f);
+            float sensorCap = MathF.Min(obs.World.MaxSensorRangeMeters - 6f, 360f);
+            float sensorCapSq = sensorCap * sensorCap;
+
+            // Gather up to 2 highest-priority threats to stay occluded from
+            Span<Vector3> threats = stackalloc Vector3[2];
+            int threatCount = 0;
+
+            float bestD0 = float.PositiveInfinity;
+            float bestD1 = float.PositiveInfinity;
+            for (int i = 0; i < obs.VisibleContenders.Length; i++)
+            {
+                ref readonly var foe = ref obs.VisibleContenders[i];
+                float d2 = (foe.Position.X - selfX) * (foe.Position.X - selfX) +
+                           (foe.Position.Z - selfZ) * (foe.Position.Z - selfZ);
+                if (d2 > sensorCapSq)
+                {
+                    continue;
+                }
+                if (d2 < bestD0)
+                {
+                    if (threatCount >= 1)
+                    {
+                        threats[1] = threats[0];
+                        bestD1 = bestD0;
+                        threatCount = 2;
+                    }
+                    else
+                    {
+                        threatCount = 1;
+                    }
+                    threats[0] = foe.AimPosition;
+                    bestD0 = d2;
+                }
+                else if (d2 < bestD1)
+                {
+                    threats[1] = foe.AimPosition;
+                    bestD1 = d2;
+                    threatCount = 2;
+                }
+            }
+
+            if (threatCount == 0)
+            {
+                for (int i = 0; i < obs.RadarGhosts.Length && threatCount < 2; i++)
+                {
+                    ref readonly var g = ref obs.RadarGhosts[i];
+                    if (g.IsSpectator)
+                    {
+                        continue;
+                    }
+                    float d2 = (g.LastSeenX - selfX) * (g.LastSeenX - selfX) +
+                               (g.LastSeenZ - selfZ) * (g.LastSeenZ - selfZ);
+                    if (d2 <= sensorCapSq)
+                    {
+                        float gy = obs.World.SampleTerrainHeight(g.LastSeenX, g.LastSeenZ) + 2.4f;
+                        threats[threatCount++] = new Vector3(g.LastSeenX, gy, g.LastSeenZ);
+                    }
+                }
+            }
+
+            if (threatCount == 0)
+            {
+                for (int i = 0; i < obs.GunfirePings.Length && threatCount < 1; i++)
+                {
+                    ref readonly var p = ref obs.GunfirePings[i];
+                    if (p.AgeSeconds > 6.0f)
+                    {
+                        continue;
+                    }
+                    float d2 = (p.X - selfX) * (p.X - selfX) + (p.Z - selfZ) * (p.Z - selfZ);
+                    if (d2 <= sensorCapSq)
+                    {
+                        float py = obs.World.SampleTerrainHeight(p.X, p.Z) + 2.4f;
+                        threats[threatCount++] = new Vector3(p.X, py, p.Z);
+                    }
+                }
+            }
+
+            float step = MathF.Min(MathF.Max(8f, lookaheadM), distToGoal);
+            ReadOnlySpan<float> headingOffsets = stackalloc float[] { 0f, 0.52f, -0.52f, 1.05f, -1.05f };
+
+            float bestX = goalX;
+            float bestZ = goalZ;
+            bool bestExposed = false;
+            float bestScore = float.NegativeInfinity;
+            bool foundAny = false;
+            int losProbes = 0;
+
+            for (int i = 0; i < headingOffsets.Length; i++)
+            {
+                float c = MathF.Cos(headingOffsets[i]);
+                float s = MathF.Sin(headingOffsets[i]);
+                float candDirX = dirGoalX * c - dirGoalZ * s;
+                float candDirZ = dirGoalX * s + dirGoalZ * c;
+
+                float wx = selfX + candDirX * step;
+                float wz = selfZ + candDirZ * step;
+                bool valid = TryEvaluateCoverCandidate(
+                    in obs, wx, wz, pad, safeLimitSq, eyeOffset, minNy: 0.72f,
+                    out _, out float groundY, out float eyeY, out _) &&
+                    !obs.World.IsPointBlocked((selfX + wx) * 0.5f, (selfZ + wz) * 0.5f, pad * 0.7f);
+
+                if (!valid && step > 14f)
+                {
+                    float shortStep = step * 0.55f;
+                    wx = selfX + candDirX * shortStep;
+                    wz = selfZ + candDirZ * shortStep;
+                    valid = TryEvaluateCoverCandidate(
+                        in obs, wx, wz, pad, safeLimitSq, eyeOffset, minNy: 0.72f,
+                        out _, out groundY, out eyeY, out _) &&
+                        !obs.World.IsPointBlocked((selfX + wx) * 0.5f, (selfZ + wz) * 0.5f, pad * 0.7f);
+                }
+
+                if (!valid)
+                {
+                    continue;
+                }
+
+                float progress = (candDirX * dirGoalX + candDirZ * dirGoalZ) * (threatCount > 0 ? 2.2f : 4.2f);
+                float wallStealth = HasLateralCoverAdjacency(obs.World, wx, wz, candDirX, candDirZ, 7f) ? 1.2f : 0f;
+
+                float orthoX = candDirZ;
+                float orthoZ = -candDirX;
+                float hL = obs.World.SampleTerrainHeight(wx + orthoX * 10f, wz + orthoZ * 10f);
+                float hR = obs.World.SampleTerrainHeight(wx - orthoX * 10f, wz - orthoZ * 10f);
+                float avgNeighborH = 0.5f * (hL + hR);
+                float reverseSlopeBonus = 0.08f * Math.Clamp(avgNeighborH - groundY, 0f, 6f);
+
+                bool exposed = false;
+                if (threatCount > 0 && losProbes < 5)
+                {
+                    losProbes++;
+                    Vector3 t0 = threats[0];
+                    if (obs.World.HasLineOfSight(wx, eyeY, wz, t0.X, t0.Y, t0.Z))
+                    {
+                        exposed = true;
+                    }
+                    else if (threatCount > 1 && losProbes < 5 && i < 3)
+                    {
+                        losProbes++;
+                        Vector3 t1 = threats[1];
+                        if (obs.World.HasLineOfSight(wx, eyeY, wz, t1.X, t1.Y, t1.Z))
+                        {
+                            exposed = true;
+                        }
+                    }
+                }
+
+                float score = progress + wallStealth + reverseSlopeBonus + (exposed ? -6.0f : 0f);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestX = wx;
+                    bestZ = wz;
+                    bestExposed = exposed;
+                    foundAny = true;
+                }
+            }
+
+            if (!foundAny)
+            {
+                return (goalX, goalZ, false);
+            }
+            return (bestX, bestZ, bestExposed);
+        }
+
+        private struct OverwatchCandidate
+        {
+            public float X;
+            public float Z;
+            public float EyeY;
+            public float InX;
+            public float InZ;
+            public float ElevScore;
+        }
+
+        public static bool TryFindOverwatchPerch(
+            in BotObservation obs,
+            float sectorAngle,
+            out float perchX,
+            out float perchZ)
+        {
+            float fallbackR = obs.Match.SafeRingRadius + (obs.Spectator?.RingOffset ?? 28f);
+            float maxBound = MathF.Max(40f, obs.Match.ArenaHalfExtent - 18f);
+            perchX = Math.Clamp(obs.Match.SafeRingCenterX + MathF.Cos(sectorAngle) * fallbackR, -maxBound, maxBound);
+            perchZ = Math.Clamp(obs.Match.SafeRingCenterZ + MathF.Sin(sectorAngle) * fallbackR, -maxBound, maxBound);
+
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float eyeOffset = Math.Clamp(
+                MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis) - obs.World.SampleTerrainHeight(selfX, selfZ),
+                1.6f,
+                6.0f);
+            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
+            float sensorLimit = MathF.Max(60f, obs.World.MaxSensorRangeMeters - 6f);
+            float sensorLimitSq = sensorLimit * sensorLimit;
+
+            ReadOnlySpan<float> azOffsets = stackalloc float[] { 0f, 0.08f, -0.08f, 0.16f, -0.16f };
+            ReadOnlySpan<float> radii = stackalloc float[]
+            {
+                obs.Match.SafeRingRadius + 18f,
+                obs.Match.SafeRingRadius + 44f,
+                obs.Match.SafeRingRadius + 70f
+            };
+
+            Span<OverwatchCandidate> cands = stackalloc OverwatchCandidate[15];
+            int count = 0;
+
+            for (int a = 0; a < azOffsets.Length; a++)
+            {
+                float ang = sectorAngle + azOffsets[a];
+                float cosA = MathF.Cos(ang);
+                float sinA = MathF.Sin(ang);
+
+                for (int r = 0; r < radii.Length; r++)
+                {
+                    float cx = Math.Clamp(obs.Match.SafeRingCenterX + cosA * radii[r], -maxBound, maxBound);
+                    float cz = Math.Clamp(obs.Match.SafeRingCenterZ + sinA * radii[r], -maxBound, maxBound);
+
+                    if (!TryEvaluateCoverCandidate(
+                        in obs, cx, cz, pad, float.PositiveInfinity, eyeOffset, minNy: 0.78f,
+                        out _, out float hHere, out float eyeY, out _))
+                    {
+                        continue;
+                    }
+
+                    // Reject perches isolated behind sheer unscalable cliff faces (e.g. tall Desert mesas)
+                    float m1x = selfX + (cx - selfX) * 0.35f;
+                    float m1z = selfZ + (cz - selfZ) * 0.35f;
+                    float m2x = selfX + (cx - selfX) * 0.70f;
+                    float m2z = selfZ + (cz - selfZ) * 0.70f;
+                    if (obs.World.SampleTerrainNormal(m1x, m1z).Ny < 0.72f ||
+                        obs.World.SampleTerrainNormal(m2x, m2z).Ny < 0.72f)
+                    {
+                        continue;
+                    }
+
+                    float toCenterX = obs.Match.SafeRingCenterX - cx;
+                    float toCenterZ = obs.Match.SafeRingCenterZ - cz;
+                    float len = MathF.Sqrt(toCenterX * toCenterX + toCenterZ * toCenterZ);
+                    float inX = len > 1f ? toCenterX / len : -cosA;
+                    float inZ = len > 1f ? toCenterZ / len : -sinA;
+
+                    float hInward = obs.World.SampleTerrainHeight(cx + inX * 26f, cz + inZ * 26f);
+                    float elevScore = hHere * 2.0f + MathF.Max(0f, hHere - hInward) * 1.1f;
+
+                    cands[count++] = new OverwatchCandidate
+                    {
+                        X = cx,
+                        Z = cz,
+                        EyeY = eyeY,
+                        InX = inX,
+                        InZ = inZ,
+                        ElevScore = elevScore
+                    };
+                }
+            }
+
+            if (count == 0)
+            {
+                return false;
+            }
+
+            // Sort descending by elevation score
+            for (int i = 1; i < count; i++)
+            {
+                var key = cands[i];
+                int j = i - 1;
+                while (j >= 0 && cands[j].ElevScore < key.ElevScore)
+                {
+                    cands[j + 1] = cands[j];
+                    j--;
+                }
+                cands[j + 1] = key;
+            }
+
+            // Evaluate real interior sightlines on the top 3..4 elevation candidates (bounded <= 8 probes)
+            int evalCount = Math.Min(count, 4);
+            float bestScore = float.NegativeInfinity;
+            int bestIdx = 0;
+            ReadOnlySpan<float> watchDists = stackalloc float[] { 90f, 180f };
+
+            for (int i = 0; i < evalCount; i++)
+            {
+                ref readonly var c = ref cands[i];
+                float score = c.ElevScore;
+
+                float sdx = c.X - selfX;
+                float sdz = c.Z - selfZ;
+                if (sdx * sdx + sdz * sdz <= sensorLimitSq)
+                {
+                    int clearSightlines = 0;
+                    for (int w = 0; w < watchDists.Length; w++)
+                    {
+                        float wx = c.X + c.InX * watchDists[w];
+                        float wz = c.Z + c.InZ * watchDists[w];
+                        float wdx = wx - selfX;
+                        float wdz = wz - selfZ;
+                        float wd2 = wdx * wdx + wdz * wdz;
+                        if (wd2 > sensorLimitSq)
+                        {
+                            float scale = sensorLimit / MathF.Sqrt(wd2);
+                            wx = selfX + wdx * scale;
+                            wz = selfZ + wdz * scale;
+                        }
+                        float wy = obs.World.SampleTerrainHeight(wx, wz) + 2.5f;
+                        if (obs.World.HasLineOfSight(c.X, c.EyeY, c.Z, wx, wy, wz))
+                        {
+                            clearSightlines++;
+                        }
+                    }
+
+                    if (clearSightlines > 0)
+                    {
+                        score += clearSightlines * 15.0f;
+                    }
+                    else
+                    {
+                        // Strongly penalize blind walled craters / alleys with zero interior sightline
+                        score -= 25.0f;
+                    }
+                }
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestIdx = i;
+                }
+            }
+
+            perchX = cands[bestIdx].X;
+            perchZ = cands[bestIdx].Z;
+            return true;
         }
 
         /// <summary>

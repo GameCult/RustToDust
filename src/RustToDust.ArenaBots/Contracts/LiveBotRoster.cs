@@ -1,5 +1,7 @@
 using System;
 using RustToDust.ArenaBots.Brains;
+using RustToDust.ArenaBots.Brains.Spectators;
+using RustToDust.Core;
 using RustToDust.Core.Bots;
 
 namespace RustToDust.ArenaBots.Contracts
@@ -98,6 +100,12 @@ namespace RustToDust.ArenaBots.Contracts
                 default:
                     throw new ArgumentOutOfRangeException(nameof(tier), tier, "Unsupported BotDifficultyTier.");
             }
+        }
+
+        public static IBotBrain CreateBrainForSpectator(int seed, SpectatorTier tier, int spectatorId)
+        {
+            int specSeed = unchecked((int)SplitMix64((uint)seed, (uint)spectatorId, 0x5EC7u));
+            return new SpectatorBrain(tier, specSeed);
         }
 
         private static int[] BuildMixedRoleTable(int matchSeed, int squadSize, int simpleCount, uint salt)
