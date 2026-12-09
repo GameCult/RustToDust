@@ -1,0 +1,1911 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Numerics;
+using System.Threading;
+using RustToDust.Core;
+using RustToDust.Core.Bots;
+using RustToDust.Net;
+using RustToDust.Ymir;
+using Xunit;
+using Xunit.Abstractions;
+using Ymir.Box3D;
+
+namespace RustToDust.Tests
+{
+    public sealed class MechWeightAndHysteresisTests
+    {
+        private readonly ITestOutputHelper _output;
+
+        public MechWeightAndHysteresisTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
+        private static ArenaSession CreateIsolatedSession(ChassisSpec spec, bool slot0Human = true)
+        {
+            var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: slot0Human, skipInitialDrop: true);
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(i, 500f + i * 18f, 500f, 0f);
+            }
+            var c0 = session.State.Contenders[0];
+            session.SetContenderPose(0, 0f, -60f, 0f);
+            if (!string.Equals(c0.Grid.Spec.Id, spec.Id, StringComparison.Ordinal))
+            {
+                session.State.SpawnChassisDrop(0f, -60f, spec);
+                Assert.True(session.TrySwapNearbyChassis(0), $"Failed to swap slot 0 to {spec.Id}");
+            }
+            if (spec.IsVtol)
+            {
+                c0.TargetHoverAltAgl = 14f;
+                session.SetContenderPose(0, 0f, 0f, 0f);
+            }
+            else
+            {
+                session.SetContenderPose(0, 0f, -60f, 0f);
+            }
+            PinEngineWarm(c0.Grid);
+            return session;
+        }
+
+        private static void PinEngineWarm(ChassisGrid grid)
+        {
+            for (int i = 0; i < grid.Mounted.Count; i++)
+            {
+                var mod = grid.Mounted[i];
+                if (mod.Spec.Kind != HardpointKind.Engine) continue;
+                var hp = grid.FindHardpoint(mod.HardpointId);
+                if (hp is null) continue;
+                float optimal = mod.Spec.OptimalTemp;
+                for (int dy = 0; dy < hp.Height; dy++)
+                {
+                    for (int dx = 0; dx < hp.Width; dx++)
+                    {
+                        if (grid.Spec.IsActive(hp.X + dx, hp.Y + dy))
+                        {
+                            grid.Temperature[hp.X + dx, hp.Y + dy] = optimal;
+                        }
+                    }
+                }
+            }
+        }
+
+        private static bool PumpUntil(ServerMatchHost host, RemoteArenaSession client, Func<bool> predicate, ref long nowMs, int timeoutMs)
+        {
+            int maxSteps = Math.Max(1, timeoutMs / 8);
+            for (int i = 0; i < maxSteps; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+                if (predicate()) return true;
+                Thread.Sleep(1);
+            }
+            return predicate();
+        }
+
+        private sealed class ScriptedParityBotBrain : IBotBrain
+        {
+            private readonly Func<int, ContenderState, BotDecision> _script;
+            private int _tick;
+
+            public ScriptedParityBotBrain(Func<int, ContenderState, BotDecision> script)
+            {
+                _script = script;
+            }
+
+            public string Id => "test.parity.scripted";
+
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
+            {
+                _tick = 0;
+            }
+
+            public BotDecision Decide(in BotObservation obs)
+            {
+                // Unused in direct drive when overridden via DecideForTick; use observation coordinates.
+                var decision = _script(_tick, null!);
+                _tick++;
+                return decision;
+            }
+        }
+
+        [Fact]
+        public void ReversalCommitment_AndStrideCoupling_AcrossWalkersAndGroundDrive()
+        {
+            var walkerSpecs = new[] { Catalog.Kestrel, Catalog.Spectre, Catalog.Paladin };
+            var walkerRevTimes = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var spec in walkerSpecs)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                var ws = session.GetWalkerState(true, c.Id);
+                Assert.NotNull(ws);
+
+                // Phase 1: Accelerate forward for 3.5 s (210 ticks) to steady cruise & measure stride period
+                bool prevLeg0Planted = ws!.Planted[0];
+                var leg0PlantTimes = new List<float>();
+                float t90Fwd = -1f;
+                float targetFwd90 = spec.MaxSpeed * 0.90f;
+
+                for (int t = 0; t < 210; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 1f,
+                        Steer: 0f,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    if (t90Fwd < 0f && c.VelZ >= targetFwd90)
+                    {
+                        t90Fwd = (t + 1) * ArenaSession.FixedDt;
+                    }
+
+                    bool curPlanted = ws.Planted[0];
+                    if (t >= 90 && !prevLeg0Planted && curPlanted)
+                    {
+                        leg0PlantTimes.Add((t + 1) * ArenaSession.FixedDt);
+                    }
+                    prevLeg0Planted = curPlanted;
+                }
+
+                float vSteady = c.VelZ;
+                Assert.True(vSteady >= spec.MaxSpeed * 0.92f, $"{spec.Id}: failed to reach cruise ({vSteady:F2} vs {spec.MaxSpeed:F2})");
+                Assert.True(leg0PlantTimes.Count >= 2, $"{spec.Id}: expected >= 2 stride plant edges during cruise, got {leg0PlantTimes.Count}");
+
+                float strideSum = 0f;
+                for (int i = 1; i < leg0PlantTimes.Count; i++)
+                {
+                    strideSum += leg0PlantTimes[i] - leg0PlantTimes[i - 1];
+                }
+                float stride2x = strideSum / (leg0PlantTimes.Count - 1);
+
+                // Phase 2: Slam full reverse Throttle = -1.0 and measure t0_rev, t90_rev, and plant dwell
+                float t0Rev = -1f;
+                float t90Rev = -1f;
+                bool sawReversalHold = false;
+                float targetRev90 = -0.90f * vSteady;
+
+                for (int t = 0; t < 300; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: -1f,
+                        Steer: 0f,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    if (ws.ReversalHoldTimer > 0f)
+                    {
+                        sawReversalHold = true;
+                    }
+                    if (t0Rev < 0f && c.VelZ <= 0.05f)
+                    {
+                        t0Rev = (t + 1) * ArenaSession.FixedDt;
+                    }
+                    if (t90Rev < 0f && c.VelZ <= targetRev90)
+                    {
+                        t90Rev = (t + 1) * ArenaSession.FixedDt;
+                        break;
+                    }
+                }
+
+                Assert.True(sawReversalHold, $"{spec.Id}: expected zero-cross plant dwell ReversalHoldTimer > 0");
+                Assert.True(t90Rev > 0f, $"{spec.Id}: did not reach -90% steady speed in 5.0 s");
+                float revToStrideRatio = t90Rev / stride2x;
+                walkerRevTimes[spec.Id] = t90Rev;
+
+                _output.WriteLine(
+                    $"[Walker Reversal] {spec.Id,-10} vSteady={vSteady:F2}m/s t90_fwd={t90Fwd:F3}s t0_rev={t0Rev:F3}s " +
+                    $"t90_rev={t90Rev:F3}s stride2x={stride2x:F3}s ratio={revToStrideRatio:F2}x");
+
+                Assert.True(revToStrideRatio >= 1.50f,
+                    $"{spec.Id}: t90_rev/stride2x = {revToStrideRatio:F2}x < 1.50x");
+            }
+
+            Assert.True(walkerRevTimes["kestrel"] >= 0.85f, $"Kestrel t90_rev={walkerRevTimes["kestrel"]:F3}s < 0.85s");
+            Assert.True(walkerRevTimes["spectre"] >= 1.25f, $"Spectre t90_rev={walkerRevTimes["spectre"]:F3}s < 1.25s");
+            Assert.True(walkerRevTimes["paladin"] >= 1.65f, $"Paladin t90_rev={walkerRevTimes["paladin"]:F3}s < 1.65s");
+            Assert.True(walkerRevTimes["paladin"] > walkerRevTimes["spectre"] && walkerRevTimes["spectre"] > walkerRevTimes["kestrel"],
+                $"Expected Paladin ({walkerRevTimes["paladin"]:F3}s) > Spectre ({walkerRevTimes["spectre"]:F3}s) > Kestrel ({walkerRevTimes["kestrel"]:F3}s)");
+
+            // Ground vehicles (Wheeled Jackal & Tracked Anvil)
+            foreach (var spec in new[] { Catalog.Jackal, Catalog.Anvil })
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+
+                for (int t = 0; t < 210; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 1f,
+                        Steer: 0f,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+                }
+
+                float vSteady = c.VelZ;
+                Assert.True(vSteady >= spec.MaxSpeed * 0.65f, $"{spec.Id}: failed forward cruise ({vSteady:F2}m/s)");
+
+                bool sawClutchDwell = false;
+                float t0Rev = -1f;
+                float t90Rev = -1f;
+                float targetRev90 = -0.90f * vSteady;
+
+                for (int t = 0; t < 420; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: -1f,
+                        Steer: 0f,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    if (c.DriveReversalHoldTimer > 0f)
+                    {
+                        sawClutchDwell = true;
+                    }
+                    if (t0Rev < 0f && c.VelZ <= 0.05f)
+                    {
+                        t0Rev = (t + 1) * ArenaSession.FixedDt;
+                    }
+                    if (t90Rev < 0f && c.VelZ <= targetRev90)
+                    {
+                        t90Rev = (t + 1) * ArenaSession.FixedDt;
+                        break;
+                    }
+                }
+
+                _output.WriteLine(
+                    $"[Ground Reversal] {spec.Id,-10} vSteady={vSteady:F2}m/s t0_rev={t0Rev:F3}s t90_rev={t90Rev:F3}s clutchDwell={sawClutchDwell}");
+
+                Assert.True(sawClutchDwell, $"{spec.Id}: expected explicit clutch dwell DriveReversalHoldTimer > 0");
+                Assert.True(t90Rev >= 3.0f, $"{spec.Id}: expected reversal completion >= 3.0s, got {t90Rev:F3}s");
+            }
+        }
+
+        [Fact]
+        public void ZeroSingleTickYawSnap_MassOrderedAcrossAllFourMobilities()
+        {
+            var cases = new (ChassisSpec Spec, float MaxTickDeltaOmega, float MinYawRevSec)[]
+            {
+                (Catalog.Kestrel, 0.65f, 0.30f),
+                (Catalog.Spectre, 0.40f, 0.42f),
+                (Catalog.Paladin, 0.22f, 0.65f),
+                (Catalog.Jackal,  0.65f, 0.35f),
+                (Catalog.Anvil,   0.22f, 0.70f),
+                (Catalog.Hornet,  0.65f, 0.25f),
+                (Catalog.Condor,  0.40f, 0.42f),
+            };
+
+            var yawRevSecById = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var (spec, maxTickDelta, minYawRevSec) in cases)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+
+                // Spin +1.0 steer for 1.5 s (90 ticks)
+                float prevOmega = session.World.View.AngularVelocityY[lane];
+                float maxObservedDelta = 0f;
+                for (int t = 0; t < 90; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 0f,
+                        Steer: 1f,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    float curOmega = session.World.View.AngularVelocityY[lane];
+                    float dOmega = MathF.Abs(curOmega - prevOmega);
+                    if (dOmega > maxObservedDelta) maxObservedDelta = dOmega;
+                    prevOmega = curOmega;
+                }
+
+                float spinOmegaStart = prevOmega;
+                Assert.True(spinOmegaStart < -1.0f, $"{spec.Id}: failed to reach negative angular velocity for Steer=+1 ({spinOmegaStart:F2})");
+                float targetRevOmega = 0.90f * MathF.Abs(spinOmegaStart);
+
+                // Flip Steer = -1.0 for 1.5 s (90 ticks)
+                float yaw0Sec = -1f;
+                float yaw90Sec = -1f;
+                float flipTick0Delta = 0f;
+
+                for (int t = 0; t < 90; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 0f,
+                        Steer: -1f,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    float curOmega = session.World.View.AngularVelocityY[lane];
+                    float dOmega = MathF.Abs(curOmega - prevOmega);
+                    if (t == 0) flipTick0Delta = dOmega;
+                    if (dOmega > maxObservedDelta) maxObservedDelta = dOmega;
+                    prevOmega = curOmega;
+
+                    if (yaw0Sec < 0f && curOmega >= 0f)
+                    {
+                        yaw0Sec = (t + 1) * ArenaSession.FixedDt;
+                    }
+                    if (yaw90Sec < 0f && curOmega >= targetRevOmega)
+                    {
+                        yaw90Sec = (t + 1) * ArenaSession.FixedDt;
+                    }
+                }
+
+                yawRevSecById[spec.Id] = yaw90Sec;
+                _output.WriteLine(
+                    $"[Yaw Inertia] {spec.Id,-10} ({spec.Mobility,-7}, {spec.MassKg,4:F0}kg) startOmega={spinOmegaStart:F2} " +
+                    $"yaw0={yaw0Sec:F3}s yaw90={yaw90Sec:F3}s tick0Delta={flipTick0Delta:F3} maxDelta={maxObservedDelta:F3} (cap={maxTickDelta:F2})");
+
+                Assert.True(maxObservedDelta <= maxTickDelta,
+                    $"{spec.Id}: per-tick angular velocity jump {maxObservedDelta:F3} rad/s > {maxTickDelta:F2} rad/s");
+                Assert.True(yaw90Sec >= minYawRevSec,
+                    $"{spec.Id}: yaw reversal time {yaw90Sec:F3}s < {minYawRevSec:F2}s");
+            }
+
+            Assert.True(yawRevSecById["paladin"] > yawRevSecById["spectre"] && yawRevSecById["spectre"] > yawRevSecById["kestrel"],
+                $"Walkers must be mass-ordered: Paladin={yawRevSecById["paladin"]:F3}s > Spectre={yawRevSecById["spectre"]:F3}s > Kestrel={yawRevSecById["kestrel"]:F3}s");
+            Assert.True(yawRevSecById["anvil"] > yawRevSecById["jackal"],
+                $"Ground must be mass-ordered: Anvil={yawRevSecById["anvil"]:F3}s > Jackal={yawRevSecById["jackal"]:F3}s");
+            Assert.True(yawRevSecById["condor"] > yawRevSecById["hornet"],
+                $"VTOL must be mass-ordered: Condor={yawRevSecById["condor"]:F3}s > Hornet={yawRevSecById["hornet"]:F3}s");
+        }
+
+        [Fact]
+        public void CornerPeekExposure_WeightTransfer_AndCleanLegs()
+        {
+            var specs = new[] { Catalog.Spectre, Catalog.Paladin, Catalog.Mule, Catalog.Anvil };
+            var exposureById = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var spec in specs)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                var ws = spec.IsWalker ? session.GetWalkerState(true, c.Id) : null;
+
+                float startZ = c.Z;
+                bool exposed = false;
+                bool reversing = false;
+                float exposeStartSec = 0f;
+                float exposeEndSec = -1f;
+                float minLeanPitch = float.PositiveInfinity;
+                float maxLeanPitch = float.NegativeInfinity;
+                float minCompY = float.PositiveInfinity;
+
+                for (int t = 0; t < 360; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    float disp = c.Z - startZ;
+                    if (!reversing && disp >= 4.0f)
+                    {
+                        reversing = true;
+                    }
+
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: reversing ? -1f : 1f,
+                        Steer: 0f,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    float nowSec = (t + 1) * ArenaSession.FixedDt;
+                    disp = c.Z - startZ;
+                    if (!exposed && disp >= 0.5f)
+                    {
+                        exposed = true;
+                        exposeStartSec = nowSec;
+                    }
+
+                    if (ws is not null)
+                    {
+                        if (ws.LeanPitch < minLeanPitch) minLeanPitch = ws.LeanPitch;
+                        if (ws.LeanPitch > maxLeanPitch) maxLeanPitch = ws.LeanPitch;
+                        if (ws.CompressionY < minCompY) minCompY = ws.CompressionY;
+                    }
+
+                    if (reversing && exposed && disp <= 0.5f)
+                    {
+                        exposeEndSec = nowSec;
+                        break;
+                    }
+                }
+
+                Assert.True(exposeEndSec > exposeStartSec, $"{spec.Id}: failed to complete 4m corner peek round-trip");
+                float exposureSec = exposeEndSec - exposeStartSec;
+                exposureById[spec.Id] = exposureSec;
+
+                if (ws is not null)
+                {
+                    _output.WriteLine(
+                        $"[4m Peek] {spec.Id,-10} exposure={exposureSec:F3}s maxFootSlip={ws.MaxFootSlipM:F4}m " +
+                        $"leanPitch=[{minLeanPitch:F4}, {maxLeanPitch:F4}]rad minCompY={minCompY:F4}m");
+
+                    Assert.True(ws.MaxFootSlipM < 0.08f,
+                        $"{spec.Id}: corner peek MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
+                    Assert.True(minLeanPitch <= -0.025f || (maxLeanPitch - minLeanPitch) >= 0.05f,
+                        $"{spec.Id}: insufficient weight-transfer LeanPitch (min={minLeanPitch:F4}, span={maxLeanPitch - minLeanPitch:F4})");
+                    Assert.True(minCompY <= -0.020f,
+                        $"{spec.Id}: insufficient braking/plant knee compression (minCompY={minCompY:F4}m > -0.020m)");
+                }
+                else
+                {
+                    _output.WriteLine($"[4m Peek] {spec.Id,-10} exposure={exposureSec:F3}s");
+                }
+            }
+
+            Assert.True(exposureById["spectre"] >= 1.10f, $"Spectre 4m peek exposure {exposureById["spectre"]:F3}s < 1.10s");
+            Assert.True(exposureById["paladin"] >= 1.60f, $"Paladin 4m peek exposure {exposureById["paladin"]:F3}s < 1.60s");
+            Assert.True(exposureById["paladin"] > exposureById["spectre"],
+                $"Paladin peek ({exposureById["paladin"]:F3}s) should exceed Spectre ({exposureById["spectre"]:F3}s)");
+            Assert.True(exposureById["anvil"] > exposureById["mule"],
+                $"Anvil peek ({exposureById["anvil"]:F3}s) should exceed Mule ({exposureById["mule"]:F3}s)");
+        }
+
+        [Fact]
+        public void TurretAndWeaponAim_RemainIndependentOfHullYawInertia()
+        {
+            foreach (var spec in new[] { Catalog.Spectre, Catalog.Anvil })
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                float targetAimX = c.X + 60f;
+                float targetAimZ = c.Z;
+
+                var aimTracker = new PhysicalAimTracker();
+                aimTracker.Reset(c.Yaw);
+                bool sawAimedTracer = false;
+                float bestDotX = -1f;
+                float hullYawAtTracer = 0f;
+
+                // Spin hull slowly under Steer = +1.0 (away from +X) for 15 ticks (0.25s) while aiming +90 deg (+X) and firing
+                for (int t = 0; t < 15; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    int prevTracerCount = session.State.Tracers.Count;
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 0f,
+                        Steer: 1f,
+                        AimWorldX: targetAimX,
+                        AimWorldZ: targetAimZ,
+                        Fire: true,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                    float hullYawRate = session.World.View.AngularVelocityY[lane];
+                    Vector3 eyePos = new(c.X, MatchRules.GetObserverEyeY(c.Y, c.Grid.Spec), c.Z);
+                    AimTrackerHelper.StepTrackedAim(
+                        ref aimTracker,
+                        c.Grid.Spec,
+                        c.Grid.CoreHp,
+                        c.Grid.MaxCoreHp,
+                        eyePos,
+                        c.Yaw,
+                        c.Speed,
+                        hullYawRate,
+                        targetId: 99,
+                        targetAimPos: new Vector3(targetAimX, eyePos.Y, targetAimZ),
+                        targetVel: Vector3.Zero,
+                        ArenaSession.FixedDt,
+                        out _, out _, out _, out _);
+
+                    for (int tr = prevTracerCount; tr < session.State.Tracers.Count; tr++)
+                    {
+                        var ev = session.State.Tracers[tr];
+                        Vector3 dir = new(ev.EndX - ev.StartX, 0f, ev.EndZ - ev.StartZ);
+                        if (dir.LengthSquared() > 1e-4f)
+                        {
+                            dir = Vector3.Normalize(dir);
+                            float dotX = dir.X;
+                            if (dotX > bestDotX)
+                            {
+                                bestDotX = dotX;
+                                hullYawAtTracer = c.Yaw;
+                            }
+                            if (dotX > 0.90f)
+                            {
+                                sawAimedTracer = true;
+                            }
+                        }
+                    }
+                }
+
+                float aimYaw = aimTracker.AimYawWorld;
+                float hullYaw = c.Yaw;
+                _output.WriteLine(
+                    $"[Turret Independence] {spec.Id,-10} hullYaw={hullYaw:F3}rad aimYaw={aimYaw:F3}rad " +
+                    $"bestTracerDotX={bestDotX:F4} (hullYaw@shot={hullYawAtTracer:F3}rad)");
+
+                Assert.True(MathF.Abs(hullYawAtTracer) < 0.40f && MathF.Abs(hullYaw) < 0.65f,
+                    $"{spec.Id}: hull should lag |yaw@shot| < 0.40 rad & |yaw| < 0.65 rad while weapon tracks +X (hullYaw={hullYaw:F3}, atShot={hullYawAtTracer:F3})");
+                Assert.True(aimYaw > 0.25f && aimYaw > hullYaw + 0.45f,
+                    $"{spec.Id}: AimTrackerHelper.StepTrackedAim must slew AimYawWorld cleanly ahead of hull toward +90 deg (+1.57 rad), got aim={aimYaw:F3} vs hull={hullYaw:F3}");
+                Assert.True(sawAimedTracer && bestDotX > 0.90f,
+                    $"{spec.Id}: tracers must fire in aimed +X direction (dot={bestDotX:F4}) while hull lags at {hullYawAtTracer:F3} rad");
+            }
+        }
+
+        [Fact]
+        public void StrictHumanBotParity_BitIdenticalMotion_AcrossCornerPeekAndTurn()
+        {
+            static (float Throttle, float Steer, bool Brake) ScriptAtTick(int t)
+            {
+                if (t < 35) return (1f, 0f, false);       // Forward launch past 4m
+                if (t < 115) return (-1f, 0f, false);     // Full reversal through zero-cross dwell
+                if (t < 165) return (0.4f, 1f, false);    // Heavy hull turn while rolling
+                return (0f, -1f, false);                  // Counter-turn & settle
+            }
+
+            foreach (var spec in new[] { Catalog.Spectre, Catalog.Paladin, Catalog.Anvil })
+            {
+                using var humanSession = CreateIsolatedSession(spec, slot0Human: true);
+                using var botSession = CreateIsolatedSession(spec, slot0Human: false);
+
+                var botBrain = new ScriptedParityBotBrain((t, _) =>
+                {
+                    var (thr, str, brk) = ScriptAtTick(t);
+                    return new BotDecision(
+                        Throttle: thr,
+                        Steer: str,
+                        AimWorldX: 40f,
+                        AimWorldZ: 20f,
+                        Fire: false,
+                        Brake: brk,
+                        AimWorldY: float.NaN,
+                        VerticalThrottle: 0f);
+                });
+                botSession.SetBotBrain(0, botBrain);
+
+                var hc = humanSession.State.Contenders[0];
+                var bc = botSession.State.Contenders[0];
+
+                for (int t = 0; t < 200; t++)
+                {
+                    PinEngineWarm(hc.Grid);
+                    PinEngineWarm(bc.Grid);
+
+                    var (thr, str, brk) = ScriptAtTick(t);
+                    humanSession.SetHumanInput(0, new PlayerInput(
+                        Throttle: thr,
+                        Steer: str,
+                        AimWorldX: 40f,
+                        AimWorldZ: 20f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: brk,
+                        AimWorldY: float.NaN,
+                        VerticalThrottle: 0f));
+
+                    humanSession.Step();
+                    botSession.Step();
+                }
+
+                _output.WriteLine(
+                    $"[Human/Bot Parity] {spec.Id,-10} Human=({hc.X:F4},{hc.Y:F4},{hc.Z:F4},yaw={hc.Yaw:F4},v=({hc.VelX:F4},{hc.VelZ:F4})) " +
+                    $"Bot=({bc.X:F4},{bc.Y:F4},{bc.Z:F4},yaw={bc.Yaw:F4},v=({bc.VelX:F4},{bc.VelZ:F4}))");
+
+                Assert.Equal(BitConverter.SingleToInt32Bits(hc.X), BitConverter.SingleToInt32Bits(bc.X));
+                Assert.Equal(BitConverter.SingleToInt32Bits(hc.Y), BitConverter.SingleToInt32Bits(bc.Y));
+                Assert.Equal(BitConverter.SingleToInt32Bits(hc.Z), BitConverter.SingleToInt32Bits(bc.Z));
+                Assert.Equal(BitConverter.SingleToInt32Bits(hc.Yaw), BitConverter.SingleToInt32Bits(bc.Yaw));
+                Assert.Equal(BitConverter.SingleToInt32Bits(hc.VelX), BitConverter.SingleToInt32Bits(bc.VelX));
+                Assert.Equal(BitConverter.SingleToInt32Bits(hc.VelZ), BitConverter.SingleToInt32Bits(bc.VelZ));
+            }
+        }
+
+        [Fact]
+        public void NetPredictionParity_ReversalAndTurn_StaysUnder5cm_AndProtocolV5()
+        {
+            Assert.Equal(5, ServerMatchHost.ProtocolVersion);
+
+            // 1. Verify CorePvs localFlags bits 6..7 pack/unpack all 4 LocalDriveGearState values with zero collision against bit 5 (LocalIsScrambling)
+            using (var probeSession = CreateIsolatedSession(Catalog.Anvil))
+            {
+                var c = probeSession.State.Contenders[0];
+                foreach (bool scrambling in new[] { false, true })
+                {
+                    foreach (var (gearSign, holdTimer, expectedCode) in new (sbyte, float, byte)[]
+                    {
+                        (0, 0f, 0),
+                        (1, 0f, 1),
+                        (-1, 0f, 2),
+                        (0, 0.25f, 3)
+                    })
+                    {
+                        c.IsScrambling = scrambling;
+                        c.DriveGearSign = gearSign;
+                        c.DriveReversalHoldTimer = holdTimer;
+                        byte[] encoded = SnapshotCodec.EncodeCorePvs(
+                            matchGeneration: 1,
+                            snapshotSeq: 1,
+                            simTick: 1,
+                            simTime: 1f,
+                            ackedInputSeq: 1,
+                            echoSendMs: 1,
+                            safeRadius: 200f,
+                            phase: MatchPhase.Active,
+                            winnerContenderId: null,
+                            detectedByCount: 0,
+                            contenderPvsMask: 0,
+                            localContender: c,
+                            localAngVel: Vector3.Zero,
+                            pvsContenders: Array.Empty<NetContenderState>(),
+                            pvsWalkers: Array.Empty<NetWalkerEntry>(),
+                            combatSpectators: Array.Empty<NetSpectatorState>(),
+                            out _);
+
+                        Assert.True(encoded.Length <= SnapshotCodec.MaxLatestPayloadBytes,
+                            $"CorePvs packet {encoded.Length} B > {SnapshotCodec.MaxLatestPayloadBytes} B");
+                        Assert.True(SnapshotCodec.TryDecodeCorePvs(encoded, out var decoded));
+                        Assert.Equal(scrambling, decoded.LocalIsScrambling);
+                        Assert.Equal(expectedCode, decoded.LocalDriveGearState);
+                    }
+                }
+            }
+
+            // 2. Live loopback ServerMatchHost + RemoteArenaSession forward -> reverse -> turn parity (< 0.05 m)
+            foreach (var spec in new[] { Catalog.Spectre, Catalog.Anvil })
+            {
+                using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
+                var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+                using var client = new RemoteArenaSession(serverEp, "WeightClient");
+
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 3000));
+
+                int slot = client.LocalContenderId;
+                for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+                {
+                    if (i != slot)
+                    {
+                        host.Session.SetContenderPose(i, 520f + i * 16f, 520f, 0f);
+                    }
+                }
+
+                host.Session.SetContenderPose(slot, 0f, -40f, 0f);
+                host.Session.State.SpawnChassisDrop(0f, -40f, spec);
+                Assert.True(host.Session.TrySwapNearbyChassis(slot), $"Failed swap to {spec.Id}");
+                host.Session.SetContenderPose(slot, 0f, -40f, 0f);
+                PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+
+                // Let swap & initial warm pose replicate cleanly
+                Assert.True(PumpUntil(
+                    host,
+                    client,
+                    () => string.Equals(client.LocalContender.Grid.Spec.Id, spec.Id, StringComparison.Ordinal) &&
+                          client.LocalContender.IsGroundedActive &&
+                          client.UnackedInputCount == 0,
+                    ref nowMs,
+                    3000));
+
+                float maxPredErr = 0f;
+                float maxDisp = 0f;
+                int maxErrTick = -1;
+                Vector3 maxErrVec = Vector3.Zero;
+                Vector3 maxErrSrvPos = Vector3.Zero;
+                Vector3 maxErrCliPos = Vector3.Zero;
+                Vector3 maxErrSrvVel = Vector3.Zero;
+                Vector3 maxErrCliVel = Vector3.Zero;
+                int maxErrUnacked = 0;
+
+                // Execute 135 ticks: 55 fwd (> 4m even on 4800kg Anvil) -> 50 rev (crossing zero-cross dwell!) -> 30 turn
+                for (int t = 0; t < 135; t++)
+                {
+                    PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+                    float thr = t < 55 ? 1f : (t < 105 ? -1f : 0.3f);
+                    float str = t >= 90 ? 1f : 0f;
+                    client.SubmitLocalInput(new PlayerInput(
+                        Throttle: thr,
+                        Steer: str,
+                        AimWorldX: 0f,
+                        AimWorldZ: 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false), isPhysicsTick: true);
+
+                    Thread.Sleep(1);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    Thread.Sleep(1);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+
+                    var scDisp = host.Session.State.Contenders[slot];
+                    float dFromStart = Vector2.Distance(new Vector2(scDisp.X, scDisp.Z), new Vector2(0f, -40f));
+                    if (dFromStart > maxDisp) maxDisp = dFromStart;
+
+                    if (t >= 10)
+                    {
+                        float err = client.CurrentPredictionError.Length();
+                        if (err > maxPredErr)
+                        {
+                            var sc = host.Session.State.Contenders[slot];
+                            var cc = client.LocalContender;
+                            maxPredErr = err;
+                            maxErrTick = t;
+                            maxErrVec = client.CurrentPredictionError;
+                            maxErrSrvPos = new Vector3(sc.X, sc.Y, sc.Z);
+                            maxErrCliPos = new Vector3(cc.X, cc.Y, cc.Z);
+                            maxErrSrvVel = new Vector3(sc.VelX, sc.VelY, sc.VelZ);
+                            maxErrCliVel = new Vector3(cc.VelX, cc.VelY, cc.VelZ);
+                            maxErrUnacked = client.UnackedInputCount;
+                        }
+                    }
+                }
+
+                // Brake cleanly to a stop while submitting inputs so server & client finish synchronized at rest
+                for (int t = 0; t < 45; t++)
+                {
+                    PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+                    client.SubmitLocalInput(new PlayerInput(
+                        Throttle: 0f,
+                        Steer: 0f,
+                        AimWorldX: 0f,
+                        AimWorldZ: 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: true), isPhysicsTick: true);
+                    Thread.Sleep(1);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    Thread.Sleep(1);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+
+                    float err = client.CurrentPredictionError.Length();
+                    if (err > maxPredErr)
+                    {
+                        var sc = host.Session.State.Contenders[slot];
+                        var cc = client.LocalContender;
+                        maxPredErr = err;
+                        maxErrTick = 120 + t;
+                        maxErrVec = client.CurrentPredictionError;
+                        maxErrSrvPos = new Vector3(sc.X, sc.Y, sc.Z);
+                        maxErrCliPos = new Vector3(cc.X, cc.Y, cc.Z);
+                        maxErrSrvVel = new Vector3(sc.VelX, sc.VelY, sc.VelZ);
+                        maxErrCliVel = new Vector3(cc.VelX, cc.VelY, cc.VelZ);
+                        maxErrUnacked = client.UnackedInputCount;
+                    }
+                }
+
+                // Drain final snapshot packets at rest so unacked queue empties
+                for (int t = 0; t < 15; t++)
+                {
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    Thread.Sleep(1);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                }
+
+                var srvC = host.Session.State.Contenders[slot];
+                var cliC = client.LocalContender;
+                float finalPosErr = Vector3.Distance(
+                    new Vector3(srvC.X, srvC.Y, srvC.Z),
+                    new Vector3(cliC.X, cliC.Y, cliC.Z));
+
+                _output.WriteLine(
+                    $"[Net Parity] {spec.Id,-10} maxDisp={maxDisp:F2}m maxPredErr={maxPredErr:F4}m (tick={maxErrTick} vec={maxErrVec} unacked={maxErrUnacked}) " +
+                    $"finalPosErr={finalPosErr:F4}m unacked={client.UnackedInputCount}");
+
+                Assert.True(maxDisp > 3.0f, $"{spec.Id}: maneuver must displace > 3m (got {maxDisp:F2}m)");
+                Assert.Equal(0, client.UnackedInputCount);
+                Assert.True(maxPredErr < 0.05f, $"{spec.Id}: maxPredErr {maxPredErr:F4}m >= 0.05m during reversal+turn");
+                Assert.True(finalPosErr < 0.05f, $"{spec.Id}: finalPosErr {finalPosErr:F4}m >= 0.05m");
+            }
+        }
+
+        [Fact]
+        public void ScrambleTapAndHold_NeverCancelsDwellOrAirBrakes_AcrossWalkersAndGroundDrive()
+        {
+            var specs = new[] { Catalog.Kestrel, Catalog.Spectre, Catalog.Paladin, Catalog.Jackal, Catalog.Anvil };
+
+            foreach (var spec in specs)
+            {
+                // A. 1-tick [Space] tap right when dwell arms MUST NOT cancel ReversalHoldTimer / DriveReversalHoldTimer
+                using (var session = CreateIsolatedSession(spec))
+                {
+                    var c = session.State.Contenders[0];
+                    var ws = spec.IsWalker ? session.GetWalkerState(true, c.Id) : null;
+                    for (int t = 0; t < 180; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false, 0f));
+                        session.Step();
+                    }
+
+                    bool tappedSpaceOnDwell = false;
+                    int dwellTicksObserved = 0;
+                    for (int t = 0; t < 240; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        float curHold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
+                        bool sendSpaceTap = !tappedSpaceOnDwell && curHold > 0f;
+                        if (sendSpaceTap) tappedSpaceOnDwell = true;
+
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: -1f,
+                            Steer: 0f,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: sendSpaceTap,
+                            VerticalThrottle: sendSpaceTap ? 1f : 0f));
+                        session.Step();
+
+                        float postHold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
+                        if (postHold > 0f) dwellTicksObserved++;
+                    }
+
+                    Assert.True(tappedSpaceOnDwell, $"{spec.Id}: never armed reversal dwell to test [Space] tap");
+                    Assert.True(dwellTicksObserved >= 8,
+                        $"{spec.Id}: 1-tick [Space] tap cancelled reversal dwell (only {dwellTicksObserved} dwell ticks)");
+                }
+
+                // B. Hold [Space]+S from cruise MUST NOT cause > 60 m/s^2 air-braking or skip dwell
+                using (var session = CreateIsolatedSession(spec))
+                {
+                    var c = session.State.Contenders[0];
+                    var ws = spec.IsWalker ? session.GetWalkerState(true, c.Id) : null;
+                    for (int t = 0; t < 180; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false, 0f));
+                        session.Step();
+                    }
+
+                    float prevSpeed = c.Speed;
+                    float maxDecel = 0f;
+                    int dwellTicks = 0;
+                    for (int t = 0; t < 200; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: -1f,
+                            Steer: 0f,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: true,
+                            VerticalThrottle: 1f));
+                        session.Step();
+
+                        float decel = (prevSpeed - c.Speed) / ArenaSession.FixedDt;
+                        if (decel > maxDecel) maxDecel = decel;
+                        prevSpeed = c.Speed;
+                        float hold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
+                        if (hold > 0f) dwellTicks++;
+                    }
+
+                    _output.WriteLine($"[Scramble Guard] {spec.Id,-10} holdSpaceS_maxDecel={maxDecel:F1}m/s^2 dwellTicks={dwellTicks}");
+                    Assert.True(maxDecel <= 60.0f,
+                        $"{spec.Id}: holding [Space]+S caused illegal {maxDecel:F1} m/s^2 air-brake spike (> 60 m/s^2)");
+                    Assert.True(dwellTicks >= 8,
+                        $"{spec.Id}: holding [Space]+S skipped zero-cross dwell (dwellTicks={dwellTicks})");
+                }
+            }
+
+            // C. 4m corner-peek while attempting [Space]+S reversal MUST still pay full exposure >= 1.10s (Spectre) / 1.60s (Paladin)
+            foreach (var (spec, minExpose) in new[] { (Catalog.Spectre, 1.10f), (Catalog.Paladin, 1.60f) })
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                float startZ = c.Z;
+                bool exposed = false, reversing = false;
+                float exposeStart = 0f, exposeEnd = -1f;
+
+                for (int t = 0; t < 360; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    float disp = c.Z - startZ;
+                    if (!reversing && disp >= 4.0f) reversing = true;
+
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: reversing ? -1f : 1f,
+                        Steer: 0f,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: reversing,
+                        VerticalThrottle: reversing ? 1f : 0f));
+                    session.Step();
+
+                    float nowSec = (t + 1) * ArenaSession.FixedDt;
+                    disp = c.Z - startZ;
+                    if (!exposed && disp >= 0.5f) { exposed = true; exposeStart = nowSec; }
+                    if (reversing && exposed && disp <= 0.5f) { exposeEnd = nowSec; break; }
+                }
+
+                float exposure = exposeEnd > exposeStart ? exposeEnd - exposeStart : -1f;
+                _output.WriteLine($"[4m Peek Space+S] {spec.Id,-10} exposure={exposure:F3}s (min={minExpose:F2}s)");
+                Assert.True(exposeEnd > exposeStart && exposure >= minExpose,
+                    $"{spec.Id}: [Space]+S 4m peek failed to return or collapsed exposure to {exposure:F3}s < {minExpose:F2}s");
+            }
+
+            // D. 1-tick [Space]+Steer (Throttle=0, Steer=0.5, VerticalThrottle=1.0) loophole at low braking speed MUST NOT wipe dwell
+            foreach (var spec in new[] { Catalog.Spectre, Catalog.Paladin, Catalog.Jackal, Catalog.Anvil })
+            {
+                float RunReversal(bool injectSpaceSteerTick, out int dwellTicks)
+                {
+                    using var session = CreateIsolatedSession(spec);
+                    var c = session.State.Contenders[0];
+                    var ws = spec.IsWalker ? session.GetWalkerState(true, c.Id) : null;
+                    for (int t = 0; t < 180; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false, 0f));
+                        session.Step();
+                    }
+
+                    float vSteady = MathF.Max(1f, c.VelZ);
+                    bool injected = false;
+                    dwellTicks = 0;
+                    for (int t = 0; t < 360; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        bool fireLoophole = injectSpaceSteerTick && !injected && c.Speed <= 2.2f && c.Speed >= 0.10f;
+                        if (fireLoophole)
+                        {
+                            injected = true;
+                            session.SetHumanInput(0, new PlayerInput(0f, 0.5f, c.X, c.Z + 100f, false, false, Brake: false, VerticalThrottle: 1f));
+                        }
+                        else
+                        {
+                            session.SetHumanInput(0, new PlayerInput(-1f, 0f, c.X, c.Z + 100f, false, false, Brake: false, VerticalThrottle: 0f));
+                        }
+                        session.Step();
+
+                        float hold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
+                        if (hold > 0f) dwellTicks++;
+
+                        if (c.VelZ <= -0.50f * vSteady)
+                        {
+                            return (t + 1) * ArenaSession.FixedDt;
+                        }
+                    }
+                    return -1f;
+                }
+
+                float normalT50 = RunReversal(false, out int normalDwell);
+                float exploitT50 = RunReversal(true, out int exploitDwell);
+                _output.WriteLine(
+                    $"[Space+Steer Loophole] {spec.Id,-10} normal={normalT50:F3}s (dwell={normalDwell}) " +
+                    $"exploit={exploitT50:F3}s (dwell={exploitDwell}) delta={(exploitT50 - normalT50):+0.000;-0.000}s");
+                Assert.True(normalT50 > 0f && exploitT50 > 0f, $"{spec.Id}: failed to reach -50% reverse speed");
+                Assert.True(exploitDwell >= Math.Max(8, normalDwell - 2),
+                    $"{spec.Id}: 1-tick [Space]+Steer wiped dwell ({exploitDwell} vs normal {normalDwell})");
+                Assert.True(exploitT50 >= normalT50 - ArenaSession.FixedDt,
+                    $"{spec.Id}: 1-tick [Space]+Steer undercut reversal ({exploitT50:F3}s vs normal {normalT50:F3}s)");
+            }
+        }
+
+        [Fact]
+        public void BrakeTap_NeutralTap_AndMicroPeekOscillation_CannotBypassDwell()
+        {
+            // A. Walkers: [Shift] brake-to-stop + immediate S cannot undercut normal S reversal or skip dwell
+            foreach (var spec in new[] { Catalog.Spectre, Catalog.Paladin })
+            {
+                float MeasureReversal(bool useShiftBrakeTap, out int dwellTicks)
+                {
+                    using var session = CreateIsolatedSession(spec);
+                    var c = session.State.Contenders[0];
+                    var ws = session.GetWalkerState(true, c.Id)!;
+                    for (int t = 0; t < 210; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false));
+                        session.Step();
+                    }
+                    float vSteady = c.VelZ;
+                    float targetRev90 = -0.90f * vSteady;
+                    bool brakeReleased = false;
+                    dwellTicks = 0;
+                    for (int t = 0; t < 300; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        if (useShiftBrakeTap && !brakeReleased && c.VelZ < 0.30f)
+                        {
+                            brakeReleased = true;
+                        }
+                        bool brakingNow = useShiftBrakeTap && !brakeReleased;
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: brakingNow ? 0f : -1f,
+                            Steer: 0f,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: brakingNow));
+                        session.Step();
+                        if (ws.ReversalHoldTimer > 0f) dwellTicks++;
+                        if (c.VelZ <= targetRev90)
+                        {
+                            return (t + 1) * ArenaSession.FixedDt;
+                        }
+                    }
+                    return -1f;
+                }
+
+                float normalT90 = MeasureReversal(false, out int normalDwell);
+                float shiftTapT90 = MeasureReversal(true, out int shiftDwell);
+                _output.WriteLine($"[Shift Tap] {spec.Id,-10} normal={normalT90:F3}s (dwell={normalDwell}) shiftTap={shiftTapT90:F3}s (dwell={shiftDwell})");
+                Assert.True(shiftDwell >= normalDwell - 2 && shiftDwell >= 8,
+                    $"{spec.Id}: [Shift] brake-tap bypassed plant dwell ({shiftDwell} vs normal {normalDwell})");
+                Assert.True(shiftTapT90 >= normalT90 - 0.05f,
+                    $"{spec.Id}: [Shift] brake-tap undercut reversal time ({shiftTapT90:F3}s vs {normalT90:F3}s)");
+            }
+
+            // B. Wheeled/Tracked: 1-tick Neutral tap at < 0.60 m/s cannot skip clutch dwell, and 2m micro-peek oscillation pays real dwell
+            foreach (var spec in new[] { Catalog.Jackal, Catalog.Anvil })
+            {
+                // 1-tick Neutral tap at v < 0.60 m/s
+                using (var session = CreateIsolatedSession(spec))
+                {
+                    var c = session.State.Contenders[0];
+                    for (int t = 0; t < 180; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false));
+                        session.Step();
+                    }
+
+                    bool sentNeutralTick = false;
+                    int dwellTicks = 0;
+                    for (int t = 0; t < 240; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        bool doNeutral = !sentNeutralTick && c.VelZ <= 0.58f && c.VelZ >= -0.10f;
+                        if (doNeutral) sentNeutralTick = true;
+
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: doNeutral ? 0f : -1f,
+                            Steer: 0f,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+                        if (c.DriveReversalHoldTimer > 0f) dwellTicks++;
+                    }
+                    _output.WriteLine($"[Neutral Tap] {spec.Id,-10} sentNeutral={sentNeutralTick} dwellTicks={dwellTicks}");
+                    Assert.True(sentNeutralTick, $"{spec.Id}: failed to trigger 1-tick Neutral tap window");
+                    Assert.True(dwellTicks >= 8, $"{spec.Id}: 1-tick Neutral tap bypassed clutch dwell (dwellTicks={dwellTicks})");
+                }
+
+                // 2m micro-peek oscillation (0 -> 2.0m -> 0 -> 2.0m -> 0) MUST latch gear and arm clutch dwell
+                using (var session = CreateIsolatedSession(spec))
+                {
+                    var c = session.State.Contenders[0];
+                    float startZ = c.Z;
+                    int dir = 1;
+                    int dwellTicks = 0;
+                    int reversals = 0;
+                    for (int t = 0; t < 360 && reversals < 3; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        float disp = c.Z - startZ;
+                        if (dir == 1 && disp >= 2.0f) { dir = -1; reversals++; }
+                        else if (dir == -1 && disp <= 0.1f) { dir = 1; reversals++; }
+
+                        session.SetHumanInput(0, new PlayerInput(dir, 0f, c.X, c.Z + 100f, false, false, false));
+                        session.Step();
+                        if (c.DriveReversalHoldTimer > 0f) dwellTicks++;
+                    }
+                    _output.WriteLine($"[2m Micro-Peek] {spec.Id,-10} reversals={reversals} dwellTicks={dwellTicks}");
+                    Assert.True(reversals >= 2, $"{spec.Id}: expected >= 2 reversals during 2m micro-peek");
+                    Assert.True(dwellTicks >= 10, $"{spec.Id}: 2m micro-peek bypassed clutch dwell (dwellTicks={dwellTicks})");
+                }
+            }
+        }
+
+        [Fact]
+        public void NetPredictionParity_PauseHitchAcrossDwellExit3To2_ResumesUnder5cm()
+        {
+            foreach (var spec in new[] { Catalog.Spectre, Catalog.Anvil })
+            {
+                using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
+                var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+                using var client = new RemoteArenaSession(ep, $"Hitch_{spec.Id}");
+
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                Assert.True(PumpUntil(host, client, () => client.IsJoined && client.LocalContenderId >= 0, ref nowMs, 4000));
+
+                int slot = client.LocalContenderId;
+                for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+                {
+                    if (i == slot) continue;
+                    host.Session.SetHumanSlot(i, isHuman: true);
+                    host.Session.SetHumanInput(i, new PlayerInput(0f, 0f, 0f, 0f, false, false, true));
+                    host.Session.SetContenderPose(i, 500f + i * 16f, 500f, 0f);
+                }
+
+                host.Session.SetContenderPose(slot, 0f, -40f, 0f);
+                host.Session.State.SpawnChassisDrop(0f, -40f, spec);
+                Assert.True(host.Session.TrySwapNearbyChassis(slot));
+                host.Session.SetContenderPose(slot, 0f, -40f, 0f);
+                PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+
+                Assert.True(PumpUntil(
+                    host, client,
+                    () => string.Equals(client.LocalContender.Grid.Spec.Id, spec.Id, StringComparison.Ordinal) &&
+                          MathF.Abs(client.LocalContender.Z - (-40f)) < 0.5f,
+                    ref nowMs,
+                    3000));
+
+                var srvC = host.Session.State.Contenders[slot];
+
+                // 1. Accelerate forward to latch gear +1
+                for (int t = 0; t < 45; t++)
+                {
+                    PinEngineWarm(srvC.Grid);
+                    client.SubmitLocalInput(new PlayerInput(1f, 0f, 0f, 100f, false, false, false), isPhysicsTick: true);
+                    Thread.Sleep(1);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    Thread.Sleep(1);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                }
+
+                // 2. Slam reverse until client & server enter dwell (state 3)
+                bool enteredDwell = false;
+                for (int t = 0; t < 90; t++)
+                {
+                    PinEngineWarm(srvC.Grid);
+                    client.SubmitLocalInput(new PlayerInput(-1f, 0f, 0f, 100f, false, false, false), isPhysicsTick: true);
+                    Thread.Sleep(1);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    Thread.Sleep(1);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    if (srvC.DriveReversalHoldTimer > 0f && client.LocalContender.DriveReversalHoldTimer > 0f)
+                    {
+                        enteredDwell = true;
+                        break;
+                    }
+                }
+                Assert.True(enteredDwell, $"{spec.Id}: failed to enter synchronized dwell state 3");
+
+                // 3. Simulate ~320ms client pause/hitch (20 server ticks without client submitting inputs) so server exits dwell 3 -> 2 while _unackedInputs drains to 0
+                for (int t = 0; t < 24; t++)
+                {
+                    PinEngineWarm(srvC.Grid);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    Thread.Sleep(1);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                }
+                Assert.Equal(0, client.UnackedInputCount);
+
+                // 4. Resume full reverse input for 45 ticks and measure prediction error immediately after resume
+                float maxResumeErr = 0f;
+                float maxRawPosErr = 0f;
+                int maxRawTick = -1;
+                float errAt0 = 0f, errAt5 = 0f, errAt44 = 0f;
+                for (int t = 0; t < 45; t++)
+                {
+                    PinEngineWarm(srvC.Grid);
+                    client.SubmitLocalInput(new PlayerInput(-1f, 0f, 0f, 100f, false, false, false), isPhysicsTick: true);
+                    Thread.Sleep(1);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    Thread.Sleep(1);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    float err = client.CurrentPredictionError.Length();
+                    float rawPosErr = Vector3.Distance(
+                        new Vector3(srvC.X, srvC.Y, srvC.Z),
+                        new Vector3(client.LocalContender.X, client.LocalContender.Y, client.LocalContender.Z));
+                    if (t == 0) errAt0 = err;
+                    if (t == 5) errAt5 = err;
+                    if (t == 44) errAt44 = err;
+                    if (t >= 3 && err > maxResumeErr) maxResumeErr = err;
+                    if (t >= 3 && rawPosErr > maxRawPosErr) { maxRawPosErr = rawPosErr; maxRawTick = t; }
+                }
+
+                _output.WriteLine(
+                    $"[MP Hitch 3->2] {spec.Id,-10} err@0={errAt0:F4}m err@5={errAt5:F4}m err@44={errAt44:F4}m " +
+                    $"maxPostResumeErr={maxResumeErr:F4}m maxRawPosErr={maxRawPosErr:F4}m(t={maxRawTick}) srvHold={srvC.DriveReversalHoldTimer:F3} cliHold={client.LocalContender.DriveReversalHoldTimer:F3}");
+                Assert.True(maxRawPosErr < 0.05f, $"{spec.Id}: raw server-vs-client position error after 3->2 hitch was {maxRawPosErr:F4}m >= 0.05m");
+                Assert.True(errAt44 < 0.05f, $"{spec.Id}: residual smoothed prediction error after resume was {errAt44:F4}m >= 0.05m");
+            }
+        }
+
+        [Fact]
+        public void SustainedReverse_AndCurvedQuadPeeks_KeepFootSlipUnder8cm_AndArachnidRadialClearance()
+        {
+            var failures = new List<string>();
+            var allSpecs = new[] { Catalog.Kestrel, Catalog.Raptor, Catalog.Spectre, Catalog.Paladin, Catalog.Manticore, Catalog.Breaker, Catalog.Bastion };
+
+            void RunWalkerFootCheck(
+                string label,
+                ChassisSpec spec,
+                Func<int, ContenderState, float, float, PlayerInput> inputFn,
+                int ticks = 300)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                var ws = session.GetWalkerState(true, c.Id)!;
+                float startX = c.X, startZ = c.Z;
+                float minArachnidPlantedRad = float.PositiveInfinity;
+                int zeroPlantedTicks = 0;
+
+                for (int t = 0; t < ticks; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, inputFn(t, c, startX, startZ));
+                    session.Step();
+
+                    if (ws.Grounded && !ws.IsAirborne)
+                    {
+                        int plantedCount = 0;
+                        for (int i = 0; i < ws.Geom.LegCount; i++)
+                        {
+                            if (ws.Planted[i]) plantedCount++;
+                        }
+                        if (plantedCount == 0) zeroPlantedTicks++;
+                    }
+
+                    if (ws.Geom.IsArachnidUp)
+                    {
+                        var qYaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, c.Yaw);
+                        Vector3 comPos = new(c.X, c.Y, c.Z);
+                        Vector3 pelvisShift = Vector3.Transform(ws.PelvisOffset, qYaw);
+                        for (int i = 0; i < ws.Geom.LegCount; i++)
+                        {
+                            if (!ws.Planted[i]) continue;
+                            Vector3 hipW = comPos + pelvisShift + Vector3.Transform(ws.Geom.Legs[i].HipInCom * ws.GeomScale, qYaw);
+                            float rad = MathF.Sqrt((ws.FootSole[i].X - hipW.X) * (ws.FootSole[i].X - hipW.X) + (ws.FootSole[i].Z - hipW.Z) * (ws.FootSole[i].Z - hipW.Z));
+                            float radNorm = rad / ws.GeomScale;
+                            if (radNorm < minArachnidPlantedRad) minArachnidPlantedRad = radNorm;
+                        }
+                    }
+                }
+
+                _output.WriteLine(
+                    $"[{label,-13}] {spec.Id,-10} endSpd={c.Speed:F1}m/s maxFootSlip={ws.MaxFootSlipM:F4}m zeroPlanted={zeroPlantedTicks}" +
+                    (ws.Geom.IsArachnidUp ? $" minPlantedRad={minArachnidPlantedRad:F3}*scale" : ""));
+                if (zeroPlantedTicks > 0)
+                    failures.Add($"{spec.Id} [{label}]: grounded walker floated with 0 planted legs for {zeroPlantedTicks} ticks");
+                if (ws.MaxFootSlipM >= 0.08f)
+                    failures.Add($"{spec.Id} [{label}]: MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
+                if (ws.Geom.IsArachnidUp && minArachnidPlantedRad < 0.45f)
+                    failures.Add($"{spec.Id} [{label}]: planted arachnid radial clearance collapsed to {minArachnidPlantedRad:F3}*scale < 0.45*scale");
+            }
+
+            foreach (var spec in allSpecs)
+            {
+                // A. Sustained forward cruise
+                RunWalkerFootCheck("FwdCruise", spec,
+                    (_, c, _, _) => new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false),
+                    ticks: 240);
+
+                // B. 4m forward then sustained full reverse
+                bool revLatched = false;
+                RunWalkerFootCheck("SustainedRev", spec,
+                    (_, c, _, sz) =>
+                    {
+                        if (!revLatched && (c.Z - sz) >= 4.0f) revLatched = true;
+                        return new PlayerInput(revLatched ? -1f : 1f, 0f, c.X, c.Z + 100f, false, false, false);
+                    });
+
+                // C. Curved 4m corner peek (Steer = 0.5)
+                bool curvedRev = false;
+                RunWalkerFootCheck("CurvedPeek0.5", spec,
+                    (_, c, sx, sz) =>
+                    {
+                        float dist = MathF.Sqrt((c.X - sx) * (c.X - sx) + (c.Z - sz) * (c.Z - sz));
+                        if (!curvedRev && dist >= 4.0f) curvedRev = true;
+                        return new PlayerInput(curvedRev ? -1f : 1f, 0.5f, c.X, c.Z + 100f, false, false, false);
+                    });
+
+                // D. Reverse + Turn (Steer = 0.6)
+                RunWalkerFootCheck("Rev+Turn0.6", spec,
+                    (_, c, _, _) => new PlayerInput(-1f, 0.6f, c.X, c.Z + 100f, false, false, false),
+                    ticks: 240);
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+        }
+
+        [Fact]
+        public void PartialSteer015_YawMassOrdering_AnvilHeavierThanJackal_CondorHeavierThanHornet()
+        {
+            float MeasurePartialSteerT90(ChassisSpec spec)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                float targetOmega = -0.15f * c.Grid.ComputeTurnRate();
+                float thresh = 0.90f * MathF.Abs(targetOmega);
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(0f, 0.15f, c.X, c.Z + 100f, false, false, false));
+                    session.Step();
+                    if (MathF.Abs(session.World.View.AngularVelocityY[lane]) >= thresh)
+                    {
+                        return (t + 1) * ArenaSession.FixedDt;
+                    }
+                }
+                return -1f;
+            }
+
+            float jackalT90 = MeasurePartialSteerT90(Catalog.Jackal);
+            float anvilT90 = MeasurePartialSteerT90(Catalog.Anvil);
+            float hornetT90 = MeasurePartialSteerT90(Catalog.Hornet);
+            float condorT90 = MeasurePartialSteerT90(Catalog.Condor);
+
+            _output.WriteLine(
+                $"[Partial Steer 0.15] jackal={jackalT90:F3}s anvil={anvilT90:F3}s (ratio={anvilT90 / jackalT90:F2}x) | " +
+                $"hornet={hornetT90:F3}s condor={condorT90:F3}s (ratio={condorT90 / hornetT90:F2}x)");
+
+            Assert.True(jackalT90 > 0f && anvilT90 > 0f && anvilT90 / jackalT90 >= 1.40f,
+                $"Expected Anvil/Jackal partial-steer t90 ratio >= 1.40x (got {anvilT90:F3}s / {jackalT90:F3}s = {anvilT90 / jackalT90:F2}x)");
+            Assert.True(hornetT90 > 0f && condorT90 > 0f && condorT90 / hornetT90 >= 1.20f,
+                $"Expected Condor/Hornet partial-steer t90 ratio >= 1.20x (got {condorT90:F3}s / {hornetT90:F3}s = {condorT90 / hornetT90:F2}x)");
+        }
+
+        private static (TerrainField Terrain, float[] Heights, int GridRes, float CellSize, float MinY, float MaxY) MakeSyntheticFlatTerrain()
+        {
+            const float sizeMeters = 400f;
+            const int gridRes = 201;
+            const float cellSize = sizeMeters / (gridRes - 1);
+            var heights = new float[gridRes * gridRes];
+            var terrain = TerrainField.LoadHeightmap(sizeMeters, gridRes, heights, -10f, 10f, seed: 1UL);
+            return (terrain, heights, gridRes, cellSize, -10f, 10f);
+        }
+
+        private static (Box3DSoaWorld World, Box3DSoaBodyHandle Body, WalkerState Walker, ChassisGrid Grid) SpawnWalkerOnFlatTerrain(
+            ChassisSpec spec,
+            in (TerrainField Terrain, float[] Heights, int GridRes, float CellSize, float MinY, float MaxY) flat,
+            float startX,
+            float startZ)
+        {
+            var world = new Box3DSoaWorld(capacity: 8, gravityX: 0f, gravityY: -20f, gravityZ: 0f);
+            float half = flat.Terrain.MapHalfExtent;
+            world.AddStaticHeightField(
+                1UL,
+                (-half, 0f, -half),
+                flat.Heights,
+                flat.GridRes,
+                flat.GridRes,
+                (flat.CellSize, 1.0f, flat.CellSize),
+                flat.MinY,
+                flat.MaxY,
+                friction: 0.15f,
+                restitution: 0.0f);
+
+            WalkerLocomotion.GetWalkerCapsuleParams(spec, out float capR, out float capHalfL);
+            float density = WalkerLocomotion.GetWalkerCapsuleDensity(spec, capR, capHalfL);
+            Quaternion q0 = Quaternion.Identity;
+            float spawnY = flat.Terrain.SampleHeight(startX, startZ) + capR + capHalfL + 0.02f;
+            var body = world.AddCapsule(
+                1000UL,
+                (startX, spawnY, startZ),
+                capR,
+                capHalfL,
+                density,
+                (q0.X, q0.Y, q0.Z, q0.W),
+                friction: 0.0f,
+                restitution: 0.0f,
+                flags: Box3DSoaBodyFlags.LockAngularX
+                     | Box3DSoaBodyFlags.LockAngularZ
+                     | Box3DSoaBodyFlags.DisableContactRecycling);
+
+            var grid = new ChassisGrid(spec);
+            PinEngineWarm(grid);
+            var ws = new WalkerState(spec);
+            ws.InitializePose(new Vector3(startX, spawnY, startZ), q0, world.View.Mass[body.Lane], flat.Terrain, world, body.Lane);
+            return (world, body, ws, grid);
+        }
+
+        [Fact]
+        public void All7Walkers_PelvisOffsetWireRoundTrip_NeverSaturatesOrHovers()
+        {
+            var allWalkers = new[]
+            {
+                Catalog.Kestrel, Catalog.Raptor, Catalog.Spectre,
+                Catalog.Manticore, Catalog.Breaker, Catalog.Paladin, Catalog.Bastion
+            };
+            var failures = new List<string>();
+            var pvsWalkers = new NetWalkerEntry[1];
+
+            foreach (var spec in allWalkers)
+            {
+                foreach (var mode in new[] { "FwdCruise", "ZigZagSprint" })
+                {
+                    using var session = CreateIsolatedSession(spec);
+                    var c = session.State.Contenders[0];
+                    var ws = session.GetWalkerState(true, c.Id)!;
+
+                    float maxAbsPelvisY = 0f;
+                    float minPelvisY = float.PositiveInfinity;
+                    float maxWireErr = 0f;
+                    int saturatedTicks = 0;
+
+                    for (int t = 0; t < 240; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        float steer = mode == "ZigZagSprint" ? MathF.Sin(t * 0.14f) * 0.9f : 0f;
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: 1f,
+                            Steer: steer,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+
+                        float py = ws.PelvisOffset.Y;
+                        if (MathF.Abs(py) > maxAbsPelvisY) maxAbsPelvisY = MathF.Abs(py);
+                        if (py < minPelvisY) minPelvisY = py;
+
+                        pvsWalkers[0] = new NetWalkerEntry
+                        {
+                            IsContender = true,
+                            EntityId = (byte)c.Id,
+                            Snapshot = ws.CurrSnap
+                        };
+                        byte[] encoded = SnapshotCodec.EncodeCorePvs(
+                            matchGeneration: 1,
+                            snapshotSeq: (uint)(t + 1),
+                            simTick: (uint)(t + 1),
+                            simTime: (t + 1) * ArenaSession.FixedDt,
+                            ackedInputSeq: (uint)(t + 1),
+                            echoSendMs: 1,
+                            safeRadius: 200f,
+                            phase: MatchPhase.Active,
+                            winnerContenderId: null,
+                            detectedByCount: 0,
+                            contenderPvsMask: 0,
+                            localContender: c,
+                            localAngVel: Vector3.Zero,
+                            pvsContenders: Array.Empty<NetContenderState>(),
+                            pvsWalkers: pvsWalkers,
+                            combatSpectators: Array.Empty<NetSpectatorState>(),
+                            out _);
+
+                        Assert.True(SnapshotCodec.TryDecodeCorePvs(encoded, out var decoded));
+                        Assert.Single(decoded.Walkers);
+                        Vector3 decPelvis = decoded.Walkers[0].Snapshot.PelvisOffset;
+                        float err = Vector3.Distance(ws.CurrSnap.PelvisOffset, decPelvis);
+                        if (err > maxWireErr) maxWireErr = err;
+                        if (MathF.Abs(decPelvis.Y) >= 1.265f) saturatedTicks++;
+                    }
+
+                    float rideH = ws.Geom.ModelRideHeight * ws.GeomScale;
+                    float maxR0 = ws.Geom.Legs[0].MaxLegReach * ws.GeomScale;
+                    _output.WriteLine(
+                        $"[WirePelvis {mode,-12}] {spec.Id,-10} scale={ws.GeomScale:F3} rideH={rideH:F2}m maxR0={maxR0:F2}m maxSpd={spec.MaxSpeed:F0} " +
+                        $"minPelvisY={minPelvisY:F3}m maxAbsY={maxAbsPelvisY:F3}m maxWireErr={maxWireErr:F4}m satTicks={saturatedTicks}");
+
+                    if (maxAbsPelvisY > 1.20f)
+                        failures.Add($"{spec.Id} [{mode}]: maxAbsPelvisY={maxAbsPelvisY:F3}m > 1.20m");
+                    if (maxAbsPelvisY > rideH * 0.185f)
+                        failures.Add($"{spec.Id} [{mode}]: maxAbsPelvisY={maxAbsPelvisY:F3}m > 0.185*rideH ({rideH * 0.185f:F3}m)");
+                    if (maxWireErr >= 0.03f)
+                        failures.Add($"{spec.Id} [{mode}]: wire PelvisOffset error {maxWireErr:F4}m >= 0.03m");
+                    if (saturatedTicks > 0)
+                        failures.Add($"{spec.Id} [{mode}]: PelvisOffset.Y saturated at +-1.27m for {saturatedTicks} ticks");
+                }
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+        }
+
+        [Fact]
+        public void All7Walkers_PureFlatAndDesert_TurnAndZigZag_KeepSlipUnder8cm_ZeroPlantedZero_PelvisBounded()
+        {
+            var allWalkers = new[]
+            {
+                Catalog.Kestrel, Catalog.Raptor, Catalog.Spectre,
+                Catalog.Manticore, Catalog.Breaker, Catalog.Paladin, Catalog.Bastion
+            };
+            var flat = MakeSyntheticFlatTerrain();
+            var failures = new List<string>();
+
+            void RunFlatCase(string label, ChassisSpec spec, Func<int, Vector3, float, float, (float Throttle, float Steer)> inputFn, int ticks)
+            {
+                var (world, body, ws, grid) = SpawnWalkerOnFlatTerrain(spec, flat, 0f, -60f);
+                using (world)
+                {
+                    int lane = body.Lane;
+                    var view = world.View;
+                    float startX = 0f, startZ = -60f;
+                    int zeroPlanted = 0;
+                    float maxAbsPelvisY = 0f;
+
+                    for (int t = 0; t < ticks; t++)
+                    {
+                        PinEngineWarm(grid);
+                        var pos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+                        var q = new Quaternion(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
+                        var fwd = Vector3.Transform(Vector3.UnitZ, q);
+                        fwd.Y = 0f;
+                        fwd = fwd.LengthSquared() < 1e-4f ? Vector3.UnitZ : Vector3.Normalize(fwd);
+
+                        var (thr, str) = inputFn(t, pos, startX, startZ);
+                        float maxSpd = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity;
+                        WalkerLocomotion.PreStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane],
+                            fwd * (thr * maxSpd), -str * grid.ComputeTurnRate(), false, ArenaSession.FixedDt);
+                        world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                        WalkerLocomotion.PostStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+
+                        if (ws.Grounded && !ws.IsAirborne)
+                        {
+                            int pl = 0;
+                            for (int i = 0; i < ws.Geom.LegCount; i++) if (ws.Planted[i]) pl++;
+                            if (pl == 0) zeroPlanted++;
+                        }
+                        if (MathF.Abs(ws.PelvisOffset.Y) > maxAbsPelvisY) maxAbsPelvisY = MathF.Abs(ws.PelvisOffset.Y);
+                    }
+
+                    _output.WriteLine(
+                        $"[Flat0 {label,-14}] {spec.Id,-10} slip={ws.MaxFootSlipM:F4}m 0pl={zeroPlanted} maxAbsPelvisY={maxAbsPelvisY:F3}m");
+                    if (ws.MaxFootSlipM >= 0.08f)
+                        failures.Add($"Flat0 {spec.Id} [{label}]: MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
+                    if (zeroPlanted > 0)
+                        failures.Add($"Flat0 {spec.Id} [{label}]: zeroPlantedTicks={zeroPlanted}");
+                    if (maxAbsPelvisY > 1.20f)
+                        failures.Add($"Flat0 {spec.Id} [{label}]: maxAbsPelvisY={maxAbsPelvisY:F3}m > 1.20m");
+                }
+            }
+
+            void RunDesertCase(string label, ChassisSpec spec, Func<int, ContenderState, float, float, (float Throttle, float Steer)> inputFn, int ticks)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                var ws = session.GetWalkerState(true, c.Id)!;
+                float startX = c.X, startZ = c.Z;
+                int zeroPlanted = 0;
+                float maxAbsPelvisY = 0f;
+
+                for (int t = 0; t < ticks; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    var (thr, str) = inputFn(t, c, startX, startZ);
+                    session.SetHumanInput(0, new PlayerInput(thr, str, c.X, c.Z + 100f, false, false, false));
+                    session.Step();
+
+                    if (ws.Grounded && !ws.IsAirborne)
+                    {
+                        int pl = 0;
+                        for (int i = 0; i < ws.Geom.LegCount; i++) if (ws.Planted[i]) pl++;
+                        if (pl == 0) zeroPlanted++;
+                    }
+                    if (MathF.Abs(ws.PelvisOffset.Y) > maxAbsPelvisY) maxAbsPelvisY = MathF.Abs(ws.PelvisOffset.Y);
+                }
+
+                _output.WriteLine(
+                    $"[Desert {label,-13}] {spec.Id,-10} slip={ws.MaxFootSlipM:F4}m 0pl={zeroPlanted} maxAbsPelvisY={maxAbsPelvisY:F3}m");
+                if (ws.MaxFootSlipM >= 0.08f)
+                    failures.Add($"Desert {spec.Id} [{label}]: MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
+                if (zeroPlanted > 0)
+                    failures.Add($"Desert {spec.Id} [{label}]: zeroPlantedTicks={zeroPlanted}");
+                if (maxAbsPelvisY > 1.20f)
+                    failures.Add($"Desert {spec.Id} [{label}]: maxAbsPelvisY={maxAbsPelvisY:F3}m > 1.20m");
+            }
+
+            foreach (var spec in allWalkers)
+            {
+                RunFlatCase("FwdCruise", spec, (_, _, _, _) => (1f, 0f), ticks: 240);
+
+                bool revOnlyFlat = false;
+                RunFlatCase("SustainedRev", spec, (_, pos, _, sz) =>
+                {
+                    if (!revOnlyFlat && (pos.Z - sz) >= 4.0f) revOnlyFlat = true;
+                    return (revOnlyFlat ? -1f : 1f, 0f);
+                }, ticks: 300);
+
+                bool revFlat = false;
+                RunFlatCase("4m->Rev->T0.6", spec, (t, pos, _, sz) =>
+                {
+                    if (!revFlat && (pos.Z - sz) >= 4.0f) revFlat = true;
+                    return (revFlat ? -1f : 1f, t > 180 ? 0.6f : 0f);
+                }, ticks: 300);
+
+                RunFlatCase("ZigZagSprint", spec, (t, _, _, _) =>
+                    (1f, MathF.Sin(t * 0.14f) * 0.9f), ticks: 240);
+
+                bool revDesert = false;
+                RunDesertCase("4m->Rev->T0.6", spec, (t, c, _, sz) =>
+                {
+                    if (!revDesert && (c.Z - sz) >= 4.0f) revDesert = true;
+                    return (revDesert ? -1f : 1f, t > 180 ? 0.6f : 0f);
+                }, ticks: 300);
+
+                RunDesertCase("ZigZagSprint", spec, (t, _, _, _) =>
+                    (1f, MathF.Sin(t * 0.14f) * 0.9f), ticks: 240);
+            }
+
+            // Confirm Breaker & Kestrel retain heavy >= 0.21s step cadence at normal walk/peek speed (<= 16 m/s)
+            foreach (var spec in new[] { Catalog.Breaker, Catalog.Kestrel })
+            {
+                var (world, body, ws, grid) = SpawnWalkerOnFlatTerrain(spec, flat, 0f, -60f);
+                using (world)
+                {
+                    int lane = body.Lane;
+                    var view = world.View;
+                    bool prevP0 = ws.Planted[0];
+                    float lastT = -1f;
+                    double durSum = 0.0;
+                    int durCount = 0;
+                    for (int t = 0; t < 240; t++)
+                    {
+                        WalkerLocomotion.PreStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane],
+                            new Vector3(0f, 0f, 14.0f), 0f, false, ArenaSession.FixedDt);
+                        world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                        WalkerLocomotion.PostStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+
+                        if (t >= 60)
+                        {
+                            bool curP0 = ws.Planted[0];
+                            if (!prevP0 && curP0)
+                            {
+                                if (lastT >= 0f)
+                                {
+                                    durSum += (ws.SimTime - lastT) * 0.5f;
+                                    durCount++;
+                                }
+                                lastT = ws.SimTime;
+                            }
+                            prevP0 = curP0;
+                        }
+                        else
+                        {
+                            prevP0 = ws.Planted[0];
+                        }
+                    }
+                    float avgWalkDur = durCount > 0 ? (float)(durSum / durCount) : 0f;
+                    _output.WriteLine($"[Walk14m/s Cadence] {spec.Id,-10} avgStepDur={avgWalkDur:F3}s slip={ws.MaxFootSlipM:F4}m");
+                    if (avgWalkDur < 0.21f)
+                        failures.Add($"{spec.Id}: walk/peek 14m/s stepDur={avgWalkDur:F3}s < 0.21s");
+                    if (ws.MaxFootSlipM >= 0.08f)
+                        failures.Add($"{spec.Id}: walk/peek 14m/s MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
+                }
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+        }
+
+        [Fact]
+        public void FlatGround_SpaceSteerChain_AndContinuousSpaceJiggle_AlwaysArmReversalDwell()
+        {
+            var specs = new[] { Catalog.Spectre, Catalog.Paladin, Catalog.Jackal, Catalog.Anvil };
+            var failures = new List<string>();
+
+            // A. 1-tick [Space]+Steer=0.5 -> Hold [Space]+S chain must arm dwell and never undercut 1.0 m backout
+            foreach (var spec in specs)
+            {
+                float RunBackout1m(bool useSpaceSteerChain, out int dwellTicks, out float peakHoldSec)
+                {
+                    using var session = CreateIsolatedSession(spec);
+                    var c = session.State.Contenders[0];
+                    var ws = spec.IsWalker ? session.GetWalkerState(true, c.Id) : null;
+
+                    // Roll forward > 4 m to establish committed forward drive
+                    for (int t = 0; t < 180; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false, 0f));
+                        session.Step();
+                    }
+
+                    // Brake down to low speed (<= 2.2 m/s), then optionally fire 1-tick [Space]+Steer=0.5 and hold [Space]+S
+                    bool chainTriggered = false;
+                    bool chainHoldingSpaceS = false;
+                    float peakZ = c.Z;
+                    dwellTicks = 0;
+                    peakHoldSec = 0f;
+
+                    for (int t = 0; t < 360; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        if (c.Z > peakZ) peakZ = c.Z;
+
+                        PlayerInput input;
+                        if (useSpaceSteerChain && !chainTriggered && c.Speed <= 2.2f && c.Speed >= 0.10f)
+                        {
+                            chainTriggered = true;
+                            chainHoldingSpaceS = true;
+                            input = new PlayerInput(0f, 0.5f, c.X, c.Z + 100f, false, false, Brake: false, VerticalThrottle: 1f);
+                        }
+                        else if (chainHoldingSpaceS)
+                        {
+                            input = new PlayerInput(-1f, 0f, c.X, c.Z + 100f, false, false, Brake: false, VerticalThrottle: 1f);
+                        }
+                        else
+                        {
+                            input = new PlayerInput(-1f, 0f, c.X, c.Z + 100f, false, false, Brake: false, VerticalThrottle: 0f);
+                        }
+
+                        session.SetHumanInput(0, input);
+                        session.Step();
+
+                        float hold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
+                        if (hold > 0f)
+                        {
+                            dwellTicks++;
+                            if (hold > peakHoldSec) peakHoldSec = hold;
+                        }
+                        if (c.Z > peakZ) peakZ = c.Z;
+                        if (peakZ - c.Z >= 1.0f)
+                        {
+                            return (t + 1) * ArenaSession.FixedDt;
+                        }
+                    }
+                    return -1f;
+                }
+
+                float normalBackout = RunBackout1m(false, out int normalDwell, out float normalPeakHold);
+                float chainBackout = RunBackout1m(true, out int chainDwell, out float chainPeakHold);
+                _output.WriteLine(
+                    $"[SpaceSteer->SpaceS] {spec.Id,-10} normal={normalBackout:F3}s (dwell={normalDwell}, peakHold={normalPeakHold:F3}s) " +
+                    $"chain={chainBackout:F3}s (dwell={chainDwell}, peakHold={chainPeakHold:F3}s) delta={(chainBackout - normalBackout):+0.000;-0.000}s");
+
+                if (normalBackout <= 0f || chainBackout <= 0f)
+                    failures.Add($"{spec.Id}: failed 1.0m backout (normal={normalBackout:F3}s, chain={chainBackout:F3}s)");
+                if (chainDwell < 8 || chainPeakHold <= 0.10f)
+                    failures.Add($"{spec.Id}: [Space]+Steer->[Space]+S skipped dwell (dwell={chainDwell}, peakHold={chainPeakHold:F3}s)");
+                if (chainBackout < normalBackout - ArenaSession.FixedDt)
+                    failures.Add($"{spec.Id}: [Space]+Steer->[Space]+S undercut 1.0m backout ({chainBackout:F3}s < normal {normalBackout:F3}s)");
+            }
+
+            // B. Continuous [Space] held while alternating W <-> S (2m jiggle) on flat ground MUST arm dwell on reversals
+            foreach (var spec in specs)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                var ws = spec.IsWalker ? session.GetWalkerState(true, c.Id) : null;
+                float startZ = c.Z;
+                int dir = 1;
+                int reversals = 0;
+                int dwellTicks = 0;
+                float peakHoldSec = 0f;
+
+                for (int t = 0; t < 720 && reversals < 4; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    float disp = c.Z - startZ;
+                    if (dir == 1 && disp >= 2.0f) { dir = -1; reversals++; }
+                    else if (dir == -1 && disp <= 0.1f) { dir = 1; reversals++; }
+
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: dir,
+                        Steer: 0f,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false,
+                        VerticalThrottle: 1f));
+                    session.Step();
+
+                    float hold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
+                    if (hold > 0f)
+                    {
+                        dwellTicks++;
+                        if (hold > peakHoldSec) peakHoldSec = hold;
+                    }
+                }
+
+                _output.WriteLine(
+                    $"[ContinuousSpace Jiggle] {spec.Id,-10} reversals={reversals} dwellTicks={dwellTicks} peakHold={peakHoldSec:F3}s");
+
+                if (reversals < 2)
+                    failures.Add($"{spec.Id}: continuous [Space] 2m jiggle only achieved {reversals} reversals");
+                if (dwellTicks < 10 || peakHoldSec <= 0.10f)
+                    failures.Add($"{spec.Id}: continuous [Space] W<->S jiggle bypassed dwell (dwellTicks={dwellTicks}, peakHold={peakHoldSec:F3}s)");
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+        }
+
+        [Fact]
+        public void SionCurbAndPlinthTraversal_ZeroGroundedFloatTicks_AndBastionSlipUnder8cm()
+        {
+            var specs = new[] { Catalog.Kestrel, Catalog.Breaker, Catalog.Bastion };
+            var failures = new List<string>();
+
+            foreach (var spec in specs)
+            {
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+                for (int i = 1; i < session.State.Contenders.Count; i++)
+                {
+                    session.SetContenderPose(i, 500f + i * 18f, 500f, 0f);
+                }
+                session.SetContenderPose(0, 0f, -40f, 0f);
+                var c = session.State.Contenders[0];
+                if (!string.Equals(c.Grid.Spec.Id, spec.Id, StringComparison.Ordinal))
+                {
+                    session.State.SpawnChassisDrop(0f, -40f, spec);
+                    Assert.True(session.TrySwapNearbyChassis(0), $"Failed swap to {spec.Id} on Sion");
+                }
+                session.SetContenderPose(0, 0f, -40f, 0f);
+                PinEngineWarm(c.Grid);
+
+                var ws = session.GetWalkerState(true, c.Id)!;
+                int zeroPlantedGroundedTicks = 0;
+
+                for (int t = 0; t < 480; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    float throttle = t < 240 ? 1f : -1f;
+                    float steer = MathF.Sin(t * 0.08f) * 0.65f;
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: throttle,
+                        Steer: steer,
+                        AimWorldX: c.X,
+                        AimWorldZ: c.Z + 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    if (ws.Grounded && !ws.IsAirborne)
+                    {
+                        int plantedCount = 0;
+                        for (int i = 0; i < ws.Geom.LegCount; i++)
+                        {
+                            if (ws.Planted[i]) plantedCount++;
+                        }
+                        if (plantedCount == 0) zeroPlantedGroundedTicks++;
+                    }
+                }
+
+                _output.WriteLine(
+                    $"[Sion Curb/Plinth] {spec.Id,-10} endPos=({c.X:F1},{c.Y:F1},{c.Z:F1}) maxFootSlip={ws.MaxFootSlipM:F4}m zeroPlantedGrounded={zeroPlantedGroundedTicks}");
+
+                if (zeroPlantedGroundedTicks > 0)
+                    failures.Add($"Sion {spec.Id}: grounded walker had 0 planted legs for {zeroPlantedGroundedTicks} ticks");
+                if (ws.MaxFootSlipM >= 0.08f)
+                    failures.Add($"Sion {spec.Id}: MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+        }
+    }
+}

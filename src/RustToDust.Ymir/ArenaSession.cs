@@ -518,6 +518,9 @@ namespace RustToDust.Ymir
             c.X = x;
             c.Z = z;
             if (yaw.HasValue) c.Yaw = yaw.Value;
+            c.DriveGearSign = 0;
+            c.DriveReversalHoldTimer = 0f;
+            c.DriveIdleSettleTimer = 0f;
 
             if (_contenderBodies.TryGetValue(contenderId, out var oldHandle))
             {
@@ -1956,6 +1959,9 @@ namespace RustToDust.Ymir
             if (c.Grid.Spec.IsVtol)
             {
                 c.IsScrambling = false;
+                c.DriveGearSign = 0;
+                c.DriveReversalHoldTimer = 0f;
+                c.DriveIdleSettleTimer = 0f;
                 ApplyVtolFlightDrive(c, lane, mass, pos, q, vel, angVel, view, terrain, dt, injectEngineHeat);
                 return;
             }
@@ -1980,6 +1986,20 @@ namespace RustToDust.Ymir
 
                 bool walkerScrambling = walker.IsScrambling;
                 c.IsScrambling = walkerScrambling;
+                if (walker.ReversalHoldTimer > 0f)
+                {
+                    c.DriveGearSign = 0;
+                    c.DriveReversalHoldTimer = walker.ReversalHoldTimer;
+                    c.DriveIdleSettleTimer = 0f;
+                }
+                else
+                {
+                    c.DriveReversalHoldTimer = 0f;
+                    c.DriveIdleSettleTimer = walker.IdleSettleTimer;
+                    c.DriveGearSign = walker.CommittedDriveDir.LengthSquared() < 0.25f
+                        ? (sbyte)0
+                        : (Vector3.Dot(walker.CommittedDriveDir, wFwd) >= 0f ? (sbyte)1 : (sbyte)-1);
+                }
 
                 if (injectEngineHeat && (MathF.Abs(c.ThrottleCmd) > 0.05f || walkerScrambling))
                 {
@@ -1996,6 +2016,24 @@ namespace RustToDust.Ymir
                 return;
             }
 
+            float horizSpdNow = MathF.Sqrt(vel.X * vel.X + vel.Z * vel.Z);
+            sbyte rawWantSign = MathF.Abs(c.ThrottleCmd) > 0.05f ? (sbyte)(c.ThrottleCmd > 0f ? 1 : -1) : (sbyte)0;
+            bool opposingGear = c.DriveGearSign != 0 && rawWantSign == -c.DriveGearSign;
+            Vector3 probeFwd = Vector3.Transform(Vector3.UnitZ, q);
+            probeFwd.Y = 0f;
+            if (probeFwd.LengthSquared() > 1e-4f) probeFwd = Vector3.Normalize(probeFwd);
+            else probeFwd = Vector3.UnitZ;
+            float probeOff = MathF.Min(2.4f, c.Grid.Spec.HalfLength);
+            var (_, nyC, _) = terrain.SampleNormal(pos.X, pos.Z);
+            var (_, nyF, _) = terrain.SampleNormal(pos.X + probeFwd.X * probeOff, pos.Z + probeFwd.Z * probeOff);
+            var (_, nyB, _) = terrain.SampleNormal(pos.X - probeFwd.X * probeOff, pos.Z - probeFwd.Z * probeOff);
+            bool onSteepBank = nyC < 0.85f || nyF < 0.85f || nyB < 0.85f;
+            bool flatScrambleReversalBlocked = opposingGear && !onSteepBank;
+            bool lowSpeedForScramble = !flatScrambleReversalBlocked &&
+                                       ((c.IsScrambling && horizSpdNow <= 3.25f) ||
+                                        horizSpdNow <= 2.50f);
+            bool scramblePermitted = scrambleCmd && lowSpeedForScramble && c.DriveReversalHoldTimer <= 0f;
+
             ComputeTerrainSupport(
                 pos, q, vel, angVel, mass, c.Grid.Spec, terrain, mapKind, dt,
                 out Vector3 supportForce,
@@ -2004,11 +2042,11 @@ namespace RustToDust.Ymir
                 out int groundedCorners,
                 world,
                 streets,
-                scrambleCommanded: scrambleCmd,
+                scrambleCommanded: scramblePermitted,
                 selfLane: lane,
                 out bool bellyContact);
 
-            bool scrambleActive = scrambleCmd && c.IsGroundedActive && (groundedCorners > 0 || bellyContact);
+            bool scrambleActive = scramblePermitted && c.IsGroundedActive && (groundedCorners > 0 || bellyContact);
             c.IsScrambling = scrambleActive;
 
             var forward = Vector3.Transform(Vector3.UnitZ, q);
@@ -2106,124 +2144,240 @@ namespace RustToDust.Ymir
             }
 
             float extraPitchTorque = 0f;
-            if (scrambleActive && !blockedBySteepCliff && MathF.Abs(c.ThrottleCmd) > 0.05f)
+            float fullClutchDwell = Math.Clamp(0.14f + 0.045f * (mass / 1000f), 0.16f, 0.36f);
+            if (scrambleActive)
             {
-                float enginePerf = c.Grid.ComputeEngineThermalPerformance();
-                float vLowMag = ContenderScramble.ComputeGroundDriveScrambleSpeed(c.Grid.Spec, c.Grid.LegIntegrity, enginePerf);
-                float vLow = vLowMag * driveSign;
-
-                // Velocity-servo high-torque low-gear crawl with slope gravity compensation + strict crest speed governor
-                bool overSpeed = forwardSpeed * driveSign > vLowMag;
-                float neededAccel = overSpeed
-                    ? (vLow - forwardSpeed) / (dt * 1.5f)
-                    : (vLow - forwardSpeed) / (dt * 4f);
-                if (!overSpeed)
+                c.DriveReversalHoldTimer = 0f;
+                if (onSteepBank)
                 {
-                    if (effectiveDriveFwd.Y * driveSign > 0f)
+                    // Genuine steep-bank crater/ditch scramble resets flat-ground gear hysteresis
+                    c.DriveGearSign = 0;
+                    c.DriveIdleSettleTimer = 0f;
+                }
+                else if (rawWantSign == 0)
+                {
+                    // Flat-ground [Space]+Steer with Throttle==0 must NOT clear DriveGearSign early;
+                    // settle normally at rest so reversing next tick still pays full remaining clutch dwell.
+                    if (c.DriveGearSign != 0 && MathF.Abs(forwardSpeed) < 0.60f)
                     {
-                        neededAccel += WalkerState.ArenaGravity * effectiveDriveFwd.Y;
+                        c.DriveIdleSettleTimer += dt;
+                        if (c.DriveIdleSettleTimer >= fullClutchDwell)
+                        {
+                            c.DriveGearSign = 0;
+                            c.DriveIdleSettleTimer = 0f;
+                        }
                     }
                     else
                     {
-                        float aheadDist = MathF.Min(c.Grid.Spec.HalfLength * 0.95f, 2.6f);
-                        Vector3 aheadDir = forward * driveSign;
-                        float hHere = terrain.SampleHeight(pos.X, pos.Z);
-                        float hAhead = terrain.SampleHeight(pos.X + aheadDir.X * aheadDist, pos.Z + aheadDir.Z * aheadDist);
-                        if (hAhead > hHere + 0.05f)
+                        c.DriveIdleSettleTimer = 0f;
+                    }
+                }
+                else
+                {
+                    c.DriveIdleSettleTimer = 0f;
+                    if (c.DriveGearSign == 0 && forwardSpeed * rawWantSign > 0.35f)
+                    {
+                        c.DriveGearSign = rawWantSign;
+                    }
+                }
+                if (!blockedBySteepCliff && MathF.Abs(c.ThrottleCmd) > 0.05f)
+                {
+                    float enginePerf = c.Grid.ComputeEngineThermalPerformance();
+                    float vLowMag = ContenderScramble.ComputeGroundDriveScrambleSpeed(c.Grid.Spec, c.Grid.LegIntegrity, enginePerf);
+                    float vLow = vLowMag * driveSign;
+
+                    // Velocity-servo high-torque low-gear crawl with slope gravity compensation + strict crest speed governor
+                    bool overSpeed = forwardSpeed * driveSign > vLowMag;
+                    float neededAccel = overSpeed
+                        ? (vLow - forwardSpeed) / (dt * 1.5f)
+                        : (vLow - forwardSpeed) / (dt * 4f);
+                    if (!overSpeed)
+                    {
+                        if (effectiveDriveFwd.Y * driveSign > 0f)
                         {
-                            float sinRise = Math.Clamp((hAhead - hHere) / MathF.Sqrt(aheadDist * aheadDist + (hAhead - hHere) * (hAhead - hHere)), 0f, 0.848f);
-                            neededAccel += WalkerState.ArenaGravity * sinRise * driveSign;
+                            neededAccel += WalkerState.ArenaGravity * effectiveDriveFwd.Y;
                         }
-                    }
-                }
-
-                float maxLowGearForce = MathF.Max(thrust * 2.5f, mass * (WalkerState.ArenaGravity * 1.35f + 14f));
-                float lowGearForce = Math.Clamp(mass * neededAccel, -maxLowGearForce, maxLowGearForce);
-                float lowGearGrip = MathF.Max(gripScale, 0.80f);
-                force += effectiveDriveFwd * (lowGearForce * lowGearGrip);
-                if (overSpeed)
-                {
-                    // Also damp excess horizontal velocity when cresting a ditch lip so crawl stays <= ~2.2 m/s
-                    float hSpd = MathF.Sqrt(vel.X * vel.X + vel.Z * vel.Z);
-                    if (hSpd > vLowMag + 0.15f)
-                    {
-                        float excess = hSpd - vLowMag;
-                        force.X -= (vel.X / hSpd) * mass * excess * 18f;
-                        force.Z -= (vel.Z / hSpd) * mass * excess * 18f;
-                    }
-                }
-
-                // Climb-ramp / small-lip nose assist: when front bumper meets a climbable <= 58 deg bank OR a low step
-                // (<= lipReach with confirmed walkable shelf ny >= 0.78), pitch nose up & assist climb strictly while grounded!
-                float lipReach = ContenderScramble.ComputeGroundDriveLipReach(c.Grid.Spec);
-                Vector3 noseDir = forward * driveSign;
-                float bumperProbeR = MathF.Min(0.45f, c.Grid.Spec.HalfHeight * 0.45f);
-                Vector3 bumperOrigin = pos + noseDir * (c.Grid.Spec.HalfLength * 0.50f) - new Vector3(0f, c.Grid.Spec.HalfHeight * 0.30f, 0f);
-                var bumperHit = world.CastCapsuleClosest(
-                    (bumperOrigin.X, bumperOrigin.Y, bumperOrigin.Z),
-                    bumperProbeR,
-                    0f,
-                    (noseDir.X * (c.Grid.Spec.HalfLength * 0.70f + 0.45f), 0f, noseDir.Z * (c.Grid.Spec.HalfLength * 0.70f + 0.45f)),
-                    ignoreLane: lane,
-                    Box3DSoaQueryMask.Static);
-                if (bumperHit.Hit &&
-                    bumperHit.StableId != GroundStableId &&
-                    !Box3DPhysicsTileSync.IsTreeTileStableId(bumperHit.StableId) &&
-                    bumperHit.Normal.Y < 0.78f)
-                {
-                    bool climbableRampContact = bumperHit.Normal.Y >= ContenderScramble.GroundDriveMaxSlopeNormalY;
-                    bool shelfOk = false;
-                    if (!climbableRampContact)
-                    {
-                        float shelfX = bumperHit.Point.X + noseDir.X * 0.45f;
-                        float shelfZ = bumperHit.Point.Z + noseDir.Z * 0.45f;
-                        float castTopY = (pos.Y - c.Grid.Spec.HalfHeight) + lipReach + 0.25f;
-                        float castSpan = lipReach + 0.45f;
-                        var shelfHit = world.CastCapsuleClosest(
-                            (shelfX, castTopY, shelfZ),
-                            0.15f,
-                            0f,
-                            (0f, -castSpan, 0f),
-                            ignoreLane: lane,
-                            Box3DSoaQueryMask.Static);
-                        float footY = pos.Y - c.Grid.Spec.HalfHeight;
-                        shelfOk = shelfHit.Hit &&
-                                  !shelfHit.StartedSolid &&
-                                  shelfHit.Normal.Y >= 0.78f &&
-                                  (shelfHit.Point.Y - footY) > 0.15f &&
-                                  (shelfHit.Point.Y - footY) <= lipReach;
-                        if (!shelfOk && !shelfHit.Hit && !shelfHit.StartedSolid)
+                        else
                         {
-                            float tShelfY = terrain.SampleHeight(shelfX, shelfZ);
-                            var (_, sny, _) = terrain.SampleNormal(shelfX, shelfZ);
-                            if (sny >= 0.78f && (tShelfY - footY) > 0.15f && (tShelfY - footY) <= lipReach)
+                            float aheadDist = MathF.Min(c.Grid.Spec.HalfLength * 0.95f, 2.6f);
+                            Vector3 aheadDir = forward * driveSign;
+                            float hHere = terrain.SampleHeight(pos.X, pos.Z);
+                            float hAhead = terrain.SampleHeight(pos.X + aheadDir.X * aheadDist, pos.Z + aheadDir.Z * aheadDist);
+                            if (hAhead > hHere + 0.05f)
                             {
-                                shelfOk = true;
+                                float sinRise = Math.Clamp((hAhead - hHere) / MathF.Sqrt(aheadDist * aheadDist + (hAhead - hHere) * (hAhead - hHere)), 0f, 0.848f);
+                                neededAccel += WalkerState.ArenaGravity * sinRise * driveSign;
                             }
                         }
                     }
 
-                    if ((climbableRampContact || shelfOk) && vel.Y < 1.55f)
+                    float maxLowGearForce = MathF.Max(thrust * 2.5f, mass * (WalkerState.ArenaGravity * 1.35f + 14f));
+                    float lowGearForce = Math.Clamp(mass * neededAccel, -maxLowGearForce, maxLowGearForce);
+                    float lowGearGrip = MathF.Max(gripScale, 0.80f);
+                    force += effectiveDriveFwd * (lowGearForce * lowGearGrip);
+                    if (overSpeed)
                     {
-                        float targetCreepVy = climbableRampContact ? MathF.Min(1.45f, vLowMag * 0.90f) : 1.35f;
-                        float creepLift = Math.Clamp((targetCreepVy - vel.Y) * mass * 10f, 0f, mass * 26f);
-                        force.Y += creepLift;
-                        extraPitchTorque = -driveSign * mass * 3.5f;
+                        // Also damp excess horizontal velocity when cresting a ditch lip so crawl stays <= ~2.2 m/s
+                        float hSpd = MathF.Sqrt(vel.X * vel.X + vel.Z * vel.Z);
+                        if (hSpd > vLowMag + 0.15f)
+                        {
+                            float excess = hSpd - vLowMag;
+                            force.X -= (vel.X / hSpd) * mass * excess * 18f;
+                            force.Z -= (vel.Z / hSpd) * mass * excess * 18f;
+                        }
+                    }
+
+                    // Climb-ramp / small-lip nose assist: when front bumper meets a climbable <= 58 deg bank OR a low step
+                    // (<= lipReach with confirmed walkable shelf ny >= 0.78), pitch nose up & assist climb strictly while grounded!
+                    float lipReach = ContenderScramble.ComputeGroundDriveLipReach(c.Grid.Spec);
+                    Vector3 noseDir = forward * driveSign;
+                    float bumperProbeR = MathF.Min(0.45f, c.Grid.Spec.HalfHeight * 0.45f);
+                    Vector3 bumperOrigin = pos + noseDir * (c.Grid.Spec.HalfLength * 0.50f) - new Vector3(0f, c.Grid.Spec.HalfHeight * 0.30f, 0f);
+                    var bumperHit = world.CastCapsuleClosest(
+                        (bumperOrigin.X, bumperOrigin.Y, bumperOrigin.Z),
+                        bumperProbeR,
+                        0f,
+                        (noseDir.X * (c.Grid.Spec.HalfLength * 0.70f + 0.45f), 0f, noseDir.Z * (c.Grid.Spec.HalfLength * 0.70f + 0.45f)),
+                        ignoreLane: lane,
+                        Box3DSoaQueryMask.Static);
+                    if (bumperHit.Hit &&
+                        bumperHit.StableId != GroundStableId &&
+                        !Box3DPhysicsTileSync.IsTreeTileStableId(bumperHit.StableId) &&
+                        bumperHit.Normal.Y < 0.78f)
+                    {
+                        bool climbableRampContact = bumperHit.Normal.Y >= ContenderScramble.GroundDriveMaxSlopeNormalY;
+                        bool shelfOk = false;
+                        if (!climbableRampContact)
+                        {
+                            float shelfX = bumperHit.Point.X + noseDir.X * 0.45f;
+                            float shelfZ = bumperHit.Point.Z + noseDir.Z * 0.45f;
+                            float castTopY = (pos.Y - c.Grid.Spec.HalfHeight) + lipReach + 0.25f;
+                            float castSpan = lipReach + 0.45f;
+                            var shelfHit = world.CastCapsuleClosest(
+                                (shelfX, castTopY, shelfZ),
+                                0.15f,
+                                0f,
+                                (0f, -castSpan, 0f),
+                                ignoreLane: lane,
+                                Box3DSoaQueryMask.Static);
+                            float footY = pos.Y - c.Grid.Spec.HalfHeight;
+                            shelfOk = shelfHit.Hit &&
+                                      !shelfHit.StartedSolid &&
+                                      shelfHit.Normal.Y >= 0.78f &&
+                                      (shelfHit.Point.Y - footY) > 0.15f &&
+                                      (shelfHit.Point.Y - footY) <= lipReach;
+                            if (!shelfOk && !shelfHit.Hit && !shelfHit.StartedSolid)
+                            {
+                                float tShelfY = terrain.SampleHeight(shelfX, shelfZ);
+                                var (_, sny, _) = terrain.SampleNormal(shelfX, shelfZ);
+                                if (sny >= 0.78f && (tShelfY - footY) > 0.15f && (tShelfY - footY) <= lipReach)
+                                {
+                                    shelfOk = true;
+                                }
+                            }
+                        }
+
+                        if ((climbableRampContact || shelfOk) && vel.Y < 1.55f)
+                        {
+                            float targetCreepVy = climbableRampContact ? MathF.Min(1.45f, vLowMag * 0.90f) : 1.35f;
+                            float creepLift = Math.Clamp((targetCreepVy - vel.Y) * mass * 10f, 0f, mass * 26f);
+                            force.Y += creepLift;
+                            extraPitchTorque = -driveSign * mass * 3.5f;
+                        }
                     }
                 }
-            }
-            else if (!blockedBySteepCliff)
-            {
-                force += effectiveDriveFwd * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
-            }
-            else if (scrambleActive)
-            {
-                // On/facing > 58 deg cliff during scramble: strip uphill drive and brake forward momentum into cliff
-                force -= effectiveDriveFwd * (forwardSpeed * mass * 4.5f * gripScale);
+                else if (blockedBySteepCliff)
+                {
+                    // On/facing > 58 deg cliff during scramble: strip uphill drive and brake forward momentum into cliff
+                    force -= effectiveDriveFwd * (forwardSpeed * mass * 4.5f * gripScale);
+                }
+                else
+                {
+                    force += effectiveDriveFwd * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                }
             }
             else
             {
-                force += effectiveDriveFwd * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                // Cut 25: Wheeled & Tracked drivetrain braking-to-neutral clutch hysteresis
+                sbyte wantSign = rawWantSign;
+                if (c.DriveReversalHoldTimer > 0f)
+                {
+                    c.DriveReversalHoldTimer = MathF.Max(0f, c.DriveReversalHoldTimer - dt);
+                    c.DriveIdleSettleTimer = 0f;
+                    force -= new Vector3(vel.X, 0f, vel.Z) * (mass * 12f * gripScale);
+                }
+                else if (c.DriveGearSign != 0 && wantSign == -c.DriveGearSign && groundedCorners > 0)
+                {
+                    float vAlongGear = forwardSpeed * c.DriveGearSign;
+                    if (vAlongGear > 0.60f)
+                    {
+                        c.DriveIdleSettleTimer = 0f;
+                        float maxStopForce = vAlongGear * mass / dt;
+                        float brakeForce = MathF.Min((thrust * 1.25f + mass * 7.5f) * gripScale, maxStopForce);
+                        force -= effectiveDriveFwd * (c.DriveGearSign * brakeForce);
+                    }
+                    else
+                    {
+                        float remDwell = MathF.Max(0f, fullClutchDwell - c.DriveIdleSettleTimer);
+                        c.DriveIdleSettleTimer = 0f;
+                        c.DriveGearSign = 0;
+                        if (remDwell > 1e-3f)
+                        {
+                            c.DriveReversalHoldTimer = remDwell;
+                            force -= new Vector3(vel.X, 0f, vel.Z) * (mass * 12f * gripScale);
+                        }
+                        else
+                        {
+                            force += effectiveDriveFwd * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                        }
+                    }
+                }
+                else
+                {
+                    if (wantSign != 0)
+                    {
+                        if (c.DriveGearSign == 0)
+                        {
+                            c.DriveIdleSettleTimer = 0f;
+                            if (forwardSpeed * wantSign > 0.75f)
+                            {
+                                c.DriveGearSign = wantSign;
+                            }
+                        }
+                        else if (c.DriveGearSign == wantSign)
+                        {
+                            if (forwardSpeed * wantSign < 0.60f)
+                            {
+                                // Stalled against a wall/crater bank: settle for full clutch dwell before clearing gear
+                                c.DriveIdleSettleTimer += dt;
+                                if (c.DriveIdleSettleTimer >= fullClutchDwell)
+                                {
+                                    c.DriveGearSign = 0;
+                                    c.DriveIdleSettleTimer = 0f;
+                                }
+                            }
+                            else
+                            {
+                                c.DriveIdleSettleTimer = 0f;
+                            }
+                        }
+                    }
+                    else if (c.DriveGearSign != 0 && MathF.Abs(forwardSpeed) < 0.60f)
+                    {
+                        c.DriveIdleSettleTimer += dt;
+                        if (c.DriveIdleSettleTimer >= fullClutchDwell)
+                        {
+                            c.DriveGearSign = 0;
+                            c.DriveIdleSettleTimer = 0f;
+                        }
+                    }
+                    else
+                    {
+                        c.DriveIdleSettleTimer = 0f;
+                    }
+
+                    force += effectiveDriveFwd * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                }
             }
             force -= driveRight * (lateralSpeed * mass * 8.5f * gripScale);
 
@@ -2247,18 +2401,20 @@ namespace RustToDust.Ymir
             }
 
             float turnRate = c.Grid.ComputeTurnRate();
-            float targetYawVel = -c.SteerCmd * turnRate;
-            float hx = view.Size0[lane];
-            float hz = view.Size2[lane];
-            float iy = mass * (hx * hx + hz * hz) / 3f;
 
             Vector3 torque = ComputeRightingTorque(c.Grid.Spec, q, up, angVel, mass, rightingNormal, supportTorque, terrainBlend: 0.85f);
             if (MathF.Abs(extraPitchTorque) > 1e-3f)
             {
                 torque += right * extraPitchTorque;
             }
-            float yawGain = MathF.Abs(targetYawVel) < 1e-3f ? 26f : 16f;
-            torque.Y = iy * (targetYawVel - angVel.Y) * yawGain;
+            torque.Y = ComputeMassScaledYawTorque(
+                mass,
+                scrambleActive ? turnRate * 0.75f : turnRate,
+                c.SteerCmd,
+                angVel.Y,
+                view.Size0[lane],
+                view.Size2[lane],
+                lowGearTorqueBoost: scrambleActive ? 1.75f : 1.0f);
 
             view.ForceX[lane] = force.X;
             view.ForceY[lane] = force.Y;
@@ -2266,6 +2422,29 @@ namespace RustToDust.Ymir
             view.TorqueX[lane] = torque.X;
             view.TorqueY[lane] = torque.Y;
             view.TorqueZ[lane] = torque.Z;
+        }
+
+        private static float ComputeMassScaledYawTorque(
+            float mass,
+            float turnRate,
+            float steerCmd,
+            float curAngVelY,
+            float halfExtentX,
+            float halfExtentZ,
+            float lowGearTorqueBoost = 1.0f)
+        {
+            float iy = mass * (halfExtentX * halfExtentX + halfExtentZ * halfExtentZ) / 3f;
+            float targetYawVel = -steerCmd * turnRate;
+            float yawMassFactor = Math.Clamp(MathF.Pow(1400f / MathF.Max(600f, mass), 0.42f), 0.42f, 1.35f);
+            bool isZeroSteer = MathF.Abs(targetYawVel) < 1e-3f;
+            bool isReversing = !isZeroSteer && curAngVelY * targetYawVel < -0.05f;
+            float maxYawAccel = Math.Clamp(turnRate * (4.1f * yawMassFactor), 5.5f, 26.0f) * lowGearTorqueBoost;
+            float gain = isZeroSteer
+                ? 26.0f * Math.Clamp(yawMassFactor, 1.0f, 1.25f)
+                : (isReversing ? 16.0f : 13.5f) * yawMassFactor * lowGearTorqueBoost;
+            float maxAlpha = isZeroSteer ? maxYawAccel * 1.45f : (isReversing ? maxYawAccel * 1.15f : maxYawAccel);
+            float desiredAlpha = (targetYawVel - curAngVelY) * gain;
+            return iy * Math.Clamp(desiredAlpha, -maxAlpha, maxAlpha);
         }
 
         private void PreStepVehicleTreeTrampleSweep()
@@ -2945,12 +3124,7 @@ namespace RustToDust.Ymir
             Vector3 torque = tiltAxis * (mass * 30f * iTilt) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 9.5f * iTilt);
 
             float turnRate = c.Grid.ComputeTurnRate();
-            float targetYawVel = -c.SteerCmd * turnRate;
-            float hx = view.Size0[lane];
-            float hz = view.Size2[lane];
-            float iy = mass * (hx * hx + hz * hz) / 3f;
-            float yawGain = MathF.Abs(targetYawVel) < 1e-3f ? 26f : 16f;
-            torque.Y = iy * (targetYawVel - angVel.Y) * yawGain;
+            torque.Y = ComputeMassScaledYawTorque(mass, turnRate, c.SteerCmd, angVel.Y, view.Size0[lane], view.Size2[lane]);
 
             view.ForceX[lane] = force.X;
             view.ForceY[lane] = force.Y;

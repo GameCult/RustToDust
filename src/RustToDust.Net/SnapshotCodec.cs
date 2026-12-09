@@ -100,6 +100,7 @@ namespace RustToDust.Net
         public ContenderLifecycle LocalLifecycle;
         public OrbitalPodPhase LocalPodPhase;
         public bool LocalIsScrambling;
+        public byte LocalDriveGearState;
         public Vector3 LocalPos;
         public Quaternion LocalRot;
         public Vector3 LocalVel;
@@ -402,11 +403,17 @@ namespace RustToDust.Net
             BinaryPrimitives.WriteUInt16LittleEndian(buf.Slice(offset), nextWaveAtTick); offset += 2;
 
             // Local prediction + telemetry block
+            byte localDriveGearState = localContender.DriveReversalHoldTimer > 0f
+                ? (byte)3
+                : (localContender.DriveGearSign > 0
+                    ? (byte)1
+                    : (localContender.DriveGearSign < 0 ? (byte)2 : (byte)0));
             byte localFlags = (byte)(
                 (localContender.Alive ? 1 : 0) |
                 (((byte)localContender.Lifecycle & 0x03) << 1) |
                 (((byte)localPodPhase & 0x03) << 3) |
-                (localContender.IsScrambling ? (1 << 5) : 0));
+                (localContender.IsScrambling ? (1 << 5) : 0) |
+                ((localDriveGearState & 0x03) << 6));
             buf[offset++] = localFlags;
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localContender.X); offset += 4;
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localContender.Y); offset += 4;
@@ -597,6 +604,7 @@ namespace RustToDust.Net
             decoded.LocalLifecycle = (ContenderLifecycle)((localFlags >> 1) & 0x03);
             decoded.LocalPodPhase = (OrbitalPodPhase)((localFlags >> 3) & 0x03);
             decoded.LocalIsScrambling = (localFlags & (1 << 5)) != 0;
+            decoded.LocalDriveGearState = (byte)((localFlags >> 6) & 0x03);
             decoded.LocalPos = new Vector3(
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)),
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset + 4)),

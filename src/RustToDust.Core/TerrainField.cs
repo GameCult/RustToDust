@@ -721,6 +721,10 @@ namespace RustToDust.Core
                 {
                     int idx = indices[i];
                     var b = _brushes[idx];
+                    if (b.Kind == TerrainBrushKind.Track || b.Kind == TerrainBrushKind.Scorch)
+                    {
+                        continue;
+                    }
                     if (b.Kind == TerrainBrushKind.GradedTrack)
                     {
                         EvaluateGradedTrackFast(in b, _brushPrecomps[idx], cx, cz, h, out float tdh, out float tw);

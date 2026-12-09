@@ -652,7 +652,8 @@ namespace RustToDust.Tests
                 skipInitialDrop: true,
                 recordStepEvents: false);
 
-            for (int t = 0; t < 6000; t++)
+            // Cut 25 heavier turning/braking inertia extends travel & engagement cadence on the 1.6 km Sion map (180 s window).
+            for (int t = 0; t < 10800; t++)
             {
                 session.Step();
                 if (session.State.Phase == MatchPhase.Completed)
@@ -664,9 +665,9 @@ namespace RustToDust.Tests
             float totalDmg = session.State.Contenders.Sum(c => c.DamageDealt);
             int totalKills = session.State.Contenders.Sum(c => c.ContenderKills);
             int totalUpgrades = session.State.Contenders.Sum(c => c.UpgradesCompleted);
-            _output.WriteLine($"Sion 6000-tick combat: dmg={totalDmg:F1}, kills={totalKills}, upgrades={totalUpgrades}");
-            Assert.True(totalDmg >= 500f, $"Expected >= 500 total damage on Sion within 6000 ticks, got {totalDmg:F1}");
-            Assert.True(totalUpgrades >= 4, $"Expected >= 4 upgrades on Sion within 6000 ticks, got {totalUpgrades}");
+            _output.WriteLine($"Sion 10800-tick combat: dmg={totalDmg:F1}, kills={totalKills}, upgrades={totalUpgrades}");
+            Assert.True(totalDmg >= 500f, $"Expected >= 500 total damage on Sion within 10800 ticks, got {totalDmg:F1}");
+            Assert.True(totalUpgrades >= 4, $"Expected >= 4 upgrades on Sion within 10800 ticks, got {totalUpgrades}");
         }
     }
 }

@@ -22,7 +22,13 @@ namespace RustToDust.Net
         private const float HalfRttEmaTauSec = 0.50f;
         private const long ClientDisconnectTimeoutMs = 6000;
 
-        private readonly record struct BufferedInput(uint Seq, PlayerInput Input, WalkerCheckpoint? PreWalker);
+        private readonly record struct BufferedInput(
+            uint Seq,
+            PlayerInput Input,
+            WalkerCheckpoint? PreWalker,
+            sbyte PreDriveGearSign,
+            float PreDriveReversalHoldTimer,
+            float PreDriveIdleSettleTimer);
 
         private struct PoseSample
         {
@@ -365,15 +371,19 @@ namespace RustToDust.Net
             {
             }
 
+            var localForPre = LocalContender;
             WalkerCheckpoint? preWalker = _predWalker is { Initialized: true }
                 ? _predWalker.CaptureCheckpoint()
                 : null;
+            sbyte preDriveGearSign = localForPre.DriveGearSign;
+            float preDriveReversalHoldTimer = localForPre.DriveReversalHoldTimer;
+            float preDriveIdleSettleTimer = localForPre.DriveIdleSettleTimer;
 
             if (_unackedInputs.Count >= MaxUnackedInputs)
             {
                 _unackedInputs.RemoveAt(0);
             }
-            _unackedInputs.Add(new BufferedInput(seq, input, preWalker));
+            _unackedInputs.Add(new BufferedInput(seq, input, preWalker, preDriveGearSign, preDriveReversalHoldTimer, preDriveIdleSettleTimer));
 
             StepLocalPredictionTick(input, updatePreviousPose: true);
             StepNonLocalReplicatedPods(ArenaSession.FixedDt);
@@ -1610,9 +1620,13 @@ namespace RustToDust.Net
                 _lastRttUpdateSimTime = pkt.SimTime;
             }
 
-            WalkerCheckpoint? replayBaseWalker = (!chassisChanged && !_pendingChassisSwapSnap && _unackedInputs.Count > 0)
+            bool hasReplayBase = !chassisChanged && !_pendingChassisSwapSnap && _unackedInputs.Count > 0;
+            WalkerCheckpoint? replayBaseWalker = hasReplayBase
                 ? _unackedInputs[0].PreWalker
                 : null;
+            sbyte replayBaseGearSign = hasReplayBase ? _unackedInputs[0].PreDriveGearSign : (sbyte)0;
+            float replayBaseReversalHold = hasReplayBase ? _unackedInputs[0].PreDriveReversalHoldTimer : 0f;
+            float replayBaseIdleSettle = hasReplayBase ? _unackedInputs[0].PreDriveIdleSettleTimer : 0f;
 
             // Snap single-body physics state to authoritative snapshot
             local.X = pkt.LocalPos.X;
@@ -1652,6 +1666,8 @@ namespace RustToDust.Net
             bool isLocalDeploying = local.Lifecycle == ContenderLifecycle.Deploying;
             if (isLocalDeploying)
             {
+                local.DriveGearSign = 0;
+                local.DriveReversalHoldTimer = 0f;
                 var localPod = FindActivePodForContender(local.Id);
                 var qPod = NormalizeQuat(pkt.LocalRot);
                 var fwdPod = Vector3.Transform(Vector3.UnitZ, qPod);
@@ -1732,6 +1748,65 @@ namespace RustToDust.Net
             }
             else
             {
+                if (hasReplayBase)
+                {
+                    if (pkt.LocalIsScrambling)
+                    {
+                        local.DriveGearSign = 0;
+                        local.DriveReversalHoldTimer = 0f;
+                        local.DriveIdleSettleTimer = 0f;
+                    }
+                    else if (pkt.LocalDriveGearState != 3)
+                    {
+                        local.DriveGearSign = pkt.LocalDriveGearState == 1 ? (sbyte)1 : (pkt.LocalDriveGearState == 2 ? (sbyte)-1 : (sbyte)0);
+                        local.DriveReversalHoldTimer = 0f;
+                        local.DriveIdleSettleTimer = replayBaseGearSign == local.DriveGearSign ? replayBaseIdleSettle : 0f;
+                    }
+                    else
+                    {
+                        local.DriveGearSign = 0;
+                        local.DriveIdleSettleTimer = 0f;
+                        local.DriveReversalHoldTimer = replayBaseReversalHold > 0f
+                            ? replayBaseReversalHold
+                            : Math.Clamp(0.14f + 0.045f * (local.Grid.Spec.MassKg / 1000f), 0.16f, 0.36f) * 0.5f;
+                    }
+                }
+                else if (!local.IsGroundedActive || chassisChanged || _pendingChassisSwapSnap || pkt.LocalIsScrambling)
+                {
+                    local.DriveGearSign = 0;
+                    local.DriveReversalHoldTimer = 0f;
+                    local.DriveIdleSettleTimer = 0f;
+                }
+                else
+                {
+                    switch (pkt.LocalDriveGearState)
+                    {
+                        case 1:
+                            local.DriveGearSign = 1;
+                            local.DriveReversalHoldTimer = 0f;
+                            local.DriveIdleSettleTimer = 0f;
+                            break;
+                        case 2:
+                            local.DriveGearSign = -1;
+                            local.DriveReversalHoldTimer = 0f;
+                            local.DriveIdleSettleTimer = 0f;
+                            break;
+                        case 3:
+                            local.DriveGearSign = 0;
+                            local.DriveIdleSettleTimer = 0f;
+                            if (local.DriveReversalHoldTimer <= 0f)
+                            {
+                                local.DriveReversalHoldTimer = Math.Clamp(0.14f + 0.045f * (local.Grid.Spec.MassKg / 1000f), 0.16f, 0.36f) * 0.5f;
+                            }
+                            break;
+                        default:
+                            local.DriveGearSign = 0;
+                            local.DriveReversalHoldTimer = 0f;
+                            local.DriveIdleSettleTimer = 0f;
+                            break;
+                    }
+                }
+
                 if (replayBaseWalker is { } baseCp &&
                     _predWalker is { Initialized: true } &&
                     baseCp.GeomLegCount == _predWalker.Geom.LegCount &&
@@ -1742,6 +1817,10 @@ namespace RustToDust.Net
                     if (pkt.LocalIsScrambling)
                     {
                         _predWalker.IsScrambling = true;
+                        _predWalker.ReversalHoldTimer = 0f;
+                        _predWalker.IdleSettleTimer = 0f;
+                        _predWalker.BrakingWeightBias = 0f;
+                        _predWalker.CommittedDriveDir = Vector3.Zero;
                         _predWalker.PendingExternalImpulse = false;
                         _predWalker.PreStepHadUpwardImpulse = false;
                         _predWalker.InExternalBlastArc = false;
@@ -1753,9 +1832,31 @@ namespace RustToDust.Net
                         _predWalker.PostStepVelY = pkt.LocalVel.Y;
                         _predWalker.PostStepGrounded = true;
                     }
+                    else if (pkt.LocalDriveGearState != 3 && _predWalker.ReversalHoldTimer > 0f)
+                    {
+                        // Server already exited plant dwell while client's buffered checkpoint still held a stale timer
+                        _predWalker.ReversalHoldTimer = 0f;
+                        _predWalker.IdleSettleTimer = 0f;
+                        if (pkt.LocalDriveGearState == 0)
+                        {
+                            _predWalker.CommittedDriveDir = Vector3.Zero;
+                        }
+                        else
+                        {
+                            Vector3 srvFwd = Vector3.Transform(Vector3.UnitZ, pkt.LocalRot);
+                            srvFwd.Y = 0f;
+                            srvFwd = srvFwd.LengthSquared() > 1e-4f ? Vector3.Normalize(srvFwd) : Vector3.UnitZ;
+                            _predWalker.CommittedDriveDir = pkt.LocalDriveGearState == 1 ? srvFwd : -srvFwd;
+                        }
+                    }
+                    else if (pkt.LocalDriveGearState == 3 && _predWalker.ReversalHoldTimer <= 0f)
+                    {
+                        _predWalker.ReversalHoldTimer = Math.Clamp(0.10f + 0.048f * (local.Grid.Spec.MassKg / 1000f), 0.16f, 0.32f) * 0.5f;
+                        _predWalker.IdleSettleTimer = 0f;
+                    }
                 }
 
-                // Replay unacked inputs, or sync idle walker state cleanly on server post-blast reconciliation
+                // Replay unacked inputs, or sync idle walker state cleanly on server post-blast / dwell-exit reconciliation
                 if (_unackedInputs.Count > 0)
                 {
                     for (int i = 0; i < _unackedInputs.Count; i++)
@@ -1765,6 +1866,28 @@ namespace RustToDust.Net
                 }
                 else if (local.IsGroundedActive && local.Grid.Spec.IsWalker && _predWalker is not null)
                 {
+                    if (pkt.LocalIsScrambling || pkt.LocalDriveGearState != 3)
+                    {
+                        _predWalker.ReversalHoldTimer = 0f;
+                        _predWalker.IdleSettleTimer = 0f;
+                        if (pkt.LocalIsScrambling || pkt.LocalDriveGearState == 0)
+                        {
+                            _predWalker.BrakingWeightBias = 0f;
+                            _predWalker.CommittedDriveDir = Vector3.Zero;
+                        }
+                        else
+                        {
+                            Vector3 srvFwd = Vector3.Transform(Vector3.UnitZ, pkt.LocalRot);
+                            srvFwd.Y = 0f;
+                            srvFwd = srvFwd.LengthSquared() > 1e-4f ? Vector3.Normalize(srvFwd) : Vector3.UnitZ;
+                            _predWalker.CommittedDriveDir = pkt.LocalDriveGearState == 1 ? srvFwd : -srvFwd;
+                        }
+                    }
+                    else if (_predWalker.ReversalHoldTimer <= 0f)
+                    {
+                        _predWalker.ReversalHoldTimer = Math.Clamp(0.10f + 0.048f * (local.Grid.Spec.MassKg / 1000f), 0.16f, 0.32f) * 0.5f;
+                        _predWalker.IdleSettleTimer = 0f;
+                    }
                     _predWalker.SyncIdleReconciledPose(
                         pkt.LocalPos,
                         pkt.LocalRot,
