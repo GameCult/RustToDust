@@ -3644,7 +3644,7 @@ namespace RustToDust.Ymir
             for (int m = 0; m < self.Grid.Mounted.Count && mountedCount < _obsMountedScratch.Length; m++)
             {
                 var mod = self.Grid.Mounted[m];
-                var hp = self.Grid.FindHardpoint(mod.HardpointId);
+                var hp = self.Grid.ResolveHardpoint(mod);
                 bool operational = hp is not null && self.Grid.IsHardpointOperational(hp);
                 var (minPitch, maxPitch) = hp is not null ? MatchRules.GetEffectivePitchArc(hp, mod.Spec) : (-10f, 30f);
                 _obsMountedScratch[mountedCount++] = new BotMountedSlot(
@@ -3862,35 +3862,49 @@ namespace RustToDust.Ymir
                 const float maxOrdRangeSq = 300f * 300f;
                 ulong selfStableId = ContenderStableIdBase + (ulong)self.Id;
                 var pool = Ordnance.PoolSpan;
-                for (int i = 0; i < pool.Length && visOrdCount < _obsOrdnanceScratch.Length; i++)
+                Ordnance.GetActiveMasks(out ulong om0, out ulong om1, out ulong om2, out ulong om3);
+                for (int wordIdx = 0; wordIdx < 4 && visOrdCount < _obsOrdnanceScratch.Length; wordIdx++)
                 {
-                    ref readonly var inst = ref pool[i];
-                    if (!inst.Active)
+                    ulong word = wordIdx switch
                     {
-                        continue;
-                    }
-                    float dx = inst.Pos.X - self.X;
-                    float dz = inst.Pos.Z - self.Z;
-                    if (dx * dx + dz * dz > maxOrdRangeSq)
+                        0 => om0,
+                        1 => om1,
+                        2 => om2,
+                        _ => om3
+                    };
+                    int baseIdx = wordIdx << 6;
+                    while (word != 0UL && visOrdCount < _obsOrdnanceScratch.Length)
                     {
-                        continue;
-                    }
-                    if (!IsPointInPeerPvs(self.Id, inst.Pos.X, inst.Pos.Y, inst.Pos.Z))
-                    {
-                        continue;
-                    }
+                        int i = baseIdx + BitOperations.TrailingZeroCount(word);
+                        word &= word - 1UL;
+                        ref readonly var inst = ref pool[i];
+                        if (!inst.Active)
+                        {
+                            continue;
+                        }
+                        float dx = inst.Pos.X - self.X;
+                        float dz = inst.Pos.Z - self.Z;
+                        if (dx * dx + dz * dz > maxOrdRangeSq)
+                        {
+                            continue;
+                        }
+                        if (!IsPointInPeerPvs(self.Id, inst.Pos.X, inst.Pos.Y, inst.Pos.Z))
+                        {
+                            continue;
+                        }
 
-                    bool isHostile = inst.IsSpectatorShooter ||
-                                     (inst.ShooterContenderId != self.Id && !State.AreAllies(self.Id, inst.ShooterContenderId));
-                    _obsOrdnanceScratch[visOrdCount++] = new BotVisibleOrdnance(
-                        OrdnanceId: inst.OrdnanceId,
-                        Motion: inst.Def.Motion,
-                        VisualShape: inst.Def.VisualShape,
-                        Position: inst.Pos,
-                        Velocity: inst.Vel,
-                        ThreatRadius: MathF.Max(inst.Def.SplashRadius, inst.Def.ProximityRadius),
-                        IsHostile: isHostile,
-                        IsTargetingSelf: inst.TargetStableId == selfStableId);
+                        bool isHostile = inst.IsSpectatorShooter ||
+                                         (inst.ShooterContenderId != self.Id && !State.AreAllies(self.Id, inst.ShooterContenderId));
+                        _obsOrdnanceScratch[visOrdCount++] = new BotVisibleOrdnance(
+                            OrdnanceId: inst.OrdnanceId,
+                            Motion: inst.Def.Motion,
+                            VisualShape: inst.Def.VisualShape,
+                            Position: inst.Pos,
+                            Velocity: inst.Vel,
+                            ThreatRadius: MathF.Max(inst.Def.SplashRadius, inst.Def.ProximityRadius),
+                            IsHostile: isHostile,
+                            IsTargetingSelf: inst.TargetStableId == selfStableId);
+                    }
                 }
             }
 
@@ -4498,7 +4512,7 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
-                var hp = c.Grid.FindHardpoint(mod.HardpointId);
+                var hp = c.Grid.ResolveHardpoint(mod);
                 if (hp is null)
                 {
                     continue;
@@ -4557,7 +4571,7 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
-                var hp = shooter.Grid.FindHardpoint(mod.HardpointId);
+                var hp = shooter.Grid.ResolveHardpoint(mod);
                 if (hp is null || !shooter.Grid.IsHardpointOperational(hp))
                 {
                     continue;
@@ -4713,7 +4727,8 @@ namespace RustToDust.Ymir
                         var mod = shooterGrid.Mounted[m];
                         if (mod.Spec.Kind == HardpointKind.Weapon &&
                             (mod.FireGroupMask & gBit) != 0 &&
-                            shooterGrid.IsHardpointOperational(mod.HardpointId))
+                            shooterGrid.ResolveHardpoint(mod) is { } grpHp &&
+                            shooterGrid.IsHardpointOperational(grpHp))
                         {
                             groupWeaponCount++;
                         }
@@ -4733,7 +4748,7 @@ namespace RustToDust.Ymir
                         }
 
                         var mod = shooterGrid.Mounted[idx];
-                        var hp = shooterGrid.FindHardpoint(mod.HardpointId);
+                        var hp = shooterGrid.ResolveHardpoint(mod);
                         if (mod.Spec.Kind != HardpointKind.Weapon ||
                             (mod.FireGroupMask & gBit) == 0 ||
                             mod.Cooldown > 0f ||
@@ -4790,7 +4805,7 @@ namespace RustToDust.Ymir
                 }
 
                 var mod = shooterGrid.Mounted[m];
-                var hp = shooterGrid.FindHardpoint(mod.HardpointId);
+                var hp = shooterGrid.ResolveHardpoint(mod);
                 if (mod.Spec.Kind != HardpointKind.Weapon ||
                     mod.Cooldown > 0f ||
                     mod.ThermalLocked ||
@@ -4874,7 +4889,7 @@ namespace RustToDust.Ymir
             float extraSpread,
             Box3DSoaView view)
         {
-            var hp = shooterGrid.FindHardpoint(mod.HardpointId);
+            var hp = shooterGrid.ResolveHardpoint(mod);
             Vector3 muzzle = ComputeWeaponMuzzle(shooterPos, shooterYaw, shooterGrid.Spec, aimX, aimZ);
             Vector3 aimDelta = new Vector3(aimX - muzzle.X, targetY - muzzle.Y, aimZ - muzzle.Z);
             if (hp is not null)
@@ -4924,7 +4939,14 @@ namespace RustToDust.Ymir
                 RootDef: rootDef,
                 WeaponKey: mod.Spec.Procedural?.Key));
 
-            shooterGrid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput);
+            if (hp is not null)
+            {
+                shooterGrid.InjectHardpointHeat(hp, mod.Spec.HeatOutput);
+            }
+            else
+            {
+                shooterGrid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput);
+            }
             mod.Cooldown = mod.Spec.FireCooldown;
 
             if (shooterGrid.Spec.IsWalker)
@@ -5222,24 +5244,41 @@ namespace RustToDust.Ymir
                 }
             }
 
-            var pool = Ordnance.PoolSpan;
-            for (int i = 0; i < pool.Length; i++)
+            if (Ordnance.ActiveCount > 0)
             {
-                ref readonly var inst = ref pool[i];
-                if (!inst.Active || inst.Def.Motion != OrdnanceMotion.HomingMissile || inst.TargetStableId == 0)
+                var pool = Ordnance.PoolSpan;
+                Ordnance.GetActiveMasks(out ulong im0, out ulong im1, out ulong im2, out ulong im3);
+                for (int wordIdx = 0; wordIdx < 4; wordIdx++)
                 {
-                    continue;
-                }
-                if (TargetStableIds.TryDecode(inst.TargetStableId, out var tKind, out int tId) &&
-                    tKind == TargetKind.Contender &&
-                    tId >= 0 &&
-                    tId < State.Contenders.Count)
-                {
-                    var victim = State.Contenders[tId];
-                    if (victim.IsGroundedActive &&
-                        (inst.IsSpectatorShooter || inst.ShooterContenderId < 0 || !State.AreAllies(inst.ShooterContenderId, tId)))
+                    ulong word = wordIdx switch
                     {
-                        victim.TargetLock.IncomingMissileLock = true;
+                        0 => im0,
+                        1 => im1,
+                        2 => im2,
+                        _ => im3
+                    };
+                    int baseIdx = wordIdx << 6;
+                    while (word != 0UL)
+                    {
+                        int i = baseIdx + BitOperations.TrailingZeroCount(word);
+                        word &= word - 1UL;
+                        ref readonly var inst = ref pool[i];
+                        if (!inst.Active || inst.Def.Motion != OrdnanceMotion.HomingMissile || inst.TargetStableId == 0)
+                        {
+                            continue;
+                        }
+                        if (TargetStableIds.TryDecode(inst.TargetStableId, out var tKind, out int tId) &&
+                            tKind == TargetKind.Contender &&
+                            tId >= 0 &&
+                            tId < State.Contenders.Count)
+                        {
+                            var victim = State.Contenders[tId];
+                            if (victim.IsGroundedActive &&
+                                (inst.IsSpectatorShooter || inst.ShooterContenderId < 0 || !State.AreAllies(inst.ShooterContenderId, tId)))
+                            {
+                                victim.TargetLock.IncomingMissileLock = true;
+                            }
+                        }
                     }
                 }
             }

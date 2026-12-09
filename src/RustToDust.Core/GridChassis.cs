@@ -150,6 +150,7 @@ namespace RustToDust.Core
 
         public ModuleSpec Spec { get; }
         public string HardpointId { get; }
+        public int HardpointIndex { get; internal set; } = -1;
         public float Cooldown { get; set; }
         public float CurrentTemp { get; set; }
         public float CurrentPerformance { get; set; }
@@ -168,6 +169,21 @@ namespace RustToDust.Core
         float CoreDamage,
         bool CoreDestroyed);
 
+    public readonly struct GridCellView<T>
+    {
+        private readonly T[] _data;
+        private readonly int _width;
+
+        internal GridCellView(T[] data, int width)
+        {
+            _data = data;
+            _width = width;
+        }
+
+        public ref T this[int x, int y] => ref _data[y * _width + x];
+        public ReadOnlySpan<T> AsSpan() => _data;
+    }
+
     public sealed class ChassisGrid
     {
         public const float AmbientTemp = 20f;
@@ -182,28 +198,42 @@ namespace RustToDust.Core
             (1, 0), (-1, 0), (0, 1), (0, -1)
         };
 
-        private float[,] _netHeat;
-        private float[,] _cellThermalMass;
-        private float[,] _cellConductivity;
+        private float[] _temperature = Array.Empty<float>();
+        private float[] _armor = Array.Empty<float>();
+        private float[] _maxArmor = Array.Empty<float>();
+        private bool[] _borderCells = Array.Empty<bool>();
+        private float[] _netHeat = Array.Empty<float>();
+        private float[] _cellThermalMass = Array.Empty<float>();
+        private float[] _cellConductivity = Array.Empty<float>();
 
         public ChassisGrid(ChassisSpec spec)
         {
             Spec = spec ?? throw new ArgumentNullException(nameof(spec));
-            Temperature = new float[spec.Width, spec.Height];
-            Armor = new float[spec.Width, spec.Height];
-            MaxArmor = new float[spec.Width, spec.Height];
-            BorderCells = new bool[spec.Width, spec.Height];
-            _netHeat = new float[spec.Width, spec.Height];
-            _cellThermalMass = new float[spec.Width, spec.Height];
-            _cellConductivity = new float[spec.Width, spec.Height];
+            AllocateCellBuffers(spec);
             InitializeGridState(spec, preserveCoreRatio: false, previousRatio: 1f);
         }
 
+        private void AllocateCellBuffers(ChassisSpec spec)
+        {
+            int len = spec.Width * spec.Height;
+            _temperature = new float[len];
+            _armor = new float[len];
+            _maxArmor = new float[len];
+            _borderCells = new bool[len];
+            _netHeat = new float[len];
+            _cellThermalMass = new float[len];
+            _cellConductivity = new float[len];
+            Temperature = new GridCellView<float>(_temperature, spec.Width);
+            Armor = new GridCellView<float>(_armor, spec.Width);
+            MaxArmor = new GridCellView<float>(_maxArmor, spec.Width);
+            BorderCells = new GridCellView<bool>(_borderCells, spec.Width);
+        }
+
         public ChassisSpec Spec { get; private set; }
-        public float[,] Temperature { get; private set; }
-        public float[,] Armor { get; private set; }
-        public float[,] MaxArmor { get; private set; }
-        public bool[,] BorderCells { get; private set; }
+        public GridCellView<float> Temperature { get; private set; }
+        public GridCellView<float> Armor { get; private set; }
+        public GridCellView<float> MaxArmor { get; private set; }
+        public GridCellView<bool> BorderCells { get; private set; }
         public List<MountedModule> Mounted { get; } = new();
         public List<ModuleSpec> Cargo { get; } = new();
 
@@ -217,27 +247,61 @@ namespace RustToDust.Core
         public static bool CanFit(HardpointSpec hp, ModuleSpec mod) =>
             mod.Kind == hp.Kind && mod.Width <= hp.Width && mod.Height <= hp.Height;
 
-        public HardpointSpec? FindHardpoint(string hardpointId)
+        public int FindHardpointIndex(string hardpointId)
         {
-            for (int i = 0; i < Spec.Hardpoints.Length; i++)
+            var hps = Spec.Hardpoints;
+            for (int i = 0; i < hps.Length; i++)
             {
-                if (Spec.Hardpoints[i].Id == hardpointId)
+                if (hps[i].Id == hardpointId)
                 {
-                    return Spec.Hardpoints[i];
+                    return i;
                 }
             }
-            return null;
+            return -1;
+        }
+
+        public HardpointSpec? FindHardpoint(string hardpointId)
+        {
+            int idx = FindHardpointIndex(hardpointId);
+            return idx >= 0 ? Spec.Hardpoints[idx] : null;
+        }
+
+        public HardpointSpec? ResolveHardpoint(MountedModule mod)
+        {
+            int idx = mod.HardpointIndex;
+            var hps = Spec.Hardpoints;
+            if ((uint)idx < (uint)hps.Length && hps[idx].Id == mod.HardpointId)
+            {
+                return hps[idx];
+            }
+            return FindHardpoint(mod.HardpointId);
+        }
+
+        public void RefreshHardpointIndices()
+        {
+            for (int i = 0; i < Mounted.Count; i++)
+            {
+                Mounted[i].HardpointIndex = FindHardpointIndex(Mounted[i].HardpointId);
+            }
         }
 
         public bool IsHardpointOperational(HardpointSpec hp)
         {
+            int w = Spec.Width;
+            int h = Spec.Height;
+            var mask = Spec.Mask;
             for (int dy = 0; dy < hp.Height; dy++)
             {
+                int y = hp.Y + dy;
+                if ((uint)y >= (uint)h)
+                {
+                    continue;
+                }
+                int row = y * w;
                 for (int dx = 0; dx < hp.Width; dx++)
                 {
                     int x = hp.X + dx;
-                    int y = hp.Y + dy;
-                    if (Spec.IsActive(x, y) && Armor[x, y] > 0.01f)
+                    if ((uint)x < (uint)w && mask[row + x] && _armor[row + x] > 0.01f)
                     {
                         return true;
                     }
@@ -263,8 +327,13 @@ namespace RustToDust.Core
 
         public bool TryMount(ModuleSpec mod, string hardpointId, List<ModuleSpec>? displacedOut = null, bool grantNewArmorDelta = true)
         {
-            var hp = FindHardpoint(hardpointId);
-            if (hp is null || !CanFit(hp, mod))
+            int hpIdx = FindHardpointIndex(hardpointId);
+            if (hpIdx < 0)
+            {
+                return false;
+            }
+            var hp = Spec.Hardpoints[hpIdx];
+            if (!CanFit(hp, mod))
             {
                 return false;
             }
@@ -284,7 +353,11 @@ namespace RustToDust.Core
             }
 
             float avgTemp = GetHardpointAverageTemp(hp);
-            Mounted.Add(new MountedModule(mod, hardpointId, avgTemp));
+            var mounted = new MountedModule(mod, hardpointId, avgTemp)
+            {
+                HardpointIndex = hpIdx
+            };
+            Mounted.Add(mounted);
             RecalculateArmorAndThermal(grantNewArmorDelta);
             return true;
         }
@@ -362,14 +435,14 @@ namespace RustToDust.Core
             {
                 return;
             }
-            float tm = MathF.Max(0.5f, _cellThermalMass[x, y]);
-            Temperature[x, y] = MathF.Max(AmbientTemp, Temperature[x, y] + heat / tm);
+            int idx = y * Spec.Width + x;
+            float tm = MathF.Max(0.5f, _cellThermalMass[idx]);
+            _temperature[idx] = MathF.Max(AmbientTemp, _temperature[idx] + heat / tm);
         }
 
-        public void InjectHardpointHeat(string hardpointId, float heat)
+        public void InjectHardpointHeat(HardpointSpec hp, float heat)
         {
-            var hp = FindHardpoint(hardpointId);
-            if (hp is null || heat == 0f)
+            if (heat == 0f)
             {
                 return;
             }
@@ -380,19 +453,39 @@ namespace RustToDust.Core
                 return;
             }
 
+            int w = Spec.Width;
+            int h = Spec.Height;
+            var mask = Spec.Mask;
             float perCell = heat / activeCells;
             for (int dy = 0; dy < hp.Height; dy++)
             {
+                int y = hp.Y + dy;
+                if ((uint)y >= (uint)h)
+                {
+                    continue;
+                }
+                int row = y * w;
                 for (int dx = 0; dx < hp.Width; dx++)
                 {
                     int x = hp.X + dx;
-                    int y = hp.Y + dy;
-                    if (Spec.IsActive(x, y))
+                    if ((uint)x < (uint)w && mask[row + x])
                     {
-                        InjectHeat(x, y, perCell);
+                        int idx = row + x;
+                        float tm = MathF.Max(0.5f, _cellThermalMass[idx]);
+                        _temperature[idx] = MathF.Max(AmbientTemp, _temperature[idx] + perCell / tm);
                     }
                 }
             }
+        }
+
+        public void InjectHardpointHeat(string hardpointId, float heat)
+        {
+            var hp = FindHardpoint(hardpointId);
+            if (hp is null || heat == 0f)
+            {
+                return;
+            }
+            InjectHardpointHeat(hp, heat);
         }
 
         public void StepHeat(float dt)
@@ -404,58 +497,65 @@ namespace RustToDust.Core
 
             int w = Spec.Width;
             int h = Spec.Height;
+            int len = w * h;
+            var mask = Spec.Mask;
+            var temp = _temperature;
+            var netHeat = _netHeat;
+            var cond = _cellConductivity;
+            var tMass = _cellThermalMass;
+            var border = _borderCells;
             int substeps = Math.Max(1, (int)MathF.Ceiling(dt / 0.02f));
             float subDt = dt / substeps;
 
             for (int step = 0; step < substeps; step++)
             {
-                Array.Clear(_netHeat, 0, _netHeat.Length);
+                Array.Clear(netHeat, 0, len);
 
                 // 4-neighbor weighted conduction (conservative pairwise transfer)
                 for (int y = 0; y < h; y++)
                 {
+                    int row = y * w;
+                    bool hasRowBelow = y + 1 < h;
                     for (int x = 0; x < w; x++)
                     {
-                        if (!Spec.IsActive(x, y))
+                        int idx = row + x;
+                        if (!mask[idx])
                         {
                             continue;
                         }
 
-                        float t = Temperature[x, y];
-                        float c = _cellConductivity[x, y];
+                        float t = temp[idx];
+                        float c = cond[idx];
 
-                        if (x + 1 < w && Spec.IsActive(x + 1, y))
+                        if (x + 1 < w && mask[idx + 1])
                         {
-                            float pairCond = 0.5f * (c + _cellConductivity[x + 1, y]);
-                            float flow = pairCond * (Temperature[x + 1, y] - t) * subDt;
-                            _netHeat[x, y] += flow;
-                            _netHeat[x + 1, y] -= flow;
+                            float pairCond = 0.5f * (c + cond[idx + 1]);
+                            float flow = pairCond * (temp[idx + 1] - t) * subDt;
+                            netHeat[idx] += flow;
+                            netHeat[idx + 1] -= flow;
                         }
 
-                        if (y + 1 < h && Spec.IsActive(x, y + 1))
+                        if (hasRowBelow && mask[idx + w])
                         {
-                            float pairCond = 0.5f * (c + _cellConductivity[x, y + 1]);
-                            float flow = pairCond * (Temperature[x, y + 1] - t) * subDt;
-                            _netHeat[x, y] += flow;
-                            _netHeat[x, y + 1] -= flow;
+                            float pairCond = 0.5f * (c + cond[idx + w]);
+                            float flow = pairCond * (temp[idx + w] - t) * subDt;
+                            netHeat[idx] += flow;
+                            netHeat[idx + w] -= flow;
                         }
                     }
                 }
 
                 // Border-only radiative cooling
-                for (int y = 0; y < h; y++)
+                for (int idx = 0; idx < len; idx++)
                 {
-                    for (int x = 0; x < w; x++)
+                    if (!mask[idx] || !border[idx])
                     {
-                        if (!Spec.IsActive(x, y) || !BorderCells[x, y])
-                        {
-                            continue;
-                        }
-
-                        float t = MathF.Max(0f, Temperature[x, y]);
-                        float radLoss = MathF.Pow(t, RadiationExponent) * RadiationMultiplier * subDt;
-                        _netHeat[x, y] -= radLoss;
+                        continue;
                     }
+
+                    float t = MathF.Max(0f, temp[idx]);
+                    float radLoss = MathF.Pow(t, RadiationExponent) * RadiationMultiplier * subDt;
+                    netHeat[idx] -= radLoss;
                 }
 
                 // Active radiator cooling scaled by radiator's Performance(temp)
@@ -467,7 +567,7 @@ namespace RustToDust.Core
                         continue;
                     }
 
-                    var hp = FindHardpoint(mod.HardpointId);
+                    var hp = ResolveHardpoint(mod);
                     if (hp is null)
                     {
                         continue;
@@ -488,33 +588,35 @@ namespace RustToDust.Core
                     float coolPerCell = (mod.Spec.CoolingPower * perf * subDt) / activeCells;
                     for (int dy = 0; dy < hp.Height; dy++)
                     {
+                        int cy = hp.Y + dy;
+                        if ((uint)cy >= (uint)h)
+                        {
+                            continue;
+                        }
+                        int row = cy * w;
                         for (int dx = 0; dx < hp.Width; dx++)
                         {
                             int cx = hp.X + dx;
-                            int cy = hp.Y + dy;
-                            if (Spec.IsActive(cx, cy))
+                            if ((uint)cx < (uint)w && mask[row + cx])
                             {
-                                _netHeat[cx, cy] -= coolPerCell;
+                                netHeat[row + cx] -= coolPerCell;
                             }
                         }
                     }
                 }
 
                 // Integrate temperature with desert ambient floor
-                for (int y = 0; y < h; y++)
+                for (int idx = 0; idx < len; idx++)
                 {
-                    for (int x = 0; x < w; x++)
+                    if (!mask[idx])
                     {
-                        if (!Spec.IsActive(x, y))
-                        {
-                            Temperature[x, y] = AmbientTemp;
-                            continue;
-                        }
-
-                        float tm = MathF.Max(0.5f, _cellThermalMass[x, y]);
-                        float next = Temperature[x, y] + _netHeat[x, y] / tm;
-                        Temperature[x, y] = MathF.Max(AmbientTemp, next);
+                        temp[idx] = AmbientTemp;
+                        continue;
                     }
+
+                    float tm = MathF.Max(0.5f, tMass[idx]);
+                    float next = temp[idx] + netHeat[idx] / tm;
+                    temp[idx] = MathF.Max(AmbientTemp, next);
                 }
 
                 UpdateMountedTelemetry();
@@ -622,13 +724,7 @@ namespace RustToDust.Core
             Cargo.Clear();
 
             Spec = next;
-            Temperature = new float[next.Width, next.Height];
-            Armor = new float[next.Width, next.Height];
-            MaxArmor = new float[next.Width, next.Height];
-            BorderCells = new bool[next.Width, next.Height];
-            _netHeat = new float[next.Width, next.Height];
-            _cellThermalMass = new float[next.Width, next.Height];
-            _cellConductivity = new float[next.Width, next.Height];
+            AllocateCellBuffers(next);
 
             InitializeGridState(next, preserveCoreRatio: true, previousRatio: coreRatio, initialArmorRatio: clampedArmorRatio);
 
@@ -638,19 +734,24 @@ namespace RustToDust.Core
             foreach (var mod in previousMounted)
             {
                 HardpointSpec? chosen = null;
+                int chosenIdx = -1;
                 for (int i = 0; i < next.Hardpoints.Length; i++)
                 {
                     var hp = next.Hardpoints[i];
                     if (GetMountedOn(hp.Id) is null && CanFit(hp, mod))
                     {
                         chosen = hp;
+                        chosenIdx = i;
                         break;
                     }
                 }
 
                 if (chosen is not null)
                 {
-                    Mounted.Add(new MountedModule(mod, chosen.Id, AmbientTemp));
+                    Mounted.Add(new MountedModule(mod, chosen.Id, AmbientTemp)
+                    {
+                        HardpointIndex = chosenIdx
+                    });
                 }
                 else if (Cargo.Count < next.CargoCapacity)
                 {
@@ -1051,13 +1152,7 @@ namespace RustToDust.Core
             if (!string.Equals(Spec.Id, spec.Id, StringComparison.Ordinal))
             {
                 Spec = spec;
-                Temperature = new float[spec.Width, spec.Height];
-                Armor = new float[spec.Width, spec.Height];
-                MaxArmor = new float[spec.Width, spec.Height];
-                BorderCells = new bool[spec.Width, spec.Height];
-                _netHeat = new float[spec.Width, spec.Height];
-                _cellThermalMass = new float[spec.Width, spec.Height];
-                _cellConductivity = new float[spec.Width, spec.Height];
+                AllocateCellBuffers(spec);
                 InitializeGridState(spec, preserveCoreRatio: false, previousRatio: 1f);
             }
 
@@ -1068,7 +1163,10 @@ namespace RustToDust.Core
                 var modSpec = moduleResolver(modId);
                 if (modSpec is not null)
                 {
-                    Mounted.Add(new MountedModule(modSpec, hpId, AmbientTemp, fireGroupMask));
+                    Mounted.Add(new MountedModule(modSpec, hpId, AmbientTemp, fireGroupMask)
+                    {
+                        HardpointIndex = FindHardpointIndex(hpId)
+                    });
                 }
             }
 
@@ -1213,13 +1311,12 @@ namespace RustToDust.Core
                 : MaxCoreHp;
 
             float clampedArmorRatio = Math.Clamp(initialArmorRatio, 0f, 1f);
+            RefreshHardpointIndices();
             RecalculateArmorAndThermal(grantNewArmorDelta: false);
-            for (int y = 0; y < spec.Height; y++)
+            int len = spec.Width * spec.Height;
+            for (int idx = 0; idx < len; idx++)
             {
-                for (int x = 0; x < spec.Width; x++)
-                {
-                    Armor[x, y] = MaxArmor[x, y] * clampedArmorRatio;
-                }
+                _armor[idx] = _maxArmor[idx] * clampedArmorRatio;
             }
         }
 
@@ -1227,26 +1324,26 @@ namespace RustToDust.Core
         {
             int w = Spec.Width;
             int h = Spec.Height;
+            int len = w * h;
+            var mask = Spec.Mask;
 
-            float[,] previousMax = (float[,])MaxArmor.Clone();
+            Span<float> previousMax = len <= 256 ? stackalloc float[len] : new float[len];
+            _maxArmor.AsSpan().CopyTo(previousMax);
 
-            for (int y = 0; y < h; y++)
+            for (int idx = 0; idx < len; idx++)
             {
-                for (int x = 0; x < w; x++)
+                if (!mask[idx])
                 {
-                    if (!Spec.IsActive(x, y))
-                    {
-                        MaxArmor[x, y] = 0f;
-                        Armor[x, y] = 0f;
-                        _cellThermalMass[x, y] = 1f;
-                        _cellConductivity[x, y] = 0f;
-                        continue;
-                    }
-
-                    MaxArmor[x, y] = Spec.BaseCellArmor;
-                    _cellThermalMass[x, y] = Spec.BaseCellThermalMass * ThermalCapacitanceScale;
-                    _cellConductivity[x, y] = Spec.HullConductivity * ThermalConductionScale;
+                    _maxArmor[idx] = 0f;
+                    _armor[idx] = 0f;
+                    _cellThermalMass[idx] = 1f;
+                    _cellConductivity[idx] = 0f;
+                    continue;
                 }
+
+                _maxArmor[idx] = Spec.BaseCellArmor;
+                _cellThermalMass[idx] = Spec.BaseCellThermalMass * ThermalCapacitanceScale;
+                _cellConductivity[idx] = Spec.HullConductivity * ThermalConductionScale;
             }
 
             for (int i = 0; i < Spec.Hardpoints.Length; i++)
@@ -1259,13 +1356,18 @@ namespace RustToDust.Core
 
                 for (int dy = 0; dy < hp.Height; dy++)
                 {
+                    int y = hp.Y + dy;
+                    if ((uint)y >= (uint)h)
+                    {
+                        continue;
+                    }
+                    int row = y * w;
                     for (int dx = 0; dx < hp.Width; dx++)
                     {
                         int x = hp.X + dx;
-                        int y = hp.Y + dy;
-                        if (Spec.IsActive(x, y))
+                        if ((uint)x < (uint)w && mask[row + x])
                         {
-                            MaxArmor[x, y] += hp.ArmorBonus;
+                            _maxArmor[row + x] += hp.ArmorBonus;
                         }
                     }
                 }
@@ -1274,7 +1376,7 @@ namespace RustToDust.Core
             for (int i = 0; i < Mounted.Count; i++)
             {
                 var mod = Mounted[i];
-                var hp = FindHardpoint(mod.HardpointId);
+                var hp = ResolveHardpoint(mod);
                 if (hp is null)
                 {
                     continue;
@@ -1292,62 +1394,75 @@ namespace RustToDust.Core
 
                 for (int dy = 0; dy < hp.Height; dy++)
                 {
+                    int y = hp.Y + dy;
+                    if ((uint)y >= (uint)h)
+                    {
+                        continue;
+                    }
+                    int row = y * w;
                     for (int dx = 0; dx < hp.Width; dx++)
                     {
                         int x = hp.X + dx;
-                        int y = hp.Y + dy;
-                        if (!Spec.IsActive(x, y))
+                        if ((uint)x >= (uint)w || !mask[row + x])
                         {
                             continue;
                         }
 
-                        _cellThermalMass[x, y] += tmShare;
-                        _cellConductivity[x, y] = MathF.Max(_cellConductivity[x, y], modConductivity);
-                        MaxArmor[x, y] += armorShare;
+                        int idx = row + x;
+                        _cellThermalMass[idx] += tmShare;
+                        _cellConductivity[idx] = MathF.Max(_cellConductivity[idx], modConductivity);
+                        _maxArmor[idx] += armorShare;
                     }
                 }
             }
 
             // Enforce strict per-cell ratio monotonicity unconditionally:
             // mounting/unmounting/swapping modules can NEVER raise a cell's armor ratio or exceed MaxArmor.
-            for (int y = 0; y < h; y++)
+            for (int idx = 0; idx < len; idx++)
             {
-                for (int x = 0; x < w; x++)
+                if (!mask[idx])
                 {
-                    if (!Spec.IsActive(x, y))
-                    {
-                        continue;
-                    }
-                    float prevMax = previousMax[x, y];
-                    float prevArm = Armor[x, y];
-                    float prevRatio = prevMax > 1e-4f ? Math.Clamp(prevArm / prevMax, 0f, 1f) : 0f;
-                    float nextMax = MaxArmor[x, y];
-                    if (nextMax < prevMax)
-                    {
-                        Armor[x, y] = prevRatio * nextMax;
-                    }
-                    else if (nextMax > prevMax)
-                    {
-                        Armor[x, y] = grantNewArmorDelta
-                            ? prevRatio * nextMax
-                            : MathF.Min(prevArm, nextMax);
-                    }
-                    else
-                    {
-                        Armor[x, y] = MathF.Min(prevArm, nextMax);
-                    }
+                    continue;
+                }
+                float prevMax = previousMax[idx];
+                float prevArm = _armor[idx];
+                float prevRatio = prevMax > 1e-4f ? Math.Clamp(prevArm / prevMax, 0f, 1f) : 0f;
+                float nextMax = _maxArmor[idx];
+                if (nextMax < prevMax)
+                {
+                    _armor[idx] = prevRatio * nextMax;
+                }
+                else if (nextMax > prevMax)
+                {
+                    _armor[idx] = grantNewArmorDelta
+                        ? prevRatio * nextMax
+                        : MathF.Min(prevArm, nextMax);
+                }
+                else
+                {
+                    _armor[idx] = MathF.Min(prevArm, nextMax);
                 }
             }
         }
 
         private int CountActiveCellsInHardpoint(HardpointSpec hp)
         {
+            int w = Spec.Width;
+            int h = Spec.Height;
+            var mask = Spec.Mask;
             int count = 0;
             for (int dy = 0; dy < hp.Height; dy++)
             {
+                int y = hp.Y + dy;
+                if ((uint)y >= (uint)h)
+                {
+                    continue;
+                }
+                int row = y * w;
                 for (int dx = 0; dx < hp.Width; dx++)
                 {
-                    if (Spec.IsActive(hp.X + dx, hp.Y + dy))
+                    int x = hp.X + dx;
+                    if ((uint)x < (uint)w && mask[row + x])
                     {
                         count++;
                     }
@@ -1358,17 +1473,25 @@ namespace RustToDust.Core
 
         private float GetHardpointAverageTemp(HardpointSpec hp)
         {
+            int w = Spec.Width;
+            int h = Spec.Height;
+            var mask = Spec.Mask;
             float sum = 0f;
             int count = 0;
             for (int dy = 0; dy < hp.Height; dy++)
             {
+                int y = hp.Y + dy;
+                if ((uint)y >= (uint)h)
+                {
+                    continue;
+                }
+                int row = y * w;
                 for (int dx = 0; dx < hp.Width; dx++)
                 {
                     int x = hp.X + dx;
-                    int y = hp.Y + dy;
-                    if (Spec.IsActive(x, y))
+                    if ((uint)x < (uint)w && mask[row + x])
                     {
-                        sum += Temperature[x, y];
+                        sum += _temperature[row + x];
                         count++;
                     }
                 }
@@ -1381,7 +1504,7 @@ namespace RustToDust.Core
             for (int i = 0; i < Mounted.Count; i++)
             {
                 var mod = Mounted[i];
-                var hp = FindHardpoint(mod.HardpointId);
+                var hp = ResolveHardpoint(mod);
                 if (hp is null)
                 {
                     continue;

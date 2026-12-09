@@ -129,18 +129,17 @@ namespace RustToDust.Core
         public const int DefaultSpectatorCount = 56;
         public const float TargetMemoryDuration = 4.0f;
 
-        private sealed class ContenderAwareness
+        private struct ContenderAwareness
         {
             public bool HasKnownPos;
             public float LastKnownX;
             public float LastKnownY;
             public float LastKnownZ;
-            public float TimeSinceSeen = TargetMemoryDuration + 1f;
+            public float TimeSinceSeen;
         }
 
         private readonly List<SpectatorState> _spectators = new();
-        private readonly Dictionary<int, bool> _aliveById = new();
-        private readonly Dictionary<int, ContenderAwareness> _awarenessByContender = new();
+        private readonly ContenderAwareness[] _awarenessByContender = new ContenderAwareness[MatchState.ContenderCount];
 
         public SpectatorRing(
             int seed = 1337,
@@ -154,6 +153,10 @@ namespace RustToDust.Core
             EndRadius = minRadius;
             ArenaHalfExtent = arenaHalfExtent;
             SafeRadius = StartRadius;
+            for (int i = 0; i < _awarenessByContender.Length; i++)
+            {
+                _awarenessByContender[i].TimeSinceSeen = TargetMemoryDuration + 1f;
+            }
             SpawnRing(rng, count);
         }
 
@@ -186,12 +189,6 @@ namespace RustToDust.Core
             Func<SpectatorState, RingContact, bool>? hasLos,
             int tickIndex = -1)
         {
-            _aliveById.Clear();
-            for (int i = 0; i < contenders.Length; i++)
-            {
-                _aliveById[contenders[i].Id] = contenders[i].Alive;
-            }
-
             int specCount = _spectators.Count;
             int cacheLen = contenders.Length * specCount;
             Span<sbyte> losCache = cacheLen <= 2048 ? stackalloc sbyte[cacheLen] : new sbyte[cacheLen];
@@ -218,7 +215,11 @@ namespace RustToDust.Core
             for (int c = 0; c < contenders.Length; c++)
             {
                 var contender = contenders[c];
-                var aw = GetOrCreateAwareness(contender.Id);
+                if ((uint)contender.Id >= (uint)_awarenessByContender.Length)
+                {
+                    continue;
+                }
+                ref var aw = ref _awarenessByContender[contender.Id];
                 if (!contender.Alive || ComputeOutsideDist(contender) <= 0f)
                 {
                     aw.HasKnownPos = false;
@@ -394,9 +395,10 @@ namespace RustToDust.Core
                 // Pass 2: Reinforce from already-observed LastKnownPos ONLY (never read live occluded contender.X/Z).
                 if (currentCleared < allowedCleared &&
                     hasLos is not null &&
-                    _awarenessByContender.TryGetValue(contender.Id, out var aw) &&
-                    aw.HasKnownPos)
+                    (uint)contender.Id < (uint)_awarenessByContender.Length &&
+                    _awarenessByContender[contender.Id].HasKnownPos)
                 {
+                    ref readonly var aw = ref _awarenessByContender[contender.Id];
                     const float maxPass2RadiusSq = 240f * 240f;
                     while (currentCleared < allowedCleared)
                     {
@@ -462,10 +464,11 @@ namespace RustToDust.Core
                 if (!sameTargetWithFreshMemory)
                 {
                     spectator.HasTargetLos = false;
-                    if (_awarenessByContender.TryGetValue(attackerContenderId, out var aw) &&
-                        aw.HasKnownPos &&
-                        aw.TimeSinceSeen < TargetMemoryDuration)
+                    if ((uint)attackerContenderId < (uint)_awarenessByContender.Length &&
+                        _awarenessByContender[attackerContenderId].HasKnownPos &&
+                        _awarenessByContender[attackerContenderId].TimeSinceSeen < TargetMemoryDuration)
                     {
+                        ref readonly var aw = ref _awarenessByContender[attackerContenderId];
                         spectator.LastKnownTargetX = aw.LastKnownX;
                         spectator.LastKnownTargetY = aw.LastKnownY;
                         spectator.LastKnownTargetZ = aw.LastKnownZ;
@@ -493,16 +496,6 @@ namespace RustToDust.Core
             }
 
             return false;
-        }
-
-        private ContenderAwareness GetOrCreateAwareness(int contenderId)
-        {
-            if (!_awarenessByContender.TryGetValue(contenderId, out var aw))
-            {
-                aw = new ContenderAwareness();
-                _awarenessByContender[contenderId] = aw;
-            }
-            return aw;
         }
 
         private float ComputeOutsideDist(in RingContact contact)

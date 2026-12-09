@@ -152,6 +152,10 @@ namespace RustToDust.Ymir
         private readonly IOrdnanceTargetSink _sink;
         private readonly LiveOrdnanceInstance[] _pool = new LiveOrdnanceInstance[PoolCapacity];
         private readonly List<OrdnanceNetEvent> _netEvents = new(64);
+        private ulong _activeMask0;
+        private ulong _activeMask1;
+        private ulong _activeMask2;
+        private ulong _activeMask3;
         private int _nextOrdnanceId = 1;
         private int _stepCounter;
 
@@ -164,10 +168,46 @@ namespace RustToDust.Ymir
         public int MaxObservedDepth { get; private set; }
         public ReadOnlySpan<LiveOrdnanceInstance> PoolSpan => _pool;
 
+        public void GetActiveMasks(out ulong m0, out ulong m1, out ulong m2, out ulong m3)
+        {
+            m0 = _activeMask0;
+            m1 = _activeMask1;
+            m2 = _activeMask2;
+            m3 = _activeMask3;
+        }
+
+        private void SetActiveBit(int slot)
+        {
+            ulong bit = 1UL << (slot & 63);
+            switch (slot >> 6)
+            {
+                case 0: _activeMask0 |= bit; break;
+                case 1: _activeMask1 |= bit; break;
+                case 2: _activeMask2 |= bit; break;
+                case 3: _activeMask3 |= bit; break;
+            }
+        }
+
+        private void ClearActiveBit(int slot)
+        {
+            ulong bit = ~(1UL << (slot & 63));
+            switch (slot >> 6)
+            {
+                case 0: _activeMask0 &= bit; break;
+                case 1: _activeMask1 &= bit; break;
+                case 2: _activeMask2 &= bit; break;
+                case 3: _activeMask3 &= bit; break;
+            }
+        }
+
         public void Reset()
         {
             Array.Clear(_pool, 0, _pool.Length);
             _netEvents.Clear();
+            _activeMask0 = 0UL;
+            _activeMask1 = 0UL;
+            _activeMask2 = 0UL;
+            _activeMask3 = 0UL;
             ActiveCount = 0;
             MaxObservedDepth = 0;
             _nextOrdnanceId = 1;
@@ -244,10 +284,30 @@ namespace RustToDust.Ymir
         public void Step(float dt)
         {
             _stepCounter++;
-            var state = _sink.State;
-
-            for (int i = 0; i < PoolCapacity; i++)
+            if (ActiveCount == 0)
             {
+                return;
+            }
+
+            var state = _sink.State;
+            ulong m0 = _activeMask0;
+            ulong m1 = _activeMask1;
+            ulong m2 = _activeMask2;
+            ulong m3 = _activeMask3;
+
+            StepMaskWord(m0, 0, dt, state);
+            StepMaskWord(m1, 64, dt, state);
+            StepMaskWord(m2, 128, dt, state);
+            StepMaskWord(m3, 192, dt, state);
+        }
+
+        private void StepMaskWord(ulong word, int baseIdx, float dt, MatchState state)
+        {
+            while (word != 0UL)
+            {
+                int i = baseIdx + BitOperations.TrailingZeroCount(word);
+                word &= word - 1UL;
+
                 if (!_pool[i].Active || _pool[i].CreatedStep == _stepCounter)
                 {
                     continue;
@@ -305,48 +365,67 @@ namespace RustToDust.Ymir
         {
             ordnanceId = 0;
             targetPos = Vector3.Zero;
+            if (ActiveCount == 0)
+            {
+                return false;
+            }
+
             float bestDistSq = maxRange * maxRange;
             bool found = false;
             bool shooterIsContender = _sink.TryResolveActor(shooterStableId, out bool sIsC, out int shooterContenderId) && sIsC;
 
-            for (int i = 0; i < PoolCapacity; i++)
+            for (int wordIdx = 0; wordIdx < 4; wordIdx++)
             {
-                if (!_pool[i].Active)
+                ulong word = wordIdx switch
                 {
-                    continue;
-                }
-                ref readonly var inst = ref _pool[i];
-                if (inst.Def.InterceptHp <= 0f || IsFriendlyOrdnance(shooterStableId, shooterIsContender, shooterContenderId, in inst))
+                    0 => _activeMask0,
+                    1 => _activeMask1,
+                    2 => _activeMask2,
+                    _ => _activeMask3
+                };
+                int baseIdx = wordIdx << 6;
+                while (word != 0UL)
                 {
-                    continue;
-                }
-                if (inst.Def.Motion is not (OrdnanceMotion.LoiterOrbit or OrdnanceMotion.HomingMissile))
-                {
-                    continue;
-                }
+                    int i = baseIdx + BitOperations.TrailingZeroCount(word);
+                    word &= word - 1UL;
 
-                Vector3 delta = inst.Pos - muzzle;
-                float d2 = delta.LengthSquared();
-                if (d2 > bestDistSq || d2 < 1e-3f)
-                {
-                    continue;
-                }
+                    if (!_pool[i].Active)
+                    {
+                        continue;
+                    }
+                    ref readonly var inst = ref _pool[i];
+                    if (inst.Def.InterceptHp <= 0f || IsFriendlyOrdnance(shooterStableId, shooterIsContender, shooterContenderId, in inst))
+                    {
+                        continue;
+                    }
+                    if (inst.Def.Motion is not (OrdnanceMotion.LoiterOrbit or OrdnanceMotion.HomingMissile))
+                    {
+                        continue;
+                    }
 
-                float pitchDeg = MatchRules.ComputeLocalPitchDeg(delta, shooterQuat);
-                if (pitchDeg < minPitchDeg || pitchDeg > maxPitchDeg)
-                {
-                    continue;
-                }
+                    Vector3 delta = inst.Pos - muzzle;
+                    float d2 = delta.LengthSquared();
+                    if (d2 > bestDistSq || d2 < 1e-3f)
+                    {
+                        continue;
+                    }
 
-                if (!_sink.HasLineOfSight(muzzle.X, muzzle.Y, muzzle.Z, inst.Pos.X, inst.Pos.Y, inst.Pos.Z))
-                {
-                    continue;
-                }
+                    float pitchDeg = MatchRules.ComputeLocalPitchDeg(delta, shooterQuat);
+                    if (pitchDeg < minPitchDeg || pitchDeg > maxPitchDeg)
+                    {
+                        continue;
+                    }
 
-                bestDistSq = d2;
-                ordnanceId = inst.OrdnanceId;
-                targetPos = inst.Pos;
-                found = true;
+                    if (!_sink.HasLineOfSight(muzzle.X, muzzle.Y, muzzle.Z, inst.Pos.X, inst.Pos.Y, inst.Pos.Z))
+                    {
+                        continue;
+                    }
+
+                    bestDistSq = d2;
+                    ordnanceId = inst.OrdnanceId;
+                    targetPos = inst.Pos;
+                    found = true;
+                }
             }
 
             return found;
@@ -1714,39 +1793,57 @@ namespace RustToDust.Ymir
             bestSlot = -1;
             bestDist = maxDist;
             hitPt = Vector3.Zero;
+            if (ActiveCount == 0)
+            {
+                return false;
+            }
             bool shooterIsContender = _sink.TryResolveActor(shooterStableId, out bool sIsC, out int shooterContenderId) && sIsC;
 
-            for (int i = 0; i < PoolCapacity; i++)
+            for (int wordIdx = 0; wordIdx < 4; wordIdx++)
             {
-                if (!_pool[i].Active)
+                ulong word = wordIdx switch
                 {
-                    continue;
-                }
-                ref readonly var inst = ref _pool[i];
-                if (inst.Def.InterceptHp <= 0f || IsFriendlyOrdnance(shooterStableId, shooterIsContender, shooterContenderId, in inst))
+                    0 => _activeMask0,
+                    1 => _activeMask1,
+                    2 => _activeMask2,
+                    _ => _activeMask3
+                };
+                int baseIdx = wordIdx << 6;
+                while (word != 0UL)
                 {
-                    continue;
-                }
+                    int i = baseIdx + BitOperations.TrailingZeroCount(word);
+                    word &= word - 1UL;
 
-                float radius = inst.Def.Motion == OrdnanceMotion.LoiterOrbit ? 1.8f : 1.0f;
-                Vector3 m = origin - inst.Pos;
-                float b = Vector3.Dot(m, dir);
-                float c = Vector3.Dot(m, m) - radius * radius;
-                if (c > 0f && b > 0f)
-                {
-                    continue;
-                }
-                float discr = b * b - c;
-                if (discr < 0f)
-                {
-                    continue;
-                }
-                float t = MathF.Max(0f, -b - MathF.Sqrt(discr));
-                if (t <= bestDist)
-                {
-                    bestDist = t;
-                    bestSlot = i;
-                    hitPt = origin + dir * t;
+                    if (!_pool[i].Active)
+                    {
+                        continue;
+                    }
+                    ref readonly var inst = ref _pool[i];
+                    if (inst.Def.InterceptHp <= 0f || IsFriendlyOrdnance(shooterStableId, shooterIsContender, shooterContenderId, in inst))
+                    {
+                        continue;
+                    }
+
+                    float radius = inst.Def.Motion == OrdnanceMotion.LoiterOrbit ? 1.8f : 1.0f;
+                    Vector3 m = origin - inst.Pos;
+                    float b = Vector3.Dot(m, dir);
+                    float c = Vector3.Dot(m, m) - radius * radius;
+                    if (c > 0f && b > 0f)
+                    {
+                        continue;
+                    }
+                    float discr = b * b - c;
+                    if (discr < 0f)
+                    {
+                        continue;
+                    }
+                    float t = MathF.Max(0f, -b - MathF.Sqrt(discr));
+                    if (t <= bestDist)
+                    {
+                        bestDist = t;
+                        bestSlot = i;
+                        hitPt = origin + dir * t;
+                    }
                 }
             }
 
@@ -1823,6 +1920,7 @@ namespace RustToDust.Ymir
                 CreatedStep = createdStep
             };
 
+            SetActiveBit(slot);
             ActiveCount++;
             EmitNetEvent(in _pool[slot], emitKind);
             return slot;
@@ -1830,13 +1928,14 @@ namespace RustToDust.Ymir
 
         private int FindFreeSlot()
         {
-            for (int i = 0; i < PoolCapacity; i++)
-            {
-                if (!_pool[i].Active)
-                {
-                    return i;
-                }
-            }
+            ulong free0 = ~_activeMask0;
+            if (free0 != 0UL) return BitOperations.TrailingZeroCount(free0);
+            ulong free1 = ~_activeMask1;
+            if (free1 != 0UL) return 64 + BitOperations.TrailingZeroCount(free1);
+            ulong free2 = ~_activeMask2;
+            if (free2 != 0UL) return 128 + BitOperations.TrailingZeroCount(free2);
+            ulong free3 = ~_activeMask3;
+            if (free3 != 0UL) return 192 + BitOperations.TrailingZeroCount(free3);
             return -1;
         }
 
@@ -1882,6 +1981,7 @@ namespace RustToDust.Ymir
             if (_pool[slotIndex].Active)
             {
                 _pool[slotIndex] = default;
+                ClearActiveBit(slotIndex);
                 ActiveCount--;
             }
         }
