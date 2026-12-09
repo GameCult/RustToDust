@@ -45,6 +45,8 @@ uniform float scorch : hint_range(0.0, 1.0) = 0.0;
 uniform float heat_glow : hint_range(0.0, 1.0) = 0.0;
 uniform float heat_emission_energy : hint_range(0.0, 8.0) = 2.6;
 uniform bool use_vertex_material = false;
+uniform sampler2D paint_palette_lut : filter_nearest, repeat_disable;
+uniform bool use_palette_lut = false;
 
 varying vec3 v_local_pos;
 varying vec3 v_local_nrm;
@@ -131,85 +133,6 @@ void vertex() {
 	v_alpha = use_vertex_material ? clamp(INSTANCE_CUSTOM.w, 0.0, 1.0) : 1.0;
 }
 
-void resolve_role_armor(int role, out vec3 col, out float met, out float rgh) {
-	if (role == 1) {
-		col = vec3(0.109, 0.074, 0.054); met = 0.26; rgh = 0.58; // Rival (#5d4d42)
-	} else if (role == 2) {
-		col = vec3(0.791, 0.479, 0.039); met = 0.72; rgh = 0.30; // SpectatorTourist (#e6b838)
-	} else if (role == 3) {
-		col = vec3(0.026, 0.195, 0.188); met = 0.32; rgh = 0.50; // SpectatorPatron (#2d7a78)
-	} else if (role == 4) {
-		col = vec3(0.011, 0.011, 0.016); met = 0.45; rgh = 0.42; // SpectatorExemplar (#1b1b22)
-	} else if (role == 5) {
-		col = vec3(0.089, 0.105, 0.107); met = 0.55; rgh = 0.48; // SalvageDrop (#545b5c)
-	} else if (role == 10) {
-		col = vec3(0.076, 0.095, 0.051); met = 0.30; rgh = 0.58; // ScrapFrontier (#4e5740)
-	} else if (role == 11) {
-		col = vec3(0.017, 0.019, 0.022); met = 0.72; rgh = 0.40; // KorrathiIronworks (#232629)
-	} else if (role == 12) {
-		col = vec3(0.888, 0.823, 0.687); met = 0.18; rgh = 0.34; // AuralianOptics (#f2ead8)
-	} else if (role == 13) {
-		col = vec3(0.023, 0.028, 0.039); met = 0.50; rgh = 0.38; // VexNineCollective (#2a2f38)
-	} else if (role == 14) {
-		col = vec3(0.013, 0.127, 0.138); met = 0.56; rgh = 0.36; // ThalassanForge (#1e6468)
-	} else if (role == 15) {
-		col = vec3(0.022, 0.068, 0.045); met = 0.30; rgh = 0.44; // SlowPatch Field Repair (#263b33)
-	} else if (role == 16) {
-		col = vec3(0.888, 0.823, 0.687); met = 0.24; rgh = 0.30; // InstantCoreKit Apex Nanokit (#f2ead8)
-	} else {
-		col = vec3(0.076, 0.095, 0.051); met = 0.28; rgh = 0.58; // Player (#4e5740)
-	}
-}
-
-void resolve_role_accent(int role, out vec3 col, out float met, out float rgh, out float emit_e) {
-	emit_e = 0.0;
-	if (role == 1) {
-		col = vec3(0.468, 0.068, 0.032); met = 0.20; rgh = 0.46; // Rival (#b64a32)
-	} else if (role == 2) {
-		col = vec3(0.896, 0.823, 0.687); met = 0.16; rgh = 0.38; // SpectatorTourist (#f2ead8)
-	} else if (role == 3) {
-		col = vec3(0.392, 0.147, 0.037); met = 0.65; rgh = 0.36; // SpectatorPatron (#a86c36)
-	} else if (role == 4) {
-		col = vec3(0.584, 0.023, 0.023); met = 0.25; rgh = 0.36; emit_e = 0.65; // SpectatorExemplar (#c92a2a)
-	} else if (role == 5) {
-		col = vec3(0.058, 0.694, 0.807); met = 0.22; rgh = 0.34; emit_e = 0.45; // SalvageDrop (#44d9e8)
-	} else if (role == 10) {
-		col = vec3(0.258, 0.068, 0.024); met = 0.34; rgh = 0.52; // ScrapFrontier rust (#8b4a2b)
-	} else if (role == 11) {
-		col = vec3(0.753, 0.048, 0.010); met = 0.22; rgh = 0.42; // KorrathiIronworks hazard-red (#e13e1a)
-	} else if (role == 12) {
-		col = vec3(0.791, 0.479, 0.039); met = 0.88; rgh = 0.26; // AuralianOptics gold (#e6b838)
-	} else if (role == 13) {
-		col = vec3(0.258, 0.061, 0.658); met = 0.32; rgh = 0.36; emit_e = 0.15; // VexNineCollective violet (#8b46d4)
-	} else if (role == 14) {
-		col = vec3(0.578, 0.168, 0.039); met = 0.86; rgh = 0.30; // ThalassanForge copper-brass (#c87238)
-	} else if (role == 15) {
-		col = vec3(0.039, 0.680, 0.305); met = 0.24; rgh = 0.34; emit_e = 0.55; // SlowPatch emerald (#38d896)
-	} else if (role == 16) {
-		col = vec3(0.098, 1.000, 0.745); met = 0.35; rgh = 0.24; emit_e = 0.85; // InstantCoreKit aqua-mint (#58ffe0)
-	} else {
-		col = vec3(0.694, 0.150, 0.020); met = 0.18; rgh = 0.44; // Player (#d96c27)
-	}
-}
-
-void resolve_role_glow(int role, inout vec3 col) {
-	if (role == 10) {
-		col = vec3(1.000, 0.402, 0.033); // ScrapFrontier amber (#ffaa33)
-	} else if (role == 11) {
-		col = vec3(0.888, 0.552, 0.016); // KorrathiIronworks hazard-yellow (#f2c422)
-	} else if (role == 12) {
-		col = vec3(0.039, 0.807, 1.000); // AuralianOptics cyan (#38e8ff)
-	} else if (role == 13) {
-		col = vec3(0.201, 0.888, 0.030); // VexNineCollective lime-optic (#7cf230)
-	} else if (role == 14) {
-		col = vec3(0.025, 0.479, 1.000); // ThalassanForge electric-blue (#2cb8ff)
-	} else if (role == 15) {
-		col = vec3(0.080, 0.820, 0.380); // SlowPatch emerald glow (#38d896)
-	} else if (role == 16) {
-		col = vec3(0.160, 1.000, 0.800); // InstantCoreKit bright cyan-mint glow (#58ffe0)
-	}
-}
-
 void fragment() {
 	if (v_alpha < 0.99) {
 		float dither = fract(sin(dot(floor(FRAGCOORD.xy), vec2(12.9898, 78.233))) * 43758.5453);
@@ -229,7 +152,7 @@ void fragment() {
 		int band = int(floor((v_mat_data.w + 0.5) * 0.5));
 		mat_rough = clamp(v_mat_data.w - float(band) * 2.0, 0.08, 0.95);
 		mat_base_col = clamp(v_mat_data.rgb, vec3(0.0), vec3(1.0));
-		int role = int(floor(v_role + 0.5));
+		int role = clamp(int(floor(v_role + 0.5)), 0, 255);
 		if (band == 0) {
 			mat_metal = 0.12;
 		} else if (band == 1) {
@@ -237,12 +160,36 @@ void fragment() {
 		} else if (band == 2) {
 			mat_metal = 0.85;
 		} else if (band == 3) {
-			resolve_role_armor(role, mat_base_col, mat_metal, mat_rough);
+			if (use_palette_lut) {
+				vec4 armor_rgba = texelFetch(paint_palette_lut, ivec2(0, role), 0);
+				vec4 pbr_rgba = texelFetch(paint_palette_lut, ivec2(3, role), 0);
+				mat_base_col = armor_rgba.rgb;
+				mat_metal = pbr_rgba.r;
+				mat_rough = pbr_rgba.g;
+			} else {
+				mat_base_col = vec3(0.076, 0.095, 0.051);
+				mat_metal = 0.28;
+				mat_rough = 0.58;
+			}
 		} else if (band == 4) {
-			resolve_role_accent(role, mat_base_col, mat_metal, mat_rough, mat_static_emit);
+			if (use_palette_lut) {
+				vec4 accent_rgba = texelFetch(paint_palette_lut, ivec2(1, role), 0);
+				vec4 pbr_rgba = texelFetch(paint_palette_lut, ivec2(3, role), 0);
+				mat_base_col = accent_rgba.rgb;
+				mat_static_emit = accent_rgba.a;
+				mat_metal = pbr_rgba.b;
+				mat_rough = pbr_rgba.a;
+			} else {
+				mat_base_col = vec3(0.694, 0.150, 0.020);
+				mat_metal = 0.18;
+				mat_rough = 0.44;
+			}
 		} else if (band == 5) {
-			if (role >= 10 && role <= 16) {
-				resolve_role_glow(role, mat_base_col);
+			if (use_palette_lut) {
+				vec4 glow_rgba = texelFetch(paint_palette_lut, ivec2(2, role), 0);
+				if (glow_rgba.a > 0.5) {
+					mat_base_col = glow_rgba.rgb;
+				}
 			}
 			mat_metal = 0.15;
 			mat_static_emit = 1.85;

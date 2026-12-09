@@ -469,6 +469,7 @@ namespace RustToDust.Core
         public bool IsHuman { get; set; }
         public byte SquadId { get; set; }
         public ChassisGrid Grid { get; set; }
+        public CosmeticLoadout Cosmetics { get; set; } = CosmeticLoadout.Default;
         public ContenderLifecycle Lifecycle { get; set; } = ContenderLifecycle.Active;
         public int RespawnsRemaining { get; set; } = 1;
         public int? ActivePodId { get; set; }

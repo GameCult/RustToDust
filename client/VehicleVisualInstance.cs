@@ -43,6 +43,13 @@ public sealed class VehicleVisualInstance
         Transform3D LocalToGearPivot,
         string Slot);
 
+    public readonly record struct AttachedBoltOnBinding(
+        Node3D Pivot,
+        Transform3D LocalTransform,
+        ArrayMesh Mesh,
+        CosmeticSlot Slot,
+        string CosmeticId);
+
     private sealed class BoundHardpoint
     {
         public required HardpointSpec Spec;
@@ -93,9 +100,12 @@ public sealed class VehicleVisualInstance
     private readonly bool[,] _strippedCells;
     private readonly HashSet<string> _shearedHardpoints = new(StringComparer.Ordinal);
     private readonly VehicleRigAnimator.RigState _rigState = new();
+    private readonly List<AttachedBoltOnBinding> _attachedBoltOns = new();
+    private readonly List<CosmeticBoltOnLibrary.BoltOnPlacement> _boltOnScratch = new(3);
 
     private readonly VehicleVisualRole _role;
-    private readonly float _roleIndex;
+    private readonly float _baseRoleIndex;
+    private float _effectiveRoleIndex;
     private readonly string _chassisId;
     private bool _isStaticLod;
     private bool _castShadows = true;
@@ -120,7 +130,7 @@ public sealed class VehicleVisualInstance
         ModelRoot = modelRoot;
         _chassisId = chassisId;
         _role = role;
-        _roleIndex = role switch
+        _baseRoleIndex = role switch
         {
             VehicleVisualRole.Rival => 1f,
             VehicleVisualRole.SpectatorTourist => 2f,
@@ -129,6 +139,7 @@ public sealed class VehicleVisualInstance
             VehicleVisualRole.SalvageDrop => 5f,
             _ => 0f
         };
+        _effectiveRoleIndex = _baseRoleIndex;
 
         int w = template.Package.GridWidth;
         int h = template.Package.GridHeight;
@@ -155,7 +166,55 @@ public sealed class VehicleVisualInstance
     public int BoundHardpointCount => _hardpoints.Count;
     public bool IsStaticLod => _isStaticLod;
     public bool HasAnyStrippedCell => _hasAnyStrippedCell;
-    public float RoleIndex => _roleIndex;
+    public float RoleIndex => _effectiveRoleIndex;
+    public CosmeticLoadout AppliedCosmetics { get; private set; } = CosmeticLoadout.Default;
+    public IReadOnlyList<AttachedBoltOnBinding> AttachedBoltOns => _attachedBoltOns;
+    public int AttachedBoltOnCount => _attachedBoltOns.Count;
+
+    public void ApplyCosmetics(CosmeticLoadout? cosmetics)
+    {
+        if (_role == VehicleVisualRole.SalvageDrop)
+        {
+            AppliedCosmetics = CosmeticLoadout.Default;
+            _effectiveRoleIndex = 5f;
+            _attachedBoltOns.Clear();
+            return;
+        }
+
+        CosmeticLoadout safe = CosmeticCatalog.Sanitize(cosmetics);
+        AppliedCosmetics = safe;
+        _effectiveRoleIndex = CosmeticCatalog.ResolveHullRoleIndex(safe, _baseRoleIndex);
+
+        _attachedBoltOns.Clear();
+        CosmeticBoltOnLibrary.ResolvePlacements(_chassisId, safe, _boltOnScratch);
+        for (int i = 0; i < _boltOnScratch.Count; i++)
+        {
+            var p = _boltOnScratch[i];
+            Node3D? pivot = ResolveBoltOnPivot(p.PivotKey);
+            if (pivot is not null)
+            {
+                _attachedBoltOns.Add(new AttachedBoltOnBinding(pivot, p.LocalTransform, p.Mesh, p.Slot, p.CosmeticId));
+            }
+        }
+    }
+
+    private Node3D? ResolveBoltOnPivot(string pivotKey)
+    {
+        if (pivotKey == ".")
+        {
+            return ModelRoot;
+        }
+        if (_joints.TryGetValue(pivotKey, out BoundJoint? bj) && GodotObject.IsInstanceValid(bj.Node))
+        {
+            return bj.Node;
+        }
+        return GetNamedNode(pivotKey);
+    }
+
+    public Transform3D ComputeModelTransform(Node3D node) =>
+        ReferenceEquals(node, ModelRoot)
+            ? Transform3D.Identity
+            : ComputeRelativeTransform(node, ModelRoot);
 
     public void SetLodState(bool useStaticLod, bool castShadows)
     {
@@ -187,7 +246,8 @@ public sealed class VehicleVisualInstance
         string chassisId,
         VehicleVisualRole role,
         float visualScale = 1.0f,
-        float? targetHalfHeight = null)
+        float? targetHalfHeight = null,
+        CosmeticLoadout? cosmetics = null)
     {
         var template = cache.GetOrLoadVehicle(chassisId);
         var pkg = template.Package;
@@ -235,6 +295,7 @@ public sealed class VehicleVisualInstance
 
         var instance = new VehicleVisualInstance(cache, template, root, modelRoot, chassisId, role);
         instance.BindAll();
+        instance.ApplyCosmetics(cosmetics);
         return instance;
     }
 
@@ -641,7 +702,7 @@ public sealed class VehicleVisualInstance
                             Transform3D worldXf = modelInTree
                                 ? pivot.GlobalTransform
                                 : ComputeWorldTransformFallback(pivot);
-                            debris.SpawnDetachedPart(pb.Mesh, worldXf, blastOrigin, vehicleVelocity, _roleIndex, impulseScale: 1.0f, applyScorch: true);
+                            debris.SpawnDetachedPart(pb.Mesh, worldXf, blastOrigin, vehicleVelocity, _effectiveRoleIndex, impulseScale: 1.0f, applyScorch: true);
                         }
                     }
                 }
@@ -710,7 +771,7 @@ public sealed class VehicleVisualInstance
                     }
                     else if (gearMesh is not null)
                     {
-                        debris.SpawnDetachedPart(gearMesh, worldXf, blastOrigin, vehicleVelocity, _roleIndex, impulseScale: 1.15f, applyScorch: true);
+                        debris.SpawnDetachedPart(gearMesh, worldXf, blastOrigin, vehicleVelocity, _effectiveRoleIndex, impulseScale: 1.15f, applyScorch: true);
                     }
                 }
                 continue;
@@ -756,17 +817,17 @@ public sealed class VehicleVisualInstance
         if (_role == VehicleVisualRole.SalvageDrop)
         {
             ArrayMesh dropMesh = _isStaticLod ? _template.SingleSurfaceLodFarMesh : _template.SingleSurfaceStaticMesh;
-            pool.Submit(dropMesh, in modelWorld, new Color(0f, 0f, _roleIndex, 1f), _castShadows);
+            pool.Submit(dropMesh, in modelWorld, new Color(0f, 0f, _effectiveRoleIndex, 1f), _castShadows);
             return;
         }
 
         if (_isStaticLod)
         {
-            pool.Submit(_template.SingleSurfaceLodFarMesh, in modelWorld, new Color(_hullScorch, _hullHeatGlow, _roleIndex, 1f), _castShadows);
+            pool.Submit(_template.SingleSurfaceLodFarMesh, in modelWorld, new Color(_hullScorch, _hullHeatGlow, _effectiveRoleIndex, 1f), _castShadows);
             return;
         }
 
-        Color hullCustom = new(_hullScorch, _hullHeatGlow, _roleIndex, 1f);
+        Color hullCustom = new(_hullScorch, _hullHeatGlow, _effectiveRoleIndex, 1f);
         for (int i = 0; i < _staticParts.Count; i++)
         {
             var sp = _staticParts[i];
@@ -786,7 +847,7 @@ public sealed class VehicleVisualInstance
             Transform3D xf = ReferenceEquals(pb.Pivot, ModelRoot)
                 ? modelWorld
                 : (modelInTree ? pb.Pivot.GlobalTransform : ComputeWorldTransformFallback(pb.Pivot));
-            pool.Submit(pb.Mesh, in xf, new Color(pb.Scorch, pb.HeatGlow, _roleIndex, 1f), wantsShadow: false);
+            pool.Submit(pb.Mesh, in xf, new Color(pb.Scorch, pb.HeatGlow, _effectiveRoleIndex, 1f), wantsShadow: false);
         }
 
         for (int i = 0; i < _hardpointList.Count; i++)
@@ -809,8 +870,18 @@ public sealed class VehicleVisualInstance
             }
             else if (bh.GearMesh is not null)
             {
-                pool.Submit(bh.GearMesh, in xf, new Color(0f, bh.HeatGlow, _roleIndex, 1f), wantsShadow: false);
+                pool.Submit(bh.GearMesh, in xf, new Color(0f, bh.HeatGlow, _effectiveRoleIndex, 1f), wantsShadow: false);
             }
+        }
+
+        for (int i = 0; i < _attachedBoltOns.Count; i++)
+        {
+            var bo = _attachedBoltOns[i];
+            Transform3D pivotXf = ReferenceEquals(bo.Pivot, ModelRoot)
+                ? modelWorld
+                : (modelInTree ? bo.Pivot.GlobalTransform : ComputeWorldTransformFallback(bo.Pivot));
+            Transform3D xf = pivotXf * bo.LocalTransform;
+            pool.Submit(bo.Mesh, in xf, in hullCustom, _castShadows);
         }
     }
 

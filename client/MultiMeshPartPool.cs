@@ -1,8 +1,151 @@
 using System;
 using System.Collections.Generic;
 using Godot;
+using RustToDust.Core;
 
 namespace RustToDust.Client;
+
+/// <summary>
+/// Builds and caches the shared linear <c>4 x 256</c> <see cref="Image.Format.Rgbaf"/>
+/// <c>paint_palette_lut</c> texture bound once to <see cref="MultiMeshPartPool"/>'s shared material.
+/// Rows <c>0..5</c> and <c>10..16</c> hold exact legacy linear float constants; rows <c>&gt;= 20</c>
+/// hold <see cref="CosmeticCatalog"/> paint liveries and drop-pod accents.
+/// </summary>
+public static class CosmeticPaletteLut
+{
+    public const int LutWidth = 4;
+    public const int LutHeight = 256;
+
+    private static Image? _sharedImage;
+    private static ImageTexture? _sharedTexture;
+
+    public static Image GetSharedImage()
+    {
+        if (_sharedImage is not null)
+        {
+            return _sharedImage;
+        }
+
+        Image img = Image.CreateEmpty(LutWidth, LutHeight, useMipmaps: false, Image.Format.Rgbaf);
+
+        // Pre-fill all 256 rows with Row 0 (Player) fallback so invalid INSTANCE_CUSTOM.z never reads black.
+        for (int row = 0; row < LutHeight; row++)
+        {
+            WriteRow(
+                img, row,
+                armor: new Color(0.076f, 0.095f, 0.051f, 1.0f),
+                armorMet: 0.28f, armorRgh: 0.58f,
+                accent: new Color(0.694f, 0.150f, 0.020f, 0.0f),
+                accentMet: 0.18f, accentRgh: 0.44f,
+                glow: new Color(0f, 0f, 0f, 0f));
+        }
+
+        // Exact bit-for-bit legacy role rows (1..5)
+        WriteRow(img, 1,
+            new Color(0.109f, 0.074f, 0.054f, 1f), 0.26f, 0.58f,
+            new Color(0.468f, 0.068f, 0.032f, 0f), 0.20f, 0.46f,
+            new Color(0f, 0f, 0f, 0f)); // Rival
+        WriteRow(img, 2,
+            new Color(0.791f, 0.479f, 0.039f, 1f), 0.72f, 0.30f,
+            new Color(0.896f, 0.823f, 0.687f, 0f), 0.16f, 0.38f,
+            new Color(0f, 0f, 0f, 0f)); // SpectatorTourist
+        WriteRow(img, 3,
+            new Color(0.026f, 0.195f, 0.188f, 1f), 0.32f, 0.50f,
+            new Color(0.392f, 0.147f, 0.037f, 0f), 0.65f, 0.36f,
+            new Color(0f, 0f, 0f, 0f)); // SpectatorPatron
+        WriteRow(img, 4,
+            new Color(0.011f, 0.011f, 0.016f, 1f), 0.45f, 0.42f,
+            new Color(0.584f, 0.023f, 0.023f, 0.65f), 0.25f, 0.36f,
+            new Color(0f, 0f, 0f, 0f)); // SpectatorExemplar
+        WriteRow(img, 5,
+            new Color(0.089f, 0.105f, 0.107f, 1f), 0.55f, 0.48f,
+            new Color(0.058f, 0.694f, 0.807f, 0.45f), 0.22f, 0.34f,
+            new Color(0f, 0f, 0f, 0f)); // SalvageDrop
+
+        // Exact bit-for-bit legacy manufacturer & field-repair rows (10..16)
+        WriteRow(img, 10,
+            new Color(0.076f, 0.095f, 0.051f, 1f), 0.30f, 0.58f,
+            new Color(0.258f, 0.068f, 0.024f, 0f), 0.34f, 0.52f,
+            new Color(1.000f, 0.402f, 0.033f, 1f)); // ScrapFrontier
+        WriteRow(img, 11,
+            new Color(0.017f, 0.019f, 0.022f, 1f), 0.72f, 0.40f,
+            new Color(0.753f, 0.048f, 0.010f, 0f), 0.22f, 0.42f,
+            new Color(0.888f, 0.552f, 0.016f, 1f)); // KorrathiIronworks
+        WriteRow(img, 12,
+            new Color(0.888f, 0.823f, 0.687f, 1f), 0.18f, 0.34f,
+            new Color(0.791f, 0.479f, 0.039f, 0f), 0.88f, 0.26f,
+            new Color(0.039f, 0.807f, 1.000f, 1f)); // AuralianOptics
+        WriteRow(img, 13,
+            new Color(0.023f, 0.028f, 0.039f, 1f), 0.50f, 0.38f,
+            new Color(0.258f, 0.061f, 0.658f, 0.15f), 0.32f, 0.36f,
+            new Color(0.201f, 0.888f, 0.030f, 1f)); // VexNineCollective
+        WriteRow(img, 14,
+            new Color(0.013f, 0.127f, 0.138f, 1f), 0.56f, 0.36f,
+            new Color(0.578f, 0.168f, 0.039f, 0f), 0.86f, 0.30f,
+            new Color(0.025f, 0.479f, 1.000f, 1f)); // ThalassanForge
+        WriteRow(img, 15,
+            new Color(0.022f, 0.068f, 0.045f, 1f), 0.30f, 0.44f,
+            new Color(0.039f, 0.680f, 0.305f, 0.55f), 0.24f, 0.34f,
+            new Color(0.080f, 0.820f, 0.380f, 1f)); // SlowPatch
+        WriteRow(img, 16,
+            new Color(0.888f, 0.823f, 0.687f, 1f), 0.24f, 0.30f,
+            new Color(0.098f, 1.000f, 0.745f, 0.85f), 0.35f, 0.24f,
+            new Color(0.160f, 1.000f, 0.800f, 1f)); // InstantCoreKit
+
+        // CosmeticCatalog rows (>= 20: Paint Liveries 20..27 and Drop-Pod Accents 30..33)
+        for (int i = 0; i < CosmeticCatalog.All.Count; i++)
+        {
+            CosmeticDef def = CosmeticCatalog.All[i];
+            if (def.LutRow < CosmeticCatalog.MinCustomLutRow || def.Palette is not { } p)
+            {
+                continue;
+            }
+            CosmeticColorRgb armorLin = p.ArmorLinear;
+            CosmeticColorRgb accentLin = p.AccentLinear;
+            CosmeticColorRgb glowLin = p.GlowLinear;
+            WriteRow(
+                img,
+                def.LutRow,
+                new Color(armorLin.R, armorLin.G, armorLin.B, 1.0f),
+                p.ArmorMetallic,
+                p.ArmorRoughness,
+                new Color(accentLin.R, accentLin.G, accentLin.B, p.AccentEmit),
+                p.AccentMetallic,
+                p.AccentRoughness,
+                new Color(glowLin.R, glowLin.G, glowLin.B, p.OverrideGlow ? 1.0f : 0.0f));
+        }
+
+        _sharedImage = img;
+        return _sharedImage;
+    }
+
+    public static ImageTexture GetSharedTexture()
+    {
+        if (_sharedTexture is not null)
+        {
+            return _sharedTexture;
+        }
+        _sharedTexture = ImageTexture.CreateFromImage(GetSharedImage());
+        return _sharedTexture;
+    }
+
+    private static void WriteRow(
+        Image img,
+        int row,
+        Color armor,
+        float armorMet,
+        float armorRgh,
+        Color accent,
+        float accentMet,
+        float accentRgh,
+        Color glow)
+    {
+        img.SetPixel(0, row, armor);
+        img.SetPixel(1, row, accent);
+        img.SetPixel(2, row, glow);
+        img.SetPixel(3, row, new Color(armorMet, armorRgh, accentMet, accentRgh));
+    }
+}
 
 /// <summary>
 /// Unified MultiMeshInstance3D part pool sharing <c>mech_paint.gdshader</c> in vertex-material mode.
@@ -48,6 +191,8 @@ public partial class MultiMeshPartPool : Node3D
         _sharedMat = new ShaderMaterial { Shader = shader };
         _sharedMat.SetShaderParameter("use_vertex_material", true);
         _sharedMat.SetShaderParameter("heat_emission_energy", 2.6f);
+        _sharedMat.SetShaderParameter("paint_palette_lut", CosmeticPaletteLut.GetSharedTexture());
+        _sharedMat.SetShaderParameter("use_palette_lut", true);
     }
 
     public void EnsureInitialized()

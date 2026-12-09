@@ -13,6 +13,7 @@ namespace RustToDust.Ymir
         private readonly Dictionary<ArenaMapKind, ArenaScarLedgerSnapshot> _scarsByMap = new();
         private readonly BotDifficultyTier _botTier;
         private readonly string[] _assignedBotIds = new string[MatchState.ContenderCount];
+        private CosmeticLoadout _localCosmetics = CosmeticLoadout.Default;
 
         public LocalArenaSession(
             int seed = 42,
@@ -20,9 +21,11 @@ namespace RustToDust.Ymir
             string? callsign = null,
             bool skipInitialDrop = false,
             byte squadSize = 1,
-            BotDifficultyTier botTier = BotDifficultyTier.Mixed)
+            BotDifficultyTier botTier = BotDifficultyTier.Mixed,
+            CosmeticLoadout? localCosmetics = null)
         {
             _botTier = botTier;
+            _localCosmetics = CosmeticCatalog.Sanitize(localCosmetics);
             Inner = new ArenaSession(
                 seed,
                 mapKind,
@@ -37,6 +40,16 @@ namespace RustToDust.Ymir
             if (!string.IsNullOrWhiteSpace(callsign))
             {
                 Inner.SetHumanSlot(0, true, callsign);
+            }
+            Inner.State.Contenders[0].Cosmetics = _localCosmetics;
+        }
+
+        public void SetLocalCosmetics(CosmeticLoadout? cosmetics)
+        {
+            _localCosmetics = CosmeticCatalog.Sanitize(cosmetics);
+            if (Inner.State.Contenders.Count > 0)
+            {
+                Inner.State.Contenders[0].Cosmetics = _localCosmetics;
             }
         }
 
@@ -213,6 +226,7 @@ namespace RustToDust.Ymir
             {
                 Inner.SetHumanSlot(0, true, name);
             }
+            Inner.State.Contenders[0].Cosmetics = _localCosmetics;
         }
 
         public bool SetLobbyReady(bool ready) => false;

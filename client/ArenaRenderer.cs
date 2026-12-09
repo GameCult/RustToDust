@@ -1207,11 +1207,16 @@ public partial class ArenaRenderer : Node3D
                     c.Grid.Spec.Id,
                     role,
                     visualScale: 1f,
-                    targetHalfHeight: c.Grid.Spec.HalfHeight);
+                    targetHalfHeight: c.Grid.Spec.HalfHeight,
+                    cosmetics: c.Cosmetics);
                 instance.SyncMountedGear(c.Grid);
                 _actorsGroup.AddChild(instance.Root);
                 vis = new ActorVisual { Visual = instance };
                 _contenderVisuals[c.Id] = vis;
+            }
+            else if (!Equals(vis.Visual.AppliedCosmetics, c.Cosmetics))
+            {
+                vis.Visual.ApplyCosmetics(c.Cosmetics);
             }
 
             vis.Visual.Root.Visible = true;
@@ -1784,7 +1789,12 @@ public partial class ArenaRenderer : Node3D
             Quaternion q = new(sysRot.X, sysRot.Y, sysRot.Z, sysRot.W);
 
             Transform3D podXf = BuildPodTransform(pos, q, pod.PodKind);
-            float roleIdx = ResolvePodRoleIndex(pod.PodKind, pod.ContenderId, localId, pod.WaveIndex, pod.Module?.IsImperial == true);
+            CosmeticLoadout? podCosmetics = pod.PodKind == OrbitalPodKind.Contender &&
+                                            pod.ContenderId >= 0 &&
+                                            pod.ContenderId < session.ViewState.Contenders.Count
+                ? session.ViewState.Contenders[pod.ContenderId].Cosmetics
+                : null;
+            float roleIdx = ResolvePodRoleIndex(pod.PodKind, pod.ContenderId, localId, pod.WaveIndex, pod.Module?.IsImperial == true, podCosmetics);
             float heat = pod.Phase == OrbitalPodPhase.RetroBurn
                 ? 0.28f
                 : Math.Clamp(pod.HeatGlow * 0.16f, 0f, 0.18f);
@@ -1824,16 +1834,18 @@ public partial class ArenaRenderer : Node3D
         return new Transform3D(basis, pos);
     }
 
-    private static float ResolvePodRoleIndex(
+    internal static float ResolvePodRoleIndex(
         OrbitalPodKind podKind,
         int contenderId,
         int localId,
         int waveIndex,
-        bool isImperialGear)
+        bool isImperialGear,
+        CosmeticLoadout? contenderCosmetics = null)
     {
         if (podKind == OrbitalPodKind.Contender)
         {
-            return contenderId == localId ? 0f : 1f;
+            float fallback = contenderId == localId ? 0f : 1f;
+            return CosmeticCatalog.ResolvePodRoleIndex(contenderCosmetics, fallback);
         }
         return (waveIndex > 0 || isImperialGear) ? 2f : 5f;
     }
@@ -1891,7 +1903,12 @@ public partial class ArenaRenderer : Node3D
 
             bool isImperial = dpe.WaveIndex > 0
                 || (dpe.ModuleId is not null && Catalog.ModulesById.TryGetValue(dpe.ModuleId, out var ms) && ms.IsImperial);
-            float roleIdx = ResolvePodRoleIndex((OrbitalPodKind)dpe.PodKind, dpe.ContenderId, localId, dpe.WaveIndex, isImperial);
+            CosmeticLoadout? podCosmetics = isContender &&
+                                            dpe.ContenderId >= 0 &&
+                                            dpe.ContenderId < state.Contenders.Count
+                ? state.Contenders[dpe.ContenderId].Cosmetics
+                : null;
+            float roleIdx = ResolvePodRoleIndex((OrbitalPodKind)dpe.PodKind, dpe.ContenderId, localId, dpe.WaveIndex, isImperial, podCosmetics);
 
             Vector3 blastOrigin = pos + normal * (isContender ? 1.4f : 1.0f);
             float impulseScale = isContender ? 1.15f : 1.65f;

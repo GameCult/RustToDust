@@ -28,6 +28,9 @@ public sealed record GameSettingsData
 
     [JsonPropertyName("defaultWeatherMode")]
     public WeatherMode DefaultWeatherMode { get; init; } = WeatherMode.LiveSion;
+
+    [JsonPropertyName("cosmetics")]
+    public CosmeticLoadout? Cosmetics { get; init; }
 }
 
 /// <summary>
@@ -60,6 +63,7 @@ public sealed class GameSettings
     public TacticalRadarMode RadarMode { get; private set; }
     public bool ShowDropBrackets { get; private set; }
     public WeatherMode DefaultWeatherMode { get; private set; } = WeatherMode.LiveSion;
+    public CosmeticLoadout Cosmetics { get; private set; } = CosmeticLoadout.Default;
 
     public string? StoragePath => _storagePath;
 
@@ -107,7 +111,8 @@ public sealed class GameSettings
         KillShotCamEnabled = KillShotCamEnabled,
         RadarMode = RadarMode,
         ShowDropBrackets = ShowDropBrackets,
-        DefaultWeatherMode = DefaultWeatherMode
+        DefaultWeatherMode = DefaultWeatherMode,
+        Cosmetics = Cosmetics
     };
 
     public static GameSettings Load(
@@ -212,6 +217,7 @@ public sealed class GameSettings
             DefaultWeatherMode = Enum.IsDefined(parsed.DefaultWeatherMode)
                 ? parsed.DefaultWeatherMode
                 : WeatherMode.LiveSion;
+            Cosmetics = CosmeticCatalog.Sanitize(parsed.Cosmetics);
             return true;
         }
         catch
@@ -325,15 +331,51 @@ public sealed class GameSettings
     public void SetDefaultWeatherMode(WeatherMode value, bool persist = true) =>
         Apply(Callsign, KillShotCamEnabled, RadarMode, ShowDropBrackets, value, persist: persist);
 
-    public void ResetToDefaults(bool persist = true) =>
-        Apply(
-            DefaultCallsign,
-            killShotCamEnabled: true,
-            TacticalRadarMode.PlayerRelative,
-            showDropBrackets: true,
-            WeatherMode.LiveSion,
-            persist: persist,
-            forcePersist: persist);
+    public void SetCosmetics(CosmeticLoadout? value, bool persist = true, bool forcePersist = false)
+    {
+        CosmeticLoadout safe = CosmeticCatalog.Sanitize(value);
+        if (Equals(Cosmetics, safe))
+        {
+            if (persist && forcePersist)
+            {
+                Save();
+            }
+            return;
+        }
+
+        Cosmetics = safe;
+        if (persist)
+        {
+            Save();
+        }
+        Changed?.Invoke(this);
+    }
+
+    public void ResetToDefaults(bool persist = true)
+    {
+        bool cosmeticsChanged = !Equals(Cosmetics, CosmeticLoadout.Default);
+        bool otherChanged = !string.Equals(Callsign, DefaultCallsign, StringComparison.Ordinal)
+            || !KillShotCamEnabled
+            || RadarMode != TacticalRadarMode.PlayerRelative
+            || !ShowDropBrackets
+            || DefaultWeatherMode != WeatherMode.LiveSion;
+
+        if (!cosmeticsChanged && !otherChanged)
+        {
+            if (persist)
+            {
+                Save();
+            }
+            return;
+        }
+
+        ResetFieldsToDefaults();
+        if (persist)
+        {
+            Save();
+        }
+        Changed?.Invoke(this);
+    }
 
     private void ResetFieldsToDefaults()
     {
@@ -342,5 +384,6 @@ public sealed class GameSettings
         RadarMode = TacticalRadarMode.PlayerRelative;
         ShowDropBrackets = true;
         DefaultWeatherMode = WeatherMode.LiveSion;
+        Cosmetics = CosmeticLoadout.Default;
     }
 }
