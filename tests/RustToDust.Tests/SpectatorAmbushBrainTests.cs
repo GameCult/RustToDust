@@ -1257,7 +1257,7 @@ namespace RustToDust.Tests
             bool wallCActive = false;
 
             // Wall A: primary cover in front of Exemplar (z in [246..254], x in [-12..12])
-            // Wall B: tall alternate cover (12m) for head-exposure replan (x in [-48..-32], z in [238..252])
+            // Wall B: tall alternate cover (12m) well off the x=0 lane for head-exposure replan (x in [-48..-32], z in [205..220])
             // Wall C: tall flank cover (12m) offset off the Hold->(75,255) line for flanking-angle replan (x in [18..34], z in [214..234])
             var world = new SyntheticWorldQuery
             {
@@ -1265,17 +1265,20 @@ namespace RustToDust.Tests
                 NormalFunc = (_, _) => (0f, 1f, 0f),
                 BlockedFunc = (x, z, pad) =>
                     InBoxXz(x, z, -12f, 12f, 246f, 254f, pad) ||
-                    (wallBActive && InBoxXz(x, z, -48f, -32f, 238f, 252f, pad)) ||
+                    (wallBActive && InBoxXz(x, z, -48f, -32f, 205f, 220f, pad)) ||
                     (wallCActive && InBoxXz(x, z, 18f, 34f, 214f, 234f, pad)),
                 LosFunc = (ax, ay, az, bx, by, bz) =>
                     !RayHitsBox3D(ax, ay, az, bx, by, bz, -12f, 12f, 246f, 254f, wallAHeight) &&
-                    !(wallBActive && RayHitsBox3D(ax, ay, az, bx, by, bz, -48f, -32f, 238f, 252f, 12.0f)) &&
+                    !(wallBActive && RayHitsBox3D(ax, ay, az, bx, by, bz, -48f, -32f, 205f, 220f, 12.0f)) &&
                     !(wallCActive && RayHitsBox3D(ax, ay, az, bx, by, bz, 18f, 34f, 214f, 234f, 12.0f))
             };
 
             float rideY = MatchRules.GetRideHeight(Catalog.Raptor);
             float trueHoldEyeY = MatchRules.GetObserverEyeY(rideY, Catalog.Raptor);
+            float buggyHoldEyeY = MatchRules.GetObserverEyeY(0f, Catalog.Raptor);
+            float peekEyeY = Math.Clamp(trueHoldEyeY, 1.6f, 6.0f);
             Assert.True(trueHoldEyeY > 7.5f, $"Expected Raptor true observer eye height > 7.5m, got {trueHoldEyeY:F2}m");
+            Assert.True(buggyHoldEyeY < 6.0f, $"Expected buggy GetObserverEyeY(0f) < 6.0m, got {buggyHoldEyeY:F2}m");
 
             var ctx = new BotSpectatorContext(
                 Tier: SpectatorTier.Exemplar,
@@ -1291,9 +1294,9 @@ namespace RustToDust.Tests
                 RingOffset: 20f,
                 AllowHeavyReplan: true);
 
-            // Phase A: Acquire a VERIFIED ambush spot behind 12m Wall A overlooking gunfire at (0, 195)
+            // Phase A: Acquire a VERIFIED ambush spot behind 12m Wall A overlooking gunfire along x=0 at (0, 200)
             var startSelf = CreateSpectatorSelf(1046, new Vector3(0f, rideY, 260f), MathF.PI, Catalog.Raptor);
-            ReadOnlySpan<BotGunfirePing> gunfire1 = stackalloc BotGunfirePing[] { new(0f, 195f, 0.2f) };
+            ReadOnlySpan<BotGunfirePing> gunfire1 = stackalloc BotGunfirePing[] { new(0f, 200f, 0.2f) };
             var obsInit = new BotObservation
             {
                 Self = startSelf,
@@ -1303,7 +1306,7 @@ namespace RustToDust.Tests
                 Spectator = ctx
             };
             Assert.True(BotTacticalQueries.TryFindStealthAmbushSpot(
-                in obsInit, new Vector3(0f, 2.4f, 195f), preferredAmbushRange: 68f, out StealthAmbushSpot verifiedSpot),
+                in obsInit, new Vector3(0f, 2.4f, 200f), preferredAmbushRange: 68f, out StealthAmbushSpot verifiedSpot),
                 "Expected TryFindStealthAmbushSpot to find a verified spot behind 12m Wall A");
 
             var brain = new SpectatorBrain(SpectatorTier.Exemplar, seed: 23);
@@ -1311,17 +1314,17 @@ namespace RustToDust.Tests
             var decAcquire = brain.Decide(in obsInit);
             Assert.False(decAcquire.Fire);
 
-            // Place Exemplar right at verifiedSpot.Hold facing (0, 147) so it settles into crouched hold
-            float holdAimYaw = MathF.Atan2(0f - verifiedSpot.HoldX, 147f - verifiedSpot.HoldZ);
+            // Place Exemplar right at verifiedSpot.Hold facing (0, 150) so it settles into crouched hold
+            float holdAimYaw = MathF.Atan2(0f - verifiedSpot.HoldX, 150f - verifiedSpot.HoldZ);
             var heldSelf = CreateSpectatorSelf(
                 1046,
                 new Vector3(verifiedSpot.HoldX, rideY, verifiedSpot.HoldZ),
                 holdAimYaw,
                 Catalog.Raptor);
 
-            // Phase A2: Gunfire shifts 48m (> 45m -> interestMoved=true) along the SAME concealed axis to (0, 147) (<= 115m).
+            // Phase A2: Gunfire shifts 50m (> 45m -> interestMoved=true) straight along x=0 to (0, 150) (<= 115m).
             // Behind 12m Wall A, trueHoldEyeY is still concealed and Peek still has open LOS -> MUST HOLD (Brake == true)!
-            ReadOnlySpan<BotGunfirePing> gunfire2 = stackalloc BotGunfirePing[] { new(0f, 147f, 0.2f) };
+            ReadOnlySpan<BotGunfirePing> gunfire2 = stackalloc BotGunfirePing[] { new(0f, 150f, 0.2f) };
             var obsHold = new BotObservation
             {
                 Self = heldSelf,
@@ -1335,22 +1338,32 @@ namespace RustToDust.Tests
             Assert.True(decHold.Brake, "Verified ambush hold behind 12m cover with open peek lane must hold when shifted gunfire stays concealed");
             Assert.Equal(0f, decHold.Throttle);
 
-            // Phase B1 (Head-exposure height test): Drop Wall A to 6.5m (would hide buggy ~4.86m eye height,
-            // but EXPOSES Raptor's true ~8.38m holdEyeY!) and enable tall 12m Wall B nearby for gunfire at (-30, 195).
+            // Phase B1 (Mutation-killing head-exposure height test strictly along x=0):
+            // Acquire verified spot behind 12m Wall A at (0, 200), then lower Wall A to 6.5m and shift gunfire 50m along x=0
+            // to (0, 150) (<= 115m from Hold) while Peek lane stays wide open.
+            // Buggy ~4.86m eye would stay falsely hidden behind 6.5m Wall A, whereas true ~8.38m Raptor eye is exposed!
+            var heightBrain = new SpectatorBrain(SpectatorTier.Exemplar, seed: 25);
+            heightBrain.Reset(matchSeed: 25, slotId: 1046, squadId: 250, ArenaMapKind.Desert);
+            _ = heightBrain.Decide(in obsInit);
+
             wallAHeight = 6.5f;
             wallBActive = true;
-            Assert.True(world.HasLineOfSight(verifiedSpot.HoldX, trueHoldEyeY, verifiedSpot.HoldZ, -30f, 2.4f, 195f),
-                "Sanity check: 6.5m Wall A must expose Raptor's true ~8.38m holdEyeY");
-            ReadOnlySpan<BotGunfirePing> gunfireExposed = stackalloc BotGunfirePing[] { new(-30f, 195f, 0.2f) };
+            Assert.False(world.HasLineOfSight(verifiedSpot.HoldX, buggyHoldEyeY, verifiedSpot.HoldZ, 0f, 2.4f, 150f),
+                "Mutation precondition: buggy ~4.86m eye must remain hidden behind 6.5m Wall A");
+            Assert.True(world.HasLineOfSight(verifiedSpot.HoldX, trueHoldEyeY, verifiedSpot.HoldZ, 0f, 2.4f, 150f),
+                "Mutation precondition: true ~8.38m Raptor holdEyeY must be exposed over 6.5m Wall A");
+            Assert.True(world.HasLineOfSight(verifiedSpot.PeekX, peekEyeY, verifiedSpot.PeekZ, 0f, 2.4f, 150f),
+                "Mutation precondition: Peek lane must stay open so replan comes strictly from holdConcealed == false");
+
             var obsExposed = new BotObservation
             {
                 Self = heldSelf,
-                GunfirePings = gunfireExposed,
-                Match = CreateMatchContext(ArenaMapKind.Desert, 260f) with { MatchTime = 13.0f },
+                GunfirePings = gunfire2,
+                Match = CreateMatchContext(ArenaMapKind.Desert, 260f) with { MatchTime = 11.5f },
                 World = world,
                 Spectator = ctx
             };
-            var decExposed = brain.Decide(in obsExposed);
+            var decExposed = heightBrain.Decide(in obsExposed);
             Assert.False(decExposed.Fire);
             Assert.False(decExposed.Brake,
                 "Verified ambush hold whose true ~8.38m Raptor head is exposed over a 6.5m wall MUST replan instead of holding");
