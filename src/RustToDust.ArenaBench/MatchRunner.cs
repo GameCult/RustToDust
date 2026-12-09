@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
 using RustToDust.Ymir;
@@ -74,7 +75,8 @@ namespace RustToDust.ArenaBench
                 initialScars: null,
                 botBrainFactory: slot => brainFactory(fixture.SlotBotIds[slot]),
                 recordStepEvents: true,
-                enableParallelAi: enableParallelAi);
+                enableParallelAi: enableParallelAi,
+                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(fixture.Seed, s.Tier, s.Id));
 
             if (!fixture.WithDrop)
             {
@@ -118,7 +120,8 @@ namespace RustToDust.ArenaBench
                 squadSize: fixture.SquadSize,
                 initialScars: null,
                 botBrainFactory: slot => brainFactory(fixture.SlotBotIds[slot]),
-                recordStepEvents: true);
+                recordStepEvents: true,
+                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(fixture.Seed, s.Tier, s.Id));
 
             if (!fixture.WithDrop)
             {

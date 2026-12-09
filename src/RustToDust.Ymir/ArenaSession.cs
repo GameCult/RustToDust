@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using System.Threading.Tasks;
+using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
 using Ymir.Box3D;
@@ -69,6 +70,25 @@ namespace RustToDust.Ymir
         private readonly BotDecision[] _botDecisionsScratch = new BotDecision[MatchState.ContenderCount];
         private readonly bool[] _botHasDecisionScratch = new bool[MatchState.ContenderCount];
         private readonly long[] _botDecisionTimingScratch = new long[MatchState.ContenderCount];
+        private readonly Func<SpectatorState, IBotBrain> _spectatorBrainFactory;
+        private readonly int _sessionSeed;
+        private IBotBrain[] _specBrains;
+        private BotWorldQueryAdapter[] _specWorldQueries;
+        private BotObservationScratch[] _specObsScratch;
+        private BotDecision[] _specCachedDecisions;
+        private bool[] _specHasCachedDecision;
+        private bool[] _specEvalThisTick;
+        private bool[] _specAllowHeavyReplan;
+        private bool[] _specWantsHeavyReplan;
+        private bool[] _specAiSleeping;
+        private SpectatorStance[] _specPrevStance;
+        private float[] _specSleepSafeRadius;
+        private long[] _specDecisionCalls;
+        private int[] _activeSpecIndices;
+        private int _specDecisionTick;
+        private int _specReplanCursor;
+        private int _specLastTickHeavyReplans;
+        private long _specTotalDecisionCalls;
         private readonly bool _enableParallelAi;
         private readonly List<ISimEvent> _stepEvents = new();
         private readonly List<BuildingFractureEvent> _buildingFractureScratch = new(16);
@@ -93,13 +113,17 @@ namespace RustToDust.Ymir
             Func<int, IBotBrain>? botBrainFactory = null,
             bool recordStepEvents = true,
             bool enableBackgroundCollisionWarm = true,
-            bool enableParallelAi = true)
+            bool enableParallelAi = true,
+            Func<SpectatorState, IBotBrain>? spectatorBrainFactory = null)
         {
             RecordStepEvents = recordStepEvents;
             _enableParallelAi = enableParallelAi;
+            _sessionSeed = seed;
+            _spectatorBrainFactory = spectatorBrainFactory ?? (s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
             State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize, initialScars);
             Ordnance = new OrdnanceRuntime(this);
-            _spectatorPvs = new bool[MatchState.ContenderCount, State.Spectators.Spectators.Count];
+            int initialSpecCount = State.Spectators.Spectators.Count;
+            _spectatorPvs = new bool[MatchState.ContenderCount, initialSpecCount];
             _forwardedPodEventId = State.PodEvents.Count > 0 ? State.PodEvents[^1].EventId : 0;
 
             for (int i = 0; i < MatchState.ContenderCount; i++)
@@ -111,10 +135,35 @@ namespace RustToDust.Ymir
 
             for (int i = 0; i < State.Contenders.Count; i++)
             {
-                _worldQueries[i] = new BotWorldQueryAdapter(this, i);
+                _worldQueries[i] = new BotWorldQueryAdapter(this, i, isSpectator: false);
                 var brain = botBrainFactory is not null ? botBrainFactory(i) : new BaselineBotBrain();
                 brain.Reset(seed, i, State.Contenders[i].SquadId, mapKind);
                 _botBrains[i] = brain;
+            }
+
+            _specBrains = new IBotBrain[initialSpecCount];
+            _specWorldQueries = new BotWorldQueryAdapter[initialSpecCount];
+            _specObsScratch = new BotObservationScratch[initialSpecCount];
+            _specCachedDecisions = new BotDecision[initialSpecCount];
+            _specHasCachedDecision = new bool[initialSpecCount];
+            _specEvalThisTick = new bool[initialSpecCount];
+            _specAllowHeavyReplan = new bool[initialSpecCount];
+            _specWantsHeavyReplan = new bool[initialSpecCount];
+            _specAiSleeping = new bool[initialSpecCount];
+            _specPrevStance = new SpectatorStance[initialSpecCount];
+            _specSleepSafeRadius = new float[initialSpecCount];
+            _specDecisionCalls = new long[initialSpecCount];
+            _activeSpecIndices = new int[initialSpecCount];
+            for (int i = 0; i < initialSpecCount; i++)
+            {
+                var spec = State.Spectators.Spectators[i];
+                _specWorldQueries[i] = new BotWorldQueryAdapter(this, i, isSpectator: true);
+                _specObsScratch[i] = new BotObservationScratch();
+                var sBrain = _spectatorBrainFactory(spec);
+                sBrain.Reset(seed, spec.Id, 250, mapKind);
+                _specBrains[i] = sBrain;
+                _specPrevStance[i] = spec.Stance;
+                _specSleepSafeRadius[i] = State.Spectators.SafeRadius;
             }
 
             State.ChassisSwapped += OnContenderChassisSwapped;
@@ -627,6 +676,13 @@ namespace RustToDust.Ymir
                 _spectatorBodies.Remove(spectatorId);
             }
             _spectatorWalkers.Remove(spectatorId);
+            _sleepingSpectatorWalkers.Remove(spectatorId);
+            if ((uint)index < (uint)_specAiSleeping.Length)
+            {
+                _specAiSleeping[index] = false;
+                _specHasCachedDecision[index] = false;
+                _specBrains[index].Reset(_sessionSeed, spec.Id, 250, State.MapKind);
+            }
             if (spec.Alive)
             {
                 SpawnSpectatorBody(index, spec);
@@ -637,6 +693,27 @@ namespace RustToDust.Ymir
                 spec.ResetAimTracker(spec.Yaw);
             }
             _detectionMemoriesDirty = true;
+        }
+
+        public int LastTickSpectatorHeavyReplans => _specLastTickHeavyReplans;
+        public long TotalSpectatorDecisionCalls => _specTotalDecisionCalls;
+        public int SleepingSpectatorCount => _sleepingSpectatorWalkers.Count;
+        public int LastTickSpectatorHeatSteps { get; private set; }
+        public double LastStepBotBrainsMs { get; private set; }
+
+        public bool IsSpectatorSleeping(int spectatorId) => _sleepingSpectatorWalkers.Contains(spectatorId);
+
+        public long GetSpectatorDecisionCalls(int spectatorId)
+        {
+            var specs = State.Spectators.Spectators;
+            for (int i = 0; i < specs.Count && i < _specDecisionCalls.Length; i++)
+            {
+                if (specs[i].Id == spectatorId)
+                {
+                    return _specDecisionCalls[i];
+                }
+            }
+            return 0;
         }
 
         public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha)
@@ -1989,13 +2066,12 @@ namespace RustToDust.Ymir
                 return;
             }
 
-            var pos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
-            var q = new Quaternion(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
-            var vel = new Vector3(view.VelocityX[lane], view.VelocityY[lane], view.VelocityZ[lane]);
-            var angVel = new Vector3(view.AngularVelocityX[lane], view.AngularVelocityY[lane], view.AngularVelocityZ[lane]);
-
             if (c.Grid.Spec.IsVtol)
             {
+                var pos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+                var q = new Quaternion(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
+                var vel = new Vector3(view.VelocityX[lane], view.VelocityY[lane], view.VelocityZ[lane]);
+                var angVel = new Vector3(view.AngularVelocityX[lane], view.AngularVelocityY[lane], view.AngularVelocityZ[lane]);
                 c.IsScrambling = false;
                 c.DriveGearSign = 0;
                 c.DriveReversalHoldTimer = 0f;
@@ -2004,50 +2080,116 @@ namespace RustToDust.Ymir
                 return;
             }
 
-            bool scrambleCmd = ContenderScramble.IsScrambleCommanded(
-                c.Grid.Spec, c.VerticalThrottleCmd, c.ThrottleCmd, c.SteerCmd);
+            bool isScrambling = c.IsScrambling;
+            sbyte gearSign = c.DriveGearSign;
+            float revHold = c.DriveReversalHoldTimer;
+            float idleSettle = c.DriveIdleSettleTimer;
 
-            if (c.Grid.Spec.IsWalker && walker is not null)
+            StepChassisPhysicsDrive(
+                c.Grid,
+                c.IsGroundedActive,
+                c.ThrottleCmd,
+                c.SteerCmd,
+                c.VerticalThrottleCmd,
+                c.BrakeCmd,
+                ref isScrambling,
+                ref gearSign,
+                ref revHold,
+                ref idleSettle,
+                world,
+                body,
+                terrain,
+                mapKind,
+                walker,
+                dt,
+                injectEngineHeat,
+                allowWalkerStaticSweep: true,
+                streets);
+
+            c.IsScrambling = isScrambling;
+            c.DriveGearSign = gearSign;
+            c.DriveReversalHoldTimer = revHold;
+            c.DriveIdleSettleTimer = idleSettle;
+        }
+
+        private static void StepChassisPhysicsDrive(
+            ChassisGrid grid,
+            bool isGroundedActive,
+            float throttleCmd,
+            float steerCmd,
+            float verticalThrottleCmd,
+            bool brakeCmd,
+            ref bool isScrambling,
+            ref sbyte driveGearSign,
+            ref float driveReversalHoldTimer,
+            ref float driveIdleSettleTimer,
+            Box3DSoaWorld world,
+            Box3DSoaBodyHandle body,
+            TerrainField terrain,
+            ArenaMapKind mapKind,
+            WalkerState? walker,
+            float dt,
+            bool injectEngineHeat,
+            bool allowWalkerStaticSweep,
+            SionStreetCatalog? streets = null)
+        {
+            var view = world.View;
+            int lane = body.Lane;
+            float mass = view.Mass[lane];
+            if (mass <= 0f)
+            {
+                return;
+            }
+
+            var pos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+            var q = new Quaternion(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
+            var vel = new Vector3(view.VelocityX[lane], view.VelocityY[lane], view.VelocityZ[lane]);
+            var angVel = new Vector3(view.AngularVelocityX[lane], view.AngularVelocityY[lane], view.AngularVelocityZ[lane]);
+
+            bool scrambleCmd = ContenderScramble.IsScrambleCommanded(
+                grid.Spec, verticalThrottleCmd, throttleCmd, steerCmd);
+
+            if (grid.Spec.IsWalker && walker is not null)
             {
                 var wFwd = Vector3.Transform(Vector3.UnitZ, q);
                 wFwd.Y = 0f;
                 wFwd = wFwd.LengthSquared() < 1e-4f ? Vector3.UnitZ : Vector3.Normalize(wFwd);
-                float wMaxSpeed = MathF.Max(4f, c.Grid.Spec.MaxSpeed) * c.Grid.LegIntegrity * c.Grid.ComputeEngineSpeedFactor();
-                Vector3 desiredHorizVel = wFwd * (c.ThrottleCmd * wMaxSpeed);
-                float wTargetYawVel = -c.SteerCmd * c.Grid.ComputeTurnRate();
+                float wMaxSpeed = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity * grid.ComputeEngineSpeedFactor();
+                Vector3 desiredHorizVel = wFwd * (throttleCmd * wMaxSpeed);
+                float wTargetYawVel = -steerCmd * grid.ComputeTurnRate();
 
                 WalkerLocomotion.PreStepWalker(
-                    walker, c.Grid, terrain, world, body, mass,
-                    desiredHorizVel, wTargetYawVel, c.BrakeCmd, dt,
-                    allowStaticWorldSweep: true,
+                    walker, grid, terrain, world, body, mass,
+                    desiredHorizVel, wTargetYawVel, brakeCmd, dt,
+                    allowStaticWorldSweep: allowWalkerStaticSweep,
                     scrambleCommanded: scrambleCmd);
 
                 bool walkerScrambling = walker.IsScrambling;
-                c.IsScrambling = walkerScrambling;
+                isScrambling = walkerScrambling;
                 if (walker.ReversalHoldTimer > 0f)
                 {
-                    c.DriveGearSign = 0;
-                    c.DriveReversalHoldTimer = walker.ReversalHoldTimer;
-                    c.DriveIdleSettleTimer = 0f;
+                    driveGearSign = 0;
+                    driveReversalHoldTimer = walker.ReversalHoldTimer;
+                    driveIdleSettleTimer = 0f;
                 }
                 else
                 {
-                    c.DriveReversalHoldTimer = 0f;
-                    c.DriveIdleSettleTimer = walker.IdleSettleTimer;
-                    c.DriveGearSign = walker.CommittedDriveDir.LengthSquared() < 0.25f
+                    driveReversalHoldTimer = 0f;
+                    driveIdleSettleTimer = walker.IdleSettleTimer;
+                    driveGearSign = walker.CommittedDriveDir.LengthSquared() < 0.25f
                         ? (sbyte)0
                         : (Vector3.Dot(walker.CommittedDriveDir, wFwd) >= 0f ? (sbyte)1 : (sbyte)-1);
                 }
 
-                if (injectEngineHeat && (MathF.Abs(c.ThrottleCmd) > 0.05f || walkerScrambling))
+                if (injectEngineHeat && (MathF.Abs(throttleCmd) > 0.05f || walkerScrambling))
                 {
-                    float heatMult = ContenderScramble.ComputeEngineHeatMultiplier(c.Grid.Spec, walkerScrambling, c.ThrottleCmd);
-                    for (int m = 0; m < c.Grid.Mounted.Count; m++)
+                    float heatMult = ContenderScramble.ComputeEngineHeatMultiplier(grid.Spec, walkerScrambling, throttleCmd);
+                    for (int m = 0; m < grid.Mounted.Count; m++)
                     {
-                        var mod = c.Grid.Mounted[m];
+                        var mod = grid.Mounted[m];
                         if (mod.Spec.Kind == HardpointKind.Engine && mod.Spec.HeatOutput > 0f)
                         {
-                            c.Grid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput * heatMult * dt);
+                            grid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput * heatMult * dt);
                         }
                     }
                 }
@@ -2055,25 +2197,25 @@ namespace RustToDust.Ymir
             }
 
             float horizSpdNow = MathF.Sqrt(vel.X * vel.X + vel.Z * vel.Z);
-            sbyte rawWantSign = MathF.Abs(c.ThrottleCmd) > 0.05f ? (sbyte)(c.ThrottleCmd > 0f ? 1 : -1) : (sbyte)0;
-            bool opposingGear = c.DriveGearSign != 0 && rawWantSign == -c.DriveGearSign;
+            sbyte rawWantSign = MathF.Abs(throttleCmd) > 0.05f ? (sbyte)(throttleCmd > 0f ? 1 : -1) : (sbyte)0;
+            bool opposingGear = driveGearSign != 0 && rawWantSign == -driveGearSign;
             Vector3 probeFwd = Vector3.Transform(Vector3.UnitZ, q);
             probeFwd.Y = 0f;
             if (probeFwd.LengthSquared() > 1e-4f) probeFwd = Vector3.Normalize(probeFwd);
             else probeFwd = Vector3.UnitZ;
-            float probeOff = MathF.Min(2.4f, c.Grid.Spec.HalfLength);
+            float probeOff = MathF.Min(2.4f, grid.Spec.HalfLength);
             var (_, nyC, _) = terrain.SampleNormal(pos.X, pos.Z);
             var (_, nyF, _) = terrain.SampleNormal(pos.X + probeFwd.X * probeOff, pos.Z + probeFwd.Z * probeOff);
             var (_, nyB, _) = terrain.SampleNormal(pos.X - probeFwd.X * probeOff, pos.Z - probeFwd.Z * probeOff);
             bool onSteepBank = nyC < 0.85f || nyF < 0.85f || nyB < 0.85f;
             bool flatScrambleReversalBlocked = opposingGear && !onSteepBank;
             bool lowSpeedForScramble = !flatScrambleReversalBlocked &&
-                                       ((c.IsScrambling && horizSpdNow <= 3.25f) ||
+                                       ((isScrambling && horizSpdNow <= 3.25f) ||
                                         horizSpdNow <= 2.50f);
-            bool scramblePermitted = scrambleCmd && lowSpeedForScramble && c.DriveReversalHoldTimer <= 0f;
+            bool scramblePermitted = scrambleCmd && lowSpeedForScramble && driveReversalHoldTimer <= 0f;
 
             ComputeTerrainSupport(
-                pos, q, vel, angVel, mass, c.Grid.Spec, terrain, mapKind, dt,
+                pos, q, vel, angVel, mass, grid.Spec, terrain, mapKind, dt,
                 out Vector3 supportForce,
                 out Vector3 supportTorque,
                 out Vector3 terrainNormal,
@@ -2084,8 +2226,8 @@ namespace RustToDust.Ymir
                 selfLane: lane,
                 out bool bellyContact);
 
-            bool scrambleActive = scramblePermitted && c.IsGroundedActive && (groundedCorners > 0 || bellyContact);
-            c.IsScrambling = scrambleActive;
+            bool scrambleActive = scramblePermitted && isGroundedActive && (groundedCorners > 0 || bellyContact);
+            isScrambling = scrambleActive;
 
             var forward = Vector3.Transform(Vector3.UnitZ, q);
             forward.Y = 0f;
@@ -2105,8 +2247,8 @@ namespace RustToDust.Ymir
                 if (rSlope.LengthSquared() > 1e-4f) driveRight = Vector3.Normalize(rSlope);
             }
 
-            float thrust = c.Grid.ComputeDriveThrust();
-            float maxSpeed = MathF.Max(4f, c.Grid.Spec.MaxSpeed) * c.Grid.ComputeEngineSpeedFactor();
+            float thrust = grid.ComputeDriveThrust();
+            float maxSpeed = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
             float forwardSpeed = Vector3.Dot(vel, driveForward);
             float lateralSpeed = Vector3.Dot(vel, driveRight);
             float gripScale = groundedCorners > 0 ? (0.4f + 0.6f * (groundedCorners / 4f)) : (bellyContact ? 0.55f : 0.12f);
@@ -2125,7 +2267,7 @@ namespace RustToDust.Ymir
                 {
                     cliffHoriz = Vector3.Normalize(cliffHoriz);
                     float intoCliff = scrambleActive
-                        ? Vector3.Dot(effectiveDriveFwd * MathF.Sign(c.ThrottleCmd == 0f ? 1f : c.ThrottleCmd), cliffHoriz)
+                        ? Vector3.Dot(effectiveDriveFwd * MathF.Sign(throttleCmd == 0f ? 1f : throttleCmd), cliffHoriz)
                         : Vector3.Dot(effectiveDriveFwd, cliffHoriz);
                     if (intoCliff < 0f)
                     {
@@ -2137,15 +2279,13 @@ namespace RustToDust.Ymir
                 }
             }
 
-            // Look ahead at front bumper/axle during scramble so rigid box hulls pitch onto <= 58 deg banks
-            // instead of digging into the concave floor-to-ramp joint, while still rejecting > 58 deg cliffs!
-            float driveSign = MathF.Abs(c.ThrottleCmd) > 0.05f ? MathF.Sign(c.ThrottleCmd) : 1f;
+            float driveSign = MathF.Abs(throttleCmd) > 0.05f ? MathF.Sign(throttleCmd) : 1f;
             Vector3 rightingNormal = terrainNormal;
-            if (scrambleActive && MathF.Abs(c.ThrottleCmd) > 0.05f && !blockedBySteepCliff)
+            if (scrambleActive && MathF.Abs(throttleCmd) > 0.05f && !blockedBySteepCliff)
             {
                 Vector3 probeDir = forward * driveSign;
-                float axleDist = c.Grid.Spec.HalfLength * 0.85f;
-                float bumperDist = c.Grid.Spec.HalfLength + 0.45f;
+                float axleDist = grid.Spec.HalfLength * 0.85f;
+                float bumperDist = grid.Spec.HalfLength + 0.45f;
                 Vector3 bestClimbN = terrainNormal;
 
                 for (int pIdx = 0; pIdx < 2; pIdx++)
@@ -2185,46 +2325,42 @@ namespace RustToDust.Ymir
             float fullClutchDwell = Math.Clamp(0.14f + 0.045f * (mass / 1000f), 0.16f, 0.36f);
             if (scrambleActive)
             {
-                c.DriveReversalHoldTimer = 0f;
+                driveReversalHoldTimer = 0f;
                 if (onSteepBank)
                 {
-                    // Genuine steep-bank crater/ditch scramble resets flat-ground gear hysteresis
-                    c.DriveGearSign = 0;
-                    c.DriveIdleSettleTimer = 0f;
+                    driveGearSign = 0;
+                    driveIdleSettleTimer = 0f;
                 }
                 else if (rawWantSign == 0)
                 {
-                    // Flat-ground [Space]+Steer with Throttle==0 must NOT clear DriveGearSign early;
-                    // settle normally at rest so reversing next tick still pays full remaining clutch dwell.
-                    if (c.DriveGearSign != 0 && MathF.Abs(forwardSpeed) < 0.60f)
+                    if (driveGearSign != 0 && MathF.Abs(forwardSpeed) < 0.60f)
                     {
-                        c.DriveIdleSettleTimer += dt;
-                        if (c.DriveIdleSettleTimer >= fullClutchDwell)
+                        driveIdleSettleTimer += dt;
+                        if (driveIdleSettleTimer >= fullClutchDwell)
                         {
-                            c.DriveGearSign = 0;
-                            c.DriveIdleSettleTimer = 0f;
+                            driveGearSign = 0;
+                            driveIdleSettleTimer = 0f;
                         }
                     }
                     else
                     {
-                        c.DriveIdleSettleTimer = 0f;
+                        driveIdleSettleTimer = 0f;
                     }
                 }
                 else
                 {
-                    c.DriveIdleSettleTimer = 0f;
-                    if (c.DriveGearSign == 0 && forwardSpeed * rawWantSign > 0.35f)
+                    driveIdleSettleTimer = 0f;
+                    if (driveGearSign == 0 && forwardSpeed * rawWantSign > 0.35f)
                     {
-                        c.DriveGearSign = rawWantSign;
+                        driveGearSign = rawWantSign;
                     }
                 }
-                if (!blockedBySteepCliff && MathF.Abs(c.ThrottleCmd) > 0.05f)
+                if (!blockedBySteepCliff && MathF.Abs(throttleCmd) > 0.05f)
                 {
-                    float enginePerf = c.Grid.ComputeEngineThermalPerformance();
-                    float vLowMag = ContenderScramble.ComputeGroundDriveScrambleSpeed(c.Grid.Spec, c.Grid.LegIntegrity, enginePerf);
+                    float enginePerf = grid.ComputeEngineThermalPerformance();
+                    float vLowMag = ContenderScramble.ComputeGroundDriveScrambleSpeed(grid.Spec, grid.LegIntegrity, enginePerf);
                     float vLow = vLowMag * driveSign;
 
-                    // Velocity-servo high-torque low-gear crawl with slope gravity compensation + strict crest speed governor
                     bool overSpeed = forwardSpeed * driveSign > vLowMag;
                     float neededAccel = overSpeed
                         ? (vLow - forwardSpeed) / (dt * 1.5f)
@@ -2237,7 +2373,7 @@ namespace RustToDust.Ymir
                         }
                         else
                         {
-                            float aheadDist = MathF.Min(c.Grid.Spec.HalfLength * 0.95f, 2.6f);
+                            float aheadDist = MathF.Min(grid.Spec.HalfLength * 0.95f, 2.6f);
                             Vector3 aheadDir = forward * driveSign;
                             float hHere = terrain.SampleHeight(pos.X, pos.Z);
                             float hAhead = terrain.SampleHeight(pos.X + aheadDir.X * aheadDist, pos.Z + aheadDir.Z * aheadDist);
@@ -2255,7 +2391,6 @@ namespace RustToDust.Ymir
                     force += effectiveDriveFwd * (lowGearForce * lowGearGrip);
                     if (overSpeed)
                     {
-                        // Also damp excess horizontal velocity when cresting a ditch lip so crawl stays <= ~2.2 m/s
                         float hSpd = MathF.Sqrt(vel.X * vel.X + vel.Z * vel.Z);
                         if (hSpd > vLowMag + 0.15f)
                         {
@@ -2265,17 +2400,15 @@ namespace RustToDust.Ymir
                         }
                     }
 
-                    // Climb-ramp / small-lip nose assist: when front bumper meets a climbable <= 58 deg bank OR a low step
-                    // (<= lipReach with confirmed walkable shelf ny >= 0.78), pitch nose up & assist climb strictly while grounded!
-                    float lipReach = ContenderScramble.ComputeGroundDriveLipReach(c.Grid.Spec);
+                    float lipReach = ContenderScramble.ComputeGroundDriveLipReach(grid.Spec);
                     Vector3 noseDir = forward * driveSign;
-                    float bumperProbeR = MathF.Min(0.45f, c.Grid.Spec.HalfHeight * 0.45f);
-                    Vector3 bumperOrigin = pos + noseDir * (c.Grid.Spec.HalfLength * 0.50f) - new Vector3(0f, c.Grid.Spec.HalfHeight * 0.30f, 0f);
+                    float bumperProbeR = MathF.Min(0.45f, grid.Spec.HalfHeight * 0.45f);
+                    Vector3 bumperOrigin = pos + noseDir * (grid.Spec.HalfLength * 0.50f) - new Vector3(0f, grid.Spec.HalfHeight * 0.30f, 0f);
                     var bumperHit = world.CastCapsuleClosest(
                         (bumperOrigin.X, bumperOrigin.Y, bumperOrigin.Z),
                         bumperProbeR,
                         0f,
-                        (noseDir.X * (c.Grid.Spec.HalfLength * 0.70f + 0.45f), 0f, noseDir.Z * (c.Grid.Spec.HalfLength * 0.70f + 0.45f)),
+                        (noseDir.X * (grid.Spec.HalfLength * 0.70f + 0.45f), 0f, noseDir.Z * (grid.Spec.HalfLength * 0.70f + 0.45f)),
                         ignoreLane: lane,
                         Box3DSoaQueryMask.Static);
                     if (bumperHit.Hit &&
@@ -2289,7 +2422,7 @@ namespace RustToDust.Ymir
                         {
                             float shelfX = bumperHit.Point.X + noseDir.X * 0.45f;
                             float shelfZ = bumperHit.Point.Z + noseDir.Z * 0.45f;
-                            float castTopY = (pos.Y - c.Grid.Spec.HalfHeight) + lipReach + 0.25f;
+                            float castTopY = (pos.Y - grid.Spec.HalfHeight) + lipReach + 0.25f;
                             float castSpan = lipReach + 0.45f;
                             var shelfHit = world.CastCapsuleClosest(
                                 (shelfX, castTopY, shelfZ),
@@ -2298,7 +2431,7 @@ namespace RustToDust.Ymir
                                 (0f, -castSpan, 0f),
                                 ignoreLane: lane,
                                 Box3DSoaQueryMask.Static);
-                            float footY = pos.Y - c.Grid.Spec.HalfHeight;
+                            float footY = pos.Y - grid.Spec.HalfHeight;
                             shelfOk = shelfHit.Hit &&
                                       !shelfHit.StartedSolid &&
                                       shelfHit.Normal.Y >= 0.78f &&
@@ -2326,47 +2459,45 @@ namespace RustToDust.Ymir
                 }
                 else if (blockedBySteepCliff)
                 {
-                    // On/facing > 58 deg cliff during scramble: strip uphill drive and brake forward momentum into cliff
                     force -= effectiveDriveFwd * (forwardSpeed * mass * 4.5f * gripScale);
                 }
                 else
                 {
-                    force += effectiveDriveFwd * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                    force += effectiveDriveFwd * (throttleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
                 }
             }
             else
             {
-                // Cut 25: Wheeled & Tracked drivetrain braking-to-neutral clutch hysteresis
                 sbyte wantSign = rawWantSign;
-                if (c.DriveReversalHoldTimer > 0f)
+                if (driveReversalHoldTimer > 0f)
                 {
-                    c.DriveReversalHoldTimer = MathF.Max(0f, c.DriveReversalHoldTimer - dt);
-                    c.DriveIdleSettleTimer = 0f;
+                    driveReversalHoldTimer = MathF.Max(0f, driveReversalHoldTimer - dt);
+                    driveIdleSettleTimer = 0f;
                     force -= new Vector3(vel.X, 0f, vel.Z) * (mass * 12f * gripScale);
                 }
-                else if (c.DriveGearSign != 0 && wantSign == -c.DriveGearSign && groundedCorners > 0)
+                else if (driveGearSign != 0 && wantSign == -driveGearSign && groundedCorners > 0)
                 {
-                    float vAlongGear = forwardSpeed * c.DriveGearSign;
+                    float vAlongGear = forwardSpeed * driveGearSign;
                     if (vAlongGear > 0.60f)
                     {
-                        c.DriveIdleSettleTimer = 0f;
+                        driveIdleSettleTimer = 0f;
                         float maxStopForce = vAlongGear * mass / dt;
                         float brakeForce = MathF.Min((thrust * 1.25f + mass * 7.5f) * gripScale, maxStopForce);
-                        force -= effectiveDriveFwd * (c.DriveGearSign * brakeForce);
+                        force -= effectiveDriveFwd * (driveGearSign * brakeForce);
                     }
                     else
                     {
-                        float remDwell = MathF.Max(0f, fullClutchDwell - c.DriveIdleSettleTimer);
-                        c.DriveIdleSettleTimer = 0f;
-                        c.DriveGearSign = 0;
+                        float remDwell = MathF.Max(0f, fullClutchDwell - driveIdleSettleTimer);
+                        driveIdleSettleTimer = 0f;
+                        driveGearSign = 0;
                         if (remDwell > 1e-3f)
                         {
-                            c.DriveReversalHoldTimer = remDwell;
+                            driveReversalHoldTimer = remDwell;
                             force -= new Vector3(vel.X, 0f, vel.Z) * (mass * 12f * gripScale);
                         }
                         else
                         {
-                            force += effectiveDriveFwd * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                            force += effectiveDriveFwd * (throttleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
                         }
                     }
                 }
@@ -2374,73 +2505,72 @@ namespace RustToDust.Ymir
                 {
                     if (wantSign != 0)
                     {
-                        if (c.DriveGearSign == 0)
+                        if (driveGearSign == 0)
                         {
-                            c.DriveIdleSettleTimer = 0f;
+                            driveIdleSettleTimer = 0f;
                             if (forwardSpeed * wantSign > 0.75f)
                             {
-                                c.DriveGearSign = wantSign;
+                                driveGearSign = wantSign;
                             }
                         }
-                        else if (c.DriveGearSign == wantSign)
+                        else if (driveGearSign == wantSign)
                         {
                             if (forwardSpeed * wantSign < 0.60f)
                             {
-                                // Stalled against a wall/crater bank: settle for full clutch dwell before clearing gear
-                                c.DriveIdleSettleTimer += dt;
-                                if (c.DriveIdleSettleTimer >= fullClutchDwell)
+                                driveIdleSettleTimer += dt;
+                                if (driveIdleSettleTimer >= fullClutchDwell)
                                 {
-                                    c.DriveGearSign = 0;
-                                    c.DriveIdleSettleTimer = 0f;
+                                    driveGearSign = 0;
+                                    driveIdleSettleTimer = 0f;
                                 }
                             }
                             else
                             {
-                                c.DriveIdleSettleTimer = 0f;
+                                driveIdleSettleTimer = 0f;
                             }
                         }
                     }
-                    else if (c.DriveGearSign != 0 && MathF.Abs(forwardSpeed) < 0.60f)
+                    else if (driveGearSign != 0 && MathF.Abs(forwardSpeed) < 0.60f)
                     {
-                        c.DriveIdleSettleTimer += dt;
-                        if (c.DriveIdleSettleTimer >= fullClutchDwell)
+                        driveIdleSettleTimer += dt;
+                        if (driveIdleSettleTimer >= fullClutchDwell)
                         {
-                            c.DriveGearSign = 0;
-                            c.DriveIdleSettleTimer = 0f;
+                            driveGearSign = 0;
+                            driveIdleSettleTimer = 0f;
                         }
                     }
                     else
                     {
-                        c.DriveIdleSettleTimer = 0f;
+                        driveIdleSettleTimer = 0f;
                     }
 
-                    force += effectiveDriveFwd * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                    force += effectiveDriveFwd * (throttleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
                 }
             }
             force -= driveRight * (lateralSpeed * mass * 8.5f * gripScale);
 
-            if (c.BrakeCmd && groundedCorners > 0)
+            if (brakeCmd && groundedCorners > 0)
             {
                 var horizVel = new Vector3(vel.X, 0f, vel.Z);
                 force -= horizVel * (mass * 7f);
             }
 
-            if (injectEngineHeat && (MathF.Abs(c.ThrottleCmd) > 0.05f || scrambleActive))
+            if (injectEngineHeat && (MathF.Abs(throttleCmd) > 0.05f || scrambleActive))
             {
-                float heatMult = ContenderScramble.ComputeEngineHeatMultiplier(c.Grid.Spec, scrambleActive, c.ThrottleCmd);
-                for (int m = 0; m < c.Grid.Mounted.Count; m++)
+                float heatMult = ContenderScramble.ComputeEngineHeatMultiplier(grid.Spec, scrambleActive, throttleCmd);
+                for (int m = 0; m < grid.Mounted.Count; m++)
                 {
-                    var mod = c.Grid.Mounted[m];
+                    var mod = grid.Mounted[m];
                     if (mod.Spec.Kind == HardpointKind.Engine && mod.Spec.HeatOutput > 0f)
                     {
-                        c.Grid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput * heatMult * dt);
+                        grid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput * heatMult * dt);
                     }
                 }
             }
 
-            float turnRate = c.Grid.ComputeTurnRate();
+            float turnRate = grid.ComputeTurnRate();
 
-            Vector3 torque = ComputeRightingTorque(c.Grid.Spec, q, up, angVel, mass, rightingNormal, supportTorque, terrainBlend: 0.85f);
+            Vector3 torque = ComputeRightingTorque(grid.Spec, q, up, angVel, mass, rightingNormal, supportTorque, terrainBlend: 0.85f);
             if (MathF.Abs(extraPitchTorque) > 1e-3f)
             {
                 torque += right * extraPitchTorque;
@@ -2448,7 +2578,7 @@ namespace RustToDust.Ymir
             torque.Y = ComputeMassScaledYawTorque(
                 mass,
                 scrambleActive ? turnRate * 0.75f : turnRate,
-                c.SteerCmd,
+                steerCmd,
                 angVel.Y,
                 view.Size0[lane],
                 view.Size2[lane],
@@ -2610,7 +2740,7 @@ namespace RustToDust.Ymir
                 StepContenderPhysicsDrive(c, _world, handle, State.Terrain, State.MapKind, ws, FixedDt, injectEngineHeat: true, State.SionMap?.Streets);
             }
 
-            // Spectators
+            // Spectators (unified Cut 25 StepChassisPhysicsDrive + zero-cost settled Neutral sleep)
             _sleepingSpectatorWalkers.Clear();
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
@@ -2627,145 +2757,111 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
-                MatchRules.ComputeSpectatorBehavior(s, State, out float goalX, out float goalZ, out float aimX, out float aimZ, out _, FixedDt);
-
                 var pos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
                 var q = new Quaternion(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
                 var vel = new Vector3(view.VelocityX[lane], view.VelocityY[lane], view.VelocityZ[lane]);
                 var angVel = new Vector3(view.AngularVelocityX[lane], view.AngularVelocityY[lane], view.AngularVelocityZ[lane]);
                 var up = Vector3.Transform(Vector3.UnitY, q);
 
-                Vector3 toGoal = new Vector3(goalX - pos.X, 0f, goalZ - pos.Z);
-                float dist = toGoal.Length();
+                WalkerState? ws = null;
+                if (s.Grid.Spec.IsWalker && !_spectatorWalkers.TryGetValue(s.Id, out ws))
+                {
+                    ws = new WalkerState(s.Grid.Spec);
+                    ws.InitializePose(pos, q, mass, State.Terrain, _world, lane);
+                    _spectatorWalkers[s.Id] = ws;
+                }
 
-                // On Sion, settled Neutral Patrons either sleep directly on resident StaticHeightField
-                // or hold elevation against world gravity when on untiled terrain so they do not burn 60Hz support/walker casts.
-                if (State.MapKind == ArenaMapKind.Sion &&
-                    s.Stance == SpectatorStance.Neutral &&
+                bool brainHoldingPerch = s.Stance == SpectatorStance.Neutral &&
                     s.Tier != SpectatorTier.Tourist &&
-                    dist < 0.7f &&
+                    s.BrakeCmd &&
+                    MathF.Abs(s.ThrottleCmd) < 0.05f &&
+                    MathF.Abs(s.SteerCmd) < 0.05f &&
+                    (uint)i < (uint)_specHasCachedDecision.Length &&
+                    _specHasCachedDecision[i];
+
+                bool settledBody = brainHoldingPerch &&
                     vel.LengthSquared() < 0.04f &&
                     angVel.LengthSquared() < 0.04f &&
-                    up.Y > 0.90f)
+                    up.Y > 0.90f &&
+                    (!s.Grid.Spec.IsWalker || (ws is not null && ws.Grounded && !ws.DidStepUp && !ws.PreStepHadUpwardImpulse));
+
+                if (settledBody)
                 {
-                    State.Terrain.MapWorldToTile(pos.X, pos.Z, out int stx, out int stz);
-                    bool residentHf = _tileSync.TryGetResidentHandle(stx, stz, State.Terrain.TileGridCount, out _);
-                    if (!s.Grid.Spec.IsWalker)
+                    bool residentSionHf = State.Terrain.IsHeightmapMode &&
+                        _tileSync.HasResidentHeightfieldAt(State.Terrain, pos.X, pos.Z);
+
+                    if (residentSionHf)
                     {
-                        if (residentHf)
-                        {
-                            view.ForceX[lane] = 0f;
-                            view.ForceY[lane] = 0f;
-                            view.ForceZ[lane] = 0f;
-                            view.TorqueX[lane] = 0f;
-                            view.TorqueY[lane] = 0f;
-                            view.TorqueZ[lane] = 0f;
-                            continue;
-                        }
-                        if (dist < 0.55f && vel.LengthSquared() < 0.015f && angVel.LengthSquared() < 0.015f)
-                        {
-                            view.ForceX[lane] = -vel.X * (mass * 8f);
-                            view.ForceY[lane] = -mass * _world.Gravity.Y - vel.Y * (mass * 12f);
-                            view.ForceZ[lane] = -vel.Z * (mass * 8f);
-                            view.TorqueX[lane] = -angVel.X * (mass * 4f);
-                            view.TorqueY[lane] = -angVel.Y * (mass * 4f);
-                            view.TorqueZ[lane] = -angVel.Z * (mass * 4f);
-                            continue;
-                        }
+                        view.ForceX[lane] = 0f;
+                        view.ForceY[lane] = 0f;
+                        view.ForceZ[lane] = 0f;
+                        view.TorqueX[lane] = 0f;
+                        view.TorqueY[lane] = 0f;
+                        view.TorqueZ[lane] = 0f;
                     }
-                }
-
-                Vector3 desiredVel = dist > 0.5f ? Vector3.Normalize(toGoal) * MathF.Min(s.MaxSpeed, dist * 1.5f) : Vector3.Zero;
-                if (State.SionCity is { } specCity &&
-                    s.Stance == SpectatorStance.Neutral &&
-                    desiredVel.LengthSquared() > 1e-4f)
-                {
-                    desiredVel = SteerSpectatorAroundSionBuildings(specCity, pos.X, pos.Z, s.Grid.Spec, desiredVel, dist);
-                }
-                float desiredYaw = s.Stance == SpectatorStance.Neutral
-                    ? MathF.Atan2(-pos.X, -pos.Z)
-                    : MathF.Atan2(aimX - pos.X, aimZ - pos.Z);
-                var forward = Vector3.Transform(Vector3.UnitZ, q);
-                float currentYaw = MathF.Atan2(forward.X, forward.Z);
-                float yawErr = MatchRules.NormalizeAngle(desiredYaw - currentYaw);
-                float targetSpecYawVel = Math.Clamp(yawErr * 3f, -5f, 5f);
-
-                if (s.Grid.Spec.IsWalker)
-                {
-                    if (!_spectatorWalkers.TryGetValue(s.Id, out var ws))
+                    else
                     {
-                        ws = new WalkerState(s.Grid.Spec);
-                        ws.InitializePose(pos, q, mass, State.Terrain, _world, lane);
-                        _spectatorWalkers[s.Id] = ws;
+                        view.ForceX[lane] = -vel.X * (mass * 8f);
+                        view.ForceY[lane] = -mass * _world.Gravity.Y - vel.Y * (mass * 12f);
+                        view.ForceZ[lane] = -vel.Z * (mass * 8f);
+                        view.TorqueX[lane] = -angVel.X * (mass * 4f);
+                        view.TorqueY[lane] = -angVel.Y * (mass * 4f);
+                        view.TorqueZ[lane] = -angVel.Z * (mass * 4f);
                     }
 
-                    bool settledNeutralWalker = State.MapKind == ArenaMapKind.Sion &&
-                        s.Stance == SpectatorStance.Neutral &&
-                        s.Tier != SpectatorTier.Tourist &&
-                        ws.Grounded &&
-                        !ws.DidStepUp &&
-                        !ws.PreStepHadUpwardImpulse &&
-                        dist < 0.7f &&
-                        vel.LengthSquared() < 0.04f &&
-                        angVel.LengthSquared() < 0.04f &&
-                        MathF.Abs(yawErr) < 0.08f &&
-                        up.Y > 0.90f;
-                    if (settledNeutralWalker)
+                    _sleepingSpectatorWalkers.Add(s.Id);
+                    if ((uint)i < (uint)_specAiSleeping.Length && !_specAiSleeping[i])
                     {
-                        State.Terrain.MapWorldToTile(pos.X, pos.Z, out int wtx, out int wtz);
-                        if (_tileSync.TryGetResidentHandle(wtx, wtz, State.Terrain.TileGridCount, out _))
-                        {
-                            view.ForceX[lane] = 0f;
-                            view.ForceY[lane] = 0f;
-                            view.ForceZ[lane] = 0f;
-                            view.TorqueX[lane] = 0f;
-                            view.TorqueY[lane] = 0f;
-                            view.TorqueZ[lane] = 0f;
-                            _sleepingSpectatorWalkers.Add(s.Id);
-                            continue;
-                        }
-                        if (dist < 0.55f && vel.LengthSquared() < 0.015f && angVel.LengthSquared() < 0.015f)
-                        {
-                            view.ForceX[lane] = -vel.X * (mass * 8f);
-                            view.ForceY[lane] = -mass * _world.Gravity.Y - vel.Y * (mass * 12f);
-                            view.ForceZ[lane] = -vel.Z * (mass * 8f);
-                            view.TorqueX[lane] = 0f;
-                            view.TorqueY[lane] = 0f;
-                            view.TorqueZ[lane] = 0f;
-                            _sleepingSpectatorWalkers.Add(s.Id);
-                            continue;
-                        }
+                        _specAiSleeping[i] = true;
+                        _specSleepSafeRadius[i] = State.Spectators.SafeRadius;
                     }
-                    bool allowPreSweep = !settledNeutralWalker && _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, pos.X, pos.Z);
-                    WalkerLocomotion.PreStepWalker(
-                        ws, s.Grid, State.Terrain, _world, handle, mass,
-                        desiredVel, targetSpecYawVel, brakeCmd: false, FixedDt, allowPreSweep);
+                    s.NeutralAnchorX = pos.X;
+                    s.NeutralAnchorZ = pos.Z;
+                    s.NeutralAnchorSafeRadius = State.Spectators.SafeRadius;
+                    s.HasNeutralAnchor = true;
+                    s.IsScrambling = false;
                     continue;
                 }
 
-                ComputeTerrainSupport(
-                    pos, q, vel, angVel, mass, s.Grid.Spec, State.Terrain, State.MapKind, FixedDt,
-                    out Vector3 supportForce,
-                    out Vector3 supportTorque,
-                    out Vector3 terrainNormal,
-                    out _);
+                if ((uint)i < (uint)_specAiSleeping.Length)
+                {
+                    _specAiSleeping[i] = false;
+                }
 
-                Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
-                Vector3 force = supportForce + (desiredVel - horizVel) * (mass * 4.5f);
+                bool allowSpecStaticSweep = s.Stance != SpectatorStance.Neutral ||
+                    _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, pos.X, pos.Z);
+                bool injectHeat = s.Stance != SpectatorStance.Neutral;
 
-                float hx = view.Size0[lane];
-                float hz = view.Size2[lane];
-                float iy = mass * (hx * hx + hz * hz) / 3f;
+                bool isScrambling = s.IsScrambling;
+                sbyte gearSign = s.DriveGearSign;
+                float revHold = s.DriveReversalHoldTimer;
+                float idleSettle = s.DriveIdleSettleTimer;
 
-                Vector3 torque = ComputeRightingTorque(s.Grid.Spec, q, up, angVel, mass, terrainNormal, supportTorque, terrainBlend: 0.7f);
-                torque.Y = iy * (targetSpecYawVel - angVel.Y) * 8f;
+                StepChassisPhysicsDrive(
+                    s.Grid,
+                    isGroundedActive: true,
+                    s.ThrottleCmd,
+                    s.SteerCmd,
+                    s.VerticalThrottleCmd,
+                    s.BrakeCmd,
+                    ref isScrambling,
+                    ref gearSign,
+                    ref revHold,
+                    ref idleSettle,
+                    _world,
+                    handle,
+                    State.Terrain,
+                    State.MapKind,
+                    ws,
+                    FixedDt,
+                    injectEngineHeat: injectHeat,
+                    allowWalkerStaticSweep: allowSpecStaticSweep,
+                    State.SionMap?.Streets);
 
-                view.ForceX[lane] = force.X;
-                view.ForceY[lane] = force.Y;
-                view.ForceZ[lane] = force.Z;
-                view.TorqueX[lane] = torque.X;
-                view.TorqueY[lane] = torque.Y;
-                view.TorqueZ[lane] = torque.Z;
+                s.IsScrambling = isScrambling;
+                s.DriveGearSign = gearSign;
+                s.DriveReversalHoldTimer = revHold;
+                s.DriveIdleSettleTimer = idleSettle;
             }
         }
 
@@ -2910,58 +3006,6 @@ namespace RustToDust.Ymir
                     }
                 }
             }
-        }
-
-        private static Vector3 SteerSpectatorAroundSionBuildings(
-            SionCityDestructionState city,
-            float x,
-            float z,
-            ChassisSpec spec,
-            Vector3 desiredVel,
-            float distToGoal)
-        {
-            float speed = desiredVel.Length();
-            if (speed <= 1e-4f)
-            {
-                return desiredVel;
-            }
-            float pad = MathF.Max(1.0f, MathF.Max(spec.HalfWidth, spec.HalfLength) + 0.6f);
-            float probe = MathF.Min(distToGoal, pad + 4.5f);
-            if (probe <= 0.5f)
-            {
-                return desiredVel;
-            }
-
-            Vector3 dir = desiredVel / speed;
-            float ax = x + dir.X * probe;
-            float az = z + dir.Z * probe;
-            float hx = x + dir.X * (probe * 0.5f);
-            float hz = z + dir.Z * (probe * 0.5f);
-            if (!city.IsSolidBuildingAtXz(ax, az, pad) && !city.IsSolidBuildingAtXz(hx, hz, pad))
-            {
-                return desiredVel;
-            }
-
-            ReadOnlySpan<float> angles = stackalloc float[]
-            {
-                0.610865f, -0.610865f,   // +-35 deg
-                1.221730f, -1.221730f,   // +-70 deg
-                1.832596f, -1.832596f,   // +-105 deg
-                2.443461f, -2.443461f    // +-140 deg
-            };
-            for (int i = 0; i < angles.Length; i++)
-            {
-                float c = MathF.Cos(angles[i]);
-                float s = MathF.Sin(angles[i]);
-                float dx = dir.X * c - dir.Z * s;
-                float dz = dir.X * s + dir.Z * c;
-                if (!city.IsSolidBuildingAtXz(x + dx * probe, z + dz * probe, pad) &&
-                    !city.IsSolidBuildingAtXz(x + dx * (probe * 0.5f), z + dz * (probe * 0.5f), pad))
-                {
-                    return new Vector3(dx * speed, 0f, dz * speed);
-                }
-            }
-            return Vector3.Zero;
         }
 
         private static void ApplyVtolFlightDrive(
@@ -3571,6 +3615,39 @@ namespace RustToDust.Ymir
             }
         }
 
+        private void EnsureSpectatorRuntimeCapacity(int specCount)
+        {
+            if (specCount <= _specBrains.Length)
+            {
+                return;
+            }
+            int oldLen = _specBrains.Length;
+            Array.Resize(ref _specBrains, specCount);
+            Array.Resize(ref _specWorldQueries, specCount);
+            Array.Resize(ref _specObsScratch, specCount);
+            Array.Resize(ref _specCachedDecisions, specCount);
+            Array.Resize(ref _specHasCachedDecision, specCount);
+            Array.Resize(ref _specEvalThisTick, specCount);
+            Array.Resize(ref _specAllowHeavyReplan, specCount);
+            Array.Resize(ref _specWantsHeavyReplan, specCount);
+            Array.Resize(ref _specAiSleeping, specCount);
+            Array.Resize(ref _specPrevStance, specCount);
+            Array.Resize(ref _specSleepSafeRadius, specCount);
+            Array.Resize(ref _specDecisionCalls, specCount);
+            Array.Resize(ref _activeSpecIndices, specCount);
+            for (int i = oldLen; i < specCount; i++)
+            {
+                var spec = State.Spectators.Spectators[i];
+                _specWorldQueries[i] = new BotWorldQueryAdapter(this, i, isSpectator: true);
+                _specObsScratch[i] = new BotObservationScratch();
+                var brain = _spectatorBrainFactory(spec);
+                brain.Reset(_sessionSeed, spec.Id, 250, State.MapKind);
+                _specBrains[i] = brain;
+                _specPrevStance[i] = spec.Stance;
+                _specSleepSafeRadius[i] = State.Spectators.SafeRadius;
+            }
+        }
+
         private void EnsureBotObsScratchCapacity(int dropsCount, int podsCount, int specsCount)
         {
             int minGhosts = MatchState.ContenderCount + specsCount + 16;
@@ -3599,10 +3676,27 @@ namespace RustToDust.Ymir
                     Array.Resize(ref scratch.Ghosts, Math.Max(minGhosts, scratch.Ghosts.Length * 2));
                 }
             }
+
+            for (int i = 0; i < _specObsScratch.Length; i++)
+            {
+                var scratch = _specObsScratch[i];
+                if (dropsCount > scratch.Drops.Length)
+                {
+                    Array.Resize(ref scratch.Drops, Math.Max(dropsCount, scratch.Drops.Length * 2));
+                }
+                if (podsCount > scratch.Pods.Length)
+                {
+                    Array.Resize(ref scratch.Pods, Math.Max(podsCount, scratch.Pods.Length * 2));
+                }
+            }
         }
+
+        private const int MaxSpectatorHeavyReplansPerTick = 4;
 
         private void StepBotBrains()
         {
+            long brainT0 = Stopwatch.GetTimestamp();
+
             if (_detectionMemoriesDirty ||
                 MathF.Abs(_lastDetectionSensorRange - TargetLockState.GetEffectiveMaxTargetRangeM(State)) > 0.01f)
             {
@@ -3639,27 +3733,196 @@ namespace RustToDust.Ymir
                 }
             }
 
-            if (activeBotCount == 0)
-            {
-                return;
-            }
+            // Phase 0 (Spectators): Sequential deterministic wake/cadence + bounded heavy-replan budgeting (0 thread races)
+            var specs = State.Spectators.Spectators;
+            int specCount = specs.Count;
+            EnsureSpectatorRuntimeCapacity(specCount);
+            EnsureBotObsScratchCapacity(drops.Count, State.OrbitalDrop.ActivePods.Count, specCount);
 
-            EnsureBotObsScratchCapacity(drops.Count, State.OrbitalDrop.ActivePods.Count, State.Spectators.Spectators.Count);
+            _specDecisionTick++;
+            float safeRadius = State.Spectators.SafeRadius;
+            for (int i = 0; i < specCount; i++)
+            {
+                var s = specs[i];
+                _specEvalThisTick[i] = false;
+                _specAllowHeavyReplan[i] = false;
+                _specWantsHeavyReplan[i] = false;
 
-            // Phase A: Read-only observation & bot decision (disjoint per slot; parallelized when enabled)
-            if (_enableParallelAi && activeBotCount >= 2)
-            {
-                Parallel.For(0, contenderCount, i => EvaluateBotSlot(i, worldGeoVersion));
-            }
-            else
-            {
-                for (int i = 0; i < contenderCount; i++)
+                if (!s.Alive)
                 {
-                    EvaluateBotSlot(i, worldGeoVersion);
+                    _specAiSleeping[i] = false;
+                    _specHasCachedDecision[i] = false;
+                    continue;
+                }
+
+                bool stanceChanged = _specPrevStance[i] != s.Stance;
+                if (stanceChanged)
+                {
+                    _specPrevStance[i] = s.Stance;
+                    _specAiSleeping[i] = false;
+                    _sleepingSpectatorWalkers.Remove(s.Id);
+                }
+
+                if (s.Stance != SpectatorStance.Neutral)
+                {
+                    _specAiSleeping[i] = false;
+                    _specEvalThisTick[i] = true;
+
+                    bool closeExemplar = false;
+                    if (s.Tier == SpectatorTier.Exemplar && s.TargetContenderId is { } tid &&
+                        (uint)tid < (uint)contenderCount)
+                    {
+                        var tgt = State.Contenders[tid];
+                        float tdx = tgt.X - s.X;
+                        float tdz = tgt.Z - s.Z;
+                        closeExemplar = tdx * tdx + tdz * tdz < 120f * 120f;
+                    }
+
+                    bool cadenceHit = closeExemplar
+                        ? (((_specDecisionTick + i) & 1) == 0)
+                        : (((_specDecisionTick + i) & 3) == 0);
+                    _specWantsHeavyReplan[i] = stanceChanged || !_specHasCachedDecision[i] || cadenceHit;
+                    continue;
+                }
+
+                // Neutral spectators
+                if (s.Tier == SpectatorTier.Tourist)
+                {
+                    _specAiSleeping[i] = false;
+                    _specEvalThisTick[i] = !_specHasCachedDecision[i] || ((_specDecisionTick + i) % 12 == 0);
+                }
+                else if (s.Tier == SpectatorTier.Patron)
+                {
+                    bool ringShifted = MathF.Abs(safeRadius - _specSleepSafeRadius[i]) >= 10f ||
+                                       (s.HasNeutralAnchor && MathF.Abs(safeRadius - s.NeutralAnchorSafeRadius) >= 10f);
+                    if (_specAiSleeping[i])
+                    {
+                        if (ringShifted)
+                        {
+                            _specAiSleeping[i] = false;
+                            _sleepingSpectatorWalkers.Remove(s.Id);
+                        }
+                        else
+                        {
+                            // Zero-cost AI sleep once perched while Neutral
+                            continue;
+                        }
+                    }
+
+                    if (!_specHasCachedDecision[i] || ringShifted)
+                    {
+                        _specEvalThisTick[i] = true;
+                        _specWantsHeavyReplan[i] = true;
+                    }
+                    else if ((_specDecisionTick + i) % 6 == 0)
+                    {
+                        _specEvalThisTick[i] = true;
+                    }
+                }
+                else // Neutral Exemplar (Ruling #17 Fork 1 Option A)
+                {
+                    bool ringShifted = MathF.Abs(safeRadius - _specSleepSafeRadius[i]) >= 10f ||
+                                       (s.HasNeutralAnchor && MathF.Abs(safeRadius - s.NeutralAnchorSafeRadius) >= 10f);
+                    bool is1HzPlanTick = !_specHasCachedDecision[i] || ringShifted || ((_specDecisionTick + i * 5) % 60 == 0);
+                    if (_specAiSleeping[i])
+                    {
+                        if (!is1HzPlanTick)
+                        {
+                            continue;
+                        }
+                        _specEvalThisTick[i] = true;
+                        _specWantsHeavyReplan[i] = true;
+                    }
+                    else
+                    {
+                        bool moveSteerTick = ((_specDecisionTick + i) % 6) == 0;
+                        _specEvalThisTick[i] = is1HzPlanTick || moveSteerTick;
+                        _specWantsHeavyReplan[i] = is1HzPlanTick;
+                    }
                 }
             }
 
-            // Phase B: Sequential deterministic commit in strict ascending contender ID order
+            // Deterministic round-robin grant of up to MaxSpectatorHeavyReplansPerTick (priority: awake before neutral)
+            int grantedHeavy = 0;
+            if (specCount > 0)
+            {
+                int start = _specReplanCursor % specCount;
+                for (int pass = 0; pass < 2 && grantedHeavy < MaxSpectatorHeavyReplansPerTick; pass++)
+                {
+                    bool wantAwake = pass == 0;
+                    for (int k = 0; k < specCount && grantedHeavy < MaxSpectatorHeavyReplansPerTick; k++)
+                    {
+                        int idx = (start + k) % specCount;
+                        if (!_specWantsHeavyReplan[idx])
+                        {
+                            continue;
+                        }
+                        bool isAwake = specs[idx].Stance != SpectatorStance.Neutral;
+                        if (isAwake != wantAwake)
+                        {
+                            continue;
+                        }
+                        _specAllowHeavyReplan[idx] = true;
+                        grantedHeavy++;
+                    }
+                }
+                _specReplanCursor = (start + 1) % specCount;
+            }
+            _specLastTickHeavyReplans = grantedHeavy;
+
+            // Defer initial one-shot Neutral Patron/Exemplar perch eval until it receives a heavy replan token
+            int activeSpecCount = 0;
+            for (int i = 0; i < specCount; i++)
+            {
+                if (_specEvalThisTick[i] &&
+                    !_specHasCachedDecision[i] &&
+                    specs[i].Stance == SpectatorStance.Neutral &&
+                    specs[i].Tier != SpectatorTier.Tourist &&
+                    !_specAllowHeavyReplan[i])
+                {
+                    _specEvalThisTick[i] = false;
+                }
+
+                if (_specEvalThisTick[i])
+                {
+                    _activeSpecIndices[activeSpecCount++] = i;
+                }
+            }
+
+            int totalWork = contenderCount + activeSpecCount;
+            int totalActive = activeBotCount + activeSpecCount;
+
+            // Phase A: Read-only observation & bot/spectator decision (disjoint per slot; parallelized when enabled)
+            if (totalActive > 0)
+            {
+                if (_enableParallelAi && totalActive >= 2)
+                {
+                    Parallel.For(0, totalWork, workIdx =>
+                    {
+                        if (workIdx < contenderCount)
+                        {
+                            EvaluateBotSlot(workIdx, worldGeoVersion);
+                        }
+                        else
+                        {
+                            EvaluateSpectatorSlot(_activeSpecIndices[workIdx - contenderCount]);
+                        }
+                    });
+                }
+                else
+                {
+                    for (int i = 0; i < contenderCount; i++)
+                    {
+                        EvaluateBotSlot(i, worldGeoVersion);
+                    }
+                    for (int k = 0; k < activeSpecCount; k++)
+                    {
+                        EvaluateSpectatorSlot(_activeSpecIndices[k]);
+                    }
+                }
+            }
+
+            // Phase B: Sequential deterministic commit in strict ascending contender & spectator ID order
             double toMs = 1000.0 / Stopwatch.Frequency;
             for (int i = 0; i < contenderCount; i++)
             {
@@ -3684,6 +3947,489 @@ namespace RustToDust.Ymir
                 c.AimTracker.TargetId = decision.DiagnosticTargetContenderId ?? -1;
                 c.AiAimSpreadRad = MatchRules.SanitizeFiniteClamp(decision.ExtraSpreadRad, 0f, MathF.PI);
             }
+
+            for (int i = 0; i < specCount; i++)
+            {
+                var s = specs[i];
+                if (!s.Alive)
+                {
+                    s.ResetCommands();
+                    continue;
+                }
+                if (_specEvalThisTick[i])
+                {
+                    _specDecisionCalls[i]++;
+                    _specTotalDecisionCalls++;
+                }
+                if (_specHasCachedDecision[i])
+                {
+                    MatchRules.ApplySpectatorDecision(State, s, in _specCachedDecisions[i]);
+                }
+                else
+                {
+                    s.ResetCommands();
+                }
+            }
+
+            LastStepBotBrainsMs = (Stopwatch.GetTimestamp() - brainT0) * toMs;
+        }
+
+        private void EvaluateSpectatorSlot(int specIndex)
+        {
+            var spec = State.Spectators.Spectators[specIndex];
+            if (!spec.Alive)
+            {
+                return;
+            }
+            var brain = _specBrains[specIndex];
+            BotObservation obs = BuildSpectatorObservation(specIndex, spec, _specObsScratch[specIndex], _specAllowHeavyReplan[specIndex]);
+            BotDecision decision = brain.Decide(in obs);
+            _specCachedDecisions[specIndex] = decision;
+            _specHasCachedDecision[specIndex] = true;
+        }
+
+        private BotObservation BuildSpectatorObservation(
+            int specIndex,
+            SpectatorState spec,
+            BotObservationScratch scratch,
+            bool allowHeavyReplan)
+        {
+            var specPos = new Vector3(spec.X, spec.Y, spec.Z);
+            var specQuat = new Quaternion(spec.CurrRotX, spec.CurrRotY, spec.CurrRotZ, spec.CurrRotW);
+            if (specQuat.LengthSquared() < 1e-6f) specQuat = Quaternion.Identity;
+            else specQuat = Quaternion.Normalize(specQuat);
+            float specSpeed = MathF.Sqrt(spec.VelX * spec.VelX + spec.VelZ * spec.VelZ);
+            float specEyeY = MatchRules.GetObserverEyeY(spec.Y, spec.Grid.Spec);
+
+            // Compute mounted slots + inline weapon arc counts
+            int mountedCount = 0;
+            int inArc = 0;
+            int outArc = 0;
+            int disabled = 0;
+            float aimY = float.IsFinite(spec.AimY) ? spec.AimY : spec.Y;
+            for (int m = 0; m < spec.Grid.Mounted.Count && mountedCount < scratch.Mounted.Length; m++)
+            {
+                var mod = spec.Grid.Mounted[m];
+                var hp = spec.Grid.ResolveHardpoint(mod);
+                bool operational = hp is not null && spec.Grid.IsHardpointOperational(hp);
+                var (minPitch, maxPitch) = hp is not null ? MatchRules.GetEffectivePitchArc(hp, mod.Spec) : (-10f, 30f);
+                scratch.Mounted[mountedCount++] = new BotMountedSlot(
+                    mod.HardpointId,
+                    mod.Spec,
+                    mod.Cooldown,
+                    mod.CurrentTemp,
+                    mod.CurrentPerformance,
+                    operational,
+                    minPitch,
+                    maxPitch,
+                    mod.FireGroupMask,
+                    mod.ThermalLocked);
+
+                if (mod.Spec.Kind == HardpointKind.Weapon)
+                {
+                    if (!operational)
+                    {
+                        disabled++;
+                    }
+                    else
+                    {
+                        Vector3 muzzle = ComputeWeaponMuzzle(specPos, spec.Yaw, spec.Grid.Spec, spec.AimX, spec.AimZ);
+                        Vector3 aimDelta = new(spec.AimX - muzzle.X, aimY - muzzle.Y, spec.AimZ - muzzle.Z);
+                        float pitchDeg = MatchRules.ComputeLocalPitchDeg(aimDelta, specQuat);
+                        if (pitchDeg >= minPitch && pitchDeg <= maxPitch) inArc++;
+                        else outArc++;
+                    }
+                }
+            }
+
+            var selfState = new BotSelfState(
+                SlotId: spec.Id,
+                SquadId: (byte)(spec.Stance == SpectatorStance.Neutral ? 250 : 251),
+                SquadSize: 8,
+                SquadRank: spec.Id % 8,
+                Lifecycle: ContenderLifecycle.Active,
+                RespawnsRemaining: 0,
+                Kills: 0,
+                Position: specPos,
+                Velocity: new Vector3(spec.VelX, spec.VelY, spec.VelZ),
+                Rotation: specQuat,
+                Yaw: spec.Yaw,
+                Speed: specSpeed,
+                Chassis: spec.Grid.Spec,
+                CoreHp: spec.Grid.CoreHp,
+                MaxCoreHp: spec.Grid.MaxCoreHp,
+                TotalArmorRatio: spec.Grid.TotalArmorRatio(),
+                MaxThermalRatio: spec.MaxThermalRatio,
+                LegIntegrity: spec.Grid.LegIntegrity,
+                LoadoutVersion: 1,
+                DamageVersion: 1,
+                AimX: spec.AimX,
+                AimY: spec.AimY,
+                AimZ: spec.AimZ,
+                DetectedByCount: 0,
+                AllWeaponsOutOfArc: outArc > 0 && inArc == 0,
+                InArcWeaponCount: inArc,
+                OutOfArcWeaponCount: outArc,
+                DisabledWeaponCount: disabled,
+                TargetHoverAltAgl: 0f,
+                InDropPod: false,
+                PodPhase: OrbitalPodPhase.Popped,
+                PodWaveIndex: 0,
+                PodPosition: Vector3.Zero,
+                PodVelocity: Vector3.Zero,
+                PodYaw: spec.Yaw,
+                PodLookForward: new Vector2(MathF.Sin(spec.Yaw), MathF.Cos(spec.Yaw)),
+                PodLastAgl: 0f,
+                PodTargetX: spec.X,
+                PodTargetZ: spec.Z,
+                AllowFlatRoofLanding: false,
+                ActiveHoTRemainingSec: 0f);
+
+            // Spectator allies (up to 8 nearest awake spectators within 160m for friendly-fire & doorway deconfliction)
+            int allyCount = 0;
+            if (spec.Stance != SpectatorStance.Neutral)
+            {
+                const float maxAllySq = 160f * 160f;
+                const int maxAllies = 8;
+                Span<int> topIdx = stackalloc int[maxAllies];
+                Span<float> topDistSq = stackalloc float[maxAllies];
+                var allSpecs = State.Spectators.Spectators;
+                for (int j = 0; j < allSpecs.Count; j++)
+                {
+                    var other = allSpecs[j];
+                    if (other.Id == spec.Id || !other.Alive || other.Stance == SpectatorStance.Neutral)
+                    {
+                        continue;
+                    }
+                    float dx = other.X - spec.X;
+                    float dz = other.Z - spec.Z;
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 > maxAllySq)
+                    {
+                        continue;
+                    }
+                    if (allyCount < maxAllies)
+                    {
+                        topIdx[allyCount] = j;
+                        topDistSq[allyCount] = d2;
+                        allyCount++;
+                    }
+                    else
+                    {
+                        int worst = 0;
+                        for (int k = 1; k < maxAllies; k++)
+                        {
+                            if (topDistSq[k] > topDistSq[worst]) worst = k;
+                        }
+                        if (d2 < topDistSq[worst])
+                        {
+                            topIdx[worst] = j;
+                            topDistSq[worst] = d2;
+                        }
+                    }
+                }
+                for (int k = 0; k < allyCount; k++)
+                {
+                    var other = allSpecs[topIdx[k]];
+                    float coreRatio = other.Grid.MaxCoreHp > 0f ? Math.Clamp(other.Grid.CoreHp / other.Grid.MaxCoreHp, 0f, 1f) : 0f;
+                    scratch.Allies[k] = new BotAllyState(
+                        SlotId: other.Id,
+                        IsSquadLeader: false,
+                        SquadRank: other.Id % 8,
+                        Lifecycle: ContenderLifecycle.Active,
+                        Position: new Vector3(other.X, other.Y, other.Z),
+                        Velocity: new Vector3(other.VelX, other.VelY, other.VelZ),
+                        Yaw: other.Yaw,
+                        ChassisId: other.Grid.Spec.Id,
+                        CoreHpRatio: coreRatio,
+                        TotalArmorRatio: other.Grid.TotalArmorRatio(),
+                        MaxThermalRatio: other.MaxThermalRatio,
+                        TargetContenderId: other.TargetContenderId,
+                        InDropPod: false,
+                        PodPhase: OrbitalPodPhase.Popped,
+                        PodPosition: Vector3.Zero,
+                        PodVelocity: Vector3.Zero,
+                        PodYaw: other.Yaw,
+                        PodLookForward: new Vector2(MathF.Sin(other.Yaw), MathF.Cos(other.Yaw)),
+                        PodLastAgl: 0f);
+                }
+            }
+
+            // FoW-pure VisibleContenders & RadarGhosts
+            int visContCount = 0;
+            int ghostCount = 0;
+            float effSensorLimit = BotWorldQueryAdapter.SensorLimitMeters * State.Weather.GetSensorRangeMultiplier();
+            float effSensorSq = effSensorLimit * effSensorLimit;
+
+            if (spec.Stance == SpectatorStance.Neutral)
+            {
+                // Neutral Tourists & Patrons need 0 contender raycasts.
+                // Neutral Exemplars see strictly in-LOS contenders so occluded approach / ambush spots avoid crossing sightlines.
+                if (spec.Tier == SpectatorTier.Exemplar)
+                {
+                    for (int i = 0; i < State.Contenders.Count && visContCount < scratch.Contenders.Length; i++)
+                    {
+                        var c = State.Contenders[i];
+                        if (!c.IsGroundedActive)
+                        {
+                            continue;
+                        }
+                        float dx = c.X - spec.X;
+                        float dz = c.Z - spec.Z;
+                        if (dx * dx + dz * dz > effSensorSq)
+                        {
+                            continue;
+                        }
+                        float cAimY = MatchRules.GetTargetAimY(c.Y, c.Grid.Spec);
+                        if (!HasLineOfSight(spec.X, specEyeY, spec.Z, c.X, cAimY, c.Z))
+                        {
+                            continue;
+                        }
+                        float coreRatio = c.Grid.MaxCoreHp > 0f ? Math.Clamp(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0f, 1f) : 0f;
+                        scratch.Contenders[visContCount++] = new BotVisibleContender(
+                            SlotId: c.Id,
+                            SquadId: c.SquadId,
+                            Position: new Vector3(c.X, c.Y, c.Z),
+                            AimPosition: new Vector3(c.X, cAimY, c.Z),
+                            Velocity: new Vector3(c.VelX, c.VelY, c.VelZ),
+                            Yaw: c.Yaw,
+                            Chassis: c.Grid.Spec,
+                            CoreHpRatio: coreRatio,
+                            TotalArmorRatio: c.Grid.TotalArmorRatio(),
+                            MaxThermalRatio: c.MaxThermalRatio);
+                    }
+                }
+            }
+            else
+            {
+                int? primaryId = spec.TargetContenderId;
+                if (primaryId.HasValue && (uint)primaryId.Value < (uint)State.Contenders.Count)
+                {
+                    var pt = State.Contenders[primaryId.Value];
+                    if (spec.HasTargetLos && pt.IsGroundedActive && visContCount < scratch.Contenders.Length)
+                    {
+                        float cAimY = MatchRules.GetTargetAimY(pt.Y, pt.Grid.Spec);
+                        float coreRatio = pt.Grid.MaxCoreHp > 0f ? Math.Clamp(pt.Grid.CoreHp / pt.Grid.MaxCoreHp, 0f, 1f) : 0f;
+                        scratch.Contenders[visContCount++] = new BotVisibleContender(
+                            SlotId: pt.Id,
+                            SquadId: pt.SquadId,
+                            Position: new Vector3(pt.X, pt.Y, pt.Z),
+                            AimPosition: new Vector3(pt.X, cAimY, pt.Z),
+                            Velocity: new Vector3(pt.VelX, pt.VelY, pt.VelZ),
+                            Yaw: pt.Yaw,
+                            Chassis: pt.Grid.Spec,
+                            CoreHpRatio: coreRatio,
+                            TotalArmorRatio: pt.Grid.TotalArmorRatio(),
+                            MaxThermalRatio: pt.MaxThermalRatio);
+                    }
+                    else if (!spec.HasTargetLos && spec.TimeSinceLastSeen < SpectatorRing.TargetMemoryDuration && ghostCount < scratch.Ghosts.Length)
+                    {
+                        scratch.Ghosts[ghostCount++] = new BotRadarGhost(
+                            LastSeenX: spec.LastKnownTargetX,
+                            LastSeenZ: spec.LastKnownTargetZ,
+                            LastSeenAge: spec.TimeSinceLastSeen,
+                            FaintHorizonPing: false,
+                            EntityId: pt.Id,
+                            IsSpectator: false);
+                    }
+                }
+
+                // Secondary contenders only if strictly in live LOS within sensor limit
+                for (int i = 0; i < State.Contenders.Count && visContCount < scratch.Contenders.Length; i++)
+                {
+                    var c = State.Contenders[i];
+                    if (!c.IsGroundedActive || (primaryId.HasValue && c.Id == primaryId.Value))
+                    {
+                        continue;
+                    }
+                    float dx = c.X - spec.X;
+                    float dz = c.Z - spec.Z;
+                    if (dx * dx + dz * dz > effSensorSq)
+                    {
+                        continue;
+                    }
+                    float cAimY = MatchRules.GetTargetAimY(c.Y, c.Grid.Spec);
+                    if (!HasLineOfSight(spec.X, specEyeY, spec.Z, c.X, cAimY, c.Z))
+                    {
+                        continue;
+                    }
+                    float coreRatio = c.Grid.MaxCoreHp > 0f ? Math.Clamp(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0f, 1f) : 0f;
+                    scratch.Contenders[visContCount++] = new BotVisibleContender(
+                        SlotId: c.Id,
+                        SquadId: c.SquadId,
+                        Position: new Vector3(c.X, c.Y, c.Z),
+                        AimPosition: new Vector3(c.X, cAimY, c.Z),
+                        Velocity: new Vector3(c.VelX, c.VelY, c.VelZ),
+                        Yaw: c.Yaw,
+                        Chassis: c.Grid.Spec,
+                        CoreHpRatio: coreRatio,
+                        TotalArmorRatio: c.Grid.TotalArmorRatio(),
+                        MaxThermalRatio: c.MaxThermalRatio);
+                }
+            }
+
+            // Hostile ordnance within 140m for awakened spectators
+            int visOrdCount = 0;
+            if (spec.Stance != SpectatorStance.Neutral && Ordnance.ActiveCount > 0)
+            {
+                const float maxSpecOrdSq = 140f * 140f;
+                ulong selfStableId = SpectatorStableIdBase + (ulong)spec.Id;
+                var pool = Ordnance.PoolSpan;
+                Ordnance.GetActiveMasks(out ulong om0, out ulong om1, out ulong om2, out ulong om3);
+                for (int wordIdx = 0; wordIdx < 4 && visOrdCount < scratch.Ordnance.Length; wordIdx++)
+                {
+                    ulong word = wordIdx switch { 0 => om0, 1 => om1, 2 => om2, _ => om3 };
+                    int baseIdx = wordIdx << 6;
+                    while (word != 0UL && visOrdCount < scratch.Ordnance.Length)
+                    {
+                        int idx = baseIdx + BitOperations.TrailingZeroCount(word);
+                        word &= word - 1UL;
+                        ref readonly var inst = ref pool[idx];
+                        if (!inst.Active || inst.IsSpectatorShooter)
+                        {
+                            continue;
+                        }
+                        float dx = inst.Pos.X - spec.X;
+                        float dz = inst.Pos.Z - spec.Z;
+                        if (dx * dx + dz * dz > maxSpecOrdSq)
+                        {
+                            continue;
+                        }
+                        scratch.Ordnance[visOrdCount++] = new BotVisibleOrdnance(
+                            OrdnanceId: inst.OrdnanceId,
+                            Motion: inst.Def.Motion,
+                            VisualShape: inst.Def.VisualShape,
+                            Position: inst.Pos,
+                            Velocity: inst.Vel,
+                            ThreatRadius: MathF.Max(inst.Def.SplashRadius, inst.Def.ProximityRadius),
+                            IsHostile: true,
+                            IsTargetingSelf: inst.TargetStableId == selfStableId);
+                    }
+                }
+            }
+
+            // Exemplar ambush magnets: contested drops/pods & recent gunfire within 380m
+            int visDropCount = 0;
+            int visPodCount = 0;
+            int gunfireCount = 0;
+            if (spec.Tier == SpectatorTier.Exemplar)
+            {
+                const float maxInterestSq = 380f * 380f;
+                var drops = State.GroundDrops;
+                for (int d = 0; d < drops.Count && visDropCount < scratch.Drops.Length; d++)
+                {
+                    var drop = drops[d];
+                    if (drop.PickedUp || !drop.HasPayload || !drop.IsContested)
+                    {
+                        continue;
+                    }
+                    float dx = drop.X - spec.X;
+                    float dz = drop.Z - spec.Z;
+                    if (dx * dx + dz * dz > maxInterestSq)
+                    {
+                        continue;
+                    }
+                    scratch.Drops[visDropCount++] = new BotVisibleDrop(
+                        DropId: drop.Id,
+                        X: drop.X,
+                        Y: drop.CachedGroundY,
+                        Z: drop.Z,
+                        Chassis: drop.Chassis,
+                        Module: drop.Module,
+                        ChassisUpgradeScore: 0,
+                        RepairKind: drop.RepairKind,
+                        IsContested: true);
+                }
+
+                var pods = State.OrbitalDrop.ActivePods;
+                for (int p = 0; p < pods.Count && visPodCount < scratch.Pods.Length; p++)
+                {
+                    var pod = pods[p];
+                    if (!pod.IsContested && pod.PodKind == OrbitalPodKind.Contender)
+                    {
+                        continue;
+                    }
+                    float dx = pod.X - spec.X;
+                    float dz = pod.Z - spec.Z;
+                    if (dx * dx + dz * dz > maxInterestSq)
+                    {
+                        continue;
+                    }
+                    scratch.Pods[visPodCount++] = new BotVisiblePod(
+                        PodId: pod.PodId,
+                        PodKind: pod.PodKind,
+                        ContenderId: pod.ContenderId,
+                        Phase: pod.Phase,
+                        Position: new Vector3(pod.X, pod.Y, pod.Z),
+                        Velocity: new Vector3(pod.VelX, pod.VelY, pod.VelZ),
+                        Chassis: pod.Chassis,
+                        Module: pod.Module,
+                        RepairKind: pod.RepairKind,
+                        IsContested: pod.IsContested);
+                }
+
+                gunfireCount = State.CopyRecentGunfireWithin(
+                    spec.X,
+                    spec.Z,
+                    380f,
+                    6.0f,
+                    scratch.Gunfire);
+            }
+
+            var (slotX, slotZ) = State.Spectators.GetPerimeterSlot(spec);
+            float graceRemaining = MathF.Max(0f, SpectatorRing.GraceDuration - State.Time);
+            float shrinkRate = (State.Time > SpectatorRing.GraceDuration &&
+                                State.Time < SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration)
+                ? (State.Spectators.StartRadius - State.Spectators.EndRadius) / SpectatorRing.ShrinkDuration
+                : 0f;
+
+            var matchCtx = new BotMatchContext(
+                MatchTime: State.Time,
+                Dt: FixedDt,
+                MaxSimTime: 0f,
+                MapKind: State.MapKind,
+                ArenaHalfExtent: State.Terrain.MapHalfExtent,
+                SquadSize: 8,
+                SafeRingCenterX: 0f,
+                SafeRingCenterZ: 0f,
+                SafeRingRadius: State.Spectators.SafeRadius,
+                SafeRingStartRadius: State.Spectators.StartRadius,
+                SafeRingEndRadius: State.Spectators.EndRadius,
+                SafeRingShrinkRateMps: shrinkRate,
+                GraceRemainingSec: graceRemaining,
+                DropWave: State.OrbitalDrop.WaveState);
+
+            var specCtx = new BotSpectatorContext(
+                Tier: spec.Tier,
+                Stance: spec.Stance,
+                AssignedTargetContenderId: spec.TargetContenderId,
+                HasTargetLos: spec.HasTargetLos,
+                LastKnownTargetX: spec.LastKnownTargetX,
+                LastKnownTargetY: spec.LastKnownTargetY,
+                LastKnownTargetZ: spec.LastKnownTargetZ,
+                TimeSinceLastSeen: spec.TimeSinceLastSeen,
+                PerimeterSlotX: slotX,
+                PerimeterSlotZ: slotZ,
+                RingOffset: spec.RingOffset,
+                AllowHeavyReplan: allowHeavyReplan);
+
+            return new BotObservation
+            {
+                Self = selfState,
+                Mounted = scratch.Mounted.AsSpan(0, mountedCount),
+                Cargo = ReadOnlySpan<ModuleSpec>.Empty,
+                Allies = scratch.Allies.AsSpan(0, allyCount),
+                VisibleContenders = scratch.Contenders.AsSpan(0, visContCount),
+                RadarGhosts = scratch.Ghosts.AsSpan(0, ghostCount),
+                VisibleSpectators = ReadOnlySpan<BotVisibleSpectator>.Empty,
+                VisibleDrops = scratch.Drops.AsSpan(0, visDropCount),
+                VisibleOrdnance = scratch.Ordnance.AsSpan(0, visOrdCount),
+                VisiblePods = scratch.Pods.AsSpan(0, visPodCount),
+                GunfirePings = scratch.Gunfire.AsSpan(0, gunfireCount),
+                Match = matchCtx,
+                World = _specWorldQueries[specIndex],
+                Spectator = specCtx
+            };
         }
 
         private void EvaluateBotSlot(int i, ulong worldGeoVersion)
@@ -4564,6 +5310,7 @@ namespace RustToDust.Ymir
                 }
             }
 
+            int specHeatSteps = 0;
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
                 var s = State.Spectators.Spectators[i];
@@ -4572,7 +5319,40 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
+                if (s.Stance == SpectatorStance.Neutral)
+                {
+                    bool needsThermalStep = false;
+                    var mounted = s.Grid.Mounted;
+                    for (int m = 0; m < mounted.Count; m++)
+                    {
+                        var mod = mounted[m];
+                        if (mod.Cooldown > 0f || mod.ThermalLocked || mod.CurrentTemp > ChassisGrid.AmbientTemp + 0.05f)
+                        {
+                            needsThermalStep = true;
+                            break;
+                        }
+                    }
+                    if (!needsThermalStep)
+                    {
+                        var temps = s.Grid.Temperature.AsSpan();
+                        for (int t = 0; t < temps.Length; t++)
+                        {
+                            if (temps[t] > ChassisGrid.AmbientTemp + 0.05f)
+                            {
+                                needsThermalStep = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!needsThermalStep)
+                    {
+                        s.MaxThermalRatio = 0f;
+                        continue;
+                    }
+                }
+
                 s.Grid.StepHeat(FixedDt);
+                specHeatSteps++;
                 for (int m = 0; m < s.Grid.Mounted.Count; m++)
                 {
                     if (s.Grid.Mounted[m].Cooldown > 0f)
@@ -4580,7 +5360,9 @@ namespace RustToDust.Ymir
                         s.Grid.Mounted[m].Cooldown = MathF.Max(0f, s.Grid.Mounted[m].Cooldown - FixedDt);
                     }
                 }
+                s.MaxThermalRatio = s.Grid.ComputeMaxThermalRatio();
             }
+            LastTickSpectatorHeatSteps = specHeatSteps;
         }
 
         private void ProcessWeapons()
@@ -4625,14 +5407,14 @@ namespace RustToDust.Ymir
 
                 if (!c.Grid.Spec.IsVtol)
                 {
-                    TryAutoPointDefenseFire(c, shooterStableId, shooterQuat, view);
+                    TryAutoPointDefenseFire(c, shooterSpectator: null, shooterStableId, shooterQuat, view);
                 }
             }
 
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
                 var s = State.Spectators.Spectators[i];
-                if (!s.Alive || s.Stance == SpectatorStance.Neutral || !s.FireCmd || !_spectatorBodies.TryGetValue(s.Id, out var specHandle))
+                if (!s.Alive || s.Stance == SpectatorStance.Neutral || !_spectatorBodies.TryGetValue(s.Id, out var specHandle))
                 {
                     continue;
                 }
@@ -4644,20 +5426,30 @@ namespace RustToDust.Ymir
                     view.RotationZ[lane],
                     view.RotationW[lane]);
                 ulong shooterStableId = SpectatorStableIdBase + (ulong)s.Id;
-                FireMountedWeapons(
-                    shooterStableId,
-                    shooterContender: null,
-                    shooterLabel: $"{s.Tier} Spectator",
-                    isSpectatorShooter: true,
-                    shooterGrid: s.Grid,
-                    shooterPos: new Vector3(s.X, s.Y, s.Z),
-                    shooterYaw: s.Yaw,
-                    shooterQuat: specQuat,
-                    aimX: s.AimX,
-                    aimY: s.AimY,
-                    aimZ: s.AimZ,
-                    extraSpread: s.AimSpreadRad + s.DynamicAimSpreadRad,
-                    view: view);
+
+                if (s.FireCmd)
+                {
+                    FireMountedWeapons(
+                        shooterStableId,
+                        shooterContender: null,
+                        shooterLabel: $"{s.Tier} Spectator",
+                        isSpectatorShooter: true,
+                        shooterGrid: s.Grid,
+                        shooterPos: new Vector3(s.X, s.Y, s.Z),
+                        shooterYaw: s.Yaw,
+                        shooterQuat: specQuat,
+                        aimX: s.AimX,
+                        aimY: s.AimY,
+                        aimZ: s.AimZ,
+                        extraSpread: s.AimSpreadRad + s.DynamicAimSpreadRad,
+                        view: view,
+                        shooterSpectator: s);
+                }
+
+                if (!s.Grid.Spec.IsVtol)
+                {
+                    TryAutoPointDefenseFire(shooterContender: null, shooterSpectator: s, shooterStableId, specQuat, view);
+                }
             }
 
             Ordnance.Step(FixedDt);
@@ -4749,17 +5541,34 @@ namespace RustToDust.Ymir
         }
 
         private void TryAutoPointDefenseFire(
-            ContenderState shooter,
+            ContenderState? shooterContender,
+            SpectatorState? shooterSpectator,
             ulong shooterStableId,
             Quaternion shooterQuat,
             Box3DSoaView view)
         {
-            const float maxPdTrackRange = 140f;
-            var shooterPos = new Vector3(shooter.X, shooter.Y, shooter.Z);
-
-            for (int m = 0; m < shooter.Grid.Mounted.Count; m++)
+            // Strict safety invariant: Neutral spectators may never fire point-defense weapons.
+            if (shooterSpectator is not null && shooterSpectator.Stance == SpectatorStance.Neutral)
             {
-                var mod = shooter.Grid.Mounted[m];
+                return;
+            }
+            if (shooterContender is null && shooterSpectator is null)
+            {
+                return;
+            }
+
+            bool isSpectator = shooterSpectator is not null;
+            ChassisGrid grid = isSpectator ? shooterSpectator!.Grid : shooterContender!.Grid;
+            Vector3 shooterPos = isSpectator
+                ? new Vector3(shooterSpectator!.X, shooterSpectator.Y, shooterSpectator.Z)
+                : new Vector3(shooterContender!.X, shooterContender.Y, shooterContender.Z);
+            float shooterYaw = isSpectator ? shooterSpectator!.Yaw : shooterContender!.Yaw;
+            string shooterLabel = isSpectator ? $"{shooterSpectator!.Tier} Spectator" : shooterContender!.Name;
+            const float maxPdTrackRange = 140f;
+
+            for (int m = 0; m < grid.Mounted.Count; m++)
+            {
+                var mod = grid.Mounted[m];
                 if (mod.Spec.Kind != HardpointKind.Weapon ||
                     !mod.Spec.IsWideArc ||
                     mod.Cooldown > 0f ||
@@ -4775,8 +5584,8 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
-                var hp = shooter.Grid.ResolveHardpoint(mod);
-                if (hp is null || !shooter.Grid.IsHardpointOperational(hp))
+                var hp = grid.ResolveHardpoint(mod);
+                if (hp is null || !grid.IsHardpointOperational(hp))
                 {
                     continue;
                 }
@@ -4791,7 +5600,11 @@ namespace RustToDust.Ymir
                 for (int j = 0; j < State.Contenders.Count; j++)
                 {
                     var other = State.Contenders[j];
-                    if (other.Id == shooter.Id || State.AreAllies(shooter.Id, other.Id) || !other.IsGroundedActive || !other.Grid.Spec.IsVtol)
+                    if (!other.IsGroundedActive || !other.Grid.Spec.IsVtol)
+                    {
+                        continue;
+                    }
+                    if (!isSpectator && (other.Id == shooterContender!.Id || State.AreAllies(shooterContender.Id, other.Id)))
                     {
                         continue;
                     }
@@ -4804,7 +5617,7 @@ namespace RustToDust.Ymir
                     }
 
                     float targetY = MatchRules.GetTargetAimY(other.Y, other.Grid.Spec);
-                    Vector3 muzzle = ComputeWeaponMuzzle(shooterPos, shooter.Yaw, shooter.Grid.Spec, other.X, other.Z);
+                    Vector3 muzzle = ComputeWeaponMuzzle(shooterPos, shooterYaw, grid.Spec, other.X, other.Z);
                     Vector3 delta = new Vector3(other.X - muzzle.X, targetY - muzzle.Y, other.Z - muzzle.Z);
                     float d2 = delta.LengthSquared();
                     if (d2 > bestDistSq)
@@ -4833,12 +5646,12 @@ namespace RustToDust.Ymir
                     FireSingleWeapon(
                         mod,
                         shooterStableId,
-                        shooter,
-                        shooter.Name,
-                        isSpectatorShooter: false,
-                        shooter.Grid,
+                        shooterContender,
+                        shooterLabel,
+                        isSpectatorShooter: isSpectator,
+                        grid,
                         shooterPos,
-                        shooter.Yaw,
+                        shooterYaw,
                         shooterQuat,
                         bestVtol.X,
                         aimY,
@@ -4848,7 +5661,7 @@ namespace RustToDust.Ymir
                 }
                 else
                 {
-                    Vector3 pdMuzzle = ComputeWeaponMuzzle(shooterPos, shooter.Yaw, shooter.Grid.Spec, shooterPos.X, shooterPos.Z + 10f);
+                    Vector3 pdMuzzle = ComputeWeaponMuzzle(shooterPos, shooterYaw, grid.Spec, shooterPos.X, shooterPos.Z + 10f);
                     if (Ordnance.TryFindBestHostileAirborneOrdnance(
                             pdMuzzle,
                             shooterStableId,
@@ -4862,12 +5675,12 @@ namespace RustToDust.Ymir
                         FireSingleWeapon(
                             mod,
                             shooterStableId,
-                            shooter,
-                            shooter.Name,
-                            isSpectatorShooter: false,
-                            shooter.Grid,
+                            shooterContender,
+                            shooterLabel,
+                            isSpectatorShooter: isSpectator,
+                            grid,
                             shooterPos,
-                            shooter.Yaw,
+                            shooterYaw,
                             shooterQuat,
                             ordPos.X,
                             ordPos.Y,
@@ -4892,13 +5705,26 @@ namespace RustToDust.Ymir
             float aimY,
             float aimZ,
             float extraSpread,
-            Box3DSoaView view)
+            Box3DSoaView view,
+            SpectatorState? shooterSpectator = null)
         {
-            byte cmdMask = shooterContender is not null
-                ? (shooterContender.FireGroupMaskCmd != 0
+            byte cmdMask;
+            if (shooterContender is not null)
+            {
+                cmdMask = shooterContender.FireGroupMaskCmd != 0
                     ? WeaponGroupRules.SanitizeCommandMask(shooterContender.FireGroupMaskCmd)
-                    : (shooterContender.FireCmd ? WeaponGroupRules.AlphaStrikeBit : (byte)0))
-                : WeaponGroupRules.AllGroupsMask;
+                    : (shooterContender.FireCmd ? WeaponGroupRules.AlphaStrikeBit : (byte)0);
+            }
+            else if (shooterSpectator is not null)
+            {
+                cmdMask = shooterSpectator.FireGroupMaskCmd != 0
+                    ? WeaponGroupRules.SanitizeCommandMask(shooterSpectator.FireGroupMaskCmd)
+                    : (shooterSpectator.FireCmd ? WeaponGroupRules.AlphaStrikeBit : (byte)0);
+            }
+            else
+            {
+                cmdMask = WeaponGroupRules.AllGroupsMask;
+            }
 
             if (cmdMask == 0 || shooterGrid.Mounted.Count == 0)
             {
@@ -6493,12 +7319,25 @@ namespace RustToDust.Ymir
         {
             public const float SensorLimitMeters = 450f;
             private readonly ArenaSession _session;
-            private readonly int _slotId;
+            private readonly int _index;
+            private readonly bool _isSpectator;
 
-            public BotWorldQueryAdapter(ArenaSession session, int slotId)
+            public BotWorldQueryAdapter(ArenaSession session, int index, bool isSpectator = false)
             {
                 _session = session;
-                _slotId = slotId;
+                _index = index;
+                _isSpectator = isSpectator;
+            }
+
+            private (float X, float Y, float Z) GetObserverPos()
+            {
+                if (_isSpectator)
+                {
+                    var s = _session.State.Spectators.Spectators[_index];
+                    return (s.X, s.Y, s.Z);
+                }
+                var c = _session.State.Contenders[_index];
+                return (c.X, c.Y, c.Z);
             }
 
             private float EffectiveSensorLimit =>
@@ -6508,19 +7347,19 @@ namespace RustToDust.Ymir
 
             private (float X, float Z) ClampHorizontal(float x, float z)
             {
-                var self = _session.State.Contenders[_slotId];
+                var (sx, _, sz) = GetObserverPos();
                 if (!float.IsFinite(x) || !float.IsFinite(z))
                 {
-                    return (self.X, self.Z);
+                    return (sx, sz);
                 }
 
                 float limit = EffectiveSensorLimit;
-                double dx = (double)x - self.X;
-                double dz = (double)z - self.Z;
+                double dx = (double)x - sx;
+                double dz = (double)z - sz;
                 double maxAbs = Math.Max(Math.Abs(dx), Math.Abs(dz));
                 if (maxAbs <= 0.0)
                 {
-                    return (self.X, self.Z);
+                    return (sx, sz);
                 }
                 double nx = dx / maxAbs;
                 double nz = dz / maxAbs;
@@ -6528,7 +7367,7 @@ namespace RustToDust.Ymir
                 if (dist > limit)
                 {
                     double scale = limit / dist;
-                    return ((float)(self.X + dx * scale), (float)(self.Z + dz * scale));
+                    return ((float)(sx + dx * scale), (float)(sz + dz * scale));
                 }
                 return (x, z);
             }
@@ -6553,8 +7392,8 @@ namespace RustToDust.Ymir
                     return false;
                 }
 
-                var self = _session.State.Contenders[_slotId];
-                var selfPos = new Vector3(self.X, self.Y, self.Z);
+                var (sx, sy, sz) = GetObserverPos();
+                var selfPos = new Vector3(sx, sy, sz);
                 var pA = new Vector3(ax, ay, az);
                 var pB = new Vector3(bx, by, bz);
                 float limit = EffectiveSensorLimit;
@@ -6587,10 +7426,10 @@ namespace RustToDust.Ymir
                     return false;
                 }
 
-                var self = _session.State.Contenders[_slotId];
-                double rx = (double)origin.X - self.X;
-                double ry = (double)origin.Y - self.Y;
-                double rz = (double)origin.Z - self.Z;
+                var (sx, sy, sz) = GetObserverPos();
+                double rx = (double)origin.X - sx;
+                double ry = (double)origin.Y - sy;
+                double rz = (double)origin.Z - sz;
                 double rSq = rx * rx + ry * ry + rz * rz;
                 double maxR = EffectiveSensorLimit;
                 if (!double.IsFinite(rSq) || rSq > maxR * maxR)

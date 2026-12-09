@@ -190,7 +190,8 @@ namespace RustToDust.Net
                 startInLobby: startInLobby,
                 squadSize: _squadSize,
                 initialScars: initialScars,
-                botBrainFactory: slot => CreateSlotBrain(seed, slot, _squadSize, _botTier));
+                botBrainFactory: slot => CreateSlotBrain(seed, slot, _squadSize, _botTier),
+                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
             if (hostContenderId.HasValue)
             {
                 _session.SetHumanSlot(hostContenderId.Value, true, "Host");
@@ -418,7 +419,8 @@ namespace RustToDust.Net
                 startInLobby: startInLobby,
                 squadSize: _squadSize,
                 initialScars: preservedScars,
-                botBrainFactory: slot => CreateSlotBrain(seed, slot, _squadSize, _botTier));
+                botBrainFactory: slot => CreateSlotBrain(seed, slot, _squadSize, _botTier),
+                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
             _matchGeneration++;
             _simTick = 0;
             _roundCompletedElapsed = 0f;

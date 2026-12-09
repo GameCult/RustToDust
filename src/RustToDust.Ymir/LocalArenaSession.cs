@@ -29,7 +29,8 @@ namespace RustToDust.Ymir
                 slot0Human: true,
                 skipInitialDrop: skipInitialDrop,
                 squadSize: squadSize,
-                botBrainFactory: slot => CreateSlotBrain(seed, slot, squadSize, _botTier))
+                botBrainFactory: slot => CreateSlotBrain(seed, slot, squadSize, _botTier),
+                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id))
             {
                 EnableNetworkPvs = false
             };
@@ -203,7 +204,8 @@ namespace RustToDust.Ymir
                 slot0Human: true,
                 squadSize: squadSize,
                 initialScars: initialScars,
-                botBrainFactory: slot => CreateSlotBrain(seed, slot, squadSize, _botTier))
+                botBrainFactory: slot => CreateSlotBrain(seed, slot, squadSize, _botTier),
+                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id))
             {
                 EnableNetworkPvs = false
             };
