@@ -378,6 +378,8 @@ namespace RustToDust.Core
                 c.FireCmd = false;
                 c.BrakeCmd = false;
                 c.IsScrambling = false;
+                c.DriveGearSign = 0;
+                c.DriveReversalHoldTimer = 0f;
                 state.OrbitalDrop.ApplyPlayerSteerInput(c);
                 return;
             }
@@ -416,6 +418,8 @@ namespace RustToDust.Core
                 human.FireCmd = false;
                 human.BrakeCmd = true;
                 human.IsScrambling = false;
+                human.DriveGearSign = 0;
+                human.DriveReversalHoldTimer = 0f;
                 return;
             }
 
@@ -467,6 +471,8 @@ namespace RustToDust.Core
                 bot.FireCmd = false;
                 bot.BrakeCmd = true;
                 bot.IsScrambling = false;
+                bot.DriveGearSign = 0;
+                bot.DriveReversalHoldTimer = 0f;
                 return;
             }
 

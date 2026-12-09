@@ -233,7 +233,7 @@ public static class VehicleRigAnimator
         float relYaw = MatchRules.NormalizeAngle(aimYawWorld - yaw);
         float aimPitchRad = Mathf.DegToRad(aimPitchDeg);
 
-        float blendFast = dt > 0f ? 1f - MathF.Exp(-dt * 10f) : 1f;
+        float blendFast = dt > 0f ? 1f - MathF.Exp(-dt * 14f) : 1f;
         float blendMed = dt > 0f ? 1f - MathF.Exp(-dt * 7f) : 1f;
 
         // 1. Turrets & torsos

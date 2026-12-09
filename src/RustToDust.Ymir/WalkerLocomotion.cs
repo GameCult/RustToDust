@@ -53,6 +53,9 @@ namespace RustToDust.Ymir
         public Vector3 ScrambleDir;
         public float ScrambleClimbTimer;
         public float LastScrambleEndedAt;
+        public Vector3 CommittedDriveDir;
+        public float ReversalHoldTimer;
+        public float BrakingWeightBias;
         public LegArray4<bool> Planted;
         public LegArray4<Vector3> FootSole;
         public LegArray4<Vector3> SwingStartSole;
@@ -117,6 +120,9 @@ namespace RustToDust.Ymir
         public Vector3 ScrambleDir;
         public float ScrambleClimbTimer;
         public float LastScrambleEndedAt;
+        public Vector3 CommittedDriveDir;
+        public float ReversalHoldTimer;
+        public float BrakingWeightBias;
 
         public LegArray4<bool> Planted;
         public LegArray4<Vector3> FootSole;
@@ -188,6 +194,9 @@ namespace RustToDust.Ymir
             ScrambleDir = Vector3.Zero;
             ScrambleClimbTimer = 0f;
             LastScrambleEndedAt = -10f;
+            CommittedDriveDir = Vector3.Zero;
+            ReversalHoldTimer = 0f;
+            BrakingWeightBias = 0f;
 
             Quaternion qYaw = WalkerLocomotion.ExtractYawQuaternion(qBody);
             float rideH = Geom.ModelRideHeight * GeomScale;
@@ -347,6 +356,9 @@ namespace RustToDust.Ymir
             ScrambleDir = ScrambleDir,
             ScrambleClimbTimer = ScrambleClimbTimer,
             LastScrambleEndedAt = LastScrambleEndedAt,
+            CommittedDriveDir = CommittedDriveDir,
+            ReversalHoldTimer = ReversalHoldTimer,
+            BrakingWeightBias = BrakingWeightBias,
             Planted = Planted,
             FootSole = FootSole,
             SwingStartSole = SwingStartSole,
@@ -401,6 +413,9 @@ namespace RustToDust.Ymir
             ScrambleDir = cp.ScrambleDir;
             ScrambleClimbTimer = cp.ScrambleClimbTimer;
             LastScrambleEndedAt = cp.LastScrambleEndedAt;
+            CommittedDriveDir = cp.CommittedDriveDir;
+            ReversalHoldTimer = cp.ReversalHoldTimer;
+            BrakingWeightBias = cp.BrakingWeightBias;
             Planted = cp.Planted;
             FootSole = cp.FootSole;
             SwingStartSole = cp.SwingStartSole;
@@ -1019,14 +1034,41 @@ namespace RustToDust.Ymir
             }
             ws.IsScrambling = scrambleActive;
 
-            // 1. Dead-beat zero-momentum yaw control (keep V-trench yaw alive when pinched near ground)
+            // 1. Mass-scaled bounded angular momentum & yaw damping (zero single-tick snap; keep V-trench yaw alive when pinched near ground)
             float maxTurnRate = grid.ComputeTurnRate();
+            float massFactor = Math.Clamp(2400f / MathF.Max(800f, mass), 0.48f, 1.35f);
             bool canYaw = ws.Grounded || ws.IsScrambleClimbing || isPinchedNearGround;
-            float clampedYawVel = canYaw ? Math.Clamp(targetYawVel, -maxTurnRate, maxTurnRate) : 0f;
+            float clampedTargetYaw = canYaw ? Math.Clamp(targetYawVel, -maxTurnRate, maxTurnRate) : 0f;
+            float curYawVel = canYaw ? view.AngularVelocityY[lane] : 0f;
+            if (!float.IsFinite(curYawVel))
+            {
+                curYawVel = 0f;
+            }
+
+            float baseYawAccel = Math.Clamp(maxTurnRate * (3.6f * massFactor), 6.5f, 28.0f) * (0.5f + 0.5f * avgIntegrity);
+            bool isZeroSteer = MathF.Abs(clampedTargetYaw) < 1e-3f;
+            bool isReversingYaw = !isZeroSteer && curYawVel * clampedTargetYaw < -0.05f;
+            float yawAccel = isZeroSteer
+                ? baseYawAccel * 1.85f
+                : (isReversingYaw ? baseYawAccel * 1.20f : baseYawAccel);
+            float maxDeltaYawVel = yawAccel * dt;
+            float deltaYawVel = clampedTargetYaw - curYawVel;
+            if (MathF.Abs(deltaYawVel) > maxDeltaYawVel)
+            {
+                deltaYawVel = MathF.Sign(deltaYawVel) * maxDeltaYawVel;
+            }
+            float clampedYawVel = canYaw ? curYawVel + deltaYawVel : 0f;
+            if (isZeroSteer && MathF.Abs(clampedYawVel) < 0.03f)
+            {
+                clampedYawVel = 0f;
+            }
 
             // 1b. Active continuous hydraulic ledge hoist (zero-teleport multi-tick Box3D climb)
             if (scrambleActive && ws.IsScrambleClimbing)
             {
+                ws.ReversalHoldTimer = 0f;
+                ws.BrakingWeightBias = 0f;
+                ws.CommittedDriveDir = Vector3.Zero;
                 ws.ScrambleClimbTimer += dt;
                 bool hoistTimedOut = ws.ScrambleClimbTimer > ContenderScramble.WalkerHoistTimeoutSec;
                 bool reversedAway = false;
@@ -1162,9 +1204,115 @@ namespace RustToDust.Ymir
                 }
             }
             float maxSpd = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
-            float tractionAccel = effectiveGrounded
-                ? maxSpd * 4.5f * (brakeCmd ? 1.8f : 1.0f) * avgIntegrity
-                : maxSpd * 0.4f;
+            float driveAccel = Math.Clamp(maxSpd * (0.85f * massFactor + 0.22f), 8.5f, 38.0f) * avgIntegrity;
+            float brakeDecel = Math.Clamp(driveAccel * (brakeCmd ? 1.50f : 1.25f), 16.0f, 52.0f);
+            float coastDecel = Math.Clamp(driveAccel * 1.30f, 18.5f, 52.0f);
+
+            float tractionAccel;
+            if (scrambleActive || ws.IsScrambleClimbing)
+            {
+                ws.ReversalHoldTimer = 0f;
+                ws.BrakingWeightBias = 0f;
+                ws.CommittedDriveDir = Vector3.Zero;
+                tractionAccel = effectiveGrounded
+                    ? MathF.Max(driveAccel, 45.0f * avgIntegrity)
+                    : maxSpd * 0.4f;
+            }
+            else
+            {
+                float curHSpeed = vHoriz.Length();
+                bool inReversalBrake = false;
+                if (ws.Grounded && !ws.PreStepHadUpwardImpulse)
+                {
+                    if (ws.ReversalHoldTimer > 0f)
+                    {
+                        ws.ReversalHoldTimer = MathF.Max(0f, ws.ReversalHoldTimer - dt);
+                        vWish = Vector3.Zero;
+                        vHoriz = Vector3.Zero;
+                        tractionAccel = brakeDecel;
+                    }
+                    else if (vWish.LengthSquared() > 1e-4f)
+                    {
+                        Vector3 wishDir = Vector3.Normalize(vWish);
+                        if (ws.CommittedDriveDir.LengthSquared() < 0.25f)
+                        {
+                            ws.CommittedDriveDir = curHSpeed > 0.55f ? Vector3.Normalize(vHoriz) : wishDir;
+                        }
+                        float align = Vector3.Dot(wishDir, ws.CommittedDriveDir);
+                        if (align < -0.35f)
+                        {
+                            float vAlong = Vector3.Dot(vHoriz, ws.CommittedDriveDir);
+                            if (vAlong > 0.55f)
+                            {
+                                // Phase 1 Braking: decelerate along CommittedDriveDir without pivoting drive thrust backward prematurely
+                                vWish = Vector3.Zero;
+                                tractionAccel = brakeDecel;
+                                inReversalBrake = true;
+                            }
+                            else
+                            {
+                                // Phase 2 Zero-Cross Plant Latch: plant feet and brace knees before opposite push-off
+                                vHoriz = Vector3.Zero;
+                                vWish = Vector3.Zero;
+                                ws.ReversalHoldTimer = Math.Clamp(0.10f + 0.048f * (mass / 1000f), 0.16f, 0.32f);
+                                ws.CommittedDriveDir = wishDir;
+                                ws.CompressionVelY = Math.Clamp(
+                                    ws.CompressionVelY - 1.15f * MathF.Sqrt(MathF.Max(800f, mass) / 2600f),
+                                    -4.5f, 2.0f);
+                                tractionAccel = brakeDecel;
+                            }
+                        }
+                        else
+                        {
+                            ws.CommittedDriveDir = wishDir;
+                            bool slowing = curHSpeed > 0.55f && Vector3.Dot(vWish - vHoriz, vHoriz) < -0.25f * curHSpeed;
+                            if (slowing)
+                            {
+                                tractionAccel = brakeDecel;
+                            }
+                            else
+                            {
+                                // Compensate for Box3D static heightfield contact drag when climbing walkable slopes (>= ~10 deg)
+                                float slopeComp = 0f;
+                                if (!blockedBySustainedCliff &&
+                                    activeGroundN.Y < 0.985f &&
+                                    activeGroundN.Y >= WalkerState.MaxCliffGuardNormalY)
+                                {
+                                    float uphillDot = -(wishDir.X * activeGroundN.X + wishDir.Z * activeGroundN.Z);
+                                    if (uphillDot > 0.05f)
+                                    {
+                                        slopeComp = WalkerState.ArenaGravity * uphillDot * 2.5f * avgIntegrity;
+                                    }
+                                }
+                                tractionAccel = driveAccel + slopeComp;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        tractionAccel = brakeCmd ? brakeDecel : coastDecel;
+                        if (curHSpeed < 0.35f)
+                        {
+                            ws.CommittedDriveDir = Vector3.Zero;
+                        }
+                    }
+                }
+                else
+                {
+                    tractionAccel = maxSpd * 0.4f;
+                }
+
+                bool isBraking = ws.Grounded && (
+                    brakeCmd ||
+                    ws.ReversalHoldTimer > 0f ||
+                    inReversalBrake ||
+                    (vWish.LengthSquared() < 1e-4f && curHSpeed > 1.5f) ||
+                    (desiredHorizVel.LengthSquared() > 1e-4f && curHSpeed > 0.55f && Vector3.Dot(desiredHorizVel, vHoriz) < -0.25f * curHSpeed));
+                float biasTarget = isBraking ? 1f : 0f;
+                float biasRate = isBraking ? 12f : 8f;
+                ws.BrakingWeightBias += (biasTarget - ws.BrakingWeightBias) * (1f - MathF.Exp(-biasRate * dt));
+            }
+
             Vector3 dv = vWish - vHoriz;
             float dvLen = dv.Length();
             float maxDv = tractionAccel * dt;
@@ -1807,8 +1955,15 @@ namespace RustToDust.Ymir
                                          !Box3DPhysicsTileSync.IsTreeTileStableId(downHit.StableId) &&
                                          (downHit.Normal.Y >= WalkerState.MaxWalkableNormalY ||
                                           (IsHeightfieldStableId(downHit.StableId) && terrN.Y >= groundMinNy));
+                        bool stationaryWalkableSlope = hasStatic &&
+                                                       downHit.Normal.Y >= WalkerState.MaxWalkableNormalY &&
+                                                       downHit.Normal.Y < 0.992f &&
+                                                       (vel.X * vel.X + vel.Z * vel.Z) < 0.35f * 0.35f;
+                        float staticSkinLift = stationaryWalkableSlope
+                            ? MathF.Min(0.012f, MathF.Max(0.005f, MathF.Max(0f, radius - castR) / MathF.Max(0.5f, downHit.Normal.Y) + 0.001f))
+                            : 0.005f;
                         float staticCenterY = hasStatic
-                            ? castStart.Y - castSpan * downHit.Fraction + 0.005f
+                            ? castStart.Y - castSpan * downHit.Fraction + staticSkinLift
                             : float.NegativeInfinity;
                         if (hasStatic && IsHeightfieldStableId(downHit.StableId) && terrY < staticCenterY - physHalfH - 0.05f)
                         {
@@ -2322,10 +2477,11 @@ namespace RustToDust.Ymir
             else
             {
                 float hScale = MathF.Max(0.30f, rideHeight / 3.20f);
-                float baseDur = Math.Clamp(0.48f * MathF.Sqrt(hScale), 0.24f, 0.58f);
+                float strideMassScale = Math.Clamp(MathF.Pow(MathF.Max(1000f, mass) / 2200f, 0.22f), 0.88f, 1.22f);
+                float baseDur = Math.Clamp(0.54f * MathF.Sqrt(hScale) * strideMassScale, 0.28f, 0.68f);
                 float speedDurRatio = Math.Clamp(30f / MathF.Max(8f, grid.Spec.MaxSpeed), 0.65f, 1.0f);
-                float minDur = Math.Clamp(0.245f * MathF.Pow(MathF.Max(0f, hScale), 0.55f) * speedDurRatio, 0.085f, 0.32f);
-                float effectiveDur = baseDur * (1f - 0.28f * speedFrac);
+                float minDur = Math.Clamp(0.255f * MathF.Pow(MathF.Max(0f, hScale), 0.55f) * strideMassScale * speedDurRatio, 0.12f, 0.36f);
+                float effectiveDur = baseDur * (1f - 0.22f * speedFrac);
                 float crouchFrac = n == 2 ? Math.Clamp(horizSpeed / MathF.Max(5f, grid.Spec.MaxSpeed * 0.35f), 0f, 1f) : speedFrac;
                 float crouchCoeff = 0.055f + 0.072f * straightness;
                 float crouchBias = n == 2 ? crouchCoeff * geom.ModelHalfHeight * scale * crouchFrac : 0f;
@@ -2350,7 +2506,7 @@ namespace RustToDust.Ymir
                         effectiveDur = MathF.Min(effectiveDur, reachDur);
                     }
                 }
-                effectiveDur = Math.Clamp(effectiveDur, durFloor, 0.54f);
+                effectiveDur = Math.Clamp(effectiveDur, durFloor, 0.68f);
                 float overlap = MathF.Max(effOverlap, MathF.Min(0.32f, (dt / MathF.Max(0.04f, effectiveDur)) * 1.02f));
 
                 ws.SwingTime += dt;
@@ -2575,9 +2731,30 @@ namespace RustToDust.Ymir
                 swingToePitch = -0.14f * env;
 
                 float remainingT = MathF.Max(0f, effectiveDur * (1f - u));
-                Vector3 predCom = comPos + new Vector3(vel.X, 0f, vel.Z) * MathF.Min(remainingT, effectiveDur * 0.65f);
+                Vector3 horizVelNow = new(vel.X, 0f, vel.Z);
+                Vector3 horizAccel = dt > 1e-4f ? (horizVelNow - ws.PrevHorizVel) / dt : Vector3.Zero;
+                // Project only the longitudinal (accel/braking) component onto current travel direction;
+                // lateral centripetal turn curvature is already modeled by predYaw and Cross(angVelY, rHip).
+                float hSpdNow = horizVelNow.Length();
+                if (hSpdNow > 0.25f)
+                {
+                    Vector3 vDir = horizVelNow / hSpdNow;
+                    horizAccel = vDir * Vector3.Dot(horizAccel, vDir);
+                }
+                float hAccLen = horizAccel.Length();
+                if (hAccLen > 55f)
+                {
+                    horizAccel *= 55f / hAccLen;
+                }
+                float lookT = MathF.Min(remainingT, effectiveDur * 0.65f);
+                Vector3 predVel = horizVelNow + horizAccel * (lookT * 0.5f);
+                if (Vector3.Dot(predVel, horizVelNow) < 0f && Vector3.Dot(horizAccel, horizVelNow) < 0f)
+                {
+                    predVel = Vector3.Zero; // never project foothold past zero-velocity braking stop
+                }
+                Vector3 predCom = comPos + (horizVelNow + predVel) * (0.5f * lookT);
                 Quaternion predYaw = MathF.Abs(angVelY) > 1e-3f
-                    ? Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitY, angVelY * MathF.Min(remainingT, effectiveDur * 0.65f)) * qYaw)
+                    ? Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitY, angVelY * lookT) * qYaw)
                     : qYaw;
 
                 jl0 = p0 && !ws.Planted[0];
@@ -2601,7 +2778,7 @@ namespace RustToDust.Ymir
 
                     Vector3 hipYawW = comPos + Vector3.Transform(geom.Legs[i].HipInCom * scale, qYaw);
                     Vector3 rHip = hipYawW - comPos;
-                    Vector3 vHip = vel + Vector3.Cross(new Vector3(0f, angVelY, 0f), rHip);
+                    Vector3 vHip = predVel + Vector3.Cross(new Vector3(0f, angVelY, 0f), rHip);
                     Vector2 stepOffset = new Vector2(vHip.X, vHip.Z) * (effectiveDur * 0.52f);
 
                     Vector3 restLocal = new(geom.Legs[i].RestFootXZ.X * scale, 0f, geom.Legs[i].RestFootXZ.Y * scale);
@@ -2637,7 +2814,7 @@ namespace RustToDust.Ymir
                         float hdx = tx - hipPredA.X;
                         float hdz = tz - hipPredA.Z;
                         float hDist = MathF.Sqrt(hdx * hdx + hdz * hdz);
-                        float minRadial = 0.58f * scale;
+                        float minRadial = 0.68f * scale;
                         if (hDist < minRadial)
                         {
                             Vector3 f0W = Vector3.Transform(geom.Legs[i].LegFwd0, predYaw);
@@ -2750,7 +2927,7 @@ namespace RustToDust.Ymir
                         float hdx = desiredSole.X - curHip.X;
                         float hdz = desiredSole.Z - curHip.Z;
                         float hDist = MathF.Sqrt(hdx * hdx + hdz * hdz);
-                        float minSwingRadial = 0.58f * scale;
+                        float minSwingRadial = 0.68f * scale;
                         if (hDist < minSwingRadial)
                         {
                             Vector3 f0W = Vector3.Transform(geom.Legs[i].LegFwd0, qYaw);
@@ -2846,6 +3023,8 @@ namespace RustToDust.Ymir
             ws.CompressionY = Math.Clamp(ws.CompressionY + ws.CompressionVelY * dt, -maxDip, 0.16f * scale);
 
             Vector3 targetPelvis = Vector3.Zero;
+            float brakeCrouchCoeff = geom.IsArachnidUp ? 0.025f : 0.055f;
+            float brakeCrouchY = -brakeCrouchCoeff * geom.ModelHalfHeight * scale * ws.BrakingWeightBias;
             if (!ws.Grounded)
             {
                 targetPelvis = new Vector3(0f, 0.10f * scale, 0f);
@@ -2867,7 +3046,7 @@ namespace RustToDust.Ymir
                 float sprintCrouchY = -sprintCrouchCoeff * geom.ModelHalfHeight * scale * sprintCrouchFrac;
                 float vaultAmp = Math.Clamp((0.042f + 0.015f * straightness) * rideHeight, 0.12f * scale, 0.25f * scale) * (0.40f + 0.60f * speedFrac);
                 float vaultY = (swingSin - 0.15f * straightness) * vaultAmp;
-                targetPelvis = new Vector3(targetPelvisX, MathF.Min(0f, slopeAdjY) + sprintCrouchY + vaultY + ws.CompressionY, 0f);
+                targetPelvis = new Vector3(targetPelvisX, MathF.Min(0f, slopeAdjY) + sprintCrouchY + brakeCrouchY + vaultY + ws.CompressionY, 0f);
             }
             else
             {
@@ -2880,7 +3059,7 @@ namespace RustToDust.Ymir
                 float latShiftX = diagSignX * 0.08f * scale * swingSin * Math.Clamp(horizSpeed / 6.0f, 0.25f, 1f);
                 float baseLift = Math.Clamp(0.01f * rideHeight, 0.02f * scale, 0.045f * scale);
                 float vaultY = swingSin * 0.065f * scale * (0.25f + 0.75f * speedFrac) + baseLift;
-                targetPelvis = new Vector3(latShiftX, polyAdjY + vaultY + ws.CompressionY, 0f);
+                targetPelvis = new Vector3(latShiftX, polyAdjY + brakeCrouchY + vaultY + ws.CompressionY, 0f);
             }
 
             float pelvisBlend = Math.Clamp(dt * 14f, 0f, 1f);
@@ -2892,7 +3071,13 @@ namespace RustToDust.Ymir
             Vector3 localAccel = Vector3.Transform(accelWorld, Quaternion.Conjugate(qYaw));
             float localFwdSpeed = Vector3.Dot(horizVel, fwd);
 
-            float dynPitch = Math.Clamp(localAccel.Z * 0.0045f, -0.075f, 0.075f);
+            float accelPitchGain = 0.0058f * Math.Clamp(MathF.Sqrt(MathF.Max(1000f, mass) / 2200f), 0.85f, 1.35f);
+            float braceDir = MathF.Abs(localFwdSpeed) > 0.25f
+                ? MathF.Sign(localFwdSpeed)
+                : (ws.CommittedDriveDir.LengthSquared() > 0.25f
+                    ? (Vector3.Dot(ws.CommittedDriveDir, fwd) >= 0f ? 1f : -1f)
+                    : 0f);
+            float dynPitch = Math.Clamp(localAccel.Z * accelPitchGain - ws.BrakingWeightBias * 0.045f * braceDir, -0.115f, 0.115f);
             float dynRoll = Math.Clamp(-angVelY * (localFwdSpeed / MathF.Max(8f, grid.Spec.MaxSpeed)) * 0.032f, -0.085f, 0.085f);
 
             float limpRoll = 0f;

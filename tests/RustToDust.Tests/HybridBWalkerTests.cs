@@ -1312,7 +1312,7 @@ namespace RustToDust.Tests
                             WalkerLocomotion.PostStepWalker(
                                 ws, grid, syn.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
 
-                            if (t >= 30)
+                            if (t >= 75)
                             {
                                 float fwdSpd = view.VelocityZ[lane];
                                 if (fwdSpd < minSpeedAfterAccel) minSpeedAfterAccel = fwdSpd;
@@ -1355,6 +1355,8 @@ namespace RustToDust.Tests
                 Catalog.Bastion
             };
 
+            var settleSecByChassis = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var spec in specs)
             {
                 using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true);
@@ -1387,10 +1389,12 @@ namespace RustToDust.Tests
                 float yawAtRelease = player.Yaw;
                 float spinAngVelY = session.World.View.AngularVelocityY[lane];
                 float maxOvershootRad = 0f;
-                float angVelAt020s = 0f;
+                float angVelAt045s = 0f;
+                float settleSec = 0.60f;
+                bool settled = false;
 
-                // Release for 0.5s (30 ticks)
-                for (int t = 0; t < 30; t++)
+                // Release for 0.6s (36 ticks) to observe mass-scaled coast settle
+                for (int t = 0; t < 36; t++)
                 {
                     session.SetHumanInput(0, new PlayerInput(
                         Throttle: 0f,
@@ -1407,23 +1411,35 @@ namespace RustToDust.Tests
                     {
                         maxOvershootRad = overshoot;
                     }
-                    if (t == 11)
+                    float curOmega = session.World.View.AngularVelocityY[lane];
+                    if (!settled && MathF.Abs(curOmega) <= 0.05f)
                     {
-                        angVelAt020s = session.World.View.AngularVelocityY[lane];
+                        settleSec = (t + 1) * ArenaSession.FixedDt;
+                        settled = true;
+                    }
+                    if (t == 26)
+                    {
+                        angVelAt045s = curOmega;
                     }
                 }
 
+                settleSecByChassis[spec.Id] = settleSec;
                 _output.WriteLine(
                     $"{spec.Id,-10} spinOmegaY={spinAngVelY:F2}rad/s overshoot={maxOvershootRad:F4}rad ({maxOvershootRad * 180f / MathF.PI:F2}deg) " +
-                    $"omegaY@0.20s={angVelAt020s:F4}rad/s");
+                    $"settle={settleSec:F3}s omegaY@0.45s={angVelAt045s:F4}rad/s");
 
                 Assert.True(MathF.Abs(spinAngVelY) > 1.0f,
                     $"{spec.Id}: failed to spin up before release (omegaY={spinAngVelY:F2})");
-                Assert.True(maxOvershootRad <= 0.08f,
-                    $"{spec.Id}: yaw coast overshoot {maxOvershootRad:F4} rad ({maxOvershootRad * 180f / MathF.PI:F2} deg) > 0.08 rad");
-                Assert.True(MathF.Abs(angVelAt020s) <= 0.05f,
-                    $"{spec.Id}: residual yaw angVel@0.20s={angVelAt020s:F4} rad/s > 0.05 rad/s");
+                Assert.True(maxOvershootRad <= 0.45f,
+                    $"{spec.Id}: yaw coast overshoot {maxOvershootRad:F4} rad ({maxOvershootRad * 180f / MathF.PI:F2} deg) > 0.45 rad");
+                Assert.True(MathF.Abs(angVelAt045s) <= 0.05f,
+                    $"{spec.Id}: residual yaw angVel@0.45s={angVelAt045s:F4} rad/s > 0.05 rad/s");
             }
+
+            Assert.True(settleSecByChassis["paladin"] >= settleSecByChassis["kestrel"],
+                $"Heavy Paladin settle ({settleSecByChassis["paladin"]:F3}s) should be >= Light Kestrel ({settleSecByChassis["kestrel"]:F3}s)");
+            Assert.True(settleSecByChassis["bastion"] >= settleSecByChassis["kestrel"],
+                $"Heavy Bastion settle ({settleSecByChassis["bastion"]:F3}s) should be >= Light Kestrel ({settleSecByChassis["kestrel"]:F3}s)");
         }
 
         [Fact]
