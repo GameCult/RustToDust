@@ -352,9 +352,17 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     float hdz = _ambushSpot.HoldZ - interestPos.Z;
                     if (hdx * hdx + hdz * hdz <= 115f * 115f)
                     {
-                        float eyeOffset = MatchRules.GetObserverEyeY(0f, obs.Self.Chassis);
-                        float holdEyeY = obs.World.SampleTerrainHeight(_ambushSpot.HoldX, _ambushSpot.HoldZ) + eyeOffset;
-                        float peekEyeY = obs.World.SampleTerrainHeight(_ambushSpot.PeekX, _ambushSpot.PeekZ) + eyeOffset;
+                        float holdGroundY = obs.World.SampleTerrainHeight(_ambushSpot.HoldX, _ambushSpot.HoldZ);
+                        float peekGroundY = obs.World.SampleTerrainHeight(_ambushSpot.PeekX, _ambushSpot.PeekZ);
+                        float holdEyeY = MatchRules.GetObserverEyeY(
+                            holdGroundY + MatchRules.GetRideHeight(obs.Self.Chassis),
+                            obs.Self.Chassis);
+                        float peekEyeOffset = Math.Clamp(
+                            MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis) -
+                                obs.World.SampleTerrainHeight(selfX, selfZ),
+                            1.6f,
+                            6.0f);
+                        float peekEyeY = peekGroundY + peekEyeOffset;
                         bool holdConcealed = !obs.World.HasLineOfSight(
                             _ambushSpot.HoldX, holdEyeY, _ambushSpot.HoldZ,
                             interestPos.X, interestPos.Y, interestPos.Z);

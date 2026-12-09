@@ -1227,6 +1227,164 @@ namespace RustToDust.Tests
             Assert.True(dec2.Throttle > 0.1f, $"Expected Exemplar to move toward newly planned concealed ambush spot (Throttle={dec2.Throttle:F2})");
         }
 
+        [Fact]
+        public void NeutralExemplar_VerifiedAmbushHold_HoldsBehindTallCover_AndReplansWhenFlankedOrHeadExposed()
+        {
+            static bool InBoxXz(float x, float z, float minX, float maxX, float minZ, float maxZ, float pad) =>
+                x >= minX - pad && x <= maxX + pad && z >= minZ - pad && z <= maxZ + pad;
+
+            static bool RayHitsBox3D(
+                float ax, float ay, float az,
+                float bx, float by, float bz,
+                float minX, float maxX, float minZ, float maxZ, float height)
+            {
+                for (int s = 1; s < 64; s++)
+                {
+                    float t = s / 64f;
+                    float x = ax + (bx - ax) * t;
+                    float y = ay + (by - ay) * t;
+                    float z = az + (bz - az) * t;
+                    if (y <= height && x >= minX && x <= maxX && z >= minZ && z <= maxZ)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            float wallAHeight = 12.0f;
+            bool wallBActive = false;
+            bool wallCActive = false;
+
+            // Wall A: primary cover in front of Exemplar (z in [246..254], x in [-12..12])
+            // Wall B: tall alternate cover (12m) for head-exposure replan (x in [-48..-32], z in [238..252])
+            // Wall C: tall flank cover (12m) offset off the Hold->(75,255) line for flanking-angle replan (x in [18..34], z in [214..234])
+            var world = new SyntheticWorldQuery
+            {
+                HeightFunc = (_, _) => 0f,
+                NormalFunc = (_, _) => (0f, 1f, 0f),
+                BlockedFunc = (x, z, pad) =>
+                    InBoxXz(x, z, -12f, 12f, 246f, 254f, pad) ||
+                    (wallBActive && InBoxXz(x, z, -48f, -32f, 238f, 252f, pad)) ||
+                    (wallCActive && InBoxXz(x, z, 18f, 34f, 214f, 234f, pad)),
+                LosFunc = (ax, ay, az, bx, by, bz) =>
+                    !RayHitsBox3D(ax, ay, az, bx, by, bz, -12f, 12f, 246f, 254f, wallAHeight) &&
+                    !(wallBActive && RayHitsBox3D(ax, ay, az, bx, by, bz, -48f, -32f, 238f, 252f, 12.0f)) &&
+                    !(wallCActive && RayHitsBox3D(ax, ay, az, bx, by, bz, 18f, 34f, 214f, 234f, 12.0f))
+            };
+
+            float rideY = MatchRules.GetRideHeight(Catalog.Raptor);
+            float trueHoldEyeY = MatchRules.GetObserverEyeY(rideY, Catalog.Raptor);
+            Assert.True(trueHoldEyeY > 7.5f, $"Expected Raptor true observer eye height > 7.5m, got {trueHoldEyeY:F2}m");
+
+            var ctx = new BotSpectatorContext(
+                Tier: SpectatorTier.Exemplar,
+                Stance: SpectatorStance.Neutral,
+                AssignedTargetContenderId: null,
+                HasTargetLos: false,
+                LastKnownTargetX: 0f,
+                LastKnownTargetY: 0f,
+                LastKnownTargetZ: 0f,
+                TimeSinceLastSeen: 99f,
+                PerimeterSlotX: 0f,
+                PerimeterSlotZ: 280f,
+                RingOffset: 20f,
+                AllowHeavyReplan: true);
+
+            // Phase A: Acquire a VERIFIED ambush spot behind 12m Wall A overlooking gunfire at (0, 195)
+            var startSelf = CreateSpectatorSelf(1046, new Vector3(0f, rideY, 260f), MathF.PI, Catalog.Raptor);
+            ReadOnlySpan<BotGunfirePing> gunfire1 = stackalloc BotGunfirePing[] { new(0f, 195f, 0.2f) };
+            var obsInit = new BotObservation
+            {
+                Self = startSelf,
+                GunfirePings = gunfire1,
+                Match = CreateMatchContext(ArenaMapKind.Desert, 260f) with { MatchTime = 10f },
+                World = world,
+                Spectator = ctx
+            };
+            Assert.True(BotTacticalQueries.TryFindStealthAmbushSpot(
+                in obsInit, new Vector3(0f, 2.4f, 195f), preferredAmbushRange: 68f, out StealthAmbushSpot verifiedSpot),
+                "Expected TryFindStealthAmbushSpot to find a verified spot behind 12m Wall A");
+
+            var brain = new SpectatorBrain(SpectatorTier.Exemplar, seed: 23);
+            brain.Reset(matchSeed: 23, slotId: 1046, squadId: 250, ArenaMapKind.Desert);
+            var decAcquire = brain.Decide(in obsInit);
+            Assert.False(decAcquire.Fire);
+
+            // Place Exemplar right at verifiedSpot.Hold facing (0, 147) so it settles into crouched hold
+            float holdAimYaw = MathF.Atan2(0f - verifiedSpot.HoldX, 147f - verifiedSpot.HoldZ);
+            var heldSelf = CreateSpectatorSelf(
+                1046,
+                new Vector3(verifiedSpot.HoldX, rideY, verifiedSpot.HoldZ),
+                holdAimYaw,
+                Catalog.Raptor);
+
+            // Phase A2: Gunfire shifts 48m (> 45m -> interestMoved=true) along the SAME concealed axis to (0, 147) (<= 115m).
+            // Behind 12m Wall A, trueHoldEyeY is still concealed and Peek still has open LOS -> MUST HOLD (Brake == true)!
+            ReadOnlySpan<BotGunfirePing> gunfire2 = stackalloc BotGunfirePing[] { new(0f, 147f, 0.2f) };
+            var obsHold = new BotObservation
+            {
+                Self = heldSelf,
+                GunfirePings = gunfire2,
+                Match = CreateMatchContext(ArenaMapKind.Desert, 260f) with { MatchTime = 11.5f },
+                World = world,
+                Spectator = ctx
+            };
+            var decHold = brain.Decide(in obsHold);
+            Assert.False(decHold.Fire);
+            Assert.True(decHold.Brake, "Verified ambush hold behind 12m cover with open peek lane must hold when shifted gunfire stays concealed");
+            Assert.Equal(0f, decHold.Throttle);
+
+            // Phase B1 (Head-exposure height test): Drop Wall A to 6.5m (would hide buggy ~4.86m eye height,
+            // but EXPOSES Raptor's true ~8.38m holdEyeY!) and enable tall 12m Wall B nearby for gunfire at (-30, 195).
+            wallAHeight = 6.5f;
+            wallBActive = true;
+            Assert.True(world.HasLineOfSight(verifiedSpot.HoldX, trueHoldEyeY, verifiedSpot.HoldZ, -30f, 2.4f, 195f),
+                "Sanity check: 6.5m Wall A must expose Raptor's true ~8.38m holdEyeY");
+            ReadOnlySpan<BotGunfirePing> gunfireExposed = stackalloc BotGunfirePing[] { new(-30f, 195f, 0.2f) };
+            var obsExposed = new BotObservation
+            {
+                Self = heldSelf,
+                GunfirePings = gunfireExposed,
+                Match = CreateMatchContext(ArenaMapKind.Desert, 260f) with { MatchTime = 13.0f },
+                World = world,
+                Spectator = ctx
+            };
+            var decExposed = brain.Decide(in obsExposed);
+            Assert.False(decExposed.Fire);
+            Assert.False(decExposed.Brake,
+                "Verified ambush hold whose true ~8.38m Raptor head is exposed over a 6.5m wall MUST replan instead of holding");
+            Assert.True(decExposed.Throttle > 0.1f,
+                $"Expected head-exposed Exemplar to move toward new tall cover (Throttle={decExposed.Throttle:F2})");
+
+            // Phase B2 (Flanking angle test): Fresh brain with tall 12m Wall A, then gunfire flanks from the side at (75, 255)
+            // within <= 115m with open LOS to Hold, while tall 12m Wall C provides valid flank cover.
+            wallAHeight = 12.0f;
+            wallBActive = false;
+            wallCActive = true;
+            var flankBrain = new SpectatorBrain(SpectatorTier.Exemplar, seed: 29);
+            flankBrain.Reset(matchSeed: 29, slotId: 1047, squadId: 250, ArenaMapKind.Desert);
+            _ = flankBrain.Decide(in obsInit);
+
+            Assert.True(world.HasLineOfSight(verifiedSpot.HoldX, trueHoldEyeY, verifiedSpot.HoldZ, 75f, 2.4f, 255f),
+                "Sanity check: flanking gunfire at (75, 255) must have open LOS to Wall A Hold");
+            ReadOnlySpan<BotGunfirePing> gunfireFlank = stackalloc BotGunfirePing[] { new(75f, 255f, 0.2f) };
+            var obsFlank = new BotObservation
+            {
+                Self = heldSelf,
+                GunfirePings = gunfireFlank,
+                Match = CreateMatchContext(ArenaMapKind.Desert, 260f) with { MatchTime = 12.0f },
+                World = world,
+                Spectator = ctx
+            };
+            var decFlank = flankBrain.Decide(in obsFlank);
+            Assert.False(decFlank.Fire);
+            Assert.False(decFlank.Brake,
+                "Verified ambush hold exposed by flanking gunfire within <= 115m MUST replan instead of holding");
+            Assert.True(decFlank.Throttle > 0.1f,
+                $"Expected flanked Exemplar to move toward new cover (Throttle={decFlank.Throttle:F2})");
+        }
+
         private static BotSelfState CreateSpectatorSelf(int id, Vector3 pos, float yaw, ChassisSpec chassis) =>
             new(
                 SlotId: id,
