@@ -61,7 +61,7 @@ public sealed class VehicleVisualInstance
 
     private sealed class CellPartBinding
     {
-        public required Node3D Pivot;
+        public Node3D? Pivot;
         public required ArrayMesh Mesh;
         public bool Detached;
         public float Scorch;
@@ -598,7 +598,13 @@ public sealed class VehicleVisualInstance
     public void SyncDamageAndHeat(ChassisGrid grid, DebrisSystem debris, Vector3 vehicleVelocity)
     {
         long t0 = RustToDust.Ymir.ArenaSession.PerfEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-        Vector3 blastOrigin = Root.IsInsideTree() ? Root.GlobalPosition : Root.Position;
+        if (!GodotObject.IsInstanceValid(Root) || !GodotObject.IsInstanceValid(ModelRoot))
+        {
+            return;
+        }
+        bool rootInTree = Root.IsInsideTree();
+        bool modelInTree = ModelRoot.IsInsideTree();
+        Vector3 blastOrigin = rootInTree ? Root.GlobalPosition : Root.Position;
 
         float scorchSum = 0f;
         float maxHeat = 0f;
@@ -625,13 +631,18 @@ public sealed class VehicleVisualInstance
                 for (int i = 0; i < parts.Count; i++)
                 {
                     var pb = parts[i];
-                    if (!pb.Detached && GodotObject.IsInstanceValid(pb.Pivot))
+                    if (!pb.Detached)
                     {
                         pb.Detached = true;
-                        Transform3D worldXf = pb.Pivot.IsInsideTree()
-                            ? pb.Pivot.GlobalTransform
-                            : ComputeWorldTransformFallback(pb.Pivot);
-                        debris.SpawnDetachedPart(pb.Mesh, worldXf, blastOrigin, vehicleVelocity, _roleIndex, impulseScale: 1.0f, applyScorch: true);
+                        Node3D? pivot = pb.Pivot;
+                        pb.Pivot = null;
+                        if (pivot is not null && GodotObject.IsInstanceValid(pivot))
+                        {
+                            Transform3D worldXf = modelInTree
+                                ? pivot.GlobalTransform
+                                : ComputeWorldTransformFallback(pivot);
+                            debris.SpawnDetachedPart(pb.Mesh, worldXf, blastOrigin, vehicleVelocity, _roleIndex, impulseScale: 1.0f, applyScorch: true);
+                        }
                     }
                 }
                 continue;
@@ -664,22 +675,22 @@ public sealed class VehicleVisualInstance
             {
                 _shearedHardpoints.Add(bh.Spec.Id);
                 _hasAnyStrippedCell = true;
-                if (bh.GearNode is not null && GodotObject.IsInstanceValid(bh.GearNode))
+                ModularWeaponPartBinding[]? modParts = bh.ModularParts;
+                float mfgRole = bh.ManufacturerRoleIndex;
+                ArrayMesh? gearMesh = bh.GearMesh;
+                Node3D? sheared = bh.GearNode;
+                bh.GearNode = null;
+                bh.GearMesh = null;
+                bh.GearTemplate = null;
+                bh.ModularParts = null;
+                bh.ManufacturerRoleIndex = 0f;
+                bh.MountedModuleId = null;
+                bh.HeatGlow = 0f;
+                if (sheared is not null && GodotObject.IsInstanceValid(sheared))
                 {
-                    Transform3D worldXf = bh.GearNode.IsInsideTree()
-                        ? bh.GearNode.GlobalTransform
-                        : ComputeWorldTransformFallback(bh.GearNode);
-                    ModularWeaponPartBinding[]? modParts = bh.ModularParts;
-                    float mfgRole = bh.ManufacturerRoleIndex;
-                    ArrayMesh? gearMesh = bh.GearMesh;
-                    Node3D sheared = bh.GearNode;
-                    bh.GearNode = null;
-                    bh.GearMesh = null;
-                    bh.GearTemplate = null;
-                    bh.ModularParts = null;
-                    bh.ManufacturerRoleIndex = 0f;
-                    bh.MountedModuleId = null;
-                    bh.HeatGlow = 0f;
+                    Transform3D worldXf = modelInTree
+                        ? sheared.GlobalTransform
+                        : ComputeWorldTransformFallback(sheared);
                     sheared.GetParent()?.RemoveChild(sheared);
                     sheared.QueueFree();
 
@@ -734,12 +745,13 @@ public sealed class VehicleVisualInstance
 
     public void SubmitToPool(MultiMeshPartPool pool)
     {
-        if (!Root.Visible)
+        if (!GodotObject.IsInstanceValid(Root) || !GodotObject.IsInstanceValid(ModelRoot) || !Root.Visible)
         {
             return;
         }
 
-        Transform3D modelWorld = ModelRoot.IsInsideTree() ? ModelRoot.GlobalTransform : Root.Transform * ModelRoot.Transform;
+        bool modelInTree = ModelRoot.IsInsideTree();
+        Transform3D modelWorld = modelInTree ? ModelRoot.GlobalTransform : Root.Transform * ModelRoot.Transform;
 
         if (_role == VehicleVisualRole.SalvageDrop)
         {
@@ -754,40 +766,38 @@ public sealed class VehicleVisualInstance
             return;
         }
 
+        Color hullCustom = new(_hullScorch, _hullHeatGlow, _roleIndex, 1f);
         for (int i = 0; i < _staticParts.Count; i++)
         {
             var sp = _staticParts[i];
-            if (!GodotObject.IsInstanceValid(sp.Pivot))
-            {
-                continue;
-            }
             Transform3D xf = ReferenceEquals(sp.Pivot, ModelRoot)
                 ? modelWorld
-                : (sp.Pivot.IsInsideTree() ? sp.Pivot.GlobalTransform : ComputeWorldTransformFallback(sp.Pivot));
-            pool.Submit(sp.Mesh, in xf, new Color(_hullScorch, _hullHeatGlow, _roleIndex, 1f), _castShadows);
+                : (modelInTree ? sp.Pivot.GlobalTransform : ComputeWorldTransformFallback(sp.Pivot));
+            pool.Submit(sp.Mesh, in xf, in hullCustom, _castShadows);
         }
 
         for (int i = 0; i < _allCellParts.Count; i++)
         {
             var pb = _allCellParts[i];
-            if (pb.Detached || !GodotObject.IsInstanceValid(pb.Pivot))
+            if (pb.Detached || pb.Pivot is null)
             {
                 continue;
             }
             Transform3D xf = ReferenceEquals(pb.Pivot, ModelRoot)
                 ? modelWorld
-                : (pb.Pivot.IsInsideTree() ? pb.Pivot.GlobalTransform : ComputeWorldTransformFallback(pb.Pivot));
+                : (modelInTree ? pb.Pivot.GlobalTransform : ComputeWorldTransformFallback(pb.Pivot));
             pool.Submit(pb.Mesh, in xf, new Color(pb.Scorch, pb.HeatGlow, _roleIndex, 1f), wantsShadow: false);
         }
 
         for (int i = 0; i < _hardpointList.Count; i++)
         {
             var bh = _hardpointList[i];
-            if (bh.GearNode is null || !GodotObject.IsInstanceValid(bh.GearNode))
+            Node3D? gearNode = bh.GearNode;
+            if (gearNode is null)
             {
                 continue;
             }
-            Transform3D xf = bh.GearNode.IsInsideTree() ? bh.GearNode.GlobalTransform : ComputeWorldTransformFallback(bh.GearNode);
+            Transform3D xf = modelInTree ? gearNode.GlobalTransform : ComputeWorldTransformFallback(gearNode);
             if (bh.ModularParts is { } modParts)
             {
                 Color custom = new(0f, bh.HeatGlow, bh.ManufacturerRoleIndex, 1f);
@@ -1070,7 +1080,7 @@ public sealed class VehicleVisualInstance
         for (int i = 0; i < _allCellParts.Count; i++)
         {
             var pb = _allCellParts[i];
-            if (!pb.Detached)
+            if (!pb.Detached && pb.Pivot is not null)
             {
                 AccumulateMeshMinMaxY(pb.Mesh, ComputeRelativeTransform(pb.Pivot, Root), out _, out float cyMax);
                 if (cyMax > maxY) maxY = cyMax;
@@ -1132,7 +1142,7 @@ public sealed class VehicleVisualInstance
         for (int i = 0; i < _allCellParts.Count; i++)
         {
             var pb = _allCellParts[i];
-            if (!pb.Detached)
+            if (!pb.Detached && pb.Pivot is not null)
             {
                 Transform3D xf = baseXf * ComputeRelativeTransform(pb.Pivot, relTarget);
                 AccumulateMeshMinMaxY(pb.Mesh, xf, out float cyMin, out _);
