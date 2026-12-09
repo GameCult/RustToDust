@@ -64,6 +64,9 @@ namespace RustToDust.Net
         private readonly Socket _socket;
         private readonly CultNetRudpSocketTransportConnection _conn;
         private readonly string _callsign;
+        private readonly CosmeticLoadout _requestedCosmetics;
+        private readonly ulong _packedRequestedCosmetics;
+        private readonly CosmeticAuthCredentials? _authCredentials;
         private readonly List<BufferedInput> _unackedInputs = new(MaxUnackedInputs);
         private readonly bool[] _contenderVisible = new bool[MatchState.ContenderCount];
         private readonly bool[] _spectatorVisible = new bool[SpectatorRing.DefaultSpectatorCount];
@@ -139,10 +142,15 @@ namespace RustToDust.Net
         public RemoteArenaSession(
             IPEndPoint serverEndPoint,
             string callsign = "Pilot",
-            Guid reconnectToken = default)
+            Guid reconnectToken = default,
+            CosmeticLoadout? requestedCosmetics = null,
+            CosmeticAuthCredentials? authCredentials = null)
         {
             _callsign = string.IsNullOrWhiteSpace(callsign) ? "Pilot" : callsign.Trim();
             _reconnectToken = reconnectToken;
+            _requestedCosmetics = CosmeticCatalog.Sanitize(requestedCosmetics);
+            _packedRequestedCosmetics = CosmeticCatalog.PackWire(_requestedCosmetics);
+            _authCredentials = authCredentials;
 
             for (int i = 0; i < _contenderTimeline.Length; i++) _contenderTimeline[i] = new List<PoseSample>(16);
             for (int i = 0; i < _spectatorTimeline.Length; i++) _spectatorTimeline[i] = new List<PoseSample>(16);
@@ -176,6 +184,8 @@ namespace RustToDust.Net
 
         public Func<byte[], bool>? DebugInboundLatestDropFilter { get; set; }
         public void DebugInjectInboundLatestPayload(ReadOnlySpan<byte> payload) => HandleLatestFrame(payload);
+        internal Action<JoinChallengeMsg, byte[], byte[]>? DebugOnJoinChallengeAnswered { get; set; }
+        internal Func<JoinChallengeMsg, (JoinChallengeMsg Echo, byte[] TokenBytes, byte[] PopSignature)>? DebugOverrideChallengeResponse { get; set; }
         public Guid ReconnectToken => _reconnectToken;
         public bool IsJoined => _joined;
         public uint LastSnapshotSeq => _lastSnapshotSeq;
@@ -903,10 +913,13 @@ namespace RustToDust.Net
             if (_conn.Connected && !_joinSent)
             {
                 _joinSent = true;
+                bool hasToken = _authCredentials is { HasToken: true };
                 SendSchemaMessage(new JoinReqMsg
                 {
                     Callsign = _callsign,
-                    ReconnectToken = _reconnectToken
+                    ReconnectToken = _reconnectToken,
+                    PackedRequestedCosmetics = _packedRequestedCosmetics,
+                    RequestCosmeticChallenge = hasToken
                 });
             }
 
@@ -1013,6 +1026,40 @@ namespace RustToDust.Net
 
             switch (msg)
             {
+                case JoinChallengeMsg challenge:
+                    if (!_joined &&
+                        _authCredentials is { HasToken: true } creds &&
+                        challenge.ServerNonce is { Length: CosmeticEntitlementVerifier.ChallengeNonceLength })
+                    {
+                        JoinChallengeMsg echo;
+                        byte[] tokenBytes;
+                        byte[] popSig;
+                        if (DebugOverrideChallengeResponse is not null)
+                        {
+                            (echo, tokenBytes, popSig) = DebugOverrideChallengeResponse(challenge);
+                        }
+                        else
+                        {
+                            echo = challenge;
+                            tokenBytes = creds.RawTokenBytes!;
+                            popSig = CosmeticEntitlementVerifier.SignPopChallenge(
+                                challenge,
+                                tokenBytes,
+                                creds.DevicePrivateKeySeed);
+                        }
+                        DebugOnJoinChallengeAnswered?.Invoke(echo, tokenBytes, popSig);
+                        SendSchemaMessage(new JoinReqMsg
+                        {
+                            Callsign = _callsign,
+                            ReconnectToken = _reconnectToken,
+                            PackedRequestedCosmetics = _packedRequestedCosmetics,
+                            RequestCosmeticChallenge = true,
+                            EntitlementTokenBytes = tokenBytes,
+                            ChallengePopSignature = popSig,
+                            ChallengeEcho = echo
+                        });
+                    }
+                    break;
                 case JoinAcceptedMsg accepted:
                     _reconnectToken = accepted.ReconnectToken;
                     _localContenderId = accepted.AssignedContenderId;
@@ -1080,6 +1127,7 @@ namespace RustToDust.Net
                     var c = _viewState.Contenders[slot.SlotId];
                     c.IsHuman = slot.IsHuman;
                     c.SquadId = slot.SquadId;
+                    c.Cosmetics = CosmeticCatalog.UnpackWire(slot.PackedCosmetics);
                     if (!string.IsNullOrWhiteSpace(slot.Callsign))
                     {
                         c.Name = slot.Callsign;
@@ -2836,6 +2884,7 @@ namespace RustToDust.Net
             }
             c.LoadoutVersion = cl.LoadoutVersion;
             c.ChainFireGroupMask = WeaponGroupRules.SanitizeGroupMask(cl.ChainFireGroupMask);
+            c.Cosmetics = CosmeticCatalog.UnpackWire(cl.PackedCosmetics);
             c.Grid.ApplyReplicatedLoadout(
                 spec,
                 cl.CoreHp,

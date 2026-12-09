@@ -19,7 +19,10 @@ namespace RustToDust.Net
             bool startInLobby = false,
             string serverName = "Rust to Dust",
             int minHumansToStart = 1,
-            byte squadSize = 1)
+            byte squadSize = 1,
+            bool allowAllCosmetics = true,
+            IReadOnlyDictionary<string, byte[]>? trustedIssuerPublicKeys = null,
+            CosmeticLoadout? hostCosmetics = null)
         {
             _host = new ServerMatchHost(
                 bindAddress,
@@ -33,7 +36,10 @@ namespace RustToDust.Net
                 startInLobby: startInLobby,
                 serverName: serverName,
                 minHumansToStart: minHumansToStart,
-                squadSize: squadSize);
+                squadSize: squadSize,
+                allowAllCosmetics: allowAllCosmetics,
+                trustedIssuerPublicKeys: trustedIssuerPublicKeys,
+                hostCosmetics: hostCosmetics);
         }
 
         public ServerMatchHost Host => _host;

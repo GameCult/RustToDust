@@ -620,7 +620,8 @@ namespace RustToDust.Ymir
                 ArmorBytes = c.Grid.QuantizeArmorBytes(),
                 Mounted = mounted,
                 CargoIds = cargo,
-                ChainFireGroupMask = c.ChainFireGroupMask
+                ChainFireGroupMask = c.ChainFireGroupMask,
+                PackedCosmetics = CosmeticCatalog.PackWire(c.Cosmetics)
             };
         }
 

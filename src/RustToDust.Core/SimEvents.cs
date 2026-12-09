@@ -227,6 +227,7 @@ namespace RustToDust.Core
         [Key(6)] public List<MountedSlotDto> Mounted { get; set; } = new();
         [Key(7)] public List<string>? CargoIds { get; set; }
         [Key(8)] public byte ChainFireGroupMask { get; set; }
+        [Key(9)] public ulong PackedCosmetics { get; set; }
     }
 
     [MessagePackObject]
@@ -375,6 +376,7 @@ namespace RustToDust.Core
         [Key(2)] public bool IsHuman { get; set; }
         [Key(3)] public bool IsReady { get; set; }
         [Key(4)] public byte SquadId { get; set; }
+        [Key(5)] public ulong PackedCosmetics { get; set; }
     }
 
     [MessagePackObject]
@@ -428,8 +430,19 @@ namespace RustToDust.Core
     [Union(15, typeof(RepairArenaCmdMsg))]
     [Union(16, typeof(SetWeaponGroupsCmdMsg))]
     [Union(17, typeof(SetWeatherModeCmdMsg))]
+    [Union(18, typeof(JoinChallengeMsg))]
     public interface ISchemaWireMessage
     {
+    }
+
+    [MessagePackObject]
+    public sealed class JoinChallengeMsg : ISchemaWireMessage
+    {
+        [Key(0)] public byte[] ServerNonce { get; set; } = Array.Empty<byte>();
+        [Key(1)] public uint PeerSessionSalt { get; set; }
+        [Key(2)] public uint MatchGeneration { get; set; }
+        [Key(3)] public long ChallengeExpiresUnix { get; set; }
+        [Key(4)] public byte[] ChallengeMac { get; set; } = Array.Empty<byte>();
     }
 
     [MessagePackObject]
@@ -440,6 +453,11 @@ namespace RustToDust.Core
         [Key(0)] public string Callsign { get; set; } = string.Empty;
         [Key(1)] public Guid ReconnectToken { get; set; }
         [Key(2)] public string ClientVersion { get; set; } = CurrentClientVersion;
+        [Key(3)] public ulong PackedRequestedCosmetics { get; set; }
+        [Key(4)] public bool RequestCosmeticChallenge { get; set; }
+        [Key(5)] public byte[]? EntitlementTokenBytes { get; set; }
+        [Key(6)] public byte[]? ChallengePopSignature { get; set; }
+        [Key(7)] public JoinChallengeMsg? ChallengeEcho { get; set; }
     }
 
     [MessagePackObject]

@@ -12,6 +12,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\RustToDust.Core\RustToDust.Core.csproj" />
     <ProjectReference Include="..\RustToDust.ArenaBots\RustToDust.ArenaBots.csproj" />
     <ProjectReference Include="..\RustToDust.Ymir\RustToDust.Ymir.csproj" />

@@ -253,6 +253,73 @@ namespace RustToDust.Core
             };
         }
 
+        /// <summary>
+        /// Packs all 4 cosmetic slots into a single compact 64-bit wire value
+        /// (<c>Livery | (Dorsal &lt;&lt; 16) | (Shoulder &lt;&lt; 32) | (Pod &lt;&lt; 48)</c>).
+        /// Invalid or cross-slot IDs pack as <c>0</c>; stock/empty loadouts pack as <c>0UL</c>.
+        /// </summary>
+        public static ulong PackWire(CosmeticLoadout? loadout)
+        {
+            if (loadout is null || loadout.IsEmpty)
+            {
+                return 0UL;
+            }
+
+            ushort livery = TryGetForSlot(loadout.LiveryId, CosmeticSlot.Livery, out CosmeticDef lDef) ? lDef.ShortId : (ushort)0;
+            ushort dorsal = TryGetForSlot(loadout.DorsalBoltOnId, CosmeticSlot.DorsalBoltOn, out CosmeticDef dDef) ? dDef.ShortId : (ushort)0;
+            ushort shoulder = TryGetForSlot(loadout.ShoulderBoltOnId, CosmeticSlot.ShoulderBoltOn, out CosmeticDef sDef) ? sDef.ShortId : (ushort)0;
+            ushort pod = TryGetForSlot(loadout.PodAccentId, CosmeticSlot.PodAccent, out CosmeticDef pDef) ? pDef.ShortId : (ushort)0;
+
+            return (ulong)livery
+                | ((ulong)dorsal << 16)
+                | ((ulong)shoulder << 32)
+                | ((ulong)pod << 48);
+        }
+
+        /// <summary>
+        /// Unpacks a 64-bit wire cosmetic value through <see cref="ByShortId"/>, enforcing slot affinity
+        /// and silently dropping unknown or cross-slot IDs. Returns <see cref="CosmeticLoadout.Default"/> for <c>0UL</c>.
+        /// </summary>
+        public static CosmeticLoadout UnpackWire(ulong packed)
+        {
+            if (packed == 0UL)
+            {
+                return CosmeticLoadout.Default;
+            }
+
+            string livery = UnpackWireSlot((ushort)(packed & 0xFFFFUL), CosmeticSlot.Livery);
+            string dorsal = UnpackWireSlot((ushort)((packed >> 16) & 0xFFFFUL), CosmeticSlot.DorsalBoltOn);
+            string shoulder = UnpackWireSlot((ushort)((packed >> 32) & 0xFFFFUL), CosmeticSlot.ShoulderBoltOn);
+            string pod = UnpackWireSlot((ushort)((packed >> 48) & 0xFFFFUL), CosmeticSlot.PodAccent);
+
+            if (string.IsNullOrEmpty(livery) &&
+                string.IsNullOrEmpty(dorsal) &&
+                string.IsNullOrEmpty(shoulder) &&
+                string.IsNullOrEmpty(pod))
+            {
+                return CosmeticLoadout.Default;
+            }
+
+            return new CosmeticLoadout
+            {
+                LiveryId = livery,
+                DorsalBoltOnId = dorsal,
+                ShoulderBoltOnId = shoulder,
+                PodAccentId = pod
+            };
+        }
+
+        private static string UnpackWireSlot(ushort shortId, CosmeticSlot expectedSlot)
+        {
+            if (shortId != 0 &&
+                ByShortId.TryGetValue(shortId, out CosmeticDef? def) &&
+                def.Slot == expectedSlot)
+            {
+                return def.Id;
+            }
+            return string.Empty;
+        }
+
         public static float ResolveHullRoleIndex(CosmeticLoadout? loadout, float fallbackRoleIndex)
         {
             if (loadout is not null &&

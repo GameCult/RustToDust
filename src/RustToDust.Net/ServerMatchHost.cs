@@ -4,6 +4,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Numerics;
+using System.Security.Cryptography;
 using GameCult.Mesh;
 using GameCult.Networking;
 using RustToDust.ArenaBots.Contracts;
@@ -29,6 +30,10 @@ namespace RustToDust.Net
             public Guid ReconnectToken;
             public int AssignedContenderId;
             public string Callsign = string.Empty;
+            public string? VerifiedAccountId;
+            public IReadOnlySet<ushort> VerifiedSkuIds = CosmeticEntitlementVerifier.EmptySkuSet;
+            public CosmeticLoadout RequestedCosmetics = CosmeticLoadout.Default;
+            public CosmeticLoadout ApprovedCosmetics = CosmeticLoadout.Default;
             public long LastHeardUtcMs;
             public uint LastAcceptedInputSeq;
             public uint LastEchoSendMs;
@@ -94,10 +99,16 @@ namespace RustToDust.Net
         private readonly byte[] _udpPeekBuf = new byte[65535];
         private readonly BotDifficultyTier _botTier;
         private readonly string[] _assignedBotIds = new string[MatchState.ContenderCount];
+        private readonly bool _allowAllCosmetics;
+        private readonly IReadOnlyDictionary<string, byte[]> _trustedIssuerPublicKeys;
+        private readonly byte[] _challengeHmacKey = RandomNumberGenerator.GetBytes(CosmeticEntitlementVerifier.ChallengeHmacKeyLength);
 
         private ArenaSession _session;
         private byte _squadSize;
         private string _hostCallsign = "Host";
+        private CosmeticLoadout _hostRequestedCosmetics = CosmeticLoadout.Default;
+        private CosmeticLoadout _hostApprovedCosmetics = CosmeticLoadout.Default;
+        private IReadOnlySet<ushort> _hostVerifiedSkuIds = CosmeticEntitlementVerifier.EmptySkuSet;
         private uint _matchGeneration = 1;
         private uint _simTick;
         private uint _snapshotSeq;
@@ -131,9 +142,14 @@ namespace RustToDust.Net
             string? scarFilePath = null,
             bool persistScars = false,
             bool repairScarsOnStart = false,
-            BotDifficultyTier botTier = BotDifficultyTier.Mixed)
+            BotDifficultyTier botTier = BotDifficultyTier.Mixed,
+            bool allowAllCosmetics = false,
+            IReadOnlyDictionary<string, byte[]>? trustedIssuerPublicKeys = null,
+            CosmeticLoadout? hostCosmetics = null)
         {
             _botTier = botTier;
+            _allowAllCosmetics = allowAllCosmetics;
+            _trustedIssuerPublicKeys = CopyTrustedIssuerKeys(trustedIssuerPublicKeys ?? CosmeticTrustedKeys.DefaultKeys);
             _maxHumans = Math.Clamp(maxHumans, 1, MatchState.ContenderCount);
             _autoRestartSec = autoRestartSec;
             _allowClientReset = allowClientReset;
@@ -204,9 +220,25 @@ namespace RustToDust.Net
             if (hostContenderId.HasValue)
             {
                 _session.SetHumanSlot(hostContenderId.Value, true, "Host");
+                SetHostCosmeticsInternal(hostCosmetics, broadcastLobby: false);
             }
             ApplyConfiguredWeatherToSession(emitEvent: false);
             InitLobbyMetadata(_session);
+        }
+
+        private static IReadOnlyDictionary<string, byte[]> CopyTrustedIssuerKeys(IReadOnlyDictionary<string, byte[]> source)
+        {
+            var copy = new Dictionary<string, byte[]>(source.Count, StringComparer.Ordinal);
+            foreach (var kv in source)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value is { Length: CosmeticEntitlementVerifier.PublicKeyLength })
+                {
+                    byte[] keyBytes = new byte[CosmeticEntitlementVerifier.PublicKeyLength];
+                    Buffer.BlockCopy(kv.Value, 0, keyBytes, 0, CosmeticEntitlementVerifier.PublicKeyLength);
+                    copy[kv.Key.Trim()] = keyBytes;
+                }
+            }
+            return copy;
         }
 
         public WeatherMode ConfiguredWeatherMode => _configuredWeatherMode;
@@ -298,6 +330,10 @@ namespace RustToDust.Net
         public string ServerName => _serverName;
         public int MaxHumans => _maxHumans;
         public int ConnectedHumanCount => _peersByEndpoint.Count + (_hostContenderId.HasValue ? 1 : 0);
+        internal int RemotePeerCount => _peersByEndpoint.Count;
+        public bool AllowAllCosmetics => _allowAllCosmetics;
+        public int TrustedIssuerKeyCount => _trustedIssuerPublicKeys.Count;
+        public CosmeticLoadout HostApprovedCosmetics => _hostApprovedCosmetics;
         public bool AcceptingJoin => ConnectedHumanCount < _maxHumans && (_session.State.Phase == MatchPhase.Lobby || _session.State.Phase == MatchPhase.Active);
         public long TransportPacketsDropped => _server.Stats.PacketsDropped;
         public CultNetTransportStats TransportStats => _server.Stats;
@@ -309,6 +345,40 @@ namespace RustToDust.Net
             if (_hostContenderId.HasValue)
             {
                 _session.SetHumanInput(_hostContenderId.Value, input);
+            }
+        }
+
+        /// <summary>
+        /// Authoritative setter for the local listen-host contender's cosmetics.
+        /// Applies policy (<see cref="AllowAllCosmetics"/> vs verified SKU set), persists across
+        /// <see cref="ResetMatch(int, ArenaMapKind, bool, bool)"/>, bumps <c>LoadoutVersion</c>, and refreshes lobby state.
+        /// </summary>
+        public void SetHostCosmetics(CosmeticLoadout? cosmetics) =>
+            SetHostCosmeticsInternal(cosmetics, broadcastLobby: true);
+
+        private void SetHostCosmeticsInternal(CosmeticLoadout? cosmetics, bool broadcastLobby)
+        {
+            CosmeticLoadout sanitized = CosmeticCatalog.Sanitize(cosmetics);
+            _hostRequestedCosmetics = sanitized;
+            _hostApprovedCosmetics = _allowAllCosmetics
+                ? sanitized
+                : CosmeticEntitlementVerifier.StripToVerified(sanitized, _hostVerifiedSkuIds);
+
+            if (_hostContenderId.HasValue &&
+                _hostContenderId.Value >= 0 &&
+                _hostContenderId.Value < _session.State.Contenders.Count)
+            {
+                var c = _session.State.Contenders[_hostContenderId.Value];
+                if (!Equals(c.Cosmetics, _hostApprovedCosmetics))
+                {
+                    c.Cosmetics = _hostApprovedCosmetics;
+                    c.LoadoutVersion++;
+                }
+            }
+
+            if (broadcastLobby && _session.State.Phase == MatchPhase.Lobby)
+            {
+                BroadcastLobbySnapshot();
             }
         }
 
@@ -452,6 +522,10 @@ namespace RustToDust.Net
             if (_hostContenderId.HasValue)
             {
                 _session.SetHumanSlot(_hostContenderId.Value, true, _hostCallsign);
+                if (_hostContenderId.Value >= 0 && _hostContenderId.Value < _session.State.Contenders.Count)
+                {
+                    _session.State.Contenders[_hostContenderId.Value].Cosmetics = _hostApprovedCosmetics;
+                }
             }
             ApplyConfiguredWeatherToSession(emitEvent: false);
             InitLobbyMetadata(_session);
@@ -464,6 +538,10 @@ namespace RustToDust.Net
                 peer.LastInteractSeq = 0;
                 peer.LastTargetOpSeq = 0;
                 _session.SetHumanSlot(slot, true, peer.Callsign);
+                if (slot >= 0 && slot < _session.State.Contenders.Count)
+                {
+                    _session.State.Contenders[slot].Cosmetics = peer.ApprovedCosmetics;
+                }
                 _reconnectTokens[peer.ReconnectToken] = (slot, peer.Callsign);
             }
 
@@ -704,13 +782,17 @@ namespace RustToDust.Net
             for (int i = 0; i < lobby.Slots.Length; i++)
             {
                 var s = lobby.Slots[i];
+                ulong packedCosmetics = s.IsHuman && s.SlotId >= 0 && s.SlotId < _session.State.Contenders.Count
+                    ? CosmeticCatalog.PackWire(_session.State.Contenders[s.SlotId].Cosmetics)
+                    : 0UL;
                 dto.Slots.Add(new LobbySlotDto
                 {
                     SlotId = s.SlotId,
                     Callsign = s.Callsign,
                     IsHuman = s.IsHuman,
                     IsReady = s.IsReady,
-                    SquadId = s.SquadId
+                    SquadId = s.SquadId,
+                    PackedCosmetics = packedCosmetics
                 });
             }
             return dto;
@@ -1179,9 +1261,63 @@ namespace RustToDust.Net
                 return;
             }
 
+            CosmeticLoadout requestedCosmetics = CosmeticCatalog.UnpackWire(join.PackedRequestedCosmetics);
+            CosmeticLoadout approvedCosmetics = CosmeticLoadout.Default;
+            string? verifiedAccountId = null;
+            IReadOnlySet<ushort> verifiedSkuIds = CosmeticEntitlementVerifier.EmptySkuSet;
+
+            if (_allowAllCosmetics)
+            {
+                approvedCosmetics = requestedCosmetics;
+            }
+            else if (join.ChallengeEcho is null && join.RequestCosmeticChallenge)
+            {
+                // Stateless anti-replay PoP challenge (0 pending-peer heap allocations).
+                long nowUtcSec = nowUtcMs >= 0 ? nowUtcMs / 1000 : 0;
+                JoinChallengeMsg challenge = CosmeticEntitlementVerifier.IssueChallenge(
+                    _challengeHmacKey,
+                    epKey,
+                    _matchGeneration,
+                    nowUtcSec);
+                SendSchemaRaw(transportPeer, challenge);
+                return;
+            }
+            else if (join.ChallengeEcho is not null)
+            {
+                long nowUtcSec = nowUtcMs >= 0 ? nowUtcMs / 1000 : 0;
+                CosmeticVerificationResult ver = CosmeticEntitlementVerifier.VerifyTokenAndPop(
+                    _challengeHmacKey,
+                    epKey,
+                    _matchGeneration,
+                    nowUtcSec,
+                    _trustedIssuerPublicKeys,
+                    join.ChallengeEcho,
+                    join.EntitlementTokenBytes,
+                    join.ChallengePopSignature);
+                if (ver.IsValid)
+                {
+                    verifiedAccountId = ver.AccountId;
+                    verifiedSkuIds = ver.VerifiedSkuIds;
+                    approvedCosmetics = CosmeticEntitlementVerifier.StripToVerified(requestedCosmetics, verifiedSkuIds);
+                }
+                else
+                {
+                    LogMessage?.Invoke($"[tick {_simTick}] Cosmetic entitlement verification failed for '{callsign}' ({epKey}): {ver.FailureReason}; stripping cosmetics to stock.");
+                    approvedCosmetics = CosmeticLoadout.Default;
+                }
+            }
+            else if (join.EntitlementTokenBytes is { Length: > 0 })
+            {
+                LogMessage?.Invoke($"[tick {_simTick}] Unchallenged cosmetic entitlement token from '{callsign}' ({epKey}); stripping cosmetics to stock.");
+                approvedCosmetics = CosmeticLoadout.Default;
+            }
+
             Guid token = join.ReconnectToken != Guid.Empty ? join.ReconnectToken : Guid.NewGuid();
             _reconnectTokens[token] = (slotId, callsign);
             _session.SetHumanSlot(slotId, true, callsign);
+            var joinedContender = _session.State.Contenders[slotId];
+            joinedContender.Cosmetics = approvedCosmetics;
+            joinedContender.LoadoutVersion++;
 
             var peer = new ConnectedPeer
             {
@@ -1191,6 +1327,10 @@ namespace RustToDust.Net
                 ReconnectToken = token,
                 AssignedContenderId = slotId,
                 Callsign = callsign,
+                VerifiedAccountId = verifiedAccountId,
+                VerifiedSkuIds = verifiedSkuIds,
+                RequestedCosmetics = requestedCosmetics,
+                ApprovedCosmetics = approvedCosmetics,
                 LastHeardUtcMs = nowUtcMs
             };
             InitPeerTrackers(peer);
@@ -1319,6 +1459,8 @@ namespace RustToDust.Net
             {
                 _session.SetHumanSlot(slot, false);
                 var c = _session.State.Contenders[slot];
+                c.Cosmetics = CosmeticLoadout.Default;
+                c.LoadoutVersion++;
                 _stepEvents.Add(new EntitySlotControlEvent
                 {
                     ContenderId = slot,
@@ -1522,6 +1664,7 @@ namespace RustToDust.Net
                 }
 
                 var filtered = new List<ISimEvent>(_stepEvents.Count);
+                uint forceLoadoutSyncMask = 0;
                 for (int i = 0; i < _session.State.GroundDrops.Count; i++)
                 {
                     var d = _session.State.GroundDrops[i];
@@ -1702,6 +1845,17 @@ namespace RustToDust.Net
                                             _session.IsEntityInPeerPvs(obsId, true, dpe.ContenderId)) ||
                                            _session.IsPointInPeerPvs(obsId, dpe.X, dpe.Y + 2.0f, dpe.Z);
 
+                            if (inPvs &&
+                                dpe.PodKind == (byte)OrbitalPodKind.Contender &&
+                                dpe.ContenderId >= 0 &&
+                                dpe.ContenderId < 32 &&
+                                (kind == DropPodEventKind.PodLaunched ||
+                                 kind == DropPodEventKind.PodRetroBurnStart ||
+                                 kind == DropPodEventKind.PodTouchdownBlowPetals))
+                            {
+                                forceLoadoutSyncMask |= (1u << dpe.ContenderId);
+                            }
+
                             if (kind == DropPodEventKind.PodLaunched)
                             {
                                 if (inPvs)
@@ -1847,11 +2001,12 @@ namespace RustToDust.Net
                     }
                 }
 
-                // Sync any PVS-visible contender (including local player!) whose loadout/damage version still differs
+                // Sync any PVS-visible contender (including local player and descending contender pods) whose loadout/damage version still differs
                 for (int i = 0; i < _session.State.Contenders.Count; i++)
                 {
                     ref var tracker = ref peer.ContenderTrackers[i];
-                    if (!tracker.InPvs) continue;
+                    bool forcePodSync = i < 32 && (forceLoadoutSyncMask & (1u << i)) != 0;
+                    if (!tracker.InPvs && !forcePodSync) continue;
                     var c = _session.State.Contenders[i];
                     if (tracker.AckedLoadoutVersion != c.LoadoutVersion || tracker.AckedDamageVersion != c.DamageVersion)
                     {

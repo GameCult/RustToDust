@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -35,6 +36,9 @@ namespace RustToDust.Server
             bool liveWeather = TryParseBool(Environment.GetEnvironmentVariable("RTD_LIVE_WEATHER"), false);
             string? weatherStr = Environment.GetEnvironmentVariable("RTD_WEATHER");
             string? botTierStr = Environment.GetEnvironmentVariable("RTD_BOT_TIER");
+            bool allowAllCosmetics = TryParseBool(Environment.GetEnvironmentVariable("RTD_ALLOW_ALL_COSMETICS"), false);
+            string? cosmeticIssuerKeysEnv = Environment.GetEnvironmentVariable("RTD_COSMETIC_ISSUER_KEYS");
+            var cosmeticIssuerKeyArgs = new List<string>();
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -78,6 +82,21 @@ namespace RustToDust.Server
                 else if (a.StartsWith("--weather=", StringComparison.Ordinal)) weatherStr = a.Substring("--weather=".Length);
                 else if (a == "--bot-tier" && i + 1 < args.Length) botTierStr = args[++i];
                 else if (a.StartsWith("--bot-tier=", StringComparison.Ordinal)) botTierStr = a.Substring("--bot-tier=".Length);
+                else if (a == "--allow-all-cosmetics") allowAllCosmetics = true;
+                else if (a.StartsWith("--allow-all-cosmetics=", StringComparison.Ordinal)) allowAllCosmetics = TryParseBool(a.Substring("--allow-all-cosmetics=".Length), true);
+                else if (a == "--cosmetic-issuer-key" && i + 1 < args.Length) cosmeticIssuerKeyArgs.Add(args[++i]);
+                else if (a.StartsWith("--cosmetic-issuer-key=", StringComparison.Ordinal)) cosmeticIssuerKeyArgs.Add(a.Substring("--cosmetic-issuer-key=".Length));
+            }
+
+            if (!CosmeticTrustedKeys.TryParseAndMerge(
+                    CosmeticTrustedKeys.DefaultKeys,
+                    cosmeticIssuerKeysEnv,
+                    cosmeticIssuerKeyArgs,
+                    out IReadOnlyDictionary<string, byte[]> trustedIssuerKeys,
+                    out string? issuerKeyError))
+            {
+                Console.Error.WriteLine($"Invalid cosmetic issuer key configuration: {issuerKeyError}");
+                return 2;
             }
 
             WeatherMode weatherMode = ParseWeatherMode(weatherStr, liveWeather);
@@ -125,7 +144,9 @@ namespace RustToDust.Server
                     scarFilePath: scarFilePath,
                     persistScars: persistScars,
                     repairScarsOnStart: repairScars,
-                    botTier: botTier);
+                    botTier: botTier,
+                    allowAllCosmetics: allowAllCosmetics,
+                    trustedIssuerPublicKeys: trustedIssuerKeys);
                 host.LogMessage += msg => Console.WriteLine(msg);
                 if (weatherMode == WeatherMode.LiveSion)
                 {
@@ -163,7 +184,7 @@ namespace RustToDust.Server
                         });
                 }
 
-                Console.WriteLine($"RustToDust.Server listening on {bindIp}:{host.BoundPort} (name=\"{host.ServerName}\", map={mapKind}, seed={seed}, maxHumans={maxHumans}, lobby={startInLobby})");
+                Console.WriteLine($"RustToDust.Server listening on {bindIp}:{host.BoundPort} (name=\"{host.ServerName}\", map={mapKind}, seed={seed}, maxHumans={maxHumans}, lobby={startInLobby}, cosmetics={(allowAllCosmetics ? "allow-all" : $"strict(keys={trustedIssuerKeys.Count})")})");
 
                 double tickSec = ArenaSession.FixedDt;
                 var sw = Stopwatch.StartNew();
