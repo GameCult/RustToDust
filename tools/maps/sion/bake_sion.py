@@ -671,40 +671,19 @@ def fill_bare_earth_trenches(
                 a9_lines.append(p)
     n_k200 = _fill_polyline_sags(hm_filled, road_k200, water_05, sag_thresh=1.2, half_w_core=5.0, feather=3.5, win=95, ext_m=25.0)
 
-    # Pass 2: Bounded harmonic Laplace inpainting for STUFE < 0 underpasses & enclosed lightwells
-    hm1 = hm_filled[::2, ::2]
-    trough24 = _pit_4dir(hm1, 24, mode="max")
-    dist_stf = distance_transform_edt(~_rasterize_trench_lines(stf_neg, res_1m, 1.0, HALF_EXTENT_M))
-    under_cand = (dist_stf <= 55.0) & (trough24 >= 0.65)
-    under_seed = (dist_stf <= 18.0) & (trough24 >= 1.2) & (~water_1m)
-    ulbl, _ = label(under_cand)
-    u_keep = np.isin(ulbl, np.unique(ulbl[under_seed & (ulbl > 0)]))
-    under_roi = binary_dilation(u_keep, iterations=2)
-
-    pit4_15 = _pit_4dir(hm1, 15, mode="min")
-    gy1, gx1 = np.gradient(hm1, 1.0)
-    slope1 = np.hypot(gx1, gy1)
-    a9_excl = distance_transform_edt(~_rasterize_trench_lines(a9_lines, res_1m, 1.0, HALF_EXTENT_M)) <= 25.0
-    lw_cand = (pit4_15 >= 1.2) & (pit4_15 <= 14.0) & (~water_1m) & (~m_open_stream_1m) & (~a9_excl)
-    lw_seed = lw_cand & (pit4_15 >= 2.2) & (slope1 >= 1.0) & ((hm1 - base_elev) < 25.0)
-    llbl, _ = label(lw_cand)
-    lsz = np.bincount(llbl.ravel())
-    lw_keep = np.isin(llbl, [int(l) for l in np.unique(llbl[lw_seed & (llbl > 0)]) if 12 <= lsz[l] <= 250])
-    iso_lw = binary_dilation(lw_keep, iterations=2) & (~water_1m) & (~m_open_stream_1m)
-
-    mask1 = under_roi | iso_lw
-    s_u = np.arange(GRID_RES, dtype=np.float64) * 0.5
-    r_u, c_u = np.meshgrid(s_u, s_u, indexing="ij")
-    mask05 = (map_coordinates(mask1.astype(np.uint8), [r_u, c_u], order=0, mode="nearest") > 0) & (~water_05)
-    mask05[0, :] = False
-    mask05[-1, :] = False
-    mask05[:, 0] = False
-    mask05[:, -1] = False
-
-    if np.any(mask05):
-        _, idx = distance_transform_edt(mask05, return_indices=True)
-        hm_filled[mask05] = hm_filled[idx[0][mask05], idx[1][mask05]]
-        comp_lbl, n_comp = label(mask05)
+    def _solve_laplace_mask(m1: np.ndarray) -> int:
+        s_u = np.arange(GRID_RES, dtype=np.float64) * 0.5
+        r_u, c_u = np.meshgrid(s_u, s_u, indexing="ij")
+        m05 = (map_coordinates(m1.astype(np.uint8), [r_u, c_u], order=0, mode="nearest") > 0) & (~water_05)
+        m05[0, :] = False
+        m05[-1, :] = False
+        m05[:, 0] = False
+        m05[:, -1] = False
+        if not np.any(m05):
+            return 0
+        _, idx = distance_transform_edt(m05, return_indices=True)
+        hm_filled[m05] = hm_filled[idx[0][m05], idx[1][m05]]
+        comp_lbl, n_c = label(m05)
         slices = find_objects(comp_lbl)
         omega = 1.85
         for cid, sl in enumerate(slices, 1):
@@ -726,8 +705,33 @@ def fill_bare_earth_trenches(
                 avg_b = 0.25 * (sub[:-2, 1:-1] + sub[2:, 1:-1] + sub[1:-1, :-2] + sub[1:-1, 2:])
                 upd_b = np.maximum(orig_sub[1:-1, 1:-1], sub[1:-1, 1:-1] + omega * (avg_b - sub[1:-1, 1:-1]))
                 sub[1:-1, 1:-1][m_blk] = upd_b[m_blk]
-    else:
-        n_comp = 0
+        return n_c
+
+    # Pass 2a: Bounded harmonic Laplace inpainting for STUFE < 0 underpasses
+    hm1 = hm_filled[::2, ::2]
+    trough24 = _pit_4dir(hm1, 24, mode="max")
+    dist_stf = distance_transform_edt(~_rasterize_trench_lines(stf_neg, res_1m, 1.0, HALF_EXTENT_M))
+    under_cand = (dist_stf <= 55.0) & (trough24 >= 0.65)
+    under_seed = (dist_stf <= 18.0) & (trough24 >= 1.2) & (~water_1m)
+    ulbl, _ = label(under_cand)
+    u_keep = np.isin(ulbl, np.unique(ulbl[under_seed & (ulbl > 0)]))
+    under_roi = binary_dilation(u_keep, iterations=2)
+    n_under_comp = _solve_laplace_mask(under_roi)
+
+    # Pass 2b: Enclosed basement lightwells & pinched adjacent pockets (re-evaluated post-underpass fill)
+    hm1_post = hm_filled[::2, ::2]
+    pit4_15 = _pit_4dir(hm1_post, 15, mode="min")
+    gy1, gx1 = np.gradient(hm1_post, 1.0)
+    slope1 = np.hypot(gx1, gy1)
+    a9_excl = distance_transform_edt(~_rasterize_trench_lines(a9_lines, res_1m, 1.0, HALF_EXTENT_M)) <= 25.0
+    lw_cand = (pit4_15 >= 1.2) & (pit4_15 <= 14.0) & (~water_1m) & (~m_open_stream_1m) & (~a9_excl)
+    lw_seed = lw_cand & (pit4_15 >= 2.2) & (slope1 >= 1.0) & ((hm1_post - base_elev) < 25.0)
+    llbl, _ = label(lw_cand)
+    lsz = np.bincount(llbl.ravel())
+    lw_keep = np.isin(llbl, [int(l) for l in np.unique(llbl[lw_seed & (llbl > 0)]) if 6 <= lsz[l] <= 600])
+    iso_lw = binary_dilation(lw_keep, iterations=2) & (~water_1m) & (~m_open_stream_1m)
+    n_lw_comp = _solve_laplace_mask(iso_lw)
+    n_comp = n_under_comp + n_lw_comp
 
     fill_mask_05 = (hm_filled - hm_orig) > 0.25
     fill_mask_2048 = (fill_mask_05[:-1, :-1].reshape(2048, 3, 2048, 3).max(axis=(1, 3)).astype(np.uint8) * 255)
