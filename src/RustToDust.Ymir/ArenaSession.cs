@@ -3340,11 +3340,14 @@ namespace RustToDust.Ymir
             // Direction-agnostic cliff-approach braking (protects forward, reverse, and strafing into steep mesas)
             float ghLookMax = MathF.Max(ghLook1, ghLook2);
             float lookClearance = bottomY - ghLookMax;
+            float lookDist = MathF.Max(perimDist, horizVel.Length() * 0.35f);
+            float lookSlope = (ghLookMax - ghCenter) / lookDist;
             Vector3 driveForce = forward * (c.ThrottleCmd * thrust) - forward * ((thrust / maxSpeed) * forwardSpeed);
 
-            if (ghLookMax > ghCenter + 0.8f && lookClearance < minAlt + 2.0f)
+            if (ghLookMax > ghCenter + 0.8f && (lookClearance < 1.5f || (lookSlope > 0.75f && lookClearance < minAlt + 2.0f)))
             {
-                float brakeFrac = Math.Clamp(((minAlt + 2.0f) - lookClearance) / 4.0f, 0f, 1f);
+                float brakeLimit = lookSlope > 0.75f ? (minAlt + 2.0f) : 1.5f;
+                float brakeFrac = Math.Clamp((brakeLimit - lookClearance) / 4.0f, 0f, 1f);
                 float horizSpeed = horizVel.Length();
                 if (horizSpeed > 0.1f)
                 {
@@ -3361,10 +3364,14 @@ namespace RustToDust.Ymir
             }
 
             Vector3 cliffPush = Vector3.Zero;
-            if (ghFront > bottomY - minAlt) cliffPush -= forward * Math.Clamp((ghFront - (bottomY - minAlt)) / 2f, 0f, 1f);
-            if (ghBack  > bottomY - minAlt) cliffPush += forward * Math.Clamp((ghBack  - (bottomY - minAlt)) / 2f, 0f, 1f);
-            if (ghRight > bottomY - minAlt) cliffPush -= right   * Math.Clamp((ghRight - (bottomY - minAlt)) / 2f, 0f, 1f);
-            if (ghLeft  > bottomY - minAlt) cliffPush += right   * Math.Clamp((ghLeft  - (bottomY - minAlt)) / 2f, 0f, 1f);
+            float pushMarginF = (ghFront - ghCenter) / perimDist > 0.75f ? minAlt : 1.2f;
+            float pushMarginB = (ghBack  - ghCenter) / perimDist > 0.75f ? minAlt : 1.2f;
+            float pushMarginR = (ghRight - ghCenter) / perimDist > 0.75f ? minAlt : 1.2f;
+            float pushMarginL = (ghLeft  - ghCenter) / perimDist > 0.75f ? minAlt : 1.2f;
+            if (ghFront > bottomY - pushMarginF) cliffPush -= forward * Math.Clamp((ghFront - (bottomY - pushMarginF)) / 2f, 0f, 1f);
+            if (ghBack  > bottomY - pushMarginB) cliffPush += forward * Math.Clamp((ghBack  - (bottomY - pushMarginB)) / 2f, 0f, 1f);
+            if (ghRight > bottomY - pushMarginR) cliffPush -= right   * Math.Clamp((ghRight - (bottomY - pushMarginR)) / 2f, 0f, 1f);
+            if (ghLeft  > bottomY - pushMarginL) cliffPush += right   * Math.Clamp((ghLeft  - (bottomY - pushMarginL)) / 2f, 0f, 1f);
 
             if (cliffPush.LengthSquared() > 1e-4f)
             {
