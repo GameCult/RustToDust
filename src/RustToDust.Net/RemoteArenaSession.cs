@@ -801,9 +801,14 @@ namespace RustToDust.Net
                 return default;
             }
 
-            var staticHit = _predWorld.CastRayClosest(
+            int ignoreLane = _predBody?.Lane ?? -1;
+            var staticHit = _predWorld.CastCapsuleClosest(
                 (origin.X, origin.Y, origin.Z),
-                (translation.X, translation.Y, translation.Z));
+                radius: 0.02f,
+                halfLength: 0f,
+                (translation.X, translation.Y, translation.Z),
+                ignoreLane: ignoreLane,
+                Box3DSoaQueryMask.Static);
             if (staticHit.Hit && ArenaSession.IsStaticWorldStableId(staticHit.StableId))
             {
                 return new ClientRayHit(

@@ -561,7 +561,7 @@ public sealed class ConstructiveGrammarTests
         Assert.False(staticRay.Hit && !ArenaSession.IsStaticWorldStableId(staticRay.StableId),
             $"Expected CastStaticWorldRayClosest to ignore dynamic blocker B, got StableId={staticRay.StableId}");
 
-        // Static world geometry (ArenaCoverBoxes[0] built by BuildStaticArena) STILL hits via CastStaticWorldRayClosest
+        // Static world geometry (ArenaCoverBoxes[0] built by BuildStaticArena) AND third-person ray passing THROUGH local _predBody STILL hit static cover!
         Assert.NotEmpty(host.Session.State.ArenaCoverBoxes);
         var cover = host.Session.State.ArenaCoverBoxes[0];
         var coverHit = clientA.CastStaticWorldRayClosest(
@@ -569,6 +569,33 @@ public sealed class ConstructiveGrammarTests
             new Vector3(0f, -10f, 0f));
         Assert.True(coverHit.Hit && ArenaSession.IsStaticWorldStableId(coverHit.StableId),
             $"Expected CastStaticWorldRayClosest to hit static cover box, got Hit={coverHit.Hit} StableId={coverHit.StableId}.");
+
+        // Place grounded clientA 5m in front of cover so _predBody sits directly between 3rd-person camera (8m behind clientA) and cover
+        Vector3 tpApproach = cover.X >= 0f ? new Vector3(-1f, 0f, 0f) : new Vector3(1f, 0f, 0f);
+        float cA_x = cover.X + tpApproach.X * (cover.HalfX + 5.0f);
+        float cA_z = cover.Z + tpApproach.Z * (cover.HalfZ + 5.0f);
+        host.Session.SetContenderPose(clientA.LocalContenderId, cA_x, cA_z, yaw: 0f);
+        for (int i = 0; i < 60; i++)
+        {
+            nowMs += 16;
+            if (i % 4 == 0)
+            {
+                clientA.SubmitLocalInput(idle, isPhysicsTick: true);
+            }
+            host.StepOnce(nowMs);
+            clientA.PumpNetwork(nowMs);
+            clientA.BeginRenderFrame(1f / 60f, 1f);
+        }
+        Vector3 thirdPersonCam = new(
+            cA_x + tpApproach.X * 8.0f,
+            Math.Clamp(shooter.Y, cover.Y - cover.HalfY + 0.4f, cover.Y + cover.HalfY - 0.4f),
+            cA_z + tpApproach.Z * 8.0f);
+        Vector3 coverAim = new(cover.X, thirdPersonCam.Y, cover.Z);
+        var hostCoverRay = host.Session.CastStaticWorldRayClosest(thirdPersonCam, coverAim - thirdPersonCam);
+        var remoteCoverRay = clientA.CastStaticWorldRayClosest(thirdPersonCam, coverAim - thirdPersonCam);
+        Assert.True(hostCoverRay.Hit && ArenaSession.IsStaticWorldStableId(hostCoverRay.StableId));
+        Assert.True(remoteCoverRay.Hit && ArenaSession.IsStaticWorldStableId(remoteCoverRay.StableId),
+            $"Expected RemoteArenaSession.CastStaticWorldRayClosest through local _predBody to hit static cover, got Hit={remoteCoverRay.Hit} StableId={remoteCoverRay.StableId}");
     }
 
     [Fact]
@@ -748,13 +775,12 @@ public sealed class ConstructiveGrammarTests
         var b2Zones = catalog.GetZonesForBuilding(2);
         var b2Slab = b2Zones[7];
         var b2Geom = catalog.GetFloorSlabGeometry(2, 7);
-        Span<ConstructiveObb> b2Boxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
         byte diagQ = 0;
         Vector2 sliverPt = default;
         bool foundInvalidCell = false;
         for (byte q = 0; q < 4 && !foundInvalidCell; q++)
         {
-            ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in b2Slab, b2Geom, q, b2Boxes);
+            var b2Boxes = catalog.GetFloorSlabQuadBoxes(2, 7, q);
             ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in b2Slab, q, out Vector3 qMn, out Vector3 qMx);
             float cx = (qMx.X - qMn.X) / 3f;
             float cz = (qMx.Z - qMn.Z) / 3f;
@@ -765,32 +791,36 @@ public sealed class ConstructiveGrammarTests
                     int subIdx = iz * 3 + ix;
                     if (!b2Boxes[subIdx].IsValid && !b2Boxes[9 + subIdx].IsValid)
                     {
-                        float px = qMn.X + (ix + 0.5f) * cx;
-                        float pz = qMn.Z + (iz + 0.5f) * cz;
-                        if (b2Geom.ContainsPointXZ(px, pz, 0.02f))
+                        for (int sy = 1; sy <= 5 && !foundInvalidCell; sy++)
                         {
-                            diagQ = q;
-                            sliverPt = new Vector2(px, pz);
-                            foundInvalidCell = true;
+                            for (int sx = 1; sx <= 5 && !foundInvalidCell; sx++)
+                            {
+                                float px = qMn.X + (ix + sx / 6f) * cx;
+                                float pz = qMn.Z + (iz + sy / 6f) * cz;
+                                if (b2Geom.ContainsPointXZ(px, pz, 0.02f))
+                                {
+                                    diagQ = q;
+                                    sliverPt = new Vector2(px, pz);
+                                    foundInvalidCell = true;
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        if (foundInvalidCell)
+        Assert.True(foundInvalidCell, "Expected at least one un-emitted !IsValid sliver point inside bid=2 z=7 footprint.");
+        ulong b2Upper = 0UL;
+        for (int zi = 0; zi < b2Zones.Length; zi++)
         {
-            ulong b2Upper = 0UL;
-            for (int zi = 0; zi < b2Zones.Length; zi++)
-            {
-                if (zi != 7 && b2Zones[zi].BoundsMax.Y > b2Slab.BoundsMax.Y + 0.05f) b2Upper |= 1UL << zi;
-            }
-            if (b2Upper != 0UL) city.ApplyFractureState(2, b2Upper, b2Upper);
-            var partialKey = new WallCellKey(2, 7, diagQ, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
-            Assert.True(city.ApplyWallCellMissingMask(in partialKey, 1UL, 0UL));
-            bool sliverHasRoof = city.TryGetActiveRoofAt(sliverPt.X, sliverPt.Y, 0f, out var sliverBldg, out float sliverRoofY);
-            Assert.False(sliverHasRoof && sliverBldg.BuildingId == 2 && MathF.Abs(sliverRoofY - b2Slab.BoundsMax.Y) < 0.05f,
-                $"Expected un-emitted !IsValid sliver cell in bid=2 z=7 q={diagQ} to report open in IsFloorSlabPointOpen.");
+            if (zi != 7 && b2Zones[zi].BoundsMax.Y > b2Slab.BoundsMax.Y + 0.05f) b2Upper |= 1UL << zi;
         }
+        if (b2Upper != 0UL) city.ApplyFractureState(2, b2Upper, b2Upper);
+        var partialKey = new WallCellKey(2, 7, diagQ, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
+        Assert.True(city.ApplyWallCellMissingMask(in partialKey, 1UL, 0UL));
+        bool sliverHasRoof = city.TryGetActiveRoofAt(sliverPt.X, sliverPt.Y, 0f, out var sliverBldg, out float sliverRoofY);
+        Assert.False(sliverHasRoof && sliverBldg.BuildingId == 2 && MathF.Abs(sliverRoofY - b2Slab.BoundsMax.Y) < 0.05f,
+            $"Expected un-emitted !IsValid sliver cell in bid=2 z=7 q={diagQ} at ({sliverPt.X:F2},{sliverPt.Y:F2}) to report open in IsFloorSlabPointOpen.");
     }
 
     [Fact]
@@ -3064,5 +3094,65 @@ public sealed class ConstructiveGrammarTests
         ulong twoWallsCollapsed = catalog.ComputeUnsupportedCollapsedMask(targetBldg, (1UL << wallIdx[0]) | (1UL << wallIdx[1]));
         Assert.NotEqual(0UL, twoWallsCollapsed & (1UL << targetSlab));
         Assert.NotEqual(0UL, twoWallsCollapsed & (1UL << upperDependent));
+    }
+
+    [Fact]
+    public void FloorSlab_TryGetActiveRoofAt_32x32ShelterSweepOverPartiallyDamagedBid942_IsCachedFast()
+    {
+        using var session = CreateSionSession();
+        var city = session.State.SionCity!;
+        var catalog = city.Catalog;
+        Assert.True(catalog.Buildings.Count > 942);
+        var b = catalog.Buildings[942];
+        var zones = catalog.GetZonesForBuilding(942);
+
+        int slabIdx = -1;
+        for (int zi = 0; zi < zones.Length; zi++)
+        {
+            if (zones[zi].Kind == CgaZoneKind.FloorSlab)
+            {
+                slabIdx = zi;
+                break;
+            }
+        }
+        Assert.True(slabIdx >= 0, "Expected bid=942 to have a FloorSlab zone.");
+
+        // Partially decompose Q0 so TryGetActiveRoofAt enters IsFloorSlabPointOpen -> GetFloorSlabQuadBoxes
+        var partialKey = new WallCellKey(942, (byte)slabIdx, 0, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
+        Assert.True(city.ApplyWallCellMissingMask(in partialKey, 1UL, 0UL));
+
+        var slab = zones[slabIdx];
+        float x0 = slab.BoundsMin.X;
+        float z0 = slab.BoundsMin.Z;
+        float spanX = slab.BoundsMax.X - x0;
+        float spanZ = slab.BoundsMax.Z - z0;
+
+        var swCold = System.Diagnostics.Stopwatch.StartNew();
+        for (int iz = 0; iz < 32; iz++)
+        {
+            float z = z0 + (iz + 0.5f) / 32f * spanZ;
+            for (int ix = 0; ix < 32; ix++)
+            {
+                float x = x0 + (ix + 0.5f) / 32f * spanX;
+                city.TryGetActiveRoofAt(x, z, 0.2f, out _, out _);
+            }
+        }
+        swCold.Stop();
+
+        var swWarm = System.Diagnostics.Stopwatch.StartNew();
+        for (int iz = 0; iz < 32; iz++)
+        {
+            float z = z0 + (iz + 0.5f) / 32f * spanZ;
+            for (int ix = 0; ix < 32; ix++)
+            {
+                float x = x0 + (ix + 0.5f) / 32f * spanX;
+                city.TryGetActiveRoofAt(x, z, 0.2f, out _, out _);
+            }
+        }
+        swWarm.Stop();
+
+        _output.WriteLine($"bid=942 32x32 TryGetActiveRoofAt sweep: cold={swCold.Elapsed.TotalMilliseconds:F2}ms, warm={swWarm.Elapsed.TotalMilliseconds:F2}ms");
+        Assert.True(swCold.Elapsed.TotalMilliseconds < 250.0, $"Expected cold 32x32 shelter sweep < 250ms, took {swCold.Elapsed.TotalMilliseconds:F2}ms");
+        Assert.True(swWarm.Elapsed.TotalMilliseconds < 30.0, $"Expected warm cached 32x32 shelter sweep < 30ms, took {swWarm.Elapsed.TotalMilliseconds:F2}ms");
     }
 }

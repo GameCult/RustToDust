@@ -1823,22 +1823,31 @@ namespace RustToDust.Tests
         public void GroundDrive_PlainReverseDownSteepBank_DoesNotTriggerCliffLockout(string chassisId)
         {
             Assert.True(Catalog.TryGetChassisSpecOrExemplar(chassisId, out var spec));
-            // ~45 deg upward bank in +Z (z >= -4 rises 1:1 -> ny = 0.707 < NormalGroundDriveCliffGuardNy 0.85f)
-            var bank = BuildSyntheticHeightmap(120f, 241, (_, z) => z <= -4f ? 0f : MathF.Min(16f, z + 4f));
-            var (w, b, c, ws) = SpawnContenderOnSyntheticWorld(spec, bank, 0f, 0f, yawRad: 0f);
-            using (w)
+            // ~38 deg upward bank in +Z (ny = 0.788 < NormalGroundDriveCliffGuardNy 0.85f)
+            const float bankSlope = 0.78f;
+            var bank = BuildSyntheticHeightmap(120f, 241, (_, z) => z <= -18f ? 0f : MathF.Min(24f, (z + 18f) * bankSlope));
+
+            float RunBank(float throttleCmd)
             {
-                var state = WrapSingleContenderState(c, bank.Terrain);
-                // Plain S reverse without Space while facing uphill on ~45 deg bank
-                for (int t = 0; t < 150; t++)
+                var (w, b, c, ws) = SpawnContenderOnSyntheticWorld(spec, bank, 0f, 0f, yawRad: 0f);
+                using (w)
                 {
-                    StepSyntheticContender(state, c, w, b, bank.Terrain, ws,
-                        new PlayerInput(-1f, 0f, 0f, 60f, false, false, Brake: false, VerticalThrottle: 0f),
-                        injectHeat: false);
+                    var state = WrapSingleContenderState(c, bank.Terrain);
+                    for (int t = 0; t < 120; t++)
+                    {
+                        StepSyntheticContender(state, c, w, b, bank.Terrain, ws,
+                            new PlayerInput(throttleCmd, 0f, 0f, 60f, false, false, Brake: false, VerticalThrottle: 0f),
+                            injectHeat: false);
+                    }
+                    return c.Z;
                 }
-                Assert.True(c.Z < -3.0f,
-                    $"Expected {chassisId} facing uphill on ~45 deg bank to reverse cleanly downhill with plain S, ended at Z={c.Z:F2}");
             }
+
+            float zIdle = RunBank(0f);
+            float zPlainS = RunBank(-1f);
+            _output.WriteLine($"{chassisId} steep bank reverse: zIdle={zIdle:F2}m, zPlainS={zPlainS:F2}m");
+            Assert.True(zPlainS < zIdle - 2.0f,
+                $"Expected {chassisId} plain S reverse downhill on ~38 deg bank to travel significantly further downhill than idle control (zPlainS={zPlainS:F2}, zIdle={zIdle:F2})");
         }
     }
 }

@@ -523,6 +523,7 @@ namespace RustToDust.Core
         private readonly object _segLock = new();
         private readonly Dictionary<uint, FortressWallZoneData> _fortressSegCache = new();
         private readonly Dictionary<uint, FloorSlabZoneGeometry> _floorSlabGeomCache = new();
+        private readonly Dictionary<uint, ConstructiveObb[]> _floorSlabQuadBoxesCache = new();
         private readonly object _paletteLock = new();
         private readonly Dictionary<uint, short> _zoneWallPaletteCache = new();
         private readonly object _baseDemLock = new();
@@ -2226,6 +2227,40 @@ namespace RustToDust.Core
             }
         }
 
+        public ConstructiveObb[] GetFloorSlabQuadBoxes(ushort buildingId, byte zoneIndex, byte quadIndex)
+        {
+            if (buildingId >= _buildings.Length || zoneIndex >= _buildings[buildingId].ZoneCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(zoneIndex), $"Invalid building={buildingId} zone={zoneIndex}");
+            }
+
+            byte q = (byte)(quadIndex & 3);
+            uint cacheKey = ((uint)buildingId << 10) | ((uint)zoneIndex << 2) | q;
+            lock (_segLock)
+            {
+                if (_floorSlabQuadBoxesCache.TryGetValue(cacheKey, out var cached))
+                {
+                    return cached;
+                }
+            }
+
+            ref readonly var b = ref _buildings[buildingId];
+            ref readonly var zm = ref _zones[b.FirstZoneIndex + zoneIndex];
+            FloorSlabZoneGeometry slabGeom = GetFloorSlabGeometry(buildingId, zoneIndex);
+            var built = new ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
+            ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in zm, slabGeom, q, built);
+
+            lock (_segLock)
+            {
+                if (!_floorSlabQuadBoxesCache.TryGetValue(cacheKey, out var existing))
+                {
+                    _floorSlabQuadBoxesCache[cacheKey] = built;
+                    existing = built;
+                }
+                return existing;
+            }
+        }
+
         private FortressWallZoneData BuildConstructiveZoneDataFromGrammar(ushort buildingId, int zoneIndex)
         {
             var topo = _constructiveTopologies[buildingId];
@@ -2638,7 +2673,6 @@ namespace RustToDust.Core
             List<int> outIndices)
         {
             FloorSlabZoneGeometry slabGeom = catalog.GetFloorSlabGeometry(buildingId, zoneIndex);
-            Span<ConstructiveObb> quadBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
             for (byte q = 0; q < 4; q++)
             {
                 var qKey = new WallCellKey(buildingId, zoneIndex, q, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
@@ -2649,7 +2683,8 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                int cnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, slabGeom, q, quadBoxes);
+                var quadBoxes = catalog.GetFloorSlabQuadBoxes(buildingId, zoneIndex, q);
+                int cnt = quadBoxes.Length;
                 for (int pid = 0; pid < cnt; pid++)
                 {
                     if (!qCell!.IsMissing(pid) && quadBoxes[pid].IsValid)

@@ -681,7 +681,8 @@ namespace RustToDust.Core
                                         if (WallCellShockSolver.SolveFloorSlabQuadImpact(
                                             in zm, bId, (byte)z, q, hitPt, effRadius, rawDamage, in matProfile,
                                             forcePerimeterCollapse: false, _decomposedCells, _shockUpdateScratch,
-                                            out _, countInvocation: !countedSolverThisBldg, slabGeom: slabGeom) > 0)
+                                            out _, countInvocation: !countedSolverThisBldg, slabGeom: slabGeom,
+                                            cachedBoxes: _catalog.GetFloorSlabQuadBoxes(bId, (byte)z, q)) > 0)
                                         {
                                             countedSolverThisBldg = true;
                                             RecordUpdates(_shockUpdateScratch);
@@ -975,7 +976,8 @@ namespace RustToDust.Core
                                             if (WallCellShockSolver.SolveFloorSlabQuadImpact(
                                                 in zones[z], bId, (byte)z, q, hitPt, effRadius, rawDamage,
                                                 forcePerimeterCollapse: true, _decomposedCells, _shockUpdateScratch,
-                                                out _, countInvocation: false, slabGeom: slabGeom) > 0)
+                                                out _, countInvocation: false, slabGeom: slabGeom,
+                                                cachedBoxes: _catalog.GetFloorSlabQuadBoxes(bId, (byte)z, q)) > 0)
                                             {
                                                 RecordUpdates(_shockUpdateScratch);
                                             }
@@ -1942,7 +1944,6 @@ namespace RustToDust.Core
             var rayOrigin = new Vector3(ox, oy, oz);
             var rayDir = new Vector3(dx, dy, dz);
             FloorSlabZoneGeometry slabGeom = _catalog.GetFloorSlabGeometry(buildingId, zoneIndex);
-            Span<ConstructiveObb> quadBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
 
             for (byte q = 0; q < 4; q++)
             {
@@ -1958,7 +1959,8 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                int cnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, slabGeom, q, quadBoxes);
+                var quadBoxes = _catalog.GetFloorSlabQuadBoxes(buildingId, zoneIndex, q);
+                int cnt = quadBoxes.Length;
                 for (int pid = 0; pid < cnt; pid++)
                 {
                     if (qCell!.IsMissing(pid) || !quadBoxes[pid].IsValid) continue;
@@ -2980,8 +2982,7 @@ namespace RustToDust.Core
             int ix = Math.Clamp((int)MathF.Floor((x - qMin.X) / cellX), 0, 2);
             int iz = Math.Clamp((int)MathF.Floor((z - qMin.Z) / cellZ), 0, 2);
             int subIdx = iz * 3 + ix;
-            Span<ConstructiveObb> quadBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
-            ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, slabGeom, q, quadBoxes);
+            var quadBoxes = _catalog.GetFloorSlabQuadBoxes(buildingId, zoneIndex, q);
             bool upperOpen = !quadBoxes[subIdx].IsValid || qCell.IsMissing(subIdx);
             bool lowerOpen = !quadBoxes[9 + subIdx].IsValid || qCell.IsMissing(9 + subIdx);
             return upperOpen && lowerOpen;

@@ -2081,7 +2081,8 @@ public static class WallCellShockSolver
         List<WallCellUpdate> outUpdatedCells,
         out int newlyDetachedCount,
         bool countInvocation = true,
-        FloorSlabZoneGeometry? slabGeom = null)
+        FloorSlabZoneGeometry? slabGeom = null,
+        ConstructiveObb[]? cachedBoxes = null)
     {
         var defaultProfile = ConstructiveMaterialProfile.ForClass(CgaMaterialClass.FortressStone);
         return SolveFloorSlabQuadImpact(
@@ -2098,7 +2099,8 @@ public static class WallCellShockSolver
             outUpdatedCells,
             out newlyDetachedCount,
             countInvocation,
-            slabGeom);
+            slabGeom,
+            cachedBoxes);
     }
 
     public static int SolveFloorSlabQuadImpact(
@@ -2115,7 +2117,8 @@ public static class WallCellShockSolver
         List<WallCellUpdate> outUpdatedCells,
         out int newlyDetachedCount,
         bool countInvocation = true,
-        FloorSlabZoneGeometry? slabGeom = null)
+        FloorSlabZoneGeometry? slabGeom = null,
+        ConstructiveObb[]? cachedBoxes = null)
     {
         newlyDetachedCount = 0;
         if (!forcePerimeterCollapse && rawDamage < materialProfile.DamageThreshold)
@@ -2123,8 +2126,43 @@ public static class WallCellShockSolver
             return 0;
         }
 
-        Span<ConstructiveObb> boxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
-        int primCount = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, slabGeom, quadIndex, boxes);
+        if (cachedBoxes is not null && cachedBoxes.Length >= ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount)
+        {
+            return SolveFloorSlabQuadImpactBoxes(
+                cachedBoxes,
+                ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount,
+                buildingId, zoneIndex, quadIndex, hitPt, splashRadius, rawDamage,
+                in materialProfile, forcePerimeterCollapse, cellDict, outUpdatedCells,
+                out newlyDetachedCount, countInvocation);
+        }
+
+        Span<ConstructiveObb> stackBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
+        int builtCount = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, slabGeom, quadIndex, stackBoxes);
+        return SolveFloorSlabQuadImpactBoxes(
+            stackBoxes,
+            builtCount,
+            buildingId, zoneIndex, quadIndex, hitPt, splashRadius, rawDamage,
+            in materialProfile, forcePerimeterCollapse, cellDict, outUpdatedCells,
+            out newlyDetachedCount, countInvocation);
+    }
+
+    private static int SolveFloorSlabQuadImpactBoxes(
+        ReadOnlySpan<ConstructiveObb> boxes,
+        int primCount,
+        ushort buildingId,
+        byte zoneIndex,
+        byte quadIndex,
+        Vector3 hitPt,
+        float splashRadius,
+        float rawDamage,
+        in ConstructiveMaterialProfile materialProfile,
+        bool forcePerimeterCollapse,
+        Dictionary<WallCellKey, WallCellState> cellDict,
+        List<WallCellUpdate> outUpdatedCells,
+        out int newlyDetachedCount,
+        bool countInvocation)
+    {
+        newlyDetachedCount = 0;
         const ulong FullSlabMask = (1UL << ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount) - 1UL;
 
         var key = new WallCellKey(
