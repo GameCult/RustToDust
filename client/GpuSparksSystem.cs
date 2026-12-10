@@ -35,8 +35,7 @@ public partial class GpuSparksSystem : Node3D
         ArgumentNullException.ThrowIfNull(settings);
         _burstScale = settings.TerrainQuality switch
         {
-            TerrainQuality.Medium => 0.50f,
-            TerrainQuality.High => 0.80f,
+            TerrainQuality.Medium => 0.55f,
             _ => 1.00f
         };
     }

@@ -44,8 +44,8 @@ public partial class GpuWeatherPrecipitation : Node3D
         ArgumentNullException.ThrowIfNull(settings);
         _densityTierScale = settings.TerrainQuality switch
         {
-            TerrainQuality.Medium => 0.30f,
-            TerrainQuality.High => 0.42f,
+            TerrainQuality.Medium => 0.35f,
+            TerrainQuality.High => 0.65f,
             _ => 1.00f
         };
     }
