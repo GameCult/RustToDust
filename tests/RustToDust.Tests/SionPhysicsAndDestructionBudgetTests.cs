@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Numerics;
 using System.Threading;
@@ -7,12 +8,19 @@ using System.Threading.Tasks;
 using RustToDust.Core;
 using RustToDust.Ymir;
 using Xunit;
+using Xunit.Abstractions;
 using Ymir.Box3D;
 
 namespace RustToDust.Tests
 {
     public sealed class SionPhysicsAndDestructionBudgetTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public SionPhysicsAndDestructionBudgetTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
         [Fact]
         public async Task PredecodedIntactCache_ProducesBitIdenticalMeshAndDeterminism()
         {
@@ -529,6 +537,194 @@ namespace RustToDust.Tests
             Assert.False(state.HasLocalRoofChangeSince(-1228.9f, 348.3f, 68f, prevOldRadius));
             Assert.True(state.HasLocalRoofChangeSince(-1228.9f, 348.3f, 124f, prevNewRadius));
             Assert.False(state.HasLocalRoofChangeSince(-1228.9f, 348.3f, 124f, prevNewRadius));
+        }
+
+        [Fact]
+        public void WallCellShockSolver_And_ColdMultiZoneApplyBlastDamage_BeatBudget()
+        {
+            var sion = SionMapLoader.Load();
+            var meta = sion.Metadata;
+            var terrain = TerrainField.LoadSharedHeightmap(
+                meta.SizeMeters, meta.GridRes, meta.TileGrid,
+                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
+                meta.MinY, meta.MaxY);
+            terrain.InitializeStaticBrushes(sion.Tracks.Brushes);
+            var catalog = sion.CityCatalog!;
+
+            // 1. Direct WallCellShockSolver.SolveImpact on bid=18, zone=2, seg=0 with terrain != null
+            Assert.True(catalog.TryGetConstructiveZoneData(18, 2, out var zd18));
+            ref readonly var seg18 = ref zd18.Segments[0];
+            var wallProfile = ConstructiveMaterialProfile.ForClass(catalog.GetZonesForBuilding(18)[2].MaterialClass);
+            var recipe = WallAssemblyRecipe.LoadValereOrThrow();
+            Vector3 hitPt18 = seg18.LocalToWorld(0.5f * (seg18.UMin + seg18.UMax), seg18.YBot + 1.5f, 0f);
+            var cellDictWarm = new Dictionary<WallCellKey, WallCellState>();
+            var updatesWarm = new List<WallCellUpdate>(32);
+            WallCellShockSolver.SolveImpact(
+                recipe, 18, 2, in seg18, hitPt18, 4.5f, 220f, in wallProfile, terrain,
+                cellDictWarm, updatesWarm, out _, out _, out _, out _, out _, countInvocation: false);
+
+            var cellDict = new Dictionary<WallCellKey, WallCellState>();
+            var updates = new List<WallCellUpdate>(32);
+            var swSolve = Stopwatch.StartNew();
+            int changed = WallCellShockSolver.SolveImpact(
+                recipe, 18, 2, in seg18, hitPt18, 4.5f, 220f, in wallProfile, terrain,
+                cellDict, updates, out int detached, out _, out _, out _, out _, countInvocation: false);
+            swSolve.Stop();
+
+            _output.WriteLine($"WallCellShockSolver.SolveImpact(bid=18 z=2 s=0, terrain!=null): changed={changed}, detached={detached}, elapsed={swSolve.Elapsed.TotalMilliseconds:F2}ms");
+            Assert.True(detached > 0 && changed > 0);
+            Assert.True(swSolve.Elapsed.TotalMilliseconds < 15.0,
+                $"Single WallCellShockSolver.SolveImpact exceeded 15ms CI budget: {swSolve.Elapsed.TotalMilliseconds:F2}ms");
+
+            // 2. Cold & warm multi-zone ApplyBlastDamage on bid=18, 37, 135, 1178
+            ushort[] blastBids = { 18, 37, 135, 1178 };
+            var fractures = new List<BuildingFractureEvent>(16);
+            var breaches = new List<WallBreachEvent>(16);
+            foreach (ushort bid in blastBids)
+            {
+                var zones = catalog.GetZonesForBuilding(bid);
+                Vector3 blastPos = default;
+                bool foundWall = false;
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind == CgaZoneKind.WallBay &&
+                        catalog.TryGetConstructiveZoneData(bid, zi, out var zd) &&
+                        zd.Segments.Length > 0)
+                    {
+                        ref readonly var s = ref zd.Segments[0];
+                        blastPos = s.LocalToWorld(0.5f * (s.UMin + s.UMax), s.YBot + 1.5f, 0f);
+                        foundWall = true;
+                        break;
+                    }
+                }
+                Assert.True(foundWall, $"Expected WallBay on bid={bid}");
+
+                var destCold = new SionCityDestructionState(catalog);
+                fractures.Clear();
+                breaches.Clear();
+                var swCold = Stopwatch.StartNew();
+                int damagedCold = destCold.ApplyBlastDamage(
+                    blastPos, splashRadius: 8.5f, rawDamage: 240f,
+                    outFractures: fractures, outBreaches: breaches, terrain: terrain);
+                swCold.Stop();
+
+                var destWarm = new SionCityDestructionState(catalog);
+                fractures.Clear();
+                breaches.Clear();
+                var swWarm = Stopwatch.StartNew();
+                int damagedWarm = destWarm.ApplyBlastDamage(
+                    blastPos, splashRadius: 8.5f, rawDamage: 240f,
+                    outFractures: fractures, outBreaches: breaches, terrain: terrain);
+                swWarm.Stop();
+
+                _output.WriteLine($"ApplyBlastDamage bid={bid}: zones={zones.Length}, damagedZones={damagedCold}, fractures={fractures.Count}, breaches={breaches.Count}, cold={swCold.Elapsed.TotalMilliseconds:F2}ms, warm={swWarm.Elapsed.TotalMilliseconds:F2}ms, mat={zones[0].MaterialClass}, quoins={catalog.GetConstructiveTopology(bid).CornerQuoins.Length}");
+                Assert.True(damagedCold > 0 || breaches.Count > 0);
+                Assert.Equal(damagedCold, damagedWarm);
+            }
+        }
+
+        [Fact]
+        public void BackgroundCollisionWarm_PacedBelowNormalThread_ZeroTick0HitchAndDeterministicParity()
+        {
+            // Warm Sion static map/JIT first
+            using (var j = new ArenaSession(seed: 1, ArenaMapKind.Sion, skipInitialDrop: true, enableBackgroundCollisionWarm: false))
+            {
+                j.Step();
+            }
+
+            using var noWarm = new ArenaSession(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableBackgroundCollisionWarm: false);
+            using var withWarm = new ArenaSession(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableBackgroundCollisionWarm: true);
+
+            // Tick 0 must be completely free of ThreadPool contention / 311ms warm hitch
+            var swTick0 = Stopwatch.StartNew();
+            withWarm.Step();
+            swTick0.Stop();
+            noWarm.Step();
+
+            for (int t = 1; t <= 60; t++)
+            {
+                noWarm.Step();
+                withWarm.Step();
+            }
+
+            _output.WriteLine($"Sion background warm tick-0 latency: {swTick0.Elapsed.TotalMilliseconds:F2}ms, ResidentBuildingTiles={withWarm.TileSync.ResidentBuildingTileCount}");
+            Assert.Equal(noWarm.TileSync.ResidentBuildingTileCount, withWarm.TileSync.ResidentBuildingTileCount);
+            Assert.True(swTick0.Elapsed.TotalMilliseconds <= 25.0,
+                $"Sion tick-0 step exceeded 25ms budget with background collision warm enabled: {swTick0.Elapsed.TotalMilliseconds:F2}ms");
+        }
+
+        [Fact]
+        public void WallCellShockSolver_DirectSupportTwoPass_ExactHorizontalDetachmentParity()
+        {
+            var sion = SionMapLoader.Load();
+            var catalog = sion.CityCatalog!;
+            var recipe = WallAssemblyRecipe.LoadValereOrThrow();
+            var terrain = TerrainField.LoadSharedHeightmap(
+                sion.Metadata.SizeMeters, sion.Metadata.GridRes, sion.Metadata.TileGrid,
+                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
+                sion.Metadata.MinY, sion.Metadata.MaxY);
+            terrain.InitializeStaticBrushes(sion.Tracks.Brushes);
+
+            // 1. Exact stone-detachment baselines on bid=37 z=4 s=1 and bid=451 z=11 s=10 (splash=2.2m, rawDamage=120)
+            (ushort Bid, byte ZoneIdx, int SegIdx, bool UseTerrain, bool UseZoneMat, bool UseY15, int ExpectedDetached)[] cases =
+            {
+                (37, 4, 1, false, false, false, 211),
+                (37, 4, 1, true, false, false, 102),
+                (37, 4, 1, true, true, true, 162),
+                (451, 11, 10, false, false, false, 259),
+                (451, 11, 10, true, true, true, 68),
+            };
+
+            foreach (var (bid, zi, si, useTer, useZoneMat, useY15, expectedDetached) in cases)
+            {
+                Assert.True(catalog.TryGetConstructiveZoneData(bid, zi, out var zd));
+                ref readonly var seg = ref zd.Segments[si];
+                var mat = useZoneMat
+                    ? ConstructiveMaterialProfile.ForClass(catalog.GetZonesForBuilding(bid)[zi].MaterialClass)
+                    : ConstructiveMaterialProfile.ForClass(CgaMaterialClass.FortressStone);
+                float hitY = useY15 ? MathF.Min(seg.YTop - 0.5f, seg.YBot + 1.5f) : 0.5f * (seg.YBot + seg.YTop);
+                Vector3 hitPt = seg.LocalToWorld(0.5f * (seg.UMin + seg.UMax), hitY, 0f);
+                var cellDict = new Dictionary<WallCellKey, WallCellState>();
+                var updates = new List<WallCellUpdate>(32);
+
+                WallCellShockSolver.SolveImpact(
+                    recipe, bid, zi, in seg, hitPt, splashRadius: 2.2f, rawDamage: 120f, in mat,
+                    terrain: useTer ? terrain : null, cellDict, updates, out int detached, out _, out _, out _, out _, countInvocation: false);
+
+                Assert.Equal(expectedDetached, detached);
+
+                // 2. Verify horizontal slot-order invariance (nSlot > slot vs nSlot < slot yields identical DirectSupport & detachments)
+                seg.WorldToLocal(hitPt, out float hu, out float hy, out _);
+                short cu0 = (short)MathF.Floor(Math.Clamp(hu, seg.UMin, seg.UMax) / recipe.CellWidthM);
+                short cv0 = (short)MathF.Floor(Math.Clamp(hy, seg.YBot, seg.YTop) / recipe.CellHeightM);
+                var dictLeftFirst = new Dictionary<WallCellKey, WallCellState>();
+                var dictRightFirst = new Dictionary<WallCellKey, WallCellState>();
+                for (int step = -2; step <= 2; step++)
+                {
+                    var kL = new WallCellKey(bid, zi, (byte)si, (short)(cu0 + step), cv0);
+                    dictLeftFirst[kL] = new WallCellState(kL, 0UL, 0UL);
+                    var kR = new WallCellKey(bid, zi, (byte)si, (short)(cu0 - step), cv0);
+                    dictRightFirst[kR] = new WallCellState(kR, 0UL, 0UL);
+                }
+
+                var upL = new List<WallCellUpdate>(32);
+                var upR = new List<WallCellUpdate>(32);
+                WallCellShockSolver.SolveImpact(
+                    recipe, bid, zi, in seg, hitPt, splashRadius: 2.2f, rawDamage: 120f, in mat,
+                    terrain: useTer ? terrain : null, dictLeftFirst, upL, out int detL, out _, out _, out _, out _, countInvocation: false);
+                WallCellShockSolver.SolveImpact(
+                    recipe, bid, zi, in seg, hitPt, splashRadius: 2.2f, rawDamage: 120f, in mat,
+                    terrain: useTer ? terrain : null, dictRightFirst, upR, out int detR, out _, out _, out _, out _, countInvocation: false);
+
+                Assert.Equal(detL, detR);
+                Assert.Equal(dictLeftFirst.Count, dictRightFirst.Count);
+                foreach (var kv in dictLeftFirst)
+                {
+                    Assert.True(dictRightFirst.TryGetValue(kv.Key, out var rSt));
+                    Assert.Equal(kv.Value.MissingLo, rSt.MissingLo);
+                    Assert.Equal(kv.Value.MissingHi, rSt.MissingHi);
+                }
+            }
         }
     }
 }

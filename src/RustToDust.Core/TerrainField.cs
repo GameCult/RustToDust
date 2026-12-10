@@ -1,5 +1,7 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace RustToDust.Core
 {
@@ -72,6 +74,8 @@ namespace RustToDust.Core
         private readonly List<TerrainBrush> _brushes = new();
         private readonly List<BrushPrecomp> _brushPrecomps = new();
         private readonly List<int>[,] _tileBrushIndices;
+        private readonly List<int>[,] _staticStructuralTileBrushes;
+        private readonly List<int>[,] _dynamicStructuralTileBrushes;
         private readonly List<int>[] _cellBrushIndices = new List<int>[AccelCellCount];
         private readonly float[] _cellMaxHeight = new float[AccelCellCount];
         private readonly float[] _cellBaseMaxHeight = new float[AccelCellCount];
@@ -80,7 +84,8 @@ namespace RustToDust.Core
         private ushort[]? _sharedU16Heights;
         private float _baseMinY;
         private float _baseScale;
-        private readonly float[]?[,] _scarredTileHeights;
+        private readonly float[]?[,] _staticTileHeights;
+        private readonly float[]?[,] _staticTileRubble;
         private int _nextBrushId = 1;
 
         public TerrainField(ulong seed, int tileGridCount = DesertTileGridCount)
@@ -94,12 +99,17 @@ namespace RustToDust.Core
             StructuralTileVersions = new int[tileGridCount, tileGridCount];
             VisualTileVersions = new int[tileGridCount, tileGridCount];
             _tileBrushIndices = new List<int>[tileGridCount, tileGridCount];
-            _scarredTileHeights = new float[tileGridCount, tileGridCount][];
+            _staticStructuralTileBrushes = new List<int>[tileGridCount, tileGridCount];
+            _dynamicStructuralTileBrushes = new List<int>[tileGridCount, tileGridCount];
+            _staticTileHeights = new float[tileGridCount, tileGridCount][];
+            _staticTileRubble = new float[tileGridCount, tileGridCount][];
             for (int tz = 0; tz < tileGridCount; tz++)
             {
                 for (int tx = 0; tx < tileGridCount; tx++)
                 {
                     _tileBrushIndices[tx, tz] = new List<int>(32);
+                    _staticStructuralTileBrushes[tx, tz] = new List<int>(16);
+                    _dynamicStructuralTileBrushes[tx, tz] = new List<int>(8);
                 }
             }
             for (int c = 0; c < AccelCellCount; c++)
@@ -689,14 +699,10 @@ namespace RustToDust.Core
             {
                 return;
             }
-            var list = _tileBrushIndices[tx, tz];
+            var list = _dynamicStructuralTileBrushes[tx, tz];
             for (int i = 0; i < list.Count; i++)
             {
                 var b = _brushes[list[i]];
-                if (!b.Dynamic || b.Kind == TerrainBrushKind.Track || b.Kind == TerrainBrushKind.Scorch)
-                {
-                    continue;
-                }
                 float ext = MathF.Max(b.RadiusX, b.RadiusZ) + 0.5f;
                 dst.Add((b.X - ext, b.X + ext, b.Z - ext, b.Z + ext));
             }
@@ -757,6 +763,35 @@ namespace RustToDust.Core
             return Math.Clamp(h, MapMinHeight, MapMaxHeight);
         }
 
+        public float SampleRubbleHeight(float x, float z)
+        {
+            if (_brushes.Count == 0)
+            {
+                return 0f;
+            }
+            float half = MapHalfExtent;
+            float cx = Math.Clamp(x, -half, half);
+            float cz = Math.Clamp(z, -half, half);
+            WorldToAccelCell(cx, cz, out int acx, out int acz);
+            var indices = _cellBrushIndices[acz * AccelGridCount + acx];
+            float total = 0f;
+            for (int i = 0; i < indices.Count; i++)
+            {
+                int idx = indices[i];
+                var b = _brushes[idx];
+                if (b.Kind != TerrainBrushKind.Rubble)
+                {
+                    continue;
+                }
+                float dh = EvaluateBrushHeightFast(in b, _brushPrecomps[idx], x, z);
+                if (dh > 0f)
+                {
+                    total += dh;
+                }
+            }
+            return total;
+        }
+
         public void ExtractTilePhysicsHeights(int tx, int tz, Span<float> dst, out float minY, out float maxY)
         {
             if ((uint)tx >= (uint)TileGridCount || (uint)tz >= (uint)TileGridCount)
@@ -778,105 +813,359 @@ namespace RustToDust.Core
 
             int gx0 = tx * samplesPerTile;
             int gz0 = tz * samplesPerTile;
-            var tileBrushes = _tileBrushIndices[tx, tz];
-            bool hasStructuralBrushes = false;
-            for (int i = 0; i < tileBrushes.Count; i++)
+            float half = MapHalfExtent;
+            float step = HeightmapCellSize;
+            int res = HeightmapRes;
+
+            var staticBrushes = _staticStructuralTileBrushes[tx, tz];
+            var dynBrushes = _dynamicStructuralTileBrushes[tx, tz];
+            float[]? staticRubble = null;
+
+            if (staticBrushes.Count > 0)
             {
-                var k = _brushes[tileBrushes[i]].Kind;
-                if (k != TerrainBrushKind.Track && k != TerrainBrushKind.Scorch)
+                float[] staticH = EnsureStaticTileHeights(tx, tz, side, gx0, gz0, out staticRubble);
+                staticH.AsSpan(0, count).CopyTo(dst);
+            }
+            else
+            {
+                CopyBaseTileHeights(side, gx0, gz0, dst);
+            }
+
+            if (dynBrushes.Count > 0 || staticRubble is not null)
+            {
+                bool hasDynRubble = false;
+                bool hasDynTrack = false;
+                for (int bi = 0; bi < dynBrushes.Count; bi++)
                 {
-                    hasStructuralBrushes = true;
-                    break;
+                    var kind = _brushes[dynBrushes[bi]].Kind;
+                    if (kind == TerrainBrushKind.Rubble) hasDynRubble = true;
+                    else if (kind == TerrainBrushKind.GradedTrack) hasDynTrack = true;
+                }
+
+                float[]? rubbleAccum = hasDynRubble ? ArrayPool<float>.Shared.Rent(count) : null;
+                float[]? trackDhAccum = hasDynTrack ? ArrayPool<float>.Shared.Rent(count) : null;
+                float[]? trackGeomWAccum = hasDynTrack ? ArrayPool<float>.Shared.Rent(count) : null;
+                float[]? trackMaxGeomW = hasDynTrack ? ArrayPool<float>.Shared.Rent(count) : null;
+
+                try
+                {
+                    if (rubbleAccum is not null)
+                    {
+                        if (staticRubble is not null)
+                        {
+                            staticRubble.AsSpan(0, count).CopyTo(rubbleAccum);
+                        }
+                        else
+                        {
+                            Array.Clear(rubbleAccum, 0, count);
+                        }
+                    }
+                    if (hasDynTrack)
+                    {
+                        Array.Clear(trackDhAccum!, 0, count);
+                        Array.Clear(trackGeomWAccum!, 0, count);
+                        Array.Clear(trackMaxGeomW!, 0, count);
+                    }
+
+                    for (int bi = 0; bi < dynBrushes.Count; bi++)
+                    {
+                        int bIdx = dynBrushes[bi];
+                        var b = _brushes[bIdx];
+                        var precomp = _brushPrecomps[bIdx];
+                        if (!ComputeTileSampleAabb(side, gx0, gz0, half, step, in precomp, in b, out int lx0, out int lx1, out int lz0, out int lz1))
+                        {
+                            continue;
+                        }
+
+                        if (b.Kind == TerrainBrushKind.GradedTrack)
+                        {
+                            for (int lz = lz0; lz <= lz1; lz++)
+                            {
+                                int gz = gz0 + lz;
+                                int globalRow = gz * res + gx0;
+                                int localRow = lz * side;
+                                float wz = -half + gz * step;
+                                for (int lx = lx0; lx <= lx1; lx++)
+                                {
+                                    float baseH = _sharedU16Heights is not null
+                                        ? _baseMinY + _sharedU16Heights[globalRow + lx] * _baseScale
+                                        : _heightmap![globalRow + lx];
+                                    float wx = -half + (gx0 + lx) * step;
+                                    EvaluateGradedTrackFast(in b, in precomp, wx, wz, baseH, out float tdh, out float tw);
+                                    int lIdx = localRow + lx;
+                                    trackDhAccum![lIdx] += tdh;
+                                    trackGeomWAccum![lIdx] += tw;
+                                    if (tw > trackMaxGeomW![lIdx]) trackMaxGeomW[lIdx] = tw;
+                                }
+                            }
+                        }
+                        else if (b.Kind == TerrainBrushKind.Rubble)
+                        {
+                            for (int lz = lz0; lz <= lz1; lz++)
+                            {
+                                int localRow = lz * side;
+                                float wz = -half + (gz0 + lz) * step;
+                                for (int lx = lx0; lx <= lx1; lx++)
+                                {
+                                    float wx = -half + (gx0 + lx) * step;
+                                    rubbleAccum![localRow + lx] += EvaluateBrushHeightFast(in b, in precomp, wx, wz);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            for (int lz = lz0; lz <= lz1; lz++)
+                            {
+                                int localRow = lz * side;
+                                float wz = -half + (gz0 + lz) * step;
+                                for (int lx = lx0; lx <= lx1; lx++)
+                                {
+                                    float wx = -half + (gx0 + lx) * step;
+                                    dst[localRow + lx] += EvaluateBrushHeightFast(in b, in precomp, wx, wz);
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasDynTrack)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            float w = trackGeomWAccum![i];
+                            if (w > 1e-5f)
+                            {
+                                dst[i] += (trackDhAccum![i] / w) * trackMaxGeomW![i];
+                            }
+                        }
+                    }
+
+                    if (rubbleAccum is not null)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            float rd = rubbleAccum[i];
+                            if (rd > 0f)
+                            {
+                                dst[i] += MathF.Min(1.10f, rd);
+                            }
+                        }
+                    }
+                    else if (staticRubble is not null)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            float rd = staticRubble[i];
+                            if (rd > 0f)
+                            {
+                                dst[i] += MathF.Min(1.10f, rd);
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    if (rubbleAccum is not null) ArrayPool<float>.Shared.Return(rubbleAccum);
+                    if (trackDhAccum is not null) ArrayPool<float>.Shared.Return(trackDhAccum);
+                    if (trackGeomWAccum is not null) ArrayPool<float>.Shared.Return(trackGeomWAccum);
+                    if (trackMaxGeomW is not null) ArrayPool<float>.Shared.Return(trackMaxGeomW);
                 }
             }
 
             float minVal = float.PositiveInfinity;
             float maxVal = float.NegativeInfinity;
-            float half = MapHalfExtent;
-            float step = HeightmapCellSize;
-            int res = HeightmapRes;
-
-            for (int lz = 0; lz < side; lz++)
+            for (int i = 0; i < count; i++)
             {
-                int gz = gz0 + lz;
-                int globalRow = gz * res + gx0;
-                int localRow = lz * side;
-                float wz = -half + gz * step;
-
-                for (int lx = 0; lx < side; lx++)
-                {
-                    float h = _sharedU16Heights is not null
-                        ? _baseMinY + _sharedU16Heights[globalRow + lx] * _baseScale
-                        : _heightmap![globalRow + lx];
-
-                    if (hasStructuralBrushes)
-                    {
-                        float baseH = h;
-                        float wx = -half + (gx0 + lx) * step;
-                        float trackDhAccum = 0f;
-                        float trackGeomWAccum = 0f;
-                        float trackMaxGeomW = 0f;
-                        float rubbleDelta = 0f;
-                        for (int bi = 0; bi < tileBrushes.Count; bi++)
-                        {
-                            int bIdx = tileBrushes[bi];
-                            var b = _brushes[bIdx];
-                            if (b.Kind == TerrainBrushKind.Track || b.Kind == TerrainBrushKind.Scorch)
-                            {
-                                continue;
-                            }
-                            if (b.Kind == TerrainBrushKind.GradedTrack)
-                            {
-                                EvaluateGradedTrackFast(in b, _brushPrecomps[bIdx], wx, wz, baseH, out float tdh, out float tw);
-                                trackDhAccum += tdh;
-                                trackGeomWAccum += tw;
-                                if (tw > trackMaxGeomW) trackMaxGeomW = tw;
-                                continue;
-                            }
-                            float dh = EvaluateBrushHeightFast(in b, _brushPrecomps[bIdx], wx, wz);
-                            if (b.Kind == TerrainBrushKind.Rubble)
-                            {
-                                rubbleDelta += dh;
-                            }
-                            else
-                            {
-                                h += dh;
-                            }
-                        }
-                        if (trackGeomWAccum > 1e-5f)
-                        {
-                            h += (trackDhAccum / trackGeomWAccum) * trackMaxGeomW;
-                        }
-                        if (rubbleDelta > 0f)
-                        {
-                            h += MathF.Min(1.10f, rubbleDelta);
-                        }
-                    }
-
-                    float clamped = Math.Clamp(h, MapMinHeight, MapMaxHeight);
-                    dst[localRow + lx] = clamped;
-                    if (clamped < minVal) minVal = clamped;
-                    if (clamped > maxVal) maxVal = clamped;
-                }
-            }
-
-            if (hasStructuralBrushes)
-            {
-                var cached = _scarredTileHeights[tx, tz];
-                if (cached is null || cached.Length != count)
-                {
-                    cached = new float[count];
-                    _scarredTileHeights[tx, tz] = cached;
-                }
-                dst.Slice(0, count).CopyTo(cached);
-            }
-            else
-            {
-                _scarredTileHeights[tx, tz] = null;
+                float clamped = Math.Clamp(dst[i], MapMinHeight, MapMaxHeight);
+                dst[i] = clamped;
+                if (clamped < minVal) minVal = clamped;
+                if (clamped > maxVal) maxVal = clamped;
             }
 
             minY = float.IsPositiveInfinity(minVal) ? 0f : minVal;
             maxY = float.IsNegativeInfinity(maxVal) ? 0f : maxVal;
+        }
+
+        private float[] EnsureStaticTileHeights(int tx, int tz, int side, int gx0, int gz0, out float[]? staticRubble)
+        {
+            var cached = Volatile.Read(ref _staticTileHeights[tx, tz]);
+            if (cached is not null)
+            {
+                staticRubble = _staticTileRubble[tx, tz];
+                return cached;
+            }
+
+            int count = side * side;
+            var staticH = new float[count];
+            CopyBaseTileHeights(side, gx0, gz0, staticH);
+            staticRubble = null;
+
+            var staticBrushes = _staticStructuralTileBrushes[tx, tz];
+            bool hasTracks = false;
+            for (int bi = 0; bi < staticBrushes.Count; bi++)
+            {
+                if (_brushes[staticBrushes[bi]].Kind == TerrainBrushKind.GradedTrack)
+                {
+                    hasTracks = true;
+                    break;
+                }
+            }
+
+            float half = MapHalfExtent;
+            float step = HeightmapCellSize;
+            float[]? trackDhAccum = hasTracks ? ArrayPool<float>.Shared.Rent(count) : null;
+            float[]? trackGeomWAccum = hasTracks ? ArrayPool<float>.Shared.Rent(count) : null;
+            float[]? trackMaxGeomW = hasTracks ? ArrayPool<float>.Shared.Rent(count) : null;
+
+            try
+            {
+                if (hasTracks)
+                {
+                    Array.Clear(trackDhAccum!, 0, count);
+                    Array.Clear(trackGeomWAccum!, 0, count);
+                    Array.Clear(trackMaxGeomW!, 0, count);
+
+                    for (int bi = 0; bi < staticBrushes.Count; bi++)
+                    {
+                        int bIdx = staticBrushes[bi];
+                        var b = _brushes[bIdx];
+                        if (b.Kind != TerrainBrushKind.GradedTrack)
+                        {
+                            continue;
+                        }
+                        var precomp = _brushPrecomps[bIdx];
+                        if (!ComputeTileSampleAabb(side, gx0, gz0, half, step, in precomp, in b, out int lx0, out int lx1, out int lz0, out int lz1))
+                        {
+                            continue;
+                        }
+                        for (int lz = lz0; lz <= lz1; lz++)
+                        {
+                            int localRow = lz * side;
+                            float wz = -half + (gz0 + lz) * step;
+                            for (int lx = lx0; lx <= lx1; lx++)
+                            {
+                                float wx = -half + (gx0 + lx) * step;
+                                int lIdx = localRow + lx;
+                                EvaluateGradedTrackFast(in b, in precomp, wx, wz, staticH[lIdx], out float tdh, out float tw);
+                                trackDhAccum![lIdx] += tdh;
+                                trackGeomWAccum![lIdx] += tw;
+                                if (tw > trackMaxGeomW![lIdx]) trackMaxGeomW[lIdx] = tw;
+                            }
+                        }
+                    }
+                }
+
+                for (int bi = 0; bi < staticBrushes.Count; bi++)
+                {
+                    int bIdx = staticBrushes[bi];
+                    var b = _brushes[bIdx];
+                    if (b.Kind == TerrainBrushKind.GradedTrack)
+                    {
+                        continue;
+                    }
+                    var precomp = _brushPrecomps[bIdx];
+                    if (!ComputeTileSampleAabb(side, gx0, gz0, half, step, in precomp, in b, out int lx0, out int lx1, out int lz0, out int lz1))
+                    {
+                        continue;
+                    }
+                    if (b.Kind == TerrainBrushKind.Rubble)
+                    {
+                        staticRubble ??= new float[count];
+                        for (int lz = lz0; lz <= lz1; lz++)
+                        {
+                            int localRow = lz * side;
+                            float wz = -half + (gz0 + lz) * step;
+                            for (int lx = lx0; lx <= lx1; lx++)
+                            {
+                                float wx = -half + (gx0 + lx) * step;
+                                staticRubble[localRow + lx] += EvaluateBrushHeightFast(in b, in precomp, wx, wz);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int lz = lz0; lz <= lz1; lz++)
+                        {
+                            int localRow = lz * side;
+                            float wz = -half + (gz0 + lz) * step;
+                            for (int lx = lx0; lx <= lx1; lx++)
+                            {
+                                float wx = -half + (gx0 + lx) * step;
+                                staticH[localRow + lx] += EvaluateBrushHeightFast(in b, in precomp, wx, wz);
+                            }
+                        }
+                    }
+                }
+
+                if (hasTracks)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        float w = trackGeomWAccum![i];
+                        if (w > 1e-5f)
+                        {
+                            staticH[i] += (trackDhAccum![i] / w) * trackMaxGeomW![i];
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (trackDhAccum is not null) ArrayPool<float>.Shared.Return(trackDhAccum);
+                if (trackGeomWAccum is not null) ArrayPool<float>.Shared.Return(trackGeomWAccum);
+                if (trackMaxGeomW is not null) ArrayPool<float>.Shared.Return(trackMaxGeomW);
+            }
+
+            _staticTileRubble[tx, tz] = staticRubble;
+            Volatile.Write(ref _staticTileHeights[tx, tz], staticH);
+            return staticH;
+        }
+
+        private void CopyBaseTileHeights(int side, int gx0, int gz0, Span<float> dst)
+        {
+            int res = HeightmapRes;
+            if (_sharedU16Heights is not null)
+            {
+                for (int lz = 0; lz < side; lz++)
+                {
+                    int globalRow = (gz0 + lz) * res + gx0;
+                    int localRow = lz * side;
+                    for (int lx = 0; lx < side; lx++)
+                    {
+                        dst[localRow + lx] = _baseMinY + _sharedU16Heights[globalRow + lx] * _baseScale;
+                    }
+                }
+            }
+            else
+            {
+                for (int lz = 0; lz < side; lz++)
+                {
+                    int globalRow = (gz0 + lz) * res + gx0;
+                    int localRow = lz * side;
+                    _heightmap.AsSpan(globalRow, side).CopyTo(dst.Slice(localRow, side));
+                }
+            }
+        }
+
+        private static bool ComputeTileSampleAabb(
+            int side,
+            int gx0,
+            int gz0,
+            float half,
+            float step,
+            in BrushPrecomp precomp,
+            in TerrainBrush brush,
+            out int lx0,
+            out int lx1,
+            out int lz0,
+            out int lz1)
+        {
+            float maxR = MathF.Sqrt(precomp.MaxRadiusSq);
+            float invStep = 1f / step;
+            lx0 = Math.Max(0, (int)MathF.Floor((brush.X - maxR + half) * invStep) - gx0 - 1);
+            lx1 = Math.Min(side - 1, (int)MathF.Ceiling((brush.X + maxR + half) * invStep) - gx0 + 1);
+            lz0 = Math.Max(0, (int)MathF.Floor((brush.Z - maxR + half) * invStep) - gz0 - 1);
+            lz1 = Math.Min(side - 1, (int)MathF.Ceiling((brush.Z + maxR + half) * invStep) - gz0 + 1);
+            return lx0 <= lx1 && lz0 <= lz1;
         }
 
         public void ClearDynamicScars()
@@ -906,7 +1195,6 @@ namespace RustToDust.Core
                                 StructuralTileVersions[tx, tz]++;
                                 anyStructural = true;
                             }
-                            _scarredTileHeights[tx, tz] = null;
                         }
                     }
                 }
@@ -934,6 +1222,8 @@ namespace RustToDust.Core
                 for (int tx = 0; tx < TileGridCount; tx++)
                 {
                     _tileBrushIndices[tx, tz].Clear();
+                    _staticStructuralTileBrushes[tx, tz].Clear();
+                    _dynamicStructuralTileBrushes[tx, tz].Clear();
                 }
             }
             for (int c = 0; c < AccelCellCount; c++)
@@ -1418,6 +1708,22 @@ namespace RustToDust.Core
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
                     _tileBrushIndices[tx, tz].Add(index);
+                    if (isStructural)
+                    {
+                        if (brush.Dynamic)
+                        {
+                            _dynamicStructuralTileBrushes[tx, tz].Add(index);
+                        }
+                        else
+                        {
+                            _staticStructuralTileBrushes[tx, tz].Add(index);
+                            if (incrementTileVersion)
+                            {
+                                _staticTileHeights[tx, tz] = null;
+                                _staticTileRubble[tx, tz] = null;
+                            }
+                        }
+                    }
                     if (incrementTileVersion)
                     {
                         VisualTileVersions[tx, tz]++;
@@ -1425,7 +1731,6 @@ namespace RustToDust.Core
                         {
                             StructuralTileVersions[tx, tz]++;
                             bumpedStructural = true;
-                            _scarredTileHeights[tx, tz] = null;
                         }
                     }
                 }
@@ -1467,9 +1772,18 @@ namespace RustToDust.Core
                     VisualTileVersions[tx, tz]++;
                     if (isStructural)
                     {
+                        if (brush.Dynamic)
+                        {
+                            _dynamicStructuralTileBrushes[tx, tz].Remove(index);
+                        }
+                        else
+                        {
+                            _staticStructuralTileBrushes[tx, tz].Remove(index);
+                            _staticTileHeights[tx, tz] = null;
+                            _staticTileRubble[tx, tz] = null;
+                        }
                         StructuralTileVersions[tx, tz]++;
                         bumpedStructural = true;
-                        _scarredTileHeights[tx, tz] = null;
                     }
                 }
             }

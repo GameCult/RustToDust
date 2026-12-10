@@ -1173,20 +1173,7 @@ namespace RustToDust.Core
             float total = 0f;
             if (terrain is not null)
             {
-                var brushes = terrain.Brushes;
-                for (int i = 0; i < brushes.Count; i++)
-                {
-                    var br = brushes[i];
-                    if (br.Kind != TerrainBrushKind.Rubble)
-                    {
-                        continue;
-                    }
-                    float dh = TerrainField.EvaluateBrushHeight(in br, x, z);
-                    if (dh > 0f)
-                    {
-                        total += dh;
-                    }
-                }
+                total += terrain.SampleRubbleHeight(x, z);
             }
             if (pendingStamps is not null)
             {
@@ -2890,7 +2877,8 @@ namespace RustToDust.Core
                     {
                         ushort bId = cellList[ci];
                         var b = _catalog.Buildings[bId];
-                        if (x < b.BoundsMin.X - pad || x > b.BoundsMax.X + pad ||
+                        if (b.RoofY <= activeRoofY ||
+                            x < b.BoundsMin.X - pad || x > b.BoundsMax.X + pad ||
                             z < b.BoundsMin.Z - pad || z > b.BoundsMax.Z + pad)
                         {
                             continue;
@@ -2904,7 +2892,7 @@ namespace RustToDust.Core
                         }
 
                         var zones = _catalog.GetZonesForBuilding(bId);
-                        for (int zi = 0; zi < zones.Length; zi++)
+                        for (int zi = zones.Length - 1; zi >= 0; zi--)
                         {
                             if ((collapsed & (1UL << zi)) != 0UL)
                             {

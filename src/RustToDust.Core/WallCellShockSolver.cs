@@ -249,6 +249,7 @@ public static class WallCellShockSolver
                 in seg,
                 buildingId,
                 zoneIndex,
+                terrain,
                 cellDict,
                 centerCu,
                 centerCv,
@@ -276,7 +277,7 @@ public static class WallCellShockSolver
                             continue;
                         }
                         int added = TryAddCellToBatch(
-                            recipe, in seg, buildingId, zoneIndex, cellDict, ncu, ncv,
+                            recipe, in seg, buildingId, zoneIndex, terrain, cellDict, ncu, ncv,
                             allowNew: true, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
                         if (added >= 0 && centerSlot < 0)
                         {
@@ -303,7 +304,7 @@ public static class WallCellShockSolver
                 {
                     if (dcu == 0 && dcv == 0) continue;
                     TryAddCellToBatch(
-                        recipe, in seg, buildingId, zoneIndex, cellDict,
+                        recipe, in seg, buildingId, zoneIndex, terrain, cellDict,
                         (short)(centerCu + dcu), (short)(centerCv + dcv),
                         allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
                 }
@@ -317,7 +318,7 @@ public static class WallCellShockSolver
                     {
                         if (dx == 0 && dy == 0) continue;
                         TryAddCellToBatch(
-                            recipe, in seg, buildingId, zoneIndex, cellDict,
+                            recipe, in seg, buildingId, zoneIndex, terrain, cellDict,
                             (short)(k.CellU + dx), (short)(k.CellV + dy),
                             allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
                     }
@@ -337,10 +338,7 @@ public static class WallCellShockSolver
             for (int slot = 0; slot < ws.Count; slot++)
             {
                 SeedCellStress(
-                    recipe,
-                    in seg,
                     slot,
-                    ws.Keys[slot],
                     ws.States[slot],
                     clampedHitU,
                     clampedHitY,
@@ -348,9 +346,7 @@ public static class WallCellShockSolver
                     wallThick,
                     effRadius,
                     blastScale,
-                    ws.Stress,
-                    ws.InQueue,
-                    ws.PqNodes,
+                    ref ws,
                     ref pqCount);
             }
 
@@ -447,6 +443,7 @@ public static class WallCellShockSolver
                             in seg,
                             buildingId,
                             zoneIndex,
+                            terrain,
                             cellDict,
                             nCu,
                             nCv,
@@ -507,17 +504,8 @@ public static class WallCellShockSolver
                     in seg,
                     buildingId,
                     zoneIndex,
-                    terrain,
                     cellDict,
-                    ws.Keys,
-                    ws.States,
-                    ws.Count,
-                    ws.Stress,
-                    ws.BrokenBonds,
-                    ws.BrokenLinks,
-                    ws.PrunedByGravity,
-                    ws.Anchored,
-                    ws.FloodQueue,
+                    ref ws,
                     pulverizeThreshold);
 
                 PruneUnsupportedPrimitives(
@@ -527,12 +515,7 @@ public static class WallCellShockSolver
                     zoneIndex,
                     terrain,
                     cellDict,
-                    ws.Keys,
-                    ws.States,
-                    ws.Count,
-                    ws.Anchored,
-                    ws.PrunedByGravity,
-                    ws.DirectSupport);
+                    ref ws);
 
                 bool expandedUpward = false;
                 int snapCount = ws.Count;
@@ -545,11 +528,11 @@ public static class WallCellShockSolver
                     {
                         continue;
                     }
-                    if (FindBatchSlot(ws.Keys, ws.Count, key.CellU, upCv) >= 0)
+                    if (ws.FindSlotFast(key.CellU, upCv) >= 0)
                     {
                         continue;
                     }
-                    if (!HasMissingTopCourseSupport(recipe, in seg, key.CellU, key.CellV, st, ws.Anchored, slot))
+                    if (!HasMissingTopCourseSupport(recipe, st, ref ws, slot))
                     {
                         continue;
                     }
@@ -559,6 +542,7 @@ public static class WallCellShockSolver
                         in seg,
                         buildingId,
                         zoneIndex,
+                        terrain,
                         cellDict,
                         key.CellU,
                         upCv,
@@ -571,8 +555,8 @@ public static class WallCellShockSolver
                     {
                         expandedUpward = true;
                         // Couple any already-decomposed horizontal neighbors at the new row
-                        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(key.CellU - 1), upCv, allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
-                        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(key.CellU + 1), upCv, allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
+                        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, terrain, cellDict, (short)(key.CellU - 1), upCv, allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
+                        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, terrain, cellDict, (short)(key.CellU + 1), upCv, allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
                     }
                 }
 
@@ -653,6 +637,9 @@ public static class WallCellShockSolver
         }
     }
 
+    private const int MaskWordsPerCell = 2; // 128 bits >= PrimCount (84)
+    private const int NeighborPassCount = 6;
+
     private ref struct ShockBatchWorkspace
     {
         public WallCellKey[] Keys;
@@ -667,8 +654,40 @@ public static class WallCellShockSolver
         public bool[] PrunedByGravity;
         public int[] FloodQueue;
         public bool[] DirectSupport;
+        public ulong[] ValidMask;
+        public ulong[] GroundedMask;
+        public ulong[] EdgePinMask;
+        public float[] PrimU0;
+        public float[] PrimU1;
+        public float[] PrimY0;
+        public float[] PrimY1;
+        public float[] PrimD0;
+        public float[] PrimD1;
+        public ulong[] OffValidMask;
+        public float[] OffU0;
+        public float[] OffU1;
+        public float[] OffY0;
+        public float[] OffY1;
+        public float[] OffD0;
+        public float[] OffD1;
+        public WallCellState?[] NeighborCells;
+        public int[] SlotHashKeys;
+        public int[] SlotHashVals;
+        public int SlotHashMask;
         public int Capacity;
         public int Count;
+
+        public readonly bool IsPrimValid(int slot, int pid) =>
+            (ValidMask[slot * MaskWordsPerCell + (pid >> 6)] & (1UL << (pid & 63))) != 0UL;
+
+        public readonly bool IsPrimGrounded(int slot, int pid) =>
+            (GroundedMask[slot * MaskWordsPerCell + (pid >> 6)] & (1UL << (pid & 63))) != 0UL;
+
+        public readonly bool IsPrimEdgePinned(int slot, int pid) =>
+            (EdgePinMask[slot * MaskWordsPerCell + (pid >> 6)] & (1UL << (pid & 63))) != 0UL;
+
+        public readonly bool IsOffPrimValid(int pass, int pid) =>
+            (OffValidMask[pass * MaskWordsPerCell + (pid >> 6)] & (1UL << (pid & 63))) != 0UL;
 
         public static ShockBatchWorkspace Rent(int initialCapacity)
         {
@@ -686,9 +705,30 @@ public static class WallCellShockSolver
                 PrunedByGravity = ArrayPool<bool>.Shared.Rent(initialCapacity * PrimCount),
                 FloodQueue = ArrayPool<int>.Shared.Rent(initialCapacity * PrimCount),
                 DirectSupport = ArrayPool<bool>.Shared.Rent(initialCapacity * PrimCount),
+                ValidMask = ArrayPool<ulong>.Shared.Rent(initialCapacity * MaskWordsPerCell),
+                GroundedMask = ArrayPool<ulong>.Shared.Rent(initialCapacity * MaskWordsPerCell),
+                EdgePinMask = ArrayPool<ulong>.Shared.Rent(initialCapacity * MaskWordsPerCell),
+                PrimU0 = ArrayPool<float>.Shared.Rent(initialCapacity * PrimCount),
+                PrimU1 = ArrayPool<float>.Shared.Rent(initialCapacity * PrimCount),
+                PrimY0 = ArrayPool<float>.Shared.Rent(initialCapacity * PrimCount),
+                PrimY1 = ArrayPool<float>.Shared.Rent(initialCapacity * PrimCount),
+                PrimD0 = ArrayPool<float>.Shared.Rent(initialCapacity * PrimCount),
+                PrimD1 = ArrayPool<float>.Shared.Rent(initialCapacity * PrimCount),
+                OffValidMask = ArrayPool<ulong>.Shared.Rent(NeighborPassCount * MaskWordsPerCell),
+                OffU0 = ArrayPool<float>.Shared.Rent(NeighborPassCount * PrimCount),
+                OffU1 = ArrayPool<float>.Shared.Rent(NeighborPassCount * PrimCount),
+                OffY0 = ArrayPool<float>.Shared.Rent(NeighborPassCount * PrimCount),
+                OffY1 = ArrayPool<float>.Shared.Rent(NeighborPassCount * PrimCount),
+                OffD0 = ArrayPool<float>.Shared.Rent(NeighborPassCount * PrimCount),
+                OffD1 = ArrayPool<float>.Shared.Rent(NeighborPassCount * PrimCount),
+                NeighborCells = ArrayPool<WallCellState?>.Shared.Rent(NeighborPassCount),
+                SlotHashKeys = ArrayPool<int>.Shared.Rent(64),
+                SlotHashVals = ArrayPool<int>.Shared.Rent(64),
+                SlotHashMask = 63,
                 Capacity = initialCapacity,
                 Count = 0,
             };
+            Array.Clear(ws.SlotHashVals, 0, 64);
             Array.Clear(ws.Stress, 0, initialCapacity * PrimCount);
             Array.Clear(ws.BrokenBonds, 0, initialCapacity * BondWordsPerCell);
             Array.Clear(ws.BrokenLinks, 0, initialCapacity * LinkWordsPerCell);
@@ -696,6 +736,9 @@ public static class WallCellShockSolver
             Array.Clear(ws.Anchored, 0, initialCapacity * PrimCount);
             Array.Clear(ws.PrunedByGravity, 0, initialCapacity * PrimCount);
             Array.Clear(ws.DirectSupport, 0, initialCapacity * PrimCount);
+            Array.Clear(ws.ValidMask, 0, initialCapacity * MaskWordsPerCell);
+            Array.Clear(ws.GroundedMask, 0, initialCapacity * MaskWordsPerCell);
+            Array.Clear(ws.EdgePinMask, 0, initialCapacity * MaskWordsPerCell);
             return ws;
         }
 
@@ -718,7 +761,63 @@ public static class WallCellShockSolver
             PrunedByGravity = GrowArray(PrunedByGravity, Count * PrimCount, newCap * PrimCount, clearTail: true);
             FloodQueue = GrowArray(FloodQueue, Count * PrimCount, newCap * PrimCount, clearTail: false);
             DirectSupport = GrowArray(DirectSupport, Count * PrimCount, newCap * PrimCount, clearTail: true);
+            ValidMask = GrowArray(ValidMask, Count * MaskWordsPerCell, newCap * MaskWordsPerCell, clearTail: true);
+            GroundedMask = GrowArray(GroundedMask, Count * MaskWordsPerCell, newCap * MaskWordsPerCell, clearTail: true);
+            EdgePinMask = GrowArray(EdgePinMask, Count * MaskWordsPerCell, newCap * MaskWordsPerCell, clearTail: true);
+            PrimU0 = GrowArray(PrimU0, Count * PrimCount, newCap * PrimCount, clearTail: false);
+            PrimU1 = GrowArray(PrimU1, Count * PrimCount, newCap * PrimCount, clearTail: false);
+            PrimY0 = GrowArray(PrimY0, Count * PrimCount, newCap * PrimCount, clearTail: false);
+            PrimY1 = GrowArray(PrimY1, Count * PrimCount, newCap * PrimCount, clearTail: false);
+            PrimD0 = GrowArray(PrimD0, Count * PrimCount, newCap * PrimCount, clearTail: false);
+            PrimD1 = GrowArray(PrimD1, Count * PrimCount, newCap * PrimCount, clearTail: false);
             Capacity = newCap;
+            if (newCap * 2 > SlotHashMask + 1)
+            {
+                int newSize = Math.Max(64, (SlotHashMask + 1) * 2);
+                while (newSize < newCap * 2) newSize *= 2;
+                ArrayPool<int>.Shared.Return(SlotHashKeys);
+                ArrayPool<int>.Shared.Return(SlotHashVals);
+                SlotHashKeys = ArrayPool<int>.Shared.Rent(newSize);
+                SlotHashVals = ArrayPool<int>.Shared.Rent(newSize);
+                SlotHashMask = newSize - 1;
+                Array.Clear(SlotHashVals, 0, newSize);
+                for (int i = 0; i < Count; i++)
+                {
+                    InsertSlotHash(Keys[i].CellU, Keys[i].CellV, i);
+                }
+            }
+        }
+
+        public readonly int FindSlotFast(short cu, short cv)
+        {
+            int packed = ((ushort)cu << 16) | (ushort)cv;
+            int mask = SlotHashMask;
+            int idx = (packed * unchecked((int)0x9E3779B9)) & mask;
+            while (true)
+            {
+                int val = SlotHashVals[idx];
+                if (val == 0) return -1;
+                if (SlotHashKeys[idx] == packed) return val - 1;
+                idx = (idx + 1) & mask;
+            }
+        }
+
+        public void InsertSlotHash(short cu, short cv, int slot)
+        {
+            int packed = ((ushort)cu << 16) | (ushort)cv;
+            int mask = SlotHashMask;
+            int idx = (packed * unchecked((int)0x9E3779B9)) & mask;
+            while (SlotHashVals[idx] != 0)
+            {
+                if (SlotHashKeys[idx] == packed)
+                {
+                    SlotHashVals[idx] = slot + 1;
+                    return;
+                }
+                idx = (idx + 1) & mask;
+            }
+            SlotHashKeys[idx] = packed;
+            SlotHashVals[idx] = slot + 1;
         }
 
         private static T[] GrowArray<T>(T[] oldArr, int copyLen, int newLen, bool clearTail)
@@ -751,6 +850,25 @@ public static class WallCellShockSolver
             if (PrunedByGravity is not null) ArrayPool<bool>.Shared.Return(PrunedByGravity);
             if (FloodQueue is not null) ArrayPool<int>.Shared.Return(FloodQueue);
             if (DirectSupport is not null) ArrayPool<bool>.Shared.Return(DirectSupport);
+            if (ValidMask is not null) ArrayPool<ulong>.Shared.Return(ValidMask);
+            if (GroundedMask is not null) ArrayPool<ulong>.Shared.Return(GroundedMask);
+            if (EdgePinMask is not null) ArrayPool<ulong>.Shared.Return(EdgePinMask);
+            if (PrimU0 is not null) ArrayPool<float>.Shared.Return(PrimU0);
+            if (PrimU1 is not null) ArrayPool<float>.Shared.Return(PrimU1);
+            if (PrimY0 is not null) ArrayPool<float>.Shared.Return(PrimY0);
+            if (PrimY1 is not null) ArrayPool<float>.Shared.Return(PrimY1);
+            if (PrimD0 is not null) ArrayPool<float>.Shared.Return(PrimD0);
+            if (PrimD1 is not null) ArrayPool<float>.Shared.Return(PrimD1);
+            if (OffValidMask is not null) ArrayPool<ulong>.Shared.Return(OffValidMask);
+            if (OffU0 is not null) ArrayPool<float>.Shared.Return(OffU0);
+            if (OffU1 is not null) ArrayPool<float>.Shared.Return(OffU1);
+            if (OffY0 is not null) ArrayPool<float>.Shared.Return(OffY0);
+            if (OffY1 is not null) ArrayPool<float>.Shared.Return(OffY1);
+            if (OffD0 is not null) ArrayPool<float>.Shared.Return(OffD0);
+            if (OffD1 is not null) ArrayPool<float>.Shared.Return(OffD1);
+            if (NeighborCells is not null) ArrayPool<WallCellState?>.Shared.Return(NeighborCells, clearArray: true);
+            if (SlotHashKeys is not null) ArrayPool<int>.Shared.Return(SlotHashKeys);
+            if (SlotHashVals is not null) ArrayPool<int>.Shared.Return(SlotHashVals);
         }
     }
 
@@ -759,6 +877,7 @@ public static class WallCellShockSolver
         in WallBaySegment seg,
         ushort buildingId,
         byte zoneIndex,
+        TerrainField? terrain,
         Dictionary<WallCellKey, WallCellState> cellDict,
         short cu,
         short cv,
@@ -779,12 +898,10 @@ public static class WallCellShockSolver
             return -1;
         }
         var key = new WallCellKey(buildingId, zoneIndex, seg.SegIndex, cu, cv);
-        for (int i = 0; i < ws.Count; i++)
+        int existingSlot = ws.FindSlotFast(cu, cv);
+        if (existingSlot >= 0)
         {
-            if (ws.Keys[i] == key)
-            {
-                return i;
-            }
+            return existingSlot;
         }
         bool existed = cellDict.TryGetValue(key, out var existing);
         if (!existed)
@@ -806,6 +923,54 @@ public static class WallCellShockSolver
         ws.Keys[idx] = key;
         ws.States[idx] = existing!;
         ws.IsNewlyAllocated[idx] = !existed;
+        ws.InsertSlotHash(cu, cv, idx);
+
+        int primCount = Math.Min(recipe.Primitives.Length, PrimCount);
+        int baseOff = idx * PrimCount;
+        int maskOff = idx * MaskWordsPerCell;
+        ws.ValidMask[maskOff] = 0UL;
+        ws.ValidMask[maskOff + 1] = 0UL;
+        ws.GroundedMask[maskOff] = 0UL;
+        ws.GroundedMask[maskOff + 1] = 0UL;
+        ws.EdgePinMask[maskOff] = 0UL;
+        ws.EdgePinMask[maskOff + 1] = 0UL;
+
+        for (int pid = 0; pid < primCount; pid++)
+        {
+            if (seg.TryClipPrimitive(recipe, pid, cu, cv, out float u0, out float u1, out float y0, out float y1, out float d0, out float d1))
+            {
+                int word = pid >> 6;
+                ulong bit = 1UL << (pid & 63);
+                ws.ValidMask[maskOff + word] |= bit;
+
+                int g = baseOff + pid;
+                ws.PrimU0[g] = u0;
+                ws.PrimU1[g] = u1;
+                ws.PrimY0[g] = y0;
+                ws.PrimY1[g] = y1;
+                ws.PrimD0[g] = d0;
+                ws.PrimD1[g] = d1;
+
+                if (y0 <= seg.YBot + 0.35f)
+                {
+                    ws.GroundedMask[maskOff + word] |= bit;
+                }
+                else if (terrain is not null)
+                {
+                    Vector3 wp = seg.LocalToWorld(0.5f * (u0 + u1), y0, 0.5f * (d0 + d1));
+                    if (y0 <= terrain.SampleHeight(wp.X, wp.Z) + 0.25f)
+                    {
+                        ws.GroundedMask[maskOff + word] |= bit;
+                    }
+                }
+
+                if (u0 <= seg.UMin + 0.28f || u1 >= seg.UMax - 0.28f)
+                {
+                    ws.EdgePinMask[maskOff + word] |= bit;
+                }
+            }
+        }
+
         return idx;
     }
 
@@ -814,34 +979,37 @@ public static class WallCellShockSolver
         in WallBaySegment seg,
         ushort buildingId,
         byte zoneIndex,
-        TerrainField? terrain,
         IReadOnlyDictionary<WallCellKey, WallCellState> cellDict,
-        ReadOnlySpan<WallCellKey> batchKeys,
-        WallCellState[] batchStates,
-        int batchCount,
-        ReadOnlySpan<float> stress,
-        ReadOnlySpan<ulong> brokenBonds,
-        ReadOnlySpan<ulong> brokenLinks,
-        ReadOnlySpan<bool> prunedByGravity,
-        Span<bool> anchored,
-        Span<int> floodQueue,
+        ref ShockBatchWorkspace ws,
         float pulverizeThreshold = 0.048f)
     {
-        anchored.Slice(0, batchCount * PrimCount).Clear();
+        int batchCount = ws.Count;
+        var batchKeys = ws.Keys;
+        var batchStates = ws.States;
+        var stress = ws.Stress;
+        var brokenBonds = ws.BrokenBonds;
+        var brokenLinks = ws.BrokenLinks;
+        var prunedByGravity = ws.PrunedByGravity;
+        var anchored = ws.Anchored;
+        var floodQueue = ws.FloodQueue;
+
+        Array.Clear(anchored, 0, batchCount * PrimCount);
         int floodHead = 0;
         int floodTail = 0;
+        int primCount = Math.Min(recipe.Primitives.Length, PrimCount);
 
         for (int slot = 0; slot < batchCount; slot++)
         {
             var key = batchKeys[slot];
             var st = batchStates[slot];
-            for (int pid = 0; pid < PrimCount; pid++)
+            short leftCu = (short)(key.CellU - 1);
+            bool leftNeighborIntact = seg.OverlapsCell(leftCu, key.CellV, recipe.CellWidthM, recipe.CellHeightM) &&
+                ws.FindSlotFast(leftCu, key.CellV) < 0 &&
+                !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, leftCu, key.CellV));
+
+            for (int pid = 0; pid < primCount; pid++)
             {
-                if (st.IsMissing(pid))
-                {
-                    continue;
-                }
-                if (!seg.TryClipPrimitive(recipe, pid, key.CellU, key.CellV, out float u0, out float u1, out float y0, out float y1, out float d0, out float d1))
+                if (st.IsMissing(pid) || !ws.IsPrimValid(slot, pid))
                 {
                     continue;
                 }
@@ -853,34 +1021,11 @@ public static class WallCellShockSolver
                     continue;
                 }
 
-                bool isAnchor = false;
-                if (y0 <= seg.YBot + 0.35f)
+                bool isAnchor = ws.IsPrimGrounded(slot, pid) || ws.IsPrimEdgePinned(slot, pid);
+
+                if (!isAnchor && recipe.Primitives[pid].AnchoredToIntactNeighbor && leftNeighborIntact)
                 {
                     isAnchor = true;
-                }
-                else if (terrain is not null)
-                {
-                    Vector3 wp = seg.LocalToWorld(0.5f * (u0 + u1), y0, 0.5f * (d0 + d1));
-                    if (y0 <= terrain.SampleHeight(wp.X, wp.Z) + 0.25f)
-                    {
-                        isAnchor = true;
-                    }
-                }
-
-                if (!isAnchor && (u0 <= seg.UMin + 0.28f || u1 >= seg.UMax - 0.28f))
-                {
-                    isAnchor = true;
-                }
-
-                if (!isAnchor && recipe.Primitives[pid].AnchoredToIntactNeighbor)
-                {
-                    short leftCu = (short)(key.CellU - 1);
-                    if (seg.OverlapsCell(leftCu, key.CellV, recipe.CellWidthM, recipe.CellHeightM) &&
-                        FindBatchSlot(batchKeys, batchCount, leftCu, key.CellV) < 0 &&
-                        !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, leftCu, key.CellV)))
-                    {
-                        isAnchor = true;
-                    }
                 }
 
                 if (!isAnchor)
@@ -901,12 +1046,15 @@ public static class WallCellShockSolver
                         {
                             continue;
                         }
+                        if (ws.FindSlotFast(nCu, nCv) >= 0)
+                        {
+                            continue;
+                        }
                         if (!seg.TryClipPrimitive(recipe, link.NodeNeighbor, nCu, nCv, out _, out _, out _, out _, out _, out _))
                         {
                             continue;
                         }
-                        if (FindBatchSlot(batchKeys, batchCount, nCu, nCv) < 0 &&
-                            !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, nCu, nCv)))
+                        if (!cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, nCu, nCv)))
                         {
                             isAnchor = true;
                             break;
@@ -963,7 +1111,7 @@ public static class WallCellShockSolver
                     continue;
                 }
                 ref readonly var link = ref recipe.BoundaryLinks[lId];
-                int nSlot = FindBatchSlot(batchKeys, batchCount, (short)(key.CellU + link.NeighborDx), (short)(key.CellV + link.NeighborDy));
+                int nSlot = ws.FindSlotFast((short)(key.CellU + link.NeighborDx), (short)(key.CellV + link.NeighborDy));
                 if (nSlot < 0 || batchStates[nSlot].IsMissing(link.NodeNeighbor))
                 {
                     continue;
@@ -980,11 +1128,8 @@ public static class WallCellShockSolver
 
     private static bool HasMissingTopCourseSupport(
         WallAssemblyRecipe recipe,
-        in WallBaySegment seg,
-        short cu,
-        short cv,
         WallCellState state,
-        ReadOnlySpan<bool> anchored,
+        ref ShockBatchWorkspace ws,
         int slot)
     {
         int primCount = Math.Min(recipe.Primitives.Length, PrimCount);
@@ -995,11 +1140,11 @@ public static class WallCellShockSolver
             {
                 continue;
             }
-            if (!seg.TryClipPrimitive(recipe, pid, cu, cv, out _, out _, out _, out _, out _, out _))
+            if (!ws.IsPrimValid(slot, pid))
             {
                 continue;
             }
-            if (state.IsMissing(pid) || !anchored[slot * PrimCount + pid])
+            if (state.IsMissing(pid) || !ws.Anchored[slot * PrimCount + pid])
             {
                 return true;
             }
@@ -1008,10 +1153,7 @@ public static class WallCellShockSolver
     }
 
     private static void SeedCellStress(
-        WallAssemblyRecipe recipe,
-        in WallBaySegment seg,
         int slot,
-        in WallCellKey key,
         WallCellState state,
         float clampedHitU,
         float clampedHitY,
@@ -1019,41 +1161,38 @@ public static class WallCellShockSolver
         float wallThick,
         float effRadius,
         float blastScale,
-        Span<float> stress,
-        Span<bool> inQueue,
-        Span<int> pqNodes,
+        ref ShockBatchWorkspace ws,
         ref int pqCount)
     {
+        int baseOff = slot * PrimCount;
+        float maxDistSq = effRadius * effRadius * 1.44f;
+        float clampedHitD = Math.Clamp(hitD, -wallThick, 0f);
         for (int pid = 0; pid < PrimCount; pid++)
         {
-            if (state.IsMissing(pid))
+            if (state.IsMissing(pid) || !ws.IsPrimValid(slot, pid))
             {
                 continue;
             }
-            if (!seg.TryClipPrimitive(recipe, pid, key.CellU, key.CellV, out float u0, out float u1, out float y0, out float y1, out float d0, out float d1))
-            {
-                continue;
-            }
-            float du = 0.5f * (u0 + u1) - clampedHitU;
-            float dy = 0.5f * (y0 + y1) - clampedHitY;
-            float dMid = 0.5f * (d0 + d1);
-            float dd = (dMid - Math.Clamp(hitD, -wallThick, 0f)) * 0.30f;
+            int gIdx = baseOff + pid;
+            float du = 0.5f * (ws.PrimU0[gIdx] + ws.PrimU1[gIdx]) - clampedHitU;
+            float dy = 0.5f * (ws.PrimY0[gIdx] + ws.PrimY1[gIdx]) - clampedHitY;
+            float dMid = 0.5f * (ws.PrimD0[gIdx] + ws.PrimD1[gIdx]);
+            float dd = (dMid - clampedHitD) * 0.30f;
             float distSq = du * du + dy * dy + dd * dd;
-            if (distSq > effRadius * effRadius * 1.44f)
+            if (distSq > maxDistSq)
             {
                 continue;
             }
             float falloff = 1f / (1f + distSq / (0.72f * 0.72f));
             float dirExp = 0.84f + 0.16f * Math.Clamp(1f + dMid / wallThick, 0f, 1f);
             float s = blastScale * falloff * dirExp;
-            int gIdx = slot * PrimCount + pid;
-            if (s > stress[gIdx])
+            if (s > ws.Stress[gIdx])
             {
-                stress[gIdx] = s;
-                if (!inQueue[gIdx] && pqCount < pqNodes.Length)
+                ws.Stress[gIdx] = s;
+                if (!ws.InQueue[gIdx] && pqCount < ws.PqNodes.Length)
                 {
-                    inQueue[gIdx] = true;
-                    pqNodes[pqCount++] = gIdx;
+                    ws.InQueue[gIdx] = true;
+                    ws.PqNodes[pqCount++] = gIdx;
                 }
             }
         }
@@ -1258,6 +1397,83 @@ public static class WallCellShockSolver
         return true;
     }
 
+    private static int ResolveBatchNeighbors(
+        WallAssemblyRecipe recipe,
+        in WallBaySegment seg,
+        ushort buildingId,
+        byte zoneIndex,
+        int slot,
+        in WallCellKey key,
+        WallCellState currentState,
+        IReadOnlyDictionary<WallCellKey, WallCellState> cellDict,
+        ref ShockBatchWorkspace ws,
+        scoped Span<bool> nOverlaps,
+        scoped Span<short> nCuArr,
+        scoped Span<short> nCvArr,
+        scoped Span<int> nSlotArr,
+        scoped Span<bool> nIntactArr,
+        WallCellState?[] nCellArr)
+    {
+        var batchStates = ws.States;
+        for (int pass = 0; pass < NeighborPassCount; pass++)
+        {
+            short nCu = pass == 2 ? (short)(key.CellU - 1) : (pass == 3 || pass == 4) ? (short)(key.CellU + 1) : key.CellU;
+            short nCv = (pass == 1 || pass == 4) ? (short)(key.CellV - 1) : pass == 5 ? (short)(key.CellV + 1) : key.CellV;
+            nCuArr[pass] = nCu;
+            nCvArr[pass] = nCv;
+            bool ov = pass == 0 || seg.OverlapsCell(nCu, nCv, recipe.CellWidthM, recipe.CellHeightM);
+            nOverlaps[pass] = ov;
+            if (!ov)
+            {
+                nSlotArr[pass] = -1;
+                nCellArr[pass] = null;
+                nIntactArr[pass] = false;
+                continue;
+            }
+
+            if (pass == 0)
+            {
+                nSlotArr[0] = slot;
+                nCellArr[0] = currentState;
+                nIntactArr[0] = false;
+                continue;
+            }
+
+            int nSlot = ws.FindSlotFast(nCu, nCv);
+            nSlotArr[pass] = nSlot;
+            if (nSlot >= 0)
+            {
+                nCellArr[pass] = batchStates[nSlot];
+                nIntactArr[pass] = false;
+            }
+            else if (cellDict.TryGetValue(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, nCu, nCv), out var dictCell))
+            {
+                nCellArr[pass] = dictCell;
+                nIntactArr[pass] = false;
+            }
+            else
+            {
+                nCellArr[pass] = null;
+                nIntactArr[pass] = true;
+            }
+        }
+        return 0;
+    }
+
+    private static void MarkReverseDirtyNeighbors(
+        in WallCellKey key,
+        ref ShockBatchWorkspace ws,
+        scoped Span<bool> dirtyNext)
+    {
+        // Reverse offsets of passes 1..5: (0,+1), (+1,0), (-1,0), (-1,+1), (0,-1)
+        int s;
+        if ((s = ws.FindSlotFast(key.CellU, (short)(key.CellV + 1))) >= 0) dirtyNext[s] = true;
+        if ((s = ws.FindSlotFast((short)(key.CellU + 1), key.CellV)) >= 0) dirtyNext[s] = true;
+        if ((s = ws.FindSlotFast((short)(key.CellU - 1), key.CellV)) >= 0) dirtyNext[s] = true;
+        if ((s = ws.FindSlotFast((short)(key.CellU - 1), (short)(key.CellV + 1))) >= 0) dirtyNext[s] = true;
+        if ((s = ws.FindSlotFast(key.CellU, (short)(key.CellV - 1))) >= 0) dirtyNext[s] = true;
+    }
+
     private static void PruneUnsupportedPrimitives(
         WallAssemblyRecipe recipe,
         in WallBaySegment seg,
@@ -1265,87 +1481,565 @@ public static class WallCellShockSolver
         byte zoneIndex,
         TerrainField? terrain,
         IReadOnlyDictionary<WallCellKey, WallCellState> cellDict,
-        ReadOnlySpan<WallCellKey> batchKeys,
-        WallCellState[] batchStates,
-        int batchCount,
-        Span<bool> anchored,
-        Span<bool> prunedByGravity,
-        Span<bool> directSupport)
+        ref ShockBatchWorkspace ws)
     {
         int primCount = Math.Min(recipe.Primitives.Length, PrimCount);
-        bool prunedAny;
-        int iter = 0;
-        do
+        int batchCount = ws.Count;
+        var batchKeys = ws.Keys;
+        var batchStates = ws.States;
+        var anchored = ws.Anchored;
+        var prunedByGravity = ws.PrunedByGravity;
+        var directSupport = ws.DirectSupport;
+
+        Span<bool> nOverlaps = stackalloc bool[NeighborPassCount];
+        Span<short> nCuArr = stackalloc short[NeighborPassCount];
+        Span<short> nCvArr = stackalloc short[NeighborPassCount];
+        Span<int> nSlotArr = stackalloc int[NeighborPassCount];
+        Span<bool> nIntactArr = stackalloc bool[NeighborPassCount];
+        var nCellArr = ws.NeighborCells;
+
+        bool[]? rentedDirtyA = batchCount > 256 ? ArrayPool<bool>.Shared.Rent(batchCount) : null;
+        bool[]? rentedDirtyB = batchCount > 256 ? ArrayPool<bool>.Shared.Rent(batchCount) : null;
+        Span<bool> dirtyCur = rentedDirtyA is not null ? rentedDirtyA.AsSpan(0, batchCount) : stackalloc bool[batchCount];
+        Span<bool> dirtyNext = rentedDirtyB is not null ? rentedDirtyB.AsSpan(0, batchCount) : stackalloc bool[batchCount];
+        dirtyCur.Fill(true);
+        dirtyNext.Clear();
+
+        try
         {
-            prunedAny = false;
-            // Precompute direct vertical/bearing support (without horizontal arch pins) so horizontal
-            // lateral pinning cannot self-sustain in a floating cycle across 2m-4m empty spans.
-            for (int slot = 0; slot < batchCount; slot++)
+            bool prunedAny;
+            bool anyDirectChanged;
+            int iter = 0;
+            do
             {
-                var key = batchKeys[slot];
-                var st = batchStates[slot];
-                for (int pid = 0; pid < primCount; pid++)
+                prunedAny = false;
+                anyDirectChanged = false;
+                dirtyNext.Clear();
+
+                // Pass 1: Precompute direct vertical/bearing support across ALL dirty slots first
+                // (overwriting both true and false on every slot) so horizontal neighbor reads in
+                // Pass 2 never observe uncomputed or stale cascadePass-1 DirectSupport entries.
+                for (int slot = 0; slot < batchCount; slot++)
                 {
-                    int gIdx = slot * PrimCount + pid;
-                    if (!anchored[gIdx] || st.IsMissing(pid))
+                    if (!dirtyCur[slot])
                     {
-                        directSupport[gIdx] = false;
                         continue;
                     }
-                    directSupport[gIdx] = HasDirectBearingSupport(
-                        recipe,
-                        in seg,
-                        buildingId,
-                        zoneIndex,
-                        key.CellU,
-                        key.CellV,
-                        pid,
-                        terrain,
-                        batchKeys,
-                        batchStates,
-                        batchCount,
-                        anchored,
-                        overrideCell: null,
-                        cellDict);
+                    var key = batchKeys[slot];
+                    var st = batchStates[slot];
+
+                    bool anyActive = false;
+                    int baseOff = slot * PrimCount;
+                    for (int pid = 0; pid < primCount; pid++)
+                    {
+                        int gIdx = baseOff + pid;
+                        if (anchored[gIdx] && !st.IsMissing(pid))
+                        {
+                            anyActive = true;
+                        }
+                        else
+                        {
+                            if (iter > 0 && directSupport[gIdx])
+                            {
+                                anyDirectChanged = true;
+                                dirtyNext[slot] = true;
+                                MarkReverseDirtyNeighbors(in key, ref ws, dirtyNext);
+                            }
+                            directSupport[gIdx] = false;
+                        }
+                    }
+                    if (!anyActive)
+                    {
+                        continue;
+                    }
+
+                    int offClippedMask = ResolveBatchNeighbors(
+                        recipe, in seg, buildingId, zoneIndex, slot, in key, st,
+                        cellDict, ref ws, nOverlaps, nCuArr, nCvArr, nSlotArr, nIntactArr, nCellArr);
+                    bool leftNeighborIntact = nOverlaps[2] && nSlotArr[2] < 0 && nIntactArr[2];
+                    bool directSlotChanged = false;
+
+                    for (int pid = 0; pid < primCount; pid++)
+                    {
+                        int gIdx = baseOff + pid;
+                        if (!anchored[gIdx] || st.IsMissing(pid) || (iter > 0 && !directSupport[gIdx]))
+                        {
+                            continue;
+                        }
+                        bool nextDirect = HasDirectBearingSupportBatch(
+                            recipe,
+                            in seg,
+                            slot,
+                            pid,
+                            primCount,
+                            leftNeighborIntact,
+                            nOverlaps,
+                            nCuArr,
+                            nCvArr,
+                            nSlotArr,
+                            nIntactArr,
+                            nCellArr,
+                            ref offClippedMask,
+                            ref ws);
+                        if (iter > 0 && directSupport[gIdx] != nextDirect)
+                        {
+                            directSlotChanged = true;
+                        }
+                        directSupport[gIdx] = nextDirect;
+                    }
+
+                    if (directSlotChanged)
+                    {
+                        anyDirectChanged = true;
+                        dirtyNext[slot] = true;
+                        MarkReverseDirtyNeighbors(in key, ref ws, dirtyNext);
+                    }
                 }
+
+                // Pass 2: Prune primitives lacking either direct support or a horizontally connected supported neighbor.
+                for (int slot = 0; slot < batchCount; slot++)
+                {
+                    if (!dirtyCur[slot])
+                    {
+                        continue;
+                    }
+                    var key = batchKeys[slot];
+                    var st = batchStates[slot];
+
+                    bool anyActive = false;
+                    int baseOff = slot * PrimCount;
+                    for (int pid = 0; pid < primCount; pid++)
+                    {
+                        int gIdx = baseOff + pid;
+                        if (anchored[gIdx] && !st.IsMissing(pid))
+                        {
+                            anyActive = true;
+                            break;
+                        }
+                    }
+                    if (!anyActive)
+                    {
+                        continue;
+                    }
+
+                    int offClippedMask = ResolveBatchNeighbors(
+                        recipe, in seg, buildingId, zoneIndex, slot, in key, st,
+                        cellDict, ref ws, nOverlaps, nCuArr, nCvArr, nSlotArr, nIntactArr, nCellArr);
+                    bool slotPruned = false;
+
+                    for (int pid = 0; pid < primCount; pid++)
+                    {
+                        int gIdx = baseOff + pid;
+                        if (!anchored[gIdx] || st.IsMissing(pid))
+                        {
+                            continue;
+                        }
+                        if (!IsPrimitiveSupportedBatch(
+                            recipe,
+                            in seg,
+                            buildingId,
+                            zoneIndex,
+                            slot,
+                            pid,
+                            primCount,
+                            terrain,
+                            cellDict,
+                            nOverlaps,
+                            nCuArr,
+                            nCvArr,
+                            nSlotArr,
+                            nIntactArr,
+                            nCellArr,
+                            ref offClippedMask,
+                            ref ws))
+                        {
+                            anchored[gIdx] = false;
+                            prunedByGravity[gIdx] = true;
+                            prunedAny = true;
+                            slotPruned = true;
+                        }
+                    }
+
+                    if (slotPruned)
+                    {
+                        dirtyNext[slot] = true;
+                        MarkReverseDirtyNeighbors(in key, ref ws, dirtyNext);
+                    }
+                }
+
+                dirtyNext.CopyTo(dirtyCur);
+            }
+            while ((prunedAny || anyDirectChanged) && ++iter < 64);
+        }
+        finally
+        {
+            if (rentedDirtyA is not null) ArrayPool<bool>.Shared.Return(rentedDirtyA);
+            if (rentedDirtyB is not null) ArrayPool<bool>.Shared.Return(rentedDirtyB);
+        }
+    }
+
+    private static void EnsureOffBatchNeighborClipped(
+        WallAssemblyRecipe recipe,
+        in WallBaySegment seg,
+        int pass,
+        short nCu,
+        short nCv,
+        int primCount,
+        ref int offClippedMask,
+        ref ShockBatchWorkspace ws)
+    {
+        int pBit = 1 << pass;
+        if ((offClippedMask & pBit) != 0)
+        {
+            return;
+        }
+        offClippedMask |= pBit;
+        int maskOff = pass * MaskWordsPerCell;
+        ws.OffValidMask[maskOff] = 0UL;
+        ws.OffValidMask[maskOff + 1] = 0UL;
+        int baseOff = pass * PrimCount;
+        for (int otherPid = 0; otherPid < primCount; otherPid++)
+        {
+            if (seg.TryClipPrimitive(recipe, otherPid, nCu, nCv, out float ou0, out float ou1, out float oy0, out float oy1, out float od0, out float od1))
+            {
+                ws.OffValidMask[maskOff + (otherPid >> 6)] |= 1UL << (otherPid & 63);
+                int og = baseOff + otherPid;
+                ws.OffU0[og] = ou0;
+                ws.OffU1[og] = ou1;
+                ws.OffY0[og] = oy0;
+                ws.OffY1[og] = oy1;
+                ws.OffD0[og] = od0;
+                ws.OffD1[og] = od1;
+            }
+        }
+    }
+
+    private static bool HasDirectBearingSupportBatch(
+        WallAssemblyRecipe recipe,
+        in WallBaySegment seg,
+        int slot,
+        int pid,
+        int primCount,
+        bool leftNeighborIntact,
+        scoped ReadOnlySpan<bool> nOverlaps,
+        scoped ReadOnlySpan<short> nCuArr,
+        scoped ReadOnlySpan<short> nCvArr,
+        scoped ReadOnlySpan<int> nSlotArr,
+        scoped ReadOnlySpan<bool> nIntactArr,
+        WallCellState?[] nCellArr,
+        ref int offClippedMask,
+        ref ShockBatchWorkspace ws)
+    {
+        if (!ws.IsPrimValid(slot, pid))
+        {
+            return true;
+        }
+        if (ws.IsPrimGrounded(slot, pid))
+        {
+            return true;
+        }
+        ref readonly var prim = ref recipe.Primitives[pid];
+        if (prim.AnchoredToIntactNeighbor && leftNeighborIntact)
+        {
+            return true;
+        }
+
+        int selfG = slot * PrimCount + pid;
+        float u0 = ws.PrimU0[selfG];
+        float u1 = ws.PrimU1[selfG];
+        float y0 = ws.PrimY0[selfG];
+        float y1 = ws.PrimY1[selfG];
+        float d0 = ws.PrimD0[selfG];
+        float d1 = ws.PrimD1[selfG];
+        float selfMidU = 0.5f * (u0 + u1);
+        float selfMidY = 0.5f * (y0 + y1);
+        float selfMidD = 0.5f * (d0 + d1);
+
+        float outerSplitD = -0.18f * MathF.Min(1f, seg.WallThicknessM / recipe.DefaultWallThicknessM);
+        float bedMinU = float.PositiveInfinity;
+        float bedMaxU = float.NegativeInfinity;
+        float outerBedMinU = float.PositiveInfinity;
+        float outerBedMaxU = float.NegativeInfinity;
+        float innerBedMinU = float.PositiveInfinity;
+        float innerBedMaxU = float.NegativeInfinity;
+        bool hasInnerTailClampAbove = false;
+        bool hasFrontParement = false;
+
+        bool isBlocage = prim.Role == WallPrimitiveRole.Blocage;
+        bool isBoutisse = prim.Role == WallPrimitiveRole.Boutisse;
+        float reqDepthOverlap = isBlocage ? 0.01f : 0.04f;
+
+        // Pass 0:(0,0), 1:(0,-1), 2:(-1,0), 3:(+1,0), 4:(+1,-1), 5:(0,+1)
+        for (int pass = 0; pass < NeighborPassCount; pass++)
+        {
+            if (!nOverlaps[pass])
+            {
+                continue;
+            }
+            if (pass == 2 && !isBlocage)
+            {
+                continue;
+            }
+            if (pass == 5 && !isBoutisse)
+            {
+                continue;
             }
 
-            for (int slot = 0; slot < batchCount; slot++)
+            int nSlot = nSlotArr[pass];
+            WallCellState? nCell = nCellArr[pass];
+            bool nIntact = nIntactArr[pass];
+            if (nSlot < 0)
             {
-                var key = batchKeys[slot];
-                var st = batchStates[slot];
-                for (int pid = 0; pid < primCount; pid++)
+                EnsureOffBatchNeighborClipped(recipe, in seg, pass, nCuArr[pass], nCvArr[pass], primCount, ref offClippedMask, ref ws);
+            }
+
+            bool checkBedPass = pass == 0 || pass == 1 || pass == 3 || pass == 4;
+            bool checkFrontPass = isBlocage && (pass == 0 || pass == 2 || pass == 3);
+            bool checkClampPass = isBoutisse && (pass == 0 || pass == 5);
+
+            int otherBase = (nSlot >= 0 ? nSlot : pass) * PrimCount;
+            for (int otherPid = 0; otherPid < primCount; otherPid++)
+            {
+                if (pass == 0 && otherPid == pid)
                 {
-                    int gIdx = slot * PrimCount + pid;
-                    if (!anchored[gIdx] || st.IsMissing(pid))
+                    continue;
+                }
+                if (nSlot >= 0)
+                {
+                    if (!ws.Anchored[otherBase + otherPid] || nCell!.IsMissing(otherPid) || !ws.IsPrimValid(nSlot, otherPid))
                     {
                         continue;
                     }
-                    if (!IsPrimitiveSupported(
-                        recipe,
-                        in seg,
-                        buildingId,
-                        zoneIndex,
-                        key.CellU,
-                        key.CellV,
-                        pid,
-                        terrain,
-                        batchKeys,
-                        batchStates,
-                        batchCount,
-                        anchored,
-                        directSupport,
-                        overrideCell: null,
-                        cellDict))
+                }
+                else
+                {
+                    if ((!nIntact && nCell!.IsMissing(otherPid)) || !ws.IsOffPrimValid(pass, otherPid))
                     {
-                        anchored[gIdx] = false;
-                        prunedByGravity[gIdx] = true;
-                        prunedAny = true;
+                        continue;
+                    }
+                }
+
+                int og = otherBase + otherPid;
+                float oy0 = nSlot >= 0 ? ws.PrimY0[og] : ws.OffY0[og];
+                float oy1 = nSlot >= 0 ? ws.PrimY1[og] : ws.OffY1[og];
+                float oMidY = 0.5f * (oy0 + oy1);
+                if (!checkFrontPass && !checkClampPass && (oMidY >= selfMidY - 0.04f || oy1 < y0 - 0.06f))
+                {
+                    continue;
+                }
+
+                float ou0 = nSlot >= 0 ? ws.PrimU0[og] : ws.OffU0[og];
+                float ou1 = nSlot >= 0 ? ws.PrimU1[og] : ws.OffU1[og];
+                float od0 = nSlot >= 0 ? ws.PrimD0[og] : ws.OffD0[og];
+                float od1 = nSlot >= 0 ? ws.PrimD1[og] : ws.OffD1[og];
+
+                float oMidU = 0.5f * (ou0 + ou1);
+                float oMidD = 0.5f * (od0 + od1);
+                float overlapU = MathF.Min(u1, ou1) - MathF.Max(u0, ou0);
+                float overlapY = MathF.Min(y1, oy1) - MathF.Max(y0, oy0);
+                float overlapD = MathF.Min(d1, od1) - MathF.Max(d0, od0);
+                var otherRole = recipe.Primitives[otherPid].Role;
+
+                if (checkBedPass &&
+                    oMidY < selfMidY - 0.04f &&
+                    oy1 >= y0 - 0.06f &&
+                    overlapU >= 0.04f &&
+                    overlapD >= reqDepthOverlap)
+                {
+                    bedMinU = MathF.Min(bedMinU, MathF.Max(u0, ou0));
+                    bedMaxU = MathF.Max(bedMaxU, MathF.Min(u1, ou1));
+
+                    if (isBoutisse)
+                    {
+                        float outerOvD = MathF.Min(d1, od1) - MathF.Max(outerSplitD, od0);
+                        if (outerOvD >= 0.04f)
+                        {
+                            outerBedMinU = MathF.Min(outerBedMinU, MathF.Max(u0, ou0));
+                            outerBedMaxU = MathF.Max(outerBedMaxU, MathF.Min(u1, ou1));
+                        }
+                        float innerOvD = MathF.Min(outerSplitD, od1) - MathF.Max(d0, od0);
+                        if (innerOvD >= 0.04f)
+                        {
+                            innerBedMinU = MathF.Min(innerBedMinU, MathF.Max(u0, ou0));
+                            innerBedMaxU = MathF.Max(innerBedMaxU, MathF.Min(u1, ou1));
+                        }
+                    }
+                }
+
+                if (checkFrontPass &&
+                    otherRole == WallPrimitiveRole.OuterMoellon &&
+                    oMidD > selfMidD &&
+                    overlapU >= 0.02f &&
+                    overlapY >= 0.02f)
+                {
+                    hasFrontParement = true;
+                }
+
+                if (checkClampPass &&
+                    oMidY > selfMidY + 0.04f &&
+                    oy0 <= y1 + 0.06f &&
+                    overlapU >= 0.04f)
+                {
+                    float innerAboveOvD = MathF.Min(outerSplitD, od1) - MathF.Max(d0, od0);
+                    if (innerAboveOvD >= 0.04f && (nIntact || oMidU < u0 || oMidU > u1))
+                    {
+                        hasInnerTailClampAbove = true;
                     }
                 }
             }
         }
-        while (prunedAny && ++iter < 64);
+
+        const float bedOverhangTol = 0.055f;
+        bool hasBedBelow = bedMaxU > bedMinU && selfMidU >= bedMinU - bedOverhangTol && selfMidU <= bedMaxU + bedOverhangTol;
+        if (isBoutisse)
+        {
+            bool hasOuterBed = outerBedMaxU > outerBedMinU && selfMidU >= outerBedMinU - bedOverhangTol && selfMidU <= outerBedMaxU + bedOverhangTol;
+            bool hasInnerTailBed = innerBedMaxU > innerBedMinU && selfMidU >= innerBedMinU - bedOverhangTol && selfMidU <= innerBedMaxU + bedOverhangTol;
+            return hasOuterBed || (hasInnerTailBed && hasInnerTailClampAbove);
+        }
+
+        return prim.Role switch
+        {
+            WallPrimitiveRole.Blocage => hasBedBelow || hasFrontParement,
+            WallPrimitiveRole.OuterMoellon or WallPrimitiveRole.InnerMoellon => hasBedBelow,
+            _ => hasBedBelow
+        };
+    }
+
+    private static bool IsPrimitiveSupportedBatch(
+        WallAssemblyRecipe recipe,
+        in WallBaySegment seg,
+        ushort buildingId,
+        byte zoneIndex,
+        int slot,
+        int pid,
+        int primCount,
+        TerrainField? terrain,
+        IReadOnlyDictionary<WallCellKey, WallCellState> allCells,
+        scoped ReadOnlySpan<bool> nOverlaps,
+        scoped ReadOnlySpan<short> nCuArr,
+        scoped ReadOnlySpan<short> nCvArr,
+        scoped ReadOnlySpan<int> nSlotArr,
+        scoped ReadOnlySpan<bool> nIntactArr,
+        WallCellState?[] nCellArr,
+        ref int offClippedMask,
+        ref ShockBatchWorkspace ws)
+    {
+        int selfG = slot * PrimCount + pid;
+        if (ws.DirectSupport[selfG] || !ws.IsPrimValid(slot, pid))
+        {
+            return true;
+        }
+
+        ref readonly var prim = ref recipe.Primitives[pid];
+        if (prim.Role == WallPrimitiveRole.Blocage)
+        {
+            return false;
+        }
+
+        float u0 = ws.PrimU0[selfG];
+        float u1 = ws.PrimU1[selfG];
+        float y0 = ws.PrimY0[selfG];
+        float y1 = ws.PrimY1[selfG];
+        float d0 = ws.PrimD0[selfG];
+        float d1 = ws.PrimD1[selfG];
+        float selfMidU = 0.5f * (u0 + u1);
+        bool hasGroundedLeftPin = u0 <= seg.UMin + 0.28f;
+        bool hasGroundedRightPin = u1 >= seg.UMax - 0.28f;
+
+        // Lateral passes map to NeighborPass indices: lateral 0 -> pass 0 (0,0), lateral 1 -> pass 2 (-1,0), lateral 2 -> pass 3 (+1,0)
+        for (int latPass = 0; latPass < 3; latPass++)
+        {
+            int pass = latPass == 0 ? 0 : latPass == 1 ? 2 : 3;
+            if (!nOverlaps[pass])
+            {
+                continue;
+            }
+
+            int nSlot = nSlotArr[pass];
+            WallCellState? nCell = nCellArr[pass];
+            bool nIntact = nIntactArr[pass];
+            if (nSlot < 0)
+            {
+                EnsureOffBatchNeighborClipped(recipe, in seg, pass, nCuArr[pass], nCvArr[pass], primCount, ref offClippedMask, ref ws);
+            }
+
+            int otherBase = (nSlot >= 0 ? nSlot : pass) * PrimCount;
+            for (int otherPid = 0; otherPid < primCount; otherPid++)
+            {
+                if (pass == 0 && otherPid == pid)
+                {
+                    continue;
+                }
+                if (nSlot >= 0)
+                {
+                    int otherG = otherBase + otherPid;
+                    if (!ws.Anchored[otherG] || nCell!.IsMissing(otherPid) || !ws.DirectSupport[otherG] || !ws.IsPrimValid(nSlot, otherPid))
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    if (!ws.IsOffPrimValid(pass, otherPid))
+                    {
+                        continue;
+                    }
+                    if (!nIntact)
+                    {
+                        if (nCell!.IsMissing(otherPid))
+                        {
+                            continue;
+                        }
+                        if (!HasDirectBearingSupport(
+                            recipe,
+                            in seg,
+                            buildingId,
+                            zoneIndex,
+                            nCuArr[pass],
+                            nCvArr[pass],
+                            otherPid,
+                            terrain,
+                            ws.Keys,
+                            ws.States,
+                            ws.Count,
+                            ws.Anchored,
+                            nCell,
+                            allCells))
+                        {
+                            continue;
+                        }
+                    }
+                }
+
+                int og = otherBase + otherPid;
+                float ou0 = nSlot >= 0 ? ws.PrimU0[og] : ws.OffU0[og];
+                float ou1 = nSlot >= 0 ? ws.PrimU1[og] : ws.OffU1[og];
+                float oy0 = nSlot >= 0 ? ws.PrimY0[og] : ws.OffY0[og];
+                float oy1 = nSlot >= 0 ? ws.PrimY1[og] : ws.OffY1[og];
+                float od0 = nSlot >= 0 ? ws.PrimD0[og] : ws.OffD0[og];
+                float od1 = nSlot >= 0 ? ws.PrimD1[og] : ws.OffD1[og];
+
+                float oMidU = 0.5f * (ou0 + ou1);
+                float overlapY = MathF.Min(y1, oy1) - MathF.Max(y0, oy0);
+                float overlapD = MathF.Min(d1, od1) - MathF.Max(d0, od0);
+                if (overlapY < 0.03f || overlapD < 0.04f)
+                {
+                    continue;
+                }
+
+                if ((latPass == 0 || latPass == 1) && oMidU < selfMidU - 0.04f && ou1 >= u0 - 0.06f)
+                {
+                    hasGroundedLeftPin = true;
+                }
+                if ((latPass == 0 || latPass == 2) && oMidU > selfMidU + 0.04f && ou0 <= u1 + 0.06f)
+                {
+                    hasGroundedRightPin = true;
+                }
+            }
+        }
+
+        return hasGroundedLeftPin && hasGroundedRightPin;
     }
 
     private static bool HasDirectBearingSupport(

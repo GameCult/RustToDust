@@ -137,6 +137,23 @@ namespace RustToDust.Core
         // Fixed zero-alloc 64x64 spatial hash
         private readonly short[] _cellHead = new short[GridCellCount];
         private readonly short[] _cellNext;
+        private bool _spatialDirty = true;
+
+        // Per-drone surface/roof clearance caches (triangle-inequality safe)
+        private readonly float[] _roofClearX;
+        private readonly float[] _roofClearZ;
+        private readonly byte[] _roofClearSafe;
+        private readonly int[] _roofClearColVer;
+        private readonly float[] _aheadCacheX;
+        private readonly float[] _aheadCacheZ;
+        private readonly float[] _aheadCacheVal;
+        private readonly int[] _aheadCacheColVer;
+        private readonly int[] _aheadCacheStructVer;
+        private readonly float[] _anchorCacheX;
+        private readonly float[] _anchorCacheZ;
+        private readonly float[] _anchorCacheVal;
+        private readonly int[] _anchorCacheColVer;
+        private readonly int[] _anchorCacheStructVer;
 
         // Fixed zero-alloc interest-scoring scratch
         private readonly Hotspot[] _hotspots = new Hotspot[MaxHotspots];
@@ -190,8 +207,27 @@ namespace RustToDust.Core
             _cellNext = new short[Count];
             _droneAssignedFlag = new byte[Count];
 
+            _roofClearX = new float[Count];
+            _roofClearZ = new float[Count];
+            _roofClearSafe = new byte[Count];
+            _roofClearColVer = new int[Count];
+            _aheadCacheX = new float[Count];
+            _aheadCacheZ = new float[Count];
+            _aheadCacheVal = new float[Count];
+            _aheadCacheColVer = new int[Count];
+            _aheadCacheStructVer = new int[Count];
+            _anchorCacheX = new float[Count];
+            _anchorCacheZ = new float[Count];
+            _anchorCacheVal = new float[Count];
+            _anchorCacheColVer = new int[Count];
+            _anchorCacheStructVer = new int[Count];
+            Array.Fill(_roofClearColVer, -1);
+            Array.Fill(_aheadCacheColVer, -1);
+            Array.Fill(_anchorCacheColVer, -1);
+
             InitializeSwarm(state);
             RebuildSpatialHash();
+            _spatialDirty = false;
         }
 
         private float NextFloat01()
@@ -340,11 +376,16 @@ namespace RustToDust.Core
                 StepOrbitDrone(i, dt, state, safeR, clampLim);
             }
 
-            RebuildSpatialHash();
+            if (_spatialDirty || (_tickCounter & 1) == 0)
+            {
+                RebuildSpatialHash();
+                _spatialDirty = false;
+            }
         }
 
         private void LaunchReentry(int i, MatchState state, float clampLim)
         {
+            _spatialDirty = true;
             float ax = Math.Clamp(AnchorX[i], -clampLim, clampLim);
             float az = Math.Clamp(AnchorZ[i], -clampLim, clampLim);
             AnchorX[i] = ax;
@@ -460,7 +501,8 @@ namespace RustToDust.Core
         private void StepOrbitDrone(int i, float dt, MatchState state, float safeR, float clampLim)
         {
             var tk = (CameraDroneTargetKind)TargetKind[i];
-            float lookTargetY = SampleClearanceSurfaceY(state, AnchorX[i], AnchorZ[i]) + 2.0f;
+            float lookTargetY = 0f;
+            bool hasLookTargetY = false;
 
             if (tk == CameraDroneTargetKind.Contender)
             {
@@ -471,6 +513,7 @@ namespace RustToDust.Core
                     AnchorX[i] = c.X;
                     AnchorZ[i] = c.Z;
                     lookTargetY = c.Y + 1.5f;
+                    hasLookTargetY = true;
                 }
                 else
                 {
@@ -561,14 +604,20 @@ namespace RustToDust.Core
             float nextZ = Math.Clamp(PosZ[i] + VelZ[i] * dt, -clampLim, clampLim);
 
             // Altitude & building-roof clearance: Terrain + active Sion roof at current XZ and 0.45 s lookahead
-            float surfNow = SampleClearanceSurfaceY(state, nextX, nextZ);
+            int colVer = state.SionCity?.ColVersion ?? 0;
+            int structVer = state.Terrain.StructuralVersion;
+            float surfNow = SampleNowClearanceY(i, state, nextX, nextZ, colVer);
             float aheadX = Math.Clamp(nextX + VelX[i] * 0.45f, -clampLim, clampLim);
             float aheadZ = Math.Clamp(nextZ + VelZ[i] * 0.45f, -clampLim, clampLim);
-            float surfAhead = SampleClearanceSurfaceY(state, aheadX, aheadZ);
+            float surfAhead = SampleAheadClearanceY(i, state, aheadX, aheadZ, colVer, structVer);
             float floorY = MathF.Max(surfNow, surfAhead);
             if (isTracking)
             {
-                float surfAnchor = SampleClearanceSurfaceY(state, AnchorX[i], AnchorZ[i]);
+                float surfAnchor = SampleAnchorClearanceY(i, state, AnchorX[i], AnchorZ[i], colVer, structVer);
+                if (!hasLookTargetY)
+                {
+                    lookTargetY = surfAnchor + 2.0f;
+                }
                 if (surfAnchor > floorY)
                 {
                     // Stay cleanly above the roof of the building sheltering a tracked contender
@@ -962,6 +1011,111 @@ namespace RustToDust.Core
             TargetIndex[i] = hs.TargetIndex;
             AnchorX[i] = hs.X;
             AnchorZ[i] = hs.Z;
+        }
+
+        private float SampleNowClearanceY(int i, MatchState state, float x, float z, int colVer)
+        {
+            float y = state.Terrain.SampleHeight(x, z);
+            var city = state.SionCity;
+            if (city is null)
+            {
+                return y;
+            }
+
+            byte cacheState = _roofClearSafe[i];
+            if (cacheState == 1 && _roofClearColVer[i] == colVer)
+            {
+                float dx = x - _roofClearX[i];
+                float dz = z - _roofClearZ[i];
+                if (dx * dx + dz * dz < 4.0f)
+                {
+                    return y;
+                }
+            }
+            else if (cacheState == 2)
+            {
+                if (city.TryGetActiveRoofAt(x, z, 2.0f, out _, out float roofY))
+                {
+                    return roofY > y ? roofY : y;
+                }
+                _roofClearSafe[i] = 3;
+                return y;
+            }
+            else if (cacheState >= 3)
+            {
+                if (city.TryGetActiveRoofAt(x, z, 2.0f, out _, out float roofY))
+                {
+                    _roofClearSafe[i] = 2;
+                    return roofY > y ? roofY : y;
+                }
+                // After 4 ticks of 2m misses, fall through next tick to 4m check to try establishing a safe bubble
+                _roofClearSafe[i] = cacheState >= 6 ? (byte)0 : (byte)(cacheState + 1);
+                return y;
+            }
+
+            if (!city.TryGetActiveRoofAt(x, z, 4.0f, out _, out float roofY4m))
+            {
+                _roofClearX[i] = x;
+                _roofClearZ[i] = z;
+                _roofClearSafe[i] = 1;
+                _roofClearColVer[i] = colVer;
+                return y;
+            }
+
+            if (roofY4m <= y)
+            {
+                _roofClearSafe[i] = 0;
+                return y;
+            }
+
+            if (city.TryGetActiveRoofAt(x, z, 2.0f, out _, out float exactRoofY))
+            {
+                _roofClearSafe[i] = 2;
+                return exactRoofY > y ? exactRoofY : y;
+            }
+
+            _roofClearSafe[i] = 3;
+            return y;
+        }
+
+        private float SampleAheadClearanceY(int i, MatchState state, float x, float z, int colVer, int structVer)
+        {
+            if (_aheadCacheColVer[i] == colVer && _aheadCacheStructVer[i] == structVer && ((_tickCounter + i) & 3) != 0)
+            {
+                float dx = x - _aheadCacheX[i];
+                float dz = z - _aheadCacheZ[i];
+                if (dx * dx + dz * dz < 9.0f)
+                {
+                    return _aheadCacheVal[i];
+                }
+            }
+            float val = SampleClearanceSurfaceY(state, x, z);
+            _aheadCacheX[i] = x;
+            _aheadCacheZ[i] = z;
+            _aheadCacheVal[i] = val;
+            _aheadCacheColVer[i] = colVer;
+            _aheadCacheStructVer[i] = structVer;
+            return val;
+        }
+
+        private float SampleAnchorClearanceY(int i, MatchState state, float x, float z, int colVer, int structVer)
+        {
+            if (_anchorCacheColVer[i] == colVer && _anchorCacheStructVer[i] == structVer)
+            {
+                float dx = x - _anchorCacheX[i];
+                float dz = z - _anchorCacheZ[i];
+                if (dx * dx + dz * dz < 4.0f)
+                {
+                    return _anchorCacheVal[i];
+                }
+            }
+            float val = SampleClearanceSurfaceY(state, x, z);
+            _anchorCacheX[i] = x;
+            _anchorCacheZ[i] = z;
+            _anchorCacheVal[i] = val;
+            _anchorCacheColVer[i] = colVer;
+            _anchorCacheStructVer[i] = structVer;
+            return val;
         }
 
         public static float SampleClearanceSurfaceY(MatchState state, float x, float z)
@@ -1362,7 +1516,11 @@ namespace RustToDust.Core
             Intensity[droneId] = (byte)intensity;
             Hp[droneId] = MaxHp;
             SpotlightOn[droneId] = lifecycle == CameraDroneLifecycle.DestroyedPause ? (byte)0 : (byte)1;
+            _roofClearSafe[droneId] = 0;
+            _aheadCacheColVer[droneId] = -1;
+            _anchorCacheColVer[droneId] = -1;
             RebuildSpatialHash();
+            _spatialDirty = false;
         }
     }
 }

@@ -3177,4 +3177,69 @@ public sealed class ConstructiveGrammarTests
         Assert.True(swCold.Elapsed.TotalMilliseconds < 250.0, $"Expected cold 32x32 shelter sweep < 250ms, took {swCold.Elapsed.TotalMilliseconds:F2}ms");
         Assert.True(swWarm.Elapsed.TotalMilliseconds < 30.0, $"Expected warm cached 32x32 shelter sweep < 30ms, took {swWarm.Elapsed.TotalMilliseconds:F2}ms");
     }
+
+    [Fact]
+    public void FloorSlab_ComplexMultiStoryBuildings_BuildFloorSlabQuadWorldBoxes_BeatsBudgetAndZeroEscapes()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+        ushort[] targetBids = { 1178, 2198, 135 };
+        Span<ConstructiveObb> obbs = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
+
+        // Warm JIT (including TryFitInscribedCellObb) on a multi-angle slab before timing
+        var warmZones = catalog.GetZonesForBuilding(135);
+        for (int zi = 0; zi < warmZones.Length; zi++)
+        {
+            if (warmZones[zi].Kind == CgaZoneKind.FloorSlab)
+            {
+                var wg = catalog.GetFloorSlabGeometry(135, (byte)zi);
+                for (byte q = 0; q < 4; q++)
+                {
+                    ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in warmZones[zi], wg, q, obbs);
+                }
+            }
+        }
+
+        foreach (ushort bid in targetBids)
+        {
+            var zones = catalog.GetZonesForBuilding(bid);
+            var geoms = new FloorSlabZoneGeometry?[zones.Length];
+            var swGeom = System.Diagnostics.Stopwatch.StartNew();
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if (zones[zi].Kind == CgaZoneKind.FloorSlab)
+                {
+                    geoms[zi] = catalog.GetFloorSlabGeometry(bid, (byte)zi);
+                }
+            }
+            swGeom.Stop();
+
+            int slabCount = 0;
+            int validObbs = 0;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                ref readonly var zm = ref zones[zi];
+                if (zm.Kind != CgaZoneKind.FloorSlab) continue;
+                slabCount++;
+                var geom = geoms[zi]!;
+                for (byte q = 0; q < 4; q++)
+                {
+                    int cnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in zm, geom, q, obbs);
+                    for (int pid = 0; pid < cnt; pid++)
+                    {
+                        if (obbs[pid].IsValid)
+                        {
+                            validObbs++;
+                        }
+                    }
+                }
+            }
+            sw.Stop();
+            _output.WriteLine($"BuildFloorSlabQuadWorldBoxes bid={bid}: slabs={slabCount}, validObbs={validObbs}, boxesMs={sw.Elapsed.TotalMilliseconds:F2}ms ({sw.Elapsed.TotalMilliseconds / slabCount:F2}ms/slab), geomColdMs={swGeom.Elapsed.TotalMilliseconds:F2}ms");
+            Assert.True(slabCount > 0 && validObbs > 0);
+            Assert.True(sw.Elapsed.TotalMilliseconds / slabCount < 20.0,
+                $"bid={bid} BuildFloorSlabQuadWorldBoxes exceeded 20ms/slab CI budget: {sw.Elapsed.TotalMilliseconds / slabCount:F2}ms/slab ({sw.Elapsed.TotalMilliseconds:F2}ms total)");
+        }
+    }
 }

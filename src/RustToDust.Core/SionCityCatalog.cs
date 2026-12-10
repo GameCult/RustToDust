@@ -1356,6 +1356,34 @@ namespace RustToDust.Core
             return true;
         }
 
+        public bool HasLoadedBaseDem => Volatile.Read(ref _baseDemLoadAttempted) && _baseDem is not null;
+
+        public bool SharesBaseDemWith(ushort[]? baseDem) =>
+            baseDem is not null && ReferenceEquals(Volatile.Read(ref _baseDem), baseDem);
+
+        internal bool AttachSharedBaseDem(ushort[] baseDem, int gridRes, float sizeMeters, float minY, float scale)
+        {
+            if (baseDem is null || gridRes <= 1 || sizeMeters <= 1f || baseDem.Length != gridRes * gridRes)
+            {
+                return false;
+            }
+            lock (_baseDemLock)
+            {
+                if (_baseDem is not null)
+                {
+                    Volatile.Write(ref _baseDemLoadAttempted, true);
+                    return true;
+                }
+                _baseDemGridRes = gridRes;
+                _baseDemSizeM = sizeMeters;
+                _baseDemMinY = minY;
+                _baseDemScale = scale;
+                Volatile.Write(ref _baseDem, baseDem);
+                Volatile.Write(ref _baseDemLoadAttempted, true);
+                return true;
+            }
+        }
+
         private bool TryEnsureBaseDem()
         {
             if (Volatile.Read(ref _baseDemLoadAttempted))
