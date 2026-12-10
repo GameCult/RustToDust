@@ -1865,8 +1865,8 @@ namespace RustToDust.Core
 
             const float minSepSq = 220f * 220f;
             bool isSion = MapKind == ArenaMapKind.Sion && SionMap is not null;
-            float minR = isSion ? 820f : 440f;
-            float maxR = isSion ? 1060f : 525f;
+            float minR = isSion ? 750f : 440f;
+            float maxR = isSion ? 960f : 525f;
             float ringSpan = maxR - minR;
 
             static float MinDistSq(ReadOnlySpan<(float X, float Z, float Yaw)> placed, int placedCount, float x, float z)
@@ -1901,7 +1901,7 @@ namespace RustToDust.Core
             for (int retry = 0; retry < 4 && !allSatisfied; retry++)
             {
                 allSatisfied = true;
-                float innerBiasR = isSion ? (retry == 0 ? 840f : 900f) : (retry == 0 ? 450f : 475f);
+                float innerBiasR = isSion ? (retry == 0 ? 770f : 830f) : (retry == 0 ? 450f : 475f);
                 float innerSpan = maxR - innerBiasR;
                 float minCenterNy = retry < 2 ? 0.94f : 0.88f;
 
@@ -1928,7 +1928,9 @@ namespace RustToDust.Core
 
                         if (isSion)
                         {
-                            (cx, cz) = FindClearSionPoint(cx, cz, pad, minNy: 0.84f, maxSearchRadius: 200f);
+                            float candPad = attempt < 32 ? pad + 4.0f : pad;
+                            float candMinNy = attempt < 32 ? 0.90f : 0.84f;
+                            (cx, cz) = FindClearSionPoint(cx, cz, candPad, minNy: candMinNy, maxSearchRadius: 200f);
                             float crSq = cx * cx + cz * cz;
                             if (attempt < 48 && (crSq < 760f * 760f || crSq > 1110f * 1110f))
                             {
@@ -1994,9 +1996,9 @@ namespace RustToDust.Core
 
             if (!allSatisfied)
             {
-                float rStart = isSion ? 1040f : 520f;
-                float rEnd = isSion ? 800f : 455f;
-                float rStep = isSion ? 60f : 12f;
+                float rStart = isSion ? 960f : 520f;
+                float rEnd = isSion ? 750f : 455f;
+                float rStep = isSion ? 50f : 12f;
 
                 for (int i = 0; i < count; i++)
                 {
