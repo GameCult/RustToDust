@@ -2056,7 +2056,7 @@ public partial class ArenaRenderer : Node3D
             float dx = t.StartX - c.X;
             float dz = t.StartZ - c.Z;
             float horizSq = dx * dx + dz * dz;
-            float maxRadius = c.Grid.Spec.HalfLength + 0.65f;
+            float maxRadius = MathF.Sqrt(c.Grid.Spec.HalfWidth * c.Grid.Spec.HalfWidth + c.Grid.Spec.HalfLength * c.Grid.Spec.HalfLength) + 1.0f;
             if (horizSq <= maxRadius * maxRadius && horizSq < bestHorizDistSq)
             {
                 bestHorizDistSq = horizSq;
