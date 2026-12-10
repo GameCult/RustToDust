@@ -913,9 +913,8 @@ namespace RustToDust.Tests
             Assert.True(buildingCells >= 50_000, $"Audit raycast must see live Sion building tiles (>= 50k cells), got {buildingCells}");
             Assert.True(tier2Count < 500, $"Tier-2 urban <=45deg pocket budget exceeded: {tier2Count} >= 500");
 
-            // Under strict <=2.34m sheer-cliff rejection (3,000+ sheer >2.34m steps rejected),
-            // enforce 0 street-surface traps and tight <=4-cell ceiling covering only the single
-            // known 4-cell raw-LiDAR basement lightwell at (-660, 274) (streets_sion.rstr frozen).
+            // With Cut 29b bare-earth trench & basement lightwell remediation, enforce 0 street-surface
+            // traps AND 0 remaining Tier-3 urban soft-lock cells across the entire playable arena.
             int streetTier3Count = 0;
             foreach (var trap in tier3Traps)
             {
@@ -924,7 +923,7 @@ namespace RustToDust.Tests
                 if (isStreet[iz * n + ix]) streetTier3Count++;
             }
             Assert.Equal(0, streetTier3Count);
-            Assert.True(tier3Traps.Count <= 4, $"Strict <=2.34m sheer-cliff BFS exceeded ceiling (4 cells / 1 LiDAR lightwell): {tier3Traps.Count} cells");
+            Assert.Empty(tier3Traps);
         }
 
         [Fact]
@@ -999,10 +998,10 @@ namespace RustToDust.Tests
 
             var spotCases = new[]
             {
-                (Chassis: Catalog.Spectre, Label: "(-411.3, -8.0) remediated apron [Spectre]", Px: -411.3f, Pz: -8.0f, MinGainY: 0.45f, FixedYaw: (float?)null),
-                (Chassis: Catalog.Anvil,   Label: "(460.4, 295.0) sunken triangle [Anvil]",    Px: 460.4f,  Pz: 295.0f, MinGainY: 0.45f, FixedYaw: (float?)null),
-                (Chassis: Catalog.Mule,    Label: "(460.4, 295.0) sunken triangle [Mule]",     Px: 460.4f,  Pz: 295.0f, MinGainY: 0.45f, FixedYaw: (float?)null),
-                (Chassis: Catalog.Spectre, Label: "(94.1, 39.4) urban pocket [Spectre]",       Px: 94.1f,   Pz: 39.4f, MinGainY: 0.40f, FixedYaw: (float?)null)
+                (Chassis: Catalog.Spectre, Label: "(460.4, 295.0) La Sionne bank [Spectre]", Px: 460.4f, Pz: 295.0f, MinGainY: 0.45f, FixedYaw: (float?)null),
+                (Chassis: Catalog.Anvil,   Label: "(460.4, 295.0) sunken triangle [Anvil]",   Px: 460.4f, Pz: 295.0f, MinGainY: 0.45f, FixedYaw: (float?)null),
+                (Chassis: Catalog.Mule,    Label: "(460.4, 295.0) sunken triangle [Mule]",    Px: 460.4f, Pz: 295.0f, MinGainY: 0.45f, FixedYaw: (float?)null),
+                (Chassis: Catalog.Spectre, Label: "(94.1, 39.4) urban pocket [Spectre]",      Px: 94.1f,  Pz: 39.4f,  MinGainY: 0.40f, FixedYaw: (float?)null)
             };
 
             var failures = new List<string>();
@@ -1277,20 +1276,25 @@ namespace RustToDust.Tests
             host.Session.State.SpawnChassisDrop(-346f, -118f, Catalog.Spectre);
             Assert.True(host.Session.TrySwapNearbyChassis(slot));
 
-            // Find a real Sion climbable step/slope or remediated apron where server+client share identical static geometry:
-            // (-411.3, -8.0) is a real remediated Sion apron; also probe for a 1.3..2.1m climbable ledge near Place de la Planta.
-            // Place Spectre at (-411.3, -8.0) facing directly uphill onto the Sion apron!
-            float startX = -411.3f;
-            float startZ = -8.0f;
+            // Find a real Sion climbable bank (open La Sionne ver=100 at (94.1, 39.4), since (-411.3, -8.0) was filled flat in Cut 29b)
+            // where server+client share identical static geometry (skipping building/tree-blocked headings just like FindBestClimbYaw):
+            float startX = 94.1f;
+            float startZ = 39.4f;
+            host.Session.SetContenderPose(slot, startX, startZ, 0f);
+            host.Session.Step();
+            float h0 = host.Session.State.Terrain.SampleHeight(startX, startZ);
             float bestYaw = 0f;
             float bestH = float.NegativeInfinity;
             for (int k = 0; k < 16; k++)
             {
                 float a = (k / 16f) * MathF.Tau;
-                float tx = startX + MathF.Sin(a) * 5.0f;
-                float tz = startZ + MathF.Cos(a) * 5.0f;
-                float h = host.Session.State.Terrain.SampleHeight(tx, tz);
-                if (h > bestH) { bestH = h; bestYaw = a; }
+                float fx = MathF.Sin(a), fz = MathF.Cos(a);
+                var fwdRay = host.Session.World.CastRayClosest((startX, h0 + 1.5f, startZ), (fx * 6.5f, 0f, fz * 6.5f));
+                if (fwdRay.Hit && (Box3DPhysicsTileSync.IsBuildingTileStableId(fwdRay.StableId) || Box3DPhysicsTileSync.IsTreeTileStableId(fwdRay.StableId)))
+                    continue;
+                var topHit = host.Session.World.CastRayClosest((startX + fx * 6.0f, h0 + 15f, startZ + fz * 6.0f), (0f, -25f, 0f));
+                if (!topHit.Hit || Box3DPhysicsTileSync.IsBuildingTileStableId(topHit.StableId)) continue;
+                if (topHit.Point.Y > bestH) { bestH = topHit.Point.Y; bestYaw = a; }
             }
 
             void ResetToPocket()

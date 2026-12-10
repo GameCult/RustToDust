@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Numerics;
+using System.Text.Json;
 using RustToDust.Core;
 using RustToDust.Net;
 using RustToDust.Ymir;
@@ -1168,6 +1169,48 @@ namespace RustToDust.Tests
             Assert.True(RustToDust.Client.TerrainQuadtree.IsAabbInFrustum(
                 planes, -576f - 8f, 30f - 6f, -960f - 8f, -384f + 8f, 190f + 6f, -768f + 8f),
                 "Expected hillside Tile_5_3 to be synchronously visible inside cathedrale_old_town analytic frustum");
+        }
+
+        [Fact]
+        public void SionTerrain_BareEarthTrenchesRemediatedWhileValaisReliefAndWaterwaysIntact()
+        {
+            var sion = SionMapLoader.Load();
+            var meta = sion.Metadata;
+            using var metaDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(sion.DirectoryPath, "metadata.json")));
+            float baseElev = metaDoc.RootElement.GetProperty("baseElevationM").GetSingle();
+            Assert.Equal(483.41f, baseElev, precision: 2);
+            Assert.True(meta.MinY >= -4.2f, $"Expected MinY >= -4.2m after Traversiere fill, got {meta.MinY:F3}m");
+
+            var terrain = TerrainField.LoadSharedHeightmap(
+                meta.SizeMeters, meta.GridRes, meta.TileGrid,
+                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
+                meta.MinY, meta.MaxY);
+
+            // Remediated underpasses, rail culverts & basement lightwell
+            Assert.True(terrain.SampleHeight(-385f, 557f) >= 6.2f);
+            Assert.True(terrain.SampleHeight(-394f, 522f) >= 6.5f);
+            Assert.True(terrain.SampleHeight(-1186f, 777f) >= -0.5f);
+            Assert.True(terrain.SampleHeight(-282f, 543f) >= 6.2f);
+            Assert.True(terrain.SampleHeight(-713.4f, 636.5f) >= 3.2f);
+            Assert.True(terrain.SampleHeight(383.4f, 242.3f) >= 9.8f);
+            Assert.True(terrain.SampleHeight(606.8f, 424.7f) >= 6.8f);
+            Assert.True(terrain.SampleHeight(-659f, 273f) >= 7.5f);
+
+            // Cut 23 formerly sunken garage ramp (-411.3, -8.0) is now flat street grade
+            Assert.True(terrain.SampleHeight(-411.3f, -8.0f) >= 24.0f);
+            var (_, apronNy, _) = terrain.SampleNormal(-411.3f, -8.0f);
+            Assert.True(apronNy >= 0.90f, $"Expected filled (-411.3, -8.0) street grade ny >= 0.90, got {apronNy:F3}");
+
+            // Preserved natural Valais relief, A9 medians, and open waterways
+            Assert.InRange(terrain.SampleHeight(113f, -211f), 127.90f, 127.95f);  // Valere
+            Assert.InRange(terrain.SampleHeight(330f, -510f), 172.30f, 172.36f);  // Tourbillon
+            Assert.InRange(terrain.SampleHeight(400f, -900f), 63.84f, 63.90f);    // Clavau terraces
+            Assert.InRange(terrain.SampleHeight(182f, 825f), 0.5f, 1.5f);         // Rhone @ Chandoline
+            Assert.InRange(terrain.SampleHeight(525.7f, 386.7f), 1.0f, 2.0f);     // La Borgne riverbed open
+            Assert.InRange(terrain.SampleHeight(460.4f, 295.0f), 4.0f, 5.2f);     // La Sionne ver=100 open canal
+            Assert.InRange(terrain.SampleHeight(94.1f, 39.4f), 17.2f, 18.5f);     // La Sionne ver=100 open canal
+            Assert.InRange(terrain.SampleHeight(637f, 522f), 1.0f, 1.6f);         // A9 median #1 untouched
+            Assert.InRange(terrain.SampleHeight(-90f, 957f), 4.3f, 5.0f);         // A9 median #2 untouched
         }
     }
 }

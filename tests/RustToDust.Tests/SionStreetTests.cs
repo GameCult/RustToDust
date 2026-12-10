@@ -1279,5 +1279,101 @@ namespace RustToDust.Tests
             Assert.True(apronSwRenderSteps5cm == 0, $"Found {apronSwRenderSteps5cm} apron-to-sidewalk render steps > 0.15m within <= 5cm XZ (max={maxSwStep5cm:F4}m)");
             Assert.True(apronSwColSteps5cm == 0, $"Found {apronSwColSteps5cm} apron-to-sidewalk collision steps > 0.15m within <= 5cm XZ (max={maxSwStep5cm:F4}m)");
         }
+
+        [Fact]
+        public void SionStreets_SteelRailTimberAndUnderpassBallastAreSmoothAcrossFilledTrenchesAndLaBorgneBridge()
+        {
+            var sion = SionMapLoader.Load();
+            var streets = sion.Streets;
+            var terrain = TerrainField.LoadSharedHeightmap(
+                sion.Metadata.SizeMeters, sion.Metadata.GridRes, sion.Metadata.TileGrid,
+                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
+                sion.Metadata.MinY, sion.Metadata.MaxY);
+
+            var underpassBoxes = new (float X0, float X1, float Z0, float Z1)[]
+            {
+                (-410f, -370f, 510f, 580f), // Rue de la Blancherie
+                (-730f, -695f, 620f, 655f), // Rue des Creusets
+                ( 495f,  545f, -105f, -65f), // Vissigen East Rail
+                (-305f, -260f, 525f, 565f), // Gare SBB
+            };
+
+            int timberTris = 0;
+            float maxTimberSlopeDeg = 0f;
+            float maxTimberTriDy = 0f;
+            float maxUnderpassBallastSlopeDeg = 0f;
+            int borgneColTris = 0;
+            float minBorgneColY = float.PositiveInfinity;
+
+            for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
+            {
+                for (int tx = 0; tx < SionStreetCatalog.TileGrid; tx++)
+                {
+                    if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
+
+                    for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
+                    {
+                        int i0 = tile.CwRenderIndices[i], i1 = tile.CwRenderIndices[i + 1], i2 = tile.CwRenderIndices[i + 2];
+                        var c = tile.ColorsRgba[i0];
+                        var surf = (SionStreetSurfaceClass)(int)MathF.Round(c.X * 255f);
+                        var feat = (SionStreetFeatureMask)(int)MathF.Round(c.Y * 255f);
+                        if (surf != SionStreetSurfaceClass.SteelRailTimber && surf != SionStreetSurfaceClass.RailBallast)
+                        {
+                            continue;
+                        }
+
+                        Vector3 p0 = tile.Positions[i0], p1 = tile.Positions[i1], p2 = tile.Positions[i2];
+                        Vector3 n = Vector3.Cross(p1 - p0, p2 - p0);
+                        float nLen = n.Length();
+                        if (nLen <= 1e-6f) continue;
+
+                        float ny = Math.Clamp(MathF.Abs(n.Y) / nLen, 0f, 1f);
+                        float slopeDeg = MathF.Acos(ny) * (180f / MathF.PI);
+
+                        if (surf == SionStreetSurfaceClass.SteelRailTimber)
+                        {
+                            timberTris++;
+                            maxTimberSlopeDeg = MathF.Max(maxTimberSlopeDeg, slopeDeg);
+                            float minY = MathF.Min(p0.Y, MathF.Min(p1.Y, p2.Y));
+                            float maxY = MathF.Max(p0.Y, MathF.Max(p1.Y, p2.Y));
+                            maxTimberTriDy = MathF.Max(maxTimberTriDy, maxY - minY);
+                        }
+                        else if ((feat & SionStreetFeatureMask.OuterSkirt) == 0)
+                        {
+                            Vector3 cen = (p0 + p1 + p2) / 3f;
+                            foreach (var box in underpassBoxes)
+                            {
+                                if (cen.X >= box.X0 && cen.X <= box.X1 && cen.Z >= box.Z0 && cen.Z <= box.Z1)
+                                {
+                                    maxUnderpassBallastSlopeDeg = MathF.Max(maxUnderpassBallastSlopeDeg, slopeDeg);
+                                }
+                            }
+                        }
+                    }
+
+                    for (int i = 0; i + 2 < tile.ColIndices.Length; i += 3)
+                    {
+                        Vector3 p0 = tile.ColPositions[tile.ColIndices[i]];
+                        Vector3 p1 = tile.ColPositions[tile.ColIndices[i + 1]];
+                        Vector3 p2 = tile.ColPositions[tile.ColIndices[i + 2]];
+                        Vector3 cen = (p0 + p1 + p2) / 3f;
+                        if (cen.X >= 515f && cen.X <= 535f && cen.Z >= 380f && cen.Z <= 394f)
+                        {
+                            borgneColTris++;
+                            minBorgneColY = MathF.Min(minBorgneColY, cen.Y);
+                        }
+                    }
+                }
+            }
+
+            Assert.True(timberTris > 1000, $"Expected > 1000 SteelRailTimber triangles, got {timberTris}");
+            Assert.True(maxTimberSlopeDeg <= 12.0f, $"Expected SteelRailTimber max slope <= 12.0 deg, got {maxTimberSlopeDeg:F2} deg");
+            Assert.True(maxTimberTriDy <= 0.85f, $"Expected SteelRailTimber max tri dy <= 0.85m, got {maxTimberTriDy:F3}m");
+            Assert.True(maxUnderpassBallastSlopeDeg <= 45.0f, $"Expected underpass RailBallast max slope <= 45.0 deg, got {maxUnderpassBallastSlopeDeg:F2} deg");
+            Assert.True(borgneColTris >= 1 && minBorgneColY >= 7.5f,
+                $"Expected elevated La Borgne 3D rail bridge collision deck >= 7.5m, got tris={borgneColTris}, minY={minBorgneColY:F2}m");
+            Assert.True(terrain.SampleHeight(525.7f, 386.7f) < 2.0f,
+                "Expected La Borgne riverbed to remain open (< 2.0m) underneath the 3D rail bridge deck");
+        }
     }
 }
