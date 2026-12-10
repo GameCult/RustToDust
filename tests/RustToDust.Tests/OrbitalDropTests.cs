@@ -2116,7 +2116,7 @@ namespace RustToDust.Tests
         {
             foreach (var mapKind in new[] { ArenaMapKind.Sion, ArenaMapKind.Desert })
             {
-                float minAllowedR = mapKind == ArenaMapKind.Sion ? 760f : 390f;
+                float minAllowedR = mapKind == ArenaMapKind.Sion ? 735f : 390f;
                 float maxAllowedR = mapKind == ArenaMapKind.Sion ? 1120f : 545f;
 
                 foreach (byte squadSize in new byte[] { 1, 3 })

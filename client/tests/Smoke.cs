@@ -3144,16 +3144,20 @@ public partial class Smoke : Node
                     0.5f * (bldg2.BoundsMin.X + bldg2.BoundsMax.X),
                     bldg2.GroundY + 2.0f,
                     0.5f * (bldg2.BoundsMin.Z + bldg2.BoundsMax.Z));
+                // Ensure bldg2's OldTown tile is resident at LOD1 regardless of randomized perimeter spawn
+                var warmCamPos = new Vector3(hitPt2.X, hitPt2.Y + 40f, hitPt2.Z);
+                _main.WorldCity.Sync(sionState, warmCamPos);
                 int rebuildsBeforeWarm = _main.WorldCity.TileRebuilds;
                 for (int k = 0; k < 6; k++)
                 {
                     sionCity.ApplyBlastDamage(hitPt2, 24f, 900f, fracs, rubbles);
                 }
-                _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+                _main.WorldCity.Sync(sionState, warmCamPos);
                 Check(_main.WorldCity.TileRebuilds > rebuildsBeforeWarm, "Expected second tile rebuild for warm latency probe");
                 Check(_main.WorldCity.LastRebuildMs < 0.8,
                     $"Expected WorldCityRenderer cached collapse rebuild < 0.8ms, got {_main.WorldCity.LastRebuildMs:F3}ms");
                 GD.Print($"SMOKE INFO: WorldCityRenderer warm collapse rebuild={_main.WorldCity.LastRebuildMs:F3}ms");
+                _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
             }
             Check(fracs.Count > 0, "Expected SionCityDestructionState.ApplyBlastDamage to emit BuildingFractureEvent in Smoke");
 

@@ -1932,7 +1932,7 @@ namespace RustToDust.Core
                             float candMinNy = attempt < 32 ? 0.90f : 0.84f;
                             (cx, cz) = FindClearSionPoint(cx, cz, candPad, minNy: candMinNy, maxSearchRadius: 200f);
                             float crSq = cx * cx + cz * cz;
-                            if (attempt < 48 && (crSq < 760f * 760f || crSq > 1110f * 1110f))
+                            if (attempt < 48 && (crSq < 750f * 750f || crSq > 1110f * 1110f))
                             {
                                 continue;
                             }
