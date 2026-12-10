@@ -2877,7 +2877,8 @@ namespace RustToDust.Core
                     {
                         ushort bId = cellList[ci];
                         var b = _catalog.Buildings[bId];
-                        if (x < b.BoundsMin.X - pad || x > b.BoundsMax.X + pad ||
+                        if (b.RoofY <= activeRoofY ||
+                            x < b.BoundsMin.X - pad || x > b.BoundsMax.X + pad ||
                             z < b.BoundsMin.Z - pad || z > b.BoundsMax.Z + pad)
                         {
                             continue;
@@ -2891,7 +2892,7 @@ namespace RustToDust.Core
                         }
 
                         var zones = _catalog.GetZonesForBuilding(bId);
-                        for (int zi = 0; zi < zones.Length; zi++)
+                        for (int zi = zones.Length - 1; zi >= 0; zi--)
                         {
                             if ((collapsed & (1UL << zi)) != 0UL)
                             {

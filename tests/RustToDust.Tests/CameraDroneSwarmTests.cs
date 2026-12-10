@@ -1106,5 +1106,62 @@ namespace RustToDust.Tests
             Assert.True(ring.CountClearedFor(0) >= 1,
                 "Expected widened Pass-2 radius to clear spectator when ClearanceAggro >= 20f even while outsideDist > 0f.");
         }
+
+        [Fact]
+        public void Sion240Drones_180TicksWithCombatAndCollapse_MaintainsHardFloorAndStepUnderBudget()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: false,
+                enableCameraDrones: true);
+
+            var state = session.State;
+            var drones = state.CameraDrones!;
+            Assert.Equal(CameraDroneSwarm.DefaultDroneCount, drones.Count);
+
+            // Warm 120 ticks (Tier 1 JIT + initial patrol-tile FloorSlab geometries), then benchmark 180 steady-state ticks
+            var holdInput = new PlayerInput(0f, 0f, 50f, 0f, Fire: false, InteractPickup: false, Brake: false);
+            for (int t = 0; t < 120; t++)
+            {
+                session.SetHumanInput(0, holdInput);
+                session.Step();
+            }
+
+            double totalDroneMs = 0.0;
+            for (int t = 0; t < 180; t++)
+            {
+                if (t % 20 == 0)
+                {
+                    state.RecordGunfire(state.Contenders[0].X, state.Contenders[0].Z);
+                }
+                if (t == 90 && state.SionCity is not null)
+                {
+                    // Collapse a central building to bump ColVersion mid-flight
+                    var b = state.SionCity.Catalog.Buildings[100];
+                    state.SionCity.ApplyFractureState(b.BuildingId, 1UL, 1UL);
+                }
+
+                var sw = Stopwatch.StartNew();
+                drones.Step(1f / 60f, state, state.Terrain.MapHalfExtent);
+                sw.Stop();
+                totalDroneMs += sw.Elapsed.TotalMilliseconds;
+
+                for (int i = 0; i < drones.Count; i++)
+                {
+                    if ((CameraDroneLifecycle)drones.Lifecycle[i] == CameraDroneLifecycle.DestroyedPause) continue;
+                    float surfY = CameraDroneSwarm.SampleClearanceSurfaceY(state, drones.PosX[i], drones.PosZ[i]);
+                    float agl = drones.PosY[i] - surfY;
+                    Assert.True(agl >= CameraDroneSwarm.MinOrbitAgl - 0.25f,
+                        $"Tick {t} drone {i} violated clearance floor: {agl:F3}m < {CameraDroneSwarm.MinOrbitAgl - 0.25f:F3}m");
+                }
+            }
+
+            double avgMs = totalDroneMs / 180.0;
+            _output.WriteLine($"Sion 240-drone Step avg over 180 ticks: {avgMs:F3}ms/tick (total={totalDroneMs:F2}ms)");
+            Assert.True(avgMs <= 0.45, $"CameraDroneSwarm.Step avg exceeded 0.45ms/tick CI budget: {avgMs:F3}ms/tick");
+        }
     }
 }
