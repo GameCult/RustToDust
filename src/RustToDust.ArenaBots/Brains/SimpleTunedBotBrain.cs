@@ -548,10 +548,11 @@ namespace RustToDust.ArenaBots.Brains
             {
                 float groundH = obs.World.SampleTerrainHeight(selfX, selfZ);
                 float currentAgl = obs.Self.Position.Y - obs.Self.Chassis.HalfHeight - groundH;
+                float predictedAgl = currentAgl + obs.Self.Velocity.Y * 0.20f;
                 float desiredAgl = bestContender.HasValue
                     ? MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.45f, 13f + 4.5f * MathF.Sin(obs.Match.MatchTime * 1.35f + obs.Self.SlotId))
                     : MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.55f, 20f);
-                verticalThrottle = Math.Clamp((desiredAgl - currentAgl) * 0.28f, -1f, 1f);
+                verticalThrottle = Math.Clamp((desiredAgl - predictedAgl) * 0.28f, -1f, 1f);
             }
 
             return new BotDecision(

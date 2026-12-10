@@ -109,7 +109,7 @@ namespace RustToDust.Net
         public float LocalCoreHp;
         public float LocalMaxThermalRatio;
         public float LocalHoTRemainingSec;
-        public float LocalTargetHoverAltAgl;
+        public float LocalTargetHoverAltY;
         public ushort AuthoritativeLockedTargetStableId;
         public byte LockProgressByte;
         public byte TargetLockFlags;
@@ -456,8 +456,8 @@ namespace RustToDust.Net
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localContender.Grid.CoreHp); offset += 4;
             buf[offset++] = EncodeRatioByte(localContender.MaxThermalRatio, maxVal: 1.5f);
             buf[offset++] = (byte)Math.Clamp((int)MathF.Round(MathF.Max(0f, localContender.ActiveHoTRemainingSec) * 10f), 0, 255);
-            ushort qHoverAlt = (ushort)Math.Clamp((int)MathF.Round(MathF.Max(0f, localContender.TargetHoverAltAgl) * 100f), 0, ushort.MaxValue);
-            BinaryPrimitives.WriteUInt16LittleEndian(buf.Slice(offset), qHoverAlt); offset += 2;
+            short qHoverAltY = (short)Math.Clamp((int)MathF.Round(localContender.TargetHoverAltY * 32f), short.MinValue, short.MaxValue);
+            BinaryPrimitives.WriteInt16LittleEndian(buf.Slice(offset), qHoverAltY); offset += 2;
 
             ushort lockedTargetId = (ushort)Math.Clamp(localContender.TargetLock.LockedStableId, 0UL, ushort.MaxValue);
             byte lockProgressByte = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(localContender.TargetLock.LockProgress, 0f, 1f) * 255f), 0, 255);
@@ -651,7 +651,7 @@ namespace RustToDust.Net
             decoded.LocalCoreHp = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)); offset += 4;
             decoded.LocalMaxThermalRatio = span[offset++] / 255f * 1.5f;
             decoded.LocalHoTRemainingSec = span[offset++] * 0.1f;
-            decoded.LocalTargetHoverAltAgl = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)) / 100f; offset += 2;
+            decoded.LocalTargetHoverAltY = BinaryPrimitives.ReadInt16LittleEndian(span.Slice(offset)) / 32f; offset += 2;
             decoded.AuthoritativeLockedTargetStableId = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)); offset += 2;
             decoded.LockProgressByte = span[offset++];
             decoded.TargetLockFlags = span[offset++];

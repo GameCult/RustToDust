@@ -32,7 +32,7 @@ namespace RustToDust.Core.Bots
         int InArcWeaponCount,
         int OutOfArcWeaponCount,
         int DisabledWeaponCount,
-        float TargetHoverAltAgl,
+        float TargetHoverAltY,
         bool InDropPod,
         OrbitalPodPhase PodPhase,
         int PodWaveIndex,

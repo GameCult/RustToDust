@@ -274,6 +274,7 @@ namespace RustToDust.Core
     public static class MatchRules
     {
         public const float VtolMinClearanceAgl = 2.5f;
+        public const float VtolDefaultHoverAgl = 10.0f;
 
         public static float GetRideHeight(ChassisSpec spec)
         {

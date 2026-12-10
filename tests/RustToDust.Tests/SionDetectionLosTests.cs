@@ -203,8 +203,7 @@ namespace RustToDust.Tests
 
             var (px, pz) = FindClearBuildingAdjacentSpot(sion, 113f, -211f);
             SwapToChassis(session, player, Catalog.Condor, px, pz);
-            player.TargetHoverAltAgl = Catalog.Condor.HoverMaxAltitudeM;
-            session.SetContenderPose(player.Id, px, pz);
+            session.SetContenderPose(player.Id, px, pz, vtolHoverAgl: Catalog.Condor.HoverMaxAltitudeM);
 
             var tested = new List<ContenderState>();
             var used = new List<(float X, float Z)>();
@@ -286,8 +285,7 @@ namespace RustToDust.Tests
             // Part 2: Zero tick-0 open-LOS blindspots across 8 consecutive spectator indices AND no >950m hard cull
             var (px, pz) = FindClearBuildingAdjacentSpot(sion, 113f, -211f);
             SwapToChassis(session, player, Catalog.Condor, px, pz);
-            player.TargetHoverAltAgl = Catalog.Condor.HoverMaxAltitudeM;
-            session.SetContenderPose(player.Id, px, pz);
+            session.SetContenderPose(player.Id, px, pz, vtolHoverAgl: Catalog.Condor.HoverMaxAltitudeM);
 
             var openSpecs = new List<SpectatorState>();
             var usedSpecSpots = new List<(float X, float Z)>();

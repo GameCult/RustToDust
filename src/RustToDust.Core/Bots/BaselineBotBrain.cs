@@ -621,10 +621,11 @@ namespace RustToDust.Core.Bots
             {
                 float groundH = obs.World.SampleTerrainHeight(selfX, selfZ);
                 float currentAgl = obs.Self.Position.Y - obs.Self.Chassis.HalfHeight - groundH;
+                float predictedAgl = currentAgl + obs.Self.Velocity.Y * 0.20f;
                 float desiredAgl = !target.HasValue
                     ? MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.6f, 22f)
                     : MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.45f, 14f + 4f * MathF.Sin(obs.Match.MatchTime * 0.9f + obs.Self.SlotId));
-                verticalThrottle = Math.Clamp((desiredAgl - currentAgl) * 0.25f, -1f, 1f);
+                verticalThrottle = Math.Clamp((desiredAgl - predictedAgl) * 0.25f, -1f, 1f);
             }
             else if (_unstuckScramble && _unstuckTimer > 0f && _unstuckTimer <= (_unstuckSustainedClimb ? 2.20f : 0.45f) && throttle > 0.05f)
             {

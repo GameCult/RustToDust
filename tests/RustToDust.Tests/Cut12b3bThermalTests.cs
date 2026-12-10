@@ -371,8 +371,7 @@ namespace RustToDust.Tests
                 session.SetContenderPose(player.Id, startX, startZ, yaw);
                 if (spec.IsVtol)
                 {
-                    player.TargetHoverAltAgl = 14f;
-                    session.SetContenderPose(player.Id, startX, startZ, yaw);
+                    session.SetContenderPose(player.Id, startX, startZ, yaw, vtolHoverAgl: 14f);
                 }
 
                 var engine = FindFirstEngine(player.Grid);
@@ -447,7 +446,7 @@ namespace RustToDust.Tests
         [Fact]
         public void CorePvsReplication_MirrorsThermalLockedBitWithoutExtraBytes()
         {
-            Assert.Equal(7, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(8, ServerMatchHost.ProtocolVersion);
 
             using var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 42, mapKind: ArenaMapKind.Desert);
             using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "ThermalClient");
@@ -567,7 +566,7 @@ namespace RustToDust.Tests
                 LegIntegrity: 1f, LoadoutVersion: 1, DamageVersion: 1,
                 AimX: 0f, AimY: 1f, AimZ: 80f, DetectedByCount: 0,
                 AllWeaponsOutOfArc: false, InArcWeaponCount: 2, OutOfArcWeaponCount: 0, DisabledWeaponCount: 0,
-                TargetHoverAltAgl: 0f, InDropPod: false, PodPhase: OrbitalPodPhase.Popped, PodWaveIndex: 0,
+                TargetHoverAltY: 0f, InDropPod: false, PodPhase: OrbitalPodPhase.Popped, PodWaveIndex: 0,
                 PodPosition: Vector3.Zero, PodVelocity: Vector3.Zero, PodYaw: 0f,
                 PodLookForward: Vector2.UnitY, PodLastAgl: 0f, PodTargetX: 0f, PodTargetZ: 0f,
                 AllowFlatRoofLanding: false);
@@ -659,7 +658,7 @@ namespace RustToDust.Tests
         [Fact]
         public void Anvil_NineMountedModules_CorePvsMirrorsIndex8WeaponLockoutAndEngineSagParity()
         {
-            Assert.Equal(7, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(8, ServerMatchHost.ProtocolVersion);
             Assert.Equal(9, Catalog.Anvil.Hardpoints.Length);
 
             static ModuleSpec DefaultModuleFor(HardpointKind kind) => kind switch

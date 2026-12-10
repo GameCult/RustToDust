@@ -129,7 +129,7 @@ namespace RustToDust.Tests
                 InArcWeaponCount: 1,
                 OutOfArcWeaponCount: 0,
                 DisabledWeaponCount: 0,
-                TargetHoverAltAgl: 0f,
+                TargetHoverAltY: 0f,
                 InDropPod: false,
                 PodPhase: OrbitalPodPhase.Popped,
                 PodWaveIndex: 0,

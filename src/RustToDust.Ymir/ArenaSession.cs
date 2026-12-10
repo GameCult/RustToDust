@@ -634,7 +634,7 @@ namespace RustToDust.Ymir
         public Box3DSoaBodyHandle? GetSpectatorBody(int spectatorId) =>
             _spectatorBodies.TryGetValue(spectatorId, out var h) ? h : null;
 
-        public void SetContenderPose(int contenderId, float x, float z, float? yaw = null)
+        public void SetContenderPose(int contenderId, float x, float z, float? yaw = null, float? vtolHoverAgl = null)
         {
             if (contenderId < 0 || contenderId >= State.Contenders.Count)
             {
@@ -651,6 +651,12 @@ namespace RustToDust.Ymir
             c.X = x;
             c.Z = z;
             if (yaw.HasValue) c.Yaw = yaw.Value;
+            if (vtolHoverAgl.HasValue && c.Grid.Spec.IsVtol)
+            {
+                float minAlt = MatchRules.VtolMinClearanceAgl;
+                float maxAlt = MathF.Max(minAlt, c.Grid.Spec.HoverMaxAltitudeM);
+                c.TargetHoverAltY = State.Terrain.SampleHeight(x, z) + Math.Clamp(vtolHoverAgl.Value, minAlt, maxAlt);
+            }
             c.DriveGearSign = 0;
             c.DriveReversalHoldTimer = 0f;
             c.DriveIdleSettleTimer = 0f;
@@ -1870,19 +1876,30 @@ namespace RustToDust.Ymir
                 }
                 else
                 {
-                    float clearance = spec.IsVtol
-                        ? Math.Clamp(c.TargetHoverAltAgl, MatchRules.VtolMinClearanceAgl, MathF.Max(MatchRules.VtolMinClearanceAgl, spec.HoverMaxAltitudeM))
-                        : 0.15f;
                     float groundY = State.Terrain.SampleHeight(c.X, c.Z);
-                    if (State.MapKind == ArenaMapKind.Sion && !spec.IsVtol)
+                    if (spec.IsVtol)
                     {
-                        var stHit = _world.CastRayClosest((c.X, groundY + 4.0f, c.Z), (0f, -6.0f, 0f));
-                        if (stHit.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(stHit.StableId))
-                        {
-                            groundY = MathF.Max(groundY, stHit.Point.Y);
-                        }
+                        float minAlt = MatchRules.VtolMinClearanceAgl;
+                        float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
+                        float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, minAlt, maxAlt);
+                        float bottomY = float.IsFinite(c.TargetHoverAltY)
+                            ? Math.Clamp(c.TargetHoverAltY, groundY + minAlt, groundY + maxAlt)
+                            : groundY + defaultAgl;
+                        c.TargetHoverAltY = bottomY;
+                        spawnY = bottomY + spec.HalfHeight;
                     }
-                    spawnY = groundY + spec.HalfHeight + clearance;
+                    else
+                    {
+                        if (State.MapKind == ArenaMapKind.Sion)
+                        {
+                            var stHit = _world.CastRayClosest((c.X, groundY + 4.0f, c.Z), (0f, -6.0f, 0f));
+                            if (stHit.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(stHit.StableId))
+                            {
+                                groundY = MathF.Max(groundY, stHit.Point.Y);
+                            }
+                        }
+                        spawnY = groundY + spec.HalfHeight + 0.15f;
+                    }
                 }
                 c.Y = spawnY;
             }
@@ -3172,12 +3189,6 @@ namespace RustToDust.Ymir
             bool injectEngineHeat)
         {
             var spec = c.Grid.Spec;
-            float minAlt = MatchRules.VtolMinClearanceAgl;
-            float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
-            const float verticalSpeed = 14f;
-            float enginePerf = c.Grid.ComputeEngineThermalPerformance();
-            c.TargetHoverAltAgl = Math.Clamp(c.TargetHoverAltAgl + c.VerticalThrottleCmd * verticalSpeed * dt, minAlt, maxAlt);
-
             var forward = Vector3.Transform(Vector3.UnitZ, q);
             forward.Y = 0f;
             if (forward.LengthSquared() < 1e-4f) forward = Vector3.UnitZ;
@@ -3215,9 +3226,55 @@ namespace RustToDust.Ymir
             var (tnx, tny, tnz) = terrain.SampleNormal(pos.X, pos.Z);
             var terrainNormal = new Vector3(tnx, tny, tnz);
 
+            const float verticalSpeed = 14f;
+            const float ceilingSettleSpeed = 2.5f;
+            float minAlt = MatchRules.VtolMinClearanceAgl;
+            float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
+            float enginePerf = c.Grid.ComputeEngineThermalPerformance();
+
+            float ghRef = MathF.Max(ghSafe, ghHullMax);
+            float floorY = ghRef + minAlt;
+            float ceilY = ghRef + maxAlt;
+
+            if (!float.IsFinite(c.TargetHoverAltY))
+            {
+                c.TargetHoverAltY = MathF.Max(pos.Y - spec.HalfHeight, floorY);
+            }
+
+            float prevTargetY = c.TargetHoverAltY;
+            float floorLiftRate = 0f;
+            if (c.TargetHoverAltY < floorY)
+            {
+                floorLiftRate = MathF.Min((floorY - prevTargetY) / dt, verticalSpeed * enginePerf);
+                c.TargetHoverAltY = floorY;
+            }
+
+            if (c.TargetHoverAltY > ceilY)
+            {
+                // Above HoverMaxAltitudeM (e.g., flew off a tall cliff): block upward climb and settle gently.
+                // If pilot actively commands descent, allow TargetHoverAltY to pass through ceilY toward floorY.
+                if (c.VerticalThrottleCmd < 0f)
+                {
+                    float downSpeed = MathF.Max(ceilingSettleSpeed, -c.VerticalThrottleCmd * verticalSpeed);
+                    c.TargetHoverAltY = MathF.Max(floorY, c.TargetHoverAltY - downSpeed * dt);
+                }
+                else
+                {
+                    c.TargetHoverAltY = MathF.Max(floorY, MathF.Max(ceilY, c.TargetHoverAltY - ceilingSettleSpeed * dt));
+                }
+            }
+            else if (c.VerticalThrottleCmd > 0f)
+            {
+                c.TargetHoverAltY = MathF.Min(ceilY, c.TargetHoverAltY + c.VerticalThrottleCmd * verticalSpeed * enginePerf * dt);
+            }
+            else if (c.VerticalThrottleCmd < 0f)
+            {
+                c.TargetHoverAltY = MathF.Max(floorY, c.TargetHoverAltY + c.VerticalThrottleCmd * verticalSpeed * dt);
+            }
+
             float bottomY = pos.Y - spec.HalfHeight;
             float bottomAgl = bottomY - ghHullMax;
-            float targetCenterY = ghSafe + spec.HalfHeight + c.TargetHoverAltAgl;
+            float targetCenterY = c.TargetHoverAltY + spec.HalfHeight;
             float altErr = targetCenterY - pos.Y;
 
             // Hover lift authority scales with engine thermal performance (overheated 0.00 -> loses climb authority and sinks gently)
@@ -3228,13 +3285,17 @@ namespace RustToDust.Ymir
             float headroom = MathF.Max(0f, maxAlt - bottomAgl);
             float maxSafeClimbVel = MathF.Sqrt(2f * 16f * headroom);
             float desiredVelY = 0f;
-            if (c.VerticalThrottleCmd > 0f && c.TargetHoverAltAgl < maxAlt - 0.05f)
+            if (c.VerticalThrottleCmd > 0f && c.TargetHoverAltY < ceilY - 0.05f)
             {
                 desiredVelY = MathF.Min(c.VerticalThrottleCmd * verticalSpeed * enginePerf, maxSafeClimbVel);
             }
-            else if (c.VerticalThrottleCmd < 0f && c.TargetHoverAltAgl > minAlt + 0.05f)
+            else if (c.VerticalThrottleCmd < 0f && c.TargetHoverAltY > floorY + 0.05f)
             {
                 desiredVelY = c.VerticalThrottleCmd * verticalSpeed;
+            }
+            if (floorLiftRate > 0f && (c.VerticalThrottleCmd >= 0f || c.TargetHoverAltY <= floorY + 0.05f))
+            {
+                desiredVelY = MathF.Max(desiredVelY, MathF.Min(floorLiftRate, maxSafeClimbVel));
             }
             // Clamp downward hover thrust >= 0 (gravity-only descent — never slam down when flying off a cliff)
             float rawHover = mass * (baseHoverAccel + altErr * altGain - (vel.Y - desiredVelY) * 14f);
@@ -4388,7 +4449,7 @@ namespace RustToDust.Ymir
                 InArcWeaponCount: inArc,
                 OutOfArcWeaponCount: outArc,
                 DisabledWeaponCount: disabled,
-                TargetHoverAltAgl: 0f,
+                TargetHoverAltY: 0f,
                 InDropPod: false,
                 PodPhase: OrbitalPodPhase.Popped,
                 PodWaveIndex: 0,
@@ -4837,7 +4898,7 @@ namespace RustToDust.Ymir
                 InArcWeaponCount: self.InArcWeaponCount,
                 OutOfArcWeaponCount: self.OutOfArcWeaponCount,
                 DisabledWeaponCount: self.DisabledWeaponCount,
-                TargetHoverAltAgl: self.TargetHoverAltAgl,
+                TargetHoverAltY: self.TargetHoverAltY,
                 InDropPod: self.IsInDropPod,
                 PodPhase: selfPod?.Phase ?? OrbitalPodPhase.Popped,
                 PodWaveIndex: selfPod?.WaveIndex ?? 0,

@@ -1464,6 +1464,7 @@ namespace RustToDust.Net
             _predWalker = null;
             _predChassisId = string.Empty;
 
+            local.TargetHoverAltY = local.Grid.Spec.IsVtol ? (local.Y - local.Grid.Spec.HalfHeight) : 0f;
             var q = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
             SpawnLocalPredictionBody(new Vector3(local.X, local.Y, local.Z), q, Vector3.Zero, Vector3.Zero);
         }
@@ -1909,7 +1910,7 @@ namespace RustToDust.Net
             local.VelX = pkt.LocalVel.X;
             local.VelY = pkt.LocalVel.Y;
             local.VelZ = pkt.LocalVel.Z;
-            local.TargetHoverAltAgl = pkt.LocalTargetHoverAltAgl;
+            local.TargetHoverAltY = pkt.LocalTargetHoverAltY;
             local.IsScrambling = pkt.LocalIsScrambling;
             if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
             {
@@ -2664,7 +2665,23 @@ namespace RustToDust.Net
                                     if (l.IsGroundedActive)
                                     {
                                         float groundY = _viewState.Terrain.SampleHeight(l.X, l.Z);
-                                        l.Y = MathF.Max(l.Y, groundY + MatchRules.GetRideHeight(l.Grid.Spec) + (l.Grid.Spec.IsWalker ? 0.02f : 0.1f));
+                                        if (l.Grid.Spec.IsVtol)
+                                        {
+                                            float minAlt = MatchRules.VtolMinClearanceAgl;
+                                            float maxAlt = MathF.Max(minAlt, l.Grid.Spec.HoverMaxAltitudeM);
+                                            float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, minAlt, maxAlt);
+                                            l.TargetHoverAltY = groundY + defaultAgl;
+                                            l.Y = l.TargetHoverAltY + MatchRules.GetRideHeight(l.Grid.Spec);
+                                        }
+                                        else
+                                        {
+                                            l.TargetHoverAltY = 0f;
+                                            l.Y = MathF.Max(l.Y, groundY + MatchRules.GetRideHeight(l.Grid.Spec) + (l.Grid.Spec.IsWalker ? 0.02f : 0.1f));
+                                        }
+                                    }
+                                    else if (!l.Grid.Spec.IsVtol)
+                                    {
+                                        l.TargetHoverAltY = 0f;
                                     }
                                     l.SnapPreviousPose();
                                 }
@@ -2843,6 +2860,7 @@ namespace RustToDust.Net
                         _predErrorPos = Vector3.Zero;
                         _predErrorRot = Quaternion.Identity;
                     }
+                    c.TargetHoverAltY = c.Grid.Spec.IsVtol ? (c.Y - c.Grid.Spec.HalfHeight) : 0f;
                     if (FindActivePodForContender(c.Id) is { } lp)
                     {
                         lp.Chassis = c.Grid.Spec;
