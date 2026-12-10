@@ -535,7 +535,7 @@ void main() {
 
     for (uint k = 0u; k < sTileCount; k++) {
         VolumetricEmitter em = sEmitters[k];
-        float rBound = max(em.posRadius.w, em.params.y) * 1.95;
+        float rBound = max(em.posRadius.w, em.params.y) * 1.45;
         float t0, t1;
         if (intersectCapsule(ro, rd, em.posRadius.xyz, em.endRadiusTemp.xyz, rBound, t0, t1)) {
             t0 = max(2.0, t0);
@@ -609,7 +609,7 @@ void main() {
             if (rNext <= 3.0) {
                 float chordNext = max(0.06, hitT1[nextIdx] - hitT0[nextIdx]);
                 ds = min(ds, max(0.06, chordNext * (1.0 / 6.0)));
-                stepCap = max(stepCap, min(16, maxSteps + 6));
+                stepCap = max(stepCap, min(12, maxSteps + 2));
                 iterCap = max(iterCap, stepCap * 2);
             }
         } else {
@@ -622,7 +622,7 @@ void main() {
                 if (rAct <= 3.0) {
                     float chordAct = max(0.06, hitT1[bit] - hitT0[bit]);
                     ds = min(ds, max(0.06, chordAct * (1.0 / 6.0)));
-                    stepCap = max(stepCap, min(16, maxSteps + 6));
+                    stepCap = max(stepCap, min(12, maxSteps + 2));
                     iterCap = max(iterCap, stepCap * 2);
                 }
             }
@@ -700,11 +700,11 @@ void main() {
                     vec3 ab = B - A;
                     float ab2 = dot(ab, ab);
 
-                    // Conservative squared-distance guard BEFORE sampling 3D flow texture or Tri3D curl (matches 1.95 * rad rBound)
+                    // Conservative squared-distance guard BEFORE sampling 3D flow texture or Tri3D curl (matches 1.45 * rad rBound)
                     float preSegT = ab2 > 1e-5 ? clamp(dot(worldPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
                     float preRad = mix(rA, rB, preSegT);
                     vec3 preDelta = worldPos - (A + ab * preSegT);
-                    float rGuard = 1.15 * preRad + 0.80 * radAvg;
+                    float rGuard = 1.05 * preRad + 0.35 * radAvg;
                     if (dot(preDelta, preDelta) > rGuard * rGuard) {
                         continue;
                     }
@@ -753,7 +753,7 @@ void main() {
                         float s2 = invNoiseScale * 3.6;
                         float wFN2 = coneWidth * (s2 * 1.4);
                         float gN2 = exp(-4.934802 * wFN2 * wFN2);
-                        float n2 = (gN2 < 0.04) ? 0.20 : triNoise3dLod(nCoord * 3.6, elapsed * 0.52, s2, coneWidth);
+                        float n2 = (gN2 < 0.14) ? 0.20 : triNoise3dLod(nCoord * 3.6, elapsed * 0.52, s2, coneWidth);
                         float dispAmp = 0.35 + 0.65 * clamp(distNorm, 0.0, 1.0);
                         float disp = ((n1 - 0.45 * n2) - 0.11) * 0.88 * dispAmp;
                         float warpedDist = clamp(distNorm - disp, 0.0, 1.2);
@@ -801,7 +801,7 @@ void main() {
                     vec3 sunlitEdgeTint = mix(albedo, albedo * 1.35 + vec3(0.045, 0.040, 0.036), sootContour * smoothstep(0.10, 0.78, max(0.0, sunAlignment) + phase));
                     float vaporEdgeFade = smoothstep(0.0, 0.08, rawDens);
                     vec3 skyBounce = max(0.0, localUpOrRadial.y) * 0.08 * ambRad;
-                    float smokeSelfT = evalMboitTransmittance(worldPos);
+                    float smokeSelfT = (rawDens > 0.015) ? evalMboitTransmittance(worldPos) : 1.0;
                     float selfShadow = mix(0.28, 1.0, smokeSelfT);
                     vec3 scatterLum = sunlitEdgeTint * (sootContour * vaporEdgeFade * rimFactor) * (sunRad * selfShadow * (rimBias + phase * 2.6) + skyBounce);
 

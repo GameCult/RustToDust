@@ -231,7 +231,7 @@ void main() {
         }
 
         combinedShadowT = min(smokeT, cloudT);
-        if (combinedShadowT < 0.998) {
+        if (combinedShadowT < 0.985) {
             ivec2 pxR = min(px + ivec2(1, 0), fullRes - ivec2(1));
             ivec2 pxL = max(px - ivec2(1, 0), ivec2(0));
             ivec2 pxD = min(px + ivec2(0, 1), fullRes - ivec2(1));
@@ -265,7 +265,7 @@ void main() {
     if (cloudsEnabled) {
         ivec2 cloudSize = ivec2(u_frame.cloudGridParams.xy);
         cloud = textureLod(u_cloudHistTex, fullUv, 0.0);
-        if (cloud.a < 0.999 || dot(cloud.rgb, cloud.rgb) > 1e-7) {
+        if (cloud.a < 0.995 || dot(cloud.rgb, cloud.rgb) > 1e-5) {
             if (centerDepth <= 0.0) {
                 hasCloud = true;
             } else {
@@ -283,31 +283,41 @@ void main() {
         }
     }
 
-    // (d) Crepuscular Godrays (3x3 depth-aware bilateral upsample)
+    // (d) Crepuscular Godrays (fast bilinear on smooth sky/terrain, 3x3 bilateral on depth edges)
     vec3 godray = vec3(0.0);
     bool hasGodray = false;
     if (godraysEnabled) {
-        ivec2 raySize = (fullRes + ivec2(3)) / 4;
-        vec2 scaleToRay = vec2(raySize) / vec2(fullRes);
-        vec2 rayCoord = (vec2(px) + 0.5) * scaleToRay - 0.5;
-        ivec2 baseRay = clamp(ivec2(round(rayCoord)), ivec2(0), raySize - ivec2(1));
+        float dR = texelFetch(u_depthTex, min(px + ivec2(3, 0), fullRes - ivec2(1)), 0).r;
+        float dL = texelFetch(u_depthTex, max(px - ivec2(3, 0), ivec2(0)), 0).r;
+        float dD = texelFetch(u_depthTex, min(px + ivec2(0, 3), fullRes - ivec2(1)), 0).r;
+        float dU = texelFetch(u_depthTex, max(px - ivec2(0, 3), ivec2(0)), 0).r;
+        bool skySmooth = (centerDepth <= 0.0 && dR <= 0.0 && dL <= 0.0 && dD <= 0.0 && dU <= 0.0);
+        float maxEdge = max(max(abs(dR - centerDepth), abs(dL - centerDepth)), max(abs(dD - centerDepth), abs(dU - centerDepth))) / max(centerDepth, 1e-4);
+        if (skySmooth || (centerDepth > 0.0 && maxEdge < 0.015)) {
+            godray = textureLod(u_godrayTex, fullUv, 0.0).rgb;
+        } else {
+            ivec2 raySize = (fullRes + ivec2(3)) / 4;
+            vec2 scaleToRay = vec2(raySize) / vec2(fullRes);
+            vec2 rayCoord = (vec2(px) + 0.5) * scaleToRay - 0.5;
+            ivec2 baseRay = clamp(ivec2(round(rayCoord)), ivec2(0), raySize - ivec2(1));
 
-        vec3 accumRay = vec3(0.0);
-        float wRaySum = 0.0;
-        for (int oy = -1; oy <= 1; ++oy) {
-            for (int ox = -1; ox <= 1; ++ox) {
-                ivec2 sp = clamp(baseRay + ivec2(ox, oy), ivec2(0), raySize - ivec2(1));
-                ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToRay - 0.5)), ivec2(0), fullRes - ivec2(1));
-                float tapD = texelFetch(u_depthTex, fullTap, 0).r;
-                float dDiff = abs(tapD - centerDepth) / max(centerDepth, 1e-4);
-                float depthW = (centerDepth <= 0.0 && tapD <= 0.0) ? 1.0 : exp(-dDiff * 36.0);
-                float gaussW = (ox == 0 && oy == 0) ? 0.25 : ((abs(ox) + abs(oy) == 1) ? 0.125 : 0.0625);
-                float w = depthW * gaussW;
-                accumRay += texelFetch(u_godrayTex, sp, 0).rgb * w;
-                wRaySum += w;
+            vec3 accumRay = vec3(0.0);
+            float wRaySum = 0.0;
+            for (int oy = -1; oy <= 1; ++oy) {
+                for (int ox = -1; ox <= 1; ++ox) {
+                    ivec2 sp = clamp(baseRay + ivec2(ox, oy), ivec2(0), raySize - ivec2(1));
+                    ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToRay - 0.5)), ivec2(0), fullRes - ivec2(1));
+                    float tapD = texelFetch(u_depthTex, fullTap, 0).r;
+                    float dDiff = abs(tapD - centerDepth) / max(centerDepth, 1e-4);
+                    float depthW = (centerDepth <= 0.0 && tapD <= 0.0) ? 1.0 : exp(-dDiff * 36.0);
+                    float gaussW = (ox == 0 && oy == 0) ? 0.25 : ((abs(ox) + abs(oy) == 1) ? 0.125 : 0.0625);
+                    float w = depthW * gaussW;
+                    accumRay += texelFetch(u_godrayTex, sp, 0).rgb * w;
+                    wRaySum += w;
+                }
             }
+            godray = wRaySum > 1e-5 ? (accumRay / wRaySum) : texelFetch(u_godrayTex, baseRay, 0).rgb;
         }
-        godray = wRaySum > 1e-5 ? (accumRay / wRaySum) : texelFetch(u_godrayTex, baseRay, 0).rgb;
         hasGodray = dot(godray, godray) > 1e-7;
     }
 
