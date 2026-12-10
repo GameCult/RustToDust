@@ -226,7 +226,7 @@ public sealed class GraphicsSettingsTests
         Assert.True(aHigh.UseFourSplits);
         Assert.Equal(280f, aHigh.MaxShadowDistM);
         Assert.False(aHigh.SsrEnabled);
-        Assert.True(aHigh.SsaoEnabled);
+        Assert.False(aHigh.SsaoEnabled);
         Assert.Equal(SsaoQualityLevel.VeryLow, aHigh.SsaoQuality);
         Assert.Equal(1, aHigh.SsaoBlurPasses);
 
@@ -256,18 +256,18 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(75f, wMed.VehicleShadowM);
 
         var wHigh = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
-        Assert.Equal(340f, wHigh.CityLod1M);
+        Assert.Equal(290f, wHigh.CityLod1M);
         Assert.Equal(1350f, wHigh.CityCullM);
-        Assert.Equal(120f, wHigh.CityShadowM);
-        Assert.Equal(85f, wHigh.CityArticulationM);
+        Assert.Equal(105f, wHigh.CityShadowM);
+        Assert.Equal(72f, wHigh.CityArticulationM);
         Assert.False(wHigh.CityArticulationShadow);
         Assert.False(wHigh.ShelterShadow);
-        Assert.Equal(24f, wHigh.TreeLod0M);
+        Assert.Equal(18f, wHigh.TreeLod0M);
         Assert.False(wHigh.TreeLod0Shadow);
         Assert.False(wHigh.TreeCharredShadow);
-        Assert.Equal(60f, wHigh.TreeLod1M);
-        Assert.Equal(170f, wHigh.TreeLod2M);
-        Assert.Equal(2000f, wHigh.TreeImpostorM);
+        Assert.Equal(45f, wHigh.TreeLod1M);
+        Assert.Equal(135f, wHigh.TreeLod2M);
+        Assert.Equal(1650f, wHigh.TreeImpostorM);
         Assert.Equal(52f, wHigh.VehicleFarLodM);
         Assert.Equal(48f, wHigh.VehicleFarHysteresisM);
         Assert.Equal(85f, wHigh.VehicleShadowM);

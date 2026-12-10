@@ -4171,7 +4171,7 @@ public partial class Smoke : Node
         Check(env.GlowEnabled && env.GlowNormalized, $"Expected GlowEnabled && GlowNormalized, got enabled={env.GlowEnabled} norm={env.GlowNormalized}");
         Check(env.GlowBlendMode == Godot.Environment.GlowBlendModeEnum.Additive, $"Expected GlowBlendModeEnum.Additive, got {env.GlowBlendMode}");
         Check(!env.SsrEnabled, $"Expected SsrEnabled == false on default High tier, got {env.SsrEnabled}");
-        Check(env.SsaoEnabled, "Expected SsaoEnabled == true");
+        Check(!env.SsaoEnabled, $"Expected SsaoEnabled == false on default High tier (Fork 3 fallback), got {env.SsaoEnabled}");
         Check(env.VolumetricFogEnabled && env.VolumetricFogTemporalReprojectionEnabled,
             $"Expected VolumetricFogEnabled && TemporalReprojection, got vf={env.VolumetricFogEnabled} tr={env.VolumetricFogTemporalReprojectionEnabled}");
         Check(env.FogEnabled && env.FogAerialPerspective >= 0.20f,
@@ -4185,9 +4185,9 @@ public partial class Smoke : Node
 
         var prevTerrainQuality = _main.GraphicsSettings.TerrainQuality;
         _main.GraphicsSettings.SetTerrainQuality(TerrainQuality.Ultra, persist: false);
-        Check(env.SsrEnabled, "Expected SsrEnabled == true when TerrainQuality.Ultra is applied");
+        Check(env.SsrEnabled && env.SsaoEnabled, "Expected SsrEnabled && SsaoEnabled == true when TerrainQuality.Ultra is applied");
         _main.GraphicsSettings.SetTerrainQuality(prevTerrainQuality, persist: false);
-        Check(!env.SsrEnabled, "Expected SsrEnabled == false after restoring TerrainQuality.High");
+        Check(!env.SsrEnabled && !env.SsaoEnabled, "Expected SsrEnabled && SsaoEnabled == false after restoring TerrainQuality.High");
 
         Check(GetViewport().UseTaa, "Expected GetViewport().UseTaa == true");
 
