@@ -2521,7 +2521,7 @@ public static class ConstructiveGeometryKernel
             outN /= nLen;
 
             Vector2 clipMid = a + seg * (0.5f * (tMin + tMax));
-            ReadOnlySpan<float> stepDists = stackalloc float[] { 0.020f, 0.050f };
+            ReadOnlySpan<float> stepDists = stackalloc float[] { 0.008f, 0.020f, 0.050f };
             for (int di = 0; di < stepDists.Length; di++)
             {
                 Vector2 probeLocal = clipMid + outN * stepDists[di];
@@ -2566,7 +2566,6 @@ public static class ConstructiveGeometryKernel
             for (int k = 0; k < n; k++)
             {
                 if (ptCount < pts.Length) pts[ptCount++] = poly[k];
-                if (!ext[k]) continue;
                 Vector2 e = poly[(k + 1) % n] - poly[k];
                 if (e.LengthSquared() > 4e-4f && angleCount < angles.Length)
                 {
