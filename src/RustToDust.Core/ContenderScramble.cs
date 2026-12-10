@@ -79,8 +79,21 @@ namespace RustToDust.Core
                 ? Math.Clamp(0.75f * spec.HalfHeight, 0.55f, 1.10f)
                 : Math.Clamp(0.65f * spec.HalfHeight, 0.45f, 0.75f);
 
-        public static float ComputeEngineHeatMultiplier(ChassisSpec spec, bool scrambleActive, float throttleCmd) =>
-            scrambleActive
+        public static bool IsClimbDriveActive(
+            ChassisSpec spec,
+            bool scrambleActive,
+            float throttleCmd,
+            bool blockedBySteepCliff = false) =>
+            scrambleActive &&
+            !blockedBySteepCliff &&
+            (spec.IsWalker || MathF.Abs(throttleCmd) > CommandThrottleThreshold);
+
+        public static float ComputeEngineHeatMultiplier(
+            ChassisSpec spec,
+            bool scrambleActive,
+            float throttleCmd,
+            bool blockedBySteepCliff = false) =>
+            IsClimbDriveActive(spec, scrambleActive, throttleCmd, blockedBySteepCliff)
                 ? (spec.IsWalker ? WalkerHeatMultiplier : GroundDriveHeatMultiplier)
                 : MathF.Abs(throttleCmd);
     }

@@ -2291,7 +2291,7 @@ namespace RustToDust.Ymir
             float maxSpeed = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
             float forwardSpeed = Vector3.Dot(vel, driveForward);
             float lateralSpeed = Vector3.Dot(vel, driveRight);
-            float gripScale = groundedCorners > 0 ? (0.4f + 0.6f * (groundedCorners / 4f)) : (bellyContact ? 0.55f : 0.12f);
+            float gripScale = groundedCorners > 0 ? (0.4f + 0.6f * (groundedCorners / 4f)) : (bellyContact ? 0.55f : 0f);
 
             Vector3 force = supportForce;
             Vector3 effectiveDriveFwd = driveForward;
@@ -2299,6 +2299,9 @@ namespace RustToDust.Ymir
                 ? ContenderScramble.GroundDriveMaxSlopeNormalY
                 : ContenderScramble.NormalGroundDriveCliffGuardNy;
             bool blockedBySteepCliff = false;
+            float lipReach = ContenderScramble.ComputeGroundDriveLipReach(grid.Spec);
+            float chassisBottomY = pos.Y - grid.Spec.HalfHeight;
+            float driveSign = MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold ? MathF.Sign(throttleCmd) : 1f;
 
             if ((groundedCorners > 0 || bellyContact) && terrainNormal.Y < cliffGuardNy)
             {
@@ -2306,10 +2309,13 @@ namespace RustToDust.Ymir
                 if (cliffHoriz.LengthSquared() > 1e-4f)
                 {
                     cliffHoriz = Vector3.Normalize(cliffHoriz);
-                    float intoCliff = scrambleActive
-                        ? Vector3.Dot(effectiveDriveFwd * MathF.Sign(throttleCmd == 0f ? 1f : throttleCmd), cliffHoriz)
-                        : Vector3.Dot(effectiveDriveFwd, cliffHoriz);
-                    if (intoCliff < 0f)
+                    float intoCliff = Vector3.Dot(effectiveDriveFwd * driveSign, cliffHoriz);
+                    if (intoCliff < 0f &&
+                        !(MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold &&
+                          IsShortClimbableLipAhead(
+                              terrain, pos, forward * driveSign, chassisBottomY,
+                              scrambleActive ? lipReach : MathF.Min(0.58f, lipReach * 0.55f),
+                              grid.Spec.HalfLength * 0.55f)))
                     {
                         float fwdInto = Vector3.Dot(effectiveDriveFwd, cliffHoriz);
                         effectiveDriveFwd -= cliffHoriz * fwdInto;
@@ -2319,14 +2325,13 @@ namespace RustToDust.Ymir
                 }
             }
 
-            float driveSign = MathF.Abs(throttleCmd) > 0.05f ? MathF.Sign(throttleCmd) : 1f;
             Vector3 rightingNormal = terrainNormal;
-            if (scrambleActive && MathF.Abs(throttleCmd) > 0.05f && !blockedBySteepCliff)
+            if (scrambleActive && MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold && !blockedBySteepCliff)
             {
                 Vector3 probeDir = forward * driveSign;
                 float axleDist = grid.Spec.HalfLength * 0.85f;
                 float bumperDist = grid.Spec.HalfLength + 0.45f;
-                Vector3 bestClimbN = terrainNormal;
+                Vector3? bestAheadClimbN = null;
 
                 for (int pIdx = 0; pIdx < 2; pIdx++)
                 {
@@ -2338,21 +2343,27 @@ namespace RustToDust.Ymir
                     Vector3 cliffHoriz = new Vector3(aheadTerrN.X, 0f, aheadTerrN.Z);
                     bool facesAgainstDrive = cliffHoriz.LengthSquared() > 1e-4f &&
                                              Vector3.Dot(probeDir, Vector3.Normalize(cliffHoriz)) < -0.15f;
-                    if (aheadTerrN.Y < ContenderScramble.GroundDriveMaxSlopeNormalY && facesAgainstDrive)
+                    if (aheadTerrN.Y < ContenderScramble.GroundDriveMaxSlopeNormalY &&
+                        facesAgainstDrive &&
+                        !IsShortClimbableLipAhead(terrain, pos, probeDir, chassisBottomY, lipReach, d))
                     {
                         blockedBySteepCliff = true;
                         break;
                     }
-                    if (facesAgainstDrive && aheadTerrN.Y < bestClimbN.Y)
+                    if (facesAgainstDrive && aheadTerrN.Y < 0.94f &&
+                        (bestAheadClimbN is null || aheadTerrN.Y < bestAheadClimbN.Value.Y))
                     {
-                        bestClimbN = aheadTerrN;
+                        bestAheadClimbN = aheadTerrN;
                     }
                 }
 
-                if (!blockedBySteepCliff && bestClimbN.Y < terrainNormal.Y && bestClimbN.Y >= ContenderScramble.GroundDriveMaxSlopeNormalY)
+                if (!blockedBySteepCliff &&
+                    bestAheadClimbN is { } climbN &&
+                    climbN.Y >= ContenderScramble.GroundDriveMaxSlopeNormalY &&
+                    (climbN.Y < terrainNormal.Y || effectiveDriveFwd.Y * driveSign < -0.02f))
                 {
-                    rightingNormal = bestClimbN;
-                    Vector3 fClimb = forward - bestClimbN * Vector3.Dot(forward, bestClimbN);
+                    rightingNormal = climbN;
+                    Vector3 fClimb = forward - climbN * Vector3.Dot(forward, climbN);
                     if (fClimb.LengthSquared() > 1e-4f)
                     {
                         effectiveDriveFwd = Vector3.Normalize(fClimb);
@@ -2440,62 +2451,11 @@ namespace RustToDust.Ymir
                         }
                     }
 
-                    float lipReach = ContenderScramble.ComputeGroundDriveLipReach(grid.Spec);
-                    Vector3 noseDir = forward * driveSign;
-                    float bumperProbeR = MathF.Min(0.45f, grid.Spec.HalfHeight * 0.45f);
-                    Vector3 bumperOrigin = pos + noseDir * (grid.Spec.HalfLength * 0.50f) - new Vector3(0f, grid.Spec.HalfHeight * 0.30f, 0f);
-                    var bumperHit = world.CastCapsuleClosest(
-                        (bumperOrigin.X, bumperOrigin.Y, bumperOrigin.Z),
-                        bumperProbeR,
-                        0f,
-                        (noseDir.X * (grid.Spec.HalfLength * 0.70f + 0.45f), 0f, noseDir.Z * (grid.Spec.HalfLength * 0.70f + 0.45f)),
-                        ignoreLane: lane,
-                        Box3DSoaQueryMask.Static);
-                    if (bumperHit.Hit &&
-                        bumperHit.StableId != GroundStableId &&
-                        !Box3DPhysicsTileSync.IsTreeTileStableId(bumperHit.StableId) &&
-                        bumperHit.Normal.Y < 0.78f)
-                    {
-                        bool climbableRampContact = bumperHit.Normal.Y >= ContenderScramble.GroundDriveMaxSlopeNormalY;
-                        bool shelfOk = false;
-                        if (!climbableRampContact)
-                        {
-                            float shelfX = bumperHit.Point.X + noseDir.X * 0.45f;
-                            float shelfZ = bumperHit.Point.Z + noseDir.Z * 0.45f;
-                            float castTopY = (pos.Y - grid.Spec.HalfHeight) + lipReach + 0.25f;
-                            float castSpan = lipReach + 0.45f;
-                            var shelfHit = world.CastCapsuleClosest(
-                                (shelfX, castTopY, shelfZ),
-                                0.15f,
-                                0f,
-                                (0f, -castSpan, 0f),
-                                ignoreLane: lane,
-                                Box3DSoaQueryMask.Static);
-                            float footY = pos.Y - grid.Spec.HalfHeight;
-                            shelfOk = shelfHit.Hit &&
-                                      !shelfHit.StartedSolid &&
-                                      shelfHit.Normal.Y >= 0.78f &&
-                                      (shelfHit.Point.Y - footY) > 0.15f &&
-                                      (shelfHit.Point.Y - footY) <= lipReach;
-                            if (!shelfOk && !shelfHit.Hit && !shelfHit.StartedSolid)
-                            {
-                                float tShelfY = terrain.SampleHeight(shelfX, shelfZ);
-                                var (_, sny, _) = terrain.SampleNormal(shelfX, shelfZ);
-                                if (sny >= 0.78f && (tShelfY - footY) > 0.15f && (tShelfY - footY) <= lipReach)
-                                {
-                                    shelfOk = true;
-                                }
-                            }
-                        }
-
-                        if ((climbableRampContact || shelfOk) && vel.Y < 1.55f)
-                        {
-                            float targetCreepVy = climbableRampContact ? MathF.Min(1.45f, vLowMag * 0.90f) : 1.35f;
-                            float creepLift = Math.Clamp((targetCreepVy - vel.Y) * mass * 10f, 0f, mass * 26f);
-                            force.Y += creepLift;
-                            extraPitchTorque = -driveSign * mass * 3.5f;
-                        }
-                    }
+                    float vLowMagForLip = vLowMag;
+                    ApplyLowLipCreepLift(
+                        world, terrain, lane, grid.Spec, pos, vel, forward, driveSign,
+                        lipReach, vLowMagForLip, allowRampClimb: true, mass,
+                        ref force, ref extraPitchTorque);
                 }
                 else if (blockedBySteepCliff)
                 {
@@ -2595,9 +2555,10 @@ namespace RustToDust.Ymir
                 force -= horizVel * (mass * 7f);
             }
 
-            if (injectEngineHeat && (MathF.Abs(throttleCmd) > 0.05f || scrambleActive))
+            bool climbDriveActive = ContenderScramble.IsClimbDriveActive(grid.Spec, scrambleActive, throttleCmd, blockedBySteepCliff);
+            if (injectEngineHeat && (MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold || climbDriveActive))
             {
-                float heatMult = ContenderScramble.ComputeEngineHeatMultiplier(grid.Spec, scrambleActive, throttleCmd);
+                float heatMult = ContenderScramble.ComputeEngineHeatMultiplier(grid.Spec, scrambleActive, throttleCmd, blockedBySteepCliff);
                 for (int m = 0; m < grid.Mounted.Count; m++)
                 {
                     var mod = grid.Mounted[m];
@@ -2615,14 +2576,28 @@ namespace RustToDust.Ymir
             {
                 torque += right * extraPitchTorque;
             }
-            torque.Y = ComputeMassScaledYawTorque(
-                mass,
-                scrambleActive ? turnRate * 0.75f : turnRate,
-                steerCmd,
-                angVel.Y,
-                view.Size0[lane],
-                view.Size2[lane],
-                lowGearTorqueBoost: scrambleActive ? 1.75f : 1.0f);
+            float uprightScale = Math.Clamp((up.Y - 0.15f) / 0.35f, 0f, 1f);
+            bool hasGroundYawSupport = groundedCorners > 0 || bellyContact;
+            float yawGroundScale = hasGroundYawSupport ? uprightScale : 0f;
+            if (yawGroundScale > 0f)
+            {
+                float yawTorque = ComputeMassScaledYawTorque(
+                    mass,
+                    scrambleActive ? turnRate * 0.75f : turnRate,
+                    steerCmd,
+                    angVel.Y,
+                    view.Size0[lane],
+                    view.Size2[lane],
+                    lowGearTorqueBoost: (scrambleActive && !blockedBySteepCliff) ? 1.75f : 1.0f);
+                torque.Y = yawTorque * yawGroundScale;
+            }
+            else
+            {
+                float hxYaw = view.Size0[lane];
+                float hzYaw = view.Size2[lane];
+                float iy = mass * (hxYaw * hxYaw + hzYaw * hzYaw) / 3f;
+                torque.Y = -iy * Math.Clamp(angVel.Y * 2.0f, -6f, 6f);
+            }
 
             view.ForceX[lane] = force.X;
             view.ForceY[lane] = force.Y;
@@ -2630,6 +2605,114 @@ namespace RustToDust.Ymir
             view.TorqueX[lane] = torque.X;
             view.TorqueY[lane] = torque.Y;
             view.TorqueZ[lane] = torque.Z;
+        }
+
+        private static void ApplyLowLipCreepLift(
+            Box3DSoaWorld world,
+            TerrainField terrain,
+            int lane,
+            ChassisSpec spec,
+            Vector3 pos,
+            Vector3 vel,
+            Vector3 forward,
+            float driveSign,
+            float maxLipReach,
+            float vLowMag,
+            bool allowRampClimb,
+            float mass,
+            ref Vector3 force,
+            ref float extraPitchTorque)
+        {
+            Vector3 noseDir = forward * driveSign;
+            float bumperProbeR = allowRampClimb
+                ? MathF.Min(0.45f, spec.HalfHeight * 0.45f)
+                : MathF.Min(0.42f, spec.HalfHeight * 0.42f);
+            float footY = pos.Y - spec.HalfHeight;
+            Vector3 bumperOrigin = allowRampClimb
+                ? pos + noseDir * (spec.HalfLength * 0.50f) - new Vector3(0f, spec.HalfHeight * 0.30f, 0f)
+                : new Vector3(
+                    pos.X + noseDir.X * (spec.HalfLength * 0.50f),
+                    footY + bumperProbeR + 0.08f,
+                    pos.Z + noseDir.Z * (spec.HalfLength * 0.50f));
+            var bumperHit = world.CastCapsuleClosest(
+                (bumperOrigin.X, bumperOrigin.Y, bumperOrigin.Z),
+                bumperProbeR,
+                0f,
+                (noseDir.X * (spec.HalfLength * 0.70f + 0.45f), 0f, noseDir.Z * (spec.HalfLength * 0.70f + 0.45f)),
+                ignoreLane: lane,
+                Box3DSoaQueryMask.Static);
+            if (!bumperHit.Hit ||
+                bumperHit.StableId == GroundStableId ||
+                Box3DPhysicsTileSync.IsTreeTileStableId(bumperHit.StableId) ||
+                bumperHit.Normal.Y >= 0.78f)
+            {
+                return;
+            }
+
+            bool climbableRampContact = allowRampClimb && bumperHit.Normal.Y >= ContenderScramble.GroundDriveMaxSlopeNormalY;
+            bool shelfOk = false;
+            if (!climbableRampContact)
+            {
+                float shelfX = bumperHit.Point.X + noseDir.X * 0.45f;
+                float shelfZ = bumperHit.Point.Z + noseDir.Z * 0.45f;
+                float castTopY = footY + maxLipReach + 0.25f;
+                float castSpan = maxLipReach + 0.45f;
+                var shelfHit = world.CastCapsuleClosest(
+                    (shelfX, castTopY, shelfZ),
+                    0.15f,
+                    0f,
+                    (0f, -castSpan, 0f),
+                    ignoreLane: lane,
+                    Box3DSoaQueryMask.Static);
+                shelfOk = shelfHit.Hit &&
+                          !shelfHit.StartedSolid &&
+                          shelfHit.Normal.Y >= 0.78f &&
+                          (shelfHit.Point.Y - footY) > 0.15f &&
+                          (shelfHit.Point.Y - footY) <= maxLipReach;
+                if (!shelfOk && !shelfHit.Hit && !shelfHit.StartedSolid)
+                {
+                    float tShelfY = terrain.SampleHeight(shelfX, shelfZ);
+                    var (_, sny, _) = terrain.SampleNormal(shelfX, shelfZ);
+                    if (sny >= 0.78f && (tShelfY - footY) > 0.15f && (tShelfY - footY) <= maxLipReach)
+                    {
+                        shelfOk = true;
+                    }
+                }
+            }
+
+            if ((climbableRampContact || shelfOk) && vel.Y < 1.55f)
+            {
+                float targetCreepVy = climbableRampContact ? MathF.Min(1.45f, vLowMag * 0.90f) : 1.35f;
+                float creepLift = Math.Clamp((targetCreepVy - vel.Y) * mass * 10f, 0f, mass * 26f);
+                force.Y += creepLift;
+                extraPitchTorque = -driveSign * mass * 3.5f;
+            }
+        }
+
+        private static bool IsShortClimbableLipAhead(
+            TerrainField terrain,
+            Vector3 pos,
+            Vector3 probeDir,
+            float chassisBottomY,
+            float lipReach,
+            float startDist)
+        {
+            float d0 = MathF.Max(0.45f, startDist);
+            float h0 = terrain.SampleHeight(pos.X + probeDir.X * d0, pos.Z + probeDir.Z * d0);
+            float h1 = terrain.SampleHeight(pos.X + probeDir.X * (d0 + 0.75f), pos.Z + probeDir.Z * (d0 + 0.75f));
+            float h2 = terrain.SampleHeight(pos.X + probeDir.X * (d0 + 1.50f), pos.Z + probeDir.Z * (d0 + 1.50f));
+            float dY0 = h0 - chassisBottomY;
+            float dY1 = h1 - chassisBottomY;
+            float dY2 = h2 - chassisBottomY;
+            if (dY0 > lipReach + 0.15f || dY1 > lipReach + 0.25f || dY2 > lipReach + 0.35f)
+            {
+                return false;
+            }
+            var (_, ny1, _) = terrain.SampleNormal(pos.X + probeDir.X * (d0 + 0.75f), pos.Z + probeDir.Z * (d0 + 0.75f));
+            var (_, ny2, _) = terrain.SampleNormal(pos.X + probeDir.X * (d0 + 1.50f), pos.Z + probeDir.Z * (d0 + 1.50f));
+            return ny1 >= ContenderScramble.GroundDriveMaxSlopeNormalY ||
+                   ny2 >= ContenderScramble.GroundDriveMaxSlopeNormalY ||
+                   dY2 <= dY1 + 0.12f;
         }
 
         private static float ComputeMassScaledYawTorque(
@@ -3405,7 +3488,7 @@ namespace RustToDust.Ymir
                     checkRoofSupport = false;
                 }
             }
-            else if (isSion && streets is not null && centerGap <= 1.5f)
+            if (!checkRoofSupport && isSion && streets is not null && centerGap <= 1.5f)
             {
                 float streetY = streets.SampleStreetMaxY(pos.X, pos.Z);
                 if (float.IsFinite(streetY))
@@ -3473,6 +3556,43 @@ namespace RustToDust.Ymir
                 }
             }
 
+            // 4 local edge-midpoint terrain probes catch narrow ditch lips/berms under chassis flanks/axles without altering flat-ground suspension
+            Span<Vector3> edgeMidpoints = stackalloc Vector3[4]
+            {
+                new Vector3(-hx, bottomY, 0f),
+                new Vector3( hx, bottomY, 0f),
+                new Vector3(0f, bottomY, -hz),
+                new Vector3(0f, bottomY,  hz)
+            };
+            int prevCorners = groundedCorners;
+            for (int k = 0; k < 4; k++)
+            {
+                Vector3 r = Vector3.Transform(edgeMidpoints[k], q);
+                Vector3 wp = pos + r;
+                float gh = terrain.SampleHeight(wp.X, wp.Z) + streetLift;
+                if (checkRoofSupport)
+                {
+                    var midRoof = world!.CastRayClosest((wp.X, pos.Y + 0.5f, wp.Z), (0f, -6.0f, 0f));
+                    if (midRoof.Hit && IsStaticBuildingOrCoverStableId(midRoof.StableId))
+                    {
+                        gh = MathF.Max(gh, midRoof.Point.Y);
+                    }
+                }
+                float pen = (gh + 0.14f) - wp.Y;
+                if (pen > 0f)
+                {
+                    bellyContact = true;
+                    maxPen = MathF.Max(maxPen, pen);
+                    if (prevCorners == 0 && pen > 0.02f)
+                    {
+                        float vMidN = Vector3.Dot(vel, supportDir);
+                        float penEff = pen * orthoScale;
+                        float fN = Math.Clamp(kSpring * 0.55f * penEff - cDamp * 0.55f * vMidN, 0f, mass * (isSion ? 24f : 36f));
+                        supportForce += supportDir * fN;
+                    }
+                }
+            }
+
             // Center skid-plate bump-stop prevents belly clipping when straddling sharp ridge crests at speed
             float ghCenter = ghCenterRaw;
             float centerPen = (ghCenter + 0.08f) - (pos.Y - spec.HalfHeight);
@@ -3498,12 +3618,13 @@ namespace RustToDust.Ymir
                 }
             }
 
-            // When scrambling, check short downward static probes at center + 4 outer wheel/track corners so wide/long chassis
-            // (e.g. Anvil) bridging a concave ditch or blast crater bowl still register track contact (strictly <= 0.55m, never mid-air!).
-            if (scrambleCommanded && world is not null && selfLane >= 0)
+            // Check short downward static probes at center + 4 outer wheel/track corners when scrambling OR when < 2 corners
+            // have terrain support so chassis resting on static Box3D slabs/rocks or bridging ditches get honest traction without mid-air grip.
+            if ((scrambleCommanded || groundedCorners < 2) && world is not null && selfLane >= 0)
             {
                 float probeR = MathF.Min(0.35f, MathF.Min(spec.HalfWidth, spec.HalfLength) * 0.40f);
-                float probeSpan = spec.HalfHeight + 0.55f;
+                float maxGap = scrambleCommanded ? 0.55f : 0.22f;
+                float probeSpan = spec.HalfHeight + maxGap;
                 float pxOff = spec.HalfWidth * 0.92f;
                 float pzOff = spec.HalfLength * 0.92f;
                 Span<Vector3> localProbes = stackalloc Vector3[5]
@@ -3514,6 +3635,7 @@ namespace RustToDust.Ymir
                     new(-pxOff, 0f,  pzOff),
                     new( pxOff, 0f,  pzOff)
                 };
+                float bestStaticBoxPen = 0f;
                 for (int pi = 0; pi < localProbes.Length; pi++)
                 {
                     Vector3 pOrig = pos + Vector3.Transform(localProbes[pi], q);
@@ -3526,7 +3648,7 @@ namespace RustToDust.Ymir
                         Box3DSoaQueryMask.Static);
                     if (bellyHit.Hit &&
                         !Box3DPhysicsTileSync.IsTreeTileStableId(bellyHit.StableId) &&
-                        (isSion || bellyHit.StableId != GroundStableId))
+                        ((pOrig.Y - spec.HalfHeight) - bellyHit.Point.Y) <= maxGap)
                     {
                         Vector3 bn = new(bellyHit.Normal.X, bellyHit.Normal.Y, bellyHit.Normal.Z);
                         if (bn.LengthSquared() > 1e-4f)
@@ -3535,13 +3657,28 @@ namespace RustToDust.Ymir
                             if (bn.Y >= 0.45f)
                             {
                                 bellyContact = true;
-                                if (bn.Y < terrainNormal.Y)
+                                if ((scrambleCommanded || groundedCorners == 0) && bn.Y < terrainNormal.Y)
                                 {
                                     terrainNormal = bn;
+                                }
+                                if (groundedCorners == 0 &&
+                                    !Box3DPhysicsTileSync.IsHeightfieldTileStableId(bellyHit.StableId))
+                                {
+                                    float boxPen = (bellyHit.Point.Y + restTravel * 0.75f) - (pOrig.Y - spec.HalfHeight);
+                                    if (boxPen > bestStaticBoxPen)
+                                    {
+                                        bestStaticBoxPen = boxPen;
+                                    }
                                 }
                             }
                         }
                     }
+                }
+                if (bestStaticBoxPen > 0f)
+                {
+                    float vBoxN = Vector3.Dot(vel, Vector3.UnitY);
+                    float fBox = Math.Clamp(mass * 120f * bestStaticBoxPen - mass * 12f * vBoxN, 0f, mass * 40f);
+                    supportForce.Y += fBox;
                 }
             }
 

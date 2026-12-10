@@ -1322,7 +1322,7 @@ public partial class WorldCityRenderer : Node3D
                                     1f,
                                     bh.LocalSlot / 255f);
                                 EmitIntactFloorSlabQuadPatches(
-                                    destruction!, bh.BuildingId, (byte)z, in bldgZones[z], slabColor,
+                                    catalog, destruction!, bh.BuildingId, (byte)z, in bldgZones[z], slabColor,
                                     patchPos!, patchNorm!, patchUv!, patchCol!, patchIdx!);
                             }
                             else if (catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData) &&
@@ -1425,6 +1425,7 @@ public partial class WorldCityRenderer : Node3D
     }
 
     private static void EmitIntactFloorSlabQuadPatches(
+        SionCityCatalog catalog,
         SionCityDestructionState destruction,
         ushort buildingId,
         byte zoneIndex,
@@ -1436,6 +1437,13 @@ public partial class WorldCityRenderer : Node3D
         List<Color> outCol,
         List<int> outIdx)
     {
+        FloorSlabZoneGeometry slabGeom = catalog.GetFloorSlabGeometry(buildingId, zoneIndex);
+        float spanX = MathF.Max(1e-3f, slabZone.BoundsMax.X - slabZone.BoundsMin.X);
+        float spanZ = MathF.Max(1e-3f, slabZone.BoundsMax.Z - slabZone.BoundsMin.Z);
+        var tmpVerts = new List<System.Numerics.Vector3>(48);
+        var tmpNorms = new List<System.Numerics.Vector3>(48);
+        var tmpIdx = new List<int>(64);
+
         for (byte q = 0; q < 4; q++)
         {
             var qKey = new WallCellKey(buildingId, zoneIndex, q, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
@@ -1443,38 +1451,31 @@ public partial class WorldCityRenderer : Node3D
             {
                 continue;
             }
-            ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in slabZone, q, out var qMin, out var qMax);
-            float x0 = qMin.X, y0 = qMin.Y, z0 = qMin.Z;
-            float x1 = qMax.X, y1 = qMax.Y, z1 = qMax.Z;
-            if (x1 - x0 < 0.05f || z1 - z0 < 0.05f) continue;
-
-            var p000 = new Vector3(x0, y0, z0);
-            var p100 = new Vector3(x1, y0, z0);
-            var p101 = new Vector3(x1, y0, z1);
-            var p001 = new Vector3(x0, y0, z1);
-            var p010 = new Vector3(x0, y1, z0);
-            var p110 = new Vector3(x1, y1, z0);
-            var p111 = new Vector3(x1, y1, z1);
-            var p011 = new Vector3(x0, y1, z1);
-
-            static void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 n, Color col,
-                List<Vector3> op, List<Vector3> on, List<Vector2> ou, List<Color> oc, List<int> oi)
+            tmpVerts.Clear();
+            tmpNorms.Clear();
+            tmpIdx.Clear();
+            ConstructiveGeometryKernel.EmitClippedFloorSlabQuadMesh(
+                in slabGeom, in slabZone, q, clockwiseOutward: true,
+                tmpVerts, tmpNorms, tmpIdx);
+            if (tmpIdx.Count == 0)
             {
-                int idx = op.Count;
-                op.Add(a); op.Add(b); op.Add(c); op.Add(d);
-                on.Add(n); on.Add(n); on.Add(n); on.Add(n);
-                ou.Add(new Vector2(0, 0)); ou.Add(new Vector2(1, 0)); ou.Add(new Vector2(1, 1)); ou.Add(new Vector2(0, 1));
-                oc.Add(col); oc.Add(col); oc.Add(col); oc.Add(col);
-                oi.Add(idx); oi.Add(idx + 2); oi.Add(idx + 1);
-                oi.Add(idx); oi.Add(idx + 3); oi.Add(idx + 2);
+                continue;
             }
 
-            Quad(p010, p110, p111, p011, Vector3.Up, slabColor, outPos, outNorm, outUv, outCol, outIdx);
-            Quad(p001, p101, p100, p000, Vector3.Down, slabColor, outPos, outNorm, outUv, outCol, outIdx);
-            Quad(p000, p100, p110, p010, Vector3.Forward, slabColor, outPos, outNorm, outUv, outCol, outIdx);
-            Quad(p101, p001, p011, p111, Vector3.Back, slabColor, outPos, outNorm, outUv, outCol, outIdx);
-            Quad(p001, p000, p010, p011, Vector3.Left, slabColor, outPos, outNorm, outUv, outCol, outIdx);
-            Quad(p100, p101, p111, p110, Vector3.Right, slabColor, outPos, outNorm, outUv, outCol, outIdx);
+            int baseV = outPos.Count;
+            for (int i = 0; i < tmpVerts.Count; i++)
+            {
+                var p = tmpVerts[i];
+                var n = tmpNorms[i];
+                outPos.Add(new Vector3(p.X, p.Y, p.Z));
+                outNorm.Add(new Vector3(n.X, n.Y, n.Z));
+                outUv.Add(new Vector2((p.X - slabZone.BoundsMin.X) / spanX, (p.Z - slabZone.BoundsMin.Z) / spanZ));
+                outCol.Add(slabColor);
+            }
+            for (int i = 0; i < tmpIdx.Count; i++)
+            {
+                outIdx.Add(baseV + tmpIdx[i]);
+            }
         }
     }
 

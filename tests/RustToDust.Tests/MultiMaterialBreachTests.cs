@@ -578,6 +578,7 @@ public sealed class MultiMaterialBreachTests
         ushort bldgId = 0;
         byte slabZoneIdx = 0;
         CgaZoneMeta slabZone = default;
+        byte quadIdx = 0;
         Vector3 qCenter = default;
         Vector3 qMin = default;
         Vector3 qMax = default;
@@ -604,10 +605,25 @@ public sealed class MultiMaterialBreachTests
                     continue;
                 }
 
-                ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in zones[sm.ZoneIndex], 0, out var cMin, out var cMax);
+                var tGeom = catalog.GetFloorSlabGeometry(b.BuildingId, sm.ZoneIndex);
+                byte pickedQ = 0;
+                Vector2 ptXZ = default;
+                bool hasPt = false;
+                for (byte cq = 0; cq < 4; cq++)
+                {
+                    if (tGeom.TryGetQuadInteriorPoint(cq, out ptXZ))
+                    {
+                        pickedQ = cq;
+                        hasPt = true;
+                        break;
+                    }
+                }
+                if (!hasPt) continue;
+
+                ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in zones[sm.ZoneIndex], pickedQ, out var cMin, out var cMax);
                 if (cMax.X - cMin.X < 2.0f || cMax.Z - cMin.Z < 2.0f) continue;
 
-                Vector3 mid = 0.5f * (cMin + cMax);
+                Vector3 mid = new(ptXZ.X, 0.5f * (cMin.Y + cMax.Y), ptXZ.Y);
                 float terrY = session.State.Terrain.SampleHeight(mid.X, mid.Z);
                 if (cMin.Y < terrY + 1.0f) continue;
 
@@ -636,6 +652,7 @@ public sealed class MultiMaterialBreachTests
                     {
                         bldgId = b.BuildingId;
                         slabZoneIdx = sm.ZoneIndex;
+                        quadIdx = pickedQ;
                         slabZone = zones[sm.ZoneIndex];
                         qCenter = mid;
                         qMin = cMin;
@@ -652,7 +669,7 @@ public sealed class MultiMaterialBreachTests
         var breaches = new List<WallBreachEvent>();
         city.ApplyBlastDamage(qCenter, splashRadius: 3.0f, rawDamage: 140f, fracs, stamps, breaches, session.State.Terrain);
 
-        var slabKey = new WallCellKey(bldgId, slabZoneIdx, 0, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
+        var slabKey = new WallCellKey(bldgId, slabZoneIdx, quadIdx, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
         Assert.True(city.TryGetWallCellState(in slabKey, out var slabState));
         Assert.True(slabState!.MissingCount > 0);
         Assert.Contains(breaches, e => e.BuildingId == bldgId && e.ZoneIndex == slabZoneIdx && e.MemberKind == (byte)ConstructiveMemberKind.FloorSlabQuadrant);

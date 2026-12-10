@@ -85,6 +85,7 @@ public partial class Hud : CanvasLayer
     private readonly Action<int, string> _onEquipCargo;
     private readonly Func<float> _getCameraYaw;
     private readonly Func<System.Numerics.Vector3, (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal)>? _projectWorld;
+    private readonly Func<System.Numerics.Vector3>? _getCameraWorldPos;
 
     private ColorRect _vignetteRect = null!;
     private ShaderMaterial _vignetteMat = null!;
@@ -231,12 +232,14 @@ public partial class Hud : CanvasLayer
         Action<int, string> onEquipCargo,
         Func<float>? getCameraYaw = null,
         Func<System.Numerics.Vector3, (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal)>? projectWorld = null,
-        InputBindings? inputBindings = null)
+        InputBindings? inputBindings = null,
+        Func<System.Numerics.Vector3>? getCameraWorldPos = null)
     {
         _getSession = getSession;
         _onEquipCargo = onEquipCargo;
         _getCameraYaw = getCameraYaw ?? (() => 0f);
         _projectWorld = projectWorld;
+        _getCameraWorldPos = getCameraWorldPos;
         Layer = 10;
         if (inputBindings is not null)
         {
@@ -2966,8 +2969,8 @@ public partial class Hud : CanvasLayer
         Span<Rect2> placedBadges = stackalloc Rect2[8];
         int placedBadgeCount = 0;
 
-        // 0. Drop / Salvage brackets (<= 160m, closest 8, 0 B GC, distinct from hostile targets)
-        EmitDropBrackets(state, localPlayer, localPos, viewSize, center);
+        // 0. Drop / Salvage brackets (inspection-only <= 12m or reticle hover <= 160m with static LOS, 0 B GC)
+        EmitDropBrackets(session, state, localPlayer, localPos, viewSize, center);
 
         // 1. Allied squad chevrons (only when SquadSize > 1: Solo vs Trio mutual exclusion)
         if (state.SquadSize > 1)
@@ -3125,7 +3128,45 @@ public partial class Hud : CanvasLayer
         }
     }
 
+    private static bool IsDropOccludedByStaticWorld(
+        IClientArenaSession? session,
+        TerrainField terrain,
+        System.Numerics.Vector3 rayOrigin,
+        System.Numerics.Vector3 targetPos)
+    {
+        System.Numerics.Vector3 delta = targetPos - rayOrigin;
+        float rayLen = delta.Length();
+        if (rayLen <= 0.75f)
+        {
+            return false;
+        }
+
+        float maxAllowedDist = rayLen - 0.75f;
+        if (session is not null)
+        {
+            var hit = session.CastStaticWorldRayClosest(rayOrigin, delta);
+            if (hit.Hit && hit.Fraction * rayLen < maxAllowedDist)
+            {
+                return true;
+            }
+        }
+
+        float invLen = 1f / rayLen;
+        if (terrain.Raycast(
+                rayOrigin.X, rayOrigin.Y, rayOrigin.Z,
+                delta.X * invLen, delta.Y * invLen, delta.Z * invLen,
+                maxAllowedDist,
+                out _, out _, out _, out float terrainDist) &&
+            terrainDist < maxAllowedDist)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
     private void EmitDropBrackets(
+        IClientArenaSession? session,
         MatchState state,
         ContenderState localPlayer,
         System.Numerics.Vector3 localPos,
@@ -3141,9 +3182,11 @@ public partial class Hud : CanvasLayer
         }
 
         const float maxDistSq = TacticalRadarMath.DropBracketMaxDistanceMeters * TacticalRadarMath.DropBracketMaxDistanceMeters;
-        const float contestedMaxDistSq = 900f * 900f;
         const float reticleHoverSq = TacticalRadarMath.DropReticleHoverPx * TacticalRadarMath.DropReticleHoverPx;
         const float pickupDistSq = MatchState.PickupRadius * MatchState.PickupRadius;
+        System.Numerics.Vector3 rayOrigin = _getCameraWorldPos is not null
+            ? _getCameraWorldPos()
+            : localPos + new System.Numerics.Vector3(0f, 2.0f, 0f);
 
         int count = 0;
         var drops = state.GroundDrops;
@@ -3155,11 +3198,10 @@ public partial class Hud : CanvasLayer
                 continue;
             }
 
-            float limitSq = d.IsContested ? contestedMaxDistSq : maxDistSq;
             float dx = d.X - localPos.X;
             float dz = d.Z - localPos.Z;
             float xzSq = dx * dx + dz * dz;
-            if (xzSq > limitSq)
+            if (xzSq > maxDistSq)
             {
                 continue;
             }
@@ -3170,15 +3212,22 @@ public partial class Hud : CanvasLayer
                 : groundY + 0.65f;
             float dy = anchorY - localPos.Y;
             float distSq = xzSq + dy * dy;
-            if (distSq > limitSq)
+            if (distSq > maxDistSq)
             {
                 continue;
             }
 
-            var (valid, inFront, sp, camLocal) = _projectWorld(new System.Numerics.Vector3(d.X, anchorY, d.Z));
+            var worldTarget = new System.Numerics.Vector3(d.X, anchorY, d.Z);
+            var (valid, inFront, sp, camLocal) = _projectWorld(worldTarget);
             if (!valid || !inFront ||
                 sp.X < 12f || sp.X > viewSize.X - 12f ||
                 sp.Y < 12f || sp.Y > viewSize.Y - 12f)
+            {
+                continue;
+            }
+
+            float reticleDistSq = (sp - screenCenter).LengthSquared();
+            if (!TacticalRadarMath.IsDropInspectEligible(distSq, reticleDistSq))
             {
                 continue;
             }
@@ -3188,6 +3237,11 @@ public partial class Hud : CanvasLayer
                 : Math.Clamp(0.95f * 640f / MathF.Max(4f, camLocal.Z), 16f, 40f);
             float half = boxSize * 0.5f;
             if (IntersectsStaticHudPanel(new Rect2(sp.X - half, sp.Y - half, boxSize, boxSize)))
+            {
+                continue;
+            }
+
+            if (IsDropOccludedByStaticWorld(session, state.Terrain, rayOrigin, worldTarget))
             {
                 continue;
             }
@@ -3274,11 +3328,6 @@ public partial class Hud : CanvasLayer
             _hbCanvas.DrawTargetBracketCorner(x1, y1, arm, thickness, 2, strokeCol);
             _hbCanvas.DrawTargetBracketCorner(x0, y1, arm, thickness, 3, strokeCol);
             _hbCanvas.DrawDiamond(sp.X, sp.Y, isHovered ? 3.2f : 2.2f, strokeCol);
-
-            if (!isHovered && !d.IsContested && distM > TacticalRadarMath.DropLabelDistanceMeters)
-            {
-                continue;
-            }
 
             SpanWriter sw = new(_dropLabelScratch);
             if (d.IsContested)

@@ -191,4 +191,22 @@ public sealed class TacticalRadarMathTests
             }
         }
     }
+
+    [Fact]
+    public void DropInspectionGate_RequiresCloseRangeOrReticleHoverWithinMaxBracketRange()
+    {
+        Assert.Equal(12f, TacticalRadarMath.DropCloseInspectDistanceMeters);
+        Assert.Equal(160f, TacticalRadarMath.DropBracketMaxDistanceMeters);
+        Assert.Equal(68f, TacticalRadarMath.DropReticleHoverPx);
+
+        // Close range (<= 12m) passes even far off-reticle
+        Assert.True(TacticalRadarMath.IsDropInspectEligible(11.9f * 11.9f, 500f * 500f));
+        // Mid/far range (> 12m, <= 160m) fails when unhovered
+        Assert.False(TacticalRadarMath.IsDropInspectEligible(12.5f * 12.5f, 69f * 69f));
+        Assert.False(TacticalRadarMath.IsDropInspectEligible(120f * 120f, 120f * 120f));
+        // Mid/far range (<= 160m) passes when hovered within 68px
+        Assert.True(TacticalRadarMath.IsDropInspectEligible(155f * 155f, 67f * 67f));
+        // Beyond 160m always fails even when centered on reticle
+        Assert.False(TacticalRadarMath.IsDropInspectEligible(161f * 161f, 0f));
+    }
 }

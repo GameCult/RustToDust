@@ -794,27 +794,37 @@ namespace RustToDust.Net
             return slot.AuthPos + slot.AuthVel * dt + slot.VisualErrPos;
         }
 
+        public ClientRayHit CastStaticWorldRayClosest(Vector3 origin, Vector3 translation)
+        {
+            if (_predWorld is null)
+            {
+                return default;
+            }
+
+            int ignoreLane = _predBody?.Lane ?? -1;
+            var staticHit = _predWorld.CastCapsuleClosest(
+                (origin.X, origin.Y, origin.Z),
+                radius: 0.02f,
+                halfLength: 0f,
+                (translation.X, translation.Y, translation.Z),
+                ignoreLane: ignoreLane,
+                Box3DSoaQueryMask.Static);
+            if (staticHit.Hit && ArenaSession.IsStaticWorldStableId(staticHit.StableId))
+            {
+                return new ClientRayHit(
+                    true,
+                    staticHit.StableId,
+                    new Vector3(staticHit.Point.X, staticHit.Point.Y, staticHit.Point.Z),
+                    new Vector3(staticHit.Normal.X, staticHit.Normal.Y, staticHit.Normal.Z),
+                    staticHit.Fraction);
+            }
+            return default;
+        }
+
         public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
-            float bestFrac = 1.00001f;
-            ClientRayHit best = default;
-
-            if (_predWorld is not null)
-            {
-                var staticHit = _predWorld.CastRayClosest(
-                    (origin.X, origin.Y, origin.Z),
-                    (translation.X, translation.Y, translation.Z));
-                if (staticHit.Hit && ArenaSession.IsStaticWorldStableId(staticHit.StableId))
-                {
-                    bestFrac = staticHit.Fraction;
-                    best = new ClientRayHit(
-                        true,
-                        staticHit.StableId,
-                        new Vector3(staticHit.Point.X, staticHit.Point.Y, staticHit.Point.Z),
-                        new Vector3(staticHit.Normal.X, staticHit.Normal.Y, staticHit.Normal.Z),
-                        staticHit.Fraction);
-                }
-            }
+            ClientRayHit best = CastStaticWorldRayClosest(origin, translation);
+            float bestFrac = best.Hit ? best.Fraction : 1.00001f;
 
             float len = translation.Length();
             if (len > 1e-5f)

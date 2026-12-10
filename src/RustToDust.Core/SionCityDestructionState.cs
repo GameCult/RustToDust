@@ -670,10 +670,10 @@ namespace RustToDust.Core
                                     {
                                         continue;
                                     }
+                                    FloorSlabZoneGeometry slabGeom = _catalog.GetFloorSlabGeometry(bId, (byte)z);
                                     for (byte q = 0; q < 4; q++)
                                     {
-                                        ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in zm, q, out Vector3 qMin, out Vector3 qMax);
-                                        if (DistanceSqToAabb(hitPt, qMin, qMax) > effRadiusSq)
+                                        if (slabGeom.DistanceSqToFootprint3D(q, zm.BoundsMin.Y, zm.BoundsMax.Y, hitPt) > effRadiusSq)
                                         {
                                             continue;
                                         }
@@ -681,7 +681,8 @@ namespace RustToDust.Core
                                         if (WallCellShockSolver.SolveFloorSlabQuadImpact(
                                             in zm, bId, (byte)z, q, hitPt, effRadius, rawDamage, in matProfile,
                                             forcePerimeterCollapse: false, _decomposedCells, _shockUpdateScratch,
-                                            out _, countInvocation: !countedSolverThisBldg) > 0)
+                                            out _, countInvocation: !countedSolverThisBldg, slabGeom: slabGeom,
+                                            cachedBoxes: _catalog.GetFloorSlabQuadBoxes(bId, (byte)z, q)) > 0)
                                         {
                                             countedSolverThisBldg = true;
                                             RecordUpdates(_shockUpdateScratch);
@@ -965,6 +966,7 @@ namespace RustToDust.Core
                                     int qCount = topo.TryGetSlabMeta((byte)z, out var slabMeta)
                                         ? Math.Clamp((int)slabMeta.QuadCount, 1, 4)
                                         : 4;
+                                    FloorSlabZoneGeometry slabGeom = _catalog.GetFloorSlabGeometry(bId, (byte)z);
                                     int collapsedQuads = 0;
                                     for (byte q = 0; q < qCount; q++)
                                     {
@@ -974,7 +976,8 @@ namespace RustToDust.Core
                                             if (WallCellShockSolver.SolveFloorSlabQuadImpact(
                                                 in zones[z], bId, (byte)z, q, hitPt, effRadius, rawDamage,
                                                 forcePerimeterCollapse: true, _decomposedCells, _shockUpdateScratch,
-                                                out _, countInvocation: false) > 0)
+                                                out _, countInvocation: false, slabGeom: slabGeom,
+                                                cachedBoxes: _catalog.GetFloorSlabQuadBoxes(bId, (byte)z, q)) > 0)
                                             {
                                                 RecordUpdates(_shockUpdateScratch);
                                             }
@@ -1940,20 +1943,15 @@ namespace RustToDust.Core
             fastHitT = bestDist;
             var rayOrigin = new Vector3(ox, oy, oz);
             var rayDir = new Vector3(dx, dy, dz);
-            Span<ConstructiveObb> quadBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
+            FloorSlabZoneGeometry slabGeom = _catalog.GetFloorSlabGeometry(buildingId, zoneIndex);
 
             for (byte q = 0; q < 4; q++)
             {
                 var qKey = new WallCellKey(buildingId, zoneIndex, q, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
                 if (!TryGetWallCellState(in qKey, out var qCell))
                 {
-                    ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in slabZone, q, out Vector3 qMin, out Vector3 qMax);
-                    Vector3 sz = qMax - qMin;
-                    var intactObb = new ConstructiveObb(
-                        0, ConstructivePrimRole.SlabPlateUpper,
-                        qMin, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ,
-                        sz.X, sz.Y, sz.Z);
-                    if (ConstructiveGeometryKernel.RayIntersectsObb(in intactObb, rayOrigin, rayDir, bestDist, out float tIntact))
+                    if (ConstructiveGeometryKernel.RaycastClippedFloorSlabQuad(
+                        in slabGeom, in slabZone, q, rayOrigin, rayDir, bestDist, out float tIntact))
                     {
                         if (!findClosest) { fastHitT = tIntact; return true; }
                         if (tIntact < bestDist) { bestDist = tIntact; hitAny = true; }
@@ -1961,7 +1959,8 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                int cnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, q, quadBoxes);
+                var quadBoxes = _catalog.GetFloorSlabQuadBoxes(buildingId, zoneIndex, q);
+                int cnt = quadBoxes.Length;
                 for (int pid = 0; pid < cnt; pid++)
                 {
                     if (qCell!.IsMissing(pid) || !quadBoxes[pid].IsValid) continue;
@@ -2920,11 +2919,18 @@ namespace RustToDust.Core
                                 z >= zm.BoundsMin.Z - pad && z <= zm.BoundsMax.Z + pad &&
                                 zm.BoundsMax.Y > activeRoofY)
                             {
-                                if (zm.Kind == CgaZoneKind.FloorSlab &&
-                                    HasZoneDecomposedCells(bId, (byte)zi) &&
-                                    IsFloorSlabPointOpen(bId, (byte)zi, in zm, x, z))
+                                if (zm.Kind == CgaZoneKind.FloorSlab)
                                 {
-                                    continue;
+                                    FloorSlabZoneGeometry slabGeom = _catalog.GetFloorSlabGeometry(bId, (byte)zi);
+                                    if (!slabGeom.ContainsPointXZ(x, z, pad))
+                                    {
+                                        continue;
+                                    }
+                                    if (HasZoneDecomposedCells(bId, (byte)zi) &&
+                                        IsFloorSlabPointOpen(bId, (byte)zi, in zm, slabGeom, x, z))
+                                    {
+                                        continue;
+                                    }
                                 }
                                 // Hollow perimeter WallBays never act as a solid roof over open interior rooms
                                 // (even after all FloorSlabQuadrants collapse into CollapsedMask).
@@ -2946,8 +2952,12 @@ namespace RustToDust.Core
             return found;
         }
 
-        private bool IsFloorSlabPointOpen(ushort buildingId, byte zoneIndex, in CgaZoneMeta slabZone, float x, float z)
+        private bool IsFloorSlabPointOpen(ushort buildingId, byte zoneIndex, in CgaZoneMeta slabZone, FloorSlabZoneGeometry slabGeom, float x, float z)
         {
+            if (!slabGeom.ContainsPointXZ(x, z, 0.02f))
+            {
+                return true;
+            }
             float cx = 0.5f * (slabZone.BoundsMin.X + slabZone.BoundsMax.X);
             float cz = 0.5f * (slabZone.BoundsMin.Z + slabZone.BoundsMax.Z);
             byte q;
@@ -2972,7 +2982,10 @@ namespace RustToDust.Core
             int ix = Math.Clamp((int)MathF.Floor((x - qMin.X) / cellX), 0, 2);
             int iz = Math.Clamp((int)MathF.Floor((z - qMin.Z) / cellZ), 0, 2);
             int subIdx = iz * 3 + ix;
-            return qCell.IsMissing(subIdx) && qCell.IsMissing(9 + subIdx);
+            var quadBoxes = _catalog.GetFloorSlabQuadBoxes(buildingId, zoneIndex, q);
+            bool upperOpen = !quadBoxes[subIdx].IsValid || qCell.IsMissing(subIdx);
+            bool lowerOpen = !quadBoxes[9 + subIdx].IsValid || qCell.IsMissing(9 + subIdx);
+            return upperOpen && lowerOpen;
         }
 
         private bool IsPointOverWallBaySegmentPrism(ushort buildingId, int zoneIndex, float x, float z, float pad)

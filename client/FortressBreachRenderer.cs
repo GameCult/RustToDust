@@ -882,8 +882,8 @@ public partial class FortressBreachRenderer : Node3D
         if (key.Kind == ConstructiveMemberKind.FloorSlabQuadrant)
         {
             if (key.ZoneIndex >= bZones.Length) return 0;
-            Span<ConstructiveObb> sBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
-            int cnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in bZones[key.ZoneIndex], key.SegIndex, sBoxes);
+            var sBoxes = city.Catalog.GetFloorSlabQuadBoxes(key.BuildingId, key.ZoneIndex, key.SegIndex);
+            int cnt = sBoxes.Length;
             for (int pid = 0; pid < cnt; pid++)
             {
                 if (!sBoxes[pid].IsValid) continue;
@@ -985,8 +985,8 @@ public partial class FortressBreachRenderer : Node3D
         {
             var bZones = city.Catalog.GetZonesForBuilding(wbe.BuildingId);
             if (wbe.ZoneIndex >= bZones.Length) return;
-            Span<ConstructiveObb> sBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
-            int cnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in bZones[wbe.ZoneIndex], wbe.SegIndex, sBoxes);
+            var sBoxes = city.Catalog.GetFloorSlabQuadBoxes(wbe.BuildingId, wbe.ZoneIndex, wbe.SegIndex);
+            int cnt = sBoxes.Length;
             for (int pid = 0; pid < cnt && spawned < maxBurst; pid++)
             {
                 if (((newLo >> pid) & 1UL) == 0UL || !sBoxes[pid].IsValid) continue;

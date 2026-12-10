@@ -1613,5 +1613,245 @@ namespace RustToDust.Tests
             Assert.True(p2MaxLockout <= 3, $"SyncIdleReconciledPose must NOT lock out client scramble after mid-hoist pause (maxLockout={p2MaxLockout})");
             Assert.True(p2PostMaxErr <= 0.06f, $"Post-resume vertical hoist maxPredErr too high: {p2PostMaxErr:F4}m > 0.06m");
         }
+
+        [Theory]
+        [InlineData("anvil")]
+        [InlineData("jackal")]
+        public void GroundDrive_BlockedOnSteepCliff_AndSpaceSteerInPlace_DoNotInjectScrambleClimbHeat(string chassisId)
+        {
+            Assert.True(Catalog.TryGetChassisSpecOrExemplar(chassisId, out var spec));
+            Assert.Equal(1.0f, ContenderScramble.ComputeEngineHeatMultiplier(spec, scrambleActive: true, throttleCmd: 1f, blockedBySteepCliff: true), precision: 3);
+            Assert.Equal(0.0f, ContenderScramble.ComputeEngineHeatMultiplier(spec, scrambleActive: true, throttleCmd: 0f, blockedBySteepCliff: false), precision: 3);
+            Assert.Equal(ContenderScramble.GroundDriveHeatMultiplier, ContenderScramble.ComputeEngineHeatMultiplier(spec, scrambleActive: true, throttleCmd: 1f, blockedBySteepCliff: false), precision: 3);
+
+            var flat = BuildSyntheticHeightmap(120f, 121, (_, _) => 0f);
+            float normalHeatDelta;
+            {
+                var (fw, fb, fc, fws) = SpawnContenderOnSyntheticWorld(spec, flat, 0f, -20f, 0f);
+                using (fw)
+                {
+                    var state = WrapSingleContenderState(fc, flat.Terrain);
+                    float t0 = GetEngineTemp(fc.Grid);
+                    for (int t = 0; t < 120; t++)
+                    {
+                        StepSyntheticContender(state, fc, fw, fb, flat.Terrain, fws,
+                            new PlayerInput(1f, 0f, 0f, 50f, false, false, false, VerticalThrottle: 0f));
+                    }
+                    normalHeatDelta = GetEngineTemp(fc.Grid) - t0;
+                }
+            }
+
+            float unblockedClimbHeatDelta;
+            {
+                var (cw, cb, cc, cws) = SpawnContenderOnSyntheticWorld(spec, flat, 0f, -20f, 0f);
+                using (cw)
+                {
+                    var state = WrapSingleContenderState(cc, flat.Terrain);
+                    float t0 = GetEngineTemp(cc.Grid);
+                    for (int t = 0; t < 120; t++)
+                    {
+                        StepSyntheticContender(state, cc, cw, cb, flat.Terrain, cws,
+                            new PlayerInput(1f, 0f, 0f, 50f, false, false, Brake: true, VerticalThrottle: 1f));
+                    }
+                    unblockedClimbHeatDelta = GetEngineTemp(cc.Grid) - t0;
+                }
+            }
+
+            // SPC+A/D in place (throttle = 0) must inject zero climb heat
+            {
+                var (sw, sb, sc, sws) = SpawnContenderOnSyntheticWorld(spec, flat, 0f, -20f, 0f);
+                using (sw)
+                {
+                    var state = WrapSingleContenderState(sc, flat.Terrain);
+                    float t0 = GetEngineTemp(sc.Grid);
+                    for (int t = 0; t < 120; t++)
+                    {
+                        StepSyntheticContender(state, sc, sw, sb, flat.Terrain, sws,
+                            new PlayerInput(0f, 1f, 0f, 50f, false, false, Brake: true, VerticalThrottle: 1f));
+                    }
+                    float steerHeatDelta = GetEngineTemp(sc.Grid) - t0;
+                    Assert.True(steerHeatDelta <= 0.05f,
+                        $"{chassisId}: SPC+A/D in place must not inject climb heat (delta={steerHeatDelta:F2}C)");
+                }
+            }
+
+            // Tall 76 deg cliff (>58 deg and >> lipReach): SPC+W must brake and inject <= 1.0x heat (no 3.2x roast)
+            var cliff = BuildSyntheticHeightmap(120f, 241, (_, z) =>
+            {
+                if (z <= 0f) return 0f;
+                if (z >= 2.0f) return 8.0f;
+                return 8.0f * (z / 2.0f);
+            });
+            var (kw, kb, kc, kws) = SpawnContenderOnSyntheticWorld(spec, cliff, 0f, -(spec.HalfLength + 0.55f), 0f);
+            using (kw)
+            {
+                var state = WrapSingleContenderState(kc, cliff.Terrain);
+                float t0 = GetEngineTemp(kc.Grid);
+                for (int t = 0; t < 120; t++)
+                {
+                    StepSyntheticContender(state, kc, kw, kb, cliff.Terrain, kws,
+                        new PlayerInput(1f, 0f, 0f, 50f, false, false, Brake: true, VerticalThrottle: 1f));
+                }
+                float cliffHeatDelta = GetEngineTemp(kc.Grid) - t0;
+                Assert.True(kc.Z < 1.5f, $"{chassisId}: expected steep 76 deg cliff to block advance, got Z={kc.Z:F2}");
+                Assert.True(cliffHeatDelta <= normalHeatDelta * 1.15f && cliffHeatDelta < unblockedClimbHeatDelta * 0.55f,
+                    $"{chassisId}: blocked SPC+W cliff heat must stay <= normal 1.0x ({normalHeatDelta:F2}C), not 3.2x ({unblockedClimbHeatDelta:F2}C); got {cliffHeatDelta:F2}C");
+            }
+        }
+
+        [Theory]
+        [InlineData("anvil")]
+        [InlineData("jackal")]
+        public void GroundDrive_MidairRampLaunch_ZeroesYawSteerAndTraction_WhileVtolKeepsMidairYaw(string chassisId)
+        {
+            Assert.True(Catalog.TryGetChassisSpecOrExemplar(chassisId, out var spec));
+            var flat = BuildSyntheticHeightmap(200f, 101, (_, _) => 0f);
+            var (world, body, c, ws) = SpawnContenderOnSyntheticWorld(spec, flat, 0f, -20f, yawRad: 0f, extraSpawnY: 22f);
+            using (world)
+            {
+                var state = WrapSingleContenderState(c, flat.Terrain);
+                int lane = body.Lane;
+                world.SetBodyMotion(body, linearVelocity: (0f, 0f, 10f), angularVelocity: (0f, 2.5f, 0f));
+
+                float prevAbsYawRate = MathF.Abs(world.View.AngularVelocityY[lane]);
+                for (int t = 0; t < 30; t++)
+                {
+                    StepSyntheticContender(state, c, world, body, flat.Terrain, ws,
+                        new PlayerInput(1f, 1f, 50f, 50f, false, false, Brake: false, VerticalThrottle: 1f),
+                        injectHeat: false);
+                    float curAbsYawRate = MathF.Abs(world.View.AngularVelocityY[lane]);
+                    Assert.True(curAbsYawRate <= prevAbsYawRate + 1e-3f,
+                        $"{chassisId}: midair yaw rate must damp monotonically without helicopter steering (tick={t}, prev={prevAbsYawRate:F3}, cur={curAbsYawRate:F3})");
+                    prevAbsYawRate = curAbsYawRate;
+                }
+                Assert.True(prevAbsYawRate < 1.8f, $"{chassisId}: expected midair yaw rate to damp from 2.5 rad/s, got {prevAbsYawRate:F3}");
+                Assert.True(world.View.VelocityZ[lane] <= 10.05f,
+                    $"{chassisId}: expected 0 midair traction (vz <= 10.05), got {world.View.VelocityZ[lane]:F3}");
+            }
+
+            // VTOL contender must keep full midair yaw steering authority
+            var (vWorld, vBody, vC, vWs) = SpawnContenderOnSyntheticWorld(Catalog.Hornet, flat, 0f, 0f, yawRad: 0f, extraSpawnY: 20f);
+            using (vWorld)
+            {
+                vC.TargetHoverAltAgl = 20f;
+                var vState = WrapSingleContenderState(vC, flat.Terrain);
+                for (int t = 0; t < 20; t++)
+                {
+                    StepSyntheticContender(vState, vC, vWorld, vBody, flat.Terrain, vWs,
+                        new PlayerInput(1f, 1f, 50f, 50f, false, false, Brake: false, VerticalThrottle: 0f),
+                        injectHeat: false);
+                }
+                Assert.True(MathF.Abs(vWorld.View.AngularVelocityY[vBody.Lane]) > 0.5f,
+                    $"Expected VTOL Hornet to keep midair yaw torque, got angVelY={vWorld.View.AngularVelocityY[vBody.Lane]:F3}");
+            }
+        }
+
+        [Fact]
+        public void GroundDrive_DitchLipAndBox3DBellySupport_CrossesWithoutHoldingSpace()
+        {
+            // Part A1: Narrow ditch (corners drop into ditch while edge-midpoints/belly carry tank across without SPC)
+            var ridgeTerrain = BuildSyntheticHeightmap(120f, 241, (_, z) =>
+            {
+                float az = MathF.Abs(z);
+                if (az >= 1.2f) return 0f;
+                return -0.75f * (1f - az / 1.2f);
+            });
+            {
+                var (w, b, c, ws) = SpawnContenderOnSyntheticWorld(Catalog.Anvil, ridgeTerrain, 0f, -5.5f, yawRad: 0f);
+                using (w)
+                {
+                    var state = WrapSingleContenderState(c, ridgeTerrain.Terrain);
+                    for (int t = 0; t < 300; t++)
+                    {
+                        StepSyntheticContender(state, c, w, b, ridgeTerrain.Terrain, ws,
+                            new PlayerInput(1f, 0f, 0f, 60f, false, false, Brake: false, VerticalThrottle: 0f),
+                            injectHeat: false);
+                    }
+                    Assert.True(c.Z > 3.0f, $"Expected Anvil to cross high-centering berm crest without SPC, ended at Z={c.Z:F2}");
+                }
+            }
+
+            // Part A2: Steep >58 deg short ditch lip <= lipReach under SPC+W is NOT falsely blocked by steep-cliff guard
+            var shortSteepLip = BuildSyntheticHeightmap(120f, 241, (_, z) =>
+            {
+                if (z <= 0f) return 0f;
+                if (z >= 0.35f) return 0.65f;
+                return 0.65f * (z / 0.35f);
+            });
+            {
+                var (w, b, c, ws) = SpawnContenderOnSyntheticWorld(Catalog.Anvil, shortSteepLip, 0f, -4.0f, yawRad: 0f);
+                using (w)
+                {
+                    var state = WrapSingleContenderState(c, shortSteepLip.Terrain);
+                    for (int t = 0; t < 360; t++)
+                    {
+                        StepSyntheticContender(state, c, w, b, shortSteepLip.Terrain, ws,
+                            new PlayerInput(1f, 0f, 0f, 60f, false, false, Brake: true, VerticalThrottle: 1f),
+                            injectHeat: false);
+                    }
+                    Assert.True(c.Z > 1.5f, $"Expected Anvil to climb short 61 deg ditch lip (0.65m <= lipReach) with SPC+W, ended at Z={c.Z:F2}");
+                }
+            }
+
+            // Part B: Narrow static Box3D ridge/slab where 4 corners overhang (groundedCorners == 0) grants traction without SPC
+            var flat = BuildSyntheticHeightmap(120f, 121, (_, _) => 0f);
+            {
+                const float beamTopY = 0.80f;
+                var (w, b, c, ws) = SpawnContenderOnSyntheticWorld(Catalog.Anvil, flat, 0f, 0f, yawRad: 0f, extraSpawnY: beamTopY + 0.02f);
+                using (w)
+                {
+                    float beamHalfW = Catalog.Anvil.HalfWidth * 0.55f;
+                    w.AddStaticBox(
+                        1UL, // GroundStableId
+                        (0f, beamTopY * 0.5f, 6.0f),
+                        (beamHalfW, beamTopY * 0.5f, 10.0f),
+                        friction: 0.25f,
+                        restitution: 0.0f);
+
+                    var state = WrapSingleContenderState(c, flat.Terrain);
+                    for (int t = 0; t < 180; t++)
+                    {
+                        StepSyntheticContender(state, c, w, b, flat.Terrain, ws,
+                            new PlayerInput(1f, 0f, 0f, 60f, false, false, Brake: false, VerticalThrottle: 0f),
+                            injectHeat: false);
+                    }
+                    Assert.True(c.Z > 3.0f && c.Speed > 1.5f,
+                        $"Expected Anvil perched on narrow Box3D beam to drive cleanly without SPC, got Z={c.Z:F2} speed={c.Speed:F2}");
+                }
+            }
+        }
+
+        [Theory]
+        [InlineData("anvil")]
+        [InlineData("jackal")]
+        public void GroundDrive_PlainReverseDownSteepBank_DoesNotTriggerCliffLockout(string chassisId)
+        {
+            Assert.True(Catalog.TryGetChassisSpecOrExemplar(chassisId, out var spec));
+            // ~38 deg upward bank in +Z (ny = 0.788 < NormalGroundDriveCliffGuardNy 0.85f)
+            const float bankSlope = 0.78f;
+            var bank = BuildSyntheticHeightmap(120f, 241, (_, z) => z <= -18f ? 0f : MathF.Min(24f, (z + 18f) * bankSlope));
+
+            float RunBank(float throttleCmd)
+            {
+                var (w, b, c, ws) = SpawnContenderOnSyntheticWorld(spec, bank, 0f, 0f, yawRad: 0f);
+                using (w)
+                {
+                    var state = WrapSingleContenderState(c, bank.Terrain);
+                    for (int t = 0; t < 120; t++)
+                    {
+                        StepSyntheticContender(state, c, w, b, bank.Terrain, ws,
+                            new PlayerInput(throttleCmd, 0f, 0f, 60f, false, false, Brake: false, VerticalThrottle: 0f),
+                            injectHeat: false);
+                    }
+                    return c.Z;
+                }
+            }
+
+            float zIdle = RunBank(0f);
+            float zPlainS = RunBank(-1f);
+            _output.WriteLine($"{chassisId} steep bank reverse: zIdle={zIdle:F2}m, zPlainS={zPlainS:F2}m");
+            Assert.True(zPlainS < zIdle - 2.0f,
+                $"Expected {chassisId} plain S reverse downhill on ~38 deg bank to travel significantly further downhill than idle control (zPlainS={zPlainS:F2}, zIdle={zIdle:F2})");
+        }
     }
 }
