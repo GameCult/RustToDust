@@ -2828,7 +2828,9 @@ namespace RustToDust.Core
                     }
                 }
 
-                float buildingTopY = float.IsFinite(refRoofY) ? MathF.Max(terrainY, refRoofY) : terrainY;
+                float buildingTopY = lateralWallOverlap && float.IsFinite(refRoofY)
+                    ? MathF.Max(terrainY, refRoofY)
+                    : float.NegativeInfinity;
 
                 if (centerOverBuilding && refRoofY > terrainY + 0.25f && refRoofY <= referenceMaxY)
                 {

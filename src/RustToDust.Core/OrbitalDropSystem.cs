@@ -197,6 +197,19 @@ namespace RustToDust.Core
     {
         private const float MaxRetroAccel = 380f;
         private const float HighAltitudeOpenAirAglM = 140.0f;
+        private const float WallObstacleClearanceM = 1.5f;
+
+        private static float GetBuildingObstacleTopY(in DropSurfaceSample sample) =>
+            MathF.Max(sample.BuildingTopY, sample.SurfaceY);
+
+        private static bool IsWithinBuildingObstacleBand(
+            float minStepY,
+            in DropSurfaceSample sample,
+            float clearance = WallObstacleClearanceM)
+        {
+            float obstacleTopY = GetBuildingObstacleTopY(in sample);
+            return !float.IsFinite(obstacleTopY) || minStepY <= obstacleTopY + clearance;
+        }
 
         public static OrbitalPodPreset GetPreset(OrbitalPodKind kind) =>
             kind == OrbitalPodKind.Contender ? OrbitalPodPreset.Contender : OrbitalPodPreset.Gear;
@@ -260,20 +273,22 @@ namespace RustToDust.Core
             pod.FlightTime += dt;
 
             float terrainNow = terrain.SampleHeight(pod.X, pod.Z);
-            float hAglTerrain = pod.Y - terrainNow;
+            float kAirFreefall = g / (preset.TerminalSpeed * preset.TerminalSpeed);
+            float ayFreefall = -g - kAirFreefall * pod.VelY * MathF.Abs(pod.VelY);
+            float vyFreefall = pod.VelY + ayFreefall * dt;
+            float minStepYFreefall = MathF.Min(pod.Y, pod.Y + vyFreefall * dt);
 
             // High-altitude open-air fast-path: > 140m AGL clears all Sion buildings/valleys (~85m max roof delta)
             // with zero Box3D tile residency loads, zero roof raycasts, and zero phantom lateral walls.
+            // Restricted to dt <= 0.1f and post-step altitude > 140m AGL so oversized test steps cannot tunnel past.
             if (pod.Phase == OrbitalPodPhase.Freefall &&
-                hAglTerrain > HighAltitudeOpenAirAglM &&
-                dt <= 0.5f)
+                dt <= 0.1f &&
+                (minStepYFreefall - terrainNow) > HighAltitudeOpenAirAglM)
             {
                 var (vxHigh, vzHigh) = ComputeFreefallSteerVelocity(pod, preset, dt);
                 float xHigh = Math.Clamp(pod.X + vxHigh * dt, -maxBound, maxBound);
                 float zHigh = Math.Clamp(pod.Z + vzHigh * dt, -maxBound, maxBound);
-                float kAirHigh = g / (preset.TerminalSpeed * preset.TerminalSpeed);
-                float ayHigh = -g - kAirHigh * pod.VelY * MathF.Abs(pod.VelY);
-                float vyHigh = pod.VelY + ayHigh * dt;
+                float vyHigh = vyFreefall;
                 float speedFracHigh = Math.Clamp(MathF.Abs(vyHigh) / preset.TerminalSpeed, 0f, 1f);
                 pod.HeatGlow = MathF.Max(pod.HeatGlow * 0.96f, speedFracHigh * 0.85f);
                 pod.Scorch = MathF.Min(0.45f, pod.Scorch + speedFracHigh * 0.08f * dt);
@@ -308,6 +323,8 @@ namespace RustToDust.Core
 
             float vyDown = MathF.Max(0f, -pod.VelY);
             float hStop = vyDown > vTouch ? (vyDown * vyDown - vTouch * vTouch) / (2f * aMax) : 0f;
+            float vyLowerBound = pod.Phase == OrbitalPodPhase.Freefall ? vyFreefall : pod.VelY - g * dt;
+            float minStepY = MathF.Min(pod.Y, pod.Y + vyLowerBound * dt);
 
             // 2. Horizontal steering & building wall/roof safety (computed first so surfaceRiseRate sees horizontal motion)
             float vxNext = pod.VelX;
@@ -323,11 +340,19 @@ namespace RustToDust.Core
                 vzNext += (-pod.VelZ * preset.BurnHorizDrag) * dt;
             }
 
-            // Roof / building deflection when over an invalid landing spot (start early at < 85m above terrain so gear/AI clear roofs before retro-burn)
-            bool invalidRoofOrBuilding =
-                (sampleNow.IsInsideBuildingFootprint || sampleNow.IsBuildingRoof) &&
+            // Roof / building deflection:
+            // - Over an invalid roof: start early (< 55m AGL / < 85m terrain) so gear/pods clear roofs before retro-burn.
+            // - Inside a non-roof wall collar: ONLY push out when pod's vertical span [minStepY, pod.Y] enters the
+            //   building obstacle band (<= obstacleTopY + WallObstacleClearanceM) so flying 10m above a collar never rebounds.
+            bool overInvalidRoof =
+                sampleNow.IsBuildingRoof &&
                 !(pod.AllowFlatRoofLanding && sampleNow.IsFlatRoofValid);
-            if ((hAgl < 55f || (pod.Y - terrainNow) < 85f) && invalidRoofOrBuilding)
+            bool insideWallCollarInBand =
+                sampleNow.IsInsideBuildingFootprint &&
+                !sampleNow.IsBuildingRoof &&
+                (sampleNow.IsInsideSolidBuilding || IsWithinBuildingObstacleBand(minStepY, in sampleNow));
+            if (insideWallCollarInBand ||
+                ((hAgl < 55f || (pod.Y - terrainNow) < 85f) && overInvalidRoof))
             {
                 var (clearX, clearZ) = findClearPoint(pod.X, pod.Z, preset.PodFootRadius + 1.5f);
                 float dx = clearX - pod.X;
@@ -361,17 +386,17 @@ namespace RustToDust.Core
                 float stepX = Math.Clamp(curX + vxNext * subDt, -maxBound, maxBound);
                 float stepZ = Math.Clamp(curZ + vzNext * subDt, -maxBound, maxBound);
                 DropSurfaceSample stepSample = surfaceQuery(stepX, stepZ, preset.PodFootRadius, pod.Y + 1.0f);
-                if (IsBlockedHorizontalMove(pod, curSample, stepSample, curSurfaceY, hStop))
+                if (IsBlockedHorizontalMove(pod, curSample, stepSample, curSurfaceY, minStepY, hStop))
                 {
                     DropSurfaceSample slideX = surfaceQuery(stepX, curZ, preset.PodFootRadius, pod.Y + 1.0f);
                     DropSurfaceSample slideZ = surfaceQuery(curX, stepZ, preset.PodFootRadius, pod.Y + 1.0f);
-                    if (!IsBlockedHorizontalMove(pod, curSample, slideX, curSurfaceY, hStop))
+                    if (!IsBlockedHorizontalMove(pod, curSample, slideX, curSurfaceY, minStepY, hStop))
                     {
                         curX = stepX;
                         vzNext = 0f;
                         curSample = slideX;
                     }
-                    else if (!IsBlockedHorizontalMove(pod, curSample, slideZ, curSurfaceY, hStop))
+                    else if (!IsBlockedHorizontalMove(pod, curSample, slideZ, curSurfaceY, minStepY, hStop))
                     {
                         curZ = stepZ;
                         vxNext = 0f;
@@ -562,16 +587,16 @@ namespace RustToDust.Core
             in DropSurfaceSample sampleNow,
             in DropSurfaceSample sampleNext,
             float surfaceNow,
+            float minStepY,
             float hStop)
         {
-            if (sampleNext.SurfaceY > pod.Y - (hStop + 1.5f) &&
-                (sampleNext.SurfaceY > surfaceNow + 0.25f || sampleNext.SurfaceY > pod.Y - 0.5f))
+            if (sampleNext.SurfaceY > minStepY - (hStop + 1.5f) &&
+                (sampleNext.SurfaceY > surfaceNow + 0.25f || sampleNext.SurfaceY > minStepY - 0.5f))
             {
                 return true;
             }
 
-            bool nextBelowRoofTop = !float.IsFinite(sampleNext.BuildingTopY)
-                || pod.Y <= sampleNext.BuildingTopY + 1.5f;
+            bool nextBelowRoofTop = IsWithinBuildingObstacleBand(minStepY, in sampleNext);
 
             if (nextBelowRoofTop && !sampleNow.IsInsideSolidBuilding && sampleNext.IsInsideSolidBuilding)
             {
@@ -586,7 +611,7 @@ namespace RustToDust.Core
                 return true;
             }
 
-            bool lowOverNextRoof = pod.Phase == OrbitalPodPhase.RetroBurn || pod.Y - sampleNext.SurfaceY < hStop + 6.0f;
+            bool lowOverNextRoof = pod.Phase == OrbitalPodPhase.RetroBurn || minStepY - sampleNext.SurfaceY < hStop + 6.0f;
 
             if (lowOverNextRoof &&
                 !pod.AllowFlatRoofLanding &&
@@ -600,7 +625,7 @@ namespace RustToDust.Core
                 sampleNext.IsBuildingRoof &&
                 !sampleNext.IsFlatRoofValid &&
                 !sampleNow.IsBuildingRoof &&
-                (pod.Phase == OrbitalPodPhase.RetroBurn || pod.Y - sampleNext.SurfaceY < 8f))
+                (pod.Phase == OrbitalPodPhase.RetroBurn || minStepY - sampleNext.SurfaceY < 8f))
             {
                 return true;
             }
