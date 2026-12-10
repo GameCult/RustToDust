@@ -1853,5 +1853,80 @@ namespace RustToDust.Tests
             Assert.True(zPlainS < zIdle - 2.0f,
                 $"Expected {chassisId} plain S reverse downhill on ~40 deg bank to travel significantly further downhill than idle control (zPlainS={zPlainS:F2}, zIdle={zIdle:F2})");
         }
+
+        [Fact]
+        public void GroundDrive_FlatSionStreetOverSteepBuriedDem_PlainWDrivesSmoothlyWithoutCliffLockout()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true)
+            {
+                RecordStepEvents = false,
+                EnableNetworkPvs = false
+            };
+
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetHumanSlot(i, isHuman: true);
+                session.SetHumanInput(i, new PlayerInput(0f, 0f, 0f, 0f, false, false, Brake: true));
+                session.SetContenderPose(i, -346f + i * 8f, -118f, 0f);
+            }
+
+            var player = session.State.Contenders[0];
+            session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Jackal);
+            Assert.True(session.TrySwapNearbyChassis(0));
+
+            var streetSpots = new (float X, float Z, string Label)[]
+            {
+                (-84.0f, -356.0f, "Sion street (-84, -356)"),
+                (180.0f, -60.0f,  "Sion street (180, -60)")
+            };
+
+            foreach (var spot in streetSpots)
+            {
+                // Ensure tile & street mesh are resident before picking unobstructed street heading
+                session.SetContenderPose(0, spot.X, spot.Z, 0f);
+                session.Step();
+
+                float bestYaw = 0f;
+                float bestRun = float.NegativeInfinity;
+                for (int k = 0; k < 16; k++)
+                {
+                    float a = (k / 16f) * MathF.Tau;
+                    float fx = MathF.Sin(a);
+                    float fz = MathF.Cos(a);
+                    var fwdRay = session.World.CastRayClosest((spot.X, player.Y + 0.25f, spot.Z), (fx * 12.0f, 0f, fz * 12.0f));
+                    if (fwdRay.Hit && (Box3DPhysicsTileSync.IsBuildingTileStableId(fwdRay.StableId) || Box3DPhysicsTileSync.IsTreeTileStableId(fwdRay.StableId)))
+                    {
+                        continue;
+                    }
+                    var aheadStreet = session.World.CastRayClosest((spot.X + fx * 6.0f, player.Y + 3.0f, spot.Z + fz * 6.0f), (0f, -8.0f, 0f));
+                    if (aheadStreet.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(aheadStreet.StableId) && aheadStreet.Normal.Y >= 0.90f)
+                    {
+                        float clear = fwdRay.Hit ? fwdRay.Fraction * 12.0f : 12.0f;
+                        if (clear > bestRun)
+                        {
+                            bestRun = clear;
+                            bestYaw = a;
+                        }
+                    }
+                }
+
+                session.SetContenderPose(0, spot.X, spot.Z, bestYaw);
+                Vector3 startPos = new(player.X, player.Y, player.Z);
+                for (int t = 0; t < 120; t++)
+                {
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 1f, Steer: 0f,
+                        AimWorldX: player.X + MathF.Sin(bestYaw) * 40f,
+                        AimWorldZ: player.Z + MathF.Cos(bestYaw) * 40f,
+                        Fire: false, InteractPickup: false, Brake: false, VerticalThrottle: 0f));
+                    session.Step();
+                }
+
+                float disp = MathF.Sqrt((player.X - startPos.X) * (player.X - startPos.X) + (player.Z - startPos.Z) * (player.Z - startPos.Z));
+                _output.WriteLine($"{spot.Label} yaw={bestYaw:F2}: disp={disp:F2}m end=({player.X:F1},{player.Y:F2},{player.Z:F1}) speed={player.Speed:F2}");
+                Assert.True(disp >= 5.0f,
+                    $"Expected Jackal plain W on flat {spot.Label} over buried DEM to drive smoothly without cliff lockout (disp={disp:F2}m < 5.0m)");
+            }
+        }
     }
 }

@@ -3507,6 +3507,30 @@ namespace RustToDust.Ymir
                     streetLift = MathF.Min(0.45f, streetY - ghCenterRaw);
                     ghCenterRaw += streetLift;
                     centerGap = (pos.Y - spec.HalfHeight) - ghCenterRaw;
+                    if (world is not null)
+                    {
+                        var streetHit = world.CastCapsuleClosest(
+                            (pos.X, pos.Y - spec.HalfHeight + 0.75f, pos.Z),
+                            0.12f,
+                            0f,
+                            (0f, -1.50f, 0f),
+                            ignoreLane: selfLane,
+                            Box3DSoaQueryMask.Static);
+                        if (streetHit.Hit &&
+                            !streetHit.StartedSolid &&
+                            Box3DPhysicsTileSync.IsStreetTileStableId(streetHit.StableId))
+                        {
+                            Vector3 sn = new(streetHit.Normal.X, streetHit.Normal.Y, streetHit.Normal.Z);
+                            if (sn.LengthSquared() > 1e-4f)
+                            {
+                                sn = Vector3.Normalize(sn);
+                                if (sn.Y >= 0.50f)
+                                {
+                                    terrainNormal = sn;
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -3663,7 +3687,7 @@ namespace RustToDust.Ymir
                         if (bn.LengthSquared() > 1e-4f)
                         {
                             bn = Vector3.Normalize(bn);
-                            bool steepRimRest = bn.Y >= 0.22f && probeGap <= 0.14f && MathF.Abs(vel.Y) <= 1.5f;
+                            bool steepRimRest = scrambleCommanded && bn.Y >= 0.22f && probeGap <= 0.14f && MathF.Abs(vel.Y) <= 1.5f;
                             if (bn.Y >= 0.45f || steepRimRest)
                             {
                                 bellyContact = true;
