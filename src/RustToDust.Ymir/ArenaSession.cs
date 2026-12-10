@@ -2315,7 +2315,8 @@ namespace RustToDust.Ymir
                           IsShortClimbableLipAhead(
                               terrain, pos, forward * driveSign, chassisBottomY,
                               scrambleActive ? lipReach : MathF.Min(0.58f, lipReach * 0.55f),
-                              grid.Spec.HalfLength * 0.55f)))
+                              grid.Spec.HalfLength * 0.55f,
+                              requireUpwardLip: !scrambleActive && groundedCorners > 0)))
                     {
                         float fwdInto = Vector3.Dot(effectiveDriveFwd, cliffHoriz);
                         effectiveDriveFwd -= cliffHoriz * fwdInto;
@@ -2695,7 +2696,8 @@ namespace RustToDust.Ymir
             Vector3 probeDir,
             float chassisBottomY,
             float lipReach,
-            float startDist)
+            float startDist,
+            bool requireUpwardLip = false)
         {
             float d0 = MathF.Max(0.45f, startDist);
             float h0 = terrain.SampleHeight(pos.X + probeDir.X * d0, pos.Z + probeDir.Z * d0);
@@ -2704,7 +2706,8 @@ namespace RustToDust.Ymir
             float dY0 = h0 - chassisBottomY;
             float dY1 = h1 - chassisBottomY;
             float dY2 = h2 - chassisBottomY;
-            if (dY0 > lipReach + 0.15f || dY1 > lipReach + 0.25f || dY2 > lipReach + 0.35f)
+            if ((requireUpwardLip && MathF.Max(dY0, MathF.Max(dY1, dY2)) <= 0.05f) ||
+                dY0 > lipReach + 0.15f || dY1 > lipReach + 0.25f || dY2 > lipReach + 0.35f)
             {
                 return false;
             }
@@ -3618,8 +3621,9 @@ namespace RustToDust.Ymir
                 }
             }
 
-            // Check short downward static probes at center + 4 outer wheel/track corners when scrambling OR when < 2 corners
-            // have terrain support so chassis resting on static Box3D slabs/rocks or bridging ditches get honest traction without mid-air grip.
+            // Check short downward static probes at center + 4 outer wheel/track corners + 4 edge midpoints
+            // when scrambling OR when < 2 corners have terrain support so chassis resting on static Box3D slabs/rocks
+            // or wedged/bridging steep canal rims get honest traction without mid-air grip.
             if ((scrambleCommanded || groundedCorners < 2) && world is not null && selfLane >= 0)
             {
                 float probeR = MathF.Min(0.35f, MathF.Min(spec.HalfWidth, spec.HalfLength) * 0.40f);
@@ -3627,44 +3631,51 @@ namespace RustToDust.Ymir
                 float probeSpan = spec.HalfHeight + maxGap;
                 float pxOff = spec.HalfWidth * 0.92f;
                 float pzOff = spec.HalfLength * 0.92f;
-                Span<Vector3> localProbes = stackalloc Vector3[5]
+                Span<Vector3> localProbes = stackalloc Vector3[9]
                 {
-                    Vector3.Zero,
-                    new(-pxOff, 0f, -pzOff),
-                    new( pxOff, 0f, -pzOff),
-                    new(-pxOff, 0f,  pzOff),
-                    new( pxOff, 0f,  pzOff)
+                    new(0f,     -spec.HalfHeight, 0f),
+                    new(-pxOff, -spec.HalfHeight, -pzOff),
+                    new( pxOff, -spec.HalfHeight, -pzOff),
+                    new(-pxOff, -spec.HalfHeight,  pzOff),
+                    new( pxOff, -spec.HalfHeight,  pzOff),
+                    new(-pxOff, -spec.HalfHeight, 0f),
+                    new( pxOff, -spec.HalfHeight, 0f),
+                    new(0f,     -spec.HalfHeight, -pzOff),
+                    new(0f,     -spec.HalfHeight,  pzOff)
                 };
                 float bestStaticBoxPen = 0f;
                 for (int pi = 0; pi < localProbes.Length; pi++)
                 {
-                    Vector3 pOrig = pos + Vector3.Transform(localProbes[pi], q);
+                    Vector3 pBottom = pos + Vector3.Transform(localProbes[pi], q);
                     var bellyHit = world.CastCapsuleClosest(
-                        (pOrig.X, pOrig.Y, pOrig.Z),
+                        (pBottom.X, pBottom.Y + spec.HalfHeight, pBottom.Z),
                         probeR,
                         0f,
                         (0f, -probeSpan, 0f),
                         ignoreLane: selfLane,
                         Box3DSoaQueryMask.Static);
+                    float probeGap = pBottom.Y - bellyHit.Point.Y;
                     if (bellyHit.Hit &&
                         !Box3DPhysicsTileSync.IsTreeTileStableId(bellyHit.StableId) &&
-                        ((pOrig.Y - spec.HalfHeight) - bellyHit.Point.Y) <= maxGap)
+                        probeGap <= maxGap)
                     {
                         Vector3 bn = new(bellyHit.Normal.X, bellyHit.Normal.Y, bellyHit.Normal.Z);
                         if (bn.LengthSquared() > 1e-4f)
                         {
                             bn = Vector3.Normalize(bn);
-                            if (bn.Y >= 0.45f)
+                            bool steepRimRest = bn.Y >= 0.22f && probeGap <= 0.14f && MathF.Abs(vel.Y) <= 1.5f;
+                            if (bn.Y >= 0.45f || steepRimRest)
                             {
                                 bellyContact = true;
-                                if ((scrambleCommanded || groundedCorners == 0) && bn.Y < terrainNormal.Y)
+                                if (bn.Y >= 0.45f && groundedCorners == 0 && bn.Y < terrainNormal.Y)
                                 {
                                     terrainNormal = bn;
                                 }
                                 if (groundedCorners == 0 &&
+                                    bn.Y >= 0.45f &&
                                     !Box3DPhysicsTileSync.IsHeightfieldTileStableId(bellyHit.StableId))
                                 {
-                                    float boxPen = (bellyHit.Point.Y + restTravel * 0.75f) - (pOrig.Y - spec.HalfHeight);
+                                    float boxPen = (bellyHit.Point.Y + restTravel * 0.75f) - pBottom.Y;
                                     if (boxPen > bestStaticBoxPen)
                                     {
                                         bestStaticBoxPen = boxPen;

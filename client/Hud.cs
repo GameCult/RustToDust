@@ -140,11 +140,13 @@ public partial class Hud : CanvasLayer
     private string _cachedWgFooter = "LMB/RMB/MMB  4-6  G:ALPHA  •  HDR:CHAIN";
 
     // Cargo click hitboxes (zero Button allocations)
+    private const float CargoColumnWidth = 174f;
     private readonly Rect2[] _cargoRowRects = new Rect2[MaxCargoHitRects];
     private readonly Rect2[] _cargoFitRects = new Rect2[MaxCargoHitRects];
     private int _cargoHitCount;
     private ChassisGrid? _lastCargoGrid;
     private int _selectedCargoIndex = -1;
+    private int _hoveredCargoIndex = -1;
     private bool _garageExpanded;
     private Vector2I? _lastHoveredCell;
 
@@ -162,6 +164,7 @@ public partial class Hud : CanvasLayer
 
     // Zero-GC scratch & change-detected text caches
     private readonly char[] _scratch = new char[512];
+    private readonly char[] _badgeScratch = new char[16];
     private readonly char[] _dropLabelScratch = new char[128];
     private readonly int[] _dropBracketIndices = new int[TacticalRadarMath.MaxDropBrackets];
     private readonly float[] _dropBracketDistSq = new float[TacticalRadarMath.MaxDropBrackets];
@@ -384,6 +387,7 @@ public partial class Hud : CanvasLayer
         _repairToastRemaining = 0f;
         _repairShimmerRemaining = 0f;
         _repairToastText = string.Empty;
+        _hoveredCargoIndex = -1;
         if (_vignetteRect is not null)
         {
             _vignetteRect.Visible = false;
@@ -621,7 +625,10 @@ public partial class Hud : CanvasLayer
                 {
                     if (_cargoFitRects[i].HasPoint(mb.Position))
                     {
-                        AutoFitCargo(_lastCargoGrid, i);
+                        if (i < _lastCargoGrid.Cargo.Count && CanFitAnyHardpoint(_lastCargoGrid, _lastCargoGrid.Cargo[i]))
+                        {
+                            AutoFitCargo(_lastCargoGrid, i);
+                        }
                         GetViewport().SetInputAsHandled();
                         _dirtyEmit = true;
                         return;
@@ -629,15 +636,37 @@ public partial class Hud : CanvasLayer
                     if (_cargoRowRects[i].HasPoint(mb.Position))
                     {
                         _selectedCargoIndex = (_selectedCargoIndex == i) ? -1 : i;
-                        if (_lastHoveredCell is null)
+                        int effIdx = GetEffectiveSchematicCargoIndex(_lastCargoGrid);
+                        _schematic.SetGrid(_lastCargoGrid, effIdx);
+                        if (_lastHoveredCell is null && !UpdateCargoSelectionTooltip(_lastCargoGrid, effIdx))
                         {
-                            UpdateCargoSelectionTooltip(_lastCargoGrid);
+                            SetHoverText("HOVER CELL FOR TELEMETRY", TextMuted);
                         }
                         GetViewport().SetInputAsHandled();
                         _dirtyEmit = true;
                         return;
                     }
                 }
+            }
+        }
+        else if (@event is InputEventMouseMotion mm)
+        {
+            int nextHover = Input.MouseMode == Input.MouseModeEnum.Visible
+                ? GetCargoHoverIndex(mm.Position)
+                : -1;
+            if (nextHover != _hoveredCargoIndex)
+            {
+                _hoveredCargoIndex = nextHover;
+                if (_lastCargoGrid is not null)
+                {
+                    int effIdx = GetEffectiveSchematicCargoIndex(_lastCargoGrid);
+                    _schematic.SetGrid(_lastCargoGrid, effIdx);
+                    if (_lastHoveredCell is null && !UpdateCargoSelectionTooltip(_lastCargoGrid, effIdx))
+                    {
+                        SetHoverText("HOVER CELL FOR TELEMETRY", TextMuted);
+                    }
+                }
+                _dirtyEmit = true;
             }
         }
         else if (@event is InputEventMouseButton rmb && rmb.Pressed && rmb.ButtonIndex == MouseButton.Right &&
@@ -1070,12 +1099,18 @@ public partial class Hud : CanvasLayer
         UpdatePromptCache(state, player, localPod);
         UpdateHintCache(player);
 
-        _schematic.SetGrid(player.Grid, _selectedCargoIndex);
+        if (_selectedCargoIndex >= player.Grid.Cargo.Count)
+        {
+            _selectedCargoIndex = -1;
+        }
+        UpdateHoveredCargoIndexFromViewport();
+        int schematicCargoIndex = GetEffectiveSchematicCargoIndex(player.Grid);
+        _schematic.SetGrid(player.Grid, schematicCargoIndex);
         _lastCargoGrid = player.Grid;
 
-        if (_lastHoveredCell is null)
+        if (_lastHoveredCell is null && !UpdateCargoSelectionTooltip(player.Grid, schematicCargoIndex))
         {
-            UpdateCargoSelectionTooltip(player.Grid);
+            SetHoverText("HOVER CELL FOR TELEMETRY", TextMuted);
         }
 
         if (_garageExpanded)
@@ -1165,7 +1200,7 @@ public partial class Hud : CanvasLayer
         // Bottom-Left Schematic + Cargo + optional Garage panel
         float gridW = _garageExpanded ? 198f : 180f;
         float gridH = _garageExpanded ? 208f : 188f;
-        const float cargoW = 156f;
+        const float cargoW = CargoColumnWidth;
         float garageW = _garageExpanded ? 186f : 0f;
         float blW = 10f + gridW + 8f + cargoW + (_garageExpanded ? 8f + garageW : 0f) + 10f;
 
@@ -2353,7 +2388,7 @@ public partial class Hud : CanvasLayer
 
         // Middle column: Salvage Cargo Rack (0 dynamic Button nodes)
         float cargoX = _schematicRect.End.X + 8f;
-        const float cargoW = 156f;
+        const float cargoW = CargoColumnWidth;
         SpanWriter sw = new(_scratch);
         sw.Append("SALVAGE CARGO (");
         sw.AppendInt(grid.Cargo.Count);
@@ -2382,14 +2417,16 @@ public partial class Hud : CanvasLayer
                 var mod = grid.Cargo[i];
                 const float rowH = 19f;
                 const float fitW = 32f;
+                const float badgeColW = 30f;
                 Rect2 rowRect = new(cargoX, rowY, cargoW - fitW - 3f, rowH);
                 Rect2 fitRect = new(cargoX + cargoW - fitW, rowY, fitW, rowH);
                 _cargoRowRects[i] = rowRect;
                 _cargoFitRects[i] = fitRect;
                 _cargoHitCount = i + 1;
 
-                bool rowHovered = rowRect.HasPoint(mousePos);
-                bool fitHovered = fitRect.HasPoint(mousePos);
+                bool canFitAnywhere = CanFitAnyHardpoint(grid, mod);
+                bool rowHovered = rowRect.HasPoint(mousePos) || fitRect.HasPoint(mousePos);
+                bool fitHovered = canFitAnywhere && fitRect.HasPoint(mousePos);
                 bool selected = _selectedCargoIndex == i;
 
                 Color rowBg = selected ? new Color(0.24f, 0.18f, 0.10f, 0.92f) : (rowHovered ? BgRowHover : BgInner);
@@ -2397,9 +2434,24 @@ public partial class Hud : CanvasLayer
                 _hbCanvas.DrawRectFilled(rowRect.Position.X, rowRect.Position.Y, rowRect.Size.X, rowRect.Size.Y, rowBg);
                 _hbCanvas.DrawRectOutline(rowRect.Position.X, rowRect.Position.Y, rowRect.Size.X, rowRect.Size.Y, 1.0f, rowBorder);
 
-                Color txtCol = selected ? OrangeCol : (mod.IsImperial ? GoldCol : TextLight);
-                float nameX = rowRect.Position.X + 5f;
-                float maxTextW = rowRect.Size.X - 10f;
+                Color kindCol = InventoryGridControl.GetKindColor(mod.Kind);
+                Color badgeBg = new(kindCol.R, kindCol.G, kindCol.B, selected ? 0.22f : 0.12f);
+                _hbCanvas.DrawRectFilled(rowRect.Position.X + 1f, rowRect.Position.Y + 1f, badgeColW - 1f, rowH - 2f, badgeBg);
+                _hbCanvas.DrawLineSegment(
+                    rowRect.Position.X + badgeColW, rowRect.Position.Y + 1f,
+                    rowRect.Position.X + badgeColW, rowRect.Position.Y + rowH - 1f,
+                    1.0f, new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.75f));
+
+                ReadOnlySpan<char> badge = InventoryGridControl.FormatCompactKindSizeBadge(mod.Kind, mod.Width, mod.Height, _badgeScratch);
+                float badgeW = _hbCanvas.MeasureTextWidth(badge, 9.2f, wght: 650f);
+                Color badgeCol = canFitAnywhere ? kindCol : new Color(kindCol.R, kindCol.G, kindCol.B, 0.72f);
+                _hbCanvas.DrawText(badge, rowRect.Position.X + (badgeColW - badgeW) * 0.5f, rowRect.Position.Y + 13f, 9.2f, badgeCol, wght: 650f);
+
+                Color txtCol = selected
+                    ? OrangeCol
+                    : (mod.IsImperial ? GoldCol : (canFitAnywhere ? TextLight : TextMuted));
+                float nameX = rowRect.Position.X + badgeColW + 4f;
+                float maxTextW = rowRect.Size.X - badgeColW - 8f;
                 if (mod.IsImperial)
                 {
                     float starW = _hbCanvas.DrawText("* ", nameX, rowRect.Position.Y + 13f, 10f, GoldCol, wght: 700f);
@@ -2409,11 +2461,19 @@ public partial class Hud : CanvasLayer
                 ReadOnlySpan<char> displayName = TruncateWithEllipsis(mod.Name, maxTextW, 10f, 450f, _scratch);
                 _hbCanvas.DrawText(displayName, nameX, rowRect.Position.Y + 13f, 10f, txtCol, wght: 450f);
 
-                Color fitBg = fitHovered ? new Color(0.22f, 0.28f, 0.20f, 0.96f) : BgInner;
+                Color fitBg = !canFitAnywhere
+                    ? new Color(0.08f, 0.09f, 0.08f, 0.72f)
+                    : (fitHovered ? new Color(0.22f, 0.28f, 0.20f, 0.96f) : BgInner);
+                Color fitBorder = !canFitAnywhere
+                    ? new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.35f)
+                    : (fitHovered ? OliveCol : BorderCol);
+                Color fitTextCol = !canFitAnywhere
+                    ? new Color(TextMuted.R, TextMuted.G, TextMuted.B, 0.50f)
+                    : (fitHovered ? Colors.White : TextLight);
                 _hbCanvas.DrawRectFilled(fitRect.Position.X, fitRect.Position.Y, fitRect.Size.X, fitRect.Size.Y, fitBg);
-                _hbCanvas.DrawRectOutline(fitRect.Position.X, fitRect.Position.Y, fitRect.Size.X, fitRect.Size.Y, 1.0f, fitHovered ? OliveCol : BorderCol);
+                _hbCanvas.DrawRectOutline(fitRect.Position.X, fitRect.Position.Y, fitRect.Size.X, fitRect.Size.Y, 1.0f, fitBorder);
                 float fw = _hbCanvas.MeasureTextWidth("FIT", 9.5f, wght: 650f);
-                _hbCanvas.DrawText("FIT", fitRect.Position.X + (fitW - fw) * 0.5f, fitRect.Position.Y + 13f, 9.5f, fitHovered ? Colors.White : TextLight, wght: 650f);
+                _hbCanvas.DrawText("FIT", fitRect.Position.X + (fitW - fw) * 0.5f, fitRect.Position.Y + 13f, 9.5f, fitTextCol, wght: 650f);
 
                 rowY += 21f;
             }
@@ -4383,7 +4443,7 @@ public partial class Hud : CanvasLayer
         var grid = _schematic.Grid;
         if (cell is null || grid is null)
         {
-            if (!UpdateCargoSelectionTooltip(grid))
+            if (!UpdateCargoSelectionTooltip(grid, GetEffectiveSchematicCargoIndex(grid)))
             {
                 SetHoverText("HOVER CELL FOR TELEMETRY", TextMuted);
             }
@@ -4422,13 +4482,75 @@ public partial class Hud : CanvasLayer
         }
     }
 
-    private bool UpdateCargoSelectionTooltip(ChassisGrid? grid)
+    private static bool CanFitAnyHardpoint(ChassisGrid grid, ModuleSpec mod)
     {
-        if (grid is null || _selectedCargoIndex < 0 || _selectedCargoIndex >= grid.Cargo.Count)
+        var hardpoints = grid.Spec.Hardpoints;
+        for (int i = 0; i < hardpoints.Length; i++)
+        {
+            if (ChassisGrid.CanFit(hardpoints[i], mod))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int GetEffectiveSchematicCargoIndex(ChassisGrid? grid)
+    {
+        if (grid is null)
+        {
+            return -1;
+        }
+        if (_selectedCargoIndex >= 0 && _selectedCargoIndex < grid.Cargo.Count)
+        {
+            return _selectedCargoIndex;
+        }
+        if (_hoveredCargoIndex >= 0 && _hoveredCargoIndex < grid.Cargo.Count)
+        {
+            return _hoveredCargoIndex;
+        }
+        return -1;
+    }
+
+    private int GetCargoHoverIndex(Vector2 mousePos)
+    {
+        if (_lastCargoGrid is null ||
+            _cargoHitCount <= 0 ||
+            !_bottomLeftRect.HasPoint(mousePos) ||
+            _schematic.GetGlobalRect().HasPoint(mousePos))
+        {
+            return -1;
+        }
+
+        int count = Math.Min(_cargoHitCount, _lastCargoGrid.Cargo.Count);
+        for (int i = 0; i < count; i++)
+        {
+            if (_cargoRowRects[i].HasPoint(mousePos) || _cargoFitRects[i].HasPoint(mousePos))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void UpdateHoveredCargoIndexFromViewport()
+    {
+        if (Input.MouseMode != Input.MouseModeEnum.Visible)
+        {
+            _hoveredCargoIndex = -1;
+            return;
+        }
+        Viewport? vp = GetViewport();
+        _hoveredCargoIndex = vp is not null ? GetCargoHoverIndex(vp.GetMousePosition()) : -1;
+    }
+
+    private bool UpdateCargoSelectionTooltip(ChassisGrid? grid, int cargoIndex)
+    {
+        if (grid is null || cargoIndex < 0 || cargoIndex >= grid.Cargo.Count)
         {
             return false;
         }
-        var mod = grid.Cargo[_selectedCargoIndex];
+        var mod = grid.Cargo[cargoIndex];
         if (mod.Procedural is { } proc)
         {
             SetHoverText($"[{proc.ManufacturerLabel}] {proc.SummaryLine1}\n{proc.SummaryLine2}", ResolveManufacturerHudColor(proc.Manufacturer));

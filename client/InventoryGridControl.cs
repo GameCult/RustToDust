@@ -717,6 +717,72 @@ public partial class InventoryGridControl : Control
         _material.SetShaderParameter("rect_size", size);
     }
 
+    internal static Color GetKindColor(HardpointKind kind) => KindColor(kind);
+
+    internal static ReadOnlySpan<char> FormatCompactKindSizeBadge(HardpointKind kind, int width, int height, char[] scratch)
+    {
+        if (width == 1 && height == 1)
+        {
+            return kind switch
+            {
+                HardpointKind.Weapon => "W·S",
+                HardpointKind.Engine => "E·S",
+                HardpointKind.Radiator => "R·S",
+                HardpointKind.Armor => "A·S",
+                HardpointKind.Utility => "U·S",
+                _ => "M·S"
+            };
+        }
+        if ((width == 1 && height == 2) || (width == 2 && height == 1))
+        {
+            return kind switch
+            {
+                HardpointKind.Weapon => "W·M",
+                HardpointKind.Engine => "E·M",
+                HardpointKind.Radiator => "R·M",
+                HardpointKind.Armor => "A·M",
+                HardpointKind.Utility => "U·M",
+                _ => "M·M"
+            };
+        }
+        if (width == 2 && height == 2)
+        {
+            return kind switch
+            {
+                HardpointKind.Weapon => "W·L",
+                HardpointKind.Engine => "E·L",
+                HardpointKind.Radiator => "R·L",
+                HardpointKind.Armor => "A·L",
+                HardpointKind.Utility => "U·L",
+                _ => "M·L"
+            };
+        }
+
+        scratch[0] = GetKindPrefixChar(kind);
+        scratch[1] = '·';
+        int pos = 2;
+        if (width.TryFormat(scratch.AsSpan(pos), out int ww, provider: System.Globalization.CultureInfo.InvariantCulture))
+        {
+            pos += ww;
+        }
+        scratch[pos++] = 'x';
+        if (height.TryFormat(scratch.AsSpan(pos), out int hw, provider: System.Globalization.CultureInfo.InvariantCulture))
+        {
+            pos += hw;
+        }
+        return scratch.AsSpan(0, pos);
+    }
+
+    private static char GetKindPrefixChar(HardpointKind kind) => kind switch
+    {
+        HardpointKind.Weapon => 'W',
+        HardpointKind.Engine => 'E',
+        HardpointKind.Radiator => 'R',
+        HardpointKind.Armor => 'A',
+        HardpointKind.Utility => 'U',
+        _ => 'M'
+    };
+
     private static Color KindColor(HardpointKind kind) => kind switch
     {
         HardpointKind.Weapon => ColBorderWeapon,
@@ -920,26 +986,10 @@ public partial class InventoryGridControl : Control
     {
         if (mounted is null)
         {
-            return hp.Kind switch
-            {
-                HardpointKind.Weapon => "WPN",
-                HardpointKind.Engine => "ENG",
-                HardpointKind.Radiator => "RAD",
-                HardpointKind.Armor => "ARM",
-                HardpointKind.Utility => "UTL",
-                _ => "MOD"
-            };
+            return FormatCompactKindSizeBadge(hp.Kind, hp.Width, hp.Height, buf);
         }
 
-        buf[0] = mounted.Spec.Kind switch
-        {
-            HardpointKind.Weapon => 'W',
-            HardpointKind.Engine => 'E',
-            HardpointKind.Radiator => 'R',
-            HardpointKind.Armor => 'A',
-            HardpointKind.Utility => 'U',
-            _ => 'M'
-        };
+        buf[0] = GetKindPrefixChar(mounted.Spec.Kind);
         buf[1] = ':';
         int pos = 2;
         if (mounted.CurrentTemp.TryFormat(buf.AsSpan(pos), out int written, "F0", System.Globalization.CultureInfo.InvariantCulture))

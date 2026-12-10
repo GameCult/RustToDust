@@ -772,55 +772,77 @@ public sealed class ConstructiveGrammarTests
 
         // Finding #3: an un-emitted sliver sub-cell (!boxes[subIdx].IsValid) in a partially decomposed diagonal FloorSlabQuadrant
         // must also report open sky via IsFloorSlabPointOpen rather than claiming a solid roof where no OBB/collider exists.
-        var b2Zones = catalog.GetZonesForBuilding(2);
-        var b2Slab = b2Zones[7];
-        var b2Geom = catalog.GetFloorSlabGeometry(2, 7);
+        ushort targetBldg = 0;
+        byte targetZoneIdx = 0;
+        CgaZoneMeta targetSlab = default;
         byte diagQ = 0;
         Vector2 sliverPt = default;
         bool foundInvalidCell = false;
-        for (byte q = 0; q < 4 && !foundInvalidCell; q++)
+        for (int bi = 0; bi < catalog.Buildings.Count && !foundInvalidCell; bi++)
         {
-            var b2Boxes = catalog.GetFloorSlabQuadBoxes(2, 7, q);
-            ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in b2Slab, q, out Vector3 qMn, out Vector3 qMx);
-            float cx = (qMx.X - qMn.X) / 3f;
-            float cz = (qMx.Z - qMn.Z) / 3f;
-            for (int iz = 0; iz < 3 && !foundInvalidCell; iz++)
+            var cand = catalog.Buildings[bi];
+            if (cand.BuildingId == bldgId) continue;
+            var candZones = catalog.GetZonesForBuilding(cand.BuildingId);
+            for (int zi = 0; zi < candZones.Length && !foundInvalidCell; zi++)
             {
-                for (int ix = 0; ix < 3 && !foundInvalidCell; ix++)
+                var zm = candZones[zi];
+                if (zm.Kind != CgaZoneKind.FloorSlab) continue;
+                var geom = catalog.GetFloorSlabGeometry(cand.BuildingId, (byte)zi);
+                ulong candUpper = 0UL;
+                for (int uzi = 0; uzi < candZones.Length; uzi++)
                 {
-                    int subIdx = iz * 3 + ix;
-                    if (!b2Boxes[subIdx].IsValid && !b2Boxes[9 + subIdx].IsValid)
+                    if (uzi != zi && candZones[uzi].BoundsMax.Y > zm.BoundsMax.Y + 0.05f) candUpper |= 1UL << uzi;
+                }
+                if (candUpper != 0UL) city.ApplyFractureState(cand.BuildingId, candUpper, candUpper);
+
+                for (byte q = 0; q < 4 && !foundInvalidCell; q++)
+                {
+                    var boxes = catalog.GetFloorSlabQuadBoxes(cand.BuildingId, (byte)zi, q);
+                    ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in zm, q, out Vector3 qMn, out Vector3 qMx);
+                    float cx = (qMx.X - qMn.X) / 3f;
+                    float cz = (qMx.Z - qMn.Z) / 3f;
+                    for (int iz = 0; iz < 3 && !foundInvalidCell; iz++)
                     {
-                        for (int sy = 1; sy <= 5 && !foundInvalidCell; sy++)
+                        for (int ix = 0; ix < 3 && !foundInvalidCell; ix++)
                         {
-                            for (int sx = 1; sx <= 5 && !foundInvalidCell; sx++)
+                            int subIdx = iz * 3 + ix;
+                            if (subIdx == 0 || boxes[subIdx].IsValid || boxes[9 + subIdx].IsValid) continue;
+                            for (int sy = 1; sy <= 5 && !foundInvalidCell; sy++)
                             {
-                                float px = qMn.X + (ix + sx / 6f) * cx;
-                                float pz = qMn.Z + (iz + sy / 6f) * cz;
-                                if (b2Geom.ContainsPointXZ(px, pz, 0.02f))
+                                for (int sx = 1; sx <= 5 && !foundInvalidCell; sx++)
                                 {
-                                    diagQ = q;
-                                    sliverPt = new Vector2(px, pz);
-                                    foundInvalidCell = true;
+                                    float px = qMn.X + (ix + sx / 6f) * cx;
+                                    float pz = qMn.Z + (iz + sy / 6f) * cz;
+                                    if (!geom.ContainsPointXZ(px, pz, 0.02f)) continue;
+                                    if (city.TryGetActiveRoofAt(px, pz, 0f, out var preBldg, out float preRoofY) &&
+                                        preBldg.BuildingId == cand.BuildingId &&
+                                        MathF.Abs(preRoofY - zm.BoundsMax.Y) < 0.05f)
+                                    {
+                                        targetBldg = cand.BuildingId;
+                                        targetZoneIdx = (byte)zi;
+                                        targetSlab = zm;
+                                        diagQ = q;
+                                        sliverPt = new Vector2(px, pz);
+                                        foundInvalidCell = true;
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                if (!foundInvalidCell && candUpper != 0UL)
+                {
+                    city.ApplyFractureState(cand.BuildingId, 0UL, 0UL);
+                }
             }
         }
-        Assert.True(foundInvalidCell, "Expected at least one un-emitted !IsValid sliver point inside bid=2 z=7 footprint.");
-        ulong b2Upper = 0UL;
-        for (int zi = 0; zi < b2Zones.Length; zi++)
-        {
-            if (zi != 7 && b2Zones[zi].BoundsMax.Y > b2Slab.BoundsMax.Y + 0.05f) b2Upper |= 1UL << zi;
-        }
-        if (b2Upper != 0UL) city.ApplyFractureState(2, b2Upper, b2Upper);
-        var partialKey = new WallCellKey(2, 7, diagQ, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
+        Assert.True(foundInvalidCell, "Expected an un-occluded un-emitted !IsValid sliver point inside a FloorSlab footprint whose pre-decomposition TryGetActiveRoofAt returns that slab.");
+        var partialKey = new WallCellKey(targetBldg, targetZoneIdx, diagQ, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
         Assert.True(city.ApplyWallCellMissingMask(in partialKey, 1UL, 0UL));
         bool sliverHasRoof = city.TryGetActiveRoofAt(sliverPt.X, sliverPt.Y, 0f, out var sliverBldg, out float sliverRoofY);
-        Assert.False(sliverHasRoof && sliverBldg.BuildingId == 2 && MathF.Abs(sliverRoofY - b2Slab.BoundsMax.Y) < 0.05f,
-            $"Expected un-emitted !IsValid sliver cell in bid=2 z=7 q={diagQ} at ({sliverPt.X:F2},{sliverPt.Y:F2}) to report open in IsFloorSlabPointOpen.");
+        Assert.False(sliverHasRoof && sliverBldg.BuildingId == targetBldg && MathF.Abs(sliverRoofY - targetSlab.BoundsMax.Y) < 0.05f,
+            $"Expected un-emitted !IsValid sliver cell in bid={targetBldg} z={targetZoneIdx} q={diagQ} at ({sliverPt.X:F2},{sliverPt.Y:F2}) to report open in IsFloorSlabPointOpen.");
     }
 
     [Fact]

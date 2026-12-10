@@ -1827,9 +1827,9 @@ namespace RustToDust.Tests
         public void GroundDrive_PlainReverseDownSteepBank_DoesNotTriggerCliffLockout(string chassisId)
         {
             Assert.True(Catalog.TryGetChassisSpecOrExemplar(chassisId, out var spec));
-            // ~38 deg upward bank in +Z (ny = 0.788 < NormalGroundDriveCliffGuardNy 0.85f)
-            const float bankSlope = 0.78f;
-            var bank = BuildSyntheticHeightmap(120f, 241, (_, z) => z <= -18f ? 0f : MathF.Min(24f, (z + 18f) * bankSlope));
+            // ~40.4 deg upward bank in +Z (ny = 0.7618 < NormalGroundDriveCliffGuardNy 0.78f)
+            const float bankSlope = 0.85f;
+            var bank = BuildSyntheticHeightmap(120f, 241, (_, z) => z <= -40f ? 0f : MathF.Min(60f, (z + 40f) * bankSlope));
 
             float RunBank(float throttleCmd)
             {
@@ -1851,7 +1851,7 @@ namespace RustToDust.Tests
             float zPlainS = RunBank(-1f);
             _output.WriteLine($"{chassisId} steep bank reverse: zIdle={zIdle:F2}m, zPlainS={zPlainS:F2}m");
             Assert.True(zPlainS < zIdle - 2.0f,
-                $"Expected {chassisId} plain S reverse downhill on ~38 deg bank to travel significantly further downhill than idle control (zPlainS={zPlainS:F2}, zIdle={zIdle:F2})");
+                $"Expected {chassisId} plain S reverse downhill on ~40 deg bank to travel significantly further downhill than idle control (zPlainS={zPlainS:F2}, zIdle={zIdle:F2})");
         }
     }
 }
