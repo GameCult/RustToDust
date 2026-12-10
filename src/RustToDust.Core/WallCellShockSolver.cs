@@ -670,6 +670,7 @@ public static class WallCellShockSolver
         public float[] OffY1;
         public float[] OffD0;
         public float[] OffD1;
+        public WallCellState?[] NeighborCells;
         public int[] SlotHashKeys;
         public int[] SlotHashVals;
         public int SlotHashMask;
@@ -720,6 +721,7 @@ public static class WallCellShockSolver
                 OffY1 = ArrayPool<float>.Shared.Rent(NeighborPassCount * PrimCount),
                 OffD0 = ArrayPool<float>.Shared.Rent(NeighborPassCount * PrimCount),
                 OffD1 = ArrayPool<float>.Shared.Rent(NeighborPassCount * PrimCount),
+                NeighborCells = ArrayPool<WallCellState?>.Shared.Rent(NeighborPassCount),
                 SlotHashKeys = ArrayPool<int>.Shared.Rent(64),
                 SlotHashVals = ArrayPool<int>.Shared.Rent(64),
                 SlotHashMask = 63,
@@ -864,6 +866,7 @@ public static class WallCellShockSolver
             if (OffY1 is not null) ArrayPool<float>.Shared.Return(OffY1);
             if (OffD0 is not null) ArrayPool<float>.Shared.Return(OffD0);
             if (OffD1 is not null) ArrayPool<float>.Shared.Return(OffD1);
+            if (NeighborCells is not null) ArrayPool<WallCellState?>.Shared.Return(NeighborCells, clearArray: true);
             if (SlotHashKeys is not null) ArrayPool<int>.Shared.Return(SlotHashKeys);
             if (SlotHashVals is not null) ArrayPool<int>.Shared.Return(SlotHashVals);
         }
@@ -1394,6 +1397,83 @@ public static class WallCellShockSolver
         return true;
     }
 
+    private static int ResolveBatchNeighbors(
+        WallAssemblyRecipe recipe,
+        in WallBaySegment seg,
+        ushort buildingId,
+        byte zoneIndex,
+        int slot,
+        in WallCellKey key,
+        WallCellState currentState,
+        IReadOnlyDictionary<WallCellKey, WallCellState> cellDict,
+        ref ShockBatchWorkspace ws,
+        scoped Span<bool> nOverlaps,
+        scoped Span<short> nCuArr,
+        scoped Span<short> nCvArr,
+        scoped Span<int> nSlotArr,
+        scoped Span<bool> nIntactArr,
+        WallCellState?[] nCellArr)
+    {
+        var batchStates = ws.States;
+        for (int pass = 0; pass < NeighborPassCount; pass++)
+        {
+            short nCu = pass == 2 ? (short)(key.CellU - 1) : (pass == 3 || pass == 4) ? (short)(key.CellU + 1) : key.CellU;
+            short nCv = (pass == 1 || pass == 4) ? (short)(key.CellV - 1) : pass == 5 ? (short)(key.CellV + 1) : key.CellV;
+            nCuArr[pass] = nCu;
+            nCvArr[pass] = nCv;
+            bool ov = pass == 0 || seg.OverlapsCell(nCu, nCv, recipe.CellWidthM, recipe.CellHeightM);
+            nOverlaps[pass] = ov;
+            if (!ov)
+            {
+                nSlotArr[pass] = -1;
+                nCellArr[pass] = null;
+                nIntactArr[pass] = false;
+                continue;
+            }
+
+            if (pass == 0)
+            {
+                nSlotArr[0] = slot;
+                nCellArr[0] = currentState;
+                nIntactArr[0] = false;
+                continue;
+            }
+
+            int nSlot = ws.FindSlotFast(nCu, nCv);
+            nSlotArr[pass] = nSlot;
+            if (nSlot >= 0)
+            {
+                nCellArr[pass] = batchStates[nSlot];
+                nIntactArr[pass] = false;
+            }
+            else if (cellDict.TryGetValue(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, nCu, nCv), out var dictCell))
+            {
+                nCellArr[pass] = dictCell;
+                nIntactArr[pass] = false;
+            }
+            else
+            {
+                nCellArr[pass] = null;
+                nIntactArr[pass] = true;
+            }
+        }
+        return 0;
+    }
+
+    private static void MarkReverseDirtyNeighbors(
+        in WallCellKey key,
+        ref ShockBatchWorkspace ws,
+        scoped Span<bool> dirtyNext)
+    {
+        // Reverse offsets of passes 1..5: (0,+1), (+1,0), (-1,0), (-1,+1), (0,-1)
+        int s;
+        if ((s = ws.FindSlotFast(key.CellU, (short)(key.CellV + 1))) >= 0) dirtyNext[s] = true;
+        if ((s = ws.FindSlotFast((short)(key.CellU + 1), key.CellV)) >= 0) dirtyNext[s] = true;
+        if ((s = ws.FindSlotFast((short)(key.CellU - 1), key.CellV)) >= 0) dirtyNext[s] = true;
+        if ((s = ws.FindSlotFast((short)(key.CellU - 1), (short)(key.CellV + 1))) >= 0) dirtyNext[s] = true;
+        if ((s = ws.FindSlotFast(key.CellU, (short)(key.CellV - 1))) >= 0) dirtyNext[s] = true;
+    }
+
     private static void PruneUnsupportedPrimitives(
         WallAssemblyRecipe recipe,
         in WallBaySegment seg,
@@ -1416,7 +1496,7 @@ public static class WallCellShockSolver
         Span<short> nCvArr = stackalloc short[NeighborPassCount];
         Span<int> nSlotArr = stackalloc int[NeighborPassCount];
         Span<bool> nIntactArr = stackalloc bool[NeighborPassCount];
-        var nCellArr = new WallCellState?[NeighborPassCount];
+        var nCellArr = ws.NeighborCells;
 
         bool[]? rentedDirtyA = batchCount > 256 ? ArrayPool<bool>.Shared.Rent(batchCount) : null;
         bool[]? rentedDirtyB = batchCount > 256 ? ArrayPool<bool>.Shared.Rent(batchCount) : null;
@@ -1428,13 +1508,17 @@ public static class WallCellShockSolver
         try
         {
             bool prunedAny;
+            bool anyDirectChanged;
             int iter = 0;
             do
             {
                 prunedAny = false;
+                anyDirectChanged = false;
                 dirtyNext.Clear();
-                // Precompute direct vertical/bearing support (without horizontal arch pins) so horizontal
-                // lateral pinning cannot self-sustain in a floating cycle across 2m-4m empty spans.
+
+                // Pass 1: Precompute direct vertical/bearing support across ALL dirty slots first
+                // (overwriting both true and false on every slot) so horizontal neighbor reads in
+                // Pass 2 never observe uncomputed or stale cascadePass-1 DirectSupport entries.
                 for (int slot = 0; slot < batchCount; slot++)
                 {
                     if (!dirtyCur[slot])
@@ -1455,6 +1539,12 @@ public static class WallCellShockSolver
                         }
                         else
                         {
+                            if (iter > 0 && directSupport[gIdx])
+                            {
+                                anyDirectChanged = true;
+                                dirtyNext[slot] = true;
+                                MarkReverseDirtyNeighbors(in key, ref ws, dirtyNext);
+                            }
                             directSupport[gIdx] = false;
                         }
                     }
@@ -1463,45 +1553,11 @@ public static class WallCellShockSolver
                         continue;
                     }
 
-                    // Resolve 6 neighbor slots/cells once per slot: 0:(0,0), 1:(0,-1), 2:(-1,0), 3:(+1,0), 4:(+1,-1), 5:(0,+1)
-                    int offClippedMask = 0;
-                    for (int pass = 0; pass < NeighborPassCount; pass++)
-                    {
-                        short nCu = pass == 2 ? (short)(key.CellU - 1) : (pass == 3 || pass == 4) ? (short)(key.CellU + 1) : key.CellU;
-                        short nCv = (pass == 1 || pass == 4) ? (short)(key.CellV - 1) : pass == 5 ? (short)(key.CellV + 1) : key.CellV;
-                        nCuArr[pass] = nCu;
-                        nCvArr[pass] = nCv;
-                        bool ov = pass == 0 || seg.OverlapsCell(nCu, nCv, recipe.CellWidthM, recipe.CellHeightM);
-                        nOverlaps[pass] = ov;
-                        if (!ov)
-                        {
-                            nSlotArr[pass] = -1;
-                            nCellArr[pass] = null;
-                            nIntactArr[pass] = false;
-                            continue;
-                        }
-
-                        int nSlot = pass == 0 ? slot : ws.FindSlotFast(nCu, nCv);
-                        nSlotArr[pass] = nSlot;
-                        if (nSlot >= 0)
-                        {
-                            nCellArr[pass] = batchStates[nSlot];
-                            nIntactArr[pass] = false;
-                        }
-                        else if (cellDict.TryGetValue(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, nCu, nCv), out var dictCell))
-                        {
-                            nCellArr[pass] = dictCell;
-                            nIntactArr[pass] = false;
-                        }
-                        else
-                        {
-                            nCellArr[pass] = null;
-                            nIntactArr[pass] = true;
-                        }
-                    }
-
+                    int offClippedMask = ResolveBatchNeighbors(
+                        recipe, in seg, buildingId, zoneIndex, slot, in key, st,
+                        cellDict, ref ws, nOverlaps, nCuArr, nCvArr, nSlotArr, nIntactArr, nCellArr);
                     bool leftNeighborIntact = nOverlaps[2] && nSlotArr[2] < 0 && nIntactArr[2];
-                    bool slotChanged = false;
+                    bool directSlotChanged = false;
 
                     for (int pid = 0; pid < primCount; pid++)
                     {
@@ -1527,10 +1583,49 @@ public static class WallCellShockSolver
                             ref ws);
                         if (iter > 0 && directSupport[gIdx] != nextDirect)
                         {
-                            slotChanged = true;
+                            directSlotChanged = true;
                         }
                         directSupport[gIdx] = nextDirect;
                     }
+
+                    if (directSlotChanged)
+                    {
+                        anyDirectChanged = true;
+                        dirtyNext[slot] = true;
+                        MarkReverseDirtyNeighbors(in key, ref ws, dirtyNext);
+                    }
+                }
+
+                // Pass 2: Prune primitives lacking either direct support or a horizontally connected supported neighbor.
+                for (int slot = 0; slot < batchCount; slot++)
+                {
+                    if (!dirtyCur[slot])
+                    {
+                        continue;
+                    }
+                    var key = batchKeys[slot];
+                    var st = batchStates[slot];
+
+                    bool anyActive = false;
+                    int baseOff = slot * PrimCount;
+                    for (int pid = 0; pid < primCount; pid++)
+                    {
+                        int gIdx = baseOff + pid;
+                        if (anchored[gIdx] && !st.IsMissing(pid))
+                        {
+                            anyActive = true;
+                            break;
+                        }
+                    }
+                    if (!anyActive)
+                    {
+                        continue;
+                    }
+
+                    int offClippedMask = ResolveBatchNeighbors(
+                        recipe, in seg, buildingId, zoneIndex, slot, in key, st,
+                        cellDict, ref ws, nOverlaps, nCuArr, nCvArr, nSlotArr, nIntactArr, nCellArr);
+                    bool slotPruned = false;
 
                     for (int pid = 0; pid < primCount; pid++)
                     {
@@ -1561,26 +1656,20 @@ public static class WallCellShockSolver
                             anchored[gIdx] = false;
                             prunedByGravity[gIdx] = true;
                             prunedAny = true;
-                            slotChanged = true;
+                            slotPruned = true;
                         }
                     }
 
-                    if (slotChanged)
+                    if (slotPruned)
                     {
                         dirtyNext[slot] = true;
-                        // Reverse offsets of passes 1..5: (0,+1), (+1,0), (-1,0), (-1,+1), (0,-1)
-                        int s;
-                        if ((s = ws.FindSlotFast(key.CellU, (short)(key.CellV + 1))) >= 0) dirtyNext[s] = true;
-                        if ((s = ws.FindSlotFast((short)(key.CellU + 1), key.CellV)) >= 0) dirtyNext[s] = true;
-                        if ((s = ws.FindSlotFast((short)(key.CellU - 1), key.CellV)) >= 0) dirtyNext[s] = true;
-                        if ((s = ws.FindSlotFast((short)(key.CellU - 1), (short)(key.CellV + 1))) >= 0) dirtyNext[s] = true;
-                        if ((s = ws.FindSlotFast(key.CellU, (short)(key.CellV - 1))) >= 0) dirtyNext[s] = true;
+                        MarkReverseDirtyNeighbors(in key, ref ws, dirtyNext);
                     }
                 }
 
                 dirtyNext.CopyTo(dirtyCur);
             }
-            while (prunedAny && ++iter < 64);
+            while ((prunedAny || anyDirectChanged) && ++iter < 64);
         }
         finally
         {

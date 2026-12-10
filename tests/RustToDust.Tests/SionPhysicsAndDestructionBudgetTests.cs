@@ -652,5 +652,79 @@ namespace RustToDust.Tests
             Assert.True(swTick0.Elapsed.TotalMilliseconds <= 25.0,
                 $"Sion tick-0 step exceeded 25ms budget with background collision warm enabled: {swTick0.Elapsed.TotalMilliseconds:F2}ms");
         }
+
+        [Fact]
+        public void WallCellShockSolver_DirectSupportTwoPass_ExactHorizontalDetachmentParity()
+        {
+            var sion = SionMapLoader.Load();
+            var catalog = sion.CityCatalog!;
+            var recipe = WallAssemblyRecipe.LoadValereOrThrow();
+            var terrain = TerrainField.LoadSharedHeightmap(
+                sion.Metadata.SizeMeters, sion.Metadata.GridRes, sion.Metadata.TileGrid,
+                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
+                sion.Metadata.MinY, sion.Metadata.MaxY);
+            terrain.InitializeStaticBrushes(sion.Tracks.Brushes);
+
+            // 1. Exact stone-detachment baselines on bid=37 z=4 s=1 and bid=451 z=11 s=10 (splash=2.2m, rawDamage=120)
+            (ushort Bid, byte ZoneIdx, int SegIdx, bool UseTerrain, bool UseZoneMat, bool UseY15, int ExpectedDetached)[] cases =
+            {
+                (37, 4, 1, false, false, false, 211),
+                (37, 4, 1, true, false, false, 102),
+                (37, 4, 1, true, true, true, 162),
+                (451, 11, 10, false, false, false, 259),
+                (451, 11, 10, true, true, true, 68),
+            };
+
+            foreach (var (bid, zi, si, useTer, useZoneMat, useY15, expectedDetached) in cases)
+            {
+                Assert.True(catalog.TryGetConstructiveZoneData(bid, zi, out var zd));
+                ref readonly var seg = ref zd.Segments[si];
+                var mat = useZoneMat
+                    ? ConstructiveMaterialProfile.ForClass(catalog.GetZonesForBuilding(bid)[zi].MaterialClass)
+                    : ConstructiveMaterialProfile.ForClass(CgaMaterialClass.FortressStone);
+                float hitY = useY15 ? MathF.Min(seg.YTop - 0.5f, seg.YBot + 1.5f) : 0.5f * (seg.YBot + seg.YTop);
+                Vector3 hitPt = seg.LocalToWorld(0.5f * (seg.UMin + seg.UMax), hitY, 0f);
+                var cellDict = new Dictionary<WallCellKey, WallCellState>();
+                var updates = new List<WallCellUpdate>(32);
+
+                WallCellShockSolver.SolveImpact(
+                    recipe, bid, zi, in seg, hitPt, splashRadius: 2.2f, rawDamage: 120f, in mat,
+                    terrain: useTer ? terrain : null, cellDict, updates, out int detached, out _, out _, out _, out _, countInvocation: false);
+
+                Assert.Equal(expectedDetached, detached);
+
+                // 2. Verify horizontal slot-order invariance (nSlot > slot vs nSlot < slot yields identical DirectSupport & detachments)
+                seg.WorldToLocal(hitPt, out float hu, out float hy, out _);
+                short cu0 = (short)MathF.Floor(Math.Clamp(hu, seg.UMin, seg.UMax) / recipe.CellWidthM);
+                short cv0 = (short)MathF.Floor(Math.Clamp(hy, seg.YBot, seg.YTop) / recipe.CellHeightM);
+                var dictLeftFirst = new Dictionary<WallCellKey, WallCellState>();
+                var dictRightFirst = new Dictionary<WallCellKey, WallCellState>();
+                for (int step = -2; step <= 2; step++)
+                {
+                    var kL = new WallCellKey(bid, zi, (byte)si, (short)(cu0 + step), cv0);
+                    dictLeftFirst[kL] = new WallCellState(kL, 0UL, 0UL);
+                    var kR = new WallCellKey(bid, zi, (byte)si, (short)(cu0 - step), cv0);
+                    dictRightFirst[kR] = new WallCellState(kR, 0UL, 0UL);
+                }
+
+                var upL = new List<WallCellUpdate>(32);
+                var upR = new List<WallCellUpdate>(32);
+                WallCellShockSolver.SolveImpact(
+                    recipe, bid, zi, in seg, hitPt, splashRadius: 2.2f, rawDamage: 120f, in mat,
+                    terrain: useTer ? terrain : null, dictLeftFirst, upL, out int detL, out _, out _, out _, out _, countInvocation: false);
+                WallCellShockSolver.SolveImpact(
+                    recipe, bid, zi, in seg, hitPt, splashRadius: 2.2f, rawDamage: 120f, in mat,
+                    terrain: useTer ? terrain : null, dictRightFirst, upR, out int detR, out _, out _, out _, out _, countInvocation: false);
+
+                Assert.Equal(detL, detR);
+                Assert.Equal(dictLeftFirst.Count, dictRightFirst.Count);
+                foreach (var kv in dictLeftFirst)
+                {
+                    Assert.True(dictRightFirst.TryGetValue(kv.Key, out var rSt));
+                    Assert.Equal(kv.Value.MissingLo, rSt.MissingLo);
+                    Assert.Equal(kv.Value.MissingHi, rSt.MissingHi);
+                }
+            }
+        }
     }
 }
