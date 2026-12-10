@@ -1173,20 +1173,7 @@ namespace RustToDust.Core
             float total = 0f;
             if (terrain is not null)
             {
-                var brushes = terrain.Brushes;
-                for (int i = 0; i < brushes.Count; i++)
-                {
-                    var br = brushes[i];
-                    if (br.Kind != TerrainBrushKind.Rubble)
-                    {
-                        continue;
-                    }
-                    float dh = TerrainField.EvaluateBrushHeight(in br, x, z);
-                    if (dh > 0f)
-                    {
-                        total += dh;
-                    }
-                }
+                total += terrain.SampleRubbleHeight(x, z);
             }
             if (pendingStamps is not null)
             {

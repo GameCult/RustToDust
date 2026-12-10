@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 
@@ -186,6 +187,16 @@ public readonly record struct FloorSlabTopTri(
 
 public sealed class FloorSlabZoneGeometry
 {
+    internal readonly record struct TriBoundsXZ(float MinX, float MaxX, float MinZ, float MaxZ);
+    private const int SpatialGridRes = 16;
+
+    private readonly TriBoundsXZ[] _triBounds;
+    private readonly int[]?[]? _gridCells;
+    private readonly float _gridMinX;
+    private readonly float _gridMinZ;
+    private readonly float _gridInvW;
+    private readonly float _gridInvH;
+
     public FloorSlabZoneGeometry(
         FloorSlabTopTri[] topTris,
         Vector3 boundsMin,
@@ -199,9 +210,66 @@ public sealed class FloorSlabZoneGeometry
         CenterX = 0.5f * (boundsMin.X + boundsMax.X);
         CenterZ = 0.5f * (boundsMin.Z + boundsMax.Z);
         IsRectFallback = isRectFallback;
+
+        int len = TopTris.Length;
+        _triBounds = new TriBoundsXZ[len];
+        float gMinX = boundsMin.X;
+        float gMaxX = boundsMax.X;
+        float gMinZ = boundsMin.Z;
+        float gMaxZ = boundsMax.Z;
+        for (int i = 0; i < len; i++)
+        {
+            ref readonly var t = ref TopTris[i];
+            float minX = MathF.Min(t.X0, MathF.Min(t.X1, t.X2));
+            float maxX = MathF.Max(t.X0, MathF.Max(t.X1, t.X2));
+            float minZ = MathF.Min(t.Z0, MathF.Min(t.Z1, t.Z2));
+            float maxZ = MathF.Max(t.Z0, MathF.Max(t.Z1, t.Z2));
+            _triBounds[i] = new TriBoundsXZ(minX, maxX, minZ, maxZ);
+            if (minX < gMinX) gMinX = minX;
+            if (maxX > gMaxX) gMaxX = maxX;
+            if (minZ < gMinZ) gMinZ = minZ;
+            if (maxZ > gMaxZ) gMaxZ = maxZ;
+        }
+
+        _gridMinX = gMinX;
+        _gridMinZ = gMinZ;
+        float spanX = gMaxX - gMinX;
+        float spanZ = gMaxZ - gMinZ;
+        if (len > 8 && spanX > 1e-4f && spanZ > 1e-4f)
+        {
+            _gridInvW = SpatialGridRes / spanX;
+            _gridInvH = SpatialGridRes / spanZ;
+            var buckets = new List<int>?[SpatialGridRes * SpatialGridRes];
+            for (int i = 0; i < len; i++)
+            {
+                ref readonly var b = ref _triBounds[i];
+                int cx0 = Math.Clamp((int)MathF.Floor((b.MinX - _gridMinX) * _gridInvW), 0, SpatialGridRes - 1);
+                int cx1 = Math.Clamp((int)MathF.Floor((b.MaxX - _gridMinX) * _gridInvW), 0, SpatialGridRes - 1);
+                int cz0 = Math.Clamp((int)MathF.Floor((b.MinZ - _gridMinZ) * _gridInvH), 0, SpatialGridRes - 1);
+                int cz1 = Math.Clamp((int)MathF.Floor((b.MaxZ - _gridMinZ) * _gridInvH), 0, SpatialGridRes - 1);
+                for (int cz = cz0; cz <= cz1; cz++)
+                {
+                    int row = cz * SpatialGridRes;
+                    for (int cx = cx0; cx <= cx1; cx++)
+                    {
+                        (buckets[row + cx] ??= new List<int>(4)).Add(i);
+                    }
+                }
+            }
+            var cells = new int[]?[SpatialGridRes * SpatialGridRes];
+            for (int c = 0; c < cells.Length; c++)
+            {
+                if (buckets[c] is { Count: > 0 } list)
+                {
+                    cells[c] = list.ToArray();
+                }
+            }
+            _gridCells = cells;
+        }
     }
 
     public FloorSlabTopTri[] TopTris { get; }
+    internal ReadOnlySpan<TriBoundsXZ> TriBounds => _triBounds;
     public Vector3 BoundsMin { get; }
     public Vector3 BoundsMax { get; }
     public float CenterX { get; }
@@ -231,10 +299,87 @@ public sealed class FloorSlabZoneGeometry
             return false;
         }
         float epsSq = eps <= 0f ? 1e-10f : eps * eps;
+        if (_gridCells is not null)
+        {
+            int cx0 = Math.Clamp((int)MathF.Floor((x - eps - _gridMinX) * _gridInvW), 0, SpatialGridRes - 1);
+            int cx1 = Math.Clamp((int)MathF.Floor((x + eps - _gridMinX) * _gridInvW), 0, SpatialGridRes - 1);
+            int cz0 = Math.Clamp((int)MathF.Floor((z - eps - _gridMinZ) * _gridInvH), 0, SpatialGridRes - 1);
+            int cz1 = Math.Clamp((int)MathF.Floor((z + eps - _gridMinZ) * _gridInvH), 0, SpatialGridRes - 1);
+            if (cx0 == cx1 && cz0 == cz1)
+            {
+                int[]? cell = _gridCells[cz0 * SpatialGridRes + cx0];
+                if (cell is null) return false;
+                for (int ci = 0; ci < cell.Length; ci++)
+                {
+                    int ti = cell[ci];
+                    ref readonly var tb = ref _triBounds[ti];
+                    if (x < tb.MinX - eps || x > tb.MaxX + eps || z < tb.MinZ - eps || z > tb.MaxZ + eps)
+                    {
+                        continue;
+                    }
+                    if (PointToTriDistanceSqXZ(x, z, in TopTris[ti]) <= epsSq)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            for (int cz = cz0; cz <= cz1; cz++)
+            {
+                int row = cz * SpatialGridRes;
+                for (int cx = cx0; cx <= cx1; cx++)
+                {
+                    int[]? cell = _gridCells[row + cx];
+                    if (cell is null) continue;
+                    for (int ci = 0; ci < cell.Length; ci++)
+                    {
+                        int ti = cell[ci];
+                        ref readonly var tb = ref _triBounds[ti];
+                        if (x < tb.MinX - eps || x > tb.MaxX + eps || z < tb.MinZ - eps || z > tb.MaxZ + eps)
+                        {
+                            continue;
+                        }
+                        if (PointToTriDistanceSqXZ(x, z, in TopTris[ti]) <= epsSq)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
         for (int i = 0; i < TopTris.Length; i++)
         {
-            ref readonly var t = ref TopTris[i];
-            if (PointToTriDistanceSqXZ(x, z, in t) <= epsSq)
+            ref readonly var tb = ref _triBounds[i];
+            if (x < tb.MinX - eps || x > tb.MaxX + eps || z < tb.MinZ - eps || z > tb.MaxZ + eps)
+            {
+                continue;
+            }
+            if (PointToTriDistanceSqXZ(x, z, in TopTris[i]) <= epsSq)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal bool ContainsPointXZInSubset(float x, float z, float eps, scoped ReadOnlySpan<int> subset)
+    {
+        if (x < BoundsMin.X - eps || x > BoundsMax.X + eps || z < BoundsMin.Z - eps || z > BoundsMax.Z + eps)
+        {
+            return false;
+        }
+        float epsSq = eps <= 0f ? 1e-10f : eps * eps;
+        for (int ci = 0; ci < subset.Length; ci++)
+        {
+            int ti = subset[ci];
+            ref readonly var tb = ref _triBounds[ti];
+            if (x < tb.MinX - eps || x > tb.MaxX + eps || z < tb.MinZ - eps || z > tb.MaxZ + eps)
+            {
+                continue;
+            }
+            if (PointToTriDistanceSqXZ(x, z, in TopTris[ti]) <= epsSq)
             {
                 return true;
             }
@@ -1564,6 +1709,77 @@ public static class ConstructiveGeometryKernel
         return 0.5f * sum;
     }
 
+    private static float ClipTriAreaRectXZ(Vector2 v0, Vector2 v1, Vector2 v2, float su, float sw)
+    {
+        Span<Vector2> bufA = stackalloc Vector2[8];
+        Span<Vector2> bufB = stackalloc Vector2[8];
+        bufA[0] = v0;
+        bufA[1] = v1;
+        bufA[2] = v2;
+        int n = ClipPolyHalfPlaneArea(bufA, 3, 0f, isX: true, keepGreater: true, bufB);
+        if (n < 3) return 0f;
+        n = ClipPolyHalfPlaneArea(bufB, n, su, isX: true, keepGreater: false, bufA);
+        if (n < 3) return 0f;
+        n = ClipPolyHalfPlaneArea(bufA, n, 0f, isX: false, keepGreater: true, bufB);
+        if (n < 3) return 0f;
+        n = ClipPolyHalfPlaneArea(bufB, n, sw, isX: false, keepGreater: false, bufA);
+        if (n < 3) return 0f;
+        float sum = 0f;
+        for (int i = 0; i < n; i++)
+        {
+            Vector2 a = bufA[i];
+            Vector2 b = bufA[(i + 1) % n];
+            sum += a.X * b.Y - b.X * a.Y;
+        }
+        return MathF.Abs(0.5f * sum);
+    }
+
+    private static int ClipPolyHalfPlaneArea(
+        ReadOnlySpan<Vector2> src,
+        int count,
+        float bound,
+        bool isX,
+        bool keepGreater,
+        Span<Vector2> dst)
+    {
+        int outN = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int j = (i + 1) % count;
+            Vector2 a = src[i];
+            Vector2 b = src[j];
+            float da = (isX ? a.X : a.Y) - bound;
+            float db = (isX ? b.X : b.Y) - bound;
+            if (!keepGreater)
+            {
+                da = -da;
+                db = -db;
+            }
+            bool inA = da >= -1e-6f;
+            bool inB = db >= -1e-6f;
+            if (inA && inB)
+            {
+                if (outN < dst.Length) dst[outN++] = b;
+            }
+            else if (inA && !inB)
+            {
+                float t = da / MathF.Max(1e-12f, da - db);
+                Vector2 ip = a + (b - a) * t;
+                if (isX) ip.X = bound; else ip.Y = bound;
+                if (outN < dst.Length) dst[outN++] = ip;
+            }
+            else if (!inA && inB)
+            {
+                float t = -da / MathF.Max(1e-12f, db - da);
+                Vector2 ip = a + (b - a) * t;
+                if (isX) ip.X = bound; else ip.Y = bound;
+                if (outN < dst.Length) dst[outN++] = ip;
+                if (outN < dst.Length) dst[outN++] = b;
+            }
+        }
+        return outN;
+    }
+
     public static int ClipTopTriToRectXZ(
         in FloorSlabTopTri tri,
         float rx0,
@@ -1978,109 +2194,133 @@ public static class ConstructiveGeometryKernel
 
         Span<Vector2> poly = stackalloc Vector2[8];
         Span<bool> ext = stackalloc bool[8];
-
-        for (int iz = 0; iz < 3; iz++)
+        int triCount = clipToGeom ? slabGeom!.TopTris.Length : 0;
+        int[]? rentedCellTris = triCount > 256 ? ArrayPool<int>.Shared.Rent(triCount) : null;
+        Span<int> cellTrisBuf = rentedCellTris is not null ? rentedCellTris : stackalloc int[triCount];
+        try
         {
-            for (int ix = 0; ix < 3; ix++)
+            for (int iz = 0; iz < 3; iz++)
             {
-                int idx = iz * 3 + ix;
-                float x0 = qMin.X + ix * cellX;
-                float z0 = qMin.Z + iz * cellZ;
-                float x1 = x0 + cellX;
-                float z1 = z0 + cellZ;
-
-                Vector3 originXZ = new(x0, 0f, z0);
-                Vector3 axisU = Vector3.UnitX;
-                Vector3 axisW = Vector3.UnitZ;
-                float sizeU = cellX;
-                float sizeW = cellZ;
-                bool emitCell = true;
-
-                if (clipToGeom)
+                for (int ix = 0; ix < 3; ix++)
                 {
-                    float clippedArea = 0f;
-                    var tris = slabGeom!.TopTris;
-                    for (int ti = 0; ti < tris.Length; ti++)
+                    int idx = iz * 3 + ix;
+                    float x0 = qMin.X + ix * cellX;
+                    float z0 = qMin.Z + iz * cellZ;
+                    float x1 = x0 + cellX;
+                    float z1 = z0 + cellZ;
+
+                    Vector3 originXZ = new(x0, 0f, z0);
+                    Vector3 axisU = Vector3.UnitX;
+                    Vector3 axisW = Vector3.UnitZ;
+                    float sizeU = cellX;
+                    float sizeW = cellZ;
+                    bool emitCell = true;
+                    int activeCount = 0;
+
+                    if (clipToGeom)
                     {
-                        int n = ClipTopTriToRectXZ(in tris[ti], x0, z0, x1, z1, poly, ext);
-                        if (n >= 3)
+                        const float CellFilterTol = 0.012f;
+                        var tris = slabGeom!.TopTris;
+                        var triBounds = slabGeom.TriBounds;
+                        float clippedArea = 0f;
+                        for (int ti = 0; ti < tris.Length; ti++)
                         {
-                            clippedArea += MathF.Abs(SignedAreaXZ(poly.Slice(0, n)));
+                            ref readonly var tb = ref triBounds[ti];
+                            if (tb.MaxX < x0 - CellFilterTol || tb.MinX > x1 + CellFilterTol ||
+                                tb.MaxZ < z0 - CellFilterTol || tb.MinZ > z1 + CellFilterTol)
+                            {
+                                continue;
+                            }
+                            cellTrisBuf[activeCount++] = ti;
+                            int n = ClipTopTriToRectXZ(in tris[ti], x0, z0, x1, z1, poly, ext);
+                            if (n >= 3)
+                            {
+                                clippedArea += MathF.Abs(SignedAreaXZ(poly.Slice(0, n)));
+                            }
+                        }
+
+                        if (clippedArea < cellArea * 0.08f)
+                        {
+                            emitCell = false;
+                        }
+                        else
+                        {
+                            scoped ReadOnlySpan<int> activeTris = cellTrisBuf.Slice(0, activeCount);
+                            bool fullRectInside = clippedArea >= cellArea * 0.998f &&
+                                IsBoxInsideFootprintAndCell(new Vector2(x0, z0), Vector2.UnitX, Vector2.UnitY, cellX, cellZ, x0, z0, x1, z1, slabGeom, activeTris);
+                            if (!fullRectInside)
+                            {
+                                emitCell = TryFitInscribedCellObb(
+                                    slabGeom, activeTris, x0, z0, x1, z1,
+                                    out originXZ, out axisU, out axisW, out sizeU, out sizeW);
+                            }
                         }
                     }
 
-                    if (clippedArea < cellArea * 0.08f)
+                    if (!emitCell)
                     {
-                        emitCell = false;
+                        outBoxes[idx] = default;
+                        outBoxes[9 + idx] = default;
+                        outBoxes[18 + idx] = default;
+                        outBoxes[27 + idx] = default;
+                        continue;
                     }
-                    else
+
+                    float ribW = MathF.Min(baseRibW, MathF.Min(sizeU, sizeW) * 0.45f);
+                    Vector3 originUpper = new(originXZ.X, qMin.Y + halfY, originXZ.Z);
+                    Vector3 originLower = new(originXZ.X, qMin.Y, originXZ.Z);
+                    Vector3 originRibU = new Vector3(originXZ.X, ribY, originXZ.Z) + axisW * (0.5f * (sizeW - ribW));
+                    Vector3 originRibW = new Vector3(originXZ.X, ribY, originXZ.Z) + axisU * (0.5f * (sizeU - ribW));
+
+                    // Verify both joist ribs using the exact same polygon footprint + area + boundary check
+                    bool ribUOk = true;
+                    bool ribWOk = true;
+                    if (clipToGeom)
                     {
-                        bool fullRectInside = clippedArea >= cellArea * 0.998f &&
-                            IsBoxInsideFootprintAndCell(new Vector2(x0, z0), Vector2.UnitX, Vector2.UnitY, cellX, cellZ, x0, z0, x1, z1, slabGeom);
-                        if (!fullRectInside)
-                        {
-                            emitCell = TryFitInscribedCellObb(
-                                slabGeom, x0, z0, x1, z1,
-                                out originXZ, out axisU, out axisW, out sizeU, out sizeW);
-                        }
+                        scoped ReadOnlySpan<int> activeTris = cellTrisBuf.Slice(0, activeCount);
+                        Vector2 u2 = new(axisU.X, axisU.Z);
+                        Vector2 w2 = new(axisW.X, axisW.Z);
+                        ribUOk = IsBoxInsideFootprintAndCell(
+                            new Vector2(originRibU.X, originRibU.Z), u2, w2, sizeU, ribW, x0, z0, x1, z1, slabGeom!, activeTris);
+                        ribWOk = IsBoxInsideFootprintAndCell(
+                            new Vector2(originRibW.X, originRibW.Z), u2, w2, ribW, sizeW, x0, z0, x1, z1, slabGeom!, activeTris);
                     }
+
+                    // 0..8: Upper plate
+                    outBoxes[idx] = new ConstructiveObb(
+                        (byte)idx, ConstructivePrimRole.SlabPlateUpper,
+                        originUpper, axisU, Vector3.UnitY, axisW,
+                        sizeU, halfY, sizeW);
+
+                    // 9..17: Lower plate
+                    outBoxes[9 + idx] = new ConstructiveObb(
+                        (byte)(9 + idx), ConstructivePrimRole.SlabPlateLower,
+                        originLower, axisU, Vector3.UnitY, axisW,
+                        sizeU, halfY, sizeW);
+
+                    // 18..26: U-joist rib
+                    outBoxes[18 + idx] = ribUOk
+                        ? new ConstructiveObb(
+                            (byte)(18 + idx), ConstructivePrimRole.SlabJoistRib,
+                            originRibU, axisU, Vector3.UnitY, axisW,
+                            sizeU, ribH, ribW)
+                        : default;
+
+                    // 27..35: W-joist rib
+                    outBoxes[27 + idx] = ribWOk
+                        ? new ConstructiveObb(
+                            (byte)(27 + idx), ConstructivePrimRole.SlabJoistRib,
+                            originRibW, axisU, Vector3.UnitY, axisW,
+                            ribW, ribH, sizeW)
+                        : default;
                 }
-
-                if (!emitCell)
-                {
-                    outBoxes[idx] = default;
-                    outBoxes[9 + idx] = default;
-                    outBoxes[18 + idx] = default;
-                    outBoxes[27 + idx] = default;
-                    continue;
-                }
-
-                float ribW = MathF.Min(baseRibW, MathF.Min(sizeU, sizeW) * 0.45f);
-                Vector3 originUpper = new(originXZ.X, qMin.Y + halfY, originXZ.Z);
-                Vector3 originLower = new(originXZ.X, qMin.Y, originXZ.Z);
-                Vector3 originRibU = new Vector3(originXZ.X, ribY, originXZ.Z) + axisW * (0.5f * (sizeW - ribW));
-                Vector3 originRibW = new Vector3(originXZ.X, ribY, originXZ.Z) + axisU * (0.5f * (sizeU - ribW));
-
-                // Verify both joist ribs using the exact same polygon footprint + area + boundary check
-                bool ribUOk = true;
-                bool ribWOk = true;
-                if (clipToGeom)
-                {
-                    Vector2 u2 = new(axisU.X, axisU.Z);
-                    Vector2 w2 = new(axisW.X, axisW.Z);
-                    ribUOk = IsBoxInsideFootprintAndCell(
-                        new Vector2(originRibU.X, originRibU.Z), u2, w2, sizeU, ribW, x0, z0, x1, z1, slabGeom!);
-                    ribWOk = IsBoxInsideFootprintAndCell(
-                        new Vector2(originRibW.X, originRibW.Z), u2, w2, ribW, sizeW, x0, z0, x1, z1, slabGeom!);
-                }
-
-                // 0..8: Upper plate
-                outBoxes[idx] = new ConstructiveObb(
-                    (byte)idx, ConstructivePrimRole.SlabPlateUpper,
-                    originUpper, axisU, Vector3.UnitY, axisW,
-                    sizeU, halfY, sizeW);
-
-                // 9..17: Lower plate
-                outBoxes[9 + idx] = new ConstructiveObb(
-                    (byte)(9 + idx), ConstructivePrimRole.SlabPlateLower,
-                    originLower, axisU, Vector3.UnitY, axisW,
-                    sizeU, halfY, sizeW);
-
-                // 18..26: U-joist rib
-                outBoxes[18 + idx] = ribUOk
-                    ? new ConstructiveObb(
-                        (byte)(18 + idx), ConstructivePrimRole.SlabJoistRib,
-                        originRibU, axisU, Vector3.UnitY, axisW,
-                        sizeU, ribH, ribW)
-                    : default;
-
-                // 27..35: W-joist rib
-                outBoxes[27 + idx] = ribWOk
-                    ? new ConstructiveObb(
-                        (byte)(27 + idx), ConstructivePrimRole.SlabJoistRib,
-                        originRibW, axisU, Vector3.UnitY, axisW,
-                        ribW, ribH, sizeW)
-                    : default;
+            }
+        }
+        finally
+        {
+            if (rentedCellTris is not null)
+            {
+                ArrayPool<int>.Shared.Return(rentedCellTris);
             }
         }
 
@@ -2091,7 +2331,8 @@ public static class ConstructiveGeometryKernel
         Vector2 o2, Vector2 u2, Vector2 w2,
         float su, float sw,
         float x0, float z0, float x1, float z1,
-        FloorSlabZoneGeometry geom)
+        FloorSlabZoneGeometry geom,
+        scoped ReadOnlySpan<int> cellTris)
     {
         const float RectTol = 1e-3f;
         const float GeomTol = 0.010f;
@@ -2133,12 +2374,30 @@ public static class ConstructiveGeometryKernel
             return false;
         }
 
+        float bMinX = MathF.Min(MathF.Min(p00.X, p10.X), MathF.Min(p11.X, p01.X)) - RectTol;
+        float bMaxX = MathF.Max(MathF.Max(p00.X, p10.X), MathF.Max(p11.X, p01.X)) + RectTol;
+        float bMinZ = MathF.Min(MathF.Min(p00.Y, p10.Y), MathF.Min(p11.Y, p01.Y)) - RectTol;
+        float bMaxZ = MathF.Max(MathF.Max(p00.Y, p10.Y), MathF.Max(p11.Y, p01.Y)) + RectTol;
+
         Span<Vector2> poly = stackalloc Vector2[8];
         Span<bool> ext = stackalloc bool[8];
+        Span<Vector2> savedL0 = stackalloc Vector2[32];
+        Span<Vector2> savedL1 = stackalloc Vector2[32];
+        Span<Vector2> savedL2 = stackalloc Vector2[32];
+        Span<byte> savedMask = stackalloc byte[32];
+        int overlapCount = 0;
         float coveredArea = 0f;
         var tris = geom.TopTris;
-        for (int ti = 0; ti < tris.Length; ti++)
+        var triBounds = geom.TriBounds;
+
+        for (int ci = 0; ci < cellTris.Length; ci++)
         {
+            int ti = cellTris[ci];
+            ref readonly var tb = ref triBounds[ti];
+            if (tb.MaxX < bMinX || tb.MinX > bMaxX || tb.MaxZ < bMinZ || tb.MinZ > bMaxZ)
+            {
+                continue;
+            }
             ref readonly var t = ref tris[ti];
             Vector2 d0 = new Vector2(t.X0, t.Z0) - o2;
             Vector2 d1 = new Vector2(t.X1, t.Z1) - o2;
@@ -2147,23 +2406,93 @@ public static class ConstructiveGeometryKernel
             Vector2 l1 = new(Vector2.Dot(d1, u2), Vector2.Dot(d1, w2));
             Vector2 l2 = new(Vector2.Dot(d2, u2), Vector2.Dot(d2, w2));
 
-            var localTri = new FloorSlabTopTri(l0.X, l0.Y, l1.X, l1.Y, l2.X, l2.Y, t.BoundaryEdgeMask);
-            int n = ClipTopTriToRectXZ(in localTri, 0f, 0f, su, sw, poly, ext);
-            if (n >= 3)
+            float lMinX = MathF.Min(l0.X, MathF.Min(l1.X, l2.X));
+            float lMaxX = MathF.Max(l0.X, MathF.Max(l1.X, l2.X));
+            float lMinY = MathF.Min(l0.Y, MathF.Min(l1.Y, l2.Y));
+            float lMaxY = MathF.Max(l0.Y, MathF.Max(l1.Y, l2.Y));
+            if (lMaxX < -1e-4f || lMinX > su + 1e-4f || lMaxY < -1e-4f || lMinY > sw + 1e-4f)
             {
-                coveredArea += MathF.Abs(SignedAreaXZ(poly.Slice(0, n)));
+                continue;
             }
 
-            if (EdgeCrossesIntoVoid(l0, l1, l2, o2, u2, w2, su, sw, geom) ||
-                EdgeCrossesIntoVoid(l1, l2, l0, o2, u2, w2, su, sw, geom) ||
-                EdgeCrossesIntoVoid(l2, l0, l1, o2, u2, w2, su, sw, geom))
+            if (overlapCount < savedMask.Length)
             {
-                return false;
+                savedL0[overlapCount] = l0;
+                savedL1[overlapCount] = l1;
+                savedL2[overlapCount] = l2;
+                savedMask[overlapCount] = t.BoundaryEdgeMask;
+                overlapCount++;
+            }
+            else
+            {
+                overlapCount = int.MaxValue;
+            }
+
+            if (lMinX >= 0f && lMaxX <= su && lMinY >= 0f && lMaxY <= sw)
+            {
+                coveredArea += 0.5f * MathF.Abs((l1.X - l0.X) * (l2.Y - l0.Y) - (l1.Y - l0.Y) * (l2.X - l0.X));
+            }
+            else if (lMaxX > 0f && lMinX < su && lMaxY > 0f && lMinY < sw)
+            {
+                coveredArea += ClipTriAreaRectXZ(l0, l1, l2, su, sw);
             }
         }
 
         float allowedVoid = MathF.Min(5e-4f, rectArea * 0.002f);
-        return rectArea - coveredArea <= allowedVoid;
+        if (rectArea - coveredArea > allowedVoid)
+        {
+            return false;
+        }
+
+        if (overlapCount != int.MaxValue)
+        {
+            for (int oi = 0; oi < overlapCount; oi++)
+            {
+                Vector2 l0 = savedL0[oi];
+                Vector2 l1 = savedL1[oi];
+                Vector2 l2 = savedL2[oi];
+                if ((MathF.Max(l0.X, l1.X) >= 0f && MathF.Min(l0.X, l1.X) <= su && MathF.Max(l0.Y, l1.Y) >= 0f && MathF.Min(l0.Y, l1.Y) <= sw &&
+                     EdgeCrossesIntoVoid(l0, l1, l2, o2, u2, w2, su, sw, geom)) ||
+                    (MathF.Max(l1.X, l2.X) >= 0f && MathF.Min(l1.X, l2.X) <= su && MathF.Max(l1.Y, l2.Y) >= 0f && MathF.Min(l1.Y, l2.Y) <= sw &&
+                     EdgeCrossesIntoVoid(l1, l2, l0, o2, u2, w2, su, sw, geom)) ||
+                    (MathF.Max(l2.X, l0.X) >= 0f && MathF.Min(l2.X, l0.X) <= su && MathF.Max(l2.Y, l0.Y) >= 0f && MathF.Min(l2.Y, l0.Y) <= sw &&
+                     EdgeCrossesIntoVoid(l2, l0, l1, o2, u2, w2, su, sw, geom)))
+                {
+                    return false;
+                }
+            }
+        }
+        else
+        {
+            for (int ci = 0; ci < cellTris.Length; ci++)
+            {
+                int ti = cellTris[ci];
+                ref readonly var tb = ref triBounds[ti];
+                if (tb.MaxX < bMinX || tb.MinX > bMaxX || tb.MaxZ < bMinZ || tb.MinZ > bMaxZ)
+                {
+                    continue;
+                }
+                ref readonly var t = ref tris[ti];
+                Vector2 d0 = new Vector2(t.X0, t.Z0) - o2;
+                Vector2 d1 = new Vector2(t.X1, t.Z1) - o2;
+                Vector2 d2 = new Vector2(t.X2, t.Z2) - o2;
+                Vector2 l0 = new(Vector2.Dot(d0, u2), Vector2.Dot(d0, w2));
+                Vector2 l1 = new(Vector2.Dot(d1, u2), Vector2.Dot(d1, w2));
+                Vector2 l2 = new(Vector2.Dot(d2, u2), Vector2.Dot(d2, w2));
+
+                if ((MathF.Max(l0.X, l1.X) >= 0f && MathF.Min(l0.X, l1.X) <= su && MathF.Max(l0.Y, l1.Y) >= 0f && MathF.Min(l0.Y, l1.Y) <= sw &&
+                     EdgeCrossesIntoVoid(l0, l1, l2, o2, u2, w2, su, sw, geom)) ||
+                    (MathF.Max(l1.X, l2.X) >= 0f && MathF.Min(l1.X, l2.X) <= su && MathF.Max(l1.Y, l2.Y) >= 0f && MathF.Min(l1.Y, l2.Y) <= sw &&
+                     EdgeCrossesIntoVoid(l1, l2, l0, o2, u2, w2, su, sw, geom)) ||
+                    (MathF.Max(l2.X, l0.X) >= 0f && MathF.Min(l2.X, l0.X) <= su && MathF.Max(l2.Y, l0.Y) >= 0f && MathF.Min(l2.Y, l0.Y) <= sw &&
+                     EdgeCrossesIntoVoid(l2, l0, l1, o2, u2, w2, su, sw, geom)))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
 
         static bool EdgeCrossesIntoVoid(
             Vector2 a, Vector2 b, Vector2 opp,
@@ -2192,7 +2521,7 @@ public static class ConstructiveGeometryKernel
             outN /= nLen;
 
             Vector2 clipMid = a + seg * (0.5f * (tMin + tMax));
-            ReadOnlySpan<float> stepDists = stackalloc float[] { 0.008f, 0.020f, 0.050f };
+            ReadOnlySpan<float> stepDists = stackalloc float[] { 0.020f, 0.050f };
             for (int di = 0; di < stepDists.Length; di++)
             {
                 Vector2 probeLocal = clipMid + outN * stepDists[di];
@@ -2212,6 +2541,7 @@ public static class ConstructiveGeometryKernel
 
     private static bool TryFitInscribedCellObb(
         FloorSlabZoneGeometry geom,
+        scoped ReadOnlySpan<int> cellTris,
         float x0, float z0, float x1, float z1,
         out Vector3 originXZ,
         out Vector3 axisU,
@@ -2229,13 +2559,14 @@ public static class ConstructiveGeometryKernel
         Span<bool> ext = stackalloc bool[8];
 
         var tris = geom.TopTris;
-        for (int ti = 0; ti < tris.Length; ti++)
+        for (int ci = 0; ci < cellTris.Length; ci++)
         {
-            int n = ClipTopTriToRectXZ(in tris[ti], x0, z0, x1, z1, poly, ext);
+            int n = ClipTopTriToRectXZ(in tris[cellTris[ci]], x0, z0, x1, z1, poly, ext);
             if (n < 3) continue;
             for (int k = 0; k < n; k++)
             {
                 if (ptCount < pts.Length) pts[ptCount++] = poly[k];
+                if (!ext[k]) continue;
                 Vector2 e = poly[(k + 1) % n] - poly[k];
                 if (e.LengthSquared() > 4e-4f && angleCount < angles.Length)
                 {
@@ -2311,15 +2642,20 @@ public static class ConstructiveGeometryKernel
                     if (2f * baseHu < 0.04f || 2f * baseHw < 0.04f) continue;
                     if (4f * baseHu * baseHw <= bestArea) continue;
 
+                    float maxPossibleArea = 4f * baseHu * baseHw;
                     float lo = 0f, hi = 1f, bestS = 0f;
                     for (int step = 0; step < 8; step++)
                     {
+                        if (maxPossibleArea * (hi * hi) <= bestArea)
+                        {
+                            break;
+                        }
                         float mid = step == 0 ? 1f : 0.5f * (lo + hi);
                         float hu = baseHu * mid;
                         float hw = baseHw * mid;
                         Vector2 candO = c - u2 * hu - w2 * hw;
                         if (2f * hu >= 0.04f && 2f * hw >= 0.04f &&
-                            IsBoxInsideFootprintAndCell(candO, u2, w2, 2f * hu, 2f * hw, x0, z0, x1, z1, geom))
+                            IsBoxInsideFootprintAndCell(candO, u2, w2, 2f * hu, 2f * hw, x0, z0, x1, z1, geom, cellTris))
                         {
                             bestS = mid;
                             if (step == 0) break;

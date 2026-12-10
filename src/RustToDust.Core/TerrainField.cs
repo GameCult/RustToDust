@@ -762,6 +762,35 @@ namespace RustToDust.Core
             return Math.Clamp(h, MapMinHeight, MapMaxHeight);
         }
 
+        public float SampleRubbleHeight(float x, float z)
+        {
+            if (_brushes.Count == 0)
+            {
+                return 0f;
+            }
+            float half = MapHalfExtent;
+            float cx = Math.Clamp(x, -half, half);
+            float cz = Math.Clamp(z, -half, half);
+            WorldToAccelCell(cx, cz, out int acx, out int acz);
+            var indices = _cellBrushIndices[acz * AccelGridCount + acx];
+            float total = 0f;
+            for (int i = 0; i < indices.Count; i++)
+            {
+                int idx = indices[i];
+                var b = _brushes[idx];
+                if (b.Kind != TerrainBrushKind.Rubble)
+                {
+                    continue;
+                }
+                float dh = EvaluateBrushHeightFast(in b, _brushPrecomps[idx], x, z);
+                if (dh > 0f)
+                {
+                    total += dh;
+                }
+            }
+            return total;
+        }
+
         public void ExtractTilePhysicsHeights(int tx, int tz, Span<float> dst, out float minY, out float maxY)
         {
             if ((uint)tx >= (uint)TileGridCount || (uint)tz >= (uint)TileGridCount)
