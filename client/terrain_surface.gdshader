@@ -357,6 +357,7 @@ void sample_pbr_anti_tiled(
 	float cam_dist,
 	bool is_side,
 	bool allow_dist_scale,
+	bool allow_dual_octave,
 	out vec3 out_alb,
 	out vec2 out_n_rg,
 	out vec4 out_ormh
@@ -401,7 +402,9 @@ void sample_pbr_anti_tiled(
 
 	float t = smoothstep(0.0, 1.0, o_frac);
 	float bw = t;
-	if (terrain_quality_tier >= 0.5) {
+	if (!allow_dual_octave) {
+		bw = (o_frac < 0.5) ? 0.0 : 1.0;
+	} else if (terrain_quality_tier >= 0.5) {
 		float n_mix = value_noise(uv_base * 0.09 + vec2(11.7, 23.3));
 		bw = clamp(t + (n_mix - 0.5) * 0.55 * (4.0 * t * (1.0 - t)), 0.0, 1.0);
 	}
@@ -453,11 +456,12 @@ void sample_pbr_layer_planar(
 	vec2 ddy_xz,
 	float cam_dist,
 	bool allow_dist_scale,
+	bool allow_dual_octave,
 	out vec3 out_alb,
 	out vec2 out_n_rg,
 	out vec4 out_ormh
 ) {
-	sample_pbr_anti_tiled(layer, uv_xz, ddx_xz, ddy_xz, cam_dist, false, allow_dist_scale, out_alb, out_n_rg, out_ormh);
+	sample_pbr_anti_tiled(layer, uv_xz, ddx_xz, ddy_xz, cam_dist, false, allow_dist_scale, allow_dual_octave, out_alb, out_n_rg, out_ormh);
 }
 
 void sample_pbr_layer_biplanar(
@@ -471,6 +475,7 @@ void sample_pbr_layer_biplanar(
 	float side_w,
 	float cam_dist,
 	bool allow_dist_scale,
+	bool allow_dual_octave,
 	vec3 wn,
 	out vec3 out_alb,
 	out vec3 out_wn,
@@ -479,20 +484,20 @@ void sample_pbr_layer_biplanar(
 	// On steep vertical faces (>92% side), avoid redundant XZ planar taps completely
 	if (side_w > 0.92) {
 		vec2 s_n_rg;
-		sample_pbr_anti_tiled(layer, uv_side, ddx_side, ddy_side, cam_dist, true, allow_dist_scale, out_alb, s_n_rg, out_ormh);
+		sample_pbr_anti_tiled(layer, uv_side, ddx_side, ddy_side, cam_dist, true, allow_dist_scale, allow_dual_octave, out_alb, s_n_rg, out_ormh);
 		out_wn = apply_side_tangent_normal(wn, s_n_rg, 1.0);
 		return;
 	}
 
 	vec2 n_rg_top;
-	sample_pbr_anti_tiled(layer, uv_xz, ddx_xz, ddy_xz, cam_dist, false, allow_dist_scale, out_alb, n_rg_top, out_ormh);
+	sample_pbr_anti_tiled(layer, uv_xz, ddx_xz, ddy_xz, cam_dist, false, allow_dist_scale, allow_dual_octave, out_alb, n_rg_top, out_ormh);
 	vec3 wn_top = apply_xz_tangent_normal(wn, n_rg_top, 1.0);
 
 	if (side_w > 0.08) {
 		vec3 s_alb;
 		vec2 s_n_rg;
 		vec4 s_ormh;
-		sample_pbr_anti_tiled(layer, uv_side, ddx_side, ddy_side, cam_dist, true, allow_dist_scale, s_alb, s_n_rg, s_ormh);
+		sample_pbr_anti_tiled(layer, uv_side, ddx_side, ddy_side, cam_dist, true, allow_dist_scale, allow_dual_octave, s_alb, s_n_rg, s_ormh);
 		vec3 wn_side = apply_side_tangent_normal(wn, s_n_rg, 1.0);
 		out_alb = mix(out_alb, s_alb, side_w);
 		out_ormh = mix(out_ormh, s_ormh, side_w);
@@ -821,75 +826,94 @@ void fragment() {
 			vec2 dpy_s = use_zy_side ? dpy_zy : dpy_xy;
 			float side_w = (tier_high && inner_wn.y < 0.88) ? smoothstep(0.88, 0.56, inner_wn.y) : 0.0;
 
-			// Sample active layers (prune < 0.06 & restrict dual-octave to dominant layer >= 0.45 for GTX 1070 60+ FPS)
-			vec3 alb0 = pbr_layer_means[0]; vec3 wn0 = inner_wn; vec4 ormh0 = vec4(1.0, 0.84, 0.42, 0.5);
-			vec3 alb1 = pbr_layer_means[1]; vec3 wn1 = inner_wn; vec4 ormh1 = vec4(1.0, 0.84, 0.34, 0.5);
-			vec3 alb2 = pbr_layer_means[2]; vec3 wn2 = inner_wn; vec4 ormh2 = vec4(1.0, 0.85, 0.40, 0.5);
-			vec3 alb3 = pbr_layer_means[layer3]; vec3 wn3 = inner_wn; vec4 ormh3 = vec4(1.0, 0.76, 0.46, 0.5);
+			// Sample active layers: prune < 0.12, restrict dual-octave to primary layer (< 85m on High, <= 600m on Ultra), and skip PBR > 340m (600m Ultra)
+			float pbr_max_dist = (terrain_quality_tier >= 1.5) ? 600.0 : 340.0;
+			vec4 active_mask = step(vec4(0.12), w4);
+			vec4 w4_pruned = w4 * active_mask;
+			w4 = w4_pruned / max(1e-5, w4_pruned.x + w4_pruned.y + w4_pruned.z + w4_pruned.w);
+			float w_dom = max(max(w4.x, w4.y), max(w4.z, w4.w));
+			bool dual_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 85.0);
 
-			if (w4.x > 0.06) {
-				float sc = max(0.5, pbr_layer_scales[0]);
-				sample_pbr_layer_biplanar(0, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, side_pos / sc, dpx_s / sc, dpy_s / sc, side_w, cam_dist, true, inner_wn, alb0, wn0, ormh0);
-			}
-			if (w4.y > 0.06) {
-				float sc = max(0.5, pbr_layer_scales[1]);
-				vec2 n_rg;
-				sample_pbr_layer_planar(1, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, cam_dist, true, alb1, n_rg, ormh1);
-				wn1 = apply_xz_tangent_normal(inner_wn, n_rg, 0.95);
-			}
-			if (w4.z > 0.06) {
-				float sc = max(0.5, pbr_layer_scales[2]);
-				sample_pbr_layer_biplanar(2, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, side_pos / sc, dpx_s / sc, dpy_s / sc, side_w * 0.85, cam_dist, true, inner_wn, alb2, wn2, ormh2);
-			}
-			if (w4.w > 0.06) {
-				float sc = max(0.5, pbr_layer_scales[layer3]);
-				vec2 n_rg;
-				sample_pbr_layer_planar(layer3, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, cam_dist, layer3 == 5, alb3, n_rg, ormh3);
-				wn3 = apply_xz_tangent_normal(inner_wn, n_rg, (layer3 == 4) ? 0.75 : 1.0);
-			}
+			vec4 hb = w4;
+			vec4 pbr_ormh = vec4(1.0, 0.84, 0.40, 0.5);
+			if (cam_dist <= pbr_max_dist) {
+				vec3 alb0 = pbr_layer_means[0]; vec3 wn0 = inner_wn; vec4 ormh0 = vec4(1.0, 0.84, 0.42, 0.5);
+				vec3 alb1 = pbr_layer_means[1]; vec3 wn1 = inner_wn; vec4 ormh1 = vec4(1.0, 0.84, 0.34, 0.5);
+				vec3 alb2 = pbr_layer_means[2]; vec3 wn2 = inner_wn; vec4 ormh2 = vec4(1.0, 0.85, 0.40, 0.5);
+				vec3 alb3 = pbr_layer_means[layer3]; vec3 wn3 = inner_wn; vec4 ormh3 = vec4(1.0, 0.76, 0.46, 0.5);
 
-			// MaskyMix height-contrast blend across top-4 active layers
-			const float HB_DEPTH = 0.22;
-			vec4 h4 = vec4(ormh0.a, ormh1.a, ormh2.a, ormh3.a);
-			vec4 active_mask = step(vec4(0.06), w4);
-			vec4 h_score = w4 + h4 * active_mask * 0.65;
-			float h_max = max(max(h_score.x, h_score.y), max(h_score.z, h_score.w)) - HB_DEPTH;
-			vec4 hb = max(h_score - vec4(h_max), vec4(0.0)) * w4;
-			hb /= max(1e-5, hb.x + hb.y + hb.z + hb.w);
+				if (w4.x > 0.12) {
+					float sc = max(0.5, pbr_layer_scales[0]);
+					bool is_primary = w4.x >= w_dom - 1e-4;
+					sample_pbr_layer_biplanar(0, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, side_pos / sc, dpx_s / sc, dpy_s / sc, side_w, cam_dist, true, dual_eligible && is_primary, inner_wn, alb0, wn0, ormh0);
+				}
+				if (w4.y > 0.12) {
+					float sc = max(0.5, pbr_layer_scales[1]);
+					vec2 n_rg;
+					bool is_primary = w4.y >= w_dom - 1e-4;
+					sample_pbr_layer_planar(1, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, cam_dist, true, dual_eligible && is_primary, alb1, n_rg, ormh1);
+					wn1 = apply_xz_tangent_normal(inner_wn, n_rg, 0.95);
+				}
+				if (w4.z > 0.12) {
+					float sc = max(0.5, pbr_layer_scales[2]);
+					bool is_primary = w4.z >= w_dom - 1e-4;
+					sample_pbr_layer_biplanar(2, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, side_pos / sc, dpx_s / sc, dpy_s / sc, side_w * 0.85, cam_dist, true, dual_eligible && is_primary, inner_wn, alb2, wn2, ormh2);
+				}
+				if (w4.w > 0.12) {
+					float sc = max(0.5, pbr_layer_scales[layer3]);
+					vec2 n_rg;
+					bool is_primary = w4.w >= w_dom - 1e-4;
+					sample_pbr_layer_planar(layer3, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, cam_dist, layer3 == 5, dual_eligible && is_primary, alb3, n_rg, ormh3);
+					wn3 = apply_xz_tangent_normal(inner_wn, n_rg, (layer3 == 4) ? 0.75 : 1.0);
+				}
 
-			vec3 pbr_alb = alb0 * hb.x + alb1 * hb.y + alb2 * hb.z + alb3 * hb.w;
-			vec3 pbr_mean = pbr_layer_means[0] * hb.x + pbr_layer_means[1] * hb.y + pbr_layer_means[2] * hb.z + pbr_layer_means[layer3] * hb.w;
-			vec4 pbr_ormh = ormh0 * hb.x + ormh1 * hb.y + ormh2 * hb.z + ormh3 * hb.w;
-			vec3 pbr_wn = normalize(wn0 * hb.x + wn1 * hb.y + wn2 * hb.z + wn3 * hb.w);
+				// MaskyMix height-contrast blend across top-4 active layers
+				const float HB_DEPTH = 0.22;
+				vec4 h4 = vec4(ormh0.a, ormh1.a, ormh2.a, ormh3.a);
+				vec4 h_score = w4 + h4 * active_mask * 0.65;
+				float h_max = max(max(h_score.x, h_score.y), max(h_score.z, h_score.w)) - HB_DEPTH;
+				hb = max(h_score - vec4(h_max), vec4(0.0)) * w4 * active_mask;
+				hb /= max(1e-5, hb.x + hb.y + hb.z + hb.w);
 
-			// Fade high-frequency PBR normal cleanly into LEADR beyond 140m to prevent distant aliasing
-			float pbr_n_fade = 1.0 - smoothstep(95.0, 240.0, cam_dist);
-			inner_wn = normalize(mix(inner_wn, pbr_wn, clamp(pbr_n_fade * (1.0 - water_w), 0.18, 1.0)));
+				vec3 pbr_alb = alb0 * hb.x + alb1 * hb.y + alb2 * hb.z + alb3 * hb.w;
+				vec3 pbr_mean = pbr_layer_means[0] * hb.x + pbr_layer_means[1] * hb.y + pbr_layer_means[2] * hb.z + pbr_layer_means[layer3] * hb.w;
+				pbr_ormh = ormh0 * hb.x + ormh1 * hb.y + ormh2 * hb.z + ormh3 * hb.w;
+				vec3 pbr_wn = normalize(wn0 * hb.x + wn1 * hb.y + wn2 * hb.z + wn3 * hb.w);
 
-			// Macro aerial base_surface_tex preservation using luminance-anchored detail ratio
-			// (prevents magenta/blue channel blow-up when dividing by dark turf blue channel 0.036)
-			float pbr_lum = dot(pbr_alb, vec3(0.2126, 0.7152, 0.0722));
-			float mean_lum = max(0.035, dot(pbr_mean, vec3(0.2126, 0.7152, 0.0722)));
-			float lum_ratio = clamp(pbr_lum / mean_lum, 0.42, 1.85);
-			vec3 rgb_ratio = clamp(pbr_alb / max(pbr_mean, vec3(0.065)), vec3(0.70), vec3(1.38));
-			vec3 detail_ratio = mix(vec3(lum_ratio), rgb_ratio, 0.22);
-			float urban_direct = (layer3 == 5) ? 0.42 : 0.22;
-			float far_ortho_keep = mix(1.0, 0.32, smoothstep(75.0, 280.0, cam_dist));
-			float direct_pbr_w = clamp((hb.x * 0.68 + hb.y * 0.34 + hb.z * 0.68 + hb.w * urban_direct) * far_ortho_keep, 0.0, 0.78);
-			inner_alb = mix(base_col * detail_ratio, pbr_alb, direct_pbr_w);
+				// Fade high-frequency PBR normal cleanly into LEADR beyond 140m to prevent distant aliasing
+				float pbr_n_fade = 1.0 - smoothstep(95.0, 240.0, cam_dist);
+				inner_wn = normalize(mix(inner_wn, pbr_wn, clamp(pbr_n_fade * (1.0 - water_w), 0.18, 1.0)));
 
-			// Root-mat humic soil tinting in turf height lows + LiDAR woodland duff
-			if (hb.y > 0.15 && is_paver < 0.25 && is_asphalt < 0.25) {
-				float root_w = smoothstep(0.42, 0.10, pbr_ormh.a) * hb.y * 0.65;
-				float duff_w = (veg_d.a > 0.5) ? clamp((veg_d.r * 0.45 + veg_d.b * 0.55) * hb.y * 0.35, 0.0, 0.38) : 0.0;
-				inner_alb = mix(inner_alb, vec3(0.036, 0.030, 0.018), clamp(root_w + duff_w, 0.0, 0.72));
-			}
+				// Macro aerial base_surface_tex preservation using luminance-anchored detail ratio
+				// (prevents magenta/blue channel blow-up when dividing by dark turf blue channel 0.036)
+				float pbr_lum = dot(pbr_alb, vec3(0.2126, 0.7152, 0.0722));
+				float mean_lum = max(0.035, dot(pbr_mean, vec3(0.2126, 0.7152, 0.0722)));
+				float lum_ratio = clamp(pbr_lum / mean_lum, 0.42, 1.85);
+				vec3 rgb_ratio = clamp(pbr_alb / max(pbr_mean, vec3(0.065)), vec3(0.70), vec3(1.38));
+				vec3 detail_ratio = mix(vec3(lum_ratio), rgb_ratio, 0.22);
+				float urban_direct = (layer3 == 5) ? 0.42 : 0.22;
+				float far_ortho_keep = mix(1.0, 0.32, smoothstep(75.0, 280.0, cam_dist));
+				float direct_pbr_w = clamp((hb.x * 0.68 + hb.y * 0.34 + hb.z * 0.68 + hb.w * urban_direct) * far_ortho_keep, 0.0, 0.78);
+				inner_alb = mix(base_col * detail_ratio, pbr_alb, direct_pbr_w);
 
-			// Combat craters, tracks & rubble mounds modulated by Layer 2 scree photogrammetry
-			if (delta_mask > 0.002) {
-				vec3 scree_ratio = clamp(alb2 / max(pbr_layer_means[2], vec3(0.04)), vec3(0.55), vec3(1.55));
-				vec3 scarred_alb = delta_alb * scree_ratio;
-				inner_alb = mix(inner_alb, scarred_alb, delta_mask);
+				// Root-mat humic soil tinting in turf height lows + LiDAR woodland duff
+				if (hb.y > 0.15 && is_paver < 0.25 && is_asphalt < 0.25) {
+					float root_w = smoothstep(0.42, 0.10, pbr_ormh.a) * hb.y * 0.65;
+					float duff_w = (veg_d.a > 0.5) ? clamp((veg_d.r * 0.45 + veg_d.b * 0.55) * hb.y * 0.35, 0.0, 0.38) : 0.0;
+					inner_alb = mix(inner_alb, vec3(0.036, 0.030, 0.018), clamp(root_w + duff_w, 0.0, 0.72));
+				}
+
+				// Combat craters, tracks & rubble mounds modulated by Layer 2 scree photogrammetry
+				if (delta_mask > 0.002) {
+					vec3 scree_ratio = clamp(alb2 / max(pbr_layer_means[2], vec3(0.04)), vec3(0.55), vec3(1.55));
+					vec3 scarred_alb = delta_alb * scree_ratio;
+					inner_alb = mix(inner_alb, scarred_alb, delta_mask);
+				}
+			} else {
+				inner_alb = base_col;
+				if (delta_mask > 0.002) {
+					inner_alb = mix(inner_alb, delta_alb, delta_mask);
+				}
 			}
 
 			float macro_fade = (border_dist <= 0.0) ? (1.0 - smoothstep(55.0, 80.0, cam_dist)) : 0.0;
@@ -1154,37 +1178,42 @@ void fragment() {
 
 		float steep_w = smoothstep(0.18, 0.42, 1.0 - world_normal.y);
 		float rock_w = clamp(max(steep_w, max(crater_w, scorch * 0.85)), 0.0, 1.0);
-		float sand_sc = max(0.5, pbr_layer_scales[7]) * 1.65;
-		float rock_sc = max(0.5, pbr_layer_scales[2]);
-		vec3 s_alb; vec2 s_n; vec4 s_ormh;
-		sample_pbr_layer_planar(7, wp.xz / sand_sc, dpx_xz / sand_sc, dpy_xz / sand_sc, cam_dist, true, s_alb, s_n, s_ormh);
-		vec3 wn_sand = apply_xz_tangent_normal(world_normal, s_n, 0.85);
+		float d_pbr_max_dist = (terrain_quality_tier >= 1.5) ? 600.0 : 340.0;
+		bool d_dual_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 85.0);
+		vec4 d_ormh = vec4(1.0, 0.84, 0.40, 0.5);
+		if (cam_dist <= d_pbr_max_dist) {
+			float sand_sc = max(0.5, pbr_layer_scales[7]) * 1.65;
+			float rock_sc = max(0.5, pbr_layer_scales[2]);
+			vec3 s_alb; vec2 s_n; vec4 s_ormh;
+			sample_pbr_layer_planar(7, wp.xz / sand_sc, dpx_xz / sand_sc, dpy_xz / sand_sc, cam_dist, true, d_dual_eligible, s_alb, s_n, s_ormh);
+			vec3 wn_sand = apply_xz_tangent_normal(world_normal, s_n, 0.85);
 
-		vec3 d_pbr_alb = s_alb;
-		vec3 d_pbr_mean = pbr_layer_means[7];
-		vec4 d_ormh = s_ormh;
-		vec3 d_wn = wn_sand;
-		if (rock_w > 0.02) {
-			bool use_zy_side = abs(world_normal.x) > abs(world_normal.z);
-			vec2 side_pos = use_zy_side ? wp_side_zy : wp_side_xy;
-			vec2 dpx_s = use_zy_side ? dpx_zy : dpx_xy;
-			vec2 dpy_s = use_zy_side ? dpy_zy : dpy_xy;
-			float side_w = (tier_high && world_normal.y < 0.90) ? smoothstep(0.90, 0.56, world_normal.y) : 0.0;
-			vec3 r_alb; vec3 r_wn; vec4 r_ormh;
-			sample_pbr_layer_biplanar(2, wp.xz / rock_sc, dpx_xz / rock_sc, dpy_xz / rock_sc, side_pos / rock_sc, dpx_s / rock_sc, dpy_s / rock_sc, side_w, cam_dist, true, world_normal, r_alb, r_wn, r_ormh);
-			float rw_hb = clamp((rock_w + r_ormh.a * 0.45 - (1.0 - rock_w + s_ormh.a * 0.45) + 0.22) / 0.44, 0.0, 1.0);
-			rw_hb = mix(rock_w, rw_hb, 0.65);
-			d_pbr_alb = mix(s_alb, r_alb, rw_hb);
-			d_pbr_mean = mix(pbr_layer_means[7], pbr_layer_means[2], rw_hb);
-			d_ormh = mix(s_ormh, r_ormh, rw_hb);
-			d_wn = normalize(mix(wn_sand, r_wn, rw_hb));
+			vec3 d_pbr_alb = s_alb;
+			vec3 d_pbr_mean = pbr_layer_means[7];
+			d_ormh = s_ormh;
+			vec3 d_wn = wn_sand;
+			if (rock_w > 0.12) {
+				bool use_zy_side = abs(world_normal.x) > abs(world_normal.z);
+				vec2 side_pos = use_zy_side ? wp_side_zy : wp_side_xy;
+				vec2 dpx_s = use_zy_side ? dpx_zy : dpx_xy;
+				vec2 dpy_s = use_zy_side ? dpy_zy : dpy_xy;
+				float side_w = (tier_high && world_normal.y < 0.90) ? smoothstep(0.90, 0.56, world_normal.y) : 0.0;
+				vec3 r_alb; vec3 r_wn; vec4 r_ormh;
+				sample_pbr_layer_biplanar(2, wp.xz / rock_sc, dpx_xz / rock_sc, dpy_xz / rock_sc, side_pos / rock_sc, dpx_s / rock_sc, dpy_s / rock_sc, side_w, cam_dist, true, d_dual_eligible && rock_w >= 0.50, world_normal, r_alb, r_wn, r_ormh);
+				float rw_hb = clamp((rock_w + r_ormh.a * 0.45 - (1.0 - rock_w + s_ormh.a * 0.45) + 0.22) / 0.44, 0.0, 1.0);
+				rw_hb = mix(rock_w, rw_hb, 0.65);
+				d_pbr_alb = mix(s_alb, r_alb, rw_hb);
+				d_pbr_mean = mix(pbr_layer_means[7], pbr_layer_means[2], rw_hb);
+				d_ormh = mix(s_ormh, r_ormh, rw_hb);
+				d_wn = normalize(mix(wn_sand, r_wn, rw_hb));
+			}
+
+			float d_n_fade = 1.0 - smoothstep(32.0, 115.0, cam_dist);
+			world_normal = normalize(mix(world_normal, d_wn, clamp(d_n_fade, 0.08, 1.0)));
+			float d_alb_fade = 1.0 - smoothstep(45.0, 160.0, cam_dist);
+			vec3 d_ratio = mix(vec3(1.0), clamp(d_pbr_alb / max(d_pbr_mean, vec3(0.04)), vec3(0.65), vec3(1.45)), clamp(d_alb_fade, 0.20, 1.0));
+			inner_alb = clamp(inner_alb * d_ratio, 0.0, 1.0);
 		}
-
-		float d_n_fade = 1.0 - smoothstep(32.0, 115.0, cam_dist);
-		world_normal = normalize(mix(world_normal, d_wn, clamp(d_n_fade, 0.08, 1.0)));
-		float d_alb_fade = 1.0 - smoothstep(45.0, 160.0, cam_dist);
-		vec3 d_ratio = mix(vec3(1.0), clamp(d_pbr_alb / max(d_pbr_mean, vec3(0.04)), vec3(0.65), vec3(1.45)), clamp(d_alb_fade, 0.20, 1.0));
-		inner_alb = clamp(inner_alb * d_ratio, 0.0, 1.0);
 		rough = sqrt(clamp(d_ormh.g * d_ormh.g + 0.40 * d_slope_var, 0.04, 0.96));
 		spec = d_ormh.b;
 		pbr_ao = clamp(min(d_ormh.r, leadr_ao), 0.25, 1.0);
