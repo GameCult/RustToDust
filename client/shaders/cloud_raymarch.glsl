@@ -327,7 +327,7 @@ void main() {
         h = (h ^ (h >> 13u)) * 1274126177u;
         float jitter = fract(float(h ^ (h >> 16u)) * (1.0 / 4294967296.0) + 0.7548776662 * float(frameIdx & 63u));
 
-        int maxSteps = clamp(int(u_frame.weatherTintParams.w + 0.5), 24, 64);
+        int maxSteps = clamp(int(u_frame.weatherTintParams.w + 0.5), 20, 64);
         float marchSpan = tEnd - tStart;
         float minDs = max(45.0, marchSpan / float(maxSteps));
 
@@ -363,10 +363,11 @@ void main() {
                     densityScale, true, wSample, hNorm, precipDens);
 
                 if (dens > 0.001) {
-                    // Sun light marching: 5 short cone steps + 1 long step
+                    // Sun light marching: 3+1 taps on Low/Medium (maxSteps <= 10), 5+1 on High/Ultra
+                    int sunShortSteps = (u_frame.qualityParams.x <= 10u) ? 3 : 5;
                     float tauSun = 0.0;
                     float sunStep = max(35.0, slabHeight * 0.025);
-                    for (int s = 1; s <= 5; s++) {
+                    for (int s = 1; s <= sunShortSteps; s++) {
                         vec3 sp = p + sunDir * (float(s) * sunStep);
                         float sAlt = length(sp - planetCenter) - EARTH_BASE_R;
                         if (sAlt <= cloudTopY) {
@@ -377,14 +378,16 @@ void main() {
                                 densityScale, false, sw, sh, spDens) * sunStep * spDens;
                         }
                     }
-                    vec3 spFar = p + sunDir * (9.0 * sunStep);
+                    float farMult = (sunShortSteps == 3) ? 6.5 : 9.0;
+                    float farWeight = (sunShortSteps == 3) ? 3.5 : 4.0;
+                    vec3 spFar = p + sunDir * (farMult * sunStep);
                     float sAltFar = length(spFar - planetCenter) - EARTH_BASE_R;
                     if (sAltFar <= cloudTopY) {
                         vec4 sw;
                         float sh, spDens;
                         tauSun += evalCloudDensity(
                             spFar, sAltFar, cloudBaseY, slabHeight, windDirXZ, windSpeed, elapsed,
-                            densityScale, false, sw, sh, spDens) * (4.0 * sunStep) * spDens;
+                            densityScale, false, sw, sh, spDens) * (farWeight * sunStep) * spDens;
                     }
 
                     // Dual-octave Beer-Powder + Dual-lobe HG

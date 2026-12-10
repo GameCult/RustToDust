@@ -35,6 +35,9 @@ public partial class AtmosphereSystem : Node
     private bool _initialized;
     private Vector3 _liveSunDir = new Vector3(0.45f, 0.55f, 0.70f).Normalized();
     private float _liveSkyExposure = 1.0f;
+    private float _tierMaxShadowDistM = 280f;
+    private float _lastNightFactor;
+    private float _lastOvercastDim = 1.0f;
 
     public WorldEnvironment WorldEnvironment => _worldEnv;
     public Godot.Environment Environment => _env;
@@ -90,11 +93,12 @@ public partial class AtmosphereSystem : Node
         {
             BackgroundMode = Godot.Environment.BGMode.Sky,
             Sky = _sky,
-            AmbientLightSource = Godot.Environment.AmbientSource.Disabled,
-            AmbientLightEnergy = 0.0f,
+            AmbientLightSource = Godot.Environment.AmbientSource.Sky,
+            AmbientLightSkyContribution = 1.0f,
+            AmbientLightEnergy = 0.45f,
 
-            // Option 1 (Low-Gamma): SDFGI multi-bounce + occlusion with zero flat ambient
-            SdfgiEnabled = true,
+            // Option 1 (Low-Gamma): SDFGI multi-bounce + occlusion with zero flat ambient when enabled (default Off for GTX 1070 1080p)
+            SdfgiEnabled = false,
             SdfgiUseOcclusion = true,
             SdfgiReadSkyLight = true,
             SdfgiBounceFeedback = 0.60f,
@@ -120,9 +124,9 @@ public partial class AtmosphereSystem : Node
             GlowIntensity = 0.40f,
             GlowStrength = 0.72f,
 
-            // Screen-space reflections for visors, optics, bare steel, and Sion window_glass
-            SsrEnabled = true,
-            SsrMaxSteps = 32,
+            // Screen-space reflections for visors, optics, bare steel, and Sion window_glass (tier-controlled)
+            SsrEnabled = false,
+            SsrMaxSteps = 16,
             SsrFadeIn = 0.15f,
             SsrFadeOut = 2.0f,
             SsrDepthTolerance = 0.22f,
@@ -207,11 +211,11 @@ public partial class AtmosphereSystem : Node
             Name = "SunLight",
             ShadowEnabled = true,
             DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel4Splits,
-            DirectionalShadowMaxDistance = 320f,
+            DirectionalShadowMaxDistance = 280f,
             DirectionalShadowSplit1 = 0.08f,
             DirectionalShadowSplit2 = 0.25f,
             DirectionalShadowSplit3 = 0.56f,
-            DirectionalShadowBlendSplits = true,
+            DirectionalShadowBlendSplits = false,
             DirectionalShadowFadeStart = 0.85f,
             DirectionalShadowPancakeSize = 20f,
             ShadowBlur = 1.25f,
@@ -220,6 +224,7 @@ public partial class AtmosphereSystem : Node
             LightAngularDistance = 0.53f
         };
         AddChild(_sun);
+        ApplyAtmosphereConfig(GraphicsSettings.GetAtmosphereQualityConfig(TerrainQuality.High));
 
         _valleyFogMat = new FogMaterial
         {
@@ -287,7 +292,7 @@ public partial class AtmosphereSystem : Node
         _skyMat.SetShaderParameter("mie_aureole_strength", preset.MieAureoleStrength);
         _skyMat.SetShaderParameter("sky_exposure", 1.0f);
 
-        _sun.DirectionalShadowMaxDistance = preset.ShadowMaxDistance;
+        _sun.DirectionalShadowMaxDistance = MathF.Min(preset.ShadowMaxDistance, _tierMaxShadowDistM);
 
         _env.VolumetricFogLength = preset.FogMaxLengthMeters;
         _env.VolumetricFogDetailSpread = preset.VolumetricFogDetailSpread;
@@ -453,17 +458,9 @@ public partial class AtmosphereSystem : Node
         _skyMat.SetShaderParameter("sun_disc_intensity", preset.SunDiscIntensity * (1.0f - nightFactor) * (1.0f - _visualWeather.LowCloudCover * 0.7f));
         _skyMat.SetShaderParameter("mie_aureole_strength", preset.MieAureoleStrength * Mathf.Lerp(1.0f, 0.25f, nightFactor));
 
-        if (nightFactor > 0.05f)
-        {
-            _env.AmbientLightSource = Godot.Environment.AmbientSource.Color;
-            _env.AmbientLightColor = new Color(0.14f, 0.20f, 0.34f);
-            _env.AmbientLightEnergy = Mathf.Lerp(preset.AmbientLightEnergy, 0.22f, nightFactor);
-        }
-        else
-        {
-            _env.AmbientLightSource = Godot.Environment.AmbientSource.Disabled;
-            _env.AmbientLightEnergy = preset.AmbientLightEnergy;
-        }
+        _lastNightFactor = nightFactor;
+        _lastOvercastDim = overcastDim;
+        UpdateAmbientLight();
 
         float fogMix = Math.Clamp((_visualWeather.ValleyFogDensity - 0.12f) / 0.88f, 0f, 1f);
         Color stormHaze = new(0.36f, 0.42f, 0.49f);
@@ -567,6 +564,7 @@ public partial class AtmosphereSystem : Node
         EnsureInitialized();
 
         _volumetricEffect?.ApplyGraphicsSettings(settings);
+        ApplyAtmosphereConfig(GraphicsSettings.GetAtmosphereQualityConfig(settings.TerrainQuality));
 
         SdfgiSettingsConfig sdfgi = GraphicsSettings.GetSdfgiConfig(settings.SdfgiQuality);
         _env.SdfgiEnabled = sdfgi.Enabled;
@@ -583,6 +581,84 @@ public partial class AtmosphereSystem : Node
                 sdfgi.RayCount >= 8
                     ? RenderingServer.EnvironmentSdfgiRayCount.Count8
                     : RenderingServer.EnvironmentSdfgiRayCount.Count4);
+        }
+        UpdateAmbientLight();
+    }
+
+    private void UpdateAmbientLight()
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        if (_env.SdfgiEnabled)
+        {
+            float sdfgiBaseEnergy = CurrentBaked?.Preset.AmbientLightEnergy ?? 0.0f;
+            if (_lastNightFactor > 0.05f)
+            {
+                _env.AmbientLightSource = Godot.Environment.AmbientSource.Color;
+                _env.AmbientLightColor = new Color(0.14f, 0.20f, 0.34f);
+                _env.AmbientLightEnergy = Mathf.Lerp(sdfgiBaseEnergy, 0.22f, _lastNightFactor);
+            }
+            else
+            {
+                _env.AmbientLightSource = Godot.Environment.AmbientSource.Disabled;
+                _env.AmbientLightEnergy = sdfgiBaseEnergy;
+            }
+            return;
+        }
+
+        // With SDFGI Off, supply sky-hemisphere fill so shadowed facades, interiors, and rain banks
+        // do not crush to #000000; boost gently under overcast/rain and fade into cool night fill.
+        if (_lastNightFactor > 0.85f)
+        {
+            _env.AmbientLightSource = Godot.Environment.AmbientSource.Color;
+            _env.AmbientLightColor = new Color(0.14f, 0.20f, 0.34f);
+            _env.AmbientLightEnergy = 0.22f;
+        }
+        else
+        {
+            float overcastT = Math.Clamp((1.0f - _lastOvercastDim) / 0.66f, 0f, 1f);
+            float daySkyEnergy = Mathf.Lerp(0.45f, 0.56f, overcastT);
+            _env.AmbientLightSource = Godot.Environment.AmbientSource.Sky;
+            _env.AmbientLightSkyContribution = 1.0f;
+            _env.AmbientLightEnergy = Mathf.Lerp(daySkyEnergy, 0.20f, _lastNightFactor);
+        }
+    }
+
+    private void ApplyAtmosphereConfig(AtmosphereQualityConfig atmoCfg)
+    {
+        _tierMaxShadowDistM = atmoCfg.MaxShadowDistM;
+        _env.SsrEnabled = atmoCfg.SsrEnabled;
+        _env.SsrMaxSteps = atmoCfg.SsrMaxSteps;
+        _env.SsaoEnabled = atmoCfg.SsaoEnabled;
+
+        _sun.DirectionalShadowMode = atmoCfg.UseFourSplits
+            ? DirectionalLight3D.ShadowMode.Parallel4Splits
+            : DirectionalLight3D.ShadowMode.Parallel2Splits;
+        _sun.DirectionalShadowBlendSplits = atmoCfg.ShadowBlendSplits;
+        _sun.DirectionalShadowMaxDistance = MathF.Min(CurrentBaked?.Preset.ShadowMaxDistance ?? atmoCfg.MaxShadowDistM, atmoCfg.MaxShadowDistM);
+
+        if (RenderingServer.GetRenderingDevice() is not null)
+        {
+            RenderingServer.DirectionalShadowAtlasSetSize(atmoCfg.ShadowAtlasSize, true);
+            var godotShadowFilter = atmoCfg.ShadowFilterQuality switch
+            {
+                ShadowFilterQualityLevel.SoftVeryLow => RenderingServer.ShadowQuality.SoftVeryLow,
+                ShadowFilterQualityLevel.SoftLow => RenderingServer.ShadowQuality.SoftLow,
+                ShadowFilterQualityLevel.SoftMedium => RenderingServer.ShadowQuality.SoftMedium,
+                _ => RenderingServer.ShadowQuality.SoftHigh
+            };
+            RenderingServer.DirectionalSoftShadowFilterSetQuality(godotShadowFilter);
+            var godotSsaoQuality = atmoCfg.SsaoQuality switch
+            {
+                SsaoQualityLevel.VeryLow => RenderingServer.EnvironmentSsaoQuality.VeryLow,
+                SsaoQualityLevel.Low => RenderingServer.EnvironmentSsaoQuality.Low,
+                SsaoQualityLevel.Medium => RenderingServer.EnvironmentSsaoQuality.Medium,
+                _ => RenderingServer.EnvironmentSsaoQuality.High
+            };
+            RenderingServer.EnvironmentSetSsaoQuality(godotSsaoQuality, true, 0.5f, atmoCfg.SsaoBlurPasses, 50f, 220f);
         }
     }
 

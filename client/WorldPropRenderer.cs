@@ -45,6 +45,7 @@ public partial class WorldPropRenderer : Node3D
     private StandardMaterial3D? _opaqueVertexMat;
     private StandardMaterial3D? _lanternMat;
     private StandardMaterial3D? _glassMat;
+    private WorldLodBudget _lodBudget = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
     private bool _assetsBuilt;
 
     private Vector3 _lastCamPos = new(float.NaN, float.NaN, float.NaN);
@@ -58,6 +59,18 @@ public partial class WorldPropRenderer : Node3D
         _glassMat is not null &&
         _glassMat.Transparency == BaseMaterial3D.TransparencyEnum.Alpha &&
         _batches[7]?.MultiMesh?.Mesh is not null;
+
+    public void ApplyGraphicsSettings(GraphicsSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _lodBudget = GraphicsSettings.GetWorldLodBudget(settings.TerrainQuality);
+        if (_assetsBuilt && _batches[2]?.Instance is { } shelterInst)
+        {
+            shelterInst.CastShadow = _lodBudget.ShelterShadow
+                ? GeometryInstance3D.ShadowCastingSetting.On
+                : GeometryInstance3D.ShadowCastingSetting.Off;
+        }
+    }
 
     public void Invalidate()
     {
@@ -174,7 +187,7 @@ public partial class WorldPropRenderer : Node3D
 
         _batches[0] = CreateBatch("Prop_VineTrellises", BuildVineTrellisMesh(), _opaqueVertexMat, useCustom: false, shadows: false);
         _batches[1] = CreateBatch("Prop_LaPosteMailboxes", BuildMailboxMesh(), _opaqueVertexMat, useCustom: false, shadows: false);
-        _batches[2] = CreateBatch("Prop_PostAutoShelters", BuildShelterMesh(), _opaqueVertexMat, useCustom: false, shadows: true);
+        _batches[2] = CreateBatch("Prop_PostAutoShelters", BuildShelterMesh(), _opaqueVertexMat, useCustom: false, shadows: _lodBudget.ShelterShadow);
         _batches[3] = CreateBatch("Prop_StreetLanterns", BuildLanternMesh(), _lanternMat, useCustom: false, shadows: false);
         _batches[4] = CreateBatch("Prop_ValaisFlags13", BuildFlagClothMesh(2.4f, 1.6f, 4.75f), valaisMat, useCustom: true, shadows: false);
         _batches[5] = CreateBatch("Prop_SionFlags2", BuildFlagClothMesh(2.4f, 1.6f, 4.75f), sionMat, useCustom: true, shadows: false);

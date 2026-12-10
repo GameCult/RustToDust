@@ -13,7 +13,7 @@ public sealed class GraphicsSettingsTests
         var settings = new GraphicsSettings();
         Assert.Equal(VfxResolutionScale.Half, settings.VfxResolution);
         Assert.Equal(VolumetricSamples.Medium, settings.VolumetricSamples);
-        Assert.Equal(SdfgiQuality.Balanced, settings.SdfgiQuality);
+        Assert.Equal(SdfgiQuality.Off, settings.SdfgiQuality);
         Assert.True(settings.BorderlessFullscreen);
         Assert.True(settings.VolumetricCloudsEnabled);
         Assert.Equal(TerrainQuality.High, settings.TerrainQuality);
@@ -21,7 +21,7 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(0.50f, GraphicsSettings.GetResolutionScaleFactor(settings.VfxResolution));
         Assert.Equal((10, 15), GraphicsSettings.GetVolumetricStepBudget(settings.VolumetricSamples));
         var sdfgi = GraphicsSettings.GetSdfgiConfig(settings.SdfgiQuality);
-        Assert.True(sdfgi.Enabled);
+        Assert.False(sdfgi.Enabled);
         Assert.Equal(0.8f, sdfgi.MinCellSize);
         Assert.Equal(3, sdfgi.Cascades);
         Assert.True(sdfgi.HalfResolution);
@@ -50,7 +50,7 @@ public sealed class GraphicsSettingsTests
             var missingLoaded = GraphicsSettings.Load(missingPath);
             Assert.Equal(VfxResolutionScale.Half, missingLoaded.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, missingLoaded.VolumetricSamples);
-            Assert.Equal(SdfgiQuality.Balanced, missingLoaded.SdfgiQuality);
+            Assert.Equal(SdfgiQuality.Off, missingLoaded.SdfgiQuality);
             Assert.True(missingLoaded.BorderlessFullscreen);
 
             string corruptPath = Path.Combine(tempDir, "corrupt.json");
@@ -58,7 +58,7 @@ public sealed class GraphicsSettingsTests
             var corruptLoaded = GraphicsSettings.Load(corruptPath);
             Assert.Equal(VfxResolutionScale.Half, corruptLoaded.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, corruptLoaded.VolumetricSamples);
-            Assert.Equal(SdfgiQuality.Balanced, corruptLoaded.SdfgiQuality);
+            Assert.Equal(SdfgiQuality.Off, corruptLoaded.SdfgiQuality);
             Assert.True(corruptLoaded.BorderlessFullscreen);
 
             // ResetToDefaults(persist: true) must unconditionally rewrite a corrupt file even when memory equals defaults
@@ -69,14 +69,14 @@ public sealed class GraphicsSettingsTests
             Assert.True(repaired.LoadFromJson(repairedJson));
             Assert.Equal(VfxResolutionScale.Half, repaired.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, repaired.VolumetricSamples);
-            Assert.Equal(SdfgiQuality.Balanced, repaired.SdfgiQuality);
+            Assert.Equal(SdfgiQuality.Off, repaired.SdfgiQuality);
             Assert.True(repaired.BorderlessFullscreen);
 
             var outOfRange = new GraphicsSettings();
             Assert.True(outOfRange.LoadFromJson("""{"vfxResolutionScale":99,"volumetricSamples":42,"sdfgiQuality":77,"terrainQuality":99,"borderlessFullscreen":false}"""));
             Assert.Equal(VfxResolutionScale.Half, outOfRange.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, outOfRange.VolumetricSamples);
-            Assert.Equal(SdfgiQuality.Balanced, outOfRange.SdfgiQuality);
+            Assert.Equal(SdfgiQuality.Off, outOfRange.SdfgiQuality);
             Assert.Equal(TerrainQuality.High, outOfRange.TerrainQuality);
             Assert.False(outOfRange.BorderlessFullscreen);
 
@@ -140,7 +140,7 @@ public sealed class GraphicsSettingsTests
             var afterReset = GraphicsSettings.Load(path);
             Assert.Equal(VfxResolutionScale.Half, afterReset.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, afterReset.VolumetricSamples);
-            Assert.Equal(SdfgiQuality.Balanced, afterReset.SdfgiQuality);
+            Assert.Equal(SdfgiQuality.Off, afterReset.SdfgiQuality);
             Assert.True(afterReset.BorderlessFullscreen);
             Assert.True(afterReset.VolumetricCloudsEnabled);
             Assert.Equal(TerrainQuality.High, afterReset.TerrainQuality);
@@ -209,5 +209,95 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(1.20f, tUltra.GroundCoverDensityScale);
         Assert.Equal(210f, tUltra.GroundCoverRing1MaxRadiusM);
         Assert.Equal(720f, tUltra.GroundCoverRing2MaxRadiusM);
+
+        var aMed = GraphicsSettings.GetAtmosphereQualityConfig(TerrainQuality.Medium);
+        Assert.Equal(2048, aMed.ShadowAtlasSize);
+        Assert.Equal(ShadowFilterQualityLevel.SoftLow, aMed.ShadowFilterQuality);
+        Assert.False(aMed.ShadowBlendSplits);
+        Assert.False(aMed.UseFourSplits);
+        Assert.Equal(220f, aMed.MaxShadowDistM);
+        Assert.False(aMed.SsrEnabled);
+        Assert.False(aMed.SsaoEnabled);
+
+        var aHigh = GraphicsSettings.GetAtmosphereQualityConfig(TerrainQuality.High);
+        Assert.Equal(2048, aHigh.ShadowAtlasSize);
+        Assert.Equal(ShadowFilterQualityLevel.SoftLow, aHigh.ShadowFilterQuality);
+        Assert.False(aHigh.ShadowBlendSplits);
+        Assert.True(aHigh.UseFourSplits);
+        Assert.Equal(280f, aHigh.MaxShadowDistM);
+        Assert.False(aHigh.SsrEnabled);
+        Assert.False(aHigh.SsaoEnabled);
+        Assert.Equal(SsaoQualityLevel.VeryLow, aHigh.SsaoQuality);
+        Assert.Equal(1, aHigh.SsaoBlurPasses);
+
+        var aUltra = GraphicsSettings.GetAtmosphereQualityConfig(TerrainQuality.Ultra);
+        Assert.Equal(4096, aUltra.ShadowAtlasSize);
+        Assert.Equal(ShadowFilterQualityLevel.SoftHigh, aUltra.ShadowFilterQuality);
+        Assert.True(aUltra.ShadowBlendSplits);
+        Assert.True(aUltra.UseFourSplits);
+        Assert.Equal(320f, aUltra.MaxShadowDistM);
+        Assert.True(aUltra.SsrEnabled);
+        Assert.Equal(32, aUltra.SsrMaxSteps);
+        Assert.True(aUltra.SsaoEnabled);
+        Assert.Equal(SsaoQualityLevel.Medium, aUltra.SsaoQuality);
+        Assert.Equal(2, aUltra.SsaoBlurPasses);
+
+        var wMed = GraphicsSettings.GetWorldLodBudget(TerrainQuality.Medium);
+        Assert.Equal(280f, wMed.CityLod1M);
+        Assert.Equal(1200f, wMed.CityCullM);
+        Assert.Equal(100f, wMed.CityShadowM);
+        Assert.Equal(0f, wMed.CityArticulationM);
+        Assert.False(wMed.CityArticulationShadow);
+        Assert.False(wMed.ShelterShadow);
+        Assert.Equal(20f, wMed.TreeLod0M);
+        Assert.False(wMed.TreeLod0Shadow);
+        Assert.False(wMed.TreeCharredShadow);
+        Assert.Equal(45f, wMed.VehicleFarLodM);
+        Assert.Equal(75f, wMed.VehicleShadowM);
+
+        var wHigh = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
+        Assert.Equal(340f, wHigh.CityLod1M);
+        Assert.Equal(1350f, wHigh.CityCullM);
+        Assert.Equal(140f, wHigh.CityShadowM);
+        Assert.Equal(85f, wHigh.CityArticulationM);
+        Assert.False(wHigh.CityArticulationShadow);
+        Assert.False(wHigh.ShelterShadow);
+        Assert.Equal(24f, wHigh.TreeLod0M);
+        Assert.False(wHigh.TreeLod0Shadow);
+        Assert.False(wHigh.TreeCharredShadow);
+        Assert.Equal(60f, wHigh.TreeLod1M);
+        Assert.Equal(170f, wHigh.TreeLod2M);
+        Assert.Equal(2000f, wHigh.TreeImpostorM);
+        Assert.Equal(52f, wHigh.VehicleFarLodM);
+        Assert.Equal(48f, wHigh.VehicleFarHysteresisM);
+        Assert.Equal(85f, wHigh.VehicleShadowM);
+
+        var wUltra = GraphicsSettings.GetWorldLodBudget(TerrainQuality.Ultra);
+        Assert.Equal(450f, wUltra.CityLod1M);
+        Assert.Equal(1550f, wUltra.CityCullM);
+        Assert.Equal(180f, wUltra.CityShadowM);
+        Assert.Equal(240f, wUltra.CityArticulationM);
+        Assert.True(wUltra.CityArticulationShadow);
+        Assert.True(wUltra.ShelterShadow);
+        Assert.Equal(28f, wUltra.TreeLod0M);
+        Assert.True(wUltra.TreeLod0Shadow);
+        Assert.True(wUltra.TreeCharredShadow);
+        Assert.Equal(76f, wUltra.TreeLod1M);
+        Assert.Equal(230f, wUltra.TreeLod2M);
+        Assert.Equal(2200f, wUltra.TreeImpostorM);
+        Assert.Equal(68f, wUltra.VehicleFarLodM);
+        Assert.Equal(120f, wUltra.VehicleShadowM);
+
+        Assert.True(wMed.CityLod1M <= wHigh.CityLod1M && wHigh.CityLod1M <= wUltra.CityLod1M);
+        Assert.True(wMed.CityCullM <= wHigh.CityCullM && wHigh.CityCullM <= wUltra.CityCullM);
+        Assert.True(wMed.CityShadowM <= wHigh.CityShadowM && wHigh.CityShadowM <= wUltra.CityShadowM);
+        Assert.True(wMed.CityArticulationM <= wHigh.CityArticulationM && wHigh.CityArticulationM <= wUltra.CityArticulationM);
+        Assert.True(wMed.TreeLod0M <= wHigh.TreeLod0M && wHigh.TreeLod0M <= wUltra.TreeLod0M);
+        Assert.True(wMed.TreeLod1M <= wHigh.TreeLod1M && wHigh.TreeLod1M <= wUltra.TreeLod1M);
+        Assert.True(wMed.TreeLod2M <= wHigh.TreeLod2M && wHigh.TreeLod2M <= wUltra.TreeLod2M);
+        Assert.True(wMed.TreeImpostorM <= wHigh.TreeImpostorM && wHigh.TreeImpostorM <= wUltra.TreeImpostorM);
+        Assert.True(wMed.VehicleFarLodM <= wHigh.VehicleFarLodM && wHigh.VehicleFarLodM <= wUltra.VehicleFarLodM);
+        Assert.True(wMed.VehicleFarHysteresisM <= wHigh.VehicleFarHysteresisM && wHigh.VehicleFarHysteresisM <= wUltra.VehicleFarHysteresisM);
+        Assert.True(wMed.VehicleShadowM <= wHigh.VehicleShadowM && wHigh.VehicleShadowM <= wUltra.VehicleShadowM);
     }
 }

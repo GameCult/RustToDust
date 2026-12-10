@@ -16,15 +16,18 @@ namespace RustToDust.Client;
 /// </summary>
 public partial class FoliageRenderer : Node3D
 {
-    public const float Lod0MaxDistanceM = 28f;
-    public const float Lod1MaxDistanceM = 76f;
-    public const float Lod2MaxDistanceM = 230f;
-    public const float ImpostorMaxDistanceM = 2200f;
-    public const float StumpMaxDistanceM = 230f;
     private const float RebuildMoveThresholdSq = 8.0f * 8.0f;
     private const float RebuildTurnCosThreshold = 0.866f; // ~30 degrees
     private const float FrustumCullMinDistSq = 48.0f * 48.0f;
     private const float FrustumRearConeCosSq = 0.22f * 0.22f; // cull rear ~155 deg cone behind camera
+
+    private TerrainQuality _terrainQuality = TerrainQuality.High;
+    private WorldLodBudget _lodBudget = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
+    private float Lod0MaxDistanceM => _lodBudget.TreeLod0M;
+    private float Lod1MaxDistanceM => _lodBudget.TreeLod1M;
+    private float Lod2MaxDistanceM => _lodBudget.TreeLod2M;
+    private float ImpostorMaxDistanceM => _lodBudget.TreeImpostorM;
+    private float StumpMaxDistanceM => _lodBudget.TreeLod2M;
 
     private sealed class TreeArchetype
     {
@@ -90,6 +93,38 @@ public partial class FoliageRenderer : Node3D
     private bool _lastCamConeActive;
     private bool _assetsLoaded;
     private bool _assetsLoadAttempted;
+
+    public void ApplyGraphicsSettings(GraphicsSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _terrainQuality = settings.TerrainQuality;
+        _lodBudget = GraphicsSettings.GetWorldLodBudget(settings.TerrainQuality);
+        float backlightStrength = _terrainQuality == TerrainQuality.Ultra ? 1.0f : 0.0f;
+        var lod0Shadow = _lodBudget.TreeLod0Shadow
+            ? GeometryInstance3D.ShadowCastingSetting.On
+            : GeometryInstance3D.ShadowCastingSetting.Off;
+        var charredShadow = _lodBudget.TreeCharredShadow
+            ? GeometryInstance3D.ShadowCastingSetting.On
+            : GeometryInstance3D.ShadowCastingSetting.Off;
+        for (int i = 0; i < _archetypes.Count; i++)
+        {
+            var arch = _archetypes[i];
+            arch.LeafMaterial.SetShaderParameter("backlight_strength", backlightStrength);
+            arch.ImpostorMaterial?.SetShaderParameter("backlight_strength", backlightStrength);
+            arch.BucketLod0.Instance.CastShadow = lod0Shadow;
+            arch.BucketLod0.Instance.VisibilityRangeEnd = Lod0MaxDistanceM + 8f;
+            if (arch.BucketLod1 is not null) arch.BucketLod1.Instance.VisibilityRangeEnd = Lod1MaxDistanceM + 10f;
+            if (arch.BucketLod2 is not null) arch.BucketLod2.Instance.VisibilityRangeEnd = Lod2MaxDistanceM + 12f;
+            if (arch.BucketImpostor is not null) arch.BucketImpostor.Instance.VisibilityRangeEnd = ImpostorMaxDistanceM + 20f;
+            if (arch.BucketStump is not null) arch.BucketStump.Instance.VisibilityRangeEnd = StumpMaxDistanceM + 10f;
+            if (arch.BucketCharred is not null)
+            {
+                arch.BucketCharred.Instance.CastShadow = charredShadow;
+                arch.BucketCharred.Instance.VisibilityRangeEnd = Lod2MaxDistanceM + 12f;
+            }
+        }
+        Invalidate();
+    }
 
     public bool IsBuilt => _assetsLoaded && _boundCatalog is not null;
     public int ArchetypeCount => _archetypes.Count;
@@ -482,6 +517,7 @@ public partial class FoliageRenderer : Node3D
             leafMat.SetShaderParameter("albedo", leafTint);
             leafMat.SetShaderParameter("albedo_texture", leafTex);
             leafMat.SetShaderParameter("backlight", backlightCol);
+            leafMat.SetShaderParameter("backlight_strength", _terrainQuality == TerrainQuality.Ultra ? 1.0f : 0.0f);
             leafMat.SetShaderParameter("leaf_albedo_gain", 1.0f);
             leafMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
             leafMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
@@ -524,6 +560,7 @@ public partial class FoliageRenderer : Node3D
             impMat.SetShaderParameter("scale", impScale);
             impMat.SetShaderParameter("position_offset", new Vector3(0f, impOffsetY, 0f));
             impMat.SetShaderParameter("backlight", backlightCol);
+            impMat.SetShaderParameter("backlight_strength", _terrainQuality == TerrainQuality.Ultra ? 1.0f : 0.0f);
             impMat.SetShaderParameter("albedo_gain", 1.0f);
             impMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
             impMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
@@ -552,14 +589,14 @@ public partial class FoliageRenderer : Node3D
                 LeafTint = leafTint
             };
 
-            arch.BucketLod0 = CreateBucket($"{slug}_LOD0", arch.Lod0, castShadows: true, visibilityEndM: Lod0MaxDistanceM + 8f);
+            arch.BucketLod0 = CreateBucket($"{slug}_LOD0", arch.Lod0, castShadows: _lodBudget.TreeLod0Shadow, visibilityEndM: Lod0MaxDistanceM + 8f);
             if (variant == 0 || variant == 2)
             {
                 arch.BucketLod1 = CreateBucket($"{slug}_LOD1", arch.Lod1, castShadows: false, visibilityEndM: Lod1MaxDistanceM + 10f);
                 arch.BucketLod2 = CreateBucket($"{slug}_LOD2", arch.Lod2, castShadows: false, visibilityEndM: Lod2MaxDistanceM + 12f);
                 arch.BucketImpostor = CreateBucket($"{slug}_Impostor", arch.ImpostorQuad, castShadows: false, visibilityEndM: ImpostorMaxDistanceM + 20f);
                 arch.BucketStump = CreateBucket($"{slug}_Stump", arch.SnappedStump, castShadows: false, visibilityEndM: StumpMaxDistanceM + 10f);
-                arch.BucketCharred = CreateBucket($"{slug}_Charred", arch.CharredSkeleton, castShadows: true, visibilityEndM: Lod2MaxDistanceM + 12f);
+                arch.BucketCharred = CreateBucket($"{slug}_Charred", arch.CharredSkeleton, castShadows: _lodBudget.TreeCharredShadow, visibilityEndM: Lod2MaxDistanceM + 12f);
             }
 
             int idx = _archetypes.Count;
@@ -669,11 +706,11 @@ public partial class FoliageRenderer : Node3D
             arch.BucketCharred?.Indices.Clear();
         }
 
-        const float lod0Sq = Lod0MaxDistanceM * Lod0MaxDistanceM;
-        const float lod1Sq = Lod1MaxDistanceM * Lod1MaxDistanceM;
-        const float lod2Sq = Lod2MaxDistanceM * Lod2MaxDistanceM;
-        const float impSq = ImpostorMaxDistanceM * ImpostorMaxDistanceM;
-        const float stumpSq = StumpMaxDistanceM * StumpMaxDistanceM;
+        float lod0Sq = Lod0MaxDistanceM * Lod0MaxDistanceM;
+        float lod1Sq = Lod1MaxDistanceM * Lod1MaxDistanceM;
+        float lod2Sq = Lod2MaxDistanceM * Lod2MaxDistanceM;
+        float impSq = ImpostorMaxDistanceM * ImpostorMaxDistanceM;
+        float stumpSq = StumpMaxDistanceM * StumpMaxDistanceM;
         bool cullCone = camFwdXz.HasValue;
         Vector2 fwd = camFwdXz ?? default;
 

@@ -189,23 +189,21 @@ void main() {
     vec3 worldPos = vec3(0.0);
     bool hasWorldPos = false;
 
-    if (centerDepth > 0.0 && farFogDensity > 1e-5 && farFogStrength > 0.002) {
+    if (centerDepth > 0.0 && dFull > 321.0 && farFogDensity > 1e-5 && farFogStrength > 0.002) {
         vec3 ro = u_frame.camPosTime.xyz;
         worldPos = reconstructWorldPos(fullUv, centerDepth);
         hasWorldPos = true;
         vec3 delta = worldPos - ro;
         float tScene = min(length(delta), 24576.0);
-        if (tScene > 321.0) {
-            vec3 rd = delta / max(1e-4, length(delta));
-            float rawT = evalAnalyticalHeightFog(
-                ro,
-                rd,
-                tScene,
-                farFogDensity,
-                u_frame.weatherFogParams.x,
-                u_frame.weatherFogParams.y);
-            farFogT = mix(1.0, rawT, farFogStrength);
-        }
+        vec3 rd = delta / max(1e-4, length(delta));
+        float rawT = evalAnalyticalHeightFog(
+            ro,
+            rd,
+            tScene,
+            farFogDensity,
+            u_frame.weatherFogParams.x,
+            u_frame.weatherFogParams.y);
+        farFogT = mix(1.0, rawT, farFogStrength);
     }
 
     // (b) Option A: Screen-space depth-normal sun modulation (combat MBOIT smoke + Nubis cloud ground shadows)
@@ -231,31 +229,27 @@ void main() {
         }
 
         combinedShadowT = min(smokeT, cloudT);
-        if (combinedShadowT < 0.998) {
-            ivec2 pxR = min(px + ivec2(1, 0), fullRes - ivec2(1));
-            ivec2 pxL = max(px - ivec2(1, 0), ivec2(0));
-            ivec2 pxD = min(px + ivec2(0, 1), fullRes - ivec2(1));
-            ivec2 pxU = max(px - ivec2(0, 1), ivec2(0));
+        if (combinedShadowT < 0.985) {
+            if (dFull <= 1400.0) {
+                ivec2 pxR = min(px + ivec2(1, 0), fullRes - ivec2(1));
+                ivec2 pxD = min(px + ivec2(0, 1), fullRes - ivec2(1));
 
-            float dR = texelFetch(u_depthTex, pxR, 0).r;
-            float dL = texelFetch(u_depthTex, pxL, 0).r;
-            float dD = texelFetch(u_depthTex, pxD, 0).r;
-            float dU = texelFetch(u_depthTex, pxU, 0).r;
+                float dR = texelFetch(u_depthTex, pxR, 0).r;
+                float dD = texelFetch(u_depthTex, pxD, 0).r;
 
-            vec3 pX = (abs(dR - centerDepth) <= abs(centerDepth - dL))
-                ? (reconstructWorldPos((vec2(pxR) + 0.5) / vec2(fullRes), dR) - worldPos)
-                : (worldPos - reconstructWorldPos((vec2(pxL) + 0.5) / vec2(fullRes), dL));
-            vec3 pY = (abs(dD - centerDepth) <= abs(centerDepth - dU))
-                ? (reconstructWorldPos((vec2(pxD) + 0.5) / vec2(fullRes), dD) - worldPos)
-                : (worldPos - reconstructWorldPos((vec2(pxU) + 0.5) / vec2(fullRes), dU));
+                vec3 pX = reconstructWorldPos((vec2(pxR) + 0.5) / vec2(fullRes), dR) - worldPos;
+                vec3 pY = reconstructWorldPos((vec2(pxD) + 0.5) / vec2(fullRes), dD) - worldPos;
 
-            vec3 nRaw = cross(pY, pX);
-            float nLen2 = dot(nRaw, nRaw);
-            vec3 worldNormal = nLen2 > 1e-12 ? nRaw * inversesqrt(nLen2) : vec3(0.0, 1.0, 0.0);
-            if (dot(worldNormal, worldPos - u_frame.camPosTime.xyz) > 0.0) {
-                worldNormal = -worldNormal;
+                vec3 nRaw = cross(pY, pX);
+                float nLen2 = dot(nRaw, nRaw);
+                vec3 worldNormal = nLen2 > 1e-12 ? nRaw * inversesqrt(nLen2) : vec3(0.0, 1.0, 0.0);
+                if (dot(worldNormal, worldPos - u_frame.camPosTime.xyz) > 0.0) {
+                    worldNormal = -worldNormal;
+                }
+                sunFacing = smoothstep(-0.18, 0.42, dot(worldNormal, u_frame.sunDirIntensity.xyz));
+            } else {
+                sunFacing = 0.75;
             }
-            sunFacing = smoothstep(-0.18, 0.42, dot(worldNormal, u_frame.sunDirIntensity.xyz));
         }
     }
 
@@ -265,7 +259,7 @@ void main() {
     if (cloudsEnabled) {
         ivec2 cloudSize = ivec2(u_frame.cloudGridParams.xy);
         cloud = textureLod(u_cloudHistTex, fullUv, 0.0);
-        if (cloud.a < 0.999 || dot(cloud.rgb, cloud.rgb) > 1e-7) {
+        if (cloud.a < 0.995 || dot(cloud.rgb, cloud.rgb) > 1e-5) {
             if (centerDepth <= 0.0) {
                 hasCloud = true;
             } else {
@@ -283,31 +277,41 @@ void main() {
         }
     }
 
-    // (d) Crepuscular Godrays (3x3 depth-aware bilateral upsample)
+    // (d) Crepuscular Godrays (fast bilinear on smooth sky/terrain, 3x3 bilateral on depth edges)
     vec3 godray = vec3(0.0);
     bool hasGodray = false;
     if (godraysEnabled) {
-        ivec2 raySize = (fullRes + ivec2(3)) / 4;
-        vec2 scaleToRay = vec2(raySize) / vec2(fullRes);
-        vec2 rayCoord = (vec2(px) + 0.5) * scaleToRay - 0.5;
-        ivec2 baseRay = clamp(ivec2(round(rayCoord)), ivec2(0), raySize - ivec2(1));
+        float dR = texelFetch(u_depthTex, min(px + ivec2(3, 0), fullRes - ivec2(1)), 0).r;
+        float dL = texelFetch(u_depthTex, max(px - ivec2(3, 0), ivec2(0)), 0).r;
+        float dD = texelFetch(u_depthTex, min(px + ivec2(0, 3), fullRes - ivec2(1)), 0).r;
+        float dU = texelFetch(u_depthTex, max(px - ivec2(0, 3), ivec2(0)), 0).r;
+        bool skySmooth = (centerDepth <= 0.0 && dR <= 0.0 && dL <= 0.0 && dD <= 0.0 && dU <= 0.0);
+        float maxEdge = max(max(abs(dR - centerDepth), abs(dL - centerDepth)), max(abs(dD - centerDepth), abs(dU - centerDepth))) / max(centerDepth, 0.0025);
+        if (skySmooth || (centerDepth > 0.0 && maxEdge < 0.015)) {
+            godray = textureLod(u_godrayTex, fullUv, 0.0).rgb;
+        } else {
+            ivec2 raySize = (fullRes + ivec2(3)) / 4;
+            vec2 scaleToRay = vec2(raySize) / vec2(fullRes);
+            vec2 rayCoord = (vec2(px) + 0.5) * scaleToRay - 0.5;
+            ivec2 baseRay = clamp(ivec2(round(rayCoord)), ivec2(0), raySize - ivec2(1));
 
-        vec3 accumRay = vec3(0.0);
-        float wRaySum = 0.0;
-        for (int oy = -1; oy <= 1; ++oy) {
-            for (int ox = -1; ox <= 1; ++ox) {
-                ivec2 sp = clamp(baseRay + ivec2(ox, oy), ivec2(0), raySize - ivec2(1));
-                ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToRay - 0.5)), ivec2(0), fullRes - ivec2(1));
-                float tapD = texelFetch(u_depthTex, fullTap, 0).r;
-                float dDiff = abs(tapD - centerDepth) / max(centerDepth, 1e-4);
-                float depthW = (centerDepth <= 0.0 && tapD <= 0.0) ? 1.0 : exp(-dDiff * 36.0);
-                float gaussW = (ox == 0 && oy == 0) ? 0.25 : ((abs(ox) + abs(oy) == 1) ? 0.125 : 0.0625);
-                float w = depthW * gaussW;
-                accumRay += texelFetch(u_godrayTex, sp, 0).rgb * w;
-                wRaySum += w;
+            vec3 accumRay = vec3(0.0);
+            float wRaySum = 0.0;
+            for (int oy = -1; oy <= 1; ++oy) {
+                for (int ox = -1; ox <= 1; ++ox) {
+                    ivec2 sp = clamp(baseRay + ivec2(ox, oy), ivec2(0), raySize - ivec2(1));
+                    ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToRay - 0.5)), ivec2(0), fullRes - ivec2(1));
+                    float tapD = texelFetch(u_depthTex, fullTap, 0).r;
+                    float dDiff = abs(tapD - centerDepth) / max(centerDepth, 1e-4);
+                    float depthW = (centerDepth <= 0.0 && tapD <= 0.0) ? 1.0 : exp(-dDiff * 36.0);
+                    float gaussW = (ox == 0 && oy == 0) ? 0.25 : ((abs(ox) + abs(oy) == 1) ? 0.125 : 0.0625);
+                    float w = depthW * gaussW;
+                    accumRay += texelFetch(u_godrayTex, sp, 0).rgb * w;
+                    wRaySum += w;
+                }
             }
+            godray = wRaySum > 1e-5 ? (accumRay / wRaySum) : texelFetch(u_godrayTex, baseRay, 0).rgb;
         }
-        godray = wRaySum > 1e-5 ? (accumRay / wRaySum) : texelFetch(u_godrayTex, baseRay, 0).rgb;
         hasGodray = dot(godray, godray) > 1e-7;
     }
 
@@ -343,29 +347,50 @@ void main() {
             }
 
             if (anyCount != 0u) {
-                float dFullLin = linearizeReverseZ(centerDepth);
-                vec4 accum = vec4(0.0);
-                float wSum = 0.0;
-                float minMarchDepth = 1e9;
+                float vDR = texelFetch(u_depthTex, min(px + ivec2(2, 0), fullRes - ivec2(1)), 0).r;
+                float vDL = texelFetch(u_depthTex, max(px - ivec2(2, 0), ivec2(0)), 0).r;
+                float vDD = texelFetch(u_depthTex, min(px + ivec2(0, 2), fullRes - ivec2(1)), 0).r;
+                float vDU = texelFetch(u_depthTex, max(px - ivec2(0, 2), ivec2(0)), 0).r;
+                bool volSkySmooth = (centerDepth <= 0.0 && vDR <= 0.0 && vDL <= 0.0 && vDD <= 0.0 && vDU <= 0.0);
+                float volMaxEdge = max(max(abs(vDR - centerDepth), abs(vDL - centerDepth)), max(abs(vDD - centerDepth), abs(vDU - centerDepth))) / max(centerDepth, 0.0025);
+                if (volSkySmooth) {
+                    ivec2 mMax = marchRes - ivec2(1);
+                    vol = texelFetch(u_halfVolTex, baseHalf, 0) * 0.25
+                        + (texelFetch(u_halfVolTex, clamp(baseHalf + ivec2(-1, 0), ivec2(0), mMax), 0)
+                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2( 1, 0), ivec2(0), mMax), 0)
+                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2( 0,-1), ivec2(0), mMax), 0)
+                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2( 0, 1), ivec2(0), mMax), 0)) * 0.125
+                        + (texelFetch(u_halfVolTex, clamp(baseHalf + ivec2(-1,-1), ivec2(0), mMax), 0)
+                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2( 1,-1), ivec2(0), mMax), 0)
+                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2(-1, 1), ivec2(0), mMax), 0)
+                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2( 1, 1), ivec2(0), mMax), 0)) * 0.0625;
+                } else if (centerDepth > 0.0 && volMaxEdge < 0.015) {
+                    vol = textureLod(u_halfVolTex, fullUv, 0.0);
+                } else {
+                    float dFullLin = linearizeReverseZ(centerDepth);
+                    vec4 accum = vec4(0.0);
+                    float wSum = 0.0;
+                    float minMarchDepth = 1e9;
 
-                for (int oy = -1; oy <= 1; ++oy) {
-                    for (int ox = -1; ox <= 1; ++ox) {
-                        ivec2 sp = clamp(baseHalf + ivec2(ox, oy), ivec2(0), marchRes - ivec2(1));
-                        ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToMarch - 0.5)), ivec2(0), fullRes - ivec2(1));
-                        float halfD = texelFetch(u_depthTex, fullTap, 0).r;
-                        minMarchDepth = min(minMarchDepth, linearizeReverseZ(halfD));
-                        float dDiff = abs(halfD - centerDepth) / max(centerDepth, 1e-4);
-                        float depthW = exp(-dDiff * 48.0);
-                        float gaussW = (ox == 0 && oy == 0) ? 0.25 : ((abs(ox) + abs(oy) == 1) ? 0.125 : 0.0625);
-                        float w = depthW * gaussW;
-                        accum += texelFetch(u_halfVolTex, sp, 0) * w;
-                        wSum += w;
+                    for (int oy = -1; oy <= 1; ++oy) {
+                        for (int ox = -1; ox <= 1; ++ox) {
+                            ivec2 sp = clamp(baseHalf + ivec2(ox, oy), ivec2(0), marchRes - ivec2(1));
+                            ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToMarch - 0.5)), ivec2(0), fullRes - ivec2(1));
+                            float halfD = texelFetch(u_depthTex, fullTap, 0).r;
+                            minMarchDepth = min(minMarchDepth, linearizeReverseZ(halfD));
+                            float dDiff = abs(halfD - centerDepth) / max(centerDepth, 1e-4);
+                            float depthW = exp(-dDiff * 48.0);
+                            float gaussW = (ox == 0 && oy == 0) ? 0.25 : ((abs(ox) + abs(oy) == 1) ? 0.125 : 0.0625);
+                            float w = depthW * gaussW;
+                            accum += texelFetch(u_halfVolTex, sp, 0) * w;
+                            wSum += w;
+                        }
                     }
-                }
 
-                // Thin foreground occluder strictly in front of all 3x3 taps: preserve crisp edge
-                if (!(wSum < 1e-3 && dFullLin < minMarchDepth * 0.92)) {
-                    vol = (wSum > 1e-5) ? (accum / wSum) : texelFetch(u_halfVolTex, baseHalf, 0);
+                    // Thin foreground occluder strictly in front of all 3x3 taps: preserve crisp edge
+                    if (!(wSum < 1e-3 && dFullLin < minMarchDepth * 0.92)) {
+                        vol = (wSum > 1e-5) ? (accum / wSum) : texelFetch(u_halfVolTex, baseHalf, 0);
+                    }
                 }
             }
         }

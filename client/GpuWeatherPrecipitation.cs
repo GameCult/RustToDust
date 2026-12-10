@@ -37,6 +37,18 @@ public partial class GpuWeatherPrecipitation : Node3D
     private SionCityDestructionState? _lastCityRef;
     private readonly int[] _lastCityTileVers = new int[SionCityCatalog.TileCount];
     private Func<float, float, float?>? _shelterOverride;
+    private float _densityTierScale = 1.0f;
+
+    public void ApplyGraphicsSettings(GraphicsSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _densityTierScale = settings.TerrainQuality switch
+        {
+            TerrainQuality.Medium => 0.35f,
+            TerrainQuality.High => 0.65f,
+            _ => 1.00f
+        };
+    }
 
     public GpuParticles3D ParticlesNode => _particles;
     public int ShelterMaskUpdates { get; private set; }
@@ -171,7 +183,7 @@ public partial class GpuWeatherPrecipitation : Node3D
         {
             _particles.Emitting = true;
         }
-        _particles.AmountRatio = Math.Clamp(0.08f + intensity * 0.92f, 0f, 1f);
+        _particles.AmountRatio = Math.Clamp((0.08f + intensity * 0.92f) * _densityTierScale, 0f, 1f);
 
         _processMat.SetShaderParameter("precip_box_center", boxCenter);
         _processMat.SetShaderParameter("precip_wind_xz", windVec);

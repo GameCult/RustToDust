@@ -197,10 +197,15 @@ public partial class ArenaRenderer : Node3D
         _cameraDrones?.SetAtmosphereLighting(_nightFactor, weather);
     }
 
+    private WorldLodBudget _lodBudget = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
+
     public void ApplyGraphicsSettings(GraphicsSettings settings)
     {
+        ArgumentNullException.ThrowIfNull(settings);
+        _lodBudget = GraphicsSettings.GetWorldLodBudget(settings.TerrainQuality);
         _floodlights?.ApplyGraphicsSettings(settings);
         _cameraDrones?.ApplyGraphicsSettings(settings);
+        _gpuSparks?.ApplyGraphicsSettings(settings);
     }
 
     public VehicleVisualInstance? GetContenderVisual(int contenderId) =>
@@ -1253,9 +1258,12 @@ public partial class ArenaRenderer : Node3D
             vis.Visual.Root.Transform = new Transform3D(new Basis(q), pos);
 
             float distSq = hasCam ? pos.DistanceSquaredTo(camPos) : 0f;
-            bool castShadows = !hasCam || c.Id == localId || distSq <= 120f * 120f;
+            float shadowDist = _lodBudget.VehicleShadowM;
+            float farLodDist = _lodBudget.VehicleFarLodM;
+            float farHystDist = _lodBudget.VehicleFarHysteresisM;
+            bool castShadows = !hasCam || c.Id == localId || distSq <= shadowDist * shadowDist;
             bool useStaticLod = hasCam && c.Id != localId && !vis.Visual.HasAnyStrippedCell &&
-                (vis.Visual.IsStaticLod ? distSq > 64f * 64f : distSq > 68f * 68f);
+                (vis.Visual.IsStaticLod ? distSq > farHystDist * farHystDist : distSq > farLodDist * farLodDist);
             vis.Visual.SetLodState(useStaticLod, castShadows);
 
             vis.Visual.SyncMountedGear(c.Grid);
@@ -1368,10 +1376,13 @@ public partial class ArenaRenderer : Node3D
             if (hasCam)
             {
                 float distSq = specPos.DistanceSquaredTo(camPos);
-                castShadows = distSq <= 120f * 120f;
+                float shadowDist = _lodBudget.VehicleShadowM;
+                float farLodDist = _lodBudget.VehicleFarLodM;
+                float farHystDist = _lodBudget.VehicleFarHysteresisM;
+                castShadows = distSq <= shadowDist * shadowDist;
                 if (!vis.Visual.HasAnyStrippedCell)
                 {
-                    useStaticLod = vis.Visual.IsStaticLod ? distSq > 50f * 50f : distSq > 55f * 55f;
+                    useStaticLod = vis.Visual.IsStaticLod ? distSq > farHystDist * farHystDist : distSq > farLodDist * farLodDist;
                 }
             }
             vis.Visual.SetLodState(useStaticLod, castShadows);

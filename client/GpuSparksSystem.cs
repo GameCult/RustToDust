@@ -28,6 +28,20 @@ public partial class GpuSparksSystem : Node3D
     private ShaderMaterial _drawMat = null!;
     private bool _initialized;
     private uint _rng = 0x9E3779B9u;
+    private float _burstScale = 1.0f;
+
+    public void ApplyGraphicsSettings(GraphicsSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _burstScale = settings.TerrainQuality switch
+        {
+            TerrainQuality.Medium => 0.55f,
+            _ => 1.00f
+        };
+    }
+
+    private int ScaleBurstCount(int count) =>
+        count <= 16 || _burstScale >= 0.99f ? count : Math.Max(16, (int)MathF.Round(count * _burstScale));
 
     public int TotalEmittedCount { get; private set; }
     public GpuParticles3D ParticlesNode => _particles;
@@ -103,8 +117,9 @@ public partial class GpuSparksSystem : Node3D
     public void EmitSparkBurst(Vector3 pos, Vector3 normal, int count, Color hdrColor, float speed, float widthM = 0.026f)
     {
         EnsureInitialized();
+        int scaled = ScaleBurstCount(count);
         Vector3 n = normal.LengthSquared() > 1e-4f ? normal.Normalized() : Vector3.Up;
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < scaled; i++)
         {
             Vector3 rand = new(NextSigned(), MathF.Abs(NextSigned()) + 0.28f, NextSigned());
             Vector3 dir = (n * 0.65f + rand).Normalized();
@@ -118,7 +133,8 @@ public partial class GpuSparksSystem : Node3D
     public void EmitEmberBurst(Vector3 pos, int count, Color hdrColor, float spreadSpeed, float widthM = 0.030f)
     {
         EnsureInitialized();
-        for (int i = 0; i < count; i++)
+        int scaled = ScaleBurstCount(count);
+        for (int i = 0; i < scaled; i++)
         {
             Vector3 vel = new(NextSigned() * spreadSpeed, 2.5f + NextFloat() * 5.5f, NextSigned() * spreadSpeed);
             float life = 0.90f + NextFloat() * 1.25f;
@@ -129,8 +145,9 @@ public partial class GpuSparksSystem : Node3D
     public void EmitDustMotes(Vector3 pos, Vector3 normal, int count, Color dustColor, float speed, float widthM = 0.065f)
     {
         EnsureInitialized();
+        int scaled = ScaleBurstCount(count);
         Vector3 n = normal.LengthSquared() > 1e-4f ? normal.Normalized() : Vector3.Up;
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < scaled; i++)
         {
             float ang = NextFloat() * MathF.Tau;
             float spd = speed * (0.55f + 0.70f * NextFloat());

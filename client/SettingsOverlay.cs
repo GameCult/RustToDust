@@ -41,7 +41,7 @@ public sealed partial class SettingsOverlay : Godot.Node
 
     private VfxResolutionScale _vfxRes = VfxResolutionScale.Half;
     private VolumetricSamples _volSamples = VolumetricSamples.Medium;
-    private SdfgiQuality _sdfgi = SdfgiQuality.Balanced;
+    private SdfgiQuality _sdfgi = SdfgiQuality.Off;
     private bool _borderlessFullscreen = true;
     private bool _volumetricCloudsEnabled = true;
     private TerrainQuality _terrainQuality = TerrainQuality.High;

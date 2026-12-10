@@ -74,6 +74,7 @@ public partial class Smoke : Node
     private async Task RunScenarioAsync()
     {
         Check(Engine.PhysicsTicksPerSecond == 60, $"Expected 60 physics ticks/sec, got {Engine.PhysicsTicksPerSecond}");
+        Check(Engine.MaxPhysicsStepsPerFrame == 2, $"Expected Engine.MaxPhysicsStepsPerFrame == 2, got {Engine.MaxPhysicsStepsPerFrame}");
         {
             // Cut 31 D1: unpinned automated runs stay deterministic on launch (42), while ResolveSeedForRematch rolls fresh positive seeds.
             bool hasSeedOverride = !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_SEED"))
@@ -3089,6 +3090,33 @@ public partial class Smoke : Node
             }
             Check(fracs.Count > 0, "Expected SionCityDestructionState.ApplyBlastDamage to emit BuildingFractureEvent in Smoke");
 
+            // Cut 32b: verify WorldCityRenderer RCGA index stride parity (<= 65536 -> 2B, > 65536 -> 4B)
+            {
+                foreach (int testVertCount in new[] { 3, 65537 })
+                {
+                    var probeMesh = new ArrayMesh();
+                    var verts = new Vector3[testVertCount];
+                    var norms = new Vector3[testVertCount];
+                    for (int vi = 0; vi < testVertCount; vi++)
+                    {
+                        verts[vi] = new Vector3(vi * 0.01f, 0f, 0f);
+                        norms[vi] = Vector3.Up;
+                    }
+                    var probeArr = new Godot.Collections.Array();
+                    probeArr.Resize((int)Mesh.ArrayType.Max);
+                    probeArr[(int)Mesh.ArrayType.Vertex] = verts;
+                    probeArr[(int)Mesh.ArrayType.Normal] = norms;
+                    probeArr[(int)Mesh.ArrayType.Index] = new[] { 0, 1, 2 };
+                    probeMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, probeArr);
+                    int godotStride = (int)RenderingServer.MeshSurfaceGetFormatIndexStride(
+                        (RenderingServer.ArrayFormat)(ulong)probeMesh.SurfaceGetFormat(0),
+                        testVertCount);
+                    int fastStride = WorldCityRenderer.ComputeRcgaIndexStrideBytes(testVertCount);
+                    Check(fastStride == godotStride,
+                        $"Cut 32b RCGA stride parity mismatch at vertCount={testVertCount}: fast={fastStride}, godot={godotStride}");
+                }
+            }
+
             string? breachPreviewOut = System.Environment.GetEnvironmentVariable("RTD_SMOKE_BREACH_PREVIEW");
             if (!string.IsNullOrWhiteSpace(breachPreviewOut) && DisplayServer.GetName() != "headless")
             {
@@ -4142,8 +4170,18 @@ public partial class Smoke : Node
         Check(env.TonemapMode == Godot.Environment.ToneMapper.Agx, $"Expected ToneMapper.Agx, got {env.TonemapMode}");
         Check(env.GlowEnabled && env.GlowNormalized, $"Expected GlowEnabled && GlowNormalized, got enabled={env.GlowEnabled} norm={env.GlowNormalized}");
         Check(env.GlowBlendMode == Godot.Environment.GlowBlendModeEnum.Additive, $"Expected GlowBlendModeEnum.Additive, got {env.GlowBlendMode}");
-        Check(env.SsrEnabled, "Expected SsrEnabled == true");
-        Check(env.SsaoEnabled, "Expected SsaoEnabled == true");
+        Check(!env.SsrEnabled, $"Expected SsrEnabled == false on default High tier, got {env.SsrEnabled}");
+        Check(!env.SsaoEnabled, $"Expected SsaoEnabled == false on default High tier (Fork 3 fallback), got {env.SsaoEnabled}");
+        Check(!env.SdfgiEnabled && env.AmbientLightSource == Godot.Environment.AmbientSource.Sky && env.AmbientLightEnergy >= 0.40f,
+            $"Expected Sky ambient fill when SdfgiQuality==Off, got sdfgi={env.SdfgiEnabled} src={env.AmbientLightSource} energy={env.AmbientLightEnergy:F2}");
+
+        var prevSdfgi = _main.GraphicsSettings.SdfgiQuality;
+        _main.GraphicsSettings.SetSdfgiQuality(SdfgiQuality.Balanced, persist: false);
+        Check(env.SdfgiEnabled && env.AmbientLightSource == Godot.Environment.AmbientSource.Disabled && env.AmbientLightEnergy == 0f,
+            $"Expected AmbientSource.Disabled/0.0 when SdfgiQuality==Balanced, got sdfgi={env.SdfgiEnabled} src={env.AmbientLightSource} energy={env.AmbientLightEnergy:F2}");
+        _main.GraphicsSettings.SetSdfgiQuality(prevSdfgi, persist: false);
+        Check(!env.SdfgiEnabled && env.AmbientLightSource == Godot.Environment.AmbientSource.Sky && env.AmbientLightEnergy >= 0.40f,
+            $"Expected Sky ambient fill restored after reverting SdfgiQuality==Off, got sdfgi={env.SdfgiEnabled} src={env.AmbientLightSource} energy={env.AmbientLightEnergy:F2}");
         Check(env.VolumetricFogEnabled && env.VolumetricFogTemporalReprojectionEnabled,
             $"Expected VolumetricFogEnabled && TemporalReprojection, got vf={env.VolumetricFogEnabled} tr={env.VolumetricFogTemporalReprojectionEnabled}");
         Check(env.FogEnabled && env.FogAerialPerspective >= 0.20f,
@@ -4154,6 +4192,12 @@ public partial class Smoke : Node
         var sun = atmo.Sun;
         Check(sun.DirectionalShadowMode == DirectionalLight3D.ShadowMode.Parallel4Splits && sun.DirectionalShadowMaxDistance >= 280f,
             $"Expected Parallel4Splits & maxDist >= 280m, got {sun.DirectionalShadowMode} maxDist={sun.DirectionalShadowMaxDistance:F1}");
+
+        var prevTerrainQuality = _main.GraphicsSettings.TerrainQuality;
+        _main.GraphicsSettings.SetTerrainQuality(TerrainQuality.Ultra, persist: false);
+        Check(env.SsrEnabled && env.SsaoEnabled, "Expected SsrEnabled && SsaoEnabled == true when TerrainQuality.Ultra is applied");
+        _main.GraphicsSettings.SetTerrainQuality(prevTerrainQuality, persist: false);
+        Check(!env.SsrEnabled && !env.SsaoEnabled, "Expected SsrEnabled && SsaoEnabled == false after restoring TerrainQuality.High");
 
         Check(GetViewport().UseTaa, "Expected GetViewport().UseTaa == true");
 
@@ -5350,9 +5394,35 @@ public partial class Smoke : Node
         _main.SetPhysicsProcess(false);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
-        // Automated runs stay strictly offline/deterministic
+        // Automated runs stay strictly offline/deterministic when RTD_WEATHER is unset
         Check(localSession.ViewState.Weather.Mode == WeatherMode.Clear,
             $"Expected automated Smoke Sion session to stay deterministic Clear, got {localSession.ViewState.Weather.Mode}");
+        {
+            string? savedWeatherEnv = System.Environment.GetEnvironmentVariable("RTD_WEATHER");
+            try
+            {
+                System.Environment.SetEnvironmentVariable("RTD_WEATHER", null);
+                WeatherMode unsetMode = _main.ResolveStartupWeatherMode(out bool unsetOverride);
+                Check(!unsetOverride && unsetMode == WeatherMode.Clear,
+                    $"Cut 32b: expected unset RTD_WEATHER to keep automated Clear, got mode={unsetMode} override={unsetOverride}");
+
+                System.Environment.SetEnvironmentVariable("RTD_WEATHER", "rain");
+                WeatherMode rainMode = _main.ResolveStartupWeatherMode(out bool rainOverride);
+                WeatherState rainState = _main.ResolveEffectiveWeather(rainMode, ArenaMapKind.Sion, rainOverride);
+                Check(rainOverride && rainMode == WeatherMode.RainStorm && rainState.Mode == WeatherMode.RainStorm,
+                    $"Cut 32b: expected RTD_WEATHER=rain to resolve RainStorm, got mode={rainMode} state={rainState.Mode} override={rainOverride}");
+
+                System.Environment.SetEnvironmentVariable("RTD_WEATHER", "live");
+                WeatherMode liveMode = _main.ResolveStartupWeatherMode(out bool liveOverride);
+                WeatherState liveState = _main.ResolveEffectiveWeather(liveMode, ArenaMapKind.Sion, liveOverride);
+                Check(liveOverride && liveMode == WeatherMode.LiveSion && liveState.Mode == WeatherMode.LiveSion,
+                    $"Cut 32b: expected RTD_WEATHER=live to resolve LiveSion without Clear clamp, got mode={liveMode} state={liveState.Mode} override={liveOverride}");
+            }
+            finally
+            {
+                System.Environment.SetEnvironmentVariable("RTD_WEATHER", savedWeatherEnv);
+            }
+        }
 
         // Ruling 2B: Fog sensor HUD indicator must keep 0 B steady-state GC
         localSession.ApplyAuthoritativeWeather(WeatherPresets.OvercastFog);
