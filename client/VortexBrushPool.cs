@@ -261,8 +261,8 @@ public sealed class VortexBrushPool
 
     private void PackCurrentSnapshot()
     {
-        Span<GpuVortexBrush> gpu = stackalloc GpuVortexBrush[MaxVortexBrushes];
-        int count = 0;
+        Span<int> order = stackalloc int[MaxVortexBrushes];
+        int orderCount = 0;
         for (int i = 0; i < MaxVortexBrushes; i++)
         {
             ref readonly VortexSlot s = ref _slots[i];
@@ -280,6 +280,37 @@ public sealed class VortexBrushPool
             if (w <= 0.002f)
             {
                 continue;
+            }
+
+            int ins = orderCount;
+            while (ins > 0)
+            {
+                int prevIdx = order[ins - 1];
+                ref readonly VortexSlot prev = ref _slots[prevIdx];
+                bool precedes = s.Priority > prev.Priority
+                    || (s.Priority == prev.Priority && (s.Age < prev.Age || (s.Age == prev.Age && i < prevIdx)));
+                if (!precedes)
+                {
+                    break;
+                }
+                order[ins] = prevIdx;
+                ins--;
+            }
+            order[ins] = i;
+            orderCount++;
+        }
+
+        Span<GpuVortexBrush> gpu = stackalloc GpuVortexBrush[MaxVortexBrushes];
+        int count = 0;
+        for (int k = 0; k < orderCount; k++)
+        {
+            ref readonly VortexSlot s = ref _slots[order[k]];
+
+            float ageNorm = Math.Clamp(s.Age / MathF.Max(0.01f, s.Lifetime), 0f, 1f);
+            float w = s.Weight;
+            if (ageNorm > 0.75f)
+            {
+                w *= 1f - (ageNorm - 0.75f) / 0.25f;
             }
 
             float tau = s.Age;
@@ -348,24 +379,33 @@ public sealed class VortexBrushPool
 
     private int FindOrEvictSlot(int priority)
     {
-        int oldestIdx = -1;
+        int victimIdx = -1;
         int lowestPri = int.MaxValue;
-        float oldestAge = -1f;
+        float bestNormAge = -1f;
         for (int i = 0; i < MaxVortexBrushes; i++)
         {
             if (!_slots[i].Active)
             {
                 return i;
             }
+            float normAge = _slots[i].Age / MathF.Max(0.01f, _slots[i].Lifetime);
             if (_slots[i].Priority < lowestPri ||
-                (_slots[i].Priority == lowestPri && _slots[i].Age > oldestAge))
+                (_slots[i].Priority == lowestPri && normAge > bestNormAge))
             {
                 lowestPri = _slots[i].Priority;
-                oldestAge = _slots[i].Age;
-                oldestIdx = i;
+                bestNormAge = normAge;
+                victimIdx = i;
             }
         }
-        return lowestPri <= priority ? oldestIdx : -1;
+        if (victimIdx < 0 || lowestPri > priority)
+        {
+            return -1;
+        }
+        if (lowestPri == priority && bestNormAge < 0.35f)
+        {
+            return -1;
+        }
+        return victimIdx;
     }
 
     private int CountActive()

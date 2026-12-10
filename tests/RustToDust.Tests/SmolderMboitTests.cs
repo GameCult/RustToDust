@@ -131,6 +131,41 @@ public sealed class SmolderMboitTests
     }
 
     [Fact]
+    public void BuildLightViewProjColumns_DepthSnappingInvariance_OnSubTexelRayJitter()
+    {
+        Vector3 sunDir = Vector3.Normalize(new Vector3(0.45f, 0.55f, 0.70f));
+        Vector3 lightRayDir = -sunDir;
+        Vector3 camFwd = Vector3.Normalize(new Vector3(0.25f, -0.35f, -0.90f));
+        Vector3 horizFwd = Vector3.Normalize(new Vector3(camFwd.X, 0f, camFwd.Z));
+        Vector3 worldProbe = new(35f, 2f, -95f);
+
+        float depthTexel = SmolderMboit.DepthSpanMeters / SmolderMboit.ShadowMapResolution;
+        Vector3 camPosBase = new(12f, 28f, -40f);
+        Vector3 focusBase = camPosBase + horizFwd * SmolderMboit.ShadowFocusAheadMeters;
+        float depthCoord = Vector3.Dot(focusBase, lightRayDir) / depthTexel;
+        float fracOffset = (depthCoord - MathF.Round(depthCoord)) * depthTexel;
+        Vector3 camPos0 = camPosBase - lightRayDir * fracOffset;
+
+        SmolderMboit.BuildLightViewProjColumns(sunDir, camPos0, camFwd, out var c0, out var c1, out var c2, out var c3);
+        Vector3 lp0 = SmolderMboit.TransformPoint(in c0, in c1, in c2, in c3, worldProbe);
+
+        // Sub-texel 0.25 * depthTexel shift along lightRayDir MUST keep lp.Z locked (zero Z swimming)
+        Vector3 camJittered = camPos0 + lightRayDir * (0.25f * depthTexel);
+        SmolderMboit.BuildLightViewProjColumns(sunDir, camJittered, camFwd, out var j0, out var j1, out var j2, out var j3);
+        Vector3 lpJittered = SmolderMboit.TransformPoint(in j0, in j1, in j2, in j3, worldProbe);
+        Assert.Equal(lp0.Z, lpJittered.Z, 1e-5f);
+
+        // 15 m shift along lightRayDir MUST shift lp.Z by an exact integer multiple of depthTexel / DepthSpanMeters
+        Vector3 camShifted = camPos0 + lightRayDir * 15.0f;
+        SmolderMboit.BuildLightViewProjColumns(sunDir, camShifted, camFwd, out var s0, out var s1, out var s2, out var s3);
+        Vector3 lpShifted = SmolderMboit.TransformPoint(in s0, in s1, in s2, in s3, worldProbe);
+        float zStepUnit = depthTexel / SmolderMboit.DepthSpanMeters;
+        float zSteps = (lpShifted.Z - lp0.Z) / zStepUnit;
+        Assert.True(MathF.Abs(zSteps - MathF.Round(zSteps)) < 1e-3f && MathF.Abs(zSteps) >= 1f,
+            $"Expected exact integer depthTexel shift for 15m ray pan, got {zSteps}");
+    }
+
+    [Fact]
     public void PremultipliedMomentBilinearFiltering_EliminatesPhantomFrontRim_AtPlumeEdges()
     {
         // Occupied plume texel spanning z_f in [0.30, 0.50] (light NDC [-0.40, 0.00]) with b0 = 4.0

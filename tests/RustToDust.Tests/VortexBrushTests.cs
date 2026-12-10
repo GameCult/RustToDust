@@ -186,6 +186,77 @@ public sealed class VortexBrushTests
         Assert.False(pool.HasRecentTubeNear(new Vector3(1f, 2f, 3f), maxDistance: 5f, maxAgeSec: 1f));
     }
 
+    [Fact]
+    public void VortexBrushPool_PacksPriorityAndFreshestFirst_PreservesSlotDeterminism()
+    {
+        var pool = new VortexBrushPool();
+
+        // Spawn low-priority brush first (slot 0)
+        Assert.True(pool.SpawnRing(
+            center0: new Vector3(10f, 1f, 0f),
+            axis: Vector3.UnitY,
+            majorRadius0: 1.5f,
+            radialVel: 0f,
+            driftVel: 0f,
+            gamma: 10f,
+            coreEpsilon: 0.5f,
+            decayRate: 0f,
+            lifetime: 4.0f,
+            priority: 2));
+
+        // Spawn equal-priority older brush (slot 1)
+        Assert.True(pool.SpawnRing(
+            center0: new Vector3(20f, 1f, 0f),
+            axis: Vector3.UnitY,
+            majorRadius0: 1.5f,
+            radialVel: 0f,
+            driftVel: 0f,
+            gamma: 20f,
+            coreEpsilon: 0.5f,
+            decayRate: 0f,
+            lifetime: 4.0f,
+            priority: 8));
+
+        // Age both so slot 1 is older than the upcoming equal-priority brush
+        pool.Step(0.5f);
+
+        // Spawn equal-priority fresher brush (slot 2)
+        Assert.True(pool.SpawnRing(
+            center0: new Vector3(30f, 1f, 0f),
+            axis: Vector3.UnitY,
+            majorRadius0: 1.5f,
+            radialVel: 0f,
+            driftVel: 0f,
+            gamma: 30f,
+            coreEpsilon: 0.5f,
+            decayRate: 0f,
+            lifetime: 4.0f,
+            priority: 8));
+
+        // Spawn highest-priority brush last (slot 3)
+        Assert.True(pool.SpawnRing(
+            center0: new Vector3(40f, 1f, 0f),
+            axis: Vector3.UnitY,
+            majorRadius0: 1.5f,
+            radialVel: 0f,
+            driftVel: 0f,
+            gamma: 40f,
+            coreEpsilon: 0.5f,
+            decayRate: 0f,
+            lifetime: 4.0f,
+            priority: 10));
+
+        pool.Step(0f);
+
+        Span<GpuVortexBrush> brushes = stackalloc GpuVortexBrush[VortexBrushPool.MaxVortexBrushes];
+        int count = pool.CopyBrushes(brushes);
+        Assert.Equal(4, count);
+        Assert.Equal(40f, brushes[0].Gamma, 1e-4f); // priority 10 first
+        Assert.Equal(30f, brushes[1].Gamma, 1e-4f); // priority 8, freshest second
+        Assert.Equal(20f, brushes[2].Gamma, 1e-4f); // priority 8, older third
+        Assert.Equal(10f, brushes[3].Gamma, 1e-4f); // priority 2 last
+    }
+
     private static void AssertFiniteBrush(in GpuVortexBrush b)
     {
         Assert.True(float.IsFinite(b.PosAX) && float.IsFinite(b.PosAY) && float.IsFinite(b.PosAZ));

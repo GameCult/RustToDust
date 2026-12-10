@@ -802,6 +802,55 @@ public partial class ParticlePool : Node3D
 
     private void SpawnFlashLight(Vector3 pos, Color color, float energy, float range, float duration, int priority)
     {
+        const float CoalesceRadiusSq = 12.25f; // 3.5m
+        int coalesceIdx = -1;
+        float bestDistSq = float.MaxValue;
+        float coalesceCurEnergy = 0f;
+        for (int i = 0; i < _flashLights.Length; i++)
+        {
+            if (!_flashLights[i].Active || priority > _flashLights[i].Priority + 1)
+            {
+                continue;
+            }
+            float distSq = _flashLights[i].Light.Position.DistanceSquaredTo(pos);
+            if (distSq <= CoalesceRadiusSq && distSq < bestDistSq)
+            {
+                bestDistSq = distSq;
+                coalesceIdx = i;
+                float t = Math.Clamp(_flashLights[i].Age / MathF.Max(0.01f, _flashLights[i].Duration), 0f, 1f);
+                coalesceCurEnergy = _flashLights[i].StartEnergy * MathF.Pow(1f - t, 1.8f);
+            }
+        }
+
+        if (coalesceIdx >= 0)
+        {
+            ref FlashLightSlot coal = ref _flashLights[coalesceIdx];
+            float wNew = energy / MathF.Max(0.01f, coalesceCurEnergy + energy);
+            Vector3 blendedPos = coal.Light.Position.Lerp(pos, wNew);
+            Color blendedColor = coal.Color.Lerp(color, wNew);
+            float blendedRange = Math.Clamp(MathF.Max(coal.Range, range), 6.5f, 22f);
+            float blendedEnergy = MathF.Min(12.0f, MathF.Max(coalesceCurEnergy, energy) * 1.15f);
+
+            coal.Priority = Math.Max(coal.Priority, priority);
+            coal.Duration = MathF.Max(coal.Duration - coal.Age, MathF.Max(0.04f, duration));
+            coal.Age = 0f;
+            coal.StartEnergy = blendedEnergy;
+            coal.Range = blendedRange;
+            coal.Color = blendedColor;
+            coal.Light.Position = blendedPos;
+            coal.Light.LightColor = blendedColor;
+            coal.Light.OmniRange = blendedRange;
+            coal.Light.LightEnergy = blendedEnergy;
+            coal.Light.Visible = true;
+
+            int activeCoalesced = ActiveFlashLightCount;
+            if (activeCoalesced > PeakFlashLightCount)
+            {
+                PeakFlashLightCount = activeCoalesced;
+            }
+            return;
+        }
+
         int targetIdx = -1;
         for (int i = 0; i < _flashLights.Length; i++)
         {
@@ -815,18 +864,24 @@ public partial class ParticlePool : Node3D
         if (targetIdx < 0)
         {
             int lowestPri = int.MaxValue;
-            float oldestAge = -1f;
+            float victimCurEnergy = float.MaxValue;
+            float victimRemainingRatio = 0f;
             for (int i = 0; i < _flashLights.Length; i++)
             {
+                float t = Math.Clamp(_flashLights[i].Age / MathF.Max(0.01f, _flashLights[i].Duration), 0f, 1f);
+                float remainingRatio = 1f - t;
+                float curEnergy = _flashLights[i].StartEnergy * MathF.Pow(remainingRatio, 1.8f);
                 if (_flashLights[i].Priority < lowestPri ||
-                    (_flashLights[i].Priority == lowestPri && _flashLights[i].Age > oldestAge))
+                    (_flashLights[i].Priority == lowestPri && curEnergy < victimCurEnergy))
                 {
                     lowestPri = _flashLights[i].Priority;
-                    oldestAge = _flashLights[i].Age;
+                    victimCurEnergy = curEnergy;
+                    victimRemainingRatio = remainingRatio;
                     targetIdx = i;
                 }
             }
-            if (targetIdx < 0 || lowestPri > priority)
+            if (targetIdx < 0 || lowestPri > priority ||
+                (lowestPri == priority && victimRemainingRatio > 0.30f && energy < victimCurEnergy * 1.5f))
             {
                 return;
             }

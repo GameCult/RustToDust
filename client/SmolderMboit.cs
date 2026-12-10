@@ -62,10 +62,11 @@ public static class SmolderMboit
         float extent = MathF.Max(16f, worldExtent);
         float dSpan = MathF.Max(16f, depthSpan);
         float texelWorld = extent / ShadowMapResolution;
+        float depthTexel = dSpan / ShadowMapResolution;
 
         float focusRight = MathF.Round(Vector3.Dot(shadowFocus, lightRight) / texelWorld) * texelWorld;
         float focusUp = MathF.Round(Vector3.Dot(shadowFocus, lightUp) / texelWorld) * texelWorld;
-        float focusDepth = Vector3.Dot(shadowFocus, lightRayDir);
+        float focusDepth = MathF.Round(Vector3.Dot(shadowFocus, lightRayDir) / depthTexel) * depthTexel;
 
         float invE = 1.0f / extent;
         float invD = 1.0f / dSpan;
