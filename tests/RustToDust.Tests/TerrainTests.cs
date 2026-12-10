@@ -1,14 +1,22 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Numerics;
 using RustToDust.Core;
 using RustToDust.Ymir;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace RustToDust.Tests
 {
     public sealed class TerrainTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public TerrainTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
         [Fact]
         public void Generate_ProducesDeterministicNonFlatReliefWithinBounds()
         {
@@ -678,6 +686,83 @@ namespace RustToDust.Tests
             Assert.True(hitCap, "Expected stacked >1.5m rubble center to hit the 1.10m cap");
             Assert.True(maxDiff <= 1e-4f,
                 $"SampleHeight vs ExtractTilePhysicsHeights diverged under stacked rubble: maxDiff={maxDiff:F5}m");
+        }
+
+        [Fact]
+        public void SionTile77_StaticBaseCacheAndBrushAabbExtract_MatchesSampleHeightAndBeatsBudget()
+        {
+            var sion = SionMapLoader.Load();
+            var meta = sion.Metadata;
+            var terrain = TerrainField.LoadSharedHeightmap(
+                meta.SizeMeters, meta.GridRes, meta.TileGrid,
+                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
+                meta.MinY, meta.MaxY);
+            terrain.InitializeStaticBrushes(sion.Tracks.Brushes);
+
+            int side = terrain.PhysicsTileResolution; // 385
+            int samplesPerTile = side - 1;
+            var intactHeights = new float[side * side];
+
+            var swCold = Stopwatch.StartNew();
+            terrain.ExtractTilePhysicsHeights(7, 7, intactHeights, out float intactMin, out float intactMax);
+            swCold.Stop();
+
+            // Tile (7,7) spans [-192, 0) in X and Z; stamp 5 craters + 5 rubble piles + coalescing crater.
+            terrain.StampCrater(-120f, -120f, 5.5f, 1.4f);
+            terrain.StampCrater(-118f, -119f, 7.0f, 2.0f); // coalesces with previous
+            terrain.StampCrater(-80f, -60f, 4.5f, 1.1f);
+            terrain.StampCrater(-45f, -150f, 6.0f, 1.8f);
+            terrain.StampCrater(-150f, -45f, 5.0f, 1.3f);
+            terrain.StampCrater(-96f, -96f, 8.0f, 2.2f);
+            terrain.StampRubbleTalus(-110f, -110f, 5.0f, 1.0f, yaw: 0.3f);
+            terrain.StampRubbleTalus(-108f, -110f, 5.0f, 0.9f, yaw: 1.0f); // overlaps cap
+            terrain.StampRubbleTalus(-75f, -55f, 4.5f, 0.8f, yaw: 0.7f);
+            terrain.StampRubbleTalus(-40f, -140f, 6.0f, 1.2f, yaw: 1.5f);
+            terrain.StampRubbleTalus(-140f, -40f, 5.5f, 1.1f, yaw: 2.1f);
+
+            var scarredHeights = new float[side * side];
+            // Warm JIT once, then measure scarred extraction
+            terrain.ExtractTilePhysicsHeights(7, 7, scarredHeights, out _, out _);
+            var swScarred = Stopwatch.StartNew();
+            terrain.ExtractTilePhysicsHeights(7, 7, scarredHeights, out float scarredMin, out float scarredMax);
+            swScarred.Stop();
+
+            float half = terrain.MapHalfExtent;
+            float step = terrain.HeightmapCellSize;
+            float maxDiff = 0f;
+            for (int lz = 0; lz < side; lz++)
+            {
+                float wz = -half + (7 * samplesPerTile + lz) * step;
+                for (int lx = 0; lx < side; lx++)
+                {
+                    float wx = -half + (7 * samplesPerTile + lx) * step;
+                    float expected = terrain.SampleHeight(wx, wz);
+                    float actual = scarredHeights[lz * side + lx];
+                    float diff = MathF.Abs(expected - actual);
+                    if (diff > maxDiff) maxDiff = diff;
+                }
+            }
+
+            Assert.True(maxDiff <= 1e-4f, $"SampleHeight vs ExtractTilePhysicsHeights parity error on Sion (7,7): maxDiff={maxDiff:F6}m");
+            Assert.True(scarredMin <= scarredMax);
+
+            // ClearDynamicScars must restore intact (7,7) heights identically without losing static GradedTrack bake
+            terrain.ClearDynamicScars();
+            var clearedHeights = new float[side * side];
+            var swCleared = Stopwatch.StartNew();
+            terrain.ExtractTilePhysicsHeights(7, 7, clearedHeights, out float clearedMin, out float clearedMax);
+            swCleared.Stop();
+
+            Assert.Equal(intactMin, clearedMin);
+            Assert.Equal(intactMax, clearedMax);
+            for (int i = 0; i < intactHeights.Length; i++)
+            {
+                Assert.Equal(intactHeights[i], clearedHeights[i]);
+            }
+
+            _output.WriteLine($"Sion(7,7) ExtractTilePhysicsHeights: cold={swCold.Elapsed.TotalMilliseconds:F2}ms, scarred={swScarred.Elapsed.TotalMilliseconds:F2}ms, cleared={swCleared.Elapsed.TotalMilliseconds:F2}ms, maxDiff={maxDiff:E2}");
+            Assert.True(swScarred.Elapsed.TotalMilliseconds < 10.0,
+                $"Scarred ExtractTilePhysicsHeights(7,7) exceeded 10ms CI budget: {swScarred.Elapsed.TotalMilliseconds:F2}ms");
         }
     }
 }
