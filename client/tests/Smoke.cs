@@ -4172,6 +4172,16 @@ public partial class Smoke : Node
         Check(env.GlowBlendMode == Godot.Environment.GlowBlendModeEnum.Additive, $"Expected GlowBlendModeEnum.Additive, got {env.GlowBlendMode}");
         Check(!env.SsrEnabled, $"Expected SsrEnabled == false on default High tier, got {env.SsrEnabled}");
         Check(!env.SsaoEnabled, $"Expected SsaoEnabled == false on default High tier (Fork 3 fallback), got {env.SsaoEnabled}");
+        Check(!env.SdfgiEnabled && env.AmbientLightSource == Godot.Environment.AmbientSource.Sky && env.AmbientLightEnergy >= 0.40f,
+            $"Expected Sky ambient fill when SdfgiQuality==Off, got sdfgi={env.SdfgiEnabled} src={env.AmbientLightSource} energy={env.AmbientLightEnergy:F2}");
+
+        var prevSdfgi = _main.GraphicsSettings.SdfgiQuality;
+        _main.GraphicsSettings.SetSdfgiQuality(SdfgiQuality.Balanced, persist: false);
+        Check(env.SdfgiEnabled && env.AmbientLightSource == Godot.Environment.AmbientSource.Disabled && env.AmbientLightEnergy == 0f,
+            $"Expected AmbientSource.Disabled/0.0 when SdfgiQuality==Balanced, got sdfgi={env.SdfgiEnabled} src={env.AmbientLightSource} energy={env.AmbientLightEnergy:F2}");
+        _main.GraphicsSettings.SetSdfgiQuality(prevSdfgi, persist: false);
+        Check(!env.SdfgiEnabled && env.AmbientLightSource == Godot.Environment.AmbientSource.Sky && env.AmbientLightEnergy >= 0.40f,
+            $"Expected Sky ambient fill restored after reverting SdfgiQuality==Off, got sdfgi={env.SdfgiEnabled} src={env.AmbientLightSource} energy={env.AmbientLightEnergy:F2}");
         Check(env.VolumetricFogEnabled && env.VolumetricFogTemporalReprojectionEnabled,
             $"Expected VolumetricFogEnabled && TemporalReprojection, got vf={env.VolumetricFogEnabled} tr={env.VolumetricFogTemporalReprojectionEnabled}");
         Check(env.FogEnabled && env.FogAerialPerspective >= 0.20f,

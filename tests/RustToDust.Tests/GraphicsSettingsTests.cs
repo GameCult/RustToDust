@@ -256,18 +256,18 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(75f, wMed.VehicleShadowM);
 
         var wHigh = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
-        Assert.Equal(290f, wHigh.CityLod1M);
+        Assert.Equal(340f, wHigh.CityLod1M);
         Assert.Equal(1350f, wHigh.CityCullM);
-        Assert.Equal(105f, wHigh.CityShadowM);
-        Assert.Equal(72f, wHigh.CityArticulationM);
+        Assert.Equal(140f, wHigh.CityShadowM);
+        Assert.Equal(85f, wHigh.CityArticulationM);
         Assert.False(wHigh.CityArticulationShadow);
         Assert.False(wHigh.ShelterShadow);
-        Assert.Equal(18f, wHigh.TreeLod0M);
+        Assert.Equal(24f, wHigh.TreeLod0M);
         Assert.False(wHigh.TreeLod0Shadow);
         Assert.False(wHigh.TreeCharredShadow);
-        Assert.Equal(45f, wHigh.TreeLod1M);
-        Assert.Equal(135f, wHigh.TreeLod2M);
-        Assert.Equal(1650f, wHigh.TreeImpostorM);
+        Assert.Equal(60f, wHigh.TreeLod1M);
+        Assert.Equal(170f, wHigh.TreeLod2M);
+        Assert.Equal(2000f, wHigh.TreeImpostorM);
         Assert.Equal(52f, wHigh.VehicleFarLodM);
         Assert.Equal(48f, wHigh.VehicleFarHysteresisM);
         Assert.Equal(85f, wHigh.VehicleShadowM);
@@ -282,7 +282,22 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(28f, wUltra.TreeLod0M);
         Assert.True(wUltra.TreeLod0Shadow);
         Assert.True(wUltra.TreeCharredShadow);
+        Assert.Equal(76f, wUltra.TreeLod1M);
+        Assert.Equal(230f, wUltra.TreeLod2M);
+        Assert.Equal(2200f, wUltra.TreeImpostorM);
         Assert.Equal(68f, wUltra.VehicleFarLodM);
         Assert.Equal(120f, wUltra.VehicleShadowM);
+
+        Assert.True(wMed.CityLod1M <= wHigh.CityLod1M && wHigh.CityLod1M <= wUltra.CityLod1M);
+        Assert.True(wMed.CityCullM <= wHigh.CityCullM && wHigh.CityCullM <= wUltra.CityCullM);
+        Assert.True(wMed.CityShadowM <= wHigh.CityShadowM && wHigh.CityShadowM <= wUltra.CityShadowM);
+        Assert.True(wMed.CityArticulationM <= wHigh.CityArticulationM && wHigh.CityArticulationM <= wUltra.CityArticulationM);
+        Assert.True(wMed.TreeLod0M <= wHigh.TreeLod0M && wHigh.TreeLod0M <= wUltra.TreeLod0M);
+        Assert.True(wMed.TreeLod1M <= wHigh.TreeLod1M && wHigh.TreeLod1M <= wUltra.TreeLod1M);
+        Assert.True(wMed.TreeLod2M <= wHigh.TreeLod2M && wHigh.TreeLod2M <= wUltra.TreeLod2M);
+        Assert.True(wMed.TreeImpostorM <= wHigh.TreeImpostorM && wHigh.TreeImpostorM <= wUltra.TreeImpostorM);
+        Assert.True(wMed.VehicleFarLodM <= wHigh.VehicleFarLodM && wHigh.VehicleFarLodM <= wUltra.VehicleFarLodM);
+        Assert.True(wMed.VehicleFarHysteresisM <= wHigh.VehicleFarHysteresisM && wHigh.VehicleFarHysteresisM <= wUltra.VehicleFarHysteresisM);
+        Assert.True(wMed.VehicleShadowM <= wHigh.VehicleShadowM && wHigh.VehicleShadowM <= wUltra.VehicleShadowM);
     }
 }

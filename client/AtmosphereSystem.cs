@@ -36,6 +36,8 @@ public partial class AtmosphereSystem : Node
     private Vector3 _liveSunDir = new Vector3(0.45f, 0.55f, 0.70f).Normalized();
     private float _liveSkyExposure = 1.0f;
     private float _tierMaxShadowDistM = 280f;
+    private float _lastNightFactor;
+    private float _lastOvercastDim = 1.0f;
 
     public WorldEnvironment WorldEnvironment => _worldEnv;
     public Godot.Environment Environment => _env;
@@ -91,10 +93,11 @@ public partial class AtmosphereSystem : Node
         {
             BackgroundMode = Godot.Environment.BGMode.Sky,
             Sky = _sky,
-            AmbientLightSource = Godot.Environment.AmbientSource.Disabled,
-            AmbientLightEnergy = 0.0f,
+            AmbientLightSource = Godot.Environment.AmbientSource.Sky,
+            AmbientLightSkyContribution = 1.0f,
+            AmbientLightEnergy = 0.45f,
 
-            // Option 1 (Low-Gamma): SDFGI multi-bounce + occlusion with zero flat ambient (default Off for GTX 1070 1080p)
+            // Option 1 (Low-Gamma): SDFGI multi-bounce + occlusion with zero flat ambient when enabled (default Off for GTX 1070 1080p)
             SdfgiEnabled = false,
             SdfgiUseOcclusion = true,
             SdfgiReadSkyLight = true,
@@ -455,17 +458,9 @@ public partial class AtmosphereSystem : Node
         _skyMat.SetShaderParameter("sun_disc_intensity", preset.SunDiscIntensity * (1.0f - nightFactor) * (1.0f - _visualWeather.LowCloudCover * 0.7f));
         _skyMat.SetShaderParameter("mie_aureole_strength", preset.MieAureoleStrength * Mathf.Lerp(1.0f, 0.25f, nightFactor));
 
-        if (nightFactor > 0.05f)
-        {
-            _env.AmbientLightSource = Godot.Environment.AmbientSource.Color;
-            _env.AmbientLightColor = new Color(0.14f, 0.20f, 0.34f);
-            _env.AmbientLightEnergy = Mathf.Lerp(preset.AmbientLightEnergy, 0.22f, nightFactor);
-        }
-        else
-        {
-            _env.AmbientLightSource = Godot.Environment.AmbientSource.Disabled;
-            _env.AmbientLightEnergy = preset.AmbientLightEnergy;
-        }
+        _lastNightFactor = nightFactor;
+        _lastOvercastDim = overcastDim;
+        UpdateAmbientLight();
 
         float fogMix = Math.Clamp((_visualWeather.ValleyFogDensity - 0.12f) / 0.88f, 0f, 1f);
         Color stormHaze = new(0.36f, 0.42f, 0.49f);
@@ -586,6 +581,49 @@ public partial class AtmosphereSystem : Node
                 sdfgi.RayCount >= 8
                     ? RenderingServer.EnvironmentSdfgiRayCount.Count8
                     : RenderingServer.EnvironmentSdfgiRayCount.Count4);
+        }
+        UpdateAmbientLight();
+    }
+
+    private void UpdateAmbientLight()
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        if (_env.SdfgiEnabled)
+        {
+            float sdfgiBaseEnergy = CurrentBaked?.Preset.AmbientLightEnergy ?? 0.0f;
+            if (_lastNightFactor > 0.05f)
+            {
+                _env.AmbientLightSource = Godot.Environment.AmbientSource.Color;
+                _env.AmbientLightColor = new Color(0.14f, 0.20f, 0.34f);
+                _env.AmbientLightEnergy = Mathf.Lerp(sdfgiBaseEnergy, 0.22f, _lastNightFactor);
+            }
+            else
+            {
+                _env.AmbientLightSource = Godot.Environment.AmbientSource.Disabled;
+                _env.AmbientLightEnergy = sdfgiBaseEnergy;
+            }
+            return;
+        }
+
+        // With SDFGI Off, supply sky-hemisphere fill so shadowed facades, interiors, and rain banks
+        // do not crush to #000000; boost gently under overcast/rain and fade into cool night fill.
+        if (_lastNightFactor > 0.85f)
+        {
+            _env.AmbientLightSource = Godot.Environment.AmbientSource.Color;
+            _env.AmbientLightColor = new Color(0.14f, 0.20f, 0.34f);
+            _env.AmbientLightEnergy = 0.22f;
+        }
+        else
+        {
+            float overcastT = Math.Clamp((1.0f - _lastOvercastDim) / 0.66f, 0f, 1f);
+            float daySkyEnergy = Mathf.Lerp(0.45f, 0.56f, overcastT);
+            _env.AmbientLightSource = Godot.Environment.AmbientSource.Sky;
+            _env.AmbientLightSkyContribution = 1.0f;
+            _env.AmbientLightEnergy = Mathf.Lerp(daySkyEnergy, 0.20f, _lastNightFactor);
         }
     }
 
