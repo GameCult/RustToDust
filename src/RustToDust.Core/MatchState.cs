@@ -742,7 +742,7 @@ namespace RustToDust.Core
                     SionMap.Metadata.MinY - 12f,
                     SionMap.Metadata.MaxY + 140f);
                 SeatSpectatorsOnSion();
-                SpawnContendersSion();
+                SpawnContenders();
                 AssignDefaultSquadIds();
                 ApplySquadFormationTargets();
                 lootTargets = BuildInitialLootTargetsSion();
@@ -1842,46 +1842,6 @@ namespace RustToDust.Core
             }
         }
 
-        private float MinDistSqToPlacedContenders(float x, float z)
-        {
-            float minSq = float.PositiveInfinity;
-            for (int k = 0; k < Contenders.Count; k++)
-            {
-                float dx = x - Contenders[k].X;
-                float dz = z - Contenders[k].Z;
-                float d2 = dx * dx + dz * dz;
-                if (d2 < minSq)
-                {
-                    minSq = d2;
-                }
-            }
-            return minSq;
-        }
-
-        private bool IsSionSpawnOccludedFromPlayer(ContenderState player, float cx, float cz, ChassisSpec spec)
-        {
-            float cY = Terrain.SampleHeight(cx, cz) + MatchRules.GetRideHeight(spec) + (spec.IsWalker ? 0.02f : 0.15f);
-            float pEyeY = MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec);
-            float cAimY = MatchRules.GetTargetAimY(cY, spec);
-            float dx = cx - player.X;
-            float dy = cAimY - pEyeY;
-            float dz = cz - player.Z;
-            float dist = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
-            if (dist <= 0.25f)
-            {
-                return false;
-            }
-            float invD = 1f / dist;
-            float nx = dx * invD;
-            float ny = dy * invD;
-            float nz = dz * invD;
-            if (Terrain.Raycast(player.X, pEyeY, player.Z, nx, ny, nz, MathF.Max(0.1f, dist - 0.5f), out _, out _, out _, out _))
-            {
-                return true;
-            }
-            return SionMap is not null && SionMap.IntersectsAnyBuildingAabb(player.X, pEyeY, player.Z, nx, ny, nz, dist);
-        }
-
         public bool IsNearCoverBox(float x, float z, float pad)
         {
             for (int i = 0; i < ArenaCoverBoxes.Count; i++)
@@ -1895,17 +1855,24 @@ namespace RustToDust.Core
             return false;
         }
 
-        private void SpawnContenders()
+        private void PlacePerimeterAnchors(Span<(float X, float Z, float Yaw)> anchors, Random rng, float pad)
         {
-            const float minSepSq = 220f * 220f;
-            const float minR = 210f;
-            const float maxR = 540f;
-            const float ringSpan = maxR - minR;
+            int count = anchors.Length;
+            if (count <= 0)
+            {
+                return;
+            }
 
-            static float MinDistSqTo(ReadOnlySpan<(float X, float Z)> placed, int count, float x, float z)
+            const float minSepSq = 220f * 220f;
+            bool isSion = MapKind == ArenaMapKind.Sion && SionMap is not null;
+            float minR = isSion ? 820f : 440f;
+            float maxR = isSion ? 1060f : 525f;
+            float ringSpan = maxR - minR;
+
+            static float MinDistSq(ReadOnlySpan<(float X, float Z, float Yaw)> placed, int placedCount, float x, float z)
             {
                 float minSq = float.PositiveInfinity;
-                for (int k = 0; k < count; k++)
+                for (int k = 0; k < placedCount; k++)
                 {
                     float dx = x - placed[k].X;
                     float dz = z - placed[k].Z;
@@ -1918,72 +1885,92 @@ namespace RustToDust.Core
                 return minSq;
             }
 
-            Span<(float X, float Z)> coords = stackalloc (float X, float Z)[ContenderCount];
-            bool allSatisfied = false;
+            float baseAngle = (float)(rng.NextDouble() * MathF.Tau);
+            Span<int> sectorOrder = stackalloc int[count];
+            for (int i = 0; i < count; i++)
+            {
+                sectorOrder[i] = i;
+            }
+            for (int i = count - 1; i > 0; i--)
+            {
+                int j = rng.Next(i + 1);
+                (sectorOrder[i], sectorOrder[j]) = (sectorOrder[j], sectorOrder[i]);
+            }
 
-            // Equal-start: all 12 contenders (player + 11 AI) spawn in stock Jackals with >= 220m pairwise separation.
-            // Retry up to 4 passes (increasing outer-ring bias) before falling back to deterministic outer dodecagon.
+            bool allSatisfied = false;
             for (int retry = 0; retry < 4 && !allSatisfied; retry++)
             {
                 allSatisfied = true;
-                float innerBiasR = retry == 0 ? 350f : 430f;
-                float innerSpanR = maxR - innerBiasR;
+                float innerBiasR = isSion ? (retry == 0 ? 840f : 900f) : (retry == 0 ? 450f : 475f);
+                float innerSpan = maxR - innerBiasR;
+                float minCenterNy = retry < 2 ? 0.94f : 0.88f;
 
-                for (int i = 0; i < ContenderCount; i++)
+                for (int i = 0; i < count; i++)
                 {
-                    float x = 0f;
-                    float z = 0f;
+                    float sectorAngle = baseAngle + (sectorOrder[i] / (float)Math.Max(1, count)) * MathF.Tau;
+                    float ax = 0f;
+                    float az = 0f;
                     float bestX = 0f;
                     float bestZ = 0f;
                     float bestMinDistSq = -1f;
                     bool found = false;
-                    float sectorAngle = (i / (float)ContenderCount) * MathF.Tau;
 
                     for (int attempt = 0; attempt < 64; attempt++)
                     {
-                        float angle = attempt < 12
-                            ? sectorAngle + (float)(Rng.NextDouble() - 0.5) * (attempt == 0 ? 0.16f : 0.42f)
-                            : (float)(Rng.NextDouble() * MathF.Tau);
+                        float angle = attempt < 18
+                            ? sectorAngle + (float)(rng.NextDouble() - 0.5) * (attempt < 4 ? 0.08f : 0.22f)
+                            : (float)(rng.NextDouble() * MathF.Tau);
                         float baseR = attempt < 32
-                            ? (innerBiasR + (float)Rng.NextDouble() * innerSpanR)
-                            : (minR + (float)Rng.NextDouble() * ringSpan);
+                            ? (innerBiasR + (float)rng.NextDouble() * innerSpan)
+                            : (minR + (float)rng.NextDouble() * ringSpan);
                         float cx = MathF.Cos(angle) * baseR;
                         float cz = MathF.Sin(angle) * baseR;
 
-                        // Nudge radially inside [minR, maxR] if landing on a slope, dune wall, or cover box
-                        for (int step = 0; step < 8; step++)
+                        if (isSion)
                         {
-                            var (_, ny, _) = Terrain.SampleNormal(cx, cz);
-                            bool flatPatch = ny >= 0.96f &&
-                                Terrain.SampleNormal(cx + 10f, cz).Ny >= 0.93f &&
-                                Terrain.SampleNormal(cx - 10f, cz).Ny >= 0.93f &&
-                                Terrain.SampleNormal(cx, cz + 10f).Ny >= 0.93f &&
-                                Terrain.SampleNormal(cx, cz - 10f).Ny >= 0.93f;
-                            if (flatPatch && !IsNearCoverBox(cx, cz, 8f))
+                            (cx, cz) = FindClearSionPoint(cx, cz, pad, minNy: 0.84f, maxSearchRadius: 200f);
+                            float crSq = cx * cx + cz * cz;
+                            if (attempt < 48 && (crSq < 760f * 760f || crSq > 1110f * 1110f))
                             {
-                                break;
+                                continue;
                             }
-                            float r = minR + ((baseR - minR + step * 37f) % ringSpan);
-                            cx = MathF.Cos(angle) * r;
-                            cz = MathF.Sin(angle) * r;
+                        }
+                        else
+                        {
+                            for (int step = 0; step < 8; step++)
+                            {
+                                var (_, ny, _) = Terrain.SampleNormal(cx, cz);
+                                bool flatPatch = ny >= minCenterNy &&
+                                    Terrain.SampleNormal(cx + 8f, cz).Ny >= 0.90f &&
+                                    Terrain.SampleNormal(cx - 8f, cz).Ny >= 0.90f &&
+                                    Terrain.SampleNormal(cx, cz + 8f).Ny >= 0.90f &&
+                                    Terrain.SampleNormal(cx, cz - 8f).Ny >= 0.90f;
+                                if (flatPatch && !IsNearCoverBox(cx, cz, 8f))
+                                {
+                                    break;
+                                }
+                                float r = minR + ((baseR - minR + step * 23f) % ringSpan);
+                                cx = MathF.Cos(angle) * r;
+                                cz = MathF.Sin(angle) * r;
+                            }
+
+                            if (IsNearCoverBox(cx, cz, 4f))
+                            {
+                                continue;
+                            }
                         }
 
-                        if (IsNearCoverBox(cx, cz, 4f))
+                        float d2 = MinDistSq(anchors, i, cx, cz);
+                        if (d2 > bestMinDistSq)
                         {
-                            continue;
-                        }
-
-                        float minDistSq = MinDistSqTo(coords, i, cx, cz);
-                        if (minDistSq > bestMinDistSq)
-                        {
-                            bestMinDistSq = minDistSq;
+                            bestMinDistSq = d2;
                             bestX = cx;
                             bestZ = cz;
                         }
-                        if (minDistSq >= minSepSq)
+                        if (d2 >= minSepSq)
                         {
-                            x = cx;
-                            z = cz;
+                            ax = cx;
+                            az = cz;
                             found = true;
                             break;
                         }
@@ -1991,65 +1978,52 @@ namespace RustToDust.Core
 
                     if (!found)
                     {
-                        for (int pass = 0; pass < 2 && !found; pass++)
+                        allSatisfied = false;
+                        ax = bestX;
+                        az = bestZ;
+                        if (!isSion)
                         {
-                            float minNy = pass == 0 ? 0.88f : 0f;
-                            for (float r = maxR; r >= 180f && !found; r -= 12f)
-                            {
-                                for (int a = 0; a < 96; a++)
-                                {
-                                    float ang = sectorAngle + (a / 96f) * MathF.Tau;
-                                    float cx = MathF.Cos(ang) * r;
-                                    float cz = MathF.Sin(ang) * r;
-                                    if (minNy > 0f && Terrain.SampleNormal(cx, cz).Ny < minNy)
-                                    {
-                                        continue;
-                                    }
-                                    if (IsNearCoverBox(cx, cz, 4f))
-                                    {
-                                        continue;
-                                    }
-                                    if (MinDistSqTo(coords, i, cx, cz) >= minSepSq)
-                                    {
-                                        x = cx;
-                                        z = cz;
-                                        found = true;
-                                        break;
-                                    }
-                                }
-                            }
+                            anchors[i] = (ax, az, MathF.Atan2(-ax, -az));
+                            break;
                         }
                     }
 
-                    if (!found)
-                    {
-                        allSatisfied = false;
-                        x = bestX;
-                        z = bestZ;
-                        break;
-                    }
-
-                    coords[i] = (x, z);
+                    anchors[i] = (ax, az, MathF.Atan2(-ax, -az));
                 }
             }
 
             if (!allSatisfied)
             {
-                // Deterministic outer dodecagon fallback: chord at r=500m is 258.8m (> 220m)
-                for (int i = 0; i < ContenderCount; i++)
+                float rStart = isSion ? 1040f : 520f;
+                float rEnd = isSion ? 800f : 455f;
+                float rStep = isSion ? 60f : 12f;
+
+                for (int i = 0; i < count; i++)
                 {
-                    float sectorAngle = (i / (float)ContenderCount) * MathF.Tau;
-                    float chosenX = MathF.Cos(sectorAngle) * 500f;
-                    float chosenZ = MathF.Sin(sectorAngle) * 500f;
-                    bool placed = false;
-                    for (float r = 510f; r >= 460f && !placed; r -= 10f)
+                    float sectorAngle = baseAngle + (sectorOrder[i] / (float)Math.Max(1, count)) * MathF.Tau;
+                    float chosenX = MathF.Cos(sectorAngle) * rStart;
+                    float chosenZ = MathF.Sin(sectorAngle) * rStart;
+                    if (isSion)
                     {
-                        for (int da = 0; da < 5 && !placed; da++)
+                        (chosenX, chosenZ) = FindClearSionPoint(chosenX, chosenZ, pad, minNy: 0.84f, maxSearchRadius: 180f);
+                    }
+                    bool placed = false;
+                    for (float r = rStart; r >= rEnd && !placed; r -= rStep)
+                    {
+                        for (int da = 0; da < 10 && !placed; da++)
                         {
-                            float ang = sectorAngle + (da - 2) * 0.02f;
+                            float ang = sectorAngle + da * 0.03f;
                             float cx = MathF.Cos(ang) * r;
                             float cz = MathF.Sin(ang) * r;
-                            if (!IsNearCoverBox(cx, cz, 4f) && MinDistSqTo(coords, i, cx, cz) >= minSepSq)
+                            if (isSion)
+                            {
+                                (cx, cz) = FindClearSionPoint(cx, cz, pad, minNy: 0.84f, maxSearchRadius: 180f);
+                            }
+                            else if (IsNearCoverBox(cx, cz, 4f))
+                            {
+                                continue;
+                            }
+                            if (MinDistSq(anchors, i, cx, cz) >= minSepSq)
                             {
                                 chosenX = cx;
                                 chosenZ = cz;
@@ -2057,18 +2031,24 @@ namespace RustToDust.Core
                             }
                         }
                     }
-                    coords[i] = (chosenX, chosenZ);
+                    anchors[i] = (chosenX, chosenZ, MathF.Atan2(-chosenX, -chosenZ));
                 }
             }
+        }
 
+        private void SpawnContenders()
+        {
+            var anchorGrid = Catalog.CreateStarterBuggy();
+            float anchorPad = MathF.Max(anchorGrid.Spec.HalfWidth, anchorGrid.Spec.HalfLength) + 2.0f;
+            Span<(float X, float Z, float Yaw)> anchors = stackalloc (float X, float Z, float Yaw)[ContenderCount];
+            PlacePerimeterAnchors(anchors, Rng, anchorPad);
+
+            // Equal-start: all 12 contenders (player + 11 AI) scatter randomly around the safe-zone perimeter with >= 220m separation.
             for (int i = 0; i < ContenderCount; i++)
             {
-                float x = coords[i].X;
-                float z = coords[i].Z;
-
-                float yaw = MathF.Atan2(-x, -z);
+                var (x, z, yaw) = anchors[i];
                 string name = $"Contender {i + 1:00}";
-                var grid = Catalog.CreateStarterBuggy();
+                var grid = i == 0 ? anchorGrid : Catalog.CreateStarterBuggy();
                 var contender = new ContenderState(i, name, isHuman: false, grid, x, z, yaw);
                 contender.Y = Terrain.SampleHeight(x, z) + contender.Grid.Spec.HalfHeight + 0.15f;
                 contender.AimY = contender.Y;
@@ -2217,131 +2197,6 @@ namespace RustToDust.Core
             }
         }
 
-        private void SpawnContendersSion()
-        {
-            const float minSepSq = 220f * 220f;
-            const float preferOccludedDistSq = 380f * 380f;
-
-            // Slot 0 starts in the open Sion Old Town / Rhone plaza facing Basilique de Valere & Chateau de Tourbillon.
-            var anchorGrid = Catalog.CreateStarterBuggy();
-            float anchorPad = MathF.Max(anchorGrid.Spec.HalfWidth, anchorGrid.Spec.HalfLength) + 2.0f;
-            (float px, float pz) = FindClearSionPoint(-60f, 360f, anchorPad, minNy: 0.84f, maxSearchRadius: 120f);
-            float pYaw = MathF.Atan2(150f - px, -260f - pz);
-            var anchor = new ContenderState(0, "Contender 01", isHuman: false, anchorGrid, px, pz, pYaw);
-            anchor.Y = Terrain.SampleHeight(px, pz) + anchorGrid.Spec.HalfHeight + 0.15f;
-            anchor.AimY = anchor.Y;
-            anchor.SnapPreviousPose();
-            anchor.ResetAimTracker(pYaw);
-            Contenders.Add(anchor);
-
-            for (int i = 1; i < ContenderCount; i++)
-            {
-                var grid = Catalog.CreateStarterBuggy();
-                float pad = MathF.Max(grid.Spec.HalfWidth, grid.Spec.HalfLength) + 2.0f;
-
-                float x = 0f;
-                float z = 0f;
-                bool found = false;
-                bool hasOpenCloseCandidate = false;
-                float openCloseX = 0f;
-                float openCloseZ = 0f;
-                float bestFallbackX = 0f;
-                float bestFallbackZ = 0f;
-                float bestFallbackMinDistSq = -1f;
-
-                for (int attempt = 0; attempt < 48; attempt++)
-                {
-                    float angle = attempt == 0
-                        ? ((i - 1) / (float)(ContenderCount - 1)) * MathF.Tau + (float)(Rng.NextDouble() - 0.5) * 0.25f
-                        : (float)(Rng.NextDouble() * MathF.Tau);
-                    float r = attempt < 24
-                        ? (240f + (float)Rng.NextDouble() * 680f)
-                        : (440f + (float)Rng.NextDouble() * 480f);
-                    float candX = MathF.Cos(angle) * r;
-                    float candZ = MathF.Sin(angle) * r;
-
-                    (float cx, float cz) = FindClearSionPoint(candX, candZ, pad, minNy: 0.84f, maxSearchRadius: 280f, avoidContenders: false);
-                    float minDistSq = MinDistSqToPlacedContenders(cx, cz);
-                    if (minDistSq > bestFallbackMinDistSq)
-                    {
-                        bestFallbackMinDistSq = minDistSq;
-                        bestFallbackX = cx;
-                        bestFallbackZ = cz;
-                    }
-                    if (minDistSq < minSepSq)
-                    {
-                        continue;
-                    }
-
-                    float playerDistSq = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
-                    if (playerDistSq >= preferOccludedDistSq || IsSionSpawnOccludedFromPlayer(anchor, cx, cz, grid.Spec))
-                    {
-                        x = cx;
-                        z = cz;
-                        found = true;
-                        break;
-                    }
-
-                    if (!hasOpenCloseCandidate)
-                    {
-                        openCloseX = cx;
-                        openCloseZ = cz;
-                        hasOpenCloseCandidate = true;
-                    }
-                }
-
-                if (!found)
-                {
-                    if (hasOpenCloseCandidate)
-                    {
-                        x = openCloseX;
-                        z = openCloseZ;
-                        found = true;
-                    }
-                    else
-                    {
-                        float[] scanRadii = { 900f, 780f, 640f, 500f };
-                        for (int rIdx = 0; rIdx < scanRadii.Length && !found; rIdx++)
-                        {
-                            float r = scanRadii[rIdx];
-                            for (int a = 0; a < 36; a++)
-                            {
-                                float ang = (a / 36f) * MathF.Tau;
-                                (float cx, float cz) = FindClearSionPoint(
-                                    MathF.Cos(ang) * r,
-                                    MathF.Sin(ang) * r,
-                                    pad,
-                                    minNy: 0.84f,
-                                    maxSearchRadius: 240f,
-                                    avoidContenders: false);
-                                if (MinDistSqToPlacedContenders(cx, cz) >= minSepSq)
-                                {
-                                    x = cx;
-                                    z = cz;
-                                    found = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (!found)
-                {
-                    x = bestFallbackX;
-                    z = bestFallbackZ;
-                }
-
-                float yaw = MathF.Atan2(-x, -z);
-                var contender = new ContenderState(i, $"Contender {i + 1:00}", isHuman: false, grid, x, z, yaw);
-                contender.Y = Terrain.SampleHeight(x, z) + grid.Spec.HalfHeight + 0.15f;
-                contender.AimY = contender.Y;
-                contender.SnapPreviousPose();
-                contender.ResetAimTracker(yaw);
-                Contenders.Add(contender);
-            }
-        }
-
         public static (float FwdOffset, float SideOffset, float AltStagger) GetSquadFormationOffset(int rank) => rank switch
         {
             0 => (8f, 0f, 0f),
@@ -2406,185 +2261,9 @@ namespace RustToDust.Core
             int squadCount = squadGroups.Count;
             Span<(float X, float Z, float Yaw)> anchors = stackalloc (float X, float Z, float Yaw)[squadCount];
             var squadRng = new Random(Seed ^ (SquadSize * 7919));
-            const float minAnchorSepSq = 220f * 220f;
-
-            static float MinAnchorDistSq(ReadOnlySpan<(float X, float Z, float Yaw)> placed, int count, float x, float z)
-            {
-                float minSq = float.PositiveInfinity;
-                for (int k = 0; k < count; k++)
-                {
-                    float dx = x - placed[k].X;
-                    float dz = z - placed[k].Z;
-                    float d2 = dx * dx + dz * dz;
-                    if (d2 < minSq) minSq = d2;
-                }
-                return minSq;
-            }
-
-            if (MapKind == ArenaMapKind.Sion && SionMap is not null)
-            {
-                var leader0 = squadGroups[0].Members[0];
-                float pad0 = MathF.Max(leader0.Grid.Spec.HalfWidth, leader0.Grid.Spec.HalfLength) + 2.0f;
-                (float px, float pz) = FindClearSionPoint(-60f, 360f, pad0, minNy: 0.84f, maxSearchRadius: 120f);
-                float pYaw = MathF.Atan2(150f - px, -260f - pz);
-                anchors[0] = (px, pz, pYaw);
-
-                for (int s = 1; s < squadCount; s++)
-                {
-                    var leader = squadGroups[s].Members[0];
-                    float pad = MathF.Max(leader.Grid.Spec.HalfWidth, leader.Grid.Spec.HalfLength) + 2.0f;
-                    float ax = 0f, az = 0f;
-                    bool found = false;
-                    float bestX = 0f, bestZ = 0f, bestMinDistSq = -1f;
-
-                    for (int attempt = 0; attempt < 48; attempt++)
-                    {
-                        float angle = attempt == 0
-                            ? ((s - 1) / (float)Math.Max(1, squadCount - 1)) * MathF.Tau + (float)(squadRng.NextDouble() - 0.5) * 0.25f
-                            : (float)(squadRng.NextDouble() * MathF.Tau);
-                        float r = attempt < 24
-                            ? (260f + (float)squadRng.NextDouble() * 640f)
-                            : (440f + (float)squadRng.NextDouble() * 480f);
-                        (float cx, float cz) = FindClearSionPoint(
-                            MathF.Cos(angle) * r,
-                            MathF.Sin(angle) * r,
-                            pad,
-                            minNy: 0.84f,
-                            maxSearchRadius: 280f,
-                            avoidContenders: false);
-                        float d2 = MinAnchorDistSq(anchors, s, cx, cz);
-                        if (d2 > bestMinDistSq)
-                        {
-                            bestMinDistSq = d2;
-                            bestX = cx;
-                            bestZ = cz;
-                        }
-                        if (d2 >= minAnchorSepSq)
-                        {
-                            ax = cx;
-                            az = cz;
-                            found = true;
-                            break;
-                        }
-                    }
-
-                    if (!found)
-                    {
-                        float[] scanRadii = { 900f, 780f, 640f, 500f };
-                        for (int rIdx = 0; rIdx < scanRadii.Length && !found; rIdx++)
-                        {
-                            float r = scanRadii[rIdx];
-                            for (int a = 0; a < 36; a++)
-                            {
-                                float ang = (a / 36f) * MathF.Tau;
-                                (float cx, float cz) = FindClearSionPoint(
-                                    MathF.Cos(ang) * r,
-                                    MathF.Sin(ang) * r,
-                                    pad,
-                                    minNy: 0.84f,
-                                    maxSearchRadius: 240f,
-                                    avoidContenders: false);
-                                if (MinAnchorDistSq(anchors, s, cx, cz) >= minAnchorSepSq)
-                                {
-                                    ax = cx;
-                                    az = cz;
-                                    found = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    if (!found)
-                    {
-                        ax = bestX;
-                        az = bestZ;
-                    }
-                    anchors[s] = (ax, az, MathF.Atan2(-ax, -az));
-                }
-            }
-            else
-            {
-                const float minR = 210f;
-                const float maxR = 540f;
-                const float ringSpan = maxR - minR;
-
-                for (int s = 0; s < squadCount; s++)
-                {
-                    float ax = 0f, az = 0f;
-                    bool found = false;
-                    float bestX = 0f, bestZ = 0f, bestMinDistSq = -1f;
-                    float sectorAngle = (s / (float)Math.Max(1, squadCount)) * MathF.Tau;
-
-                    for (int attempt = 0; attempt < 64; attempt++)
-                    {
-                        float angle = attempt < 12
-                            ? sectorAngle + (float)(squadRng.NextDouble() - 0.5) * (attempt == 0 ? 0.16f : 0.42f)
-                            : (float)(squadRng.NextDouble() * MathF.Tau);
-                        float baseR = attempt < 32
-                            ? (350f + (float)squadRng.NextDouble() * (maxR - 350f))
-                            : (minR + (float)squadRng.NextDouble() * ringSpan);
-                        float cx = MathF.Cos(angle) * baseR;
-                        float cz = MathF.Sin(angle) * baseR;
-
-                        for (int step = 0; step < 8; step++)
-                        {
-                            var (_, ny, _) = Terrain.SampleNormal(cx, cz);
-                            if (ny >= 0.94f && !IsNearCoverBox(cx, cz, 8f))
-                            {
-                                break;
-                            }
-                            float r = minR + ((baseR - minR + step * 37f) % ringSpan);
-                            cx = MathF.Cos(angle) * r;
-                            cz = MathF.Sin(angle) * r;
-                        }
-
-                        if (IsNearCoverBox(cx, cz, 4f)) continue;
-
-                        float d2 = MinAnchorDistSq(anchors, s, cx, cz);
-                        if (d2 > bestMinDistSq)
-                        {
-                            bestMinDistSq = d2;
-                            bestX = cx;
-                            bestZ = cz;
-                        }
-                        if (d2 >= minAnchorSepSq)
-                        {
-                            ax = cx;
-                            az = cz;
-                            found = true;
-                            break;
-                        }
-                    }
-
-                    if (!found)
-                    {
-                        for (float r = maxR; r >= 200f && !found; r -= 20f)
-                        {
-                            for (int a = 0; a < 48; a++)
-                            {
-                                float ang = sectorAngle + (a / 48f) * MathF.Tau;
-                                float cx = MathF.Cos(ang) * r;
-                                float cz = MathF.Sin(ang) * r;
-                                if (!IsNearCoverBox(cx, cz, 4f) && MinAnchorDistSq(anchors, s, cx, cz) >= minAnchorSepSq)
-                                {
-                                    ax = cx;
-                                    az = cz;
-                                    found = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    if (!found)
-                    {
-                        ax = bestX;
-                        az = bestZ;
-                    }
-                    anchors[s] = (ax, az, MathF.Atan2(-ax, -az));
-                }
-            }
+            var leader0 = squadGroups[0].Members[0];
+            float pad0 = MathF.Max(leader0.Grid.Spec.HalfWidth, leader0.Grid.Spec.HalfLength) + 2.0f;
+            PlacePerimeterAnchors(anchors, squadRng, pad0);
 
             Span<(float X, float Z)> placed = stackalloc (float X, float Z)[Contenders.Count];
             int placedCount = 0;
