@@ -3331,7 +3331,7 @@ public partial class Main : Node3D
             brake = false;
         }
         bool pointerOnHud = Input.MouseMode != Input.MouseModeEnum.Captured &&
-                            (_hud.NetworkPanelOpen || _hud.IsPointerOverInteractiveHud(GetViewport().GetMousePosition()));
+                            (_hud.NetworkPanelOpen || _hud.ShouldSuppressWorldFire || _hud.IsPointerOverInteractiveHud(GetViewport().GetMousePosition()));
         byte fireGroupMask = 0;
         if (!inPod && !pointerOnHud)
         {

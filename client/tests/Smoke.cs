@@ -326,6 +326,7 @@ public partial class Smoke : Node
         await VerifyCut12b3bThermalHudAndLockoutAsync(isHeadless);
         await VerifyCut24b2MultiMeshBulkUploadAsync(isHeadless);
         await VerifyCut28aCosmeticsAsync(isHeadless);
+        await VerifyCut30DragDropAndJettisonAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -7548,6 +7549,216 @@ public partial class Smoke : Node
         }
     }
 
+    private async Task VerifyCut30DragDropAndJettisonAsync(bool isHeadless)
+    {
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        var prevMouseMode = Input.MouseMode;
+        try
+        {
+            _main.Reset(730, ArenaMapKind.Desert, skipInitialDrop: true);
+            Check(_main.Failure is null, $"Cut 30 reset failed: {_main.Failure}");
+            if (_main.Failure is not null)
+            {
+                return;
+            }
+
+            _main.SetPhysicsProcess(false);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            var state = _main.Session.ViewState;
+            var player = _main.Session.LocalContender;
+            var grid = player.Grid;
+            grid.SwapChassis(Catalog.Paladin);
+            grid.Mounted.Clear();
+            Check(grid.TryMount(Catalog.TouringPlasma, "hp.weapon.sh_l"), "Cut 30 expected sh_l mount");
+            Check(grid.TryMount(Catalog.GildedLance, "hp.weapon.arm_l"), "Cut 30 expected arm_l mount");
+            Check(grid.TryMount(Catalog.NobleCore, "hp.engine.chest"), "Cut 30 expected engine mount");
+            Check(grid.TryMount(Catalog.GoldRadiator, "hp.radiator.back_l"), "Cut 30 expected rad mount");
+            Check(grid.TryMount(Catalog.WeldedPlate, "hp.armor.legs"), "Cut 30 expected armor mount");
+
+            grid.Cargo.Clear();
+            Check(grid.TryAddCargo(Catalog.TouringPlasma), "Cut 30 expected TouringPlasma cargo #0");
+            Check(grid.TryAddCargo(Catalog.WeldedPlate), "Cut 30 expected WeldedPlate cargo #1");
+            Check(grid.TryAddCargo(Catalog.GoldRadiator), "Cut 30 expected GoldRadiator cargo #2");
+
+            _main.Hud.Visible = true;
+            _main.Hud.SetMatchHudActive(true);
+            _main.Hud.SimulateCellHover(null, null);
+            if (!_main.Hud.GarageExpanded)
+            {
+                _main.Hud.ToggleGarage();
+            }
+            Input.MouseMode = Input.MouseModeEnum.Visible;
+
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            // Steady-state Sync x16 == 0 B managed GC allocs
+            long steadyBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 16; i++)
+            {
+                _main.Hud.Sync(_main.Session);
+            }
+            long steadyDelta = GC.GetAllocatedBytesForCurrentThread() - steadyBefore;
+            GD.Print($"SMOKE INFO: Cut 30 steady-state Hud.Sync x16 managed allocs={steadyDelta} B");
+            Check(steadyDelta == 0, $"Cut 30 expected 0 B steady-state Hud.Sync x16, got {steadyDelta} B");
+
+            // 1. Drag cargo #0 (Autocannon) >= 6px onto compatible hp.weapon.sh_r -> BOLT TO SLOT + 0 B GC during drag -> bolt
+            Rect2 cargo0Rect = _main.Hud.GetCargoRowRectForTest(0);
+            Vector2 cargo0Start = cargo0Rect.Position + cargo0Rect.Size * 0.5f;
+            Vector2 shRCenter = _main.Hud.GetHardpointScreenCenterForTest("hp.weapon.sh_r");
+            Vector2 engineCenter = _main.Hud.GetHardpointScreenCenterForTest("hp.engine.chest");
+            Vector2 outsidePos = new(_main.Hud.BottomLeftPanelRect.End.X + 140f, _main.Hud.BottomLeftPanelRect.Position.Y - 90f);
+
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = cargo0Start });
+            _main.Hud._Input(new InputEventMouseMotion { Position = cargo0Start + new Vector2(12f, 0f) });
+            _main.Hud._Input(new InputEventMouseMotion { Position = shRCenter });
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+
+            Check(_main.Hud.IsDraggingModule, "Cut 30 expected IsDraggingModule == true during cargo drag");
+            Check(_main.Hud.LastDragActionCue == "BOLT TO SLOT", $"Cut 30 expected cue 'BOLT TO SLOT', got '{_main.Hud.LastDragActionCue}'");
+
+            long dragBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 16; i++)
+            {
+                _main.Hud.Sync(_main.Session);
+            }
+            long dragDelta = GC.GetAllocatedBytesForCurrentThread() - dragBefore;
+            GD.Print($"SMOKE INFO: Cut 30 active-drag Hud.Sync x16 managed allocs={dragDelta} B");
+            Check(dragDelta == 0, $"Cut 30 expected 0 B active-drag Hud.Sync x16, got {dragDelta} B");
+
+            // Check incompatible cue over engine slot
+            _main.Hud._Input(new InputEventMouseMotion { Position = engineCenter });
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.LastDragActionCue == "INCOMPATIBLE", $"Cut 30 expected cue 'INCOMPATIBLE', got '{_main.Hud.LastDragActionCue}'");
+
+            // Drop back onto sh_r -> bolts TouringPlasma into hp.weapon.sh_r
+            _main.Hud._Input(new InputEventMouseMotion { Position = shRCenter });
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = shRCenter });
+            _main.Hud.Sync(_main.Session);
+            Check(!_main.Hud.IsDraggingModule, "Cut 30 expected drag cleared after LMB drop");
+            Check(grid.GetMountedOn("hp.weapon.sh_r")?.Spec.Id == Catalog.TouringPlasma.Id,
+                $"Cut 30 expected TouringPlasma bolted onto hp.weapon.sh_r, got {grid.GetMountedOn("hp.weapon.sh_r")?.Spec.Id}");
+            Check(grid.Cargo.Count == 2, $"Cut 30 expected 2 cargo items remaining, got {grid.Cargo.Count}");
+
+            // 2. Drag cargo #0 (WeldedPlate) onto incompatible hp.weapon.sh_r -> release -> no bolt, no drop
+            int dropsBefore = state.GroundDrops.Count;
+            Vector2 c0Pos = _main.Hud.GetCargoRowRectForTest(0).Position + _main.Hud.GetCargoRowRectForTest(0).Size * 0.5f;
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = c0Pos });
+            _main.Hud._Input(new InputEventMouseMotion { Position = shRCenter });
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.LastDragActionCue == "INCOMPATIBLE", $"Cut 30 expected INCOMPATIBLE cue for armor over weapon, got '{_main.Hud.LastDragActionCue}'");
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = shRCenter });
+            _main.Hud.Sync(_main.Session);
+            Check(grid.Cargo.Count == 2 && state.GroundDrops.Count == dropsBefore, "Cut 30 incompatible drop must not consume cargo or spawn drop");
+
+            // 3. Drag cargo #0 (WeldedPlate) outside bottom-left panel -> DROP TO JETTISON -> spawns GroundDrop
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = c0Pos });
+            _main.Hud._Input(new InputEventMouseMotion { Position = outsidePos });
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.LastDragActionCue == "DROP TO JETTISON", $"Cut 30 expected DROP TO JETTISON cue, got '{_main.Hud.LastDragActionCue}'");
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = outsidePos });
+            _main.Hud.Sync(_main.Session);
+            Check(grid.Cargo.Count == 1 && state.GroundDrops.Count == dropsBefore + 1,
+                $"Cut 30 drag-jettison cargo expected 1 cargo and +1 drop (cargo={grid.Cargo.Count}, drops={state.GroundDrops.Count})");
+
+            // 4. Right-click cargo #0 (GoldRadiator) -> jettisons immediately
+            Vector2 rmbCargoPos = _main.Hud.GetCargoRowRectForTest(0).Position + _main.Hud.GetCargoRowRectForTest(0).Size * 0.5f;
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = true, Position = rmbCargoPos });
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = false, Position = rmbCargoPos });
+            _main.Hud.Sync(_main.Session);
+            Check(grid.Cargo.Count == 0 && state.GroundDrops.Count == dropsBefore + 2,
+                $"Cut 30 RMB cargo jettison expected 0 cargo and +2 drops (cargo={grid.Cargo.Count}, drops={state.GroundDrops.Count})");
+
+            // 5. Drag mounted weapon (hp.weapon.sh_r) outside panel -> jettisons & reduces WeaponGroupRowCount
+            int wgRowsBefore = _main.Hud.WeaponGroupRowCount;
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = shRCenter });
+            _main.Hud._Input(new InputEventMouseMotion { Position = outsidePos });
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.LastDragActionCue == "DROP TO JETTISON", $"Cut 30 mounted weapon drag expected DROP TO JETTISON, got '{_main.Hud.LastDragActionCue}'");
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = outsidePos });
+            _main.Hud.Sync(_main.Session);
+            Check(grid.GetMountedOn("hp.weapon.sh_r") is null, "Cut 30 expected hp.weapon.sh_r unmounted after drag-jettison");
+            Check(state.GroundDrops.Count == dropsBefore + 3, "Cut 30 expected GroundDrop spawned for jettisoned weapon");
+            Check(_main.Hud.WeaponGroupRowCount == wgRowsBefore - 1,
+                $"Cut 30 expected WeaponGroupRowCount {wgRowsBefore - 1}, got {_main.Hud.WeaponGroupRowCount}");
+
+            // 6. Drag sole engine -> LAST ENGINE LOCKED -> release refused
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = engineCenter });
+            _main.Hud._Input(new InputEventMouseMotion { Position = outsidePos });
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.LastDragActionCue == "LAST ENGINE LOCKED", $"Cut 30 sole engine drag expected LAST ENGINE LOCKED, got '{_main.Hud.LastDragActionCue}'");
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = outsidePos });
+            _main.Hud.Sync(_main.Session);
+            Check(grid.GetMountedOn("hp.engine.chest") is not null && state.GroundDrops.Count == dropsBefore + 3,
+                "Cut 30 sole engine drag-jettison must be strictly refused");
+
+            // 7. Escape and RMB cancellation during drag + click-to-select + [FIT] regression
+            Check(grid.TryAddCargo(Catalog.TouringPlasma), "Cut 30 expected TouringPlasma re-added to cargo");
+            _main.Hud.Sync(_main.Session);
+            Vector2 reCargoPos = _main.Hud.GetCargoRowRectForTest(0).Position + _main.Hud.GetCargoRowRectForTest(0).Size * 0.5f;
+
+            // Escape cancel keeps GarageExpanded == true and cancels drag
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = reCargoPos });
+            _main.Hud._Input(new InputEventMouseMotion { Position = outsidePos });
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.IsDraggingModule, "Cut 30 expected active drag before Escape");
+            _main.Hud._Input(new InputEventKey { Keycode = Key.Escape, Pressed = true, Echo = false });
+            _main.Hud.Sync(_main.Session);
+            Check(!_main.Hud.IsDraggingModule && _main.Hud.GarageExpanded && grid.Cargo.Count == 1,
+                "Cut 30 Escape must cancel drag without closing Garage or mutating cargo");
+
+            // RMB cancel during drag cancels cleanly without jettison or firing
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = reCargoPos });
+            _main.Hud._Input(new InputEventMouseMotion { Position = outsidePos });
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = true, Position = outsidePos });
+            Check(_main.Hud.ShouldSuppressWorldFire, "Cut 30 RMB drag-cancel must suppress world FireGroup2 until RMB release");
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = false, Position = outsidePos });
+            Check(!_main.Hud.ShouldSuppressWorldFire, "Cut 30 RMB release must clear world fire suppression");
+            _main.Hud.Sync(_main.Session);
+            Check(!_main.Hud.IsDraggingModule && grid.Cargo.Count == 1 && state.GroundDrops.Count == dropsBefore + 3,
+                "Cut 30 RMB cancel must preserve cargo and spawn 0 drops");
+
+            // Click-to-select cargo (< 6px) + click hardpoint bolts cleanly
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = reCargoPos });
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = reCargoPos });
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = shRCenter });
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = shRCenter });
+            _main.Hud.Sync(_main.Session);
+            Check(grid.GetMountedOn("hp.weapon.sh_r")?.Spec.Id == Catalog.TouringPlasma.Id && grid.Cargo.Count == 0,
+                "Cut 30 click-to-select + click-hardpoint regression failed");
+
+            // [FIT] button still fits cleanly onto an empty compatible hardpoint
+            Check(_main.Session.RequestJettisonMounted("hp.weapon.sh_l"), "Cut 30 expected sh_l jettison before [FIT] check");
+            Check(grid.TryAddCargo(Catalog.TouringPlasma), "Cut 30 expected TouringPlasma for [FIT] check");
+            _main.Hud.Sync(_main.Session);
+            Rect2 rowForFit = _main.Hud.GetCargoRowRectForTest(0);
+            Vector2 fitCenter = new(rowForFit.End.X + 3f + 16f, rowForFit.Position.Y + rowForFit.Size.Y * 0.5f);
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = fitCenter });
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = fitCenter });
+            _main.Hud.Sync(_main.Session);
+            Check(grid.Cargo.Count == 0, $"Cut 30 [FIT] regression failed (cargoCount={grid.Cargo.Count})");
+
+            if (!isHeadless)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                Check(_main.Hud.HbCanvas!.LastDrawCallCount == 1,
+                    $"Cut 30 expected HbCanvas.LastDrawCallCount == 1, got {_main.Hud.HbCanvas.LastDrawCallCount}");
+            }
+        }
+        finally
+        {
+            Input.MouseMode = prevMouseMode;
+            if (_main.Hud.GarageExpanded)
+            {
+                _main.Hud.ToggleGarage();
+            }
+            _main.SetPhysicsProcess(prevPhysics);
+        }
+    }
+
     private void Check(bool condition, string message)
     {
         if (!condition)
@@ -7589,6 +7800,8 @@ public partial class Smoke : Node
         public void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick) => _inner.SubmitLocalInput(in input, isPhysicsTick);
         public void DrainSimEvents(List<ISimEvent> dest) => _inner.DrainSimEvents(dest);
         public bool RequestEquipCargo(int cargoIndex, string hardpointId) => _inner.RequestEquipCargo(cargoIndex, hardpointId);
+        public bool RequestJettisonCargo(int cargoIndex) => _inner.RequestJettisonCargo(cargoIndex);
+        public bool RequestJettisonMounted(string hardpointId) => _inner.RequestJettisonMounted(hardpointId);
         public bool RequestSetWeaponGroupMask(string hardpointId, byte groupMask) => _inner.RequestSetWeaponGroupMask(hardpointId, groupMask);
         public bool RequestToggleChainFireGroup(int groupIndex) => _inner.RequestToggleChainFireGroup(groupIndex);
         public bool RequestAutoAssignWeaponGroups() => _inner.RequestAutoAssignWeaponGroups();

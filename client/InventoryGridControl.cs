@@ -183,18 +183,45 @@ public partial class InventoryGridControl : Control
 
         if (@event is InputEventMouseButton mb && mb.Pressed && mb.ButtonIndex == MouseButton.Left)
         {
-            UpdateHover(mb.Position);
-            if (TryGetCellAt(mb.Position, out var cell) && _grid is not null && _grid.Spec.IsActive(cell.X, cell.Y))
+            if (NotifyClickAtLocalPos(mb.Position))
             {
-                CellClicked?.Invoke(cell.X, cell.Y);
-                var hp = _hardpointLookup[cell.X, cell.Y];
-                if (hp is not null)
-                {
-                    HardpointClicked?.Invoke(hp.Id);
-                }
                 AcceptEvent();
             }
         }
+    }
+
+    internal void SetHoverFromLocalPos(Vector2 localPos) => UpdateHover(localPos);
+
+    internal bool TryGetHardpointLocalRect(string hardpointId, out Rect2 rect)
+    {
+        rect = default;
+        if (_grid is null || string.IsNullOrEmpty(hardpointId)) return false;
+        var hp = _grid.FindHardpoint(hardpointId);
+        if (hp is null) return false;
+        ComputeCellLayout(out float cellSize, out Vector2 origin);
+        if (cellSize <= 0.5f) return false;
+        rect = new Rect2(
+            origin.X + hp.X * cellSize,
+            origin.Y + hp.Y * cellSize,
+            hp.Width * cellSize,
+            hp.Height * cellSize);
+        return true;
+    }
+
+    internal bool NotifyClickAtLocalPos(Vector2 localPos)
+    {
+        UpdateHover(localPos);
+        if (TryGetCellAt(localPos, out var cell) && _grid is not null && _grid.Spec.IsActive(cell.X, cell.Y))
+        {
+            CellClicked?.Invoke(cell.X, cell.Y);
+            var hp = _hardpointLookup[cell.X, cell.Y];
+            if (hp is not null)
+            {
+                HardpointClicked?.Invoke(hp.Id);
+            }
+            return true;
+        }
+        return false;
     }
 
     public void SetGrid(ChassisGrid grid, int selectedCargoIndex = -1)

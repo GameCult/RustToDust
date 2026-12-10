@@ -150,6 +150,47 @@ public partial class Hud : CanvasLayer
     private bool _garageExpanded;
     private Vector2I? _lastHoveredCell;
 
+    private enum DragSourceKind : byte
+    {
+        None = 0,
+        Cargo = 1,
+        Mounted = 2,
+        SchematicClickOnly = 3
+    }
+
+    private const float DragThresholdPx = 6f;
+    private const string CueBoltToSlot = "BOLT TO SLOT";
+    private const string CueIncompatible = "INCOMPATIBLE";
+    private const string CueDropToJettison = "DROP TO JETTISON";
+    private const string CueLastEngineLocked = "LAST ENGINE LOCKED";
+    private const string CueKeepInRack = "KEEP IN RACK";
+    private const string CueKeepMounted = "KEEP MOUNTED";
+
+    private DragSourceKind _dragKind;
+    private bool _dragActive;
+    private int _dragCargoIndex = -1;
+    private string _dragHardpointId = string.Empty;
+    private ModuleSpec? _dragModule;
+    private Vector2 _dragPressPos;
+    private Vector2 _dragCurrentPos;
+    private string _lastDragCue = string.Empty;
+    private bool _suppressFireUntilRmbRelease;
+    private float _dragLockedHoverH;
+
+    internal bool IsDraggingModule => _dragActive;
+    internal string LastDragActionCue => _lastDragCue;
+    internal bool ShouldSuppressWorldFire => _dragActive || _suppressFireUntilRmbRelease;
+    internal Rect2 GetCargoRowRectForTest(int index) => (uint)index < (uint)_cargoHitCount ? _cargoRowRects[index] : default;
+
+    internal Vector2 GetHardpointScreenCenterForTest(string hardpointId)
+    {
+        if (_schematic.TryGetHardpointLocalRect(hardpointId, out var localRect))
+        {
+            return _schematicRect.Position + localRect.Position + localRect.Size * 0.5f;
+        }
+        return default;
+    }
+
     // Vignette & combat feedback
     private float _damagePulse;
     private float _lowCoreRatio;
@@ -388,6 +429,11 @@ public partial class Hud : CanvasLayer
         _repairShimmerRemaining = 0f;
         _repairToastText = string.Empty;
         _hoveredCargoIndex = -1;
+        _selectedCargoIndex = -1;
+        _lastHoveredCell = null;
+        SetHoverText("HOVER CELL FOR TELEMETRY", TextMuted);
+        CancelDrag();
+        _suppressFireUntilRmbRelease = false;
         if (_vignetteRect is not null)
         {
             _vignetteRect.Visible = false;
@@ -570,6 +616,10 @@ public partial class Hud : CanvasLayer
             return;
         }
         _killCamActive = active;
+        if (active)
+        {
+            CancelDrag();
+        }
         if (_bottomLeftBg is not null)
         {
             _bottomLeftBg.Visible = !active;
@@ -604,85 +654,274 @@ public partial class Hud : CanvasLayer
     {
         if (!Visible || _inputBlocked || NetworkPanelOpen || _killCamActive)
         {
+            CancelDrag();
+            _suppressFireUntilRmbRelease = false;
             return;
         }
 
-        if (@event is InputEventMouseButton mb && mb.Pressed && mb.ButtonIndex == MouseButton.Left &&
-            Input.MouseMode == Input.MouseModeEnum.Visible)
+        if (@event is InputEventMouseButton rmbRel && !rmbRel.Pressed && rmbRel.ButtonIndex == MouseButton.Right)
         {
-            if (TryHandleWeaponGroupsClick(mb.Position))
+            _suppressFireUntilRmbRelease = false;
+        }
+
+        if (@event is InputEventKey escEv && escEv.Pressed && !escEv.Echo && escEv.Keycode == Key.Escape &&
+            _dragKind != DragSourceKind.None)
+        {
+            CancelDrag();
+            GetViewport()?.SetInputAsHandled();
+            _dirtyEmit = true;
+            return;
+        }
+
+        if (@event is InputEventMouseButton mb)
+        {
+            if (mb.Pressed && mb.ButtonIndex == MouseButton.Left && Input.MouseMode == Input.MouseModeEnum.Visible)
             {
-                GetViewport().SetInputAsHandled();
+                if (TryHandleWeaponGroupsClick(mb.Position))
+                {
+                    GetViewport()?.SetInputAsHandled();
+                    _dirtyEmit = true;
+                    return;
+                }
+
+                if (_lastCargoGrid is not null &&
+                    _bottomLeftRect.HasPoint(mb.Position) &&
+                    !_schematic.GetGlobalRect().HasPoint(mb.Position))
+                {
+                    for (int i = 0; i < _cargoHitCount; i++)
+                    {
+                        if (_cargoFitRects[i].HasPoint(mb.Position))
+                        {
+                            if (i < _lastCargoGrid.Cargo.Count && CanFitAnyHardpoint(_lastCargoGrid, _lastCargoGrid.Cargo[i]))
+                            {
+                                AutoFitCargo(_lastCargoGrid, i);
+                            }
+                            GetViewport()?.SetInputAsHandled();
+                            _dirtyEmit = true;
+                            return;
+                        }
+                        if (_cargoRowRects[i].HasPoint(mb.Position) && i < _lastCargoGrid.Cargo.Count)
+                        {
+                            _dragKind = DragSourceKind.Cargo;
+                            _dragActive = false;
+                            _dragCargoIndex = i;
+                            _dragHardpointId = string.Empty;
+                            _dragModule = _lastCargoGrid.Cargo[i];
+                            _dragPressPos = mb.Position;
+                            _dragCurrentPos = mb.Position;
+                            _lastDragCue = string.Empty;
+                            _dragLockedHoverH = MathF.Max(28f, _hoverLines.Count * 14f);
+                            GetViewport()?.SetInputAsHandled();
+                            return;
+                        }
+                    }
+                }
+
+                if (_lastCargoGrid is not null && _schematic.GetGlobalRect().HasPoint(mb.Position))
+                {
+                    Vector2 localPos = mb.Position - _schematic.GetGlobalRect().Position;
+                    _schematic.SetHoverFromLocalPos(localPos);
+                    if (_schematic.TryGetCellAt(localPos, out var cell) &&
+                        _lastCargoGrid.Spec.IsActive(cell.X, cell.Y) &&
+                        _schematic.GetHardpointAt(cell.X, cell.Y) is { } hp &&
+                        _lastCargoGrid.GetMountedOn(hp.Id) is { } mounted)
+                    {
+                        _dragKind = DragSourceKind.Mounted;
+                        _dragActive = false;
+                        _dragCargoIndex = -1;
+                        _dragHardpointId = hp.Id;
+                        _dragModule = mounted.Spec;
+                        _dragPressPos = mb.Position;
+                        _dragCurrentPos = mb.Position;
+                        _lastDragCue = string.Empty;
+                        _dragLockedHoverH = MathF.Max(28f, _hoverLines.Count * 14f);
+                    }
+                    else
+                    {
+                        _dragKind = DragSourceKind.SchematicClickOnly;
+                        _dragActive = false;
+                        _dragCargoIndex = -1;
+                        _dragHardpointId = string.Empty;
+                        _dragModule = null;
+                        _dragPressPos = mb.Position;
+                        _dragCurrentPos = mb.Position;
+                        _lastDragCue = string.Empty;
+                        _dragLockedHoverH = MathF.Max(28f, _hoverLines.Count * 14f);
+                    }
+                    GetViewport()?.SetInputAsHandled();
+                    return;
+                }
+            }
+            else if (!mb.Pressed && mb.ButtonIndex == MouseButton.Left && _dragKind != DragSourceKind.None)
+            {
+                if (Input.MouseMode == Input.MouseModeEnum.Visible &&
+                    _latestSession is { } relSession &&
+                    _lastCargoGrid is not null)
+                {
+                    if (_dragKind == DragSourceKind.SchematicClickOnly)
+                    {
+                        if (mb.Position.DistanceTo(_dragPressPos) < DragThresholdPx &&
+                            _schematic.GetGlobalRect().HasPoint(mb.Position))
+                        {
+                            _schematic.NotifyClickAtLocalPos(mb.Position - _schematic.GetGlobalRect().Position);
+                        }
+                    }
+                    else if (_dragKind == DragSourceKind.Cargo)
+                    {
+                        int idx = ResolveCargoDragIndex(_lastCargoGrid);
+                        if (idx >= 0)
+                        {
+                            if (!_dragActive)
+                            {
+                                _selectedCargoIndex = (_selectedCargoIndex == idx) ? -1 : idx;
+                                int effIdx = GetEffectiveSchematicCargoIndex(_lastCargoGrid);
+                                _schematic.SetGrid(_lastCargoGrid, effIdx);
+                                if (_lastHoveredCell is null && !UpdateCargoSelectionTooltip(_lastCargoGrid, effIdx))
+                                {
+                                    SetHoverText("HOVER CELL FOR TELEMETRY", TextMuted);
+                                }
+                            }
+                            else if (_schematic.GetGlobalRect().HasPoint(mb.Position))
+                            {
+                                Vector2 localPos = mb.Position - _schematic.GetGlobalRect().Position;
+                                if (_schematic.TryGetCellAt(localPos, out var cell) &&
+                                    _lastCargoGrid.Spec.IsActive(cell.X, cell.Y) &&
+                                    _schematic.GetHardpointAt(cell.X, cell.Y) is { } hp &&
+                                    _dragModule is not null &&
+                                    ChassisGrid.CanFit(hp, _dragModule) &&
+                                    relSession.LocalContender.IsGroundedActive)
+                                {
+                                    _onEquipCargo(idx, hp.Id);
+                                    AdjustSelectedCargoAfterRemoval(idx);
+                                    _lastGarageHash = int.MinValue;
+                                }
+                            }
+                            else if (!_bottomLeftRect.HasPoint(mb.Position))
+                            {
+                                TryRequestJettisonCargo(relSession, _lastCargoGrid, idx);
+                            }
+                        }
+                    }
+                    else if (_dragKind == DragSourceKind.Mounted)
+                    {
+                        if (!_dragActive)
+                        {
+                            if (_schematic.GetGlobalRect().HasPoint(mb.Position))
+                            {
+                                _schematic.NotifyClickAtLocalPos(mb.Position - _schematic.GetGlobalRect().Position);
+                            }
+                        }
+                        else if (!_bottomLeftRect.HasPoint(mb.Position) &&
+                                 relSession.LocalContender.IsGroundedActive &&
+                                 _lastCargoGrid.CanJettisonMounted(_dragHardpointId))
+                        {
+                            if (relSession.RequestJettisonMounted(_dragHardpointId))
+                            {
+                                _lastGarageHash = int.MinValue;
+                            }
+                        }
+                    }
+                }
+                CancelDrag();
+                GetViewport()?.SetInputAsHandled();
                 _dirtyEmit = true;
                 return;
             }
-
-            if (_lastCargoGrid is not null &&
-                _bottomLeftRect.HasPoint(mb.Position) &&
-                !_schematic.GetGlobalRect().HasPoint(mb.Position))
+            else if (mb.Pressed && mb.ButtonIndex == MouseButton.Right && Input.MouseMode == Input.MouseModeEnum.Visible)
             {
-                for (int i = 0; i < _cargoHitCount; i++)
+                if (_dragKind != DragSourceKind.None)
                 {
-                    if (_cargoFitRects[i].HasPoint(mb.Position))
+                    CancelDrag();
+                    _suppressFireUntilRmbRelease = true;
+                    GetViewport()?.SetInputAsHandled();
+                    _dirtyEmit = true;
+                    return;
+                }
+
+                if (_latestSession is { } session && _weaponGroupsRect.HasPoint(mb.Position))
+                {
+                    for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
                     {
-                        if (i < _lastCargoGrid.Cargo.Count && CanFitAnyHardpoint(_lastCargoGrid, _lastCargoGrid.Cargo[i]))
+                        if (_wgChainRects[g].HasPoint(mb.Position))
                         {
-                            AutoFitCargo(_lastCargoGrid, i);
+                            session.RequestToggleChainFireGroup(g);
+                            GetViewport()?.SetInputAsHandled();
+                            _dirtyEmit = true;
+                            return;
                         }
-                        GetViewport().SetInputAsHandled();
-                        _dirtyEmit = true;
-                        return;
                     }
-                    if (_cargoRowRects[i].HasPoint(mb.Position))
+                }
+
+                if (_latestSession is { } cargoSession &&
+                    _lastCargoGrid is not null &&
+                    _bottomLeftRect.HasPoint(mb.Position) &&
+                    !_schematic.GetGlobalRect().HasPoint(mb.Position))
+                {
+                    int hitLimit = Math.Min(_cargoHitCount, _lastCargoGrid.Cargo.Count);
+                    for (int i = 0; i < hitLimit; i++)
                     {
-                        _selectedCargoIndex = (_selectedCargoIndex == i) ? -1 : i;
-                        int effIdx = GetEffectiveSchematicCargoIndex(_lastCargoGrid);
-                        _schematic.SetGrid(_lastCargoGrid, effIdx);
-                        if (_lastHoveredCell is null && !UpdateCargoSelectionTooltip(_lastCargoGrid, effIdx))
+                        if (_cargoRowRects[i].HasPoint(mb.Position))
                         {
-                            SetHoverText("HOVER CELL FOR TELEMETRY", TextMuted);
+                            TryRequestJettisonCargo(cargoSession, _lastCargoGrid, i);
+                            GetViewport()?.SetInputAsHandled();
+                            _dirtyEmit = true;
+                            return;
                         }
-                        GetViewport().SetInputAsHandled();
-                        _dirtyEmit = true;
-                        return;
                     }
                 }
             }
         }
         else if (@event is InputEventMouseMotion mm)
         {
-            int nextHover = Input.MouseMode == Input.MouseModeEnum.Visible
-                ? GetCargoHoverIndex(mm.Position)
-                : -1;
-            if (nextHover != _hoveredCargoIndex)
+            if (_dragKind != DragSourceKind.None)
             {
-                _hoveredCargoIndex = nextHover;
-                if (_lastCargoGrid is not null)
+                if (Input.MouseMode != Input.MouseModeEnum.Visible)
                 {
-                    int effIdx = GetEffectiveSchematicCargoIndex(_lastCargoGrid);
-                    _schematic.SetGrid(_lastCargoGrid, effIdx);
-                    if (_lastHoveredCell is null && !UpdateCargoSelectionTooltip(_lastCargoGrid, effIdx))
+                    CancelDrag();
+                    return;
+                }
+                _dragCurrentPos = mm.Position;
+                if (!_dragActive &&
+                    (_dragKind == DragSourceKind.Cargo || _dragKind == DragSourceKind.Mounted) &&
+                    mm.Position.DistanceTo(_dragPressPos) >= DragThresholdPx)
+                {
+                    _dragActive = true;
+                    if (_lastCargoGrid is not null)
                     {
-                        SetHoverText("HOVER CELL FOR TELEMETRY", TextMuted);
+                        _schematic.SetGrid(_lastCargoGrid, GetEffectiveSchematicCargoIndex(_lastCargoGrid));
                     }
                 }
-                _dirtyEmit = true;
-            }
-        }
-        else if (@event is InputEventMouseButton rmb && rmb.Pressed && rmb.ButtonIndex == MouseButton.Right &&
-            Input.MouseMode == Input.MouseModeEnum.Visible)
-        {
-            if (_latestSession is { } session && _weaponGroupsRect.HasPoint(rmb.Position))
-            {
-                for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+                if (_dragActive)
                 {
-                    if (_wgChainRects[g].HasPoint(rmb.Position))
+                    if (_schematic.GetGlobalRect().HasPoint(mm.Position))
                     {
-                        session.RequestToggleChainFireGroup(g);
-                        GetViewport().SetInputAsHandled();
-                        _dirtyEmit = true;
-                        return;
+                        _schematic.SetHoverFromLocalPos(mm.Position - _schematic.GetGlobalRect().Position);
                     }
+                    else
+                    {
+                        _schematic.SetHoverFromLocalPos(new Vector2(-1f, -1f));
+                    }
+                    _dirtyEmit = true;
+                }
+            }
+            else
+            {
+                int nextHover = Input.MouseMode == Input.MouseModeEnum.Visible
+                    ? GetCargoHoverIndex(mm.Position)
+                    : -1;
+                if (nextHover != _hoveredCargoIndex)
+                {
+                    _hoveredCargoIndex = nextHover;
+                    if (_lastCargoGrid is not null)
+                    {
+                        int effIdx = GetEffectiveSchematicCargoIndex(_lastCargoGrid);
+                        _schematic.SetGrid(_lastCargoGrid, effIdx);
+                        if (_lastHoveredCell is null && !UpdateCargoSelectionTooltip(_lastCargoGrid, effIdx))
+                        {
+                            SetHoverText("HOVER CELL FOR TELEMETRY", TextMuted);
+                        }
+                    }
+                    _dirtyEmit = true;
                 }
             }
         }
@@ -1103,6 +1342,39 @@ public partial class Hud : CanvasLayer
         {
             _selectedCargoIndex = -1;
         }
+        if (_dragKind != DragSourceKind.None)
+        {
+            bool valid = Input.MouseMode == Input.MouseModeEnum.Visible &&
+                         player.IsGroundedActive &&
+                         ReferenceEquals(_lastCargoGrid, player.Grid);
+            if (valid && _dragKind == DragSourceKind.Cargo)
+            {
+                int resolved = ResolveCargoDragIndex(player.Grid);
+                if (resolved >= 0)
+                {
+                    _dragCargoIndex = resolved;
+                }
+                else
+                {
+                    valid = false;
+                }
+            }
+            else if (valid && _dragKind == DragSourceKind.Mounted)
+            {
+                var mounted = player.Grid.GetMountedOn(_dragHardpointId);
+                if (mounted is null ||
+                    (_dragModule is not null &&
+                     !ReferenceEquals(mounted.Spec, _dragModule) &&
+                     !string.Equals(mounted.Spec.Id, _dragModule.Id, StringComparison.Ordinal)))
+                {
+                    valid = false;
+                }
+            }
+            if (!valid)
+            {
+                CancelDrag();
+            }
+        }
         UpdateHoveredCargoIndexFromViewport();
         int schematicCargoIndex = GetEffectiveSchematicCargoIndex(player.Grid);
         _schematic.SetGrid(player.Grid, schematicCargoIndex);
@@ -1205,6 +1477,10 @@ public partial class Hud : CanvasLayer
         float blW = 10f + gridW + 8f + cargoW + (_garageExpanded ? 8f + garageW : 0f) + 10f;
 
         float hoverH = MathF.Max(28f, _hoverLines.Count * 14f);
+        if (_dragKind != DragSourceKind.None && _dragLockedHoverH > 0f)
+        {
+            hoverH = _dragLockedHoverH;
+        }
         float leftColH = 18f + gridH + 4f + hoverH;
 
         int cargoCount = session?.LocalContender.Grid.Cargo.Count ?? 0;
@@ -1318,6 +1594,8 @@ public partial class Hud : CanvasLayer
         {
             EmitOutcomeBanner(session, state, player, net);
         }
+
+        EmitDragGhost(player, vpSize);
 
         _hbCanvas.EndFrameAndSubmit();
     }
@@ -2425,31 +2703,42 @@ public partial class Hud : CanvasLayer
                 _cargoHitCount = i + 1;
 
                 bool canFitAnywhere = CanFitAnyHardpoint(grid, mod);
-                bool rowHovered = rowRect.HasPoint(mousePos) || fitRect.HasPoint(mousePos);
-                bool fitHovered = canFitAnywhere && fitRect.HasPoint(mousePos);
+                bool isDragSource = _dragActive && _dragKind == DragSourceKind.Cargo && i == _dragCargoIndex;
+                bool rowHovered = !isDragSource && (rowRect.HasPoint(mousePos) || fitRect.HasPoint(mousePos));
+                bool fitHovered = !isDragSource && canFitAnywhere && fitRect.HasPoint(mousePos);
                 bool selected = _selectedCargoIndex == i;
 
                 Color rowBg = selected ? new Color(0.24f, 0.18f, 0.10f, 0.92f) : (rowHovered ? BgRowHover : BgInner);
-                Color rowBorder = selected ? OrangeCol : (mod.IsImperial ? GoldCol : BorderCol);
+                Color rowBorder = isDragSource ? OrangeCol : (selected ? OrangeCol : (mod.IsImperial ? GoldCol : BorderCol));
+                if (isDragSource)
+                {
+                    rowBg = new Color(rowBg.R, rowBg.G, rowBg.B, 0.45f);
+                }
                 _hbCanvas.DrawRectFilled(rowRect.Position.X, rowRect.Position.Y, rowRect.Size.X, rowRect.Size.Y, rowBg);
                 _hbCanvas.DrawRectOutline(rowRect.Position.X, rowRect.Position.Y, rowRect.Size.X, rowRect.Size.Y, 1.0f, rowBorder);
 
                 Color kindCol = InventoryGridControl.GetKindColor(mod.Kind);
-                Color badgeBg = new(kindCol.R, kindCol.G, kindCol.B, selected ? 0.22f : 0.12f);
+                Color badgeBg = new(kindCol.R, kindCol.G, kindCol.B, isDragSource ? 0.08f : (selected ? 0.22f : 0.12f));
                 _hbCanvas.DrawRectFilled(rowRect.Position.X + 1f, rowRect.Position.Y + 1f, badgeColW - 1f, rowH - 2f, badgeBg);
                 _hbCanvas.DrawLineSegment(
                     rowRect.Position.X + badgeColW, rowRect.Position.Y + 1f,
                     rowRect.Position.X + badgeColW, rowRect.Position.Y + rowH - 1f,
-                    1.0f, new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.75f));
+                    1.0f, new Color(BorderCol.R, BorderCol.G, BorderCol.B, isDragSource ? 0.35f : 0.75f));
 
                 ReadOnlySpan<char> badge = InventoryGridControl.FormatCompactKindSizeBadge(mod.Kind, mod.Width, mod.Height, _badgeScratch);
                 float badgeW = _hbCanvas.MeasureTextWidth(badge, 9.2f, wght: 650f);
-                Color badgeCol = canFitAnywhere ? kindCol : new Color(kindCol.R, kindCol.G, kindCol.B, 0.72f);
+                Color badgeCol = isDragSource
+                    ? new Color(kindCol.R, kindCol.G, kindCol.B, 0.45f)
+                    : (canFitAnywhere ? kindCol : new Color(kindCol.R, kindCol.G, kindCol.B, 0.72f));
                 _hbCanvas.DrawText(badge, rowRect.Position.X + (badgeColW - badgeW) * 0.5f, rowRect.Position.Y + 13f, 9.2f, badgeCol, wght: 650f);
 
                 Color txtCol = selected
                     ? OrangeCol
                     : (mod.IsImperial ? GoldCol : (canFitAnywhere ? TextLight : TextMuted));
+                if (isDragSource)
+                {
+                    txtCol = new Color(txtCol.R, txtCol.G, txtCol.B, 0.45f);
+                }
                 float nameX = rowRect.Position.X + badgeColW + 4f;
                 float maxTextW = rowRect.Size.X - badgeColW - 8f;
                 if (mod.IsImperial)
@@ -4501,6 +4790,10 @@ public partial class Hud : CanvasLayer
         {
             return -1;
         }
+        if (_dragActive && _dragKind == DragSourceKind.Cargo && (uint)_dragCargoIndex < (uint)grid.Cargo.Count)
+        {
+            return _dragCargoIndex;
+        }
         if (_selectedCargoIndex >= 0 && _selectedCargoIndex < grid.Cargo.Count)
         {
             return _selectedCargoIndex;
@@ -4510,6 +4803,223 @@ public partial class Hud : CanvasLayer
             return _hoveredCargoIndex;
         }
         return -1;
+    }
+
+    private void CancelDrag()
+    {
+        if (_dragKind == DragSourceKind.None && !_dragActive)
+        {
+            return;
+        }
+        _dragKind = DragSourceKind.None;
+        _dragActive = false;
+        _dragCargoIndex = -1;
+        _dragHardpointId = string.Empty;
+        _dragModule = null;
+        _lastDragCue = string.Empty;
+        _dragLockedHoverH = 0f;
+        if (_lastCargoGrid is not null)
+        {
+            _schematic.SetGrid(_lastCargoGrid, GetEffectiveSchematicCargoIndex(_lastCargoGrid));
+        }
+        _dirtyEmit = true;
+    }
+
+    private int ResolveCargoDragIndex(ChassisGrid grid)
+    {
+        if (_dragModule is null) return -1;
+        if ((uint)_dragCargoIndex < (uint)grid.Cargo.Count && ReferenceEquals(grid.Cargo[_dragCargoIndex], _dragModule))
+        {
+            return _dragCargoIndex;
+        }
+        for (int i = 0; i < grid.Cargo.Count; i++)
+        {
+            if (ReferenceEquals(grid.Cargo[i], _dragModule))
+            {
+                return i;
+            }
+        }
+        for (int i = 0; i < grid.Cargo.Count; i++)
+        {
+            if (string.Equals(grid.Cargo[i].Id, _dragModule.Id, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private bool TryRequestJettisonCargo(IClientArenaSession session, ChassisGrid grid, int cargoIndex)
+    {
+        if (!session.LocalContender.IsGroundedActive || (uint)cargoIndex >= (uint)grid.Cargo.Count)
+        {
+            return false;
+        }
+        if (!session.RequestJettisonCargo(cargoIndex))
+        {
+            return false;
+        }
+        AdjustSelectedCargoAfterRemoval(cargoIndex);
+        _lastGarageHash = int.MinValue;
+        _dirtyEmit = true;
+        return true;
+    }
+
+    private void AdjustSelectedCargoAfterRemoval(int removedIndex)
+    {
+        if (_selectedCargoIndex == removedIndex)
+        {
+            _selectedCargoIndex = -1;
+        }
+        else if (_selectedCargoIndex > removedIndex)
+        {
+            _selectedCargoIndex--;
+        }
+    }
+
+    private void EmitDragGhost(ContenderState player, Vector2 vpSize)
+    {
+        if (!_dragActive || _dragModule is null)
+        {
+            _lastDragCue = string.Empty;
+            return;
+        }
+
+        var grid = player.Grid;
+        if (_dragKind == DragSourceKind.Mounted && _schematic.TryGetHardpointLocalRect(_dragHardpointId, out var srcLocal))
+        {
+            Rect2 srcScreen = new(_schematicRect.Position + srcLocal.Position, srcLocal.Size);
+            Color srcCol = grid.CanJettisonMounted(_dragHardpointId) ? OrangeCol : RedCol;
+            _hbCanvas!.DrawRectOutline(
+                srcScreen.Position.X + 1f,
+                srcScreen.Position.Y + 1f,
+                MathF.Max(2f, srcScreen.Size.X - 2f),
+                MathF.Max(2f, srcScreen.Size.Y - 2f),
+                2.0f,
+                srcCol);
+        }
+
+        string cueText;
+        Color cueCol;
+
+        if (_dragKind == DragSourceKind.Cargo)
+        {
+            if (_schematic.GetGlobalRect().HasPoint(_dragCurrentPos))
+            {
+                Vector2 localPos = _dragCurrentPos - _schematic.GetGlobalRect().Position;
+                if (_schematic.TryGetCellAt(localPos, out var cell) &&
+                    grid.Spec.IsActive(cell.X, cell.Y) &&
+                    _schematic.GetHardpointAt(cell.X, cell.Y) is { } hp)
+                {
+                    if (ChassisGrid.CanFit(hp, _dragModule))
+                    {
+                        cueText = CueBoltToSlot;
+                        cueCol = GoldCol;
+                    }
+                    else
+                    {
+                        cueText = CueIncompatible;
+                        cueCol = RedCol;
+                    }
+                    if (_schematic.TryGetHardpointLocalRect(hp.Id, out var hpLocal))
+                    {
+                        Rect2 hpScreen = new(_schematicRect.Position + hpLocal.Position, hpLocal.Size);
+                        _hbCanvas!.DrawRectOutline(
+                            hpScreen.Position.X + 1f,
+                            hpScreen.Position.Y + 1f,
+                            MathF.Max(2f, hpScreen.Size.X - 2f),
+                            MathF.Max(2f, hpScreen.Size.Y - 2f),
+                            2.2f,
+                            cueCol);
+                        if (cueText == CueIncompatible && hpScreen.Size.X > 10f && hpScreen.Size.Y > 10f)
+                        {
+                            _hbCanvas.DrawLineSegment(
+                                hpScreen.Position.X + 3f,
+                                hpScreen.End.Y - 3f,
+                                hpScreen.End.X - 3f,
+                                hpScreen.Position.Y + 3f,
+                                1.5f,
+                                RedCol);
+                        }
+                    }
+                }
+                else
+                {
+                    cueText = CueKeepInRack;
+                    cueCol = BorderCol;
+                }
+            }
+            else if (!_bottomLeftRect.HasPoint(_dragCurrentPos))
+            {
+                cueText = CueDropToJettison;
+                cueCol = OrangeCol;
+            }
+            else
+            {
+                cueText = CueKeepInRack;
+                cueCol = BorderCol;
+            }
+        }
+        else
+        {
+            if (!grid.CanJettisonMounted(_dragHardpointId))
+            {
+                cueText = CueLastEngineLocked;
+                cueCol = RedCol;
+            }
+            else if (!_bottomLeftRect.HasPoint(_dragCurrentPos))
+            {
+                cueText = CueDropToJettison;
+                cueCol = OrangeCol;
+            }
+            else if (_schematic.GetGlobalRect().HasPoint(_dragCurrentPos))
+            {
+                Vector2 localPos = _dragCurrentPos - _schematic.GetGlobalRect().Position;
+                if (_schematic.TryGetCellAt(localPos, out var cell) &&
+                    grid.Spec.IsActive(cell.X, cell.Y) &&
+                    _schematic.GetHardpointAt(cell.X, cell.Y) is { } hp &&
+                    !string.Equals(hp.Id, _dragHardpointId, StringComparison.Ordinal))
+                {
+                    cueText = CueIncompatible;
+                    cueCol = RedCol;
+                }
+                else
+                {
+                    cueText = CueKeepMounted;
+                    cueCol = BorderCol;
+                }
+            }
+            else
+            {
+                cueText = CueKeepMounted;
+                cueCol = BorderCol;
+            }
+        }
+
+        _lastDragCue = cueText;
+
+        const float ghostW = 164f;
+        const float ghostH = 36f;
+        const float badgeColW = 30f;
+        float gx = Math.Clamp(_dragCurrentPos.X + 12f, 8f, MathF.Max(8f, vpSize.X - ghostW - 8f));
+        float gy = Math.Clamp(_dragCurrentPos.Y - ghostH * 0.5f, 8f, MathF.Max(8f, vpSize.Y - ghostH - 8f));
+
+        _hbCanvas!.DrawRectFilled(gx, gy, ghostW, ghostH, new Color(BgDark.R, BgDark.G, BgDark.B, 0.94f));
+        _hbCanvas.DrawRectOutline(gx, gy, ghostW, ghostH, 1.4f, cueCol);
+
+        Color kindCol = InventoryGridControl.GetKindColor(_dragModule.Kind);
+        _hbCanvas.DrawRectFilled(gx + 1f, gy + 1f, badgeColW - 1f, ghostH - 2f, new Color(kindCol.R, kindCol.G, kindCol.B, 0.18f));
+        _hbCanvas.DrawLineSegment(gx + badgeColW, gy + 1f, gx + badgeColW, gy + ghostH - 1f, 1.0f, new Color(cueCol.R, cueCol.G, cueCol.B, 0.65f));
+
+        ReadOnlySpan<char> badge = InventoryGridControl.FormatCompactKindSizeBadge(_dragModule.Kind, _dragModule.Width, _dragModule.Height, _badgeScratch);
+        float badgeW = _hbCanvas.MeasureTextWidth(badge, 9.2f, wght: 650f);
+        _hbCanvas.DrawText(badge, gx + (badgeColW - badgeW) * 0.5f, gy + 21f, 9.2f, kindCol, wght: 650f);
+
+        float textX = gx + badgeColW + 6f;
+        float maxTextW = ghostW - badgeColW - 10f;
+        ReadOnlySpan<char> nameSpan = TruncateWithEllipsis(_dragModule.Name, maxTextW, 10f, 550f, _scratch);
+        _hbCanvas.DrawText(nameSpan, textX, gy + 14f, 10f, _dragModule.IsImperial ? GoldCol : TextLight, wght: 550f);
+        _hbCanvas.DrawText(cueText, textX, gy + 28f, 9f, cueCol, wght: 700f);
     }
 
     private int GetCargoHoverIndex(Vector2 mousePos)
