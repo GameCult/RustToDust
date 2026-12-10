@@ -115,6 +115,12 @@ namespace RustToDust.Net
         public bool RequestEquipCargo(int cargoIndex, string hardpointId) =>
             _host.TryEquipHostCargo(cargoIndex, hardpointId);
 
+        public bool RequestJettisonCargo(int cargoIndex) =>
+            _host.TryJettisonHostModule(isMounted: false, cargoIndex, string.Empty);
+
+        public bool RequestJettisonMounted(string hardpointId) =>
+            _host.TryJettisonHostModule(isMounted: true, -1, hardpointId);
+
         public bool RequestSetWeaponGroupMask(string hardpointId, byte groupMask) =>
             _host.SetHostWeaponGroupMask(hardpointId, groupMask);
 

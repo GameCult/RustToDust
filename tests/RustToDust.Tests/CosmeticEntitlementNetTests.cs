@@ -561,8 +561,8 @@ public sealed class CosmeticEntitlementNetTests
     [Fact]
     public void WireGuards_ProtocolVersion6_CorePvsZeroByteDelta_ClientInput38Bytes()
     {
-        Assert.Equal((ushort)6, ServerMatchHost.ProtocolVersion);
-        Assert.Equal("rtd-11b", JoinReqMsg.CurrentClientVersion);
+        Assert.Equal((ushort)7, ServerMatchHost.ProtocolVersion);
+        Assert.Equal("rtd-12a", JoinReqMsg.CurrentClientVersion);
 
         // ClientInputPacket remains strictly 38 B
         byte[] inputBytes = SnapshotCodec.EncodeClientInput(new ClientInputPacket(

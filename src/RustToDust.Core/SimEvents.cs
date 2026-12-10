@@ -431,6 +431,7 @@ namespace RustToDust.Core
     [Union(16, typeof(SetWeaponGroupsCmdMsg))]
     [Union(17, typeof(SetWeatherModeCmdMsg))]
     [Union(18, typeof(JoinChallengeMsg))]
+    [Union(19, typeof(JettisonModuleCmdMsg))]
     public interface ISchemaWireMessage
     {
     }
@@ -448,7 +449,7 @@ namespace RustToDust.Core
     [MessagePackObject]
     public sealed class JoinReqMsg : ISchemaWireMessage
     {
-        public const string CurrentClientVersion = "rtd-11b";
+        public const string CurrentClientVersion = "rtd-12a";
 
         [Key(0)] public string Callsign { get; set; } = string.Empty;
         [Key(1)] public Guid ReconnectToken { get; set; }
@@ -488,6 +489,15 @@ namespace RustToDust.Core
         [Key(0)] public uint ReqSeq { get; set; }
         [Key(1)] public int CargoIndex { get; set; }
         [Key(2)] public string HardpointId { get; set; } = string.Empty;
+    }
+
+    [MessagePackObject]
+    public sealed class JettisonModuleCmdMsg : ISchemaWireMessage
+    {
+        [Key(0)] public uint ReqSeq { get; set; }
+        [Key(1)] public bool IsMounted { get; set; }
+        [Key(2)] public int CargoIndex { get; set; }
+        [Key(3)] public string HardpointId { get; set; } = string.Empty;
     }
 
     [MessagePackObject]

@@ -399,6 +399,68 @@ namespace RustToDust.Core
             return true;
         }
 
+        public int CountMountedKind(HardpointKind kind)
+        {
+            int count = 0;
+            for (int i = 0; i < Mounted.Count; i++)
+            {
+                if (Mounted[i].Spec.Kind == kind)
+                {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        public bool CanJettisonMounted(string hardpointId)
+        {
+            if (string.IsNullOrEmpty(hardpointId))
+            {
+                return false;
+            }
+            var existing = GetMountedOn(hardpointId);
+            if (existing is null)
+            {
+                return false;
+            }
+            if (existing.Spec.Kind == HardpointKind.Engine && CountMountedKind(HardpointKind.Engine) <= 1)
+            {
+                return false;
+            }
+            return true;
+        }
+
+        public bool TryJettisonMounted(string hardpointId, out ModuleSpec? removedSpec)
+        {
+            removedSpec = null;
+            if (!CanJettisonMounted(hardpointId))
+            {
+                return false;
+            }
+            var existing = GetMountedOn(hardpointId);
+            if (existing is null)
+            {
+                return false;
+            }
+            Mounted.Remove(existing);
+            removedSpec = existing.Spec;
+            RecalculateArmorAndThermal(grantNewArmorDelta: false);
+            UpdateMountedTelemetry();
+            return true;
+        }
+
+        public bool TryJettisonCargo(int cargoIndex, out ModuleSpec? removedSpec)
+        {
+            if ((uint)cargoIndex >= (uint)Cargo.Count)
+            {
+                removedSpec = null;
+                return false;
+            }
+            removedSpec = Cargo[cargoIndex];
+            Cargo.RemoveAt(cargoIndex);
+            return true;
+        }
+
         public HardpointSpec? FindFirstEmptyCompatibleHardpoint(ModuleSpec mod)
         {
             for (int i = 0; i < Spec.Hardpoints.Length; i++)

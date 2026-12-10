@@ -635,7 +635,7 @@ namespace RustToDust.Tests
         [Fact]
         public void NetPredictionParity_ReversalAndTurn_StaysUnder5cm_AndProtocolV5()
         {
-            Assert.Equal(6, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(7, ServerMatchHost.ProtocolVersion);
 
             // 1. Verify CorePvs localFlags bits 6..7 pack/unpack all 4 LocalDriveGearState values with zero collision against bit 5 (LocalIsScrambling)
             using (var probeSession = CreateIsolatedSession(Catalog.Anvil))

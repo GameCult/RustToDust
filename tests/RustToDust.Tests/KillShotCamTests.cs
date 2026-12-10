@@ -60,6 +60,8 @@ public sealed class KillShotCamTests
         public void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick) { }
         public void DrainSimEvents(List<ISimEvent> dest) { }
         public bool RequestEquipCargo(int cargoIndex, string hardpointId) => false;
+        public bool RequestJettisonCargo(int cargoIndex) => false;
+        public bool RequestJettisonMounted(string hardpointId) => false;
         public bool RequestSetWeaponGroupMask(string hardpointId, byte groupMask) => false;
         public bool RequestToggleChainFireGroup(int groupIndex) => false;
         public bool RequestAutoAssignWeaponGroups() => false;

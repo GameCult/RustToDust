@@ -505,6 +505,9 @@ namespace RustToDust.Ymir
         public bool TryEquipCargo(int contenderId, int cargoIndex, string hardpointId) =>
             State.TryEquipCargo(contenderId, cargoIndex, hardpointId);
 
+        public bool TryJettisonModule(int contenderId, bool isMounted, int cargoIndex, string? hardpointId) =>
+            State.TryJettisonModule(contenderId, isMounted, cargoIndex, hardpointId);
+
         public bool SetWeaponGroupMask(int contenderId, string hardpointId, byte groupMask) =>
             State.SetWeaponGroupMask(contenderId, hardpointId, groupMask);
 

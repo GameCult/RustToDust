@@ -155,6 +155,26 @@ namespace RustToDust.Ymir
             return ok;
         }
 
+        public bool RequestJettisonCargo(int cargoIndex)
+        {
+            bool ok = Inner.TryJettisonModule(0, isMounted: false, cargoIndex, null);
+            if (ok)
+            {
+                Inner.DrainStepEvents(_pendingEvents);
+            }
+            return ok;
+        }
+
+        public bool RequestJettisonMounted(string hardpointId)
+        {
+            bool ok = Inner.TryJettisonModule(0, isMounted: true, -1, hardpointId);
+            if (ok)
+            {
+                Inner.DrainStepEvents(_pendingEvents);
+            }
+            return ok;
+        }
+
         public bool RequestSetWeaponGroupMask(string hardpointId, byte groupMask)
         {
             bool ok = Inner.SetWeaponGroupMask(0, hardpointId, groupMask);

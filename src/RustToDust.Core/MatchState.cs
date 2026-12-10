@@ -1257,12 +1257,87 @@ namespace RustToDust.Core
 
             for (int i = 0; i < displaced.Count; i++)
             {
-                SpawnModuleDrop(contender.X + 1.5f, contender.Z + 1.5f, displaced[i]);
+                (float dropX, float dropZ) = ResolveSideDropPoint(contender, i);
+                var displacedDrop = SpawnModuleDrop(dropX, dropZ, displaced[i], isContested: false, isSalvagedWreck: true);
+                displacedDrop.CachedGroundY = Terrain.SampleHeight(dropX, dropZ);
+                displacedDrop.CachedGroundTerrainVersion = Terrain.StructuralVersion;
             }
             contender.UpgradesCompleted++;
             contender.LoadoutVersion++;
             LoadoutChanged?.Invoke(contender);
             return true;
+        }
+
+        public bool TryJettisonModule(int contenderId, bool isMounted, int cargoIndex, string? hardpointId)
+        {
+            if ((uint)contenderId >= (uint)Contenders.Count)
+            {
+                return false;
+            }
+
+            var contender = Contenders[contenderId];
+            if (!contender.IsGroundedActive)
+            {
+                return false;
+            }
+
+            ModuleSpec? removedSpec;
+            if (isMounted)
+            {
+                if (string.IsNullOrEmpty(hardpointId) ||
+                    !contender.Grid.TryJettisonMounted(hardpointId, out removedSpec))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                if (!contender.Grid.TryJettisonCargo(cargoIndex, out removedSpec))
+                {
+                    return false;
+                }
+            }
+
+            if (removedSpec is null)
+            {
+                return false;
+            }
+
+            (float dropX, float dropZ) = ResolveSideDropPoint(contender);
+            var drop = SpawnModuleDrop(dropX, dropZ, removedSpec, isContested: false, isSalvagedWreck: true);
+            drop.CachedGroundY = Terrain.SampleHeight(dropX, dropZ);
+            drop.CachedGroundTerrainVersion = Terrain.StructuralVersion;
+
+            contender.LoadoutVersion++;
+            LoadoutChanged?.Invoke(contender);
+            return true;
+        }
+
+        private (float X, float Z) ResolveSideDropPoint(ContenderState contender, int ordinalOffset = 0)
+        {
+            float fwdX = MathF.Sin(contender.Yaw);
+            float fwdZ = MathF.Cos(contender.Yaw);
+            float rightX = MathF.Cos(contender.Yaw);
+            float rightZ = -MathF.Sin(contender.Yaw);
+            float sideDist = Math.Clamp(MathF.Max(1.8f, contender.Grid.Spec.HalfWidth + 1.05f), 1.8f, 4.0f) + ordinalOffset * 0.65f;
+            float maxB = Terrain.MapHalfExtent - 28f;
+
+            ReadOnlySpan<float> dirX = stackalloc float[] { rightX, -rightX, -fwdX, fwdX };
+            ReadOnlySpan<float> dirZ = stackalloc float[] { rightZ, -rightZ, -fwdZ, fwdZ };
+            for (int i = 0; i < 4; i++)
+            {
+                float cx = contender.X + dirX[i] * sideDist;
+                float cz = contender.Z + dirZ[i] * sideDist;
+                if (MathF.Abs(cx) <= maxB &&
+                    MathF.Abs(cz) <= maxB &&
+                    !IsSolidBuildingAtXz(cx, cz, 0.85f) &&
+                    !IsNearCoverBox(cx, cz, 0.85f))
+                {
+                    return (cx, cz);
+                }
+            }
+
+            return FindClearDropPoint(contender.X + rightX * sideDist, contender.Z + rightZ * sideDist, pad: 0.85f);
         }
 
         public bool SetWeaponGroupMask(int contenderId, string hardpointId, byte groupMask)

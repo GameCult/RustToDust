@@ -477,6 +477,34 @@ namespace RustToDust.Net
             return true;
         }
 
+        public bool RequestJettisonCargo(int cargoIndex)
+        {
+            if (!_joined || !LocalContender.IsGroundedActive) return false;
+            if ((uint)cargoIndex >= (uint)LocalContender.Grid.Cargo.Count) return false;
+            SendSchemaMessage(new JettisonModuleCmdMsg
+            {
+                ReqSeq = _nextCmdSeq++,
+                IsMounted = false,
+                CargoIndex = cargoIndex,
+                HardpointId = string.Empty
+            });
+            return true;
+        }
+
+        public bool RequestJettisonMounted(string hardpointId)
+        {
+            if (!_joined || !LocalContender.IsGroundedActive || string.IsNullOrEmpty(hardpointId)) return false;
+            if (!LocalContender.Grid.CanJettisonMounted(hardpointId)) return false;
+            SendSchemaMessage(new JettisonModuleCmdMsg
+            {
+                ReqSeq = _nextCmdSeq++,
+                IsMounted = true,
+                CargoIndex = -1,
+                HardpointId = hardpointId
+            });
+            return true;
+        }
+
         public bool RequestSetWeaponGroupMask(string hardpointId, byte groupMask)
         {
             if (!_joined || string.IsNullOrEmpty(hardpointId)) return false;

@@ -16,7 +16,7 @@ namespace RustToDust.Net
 {
     public sealed class ServerMatchHost : IDisposable
     {
-        public const ushort ProtocolVersion = 6;
+        public const ushort ProtocolVersion = 7;
         public const long IdleTimeoutMs = 5000;
         public const int DroneNearLiveCount = 36;
         public const int DroneFarMinChunkCount = 4;
@@ -39,6 +39,9 @@ namespace RustToDust.Net
             public uint LastEchoSendMs;
             public ushort LastInteractSeq;
             public byte LastTargetOpSeq;
+            public uint LastJettisonCmdSeq;
+            public long JettisonWindowStartUtcMs;
+            public int JettisonWindowCount;
             public bool Active = true;
             public readonly EntityPvsTracker[] ContenderTrackers = new EntityPvsTracker[MatchState.ContenderCount];
             public readonly EntityPvsTracker[] SpectatorTrackers = new EntityPvsTracker[SpectatorRing.DefaultSpectatorCount];
@@ -403,6 +406,17 @@ namespace RustToDust.Net
             return ok;
         }
 
+        public bool TryJettisonHostModule(bool isMounted, int cargoIndex, string? hardpointId)
+        {
+            if (!_hostContenderId.HasValue) return false;
+            bool ok = _session.TryJettisonModule(_hostContenderId.Value, isMounted, cargoIndex, hardpointId);
+            if (ok)
+            {
+                _session.DrainStepEvents(_hostPendingEvents);
+            }
+            return ok;
+        }
+
         public bool SetHostWeaponGroupMask(string hardpointId, byte groupMask)
         {
             if (!_hostContenderId.HasValue) return false;
@@ -537,6 +551,9 @@ namespace RustToDust.Net
                 peer.LastAcceptedInputSeq = 0;
                 peer.LastInteractSeq = 0;
                 peer.LastTargetOpSeq = 0;
+                peer.LastJettisonCmdSeq = 0;
+                peer.JettisonWindowStartUtcMs = 0;
+                peer.JettisonWindowCount = 0;
                 _session.SetHumanSlot(slot, true, peer.Callsign);
                 if (slot >= 0 && slot < _session.State.Contenders.Count)
                 {
@@ -1085,6 +1102,41 @@ namespace RustToDust.Net
                     {
                         eqPeer.LastHeardUtcMs = nowUtcMs;
                         _session.TryEquipCargo(eqPeer.AssignedContenderId, equip.CargoIndex, equip.HardpointId);
+                    }
+                    break;
+                case JettisonModuleCmdMsg jet:
+                    if (_peersByEndpoint.TryGetValue(epKey, out var jetPeer) && jetPeer.Active && ReferenceEquals(jetPeer.TransportPeer, transportPeer))
+                    {
+                        jetPeer.LastHeardUtcMs = nowUtcMs;
+                        if (jet.ReqSeq == 0 || jet.ReqSeq <= jetPeer.LastJettisonCmdSeq)
+                        {
+                            break;
+                        }
+                        if (jetPeer.JettisonWindowStartUtcMs == 0 || nowUtcMs - jetPeer.JettisonWindowStartUtcMs >= 1000)
+                        {
+                            jetPeer.JettisonWindowStartUtcMs = nowUtcMs;
+                            jetPeer.JettisonWindowCount = 0;
+                        }
+                        if (jetPeer.JettisonWindowCount >= 8)
+                        {
+                            break;
+                        }
+                        jetPeer.LastJettisonCmdSeq = jet.ReqSeq;
+                        jetPeer.JettisonWindowCount++;
+
+                        if (jet.IsMounted)
+                        {
+                            if (string.IsNullOrEmpty(jet.HardpointId) || jet.HardpointId.Length > 64)
+                            {
+                                break;
+                            }
+                        }
+                        else if (jet.CargoIndex < 0 || jet.CargoIndex >= 64)
+                        {
+                            break;
+                        }
+
+                        _session.TryJettisonModule(jetPeer.AssignedContenderId, jet.IsMounted, jet.CargoIndex, jet.HardpointId);
                     }
                     break;
                 case SetWeaponGroupsCmdMsg wgCmd:

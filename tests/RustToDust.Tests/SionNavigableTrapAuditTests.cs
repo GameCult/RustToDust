@@ -569,7 +569,7 @@ namespace RustToDust.Tests
         [Fact]
         public void Scramble_CorePvsBit5Replication_ZeroExtraBytes_AndWalkerCheckpointParity()
         {
-            Assert.Equal(6, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(7, ServerMatchHost.ProtocolVersion);
 
             var grid = new ChassisGrid(Catalog.Spectre);
             var c = new ContenderState(0, "Pilot", true, grid, 12f, -8f, 0.4f)
