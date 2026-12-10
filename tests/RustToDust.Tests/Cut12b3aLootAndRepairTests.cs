@@ -409,7 +409,9 @@ namespace RustToDust.Tests
             int localId = client.LocalContenderId;
             var hostLocal = host.Session.State.Contenders[localId];
 
-            // Park rival bots far away so nobody kills our test player
+            // Park rival bots far away and move local player to center plaza (away from SpectatorRing) so nobody shoots our test player
+            hostLocal.HasTouchdownPose = false;
+            host.Session.SetContenderPose(localId, 0f, 0f, 0f);
             for (int i = 0; i < host.Session.State.Contenders.Count; i++)
             {
                 if (i == localId) continue;

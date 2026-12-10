@@ -173,6 +173,7 @@ namespace RustToDust.Tests
         public void ChassisSwap_ToManticore_TailRecoillessFiresAndHitsTarget()
         {
             using var session = new ArenaSession(seed: 77, slot0Human: true, skipInitialDrop: true);
+            session.SetContenderPose(0, 0f, 0f, 0f);
             var player = session.State.Contenders[0];
             session.Step();
 
