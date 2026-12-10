@@ -446,10 +446,11 @@ namespace RustToDust.ArenaBots.Common
 
             float groundH = obs.World.SampleTerrainHeight(obs.Self.Position.X, obs.Self.Position.Z);
             float currentAgl = obs.Self.Position.Y - obs.Self.Chassis.HalfHeight - groundH;
+            float predictedAgl = currentAgl + obs.Self.Velocity.Y * 0.20f;
             float desiredAgl = hasCombatTarget
                 ? MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.48f, combatBaseAgl + 4.0f * MathF.Sin(obs.Match.MatchTime * 1.25f + obs.Self.SlotId))
                 : MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.58f, 20f);
-            return Math.Clamp((desiredAgl - currentAgl) * 0.28f, -1f, 1f);
+            return Math.Clamp((desiredAgl - predictedAgl) * 0.28f, -1f, 1f);
         }
 
         public static bool IsHeadingPassable(

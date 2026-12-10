@@ -452,6 +452,7 @@ namespace RustToDust.Core
             Y = grid.Spec.HalfHeight + 0.1f;
             Z = z;
             Yaw = yaw;
+            TargetHoverAltY = grid.Spec.IsVtol ? float.NaN : 0f;
             AimX = x + MathF.Sin(yaw) * 20f;
             AimY = Y;
             AimZ = z + MathF.Cos(yaw) * 20f;
@@ -508,7 +509,7 @@ namespace RustToDust.Core
         public float ThrottleCmd { get; set; }
         public float SteerCmd { get; set; }
         public float VerticalThrottleCmd { get; set; }
-        public float TargetHoverAltAgl { get; set; } = 3.0f;
+        public float TargetHoverAltY { get; set; } = float.NaN;
         public bool FireCmd { get; set; }
         public byte FireGroupMaskCmd { get; set; }
         public byte ChainFireGroupMask { get; set; }
@@ -567,7 +568,8 @@ namespace RustToDust.Core
             ThrottleCmd = 0f;
             SteerCmd = 0f;
             VerticalThrottleCmd = 0f;
-            TargetHoverAltAgl = grid.Spec.IsVtol ? 10.0f : 3.0f;
+            float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, MatchRules.VtolMinClearanceAgl, MathF.Max(MatchRules.VtolMinClearanceAgl, grid.Spec.HoverMaxAltitudeM));
+            TargetHoverAltY = grid.Spec.IsVtol ? (y - grid.Spec.HalfHeight + defaultAgl) : 0f;
             FireCmd = false;
             FireGroupMaskCmd = 0;
             ChainFireGroupMask = 0;
@@ -1706,13 +1708,22 @@ namespace RustToDust.Core
                 SpawnModuleDrop(contender.X + 1.5f + i * 0.7f, contender.Z - 1.5f, overflow[i], isContested: false, isSalvagedWreck: true);
             }
 
-            contender.TargetHoverAltAgl = contender.Grid.Spec.IsVtol ? 10.0f : 3.0f;
+            float groundY = Terrain.SampleHeight(contender.X, contender.Z);
             contender.VerticalThrottleCmd = 0f;
             contender.ChainFireGroupMask = 0;
             Array.Clear(contender.ChainFireCursors, 0, contender.ChainFireCursors.Length);
             Array.Clear(contender.ChainFireCooldowns, 0, contender.ChainFireCooldowns.Length);
-            contender.Y = Terrain.SampleHeight(contender.X, contender.Z) + MatchRules.GetRideHeight(contender.Grid.Spec) +
-                          (contender.Grid.Spec.IsVtol ? contender.TargetHoverAltAgl : (contender.Grid.Spec.IsWalker ? 0.02f : 0.15f));
+            if (contender.Grid.Spec.IsVtol)
+            {
+                float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, MatchRules.VtolMinClearanceAgl, MathF.Max(MatchRules.VtolMinClearanceAgl, contender.Grid.Spec.HoverMaxAltitudeM));
+                contender.TargetHoverAltY = groundY + defaultAgl;
+                contender.Y = contender.TargetHoverAltY + MatchRules.GetRideHeight(contender.Grid.Spec);
+            }
+            else
+            {
+                contender.TargetHoverAltY = 0f;
+                contender.Y = groundY + MatchRules.GetRideHeight(contender.Grid.Spec) + (contender.Grid.Spec.IsWalker ? 0.02f : 0.15f);
+            }
             contender.SnapPreviousPose();
             contender.ResetAimTracker(contender.Yaw);
             if (Catalog.GetChassisUpgradeScore(drop.Chassis) > Catalog.GetChassisUpgradeScore(oldChassis))

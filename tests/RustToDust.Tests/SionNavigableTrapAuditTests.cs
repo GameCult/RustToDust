@@ -569,7 +569,7 @@ namespace RustToDust.Tests
         [Fact]
         public void Scramble_CorePvsBit5Replication_ZeroExtraBytes_AndWalkerCheckpointParity()
         {
-            Assert.Equal(7, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(8, ServerMatchHost.ProtocolVersion);
 
             var grid = new ChassisGrid(Catalog.Spectre);
             var c = new ContenderState(0, "Pilot", true, grid, 12f, -8f, 0.4f)
@@ -1733,7 +1733,7 @@ namespace RustToDust.Tests
             var (vWorld, vBody, vC, vWs) = SpawnContenderOnSyntheticWorld(Catalog.Hornet, flat, 0f, 0f, yawRad: 0f, extraSpawnY: 20f);
             using (vWorld)
             {
-                vC.TargetHoverAltAgl = 20f;
+                vC.TargetHoverAltY = 20f;
                 var vState = WrapSingleContenderState(vC, flat.Terrain);
                 for (int t = 0; t < 20; t++)
                 {

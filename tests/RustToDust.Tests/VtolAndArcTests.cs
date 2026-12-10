@@ -1,14 +1,23 @@
 using System;
 using System.Linq;
+using System.Numerics;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
 using RustToDust.Ymir;
 using Xunit;
+using Xunit.Abstractions;
+using Ymir.Box3D;
 
 namespace RustToDust.Tests
 {
     public sealed class VtolAndArcTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public VtolAndArcTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
         private static void IsolateContenders(ArenaSession session, params int[] keepIds)
         {
             var keep = keepIds.ToHashSet();
@@ -59,7 +68,7 @@ namespace RustToDust.Tests
                 Assert.True(climbedAgl <= vtolSpec.HoverMaxAltitudeM + 2.0f,
                     $"{vtolSpec.Id}: exceeded HoverMaxAltitudeM {vtolSpec.HoverMaxAltitudeM}m (got {climbedAgl:F2}m)");
 
-                // Hold hover with VerticalThrottle = 0 for 2.0s (120 ticks) -> settles to TargetHoverAltAgl and holds steady
+                // Hold hover with VerticalThrottle = 0 for 2.0s (120 ticks) -> settles to TargetHoverAltY and holds steady
                 for (int t = 0; t < 60; t++)
                 {
                     session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: 0f));
@@ -73,8 +82,9 @@ namespace RustToDust.Tests
                     session.Step();
                 }
                 float ghHeld = session.State.Terrain.SampleHeight(player.X, player.Z);
-                float heldAgl = player.Y - vtolSpec.HalfHeight - ghHeld;
-                Assert.InRange(heldAgl, player.TargetHoverAltAgl - 1.5f, player.TargetHoverAltAgl + 1.5f);
+                float heldBottomY = player.Y - vtolSpec.HalfHeight;
+                float heldAgl = heldBottomY - ghHeld;
+                Assert.InRange(heldBottomY, player.TargetHoverAltY - 1.5f, player.TargetHoverAltY + 1.5f);
                 Assert.InRange(heldAgl, settledAgl - 1.0f, settledAgl + 1.0f);
 
                 // Descend with VerticalThrottle = -1 for 3s (180 ticks) - should settle smoothly near 2.5m clearance
@@ -111,8 +121,7 @@ namespace RustToDust.Tests
             Assert.True(session.State.TrySwapNearbyChassis(overheadVtol.Id));
             Assert.Equal("hornet", overheadVtol.Grid.Spec.Id);
             session.SetBotBrain(overheadVtol.Id, new BaselineBotBrain(disableScavenging: true));
-            overheadVtol.TargetHoverAltAgl = 38f;
-            session.SetContenderPose(overheadVtol.Id, 0f, 14f, 0f);
+            session.SetContenderPose(overheadVtol.Id, 0f, 14f, 0f, vtolHoverAgl: 38f);
             // Step once to seat bodies cleanly
             session.SetHumanInput(0, new PlayerInput(0f, 0f, overheadVtol.X, overheadVtol.Z, false, false, true, AimWorldY: overheadVtol.Y));
             session.Step();
@@ -122,8 +131,7 @@ namespace RustToDust.Tests
             // 1. Anvil's main cannons (-10..+30 deg) CANNOT fire at +69 deg overhead VTOL
             for (int t = 0; t < 20; t++)
             {
-                overheadVtol.TargetHoverAltAgl = 38f;
-                session.SetContenderPose(overheadVtol.Id, 0f, 14f, 0f);
+                session.SetContenderPose(overheadVtol.Id, 0f, 14f, 0f, vtolHoverAgl: 38f);
                 session.SetHumanInput(0, new PlayerInput(
                     0f, 0f,
                     overheadVtol.X, overheadVtol.Z,
@@ -134,7 +142,7 @@ namespace RustToDust.Tests
                 session.Step();
             }
             Assert.True(player.AllWeaponsOutOfArc,
-                $"Expected Anvil main cannons to report AllWeaponsOutOfArc (in={player.InArcWeaponCount}, out={player.OutOfArcWeaponCount}, pY={player.Y:F1}, vY={overheadVtol.Y:F1}, vSpec={overheadVtol.Grid.Spec.Id}, vAlt={overheadVtol.TargetHoverAltAgl:F1}, vAlive={overheadVtol.Alive}, vPos=({overheadVtol.X:F1},{overheadVtol.Z:F1}))");
+                $"Expected Anvil main cannons to report AllWeaponsOutOfArc (in={player.InArcWeaponCount}, out={player.OutOfArcWeaponCount}, pY={player.Y:F1}, vY={overheadVtol.Y:F1}, vSpec={overheadVtol.Grid.Spec.Id}, vAltY={overheadVtol.TargetHoverAltY:F1}, vAlive={overheadVtol.Alive}, vPos=({overheadVtol.X:F1},{overheadVtol.Z:F1}))");
             Assert.All(player.Grid.Mounted.Where(m => m.Spec.Kind == HardpointKind.Weapon), w => Assert.Equal(0f, w.Cooldown));
             Assert.Equal(vtolArmorBefore, overheadVtol.Grid.TotalArmorRatio());
 
@@ -143,8 +151,7 @@ namespace RustToDust.Tests
             int pdTracers = 0;
             for (int t = 0; t < 25; t++)
             {
-                overheadVtol.TargetHoverAltAgl = 38f;
-                session.SetContenderPose(overheadVtol.Id, 0f, 14f, 0f);
+                session.SetContenderPose(overheadVtol.Id, 0f, 14f, 0f, vtolHoverAgl: 38f);
                 session.SetHumanInput(0, new PlayerInput(
                     0f, 0f,
                     overheadVtol.X, overheadVtol.Z,
@@ -196,15 +203,13 @@ namespace RustToDust.Tests
             Assert.True(session.State.TrySwapNearbyChassis(overheadVtol.Id));
             Assert.Equal("hornet", overheadVtol.Grid.Spec.Id);
             session.SetBotBrain(overheadVtol.Id, new BaselineBotBrain(disableScavenging: true));
-            overheadVtol.TargetHoverAltAgl = 28f;
-            session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f);
+            session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f, vtolHoverAgl: 28f);
 
             float vtolArmorBefore = overheadVtol.Grid.TotalArmorRatio();
             bool sawAutoTracer = false;
             for (int t = 0; t < 45; t++)
             {
-                overheadVtol.TargetHoverAltAgl = 28f;
-                session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f);
+                session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f, vtolHoverAgl: 28f);
                 session.SetHumanInput(0, new PlayerInput(
                     Throttle: 0f,
                     Steer: 0f,
@@ -294,8 +299,7 @@ namespace RustToDust.Tests
 
             // 1. Reverse (-Z/+X away from yaw) straight into the tall Mesa cliff face
             float startX = tallMesa.X - tallMesa.RadiusX - 24f;
-            session.SetContenderPose(player.Id, startX, tallMesa.Z, -MathF.PI * 0.5f); // facing -X so Throttle=-1 reverses into +X Mesa
-            player.TargetHoverAltAgl = 10f;
+            session.SetContenderPose(player.Id, startX, tallMesa.Z, -MathF.PI * 0.5f, vtolHoverAgl: 10f); // facing -X so Throttle=-1 reverses into +X Mesa
 
             float minReverseAgl = float.PositiveInfinity;
             int undergroundReverseTicks = 0;
@@ -313,11 +317,8 @@ namespace RustToDust.Tests
             Assert.True(minReverseAgl >= 0.5f, $"Reverse into +{bestHeight:F1}m mesa dipped too low: minAgl={minReverseAgl:F2}m");
 
             // 2. Drive off the Mesa cliff edge onto the surrounding plain (must never slam underground)
-            session.SetContenderPose(player.Id, tallMesa.X + tallMesa.RadiusX * 0.15f, tallMesa.Z, MathF.PI * 0.5f); // facing +X off edge
-            player.TargetHoverAltAgl = 10f;
-            // Re-seat on plateau top
+            session.SetContenderPose(player.Id, tallMesa.X + tallMesa.RadiusX * 0.15f, tallMesa.Z, MathF.PI * 0.5f, vtolHoverAgl: 10f); // facing +X off edge
             float plateauGh = session.State.Terrain.SampleHeight(player.X, player.Z);
-            session.SetContenderPose(player.Id, player.X, player.Z, MathF.PI * 0.5f);
             Assert.True(plateauGh > 15f, $"Expected plateau height > 15m, got {plateauGh:F2}m");
 
             float minDropAgl = float.PositiveInfinity;
@@ -348,8 +349,7 @@ namespace RustToDust.Tests
             Assert.True(session.TrySwapNearbyChassis(0));
 
             // Establish steady 20m hover
-            player.TargetHoverAltAgl = 20f;
-            session.SetContenderPose(player.Id, 0f, 0f, 0f);
+            session.SetContenderPose(player.Id, 0f, 0f, 0f, vtolHoverAgl: 20f);
             for (int t = 0; t < 45; t++)
             {
                 session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, 30f, false, false, false));
@@ -441,15 +441,13 @@ namespace RustToDust.Tests
                 Assert.True(session.State.TrySwapNearbyChassis(overheadVtol.Id));
                 overheadVtol.Grid.Mounted.RemoveAll(m => m.Spec.Kind == HardpointKind.Weapon);
                 session.SetBotBrain(overheadVtol.Id, new BaselineBotBrain(disableScavenging: true));
-                overheadVtol.TargetHoverAltAgl = 28f;
-                session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f);
+                session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f, vtolHoverAgl: 28f);
 
                 float vtolArmorBefore = overheadVtol.Grid.TotalArmorRatio();
                 int pdTracers = 0;
                 for (int t = 0; t < 45; t++)
                 {
-                    overheadVtol.TargetHoverAltAgl = 28f;
-                    session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f);
+                    session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f, vtolHoverAgl: 28f);
                     session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, -50f, Fire: false, InteractPickup: false, Brake: true));
                     session.Step();
                     pdTracers += session.State.Tracers.Count(tr =>
@@ -462,7 +460,7 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void SwapChassis_VtolToGroundToVtol_ResetsTargetHoverAltAgl()
+        public void SwapChassis_VtolToGroundToVtol_ResetsTargetHoverAltY()
         {
             using var session = new ArenaSession(seed: 42, slot0Human: true);
             var player = session.State.Contenders[0];
@@ -471,24 +469,25 @@ namespace RustToDust.Tests
             session.SetContenderPose(player.Id, 0f, 0f, 0f);
             session.State.SpawnChassisDrop(0f, 0f, Catalog.Hornet);
             Assert.True(session.TrySwapNearbyChassis(0));
-            Assert.Equal(10f, player.TargetHoverAltAgl);
+            float gh = session.State.Terrain.SampleHeight(player.X, player.Z);
+            Assert.Equal(gh + MatchRules.VtolDefaultHoverAgl, player.TargetHoverAltY, precision: 3);
 
-            player.TargetHoverAltAgl = 42f;
+            player.TargetHoverAltY = gh + 42f;
             player.VerticalThrottleCmd = 1f;
 
             // Swap to ground rig
             session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Jackal);
             Assert.True(session.TrySwapNearbyChassis(0));
-            Assert.Equal(3.0f, player.TargetHoverAltAgl);
+            Assert.Equal(0f, player.TargetHoverAltY);
             Assert.Equal(0f, player.VerticalThrottleCmd);
 
             // Swap back to VTOL -> must spawn cleanly at 10m hover, NOT stale 42m
             session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Condor);
             Assert.True(session.TrySwapNearbyChassis(0));
-            Assert.Equal(10.0f, player.TargetHoverAltAgl);
+            float ghSwap = session.State.Terrain.SampleHeight(player.X, player.Z);
+            Assert.Equal(ghSwap + MatchRules.VtolDefaultHoverAgl, player.TargetHoverAltY, precision: 3);
             Assert.Equal(0f, player.VerticalThrottleCmd);
-            float gh = session.State.Terrain.SampleHeight(player.X, player.Z);
-            float agl = (player.Y - player.Grid.Spec.HalfHeight) - gh;
+            float agl = (player.Y - player.Grid.Spec.HalfHeight) - ghSwap;
             Assert.InRange(agl, 9.5f, 10.5f);
         }
 
@@ -517,6 +516,462 @@ namespace RustToDust.Tests
             Assert.Equal(Catalog.Anvil.Id, player.Grid.Spec.Id);
             Assert.True(chassisDrop.PickedUp);
             Assert.False(modDrop.PickedUp);
+        }
+
+        private static (TerrainField Terrain, float[] Heights, int GridRes, float CellSize, float MinY, float MaxY)
+            BuildSyntheticHeightmap(float sizeMeters, int gridRes, Func<float, float, float> heightFn)
+        {
+            float cellSize = sizeMeters / (gridRes - 1);
+            float half = sizeMeters * 0.5f;
+            var heights = new float[gridRes * gridRes];
+            float minY = float.PositiveInfinity;
+            float maxY = float.NegativeInfinity;
+            for (int iz = 0; iz < gridRes; iz++)
+            {
+                float z = -half + iz * cellSize;
+                int row = iz * gridRes;
+                for (int ix = 0; ix < gridRes; ix++)
+                {
+                    float x = -half + ix * cellSize;
+                    float h = heightFn(x, z);
+                    heights[row + ix] = h;
+                    if (h < minY) minY = h;
+                    if (h > maxY) maxY = h;
+                }
+            }
+            minY -= 4f;
+            maxY += 10f;
+            var terrain = TerrainField.LoadHeightmap(sizeMeters, gridRes, heights, minY, maxY, seed: 7UL);
+            return (terrain, heights, gridRes, cellSize, minY, maxY);
+        }
+
+        private static (Box3DSoaWorld World, Box3DSoaBodyHandle Body, ContenderState Contender, MatchState DummyState)
+            SpawnVtolOnSyntheticWorld(
+                ChassisSpec spec,
+                in (TerrainField Terrain, float[] Heights, int GridRes, float CellSize, float MinY, float MaxY) syn,
+                float startX,
+                float startZ,
+                float yawRad,
+                float initialAgl)
+        {
+            var world = new Box3DSoaWorld(capacity: 32, gravityX: 0f, gravityY: -WalkerState.ArenaGravity, gravityZ: 0f);
+            float half = syn.Terrain.MapHalfExtent;
+            world.AddStaticHeightField(
+                Box3DPhysicsTileSync.HeightfieldTileStableIdBase,
+                (-half, 0f, -half),
+                syn.Heights,
+                syn.GridRes,
+                syn.GridRes,
+                (syn.CellSize, 1.0f, syn.CellSize),
+                syn.MinY,
+                syn.MaxY,
+                friction: 0.20f,
+                restitution: 0.0f);
+
+            var grid = Catalog.CreateWithDefaultLoadout(spec);
+            var c = new ContenderState(0, "VtolPilot", isHuman: true, grid, startX, startZ, yawRad)
+            {
+                Lifecycle = ContenderLifecycle.Active
+            };
+            float groundY = syn.Terrain.SampleHeight(startX, startZ);
+            c.TargetHoverAltY = groundY + initialAgl;
+            float spawnY = c.TargetHoverAltY + spec.HalfHeight;
+            Quaternion q0 = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yawRad);
+            float volume = 8f * spec.HalfWidth * spec.HalfHeight * spec.HalfLength;
+            float density = spec.MassKg / MathF.Max(0.1f, volume);
+            var body = world.AddBox(
+                ArenaSession.ContenderStableIdBase,
+                (startX, spawnY, startZ),
+                (spec.HalfWidth, spec.HalfHeight, spec.HalfLength),
+                density,
+                (q0.X, q0.Y, q0.Z, q0.W),
+                friction: 0.2f,
+                restitution: 0.05f);
+            c.Y = spawnY;
+            c.CurrRotX = q0.X;
+            c.CurrRotY = q0.Y;
+            c.CurrRotZ = q0.Z;
+            c.CurrRotW = q0.W;
+            c.SnapPreviousPose();
+
+            var dummyState = new MatchState(seed: 1, ArenaMapKind.Desert, skipInitialDrop: true);
+            dummyState.Contenders[0] = c;
+            return (world, body, c, dummyState);
+        }
+
+        private static void StepSyntheticVtol(
+            MatchState dummyState,
+            ContenderState c,
+            Box3DSoaWorld world,
+            Box3DSoaBodyHandle body,
+            TerrainField terrain,
+            in PlayerInput input)
+        {
+            MatchRules.ApplyHumanInput(dummyState, c.Id, input);
+            ArenaSession.StepContenderPhysicsDrive(
+                c, world, body, terrain, ArenaMapKind.Sion, walker: null, ArenaSession.FixedDt, injectEngineHeat: false);
+            world.Step(ArenaSession.FixedDt, 1);
+            ArenaSession.SyncContenderPoseFromLane(c, world.View, body.Lane, walker: null);
+        }
+
+        [Theory]
+        [InlineData("hornet")]
+        [InlineData("condor")]
+        public void Vtol_MountainCrestPeek_HoldsWorldSpaceAltitudeWithoutTerrainDive(string chassisId)
+        {
+            var spec = Catalog.ChassisById[chassisId];
+            var syn = BuildSyntheticHeightmap(240f, 241, (_, z) =>
+                z <= 0f ? 120f : (z >= 20f ? 100f : 120f - 20f * (z / 20f)));
+
+            var (world, body, c, dummyState) = SpawnVtolOnSyntheticWorld(spec, syn, 0f, -10f, yawRad: 0f, initialAgl: 10f);
+            using (world)
+            {
+                Assert.Equal(130f, c.TargetHoverAltY, precision: 3);
+
+                float maxBottomDev = 0f;
+                float maxTargetDev = 0f;
+                for (int t = 0; t < 180; t++)
+                {
+                    StepSyntheticVtol(dummyState, c, world, body, syn.Terrain,
+                        new PlayerInput(1f, 0f, c.X, c.Z + 50f, false, false, false, VerticalThrottle: 0f));
+                    maxBottomDev = MathF.Max(maxBottomDev, MathF.Abs((c.Y - spec.HalfHeight) - 130f));
+                    maxTargetDev = MathF.Max(maxTargetDev, MathF.Abs(c.TargetHoverAltY - 130f));
+                }
+
+                float valleyGh = syn.Terrain.SampleHeight(c.X, c.Z);
+                float agl = (c.Y - spec.HalfHeight) - valleyGh;
+                _output.WriteLine($"MountainCrestPeek[{chassisId}]: z={c.Z:F2}m, valleyAgl={agl:F2}m, maxBottomDev={maxBottomDev:F4}m, maxTargetDev={maxTargetDev:F5}m");
+                Assert.True(c.Z >= 25f, $"{chassisId}: expected VTOL to cross crest onto valley (z={c.Z:F2}m)");
+                Assert.True(agl >= 29f && agl <= spec.HoverMaxAltitudeM + 0.5f,
+                    $"{chassisId}: expected valley AGL in [29, {spec.HoverMaxAltitudeM}], got {agl:F2}m");
+                Assert.True(maxBottomDev <= 0.5f,
+                    $"{chassisId}: mountain crest peek dove/drifted from 130m world bottom Y (maxDev={maxBottomDev:F3}m)");
+                Assert.True(maxTargetDev <= 0.01f,
+                    $"{chassisId}: TargetHoverAltY drifted from 130m (maxTargetDev={maxTargetDev:F4}m)");
+            }
+        }
+
+        [Theory]
+        [InlineData("hornet")]
+        [InlineData("condor")]
+        public void Vtol_RisingSlope_LiftsWorldSpaceAltitudeSmoothlyWithoutCollision(string chassisId)
+        {
+            var spec = Catalog.ChassisById[chassisId];
+            var syn = BuildSyntheticHeightmap(240f, 241, (_, z) =>
+                z <= 0f ? 0f : (z >= 55f ? 25f : 25f * (z / 55f)));
+
+            var (world, body, c, dummyState) = SpawnVtolOnSyntheticWorld(spec, syn, 0f, -30f, yawRad: 0f, initialAgl: 10f);
+            using (world)
+            {
+                Assert.Equal(10f, c.TargetHoverAltY, precision: 3);
+
+                float minBottomAgl = float.PositiveInfinity;
+                for (int t = 0; t < 360; t++)
+                {
+                    StepSyntheticVtol(dummyState, c, world, body, syn.Terrain,
+                        new PlayerInput(1f, 0f, c.X, c.Z + 50f, false, false, false, VerticalThrottle: 0f));
+                    float gh = syn.Terrain.SampleHeight(c.X, c.Z);
+                    float bottomAgl = (c.Y - spec.HalfHeight) - gh;
+                    if (bottomAgl < minBottomAgl) minBottomAgl = bottomAgl;
+                }
+
+                _output.WriteLine($"RisingSlope[{chassisId}]: finalZ={c.Z:F2}m, minBottomAgl={minBottomAgl:F3}m, finalTargetY={c.TargetHoverAltY:F2}m");
+                Assert.True(c.Z >= 55f, $"{chassisId}: expected VTOL to reach +25m plateau (z={c.Z:F2}m)");
+                Assert.True(minBottomAgl >= 1.5f,
+                    $"{chassisId}: rising slope bottom clearance dipped below 1.5m (minBottomAgl={minBottomAgl:F2}m)");
+                Assert.True(c.TargetHoverAltY >= 25f + MatchRules.VtolMinClearanceAgl - 0.1f,
+                    $"{chassisId}: TargetHoverAltY not lifted to plateau floor (targetY={c.TargetHoverAltY:F2}m)");
+            }
+        }
+
+        [Theory]
+        [InlineData("hornet")]
+        [InlineData("condor")]
+        public void Vtol_TallCliffDropAboveHoverMaxAltitude_BlocksClimbAndSettlesGently(string chassisId)
+        {
+            var spec = Catalog.ChassisById[chassisId];
+            var syn = BuildSyntheticHeightmap(240f, 241, (_, z) =>
+                z <= 0f ? 90f : (z >= 12f ? 0f : 90f * (1f - z / 12f)));
+
+            var (world, body, c, dummyState) = SpawnVtolOnSyntheticWorld(spec, syn, 0f, -10f, yawRad: 0f, initialAgl: 10f);
+            using (world)
+            {
+                float initialTargetY = c.TargetHoverAltY;
+                Assert.Equal(100f, initialTargetY, precision: 3);
+
+                // Phase A (210 ticks, VerticalThrottle = 0f): fly off cliff into agl > HoverMaxAltitudeM
+                float minVelY = float.PositiveInfinity;
+                for (int t = 0; t < 210; t++)
+                {
+                    float throttle = c.Z < 24f ? 1f : 0f;
+                    StepSyntheticVtol(dummyState, c, world, body, syn.Terrain,
+                        new PlayerInput(throttle, 0f, c.X, c.Z + 50f, false, false, false, VerticalThrottle: 0f));
+                    if (c.VelY < minVelY) minVelY = c.VelY;
+                }
+                float targetAfterPhaseA = c.TargetHoverAltY;
+                Assert.True(c.Z >= 16f, $"{chassisId}: expected VTOL to fly over cliff edge (z={c.Z:F2}m)");
+                Assert.True(minVelY >= -3.5f,
+                    $"{chassisId}: cliff settle plunged too fast (minVelY={minVelY:F2} m/s)");
+                Assert.True(initialTargetY - targetAfterPhaseA >= 3.0f,
+                    $"{chassisId}: expected TargetHoverAltY to lower by >=3m in Phase A ({initialTargetY:F2} -> {targetAfterPhaseA:F2})");
+
+                // Phase B (120 ticks, VerticalThrottle = +1f): climb must be blocked while above HoverMaxAltitudeM
+                float maxVelYPhaseB = float.NegativeInfinity;
+                for (int t = 0; t < 120; t++)
+                {
+                    StepSyntheticVtol(dummyState, c, world, body, syn.Terrain,
+                        new PlayerInput(0f, 0f, c.X, c.Z + 50f, false, false, false, VerticalThrottle: 1f));
+                    if (c.VelY > maxVelYPhaseB) maxVelYPhaseB = c.VelY;
+                }
+                float targetAfterPhaseB = c.TargetHoverAltY;
+                Assert.True(targetAfterPhaseA - targetAfterPhaseB >= 2.0f,
+                    $"{chassisId}: expected climb blocked and TargetHoverAltY decreasing >=2m in Phase B ({targetAfterPhaseA:F2} -> {targetAfterPhaseB:F2})");
+                Assert.True(maxVelYPhaseB <= 0.2f,
+                    $"{chassisId}: expected upward climb blocked (maxVelY={maxVelYPhaseB:F2} m/s)");
+
+                // Phase C (run to t = 1800 ticks with VerticalThrottle = 0f): settle cleanly near HoverMaxAltitudeM
+                for (int t = 330; t < 1800; t++)
+                {
+                    StepSyntheticVtol(dummyState, c, world, body, syn.Terrain,
+                        new PlayerInput(0f, 0f, c.X, c.Z + 50f, false, false, false, VerticalThrottle: 0f));
+                }
+                float settledBottomY = c.Y - spec.HalfHeight;
+                float basinGh = syn.Terrain.SampleHeight(c.X, c.Z);
+                float settledAgl = settledBottomY - basinGh;
+                _output.WriteLine($"TallCliffDrop[{chassisId}]: phaseA={initialTargetY:F2}->{targetAfterPhaseA:F2}m (minVelY={minVelY:F2}), phaseB={targetAfterPhaseA:F2}->{targetAfterPhaseB:F2}m (maxVelY={maxVelYPhaseB:F2}), settledAgl={settledAgl:F2}m (targetY={c.TargetHoverAltY:F2}m)");
+                Assert.True(MathF.Abs(settledAgl - spec.HoverMaxAltitudeM) <= 1.5f,
+                    $"{chassisId}: expected settle near HoverMaxAltitudeM={spec.HoverMaxAltitudeM:F1}m, got {settledAgl:F2}m (targetY={c.TargetHoverAltY:F2})");
+            }
+        }
+
+        private static void SetAllGridTemperatures(ChassisGrid grid, float temp)
+        {
+            for (int y = 0; y < grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < grid.Spec.Width; x++)
+                {
+                    if (grid.Spec.IsActive(x, y))
+                    {
+                        grid.Temperature[x, y] = temp;
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void Vtol_OverheatSinkThenCooldown_HoldsCurrentAltitudeWithoutCatapult()
+        {
+            using var session = new ArenaSession(seed: 42, slot0Human: true, skipInitialDrop: true);
+            var player = session.State.Contenders[0];
+            IsolateContenders(session, player.Id);
+
+            session.SetContenderPose(player.Id, 0f, 0f, 0f);
+            session.State.SpawnChassisDrop(0f, 0f, Catalog.Hornet);
+            Assert.True(session.TrySwapNearbyChassis(0));
+            session.SetContenderPose(player.Id, 0f, 0f, 0f, vtolHoverAgl: 35f);
+
+            for (int t = 0; t < 30; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, 30f, false, false, false, VerticalThrottle: 0f));
+                session.Step();
+            }
+            float startBottomY = player.Y - player.Grid.Spec.HalfHeight;
+            Assert.InRange(startBottomY - session.State.Terrain.SampleHeight(player.X, player.Z), 33.5f, 36.5f);
+
+            var engine = player.Grid.Mounted.First(m => m.Spec.Kind == HardpointKind.Engine);
+
+            // Overheat engine for 4s (240 ticks) with VerticalThrottle == 0f so craft sinks
+            for (int t = 0; t < 240; t++)
+            {
+                SetAllGridTemperatures(player.Grid, engine.Spec.MaxTemp + 15f);
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, 30f, false, false, false, VerticalThrottle: 0f));
+                session.Step();
+            }
+            float cooledBottomY = player.Y - player.Grid.Spec.HalfHeight;
+            Assert.True(cooledBottomY < startBottomY - 10f,
+                $"Expected overheated Hornet to sink >=10m from {startBottomY:F2}m, got {cooledBottomY:F2}m");
+
+            // Cool engine immediately back to OptimalTemp (enginePerf = 1.0) with VerticalThrottle == 0f
+            SetAllGridTemperatures(player.Grid, engine.Spec.OptimalTemp);
+            player.Grid.StepHeat(0.02f);
+            Assert.Equal(1.0f, player.Grid.ComputeEngineThermalPerformance(), precision: 2);
+
+            float maxVelYAfterCooldown = float.NegativeInfinity;
+            float maxBottomYAfterCooldown = cooledBottomY;
+            for (int t = 0; t < 180; t++)
+            {
+                SetAllGridTemperatures(player.Grid, engine.Spec.OptimalTemp);
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, 30f, false, false, false, VerticalThrottle: 0f));
+                session.Step();
+                float bottomY = player.Y - player.Grid.Spec.HalfHeight;
+                if (player.VelY > maxVelYAfterCooldown) maxVelYAfterCooldown = player.VelY;
+                if (bottomY > maxBottomYAfterCooldown) maxBottomYAfterCooldown = bottomY;
+            }
+
+            _output.WriteLine($"OverheatCooldown: startBottomY={startBottomY:F2}m, cooledBottomY={cooledBottomY:F2}m, maxBottomAfter={maxBottomYAfterCooldown:F2}m, maxVelYAfter={maxVelYAfterCooldown:F2} m/s, finalTargetY={player.TargetHoverAltY:F2}m");
+            Assert.True(maxVelYAfterCooldown <= 4.0f,
+                $"Expected zero cool-down catapult (maxVelY <= 4.0 m/s), got {maxVelYAfterCooldown:F2} m/s");
+            Assert.True(maxBottomYAfterCooldown <= cooledBottomY + 2.0f,
+                $"Expected Hornet to hold cooled altitude <= {cooledBottomY + 2.0f:F2}m, got {maxBottomYAfterCooldown:F2}m");
+        }
+
+        [Theory]
+        [InlineData("hornet")]
+        [InlineData("condor")]
+        public void Vtol_DiagonalSheerCliff_FourCornersStayAboveGround(string chassisId)
+        {
+            var spec = Catalog.ChassisById[chassisId];
+            // 45-degree diagonal +20m sheer cliff along x + z = 12m
+            var syn = BuildSyntheticHeightmap(240f, 241, (x, z) => (x + z) <= 12f ? 0f : 20f);
+
+            var (world, body, c, dummyState) = SpawnVtolOnSyntheticWorld(spec, syn, 0f, 0f, yawRad: 0f, initialAgl: 2.5f);
+            using (world)
+            {
+                float minCornerAgl = float.PositiveInfinity;
+                int undergroundTicks = 0;
+                for (int t = 0; t < 240; t++)
+                {
+                    StepSyntheticVtol(dummyState, c, world, body, syn.Terrain,
+                        new PlayerInput(1f, 0f, c.X, c.Z + 50f, false, false, false, VerticalThrottle: 0f));
+
+                    var rot = new Quaternion(c.CurrRotX, c.CurrRotY, c.CurrRotZ, c.CurrRotW);
+                    var fwd = Vector3.Transform(Vector3.UnitZ, rot);
+                    fwd.Y = 0f;
+                    fwd = fwd.LengthSquared() < 1e-4f ? Vector3.UnitZ : Vector3.Normalize(fwd);
+                    var right = Vector3.Cross(fwd, Vector3.UnitY);
+
+                    float bottomY = c.Y - spec.HalfHeight;
+                    bool tickUnderground = false;
+                    for (int sx = -1; sx <= 1; sx += 2)
+                    {
+                        for (int sz = -1; sz <= 1; sz += 2)
+                        {
+                            float cx = c.X + fwd.X * (sz * spec.HalfLength) + right.X * (sx * spec.HalfWidth);
+                            float cz = c.Z + fwd.Z * (sz * spec.HalfLength) + right.Z * (sx * spec.HalfWidth);
+                            float cornerAgl = bottomY - syn.Terrain.SampleHeight(cx, cz);
+                            if (cornerAgl < minCornerAgl) minCornerAgl = cornerAgl;
+                            if (cornerAgl <= 0f) tickUnderground = true;
+                        }
+                    }
+                    if (tickUnderground) undergroundTicks++;
+                }
+
+                _output.WriteLine($"DiagonalSheerCliff[{chassisId}]: finalPos=({c.X:F2},{c.Z:F2}), minCornerAgl={minCornerAgl:F3}m, undergroundTicks={undergroundTicks}");
+                Assert.Equal(0, undergroundTicks);
+                Assert.True(minCornerAgl > 0f,
+                    $"{chassisId}: diagonal sheer cliff clipped hull corner underground (minCornerAgl={minCornerAgl:F3}m)");
+            }
+        }
+
+        [Fact]
+        public void Vtol_SheerLowStepAtHighSpeed_MaintainsClearanceWithoutFalseSlopeExemption()
+        {
+            // Part A: Sheer 3.5m vertical step hit at ~30 m/s by Hornet must classify as steep wall and hold >= 2.3m clearance
+            var spec = Catalog.Hornet;
+            var synStep = BuildSyntheticHeightmap(240f, 241, (_, z) => z <= 0f ? 0f : 3.5f);
+            var (world, body, c, dummyState) = SpawnVtolOnSyntheticWorld(spec, synStep, 0f, -45f, yawRad: 0f, initialAgl: 2.5f);
+            using (world)
+            {
+                float minBottomAgl = float.PositiveInfinity;
+                float maxSpeedBeforeStep = 0f;
+                for (int t = 0; t < 360; t++)
+                {
+                    if (c.Z < -12f && c.Speed > maxSpeedBeforeStep) maxSpeedBeforeStep = c.Speed;
+                    StepSyntheticVtol(dummyState, c, world, body, synStep.Terrain,
+                        new PlayerInput(1f, 0f, c.X, c.Z + 50f, false, false, false, VerticalThrottle: 0f));
+                    float gh = synStep.Terrain.SampleHeight(c.X, c.Z);
+                    float bottomAgl = (c.Y - spec.HalfHeight) - gh;
+                    if (bottomAgl < minBottomAgl) minBottomAgl = bottomAgl;
+                }
+
+                _output.WriteLine($"SheerLowStep[hornet]: approachSpeed={maxSpeedBeforeStep:F2} m/s, finalZ={c.Z:F2}m, minBottomAgl={minBottomAgl:F3}m");
+                Assert.True(maxSpeedBeforeStep >= 23f, $"Expected high approach speed >= 23 m/s, got {maxSpeedBeforeStep:F2} m/s");
+                Assert.True(c.Z >= 10f, $"Expected Hornet to cross onto +3.5m step plateau (z={c.Z:F2}m)");
+                Assert.True(minBottomAgl >= 2.3f,
+                    $"Expected >= 2.3m clearance across sheer 3.5m vertical step at high speed, got minBottomAgl={minBottomAgl:F3}m");
+            }
+
+            // Part B: Continuous ~32-deg flyable ramp (25m over 40m, slope=0.625, ny=0.848 > 0.80) climbs cleanly without stalling
+            var synRamp = BuildSyntheticHeightmap(240f, 241, (_, z) =>
+                z <= 0f ? 0f : (z >= 40f ? 25f : 25f * (z / 40f)));
+            var (wRamp, bRamp, cRamp, dRamp) = SpawnVtolOnSyntheticWorld(spec, synRamp, 0f, -30f, yawRad: 0f, initialAgl: 10f);
+            using (wRamp)
+            {
+                float minRampAgl = float.PositiveInfinity;
+                for (int t = 0; t < 360; t++)
+                {
+                    StepSyntheticVtol(dRamp, cRamp, wRamp, bRamp, synRamp.Terrain,
+                        new PlayerInput(1f, 0f, cRamp.X, cRamp.Z + 50f, false, false, false, VerticalThrottle: 0f));
+                    float gh = synRamp.Terrain.SampleHeight(cRamp.X, cRamp.Z);
+                    float agl = (cRamp.Y - spec.HalfHeight) - gh;
+                    if (agl < minRampAgl) minRampAgl = agl;
+                }
+                _output.WriteLine($"Ramp32Deg[hornet]: finalZ={cRamp.Z:F2}m, minRampAgl={minRampAgl:F3}m, targetY={cRamp.TargetHoverAltY:F2}m");
+                Assert.True(cRamp.Z >= 40f, $"Expected Hornet to climb 32-deg ramp onto +25m plateau (z={cRamp.Z:F2}m)");
+                Assert.True(minRampAgl >= 1.5f, $"32-deg ramp dipped too low: minRampAgl={minRampAgl:F3}m");
+            }
+        }
+
+        [Fact]
+        public void Vtol_FreshContenderNanTargetHoverAltY_DefaultsTo10mAglOnElevatedTerrain()
+        {
+            var freshVtol = new ContenderState(0, "FreshVtol", isHuman: true, Catalog.CreateWithDefaultLoadout(Catalog.Hornet), 0f, 0f, 0f);
+            Assert.True(float.IsNaN(freshVtol.TargetHoverAltY));
+
+            var freshGround = new ContenderState(1, "FreshJackal", isHuman: true, Catalog.CreateWithDefaultLoadout(Catalog.Jackal), 0f, 0f, 0f);
+            Assert.Equal(0f, freshGround.TargetHoverAltY);
+
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            // Locate elevated Sion spot >= +52m
+            float highX = 0f, highZ = 0f, highGh = float.NegativeInfinity;
+            for (float z = -800f; z <= 800f; z += 10f)
+            {
+                for (float x = -800f; x <= 800f; x += 10f)
+                {
+                    float h = session.State.Terrain.SampleHeight(x, z);
+                    if (h >= 52f)
+                    {
+                        highX = x; highZ = z; highGh = h;
+                        break;
+                    }
+                }
+                if (highGh >= 52f) break;
+            }
+            Assert.True(highGh >= 52f, $"Expected elevated >= +52m spot on Sion, got {highGh:F2}m");
+
+            var player = session.State.Contenders[0];
+            session.SetContenderPose(player.Id, highX, highZ, 0f);
+            session.State.SpawnChassisDrop(highX, highZ, Catalog.Hornet);
+            Assert.True(session.TrySwapNearbyChassis(0));
+
+            // Simulate freshly constructed uninitialized VTOL (TargetHoverAltY == NaN) spawned via SetContenderPose(..., vtolHoverAgl: null)
+            player.TargetHoverAltY = float.NaN;
+            session.SetContenderPose(player.Id, highX, highZ, 0f, vtolHoverAgl: null);
+            Assert.Equal(highGh + MatchRules.VtolDefaultHoverAgl, player.TargetHoverAltY, precision: 2);
+            Assert.Equal(highGh + MatchRules.VtolDefaultHoverAgl + Catalog.Hornet.HalfHeight, player.Y, precision: 2);
+
+            // Explicit TargetHoverAltY == 0f over negative terrain (<= -3m in Desert basin) stays respected
+            using var desertSession = new ArenaSession(seed: 42, ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+            float lowX = 0f, lowZ = 0f, lowGh = float.PositiveInfinity;
+            for (float z = -600f; z <= 600f; z += 20f)
+            {
+                for (float x = -600f; x <= 600f; x += 20f)
+                {
+                    float h = desertSession.State.Terrain.SampleHeight(x, z);
+                    if (h < lowGh)
+                    {
+                        lowX = x; lowZ = z; lowGh = h;
+                    }
+                }
+            }
+            Assert.True(lowGh <= -3f, $"Expected negative <= -3m spot on Desert, got {lowGh:F2}m");
+            var desertPlayer = desertSession.State.Contenders[0];
+            desertSession.SetContenderPose(desertPlayer.Id, lowX, lowZ, 0f);
+            desertSession.State.SpawnChassisDrop(lowX, lowZ, Catalog.Hornet);
+            Assert.True(desertSession.TrySwapNearbyChassis(0));
+            desertPlayer.TargetHoverAltY = 0f;
+            desertSession.SetContenderPose(desertPlayer.Id, lowX, lowZ, 0f, vtolHoverAgl: null);
+            Assert.Equal(0f, desertPlayer.TargetHoverAltY, precision: 3);
         }
     }
 }

@@ -39,8 +39,7 @@ namespace RustToDust.Tests
             }
             if (spec.IsVtol)
             {
-                c0.TargetHoverAltAgl = 14f;
-                session.SetContenderPose(0, 0f, 0f, 0f);
+                session.SetContenderPose(0, 0f, 0f, 0f, vtolHoverAgl: 14f);
             }
             else
             {
@@ -635,7 +634,7 @@ namespace RustToDust.Tests
         [Fact]
         public void NetPredictionParity_ReversalAndTurn_StaysUnder5cm_AndProtocolV5()
         {
-            Assert.Equal(7, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(8, ServerMatchHost.ProtocolVersion);
 
             // 1. Verify CorePvs localFlags bits 6..7 pack/unpack all 4 LocalDriveGearState values with zero collision against bit 5 (LocalIsScrambling)
             using (var probeSession = CreateIsolatedSession(Catalog.Anvil))

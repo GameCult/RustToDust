@@ -215,13 +215,12 @@ namespace RustToDust.Tests
             session.State.SpawnChassisDrop(15f, 25f, Catalog.Hornet);
             Assert.True(session.State.TrySwapNearbyChassis(enemy.Id));
             enemy.Grid.Mounted.RemoveAll(m => m.Spec.Kind == HardpointKind.Weapon);
-            enemy.TargetHoverAltAgl = 28f;
-            session.SetContenderPose(enemy.Id, 15f, 25f, MathF.PI);
+            session.SetContenderPose(enemy.Id, 15f, 25f, MathF.PI, vtolHoverAgl: 28f);
 
             // Player does NOT press any fire trigger (Fire=false, FireGroupMask=0)
             for (int t = 0; t < 35; t++)
             {
-                enemy.TargetHoverAltAgl = 28f;
+                enemy.TargetHoverAltY = session.State.Terrain.SampleHeight(enemy.X, enemy.Z) + 28f;
                 session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, -40f, Fire: false, InteractPickup: false, Brake: true, FireGroupMask: 0));
                 session.Step();
                 if (pd.Cooldown > 0f)

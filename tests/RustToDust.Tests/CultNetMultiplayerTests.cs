@@ -1242,6 +1242,95 @@ namespace RustToDust.Tests
             Assert.Equal(0.45f, remoteClient.ViewState.Weather.PrecipitationIntensity, 2);
         }
 
+        [Fact]
+        public void Vtol_NetPredictionAndCodec_RoundTripsNegativeAndHighSionAltitudesWithZeroRubberBand()
+        {
+            // Part A: SnapshotCodec.EncodeCorePvs / TryDecodeCorePvs round-trip for negative & high Sion world-space TargetHoverAltY
+            var state = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true);
+            var local = state.Contenders[0];
+            local.Grid.SwapChassis(Catalog.Hornet);
+
+            byte[] baselinePkt = SnapshotCodec.EncodeCorePvs(
+                1, 1, 1, 0.1f, 1, 10, 500f, MatchPhase.Active, null, 0, 0xFFF,
+                local, Vector3.Zero, new List<NetContenderState>(), new List<NetWalkerEntry>(), new List<NetSpectatorState>());
+
+            float[] testAltitudes = { -20.0f, 0f, 2.5f, 10f, 350.0f };
+            foreach (float altY in testAltitudes)
+            {
+                local.TargetHoverAltY = altY;
+                byte[] pkt = SnapshotCodec.EncodeCorePvs(
+                    1, 2, 2, 0.2f, 2, 20, 500f, MatchPhase.Active, null, 0, 0xFFF,
+                    local, Vector3.Zero, new List<NetContenderState>(), new List<NetWalkerEntry>(), new List<NetSpectatorState>());
+                Assert.Equal(baselinePkt.Length, pkt.Length);
+                Assert.True(pkt.Length <= SnapshotCodec.MaxLatestPayloadBytes);
+
+                Assert.True(SnapshotCodec.TryDecodeCorePvs(pkt, out var decoded));
+                Assert.True(MathF.Abs(decoded.LocalTargetHoverAltY - altY) <= 0.02f,
+                    $"Expected TargetHoverAltY {altY:F3}m round-trip within 0.02m, got {decoded.LocalTargetHoverAltY:F4}m");
+                Assert.Equal(altY, decoded.LocalTargetHoverAltY);
+            }
+
+            // Part B: ServerMatchHost + RemoteArenaSession UDP loopback on ArenaMapKind.Sion with Hornet
+            using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion, maxHumans: 12, autoRestartSec: 0);
+            var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+            using var client = new RemoteArenaSession(ep, "SionHornetPilot");
+
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Assert.True(PumpUntil(host, new[] { client }, () => client.IsJoined && client.LocalContenderId >= 0, ref nowMs, 4000));
+
+            int slot = client.LocalContenderId;
+            for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+            {
+                if (i == slot) continue;
+                host.Session.SetHumanSlot(i, isHuman: true);
+                host.Session.SetHumanInput(i, new PlayerInput(0f, 0f, 0f, 0f, false, false, true));
+                host.Session.SetContenderPose(i, 700f + i * 16f, 700f, 0f);
+            }
+
+            // Spawn Hornet on Sion near open elevated ground / slope and pump until client replicates swap & pose
+            float startX = 113f;
+            float startZ = -211f;
+            host.Session.SetContenderPose(slot, startX, startZ, 0f);
+            host.Session.State.SpawnChassisDrop(startX, startZ, Catalog.Hornet);
+            Assert.True(host.Session.TrySwapNearbyChassis(slot));
+            host.Session.SetContenderPose(slot, startX, startZ, 0f, vtolHoverAgl: 14f);
+
+            var hostContender = host.Session.State.Contenders[slot];
+            Assert.True(PumpUntil(
+                host,
+                new[] { client },
+                () => string.Equals(client.LocalContender.Grid.Spec.Id, Catalog.Hornet.Id, StringComparison.Ordinal) &&
+                      MathF.Abs(client.LocalContender.X - startX) < 0.5f &&
+                      MathF.Abs(client.LocalContender.Z - startZ) < 0.5f &&
+                      MathF.Abs(client.LocalContender.TargetHoverAltY - hostContender.TargetHoverAltY) < 0.25f,
+                ref nowMs,
+                4000),
+                $"Client failed to sync Hornet swap on Sion (spec={client.LocalContender.Grid.Spec.Id}, clientTgt={client.LocalContender.TargetHoverAltY:F2}, hostTgt={hostContender.TargetHoverAltY:F2})");
+
+            float maxTargetAltDelta = 0f;
+            float maxPosYDelta = 0f;
+            float maxPredErr = 0f;
+            for (int t = 0; t < 120; t++)
+            {
+                float vert = t < 30 ? 1f : 0f;
+                client.SubmitLocalInput(new PlayerInput(1f, 0f, startX, startZ + 120f, false, false, false, VerticalThrottle: vert), isPhysicsTick: true);
+                Thread.Sleep(1);
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                Thread.Sleep(1);
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+
+                maxTargetAltDelta = MathF.Max(maxTargetAltDelta, MathF.Abs(client.LocalContender.TargetHoverAltY - hostContender.TargetHoverAltY));
+                maxPosYDelta = MathF.Max(maxPosYDelta, MathF.Abs(client.LocalContender.Y - hostContender.Y));
+                maxPredErr = MathF.Max(maxPredErr, client.CurrentPredictionError.Length());
+            }
+
+            _output.WriteLine($"Sion Hornet loopback: maxTargetAltDelta={maxTargetAltDelta:F4}m, maxPosYDelta={maxPosYDelta:F4}m, maxPredErr={maxPredErr:F4}m, hostTargetY={hostContender.TargetHoverAltY:F2}m");
+            Assert.True(maxTargetAltDelta <= 0.10f, $"TargetHoverAltY prediction delta exceeded 0.10m (got {maxTargetAltDelta:F4}m)");
+            Assert.True(maxPosYDelta <= 0.25f, $"World Y prediction delta exceeded 0.25m (got {maxPosYDelta:F4}m)");
+            Assert.True(maxPredErr < 4.0f, $"Hard-snap threshold breached (maxPredErr={maxPredErr:F3}m >= 4.0m)");
+        }
+
         private static byte[] EncodeRudpLatestDatagram(byte[] frameBytes, uint sequence) =>
             CultNetRudpPacketCodec.Encode(new CultNetRudpPacket
             {

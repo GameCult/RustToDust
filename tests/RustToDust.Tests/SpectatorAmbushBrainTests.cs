@@ -838,7 +838,7 @@ namespace RustToDust.Tests
             Assert.DoesNotContain(coreRefs, r => string.Equals(r.Name, "RustToDust.ArenaBots", StringComparison.OrdinalIgnoreCase));
 
             // 3. Wire ProtocolVersion lock
-            Assert.Equal((ushort)7, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)8, ServerMatchHost.ProtocolVersion);
 
             // 4. Every source file in RustToDust.ArenaBots must pass BotSourceAuditor with 0 violations
             string repoRoot = FindRepoRoot();
@@ -1428,7 +1428,7 @@ namespace RustToDust.Tests
                 InArcWeaponCount: 1,
                 OutOfArcWeaponCount: 0,
                 DisabledWeaponCount: 0,
-                TargetHoverAltAgl: 0f,
+                TargetHoverAltY: 0f,
                 InDropPod: false,
                 PodPhase: OrbitalPodPhase.Popped,
                 PodWaveIndex: 0,
