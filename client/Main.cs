@@ -266,7 +266,17 @@ public partial class Main : Node3D
         _thingUi = new ThingUiLayer { Name = "ThingUiLayer" };
         AddChild(_thingUi);
 
-        _hud = new Hud(() => _session, OnEquipCargo, () => _cameraYaw, ProjectWorldToHud, _inputBindings) { Name = "Hud" };
+        _hud = new Hud(
+            () => _session,
+            OnEquipCargo,
+            () => _cameraYaw,
+            ProjectWorldToHud,
+            _inputBindings,
+            () =>
+            {
+                var p = _camera.GlobalPosition;
+                return new System.Numerics.Vector3(p.X, p.Y, p.Z);
+            }) { Name = "Hud" };
         _hud.BindGameSettings(_gameSettings);
         _hud.JoinRequested += OnJoinRequested;
         _hud.HostRequested += OnHostRequested;

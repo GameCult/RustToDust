@@ -2493,6 +2493,7 @@ public partial class Smoke : Node
         addedDrops.Add(new GroundDrop(96008, fwdX * 125f - rightX * 10f, fwdZ * 125f - rightZ * 10f, null, Catalog.Flak));
         addedDrops.Add(new GroundDrop(96009, fwdX * 150f + rightX * 12f, fwdZ * 150f + rightZ * 12f, null, Catalog.GoldRadiator));
         addedDrops.Add(new GroundDrop(96010, fwdX * 210f, fwdZ * 210f, Catalog.Paladin, null)); // > 160m: radar yes, HUD bracket no
+        addedDrops.Add(new GroundDrop(96011, fwdX * 110f + rightX * 18f, fwdZ * 110f + rightZ * 18f, null, Catalog.TouringPlasma, isContested: true)); // unhovered contested > 12m: radar + 3D beacon yes, HUD bracket no
         for (int i = 0; i < addedDrops.Count; i++)
         {
             state.GroundDrops.Add(addedDrops[i]);
@@ -2506,10 +2507,36 @@ public partial class Smoke : Node
             $"Expected default RadarMode PlayerRelative, got {_main.Hud.ActiveRadarMode}");
         Check(_main.Hud.LastDropRadarCount >= addedDrops.Count,
             $"Expected all {addedDrops.Count}+ GroundDrops plotted on radar, got {_main.Hud.LastDropRadarCount}");
-        Check(_main.Hud.LastDropBracketCount == TacticalRadarMath.MaxDropBrackets,
-            $"Expected closest {TacticalRadarMath.MaxDropBrackets} drops within 160m bracketed, got {_main.Hud.LastDropBracketCount}");
+        Check(_main.Arena.ActiveDropVisualCount >= activeVisualsBefore + addedDrops.Count,
+            $"Expected all {addedDrops.Count} 3D drop meshes & contested light beacons active, got {_main.Arena.ActiveDropVisualCount} (before={activeVisualsBefore})");
+        Check(_main.Hud.LastDropBracketCount == 1,
+            $"Expected ONLY the reticle-hovered unobstructed drop bracketed (distant normal & contested hidden), got {_main.Hud.LastDropBracketCount}");
         Check(_main.Hud.LastHoveredDropInspectVisible,
             "Expected reticle-hover inspect cue on closest forward drop");
+
+        // Close-range <= 12m drop becomes visible without reticle hover while distant unhovered drops stay suppressed
+        var closeDrop = new GroundDrop(96012, fwdX * 8f - rightX * 3f, fwdZ * 8f - rightZ * 3f, null, Catalog.Autocannon);
+        state.GroundDrops.Add(closeDrop);
+        _main.Arena.Sync(_main.Session, 2.02f, 1f / 60f);
+        _main.Hud.Sync(_main.Session);
+        Check(_main.Hud.LastDropBracketCount == 2,
+            $"Expected hovered + <=12m close drop bracketed (total 2), got {_main.Hud.LastDropBracketCount}");
+
+        // Removing hovered & close drops leaves distant normal + contested drops unhovered -> 0 HUD brackets, radar/3D beacons intact
+        var savedHovered = addedDrops[0];
+        state.GroundDrops.RemoveAt(state.GroundDrops.Count - 1); // closeDrop
+        state.GroundDrops.RemoveAt(baseDrops); // savedHovered
+        _main.Hud.Sync(_main.Session);
+        Check(_main.Hud.LastDropBracketCount == 0 && !_main.Hud.LastHoveredDropInspectVisible,
+            $"Expected 0 HUD brackets when only distant (>12m) unhovered normal/contested drops exist, got count={_main.Hud.LastDropBracketCount} hover={_main.Hud.LastHoveredDropInspectVisible}");
+        Check(_main.Hud.LastDropRadarCount >= addedDrops.Count - 1,
+            $"Expected distant contested/normal drops still plotted on radar, got {_main.Hud.LastDropRadarCount}");
+
+        // Restore hovered drop for ShowDropBrackets toggle + 0 B GC check
+        state.GroundDrops.Insert(baseDrops, savedHovered);
+        _main.Hud.Sync(_main.Session);
+        Check(_main.Hud.LastDropBracketCount == 1 && _main.Hud.LastHoveredDropInspectVisible,
+            $"Expected restored hovered drop bracketed, got count={_main.Hud.LastDropBracketCount}");
 
         // Toggle ShowDropBrackets off -> 0 brackets
         _main.GameSettings.SetShowDropBrackets(false, persist: false);
@@ -2569,6 +2596,7 @@ public partial class Smoke : Node
 
     private async Task VerifySionMapAsync()
     {
+        var desertTerrainForRoundTrip = _main.Session.ViewState.Terrain;
         _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
         Check(_main.Failure is null, $"Sion Reset failed: {_main.Failure}");
         if (_main.Failure is not null)
@@ -2581,8 +2609,60 @@ public partial class Smoke : Node
         var sionState = _main.Session.ViewState;
         Check(_main.MapKind == ArenaMapKind.Sion && sionState.MapKind == ArenaMapKind.Sion, "Expected Sion map kind after Reset");
         Check(_main.Terrain.Visible && _main.WorldCity.Visible, "Expected unified TerrainRenderer and WorldCityRenderer buildings visible on Sion");
-        Check(_main.Terrain.OuterLoaded && _main.Terrain.ActiveLeafCount > 256,
-            $"Expected 49.152km unified quadtree terrain loaded on Sion, got outer={_main.Terrain.OuterLoaded} leaves={_main.Terrain.ActiveLeafCount}");
+        int sionLoadsAfterFirstEntry = _main.Terrain.SionAssetLoadCount;
+        bool hasRd = RenderingServer.GetRenderingDevice() is not null;
+        Check(_main.Terrain.OuterLoaded && _main.Terrain.HasSionOuterDem && _main.Terrain.ActiveLeafCount > 256,
+            $"Expected 49.152km unified quadtree terrain loaded on Sion, got outer={_main.Terrain.OuterLoaded} hasSionOuter={_main.Terrain.HasSionOuterDem} leaves={_main.Terrain.ActiveLeafCount}");
+        if (hasRd)
+        {
+            Check(_main.Terrain.HasActiveSionOuterDem && _main.Terrain.ActiveHasOuterDemUniform,
+                $"Expected active Sion outer DEM shader uniform & Texture2Drd on initial Sion load (active={_main.Terrain.HasActiveSionOuterDem}, uniform={_main.Terrain.ActiveHasOuterDemUniform})");
+        }
+        Check(_main.Terrain.TryGetOuterLeafYBounds(-15000f, -15000f, 384f, out float outerLeafMinY0, out float outerLeafMaxY0) && (outerLeafMaxY0 - outerLeafMinY0) > 1f,
+            $"Expected non-flat Sion outer quadtree leaf bounds at (-15000,-15000), got [{outerLeafMinY0:F2}, {outerLeafMaxY0:F2}]");
+
+        // Round-trip Sion -> Desert -> Sion WITHOUT InvalidateAll() to verify cached GPU textures & active uniforms restore
+        _main.SetProcess(false);
+        try
+        {
+            _main.Terrain.Sync(desertTerrainForRoundTrip, null);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(!_main.Terrain.HasSionOuterDem && !_main.Terrain.HasActiveSionOuterDem && _main.Terrain.RootSizeMeters <= 24576.1f,
+                $"Expected Desert transition to deactivate Sion outer DEM (hasSionOuter={_main.Terrain.HasSionOuterDem}, root={_main.Terrain.RootSizeMeters})");
+
+            _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(_main.Terrain.OuterLoaded && _main.Terrain.HasSionOuterDem && _main.Terrain.RootSizeMeters >= 49152f && _main.Terrain.ActiveLeafCount > 256,
+                $"Expected Sion->Desert->Sion return to restore outer DEM without InvalidateAll, got outer={_main.Terrain.OuterLoaded} hasSionOuter={_main.Terrain.HasSionOuterDem} root={_main.Terrain.RootSizeMeters} leaves={_main.Terrain.ActiveLeafCount}");
+            if (hasRd)
+            {
+                Check(_main.Terrain.HasActiveSionOuterDem && _main.Terrain.ActiveHasOuterDemUniform,
+                    $"Expected Sion->Desert->Sion return to restore active outer_dem_tex & has_outer_dem=1f (active={_main.Terrain.HasActiveSionOuterDem}, uniform={_main.Terrain.ActiveHasOuterDemUniform})");
+            }
+            Check(_main.Terrain.SionAssetLoadCount == sionLoadsAfterFirstEntry,
+                $"Expected Sion->Desert->Sion Sync return to reuse cached GPU assets without disk reload (before={sionLoadsAfterFirstEntry}, after={_main.Terrain.SionAssetLoadCount})");
+            Check(_main.Terrain.TryGetOuterLeafYBounds(-15000f, -15000f, 384f, out float outerLeafMinY1, out float outerLeafMaxY1) && MathF.Abs(outerLeafMinY1 - outerLeafMinY0) < 0.01f && MathF.Abs(outerLeafMaxY1 - outerLeafMaxY0) < 0.01f,
+                $"Expected Sion outer quadtree leaf bounds restored after Desert round-trip ([{outerLeafMinY0:F2},{outerLeafMaxY0:F2}] vs [{outerLeafMinY1:F2},{outerLeafMaxY1:F2}])");
+        }
+        finally
+        {
+            _main.SetProcess(true);
+        }
+
+        // Also verify full Main.Reset Sion -> Desert -> Sion round-trip preserves outer DEM & zero disk reload
+        _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
+        Check(_main.Failure is null && !_main.Terrain.HasSionOuterDem, $"Expected Desert Reset round-trip clear Sion outer DEM, err={_main.Failure}");
+        _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+        Check(_main.Failure is null, $"Sion second Reset failed: {_main.Failure}");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        sionState = _main.Session.ViewState;
+        Check(_main.Terrain.OuterLoaded && _main.Terrain.HasSionOuterDem && _main.Terrain.SionAssetLoadCount == sionLoadsAfterFirstEntry,
+            $"Expected full Reset Sion->Desert->Sion to restore outer DEM without reloading disk textures (outer={_main.Terrain.OuterLoaded}, hasSionOuter={_main.Terrain.HasSionOuterDem}, loads={_main.Terrain.SionAssetLoadCount} vs {sionLoadsAfterFirstEntry})");
+        if (hasRd)
+        {
+            Check(_main.Terrain.HasActiveSionOuterDem && _main.Terrain.ActiveHasOuterDemUniform,
+                $"Expected full Reset Sion->Desert->Sion active outer_dem_tex & has_outer_dem=1f (active={_main.Terrain.HasActiveSionOuterDem}, uniform={_main.Terrain.ActiveHasOuterDemUniform})");
+        }
         Check(_main.Terrain.BakedTileCount == 256, $"Expected 256 unified Sion terrain tiles (16x16), got {_main.Terrain.BakedTileCount}");
         Check(sionState.Terrain.CombatScarCount == 0, $"Expected 0 combat scars on clean Sion start, got {sionState.Terrain.CombatScarCount}");
         Check(_main.Terrain.ActiveGpuScarSlots <= TerrainRenderer.MaxGpuScarTiles,
@@ -2596,6 +2676,55 @@ public partial class Smoke : Node
         _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
         Check(_main.Terrain.OuterGpuScarSlots == 0 && _main.Terrain.ActiveGpuScarSlots == slotsBefore,
             $"Expected 0 outer GPU scar slots when overlooking outer terrain, got total={_main.Terrain.ActiveGpuScarSlots} (before={slotsBefore}) outer={_main.Terrain.OuterGpuScarSlots}");
+        // Verify static-building LOS occlusion suppresses drop HUD brackets/labels even when hovered within 160m
+        {
+            _main.SetPhysicsProcess(false);
+            var playerSion = sionState.Contenders[0];
+            var savedCamXform = _main.Camera.GlobalTransform;
+            var camOrigin = savedCamXform.Origin;
+            bool testedOcclusion = false;
+            for (int dirIdx = 0; dirIdx < 24; dirIdx++)
+            {
+                float ang = dirIdx * (MathF.Tau / 24f);
+                float dx = MathF.Cos(ang);
+                float dz = MathF.Sin(ang);
+                var rayDelta = new System.Numerics.Vector3(dx * 120f, 0f, dz * 120f);
+                var wallHit = _main.Session.CastStaticWorldRayClosest(
+                    new System.Numerics.Vector3(camOrigin.X, playerSion.Y + 2.2f, camOrigin.Z),
+                    rayDelta);
+                if (!wallHit.Hit)
+                {
+                    continue;
+                }
+                float wallDist = wallHit.Fraction * 120f;
+                if (wallDist < 8f || wallDist > 90f)
+                {
+                    continue;
+                }
+                float dropDist = wallDist + 8f;
+                float dropX = camOrigin.X + dx * dropDist;
+                float dropZ = camOrigin.Z + dz * dropDist;
+                float playerDistSq = (dropX - playerSion.X) * (dropX - playerSion.X) + (dropZ - playerSion.Z) * (dropZ - playerSion.Z);
+                if (playerDistSq > 145f * 145f)
+                {
+                    continue;
+                }
+                float dropAnchorY = sionState.Terrain.SampleHeight(dropX, dropZ) + 0.65f;
+                var occludedDrop = new GroundDrop(96999, dropX, dropZ, null, Catalog.TouringPlasma, isContested: true);
+                sionState.GroundDrops.Add(occludedDrop);
+                _main.Camera.LookAt(new Vector3(dropX, dropAnchorY, dropZ), Vector3.Up);
+                _main.Hud.Sync(_main.Session);
+                Check(_main.Hud.LastDropBracketCount == 0 && !_main.Hud.LastHoveredDropInspectVisible,
+                    $"Expected Sion building wall at {wallDist:F1}m to occlude hovered contested drop at {dropDist:F1}m, got brackets={_main.Hud.LastDropBracketCount} hover={_main.Hud.LastHoveredDropInspectVisible}");
+                sionState.GroundDrops.RemoveAt(sionState.GroundDrops.Count - 1);
+                testedOcclusion = true;
+                break;
+            }
+            _main.Camera.GlobalTransform = savedCamXform;
+            _main.SetPhysicsProcess(true);
+            Check(testedOcclusion, "Expected to locate a Sion static building wall for drop LOS occlusion verification");
+        }
+
         _main.Terrain.UpdateTileLod(prevCamPos);
         Check(_main.Streets.IsBuilt && _main.Streets.StreetTileCount >= 200,
             $"Expected StreetRenderer built with >= 200 tiles, got built={_main.Streets.IsBuilt} count={_main.Streets.StreetTileCount}");
@@ -7471,6 +7600,7 @@ public partial class Smoke : Node
         public int CameraDroneCapacity => _inner.CameraDroneCapacity;
         public int SampleInterpolatedCameraDrones(float alpha, Span<CameraDroneRenderSample> dest) => _inner.SampleInterpolatedCameraDrones(alpha, dest);
         public ClientRayHit CastWorldRayClosest(System.Numerics.Vector3 origin, System.Numerics.Vector3 translation) => _inner.CastWorldRayClosest(origin, translation);
+        public ClientRayHit CastStaticWorldRayClosest(System.Numerics.Vector3 origin, System.Numerics.Vector3 translation) => _inner.CastStaticWorldRayClosest(origin, translation);
         public void Dispose() { }
     }
 }

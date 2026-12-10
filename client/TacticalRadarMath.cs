@@ -26,9 +26,22 @@ public static class TacticalRadarMath
     public const float TacticalRadiusMeters = 400f;
     public const float InnerRangeRingMeters = 200f;
     public const float DropBracketMaxDistanceMeters = 160f;
-    public const float DropLabelDistanceMeters = 65f;
+    public const float DropCloseInspectDistanceMeters = 12f;
     public const float DropReticleHoverPx = 68f;
     public const int MaxDropBrackets = 8;
+
+    public static bool IsDropInspectEligible(float distSq, float reticleDistSq)
+    {
+        const float maxDistSq = DropBracketMaxDistanceMeters * DropBracketMaxDistanceMeters;
+        if (distSq > maxDistSq)
+        {
+            return false;
+        }
+
+        const float closeInspectSq = DropCloseInspectDistanceMeters * DropCloseInspectDistanceMeters;
+        const float reticleHoverSq = DropReticleHoverPx * DropReticleHoverPx;
+        return distSq <= closeInspectSq || reticleDistSq <= reticleHoverSq;
+    }
 
     public static Vector2 WorldOffsetToRadarScreen(
         float dx,
