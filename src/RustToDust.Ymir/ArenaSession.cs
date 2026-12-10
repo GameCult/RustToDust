@@ -3475,8 +3475,17 @@ namespace RustToDust.Ymir
             float streetLift = 0f;
             if (checkRoofSupport)
             {
-                var centerRoof = world!.CastRayClosest((pos.X, pos.Y + 0.5f, pos.Z), (0f, -6.0f, 0f));
-                if (centerRoof.Hit && IsStaticBuildingOrCoverStableId(centerRoof.StableId))
+                int ignoreLane = selfLane >= 0 ? selfLane : -1;
+                var centerRoof = world!.CastCapsuleClosest(
+                    (pos.X, pos.Y + 0.5f, pos.Z),
+                    0.12f,
+                    0f,
+                    (0f, -6.0f, 0f),
+                    ignoreLane: ignoreLane,
+                    Box3DSoaQueryMask.Static);
+                if (centerRoof.Hit &&
+                    !centerRoof.StartedSolid &&
+                    IsStaticDriveSurfaceStableId(centerRoof.StableId))
                 {
                     ghCenterRaw = MathF.Max(ghCenterRaw, centerRoof.Point.Y);
                     Vector3 rn = new(centerRoof.Normal.X, centerRoof.Normal.Y, centerRoof.Normal.Z);
@@ -3562,8 +3571,16 @@ namespace RustToDust.Ymir
                 float gh = terrain.SampleHeight(wp.X, wp.Z) + streetLift;
                 if (checkRoofSupport)
                 {
-                    var cornerRoof = world!.CastRayClosest((wp.X, pos.Y + 0.5f, wp.Z), (0f, -6.0f, 0f));
-                    if (cornerRoof.Hit && IsStaticBuildingOrCoverStableId(cornerRoof.StableId))
+                    var cornerRoof = world!.CastCapsuleClosest(
+                        (wp.X, pos.Y + 0.5f, wp.Z),
+                        0.12f,
+                        0f,
+                        (0f, -6.0f, 0f),
+                        ignoreLane: selfLane >= 0 ? selfLane : -1,
+                        Box3DSoaQueryMask.Static);
+                    if (cornerRoof.Hit &&
+                        !cornerRoof.StartedSolid &&
+                        IsStaticDriveSurfaceStableId(cornerRoof.StableId))
                     {
                         gh = MathF.Max(gh, cornerRoof.Point.Y);
                     }
@@ -3599,8 +3616,16 @@ namespace RustToDust.Ymir
                 float gh = terrain.SampleHeight(wp.X, wp.Z) + streetLift;
                 if (checkRoofSupport)
                 {
-                    var midRoof = world!.CastRayClosest((wp.X, pos.Y + 0.5f, wp.Z), (0f, -6.0f, 0f));
-                    if (midRoof.Hit && IsStaticBuildingOrCoverStableId(midRoof.StableId))
+                    var midRoof = world!.CastCapsuleClosest(
+                        (wp.X, pos.Y + 0.5f, wp.Z),
+                        0.12f,
+                        0f,
+                        (0f, -6.0f, 0f),
+                        ignoreLane: selfLane >= 0 ? selfLane : -1,
+                        Box3DSoaQueryMask.Static);
+                    if (midRoof.Hit &&
+                        !midRoof.StartedSolid &&
+                        IsStaticDriveSurfaceStableId(midRoof.StableId))
                     {
                         gh = MathF.Max(gh, midRoof.Point.Y);
                     }

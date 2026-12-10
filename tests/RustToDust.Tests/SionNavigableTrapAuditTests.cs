@@ -1877,22 +1877,35 @@ namespace RustToDust.Tests
             var streetSpots = new (float X, float Z, string Label)[]
             {
                 (-84.0f, -356.0f, "Sion street (-84, -356)"),
-                (180.0f, -60.0f,  "Sion street (180, -60)")
+                (180.0f, -60.0f,  "Sion street (180, -60)"),
+                (-280.0f, 760.0f, "Sion elevated street (-280, 760)"),
+                (264.0f, 496.0f,  "Sion elevated street (264, 496)")
             };
 
             foreach (var spot in streetSpots)
             {
-                // Ensure tile & street mesh are resident before picking unobstructed street heading
+                // Ensure tile & street mesh are resident before picking unobstructed uphill-wrt-DEM street heading
                 session.SetContenderPose(0, spot.X, spot.Z, 0f);
                 session.Step();
 
+                var (dnx, dny, dnz) = session.State.Terrain.SampleNormal(spot.X, spot.Z);
+                Vector2 demDownHoriz = new(dnx, dnz);
+                bool hasDemSlope = demDownHoriz.LengthSquared() > 1e-4f;
+                if (hasDemSlope) demDownHoriz = Vector2.Normalize(demDownHoriz);
+
                 float bestYaw = 0f;
                 float bestRun = float.NegativeInfinity;
+                float bestUpDot = 0f;
                 for (int k = 0; k < 16; k++)
                 {
                     float a = (k / 16f) * MathF.Tau;
                     float fx = MathF.Sin(a);
                     float fz = MathF.Cos(a);
+                    float upDot = hasDemSlope ? -(fx * demDownHoriz.X + fz * demDownHoriz.Y) : 1f;
+                    if (upDot <= 0.25f)
+                    {
+                        continue;
+                    }
                     var fwdRay = session.World.CastRayClosest((spot.X, player.Y + 0.25f, spot.Z), (fx * 12.0f, 0f, fz * 12.0f));
                     if (fwdRay.Hit && (Box3DPhysicsTileSync.IsBuildingTileStableId(fwdRay.StableId) || Box3DPhysicsTileSync.IsTreeTileStableId(fwdRay.StableId)))
                     {
@@ -1906,9 +1919,11 @@ namespace RustToDust.Tests
                         {
                             bestRun = clear;
                             bestYaw = a;
+                            bestUpDot = upDot;
                         }
                     }
                 }
+                Assert.True(bestRun > 0f, $"Expected an unobstructed uphill-wrt-DEM street heading at {spot.Label}");
 
                 session.SetContenderPose(0, spot.X, spot.Z, bestYaw);
                 Vector3 startPos = new(player.X, player.Y, player.Z);
@@ -1923,7 +1938,7 @@ namespace RustToDust.Tests
                 }
 
                 float disp = MathF.Sqrt((player.X - startPos.X) * (player.X - startPos.X) + (player.Z - startPos.Z) * (player.Z - startPos.Z));
-                _output.WriteLine($"{spot.Label} yaw={bestYaw:F2}: disp={disp:F2}m end=({player.X:F1},{player.Y:F2},{player.Z:F1}) speed={player.Speed:F2}");
+                _output.WriteLine($"{spot.Label} yaw={bestYaw:F2} demNy={dny:F3} upDot={bestUpDot:F2}: disp={disp:F2}m end=({player.X:F1},{player.Y:F2},{player.Z:F1}) speed={player.Speed:F2}");
                 Assert.True(disp >= 5.0f,
                     $"Expected Jackal plain W on flat {spot.Label} over buried DEM to drive smoothly without cliff lockout (disp={disp:F2}m < 5.0m)");
             }
