@@ -222,10 +222,12 @@ public partial class Main : Node3D
 
         _foliage = new FoliageRenderer { Name = "Foliage" };
         AddChild(_foliage);
+        _foliage.ApplyGraphicsSettings(_graphicsSettings);
         _atmosphere.BindFoliageRenderer(_foliage);
 
         _props = new WorldPropRenderer { Name = "WorldProps" };
         AddChild(_props);
+        _props.ApplyGraphicsSettings(_graphicsSettings);
 
         _groundCover = new GroundCoverRenderer { Name = "GroundCover" };
         _groundCover.BindEffect(_atmosphere.GroundCoverEffect);
@@ -566,7 +568,8 @@ public partial class Main : Node3D
             || hostTarget is not null
             || cliSolo;
 
-        if (!IsAutomatedRun &&
+        bool hasLiveWeatherEnv = TryParseWeatherEnv(out WeatherMode envWeatherMode) && envWeatherMode == WeatherMode.LiveSion;
+        if ((!IsAutomatedRun || hasLiveWeatherEnv) &&
             DisplayServer.GetName() != "headless" &&
             !string.Equals(System.Environment.GetEnvironmentVariable("RTD_WEATHER_OFFLINE"), "1", StringComparison.Ordinal))
         {
@@ -1269,8 +1272,8 @@ public partial class Main : Node3D
                 skipInitialDrop,
                 squadSize: _squadSize,
                 localCosmetics: _gameSettings.Cosmetics);
-            WeatherMode initMode = IsAutomatedRun ? WeatherMode.Clear : _gameSettings.DefaultWeatherMode;
-            localSession.ApplyAuthoritativeWeather(ResolveEffectiveWeather(initMode, _mapKind));
+            WeatherMode initMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
+            localSession.ApplyAuthoritativeWeather(ResolveEffectiveWeather(initMode, _mapKind, hasEnvWeather));
             _session = localSession;
             SetScreenMode(ClientScreenMode.InMatch);
             BindSessionPresentation(resetCamera: true);
@@ -1360,8 +1363,8 @@ public partial class Main : Node3D
         if (!_menuBackdropAtmoApplied)
         {
             _atmosphere.ApplyMap(ArenaMapKind.Sion);
-            WeatherMode menuMode = IsAutomatedRun ? WeatherMode.Clear : _gameSettings.DefaultWeatherMode;
-            _atmosphere.SnapWeather(ResolveEffectiveWeather(menuMode, ArenaMapKind.Sion));
+            WeatherMode menuMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
+            _atmosphere.SnapWeather(ResolveEffectiveWeather(menuMode, ArenaMapKind.Sion, hasEnvWeather));
             _menuBackdropAtmoApplied = true;
         }
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
@@ -1545,8 +1548,8 @@ public partial class Main : Node3D
             {
                 hostSession.Host.AttachLiveWeatherProvider(_liveWeatherProvider, takeOwnership: false);
             }
-            WeatherMode hostWeatherMode = IsAutomatedRun ? WeatherMode.Clear : _gameSettings.DefaultWeatherMode;
-            hostSession.Host.SetWeatherMode(hostWeatherMode, ResolveEffectiveWeather(hostWeatherMode, mapKind));
+            WeatherMode hostWeatherMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
+            hostSession.Host.SetWeatherMode(hostWeatherMode, ResolveEffectiveWeather(hostWeatherMode, mapKind, hasEnvWeather));
 
             DisposeSessionAndDirectory();
             _session = hostSession;
@@ -2045,6 +2048,8 @@ public partial class Main : Node3D
         _atmosphere.ApplyGraphicsSettings(settings);
         _terrain?.ApplyGraphicsSettings(settings);
         _worldCity?.ApplyGraphicsSettings(settings);
+        _foliage?.ApplyGraphicsSettings(settings);
+        _props?.ApplyGraphicsSettings(settings);
         _groundCover?.ApplyQualityTier((int)settings.TerrainQuality);
         _arena?.ApplyGraphicsSettings(settings);
         _settingsOverlay?.SetGraphicsValues(
@@ -2060,7 +2065,60 @@ public partial class Main : Node3D
         }
     }
 
-    private WeatherState ResolveEffectiveWeather(WeatherMode mode, ArenaMapKind mapKind)
+    internal static bool TryParseWeatherEnv(out WeatherMode mode)
+    {
+        string? raw = System.Environment.GetEnvironmentVariable("RTD_WEATHER");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            mode = default;
+            return false;
+        }
+        switch (raw.Trim().ToLowerInvariant())
+        {
+            case "clear":
+                mode = WeatherMode.Clear;
+                return true;
+            case "overcast":
+            case "fog":
+            case "overcast_fog":
+                mode = WeatherMode.OvercastFog;
+                return true;
+            case "rain":
+            case "rainstorm":
+            case "rain_storm":
+                mode = WeatherMode.RainStorm;
+                return true;
+            case "storm":
+            case "stormbreak":
+            case "storm_break":
+                mode = WeatherMode.StormBreak;
+                return true;
+            case "snow":
+            case "snowsquall":
+                mode = WeatherMode.SnowSquall;
+                return true;
+            case "live":
+            case "live_sion":
+                mode = WeatherMode.LiveSion;
+                return true;
+            default:
+                mode = default;
+                return false;
+        }
+    }
+
+    internal WeatherMode ResolveStartupWeatherMode(out bool hasEnvOverride)
+    {
+        if (TryParseWeatherEnv(out WeatherMode envMode))
+        {
+            hasEnvOverride = true;
+            return envMode;
+        }
+        hasEnvOverride = false;
+        return IsAutomatedRun ? WeatherMode.Clear : _gameSettings.DefaultWeatherMode;
+    }
+
+    internal WeatherState ResolveEffectiveWeather(WeatherMode mode, ArenaMapKind mapKind, bool hasEnvOverride = false)
     {
         if (mapKind == ArenaMapKind.Desert && mode == WeatherMode.LiveSion)
         {
@@ -2068,7 +2126,7 @@ public partial class Main : Node3D
         }
         if (mode == WeatherMode.LiveSion)
         {
-            if (IsAutomatedRun)
+            if (IsAutomatedRun && !hasEnvOverride)
             {
                 return WeatherPresets.ClearAlpine;
             }
@@ -3166,7 +3224,8 @@ public partial class Main : Node3D
         static double P50(List<double> v) => Percentile(v, 0.50);
 
         GD.Print("=== PERF BENCHMARK SUMMARY ===");
-        GD.Print($"Frames={_perfFrameMs.Count} PhysicsTicks={_perfPhysicsTicks} AvgFPS={fps:F2} SteadyFPS(10..{_perfFrameMs.Count - 1})={steadyFps:F2} EngineFPS={Engine.GetFramesPerSecond():F1}");
+        double physicsStepsPerFrame = (double)_perfPhysicsTicks / Math.Max(1, _perfFrameMs.Count);
+        GD.Print($"Frames={_perfFrameMs.Count} PhysicsTicks={_perfPhysicsTicks} PhysicsSteps/frame={physicsStepsPerFrame:F2} AvgFPS={fps:F2} SteadyFPS(10..{_perfFrameMs.Count - 1})={steadyFps:F2} EngineFPS={Engine.GetFramesPerSecond():F1}");
         GD.Print($"frameMs(cold 0..{_perfFrameMs.Count - 1}): avg={Avg(_perfFrameMs):F2} p50={P50(_perfFrameMs):F2} p95={P95(_perfFrameMs):F2} p99={P99(_perfFrameMs):F2} max={MaxVal(_perfFrameMs):F2}");
         if (steadyFrameMs.Count > 0)
         {
@@ -3188,7 +3247,7 @@ public partial class Main : Node3D
         GD.Print($"TimePhysicsProcessMs: avg={Avg(_perfTimePhysicsProcess):F2}");
         GD.Print($"UpdateCameraMs/frame: avg={_perfCamMsSum / _perfFrameMs.Count:F2}");
         int ticks = Math.Max(1, _perfPhysicsTicks);
-        GD.Print($"StepBreakdownMs/tick: ring={ArenaSession.PerfRingMs / ticks:F2} ai={ArenaSession.PerfAiMs / ticks:F2} drive={ArenaSession.PerfDriveMs / ticks:F2} world={ArenaSession.PerfWorldMs / ticks:F2} sync={ArenaSession.PerfBodySyncMs / ticks:F2} detect={ArenaSession.PerfDetectMs / ticks:F2} weapons={ArenaSession.PerfWeaponsMs / ticks:F2}");
+        GD.Print($"StepBreakdownMs/tick: ring={ArenaSession.PerfRingMs / ticks:F2} ai={ArenaSession.PerfAiMs / ticks:F2} drive={ArenaSession.PerfDriveMs / ticks:F2} world={ArenaSession.PerfWorldMs / ticks:F2} sync={ArenaSession.PerfBodySyncMs / ticks:F2} detect={ArenaSession.PerfDetectMs / ticks:F2} weapons={ArenaSession.PerfWeaponsMs / ticks:F2} drones={ArenaSession.PerfDronesMs / ticks:F2}");
         GD.Print($"CombatProbes: syncDamageHeatMsTotal={VehicleVisualInstance.PerfDamageHeatMs:F2} matDups={VehicleVisualInstance.PerfMaterialDupCount} bakeTileMsTotal={TerrainRenderer.PerfBakeTileMs:F2} bakeTileCalls={TerrainRenderer.PerfBakeTileCalls} debrisActive={_arena.Debris.ActiveCount} gpuSparksEmitted={_arena.GpuSparks.TotalEmittedCount} volEmitters={_arena.Volumetrics.ActiveEmitterCount} volImpulses={_arena.Volumetrics.ActiveImpulseCount} flashLightsPeak={_arena.Particles.PeakFlashLightCount} tracers={_session?.ViewState.Tracers.Count ?? 0}");
         if (_atmosphere.GroundCoverEffect is { } gcFx)
         {
