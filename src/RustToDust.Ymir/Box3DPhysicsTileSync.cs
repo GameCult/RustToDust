@@ -30,6 +30,7 @@ namespace RustToDust.Ymir
         private SionStreetCatalog? _predecodedStreetCatalog;
         private long _predecodedCacheBytes;
         private CancellationTokenSource? _warmCts;
+        private ManualResetEventSlim? _warmStopSignal;
         private Task? _warmTask;
         private bool _disposed;
 
@@ -119,7 +120,15 @@ namespace RustToDust.Ymir
             float focusZ,
             int maxWorkers = 2)
         {
-            Task task = WarmIntactCollisionAsync(city, streets, focusX, focusZ, CancellationToken.None, maxWorkers);
+            Task task = WarmIntactCollisionCoreAsync(
+                city,
+                streets,
+                focusX,
+                focusZ,
+                CancellationToken.None,
+                maxWorkers,
+                initialDelayMs: 250,
+                interTileYieldMs: 2);
             if (!task.IsCompletedSuccessfully)
             {
                 _ = task.ContinueWith(
@@ -136,8 +145,28 @@ namespace RustToDust.Ymir
             float focusX,
             float focusZ,
             CancellationToken cancellationToken = default,
-            int maxWorkers = 2)
+            int maxWorkers = 2) =>
+            WarmIntactCollisionCoreAsync(
+                city,
+                streets,
+                focusX,
+                focusZ,
+                cancellationToken,
+                maxWorkers,
+                initialDelayMs: 0,
+                interTileYieldMs: 0);
+
+        private Task WarmIntactCollisionCoreAsync(
+            SionCityCatalog? city,
+            SionStreetCatalog? streets,
+            float focusX,
+            float focusZ,
+            CancellationToken cancellationToken,
+            int maxWorkers,
+            int initialDelayMs,
+            int interTileYieldMs)
         {
+            _ = maxWorkers;
             if ((city is null && (streets is null || streets.PopulatedTileCount == 0)) ||
                 cancellationToken.IsCancellationRequested ||
                 Volatile.Read(ref _disposed))
@@ -147,6 +176,7 @@ namespace RustToDust.Ymir
 
             CancellationTokenSource cts;
             CancellationToken ct;
+            ManualResetEventSlim stopSignal;
             lock (_warmLock)
             {
                 if (_disposed)
@@ -186,7 +216,9 @@ namespace RustToDust.Ymir
                     ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
                     : new CancellationTokenSource();
                 ct = cts.Token;
+                stopSignal = new ManualResetEventSlim(false);
                 _warmCts = cts;
+                _warmStopSignal = stopSignal;
             }
 
             var work = new List<(bool IsStreet, int Tx, int Tz, int Idx, float DistSq)>(MaxTiles * 2);
@@ -241,9 +273,13 @@ namespace RustToDust.Ymir
                 {
                     if (ReferenceEquals(_warmCts, cts))
                     {
-                        CancelBackgroundWarmLocked();
+                        _warmCts = null;
+                        _warmStopSignal = null;
+                        _warmTask = null;
                     }
                 }
+                stopSignal.Dispose();
+                cts.Dispose();
                 return Task.CompletedTask;
             }
 
@@ -256,24 +292,33 @@ namespace RustToDust.Ymir
                 return a.Idx.CompareTo(b.Idx);
             });
 
-            int workerCount = Math.Clamp(maxWorkers, 1, Math.Min(2, work.Count));
-            int cursor = -1;
-            var tasks = new Task[workerCount];
-            for (int w = 0; w < workerCount; w++)
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var warmThread = new Thread(() =>
             {
-                tasks[w] = Task.Run(() =>
+                CancellationTokenRegistration reg = default;
+                try
                 {
+                    if (ct.CanBeCanceled)
+                    {
+                        reg = ct.Register(static s => ((ManualResetEventSlim)s!).Set(), stopSignal);
+                    }
+
+                    if (initialDelayMs > 0)
+                    {
+                        stopSignal.Wait(initialDelayMs);
+                    }
+
                     var localVerts = new List<Vector3>(4096);
                     var localIndices = new List<int>(8192);
-                    while (!ct.IsCancellationRequested &&
-                           !Volatile.Read(ref _disposed) &&
-                           Volatile.Read(ref _predecodedCacheBytes) < MaxPredecodedCacheBytes)
+                    for (int wi = 0; wi < work.Count; wi++)
                     {
-                        int wi = Interlocked.Increment(ref cursor);
-                        if (wi >= work.Count)
+                        if (ct.IsCancellationRequested ||
+                            Volatile.Read(ref _disposed) ||
+                            Volatile.Read(ref _predecodedCacheBytes) >= MaxPredecodedCacheBytes)
                         {
                             break;
                         }
+
                         var item = work[wi];
                         try
                         {
@@ -322,19 +367,54 @@ namespace RustToDust.Ymir
                         {
                             // Cache warm is strictly best-effort; main/sim thread falls back synchronously on miss.
                         }
-                    }
-                }, CancellationToken.None);
-            }
 
-            var combined = Task.WhenAll(tasks);
+                        if (interTileYieldMs > 0 &&
+                            wi + 1 < work.Count &&
+                            !ct.IsCancellationRequested &&
+                            !Volatile.Read(ref _disposed))
+                        {
+                            stopSignal.Wait(interTileYieldMs);
+                        }
+                    }
+                }
+                catch
+                {
+                    // Never fault background warm task.
+                }
+                finally
+                {
+                    reg.Dispose();
+                    tcs.TrySetResult();
+                    stopSignal.Dispose();
+                    cts.Dispose();
+                }
+            })
+            {
+                IsBackground = true,
+                Priority = ThreadPriority.BelowNormal,
+                Name = "Box3DCollisionWarm"
+            };
+
             lock (_warmLock)
             {
-                if (!_disposed && ReferenceEquals(_warmCts, cts))
+                if (_disposed || !ReferenceEquals(_warmCts, cts) || ct.IsCancellationRequested)
                 {
-                    _warmTask = combined;
+                    if (ReferenceEquals(_warmCts, cts))
+                    {
+                        _warmCts = null;
+                        _warmStopSignal = null;
+                        _warmTask = null;
+                    }
+                    stopSignal.Dispose();
+                    cts.Dispose();
+                    tcs.TrySetResult();
+                    return Task.CompletedTask;
                 }
+                _warmTask = tcs.Task;
+                warmThread.Start();
             }
-            return combined;
+
+            return tcs.Task;
         }
 
         public void CancelBackgroundWarm()
@@ -365,6 +445,17 @@ namespace RustToDust.Ymir
 
         private void CancelBackgroundWarmLocked()
         {
+            if (_warmStopSignal is not null)
+            {
+                try
+                {
+                    _warmStopSignal.Set();
+                }
+                catch
+                {
+                }
+                _warmStopSignal = null;
+            }
             if (_warmCts is not null)
             {
                 try
@@ -374,7 +465,6 @@ namespace RustToDust.Ymir
                 catch
                 {
                 }
-                _warmCts.Dispose();
                 _warmCts = null;
             }
             _warmTask = null;
@@ -398,7 +488,7 @@ namespace RustToDust.Ymir
             {
                 try
                 {
-                    inFlight.Wait(250);
+                    inFlight.Wait(1000);
                 }
                 catch
                 {

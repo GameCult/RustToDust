@@ -622,5 +622,35 @@ namespace RustToDust.Tests
                 Assert.Equal(damagedCold, damagedWarm);
             }
         }
+
+        [Fact]
+        public void BackgroundCollisionWarm_PacedBelowNormalThread_ZeroTick0HitchAndDeterministicParity()
+        {
+            // Warm Sion static map/JIT first
+            using (var j = new ArenaSession(seed: 1, ArenaMapKind.Sion, skipInitialDrop: true, enableBackgroundCollisionWarm: false))
+            {
+                j.Step();
+            }
+
+            using var noWarm = new ArenaSession(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableBackgroundCollisionWarm: false);
+            using var withWarm = new ArenaSession(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableBackgroundCollisionWarm: true);
+
+            // Tick 0 must be completely free of ThreadPool contention / 311ms warm hitch
+            var swTick0 = Stopwatch.StartNew();
+            withWarm.Step();
+            swTick0.Stop();
+            noWarm.Step();
+
+            for (int t = 1; t <= 60; t++)
+            {
+                noWarm.Step();
+                withWarm.Step();
+            }
+
+            _output.WriteLine($"Sion background warm tick-0 latency: {swTick0.Elapsed.TotalMilliseconds:F2}ms, ResidentBuildingTiles={withWarm.TileSync.ResidentBuildingTileCount}");
+            Assert.Equal(noWarm.TileSync.ResidentBuildingTileCount, withWarm.TileSync.ResidentBuildingTileCount);
+            Assert.True(swTick0.Elapsed.TotalMilliseconds <= 25.0,
+                $"Sion tick-0 step exceeded 25ms budget with background collision warm enabled: {swTick0.Elapsed.TotalMilliseconds:F2}ms");
+        }
     }
 }
