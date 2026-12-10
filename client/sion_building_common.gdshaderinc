@@ -693,16 +693,16 @@ void eval_sion_building_fragment(
 		}
 	}
 
-	if (is_flat_roof && !is_solar_panel) {
+	if (is_flat_roof && !is_solar_panel && !(is_lod2 && building_quality_tier < 1.5)) {
 		apply_flat_roof_overlays(wp, base_wn, cam_dist, pal_id, is_lod2, edge_ao, albedo, metal, rough, spec, surf_world_normal);
 		custom_normal = true;
-	} else if (!is_flat_roof && !is_solar_panel && base_wn.y >= 0.35 && (pal_id == 15 || pal_id == 16)) {
+	} else if (!is_flat_roof && !is_solar_panel && base_wn.y >= 0.35 && (pal_id == 15 || pal_id == 16) && !(is_lod2 && building_quality_tier < 1.5)) {
 		apply_pitched_roof_detail(uv_m, wp, base_wn, t_u, t_v, cam_dist, pal_id, edge_ao, albedo, metal, rough, spec, surf_world_normal, custom_normal);
 	}
 
-	// Quality-tiered Interior Mapping distance (Medium=70m, High=95m, Ultra=125m)
-	float max_im_dist = (building_quality_tier < 0.5) ? 70.0 : ((building_quality_tier >= 1.5) ? 125.0 : 95.0);
-	float win_max_dist = max(100.0, max_im_dist);
+	// Quality-tiered Interior Mapping distance (Medium=55m, High=80m, Ultra=125m)
+	float max_im_dist = (building_quality_tier < 0.5) ? 55.0 : ((building_quality_tier >= 1.5) ? 125.0 : 80.0);
+	float win_max_dist = max_im_dist;
 	bool mid_detail = cam_dist <= win_max_dist;
 	bool near_detail = cam_d2 <= 3600.0; // 60m analytical sill/drip & spall-lip detail
 	bool strat_active = enable_damage_peel && dmg >= 0.015 && cam_d2 <= 10000.0;
@@ -1464,7 +1464,7 @@ void eval_sion_building_fragment(
 			float snow_alt = smoothstep(rtd_weather_surface.z - 90.0, rtd_weather_surface.z + 140.0, wp.y);
 			float snow_mask = clamp(rtd_weather_surface.y, 0.0, 1.0) * smoothstep(0.48, 0.88, base_wn.y) * snow_alt;
 			float wet = clamp(rtd_weather_surface.x, 0.0, 1.0) * roof_mask * (1.0 - snow_mask);
-			if (base_wn.y > 0.85) {
+			if (base_wn.y > 0.85 && !(is_lod2 && building_quality_tier < 1.5) && (building_quality_tier >= 1.5 || cam_dist < 140.0)) {
 				float pond_macro = value_noise(wp.xz * 0.055 + vec2(13.1, 7.4));
 				float pond_n = pond_macro * 0.45 + value_noise(wp.xz * 0.16 + vec2(4.7, 11.2)) * 0.38 + value_noise(wp.xz * 0.48) * 0.17;
 				float puddle = smoothstep(0.66, 0.80, pond_n) * smoothstep(0.42, 0.68, pond_macro) * wet * smoothstep(0.92, 0.99, base_wn.y);

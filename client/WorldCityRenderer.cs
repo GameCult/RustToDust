@@ -1169,11 +1169,12 @@ public partial class WorldCityRenderer : Node3D
         }
 
         entry.BaseIndexBytes = baseBytes;
-        entry.LiveIndexBytes = (byte[])baseBytes.Clone();
+        entry.LiveIndexBytes = null;
         entry.AppliedCollapsedMasks = new ulong[staged.BuildingCount];
         allCollapsed = false;
 
-        if (destruction is not null)
+        if (destruction is not null &&
+            (destruction.HasCollapsedBuildingsInTile(entry.Tx, entry.Tz) || destruction.HasDecomposedCellsInTile(entry.Tx, entry.Tz)))
         {
             entry.RcgaMesh = outMesh;
             UpdateRcgaTileCollapseIndices(catalog, entry, destruction, out hasCollapsed, out allCollapsed);
@@ -1238,13 +1239,13 @@ public partial class WorldCityRenderer : Node3D
         if (entry.RcgaMesh is null ||
             entry.RcgaMesh.GetSurfaceCount() == 0 ||
             entry.BaseIndexBytes is null ||
-            entry.LiveIndexBytes is null ||
             entry.AppliedCollapsedMasks is null ||
             !catalog.TryGetTileGeometry(entry.Tx, entry.Tz, out var tile) ||
             tile is null)
         {
             return;
         }
+        entry.LiveIndexBytes ??= (byte[])entry.BaseIndexBytes.Clone();
 
         var unpacked = tile.GetOrBuildUnpackedRenderTile();
         int stride = entry.IndexStrideBytes;
