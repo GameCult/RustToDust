@@ -23,6 +23,7 @@ import sys
 import zlib
 import json
 
+import imagecodecs
 import numpy as np
 import pyogrio.raw
 import shapely
@@ -512,7 +513,9 @@ def _clip_emit_quad_half(
             x1, z1 = float(rc[1][0]), float(rc[1][1])
             x2, z2 = float(rc[2][0]), float(rc[2][1])
             max_e = max(math.hypot(x1 - x0, z1 - z0), math.hypot(x2 - x1, z2 - z1), math.hypot(x0 - x2, z0 - z2))
-            if max_e > 1e-6 and (2.0 * tg.area / max_e) < 0.01:
+            if max_e > 1e-6 and (2.0 * tg.area / max_e) < 0.02:
+                continue
+            if blocker_union is not None and blocker_union.contains(Point((x0 + x1 + x2) / 3.0, (z0 + z1 + z2) / 3.0)):
                 continue
             y0, u0_v, v0_v, ao0_v = _interp_pt(x0, z0)
             y1, u1_v, v1_v, ao1_v = _interp_pt(x1, z1)
@@ -1207,18 +1210,19 @@ def _query_deck_blockers(
     y_mid: float,
     all_deck_polys: list[tuple[Polygon, float, float]] | None,
     all_deck_tree: STRtree | None,
-    min_area: float = 0.02,
+    min_area: float = 0.002,
     dy_tol: float = 1.8,
 ):
-    """Return union of same-level deck polygons overlapping poly_2d by > min_area, or None."""
+    """Return union of same-level deck polygons overlapping poly_2d by > min(min_area, 0.15 * area), or None."""
     if all_deck_tree is None or not all_deck_polys or poly_2d.is_empty or poly_2d.area <= 1e-4:
         return None
+    eff_min = min(min_area, 0.15 * poly_2d.area)
     hits: list[Polygon] = []
     for idx in all_deck_tree.query(poly_2d):
         poly_d, ymin_d, ymax_d = all_deck_polys[int(idx)]
         if y_mid < ymin_d - dy_tol or y_mid > ymax_d + dy_tol:
             continue
-        if poly_2d.intersects(poly_d) and poly_2d.intersection(poly_d).area > min_area:
+        if poly_2d.intersects(poly_d) and poly_2d.intersection(poly_d).area > eff_min:
             hits.append(poly_d)
     if not hits:
         return None
@@ -5752,11 +5756,71 @@ def _run_negative_control_test() -> None:
     print("[NegControl] PASS: buried underpass rejected, 2.5m staggered pair consolidated, 20-deg acute + 90-deg bend clean.")
 
 
+def _sample_rail_bridge_y(
+    hm: np.ndarray,
+    pts_xz: np.ndarray,
+    water_mask: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    dem_raw = _sample_hm(hm, pts_xz[:, 0], pts_xz[:, 1])
+    is_bridge = np.zeros(len(pts_xz), dtype=bool)
+    if water_mask is None or len(pts_xz) < 2:
+        return dem_raw, is_bridge
+
+    diffs = np.diff(pts_xz, axis=0)
+    lens = np.hypot(diffs[:, 0], diffs[:, 1])
+    s_pts = np.concatenate([[0.0], np.cumsum(lens)])
+    tot = float(s_pts[-1])
+    if tot < 1.0:
+        return dem_raw, is_bridge
+
+    n_fine = max(2, int(math.ceil(tot)) + 1)
+    s_fine = np.linspace(0.0, tot, n_fine)
+    pts_fine = np.column_stack([
+        np.interp(s_fine, s_pts, pts_xz[:, 0]),
+        np.interp(s_fine, s_pts, pts_xz[:, 1]),
+    ])
+    w_res = water_mask.shape[0]
+    ix_w = np.clip(np.round((pts_fine[:, 0] + HALF_EXTENT_M) / ARENA_SIZE_M * (w_res - 1)).astype(np.int32), 0, w_res - 1)
+    iz_w = np.clip(np.round((pts_fine[:, 1] + HALF_EXTENT_M) / ARENA_SIZE_M * (w_res - 1)).astype(np.int32), 0, w_res - 1)
+    w_fine = water_mask[iz_w, ix_w]
+    if not np.any(w_fine):
+        return dem_raw, is_bridge
+
+    h_fine = _sample_hm(hm, pts_fine[:, 0], pts_fine[:, 1]).astype(np.float64)
+    hw = 80
+    lmax = np.array([h_fine[max(0, k - hw) : k + 1].max() for k in range(n_fine)], dtype=np.float64)
+    rmax = np.array([h_fine[k : min(n_fine, k + hw + 1)].max() for k in range(n_fine)], dtype=np.float64)
+    sag = np.minimum(lmax, rmax) - h_fine
+    bridge_span = w_fine | (sag >= 0.15)
+    h_out = h_fine.copy()
+    i = 0
+    while i < n_fine:
+        if not bridge_span[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n_fine and bridge_span[j + 1]:
+            j += 1
+        if np.any(w_fine[i : j + 1]):
+            a0 = 0 if i <= 3 else max(0, i - 1)
+            a1 = n_fine - 1 if j >= n_fine - 4 else min(n_fine - 1, j + 1)
+            if a1 > a0:
+                t = (s_fine[a0 : a1 + 1] - s_fine[a0]) / max(1e-6, s_fine[a1] - s_fine[a0])
+                chord = h_fine[a0] + t * (h_fine[a1] - h_fine[a0])
+                h_out[a0 : a1 + 1] = np.maximum(h_out[a0 : a1 + 1], chord)
+        i = j + 1
+
+    dem_c = np.interp(s_pts, s_fine, h_out).astype(np.float64)
+    is_bridge = (dem_c - dem_raw) > 0.6
+    return dem_c, is_bridge
+
+
 def _build_rail_strip(
     tiles: dict[tuple[int, int], TileStreetBuilder],
     hm: np.ndarray,
     pts_xz: np.ndarray,
     emit_collision: bool = True,
+    water_mask: np.ndarray | None = None,
 ) -> None:
     if len(pts_xz) < 2:
         return
@@ -5776,7 +5840,7 @@ def _build_rail_strip(
     for i in range(1, n_pts):
         s_cum[i] = s_cum[i - 1] + float(np.hypot(pts_xz[i, 0] - pts_xz[i - 1, 0], pts_xz[i, 1] - pts_xz[i - 1, 1]))
 
-    dem_c = _sample_hm(hm, pts_xz[:, 0], pts_xz[:, 1])
+    dem_c, is_bridge = _sample_rail_bridge_y(hm, pts_xz, water_mask)
     y_ballast = dem_c + 0.12
     y_track = dem_c + 0.18
     y_skirt = dem_c - 0.25
@@ -5826,12 +5890,14 @@ def _build_rail_strip(
         _emit_outer_skirt_seg(
             tb, hm, bl0, bl1, False, -float(nr0[0] + nr1[0]), -float(nr0[1] + nr1[1]),
             0.35, u0, u1, -w_bal, -(w_bal + 0.35), SURF_RAIL_BALLAST, hw_dm, ao_top=210, ao_bot=165,
+            overpass0=bool(is_bridge[i]), overpass1=bool(is_bridge[i + 1]),
             ref_pt=(float(tl0[0]), float(tl0[2])),
             ref_pt2=(float(tl1[0]), float(tl1[2])),
         )
         _emit_outer_skirt_seg(
             tb, hm, br0, br1, True, float(nr0[0] + nr1[0]), float(nr0[1] + nr1[1]),
             0.35, u0, u1, +w_bal, +(w_bal + 0.35), SURF_RAIL_BALLAST, hw_dm, ao_top=210, ao_bot=165,
+            overpass0=bool(is_bridge[i]), overpass1=bool(is_bridge[i + 1]),
             ref_pt=(float(tr0[0]), float(tr0[2])),
             ref_pt2=(float(tr1[0]), float(tr1[2])),
         )
@@ -5841,6 +5907,7 @@ def _build_rail_strip_col_only(
     tiles: dict[tuple[int, int], TileStreetBuilder],
     hm: np.ndarray,
     pts_xz: np.ndarray,
+    water_mask: np.ndarray | None = None,
 ) -> None:
     if len(pts_xz) < 2:
         return
@@ -5859,7 +5926,7 @@ def _build_rail_strip_col_only(
         tangents[i] = t / l
     normals_r = np.column_stack([-tangents[:, 1], tangents[:, 0]])
 
-    dem_c = _sample_hm(hm, pts_xz[:, 0], pts_xz[:, 1])
+    dem_c, _ = _sample_rail_bridge_y(hm, pts_xz, water_mask)
     y_ballast = dem_c + 0.12
     w_bal = 2.35
 
@@ -6006,6 +6073,12 @@ def main() -> None:
     arena_box = shp_box(-HALF_EXTENT_M, -HALF_EXTENT_M, HALF_EXTENT_M, HALF_EXTENT_M)
 
     hm = bake_sion.load_heightmap_u16z(out_dir / meta.get("heightmapFile", "heightmap_05m.u16z"))
+    water_mask_2048: np.ndarray | None = None
+    surf_mask_path = out_dir / "terrain_surface_mask.png"
+    if surf_mask_path.exists():
+        sm_rgba = imagecodecs.png_decode(surf_mask_path.read_bytes())
+        if sm_rgba.ndim == 3 and sm_rgba.shape[2] >= 4:
+            water_mask_2048 = sm_rgba[..., 3] > 80
     tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
     if not tlm_gdb.exists():
         raise FileNotFoundError(f"Missing swissTLM3D GDB at {tlm_gdb}")
@@ -6285,9 +6358,9 @@ def main() -> None:
 
     # Add SBB rail beds & Stade pitch chalk lines to RSTR
     for rpts in rail_lines:
-        _build_rail_strip(tiles, hm, rpts, emit_collision=False)
+        _build_rail_strip(tiles, hm, rpts, emit_collision=False, water_mask=water_mask_2048)
         col_rpts = _resample_polyline(np.asarray(LineString(rpts).simplify(1.5, preserve_topology=True).coords, dtype=np.float64), 18.0)
-        _build_rail_strip_col_only(tiles, hm, col_rpts)
+        _build_rail_strip_col_only(tiles, hm, col_rpts, water_mask=water_mask_2048)
     pitch_meta = landmarks.get("Stade de Tourbillon Pitch")
     pitch_top_y = float(pitch_meta[4]) if pitch_meta is not None else 8.62
     _build_stade_pitch_overlay(tiles, stade_pitch, pitch_top_y)

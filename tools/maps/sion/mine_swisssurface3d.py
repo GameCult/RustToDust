@@ -70,7 +70,7 @@ import imagecodecs
 import numpy as np
 import pyproj
 import shapely
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import binary_dilation, gaussian_filter
 from scipy.spatial import Delaunay, QhullError
 
 ARENA_SIZE_M = 3072.0
@@ -1152,11 +1152,21 @@ def bake_swisssurface3d(
     # Exact building footprint exclusion (LiDAR Class 6 >= 3 pts/cell OR manifest compact footprints)
     bldg_excl = bldg_mask_manifest | (c6_2d >= 3)
 
+    # Exclude filled bare-earth trenches so stale raw Class 2 LiDAR wall slopes fall back to post-fill DEM
+    filled_trench_excl = np.zeros((LEADR_RES, LEADR_RES), dtype=bool)
+    trench_mask_path = cache_dir / "trench_fill_mask_2048.png"
+    if trench_mask_path.exists():
+        tm = imagecodecs.png_decode(trench_mask_path.read_bytes())
+        if tm.ndim >= 2 and tm.shape[0] == LEADR_RES and tm.shape[1] == LEADR_RES:
+            tm_2d = tm[..., 0] if tm.ndim == 3 else tm
+            filled_trench_excl = binary_dilation(tm_2d > 127, iterations=1)
+            print(f"[LiDAR LEADR] Masking {int(filled_trench_excl.sum()):,} filled-trench cells to post-fill DEM gradient", flush=True)
+
     # -----------------------------------------------------------------------
     # Finalize Stream 1: terrain_leadr_inner.u16z (RDLD v1, 2048x2048, flags=5 FLOAT16|PIECEWISE_Q)
     # -----------------------------------------------------------------------
     cell_area = LEADR_CELL_M * LEADR_CELL_M
-    has_ground = (w_2d > 1e-4) & (~bldg_excl)
+    has_ground = (w_2d > 1e-4) & (~bldg_excl) & (~filled_trench_excl)
 
     # Fallback DEM gradient at 2048x2048 cell centers for holes & masked building interiors
     xs_c = -HALF_EXTENT_M + (np.arange(LEADR_RES, dtype=np.float64) + 0.5) * LEADR_CELL_M

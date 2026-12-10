@@ -47,7 +47,10 @@ from scipy.ndimage import (
     binary_closing,
     binary_dilation,
     binary_opening,
+    distance_transform_edt,
+    find_objects,
     gaussian_filter,
+    label,
     map_coordinates,
     maximum_filter1d,
     zoom,
@@ -382,8 +385,372 @@ def sample_mosaic_grid(
     return map_coordinates(mosaic, [row_coords, col_coords], order=1, mode="nearest").astype(np.float32)
 
 
+def _sample_hm_asl(hm_asl: np.ndarray, x: np.ndarray | float, z: np.ndarray | float) -> np.ndarray | float:
+    fx = np.clip((np.asarray(x, dtype=np.float64) + HALF_EXTENT_M) / CELL_SIZE_M, 0.0, GRID_RES - 1.00001)
+    fz = np.clip((np.asarray(z, dtype=np.float64) + HALF_EXTENT_M) / CELL_SIZE_M, 0.0, GRID_RES - 1.00001)
+    ix = np.floor(fx).astype(np.int32)
+    iz = np.floor(fz).astype(np.int32)
+    tx = fx - ix
+    tz = fz - iz
+    h00 = hm_asl[iz, ix]
+    h10 = hm_asl[iz, ix + 1]
+    h01 = hm_asl[iz + 1, ix]
+    h11 = hm_asl[iz + 1, ix + 1]
+    return (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
+
+
+def _rasterize_trench_lines(lines: list, res: int, px_m: float, half_m: float) -> np.ndarray:
+    arr = np.zeros((res, res), dtype=bool)
+    for ls in lines:
+        c = np.asarray(ls.coords, dtype=np.float64)
+        for k in range(len(c) - 1):
+            ax, az = float(c[k, 0]), float(c[k, 1])
+            bx, bz = float(c[k + 1, 0]), float(c[k + 1, 1])
+            seg_l = math.hypot(bx - ax, bz - az)
+            n_st = max(2, int(math.ceil(seg_l / (px_m * 0.5))) + 1)
+            ts = np.linspace(0.0, 1.0, n_st)
+            px = np.round((ax + ts * (bx - ax) + half_m) / px_m).astype(np.int32)
+            pz = np.round((az + ts * (bz - az) + half_m) / px_m).astype(np.int32)
+            ok = (px >= 0) & (px < res) & (pz >= 0) & (pz < res)
+            arr[pz[ok], px[ok]] = True
+    return arr
+
+
+def _snap_and_merge_lines(lines: list, tol: float = 0.25) -> list:
+    import shapely
+    import shapely.ops
+
+    if not lines:
+        return []
+    pts = []
+    for ls in lines:
+        c = np.asarray(ls.coords, dtype=np.float64)
+        if len(c) >= 2:
+            pts.append(c[0])
+            pts.append(c[-1])
+    if not pts:
+        return []
+    pts_arr = np.asarray(pts, dtype=np.float64)
+    snapped = []
+    for ls in lines:
+        c = np.asarray(ls.coords, dtype=np.float64).copy()
+        if len(c) < 2:
+            continue
+        for end_i in (0, -1):
+            d2 = np.sum((pts_arr - c[end_i]) ** 2, axis=1)
+            near = pts_arr[d2 <= tol * tol]
+            if len(near) > 1:
+                c[end_i] = near.mean(axis=0)
+        snapped.append(shapely.LineString(c))
+    merged = shapely.ops.linemerge(snapped)
+    return list(merged.geoms) if hasattr(merged, "geoms") else [merged]
+
+
+def _fill_polyline_sags(
+    hm_asl: np.ndarray,
+    lines: list,
+    water_05: np.ndarray,
+    sag_thresh: float = 1.1,
+    half_w_core: float = 7.5,
+    feather: float = 5.0,
+    win: int = 105,
+    ext_m: float = 30.0,
+) -> int:
+    n_fills = 0
+    n_ext = int(round(ext_m))
+    hw = win // 2
+    for ls in lines:
+        c = np.asarray(ls.coords, dtype=np.float64)
+        if len(c) < 2:
+            continue
+        diffs = np.diff(c, axis=0)
+        lens = np.hypot(diffs[:, 0], diffs[:, 1])
+        cum = np.concatenate([[0.0], np.cumsum(lens)])
+        tot = float(cum[-1])
+        if tot < 1.0:
+            continue
+        s = np.linspace(0.0, tot, max(2, int(math.ceil(tot)) + 1))
+        pts = np.column_stack([np.interp(s, cum, c[:, 0]), np.interp(s, cum, c[:, 1])])
+        ns = len(pts)
+
+        t0 = pts[0] - pts[min(ns - 1, 3)]
+        t0 /= max(1e-6, float(np.hypot(t0[0], t0[1])))
+        t1 = pts[-1] - pts[max(0, ns - 4)]
+        t1 /= max(1e-6, float(np.hypot(t1[0], t1[1])))
+        ext_pre = np.array([pts[0] + t0 * k for k in range(n_ext, 0, -1)], dtype=np.float64)
+        ext_post = np.array([pts[-1] + t1 * k for k in range(1, n_ext + 1)], dtype=np.float64)
+        pts_ext = np.vstack([ext_pre, pts, ext_post])
+        s_ext = np.concatenate([
+            np.arange(-n_ext, 0, dtype=np.float64),
+            s,
+            s[-1] + np.arange(1, n_ext + 1, dtype=np.float64),
+        ])
+        h_ext = _sample_hm_asl(hm_asl, pts_ext[:, 0], pts_ext[:, 1])
+        n_tot = len(h_ext)
+        lmax = np.array([h_ext[max(0, k - hw) : k + 1].max() for k in range(n_tot)], dtype=np.float64)
+        rmax = np.array([h_ext[k : min(n_tot, k + hw + 1)].max() for k in range(n_tot)], dtype=np.float64)
+        sag = np.minimum(lmax, rmax) - h_ext
+
+        active = sag >= 0.15
+        i = 0
+        while i < n_tot:
+            if not active[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < n_tot and active[j + 1]:
+                j += 1
+            orig_i0 = max(i, n_ext)
+            orig_i1 = min(j, n_ext + ns - 1)
+            if orig_i1 >= orig_i0 and float(sag[orig_i0 : orig_i1 + 1].max()) >= sag_thresh:
+                a0 = max(0, i - 1) if i <= n_ext + 3 else max(n_ext, i - 1)
+                a1 = min(n_tot - 1, j + 1) if j >= n_ext + ns - 4 else min(n_ext + ns - 1, j + 1)
+                ix_w = np.clip(np.round((pts_ext[orig_i0 : orig_i1 + 1, 0] + HALF_EXTENT_M) / CELL_SIZE_M).astype(int), 0, GRID_RES - 1)
+                iz_w = np.clip(np.round((pts_ext[orig_i0 : orig_i1 + 1, 1] + HALF_EXTENT_M) / CELL_SIZE_M).astype(int), 0, GRID_RES - 1)
+                if float(np.mean(water_05[iz_w, ix_w])) <= 0.15:
+                    h0, h1 = float(h_ext[a0]), float(h_ext[a1])
+                    s0, s1 = float(s_ext[a0]), float(s_ext[a1])
+                    seg_pts = pts_ext[orig_i0 : orig_i1 + 1]
+                    seg_s = s_ext[orig_i0 : orig_i1 + 1]
+                    pad_m = half_w_core + feather + 1.0
+                    minx, maxx = float(seg_pts[:, 0].min()) - pad_m, float(seg_pts[:, 0].max()) + pad_m
+                    minz, maxz = float(seg_pts[:, 1].min()) - pad_m, float(seg_pts[:, 1].max()) + pad_m
+                    cx0 = max(1, int(math.floor((minx + HALF_EXTENT_M) / CELL_SIZE_M)))
+                    cx1 = min(GRID_RES - 2, int(math.ceil((maxx + HALF_EXTENT_M) / CELL_SIZE_M)))
+                    cz0 = max(1, int(math.floor((minz + HALF_EXTENT_M) / CELL_SIZE_M)))
+                    cz1 = min(GRID_RES - 2, int(math.ceil((maxz + HALF_EXTENT_M) / CELL_SIZE_M)))
+                    if cx1 >= cx0 and cz1 >= cz0:
+                        gx = -HALF_EXTENT_M + np.arange(cx0, cx1 + 1, dtype=np.float64) * CELL_SIZE_M
+                        gz = -HALF_EXTENT_M + np.arange(cz0, cz1 + 1, dtype=np.float64) * CELL_SIZE_M
+                        gxx, gzz = np.meshgrid(gx, gz)
+                        best_d2 = np.full(gxx.shape, 1e12, dtype=np.float64)
+                        best_s = np.zeros(gxx.shape, dtype=np.float64)
+                        for k in range(len(seg_pts) - 1):
+                            ax, az = float(seg_pts[k, 0]), float(seg_pts[k, 1])
+                            bx, bz = float(seg_pts[k + 1, 0]), float(seg_pts[k + 1, 1])
+                            dx, dz = bx - ax, bz - az
+                            l2 = dx * dx + dz * dz
+                            if l2 < 1e-8:
+                                continue
+                            t = np.clip(((gxx - ax) * dx + (gzz - az) * dz) / l2, 0.0, 1.0)
+                            d2 = (gxx - (ax + t * dx)) ** 2 + (gzz - (az + t * dz)) ** 2
+                            better = d2 < best_d2
+                            best_d2[better] = d2[better]
+                            best_s[better] = seg_s[k] + t[better] * (seg_s[k + 1] - seg_s[k])
+                        dist = np.sqrt(best_d2)
+                        tot_w = half_w_core + feather
+                        in_w = (dist < tot_w) & (~water_05[cz0 : cz1 + 1, cx0 : cx1 + 1])
+                        if np.any(in_w):
+                            u = np.clip((dist - half_w_core) / feather, 0.0, 1.0)
+                            w_lat = 1.0 - u * u * (3.0 - 2.0 * u)
+                            ts = np.clip((best_s - s0) / max(1e-6, s1 - s0), 0.0, 1.0)
+                            h_chord = h0 + ts * (h1 - h0)
+                            sub = hm_asl[cz0 : cz1 + 1, cx0 : cx1 + 1]
+                            h_blend = sub * (1.0 - w_lat) + h_chord * w_lat
+                            raise_m = in_w & (h_blend > sub + 0.01)
+                            if np.any(raise_m):
+                                sub[raise_m] = h_blend[raise_m].astype(np.float32)
+                                n_fills += 1
+            i = j + 1
+    return n_fills
+
+
+def _pit_4dir(arr: np.ndarray, r: int, mode: str = "min") -> np.ndarray:
+    sz = 2 * r + 1
+    n = maximum_filter1d(arr, size=sz, axis=0, origin=-r)
+    s = maximum_filter1d(arr, size=sz, axis=0, origin=r)
+    w = maximum_filter1d(arr, size=sz, axis=1, origin=-r)
+    e = maximum_filter1d(arr, size=sz, axis=1, origin=r)
+    ns, we = np.minimum(n, s), np.minimum(w, e)
+    return (np.minimum(ns, we) if mode == "min" else np.maximum(ns, we)) - arr
+
+
+def fill_bare_earth_trenches(
+    hm_asl: np.ndarray,
+    cache_dir: Path,
+    out_dir: Path,
+    center_e: float,
+    center_n: float,
+    base_elev: float,
+    wms_masks: dict[str, np.ndarray] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Fill artificial bare-earth DEM trenches (stripped rail/road culverts, STUFE < 0 underpasses,
+    and sheer basement lightwells) while keeping Valere, Tourbillon, Clavau, Rhone, La Borgne,
+    open La Sionne (ver=100), A9 medians, and +-1536m borders untouched.
+    """
+    import pyogrio.raw
+    import shapely
+    import shapely.affinity
+    import shapely.wkb
+
+    t0 = time.perf_counter()
+    hm_orig = hm_asl.copy()
+    hm_filled = hm_asl.copy()
+
+    # 1. Flowing water mask (matching terrain_surface_mask.png A > 80)
+    if wms_masks and "tlm_color" in wms_masks:
+        c_rgb = wms_masks["tlm_color"][..., :3].astype(np.int16)
+        cyan = (c_rgb[..., 2] - c_rgb[..., 0] > 55) & (c_rgb[..., 2] > 200) & (c_rgb[..., 1] > 170) & (c_rgb[..., 0] < 180)
+        w4 = binary_closing(cyan, structure=np.ones((9, 9)))
+        s4 = np.arange(SURFACE_TEX_RES, dtype=np.float64) * ((GRID_RES - 1) / float(SURFACE_TEX_RES - 1))
+        r4, c4 = np.meshgrid(s4, s4, indexing="ij")
+        dem4 = map_coordinates(hm_orig, [r4, c4], order=1, mode="nearest")
+        w4 &= (dem4 - base_elev) < 25.0
+        w4_ch = gaussian_filter(w4.astype(np.float32), sigma=1.0) > (80.0 / 255.0)
+        s05 = np.arange(GRID_RES, dtype=np.float64) * ((SURFACE_TEX_RES - 1) / float(GRID_RES - 1))
+        r05, c05 = np.meshgrid(s05, s05, indexing="ij")
+        water_05 = map_coordinates(w4_ch.astype(np.uint8), [r05, c05], order=0, mode="nearest") > 0
+    elif (out_dir / "terrain_surface_mask.png").exists():
+        sm = imagecodecs.png_decode((out_dir / "terrain_surface_mask.png").read_bytes())
+        w_sm = sm[..., 3] > 80
+        s05 = np.arange(GRID_RES, dtype=np.float64) * ((sm.shape[0] - 1) / float(GRID_RES - 1))
+        r05, c05 = np.meshgrid(s05, s05, indexing="ij")
+        water_05 = map_coordinates(w_sm.astype(np.uint8), [r05, c05], order=0, mode="nearest") > 0
+    else:
+        water_05 = np.zeros((GRID_RES, GRID_RES), dtype=bool)
+    water_1m = water_05[::2, ::2]
+
+    # 2. Read swissTLM3D layers
+    tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
+    if not tlm_gdb.exists():
+        zip_path = cache_dir / "swisstlm3d_2026-02_2056_5728.gdb.zip"
+        if zip_path.exists():
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(cache_dir)
+    if not tlm_gdb.exists():
+        raise RuntimeError(f"swissTLM3D GDB missing at {tlm_gdb}; run cache setup first.")
+
+    bbox = (center_e - HALF_EXTENT_M - 80.0, center_n - HALF_EXTENT_M - 80.0, center_e + HALF_EXTENT_M + 80.0, center_n + HALF_EXTENT_M + 80.0)
+
+    def _to_xz(g_bytes):
+        g = shapely.force_2d(shapely.wkb.loads(g_bytes))
+        return shapely.affinity.affine_transform(g, [1.0, 0.0, 0.0, -1.0, -center_e, center_n])
+
+    _, _, eb_g, eb_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_EISENBAHN", bbox=bbox, columns=["KUNSTBAUTE"])
+    _, _, st_g, st_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_STRASSE", bbox=bbox, columns=["OBJEKTART", "KUNSTBAUTE", "STUFE"])
+    _, _, fg_g, fg_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_FLIESSGEWAESSER", bbox=bbox, columns=["VERLAUF"])
+
+    stream_open_lines = []
+    for g, v in zip(fg_g, fg_f[0]):
+        if int(v) == 100:
+            gm = _to_xz(g)
+            for p in (list(gm.geoms) if hasattr(gm, "geoms") else [gm]):
+                if isinstance(p, shapely.LineString):
+                    stream_open_lines.append(p)
+    res_1m = (GRID_RES + 1) // 2  # 3073 @ 1.0 m/px
+    m_open_stream_1m = distance_transform_edt(~_rasterize_trench_lines(stream_open_lines, res_1m, 1.0, HALF_EXTENT_M)) <= 10.0
+
+    # Pass 1: Longitudinal chord fill along non-tunnel rail corridors and valley KUNSTBAUTE=200 road culverts
+    rail_lines = []
+    for g, kun in zip(eb_g, eb_f[0]):
+        if int(kun) == 1000:
+            continue
+        gm = _to_xz(g)
+        for p in (list(gm.geoms) if hasattr(gm, "geoms") else [gm]):
+            if isinstance(p, shapely.LineString) and p.length >= 1.0:
+                rail_lines.append(p)
+    rail_merged = _snap_and_merge_lines(rail_lines, tol=0.25)
+    n_rail = _fill_polyline_sags(hm_filled, rail_merged, water_05, sag_thresh=1.1, half_w_core=7.5, feather=5.0, win=105, ext_m=30.0)
+
+    road_k200 = []
+    stf_neg = []
+    a9_lines = []
+    for g, obj, kun, stf in zip(st_g, st_f[0], st_f[1], st_f[2]):
+        gm = _to_xz(g)
+        for p in (list(gm.geoms) if hasattr(gm, "geoms") else [gm]):
+            if not isinstance(p, shapely.LineString):
+                continue
+            if int(kun) == 200 and p.length <= 28.0:
+                c = np.asarray(p.coords, dtype=np.float64)
+                if float(np.max(_sample_hm_asl(hm_filled, c[:, 0], c[:, 1]) - base_elev)) < 45.0:
+                    road_k200.append(p)
+            if int(stf) < 0 and int(kun) != 1000:
+                stf_neg.append(p)
+            if int(obj) == 2 and int(stf) >= 0:
+                a9_lines.append(p)
+    n_k200 = _fill_polyline_sags(hm_filled, road_k200, water_05, sag_thresh=1.2, half_w_core=5.0, feather=3.5, win=95, ext_m=25.0)
+
+    # Pass 2: Bounded harmonic Laplace inpainting for STUFE < 0 underpasses & enclosed lightwells
+    hm1 = hm_filled[::2, ::2]
+    trough24 = _pit_4dir(hm1, 24, mode="max")
+    dist_stf = distance_transform_edt(~_rasterize_trench_lines(stf_neg, res_1m, 1.0, HALF_EXTENT_M))
+    under_cand = (dist_stf <= 55.0) & (trough24 >= 0.65)
+    under_seed = (dist_stf <= 18.0) & (trough24 >= 1.2) & (~water_1m)
+    ulbl, _ = label(under_cand)
+    u_keep = np.isin(ulbl, np.unique(ulbl[under_seed & (ulbl > 0)]))
+    under_roi = binary_dilation(u_keep, iterations=2)
+
+    pit4_15 = _pit_4dir(hm1, 15, mode="min")
+    gy1, gx1 = np.gradient(hm1, 1.0)
+    slope1 = np.hypot(gx1, gy1)
+    a9_excl = distance_transform_edt(~_rasterize_trench_lines(a9_lines, res_1m, 1.0, HALF_EXTENT_M)) <= 25.0
+    lw_cand = (pit4_15 >= 1.2) & (pit4_15 <= 14.0) & (~water_1m) & (~m_open_stream_1m) & (~a9_excl)
+    lw_seed = lw_cand & (pit4_15 >= 2.2) & (slope1 >= 1.0) & ((hm1 - base_elev) < 25.0)
+    llbl, _ = label(lw_cand)
+    lsz = np.bincount(llbl.ravel())
+    lw_keep = np.isin(llbl, [int(l) for l in np.unique(llbl[lw_seed & (llbl > 0)]) if 12 <= lsz[l] <= 250])
+    iso_lw = binary_dilation(lw_keep, iterations=2) & (~water_1m) & (~m_open_stream_1m)
+
+    mask1 = under_roi | iso_lw
+    s_u = np.arange(GRID_RES, dtype=np.float64) * 0.5
+    r_u, c_u = np.meshgrid(s_u, s_u, indexing="ij")
+    mask05 = (map_coordinates(mask1.astype(np.uint8), [r_u, c_u], order=0, mode="nearest") > 0) & (~water_05)
+    mask05[0, :] = False
+    mask05[-1, :] = False
+    mask05[:, 0] = False
+    mask05[:, -1] = False
+
+    if np.any(mask05):
+        _, idx = distance_transform_edt(mask05, return_indices=True)
+        hm_filled[mask05] = hm_filled[idx[0][mask05], idx[1][mask05]]
+        comp_lbl, n_comp = label(mask05)
+        slices = find_objects(comp_lbl)
+        omega = 1.85
+        for cid, sl in enumerate(slices, 1):
+            if sl is None:
+                continue
+            r0, r1 = max(1, sl[0].start - 1), min(GRID_RES - 1, sl[0].stop + 1)
+            c0, c1 = max(1, sl[1].start - 1), min(GRID_RES - 1, sl[1].stop + 1)
+            sub = hm_filled[r0 - 1 : r1 + 1, c0 - 1 : c1 + 1]
+            orig_sub = hm_orig[r0 - 1 : r1 + 1, c0 - 1 : c1 + 1]
+            msub = comp_lbl[r0 - 1 : r1 + 1, c0 - 1 : c1 + 1] == cid
+            rr, cc_i = np.ogrid[0 : sub.shape[0], 0 : sub.shape[1]]
+            par = (rr + cc_i) & 1
+            m_red = msub[1:-1, 1:-1] & (par[1:-1, 1:-1] == 0)
+            m_blk = msub[1:-1, 1:-1] & (par[1:-1, 1:-1] == 1)
+            for _ in range(240):
+                avg_r = 0.25 * (sub[:-2, 1:-1] + sub[2:, 1:-1] + sub[1:-1, :-2] + sub[1:-1, 2:])
+                upd_r = np.maximum(orig_sub[1:-1, 1:-1], sub[1:-1, 1:-1] + omega * (avg_r - sub[1:-1, 1:-1]))
+                sub[1:-1, 1:-1][m_red] = upd_r[m_red]
+                avg_b = 0.25 * (sub[:-2, 1:-1] + sub[2:, 1:-1] + sub[1:-1, :-2] + sub[1:-1, 2:])
+                upd_b = np.maximum(orig_sub[1:-1, 1:-1], sub[1:-1, 1:-1] + omega * (avg_b - sub[1:-1, 1:-1]))
+                sub[1:-1, 1:-1][m_blk] = upd_b[m_blk]
+    else:
+        n_comp = 0
+
+    fill_mask_05 = (hm_filled - hm_orig) > 0.25
+    fill_mask_2048 = (fill_mask_05[:-1, :-1].reshape(2048, 3, 2048, 3).max(axis=(1, 3)).astype(np.uint8) * 255)
+    mask_cache_path = cache_dir / "trench_fill_mask_2048.png"
+    mask_cache_path.write_bytes(imagecodecs.png_encode(fill_mask_2048, level=6))
+
+    filled_px = int(fill_mask_05.sum())
+    max_fill = float((hm_filled - hm_orig).max())
+    print(
+        f"[Sion TrenchFill] rail_chords={n_rail}, road_k200_chords={n_k200}, laplace_comps={n_comp}, "
+        f"filled_cells(>0.25m)={filled_px:,}, max_raise={max_fill:.2f}m in {time.perf_counter() - t0:.2f}s "
+        f"(mask -> {mask_cache_path})"
+    )
+    return hm_filled.astype(np.float32), fill_mask_05
+
+
 def build_heightmap(
-    tif_paths: dict[tuple[int, int], Path], center_e: float, center_n: float
+    tif_paths: dict[tuple[int, int], Path],
+    center_e: float,
+    center_n: float,
+    cache_dir: Path | None = None,
+    out_dir: Path | None = None,
+    wms_masks: dict[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float, float, float]:
     ekms = sorted({k[0] for k in tif_paths})
     nkms = sorted({k[1] for k in tif_paths}, reverse=True)  # north-to-south rows
@@ -404,10 +771,20 @@ def build_heightmap(
     # row iz (0..6144): Z = -1536 + iz * 0.5 (North -> South), N = center_n - Z
     # col ix (0..6144): X = -1536 + ix * 0.5 (West -> East),   E = center_e + X
     hm_asl = sample_mosaic_grid(mosaic, e_origin, n_top, center_e, center_n, GRID_RES)
-    surf_dem_asl = sample_mosaic_grid(mosaic, e_origin, n_top, center_e, center_n, SURFACE_TEX_RES)
 
-    # Anchor valley floor near y = 0m using 5th percentile
+    # Anchor valley floor near y = 0m using 5th percentile BEFORE trench fill!
     base_elev = round(float(np.percentile(hm_asl, 5.0)), 2)
+
+    if cache_dir is not None and out_dir is not None:
+        hm_asl, _ = fill_bare_earth_trenches(
+            hm_asl, cache_dir, out_dir, center_e, center_n, base_elev, wms_masks=wms_masks
+        )
+
+    step_s = (GRID_RES - 1) / float(SURFACE_TEX_RES - 1)
+    s_idx = np.arange(SURFACE_TEX_RES, dtype=np.float64) * step_s
+    rs, cs = np.meshgrid(s_idx, s_idx, indexing="ij")
+    surf_dem_asl = map_coordinates(hm_asl, [rs, cs], order=1, mode="nearest").astype(np.float32)
+
     hm_rel = (hm_asl - base_elev).astype(np.float32)
     return hm_rel, surf_dem_asl, base_elev, float(hm_rel.min()), float(hm_rel.max())
 
@@ -1021,6 +1398,43 @@ def bake_outer_terrain(
         f"{len(outer_mask_bytes):,} B ({len(outer_mask_bytes) / (1024 * 1024):.2f} MiB)"
     )
 
+    return {
+        "outerSizeMeters": OUTER_SIZE_M,
+        "outerGridRes": OUTER_GRID_RES,
+        "outerCellSizeMeters": OUTER_CELL_SIZE_M,
+        "outerHeightmapFile": "heightmap_outer.u16z",
+        "outerHeightmapFormat": "rdhm_v2_u16_zigzag_zlib",
+        "outerHeightmapMinY": outer_min_y,
+        "outerHeightmapScale": outer_scale,
+        "outerMaskTexture": "terrain_outer_mask.png",
+        "outerMaskTextureSize": OUTER_MASK_RES,
+        "outerMaskFormat": "png_rgba_rock_veg_urban_watersnow128",
+    }
+
+
+def reblend_outer_from_existing(out_dir: Path, hm_inner: np.ndarray) -> dict:
+    """Re-blend inner +-1536m heightmap into existing heightmap_outer.u16z without fetching alpine_4m STAC."""
+    outer_hm_path = out_dir / "heightmap_outer.u16z"
+    outer_mask_path = out_dir / "terrain_outer_mask.png"
+    if not (outer_hm_path.exists() and outer_mask_path.exists()):
+        raise RuntimeError("Existing outer terrain files missing; cannot use --skip-outer.")
+    existing_outer = load_heightmap_u16z(outer_hm_path)
+    coords = -OUTER_HALF_M + np.arange(OUTER_GRID_RES, dtype=np.float64) * OUTER_CELL_SIZE_M
+    xs, zs = np.meshgrid(coords, coords)
+    in_res = hm_inner.shape[0]
+    in_step = ARENA_SIZE_M / (in_res - 1)
+    in_cx = np.clip((xs + HALF_EXTENT_M) / in_step, 0.0, float(in_res - 1))
+    in_cz = np.clip((zs + HALF_EXTENT_M) / in_step, 0.0, float(in_res - 1))
+    inner_sampled = map_coordinates(hm_inner, [in_cz, in_cx], order=1, mode="nearest").astype(np.float32)
+    cheb = np.maximum(np.abs(xs), np.abs(zs))
+    blended_hm = np.where(cheb < HALF_EXTENT_M, inner_sampled, existing_outer).astype(np.float32)
+    outer_min_y, outer_scale, outer_hash = export_heightmap_u16z(
+        blended_hm, outer_hm_path, fixed_scale=OUTER_HEIGHTMAP_SCALE, zlib_level=9
+    )
+    print(
+        f"[Sion Outer] Re-blended inner core into {outer_hm_path.name}: "
+        f"{outer_hm_path.stat().st_size:,} B (sha={outer_hash[:12]}...)"
+    )
     return {
         "outerSizeMeters": OUTER_SIZE_M,
         "outerGridRes": OUTER_GRID_RES,
@@ -2944,6 +3358,7 @@ def main() -> None:
     parser.add_argument("--lidar-force", action="store_true", help="Recompute cached per-tile LiDAR intermediates during --lidar-only")
     parser.add_argument("--cga-only", action="store_true", help="Re-bake Cut 13b CGA city (buildings_cga.bin, city_*.rcga, city_lod2_*.glb) preserving existing DEM & legacy tiles")
     parser.add_argument("--verify-rcga", action="store_true", help="Mechanically verify buildings_cga.bin + city_*.rcga + city_lod2_*.glb and exit")
+    parser.add_argument("--skip-outer", action="store_true", help="Re-blend inner core into existing heightmap_outer.u16z without fetching alpine_4m STAC")
     parser.add_argument("--clean-legacy", action="store_true", help="Remove legacy lod1/lod2/col tiles (Cut 13c+)")
     args = parser.parse_args()
 
@@ -3046,7 +3461,7 @@ def main() -> None:
         (out_dir / "terrain_surface_mask.png").write_bytes(mask_png)
         print(f"  terrain_surface.png: {len(surf_png):,} B ({len(surf_png)/1e6:.2f} MB)")
         print(f"  terrain_surface_mask.png: {len(mask_png):,} B ({len(mask_png)/1e6:.2f} MB)")
-        outer_meta = bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
+        outer_meta = reblend_outer_from_existing(out_dir, hm) if args.skip_outer else bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
         existing_meta.update(outer_meta)
         meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
         total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
@@ -3060,7 +3475,7 @@ def main() -> None:
         existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
         base_elev = float(existing_meta["baseElevationM"])
         hm = load_heightmap_u16z(out_dir / existing_meta.get("heightmapFile", "heightmap_05m.u16z"))
-        outer_meta = bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
+        outer_meta = reblend_outer_from_existing(out_dir, hm) if args.skip_outer else bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
         existing_meta.update(outer_meta)
         meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
         total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
@@ -3130,7 +3545,9 @@ def main() -> None:
         print(f"  [WMS warning] Falling back to DEM-only river/road synthesis ({exc})")
 
     print(f"[Sion Baker] Stitching & resampling swissALTI3D 0.5m to {GRID_RES}x{GRID_RES}...")
-    hm, surf_dem_asl, base_elev, min_y, max_y = build_heightmap(tif_paths, cE, cN)
+    hm, surf_dem_asl, base_elev, min_y, max_y = build_heightmap(
+        tif_paths, cE, cN, cache_dir=cache_dir, out_dir=out_dir, wms_masks=wms_masks
+    )
     hm_path = out_dir / "heightmap_05m.u16z"
     hm_min_y, hm_scale, dem_hash = export_heightmap_u16z(hm, hm_path)
     print(
@@ -3223,7 +3640,7 @@ def main() -> None:
             "tileCount": existing_meta.get("tileCount", len(existing_meta.get("tiles", []))),
             "tiles": existing_meta.get("tiles", []),
         }
-        outer_meta = bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
+        outer_meta = reblend_outer_from_existing(out_dir, hm) if args.skip_outer else bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
         meta.update(outer_meta)
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
