@@ -339,9 +339,71 @@ namespace RustToDust.Tests
             Assert.False(state.TryJettisonModule(0, isMounted: false, cargoIndex: 0, hardpointId: null));
             Assert.False(state.TryJettisonModule(0, isMounted: true, cargoIndex: -1, hardpointId: "hp.weapon.sh_l"));
 
+            // 4. MatchPhase.Completed refuses jettison even while alive & grounded
+            c.Grid.ApplyReplicatedCoreHp(c.Grid.MaxCoreHp);
+            Assert.True(c.IsGroundedActive);
+            state.Phase = MatchPhase.Completed;
+            Assert.False(state.TryJettisonModule(0, isMounted: false, cargoIndex: 0, hardpointId: null));
+            Assert.False(state.TryJettisonModule(0, isMounted: true, cargoIndex: -1, hardpointId: "hp.weapon.sh_l"));
+
             Assert.Single(c.Grid.Cargo);
             Assert.NotNull(c.Grid.GetMountedOn("hp.weapon.sh_l"));
             Assert.Equal(dropsBefore, state.GroundDrops.Count);
+        }
+
+        [Fact]
+        public void ResolveSideDropPoint_SionTightAlleysAndNearBorders_AlwaysWithinPickupRadius()
+        {
+            var sionPoints = new (float X, float Z)[]
+            {
+                (-352f, -184f),
+                (-160f, 164f),
+                (-244f, -304f),
+                (-1468.9f, -1003.3f),
+                (1518f, 0f)
+            };
+
+            var sion = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true);
+            var sc = sion.Contenders[0];
+            sc.Grid.SwapChassis(Catalog.Bastion);
+            sc.Grid.Cargo.Clear();
+
+            foreach (var pt in sionPoints)
+            {
+                foreach (float yaw in new[] { 0f, 0.78f, 1.57f })
+                {
+                    sc.X = pt.X;
+                    sc.Z = pt.Z;
+                    sc.Yaw = yaw;
+                    Assert.True(sion.TryJettisonModule(0, isMounted: false, cargoIndex: 0, hardpointId: null) == false);
+                    Assert.True(sc.Grid.TryAddCargo(Catalog.Autocannon));
+                    Assert.True(sion.TryJettisonModule(0, isMounted: false, cargoIndex: 0, hardpointId: null));
+                    var drop = sion.GroundDrops[^1];
+                    float dx = drop.X - sc.X;
+                    float dz = drop.Z - sc.Z;
+                    float dist = MathF.Sqrt(dx * dx + dz * dz);
+                    Assert.True(dist <= MatchState.PickupRadius,
+                        $"Sion Bastion jettison at ({pt.X}, {pt.Z}) yaw={yaw} spawned drop {dist:F2}m away (> {MatchState.PickupRadius}m)");
+                    Assert.True(MathF.Abs(drop.X) <= sion.Terrain.MapHalfExtent && MathF.Abs(drop.Z) <= sion.Terrain.MapHalfExtent);
+                    Assert.Equal(sion.Terrain.SampleHeight(drop.X, drop.Z), drop.CachedGroundY, 3);
+                }
+            }
+
+            // Desert near-border check
+            var desert = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true);
+            var dc = desert.Contenders[0];
+            dc.Grid.SwapChassis(Catalog.Bastion);
+            dc.Grid.Cargo.Clear();
+            dc.X = 753f;
+            dc.Z = 0f;
+            dc.Yaw = 0f;
+            Assert.True(dc.Grid.TryAddCargo(Catalog.Autocannon));
+            Assert.True(desert.TryJettisonModule(0, isMounted: false, cargoIndex: 0, hardpointId: null));
+            var ddrop = desert.GroundDrops[^1];
+            float dDist = MathF.Sqrt((ddrop.X - dc.X) * (ddrop.X - dc.X) + (ddrop.Z - dc.Z) * (ddrop.Z - dc.Z));
+            Assert.True(dDist <= MatchState.PickupRadius,
+                $"Desert near-border Bastion jettison spawned drop {dDist:F2}m away (> {MatchState.PickupRadius}m)");
+            Assert.True(MathF.Abs(ddrop.X) <= desert.Terrain.MapHalfExtent && MathF.Abs(ddrop.Z) <= desert.Terrain.MapHalfExtent);
         }
 
         [Fact]

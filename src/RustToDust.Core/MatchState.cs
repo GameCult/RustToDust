@@ -1275,6 +1275,11 @@ namespace RustToDust.Core
                 return false;
             }
 
+            if (Phase != MatchPhase.Active)
+            {
+                return false;
+            }
+
             var contender = Contenders[contenderId];
             if (!contender.IsGroundedActive)
             {
@@ -1319,25 +1324,58 @@ namespace RustToDust.Core
             float fwdZ = MathF.Cos(contender.Yaw);
             float rightX = MathF.Cos(contender.Yaw);
             float rightZ = -MathF.Sin(contender.Yaw);
-            float sideDist = Math.Clamp(MathF.Max(1.8f, contender.Grid.Spec.HalfWidth + 1.05f), 1.8f, 4.0f) + ordinalOffset * 0.65f;
-            float maxB = Terrain.MapHalfExtent - 28f;
+            float baseDist = MathF.Min(
+                PickupRadius - 0.5f,
+                Math.Clamp(MathF.Max(1.8f, contender.Grid.Spec.HalfWidth + 1.05f), 1.8f, 4.0f) + ordinalOffset * 0.65f);
+            float maxB = Terrain.MapHalfExtent - 2.0f;
 
-            ReadOnlySpan<float> dirX = stackalloc float[] { rightX, -rightX, -fwdX, fwdX };
-            ReadOnlySpan<float> dirZ = stackalloc float[] { rightZ, -rightZ, -fwdZ, fwdZ };
-            for (int i = 0; i < 4; i++)
+            const float invSqrt2 = 0.70710678f;
+            ReadOnlySpan<float> dirX = stackalloc float[]
             {
-                float cx = contender.X + dirX[i] * sideDist;
-                float cz = contender.Z + dirZ[i] * sideDist;
-                if (MathF.Abs(cx) <= maxB &&
-                    MathF.Abs(cz) <= maxB &&
-                    !IsSolidBuildingAtXz(cx, cz, 0.85f) &&
-                    !IsNearCoverBox(cx, cz, 0.85f))
+                rightX,
+                -rightX,
+                -fwdX,
+                fwdX,
+                (rightX + fwdX) * invSqrt2,
+                (-rightX + fwdX) * invSqrt2,
+                (rightX - fwdX) * invSqrt2,
+                (-rightX - fwdX) * invSqrt2
+            };
+            ReadOnlySpan<float> dirZ = stackalloc float[]
+            {
+                rightZ,
+                -rightZ,
+                -fwdZ,
+                fwdZ,
+                (rightZ + fwdZ) * invSqrt2,
+                (-rightZ + fwdZ) * invSqrt2,
+                (rightZ - fwdZ) * invSqrt2,
+                (-rightZ - fwdZ) * invSqrt2
+            };
+            ReadOnlySpan<float> scales = stackalloc float[] { 1.0f, 0.60f, 0.35f };
+            for (int s = 0; s < scales.Length; s++)
+            {
+                float r = baseDist * scales[s];
+                for (int i = 0; i < 8; i++)
                 {
-                    return (cx, cz);
+                    float cx = contender.X + dirX[i] * r;
+                    float cz = contender.Z + dirZ[i] * r;
+                    if (MathF.Abs(cx) <= maxB &&
+                        MathF.Abs(cz) <= maxB &&
+                        !IsSolidBuildingAtXz(cx, cz, 0.65f) &&
+                        !IsNearCoverBox(cx, cz, 0.65f))
+                    {
+                        return (cx, cz);
+                    }
                 }
             }
 
-            return FindClearDropPoint(contender.X + rightX * sideDist, contender.Z + rightZ * sideDist, pad: 0.85f);
+            if (MathF.Abs(contender.X) <= Terrain.MapHalfExtent && MathF.Abs(contender.Z) <= Terrain.MapHalfExtent)
+            {
+                return (Math.Clamp(contender.X, -maxB, maxB), Math.Clamp(contender.Z, -maxB, maxB));
+            }
+
+            return FindClearDropPoint(contender.X + rightX * baseDist, contender.Z + rightZ * baseDist, pad: 0.65f);
         }
 
         public bool SetWeaponGroupMask(int contenderId, string hardpointId, byte groupMask)

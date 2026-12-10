@@ -7664,10 +7664,12 @@ public partial class Smoke : Node
             Check(grid.Cargo.Count == 1 && state.GroundDrops.Count == dropsBefore + 1,
                 $"Cut 30 drag-jettison cargo expected 1 cargo and +1 drop (cargo={grid.Cargo.Count}, drops={state.GroundDrops.Count})");
 
-            // 4. Right-click cargo #0 (GoldRadiator) -> jettisons immediately
+            // 4. Right-click cargo #0 (GoldRadiator) -> jettisons immediately & suppresses fire until RMB release
             Vector2 rmbCargoPos = _main.Hud.GetCargoRowRectForTest(0).Position + _main.Hud.GetCargoRowRectForTest(0).Size * 0.5f;
             _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = true, Position = rmbCargoPos });
+            Check(_main.Hud.ShouldSuppressWorldFire, "Cut 30 RMB cargo jettison must suppress world FireGroup2 until RMB release");
             _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = false, Position = rmbCargoPos });
+            Check(!_main.Hud.ShouldSuppressWorldFire, "Cut 30 RMB release after cargo jettison must clear fire suppression");
             _main.Hud.Sync(_main.Session);
             Check(grid.Cargo.Count == 0 && state.GroundDrops.Count == dropsBefore + 2,
                 $"Cut 30 RMB cargo jettison expected 0 cargo and +2 drops (cargo={grid.Cargo.Count}, drops={state.GroundDrops.Count})");
@@ -7720,6 +7722,23 @@ public partial class Smoke : Node
             _main.Hud.Sync(_main.Session);
             Check(!_main.Hud.IsDraggingModule && grid.Cargo.Count == 1 && state.GroundDrops.Count == dropsBefore + 3,
                 "Cut 30 RMB cancel must preserve cargo and spawn 0 drops");
+
+            // Focus loss + ToggleGarage cancel any active drag & fire suppression cleanly
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = reCargoPos });
+            _main.Hud._Input(new InputEventMouseMotion { Position = outsidePos });
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = true, Position = outsidePos });
+            Check(_main.Hud.ShouldSuppressWorldFire, "Cut 30 expected fire suppression before focus-out");
+            _main._Notification((int)Node.NotificationApplicationFocusOut);
+            Check(!_main.Hud.IsDraggingModule && !_main.Hud.ShouldSuppressWorldFire,
+                "Cut 30 focus-out must clear drag and world fire suppression");
+
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = reCargoPos });
+            _main.Hud._Input(new InputEventMouseMotion { Position = outsidePos });
+            Check(_main.Hud.IsDraggingModule, "Cut 30 expected active drag before ToggleGarage");
+            _main.Hud.ToggleGarage();
+            Check(!_main.Hud.IsDraggingModule, "Cut 30 ToggleGarage must cancel active drag");
+            _main.Hud.ToggleGarage();
+            _main.Hud.Sync(_main.Session);
 
             // Click-to-select cargo (< 6px) + click hardpoint bolts cleanly
             _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = reCargoPos });

@@ -175,6 +175,8 @@ public partial class Hud : CanvasLayer
     private Vector2 _dragCurrentPos;
     private string _lastDragCue = string.Empty;
     private bool _suppressFireUntilRmbRelease;
+    private bool _dragStartedWithOsLmb;
+    private bool _rmbSuppressStartedWithOsRmb;
     private float _dragLockedHoverH;
 
     internal bool IsDraggingModule => _dragActive;
@@ -432,8 +434,7 @@ public partial class Hud : CanvasLayer
         _selectedCargoIndex = -1;
         _lastHoveredCell = null;
         SetHoverText("HOVER CELL FOR TELEMETRY", TextMuted);
-        CancelDrag();
-        _suppressFireUntilRmbRelease = false;
+        CancelDrag(clearFireSuppression: true);
         if (_vignetteRect is not null)
         {
             _vignetteRect.Visible = false;
@@ -442,6 +443,14 @@ public partial class Hud : CanvasLayer
     }
 
     internal void SimulateCellHover(Vector2I? cell, HardpointSpec? hp) => OnSchematicHoverChanged(cell, hp);
+
+    public override void _Notification(int what)
+    {
+        if (what == NotificationApplicationFocusOut || what == NotificationWMWindowFocusOut)
+        {
+            CancelDrag(clearFireSuppression: true);
+        }
+    }
 
     public override void _ExitTree()
     {
@@ -597,6 +606,7 @@ public partial class Hud : CanvasLayer
 
     public void ToggleGarage()
     {
+        CancelDrag();
         _garageExpanded = !_garageExpanded;
         _lastGarageHash = int.MinValue;
         _schematic.CustomMinimumSize = _garageExpanded ? new Vector2(198f, 208f) : new Vector2(180f, 188f);
@@ -662,6 +672,7 @@ public partial class Hud : CanvasLayer
         if (@event is InputEventMouseButton rmbRel && !rmbRel.Pressed && rmbRel.ButtonIndex == MouseButton.Right)
         {
             _suppressFireUntilRmbRelease = false;
+            _rmbSuppressStartedWithOsRmb = false;
         }
 
         if (@event is InputEventKey escEv && escEv.Pressed && !escEv.Echo && escEv.Keycode == Key.Escape &&
@@ -710,6 +721,7 @@ public partial class Hud : CanvasLayer
                             _dragPressPos = mb.Position;
                             _dragCurrentPos = mb.Position;
                             _lastDragCue = string.Empty;
+                            _dragStartedWithOsLmb = Input.IsMouseButtonPressed(MouseButton.Left);
                             _dragLockedHoverH = MathF.Max(28f, _hoverLines.Count * 14f);
                             GetViewport()?.SetInputAsHandled();
                             return;
@@ -734,6 +746,7 @@ public partial class Hud : CanvasLayer
                         _dragPressPos = mb.Position;
                         _dragCurrentPos = mb.Position;
                         _lastDragCue = string.Empty;
+                        _dragStartedWithOsLmb = Input.IsMouseButtonPressed(MouseButton.Left);
                         _dragLockedHoverH = MathF.Max(28f, _hoverLines.Count * 14f);
                     }
                     else
@@ -746,6 +759,7 @@ public partial class Hud : CanvasLayer
                         _dragPressPos = mb.Position;
                         _dragCurrentPos = mb.Position;
                         _lastDragCue = string.Empty;
+                        _dragStartedWithOsLmb = Input.IsMouseButtonPressed(MouseButton.Left);
                         _dragLockedHoverH = MathF.Max(28f, _hoverLines.Count * 14f);
                     }
                     GetViewport()?.SetInputAsHandled();
@@ -756,7 +770,8 @@ public partial class Hud : CanvasLayer
             {
                 if (Input.MouseMode == Input.MouseModeEnum.Visible &&
                     _latestSession is { } relSession &&
-                    _lastCargoGrid is not null)
+                    _lastCargoGrid is not null &&
+                    ReferenceEquals(_lastCargoGrid, relSession.LocalContender.Grid))
                 {
                     if (_dragKind == DragSourceKind.SchematicClickOnly)
                     {
@@ -833,6 +848,7 @@ public partial class Hud : CanvasLayer
                 {
                     CancelDrag();
                     _suppressFireUntilRmbRelease = true;
+                    _rmbSuppressStartedWithOsRmb = Input.IsMouseButtonPressed(MouseButton.Right);
                     GetViewport()?.SetInputAsHandled();
                     _dirtyEmit = true;
                     return;
@@ -863,6 +879,8 @@ public partial class Hud : CanvasLayer
                         if (_cargoRowRects[i].HasPoint(mb.Position))
                         {
                             TryRequestJettisonCargo(cargoSession, _lastCargoGrid, i);
+                            _suppressFireUntilRmbRelease = true;
+                            _rmbSuppressStartedWithOsRmb = Input.IsMouseButtonPressed(MouseButton.Right);
                             GetViewport()?.SetInputAsHandled();
                             _dirtyEmit = true;
                             return;
@@ -1342,11 +1360,19 @@ public partial class Hud : CanvasLayer
         {
             _selectedCargoIndex = -1;
         }
+        if (_suppressFireUntilRmbRelease &&
+            _rmbSuppressStartedWithOsRmb &&
+            !Input.IsMouseButtonPressed(MouseButton.Right))
+        {
+            _suppressFireUntilRmbRelease = false;
+            _rmbSuppressStartedWithOsRmb = false;
+        }
         if (_dragKind != DragSourceKind.None)
         {
             bool valid = Input.MouseMode == Input.MouseModeEnum.Visible &&
                          player.IsGroundedActive &&
-                         ReferenceEquals(_lastCargoGrid, player.Grid);
+                         ReferenceEquals(_lastCargoGrid, player.Grid) &&
+                         (!_dragStartedWithOsLmb || Input.IsMouseButtonPressed(MouseButton.Left));
             if (valid && _dragKind == DragSourceKind.Cargo)
             {
                 int resolved = ResolveCargoDragIndex(player.Grid);
@@ -4805,10 +4831,16 @@ public partial class Hud : CanvasLayer
         return -1;
     }
 
-    private void CancelDrag()
+    internal void CancelDrag(bool clearFireSuppression = false)
     {
+        if (clearFireSuppression)
+        {
+            _suppressFireUntilRmbRelease = false;
+            _rmbSuppressStartedWithOsRmb = false;
+        }
         if (_dragKind == DragSourceKind.None && !_dragActive)
         {
+            _dragStartedWithOsLmb = false;
             return;
         }
         _dragKind = DragSourceKind.None;
@@ -4817,6 +4849,7 @@ public partial class Hud : CanvasLayer
         _dragHardpointId = string.Empty;
         _dragModule = null;
         _lastDragCue = string.Empty;
+        _dragStartedWithOsLmb = false;
         _dragLockedHoverH = 0f;
         if (_lastCargoGrid is not null)
         {

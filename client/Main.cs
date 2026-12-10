@@ -1896,6 +1896,7 @@ public partial class Main : Node3D
     {
         if (what == NotificationApplicationFocusOut || what == NotificationWMWindowFocusOut)
         {
+            _hud?.CancelDrag(clearFireSuppression: true);
             Input.MouseMode = Input.MouseModeEnum.Visible;
         }
         else if (what == NotificationApplicationFocusIn || what == NotificationWMWindowFocusIn)
