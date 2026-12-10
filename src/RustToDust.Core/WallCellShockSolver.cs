@@ -2080,7 +2080,8 @@ public static class WallCellShockSolver
         Dictionary<WallCellKey, WallCellState> cellDict,
         List<WallCellUpdate> outUpdatedCells,
         out int newlyDetachedCount,
-        bool countInvocation = true)
+        bool countInvocation = true,
+        FloorSlabZoneGeometry? slabGeom = null)
     {
         var defaultProfile = ConstructiveMaterialProfile.ForClass(CgaMaterialClass.FortressStone);
         return SolveFloorSlabQuadImpact(
@@ -2096,7 +2097,8 @@ public static class WallCellShockSolver
             cellDict,
             outUpdatedCells,
             out newlyDetachedCount,
-            countInvocation);
+            countInvocation,
+            slabGeom);
     }
 
     public static int SolveFloorSlabQuadImpact(
@@ -2112,7 +2114,8 @@ public static class WallCellShockSolver
         Dictionary<WallCellKey, WallCellState> cellDict,
         List<WallCellUpdate> outUpdatedCells,
         out int newlyDetachedCount,
-        bool countInvocation = true)
+        bool countInvocation = true,
+        FloorSlabZoneGeometry? slabGeom = null)
     {
         newlyDetachedCount = 0;
         if (!forcePerimeterCollapse && rawDamage < materialProfile.DamageThreshold)
@@ -2121,7 +2124,7 @@ public static class WallCellShockSolver
         }
 
         Span<ConstructiveObb> boxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
-        int primCount = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, quadIndex, boxes);
+        int primCount = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, slabGeom, quadIndex, boxes);
         const ulong FullSlabMask = (1UL << ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount) - 1UL;
 
         var key = new WallCellKey(
@@ -2169,6 +2172,10 @@ public static class WallCellShockSolver
             // Overhang pruning: if both X-rib and Z-rib + lower ceiling plate are gone on a sub-panel, punch upper plate too
             for (int cellIdx = 0; cellIdx < 9; cellIdx++)
             {
+                if (!boxes[cellIdx].IsValid)
+                {
+                    continue;
+                }
                 bool lowerGone = ((nextLo >> (9 + cellIdx)) & 1UL) != 0UL;
                 bool ribXGone = ((nextLo >> (18 + cellIdx)) & 1UL) != 0UL;
                 bool ribZGone = ((nextLo >> (27 + cellIdx)) & 1UL) != 0UL;

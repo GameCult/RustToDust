@@ -522,6 +522,7 @@ namespace RustToDust.Core
         private readonly RcgaTileGeometry?[] _tileCache = new RcgaTileGeometry?[TileCount];
         private readonly object _segLock = new();
         private readonly Dictionary<uint, FortressWallZoneData> _fortressSegCache = new();
+        private readonly Dictionary<uint, FloorSlabZoneGeometry> _floorSlabGeomCache = new();
         private readonly object _paletteLock = new();
         private readonly Dictionary<uint, short> _zoneWallPaletteCache = new();
         private readonly object _baseDemLock = new();
@@ -2155,6 +2156,76 @@ namespace RustToDust.Core
             }
         }
 
+        public FloorSlabZoneGeometry GetFloorSlabGeometry(ushort buildingId, byte zoneIndex)
+        {
+            if (buildingId >= _buildings.Length || zoneIndex >= _buildings[buildingId].ZoneCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(zoneIndex), $"Invalid building={buildingId} zone={zoneIndex}");
+            }
+
+            uint cacheKey = ((uint)buildingId << 8) | zoneIndex;
+            lock (_segLock)
+            {
+                if (_floorSlabGeomCache.TryGetValue(cacheKey, out var cached))
+                {
+                    return cached;
+                }
+            }
+
+            ref readonly var b = ref _buildings[buildingId];
+            ref readonly var zm = ref _zones[b.FirstZoneIndex + zoneIndex];
+            FloorSlabZoneGeometry built;
+            if (TryGetTileGeometry(b.Tx, b.Tz, out var tile) && tile is not null && b.LocalSlot < tile.Buildings.Length)
+            {
+                ref readonly var bh = ref tile.Buildings[b.LocalSlot];
+                if (zoneIndex < bh.ZoneCount)
+                {
+                    ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + zoneIndex];
+                    int cTriCount = sl.ColIndexCount / 3;
+                    var topTris = new List<FloorSlabTopTri>(Math.Max(2, cTriCount / 4));
+                    var verts = tile.Vertices;
+                    var indices = tile.Indices;
+                    for (int t = 0; t < cTriCount; t++)
+                    {
+                        int i0 = indices[sl.ColIndexOffset + t * 3];
+                        int i1 = indices[sl.ColIndexOffset + t * 3 + 1];
+                        int i2 = indices[sl.ColIndexOffset + t * 3 + 2];
+                        Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i0]);
+                        Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i1]);
+                        Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i2]);
+                        Vector3 cr = Vector3.Cross(p1 - p0, p2 - p0);
+                        float lenSq = cr.LengthSquared();
+                        if (lenSq > 1e-8f && cr.Y > 0.7f * MathF.Sqrt(lenSq))
+                        {
+                            topTris.Add(new FloorSlabTopTri(p0.X, p0.Z, p1.X, p1.Z, p2.X, p2.Z));
+                        }
+                    }
+
+                    built = topTris.Count > 0
+                        ? new FloorSlabZoneGeometry(topTris.ToArray(), zm.BoundsMin, zm.BoundsMax, isRectFallback: false)
+                        : FloorSlabZoneGeometry.FromBoundsFallback(in zm);
+                }
+                else
+                {
+                    built = FloorSlabZoneGeometry.FromBoundsFallback(in zm);
+                }
+            }
+            else
+            {
+                built = FloorSlabZoneGeometry.FromBoundsFallback(in zm);
+            }
+
+            lock (_segLock)
+            {
+                if (!_floorSlabGeomCache.TryGetValue(cacheKey, out var existing))
+                {
+                    _floorSlabGeomCache[cacheKey] = built;
+                    existing = built;
+                }
+                return existing;
+            }
+        }
+
         private FortressWallZoneData BuildConstructiveZoneDataFromGrammar(ushort buildingId, int zoneIndex)
         {
             var topo = _constructiveTopologies[buildingId];
@@ -2517,6 +2588,7 @@ namespace RustToDust.Core
                         if (zm.Kind == CgaZoneKind.FloorSlab)
                         {
                             BuildDecomposedFloorSlabCollisionMesh(
+                                this,
                                 bh.BuildingId,
                                 (byte)z,
                                 in zm,
@@ -2557,6 +2629,7 @@ namespace RustToDust.Core
         }
 
         private static void BuildDecomposedFloorSlabCollisionMesh(
+            SionCityCatalog catalog,
             ushort buildingId,
             byte zoneIndex,
             in CgaZoneMeta slabZone,
@@ -2564,23 +2637,19 @@ namespace RustToDust.Core
             List<Vector3> outVerts,
             List<int> outIndices)
         {
+            FloorSlabZoneGeometry slabGeom = catalog.GetFloorSlabGeometry(buildingId, zoneIndex);
             Span<ConstructiveObb> quadBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
             for (byte q = 0; q < 4; q++)
             {
                 var qKey = new WallCellKey(buildingId, zoneIndex, q, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
                 if (!destruction.TryGetWallCellState(in qKey, out var qCell))
                 {
-                    ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in slabZone, q, out Vector3 qMin, out Vector3 qMax);
-                    Vector3 sz = qMax - qMin;
-                    var intactObb = new ConstructiveObb(
-                        0, ConstructivePrimRole.SlabPlateUpper,
-                        qMin, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ,
-                        sz.X, sz.Y, sz.Z);
-                    ConstructiveGeometryKernel.EmitObbCollisionTriangles(in intactObb, outVerts, outIndices);
+                    ConstructiveGeometryKernel.EmitClippedFloorSlabQuadCollisionTriangles(
+                        in slabGeom, in slabZone, q, outVerts, outIndices);
                     continue;
                 }
 
-                int cnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, q, quadBoxes);
+                int cnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, slabGeom, q, quadBoxes);
                 for (int pid = 0; pid < cnt; pid++)
                 {
                     if (!qCell!.IsMissing(pid) && quadBoxes[pid].IsValid)
@@ -2993,7 +3062,18 @@ namespace RustToDust.Core
                     {
                         continue;
                     }
-                    if ((zones[i].SupportMask & supported) != 0)
+                    bool stands;
+                    if (zones[i].Kind is CgaZoneKind.FloorSlab or CgaZoneKind.RoofSegment)
+                    {
+                        int supTotal = BitOperations.PopCount(zones[i].SupportMask);
+                        int supAlive = BitOperations.PopCount(zones[i].SupportMask & supported);
+                        stands = supTotal > 0 && supAlive * 2 > supTotal;
+                    }
+                    else
+                    {
+                        stands = (zones[i].SupportMask & supported) != 0;
+                    }
+                    if (stands)
                     {
                         supported |= bit;
                         changed = true;

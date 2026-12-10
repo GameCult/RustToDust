@@ -304,6 +304,8 @@ public sealed class ConstructiveGrammarTests
         byte slabZoneIdx = 0;
         CgaZoneMeta slabZone = default;
         ConstructiveFloorSlabMeta slabMeta = default;
+        FloorSlabZoneGeometry? slabGeomFound = null;
+        Vector2 qInt0 = default;
         bool found = false;
 
         for (int bi = 0; bi < catalog.Buildings.Count && !found; bi++)
@@ -320,10 +322,17 @@ public sealed class ConstructiveGrammarTests
                     zones[sm.ZoneIndex].Kind == CgaZoneKind.FloorSlab &&
                     sm.QuadBayMask0 != 0UL)
                 {
+                    var fg = catalog.GetFloorSlabGeometry(b.BuildingId, sm.ZoneIndex);
+                    if (!fg.TryGetQuadInteriorPoint(0, out Vector2 pt0))
+                    {
+                        continue;
+                    }
                     bldgId = b.BuildingId;
                     slabZoneIdx = sm.ZoneIndex;
                     slabZone = zones[sm.ZoneIndex];
                     slabMeta = sm;
+                    slabGeomFound = fg;
+                    qInt0 = pt0;
                     found = true;
                     break;
                 }
@@ -332,7 +341,7 @@ public sealed class ConstructiveGrammarTests
         Assert.True(found, "Expected an OldTown building with a baked ConstructiveFloorSlabMeta.");
 
         ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in slabZone, 0, out Vector3 qMin, out Vector3 qMax);
-        Vector3 qCenter = 0.5f * (qMin + qMax);
+        Vector3 qCenter = new(qInt0.X, 0.5f * (qMin.Y + qMax.Y), qInt0.Y);
         session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, qCenter.X, qCenter.Z);
         int freeSlotsBefore = session.World.FreeBodySlots;
 
@@ -371,6 +380,49 @@ public sealed class ConstructiveGrammarTests
         var boxDown = session.CastWorldRayClosest(above, below - above);
         Assert.False(boxDown.Hit && Box3DPhysicsTileSync.IsBuildingTileStableId(boxDown.StableId),
             "Expected Box3D vertical ray to pass cleanly through punched FloorSlabQuadrant.");
+
+        // Negative street-coordinate check: bid=2 z=7 (-90.81, -40.81) is exterior to the diagonal slab footprint
+        Assert.True(catalog.Buildings.Count > 2);
+        var b2Zones = catalog.GetZonesForBuilding(2);
+        Assert.True(b2Zones.Length > 7 && b2Zones[7].Kind == CgaZoneKind.FloorSlab);
+        var b2SlabGeom = catalog.GetFloorSlabGeometry(2, 7);
+        Assert.NotEmpty(b2SlabGeom.TopTris);
+        Assert.False(b2SlabGeom.ContainsPointXZ(-90.81f, -40.81f, 0.02f),
+            "Expected street point (-90.81, -40.81) to remain strictly outside bid=2 z=7 FloorSlab polygon.");
+        Span<ConstructiveObb> b2Boxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
+        var checkVerts = new List<Vector3>(32);
+        var checkIdx = new List<int>(64);
+        for (byte bq = 0; bq < 4; bq++)
+        {
+            int bCnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in b2Zones[7], b2SlabGeom, bq, b2Boxes);
+            for (int pid = 0; pid < bCnt; pid++)
+            {
+                if (!b2Boxes[pid].IsValid) continue;
+                ref readonly var ob = ref b2Boxes[pid];
+                Vector3 c00 = ob.Origin;
+                Vector3 c10 = c00 + ob.AxisU * ob.SizeU;
+                Vector3 c01 = c00 + ob.AxisW * ob.SizeW;
+                Vector3 c11 = c10 + ob.AxisW * ob.SizeW;
+                Vector3[] corners = { c00, c10, c01, c11 };
+                for (int ci = 0; ci < 4; ci++)
+                {
+                    Assert.True(b2SlabGeom.ContainsPointXZ(corners[ci].X, corners[ci].Z, 0.02f),
+                        $"Expected OBB corner ({corners[ci].X:F2},{corners[ci].Z:F2}) inside bid=2 z=7 footprint.");
+                }
+            }
+            checkVerts.Clear();
+            checkIdx.Clear();
+            ConstructiveGeometryKernel.EmitClippedFloorSlabQuadMesh(in b2SlabGeom, in b2Zones[7], bq, true, checkVerts, null, checkIdx);
+            for (int vi = 0; vi < checkVerts.Count; vi++)
+            {
+                float dx = checkVerts[vi].X - (-90.81f);
+                float dz = checkVerts[vi].Z - (-40.81f);
+                Assert.True(dx * dx + dz * dz > 0.04f, "Expected no clipped patch vertex near (-90.81, -40.81).");
+            }
+        }
+        bool hasStreetRoof = city.TryGetActiveRoofAt(-90.81f, -40.81f, 0f, out var streetRoofBldg, out float streetRoofY);
+        Assert.False(hasStreetRoof && streetRoofBldg.BuildingId == 2 && MathF.Abs(streetRoofY - b2Zones[7].BoundsMax.Y) < 0.1f,
+            "Expected TryGetActiveRoofAt(-90.81, -40.81) never to return bid=2 z=7 exterior roof.");
     }
 
     [Fact]
@@ -509,6 +561,8 @@ public sealed class ConstructiveGrammarTests
         ushort bldgId = 0;
         byte slabZoneIdx = 0;
         CgaZoneMeta slabZone = default;
+        Vector2 nwInt = default;
+        Vector2 seInt = default;
         bool found = false;
 
         for (int bi = 0; bi < catalog.Buildings.Count && !found; bi++)
@@ -524,18 +578,19 @@ public sealed class ConstructiveGrammarTests
                 var zm = zones[sm.ZoneIndex];
                 if ((zm.BoundsMax.X - zm.BoundsMin.X) < 5.0f || (zm.BoundsMax.Z - zm.BoundsMin.Z) < 5.0f) continue;
 
-                // Ensure no OTHER adjacent building's AABB overlaps the NW or SE quadrant query points
-                ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in zm, 0, out Vector3 tNwMin, out Vector3 tNwMax);
-                ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in zm, 2, out Vector3 tSeMin, out Vector3 tSeMax);
-                Vector3 tNwC = 0.5f * (tNwMin + tNwMax);
-                Vector3 tSeC = 0.5f * (tSeMin + tSeMax);
+                var tGeom = catalog.GetFloorSlabGeometry(b.BuildingId, sm.ZoneIndex);
+                if (!tGeom.TryGetQuadInteriorPoint(0, out Vector2 tNwPt) ||
+                    !tGeom.TryGetQuadInteriorPoint(2, out Vector2 tSePt))
+                {
+                    continue;
+                }
                 bool overlappedByOther = false;
                 for (int obi = 0; obi < catalog.Buildings.Count; obi++)
                 {
                     if (obi == bi) continue;
                     var ob = catalog.Buildings[obi];
-                    if ((tNwC.X >= ob.BoundsMin.X && tNwC.X <= ob.BoundsMax.X && tNwC.Z >= ob.BoundsMin.Z && tNwC.Z <= ob.BoundsMax.Z) ||
-                        (tSeC.X >= ob.BoundsMin.X && tSeC.X <= ob.BoundsMax.X && tSeC.Z >= ob.BoundsMin.Z && tSeC.Z <= ob.BoundsMax.Z))
+                    if ((tNwPt.X >= ob.BoundsMin.X && tNwPt.X <= ob.BoundsMax.X && tNwPt.Y >= ob.BoundsMin.Z && tNwPt.Y <= ob.BoundsMax.Z) ||
+                        (tSePt.X >= ob.BoundsMin.X && tSePt.X <= ob.BoundsMax.X && tSePt.Y >= ob.BoundsMin.Z && tSePt.Y <= ob.BoundsMax.Z))
                     {
                         overlappedByOther = true;
                         break;
@@ -546,6 +601,8 @@ public sealed class ConstructiveGrammarTests
                 bldgId = b.BuildingId;
                 slabZoneIdx = sm.ZoneIndex;
                 slabZone = zm;
+                nwInt = tNwPt;
+                seInt = tSePt;
                 found = true;
                 break;
             }
@@ -567,10 +624,8 @@ public sealed class ConstructiveGrammarTests
             city.ApplyFractureState(bldgId, upperCollapsed, upperCollapsed);
         }
 
-        ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in slabZone, 0, out Vector3 nwMin, out Vector3 nwMax);
-        ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in slabZone, 2, out Vector3 seMin, out Vector3 seMax);
-        Vector3 nwCenter = 0.5f * (nwMin + nwMax);
-        Vector3 seCenter = 0.5f * (seMin + seMax);
+        Vector3 nwCenter = new(nwInt.X, 0.5f * (slabZone.BoundsMin.Y + slabZone.BoundsMax.Y), nwInt.Y);
+        Vector3 seCenter = new(seInt.X, 0.5f * (slabZone.BoundsMin.Y + slabZone.BoundsMax.Y), seInt.Y);
 
         // Intact: both NW and SE quadrants report the slab roof height
         Assert.True(city.TryGetActiveRoofAt(nwCenter.X, nwCenter.Z, 0f, out _, out float nwRoofBefore));
@@ -2700,5 +2755,182 @@ public sealed class ConstructiveGrammarTests
         Assert.True(liveEaves >= 2000, $"Expected >= 2000 live eaves, got {liveEaves}");
         Assert.Equal(0, denseLowBalconies);
         Assert.Equal(0, selfPiercingEaves);
+    }
+
+    [Fact]
+    public void FloorSlab_All6107SionSlabs_TrueFootprintPolygonContainment_And_CwWinding()
+    {
+        using var session = new ArenaSession(seed: 1, ArenaMapKind.Sion, skipInitialDrop: true);
+        var catalog = session.State.SionCity!.Catalog;
+
+        int slabCount = 0;
+        int checkedVerts = 0;
+        int checkedTris = 0;
+        int checkedObbs = 0;
+        Span<ConstructiveObb> obbs = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
+        var verts = new List<Vector3>(64);
+        var norms = new List<Vector3>(64);
+        var idx = new List<int>(128);
+
+        for (int bi = 0; bi < catalog.Buildings.Count; bi++)
+        {
+            var b = catalog.Buildings[bi];
+            var zones = catalog.GetZonesForBuilding(b.BuildingId);
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                ref readonly var zm = ref zones[zi];
+                if (zm.Kind != CgaZoneKind.FloorSlab)
+                {
+                    continue;
+                }
+
+                slabCount++;
+                FloorSlabZoneGeometry geom = catalog.GetFloorSlabGeometry(b.BuildingId, (byte)zi);
+                Assert.True(geom.TopTris.Length > 0, $"Building {b.BuildingId} zone {zi} produced 0 TopTris.");
+
+                for (byte q = 0; q < 4; q++)
+                {
+                    verts.Clear();
+                    norms.Clear();
+                    idx.Clear();
+                    ConstructiveGeometryKernel.EmitClippedFloorSlabQuadMesh(
+                        in geom, in zm, q, clockwiseOutward: true, verts, norms, idx);
+                    Assert.Equal(0, idx.Count % 3);
+
+                    for (int vi = 0; vi < verts.Count; vi++)
+                    {
+                        checkedVerts++;
+                        Assert.True(geom.ContainsPointXZ(verts[vi].X, verts[vi].Z, 0.02f),
+                            $"bldg={b.BuildingId} z={zi} q={q} vert ({verts[vi].X:F2},{verts[vi].Z:F2}) escaped slab footprint.");
+                    }
+
+                    for (int ti = 0; ti + 2 < idx.Count; ti += 3)
+                    {
+                        checkedTris++;
+                        Vector3 v0 = verts[idx[ti]];
+                        Vector3 v1 = verts[idx[ti + 1]];
+                        Vector3 v2 = verts[idx[ti + 2]];
+                        Vector3 cr = Vector3.Cross(v1 - v0, v2 - v0);
+                        float dot = Vector3.Dot(cr, norms[idx[ti]]);
+                        Assert.True(dot < 0f,
+                            $"bldg={b.BuildingId} z={zi} q={q} tri {ti / 3} had non-CW winding dot={dot:F6} norm={norms[idx[ti]]}.");
+                    }
+
+                    int cnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in zm, geom, q, obbs);
+                    for (int pid = 0; pid < cnt; pid++)
+                    {
+                        if (!obbs[pid].IsValid)
+                        {
+                            continue;
+                        }
+                        checkedObbs++;
+                        ref readonly var ob = ref obbs[pid];
+                        Vector3 c00 = ob.Origin;
+                        Vector3 c10 = c00 + ob.AxisU * ob.SizeU;
+                        Vector3 c01 = c00 + ob.AxisW * ob.SizeW;
+                        Vector3 c11 = c10 + ob.AxisW * ob.SizeW;
+                        Assert.True(geom.ContainsPointXZ(c00.X, c00.Z, 0.02f), $"bldg={b.BuildingId} z={zi} q={q} pid={pid} c00 outside.");
+                        Assert.True(geom.ContainsPointXZ(c10.X, c10.Z, 0.02f), $"bldg={b.BuildingId} z={zi} q={q} pid={pid} c10 outside.");
+                        Assert.True(geom.ContainsPointXZ(c01.X, c01.Z, 0.02f), $"bldg={b.BuildingId} z={zi} q={q} pid={pid} c01 outside.");
+                        Assert.True(geom.ContainsPointXZ(c11.X, c11.Z, 0.02f), $"bldg={b.BuildingId} z={zi} q={q} pid={pid} c11 outside.");
+                    }
+                }
+            }
+        }
+
+        _output.WriteLine($"Swept FloorSlabs={slabCount}, verts={checkedVerts}, cwTris={checkedTris}, validObbs={checkedObbs}");
+        Assert.True(slabCount >= 6000, $"Expected >= 6000 Sion FloorSlabs, found {slabCount}.");
+        Assert.True(checkedVerts > 0 && checkedTris > 0 && checkedObbs > 0);
+    }
+
+    [Fact]
+    public void FloorSlab_SupportMask_StrictMajorityCollapse_And_MultiStoryCascade()
+    {
+        using var session = new ArenaSession(seed: 1, ArenaMapKind.Sion, skipInitialDrop: true);
+        var catalog = session.State.SionCity!.Catalog;
+
+        ushort targetBldg = 0;
+        int targetSlab = -1;
+        int upperDependent = -1;
+        ulong supportWalls = 0UL;
+        bool found = false;
+
+        for (int bi = 0; bi < catalog.Buildings.Count && !found; bi++)
+        {
+            var b = catalog.Buildings[bi];
+            var zones = catalog.GetZonesForBuilding(b.BuildingId);
+            for (int zi = 0; zi < zones.Length && !found; zi++)
+            {
+                if (zones[zi].Kind != CgaZoneKind.FloorSlab) continue;
+                ulong sm = zones[zi].SupportMask;
+                if (System.Numerics.BitOperations.PopCount(sm) != 4) continue;
+                if ((sm & b.GroundAnchoredMask) != 0UL) continue;
+
+                // Ensure all 4 supporters are WallBays and check for any upper zone above this slab
+                bool allWalls = true;
+                for (int si = 0; si < zones.Length; si++)
+                {
+                    if (((sm >> si) & 1UL) != 0UL && zones[si].Kind != CgaZoneKind.WallBay)
+                    {
+                        allWalls = false;
+                        break;
+                    }
+                }
+                if (!allWalls) continue;
+
+                int foundUpper = -1;
+                for (int ui = 0; ui < zones.Length; ui++)
+                {
+                    if (ui != zi &&
+                        zones[ui].Kind is CgaZoneKind.FloorSlab or CgaZoneKind.RoofSegment &&
+                        zones[ui].BoundsMin.Y >= zones[zi].BoundsMax.Y - 0.1f &&
+                        System.Numerics.BitOperations.PopCount(zones[ui].SupportMask) >= 2)
+                    {
+                        // Check whether collapsing 2 of targetSlab's walls cascades to ui as well
+                        int[] tmpW = new int[4];
+                        int twi = 0;
+                        for (int k = 0; k < 64 && twi < 4; k++)
+                            if (((sm >> k) & 1UL) != 0UL) tmpW[twi++] = k;
+                        ulong twoTest = catalog.ComputeUnsupportedCollapsedMask(b.BuildingId, (1UL << tmpW[0]) | (1UL << tmpW[1]));
+                        if ((twoTest & (1UL << ui)) != 0UL)
+                        {
+                            foundUpper = ui;
+                            break;
+                        }
+                    }
+                }
+                if (foundUpper >= 0)
+                {
+                    targetBldg = b.BuildingId;
+                    targetSlab = zi;
+                    upperDependent = foundUpper;
+                    supportWalls = sm;
+                    found = true;
+                }
+            }
+        }
+
+        Assert.True(found, "Expected a Sion building with a 4-wall-supported FloorSlab and an upper zone that cascades with it.");
+
+        // Extract the 4 wall zone indices
+        int[] wallIdx = new int[4];
+        int wi = 0;
+        for (int zi = 0; zi < 64 && wi < 4; zi++)
+        {
+            if (((supportWalls >> zi) & 1UL) != 0UL)
+            {
+                wallIdx[wi++] = zi;
+            }
+        }
+
+        // Collapse 1 of 4 supporting WallBays (3/4 alive -> 3*2 > 4): FloorSlab + upper zones must stand
+        ulong oneWallCollapsed = catalog.ComputeUnsupportedCollapsedMask(targetBldg, 1UL << wallIdx[0]);
+        Assert.Equal(0UL, oneWallCollapsed & (1UL << targetSlab));
+        Assert.Equal(0UL, oneWallCollapsed & (1UL << upperDependent));
+
+        // Collapse 2 of 4 supporting WallBays (2/4 alive -> 2*2 > 4 is false): FloorSlab + upper dependent must collapse
+        ulong twoWallsCollapsed = catalog.ComputeUnsupportedCollapsedMask(targetBldg, (1UL << wallIdx[0]) | (1UL << wallIdx[1]));
+        Assert.NotEqual(0UL, twoWallsCollapsed & (1UL << targetSlab));
+        Assert.NotEqual(0UL, twoWallsCollapsed & (1UL << upperDependent));
     }
 }
