@@ -1159,7 +1159,7 @@ namespace RustToDust.Tests
                 }
 
                 var dRec = MakeSyntheticRecord("Desert", 101, "ironclad", "autocannon", null);
-                var sRec = MakeSyntheticRecord("Sion", 202, "manticore", "proc:sabot_rocket_sled", 2);
+                var sRec = MakeSyntheticRecord("Sion", 202, "manticore", "proc:sabot_rocket_sled@t2", 2);
 
                 System.Threading.Tasks.Parallel.For(0, 8, idx =>
                 {
@@ -1183,7 +1183,8 @@ namespace RustToDust.Tests
                 string md = File.ReadAllText(reportOut, Encoding.UTF8);
                 Assert.Contains("Sion (4 matches, 48 contender slots)", md);
                 Assert.Contains("manticore", md);
-                Assert.Contains("proc:sabot_rocket_sled@t2", md);
+                Assert.Contains("| proc:sabot_rocket_sled@t2 | 12 | 100.0% | 2400.0 | 100.0% | 48 |", md);
+                Assert.DoesNotContain("| proc:sabot_rocket_sled |", md);
                 Assert.DoesNotContain("ironclad", md);
                 Assert.DoesNotContain("autocannon", md);
             }

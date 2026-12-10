@@ -2260,7 +2260,7 @@ public partial class Main : Node3D
         Input.MouseMode = uiOpen ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Captured;
     }
 
-    private static string? GetCliArg(string flag, bool allowBareFlag = false)
+    internal static string? GetCliArg(string flag, bool allowBareFlag = false)
     {
         static string? SearchArgs(string[] args, string flagName, bool bare, int startIndex = 0)
         {

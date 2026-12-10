@@ -145,8 +145,19 @@ namespace RustToDust.ArenaBench
                 return $"proc:arch_{arch}";
             }
 
+            string trimmed = weaponId.Trim().ToLowerInvariant();
+            if (trimmed.StartsWith("proc:", StringComparison.Ordinal))
+            {
+                int atIdx = trimmed.LastIndexOf("@t", StringComparison.Ordinal);
+                if (atIdx > 5 && int.TryParse(trimmed.AsSpan(atIdx + 2), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedTier))
+                {
+                    tier = parsedTier;
+                    return trimmed.Substring(0, atIdx);
+                }
+            }
+
             tier = null;
-            return weaponId.Trim().ToLowerInvariant();
+            return trimmed;
         }
     }
 
@@ -302,7 +313,8 @@ namespace RustToDust.ArenaBench
                     var spec = c.Grid.Mounted[m].Spec;
                     if (spec.Kind == HardpointKind.Weapon)
                     {
-                        finalWeapons.Add(BalanceTelemetryNormalizer.CanonicalizeWeaponId(spec.Id));
+                        string canon = BalanceTelemetryNormalizer.CanonicalizeWeaponId(spec.Id, out int? tier);
+                        finalWeapons.Add(tier.HasValue ? $"{canon}@t{tier.Value}" : canon);
                     }
                 }
                 finalWeapons.Sort(StringComparer.Ordinal);
@@ -455,7 +467,10 @@ namespace RustToDust.ArenaBench
 
                     for (int w = 0; w < slot.FinalWeapons.Count; w++)
                     {
-                        string wKey = BalanceTelemetryNormalizer.CanonicalizeWeaponId(slot.FinalWeapons[w]);
+                        string baseId = BalanceTelemetryNormalizer.CanonicalizeWeaponId(slot.FinalWeapons[w], out int? wTier);
+                        string wKey = byTier && wTier.HasValue && baseId.StartsWith("proc:", StringComparison.Ordinal)
+                            ? $"{baseId}@t{wTier.Value}"
+                            : baseId;
                         GetWeapon(weaponMap, wKey).FinalMounts++;
                     }
 

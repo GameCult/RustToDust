@@ -77,7 +77,7 @@ public partial class Smoke : Node
         {
             // Cut 31 D1: unpinned automated runs stay deterministic on launch (42), while ResolveSeedForRematch rolls fresh positive seeds.
             bool hasSeedOverride = !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_SEED"))
-                || Main.HasCmdlineFlag("--seed");
+                || Main.GetCliArg("--seed") is not null;
             if (!hasSeedOverride)
             {
                 Check(_main.Seed == 42, $"Expected automated Smoke launch without --seed/RTD_SEED to keep deterministic seed 42, got {_main.Seed}");
