@@ -494,7 +494,7 @@ namespace RustToDust.Tests
         {
             // 1. ProtocolVersion = 6 / "rtd-11a" across Net & Directory
             Assert.Equal((ushort)6, ServerMatchHost.ProtocolVersion);
-            Assert.Equal("rtd-11a", JoinReqMsg.CurrentClientVersion);
+            Assert.Equal("rtd-11b", JoinReqMsg.CurrentClientVersion);
             Assert.Equal(6, new DirectoryHeartbeatRequest().ProtocolVersion);
             Assert.Equal(6, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 12, "Active", 0).ProtocolVersion);
 

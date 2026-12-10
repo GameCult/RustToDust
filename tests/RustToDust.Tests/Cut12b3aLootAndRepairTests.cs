@@ -378,7 +378,7 @@ namespace RustToDust.Tests
         public void WireRoundTrip_ReplicatesFieldRepairKind_IsContested_ContenderRepairEvent_AndCorePvsHoT()
         {
             Assert.Equal((ushort)6, ServerMatchHost.ProtocolVersion);
-            Assert.Equal("rtd-11a", JoinReqMsg.CurrentClientVersion);
+            Assert.Equal("rtd-11b", JoinReqMsg.CurrentClientVersion);
 
             // 1. SnapshotCodec CorePvs HoT round-trip + <= 1152B guarantee
             var snapState = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true);
