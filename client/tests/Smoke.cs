@@ -74,6 +74,24 @@ public partial class Smoke : Node
     private async Task RunScenarioAsync()
     {
         Check(Engine.PhysicsTicksPerSecond == 60, $"Expected 60 physics ticks/sec, got {Engine.PhysicsTicksPerSecond}");
+        {
+            // Cut 31 D1: unpinned automated runs stay deterministic on launch (42), while ResolveSeedForRematch rolls fresh positive seeds.
+            bool hasSeedOverride = !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_SEED"))
+                || Main.HasCmdlineFlag("--seed");
+            if (!hasSeedOverride)
+            {
+                Check(_main.Seed == 42, $"Expected automated Smoke launch without --seed/RTD_SEED to keep deterministic seed 42, got {_main.Seed}");
+                var rolledRematch = new HashSet<int>();
+                for (int i = 0; i < 8; i++)
+                {
+                    int r = _main.ResolveSeedForRematch();
+                    Check(r > 0, $"Expected ResolveSeedForRematch() > 0, got {r}");
+                    rolledRematch.Add(r);
+                }
+                Check(rolledRematch.Count > 1 && !rolledRematch.SetEquals(new[] { 43 }),
+                    "Expected unpinned ResolveSeedForRematch() to roll distinct fresh seeds rather than sticking at 42 -> 43");
+            }
+        }
         Check(GroundCoverAtlasLibrary.IsWarmed, "Expected GroundCoverAtlasLibrary to be pre-warmed during Main._Ready() before Frame 1");
         Check(!GroundCoverAtlasLibrary.LoadOrFallback().IsFallback, "Expected pre-warmed GroundCoverAtlasLibrary to load real botanical atlas");
         Check((string)ProjectSettings.GetSetting("physics/3d/physics_engine") == "Dummy", "Godot 3D physics_engine is not Dummy");

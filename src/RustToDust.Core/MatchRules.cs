@@ -702,6 +702,8 @@ namespace RustToDust.Core
             }
         }
 
+        public static int RollFreshRandomSeed() => Random.Shared.Next(1, int.MaxValue);
+
         public static float GetModulePowerScore(ModuleSpec mod) =>
             mod.EffectivePowerScore > 0f
                 ? mod.EffectivePowerScore

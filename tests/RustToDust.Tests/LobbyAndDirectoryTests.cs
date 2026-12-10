@@ -832,5 +832,70 @@ namespace RustToDust.Tests
                 }
             }
         }
+
+        [Fact]
+        public void RollFreshRandomSeed_ReturnsDistinctPositiveSeedsAcrossCalls()
+        {
+            var seen = new HashSet<int>();
+            for (int i = 0; i < 64; i++)
+            {
+                int rolled = MatchRules.RollFreshRandomSeed();
+                Assert.True(rolled > 0, $"Expected positive seed, got {rolled}");
+                seen.Add(rolled);
+            }
+            Assert.True(seen.Count > 16, $"Expected distinct random seeds across 64 rolls, got {seen.Count}");
+        }
+
+        [Fact]
+        public void ServerMatchHost_DefaultCtorDeterministic_RandomizeRestartRollsDistinctFreshSeeds()
+        {
+            static void TriggerAutoRestart(ServerMatchHost host)
+            {
+                var session = host.Session;
+                for (int i = 1; i < session.State.Contenders.Count; i++)
+                {
+                    session.State.Contenders[i].RespawnsRemaining = 0;
+                    session.ForceEliminateContender(i, killer: session.State.Contenders[0]);
+                }
+                MatchRules.UpdateMatchOutcome(session.State);
+                Assert.Equal(MatchPhase.Completed, session.State.Phase);
+
+                long nowMs = Environment.TickCount64;
+                for (int tick = 0; tick < 30; tick++)
+                {
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    if (host.Session.State.Phase != MatchPhase.Completed)
+                    {
+                        break;
+                    }
+                }
+                Assert.NotEqual(MatchPhase.Completed, host.Session.State.Phase);
+            }
+
+            using var deterministicHost = new ServerMatchHost(
+                IPAddress.Loopback,
+                0,
+                seed: 777,
+                mapKind: ArenaMapKind.Desert,
+                autoRestartSec: 0.05);
+            Assert.Equal(777, deterministicHost.Session.State.Seed);
+            TriggerAutoRestart(deterministicHost);
+            Assert.Equal(778, deterministicHost.Session.State.Seed);
+
+            using var randomizedHost = new ServerMatchHost(
+                IPAddress.Loopback,
+                0,
+                seed: 777,
+                mapKind: ArenaMapKind.Desert,
+                autoRestartSec: 0.05,
+                randomizeRestartSeed: true);
+            Assert.Equal(777, randomizedHost.Session.State.Seed);
+            TriggerAutoRestart(randomizedHost);
+            int postSeed = randomizedHost.Session.State.Seed;
+            Assert.True(postSeed > 0, $"Expected positive restarted seed, got {postSeed}");
+            Assert.NotEqual(777, postSeed);
+            Assert.NotEqual(778, postSeed);
+        }
     }
 }

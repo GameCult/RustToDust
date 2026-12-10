@@ -661,7 +661,7 @@ public sealed partial class LobbyScreen : Godot.Node
             case "lobby_random_seed":
                 if (IsLocalHost())
                 {
-                    int nextSeed = Random.Shared.Next(1, 999999);
+                    int nextSeed = MatchRules.RollFreshRandomSeed();
                     _seedText = nextSeed.ToString(CultureInfo.InvariantCulture);
                     _stateDirty = true;
                     PushLobbyState();

@@ -123,6 +123,7 @@ namespace RustToDust.Net
         private WeatherMode _configuredWeatherMode = WeatherMode.Clear;
         private SionLiveWeatherProvider? _liveWeatherProvider;
         private bool _ownsLiveWeatherProvider;
+        private readonly bool _randomizeRestartSeed;
         private bool _disposed;
 
         public ServerMatchHost(
@@ -145,8 +146,10 @@ namespace RustToDust.Net
             BotDifficultyTier botTier = BotDifficultyTier.Mixed,
             bool allowAllCosmetics = false,
             IReadOnlyDictionary<string, byte[]>? trustedIssuerPublicKeys = null,
-            CosmeticLoadout? hostCosmetics = null)
+            CosmeticLoadout? hostCosmetics = null,
+            bool randomizeRestartSeed = false)
         {
+            _randomizeRestartSeed = randomizeRestartSeed;
             _botTier = botTier;
             _allowAllCosmetics = allowAllCosmetics;
             _trustedIssuerPublicKeys = CopyTrustedIssuerKeys(trustedIssuerPublicKeys ?? CosmeticTrustedKeys.DefaultKeys);
@@ -1004,7 +1007,10 @@ namespace RustToDust.Net
                 _roundCompletedElapsed += ArenaSession.FixedDt;
                 if (_roundCompletedElapsed >= _autoRestartSec)
                 {
-                    ResetMatch(_session.State.Seed + 1, _session.State.MapKind, startInLobby: _restartToLobby);
+                    int nextSeed = _randomizeRestartSeed
+                        ? MatchRules.RollFreshRandomSeed()
+                        : _session.State.Seed + 1;
+                    ResetMatch(nextSeed, _session.State.MapKind, startInLobby: _restartToLobby);
                 }
             }
         }
