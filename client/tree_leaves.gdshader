@@ -10,6 +10,7 @@ uniform sampler2D albedo_texture : source_color, filter_linear_mipmap, repeat_di
 uniform float leaf_albedo_gain : hint_range(0.5, 2.0) = 1.0;
 uniform float alpha_scissor_threshold : hint_range(0.0, 1.0) = 0.45;
 uniform vec3 backlight : source_color = vec3(0.42, 0.48, 0.18);
+uniform float backlight_strength : hint_range(0.0, 1.0) = 0.0;
 uniform float ao_light_affect : hint_range(0.0, 1.0) = 0.75;
 uniform vec3 ambient_wind_dir = vec3(0.85, 0.04, -0.52);
 uniform float ambient_wind_speed = 1.6;
@@ -83,8 +84,8 @@ void fragment() {
 	NORMAL = FRONT_FACING ? NORMAL : -NORMAL;
 	AO = outer_crown;
 	AO_LIGHT_AFFECT = ao_light_affect;
-	// Physically grounded SSS: strictly proportional to ALBEDO & outer sunlit shell (<= 0.25 * ALBEDO, never raw neon!)
-	BACKLIGHT = ALBEDO * backlight * mix(0.55, 1.25, outer_crown) * mix(0.60, 1.12, clamp(v_norm_h, 0.0, 1.0));
+	// Physically grounded SSS (enabled on Ultra via backlight_strength; 0 on Med/High to skip Forward+ SSS pass)
+	BACKLIGHT = ALBEDO * backlight * backlight_strength * mix(0.55, 1.25, outer_crown) * mix(0.60, 1.12, clamp(v_norm_h, 0.0, 1.0));
 	ROUGHNESS = mix(0.54, 0.74, 1.0 - outer_crown);
 	SPECULAR = 0.22;
 }

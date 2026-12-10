@@ -254,6 +254,7 @@ public partial class Main : Node3D
 
         _precip = new GpuWeatherPrecipitation { Name = "GpuWeatherPrecipitation" };
         AddChild(_precip);
+        _precip.ApplyGraphicsSettings(_graphicsSettings);
 
         _camera = new Camera3D
         {
@@ -2052,6 +2053,7 @@ public partial class Main : Node3D
         _props?.ApplyGraphicsSettings(settings);
         _groundCover?.ApplyQualityTier((int)settings.TerrainQuality);
         _arena?.ApplyGraphicsSettings(settings);
+        _precip?.ApplyGraphicsSettings(settings);
         _settingsOverlay?.SetGraphicsValues(
             settings.VfxResolution,
             settings.VolumetricSamples,

@@ -205,6 +205,7 @@ public partial class ArenaRenderer : Node3D
         _lodBudget = GraphicsSettings.GetWorldLodBudget(settings.TerrainQuality);
         _floodlights?.ApplyGraphicsSettings(settings);
         _cameraDrones?.ApplyGraphicsSettings(settings);
+        _gpuSparks?.ApplyGraphicsSettings(settings);
     }
 
     public VehicleVisualInstance? GetContenderVisual(int contenderId) =>

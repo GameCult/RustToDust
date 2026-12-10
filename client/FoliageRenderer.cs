@@ -21,6 +21,7 @@ public partial class FoliageRenderer : Node3D
     private const float FrustumCullMinDistSq = 48.0f * 48.0f;
     private const float FrustumRearConeCosSq = 0.22f * 0.22f; // cull rear ~155 deg cone behind camera
 
+    private TerrainQuality _terrainQuality = TerrainQuality.High;
     private WorldLodBudget _lodBudget = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
     private float Lod0MaxDistanceM => _lodBudget.TreeLod0M;
     private float Lod1MaxDistanceM => _lodBudget.TreeLod1M;
@@ -96,7 +97,9 @@ public partial class FoliageRenderer : Node3D
     public void ApplyGraphicsSettings(GraphicsSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        _terrainQuality = settings.TerrainQuality;
         _lodBudget = GraphicsSettings.GetWorldLodBudget(settings.TerrainQuality);
+        float backlightStrength = _terrainQuality == TerrainQuality.Ultra ? 1.0f : 0.0f;
         var lod0Shadow = _lodBudget.TreeLod0Shadow
             ? GeometryInstance3D.ShadowCastingSetting.On
             : GeometryInstance3D.ShadowCastingSetting.Off;
@@ -106,6 +109,7 @@ public partial class FoliageRenderer : Node3D
         for (int i = 0; i < _archetypes.Count; i++)
         {
             var arch = _archetypes[i];
+            arch.LeafMaterial.SetShaderParameter("backlight_strength", backlightStrength);
             arch.BucketLod0.Instance.CastShadow = lod0Shadow;
             arch.BucketLod0.Instance.VisibilityRangeEnd = Lod0MaxDistanceM + 8f;
             if (arch.BucketLod1 is not null) arch.BucketLod1.Instance.VisibilityRangeEnd = Lod1MaxDistanceM + 10f;
@@ -512,6 +516,7 @@ public partial class FoliageRenderer : Node3D
             leafMat.SetShaderParameter("albedo", leafTint);
             leafMat.SetShaderParameter("albedo_texture", leafTex);
             leafMat.SetShaderParameter("backlight", backlightCol);
+            leafMat.SetShaderParameter("backlight_strength", _terrainQuality == TerrainQuality.Ultra ? 1.0f : 0.0f);
             leafMat.SetShaderParameter("leaf_albedo_gain", 1.0f);
             leafMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
             leafMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
