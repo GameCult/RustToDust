@@ -700,8 +700,8 @@ void eval_sion_building_fragment(
 		apply_pitched_roof_detail(uv_m, wp, base_wn, t_u, t_v, cam_dist, pal_id, edge_ao, albedo, metal, rough, spec, surf_world_normal, custom_normal);
 	}
 
-	// Quality-tiered Interior Mapping distance (Medium=55m, High=80m, Ultra=125m)
-	float max_im_dist = (building_quality_tier < 0.5) ? 55.0 : ((building_quality_tier >= 1.5) ? 125.0 : 80.0);
+	// Quality-tiered Interior Mapping distance (Medium=55m, High=100m, Ultra=125m)
+	float max_im_dist = (building_quality_tier < 0.5) ? 55.0 : ((building_quality_tier >= 1.5) ? 125.0 : 100.0);
 	float win_max_dist = max_im_dist;
 	bool mid_detail = cam_dist <= win_max_dist;
 	bool near_detail = cam_d2 <= 3600.0; // 60m analytical sill/drip & spall-lip detail

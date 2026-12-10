@@ -13,15 +13,15 @@ uniform sampler2D veg_density_tex : filter_linear_mipmap, repeat_disable;
 // Cut 19a-1: 8-layer compressed PBR Texture2DArrays (Dxt5 albedo, RgtcRg/BC5 normal, Dxt5 ORMH)
 uniform sampler2DArray pbr_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2DArray pbr_normal_tex : filter_linear_mipmap_anisotropic, repeat_enable;
-uniform sampler2DArray pbr_ormh_tex : filter_linear_mipmap, repeat_enable;
+uniform sampler2DArray pbr_ormh_tex : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform vec3 pbr_layer_means[8];
 uniform float pbr_layer_scales[8];
 
 // Cut 19a-1: Track C RDLD v1 zero-repack LEADR moment pyramids (M1=RG16F, M2=RGBA16F)
-uniform sampler2D leadr_m1_tex : filter_linear_mipmap, repeat_disable;
-uniform sampler2D leadr_m2_tex : filter_linear_mipmap, repeat_disable;
-uniform sampler2D outer_leadr_m1_tex : filter_linear_mipmap, repeat_disable;
-uniform sampler2D outer_leadr_m2_tex : filter_linear_mipmap, repeat_disable;
+uniform sampler2D leadr_m1_tex : filter_linear_mipmap_anisotropic, repeat_disable;
+uniform sampler2D leadr_m2_tex : filter_linear_mipmap_anisotropic, repeat_disable;
+uniform sampler2D outer_leadr_m1_tex : filter_linear_mipmap_anisotropic, repeat_disable;
+uniform sampler2D outer_leadr_m2_tex : filter_linear_mipmap_anisotropic, repeat_disable;
 uniform float has_leadr = 0.0;
 uniform float has_outer_leadr = 0.0;
 
@@ -407,7 +407,7 @@ void sample_pbr_anti_tiled(
 	float t = smoothstep(0.0, 1.0, o_frac);
 	float bw = t;
 	if (!allow_dual_octave) {
-		bw = (o_frac < 0.5) ? 0.0 : 1.0;
+		bw = smoothstep(0.35, 0.65, o_frac);
 	} else if (terrain_quality_tier >= 0.5) {
 		float n_mix = value_noise(uv_base * 0.09 + vec2(11.7, 23.3));
 		bw = clamp(t + (n_mix - 0.5) * 0.55 * (4.0 * t * (1.0 - t)), 0.0, 1.0);
@@ -848,14 +848,14 @@ void fragment() {
 			vec2 dpy_s = use_zy_side ? dpy_zy : dpy_xy;
 			float side_w = (tier_high && inner_wn.y < 0.78) ? smoothstep(0.78, 0.48, inner_wn.y) : 0.0;
 
-			// Sample active layers: prune < 0.12, restrict dual-octave to primary layer (< 55m on High, <= 600m on Ultra), and skip distant PBR
-			float pbr_max_dist = (terrain_quality_tier >= 1.5) ? 600.0 : ((terrain_quality_tier >= 0.5) ? 165.0 : 120.0);
+			// Sample active layers: prune < 0.12, restrict dual-octave to primary layer (< 85m on High, <= 600m on Ultra)
+			float pbr_max_dist = (terrain_quality_tier >= 1.5) ? 600.0 : ((terrain_quality_tier >= 0.5) ? 320.0 : 180.0);
 			vec4 active_mask = step(vec4(0.12), w4);
 			vec4 w4_pruned = w4 * active_mask;
 			w4 = w4_pruned / max(1e-5, w4_pruned.x + w4_pruned.y + w4_pruned.z + w4_pruned.w);
 			float w_dom = max(max(w4.x, w4.y), max(w4.z, w4.w));
-			bool dual_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 55.0);
-			bool detail_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 105.0);
+			bool dual_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 85.0);
+			bool detail_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 140.0);
 
 			vec4 hb = w4;
 			vec4 pbr_ormh = vec4(1.0, 0.84, 0.40, 0.5);
@@ -865,7 +865,7 @@ void fragment() {
 				vec3 alb2 = pbr_layer_means[2]; vec3 wn2 = inner_wn; vec4 ormh2 = vec4(1.0, 0.85, 0.40, 0.5);
 				vec3 alb3 = pbr_layer_means[layer3]; vec3 wn3 = inner_wn; vec4 ormh3 = vec4(1.0, 0.76, 0.46, 0.5);
 
-				bool secondary_pbr = (terrain_quality_tier >= 1.5) || (cam_dist < 90.0);
+				bool secondary_pbr = (terrain_quality_tier >= 1.5) || (cam_dist < 150.0);
 				if (w4.x > 0.12 && (secondary_pbr || w4.x >= w_dom - 1e-4)) {
 					float sc = max(0.5, pbr_layer_scales[0]);
 					bool is_primary = w4.x >= w_dom - 1e-4;
@@ -1035,7 +1035,7 @@ void fragment() {
 			vec3 rock_detail_ratio = vec3(1.0);
 			vec3 snow_detail_ratio = vec3(1.0);
 			const mat2 OUTER_ROT = mat2(vec2(0.7986355, -0.6018150), vec2(0.6018150, 0.7986355)); // ~37 deg
-			float outer_rock_max_dist = (terrain_quality_tier >= 1.5) ? 10000.0 : ((terrain_quality_tier >= 0.5) ? 2600.0 : 1600.0);
+			float outer_rock_max_dist = (terrain_quality_tier >= 1.5) ? 10000.0 : ((terrain_quality_tier >= 0.5) ? 6000.0 : 2200.0);
 			if (exposed_rock_w > 0.05 && cam_dist < outer_rock_max_dist) {
 				float dist_amp = smoothstep(outer_rock_max_dist * 0.95, min(2200.0, outer_rock_max_dist * 0.55), cam_dist);
 				float sc_a = 48.0;
@@ -1067,9 +1067,9 @@ void fragment() {
 				}
 				vec3 o_r_wn = apply_xz_tangent_normal(outer_wn, o_r_n, 0.90);
 
-				// Steep Alpine walls: blend side-axis projection (Ultra < 10km, High < 1200m, Medium off)
+				// Steep Alpine walls: blend side-axis projection (Ultra < 10km, High < 2200m, Medium off)
 				float o_side_w = smoothstep(0.78, 0.46, outer_wn.y);
-				if (o_side_w > 0.02 && (terrain_quality_tier >= 1.5 || (terrain_quality_tier >= 0.5 && cam_dist < 1200.0))) {
+				if (o_side_w > 0.02 && (terrain_quality_tier >= 1.5 || (terrain_quality_tier >= 0.5 && cam_dist < 2200.0))) {
 					bool o_use_zy = abs(outer_wn.x) > abs(outer_wn.z);
 					vec2 o_spos = o_use_zy ? wp_side_zy : wp_side_xy;
 					vec2 o_sdx = o_use_zy ? dpx_zy : dpx_xy;
@@ -1098,7 +1098,7 @@ void fragment() {
 				outer_wn = normalize(mix(outer_wn, o_r_wn, dist_amp * exposed_rock_w * 0.72));
 			}
 
-			float outer_snow_max_dist = (terrain_quality_tier >= 1.5) ? 6500.0 : ((terrain_quality_tier >= 0.5) ? 2200.0 : 1400.0);
+			float outer_snow_max_dist = (terrain_quality_tier >= 1.5) ? 6500.0 : ((terrain_quality_tier >= 0.5) ? 4500.0 : 1800.0);
 			if (snow_blend > 0.05 && cam_dist < outer_snow_max_dist) {
 				float sn_amp = smoothstep(outer_snow_max_dist, min(1800.0, outer_snow_max_dist * 0.5), cam_dist) * snow_blend;
 				float sn_a = 64.0;
@@ -1212,14 +1212,14 @@ void fragment() {
 
 		float steep_w = smoothstep(0.18, 0.42, 1.0 - world_normal.y);
 		float rock_w = clamp(max(steep_w, max(crater_w, scorch * 0.85)), 0.0, 1.0);
-		float d_pbr_max_dist = (terrain_quality_tier >= 1.5) ? 600.0 : ((terrain_quality_tier >= 0.5) ? 145.0 : 115.0);
-		bool d_dual_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 55.0);
+		float d_pbr_max_dist = (terrain_quality_tier >= 1.5) ? 600.0 : ((terrain_quality_tier >= 0.5) ? 260.0 : 160.0);
+		bool d_dual_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 85.0);
 		vec4 d_ormh = vec4(1.0, 0.84, 0.40, 0.5);
 		vec3 d_ratio = vec3(1.0);
 		if (cam_dist <= d_pbr_max_dist) {
 			float sand_sc = max(0.5, pbr_layer_scales[7]) * 1.65;
 			float rock_sc = max(0.5, pbr_layer_scales[2]);
-			bool d_det = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 100.0);
+			bool d_det = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 130.0);
 			vec3 s_alb; vec2 s_n; vec4 s_ormh;
 			sample_pbr_layer_planar(7, wp.xz / sand_sc, dpx_xz / sand_sc, dpy_xz / sand_sc, cam_dist, true, d_dual_eligible, d_det, s_alb, s_n, s_ormh);
 			vec3 wn_sand = d_det ? apply_xz_tangent_normal(world_normal, s_n, 0.85) : world_normal;
@@ -1261,8 +1261,8 @@ void fragment() {
 		if (border_dist > 0.0) {
 			float outer_w = smoothstep(0.0, 96.0, border_dist);
 			float mesa_w = clamp(v_desert_mesa_w, 0.0, 1.0);
-			float sand_max_d = (terrain_quality_tier >= 1.5) ? 1400.0 : 850.0;
-			float ripple_max_d = (terrain_quality_tier >= 1.5) ? 650.0 : 400.0;
+			float sand_max_d = (terrain_quality_tier >= 1.5) ? 1400.0 : 1200.0;
+			float ripple_max_d = (terrain_quality_tier >= 1.5) ? 650.0 : 550.0;
 			float sand_n = (cam_dist < sand_max_d) ? fbm3(wp.xz * 0.025) : 0.5;
 			float ripple = (cam_dist < ripple_max_d) ? value_noise(wp.xz * 0.32) : 0.5;
 			vec3 sand_lin = mix(vec3(0.395, 0.190, 0.068), vec3(0.475, 0.238, 0.090), sand_n * 0.7 + ripple * 0.3) * d_ratio;
@@ -1289,7 +1289,7 @@ void fragment() {
 		float wet = clamp(rtd_weather_surface.x, 0.0, 1.0) * dry_land * (1.0 - snow_amt) * wet_dist_fade * wet_canopy_mask;
 		if (wet > 0.002) {
 			float flat_mask = smoothstep(0.88, 0.98, world_normal.y);
-			float puddle_max_d = (terrain_quality_tier >= 1.5) ? 1600.0 : 180.0;
+			float puddle_max_d = (terrain_quality_tier >= 1.5) ? 1600.0 : 320.0;
 			float puddle = 0.0;
 			if (flat_mask > 0.01 && cam_dist < puddle_max_d) {
 				float puddle_n = value_noise(v_world_pos.xz * 0.18 + vec2(3.1, 7.4));
@@ -1300,7 +1300,7 @@ void fragment() {
 			spec = mix(spec, 0.72, wet * puddle);
 		}
 		if (snow_amt > 0.002) {
-			if (terrain_quality_tier >= 1.5 || cam_dist < 280.0) {
+			if (terrain_quality_tier >= 1.5 || cam_dist < 600.0) {
 				float sn_sc = max(0.5, pbr_layer_scales[6]);
 				vec3 sn_alb = textureGrad(pbr_albedo_tex, vec3(wp.xz / sn_sc, 6.0), dpx_xz / sn_sc, dpy_xz / sn_sc).rgb;
 				vec4 sn_ormh = textureGrad(pbr_ormh_tex, vec3(wp.xz / sn_sc, 6.0), dpx_xz / sn_sc, dpy_xz / sn_sc);

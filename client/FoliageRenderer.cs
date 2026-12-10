@@ -110,6 +110,7 @@ public partial class FoliageRenderer : Node3D
         {
             var arch = _archetypes[i];
             arch.LeafMaterial.SetShaderParameter("backlight_strength", backlightStrength);
+            arch.ImpostorMaterial?.SetShaderParameter("backlight_strength", backlightStrength);
             arch.BucketLod0.Instance.CastShadow = lod0Shadow;
             arch.BucketLod0.Instance.VisibilityRangeEnd = Lod0MaxDistanceM + 8f;
             if (arch.BucketLod1 is not null) arch.BucketLod1.Instance.VisibilityRangeEnd = Lod1MaxDistanceM + 10f;
@@ -559,6 +560,7 @@ public partial class FoliageRenderer : Node3D
             impMat.SetShaderParameter("scale", impScale);
             impMat.SetShaderParameter("position_offset", new Vector3(0f, impOffsetY, 0f));
             impMat.SetShaderParameter("backlight", backlightCol);
+            impMat.SetShaderParameter("backlight_strength", _terrainQuality == TerrainQuality.Ultra ? 1.0f : 0.0f);
             impMat.SetShaderParameter("albedo_gain", 1.0f);
             impMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
             impMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);

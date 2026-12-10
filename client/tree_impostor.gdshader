@@ -13,6 +13,7 @@ uniform vec3 position_offset = vec3(0.0);
 uniform float alpha_scissor_threshold : hint_range(0.0, 1.0) = 0.45;
 uniform float albedo_gain : hint_range(0.5, 2.0) = 1.0;
 uniform vec3 backlight : source_color = vec3(0.42, 0.48, 0.18);
+uniform float backlight_strength = 0.0;
 uniform float roughness : hint_range(0.0, 1.0) = 0.64;
 uniform float specular : hint_range(0.0, 1.0) = 0.22;
 uniform vec3 ambient_wind_dir = vec3(0.85, 0.04, -0.52);
@@ -158,8 +159,8 @@ void fragment() {
 	NORMAL = normalize(normal);
 	AO = mix(0.58, 1.0, v_crown_y);
 	AO_LIGHT_AFFECT = 0.65;
-	// Distant impostors (>170m) omit Forward+ BACKLIGHT SSS pass for fill-rate savings
-	BACKLIGHT = vec3(0.0);
+	// Tiered leaf-impostor backlight (Ultra=1.0, High/Medium=0.0 for fill-rate savings)
+	BACKLIGHT = backlight * backlight_strength;
 	ROUGHNESS = roughness;
 	SPECULAR = specular;
 	ALPHA = color.a;
