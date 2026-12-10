@@ -32,7 +32,8 @@ namespace RustToDust.Core
         bool IsBuildingRoof,
         bool IsFlatRoofValid,
         bool IsInsideBuildingFootprint,
-        bool IsInsideSolidBuilding = false);
+        bool IsInsideSolidBuilding = false,
+        float BuildingTopY = float.NegativeInfinity);
 
     public delegate DropSurfaceSample DropSurfaceQuery(float x, float z, float footRadius, float referenceMaxY);
 
@@ -195,9 +196,42 @@ namespace RustToDust.Core
     public static class OrbitalDropKinematics
     {
         private const float MaxRetroAccel = 380f;
+        private const float HighAltitudeOpenAirAglM = 140.0f;
 
         public static OrbitalPodPreset GetPreset(OrbitalPodKind kind) =>
             kind == OrbitalPodKind.Contender ? OrbitalPodPreset.Contender : OrbitalPodPreset.Gear;
+
+        private static (float VxNext, float VzNext) ComputeFreefallSteerVelocity(
+            OrbitalPod pod,
+            in OrbitalPodPreset preset,
+            float dt)
+        {
+            if (preset.SteerAccel <= 0f)
+            {
+                return (pod.VelX, pod.VelZ);
+            }
+
+            Vector2 fwd = new(pod.LookForwardX, pod.LookForwardZ);
+            if (fwd.LengthSquared() < 1e-4f)
+            {
+                fwd = new Vector2(MathF.Sin(pod.Yaw), MathF.Cos(pod.Yaw));
+            }
+            else
+            {
+                fwd = Vector2.Normalize(fwd);
+            }
+            Vector2 right = new(-fwd.Y, fwd.X);
+            Vector2 wish = fwd * pod.SteerForwardCmd + right * pod.SteerRightCmd;
+            float wishLen = wish.Length();
+            if (wishLen > 1f)
+            {
+                wish /= wishLen;
+            }
+
+            float vxNext = pod.VelX + (wish.X * preset.SteerAccel - pod.VelX * preset.FreefallHorizDrag) * dt;
+            float vzNext = pod.VelZ + (wish.Y * preset.SteerAccel - pod.VelZ * preset.FreefallHorizDrag) * dt;
+            return (vxNext, vzNext);
+        }
 
         public static bool StepPod(
             OrbitalPod pod,
@@ -225,9 +259,46 @@ namespace RustToDust.Core
 
             pod.FlightTime += dt;
 
+            float terrainNow = terrain.SampleHeight(pod.X, pod.Z);
+            float hAglTerrain = pod.Y - terrainNow;
+
+            // High-altitude open-air fast-path: > 140m AGL clears all Sion buildings/valleys (~85m max roof delta)
+            // with zero Box3D tile residency loads, zero roof raycasts, and zero phantom lateral walls.
+            if (pod.Phase == OrbitalPodPhase.Freefall &&
+                hAglTerrain > HighAltitudeOpenAirAglM &&
+                dt <= 0.5f)
+            {
+                var (vxHigh, vzHigh) = ComputeFreefallSteerVelocity(pod, preset, dt);
+                float xHigh = Math.Clamp(pod.X + vxHigh * dt, -maxBound, maxBound);
+                float zHigh = Math.Clamp(pod.Z + vzHigh * dt, -maxBound, maxBound);
+                float kAirHigh = g / (preset.TerminalSpeed * preset.TerminalSpeed);
+                float ayHigh = -g - kAirHigh * pod.VelY * MathF.Abs(pod.VelY);
+                float vyHigh = pod.VelY + ayHigh * dt;
+                float speedFracHigh = Math.Clamp(MathF.Abs(vyHigh) / preset.TerminalSpeed, 0f, 1f);
+                pod.HeatGlow = MathF.Max(pod.HeatGlow * 0.96f, speedFracHigh * 0.85f);
+                pod.Scorch = MathF.Min(0.45f, pod.Scorch + speedFracHigh * 0.08f * dt);
+
+                float yHigh = pod.Y + vyHigh * dt;
+                float tiltXHigh = Math.Clamp(vzHigh * 0.008f, -0.22f, 0.22f);
+                float tiltZHigh = Math.Clamp(-vxHigh * 0.008f, -0.22f, 0.22f);
+                Quaternion qHigh = Quaternion.CreateFromYawPitchRoll(pod.Yaw, tiltXHigh, tiltZHigh);
+                pod.CurrRotX = qHigh.X;
+                pod.CurrRotY = qHigh.Y;
+                pod.CurrRotZ = qHigh.Z;
+                pod.CurrRotW = qHigh.W;
+
+                pod.X = xHigh;
+                pod.Z = zHigh;
+                pod.Y = yHigh;
+                pod.VelX = vxHigh;
+                pod.VelZ = vzHigh;
+                pod.VelY = vyHigh;
+                pod.LastAgl = MathF.Max(0f, pod.Y - terrain.SampleHeight(xHigh, zHigh));
+                return false;
+            }
+
             // 1. Surface & slope query
             DropSurfaceSample sampleNow = surfaceQuery(pod.X, pod.Z, preset.PodFootRadius, pod.Y + 1.0f);
-            float terrainNow = terrain.SampleHeight(pod.X, pod.Z);
             float surfaceNow = sampleNow.IsBuildingRoof
                 ? MathF.Max(terrainNow, sampleNow.SurfaceY)
                 : terrainNow;
@@ -244,25 +315,7 @@ namespace RustToDust.Core
 
             if (pod.Phase == OrbitalPodPhase.Freefall && preset.SteerAccel > 0f)
             {
-                Vector2 fwd = new(pod.LookForwardX, pod.LookForwardZ);
-                if (fwd.LengthSquared() < 1e-4f)
-                {
-                    fwd = new Vector2(MathF.Sin(pod.Yaw), MathF.Cos(pod.Yaw));
-                }
-                else
-                {
-                    fwd = Vector2.Normalize(fwd);
-                }
-                Vector2 right = new(-fwd.Y, fwd.X);
-                Vector2 wish = fwd * pod.SteerForwardCmd + right * pod.SteerRightCmd;
-                float wishLen = wish.Length();
-                if (wishLen > 1f)
-                {
-                    wish /= wishLen;
-                }
-
-                vxNext += (wish.X * preset.SteerAccel - pod.VelX * preset.FreefallHorizDrag) * dt;
-                vzNext += (wish.Y * preset.SteerAccel - pod.VelZ * preset.FreefallHorizDrag) * dt;
+                (vxNext, vzNext) = ComputeFreefallSteerVelocity(pod, preset, dt);
             }
             else
             {
@@ -517,12 +570,16 @@ namespace RustToDust.Core
                 return true;
             }
 
-            if (!sampleNow.IsInsideSolidBuilding && sampleNext.IsInsideSolidBuilding)
+            bool nextBelowRoofTop = !float.IsFinite(sampleNext.BuildingTopY)
+                || pod.Y <= sampleNext.BuildingTopY + 1.5f;
+
+            if (nextBelowRoofTop && !sampleNow.IsInsideSolidBuilding && sampleNext.IsInsideSolidBuilding)
             {
                 return true;
             }
 
-            if (!sampleNow.IsInsideBuildingFootprint &&
+            if (nextBelowRoofTop &&
+                !sampleNow.IsInsideBuildingFootprint &&
                 sampleNext.IsInsideBuildingFootprint &&
                 !sampleNext.IsBuildingRoof)
             {

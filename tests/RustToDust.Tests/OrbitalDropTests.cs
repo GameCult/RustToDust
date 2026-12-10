@@ -1666,5 +1666,164 @@ namespace RustToDust.Tests
                     $"Chassis corner {k} penetrated terrain: cornerY={wp.Y:F4} < ground={gh:F4} (clearance={clearance:F4}m)");
             }
         }
+
+        [Fact]
+        public void SionHighAltitude_CrossCityHorizontalSteer_ZeroInvisibleWallDrops_AndCleanTouchdown()
+        {
+            using var session = new ArenaSession(seed: 3201, ArenaMapKind.Sion, slot0Human: true);
+            var sion = session.State.SionMap;
+            Assert.NotNull(sion);
+
+            var trajectories = new (float StartX, float StartZ, float DirX, float DirZ)[]
+            {
+                (-220f, -180f, 0.78f, 0.625f),
+                (190f, -210f, -0.707f, 0.707f),
+                (20f, 220f, -0.25f, -0.968f),
+                (-160f, 160f, 0.85f, -0.526f),
+            };
+
+            float worstHorizDrop = 0f;
+            int highAltSurfaceQueries = 0;
+            int highAltTileLoads = 0;
+            int interiorTouchdowns = 0;
+
+            for (int idx = 0; idx < trajectories.Length; idx++)
+            {
+                var (sx, sz, dx, dz) = trajectories[idx];
+                float terrain0 = session.State.Terrain.SampleHeight(sx, sz);
+                var pod = new OrbitalPod
+                {
+                    PodId = 9950 + idx,
+                    PodKind = OrbitalPodKind.Contender,
+                    Phase = OrbitalPodPhase.Freefall,
+                    AllowFlatRoofLanding = false,
+                    X = sx,
+                    Y = terrain0 + 1250f,
+                    Z = sz,
+                    VelY = OrbitalPodPreset.GetContender(ArenaMapKind.Sion).InitialVelY,
+                    LookForwardX = dx,
+                    LookForwardZ = dz,
+                    SteerForwardCmd = 1f,
+                    Yaw = MathF.Atan2(dx, dz)
+                };
+
+                int residentAtStart = session.TileSync.ResidentBuildingTileCount;
+                float prevHorizSpeed = 0f;
+                bool hasEnteredBand = false;
+                bool landed = false;
+                DropSurfaceSample touchSample = default;
+
+                DropSurfaceSample CountingQuery(float qx, float qz, float r, float refMaxY)
+                {
+                    float tH = session.State.Terrain.SampleHeight(qx, qz);
+                    if (refMaxY - tH > 142.0f)
+                    {
+                        highAltSurfaceQueries++;
+                    }
+                    return session.QueryDropSurface(qx, qz, r, refMaxY);
+                }
+
+                for (int t = 0; t < 2400; t++)
+                {
+                    float aglBefore = pod.Y - session.State.Terrain.SampleHeight(pod.X, pod.Z);
+                    bool touched = OrbitalDropKinematics.StepPod(
+                        pod,
+                        ArenaSession.FixedDt,
+                        session.State.Terrain,
+                        CountingQuery,
+                        session.State.FindClearDropPoint,
+                        out _,
+                        out touchSample);
+
+                    if (aglBefore > 140.0f && session.TileSync.ResidentBuildingTileCount > residentAtStart)
+                    {
+                        highAltTileLoads += session.TileSync.ResidentBuildingTileCount - residentAtStart;
+                        residentAtStart = session.TileSync.ResidentBuildingTileCount;
+                    }
+
+                    float aglAfter = pod.Y - session.State.Terrain.SampleHeight(pod.X, pod.Z);
+                    float horizSpeed = MathF.Sqrt(pod.VelX * pod.VelX + pod.VelZ * pod.VelZ);
+                    if (aglAfter >= 400f && aglAfter <= 1200f)
+                    {
+                        if (hasEnteredBand)
+                        {
+                            float drop = prevHorizSpeed - horizSpeed;
+                            if (drop > worstHorizDrop)
+                            {
+                                worstHorizDrop = drop;
+                            }
+                        }
+                        prevHorizSpeed = horizSpeed;
+                        hasEnteredBand = true;
+                    }
+
+                    if (touched)
+                    {
+                        landed = true;
+                        break;
+                    }
+                }
+
+                Assert.True(landed, $"Trajectory {idx} failed to touch down within 2400 ticks.");
+                Assert.True(pod.TouchdownSpeed < 4.5f, $"Trajectory {idx} touchdown too fast: {pod.TouchdownSpeed:F2}m/s");
+                if (touchSample.IsInsideSolidBuilding ||
+                    session.State.IsSolidBuildingAtXz(pod.X, pod.Z, 0.5f))
+                {
+                    interiorTouchdowns++;
+                }
+            }
+
+            // Also verify direct over-building IsBlockedHorizontalMove gating when pod is above BuildingTopY
+            // inside the 85..140m AGL surfaceQuery window (outside the < 55m roof-deflection magnet).
+            SionBuildingAabb? midRiseBldg = null;
+            for (int i = 0; i < sion!.Buildings.Count; i++)
+            {
+                var cand = sion.Buildings[i];
+                float h = cand.RoofY - session.State.Terrain.SampleHeight(cand.CenterX, cand.CenterZ);
+                if (h >= 30f && h <= 70f && cand.HalfX >= 4f && cand.HalfZ >= 4f)
+                {
+                    midRiseBldg = cand;
+                    break;
+                }
+            }
+            Assert.NotNull(midRiseBldg);
+            var abovePod = new OrbitalPod
+            {
+                PodId = 9999,
+                PodKind = OrbitalPodKind.Contender,
+                Phase = OrbitalPodPhase.Freefall,
+                AllowFlatRoofLanding = false,
+                X = midRiseBldg!.Value.CenterX - midRiseBldg.Value.HalfX - 0.8f,
+                Y = midRiseBldg.Value.RoofY + 60f,
+                Z = midRiseBldg.Value.CenterZ,
+                VelX = 45f,
+                VelY = -30f,
+                LookForwardX = 1f,
+                LookForwardZ = 0f,
+                SteerForwardCmd = 1f,
+                Yaw = MathF.PI * 0.5f
+            };
+            float speedBeforeWallCheck = abovePod.VelX;
+            OrbitalDropKinematics.StepPod(
+                abovePod,
+                ArenaSession.FixedDt,
+                session.State.Terrain,
+                session.QueryDropSurface,
+                session.State.FindClearDropPoint,
+                out _,
+                out _);
+            Assert.True(abovePod.VelX >= speedBeforeWallCheck - 0.5f,
+                $"Pod 60m above building roof stalled horizontally: {speedBeforeWallCheck:F2} -> {abovePod.VelX:F2}");
+
+            Assert.True(worstHorizDrop < 1.0f,
+                $"Observed horizontal speed drop in 400..1200m AGL band: {worstHorizDrop:F3}m/s");
+            Assert.Equal(0, highAltSurfaceQueries);
+            Assert.Equal(0, highAltTileLoads);
+            Assert.Equal(0, interiorTouchdowns);
+
+            _output.WriteLine(
+                $"Sion high-alt drop steer (400..1200m): trajectories={trajectories.Length}, worstHorizDrop={worstHorizDrop:F4}m/s, " +
+                $"highAltQueries={highAltSurfaceQueries}, highAltTileLoads={highAltTileLoads}, interiorTouchdowns={interiorTouchdowns}");
+        }
     }
 }

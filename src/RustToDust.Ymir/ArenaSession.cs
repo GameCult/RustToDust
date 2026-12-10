@@ -1684,22 +1684,36 @@ namespace RustToDust.Ymir
             {
                 bool centerOverBuilding;
                 bool isOverpassDeck = false;
-                float queryRoofY;
+                float queryRoofY = terrainY;
                 if (state.SionCity is { } sionCity)
                 {
-                    centerOverBuilding = sionCity.TryGetActiveRoofAt(x, z, 0f, out _, out queryRoofY, out isOverpassDeck);
+                    centerOverBuilding = sionCity.TryGetActiveRoofAt(x, z, 0f, out _, out float activeRoofY, out isOverpassDeck);
+                    if (centerOverBuilding)
+                    {
+                        queryRoofY = activeRoofY;
+                    }
                 }
                 else
                 {
                     centerOverBuilding = sionMap.TryGetBuildingAt(x, z, 0f, out var cb);
-                    queryRoofY = cb.RoofY;
+                    if (centerOverBuilding)
+                    {
+                        queryRoofY = cb.RoofY;
+                    }
                 }
                 bool lateralWallOverlap = centerOverBuilding || state.IsSolidBuildingAtXz(x, z, footRadius);
-                if (!centerOverBuilding && lateralWallOverlap && state.SionCity is { } sc &&
-                    sc.TryGetActiveRoofAt(x, z, footRadius, out _, out float nearRoofY, out bool nearOverpass))
+                if (!centerOverBuilding && lateralWallOverlap)
                 {
-                    queryRoofY = nearRoofY;
-                    isOverpassDeck |= nearOverpass;
+                    if (state.SionCity is { } sc &&
+                        sc.TryGetActiveRoofAt(x, z, footRadius, out _, out float nearRoofY, out bool nearOverpass))
+                    {
+                        queryRoofY = nearRoofY;
+                        isOverpassDeck |= nearOverpass;
+                    }
+                    else if (sionMap.TryGetBuildingAt(x, z, footRadius, out var fb))
+                    {
+                        queryRoofY = fb.RoofY;
+                    }
                 }
 
                 if (!lateralWallOverlap)
@@ -1736,7 +1750,8 @@ namespace RustToDust.Ymir
                                     IsBuildingRoof: false,
                                     IsFlatRoofValid: false,
                                     IsInsideBuildingFootprint: true,
-                                    IsInsideSolidBuilding: isInsideSolid);
+                                    IsInsideSolidBuilding: isInsideSolid,
+                                    BuildingTopY: MathF.Max(queryRoofY, roofY));
                             }
 
                             Vector3 roofNorm = new(centerHit.Normal.X, centerHit.Normal.Y, centerHit.Normal.Z);
@@ -1744,7 +1759,7 @@ namespace RustToDust.Ymir
                             else roofNorm = Vector3.Normalize(roofNorm);
 
                             bool flatValid = false;
-                            if (roofNorm.Y >= 0.90f)
+                            if (roofNorm.Y >= 0.90f && referenceMaxY <= roofY + 85.0f)
                             {
                                 flatValid = true;
                                 float r = MathF.Max(0.8f, footRadius);
@@ -1781,7 +1796,8 @@ namespace RustToDust.Ymir
                                 IsBuildingRoof: true,
                                 IsFlatRoofValid: flatValid,
                                 IsInsideBuildingFootprint: true,
-                                IsInsideSolidBuilding: isInsideSolid);
+                                IsInsideSolidBuilding: isInsideSolid,
+                                BuildingTopY: MathF.Max(terrainY, roofY));
                         }
                     }
 
@@ -1791,7 +1807,8 @@ namespace RustToDust.Ymir
                         IsBuildingRoof: false,
                         IsFlatRoofValid: false,
                         IsInsideBuildingFootprint: lateralWallOverlap,
-                        IsInsideSolidBuilding: false);
+                        IsInsideSolidBuilding: false,
+                        BuildingTopY: MathF.Max(terrainY, queryRoofY));
                 }
             }
 

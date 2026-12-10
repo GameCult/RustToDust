@@ -2816,6 +2816,20 @@ namespace RustToDust.Core
                     bHalfZ = centerBldg.HalfZ;
                 }
 
+                if (!centerOverBuilding && lateralWallOverlap)
+                {
+                    if (SionCity is not null && SionCity.TryGetActiveRoofAt(x, z, footRadius, out _, out float nearRoofY))
+                    {
+                        refRoofY = nearRoofY;
+                    }
+                    else if (SionMap.TryGetBuildingAt(x, z, footRadius, out var nearFb))
+                    {
+                        refRoofY = nearFb.RoofY;
+                    }
+                }
+
+                float buildingTopY = float.IsFinite(refRoofY) ? MathF.Max(terrainY, refRoofY) : terrainY;
+
                 if (centerOverBuilding && refRoofY > terrainY + 0.25f && refRoofY <= referenceMaxY)
                 {
                     bool flat = isOverpassDeck ||
@@ -2826,7 +2840,8 @@ namespace RustToDust.Core
                         IsBuildingRoof: true,
                         IsFlatRoofValid: flat,
                         IsInsideBuildingFootprint: true,
-                        IsInsideSolidBuilding: refRoofY > referenceMaxY - 0.5f);
+                        IsInsideSolidBuilding: refRoofY > referenceMaxY - 0.5f,
+                        BuildingTopY: buildingTopY);
                 }
 
                 bool isInsideSolid = centerOverBuilding
@@ -2839,7 +2854,8 @@ namespace RustToDust.Core
                     IsBuildingRoof: false,
                     IsFlatRoofValid: false,
                     IsInsideBuildingFootprint: lateralWallOverlap,
-                    IsInsideSolidBuilding: isInsideSolid);
+                    IsInsideSolidBuilding: isInsideSolid,
+                    BuildingTopY: buildingTopY);
             }
 
             if (ArenaCoverBoxes.Count > 0)
@@ -2858,7 +2874,8 @@ namespace RustToDust.Core
                                 Vector3.UnitY,
                                 IsBuildingRoof: false,
                                 IsFlatRoofValid: false,
-                                IsInsideBuildingFootprint: true);
+                                IsInsideBuildingFootprint: true,
+                                BuildingTopY: MathF.Max(terrainY, topY));
                         }
                     }
                 }
