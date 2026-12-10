@@ -1029,5 +1029,54 @@ namespace RustToDust.Tests
             Assert.DoesNotContain("pal_id <= 8)", shaderSrc, StringComparison.Ordinal);
             Assert.DoesNotContain("pow(", shaderSrc, StringComparison.Ordinal);
         }
+
+        [Fact]
+        public void SionMapLoader_SharesBaseDemIntoCityCatalog_ZeroDuplicateEnsureRead()
+        {
+            var sion = SionMapLoader.Load();
+            var catalog = sion.CityCatalog!;
+            Assert.NotNull(catalog);
+            Assert.True(catalog.HasLoadedBaseDem);
+            Assert.True(catalog.SharesBaseDemWith(sion.BaseDem));
+
+            var freshCatalog = SionCityCatalog.Load(sion.DirectoryPath);
+            Assert.False(freshCatalog.HasLoadedBaseDem);
+
+            // Pick a sloped WallBay segment and verify shared DEM matches standalone DEM bit-for-bit.
+            WallBaySegment targetSeg = default;
+            bool found = false;
+            for (int bi = 0; bi < catalog.Buildings.Count && !found; bi++)
+            {
+                var b = catalog.Buildings[bi];
+                var zones = catalog.GetZonesForBuilding(b.BuildingId);
+                for (int zi = 0; zi < zones.Length && !found; zi++)
+                {
+                    if (zones[zi].Kind != CgaZoneKind.WallBay) continue;
+                    if (!catalog.TryGetConstructiveZoneData(b.BuildingId, zi, out var zd)) continue;
+                    for (int si = 0; si < zd.Segments.Length; si++)
+                    {
+                        ref readonly var s = ref zd.Segments[si];
+                        if (catalog.GetSegmentVisYBot(in s) > s.YBot + 0.25f)
+                        {
+                            targetSeg = s;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            Assert.True(found);
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            float sharedVis = catalog.GetSegmentVisYBot(in targetSeg);
+            sw.Stop();
+            float standaloneVis = freshCatalog.GetSegmentVisYBot(in targetSeg);
+
+            Assert.True(freshCatalog.HasLoadedBaseDem);
+            Assert.False(freshCatalog.SharesBaseDemWith(sion.BaseDem));
+            Assert.Equal(standaloneVis, sharedVis);
+            Assert.True(sw.Elapsed.TotalMilliseconds < 1.0,
+                $"Shared BaseDem GetSegmentVisYBot should be <1ms (0 file I/O), got {sw.Elapsed.TotalMilliseconds:F3}ms");
+        }
     }
 }

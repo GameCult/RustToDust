@@ -120,6 +120,7 @@ namespace RustToDust.Core
             OuterMaskPath = outerMaskPath;
             _buildings = buildings;
             CityCatalog = cityCatalog;
+            cityCatalog?.AttachSharedBaseDem(baseDem, metadata.GridRes, metadata.SizeMeters, baseDemMinY, baseDemScale);
             Trees = trees ?? SionTreeCatalog.Empty;
             Streets = streets ?? SionStreetCatalog.Empty;
             Tracks = tracks ?? SionTrackCatalog.Empty;
