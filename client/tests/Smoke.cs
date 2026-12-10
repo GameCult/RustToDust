@@ -2735,45 +2735,112 @@ public partial class Smoke : Node
             _main.SetPhysicsProcess(false);
             var playerSion = sionState.Contenders[0];
             var savedCamXform = _main.Camera.GlobalTransform;
-            var camOrigin = savedCamXform.Origin;
             bool testedOcclusion = false;
-            for (int dirIdx = 0; dirIdx < 24; dirIdx++)
+
+            bool TryTestOcclusionFrom(Vector3 probeOrigin)
             {
-                float ang = dirIdx * (MathF.Tau / 24f);
-                float dx = MathF.Cos(ang);
-                float dz = MathF.Sin(ang);
-                var rayDelta = new System.Numerics.Vector3(dx * 120f, 0f, dz * 120f);
-                var wallHit = _main.Session.CastStaticWorldRayClosest(
-                    new System.Numerics.Vector3(camOrigin.X, playerSion.Y + 2.2f, camOrigin.Z),
-                    rayDelta);
-                if (!wallHit.Hit)
+                for (int dirIdx = 0; dirIdx < 24; dirIdx++)
                 {
-                    continue;
+                    float ang = dirIdx * (MathF.Tau / 24f);
+                    float dx = MathF.Cos(ang);
+                    float dz = MathF.Sin(ang);
+                    var rayDelta = new System.Numerics.Vector3(dx * 120f, 0f, dz * 120f);
+                    var wallHit = _main.Session.CastStaticWorldRayClosest(
+                        new System.Numerics.Vector3(probeOrigin.X, playerSion.Y + 2.2f, probeOrigin.Z),
+                        rayDelta);
+                    if (!wallHit.Hit)
+                    {
+                        continue;
+                    }
+                    float wallDist = wallHit.Fraction * 120f;
+                    if (wallDist < 8f || wallDist > 90f)
+                    {
+                        continue;
+                    }
+                    float dropDist = wallDist + 8f;
+                    float dropX = probeOrigin.X + dx * dropDist;
+                    float dropZ = probeOrigin.Z + dz * dropDist;
+                    float playerDistSq = (dropX - playerSion.X) * (dropX - playerSion.X) + (dropZ - playerSion.Z) * (dropZ - playerSion.Z);
+                    if (playerDistSq > 145f * 145f)
+                    {
+                        continue;
+                    }
+                    bool hasForwardDrop = false;
+                    for (int gdIdx = 0; gdIdx < sionState.GroundDrops.Count; gdIdx++)
+                    {
+                        var gd = sionState.GroundDrops[gdIdx];
+                        if (gd.PickedUp || !gd.HasPayload)
+                        {
+                            continue;
+                        }
+                        float gdx = gd.X - probeOrigin.X;
+                        float gdz = gd.Z - probeOrigin.Z;
+                        float gdSq = gdx * gdx + gdz * gdz;
+                        if (gdSq <= 165f * 165f && gdSq > 0.01f)
+                        {
+                            float invGd = 1f / MathF.Sqrt(gdSq);
+                            if ((gdx * dx + gdz * dz) * invGd > 0.35f)
+                            {
+                                hasForwardDrop = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (hasForwardDrop)
+                    {
+                        continue;
+                    }
+
+                    float dropAnchorY = sionState.Terrain.SampleHeight(dropX, dropZ) + 0.65f;
+                    var occludedDrop = new GroundDrop(96999, dropX, dropZ, null, Catalog.TouringPlasma, isContested: true);
+                    sionState.GroundDrops.Add(occludedDrop);
+                    _main.Camera.LookAt(new Vector3(dropX, dropAnchorY, dropZ), Vector3.Up);
+                    _main.Hud.Sync(_main.Session);
+                    Check(_main.Hud.LastDropBracketCount == 0 && !_main.Hud.LastHoveredDropInspectVisible,
+                        $"Expected Sion building wall at {wallDist:F1}m to occlude hovered contested drop at {dropDist:F1}m, got brackets={_main.Hud.LastDropBracketCount} hover={_main.Hud.LastHoveredDropInspectVisible}");
+                    sionState.GroundDrops.RemoveAt(sionState.GroundDrops.Count - 1);
+                    return true;
                 }
-                float wallDist = wallHit.Fraction * 120f;
-                if (wallDist < 8f || wallDist > 90f)
-                {
-                    continue;
-                }
-                float dropDist = wallDist + 8f;
-                float dropX = camOrigin.X + dx * dropDist;
-                float dropZ = camOrigin.Z + dz * dropDist;
-                float playerDistSq = (dropX - playerSion.X) * (dropX - playerSion.X) + (dropZ - playerSion.Z) * (dropZ - playerSion.Z);
-                if (playerDistSq > 145f * 145f)
-                {
-                    continue;
-                }
-                float dropAnchorY = sionState.Terrain.SampleHeight(dropX, dropZ) + 0.65f;
-                var occludedDrop = new GroundDrop(96999, dropX, dropZ, null, Catalog.TouringPlasma, isContested: true);
-                sionState.GroundDrops.Add(occludedDrop);
-                _main.Camera.LookAt(new Vector3(dropX, dropAnchorY, dropZ), Vector3.Up);
-                _main.Hud.Sync(_main.Session);
-                Check(_main.Hud.LastDropBracketCount == 0 && !_main.Hud.LastHoveredDropInspectVisible,
-                    $"Expected Sion building wall at {wallDist:F1}m to occlude hovered contested drop at {dropDist:F1}m, got brackets={_main.Hud.LastDropBracketCount} hover={_main.Hud.LastHoveredDropInspectVisible}");
-                sionState.GroundDrops.RemoveAt(sionState.GroundDrops.Count - 1);
-                testedOcclusion = true;
-                break;
+                return false;
             }
+
+            testedOcclusion = TryTestOcclusionFrom(savedCamXform.Origin);
+            if (!testedOcclusion && _main.Session is LocalArenaSession localSionSession)
+            {
+                float savedPx = playerSion.X;
+                float savedPz = playerSion.Z;
+                float savedPyaw = playerSion.Yaw;
+                try
+                {
+                    var probeSeeds = new List<(float X, float Z)> { (-60f, 360f) };
+                    if (sionState.SionMap is not null)
+                    {
+                        var buildings = sionState.SionMap.Buildings;
+                        for (int bIdx = 0; bIdx < buildings.Count && probeSeeds.Count < 16; bIdx += Math.Max(1, buildings.Count / 64))
+                        {
+                            var b = buildings[bIdx];
+                            if (MathF.Abs(b.CenterX) <= 450f && MathF.Abs(b.CenterZ) <= 450f && (b.RoofY - b.GroundY) >= 8f)
+                            {
+                                probeSeeds.Add((b.CenterX - b.HalfX - 18f, b.CenterZ));
+                            }
+                        }
+                    }
+
+                    for (int pIdx = 0; pIdx < probeSeeds.Count && !testedOcclusion; pIdx++)
+                    {
+                        var (px, pz) = sionState.FindClearDropPoint(probeSeeds[pIdx].X, probeSeeds[pIdx].Z, 5f);
+                        localSionSession.Inner.SetContenderPose(playerSion.Id, px, pz, savedPyaw);
+                        var probeOrigin = new Vector3(px, playerSion.Y + 2.2f, pz);
+                        _main.Camera.GlobalPosition = probeOrigin;
+                        testedOcclusion = TryTestOcclusionFrom(probeOrigin);
+                    }
+                }
+                finally
+                {
+                    localSionSession.Inner.SetContenderPose(playerSion.Id, savedPx, savedPz, savedPyaw);
+                }
+            }
+
             _main.Camera.GlobalTransform = savedCamXform;
             _main.SetPhysicsProcess(true);
             Check(testedOcclusion, "Expected to locate a Sion static building wall for drop LOS occlusion verification");
@@ -3832,7 +3899,7 @@ public partial class Smoke : Node
         Check(sawGearEarlyTouchdown, $"Expected >= 30 Wave 0 gear drops on ground while player still in pod (drops={session.ViewState.GroundDrops.Count}, inPod={player.IsInDropPod})");
         Check(sawRetroBurn, "Expected local player pod to enter RetroBurn phase");
         Check(sawWideDropFov, $"Expected wide drop-camera FOV >= 80 deg during Freefall, peak offset={_main.CameraJuice.FovOffsetDeg:F2}");
-        Check(touchdownTick > 1000 && touchdownTick < 2000, $"Expected Sion 1620m player pod touchdown in (1000, 2000) ticks, got {touchdownTick}");
+        Check(touchdownTick > 720 && touchdownTick < 1140, $"Expected Sion 1080m player pod touchdown in (720, 1140) ticks, got {touchdownTick}");
         Check(debrisAtTouchdown >= 4, $"Expected >= 4 blown-off petals in DebrisSystem on touchdown, got {debrisAtTouchdown}");
         Check(VehicleVisualInstance.PerfMaterialDupCount == 0, $"Expected 0 material duplicates during orbital drop, got {VehicleVisualInstance.PerfMaterialDupCount}");
 
