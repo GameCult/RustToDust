@@ -2309,9 +2309,7 @@ namespace RustToDust.Ymir
                 if (cliffHoriz.LengthSquared() > 1e-4f)
                 {
                     cliffHoriz = Vector3.Normalize(cliffHoriz);
-                    float intoCliff = scrambleActive
-                        ? Vector3.Dot(effectiveDriveFwd * driveSign, cliffHoriz)
-                        : Vector3.Dot(effectiveDriveFwd, cliffHoriz);
+                    float intoCliff = Vector3.Dot(effectiveDriveFwd * driveSign, cliffHoriz);
                     if (intoCliff < 0f &&
                         !(MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold &&
                           IsShortClimbableLipAhead(

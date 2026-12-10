@@ -2015,7 +2015,7 @@ public static class ConstructiveGeometryKernel
                     }
                     else
                     {
-                        bool fullRectInside = clippedArea >= cellArea * 0.985f &&
+                        bool fullRectInside = clippedArea >= cellArea * 0.998f &&
                             IsBoxInsideFootprintAndCell(new Vector2(x0, z0), Vector2.UnitX, Vector2.UnitY, cellX, cellZ, x0, z0, x1, z1, slabGeom);
                         if (!fullRectInside)
                         {
@@ -2041,28 +2041,17 @@ public static class ConstructiveGeometryKernel
                 Vector3 originRibU = new Vector3(originXZ.X, ribY, originXZ.Z) + axisW * (0.5f * (sizeW - ribW));
                 Vector3 originRibW = new Vector3(originXZ.X, ribY, originXZ.Z) + axisU * (0.5f * (sizeU - ribW));
 
-                // Verify both joist ribs also lie strictly inside the polygon footprint (guards concave L/V notches)
+                // Verify both joist ribs using the exact same polygon footprint + area + boundary check
                 bool ribUOk = true;
                 bool ribWOk = true;
                 if (clipToGeom)
                 {
-                    Vector2 ribU0 = new Vector2(originRibU.X, originRibU.Z);
-                    Vector2 ribU1 = ribU0 + new Vector2(axisU.X, axisU.Z) * sizeU;
-                    Vector2 ribU2 = ribU1 + new Vector2(axisW.X, axisW.Z) * ribW;
-                    Vector2 ribU3 = ribU0 + new Vector2(axisW.X, axisW.Z) * ribW;
-                    ribUOk = slabGeom!.ContainsPointXZ(ribU0.X, ribU0.Y, 0.015f) &&
-                             slabGeom.ContainsPointXZ(ribU1.X, ribU1.Y, 0.015f) &&
-                             slabGeom.ContainsPointXZ(ribU2.X, ribU2.Y, 0.015f) &&
-                             slabGeom.ContainsPointXZ(ribU3.X, ribU3.Y, 0.015f);
-
-                    Vector2 ribW0 = new Vector2(originRibW.X, originRibW.Z);
-                    Vector2 ribW1 = ribW0 + new Vector2(axisU.X, axisU.Z) * ribW;
-                    Vector2 ribW2 = ribW1 + new Vector2(axisW.X, axisW.Z) * sizeW;
-                    Vector2 ribW3 = ribW0 + new Vector2(axisW.X, axisW.Z) * sizeW;
-                    ribWOk = slabGeom.ContainsPointXZ(ribW0.X, ribW0.Y, 0.015f) &&
-                             slabGeom.ContainsPointXZ(ribW1.X, ribW1.Y, 0.015f) &&
-                             slabGeom.ContainsPointXZ(ribW2.X, ribW2.Y, 0.015f) &&
-                             slabGeom.ContainsPointXZ(ribW3.X, ribW3.Y, 0.015f);
+                    Vector2 u2 = new(axisU.X, axisU.Z);
+                    Vector2 w2 = new(axisW.X, axisW.Z);
+                    ribUOk = IsBoxInsideFootprintAndCell(
+                        new Vector2(originRibU.X, originRibU.Z), u2, w2, sizeU, ribW, x0, z0, x1, z1, slabGeom!);
+                    ribWOk = IsBoxInsideFootprintAndCell(
+                        new Vector2(originRibW.X, originRibW.Z), u2, w2, ribW, sizeW, x0, z0, x1, z1, slabGeom!);
                 }
 
                 // 0..8: Upper plate
@@ -2105,7 +2094,7 @@ public static class ConstructiveGeometryKernel
         FloorSlabZoneGeometry geom)
     {
         const float RectTol = 1e-3f;
-        const float GeomTol = 0.01f;
+        const float GeomTol = 0.010f;
         Vector2 p00 = o2;
         Vector2 p10 = o2 + u2 * su;
         Vector2 p11 = p10 + w2 * sw;
@@ -2120,19 +2109,105 @@ public static class ConstructiveGeometryKernel
             return false;
         }
 
-        for (int iu = 0; iu <= 4; iu++)
+        Vector2 mid0 = 0.5f * (p00 + p10);
+        Vector2 mid1 = 0.5f * (p10 + p11);
+        Vector2 mid2 = 0.5f * (p11 + p01);
+        Vector2 mid3 = 0.5f * (p01 + p00);
+        Vector2 ctr = 0.5f * (p00 + p11);
+        if (!geom.ContainsPointXZ(p00.X, p00.Y, GeomTol) ||
+            !geom.ContainsPointXZ(p10.X, p10.Y, GeomTol) ||
+            !geom.ContainsPointXZ(p11.X, p11.Y, GeomTol) ||
+            !geom.ContainsPointXZ(p01.X, p01.Y, GeomTol) ||
+            !geom.ContainsPointXZ(mid0.X, mid0.Y, GeomTol) ||
+            !geom.ContainsPointXZ(mid1.X, mid1.Y, GeomTol) ||
+            !geom.ContainsPointXZ(mid2.X, mid2.Y, GeomTol) ||
+            !geom.ContainsPointXZ(mid3.X, mid3.Y, GeomTol) ||
+            !geom.ContainsPointXZ(ctr.X, ctr.Y, GeomTol))
         {
-            float fu = iu * 0.25f * su;
-            for (int iw = 0; iw <= 4; iw++)
+            return false;
+        }
+
+        float rectArea = su * sw;
+        if (rectArea <= 1e-6f)
+        {
+            return false;
+        }
+
+        Span<Vector2> poly = stackalloc Vector2[8];
+        Span<bool> ext = stackalloc bool[8];
+        float coveredArea = 0f;
+        var tris = geom.TopTris;
+        for (int ti = 0; ti < tris.Length; ti++)
+        {
+            ref readonly var t = ref tris[ti];
+            Vector2 d0 = new Vector2(t.X0, t.Z0) - o2;
+            Vector2 d1 = new Vector2(t.X1, t.Z1) - o2;
+            Vector2 d2 = new Vector2(t.X2, t.Z2) - o2;
+            Vector2 l0 = new(Vector2.Dot(d0, u2), Vector2.Dot(d0, w2));
+            Vector2 l1 = new(Vector2.Dot(d1, u2), Vector2.Dot(d1, w2));
+            Vector2 l2 = new(Vector2.Dot(d2, u2), Vector2.Dot(d2, w2));
+
+            var localTri = new FloorSlabTopTri(l0.X, l0.Y, l1.X, l1.Y, l2.X, l2.Y, t.BoundaryEdgeMask);
+            int n = ClipTopTriToRectXZ(in localTri, 0f, 0f, su, sw, poly, ext);
+            if (n >= 3)
             {
-                Vector2 sample = o2 + u2 * fu + w2 * (iw * 0.25f * sw);
-                if (!geom.ContainsPointXZ(sample.X, sample.Y, GeomTol))
-                {
-                    return false;
-                }
+                coveredArea += MathF.Abs(SignedAreaXZ(poly.Slice(0, n)));
+            }
+
+            if (EdgeCrossesIntoVoid(l0, l1, l2, o2, u2, w2, su, sw, geom) ||
+                EdgeCrossesIntoVoid(l1, l2, l0, o2, u2, w2, su, sw, geom) ||
+                EdgeCrossesIntoVoid(l2, l0, l1, o2, u2, w2, su, sw, geom))
+            {
+                return false;
             }
         }
-        return true;
+
+        float allowedVoid = MathF.Min(5e-4f, rectArea * 0.002f);
+        return rectArea - coveredArea <= allowedVoid;
+
+        static bool EdgeCrossesIntoVoid(
+            Vector2 a, Vector2 b, Vector2 opp,
+            Vector2 boxO, Vector2 boxU, Vector2 boxW, float boxSu, float boxSw,
+            FloorSlabZoneGeometry slabGeom)
+        {
+            Vector2 seg = b - a;
+            float lenSq = seg.LengthSquared();
+            if (lenSq < 1e-8f) return false;
+
+            float tMin = 0f, tMax = 1f;
+            if (!SlabClip1D(a.X, seg.X, 0f, boxSu, ref tMin, ref tMax) ||
+                !SlabClip1D(a.Y, seg.Y, 0f, boxSw, ref tMin, ref tMax))
+            {
+                return false;
+            }
+            if ((tMax - tMin) * MathF.Sqrt(lenSq) < 1e-3f)
+            {
+                return false;
+            }
+
+            Vector2 outN = new(-seg.Y, seg.X);
+            if (Vector2.Dot(outN, opp - a) > 0f) outN = -outN;
+            float nLen = outN.Length();
+            if (nLen < 1e-6f) return false;
+            outN /= nLen;
+
+            Vector2 clipMid = a + seg * (0.5f * (tMin + tMax));
+            ReadOnlySpan<float> stepDists = stackalloc float[] { 0.008f, 0.020f, 0.050f };
+            for (int di = 0; di < stepDists.Length; di++)
+            {
+                Vector2 probeLocal = clipMid + outN * stepDists[di];
+                if (probeLocal.X >= 0f && probeLocal.X <= boxSu &&
+                    probeLocal.Y >= 0f && probeLocal.Y <= boxSw)
+                {
+                    Vector2 probeWorld = boxO + boxU * probeLocal.X + boxW * probeLocal.Y;
+                    if (!slabGeom.ContainsPointXZ(probeWorld.X, probeWorld.Y, GeomTol))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
     }
 
     private static bool TryFitInscribedCellObb(

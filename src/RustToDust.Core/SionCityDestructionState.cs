@@ -2980,7 +2980,11 @@ namespace RustToDust.Core
             int ix = Math.Clamp((int)MathF.Floor((x - qMin.X) / cellX), 0, 2);
             int iz = Math.Clamp((int)MathF.Floor((z - qMin.Z) / cellZ), 0, 2);
             int subIdx = iz * 3 + ix;
-            return qCell.IsMissing(subIdx) && qCell.IsMissing(9 + subIdx);
+            Span<ConstructiveObb> quadBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
+            ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, slabGeom, q, quadBoxes);
+            bool upperOpen = !quadBoxes[subIdx].IsValid || qCell.IsMissing(subIdx);
+            bool lowerOpen = !quadBoxes[9 + subIdx].IsValid || qCell.IsMissing(9 + subIdx);
+            return upperOpen && lowerOpen;
         }
 
         private bool IsPointOverWallBaySegmentPrism(ushort buildingId, int zoneIndex, float x, float z, float pad)

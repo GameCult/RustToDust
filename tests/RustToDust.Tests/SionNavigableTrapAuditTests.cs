@@ -1816,5 +1816,29 @@ namespace RustToDust.Tests
                 }
             }
         }
+
+        [Theory]
+        [InlineData("anvil")]
+        [InlineData("jackal")]
+        public void GroundDrive_PlainReverseDownSteepBank_DoesNotTriggerCliffLockout(string chassisId)
+        {
+            Assert.True(Catalog.TryGetChassisSpecOrExemplar(chassisId, out var spec));
+            // ~45 deg upward bank in +Z (z >= -4 rises 1:1 -> ny = 0.707 < NormalGroundDriveCliffGuardNy 0.85f)
+            var bank = BuildSyntheticHeightmap(120f, 241, (_, z) => z <= -4f ? 0f : MathF.Min(16f, z + 4f));
+            var (w, b, c, ws) = SpawnContenderOnSyntheticWorld(spec, bank, 0f, 0f, yawRad: 0f);
+            using (w)
+            {
+                var state = WrapSingleContenderState(c, bank.Terrain);
+                // Plain S reverse without Space while facing uphill on ~45 deg bank
+                for (int t = 0; t < 150; t++)
+                {
+                    StepSyntheticContender(state, c, w, b, bank.Terrain, ws,
+                        new PlayerInput(-1f, 0f, 0f, 60f, false, false, Brake: false, VerticalThrottle: 0f),
+                        injectHeat: false);
+                }
+                Assert.True(c.Z < -3.0f,
+                    $"Expected {chassisId} facing uphill on ~45 deg bank to reverse cleanly downhill with plain S, ended at Z={c.Z:F2}");
+            }
+        }
     }
 }
