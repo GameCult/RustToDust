@@ -591,8 +591,11 @@ void main() {
     float stepScale = 10.0 / max(float(maxSteps), 1.0);
     int stepCap = maxSteps;
     int iterCap = maxIter;
+    float lastSmokeSelfT = 1.0;
+    bool hasSmokeSelfT = false;
+    int denseSelfSteps = 0;
 
-    while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.03 && steps < stepCap && iter < iterCap) {
+    while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.04 && steps < stepCap && iter < iterCap) {
         // Empty-space jump directly to nextIdx's t0 whenever no emitter is currently active
         if (activeMask == 0u) {
             float minNext = hitT0[nextIdx];
@@ -717,7 +720,7 @@ void main() {
                         shock = clamp(flowSample.a, 0.0, 1.5);
                         float curlW = coneWidth * 0.154;
                         float curlLod = exp(-4.934802 * curlW * curlW);
-                        stepCurl = (curlLod < 0.04)
+                        stepCurl = (curlLod < 0.06)
                             ? vec3(0.0)
                             : aetheriaFlow(worldPos - flowSample.rgb * 0.20, 11.0, 0.68, elapsed) * curlLod;
                         hasFlow = true;
@@ -801,7 +804,15 @@ void main() {
                     vec3 sunlitEdgeTint = mix(albedo, albedo * 1.35 + vec3(0.045, 0.040, 0.036), sootContour * smoothstep(0.10, 0.78, max(0.0, sunAlignment) + phase));
                     float vaporEdgeFade = smoothstep(0.0, 0.08, rawDens);
                     vec3 skyBounce = max(0.0, localUpOrRadial.y) * 0.08 * ambRad;
-                    float smokeSelfT = (rawDens > 0.015) ? evalMboitTransmittance(worldPos) : 1.0;
+                    float smokeSelfT = 1.0;
+                    if (rawDens > 0.015) {
+                        if (!hasSmokeSelfT || u_frame.qualityParams.x > 10u || (denseSelfSteps & 1) == 0) {
+                            lastSmokeSelfT = evalMboitTransmittance(worldPos);
+                            hasSmokeSelfT = true;
+                        }
+                        denseSelfSteps++;
+                        smokeSelfT = lastSmokeSelfT;
+                    }
                     float selfShadow = mix(0.28, 1.0, smokeSelfT);
                     vec3 scatterLum = sunlitEdgeTint * (sootContour * vaporEdgeFade * rimFactor) * (sunRad * selfShadow * (rimBias + phase * 2.6) + skyBounce);
 

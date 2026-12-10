@@ -511,11 +511,11 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         float cloudTopY = cloudBaseY + Mathf.Lerp(1400f, 5700f, SmoothStep(0.15f, 1.0f, cloudType));
         int cloudMarchSteps = volSamples switch
         {
-            VolumetricSamples.Low => 20,
-            VolumetricSamples.Medium => 28,
-            VolumetricSamples.High => 44,
-            VolumetricSamples.Ultra => 56,
-            _ => 28
+            VolumetricSamples.Low => 14,
+            VolumetricSamples.Medium => 18,
+            VolumetricSamples.High => 36,
+            VolumetricSamples.Ultra => 52,
+            _ => 18
         };
 
         bool godraysEnabled = cloudsEnabled && cloudCover >= 0.05f;

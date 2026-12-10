@@ -327,7 +327,7 @@ void main() {
         h = (h ^ (h >> 13u)) * 1274126177u;
         float jitter = fract(float(h ^ (h >> 16u)) * (1.0 / 4294967296.0) + 0.7548776662 * float(frameIdx & 63u));
 
-        int maxSteps = clamp(int(u_frame.weatherTintParams.w + 0.5), 24, 64);
+        int maxSteps = clamp(int(u_frame.weatherTintParams.w + 0.5), 14, 64);
         float marchSpan = tEnd - tStart;
         float minDs = max(45.0, marchSpan / float(maxSteps));
 
@@ -363,8 +363,8 @@ void main() {
                     densityScale, true, wSample, hNorm, precipDens);
 
                 if (dens > 0.001) {
-                    // Sun light marching: 3+1 taps on Low/Medium (maxSteps <= 10), 5+1 on High/Ultra
-                    int sunShortSteps = (u_frame.qualityParams.x <= 10u) ? 3 : 5;
+                    // Sun light marching: 2+1 taps on Low/Medium (maxSteps <= 10), 5+1 on High/Ultra
+                    int sunShortSteps = (u_frame.qualityParams.x <= 10u) ? 2 : 5;
                     float tauSun = 0.0;
                     float sunStep = max(35.0, slabHeight * 0.025);
                     for (int s = 1; s <= sunShortSteps; s++) {
@@ -378,8 +378,8 @@ void main() {
                                 densityScale, false, sw, sh, spDens) * sunStep * spDens;
                         }
                     }
-                    float farMult = (sunShortSteps == 3) ? 6.5 : 9.0;
-                    float farWeight = (sunShortSteps == 3) ? 3.5 : 4.0;
+                    float farMult = (sunShortSteps == 2) ? 5.5 : 9.0;
+                    float farWeight = (sunShortSteps == 2) ? 3.5 : 4.0;
                     vec3 spFar = p + sunDir * (farMult * sunStep);
                     float sAltFar = length(spFar - planetCenter) - EARTH_BASE_R;
                     if (sAltFar <= cloudTopY) {
