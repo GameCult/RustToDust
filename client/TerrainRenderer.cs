@@ -228,6 +228,7 @@ public partial class TerrainRenderer : Node3D
     private Rid _sionLeadrM1Rid;
     private Rid _sionLeadrM2Rid;
     private bool _hasSionInnerLeadr;
+    private bool _loadedSionHasInnerLeadr;
     private RdldLeadrData? _pendingSionInnerRdld;
     private bool _pendingSionInnerBakeFromDem;
 
@@ -239,6 +240,7 @@ public partial class TerrainRenderer : Node3D
     private int _pendingOuterMaskW;
     private int _pendingOuterMaskH;
     private bool _hasSionOuterLeadr;
+    private bool _loadedSionHasOuterLeadr;
 
     private Texture2Drd? _desertLeadrM1TexRd;
     private Texture2Drd? _desertLeadrM2TexRd;
@@ -247,6 +249,7 @@ public partial class TerrainRenderer : Node3D
     private byte[]? _pendingDesertDemBytes;
     private float _pendingDesertMapSize;
     private bool _hasDesertLeadr;
+    private bool _loadedDesertHasLeadr;
 
     private Color[]? _groundTintGrid;
     private float _groundTintSizeM;
@@ -262,6 +265,7 @@ public partial class TerrainRenderer : Node3D
     private float _outerMinY = -50f;
     private float _outerMaxY = 4000f;
     private bool _hasSionOuterDem;
+    private bool _loadedSionHasOuterTerrain;
     private const int OuterBoundsGridRes = 64;
     private float[]? _outerMinYGrid;
     private float[]? _outerMaxYGrid;
@@ -298,7 +302,35 @@ public partial class TerrainRenderer : Node3D
     public string DebugBatchSummary =>
         $"b192={_batch192.Count} b96={_batch96.Count} b48={_batch48.Count} b24={_batch24.Count} b12={_batch12.Count} leaves={VisibleLeafCount}/{ActiveLeafCount}";
     public float RootSizeMeters => _rootSizeMeters;
-    public bool OuterLoaded => _lastSionMap is not null ? _lastSionMap.HasOuterTerrain : _lastTerrain is not null;
+    public bool OuterLoaded => _lastSionMap is not null
+        ? (_hasSionOuterDem && (_sionOuterDemTexRd is not null || RenderingServer.GetRenderingDevice() is null))
+        : (_lastTerrain is not null && _desertEdgeDemTex is not null);
+    public bool HasActiveSionOuterDem => _lastSionMap is not null && _hasSionOuterDem && _sionOuterDemTexRd is not null;
+    public int SionAssetLoadCount { get; private set; }
+    public bool ActiveHasOuterDemUniform
+    {
+        get
+        {
+            if (_sharedNeutralMat is null)
+            {
+                return false;
+            }
+            float hasOuter = _sharedNeutralMat.GetShaderParameter("has_outer_dem").AsSingle();
+            var outerTex = _sharedNeutralMat.GetShaderParameter("outer_dem_tex").As<Texture>();
+            if (_lastSionMap is not null)
+            {
+                return hasOuter > 0.5f &&
+                       _hasSionOuterDem &&
+                       _sionOuterDemTexRd is not null &&
+                       ReferenceEquals(outerTex, _sionOuterDemTexRd) &&
+                       !ReferenceEquals(outerTex, _zeroDem1x1Tex);
+            }
+            return hasOuter > 0.5f &&
+                   _desertEdgeDemTex is not null &&
+                   ReferenceEquals(outerTex, _desertEdgeDemTex) &&
+                   !ReferenceEquals(outerTex, _zeroDem1x1Tex);
+        }
+    }
     public Texture? SionDemTex => _sionDemTexRd;
     public Texture? SionSurfaceTex => _sionSurfaceTex;
     public Texture? SionMaskTex => _sionMaskTex;
@@ -551,6 +583,11 @@ public partial class TerrainRenderer : Node3D
         DirtyRebakes = 0;
         _rebakeCursor = 0;
         _lastTerrain = null;
+        _lastSionMap = null;
+        _hasSionOuterDem = false;
+        _hasSionInnerLeadr = false;
+        _hasSionOuterLeadr = false;
+        _hasDesertLeadr = false;
     }
 
     public void Sync(TerrainField terrain, SionMapData? sionMap = null)
@@ -812,8 +849,9 @@ public partial class TerrainRenderer : Node3D
 
         float minY = _lastTerrain?.MapMinHeight ?? -20f;
         float maxY = _lastTerrain?.MapMaxHeight ?? 60f;
-        float oMinY = _lastSionMap is { HasOuterTerrain: true } ? _outerMinY : MathF.Min(minY, -35f);
-        float oMaxY = _lastSionMap is { HasOuterTerrain: true } ? _outerMaxY : MathF.Max(maxY, 95f);
+        bool sionOuterActive = _lastSionMap is not null && _hasSionOuterDem;
+        float oMinY = sionOuterActive ? _outerMinY : MathF.Min(minY, -35f);
+        float oMaxY = sionOuterActive ? _outerMaxY : MathF.Max(maxY, 95f);
 
         _batch192.Clear();
         _batch96.Clear();
@@ -1142,6 +1180,18 @@ public partial class TerrainRenderer : Node3D
         }
     }
 
+    public bool TryGetOuterLeafYBounds(float originX, float originZ, float size, out float outMinY, out float outMaxY)
+    {
+        if (!_hasSionOuterDem || _outerMinYGrid is null || _outerMaxYGrid is null || _outerSizeMeters <= 1f)
+        {
+            outMinY = 0f;
+            outMaxY = 0f;
+            return false;
+        }
+        GetOuterLeafYBounds(originX, originZ, size, _outerMinY, _outerMaxY, out outMinY, out outMaxY);
+        return true;
+    }
+
     private void GetOuterLeafYBounds(float originX, float originZ, float size, float fallbackMinY, float fallbackMaxY, out float outMinY, out float outMaxY)
     {
         if (!_hasSionOuterDem || _outerMinYGrid is null || _outerMaxYGrid is null || _outerSizeMeters <= 1f)
@@ -1370,14 +1420,19 @@ public partial class TerrainRenderer : Node3D
                             _gridCount != terrain.TileGridCount ||
                             MathF.Abs(_tileSize - terrain.MapTileSize) > 0.01f;
 
+        _mapSize = terrain.MapSize;
         if (sionMap is not null)
         {
+            _hasDesertLeadr = false;
             EnsureSionLayer0Resources(sionMap);
-            _rootSizeMeters = sionMap.HasOuterTerrain ? sionMap.Metadata.OuterSizeMeters : terrain.MapSize;
+            _rootSizeMeters = _hasSionOuterDem ? sionMap.Metadata.OuterSizeMeters : terrain.MapSize;
         }
         else
         {
+            _lastSionMap = null;
             _hasSionOuterDem = false;
+            _hasSionInnerLeadr = false;
+            _hasSionOuterLeadr = false;
             EnsureDesertEdgeResources(terrain);
             _rootSizeMeters = DesertRootSizeMeters;
         }
@@ -1660,6 +1715,7 @@ public partial class TerrainRenderer : Node3D
     {
         if (ReferenceEquals(_desertEdgeForTerrain, terrain) && _desertEdgeDemTex is not null)
         {
+            _hasDesertLeadr = _loadedDesertHasLeadr && _desertLeadrM1TexRd is not null && _desertLeadrM2TexRd is not null;
             return;
         }
         _desertEdgeForTerrain = terrain;
@@ -1687,11 +1743,13 @@ public partial class TerrainRenderer : Node3D
             _desertLeadrM2TexRd ??= new Texture2Drd();
             _pendingDesertDemBytes = bytes;
             _pendingDesertMapSize = size;
+            _loadedDesertHasLeadr = true;
             _hasDesertLeadr = true;
             RenderingServer.CallOnRenderThread(Callable.From(BakeDesertLeadrOnRenderThread));
         }
         else
         {
+            _loadedDesertHasLeadr = false;
             _hasDesertLeadr = false;
         }
     }
@@ -1700,9 +1758,13 @@ public partial class TerrainRenderer : Node3D
     {
         if (string.Equals(_loadedSionDir, sionMap.DirectoryPath, StringComparison.OrdinalIgnoreCase))
         {
+            _hasSionOuterDem = _loadedSionHasOuterTerrain && sionMap.HasOuterTerrain;
+            _hasSionInnerLeadr = _loadedSionHasInnerLeadr;
+            _hasSionOuterLeadr = _loadedSionHasOuterLeadr;
             return;
         }
         _loadedSionDir = sionMap.DirectoryPath;
+        SionAssetLoadCount++;
         _sionDemMinY = sionMap.BaseDemMinY;
         _sionDemScaleSpan = 65535.0f * sionMap.BaseDemScale;
         _sionDemGridRes = sionMap.Metadata.GridRes;
@@ -1750,7 +1812,8 @@ public partial class TerrainRenderer : Node3D
             }
         }
 
-        _hasSionOuterDem = sionMap.HasOuterTerrain;
+        _loadedSionHasOuterTerrain = sionMap.HasOuterTerrain && sionMap.OuterDem is not null;
+        _hasSionOuterDem = _loadedSionHasOuterTerrain;
         if (sionMap.HasOuterTerrain && sionMap.OuterDem is { } outerDem)
         {
             _outerDemMinY = sionMap.OuterDemMinY;
@@ -1813,6 +1876,7 @@ public partial class TerrainRenderer : Node3D
             {
                 _pendingSionInnerRdld = rdld;
                 _pendingSionInnerBakeFromDem = false;
+                _loadedSionHasInnerLeadr = true;
                 _hasSionInnerLeadr = true;
                 GD.Print($"TerrainRenderer: loaded Track C RDLD v1 LiDAR LEADR ({rdld.Resolution}x{rdld.Resolution}, flags={rdld.Flags}) from {rdldPath}");
             }
@@ -1824,6 +1888,7 @@ public partial class TerrainRenderer : Node3D
                 }
                 _pendingSionInnerRdld = null;
                 _pendingSionInnerBakeFromDem = true;
+                _loadedSionHasInnerLeadr = true;
                 _hasSionInnerLeadr = true;
             }
             RenderingServer.CallOnRenderThread(Callable.From(UploadSionDemOnRenderThread));
@@ -1837,16 +1902,20 @@ public partial class TerrainRenderer : Node3D
                 Buffer.BlockCopy(od, 0, outerBytes, 0, outerBytes.Length);
                 _pendingSionOuterDemUpload = outerBytes;
                 _pendingSionOuterDemRes = sionMap.Metadata.OuterGridRes;
+                _loadedSionHasOuterLeadr = true;
                 _hasSionOuterLeadr = true;
                 RenderingServer.CallOnRenderThread(Callable.From(UploadSionOuterDemOnRenderThread));
             }
             else
             {
+                _loadedSionHasOuterLeadr = false;
                 _hasSionOuterLeadr = false;
             }
         }
         else
         {
+            _loadedSionHasInnerLeadr = false;
+            _loadedSionHasOuterLeadr = false;
             _hasSionInnerLeadr = false;
             _hasSionOuterLeadr = false;
         }
