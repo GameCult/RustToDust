@@ -35,6 +35,7 @@ public partial class AtmosphereSystem : Node
     private bool _initialized;
     private Vector3 _liveSunDir = new Vector3(0.45f, 0.55f, 0.70f).Normalized();
     private float _liveSkyExposure = 1.0f;
+    private float _tierMaxShadowDistM = 280f;
 
     public WorldEnvironment WorldEnvironment => _worldEnv;
     public Godot.Environment Environment => _env;
@@ -93,8 +94,8 @@ public partial class AtmosphereSystem : Node
             AmbientLightSource = Godot.Environment.AmbientSource.Disabled,
             AmbientLightEnergy = 0.0f,
 
-            // Option 1 (Low-Gamma): SDFGI multi-bounce + occlusion with zero flat ambient
-            SdfgiEnabled = true,
+            // Option 1 (Low-Gamma): SDFGI multi-bounce + occlusion with zero flat ambient (default Off for GTX 1070 1080p)
+            SdfgiEnabled = false,
             SdfgiUseOcclusion = true,
             SdfgiReadSkyLight = true,
             SdfgiBounceFeedback = 0.60f,
@@ -120,9 +121,9 @@ public partial class AtmosphereSystem : Node
             GlowIntensity = 0.40f,
             GlowStrength = 0.72f,
 
-            // Screen-space reflections for visors, optics, bare steel, and Sion window_glass
-            SsrEnabled = true,
-            SsrMaxSteps = 32,
+            // Screen-space reflections for visors, optics, bare steel, and Sion window_glass (tier-controlled)
+            SsrEnabled = false,
+            SsrMaxSteps = 16,
             SsrFadeIn = 0.15f,
             SsrFadeOut = 2.0f,
             SsrDepthTolerance = 0.22f,
@@ -207,11 +208,11 @@ public partial class AtmosphereSystem : Node
             Name = "SunLight",
             ShadowEnabled = true,
             DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel4Splits,
-            DirectionalShadowMaxDistance = 320f,
+            DirectionalShadowMaxDistance = 280f,
             DirectionalShadowSplit1 = 0.08f,
             DirectionalShadowSplit2 = 0.25f,
             DirectionalShadowSplit3 = 0.56f,
-            DirectionalShadowBlendSplits = true,
+            DirectionalShadowBlendSplits = false,
             DirectionalShadowFadeStart = 0.85f,
             DirectionalShadowPancakeSize = 20f,
             ShadowBlur = 1.25f,
@@ -220,6 +221,7 @@ public partial class AtmosphereSystem : Node
             LightAngularDistance = 0.53f
         };
         AddChild(_sun);
+        ApplyAtmosphereConfig(GraphicsSettings.GetAtmosphereQualityConfig(TerrainQuality.High));
 
         _valleyFogMat = new FogMaterial
         {
@@ -287,7 +289,7 @@ public partial class AtmosphereSystem : Node
         _skyMat.SetShaderParameter("mie_aureole_strength", preset.MieAureoleStrength);
         _skyMat.SetShaderParameter("sky_exposure", 1.0f);
 
-        _sun.DirectionalShadowMaxDistance = preset.ShadowMaxDistance;
+        _sun.DirectionalShadowMaxDistance = MathF.Min(preset.ShadowMaxDistance, _tierMaxShadowDistM);
 
         _env.VolumetricFogLength = preset.FogMaxLengthMeters;
         _env.VolumetricFogDetailSpread = preset.VolumetricFogDetailSpread;
@@ -567,6 +569,7 @@ public partial class AtmosphereSystem : Node
         EnsureInitialized();
 
         _volumetricEffect?.ApplyGraphicsSettings(settings);
+        ApplyAtmosphereConfig(GraphicsSettings.GetAtmosphereQualityConfig(settings.TerrainQuality));
 
         SdfgiSettingsConfig sdfgi = GraphicsSettings.GetSdfgiConfig(settings.SdfgiQuality);
         _env.SdfgiEnabled = sdfgi.Enabled;
@@ -583,6 +586,41 @@ public partial class AtmosphereSystem : Node
                 sdfgi.RayCount >= 8
                     ? RenderingServer.EnvironmentSdfgiRayCount.Count8
                     : RenderingServer.EnvironmentSdfgiRayCount.Count4);
+        }
+    }
+
+    private void ApplyAtmosphereConfig(AtmosphereQualityConfig atmoCfg)
+    {
+        _tierMaxShadowDistM = atmoCfg.MaxShadowDistM;
+        _env.SsrEnabled = atmoCfg.SsrEnabled;
+        _env.SsrMaxSteps = atmoCfg.SsrMaxSteps;
+        _env.SsaoEnabled = atmoCfg.SsaoEnabled;
+
+        _sun.DirectionalShadowMode = atmoCfg.UseFourSplits
+            ? DirectionalLight3D.ShadowMode.Parallel4Splits
+            : DirectionalLight3D.ShadowMode.Parallel2Splits;
+        _sun.DirectionalShadowBlendSplits = atmoCfg.ShadowBlendSplits;
+        _sun.DirectionalShadowMaxDistance = MathF.Min(CurrentBaked?.Preset.ShadowMaxDistance ?? atmoCfg.MaxShadowDistM, atmoCfg.MaxShadowDistM);
+
+        if (RenderingServer.GetRenderingDevice() is not null)
+        {
+            RenderingServer.DirectionalShadowAtlasSetSize(atmoCfg.ShadowAtlasSize, true);
+            var godotShadowFilter = atmoCfg.ShadowFilterQuality switch
+            {
+                ShadowFilterQualityLevel.SoftVeryLow => RenderingServer.ShadowQuality.SoftVeryLow,
+                ShadowFilterQualityLevel.SoftLow => RenderingServer.ShadowQuality.SoftLow,
+                ShadowFilterQualityLevel.SoftMedium => RenderingServer.ShadowQuality.SoftMedium,
+                _ => RenderingServer.ShadowQuality.SoftHigh
+            };
+            RenderingServer.DirectionalSoftShadowFilterSetQuality(godotShadowFilter);
+            var godotSsaoQuality = atmoCfg.SsaoQuality switch
+            {
+                SsaoQualityLevel.VeryLow => RenderingServer.EnvironmentSsaoQuality.VeryLow,
+                SsaoQualityLevel.Low => RenderingServer.EnvironmentSsaoQuality.Low,
+                SsaoQualityLevel.Medium => RenderingServer.EnvironmentSsaoQuality.Medium,
+                _ => RenderingServer.EnvironmentSsaoQuality.High
+            };
+            RenderingServer.EnvironmentSetSsaoQuality(godotSsaoQuality, true, 0.5f, atmoCfg.SsaoBlurPasses, 50f, 220f);
         }
     }
 

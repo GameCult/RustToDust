@@ -34,6 +34,51 @@ public enum TerrainQuality
     Ultra = 2
 }
 
+public enum ShadowFilterQualityLevel
+{
+    SoftVeryLow = 0,
+    SoftLow = 1,
+    SoftMedium = 2,
+    SoftHigh = 3
+}
+
+public enum SsaoQualityLevel
+{
+    VeryLow = 0,
+    Low = 1,
+    Medium = 2,
+    High = 3
+}
+
+public readonly record struct AtmosphereQualityConfig(
+    int ShadowAtlasSize,
+    ShadowFilterQualityLevel ShadowFilterQuality,
+    bool ShadowBlendSplits,
+    bool UseFourSplits,
+    float MaxShadowDistM,
+    bool SsrEnabled,
+    int SsrMaxSteps,
+    bool SsaoEnabled,
+    SsaoQualityLevel SsaoQuality,
+    int SsaoBlurPasses);
+
+public readonly record struct WorldLodBudget(
+    float CityLod1M,
+    float CityCullM,
+    float CityShadowM,
+    float CityArticulationM,
+    bool CityArticulationShadow,
+    bool ShelterShadow,
+    float TreeLod0M,
+    bool TreeLod0Shadow,
+    bool TreeCharredShadow,
+    float TreeLod1M,
+    float TreeLod2M,
+    float TreeImpostorM,
+    float VehicleFarLodM,
+    float VehicleFarHysteresisM,
+    float VehicleShadowM);
+
 public readonly record struct SdfgiSettingsConfig(
     bool Enabled,
     float MinCellSize,
@@ -61,7 +106,7 @@ public sealed record GraphicsSettingsData
     public VolumetricSamples VolumetricSamples { get; init; } = VolumetricSamples.Medium;
 
     [JsonPropertyName("sdfgiQuality")]
-    public SdfgiQuality SdfgiQuality { get; init; } = SdfgiQuality.Balanced;
+    public SdfgiQuality SdfgiQuality { get; init; } = SdfgiQuality.Off;
 
     [JsonPropertyName("borderlessFullscreen")]
     public bool BorderlessFullscreen { get; init; } = true;
@@ -165,7 +210,7 @@ public sealed class GraphicsSettings
                 : VolumetricSamples.Medium;
             SdfgiQuality = Enum.IsDefined(parsed.SdfgiQuality)
                 ? parsed.SdfgiQuality
-                : SdfgiQuality.Balanced;
+                : SdfgiQuality.Off;
             BorderlessFullscreen = parsed.BorderlessFullscreen;
             VolumetricCloudsEnabled = parsed.VolumetricCloudsEnabled;
             TerrainQuality = Enum.IsDefined(parsed.TerrainQuality)
@@ -255,7 +300,7 @@ public sealed class GraphicsSettings
     {
         VfxResolutionScale safeRes = Enum.IsDefined(vfxResolution) ? vfxResolution : VfxResolutionScale.Half;
         VolumetricSamples safeSamples = Enum.IsDefined(volumetricSamples) ? volumetricSamples : VolumetricSamples.Medium;
-        SdfgiQuality safeSdfgi = Enum.IsDefined(sdfgiQuality) ? sdfgiQuality : SdfgiQuality.Balanced;
+        SdfgiQuality safeSdfgi = Enum.IsDefined(sdfgiQuality) ? sdfgiQuality : SdfgiQuality.Off;
         TerrainQuality safeTerrain = Enum.IsDefined(terrainQuality) ? terrainQuality : TerrainQuality.High;
 
         bool changed = VfxResolution != safeRes
@@ -310,7 +355,7 @@ public sealed class GraphicsSettings
         Apply(
             VfxResolutionScale.Half,
             VolumetricSamples.Medium,
-            SdfgiQuality.Balanced,
+            SdfgiQuality.Off,
             borderlessFullscreen: true,
             volumetricCloudsEnabled: true,
             terrainQuality: TerrainQuality.High,
@@ -339,7 +384,96 @@ public sealed class GraphicsSettings
         SdfgiQuality.Off => new SdfgiSettingsConfig(false, 0.8f, 3, true, 4),
         SdfgiQuality.Balanced => new SdfgiSettingsConfig(true, 0.8f, 3, true, 4),
         SdfgiQuality.High => new SdfgiSettingsConfig(true, 0.4f, 4, false, 8),
-        _ => new SdfgiSettingsConfig(true, 0.8f, 3, true, 4)
+        _ => new SdfgiSettingsConfig(false, 0.8f, 3, true, 4)
+    };
+
+    public static AtmosphereQualityConfig GetAtmosphereQualityConfig(TerrainQuality quality) => quality switch
+    {
+        TerrainQuality.Medium => new AtmosphereQualityConfig(
+            ShadowAtlasSize: 2048,
+            ShadowFilterQuality: ShadowFilterQualityLevel.SoftLow,
+            ShadowBlendSplits: false,
+            UseFourSplits: false,
+            MaxShadowDistM: 220f,
+            SsrEnabled: false,
+            SsrMaxSteps: 12,
+            SsaoEnabled: false,
+            SsaoQuality: SsaoQualityLevel.VeryLow,
+            SsaoBlurPasses: 1),
+        TerrainQuality.Ultra => new AtmosphereQualityConfig(
+            ShadowAtlasSize: 4096,
+            ShadowFilterQuality: ShadowFilterQualityLevel.SoftHigh,
+            ShadowBlendSplits: true,
+            UseFourSplits: true,
+            MaxShadowDistM: 320f,
+            SsrEnabled: true,
+            SsrMaxSteps: 32,
+            SsaoEnabled: true,
+            SsaoQuality: SsaoQualityLevel.Medium,
+            SsaoBlurPasses: 2),
+        _ => new AtmosphereQualityConfig(
+            ShadowAtlasSize: 2048,
+            ShadowFilterQuality: ShadowFilterQualityLevel.SoftLow,
+            ShadowBlendSplits: false,
+            UseFourSplits: true,
+            MaxShadowDistM: 280f,
+            SsrEnabled: false,
+            SsrMaxSteps: 16,
+            SsaoEnabled: true,
+            SsaoQuality: SsaoQualityLevel.VeryLow,
+            SsaoBlurPasses: 1)
+    };
+
+    public static WorldLodBudget GetWorldLodBudget(TerrainQuality quality) => quality switch
+    {
+        TerrainQuality.Medium => new WorldLodBudget(
+            CityLod1M: 280f,
+            CityCullM: 1200f,
+            CityShadowM: 100f,
+            CityArticulationM: 0f,
+            CityArticulationShadow: false,
+            ShelterShadow: false,
+            TreeLod0M: 20f,
+            TreeLod0Shadow: false,
+            TreeCharredShadow: false,
+            TreeLod1M: 50f,
+            TreeLod2M: 150f,
+            TreeImpostorM: 1600f,
+            VehicleFarLodM: 45f,
+            VehicleFarHysteresisM: 42f,
+            VehicleShadowM: 75f),
+        TerrainQuality.Ultra => new WorldLodBudget(
+            CityLod1M: 450f,
+            CityCullM: 1550f,
+            CityShadowM: 180f,
+            CityArticulationM: 240f,
+            CityArticulationShadow: true,
+            ShelterShadow: true,
+            TreeLod0M: 28f,
+            TreeLod0Shadow: true,
+            TreeCharredShadow: true,
+            TreeLod1M: 76f,
+            TreeLod2M: 230f,
+            TreeImpostorM: 2200f,
+            VehicleFarLodM: 68f,
+            VehicleFarHysteresisM: 64f,
+            VehicleShadowM: 120f),
+        _ => new WorldLodBudget(
+            CityLod1M: 340f,
+            CityCullM: 1350f,
+            CityShadowM: 120f,
+            CityArticulationM: 85f,
+            CityArticulationShadow: false,
+            ShelterShadow: false,
+            TreeLod0M: 24f,
+            TreeLod0Shadow: false,
+            TreeCharredShadow: false,
+            TreeLod1M: 60f,
+            TreeLod2M: 170f,
+            TreeImpostorM: 2000f,
+            VehicleFarLodM: 52f,
+            VehicleFarHysteresisM: 48f,
+            VehicleShadowM: 85f)
     };
 
     public static TerrainQualityConfig GetTerrainQualityConfig(TerrainQuality quality) => quality switch
@@ -380,7 +514,7 @@ public sealed class GraphicsSettings
     {
         VfxResolution = VfxResolutionScale.Half;
         VolumetricSamples = VolumetricSamples.Medium;
-        SdfgiQuality = SdfgiQuality.Balanced;
+        SdfgiQuality = SdfgiQuality.Off;
         BorderlessFullscreen = true;
         VolumetricCloudsEnabled = true;
         TerrainQuality = TerrainQuality.High;
