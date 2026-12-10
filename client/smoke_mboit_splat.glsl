@@ -39,6 +39,7 @@ layout(set = 0, binding = 2, r16f) uniform writeonly image2D u_smokeShadowB0;
 layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D u_smokeShadowMoments;
 
 shared uint sTileCount;
+shared uint sTileMask[4];
 shared uint sTileEmitters[MAX_LIGHT_TILE_EMITTERS];
 
 bool intersectSphere(vec3 oc, vec3 rd, float r2, out float t0, out float t1) {
@@ -118,6 +119,10 @@ void main() {
 
     if (tid == 0u) {
         sTileCount = 0u;
+        sTileMask[0] = 0u;
+        sTileMask[1] = 0u;
+        sTileMask[2] = 0u;
+        sTileMask[3] = 0u;
     }
     memoryBarrierShared();
     barrier();
@@ -130,6 +135,7 @@ void main() {
     vec2 tileUvMax = vec2((tileCoord + ivec2(1)) * 16) / float(MBOIT_RES);
 
     uint emitterCount = min(uint(max(0.0, u_frame.viewportInfo.w + 0.5)), 128u);
+    bool tileAccepted = false;
     if (tid < emitterCount) {
         VolumetricEmitter em = u_emitters.emitters[tid];
         if (em.params.x > 1e-4) {
@@ -145,13 +151,30 @@ void main() {
                 vec2 emMax = max(lpA.xy, lpB.xy) + vec2(rUv);
                 if (emMax.x >= tileUvMin.x && emMin.x <= tileUvMax.x &&
                     emMax.y >= tileUvMin.y && emMin.y <= tileUvMax.y) {
-                    uint slot = atomicAdd(sTileCount, 1u);
-                    if (slot < MAX_LIGHT_TILE_EMITTERS) {
-                        sTileEmitters[slot] = tid;
-                    }
+                    tileAccepted = true;
+                    atomicOr(sTileMask[tid >> 5u], 1u << (tid & 31u));
                 }
             }
         }
+    }
+    memoryBarrierShared();
+    barrier();
+
+    if (tileAccepted) {
+        uint wIdx = tid >> 5u;
+        uint bitIdx = tid & 31u;
+        uint slot = uint(bitCount(sTileMask[wIdx] & ((1u << bitIdx) - 1u)));
+        for (uint w = 0u; w < wIdx; w++) {
+            slot += uint(bitCount(sTileMask[w]));
+        }
+        if (slot < MAX_LIGHT_TILE_EMITTERS) {
+            sTileEmitters[slot] = tid;
+        }
+    }
+    if (tid == 0u) {
+        uint total = uint(bitCount(sTileMask[0]) + bitCount(sTileMask[1])
+                        + bitCount(sTileMask[2]) + bitCount(sTileMask[3]));
+        sTileCount = min(total, MAX_LIGHT_TILE_EMITTERS);
     }
     memoryBarrierShared();
     barrier();
@@ -161,7 +184,7 @@ void main() {
         return;
     }
 
-    uint tileCount = min(sTileCount, MAX_LIGHT_TILE_EMITTERS);
+    uint tileCount = sTileCount;
     if (tileCount == 0u) {
         imageStore(u_smokeShadowB0, px, vec4(0.0));
         imageStore(u_smokeShadowMoments, px, vec4(0.0));
