@@ -159,8 +159,8 @@ void fragment() {
 	NORMAL = normalize(normal);
 	AO = mix(0.58, 1.0, v_crown_y);
 	AO_LIGHT_AFFECT = 0.65;
-	// Tiered leaf-impostor backlight (Ultra=1.0, High/Medium=0.0 for fill-rate savings)
-	BACKLIGHT = backlight * backlight_strength;
+	// Tiered ALBEDO-modulated leaf-impostor backlight (Ultra=1.0, High/Medium=0.0 for fill-rate savings)
+	BACKLIGHT = mix(ALBEDO * backlight * mix(0.55, 1.25, v_crown_y), vec3(0.0), clamp(v_charred, 0.0, 1.0)) * leaf_alpha * backlight_strength;
 	ROUGHNESS = roughness;
 	SPECULAR = specular;
 	ALPHA = color.a;
