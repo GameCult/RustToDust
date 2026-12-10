@@ -80,6 +80,7 @@ public sealed class VehicleAssetCache : IDisposable
         public required Vector3 Size { get; init; }
         public required float MinY { get; init; }
         public required Vector3 LocalModelForward { get; init; }
+        public Vector3 MuzzleTipLocal { get; init; }
         public required IReadOnlyDictionary<string, Vector3> PartCentroidsLocal { get; init; }
     }
 
@@ -634,6 +635,7 @@ public sealed class VehicleAssetCache : IDisposable
             Size = bMax - bMin,
             MinY = bMin.Y,
             LocalModelForward = localFwd,
+            MuzzleTipLocal = new Vector3((bMin.X + bMax.X) * 0.5f, bMin.Y + (bMax.Y - bMin.Y) * 0.55f, bMax.Z),
             PartCentroidsLocal = partCentroids
         };
     }

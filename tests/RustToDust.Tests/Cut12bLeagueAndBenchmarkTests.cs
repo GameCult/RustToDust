@@ -1122,6 +1122,78 @@ namespace RustToDust.Tests
             return Path.Combine(buildDir, "out", name + ".dll");
         }
 
+        [Fact]
+        public void BalanceReportCli_AggregatesByMapAndHandlesConcurrentAppends()
+        {
+            string tempDir = CreateTempDir();
+            try
+            {
+                string balPath = Path.Combine(tempDir, "balance_telemetry.ndjson");
+                string lockPath = Path.Combine(tempDir, ".league.lock");
+                string reportOut = Path.Combine(tempDir, "balance_sion.md");
+
+                static MatchBalanceRecord MakeSyntheticRecord(string mapKind, int seed, string winChassis, string weaponId, int? tier)
+                {
+                    var slots = new SlotBalanceTelemetry[12];
+                    for (int s = 0; s < 12; s++)
+                    {
+                        bool won = s == 0;
+                        string chassis = won ? winChassis : "jackal";
+                        slots[s] = new SlotBalanceTelemetry(
+                            SlotId: s,
+                            BotId: $"bot_{s}",
+                            StartingChassis: "jackal",
+                            FinalChassis: chassis,
+                            ChassisPilotedSec: new Dictionary<string, float> { [chassis] = 30f },
+                            ChassisSwapsTo: won && chassis != "jackal" ? new Dictionary<string, int> { [chassis] = 1 } : new Dictionary<string, int>(),
+                            Placement: s + 1,
+                            Won: won,
+                            Top3: s < 3,
+                            Kills: won ? 3 : 0,
+                            DamageDealt: won ? 600f : 50f,
+                            SurvivalSec: 45f,
+                            FinalWeapons: new[] { weaponId },
+                            WeaponCombat: won ? new[] { new SlotWeaponTelemetry(weaponId, 3, 600f, tier) } : Array.Empty<SlotWeaponTelemetry>());
+                    }
+                    return new MatchBalanceRecord(1, "20261210_090000", "test_run", "quick", "ffa", mapKind, seed, 1, false, 45f, false, slots);
+                }
+
+                var dRec = MakeSyntheticRecord("Desert", 101, "ironclad", "autocannon", null);
+                var sRec = MakeSyntheticRecord("Sion", 202, "manticore", "proc:sabot_rocket_sled@t2", 2);
+
+                System.Threading.Tasks.Parallel.For(0, 8, idx =>
+                {
+                    BalanceTelemetryStore.AppendRecords(balPath, new[] { (idx & 1) == 0 ? dRec : sRec }, lockPath);
+                });
+
+                // Simulate crash-truncated trailing partial JSON line; ReadRecords & CLI should tolerate it cleanly.
+                File.AppendAllText(balPath, "{\"schemaVersion\":1,\"broken_tail", Encoding.UTF8);
+
+                int rc = RustToDust.ArenaBench.Program.Main(new[]
+                {
+                    "balance-report",
+                    "--league-dir", tempDir,
+                    "--map", "sion",
+                    "--by-tier",
+                    "--out", reportOut
+                });
+                Assert.Equal(0, rc);
+                Assert.True(File.Exists(reportOut));
+
+                string md = File.ReadAllText(reportOut, Encoding.UTF8);
+                Assert.Contains("Sion (4 matches, 48 contender slots)", md);
+                Assert.Contains("manticore", md);
+                Assert.Contains("| proc:sabot_rocket_sled@t2 | 12 | 100.0% | 2400.0 | 100.0% | 48 |", md);
+                Assert.DoesNotContain("| proc:sabot_rocket_sled |", md);
+                Assert.DoesNotContain("ironclad", md);
+                Assert.DoesNotContain("autocannon", md);
+            }
+            finally
+            {
+                SafeDeleteDir(tempDir);
+            }
+        }
+
         private static string? FindRepoSubdir(string relativePath)
         {
             string? dir = AppContext.BaseDirectory;

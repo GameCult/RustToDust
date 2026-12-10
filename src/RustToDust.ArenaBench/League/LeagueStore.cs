@@ -303,6 +303,7 @@ namespace RustToDust.ArenaBench.League
         public string LeagueDir { get; }
         public string ChampionsPath => Path.Combine(LeagueDir, "champions.json");
         public string HypothesesPath => Path.Combine(LeagueDir, "hypotheses.ndjson");
+        public string BalanceTelemetryPath => Path.Combine(LeagueDir, "balance_telemetry.ndjson");
         public string CandidatesDir => Path.Combine(LeagueDir, "candidates");
         public string RunsDir => Path.Combine(LeagueDir, "runs");
         private string LockPath => Path.Combine(LeagueDir, ".league.lock");
@@ -529,7 +530,9 @@ namespace RustToDust.ArenaBench.League
                 RunId = runId,
                 WriteJsonArtifact = true,
                 OutputJsonPath = Path.Combine(runDir, "report.json"),
-                TelemetryNdjsonPath = Path.Combine(runDir, "matches.ndjson")
+                TelemetryNdjsonPath = Path.Combine(runDir, "matches.ndjson"),
+                BalanceNdjsonPath = BalanceTelemetryPath,
+                BalanceLockPath = LockPath
             };
 
             SaveCandidate(candidate);
@@ -632,7 +635,9 @@ namespace RustToDust.ArenaBench.League
                 RunId = runId,
                 WriteJsonArtifact = true,
                 OutputJsonPath = Path.Combine(runDir, "report.json"),
-                TelemetryNdjsonPath = Path.Combine(runDir, "matches.ndjson")
+                TelemetryNdjsonPath = Path.Combine(runDir, "matches.ndjson"),
+                BalanceNdjsonPath = BalanceTelemetryPath,
+                BalanceLockPath = LockPath
             };
 
             var runResult = ArenaBenchRunner.Run(

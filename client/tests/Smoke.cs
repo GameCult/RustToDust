@@ -74,6 +74,24 @@ public partial class Smoke : Node
     private async Task RunScenarioAsync()
     {
         Check(Engine.PhysicsTicksPerSecond == 60, $"Expected 60 physics ticks/sec, got {Engine.PhysicsTicksPerSecond}");
+        {
+            // Cut 31 D1: unpinned automated runs stay deterministic on launch (42), while ResolveSeedForRematch rolls fresh positive seeds.
+            bool hasSeedOverride = !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_SEED"))
+                || Main.GetCliArg("--seed") is not null;
+            if (!hasSeedOverride)
+            {
+                Check(_main.Seed == 42, $"Expected automated Smoke launch without --seed/RTD_SEED to keep deterministic seed 42, got {_main.Seed}");
+                var rolledRematch = new HashSet<int>();
+                for (int i = 0; i < 8; i++)
+                {
+                    int r = _main.ResolveSeedForRematch();
+                    Check(r > 0, $"Expected ResolveSeedForRematch() > 0, got {r}");
+                    rolledRematch.Add(r);
+                }
+                Check(rolledRematch.Count > 1 && !rolledRematch.SetEquals(new[] { 43 }),
+                    "Expected unpinned ResolveSeedForRematch() to roll distinct fresh seeds rather than sticking at 42 -> 43");
+            }
+        }
         Check(GroundCoverAtlasLibrary.IsWarmed, "Expected GroundCoverAtlasLibrary to be pre-warmed during Main._Ready() before Frame 1");
         Check(!GroundCoverAtlasLibrary.LoadOrFallback().IsFallback, "Expected pre-warmed GroundCoverAtlasLibrary to load real botanical atlas");
         Check((string)ProjectSettings.GetSetting("physics/3d/physics_engine") == "Dummy", "Godot 3D physics_engine is not Dummy");
@@ -921,6 +939,40 @@ public partial class Smoke : Node
         VerifyRigMotion(cache, "manticore", "joint.tail_yaw",
             new VehicleRigDriveInput(new Vector3(0f, 0f, 6f), 0f, 0.70f, 18f, 0f, 0.8f, 0f, 1f, 1f / 60f),
             minRotRad: 0.001f);
+
+        // Cut 31 D3: verify manticore.joint.tail_elev articulates hp.weapon.tail recoilless across pitch sweep without NaN
+        {
+            var mVis = VehicleVisualInstance.Create(cache, "manticore", VehicleVisualRole.Player);
+            var mGrid = Catalog.CreateWithDefaultLoadout(Catalog.Manticore);
+            mVis.SyncMountedGear(mGrid);
+            var tailGear = mVis.GetMountedGearNode("hp.weapon.tail");
+            Check(tailGear is not null, "Expected manticore hp.weapon.tail recoilless gear node to mount");
+            if (tailGear is not null)
+            {
+                var inputLow = new VehicleRigDriveInput(Vector3.Zero, 0f, 0f, -20f, 0f, 0f, 0f, 1f, 1f / 60f);
+                for (int s = 0; s < 25; s++)
+                {
+                    VehicleRigAnimator.Update(mVis, in inputLow, Basis.Identity);
+                }
+                bool okLow = mVis.TryGetMountedWeaponMuzzleWorld("hp.weapon.tail", out Vector3 muzzleLow);
+
+                var inputHigh = new VehicleRigDriveInput(Vector3.Zero, 0f, 0f, +25f, 0f, 0f, 0f, 1f, 1f / 60f);
+                for (int s = 0; s < 25; s++)
+                {
+                    VehicleRigAnimator.Update(mVis, in inputHigh, Basis.Identity);
+                }
+                bool okHigh = mVis.TryGetMountedWeaponMuzzleWorld("hp.weapon.tail", out Vector3 muzzleHigh);
+
+                Check(okLow && okHigh, "Expected TryGetMountedWeaponMuzzleWorld(hp.weapon.tail) to succeed across tail pitch sweep");
+                Check(float.IsFinite(muzzleLow.X) && float.IsFinite(muzzleLow.Y) && float.IsFinite(muzzleLow.Z),
+                    $"Expected finite manticore tail muzzle at low pitch, got {muzzleLow}");
+                Check(float.IsFinite(muzzleHigh.X) && float.IsFinite(muzzleHigh.Y) && float.IsFinite(muzzleHigh.Z),
+                    $"Expected finite manticore tail muzzle at high pitch, got {muzzleHigh}");
+                Check(muzzleHigh.Y > 4.5f && MathF.Abs(muzzleHigh.Y - muzzleLow.Y) > 0.10f,
+                    $"Expected manticore hp.weapon.tail muzzle to sit >4.5m high and articulate with tail pitch (lowY={muzzleLow.Y:F2}, highY={muzzleHigh.Y:F2})");
+            }
+            mVis.Root.QueueFree();
+        }
 
         // Breaker: verify oleo strut slide + scissor torque links + recess ram aiming driven by Newtonian GRF load
         {

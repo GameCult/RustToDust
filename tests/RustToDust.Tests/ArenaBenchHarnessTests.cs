@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using RustToDust.ArenaBench;
 using RustToDust.ArenaBots;
@@ -475,6 +476,94 @@ namespace RustToDust.Tests
             Assert.Contains("Kill Feed", text);
             Assert.Contains("Slot Summary", text);
             Assert.Equal(12, inspect.Result.SlotResults.Length);
+        }
+
+        [Fact]
+        public void BalanceTelemetry_TracksInitialSwapFinalChassisAndWeaponKillsWithoutPerturbingDeterminism()
+        {
+            Assert.Equal("proc:sabot_rocket_sled", BalanceTelemetryNormalizer.CanonicalizeWeaponId("proc:KOR:04:21:000000000000ABCD"));
+            Assert.Equal("proc:loitering_laser_drone", BalanceTelemetryNormalizer.CanonicalizeWeaponId("proc:AUR:08:00:0000000000001234"));
+            Assert.Equal("recoilless", BalanceTelemetryNormalizer.CanonicalizeWeaponId("Recoilless"));
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "RustToDustTests", "Bal_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string balSinglePath = Path.Combine(tempDir, "single_balance.ndjson");
+                string balMultiPath = Path.Combine(tempDir, "multi_balance.ndjson");
+                var seeds = new[]
+                {
+                    new SeedSpec(ArenaMapKind.Desert, 1001),
+                    new SeedSpec(ArenaMapKind.Sion, 2001)
+                };
+                var bots = new[] { "v0_baseline", "utility__kite_sniper", "goap__flank_ambush", "bt__zone_controller" };
+
+                var single = ArenaBenchRunner.Run(
+                    new ArenaBenchOptions
+                    {
+                        Mode = TournamentMode.Ffa,
+                        WithDrop = false,
+                        Mirrors = 1,
+                        MaxSeconds = 75f,
+                        Threads = 1,
+                        WriteJsonArtifact = false,
+                        BalanceNdjsonPath = balSinglePath
+                    },
+                    explicitBotIds: bots,
+                    explicitSeeds: seeds);
+
+                var multi = ArenaBenchRunner.Run(
+                    new ArenaBenchOptions
+                    {
+                        Mode = TournamentMode.Ffa,
+                        WithDrop = false,
+                        Mirrors = 1,
+                        MaxSeconds = 75f,
+                        Threads = 2,
+                        WriteJsonArtifact = false,
+                        BalanceNdjsonPath = balMultiPath
+                    },
+                    explicitBotIds: bots,
+                    explicitSeeds: seeds);
+
+                Assert.Equal(single.Fixtures.Count, multi.Fixtures.Count);
+                for (int i = 0; i < single.Leaderboard.Count; i++)
+                {
+                    Assert.Equal(BitConverter.DoubleToInt64Bits(single.Leaderboard[i].Mu), BitConverter.DoubleToInt64Bits(multi.Leaderboard[i].Mu));
+                    Assert.Equal(BitConverter.DoubleToInt64Bits(single.Leaderboard[i].Elo), BitConverter.DoubleToInt64Bits(multi.Leaderboard[i].Elo));
+                }
+
+                var records = BalanceTelemetryStore.ReadRecords(balSinglePath);
+                Assert.Equal(single.Fixtures.Count, records.Count);
+                for (int i = 0; i < records.Count; i++)
+                {
+                    var rec = records[i];
+                    var fixRes = single.Fixtures[i];
+                    Assert.Equal(12, rec.Contenders.Count);
+                    Assert.Equal(1, rec.Contenders.Count(c => c.Won && c.Placement == 1));
+                    Assert.True(rec.Contenders.Sum(c => c.ChassisPilotedSec.Values.Sum()) > 0f);
+
+                    for (int s = 0; s < 12; s++)
+                    {
+                        var sc = rec.Contenders[s];
+                        var sr = fixRes.SlotResults[s];
+                        Assert.Equal(sr.ContenderKills, sc.WeaponCombat.Sum(w => w.Kills));
+                        Assert.True(MathF.Abs(sr.DamageDealt - sc.WeaponCombat.Sum(w => w.Damage)) < 0.05f,
+                            $"Expected WeaponCombat damage parity for slot {s}: DamageDealt={sr.DamageDealt:F2} vs WeaponSum={sc.WeaponCombat.Sum(w => w.Damage):F2}");
+                    }
+                }
+
+                string md = BenchmarkReportWriter.FormatMarkdown(single);
+                Assert.Contains("## Chassis & Weapon Balance", md);
+                Assert.Contains("Desert", md);
+                Assert.Contains("Sion", md);
+                Assert.Contains("FinalPicks", md);
+                Assert.Contains("KillShare%", md);
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+            }
         }
 
         private static string? FindRepoSubdir(string relativePath)

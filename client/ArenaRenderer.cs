@@ -132,6 +132,10 @@ public partial class ArenaRenderer : Node3D
     private readonly Dictionary<int, ActorVisual> _contenderVisuals = new();
     private readonly Dictionary<int, ActorVisual> _spectatorVisuals = new();
     private readonly Dictionary<int, DropVisualEntry> _dropVisuals = new();
+    private readonly Dictionary<int, Vector3> _snappedTracerOrigins = new(32);
+    private readonly List<int> _staleTracerOriginIds = new();
+    private readonly Func<ShotFiredEvent, Vector3?> _resolveMuzzleDelegate;
+    private MatchState? _activeConsumeState;
     private readonly HashSet<int> _seenActiveDropIds = new();
     private readonly List<int> _staleDropIds = new();
 
@@ -153,6 +157,11 @@ public partial class ArenaRenderer : Node3D
     private float _lastSafeRingRadius = -1f;
     private SpotLight3D _playerHeadlight = null!;
     private float _nightFactor;
+
+    public ArenaRenderer()
+    {
+        _resolveMuzzleDelegate = ResolveVisualMuzzleForShot;
+    }
 
     public VehicleAssetCache AssetCache => _assetCache;
     public DebrisSystem Debris => _debris;
@@ -453,7 +462,21 @@ public partial class ArenaRenderer : Node3D
 
         var state = session.ViewState;
         _pomDecals.ConsumeEvents(session, events, stepDt, ResolveEntityVisual);
-        _particles.ConsumeEvents(session, events, camPos, hasCam, sampleGroundTint);
+        _activeConsumeState = state;
+        try
+        {
+            _particles.ConsumeEvents(
+                session,
+                events,
+                camPos,
+                hasCam,
+                sampleGroundTint,
+                _resolveMuzzleDelegate);
+        }
+        finally
+        {
+            _activeConsumeState = null;
+        }
         _ordnanceMirror.ConsumeEvents(
             events,
             _assetCache,
@@ -1070,6 +1093,8 @@ public partial class ArenaRenderer : Node3D
         _podStreakNextTime.Clear();
         _podRetroNextTime.Clear();
         _dropShimmerNextTime.Clear();
+        _snappedTracerOrigins.Clear();
+        _staleTracerOriginIds.Clear();
         _lastPodEventId = 0;
         _vfxClock = 0f;
         _lastSyncElapsed = 0f;
@@ -1949,6 +1974,101 @@ public partial class ArenaRenderer : Node3D
         }
     }
 
+    private Vector3? ResolveVisualMuzzleForShot(ShotFiredEvent shot)
+    {
+        var state = _activeConsumeState;
+        if (state is null || shot.IsSpectatorShooter)
+        {
+            return null;
+        }
+        return ResolveAndRecordTailMuzzle(state, shot.ShooterId, shot.WeaponId, shot.TracerId);
+    }
+
+    private Vector3? ResolveAndRecordTailMuzzle(MatchState state, int contenderId, string weaponId, int tracerId)
+    {
+        if (contenderId < 0 || contenderId >= state.Contenders.Count)
+        {
+            return null;
+        }
+
+        var c = state.Contenders[contenderId];
+        if (!string.Equals(c.Grid.Spec.Id, "manticore", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        bool mountedOnTail = false;
+        for (int i = 0; i < c.Grid.Mounted.Count; i++)
+        {
+            var m = c.Grid.Mounted[i];
+            if (string.Equals(m.HardpointId, "hp.weapon.tail", StringComparison.Ordinal) &&
+                string.Equals(m.Spec.Id, weaponId, StringComparison.Ordinal))
+            {
+                mountedOnTail = true;
+                break;
+            }
+        }
+        if (!mountedOnTail)
+        {
+            return null;
+        }
+
+        var vis = GetContenderVisual(contenderId);
+        if (vis is null || !vis.TryGetMountedWeaponMuzzleWorld("hp.weapon.tail", out Vector3 muzzle))
+        {
+            return null;
+        }
+
+        if (tracerId != 0)
+        {
+            if (_snappedTracerOrigins.Count >= 128)
+            {
+                _snappedTracerOrigins.Clear();
+            }
+            _snappedTracerOrigins[tracerId] = muzzle;
+        }
+        return muzzle;
+    }
+
+    private Vector3? TryResolveFrame0TailTracerOrigin(MatchState state, in TracerEvent t)
+    {
+        if (t.Id != 0 && _snappedTracerOrigins.TryGetValue(t.Id, out Vector3 cached))
+        {
+            return cached;
+        }
+
+        int bestContenderId = -1;
+        float bestHorizDistSq = float.MaxValue;
+        for (int i = 0; i < state.Contenders.Count; i++)
+        {
+            var c = state.Contenders[i];
+            if (!c.IsGroundedActive || !string.Equals(c.Grid.Spec.Id, "manticore", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            float expectedY = c.Y + c.Grid.Spec.HalfHeight * 0.25f;
+            if (MathF.Abs(t.StartY - expectedY) > 0.75f)
+            {
+                continue;
+            }
+
+            float dx = t.StartX - c.X;
+            float dz = t.StartZ - c.Z;
+            float horizSq = dx * dx + dz * dz;
+            float maxRadius = MathF.Sqrt(c.Grid.Spec.HalfWidth * c.Grid.Spec.HalfWidth + c.Grid.Spec.HalfLength * c.Grid.Spec.HalfLength) + 1.0f;
+            if (horizSq <= maxRadius * maxRadius && horizSq < bestHorizDistSq)
+            {
+                bestHorizDistSq = horizSq;
+                bestContenderId = c.Id;
+            }
+        }
+
+        return bestContenderId >= 0
+            ? ResolveAndRecordTailMuzzle(state, bestContenderId, t.WeaponId, t.Id)
+            : null;
+    }
+
     private void SyncTracerBeams(MatchState state)
     {
         int beamIdx = 0;
@@ -1956,7 +2076,8 @@ public partial class ArenaRenderer : Node3D
         for (int i = 0; i < tracers.Count; i++)
         {
             var t = tracers[i];
-            Vector3 start = new(t.StartX, t.StartY, t.StartZ);
+            Vector3 start = TryResolveFrame0TailTracerOrigin(state, in t)
+                ?? new Vector3(t.StartX, t.StartY, t.StartZ);
             Vector3 end = new(t.EndX, t.EndY, t.EndZ);
             if (start.DistanceSquaredTo(end) < 0.01f)
             {
@@ -2025,6 +2146,38 @@ public partial class ArenaRenderer : Node3D
         _activeBeamCount = beamIdx;
         _vfxBeamMm.VisibleInstanceCount = beamIdx;
         _vfxBeamMmi.Visible = beamIdx > 0;
+
+        if (_snappedTracerOrigins.Count > 0)
+        {
+            if (tracers.Count == 0)
+            {
+                _snappedTracerOrigins.Clear();
+            }
+            else
+            {
+                _staleTracerOriginIds.Clear();
+                foreach (int id in _snappedTracerOrigins.Keys)
+                {
+                    bool alive = false;
+                    for (int i = 0; i < tracers.Count; i++)
+                    {
+                        if (tracers[i].Id == id)
+                        {
+                            alive = true;
+                            break;
+                        }
+                    }
+                    if (!alive)
+                    {
+                        _staleTracerOriginIds.Add(id);
+                    }
+                }
+                for (int i = 0; i < _staleTracerOriginIds.Count; i++)
+                {
+                    _snappedTracerOrigins.Remove(_staleTracerOriginIds[i]);
+                }
+            }
+        }
     }
 
     private void UpdateExplosiveRingsAndCores(IReadOnlyList<ISimEvent> events, float stepDt)

@@ -18,7 +18,12 @@ namespace RustToDust.Server
             string bindStr = Environment.GetEnvironmentVariable("RTD_BIND") ?? "127.0.0.1";
             int port = TryParseInt(Environment.GetEnvironmentVariable("RTD_PORT"), 3076);
             string mapStr = Environment.GetEnvironmentVariable("RTD_MAP") ?? "desert";
-            int seed = TryParseInt(Environment.GetEnvironmentVariable("RTD_SEED"), 42);
+            string? envSeedRaw = Environment.GetEnvironmentVariable("RTD_SEED");
+            bool seedPinned = int.TryParse(envSeedRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int seed);
+            if (!seedPinned)
+            {
+                seed = 42;
+            }
             int maxHumans = MatchState.ContenderCount;
             double autoRestartSec = 8.0;
             double durationSec = 0.0;
@@ -49,8 +54,22 @@ namespace RustToDust.Server
                 else if (a.StartsWith("--port=", StringComparison.Ordinal)) port = TryParseInt(a.Substring("--port=".Length), port);
                 else if (a == "--map" && i + 1 < args.Length) mapStr = args[++i];
                 else if (a.StartsWith("--map=", StringComparison.Ordinal)) mapStr = a.Substring("--map=".Length);
-                else if (a == "--seed" && i + 1 < args.Length) seed = TryParseInt(args[++i], seed);
-                else if (a.StartsWith("--seed=", StringComparison.Ordinal)) seed = TryParseInt(a.Substring("--seed=".Length), seed);
+                else if (a == "--seed" && i + 1 < args.Length)
+                {
+                    if (int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSeed))
+                    {
+                        seed = parsedSeed;
+                        seedPinned = true;
+                    }
+                }
+                else if (a.StartsWith("--seed=", StringComparison.Ordinal))
+                {
+                    if (int.TryParse(a.Substring("--seed=".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSeed))
+                    {
+                        seed = parsedSeed;
+                        seedPinned = true;
+                    }
+                }
                 else if (a == "--max-humans" && i + 1 < args.Length) maxHumans = TryParseInt(args[++i], maxHumans);
                 else if (a.StartsWith("--max-humans=", StringComparison.Ordinal)) maxHumans = TryParseInt(a.Substring("--max-humans=".Length), maxHumans);
                 else if (a == "--auto-restart-sec" && i + 1 < args.Length) autoRestartSec = TryParseDouble(args[++i], autoRestartSec);
@@ -124,6 +143,11 @@ namespace RustToDust.Server
             Console.CancelKeyPress += cancelHandler;
             AppDomain.CurrentDomain.ProcessExit += exitHandler;
 
+            if (!seedPinned)
+            {
+                seed = MatchRules.RollFreshRandomSeed();
+            }
+
             DirectoryReporter? reporter = null;
             try
             {
@@ -146,7 +170,8 @@ namespace RustToDust.Server
                     repairScarsOnStart: repairScars,
                     botTier: botTier,
                     allowAllCosmetics: allowAllCosmetics,
-                    trustedIssuerPublicKeys: trustedIssuerKeys);
+                    trustedIssuerPublicKeys: trustedIssuerKeys,
+                    randomizeRestartSeed: !seedPinned);
                 host.LogMessage += msg => Console.WriteLine(msg);
                 if (weatherMode == WeatherMode.LiveSion)
                 {

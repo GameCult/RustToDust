@@ -111,6 +111,7 @@ public partial class Main : Node3D
     private byte _clientTargetOpSeq;
     private readonly ObserverDetectionState _reticleDetectionScratch = new();
     private int _seed = 42;
+    private int? _pinnedSeed;
 
     // Temporary Step 1/Step 3 perf probe (enabled only when RTD_PERF_FRAMES is set)
     private int _perfTargetFrames;
@@ -442,6 +443,7 @@ public partial class Main : Node3D
 
         if (int.TryParse(cliSeed ?? System.Environment.GetEnvironmentVariable("RTD_SEED"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSeed))
         {
+            _pinnedSeed = parsedSeed;
             _seed = parsedSeed;
         }
 
@@ -581,6 +583,7 @@ public partial class Main : Node3D
         }
         else if (hostTarget is not null)
         {
+            _seed = ResolveSeedForSessionLaunch();
             StartListenHostSession(
                 hostTarget,
                 _callsign,
@@ -592,6 +595,7 @@ public partial class Main : Node3D
         }
         else if (autoBypassMenu)
         {
+            _seed = ResolveSeedForSessionLaunch();
             Reset(_seed, _mapKind, skipInitialDrop);
         }
         else
@@ -1668,12 +1672,19 @@ public partial class Main : Node3D
         }
     }
 
+    internal int ResolveSeedForSessionLaunch() =>
+        _pinnedSeed ?? (IsAutomatedRun ? 42 : MatchRules.RollFreshRandomSeed());
+
+    internal int ResolveSeedForRematch() =>
+        _pinnedSeed ?? MatchRules.RollFreshRandomSeed();
+
     private void OnMainMenuPlaySolo(ArenaMapKind mapKind, string callsign, byte squadSize)
     {
         _mainMenu.SetCustomizePanelOpen(false);
         string nextCallsign = CommitCallsignForSessionLaunch(callsign, GameSettings.DefaultCallsign);
         _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
         SyncCallsignState(nextCallsign);
+        _seed = ResolveSeedForSessionLaunch();
         Reset(_seed, mapKind, skipInitialDrop: false, squadSize: _squadSize);
     }
 
@@ -1689,6 +1700,7 @@ public partial class Main : Node3D
         string? envBind = System.Environment.GetEnvironmentVariable("RTD_BIND");
         string hostArg = !string.IsNullOrWhiteSpace(envBind) ? $"{envBind.Trim()}:{port}" : port.ToString(CultureInfo.InvariantCulture);
         _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
+        _seed = ResolveSeedForSessionLaunch();
         StartListenHostSession(
             hostArg,
             callsign,
@@ -1707,6 +1719,7 @@ public partial class Main : Node3D
 
     private void OnSoloRequested()
     {
+        _seed = ResolveSeedForSessionLaunch();
         Reset(_seed, _mapKind);
     }
 
@@ -1714,6 +1727,7 @@ public partial class Main : Node3D
     {
         string? envBind = System.Environment.GetEnvironmentVariable("RTD_BIND");
         string hostArg = !string.IsNullOrWhiteSpace(envBind) ? $"{envBind.Trim()}:{port}" : port.ToString(CultureInfo.InvariantCulture);
+        _seed = ResolveSeedForSessionLaunch();
         StartListenHostSession(
             hostArg,
             callsign,
@@ -2247,7 +2261,7 @@ public partial class Main : Node3D
         Input.MouseMode = uiOpen ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Captured;
     }
 
-    private static string? GetCliArg(string flag, bool allowBareFlag = false)
+    internal static string? GetCliArg(string flag, bool allowBareFlag = false)
     {
         static string? SearchArgs(string[] args, string flagName, bool bare, int startIndex = 0)
         {
@@ -2523,11 +2537,12 @@ public partial class Main : Node3D
             }
             else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.NewMatch, @event))
             {
-                _session?.RequestNewMatch(_seed + 1, _mapKind);
+                int nextSeed = ResolveSeedForRematch();
+                _session?.RequestNewMatch(nextSeed, _mapKind);
             }
             else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.ToggleMap, @event))
             {
-                _session?.RequestNewMatch(_seed, _mapKind == ArenaMapKind.Sion ? ArenaMapKind.Desert : ArenaMapKind.Sion);
+                _session?.RequestNewMatch(_pinnedSeed ?? _seed, _mapKind == ArenaMapKind.Sion ? ArenaMapKind.Desert : ArenaMapKind.Sion);
             }
             else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.CameraZoomIn, @event))
             {

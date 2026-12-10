@@ -186,11 +186,12 @@ SPECS: dict[str, MechRetrofitSpec] = {
         vehicle_class="Heavy Quadruped Scorpion",
         plane="Dorsal",
         grid_width=5,
-        grid_height=5,
+        grid_height=6,
         mask=(
-            "#####",
             ".###.",
             "#####",
+            "#####",
+            ".###.",
             ".###.",
             "#.#.#",
         ),
@@ -199,13 +200,13 @@ SPECS: dict[str, MechRetrofitSpec] = {
         target_mech_tris=28000,
         strip_prefixes=("Rig", "Cam", "Sun", "Back", "Bounce", "Ground", "Horizon", "Laser.light", "Launcher.", "ArmGunL.", "ArmGunR."),
         hardpoints=(
-            HardpointMount("hp.weapon.chin", "weapon", 2, 0, 1, 1, "Hull", None, (0.0, 3.34, 1.38), (0.0, 0.94, -0.34), (0.64, 0.64, 0.12)),
+            HardpointMount("hp.armor.prow", "armor", 2, 0, 1, 1, "Hull", None, (0.0, 3.14, 1.94), (0.0, 0.85, 0.53), (0.88, 0.34, 0.11)),
             HardpointMount("hp.radiator.flank_l", "radiator", 1, 1, 1, 1, "Hull", None, (-1.18, -0.35, 2.76), (-0.22, 0.0, 0.97), (0.56, 0.98, 0.12)),
             HardpointMount("hp.engine.core", "engine", 2, 1, 1, 2, "Hull", None, (0.0, -0.25, 2.94), (0.0, 0.14, 0.99), (0.86, 1.20, 0.14)),
             HardpointMount("hp.radiator.flank_r", "radiator", 3, 1, 1, 1, "Hull", None, (1.18, -0.35, 2.76), (0.22, 0.0, 0.97), (0.56, 0.98, 0.12)),
             HardpointMount("hp.weapon.l", "weapon", 0, 2, 1, 1, "ArmL.Upper", None, (-0.96, 2.75, 0.72), (-0.65, 0.76, 0.0), (0.56, 0.56, 0.11)),
             HardpointMount("hp.weapon.r", "weapon", 4, 2, 1, 1, "ArmR.Upper", None, (0.96, 2.75, 0.72), (0.65, 0.76, 0.0), (0.56, 0.56, 0.11)),
-            HardpointMount("hp.armor.prow", "armor", 2, 3, 1, 1, "Hull", None, (0.0, 3.14, 1.94), (0.0, 0.85, 0.53), (0.88, 0.34, 0.11)),
+            HardpointMount("hp.weapon.tail", "weapon", 1, 3, 2, 2, "Tail.Elev", None, (0.0, -1.45, 6.38), (0.0, 0.05, 0.999), (0.98, 0.98, 0.15)),
         ),
         joints=(
             JointTagSpec("joint.tail_yaw", "Tail.Coxa", None, (0.0, 1.0, 0.0), -75.0, 75.0),
@@ -2234,6 +2235,57 @@ def _add_manticore_shrouds() -> list[bpy.types.Object]:
                     pts = list(reversed(pts))
                 knee_side_rings.append(pts)
             created.append(_make_loft_shroud(f"Shroud.Manticore.{leg}KneeSideCap", knee_side_rings, s1, "olive_armor", bevel=0.008))
+
+    bpy.context.view_layer.update()
+    te = bpy.data.objects.get("Tail.Elev")
+    if te is not None:
+        inv_te = te.matrix_world.inverted()
+
+        def _world_chamfer_ring(
+            x0: float, x1: float, y0: float, y1: float, z_val: float, chamfer: float = 0.06
+        ) -> list[Vector]:
+            cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+            hx, hy = 0.5 * abs(x1 - x0), 0.5 * abs(y1 - y0)
+            c = min(chamfer, hx * 0.42, hy * 0.42)
+            pts = [
+                (cx - hx + c, cy - hy),
+                (cx + hx - c, cy - hy),
+                (cx + hx, cy - hy + c),
+                (cx + hx, cy + hy - c),
+                (cx + hx - c, cy + hy),
+                (cx - hx + c, cy + hy),
+                (cx - hx, cy + hy - c),
+                (cx - hx, cy - hy + c),
+            ]
+            return [inv_te @ Vector((px, py, z_val)) for px, py in pts]
+
+        cradle_rings = [
+            _world_chamfer_ring(-0.44, 0.44, -2.02, -1.00, 5.84, chamfer=0.07),
+            _world_chamfer_ring(-0.48, 0.48, -2.00, -0.94, 6.16, chamfer=0.07),
+            _world_chamfer_ring(-0.46, 0.46, -1.98, -0.95, 6.39, chamfer=0.06),
+        ]
+        created.append(
+            _make_loft_shroud(
+                "Shroud.Manticore.TailCradle",
+                cradle_rings,
+                te,
+                "olive_armor",
+                bevel=0.008,
+            )
+        )
+        collar_rings = [
+            _world_chamfer_ring(-0.50, 0.50, -1.96, -1.06, 5.94, chamfer=0.06),
+            _world_chamfer_ring(-0.50, 0.50, -1.96, -1.06, 6.14, chamfer=0.06),
+        ]
+        created.append(
+            _make_loft_shroud(
+                "Shroud.Manticore.TailCradleCollar",
+                collar_rings,
+                te,
+                "gunmetal",
+                bevel=0.006,
+            )
+        )
 
     return created
 

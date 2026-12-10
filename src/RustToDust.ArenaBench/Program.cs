@@ -1,6 +1,8 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using RustToDust.ArenaBench.Evolution;
 using RustToDust.ArenaBench.League;
@@ -31,6 +33,8 @@ namespace RustToDust.ArenaBench
                         return RunChampionshipCommand(args[1..]);
                     case "export-presets":
                         return RunExportPresetsCommand(args[1..]);
+                    case "balance-report":
+                        return RunBalanceReportCommand(args[1..]);
                 }
             }
 
@@ -524,6 +528,8 @@ namespace RustToDust.ArenaBench
             string? outPath = null;
             bool noJson = false;
             string? telemetryNdjsonPath = null;
+            string? balanceNdjsonPath = null;
+            string? leagueDir = null;
             int? inspectSeed = null;
 
             for (int i = 0; i < args.Length; i++)
@@ -641,6 +647,14 @@ namespace RustToDust.ArenaBench
                         if (!TryReadValue(args, ref i, out telemetryNdjsonPath, out error)) { options = new(); return false; }
                         break;
 
+                    case "--balance-ndjson":
+                        if (!TryReadValue(args, ref i, out balanceNdjsonPath, out error)) { options = new(); return false; }
+                        break;
+
+                    case "--league-dir":
+                        if (!TryReadValue(args, ref i, out leagueDir, out error)) { options = new(); return false; }
+                        break;
+
                     case "--inspect-seed":
                         if (!TryReadValue(args, ref i, out string? seedVal, out error)) { options = new(); return false; }
                         if (!int.TryParse(seedVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSeed))
@@ -659,6 +673,13 @@ namespace RustToDust.ArenaBench
                 }
             }
 
+            string? resolvedBalancePath = !string.IsNullOrWhiteSpace(balanceNdjsonPath)
+                ? balanceNdjsonPath
+                : (!string.IsNullOrWhiteSpace(leagueDir) ? Path.Combine(Path.GetFullPath(leagueDir), "balance_telemetry.ndjson") : null);
+            string? resolvedBalanceLock = !string.IsNullOrWhiteSpace(leagueDir)
+                ? Path.Combine(Path.GetFullPath(leagueDir), ".league.lock")
+                : null;
+
             options = new ArenaBenchOptions
             {
                 Suite = suite,
@@ -675,6 +696,8 @@ namespace RustToDust.ArenaBench
                 OutputJsonPath = outPath,
                 WriteJsonArtifact = !noJson,
                 TelemetryNdjsonPath = telemetryNdjsonPath,
+                BalanceNdjsonPath = resolvedBalancePath,
+                BalanceLockPath = resolvedBalanceLock,
                 InspectSeed = inspectSeed
             };
             return true;
@@ -979,6 +1002,111 @@ namespace RustToDust.ArenaBench
             }
         }
 
+        private static int RunBalanceReportCommand(string[] args)
+        {
+            if (args.Length > 0 && args[0] is "-h" or "--help")
+            {
+                Console.WriteLine("Usage: arenabench balance-report [--league-dir <dir>] [--ndjson <path>] [--map <all|desert|sion>] [--by-tier] [--verbose] [--json] [--out <path>]");
+                return 0;
+            }
+
+            string leagueDir = Path.Combine(Environment.CurrentDirectory, "league");
+            string? ndjsonPath = null;
+            string mapFilter = "all";
+            bool byTier = false;
+            bool verbose = false;
+            bool asJson = false;
+            string? outPath = null;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i];
+                switch (arg)
+                {
+                    case "--league-dir":
+                        if (!TryReadValue(args, ref i, out leagueDir, out string? e1)) { Console.Error.WriteLine($"Error: {e1}"); return 1; }
+                        break;
+                    case "--ndjson":
+                        if (!TryReadValue(args, ref i, out ndjsonPath, out string? e2)) { Console.Error.WriteLine($"Error: {e2}"); return 1; }
+                        break;
+                    case "--map":
+                        if (!TryReadValue(args, ref i, out string mv, out string? e3)) { Console.Error.WriteLine($"Error: {e3}"); return 1; }
+                        if (!string.Equals(mv, "all", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(mv, "desert", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(mv, "sion", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.Error.WriteLine($"Error: Unknown --map '{mv}'. Expected all|desert|sion.");
+                            return 1;
+                        }
+                        mapFilter = mv.ToLowerInvariant();
+                        break;
+                    case "--by-tier":
+                        byTier = true;
+                        break;
+                    case "--verbose":
+                        verbose = true;
+                        break;
+                    case "--json":
+                        asJson = true;
+                        break;
+                    case "--out":
+                        if (!TryReadValue(args, ref i, out outPath, out string? e4)) { Console.Error.WriteLine($"Error: {e4}"); return 1; }
+                        break;
+                    default:
+                        Console.Error.WriteLine($"Error: Unknown balance-report argument '{arg}'.");
+                        return 1;
+                }
+            }
+
+            try
+            {
+                string resolvedPath = !string.IsNullOrWhiteSpace(ndjsonPath)
+                    ? Path.GetFullPath(ndjsonPath)
+                    : Path.Combine(Path.GetFullPath(leagueDir), "balance_telemetry.ndjson");
+
+                var records = BalanceTelemetryStore.ReadRecords(resolvedPath, mapFilter);
+                var summary = BalanceTelemetryAggregator.Summarize(records, byTier);
+
+                string output;
+                if (asJson)
+                {
+                    object payload = mapFilter switch
+                    {
+                        "desert" => summary.Desert ?? new MapBalanceReport("Desert", 0, 0, Array.Empty<ChassisBalanceRow>(), Array.Empty<WeaponBalanceRow>()),
+                        "sion" => summary.Sion ?? new MapBalanceReport("Sion", 0, 0, Array.Empty<ChassisBalanceRow>(), Array.Empty<WeaponBalanceRow>()),
+                        _ => summary
+                    };
+                    output = JsonSerializer.Serialize(payload, new JsonSerializerOptions
+                    {
+                        WriteIndented = true,
+                        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+                    });
+                }
+                else
+                {
+                    output = BalanceReportFormatter.FormatMarkdown(summary, includePilotedSec: verbose);
+                }
+
+                Console.WriteLine(output);
+                if (!string.IsNullOrWhiteSpace(outPath))
+                {
+                    string fullOut = Path.GetFullPath(outPath);
+                    string? outDir = Path.GetDirectoryName(fullOut);
+                    if (!string.IsNullOrEmpty(outDir))
+                    {
+                        Directory.CreateDirectory(outDir);
+                    }
+                    File.WriteAllText(fullOut, output + Environment.NewLine, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"balance-report failed: {ex.Message}");
+                return 1;
+            }
+        }
+
         private static void PrintUsage()
         {
             Console.WriteLine("RustToDust.ArenaBench — Headless Multi-Core Bot League & Benchmark Runner");
@@ -989,6 +1117,7 @@ namespace RustToDust.ArenaBench
             Console.WriteLine("  evolve [--league-dir <dir>] [--threads <N>] [--iterations <N>] [--batch-size <4>] [--dev-suite <quick|dev>] [--dev-mirrors <2>] [--eval-mirrors <3>] [--min-lift <double>] [--slot <slotKey>] [--with-drop]");
             Console.WriteLine("  championship [--league-dir <dir>] [--suite <quick|dev|eval>] [--mirrors <3>] [--threads <N>] [--with-drop] [--out <dir>]");
             Console.WriteLine("  export-presets [--league-dir <dir>] [--out-cs <path>]");
+            Console.WriteLine("  balance-report [--league-dir <dir>] [--ndjson <path>] [--map <all|desert|sion>] [--by-tier] [--verbose] [--json] [--out <path>]");
             Console.WriteLine("  submit --track <one_shot|iterative> (--brain-cs <path.cs> | --brain-dll <path.dll>) [--bot-id <id>] [--suite <quick|dev|eval>] [--out <dir>]");
             Console.WriteLine("Root Tournament Options:");
             Console.WriteLine("  --suite <quick|dev|eval>       Seed suite (default: dev)");
@@ -1004,6 +1133,8 @@ namespace RustToDust.ArenaBench
             Console.WriteLine("  --cpu-budget-ms <double>       CPU budget threshold in ms/tick (default: 0.25)");
             Console.WriteLine("  --out <path>                   JSON artifact output path");
             Console.WriteLine("  --telemetry-ndjson <path>      Per-match slot telemetry NDJSON output path");
+            Console.WriteLine("  --balance-ndjson <path>        Per-match chassis/weapon balance NDJSON output path");
+            Console.WriteLine("  --league-dir <dir>             Append balance telemetry to <dir>/balance_telemetry.ndjson");
             Console.WriteLine("  --no-json                      Skip writing JSON artifact");
             Console.WriteLine("  --inspect-seed <seed>          Single-match timeline breakdown (defaults --map desert)");
         }
