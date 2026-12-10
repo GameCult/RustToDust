@@ -1181,6 +1181,7 @@ void fragment() {
 		float d_pbr_max_dist = (terrain_quality_tier >= 1.5) ? 600.0 : 340.0;
 		bool d_dual_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 85.0);
 		vec4 d_ormh = vec4(1.0, 0.84, 0.40, 0.5);
+		vec3 d_ratio = vec3(1.0);
 		if (cam_dist <= d_pbr_max_dist) {
 			float sand_sc = max(0.5, pbr_layer_scales[7]) * 1.65;
 			float rock_sc = max(0.5, pbr_layer_scales[2]);
@@ -1211,7 +1212,7 @@ void fragment() {
 			float d_n_fade = 1.0 - smoothstep(32.0, 115.0, cam_dist);
 			world_normal = normalize(mix(world_normal, d_wn, clamp(d_n_fade, 0.08, 1.0)));
 			float d_alb_fade = 1.0 - smoothstep(45.0, 160.0, cam_dist);
-			vec3 d_ratio = mix(vec3(1.0), clamp(d_pbr_alb / max(d_pbr_mean, vec3(0.04)), vec3(0.65), vec3(1.45)), clamp(d_alb_fade, 0.20, 1.0));
+			d_ratio = mix(vec3(1.0), clamp(d_pbr_alb / max(d_pbr_mean, vec3(0.04)), vec3(0.65), vec3(1.45)), clamp(d_alb_fade, 0.20, 1.0));
 			inner_alb = clamp(inner_alb * d_ratio, 0.0, 1.0);
 		}
 		rough = sqrt(clamp(d_ormh.g * d_ormh.g + 0.40 * d_slope_var, 0.04, 0.96));
