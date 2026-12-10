@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace RustToDust.Core
 {
@@ -986,7 +987,7 @@ namespace RustToDust.Core
 
         private float[] EnsureStaticTileHeights(int tx, int tz, int side, int gx0, int gz0, out float[]? staticRubble)
         {
-            var cached = _staticTileHeights[tx, tz];
+            var cached = Volatile.Read(ref _staticTileHeights[tx, tz]);
             if (cached is not null)
             {
                 staticRubble = _staticTileRubble[tx, tz];
@@ -1114,8 +1115,8 @@ namespace RustToDust.Core
                 if (trackMaxGeomW is not null) ArrayPool<float>.Shared.Return(trackMaxGeomW);
             }
 
-            _staticTileHeights[tx, tz] = staticH;
             _staticTileRubble[tx, tz] = staticRubble;
+            Volatile.Write(ref _staticTileHeights[tx, tz], staticH);
             return staticH;
         }
 
