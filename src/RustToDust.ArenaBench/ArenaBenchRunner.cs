@@ -29,6 +29,8 @@ namespace RustToDust.ArenaBench
         public string? OutputJsonPath { get; init; }
         public bool WriteJsonArtifact { get; init; } = true;
         public string? TelemetryNdjsonPath { get; init; }
+        public string? BalanceNdjsonPath { get; init; }
+        public string? BalanceLockPath { get; init; }
         public string? RunId { get; init; }
         public int? InspectSeed { get; init; }
     }
@@ -456,7 +458,36 @@ namespace RustToDust.ArenaBench
 
             string? jsonPath = null;
             string? ndjsonPath = null;
-            var preliminary = new BenchmarkRunResult(metadata, leaderboard, results, warnings, null, telemetryRows, null);
+            string? balanceNdjsonPath = null;
+
+            var balanceRecords = new List<MatchBalanceRecord>(results.Length);
+            for (int i = 0; i < results.Length; i++)
+            {
+                if (results[i].BalanceRecord is { } br)
+                {
+                    balanceRecords.Add(br with
+                    {
+                        TimestampUtc = timestampUtc,
+                        RunId = runId,
+                        Suite = metadata.Suite,
+                        Mode = metadata.Mode
+                    });
+                }
+            }
+            BalanceSummary? balanceSummary = balanceRecords.Count > 0
+                ? BalanceTelemetryAggregator.Summarize(balanceRecords)
+                : null;
+
+            var preliminary = new BenchmarkRunResult(
+                metadata,
+                leaderboard,
+                results,
+                warnings,
+                null,
+                telemetryRows,
+                null,
+                balanceSummary,
+                null);
             if (options.WriteJsonArtifact)
             {
                 string targetPath = !string.IsNullOrWhiteSpace(options.OutputJsonPath)
@@ -478,7 +509,20 @@ namespace RustToDust.ArenaBench
                 ndjsonPath = BenchmarkReportWriter.WriteTelemetryNdjson(telemetryRows, options.TelemetryNdjsonPath!);
             }
 
-            return preliminary with { JsonArtifactPath = jsonPath, TelemetryNdjsonPath = ndjsonPath };
+            if (!string.IsNullOrWhiteSpace(options.BalanceNdjsonPath) && balanceRecords.Count > 0)
+            {
+                balanceNdjsonPath = BalanceTelemetryStore.AppendRecords(
+                    options.BalanceNdjsonPath!,
+                    balanceRecords,
+                    options.BalanceLockPath);
+            }
+
+            return preliminary with
+            {
+                JsonArtifactPath = jsonPath,
+                TelemetryNdjsonPath = ndjsonPath,
+                BalanceNdjsonPath = balanceNdjsonPath
+            };
         }
 
         public static InspectMatchReport RunInspect(

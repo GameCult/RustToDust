@@ -40,7 +40,8 @@ namespace RustToDust.ArenaBench
         bool TimedOut,
         SlotMatchResult[] SlotResults,
         IReadOnlyList<Rating.TeamPerformance> TeamPerformances,
-        IReadOnlyDictionary<byte, int> SquadRanks);
+        IReadOnlyDictionary<byte, int> SquadRanks,
+        MatchBalanceRecord? BalanceRecord = null);
 
     public sealed record InspectTimelineEvent(
         float TimeSec,
@@ -88,6 +89,7 @@ namespace RustToDust.ArenaBench
             }
 
             var telemetry = new StepTelemetryAccumulator(session.State.Contenders.Count);
+            var balanceAcc = new BalanceTelemetryAccumulator(session.State.Contenders, fixture.SquadSize);
             var stepEvents = new List<ISimEvent>(64);
             session.DrainStepEvents(stepEvents);
 
@@ -98,10 +100,11 @@ namespace RustToDust.ArenaBench
                 stepEvents.Clear();
                 session.DrainStepEvents(stepEvents);
                 telemetry.Consume(stepEvents);
+                balanceAcc.RecordTickAndEvents(session.State.Contenders, stepEvents);
             }
 
             bool timedOut = session.State.Phase != MatchPhase.Completed;
-            return BuildFixtureResult(fixture, session, timedOut, telemetry);
+            return BuildFixtureResult(fixture, session, timedOut, telemetry, balanceAcc);
         }
 
         public static InspectMatchReport RunInspect(
@@ -292,7 +295,8 @@ namespace RustToDust.ArenaBench
             MatchFixture fixture,
             ArenaSession session,
             bool timedOut,
-            StepTelemetryAccumulator? telemetry = null)
+            StepTelemetryAccumulator? telemetry = null,
+            BalanceTelemetryAccumulator? balanceAcc = null)
         {
             var state = session.State;
             bool canRespawn = state.OrbitalDrop.CanAnyWaitingContenderRespawn();
@@ -490,13 +494,25 @@ namespace RustToDust.ArenaBench
                     ContestedPickups: telemetry is not null ? Math.Max(c.ContestedPickups, telemetry.ContestedPickups[i]) : c.ContestedPickups);
             }
 
+            MatchBalanceRecord? balanceRecord = balanceAcc?.BuildMatchRecord(
+                fixture,
+                state.Time,
+                timedOut,
+                slotResults,
+                state.Contenders,
+                runId: string.Empty,
+                suite: string.Empty,
+                mode: fixture.SquadSize > 1 ? "trios" : "ffa",
+                timestampUtc: string.Empty);
+
             return new MatchFixtureResult(
                 Fixture: fixture,
                 DurationSec: state.Time,
                 TimedOut: timedOut,
                 SlotResults: slotResults,
                 TeamPerformances: teamPerformances,
-                SquadRanks: squadRanksDict);
+                SquadRanks: squadRanksDict,
+                BalanceRecord: balanceRecord);
         }
 
         private static int CompareContenders(ContenderSortKey a, ContenderSortKey b)

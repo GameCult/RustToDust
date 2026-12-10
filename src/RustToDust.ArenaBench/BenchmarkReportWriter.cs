@@ -63,7 +63,9 @@ namespace RustToDust.ArenaBench
         IReadOnlyList<string> Warnings,
         string? JsonArtifactPath,
         IReadOnlyList<MatchSlotTelemetryRow>? MatchTelemetryRows = null,
-        string? TelemetryNdjsonPath = null);
+        string? TelemetryNdjsonPath = null,
+        BalanceSummary? BalanceSummary = null,
+        string? BalanceNdjsonPath = null);
 
     public static class BenchmarkReportWriter
     {
@@ -145,6 +147,15 @@ namespace RustToDust.ArenaBench
             {
                 sb.AppendLine($"Telemetry NDJSON: `{run.TelemetryNdjsonPath}`");
             }
+            if (!string.IsNullOrWhiteSpace(run.BalanceNdjsonPath))
+            {
+                sb.AppendLine($"Balance NDJSON: `{run.BalanceNdjsonPath}`");
+            }
+            if (run.BalanceSummary is { } bal)
+            {
+                sb.AppendLine();
+                sb.AppendLine(BalanceReportFormatter.FormatMarkdown(bal));
+            }
 
             return sb.ToString();
         }
@@ -163,6 +174,7 @@ namespace RustToDust.ArenaBench
                 metadata = run.Metadata,
                 warnings = run.Warnings,
                 leaderboard = run.Leaderboard,
+                balance = run.BalanceSummary,
                 fixtures = BuildFixtureSummaries(run.Fixtures)
             };
 

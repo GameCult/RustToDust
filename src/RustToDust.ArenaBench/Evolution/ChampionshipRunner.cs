@@ -134,7 +134,9 @@ namespace RustToDust.ArenaBench.Evolution
                     Threads = Math.Max(1, options.Threads),
                     StrictCpu = true,
                     CpuBudgetMs = options.CpuBudgetMs,
-                    WriteJsonArtifact = false
+                    WriteJsonArtifact = false,
+                    BalanceNdjsonPath = store.BalanceTelemetryPath,
+                    BalanceLockPath = Path.Combine(store.LeagueDir, ".league.lock")
                 },
                 explicitBotIds: botIds,
                 customBrainFactory: brainFactory,
@@ -152,7 +154,9 @@ namespace RustToDust.ArenaBench.Evolution
                     Threads = Math.Max(1, options.Threads),
                     StrictCpu = true,
                     CpuBudgetMs = options.CpuBudgetMs,
-                    WriteJsonArtifact = false
+                    WriteJsonArtifact = false,
+                    BalanceNdjsonPath = store.BalanceTelemetryPath,
+                    BalanceLockPath = Path.Combine(store.LeagueDir, ".league.lock")
                 },
                 explicitBotIds: botIds,
                 customBrainFactory: brainFactory,
