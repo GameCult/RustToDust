@@ -2818,9 +2818,11 @@ namespace RustToDust.Core
 
                 if (!centerOverBuilding && lateralWallOverlap)
                 {
-                    if (SionCity is not null && SionCity.TryGetActiveRoofAt(x, z, footRadius, out _, out float nearRoofY))
+                    if (SionCity is not null && SionCity.TryGetActiveRoofAt(x, z, footRadius, out var nearBldg, out float nearRoofY))
                     {
-                        refRoofY = nearRoofY;
+                        refRoofY = SionCity.GetCollapsedMask(nearBldg.BuildingId) == 0UL
+                            ? MathF.Max(nearRoofY, nearBldg.RoofY)
+                            : nearRoofY;
                     }
                     else if (SionMap.TryGetBuildingAt(x, z, footRadius, out var nearFb))
                     {

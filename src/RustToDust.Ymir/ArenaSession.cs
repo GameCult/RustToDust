@@ -1705,9 +1705,11 @@ namespace RustToDust.Ymir
                 if (!centerOverBuilding && lateralWallOverlap)
                 {
                     if (state.SionCity is { } sc &&
-                        sc.TryGetActiveRoofAt(x, z, footRadius, out _, out float nearRoofY, out bool nearOverpass))
+                        sc.TryGetActiveRoofAt(x, z, footRadius, out var nearBldg, out float nearRoofY, out bool nearOverpass))
                     {
-                        queryRoofY = nearRoofY;
+                        queryRoofY = sc.GetCollapsedMask(nearBldg.BuildingId) == 0UL
+                            ? MathF.Max(nearRoofY, nearBldg.RoofY)
+                            : nearRoofY;
                         isOverpassDeck |= nearOverpass;
                     }
                     else if (sionMap.TryGetBuildingAt(x, z, footRadius, out var fb))

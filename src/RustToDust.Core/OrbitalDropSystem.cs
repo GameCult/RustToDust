@@ -323,6 +323,7 @@ namespace RustToDust.Core
 
             float vyDown = MathF.Max(0f, -pod.VelY);
             float hStop = vyDown > vTouch ? (vyDown * vyDown - vTouch * vTouch) / (2f * aMax) : 0f;
+            float wallClearance = WallObstacleClearanceM + MathF.Min(5.5f, hStop);
             float vyLowerBound = pod.Phase == OrbitalPodPhase.Freefall ? vyFreefall : pod.VelY - g * dt;
             float minStepY = MathF.Min(pod.Y, pod.Y + vyLowerBound * dt);
 
@@ -350,7 +351,7 @@ namespace RustToDust.Core
             bool insideWallCollarInBand =
                 sampleNow.IsInsideBuildingFootprint &&
                 !sampleNow.IsBuildingRoof &&
-                (sampleNow.IsInsideSolidBuilding || IsWithinBuildingObstacleBand(minStepY, in sampleNow));
+                (sampleNow.IsInsideSolidBuilding || IsWithinBuildingObstacleBand(minStepY, in sampleNow, wallClearance));
             if (insideWallCollarInBand ||
                 ((hAgl < 55f || (pod.Y - terrainNow) < 85f) && overInvalidRoof))
             {
@@ -386,17 +387,17 @@ namespace RustToDust.Core
                 float stepX = Math.Clamp(curX + vxNext * subDt, -maxBound, maxBound);
                 float stepZ = Math.Clamp(curZ + vzNext * subDt, -maxBound, maxBound);
                 DropSurfaceSample stepSample = surfaceQuery(stepX, stepZ, preset.PodFootRadius, pod.Y + 1.0f);
-                if (IsBlockedHorizontalMove(pod, curSample, stepSample, curSurfaceY, minStepY, hStop))
+                if (IsBlockedHorizontalMove(pod, curSample, stepSample, curSurfaceY, minStepY, wallClearance, hStop))
                 {
                     DropSurfaceSample slideX = surfaceQuery(stepX, curZ, preset.PodFootRadius, pod.Y + 1.0f);
                     DropSurfaceSample slideZ = surfaceQuery(curX, stepZ, preset.PodFootRadius, pod.Y + 1.0f);
-                    if (!IsBlockedHorizontalMove(pod, curSample, slideX, curSurfaceY, minStepY, hStop))
+                    if (!IsBlockedHorizontalMove(pod, curSample, slideX, curSurfaceY, minStepY, wallClearance, hStop))
                     {
                         curX = stepX;
                         vzNext = 0f;
                         curSample = slideX;
                     }
-                    else if (!IsBlockedHorizontalMove(pod, curSample, slideZ, curSurfaceY, minStepY, hStop))
+                    else if (!IsBlockedHorizontalMove(pod, curSample, slideZ, curSurfaceY, minStepY, wallClearance, hStop))
                     {
                         curZ = stepZ;
                         vxNext = 0f;
@@ -588,6 +589,7 @@ namespace RustToDust.Core
             in DropSurfaceSample sampleNext,
             float surfaceNow,
             float minStepY,
+            float wallClearance,
             float hStop)
         {
             if (sampleNext.SurfaceY > minStepY - (hStop + 1.5f) &&
@@ -596,7 +598,7 @@ namespace RustToDust.Core
                 return true;
             }
 
-            bool nextBelowRoofTop = IsWithinBuildingObstacleBand(minStepY, in sampleNext);
+            bool nextBelowRoofTop = IsWithinBuildingObstacleBand(minStepY, in sampleNext, wallClearance);
 
             if (nextBelowRoofTop && !sampleNow.IsInsideSolidBuilding && sampleNext.IsInsideSolidBuilding)
             {
