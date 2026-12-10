@@ -920,7 +920,10 @@ namespace RustToDust.Tests
                         {
                             landed = true;
                             Assert.False(touchSample.IsBuildingRoof, $"AllowFlatRoofLanding=false pod landed on roof of {b.Id}");
-                            Assert.False(sion.IsInsideAnyBuildingXz(pod.X, pod.Z, 0f), $"Pod landed inside {b.Id}");
+                            Assert.False(touchSample.IsInsideSolidBuilding, $"Pod touched down inside solid building {b.Id}");
+                            var skyProbe = session.QueryDropSurface(pod.X, pod.Z, 0f, b.RoofY + 60f);
+                            Assert.False(skyProbe.IsBuildingRoof || skyProbe.IsInsideSolidBuilding,
+                                $"Pod landed inside/under solid geometry of {b.Id} (skySurf={skyProbe.SurfaceY:F2}, podY={pod.Y:F2})");
                             break;
                         }
                     }

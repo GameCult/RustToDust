@@ -361,7 +361,7 @@ namespace RustToDust.Core
                 float dist = MathF.Sqrt(dx * dx + dz * dz);
                 if (dist > 0.1f)
                 {
-                    float maxPull = hAgl < 12f ? 14f : 28f;
+                    float maxPull = hAgl < 4f ? 14f : 28f;
                     float pullSpeed = Math.Clamp(dist * 3.5f, 10f, maxPull);
                     vxNext = (dx / dist) * pullSpeed;
                     vzNext = (dz / dist) * pullSpeed;
