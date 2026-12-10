@@ -1655,7 +1655,7 @@ namespace RustToDust.Net
                         // Server CorePvs lifecycle transition owns remote contender pod removal
                         pod.Phase = OrbitalPodPhase.RetroBurn;
                         pod.LastAgl = 0f;
-                        pod.VelY = -OrbitalPodPreset.Contender.TargetTouchdownSpeed;
+                        pod.VelY = -OrbitalPodPreset.GetContender(_viewState.MapKind).TargetTouchdownSpeed;
                     }
                     else
                     {
@@ -1709,7 +1709,7 @@ namespace RustToDust.Net
                     {
                         localPod.Phase = OrbitalPodPhase.RetroBurn;
                         localPod.LastAgl = 0f;
-                        localPod.VelY = -OrbitalPodPreset.Contender.TargetTouchdownSpeed;
+                        localPod.VelY = -OrbitalPodPreset.GetContender(_viewState.MapKind).TargetTouchdownSpeed;
                     }
                     local.X = localPod.X;
                     local.Y = localPod.Y + local.Grid.Spec.HalfHeight;
@@ -1944,7 +1944,7 @@ namespace RustToDust.Net
                 var fwdPod = Vector3.Transform(Vector3.UnitZ, qPod);
                 float yawPod = MathF.Atan2(fwdPod.X, fwdPod.Z);
                 float podY = pkt.LocalPos.Y - local.Grid.Spec.HalfHeight;
-                var surfSample = QueryLocalDropSurface(pkt.LocalPos.X, pkt.LocalPos.Z, OrbitalPodPreset.Contender.PodFootRadius, podY + 1.0f);
+                var surfSample = QueryLocalDropSurface(pkt.LocalPos.X, pkt.LocalPos.Z, OrbitalPodPreset.GetContender(_viewState.MapKind).PodFootRadius, podY + 1.0f);
                 float terrainY = _viewState.Terrain.SampleHeight(pkt.LocalPos.X, pkt.LocalPos.Z);
                 float surfY = surfSample.IsBuildingRoof ? MathF.Max(terrainY, surfSample.SurfaceY) : terrainY;
                 float agl = MathF.Max(0f, podY - surfY);
@@ -2283,7 +2283,7 @@ namespace RustToDust.Net
                     var fwdRemote = Vector3.Transform(Vector3.UnitZ, qRemote);
                     float yaw = MathF.Atan2(fwdRemote.X, fwdRemote.Z);
                     var phase = nc.PodRetroBurn ? OrbitalPodPhase.RetroBurn : OrbitalPodPhase.Freefall;
-                    var surf = QueryLocalDropSurface(nc.Pos.X, nc.Pos.Z, OrbitalPodPreset.Contender.PodFootRadius, targetY + 1.0f);
+                    var surf = QueryLocalDropSurface(nc.Pos.X, nc.Pos.Z, OrbitalPodPreset.GetContender(_viewState.MapKind).PodFootRadius, targetY + 1.0f);
                     float ty = _viewState.Terrain.SampleHeight(nc.Pos.X, nc.Pos.Z);
                     float sy = surf.IsBuildingRoof ? MathF.Max(ty, surf.SurfaceY) : ty;
                     float agl = MathF.Max(0f, targetY - sy);
@@ -2965,7 +2965,7 @@ namespace RustToDust.Net
             {
                 localPod.Phase = OrbitalPodPhase.RetroBurn;
                 localPod.LastAgl = 0f;
-                localPod.VelY = -OrbitalPodPreset.Contender.TargetTouchdownSpeed;
+                localPod.VelY = -OrbitalPodPreset.GetContender(_viewState.MapKind).TargetTouchdownSpeed;
             }
         }
 

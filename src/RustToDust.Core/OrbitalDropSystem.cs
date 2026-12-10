@@ -95,22 +95,22 @@ namespace RustToDust.Core
         float SafetyMarginM)
     {
         public static OrbitalPodPreset GetContender(ArenaMapKind mapKind) => new(
-            StartAltAgl: mapKind == ArenaMapKind.Sion ? 1620.0f : 840.0f,
-            InitialVelY: -24.0f,
-            TerminalSpeed: 62.0f,
-            NominalRetroAccel: 125.0f,
+            StartAltAgl: mapKind == ArenaMapKind.Sion ? 1080.0f : 560.0f,
+            InitialVelY: -36.0f,
+            TerminalSpeed: 82.0f,
+            NominalRetroAccel: 160.0f,
             TargetTouchdownSpeed: 2.1f,
-            SteerAccel: 118.0f,
-            FreefallHorizDrag: 0.95f,
+            SteerAccel: mapKind == ArenaMapKind.Sion ? 168.0f : 155.0f,
+            FreefallHorizDrag: 1.0f,
             BurnHorizDrag: 4.5f,
             PodFootRadius: 1.65f,
             SafetyMarginM: 4.0f);
 
         public static OrbitalPodPreset GetGear(ArenaMapKind mapKind) => new(
-            StartAltAgl: mapKind == ArenaMapKind.Sion ? 1580.0f : 740.0f,
-            InitialVelY: -44.0f,
-            TerminalSpeed: 68.0f,
-            NominalRetroAccel: 140.0f,
+            StartAltAgl: mapKind == ArenaMapKind.Sion ? 910.0f : 380.0f,
+            InitialVelY: -54.0f,
+            TerminalSpeed: 90.0f,
+            NominalRetroAccel: 175.0f,
             TargetTouchdownSpeed: 2.1f,
             SteerAccel: 0.0f,
             FreefallHorizDrag: 0.95f,
@@ -120,15 +120,13 @@ namespace RustToDust.Core
 
         public static float GetStartAltAgl(OrbitalPodKind kind, ArenaMapKind mapKind) =>
             kind == OrbitalPodKind.Contender ? GetContender(mapKind).StartAltAgl : GetGear(mapKind).StartAltAgl;
-
-        public static readonly OrbitalPodPreset Contender = GetContender(ArenaMapKind.Desert);
-        public static readonly OrbitalPodPreset Gear = GetGear(ArenaMapKind.Desert);
     }
 
     public sealed class OrbitalPod
     {
         public int PodId { get; set; }
         public OrbitalPodKind PodKind { get; set; }
+        public ArenaMapKind MapKind { get; set; } = ArenaMapKind.Desert;
         public OrbitalPodPhase Phase { get; set; } = OrbitalPodPhase.Freefall;
         public int WaveIndex { get; set; }
         public int ContenderId { get; set; } = -1;
@@ -211,8 +209,8 @@ namespace RustToDust.Core
             return !float.IsFinite(obstacleTopY) || minStepY <= obstacleTopY + clearance;
         }
 
-        public static OrbitalPodPreset GetPreset(OrbitalPodKind kind) =>
-            kind == OrbitalPodKind.Contender ? OrbitalPodPreset.Contender : OrbitalPodPreset.Gear;
+        public static OrbitalPodPreset GetPreset(OrbitalPodKind kind, ArenaMapKind mapKind) =>
+            kind == OrbitalPodKind.Contender ? OrbitalPodPreset.GetContender(mapKind) : OrbitalPodPreset.GetGear(mapKind);
 
         private static (float VxNext, float VzNext) ComputeFreefallSteerVelocity(
             OrbitalPod pod,
@@ -263,7 +261,7 @@ namespace RustToDust.Core
                 return false;
             }
 
-            var preset = GetPreset(pod.PodKind);
+            var preset = GetPreset(pod.PodKind, pod.MapKind);
             float maxBound = MathF.Max(16f, terrain.MapHalfExtent - 10f);
             float g = DropWaveConfig.Gravity;
             float aNetNom = MathF.Max(10f, preset.NominalRetroAccel - g);
@@ -773,6 +771,7 @@ namespace RustToDust.Core
             {
                 PodId = _nextPodId++,
                 PodKind = OrbitalPodKind.Contender,
+                MapKind = _state.MapKind,
                 Phase = OrbitalPodPhase.Freefall,
                 WaveIndex = waveIndex,
                 ContenderId = c.Id,
@@ -861,6 +860,7 @@ namespace RustToDust.Core
             {
                 PodId = _nextPodId++,
                 PodKind = chassis is not null ? OrbitalPodKind.Chassis : OrbitalPodKind.Module,
+                MapKind = _state.MapKind,
                 Phase = OrbitalPodPhase.Freefall,
                 WaveIndex = waveIndex,
                 ContenderId = -1,
@@ -958,7 +958,8 @@ namespace RustToDust.Core
             for (int i = _activePods.Count - 1; i >= 0; i--)
             {
                 var pod = _activePods[i];
-                var preset = OrbitalDropKinematics.GetPreset(pod.PodKind);
+                pod.MapKind = _state.MapKind;
+                var preset = OrbitalDropKinematics.GetPreset(pod.PodKind, pod.MapKind);
                 float groundY = _state.Terrain.SampleHeight(pod.TargetX, pod.TargetZ);
                 var sample = surfaceQuery(pod.TargetX, pod.TargetZ, preset.PodFootRadius, groundY + 120f);
                 pod.X = pod.TargetX;
@@ -1667,6 +1668,7 @@ namespace RustToDust.Core
             var existing = FindContenderPod(contenderId);
             if (existing is not null)
             {
+                existing.MapKind = _state.MapKind;
                 return existing;
             }
 
@@ -1675,6 +1677,7 @@ namespace RustToDust.Core
             {
                 PodId = podId,
                 PodKind = OrbitalPodKind.Contender,
+                MapKind = _state.MapKind,
                 Phase = phase,
                 WaveIndex = _currentWaveIndex,
                 ContenderId = contenderId,
@@ -1766,7 +1769,7 @@ namespace RustToDust.Core
             foreach (var dto in pods)
             {
                 var podKind = (OrbitalPodKind)dto.PodKind;
-                var preset = OrbitalDropKinematics.GetPreset(podKind);
+                var preset = OrbitalDropKinematics.GetPreset(podKind, _state.MapKind);
                 float surfY = ResolveSurfaceUnderPod(dto.X, dto.Y, dto.Z, preset.PodFootRadius, surfaceQuery);
                 var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, dto.Yaw);
                 bool allowFlatRoof = false;
@@ -1780,6 +1783,7 @@ namespace RustToDust.Core
                 {
                     PodId = dto.PodId,
                     PodKind = podKind,
+                    MapKind = _state.MapKind,
                     Phase = (OrbitalPodPhase)dto.Phase,
                     WaveIndex = dto.WaveIndex,
                     ContenderId = dto.ContenderId,
@@ -1825,7 +1829,7 @@ namespace RustToDust.Core
                 case DropPodEventKind.PodLaunched:
                 {
                     var podKind = (OrbitalPodKind)ev.PodKind;
-                    var preset = OrbitalDropKinematics.GetPreset(podKind);
+                    var preset = OrbitalDropKinematics.GetPreset(podKind, _state.MapKind);
                     float surfY = ResolveSurfaceUnderPod(ev.X, ev.Y, ev.Z, preset.PodFootRadius, surfaceQuery);
                     float yaw = 0f;
                     bool allowFlatRoof = false;
@@ -1863,6 +1867,7 @@ namespace RustToDust.Core
                         {
                             PodId = ev.PodId,
                             PodKind = podKind,
+                            MapKind = _state.MapKind,
                             Phase = OrbitalPodPhase.Freefall,
                             WaveIndex = ev.WaveIndex,
                             ContenderId = ev.ContenderId,
@@ -1893,6 +1898,7 @@ namespace RustToDust.Core
                     }
                     else
                     {
+                        existing.MapKind = _state.MapKind;
                         existing.X = ev.X;
                         existing.Y = ev.Y;
                         existing.Z = ev.Z;
@@ -1921,7 +1927,8 @@ namespace RustToDust.Core
                     }
                     if (pod is not null)
                     {
-                        var preset = OrbitalDropKinematics.GetPreset(pod.PodKind);
+                        pod.MapKind = _state.MapKind;
+                        var preset = OrbitalDropKinematics.GetPreset(pod.PodKind, pod.MapKind);
                         float surfY = ResolveSurfaceUnderPod(ev.X, ev.Y, ev.Z, preset.PodFootRadius, surfaceQuery);
                         pod.Phase = OrbitalPodPhase.RetroBurn;
                         pod.X = ev.X;

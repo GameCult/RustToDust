@@ -89,6 +89,8 @@ namespace RustToDust.Tests
             session.SetContenderPose(h0.Id, box.X - 10f, box.Z - box.HalfZ - 12f, 0f);
             session.SetContenderPose(rival.Id, box.X + 4f, box.Z - box.HalfZ - 12f, 0f);
             session.SetContenderPose(h5.Id, box.X + 4f, box.Z + box.HalfZ + 8f, 0f);
+            session.State.GetOrCreateObserverState(0).ResetAllContactsToUnseen();
+            session.State.GetOrCreateObserverState(5).ResetAllContactsToUnseen();
 
             session.SetHumanInput(0, new PlayerInput(0f, 0f, rival.X, rival.Z, false, false, true));
             session.SetHumanInput(5, new PlayerInput(0f, 0f, h5.X, h5.Z, false, false, true));

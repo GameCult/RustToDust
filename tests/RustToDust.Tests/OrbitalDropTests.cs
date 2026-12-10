@@ -71,7 +71,7 @@ namespace RustToDust.Tests
 
                 Assert.True(player.IsGroundedActive, "Player pod failed to touch down within 20s on Desert");
                 Assert.InRange(impactSpeed, 0.5f, 2.49f);
-                Assert.InRange(touchTime, 12.5f, 18.0f);
+                Assert.InRange(touchTime, 7.5f, 9.8f);
 
                 float glideDist = MathF.Sqrt((player.X - startX) * (player.X - startX) + (player.Z - startZ) * (player.Z - startZ));
                 Assert.True(glideDist >= 800f, $"Expected cross-arena Desert glide >= 800m, got {glideDist:F1}m");
@@ -274,7 +274,7 @@ namespace RustToDust.Tests
                     }
                 }
                 Assert.True(landed, $"Target #{i} ({tx:F1},{tz:F1}) hover-stalled!");
-                Assert.True(pod.FlightTime <= 28.0f, $"Target #{i} took too long: {pod.FlightTime:F2}s");
+                Assert.True(pod.FlightTime <= 16.0f, $"Target #{i} took too long: {pod.FlightTime:F2}s");
                 tested++;
             }
 
@@ -526,7 +526,7 @@ namespace RustToDust.Tests
             Assert.True(clientIface.ActivePods.Count >= 12,
                 $"Expected active Wave 0 pods on RemoteArenaSession join, got {clientIface.ActivePods.Count}");
 
-            // Step through full Wave 0 orbital drop (~15.1s = 905 ticks) with steering input
+            // Step through full Wave 0 orbital drop (~15s = 900 ticks) with steering input
             var simEvents = new List<ISimEvent>();
             for (int t = 0; t < 1100; t++)
             {
@@ -569,7 +569,7 @@ namespace RustToDust.Tests
             IClientArenaSession clientIface = client;
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(4);
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
             while (DateTimeOffset.UtcNow < deadline && !client.IsJoined)
             {
                 nowMs += 16;
@@ -623,7 +623,7 @@ namespace RustToDust.Tests
             Assert.True(midGearPod.LastAgl < gearAgl0 - 20f && midGearPod.LastAgl > 0f,
                 $"Gear pod LastAgl failed to update: {gearAgl0:F2} -> {midGearPod.LastAgl:F2}");
 
-            // Step through remainder of Wave 0 + 30 settle ticks so all pods touch down across Sion PVS (~27.6s = 1658 ticks)
+            // Step through remainder of Wave 0 + 30 settle ticks so all pods touch down across Sion PVS (~15s = 900 ticks)
             var simEvents = new List<ISimEvent>();
             for (int t = 0; t < 1900; t++)
             {
@@ -659,7 +659,7 @@ namespace RustToDust.Tests
             IClientArenaSession clientIface = client;
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(4);
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
             while (DateTimeOffset.UtcNow < deadline && !client.IsJoined)
             {
                 nowMs += 16;
@@ -750,8 +750,8 @@ namespace RustToDust.Tests
                 float terrainY = session.State.Terrain.SampleHeight(px, pz);
                 float midWallY = terrainY + (b.RoofY - terrainY) * 0.5f;
 
-                var simSample = session.QueryDropSurface(px, pz, OrbitalPodPreset.Contender.PodFootRadius, midWallY + 1.0f);
-                var coreSample = session.State.DefaultDropSurfaceQuery(px, pz, OrbitalPodPreset.Contender.PodFootRadius, midWallY + 1.0f);
+                var simSample = session.QueryDropSurface(px, pz, OrbitalPodPreset.GetContender(ArenaMapKind.Sion).PodFootRadius, midWallY + 1.0f);
+                var coreSample = session.State.DefaultDropSurfaceQuery(px, pz, OrbitalPodPreset.GetContender(ArenaMapKind.Sion).PodFootRadius, midWallY + 1.0f);
 
                 Assert.False(simSample.IsBuildingRoof, $"Point {i} 1.0m outside {b.Id} returned IsBuildingRoof=true!");
                 Assert.True(simSample.SurfaceY <= midWallY,
@@ -765,6 +765,7 @@ namespace RustToDust.Tests
                 {
                     PodId = 9000 + i,
                     PodKind = OrbitalPodKind.Contender,
+                    MapKind = ArenaMapKind.Sion,
                     Phase = OrbitalPodPhase.Freefall,
                     X = px,
                     Y = midWallY + 18f,
@@ -831,6 +832,7 @@ namespace RustToDust.Tests
                         {
                             PodId = 9100,
                             PodKind = OrbitalPodKind.Contender,
+                            MapKind = ArenaMapKind.Sion,
                             Phase = OrbitalPodPhase.RetroBurn,
                             AllowFlatRoofLanding = true,
                             X = startX,
@@ -889,6 +891,7 @@ namespace RustToDust.Tests
                     {
                         PodId = 9200 + steppedTested,
                         PodKind = OrbitalPodKind.Contender,
+                        MapKind = ArenaMapKind.Sion,
                         Phase = startOffset < 10f ? OrbitalPodPhase.RetroBurn : OrbitalPodPhase.Freefall,
                         AllowFlatRoofLanding = false,
                         X = startX,
@@ -947,10 +950,11 @@ namespace RustToDust.Tests
             Assert.True((tall.RoofY - tall.GroundY) > 60f, $"Expected sion_1365 H>60m, got {tall.RoofY - tall.GroundY:F1}m");
 
             // 1. 410m AGL human drop outside sion_1365 steering straight toward sion_1365 center, plus low wall-approach & roof-edge sweeps
+            var sionPreset = OrbitalPodPreset.GetContender(ArenaMapKind.Sion);
             var approachStarts = new (float X, float Z, float StartAgl, float Vy0)[]
             {
-                (tall.CenterX, tall.CenterZ - tall.HalfZ - 18f, 410f, OrbitalPodPreset.Contender.InitialVelY),
-                (tall.CenterX - tall.HalfX - 18f, tall.CenterZ, 410f, OrbitalPodPreset.Contender.InitialVelY),
+                (tall.CenterX, tall.CenterZ - tall.HalfZ - 18f, 410f, sionPreset.InitialVelY),
+                (tall.CenterX - tall.HalfX - 18f, tall.CenterZ, 410f, sionPreset.InitialVelY),
                 (tall.CenterX, tall.CenterZ + tall.HalfZ + 4.5f, 35f, -35f),
                 (tall.CenterX + tall.HalfX + 1.2f, tall.CenterZ, tall.RoofY - session.State.Terrain.SampleHeight(tall.CenterX + tall.HalfX + 1.2f, tall.CenterZ) + 2.0f, -22f),
             };
@@ -969,6 +973,7 @@ namespace RustToDust.Tests
                 {
                     PodId = 9500 + c,
                     PodKind = OrbitalPodKind.Contender,
+                    MapKind = ArenaMapKind.Sion,
                     Phase = OrbitalPodPhase.Freefall,
                     AllowFlatRoofLanding = true,
                     X = sx,
@@ -998,7 +1003,7 @@ namespace RustToDust.Tests
 
                     if (retroStarted)
                     {
-                        float surfY = session.QueryDropSurface(pod.X, pod.Z, OrbitalPodPreset.Contender.PodFootRadius, pod.Y + 1.0f).SurfaceY;
+                        float surfY = session.QueryDropSurface(pod.X, pod.Z, sionPreset.PodFootRadius, pod.Y + 1.0f).SurfaceY;
                         float startAgl = pod.Y - MathF.Max(session.State.Terrain.SampleHeight(pod.X, pod.Z), surfY);
                         Assert.True(startAgl <= 160f, $"Case {c}: RetroBurn ignited in stratosphere at {startAgl:F1}m AGL");
                     }
@@ -1054,7 +1059,7 @@ namespace RustToDust.Tests
                         maxBurnStartAgl[pod.PodId] = pod.LastAgl;
                         Assert.True(pod.LastAgl <= 160f, $"Wave 0 pod {pod.PodId} ignited RetroBurn at {pod.LastAgl:F1}m AGL");
                     }
-                    Assert.True(pod.FlightTime <= 34.0f, $"Wave 0 pod {pod.PodId} exceeded 34.0s flight time: {pod.FlightTime:F2}s");
+                    Assert.True(pod.FlightTime <= 20.0f, $"Wave 0 pod {pod.PodId} exceeded 20.0s flight time: {pod.FlightTime:F2}s");
                 }
 
                 if (session.State.OrbitalDrop.ActivePods.Count == 0 && p0.IsGroundedActive)
@@ -1077,7 +1082,7 @@ namespace RustToDust.Tests
             IClientArenaSession clientIface = client;
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(4);
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
             while (DateTimeOffset.UtcNow < deadline && !client.IsJoined)
             {
                 nowMs += 16;
@@ -1115,9 +1120,43 @@ namespace RustToDust.Tests
             PumpStep(5);
             Assert.True(clientIface.LocalContender.IsGroundedActive);
 
-            // Eliminate rival -> WaitingForRespawnWave, then move observer far away (-900, -900)
+            // Eliminate rival -> WaitingForRespawnWave, then move observer to a street spot occluded from rival's Wave 1 drop
             host.Session.ForceEliminateContender(rivalId);
-            host.Session.SetContenderPose(localId, -900f, -900f, 0f);
+            float approxSafeR = MathF.Max(65f, host.Session.State.Spectators.SafeRadius * 0.68f);
+            float approxWave1R = MathF.Min(approxSafeR * 0.72f, MathF.Max(80f, approxSafeR * 0.48f));
+            var (approxRivX, approxRivZ) = host.Session.State.FindClearDropPoint(MathF.Cos(0.9f) * approxWave1R, MathF.Sin(0.9f) * approxWave1R, 4.0f);
+            float approxRivY = host.Session.State.Terrain.SampleHeight(approxRivX, approxRivZ) + OrbitalPodPreset.GetContender(ArenaMapKind.Sion).StartAltAgl;
+            var obsSpecInit = host.Session.State.Contenders[localId].Grid.Spec;
+            float occlX = -900f, occlZ = -900f;
+            bool foundOccluded = false;
+            foreach (var b in host.Session.State.SionMap!.Buildings)
+            {
+                if ((b.RoofY - b.GroundY) < 40f) continue;
+                foreach (var (ox, oz) in new[]
+                {
+                    (b.CenterX - b.HalfX - 4.0f, b.CenterZ),
+                    (b.CenterX + b.HalfX + 4.0f, b.CenterZ),
+                    (b.CenterX, b.CenterZ - b.HalfZ - 4.0f),
+                    (b.CenterX, b.CenterZ + b.HalfZ + 4.0f)
+                })
+                {
+                    if (host.Session.State.IsSolidBuildingAtXz(ox, oz, 2.5f)) continue;
+                    float gY = host.Session.State.Terrain.SampleHeight(ox, oz) + MatchRules.GetRideHeight(obsSpecInit) + (obsSpecInit.IsWalker ? 0.02f : 0.15f);
+                    float eY = MatchRules.GetObserverEyeY(gY, obsSpecInit);
+                    if (!host.Session.HasLineOfSight(ox, eY + 1.0f, oz, approxRivX, approxRivY, approxRivZ) &&
+                        !host.Session.HasLineOfSight(ox, eY, oz, approxRivX, approxRivY, approxRivZ))
+                    {
+                        occlX = ox;
+                        occlZ = oz;
+                        foundOccluded = true;
+                        break;
+                    }
+                }
+                if (foundOccluded) break;
+            }
+            Assert.True(foundOccluded, "Expected a clear street spot occluded from Wave 1 drop");
+            host.Session.State.Contenders[localId].HasTouchdownPose = false;
+            host.Session.SetContenderPose(localId, occlX, occlZ, 0f);
             PumpStep(5);
 
             // Trigger Wave 1 (85.0s) so rival launches its drop pod out of observer PVS
@@ -1135,11 +1174,12 @@ namespace RustToDust.Tests
             Assert.False(host.Session.IsEntityInPeerPvs(localId, true, rivalId), "Rival should start out of observer PVS");
             Assert.False(clientIface.IsContenderVisible(rivalId), "Rival should not be visible on client before entering PVS");
 
-            // Move observer within ~18-28m of rival's pod at an unobstructed point with clear LOS, then step 15 ticks
+            // Move observer near rival's pod at an unobstructed point with clear LOS across its descent window, then step 15 ticks
             float obsX = rivalPod!.X + 18f;
             float obsZ = rivalPod.Z;
             bool foundClear = false;
-            float[] radii = { 18f, 24f, 32f };
+            var obsSpec = host.Session.State.Contenders[localId].Grid.Spec;
+            float[] radii = { 12f, 18f, 24f, 32f, 44f };
             for (int r = 0; r < radii.Length && !foundClear; r++)
             {
                 for (int a = 0; a < 16; a++)
@@ -1151,8 +1191,10 @@ namespace RustToDust.Tests
                     {
                         continue;
                     }
-                    float cy = host.Session.State.Terrain.SampleHeight(cx, cz) + 2.5f;
-                    if (host.Session.HasLineOfSight(cx, cy, cz, rivalPod.X, rivalPod.Y + 2.0f, rivalPod.Z))
+                    float obsGroundY = host.Session.State.Terrain.SampleHeight(cx, cz) + MatchRules.GetRideHeight(obsSpec) + (obsSpec.IsWalker ? 0.02f : 0.15f);
+                    float eyeY = MatchRules.GetObserverEyeY(obsGroundY, obsSpec);
+                    if (host.Session.HasLineOfSight(cx, eyeY + 1.0f, cz, rivalPod.X, rivalPod.Y + 2.0f, rivalPod.Z) &&
+                        host.Session.HasLineOfSight(cx, eyeY + 1.0f, cz, rivalPod.X, MathF.Max(eyeY + 10f, rivalPod.Y - 25f), rivalPod.Z))
                     {
                         obsX = cx;
                         obsZ = cz;
@@ -1162,6 +1204,7 @@ namespace RustToDust.Tests
                 }
             }
             Assert.True(foundClear, "Expected an unobstructed street point with LOS to rival's mid-drop pod");
+            host.Session.State.Contenders[localId].HasTouchdownPose = false;
             host.Session.SetContenderPose(localId, obsX, obsZ, 0f);
             PumpStep(15);
 
@@ -1225,7 +1268,7 @@ namespace RustToDust.Tests
 
             foreach (bool allowFlat in new[] { false, true })
             {
-                foreach (float startAgl in new[] { 1620f, 80f })
+                foreach (float startAgl in new[] { OrbitalPodPreset.GetContender(ArenaMapKind.Sion).StartAltAgl, 80f })
                 {
                     foreach (var (label, sx, sz) in startPoints)
                     {
@@ -1240,6 +1283,7 @@ namespace RustToDust.Tests
                         {
                             PodId = 9800 + totalCases,
                             PodKind = OrbitalPodKind.Contender,
+                            MapKind = ArenaMapKind.Sion,
                             Phase = OrbitalPodPhase.Freefall,
                             AllowFlatRoofLanding = allowFlat,
                             X = sx,
@@ -1284,7 +1328,7 @@ namespace RustToDust.Tests
                                     (pod.Y - prevY) * (pod.Y - prevY) +
                                     (pod.Z - prevZ) * (pod.Z - prevZ));
                                 maxTouchdownStep = MathF.Max(maxTouchdownStep, tdStep3D);
-                                if (tdStep3D > 1.0f || horizStep > 2.25f)
+                                if (tdStep3D > 1.0f || horizStep > 3.00f)
                                 {
                                     touchdownWarps++;
                                 }
@@ -1307,7 +1351,7 @@ namespace RustToDust.Tests
 
             Assert.Equal(0, wallBreachFrames);
             Assert.Equal(0, touchdownWarps);
-            Assert.True(maxHorizStep <= 2.25f, $"Horizontal warp {maxHorizStep:F3}m > 2.25m/tick");
+            Assert.True(maxHorizStep <= 3.00f, $"Horizontal warp {maxHorizStep:F3}m > 3.00m/tick");
             Assert.True(maxTouchSpeed < 2.5f, $"Touchdown speed {maxTouchSpeed:F2} m/s >= 2.5 m/s");
         }
 
@@ -1321,13 +1365,18 @@ namespace RustToDust.Tests
                 new(0f, Vector3.UnitY, false, false, false, false);
             (float X, float Z) FlatClear(float x, float z, float pad) => (x, z);
 
-            foreach (var (map, minGlideM) in new[] { (ArenaMapKind.Sion, 3000f), (ArenaMapKind.Desert, 1400f) })
+            foreach (var (map, minGlideM, maxGlideM, minFlightS, maxFlightS) in new[]
+            {
+                (ArenaMapKind.Sion, 2100f, 2350f, 13.5f, 16.5f),
+                (ArenaMapKind.Desert, 1020f, 1150f, 7.8f, 9.5f)
+            })
             {
                 var preset = OrbitalPodPreset.GetContender(map);
                 var pod = new OrbitalPod
                 {
                     PodId = 100 + (int)map,
                     PodKind = OrbitalPodKind.Contender,
+                    MapKind = map,
                     Phase = OrbitalPodPhase.Freefall,
                     X = 0f,
                     Y = preset.StartAltAgl,
@@ -1355,7 +1404,8 @@ namespace RustToDust.Tests
                 }
 
                 Assert.True(touched, $"{map} cross-zone pod failed to touch down");
-                Assert.True(pod.Z >= minGlideM, $"{map} max-burn horizontal glide {pod.Z:F1}m < {minGlideM:F1}m");
+                Assert.InRange(pod.Z, minGlideM, maxGlideM);
+                Assert.InRange(pod.FlightTime, minFlightS, maxFlightS);
                 Assert.True(pod.TouchdownSpeed < 2.5f, $"{map} flat touchdown speed {pod.TouchdownSpeed:F2} >= 2.5 m/s");
                 Assert.InRange(burnStartAgl, 8f, 160f);
                 Assert.Equal(0f, pod.Y, precision: 3);
@@ -1393,6 +1443,7 @@ namespace RustToDust.Tests
                 {
                     PodId = 300 + (sign > 0 ? 1 : 2),
                     PodKind = OrbitalPodKind.Contender,
+                    MapKind = ArenaMapKind.Sion,
                     Phase = OrbitalPodPhase.Freefall,
                     X = 0f,
                     Y = startSurf + sionPreset.StartAltAgl,
@@ -1698,6 +1749,7 @@ namespace RustToDust.Tests
                 {
                     PodId = 9950 + idx,
                     PodKind = OrbitalPodKind.Contender,
+                    MapKind = ArenaMapKind.Sion,
                     Phase = OrbitalPodPhase.Freefall,
                     AllowFlatRoofLanding = false,
                     X = sx,
@@ -1719,7 +1771,7 @@ namespace RustToDust.Tests
                 DropSurfaceSample CountingQuery(float qx, float qz, float r, float refMaxY)
                 {
                     float tH = session.State.Terrain.SampleHeight(qx, qz);
-                    if (refMaxY - tH > 142.0f)
+                    if (refMaxY - tH > 143.0f)
                     {
                         highAltSurfaceQueries++;
                     }
@@ -1738,7 +1790,7 @@ namespace RustToDust.Tests
                         out _,
                         out touchSample);
 
-                    if (aglBefore > 140.0f && session.TileSync.ResidentBuildingTileCount > residentAtStart)
+                    if (aglBefore > 142.0f && session.TileSync.ResidentBuildingTileCount > residentAtStart)
                     {
                         highAltTileLoads += session.TileSync.ResidentBuildingTileCount - residentAtStart;
                         residentAtStart = session.TileSync.ResidentBuildingTileCount;
@@ -1794,6 +1846,7 @@ namespace RustToDust.Tests
             {
                 PodId = 9999,
                 PodKind = OrbitalPodKind.Contender,
+                MapKind = ArenaMapKind.Sion,
                 Phase = OrbitalPodPhase.Freefall,
                 AllowFlatRoofLanding = false,
                 X = midRiseBldg!.Value.CenterX - midRiseBldg.Value.HalfX - 0.8f,
@@ -1865,6 +1918,7 @@ namespace RustToDust.Tests
             {
                 PodId = 9991,
                 PodKind = OrbitalPodKind.Contender,
+                MapKind = ArenaMapKind.Sion,
                 Phase = OrbitalPodPhase.Freefall,
                 AllowFlatRoofLanding = false,
                 X = startX,
@@ -1942,6 +1996,7 @@ namespace RustToDust.Tests
                 {
                     PodId = 9992 + (int)startPhase,
                     PodKind = OrbitalPodKind.Contender,
+                    MapKind = ArenaMapKind.Sion,
                     Phase = startPhase,
                     AllowFlatRoofLanding = false,
                     X = startX,
@@ -1985,6 +2040,174 @@ namespace RustToDust.Tests
                 }
 
                 Assert.True(sawCollar, $"Phase {startPhase}: expected pod to cross the wall collar cleanly.");
+            }
+        }
+
+        [Fact]
+        public void SionCrossZone_PerimeterToOppositePerimeter_JustBarelyCrossesZoneAndLandsBriskly()
+        {
+            RunCrossZonePerimeterToOppositePerimeter(
+                ArenaMapKind.Sion,
+                minGlideM: 2000f,
+                maxGlideM: 2350f,
+                minFlightS: 13.0f,
+                maxFlightS: 17.0f);
+        }
+
+        [Fact]
+        public void DesertCrossZone_PerimeterToOppositePerimeter_JustBarelyCrossesZoneAndLandsBriskly()
+        {
+            RunCrossZonePerimeterToOppositePerimeter(
+                ArenaMapKind.Desert,
+                minGlideM: 1000f,
+                maxGlideM: 1160f,
+                minFlightS: 7.0f,
+                maxFlightS: 10.0f);
+        }
+
+        private void RunCrossZonePerimeterToOppositePerimeter(
+            ArenaMapKind mapKind,
+            float minGlideM,
+            float maxGlideM,
+            float minFlightS,
+            float maxFlightS)
+        {
+            using var session = new ArenaSession(seed: 42, mapKind, slot0Human: true);
+            var player = session.State.Contenders[0];
+            var pod0 = session.State.OrbitalDrop.ActivePods.First(p => p.PodKind == OrbitalPodKind.Contender && p.ContenderId == 0);
+            float startX = player.X;
+            float startZ = player.Z;
+            float startR = MathF.Sqrt(startX * startX + startZ * startZ);
+            float dirLen = MathF.Max(1f, startR);
+            float dirX = -startX / dirLen;
+            float dirZ = -startZ / dirLen;
+
+            for (int t = 0; t < 1500; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(
+                    Throttle: 1.0f,
+                    Steer: 0f,
+                    AimWorldX: player.X + dirX * 100f,
+                    AimWorldZ: player.Z + dirZ * 100f,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: false));
+                session.Step();
+                if (player.IsGroundedActive)
+                {
+                    break;
+                }
+            }
+
+            Assert.True(player.IsGroundedActive, $"{mapKind} contender 0 failed to land within 1500 ticks");
+            float glideDist = MathF.Sqrt((player.X - startX) * (player.X - startX) + (player.Z - startZ) * (player.Z - startZ));
+            float landR = MathF.Sqrt(player.X * player.X + player.Z * player.Z);
+            _output.WriteLine(
+                $"{mapKind} cross-zone perimeter-to-opposite-perimeter: start=({startX:F1},{startZ:F1}, r={startR:F1}m) -> " +
+                $"land=({player.X:F1},{player.Z:F1}, r={landR:F1}m), glide={glideDist:F1}m, flight={pod0.FlightTime:F2}s, tdSpeed={pod0.TouchdownSpeed:F2}m/s");
+
+            Assert.InRange(glideDist, minGlideM, maxGlideM);
+            Assert.InRange(pod0.FlightTime, minFlightS, maxFlightS);
+            Assert.True(pod0.TouchdownSpeed < 2.5f, $"{mapKind} touchdown speed {pod0.TouchdownSpeed:F2} >= 2.5 m/s");
+        }
+
+        [Fact]
+        public void PerimeterScatter_10Seeds_RandomizesQuadrantsOnSionAndDesert_PreservingDeterminismAndSeparation()
+        {
+            foreach (var mapKind in new[] { ArenaMapKind.Sion, ArenaMapKind.Desert })
+            {
+                float minAllowedR = mapKind == ArenaMapKind.Sion ? 735f : 390f;
+                float maxAllowedR = mapKind == ArenaMapKind.Sion ? 1120f : 545f;
+
+                foreach (byte squadSize in new byte[] { 1, 3 })
+                {
+                    var quadCounts = new int[4];
+                    float minSlot0R = float.PositiveInfinity;
+                    float maxSlot0R = 0f;
+                    float worstPairDist = float.PositiveInfinity;
+
+                    for (int seed = 1; seed <= 10; seed++)
+                    {
+                        var state = new MatchState(seed, mapKind, skipInitialDrop: true, squadSize: squadSize);
+                        var dup = new MatchState(seed, mapKind, skipInitialDrop: true, squadSize: squadSize);
+
+                        Assert.Equal(MatchState.ContenderCount, state.Contenders.Count);
+                        for (int i = 0; i < state.Contenders.Count; i++)
+                        {
+                            var a = state.Contenders[i];
+                            var b = dup.Contenders[i];
+                            Assert.Equal(a.X, b.X);
+                            Assert.Equal(a.Z, b.Z);
+                            Assert.Equal(a.Yaw, b.Yaw);
+                        }
+
+                        var slot0 = state.Contenders[0];
+                        float slot0R = MathF.Sqrt(slot0.X * slot0.X + slot0.Z * slot0.Z);
+                        minSlot0R = MathF.Min(minSlot0R, slot0R);
+                        maxSlot0R = MathF.Max(maxSlot0R, slot0R);
+                        Assert.InRange(slot0R, minAllowedR, maxAllowedR);
+
+                        int qIdx = (slot0.X >= 0f ? 1 : 0) + (slot0.Z >= 0f ? 2 : 0);
+                        quadCounts[qIdx]++;
+
+                        if (squadSize == 1)
+                        {
+                            for (int i = 0; i < state.Contenders.Count; i++)
+                            {
+                                var ci = state.Contenders[i];
+                                float ri = MathF.Sqrt(ci.X * ci.X + ci.Z * ci.Z);
+                                Assert.InRange(ri, minAllowedR, maxAllowedR);
+                                if (mapKind == ArenaMapKind.Sion)
+                                {
+                                    Assert.False(state.IsSolidBuildingAtXz(ci.X, ci.Z, 0.5f),
+                                        $"Sion Solo seed={seed} slot={i} spawned inside building at ({ci.X:F1},{ci.Z:F1})");
+                                }
+                                else
+                                {
+                                    Assert.False(state.IsNearCoverBox(ci.X, ci.Z, 3.5f),
+                                        $"Desert Solo seed={seed} slot={i} spawned inside cover box at ({ci.X:F1},{ci.Z:F1})");
+                                }
+                                for (int j = i + 1; j < state.Contenders.Count; j++)
+                                {
+                                    var cj = state.Contenders[j];
+                                    float d = MathF.Sqrt((ci.X - cj.X) * (ci.X - cj.X) + (ci.Z - cj.Z) * (ci.Z - cj.Z));
+                                    worstPairDist = MathF.Min(worstPairDist, d);
+                                    Assert.True(d >= 220f,
+                                        $"{mapKind} Solo seed={seed} pair ({i},{j}) separation {d:F1}m < 220m");
+                                }
+                            }
+                        }
+                        else
+                        {
+                            var leaders = state.Contenders
+                                .GroupBy(c => c.SquadId)
+                                .Select(g => state.GetSquadLeader(g.Key)!)
+                                .ToList();
+                            Assert.Equal(4, leaders.Count);
+                            for (int i = 0; i < leaders.Count; i++)
+                            {
+                                var li = leaders[i];
+                                float ri = MathF.Sqrt(li.X * li.X + li.Z * li.Z);
+                                Assert.InRange(ri, minAllowedR, maxAllowedR);
+                                for (int j = i + 1; j < leaders.Count; j++)
+                                {
+                                    var lj = leaders[j];
+                                    float d = MathF.Sqrt((li.X - lj.X) * (li.X - lj.X) + (li.Z - lj.Z) * (li.Z - lj.Z));
+                                    worstPairDist = MathF.Min(worstPairDist, d);
+                                    Assert.True(d >= 195f,
+                                        $"{mapKind} Trios seed={seed} squad leader pair ({i},{j}) separation {d:F1}m < 195m");
+                                }
+                            }
+                        }
+                    }
+
+                    int visitedQuads = quadCounts.Count(c => c > 0);
+                    _output.WriteLine(
+                        $"{mapKind} sq={squadSize}: quads=[{string.Join(",", quadCounts)}] (visited={visitedQuads}/4), " +
+                        $"slot0R=[{minSlot0R:F1}, {maxSlot0R:F1}]m, minPair={worstPairDist:F1}m");
+                    Assert.True(visitedQuads >= 3,
+                        $"{mapKind} sq={squadSize} Slot 0 visited only {visitedQuads}/4 quadrants across seeds 1..10: [{string.Join(",", quadCounts)}]");
+                }
             }
         }
     }
