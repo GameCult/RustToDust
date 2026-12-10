@@ -158,8 +158,8 @@ void fragment() {
 	NORMAL = normalize(normal);
 	AO = mix(0.58, 1.0, v_crown_y);
 	AO_LIGHT_AFFECT = 0.65;
-	// Strictly ALBEDO-modulated SSS matching tree_leaves.gdshader 1:1 (zero neon brightness pop across LOD2->Impostor)
-	BACKLIGHT = mix(ALBEDO * backlight * mix(0.55, 1.25, v_crown_y), vec3(0.0), clamp(v_charred, 0.0, 1.0)) * leaf_alpha;
+	// Distant impostors (>170m) omit Forward+ BACKLIGHT SSS pass for fill-rate savings
+	BACKLIGHT = vec3(0.0);
 	ROUGHNESS = roughness;
 	SPECULAR = specular;
 	ALPHA = color.a;

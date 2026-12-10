@@ -643,7 +643,7 @@ void eval_sion_building_fragment(
 		}
 	} else if (is_solar_panel) {
 		apply_solar_panel_surface(wp, albedo, metal, rough, spec);
-	} else if (has_pbr_array > 0.5) {
+	} else if (has_pbr_array > 0.5 && !(is_lod2 && building_quality_tier < 1.5)) {
 		// 2. Shared 10-layer CC0 1.0 PolyHaven Building PBR Texture2DArray lookup
 		float direct_pbr_w = 0.28;
 		float n_strength = 1.0;

@@ -15,11 +15,6 @@ namespace RustToDust.Client;
 /// </summary>
 public partial class WorldCityRenderer : Node3D
 {
-    public const float Lod1DistanceM = 450f;
-    public const float CullDistanceM = 1550f;
-    public const float ShadowDistanceM = 180f;
-    public const float Lod1PreloadDistanceM = Lod1DistanceM + 120f;
-    public const float Lod2PreloadDistanceM = CullDistanceM + 200f;
     public const float ArticulationPreloadExtraM = 60f;
     public const int MaxUploadsPerFrame = 2;
     public const double MaxUploadBudgetMs = 2.0;
@@ -28,6 +23,8 @@ public partial class WorldCityRenderer : Node3D
     private const float FrustumCullMinDistSq = 135f * 135f;
     private const float FrustumShadowMinDistSq = 64f * 64f;
     private const float FrustumRearConeCosSq = 0.22f * 0.22f;
+
+    internal static int ComputeRcgaIndexStrideBytes(int vertexCount) => vertexCount <= 65536 ? 2 : 4;
 
     private sealed class CityTileEntry
     {
@@ -88,6 +85,7 @@ public partial class WorldCityRenderer : Node3D
     private WallAssemblyAssets? _valereAssets;
     private BuildingPbrAssets? _buildingPbrAssets;
     private int _qualityTier = 1; // 0=Medium, 1=High (default GTX 1070), 2=Ultra
+    private WorldLodBudget _lodBudget = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
     private Texture? _demTex;
     private float _demMinY;
     private float _demScaleSpan;
@@ -121,12 +119,13 @@ public partial class WorldCityRenderer : Node3D
         base._ExitTree();
     }
 
-    private float ArticulationDistanceM => _qualityTier switch
-    {
-        0 => 0f,     // Medium: off (shader bevels/sills only)
-        2 => 240f,   // Ultra: 240m + 3D mullions/transoms
-        _ => 140f    // High (GTX 1070 default): 140m sills/lintels/jambs/belts/plinths
-    };
+    private float Lod1DistanceM => _lodBudget.CityLod1M;
+    private float CullDistanceM => _lodBudget.CityCullM;
+    private float ShadowDistanceM => _lodBudget.CityShadowM;
+    private float Lod1PreloadDistanceM => Lod1DistanceM + 120f;
+    private float Lod2PreloadDistanceM => CullDistanceM + 200f;
+    private float ArticulationDistanceM => _lodBudget.CityArticulationM;
+    private bool ArticulationCastShadow => _lodBudget.CityArticulationShadow;
 
     public void ApplyGraphicsSettings(GraphicsSettings settings)
     {
@@ -134,6 +133,7 @@ public partial class WorldCityRenderer : Node3D
         int nextTier = Math.Clamp((int)settings.TerrainQuality, 0, 2);
         bool tierChanged = nextTier != _qualityTier;
         _qualityTier = nextTier;
+        _lodBudget = GraphicsSettings.GetWorldLodBudget(settings.TerrainQuality);
 
         if (_intactMaterial is not null)
         {
@@ -388,11 +388,14 @@ public partial class WorldCityRenderer : Node3D
             }
         }
 
-        const float lod1Sq = Lod1DistanceM * Lod1DistanceM;
-        const float cullSq = CullDistanceM * CullDistanceM;
-        const float shadowSq = ShadowDistanceM * ShadowDistanceM;
-        const float lod1PreloadSq = Lod1PreloadDistanceM * Lod1PreloadDistanceM;
-        const float lod2PreloadSq = Lod2PreloadDistanceM * Lod2PreloadDistanceM;
+        float lod1Dist = Lod1DistanceM;
+        float cullDist = CullDistanceM;
+        float shadowDist = ShadowDistanceM;
+        float lod1Sq = lod1Dist * lod1Dist;
+        float cullSq = cullDist * cullDist;
+        float shadowSq = shadowDist * shadowDist;
+        float lod1PreloadSq = Lod1PreloadDistanceM * Lod1PreloadDistanceM;
+        float lod2PreloadSq = Lod2PreloadDistanceM * Lod2PreloadDistanceM;
         float artDist = ArticulationDistanceM;
         float artSq = artDist * artDist;
         float artPreloadDist = artDist > 1f ? artDist + ArticulationPreloadExtraM : 0f;
@@ -813,9 +816,12 @@ public partial class WorldCityRenderer : Node3D
             {
                 t.PatchInstance.CastShadow = desiredShadow;
             }
-            if (t.ArticulationInstance is not null && t.ArticulationInstance.CastShadow != desiredShadow)
+            var artShadow = ArticulationCastShadow
+                ? desiredShadow
+                : GeometryInstance3D.ShadowCastingSetting.Off;
+            if (t.ArticulationInstance is not null && t.ArticulationInstance.CastShadow != artShadow)
             {
-                t.ArticulationInstance.CastShadow = desiredShadow;
+                t.ArticulationInstance.CastShadow = artShadow;
             }
         }
 
@@ -1145,9 +1151,7 @@ public partial class WorldCityRenderer : Node3D
             _reusableSurfaceArrays[s] = default;
         }
 
-        int stride = (int)RenderingServer.MeshSurfaceGetFormatIndexStride(
-            (RenderingServer.ArrayFormat)(ulong)outMesh.SurfaceGetFormat(0),
-            vertCount);
+        int stride = ComputeRcgaIndexStrideBytes(vertCount);
         entry.IndexStrideBytes = stride;
 
         var baseBytes = new byte[idxCount * stride];
@@ -1199,6 +1203,9 @@ public partial class WorldCityRenderer : Node3D
             _reusableSurfaceArrays[s] = default;
         }
 
+        var artShadow = ArticulationCastShadow
+            ? entry.Instance.CastShadow
+            : GeometryInstance3D.ShadowCastingSetting.Off;
         if (entry.ArticulationInstance is null)
         {
             entry.ArticulationInstance = new MeshInstance3D
@@ -1206,7 +1213,7 @@ public partial class WorldCityRenderer : Node3D
                 Name = $"CityTileArticulation_{entry.Tx}_{entry.Tz}",
                 Mesh = entry.ArticulationMesh,
                 MaterialOverride = entry.Instance.MaterialOverride,
-                CastShadow = entry.Instance.CastShadow,
+                CastShadow = artShadow,
                 Visible = false
             };
             AddChild(entry.ArticulationInstance);
@@ -1215,7 +1222,7 @@ public partial class WorldCityRenderer : Node3D
         {
             entry.ArticulationInstance.Mesh = entry.ArticulationMesh;
             entry.ArticulationInstance.MaterialOverride = entry.Instance.MaterialOverride;
-            entry.ArticulationInstance.CastShadow = entry.Instance.CastShadow;
+            entry.ArticulationInstance.CastShadow = artShadow;
         }
     }
 
