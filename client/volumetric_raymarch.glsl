@@ -65,6 +65,7 @@ layout(set = 0, binding = 8) uniform sampler2D u_smokeShadowMoments;
 
 shared uint sTileCount;
 shared uint sTileVortexCount;
+shared uvec2 sVortexMask;
 shared VolumetricEmitter sEmitters[MAX_TILE_EMITTERS];
 shared VortexBrush sVortices[MAX_TILE_VORTICES];
 
@@ -77,11 +78,18 @@ float linearizeReverseZ(float rawDepth) {
     return (zN * zF) / max(1e-5, zN + rawDepth * (zF - zN));
 }
 
-vec3 computeRayDirWorld(vec2 fullUv, out float invCosView) {
+vec3 computeRayDirWorld(vec2 fullUv, bool useInvProj, out float invCosView) {
     vec2 ndcXY = fullUv * 2.0 - 1.0;
-    float tanY = u_frame.camUpTanHalfFov.w;
-    float aspect = u_frame.camRightAspect.w;
-    vec3 viewVec = vec3(ndcXY.x * aspect * tanY, (1.0 - 2.0 * fullUv.y) * tanY, -1.0);
+    vec3 viewVec;
+    if (useInvProj) {
+        vec4 vp = u_frame.invProj * vec4(ndcXY, 0.5, 1.0);
+        vec3 v = vp.xyz / max(1e-6, abs(vp.w));
+        viewVec = v / max(1e-5, -v.z);
+    } else {
+        float tanY = u_frame.camUpTanHalfFov.w;
+        float aspect = u_frame.camRightAspect.w;
+        viewVec = vec3(ndcXY.x * aspect * tanY, (1.0 - 2.0 * fullUv.y) * tanY, -1.0);
+    }
     invCosView = length(viewVec);
     return normalize(u_frame.camRightAspect.xyz * viewVec.x
                    + u_frame.camUpTanHalfFov.xyz * viewVec.y
@@ -101,14 +109,30 @@ vec3 tri3(vec3 p) {
     );
 }
 
+float triSmooth(float x) {
+    return 0.25 * cos(6.28318530718 * x);
+}
+
+vec3 tri3Centered(vec3 p) {
+    return vec3(
+        triSmooth(p.z + triSmooth(p.y)),
+        triSmooth(p.z + triSmooth(p.x)),
+        triSmooth(p.y + triSmooth(p.x))
+    );
+}
+
 vec3 safeNorm(vec3 v) {
     float l2 = dot(v, v);
     return l2 > 1e-8 ? v * inversesqrt(l2) : vec3(0.0, 1.0, 0.0);
 }
 
+vec3 safeNormSmooth(vec3 v) {
+    return v * inversesqrt(dot(v, v) + 0.04);
+}
+
 vec3 Tri3D(vec3 P, vec3 PGolden) {
-    vec3 t1 = safeNorm(tri3(P));
-    vec3 t2 = safeNorm(tri3(PGolden));
+    vec3 t1 = safeNormSmooth(tri3Centered(P));
+    vec3 t2 = safeNormSmooth(tri3Centered(PGolden));
     return cross(t1, t2);
 }
 
@@ -428,6 +452,7 @@ void main() {
     if (tid == 0u) {
         sTileCount = min(u_tiles.tiles[tileIdx].count, MAX_TILE_EMITTERS);
         sTileVortexCount = 0u;
+        sVortexMask = uvec2(0u);
     }
     memoryBarrierShared();
     barrier();
@@ -449,8 +474,10 @@ void main() {
     }
 
     uint vortexCount = min(u_frame.qualityParams.w, 48u);
+    bool vortexVis = false;
+    VortexBrush vb;
     if (tid < vortexCount) {
-        VortexBrush vb = u_vortices.vortices[tid];
+        vb = u_vortices.vortices[tid];
         uint bType = floatBitsToUint(vb.typeMeta.x);
         vec3 center = (bType == 0u) ? vb.posRadius.xyz : 0.5 * (vb.posRadius.xyz + vb.endAxis.xyz);
         float brReach = max(0.1, vb.posRadius.w) + 6.5;
@@ -487,16 +514,29 @@ void main() {
             }
         }
         if (vis) {
-            uint vSlot = atomicAdd(sTileVortexCount, 1u);
-            if (vSlot < MAX_TILE_VORTICES) {
-                sVortices[vSlot] = vb;
-            }
+            vortexVis = true;
+            atomicOr(sVortexMask[tid >> 5u], 1u << (tid & 31u));
         }
     }
     memoryBarrierShared();
     barrier();
 
-    uint tileVortexCount = min(sTileVortexCount, MAX_TILE_VORTICES);
+    if (vortexVis) {
+        uint vLo = sVortexMask.x;
+        uint vSlot = (tid < 32u)
+            ? uint(bitCount(vLo & ((1u << tid) - 1u)))
+            : (uint(bitCount(vLo)) + uint(bitCount(sVortexMask.y & ((1u << (tid - 32u)) - 1u))));
+        if (vSlot < MAX_TILE_VORTICES) {
+            sVortices[vSlot] = vb;
+        }
+    }
+    if (tid == 0u) {
+        sTileVortexCount = min(uint(bitCount(sVortexMask.x) + bitCount(sVortexMask.y)), MAX_TILE_VORTICES);
+    }
+    memoryBarrierShared();
+    barrier();
+
+    uint tileVortexCount = sTileVortexCount;
 
     if (any(greaterThanEqual(px, marchRes))) {
         return;
@@ -522,7 +562,7 @@ void main() {
 
     vec2 fullUv = (vec2(px) + vec2(0.5)) / vec2(marchRes);
     float invCosView;
-    vec3 rd = computeRayDirWorld(fullUv, invCosView);
+    vec3 rd = computeRayDirWorld(fullUv, isFullRes, invCosView);
     vec3 ro = u_frame.camPosTime.xyz;
     float tSceneMax = dMax * invCosView;
 
@@ -563,12 +603,8 @@ void main() {
         return;
     }
 
-    // Decorrelated spatial-temporal PCG + R2 jitter (eliminates IGN period-2 X checkerboard)
-    uint frameIdx = u_frame.tileGridParams.w;
-    uvec2 hp = uvec2(px) ^ (uvec2(frameIdx) * uvec2(1664525u, 1013904223u));
-    uint h = hp.x * 374761393u + hp.y * 668265263u;
-    h = (h ^ (h >> 13)) * 1274126177u;
-    float jitter = fract(float(h ^ (h >> 16)) * (1.0 / 4294967296.0) + 0.7548776662 * float(frameIdx & 63u));
+    // Static spatial R2 low-discrepancy dither (zero temporal frameIdx scrambling)
+    float jitter = fract(0.5 + float(px.x) * 0.7548776662466927 + float(px.y) * 0.5698402909980532);
 
     float elapsed = u_frame.camPosTime.w;
     float pixelAngle = 2.0 * u_frame.camUpTanHalfFov.w / float(max(1u, u_frame.tileGridParams.y));
@@ -583,7 +619,6 @@ void main() {
     float T = 1.0;
     uint nextIdx = 0u;
     uint activeMask = 0u;
-    float t = 0.0;
     int steps = 0;
     int iter = 0;
     int maxSteps = clamp(int(u_frame.qualityParams.x), 1, 64);
@@ -595,73 +630,75 @@ void main() {
     bool hasSmokeSelfT = false;
     int denseSelfSteps = 0;
 
-    while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.04 && steps < stepCap && iter < iterCap) {
-        // Empty-space jump directly to nextIdx's t0 whenever no emitter is currently active
+    // Camera-space logarithmic ray lattice: ds(t) ~= (0.38 + 0.013 * t) * stepScale.
+    // kCell = 0 aligns at t = 0.0; cellLo >= 0 for all kCell >= 0 regardless of stepScale.
+    float aLat = 0.013 * stepScale;
+    float bLat = 0.38 * stepScale;
+    float rateLat = aLat / bLat;
+    float invRate = bLat / aLat;
+    float expA = exp(aLat);
+    float ds0 = invRate * (expA - 1.0);
+    int kCell = max(0, int(floor(log(1.0 + rateLat * hitT0[0]) / aLat)));
+    float cellLo = invRate * (exp(aLat * float(kCell)) - 1.0);
+
+    while ((nextIdx < hitCount || activeMask != 0u) && cellLo < tEndMax && T >= 0.04 && steps < stepCap && iter < iterCap) {
         if (activeMask == 0u) {
             float minNext = hitT0[nextIdx];
-            t = min(max(t, minNext), tEndMax - 1e-4);
-            if (t >= tEndMax) {
+            if (minNext >= tEndMax) {
                 break;
             }
-        }
-
-        float ds = max(0.16, max(0.42, 0.32 + 0.014 * t) * stepScale);
-        if (activeMask == 0u && nextIdx < hitCount) {
-            VolumetricEmitter emNext = sEmitters[hitPack[nextIdx] & 0x1Fu];
-            float rNext = max(emNext.posRadius.w, emNext.params.y);
-            if (rNext <= 3.0) {
-                float chordNext = max(0.06, hitT1[nextIdx] - hitT0[nextIdx]);
-                ds = min(ds, max(0.06, chordNext * (1.0 / 6.0)));
-                stepCap = max(stepCap, min(12, maxSteps + 2));
-                iterCap = max(iterCap, stepCap * 2);
-            }
-        } else {
-            uint amStep = activeMask;
-            while (amStep != 0u) {
-                int bit = findLSB(amStep);
-                amStep &= amStep - 1u;
-                VolumetricEmitter emAct = sEmitters[hitPack[bit] & 0x1Fu];
-                float rAct = max(emAct.posRadius.w, emAct.params.y);
-                if (rAct <= 3.0) {
-                    float chordAct = max(0.06, hitT1[bit] - hitT0[bit]);
-                    ds = min(ds, max(0.06, chordAct * (1.0 / 6.0)));
-                    stepCap = max(stepCap, min(12, maxSteps + 2));
-                    iterCap = max(iterCap, stepCap * 2);
-                }
+            int kJump = max(kCell, int(floor(log(1.0 + rateLat * minNext) / aLat)));
+            if (kJump > kCell) {
+                kCell = kJump;
+                cellLo = invRate * (exp(aLat * float(kCell)) - 1.0);
             }
         }
 
-        float tLo = t;
-        float tHi = t + ds;
+        float cellHi = cellLo * expA + ds0;
+        if (cellLo >= tEndMax) {
+            break;
+        }
+        float dsCell = cellHi - cellLo;
 
-        // Monotonic sweep-line admission: advance nextIdx forward, never re-scanning earlier entries
+        // Monotonic sweep-line admission against [cellLo, cellHi]
         while (nextIdx < hitCount) {
             float b0 = hitT0[nextIdx];
-            if (b0 > tHi) {
+            if (b0 > cellHi) {
                 break;
             }
-            if (hitT1[nextIdx] >= tLo) {
+            if (hitT1[nextIdx] >= cellLo) {
                 activeMask |= (1u << nextIdx);
             }
             nextIdx++;
         }
 
-        // Retire emitters already exited
+        // Retire emitters exited before cellLo
         uint amCheck = activeMask;
         while (amCheck != 0u) {
             int bit = findLSB(amCheck);
             amCheck &= amCheck - 1u;
-            if (hitT1[bit] < tLo) {
+            if (hitT1[bit] < cellLo) {
                 activeMask &= ~(1u << uint(bit));
             }
         }
 
         if (activeMask == 0u) {
+            kCell++;
+            cellLo = cellHi;
             continue;
         }
 
-        // Centered stratified midpoint evaluation inside [t, t + ds]
-        float tEval = min(t + (0.5 + (jitter - 0.5) * 0.75) * ds, tEndMax - 1e-4);
+        float loEff = max(cellLo, 2.0);
+        float hiEff = min(cellHi, tEndMax);
+        float dsStep = hiEff - loEff;
+        if (dsStep <= 1e-4) {
+            kCell++;
+            cellLo = cellHi;
+            iter++;
+            continue;
+        }
+
+        float tEval = min(mix(loEff, hiEff, 0.5 + (jitter - 0.5) * 0.38), tEndMax - 1e-4);
 
         // Near-camera fade (2.0..6.8m) so lens-adjacent plumes never blind the viewport or stall raymarching
         if (tEval >= 2.0) {
@@ -673,7 +710,7 @@ void main() {
                 vec4 flowSample = vec4(0.0);
                 float shock = 0.0;
                 vec3 stepCurl = vec3(0.0);
-                float coneWidth = tEval * pixelAngle;
+                float coneWidth = max(tEval * pixelAngle, dsCell * 0.45);
 
                 float rhoSum = 0.0;
                 vec3 albedoSum = vec3(0.0);
@@ -708,7 +745,8 @@ void main() {
                     float preRad = mix(rA, rB, preSegT);
                     vec3 preDelta = worldPos - (A + ab * preSegT);
                     float rGuard = 1.05 * preRad + 0.35 * radAvg;
-                    if (dot(preDelta, preDelta) > rGuard * rGuard) {
+                    float preLen2 = dot(preDelta, preDelta);
+                    if (preLen2 > rGuard * rGuard) {
                         continue;
                     }
 
@@ -722,7 +760,7 @@ void main() {
                         float curlLod = exp(-4.934802 * curlW * curlW);
                         stepCurl = (curlLod < 0.06)
                             ? vec3(0.0)
-                            : aetheriaFlow(worldPos - flowSample.rgb * 0.20, 11.0, 0.68, elapsed) * curlLod;
+                            : aetheriaFlow(worldPos - flowSample.rgb * 0.20, 11.0, 0.09, elapsed) * curlLod;
                         hasFlow = true;
                     }
 
@@ -737,7 +775,7 @@ void main() {
                     vec3 advectedPos = worldPos - flowOffset;
 
                     vec3 mixwellDelta = tileVortexCount > 0u ? evalMixwellVortices(advectedPos, tileVortexCount) : vec3(0.0);
-                    float curlScale = mix(0.24, 0.46, clamp(ageNorm * 1.1 + advSegT * 0.45, 0.0, 1.0)) * radAvg;
+                    float curlScale = mix(0.18, 0.34, clamp(ageNorm * 1.1 + advSegT * 0.45, 0.0, 1.0)) * radAvg;
                     vec3 evalPos = advectedPos + mixwellDelta + stepCurl * curlScale;
 
                     float segT = ab2 > 1e-5 ? clamp(dot(evalPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
@@ -747,7 +785,7 @@ void main() {
                     vec3 radialVec = evalPos - closest;
                     float distNorm = length(radialVec) / max(0.15, rad);
 
-                    if (distNorm < 1.16) {
+                    if (distNorm < 1.32) {
                         // True Aetheria gradient-offset pattern (Volumetric.cginc:210-215):
                         // triNoise3dLod ONLY offsets the smooth radial SDF gradient by a small centered displacement << 1.0
                         float invNoiseScale = 0.32 / max(1.4, rad * 0.95);
@@ -762,9 +800,11 @@ void main() {
                         float warpedDist = clamp(distNorm - disp, 0.0, 1.2);
 
                         if (warpedDist < 1.0) {
+                            float guardFade = 1.0 - smoothstep(0.84 * rGuard, 0.995 * rGuard, sqrt(preLen2));
+                            float distFade = 1.0 - smoothstep(1.06, 1.31, distNorm);
                             float softness = clamp(em.tintSoftness.a, 0.18, 0.75);
                             float falloffEdge = mix(0.04, 0.14, softness);
-                            float profile = 1.0 - smoothstep(falloffEdge, 1.0, warpedDist);
+                            float profile = (1.0 - smoothstep(falloffEdge, 1.0, warpedDist)) * guardFade * distFade;
                             float rho_k = profile * em.params.x * nearFade;
 
                             // Shock-front cavity carving + adiabatic compression rim
@@ -776,7 +816,7 @@ void main() {
                                 radialSum += safeNorm(radialVec + vec3(0.0, 0.28 * rad, 0.0)) * rho_k;
 
                                 // Tight radial temperature falloff: outer shell cools to un-emissive rolling soot
-                                float coreRadial = pow(clamp(1.0 - warpedDist, 0.0, 1.0), 2.35);
+                                float coreRadial = pow(clamp(1.0 - warpedDist, 0.0, 1.0), 1.90);
                                 float localTemp = max(em.endRadiusTemp.w * coreRadial, shock * 0.22);
                                 tempSum += localTemp * rho_k;
                                 noiseSum += clamp((n1 - 0.45 * n2) * 2.5 + 0.25, 0.0, 1.0) * rho_k;
@@ -819,25 +859,27 @@ void main() {
                     // Layer 3: Sharp turbulent core-only combustion peeking through dark soot crevices
                     vec3 plasmaEmit = vec3(0.0);
                     float coreSignal = coreTemp * (0.85 + 0.30 * stepNoise);
-                    float coreGate = smoothstep(0.72, 1.05, coreSignal);
+                    float coreGate = smoothstep(0.58, 1.08, coreSignal);
                     if (coreGate > 0.001) {
-                        float coreGlow = pow(clamp(rawDens, 0.0, 1.4), 2.15) * coreGate;
+                        float coreGlow = pow(clamp(rawDens, 0.0, 1.4), 1.75) * coreGate;
                         vec3 bb = blackbodyRamp(coreTemp);
                         float plasmaMix = plasmaSum / rhoSum;
                         if (plasmaMix > 0.01) {
                             bb = mix(bb, albedo * (1.55 + 2.05 * coreTemp), 0.75 * plasmaMix);
                         }
-                        plasmaEmit = bb * (coreGlow * 5.0) * emitNearFade;
+                        plasmaEmit = bb * (coreGlow * 3.8) * emitNearFade;
                     }
 
                     float sigmaT = rawDens * extScale;
-                    float stepTrans = exp(-sigmaT * ds);
+                    float stepTrans = exp(-sigmaT * dsStep);
                     // CloudShader.shader:96-97: do NOT multiply scatterLum by sigmaT before dividing by sigmaT
-                    float integDivExt = sigmaT > 1e-4 ? (1.0 - stepTrans) / sigmaT : ds;
+                    float integDivExt = sigmaT > 1e-4 ? (1.0 - stepTrans) / sigmaT : dsStep;
                     vec3 stepLight = (scatterLum + plasmaEmit) * integDivExt * nearFade;
                     L += T * stepLight;
                     T *= stepTrans;
-                    steps++;
+                    if (rawDens > 0.012) {
+                        steps++;
+                    }
                     if (T < 0.03) {
                         T = 0.0;
                         break;
@@ -846,7 +888,8 @@ void main() {
             }
         }
 
-        t += ds;
+        kCell++;
+        cellLo = cellHi;
         iter++;
     }
 

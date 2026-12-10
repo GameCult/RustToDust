@@ -335,6 +335,7 @@ public partial class Smoke : Node
         await VerifyGpuSparksRenderAsync(isHeadless);
         await VerifyCut15aVolumetricMixwellAndGaborAsync(isHeadless);
         await VerifyCut15bSmolderMboitShadowsAsync(isHeadless);
+        await VerifyCut32cVfxTemporalStabilityAsync(isHeadless);
         await VerifyCut13f3b2GpuGroundCoverAsync(isHeadless);
         await VerifyCut15cKillShotCamAsync(isHeadless);
         await VerifyCut17aWeatherAndShadersAsync(isHeadless);
@@ -4813,6 +4814,671 @@ public partial class Smoke : Node
         RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         GC.KeepAlive(probeVolFx);
+    }
+
+    private void VerifyCut32cCpuDeterminism()
+    {
+        var emPool = new VolumetricEmitterPool();
+        emPool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterSmoke,
+            startPos: new Vector3(10f, 5f, 0f),
+            endPos: new Vector3(10f, 12f, 0f),
+            velStart: Vector3.Zero,
+            velEnd: Vector3.Zero,
+            radiusA0: 2.0f,
+            radiusA1: 2.0f,
+            radiusB0: 2.5f,
+            radiusB1: 2.5f,
+            density0: 1.5f,
+            density1: 1.5f,
+            temp0: 0f,
+            temp1: 0f,
+            tint0: Colors.Gray,
+            tint1: Colors.Gray,
+            lifetime: 4.0f,
+            flowSpeed: 0f,
+            softness: 0.4f,
+            drag: 0f,
+            buoyancy: 0f,
+            priority: 2);
+        emPool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterFireball,
+            startPos: new Vector3(50f, 5f, 0f),
+            endPos: new Vector3(50f, 12f, 0f),
+            velStart: Vector3.Zero,
+            velEnd: Vector3.Zero,
+            radiusA0: 2.0f,
+            radiusA1: 2.0f,
+            radiusB0: 2.5f,
+            radiusB1: 2.5f,
+            density0: 1.5f,
+            density1: 1.5f,
+            temp0: 1.0f,
+            temp1: 1.0f,
+            tint0: Colors.Orange,
+            tint1: Colors.Gray,
+            lifetime: 4.0f,
+            flowSpeed: 0f,
+            softness: 0.4f,
+            drag: 0f,
+            buoyancy: 0f,
+            priority: 10);
+        emPool.Step(0f);
+
+        byte[] emBytes = new byte[VolumetricEmitterPool.MaxEmitters * VolumetricEmitterPool.EmitterStrideBytes];
+        byte[] impBytes = new byte[VolumetricEmitterPool.MaxFlowImpulses * VolumetricEmitterPool.ImpulseStrideBytes];
+        byte[] vtxBytes = new byte[VolumetricEmitterPool.MaxVortexBrushes * VolumetricEmitterPool.VortexStrideBytes];
+        emPool.CopyRenderSnapshot(emBytes, impBytes, vtxBytes, out int emCount, out _, out _, out _, out _);
+        var packed = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, VolumetricEmitterPool.GpuVolumetricEmitter>(
+            emBytes.AsSpan(0, emCount * VolumetricEmitterPool.EmitterStrideBytes));
+        Check(emCount == 2 && MathF.Abs(packed[0].Ax - 50f) < 1e-3f && MathF.Abs(packed[1].Ax - 10f) < 1e-3f,
+            $"Cut 32c: expected priority-sorted emitter packing (pri-10 Ax=50 first, pri-2 Ax=10 second), got count={emCount}, [0].Ax={packed[0].Ax:F1}, [1].Ax={packed[1].Ax:F1}");
+
+        var flashProbe = new ParticlePool { Name = "Cut32cFlashProbe" };
+        AddChild(flashProbe);
+        flashProbe.EnsureInitialized();
+        flashProbe.TriggerFlashLightForTest(new Vector3(0f, 2f, 0f), new Color(1f, 0.7f, 0.3f), 3.0f, 12f, 0.25f, priority: 5);
+        Check(flashProbe.ActiveFlashLightCount == 1, $"Cut 32c: expected 1 active flash, got {flashProbe.ActiveFlashLightCount}");
+        // Nearby flash within 3.5m must coalesce into slot 0 instead of stealing slot 1
+        flashProbe.TriggerFlashLightForTest(new Vector3(1.5f, 2f, 0f), new Color(1f, 0.8f, 0.4f), 3.0f, 12f, 0.25f, priority: 5);
+        Check(flashProbe.ActiveFlashLightCount == 1 && flashProbe.PeakFlashLightCount == 1,
+            $"Cut 32c: expected <=3.5m flash to coalesce into slot 0 without stealing slot 1, got active={flashProbe.ActiveFlashLightCount} peak={flashProbe.PeakFlashLightCount}");
+        // Distant flash (>3.5m) allocates slot 1
+        flashProbe.TriggerFlashLightForTest(new Vector3(25f, 2f, 0f), new Color(1f, 0.6f, 0.2f), 3.0f, 12f, 0.25f, priority: 5);
+        Check(flashProbe.ActiveFlashLightCount == 2 && flashProbe.PeakFlashLightCount == 2 && flashProbe.FlashLightPoolSize == 2,
+            $"Cut 32c: expected 2 active flashes within MaxFlashLights=2, got active={flashProbe.ActiveFlashLightCount} peak={flashProbe.PeakFlashLightCount}");
+        flashProbe.QueueFree();
+    }
+
+    private async Task VerifyCut32cVfxTemporalStabilityAsync(bool isHeadless)
+    {
+        // 1. CPU checks (both headless & Vulkan): priority-sorted emitter packing + flash coalescing within MaxFlashLights=2
+        VerifyCut32cCpuDeterminism();
+
+        if (isHeadless)
+        {
+            GD.Print("SMOKE INFO: Cut 32c headless emitter priority packing & flash coalescing verified");
+            return;
+        }
+
+        // 2. Vulkan temporal 2nd-derivative stability probes (smoke, fireball expansion, camera pan + MBOIT shadow, GPU sparks)
+        const int ProbeW = 480;
+        const int ProbeH = 270;
+        Vector3 sunDir = new Vector3(0.45f, 0.55f, 0.70f).Normalized();
+
+        var probeGs = new GraphicsSettings();
+        probeGs.Apply(VfxResolutionScale.Half, VolumetricSamples.Medium, SdfgiQuality.Off, false, volumetricCloudsEnabled: false, TerrainQuality.High, persist: false);
+
+        var probePool = new VolumetricEmitterPool();
+        using var probeFlowTex = new Texture3Drd();
+        var probeVolFx = new VolumetricCompositorEffect(probeFlowTex, probePool);
+        probeVolFx.ApplyGraphicsSettings(probeGs);
+        probeVolFx.SetWeather(
+            Vector3.Zero,
+            farValleyFogDensity: 0f,
+            farFogHeightFalloff: 0.0075f,
+            farFogBaseY: -8f,
+            farFogStrength: 0f,
+            farFogLightColor: Colors.Gray,
+            cloudCover: 0f,
+            lowCloudCover: 0f,
+            highCloudCover: 0f,
+            cloudType: 0f,
+            precipAbsorption: 0f,
+            cloudShadowStrength: 0f);
+        probeVolFx.SetAtmosphere(
+            sunDir,
+            1.35f,
+            new Color(1.0f, 0.96f, 0.90f),
+            new Color(0.28f, 0.34f, 0.42f),
+            extinctionScale: 0.95f);
+
+        var probeVp = new SubViewport
+        {
+            Size = new Vector2I(ProbeW, ProbeH),
+            OwnWorld3D = true,
+            UseTaa = true,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        var sky = new Sky
+        {
+            SkyMaterial = new ProceduralSkyMaterial
+            {
+                SkyTopColor = new Color(0.24f, 0.40f, 0.62f),
+                SkyHorizonColor = new Color(0.62f, 0.70f, 0.78f),
+                GroundBottomColor = new Color(0.18f, 0.19f, 0.20f)
+            }
+        };
+        var env = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Sky,
+            Sky = sky,
+            TonemapMode = Godot.Environment.ToneMapper.Agx,
+            TonemapAgxWhite = 6.0f,
+            TonemapAgxContrast = 1.45f,
+            TonemapExposure = 0.85f
+        };
+        var worldEnv = new WorldEnvironment
+        {
+            Environment = env,
+            Compositor = new Compositor
+            {
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { probeVolFx }
+            }
+        };
+        probeVp.AddChild(worldEnv);
+        probeVp.AddChild(new DirectionalLight3D
+        {
+            LightEnergy = 1.45f,
+            LightColor = new Color(1.0f, 0.96f, 0.90f),
+            Transform = new Transform3D(Basis.LookingAt(-sunDir, Vector3.Up), new Vector3(0f, 60f, 0f))
+        });
+        probeVp.AddChild(new MeshInstance3D
+        {
+            Mesh = new PlaneMesh { Size = new Vector2(1800f, 1800f) },
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.62f, 0.60f, 0.56f),
+                Roughness = 0.88f
+            }
+        });
+        var cam = new Camera3D
+        {
+            Fov = 58f,
+            Far = 1200f,
+            Current = true,
+            Position = new Vector3(14.3f, 22f, 56f)
+        };
+        probeVp.AddChild(cam);
+        var probeSparks = new GpuSparksSystem { Name = "Cut32cSparkProbe" };
+        probeVp.AddChild(probeSparks);
+        AddChild(probeVp);
+        cam.LookAt(new Vector3(14.3f, 7f, -7.4f), Vector3.Up);
+        probeSparks.EnsureInitialized();
+
+        static float ComputeLuma(Color c) => c.R * 0.2126f + c.G * 0.7152f + c.B * 0.0722f;
+
+        static float[] ImageToLuma(Image img)
+        {
+            int w = img.GetWidth();
+            int h = img.GetHeight();
+            var luma = new float[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    luma[y * w + x] = ComputeLuma(img.GetPixel(x, y));
+                }
+            }
+            return luma;
+        }
+
+        static void ComputeTemporalStats(
+            List<float[]> frames,
+            bool[]? ignoreMask,
+            int w,
+            int h,
+            out double altFrac,
+            out double spikeFrac,
+            out double meanD2,
+            out double maxD2)
+        {
+            long totalSamples = 0;
+            long altCount = 0;
+            long spikeCount = 0;
+            double d2Sum = 0.0;
+            maxD2 = 0.0;
+            int nFrames = frames.Count;
+            int totalPx = w * h;
+            for (int t = 1; t < nFrames - 1; t++)
+            {
+                float[] prev = frames[t - 1];
+                float[] curr = frames[t];
+                float[] next = frames[t + 1];
+                for (int idx = 0; idx < totalPx; idx++)
+                {
+                    if (ignoreMask != null && ignoreMask[idx])
+                    {
+                        continue;
+                    }
+                    float d1a = curr[idx] - prev[idx];
+                    float d1b = next[idx] - curr[idx];
+                    double d2 = Math.Abs(d1b - d1a);
+                    d2Sum += d2;
+                    if (d2 > maxD2)
+                    {
+                        maxD2 = d2;
+                    }
+                    if (d2 > 0.03)
+                    {
+                        spikeCount++;
+                        if (d1a * d1b < 0f)
+                        {
+                            altCount++;
+                        }
+                    }
+                    totalSamples++;
+                }
+            }
+            double denom = Math.Max(1L, totalSamples);
+            altFrac = altCount / denom;
+            spikeFrac = spikeCount / denom;
+            meanD2 = d2Sum / denom;
+        }
+
+        // Empty-VFX background warmup & TAA background edge mask
+        for (int f = 0; f < 4; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var bgFrames = new List<float[]>(4);
+        for (int f = 0; f < 4; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            bgFrames.Add(ImageToLuma(probeVp.GetTexture().GetImage()));
+        }
+        var bgIgnoreMask = new bool[ProbeW * ProbeH];
+        for (int t = 1; t < bgFrames.Count; t++)
+        {
+            float[] a = bgFrames[t - 1];
+            float[] b = bgFrames[t];
+            for (int idx = 0; idx < bgIgnoreMask.Length; idx++)
+            {
+                if (MathF.Abs(b[idx] - a[idx]) > 0.015f)
+                {
+                    bgIgnoreMask[idx] = true;
+                }
+            }
+        }
+
+        // Phase A: UseTaa = true — Steady Plume, 16 scored frames after 4-frame TAA warmup
+        probePool.ClearAll();
+        probePool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterSmoke,
+            startPos: new Vector3(14.3f, 4f, -7.4f),
+            endPos: new Vector3(14.3f, 18f, -7.4f),
+            velStart: Vector3.Zero,
+            velEnd: Vector3.Zero,
+            radiusA0: 4.2f,
+            radiusA1: 4.2f,
+            radiusB0: 5.0f,
+            radiusB1: 5.0f,
+            density0: 2.2f,
+            density1: 2.2f,
+            temp0: 0.15f,
+            temp1: 0.15f,
+            tint0: new Color(0.24f, 0.22f, 0.20f),
+            tint1: new Color(0.16f, 0.16f, 0.17f),
+            lifetime: 20.0f,
+            flowSpeed: 0f,
+            softness: 0.42f,
+            drag: 0f,
+            buoyancy: 0f,
+            priority: 10);
+        probePool.Step(0f);
+        for (int f = 0; f < 4; f++)
+        {
+            probePool.Step(1f / 60f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var phaseAFrames = new List<float[]>(16);
+        for (int f = 0; f < 16; f++)
+        {
+            probePool.Step(1f / 60f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            phaseAFrames.Add(ImageToLuma(probeVp.GetTexture().GetImage()));
+        }
+        ComputeTemporalStats(phaseAFrames, bgIgnoreMask, ProbeW, ProbeH,
+            out double aAlt, out double aSpike, out double aMeanD2, out double aMaxD2);
+
+        // Dedicated UseTaa = false SubViewport (Godot 4.7.2 keeps TAA projection jitter if UseTaa is toggled at runtime)
+        var noTaaVolFx = new VolumetricCompositorEffect(probeFlowTex, probePool);
+        noTaaVolFx.ApplyGraphicsSettings(probeGs);
+        noTaaVolFx.SetWeather(
+            Vector3.Zero,
+            farValleyFogDensity: 0f,
+            farFogHeightFalloff: 0.0075f,
+            farFogBaseY: -8f,
+            farFogStrength: 0f,
+            farFogLightColor: Colors.Gray,
+            cloudCover: 0f,
+            lowCloudCover: 0f,
+            highCloudCover: 0f,
+            cloudType: 0f,
+            precipAbsorption: 0f,
+            cloudShadowStrength: 0f);
+        noTaaVolFx.SetAtmosphere(
+            sunDir,
+            1.35f,
+            new Color(1.0f, 0.96f, 0.90f),
+            new Color(0.28f, 0.34f, 0.42f),
+            extinctionScale: 0.95f);
+        var noTaaVp = new SubViewport
+        {
+            Size = new Vector2I(ProbeW, ProbeH),
+            OwnWorld3D = true,
+            UseTaa = false,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        noTaaVp.AddChild(new WorldEnvironment
+        {
+            Environment = env,
+            Compositor = new Compositor
+            {
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { noTaaVolFx }
+            }
+        });
+        noTaaVp.AddChild(new DirectionalLight3D
+        {
+            LightEnergy = 1.45f,
+            LightColor = new Color(1.0f, 0.96f, 0.90f),
+            Transform = new Transform3D(Basis.LookingAt(-sunDir, Vector3.Up), new Vector3(0f, 60f, 0f))
+        });
+        noTaaVp.AddChild(new MeshInstance3D
+        {
+            Mesh = new PlaneMesh { Size = new Vector2(1800f, 1800f) },
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.62f, 0.60f, 0.56f),
+                Roughness = 0.88f
+            }
+        });
+        var noTaaCam = new Camera3D
+        {
+            Fov = 58f,
+            Far = 1200f,
+            Current = true,
+            Position = new Vector3(14.3f, 22f, 56f)
+        };
+        noTaaVp.AddChild(noTaaCam);
+        var noTaaSparks = new GpuSparksSystem { Name = "Cut32cNoTaaSparkProbe" };
+        noTaaVp.AddChild(noTaaSparks);
+        AddChild(noTaaVp);
+        noTaaCam.LookAt(new Vector3(14.3f, 7f, -7.4f), Vector3.Up);
+        noTaaSparks.EnsureInitialized();
+
+        // Phase B1: UseTaa = false — Steady Plume, 16 scored frames
+        for (int f = 0; f < 3; f++)
+        {
+            probePool.Step(1f / 60f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var phaseB1Frames = new List<float[]>(16);
+        for (int f = 0; f < 16; f++)
+        {
+            probePool.Step(1f / 60f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            phaseB1Frames.Add(ImageToLuma(noTaaVp.GetTexture().GetImage()));
+        }
+        ComputeTemporalStats(phaseB1Frames, bgIgnoreMask, ProbeW, ProbeH,
+            out double b1Alt, out double b1Spike, out double b1MeanD2, out double b1MaxD2);
+
+        // Phase B2: UseTaa = false — Expanding Explosion crossing r = 3.0m, 16 scored frames
+        probePool.ClearAll();
+        probePool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterFireball,
+            startPos: new Vector3(14.3f, 4.5f, -7.4f),
+            endPos: new Vector3(14.3f, 6.5f, -7.4f),
+            velStart: Vector3.Zero,
+            velEnd: Vector3.Zero,
+            radiusA0: 2.0f,
+            radiusA1: 4.4f,
+            radiusB0: 2.2f,
+            radiusB1: 4.8f,
+            density0: 2.4f,
+            density1: 1.6f,
+            temp0: 1.35f,
+            temp1: 0.85f,
+            tint0: new Color(0.42f, 0.36f, 0.30f),
+            tint1: new Color(0.20f, 0.19f, 0.18f),
+            lifetime: 0.60f,
+            flowSpeed: 0.4f,
+            softness: 0.40f,
+            drag: 0f,
+            buoyancy: 0f,
+            priority: 10);
+        probePool.Step(0f);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var phaseB2Frames = new List<float[]>(16);
+        for (int f = 0; f < 16; f++)
+        {
+            probePool.Step(1f / 60f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            phaseB2Frames.Add(ImageToLuma(noTaaVp.GetTexture().GetImage()));
+        }
+        ComputeTemporalStats(phaseB2Frames, bgIgnoreMask, ProbeW, ProbeH,
+            out double b2Alt, out double b2Spike, out double b2MeanD2, out double b2MaxD2);
+
+        // Phase C: UseTaa = true — Gentle camera pan 0.08m/frame across active smoke + ground MBOIT shadow, 12 scored frames
+        probePool.ClearAll();
+        probePool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterSmoke,
+            startPos: new Vector3(14.3f, 4f, -7.4f),
+            endPos: new Vector3(14.3f, 14f, -7.4f),
+            velStart: Vector3.Zero,
+            velEnd: Vector3.Zero,
+            radiusA0: 4.0f,
+            radiusA1: 4.0f,
+            radiusB0: 4.5f,
+            radiusB1: 4.5f,
+            density0: 2.2f,
+            density1: 2.2f,
+            temp0: 0f,
+            temp1: 0f,
+            tint0: new Color(0.16f, 0.16f, 0.17f),
+            tint1: new Color(0.14f, 0.14f, 0.15f),
+            lifetime: 10.0f,
+            flowSpeed: 0.2f,
+            softness: 0.40f,
+            drag: 0f,
+            buoyancy: 0f,
+            priority: 10);
+        probePool.Step(0f);
+        Vector3 panBaseCam = new(14.3f - 1.6f, 22f, 56f);
+        Vector3 panBaseTarget = new(14.3f, 7f, -7.4f);
+        for (int f = 0; f < 4; f++)
+        {
+            Vector3 panOffset = new((f - 4) * 0.08f, 0f, 0f);
+            cam.Position = panBaseCam + panOffset;
+            cam.LookAt(panBaseTarget + panOffset, Vector3.Up);
+            probePool.Step(1f / 60f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var phaseCFrames = new List<float[]>(12);
+        for (int f = 0; f < 12; f++)
+        {
+            Vector3 panOffset = new(f * 0.08f, 0f, 0f);
+            cam.Position = panBaseCam + panOffset;
+            cam.LookAt(panBaseTarget + panOffset, Vector3.Up);
+            probePool.Step(1f / 60f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            phaseCFrames.Add(ImageToLuma(probeVp.GetTexture().GetImage()));
+        }
+        ComputeTemporalStats(phaseCFrames, bgIgnoreMask, ProbeW, ProbeH,
+            out double cAlt, out double cSpike, out double cMeanD2, out double cMaxD2);
+
+        // Phase D: GpuSparksSystem dedicated ROI — Burst sparks + dust motes + muzzle starburst, both UseTaa = false and UseTaa = true
+        probePool.ClearAll();
+        cam.Position = new Vector3(0f, 3.0f, 10.5f);
+        cam.LookAt(new Vector3(0f, 3.0f, 0f), Vector3.Up);
+        noTaaCam.Position = new Vector3(0f, 3.0f, 10.5f);
+        noTaaCam.LookAt(new Vector3(0f, 3.0f, 0f), Vector3.Up);
+        int roiX0 = ProbeW / 6;
+        int roiX1 = (ProbeW * 5) / 6;
+        int roiY0 = ProbeH / 8;
+        int roiY1 = (ProbeH * 7) / 8;
+
+        static void ComputeSparksRoiStats(
+            List<float[]> frames,
+            float[] bgLuma,
+            int w,
+            int x0,
+            int x1,
+            int y0,
+            int y1,
+            out int activeSparkPx,
+            out double sparksAltFrac,
+            out double sparksMeanD2,
+            out double sparksMaxD2)
+        {
+            int nFrames = frames.Count;
+            var activeInAny = new bool[bgLuma.Length];
+            activeSparkPx = 0;
+            for (int y = y0; y < y1; y++)
+            {
+                for (int x = x0; x < x1; x++)
+                {
+                    int idx = y * w + x;
+                    bool lit = false;
+                    for (int t = 0; t < nFrames; t++)
+                    {
+                        if (MathF.Abs(frames[t][idx] - bgLuma[idx]) > 0.025f)
+                        {
+                            lit = true;
+                            break;
+                        }
+                    }
+                    if (lit)
+                    {
+                        activeInAny[idx] = true;
+                        activeSparkPx++;
+                    }
+                }
+            }
+
+            long totalSamples = 0;
+            long altCount = 0;
+            double d2Sum = 0.0;
+            sparksMaxD2 = 0.0;
+            for (int t = 1; t < nFrames - 1; t++)
+            {
+                float[] prev = frames[t - 1];
+                float[] curr = frames[t];
+                float[] next = frames[t + 1];
+                for (int y = y0; y < y1; y++)
+                {
+                    for (int x = x0; x < x1; x++)
+                    {
+                        int idx = y * w + x;
+                        if (!activeInAny[idx])
+                        {
+                            continue;
+                        }
+                        float d1a = curr[idx] - prev[idx];
+                        float d1b = next[idx] - curr[idx];
+                        double d2 = Math.Abs(d1b - d1a);
+                        d2Sum += d2;
+                        if (d2 > sparksMaxD2)
+                        {
+                            sparksMaxD2 = d2;
+                        }
+                        if (d2 > 0.03 && d1a * d1b < 0f)
+                        {
+                            altCount++;
+                        }
+                        totalSamples++;
+                    }
+                }
+            }
+            double denom = Math.Max(1L, totalSamples);
+            sparksAltFrac = altCount / denom;
+            sparksMeanD2 = d2Sum / denom;
+        }
+
+        // Phase D1: UseTaa = false on dedicated noTaaVp
+        noTaaSparks.ParticlesNode.SpeedScale = 1.0f;
+        noTaaSparks.ClearAll();
+        for (int f = 0; f < 3; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var bgNoTaaFrames = new List<float[]>(4);
+        for (int f = 0; f < 4; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            bgNoTaaFrames.Add(ImageToLuma(noTaaVp.GetTexture().GetImage()));
+        }
+        float[] bgNoTaa = bgNoTaaFrames[^1];
+
+        noTaaSparks.EmitSparkBurst(new Vector3(0f, 3.0f, 0f), Vector3.Up, 220, new Color(5.2f, 2.8f, 0.8f, 1.0f), 4.5f, 0.045f);
+        noTaaSparks.EmitDustMotes(new Vector3(0f, 3.0f, 0f), Vector3.Up, 96, new Color(0.85f, 0.78f, 0.68f, 0.90f), 2.5f, 0.055f);
+        noTaaSparks.EmitMuzzleStarburst(new Vector3(0f, 3.0f, 0f), new Color(5.6f, 3.2f, 1.1f, 1.0f), 0.95f, 0.14f);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        noTaaSparks.ParticlesNode.SpeedScale = 0.0f;
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var sparksNoTaaFrames = new List<float[]>(10);
+        for (int f = 0; f < 10; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            sparksNoTaaFrames.Add(ImageToLuma(noTaaVp.GetTexture().GetImage()));
+        }
+        ComputeSparksRoiStats(sparksNoTaaFrames, bgNoTaa, ProbeW, roiX0, roiX1, roiY0, roiY1,
+            out int dNoTaaActivePx, out double dNoTaaAltFrac, out double dNoTaaMeanD2, out double dNoTaaMaxD2);
+
+        // Phase D2: UseTaa = true (live moving burst + starburst)
+        probeSparks.ParticlesNode.SpeedScale = 1.0f;
+        probeSparks.ClearAll();
+        for (int f = 0; f < 4; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        float[] bgTaa = ImageToLuma(probeVp.GetTexture().GetImage());
+
+        probeSparks.EmitSparkBurst(new Vector3(0f, 3.0f, 0f), Vector3.Up, 220, new Color(5.2f, 2.8f, 0.8f, 1.0f), 4.5f, 0.045f);
+        probeSparks.EmitDustMotes(new Vector3(0f, 3.0f, 0f), Vector3.Up, 96, new Color(0.85f, 0.78f, 0.68f, 0.90f), 2.5f, 0.055f);
+        probeSparks.EmitMuzzleStarburst(new Vector3(0f, 3.0f, 0f), new Color(5.6f, 3.2f, 1.1f, 1.0f), 0.95f, 0.65f);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var sparksTaaFrames = new List<float[]>(10);
+        for (int f = 0; f < 10; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            sparksTaaFrames.Add(ImageToLuma(probeVp.GetTexture().GetImage()));
+        }
+        ComputeSparksRoiStats(sparksTaaFrames, bgTaa, ProbeW, roiX0, roiX1, roiY0, roiY1,
+            out int dTaaActivePx, out double dTaaAltFrac, out double dTaaMeanD2, out double dTaaMaxD2);
+
+        GD.Print(
+            $"SMOKE INFO: Cut 32c temporal probe | " +
+            $"A(TAA steady): alt={aAlt:F5} spike={aSpike:F5} meanD2={aMeanD2:F5} maxD2={aMaxD2:F4} | " +
+            $"B1(noTAA steady): alt={b1Alt:F5} spike={b1Spike:F5} meanD2={b1MeanD2:F5} maxD2={b1MaxD2:F4} | " +
+            $"B2(noTAA expand): alt={b2Alt:F5} spike={b2Spike:F5} meanD2={b2MeanD2:F5} maxD2={b2MaxD2:F4} | " +
+            $"C(TAA pan): alt={cAlt:F5} spike={cSpike:F5} meanD2={cMeanD2:F5} maxD2={cMaxD2:F4} | " +
+            $"D_noTAA: activePx={dNoTaaActivePx} alt={dNoTaaAltFrac:F5} meanD2={dNoTaaMeanD2:F5} maxD2={dNoTaaMaxD2:F4} | " +
+            $"D_TAA: activePx={dTaaActivePx} alt={dTaaAltFrac:F5} meanD2={dTaaMeanD2:F5} maxD2={dTaaMaxD2:F4}");
+
+        probeVolFx.Enabled = false;
+        noTaaVolFx.Enabled = false;
+        probeVp.QueueFree();
+        noTaaVp.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        RenderingServer.CallOnRenderThread(Callable.From(() =>
+        {
+            probeVolFx.DisposeRdResources();
+            noTaaVolFx.DisposeRdResources();
+        }));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.KeepAlive(probeVolFx);
+        GC.KeepAlive(noTaaVolFx);
+
+        Check(aAlt < 0.00015 && aSpike < 0.00030 && aMeanD2 < 0.00060,
+            $"Cut 32c Phase A (TAA steady) temporal stability failed: alt={aAlt:F5}, spike={aSpike:F5}, meanD2={aMeanD2:F5}");
+        Check(b1Alt < 0.0010 && b1Spike < 0.0018 && b1MeanD2 < 0.0011,
+            $"Cut 32c Phase B1 (no-TAA steady) temporal stability failed: alt={b1Alt:F5}, spike={b1Spike:F5}, meanD2={b1MeanD2:F5}");
+        Check(b2Alt < 0.0018 && b2Spike < 0.0060,
+            $"Cut 32c Phase B2 (no-TAA expanding fireball) temporal stability failed: alt={b2Alt:F5}, spike={b2Spike:F5}");
+        Check(cAlt < 0.00060 && cSpike < 0.0012,
+            $"Cut 32c Phase C (TAA pan + MBOIT shadow) temporal stability failed: alt={cAlt:F5}, spike={cSpike:F5}");
+        Check(dNoTaaAltFrac < 0.01 && dNoTaaMeanD2 < 0.01,
+            $"Cut 32c Phase D (no-TAA sparks) failed: activePx={dNoTaaActivePx}, alt={dNoTaaAltFrac:F5}, meanD2={dNoTaaMeanD2:F5}");
+        Check(dTaaActivePx > 400 && dTaaMaxD2 < 0.45,
+            $"Cut 32c Phase D (TAA sparks) failed: activePx={dTaaActivePx}, maxD2={dTaaMaxD2:F4}");
     }
 
     private async Task VerifyCut13f3b2GpuGroundCoverAsync(bool isHeadless)

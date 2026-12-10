@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode unshaded, cull_disabled, depth_draw_opaque;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
 
 varying vec4 v_color;
 varying vec2 v_uvCentered;
@@ -7,6 +7,7 @@ varying vec2 v_kite;
 varying float v_ageNorm;
 varying float v_type;
 varying float v_camFade;
+varying float v_pxCov;
 
 void vertex() {
 	vec3 worldPos = MODEL_MATRIX[3].xyz;
@@ -34,6 +35,7 @@ void vertex() {
 	float distToCam = sqrt(toCamLen2);
 	v_camFade = smoothstep(1.2, 2.8, distToCam);
 	if (distToCam < 1.2) {
+		v_pxCov = 0.0;
 		MODELVIEW_MATRIX = VIEW_MATRIX;
 		VERTEX = worldPos;
 	} else {
@@ -41,6 +43,7 @@ void vertex() {
 
 		if (pType > 2.5) {
 			// Type 3: Stationary 4-point HDR muzzle starburst
+			v_pxCov = 1.0;
 			float pulse = sin(ageNorm * 3.14159265);
 			float sz = min(widthM * (0.65 + 0.45 * pulse), distToCam * 0.032);
 			vec3 displacedWorld = worldPos + camRight * (v_uvCentered.x * sz) + camUp * (v_uvCentered.y * sz);
@@ -56,18 +59,21 @@ void vertex() {
 			vec3 perpWorld = rawPerpLen2 > 1e-6 ? rawPerp * inversesqrt(rawPerpLen2) : camUp;
 
 			float dist = distToCam;
+			float physHalfW;
 			float halfWidth;
 			float halfLen;
 
 			if (pType > 1.5) {
 				// Type 2: Tiny flow-blown grit / dust mote
 				float minGritPx = dist * 0.0010;
-				halfWidth = max(clamp(widthM * (0.75 + 0.30 * ageNorm), 0.020, 0.055), minGritPx);
+				physHalfW = clamp(widthM * (0.75 + 0.30 * ageNorm), 0.020, 0.055);
+				halfWidth = max(physHalfW, minGritPx);
 				halfLen = halfWidth + clamp(speed * 0.006, 0.01, 0.09);
 			} else {
 				// Type 0 (VelocitySpark) & Type 1 (BuoyantEmber): crisp short punchy streaks (halfLen capped 0.04..0.16m)
 				float minSparkPx = dist * 0.0012;
-				halfWidth = max(clamp(widthM * mix(0.82, 0.38, ageNorm), 0.012, 0.030), minSparkPx);
+				physHalfW = clamp(widthM * mix(0.82, 0.38, ageNorm), 0.012, 0.030);
+				halfWidth = max(physHalfW, minSparkPx);
 				float baseLen = clamp(halfWidth * 1.6 + speed * 0.008, 0.04, 0.16);
 				halfLen = max(halfWidth * 1.8, min(0.16, max(baseLen, minSparkPx * 2.6)));
 			}
@@ -76,6 +82,7 @@ void vertex() {
 			float maxAngLen = dist * 0.022;
 			halfLen = min(halfLen, maxAngLen);
 			halfWidth = min(halfWidth, maxAngLen * 0.32);
+			v_pxCov = clamp(physHalfW / max(halfWidth, 1e-4), 0.22, 1.0);
 
 			vec3 displacedWorld = worldPos + axisWorld * (uKite * halfLen) + perpWorld * (vKite * halfWidth);
 			MODELVIEW_MATRIX = VIEW_MATRIX;
@@ -93,10 +100,6 @@ void fragment() {
 		discard;
 	}
 
-	// Temporally animated Interleaved Gradient Noise for stochastic opaque TAA coverage (depth_draw_opaque)
-	float frameIdx = mod(floor(TIME * 60.0), 64.0);
-	float dither = fract(52.9829189 * fract(dot(FRAGCOORD.xy + 5.588238 * frameIdx, vec2(0.06711056, 0.00583715))));
-
 	if (v_type > 2.5) {
 		// 4-point HDR muzzle starburst
 		float r = length(v_uvCentered);
@@ -107,10 +110,11 @@ void fragment() {
 		float cy = exp(-abs(v_uvCentered.x) * 9.5) * smoothstep(1.0, 0.05, abs(v_uvCentered.y));
 		float core = smoothstep(0.55, 0.0, r);
 		float mask = max(core, max(cx, cy) * 0.90);
-		float coverage = clamp(mask * fade * 1.25, 0.0, 1.0);
-		if (coverage <= dither) {
+		float alpha = clamp(mask * fade * 1.15 * v_pxCov, 0.0, 1.0);
+		if (alpha < 0.01) {
 			discard;
 		}
+		ALPHA = alpha;
 		ALBEDO = max(v_color.rgb, vec3(0.0)) * (1.0 + core * 0.95);
 	} else if (v_type > 1.5) {
 		// Flow-entrained grit / dust mote
@@ -118,10 +122,11 @@ void fragment() {
 		if (r > 0.92) {
 			discard;
 		}
-		float coverage = smoothstep(0.92, 0.14, r) * fade * 0.85;
-		if (coverage <= dither) {
+		float alpha = clamp(smoothstep(0.92, 0.14, r) * fade * 0.85 * v_pxCov, 0.0, 1.0);
+		if (alpha < 0.01) {
 			discard;
 		}
+		ALPHA = alpha;
 		ALBEDO = max(v_color.rgb, vec3(0.0));
 	} else {
 		// Molten slag spark / ember: white-gold -> amber -> deep copper-orange cooling ramp
@@ -131,10 +136,11 @@ void fragment() {
 		}
 		float core = pow(clamp(1.0 - rKite, 0.0, 1.0), 1.45);
 		float hotCenter = smoothstep(0.50, 0.0, rKite);
-		float coverage = clamp(core * fade * 1.20, 0.0, 1.0);
-		if (coverage <= dither) {
+		float alpha = clamp(core * fade * 1.15 * v_pxCov, 0.0, 1.0);
+		if (alpha < 0.01) {
 			discard;
 		}
+		ALPHA = alpha;
 
 		vec3 whiteGold = vec3(6.2, 4.2, 1.65);
 		vec3 moltenAmber = vec3(4.3, 1.85, 0.30);

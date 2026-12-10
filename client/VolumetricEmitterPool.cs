@@ -133,7 +133,7 @@ public sealed class VolumetricEmitterPool
         float stepDt = float.IsFinite(dt) && dt > 0f ? Math.Clamp(dt, 0f, 0.05f) : 0f;
         _elapsedTime += stepDt;
 
-        Span<GpuVolumetricEmitter> gpuEmitters = stackalloc GpuVolumetricEmitter[MaxEmitters];
+        Span<int> order = stackalloc int[MaxEmitters];
         int emCount = 0;
         for (int i = 0; i < MaxEmitters; i++)
         {
@@ -174,6 +174,36 @@ public sealed class VolumetricEmitterPool
                 continue;
             }
 
+            int ins = emCount;
+            while (ins > 0)
+            {
+                int prevIdx = order[ins - 1];
+                ref readonly EmitterSlot prev = ref _emitters[prevIdx];
+                bool precedes = s.Priority > prev.Priority
+                    || (s.Priority == prev.Priority && (s.Age < prev.Age || (s.Age == prev.Age && i < prevIdx)));
+                if (!precedes)
+                {
+                    break;
+                }
+                order[ins] = prevIdx;
+                ins--;
+            }
+            order[ins] = i;
+            emCount++;
+        }
+
+        Span<GpuVolumetricEmitter> gpuEmitters = stackalloc GpuVolumetricEmitter[MaxEmitters];
+        for (int k = 0; k < emCount; k++)
+        {
+            ref readonly EmitterSlot s = ref _emitters[order[k]];
+
+            float t = Math.Clamp(s.Age / MathF.Max(0.01f, s.Lifetime), 0f, 1f);
+            float density = Mathf.Lerp(s.Density0, s.Density1, t);
+            if (t > 0.75f)
+            {
+                density *= 1f - (t - 0.75f) / 0.25f;
+            }
+
             float rA = MathF.Max(0.25f, Mathf.Lerp(s.RadiusA0, s.RadiusA1, t));
             float rB = MathF.Max(0.25f, Mathf.Lerp(s.RadiusB0, s.RadiusB1, t));
             float tempT = MathF.Pow(t, 1.45f);
@@ -183,7 +213,7 @@ public sealed class VolumetricEmitterPool
             uint ageByte = (uint)Math.Clamp((int)(t * 255f), 0, 255);
             uint packedFlags = (s.Type & 0xFu) | (ageByte << 4) | ((uint)s.Seed << 12);
 
-            gpuEmitters[emCount++] = new GpuVolumetricEmitter
+            gpuEmitters[k] = new GpuVolumetricEmitter
             {
                 Ax = s.StartPos.X,
                 Ay = s.StartPos.Y,

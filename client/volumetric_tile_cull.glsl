@@ -117,9 +117,9 @@ void main() {
         tileMaxDepth = u_frame.viewportInfo.z;
     }
 
-    // Tile frustum bounds in view space (view looks down -Z, +X right, +Y up)
-    vec2 uv0 = vec2(tileCoord * 16) / vec2(marchRes);
-    vec2 uv1 = min(vec2((tileCoord + ivec2(1)) * 16) / vec2(marchRes), vec2(1.0));
+    // Tile frustum bounds padded by 1 march texel for 3x3 bilateral reach & subpixel TAA jitter
+    vec2 uv0 = max(vec2(0.0), vec2(tileCoord * 16 - ivec2(1)) / vec2(marchRes));
+    vec2 uv1 = min(vec2(1.0), vec2((tileCoord + ivec2(1)) * 16 + ivec2(1)) / vec2(marchRes));
 
     float tanY = u_frame.camUpTanHalfFov.w;
     float aspect = u_frame.camRightAspect.w;
