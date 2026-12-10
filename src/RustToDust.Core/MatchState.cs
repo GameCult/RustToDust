@@ -452,6 +452,7 @@ namespace RustToDust.Core
             Y = grid.Spec.HalfHeight + 0.1f;
             Z = z;
             Yaw = yaw;
+            TargetHoverAltY = grid.Spec.IsVtol ? float.NaN : 0f;
             AimX = x + MathF.Sin(yaw) * 20f;
             AimY = Y;
             AimZ = z + MathF.Cos(yaw) * 20f;
@@ -508,7 +509,7 @@ namespace RustToDust.Core
         public float ThrottleCmd { get; set; }
         public float SteerCmd { get; set; }
         public float VerticalThrottleCmd { get; set; }
-        public float TargetHoverAltY { get; set; }
+        public float TargetHoverAltY { get; set; } = float.NaN;
         public bool FireCmd { get; set; }
         public byte FireGroupMaskCmd { get; set; }
         public byte ChainFireGroupMask { get; set; }

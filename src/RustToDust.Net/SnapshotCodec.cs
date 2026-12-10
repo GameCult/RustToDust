@@ -456,7 +456,8 @@ namespace RustToDust.Net
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localContender.Grid.CoreHp); offset += 4;
             buf[offset++] = EncodeRatioByte(localContender.MaxThermalRatio, maxVal: 1.5f);
             buf[offset++] = (byte)Math.Clamp((int)MathF.Round(MathF.Max(0f, localContender.ActiveHoTRemainingSec) * 10f), 0, 255);
-            short qHoverAltY = (short)Math.Clamp((int)MathF.Round(localContender.TargetHoverAltY * 32f), short.MinValue, short.MaxValue);
+            float targetHoverAltY = float.IsFinite(localContender.TargetHoverAltY) ? localContender.TargetHoverAltY : 0f;
+            short qHoverAltY = (short)Math.Clamp((int)MathF.Round(targetHoverAltY * 32f), short.MinValue, short.MaxValue);
             BinaryPrimitives.WriteInt16LittleEndian(buf.Slice(offset), qHoverAltY); offset += 2;
 
             ushort lockedTargetId = (ushort)Math.Clamp(localContender.TargetLock.LockedStableId, 0UL, ushort.MaxValue);
