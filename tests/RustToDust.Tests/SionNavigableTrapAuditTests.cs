@@ -1449,8 +1449,8 @@ namespace RustToDust.Tests
             var streets = host.Session.State.SionMap!.Streets;
             var city = host.Session.State.SionCity!;
             float bestStartX = 0f, bestStartZ = 0f, bestYaw = 0f, bestStepH = -1f;
-            float[] searchCentersX = { -411f, -346f, -150f, 94f, 250f, 460f };
-            float[] searchCentersZ = { -8f, -118f, -200f, 39f, -130f, 295f };
+            float[] searchCentersX = { 94f, 460f, -150f, 250f, -346f };
+            float[] searchCentersZ = { 39f, 295f, -200f, -130f, -118f };
             for (int cIdx = 0; cIdx < searchCentersX.Length && bestStepH < 1.55f; cIdx++)
             {
                 float scx = searchCentersX[cIdx];

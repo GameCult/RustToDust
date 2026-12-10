@@ -1195,6 +1195,9 @@ namespace RustToDust.Tests
             Assert.True(terrain.SampleHeight(383.4f, 242.3f) >= 9.8f);
             Assert.True(terrain.SampleHeight(606.8f, 424.7f) >= 6.8f);
             Assert.True(terrain.SampleHeight(-659f, 273f) >= 7.5f);
+            Assert.True(terrain.SampleHeight(1037f, 214f) >= 6.0f);
+            Assert.True(terrain.SampleHeight(378f, 138f) >= 8.0f);
+            Assert.True(terrain.SampleHeight(-1072f, 1106f) >= 3.8f);
 
             // Cut 23 formerly sunken garage ramp (-411.3, -8.0) is now flat street grade
             Assert.True(terrain.SampleHeight(-411.3f, -8.0f) >= 24.0f);
