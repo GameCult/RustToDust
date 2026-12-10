@@ -811,11 +811,11 @@ namespace VehiclePacker
                 ["manticore"] = new(
                     Mobility: MobilityKind.Walker,
                     MassKg: 2800f, MaxSpeed: 26f, TurnRate: 3.6f, ThrustNewtons: 34500f, HoverMaxAltitudeM: 0f,
-                    ArmorPerCell: 46f, Conductivity: 11.0f, BaseCellThermalMass: 15f, CargoCapacity: 7,
-                    DefaultLoadout: new() { ["hp.weapon.chin"] = "flak", ["hp.weapon.l"] = "mg_762", ["hp.weapon.r"] = "mg_762", ["hp.engine.core"] = "turbo_core", ["hp.radiator.flank_l"] = "copper_rad" },
+                    ArmorPerCell: 42f, Conductivity: 11.0f, BaseCellThermalMass: 15f, CargoCapacity: 7,
+                    DefaultLoadout: new() { ["hp.weapon.tail"] = "recoilless", ["hp.weapon.l"] = "mg_762", ["hp.weapon.r"] = "mg_762", ["hp.engine.core"] = "turbo_core", ["hp.radiator.flank_l"] = "copper_rad" },
                     HardpointTuning: new()
                     {
-                        ["hp.weapon.chin"] = new(10f, -15f, 45f),
+                        ["hp.weapon.tail"] = new(16f, -15f, 45f),
                         ["hp.radiator.flank_l"] = new(4f),
                         ["hp.engine.core"] = new(12f),
                         ["hp.radiator.flank_r"] = new(4f),

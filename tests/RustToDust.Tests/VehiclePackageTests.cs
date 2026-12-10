@@ -155,5 +155,46 @@ namespace RustToDust.Tests
                 Assert.Contains(id, wave1To3Chassis);
             }
         }
+
+        [Fact]
+        public void Manticore_HasTail2x2WeaponHardpoint_AndMountsRecoillessCleanly()
+        {
+            var manticore = Catalog.Manticore;
+            Assert.Equal(5, manticore.Width);
+            Assert.Equal(6, manticore.Height);
+            Assert.Equal(22, manticore.Mask.Count(b => b));
+
+            var tailHp = Assert.Single(manticore.Hardpoints, h => h.Id == "hp.weapon.tail");
+            Assert.Equal(HardpointKind.Weapon, tailHp.Kind);
+            Assert.Equal(2, tailHp.Width);
+            Assert.Equal(2, tailHp.Height);
+            Assert.DoesNotContain(manticore.Hardpoints, h => h.Id == "hp.weapon.chin");
+
+            var defaultGrid = Catalog.CreateWithDefaultLoadout(manticore);
+            var tailMounted = defaultGrid.GetMountedOn("hp.weapon.tail");
+            Assert.NotNull(tailMounted);
+            Assert.Equal("recoilless", tailMounted!.Spec.Id);
+
+            // Remount recoilless + mg_762 onto fresh grid and verify weapon grouping puts mg_762 and recoilless in distinct groups
+            var customGrid = new ChassisGrid(manticore);
+            Assert.True(customGrid.TryMount(Catalog.Recoilless, "hp.weapon.tail"));
+            Assert.True(customGrid.TryMount(Catalog.Mg762, "hp.weapon.l"));
+            WeaponGroupRules.GenerateWeaponGroups(customGrid);
+            byte mgMask = customGrid.GetMountedOn("hp.weapon.l")!.FireGroupMask;
+            byte recMask = customGrid.GetMountedOn("hp.weapon.tail")!.FireGroupMask;
+            Assert.NotEqual(0, mgMask);
+            Assert.NotEqual(0, recMask);
+            Assert.NotEqual(mgMask, recMask);
+
+            // Every PartCell in Manticore's vehicle.cc must map onto an active mask cell and hp.weapon.tail anchor must match
+            var pkg = Catalog.PackagesById["manticore"];
+            var pkgTailHp = Assert.Single(pkg.Hardpoints, h => h.Id == "hp.weapon.tail");
+            Assert.Equal("hp.weapon.tail", pkgTailHp.AnchorId);
+            foreach (var pc in pkg.PartCells)
+            {
+                Assert.True(manticore.IsActive(pc.CellX, pc.CellY),
+                    $"Manticore PartCell '{pc.NodeName}' maps to inactive cell ({pc.CellX},{pc.CellY})");
+            }
+        }
     }
 }

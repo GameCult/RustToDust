@@ -447,6 +447,33 @@ public sealed class VehicleVisualInstance
     public Node3D? GetMountedGearNode(string hardpointId) =>
         _hardpoints.TryGetValue(hardpointId, out var bh) && GodotObject.IsInstanceValid(bh.GearNode) ? bh.GearNode : null;
 
+    public bool TryGetMountedWeaponMuzzleWorld(string hardpointId, out Vector3 muzzleWorld)
+    {
+        muzzleWorld = Vector3.Zero;
+        if (_isStaticLod ||
+            !_hardpoints.TryGetValue(hardpointId, out var bh) ||
+            bh.GearNode is null ||
+            !GodotObject.IsInstanceValid(bh.GearNode))
+        {
+            return false;
+        }
+
+        Transform3D xf = bh.GearNode.IsInsideTree()
+            ? bh.GearNode.GlobalTransform
+            : ComputeWorldTransformFallback(bh.GearNode);
+        if (bh.ModularParts is not null)
+        {
+            muzzleWorld = xf * bh.ModularMuzzleTipLocal;
+            return true;
+        }
+        if (bh.GearTemplate is not null)
+        {
+            muzzleWorld = xf * bh.GearTemplate.MuzzleTipLocal;
+            return true;
+        }
+        return false;
+    }
+
     public int CountDetachablePartsForCell(int x, int y) =>
         x >= 0 && x < _template.Package.GridWidth && y >= 0 && y < _template.Package.GridHeight
             ? _cellParts[x, y].Count

@@ -939,6 +939,40 @@ public partial class Smoke : Node
             new VehicleRigDriveInput(new Vector3(0f, 0f, 6f), 0f, 0.70f, 18f, 0f, 0.8f, 0f, 1f, 1f / 60f),
             minRotRad: 0.001f);
 
+        // Cut 31 D3: verify manticore.joint.tail_elev articulates hp.weapon.tail recoilless across pitch sweep without NaN
+        {
+            var mVis = VehicleVisualInstance.Create(cache, "manticore", VehicleVisualRole.Player);
+            var mGrid = Catalog.CreateWithDefaultLoadout(Catalog.Manticore);
+            mVis.SyncMountedGear(mGrid);
+            var tailGear = mVis.GetMountedGearNode("hp.weapon.tail");
+            Check(tailGear is not null, "Expected manticore hp.weapon.tail recoilless gear node to mount");
+            if (tailGear is not null)
+            {
+                var inputLow = new VehicleRigDriveInput(Vector3.Zero, 0f, 0f, -20f, 0f, 0f, 0f, 1f, 1f / 60f);
+                for (int s = 0; s < 25; s++)
+                {
+                    VehicleRigAnimator.Update(mVis, in inputLow, Basis.Identity);
+                }
+                bool okLow = mVis.TryGetMountedWeaponMuzzleWorld("hp.weapon.tail", out Vector3 muzzleLow);
+
+                var inputHigh = new VehicleRigDriveInput(Vector3.Zero, 0f, 0f, +25f, 0f, 0f, 0f, 1f, 1f / 60f);
+                for (int s = 0; s < 25; s++)
+                {
+                    VehicleRigAnimator.Update(mVis, in inputHigh, Basis.Identity);
+                }
+                bool okHigh = mVis.TryGetMountedWeaponMuzzleWorld("hp.weapon.tail", out Vector3 muzzleHigh);
+
+                Check(okLow && okHigh, "Expected TryGetMountedWeaponMuzzleWorld(hp.weapon.tail) to succeed across tail pitch sweep");
+                Check(float.IsFinite(muzzleLow.X) && float.IsFinite(muzzleLow.Y) && float.IsFinite(muzzleLow.Z),
+                    $"Expected finite manticore tail muzzle at low pitch, got {muzzleLow}");
+                Check(float.IsFinite(muzzleHigh.X) && float.IsFinite(muzzleHigh.Y) && float.IsFinite(muzzleHigh.Z),
+                    $"Expected finite manticore tail muzzle at high pitch, got {muzzleHigh}");
+                Check(muzzleHigh.Y > 4.5f && MathF.Abs(muzzleHigh.Y - muzzleLow.Y) > 0.10f,
+                    $"Expected manticore hp.weapon.tail muzzle to sit >4.5m high and articulate with tail pitch (lowY={muzzleLow.Y:F2}, highY={muzzleHigh.Y:F2})");
+            }
+            mVis.Root.QueueFree();
+        }
+
         // Breaker: verify oleo strut slide + scissor torque links + recess ram aiming driven by Newtonian GRF load
         {
             var breakerVis = VehicleVisualInstance.Create(cache, "breaker", VehicleVisualRole.Player);

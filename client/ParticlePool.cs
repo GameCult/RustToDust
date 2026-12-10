@@ -146,7 +146,8 @@ public partial class ParticlePool : Node3D
         IReadOnlyList<ISimEvent> events,
         Vector3 camPos,
         bool hasCam,
-        Func<float, float, Color> sampleGroundTint)
+        Func<float, float, Color> sampleGroundTint,
+        Func<ShotFiredEvent, Vector3?>? resolveMuzzleWorld = null)
     {
         EnsureInitialized();
         var state = session.ViewState;
@@ -160,7 +161,7 @@ public partial class ParticlePool : Node3D
                     break;
 
                 case ShotFiredEvent shot:
-                    HandleShotFired(shot, camPos, hasCam, sampleGroundTint);
+                    HandleShotFired(shot, camPos, hasCam, sampleGroundTint, resolveMuzzleWorld);
                     break;
 
                 case HitImpactEvent hit:
@@ -558,7 +559,8 @@ public partial class ParticlePool : Node3D
         ShotFiredEvent shot,
         Vector3 camPos,
         bool hasCam,
-        Func<float, float, Color> sampleGroundTint)
+        Func<float, float, Color> sampleGroundTint,
+        Func<ShotFiredEvent, Vector3?>? resolveMuzzleWorld = null)
     {
         if (shot.TracerId != 0)
         {
@@ -573,7 +575,7 @@ public partial class ParticlePool : Node3D
             _recentShotCursor = (_recentShotCursor + 1) % _recentShotIds.Length;
         }
 
-        Vector3 start = new(shot.StartX, shot.StartY, shot.StartZ);
+        Vector3 start = resolveMuzzleWorld?.Invoke(shot) ?? new Vector3(shot.StartX, shot.StartY, shot.StartZ);
         Vector3 end = new(shot.EndX, shot.EndY, shot.EndZ);
         if (hasCam && start.DistanceSquaredTo(camPos) > 140f * 140f)
         {

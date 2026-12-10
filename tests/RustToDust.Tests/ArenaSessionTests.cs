@@ -168,5 +168,53 @@ namespace RustToDust.Tests
             Assert.Equal(trackedId, after.Id);
             Assert.True(after.Ttl < ttlBefore);
         }
+
+        [Fact]
+        public void ChassisSwap_ToManticore_TailRecoillessFiresAndHitsTarget()
+        {
+            using var session = new ArenaSession(seed: 77, slot0Human: true, skipInitialDrop: true);
+            var player = session.State.Contenders[0];
+            session.Step();
+
+            session.State.SpawnChassisDrop(player.X + 1f, player.Z + 1f, Catalog.Manticore);
+            Assert.True(session.TrySwapNearbyChassis(0));
+            Assert.Equal("manticore", player.Grid.Spec.Id);
+
+            Assert.True(player.Grid.TryMount(Catalog.Recoilless, "hp.weapon.tail"));
+            var tailGun = player.Grid.GetMountedOn("hp.weapon.tail");
+            Assert.NotNull(tailGun);
+            Assert.Equal("recoilless", tailGun!.Spec.Id);
+
+            // Position enemy contender directly ahead in open sight
+            var enemy = session.State.Contenders[1];
+            float targetX = player.X + MathF.Sin(player.Yaw) * 28f;
+            float targetZ = player.Z + MathF.Cos(player.Yaw) * 28f;
+            session.SetContenderPose(enemy.Id, targetX, targetZ, player.Yaw + MathF.PI);
+            float enemyHpBefore = enemy.Grid.CoreHp + enemy.Grid.TotalArmorRatio() * 1000f;
+
+            // Fire all weapon groups (including recoilless on hp.weapon.tail)
+            float dmgBefore = player.DamageDealt;
+            bool sawRecoillessTracer = false;
+            for (int tick = 0; tick < 25; tick++)
+            {
+                session.SetHumanInput(0, new PlayerInput(
+                    0f, 0f, targetX, targetZ,
+                    Fire: true, InteractPickup: false, Brake: true,
+                    FireGroupMask: 0x0F));
+                session.Step();
+                if (session.State.Tracers.Exists(t => t.WeaponId == "recoilless"))
+                {
+                    sawRecoillessTracer = true;
+                }
+                if (player.DamageDealt > dmgBefore && sawRecoillessTracer)
+                {
+                    break;
+                }
+            }
+
+            Assert.True(sawRecoillessTracer, "Expected Manticore hp.weapon.tail recoilless to emit a tracer");
+            Assert.True(player.DamageDealt > dmgBefore, "Expected Manticore hp.weapon.tail recoilless to fire and damage enemy target");
+            Assert.True(enemy.Grid.CoreHp + enemy.Grid.TotalArmorRatio() * 1000f < enemyHpBefore);
+        }
     }
 }
