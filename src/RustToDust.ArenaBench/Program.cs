@@ -195,7 +195,7 @@ namespace RustToDust.ArenaBench
             var map = MapSelection.Both;
             bool withDrop = false;
             int mirrors = 2;
-            float maxSeconds = 320f;
+            float maxSeconds = BenchClock.MaxSeconds;
             int threads = Environment.ProcessorCount;
             double cpuBudgetMs = 0.25;
 
@@ -255,9 +255,9 @@ namespace RustToDust.ArenaBench
                         break;
                     case "--max-seconds":
                         if (!TryReadValue(args, ref i, out string secV, out string? e9)) { Console.Error.WriteLine($"Error: {e9}"); return 1; }
-                        if (!float.TryParse(secV, NumberStyles.Float, CultureInfo.InvariantCulture, out maxSeconds) || !float.IsFinite(maxSeconds) || maxSeconds <= 0f)
+                        if (!float.TryParse(secV, NumberStyles.Float, CultureInfo.InvariantCulture, out maxSeconds) || !float.IsFinite(maxSeconds) || maxSeconds < BenchClock.MaxSeconds)
                         {
-                            Console.Error.WriteLine($"Error: Invalid --max-seconds '{secV}'.");
+                            Console.Error.WriteLine($"Error: Invalid --max-seconds '{secV}' (must be >= {BenchClock.MaxSeconds:F0}).");
                             return 1;
                         }
                         break;
@@ -371,7 +371,7 @@ namespace RustToDust.ArenaBench
             var map = MapSelection.Both;
             bool withDrop = false;
             int mirrors = 2;
-            float maxSeconds = 320f;
+            float maxSeconds = BenchClock.MaxSeconds;
             int threads = Environment.ProcessorCount;
             double cpuBudgetMs = 0.25;
             string? outDir = null;
@@ -431,9 +431,9 @@ namespace RustToDust.ArenaBench
                         break;
                     case "--max-seconds":
                         if (!TryReadValue(args, ref i, out string secV, out string? e9)) { Console.Error.WriteLine($"Error: {e9}"); return 1; }
-                        if (!float.TryParse(secV, NumberStyles.Float, CultureInfo.InvariantCulture, out maxSeconds) || !float.IsFinite(maxSeconds) || maxSeconds <= 0f)
+                        if (!float.TryParse(secV, NumberStyles.Float, CultureInfo.InvariantCulture, out maxSeconds) || !float.IsFinite(maxSeconds) || maxSeconds < BenchClock.MaxSeconds)
                         {
-                            Console.Error.WriteLine($"Error: Invalid --max-seconds '{secV}'.");
+                            Console.Error.WriteLine($"Error: Invalid --max-seconds '{secV}' (must be >= {BenchClock.MaxSeconds:F0}).");
                             return 1;
                         }
                         break;
@@ -521,7 +521,7 @@ namespace RustToDust.ArenaBench
             var map = MapSelection.Both;
             bool withDrop = false;
             int mirrors = 4;
-            float maxSeconds = 320f;
+            float maxSeconds = BenchClock.MaxSeconds;
             int threads = Environment.ProcessorCount;
             bool strictCpu = false;
             double cpuBudgetMs = 0.25;
@@ -603,9 +603,9 @@ namespace RustToDust.ArenaBench
 
                     case "--max-seconds":
                         if (!TryReadValue(args, ref i, out string? secVal, out error)) { options = new(); return false; }
-                        if (!float.TryParse(secVal, NumberStyles.Float, CultureInfo.InvariantCulture, out maxSeconds) || !float.IsFinite(maxSeconds) || maxSeconds <= 0f)
+                        if (!float.TryParse(secVal, NumberStyles.Float, CultureInfo.InvariantCulture, out maxSeconds) || !float.IsFinite(maxSeconds) || maxSeconds < BenchClock.MaxSeconds)
                         {
-                            error = $"Invalid --max-seconds '{secVal}'.";
+                            error = $"Invalid --max-seconds '{secVal}': must be >= {BenchClock.MaxSeconds:F0}.";
                             options = new();
                             return false;
                         }
@@ -768,12 +768,21 @@ namespace RustToDust.ArenaBench
             bool withDrop = false;
             int seed = 1337;
             bool runEval = true;
+            float maxSeconds = BenchClock.MaxSeconds;
 
             for (int i = 0; i < args.Length; i++)
             {
                 string arg = args[i];
                 switch (arg)
                 {
+                    case "--max-seconds":
+                        if (!TryReadValue(args, ref i, out string secV, out string? e11)) { Console.Error.WriteLine($"Error: {e11}"); return 1; }
+                        if (!float.TryParse(secV, NumberStyles.Float, CultureInfo.InvariantCulture, out maxSeconds) || !float.IsFinite(maxSeconds) || maxSeconds < BenchClock.MaxSeconds)
+                        {
+                            Console.Error.WriteLine($"Error: Invalid --max-seconds '{secV}' (must be >= {BenchClock.MaxSeconds:F0}).");
+                            return 1;
+                        }
+                        break;
                     case "--league-dir":
                         if (!TryReadValue(args, ref i, out leagueDir, out string? e1)) { Console.Error.WriteLine($"Error: {e1}"); return 1; }
                         break;
@@ -846,7 +855,8 @@ namespace RustToDust.ArenaBench
                         SlotFilter = slotFilter,
                         WithDrop = withDrop,
                         Seed = seed,
-                        RunEvalPromotion = runEval
+                        RunEvalPromotion = runEval,
+                        MaxSeconds = maxSeconds
                     }, cts.Token);
 
                     Console.WriteLine($"# ArenaBench Evolution Complete ({summaries.Count} batch(es))");
@@ -892,12 +902,21 @@ namespace RustToDust.ArenaBench
             int threads = Environment.ProcessorCount;
             bool withDrop = false;
             string? outDir = null;
+            float maxSeconds = BenchClock.MaxSeconds;
 
             for (int i = 0; i < args.Length; i++)
             {
                 string arg = args[i];
                 switch (arg)
                 {
+                    case "--max-seconds":
+                        if (!TryReadValue(args, ref i, out string secV, out string? e6)) { Console.Error.WriteLine($"Error: {e6}"); return 1; }
+                        if (!float.TryParse(secV, NumberStyles.Float, CultureInfo.InvariantCulture, out maxSeconds) || !float.IsFinite(maxSeconds) || maxSeconds < BenchClock.MaxSeconds)
+                        {
+                            Console.Error.WriteLine($"Error: Invalid --max-seconds '{secV}' (must be >= {BenchClock.MaxSeconds:F0}).");
+                            return 1;
+                        }
+                        break;
                     case "--league-dir":
                         if (!TryReadValue(args, ref i, out leagueDir, out string? e1)) { Console.Error.WriteLine($"Error: {e1}"); return 1; }
                         break;
@@ -934,6 +953,7 @@ namespace RustToDust.ArenaBench
                     Mirrors = mirrors,
                     Threads = threads,
                     WithDrop = withDrop,
+                    MaxSeconds = maxSeconds,
                     OutputDir = outDir
                 });
 
@@ -1072,8 +1092,8 @@ namespace RustToDust.ArenaBench
                 {
                     object payload = mapFilter switch
                     {
-                        "desert" => summary.Desert ?? new MapBalanceReport("Desert", 0, 0, Array.Empty<ChassisBalanceRow>(), Array.Empty<WeaponBalanceRow>()),
-                        "sion" => summary.Sion ?? new MapBalanceReport("Sion", 0, 0, Array.Empty<ChassisBalanceRow>(), Array.Empty<WeaponBalanceRow>()),
+                        "desert" => summary.Desert ?? new MapBalanceReport("Desert", 0, 0, CompletionRow.Empty("Desert"), Array.Empty<ChassisBalanceRow>(), Array.Empty<WeaponBalanceRow>()),
+                        "sion" => summary.Sion ?? new MapBalanceReport("Sion", 0, 0, CompletionRow.Empty("Sion"), Array.Empty<ChassisBalanceRow>(), Array.Empty<WeaponBalanceRow>()),
                         _ => summary
                     };
                     output = JsonSerializer.Serialize(payload, new JsonSerializerOptions
@@ -1127,7 +1147,7 @@ namespace RustToDust.ArenaBench
             Console.WriteLine("  --map <both|desert|sion>       Map filter (default: both)");
             Console.WriteLine("  --with-drop                    Start with orbital drop pod wave instead of grounded start");
             Console.WriteLine("  --mirrors <N>                  Slot/squad mirrors per seed (default: 4)");
-            Console.WriteLine("  --max-seconds <float>          Sim timeout per match (default: 320)");
+            Console.WriteLine($"  --max-seconds <float>          Sim timeout per match (default: {BenchClock.MaxSeconds:F0}, final ring + {BenchClock.PostFinalRingGraceSec:F0}s; values below refused)");
             Console.WriteLine("  --threads <N>                  Worker threads (default: ProcessorCount)");
             Console.WriteLine("  --strict-cpu                   Forfeit/disqualify bots averaging > 0.25 ms/tick");
             Console.WriteLine("  --cpu-budget-ms <double>       CPU budget threshold in ms/tick (default: 0.25)");

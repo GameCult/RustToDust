@@ -21,7 +21,7 @@ namespace RustToDust.ArenaBench.Evolution
         public int Mirrors { get; init; } = 3;
         public int Threads { get; init; } = Environment.ProcessorCount;
         public bool WithDrop { get; init; }
-        public float MaxSeconds { get; init; } = 320f;
+        public float MaxSeconds { get; init; } = BenchClock.MaxSeconds;
         public double CpuBudgetMs { get; init; } = 0.25;
         public string? OutputDir { get; init; }
     }
@@ -366,6 +366,10 @@ namespace RustToDust.ArenaBench.Evolution
             for (int i = 0; i < fixtures.Count; i++)
             {
                 var perfs = fixtures[i].TeamPerformances;
+                if (perfs.Count == 0)
+                {
+                    continue;
+                }
                 if (dqBots.Count == 0)
                 {
                     openSkill.UpdateMatch(perfs);

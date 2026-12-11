@@ -22,7 +22,7 @@ namespace RustToDust.ArenaBench
         public MapSelection Map { get; init; } = MapSelection.Both;
         public bool WithDrop { get; init; }
         public int Mirrors { get; init; } = 4;
-        public float MaxSeconds { get; init; } = 320f;
+        public float MaxSeconds { get; init; } = BenchClock.MaxSeconds;
         public int Threads { get; init; } = Environment.ProcessorCount;
         public bool StrictCpu { get; init; }
         public double CpuBudgetMs { get; init; } = 0.25;
@@ -292,29 +292,32 @@ namespace RustToDust.ArenaBench
                 }
 
                 var perfs = res.TeamPerformances;
-                if (dqBots.Count == 0)
+                if (perfs.Count > 0)
                 {
-                    openSkill.UpdateMatch(perfs);
-                }
-                else
-                {
-                    // Forfeit DQ bots to last rank so slow/cheating brains cannot steal Elo from legal bots
-                    var adjusted = new TeamPerformance[perfs.Count];
-                    for (int t = 0; t < perfs.Count; t++)
+                    if (dqBots.Count == 0)
                     {
-                        var tp = perfs[t];
-                        bool hasDq = false;
-                        for (int m = 0; m < tp.BotIds.Count; m++)
-                        {
-                            if (dqBots.Contains(tp.BotIds[m]))
-                            {
-                                hasDq = true;
-                                break;
-                            }
-                        }
-                        adjusted[t] = hasDq ? new TeamPerformance(999, tp.BotIds) : tp;
+                        openSkill.UpdateMatch(perfs);
                     }
-                    openSkill.UpdateMatch(adjusted);
+                    else
+                    {
+                        // Forfeit DQ bots to last rank so slow/cheating brains cannot steal Elo from legal bots
+                        var adjusted = new TeamPerformance[perfs.Count];
+                        for (int t = 0; t < perfs.Count; t++)
+                        {
+                            var tp = perfs[t];
+                            bool hasDq = false;
+                            for (int m = 0; m < tp.BotIds.Count; m++)
+                            {
+                                if (dqBots.Contains(tp.BotIds[m]))
+                                {
+                                    hasDq = true;
+                                    break;
+                                }
+                            }
+                            adjusted[t] = hasDq ? new TeamPerformance(999, tp.BotIds) : tp;
+                        }
+                        openSkill.UpdateMatch(adjusted);
+                    }
                 }
 
                 string mapLower = fix.MapKind.ToString().ToLowerInvariant();

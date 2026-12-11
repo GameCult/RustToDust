@@ -91,6 +91,7 @@ namespace RustToDust.ArenaBench
                 $"# ArenaBench Report — suite `{m.Suite}` | mode `{m.Mode}` | map `{m.Map}` | withDrop `{m.WithDrop}`");
             sb.AppendLine(CultureInfo.InvariantCulture,
                 $"- Fixtures: `{run.Fixtures.Count}` | Threads: `{m.Threads}` | Elapsed: `{m.ElapsedSec:F2}s` | Throughput: `{m.MatchesPerSec:F2} matches/sec` | CPU budget: `{m.CpuBudgetMs:F2} ms/tick`");
+            AppendCompletionHeaderLines(sb, run);
 
             if (run.Warnings.Count > 0)
             {
@@ -332,11 +333,66 @@ namespace RustToDust.ArenaBench
                     squadSize = f.Fixture.SquadSize,
                     withDrop = f.Fixture.WithDrop,
                     durationSec = f.DurationSec,
+                    endReason = f.EndReason.ToString(),
                     timedOut = f.TimedOut,
                     placements = slots
                 });
             }
             return list;
+        }
+
+        private static void AppendCompletionHeaderLines(StringBuilder sb, BenchmarkRunResult run)
+        {
+            if (run.BalanceSummary is { } bal)
+            {
+                if (bal.Desert is { } d)
+                {
+                    var c = d.Completion;
+                    sb.AppendLine(CultureInfo.InvariantCulture,
+                        $"- Completion (Desert): `{c.Completed}/{c.Matches}` (`{c.CompletionPct:F1}%`) | Median alive at end: `{c.MedianAliveAtEnd:F1}`");
+                }
+                if (bal.Sion is { } s)
+                {
+                    var c = s.Completion;
+                    sb.AppendLine(CultureInfo.InvariantCulture,
+                        $"- Completion (Sion): `{c.Completed}/{c.Matches}` (`{c.CompletionPct:F1}%`) | Median alive at end: `{c.MedianAliveAtEnd:F1}`");
+                }
+                return;
+            }
+
+            if (run.Fixtures.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var mapKind in new[] { Core.ArenaMapKind.Desert, Core.ArenaMapKind.Sion })
+            {
+                int total = 0;
+                int completed = 0;
+                var aliveCounts = new List<int>();
+                for (int i = 0; i < run.Fixtures.Count; i++)
+                {
+                    var fx = run.Fixtures[i];
+                    if (fx.Fixture.MapKind != mapKind) continue;
+                    total++;
+                    if (fx.EndReason == MatchEndReason.LastStanding) completed++;
+                    int alive = 0;
+                    for (int s = 0; s < fx.SlotResults.Length; s++)
+                    {
+                        if (fx.SlotResults[s].Survived) alive++;
+                    }
+                    aliveCounts.Add(alive);
+                }
+                if (total == 0) continue;
+                aliveCounts.Sort();
+                int mid = aliveCounts.Count / 2;
+                double medianAlive = (aliveCounts.Count & 1) == 1
+                    ? aliveCounts[mid]
+                    : (aliveCounts[mid - 1] + aliveCounts[mid]) / 2.0;
+                double pct = 100.0 * completed / total;
+                sb.AppendLine(CultureInfo.InvariantCulture,
+                    $"- Completion ({mapKind}): `{completed}/{total}` (`{pct:F1}%`) | Median alive at end: `{medianAlive:F1}`");
+            }
         }
     }
 }

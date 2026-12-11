@@ -34,14 +34,23 @@ namespace RustToDust.ArenaBench
         int RepairPickups = 0,
         int ContestedPickups = 0);
 
+    public enum MatchEndReason
+    {
+        LastStanding,
+        Timeout
+    }
+
     public sealed record MatchFixtureResult(
         MatchFixture Fixture,
         float DurationSec,
-        bool TimedOut,
+        MatchEndReason EndReason,
         SlotMatchResult[] SlotResults,
         IReadOnlyList<Rating.TeamPerformance> TeamPerformances,
         IReadOnlyDictionary<byte, int> SquadRanks,
-        MatchBalanceRecord? BalanceRecord = null);
+        MatchBalanceRecord? BalanceRecord = null)
+    {
+        public bool TimedOut => EndReason == MatchEndReason.Timeout;
+    }
 
     public sealed record InspectTimelineEvent(
         float TimeSec,
@@ -60,8 +69,16 @@ namespace RustToDust.ArenaBench
         public static MatchFixtureResult RunFixture(
             MatchFixture fixture,
             Func<string, IBotBrain> brainFactory,
-            float maxSimSeconds = 240f,
-            bool enableParallelAi = true)
+            float maxSimSeconds = BenchClock.MaxSeconds,
+            bool enableParallelAi = true) =>
+            RunFixture(fixture, brainFactory, maxSimSeconds, enableParallelAi, onSessionCreated: null);
+
+        internal static MatchFixtureResult RunFixture(
+            MatchFixture fixture,
+            Func<string, IBotBrain> brainFactory,
+            float maxSimSeconds,
+            bool enableParallelAi,
+            Action<ArenaSession>? onSessionCreated)
         {
             ArgumentNullException.ThrowIfNull(fixture);
             ArgumentNullException.ThrowIfNull(brainFactory);
@@ -77,8 +94,9 @@ namespace RustToDust.ArenaBench
                 botBrainFactory: slot => brainFactory(fixture.SlotBotIds[slot]),
                 recordStepEvents: true,
                 enableParallelAi: enableParallelAi,
-                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(fixture.Seed, s.Tier, s.Id),
-                enableCameraDrones: false);
+                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(fixture.Seed, s.Tier, s.Id));
+
+            onSessionCreated?.Invoke(session);
 
             if (!fixture.WithDrop)
             {
@@ -100,17 +118,19 @@ namespace RustToDust.ArenaBench
                 stepEvents.Clear();
                 session.DrainStepEvents(stepEvents);
                 telemetry.Consume(stepEvents);
-                balanceAcc.RecordTickAndEvents(session.State.Contenders, stepEvents);
+                balanceAcc.RecordTickAndEvents(session.State, stepEvents);
             }
 
-            bool timedOut = session.State.Phase != MatchPhase.Completed;
-            return BuildFixtureResult(fixture, session, timedOut, telemetry, balanceAcc);
+            MatchEndReason endReason = session.State.Phase == MatchPhase.Completed
+                ? MatchEndReason.LastStanding
+                : MatchEndReason.Timeout;
+            return BuildFixtureResult(fixture, session, endReason, telemetry, balanceAcc);
         }
 
         public static InspectMatchReport RunInspect(
             MatchFixture fixture,
             Func<string, IBotBrain> brainFactory,
-            float maxSimSeconds = 240f)
+            float maxSimSeconds = BenchClock.MaxSeconds)
         {
             ArgumentNullException.ThrowIfNull(fixture);
             ArgumentNullException.ThrowIfNull(brainFactory);
@@ -125,8 +145,7 @@ namespace RustToDust.ArenaBench
                 initialScars: null,
                 botBrainFactory: slot => brainFactory(fixture.SlotBotIds[slot]),
                 recordStepEvents: true,
-                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(fixture.Seed, s.Tier, s.Id),
-                enableCameraDrones: false);
+                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(fixture.Seed, s.Tier, s.Id));
 
             if (!fixture.WithDrop)
             {
@@ -260,8 +279,10 @@ namespace RustToDust.ArenaBench
                 }
             }
 
-            bool timedOut = state.Phase != MatchPhase.Completed;
-            var result = BuildFixtureResult(fixture, session, timedOut, telemetry);
+            MatchEndReason endReason = state.Phase == MatchPhase.Completed
+                ? MatchEndReason.LastStanding
+                : MatchEndReason.Timeout;
+            var result = BuildFixtureResult(fixture, session, endReason, telemetry);
 
             for (int i = 0; i < state.Contenders.Count; i++)
             {
@@ -294,10 +315,11 @@ namespace RustToDust.ArenaBench
         private static MatchFixtureResult BuildFixtureResult(
             MatchFixture fixture,
             ArenaSession session,
-            bool timedOut,
+            MatchEndReason endReason,
             StepTelemetryAccumulator? telemetry = null,
             BalanceTelemetryAccumulator? balanceAcc = null)
         {
+            bool timedOut = endReason == MatchEndReason.Timeout;
             var state = session.State;
             bool canRespawn = state.OrbitalDrop.CanAnyWaitingContenderRespawn();
             int n = state.Contenders.Count;
@@ -423,11 +445,14 @@ namespace RustToDust.ArenaBench
                         : (AreSquadKeysTied(squadKeys[i - 1], squadKeys[i]) ? squadRanksDict[squadKeys[i - 1].SquadId] : i + 1);
                     byte sqId = squadKeys[i].SquadId;
                     squadRanksDict[sqId] = rank;
-                    string botId = sqId < fixture.SquadBotIds.Length ? fixture.SquadBotIds[sqId] : fixture.SlotBotIds[0];
-                    teamPerformances.Add(new Rating.TeamPerformance(rank, new[] { botId }));
+                    if (!timedOut)
+                    {
+                        string botId = sqId < fixture.SquadBotIds.Length ? fixture.SquadBotIds[sqId] : fixture.SlotBotIds[0];
+                        teamPerformances.Add(new Rating.TeamPerformance(rank, new[] { botId }));
+                    }
                 }
             }
-            else
+            else if (!timedOut)
             {
                 for (int i = 0; i < slotOrder.Count; i++)
                 {
@@ -497,7 +522,7 @@ namespace RustToDust.ArenaBench
             MatchBalanceRecord? balanceRecord = balanceAcc?.BuildMatchRecord(
                 fixture,
                 state.Time,
-                timedOut,
+                endReason,
                 slotResults,
                 state.Contenders,
                 runId: string.Empty,
@@ -508,7 +533,7 @@ namespace RustToDust.ArenaBench
             return new MatchFixtureResult(
                 Fixture: fixture,
                 DurationSec: state.Time,
-                TimedOut: timedOut,
+                EndReason: endReason,
                 SlotResults: slotResults,
                 TeamPerformances: teamPerformances,
                 SquadRanks: squadRanksDict,

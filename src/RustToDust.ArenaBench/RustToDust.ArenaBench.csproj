@@ -10,6 +10,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="RustToDust.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\RustToDust.Core\RustToDust.Core.csproj" />
     <ProjectReference Include="..\RustToDust.Ymir\RustToDust.Ymir.csproj" />
     <ProjectReference Include="..\RustToDust.ArenaBots\RustToDust.ArenaBots.csproj" />
