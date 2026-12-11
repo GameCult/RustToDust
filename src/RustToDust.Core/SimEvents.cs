@@ -45,6 +45,7 @@ namespace RustToDust.Core
     [Union(21, typeof(FloodlightStateEvent))]
     [Union(22, typeof(ContenderRepairEvent))]
     [Union(23, typeof(DroneDestroyedEvent))]
+    [Union(24, typeof(SpectatorReinforcedEvent))]
     public interface ISimEvent
     {
     }
@@ -707,5 +708,20 @@ namespace RustToDust.Core
         [Key(7)] public float ImpulseY { get; set; }
         [Key(8)] public float ImpulseZ { get; set; }
         [Key(9)] public uint ServerDroneSeq { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class SpectatorReinforcedEvent : ISimEvent
+    {
+        [Key(0)] public int SpectatorId { get; set; }
+        [Key(1)] public int SlotIndex { get; set; }
+        [Key(2)] public byte Tier { get; set; }
+        [Key(3)] public string ChassisId { get; set; } = string.Empty;
+        [Key(4)] public string[] ModuleIds { get; set; } = Array.Empty<string>();
+        [Key(5)] public float X { get; set; }
+        [Key(6)] public float Y { get; set; }
+        [Key(7)] public float Z { get; set; }
+        [Key(8)] public float Yaw { get; set; }
+        [Key(9)] public int TargetContenderId { get; set; } = -1;
     }
 }
