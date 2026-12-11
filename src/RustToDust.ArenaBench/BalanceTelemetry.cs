@@ -234,8 +234,6 @@ namespace RustToDust.ArenaBench
         public void RecordTickAndEvents(MatchState state, List<ISimEvent> events)
         {
             var contenders = state.Contenders;
-            float safeRadius = state.Spectators.SafeRadius;
-            float safeRadiusSq = safeRadius * safeRadius;
             float time = state.Time;
             const float stalledSpeedSq = 1.35f * 1.35f;
 
@@ -245,8 +243,7 @@ namespace RustToDust.ArenaBench
                 if (c.IsGroundedActive)
                 {
                     _chassisSec[i, _curChassisIdx[i]] += ArenaSession.FixedDt;
-                    float distSq = c.X * c.X + c.Z * c.Z;
-                    if (distSq > safeRadiusSq)
+                    if (state.Spectators.OutsideDistance(c.X, c.Z) > 0f)
                     {
                         _timeOutsideRingSec[i] += ArenaSession.FixedDt;
                         float planarSpeedSq = c.VelX * c.VelX + c.VelZ * c.VelZ;

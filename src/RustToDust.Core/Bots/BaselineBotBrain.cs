@@ -147,7 +147,9 @@ namespace RustToDust.Core.Bots
             float safeLimit = MathF.Max(30f, obs.Match.SafeRingRadius - 25f);
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
-            float distFromCenter = MathF.Sqrt(selfX * selfX + selfZ * selfZ);
+            float ringDx = selfX - obs.Match.SafeRingCenterX;
+            float ringDz = selfZ - obs.Match.SafeRingCenterZ;
+            float distFromCenter = MathF.Sqrt(ringDx * ringDx + ringDz * ringDz);
             float goalX = obs.Match.SafeRingCenterX;
             float goalZ = obs.Match.SafeRingCenterZ;
             bool hasGoal = distFromCenter > safeLimit;
@@ -217,7 +219,9 @@ namespace RustToDust.Core.Bots
                             continue;
                         }
                         // Funnel inward on Sion: avoid chasing far-out perimeter drops when already outside central district
-                        float dropR2 = drop.X * drop.X + drop.Z * drop.Z;
+                        float dropRingDx = drop.X - obs.Match.SafeRingCenterX;
+                        float dropRingDz = drop.Z - obs.Match.SafeRingCenterZ;
+                        float dropR2 = dropRingDx * dropRingDx + dropRingDz * dropRingDz;
                         if (!drop.IsContested && distFromCenter > 300f && dropR2 > (distFromCenter + 25f) * (distFromCenter + 25f))
                         {
                             continue;
@@ -949,12 +953,14 @@ namespace RustToDust.Core.Bots
                 }
             }
 
-            float goalX = 0f;
-            float goalZ = 0f;
+            float goalX = obs.Match.SafeRingCenterX;
+            float goalZ = obs.Match.SafeRingCenterZ;
             bool hasGoal = false;
             bool urgentSplit = false;
             float safeLimit = MathF.Max(40f, obs.Match.SafeRingRadius - 35f);
-            float distFromCenter = MathF.Sqrt(podPos.X * podPos.X + podPos.Z * podPos.Z);
+            float ringDx = podPos.X - obs.Match.SafeRingCenterX;
+            float ringDz = podPos.Z - obs.Match.SafeRingCenterZ;
+            float distFromCenter = MathF.Sqrt(ringDx * ringDx + ringDz * ringDz);
 
             if (obs.Self.SquadSize > 1)
             {

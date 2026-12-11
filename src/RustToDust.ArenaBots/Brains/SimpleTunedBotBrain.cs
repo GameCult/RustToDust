@@ -1175,7 +1175,9 @@ namespace RustToDust.ArenaBots.Brains
             bool hasGoal = false;
             bool urgentSplit = false;
             float safeLimit = MathF.Max(40f, obs.Match.SafeRingRadius - 35f);
-            float distFromCenter = MathF.Sqrt(podPos.X * podPos.X + podPos.Z * podPos.Z);
+            float ringDx = podPos.X - obs.Match.SafeRingCenterX;
+            float ringDz = podPos.Z - obs.Match.SafeRingCenterZ;
+            float distFromCenter = MathF.Sqrt(ringDx * ringDx + ringDz * ringDz);
 
             if (obs.Self.SquadSize > 1)
             {
