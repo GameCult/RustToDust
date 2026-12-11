@@ -7930,6 +7930,8 @@ namespace RustToDust.Ymir
         {
             public const float SensorLimitMeters = 450f;
             private const float RouteReplanIntervalSec = 2.0f;
+            private const float MinReplanCooldownSec = 0.35f;
+            private const float DirectClearRangeMeters = 32.0f;
             private const float WaypointLookaheadMeters = 12.0f;
             private const float OffPathReplanMeters = 2.0f * NavField.CellSizeMeters;
             private const float BlockedCellPenaltyMeters = 160.0f;
@@ -7945,8 +7947,12 @@ namespace RustToDust.Ymir
             private readonly List<(int Cell, float ExpiresAt)> _penalties = new(8);
 
             private int _cachedGoalCell = -1;
+            private float _cachedGoalX;
+            private float _cachedGoalZ;
             private int _cachedFieldVersion = -1;
             private bool _cachedIsRing;
+            private bool _cachedPlanFailed;
+            private bool _cachedIsDirect;
             private MobilityKind _cachedMobility;
             private float _cachedPlanTime = float.NegativeInfinity;
             private int _cachedCursor;
@@ -8167,22 +8173,89 @@ namespace RustToDust.Ymir
                 float now = _session.State.Time;
                 int goalCell = ringGoal ? -2 : nav.WorldToCellIndex(goalX, goalZ);
 
-                bool needReplan =
-                    _forceReplan ||
-                    _cachedPath.Count == 0 ||
-                    _cachedIsRing != ringGoal ||
-                    _cachedFieldVersion != nav.Version ||
-                    _cachedMobility != mobility ||
-                    (!ringGoal && _cachedGoalCell != goalCell) ||
-                    (now - _cachedPlanTime >= RouteReplanIntervalSec) ||
-                    (now < _cachedPlanTime);
+                Span<(int Cell, float Penalty)> penBuf = stackalloc (int Cell, float Penalty)[MaxActivePenalties];
+                int penCount = FillPenaltySpan(penBuf, now);
+                ReadOnlySpan<(int Cell, float Penalty)> penSpan = penCount > 0 ? penBuf[..penCount] : ReadOnlySpan<(int, float)>.Empty;
+
+                if (!ringGoal && penCount == 0 && !_forceReplan)
+                {
+                    float directDx = goalX - selfX;
+                    float directDz = goalZ - selfZ;
+                    float directDistSq = directDx * directDx + directDz * directDz;
+                    if (directDistSq <= DirectClearRangeMeters * DirectClearRangeMeters &&
+                        nav.IsWorldPassable(selfX, selfZ, mobility) &&
+                        nav.IsWorldPassable(goalX, goalZ, mobility) &&
+                        nav.HasClearLineOfTravel(selfX, selfZ, goalX, goalZ, mobility))
+                    {
+                        _cachedPath.Clear();
+                        _cachedRemCost.Clear();
+                        _cachedGoalCell = goalCell;
+                        _cachedGoalX = goalX;
+                        _cachedGoalZ = goalZ;
+                        _cachedFieldVersion = nav.Version;
+                        _cachedIsRing = false;
+                        _cachedPlanFailed = false;
+                        _cachedIsDirect = true;
+                        _cachedMobility = mobility;
+                        _cachedPlanTime = now;
+                        _cachedCursor = 0;
+                        _lastWpX = goalX;
+                        _lastWpZ = goalZ;
+                        _lastWpRemCost = 0f;
+                        _hasLastWp = true;
+                        wpX = goalX;
+                        wpZ = goalZ;
+                        costToGo = MathF.Sqrt(directDistSq);
+                        return true;
+                    }
+                }
+
+                bool samePlanContext =
+                    !_forceReplan &&
+                    !_cachedIsDirect &&
+                    _cachedIsRing == ringGoal &&
+                    _cachedFieldVersion == nav.Version &&
+                    _cachedMobility == mobility &&
+                    now >= _cachedPlanTime &&
+                    (now - _cachedPlanTime < RouteReplanIntervalSec);
+
+                bool goalMovedBeyondHysteresis = false;
+                bool hugeGoalJump = false;
+                if (samePlanContext && !ringGoal && _cachedGoalCell != goalCell)
+                {
+                    float gdx = goalX - _cachedGoalX;
+                    float gdz = goalZ - _cachedGoalZ;
+                    float gMoveSq = gdx * gdx + gdz * gdz;
+                    float tdx = _cachedGoalX - selfX;
+                    float tdz = _cachedGoalZ - selfZ;
+                    float distToCachedGoal = MathF.Sqrt(tdx * tdx + tdz * tdz);
+                    float hystM = distToCachedGoal < 40f ? 10f : MathF.Min(48f, distToCachedGoal * 0.22f);
+                    goalMovedBeyondHysteresis = gMoveSq > hystM * hystM;
+                    hugeGoalJump = gMoveSq > 64f * 64f;
+                }
+
+                if (samePlanContext && _cachedPlanFailed)
+                {
+                    if (!hugeGoalJump && (!goalMovedBeyondHysteresis || (now - _cachedPlanTime < MinReplanCooldownSec)))
+                    {
+                        return false;
+                    }
+                    samePlanContext = false;
+                }
+
+                bool needReplan = !samePlanContext || _cachedPath.Count == 0;
+                if (!needReplan && goalMovedBeyondHysteresis && (hugeGoalJump || now - _cachedPlanTime >= MinReplanCooldownSec))
+                {
+                    needReplan = true;
+                }
 
                 if (!needReplan)
                 {
                     int closestIdx = _cachedCursor;
                     float closestDistSq = float.PositiveInfinity;
                     int scanStart = Math.Max(0, _cachedCursor - 2);
-                    for (int i = scanStart; i < _cachedPath.Count; i++)
+                    int scanEnd = Math.Min(_cachedPath.Count, _cachedCursor + 12);
+                    for (int i = scanStart; i < scanEnd; i++)
                     {
                         nav.CellToWorld(_cachedPath[i], out float cx, out float cz);
                         float dx = cx - selfX;
@@ -8205,10 +8278,6 @@ namespace RustToDust.Ymir
                     }
                 }
 
-                Span<(int Cell, float Penalty)> penBuf = stackalloc (int Cell, float Penalty)[MaxActivePenalties];
-                int penCount = FillPenaltySpan(penBuf, now);
-                ReadOnlySpan<(int Cell, float Penalty)> penSpan = penCount > 0 ? penBuf[..penCount] : ReadOnlySpan<(int, float)>.Empty;
-
                 if (needReplan)
                 {
                     bool ok = ringGoal
@@ -8216,8 +8285,11 @@ namespace RustToDust.Ymir
                         : nav.FindPath(selfX, selfZ, goalX, goalZ, mobility, _astarScratch, _cachedPath, _cachedRemCost, penSpan);
 
                     _cachedGoalCell = goalCell;
+                    _cachedGoalX = goalX;
+                    _cachedGoalZ = goalZ;
                     _cachedFieldVersion = nav.Version;
                     _cachedIsRing = ringGoal;
+                    _cachedIsDirect = false;
                     _cachedMobility = mobility;
                     _cachedPlanTime = now;
                     _cachedCursor = 0;
@@ -8227,9 +8299,11 @@ namespace RustToDust.Ymir
                     {
                         _cachedPath.Clear();
                         _cachedRemCost.Clear();
+                        _cachedPlanFailed = true;
                         _hasLastWp = false;
                         return false;
                     }
+                    _cachedPlanFailed = false;
                 }
 
                 if (ringGoal && _cachedPath.Count == 1 && _cachedRemCost[0] <= 0f)
@@ -8250,7 +8324,8 @@ namespace RustToDust.Ymir
 
                 int chosenIdx = -1;
                 float minLeadSq = WaypointLookaheadMeters * WaypointLookaheadMeters;
-                for (int i = _cachedCursor; i < _cachedPath.Count; i++)
+                int lookEnd = Math.Min(_cachedPath.Count, _cachedCursor + 14);
+                for (int i = _cachedCursor; i < lookEnd; i++)
                 {
                     nav.CellToWorld(_cachedPath[i], out float cx, out float cz);
                     float dx = cx - selfX;
@@ -8269,7 +8344,7 @@ namespace RustToDust.Ymir
 
                 if (chosenIdx < 0)
                 {
-                    for (int i = Math.Min(_cachedCursor + 1, _cachedPath.Count - 1); i < _cachedPath.Count; i++)
+                    for (int i = Math.Min(_cachedCursor + 1, _cachedPath.Count - 1); i < lookEnd; i++)
                     {
                         nav.CellToWorld(_cachedPath[i], out float cx, out float cz);
                         if (nav.HasClearLineOfTravel(selfX, selfZ, cx, cz, mobility, _astarScratch, penGen))
@@ -8321,18 +8396,34 @@ namespace RustToDust.Ymir
 
             public bool TryGetRouteCostToGo(float goalX, float goalZ, bool ringGoal, out float costToGo)
             {
-                if (_hasLastWp &&
-                    _cachedPath.Count > 0 &&
+                float now = _session.State.Time;
+                int navVersion = _session.State.Nav.Version;
+                if (_cachedPlanFailed &&
+                    !_forceReplan &&
+                    _cachedFieldVersion == navVersion &&
                     _cachedIsRing == ringGoal &&
-                    _cachedFieldVersion == _session.State.Nav.Version &&
-                    (ringGoal || _cachedGoalCell == _session.State.Nav.WorldToCellIndex(goalX, goalZ)) &&
-                    !_forceReplan)
+                    now >= _cachedPlanTime &&
+                    now - _cachedPlanTime < MinReplanCooldownSec)
                 {
-                    var (selfX, _, selfZ) = GetObserverPos();
-                    float dx = _lastWpX - selfX;
-                    float dz = _lastWpZ - selfZ;
-                    costToGo = MathF.Sqrt(dx * dx + dz * dz) + _lastWpRemCost;
-                    return true;
+                    costToGo = 0f;
+                    return false;
+                }
+
+                if (_hasLastWp &&
+                    !_forceReplan &&
+                    _cachedIsRing == ringGoal &&
+                    _cachedFieldVersion == navVersion &&
+                    (_cachedIsDirect || _cachedPath.Count > 0))
+                {
+                    if (ringGoal || _cachedGoalCell == _session.State.Nav.WorldToCellIndex(goalX, goalZ) ||
+                        (!_cachedIsDirect && now >= _cachedPlanTime && now - _cachedPlanTime < MinReplanCooldownSec))
+                    {
+                        var (selfX, _, selfZ) = GetObserverPos();
+                        float dx = _lastWpX - selfX;
+                        float dz = _lastWpZ - selfZ;
+                        costToGo = MathF.Sqrt(dx * dx + dz * dz) + _lastWpRemCost;
+                        return true;
+                    }
                 }
                 return EnsureRouteAndSelectWaypoint(ringGoal, goalX, goalZ, out _, out _, out costToGo);
             }
@@ -8349,12 +8440,28 @@ namespace RustToDust.Ymir
                 int selfCell = nav.WorldToCellIndex(selfX, selfZ);
                 int targetCell = nav.WorldToCellIndex(worldX, worldZ);
 
-                if (targetCell == selfCell && _cachedPath.Count > 1)
+                if (targetCell == selfCell)
                 {
-                    int nextIdx = Math.Min(_cachedCursor + 1, _cachedPath.Count - 1);
-                    if (_cachedPath[nextIdx] != selfCell)
+                    float dx = worldX - selfX;
+                    float dz = worldZ - selfZ;
+                    float lenSq = dx * dx + dz * dz;
+                    if (lenSq > 0.01f)
                     {
-                        targetCell = _cachedPath[nextIdx];
+                        float invLen = NavField.CellSizeMeters / MathF.Sqrt(lenSq);
+                        targetCell = nav.WorldToCellIndex(selfX + dx * invLen, selfZ + dz * invLen);
+                    }
+                }
+
+                if (targetCell == selfCell && _cachedPath.Count > 0)
+                {
+                    int startIdx = Math.Clamp(_cachedCursor, 0, _cachedPath.Count - 1);
+                    for (int i = startIdx; i < _cachedPath.Count; i++)
+                    {
+                        if (_cachedPath[i] != selfCell)
+                        {
+                            targetCell = _cachedPath[i];
+                            break;
+                        }
                     }
                 }
 
@@ -8366,6 +8473,9 @@ namespace RustToDust.Ymir
                 float now = _session.State.Time;
                 float expiresAt = now + durationSec;
                 PruneExpiredPenalties(now);
+
+                _cachedPlanFailed = false;
+                _cachedIsDirect = false;
 
                 for (int i = 0; i < _penalties.Count; i++)
                 {

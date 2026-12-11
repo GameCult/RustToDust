@@ -462,17 +462,11 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             }
 
             _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
-            float wpX = goalX;
-            float wpZ = goalZ;
-            if (distSq > 10f * 10f)
-            {
-                (wpX, wpZ, _) = BotTacticalQueries.SelectOccludedApproachWaypoint(in obs, goalX, goalZ, lookaheadM: 30f);
-            }
 
             var steering = _nav.SteerTowardGoal(
                 in obs,
-                wpX,
-                wpZ,
+                goalX,
+                goalZ,
                 hasCombatTarget: false,
                 aimX: laneAimX,
                 aimZ: laneAimZ,
@@ -956,7 +950,8 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     }
                     else if (_tier == SpectatorTier.Exemplar)
                     {
-                        (goalX, goalZ, _) = BotTacticalQueries.SelectOccludedApproachWaypoint(in obs, focusX, focusZ, lookaheadM: 28f);
+                        goalX = focusX;
+                        goalZ = focusZ;
                     }
                     else
                     {

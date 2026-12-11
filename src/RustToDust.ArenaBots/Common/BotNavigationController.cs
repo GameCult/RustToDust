@@ -27,6 +27,7 @@ namespace RustToDust.ArenaBots.Common
         private float _unstuckTimer;
         private float _stuckTimer;
         private float _progressTimer;
+        private float _turnGraceTimer;
         private float _bestRouteCostToGo = float.PositiveInfinity;
         private float _progressWindowAnchorCost = float.PositiveInfinity;
         private int _lastRouteKeyHash;
@@ -63,6 +64,7 @@ namespace RustToDust.ArenaBots.Common
             _unstuckTimer = 0f;
             _stuckTimer = 0f;
             _progressTimer = 0f;
+            _turnGraceTimer = 0f;
             _bestRouteCostToGo = float.PositiveInfinity;
             _progressWindowAnchorCost = float.PositiveInfinity;
             _lastRouteKeyHash = 0;
@@ -109,6 +111,7 @@ namespace RustToDust.ArenaBots.Common
                 _lastRouteKeyHash = 0;
                 _hasPendingPenalty = false;
                 _progressTimer = 0f;
+                _turnGraceTimer = 0f;
                 _stuckTimer = 0f;
                 _consecutiveStucks = 0;
                 _unstuckScramble = false;
@@ -193,9 +196,11 @@ namespace RustToDust.ArenaBots.Common
             float desiredYaw = goalDistSq > 1e-4f ? MathF.Atan2(toGoalX, toGoalZ) : obs.Self.Yaw;
             float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.3f;
 
+            bool hasRoute = false;
+            float routeYaw = desiredYaw;
             if (!obs.Self.Chassis.IsVtol && (ringGoal || goalDistSq > 4f * 4f))
             {
-                bool hasRoute = ringGoal
+                hasRoute = ringGoal
                     ? obs.World.TryGetRingWaypoint(out float wpX, out float wpZ)
                     : obs.World.TryGetRouteWaypoint(goalX, goalZ, out wpX, out wpZ);
 
@@ -207,19 +212,23 @@ namespace RustToDust.ArenaBots.Common
                     if (wpDistSq > 1e-4f)
                     {
                         desiredYaw = MathF.Atan2(toWpX, toWpZ);
+                        routeYaw = desiredYaw;
                     }
                 }
-
-                bool directPassable = IsHeadingPassable(obs.World, selfX, selfZ, desiredYaw, pad);
-                desiredYaw = directPassable
-                    ? desiredYaw
-                    : SteerAroundStaticObstacles(obs.World, selfX, selfZ, desiredYaw, pad, ref _avoidTurnSign);
+                else
+                {
+                    bool directPassable = IsHeadingPassable(obs.World, selfX, selfZ, desiredYaw, pad);
+                    desiredYaw = directPassable
+                        ? desiredYaw
+                        : SteerAroundStaticObstacles(obs.World, selfX, selfZ, desiredYaw, pad, ref _avoidTurnSign);
+                }
             }
 
-            if (hasCombatTarget && obs.Self.OutOfArcWeaponCount > 0 && _unstuckTimer <= 0f)
+            if (hasCombatTarget && obs.Self.OutOfArcWeaponCount > 0 && _unstuckTimer <= 0f && !ringGoal)
             {
                 float targetYaw = MathF.Atan2(aimX - selfX, aimZ - selfZ);
-                if (IsHeadingPassable(obs.World, selfX, selfZ, targetYaw, pad))
+                bool alignsWithRoute = !hasRoute || MathF.Abs(MatchRules.NormalizeAngle(targetYaw - routeYaw)) <= 0.65f;
+                if (alignsWithRoute && IsHeadingPassable(obs.World, selfX, selfZ, targetYaw, pad))
                 {
                     desiredYaw = targetYaw;
                 }
@@ -228,7 +237,7 @@ namespace RustToDust.ArenaBots.Common
             float yawError = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
             float steer = -Math.Clamp(yawError * 1.95f, -1f, 1f);
             float throttle = obs.Self.Speed < 3.0f
-                ? (MathF.Abs(yawError) > 1.25f ? 0.35f : 1.0f)
+                ? (MathF.Abs(yawError) > 0.85f ? 0.35f : 1.0f)
                 : (MathF.Abs(yawError) > 0.85f ? 0.30f : 0.92f);
 
             if ((slowApproach || chasedDropId.HasValue || !hasCombatTarget) && goalDistSq < 20f * 20f)
@@ -266,11 +275,28 @@ namespace RustToDust.ArenaBots.Common
             }
 
             float verticalThrottle = ComputeVtolVerticalThrottle(in obs, hasCombatTarget, vtolBaseAgl);
-            if (!obs.Self.Chassis.IsVtol && _unstuckScramble && _unstuckTimer > 0f && _unstuckTimer <= (_unstuckSustainedClimb ? 2.20f : 0.60f) && throttle > 0.05f)
+            if (!obs.Self.Chassis.IsVtol && _unstuckScramble && _unstuckTimer > 0f && MathF.Abs(throttle) > 0.05f)
             {
                 verticalThrottle = 1.0f;
             }
             return new SteeringOutput(throttle, steer, verticalThrottle, _unstuckTimer > 0f);
+        }
+
+        private void FlushPendingPenalty(IBotWorldQuery world)
+        {
+            if (!_hasPendingPenalty)
+            {
+                return;
+            }
+            _hasPendingPenalty = false;
+            if (world is IBotRouteFeedback routeFeedback)
+            {
+                routeFeedback.PenalizeBlockedRouteCell(_pendingPenaltyX, _pendingPenaltyZ, 10.0f);
+            }
+            _bestRouteCostToGo = float.PositiveInfinity;
+            _progressWindowAnchorCost = float.PositiveInfinity;
+            _progressTimer = 0f;
+            _turnGraceTimer = 0f;
         }
 
         private void ApplyStuckRecovery(
@@ -292,36 +318,38 @@ namespace RustToDust.ArenaBots.Common
                 if (_unstuckSustainedClimb)
                 {
                     _scrambleElapsedSec += dt;
-                    if (_unstuckTimer > 2.20f)
+                    if (_unstuckTimer > 1.50f)
                     {
-                        throttle = -0.75f;
-                        steer = _unstuckTurnSign * 0.65f;
+                        throttle = -0.95f;
+                        steer = _unstuckTurnSign * 0.85f;
                     }
                     else
                     {
-                        if (_hasPendingPenalty)
-                        {
-                            _hasPendingPenalty = false;
-                            if (obs.World is IBotRouteFeedback routeFeedback)
-                            {
-                                routeFeedback.PenalizeBlockedRouteCell(_pendingPenaltyX, _pendingPenaltyZ, 10.0f);
-                            }
-                            _bestRouteCostToGo = float.PositiveInfinity;
-                            _progressWindowAnchorCost = float.PositiveInfinity;
-                            _progressTimer = 0f;
-                        }
-                        throttle = 1.0f;
+                        FlushPendingPenalty(obs.World);
+                        float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.0f;
                         float fwdX = MathF.Sin(obs.Self.Yaw);
                         float fwdZ = MathF.Cos(obs.Self.Yaw);
+                        bool blockedAhead = obs.World.IsPointBlocked(selfX + fwdX * 2.5f, selfZ + fwdZ * 2.5f, pad * 0.5f) ||
+                                            obs.World.IsPointBlocked(selfX + fwdX * 5.0f, selfZ + fwdZ * 5.0f, pad * 0.5f);
                         float groundHere = obs.World.SampleTerrainHeight(selfX, selfZ);
                         float groundAhead = obs.World.SampleTerrainHeight(selfX + fwdX * 2.2f, selfZ + fwdZ * 2.2f);
-                        bool climbingSlope = obs.Self.Velocity.Y > 0.06f || (groundAhead - groundHere) > 0.22f;
-                        steer = climbingSlope
-                            ? Math.Clamp(steer * 0.35f, -0.20f, 0.20f)
-                            : Math.Clamp(steer * 0.50f, -0.35f, 0.35f);
-                        if (climbingSlope && _unstuckTimer < 0.55f && _scrambleElapsedSec < 5.5f)
+                        bool climbingSlope = !blockedAhead && (obs.Self.Velocity.Y > 0.06f || (groundAhead - groundHere) > 0.22f);
+
+                        if (blockedAhead || !climbingSlope || (obs.Self.Speed < 0.4f && _scrambleElapsedSec > 1.45f))
                         {
-                            _unstuckTimer = 0.55f;
+                            _unstuckTimer = 0f;
+                            _unstuckScramble = false;
+                            _unstuckSustainedClimb = false;
+                            _scrambleElapsedSec = 0f;
+                        }
+                        else
+                        {
+                            throttle = 1.0f;
+                            steer = Math.Clamp(steer * 0.60f, -0.45f, 0.45f);
+                            if (_unstuckTimer < 0.55f && _scrambleElapsedSec < 3.5f)
+                            {
+                                _unstuckTimer = 0.55f;
+                            }
                         }
                     }
                     if (_unstuckTimer <= 0f)
@@ -340,17 +368,7 @@ namespace RustToDust.ArenaBots.Common
                     }
                     else
                     {
-                        if (_hasPendingPenalty)
-                        {
-                            _hasPendingPenalty = false;
-                            if (obs.World is IBotRouteFeedback routeFeedback)
-                            {
-                                routeFeedback.PenalizeBlockedRouteCell(_pendingPenaltyX, _pendingPenaltyZ, 10.0f);
-                            }
-                            _bestRouteCostToGo = float.PositiveInfinity;
-                            _progressWindowAnchorCost = float.PositiveInfinity;
-                            _progressTimer = 0f;
-                        }
+                        FlushPendingPenalty(obs.World);
                         // Resume forward along the newly replanned route
                         _unstuckTimer = 0f;
                         _unstuckScramble = false;
@@ -366,19 +384,31 @@ namespace RustToDust.ArenaBots.Common
                 return;
             }
 
+            float alignErr = MathF.Abs(MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw));
+            if (alignErr < 0.85f)
+            {
+                _turnGraceTimer = 0f;
+            }
+
             _progressTimer += dt;
             if (obs.Self.Speed < 1.35f)
             {
                 _stuckTimer += dt;
             }
+            else if (alignErr >= 0.85f && _turnGraceTimer < 1.10f)
+            {
+                _turnGraceTimer += dt;
+                _progressWindowAnchorCost = routeCost;
+                _progressTimer = 0f;
+            }
             else if (_progressTimer >= 0.75f)
             {
                 float costDrop = _progressWindowAnchorCost - routeCost;
-                if (costDrop < 1.6f)
+                if (costDrop < 1.6f && !_madeRouteProgressThisTick)
                 {
                     _stuckTimer += _progressTimer;
                 }
-                else
+                else if (costDrop >= 1.6f)
                 {
                     _stuckTimer = MathF.Max(0f, _stuckTimer - 0.5f);
                     _consecutiveStucks = 0;
@@ -396,17 +426,25 @@ namespace RustToDust.ArenaBots.Common
                 _stuckTimer = 0f;
                 _progressTimer = 0f;
                 _consecutiveStucks++;
+                if (_consecutiveStucks >= 3)
+                {
+                    _unstuckTurnSign = -_unstuckTurnSign;
+                }
+
                 float fwdX = MathF.Sin(obs.Self.Yaw);
                 float fwdZ = MathF.Cos(obs.Self.Yaw);
+                float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.0f;
+                bool blockedAhead = obs.World.IsPointBlocked(selfX + fwdX * 2.5f, selfZ + fwdZ * 2.5f, pad * 0.5f) ||
+                                    obs.World.IsPointBlocked(selfX, selfZ, pad * 0.4f);
                 var (_, nyHere, _) = obs.World.SampleTerrainNormal(selfX, selfZ);
                 float groundHere = obs.World.SampleTerrainHeight(selfX, selfZ);
                 float groundAhead = obs.World.SampleTerrainHeight(selfX + fwdX * 3.0f, selfZ + fwdZ * 3.0f);
-                bool inSteepPit = nyHere < 0.84f || (groundAhead - groundHere) > 0.90f;
+                bool inSteepPit = !blockedAhead && (nyHere < 0.84f || (groundAhead - groundHere) > 0.90f);
 
                 _unstuckScramble = _consecutiveStucks >= 2;
                 _unstuckSustainedClimb = _consecutiveStucks >= 2 && inSteepPit;
                 _scrambleElapsedSec = 0f;
-                _unstuckTimer = _unstuckSustainedClimb ? 2.50f : 1.45f;
+                _unstuckTimer = _unstuckSustainedClimb ? 2.25f : 1.45f;
 
                 _hasPendingPenalty = true;
                 _pendingPenaltyX = selfX + MathF.Sin(desiredYaw) * 2.0f;
