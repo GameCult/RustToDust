@@ -228,8 +228,8 @@ namespace RustToDust.ArenaBots.Common
             float yawError = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
             float steer = -Math.Clamp(yawError * 1.95f, -1f, 1f);
             float throttle = obs.Self.Speed < 3.0f
-                ? (MathF.Abs(yawError) > 1.5f ? 0.55f : 1.0f)
-                : (MathF.Abs(yawError) > 1.2f ? 0.42f : 0.92f);
+                ? (MathF.Abs(yawError) > 1.25f ? 0.35f : 1.0f)
+                : (MathF.Abs(yawError) > 0.85f ? 0.30f : 0.92f);
 
             if ((slowApproach || chasedDropId.HasValue || !hasCombatTarget) && goalDistSq < 20f * 20f)
             {
@@ -299,6 +299,17 @@ namespace RustToDust.ArenaBots.Common
                     }
                     else
                     {
+                        if (_hasPendingPenalty)
+                        {
+                            _hasPendingPenalty = false;
+                            if (obs.World is IBotRouteFeedback routeFeedback)
+                            {
+                                routeFeedback.PenalizeBlockedRouteCell(_pendingPenaltyX, _pendingPenaltyZ, 10.0f);
+                            }
+                            _bestRouteCostToGo = float.PositiveInfinity;
+                            _progressWindowAnchorCost = float.PositiveInfinity;
+                            _progressTimer = 0f;
+                        }
                         throttle = 1.0f;
                         float fwdX = MathF.Sin(obs.Self.Yaw);
                         float fwdZ = MathF.Cos(obs.Self.Yaw);
@@ -329,25 +340,21 @@ namespace RustToDust.ArenaBots.Common
                     }
                     else
                     {
-                        throttle = 0.95f;
-                        steer = -_unstuckTurnSign;
-                    }
-                    if (_unstuckTimer <= 0f)
-                    {
+                        if (_hasPendingPenalty)
+                        {
+                            _hasPendingPenalty = false;
+                            if (obs.World is IBotRouteFeedback routeFeedback)
+                            {
+                                routeFeedback.PenalizeBlockedRouteCell(_pendingPenaltyX, _pendingPenaltyZ, 10.0f);
+                            }
+                            _bestRouteCostToGo = float.PositiveInfinity;
+                            _progressWindowAnchorCost = float.PositiveInfinity;
+                            _progressTimer = 0f;
+                        }
+                        // Resume forward along the newly replanned route
+                        _unstuckTimer = 0f;
                         _unstuckScramble = false;
                     }
-                }
-
-                if (_unstuckTimer <= 0f && _hasPendingPenalty)
-                {
-                    _hasPendingPenalty = false;
-                    if (obs.World is IBotRouteFeedback routeFeedback)
-                    {
-                        routeFeedback.PenalizeBlockedRouteCell(_pendingPenaltyX, _pendingPenaltyZ, 10.0f);
-                    }
-                    _bestRouteCostToGo = float.PositiveInfinity;
-                    _progressWindowAnchorCost = float.PositiveInfinity;
-                    _progressTimer = 0f;
                 }
                 return;
             }
@@ -402,8 +409,8 @@ namespace RustToDust.ArenaBots.Common
                 _unstuckTimer = _unstuckSustainedClimb ? 2.50f : 1.45f;
 
                 _hasPendingPenalty = true;
-                _pendingPenaltyX = selfX + MathF.Sin(desiredYaw) * 8.0f;
-                _pendingPenaltyZ = selfZ + MathF.Cos(desiredYaw) * 8.0f;
+                _pendingPenaltyX = selfX + MathF.Sin(desiredYaw) * 2.0f;
+                _pendingPenaltyZ = selfZ + MathF.Cos(desiredYaw) * 2.0f;
 
                 if (chasedDropId.HasValue && _consecutiveStucks >= 2)
                 {
