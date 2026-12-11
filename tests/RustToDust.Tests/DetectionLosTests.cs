@@ -244,7 +244,7 @@ namespace RustToDust.Tests
         [Fact]
         public void OccludedSpectators_DoNotLeakLiveTargetAfterMemoryExpires_FiveSeconds()
         {
-            using var session = new ArenaSession(seed: 42, slot0Human: true);
+            using var session = new ArenaSession(seed: 42, slot0Human: true, enableCameraDrones: false);
             // Shrink safe circle so the tall mesa perimeter is outside SafeRadius
             session.State.Time = 360f;
             session.State.Spectators.UpdateSafeRadius(session.State.Time);
