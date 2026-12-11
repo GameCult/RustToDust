@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using RustToDust.ArenaBots;
 using RustToDust.ArenaBots.Common;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
@@ -443,6 +444,10 @@ namespace RustToDust.Tests
             public float SelfX;
             public float SelfZ;
             public float SimTime;
+            public bool EnableRingRouting;
+            public Func<float, float, float>? TerrainHeightFunc;
+            public Func<float, float, (float Nx, float Ny, float Nz)>? TerrainNormalFunc;
+            public Func<float, float, float, bool>? IsPointBlockedFunc;
             public int PenaltyCount { get; private set; }
             public int LastPenalizedCell { get; private set; } = -1;
 
@@ -452,19 +457,22 @@ namespace RustToDust.Tests
             }
 
             public float MaxSensorRangeMeters => 450f;
-            public float SampleTerrainHeight(float x, float z) => 0f;
-            public (float Nx, float Ny, float Nz) SampleTerrainNormal(float x, float z) => (0f, 1f, 0f);
+            public float SampleTerrainHeight(float x, float z) =>
+                TerrainHeightFunc is not null ? TerrainHeightFunc(x, z) : 0f;
+            public (float Nx, float Ny, float Nz) SampleTerrainNormal(float x, float z) =>
+                TerrainNormalFunc is not null ? TerrainNormalFunc(x, z) : (0f, 1f, 0f);
             public bool HasLineOfSight(float ax, float ay, float az, float bx, float by, float bz) => true;
             public bool RaycastStatic(Vector3 origin, Vector3 direction, float maxDistance, out float hitDistance)
             {
                 hitDistance = 0f;
                 return false;
             }
-            public bool IsPointBlocked(float x, float z, float padding = 0f) => false;
+            public bool IsPointBlocked(float x, float z, float padding = 0f) =>
+                IsPointBlockedFunc is not null && IsPointBlockedFunc(x, z, padding);
 
             public bool TryGetRouteWaypoint(float goalX, float goalZ, out float wpX, out float wpZ)
             {
-                EnsurePlanned(goalX, goalZ);
+                EnsurePlanned(ringGoal: false, goalX, goalZ);
                 wpX = _lastWpX;
                 wpZ = _lastWpZ;
                 return _path.Count > 0;
@@ -472,16 +480,23 @@ namespace RustToDust.Tests
 
             public bool TryGetRingWaypoint(out float wpX, out float wpZ)
             {
-                wpX = 0f;
-                wpZ = 0f;
-                return false;
+                if (!EnableRingRouting)
+                {
+                    wpX = 0f;
+                    wpZ = 0f;
+                    return false;
+                }
+                EnsurePlanned(ringGoal: true, 0f, 0f);
+                wpX = _lastWpX;
+                wpZ = _lastWpZ;
+                return _path.Count > 0;
             }
 
             public bool TryGetRouteCostToGo(float goalX, float goalZ, bool ringGoal, out float costToGo)
             {
                 if (_forceReplan || _path.Count == 0)
                 {
-                    EnsurePlanned(goalX, goalZ);
+                    EnsurePlanned(ringGoal, goalX, goalZ);
                 }
                 float dx = _lastWpX - SelfX;
                 float dz = _lastWpZ - SelfZ;
@@ -503,7 +518,7 @@ namespace RustToDust.Tests
                 _forceReplan = true;
             }
 
-            private void EnsurePlanned(float goalX, float goalZ)
+            private void EnsurePlanned(bool ringGoal, float goalX, float goalZ)
             {
                 Span<(int Cell, float Penalty)> penSpan = stackalloc (int Cell, float Penalty)[16];
                 int n = 0;
@@ -517,7 +532,14 @@ namespace RustToDust.Tests
 
                 if (_forceReplan || _path.Count == 0)
                 {
-                    _nav.FindPath(SelfX, SelfZ, goalX, goalZ, MobilityKind.Wheeled, _scratch, _path, _remCosts, penSpan[..n]);
+                    if (ringGoal)
+                    {
+                        _nav.TraceRingPath(SelfX, SelfZ, MobilityKind.Wheeled, _scratch, _path, _remCosts, penSpan[..n]);
+                    }
+                    else
+                    {
+                        _nav.FindPath(SelfX, SelfZ, goalX, goalZ, MobilityKind.Wheeled, _scratch, _path, _remCosts, penSpan[..n]);
+                    }
                     _forceReplan = false;
                 }
 
@@ -559,7 +581,7 @@ namespace RustToDust.Tests
                     chosen = Math.Min(cursor + 1, _path.Count - 1);
                 }
 
-                if (chosen == _path.Count - 1 && _path[chosen] == _nav.WorldToCellIndex(goalX, goalZ) &&
+                if (!ringGoal && chosen == _path.Count - 1 && _path[chosen] == _nav.WorldToCellIndex(goalX, goalZ) &&
                     _nav.HasClearLineOfTravel(SelfX, SelfZ, goalX, goalZ, MobilityKind.Wheeled, _scratch, penGen))
                 {
                     _lastWpX = goalX;
@@ -749,6 +771,677 @@ namespace RustToDust.Tests
             Assert.True(costAtEnd < costAtStuck - 10f,
                 $"Expected route cost-to-go to fall within 5 s after replan (stuck={costAtStuck:F1}, end={costAtEnd:F1})");
             Assert.True(yawSignFlips <= 3, $"Expected no back-and-forth steering loop, saw {yawSignFlips} flips");
+        }
+
+        [Theory]
+        [InlineData("utility__kite_sniper")]
+        [InlineData("goap__flank_ambush")]
+        [InlineData("bt__zone_controller")]
+        public void Brains_RingEscape_RoutesViaRingField_NotRawSafeCenter(string botId)
+        {
+            var state = new MatchState(seed: 2001, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var nav = state.Nav;
+
+            // Pick a passable giant-component spot >= 120m from FinalCenter so TraceRingPath has a distinct non-zero heading
+            float cfx = state.Spectators.FinalCenterX;
+            float cfz = state.Spectators.FinalCenterZ;
+            float selfX = 0f, selfZ = 0f;
+            float ringWpX = 0f, ringWpZ = 0f;
+            float fakeSafeCenterX = 0f, fakeSafeCenterZ = 0f;
+            float ringYaw = 0f;
+            bool found = false;
+            var world = new PenaltyRoutingWorldQuery(nav) { EnableRingRouting = true };
+
+            for (int k = 0; k < 400 && !found; k++)
+            {
+                float ang = k * 0.31f;
+                float r = 160f + (k % 5) * 40f;
+                float tx = cfx + MathF.Cos(ang) * r;
+                float tz = cfz + MathF.Sin(ang) * r;
+                if (!nav.IsWorldPassable(tx, tz, MobilityKind.Wheeled) ||
+                    float.IsInfinity(nav.GetRingCostAtWorld(tx, tz, MobilityKind.Wheeled)))
+                {
+                    continue;
+                }
+                world.SelfX = tx;
+                world.SelfZ = tz;
+                if (world.TryGetRingWaypoint(out float wx, out float wz))
+                {
+                    float wDx = wx - tx;
+                    float wDz = wz - tz;
+                    if (wDx * wDx + wDz * wDz > 6f * 6f)
+                    {
+                        float rYaw = MathF.Atan2(wDx, wDz);
+                        float oYaw = MatchRules.NormalizeAngle(rYaw + MathF.PI);
+                        float ox = tx + MathF.Sin(oYaw) * 80f;
+                        float oz = tz + MathF.Cos(oYaw) * 80f;
+                        if (nav.IsWorldPassable(ox, oz, MobilityKind.Wheeled) &&
+                            nav.HasClearLineOfTravel(tx, tz, ox, oz, MobilityKind.Wheeled))
+                        {
+                            selfX = tx;
+                            selfZ = tz;
+                            ringWpX = wx;
+                            ringWpZ = wz;
+                            ringYaw = rYaw;
+                            fakeSafeCenterX = ox;
+                            fakeSafeCenterZ = oz;
+                            found = true;
+                        }
+                    }
+                }
+            }
+            Assert.True(found);
+
+            // Reset world query cache after probing setup so brain.Decide plans fresh from selfX/selfZ
+            world = new PenaltyRoutingWorldQuery(nav) { EnableRingRouting = true, SelfX = selfX, SelfZ = selfZ };
+
+            float safeRadius = 35f; // self is 80m from fakeSafeCenter -> ringMargin = -45m (well outside ring)
+
+            // Face 90 degrees left of ringYaw so turning toward ringWp requires turning RIGHT (steer < 0),
+            // whereas turning toward fakeSafeCenter (180 deg from ringWp) requires turning LEFT (steer > 0).
+            float startYaw = MatchRules.NormalizeAngle(ringYaw - MathF.PI * 0.5f);
+
+            var brain = BotRegistry.Create(botId);
+            brain.Reset(matchSeed: 2001, slotId: 0, squadId: 0, ArenaMapKind.Sion);
+
+            var obs = new BotObservation
+            {
+                Self = new BotSelfState(
+                    SlotId: 0,
+                    SquadId: 0,
+                    SquadSize: 1,
+                    SquadRank: 0,
+                    Lifecycle: ContenderLifecycle.Active,
+                    RespawnsRemaining: 0,
+                    Kills: 0,
+                    Position: new Vector3(selfX, 0f, selfZ),
+                    Velocity: Vector3.Zero,
+                    Rotation: Quaternion.CreateFromYawPitchRoll(startYaw, 0f, 0f),
+                    Yaw: startYaw,
+                    Speed: 0f,
+                    Chassis: Catalog.Jackal,
+                    CoreHp: 100f,
+                    MaxCoreHp: 100f,
+                    TotalArmorRatio: 1f,
+                    MaxThermalRatio: 0.1f,
+                    LegIntegrity: 1f,
+                    LoadoutVersion: 1,
+                    DamageVersion: 1,
+                    AimX: selfX,
+                    AimY: 1f,
+                    AimZ: selfZ + 40f,
+                    DetectedByCount: 0,
+                    AllWeaponsOutOfArc: false,
+                    InArcWeaponCount: 1,
+                    OutOfArcWeaponCount: 0,
+                    DisabledWeaponCount: 0,
+                    TargetHoverAltY: 0f,
+                    InDropPod: false,
+                    PodPhase: OrbitalPodPhase.Popped,
+                    PodWaveIndex: 0,
+                    PodPosition: Vector3.Zero,
+                    PodVelocity: Vector3.Zero,
+                    PodYaw: startYaw,
+                    PodLookForward: new Vector2(MathF.Sin(startYaw), MathF.Cos(startYaw)),
+                    PodLastAgl: 0f,
+                    PodTargetX: selfX,
+                    PodTargetZ: selfZ,
+                    AllowFlatRoofLanding: false),
+                Match = new BotMatchContext(
+                    MatchTime: 60f,
+                    Dt: 1f / 60f,
+                    MaxSimTime: 180f,
+                    MapKind: ArenaMapKind.Sion,
+                    ArenaHalfExtent: state.Terrain.MapHalfExtent,
+                    SquadSize: 1,
+                    SafeRingCenterX: fakeSafeCenterX,
+                    SafeRingCenterZ: fakeSafeCenterZ,
+                    SafeRingRadius: safeRadius,
+                    SafeRingStartRadius: 1150f,
+                    SafeRingEndRadius: 45f,
+                    SafeRingShrinkRateMps: 2.0f,
+                    GraceRemainingSec: 0f,
+                    DropWave: default),
+                World = world
+            };
+
+            var dec = brain.Decide(in obs);
+            // With startYaw = ringYaw - pi/2, yawError(ringYaw) = +pi/2 => steer = -Clamp(pi/2 * 1.95) < -0.5.
+            // If ringGoal were mutated to false, routing to fakeSafeCenter (oppYaw) gives yawError = -pi/2 => steer > +0.5.
+            Assert.True(dec.Steer < -0.5f,
+                $"Expected {botId} to steer via TryGetRingWaypoint (steer < -0.5), got steer={dec.Steer:F2}");
+            Assert.True(dec.Throttle > 0.2f);
+        }
+
+        [Fact]
+        public void BotNavigationController_SteepPit_SustainedClimbPenalizesAndEscapes_AndNeverRamsWalls()
+        {
+            var state = new MatchState(seed: 101, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false);
+            var nav = state.Nav;
+            float startX = 0f, startZ = -70f, goalX = 0f, goalZ = 70f;
+            for (float tx = -200f; tx <= 200f; tx += 24f)
+            {
+                bool clear = true;
+                for (float tz = -80f; tz <= 80f; tz += 8f)
+                {
+                    if (!nav.IsWorldPassable(tx, tz, MobilityKind.Wheeled))
+                    {
+                        clear = false;
+                        break;
+                    }
+                }
+                if (clear)
+                {
+                    startX = tx;
+                    goalX = tx;
+                    break;
+                }
+            }
+
+            // Part A: Genuine steep pit (Ny < 0.84, rising ground ahead, NO solid obstacle) activates sustained climb,
+            // reverses >= 0.70s, applies penalty, and climbs out without getting trapped.
+            var pitWorld = new PenaltyRoutingWorldQuery(nav)
+            {
+                TerrainHeightFunc = (x, z) => z * 0.45f, // steep 0.45 rise/m -> > 0.90m over 3m ahead
+                TerrainNormalFunc = (x, z) => (0f, 0.78f, -0.62f), // Ny < 0.84
+                IsPointBlockedFunc = (x, z, pad) => false
+            };
+
+            var controller = new BotNavigationController();
+            controller.Reset(slotId: 0);
+            float posX = startX, posZ = startZ, yaw = 0f, speed = 0f;
+            const float dt = 1f / 60f;
+            int stuckStarts = 0;
+            bool wasRecovering = false;
+            int reverseTicksOnSecondStuck = 0;
+            bool sawSustainedClimbThrottle = false;
+
+            for (int tick = 0; tick < 320; tick++)
+            {
+                float simTime = tick * dt;
+                pitWorld.SelfX = posX;
+                pitWorld.SelfZ = posZ;
+                pitWorld.SimTime = simTime;
+
+                var obs = new BotObservation
+                {
+                    Self = new BotSelfState(
+                        SlotId: 0, SquadId: 0, SquadSize: 1, SquadRank: 0,
+                        Lifecycle: ContenderLifecycle.Active, RespawnsRemaining: 0, Kills: 0,
+                        Position: new Vector3(posX, pitWorld.SampleTerrainHeight(posX, posZ), posZ),
+                        Velocity: new Vector3(MathF.Sin(yaw) * speed, speed > 2f ? 0.5f : 0f, MathF.Cos(yaw) * speed),
+                        Rotation: Quaternion.CreateFromYawPitchRoll(yaw, 0f, 0f),
+                        Yaw: yaw, Speed: speed, Chassis: Catalog.Jackal,
+                        CoreHp: 100f, MaxCoreHp: 100f, TotalArmorRatio: 1f, MaxThermalRatio: 0.1f, LegIntegrity: 1f,
+                        LoadoutVersion: 1, DamageVersion: 1,
+                        AimX: goalX, AimY: 1f, AimZ: goalZ,
+                        DetectedByCount: 0, AllWeaponsOutOfArc: false, InArcWeaponCount: 1, OutOfArcWeaponCount: 0, DisabledWeaponCount: 0,
+                        TargetHoverAltY: 0f, InDropPod: false, PodPhase: OrbitalPodPhase.Popped, PodWaveIndex: 0,
+                        PodPosition: Vector3.Zero, PodVelocity: Vector3.Zero, PodYaw: yaw,
+                        PodLookForward: new Vector2(MathF.Sin(yaw), MathF.Cos(yaw)),
+                        PodLastAgl: 0f, PodTargetX: posX, PodTargetZ: posZ, AllowFlatRoofLanding: false),
+                    Match = new BotMatchContext(
+                        simTime, dt, 180f, ArenaMapKind.Desert, state.Terrain.MapHalfExtent, 1,
+                        0f, 0f, 700f, 700f, 45f, 1.5f, 0f, default),
+                    World = pitWorld
+                };
+
+                controller.BeginTick(in obs);
+                var steerOut = controller.SteerTowardGoal(in obs, goalX, goalZ, false, goalX, goalZ);
+
+                if (steerOut.InUnstuckRecovery && !wasRecovering)
+                {
+                    stuckStarts++;
+                }
+                wasRecovering = steerOut.InUnstuckRecovery;
+
+                if (stuckStarts == 2 && steerOut.InUnstuckRecovery)
+                {
+                    if (steerOut.Throttle < 0f)
+                    {
+                        reverseTicksOnSecondStuck++;
+                    }
+                    else if (steerOut.Throttle > 0.9f)
+                    {
+                        sawSustainedClimbThrottle = true;
+                    }
+                }
+
+                // First 2.5s stall speed in pit to trigger 2nd stuck (_unstuckSustainedClimb), then allow climbing
+                if (tick < 155 && steerOut.Throttle > 0f)
+                {
+                    speed = 0f;
+                }
+                else
+                {
+                    yaw = MatchRules.NormalizeAngle(yaw - steerOut.Steer * 2.0f * dt);
+                    float v = steerOut.Throttle * 11f;
+                    posX += MathF.Sin(yaw) * v * dt;
+                    posZ += MathF.Cos(yaw) * v * dt;
+                    speed = MathF.Abs(v);
+                }
+            }
+
+            Assert.True(stuckStarts >= 2, $"Expected >=2 stuck recoveries to trigger sustained climb, got {stuckStarts}");
+            Assert.True(pitWorld.PenaltyCount >= 2, $"Expected sustained climb to penalize blocked cell, got {pitWorld.PenaltyCount}");
+            Assert.True(reverseTicksOnSecondStuck >= 40, $"Expected >=0.67s reverse before climb, got {reverseTicksOnSecondStuck} ticks");
+            Assert.True(sawSustainedClimbThrottle, "Expected sustained climb forward leg when non-blocked");
+
+            // Part B: Blocked wall with steep terrain normal MUST NOT enter sustained climb or clamp steer into wall
+            var wallWorld = new PenaltyRoutingWorldQuery(nav)
+            {
+                TerrainHeightFunc = (x, z) => z * 0.45f,
+                TerrainNormalFunc = (x, z) => (0f, 0.78f, -0.62f),
+                IsPointBlockedFunc = (x, z, pad) => z >= -52.5f
+            };
+            var wallCtrl = new BotNavigationController();
+            wallCtrl.Reset(slotId: 0);
+            float wPosX = startX, wPosZ = -54f, wYaw = 0f, wSpeed = 0f;
+            int clampedFullForwardTicksAgainstWall = 0;
+
+            for (int tick = 0; tick < 240; tick++)
+            {
+                float simTime = tick * dt;
+                wallWorld.SelfX = wPosX;
+                wallWorld.SelfZ = wPosZ;
+                wallWorld.SimTime = simTime;
+                var obs = new BotObservation
+                {
+                    Self = new BotSelfState(
+                        SlotId: 0, SquadId: 0, SquadSize: 1, SquadRank: 0,
+                        Lifecycle: ContenderLifecycle.Active, RespawnsRemaining: 0, Kills: 0,
+                        Position: new Vector3(wPosX, 0f, wPosZ),
+                        Velocity: Vector3.Zero,
+                        Rotation: Quaternion.CreateFromYawPitchRoll(wYaw, 0f, 0f),
+                        Yaw: wYaw, Speed: wSpeed, Chassis: Catalog.Jackal,
+                        CoreHp: 100f, MaxCoreHp: 100f, TotalArmorRatio: 1f, MaxThermalRatio: 0.1f, LegIntegrity: 1f,
+                        LoadoutVersion: 1, DamageVersion: 1,
+                        AimX: goalX, AimY: 1f, AimZ: goalZ,
+                        DetectedByCount: 0, AllWeaponsOutOfArc: false, InArcWeaponCount: 1, OutOfArcWeaponCount: 0, DisabledWeaponCount: 0,
+                        TargetHoverAltY: 0f, InDropPod: false, PodPhase: OrbitalPodPhase.Popped, PodWaveIndex: 0,
+                        PodPosition: Vector3.Zero, PodVelocity: Vector3.Zero, PodYaw: wYaw,
+                        PodLookForward: new Vector2(MathF.Sin(wYaw), MathF.Cos(wYaw)),
+                        PodLastAgl: 0f, PodTargetX: wPosX, PodTargetZ: wPosZ, AllowFlatRoofLanding: false),
+                    Match = new BotMatchContext(
+                        simTime, dt, 180f, ArenaMapKind.Desert, state.Terrain.MapHalfExtent, 1,
+                        0f, 0f, 700f, 700f, 45f, 1.5f, 0f, default),
+                    World = wallWorld
+                };
+                wallCtrl.BeginTick(in obs);
+                var steerOut = wallCtrl.SteerTowardGoal(in obs, goalX, goalZ, false, goalX, goalZ);
+                if (steerOut.InUnstuckRecovery && steerOut.Throttle > 0.9f && MathF.Abs(steerOut.Steer) <= 0.25f)
+                {
+                    clampedFullForwardTicksAgainstWall++;
+                }
+                if (steerOut.Throttle < 0f)
+                {
+                    wYaw = MatchRules.NormalizeAngle(wYaw - steerOut.Steer * 2.0f * dt);
+                    wPosX += MathF.Sin(wYaw) * steerOut.Throttle * 11f * dt;
+                    wPosZ += MathF.Cos(wYaw) * steerOut.Throttle * 11f * dt;
+                    wSpeed = MathF.Abs(steerOut.Throttle * 11f);
+                }
+                else
+                {
+                    wSpeed = 0f; // pinned against wall when pushing forward
+                }
+            }
+
+            Assert.Equal(0, clampedFullForwardTicksAgainstWall);
+        }
+
+        [Fact]
+        public void BotNavigationController_TrackChasedDrop_DoesNotTimeoutWhileMakingRouteProgress()
+        {
+            var state = new MatchState(seed: 101, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false);
+            var nav = state.Nav;
+            float startX = 0f, startZ = -120f, goalX = 0f, goalZ = 120f;
+            for (float tx = -200f; tx <= 200f; tx += 24f)
+            {
+                bool clear = true;
+                for (float tz = -130f; tz <= 130f; tz += 8f)
+                {
+                    if (!nav.IsWorldPassable(tx, tz, MobilityKind.Wheeled))
+                    {
+                        clear = false;
+                        break;
+                    }
+                }
+                if (clear)
+                {
+                    startX = tx;
+                    goalX = tx;
+                    break;
+                }
+            }
+
+            var world = new PenaltyRoutingWorldQuery(nav);
+            var controller = new BotNavigationController();
+            controller.Reset(slotId: 0);
+
+            float posX = startX, posZ = startZ, yaw = 0f, speed = 11f;
+            const float dt = 1f / 60f;
+            const int dropId = 42;
+
+            // Phase 1: 6.0 seconds (> timeoutSec=4.5s) making steady route progress toward the drop
+            for (int tick = 0; tick < 360; tick++)
+            {
+                float simTime = tick * dt;
+                world.SelfX = posX;
+                world.SelfZ = posZ;
+                world.SimTime = simTime;
+
+                var obs = new BotObservation
+                {
+                    Self = new BotSelfState(
+                        SlotId: 0, SquadId: 0, SquadSize: 1, SquadRank: 0,
+                        Lifecycle: ContenderLifecycle.Active, RespawnsRemaining: 0, Kills: 0,
+                        Position: new Vector3(posX, 0f, posZ),
+                        Velocity: new Vector3(0f, 0f, speed),
+                        Rotation: Quaternion.CreateFromYawPitchRoll(yaw, 0f, 0f),
+                        Yaw: yaw, Speed: speed, Chassis: Catalog.Jackal,
+                        CoreHp: 100f, MaxCoreHp: 100f, TotalArmorRatio: 1f, MaxThermalRatio: 0.1f, LegIntegrity: 1f,
+                        LoadoutVersion: 1, DamageVersion: 1,
+                        AimX: goalX, AimY: 1f, AimZ: goalZ,
+                        DetectedByCount: 0, AllWeaponsOutOfArc: false, InArcWeaponCount: 1, OutOfArcWeaponCount: 0, DisabledWeaponCount: 0,
+                        TargetHoverAltY: 0f, InDropPod: false, PodPhase: OrbitalPodPhase.Popped, PodWaveIndex: 0,
+                        PodPosition: Vector3.Zero, PodVelocity: Vector3.Zero, PodYaw: yaw,
+                        PodLookForward: new Vector2(0f, 1f),
+                        PodLastAgl: 0f, PodTargetX: posX, PodTargetZ: posZ, AllowFlatRoofLanding: false),
+                    Match = new BotMatchContext(
+                        simTime, dt, 180f, ArenaMapKind.Desert, state.Terrain.MapHalfExtent, 1,
+                        0f, 0f, 700f, 700f, 45f, 1.5f, 0f, default),
+                    World = world
+                };
+
+                controller.BeginTick(in obs);
+                controller.SteerTowardGoal(in obs, goalX, goalZ, false, goalX, goalZ, chasedDropId: dropId);
+                controller.TrackChasedDrop(dropId, dt, timeoutSec: 4.5f);
+
+                posZ += 8.0f * dt;
+            }
+
+            Assert.False(controller.IsDropIgnored(dropId),
+                "Expected TrackChasedDrop NOT to ignore drop while route cost-to-go is decreasing");
+
+            // Phase 2: freeze in place (no route progress) for 5.0 seconds -> drop must be ignored
+            for (int tick = 360; tick < 660; tick++)
+            {
+                float simTime = tick * dt;
+                world.SelfX = posX;
+                world.SelfZ = posZ;
+                world.SimTime = simTime;
+
+                var obs = new BotObservation
+                {
+                    Self = new BotSelfState(
+                        SlotId: 0, SquadId: 0, SquadSize: 1, SquadRank: 0,
+                        Lifecycle: ContenderLifecycle.Active, RespawnsRemaining: 0, Kills: 0,
+                        Position: new Vector3(posX, 0f, posZ),
+                        Velocity: Vector3.Zero,
+                        Rotation: Quaternion.CreateFromYawPitchRoll(yaw, 0f, 0f),
+                        Yaw: yaw, Speed: 0f, Chassis: Catalog.Jackal,
+                        CoreHp: 100f, MaxCoreHp: 100f, TotalArmorRatio: 1f, MaxThermalRatio: 0.1f, LegIntegrity: 1f,
+                        LoadoutVersion: 1, DamageVersion: 1,
+                        AimX: goalX, AimY: 1f, AimZ: goalZ,
+                        DetectedByCount: 0, AllWeaponsOutOfArc: false, InArcWeaponCount: 1, OutOfArcWeaponCount: 0, DisabledWeaponCount: 0,
+                        TargetHoverAltY: 0f, InDropPod: false, PodPhase: OrbitalPodPhase.Popped, PodWaveIndex: 0,
+                        PodPosition: Vector3.Zero, PodVelocity: Vector3.Zero, PodYaw: yaw,
+                        PodLookForward: new Vector2(0f, 1f),
+                        PodLastAgl: 0f, PodTargetX: posX, PodTargetZ: posZ, AllowFlatRoofLanding: false),
+                    Match = new BotMatchContext(
+                        simTime, dt, 180f, ArenaMapKind.Desert, state.Terrain.MapHalfExtent, 1,
+                        0f, 0f, 700f, 700f, 45f, 1.5f, 0f, default),
+                    World = world
+                };
+
+                controller.BeginTick(in obs);
+                controller.SteerTowardGoal(in obs, goalX, goalZ, false, goalX, goalZ, chasedDropId: dropId);
+                controller.TrackChasedDrop(dropId, dt, timeoutSec: 4.5f);
+            }
+
+            Assert.True(controller.IsDropIgnored(dropId),
+                "Expected TrackChasedDrop to ignore drop after 4.5s without route progress");
+        }
+
+        [Fact]
+        public void NavField_InitialScars_UpdatesPassabilityAndRingField()
+        {
+            var pristine = new MatchState(seed: 2001, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            // Pick a passable street cell outside the final ring disk
+            int streetCell = -1;
+            float sx = 0f, sz = 0f;
+            for (int c = 0; c < pristine.Nav.CellCount; c++)
+            {
+                if (!pristine.Nav.IsCellPassable(c, MobilityKind.Wheeled) ||
+                    pristine.Nav.GetRingCost(c, MobilityKind.Wheeled) < 80f)
+                {
+                    continue;
+                }
+                pristine.Nav.CellToWorld(c, out float wx, out float wz);
+                if (MathF.Abs(wx) < 300f && MathF.Abs(wz) < 300f)
+                {
+                    streetCell = c;
+                    sx = wx;
+                    sz = wz;
+                    break;
+                }
+            }
+            Assert.True(streetCell >= 0);
+
+            pristine.ApplyTerrainStamp(new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Crater,
+                X = sx,
+                Z = sz,
+                Radius = 14f,
+                Depth = 8f
+            });
+            var snapshot = pristine.ScarLedger.ToSnapshot();
+
+            var reloaded = new MatchState(seed: 2001, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false, initialScars: snapshot);
+            int mismatches = 0;
+            for (int dz = -3; dz <= 3; dz++)
+            {
+                for (int dx = -3; dx <= 3; dx++)
+                {
+                    float wx = sx + dx * NavField.CellSizeMeters;
+                    float wz = sz + dz * NavField.CellSizeMeters;
+                    bool gt = GroundTraversal.IsPassable(reloaded, wx, wz, MobilityKind.Wheeled);
+                    bool nv = reloaded.Nav.IsWorldPassable(wx, wz, MobilityKind.Wheeled);
+                    if (gt != nv)
+                    {
+                        mismatches++;
+                    }
+                }
+            }
+            Assert.Equal(0, mismatches);
+        }
+
+        [Fact]
+        public void NavField_RepeatedCraters_DoNotStarveRingRebuild_AndTraceAvoidsImpassable()
+        {
+            var state = new MatchState(seed: 2001, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var nav = state.Nav;
+            var scratch = new NavAStarScratch();
+            var path = new List<int>(64);
+
+            // Pick a contender in giant component outside the final disk and trace its initial ring path
+            var c0 = state.Contenders.First(c =>
+                nav.IsWorldPassable(c.X, c.Z, MobilityKind.Wheeled) &&
+                nav.GetRingCostAtWorld(c.X, c.Z, MobilityKind.Wheeled) > 120f);
+            Assert.True(nav.TraceRingPath(c0.X, c0.Z, MobilityKind.Wheeled, scratch, path));
+            Assert.True(path.Count >= 6);
+
+            // Crater cell 3 steps ahead on the ring path
+            nav.CellToWorld(path[3], out float craterX, out float craterZ);
+            state.ApplyTerrainStamp(new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Crater,
+                X = craterX,
+                Z = craterZ,
+                Radius = 14f,
+                Depth = 8f
+            });
+            nav.Refresh(state);
+            Assert.True(nav.IsRingRebuildInProgress);
+
+            // Immediately on tick 1 during active rebuild, TraceRingPath must NOT return any impassable cell
+            Assert.True(nav.TraceRingPath(c0.X, c0.Z, MobilityKind.Wheeled, scratch, path));
+            for (int i = 0; i < path.Count; i++)
+            {
+                Assert.True(nav.IsCellPassable(path[i], MobilityKind.Wheeled),
+                    $"TraceRingPath emitted impassable cell {path[i]} during active rebuild");
+            }
+
+            // Stamp additional craters every 15 ticks (well under the ~58-tick rebuild duration) and verify rebuilds complete
+            int startCompletions = nav.CompletedRingRebuilds;
+            for (int t = 1; t <= 140; t++)
+            {
+                if (t % 15 == 0)
+                {
+                    state.ApplyTerrainStamp(new TerrainStampEvent
+                    {
+                        Kind = (byte)TerrainStampKind.Crater,
+                        X = craterX + (t % 3) * 16f,
+                        Z = craterZ - 32f,
+                        Radius = 10f,
+                        Depth = 6f
+                    });
+                }
+                nav.Refresh(state);
+            }
+
+            int completions = nav.CompletedRingRebuilds - startCompletions;
+            Assert.True(completions >= 2, $"Expected ring rebuilds to complete without starvation under 15-tick craters, got {completions}");
+        }
+
+        [Fact]
+        public void NavField_TrySnapStart_DoesNotCrossWall()
+        {
+            var state = new MatchState(seed: 2001, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var nav = state.Nav;
+            var scratch = new NavAStarScratch();
+            var path = new List<int>(64);
+
+            // Find a Sion building with passable streets on both West and East sides, and pick a start point
+            // on the West side physically outside the building footprint (!IsSolidBuildingAtXz(..., 0))
+            // yet inside the 2m padding (!nav.IsWorldPassable).
+            float startX = 0f, startZ = 0f, westStreetX = 0f, eastStreetX = 0f, streetZ = 0f;
+            bool found = false;
+            foreach (var b in state.SionMap!.Buildings)
+            {
+                if (b.HalfX < 4f || b.HalfX > 10f || b.HalfZ < 8f)
+                {
+                    continue;
+                }
+                float wx = b.CenterX - b.HalfX - 1.0f; // 1m outside West wall (inside 2m padding)
+                float wz = b.CenterZ;
+                float wsx = b.CenterX - b.HalfX - 10f;
+                float esx = b.CenterX + b.HalfX + 10f;
+                if (!state.IsSolidBuildingAtXz(wx, wz, 0.1f) &&
+                    !nav.IsWorldPassable(wx, wz, MobilityKind.Wheeled) &&
+                    nav.IsWorldPassable(wsx, wz, MobilityKind.Wheeled) &&
+                    nav.IsWorldPassable(esx, wz, MobilityKind.Wheeled) &&
+                    !float.IsInfinity(nav.GetRingCostAtWorld(wsx, wz, MobilityKind.Wheeled)))
+                {
+                    startX = wx;
+                    startZ = wz;
+                    westStreetX = wsx;
+                    eastStreetX = esx;
+                    streetZ = wz;
+                    found = true;
+                    break;
+                }
+            }
+            Assert.True(found, "Expected to find a Sion building wall with padding start and West/East streets");
+
+            Assert.True(nav.FindPath(startX, startZ, eastStreetX, streetZ, MobilityKind.Wheeled, scratch, path));
+            nav.CellToWorld(path[0], out float snapX, out float snapZ);
+            // Snap cell must be on the West side of the building (not snapped across the building to East street)
+            Assert.True(snapX < startX + 2f,
+                $"Expected FindPath start snap from West padding ({startX:F1},{startZ:F1}) not to cross wall to East ({snapX:F1},{snapZ:F1})");
+
+            Assert.True(nav.TraceRingPath(startX, startZ, MobilityKind.Wheeled, scratch, path));
+            nav.CellToWorld(path[0], out float ringSnapX, out float ringSnapZ);
+            Assert.True(ringSnapX < startX + 2f,
+                $"Expected TraceRingPath start snap from West padding ({startX:F1},{startZ:F1}) not to cross wall to East ({ringSnapX:F1},{ringSnapZ:F1})");
+        }
+
+        [Fact]
+        public void BotNavigationController_OutOfArcAim_DoesNotOverrideRingEscapeOrOffRoute()
+        {
+            var state = new MatchState(seed: 101, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false);
+            var nav = state.Nav;
+            var world = new PenaltyRoutingWorldQuery(nav) { EnableRingRouting = true };
+
+            // Pick a passable spot outside final disk where ring route goes roughly North/South/East/West
+            float cfx = state.Spectators.FinalCenterX;
+            float cfz = state.Spectators.FinalCenterZ;
+            float selfX = 0f, selfZ = 0f, ringWpX = 0f, ringWpZ = 0f;
+            bool found = false;
+            for (int k = 0; k < 200 && !found; k++)
+            {
+                float ang = k * 0.37f;
+                float tx = cfx + MathF.Cos(ang) * 180f;
+                float tz = cfz + MathF.Sin(ang) * 180f;
+                if (!nav.IsWorldPassable(tx, tz, MobilityKind.Wheeled) ||
+                    float.IsInfinity(nav.GetRingCostAtWorld(tx, tz, MobilityKind.Wheeled)))
+                {
+                    continue;
+                }
+                world.SelfX = tx;
+                world.SelfZ = tz;
+                if (world.TryGetRingWaypoint(out float wx, out float wz) &&
+                    (wx - tx) * (wx - tx) + (wz - tz) * (wz - tz) > 8f * 8f)
+                {
+                    selfX = tx;
+                    selfZ = tz;
+                    ringWpX = wx;
+                    ringWpZ = wz;
+                    found = true;
+                }
+            }
+            Assert.True(found);
+
+            float routeYaw = MathF.Atan2(ringWpX - selfX, ringWpZ - selfZ);
+            // Face 90 deg left of routeYaw; aim target is 90 deg right (opposite of routeYaw -> +180 deg from routeYaw)
+            float selfYaw = MatchRules.NormalizeAngle(routeYaw - MathF.PI * 0.5f);
+            float oppYaw = MatchRules.NormalizeAngle(routeYaw + MathF.PI);
+            float aimX = selfX + MathF.Sin(oppYaw) * 80f;
+            float aimZ = selfZ + MathF.Cos(oppYaw) * 80f;
+
+            var controller = new BotNavigationController();
+            controller.Reset(slotId: 0);
+
+            var obs = new BotObservation
+            {
+                Self = new BotSelfState(
+                    SlotId: 0, SquadId: 0, SquadSize: 1, SquadRank: 0,
+                    Lifecycle: ContenderLifecycle.Active, RespawnsRemaining: 0, Kills: 0,
+                    Position: new Vector3(selfX, 0f, selfZ),
+                    Velocity: Vector3.Zero,
+                    Rotation: Quaternion.CreateFromYawPitchRoll(selfYaw, 0f, 0f),
+                    Yaw: selfYaw, Speed: 0f, Chassis: Catalog.Jackal,
+                    CoreHp: 100f, MaxCoreHp: 100f, TotalArmorRatio: 1f, MaxThermalRatio: 0.1f, LegIntegrity: 1f,
+                    LoadoutVersion: 1, DamageVersion: 1,
+                    AimX: aimX, AimY: 1f, AimZ: aimZ,
+                    DetectedByCount: 0, AllWeaponsOutOfArc: false, InArcWeaponCount: 0, OutOfArcWeaponCount: 1, DisabledWeaponCount: 0,
+                    TargetHoverAltY: 0f, InDropPod: false, PodPhase: OrbitalPodPhase.Popped, PodWaveIndex: 0,
+                    PodPosition: Vector3.Zero, PodVelocity: Vector3.Zero, PodYaw: selfYaw,
+                    PodLookForward: new Vector2(MathF.Sin(selfYaw), MathF.Cos(selfYaw)),
+                    PodLastAgl: 0f, PodTargetX: selfX, PodTargetZ: selfZ, AllowFlatRoofLanding: false),
+                Match = new BotMatchContext(
+                    60f, 1f / 60f, 180f, ArenaMapKind.Desert, state.Terrain.MapHalfExtent, 1,
+                    cfx, cfz, 60f, 700f, 45f, 1.5f, 0f, default),
+                World = world
+            };
+
+            controller.BeginTick(in obs);
+            var ringSteer = controller.SteerTowardGoal(in obs, cfx, cfz, hasCombatTarget: true, aimX, aimZ, ringGoal: true);
+            Assert.True(ringSteer.Steer < -0.5f, $"Ring escape must steer toward route, not opposite aim (steer={ringSteer.Steer:F2})");
+
+            var routeSteer = controller.SteerTowardGoal(in obs, ringWpX, ringWpZ, hasCombatTarget: true, aimX, aimZ, ringGoal: false);
+            Assert.True(routeSteer.Steer < -0.5f, $"Off-route out-of-arc aim must not steer opposite route (steer={routeSteer.Steer:F2})");
         }
     }
 }
