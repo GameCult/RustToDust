@@ -37,9 +37,12 @@ Root causes (Eyes, 2026-12-11):
   instead of looping in place.
 - **broadcast-sees-what-drones-see**: what the camera-drone swarm observes is
   target knowledge for ring clearance, so an out-of-ring contender is found.
-- **ring-is-lethal**: outside-ring spectator pressure escalates without a
-  ceiling while a contender stays out, so no single contender or squad survives
-  outside the final ring for long, however strong. The escalation is one tunable
+- **ring-is-lethal**: outside-ring spectator pressure rises monotonically while
+  a contender stays out, through reinforcement rate, hunter count and gear tier
+  only (operator: no stat multipliers), to a ceiling of top gear at the shortest
+  reinforcement interval across the spectator body budget. It is tuned so the
+  strongest single squad (4 contenders, top gear) held outside the final ring is
+  eliminated within T seconds (target 90 s). The escalation is one tunable
   curve, because a later hidden endgame (holding a secret stronghold after the
   ring passes it, survivable only when contenders band together and sacrifice to
   buy time for a puzzle) depends on the ring being deadly and on that curve being
@@ -49,6 +52,9 @@ Root causes (Eyes, 2026-12-11):
   v0.7.3 playtest most surviving Sion contenders were still in their starting
   dune buggies.
 - **tick-budget**: Sion server tick and bench throughput stay within budget.
+- **ring-centre-seeded**: the final ring centre is randomized per match from the
+  match seed, on traversable ground; every intermediate ring contains the final
+  ring; clients read the server's centre, never re-derive it.
 
 ## Not in scope
 
