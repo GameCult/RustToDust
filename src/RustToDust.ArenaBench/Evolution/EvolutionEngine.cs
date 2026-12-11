@@ -26,7 +26,7 @@ namespace RustToDust.ArenaBench.Evolution
         public bool WithDrop { get; init; }
         public int Seed { get; init; } = 1337;
         public bool RunEvalPromotion { get; init; } = true;
-        public float MaxSeconds { get; init; } = 320f;
+        public float MaxSeconds { get; init; } = BenchClock.MaxSeconds;
         public double CpuBudgetMs { get; init; } = 0.25;
     }
 
