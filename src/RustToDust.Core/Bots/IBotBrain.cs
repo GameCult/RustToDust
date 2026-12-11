@@ -30,6 +30,14 @@ namespace RustToDust.Core.Bots
         bool HasLineOfSight(float ax, float ay, float az, float bx, float by, float bz);
         bool RaycastStatic(Vector3 origin, Vector3 direction, float maxDistance, out float hitDistance);
         bool IsPointBlocked(float x, float z, float padding = 0f);
+        bool TryGetRouteWaypoint(float goalX, float goalZ, out float wpX, out float wpZ);
+        bool TryGetRingWaypoint(out float wpX, out float wpZ);
+    }
+
+    public interface IBotRouteFeedback
+    {
+        bool TryGetRouteCostToGo(float goalX, float goalZ, bool ringGoal, out float costToGo);
+        void PenalizeBlockedRouteCell(float worldX, float worldZ, float durationSec = 10f);
     }
 
     public interface IBotBrain

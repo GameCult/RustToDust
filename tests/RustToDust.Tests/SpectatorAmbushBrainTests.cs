@@ -54,6 +54,18 @@ namespace RustToDust.Tests
             }
             public bool IsPointBlocked(float x, float z, float padding = 0f) =>
                 BlockedFunc is not null && BlockedFunc(x, z, padding);
+            public bool TryGetRouteWaypoint(float goalX, float goalZ, out float wpX, out float wpZ)
+            {
+                wpX = 0f;
+                wpZ = 0f;
+                return false;
+            }
+            public bool TryGetRingWaypoint(out float wpX, out float wpZ)
+            {
+                wpX = 0f;
+                wpZ = 0f;
+                return false;
+            }
         }
 
         private sealed class MaliciousFireBrain : IBotBrain

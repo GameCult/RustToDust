@@ -679,6 +679,31 @@ namespace RustToDust.Core.Navigation
             return CellSizeMeters * (maxD + HeuristicDiagDelta * minD);
         }
 
+        public int PreparePenaltyOverlay(NavAStarScratch scratch, ReadOnlySpan<(int Cell, float Penalty)> penalties)
+        {
+            if (penalties.IsEmpty)
+            {
+                return 0;
+            }
+            scratch.EnsureCapacity(CellCount);
+            int penaltyGen = scratch.NextPenaltyGeneration();
+            for (int i = 0; i < penalties.Length; i++)
+            {
+                int pCell = penalties[i].Cell;
+                if ((uint)pCell >= (uint)CellCount) continue;
+                if (scratch.PenaltyStamp[pCell] == penaltyGen)
+                {
+                    scratch.PenaltyCost[pCell] = MathF.Max(scratch.PenaltyCost[pCell], penalties[i].Penalty);
+                }
+                else
+                {
+                    scratch.PenaltyStamp[pCell] = penaltyGen;
+                    scratch.PenaltyCost[pCell] = penalties[i].Penalty;
+                }
+            }
+            return penaltyGen;
+        }
+
         public bool HasClearLineOfTravel(
             float x0,
             float z0,
