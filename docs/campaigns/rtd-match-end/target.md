@@ -51,6 +51,11 @@ Root causes (Eyes, 2026-12-11):
   chases (ring, loot, chassis pods, targets), not only the ring centre. In the
   v0.7.3 playtest most surviving Sion contenders were still in their starting
   dune buggies.
+- **arena-is-drivable**: at least 95% of each map's open ground lies in the giant
+  connected component for every chassis class, every sealed pocket of 12 or more
+  cells has designed crossings, and open ground holds no one-way traps (a drop a
+  rig cannot climb back out of). Traversability derives from the real collision
+  geometry, through one predicate calibrated against physics.
 - **tick-budget**: Sion server tick and bench throughput stay within budget.
 - **ring-centre-seeded**: the final ring centre is randomized per match from the
   match seed, on traversable ground; every intermediate ring contains the final
