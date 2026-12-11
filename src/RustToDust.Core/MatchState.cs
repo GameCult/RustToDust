@@ -728,7 +728,8 @@ namespace RustToDust.Core
                     SionFloodlightCatalog.CreateSionDefault(Terrain, SionMap.Streets));
                 ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
                 ArenaCoverBoxes = Array.Empty<ArenaBoxSpec>();
-                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed);
+                Nav = new NavField(this, buildRingField: false);
+                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed, Nav);
                 if (initialScars is not null)
                 {
                     ApplyPersistentScars(initialScars);
@@ -741,6 +742,7 @@ namespace RustToDust.Core
                     arenaHalfExtent: Terrain.MapHalfExtent,
                     finalCenterX: finalCenterX,
                     finalCenterZ: finalCenterZ);
+                Nav.InitializeRingField(this);
                 ArenaBoundaryBoxes = BuildBoundaryBoxes(
                     Terrain.MapHalfExtent + 4f,
                     SionMap.Metadata.MinY - 12f,
@@ -757,7 +759,8 @@ namespace RustToDust.Core
                 Terrain = TerrainField.Generate((ulong)seed, rawCover);
                 ScarLedger = new ArenaScarLedger($"desert:{seed}");
                 ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
-                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed);
+                Nav = new NavField(this, buildRingField: false);
+                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed, Nav);
                 if (initialScars is not null)
                 {
                     ApplyPersistentScars(initialScars);
@@ -766,6 +769,7 @@ namespace RustToDust.Core
                     seed + 101,
                     finalCenterX: finalCenterX,
                     finalCenterZ: finalCenterZ);
+                Nav.InitializeRingField(this);
                 ArenaBoundaryBoxes = BuildBoundaryBoxes(ArenaHalfExtent, -48f, 72f);
                 SpawnContenders();
                 AssignDefaultSquadIds();
@@ -774,7 +778,6 @@ namespace RustToDust.Core
             }
 
             _pendingLootTargets = lootTargets;
-            Nav = new NavField(this);
             int specCap = Math.Max(SpectatorRing.DefaultSpectatorCount, Spectators.Spectators.Count);
             for (int i = 0; i < ContenderCount; i++)
             {

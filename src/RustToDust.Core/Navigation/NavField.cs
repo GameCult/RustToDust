@@ -165,11 +165,12 @@ namespace RustToDust.Core.Navigation
         private static readonly sbyte[] OppositeDir = { 1, 0, 3, 2, 7, 6, 5, 4 };
 
         private readonly float _halfExtent;
-        private readonly float _finalCenterX;
-        private readonly float _finalCenterZ;
-        private readonly float _finalRadius;
+        private float _finalCenterX;
+        private float _finalCenterZ;
+        private float _finalRadius;
 
         private readonly byte[] _passableMask;
+        private readonly byte[] _giantComponentMask;
         private readonly float[] _slope;
 
         private float[][] _ringCost;
@@ -186,7 +187,7 @@ namespace RustToDust.Core.Navigation
         private readonly bool[] _isCellDirty;
         private readonly List<int> _dirtyCells = new(256);
 
-        public NavField(MatchState state)
+        public NavField(MatchState state, bool buildRingField = true)
         {
             ArgumentNullException.ThrowIfNull(state);
 
@@ -196,11 +197,8 @@ namespace RustToDust.Core.Navigation
             GridRes = (int)MathF.Ceiling((_halfExtent * 2f) / CellSizeMeters);
             CellCount = GridRes * GridRes;
 
-            _finalCenterX = state.Spectators.FinalCenterX;
-            _finalCenterZ = state.Spectators.FinalCenterZ;
-            _finalRadius = state.Spectators.EndRadius;
-
             _passableMask = new byte[CellCount];
+            _giantComponentMask = new byte[CellCount];
             _slope = new float[CellCount];
             _isCellDirty = new bool[CellCount];
 
@@ -209,15 +207,14 @@ namespace RustToDust.Core.Navigation
                 SampleCell(state, i);
             }
 
+            ComputeGiantComponents();
+
             _ringCost = new float[GroundMobilityCount][];
             _ringDir = new sbyte[GroundMobilityCount][];
-            var buildHeap = new NavMinHeap(2048);
             for (int m = 0; m < GroundMobilityCount; m++)
             {
                 _ringCost[m] = new float[CellCount];
                 _ringDir[m] = new sbyte[CellCount];
-                SeedRingDijkstra(m, _ringCost[m], _ringDir[m], buildHeap);
-                StepRingDijkstra(m, _ringCost[m], _ringDir[m], buildHeap, int.MaxValue);
             }
 
             if (state.SionCity is { } city)
@@ -232,14 +229,166 @@ namespace RustToDust.Core.Navigation
             }
 
             Version = 1;
+
+            if (buildRingField)
+            {
+                InitializeRingFieldInternal(state);
+            }
+
             ConstructionMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+        }
+
+        public double ConstructionMs { get; private set; }
+
+        public void InitializeRingField(MatchState state)
+        {
+            ArgumentNullException.ThrowIfNull(state);
+            long t0 = Stopwatch.GetTimestamp();
+
+            // Resample any cells dirtied by persistent scars applied after pristine grid construction
+            ResampleDirtyAndTileColChanges(state);
+            InitializeRingFieldInternal(state);
+
+            ConstructionMs += (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+        }
+
+        private void InitializeRingFieldInternal(MatchState state)
+        {
+            _finalCenterX = state.Spectators.FinalCenterX;
+            _finalCenterZ = state.Spectators.FinalCenterZ;
+            _finalRadius = state.Spectators.EndRadius;
+
+            var buildHeap = new NavMinHeap(2048);
+            for (int m = 0; m < GroundMobilityCount; m++)
+            {
+                SeedRingDijkstra(m, _ringCost[m], _ringDir[m], buildHeap);
+                StepRingDijkstra(m, _ringCost[m], _ringDir[m], buildHeap, int.MaxValue);
+            }
+        }
+
+        private void ComputeGiantComponents()
+        {
+            var compIds = new int[CellCount];
+            var queue = new int[CellCount];
+
+            // Compute giant connected component for Wheeled (0) and Tracked (1)
+            for (int m = 0; m <= 1; m++)
+            {
+                if (m > 0)
+                {
+                    Array.Clear(compIds);
+                }
+
+                byte bit = (byte)(1 << m);
+                int nextCompId = 1;
+                int bestCompId = 0;
+                int bestSize = 0;
+
+                for (int start = 0; start < CellCount; start++)
+                {
+                    if ((_passableMask[start] & bit) == 0 || compIds[start] != 0)
+                    {
+                        continue;
+                    }
+
+                    int compId = nextCompId++;
+                    int head = 0;
+                    int tail = 0;
+                    compIds[start] = compId;
+                    queue[tail++] = start;
+
+                    while (head < tail)
+                    {
+                        int cur = queue[head++];
+                        int cx = cur % GridRes;
+                        int cz = cur / GridRes;
+                        for (int d = 0; d < 4; d++)
+                        {
+                            int nx = cx + Dx[d];
+                            int nz = cz + Dz[d];
+                            if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
+                            {
+                                continue;
+                            }
+                            int nb = nz * GridRes + nx;
+                            if ((_passableMask[nb] & bit) != 0 && compIds[nb] == 0)
+                            {
+                                compIds[nb] = compId;
+                                queue[tail++] = nb;
+                            }
+                        }
+                    }
+
+                    if (tail > bestSize)
+                    {
+                        bestSize = tail;
+                        bestCompId = compId;
+                    }
+                }
+
+                if (bestCompId > 0)
+                {
+                    for (int i = 0; i < CellCount; i++)
+                    {
+                        if (compIds[i] == bestCompId)
+                        {
+                            _giantComponentMask[i] |= bit;
+                        }
+                    }
+                }
+            }
+        }
+
+        public bool IsInGiantComponent(int cellIdx, MobilityKind mobility)
+        {
+            int m = MobilityToIndex(mobility);
+            if (m < 0 || m > 1 || (uint)cellIdx >= (uint)CellCount)
+            {
+                return false;
+            }
+            return (_giantComponentMask[cellIdx] & (1 << m)) != 0;
+        }
+
+        public bool IntersectsGiantComponent(float centerX, float centerZ, float radiusMeters, MobilityKind mobility)
+        {
+            int m = MobilityToIndex(mobility);
+            if (m < 0 || m > 1 || !float.IsFinite(centerX) || !float.IsFinite(centerZ) || radiusMeters <= 0f)
+            {
+                return false;
+            }
+
+            byte bit = (byte)(1 << m);
+            float rSq = radiusMeters * radiusMeters;
+            WorldToCell(centerX - radiusMeters, centerZ - radiusMeters, out int minGx, out int minGz);
+            WorldToCell(centerX + radiusMeters, centerZ + radiusMeters, out int maxGx, out int maxGz);
+
+            for (int gz = minGz; gz <= maxGz; gz++)
+            {
+                float wz = -_halfExtent + (gz + 0.5f) * CellSizeMeters;
+                float dz = wz - centerZ;
+                int row = gz * GridRes;
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    float wx = -_halfExtent + (gx + 0.5f) * CellSizeMeters;
+                    float dx = wx - centerX;
+                    if (dx * dx + dz * dz > rSq)
+                    {
+                        continue;
+                    }
+                    if ((_giantComponentMask[row + gx] & bit) != 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
 
         public float HalfExtent => _halfExtent;
         public int GridRes { get; }
         public int CellCount { get; }
         public int Version { get; private set; }
-        public double ConstructionMs { get; }
         public double LastRefreshMs { get; private set; }
         public int LastRefreshResampledCells { get; private set; }
         public bool IsRingRebuildInProgress => _rebuildActive;
@@ -353,6 +502,24 @@ namespace RustToDust.Core.Navigation
             long t0 = Stopwatch.GetTimestamp();
             LastRefreshResampledCells = 0;
 
+            int resampled = ResampleDirtyAndTileColChanges(state);
+            if (resampled > 0)
+            {
+                LastRefreshResampledCells = resampled;
+                Version++;
+                StartRingRebuild();
+            }
+
+            if (_rebuildActive)
+            {
+                StepRingRebuild(maxRebuildPopsPerTick);
+            }
+
+            LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+        }
+
+        private int ResampleDirtyAndTileColChanges(MatchState state)
+        {
             if (state.SionCity is { } city && _lastTileColVersions.Length > 0)
             {
                 var curVers = city.TileColVersions;
@@ -377,9 +544,9 @@ namespace RustToDust.Core.Navigation
                 }
             }
 
-            if (_dirtyCells.Count > 0)
+            int n = _dirtyCells.Count;
+            if (n > 0)
             {
-                int n = _dirtyCells.Count;
                 for (int i = 0; i < n; i++)
                 {
                     int idx = _dirtyCells[i];
@@ -387,17 +554,8 @@ namespace RustToDust.Core.Navigation
                     SampleCell(state, idx);
                 }
                 _dirtyCells.Clear();
-                LastRefreshResampledCells = n;
-                Version++;
-                StartRingRebuild();
             }
-
-            if (_rebuildActive)
-            {
-                StepRingRebuild(maxRebuildPopsPerTick);
-            }
-
-            LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+            return n;
         }
 
         private void MarkRectDirty(float minX, float minZ, float maxX, float maxZ)
