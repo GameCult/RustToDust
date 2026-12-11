@@ -279,12 +279,14 @@ namespace RustToDust.ArenaBots.Brains.Utility
             bool interactPickup = false;
             int? preferredSwapDropId = null;
             bool slowApproach = false;
+            bool ringGoal = false;
 
             switch (chosen)
             {
                 case UtilityAction.EscapeRing:
                     goalX = obs.Match.SafeRingCenterX;
                     goalZ = obs.Match.SafeRingCenterZ;
+                    ringGoal = true;
                     break;
 
                 case UtilityAction.DodgeOrdnance:
@@ -502,7 +504,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 aimX,
                 aimZ,
                 chasedDropId,
-                slowApproach);
+                slowApproach,
+                ringGoal: ringGoal);
 
             return new BotDecision(
                 Throttle: steerOut.Throttle,

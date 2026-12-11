@@ -104,6 +104,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         // Outputs written by leaf BtAction nodes
         public float GoalX;
         public float GoalZ;
+        public bool GoalIsRing;
         public bool WantFire;
         public bool SlowApproach;
         public int? ChasedDropId;
@@ -395,7 +396,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 aimX,
                 aimZ,
                 _bb.ChasedDropId,
-                _bb.SlowApproach);
+                _bb.SlowApproach,
+                ringGoal: _bb.GoalIsRing);
 
             return new BotDecision(
                 Throttle: steerOut.Throttle,
@@ -461,6 +463,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             // Reset per-tick outputs
             _bb.GoalX = _bb.SafeRingCenterX;
             _bb.GoalZ = _bb.SafeRingCenterZ;
+            _bb.GoalIsRing = false;
             _bb.WantFire = false;
             _bb.SlowApproach = false;
             _bb.ChasedDropId = null;
@@ -735,6 +738,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 {
                     bb.GoalX = bb.SafeRingCenterX;
                     bb.GoalZ = bb.SafeRingCenterZ;
+                    bb.GoalIsRing = true;
                     bb.WantFire = CanSnapFire(bb, cfg);
                     return BtStatus.Success;
                 }));
