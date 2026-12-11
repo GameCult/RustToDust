@@ -945,6 +945,21 @@ namespace RustToDust.Core
             SionCity?.ApplyScarEntries(ScarLedger.Buildings.Values);
             SionTrees?.ApplyScarEntries(ScarLedger.Trees.Values);
             SionFloodlights?.ApplyScarEntries(ScarLedger.Floodlights.Values);
+            if (Nav is not null)
+            {
+                var terrainScars = ScarLedger.Terrain;
+                for (int i = 0; i < terrainScars.Count; i++)
+                {
+                    var s = terrainScars[i];
+                    var kind = (TerrainStampKind)s.Kind;
+                    if (kind == TerrainStampKind.Crater ||
+                        kind == TerrainStampKind.Rubble ||
+                        kind == TerrainStampKind.RubbleTalus)
+                    {
+                        Nav.MarkDirty(s.X, s.Z, s.Radius + NavField.CellSizeMeters);
+                    }
+                }
+            }
         }
 
         public bool ApplyBuildingFracture(ushort buildingId, ulong collapsedMask, ulong damagedMask, bool recordInLedger = true)

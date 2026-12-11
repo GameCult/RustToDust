@@ -111,6 +111,8 @@ namespace RustToDust.Core.Navigation
         internal readonly NavMinHeap Heap = new(1024);
         internal readonly List<int> ReversePath = new(128);
         internal readonly List<float> ReverseG = new(128);
+        internal readonly List<int> DetourCells = new(64);
+        internal readonly List<float> DetourCosts = new(64);
 
         internal void EnsureCapacity(int cellCount)
         {
@@ -164,6 +166,7 @@ namespace RustToDust.Core.Navigation
         private static readonly int[] Dz = { 0, 0, 1, -1, 1, 1, -1, -1 };
         private static readonly sbyte[] OppositeDir = { 1, 0, 3, 2, 7, 6, 5, 4 };
 
+        private readonly MatchState _state;
         private readonly float _halfExtent;
         private float _finalCenterX;
         private float _finalCenterZ;
@@ -171,6 +174,9 @@ namespace RustToDust.Core.Navigation
 
         private readonly byte[] _passableMask;
         private readonly byte[] _giantComponentMask;
+        private readonly int[][] _componentId;
+        private readonly int[] _nextComponentId;
+        private readonly int[] _bfsQueue;
         private readonly float[] _slope;
 
         private float[][] _ringCost;
@@ -180,6 +186,7 @@ namespace RustToDust.Core.Navigation
         private sbyte[][]? _backRingDir;
         private NavMinHeap? _rebuildHeap;
         private bool _rebuildActive;
+        private bool _rebuildQueued;
         private int _rebuildClass;
         private bool _rebuildClassSeeded;
 
@@ -193,12 +200,20 @@ namespace RustToDust.Core.Navigation
 
             long t0 = Stopwatch.GetTimestamp();
 
+            _state = state;
             _halfExtent = state.Terrain.MapHalfExtent;
             GridRes = (int)MathF.Ceiling((_halfExtent * 2f) / CellSizeMeters);
             CellCount = GridRes * GridRes;
 
             _passableMask = new byte[CellCount];
             _giantComponentMask = new byte[CellCount];
+            _componentId = new int[GroundMobilityCount][];
+            _nextComponentId = new int[GroundMobilityCount];
+            _bfsQueue = new int[CellCount];
+            for (int m = 0; m < GroundMobilityCount; m++)
+            {
+                _componentId[m] = new int[CellCount];
+            }
             _slope = new float[CellCount];
             _isCellDirty = new bool[CellCount];
 
@@ -207,7 +222,7 @@ namespace RustToDust.Core.Navigation
                 SampleCell(state, i);
             }
 
-            ComputeGiantComponents();
+            ComputeAllComponents();
 
             _ringCost = new float[GroundMobilityCount][];
             _ringDir = new sbyte[GroundMobilityCount][];
@@ -246,7 +261,17 @@ namespace RustToDust.Core.Navigation
             long t0 = Stopwatch.GetTimestamp();
 
             // Resample any cells dirtied by persistent scars applied after pristine grid construction
-            ResampleDirtyAndTileColChanges(state);
+            ResampleDirtyAndTileColChanges(state, out int recomputeMask);
+            if (recomputeMask != 0)
+            {
+                for (int m = 0; m < GroundMobilityCount; m++)
+                {
+                    if ((recomputeMask & (1 << m)) != 0)
+                    {
+                        ComputeComponentsForMobility(m);
+                    }
+                }
+            }
             InitializeRingFieldInternal(state);
 
             ConstructionMs += (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
@@ -266,74 +291,85 @@ namespace RustToDust.Core.Navigation
             }
         }
 
-        private void ComputeGiantComponents()
+        private void ComputeAllComponents()
         {
-            var compIds = new int[CellCount];
-            var queue = new int[CellCount];
-
-            // Compute giant connected component for Wheeled (0) and Tracked (1)
-            for (int m = 0; m <= 1; m++)
+            for (int m = 0; m < GroundMobilityCount; m++)
             {
-                if (m > 0)
+                ComputeComponentsForMobility(m);
+            }
+        }
+
+        private void ComputeComponentsForMobility(int m)
+        {
+            var compIds = _componentId[m];
+            Array.Clear(compIds);
+            var queue = _bfsQueue;
+
+            byte bit = (byte)(1 << m);
+            byte invBit = (byte)~bit;
+            if (m <= 1)
+            {
+                for (int i = 0; i < CellCount; i++)
                 {
-                    Array.Clear(compIds);
+                    _giantComponentMask[i] &= invBit;
+                }
+            }
+
+            int nextCompId = 1;
+            int bestCompId = 0;
+            int bestSize = 0;
+
+            for (int start = 0; start < CellCount; start++)
+            {
+                if ((_passableMask[start] & bit) == 0 || compIds[start] != 0)
+                {
+                    continue;
                 }
 
-                byte bit = (byte)(1 << m);
-                int nextCompId = 1;
-                int bestCompId = 0;
-                int bestSize = 0;
+                int compId = nextCompId++;
+                int head = 0;
+                int tail = 0;
+                compIds[start] = compId;
+                queue[tail++] = start;
 
-                for (int start = 0; start < CellCount; start++)
+                while (head < tail)
                 {
-                    if ((_passableMask[start] & bit) == 0 || compIds[start] != 0)
+                    int cur = queue[head++];
+                    int cx = cur % GridRes;
+                    int cz = cur / GridRes;
+                    for (int d = 0; d < 4; d++)
                     {
-                        continue;
-                    }
-
-                    int compId = nextCompId++;
-                    int head = 0;
-                    int tail = 0;
-                    compIds[start] = compId;
-                    queue[tail++] = start;
-
-                    while (head < tail)
-                    {
-                        int cur = queue[head++];
-                        int cx = cur % GridRes;
-                        int cz = cur / GridRes;
-                        for (int d = 0; d < 4; d++)
+                        int nx = cx + Dx[d];
+                        int nz = cz + Dz[d];
+                        if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
                         {
-                            int nx = cx + Dx[d];
-                            int nz = cz + Dz[d];
-                            if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
-                            {
-                                continue;
-                            }
-                            int nb = nz * GridRes + nx;
-                            if ((_passableMask[nb] & bit) != 0 && compIds[nb] == 0)
-                            {
-                                compIds[nb] = compId;
-                                queue[tail++] = nb;
-                            }
+                            continue;
                         }
-                    }
-
-                    if (tail > bestSize)
-                    {
-                        bestSize = tail;
-                        bestCompId = compId;
+                        int nb = nz * GridRes + nx;
+                        if ((_passableMask[nb] & bit) != 0 && compIds[nb] == 0)
+                        {
+                            compIds[nb] = compId;
+                            queue[tail++] = nb;
+                        }
                     }
                 }
 
-                if (bestCompId > 0)
+                if (tail > bestSize)
                 {
-                    for (int i = 0; i < CellCount; i++)
+                    bestSize = tail;
+                    bestCompId = compId;
+                }
+            }
+
+            _nextComponentId[m] = nextCompId;
+
+            if (m <= 1 && bestCompId > 0)
+            {
+                for (int i = 0; i < CellCount; i++)
+                {
+                    if (compIds[i] == bestCompId)
                     {
-                        if (compIds[i] == bestCompId)
-                        {
-                            _giantComponentMask[i] |= bit;
-                        }
+                        _giantComponentMask[i] |= bit;
                     }
                 }
             }
@@ -391,6 +427,7 @@ namespace RustToDust.Core.Navigation
         public int Version { get; private set; }
         public double LastRefreshMs { get; private set; }
         public int LastRefreshResampledCells { get; private set; }
+        public int CompletedRingRebuilds { get; private set; }
         public bool IsRingRebuildInProgress => _rebuildActive;
 
         public static int MobilityToIndex(MobilityKind mobility) => mobility switch
@@ -502,12 +539,31 @@ namespace RustToDust.Core.Navigation
             long t0 = Stopwatch.GetTimestamp();
             LastRefreshResampledCells = 0;
 
-            int resampled = ResampleDirtyAndTileColChanges(state);
+            int resampled = ResampleDirtyAndTileColChanges(state, out int recomputeMask);
+            if (recomputeMask != 0)
+            {
+                for (int m = 0; m < GroundMobilityCount; m++)
+                {
+                    if ((recomputeMask & (1 << m)) != 0)
+                    {
+                        ComputeComponentsForMobility(m);
+                    }
+                }
+            }
+
             if (resampled > 0)
             {
                 LastRefreshResampledCells = resampled;
                 Version++;
-                StartRingRebuild();
+                if (!_rebuildActive)
+                {
+                    StartRingRebuild();
+                }
+                else
+                {
+                    // Do not starve an active rebuild by resetting to class 0; queue a follow-up rebuild once it finishes.
+                    _rebuildQueued = true;
+                }
             }
 
             if (_rebuildActive)
@@ -518,8 +574,9 @@ namespace RustToDust.Core.Navigation
             LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
         }
 
-        private int ResampleDirtyAndTileColChanges(MatchState state)
+        private int ResampleDirtyAndTileColChanges(MatchState state, out int recomputeComponentMask)
         {
+            recomputeComponentMask = 0;
             if (state.SionCity is { } city && _lastTileColVersions.Length > 0)
             {
                 var curVers = city.TileColVersions;
@@ -551,11 +608,164 @@ namespace RustToDust.Core.Navigation
                 {
                     int idx = _dirtyCells[i];
                     _isCellDirty[idx] = false;
+                    byte oldMask = _passableMask[idx];
                     SampleCell(state, idx);
+                    byte newMask = _passableMask[idx];
+                    if (oldMask != newMask)
+                    {
+                        recomputeComponentMask |= UpdateComponentOnCellFlip(idx, oldMask, newMask);
+                    }
                 }
                 _dirtyCells.Clear();
             }
             return n;
+        }
+
+        private int UpdateComponentOnCellFlip(int idx, byte oldMask, byte newMask)
+        {
+            int recomputeMask = 0;
+            int cx = idx % GridRes;
+            int cz = idx / GridRes;
+
+            for (int m = 0; m < GroundMobilityCount; m++)
+            {
+                byte bit = (byte)(1 << m);
+                bool wasPass = (oldMask & bit) != 0;
+                bool isPass = (newMask & bit) != 0;
+                if (wasPass == isPass)
+                {
+                    continue;
+                }
+
+                var compIds = _componentId[m];
+                if (!wasPass && isPass)
+                {
+                    int commonComp = 0;
+                    bool multipleComps = false;
+                    for (int d = 0; d < 4; d++)
+                    {
+                        int nx = cx + Dx[d];
+                        int nz = cz + Dz[d];
+                        if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
+                        {
+                            continue;
+                        }
+                        int nb = nz * GridRes + nx;
+                        if ((_passableMask[nb] & bit) != 0)
+                        {
+                            int c = compIds[nb];
+                            if (c == 0)
+                            {
+                                multipleComps = true;
+                                break;
+                            }
+                            if (commonComp == 0)
+                            {
+                                commonComp = c;
+                            }
+                            else if (commonComp != c)
+                            {
+                                multipleComps = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (multipleComps)
+                    {
+                        recomputeMask |= bit;
+                    }
+                    else if (commonComp != 0)
+                    {
+                        compIds[idx] = commonComp;
+                    }
+                    else
+                    {
+                        compIds[idx] = _nextComponentId[m]++;
+                    }
+                }
+                else
+                {
+                    compIds[idx] = 0;
+                    if (!ArePassableNeighborsConnectedIn3x3(cx, cz, bit))
+                    {
+                        recomputeMask |= bit;
+                    }
+                }
+            }
+
+            return recomputeMask;
+        }
+
+        private bool ArePassableNeighborsConnectedIn3x3(int cx, int cz, byte bit)
+        {
+            // Collect 4-neighbors of (cx, cz) inside the 3x3 local patch (indexed 0..8, center=4 excluded)
+            int neighborMask = 0;
+            int startLocal = -1;
+            for (int d = 0; d < 4; d++)
+            {
+                int nx = cx + Dx[d];
+                int nz = cz + Dz[d];
+                if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
+                {
+                    continue;
+                }
+                int nb = nz * GridRes + nx;
+                if ((_passableMask[nb] & bit) != 0)
+                {
+                    int localIdx = (1 + Dz[d]) * 3 + (1 + Dx[d]);
+                    neighborMask |= 1 << localIdx;
+                    if (startLocal < 0)
+                    {
+                        startLocal = localIdx;
+                    }
+                }
+            }
+
+            // 0 or 1 passable 4-neighbors cannot split a component
+            if (startLocal < 0 || (neighborMask & (neighborMask - 1)) == 0)
+            {
+                return true;
+            }
+
+            int visited = (1 << 4) | (1 << startLocal);
+            Span<int> stack = stackalloc int[9];
+            int sp = 0;
+            stack[sp++] = startLocal;
+
+            while (sp > 0)
+            {
+                int cur = stack[--sp];
+                int lx = cur % 3;
+                int lz = cur / 3;
+                for (int d = 0; d < 4; d++)
+                {
+                    int nlx = lx + Dx[d];
+                    int nlz = lz + Dz[d];
+                    if ((uint)nlx >= 3u || (uint)nlz >= 3u)
+                    {
+                        continue;
+                    }
+                    int nLocal = nlz * 3 + nlx;
+                    if ((visited & (1 << nLocal)) != 0)
+                    {
+                        continue;
+                    }
+                    int gx = cx + (nlx - 1);
+                    int gz = cz + (nlz - 1);
+                    if ((uint)gx >= (uint)GridRes || (uint)gz >= (uint)GridRes)
+                    {
+                        continue;
+                    }
+                    if ((_passableMask[gz * GridRes + gx] & bit) != 0)
+                    {
+                        visited |= 1 << nLocal;
+                        stack[sp++] = nLocal;
+                    }
+                }
+            }
+
+            return (visited & neighborMask) == neighborMask;
         }
 
         private void MarkRectDirty(float minX, float minZ, float maxX, float maxZ)
@@ -632,7 +842,13 @@ namespace RustToDust.Core.Navigation
                 (_ringCost, _backRingCost) = (_backRingCost, _ringCost);
                 (_ringDir, _backRingDir) = (_backRingDir, _ringDir);
                 _rebuildActive = false;
+                CompletedRingRebuilds++;
                 Version++;
+                if (_rebuildQueued)
+                {
+                    _rebuildQueued = false;
+                    StartRingRebuild();
+                }
             }
         }
 
@@ -690,7 +906,7 @@ namespace RustToDust.Core.Navigation
             if (heap.Count == 0)
             {
                 int centerCell = WorldToCellIndex(_finalCenterX, _finalCenterZ);
-                if (TryFindNearestPassableCell(centerCell, mobilityIndex, 16, requireFiniteRingCost: false, out int fallback))
+                if (TryFindNearestCellInComponent(centerCell, mobilityIndex, requiredCompId: 0, 16, out int fallback))
                 {
                     cost[fallback] = 0f;
                     heap.Push(0f, fallback);
@@ -755,20 +971,146 @@ namespace RustToDust.Core.Navigation
             return pops;
         }
 
-        private bool TryFindNearestPassableCell(
+        private bool HasClearWallSegment(float x0, float z0, float x1, float z1)
+        {
+            const float wallPad = 0.25f;
+            float dx = x1 - x0;
+            float dz = z1 - z0;
+            for (int i = 1; i <= 4; i++)
+            {
+                float t = i * 0.25f;
+                float px = x0 + dx * t;
+                float pz = z0 + dz * t;
+                if (_state.IsSolidBuildingAtXz(px, pz, wallPad) ||
+                    _state.IsNearCoverBox(px, pz, wallPad))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private bool TrySnapStartPassable(
+            float startX,
+            float startZ,
             int originCell,
             int mobilityIndex,
             int maxRadiusCells,
             bool requireFiniteRingCost,
+            int preferredCompId,
             out int foundCell)
         {
             byte bit = (byte)(1 << mobilityIndex);
-            int ox = originCell % GridRes;
-            int oz = originCell / GridRes;
             float[]? ringCosts = requireFiniteRingCost ? _ringCost[mobilityIndex] : null;
+            int[] compIds = _componentId[mobilityIndex];
 
             if ((_passableMask[originCell] & bit) != 0 &&
                 (ringCosts is null || !float.IsInfinity(ringCosts[originCell])))
+            {
+                foundCell = originCell;
+                return true;
+            }
+
+            int ox = originCell % GridRes;
+            int oz = originCell / GridRes;
+            int side = maxRadiusCells * 2 + 1; // maxRadiusCells <= 4 -> side <= 9 -> <= 81 cells
+            int patchCount = side * side;
+            Span<bool> visited = stackalloc bool[patchCount];
+            Span<int> bfsQueue = stackalloc int[patchCount];
+            int head = 0;
+            int tail = 0;
+
+            int centerLocal = maxRadiusCells * side + maxRadiusCells;
+            visited[centerLocal] = true;
+            bfsQueue[tail++] = originCell;
+
+            int bestPreferredCell = -1;
+            float bestPreferredDistSq = float.PositiveInfinity;
+            int bestAnyCell = -1;
+            float bestAnyDistSq = float.PositiveInfinity;
+
+            while (head < tail)
+            {
+                int cur = bfsQueue[head++];
+                int cx = cur % GridRes;
+                int cz = cur / GridRes;
+                int maxD = cur == originCell ? 8 : 4;
+
+                for (int d = 0; d < maxD; d++)
+                {
+                    int nx = cx + Dx[d];
+                    int nz = cz + Dz[d];
+                    if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
+                    {
+                        continue;
+                    }
+                    int lx = nx - ox + maxRadiusCells;
+                    int lz = nz - oz + maxRadiusCells;
+                    if ((uint)lx >= (uint)side || (uint)lz >= (uint)side)
+                    {
+                        continue;
+                    }
+                    int localIdx = lz * side + lx;
+                    if (visited[localIdx])
+                    {
+                        continue;
+                    }
+                    visited[localIdx] = true;
+
+                    int nb = nz * GridRes + nx;
+                    if ((_passableMask[nb] & bit) != 0)
+                    {
+                        if (ringCosts is not null && float.IsInfinity(ringCosts[nb]))
+                        {
+                            continue;
+                        }
+
+                        CellToWorld(nb, out float wx, out float wz);
+                        if (!HasClearWallSegment(startX, startZ, wx, wz))
+                        {
+                            continue;
+                        }
+
+                        float d2 = (wx - startX) * (wx - startX) + (wz - startZ) * (wz - startZ);
+                        if (preferredCompId > 0 && compIds[nb] == preferredCompId)
+                        {
+                            if (d2 < bestPreferredDistSq || (d2 == bestPreferredDistSq && nb < bestPreferredCell))
+                            {
+                                bestPreferredDistSq = d2;
+                                bestPreferredCell = nb;
+                            }
+                        }
+                        if (d2 < bestAnyDistSq || (d2 == bestAnyDistSq && nb < bestAnyCell))
+                        {
+                            bestAnyDistSq = d2;
+                            bestAnyCell = nb;
+                        }
+                    }
+                    else if (d < 4)
+                    {
+                        bfsQueue[tail++] = nb;
+                    }
+                }
+            }
+
+            foundCell = bestPreferredCell >= 0 ? bestPreferredCell : bestAnyCell;
+            return foundCell >= 0;
+        }
+
+        private bool TryFindNearestCellInComponent(
+            int originCell,
+            int mobilityIndex,
+            int requiredCompId,
+            int maxRadiusCells,
+            out int foundCell)
+        {
+            byte bit = (byte)(1 << mobilityIndex);
+            int[] compIds = _componentId[mobilityIndex];
+            int ox = originCell % GridRes;
+            int oz = originCell / GridRes;
+
+            if ((_passableMask[originCell] & bit) != 0 &&
+                (requiredCompId == 0 || compIds[originCell] == requiredCompId))
             {
                 foundCell = originCell;
                 return true;
@@ -799,7 +1141,7 @@ namespace RustToDust.Core.Navigation
                         {
                             continue;
                         }
-                        if (ringCosts is not null && float.IsInfinity(ringCosts[idx]))
+                        if (requiredCompId != 0 && compIds[idx] != requiredCompId)
                         {
                             continue;
                         }
@@ -822,6 +1164,15 @@ namespace RustToDust.Core.Navigation
 
             foundCell = -1;
             return false;
+        }
+
+        private float OctileHeuristicGrid(int ax, int az, int bx, int bz)
+        {
+            int dx = Math.Abs(ax - bx);
+            int dz = Math.Abs(az - bz);
+            int minD = dx < dz ? dx : dz;
+            int maxD = dx > dz ? dx : dz;
+            return CellSizeMeters * (maxD + HeuristicDiagDelta * minD);
         }
 
         public float OctileHeuristicMeters(int cellA, int cellB)
@@ -937,19 +1288,29 @@ namespace RustToDust.Core.Navigation
             byte bit = (byte)(1 << m);
 
             int rawStart = WorldToCellIndex(startX, startZ);
-            if (!TryFindNearestPassableCell(rawStart, m, 3, requireFiniteRingCost: false, out int startCell))
+            int rawGoal = WorldToCellIndex(goalX, goalZ);
+            int[] compIds = _componentId[m];
+            int preferredGoalComp = (_passableMask[rawGoal] & bit) != 0 ? compIds[rawGoal] : 0;
+
+            if (!TrySnapStartPassable(startX, startZ, rawStart, m, 3, requireFiniteRingCost: false, preferredGoalComp, out int startCell))
             {
                 return false;
             }
 
-            int rawGoal = WorldToCellIndex(goalX, goalZ);
-            int goalCell = rawGoal;
-            if ((_passableMask[goalCell] & bit) == 0)
+            int startComp = compIds[startCell];
+            if (startComp == 0)
             {
-                if (TryFindNearestPassableCell(rawGoal, m, 2, requireFiniteRingCost: false, out int snappedGoal))
+                return false;
+            }
+
+            int goalCell = rawGoal;
+            if ((_passableMask[goalCell] & bit) == 0 || compIds[goalCell] != startComp)
+            {
+                if (!TryFindNearestCellInComponent(rawGoal, m, startComp, 24, out int resolvedGoal))
                 {
-                    goalCell = snappedGoal;
+                    return false;
                 }
+                goalCell = resolvedGoal;
             }
 
             if (startCell == goalCell)
@@ -989,10 +1350,13 @@ namespace RustToDust.Core.Navigation
             var heap = scratch.Heap;
             heap.Clear();
 
+            int goalGx = goalCell % GridRes;
+            int goalGz = goalCell / GridRes;
+
             nodeState[startCell] = openState;
             gScore[startCell] = 0f;
             parent[startCell] = -1;
-            float startH = OctileHeuristicMeters(startCell, goalCell);
+            float startH = OctileHeuristicGrid(startCell % GridRes, startCell / GridRes, goalGx, goalGz);
             heap.Push(startH, startCell);
 
             int bestFallbackCell = startCell;
@@ -1017,7 +1381,9 @@ namespace RustToDust.Core.Navigation
                     break;
                 }
 
-                float curH = OctileHeuristicMeters(cur, goalCell);
+                int cx = cur % GridRes;
+                int cz = cur / GridRes;
+                float curH = OctileHeuristicGrid(cx, cz, goalGx, goalGz);
                 float curG = gScore[cur];
                 if (cur != startCell &&
                     (curH < bestFallbackH ||
@@ -1028,8 +1394,6 @@ namespace RustToDust.Core.Navigation
                     bestFallbackCell = cur;
                 }
 
-                int cx = cur % GridRes;
-                int cz = cur / GridRes;
                 float slopeCur = _slope[cur];
 
                 for (int d = 0; d < 8; d++)
@@ -1072,7 +1436,7 @@ namespace RustToDust.Core.Navigation
                         nodeState[nb] = openState;
                         gScore[nb] = tentativeG;
                         parent[nb] = cur;
-                        float f = tentativeG + OctileHeuristicMeters(nb, goalCell);
+                        float f = tentativeG + OctileHeuristicGrid(nx, nz, goalGx, goalGz);
                         heap.Push(f, nb);
                     }
                 }
@@ -1136,11 +1500,14 @@ namespace RustToDust.Core.Navigation
             }
 
             int rawStart = WorldToCellIndex(startX, startZ);
-            if (!TryFindNearestPassableCell(rawStart, m, 4, requireFiniteRingCost: true, out int startCell))
+            if (!TrySnapStartPassable(startX, startZ, rawStart, m, 4, requireFiniteRingCost: true, preferredCompId: 0, out int startCell))
             {
                 return false;
             }
 
+            byte bit = (byte)(1 << m);
+            int[] compIds = _componentId[m];
+            int startComp = compIds[startCell];
             var ringCost = _ringCost[m];
             var ringDir = _ringDir[m];
 
@@ -1175,6 +1542,8 @@ namespace RustToDust.Core.Navigation
             int cur = startCell;
             bool hitPenalty = false;
             int firstPenalizedIndex = -1;
+            bool hitImpassableDuringRebuild = false;
+            int blockedCur = -1;
 
             for (int step = 0; step < maxTraceCells; step++)
             {
@@ -1209,44 +1578,105 @@ namespace RustToDust.Core.Navigation
                 {
                     break;
                 }
+
+                bool nextPassable = (_passableMask[next] & bit) != 0 &&
+                    (dir < 4 || ((_passableMask[cz * GridRes + nx] & bit) != 0 && (_passableMask[nz * GridRes + cx] & bit) != 0));
+                if (!nextPassable)
+                {
+                    hitImpassableDuringRebuild = true;
+                    blockedCur = next;
+                    break;
+                }
+
                 cur = next;
             }
 
-            // If an obstacle along the ring gradient was penalized for this agent,
-            // route locally via A* to a downstream unpenalized cell on the ring path.
-            if (hitPenalty && firstPenalizedIndex >= 0 && firstPenalizedIndex < 12)
+            // If an obstacle along the ring gradient was penalized or newly became impassable during a rebuild,
+            // route locally via A* to a downstream passable, unpenalized cell on the ring path.
+            if (hitImpassableDuringRebuild || (hitPenalty && firstPenalizedIndex >= 0 && firstPenalizedIndex < 12))
             {
                 int targetCell = -1;
-                for (int i = firstPenalizedIndex + 1; i < outPathCells.Count; i++)
+                if (hitImpassableDuringRebuild)
                 {
-                    int cand = outPathCells[i];
-                    if (scratch.PenaltyStamp[cand] != penaltyGen)
+                    int scan = blockedCur;
+                    for (int s = 0; s < 24 && scan >= 0; s++)
                     {
-                        targetCell = cand;
-                        if (i >= firstPenalizedIndex + 4)
+                        if ((_passableMask[scan] & bit) != 0 &&
+                            compIds[scan] == startComp &&
+                            (penaltyGen == 0 || scratch.PenaltyStamp[scan] != penaltyGen))
+                        {
+                            targetCell = scan;
+                            if (s >= 2)
+                            {
+                                break;
+                            }
+                        }
+
+                        sbyte sDir = ringDir[scan];
+                        if (sDir < 0)
                         {
                             break;
+                        }
+                        int sx = scan % GridRes + Dx[sDir];
+                        int sz = scan / GridRes + Dz[sDir];
+                        if ((uint)sx >= (uint)GridRes || (uint)sz >= (uint)GridRes)
+                        {
+                            break;
+                        }
+                        int sNext = sz * GridRes + sx;
+                        if (ringCost[sNext] >= ringCost[scan])
+                        {
+                            break;
+                        }
+                        scan = sNext;
+                    }
+                }
+                else
+                {
+                    for (int i = firstPenalizedIndex + 1; i < outPathCells.Count; i++)
+                    {
+                        int cand = outPathCells[i];
+                        if (compIds[cand] == startComp && scratch.PenaltyStamp[cand] != penaltyGen)
+                        {
+                            targetCell = cand;
+                            if (i >= firstPenalizedIndex + 4)
+                            {
+                                break;
+                            }
                         }
                     }
                 }
 
                 if (targetCell < 0)
                 {
-                    targetCell = WorldToCellIndex(_finalCenterX, _finalCenterZ);
+                    int centerCell = WorldToCellIndex(_finalCenterX, _finalCenterZ);
+                    if (TryFindNearestCellInComponent(centerCell, m, startComp, 24, out int resolvedCenter))
+                    {
+                        targetCell = resolvedCenter;
+                    }
                 }
 
-                CellToWorld(targetCell, out float tx, out float tz);
-                float targetRingRem = ringCost[targetCell];
-                if (FindPath(startX, startZ, tx, tz, mobility, scratch, outPathCells, outRemainingCostMeters, penalties, maxExpansions: 2500))
+                if (targetCell >= 0)
                 {
-                    if (outRemainingCostMeters is not null && !float.IsInfinity(targetRingRem))
+                    CellToWorld(targetCell, out float tx, out float tz);
+                    float targetRingRem = ringCost[targetCell];
+                    var detourCells = scratch.DetourCells;
+                    var detourCosts = outRemainingCostMeters is not null ? scratch.DetourCosts : null;
+                    if (FindPath(startX, startZ, tx, tz, mobility, scratch, detourCells, detourCosts, penalties, maxExpansions: 2500))
                     {
-                        for (int i = 0; i < outRemainingCostMeters.Count; i++)
+                        outPathCells.Clear();
+                        outPathCells.AddRange(detourCells);
+                        if (outRemainingCostMeters is not null && detourCosts is not null)
                         {
-                            outRemainingCostMeters[i] += targetRingRem;
+                            outRemainingCostMeters.Clear();
+                            float addCost = float.IsInfinity(targetRingRem) ? 0f : targetRingRem;
+                            for (int i = 0; i < detourCosts.Count; i++)
+                            {
+                                outRemainingCostMeters.Add(detourCosts[i] + addCost);
+                            }
                         }
+                        return true;
                     }
-                    return true;
                 }
             }
 
