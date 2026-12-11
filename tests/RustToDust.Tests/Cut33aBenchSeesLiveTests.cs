@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using RustToDust.ArenaBench;
+using RustToDust.ArenaBench.Evolution;
 using RustToDust.ArenaBench.League;
 using RustToDust.ArenaBench.Rating;
 using RustToDust.ArenaBots;
@@ -12,6 +13,7 @@ using RustToDust.ArenaBots.Brains.Utility;
 using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
+using RustToDust.Ymir;
 using Xunit;
 
 namespace RustToDust.Tests
@@ -82,6 +84,84 @@ namespace RustToDust.Tests
 
             Assert.All(run.Leaderboard, e => Assert.Equal(0, e.Matches));
             Assert.All(run.Leaderboard, e => Assert.Equal(25.0, e.Mu, precision: 6));
+
+            // Trios timeout must also emit empty TeamPerformances and leave SquadRanks populated
+            string[] triosSquads = Enumerable.Repeat("v0_baseline", 4).ToArray();
+            var triosFixture = new MatchFixture(
+                FixtureIndex: 1,
+                MapKind: ArenaMapKind.Sion,
+                Seed: 2001,
+                SquadSize: 3,
+                WithDrop: false,
+                SlotBotIds: roster,
+                SquadBotIds: triosSquads);
+            var triosRes = MatchRunner.RunFixture(triosFixture, BotRegistry.Create, maxSimSeconds: 1.0f, enableParallelAi: false);
+            Assert.Equal(MatchEndReason.Timeout, triosRes.EndReason);
+            Assert.Empty(triosRes.TeamPerformances);
+            Assert.Equal(4, triosRes.SquadRanks.Count);
+
+            var triosRun = ArenaBenchRunner.Run(
+                new ArenaBenchOptions
+                {
+                    Mode = TournamentMode.Trios,
+                    WithDrop = false,
+                    Mirrors = 1,
+                    MaxSeconds = 1.0f,
+                    Threads = 1,
+                    WriteJsonArtifact = false
+                },
+                explicitBotIds: new[] { "v0_baseline", "simple_tuned" },
+                explicitSeeds: new[] { new SeedSpec(ArenaMapKind.Desert, 1001) });
+            Assert.All(triosRun.Leaderboard, e =>
+            {
+                Assert.Equal(0, e.Matches);
+                Assert.Equal(25.0, e.Mu, precision: 6);
+                Assert.Equal(0.0, e.ConservativeScore, precision: 6);
+                Assert.Equal(1200.0, e.Elo, precision: 6);
+            });
+        }
+
+        [Fact]
+        public void ChampionshipRunner_TimedOutMatches_SuppressRatingUpdatesAcrossAllLeaderboards()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "rtd_cut33a_champ_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var report = ChampionshipRunner.Run(new ChampionshipOptions
+                {
+                    LeagueDir = tempDir,
+                    Suite = BenchmarkSuite.Quick,
+                    Mirrors = 1,
+                    Threads = 2,
+                    WithDrop = false,
+                    MaxSeconds = 1.0f,
+                    OutputDir = Path.Combine(tempDir, "out")
+                });
+
+                foreach (var lb in new[]
+                {
+                    report.CombinedLeaderboard,
+                    report.FfaLeaderboard,
+                    report.TriosLeaderboard,
+                    report.DesertLeaderboard,
+                    report.SionLeaderboard
+                })
+                {
+                    Assert.NotEmpty(lb);
+                    Assert.All(lb, e =>
+                    {
+                        Assert.Equal(0, e.Matches);
+                        Assert.Equal(25.0, e.Mu, precision: 6);
+                        Assert.Equal(0.0, e.ConservativeScore, precision: 6);
+                        Assert.Equal(1200.0, e.Elo, precision: 6);
+                    });
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+            }
         }
 
         [Fact]
@@ -129,6 +209,47 @@ namespace RustToDust.Tests
                 var emptyFixturesRun = new BenchmarkRunResult(meta, entries, Array.Empty<MatchFixtureResult>(), Array.Empty<string>(), null);
                 var emptyVerdict = PromotionGate.Evaluate(cand, incumbent, emptyFixturesRun, BenchmarkSuite.Eval, strictCpu: true);
                 Assert.False(emptyVerdict.Promoted);
+
+                // 0/0 Desert with 16/16 Sion must reject and name Desert 0/0
+                var zeroDesertFixtures = MakeMixedFixtures(desertCompleted: 0, desertTotal: 0, sionCompleted: 16, sionTotal: 16);
+                var zeroDesertVerdict = PromotionGate.Evaluate(cand, incumbent,
+                    new BenchmarkRunResult(meta, entries, zeroDesertFixtures, Array.Empty<string>(), null),
+                    BenchmarkSuite.Eval, strictCpu: true);
+                Assert.False(zeroDesertVerdict.Promoted);
+                Assert.Contains("Desert", zeroDesertVerdict.Reason, StringComparison.Ordinal);
+                Assert.Contains("0/0", zeroDesertVerdict.Reason, StringComparison.Ordinal);
+
+                // Boundary: 18/20 (90%) rejects, 19/20 (95.0%) promotes
+                var below95Verdict = PromotionGate.Evaluate(cand, incumbent,
+                    new BenchmarkRunResult(meta, entries, MakeMixedFixtures(18, 20, 19, 20), Array.Empty<string>(), null),
+                    BenchmarkSuite.Eval, strictCpu: true);
+                Assert.False(below95Verdict.Promoted);
+                Assert.Contains("Desert", below95Verdict.Reason, StringComparison.Ordinal);
+                Assert.Contains("18/20", below95Verdict.Reason, StringComparison.Ordinal);
+
+                var exact95Verdict = PromotionGate.Evaluate(cand, incumbent,
+                    new BenchmarkRunResult(meta, entries, MakeMixedFixtures(19, 20, 19, 20), Array.Empty<string>(), null),
+                    BenchmarkSuite.Eval, strictCpu: true);
+                Assert.True(exact95Verdict.Promoted);
+
+                // Defending incumbent rating in champions.json MUST NOT be overwritten when completion fails (< 95%)
+                // even when incEntry.Matches >= minMatches from completed Desert fixtures.
+                var defenseEntries = new[]
+                {
+                    new LeaderboardEntry(1, incumbent.BotId, 1380.0, 75.0, 29.0, 2.0, 16, 16, 25, 60, 2.1, 1.1, 420, 1.6, 200, 0.01, 0.03, "desert:1#0", "OK", false, ConservativeScore: 23.0),
+                    new LeaderboardEntry(2, cand.BotId, 1260.0, 75.0, 26.0, 2.0, 16, 16, 15, 45, 3.0, 0.8, 320, 1.2, 180, 0.01, 0.03, "desert:2#0", "OK", false, ConservativeScore: 20.0)
+                };
+                var partialCompletionRun = new BenchmarkRunResult(meta, defenseEntries, MakeMixedFixtures(16, 16, 0, 16), Array.Empty<string>(), null);
+                bool promotedPartial = store.TryPromote(cand, partialCompletionRun, BenchmarkSuite.Eval, strictCpu: true, minLift: 0.5, evalRunId: "eval_partial_timeout", out var partialVerdict);
+                Assert.False(promotedPartial);
+                Assert.Contains("Sion", partialVerdict.Reason, StringComparison.Ordinal);
+
+                var incumbentAfterPartial = store.LoadRoster().Champions[incumbent.SlotKey];
+                Assert.Equal(incumbent.EvalRunId, incumbentAfterPartial.EvalRunId);
+                Assert.Equal(incumbent.Elo, incumbentAfterPartial.Elo, precision: 6);
+                Assert.Equal(incumbent.ConservativeScore, incumbentAfterPartial.ConservativeScore, precision: 6);
+                Assert.Equal(incumbent.Mu, incumbentAfterPartial.Mu, precision: 6);
+                Assert.Equal(incumbent.Sigma, incumbentAfterPartial.Sigma, precision: 6);
             }
             finally
             {
@@ -342,18 +463,129 @@ namespace RustToDust.Tests
                 }
                 """, new UTF8Encoding(false));
 
-                var engine = new RustToDust.ArenaBench.Evolution.EvolutionEngine(store);
+                var engine = new EvolutionEngine(store);
                 var scars = engine.ExtractLatestTelemetryScars(incumbent, Array.Empty<HypothesisRecord>());
                 Assert.True(scars.HasData);
                 Assert.Equal(45.0, scars.TimeoutPct, precision: 4);
 
-                string summary = RustToDust.ArenaBench.Evolution.EvolutionEngine.BuildHypothesisSummary(scars, batchSize: 4, iteration: 1);
+                string summary = EvolutionEngine.BuildHypothesisSummary(scars, batchSize: 4, iteration: 1);
                 Assert.Contains("timeout=45.0%", summary);
+
+                // Fallback path when report.json has fixtures[] but no balance.all.completion
+                var incumbentFallback = roster.Champions["utility__kite_sniper"] with { EvalRunId = "eval_timeout_fixtures_fallback" };
+                string fbDir = Path.Combine(store.RunsDir, incumbentFallback.EvalRunId);
+                Directory.CreateDirectory(fbDir);
+                File.WriteAllText(Path.Combine(fbDir, "report.json"), $$"""
+                {
+                  "leaderboard": [
+                    {
+                      "rank": 1,
+                      "botId": "{{incumbentFallback.BotId}}",
+                      "elo": 1200.0,
+                      "uncertainty95": 100.0,
+                      "mu": 25.0,
+                      "sigma": 8.33,
+                      "matches": 2,
+                      "slotAppearances": 2,
+                      "winPct": 50.0,
+                      "top3Pct": 50.0,
+                      "avgPlace": 3.0,
+                      "killsPerMatch": 1.0,
+                      "avgDamageDealt": 300.0,
+                      "avgUpgrades": 1.0,
+                      "avgSurvivalSec": 250.0,
+                      "avgCpuMsPerTick": 0.01,
+                      "maxTickMs": 0.05,
+                      "worstSeed": "sion:2001#0",
+                      "status": "OK",
+                      "disqualified": false,
+                      "avgDamageTaken": 350.0,
+                      "avgHeatStalls": 0.5,
+                      "avgSalvagePickups": 1.5,
+                      "ringDeathPct": 10.0
+                    }
+                  ],
+                  "fixtures": [
+                    { "endReason": "LastStanding", "timedOut": false },
+                    { "endReason": "Timeout", "timedOut": true }
+                  ]
+                }
+                """, new UTF8Encoding(false));
+
+                var fbScars = engine.ExtractLatestTelemetryScars(incumbentFallback, Array.Empty<HypothesisRecord>());
+                Assert.True(fbScars.HasData);
+                Assert.Equal(50.0, fbScars.TimeoutPct, precision: 4);
+                Assert.Contains("timeout=50.0%", EvolutionEngine.BuildHypothesisSummary(fbScars, 4, 2));
             }
             finally
             {
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
             }
+        }
+
+        [Fact]
+        public void BalanceTelemetryAccumulator_ComputesLiveRingOutsideStallAndEntryMetrics()
+        {
+            var state = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false);
+            var acc = new BalanceTelemetryAccumulator(state.Contenders, squadSize: 1);
+            var events = new List<ISimEvent>();
+
+            // Advance just past GraceDuration (45s) and update ring radius
+            state.Time = SpectatorRing.GraceDuration + 1.0f;
+            state.Spectators.UpdateSafeRadius(state.Time);
+            float safeR = state.Spectators.SafeRadius;
+
+            // Slot 0: stationary outside ring (dist > safeR, speed = 0 < 1.35 m/s)
+            state.Contenders[0].X = safeR + 25f;
+            state.Contenders[0].Z = 0f;
+            state.Contenders[0].VelX = 0f;
+            state.Contenders[0].VelZ = 0f;
+
+            // Slot 1: moving fast outside ring (dist > safeR, speed = 5.0 >= 1.35 m/s)
+            state.Contenders[1].X = -(safeR + 25f);
+            state.Contenders[1].Z = 0f;
+            state.Contenders[1].VelX = 5.0f;
+            state.Contenders[1].VelZ = 0f;
+
+            // Slot 2: inside SafeRadius after GraceDuration
+            state.Contenders[2].X = 10f;
+            state.Contenders[2].Z = 0f;
+            state.Contenders[2].VelX = 0f;
+            state.Contenders[2].VelZ = 0f;
+
+            for (int t = 0; t < 60; t++)
+            {
+                state.Time += ArenaSession.FixedDt;
+                acc.RecordTickAndEvents(state, events);
+            }
+
+            string[] roster = Enumerable.Repeat("v0_baseline", MatchState.ContenderCount).ToArray();
+            string[] squads = Enumerable.Repeat("v0_baseline", 4).ToArray();
+            var fixture = new MatchFixture(0, ArenaMapKind.Desert, 42, 1, false, roster, squads);
+            var slotResults = Enumerable.Range(0, MatchState.ContenderCount)
+                .Select(i => new SlotMatchResult(i, (byte)i, "v0_baseline", i + 1, true, 0, 0, 0f, 0, state.Time, 0, 1, 0.01, 0))
+                .ToArray();
+
+            var rec = acc.BuildMatchRecord(fixture, state.Time, MatchEndReason.Timeout, slotResults, state.Contenders, "run", "dev", "ffa", "20261211_000000");
+            Assert.Equal(2, rec.SchemaVersion);
+            Assert.Equal("Timeout", rec.EndReason);
+            Assert.Equal(MatchState.ContenderCount, rec.AliveAtEnd);
+
+            // Slot 0: 1.0s outside and 1.0s stalled, never entered ring
+            Assert.InRange(rec.Contenders[0].TimeOutsideRingSec!.Value, 0.99f, 1.01f);
+            Assert.InRange(rec.Contenders[0].StalledOutsideSec!.Value, 0.99f, 1.01f);
+            Assert.Null(rec.Contenders[0].RingEntrySec);
+
+            // Slot 1: 1.0s outside, 0s stalled, never entered ring
+            Assert.InRange(rec.Contenders[1].TimeOutsideRingSec!.Value, 0.99f, 1.01f);
+            Assert.Equal(0f, rec.Contenders[1].StalledOutsideSec!.Value, precision: 3);
+            Assert.Null(rec.Contenders[1].RingEntrySec);
+
+            // Slot 2: 0s outside, entered ring immediately at first post-grace tick
+            Assert.Equal(0f, rec.Contenders[2].TimeOutsideRingSec!.Value, precision: 3);
+            Assert.Equal(0f, rec.Contenders[2].StalledOutsideSec!.Value, precision: 3);
+            Assert.NotNull(rec.Contenders[2].RingEntrySec);
+            Assert.True(rec.Contenders[2].RingEntrySec!.Value > SpectatorRing.GraceDuration);
         }
 
         [Fact]
