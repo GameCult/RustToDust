@@ -59,6 +59,12 @@ namespace RustToDust.Core
         float ReentryTargetX,
         float ReentryTargetZ);
 
+    public readonly record struct BroadcastSighting(
+        int ContenderId,
+        float X,
+        float Y,
+        float Z);
+
     /// <summary>
     /// Server-authoritative Structure-of-Arrays (SoA) Imperial Broadcast camera drone swarm.
     /// Zero Box3D dynamic bodies; 64x64 zero-alloc 2D spatial hash for neighbor separation,
@@ -164,8 +170,10 @@ namespace RustToDust.Core
 
         private uint _rngState;
         private int _tickCounter;
+        private bool _lastStepWasReassignTick;
 
         public int Count { get; }
+        public bool LastStepWasReassignTick => _lastStepWasReassignTick;
 
         public CameraDroneSwarm(int seed, MatchState state, int count = DefaultDroneCount)
         {
@@ -323,6 +331,7 @@ namespace RustToDust.Core
         {
             if (Count == 0 || dt <= 0f)
             {
+                _lastStepWasReassignTick = false;
                 return;
             }
 
@@ -338,7 +347,8 @@ namespace RustToDust.Core
             }
 
             // Staggered true-state interest scoring (5 Hz, plus immediate tick 0)
-            if ((_tickCounter % ReassignIntervalTicks) == 0)
+            _lastStepWasReassignTick = (_tickCounter % ReassignIntervalTicks) == 0;
+            if (_lastStepWasReassignTick)
             {
                 ReassignTargets(state, mapHalfExtent);
             }
@@ -383,6 +393,73 @@ namespace RustToDust.Core
                 RebuildSpatialHash();
                 _spatialDirty = false;
             }
+        }
+
+        public int CollectSightings(
+            MatchState state,
+            Func<float, float, float, float, float, float, bool> hasLos,
+            Span<BroadcastSighting> dest)
+        {
+            ArgumentNullException.ThrowIfNull(state);
+            ArgumentNullException.ThrowIfNull(hasLos);
+
+            if (!_lastStepWasReassignTick || Count == 0 || dest.IsEmpty)
+            {
+                return 0;
+            }
+
+            var contenders = state.Contenders;
+            int cCount = contenders.Count;
+            if (cCount == 0)
+            {
+                return 0;
+            }
+
+            Span<bool> seen = cCount <= 32 ? stackalloc bool[cCount] : new bool[cCount];
+            seen.Clear();
+            int written = 0;
+
+            for (int i = 0; i < Count && written < dest.Length; i++)
+            {
+                if ((CameraDroneLifecycle)Lifecycle[i] != CameraDroneLifecycle.Tracking ||
+                    (CameraDroneTargetKind)TargetKind[i] != CameraDroneTargetKind.Contender)
+                {
+                    continue;
+                }
+
+                int cid = TargetIndex[i];
+                if ((uint)cid >= (uint)cCount || seen[cid])
+                {
+                    continue;
+                }
+
+                var contender = contenders[cid];
+                if (!contender.IsGroundedActive)
+                {
+                    continue;
+                }
+
+                float dx = PosX[i] - contender.X;
+                float dz = PosZ[i] - contender.Z;
+                float maxDist = OrbitRadius[i] + 25f;
+                if (dx * dx + dz * dz > maxDist * maxDist)
+                {
+                    continue;
+                }
+
+                float aimY = MatchRules.GetTargetAimY(contender.Y, contender.Grid.Spec);
+                if (hasLos(PosX[i], PosY[i], PosZ[i], contender.X, aimY, contender.Z))
+                {
+                    seen[cid] = true;
+                    dest[written++] = new BroadcastSighting(contender.Id, contender.X, contender.Y, contender.Z);
+                    if (written >= cCount)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            return written;
         }
 
         private void LaunchReentry(int i, MatchState state, float clampLim)
