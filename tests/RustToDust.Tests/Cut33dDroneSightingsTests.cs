@@ -146,23 +146,26 @@ namespace RustToDust.Tests
                 $"Expected hunter TimeSinceLastSeen to refresh from awareness, got {hunter.TimeSinceLastSeen:F3}s.");
 
             // Conversely, when a Provoked spectator has fresher memory than awareness, older awareness must NOT overwrite it.
-            // Give contender 1 awareness at t=0, age 60 ticks (awareness TimeSinceSeen = 1.0s), then provoke a spectator
-            // via incomingDir (TimeSinceLastSeen = 0.5s < 1.0s) and verify UpdateClearance preserves the fresher direct estimate.
+            // Give contender 1 awareness at staleX, age 270 ticks (4.5s >= TargetMemoryDuration), then provoke a spectator
+            // via incomingDir (TimeSinceLastSeen = 0.5s < 4.5s, distinct target X) and verify UpdateClearance preserves it.
             float c1X = ring.SafeCenterX + ring.SafeRadius + 220f;
             float c1Z = ring.SafeCenterZ + 50f;
+            float staleX = c1X - 90f;
             var c1Contacts = new[]
             {
                 new RingContact(0, outsideX, outsideZ, Alive: true, Y: 2f),
                 new RingContact(1, c1X, c1Z, Alive: true, Y: 2f)
             };
-            ring.ReportBroadcastSighting(1, c1X - 90f, 2f, c1Z - 90f);
-            for (int t = 0; t < 60; t++)
+            ring.ReportBroadcastSighting(1, staleX, 2f, c1Z - 90f);
+            for (int t = 0; t < 270; t++)
             {
                 ring.UpdateClearance(c1Contacts, dt, static (_, _) => false);
             }
             var provoked1 = ring.Spectators.First(s => s.Stance == SpectatorStance.Neutral);
             Assert.True(ring.OnSpectatorDamaged(provoked1, attackerContenderId: 1, incomingDirX: 1f, incomingDirZ: 0f));
             float expectedProvoked1X = provoked1.LastKnownTargetX;
+            Assert.True(MathF.Abs(expectedProvoked1X - staleX) > 10f,
+                "Fixture guard: provoked spectator target must differ from stale awareness coordinate.");
             ring.UpdateClearance(c1Contacts, dt, static (_, _) => false);
             Assert.Equal(expectedProvoked1X, provoked1.LastKnownTargetX, precision: 3);
         }
