@@ -68,7 +68,8 @@ namespace RustToDust.ArenaBench.Evolution
         double AvgDamageDealt,
         double AvgDamageTaken,
         double AvgSalvagePickups,
-        bool HasData);
+        bool HasData,
+        double TimeoutPct = 0.0);
 
     public sealed class EvolutionEngine
     {
@@ -741,13 +742,13 @@ namespace RustToDust.ArenaBench.Evolution
                 EvalVerdict: evalVerdict);
         }
 
-        private TelemetryScars ExtractLatestTelemetryScars(ChampionSlot incumbent, IReadOnlyList<HypothesisRecord> hypotheses)
+        internal TelemetryScars ExtractLatestTelemetryScars(ChampionSlot incumbent, IReadOnlyList<HypothesisRecord> hypotheses)
         {
             if (!string.IsNullOrWhiteSpace(incumbent.EvalRunId) &&
                 !string.Equals(incumbent.EvalRunId, "starter_seed", StringComparison.Ordinal))
             {
                 string reportPath = Path.Combine(_store.RunsDir, incumbent.EvalRunId, "report.json");
-                if (TryReadLeaderboardEntryFromReport(reportPath, incumbent.BotId, out var entry))
+                if (TryReadLeaderboardEntryFromReport(reportPath, incumbent.BotId, out var entry, out double timeoutPct))
                 {
                     return new TelemetryScars(
                         entry.RingDeathPct,
@@ -755,7 +756,8 @@ namespace RustToDust.ArenaBench.Evolution
                         entry.AvgDamageDealt,
                         entry.AvgDamageTaken,
                         entry.AvgSalvagePickups,
-                        HasData: true);
+                        HasData: true,
+                        TimeoutPct: timeoutPct);
                 }
             }
 
@@ -771,16 +773,18 @@ namespace RustToDust.ArenaBench.Evolution
                         h.AvgDamageDealt,
                         h.AvgDamageTaken,
                         h.AvgSalvagePickups,
-                        HasData: true);
+                        HasData: true,
+                        TimeoutPct: 0.0);
                 }
             }
 
-            return new TelemetryScars(0.0, 0.0, 0.0, 0.0, 0.0, HasData: false);
+            return new TelemetryScars(0.0, 0.0, 0.0, 0.0, 0.0, HasData: false, TimeoutPct: 0.0);
         }
 
-        private static bool TryReadLeaderboardEntryFromReport(string reportPath, string botId, out LeaderboardEntry entry)
+        private static bool TryReadLeaderboardEntryFromReport(string reportPath, string botId, out LeaderboardEntry entry, out double timeoutPct)
         {
             entry = null!;
+            timeoutPct = 0.0;
             try
             {
                 if (!File.Exists(reportPath))
@@ -788,6 +792,40 @@ namespace RustToDust.ArenaBench.Evolution
                     return false;
                 }
                 using var doc = JsonDocument.Parse(File.ReadAllText(reportPath, Encoding.UTF8));
+                if (doc.RootElement.TryGetProperty("balance", out var bal) &&
+                    bal.ValueKind == JsonValueKind.Object &&
+                    bal.TryGetProperty("all", out var allScope) &&
+                    allScope.ValueKind == JsonValueKind.Object &&
+                    allScope.TryGetProperty("completion", out var comp) &&
+                    comp.ValueKind == JsonValueKind.Object &&
+                    comp.TryGetProperty("completionPct", out var compPctProp) &&
+                    compPctProp.TryGetDouble(out double compPct))
+                {
+                    timeoutPct = Math.Clamp(100.0 - compPct, 0.0, 100.0);
+                }
+                else if (doc.RootElement.TryGetProperty("fixtures", out var fxArr) && fxArr.ValueKind == JsonValueKind.Array)
+                {
+                    int totalFx = 0;
+                    int timedOutFx = 0;
+                    foreach (var fx in fxArr.EnumerateArray())
+                    {
+                        totalFx++;
+                        if (fx.TryGetProperty("endReason", out var erProp) &&
+                            string.Equals(erProp.GetString(), nameof(MatchEndReason.Timeout), StringComparison.OrdinalIgnoreCase))
+                        {
+                            timedOutFx++;
+                        }
+                        else if (fx.TryGetProperty("timedOut", out var toProp) && toProp.ValueKind == JsonValueKind.True)
+                        {
+                            timedOutFx++;
+                        }
+                    }
+                    if (totalFx > 0)
+                    {
+                        timeoutPct = 100.0 * timedOutFx / totalFx;
+                    }
+                }
+
                 if (!doc.RootElement.TryGetProperty("leaderboard", out var lb) || lb.ValueKind != JsonValueKind.Array)
                 {
                     return false;
@@ -874,7 +912,7 @@ namespace RustToDust.ArenaBench.Evolution
             }
         }
 
-        private static string BuildHypothesisSummary(TelemetryScars scars, int batchSize, int iteration)
+        internal static string BuildHypothesisSummary(TelemetryScars scars, int batchSize, int iteration)
         {
             if (!scars.HasData)
             {
@@ -882,10 +920,11 @@ namespace RustToDust.ArenaBench.Evolution
             }
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "Autonomous ES batch={0} iter={1} (ringD={2:F1}%, stalls={3:F2}, dmg={4:F0}/{5:F0}, pickups={6:F2})",
+                "Autonomous ES batch={0} iter={1} (ringD={2:F1}%, timeout={3:F1}%, stalls={4:F2}, dmg={5:F0}/{6:F0}, pickups={7:F2})",
                 batchSize,
                 iteration,
                 scars.RingDeathPct,
+                scars.TimeoutPct,
                 scars.AvgHeatStalls,
                 scars.AvgDamageDealt,
                 scars.AvgDamageTaken,

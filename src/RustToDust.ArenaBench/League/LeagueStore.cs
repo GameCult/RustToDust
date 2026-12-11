@@ -16,6 +16,7 @@ namespace RustToDust.ArenaBench.League
     {
         public const double DefaultMinConservativeLift = 0.5;
         public const int DefaultMinEvalMatches = 16;
+        public const double MinCompletionRate = 0.95;
 
         public static PromotionVerdict Evaluate(
             BotCandidateSpec candidate,
@@ -211,6 +212,58 @@ namespace RustToDust.ArenaBench.League
                     CandidateMatches: candMatches,
                     Disqualified: false,
                     Reason: $"Insufficient Eval matches for '{candidate.BotId}': {candEntry.Matches} < required {minMatches}.");
+            }
+
+            var completionFailures = new List<string>(2);
+            foreach (var mapKind in new[] { Core.ArenaMapKind.Desert, Core.ArenaMapKind.Sion })
+            {
+                int totalMap = 0;
+                int completedMap = 0;
+                for (int i = 0; i < evalRun.Fixtures.Count; i++)
+                {
+                    var fx = evalRun.Fixtures[i];
+                    if (fx.Fixture.MapKind == mapKind)
+                    {
+                        totalMap++;
+                        if (fx.EndReason == MatchEndReason.LastStanding)
+                        {
+                            completedMap++;
+                        }
+                    }
+                }
+
+                double rate = totalMap > 0 ? (double)completedMap / totalMap : 0.0;
+                if (totalMap == 0 || rate < MinCompletionRate)
+                {
+                    completionFailures.Add(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "{0} {1}/{2} ({3:P1})",
+                        mapKind, completedMap, totalMap, rate));
+                }
+            }
+
+            if (completionFailures.Count > 0)
+            {
+                return new PromotionVerdict(
+                    Promoted: false,
+                    SlotKey: candidate.SlotKey,
+                    CandidateBotId: candidate.BotId,
+                    IncumbentBotId: incumbent.BotId,
+                    Suite: suite,
+                    StrictCpu: strictCpu,
+                    MinLift: minLift,
+                    CandidateConservativeScore: candCons,
+                    IncumbentConservativeScore: incCons,
+                    ConservativeLift: lift,
+                    CandidateElo: candElo,
+                    IncumbentElo: incElo,
+                    CandidateMatches: candMatches,
+                    Disqualified: false,
+                    Reason: string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Insufficient match completion (< {0:P0}): {1}.",
+                        MinCompletionRate,
+                        string.Join(", ", completionFailures)));
             }
 
             if (lift < minLift)

@@ -1092,8 +1092,8 @@ namespace RustToDust.ArenaBench
                 {
                     object payload = mapFilter switch
                     {
-                        "desert" => summary.Desert ?? new MapBalanceReport("Desert", 0, 0, Array.Empty<ChassisBalanceRow>(), Array.Empty<WeaponBalanceRow>()),
-                        "sion" => summary.Sion ?? new MapBalanceReport("Sion", 0, 0, Array.Empty<ChassisBalanceRow>(), Array.Empty<WeaponBalanceRow>()),
+                        "desert" => summary.Desert ?? new MapBalanceReport("Desert", 0, 0, CompletionRow.Empty("Desert"), Array.Empty<ChassisBalanceRow>(), Array.Empty<WeaponBalanceRow>()),
+                        "sion" => summary.Sion ?? new MapBalanceReport("Sion", 0, 0, CompletionRow.Empty("Sion"), Array.Empty<ChassisBalanceRow>(), Array.Empty<WeaponBalanceRow>()),
                         _ => summary
                     };
                     output = JsonSerializer.Serialize(payload, new JsonSerializerOptions

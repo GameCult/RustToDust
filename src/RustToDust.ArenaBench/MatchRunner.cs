@@ -70,7 +70,15 @@ namespace RustToDust.ArenaBench
             MatchFixture fixture,
             Func<string, IBotBrain> brainFactory,
             float maxSimSeconds = BenchClock.MaxSeconds,
-            bool enableParallelAi = true)
+            bool enableParallelAi = true) =>
+            RunFixture(fixture, brainFactory, maxSimSeconds, enableParallelAi, onSessionCreated: null);
+
+        internal static MatchFixtureResult RunFixture(
+            MatchFixture fixture,
+            Func<string, IBotBrain> brainFactory,
+            float maxSimSeconds,
+            bool enableParallelAi,
+            Action<ArenaSession>? onSessionCreated)
         {
             ArgumentNullException.ThrowIfNull(fixture);
             ArgumentNullException.ThrowIfNull(brainFactory);
@@ -87,6 +95,8 @@ namespace RustToDust.ArenaBench
                 recordStepEvents: true,
                 enableParallelAi: enableParallelAi,
                 spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(fixture.Seed, s.Tier, s.Id));
+
+            onSessionCreated?.Invoke(session);
 
             if (!fixture.WithDrop)
             {
@@ -108,7 +118,7 @@ namespace RustToDust.ArenaBench
                 stepEvents.Clear();
                 session.DrainStepEvents(stepEvents);
                 telemetry.Consume(stepEvents);
-                balanceAcc.RecordTickAndEvents(session.State.Contenders, stepEvents);
+                balanceAcc.RecordTickAndEvents(session.State, stepEvents);
             }
 
             MatchEndReason endReason = session.State.Phase == MatchPhase.Completed
@@ -512,7 +522,7 @@ namespace RustToDust.ArenaBench
             MatchBalanceRecord? balanceRecord = balanceAcc?.BuildMatchRecord(
                 fixture,
                 state.Time,
-                timedOut,
+                endReason,
                 slotResults,
                 state.Contenders,
                 runId: string.Empty,
