@@ -9,6 +9,7 @@ using Xunit;
 
 namespace RustToDust.Tests
 {
+    [Collection("SionShockSolver")]
     public sealed class Cut33dDroneSightingsTests
     {
         private sealed class IdleBotBrain : IBotBrain
@@ -394,6 +395,404 @@ namespace RustToDust.Tests
             session.Step();
             Assert.True(session.State.Spectators.CountClearedFor(0) >= 1,
                 "Expected at least one Cleared spectator assigned once drone sighting establishes awareness.");
+        }
+
+        [Fact]
+        public void CameraDroneSwarm_CollectSightings_SkipsNotGroundedActive_AndTracksAssignedContenderOnly()
+        {
+            var state = new MatchState(seed: 42, mapKind: ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: true);
+            var swarm = state.CameraDrones!;
+            Assert.True(swarm.Count >= 4);
+
+            var c0 = state.Contenders[0];
+            var c1 = state.Contenders[1];
+            c0.X = 100f;
+            c0.Y = state.Terrain.SampleHeight(100f, -60f) + 1.5f;
+            c0.Z = -60f;
+            // Park c1 right next to c0, initially grounded active
+            c1.X = 102f;
+            c1.Y = state.Terrain.SampleHeight(102f, -60f) + 1.5f;
+            c1.Z = -60f;
+
+            swarm.Step(1f / 60f, state, state.Terrain.MapHalfExtent);
+            Assert.True(swarm.LastStepWasReassignTick);
+
+            for (int i = 0; i < swarm.Count; i++)
+            {
+                swarm.Lifecycle[i] = (byte)CameraDroneLifecycle.Patrol;
+                swarm.TargetKind[i] = (byte)CameraDroneTargetKind.PatrolRing;
+                swarm.TargetIndex[i] = -1;
+            }
+
+            Span<BroadcastSighting> buf = stackalloc BroadcastSighting[MatchState.ContenderCount];
+
+            // 1. Drone tracking c0 while sitting right over c1 emits ONLY c0 (never c1)
+            swarm.SetDronePoseForTest(0, new Vector3(c1.X, c1.Y + 16f, c1.Z), Vector3.Zero, CameraDroneLifecycle.Tracking);
+            swarm.TargetKind[0] = (byte)CameraDroneTargetKind.Contender;
+            swarm.TargetIndex[0] = (short)c0.Id;
+            int countOnlyA = swarm.CollectSightings(state, static (_, _, _, _, _, _) => true, buf);
+            Assert.Equal(1, countOnlyA);
+            Assert.Equal(c0.Id, buf[0].ContenderId);
+
+            // 2. Add a second drone tracking c0 and a third tracking c1: stops early on c0 after 1st ray, still reports c1
+            int rays = 0;
+            swarm.SetDronePoseForTest(1, new Vector3(c0.X + 10f, c0.Y + 18f, c0.Z), Vector3.Zero, CameraDroneLifecycle.Tracking);
+            swarm.TargetKind[1] = (byte)CameraDroneTargetKind.Contender;
+            swarm.TargetIndex[1] = (short)c0.Id;
+            swarm.SetDronePoseForTest(2, new Vector3(c1.X + 8f, c1.Y + 18f, c1.Z), Vector3.Zero, CameraDroneLifecycle.Tracking);
+            swarm.TargetKind[2] = (byte)CameraDroneTargetKind.Contender;
+            swarm.TargetIndex[2] = (short)c1.Id;
+
+            int countBoth = swarm.CollectSightings(state, (_, _, _, _, _, _) => { rays++; return true; }, buf);
+            Assert.Equal(2, countBoth);
+            Assert.Equal(2, rays);
+            Assert.Equal(c0.Id, buf[0].ContenderId);
+            Assert.Equal(c1.Id, buf[1].ContenderId);
+
+            // 3. When c1 becomes !IsGroundedActive (Eliminated or Deploying), CollectSightings casts 0 rays and emits 0 sightings for c1
+            c1.Lifecycle = ContenderLifecycle.Eliminated;
+            swarm.Lifecycle[0] = (byte)CameraDroneLifecycle.Patrol;
+            swarm.Lifecycle[1] = (byte)CameraDroneLifecycle.Patrol;
+            rays = 0;
+            int countDead = swarm.CollectSightings(state, (_, _, _, _, _, _) => { rays++; return true; }, buf);
+            Assert.Equal(0, countDead);
+            Assert.Equal(0, rays);
+
+            c1.Lifecycle = ContenderLifecycle.Deploying;
+            int countDeploying = swarm.CollectSightings(state, (_, _, _, _, _, _) => { rays++; return true; }, buf);
+            Assert.Equal(0, countDeploying);
+            Assert.Equal(0, rays);
+        }
+
+        [Fact]
+        public void ArenaSession_PerfEnabledBranch_EmitsSightings_AndMatchesSerialAndNonPerfDeterminism()
+        {
+            static void PrepareDesertScenario(ArenaSession s, out float outX, out float outZ)
+            {
+                s.ForceNoSpectatorLosForTest = true;
+                for (int i = 1; i < s.State.Contenders.Count; i++)
+                {
+                    s.SetBotBrain(i, new IdleBotBrain());
+                    if (i > 1)
+                    {
+                        var other = s.State.Contenders[i];
+                        other.Grid.ApplyReplicatedDamage(0, 0, 0f, 20f, 0f, other.Grid.HitSequence + 1);
+                        other.RespawnsRemaining = 0;
+                        other.Lifecycle = ContenderLifecycle.Eliminated;
+                    }
+                }
+                s.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration;
+                s.State.Spectators.UpdateSafeRadius(s.State.Time);
+                for (int t = 0; t < 900; t++)
+                {
+                    s.Step();
+                    if (t > 2 && s.State.OrbitalDrop.ActivePods.Count == 0)
+                    {
+                        break;
+                    }
+                }
+                s.SetContenderPose(1, s.State.Spectators.SafeCenterX, s.State.Spectators.SafeCenterZ, 0f);
+                float r = s.State.Spectators.SafeRadius + 220f;
+                float ang = MathF.Atan2(-s.State.Spectators.SafeCenterZ, -s.State.Spectators.SafeCenterX);
+                outX = Math.Clamp(s.State.Spectators.SafeCenterX + MathF.Cos(ang) * r, -s.State.Terrain.MapHalfExtent + 60f, s.State.Terrain.MapHalfExtent - 60f);
+                outZ = Math.Clamp(s.State.Spectators.SafeCenterZ + MathF.Sin(ang) * r, -s.State.Terrain.MapHalfExtent + 60f, s.State.Terrain.MapHalfExtent - 60f);
+                s.SetContenderPose(0, outX, outZ, 0f);
+                s.SetHumanInput(0, new PlayerInput(0f, 0f, outX + 20f, outZ, Fire: false, InteractPickup: false, Brake: true));
+            }
+
+            static (int[] dronePosXBits, int[] specCleared, float ax, float az) CaptureState(ArenaSession s)
+            {
+                var d = s.State.CameraDrones!;
+                var px = new int[d.Count];
+                for (int i = 0; i < d.Count; i++) px[i] = BitConverter.SingleToInt32Bits(d.PosX[i]);
+                var specs = s.State.Spectators.Spectators;
+                var st = new int[specs.Count];
+                for (int i = 0; i < specs.Count; i++) st[i] = ((int)specs[i].Stance << 8) | (specs[i].TargetContenderId ?? -1);
+                s.State.Spectators.TryGetContenderAwareness(0, out float ax, out _, out float az, out _);
+                return (px, st, ax, az);
+            }
+
+            (int[] dronePosXBits, int[] specCleared, float ax, float az) nonPerfResult;
+            (int[] dronePosXBits, int[] specCleared, float ax, float az) serialResult;
+            (int[] dronePosXBits, int[] specCleared, float ax, float az) perfResult;
+
+            ArenaSession.PerfEnabled = false;
+            using (var sNonPerf = new ArenaSession(seed: 1103, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, enableParallelAi: true, enableCameraDrones: true))
+            {
+                PrepareDesertScenario(sNonPerf, out _, out _);
+                for (int t = 0; t < 120; t++) sNonPerf.Step();
+                Assert.True(sNonPerf.State.Spectators.TryGetContenderAwareness(0, out _, out _, out _, out _));
+                nonPerfResult = CaptureState(sNonPerf);
+            }
+
+            using (var sSerial = new ArenaSession(seed: 1103, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, enableParallelAi: false, enableCameraDrones: true))
+            {
+                PrepareDesertScenario(sSerial, out _, out _);
+                for (int t = 0; t < 120; t++) sSerial.Step();
+                serialResult = CaptureState(sSerial);
+            }
+
+            bool prevPerf = ArenaSession.PerfEnabled;
+            try
+            {
+                ArenaSession.PerfEnabled = true;
+                ArenaSession.PerfDronesMs = 0.0;
+                using var sPerf = new ArenaSession(seed: 1103, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, enableParallelAi: true, enableCameraDrones: true);
+                PrepareDesertScenario(sPerf, out _, out _);
+                ArenaSession.PerfDronesMs = 0.0;
+                for (int t = 0; t < 120; t++) sPerf.Step();
+                Assert.True(ArenaSession.PerfDronesMs > 0.0, "Expected PerfEnabled=true to accumulate PerfDronesMs.");
+                Assert.True(sPerf.State.Spectators.TryGetContenderAwareness(0, out _, out _, out _, out _),
+                    "Expected PerfEnabled=true branch to report drone sightings and establish awareness.");
+                Assert.True(sPerf.State.Spectators.CountClearedFor(0) >= 1,
+                    "Expected PerfEnabled=true branch to clear spectators from drone sightings.");
+                perfResult = CaptureState(sPerf);
+            }
+            finally
+            {
+                ArenaSession.PerfEnabled = prevPerf;
+            }
+
+            Assert.Equal(nonPerfResult.ax, perfResult.ax);
+            Assert.Equal(nonPerfResult.az, perfResult.az);
+            Assert.Equal(nonPerfResult.specCleared, perfResult.specCleared);
+            Assert.Equal(nonPerfResult.dronePosXBits, perfResult.dronePosXBits);
+            Assert.Equal(nonPerfResult.ax, serialResult.ax);
+            Assert.Equal(nonPerfResult.az, serialResult.az);
+            Assert.Equal(nonPerfResult.specCleared, serialResult.specCleared);
+            Assert.Equal(nonPerfResult.dronePosXBits, serialResult.dronePosXBits);
+        }
+
+        [Fact]
+        public void ArenaSession_SionRoofOccludedContender_NoAwareness_AndLateralMoveFreezesAfterSighting()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: false,
+                enableCameraDrones: true);
+
+            session.ForceNoSpectatorLosForTest = true;
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetBotBrain(i, new IdleBotBrain());
+                if (i > 1)
+                {
+                    var other = session.State.Contenders[i];
+                    other.Grid.ApplyReplicatedDamage(0, 0, 0f, 20f, 0f, other.Grid.HitSequence + 1);
+                    other.RespawnsRemaining = 0;
+                    other.Lifecycle = ContenderLifecycle.Eliminated;
+                }
+            }
+
+            session.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration;
+            session.State.Spectators.UpdateSafeRadius(session.State.Time);
+            for (int t = 0; t < 1200; t++)
+            {
+                session.Step();
+                if (t > 2 && session.State.OrbitalDrop.ActivePods.Count == 0) break;
+            }
+            session.SetContenderPose(1, session.State.Spectators.SafeCenterX, session.State.Spectators.SafeCenterZ, 0f);
+
+            // Locate an outside-ring intact Sion building whose roof + walls block all overhead drone orbit rays
+            var buildings = session.State.SionCity!.Catalog.Buildings;
+            CgaBuildingMeta shelter = default;
+            bool foundShelter = false;
+            for (int i = 0; i < buildings.Count; i++)
+            {
+                var b = buildings[i];
+                float bw = b.BoundsMax.X - b.BoundsMin.X;
+                float bd = b.BoundsMax.Z - b.BoundsMin.Z;
+                float bh = b.RoofY - b.GroundY;
+                if (bw < 18f || bd < 18f || bh < 10f) continue;
+                float cx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float cz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                if (session.State.Spectators.OutsideDistance(cx, cz) < 80f) continue;
+
+                float aimY = b.GroundY + 1.5f;
+                bool anyDroneLos = false;
+                for (int a = 0; a < 8 && !anyDroneLos; a++)
+                {
+                    float ang = a * (MathF.Tau / 8f);
+                    if (session.HasLineOfSight(cx + MathF.Cos(ang) * 35f, b.RoofY + 16f, cz + MathF.Sin(ang) * 35f, cx, aimY, cz))
+                    {
+                        anyDroneLos = true;
+                    }
+                }
+                if (!anyDroneLos)
+                {
+                    shelter = b;
+                    foundShelter = true;
+                    break;
+                }
+            }
+            Assert.True(foundShelter, "Expected an outside-ring roofed Sion building blocking overhead drone LOS.");
+
+            float sx = 0.5f * (shelter.BoundsMin.X + shelter.BoundsMax.X);
+            float sz = 0.5f * (shelter.BoundsMin.Z + shelter.BoundsMax.Z);
+            session.SetContenderPose(0, sx, sz, 0f);
+            session.SetHumanInput(0, new PlayerInput(0f, 0f, sx + 10f, sz, Fire: false, InteractPickup: false, Brake: true));
+            Assert.True(session.State.Contenders[0].Y < shelter.RoofY - 5f,
+                "Expected contender spawned on ground inside building shelter below roof.");
+
+            // Step 2s with drones orbiting overhead: zero awareness and zero Cleared spectators
+            for (int t = 0; t < 120; t++)
+            {
+                session.Step();
+            }
+            Assert.True(session.State.Spectators.GetContenderClearanceAggro(0) >= SpectatorRing.ClearanceAggroThreshold);
+            Assert.False(session.State.Spectators.TryGetContenderAwareness(0, out _, out _, out _, out _),
+                "Roof-occluded Sion contender must produce zero drone awareness.");
+            Assert.Equal(0, session.State.Spectators.CountClearedFor(0));
+
+            // Now seed an initial open sighting and step 1 tick to clear a hunter, then move contender laterally under roofed shelter for > 4.0s
+            float initialSightX = sx + 40f;
+            float initialSightZ = sz - 40f;
+            session.State.Spectators.ReportBroadcastSighting(0, initialSightX, session.State.Contenders[0].Y, initialSightZ);
+            session.Step();
+            var hunter = session.State.Spectators.Spectators.FirstOrDefault(s => s.Stance == SpectatorStance.Cleared && s.TargetContenderId == 0);
+            Assert.NotNull(hunter);
+
+            for (int t = 0; t < 270; t++) // 4.5s > TargetMemoryDuration
+            {
+                float latX = shelter.BoundsMin.X + 4f + ((t % 60) / 60f) * MathF.Min(8f, (shelter.BoundsMax.X - shelter.BoundsMin.X) - 8f);
+                if (t % 30 == 0)
+                {
+                    session.SetContenderPose(0, latX, sz, 0f);
+                }
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, latX + 10f, sz, Fire: false, InteractPickup: false, Brake: true));
+                session.Step();
+            }
+
+            Assert.False(hunter.HasTargetLos);
+            Assert.True(hunter.TimeSinceLastSeen >= SpectatorRing.TargetMemoryDuration,
+                $"Expected occluded hunter memory to expire (>= 4.0s), got {hunter.TimeSinceLastSeen:F2}s.");
+            Assert.Equal(initialSightX, hunter.LastKnownTargetX, precision: 3);
+            Assert.Equal(initialSightZ, hunter.LastKnownTargetZ, precision: 3);
+        }
+
+        [Fact]
+        public void SpectatorRing_DeathClearsAwareness_RespawnCarriesNone_ChassisSwapPreservesSighting()
+        {
+            var ring = new SpectatorRing(seed: 303);
+            float outX = ring.SafeCenterX + ring.SafeRadius + 180f;
+            float outZ = ring.SafeCenterZ;
+            const float dt = 1f / 60f;
+            var outContacts = new[] { new RingContact(0, outX, outZ, Alive: true, Y: 2f) };
+
+            for (int t = 0; t < 120; t++)
+            {
+                ring.UpdateClearance(outContacts, dt, static (_, _) => false);
+            }
+            ring.ReportBroadcastSighting(0, outX, 2f, outZ);
+            ring.UpdateClearance(outContacts, dt, static (_, _) => false);
+            Assert.True(ring.TryGetContenderAwareness(0, out _, out _, out _, out _));
+            Assert.True(ring.CountClearedFor(0) >= 1);
+
+            // Death clears awareness, aggro, and Cleared spectators
+            var deadContacts = new[] { new RingContact(0, outX, outZ, Alive: false, Y: 2f) };
+            ring.UpdateClearance(deadContacts, dt, static (_, _) => false);
+            Assert.False(ring.TryGetContenderAwareness(0, out _, out _, out _, out _));
+            Assert.Equal(0f, ring.GetContenderClearanceAggro(0));
+            Assert.Equal(0, ring.CountClearedFor(0));
+
+            // Respawn inside safe ring carries no old sighting
+            var respawnInside = new[] { new RingContact(0, ring.SafeCenterX, ring.SafeCenterZ, Alive: true, Y: 2f) };
+            ring.UpdateClearance(respawnInside, dt, static (_, _) => false);
+            Assert.False(ring.TryGetContenderAwareness(0, out _, out _, out _, out _));
+            Assert.Equal(0, ring.CountClearedFor(0));
+
+            // Chassis swap outside ring in a live ArenaSession preserves awareness/sighting
+            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, enableCameraDrones: false);
+            session.ForceNoSpectatorLosForTest = true;
+            var c0 = session.State.Contenders[0];
+            float sx = session.State.Spectators.SafeCenterX + session.State.Spectators.SafeRadius + 180f;
+            float sz = session.State.Spectators.SafeCenterZ;
+            session.SetContenderPose(0, sx, sz, 0f);
+            session.SetHumanInput(0, new PlayerInput(0f, 0f, sx + 10f, sz, Fire: false, InteractPickup: false, Brake: true));
+            for (int t = 0; t < 120; t++) session.Step();
+            session.State.Spectators.ReportBroadcastSighting(0, sx, c0.Y, sz);
+            session.Step();
+            Assert.True(session.State.Spectators.TryGetContenderAwareness(0, out _, out _, out _, out _));
+
+            c0.Grid.SwapChassis(Catalog.Anvil);
+            session.Step();
+            Assert.True(session.State.Spectators.TryGetContenderAwareness(0, out float kx, out _, out float kz, out _),
+                "Expected chassis swap while outside ring to preserve drone awareness.");
+            Assert.Equal(sx, kx, precision: 1);
+            Assert.Equal(sz, kz, precision: 1);
+        }
+
+        [Fact]
+        public void ArenaSession_DroneSwatBuildsClearanceAggro_AndKilledDronesStopReporting()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableCameraDrones: true);
+
+            session.ForceNoSpectatorLosForTest = true;
+            var c0 = session.State.Contenders[0];
+            session.SetContenderPose(0, session.State.Spectators.SafeCenterX, session.State.Spectators.SafeCenterZ, 0f);
+            session.SetHumanInput(0, new PlayerInput(0f, 0f, c0.X + 20f, c0.Z, Fire: false, InteractPickup: false, Brake: true));
+            session.Step();
+
+            var swarm = session.State.CameraDrones!;
+            var sink = (IOrdnanceTargetSink)session;
+            Span<BroadcastSighting> buf = stackalloc BroadcastSighting[MatchState.ContenderCount];
+
+            // Shoot down 3 tracking drones: each moves immediately to DestroyedPause/SwatSector, aggro reaches 24 >= 20 -> 1 Cleared hunter
+            int killed = 0;
+            for (int i = 0; i < swarm.Count && killed < 3; i++)
+            {
+                if ((CameraDroneLifecycle)swarm.Lifecycle[i] == CameraDroneLifecycle.Tracking)
+                {
+                    Vector3 pos = new(swarm.PosX[i], swarm.PosY[i], swarm.PosZ[i]);
+                    sink.ApplyAirborneTargetImpact(TargetStableIds.ForCameraDrone((ushort)i), pos, Vector3.UnitY, 50f, c0, isSpectatorShooter: false, shooterEntityId: 0);
+                    Assert.Equal((byte)CameraDroneLifecycle.DestroyedPause, swarm.Lifecycle[i]);
+                    Assert.Equal((byte)CameraDroneTargetKind.SwatSector, swarm.TargetKind[i]);
+                    Assert.Equal(-1, swarm.TargetIndex[i]);
+                    killed++;
+                }
+            }
+            Assert.Equal(3, killed);
+            Assert.True(session.State.Spectators.GetContenderClearanceAggro(0) >= SpectatorRing.ClearanceAggroThreshold);
+            session.Step();
+            Assert.True(session.State.Spectators.CountClearedFor(0) >= 1,
+                "Expected drone swatting inside ring to assign Cleared hunter via sky-incident awareness.");
+
+            // Isolate swarm to check killed drones and their Reentry SwatSector replacements do not emit contender sightings
+            for (int i = 0; i < swarm.Count; i++)
+            {
+                if ((CameraDroneLifecycle)swarm.Lifecycle[i] != CameraDroneLifecycle.DestroyedPause)
+                {
+                    swarm.Lifecycle[i] = (byte)CameraDroneLifecycle.Patrol;
+                    swarm.TargetKind[i] = (byte)CameraDroneTargetKind.PatrolRing;
+                    swarm.TargetIndex[i] = -1;
+                }
+            }
+            for (int t = 0; t < 60; t++)
+            {
+                swarm.Step(1f / 60f, session.State, session.State.Terrain.MapHalfExtent);
+                // Keep non-swat drones in Patrol so only the 3 killed->Reentry SwatSector drones are non-Patrol
+                for (int i = 0; i < swarm.Count; i++)
+                {
+                    if ((CameraDroneTargetKind)swarm.TargetKind[i] != CameraDroneTargetKind.SwatSector)
+                    {
+                        swarm.Lifecycle[i] = (byte)CameraDroneLifecycle.Patrol;
+                        swarm.TargetKind[i] = (byte)CameraDroneTargetKind.PatrolRing;
+                        swarm.TargetIndex[i] = -1;
+                    }
+                }
+                if (swarm.LastStepWasReassignTick)
+                {
+                    Assert.Equal(0, swarm.CollectSightings(session.State, static (_, _, _, _, _, _) => true, buf));
+                }
+            }
         }
     }
 }
