@@ -255,6 +255,31 @@ namespace RustToDust.Core
                 ? _awarenessByContender[contenderId].ClearanceAggro
                 : 0f;
 
+        public bool TryGetContenderAwareness(
+            int contenderId,
+            out float lastKnownX,
+            out float lastKnownY,
+            out float lastKnownZ,
+            out float timeSinceSeen)
+        {
+            if ((uint)contenderId < (uint)_awarenessByContender.Length &&
+                _awarenessByContender[contenderId].HasKnownPos)
+            {
+                ref readonly var aw = ref _awarenessByContender[contenderId];
+                lastKnownX = aw.LastKnownX;
+                lastKnownY = aw.LastKnownY;
+                lastKnownZ = aw.LastKnownZ;
+                timeSinceSeen = aw.TimeSinceSeen;
+                return true;
+            }
+
+            lastKnownX = 0f;
+            lastKnownY = 0f;
+            lastKnownZ = 0f;
+            timeSinceSeen = float.PositiveInfinity;
+            return false;
+        }
+
         public float GetContenderClearanceRatio(int contenderId) =>
             Math.Clamp(GetContenderClearanceAggro(contenderId) / ClearanceDisplayScale, 0f, 1f);
 
@@ -303,6 +328,21 @@ namespace RustToDust.Core
                 aw.LastKnownZ = droneZ;
                 aw.TimeSinceSeen = 0f;
             }
+        }
+
+        public void ReportBroadcastSighting(int contenderId, float x, float y, float z)
+        {
+            if ((uint)contenderId >= (uint)_awarenessByContender.Length)
+            {
+                return;
+            }
+
+            ref var aw = ref _awarenessByContender[contenderId];
+            aw.HasKnownPos = true;
+            aw.LastKnownX = x;
+            aw.LastKnownY = y;
+            aw.LastKnownZ = z;
+            aw.TimeSinceSeen = 0f;
         }
 
         public void UpdateSafeRadius(float matchTime)
@@ -698,7 +738,7 @@ namespace RustToDust.Core
             spec.TimeSinceLastSeen = TargetMemoryDuration + 1f;
         }
 
-        private static void UpdateWatcherTracking(
+        private void UpdateWatcherTracking(
             SpectatorState spec,
             in RingContact contact,
             float dt,
@@ -716,6 +756,17 @@ namespace RustToDust.Core
             {
                 spec.HasTargetLos = false;
                 spec.TimeSinceLastSeen += dt;
+                if ((uint)contact.Id < (uint)_awarenessByContender.Length)
+                {
+                    ref readonly var aw = ref _awarenessByContender[contact.Id];
+                    if (aw.HasKnownPos && aw.TimeSinceSeen < spec.TimeSinceLastSeen)
+                    {
+                        spec.LastKnownTargetX = aw.LastKnownX;
+                        spec.LastKnownTargetY = aw.LastKnownY;
+                        spec.LastKnownTargetZ = aw.LastKnownZ;
+                        spec.TimeSinceLastSeen = aw.TimeSinceSeen;
+                    }
+                }
             }
         }
 

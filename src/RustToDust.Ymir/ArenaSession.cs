@@ -100,6 +100,7 @@ namespace RustToDust.Ymir
         private readonly List<FloodlightStateEvent> _floodlightEventsScratch = new(8);
         private readonly List<DroneDestroyedNotice> _droneDestroyedScratch = new(8);
         private readonly List<OrdnanceNetEvent> _ordnanceNetScratch = new(64);
+        private readonly Func<float, float, float, float, float, float, bool> _hasLineOfSightFunc;
         private long _forwardedPodEventId;
         private bool _detectionMemoriesDirty;
         private float _lastDetectionSensorRange = -1f;
@@ -124,6 +125,7 @@ namespace RustToDust.Ymir
             RecordStepEvents = recordStepEvents;
             _enableParallelAi = enableParallelAi;
             _sessionSeed = seed;
+            _hasLineOfSightFunc = HasLineOfSight;
             _spectatorBrainFactory = spectatorBrainFactory ?? (s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
             State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize, initialScars, enableCameraDrones, cameraDroneCount);
             Ordnance = new OrdnanceRuntime(this);
@@ -242,6 +244,7 @@ namespace RustToDust.Ymir
         public Box3DPhysicsTileSync TileSync => _tileSync;
         public bool EnableNetworkPvs { get; set; } = true;
         public bool RecordStepEvents { get; set; } = true;
+        public bool ForceNoSpectatorLosForTest { get; set; }
 
         public void SetBotBrain(int contenderId, IBotBrain brain)
         {
@@ -1205,7 +1208,7 @@ namespace RustToDust.Ymir
                 StepThermalAndCooldowns();
                 ProcessWeapons();
                 UpdateIncomingMissileWarnings();
-                State.CameraDrones?.Step(FixedDt, State, State.Terrain.MapHalfExtent);
+                StepCameraDronesAndCollectSightings();
                 FlushPodEventsToStepEvents();
                 MatchRules.UpdateMatchOutcome(State);
                 return;
@@ -1237,7 +1240,7 @@ namespace RustToDust.Ymir
             ProcessWeapons();
             UpdateIncomingMissileWarnings();
             long t7 = Stopwatch.GetTimestamp();
-            State.CameraDrones?.Step(FixedDt, State, State.Terrain.MapHalfExtent);
+            StepCameraDronesAndCollectSightings();
             long t8 = Stopwatch.GetTimestamp();
             FlushPodEventsToStepEvents();
             MatchRules.UpdateMatchOutcome(State);
@@ -2074,6 +2077,29 @@ namespace RustToDust.Ymir
             }
         }
 
+        private void StepCameraDronesAndCollectSightings()
+        {
+            var drones = State.CameraDrones;
+            if (drones is null)
+            {
+                return;
+            }
+
+            drones.Step(FixedDt, State, State.Terrain.MapHalfExtent);
+            if (!drones.LastStepWasReassignTick || State.Contenders.Count == 0)
+            {
+                return;
+            }
+
+            Span<BroadcastSighting> sightings = stackalloc BroadcastSighting[State.Contenders.Count];
+            int count = drones.CollectSightings(State, _hasLineOfSightFunc, sightings);
+            for (int i = 0; i < count; i++)
+            {
+                ref readonly var s = ref sightings[i];
+                State.Spectators.ReportBroadcastSighting(s.ContenderId, s.X, s.Y, s.Z);
+            }
+        }
+
         private void UpdateRingClearance()
         {
             Span<RingContact> contacts = stackalloc RingContact[State.Contenders.Count];
@@ -2115,6 +2141,10 @@ namespace RustToDust.Ymir
 
         private bool HasSpectatorLos(SpectatorState spec, RingContact target)
         {
+            if (ForceNoSpectatorLosForTest)
+            {
+                return false;
+            }
             float dx = target.X - spec.X;
             float dz = target.Z - spec.Z;
             if (dx * dx + dz * dz > 550f * 550f)
