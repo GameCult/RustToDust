@@ -16,7 +16,7 @@ namespace RustToDust.Net
 {
     public sealed class ServerMatchHost : IDisposable
     {
-        public const ushort ProtocolVersion = 8;
+        public const ushort ProtocolVersion = 9;
         public const long IdleTimeoutMs = 5000;
         public const int DroneNearLiveCount = 36;
         public const int DroneFarMinChunkCount = 4;
@@ -2606,6 +2606,8 @@ namespace RustToDust.Net
                 ContenderSquadIds = squadIds,
                 SimTime = _session.State.Time,
                 SafeRadius = _session.State.Spectators.SafeRadius,
+                FinalRingCenterX = _session.State.Spectators.FinalCenterX,
+                FinalRingCenterZ = _session.State.Spectators.FinalCenterZ,
                 Phase = (byte)(_session.State.Phase == MatchPhase.Completed ? 1 : _session.State.Phase == MatchPhase.Lobby ? 2 : 0),
                 WinnerContenderId = _session.State.WinnerContenderId,
                 ConnectedHumans = ConnectedHumanCount,

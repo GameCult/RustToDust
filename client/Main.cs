@@ -3712,14 +3712,16 @@ public partial class Main : Node3D
         else if (p.WaitingForRespawn)
         {
             _dropReticleMesh.Visible = false;
+            float scx = Session.ViewState.Spectators.SafeCenterX;
+            float scz = Session.ViewState.Spectators.SafeCenterZ;
             float orbitRadius = MathF.Min(Session.ViewState.Spectators.SafeRadius * 0.45f, 165f);
             float orbitAngle = _elapsedSeconds * 0.14f + _cameraYaw;
-            float ox = MathF.Cos(orbitAngle) * orbitRadius;
-            float oz = MathF.Sin(orbitAngle) * orbitRadius;
+            float ox = scx + MathF.Cos(orbitAngle) * orbitRadius;
+            float oz = scz + MathF.Sin(orbitAngle) * orbitRadius;
             float oy = Session.ViewState.Terrain.SampleHeight(ox, oz) + 75f;
             camPos = new Vector3(ox, MathF.Max(oy, 110f), oz);
-            float centerY = Session.ViewState.Terrain.SampleHeight(0f, 0f) + 12f;
-            lookDir = (new Vector3(0f, centerY, 0f) - camPos).Normalized();
+            float centerY = Session.ViewState.Terrain.SampleHeight(scx, scz) + 12f;
+            lookDir = (new Vector3(scx, centerY, scz) - camPos).Normalized();
         }
         else
         {

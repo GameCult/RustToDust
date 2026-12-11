@@ -1776,8 +1776,7 @@ public partial class Hud : CanvasLayer
         y += 18f;
 
         // Safe ring & unified Imperial clearance/aggro status (boundary exit OR camera swatting)
-        float distCenter = MathF.Sqrt(player.X * player.X + player.Z * player.Z);
-        float outside = distCenter - state.Spectators.SafeRadius;
+        float outside = state.Spectators.SignedOutsideDistance(player.X, player.Z);
         int cleared = state.Spectators.CountClearedFor(player.Id);
         int provoked = state.Spectators.CountProvokedFor(player.Id);
         float clearanceRatio = state.Spectators.GetContenderClearanceRatio(player.Id);
@@ -2062,7 +2061,7 @@ public partial class Hud : CanvasLayer
         }
 
         // Safe Circle clipped strictly to radar disc
-        Vector2 safeCenter = ToRadarPoint(center, scale, 0f, 0f, cameraYaw, playerX, playerZ, radarMode);
+        Vector2 safeCenter = ToRadarPoint(center, scale, state.Spectators.SafeCenterX, state.Spectators.SafeCenterZ, cameraYaw, playerX, playerZ, radarMode);
         float safePx = state.Spectators.SafeRadius * scale;
         var clipKind = TacticalRadarMath.TryClipCircleToDisc(
             new System.Numerics.Vector2(center.X, center.Y),

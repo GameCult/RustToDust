@@ -1290,6 +1290,7 @@ namespace RustToDust.Net
             _lastKeepaliveUtcMs = _manualClockUtcMs >= 0
                 ? _manualClockUtcMs
                 : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _viewState.Spectators.SetReplicatedFinalCenter(dto.FinalRingCenterX, dto.FinalRingCenterZ);
             _viewState.Spectators.SetReplicatedSafeRadius(dto.SafeRadius);
             _viewState.OrbitalDrop.ApplyReplicatedWaveState(
                 dto.CurrentWaveIndex,

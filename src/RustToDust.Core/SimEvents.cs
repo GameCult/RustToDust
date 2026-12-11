@@ -366,6 +366,8 @@ namespace RustToDust.Core
         [Key(18)] public byte[]? PersistentScars { get; set; }
         [Key(19)] public WeatherState? Weather { get; set; }
         [Key(20)] public byte[]? InitialDroneSwarmBlob { get; set; }
+        [Key(21)] public float FinalRingCenterX { get; set; }
+        [Key(22)] public float FinalRingCenterZ { get; set; }
     }
 
     [MessagePackObject]
@@ -449,7 +451,7 @@ namespace RustToDust.Core
     [MessagePackObject]
     public sealed class JoinReqMsg : ISchemaWireMessage
     {
-        public const string CurrentClientVersion = "rtd-12a";
+        public const string CurrentClientVersion = "rtd-13a";
 
         [Key(0)] public string Callsign { get; set; } = string.Empty;
         [Key(1)] public Guid ReconnectToken { get; set; }

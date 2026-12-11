@@ -387,8 +387,7 @@ public sealed class KillShotCamController
         }
 
         // 2. Inside safe ring margin (SafeRadius - 12m)
-        float distFromCenter = MathF.Sqrt(local.X * local.X + local.Z * local.Z);
-        if (distFromCenter > state.Spectators.SafeRadius - SafeRingMarginMeters)
+        if (state.Spectators.SignedOutsideDistance(local.X, local.Z) > -SafeRingMarginMeters)
         {
             return false;
         }
