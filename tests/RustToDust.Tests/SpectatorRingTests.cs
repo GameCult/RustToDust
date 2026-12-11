@@ -15,26 +15,26 @@ namespace RustToDust.Tests
             Assert.Equal(56, ring.Spectators.Count);
 
             // Inside safe circle -> 0 cleared
-            ring.UpdateClearance(new[] { new RingContact(0, r - 20f, 0f, true) });
+            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX + r - 20f, ring.SafeCenterZ, true) });
             Assert.Equal(0, ring.CountClearedFor(0));
 
             // Just outside safe circle (+5m) -> 1 cleared
-            ring.UpdateClearance(new[] { new RingContact(0, r + 5f, 0f, true) });
+            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX + r + 5f, ring.SafeCenterZ, true) });
             int clearedNear = ring.CountClearedFor(0);
             Assert.Equal(1, clearedNear);
 
             // Further outside (+30m) -> 1 + floor(30/12) = 3 cleared
-            ring.UpdateClearance(new[] { new RingContact(0, r + 30f, 0f, true) });
+            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX + r + 30f, ring.SafeCenterZ, true) });
             int clearedMid = ring.CountClearedFor(0);
             Assert.True(clearedMid > clearedNear);
 
             // Far outside (+100m) -> capped at 8 cleared
-            ring.UpdateClearance(new[] { new RingContact(0, r + 100f, 0f, true) });
+            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX + r + 100f, ring.SafeCenterZ, true) });
             int clearedFar = ring.CountClearedFor(0);
             Assert.Equal(8, clearedFar);
 
             // Stepping back inside safe circle revokes non-provoked clearance back to 0
-            ring.UpdateClearance(new[] { new RingContact(0, 0f, 0f, true) });
+            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX, ring.SafeCenterZ, true) });
             Assert.Equal(0, ring.CountClearedFor(0));
         }
 
@@ -45,8 +45,8 @@ namespace RustToDust.Tests
             var targetSpec = ring.Spectators[0];
             Assert.Equal(SpectatorStance.Neutral, targetSpec.Stance);
 
-            // Contender 0 is dead center (well inside SafeRadius)
-            var contenders = new[] { new RingContact(0, 0f, 0f, true) };
+            // Contender 0 is at SafeCenter (well inside SafeRadius)
+            var contenders = new[] { new RingContact(0, ring.SafeCenterX, ring.SafeCenterZ, true) };
             ring.UpdateClearance(contenders);
             Assert.Equal(0, ring.CountClearedFor(0));
 
@@ -61,7 +61,7 @@ namespace RustToDust.Tests
             Assert.Equal(1, ring.CountProvokedFor(0));
 
             // Once attacker dies, provocation reverts to Neutral
-            ring.UpdateClearance(new[] { new RingContact(0, 0f, 0f, false) });
+            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX, ring.SafeCenterZ, false) });
             Assert.Equal(SpectatorStance.Neutral, targetSpec.Stance);
             Assert.Null(targetSpec.TargetContenderId);
         }
@@ -115,7 +115,7 @@ namespace RustToDust.Tests
             float outsideR = ring.SafeRadius + 15f;
 
             // Contender 0 steps outside safe circle -> clears at least 1 spectator
-            ring.UpdateClearance(new[] { new RingContact(0, outsideR, 0f, true) });
+            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX + outsideR, ring.SafeCenterZ, true) });
             var clearedSpec = ring.Spectators.FirstOrDefault(s => s.Stance == SpectatorStance.Cleared);
             Assert.NotNull(clearedSpec);
 
@@ -126,7 +126,7 @@ namespace RustToDust.Tests
             Assert.Equal(0, clearedSpec.TargetContenderId);
 
             // Returning inside the safe circle must NOT clear the Provoked lock
-            ring.UpdateClearance(new[] { new RingContact(0, 0f, 0f, true) });
+            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX, ring.SafeCenterZ, true) });
             Assert.Equal(SpectatorStance.Provoked, clearedSpec.Stance);
             Assert.Equal(1, ring.CountProvokedFor(0));
         }

@@ -838,7 +838,7 @@ namespace RustToDust.Tests
             Assert.DoesNotContain(coreRefs, r => string.Equals(r.Name, "RustToDust.ArenaBots", StringComparison.OrdinalIgnoreCase));
 
             // 3. Wire ProtocolVersion lock
-            Assert.Equal((ushort)8, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
 
             // 4. Every source file in RustToDust.ArenaBots must pass BotSourceAuditor with 0 violations
             string repoRoot = FindRepoRoot();
@@ -1030,6 +1030,8 @@ namespace RustToDust.Tests
             var preShrinkCalls = settledPatrons.ToDictionary(p => p.Id, p => session.GetSpectatorDecisionCalls(p.Id));
             var preShrinkAnchorRadius = settledPatrons.ToDictionary(p => p.Id, p => p.NeutralAnchorSafeRadius);
             float preShrinkSafeRadius = session.State.Spectators.SafeRadius;
+            float preCenterX = session.State.Spectators.SafeCenterX;
+            float preCenterZ = session.State.Spectators.SafeCenterZ;
 
             // Simultaneously provoke 4 Tourists so >=4 awake spectators also request heavy replans,
             // proving neutral heavy-token reservation prevents awake-spectator starvation!
@@ -1043,6 +1045,8 @@ namespace RustToDust.Tests
             session.State.Time = SpectatorRing.GraceDuration + 25f;
             session.State.Spectators.UpdateSafeRadius(session.State.Time);
             float postShrinkSafeRadius = session.State.Spectators.SafeRadius;
+            float postCenterX = session.State.Spectators.SafeCenterX;
+            float postCenterZ = session.State.Spectators.SafeCenterZ;
             Assert.True(preShrinkSafeRadius - postShrinkSafeRadius >= 25f,
                 $"Expected >=25m SafeRadius shrink, got {preShrinkSafeRadius:F1}m -> {postShrinkSafeRadius:F1}m");
 
@@ -1062,8 +1066,8 @@ namespace RustToDust.Tests
                 var p = settledPatrons[i];
                 var old = preShrinkPos[p.Id];
                 float moved = MathF.Sqrt((p.X - old.X) * (p.X - old.X) + (p.Z - old.Z) * (p.Z - old.Z));
-                float oldR = MathF.Sqrt(old.X * old.X + old.Z * old.Z);
-                float newR = MathF.Sqrt(p.X * p.X + p.Z * p.Z);
+                float oldR = MathF.Sqrt((old.X - preCenterX) * (old.X - preCenterX) + (old.Z - preCenterZ) * (old.Z - preCenterZ));
+                float newR = MathF.Sqrt((p.X - postCenterX) * (p.X - postCenterX) + (p.Z - postCenterZ) * (p.Z - postCenterZ));
 
                 if (session.GetSpectatorDecisionCalls(p.Id) > preShrinkCalls[p.Id])
                 {
