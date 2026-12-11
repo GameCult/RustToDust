@@ -63,6 +63,7 @@ namespace RustToDust.Ymir
 
         private readonly IBotBrain?[] _botBrains = new IBotBrain?[MatchState.ContenderCount];
         private readonly BotSlotTelemetry[] _botTelemetry = new BotSlotTelemetry[MatchState.ContenderCount];
+        private readonly ReinforcementRequest[] _reinforcementScratch = new ReinforcementRequest[MatchState.ContenderCount];
         private readonly BotWorldQueryAdapter[] _worldQueries = new BotWorldQueryAdapter[MatchState.ContenderCount];
         private readonly BotObservationScratch[] _botObsScratch = new BotObservationScratch[MatchState.ContenderCount];
         private readonly DropLosCacheEntry[][] _botDropLosCache = new DropLosCacheEntry[MatchState.ContenderCount][];
@@ -712,14 +713,30 @@ namespace RustToDust.Ymir
             spec.X = x;
             spec.Z = z;
             if (yaw.HasValue) spec.Yaw = yaw.Value;
+            ResetSpectatorSlotRuntime(index, spec, previousSpectatorId: spectatorId, recreateBrain: false);
+        }
 
-            if (_spectatorBodies.TryGetValue(spectatorId, out var oldHandle))
+        private void ResetSpectatorSlotRuntime(int index, SpectatorState spec, int previousSpectatorId, bool recreateBrain)
+        {
+            if (_spectatorBodies.TryGetValue(previousSpectatorId, out var oldHandle))
             {
                 _world.RemoveBody(oldHandle);
-                _spectatorBodies.Remove(spectatorId);
+                _spectatorBodies.Remove(previousSpectatorId);
             }
-            _spectatorWalkers.Remove(spectatorId);
-            _sleepingSpectatorWalkers.Remove(spectatorId);
+            _spectatorWalkers.Remove(previousSpectatorId);
+            _sleepingSpectatorWalkers.Remove(previousSpectatorId);
+            if (previousSpectatorId != spec.Id)
+            {
+                _entityByStableId.Remove(SpectatorStableIdBase + (ulong)previousSpectatorId);
+                if (_spectatorBodies.TryGetValue(spec.Id, out var dupHandle))
+                {
+                    _world.RemoveBody(dupHandle);
+                    _spectatorBodies.Remove(spec.Id);
+                }
+                _spectatorWalkers.Remove(spec.Id);
+                _sleepingSpectatorWalkers.Remove(spec.Id);
+            }
+
             if ((uint)index < (uint)_specAiSleeping.Length)
             {
                 _specAiSleeping[index] = false;
@@ -727,6 +744,12 @@ namespace RustToDust.Ymir
                 _specPendingRingReplan[index] = false;
                 _specLastEvalTick[index] = 0;
                 _specSleepSafeRadius[index] = State.Spectators.SafeRadius;
+                _specPrevStance[index] = spec.Stance;
+                if (recreateBrain)
+                {
+                    _specDecisionCalls[index] = 0;
+                    _specBrains[index] = _spectatorBrainFactory(spec);
+                }
                 _specBrains[index].Reset(_sessionSeed, spec.Id, 250, State.MapKind);
             }
             spec.HasNeutralAnchor = false;
@@ -2110,6 +2133,12 @@ namespace RustToDust.Ymir
             }
             State.Spectators.UpdateClearance(contacts, FixedDt, HasSpectatorLos);
 
+            int reqCount = State.Spectators.StepEscalation(FixedDt, contacts, _reinforcementScratch);
+            for (int i = 0; i < reqCount; i++)
+            {
+                MaterializeReinforcement(in _reinforcementScratch[i]);
+            }
+
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
                 var s = State.Spectators.Spectators[i];
@@ -2136,6 +2165,149 @@ namespace RustToDust.Ymir
                 {
                     s.BroadcastWakeupEmitted = false;
                 }
+            }
+        }
+
+        private void MaterializeReinforcement(in ReinforcementRequest req)
+        {
+            if ((uint)req.ContenderId >= (uint)State.Contenders.Count ||
+                (uint)req.SlotIndex >= (uint)State.Spectators.Spectators.Count)
+            {
+                return;
+            }
+
+            var ring = State.Spectators;
+            var contender = State.Contenders[req.ContenderId];
+            int newId = ring.AllocateNextSpectatorId();
+            int serial = newId - 1000;
+
+            ulong hash = unchecked((ulong)(uint)State.Seed * 0x9E3779B97F4A7C15UL)
+                       ^ unchecked((ulong)(uint)serial * 0xBF58476D1CE4E5B9UL);
+            hash = (hash ^ (hash >> 30)) * 0xBF58476D1CE4E5B9UL;
+            hash = (hash ^ (hash >> 27)) * 0x94D049BB133111EBUL;
+            hash ^= hash >> 31;
+            float ringOffset = 25f + (float)((hash & 0xFFFFFFUL) / (double)0x1000000UL) * 50f;
+
+            float baseAngle = MathF.Atan2(contender.Z - ring.SafeCenterZ, contender.X - ring.SafeCenterX);
+            float perimeterR = ring.SafeRadius + ringOffset;
+            var mobility = req.Chassis.Mobility;
+
+            const float minContenderClearanceSq = 80f * 80f;
+            const int halfSteps = 36;
+            const float stepRad = MathF.Tau / 72f;
+
+            bool foundFull = false;
+            bool foundPassable = false;
+            float chosenAngle = baseAngle;
+            float chosenX = ring.SafeCenterX + MathF.Cos(baseAngle) * perimeterR;
+            float chosenZ = ring.SafeCenterZ + MathF.Sin(baseAngle) * perimeterR;
+            float fallbackX = chosenX;
+            float fallbackZ = chosenZ;
+            float fallbackAngle = baseAngle;
+
+            for (int s = 0; s <= halfSteps && !foundFull; s++)
+            {
+                int dirCount = s == 0 || s == halfSteps ? 1 : 2;
+                for (int d = 0; d < dirCount; d++)
+                {
+                    float ang = baseAngle + (d == 0 ? s : -s) * stepRad;
+                    float cx = ring.SafeCenterX + MathF.Cos(ang) * perimeterR;
+                    float cz = ring.SafeCenterZ + MathF.Sin(ang) * perimeterR;
+                    if (!Core.Navigation.GroundTraversal.IsPassable(State, cx, cz, mobility))
+                    {
+                        continue;
+                    }
+
+                    if (!foundPassable)
+                    {
+                        foundPassable = true;
+                        fallbackX = cx;
+                        fallbackZ = cz;
+                        fallbackAngle = ang;
+                    }
+
+                    bool clearOfAllContenders = true;
+                    for (int cIdx = 0; cIdx < State.Contenders.Count; cIdx++)
+                    {
+                        var c = State.Contenders[cIdx];
+                        if (!c.IsGroundedActive)
+                        {
+                            continue;
+                        }
+                        float dx = cx - c.X;
+                        float dz = cz - c.Z;
+                        if (dx * dx + dz * dz < minContenderClearanceSq)
+                        {
+                            clearOfAllContenders = false;
+                            break;
+                        }
+                    }
+
+                    if (clearOfAllContenders)
+                    {
+                        foundFull = true;
+                        chosenX = cx;
+                        chosenZ = cz;
+                        chosenAngle = ang;
+                        break;
+                    }
+                }
+            }
+
+            if (!foundFull)
+            {
+                if (foundPassable)
+                {
+                    chosenX = fallbackX;
+                    chosenZ = fallbackZ;
+                    chosenAngle = fallbackAngle;
+                }
+                else
+                {
+                    float bound = MathF.Max(20f, State.Terrain.MapHalfExtent - 4f);
+                    chosenX = Math.Clamp(chosenX, -bound, bound);
+                    chosenZ = Math.Clamp(chosenZ, -bound, bound);
+                }
+            }
+
+            var fresh = SpectatorLoadouts.CreateSpectatorState(
+                newId,
+                req.GearTier,
+                req.Chassis,
+                chosenAngle,
+                ringOffset,
+                State.Seed,
+                serial);
+            fresh.X = chosenX;
+            fresh.Z = chosenZ;
+            fresh.Yaw = MathF.Atan2(contender.X - chosenX, contender.Z - chosenZ);
+            fresh.Stance = SpectatorStance.Cleared;
+            fresh.TargetContenderId = req.ContenderId;
+
+            int oldId = ring.Spectators[req.SlotIndex].Id;
+            ring.ReplaceSlot(req.SlotIndex, fresh);
+            ResetSpectatorSlotRuntime(req.SlotIndex, fresh, previousSpectatorId: oldId, recreateBrain: true);
+
+            if (RecordStepEvents)
+            {
+                var moduleIds = new string[fresh.Grid.Mounted.Count];
+                for (int m = 0; m < fresh.Grid.Mounted.Count; m++)
+                {
+                    moduleIds[m] = fresh.Grid.Mounted[m].Spec.Id;
+                }
+                _stepEvents.Add(new SpectatorReinforcedEvent
+                {
+                    SpectatorId = fresh.Id,
+                    SlotIndex = req.SlotIndex,
+                    Tier = (byte)fresh.Tier,
+                    ChassisId = fresh.Grid.Spec.Id,
+                    ModuleIds = moduleIds,
+                    X = fresh.X,
+                    Y = fresh.Y,
+                    Z = fresh.Z,
+                    Yaw = fresh.Yaw,
+                    TargetContenderId = req.ContenderId
+                });
             }
         }
 
