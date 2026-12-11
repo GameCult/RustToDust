@@ -18,23 +18,28 @@ namespace RustToDust.Tests
             ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX + r - 20f, ring.SafeCenterZ, true) });
             Assert.Equal(0, ring.CountClearedFor(0));
 
-            // Just outside safe circle (+5m) -> 1 cleared
-            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX + r + 5f, ring.SafeCenterZ, true) });
+            // Just outside safe circle (+5m) -> 1 cleared immediately
+            var nearContacts = new[] { new RingContact(0, ring.SafeCenterX + r + 5f, ring.SafeCenterZ, true) };
+            ring.UpdateClearance(nearContacts);
             int clearedNear = ring.CountClearedFor(0);
             Assert.Equal(1, clearedNear);
 
-            // Further outside (+30m) -> 1 + floor(30/12) = 3 cleared
-            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX + r + 30f, ring.SafeCenterZ, true) });
-            int clearedMid = ring.CountClearedFor(0);
-            Assert.True(clearedMid > clearedNear);
-
-            // Far outside (+100m) -> capped at 8 cleared
-            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX + r + 100f, ring.SafeCenterZ, true) });
+            // Sustained stay outside (+100m) grows aggro monotonically past 8 hunters (no fixed 8-hunter cap)
+            var farContacts = new[] { new RingContact(0, ring.SafeCenterX + r + 100f, ring.SafeCenterZ, true) };
+            for (int t = 0; t < 60 * 12; t++)
+            {
+                ring.UpdateClearance(farContacts, 1f / 60f, static (_, _) => true);
+            }
             int clearedFar = ring.CountClearedFor(0);
-            Assert.Equal(8, clearedFar);
+            Assert.True(clearedFar > 8, $"Expected > 8 cleared hunters without fixed cap, got {clearedFar}.");
 
-            // Stepping back inside safe circle revokes non-provoked clearance back to 0
-            ring.UpdateClearance(new[] { new RingContact(0, ring.SafeCenterX, ring.SafeCenterZ, true) });
+            // Stepping back inside safe circle revokes non-provoked clearance once aggro decays below threshold
+            var insideContacts = new[] { new RingContact(0, ring.SafeCenterX, ring.SafeCenterZ, true) };
+            for (int t = 0; t < 60 * 240 && ring.GetContenderClearanceAggro(0) >= SpectatorRing.ClearanceAggroThreshold; t++)
+            {
+                ring.UpdateClearance(insideContacts, 1f / 60f, static (_, _) => true);
+            }
+            ring.UpdateClearance(insideContacts, 1f / 60f, static (_, _) => true);
             Assert.Equal(0, ring.CountClearedFor(0));
         }
 
