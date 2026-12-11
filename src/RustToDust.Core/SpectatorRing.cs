@@ -185,13 +185,19 @@ namespace RustToDust.Core
             int count = DefaultSpectatorCount,
             float initialRadius = InitialRadius,
             float minRadius = MinRadius,
-            float arenaHalfExtent = TerrainField.HalfExtent)
+            float arenaHalfExtent = TerrainField.HalfExtent,
+            float finalCenterX = 0f,
+            float finalCenterZ = 0f)
         {
             var rng = new Random(seed);
             StartRadius = initialRadius;
             EndRadius = minRadius;
             ArenaHalfExtent = arenaHalfExtent;
+            FinalCenterX = finalCenterX;
+            FinalCenterZ = finalCenterZ;
             SafeRadius = StartRadius;
+            SafeCenterX = 0f;
+            SafeCenterZ = 0f;
             for (int i = 0; i < _awarenessByContender.Length; i++)
             {
                 _awarenessByContender[i].TimeSinceSeen = TargetMemoryDuration + 1f;
@@ -202,10 +208,47 @@ namespace RustToDust.Core
         public float StartRadius { get; }
         public float EndRadius { get; }
         public float ArenaHalfExtent { get; }
+        public float FinalCenterX { get; private set; }
+        public float FinalCenterZ { get; private set; }
+        public float SafeCenterX { get; private set; }
+        public float SafeCenterZ { get; private set; }
         public float SafeRadius { get; private set; }
         public IReadOnlyList<SpectatorState> Spectators => _spectators;
 
-        public void SetReplicatedSafeRadius(float radius) => SafeRadius = radius;
+        public void SetReplicatedFinalCenter(float x, float z)
+        {
+            FinalCenterX = x;
+            FinalCenterZ = z;
+            (SafeCenterX, SafeCenterZ) = CenterAtRadius(SafeRadius);
+        }
+
+        public void SetReplicatedSafeRadius(float radius)
+        {
+            SafeRadius = radius;
+            (SafeCenterX, SafeCenterZ) = CenterAtRadius(SafeRadius);
+        }
+
+        public (float X, float Z) CenterAtRadius(float radius)
+        {
+            float span = StartRadius - EndRadius;
+            if (span <= 1e-4f)
+            {
+                return (FinalCenterX, FinalCenterZ);
+            }
+            float s = Math.Clamp((radius - EndRadius) / span, 0f, 1f);
+            float k = 1f - s;
+            return (FinalCenterX * k, FinalCenterZ * k);
+        }
+
+        public float SignedOutsideDistance(float x, float z)
+        {
+            float dx = x - SafeCenterX;
+            float dz = z - SafeCenterZ;
+            return MathF.Sqrt(dx * dx + dz * dz) - SafeRadius;
+        }
+
+        public float OutsideDistance(float x, float z) =>
+            MathF.Max(0f, SignedOutsideDistance(x, z));
 
         public float GetContenderClearanceAggro(int contenderId) =>
             (uint)contenderId < (uint)_awarenessByContender.Length
@@ -267,11 +310,13 @@ namespace RustToDust.Core
             if (matchTime <= GraceDuration)
             {
                 SafeRadius = StartRadius;
+                (SafeCenterX, SafeCenterZ) = CenterAtRadius(SafeRadius);
                 return;
             }
 
             float t = Math.Clamp((matchTime - GraceDuration) / ShrinkDuration, 0f, 1f);
             SafeRadius = StartRadius + (EndRadius - StartRadius) * t;
+            (SafeCenterX, SafeCenterZ) = CenterAtRadius(SafeRadius);
         }
 
         public void UpdateClearance(ReadOnlySpan<RingContact> contenders) =>
@@ -627,11 +672,8 @@ namespace RustToDust.Core
             return false;
         }
 
-        private float ComputeOutsideDist(in RingContact contact)
-        {
-            float distFromCenter = MathF.Sqrt(contact.X * contact.X + contact.Z * contact.Z);
-            return MathF.Max(0f, distFromCenter - SafeRadius);
-        }
+        private float ComputeOutsideDist(in RingContact contact) =>
+            OutsideDistance(contact.X, contact.Z);
 
         private float ComputeClearancePressure(in RingContact contact)
         {
@@ -770,7 +812,7 @@ namespace RustToDust.Core
         public (float X, float Z) GetPerimeterSlot(SpectatorState spec)
         {
             float r = SafeRadius + spec.RingOffset;
-            return (MathF.Cos(spec.RingAngle) * r, MathF.Sin(spec.RingAngle) * r);
+            return (SafeCenterX + MathF.Cos(spec.RingAngle) * r, SafeCenterZ + MathF.Sin(spec.RingAngle) * r);
         }
 
         public int CountClearedFor(int contenderId)
@@ -906,7 +948,7 @@ namespace RustToDust.Core
                 spec.X = px;
                 spec.Y = spec.Grid.Spec.HalfHeight + 0.1f;
                 spec.Z = pz;
-                spec.Yaw = MathF.Atan2(-px, -pz);
+                spec.Yaw = MathF.Atan2(SafeCenterX - px, SafeCenterZ - pz);
                 var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, spec.Yaw);
                 spec.CurrRotX = q.X;
                 spec.CurrRotY = q.Y;

@@ -242,6 +242,8 @@ namespace RustToDust.Core
 
         private void InitializeSwarm(MatchState state)
         {
+            float safeCenterX = state.Spectators.SafeCenterX;
+            float safeCenterZ = state.Spectators.SafeCenterZ;
             float safeR = MathF.Max(120f, state.Spectators.SafeRadius * 0.88f);
             float mapLimit = MathF.Max(160f, state.Terrain.MapHalfExtent - 35f);
             float spawnMaxR = MathF.Min(safeR, mapLimit);
@@ -252,8 +254,8 @@ namespace RustToDust.Core
                 float frac = (i + 0.5f) / MathF.Max(1, Count);
                 float r = MathF.Pow(frac, 0.68f) * spawnMaxR;
                 float theta = i * goldenAngle + NextFloat01() * 0.25f;
-                float ax = MathF.Cos(theta) * r;
-                float az = MathF.Sin(theta) * r;
+                float ax = safeCenterX + MathF.Cos(theta) * r;
+                float az = safeCenterZ + MathF.Sin(theta) * r;
 
                 float orbR = MinOrbitRadius + NextFloat01() * (MaxOrbitRadius - MinOrbitRadius);
                 float patrolLoopR = 165f + (i % 7) * 22f;
@@ -527,13 +529,17 @@ namespace RustToDust.Core
             else if (tk == CameraDroneTargetKind.PatrolRing)
             {
                 // Keep patrol anchors lazily drifting inside the active safe ring
-                float ar = MathF.Sqrt(AnchorX[i] * AnchorX[i] + AnchorZ[i] * AnchorZ[i]);
+                float safeCenterX = state.Spectators.SafeCenterX;
+                float safeCenterZ = state.Spectators.SafeCenterZ;
+                float dxCenter = AnchorX[i] - safeCenterX;
+                float dzCenter = AnchorZ[i] - safeCenterZ;
+                float ar = MathF.Sqrt(dxCenter * dxCenter + dzCenter * dzCenter);
                 float maxPatrolR = MathF.Min(safeR * 0.85f, clampLim - 40f);
                 if (ar > maxPatrolR && ar > 1e-3f)
                 {
                     float scale = maxPatrolR / ar;
-                    AnchorX[i] *= scale;
-                    AnchorZ[i] *= scale;
+                    AnchorX[i] = safeCenterX + dxCenter * scale;
+                    AnchorZ[i] = safeCenterZ + dzCenter * scale;
                 }
             }
 
@@ -986,6 +992,8 @@ namespace RustToDust.Core
 
             // Pass C: Remaining ~30% drones cruise on PatrolRing
             float patrolR = MathF.Min(state.Spectators.SafeRadius * 0.78f, MathF.Max(140f, mapHalfExtent - 60f));
+            float patrolCenterX = state.Spectators.SafeCenterX;
+            float patrolCenterZ = state.Spectators.SafeCenterZ;
             for (int i = 0; i < Count; i++)
             {
                 if (_droneAssignedFlag[i] != 0) continue;
@@ -997,8 +1005,8 @@ namespace RustToDust.Core
                     TargetIndex[i] = -1;
                     float ang = (i * 2.39996323f) % MathF.Tau;
                     float rad = patrolR * (0.35f + 0.55f * ((i * 37 % 100) * 0.01f));
-                    AnchorX[i] = MathF.Cos(ang) * rad;
-                    AnchorZ[i] = MathF.Sin(ang) * rad;
+                    AnchorX[i] = patrolCenterX + MathF.Cos(ang) * rad;
+                    AnchorZ[i] = patrolCenterZ + MathF.Sin(ang) * rad;
                 }
             }
         }

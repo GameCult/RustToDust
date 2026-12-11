@@ -446,7 +446,7 @@ namespace RustToDust.Tests
         [Fact]
         public void CorePvsReplication_MirrorsThermalLockedBitWithoutExtraBytes()
         {
-            Assert.Equal(8, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(9, ServerMatchHost.ProtocolVersion);
 
             using var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 42, mapKind: ArenaMapKind.Desert);
             using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "ThermalClient");
@@ -658,7 +658,7 @@ namespace RustToDust.Tests
         [Fact]
         public void Anvil_NineMountedModules_CorePvsMirrorsIndex8WeaponLockoutAndEngineSagParity()
         {
-            Assert.Equal(8, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(9, ServerMatchHost.ProtocolVersion);
             Assert.Equal(9, Catalog.Anvil.Hardpoints.Length);
 
             static ModuleSpec DefaultModuleFor(HardpointKind kind) => kind switch

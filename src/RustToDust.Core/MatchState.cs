@@ -726,6 +726,8 @@ namespace RustToDust.Core
                 SionFloodlights = new SionFloodlightDestructionState(
                     SionFloodlightCatalog.CreateSionDefault(Terrain, SionMap.Streets));
                 ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
+                ArenaCoverBoxes = Array.Empty<ArenaBoxSpec>();
+                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed);
                 if (initialScars is not null)
                 {
                     ApplyPersistentScars(initialScars);
@@ -735,8 +737,9 @@ namespace RustToDust.Core
                     SpectatorRing.DefaultSpectatorCount,
                     initialRadius: SionInitialSafeRadius,
                     minRadius: SionMinSafeRadius,
-                    arenaHalfExtent: Terrain.MapHalfExtent);
-                ArenaCoverBoxes = Array.Empty<ArenaBoxSpec>();
+                    arenaHalfExtent: Terrain.MapHalfExtent,
+                    finalCenterX: finalCenterX,
+                    finalCenterZ: finalCenterZ);
                 ArenaBoundaryBoxes = BuildBoundaryBoxes(
                     Terrain.MapHalfExtent + 4f,
                     SionMap.Metadata.MinY - 12f,
@@ -749,15 +752,19 @@ namespace RustToDust.Core
             }
             else
             {
-                Spectators = new SpectatorRing(seed + 101);
                 var rawCover = BuildCoverBoxes();
                 Terrain = TerrainField.Generate((ulong)seed, rawCover);
                 ScarLedger = new ArenaScarLedger($"desert:{seed}");
+                ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
+                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed);
                 if (initialScars is not null)
                 {
                     ApplyPersistentScars(initialScars);
                 }
-                ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
+                Spectators = new SpectatorRing(
+                    seed + 101,
+                    finalCenterX: finalCenterX,
+                    finalCenterZ: finalCenterZ);
                 ArenaBoundaryBoxes = BuildBoundaryBoxes(ArenaHalfExtent, -48f, 72f);
                 SpawnContenders();
                 AssignDefaultSquadIds();

@@ -331,7 +331,9 @@ namespace RustToDust.ArenaBench
                 int lifeTier = c.Alive ? 2 : (c.WaitingForRespawn && canRespawn ? 1 : 0);
                 float coreRatio = c.Grid.MaxCoreHp > 0f ? Math.Clamp(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0f, 1f) : 0f;
                 float armorRatio = c.Grid.TotalArmorRatio();
-                float distSq = c.X * c.X + c.Z * c.Z;
+                float rdx = c.X - state.Spectators.SafeCenterX;
+                float rdz = c.Z - state.Spectators.SafeCenterZ;
+                float distSq = rdx * rdx + rdz * rdz;
                 float elimTime = c.EliminatedAtTime ?? 0f;
 
                 slotOrder.Add(new ContenderSortKey(
@@ -399,7 +401,9 @@ namespace RustToDust.ArenaBench
                             aliveCount++;
                             float core = m.Grid.MaxCoreHp > 0f ? Math.Clamp(m.Grid.CoreHp / m.Grid.MaxCoreHp, 0f, 1f) : 0f;
                             healthSum += core + m.Grid.TotalArmorRatio();
-                            float d2 = m.X * m.X + m.Z * m.Z;
+                            float rdx = m.X - state.Spectators.SafeCenterX;
+                            float rdz = m.Z - state.Spectators.SafeCenterZ;
+                            float d2 = rdx * rdx + rdz * rdz;
                             if (d2 < minDistSq) minDistSq = d2;
                         }
                         else if (m.WaitingForRespawn && canRespawn)
@@ -407,7 +411,9 @@ namespace RustToDust.ArenaBench
                             waitingCount++;
                             float core = m.Grid.MaxCoreHp > 0f ? Math.Clamp(m.Grid.CoreHp / m.Grid.MaxCoreHp, 0f, 1f) : 0f;
                             healthSum += core + m.Grid.TotalArmorRatio();
-                            float d2 = m.X * m.X + m.Z * m.Z;
+                            float rdx = m.X - state.Spectators.SafeCenterX;
+                            float rdz = m.Z - state.Spectators.SafeCenterZ;
+                            float d2 = rdx * rdx + rdz * rdz;
                             if (d2 < minDistSq) minDistSq = d2;
                         }
                         else
