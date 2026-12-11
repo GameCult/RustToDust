@@ -20,26 +20,34 @@ namespace RustToDust.Core.Navigation
         {
             ArgumentNullException.ThrowIfNull(state);
 
-            float bound = state.Terrain.MapHalfExtent - ObstaclePadMeters;
-            if (MathF.Abs(x) > bound || MathF.Abs(z) > bound)
-            {
-                return false;
-            }
-
-            if (state.IsSolidBuildingAtXz(x, z, ObstaclePadMeters))
-            {
-                return false;
-            }
-
-            if (state.IsNearCoverBox(x, z, ObstaclePadMeters))
+            if (!TrySampleTraversableSlope(state, x, z, out float slope))
             {
                 return false;
             }
 
             float maxSlope = MaxSlopeFor(mobility);
-            if (float.IsInfinity(maxSlope))
+            return float.IsInfinity(maxSlope) || slope <= maxSlope;
+        }
+
+        internal static bool TrySampleTraversableSlope(MatchState state, float x, float z, out float slope)
+        {
+            float bound = state.Terrain.MapHalfExtent - ObstaclePadMeters;
+            if (MathF.Abs(x) > bound || MathF.Abs(z) > bound)
             {
-                return true;
+                slope = float.PositiveInfinity;
+                return false;
+            }
+
+            if (state.IsSolidBuildingAtXz(x, z, ObstaclePadMeters))
+            {
+                slope = float.PositiveInfinity;
+                return false;
+            }
+
+            if (state.IsNearCoverBox(x, z, ObstaclePadMeters))
+            {
+                slope = float.PositiveInfinity;
+                return false;
             }
 
             const float halfSpan = StencilSpanMeters * 0.5f;
@@ -50,7 +58,8 @@ namespace RustToDust.Core.Navigation
 
             float riseX = (hR - hL) * (1f / StencilSpanMeters);
             float riseZ = (hU - hD) * (1f / StencilSpanMeters);
-            return (riseX * riseX + riseZ * riseZ) <= maxSlope * maxSlope;
+            slope = MathF.Sqrt(riseX * riseX + riseZ * riseZ);
+            return true;
         }
     }
 }

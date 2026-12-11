@@ -228,6 +228,7 @@ namespace RustToDust.Ymir
 
         public static bool PerfEnabled;
         public static double PerfRingMs;
+        public static double PerfNavMs;
         public static double PerfAiMs;
         public static double PerfDriveMs;
         public static double PerfWorldMs;
@@ -744,6 +745,8 @@ namespace RustToDust.Ymir
         public int SleepingSpectatorCount => _sleepingSpectatorWalkers.Count;
         public int LastTickSpectatorHeatSteps { get; private set; }
         public double LastStepBotBrainsMs { get; private set; }
+        public double LastNavRefreshMs { get; private set; }
+        public double MaxNavRefreshMs { get; private set; }
 
         public bool IsSpectatorSleeping(int spectatorId) => _sleepingSpectatorWalkers.Contains(spectatorId);
 
@@ -1187,6 +1190,9 @@ namespace RustToDust.Ymir
             if (!PerfEnabled)
             {
                 UpdateRingClearance();
+                State.Nav.Refresh(State);
+                LastNavRefreshMs = State.Nav.LastRefreshMs;
+                if (LastNavRefreshMs > MaxNavRefreshMs) MaxNavRefreshMs = LastNavRefreshMs;
                 ApplyAllHumanInputs();
                 StepBotBrains();
                 State.OrbitalDrop.Step(FixedDt, QueryDropSurface, OnPodTouchedDown);
@@ -1214,7 +1220,12 @@ namespace RustToDust.Ymir
             double toMs = 1000.0 / Stopwatch.Frequency;
             long t0 = Stopwatch.GetTimestamp();
             UpdateRingClearance();
+            long tNav0 = Stopwatch.GetTimestamp();
+            State.Nav.Refresh(State);
             long t1 = Stopwatch.GetTimestamp();
+            double navRefreshMs = (t1 - tNav0) * toMs;
+            LastNavRefreshMs = navRefreshMs;
+            if (navRefreshMs > MaxNavRefreshMs) MaxNavRefreshMs = navRefreshMs;
             ApplyAllHumanInputs();
             StepBotBrains();
             State.OrbitalDrop.Step(FixedDt, QueryDropSurface, OnPodTouchedDown);
@@ -1242,7 +1253,8 @@ namespace RustToDust.Ymir
             FlushPodEventsToStepEvents();
             MatchRules.UpdateMatchOutcome(State);
 
-            PerfRingMs += (t1 - t0) * toMs;
+            PerfRingMs += (tNav0 - t0) * toMs;
+            PerfNavMs += navRefreshMs;
             PerfAiMs += (t2 - t1) * toMs;
             PerfDriveMs += (t3 - t2) * toMs;
             PerfWorldMs += (t4 - t3) * toMs;
