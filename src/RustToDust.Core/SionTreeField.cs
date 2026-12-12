@@ -418,6 +418,10 @@ namespace RustToDust.Core
             return changed;
         }
 
+        public static bool IsNonTrampleableCollider(in SionTreePlacement t) =>
+            t.TrunkRadiusM >= MinColliderTrunkRadiusM &&
+            (t.IsMonumental || t.TrunkRadiusM >= MonumentalRamResistanceRadiusM);
+
         public WalkerTrampleResult ApplyWalkerTrample(
             float worldX,
             float worldZ,
@@ -616,7 +620,18 @@ namespace RustToDust.Core
             return new WalkerTrampleResult(snapped, cracked, speedRetention);
         }
 
-        public bool BuildTileTrunkCollisionMesh(int tx, int tz, List<Vector3> outVerts, List<int> outIndices)
+        public bool BuildTileTrunkCollisionMesh(int tx, int tz, List<Vector3> outVerts, List<int> outIndices) =>
+            BuildTileTrunkCollisionMeshCore(tx, tz, nonTrampleableOnly: false, outVerts, outIndices);
+
+        public bool BuildTileNonTrampleableTrunkCollisionMesh(int tx, int tz, List<Vector3> outVerts, List<int> outIndices) =>
+            BuildTileTrunkCollisionMeshCore(tx, tz, nonTrampleableOnly: true, outVerts, outIndices);
+
+        private bool BuildTileTrunkCollisionMeshCore(
+            int tx,
+            int tz,
+            bool nonTrampleableOnly,
+            List<Vector3> outVerts,
+            List<int> outIndices)
         {
             outVerts.Clear();
             outIndices.Clear();
@@ -633,6 +648,10 @@ namespace RustToDust.Core
             {
                 ref readonly var t = ref trees[indices[i]];
                 if (t.TrunkRadiusM < MinColliderTrunkRadiusM || GetState(t.TreeId) == SionTreeState.Snapped)
+                {
+                    continue;
+                }
+                if (nonTrampleableOnly && !IsNonTrampleableCollider(in t))
                 {
                     continue;
                 }
