@@ -728,6 +728,7 @@ namespace RustToDust.Core
                     SionFloodlightCatalog.CreateSionDefault(Terrain, SionMap.Streets));
                 ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
                 ArenaCoverBoxes = Array.Empty<ArenaBoxSpec>();
+                Occupancy = StaticOccupancy.BuildOrSharePristine(this);
                 Nav = new NavField(this, buildRingField: false);
                 var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed, Nav);
                 if (initialScars is not null)
@@ -759,6 +760,7 @@ namespace RustToDust.Core
                 Terrain = TerrainField.Generate((ulong)seed, rawCover);
                 ScarLedger = new ArenaScarLedger($"desert:{seed}");
                 ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
+                Occupancy = StaticOccupancy.BuildOrSharePristine(this);
                 Nav = new NavField(this, buildRingField: false);
                 var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed, Nav);
                 if (initialScars is not null)
@@ -1059,6 +1061,7 @@ namespace RustToDust.Core
             SionTrees?.RepairAll();
             SionFloodlights?.RepairAll();
             ScarLedger.Clear();
+            Occupancy.Refresh(this);
             Nav?.MarkAllDirty();
             Nav?.Refresh(this, int.MaxValue);
         }
@@ -1067,6 +1070,7 @@ namespace RustToDust.Core
             SionCity is not null
                 ? SionCity.IsSolidBuildingAtXz(x, z, padding)
                 : (SionMap is not null && SionMap.IsInsideAnyBuildingXz(x, z, padding));
+        public StaticOccupancy Occupancy { get; }
         public NavField Nav { get; }
         public SpectatorRing Spectators { get; }
         public CameraDroneSwarm? CameraDrones { get; }

@@ -8139,15 +8139,7 @@ namespace RustToDust.Ymir
                 {
                     return true;
                 }
-                if (_session.State.IsNearCoverBox(cx, cz, safePad))
-                {
-                    return true;
-                }
-                if (_session.State.IsSolidBuildingAtXz(cx, cz, safePad))
-                {
-                    return true;
-                }
-                return false;
+                return _session.State.Occupancy.IsBlocked(cx, cz, safePad);
             }
 
             private MobilityKind GetObserverMobility() =>

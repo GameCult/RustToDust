@@ -38,13 +38,7 @@ namespace RustToDust.Core.Navigation
                 return false;
             }
 
-            if (state.IsSolidBuildingAtXz(x, z, ObstaclePadMeters))
-            {
-                slope = float.PositiveInfinity;
-                return false;
-            }
-
-            if (state.IsNearCoverBox(x, z, ObstaclePadMeters))
+            if (state.Occupancy.IsBlocked(x, z, ObstaclePadMeters))
             {
                 slope = float.PositiveInfinity;
                 return false;
