@@ -954,31 +954,9 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                         goalX = px;
                         goalZ = pz;
                     }
-                    else if (_tier == SpectatorTier.Exemplar)
-                    {
-                        (goalX, goalZ, _) = BotTacticalQueries.SelectOccludedApproachWaypoint(in obs, focusX, focusZ, lookaheadM: 28f);
-                    }
                     else
                     {
-                        // Flank shoulder toward last-known coordinate
-                        float fdx = focusX - selfX;
-                        float fdz = focusZ - selfZ;
-                        float fLen = MathF.Sqrt(fdx * fdx + fdz * fdz);
-                        if (fLen > 8f)
-                        {
-                            float dirX = fdx / fLen;
-                            float dirZ = fdz / fLen;
-                            float perpX = -dirZ * _strafeSign;
-                            float perpZ = dirX * _strafeSign;
-                            float step = MathF.Min(36f, fLen * 0.65f);
-                            goalX = selfX + (dirX * 0.65f + perpX * 0.76f) * step;
-                            goalZ = selfZ + (dirZ * 0.65f + perpZ * 0.76f) * step;
-                        }
-                        else
-                        {
-                            goalX = ctx.PerimeterSlotX;
-                            goalZ = ctx.PerimeterSlotZ;
-                        }
+                        (goalX, goalZ) = BotTacticalQueries.SelectHunterApproachWaypoint(in obs, focusX, focusZ, lookaheadM: 32f);
                     }
                     _combatGoalX = goalX;
                     _combatGoalZ = goalZ;
@@ -993,7 +971,10 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     float toFocusX = focusX - selfX;
                     float toFocusZ = focusZ - selfZ;
                     float toFocusLen = MathF.Sqrt(toFocusX * toFocusX + toFocusZ * toFocusZ);
-                    if ((focusX != 0f || focusZ != 0f) && toFocusLen > 12f && toFocusLen < 220f)
+                    float maxSearchDist = ctx.Stance == SpectatorStance.Neutral
+                        ? 220f
+                        : MathF.Max(220f, obs.Match.ArenaHalfExtent * 2.0f);
+                    if ((focusX != 0f || focusZ != 0f) && toFocusLen > 12f && toFocusLen < maxSearchDist)
                     {
                         goalX = focusX;
                         goalZ = focusZ;

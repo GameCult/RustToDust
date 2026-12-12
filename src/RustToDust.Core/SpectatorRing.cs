@@ -163,6 +163,7 @@ namespace RustToDust.Core
         public const float BoundaryAggroGainPerSec = 1.6f;
         public const float BoundaryAggroDistGainPerSec = 0.08f;
         public const float ClearanceAggroDecayPerSec = 0.65f;
+        public const float ClearanceAggroProportionalDecayPerSec = 0.25f;
         public const float ClearanceAggroHoldSec = 2.0f;
 
         private struct ContenderAwareness
@@ -431,7 +432,9 @@ namespace RustToDust.Core
                         }
                         else
                         {
-                            aw.ClearanceAggro = MathF.Max(0f, aw.ClearanceAggro - ClearanceAggroDecayPerSec * dt);
+                            float excess = MathF.Max(0f, aw.ClearanceAggro - ClearanceAggroThreshold);
+                            float decay = (ClearanceAggroDecayPerSec + excess * ClearanceAggroProportionalDecayPerSec) * dt;
+                            aw.ClearanceAggro = MathF.Max(0f, aw.ClearanceAggro - decay);
                         }
                     }
                 }
@@ -835,7 +838,7 @@ namespace RustToDust.Core
                 }
 
                 ref var aw = ref _awarenessByContender[contender.Id];
-                if (ComputeClearancePressure(contender) <= 0f)
+                if (ComputeOutsideDist(contender) <= 0f)
                 {
                     aw.ReinforceTimer = 0f;
                     continue;
