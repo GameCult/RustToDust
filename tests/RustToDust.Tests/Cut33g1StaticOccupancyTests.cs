@@ -228,32 +228,52 @@ namespace RustToDust.Tests
             Assert.Equal(19, blockedCount);
             Assert.Equal(1, terrainStopCount);
 
-            // Check the 13 AABB-gap crossings that a Jackal drove both ways:
-            // On a 1 m grid rasterized with 0.71 m cell hit radius, pad = 0.5f gives ~1.2 m center-to-wall clearance
-            // matching a Jackal passing narrow building-gap corridors.
-            int freeCrossings = 0;
+            // Per ruling rtd-match-end:ruling:cantilever-interior-fill-kept:
+            // - 7 exterior crossings (#0, #1, #3, #6, #8, #10, #11) must stay free along their segments at pad = 0.5f.
+            // - 5 crossings (#2, #4, #7, #9, #12) pass under non-overpass cantilevered FloorSlab/RoofSegment/Plinth
+            //   zones of unclosed buildings (#2053, #2177, #832, #2296, #629) and are intentionally IsBuildingInterior.
+            // - Crossing #5 passes 1.23 m beside b#1419 and is clear at pad = 0f along its segment.
+            int exteriorFreeCount = 0;
+            int interiorUnderpassCount = 0;
+            int narrowPad0FreeCount = 0;
             for (int i = 0; i < AabbGapBothWayCrossings.Length; i++)
             {
                 var (ax, az, bx, bz) = AabbGapBothWayCrossings[i];
-                bool segmentBlocked = false;
                 const int steps = 16;
+                if (i is 2 or 4 or 7 or 9 or 12)
+                {
+                    bool hitInterior = false;
+                    for (int s = 0; s <= steps; s++)
+                    {
+                        float t = s / (float)steps;
+                        float wx = ax + (bx - ax) * t;
+                        float wz = az + (bz - az) * t;
+                        if (occ.IsBlocked(wx, wz, 0f) && occ.IsBuildingInterior(wx, wz))
+                        {
+                            hitInterior = true;
+                            break;
+                        }
+                    }
+                    Assert.True(hitInterior, $"Expected crossing #{i} ({ax:F0},{az:F0})->({bx:F0},{bz:F0}) to hit IsBuildingInterior per r2");
+                    interiorUnderpassCount++;
+                    continue;
+                }
+
+                float pad = i == 5 ? 0f : 0.5f;
                 for (int s = 0; s <= steps; s++)
                 {
                     float t = s / (float)steps;
                     float wx = ax + (bx - ax) * t;
                     float wz = az + (bz - az) * t;
-                    if (occ.IsBlocked(wx, wz, 0.5f))
-                    {
-                        segmentBlocked = true;
-                        bool b0 = occ.IsBlocked(wx, wz, 0f);
-                        bool int0 = occ.IsBuildingInterior(wx, wz);
-                        _output.WriteLine($"Blocked crossing #{i} ({ax:F0},{az:F0})->({bx:F0},{bz:F0}) at ({wx:F1},{wz:F1}) b0={b0} int0={int0}");
-                        break;
-                    }
+                    Assert.False(occ.IsBlocked(wx, wz, pad),
+                        $"Expected crossing #{i} ({ax:F0},{az:F0})->({bx:F0},{bz:F0}) to be clear at ({wx:F1},{wz:F1}) with pad={pad:F1}");
                 }
-                if (!segmentBlocked) freeCrossings++;
+                if (i == 5) narrowPad0FreeCount++;
+                else exteriorFreeCount++;
             }
-            Assert.Equal(AabbGapBothWayCrossings.Length, freeCrossings);
+            Assert.Equal(7, exteriorFreeCount);
+            Assert.Equal(5, interiorUnderpassCount);
+            Assert.Equal(1, narrowPad0FreeCount);
         }
 
         [Fact]
