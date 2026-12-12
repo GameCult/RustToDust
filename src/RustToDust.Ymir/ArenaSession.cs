@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
+using RustToDust.Core.Navigation;
 using Ymir.Box3D;
 
 namespace RustToDust.Ymir
@@ -230,6 +231,7 @@ namespace RustToDust.Ymir
 
         public static bool PerfEnabled;
         public static double PerfRingMs;
+        public static double PerfNavMs;
         public static double PerfAiMs;
         public static double PerfDriveMs;
         public static double PerfWorldMs;
@@ -747,6 +749,8 @@ namespace RustToDust.Ymir
         public int SleepingSpectatorCount => _sleepingSpectatorWalkers.Count;
         public int LastTickSpectatorHeatSteps { get; private set; }
         public double LastStepBotBrainsMs { get; private set; }
+        public double LastNavRefreshMs { get; private set; }
+        public double MaxNavRefreshMs { get; private set; }
 
         public bool IsSpectatorSleeping(int spectatorId) => _sleepingSpectatorWalkers.Contains(spectatorId);
 
@@ -1190,6 +1194,9 @@ namespace RustToDust.Ymir
             if (!PerfEnabled)
             {
                 UpdateRingClearance();
+                State.Nav.Refresh(State);
+                LastNavRefreshMs = State.Nav.LastRefreshMs;
+                if (LastNavRefreshMs > MaxNavRefreshMs) MaxNavRefreshMs = LastNavRefreshMs;
                 ApplyAllHumanInputs();
                 StepBotBrains();
                 State.OrbitalDrop.Step(FixedDt, QueryDropSurface, OnPodTouchedDown);
@@ -1217,7 +1224,12 @@ namespace RustToDust.Ymir
             double toMs = 1000.0 / Stopwatch.Frequency;
             long t0 = Stopwatch.GetTimestamp();
             UpdateRingClearance();
+            long tNav0 = Stopwatch.GetTimestamp();
+            State.Nav.Refresh(State);
             long t1 = Stopwatch.GetTimestamp();
+            double navRefreshMs = (t1 - tNav0) * toMs;
+            LastNavRefreshMs = navRefreshMs;
+            if (navRefreshMs > MaxNavRefreshMs) MaxNavRefreshMs = navRefreshMs;
             ApplyAllHumanInputs();
             StepBotBrains();
             State.OrbitalDrop.Step(FixedDt, QueryDropSurface, OnPodTouchedDown);
@@ -1245,7 +1257,8 @@ namespace RustToDust.Ymir
             FlushPodEventsToStepEvents();
             MatchRules.UpdateMatchOutcome(State);
 
-            PerfRingMs += (t1 - t0) * toMs;
+            PerfRingMs += (tNav0 - t0) * toMs;
+            PerfNavMs += navRefreshMs;
             PerfAiMs += (t2 - t1) * toMs;
             PerfDriveMs += (t3 - t2) * toMs;
             PerfWorldMs += (t4 - t3) * toMs;
@@ -7943,12 +7956,44 @@ namespace RustToDust.Ymir
             _world.Dispose();
         }
 
-        private sealed class BotWorldQueryAdapter : IBotWorldQuery
+        private sealed class BotWorldQueryAdapter : IBotWorldQuery, IBotRouteFeedback
         {
             public const float SensorLimitMeters = 450f;
+            private const float RouteReplanIntervalSec = 2.0f;
+            private const float MinReplanCooldownSec = 0.35f;
+            private const float DirectClearRangeMeters = 32.0f;
+            private const float WaypointLookaheadMeters = 12.0f;
+            private const float OffPathReplanMeters = 2.0f * NavField.CellSizeMeters;
+            private const float BlockedCellPenaltyMeters = 160.0f;
+            private const int MaxActivePenalties = 16;
+
             private readonly ArenaSession _session;
             private readonly int _index;
             private readonly bool _isSpectator;
+
+            private readonly NavAStarScratch _astarScratch = new();
+            private readonly List<int> _cachedPath = new(64);
+            private readonly List<float> _cachedRemCost = new(64);
+            private readonly List<(int Cell, float ExpiresAt)> _penalties = new(8);
+
+            private int _cachedGoalCell = -1;
+            private float _cachedGoalX;
+            private float _cachedGoalZ;
+            private int _cachedFieldVersion = -1;
+            private bool _cachedIsRing;
+            private bool _cachedPlanFailed;
+            private int _cachedFailedSelfCell = -1;
+            private int _cachedFailedSelfComp = -1;
+            private bool _cachedIsDirect;
+            private MobilityKind _cachedMobility;
+            private float _cachedPlanTime = float.NegativeInfinity;
+            private int _cachedCursor;
+            private bool _forceReplan;
+
+            private float _lastWpX;
+            private float _lastWpZ;
+            private float _lastWpRemCost;
+            private bool _hasLastWp;
 
             public BotWorldQueryAdapter(ArenaSession session, int index, bool isSpectator = false)
             {
@@ -8103,6 +8148,413 @@ namespace RustToDust.Ymir
                     return true;
                 }
                 return false;
+            }
+
+            private MobilityKind GetObserverMobility() =>
+                _isSpectator
+                    ? _session.State.Spectators.Spectators[_index].Grid.Spec.Mobility
+                    : _session.State.Contenders[_index].Grid.Spec.Mobility;
+
+            private void PruneExpiredPenalties(float now)
+            {
+                for (int i = _penalties.Count - 1; i >= 0; i--)
+                {
+                    if (_penalties[i].ExpiresAt <= now || now < _penalties[i].ExpiresAt - 60f)
+                    {
+                        _penalties.RemoveAt(i);
+                    }
+                }
+            }
+
+            private int FillPenaltySpan(Span<(int Cell, float Penalty)> buffer, float now)
+            {
+                PruneExpiredPenalties(now);
+                int count = Math.Min(_penalties.Count, buffer.Length);
+                for (int i = 0; i < count; i++)
+                {
+                    buffer[i] = (_penalties[i].Cell, BlockedCellPenaltyMeters);
+                }
+                return count;
+            }
+
+            private bool EnsureRouteAndSelectWaypoint(
+                bool ringGoal,
+                float goalX,
+                float goalZ,
+                out float wpX,
+                out float wpZ,
+                out float costToGo)
+            {
+                wpX = 0f;
+                wpZ = 0f;
+                costToGo = 0f;
+
+                MobilityKind mobility = GetObserverMobility();
+                if (mobility == MobilityKind.Vtol)
+                {
+                    return false;
+                }
+
+                if (!ringGoal && (!float.IsFinite(goalX) || !float.IsFinite(goalZ)))
+                {
+                    return false;
+                }
+
+                NavField nav = _session.State.Nav;
+                var (selfX, _, selfZ) = GetObserverPos();
+                float now = _session.State.Time;
+                int selfCell = nav.WorldToCellIndex(selfX, selfZ);
+                int selfComp = nav.GetComponentId(selfCell, mobility);
+                int goalCell = ringGoal ? -2 : nav.WorldToCellIndex(goalX, goalZ);
+
+                Span<(int Cell, float Penalty)> penBuf = stackalloc (int Cell, float Penalty)[MaxActivePenalties];
+                int penCount = FillPenaltySpan(penBuf, now);
+                ReadOnlySpan<(int Cell, float Penalty)> penSpan = penCount > 0 ? penBuf[..penCount] : ReadOnlySpan<(int, float)>.Empty;
+
+                if (!ringGoal && penCount == 0 && !_forceReplan)
+                {
+                    float directDx = goalX - selfX;
+                    float directDz = goalZ - selfZ;
+                    float directDistSq = directDx * directDx + directDz * directDz;
+                    if (directDistSq <= DirectClearRangeMeters * DirectClearRangeMeters &&
+                        nav.IsWorldPassable(selfX, selfZ, mobility) &&
+                        nav.IsWorldPassable(goalX, goalZ, mobility) &&
+                        nav.HasClearLineOfTravel(selfX, selfZ, goalX, goalZ, mobility))
+                    {
+                        _cachedPath.Clear();
+                        _cachedRemCost.Clear();
+                        _cachedGoalCell = goalCell;
+                        _cachedGoalX = goalX;
+                        _cachedGoalZ = goalZ;
+                        _cachedFieldVersion = nav.Version;
+                        _cachedIsRing = false;
+                        _cachedPlanFailed = false;
+                        _cachedFailedSelfCell = -1;
+                        _cachedFailedSelfComp = -1;
+                        _cachedIsDirect = true;
+                        _cachedMobility = mobility;
+                        _cachedPlanTime = now;
+                        _cachedCursor = 0;
+                        _lastWpX = goalX;
+                        _lastWpZ = goalZ;
+                        _lastWpRemCost = 0f;
+                        _hasLastWp = true;
+                        wpX = goalX;
+                        wpZ = goalZ;
+                        costToGo = MathF.Sqrt(directDistSq);
+                        return true;
+                    }
+                }
+
+                bool samePlanContext =
+                    !_forceReplan &&
+                    !_cachedIsDirect &&
+                    _cachedIsRing == ringGoal &&
+                    _cachedFieldVersion == nav.Version &&
+                    _cachedMobility == mobility &&
+                    now >= _cachedPlanTime &&
+                    (now - _cachedPlanTime < RouteReplanIntervalSec);
+
+                bool goalMovedBeyondHysteresis = false;
+                bool hugeGoalJump = false;
+                if (samePlanContext && !ringGoal && _cachedGoalCell != goalCell)
+                {
+                    float gdx = goalX - _cachedGoalX;
+                    float gdz = goalZ - _cachedGoalZ;
+                    float gMoveSq = gdx * gdx + gdz * gdz;
+                    float tdx = _cachedGoalX - selfX;
+                    float tdz = _cachedGoalZ - selfZ;
+                    float distToCachedGoal = MathF.Sqrt(tdx * tdx + tdz * tdz);
+                    float hystM = distToCachedGoal < 40f ? 10f : MathF.Min(48f, distToCachedGoal * 0.22f);
+                    goalMovedBeyondHysteresis = gMoveSq > hystM * hystM;
+                    hugeGoalJump = gMoveSq > 64f * 64f;
+                }
+
+                if (samePlanContext && _cachedPlanFailed)
+                {
+                    if (selfCell != _cachedFailedSelfCell || selfComp != _cachedFailedSelfComp)
+                    {
+                        _cachedPlanFailed = false;
+                        _cachedFailedSelfCell = -1;
+                        _cachedFailedSelfComp = -1;
+                        samePlanContext = false;
+                    }
+                    else if (!hugeGoalJump && (!goalMovedBeyondHysteresis || (now - _cachedPlanTime < MinReplanCooldownSec)))
+                    {
+                        return false;
+                    }
+                    else
+                    {
+                        samePlanContext = false;
+                    }
+                }
+
+                bool needReplan = !samePlanContext || _cachedPath.Count == 0;
+                if (!needReplan && goalMovedBeyondHysteresis && (hugeGoalJump || now - _cachedPlanTime >= MinReplanCooldownSec))
+                {
+                    needReplan = true;
+                }
+
+                if (!needReplan)
+                {
+                    int closestIdx = _cachedCursor;
+                    float closestDistSq = float.PositiveInfinity;
+                    int scanStart = Math.Max(0, _cachedCursor - 2);
+                    int scanEnd = Math.Min(_cachedPath.Count, _cachedCursor + 12);
+                    for (int i = scanStart; i < scanEnd; i++)
+                    {
+                        nav.CellToWorld(_cachedPath[i], out float cx, out float cz);
+                        float dx = cx - selfX;
+                        float dz = cz - selfZ;
+                        float d2 = dx * dx + dz * dz;
+                        if (d2 < closestDistSq)
+                        {
+                            closestDistSq = d2;
+                            closestIdx = i;
+                        }
+                    }
+
+                    if (closestDistSq > OffPathReplanMeters * OffPathReplanMeters)
+                    {
+                        needReplan = true;
+                    }
+                    else
+                    {
+                        _cachedCursor = closestIdx;
+                    }
+                }
+
+                if (needReplan)
+                {
+                    bool ok = ringGoal
+                        ? nav.TraceRingPath(selfX, selfZ, mobility, _astarScratch, _cachedPath, _cachedRemCost, penSpan)
+                        : nav.FindPath(selfX, selfZ, goalX, goalZ, mobility, _astarScratch, _cachedPath, _cachedRemCost, penSpan);
+
+                    _cachedGoalCell = goalCell;
+                    _cachedGoalX = goalX;
+                    _cachedGoalZ = goalZ;
+                    _cachedFieldVersion = nav.Version;
+                    _cachedIsRing = ringGoal;
+                    _cachedIsDirect = false;
+                    _cachedMobility = mobility;
+                    _cachedPlanTime = now;
+                    _cachedCursor = 0;
+                    _forceReplan = false;
+
+                    if (!ok || _cachedPath.Count == 0)
+                    {
+                        _cachedPath.Clear();
+                        _cachedRemCost.Clear();
+                        _cachedPlanFailed = true;
+                        _cachedFailedSelfCell = selfCell;
+                        _cachedFailedSelfComp = selfComp;
+                        _hasLastWp = false;
+                        return false;
+                    }
+                    _cachedPlanFailed = false;
+                    _cachedFailedSelfCell = -1;
+                    _cachedFailedSelfComp = -1;
+                }
+
+                if (ringGoal && _cachedPath.Count == 1 && _cachedRemCost[0] <= 0f)
+                {
+                    wpX = _session.State.Spectators.FinalCenterX;
+                    wpZ = _session.State.Spectators.FinalCenterZ;
+                    _lastWpX = wpX;
+                    _lastWpZ = wpZ;
+                    _lastWpRemCost = 0f;
+                    _hasLastWp = true;
+                    float dx = wpX - selfX;
+                    float dz = wpZ - selfZ;
+                    costToGo = MathF.Sqrt(dx * dx + dz * dz);
+                    return true;
+                }
+
+                int penGen = penCount > 0 ? nav.PreparePenaltyOverlay(_astarScratch, penSpan) : 0;
+
+                int chosenIdx = -1;
+                float minLeadSq = WaypointLookaheadMeters * WaypointLookaheadMeters;
+                int lookEnd = Math.Min(_cachedPath.Count, _cachedCursor + 14);
+                for (int i = _cachedCursor; i < lookEnd; i++)
+                {
+                    nav.CellToWorld(_cachedPath[i], out float cx, out float cz);
+                    float dx = cx - selfX;
+                    float dz = cz - selfZ;
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 <= minLeadSq && i < _cachedPath.Count - 1)
+                    {
+                        continue;
+                    }
+                    if (nav.HasClearLineOfTravel(selfX, selfZ, cx, cz, mobility, _astarScratch, penGen))
+                    {
+                        chosenIdx = i;
+                        break;
+                    }
+                }
+
+                if (chosenIdx < 0)
+                {
+                    for (int i = Math.Min(_cachedCursor + 1, _cachedPath.Count - 1); i < lookEnd; i++)
+                    {
+                        nav.CellToWorld(_cachedPath[i], out float cx, out float cz);
+                        if (nav.HasClearLineOfTravel(selfX, selfZ, cx, cz, mobility, _astarScratch, penGen))
+                        {
+                            chosenIdx = i;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                }
+
+                if (chosenIdx < 0)
+                {
+                    chosenIdx = Math.Min(_cachedCursor + 1, _cachedPath.Count - 1);
+                }
+
+                int chosenCell = _cachedPath[chosenIdx];
+                if (!ringGoal &&
+                    chosenIdx == _cachedPath.Count - 1 &&
+                    chosenCell == _cachedGoalCell &&
+                    nav.HasClearLineOfTravel(selfX, selfZ, goalX, goalZ, mobility, _astarScratch, penGen))
+                {
+                    wpX = goalX;
+                    wpZ = goalZ;
+                    _lastWpRemCost = 0f;
+                }
+                else
+                {
+                    nav.CellToWorld(chosenCell, out wpX, out wpZ);
+                    _lastWpRemCost = _cachedRemCost[chosenIdx];
+                }
+
+                _lastWpX = wpX;
+                _lastWpZ = wpZ;
+                _hasLastWp = true;
+                float wdx = wpX - selfX;
+                float wdz = wpZ - selfZ;
+                costToGo = MathF.Sqrt(wdx * wdx + wdz * wdz) + _lastWpRemCost;
+                return true;
+            }
+
+            public bool TryGetRouteWaypoint(float goalX, float goalZ, out float wpX, out float wpZ) =>
+                EnsureRouteAndSelectWaypoint(ringGoal: false, goalX, goalZ, out wpX, out wpZ, out _);
+
+            public bool TryGetRingWaypoint(out float wpX, out float wpZ) =>
+                EnsureRouteAndSelectWaypoint(ringGoal: true, 0f, 0f, out wpX, out wpZ, out _);
+
+            public bool TryGetRouteCostToGo(float goalX, float goalZ, bool ringGoal, out float costToGo)
+            {
+                float now = _session.State.Time;
+                NavField nav = _session.State.Nav;
+                int navVersion = nav.Version;
+                if (_cachedPlanFailed &&
+                    !_forceReplan &&
+                    _cachedFieldVersion == navVersion &&
+                    _cachedIsRing == ringGoal &&
+                    now >= _cachedPlanTime &&
+                    now - _cachedPlanTime < MinReplanCooldownSec)
+                {
+                    var (selfX, _, selfZ) = GetObserverPos();
+                    int selfCell = nav.WorldToCellIndex(selfX, selfZ);
+                    int selfComp = nav.GetComponentId(selfCell, GetObserverMobility());
+                    if (selfCell == _cachedFailedSelfCell && selfComp == _cachedFailedSelfComp)
+                    {
+                        costToGo = 0f;
+                        return false;
+                    }
+                    _cachedPlanFailed = false;
+                    _cachedFailedSelfCell = -1;
+                    _cachedFailedSelfComp = -1;
+                }
+
+                if (_hasLastWp &&
+                    !_forceReplan &&
+                    _cachedIsRing == ringGoal &&
+                    _cachedFieldVersion == navVersion &&
+                    (_cachedIsDirect || _cachedPath.Count > 0))
+                {
+                    if (ringGoal || _cachedGoalCell == _session.State.Nav.WorldToCellIndex(goalX, goalZ) ||
+                        (!_cachedIsDirect && now >= _cachedPlanTime && now - _cachedPlanTime < MinReplanCooldownSec))
+                    {
+                        var (selfX, _, selfZ) = GetObserverPos();
+                        float dx = _lastWpX - selfX;
+                        float dz = _lastWpZ - selfZ;
+                        costToGo = MathF.Sqrt(dx * dx + dz * dz) + _lastWpRemCost;
+                        return true;
+                    }
+                }
+                return EnsureRouteAndSelectWaypoint(ringGoal, goalX, goalZ, out _, out _, out costToGo);
+            }
+
+            public void PenalizeBlockedRouteCell(float worldX, float worldZ, float durationSec = 10f)
+            {
+                if (!float.IsFinite(worldX) || !float.IsFinite(worldZ) || durationSec <= 0f)
+                {
+                    return;
+                }
+
+                NavField nav = _session.State.Nav;
+                var (selfX, _, selfZ) = GetObserverPos();
+                int selfCell = nav.WorldToCellIndex(selfX, selfZ);
+                int targetCell = nav.WorldToCellIndex(worldX, worldZ);
+
+                if (targetCell == selfCell)
+                {
+                    float dx = worldX - selfX;
+                    float dz = worldZ - selfZ;
+                    float lenSq = dx * dx + dz * dz;
+                    if (lenSq > 0.01f)
+                    {
+                        float invLen = NavField.CellSizeMeters / MathF.Sqrt(lenSq);
+                        targetCell = nav.WorldToCellIndex(selfX + dx * invLen, selfZ + dz * invLen);
+                    }
+                }
+
+                if (targetCell == selfCell && _cachedPath.Count > 0)
+                {
+                    int startIdx = Math.Clamp(_cachedCursor, 0, _cachedPath.Count - 1);
+                    for (int i = startIdx; i < _cachedPath.Count; i++)
+                    {
+                        if (_cachedPath[i] != selfCell)
+                        {
+                            targetCell = _cachedPath[i];
+                            break;
+                        }
+                    }
+                }
+
+                if (targetCell == selfCell)
+                {
+                    return;
+                }
+
+                float now = _session.State.Time;
+                float expiresAt = now + durationSec;
+                PruneExpiredPenalties(now);
+
+                _cachedPlanFailed = false;
+                _cachedFailedSelfCell = -1;
+                _cachedFailedSelfComp = -1;
+                _cachedIsDirect = false;
+
+                for (int i = 0; i < _penalties.Count; i++)
+                {
+                    if (_penalties[i].Cell == targetCell)
+                    {
+                        _penalties[i] = (targetCell, MathF.Max(_penalties[i].ExpiresAt, expiresAt));
+                        _forceReplan = true;
+                        return;
+                    }
+                }
+
+                if (_penalties.Count >= MaxActivePenalties)
+                {
+                    _penalties.RemoveAt(0);
+                }
+                _penalties.Add((targetCell, expiresAt));
+                _forceReplan = true;
             }
         }
     }

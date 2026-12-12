@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using RustToDust.Core.Navigation;
 
 namespace RustToDust.Core
 {
@@ -727,7 +728,8 @@ namespace RustToDust.Core
                     SionFloodlightCatalog.CreateSionDefault(Terrain, SionMap.Streets));
                 ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
                 ArenaCoverBoxes = Array.Empty<ArenaBoxSpec>();
-                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed);
+                Nav = new NavField(this, buildRingField: false);
+                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed, Nav);
                 if (initialScars is not null)
                 {
                     ApplyPersistentScars(initialScars);
@@ -740,6 +742,7 @@ namespace RustToDust.Core
                     arenaHalfExtent: Terrain.MapHalfExtent,
                     finalCenterX: finalCenterX,
                     finalCenterZ: finalCenterZ);
+                Nav.InitializeRingField(this);
                 ArenaBoundaryBoxes = BuildBoundaryBoxes(
                     Terrain.MapHalfExtent + 4f,
                     SionMap.Metadata.MinY - 12f,
@@ -756,7 +759,8 @@ namespace RustToDust.Core
                 Terrain = TerrainField.Generate((ulong)seed, rawCover);
                 ScarLedger = new ArenaScarLedger($"desert:{seed}");
                 ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
-                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed);
+                Nav = new NavField(this, buildRingField: false);
+                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed, Nav);
                 if (initialScars is not null)
                 {
                     ApplyPersistentScars(initialScars);
@@ -765,6 +769,7 @@ namespace RustToDust.Core
                     seed + 101,
                     finalCenterX: finalCenterX,
                     finalCenterZ: finalCenterZ);
+                Nav.InitializeRingField(this);
                 ArenaBoundaryBoxes = BuildBoundaryBoxes(ArenaHalfExtent, -48f, 72f);
                 SpawnContenders();
                 AssignDefaultSquadIds();
@@ -940,6 +945,21 @@ namespace RustToDust.Core
             SionCity?.ApplyScarEntries(ScarLedger.Buildings.Values);
             SionTrees?.ApplyScarEntries(ScarLedger.Trees.Values);
             SionFloodlights?.ApplyScarEntries(ScarLedger.Floodlights.Values);
+            if (Nav is not null)
+            {
+                var terrainScars = ScarLedger.Terrain;
+                for (int i = 0; i < terrainScars.Count; i++)
+                {
+                    var s = terrainScars[i];
+                    var kind = (TerrainStampKind)s.Kind;
+                    if (kind == TerrainStampKind.Crater ||
+                        kind == TerrainStampKind.Rubble ||
+                        kind == TerrainStampKind.RubbleTalus)
+                    {
+                        Nav.MarkDirty(s.X, s.Z, s.Radius + NavField.CellSizeMeters);
+                    }
+                }
+            }
         }
 
         public bool ApplyBuildingFracture(ushort buildingId, ulong collapsedMask, ulong damagedMask, bool recordInLedger = true)
@@ -1009,6 +1029,7 @@ namespace RustToDust.Core
             {
                 case TerrainStampKind.Crater:
                     Terrain.StampCrater(stamp.X, stamp.Z, stamp.Radius, stamp.Depth);
+                    Nav?.MarkDirty(stamp.X, stamp.Z, stamp.Radius + 8f);
                     break;
                 case TerrainStampKind.Scorch:
                     Terrain.StampScorch(stamp.X, stamp.Z, stamp.Radius);
@@ -1018,9 +1039,11 @@ namespace RustToDust.Core
                     return;
                 case TerrainStampKind.Rubble:
                     Terrain.StampRubble(stamp.X, stamp.Z, stamp.Radius, stamp.Depth, stamp.Yaw);
+                    Nav?.MarkDirty(stamp.X, stamp.Z, stamp.Radius + 8f);
                     break;
                 case TerrainStampKind.RubbleTalus:
                     Terrain.StampRubbleTalus(stamp.X, stamp.Z, stamp.Radius, stamp.Depth, stamp.Yaw);
+                    Nav?.MarkDirty(stamp.X, stamp.Z, stamp.Radius + 8f);
                     break;
             }
             if (recordInLedger)
@@ -1036,12 +1059,15 @@ namespace RustToDust.Core
             SionTrees?.RepairAll();
             SionFloodlights?.RepairAll();
             ScarLedger.Clear();
+            Nav?.MarkAllDirty();
+            Nav?.Refresh(this, int.MaxValue);
         }
 
         public bool IsSolidBuildingAtXz(float x, float z, float padding = 0f) =>
             SionCity is not null
                 ? SionCity.IsSolidBuildingAtXz(x, z, padding)
                 : (SionMap is not null && SionMap.IsInsideAnyBuildingXz(x, z, padding));
+        public NavField Nav { get; }
         public SpectatorRing Spectators { get; }
         public CameraDroneSwarm? CameraDrones { get; }
         public List<GroundDrop> GroundDrops { get; } = new();

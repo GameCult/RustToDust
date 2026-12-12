@@ -12,9 +12,10 @@ namespace RustToDust.Core
         public const float EdgeMarginMeters = 40f;
         private const int SeedXorMask = unchecked((int)0x51A7C3E9);
 
-        public static (float X, float Z) Pick(MatchState state, int seed)
+        public static (float X, float Z) Pick(MatchState state, int seed, NavField pristineNav)
         {
             ArgumentNullException.ThrowIfNull(state);
+            ArgumentNullException.ThrowIfNull(pristineNav);
 
             bool isSion = state.MapKind == ArenaMapKind.Sion;
             float r0 = isSion ? MatchState.SionInitialSafeRadius : SpectatorRing.InitialRadius;
@@ -26,7 +27,7 @@ namespace RustToDust.Core
             float bestX = 0f;
             float bestZ = 0f;
             float bestScore = -1f;
-            bool bestInside = false;
+            int bestTier = -1;
 
             for (int i = 0; i < MaxCandidates; i++)
             {
@@ -36,17 +37,20 @@ namespace RustToDust.Core
                 float cz = MathF.Sin(angle) * radius;
 
                 bool insideMap = MathF.Abs(cx) + rf <= diskLimit && MathF.Abs(cz) + rf <= diskLimit;
+                bool inGiant =
+                    pristineNav.IntersectsGiantComponent(cx, cz, rf, MobilityKind.Wheeled) &&
+                    pristineNav.IntersectsGiantComponent(cx, cz, rf, MobilityKind.Tracked);
                 float passFraction = SampleFinalDiskPassableFraction(state, cx, cz, rf);
 
-                if (insideMap && passFraction >= MinPassableFraction)
+                if (insideMap && inGiant && passFraction >= MinPassableFraction)
                 {
                     return (cx, cz);
                 }
 
-                if ((insideMap && !bestInside) ||
-                    (insideMap == bestInside && passFraction > bestScore))
+                int tier = insideMap ? (inGiant ? 2 : 1) : 0;
+                if (tier > bestTier || (tier == bestTier && passFraction > bestScore))
                 {
-                    bestInside = insideMap;
+                    bestTier = tier;
                     bestScore = passFraction;
                     bestX = cx;
                     bestZ = cz;

@@ -483,12 +483,14 @@ namespace RustToDust.ArenaBots.Brains.Goap
             int? preferredSwapDropId = null;
             bool slowApproach = false;
             bool suppressFireForVent = false;
+            bool ringGoal = false;
 
             switch (activeAction)
             {
                 case GoapActionKind.EscapeRing:
                     goalX = obs.Match.SafeRingCenterX;
                     goalZ = obs.Match.SafeRingCenterZ;
+                    ringGoal = true;
                     break;
 
                 case GoapActionKind.EvadeOrdnance:
@@ -706,7 +708,8 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 aimX,
                 aimZ,
                 chasedDropId,
-                slowApproach);
+                slowApproach,
+                ringGoal: ringGoal);
 
             return new BotDecision(
                 Throttle: steerOut.Throttle,

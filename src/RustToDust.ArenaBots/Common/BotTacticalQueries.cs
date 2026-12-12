@@ -1987,6 +1987,27 @@ namespace RustToDust.ArenaBots.Common
                 return (goalX, goalZ, false);
             }
 
+            float routeX = goalX;
+            float routeZ = goalZ;
+            float navWpX = goalX;
+            float navWpZ = goalZ;
+            bool hasNavWp = !obs.Self.Chassis.IsVtol &&
+                            obs.World.TryGetRouteWaypoint(goalX, goalZ, out navWpX, out navWpZ);
+            if (hasNavWp)
+            {
+                float nDx = navWpX - selfX;
+                float nDz = navWpZ - selfZ;
+                float nDist = MathF.Sqrt(nDx * nDx + nDz * nDz);
+                if (nDist >= 1.5f)
+                {
+                    routeX = navWpX;
+                    routeZ = navWpZ;
+                    toGoalX = nDx;
+                    toGoalZ = nDz;
+                    distToGoal = nDist;
+                }
+            }
+
             float dirGoalX = toGoalX / distToGoal;
             float dirGoalZ = toGoalZ / distToGoal;
             float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 0.75f;
@@ -2075,10 +2096,12 @@ namespace RustToDust.ArenaBots.Common
             }
 
             float step = MathF.Min(MathF.Max(8f, lookaheadM), distToGoal);
-            ReadOnlySpan<float> headingOffsets = stackalloc float[] { 0f, 0.52f, -0.52f, 1.05f, -1.05f };
+            ReadOnlySpan<float> headingOffsets = hasNavWp
+                ? stackalloc float[] { 0f, 0.35f, -0.35f }
+                : stackalloc float[] { 0f, 0.52f, -0.52f, 1.05f, -1.05f };
 
-            float bestX = goalX;
-            float bestZ = goalZ;
+            float bestX = routeX;
+            float bestZ = routeZ;
             bool bestExposed = false;
             float bestScore = float.NegativeInfinity;
             bool foundAny = false;
@@ -2157,7 +2180,7 @@ namespace RustToDust.ArenaBots.Common
 
             if (!foundAny)
             {
-                return (goalX, goalZ, false);
+                return (routeX, routeZ, false);
             }
             return (bestX, bestZ, bestExposed);
         }
