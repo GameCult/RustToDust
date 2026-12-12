@@ -557,7 +557,6 @@ namespace RustToDust.ArenaBots.Common
             float bestChassisScore = 0f;
             float bestModuleScore = 0f;
             float bestRepairScore = 0f;
-            float safeLimitSq = safeLimit * safeLimit;
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
             float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
@@ -578,13 +577,6 @@ namespace RustToDust.ArenaBots.Common
                 float distSq = dx * dx + dz * dz;
                 bool contestedOverride = drop.IsContested && selfDurability >= 0.65f;
                 if (!contestedOverride && distSq > maxSearchDistSq)
-                {
-                    continue;
-                }
-
-                float rdx = drop.X - obs.Match.SafeRingCenterX;
-                float rdz = drop.Z - obs.Match.SafeRingCenterZ;
-                if (rdx * rdx + rdz * rdz > safeLimitSq)
                 {
                     continue;
                 }
@@ -650,9 +642,13 @@ namespace RustToDust.ArenaBots.Common
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
 
-            if (obs.GunfirePings.Length > 0)
+            for (int i = 0; i < obs.GunfirePings.Length; i++)
             {
-                var p = obs.GunfirePings[0];
+                var p = obs.GunfirePings[i];
+                if (RingRisk.LeavesFutureSafeDisk(in obs, p.X, p.Z))
+                {
+                    continue;
+                }
                 contactX = p.X;
                 contactZ = p.Z;
                 dist = MathF.Sqrt((p.X - selfX) * (p.X - selfX) + (p.Z - selfZ) * (p.Z - selfZ));
@@ -665,6 +661,10 @@ namespace RustToDust.ArenaBots.Common
             {
                 ref readonly var ghost = ref obs.RadarGhosts[g];
                 if (ghost.IsSpectator || ghost.LastSeenAge > 6.0f)
+                {
+                    continue;
+                }
+                if (RingRisk.LeavesFutureSafeDisk(in obs, ghost.LastSeenX, ghost.LastSeenZ))
                 {
                     continue;
                 }
