@@ -4916,7 +4916,9 @@ namespace RustToDust.Ymir
                 SafeRingEndRadius: State.Spectators.EndRadius,
                 SafeRingShrinkRateMps: shrinkRate,
                 GraceRemainingSec: graceRemaining,
-                DropWave: State.OrbitalDrop.WaveState);
+                DropWave: State.OrbitalDrop.WaveState,
+                SafeRingFinalCenterX: State.Spectators.FinalCenterX,
+                SafeRingFinalCenterZ: State.Spectators.FinalCenterZ);
 
             var specCtx = new BotSpectatorContext(
                 Tier: spec.Tier,
@@ -5042,7 +5044,8 @@ namespace RustToDust.Ymir
                 PodTargetX: selfPod?.TargetX ?? self.X,
                 PodTargetZ: selfPod?.TargetZ ?? self.Z,
                 AllowFlatRoofLanding: selfPod?.AllowFlatRoofLanding ?? false,
-                ActiveHoTRemainingSec: self.ActiveHoTRemainingSec);
+                ActiveHoTRemainingSec: self.ActiveHoTRemainingSec,
+                RingClearanceAggro: State.Spectators.GetContenderClearanceAggro(self.Id));
 
             int mountedCount = 0;
             for (int m = 0; m < self.Grid.Mounted.Count && mountedCount < scratch.Mounted.Length; m++)
@@ -5406,7 +5409,9 @@ namespace RustToDust.Ymir
                 SafeRingEndRadius: State.Spectators.EndRadius,
                 SafeRingShrinkRateMps: shrinkRate,
                 GraceRemainingSec: graceRemaining,
-                DropWave: State.OrbitalDrop.WaveState);
+                DropWave: State.OrbitalDrop.WaveState,
+                SafeRingFinalCenterX: State.Spectators.FinalCenterX,
+                SafeRingFinalCenterZ: State.Spectators.FinalCenterZ);
 
             return new BotObservation
             {

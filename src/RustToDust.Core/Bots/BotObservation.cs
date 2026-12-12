@@ -44,7 +44,8 @@ namespace RustToDust.Core.Bots
         float PodTargetX,
         float PodTargetZ,
         bool AllowFlatRoofLanding,
-        float ActiveHoTRemainingSec = 0f);
+        float ActiveHoTRemainingSec = 0f,
+        float RingClearanceAggro = 0f);
 
     public readonly record struct BotMountedSlot(
         string HardpointId,
@@ -162,7 +163,9 @@ namespace RustToDust.Core.Bots
         float SafeRingEndRadius,
         float SafeRingShrinkRateMps,
         float GraceRemainingSec,
-        DropWaveState DropWave);
+        DropWaveState DropWave,
+        float SafeRingFinalCenterX = 0f,
+        float SafeRingFinalCenterZ = 0f);
 
     public readonly record struct BotSpectatorContext(
         SpectatorTier Tier,
