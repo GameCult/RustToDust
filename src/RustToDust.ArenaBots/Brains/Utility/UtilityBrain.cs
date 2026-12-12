@@ -245,6 +245,20 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float sScavengeRepair = bestRepairDrop.HasValue && _nav.ScavengeCooldown <= 0f
                 ? ScoreScavengeRepair(bestRepairDrop.Value, repairDropScore, repairDropDist, selfDurability, foeDist)
                 : 0f;
+
+            // Yield RingEscape below an already RingRisk-approved chassis upgrade or critical repair while aggro is low.
+            bool hasCriticalRepair = bestRepairDrop.HasValue &&
+                                     bestRepairDrop.Value.RepairKind == FieldRepairKind.InstantCoreKit;
+            float approvedExcursionScore = MathF.Max(sScavengeChassis, hasCriticalRepair ? sScavengeRepair : 0f);
+            if (sEscapeRing >= 1.10f && approvedExcursionScore > 0f)
+            {
+                sEscapeRing = MathF.Max(sEscapeRing, approvedExcursionScore + _config.ActionHysteresis + 0.10f);
+            }
+            else if (sEscapeRing < 1.10f && approvedExcursionScore > 0f)
+            {
+                float maxEscapeWhileDipping = MathF.Max(0f, approvedExcursionScore - _config.ActionHysteresis - 0.05f);
+                sEscapeRing = MathF.Min(sEscapeRing, maxEscapeWhileDipping);
+            }
             float sEngageStandOff = targetRes.HasTarget
                 ? ScoreEngageStandOff(targetRes.Target, targetRes.Distance, maxWeaponRange, selfDurability, thermalHeadroom)
                 : 0f;

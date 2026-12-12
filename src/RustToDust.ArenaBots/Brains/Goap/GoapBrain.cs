@@ -430,6 +430,10 @@ namespace RustToDust.ArenaBots.Brains.Goap
             float escapeUrgency = RingRisk.ComputeEscapeUrgency(in obs, ringMargin, _config.RingMarginM);
             bool hasChassisDrop = bestChassisDrop.HasValue && _nav.ScavengeCooldown <= 0f;
             bool allowOutsideChassisTrip = hasChassisDrop && escapeUrgency < 1.10f;
+            bool hasCriticalRepairDrop = bestRepairDrop.HasValue &&
+                                         bestRepairDrop.Value.RepairKind == FieldRepairKind.InstantCoreKit &&
+                                         _nav.ScavengeCooldown <= 0f;
+            bool allowOutsideRepairTrip = hasCriticalRepairDrop && escapeUrgency < 1.10f;
 
             // 1. Build symbolic world state bitmask
             GoapFact worldState = BuildWorldState(
@@ -477,6 +481,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     ringMargin,
                     escapeUrgency,
                     allowOutsideChassisTrip,
+                    allowOutsideRepairTrip,
                     needsUrgentGear,
                     hasCloseThreat,
                     selfDurability,
@@ -847,6 +852,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             float ringMargin,
             float escapeUrgency,
             bool allowOutsideChassisTrip,
+            bool allowOutsideRepairTrip,
             bool needsUrgentGear,
             bool hasCloseThreat,
             float selfDurability,
@@ -918,9 +924,12 @@ namespace RustToDust.ArenaBots.Brains.Goap
             {
                 float missing = Math.Clamp(1f - selfDurability, 0.06f, 1f);
                 float repairCost = Math.Clamp(_config.ActionCostScavenge * (1.25f - missing), 0.25f, 1.8f);
+                GoapFact repairReq = allowOutsideRepairTrip
+                    ? GoapFact.OrdnanceSafe | GoapFact.HasRepairDropVisible
+                    : GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasRepairDropVisible;
                 ops[opCount++] = new GoapOperator(
                     GoapActionKind.AcquireRepair,
-                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasRepairDropVisible,
+                    RequiredTrue: repairReq,
                     RequiredFalse: GoapFact.HullRepaired,
                     AddFacts: GoapFact.HullRepaired,
                     RemoveFacts: GoapFact.None,
@@ -989,6 +998,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 ringMargin,
                 escapeUrgency,
                 allowOutsideChassisTrip,
+                allowOutsideRepairTrip,
                 needsUrgentGear,
                 hasCloseThreat,
                 selfDurability,
@@ -1010,6 +1020,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             float ringMargin,
             float escapeUrgency,
             bool allowOutsideChassisTrip,
+            bool allowOutsideRepairTrip,
             bool needsUrgentGear,
             bool hasCloseThreat,
             float selfDurability,
@@ -1024,6 +1035,13 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 return (worldState & GoapFact.InsideSafeRing) == 0
                     ? GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe
                     : GoapFact.OrdnanceSafe;
+            }
+            if (allowOutsideRepairTrip &&
+                (worldState & GoapFact.HullRepaired) == 0 &&
+                (worldState & GoapFact.HasRepairDropVisible) != 0 &&
+                (selfDurability < 0.72f || !hasCloseThreat || repairDist < 65f))
+            {
+                return GoapFact.OrdnanceSafe | GoapFact.HullRepaired;
             }
             if (allowOutsideChassisTrip &&
                 (worldState & GoapFact.HasUpgradeChassis) == 0 &&
