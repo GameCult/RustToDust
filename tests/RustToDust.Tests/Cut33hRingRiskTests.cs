@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using RustToDust.ArenaBots.Brains.BehaviorTree;
 using RustToDust.ArenaBots.Brains.Goap;
@@ -14,6 +15,35 @@ namespace RustToDust.Tests
 {
     public sealed class Cut33hRingRiskTests
     {
+        private sealed class IdleBrakeBrain : IBotBrain
+        {
+            public string Id => "idle_brake";
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) { }
+            public BotDecision Decide(in BotObservation obs) =>
+                new(0f, 0f, obs.Self.Position.X + 10f, obs.Self.Position.Z, Fire: false, Brake: true);
+        }
+
+        private sealed class RecordingDecisionBrain : IBotBrain
+        {
+            private readonly IBotBrain _inner;
+            public bool SawFire { get; private set; }
+            public BotDecision LastDecision { get; private set; }
+            public RecordingDecisionBrain(IBotBrain inner) => _inner = inner;
+            public string Id => _inner.Id;
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) =>
+                _inner.Reset(matchSeed, slotId, squadId, mapKind);
+            public BotDecision Decide(in BotObservation obs)
+            {
+                BotDecision d = _inner.Decide(in obs);
+                LastDecision = d;
+                if (d.Fire)
+                {
+                    SawFire = true;
+                }
+                return d;
+            }
+        }
+
         private sealed class SpyBrain : IBotBrain
         {
             public string Id => "spy_ring_risk";
@@ -206,7 +236,27 @@ namespace RustToDust.Tests
             Assert.True(gGoOut.AimWorldZ > 302f && gGoOut.Throttle > 0.1f, $"GoapBrain should steer out toward Z=315, AimZ={gGoOut.AimWorldZ:F1}");
             Assert.True(bGoOut.AimWorldZ > 302f && bGoOut.Throttle > 0.1f, $"BehaviorTreeBrain should steer out toward Z=315, AimZ={bGoOut.AimWorldZ:F1}");
 
-            // Once aggro climbs past threshold, all three brains turn back toward ring center (Z < 302)
+            // Intermediate aggro (17f): DiscountDropUtility is STILL positive (< 30f projected),
+            // yet ComputeEscapeUrgency >= 1.10f must force GoapBrain (plus Utility & BT) to escape!
+            // This directly kills any mutation that disables escapeUrgency >= 1.10f in GoapBrain.
+            var obsMidAggro = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Jackal, new Vector3(0f, 0f, 320f), yaw: 0f, ringClearanceAggro: 17f),
+                Mounted = mounted,
+                VisibleDrops = new[] { drop with { Z = 326f } },
+                Match = match,
+                World = world
+            };
+            Assert.True(RingRisk.DiscountDropUtility(in obsMidAggro, 0f, 326f, 1.8f, isChassisUpgrade: true, isCriticalRepair: false) > 0f);
+            Assert.True(RingRisk.ComputeEscapeUrgency(in obsMidAggro, -20f) >= 1.10f);
+            BotDecision uMidEscape = utilBrain.Decide(in obsMidAggro);
+            BotDecision gMidEscape = goapBrain.Decide(in obsMidAggro);
+            BotDecision bMidEscape = btBrain.Decide(in obsMidAggro);
+            Assert.True(uMidEscape.AimWorldZ < 320f, $"UtilityBrain should escape at intermediate aggro=17, AimZ={uMidEscape.AimWorldZ:F1}");
+            Assert.True(gMidEscape.AimWorldZ < 320f, $"GoapBrain should escape at intermediate aggro=17, AimZ={gMidEscape.AimWorldZ:F1}");
+            Assert.True(bMidEscape.AimWorldZ < 320f, $"BehaviorTreeBrain should escape at intermediate aggro=17, AimZ={bMidEscape.AimWorldZ:F1}");
+
+            // Once aggro climbs past threshold * 1.5, all three brains also turn back toward ring center
             var obsOutHighAggro = new BotObservation
             {
                 Self = CreateSelf(Catalog.Jackal, new Vector3(0f, 0f, 302f), yaw: 0f, ringClearanceAggro: SpectatorRing.ClearanceAggroThreshold * 1.5f),
@@ -334,6 +384,18 @@ namespace RustToDust.Tests
             };
             Assert.False(BotTacticalQueries.FindBestContact(in outsideOnlyObs, out _, out _, out _));
 
+            // Edge contact inside static SafeRingRadius (220m) but inside the 12m buffer / future-shrink strip
+            // must be rejected (kills static SafeRingRadius / bufferM=0 mutations in LeavesFutureSafeDisk).
+            var edgeContactObs = new BotObservation
+            {
+                Self = self,
+                GunfirePings = new[] { new BotGunfirePing(match.SafeRingCenterX + 214f, match.SafeRingCenterZ, 0.2f) },
+                RadarGhosts = new[] { new BotRadarGhost(match.SafeRingCenterX, match.SafeRingCenterZ + 214f, 0.5f, false, 8, false) },
+                Match = match,
+                World = world
+            };
+            Assert.False(BotTacticalQueries.FindBestContact(in edgeContactObs, out _, out _, out _));
+
             // Outside ping + inside ping -> skips outside ping and selects inside ping
             float insideX = match.SafeRingCenterX + 50f;
             float insideZ = match.SafeRingCenterZ + 20f;
@@ -391,6 +453,43 @@ namespace RustToDust.Tests
             Assert.True(ud.AimWorldX < nearEdgeSelf.Position.X, $"UtilityBrain should not chase outside ping, AimX={ud.AimWorldX:F1}");
             Assert.True(gd.AimWorldX < nearEdgeSelf.Position.X, $"GoapBrain should not chase outside ping, AimX={gd.AimWorldX:F1}");
             Assert.True(bd.AimWorldX < nearEdgeSelf.Position.X, $"BehaviorTreeBrain should not chase outside ping, AimX={bd.AimWorldX:F1}");
+
+            // UtilityBrain SquadRegroup toward an ally outside the ring must clamp goal inside future-safe disk
+            // (directly kills deleting ClampDriftGoal calls in UtilityBrain).
+            var regroupMatch = CreateMatchContext(safeRadius: 200f, shrinkRate: 2.0f);
+            var regroupUtility = new UtilityBrain("utl_regroup_clamp", new UtilityStrategyConfig { RingPanicBufferM = 10f });
+            regroupUtility.Reset(3, 0, 0, ArenaMapKind.Desert);
+            var regroupSelf = CreateSelf(Catalog.Raptor, new Vector3(0f, 0f, 189f), yaw: 0f, ringClearanceAggro: 0f);
+            var outsideAlly = new BotAllyState(
+                SlotId: 1,
+                IsSquadLeader: true,
+                SquadRank: 0,
+                Lifecycle: ContenderLifecycle.Active,
+                Position: new Vector3(0f, 0f, 260f),
+                Velocity: Vector3.Zero,
+                Yaw: 0f,
+                ChassisId: "raptor",
+                CoreHpRatio: 1f,
+                TotalArmorRatio: 1f,
+                MaxThermalRatio: 0.1f,
+                TargetContenderId: null,
+                InDropPod: false,
+                PodPhase: OrbitalPodPhase.Popped,
+                PodPosition: Vector3.Zero,
+                PodVelocity: Vector3.Zero,
+                PodYaw: 0f,
+                PodLookForward: Vector2.UnitY,
+                PodLastAgl: 0f);
+            var regroupObs = new BotObservation
+            {
+                Self = regroupSelf with { SquadSize = 2, SquadRank = 1 },
+                Allies = new[] { outsideAlly },
+                Match = regroupMatch,
+                World = world
+            };
+            BotDecision regroupDecision = regroupUtility.Decide(in regroupObs);
+            Assert.True(regroupDecision.AimWorldZ < regroupSelf.Position.Z,
+                $"UtilityBrain SquadRegroup must clamp outside ally drift inside safe disk, AimZ={regroupDecision.AimWorldZ:F1}");
         }
 
         [Fact]
@@ -494,6 +593,307 @@ namespace RustToDust.Tests
             Assert.Equal(session.State.Spectators.FinalCenterX, spy.LastSafeRingFinalCenterX, 3);
             Assert.Equal(session.State.Spectators.FinalCenterZ, spy.LastSafeRingFinalCenterZ, 3);
             Assert.True(spy.LastRingClearanceAggro > 0f, "Expected BotSelfState.RingClearanceAggro to be populated from SpectatorRing.");
+        }
+
+        [Fact]
+        public void RingRisk_PromotedAndStarterPresets_DipOutsideChassisAtLowAggro()
+        {
+            var world = new FlatWorldQuery();
+            BotMatchContext match = CreateMatchContext(safeRadius: 300f, shrinkRate: 1.32f);
+            var drop = new BotVisibleDrop(
+                DropId: 88,
+                X: 0f,
+                Y: 0f,
+                Z: 315f,
+                Chassis: Catalog.Raptor,
+                Module: null,
+                ChassisUpgradeScore: Catalog.GetChassisUpgradeScore(Catalog.Raptor));
+            var mounted = new[]
+            {
+                new BotMountedSlot("hp.weapon.roof", Catalog.Mg762, 0f, 0.2f, 1f, true, -10f, 30f)
+            };
+
+            var obsLowAggro = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Jackal, new Vector3(0f, 0f, 304f), yaw: 0f, ringClearanceAggro: 5f),
+                Mounted = mounted,
+                VisibleDrops = new[] { drop },
+                Match = match,
+                World = world
+            };
+
+            var obsHighAggro = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Jackal, new Vector3(0f, 0f, 304f), yaw: 0f, ringClearanceAggro: 17f),
+                Mounted = mounted,
+                VisibleDrops = new[] { drop },
+                Match = match,
+                World = world
+            };
+
+            var candidates = new List<(string Name, IBotBrain Brain)>();
+            foreach (StarterPresetSpec s in StarterPresets.All)
+            {
+                IBotBrain b = BrainArchitectureRegistry.CreateConfiguredBrain(s.BotId, s.Config);
+                b.Reset(7, 0, 0, ArenaMapKind.Desert);
+                candidates.Add(($"starter:{s.BotId}", b));
+            }
+            foreach (PromotedPresetSpec p in PromotedPresets.All)
+            {
+                IBotBrain b = BrainArchitectureRegistry.CreateConfiguredBrain(p.ChampionBotId, p.Config);
+                b.Reset(7, 0, 0, ArenaMapKind.Desert);
+                candidates.Add(($"promoted:{p.ChampionBotId}", b));
+            }
+
+            foreach (var (name, brain) in candidates)
+            {
+                BotDecision dip = brain.Decide(in obsLowAggro);
+                Assert.True(dip.AimWorldZ > 304f && dip.Throttle > 0.1f,
+                    $"{name} should pursue outside Raptor drop at low aggro=5, AimZ={dip.AimWorldZ:F1}");
+
+                BotDecision esc = brain.Decide(in obsHighAggro);
+                Assert.True(esc.AimWorldZ < 304f,
+                    $"{name} should abort and escape inside at aggro=17, AimZ={esc.AimWorldZ:F1}");
+            }
+        }
+
+        [Fact]
+        public void RingRisk_OutsideCriticalRepair_AllThreeBrainsPursueAndReturn()
+        {
+            var world = new FlatWorldQuery();
+            BotMatchContext match = CreateMatchContext(safeRadius: 300f, shrinkRate: 1.32f);
+            var kitDrop = new BotVisibleDrop(
+                DropId: 99,
+                X: 0f,
+                Y: 0f,
+                Z: 312f,
+                Chassis: null,
+                Module: null,
+                ChassisUpgradeScore: 0,
+                RepairKind: FieldRepairKind.InstantCoreKit);
+            var mounted = new[]
+            {
+                new BotMountedSlot("hp.weapon.roof", Catalog.Mg762, 0f, 0.2f, 1f, true, -10f, 30f),
+                new BotMountedSlot("hp.weapon.left", Catalog.Mg762, 0f, 0.2f, 1f, true, -10f, 30f)
+            };
+
+            var obsDamaged = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Raptor, new Vector3(0f, 0f, 302f), yaw: 0f, ringClearanceAggro: 0f, coreHp: 35f),
+                Mounted = mounted,
+                VisibleDrops = new[] { kitDrop },
+                Match = match,
+                World = world
+            };
+
+            Assert.True(BotLoadoutHelpers.EvaluateDropUtility(in obsDamaged, in kitDrop) > 0.2f);
+
+            var utilBrain = new UtilityBrain("utl_repair", new UtilityStrategyConfig());
+            utilBrain.Reset(1, 0, 0, ArenaMapKind.Desert);
+            var goapBrain = new GoapBrain("goap_repair", new GoapStrategyConfig());
+            goapBrain.Reset(1, 0, 0, ArenaMapKind.Desert);
+            var btBrain = new BehaviorTreeBrain("bt_repair", new BehaviorTreeStrategyConfig());
+            btBrain.Reset(1, 0, 0, ArenaMapKind.Desert);
+
+            Assert.True(utilBrain.Decide(in obsDamaged).AimWorldZ > 302f);
+            Assert.True(goapBrain.Decide(in obsDamaged).AimWorldZ > 302f);
+            Assert.True(btBrain.Decide(in obsDamaged).AimWorldZ > 302f);
+
+            var obsRepaired = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Raptor, new Vector3(0f, 0f, 308f), yaw: 0f, ringClearanceAggro: 2f, coreHp: 90f),
+                Mounted = mounted,
+                VisibleDrops = ReadOnlySpan<BotVisibleDrop>.Empty,
+                Match = match,
+                World = world
+            };
+
+            Assert.True(utilBrain.Decide(in obsRepaired).AimWorldZ < 308f);
+            Assert.True(goapBrain.Decide(in obsRepaired).AimWorldZ < 308f);
+            Assert.True(btBrain.Decide(in obsRepaired).AimWorldZ < 308f);
+        }
+
+        [Fact]
+        public void ArenaSession_LiveChassisDipAndReturn_Refusals_SpectatorChase_AndOutwardFire()
+        {
+            // 1. Live chassis dip outside ring, swap to Raptor, and return inside using promoted utility__kite_sniper_e149
+            PromotedPresetSpec promotedUtil = default!;
+            for (int i = 0; i < PromotedPresets.All.Count; i++)
+            {
+                if (PromotedPresets.All[i].ChampionBotId == "utility__kite_sniper_e149")
+                {
+                    promotedUtil = PromotedPresets.All[i];
+                    break;
+                }
+            }
+            Assert.NotNull(promotedUtil);
+
+            static void ParkOtherContenders(ArenaSession session, int keepId1, int? keepId2 = null)
+            {
+                for (int i = 0; i < session.State.Contenders.Count; i++)
+                {
+                    if (i == keepId1 || i == keepId2)
+                    {
+                        continue;
+                    }
+                    var other = session.State.Contenders[i];
+                    other.RespawnsRemaining = 0;
+                    other.Lifecycle = ContenderLifecycle.Eliminated;
+                }
+            }
+
+            {
+                IBotBrain brain = BrainArchitectureRegistry.CreateConfiguredBrain(promotedUtil.ChampionBotId, promotedUtil.Config);
+                using var session = new ArenaSession(
+                    seed: 42,
+                    mapKind: ArenaMapKind.Desert,
+                    slot0Human: true,
+                    skipInitialDrop: true,
+                    botBrainFactory: id => id == 1 ? brain : new IdleBrakeBrain(),
+                    enableCameraDrones: false);
+                session.ForceNoSpectatorLosForTest = true;
+                ParkOtherContenders(session, 1);
+
+                session.State.Time = SpectatorRing.GraceDuration + 180f;
+                session.State.Spectators.UpdateSafeRadius(session.State.Time);
+                session.State.GroundDrops.Clear();
+
+                float cx = session.State.Spectators.SafeCenterX;
+                float cz = session.State.Spectators.SafeCenterZ;
+                float r = session.State.Spectators.SafeRadius;
+                session.SetContenderPose(1, cx, cz + r - 12f, 0f);
+                session.State.SpawnChassisDrop(cx, cz + r + 14f, Catalog.Raptor);
+
+                float maxOutside = 0f;
+                bool swapped = false;
+                for (int t = 0; t < 240; t++)
+                {
+                    session.Step();
+                    var c1 = session.State.Contenders[1];
+                    float outDist = session.State.Spectators.OutsideDistance(c1.X, c1.Z);
+                    if (outDist > maxOutside) maxOutside = outDist;
+                    if (c1.Grid.Spec.Id == "raptor") swapped = true;
+                    if (swapped && outDist <= 0.01f) break;
+                }
+
+                var finalC1 = session.State.Contenders[1];
+                Assert.True(maxOutside > 2f, $"Expected contender to dip outside ring for Raptor, maxOutside={maxOutside:F2}");
+                Assert.True(swapped, $"Expected contender to swap to Raptor, got {finalC1.Grid.Spec.Id}");
+                Assert.True(session.State.Spectators.OutsideDistance(finalC1.X, finalC1.Z) <= 0.01f,
+                    $"Expected contender to return inside safe ring after swap, outside={session.State.Spectators.OutsideDistance(finalC1.X, finalC1.Z):F2}");
+            }
+
+            // 2. Weak module outside and tight ring near EndRadius are both refused (maxOutside == 0)
+            foreach (bool tightRing in new[] { false, true })
+            {
+                using var session = new ArenaSession(
+                    seed: 42,
+                    mapKind: ArenaMapKind.Desert,
+                    slot0Human: true,
+                    skipInitialDrop: true,
+                    botBrainFactory: id => id == 1 ? new UtilityBrain("utl_refuse", new UtilityStrategyConfig()) : new IdleBrakeBrain(),
+                    enableCameraDrones: false);
+                session.ForceNoSpectatorLosForTest = true;
+                ParkOtherContenders(session, 1);
+
+                session.State.Time = tightRing
+                    ? SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration - 6f
+                    : SpectatorRing.GraceDuration + 180f;
+                session.State.Spectators.UpdateSafeRadius(session.State.Time);
+                session.State.GroundDrops.Clear();
+
+                float cx = session.State.Spectators.SafeCenterX;
+                float cz = session.State.Spectators.SafeCenterZ;
+                float r = session.State.Spectators.SafeRadius;
+                session.SetContenderPose(1, cx, cz + r - 12f, 0f);
+                if (tightRing)
+                {
+                    session.State.SpawnChassisDrop(cx, cz + r + 14f, Catalog.Raptor);
+                }
+                else
+                {
+                    session.State.SpawnModuleDrop(cx, cz + r + 14f, Catalog.Flak);
+                }
+
+                float maxOutside = 0f;
+                for (int t = 0; t < 120; t++)
+                {
+                    session.Step();
+                    var c1 = session.State.Contenders[1];
+                    maxOutside = MathF.Max(maxOutside, session.State.Spectators.OutsideDistance(c1.X, c1.Z));
+                }
+                Assert.Equal(0f, maxOutside, 2);
+            }
+
+            // 3. Outward shooting at visible outside enemy without leaving the safe ring
+            {
+                var rec = new RecordingDecisionBrain(new UtilityBrain("utl_fire", new UtilityStrategyConfig()));
+                using var session = new ArenaSession(
+                    seed: 42,
+                    mapKind: ArenaMapKind.Desert,
+                    slot0Human: true,
+                    skipInitialDrop: true,
+                    botBrainFactory: id => id == 1 ? rec : new IdleBrakeBrain(),
+                    enableCameraDrones: false);
+                session.ForceNoSpectatorLosForTest = true;
+                ParkOtherContenders(session, 1, 2);
+                session.State.GroundDrops.Clear();
+
+                session.State.Time = SpectatorRing.GraceDuration + 180f;
+                session.State.Spectators.UpdateSafeRadius(session.State.Time);
+
+                float cx = session.State.Spectators.SafeCenterX;
+                float cz = session.State.Spectators.SafeCenterZ;
+                float r = session.State.Spectators.SafeRadius;
+                session.SetContenderPose(1, cx, cz + r - 25f, 0f);
+                session.SetContenderPose(2, cx, cz + r + 30f, MathF.PI);
+
+                float maxOutside = 0f;
+                for (int t = 0; t < 60; t++)
+                {
+                    session.Step();
+                    var c1 = session.State.Contenders[1];
+                    maxOutside = MathF.Max(maxOutside, session.State.Spectators.OutsideDistance(c1.X, c1.Z));
+                }
+                Assert.True(rec.SawFire, "Expected contender inside ring to fire outward at visible enemy outside ring.");
+                Assert.Equal(0f, maxOutside, 2);
+            }
+
+            // 4. Spectators are exempt from RingRisk and pursue outside contenders uninhibited
+            {
+                using var session = new ArenaSession(
+                    seed: 42,
+                    mapKind: ArenaMapKind.Desert,
+                    slot0Human: true,
+                    skipInitialDrop: true,
+                    botBrainFactory: _ => new IdleBrakeBrain(),
+                    enableCameraDrones: false);
+                ParkOtherContenders(session, 1);
+                session.State.GroundDrops.Clear();
+
+                float cx = session.State.Spectators.SafeCenterX;
+                float cz = session.State.Spectators.SafeCenterZ;
+                float r = session.State.Spectators.SafeRadius;
+                float targetX = cx + r + 55f;
+                float targetZ = cz;
+                session.SetContenderPose(1, targetX, targetZ, 0f);
+
+                for (int t = 0; t < 180; t++)
+                {
+                    session.Step();
+                }
+
+                float maxSpecOutside = 0f;
+                foreach (SpectatorState s in session.State.Spectators.Spectators)
+                {
+                    if (s.Alive)
+                    {
+                        maxSpecOutside = MathF.Max(maxSpecOutside, session.State.Spectators.OutsideDistance(s.X, s.Z));
+                    }
+                }
+                Assert.True(maxSpecOutside > 25f,
+                    $"Expected spectators to pursue outside contender beyond 25m outside ring, maxSpecOutside={maxSpecOutside:F2}");
+            }
         }
     }
 }
