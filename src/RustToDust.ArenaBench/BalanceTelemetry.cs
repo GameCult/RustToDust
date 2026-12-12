@@ -34,7 +34,8 @@ namespace RustToDust.ArenaBench
         IReadOnlyList<SlotWeaponTelemetry> WeaponCombat,
         float? TimeOutsideRingSec = null,
         float? StalledOutsideSec = null,
-        float? RingEntrySec = null);
+        float? RingEntrySec = null,
+        float StalledUnderThrottleSec = 0f);
 
     public sealed record MatchBalanceRecord(
         int SchemaVersion,
@@ -59,10 +60,11 @@ namespace RustToDust.ArenaBench
         double CompletionPct,
         double MedianAliveAtEnd,
         double MeanTimeOutsideRingSec,
-        double P95StalledOutsideSec)
+        double P95StalledOutsideSec,
+        double P95StalledUnderThrottleSec = 0.0)
     {
         public static CompletionRow Empty(string mapScope) =>
-            new(mapScope, 0, 0, 0.0, 0.0, 0.0, 0.0);
+            new(mapScope, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0);
     }
 
     public sealed record ChassisBalanceRow(
@@ -206,6 +208,7 @@ namespace RustToDust.ArenaBench
         private readonly int[,] _swapsTo;
         private readonly double[] _timeOutsideRingSec;
         private readonly double[] _stalledOutsideSec;
+        private readonly double[] _stalledUnderThrottleSec;
         private readonly float?[] _ringEntrySec;
         private readonly Dictionary<(int Slot, string WeaponId, int Tier), (int Kills, double Damage)> _weaponStats = new(24);
 
@@ -220,6 +223,7 @@ namespace RustToDust.ArenaBench
             _swapsTo = new int[_count, ChassisIds.Length];
             _timeOutsideRingSec = new double[_count];
             _stalledOutsideSec = new double[_count];
+            _stalledUnderThrottleSec = new double[_count];
             _ringEntrySec = new float?[_count];
 
             for (int i = 0; i < _count; i++)
@@ -243,10 +247,14 @@ namespace RustToDust.ArenaBench
                 if (c.IsGroundedActive)
                 {
                     _chassisSec[i, _curChassisIdx[i]] += ArenaSession.FixedDt;
+                    float planarSpeedSq = c.VelX * c.VelX + c.VelZ * c.VelZ;
+                    if (c.ThrottleCmd >= 0.5f && planarSpeedSq < 1.0f)
+                    {
+                        _stalledUnderThrottleSec[i] += ArenaSession.FixedDt;
+                    }
                     if (state.Spectators.OutsideDistance(c.X, c.Z) > 0f)
                     {
                         _timeOutsideRingSec[i] += ArenaSession.FixedDt;
-                        float planarSpeedSq = c.VelX * c.VelX + c.VelZ * c.VelZ;
                         if (planarSpeedSq < stalledSpeedSq)
                         {
                             _stalledOutsideSec[i] += ArenaSession.FixedDt;
@@ -388,7 +396,8 @@ namespace RustToDust.ArenaBench
                     WeaponCombat: weapons,
                     TimeOutsideRingSec: (float)Math.Round(_timeOutsideRingSec[i], 3),
                     StalledOutsideSec: (float)Math.Round(_stalledOutsideSec[i], 3),
-                    RingEntrySec: _ringEntrySec[i].HasValue ? (float)Math.Round(_ringEntrySec[i]!.Value, 3) : null);
+                    RingEntrySec: _ringEntrySec[i].HasValue ? (float)Math.Round(_ringEntrySec[i]!.Value, 3) : null,
+                    StalledUnderThrottleSec: (float)Math.Round(_stalledUnderThrottleSec[i], 3));
             }
 
             int aliveAtEnd = 0;
@@ -481,6 +490,7 @@ namespace RustToDust.ArenaBench
             double outsideRingSum = 0.0;
             int outsideRingCount = 0;
             var stalledList = new List<double>(records.Count * 12);
+            var stalledUnderThrottleList = new List<double>(records.Count * 12);
 
             static ChassisAcc GetChassis(Dictionary<string, ChassisAcc> map, string id)
             {
@@ -530,6 +540,7 @@ namespace RustToDust.ArenaBench
                     {
                         stalledList.Add(slot.StalledOutsideSec.Value);
                     }
+                    stalledUnderThrottleList.Add(slot.StalledUnderThrottleSec);
 
                     var finalCh = GetChassis(chassisMap, slot.FinalChassis);
                     finalCh.FinalPicks++;
@@ -628,6 +639,7 @@ namespace RustToDust.ArenaBench
             double medianAliveAtEnd = ComputeMedian(aliveAtEndList);
             double meanTimeOutsideRing = outsideRingCount > 0 ? outsideRingSum / outsideRingCount : 0.0;
             double p95StalledOutside = ComputePercentile(stalledList, 0.95);
+            double p95StalledUnderThrottle = ComputePercentile(stalledUnderThrottleList, 0.95);
             var completion = new CompletionRow(
                 MapScope: mapScope,
                 Matches: records.Count,
@@ -635,7 +647,8 @@ namespace RustToDust.ArenaBench
                 CompletionPct: completionPct,
                 MedianAliveAtEnd: medianAliveAtEnd,
                 MeanTimeOutsideRingSec: meanTimeOutsideRing,
-                P95StalledOutsideSec: p95StalledOutside);
+                P95StalledOutsideSec: p95StalledOutside,
+                P95StalledUnderThrottleSec: p95StalledUnderThrottle);
 
             return new MapBalanceReport(mapScope, records.Count, totalSlots, completion, chassisRows, weaponRows);
         }
@@ -782,8 +795,8 @@ namespace RustToDust.ArenaBench
 
             sb.AppendLine("## Completion");
             sb.AppendLine();
-            sb.AppendLine("| Scope | Matches | Completed | Completion% | MedianAliveAtEnd | MeanTimeOutsideRingSec | P95StalledOutsideSec |");
-            sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|");
+            sb.AppendLine("| Scope | Matches | Completed | Completion% | MedianAliveAtEnd | MeanTimeOutsideRingSec | P95StalledOutsideSec | P95StalledUnderThrottleSec |");
+            sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|");
             if (hasBothMaps)
             {
                 AppendCompletionRow(sb, summary.All.Completion);
@@ -832,14 +845,15 @@ namespace RustToDust.ArenaBench
         {
             sb.AppendLine(string.Format(
                 CultureInfo.InvariantCulture,
-                "| {0} | {1} | {2} | {3:F1}% | {4:F1} | {5:F2} | {6:F2} |",
+                "| {0} | {1} | {2} | {3:F1}% | {4:F1} | {5:F2} | {6:F2} | {7:F2} |",
                 row.MapScope,
                 row.Matches,
                 row.Completed,
                 row.CompletionPct,
                 row.MedianAliveAtEnd,
                 row.MeanTimeOutsideRingSec,
-                row.P95StalledOutsideSec));
+                row.P95StalledOutsideSec,
+                row.P95StalledUnderThrottleSec));
         }
 
         public static void AppendMapSection(StringBuilder sb, MapBalanceReport report, bool includePilotedSec = false)
