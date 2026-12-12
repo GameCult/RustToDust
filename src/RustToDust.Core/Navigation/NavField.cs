@@ -385,6 +385,16 @@ namespace RustToDust.Core.Navigation
             return (_giantComponentMask[cellIdx] & (1 << m)) != 0;
         }
 
+        public int GetComponentId(int cellIdx, MobilityKind mobility)
+        {
+            int m = MobilityToIndex(mobility);
+            if (m < 0 || (uint)cellIdx >= (uint)CellCount)
+            {
+                return 0;
+            }
+            return _componentId[m][cellIdx];
+        }
+
         public bool IntersectsGiantComponent(float centerX, float centerZ, float radiusMeters, MobilityKind mobility)
         {
             int m = MobilityToIndex(mobility);
@@ -1097,6 +1107,106 @@ namespace RustToDust.Core.Navigation
             return foundCell >= 0;
         }
 
+        private bool TrySnapGoalInComponent(
+            float goalX,
+            float goalZ,
+            int originCell,
+            int mobilityIndex,
+            int requiredCompId,
+            int maxRadiusCells,
+            bool requireInsideSafeRing,
+            out int foundCell)
+        {
+            byte bit = (byte)(1 << mobilityIndex);
+            int[] compIds = _componentId[mobilityIndex];
+
+            // Passable goals in another disconnected component must fail cleanly rather than snapping across walls.
+            if ((_passableMask[originCell] & bit) != 0)
+            {
+                if (compIds[originCell] == requiredCompId)
+                {
+                    foundCell = originCell;
+                    return true;
+                }
+                foundCell = -1;
+                return false;
+            }
+
+            int ox = originCell % GridRes;
+            int oz = originCell / GridRes;
+            int side = maxRadiusCells * 2 + 1;
+            int patchCount = side * side;
+            Span<bool> visited = stackalloc bool[patchCount];
+            Span<int> bfsQueue = stackalloc int[patchCount];
+            int head = 0;
+            int tail = 0;
+
+            visited[maxRadiusCells * side + maxRadiusCells] = true;
+            bfsQueue[tail++] = originCell;
+
+            int bestCell = -1;
+            float bestDistSq = float.PositiveInfinity;
+
+            while (head < tail)
+            {
+                int cur = bfsQueue[head++];
+                int cx = cur % GridRes;
+                int cz = cur / GridRes;
+                int maxD = cur == originCell ? 8 : 4;
+
+                for (int d = 0; d < maxD; d++)
+                {
+                    int nx = cx + Dx[d];
+                    int nz = cz + Dz[d];
+                    if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
+                    {
+                        continue;
+                    }
+                    int lx = nx - ox + maxRadiusCells;
+                    int lz = nz - oz + maxRadiusCells;
+                    if ((uint)lx >= (uint)side || (uint)lz >= (uint)side)
+                    {
+                        continue;
+                    }
+                    int localIdx = lz * side + lx;
+                    if (visited[localIdx])
+                    {
+                        continue;
+                    }
+                    visited[localIdx] = true;
+
+                    int nb = nz * GridRes + nx;
+                    if ((_passableMask[nb] & bit) != 0)
+                    {
+                        if (compIds[nb] != requiredCompId)
+                        {
+                            continue;
+                        }
+
+                        CellToWorld(nb, out float wx, out float wz);
+                        if (requireInsideSafeRing && _state.Spectators.OutsideDistance(wx, wz) > 0f)
+                        {
+                            continue;
+                        }
+
+                        float d2 = (wx - goalX) * (wx - goalX) + (wz - goalZ) * (wz - goalZ);
+                        if (d2 < bestDistSq || (d2 == bestDistSq && nb < bestCell))
+                        {
+                            bestDistSq = d2;
+                            bestCell = nb;
+                        }
+                    }
+                    else if (d < 4)
+                    {
+                        bfsQueue[tail++] = nb;
+                    }
+                }
+            }
+
+            foundCell = bestCell;
+            return foundCell >= 0;
+        }
+
         private bool TryFindNearestCellInComponent(
             int originCell,
             int mobilityIndex,
@@ -1242,6 +1352,8 @@ namespace RustToDust.Core.Navigation
             int targetCell = WorldToCellIndex(x1, z1);
             int steps = Math.Max(1, (int)MathF.Ceiling(dist / (CellSizeMeters * 0.45f)));
             int prevCell = startCell;
+            int prevGx = prevCell % GridRes;
+            int prevGz = prevCell / GridRes;
             for (int i = 1; i <= steps; i++)
             {
                 float t = i / (float)steps;
@@ -1250,7 +1362,28 @@ namespace RustToDust.Core.Navigation
                 {
                     continue;
                 }
+
+                int gx = cell % GridRes;
+                int gz = cell / GridRes;
+                if (gx != prevGx && gz != prevGz)
+                {
+                    int ortho1 = prevGz * GridRes + gx;
+                    int ortho2 = gz * GridRes + prevGx;
+                    if ((_passableMask[ortho1] & bit) == 0 ||
+                        (_passableMask[ortho2] & bit) == 0)
+                    {
+                        return false;
+                    }
+                    if (scratch is not null && penaltyGen > 0 &&
+                        (scratch.PenaltyStamp[ortho1] == penaltyGen || scratch.PenaltyStamp[ortho2] == penaltyGen))
+                    {
+                        return false;
+                    }
+                }
+
                 prevCell = cell;
+                prevGx = gx;
+                prevGz = gz;
                 if ((_passableMask[cell] & bit) == 0)
                 {
                     return false;
@@ -1306,7 +1439,8 @@ namespace RustToDust.Core.Navigation
             int goalCell = rawGoal;
             if ((_passableMask[goalCell] & bit) == 0 || compIds[goalCell] != startComp)
             {
-                if (!TryFindNearestCellInComponent(rawGoal, m, startComp, 24, out int resolvedGoal))
+                bool goalInsideSafeRing = _state.Spectators.OutsideDistance(goalX, goalZ) <= 0f;
+                if (!TrySnapGoalInComponent(goalX, goalZ, rawGoal, m, startComp, 4, goalInsideSafeRing, out int resolvedGoal))
                 {
                     return false;
                 }

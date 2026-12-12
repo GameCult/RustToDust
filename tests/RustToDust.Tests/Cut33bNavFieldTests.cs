@@ -1443,5 +1443,333 @@ namespace RustToDust.Tests
             var routeSteer = controller.SteerTowardGoal(in obs, ringWpX, ringWpZ, hasCombatTarget: true, aimX, aimZ, ringGoal: false);
             Assert.True(routeSteer.Steer < -0.5f, $"Off-route out-of-arc aim must not steer opposite route (steer={routeSteer.Steer:F2})");
         }
+
+        [Fact]
+        public void NavField_HasClearLineOfTravel_RejectsDiagonalCornerCut()
+        {
+            // Part A: Real Sion building corner pinch (-524,-996) -> (-516,-988)
+            var sionState = new MatchState(seed: 2001, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var sionNav = sionState.Nav;
+            Assert.True(sionNav.IsWorldPassable(-524f, -996f, MobilityKind.Wheeled));
+            Assert.True(sionNav.IsWorldPassable(-516f, -988f, MobilityKind.Wheeled));
+            Assert.True(
+                !sionNav.IsWorldPassable(-516f, -996f, MobilityKind.Wheeled) ||
+                !sionNav.IsWorldPassable(-524f, -988f, MobilityKind.Wheeled),
+                "Expected Sion (-524,-996) -> (-516,-988) to have a blocked orthogonal corner cell");
+            Assert.False(sionNav.HasClearLineOfTravel(-524f, -996f, -516f, -988f, MobilityKind.Wheeled),
+                "HasClearLineOfTravel must not cut diagonally across Sion building corner (-524,-996)->(-516,-988)");
+
+            // Part B: General diagonal corner pinch on Desert (both cover/terrain corner and synthetic penalty corner)
+            var desertState = new MatchState(seed: 101, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false);
+            var desertNav = desertState.Nav;
+            float openX = 0f, openZ = 0f;
+            bool foundOpenPatch = false;
+            float pinchX = 0f, pinchZ = 0f;
+            bool foundDesertPinch = false;
+            for (int cz = 1; cz < desertNav.GridRes - 1; cz++)
+            {
+                for (int cx = 1; cx < desertNav.GridRes - 1; cx++)
+                {
+                    int c00 = cz * desertNav.GridRes + cx;
+                    int c10 = cz * desertNav.GridRes + (cx + 1);
+                    int c01 = (cz + 1) * desertNav.GridRes + cx;
+                    int c11 = (cz + 1) * desertNav.GridRes + (cx + 1);
+                    bool p00 = desertNav.IsCellPassable(c00, MobilityKind.Wheeled);
+                    bool p10 = desertNav.IsCellPassable(c10, MobilityKind.Wheeled);
+                    bool p01 = desertNav.IsCellPassable(c01, MobilityKind.Wheeled);
+                    bool p11 = desertNav.IsCellPassable(c11, MobilityKind.Wheeled);
+
+                    if (!foundOpenPatch && p00 && p10 && p01 && p11)
+                    {
+                        desertNav.CellToWorld(c00, out openX, out openZ);
+                        foundOpenPatch = true;
+                    }
+                    if (!foundDesertPinch && p00 && p11 && (!p10 || !p01))
+                    {
+                        desertNav.CellToWorld(c00, out pinchX, out pinchZ);
+                        foundDesertPinch = true;
+                    }
+                    if (foundOpenPatch && foundDesertPinch)
+                    {
+                        break;
+                    }
+                }
+                if (foundOpenPatch && foundDesertPinch)
+                {
+                    break;
+                }
+            }
+            Assert.True(foundDesertPinch, "Expected a natural diagonal corner pinch on Desert");
+            Assert.False(desertNav.HasClearLineOfTravel(pinchX, pinchZ, pinchX + 8f, pinchZ + 8f, MobilityKind.Wheeled),
+                "HasClearLineOfTravel must reject Desert diagonal corner pinch across blocked orthogonal neighbor");
+
+            Assert.True(foundOpenPatch);
+            var scratch = new NavAStarScratch();
+            Assert.True(desertNav.HasClearLineOfTravel(openX, openZ, openX + 8f, openZ + 8f, MobilityKind.Wheeled, scratch, 0));
+            int pinchCornerCell = desertNav.WorldToCellIndex(openX + 8f, openZ);
+            int penGen = desertNav.PreparePenaltyOverlay(scratch, new[] { (pinchCornerCell, 160f) });
+            Assert.False(desertNav.HasClearLineOfTravel(openX, openZ, openX + 8f, openZ + 8f, MobilityKind.Wheeled, scratch, penGen),
+                "HasClearLineOfTravel must reject synthetic diagonal pinch across penalized orthogonal corner");
+        }
+
+        [Fact]
+        public void NavField_FindPath_GoalSnap_RejectsCrossWallAndRingEscape()
+        {
+            var state = new MatchState(seed: 2001, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var nav = state.Nav;
+            var scratch = new NavAStarScratch();
+            var path = new List<int>(64);
+
+            // Part A: Disconnected isolated pocket -> distant giant-component goal must NOT snap back into the pocket
+            int pocketCell = -1;
+            int giantCell = -1;
+            for (int c = 0; c < nav.CellCount; c++)
+            {
+                if (pocketCell < 0 &&
+                    nav.IsCellPassable(c, MobilityKind.Wheeled) &&
+                    !nav.IsInGiantComponent(c, MobilityKind.Wheeled))
+                {
+                    pocketCell = c;
+                }
+                if (giantCell < 0 &&
+                    nav.IsInGiantComponent(c, MobilityKind.Wheeled))
+                {
+                    nav.CellToWorld(c, out float gx, out float gz);
+                    if (MathF.Abs(gx) < 200f && MathF.Abs(gz) < 200f)
+                    {
+                        giantCell = c;
+                    }
+                }
+                if (pocketCell >= 0 && giantCell >= 0)
+                {
+                    break;
+                }
+            }
+            Assert.True(pocketCell >= 0, "Expected at least one isolated passable cell on Sion 2001");
+            Assert.True(giantCell >= 0);
+
+            nav.CellToWorld(pocketCell, out float pocketX, out float pocketZ);
+            nav.CellToWorld(giantCell, out float giantX, out float giantZ);
+            Assert.False(
+                nav.FindPath(pocketX, pocketZ, giantX, giantZ, MobilityKind.Wheeled, scratch, path),
+                $"FindPath from isolated pocket ({pocketX:F1},{pocketZ:F1}) to disconnected giant goal ({giantX:F1},{giantZ:F1}) must return false");
+
+            // Also verify an impassable wall/building goal separated from pocketComp (>32m from all cells in pocketComp) does not snap into pocketComp
+            int pocketComp = nav.GetComponentId(pocketCell, MobilityKind.Wheeled);
+            Assert.True(pocketComp > 0);
+            int farImpassableCell = -1;
+            for (int c = 0; c < nav.CellCount; c++)
+            {
+                if (nav.IsCellPassable(c, MobilityKind.Wheeled))
+                {
+                    continue;
+                }
+                int cx = c % nav.GridRes;
+                int cz = c / nav.GridRes;
+                bool touchesPocket = false;
+                for (int dz = -4; dz <= 4 && !touchesPocket; dz++)
+                {
+                    int nz = cz + dz;
+                    if ((uint)nz >= (uint)nav.GridRes) continue;
+                    for (int dx = -4; dx <= 4; dx++)
+                    {
+                        int nx = cx + dx;
+                        if ((uint)nx >= (uint)nav.GridRes) continue;
+                        if (nav.GetComponentId(nz * nav.GridRes + nx, MobilityKind.Wheeled) == pocketComp)
+                        {
+                            touchesPocket = true;
+                            break;
+                        }
+                    }
+                }
+                if (!touchesPocket)
+                {
+                    nav.CellToWorld(c, out float wx, out float wz);
+                    float d2 = (wx - pocketX) * (wx - pocketX) + (wz - pocketZ) * (wz - pocketZ);
+                    if (d2 > 50f * 50f && d2 < 200f * 200f)
+                    {
+                        farImpassableCell = c;
+                        break;
+                    }
+                }
+            }
+            Assert.True(farImpassableCell >= 0);
+            nav.CellToWorld(farImpassableCell, out float wallGoalX, out float wallGoalZ);
+            Assert.False(
+                nav.FindPath(pocketX, pocketZ, wallGoalX, wallGoalZ, MobilityKind.Wheeled, scratch, path),
+                "FindPath from isolated pocket to distant impassable goal must not snap >32m back into pocket");
+
+            // Part B: Shrink safe ring to 120m final disk; ring-interior impassable goals must NEVER snap outside safe ring
+            state.Spectators.UpdateSafeRadius(SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration);
+            Assert.Equal(state.Spectators.EndRadius, state.Spectators.SafeRadius, precision: 3);
+
+            int ringStartCell = -1;
+            for (int c = 0; c < nav.CellCount; c++)
+            {
+                if (!nav.IsInGiantComponent(c, MobilityKind.Wheeled))
+                {
+                    continue;
+                }
+                nav.CellToWorld(c, out float wx, out float wz);
+                if (state.Spectators.OutsideDistance(wx, wz) <= 0f)
+                {
+                    ringStartCell = c;
+                    break;
+                }
+            }
+            Assert.True(ringStartCell >= 0);
+            nav.CellToWorld(ringStartCell, out float ringStartX, out float ringStartZ);
+
+            float cfx = state.Spectators.SafeCenterX;
+            float cfz = state.Spectators.SafeCenterZ;
+            float rf = state.Spectators.SafeRadius;
+            nav.WorldToCell(cfx - rf, cfz - rf, out int minGx, out int minGz);
+            nav.WorldToCell(cfx + rf, cfz + rf, out int maxGx, out int maxGz);
+
+            int ringInteriorImpassableChecked = 0;
+            for (int gz = minGz; gz <= maxGz; gz++)
+            {
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    int c = gz * nav.GridRes + gx;
+                    if (nav.IsCellPassable(c, MobilityKind.Wheeled))
+                    {
+                        continue;
+                    }
+                    nav.CellToWorld(c, out float wx, out float wz);
+                    if (state.Spectators.OutsideDistance(wx, wz) > 0f)
+                    {
+                        continue;
+                    }
+                    ringInteriorImpassableChecked++;
+                    if (nav.FindPath(ringStartX, ringStartZ, wx, wz, MobilityKind.Wheeled, scratch, path))
+                    {
+                        Assert.NotEmpty(path);
+                        nav.CellToWorld(path[^1], out float endX, out float endZ);
+                        Assert.True(state.Spectators.OutsideDistance(endX, endZ) <= 0f,
+                            $"Ring-interior goal ({wx:F1},{wz:F1}) snapped outside safe ring to ({endX:F1},{endZ:F1})");
+                    }
+                }
+            }
+            Assert.True(ringInteriorImpassableChecked > 0, "Expected impassable cells inside 120m safe ring on Sion 2001");
+        }
+
+        private sealed class WorldCaptureBrain : IBotBrain
+        {
+            public string Id => "test__world_capture";
+            public IBotWorldQuery? LastWorld { get; private set; }
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) { }
+            public BotDecision Decide(in BotObservation obs)
+            {
+                LastWorld = obs.World;
+                return new BotDecision(0f, 0f, obs.Self.Position.X, obs.Self.Position.Z, false);
+            }
+        }
+
+        [Fact]
+        public void ArenaSession_NegativePlanCache_RecoversImmediatelyWhenLeavingEnclosedCell()
+        {
+            using var session = new ArenaSession(seed: 2001, ArenaMapKind.Sion, slot0Human: false, skipInitialDrop: true, recordStepEvents: false);
+            var capture = new WorldCaptureBrain();
+            session.SetBotBrain(0, capture);
+            session.Step();
+            var world = capture.LastWorld;
+            Assert.NotNull(world);
+
+            var nav = session.State.Nav;
+            var scratch = new NavAStarScratch();
+            var path = new List<int>(64);
+
+            // Find an enclosed cell where routing fails (TraceRingPath returns false) and a valid giant-component street cell
+            float encX = 0f, encZ = 0f;
+            bool foundEnclosed = false;
+            foreach (var b in session.State.SionMap!.Buildings)
+            {
+                if (b.HalfX >= 28f && b.HalfZ >= 28f &&
+                    !nav.IsWorldPassable(b.CenterX, b.CenterZ, MobilityKind.Wheeled) &&
+                    !nav.TraceRingPath(b.CenterX, b.CenterZ, MobilityKind.Wheeled, scratch, path))
+                {
+                    encX = b.CenterX;
+                    encZ = b.CenterZ;
+                    foundEnclosed = true;
+                    break;
+                }
+            }
+            if (!foundEnclosed)
+            {
+                for (int c = 0; c < nav.CellCount && !foundEnclosed; c++)
+                {
+                    if (nav.IsCellPassable(c, MobilityKind.Wheeled)) continue;
+                    nav.CellToWorld(c, out float wx, out float wz);
+                    if (!nav.TraceRingPath(wx, wz, MobilityKind.Wheeled, scratch, path))
+                    {
+                        encX = wx;
+                        encZ = wz;
+                        foundEnclosed = true;
+                    }
+                }
+            }
+            Assert.True(foundEnclosed, "Expected at least one enclosed cell where TraceRingPath fails on Sion 2001");
+
+            // Find a passable giant-component street cell outside the 120m final disk and > 48m from a far goal
+            float streetX = 0f, streetZ = 0f, farGoalX = 0f, farGoalZ = 0f;
+            bool foundStreet = false;
+            for (int c = 0; c < nav.CellCount && !foundStreet; c++)
+            {
+                if (!nav.IsInGiantComponent(c, MobilityKind.Wheeled) ||
+                    nav.GetRingCost(c, MobilityKind.Wheeled) < 120f)
+                {
+                    continue;
+                }
+                nav.CellToWorld(c, out float wx, out float wz);
+                if (MathF.Abs(wx) < 350f && MathF.Abs(wz) < 350f)
+                {
+                    streetX = wx;
+                    streetZ = wz;
+                    foundStreet = true;
+                }
+            }
+            Assert.True(foundStreet);
+
+            bool foundFarGoal = false;
+            for (int c = 0; c < nav.CellCount && !foundFarGoal; c++)
+            {
+                if (!nav.IsInGiantComponent(c, MobilityKind.Wheeled)) continue;
+                nav.CellToWorld(c, out float gx, out float gz);
+                float d2 = (gx - streetX) * (gx - streetX) + (gz - streetZ) * (gz - streetZ);
+                if (d2 > 80f * 80f && d2 < 200f * 200f)
+                {
+                    farGoalX = gx;
+                    farGoalZ = gz;
+                    foundFarGoal = true;
+                }
+            }
+            Assert.True(foundFarGoal);
+
+            int navVersionBefore = nav.Version;
+
+            // 1. Ring route failure cached at enclosed cell -> immediate recovery after moving out at dt=0.1s
+            session.SetContenderPose(0, encX, encZ);
+            Assert.False(world!.TryGetRingWaypoint(out _, out _));
+
+            session.State.Time += 0.1f;
+            Assert.False(world.TryGetRingWaypoint(out _, out _)); // still enclosed, stays cached false
+
+            session.SetContenderPose(0, streetX, streetZ);
+            Assert.Equal(navVersionBefore, nav.Version);
+            Assert.True(world.TryGetRingWaypoint(out _, out _),
+                "TryGetRingWaypoint must recover immediately (dt=0.1s) after leaving enclosed cell with unchanged Nav.Version");
+
+            // 2. Point-goal route failure cached at enclosed cell -> immediate recovery after moving out at dt=0.1s
+            session.SetContenderPose(0, encX, encZ);
+            session.State.Time += 2.5f; // ensure fresh plan window
+            Assert.False(world.TryGetRouteWaypoint(farGoalX, farGoalZ, out _, out _));
+
+            session.State.Time += 0.1f;
+            session.SetContenderPose(0, streetX, streetZ);
+            Assert.Equal(navVersionBefore, nav.Version);
+            Assert.True(world.TryGetRouteWaypoint(farGoalX, farGoalZ, out _, out _),
+                "TryGetRouteWaypoint must recover immediately (dt=0.1s) after leaving enclosed cell with unchanged Nav.Version");
+        }
     }
 }

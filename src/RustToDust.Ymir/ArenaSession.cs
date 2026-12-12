@@ -7952,6 +7952,8 @@ namespace RustToDust.Ymir
             private int _cachedFieldVersion = -1;
             private bool _cachedIsRing;
             private bool _cachedPlanFailed;
+            private int _cachedFailedSelfCell = -1;
+            private int _cachedFailedSelfComp = -1;
             private bool _cachedIsDirect;
             private MobilityKind _cachedMobility;
             private float _cachedPlanTime = float.NegativeInfinity;
@@ -8171,6 +8173,8 @@ namespace RustToDust.Ymir
                 NavField nav = _session.State.Nav;
                 var (selfX, _, selfZ) = GetObserverPos();
                 float now = _session.State.Time;
+                int selfCell = nav.WorldToCellIndex(selfX, selfZ);
+                int selfComp = nav.GetComponentId(selfCell, mobility);
                 int goalCell = ringGoal ? -2 : nav.WorldToCellIndex(goalX, goalZ);
 
                 Span<(int Cell, float Penalty)> penBuf = stackalloc (int Cell, float Penalty)[MaxActivePenalties];
@@ -8195,6 +8199,8 @@ namespace RustToDust.Ymir
                         _cachedFieldVersion = nav.Version;
                         _cachedIsRing = false;
                         _cachedPlanFailed = false;
+                        _cachedFailedSelfCell = -1;
+                        _cachedFailedSelfComp = -1;
                         _cachedIsDirect = true;
                         _cachedMobility = mobility;
                         _cachedPlanTime = now;
@@ -8236,11 +8242,21 @@ namespace RustToDust.Ymir
 
                 if (samePlanContext && _cachedPlanFailed)
                 {
-                    if (!hugeGoalJump && (!goalMovedBeyondHysteresis || (now - _cachedPlanTime < MinReplanCooldownSec)))
+                    if (selfCell != _cachedFailedSelfCell || selfComp != _cachedFailedSelfComp)
+                    {
+                        _cachedPlanFailed = false;
+                        _cachedFailedSelfCell = -1;
+                        _cachedFailedSelfComp = -1;
+                        samePlanContext = false;
+                    }
+                    else if (!hugeGoalJump && (!goalMovedBeyondHysteresis || (now - _cachedPlanTime < MinReplanCooldownSec)))
                     {
                         return false;
                     }
-                    samePlanContext = false;
+                    else
+                    {
+                        samePlanContext = false;
+                    }
                 }
 
                 bool needReplan = !samePlanContext || _cachedPath.Count == 0;
@@ -8300,10 +8316,14 @@ namespace RustToDust.Ymir
                         _cachedPath.Clear();
                         _cachedRemCost.Clear();
                         _cachedPlanFailed = true;
+                        _cachedFailedSelfCell = selfCell;
+                        _cachedFailedSelfComp = selfComp;
                         _hasLastWp = false;
                         return false;
                     }
                     _cachedPlanFailed = false;
+                    _cachedFailedSelfCell = -1;
+                    _cachedFailedSelfComp = -1;
                 }
 
                 if (ringGoal && _cachedPath.Count == 1 && _cachedRemCost[0] <= 0f)
@@ -8397,7 +8417,8 @@ namespace RustToDust.Ymir
             public bool TryGetRouteCostToGo(float goalX, float goalZ, bool ringGoal, out float costToGo)
             {
                 float now = _session.State.Time;
-                int navVersion = _session.State.Nav.Version;
+                NavField nav = _session.State.Nav;
+                int navVersion = nav.Version;
                 if (_cachedPlanFailed &&
                     !_forceReplan &&
                     _cachedFieldVersion == navVersion &&
@@ -8405,8 +8426,17 @@ namespace RustToDust.Ymir
                     now >= _cachedPlanTime &&
                     now - _cachedPlanTime < MinReplanCooldownSec)
                 {
-                    costToGo = 0f;
-                    return false;
+                    var (selfX, _, selfZ) = GetObserverPos();
+                    int selfCell = nav.WorldToCellIndex(selfX, selfZ);
+                    int selfComp = nav.GetComponentId(selfCell, GetObserverMobility());
+                    if (selfCell == _cachedFailedSelfCell && selfComp == _cachedFailedSelfComp)
+                    {
+                        costToGo = 0f;
+                        return false;
+                    }
+                    _cachedPlanFailed = false;
+                    _cachedFailedSelfCell = -1;
+                    _cachedFailedSelfComp = -1;
                 }
 
                 if (_hasLastWp &&
@@ -8475,6 +8505,8 @@ namespace RustToDust.Ymir
                 PruneExpiredPenalties(now);
 
                 _cachedPlanFailed = false;
+                _cachedFailedSelfCell = -1;
+                _cachedFailedSelfComp = -1;
                 _cachedIsDirect = false;
 
                 for (int i = 0; i < _penalties.Count; i++)
