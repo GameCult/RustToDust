@@ -228,7 +228,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float thermalHeadroom = Math.Clamp(1f - firePlan.AggregateThermalPressure, 0f, 1f);
             float foeDist = targetRes.HasTarget ? targetRes.Distance : 999f;
 
-            float sEscapeRing = ScoreEscapeRing(ringMargin);
+            float sEscapeRing = ScoreEscapeRing(in obs, ringMargin);
             float sDodge = ordThreat.HasThreat ? ScoreDodge(ordThreat.NearestDist, ordThreat.Urgency, selfDurability) : 0f;
             float sCoverVent = wantCoverVent && _hasCachedCover
                 ? ScoreCoverVent(firePlan.AllUsableWeaponsHot, selfDurability, obs.Self.DetectedByCount)
@@ -245,6 +245,20 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float sScavengeRepair = bestRepairDrop.HasValue && _nav.ScavengeCooldown <= 0f
                 ? ScoreScavengeRepair(bestRepairDrop.Value, repairDropScore, repairDropDist, selfDurability, foeDist)
                 : 0f;
+
+            // Yield RingEscape below an already RingRisk-approved chassis upgrade or critical repair while aggro is low.
+            bool hasCriticalRepair = bestRepairDrop.HasValue &&
+                                     bestRepairDrop.Value.RepairKind == FieldRepairKind.InstantCoreKit;
+            float approvedExcursionScore = MathF.Max(sScavengeChassis, hasCriticalRepair ? sScavengeRepair : 0f);
+            if (sEscapeRing >= 1.10f && approvedExcursionScore > 0f)
+            {
+                sEscapeRing = MathF.Max(sEscapeRing, approvedExcursionScore + _config.ActionHysteresis + 0.10f);
+            }
+            else if (sEscapeRing < 1.10f && approvedExcursionScore > 0f)
+            {
+                float maxEscapeWhileDipping = MathF.Max(0f, approvedExcursionScore - _config.ActionHysteresis - 0.05f);
+                sEscapeRing = MathF.Min(sEscapeRing, maxEscapeWhileDipping);
+            }
             float sEngageStandOff = targetRes.HasTarget
                 ? ScoreEngageStandOff(targetRes.Target, targetRes.Distance, maxWeaponRange, selfDurability, thermalHeadroom)
                 : 0f;
@@ -298,6 +312,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 case UtilityAction.RepositionPeek:
                     goalX = _cachedCoverX;
                     goalZ = _cachedCoverZ;
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
 
                 case UtilityAction.ScavengeChassis when bestChassisDrop.HasValue:
@@ -363,6 +378,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
                         strafeRadians: 0.56f,
                         _strafeSign,
                         _config.RingPanicBufferM);
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
                 }
 
@@ -377,21 +393,25 @@ namespace RustToDust.ArenaBots.Brains.Utility
                         strafeRadians: 0.34f,
                         _strafeSign,
                         _config.RingPanicBufferM);
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
                 }
 
                 case UtilityAction.HuntContact:
                     goalX = contactX;
                     goalZ = contactZ;
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
 
                 case UtilityAction.SquadRegroup:
                     goalX = allyGoalX;
                     goalZ = allyGoalZ;
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
 
                 default:
                     ComputePatrolGoal(in obs, safeLimit, out goalX, out goalZ);
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
             }
 
@@ -525,15 +545,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 FireGroupMask: emitFireMask);
         }
 
-        private float ScoreEscapeRing(float ringMargin)
-        {
-            if (ringMargin >= _config.RingPanicBufferM)
-            {
-                return 0f;
-            }
-            float deficit = (_config.RingPanicBufferM - ringMargin) / MathF.Max(10f, _config.RingPanicBufferM);
-            return Math.Clamp(0.65f + deficit * 0.60f, 0f, 1.35f);
-        }
+        private float ScoreEscapeRing(in BotObservation obs, float ringMargin) =>
+            RingRisk.ComputeEscapeUrgency(in obs, ringMargin, _config.RingPanicBufferM);
 
         private float ScoreDodge(float threatDist, float threatUrgency, float selfDurability)
         {

@@ -260,6 +260,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
         private int _planStepIndex;
         private float _replanTimer;
         private GoapFact _lastWorldState;
+        private bool _lastUrgentRingEscape;
         private float _flankSideSign = 1f;
 
         private float _coverCacheTimer;
@@ -301,6 +302,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             _planStepIndex = 0;
             _replanTimer = 0f;
             _lastWorldState = GoapFact.None;
+            _lastUrgentRingEscape = false;
             _flankSideSign = ((slotId + matchSeed) & 1) == 0 ? 1f : -1f;
             _coverCacheTimer = 0f;
             _cachedCoverTargetId = -1;
@@ -425,16 +427,25 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 _cachedCoverMode = 0;
             }
 
+            float escapeUrgency = RingRisk.ComputeEscapeUrgency(in obs, ringMargin, _config.RingMarginM);
+            bool hasChassisDrop = bestChassisDrop.HasValue && _nav.ScavengeCooldown <= 0f;
+            bool allowOutsideChassisTrip = hasChassisDrop && escapeUrgency < 1.10f;
+            bool hasCriticalRepairDrop = bestRepairDrop.HasValue &&
+                                         bestRepairDrop.Value.RepairKind == FieldRepairKind.InstantCoreKit &&
+                                         _nav.ScavengeCooldown <= 0f;
+            bool allowOutsideRepairTrip = hasCriticalRepairDrop && escapeUrgency < 1.10f;
+
             // 1. Build symbolic world state bitmask
             GoapFact worldState = BuildWorldState(
                 in obs,
                 ringMargin,
+                escapeUrgency,
                 !ordThreat.HasThreat,
                 !firePlan.AllUsableWeaponsHot,
                 targetRes.HasTarget,
                 targetRes.HasLineOfSight,
                 flankCos,
-                bestChassisDrop.HasValue && _nav.ScavengeCooldown <= 0f,
+                hasChassisDrop,
                 bestModuleDrop.HasValue && _nav.ScavengeCooldown <= 0f,
                 bestRepairDrop.HasValue && _nav.ScavengeCooldown <= 0f,
                 selfDurability,
@@ -448,20 +459,36 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
             // 2. Replan via A* when interval expires, plan exhausted, or critical fact flipped
             _replanTimer -= dt;
+            bool urgentRingEscape = escapeUrgency >= 1.10f;
             bool criticalFlip = ((worldState ^ _lastWorldState) &
                                  (GoapFact.InsideSafeRing |
                                   GoapFact.OrdnanceSafe |
                                   GoapFact.ThermalReady |
                                   GoapFact.HasVisibleEnemy |
                                   GoapFact.HasFiringLos |
+                                  GoapFact.HasChassisDropVisible |
                                   GoapFact.HasUpgradeChassis |
                                   GoapFact.HasRepairDropVisible |
                                   GoapFact.HullRepaired)) != 0;
-            if (_replanTimer <= 0f || _planStepIndex >= _planLength || criticalFlip)
+            if (_replanTimer <= 0f ||
+                _planStepIndex >= _planLength ||
+                criticalFlip ||
+                urgentRingEscape != _lastUrgentRingEscape ||
+                (_planStepIndex < _planLength && IsActionSatisfied(_plan[_planStepIndex], worldState)))
             {
-                Replan(worldState, needsUrgentGear, hasCloseThreat, selfDurability, repairDist);
+                Replan(
+                    worldState,
+                    ringMargin,
+                    escapeUrgency,
+                    allowOutsideChassisTrip,
+                    allowOutsideRepairTrip,
+                    needsUrgentGear,
+                    hasCloseThreat,
+                    selfDurability,
+                    repairDist);
                 _replanTimer = _config.ReplanIntervalSec;
                 _lastWorldState = worldState;
+                _lastUrgentRingEscape = urgentRingEscape;
             }
 
             GoapActionKind activeAction = _planStepIndex < _planLength
@@ -521,6 +548,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
                         goalX = obs.Match.SafeRingCenterX;
                         goalZ = obs.Match.SafeRingCenterZ;
                     }
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
 
                 case GoapActionKind.AcquireChassis when bestChassisDrop.HasValue:
@@ -573,12 +601,14 @@ namespace RustToDust.ArenaBots.Brains.Goap
                         float standOff = Math.Clamp(maxWeaponRange * _config.PreferRangeRatio, 40f, 180f);
                         (goalX, goalZ, _) = BotTacticalQueries.ComputeFlankApproachPoint(in obs, targetRes.Target, standOff, _flankSideSign);
                     }
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
 
                 case GoapActionKind.FlankTarget when targetRes.HasTarget:
                 {
                     float standOff = Math.Clamp(maxWeaponRange * _config.PreferRangeRatio, 40f, 180f);
                     (goalX, goalZ, _) = BotTacticalQueries.ComputeFlankApproachPoint(in obs, targetRes.Target, standOff, _flankSideSign);
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
                 }
 
@@ -593,16 +623,19 @@ namespace RustToDust.ArenaBots.Brains.Goap
                         strafeRadians: 0.42f,
                         _flankSideSign,
                         _config.RingMarginM);
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
                 }
 
                 case GoapActionKind.SearchContact when hasContact:
                     goalX = contactX;
                     goalZ = contactZ;
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
 
                 default:
                     ComputeZoneHoldGoal(in obs, safeLimit, out goalX, out goalZ);
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
             }
 
@@ -732,6 +765,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
         private GoapFact BuildWorldState(
             in BotObservation obs,
             float ringMargin,
+            float escapeUrgency,
             bool ordnanceSafe,
             bool thermalReady,
             bool hasVisibleEnemy,
@@ -746,7 +780,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
         {
             GoapFact facts = GoapFact.None;
 
-            if (ringMargin >= _config.RingMarginM)
+            if (ringMargin >= _config.RingMarginM && escapeUrgency < 0.75f)
             {
                 facts |= GoapFact.InsideSafeRing;
             }
@@ -813,20 +847,30 @@ namespace RustToDust.ArenaBots.Brains.Goap
             return facts;
         }
 
-        private void Replan(GoapFact worldState, bool needsUrgentGear, bool hasCloseThreat, float selfDurability, float repairDist)
+        private void Replan(
+            GoapFact worldState,
+            float ringMargin,
+            float escapeUrgency,
+            bool allowOutsideChassisTrip,
+            bool allowOutsideRepairTrip,
+            bool needsUrgentGear,
+            bool hasCloseThreat,
+            float selfDurability,
+            float repairDist)
         {
             Span<GoapOperator> ops = stackalloc GoapOperator[12];
             int opCount = 0;
 
             if ((worldState & GoapFact.InsideSafeRing) == 0)
             {
+                float escapeCost = _config.ActionCostRingEscape / MathF.Max(0.5f, escapeUrgency);
                 ops[opCount++] = new GoapOperator(
                     GoapActionKind.EscapeRing,
                     RequiredTrue: GoapFact.None,
                     RequiredFalse: GoapFact.InsideSafeRing,
                     AddFacts: GoapFact.InsideSafeRing,
                     RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostRingEscape);
+                    Cost: escapeCost);
             }
 
             if ((worldState & GoapFact.OrdnanceSafe) == 0)
@@ -853,9 +897,12 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
             if ((worldState & GoapFact.HasChassisDropVisible) != 0 && (worldState & GoapFact.HasUpgradeChassis) == 0)
             {
+                GoapFact chassisReq = allowOutsideChassisTrip
+                    ? GoapFact.OrdnanceSafe | GoapFact.HasChassisDropVisible
+                    : GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasChassisDropVisible;
                 ops[opCount++] = new GoapOperator(
                     GoapActionKind.AcquireChassis,
-                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasChassisDropVisible,
+                    RequiredTrue: chassisReq,
                     RequiredFalse: GoapFact.HasUpgradeChassis,
                     AddFacts: GoapFact.HasUpgradeChassis,
                     RemoveFacts: GoapFact.None,
@@ -877,9 +924,12 @@ namespace RustToDust.ArenaBots.Brains.Goap
             {
                 float missing = Math.Clamp(1f - selfDurability, 0.06f, 1f);
                 float repairCost = Math.Clamp(_config.ActionCostScavenge * (1.25f - missing), 0.25f, 1.8f);
+                GoapFact repairReq = allowOutsideRepairTrip
+                    ? GoapFact.OrdnanceSafe | GoapFact.HasRepairDropVisible
+                    : GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasRepairDropVisible;
                 ops[opCount++] = new GoapOperator(
                     GoapActionKind.AcquireRepair,
-                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasRepairDropVisible,
+                    RequiredTrue: repairReq,
                     RequiredFalse: GoapFact.HullRepaired,
                     AddFacts: GoapFact.HullRepaired,
                     RemoveFacts: GoapFact.None,
@@ -943,7 +993,16 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     Cost: _config.ActionCostAssault * 1.4f);
             }
 
-            GoapFact goal = SelectGoal(worldState, needsUrgentGear, hasCloseThreat, selfDurability, repairDist);
+            GoapFact goal = SelectGoal(
+                worldState,
+                ringMargin,
+                escapeUrgency,
+                allowOutsideChassisTrip,
+                allowOutsideRepairTrip,
+                needsUrgentGear,
+                hasCloseThreat,
+                selfDurability,
+                repairDist);
             _planLength = GoapPlanner.Plan(worldState, goal, ops.Slice(0, opCount), _config.PlanHorizon, _plan);
             _planStepIndex = 0;
 
@@ -956,15 +1015,46 @@ namespace RustToDust.ArenaBots.Brains.Goap
             }
         }
 
-        private GoapFact SelectGoal(GoapFact worldState, bool needsUrgentGear, bool hasCloseThreat, float selfDurability, float repairDist)
+        private GoapFact SelectGoal(
+            GoapFact worldState,
+            float ringMargin,
+            float escapeUrgency,
+            bool allowOutsideChassisTrip,
+            bool allowOutsideRepairTrip,
+            bool needsUrgentGear,
+            bool hasCloseThreat,
+            float selfDurability,
+            float repairDist)
         {
-            if ((worldState & GoapFact.InsideSafeRing) == 0)
+            if (escapeUrgency >= 1.10f)
             {
                 return GoapFact.InsideSafeRing;
             }
             if ((worldState & GoapFact.OrdnanceSafe) == 0)
             {
-                return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe;
+                return (worldState & GoapFact.InsideSafeRing) == 0
+                    ? GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe
+                    : GoapFact.OrdnanceSafe;
+            }
+            if (allowOutsideRepairTrip &&
+                (worldState & GoapFact.HullRepaired) == 0 &&
+                (worldState & GoapFact.HasRepairDropVisible) != 0 &&
+                (selfDurability < 0.72f || !hasCloseThreat || repairDist < 65f))
+            {
+                return GoapFact.OrdnanceSafe | GoapFact.HullRepaired;
+            }
+            if (allowOutsideChassisTrip &&
+                (worldState & GoapFact.HasUpgradeChassis) == 0 &&
+                (worldState & GoapFact.HasChassisDropVisible) != 0 &&
+                (string.Equals(_config.StrategyId, BotStrategyId.SalvageScavenger, StringComparison.Ordinal) ||
+                 (needsUrgentGear && !hasCloseThreat) ||
+                 ringMargin < _config.RingMarginM))
+            {
+                return GoapFact.OrdnanceSafe | GoapFact.HasUpgradeChassis;
+            }
+            if ((worldState & GoapFact.InsideSafeRing) == 0)
+            {
+                return GoapFact.InsideSafeRing;
             }
 
             if ((worldState & GoapFact.HullRepaired) == 0 &&
