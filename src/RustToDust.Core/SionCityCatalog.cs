@@ -2871,7 +2871,7 @@ namespace RustToDust.Core
         }
 
         private void AppendBuildingCollisionAndInteriorMeshesCore(
-            UnpackedRcgaRenderTile tile,
+            RcgaTileGeometry tile,
             in RcgaBuildingHeader bh,
             in CgaBuildingMeta bm,
             Func<ushort, ulong>? getCollapsedMask,
