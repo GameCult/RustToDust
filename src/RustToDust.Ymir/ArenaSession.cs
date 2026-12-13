@@ -2659,13 +2659,45 @@ namespace RustToDust.Ymir
                 for (int pIdx = 0; pIdx < 2; pIdx++)
                 {
                     float d = pIdx == 0 ? axleDist : bumperDist;
-                    var (anx, any, anz) = terrain.SampleNormal(pos.X + probeDir.X * d, pos.Z + probeDir.Z * d);
+                    float px = pos.X + probeDir.X * d;
+                    float pz = pos.Z + probeDir.Z * d;
+                    var (anx, any, anz) = terrain.SampleNormal(px, pz);
                     Vector3 aheadTerrN = new(anx, any, anz);
                     if (aheadTerrN.LengthSquared() <= 1e-4f) continue;
                     aheadTerrN = Vector3.Normalize(aheadTerrN);
                     Vector3 cliffHoriz = new Vector3(aheadTerrN.X, 0f, aheadTerrN.Z);
                     bool facesAgainstDrive = cliffHoriz.LengthSquared() > 1e-4f &&
                                              Vector3.Dot(probeDir, Vector3.Normalize(cliffHoriz)) < -0.15f;
+                    if (isTracked && facesAgainstDrive && aheadTerrN.Y < 0.94f)
+                    {
+                        float probeTopY = MathF.Max(pos.Y + 0.5f, chassisBottomY + aheadLipReach + 0.35f);
+                        float probeDrop = MathF.Max(2.5f, (probeTopY - chassisBottomY) + 1.5f);
+                        var aheadStatic = world.CastCapsuleClosest(
+                            (px, probeTopY, pz),
+                            0.12f,
+                            0f,
+                            (0f, -probeDrop, 0f),
+                            ignoreLane: lane,
+                            Box3DSoaQueryMask.Static);
+                        if (aheadStatic.Hit &&
+                            !aheadStatic.StartedSolid &&
+                            IsStaticDriveSurfaceStableId(aheadStatic.StableId) &&
+                            aheadStatic.Point.Y <= chassisBottomY + aheadLipReach + 0.35f)
+                        {
+                            Vector3 sn = new(aheadStatic.Normal.X, aheadStatic.Normal.Y, aheadStatic.Normal.Z);
+                            if (sn.LengthSquared() > 1e-4f)
+                            {
+                                sn = Vector3.Normalize(sn);
+                                if (sn.Y >= 0.50f)
+                                {
+                                    aheadTerrN = sn;
+                                    cliffHoriz = new Vector3(aheadTerrN.X, 0f, aheadTerrN.Z);
+                                    facesAgainstDrive = cliffHoriz.LengthSquared() > 1e-4f &&
+                                                        Vector3.Dot(probeDir, Vector3.Normalize(cliffHoriz)) < -0.15f;
+                                }
+                            }
+                        }
+                    }
                     if (aheadTerrN.Y < aheadMinNy &&
                         facesAgainstDrive &&
                         !IsShortClimbableLipAhead(terrain, pos, probeDir, chassisBottomY, aheadLipReach, d))

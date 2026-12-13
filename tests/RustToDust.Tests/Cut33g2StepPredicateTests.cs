@@ -223,6 +223,20 @@ namespace RustToDust.Tests
                 $"Expected Sion NavField construction <= 1500 ms with warm occupancy raster, got {state.Nav.ConstructionMs:F1} ms");
         }
 
+        [Theory]
+        [InlineData("ferret")]
+        [InlineData("ironclad")]
+        [InlineData("anvil")]
+        public void Tracked_ScrambleLipReach_AtLeastNormalDriveLipReach(string chassisId)
+        {
+            Assert.True(Catalog.TryGetChassisSpecOrExemplar(chassisId, out var spec));
+            Assert.Equal(MobilityKind.Tracked, spec.Mobility);
+            float scrambleReach = ContenderScramble.ComputeGroundDriveLipReach(spec);
+            float normalReach = ContenderScramble.ComputeNormalDriveLipReach(spec);
+            Assert.True(scrambleReach >= normalReach,
+                $"{chassisId}: expected Scramble lip reach ({scrambleReach:F3}m) >= Normal drive lip reach ({normalReach:F3}m)");
+        }
+
         [Fact]
         public void Tracked_SionPassableInGiant_AtLeast95Percent()
         {

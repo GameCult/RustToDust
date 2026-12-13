@@ -77,14 +77,14 @@ namespace RustToDust.Core
 
         public static float ComputeGroundDriveLipReach(ChassisSpec spec) =>
             spec.Mobility == MobilityKind.Tracked
-                ? Math.Clamp(0.75f * spec.HalfHeight, 0.55f, 1.10f)
+                ? Math.Clamp(1.30f * spec.HalfHeight, 1.10f, 1.35f)
                 : Math.Clamp(0.65f * spec.HalfHeight, 0.45f, 0.75f);
 
         public static float ComputeNormalDriveLipReach(ChassisSpec spec)
         {
             float scrambleReach = ComputeGroundDriveLipReach(spec);
             return spec.Mobility == MobilityKind.Tracked
-                ? Math.Clamp(1.15f * spec.HalfHeight, 0.95f, 1.15f)
+                ? MathF.Min(scrambleReach, Math.Clamp(1.15f * spec.HalfHeight, 0.95f, 1.15f))
                 : MathF.Min(0.58f, scrambleReach * 0.55f);
         }
 
