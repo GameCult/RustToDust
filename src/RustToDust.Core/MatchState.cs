@@ -677,7 +677,7 @@ namespace RustToDust.Core
             byte squadSize = 1,
             ArenaScarLedgerSnapshot? initialScars = null,
             bool enableCameraDrones = true,
-            int cameraDroneCount = CameraDroneSwarm.DefaultDroneCount,
+            int cameraDroneCount = -1,
             SionMapData? sionMapOverride = null)
         {
             Seed = seed;
@@ -781,9 +781,12 @@ namespace RustToDust.Core
                 _observerStates[i] = new ObserverDetectionState(specCap);
             }
 
-            if (enableCameraDrones && cameraDroneCount > 0)
+            int effectiveDroneCount = cameraDroneCount < 0
+                ? CameraDroneSwarm.DefaultCountForMap(mapKind)
+                : cameraDroneCount;
+            if (enableCameraDrones && effectiveDroneCount > 0)
             {
-                CameraDrones = new CameraDroneSwarm(seed + 777, this, cameraDroneCount);
+                CameraDrones = new CameraDroneSwarm(seed + 777, this, effectiveDroneCount);
             }
 
             if (startInLobby)
