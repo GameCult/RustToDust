@@ -274,6 +274,7 @@ namespace RustToDust.Core
         private readonly float[] _mastHp;
         private readonly float[] _collapseYaws;
         private readonly int[] _tileColVersions = new int[SionFloodlightCatalog.TileCount];
+        private readonly List<OccupancyDirtyRect> _occupancyDirtyRects = new(8);
 
         public SionFloodlightDestructionState(SionFloodlightCatalog catalog)
         {
@@ -293,6 +294,9 @@ namespace RustToDust.Core
         public SionFloodlightCatalog Catalog => _catalog;
         public int RenderVersion { get; private set; }
         public int[] TileColVersions => _tileColVersions;
+        public IReadOnlyList<OccupancyDirtyRect> OccupancyDirtyRects => _occupancyDirtyRects;
+        public int OccupancyDirtySeq => _occupancyDirtyRects.Count;
+        public int OccupancyResetSeq { get; private set; }
 
         public FloodlightState GetState(ushort towerId) =>
             towerId < _states.Length ? (FloodlightState)_states[towerId] : FloodlightState.Intact;
@@ -334,8 +338,10 @@ namespace RustToDust.Core
             {
                 _headHp[towerId] = 0f;
                 _mastHp[towerId] = 0f;
-                _collapseYaws[towerId] = float.IsFinite(collapseYaw) ? collapseYaw : _catalog.Towers[towerId].AimYaw;
-                _tileColVersions[_catalog.Towers[towerId].TileIndex]++;
+                ref readonly var tower = ref _catalog.AsSpan()[towerId];
+                _collapseYaws[towerId] = float.IsFinite(collapseYaw) ? collapseYaw : tower.AimYaw;
+                _tileColVersions[tower.TileIndex]++;
+                _occupancyDirtyRects.Add(new OccupancyDirtyRect(tower.X - 6f, tower.Z - 6f, tower.X + 6f, tower.Z + 6f));
             }
 
             RenderVersion++;
@@ -351,6 +357,7 @@ namespace RustToDust.Core
 
             ReadOnlySpan<SionFloodlightPlacement> towers = _catalog.AsSpan();
             bool anyChanged = false;
+            bool anyCollapsedRepaired = false;
             for (int i = 0; i < towers.Length; i++)
             {
                 var st = (FloodlightState)_states[i];
@@ -361,6 +368,7 @@ namespace RustToDust.Core
                     if (st == FloodlightState.Collapsed)
                     {
                         _tileColVersions[towers[i].TileIndex]++;
+                        anyCollapsedRepaired = true;
                     }
                     if (st != FloodlightState.Intact)
                     {
@@ -376,6 +384,11 @@ namespace RustToDust.Core
             if (anyChanged)
             {
                 RenderVersion++;
+            }
+            if (anyCollapsedRepaired || _occupancyDirtyRects.Count > 0)
+            {
+                OccupancyResetSeq++;
+                _occupancyDirtyRects.Clear();
             }
         }
 
@@ -566,6 +579,89 @@ namespace RustToDust.Core
             }
 
             return outIndices.Count >= 3;
+        }
+
+        public bool TryRaycastNonResidentFloodlights(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance,
+            Func<int, bool> isTileResident,
+            out int hitTileIdx,
+            out Vector3 hitPoint,
+            out Vector3 hitNormal,
+            out float hitDist)
+        {
+            hitTileIdx = -1;
+            hitPoint = default;
+            hitNormal = default;
+            hitDist = maxDistance;
+
+            if (_catalog.Count == 0 || maxDistance <= 0f)
+            {
+                return false;
+            }
+
+            float bestDist = maxDistance;
+            bool anyHit = false;
+            ReadOnlySpan<SionFloodlightPlacement> towers = _catalog.AsSpan();
+            for (int i = 0; i < towers.Length; i++)
+            {
+                ref readonly var t = ref towers[i];
+                int tileIdx = t.TileIndex;
+                if (isTileResident(tileIdx))
+                {
+                    continue;
+                }
+
+                // Permanent BasePedestal
+                var pedMin = new Vector3(t.X - BasePedestalHalfExtentM, t.GroundY - BasePedestalFootingDepthM, t.Z - BasePedestalHalfExtentM);
+                var pedMax = new Vector3(t.X + BasePedestalHalfExtentM, t.GroundY + t.HingeY, t.Z + BasePedestalHalfExtentM);
+                if (SionCityDestructionState.TryRaycastAabb(ox, oy, oz, dx, dy, dz, bestDist, pedMin, pedMax, out float tPed, out Vector3 nPed) &&
+                    tPed < bestDist)
+                {
+                    bestDist = tPed;
+                    hitTileIdx = tileIdx;
+                    hitNormal = nPed;
+                    hitDist = tPed;
+                    hitPoint = new Vector3(ox + dx * tPed, oy + dy * tPed, oz + dz * tPed);
+                    anyHit = true;
+                }
+
+                if (GetState(t.TowerId) != FloodlightState.Collapsed)
+                {
+                    float headBot = t.GroundY + t.HeightM - 2.1f;
+                    float headTop = t.GroundY + t.HeightM + 0.1f;
+                    var mastMin = new Vector3(t.X - MastHalfExtentM, t.GroundY + t.HingeY, t.Z - MastHalfExtentM);
+                    var mastMax = new Vector3(t.X + MastHalfExtentM, headBot, t.Z + MastHalfExtentM);
+                    if (SionCityDestructionState.TryRaycastAabb(ox, oy, oz, dx, dy, dz, bestDist, mastMin, mastMax, out float tMast, out Vector3 nMast) &&
+                        tMast < bestDist)
+                    {
+                        bestDist = tMast;
+                        hitTileIdx = tileIdx;
+                        hitNormal = nMast;
+                        hitDist = tMast;
+                        hitPoint = new Vector3(ox + dx * tMast, oy + dy * tMast, oz + dz * tMast);
+                        anyHit = true;
+                    }
+
+                    float hx = t.X + MathF.Sin(t.AimYaw) * 0.45f;
+                    float hz = t.Z + MathF.Cos(t.AimYaw) * 0.45f;
+                    var cowlMin = new Vector3(hx - HeadCowlHalfExtentM, headBot, hz - HeadCowlHalfExtentM);
+                    var cowlMax = new Vector3(hx + HeadCowlHalfExtentM, headTop, hz + HeadCowlHalfExtentM);
+                    if (SionCityDestructionState.TryRaycastAabb(ox, oy, oz, dx, dy, dz, bestDist, cowlMin, cowlMax, out float tCowl, out Vector3 nCowl) &&
+                        tCowl < bestDist)
+                    {
+                        bestDist = tCowl;
+                        hitTileIdx = tileIdx;
+                        hitNormal = nCowl;
+                        hitDist = tCowl;
+                        hitPoint = new Vector3(ox + dx * tCowl, oy + dy * tCowl, oz + dz * tCowl);
+                        anyHit = true;
+                    }
+                }
+            }
+
+            return anyHit;
         }
 
         /// <summary>Finds the nearest tower in tile (tx, tz) to a Box3D impact point.</summary>

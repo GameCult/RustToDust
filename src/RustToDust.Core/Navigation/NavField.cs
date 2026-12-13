@@ -193,6 +193,9 @@ namespace RustToDust.Core.Navigation
         private bool _rebuildClassSeeded;
 
         private int _lastOccupancyVersion;
+        private int _lastAppliedDirtySeq;
+        private int _lastOccupancyResetEpoch;
+        private int _pendingComponentRecomputeMask;
         private readonly bool[] _isCellDirty;
         private readonly List<int> _dirtyCells = new(256);
 
@@ -239,6 +242,8 @@ namespace RustToDust.Core.Navigation
             }
 
             _lastOccupancyVersion = state.Occupancy.Version;
+            _lastAppliedDirtySeq = state.Occupancy.AppliedDirtySeq;
+            _lastOccupancyResetEpoch = state.Occupancy.ResetEpoch;
 
             Version = 1;
 
@@ -258,7 +263,7 @@ namespace RustToDust.Core.Navigation
             long t0 = Stopwatch.GetTimestamp();
 
             // Resample any cells dirtied by persistent scars applied after pristine grid construction
-            ResampleDirtyAndTileColChanges(state, out int recomputeMask);
+            ResampleDirtyAndTileColChanges(state, out int recomputeMask, out _);
             if (recomputeMask != 0)
             {
                 for (int m = 0; m < GroundMobilityCount; m++)
@@ -593,14 +598,32 @@ namespace RustToDust.Core.Navigation
             long t0 = Stopwatch.GetTimestamp();
             LastRefreshResampledCells = 0;
 
-            int resampled = ResampleDirtyAndTileColChanges(state, out int recomputeMask);
-            if (recomputeMask != 0)
+            int resampled = ResampleDirtyAndTileColChanges(state, out int recomputeMask, out bool anyTopologyChanged);
+            _pendingComponentRecomputeMask |= recomputeMask;
+            if (_pendingComponentRecomputeMask != 0)
             {
-                for (int m = 0; m < GroundMobilityCount; m++)
+                if (maxRebuildPopsPerTick == int.MaxValue)
                 {
-                    if ((recomputeMask & (1 << m)) != 0)
+                    for (int m = 0; m < GroundMobilityCount; m++)
                     {
-                        ComputeComponentsForMobility(m);
+                        if ((_pendingComponentRecomputeMask & (1 << m)) != 0)
+                        {
+                            ComputeComponentsForMobility(m);
+                        }
+                    }
+                    _pendingComponentRecomputeMask = 0;
+                }
+                else
+                {
+                    for (int m = 0; m < GroundMobilityCount; m++)
+                    {
+                        int bit = 1 << m;
+                        if ((_pendingComponentRecomputeMask & bit) != 0)
+                        {
+                            ComputeComponentsForMobility(m);
+                            _pendingComponentRecomputeMask &= ~bit;
+                            break;
+                        }
                     }
                 }
             }
@@ -608,6 +631,9 @@ namespace RustToDust.Core.Navigation
             if (resampled > 0)
             {
                 LastRefreshResampledCells = resampled;
+            }
+            if (anyTopologyChanged)
+            {
                 Version++;
                 if (!_rebuildActive)
                 {
@@ -628,30 +654,33 @@ namespace RustToDust.Core.Navigation
             LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
         }
 
-        private int ResampleDirtyAndTileColChanges(MatchState state, out int recomputeComponentMask)
+        private int ResampleDirtyAndTileColChanges(MatchState state, out int recomputeComponentMask, out bool anyTopologyChanged)
         {
             recomputeComponentMask = 0;
+            anyTopologyChanged = false;
             state.Occupancy.Refresh(state);
             int curOccVer = state.Occupancy.Version;
             if (curOccVer != _lastOccupancyVersion)
             {
                 if (state.Occupancy.IsTiledSion)
                 {
-                    const float tileSize = SionCityCatalog.TileSizeMeters;
-                    const int tileGrid = SionCityCatalog.TileGrid;
-                    const float pad = GroundTraversal.ObstaclePadMeters + CellSizeMeters;
-                    for (int t = 0; t < SionCityCatalog.TileCount; t++)
+                    if (state.Occupancy.ResetEpoch != _lastOccupancyResetEpoch)
                     {
-                        if (state.Occupancy.GetTileVersion(t) > _lastOccupancyVersion)
+                        MarkAllDirty();
+                        _lastOccupancyResetEpoch = state.Occupancy.ResetEpoch;
+                        _lastAppliedDirtySeq = state.Occupancy.AppliedDirtySeq;
+                    }
+                    else
+                    {
+                        const float pad = GroundTraversal.ObstaclePadMeters + CellSizeMeters;
+                        var rects = state.Occupancy.AppliedDirtyRects;
+                        int targetSeq = state.Occupancy.AppliedDirtySeq;
+                        for (int i = _lastAppliedDirtySeq; i < targetSeq; i++)
                         {
-                            int tx = t % tileGrid;
-                            int tz = t / tileGrid;
-                            float minX = -_halfExtent + tx * tileSize - pad;
-                            float maxX = -_halfExtent + (tx + 1) * tileSize + pad;
-                            float minZ = -_halfExtent + tz * tileSize - pad;
-                            float maxZ = -_halfExtent + (tz + 1) * tileSize + pad;
-                            MarkRectDirty(minX, minZ, maxX, maxZ);
+                            var r = rects[i];
+                            MarkRectDirty(r.MinX - pad, r.MinZ - pad, r.MaxX + pad, r.MaxZ + pad);
                         }
+                        _lastAppliedDirtySeq = targetSeq;
                     }
                 }
                 else
@@ -673,13 +702,18 @@ namespace RustToDust.Core.Navigation
                     if (oldOpen != _openMask[idx])
                     {
                         recomputeComponentMask = 0b111;
+                        anyTopologyChanged = true;
                     }
                 }
 
                 for (int i = 0; i < n; i++)
                 {
                     int idx = _dirtyCells[i];
-                    recomputeComponentMask |= RecomputeCellEdges(state.Terrain, idx);
+                    recomputeComponentMask |= RecomputeCellEdges(state.Terrain, idx, out bool edgeChanged);
+                    if (edgeChanged)
+                    {
+                        anyTopologyChanged = true;
+                    }
                 }
 
                 _dirtyCells.Clear();
@@ -687,8 +721,9 @@ namespace RustToDust.Core.Navigation
             return n;
         }
 
-        private int RecomputeCellEdges(TerrainField terrain, int idx)
+        private int RecomputeCellEdges(TerrainField terrain, int idx, out bool anyEdgeChanged)
         {
+            anyEdgeChanged = false;
             int cx = idx % GridRes;
             int cz = idx / GridRes;
             CellToWorld(idx, out float curX, out float curZ);
@@ -705,7 +740,11 @@ namespace RustToDust.Core.Navigation
                 {
                     for (int m = 0; m < GroundMobilityCount; m++)
                     {
-                        _edgeMask[m][idx] &= (byte)~dirBit;
+                        if ((_edgeMask[m][idx] & dirBit) != 0)
+                        {
+                            _edgeMask[m][idx] &= (byte)~dirBit;
+                            anyEdgeChanged = true;
+                        }
                     }
                     continue;
                 }
@@ -738,6 +777,7 @@ namespace RustToDust.Core.Navigation
 
                     if (oldEdge != newEdge)
                     {
+                        anyEdgeChanged = true;
                         if (!oldEdge)
                         {
                             int[] compIds = _componentId[m];
