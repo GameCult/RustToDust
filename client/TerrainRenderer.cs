@@ -1966,11 +1966,11 @@ public partial class TerrainRenderer : Node3D
                 }
                 float invRx = 1f / MathF.Max(0.1f, b.RadiusX);
                 float invRz = 1f / MathF.Max(0.1f, b.RadiusZ);
-                float maxR = b.Kind == TerrainBrushKind.GradedTrack
+                float maxR = (b.Kind == TerrainBrushKind.GradedTrack || b.Kind == TerrainBrushKind.Ramp)
                     ? MathF.Max(0.1f, b.RadiusX + b.RadiusZ)
                     : MathF.Max(0.1f, MathF.Max(b.RadiusX, b.RadiusZ));
                 float packedKind = (float)(int)b.Kind +
-                    (b.Kind == TerrainBrushKind.GradedTrack ? Math.Clamp(b.Metallic, 0f, 0.98f) * 0.5f : 0f);
+                    ((b.Kind == TerrainBrushKind.GradedTrack || b.Kind == TerrainBrushKind.Ramp) ? Math.Clamp(b.Metallic, 0f, 0.98f) * 0.5f : 0f);
                 gpuList.Add(new GpuBrush
                 {
                     PosRot = new Vector4(b.X, b.Z, MathF.Cos(b.RotationRad), MathF.Sin(b.RotationRad)),

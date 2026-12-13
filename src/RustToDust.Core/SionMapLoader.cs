@@ -110,7 +110,8 @@ namespace RustToDust.Core
             ushort[]? outerDem = null,
             float outerDemMinY = 0f,
             float outerDemScale = 1f,
-            string? outerMaskPath = null)
+            string? outerMaskPath = null,
+            SionCrossingCatalog? crossings = null)
         {
             DirectoryPath = directoryPath;
             Metadata = metadata;
@@ -128,6 +129,7 @@ namespace RustToDust.Core
             Streets = streets ?? SionStreetCatalog.Empty;
             Tracks = tracks ?? SionTrackCatalog.Empty;
             Props = props ?? SionPropCatalog.Empty;
+            Crossings = crossings ?? SionCrossingCatalog.Empty;
             string fp = !string.IsNullOrWhiteSpace(metadata.DemAssetHash)
                 ? $"sion:{metadata.DemAssetHash}"
                 : $"sion:{metadata.GridRes}:{metadata.CellSizeMeters:F3}";
@@ -150,6 +152,10 @@ namespace RustToDust.Core
             if (!string.IsNullOrEmpty(Props.AssetHash))
             {
                 fp = $"{fp}:props:{Props.AssetHash}";
+            }
+            if (!string.IsNullOrEmpty(Crossings.AssetHash))
+            {
+                fp = $"{fp}:crossings:{Crossings.AssetHash}";
             }
             AssetFingerprint = fp;
 
@@ -227,6 +233,12 @@ namespace RustToDust.Core
         public SionStreetCatalog Streets { get; }
         public SionTrackCatalog Tracks { get; }
         public SionPropCatalog Props { get; }
+        public SionCrossingCatalog Crossings { get; }
+
+        public SionMapData WithCrossings(SionCrossingCatalog? crossings) =>
+            new(DirectoryPath, Metadata, _baseDem, BaseDemMinY, BaseDemScale, _buildings,
+                CityCatalog, Trees, Streets, Tracks, Props,
+                _outerDem, OuterDemMinY, OuterDemScale, OuterMaskPath, crossings);
 
         public bool IsInsideAnyBuildingXz(float x, float z, float padding = 0f)
         {
@@ -457,6 +469,7 @@ namespace RustToDust.Core
                 string streetsPath = Path.Combine(root, "streets_sion.rstr");
                 string tracksPath = Path.Combine(root, "tracks_sion.rdtk");
                 string propsPath = Path.Combine(root, "props_sion.rdpr");
+                string crossingsPath = Path.Combine(root, "crossings_sion.json");
                 string? outerHmPath = (!string.IsNullOrWhiteSpace(meta.OuterHeightmapFile) && meta.OuterGridRes > 1)
                     ? Path.Combine(root, meta.OuterHeightmapFile)
                     : null;
@@ -470,6 +483,7 @@ namespace RustToDust.Core
                 SionStreetCatalog streets = SionStreetCatalog.Empty;
                 SionTrackCatalog tracks = SionTrackCatalog.Empty;
                 SionPropCatalog props = SionPropCatalog.Empty;
+                SionCrossingCatalog crossings = SionCrossingCatalog.Empty;
                 ushort[]? outerDem = null;
                 float outerDemMinY = 0f;
                 float outerDemScale = 1f;
@@ -514,6 +528,13 @@ namespace RustToDust.Core
                     },
                     () =>
                     {
+                        if (File.Exists(crossingsPath))
+                        {
+                            crossings = SionCrossingCatalog.LoadJson(crossingsPath);
+                        }
+                    },
+                    () =>
+                    {
                         if (outerHmPath is not null && File.Exists(outerHmPath))
                         {
                             outerDem = LoadHeightmapU16z(outerHmPath, meta.OuterGridRes, out outerDemMinY, out outerDemScale);
@@ -529,7 +550,7 @@ namespace RustToDust.Core
                 var data = new SionMapData(
                     root, meta, baseDem, demMinY, demScale, buildings,
                     cityCatalog, trees, streets, tracks, props,
-                    outerDem, outerDemMinY, outerDemScale, outerMaskPath);
+                    outerDem, outerDemMinY, outerDemScale, outerMaskPath, crossings);
                 lock (CacheLock)
                 {
                     Cache[root] = data;
