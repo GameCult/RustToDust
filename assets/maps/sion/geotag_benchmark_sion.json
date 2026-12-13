@@ -1,14 +1,14 @@
 [
   {
     "id": "rue_du_grand_pont",
-    "lv95E": 2593993.35,
-    "lv95N": 1120356.82,
-    "heightM": 1.6,
-    "yawDeg": 205.0,
-    "pitchDeg": 0.0,
-    "fovDeg": 56.0,
+    "lv95E": 2593973.8,
+    "lv95N": 1120381.5,
+    "heightM": 1.65,
+    "yawDeg": 197.0,
+    "pitchDeg": 7.5,
+    "fovDeg": 58.0,
     "source": "https://commons.wikimedia.org/wiki/File:Sion,_Rue_du_Grand-Pont.jpg (CC BY-SA 4.0)",
-    "note": "Rue du Grand-Pont (Old Town): cobblestones, shopfronts/awnings, Hotel de Ville arcade, Lion Fountain, shuttered stucco facades, street lanterns. Compass heading 205 deg SSW (Godot RHS Y-rot 155 deg)."
+    "note": "Rue du Grand-Pont (Old Town): narrow ~14.5m pedestrian canyon right in front of Hotel de Ville (Rue du Grand-Pont 12, {431CEB6B}) looking SSW across Fontaine du Lion toward opposite West row-houses ({DAB4C98F})."
   },
   {
     "id": "place_de_la_planta",
@@ -25,12 +25,12 @@
     "id": "basilique_de_valere",
     "lv95E": 2594245.66,
     "lv95N": 1120248.52,
-    "heightM": 1.6,
+    "heightM": 19.0,
     "yawDeg": 275.0,
-    "pitchDeg": 0.0,
+    "pitchDeg": -8.0,
     "fovDeg": 56.0,
     "source": "https://commons.wikimedia.org/wiki/File:Blick_vom_Ch%C3%A2teau_de_Val%C3%A8re_auf_Ch%C3%A2teau_de_la_Majorie_%26_Cath%C3%A9drale_de_Sion_(2013).jpg (CC BY-SA 4.0)",
-    "note": "Basilique de Valere vantage: dry-stone bastion walls, Chateau de la Majorie & Cathedrale de Sion, pitched slate roofs. Compass heading 275 deg W (Godot RHS Y-rot 85 deg)."
+    "note": "Basilique de Valere vantage (cleared above Valere bastion parapet): dry-stone bastion walls, Chateau de la Majorie & Cathedrale de Sion, pitched slate roofs. Compass heading 275 deg W (Godot RHS Y-rot 85 deg)."
   },
   {
     "id": "chateau_de_tourbillon_descent",
@@ -49,9 +49,9 @@
     "lv95N": 1119646.28,
     "heightM": 1.6,
     "yawDeg": 279.0,
-    "pitchDeg": 0.0,
-    "fovDeg": 56.0,
+    "pitchDeg": 2.5,
+    "fovDeg": 28.0,
     "source": "https://commons.wikimedia.org/wiki/File:Av._de_France_avec_C_%26_A_en_Sion_VS_(2013).jpg (CC BY-SA 4.0)",
-    "note": "Av. de France (SBB station area) looking W/WNW toward Mont d'Orge & Haut de Cry. Compass heading 279 deg W (Godot RHS Y-rot 81 deg)."
+    "note": "Av. de France (SBB station area) looking W/WNW toward Mont d'Orge & Haut de Cry. Compass heading 279 deg W (Godot RHS Y-rot 81 deg), 28 deg telephoto FOV matching reference lens."
   }
 ]
