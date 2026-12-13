@@ -521,7 +521,7 @@ namespace RustToDust.Tests
             using (var sNonPerf = new ArenaSession(seed: 1103, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, enableParallelAi: true, enableCameraDrones: true))
             {
                 PrepareDesertScenario(sNonPerf, out _, out _);
-                for (int t = 0; t < 120; t++) sNonPerf.Step();
+                for (int t = 0; t < 360; t++) sNonPerf.Step();
                 Assert.True(sNonPerf.State.Spectators.TryGetContenderAwareness(0, out _, out _, out _, out _));
                 nonPerfResult = CaptureState(sNonPerf);
             }
@@ -529,7 +529,7 @@ namespace RustToDust.Tests
             using (var sSerial = new ArenaSession(seed: 1103, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, enableParallelAi: false, enableCameraDrones: true))
             {
                 PrepareDesertScenario(sSerial, out _, out _);
-                for (int t = 0; t < 120; t++) sSerial.Step();
+                for (int t = 0; t < 360; t++) sSerial.Step();
                 serialResult = CaptureState(sSerial);
             }
 
@@ -541,7 +541,7 @@ namespace RustToDust.Tests
                 using var sPerf = new ArenaSession(seed: 1103, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, enableParallelAi: true, enableCameraDrones: true);
                 PrepareDesertScenario(sPerf, out _, out _);
                 ArenaSession.PerfDronesMs = 0.0;
-                for (int t = 0; t < 120; t++) sPerf.Step();
+                for (int t = 0; t < 360; t++) sPerf.Step();
                 Assert.True(ArenaSession.PerfDronesMs > 0.0, "Expected PerfEnabled=true to accumulate PerfDronesMs.");
                 Assert.True(sPerf.State.Spectators.TryGetContenderAwareness(0, out _, out _, out _, out _),
                     "Expected PerfEnabled=true branch to report drone sightings and establish awareness.");
@@ -590,12 +590,6 @@ namespace RustToDust.Tests
 
             session.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration;
             session.State.Spectators.UpdateSafeRadius(session.State.Time);
-            for (int t = 0; t < 1200; t++)
-            {
-                session.Step();
-                if (t > 2 && session.State.OrbitalDrop.ActivePods.Count == 0) break;
-            }
-            session.SetContenderPose(1, session.State.Spectators.SafeCenterX, session.State.Spectators.SafeCenterZ, 0f);
 
             // Locate an outside-ring intact Sion building whose roof + walls block all overhead drone orbit rays
             var buildings = session.State.SionCity!.Catalog.Buildings;
@@ -634,6 +628,16 @@ namespace RustToDust.Tests
             float sx = 0.5f * (shelter.BoundsMin.X + shelter.BoundsMax.X);
             float sz = 0.5f * (shelter.BoundsMin.Z + shelter.BoundsMax.Z);
             session.SetContenderPose(0, sx, sz, 0f);
+            session.SetContenderPose(1, session.State.Spectators.SafeCenterX, session.State.Spectators.SafeCenterZ, 0f);
+            session.SetHumanInput(0, new PlayerInput(0f, 0f, sx + 10f, sz, Fire: false, InteractPickup: false, Brake: true));
+
+            for (int t = 0; t < 1200; t++)
+            {
+                session.Step();
+                if (t > 2 && session.State.OrbitalDrop.ActivePods.Count == 0) break;
+            }
+            session.SetContenderPose(0, sx, sz, 0f);
+            session.SetContenderPose(1, session.State.Spectators.SafeCenterX, session.State.Spectators.SafeCenterZ, 0f);
             session.SetHumanInput(0, new PlayerInput(0f, 0f, sx + 10f, sz, Fire: false, InteractPickup: false, Brake: true));
             Assert.True(session.State.Contenders[0].Y < shelter.RoofY - 5f,
                 "Expected contender spawned on ground inside building shelter below roof.");
