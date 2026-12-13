@@ -290,19 +290,33 @@ namespace RustToDust.Core
                     }
 
                     float zoneR = Math.Clamp(z, 0, 63) / 255f;
-                    float heritageStoneG = ConstructiveKitCatalog.PackPaletteColorG(10, false, ConstructiveFacadeStyle.HeritageOldTown);
+                    float heritageStoneG = ConstructiveKitCatalog.PackPaletteColorG(18, false, ConstructiveFacadeStyle.HeritageOldTown);
                     float crepisSillG = ConstructiveKitCatalog.PackPaletteColorG(18, false, ConstructiveFacadeStyle.SwissCrepis);
                     float concSlabG = ConstructiveKitCatalog.PackPaletteColorG(7, false, ConstructiveFacadeStyle.VissigenConcrete);
                     float darkTrimG = ConstructiveKitCatalog.PackPaletteColorG(8, false, ConstructiveFacadeStyle.VissigenConcrete);
                     float railSteelG = ConstructiveKitCatalog.PackPaletteColorG(9, false, ConstructiveFacadeStyle.IndustrialSteel);
-                    float woodMullionG = ConstructiveKitCatalog.PackPaletteColorG(14, false, ConstructiveFacadeStyle.HeritageOldTown);
+                    float woodMullionG = ConstructiveKitCatalog.PackPaletteColorG(18, false, ConstructiveFacadeStyle.HeritageOldTown);
+                    float ironDarkG = ConstructiveKitCatalog.PackPaletteColorG(24, false, ConstructiveFacadeStyle.HeritageOldTown);
+                    float shutterBlueG = ConstructiveKitCatalog.PackPaletteColorG(21, false, ConstructiveFacadeStyle.HeritageOldTown);
+                    float shutterGreenG = ConstructiveKitCatalog.PackPaletteColorG(12, false, ConstructiveFacadeStyle.HeritageOldTown);
+                    float shutterRedG = ConstructiveKitCatalog.PackPaletteColorG(13, false, ConstructiveFacadeStyle.HeritageOldTown);
+                    float awningRedG = ConstructiveKitCatalog.PackPaletteColorG(13, false, ConstructiveFacadeStyle.HeritageOldTown);
+                    float awningDarkG = ConstructiveKitCatalog.PackPaletteColorG(16, false, ConstructiveFacadeStyle.HeritageOldTown);
+                    float awningGreenG = ConstructiveKitCatalog.PackPaletteColorG(12, false, ConstructiveFacadeStyle.HeritageOldTown);
 
-                    var sillCol = new Vector4(zoneR, heritageStoneG, 0.92f, slotA);
-                    var lintelCol = new Vector4(zoneR, heritageStoneG, 0.90f, slotA);
-                    var jambCol = new Vector4(zoneR, heritageStoneG, 0.85f, slotA);
-                    var beltCol = new Vector4(zoneR, heritageStoneG, 0.88f, slotA);
-                    var plinthCol = new Vector4(zoneR, heritageStoneG, 0.82f, slotA);
-                    var mullionCol = new Vector4(zoneR, woodMullionG, 0.88f, slotA);
+                    var sillCol = new Vector4(zoneR, heritageStoneG, 0.96f, slotA);
+                    var lintelCol = new Vector4(zoneR, heritageStoneG, 0.95f, slotA);
+                    var jambCol = new Vector4(zoneR, heritageStoneG, 0.92f, slotA);
+                    var beltCol = new Vector4(zoneR, heritageStoneG, 0.94f, slotA);
+                    var plinthCol = new Vector4(zoneR, heritageStoneG, 0.86f, slotA);
+                    var mullionCol = new Vector4(zoneR, woodMullionG, 0.95f, slotA);
+                    var ironDarkCol = new Vector4(zoneR, ironDarkG, 0.72f, slotA);
+                    var shutterBlueCol = new Vector4(zoneR, shutterBlueG, 0.90f, slotA);
+                    var shutterGreenCol = new Vector4(zoneR, shutterGreenG, 0.88f, slotA);
+                    var shutterRedCol = new Vector4(zoneR, shutterRedG, 0.88f, slotA);
+                    var awningRedCol = new Vector4(zoneR, awningRedG, 0.82f, slotA);
+                    var awningDarkCol = new Vector4(zoneR, awningDarkG, 0.80f, slotA);
+                    var awningGreenCol = new Vector4(zoneR, awningGreenG, 0.82f, slotA);
 
                     var crepisSillCol = new Vector4(zoneR, crepisSillG, 0.96f, slotA);
                     var crepisPlinthLipCol = new Vector4(zoneR, concSlabG, 0.86f, slotA);
@@ -452,40 +466,121 @@ namespace RustToDust.Core
 
                             if (facadeStyle == ConstructiveFacadeStyle.HeritageOldTown)
                             {
+                                float winH = wv1 - wv0;
+                                float winW = wu1 - wu0;
+                                // Sample exact local terrain elevation under this window so sloped Old Town blocks stay accurate
+                                Vector3 winWorld = seg.LocalToWorld(0.5f * (wu0 + wu1), wv0, 0f);
+                                float localGroundY = terrain is not null ? terrain.SampleHeight(winWorld.X, winWorld.Z) : bldgMinWallY;
+                                float heightAboveGround = wv0 - localGroundY;
+                                bool isUpperStory = heightAboveGround >= 3.0f;
+                                bool isGroundShop = heightAboveGround < 3.0f && bm.MicroZone == CgaMicroZone.OldTown;
+                                // World-space townhouse band (15m) synchronized with sion_building_common.gdshaderinc plaster tint
+                                int houseIdx = (int)MathF.Floor((winWorld.X * 0.25f + winWorld.Z * 0.97f) / 15.0f);
+                                float hHash = MathF.Abs(MathF.Sin(houseIdx * 12.9898f + 4.1414f) * 43758.5453f);
+                                hHash -= MathF.Floor(hHash);
+                                Vector4 shutterCol = hHash < 0.56f
+                                    ? shutterBlueCol
+                                    : (hHash < 0.80f ? shutterGreenCol : shutterRedCol);
+
                                 if (wv0 - sillY0 >= 0.04f && (wv0 - bldgTerrainY) >= 0.92f)
                                 {
-                                    float sU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.07f);
-                                    float sU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.07f);
-                                    AddArticulationBox(in seg, sU0, sU1, sillY0, wv0, -0.015f, 0.095f, sillCol, pos, norm, uv, col, idx);
+                                    float sU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.09f);
+                                    float sU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.09f);
+                                    AddArticulationBox(in seg, sU0, sU1, sillY0, wv0, -0.015f, 0.11f, sillCol, pos, norm, uv, col, idx);
                                 }
 
                                 if (lintelY1 - wv1 >= 0.04f)
                                 {
-                                    AddArticulationBox(in seg, trimU0, trimU1, wv1, lintelY1, -0.015f, 0.075f, lintelCol, pos, norm, uv, col, idx);
+                                    float lU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.10f);
+                                    float lU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.10f);
+                                    AddArticulationBox(in seg, lU0, lU1, wv1, lintelY1 + 0.04f, -0.015f, 0.095f, lintelCol, pos, norm, uv, col, idx);
                                 }
 
                                 float visWv0 = MathF.Max(wv0, segVisYBot);
                                 if (wv1 - visWv0 >= 0.20f)
                                 {
-                                    float lj0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.075f);
+                                    float lj0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.085f);
                                     if (wu0 - lj0 >= 0.025f)
                                     {
-                                        AddArticulationBox(in seg, lj0, wu0, visWv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
+                                        AddArticulationBox(in seg, lj0, wu0, visWv0, wv1, -0.015f, 0.060f, jambCol, pos, norm, uv, col, idx);
                                     }
-                                    float rj1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.075f);
+                                    float rj1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.085f);
                                     if (rj1 - wu1 >= 0.025f)
                                     {
-                                        AddArticulationBox(in seg, wu1, rj1, visWv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
+                                        AddArticulationBox(in seg, wu1, rj1, visWv0, wv1, -0.015f, 0.060f, jambCol, pos, norm, uv, col, idx);
+                                    }
+
+                                    // 3D Hinged Louvered Wooden Shutters (volets battants) flanking every upper-story Old Town window
+                                    if (isUpperStory && bm.MicroZone == CgaMicroZone.OldTown && winW >= 0.65f && winH >= 0.90f)
+                                    {
+                                        float shW = Math.Clamp(winW * 0.42f, 0.28f, 0.48f);
+                                        float lSh1 = wu0 - 0.06f;
+                                        float lSh0 = lSh1 - shW;
+                                        if (lSh0 >= seg.UMin + 0.03f)
+                                        {
+                                            AddArticulationBox(in seg, lSh0, lSh1, visWv0 + 0.02f, wv1 - 0.02f, 0.01f, 0.065f, shutterCol, pos, norm, uv, col, idx);
+                                        }
+                                        float rSh0 = wu1 + 0.06f;
+                                        float rSh1 = rSh0 + shW;
+                                        if (rSh1 <= seg.UMax - 0.03f)
+                                        {
+                                            AddArticulationBox(in seg, rSh0, rSh1, visWv0 + 0.02f, wv1 - 0.02f, 0.01f, 0.065f, shutterCol, pos, norm, uv, col, idx);
+                                        }
+
+                                        // Ornate Wrought-Iron Juliet / Cantilevered Balconies on select 2nd/3rd story Old Town windows
+                                        int winHash = Math.Abs(buildingId * 31 + si * 13 + wi * 7);
+                                        if (heightAboveGround >= 3.4f && heightAboveGround <= 10.5f && (winHash % 5) == 0 && winW >= 0.85f)
+                                        {
+                                            float bU0 = MathF.Max(seg.UMin + 0.04f, wu0 - 0.30f);
+                                            float bU1 = MathF.Min(seg.UMax - 0.04f, wu1 + 0.30f);
+                                            float bDepth = 0.72f;
+                                            float slabY1 = visWv0 + 0.02f;
+                                            float slabY0 = slabY1 - 0.12f;
+                                            float railY1 = slabY1 + 0.88f;
+                                            AddArticulationBox(in seg, bU0, bU1, slabY0, slabY1, -0.02f, bDepth, sillCol, pos, norm, uv, col, idx);
+                                            AddArticulationBox(in seg, bU0 + 0.14f, bU0 + 0.28f, slabY0 - 0.26f, slabY0, 0.0f, bDepth * 0.75f, sillCol, pos, norm, uv, col, idx);
+                                            AddArticulationBox(in seg, bU1 - 0.28f, bU1 - 0.14f, slabY0 - 0.26f, slabY0, 0.0f, bDepth * 0.75f, sillCol, pos, norm, uv, col, idx);
+                                            AddArticulationBox(in seg, bU0, bU1, railY1 - 0.045f, railY1, bDepth - 0.045f, bDepth, ironDarkCol, pos, norm, uv, col, idx);
+                                            AddArticulationBox(in seg, bU0, bU1, slabY1 + 0.05f, slabY1 + 0.085f, bDepth - 0.04f, bDepth - 0.005f, ironDarkCol, pos, norm, uv, col, idx);
+                                            AddArticulationBox(in seg, bU0, bU0 + 0.04f, railY1 - 0.045f, railY1, 0.0f, bDepth, ironDarkCol, pos, norm, uv, col, idx);
+                                            AddArticulationBox(in seg, bU1 - 0.04f, bU1, railY1 - 0.045f, railY1, 0.0f, bDepth, ironDarkCol, pos, norm, uv, col, idx);
+                                            int nP = Math.Clamp((int)MathF.Round((bU1 - bU0) / 0.18f), 5, 14);
+                                            float pStep = (bU1 - bU0) / (nP + 1);
+                                            for (int pk = 1; pk <= nP; pk++)
+                                            {
+                                                float pu = bU0 + pk * pStep;
+                                                AddArticulationBox(in seg, pu - 0.012f, pu + 0.012f, slabY1 + 0.05f, railY1 - 0.04f, bDepth - 0.035f, bDepth - 0.01f, ironDarkCol, pos, norm, uv, col, idx);
+                                            }
+                                        }
+                                    }
+
+                                    // Projecting Ground-Floor Shopfront Fabric Awnings on Old Town story 0
+                                    if (isGroundShop && winW >= 0.70f)
+                                    {
+                                        int awnPick = Math.Abs(houseIdx * 11 + buildingId * 3) % 3;
+                                        Vector4 awnCol = awnPick == 0 ? awningRedCol : (awnPick == 1 ? awningDarkCol : awningGreenCol);
+                                        float aU0 = MathF.Max(seg.UMin + 0.03f, wu0 - 0.28f);
+                                        float aU1 = MathF.Min(seg.UMax - 0.03f, wu1 + 0.28f);
+                                        float aTop = MathF.Min(seg.YTop - 0.15f, wv1 + 0.22f);
+                                        AddArticulationBox(in seg, aU0, aU1, aTop - 0.14f, aTop, 0.0f, 0.42f, awnCol, pos, norm, uv, col, idx);
+                                        AddArticulationBox(in seg, aU0, aU1, aTop - 0.28f, aTop - 0.12f, 0.36f, 0.80f, awnCol, pos, norm, uv, col, idx);
+                                        AddArticulationBox(in seg, aU0, aU1, aTop - 0.42f, aTop - 0.26f, 0.74f, 1.15f, awnCol, pos, norm, uv, col, idx);
+                                        AddArticulationBox(in seg, aU0, aU1, aTop - 0.60f, aTop - 0.40f, 1.10f, 1.16f, awnCol, pos, norm, uv, col, idx);
                                     }
 
                                     if (includeMullions && (wu1 - wu0) >= 0.55f && (wv1 - visWv0) >= 0.55f)
                                     {
                                         float uMid = 0.5f * (wu0 + wu1);
-                                        AddArticulationBox(in seg, uMid - 0.02f, uMid + 0.02f, visWv0, wv1, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
-                                        float yTransom = wv0 + 0.66f * (wv1 - wv0);
+                                        AddArticulationBox(in seg, uMid - 0.022f, uMid + 0.022f, visWv0, wv1, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
+                                        float yTransom = wv0 + 0.64f * (wv1 - wv0);
                                         if (yTransom > visWv0 + 0.12f && yTransom < wv1 - 0.08f)
                                         {
-                                            AddArticulationBox(in seg, wu0, wu1, yTransom - 0.02f, yTransom + 0.02f, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
+                                            AddArticulationBox(in seg, wu0, wu1, yTransom - 0.020f, yTransom + 0.020f, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
+                                        }
+                                        float yLow = wv0 + 0.32f * (wv1 - wv0);
+                                        if (yLow > visWv0 + 0.10f && yLow < yTransom - 0.10f)
+                                        {
+                                            AddArticulationBox(in seg, wu0, wu1, yLow - 0.016f, yLow + 0.016f, -0.01f, 0.022f, mullionCol, pos, norm, uv, col, idx);
                                         }
                                     }
                                 }
@@ -532,6 +627,53 @@ namespace RustToDust.Core
                             if (plY0 >= seg.YBot + 0.02f && plY1 <= seg.YTop - 0.35f)
                             {
                                 EmitHorizontalBand(beltU0, beltU1, plY0, plY1, -0.015f, 0.085f, plinthCol);
+                            }
+
+                            // Historic Old Town projecting roofline cornice, pitched roof slope & triangular gable pediment
+                            if (seg.YTop >= bldgMaxWallY - 6.0f && (seg.YTop - bldgMinWallY) >= 10.5f)
+                            {
+                                float cU0 = seg.UMin - 0.06f;
+                                float cU1 = seg.UMax + 0.06f;
+                                float roofTileG = ConstructiveKitCatalog.PackPaletteColorG(16, false, ConstructiveFacadeStyle.HeritageOldTown);
+                                var roofCol = new Vector4(zoneR, roofTileG, 0.84f, slotA);
+                                var wallPlasterCol = new Vector4(zoneR, ConstructiveKitCatalog.PackPaletteColorG(zonePal, false, ConstructiveFacadeStyle.HeritageOldTown), 0.92f, slotA);
+
+                                // Molded stone cornice + dark timber soffit overhang
+                                EmitHorizontalBand(cU0, cU1, seg.YTop - 0.24f, seg.YTop - 0.08f, -0.02f, 0.24f, beltCol, structuralOnly: true);
+                                EmitHorizontalBand(cU0, cU1, seg.YTop - 0.08f, seg.YTop + 0.08f, -0.02f, 0.56f, ironDarkCol, structuralOnly: true);
+
+                                // Visible stepped pitched roof slope rising above cornice so facades never read as flat modern slabs
+                                for (int rs = 0; rs < 5; rs++)
+                                {
+                                    float ry0 = seg.YTop + 0.06f + rs * 0.42f;
+                                    float ry1 = ry0 + 0.45f;
+                                    float rd1 = 0.52f - rs * 0.48f;
+                                    float rd0 = rd1 - 0.54f;
+                                    EmitHorizontalBand(cU0, cU1, ry0, ry1, rd0, rd1, roofCol, structuralOnly: true);
+                                }
+
+                                // Classic Sion triangular gable pediment with limestone rake molding on wide Old Town street facades
+                                if (bm.MicroZone == CgaMicroZone.OldTown && spanU >= 8.0f)
+                                {
+                                    float gMid = 0.5f * (seg.UMin + seg.UMax);
+                                    float gHalfW = MathF.Min(3.4f, spanU * 0.26f);
+                                    const int pedSteps = 6;
+                                    float pedH = 2.45f;
+                                    for (int ps = 0; ps < pedSteps; ps++)
+                                    {
+                                        float t0 = ps / (float)pedSteps;
+                                        float t1 = (ps + 1) / (float)pedSteps;
+                                        float hw = gHalfW * (1.0f - t0 * 0.92f);
+                                        float py0 = seg.YTop + 0.06f + t0 * pedH;
+                                        float py1 = seg.YTop + 0.06f + t1 * pedH;
+                                        AddArticulationBox(in seg, gMid - hw, gMid + hw, py0, py1, -0.04f, 0.14f, wallPlasterCol, pos, norm, uv, col, idx);
+                                        AddArticulationBox(in seg, gMid - hw - 0.16f, gMid - hw + 0.04f, py0, py1 + 0.08f, -0.02f, 0.26f, beltCol, pos, norm, uv, col, idx);
+                                        AddArticulationBox(in seg, gMid + hw - 0.04f, gMid + hw + 0.16f, py0, py1 + 0.08f, -0.02f, 0.26f, beltCol, pos, norm, uv, col, idx);
+                                    }
+                                    // Oval oculus frame in pediment center
+                                    AddArticulationBox(in seg, gMid - 0.36f, gMid + 0.36f, seg.YTop + 0.72f, seg.YTop + 1.52f, 0.10f, 0.20f, beltCol, pos, norm, uv, col, idx);
+                                    AddArticulationBox(in seg, gMid - 0.24f, gMid + 0.24f, seg.YTop + 0.84f, seg.YTop + 1.40f, 0.14f, 0.22f, ironDarkCol, pos, norm, uv, col, idx);
+                                }
                             }
                         }
                         else if (facadeStyle == ConstructiveFacadeStyle.SwissCrepis)

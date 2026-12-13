@@ -3242,4 +3242,108 @@ public sealed class ConstructiveGrammarTests
                 $"bid={bid} BuildFloorSlabQuadWorldBoxes exceeded 20ms/slab CI budget: {sw.Elapsed.TotalMilliseconds / slabCount:F2}ms/slab ({sw.Elapsed.TotalMilliseconds:F2}ms total)");
         }
     }
+
+    [Fact]
+    public void Cut35b_ClassifyFacadeStyle_OldTownCrepis_RoutesToHeritageOldTown()
+    {
+        for (int pal = 2; pal <= 6; pal++)
+        {
+            Assert.Equal(
+                ConstructiveFacadeStyle.HeritageOldTown,
+                ConstructiveKitCatalog.ClassifyFacadeStyle(CgaMicroZone.OldTown, CgaMaterialClass.Masonry, pal));
+            Assert.Equal(
+                ConstructiveFacadeStyle.SwissCrepis,
+                ConstructiveKitCatalog.ClassifyFacadeStyle(CgaMicroZone.Suburban, CgaMaterialClass.Masonry, pal));
+            Assert.Equal(
+                ConstructiveFacadeStyle.SwissCrepis,
+                ConstructiveKitCatalog.ClassifyFacadeStyle(CgaMicroZone.Civic, CgaMaterialClass.Masonry, pal));
+        }
+        Assert.Equal(
+            ConstructiveFacadeStyle.IndustrialSteel,
+            ConstructiveKitCatalog.ClassifyFacadeStyle(CgaMicroZone.OldTown, CgaMaterialClass.Steel, 3));
+        Assert.Equal(
+            ConstructiveFacadeStyle.VissigenConcrete,
+            ConstructiveKitCatalog.ClassifyFacadeStyle(CgaMicroZone.OldTown, CgaMaterialClass.Concrete, 7));
+    }
+
+    [Fact]
+    public void Cut35b_BuildArticulationTile_OldTown_HandlesNullAndNonNullTerrain()
+    {
+        using var session = new ArenaSession(seed: 1, ArenaMapKind.Sion, skipInitialDrop: true);
+        var catalog = session.State.SionCity!.Catalog;
+        var terrain = session.State.Terrain;
+
+        var oldTownBldg = catalog.Buildings.First(b => b.MicroZone == CgaMicroZone.OldTown);
+        int tx = oldTownBldg.Tx;
+        int tz = oldTownBldg.Tz;
+
+        var artNull = SionTileMeshStaging.BuildArticulationTile(
+            catalog, tx, tz, destruction: null, terrain: null, includeMullions: true);
+        var artLive = SionTileMeshStaging.BuildArticulationTile(
+            catalog, tx, tz, destruction: null, terrain: terrain, includeMullions: true);
+
+        Assert.True(artNull.Positions.Length > 0, "Expected HeritageOldTown articulation vertices with null terrain.");
+        Assert.True(artLive.Positions.Length > 0, "Expected HeritageOldTown articulation vertices with live terrain.");
+        Assert.Equal(artNull.Positions.Length, artNull.ColorsRgba.Length);
+        Assert.Equal(artLive.Positions.Length, artLive.ColorsRgba.Length);
+
+        for (int i = 0; i < artLive.Positions.Length; i++)
+        {
+            var p = artLive.Positions[i];
+            Assert.True(float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z),
+                $"Non-finite articulation vertex at {i}: {p}");
+        }
+    }
+
+    [Fact]
+    public void Cut35b_PackTileProceduralWindowChannels_OldTownCoplanarFallback_PreservesResolvedWallStyle()
+    {
+        using var session = new ArenaSession(seed: 1, ArenaMapKind.Sion, skipInitialDrop: true);
+        var catalog = session.State.SionCity!.Catalog;
+
+        // Pick an OldTown tile and verify all OldTown crepis vertices with hasWindows=1 encode HeritageOldTown (style 0), not SwissCrepis (style 1).
+        var oldTownBldg = catalog.Buildings.First(b => b.MicroZone == CgaMicroZone.OldTown);
+        Assert.True(catalog.TryGetTileGeometry(oldTownBldg.Tx, oldTownBldg.Tz, out var tile) && tile is not null);
+
+        var unpacked = tile!.GetOrBuildUnpackedRenderTile();
+        var indices = new int[unpacked.CwBldgRelativeIndices.Length];
+        tile.CopyFilteredRenderIndices(static _ => 0UL, indices);
+        var packedUvs = unpacked.Uvs.ToArray();
+        var packedColors = unpacked.ColorsRgba.ToArray();
+        ConstructiveGeometryKernel.PackTileProceduralWindowChannels(catalog, tile, unpacked, indices, packedUvs, packedColors);
+
+        int oldTownWindowVerts = 0;
+        for (int bi = 0; bi < tile.Buildings.Length; bi++)
+        {
+            ref readonly var bh = ref tile.Buildings[bi];
+            var bm = catalog.Buildings[bh.BuildingId];
+            if (bm.MicroZone != CgaMicroZone.OldTown) continue;
+
+            var zones = catalog.GetZonesForBuilding(bh.BuildingId);
+            int triCursor = unpacked.BldgIdxOffsets[bi];
+            for (int zi = 0; zi < bh.ZoneCount; zi++)
+            {
+                ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + zi];
+                if (zi < zones.Length && zones[zi].MaterialClass == CgaMaterialClass.Masonry)
+                {
+                    for (int k = 0; k < sl.RenderIndexCount; k++)
+                    {
+                        int vi = indices[triCursor + k];
+                        int packedG = (int)MathF.Round(packedColors[vi].Y * 255f);
+                        int palId = packedG & 31;
+                        bool hasWin = ((packedG >> 5) & 1) == 1;
+                        int style = (packedG >> 6) & 3;
+                        if (hasWin && palId is >= 2 and <= 6)
+                        {
+                            oldTownWindowVerts++;
+                            Assert.Equal((int)ConstructiveFacadeStyle.HeritageOldTown, style);
+                        }
+                    }
+                }
+                triCursor += sl.RenderIndexCount;
+            }
+        }
+
+        Assert.True(oldTownWindowVerts > 0, "Expected OldTown crepis window vertices on OldTown tile.");
+    }
 }

@@ -528,8 +528,8 @@ void eval_abandoned_window_pane(
 	float glass_spec = mix(0.92, 0.55, dust);
 	float glass_metal = 0.08;
 
-	// Pre-broken (12%) or blast-shattered window void with jagged pale glass shards near rim
-	bool is_pre_broken = fract(w_seed * 29.3) > 0.88;
+	// Pre-broken (12%) or blast-shattered window void with jagged pale glass shards near rim (disabled when w_seed < 0)
+	bool is_pre_broken = (w_seed >= 0.0) && (fract(w_seed * 29.3) > 0.88);
 	float edge_d = min(min(wx, 1.0 - wx), min(wy, 1.0 - wy));
 	float jagged = edge_d + (value_noise(vec2(wx * 9.0 + w_seed * 17.0, wy * 9.0)) - 0.5) * 0.08;
 	float shard_rim = 1.0 - smoothstep(0.04, 0.11, jagged);
@@ -691,6 +691,55 @@ void eval_sion_building_fragment(
 				surf_world_normal = pbr_wn;
 				custom_normal = true;
 			}
+		}
+	}
+
+	// HeritageOldTown shutter louver & awning palette overrides (when facade_style == 0)
+	if (facade_style == 0) {
+		if (pal_id == 21) {
+			// Iconic Sion Rue du Grand-Pont pale blue-grey louvered wooden shutters
+			albedo = vec3(0.24, 0.31, 0.39);
+			metal = 0.02;
+			rough = 0.72;
+		} else if (pal_id == 12) {
+			// Valais heritage forest-green wooden shutters / awnings
+			albedo = vec3(0.055, 0.145, 0.068);
+			metal = 0.02;
+			rough = 0.74;
+		} else if (pal_id == 13) {
+			// Sion Old Town burgundy-red shutters / shopfront awnings
+			albedo = vec3(0.26, 0.055, 0.048);
+			metal = 0.02;
+			rough = 0.76;
+		} else if (pal_id == 18) {
+			// Crisp warm pale cream-white Valais limestone surrounds & casement trim
+			albedo = vec3(0.68, 0.65, 0.59);
+			metal = 0.00;
+			rough = 0.84;
+		} else if (is_wall && (pal_id >= 2 && pal_id <= 6)) {
+			// World-space per-townhouse plaster variety every 15m (synchronized with SionTileMeshStaging shutter bands)
+			float house_coord = (wp.x * 0.25 + wp.z * 0.97) / 15.0;
+			float house_id = floor(house_coord);
+			float h_pick = fract(abs(sin(house_id * 12.9898 + 4.1414) * 43758.5453));
+			if (h_pick < 0.34) {
+				albedo = vec3(0.56, 0.38, 0.30);
+			} else if (h_pick < 0.62) {
+				albedo = vec3(0.66, 0.56, 0.42);
+			} else if (h_pick < 0.82) {
+				albedo = vec3(0.60, 0.50, 0.31);
+			} else {
+				albedo = vec3(0.58, 0.44, 0.35);
+			}
+			// Subtle vertical townhouse party-wall seam line every 15m
+			float seam_d = min(fract(house_coord), 1.0 - fract(house_coord)) * 15.0;
+			float party_seam = 1.0 - smoothstep(0.02, 0.09, seam_d);
+			albedo *= mix(1.0, 0.80, party_seam);
+		}
+		// Crisp horizontal louver slats on Old Town wooden shutters (pal 12, 13, 21)
+		if ((pal_id == 12 || pal_id == 13 || pal_id == 21) && abs(base_wn.y) < 0.5 && cam_dist < 75.0) {
+			float slat_fade = 1.0 - smoothstep(28.0, 75.0, cam_dist);
+			float slat = 0.5 + 0.5 * sin(wp.y * 105.0);
+			albedo *= mix(1.0, 0.78 + 0.32 * slat, slat_fade);
 		}
 	}
 
@@ -950,10 +999,11 @@ void eval_sion_building_fragment(
 					float col_u = fract(uv.x);
 					float col_idx = floor(uv.x);
 					float story_v = fract(uv.y / 3.1);
-					float u0 = 0.24;
-					float u1 = 0.76;
-					float v0 = 0.26;
-					float v1 = 0.80;
+					bool is_oldtown_shop = (facade_style == 0 && h_local < 3.35 && uv.y < 3.35);
+					float u0 = is_oldtown_shop ? 0.12 : 0.24;
+					float u1 = is_oldtown_shop ? 0.88 : 0.76;
+					float v0 = is_oldtown_shop ? 0.08 : 0.26;
+					float v1 = is_oldtown_shop ? 0.86 : 0.80;
 
 					bool in_win = (col_u > u0 && col_u < u1 && story_v > v0 && story_v < v1);
 					bool in_sill = false;
@@ -995,13 +1045,13 @@ void eval_sion_building_fragment(
 							rough = mix(rough, 0.52, win_detail_fade);
 							metal = mix(metal, 0.30, win_detail_fade);
 						} else {
-							sill_alb = vec3(0.36, 0.33, 0.28);
+							sill_alb = vec3(0.64, 0.61, 0.55);
 							if (has_pbr_array > 0.5) {
 								vec3 st_alb;
 								vec2 st_n;
 								vec4 st_ormh;
 								sample_building_pbr_layer(2, uv_m, ddx_m, ddy_m, st_alb, st_n, st_ormh);
-								sill_alb = blend_luminance_anchored_albedo(vec3(0.38, 0.34, 0.28), st_alb, 2, 0.55);
+								sill_alb = blend_luminance_anchored_albedo(vec3(0.66, 0.63, 0.57), st_alb, 2, 0.32);
 								rough = mix(rough, st_ormh.g, win_detail_fade);
 							} else {
 								rough = mix(rough, 0.84, win_detail_fade);
@@ -1086,24 +1136,39 @@ void eval_sion_building_fragment(
 							float store_shadow = (store_drop > 0.01)
 								? mix(0.55, 1.0, smoothstep(0.0, 0.10, (1.0 - store_drop) - wy))
 								: 1.0;
-							float outer_t = (facade_style == 0) ? 0.065 : 0.055;
+							float outer_t = (facade_style == 0) ? 0.068 : 0.055;
 							float outer_frame = step(ex, outer_t) + step(ey, outer_t);
 							float mullion_v = step(abs(wx - 0.5), (facade_style == 0) ? 0.032 : 0.026);
 							float transom_h = (facade_style == 1)
 								? step(abs(wy - 0.72), 0.022) * step(0.45, fract(w_seed * 7.3))
-								: step(abs(wy - 0.66), (facade_style == 2) ? 0.026 : 0.032);
+								: ((facade_style == 0)
+									? max(step(abs(wy - 0.66), 0.024), step(abs(wy - 0.33), 0.022))
+									: step(abs(wy - 0.66), 0.026));
 							float frame_mask = clamp(outer_frame + mullion_v + transom_h, 0.0, 1.0) * win_detail_fade;
 
 							vec3 glass_col;
 							float g_rgh;
 							float g_met;
 							float g_spc;
+							// Keep HeritageOldTown windows intact (negative seed disables pre-broken jagged black voids)
+							float eff_w_seed = (facade_style == 0) ? -max(0.01, w_seed) : w_seed;
 							eval_abandoned_window_pane(
 								wp, cam_world_pos, base_wn, t_u, t_v,
-								wx, wy, w_seed, cam_dist, max_im_dist, win_detail_fade, reveal_ao * store_shadow,
+								wx, wy, eff_w_seed, cam_dist, max_im_dist, win_detail_fade, reveal_ao * store_shadow,
 								blast_broken, blast_hole, night_f, overcast_dim,
 								glass_col, g_rgh, g_met, g_spc
 							);
+							if (facade_style == 0) {
+								if (is_oldtown_shop) {
+									// Warm dark boutique display interior behind ground-floor shopfront glass
+									float warm_shop = smoothstep(0.15, 0.75, wy) * (1.0 - abs(wx - 0.5) * 1.4);
+									glass_col = mix(glass_col * 0.65 + vec3(0.045, 0.032, 0.020) * max(0.0, warm_shop), vec3(0.16, 0.19, 0.22), 0.18 * (1.0 - night_f));
+								} else {
+									// Subtle bright alpine sky reflection + sheer warm curtain hint inside historic French windows
+									float curtain_m = smoothstep(0.15, 0.45, abs(wx - 0.5)) * 0.24 * win_detail_fade;
+									glass_col = mix(glass_col * 1.15 + vec3(0.035, 0.048, 0.065) * (1.0 - night_f), vec3(0.32, 0.31, 0.29) * reveal_ao, curtain_m);
+								}
+							}
 
 							vec3 frame_col;
 							float frame_rough;
@@ -1119,10 +1184,12 @@ void eval_sion_building_fragment(
 								frame_rough = 0.36;
 								frame_metal = 0.55;
 							} else {
-								// Heritage Old Town dark timber muntins
-								frame_col = vec3(0.14, 0.12, 0.10) * reveal_ao;
-								frame_rough = 0.62;
-								frame_metal = 0.04;
+								// Heritage Old Town: dark timber/bronze shopfront frames on story 0, crisp white French muntins above
+								frame_col = is_oldtown_shop
+									? vec3(0.16, 0.12, 0.09) * mix(0.65, 1.0, reveal_ao)
+									: vec3(0.74, 0.73, 0.69) * mix(0.65, 1.0, reveal_ao);
+								frame_rough = 0.52;
+								frame_metal = is_oldtown_shop ? 0.12 : 0.02;
 							}
 							albedo = mix(glass_col, frame_col, frame_mask);
 							rough = mix(g_rgh, frame_rough, frame_mask);
@@ -1166,9 +1233,10 @@ void eval_sion_building_fragment(
 			float g_rgh;
 			float g_met;
 			float g_spc;
+			float eff_w_seed_g = (facade_style == 0) ? -max(0.01, w_seed) : w_seed;
 			eval_abandoned_window_pane(
 				wp, cam_world_pos, base_wn, t_u, t_v,
-				wx, wy, w_seed, cam_dist, max_im_dist, win_detail_fade, reveal_ao,
+				wx, wy, eff_w_seed_g, cam_dist, max_im_dist, win_detail_fade, reveal_ao,
 				blast_broken, blast_hole, night_f, overcast_dim,
 				glass_col, g_rgh, g_met, g_spc
 			);

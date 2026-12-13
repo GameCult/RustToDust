@@ -3210,6 +3210,13 @@ def bake_cga_city(
 
         all_rtd_pts = np.vstack(w_rtd + r_rtd + fl_rtd)
 
+        # Skip wall-less 0-height Offenes Gebaeude / Flugdach canopies (e.g. flat pergolas/parking ramps like sion_2216)
+        # so they do not extrude into 1.5m stone bunkers.
+        raw_min_y = float(all_rtd_pts[:, 1].min())
+        raw_max_y = float(all_rtd_pts[:, 1].max())
+        if objektart in ("Offenes Gebaeude", "Flugdach") and not w_faces_enz and (raw_max_y - raw_min_y) < 1.2:
+            continue
+
         # Orient raw roofs outward when needed
         s_tris = np.concatenate([triangulate_polygon_3d(f) for f in s_rtd], axis=0) if s_rtd else None
         bldg_center = all_rtd_pts.mean(axis=0)

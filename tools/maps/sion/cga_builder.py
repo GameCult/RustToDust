@@ -781,6 +781,13 @@ def classify_sion_micro_zone(
     ):
         return MICRO_CIVIC, ARCH_RESIDENTIAL
 
+    # Av. de France / Place de la Gare urban commercial & residential corridor (south of SBB tracks)
+    if 2593350.0 <= ce <= 2594150.0 and 1119520.0 <= cn < 1119900.0:
+        if u_up in ("{87E1E412-96FA-4498-9B4D-5AFC15361E4C}", "{D890AD2D-D9C5-41CA-B0BE-31EB52FFBE83}"):
+            return MICRO_CIVIC, ARCH_RESIDENTIAL
+        if objektart not in ("Offenes Gebaeude", "Flugdach", "Unterirdisches Gebaeude", "Im Bau", "Lagertank", "Treibhaus"):
+            return MICRO_SUBURBAN, ARCH_RESIDENTIAL
+
     if objektart in ("Hochhaus", "Offenes Gebaeude", "Flugdach", "Unterirdisches Gebaeude", "Im Bau", "Lagertank", "Treibhaus"):
         return MICRO_RONQUOZ, ARCH_INDUSTRIAL
 
@@ -3350,7 +3357,16 @@ def build_cga_building(
         eave_y = max(177.5, min(179.5, west_p95))
     elif w_rtd:
         w_pts = np.vstack(w_rtd)
-        eave_y = float(np.percentile(w_pts[:, 1], 95))
+        if (
+            micro_zone == MICRO_OLD_TOWN
+            and objektart == "Gebaeude Einzelhaus"
+            and (terrain_max_y - terrain_min_y) > 10.0
+        ):
+            # Guard hillside-climbing Old Town footprints with steep terrain delta (e.g. sion_1871 behind Hotel de Ville)
+            # so sloped terraced blocks never extrude into 9-story monolithic towers.
+            eave_y = min(float(np.percentile(w_pts[:, 1], 60)), terrain_min_y + 22.0)
+        else:
+            eave_y = float(np.percentile(w_pts[:, 1], 95))
     elif r_rtd:
         r_pts = np.vstack(r_rtd)
         eave_y = float(r_pts[:, 1].min())
