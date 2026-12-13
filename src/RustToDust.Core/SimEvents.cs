@@ -326,6 +326,8 @@ namespace RustToDust.Core
         [Key(9)] public float MaxCoreHp { get; set; }
         [Key(10)] public byte[] ArmorBytes { get; set; } = Array.Empty<byte>();
         [Key(11)] public List<MountedSlotDto> Mounted { get; set; } = new();
+        [Key(12)] public int SlotIndex { get; set; } = -1;
+        [Key(13)] public bool InPvs { get; set; } = true;
     }
 
     [MessagePackObject]
@@ -723,5 +725,11 @@ namespace RustToDust.Core
         [Key(7)] public float Z { get; set; }
         [Key(8)] public float Yaw { get; set; }
         [Key(9)] public int TargetContenderId { get; set; } = -1;
+        [Key(10)] public List<MountedSlotDto> Mounted { get; set; } = new();
+        [Key(11)] public float VelX { get; set; }
+        [Key(12)] public float VelY { get; set; }
+        [Key(13)] public float VelZ { get; set; }
+        [Key(14)] public byte Stance { get; set; }
+        [Key(15)] public bool InPvs { get; set; } = true;
     }
 }
