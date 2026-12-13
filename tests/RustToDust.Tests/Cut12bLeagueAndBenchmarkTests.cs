@@ -69,13 +69,27 @@ namespace RustToDust.Tests
                     string candId, double candMu, double candSigma, int candMatches, bool candDq,
                     string incId, double incMu, double incSigma)
                 {
-                    var meta = new BenchmarkRunMetadata("eval", "ffa", "both", false, 2, 320f, 4, 10.0, 1.0, 0.25, true, "20261207_000000");
+                    var meta = new BenchmarkRunMetadata("eval", "ffa", "both", false, 2, BenchClock.MaxSeconds, 4, 10.0, 1.0, 0.25, true, "20261207_000000");
                     var entries = new[]
                     {
                         new LeaderboardEntry(1, candId, 1350.0, 100.0, candMu, candSigma, candMatches, candMatches * 3, 25, 60, 2.5, 1.0, 400, 2.0, 200, 0.02, 0.05, "desert:1#0", candDq ? "DQ:CPU>0.25ms" : "OK", candDq, ConservativeScore: candMu - 3.0 * candSigma),
                         new LeaderboardEntry(2, incId, 1250.0, 100.0, incMu, incSigma, 32, 96, 15, 45, 3.5, 0.7, 300, 1.5, 180, 0.02, 0.05, "desert:2#0", "OK", false, ConservativeScore: incMu - 3.0 * incSigma)
                     };
-                    return new BenchmarkRunResult(meta, entries, Array.Empty<MatchFixtureResult>(), Array.Empty<string>(), null);
+                    string[] slots = Enumerable.Repeat("v0_baseline", MatchState.ContenderCount).ToArray();
+                    string[] squads = Enumerable.Repeat("v0_baseline", 4).ToArray();
+                    var fixtures = new List<MatchFixtureResult>(32);
+                    for (int i = 0; i < 16; i++)
+                    {
+                        fixtures.Add(new MatchFixtureResult(
+                            new MatchFixture(i, ArenaMapKind.Desert, 1000 + i, 1, false, slots, squads),
+                            200f, MatchEndReason.LastStanding, Array.Empty<SlotMatchResult>(),
+                            Array.Empty<RustToDust.ArenaBench.Rating.TeamPerformance>(), new Dictionary<byte, int>()));
+                        fixtures.Add(new MatchFixtureResult(
+                            new MatchFixture(16 + i, ArenaMapKind.Sion, 2000 + i, 1, false, slots, squads),
+                            200f, MatchEndReason.LastStanding, Array.Empty<SlotMatchResult>(),
+                            Array.Empty<RustToDust.ArenaBench.Rating.TeamPerformance>(), new Dictionary<byte, int>()));
+                    }
+                    return new BenchmarkRunResult(meta, entries, fixtures, Array.Empty<string>(), null);
                 }
 
                 // 1. Refuses promotion on Dev even with huge lead
@@ -186,7 +200,7 @@ namespace RustToDust.Tests
                         Map = MapSelection.Desert,
                         WithDrop = false,
                         Mirrors = 1,
-                        MaxSeconds = 75f,
+                        MaxSeconds = BenchClock.MaxSeconds,
                         Threads = 2,
                         WriteJsonArtifact = true,
                         OutputJsonPath = jsonPath,
@@ -604,7 +618,7 @@ namespace RustToDust.Tests
 
                 static BenchmarkRunResult MakeRun(string suiteMeta, string mapMeta, bool strictCpuMeta, string candId, string incId)
                 {
-                    var meta = new BenchmarkRunMetadata(suiteMeta, "ffa", mapMeta, false, 2, 320f, 4, 10.0, 1.0, 0.25, strictCpuMeta, "20261207_000000");
+                    var meta = new BenchmarkRunMetadata(suiteMeta, "ffa", mapMeta, false, 2, BenchClock.MaxSeconds, 4, 10.0, 1.0, 0.25, strictCpuMeta, "20261207_000000");
                     var entries = new[]
                     {
                         new LeaderboardEntry(1, candId, 1400, 90, 32.0, 1.5, 32, 96, 30, 70, 2.0, 1.2, 450, 2.0, 200, 0.01, 0.03, "desert:1#0", "OK", false, ConservativeScore: 27.5),

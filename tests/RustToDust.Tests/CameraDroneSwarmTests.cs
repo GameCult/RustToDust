@@ -475,7 +475,7 @@ namespace RustToDust.Tests
             Assert.Equal(16.0f, preExitAggro, precision: 3);
 
             // Step 15 m outside safe circle for 2.0 s -> +(1.6 + 15*0.08)*2.0 = +5.6 -> 21.6 >= 20.0f!
-            var outsideContact = new[] { new RingContact(0, ringHybrid.SafeRadius + 15f, 0f, Alive: true, Y: 2f) };
+            var outsideContact = new[] { new RingContact(0, ringHybrid.SafeCenterX + ringHybrid.SafeRadius + 15f, ringHybrid.SafeCenterZ, Alive: true, Y: 2f) };
             for (int t = 0; t < 120; t++)
             {
                 ringHybrid.UpdateClearance(outsideContact, dt: 1f / 60f, static (_, _) => true);
@@ -484,7 +484,7 @@ namespace RustToDust.Tests
                 $"Expected hybrid drone+boundary aggro >= 20, got {ringHybrid.GetContenderClearanceAggro(0):F2}.");
 
             // Stepping back inside safe circle immediately still retains Cleared status while aggro >= 20!
-            ringHybrid.UpdateClearance(new[] { new RingContact(0, 0f, 0f, Alive: true, Y: 2f) }, dt: 1f / 60f, static (_, _) => true);
+            ringHybrid.UpdateClearance(new[] { new RingContact(0, ringHybrid.SafeCenterX, ringHybrid.SafeCenterZ, Alive: true, Y: 2f) }, dt: 1f / 60f, static (_, _) => true);
             Assert.True(ringHybrid.CountClearedFor(0) >= 1,
                 "Unified ClearanceAggro >= 20 built via drone+boundary hybrid must keep spectator Cleared until aggro decays.");
         }
@@ -492,11 +492,11 @@ namespace RustToDust.Tests
         [Fact]
         public void WireProtocolV6_ZeroCorePvsBloat_14ByteRecordDeadReckoningAndBandwidthBudget()
         {
-            // 1. ProtocolVersion = 8 / "rtd-12a" across Net & Directory
-            Assert.Equal((ushort)8, ServerMatchHost.ProtocolVersion);
-            Assert.Equal("rtd-12a", JoinReqMsg.CurrentClientVersion);
-            Assert.Equal(8, new DirectoryHeartbeatRequest().ProtocolVersion);
-            Assert.Equal(8, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 12, "Active", 0).ProtocolVersion);
+            // 1. ProtocolVersion = 9 / "rtd-13a" across Net & Directory
+            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
+            Assert.Equal("rtd-13a", JoinReqMsg.CurrentClientVersion);
+            Assert.Equal(9, new DirectoryHeartbeatRequest().ProtocolVersion);
+            Assert.Equal(9, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 12, "Active", 0).ProtocolVersion);
 
             // 2. CorePvs 0-byte invariance (enableCameraDrones true vs false produces byte-identical CorePvs payload)
             var stateWith = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: true);
@@ -1101,7 +1101,7 @@ namespace RustToDust.Tests
             ring.OnCameraDroneDestroyed(0, droneX: 0f, droneY: 20f, droneZ: 0f, out float aggro, out _);
             Assert.True(aggro >= SpectatorRing.ClearanceAggroThreshold);
 
-            var outsideOccluded = new[] { new RingContact(0, ring.SafeRadius + 5f, 0f, Alive: true, Y: 2f) };
+            var outsideOccluded = new[] { new RingContact(0, ring.SafeCenterX + ring.SafeRadius + 5f, ring.SafeCenterZ, Alive: true, Y: 2f) };
             ring.UpdateClearance(outsideOccluded, dt: 1f / 60f, static (_, _) => false);
             Assert.True(ring.CountClearedFor(0) >= 1,
                 "Expected widened Pass-2 radius to clear spectator when ClearanceAggro >= 20f even while outsideDist > 0f.");

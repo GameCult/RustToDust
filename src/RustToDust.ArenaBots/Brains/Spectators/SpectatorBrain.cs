@@ -462,17 +462,11 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             }
 
             _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
-            float wpX = goalX;
-            float wpZ = goalZ;
-            if (distSq > 10f * 10f)
-            {
-                (wpX, wpZ, _) = BotTacticalQueries.SelectOccludedApproachWaypoint(in obs, goalX, goalZ, lookaheadM: 30f);
-            }
 
             var steering = _nav.SteerTowardGoal(
                 in obs,
-                wpX,
-                wpZ,
+                goalX,
+                goalZ,
                 hasCombatTarget: false,
                 aimX: laneAimX,
                 aimZ: laneAimZ,
@@ -794,6 +788,23 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 _combatGoalZ = goalZ;
                 _hasCombatGoal = true;
             }
+            else if (obs.Self.Chassis.IsVtol)
+            {
+                if (ctx.AllowHeavyReplan || !_hasCombatGoal)
+                {
+                    float dx = selfX - target.Position.X;
+                    float dz = selfZ - target.Position.Z;
+                    float baseAng = (dx * dx + dz * dz > 1f) ? MathF.Atan2(dz, dx) : obs.Self.Yaw;
+                    float orbitAng = baseAng + _strafeSign * 0.65f;
+                    float standoff = firePlan.AllUsableWeaponsHot ? 88f : 68f;
+                    float maxBound = MathF.Max(40f, obs.Match.ArenaHalfExtent - 20f);
+                    goalX = Math.Clamp(target.Position.X + MathF.Cos(orbitAng) * standoff, -maxBound, maxBound);
+                    goalZ = Math.Clamp(target.Position.Z + MathF.Sin(orbitAng) * standoff, -maxBound, maxBound);
+                    _combatGoalX = goalX;
+                    _combatGoalZ = goalZ;
+                    _hasCombatGoal = true;
+                }
+            }
             else if (firePlan.AllUsableWeaponsHot)
             {
                 if (_tier == SpectatorTier.Tourist)
@@ -895,7 +906,8 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 hasCombatTarget: true,
                 aimX: aimPoint.X,
                 aimZ: aimPoint.Z,
-                slowApproach: false);
+                slowApproach: false,
+                vtolBaseAgl: obs.Self.Chassis.IsVtol ? 24f : 14f);
 
             float vert = MaybeAssistSteepDitchScramble(in obs, steering.Throttle, steering.VerticalThrottle);
 
@@ -948,37 +960,17 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             {
                 if (ctx.AllowHeavyReplan || !_hasCombatGoal)
                 {
-                    if (_tier != SpectatorTier.Tourist &&
+                    if (!obs.Self.Chassis.IsVtol &&
+                        _tier != SpectatorTier.Tourist &&
                         BotTacticalQueries.TryFindUrbanPeekPoint(in obs, new Vector3(focusX, focusY, focusZ), out float px, out float pz))
                     {
                         goalX = px;
                         goalZ = pz;
                     }
-                    else if (_tier == SpectatorTier.Exemplar)
-                    {
-                        (goalX, goalZ, _) = BotTacticalQueries.SelectOccludedApproachWaypoint(in obs, focusX, focusZ, lookaheadM: 28f);
-                    }
                     else
                     {
-                        // Flank shoulder toward last-known coordinate
-                        float fdx = focusX - selfX;
-                        float fdz = focusZ - selfZ;
-                        float fLen = MathF.Sqrt(fdx * fdx + fdz * fdz);
-                        if (fLen > 8f)
-                        {
-                            float dirX = fdx / fLen;
-                            float dirZ = fdz / fLen;
-                            float perpX = -dirZ * _strafeSign;
-                            float perpZ = dirX * _strafeSign;
-                            float step = MathF.Min(36f, fLen * 0.65f);
-                            goalX = selfX + (dirX * 0.65f + perpX * 0.76f) * step;
-                            goalZ = selfZ + (dirZ * 0.65f + perpZ * 0.76f) * step;
-                        }
-                        else
-                        {
-                            goalX = ctx.PerimeterSlotX;
-                            goalZ = ctx.PerimeterSlotZ;
-                        }
+                        goalX = focusX;
+                        goalZ = focusZ;
                     }
                     _combatGoalX = goalX;
                     _combatGoalZ = goalZ;
@@ -993,7 +985,10 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     float toFocusX = focusX - selfX;
                     float toFocusZ = focusZ - selfZ;
                     float toFocusLen = MathF.Sqrt(toFocusX * toFocusX + toFocusZ * toFocusZ);
-                    if ((focusX != 0f || focusZ != 0f) && toFocusLen > 12f && toFocusLen < 220f)
+                    float maxSearchDist = ctx.Stance == SpectatorStance.Neutral
+                        ? 220f
+                        : MathF.Max(220f, obs.Match.ArenaHalfExtent * 2.0f);
+                    if ((focusX != 0f || focusZ != 0f) && toFocusLen > 12f && toFocusLen < maxSearchDist)
                     {
                         goalX = focusX;
                         goalZ = focusZ;
@@ -1016,7 +1011,8 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 hasCombatTarget: false,
                 aimX: focusX,
                 aimZ: focusZ,
-                slowApproach: !hasFreshMemory);
+                slowApproach: !hasFreshMemory,
+                vtolBaseAgl: obs.Self.Chassis.IsVtol ? 28f : 14f);
 
             float vert = MaybeAssistSteepDitchScramble(in obs, steering.Throttle, steering.VerticalThrottle);
 

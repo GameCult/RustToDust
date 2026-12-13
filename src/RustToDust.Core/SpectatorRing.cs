@@ -42,6 +42,7 @@ namespace RustToDust.Core
             AimSpreadRad = aimSpreadRad;
             MaxSpeed = maxSpeed;
             PreferredRange = preferredRange;
+            TargetHoverAltY = grid.Spec.IsVtol ? float.NaN : 0f;
         }
 
         public int Id { get; }
@@ -97,6 +98,7 @@ namespace RustToDust.Core
         public float ThrottleCmd { get; set; }
         public float SteerCmd { get; set; }
         public float VerticalThrottleCmd { get; set; }
+        public float TargetHoverAltY { get; set; } = float.NaN;
         public bool BrakeCmd { get; set; }
         public bool FireCmd { get; set; }
         public byte FireGroupMaskCmd { get; set; }
@@ -158,12 +160,12 @@ namespace RustToDust.Core
         public const int DefaultSpectatorCount = 56;
         public const float TargetMemoryDuration = 4.0f;
         public const float ClearanceAggroThreshold = 20.0f;
-        public const float MaxClearanceAggro = 120.0f;
         public const float ClearanceDisplayScale = ClearanceAggroThreshold * 1.5f;
         public const float CameraDroneKillAggroGain = 8.0f;
         public const float BoundaryAggroGainPerSec = 1.6f;
         public const float BoundaryAggroDistGainPerSec = 0.08f;
         public const float ClearanceAggroDecayPerSec = 0.65f;
+        public const float ClearanceAggroProportionalDecayPerSec = 0.25f;
         public const float ClearanceAggroHoldSec = 2.0f;
 
         private struct ContenderAwareness
@@ -175,42 +177,152 @@ namespace RustToDust.Core
             public float TimeSinceSeen;
             public float ClearanceAggro;
             public float AggroHoldTimer;
+            public float ReinforceTimer;
+            public int ReinforceCount;
         }
 
         private readonly List<SpectatorState> _spectators = new();
         private readonly ContenderAwareness[] _awarenessByContender = new ContenderAwareness[MatchState.ContenderCount];
+        private int _nextSpectatorSerial;
 
         public SpectatorRing(
             int seed = 1337,
             int count = DefaultSpectatorCount,
             float initialRadius = InitialRadius,
             float minRadius = MinRadius,
-            float arenaHalfExtent = TerrainField.HalfExtent)
+            float arenaHalfExtent = TerrainField.HalfExtent,
+            float finalCenterX = 0f,
+            float finalCenterZ = 0f)
         {
+            Seed = seed;
             var rng = new Random(seed);
             StartRadius = initialRadius;
             EndRadius = minRadius;
             ArenaHalfExtent = arenaHalfExtent;
+            FinalCenterX = finalCenterX;
+            FinalCenterZ = finalCenterZ;
             SafeRadius = StartRadius;
+            SafeCenterX = 0f;
+            SafeCenterZ = 0f;
             for (int i = 0; i < _awarenessByContender.Length; i++)
             {
                 _awarenessByContender[i].TimeSinceSeen = TargetMemoryDuration + 1f;
             }
             SpawnRing(rng, count);
+            _nextSpectatorSerial = _spectators.Count;
         }
 
+        public int Seed { get; }
         public float StartRadius { get; }
         public float EndRadius { get; }
         public float ArenaHalfExtent { get; }
+        public float FinalCenterX { get; private set; }
+        public float FinalCenterZ { get; private set; }
+        public float SafeCenterX { get; private set; }
+        public float SafeCenterZ { get; private set; }
         public float SafeRadius { get; private set; }
         public IReadOnlyList<SpectatorState> Spectators => _spectators;
 
-        public void SetReplicatedSafeRadius(float radius) => SafeRadius = radius;
+        public int AllocateNextSpectatorId() => 1000 + _nextSpectatorSerial++;
+
+        public int ResolveSlotIndex(int spectatorIdOrSlot)
+        {
+            if ((uint)spectatorIdOrSlot < (uint)_spectators.Count)
+            {
+                return spectatorIdOrSlot;
+            }
+            for (int i = 0; i < _spectators.Count; i++)
+            {
+                if (_spectators[i].Id == spectatorIdOrSlot)
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        public void ApplyReplicatedSlotReplacement(int slotIndex, SpectatorState fresh)
+        {
+            if ((uint)slotIndex >= (uint)_spectators.Count)
+            {
+                throw new ArgumentOutOfRangeException(nameof(slotIndex));
+            }
+            ArgumentNullException.ThrowIfNull(fresh);
+            _spectators[slotIndex] = fresh;
+        }
+
+        public void SetReplicatedFinalCenter(float x, float z)
+        {
+            FinalCenterX = x;
+            FinalCenterZ = z;
+            (SafeCenterX, SafeCenterZ) = CenterAtRadius(SafeRadius);
+        }
+
+        public void SetReplicatedSafeRadius(float radius)
+        {
+            SafeRadius = radius;
+            (SafeCenterX, SafeCenterZ) = CenterAtRadius(SafeRadius);
+        }
+
+        public (float X, float Z) CenterAtRadius(float radius) =>
+            InterpolateCenter(radius, StartRadius, EndRadius, FinalCenterX, FinalCenterZ);
+
+        public static (float X, float Z) InterpolateCenter(
+            float radius,
+            float startRadius,
+            float endRadius,
+            float finalCenterX,
+            float finalCenterZ)
+        {
+            float span = startRadius - endRadius;
+            if (span <= 1e-4f)
+            {
+                return (finalCenterX, finalCenterZ);
+            }
+            float s = Math.Clamp((radius - endRadius) / span, 0f, 1f);
+            float k = 1f - s;
+            return (finalCenterX * k, finalCenterZ * k);
+        }
+
+        public float SignedOutsideDistance(float x, float z)
+        {
+            float dx = x - SafeCenterX;
+            float dz = z - SafeCenterZ;
+            return MathF.Sqrt(dx * dx + dz * dz) - SafeRadius;
+        }
+
+        public float OutsideDistance(float x, float z) =>
+            MathF.Max(0f, SignedOutsideDistance(x, z));
 
         public float GetContenderClearanceAggro(int contenderId) =>
             (uint)contenderId < (uint)_awarenessByContender.Length
                 ? _awarenessByContender[contenderId].ClearanceAggro
                 : 0f;
+
+        public bool TryGetContenderAwareness(
+            int contenderId,
+            out float lastKnownX,
+            out float lastKnownY,
+            out float lastKnownZ,
+            out float timeSinceSeen)
+        {
+            if ((uint)contenderId < (uint)_awarenessByContender.Length &&
+                _awarenessByContender[contenderId].HasKnownPos)
+            {
+                ref readonly var aw = ref _awarenessByContender[contenderId];
+                lastKnownX = aw.LastKnownX;
+                lastKnownY = aw.LastKnownY;
+                lastKnownZ = aw.LastKnownZ;
+                timeSinceSeen = aw.TimeSinceSeen;
+                return true;
+            }
+
+            lastKnownX = 0f;
+            lastKnownY = 0f;
+            lastKnownZ = 0f;
+            timeSinceSeen = float.PositiveInfinity;
+            return false;
+        }
 
         public float GetContenderClearanceRatio(int contenderId) =>
             Math.Clamp(GetContenderClearanceAggro(contenderId) / ClearanceDisplayScale, 0f, 1f);
@@ -246,7 +358,7 @@ namespace RustToDust.Core
 
             ref var aw = ref _awarenessByContender[attackerContenderId];
             float prev = aw.ClearanceAggro;
-            aw.ClearanceAggro = MathF.Min(MaxClearanceAggro, prev + CameraDroneKillAggroGain);
+            aw.ClearanceAggro = prev + CameraDroneKillAggroGain;
             aw.AggroHoldTimer = ClearanceAggroHoldSec;
             newAggro = aw.ClearanceAggro;
             crossedThreshold = prev < ClearanceAggroThreshold && newAggro >= ClearanceAggroThreshold;
@@ -262,16 +374,33 @@ namespace RustToDust.Core
             }
         }
 
+        public void ReportBroadcastSighting(int contenderId, float x, float y, float z)
+        {
+            if ((uint)contenderId >= (uint)_awarenessByContender.Length)
+            {
+                return;
+            }
+
+            ref var aw = ref _awarenessByContender[contenderId];
+            aw.HasKnownPos = true;
+            aw.LastKnownX = x;
+            aw.LastKnownY = y;
+            aw.LastKnownZ = z;
+            aw.TimeSinceSeen = 0f;
+        }
+
         public void UpdateSafeRadius(float matchTime)
         {
             if (matchTime <= GraceDuration)
             {
                 SafeRadius = StartRadius;
+                (SafeCenterX, SafeCenterZ) = CenterAtRadius(SafeRadius);
                 return;
             }
 
             float t = Math.Clamp((matchTime - GraceDuration) / ShrinkDuration, 0f, 1f);
             SafeRadius = StartRadius + (EndRadius - StartRadius) * t;
+            (SafeCenterX, SafeCenterZ) = CenterAtRadius(SafeRadius);
         }
 
         public void UpdateClearance(ReadOnlySpan<RingContact> contenders) =>
@@ -320,6 +449,7 @@ namespace RustToDust.Core
                     aw.TimeSinceSeen = TargetMemoryDuration + 1f;
                     aw.ClearanceAggro = 0f;
                     aw.AggroHoldTimer = 0f;
+                    aw.ReinforceTimer = 0f;
                     continue;
                 }
 
@@ -328,9 +458,7 @@ namespace RustToDust.Core
                 {
                     if (outsideDist > 0f)
                     {
-                        aw.ClearanceAggro = MathF.Min(
-                            MaxClearanceAggro,
-                            aw.ClearanceAggro + (BoundaryAggroGainPerSec + outsideDist * BoundaryAggroDistGainPerSec) * dt);
+                        aw.ClearanceAggro += (BoundaryAggroGainPerSec + outsideDist * BoundaryAggroDistGainPerSec) * dt;
                         aw.AggroHoldTimer = ClearanceAggroHoldSec;
                     }
                     else if (aw.ClearanceAggro > 0f)
@@ -341,7 +469,9 @@ namespace RustToDust.Core
                         }
                         else
                         {
-                            aw.ClearanceAggro = MathF.Max(0f, aw.ClearanceAggro - ClearanceAggroDecayPerSec * dt);
+                            float excess = MathF.Max(0f, aw.ClearanceAggro - ClearanceAggroThreshold);
+                            float decay = (ClearanceAggroDecayPerSec + excess * ClearanceAggroProportionalDecayPerSec) * dt;
+                            aw.ClearanceAggro = MathF.Max(0f, aw.ClearanceAggro - decay);
                         }
                     }
                 }
@@ -350,6 +480,7 @@ namespace RustToDust.Core
                 {
                     aw.HasKnownPos = false;
                     aw.TimeSinceSeen = TargetMemoryDuration + 1f;
+                    aw.ReinforceTimer = 0f;
                     continue;
                 }
 
@@ -418,7 +549,24 @@ namespace RustToDust.Core
             }
 
             // Step 3: Balance Cleared assignments per pressured contender without reading occluded coords.
-            for (int c = 0; c < contenders.Length; c++)
+            int n = contenders.Length;
+            int aliveSpecCount = 0;
+            for (int i = 0; i < specCount; i++)
+            {
+                if (_spectators[i].Alive)
+                {
+                    aliveSpecCount++;
+                }
+            }
+
+            Span<float> pressures = n <= 32 ? stackalloc float[n] : new float[n];
+            Span<int> rawAllowed = n <= 32 ? stackalloc int[n] : new int[n];
+            Span<int> effectiveAllowed = n <= 32 ? stackalloc int[n] : new int[n];
+            Span<int> clearedCounts = n <= 32 ? stackalloc int[n] : new int[n];
+            Span<bool> hasDemand = n <= 32 ? stackalloc bool[n] : new bool[n];
+
+            int totalDemandRaw = 0;
+            for (int c = 0; c < n; c++)
             {
                 var contender = contenders[c];
                 if (!contender.Alive)
@@ -426,27 +574,88 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                float outsideDist = ComputeOutsideDist(contender);
                 float pressure = ComputeClearancePressure(contender);
+                pressures[c] = pressure;
                 if (pressure <= 0f)
                 {
                     continue;
                 }
 
-                int allowedCleared = Math.Min(8, 1 + (int)(pressure / 12f));
-                int currentCleared = CountClearedFor(contender.Id);
+                float aggro = (uint)contender.Id < (uint)_awarenessByContender.Length
+                    ? _awarenessByContender[contender.Id].ClearanceAggro
+                    : 0f;
+                int raw = RingEscalation.HuntersAllowed(aggro);
+                rawAllowed[c] = raw;
+                effectiveAllowed[c] = raw;
+                clearedCounts[c] = CountClearedFor(contender.Id);
 
-                // Drop excess if outsideDist shrank (prefer dropping stale no-LOS watchers first).
-                while (currentCleared > allowedCleared)
+                bool known = (uint)contender.Id < (uint)_awarenessByContender.Length &&
+                             _awarenessByContender[contender.Id].HasKnownPos;
+                bool anyLos = known || hasLos is null;
+                if (!anyLos)
                 {
-                    int dropIdx = FindExcessClearedToDrop(contender.Id);
+                    for (int i = 0; i < specCount; i++)
+                    {
+                        var spec = _spectators[i];
+                        if (spec.Alive &&
+                            (spec.Stance == SpectatorStance.Neutral ||
+                             (spec.Stance == SpectatorStance.Cleared && spec.TargetContenderId == contender.Id)) &&
+                            CheckLosCached(losCache, c, i, in contender))
+                        {
+                            anyLos = true;
+                            break;
+                        }
+                    }
+                }
+
+                hasDemand[c] = anyLos;
+                if (anyLos)
+                {
+                    totalDemandRaw += raw;
+                }
+            }
+
+            if (totalDemandRaw > aliveSpecCount && aliveSpecCount > 0)
+            {
+                for (int c = 0; c < n; c++)
+                {
+                    if (hasDemand[c])
+                    {
+                        effectiveAllowed[c] = Math.Max(1, (int)((long)aliveSpecCount * rawAllowed[c] / totalDemandRaw));
+                    }
+                }
+            }
+
+            // Drop excess across all pressured contenders before Pass 1/Pass 2 claim freed watchers.
+            for (int c = 0; c < n; c++)
+            {
+                if (pressures[c] <= 0f)
+                {
+                    continue;
+                }
+                int contenderId = contenders[c].Id;
+                while (clearedCounts[c] > effectiveAllowed[c])
+                {
+                    int dropIdx = FindExcessClearedToDrop(contenderId);
                     if (dropIdx < 0)
                     {
                         break;
                     }
                     ResetToNeutral(_spectators[dropIdx]);
-                    currentCleared--;
+                    clearedCounts[c]--;
                 }
+            }
+
+            for (int c = 0; c < n; c++)
+            {
+                if (pressures[c] <= 0f)
+                {
+                    continue;
+                }
+
+                var contender = contenders[c];
+                int allowedCleared = effectiveAllowed[c];
+                int currentCleared = clearedCounts[c];
 
                 // If full with a stale expired no-LOS watcher while a Neutral watcher has live LOS, rotate one slot.
                 if (currentCleared == allowedCleared && hasLos is not null)
@@ -567,8 +776,261 @@ namespace RustToDust.Core
                         chosen.TimeSinceLastSeen = aw.TimeSinceSeen;
                         currentCleared++;
                     }
+
+                    // If Neutral spectators in Pass 2 radius are exhausted while another pressured contender
+                    // holds strictly more Cleared no-LOS watchers, rebalance without letting anyone starve.
+                    while (currentCleared < allowedCleared)
+                    {
+                        int bestIdx = -1;
+                        int bestOtherIdx = -1;
+                        int bestOtherCount = 0;
+                        float bestDistSq = float.PositiveInfinity;
+
+                        for (int i = 0; i < _spectators.Count; i++)
+                        {
+                            var spec = _spectators[i];
+                            if (!spec.Alive ||
+                                spec.Stance != SpectatorStance.Cleared ||
+                                spec.HasTargetLos ||
+                                !spec.TargetContenderId.HasValue ||
+                                spec.TargetContenderId.Value == contender.Id)
+                            {
+                                continue;
+                            }
+
+                            int otherIdx = -1;
+                            int targetId = spec.TargetContenderId.Value;
+                            for (int o = 0; o < n; o++)
+                            {
+                                if (contenders[o].Id == targetId)
+                                {
+                                    otherIdx = o;
+                                    break;
+                                }
+                            }
+                            if (otherIdx < 0 || clearedCounts[otherIdx] < currentCleared + 2)
+                            {
+                                continue;
+                            }
+
+                            float dx = spec.X - aw.LastKnownX;
+                            float dz = spec.Z - aw.LastKnownZ;
+                            float d2 = dx * dx + dz * dz;
+                            if (d2 > maxPass2RadiusSq)
+                            {
+                                continue;
+                            }
+
+                            int otherCount = clearedCounts[otherIdx];
+                            if (bestIdx < 0 ||
+                                otherCount > bestOtherCount ||
+                                (otherCount == bestOtherCount && d2 < bestDistSq))
+                            {
+                                bestIdx = i;
+                                bestOtherIdx = otherIdx;
+                                bestOtherCount = otherCount;
+                                bestDistSq = d2;
+                            }
+                        }
+
+                        if (bestIdx < 0)
+                        {
+                            break;
+                        }
+
+                        var stolen = _spectators[bestIdx];
+                        clearedCounts[bestOtherIdx]--;
+                        stolen.TargetContenderId = contender.Id;
+                        stolen.HasTargetLos = false;
+                        stolen.LastKnownTargetX = aw.LastKnownX;
+                        stolen.LastKnownTargetY = aw.LastKnownY;
+                        stolen.LastKnownTargetZ = aw.LastKnownZ;
+                        stolen.TimeSinceLastSeen = aw.TimeSinceSeen;
+                        currentCleared++;
+                    }
+                }
+
+                clearedCounts[c] = currentCleared;
+            }
+        }
+
+        public int StepEscalation(float dt, ReadOnlySpan<RingContact> contenders, Span<ReinforcementRequest> dest)
+        {
+            if (dt <= 0f || dest.Length == 0 || _spectators.Count == 0)
+            {
+                return 0;
+            }
+
+            int specCount = _spectators.Count;
+            Span<bool> claimed = specCount <= 256 ? stackalloc bool[specCount] : new bool[specCount];
+            claimed.Clear();
+
+            int emitted = 0;
+            for (int c = 0; c < contenders.Length && emitted < dest.Length; c++)
+            {
+                var contender = contenders[c];
+                if (!contender.Alive || (uint)contender.Id >= (uint)_awarenessByContender.Length)
+                {
+                    continue;
+                }
+
+                ref var aw = ref _awarenessByContender[contender.Id];
+                if (ComputeOutsideDist(contender) <= 0f)
+                {
+                    aw.ReinforceTimer = 0f;
+                    continue;
+                }
+
+                float aggro = aw.ClearanceAggro;
+                float interval = RingEscalation.ReinforceIntervalSec(aggro);
+                aw.ReinforceTimer += dt;
+                if (aw.ReinforceTimer < interval)
+                {
+                    continue;
+                }
+
+                int gearTier = RingEscalation.ReinforceGearTier(aggro);
+                SpectatorTier desiredSpecTier = SpectatorLoadouts.TierForGearTier(gearTier);
+
+                int vtolHunters = 0;
+                int losHunters = 0;
+                for (int i = 0; i < specCount; i++)
+                {
+                    var s = _spectators[i];
+                    if (!s.Alive || s.Stance == SpectatorStance.Neutral || s.TargetContenderId != contender.Id)
+                    {
+                        continue;
+                    }
+                    if (s.Grid.Spec.IsVtol)
+                    {
+                        vtolHunters++;
+                    }
+                    if (s.HasTargetLos)
+                    {
+                        losHunters++;
+                    }
+                }
+
+                bool airborne = aggro >= RingEscalation.Default.VtolAggro &&
+                    (vtolHunters == 0 ||
+                     (losHunters == 0 && vtolHunters < 3) ||
+                     ((aw.ReinforceCount & 1) == 1 && vtolHunters < 4));
+                ChassisSpec desiredChassis = RingEscalation.ReinforceChassis(aggro, airborne);
+
+                int slotIdx = -1;
+                bool retiresAlive = false;
+                for (int i = 0; i < specCount; i++)
+                {
+                    if (!claimed[i] && !_spectators[i].Alive)
+                    {
+                        slotIdx = i;
+                        break;
+                    }
+                }
+
+                if (slotIdx < 0)
+                {
+                    int bestIsNeutral = -1;
+                    int bestIsNonVtol = -1;
+                    int bestTierRank = int.MaxValue;
+                    float bestDistSq = -1f;
+
+                    for (int i = 0; i < specCount; i++)
+                    {
+                        if (claimed[i])
+                        {
+                            continue;
+                        }
+                        var s = _spectators[i];
+                        if (!s.Alive || s.HasTargetLos || s.Stance == SpectatorStance.Provoked)
+                        {
+                            continue;
+                        }
+                        bool strictlyLower = (int)s.Tier < (int)desiredSpecTier || (airborne && !s.Grid.Spec.IsVtol);
+                        if (!strictlyLower)
+                        {
+                            continue;
+                        }
+
+                        int isNeutral = s.Stance == SpectatorStance.Neutral ? 1 : 0;
+                        int isNonVtol = !s.Grid.Spec.IsVtol ? 1 : 0;
+                        int tierRank = (int)s.Tier;
+                        float dx = s.X - contender.X;
+                        float dz = s.Z - contender.Z;
+                        float distSq = dx * dx + dz * dz;
+
+                        bool better = isNeutral > bestIsNeutral ||
+                            (isNeutral == bestIsNeutral && (isNonVtol > bestIsNonVtol ||
+                            (isNonVtol == bestIsNonVtol && (tierRank < bestTierRank ||
+                            (tierRank == bestTierRank && distSq > bestDistSq)))));
+                        if (better)
+                        {
+                            bestIsNeutral = isNeutral;
+                            bestIsNonVtol = isNonVtol;
+                            bestTierRank = tierRank;
+                            bestDistSq = distSq;
+                            slotIdx = i;
+                            retiresAlive = true;
+                        }
+                    }
+                }
+
+                if (slotIdx < 0)
+                {
+                    aw.ReinforceTimer = interval;
+                    continue;
+                }
+
+                claimed[slotIdx] = true;
+                aw.ReinforceTimer = 0f;
+                aw.ReinforceCount++;
+                dest[emitted++] = new ReinforcementRequest(
+                    SlotIndex: slotIdx,
+                    ContenderId: contender.Id,
+                    GearTier: gearTier,
+                    Chassis: desiredChassis,
+                    RetiresAliveSlot: retiresAlive);
+            }
+
+            return emitted;
+        }
+
+        public void ReplaceSlot(int index, SpectatorState fresh, bool allowReplaceAlive = false)
+        {
+            if ((uint)index >= (uint)_spectators.Count)
+            {
+                throw new ArgumentOutOfRangeException(nameof(index));
+            }
+            ArgumentNullException.ThrowIfNull(fresh);
+            if (_spectators[index].Alive && !allowReplaceAlive)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot replace spectator slot {index} while spectator {_spectators[index].Id} is still alive.");
+            }
+
+            if (fresh.Stance == SpectatorStance.Cleared &&
+                fresh.TargetContenderId is int targetId &&
+                (uint)targetId < (uint)_awarenessByContender.Length)
+            {
+                ref readonly var aw = ref _awarenessByContender[targetId];
+                fresh.HasTargetLos = false;
+                if (aw.HasKnownPos)
+                {
+                    fresh.LastKnownTargetX = aw.LastKnownX;
+                    fresh.LastKnownTargetY = aw.LastKnownY;
+                    fresh.LastKnownTargetZ = aw.LastKnownZ;
+                    fresh.TimeSinceLastSeen = aw.TimeSinceSeen;
+                }
+                else
+                {
+                    fresh.LastKnownTargetX = 0f;
+                    fresh.LastKnownTargetY = 0f;
+                    fresh.LastKnownTargetZ = 0f;
+                    fresh.TimeSinceLastSeen = TargetMemoryDuration + 1f;
                 }
             }
+
+            _spectators[index] = fresh;
         }
 
         public bool OnSpectatorDamaged(
@@ -627,11 +1089,8 @@ namespace RustToDust.Core
             return false;
         }
 
-        private float ComputeOutsideDist(in RingContact contact)
-        {
-            float distFromCenter = MathF.Sqrt(contact.X * contact.X + contact.Z * contact.Z);
-            return MathF.Max(0f, distFromCenter - SafeRadius);
-        }
+        private float ComputeOutsideDist(in RingContact contact) =>
+            OutsideDistance(contact.X, contact.Z);
 
         private float ComputeClearancePressure(in RingContact contact)
         {
@@ -656,7 +1115,7 @@ namespace RustToDust.Core
             spec.TimeSinceLastSeen = TargetMemoryDuration + 1f;
         }
 
-        private static void UpdateWatcherTracking(
+        private void UpdateWatcherTracking(
             SpectatorState spec,
             in RingContact contact,
             float dt,
@@ -674,6 +1133,17 @@ namespace RustToDust.Core
             {
                 spec.HasTargetLos = false;
                 spec.TimeSinceLastSeen += dt;
+                if ((uint)contact.Id < (uint)_awarenessByContender.Length)
+                {
+                    ref readonly var aw = ref _awarenessByContender[contact.Id];
+                    if (aw.HasKnownPos && aw.TimeSinceSeen < spec.TimeSinceLastSeen)
+                    {
+                        spec.LastKnownTargetX = aw.LastKnownX;
+                        spec.LastKnownTargetY = aw.LastKnownY;
+                        spec.LastKnownTargetZ = aw.LastKnownZ;
+                        spec.TimeSinceLastSeen = aw.TimeSinceSeen;
+                    }
+                }
             }
         }
 
@@ -770,7 +1240,7 @@ namespace RustToDust.Core
         public (float X, float Z) GetPerimeterSlot(SpectatorState spec)
         {
             float r = SafeRadius + spec.RingOffset;
-            return (MathF.Cos(spec.RingAngle) * r, MathF.Sin(spec.RingAngle) * r);
+            return (SafeCenterX + MathF.Cos(spec.RingAngle) * r, SafeCenterZ + MathF.Sin(spec.RingAngle) * r);
         }
 
         public int CountClearedFor(int contenderId)
@@ -906,7 +1376,7 @@ namespace RustToDust.Core
                 spec.X = px;
                 spec.Y = spec.Grid.Spec.HalfHeight + 0.1f;
                 spec.Z = pz;
-                spec.Yaw = MathF.Atan2(-px, -pz);
+                spec.Yaw = MathF.Atan2(SafeCenterX - px, SafeCenterZ - pz);
                 var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, spec.Yaw);
                 spec.CurrRotX = q.X;
                 spec.CurrRotY = q.Y;
@@ -941,12 +1411,13 @@ namespace RustToDust.Core
                     MountRequired(grid, Catalog.GoldRadiator, "hp.radiator.back_l");
                     MountRequired(grid, Catalog.GildedPlate, "hp.armor.torso");
                     WeaponGroupRules.GenerateWeaponGroups(grid);
+                    var (radarSig, aimSpread, maxSpeed, prefRange) = SpectatorLoadouts.GetTierDefaults(tier, grid.Spec);
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
-                        radarSignature: 1.0f,
-                        aimSpreadRad: 0.14f,
-                        maxSpeed: 18f,
-                        preferredRange: 95f);
+                        radarSignature: radarSig,
+                        aimSpreadRad: aimSpread,
+                        maxSpeed: maxSpeed,
+                        preferredRange: prefRange);
                 }
                 case SpectatorTier.Patron:
                 {
@@ -956,12 +1427,13 @@ namespace RustToDust.Core
                     MountRequired(grid, Catalog.TurboCore, "hp.engine.chest");
                     MountRequired(grid, Catalog.CopperRad, "hp.radiator.sh_l");
                     WeaponGroupRules.GenerateWeaponGroups(grid);
+                    var (radarSig, aimSpread, maxSpeed, prefRange) = SpectatorLoadouts.GetTierDefaults(tier, grid.Spec);
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
-                        radarSignature: 0.6f,
-                        aimSpreadRad: 0.055f,
-                        maxSpeed: 26f,
-                        preferredRange: 82f);
+                        radarSignature: radarSig,
+                        aimSpreadRad: aimSpread,
+                        maxSpeed: maxSpeed,
+                        preferredRange: prefRange);
                 }
                 default: // Exemplar
                 {
@@ -970,12 +1442,13 @@ namespace RustToDust.Core
                     MountRequired(grid, Catalog.DieselCore, "hp.engine.chest");
                     MountRequired(grid, Catalog.CopperRad, "hp.radiator.sh_l");
                     WeaponGroupRules.GenerateWeaponGroups(grid);
+                    var (radarSig, aimSpread, maxSpeed, prefRange) = SpectatorLoadouts.GetTierDefaults(tier, grid.Spec);
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
-                        radarSignature: 0.18f,
-                        aimSpreadRad: 0.006f,
-                        maxSpeed: Catalog.Raptor.MaxSpeed,
-                        preferredRange: 58f);
+                        radarSignature: radarSig,
+                        aimSpreadRad: aimSpread,
+                        maxSpeed: maxSpeed,
+                        preferredRange: prefRange);
                 }
             }
         }

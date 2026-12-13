@@ -16,6 +16,7 @@ namespace RustToDust.ArenaBench.League
     {
         public const double DefaultMinConservativeLift = 0.5;
         public const int DefaultMinEvalMatches = 16;
+        public const double MinCompletionRate = 0.95;
 
         public static PromotionVerdict Evaluate(
             BotCandidateSpec candidate,
@@ -213,6 +214,32 @@ namespace RustToDust.ArenaBench.League
                     Reason: $"Insufficient Eval matches for '{candidate.BotId}': {candEntry.Matches} < required {minMatches}.");
             }
 
+            var completionFailures = CheckPerMapCompletion(evalRun.Fixtures);
+
+            if (completionFailures.Count > 0)
+            {
+                return new PromotionVerdict(
+                    Promoted: false,
+                    SlotKey: candidate.SlotKey,
+                    CandidateBotId: candidate.BotId,
+                    IncumbentBotId: incumbent.BotId,
+                    Suite: suite,
+                    StrictCpu: strictCpu,
+                    MinLift: minLift,
+                    CandidateConservativeScore: candCons,
+                    IncumbentConservativeScore: incCons,
+                    ConservativeLift: lift,
+                    CandidateElo: candElo,
+                    IncumbentElo: incElo,
+                    CandidateMatches: candMatches,
+                    Disqualified: false,
+                    Reason: string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Insufficient match completion (< {0:P0}): {1}.",
+                        MinCompletionRate,
+                        string.Join(", ", completionFailures)));
+            }
+
             if (lift < minLift)
             {
                 return new PromotionVerdict(
@@ -255,6 +282,38 @@ namespace RustToDust.ArenaBench.League
                     CultureInfo.InvariantCulture,
                     "PROMOTED on Eval: cand(u-3s)={0:F3} >= inc(u-3s)={1:F3} + {2:F3} (lift=+{3:F3}, Elo={4:F1} vs {5:F1}).",
                     candCons, incCons, minLift, lift, candElo, incElo));
+        }
+
+        internal static IReadOnlyList<string> CheckPerMapCompletion(IReadOnlyList<MatchFixtureResult> fixtures)
+        {
+            var failures = new List<string>(2);
+            foreach (var mapKind in new[] { Core.ArenaMapKind.Desert, Core.ArenaMapKind.Sion })
+            {
+                int totalMap = 0;
+                int completedMap = 0;
+                for (int i = 0; i < fixtures.Count; i++)
+                {
+                    var fx = fixtures[i];
+                    if (fx.Fixture.MapKind == mapKind)
+                    {
+                        totalMap++;
+                        if (fx.EndReason == MatchEndReason.LastStanding)
+                        {
+                            completedMap++;
+                        }
+                    }
+                }
+
+                double rate = totalMap > 0 ? (double)completedMap / totalMap : 0.0;
+                if (totalMap == 0 || rate < MinCompletionRate)
+                {
+                    failures.Add(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "{0} {1}/{2} ({3:P1})",
+                        mapKind, completedMap, totalMap, rate));
+                }
+            }
+            return failures;
         }
 
         private static LeaderboardEntry? FindEntry(IReadOnlyList<LeaderboardEntry> entries, string botId)
@@ -776,6 +835,7 @@ namespace RustToDust.ArenaBench.League
                     incEntry is not null &&
                     !incEntry.Disqualified &&
                     incEntry.Matches >= minMatches &&
+                    PromotionGate.CheckPerMapCompletion(evalRun.Fixtures).Count == 0 &&
                     double.IsFinite(incEntry.Elo) &&
                     double.IsFinite(incEntry.Mu) &&
                     double.IsFinite(incEntry.Sigma) &&

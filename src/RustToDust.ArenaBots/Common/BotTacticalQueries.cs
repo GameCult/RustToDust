@@ -47,7 +47,7 @@ namespace RustToDust.ArenaBots.Common
             float selfZ = obs.Self.Position.Z;
             float chassisRadius = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength);
             float pad = chassisRadius + 1.4f;
-            float safeLimit = MathF.Max(28f, obs.Match.SafeRingRadius - 18f);
+            float safeLimit = ResolveAllowedRingLimit(in obs, ringMarginBuffer: 18f);
             float safeLimitSq = safeLimit * safeLimit;
 
             bool found = false;
@@ -249,6 +249,8 @@ namespace RustToDust.ArenaBots.Common
             }
 
             // Fallback near ring edge: pick any unblocked bearing moving inward toward SafeRingCenter
+            // (unleashed Cleared/Provoked spectators pursuing targets outside the ring may dodge in any clear direction).
+            bool unleashedSpectator = IsUnleashedSpectator(in obs);
             float toCenterX = obs.Match.SafeRingCenterX - selfX;
             float toCenterZ = obs.Match.SafeRingCenterZ - selfZ;
             float toCenterLen = MathF.Sqrt(toCenterX * toCenterX + toCenterZ * toCenterZ);
@@ -259,7 +261,7 @@ namespace RustToDust.ArenaBots.Common
             {
                 float dirX = candX[i];
                 float dirZ = candZ[i];
-                if ((dirX * toCenterUnitX + dirZ * toCenterUnitZ) < -0.25f)
+                if (!unleashedSpectator && (dirX * toCenterUnitX + dirZ * toCenterUnitZ) < -0.25f)
                 {
                     continue;
                 }
@@ -557,7 +559,6 @@ namespace RustToDust.ArenaBots.Common
             float bestChassisScore = 0f;
             float bestModuleScore = 0f;
             float bestRepairScore = 0f;
-            float safeLimitSq = safeLimit * safeLimit;
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
             float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
@@ -578,13 +579,6 @@ namespace RustToDust.ArenaBots.Common
                 float distSq = dx * dx + dz * dz;
                 bool contestedOverride = drop.IsContested && selfDurability >= 0.65f;
                 if (!contestedOverride && distSq > maxSearchDistSq)
-                {
-                    continue;
-                }
-
-                float rdx = drop.X - obs.Match.SafeRingCenterX;
-                float rdz = drop.Z - obs.Match.SafeRingCenterZ;
-                if (rdx * rdx + rdz * rdz > safeLimitSq)
                 {
                     continue;
                 }
@@ -650,9 +644,13 @@ namespace RustToDust.ArenaBots.Common
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
 
-            if (obs.GunfirePings.Length > 0)
+            for (int i = 0; i < obs.GunfirePings.Length; i++)
             {
-                var p = obs.GunfirePings[0];
+                var p = obs.GunfirePings[i];
+                if (RingRisk.LeavesFutureSafeDisk(in obs, p.X, p.Z))
+                {
+                    continue;
+                }
                 contactX = p.X;
                 contactZ = p.Z;
                 dist = MathF.Sqrt((p.X - selfX) * (p.X - selfX) + (p.Z - selfZ) * (p.Z - selfZ));
@@ -665,6 +663,10 @@ namespace RustToDust.ArenaBots.Common
             {
                 ref readonly var ghost = ref obs.RadarGhosts[g];
                 if (ghost.IsSpectator || ghost.LastSeenAge > 6.0f)
+                {
+                    continue;
+                }
+                if (RingRisk.LeavesFutureSafeDisk(in obs, ghost.LastSeenX, ghost.LastSeenZ))
                 {
                     continue;
                 }
@@ -809,7 +811,7 @@ namespace RustToDust.ArenaBots.Common
             float baseAngle = MathF.Atan2(toSelfZ, toSelfX) + squadOffset;
 
             float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.6f;
-            float safeLimit = MathF.Max(30f, obs.Match.SafeRingRadius - ringMarginBuffer);
+            float safeLimit = ResolveAllowedRingLimit(in obs, ringMarginBuffer);
             float safeLimitSq = safeLimit * safeLimit;
             float eyeOffset = MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis) -
                               obs.World.SampleTerrainHeight(selfX, selfZ);
@@ -910,9 +912,11 @@ namespace RustToDust.ArenaBots.Common
                 return (bestX, bestZ);
             }
 
-            // Fallback: step toward safe ring center across unblocked angles/distances
-            float toRingX = obs.Match.SafeRingCenterX - selfX;
-            float toRingZ = obs.Match.SafeRingCenterZ - selfZ;
+            // Fallback: step toward safe ring center (or toward target for unleashed Cleared/Provoked spectators)
+            float fbAnchorX = IsUnleashedSpectator(in obs) ? foe.Position.X : obs.Match.SafeRingCenterX;
+            float fbAnchorZ = IsUnleashedSpectator(in obs) ? foe.Position.Z : obs.Match.SafeRingCenterZ;
+            float toRingX = fbAnchorX - selfX;
+            float toRingZ = fbAnchorZ - selfZ;
             float toRingLen = MathF.Sqrt(toRingX * toRingX + toRingZ * toRingZ);
             if (toRingLen > 1f)
             {
@@ -961,7 +965,7 @@ namespace RustToDust.ArenaBots.Common
             float rearYaw = MatchRules.NormalizeAngle(foe.Yaw + MathF.PI + squadOffset);
             ReadOnlySpan<float> angleOffsets = stackalloc float[] { 0.48f, -0.48f, 0.95f, -0.95f, 0.0f, 1.45f, -1.45f };
             float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.5f;
-            float safeLimit = MathF.Max(30f, obs.Match.SafeRingRadius - 25f);
+            float safeLimit = ResolveAllowedRingLimit(in obs, ringMarginBuffer: 25f);
             float safeLimitSq = safeLimit * safeLimit;
 
             for (int i = 0; i < angleOffsets.Length; i++)
@@ -1046,10 +1050,19 @@ namespace RustToDust.ArenaBots.Common
                    world.IsPointBlocked(cx - orthoX * offsetM, cz - orthoZ * offsetM, 0.8f);
         }
 
+        private static bool IsUnleashedSpectator(in BotObservation obs) =>
+            obs.Spectator is { Stance: SpectatorStance.Cleared or SpectatorStance.Provoked };
+
         private static float ResolveAllowedRingLimit(in BotObservation obs, float ringMarginBuffer)
         {
-            if (obs.Spectator.HasValue)
+            if (obs.Spectator is { } spec)
             {
+                if (spec.Stance == SpectatorStance.Cleared || spec.Stance == SpectatorStance.Provoked)
+                {
+                    // Cleared/Provoked hunters pursuing a target are bounded only by arena extents (via IsPointBlocked),
+                    // not leashed back to SafeRingRadius + 85m. Keep finite so margin math never produces Infinity/NaN.
+                    return MathF.Max(60f, obs.Match.ArenaHalfExtent * 3.0f);
+                }
                 return MathF.Min(MathF.Max(60f, obs.Match.ArenaHalfExtent - 18f), obs.Match.SafeRingRadius + 85f);
             }
             return MathF.Max(30f, obs.Match.SafeRingRadius - ringMarginBuffer);
@@ -1116,7 +1129,9 @@ namespace RustToDust.ArenaBots.Common
                         continue;
                     }
 
-                    float ringMarginBonus = (safeLimit - MathF.Sqrt(ringDistSq)) * 0.008f;
+                    float ringMarginBonus = IsUnleashedSpectator(in obs)
+                        ? 0f
+                        : (safeLimit - MathF.Sqrt(ringDistSq)) * 0.008f;
                     float distThreatSq = (cx - threatPos.X) * (cx - threatPos.X) + (cz - threatPos.Z) * (cz - threatPos.Z);
                     float score = distThreatSq * 0.0005f + ny + ringMarginBonus - r * 0.12f;
 
@@ -1170,15 +1185,24 @@ namespace RustToDust.ArenaBots.Common
             bool found = false;
             int losProbes = 0;
 
-            for (int a = 0; a < PeekAzimuthOffsets.Length && losProbes < 8; a++)
+            bool unleashed = IsUnleashedSpectator(in obs);
+            ReadOnlySpan<float> defaultAzimuths = PeekAzimuthOffsets;
+            ReadOnlySpan<float> hunterAzimuths = stackalloc float[] { 0f, 0.7853982f, -0.7853982f, 1.5707964f, -1.5707964f, 2.3561945f, -2.3561945f, MathF.PI };
+            ReadOnlySpan<float> azimuths = unleashed ? hunterAzimuths : defaultAzimuths;
+            ReadOnlySpan<float> defaultRadii = CoverSampleRadii;
+            ReadOnlySpan<float> hunterRadii = stackalloc float[] { 18f, 34f, 50f };
+            ReadOnlySpan<float> radii = unleashed ? hunterRadii : defaultRadii;
+            int maxProbes = unleashed ? 14 : 8;
+
+            for (int a = 0; a < azimuths.Length && losProbes < maxProbes; a++)
             {
-                float yaw = MatchRules.NormalizeAngle(towardYaw + PeekAzimuthOffsets[a]);
+                float yaw = MatchRules.NormalizeAngle(towardYaw + azimuths[a]);
                 float sinY = MathF.Sin(yaw);
                 float cosY = MathF.Cos(yaw);
 
-                for (int r = 0; r < CoverSampleRadii.Length && losProbes < 8; r++)
+                for (int r = 0; r < radii.Length && losProbes < maxProbes; r++)
                 {
-                    float rad = CoverSampleRadii[r];
+                    float rad = radii[r];
                     float cx = selfX + sinY * rad;
                     float cz = selfZ + cosY * rad;
 
@@ -1196,7 +1220,9 @@ namespace RustToDust.ArenaBots.Common
                     }
 
                     bool adjacentToCover = HasLateralCoverAdjacency(obs.World, cx, cz, dirX, dirZ, 6f);
-                    float ringMarginBonus = (safeLimit - MathF.Sqrt(ringDistSq)) * 0.004f;
+                    float ringMarginBonus = IsUnleashedSpectator(in obs)
+                        ? 0f
+                        : (safeLimit - MathF.Sqrt(ringDistSq)) * 0.004f;
                     float score = (adjacentToCover ? 1.5f : 0f) + ny + ringMarginBonus - rad * 0.025f;
                     if (score > bestScore)
                     {
@@ -1987,6 +2013,27 @@ namespace RustToDust.ArenaBots.Common
                 return (goalX, goalZ, false);
             }
 
+            float routeX = goalX;
+            float routeZ = goalZ;
+            float navWpX = goalX;
+            float navWpZ = goalZ;
+            bool hasNavWp = !obs.Self.Chassis.IsVtol &&
+                            obs.World.TryGetRouteWaypoint(goalX, goalZ, out navWpX, out navWpZ);
+            if (hasNavWp)
+            {
+                float nDx = navWpX - selfX;
+                float nDz = navWpZ - selfZ;
+                float nDist = MathF.Sqrt(nDx * nDx + nDz * nDz);
+                if (nDist >= 1.5f)
+                {
+                    routeX = navWpX;
+                    routeZ = navWpZ;
+                    toGoalX = nDx;
+                    toGoalZ = nDz;
+                    distToGoal = nDist;
+                }
+            }
+
             float dirGoalX = toGoalX / distToGoal;
             float dirGoalZ = toGoalZ / distToGoal;
             float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 0.75f;
@@ -2075,10 +2122,12 @@ namespace RustToDust.ArenaBots.Common
             }
 
             float step = MathF.Min(MathF.Max(8f, lookaheadM), distToGoal);
-            ReadOnlySpan<float> headingOffsets = stackalloc float[] { 0f, 0.52f, -0.52f, 1.05f, -1.05f };
+            ReadOnlySpan<float> headingOffsets = hasNavWp
+                ? stackalloc float[] { 0f, 0.35f, -0.35f }
+                : stackalloc float[] { 0f, 0.52f, -0.52f, 1.05f, -1.05f };
 
-            float bestX = goalX;
-            float bestZ = goalZ;
+            float bestX = routeX;
+            float bestZ = routeZ;
             bool bestExposed = false;
             float bestScore = float.NegativeInfinity;
             bool foundAny = false;
@@ -2157,7 +2206,7 @@ namespace RustToDust.ArenaBots.Common
 
             if (!foundAny)
             {
-                return (goalX, goalZ, false);
+                return (routeX, routeZ, false);
             }
             return (bestX, bestZ, bestExposed);
         }
