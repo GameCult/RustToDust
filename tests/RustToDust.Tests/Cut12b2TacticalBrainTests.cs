@@ -6,6 +6,7 @@ using System.Numerics;
 using RustToDust.ArenaBench;
 using RustToDust.ArenaBench.Submission;
 using RustToDust.ArenaBots;
+using RustToDust.ArenaBots.Brains;
 using RustToDust.ArenaBots.Brains.BehaviorTree;
 using RustToDust.ArenaBots.Brains.Goap;
 using RustToDust.ArenaBots.Brains.Utility;

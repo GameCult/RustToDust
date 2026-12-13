@@ -4,6 +4,7 @@ using System.Net;
 using System.Numerics;
 using System.Threading;
 using RustToDust.ArenaBots;
+using RustToDust.ArenaBots.Brains;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
 using RustToDust.Net;

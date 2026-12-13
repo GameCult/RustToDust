@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using RustToDust.ArenaBots.Brains;
 using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core.Bots;
 
