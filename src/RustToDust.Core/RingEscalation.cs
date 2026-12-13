@@ -6,7 +6,8 @@ namespace RustToDust.Core
         int SlotIndex,
         int ContenderId,
         int GearTier,
-        ChassisSpec Chassis);
+        ChassisSpec Chassis,
+        bool RetiresAliveSlot = false);
 
     public static class RingEscalation
     {
@@ -17,7 +18,8 @@ namespace RustToDust.Core
             float IntervalScaleAggro,
             float Tier1Aggro,
             float Tier2Aggro,
-            float Tier3Aggro);
+            float Tier3Aggro,
+            float VtolAggro = 70.0f);
 
         // Single tunable escalation curve shared by ring enforcement and the future stronghold endgame.
         public static readonly Tunables Default = new(
@@ -64,5 +66,8 @@ namespace RustToDust.Core
             2 => Catalog.Bastion,
             _ => Catalog.Anvil
         };
+
+        public static ChassisSpec ReinforceChassis(float aggro, bool airborne) =>
+            airborne ? Catalog.Condor : ReinforceChassis(aggro);
     }
 }
