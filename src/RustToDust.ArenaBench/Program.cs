@@ -37,6 +37,8 @@ namespace RustToDust.ArenaBench
                         return RunBalanceReportCommand(args[1..]);
                     case "map-audit":
                         return MapAuditCommand.Run(args[1..]);
+                    case "nav-crossings":
+                        return NavCrossingsCommand.Run(args[1..]);
                 }
             }
 
@@ -1141,6 +1143,7 @@ namespace RustToDust.ArenaBench
             Console.WriteLine("  export-presets [--league-dir <dir>] [--out-cs <path>]");
             Console.WriteLine("  balance-report [--league-dir <dir>] [--ndjson <path>] [--map <all|desert|sion>] [--by-tier] [--verbose] [--json] [--out <path>]");
             Console.WriteLine("  map-audit --map <sion|desert> --out <dir> [--crop x0,x1,z0,z1] [--seed <N>]");
+            Console.WriteLine("  nav-crossings --map sion --out <json>");
             Console.WriteLine("  submit --track <one_shot|iterative> (--brain-cs <path.cs> | --brain-dll <path.dll>) [--bot-id <id>] [--suite <quick|dev|eval>] [--out <dir>]");
             Console.WriteLine("Root Tournament Options:");
             Console.WriteLine("  --suite <quick|dev|eval>       Seed suite (default: dev)");

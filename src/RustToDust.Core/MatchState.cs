@@ -677,7 +677,8 @@ namespace RustToDust.Core
             byte squadSize = 1,
             ArenaScarLedgerSnapshot? initialScars = null,
             bool enableCameraDrones = true,
-            int cameraDroneCount = CameraDroneSwarm.DefaultDroneCount)
+            int cameraDroneCount = CameraDroneSwarm.DefaultDroneCount,
+            SionMapData? sionMapOverride = null)
         {
             Seed = seed;
             MapKind = mapKind;
@@ -692,7 +693,7 @@ namespace RustToDust.Core
             List<GearDropTarget> lootTargets;
             if (mapKind == ArenaMapKind.Sion)
             {
-                SionMap = SionMapLoader.Load();
+                SionMap = sionMapOverride ?? SionMapLoader.Load();
                 if (SionMap.CityCatalog is not null)
                 {
                     SionCity = new SionCityDestructionState(SionMap.CityCatalog);
@@ -711,9 +712,12 @@ namespace RustToDust.Core
                     SionMap.Metadata.MinY,
                     SionMap.Metadata.MaxY,
                     (ulong)seed);
-                if (SionMap.Tracks.Count > 0)
+                if (SionMap.Tracks.Count > 0 || SionMap.Crossings.Count > 0)
                 {
-                    Terrain.InitializeStaticBrushes(SionMap.Tracks.Brushes);
+                    var staticBrushes = new List<TerrainBrush>(SionMap.Tracks.Count + SionMap.Crossings.Count);
+                    staticBrushes.AddRange(SionMap.Tracks.Brushes);
+                    staticBrushes.AddRange(SionMap.Crossings.Brushes);
+                    Terrain.InitializeStaticBrushes(staticBrushes);
                 }
                 SionFloodlights = new SionFloodlightDestructionState(
                     SionFloodlightCatalog.CreateSionDefault(Terrain, SionMap.Streets));

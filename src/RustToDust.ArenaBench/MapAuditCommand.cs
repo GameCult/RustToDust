@@ -17,6 +17,7 @@ namespace RustToDust.ArenaBench
         string Mobility,
         int PassableCells,
         int GiantComponentCells,
+        double PassableInGiantPct,
         int OpenGroundCells,
         int OpenGroundInGiantCells,
         double OpenGroundInGiantPct,
@@ -389,11 +390,13 @@ namespace RustToDust.ArenaBench
                 var trapBasins = ClusterNavMaskBasins(nav, trapMask, mob, centerE, centerN);
                 allOneWayTraps.AddRange(trapBasins);
 
+                double passablePct = passable > 0 ? 100.0 * giant / passable : 0.0;
                 double giantPct = openTotal > 0 ? 100.0 * openInGiant / openTotal : 0.0;
                 mobilitySummaries.Add(new MapAuditMobilitySummary(
                     Mobility: mob.ToString(),
                     PassableCells: passable,
                     GiantComponentCells: giant,
+                    PassableInGiantPct: Math.Round(passablePct, 2),
                     OpenGroundCells: openTotal,
                     OpenGroundInGiantCells: openInGiant,
                     OpenGroundInGiantPct: Math.Round(giantPct, 2),
@@ -466,7 +469,7 @@ namespace RustToDust.ArenaBench
             sb.AppendLine($"[map-audit] map={report.Map} seed={seed} out={outDir} image={imgW}x{imgH} (North-at-top)");
             foreach (var ms in mobilitySummaries)
             {
-                sb.AppendLine($"  {ms.Mobility,-8}: openInGiant={ms.OpenGroundInGiantCells}/{ms.OpenGroundCells} ({ms.OpenGroundInGiantPct:F2}%), pockets={ms.SealedPocketCount} (>=12 cells: {ms.SealedPocket12PlusCount}), oneWayTraps={ms.OneWayTrapBasinCount} basins ({ms.OneWayTrapCellCount} cells)");
+                sb.AppendLine($"  {ms.Mobility,-8}: passableInGiant={ms.GiantComponentCells}/{ms.PassableCells} ({ms.PassableInGiantPct:F2}%), openInGiant(pad=0)={ms.OpenGroundInGiantCells}/{ms.OpenGroundCells} ({ms.OpenGroundInGiantPct:F2}%), pockets={ms.SealedPocketCount} (>=12 cells: {ms.SealedPocket12PlusCount}), oneWayTraps={ms.OneWayTrapBasinCount} basins ({ms.OneWayTrapCellCount} cells)");
             }
             sb.AppendLine($"  Defects: roadBuildingOverlaps={counts.RoadBuildingOverlapCount} ({counts.RoadBuildingOverlapAreaSqM} m^2), steepRoadDrops={counts.SteepRoadDropCount} ({counts.SteepRoadDropAreaSqM} m^2), oneWayTraps={counts.OneWayTrapBasinCount}, sealedPockets12Plus={counts.SealedPocket12PlusCount}");
             sb.AppendLine($"  Waypoints: {waypoints.Count} poses -> {waypointsPath}");
@@ -475,7 +478,7 @@ namespace RustToDust.ArenaBench
             return report;
         }
 
-        private static bool[] BuildPavedRoadMask1m(MatchState state, float half, int gridRes)
+        internal static bool[] BuildPavedRoadMask1m(MatchState state, float half, int gridRes)
         {
             var mask = new bool[gridRes * gridRes];
             var streets = state.SionMap?.Streets;
@@ -618,7 +621,7 @@ namespace RustToDust.ArenaBench
             return mask;
         }
 
-        private static List<MapAuditRoadBuildingOverlap> ClusterRoadBuildingOverlaps(
+        internal static List<MapAuditRoadBuildingOverlap> ClusterRoadBuildingOverlaps(
             MatchState state,
             bool[] overlap1m,
             int gridRes,
@@ -738,7 +741,7 @@ namespace RustToDust.ArenaBench
             return bestAabb;
         }
 
-        private static List<MapAuditSteepRoadDrop> ClusterSteepRoadDrops(
+        internal static List<MapAuditSteepRoadDrop> ClusterSteepRoadDrops(
             bool[] steepRoad1m,
             float[] roadSlope1m,
             float[] roadDrop1m,
@@ -811,7 +814,7 @@ namespace RustToDust.ArenaBench
             return result;
         }
 
-        private static bool[] DetectOneWayTraps(
+        internal static bool[] DetectOneWayTraps(
             MatchState state,
             NavField nav,
             StaticOccupancy occ,
