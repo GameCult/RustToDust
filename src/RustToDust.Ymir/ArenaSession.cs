@@ -3565,20 +3565,6 @@ namespace RustToDust.Ymir
                             terrain.SampleHeight(pos.X - fwdLen.X + rightWid.X, pos.Z - fwdLen.Z + rightWid.Z),
                             terrain.SampleHeight(pos.X - fwdLen.X - rightWid.X, pos.Z - fwdLen.Z - rightWid.Z)))));
 
-            if (sionCity is not null)
-            {
-                if (sionCity.TryGetActiveRoofAt(pos.X, pos.Z, perimDist, out _, out float roofHere))
-                {
-                    ghSafe = MathF.Max(ghSafe, roofHere);
-                    ghHullMax = MathF.Max(ghHullMax, roofHere);
-                }
-                if (sionCity.TryGetActiveRoofAt(look2X, look2Z, 2f, out _, out float roofAhead))
-                {
-                    ghLook2 = MathF.Max(ghLook2, roofAhead);
-                    ghSafe = MathF.Max(ghSafe, roofAhead);
-                }
-            }
-
             var (tnx, tny, tnz) = terrain.SampleNormal(pos.X, pos.Z);
             var terrainNormal = new Vector3(tnx, tny, tnz);
 
@@ -3587,11 +3573,41 @@ namespace RustToDust.Ymir
             float minAlt = MatchRules.VtolMinClearanceAgl;
             float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
             float enginePerf = grid.ComputeEngineThermalPerformance();
+            float bottomY = pos.Y - spec.HalfHeight;
+
+            if (sionCity is not null)
+            {
+                if (sionCity.TryGetActiveRoofAt(pos.X, pos.Z, perimDist, out _, out float roofHere))
+                {
+                    ghSafe = MathF.Max(ghSafe, roofHere);
+                    // Only include roofs the hull is already over/near in ghHullMax so taller roofs
+                    // outside/above the hull never trigger the unbounded ground-proximity spring.
+                    if (roofHere <= bottomY + minAlt)
+                    {
+                        float hullPad = MathF.Max(spec.HalfWidth, spec.HalfLength);
+                        if (sionCity.TryGetActiveRoofAt(pos.X, pos.Z, hullPad, out _, out float hullRoof) &&
+                            hullRoof <= bottomY + minAlt)
+                        {
+                            ghHullMax = MathF.Max(ghHullMax, hullRoof);
+                        }
+                    }
+                }
+                float lookRoofPad = MathF.Max(spec.HalfWidth, spec.HalfLength) + 1.5f;
+                if (sionCity.TryGetActiveRoofAt(look1X, look1Z, lookRoofPad, out _, out float roofLook1))
+                {
+                    ghLook1 = MathF.Max(ghLook1, roofLook1);
+                    ghSafe = MathF.Max(ghSafe, roofLook1);
+                }
+                if (sionCity.TryGetActiveRoofAt(look2X, look2Z, lookRoofPad, out _, out float roofLook2))
+                {
+                    ghLook2 = MathF.Max(ghLook2, roofLook2);
+                    ghSafe = MathF.Max(ghSafe, roofLook2);
+                }
+            }
 
             float ghRef = MathF.Max(ghSafe, ghHullMax);
             float floorY = ghRef + minAlt;
             float ceilY = ghRef + maxAlt;
-            float bottomY = pos.Y - spec.HalfHeight;
             float bottomAgl = bottomY - ghHullMax;
 
             if (!float.IsFinite(targetHoverAltY))
@@ -3645,7 +3661,7 @@ namespace RustToDust.Ymir
             float baseHoverAccel = 20f * (0.85f + 0.15f * hoverSupportFrac);
             float altGain = 32f * enginePerf;
             float maxEngineLift = mass * (17.5f + 30.5f * enginePerf);
-            float headroom = MathF.Max(0f, maxAlt - bottomAgl);
+            float headroom = MathF.Max(0f, ceilY - bottomY);
             float maxSafeClimbVel = MathF.Sqrt(2f * 16f * headroom);
             float desiredVelY = 0f;
             if (verticalThrottleCmd > 0f && targetHoverAltY < ceilY - 0.05f)
@@ -3674,21 +3690,23 @@ namespace RustToDust.Ymir
             }
             float hoverForceY = Math.Clamp(rawHover, 0f, maxEngineLift);
 
-            // Ground-proximity cushion + hard arrest whenever bottom clearance drops below VtolMinClearanceAgl (2.5m)
+            // Ground-proximity cushion + hard arrest whenever bottom clearance drops below VtolMinClearanceAgl (2.5m).
+            // Bounded by penetration clamps and climb-speed ceiling so no step can spike VelY or catapult upward.
             if (bottomAgl < minAlt)
             {
-                hoverForceY += mass * (minAlt - bottomAgl) * 35f;
-                if (bottomAgl < 1.2f)
-                {
-                    hoverForceY += mass * (1.2f - bottomAgl) * 140f;
-                }
+                float pen = Math.Clamp(minAlt - bottomAgl, 0f, minAlt);
+                float hardPen = Math.Clamp(1.2f - bottomAgl, 0f, 1.2f);
+                float cushionForce = mass * (pen * 35f + hardPen * 140f);
                 if (vel.Y < 0f)
                 {
                     float availDist = MathF.Max(0.15f, bottomAgl - 0.65f);
                     float reqDecel = (vel.Y * vel.Y) / (2f * availDist) + 20f;
                     float arrestAccel = MathF.Min(reqDecel, (-vel.Y / dt) + 20f);
-                    hoverForceY += mass * arrestAccel;
+                    cushionForce += mass * arrestAccel;
                 }
+                hoverForceY += cushionForce;
+                float maxHoverForClimbCap = mass * MathF.Max(0f, (verticalSpeed - vel.Y) / dt + 20f);
+                hoverForceY = MathF.Min(hoverForceY, maxHoverForClimbCap);
             }
 
             float thrust = grid.ComputeDriveThrust();

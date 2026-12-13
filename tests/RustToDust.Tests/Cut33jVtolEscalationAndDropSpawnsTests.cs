@@ -484,5 +484,147 @@ namespace RustToDust.Tests
             }
             Assert.True(nonGiantProbes > 0, $"Expected non-giant cells to exist on Sion seed {seed} for probe.");
         }
+
+        [Fact]
+        public void Cut33j_VtolCondor_LateralApproachToTallSionBuildings_ZeroRoofCushionCatapult()
+        {
+            // Part A: Contender Condor flying laterally at 18m AGL toward sion_0040 (roof ~30.7m)
+            using (var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                startInLobby: false,
+                squadSize: 1,
+                enableBackgroundCollisionWarm: false,
+                enableCameraDrones: false))
+            {
+                var b40 = session.State.SionMap!.Buildings.First(b => b.Id == "sion_0040");
+                Assert.True(b40.RoofY >= 28f, $"Expected tall sion_0040 roof, got {b40.RoofY:F2}m");
+
+                var c0 = session.State.Contenders[0];
+                c0.Grid.SwapChassis(Catalog.Condor);
+                foreach (var hp in c0.Grid.Spec.Hardpoints)
+                {
+                    if (hp.Kind == HardpointKind.Engine) c0.Grid.TryMount(Catalog.NobleCore, hp.Id);
+                    else if (hp.Kind == HardpointKind.Radiator) c0.Grid.TryMount(Catalog.GoldRadiator, hp.Id);
+                    else if (hp.Kind == HardpointKind.Armor) c0.Grid.TryMount(Catalog.GildedPlate, hp.Id);
+                }
+
+                float startX = b40.CenterX;
+                float startZ = b40.CenterZ - b40.HalfZ - 24f;
+                session.SetContenderPose(0, startX, startZ, yaw: 0f, vtolHoverAgl: 18f);
+
+                float maxVelY = float.NegativeInfinity;
+                float maxY = float.NegativeInfinity;
+                float maxCeiling = b40.RoofY + Catalog.Condor.HoverMaxAltitudeM + 10f;
+
+                for (int t = 0; t < 360; t++)
+                {
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 1f,
+                        Steer: 0f,
+                        AimWorldX: b40.CenterX,
+                        AimWorldZ: b40.CenterZ + 60f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false,
+                        VerticalThrottle: 0f));
+                    session.Step();
+
+                    if (c0.VelY > maxVelY) maxVelY = c0.VelY;
+                    if (c0.Y > maxY) maxY = c0.Y;
+                    Assert.True(c0.VelY <= 18f, $"Contender Condor VelY spiked at t={t}: VelY={c0.VelY:F2} m/s (Y={c0.Y:F2}m)");
+                    Assert.True(c0.Y <= maxCeiling, $"Contender Condor catapulted at t={t}: Y={c0.Y:F2}m > {maxCeiling:F2}m");
+                }
+
+                _output.WriteLine($"Contender Condor vs sion_0040 (roof={b40.RoofY:F1}m): finalZ={c0.Z:F1}m (start={startZ:F1}m), maxVelY={maxVelY:F2} m/s, maxY={maxY:F2}m");
+                Assert.True(c0.Z > startZ + 15f, $"Expected contender Condor to fly laterally across sion_0040, stayed at Z={c0.Z:F1} (start={startZ:F1})");
+            }
+
+            // Part B: Escalated Spectator Condor flying laterally at 20m AGL toward sion_1181 (roof ~46.3m)
+            using (var session = new ArenaSession(
+                seed: 2001,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: false,
+                skipInitialDrop: true,
+                startInLobby: false,
+                squadSize: 1,
+                enableBackgroundCollisionWarm: false,
+                enableCameraDrones: true))
+            {
+                session.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration;
+                session.State.Spectators.UpdateSafeRadius(session.State.Time);
+                var ring = session.State.Spectators;
+
+                var b1181 = session.State.SionMap!.Buildings.First(b => b.Id == "sion_1181");
+                Assert.True(b1181.RoofY >= 40f, $"Expected tall sion_1181 roof, got {b1181.RoofY:F2}m");
+
+                float targetX = b1181.CenterX;
+                float targetZ = b1181.CenterZ + b1181.HalfZ + 28f;
+                for (int i = 0; i < session.State.Contenders.Count; i++)
+                {
+                    session.SetBotBrain(i, new IdleBotBrain());
+                    session.State.Contenders[i].RespawnsRemaining = 0;
+                    if (i == 0)
+                    {
+                        session.SetContenderPose(0, targetX, targetZ, MathF.PI);
+                    }
+                    else
+                    {
+                        session.SetContenderPose(i, ring.SafeCenterX, ring.SafeCenterZ, 0f);
+                    }
+                }
+
+                var c0 = session.State.Contenders[0];
+                SpectatorState? condorSpec = null;
+                var events = new List<ISimEvent>(32);
+                for (int t = 0; t < 60 * 25 && condorSpec is null; t++)
+                {
+                    c0.Grid.ApplyReplicatedRepair(c0.Grid.MaxCoreHp, ReadOnlySpan<byte>.Empty);
+                    events.Clear();
+                    session.Step();
+                    session.DrainStepEvents(events);
+                    var sre = events.OfType<SpectatorReinforcedEvent>().FirstOrDefault(e => e.ChassisId == Catalog.Condor.Id);
+                    if (sre is not null)
+                    {
+                        condorSpec = ring.Spectators[sre.SlotIndex];
+                    }
+                }
+                Assert.NotNull(condorSpec);
+
+                // Reposition the escalated Condor spectator south of sion_1181 at 20m AGL so its AI flies directly at the 46.3m building.
+                float specStartX = b1181.CenterX;
+                float specStartZ = b1181.CenterZ - b1181.HalfZ - 26f;
+                float terrY = session.State.Terrain.SampleHeight(specStartX, specStartZ);
+                condorSpec!.TargetHoverAltY = terrY + 20f;
+                session.SetSpectatorPose(condorSpec.Id, specStartX, specStartZ, yaw: 0f);
+                condorSpec.Stance = SpectatorStance.Cleared;
+                condorSpec.TargetContenderId = 0;
+                condorSpec.HasTargetLos = false;
+                condorSpec.LastKnownTargetX = targetX;
+                condorSpec.LastKnownTargetY = c0.Y;
+                condorSpec.LastKnownTargetZ = targetZ;
+                condorSpec.TimeSinceLastSeen = 0f;
+
+                float maxVelY = float.NegativeInfinity;
+                float maxY = float.NegativeInfinity;
+                float maxCeiling = b1181.RoofY + Catalog.Condor.HoverMaxAltitudeM + 10f;
+
+                for (int t = 0; t < 420; t++)
+                {
+                    c0.Grid.ApplyReplicatedRepair(c0.Grid.MaxCoreHp, ReadOnlySpan<byte>.Empty);
+                    session.Step();
+
+                    if (condorSpec.VelY > maxVelY) maxVelY = condorSpec.VelY;
+                    if (condorSpec.Y > maxY) maxY = condorSpec.Y;
+                    Assert.True(condorSpec.VelY <= 18f, $"Spectator Condor VelY spiked at t={t}: VelY={condorSpec.VelY:F2} m/s (Y={condorSpec.Y:F2}m)");
+                    Assert.True(condorSpec.Y <= maxCeiling, $"Spectator Condor catapulted at t={t}: Y={condorSpec.Y:F2}m > {maxCeiling:F2}m");
+                }
+
+                _output.WriteLine($"Spectator Condor vs sion_1181 (roof={b1181.RoofY:F1}m): finalZ={condorSpec.Z:F1}m (start={specStartZ:F1}m), maxVelY={maxVelY:F2} m/s, maxY={maxY:F2}m");
+                Assert.True(condorSpec.Z > specStartZ + 15f, $"Expected spectator Condor to advance toward/over sion_1181, stayed at Z={condorSpec.Z:F1} (start={specStartZ:F1})");
+            }
+        }
     }
 }
