@@ -100,8 +100,8 @@ void main() {
         float lz = -dx * sinR + dz * cosR;
 
         int kind = int(floor(b.matColor.w + 0.01));
-        if (kind == 8) {
-            // GradedTrack (capsule SDF sampling Layer-0 0.5m DEM at centerline projection & pixel)
+        if (kind == 8 || kind == 9) {
+            // GradedTrack (8) or Ramp (9) (capsule SDF sampling Layer-0 0.5m DEM)
             float halfLen = 1.0 / max(1e-4, b.radDelta.x);
             float endGap = max(0.0, abs(lx) - halfLen);
             float d = sqrt(endGap * endGap + lz * lz) * b.radDelta.y;
@@ -109,9 +109,17 @@ void main() {
                 continue;
             }
             float sAlong = clamp(lx, -halfLen, halfLen);
-            float px = b.posRot.x + sAlong * cosR;
-            float pz = b.posRot.y + sAlong * sinR;
-            float hAxis = sampleBaseDem(px, pz);
+            float hAxis;
+            if (kind == 9) {
+                float tAlong = clamp((sAlong + halfLen) / (2.0 * halfLen), 0.0, 1.0);
+                float hA = sampleBaseDem(b.posRot.x - halfLen * cosR, b.posRot.y - halfLen * sinR);
+                float hB = sampleBaseDem(b.posRot.x + halfLen * cosR, b.posRot.y + halfLen * sinR);
+                hAxis = mix(hA, hB, tAlong);
+            } else {
+                float px = b.posRot.x + sAlong * cosR;
+                float pz = b.posRot.y + sAlong * sinR;
+                hAxis = sampleBaseDem(px, pz);
+            }
 
             float tBed = clamp((d - 0.55) / 0.37, 0.0, 1.0);
             float bedW = 1.0 - tBed * tBed * (3.0 - 2.0 * tBed);
@@ -119,7 +127,7 @@ void main() {
             float sBerm = sin(3.14159265 * tBerm);
             float bermW = sBerm * sBerm;
 
-            float gradeWeight = clamp((b.matColor.w - 8.0) * 2.0, 0.0, 1.0);
+            float gradeWeight = clamp((b.matColor.w - float(kind)) * 2.0, 0.0, 1.0);
             float dhTrack = (hAxis + b.radDelta.z - baseH) * (bedW * gradeWeight) + 0.22 * bermW * gradeWeight;
             float geomW = max(bedW, bermW);
             trackDhAccum += dhTrack;

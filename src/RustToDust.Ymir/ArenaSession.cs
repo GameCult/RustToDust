@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using System.Threading.Tasks;
+using RustToDust.ArenaBots.Brains;
 using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
+using RustToDust.Core.Navigation;
 using Ymir.Box3D;
 
 namespace RustToDust.Ymir
@@ -63,6 +65,7 @@ namespace RustToDust.Ymir
 
         private readonly IBotBrain?[] _botBrains = new IBotBrain?[MatchState.ContenderCount];
         private readonly BotSlotTelemetry[] _botTelemetry = new BotSlotTelemetry[MatchState.ContenderCount];
+        private readonly ReinforcementRequest[] _reinforcementScratch = new ReinforcementRequest[MatchState.ContenderCount];
         private readonly BotWorldQueryAdapter[] _worldQueries = new BotWorldQueryAdapter[MatchState.ContenderCount];
         private readonly BotObservationScratch[] _botObsScratch = new BotObservationScratch[MatchState.ContenderCount];
         private readonly DropLosCacheEntry[][] _botDropLosCache = new DropLosCacheEntry[MatchState.ContenderCount][];
@@ -100,6 +103,7 @@ namespace RustToDust.Ymir
         private readonly List<FloodlightStateEvent> _floodlightEventsScratch = new(8);
         private readonly List<DroneDestroyedNotice> _droneDestroyedScratch = new(8);
         private readonly List<OrdnanceNetEvent> _ordnanceNetScratch = new(64);
+        private readonly Func<float, float, float, float, float, float, bool> _hasLineOfSightFunc;
         private long _forwardedPodEventId;
         private bool _detectionMemoriesDirty;
         private float _lastDetectionSensorRange = -1f;
@@ -124,6 +128,7 @@ namespace RustToDust.Ymir
             RecordStepEvents = recordStepEvents;
             _enableParallelAi = enableParallelAi;
             _sessionSeed = seed;
+            _hasLineOfSightFunc = HasLineOfSight;
             _spectatorBrainFactory = spectatorBrainFactory ?? (s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
             State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize, initialScars, enableCameraDrones, cameraDroneCount);
             Ordnance = new OrdnanceRuntime(this);
@@ -228,6 +233,7 @@ namespace RustToDust.Ymir
 
         public static bool PerfEnabled;
         public static double PerfRingMs;
+        public static double PerfNavMs;
         public static double PerfAiMs;
         public static double PerfDriveMs;
         public static double PerfWorldMs;
@@ -242,6 +248,7 @@ namespace RustToDust.Ymir
         public Box3DPhysicsTileSync TileSync => _tileSync;
         public bool EnableNetworkPvs { get; set; } = true;
         public bool RecordStepEvents { get; set; } = true;
+        public bool ForceNoSpectatorLosForTest { get; set; }
 
         public void SetBotBrain(int contenderId, IBotBrain brain)
         {
@@ -482,7 +489,7 @@ namespace RustToDust.Ymir
             {
                 return entityId >= 0 && entityId < MatchState.ContenderCount && _contenderPvs[observerContenderId, entityId];
             }
-            int specIdx = entityId >= 1000 ? entityId - 1000 : entityId;
+            int specIdx = State.Spectators.ResolveSlotIndex(entityId);
             return specIdx >= 0 && specIdx < _spectatorPvs.GetLength(1) && _spectatorPvs[observerContenderId, specIdx];
         }
 
@@ -709,14 +716,30 @@ namespace RustToDust.Ymir
             spec.X = x;
             spec.Z = z;
             if (yaw.HasValue) spec.Yaw = yaw.Value;
+            ResetSpectatorSlotRuntime(index, spec, previousSpectatorId: spectatorId, recreateBrain: false);
+        }
 
-            if (_spectatorBodies.TryGetValue(spectatorId, out var oldHandle))
+        private void ResetSpectatorSlotRuntime(int index, SpectatorState spec, int previousSpectatorId, bool recreateBrain)
+        {
+            if (_spectatorBodies.TryGetValue(previousSpectatorId, out var oldHandle))
             {
                 _world.RemoveBody(oldHandle);
-                _spectatorBodies.Remove(spectatorId);
+                _spectatorBodies.Remove(previousSpectatorId);
             }
-            _spectatorWalkers.Remove(spectatorId);
-            _sleepingSpectatorWalkers.Remove(spectatorId);
+            _spectatorWalkers.Remove(previousSpectatorId);
+            _sleepingSpectatorWalkers.Remove(previousSpectatorId);
+            if (previousSpectatorId != spec.Id)
+            {
+                _entityByStableId.Remove(SpectatorStableIdBase + (ulong)previousSpectatorId);
+                if (_spectatorBodies.TryGetValue(spec.Id, out var dupHandle))
+                {
+                    _world.RemoveBody(dupHandle);
+                    _spectatorBodies.Remove(spec.Id);
+                }
+                _spectatorWalkers.Remove(spec.Id);
+                _sleepingSpectatorWalkers.Remove(spec.Id);
+            }
+
             if ((uint)index < (uint)_specAiSleeping.Length)
             {
                 _specAiSleeping[index] = false;
@@ -724,6 +747,12 @@ namespace RustToDust.Ymir
                 _specPendingRingReplan[index] = false;
                 _specLastEvalTick[index] = 0;
                 _specSleepSafeRadius[index] = State.Spectators.SafeRadius;
+                _specPrevStance[index] = spec.Stance;
+                if (recreateBrain)
+                {
+                    _specDecisionCalls[index] = 0;
+                    _specBrains[index] = _spectatorBrainFactory(spec);
+                }
                 _specBrains[index].Reset(_sessionSeed, spec.Id, 250, State.MapKind);
             }
             spec.HasNeutralAnchor = false;
@@ -744,6 +773,8 @@ namespace RustToDust.Ymir
         public int SleepingSpectatorCount => _sleepingSpectatorWalkers.Count;
         public int LastTickSpectatorHeatSteps { get; private set; }
         public double LastStepBotBrainsMs { get; private set; }
+        public double LastNavRefreshMs { get; private set; }
+        public double MaxNavRefreshMs { get; private set; }
 
         public bool IsSpectatorSleeping(int spectatorId) => _sleepingSpectatorWalkers.Contains(spectatorId);
 
@@ -1187,6 +1218,9 @@ namespace RustToDust.Ymir
             if (!PerfEnabled)
             {
                 UpdateRingClearance();
+                State.Nav.Refresh(State);
+                LastNavRefreshMs = State.Nav.LastRefreshMs;
+                if (LastNavRefreshMs > MaxNavRefreshMs) MaxNavRefreshMs = LastNavRefreshMs;
                 ApplyAllHumanInputs();
                 StepBotBrains();
                 State.OrbitalDrop.Step(FixedDt, QueryDropSurface, OnPodTouchedDown);
@@ -1205,7 +1239,7 @@ namespace RustToDust.Ymir
                 StepThermalAndCooldowns();
                 ProcessWeapons();
                 UpdateIncomingMissileWarnings();
-                State.CameraDrones?.Step(FixedDt, State, State.Terrain.MapHalfExtent);
+                StepCameraDronesAndCollectSightings();
                 FlushPodEventsToStepEvents();
                 MatchRules.UpdateMatchOutcome(State);
                 return;
@@ -1214,7 +1248,12 @@ namespace RustToDust.Ymir
             double toMs = 1000.0 / Stopwatch.Frequency;
             long t0 = Stopwatch.GetTimestamp();
             UpdateRingClearance();
+            long tNav0 = Stopwatch.GetTimestamp();
+            State.Nav.Refresh(State);
             long t1 = Stopwatch.GetTimestamp();
+            double navRefreshMs = (t1 - tNav0) * toMs;
+            LastNavRefreshMs = navRefreshMs;
+            if (navRefreshMs > MaxNavRefreshMs) MaxNavRefreshMs = navRefreshMs;
             ApplyAllHumanInputs();
             StepBotBrains();
             State.OrbitalDrop.Step(FixedDt, QueryDropSurface, OnPodTouchedDown);
@@ -1237,12 +1276,13 @@ namespace RustToDust.Ymir
             ProcessWeapons();
             UpdateIncomingMissileWarnings();
             long t7 = Stopwatch.GetTimestamp();
-            State.CameraDrones?.Step(FixedDt, State, State.Terrain.MapHalfExtent);
+            StepCameraDronesAndCollectSightings();
             long t8 = Stopwatch.GetTimestamp();
             FlushPodEventsToStepEvents();
             MatchRules.UpdateMatchOutcome(State);
 
-            PerfRingMs += (t1 - t0) * toMs;
+            PerfRingMs += (tNav0 - t0) * toMs;
+            PerfNavMs += navRefreshMs;
             PerfAiMs += (t2 - t1) * toMs;
             PerfDriveMs += (t3 - t2) * toMs;
             PerfWorldMs += (t4 - t3) * toMs;
@@ -2038,7 +2078,26 @@ namespace RustToDust.Ymir
             {
                 float volume = 8f * spec.HalfWidth * physHalfH * spec.HalfLength;
                 float density = spec.MassKg / MathF.Max(0.1f, volume);
-                spawnY = State.Terrain.SampleHeight(s.X, s.Z) + spec.HalfHeight + 0.15f;
+                if (spec.IsVtol)
+                {
+                    float groundY = State.Terrain.SampleHeight(s.X, s.Z);
+                    if (State.SionCity is not null &&
+                        State.SionCity.TryGetActiveRoofAt(s.X, s.Z, MathF.Max(spec.HalfWidth, spec.HalfLength) + 2f, out _, out float roofY))
+                    {
+                        groundY = MathF.Max(groundY, roofY);
+                    }
+                    float minAlt = MatchRules.VtolMinClearanceAgl;
+                    float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
+                    float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, minAlt, maxAlt);
+                    s.TargetHoverAltY = float.IsFinite(s.TargetHoverAltY)
+                        ? Math.Clamp(s.TargetHoverAltY, groundY + minAlt, groundY + maxAlt)
+                        : groundY + defaultAgl;
+                    spawnY = s.TargetHoverAltY + spec.HalfHeight;
+                }
+                else
+                {
+                    spawnY = State.Terrain.SampleHeight(s.X, s.Z) + spec.HalfHeight + 0.15f;
+                }
                 s.Y = spawnY;
                 handle = _world.AddBox(
                     stableId,
@@ -2074,6 +2133,29 @@ namespace RustToDust.Ymir
             }
         }
 
+        private void StepCameraDronesAndCollectSightings()
+        {
+            var drones = State.CameraDrones;
+            if (drones is null)
+            {
+                return;
+            }
+
+            drones.Step(FixedDt, State, State.Terrain.MapHalfExtent);
+            if (!drones.LastStepWasReassignTick || State.Contenders.Count == 0)
+            {
+                return;
+            }
+
+            Span<BroadcastSighting> sightings = stackalloc BroadcastSighting[State.Contenders.Count];
+            int count = drones.CollectSightings(State, _hasLineOfSightFunc, sightings);
+            for (int i = 0; i < count; i++)
+            {
+                ref readonly var s = ref sightings[i];
+                State.Spectators.ReportBroadcastSighting(s.ContenderId, s.X, s.Y, s.Z);
+            }
+        }
+
         private void UpdateRingClearance()
         {
             Span<RingContact> contacts = stackalloc RingContact[State.Contenders.Count];
@@ -2083,6 +2165,12 @@ namespace RustToDust.Ymir
                 contacts[i] = new RingContact(c.Id, c.X, c.Z, c.IsGroundedActive, c.Y, c.Grid.Spec.HalfHeight, MatchRules.GetRideHeight(c.Grid.Spec));
             }
             State.Spectators.UpdateClearance(contacts, FixedDt, HasSpectatorLos);
+
+            int reqCount = State.Spectators.StepEscalation(FixedDt, contacts, _reinforcementScratch);
+            for (int i = 0; i < reqCount; i++)
+            {
+                MaterializeReinforcement(in _reinforcementScratch[i]);
+            }
 
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
@@ -2113,8 +2201,177 @@ namespace RustToDust.Ymir
             }
         }
 
+        private void MaterializeReinforcement(in ReinforcementRequest req)
+        {
+            if ((uint)req.ContenderId >= (uint)State.Contenders.Count ||
+                (uint)req.SlotIndex >= (uint)State.Spectators.Spectators.Count)
+            {
+                return;
+            }
+
+            var ring = State.Spectators;
+            var contender = State.Contenders[req.ContenderId];
+            int newId = ring.AllocateNextSpectatorId();
+            int serial = newId - 1000;
+
+            ulong hash = unchecked((ulong)(uint)State.Seed * 0x9E3779B97F4A7C15UL)
+                       ^ unchecked((ulong)(uint)serial * 0xBF58476D1CE4E5B9UL);
+            hash = (hash ^ (hash >> 30)) * 0xBF58476D1CE4E5B9UL;
+            hash = (hash ^ (hash >> 27)) * 0x94D049BB133111EBUL;
+            hash ^= hash >> 31;
+            float ringOffset = 25f + (float)((hash & 0xFFFFFFUL) / (double)0x1000000UL) * 50f;
+
+            float baseAngle = MathF.Atan2(contender.Z - ring.SafeCenterZ, contender.X - ring.SafeCenterX);
+            float perimeterR = ring.SafeRadius + ringOffset;
+            var mobility = req.Chassis.Mobility;
+
+            const float minContenderClearanceSq = 80f * 80f;
+            const int halfSteps = 36;
+            const float stepRad = MathF.Tau / 72f;
+            float bound = MathF.Max(20f, State.Terrain.MapHalfExtent - 4f);
+
+            bool foundFull = false;
+            bool foundPassable = false;
+            float chosenAngle = baseAngle;
+            float chosenX = ring.SafeCenterX + MathF.Cos(baseAngle) * perimeterR;
+            float chosenZ = ring.SafeCenterZ + MathF.Sin(baseAngle) * perimeterR;
+            float fallbackX = chosenX;
+            float fallbackZ = chosenZ;
+            float fallbackAngle = baseAngle;
+
+            for (int s = 0; s <= halfSteps && !foundFull; s++)
+            {
+                int dirCount = s == 0 || s == halfSteps ? 1 : 2;
+                for (int d = 0; d < dirCount; d++)
+                {
+                    float ang = baseAngle + (d == 0 ? s : -s) * stepRad;
+                    float cx = ring.SafeCenterX + MathF.Cos(ang) * perimeterR;
+                    float cz = ring.SafeCenterZ + MathF.Sin(ang) * perimeterR;
+                    if (mobility == MobilityKind.Vtol)
+                    {
+                        if (MathF.Abs(cx) > bound || MathF.Abs(cz) > bound)
+                        {
+                            continue;
+                        }
+                    }
+                    else if (!Core.Navigation.GroundTraversal.IsOpen(State, cx, cz) ||
+                             !State.Nav.IsInGiantComponent(State.Nav.WorldToCellIndex(cx, cz), mobility))
+                    {
+                        continue;
+                    }
+
+                    if (!foundPassable)
+                    {
+                        foundPassable = true;
+                        fallbackX = cx;
+                        fallbackZ = cz;
+                        fallbackAngle = ang;
+                    }
+
+                    bool clearOfAllContenders = true;
+                    for (int cIdx = 0; cIdx < State.Contenders.Count; cIdx++)
+                    {
+                        var c = State.Contenders[cIdx];
+                        if (!c.IsGroundedActive)
+                        {
+                            continue;
+                        }
+                        float dx = cx - c.X;
+                        float dz = cz - c.Z;
+                        if (dx * dx + dz * dz < minContenderClearanceSq)
+                        {
+                            clearOfAllContenders = false;
+                            break;
+                        }
+                    }
+
+                    if (clearOfAllContenders)
+                    {
+                        foundFull = true;
+                        chosenX = cx;
+                        chosenZ = cz;
+                        chosenAngle = ang;
+                        break;
+                    }
+                }
+            }
+
+            if (!foundFull)
+            {
+                if (foundPassable)
+                {
+                    chosenX = fallbackX;
+                    chosenZ = fallbackZ;
+                    chosenAngle = fallbackAngle;
+                }
+                else
+                {
+                    chosenX = Math.Clamp(chosenX, -bound, bound);
+                    chosenZ = Math.Clamp(chosenZ, -bound, bound);
+                }
+            }
+
+            var fresh = SpectatorLoadouts.CreateSpectatorState(
+                newId,
+                req.GearTier,
+                req.Chassis,
+                chosenAngle,
+                ringOffset,
+                State.Seed,
+                serial);
+            fresh.X = chosenX;
+            fresh.Z = chosenZ;
+            fresh.Yaw = MathF.Atan2(contender.X - chosenX, contender.Z - chosenZ);
+            fresh.Stance = SpectatorStance.Cleared;
+            fresh.TargetContenderId = req.ContenderId;
+
+            int oldId = ring.Spectators[req.SlotIndex].Id;
+            ring.ReplaceSlot(req.SlotIndex, fresh, allowReplaceAlive: req.RetiresAliveSlot);
+            ResetSpectatorSlotRuntime(req.SlotIndex, fresh, previousSpectatorId: oldId, recreateBrain: true);
+
+            if (RecordStepEvents)
+            {
+                var moduleIds = new string[fresh.Grid.Mounted.Count];
+                var mounted = new List<MountedSlotDto>(fresh.Grid.Mounted.Count);
+                for (int m = 0; m < fresh.Grid.Mounted.Count; m++)
+                {
+                    var mod = fresh.Grid.Mounted[m];
+                    moduleIds[m] = mod.Spec.Id;
+                    mounted.Add(new MountedSlotDto
+                    {
+                        ModuleId = mod.Spec.Id,
+                        HardpointId = mod.HardpointId,
+                        FireGroupMask = mod.FireGroupMask
+                    });
+                }
+                _stepEvents.Add(new SpectatorReinforcedEvent
+                {
+                    SpectatorId = fresh.Id,
+                    SlotIndex = req.SlotIndex,
+                    Tier = (byte)fresh.Tier,
+                    ChassisId = fresh.Grid.Spec.Id,
+                    ModuleIds = moduleIds,
+                    X = fresh.X,
+                    Y = fresh.Y,
+                    Z = fresh.Z,
+                    Yaw = fresh.Yaw,
+                    TargetContenderId = req.ContenderId,
+                    Mounted = mounted,
+                    VelX = fresh.VelX,
+                    VelY = fresh.VelY,
+                    VelZ = fresh.VelZ,
+                    Stance = (byte)fresh.Stance,
+                    InPvs = true
+                });
+            }
+        }
+
         private bool HasSpectatorLos(SpectatorState spec, RingContact target)
         {
+            if (ForceNoSpectatorLosForTest)
+            {
+                return false;
+            }
             float dx = target.X - spec.X;
             float dz = target.Z - spec.Z;
             if (dx * dx + dz * dz > 550f * 550f)
@@ -2135,7 +2392,8 @@ namespace RustToDust.Ymir
             WalkerState? walker,
             float dt,
             bool injectEngineHeat,
-            SionStreetCatalog? streets = null)
+            SionStreetCatalog? streets = null,
+            SionCityDestructionState? sionCity = null)
         {
             var view = world.View;
             int lane = body.Lane;
@@ -2155,7 +2413,26 @@ namespace RustToDust.Ymir
                 c.DriveGearSign = 0;
                 c.DriveReversalHoldTimer = 0f;
                 c.DriveIdleSettleTimer = 0f;
-                ApplyVtolFlightDrive(c, lane, mass, pos, q, vel, angVel, view, terrain, dt, injectEngineHeat);
+                float targetHoverAltY = c.TargetHoverAltY;
+                ApplyVtolFlightDrive(
+                    c.Grid,
+                    c.ThrottleCmd,
+                    c.SteerCmd,
+                    c.VerticalThrottleCmd,
+                    c.BrakeCmd,
+                    ref targetHoverAltY,
+                    lane,
+                    mass,
+                    pos,
+                    q,
+                    vel,
+                    angVel,
+                    view,
+                    terrain,
+                    dt,
+                    injectEngineHeat,
+                    sionCity);
+                c.TargetHoverAltY = targetHoverAltY;
                 return;
             }
 
@@ -2902,7 +3179,7 @@ namespace RustToDust.Ymir
                     _contenderWalkers[c.Id] = ws;
                 }
 
-                StepContenderPhysicsDrive(c, _world, handle, State.Terrain, State.MapKind, ws, FixedDt, injectEngineHeat: true, State.SionMap?.Streets);
+                StepContenderPhysicsDrive(c, _world, handle, State.Terrain, State.MapKind, ws, FixedDt, injectEngineHeat: true, State.SionMap?.Streets, State.SionCity);
             }
 
             // Spectators (unified Cut 25 StepChassisPhysicsDrive + zero-cost settled Neutral sleep)
@@ -2946,7 +3223,8 @@ namespace RustToDust.Ymir
                     (uint)i < (uint)_specHasCachedDecision.Length &&
                     _specHasCachedDecision[i];
 
-                bool settledBody = brainHoldingPerch &&
+                bool settledBody = !s.Grid.Spec.IsVtol &&
+                    brainHoldingPerch &&
                     vel.LengthSquared() < 0.04f &&
                     angVel.LengthSquared() < 0.04f &&
                     up.Y > 0.72f &&
@@ -2998,6 +3276,35 @@ namespace RustToDust.Ymir
                 bool allowSpecStaticSweep = s.Stance != SpectatorStance.Neutral ||
                     _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, pos.X, pos.Z);
                 bool injectHeat = s.Stance != SpectatorStance.Neutral;
+
+                if (s.Grid.Spec.IsVtol)
+                {
+                    s.IsScrambling = false;
+                    s.DriveGearSign = 0;
+                    s.DriveReversalHoldTimer = 0f;
+                    s.DriveIdleSettleTimer = 0f;
+                    float targetHoverAltY = s.TargetHoverAltY;
+                    ApplyVtolFlightDrive(
+                        s.Grid,
+                        s.ThrottleCmd,
+                        s.SteerCmd,
+                        s.VerticalThrottleCmd,
+                        s.BrakeCmd,
+                        ref targetHoverAltY,
+                        lane,
+                        mass,
+                        pos,
+                        q,
+                        vel,
+                        angVel,
+                        view,
+                        State.Terrain,
+                        FixedDt,
+                        injectHeat,
+                        State.SionCity);
+                    s.TargetHoverAltY = targetHoverAltY;
+                    continue;
+                }
 
                 bool isScrambling = s.IsScrambling;
                 sbyte gearSign = s.DriveGearSign;
@@ -3138,7 +3445,7 @@ namespace RustToDust.Ymir
                     }
                 }
 
-                if (sionCity is not null && s.Stance == SpectatorStance.Neutral)
+                if (sionCity is not null && s.Stance == SpectatorStance.Neutral && !s.Grid.Spec.IsVtol)
                 {
                     float vx = view.VelocityX[lane];
                     float vz = view.VelocityZ[lane];
@@ -3176,7 +3483,12 @@ namespace RustToDust.Ymir
         }
 
         private static void ApplyVtolFlightDrive(
-            ContenderState c,
+            ChassisGrid grid,
+            float throttleCmd,
+            float steerCmd,
+            float verticalThrottleCmd,
+            bool brakeCmd,
+            ref float targetHoverAltY,
             int lane,
             float mass,
             Vector3 pos,
@@ -3186,9 +3498,10 @@ namespace RustToDust.Ymir
             Box3DSoaView view,
             TerrainField terrain,
             float dt,
-            bool injectEngineHeat)
+            bool injectEngineHeat,
+            SionCityDestructionState? sionCity = null)
         {
-            var spec = c.Grid.Spec;
+            var spec = grid.Spec;
             var forward = Vector3.Transform(Vector3.UnitZ, q);
             forward.Y = 0f;
             if (forward.LengthSquared() < 1e-4f) forward = Vector3.UnitZ;
@@ -3259,58 +3572,88 @@ namespace RustToDust.Ymir
             const float ceilingSettleSpeed = 2.5f;
             float minAlt = MatchRules.VtolMinClearanceAgl;
             float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
-            float enginePerf = c.Grid.ComputeEngineThermalPerformance();
+            float enginePerf = grid.ComputeEngineThermalPerformance();
+            float bottomY = pos.Y - spec.HalfHeight;
+
+            if (sionCity is not null)
+            {
+                if (sionCity.TryGetActiveRoofAt(pos.X, pos.Z, perimDist, out _, out float roofHere))
+                {
+                    ghSafe = MathF.Max(ghSafe, roofHere);
+                    // Only include roofs the hull is already over/near in ghHullMax so taller roofs
+                    // outside/above the hull never trigger the unbounded ground-proximity spring.
+                    if (roofHere <= bottomY + minAlt)
+                    {
+                        float hullPad = MathF.Max(spec.HalfWidth, spec.HalfLength);
+                        if (sionCity.TryGetActiveRoofAt(pos.X, pos.Z, hullPad, out _, out float hullRoof) &&
+                            hullRoof <= bottomY + minAlt)
+                        {
+                            ghHullMax = MathF.Max(ghHullMax, hullRoof);
+                        }
+                    }
+                }
+                float lookRoofPad = MathF.Max(spec.HalfWidth, spec.HalfLength) + 1.5f;
+                if (sionCity.TryGetActiveRoofAt(look1X, look1Z, lookRoofPad, out _, out float roofLook1))
+                {
+                    ghLook1 = MathF.Max(ghLook1, roofLook1);
+                    ghSafe = MathF.Max(ghSafe, roofLook1);
+                }
+                if (sionCity.TryGetActiveRoofAt(look2X, look2Z, lookRoofPad, out _, out float roofLook2))
+                {
+                    ghLook2 = MathF.Max(ghLook2, roofLook2);
+                    ghSafe = MathF.Max(ghSafe, roofLook2);
+                }
+            }
 
             float ghRef = MathF.Max(ghSafe, ghHullMax);
             float floorY = ghRef + minAlt;
             float ceilY = ghRef + maxAlt;
-            float bottomY = pos.Y - spec.HalfHeight;
             float bottomAgl = bottomY - ghHullMax;
 
-            if (!float.IsFinite(c.TargetHoverAltY))
+            if (!float.IsFinite(targetHoverAltY))
             {
-                c.TargetHoverAltY = MathF.Max(bottomY, floorY);
+                targetHoverAltY = MathF.Max(bottomY, floorY);
             }
 
-            float prevTargetY = c.TargetHoverAltY;
+            float prevTargetY = targetHoverAltY;
             float floorLiftRate = 0f;
-            if (c.TargetHoverAltY < floorY)
+            if (targetHoverAltY < floorY)
             {
                 floorLiftRate = MathF.Min((floorY - prevTargetY) / dt, verticalSpeed * enginePerf);
-                c.TargetHoverAltY = floorY;
+                targetHoverAltY = floorY;
             }
 
-            if (c.TargetHoverAltY > ceilY)
+            if (targetHoverAltY > ceilY)
             {
                 // Above HoverMaxAltitudeM (e.g., flew off a tall cliff): block upward climb and settle gently.
                 // If pilot actively commands descent, allow TargetHoverAltY to pass through ceilY toward floorY.
-                if (c.VerticalThrottleCmd < 0f)
+                if (verticalThrottleCmd < 0f)
                 {
-                    float downSpeed = MathF.Max(ceilingSettleSpeed, -c.VerticalThrottleCmd * verticalSpeed);
-                    c.TargetHoverAltY = MathF.Max(floorY, c.TargetHoverAltY - downSpeed * dt);
+                    float downSpeed = MathF.Max(ceilingSettleSpeed, -verticalThrottleCmd * verticalSpeed);
+                    targetHoverAltY = MathF.Max(floorY, targetHoverAltY - downSpeed * dt);
                 }
                 else
                 {
-                    c.TargetHoverAltY = MathF.Max(floorY, MathF.Max(ceilY, c.TargetHoverAltY - ceilingSettleSpeed * dt));
+                    targetHoverAltY = MathF.Max(floorY, MathF.Max(ceilY, targetHoverAltY - ceilingSettleSpeed * dt));
                 }
             }
-            else if (c.VerticalThrottleCmd > 0f)
+            else if (verticalThrottleCmd > 0f)
             {
-                c.TargetHoverAltY = MathF.Min(ceilY, c.TargetHoverAltY + c.VerticalThrottleCmd * verticalSpeed * enginePerf * dt);
+                targetHoverAltY = MathF.Min(ceilY, targetHoverAltY + verticalThrottleCmd * verticalSpeed * enginePerf * dt);
             }
-            else if (c.VerticalThrottleCmd < 0f)
+            else if (verticalThrottleCmd < 0f)
             {
-                c.TargetHoverAltY = MathF.Max(floorY, c.TargetHoverAltY + c.VerticalThrottleCmd * verticalSpeed * dt);
+                targetHoverAltY = MathF.Max(floorY, targetHoverAltY + verticalThrottleCmd * verticalSpeed * dt);
             }
 
             // When overheated / thermally degraded lift causes the craft to sink below its setpoint,
             // pull TargetHoverAltY down to track actual bottomY so cooling back down never catapults upward.
-            if (enginePerf < 0.5f && bottomY < c.TargetHoverAltY && vel.Y < 0f && c.VerticalThrottleCmd <= 0f)
+            if (enginePerf < 0.5f && bottomY < targetHoverAltY && vel.Y < 0f && verticalThrottleCmd <= 0f)
             {
-                c.TargetHoverAltY = MathF.Max(floorY, bottomY);
+                targetHoverAltY = MathF.Max(floorY, bottomY);
             }
 
-            float targetCenterY = c.TargetHoverAltY + spec.HalfHeight;
+            float targetCenterY = targetHoverAltY + spec.HalfHeight;
             float altErr = targetCenterY - pos.Y;
 
             // Hover lift authority scales with engine thermal performance (overheated 0.00 -> loses climb authority and sinks gently)
@@ -3318,22 +3661,22 @@ namespace RustToDust.Ymir
             float baseHoverAccel = 20f * (0.85f + 0.15f * hoverSupportFrac);
             float altGain = 32f * enginePerf;
             float maxEngineLift = mass * (17.5f + 30.5f * enginePerf);
-            float headroom = MathF.Max(0f, maxAlt - bottomAgl);
+            float headroom = MathF.Max(0f, ceilY - bottomY);
             float maxSafeClimbVel = MathF.Sqrt(2f * 16f * headroom);
             float desiredVelY = 0f;
-            if (c.VerticalThrottleCmd > 0f && c.TargetHoverAltY < ceilY - 0.05f)
+            if (verticalThrottleCmd > 0f && targetHoverAltY < ceilY - 0.05f)
             {
-                desiredVelY = MathF.Min(c.VerticalThrottleCmd * verticalSpeed * enginePerf, maxSafeClimbVel);
+                desiredVelY = MathF.Min(verticalThrottleCmd * verticalSpeed * enginePerf, maxSafeClimbVel);
             }
-            else if (c.VerticalThrottleCmd < 0f && c.TargetHoverAltY > floorY + 0.05f)
+            else if (verticalThrottleCmd < 0f && targetHoverAltY > floorY + 0.05f)
             {
-                desiredVelY = c.VerticalThrottleCmd * verticalSpeed;
+                desiredVelY = verticalThrottleCmd * verticalSpeed;
             }
-            if (floorLiftRate > 0f && (c.VerticalThrottleCmd >= 0f || c.TargetHoverAltY <= floorY + 0.05f))
+            if (floorLiftRate > 0f && (verticalThrottleCmd >= 0f || targetHoverAltY <= floorY + 0.05f))
             {
                 desiredVelY = MathF.Max(desiredVelY, MathF.Min(floorLiftRate, maxSafeClimbVel));
             }
-            if (bottomY < floorY && c.VerticalThrottleCmd >= 0f)
+            if (bottomY < floorY && verticalThrottleCmd >= 0f)
             {
                 float floorCatchupVel = Math.Clamp((floorY - bottomY) * 4f, 0f, verticalSpeed * enginePerf);
                 desiredVelY = MathF.Max(desiredVelY, MathF.Min(floorCatchupVel, maxSafeClimbVel));
@@ -3347,25 +3690,27 @@ namespace RustToDust.Ymir
             }
             float hoverForceY = Math.Clamp(rawHover, 0f, maxEngineLift);
 
-            // Ground-proximity cushion + hard arrest whenever bottom clearance drops below VtolMinClearanceAgl (2.5m)
+            // Ground-proximity cushion + hard arrest whenever bottom clearance drops below VtolMinClearanceAgl (2.5m).
+            // Bounded by penetration clamps and climb-speed ceiling so no step can spike VelY or catapult upward.
             if (bottomAgl < minAlt)
             {
-                hoverForceY += mass * (minAlt - bottomAgl) * 35f;
-                if (bottomAgl < 1.2f)
-                {
-                    hoverForceY += mass * (1.2f - bottomAgl) * 140f;
-                }
+                float pen = Math.Clamp(minAlt - bottomAgl, 0f, minAlt);
+                float hardPen = Math.Clamp(1.2f - bottomAgl, 0f, 1.2f);
+                float cushionForce = mass * (pen * 35f + hardPen * 140f);
                 if (vel.Y < 0f)
                 {
                     float availDist = MathF.Max(0.15f, bottomAgl - 0.65f);
                     float reqDecel = (vel.Y * vel.Y) / (2f * availDist) + 20f;
                     float arrestAccel = MathF.Min(reqDecel, (-vel.Y / dt) + 20f);
-                    hoverForceY += mass * arrestAccel;
+                    cushionForce += mass * arrestAccel;
                 }
+                hoverForceY += cushionForce;
+                float maxHoverForClimbCap = mass * MathF.Max(0f, (verticalSpeed - vel.Y) / dt + 20f);
+                hoverForceY = MathF.Min(hoverForceY, maxHoverForClimbCap);
             }
 
-            float thrust = c.Grid.ComputeDriveThrust();
-            float maxSpeed = MathF.Max(6f, spec.MaxSpeed) * c.Grid.ComputeEngineSpeedFactor();
+            float thrust = grid.ComputeDriveThrust();
+            float maxSpeed = MathF.Max(6f, spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
             float forwardSpeed = Vector3.Dot(horizVel, forward);
             float lateralSpeed = Vector3.Dot(horizVel, right);
 
@@ -3413,7 +3758,7 @@ namespace RustToDust.Ymir
             bool steepLook = ghLook1 >= ghLook2
                 ? IsSteepRisingWall(terrain, pos.X, pos.Z, ghCenter, look1X, look1Z)
                 : IsSteepRisingWall(terrain, pos.X, pos.Z, ghCenter, look2X, look2Z);
-            Vector3 driveForce = forward * (c.ThrottleCmd * thrust) - forward * ((thrust / maxSpeed) * forwardSpeed);
+            Vector3 driveForce = forward * (throttleCmd * thrust) - forward * ((thrust / maxSpeed) * forwardSpeed);
 
             float brakeLimit = steepLook ? MathF.Max(1.5f, minAlt - 0.15f) : 1.5f;
             if (ghLookMax > ghCenter + 0.8f && lookClearance < brakeLimit)
@@ -3472,7 +3817,7 @@ namespace RustToDust.Ymir
 
             force += driveForce;
             force -= right * (lateralSpeed * mass * 3.8f);
-            if (c.BrakeCmd)
+            if (brakeCmd)
             {
                 force -= horizVel * (mass * 3.5f);
             }
@@ -3480,22 +3825,22 @@ namespace RustToDust.Ymir
             // Engine heat from hover lift + horizontal thrust
             if (injectEngineHeat)
             {
-                float liftWork = 0.25f + 0.55f * MathF.Abs(c.VerticalThrottleCmd);
-                float heatFraction = MathF.Max(MathF.Abs(c.ThrottleCmd), liftWork);
-                for (int m = 0; m < c.Grid.Mounted.Count; m++)
+                float liftWork = 0.25f + 0.55f * MathF.Abs(verticalThrottleCmd);
+                float heatFraction = MathF.Max(MathF.Abs(throttleCmd), liftWork);
+                for (int m = 0; m < grid.Mounted.Count; m++)
                 {
-                    var mod = c.Grid.Mounted[m];
+                    var mod = grid.Mounted[m];
                     if (mod.Spec.Kind == HardpointKind.Engine && mod.Spec.HeatOutput > 0f)
                     {
-                        c.Grid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput * heatFraction * dt);
+                        grid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput * heatFraction * dt);
                     }
                 }
             }
 
             // Gentle bank-into-turn and subtle nose-down pitch into forward thrust
             float speedScale = Math.Clamp(MathF.Abs(forwardSpeed) / MathF.Max(8f, maxSpeed * 0.5f), 0f, 1f);
-            float bankRad = -c.SteerCmd * speedScale * 0.26f;
-            float nosePitchRad = c.ThrottleCmd * 0.11f;
+            float bankRad = -steerCmd * speedScale * 0.26f;
+            float nosePitchRad = throttleCmd * 0.11f;
             Vector3 desiredUp = Vector3.Normalize(Vector3.UnitY + right * MathF.Sin(bankRad) + forward * MathF.Sin(nosePitchRad));
 
             Vector3 tiltAxis = Vector3.Cross(up, desiredUp);
@@ -3503,8 +3848,8 @@ namespace RustToDust.Ymir
             float iTilt = MathF.Max(1f, (spec.HalfHeight * spec.HalfHeight + maxFoot * maxFoot) / 3f);
             Vector3 torque = tiltAxis * (mass * 30f * iTilt) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 9.5f * iTilt);
 
-            float turnRate = c.Grid.ComputeTurnRate();
-            torque.Y = ComputeMassScaledYawTorque(mass, turnRate, c.SteerCmd, angVel.Y, view.Size0[lane], view.Size2[lane]);
+            float turnRate = grid.ComputeTurnRate();
+            torque.Y = ComputeMassScaledYawTorque(mass, turnRate, steerCmd, angVel.Y, view.Size0[lane], view.Size2[lane]);
 
             view.ForceX[lane] = force.X;
             view.ForceY[lane] = force.Y;
@@ -4536,7 +4881,7 @@ namespace RustToDust.Ymir
                 InArcWeaponCount: inArc,
                 OutOfArcWeaponCount: outArc,
                 DisabledWeaponCount: disabled,
-                TargetHoverAltY: 0f,
+                TargetHoverAltY: float.IsFinite(spec.TargetHoverAltY) ? spec.TargetHoverAltY : 0f,
                 InDropPod: false,
                 PodPhase: OrbitalPodPhase.Popped,
                 PodWaveIndex: 0,
@@ -4866,14 +5211,16 @@ namespace RustToDust.Ymir
                 MapKind: State.MapKind,
                 ArenaHalfExtent: State.Terrain.MapHalfExtent,
                 SquadSize: 8,
-                SafeRingCenterX: 0f,
-                SafeRingCenterZ: 0f,
+                SafeRingCenterX: State.Spectators.SafeCenterX,
+                SafeRingCenterZ: State.Spectators.SafeCenterZ,
                 SafeRingRadius: State.Spectators.SafeRadius,
                 SafeRingStartRadius: State.Spectators.StartRadius,
                 SafeRingEndRadius: State.Spectators.EndRadius,
                 SafeRingShrinkRateMps: shrinkRate,
                 GraceRemainingSec: graceRemaining,
-                DropWave: State.OrbitalDrop.WaveState);
+                DropWave: State.OrbitalDrop.WaveState,
+                SafeRingFinalCenterX: State.Spectators.FinalCenterX,
+                SafeRingFinalCenterZ: State.Spectators.FinalCenterZ);
 
             var specCtx = new BotSpectatorContext(
                 Tier: spec.Tier,
@@ -4999,7 +5346,8 @@ namespace RustToDust.Ymir
                 PodTargetX: selfPod?.TargetX ?? self.X,
                 PodTargetZ: selfPod?.TargetZ ?? self.Z,
                 AllowFlatRoofLanding: selfPod?.AllowFlatRoofLanding ?? false,
-                ActiveHoTRemainingSec: self.ActiveHoTRemainingSec);
+                ActiveHoTRemainingSec: self.ActiveHoTRemainingSec,
+                RingClearanceAggro: State.Spectators.GetContenderClearanceAggro(self.Id));
 
             int mountedCount = 0;
             for (int m = 0; m < self.Grid.Mounted.Count && mountedCount < scratch.Mounted.Length; m++)
@@ -5356,14 +5704,16 @@ namespace RustToDust.Ymir
                 MapKind: State.MapKind,
                 ArenaHalfExtent: State.Terrain.MapHalfExtent,
                 SquadSize: State.SquadSize,
-                SafeRingCenterX: 0f,
-                SafeRingCenterZ: 0f,
+                SafeRingCenterX: State.Spectators.SafeCenterX,
+                SafeRingCenterZ: State.Spectators.SafeCenterZ,
                 SafeRingRadius: State.Spectators.SafeRadius,
                 SafeRingStartRadius: State.Spectators.StartRadius,
                 SafeRingEndRadius: State.Spectators.EndRadius,
                 SafeRingShrinkRateMps: shrinkRate,
                 GraceRemainingSec: graceRemaining,
-                DropWave: State.OrbitalDrop.WaveState);
+                DropWave: State.OrbitalDrop.WaveState,
+                SafeRingFinalCenterX: State.Spectators.FinalCenterX,
+                SafeRingFinalCenterZ: State.Spectators.FinalCenterZ);
 
             return new BotObservation
             {
@@ -7913,12 +8263,44 @@ namespace RustToDust.Ymir
             _world.Dispose();
         }
 
-        private sealed class BotWorldQueryAdapter : IBotWorldQuery
+        private sealed class BotWorldQueryAdapter : IBotWorldQuery, IBotRouteFeedback
         {
             public const float SensorLimitMeters = 450f;
+            private const float RouteReplanIntervalSec = 2.0f;
+            private const float MinReplanCooldownSec = 0.35f;
+            private const float DirectClearRangeMeters = 32.0f;
+            private const float WaypointLookaheadMeters = 12.0f;
+            private const float OffPathReplanMeters = 2.0f * NavField.CellSizeMeters;
+            private const float BlockedCellPenaltyMeters = 160.0f;
+            private const int MaxActivePenalties = 16;
+
             private readonly ArenaSession _session;
             private readonly int _index;
             private readonly bool _isSpectator;
+
+            private readonly NavAStarScratch _astarScratch = new();
+            private readonly List<int> _cachedPath = new(64);
+            private readonly List<float> _cachedRemCost = new(64);
+            private readonly List<(int Cell, float ExpiresAt)> _penalties = new(8);
+
+            private int _cachedGoalCell = -1;
+            private float _cachedGoalX;
+            private float _cachedGoalZ;
+            private int _cachedFieldVersion = -1;
+            private bool _cachedIsRing;
+            private bool _cachedPlanFailed;
+            private int _cachedFailedSelfCell = -1;
+            private int _cachedFailedSelfComp = -1;
+            private bool _cachedIsDirect;
+            private MobilityKind _cachedMobility;
+            private float _cachedPlanTime = float.NegativeInfinity;
+            private int _cachedCursor;
+            private bool _forceReplan;
+
+            private float _lastWpX;
+            private float _lastWpZ;
+            private float _lastWpRemCost;
+            private bool _hasLastWp;
 
             public BotWorldQueryAdapter(ArenaSession session, int index, bool isSpectator = false)
             {
@@ -8064,15 +8446,414 @@ namespace RustToDust.Ymir
                 {
                     return true;
                 }
-                if (_session.State.IsNearCoverBox(cx, cz, safePad))
+                return _session.State.Occupancy.IsBlocked(cx, cz, safePad);
+            }
+
+            private MobilityKind GetObserverMobility() =>
+                _isSpectator
+                    ? _session.State.Spectators.Spectators[_index].Grid.Spec.Mobility
+                    : _session.State.Contenders[_index].Grid.Spec.Mobility;
+
+            private void PruneExpiredPenalties(float now)
+            {
+                for (int i = _penalties.Count - 1; i >= 0; i--)
                 {
+                    if (_penalties[i].ExpiresAt <= now || now < _penalties[i].ExpiresAt - 60f)
+                    {
+                        _penalties.RemoveAt(i);
+                    }
+                }
+            }
+
+            private int FillPenaltySpan(Span<(int Cell, float Penalty)> buffer, float now)
+            {
+                PruneExpiredPenalties(now);
+                int count = Math.Min(_penalties.Count, buffer.Length);
+                for (int i = 0; i < count; i++)
+                {
+                    buffer[i] = (_penalties[i].Cell, BlockedCellPenaltyMeters);
+                }
+                return count;
+            }
+
+            private bool EnsureRouteAndSelectWaypoint(
+                bool ringGoal,
+                float goalX,
+                float goalZ,
+                out float wpX,
+                out float wpZ,
+                out float costToGo)
+            {
+                wpX = 0f;
+                wpZ = 0f;
+                costToGo = 0f;
+
+                MobilityKind mobility = GetObserverMobility();
+                if (mobility == MobilityKind.Vtol)
+                {
+                    return false;
+                }
+
+                if (!ringGoal && (!float.IsFinite(goalX) || !float.IsFinite(goalZ)))
+                {
+                    return false;
+                }
+
+                NavField nav = _session.State.Nav;
+                var (selfX, _, selfZ) = GetObserverPos();
+                float now = _session.State.Time;
+                int selfCell = nav.WorldToCellIndex(selfX, selfZ);
+                int selfComp = nav.GetComponentId(selfCell, mobility);
+                int goalCell = ringGoal ? -2 : nav.WorldToCellIndex(goalX, goalZ);
+
+                Span<(int Cell, float Penalty)> penBuf = stackalloc (int Cell, float Penalty)[MaxActivePenalties];
+                int penCount = FillPenaltySpan(penBuf, now);
+                ReadOnlySpan<(int Cell, float Penalty)> penSpan = penCount > 0 ? penBuf[..penCount] : ReadOnlySpan<(int, float)>.Empty;
+
+                if (!ringGoal && penCount == 0 && !_forceReplan)
+                {
+                    float directDx = goalX - selfX;
+                    float directDz = goalZ - selfZ;
+                    float directDistSq = directDx * directDx + directDz * directDz;
+                    if (directDistSq <= DirectClearRangeMeters * DirectClearRangeMeters &&
+                        nav.IsWorldPassable(selfX, selfZ, mobility) &&
+                        nav.IsWorldPassable(goalX, goalZ, mobility) &&
+                        nav.HasClearLineOfTravel(selfX, selfZ, goalX, goalZ, mobility))
+                    {
+                        _cachedPath.Clear();
+                        _cachedRemCost.Clear();
+                        _cachedGoalCell = goalCell;
+                        _cachedGoalX = goalX;
+                        _cachedGoalZ = goalZ;
+                        _cachedFieldVersion = nav.Version;
+                        _cachedIsRing = false;
+                        _cachedPlanFailed = false;
+                        _cachedFailedSelfCell = -1;
+                        _cachedFailedSelfComp = -1;
+                        _cachedIsDirect = true;
+                        _cachedMobility = mobility;
+                        _cachedPlanTime = now;
+                        _cachedCursor = 0;
+                        _lastWpX = goalX;
+                        _lastWpZ = goalZ;
+                        _lastWpRemCost = 0f;
+                        _hasLastWp = true;
+                        wpX = goalX;
+                        wpZ = goalZ;
+                        costToGo = MathF.Sqrt(directDistSq);
+                        return true;
+                    }
+                }
+
+                bool samePlanContext =
+                    !_forceReplan &&
+                    !_cachedIsDirect &&
+                    _cachedIsRing == ringGoal &&
+                    _cachedFieldVersion == nav.Version &&
+                    _cachedMobility == mobility &&
+                    now >= _cachedPlanTime &&
+                    (now - _cachedPlanTime < RouteReplanIntervalSec);
+
+                bool goalMovedBeyondHysteresis = false;
+                bool hugeGoalJump = false;
+                if (samePlanContext && !ringGoal && _cachedGoalCell != goalCell)
+                {
+                    float gdx = goalX - _cachedGoalX;
+                    float gdz = goalZ - _cachedGoalZ;
+                    float gMoveSq = gdx * gdx + gdz * gdz;
+                    float tdx = _cachedGoalX - selfX;
+                    float tdz = _cachedGoalZ - selfZ;
+                    float distToCachedGoal = MathF.Sqrt(tdx * tdx + tdz * tdz);
+                    float hystM = distToCachedGoal < 40f ? 10f : MathF.Min(48f, distToCachedGoal * 0.22f);
+                    goalMovedBeyondHysteresis = gMoveSq > hystM * hystM;
+                    hugeGoalJump = gMoveSq > 64f * 64f;
+                }
+
+                if (samePlanContext && _cachedPlanFailed)
+                {
+                    if (selfCell != _cachedFailedSelfCell || selfComp != _cachedFailedSelfComp)
+                    {
+                        _cachedPlanFailed = false;
+                        _cachedFailedSelfCell = -1;
+                        _cachedFailedSelfComp = -1;
+                        samePlanContext = false;
+                    }
+                    else if (!hugeGoalJump && (!goalMovedBeyondHysteresis || (now - _cachedPlanTime < MinReplanCooldownSec)))
+                    {
+                        return false;
+                    }
+                    else
+                    {
+                        samePlanContext = false;
+                    }
+                }
+
+                bool needReplan = !samePlanContext || _cachedPath.Count == 0;
+                if (!needReplan && goalMovedBeyondHysteresis && (hugeGoalJump || now - _cachedPlanTime >= MinReplanCooldownSec))
+                {
+                    needReplan = true;
+                }
+
+                if (!needReplan)
+                {
+                    int closestIdx = _cachedCursor;
+                    float closestDistSq = float.PositiveInfinity;
+                    int scanStart = Math.Max(0, _cachedCursor - 2);
+                    int scanEnd = Math.Min(_cachedPath.Count, _cachedCursor + 12);
+                    for (int i = scanStart; i < scanEnd; i++)
+                    {
+                        nav.CellToWorld(_cachedPath[i], out float cx, out float cz);
+                        float dx = cx - selfX;
+                        float dz = cz - selfZ;
+                        float d2 = dx * dx + dz * dz;
+                        if (d2 < closestDistSq)
+                        {
+                            closestDistSq = d2;
+                            closestIdx = i;
+                        }
+                    }
+
+                    if (closestDistSq > OffPathReplanMeters * OffPathReplanMeters)
+                    {
+                        needReplan = true;
+                    }
+                    else
+                    {
+                        _cachedCursor = closestIdx;
+                    }
+                }
+
+                if (needReplan)
+                {
+                    bool ok = ringGoal
+                        ? nav.TraceRingPath(selfX, selfZ, mobility, _astarScratch, _cachedPath, _cachedRemCost, penSpan)
+                        : nav.FindPath(selfX, selfZ, goalX, goalZ, mobility, _astarScratch, _cachedPath, _cachedRemCost, penSpan);
+
+                    _cachedGoalCell = goalCell;
+                    _cachedGoalX = goalX;
+                    _cachedGoalZ = goalZ;
+                    _cachedFieldVersion = nav.Version;
+                    _cachedIsRing = ringGoal;
+                    _cachedIsDirect = false;
+                    _cachedMobility = mobility;
+                    _cachedPlanTime = now;
+                    _cachedCursor = 0;
+                    _forceReplan = false;
+
+                    if (!ok || _cachedPath.Count == 0)
+                    {
+                        _cachedPath.Clear();
+                        _cachedRemCost.Clear();
+                        _cachedPlanFailed = true;
+                        _cachedFailedSelfCell = selfCell;
+                        _cachedFailedSelfComp = selfComp;
+                        _hasLastWp = false;
+                        return false;
+                    }
+                    _cachedPlanFailed = false;
+                    _cachedFailedSelfCell = -1;
+                    _cachedFailedSelfComp = -1;
+                }
+
+                if (ringGoal && _cachedPath.Count == 1 && _cachedRemCost[0] <= 0f)
+                {
+                    wpX = _session.State.Spectators.FinalCenterX;
+                    wpZ = _session.State.Spectators.FinalCenterZ;
+                    _lastWpX = wpX;
+                    _lastWpZ = wpZ;
+                    _lastWpRemCost = 0f;
+                    _hasLastWp = true;
+                    float dx = wpX - selfX;
+                    float dz = wpZ - selfZ;
+                    costToGo = MathF.Sqrt(dx * dx + dz * dz);
                     return true;
                 }
-                if (_session.State.IsSolidBuildingAtXz(cx, cz, safePad))
+
+                int penGen = penCount > 0 ? nav.PreparePenaltyOverlay(_astarScratch, penSpan) : 0;
+
+                int chosenIdx = -1;
+                float minLeadSq = WaypointLookaheadMeters * WaypointLookaheadMeters;
+                int lookEnd = Math.Min(_cachedPath.Count, _cachedCursor + 14);
+                for (int i = _cachedCursor; i < lookEnd; i++)
                 {
-                    return true;
+                    nav.CellToWorld(_cachedPath[i], out float cx, out float cz);
+                    float dx = cx - selfX;
+                    float dz = cz - selfZ;
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 <= minLeadSq && i < _cachedPath.Count - 1)
+                    {
+                        continue;
+                    }
+                    if (nav.HasClearLineOfTravel(selfX, selfZ, cx, cz, mobility, _astarScratch, penGen))
+                    {
+                        chosenIdx = i;
+                        break;
+                    }
                 }
-                return false;
+
+                if (chosenIdx < 0)
+                {
+                    for (int i = Math.Min(_cachedCursor + 1, _cachedPath.Count - 1); i < lookEnd; i++)
+                    {
+                        nav.CellToWorld(_cachedPath[i], out float cx, out float cz);
+                        if (nav.HasClearLineOfTravel(selfX, selfZ, cx, cz, mobility, _astarScratch, penGen))
+                        {
+                            chosenIdx = i;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                }
+
+                if (chosenIdx < 0)
+                {
+                    chosenIdx = Math.Min(_cachedCursor + 1, _cachedPath.Count - 1);
+                }
+
+                int chosenCell = _cachedPath[chosenIdx];
+                if (!ringGoal &&
+                    chosenIdx == _cachedPath.Count - 1 &&
+                    chosenCell == _cachedGoalCell &&
+                    nav.HasClearLineOfTravel(selfX, selfZ, goalX, goalZ, mobility, _astarScratch, penGen))
+                {
+                    wpX = goalX;
+                    wpZ = goalZ;
+                    _lastWpRemCost = 0f;
+                }
+                else
+                {
+                    nav.CellToWorld(chosenCell, out wpX, out wpZ);
+                    _lastWpRemCost = _cachedRemCost[chosenIdx];
+                }
+
+                _lastWpX = wpX;
+                _lastWpZ = wpZ;
+                _hasLastWp = true;
+                float wdx = wpX - selfX;
+                float wdz = wpZ - selfZ;
+                costToGo = MathF.Sqrt(wdx * wdx + wdz * wdz) + _lastWpRemCost;
+                return true;
+            }
+
+            public bool TryGetRouteWaypoint(float goalX, float goalZ, out float wpX, out float wpZ) =>
+                EnsureRouteAndSelectWaypoint(ringGoal: false, goalX, goalZ, out wpX, out wpZ, out _);
+
+            public bool TryGetRingWaypoint(out float wpX, out float wpZ) =>
+                EnsureRouteAndSelectWaypoint(ringGoal: true, 0f, 0f, out wpX, out wpZ, out _);
+
+            public bool TryGetRouteCostToGo(float goalX, float goalZ, bool ringGoal, out float costToGo)
+            {
+                float now = _session.State.Time;
+                NavField nav = _session.State.Nav;
+                int navVersion = nav.Version;
+                if (_cachedPlanFailed &&
+                    !_forceReplan &&
+                    _cachedFieldVersion == navVersion &&
+                    _cachedIsRing == ringGoal &&
+                    now >= _cachedPlanTime &&
+                    now - _cachedPlanTime < MinReplanCooldownSec)
+                {
+                    var (selfX, _, selfZ) = GetObserverPos();
+                    int selfCell = nav.WorldToCellIndex(selfX, selfZ);
+                    int selfComp = nav.GetComponentId(selfCell, GetObserverMobility());
+                    if (selfCell == _cachedFailedSelfCell && selfComp == _cachedFailedSelfComp)
+                    {
+                        costToGo = 0f;
+                        return false;
+                    }
+                    _cachedPlanFailed = false;
+                    _cachedFailedSelfCell = -1;
+                    _cachedFailedSelfComp = -1;
+                }
+
+                if (_hasLastWp &&
+                    !_forceReplan &&
+                    _cachedIsRing == ringGoal &&
+                    _cachedFieldVersion == navVersion &&
+                    (_cachedIsDirect || _cachedPath.Count > 0))
+                {
+                    if (ringGoal || _cachedGoalCell == _session.State.Nav.WorldToCellIndex(goalX, goalZ) ||
+                        (!_cachedIsDirect && now >= _cachedPlanTime && now - _cachedPlanTime < MinReplanCooldownSec))
+                    {
+                        var (selfX, _, selfZ) = GetObserverPos();
+                        float dx = _lastWpX - selfX;
+                        float dz = _lastWpZ - selfZ;
+                        costToGo = MathF.Sqrt(dx * dx + dz * dz) + _lastWpRemCost;
+                        return true;
+                    }
+                }
+                return EnsureRouteAndSelectWaypoint(ringGoal, goalX, goalZ, out _, out _, out costToGo);
+            }
+
+            public void PenalizeBlockedRouteCell(float worldX, float worldZ, float durationSec = 10f)
+            {
+                if (!float.IsFinite(worldX) || !float.IsFinite(worldZ) || durationSec <= 0f)
+                {
+                    return;
+                }
+
+                NavField nav = _session.State.Nav;
+                var (selfX, _, selfZ) = GetObserverPos();
+                int selfCell = nav.WorldToCellIndex(selfX, selfZ);
+                int targetCell = nav.WorldToCellIndex(worldX, worldZ);
+
+                if (targetCell == selfCell)
+                {
+                    float dx = worldX - selfX;
+                    float dz = worldZ - selfZ;
+                    float lenSq = dx * dx + dz * dz;
+                    if (lenSq > 0.01f)
+                    {
+                        float invLen = NavField.CellSizeMeters / MathF.Sqrt(lenSq);
+                        targetCell = nav.WorldToCellIndex(selfX + dx * invLen, selfZ + dz * invLen);
+                    }
+                }
+
+                if (targetCell == selfCell && _cachedPath.Count > 0)
+                {
+                    int startIdx = Math.Clamp(_cachedCursor, 0, _cachedPath.Count - 1);
+                    for (int i = startIdx; i < _cachedPath.Count; i++)
+                    {
+                        if (_cachedPath[i] != selfCell)
+                        {
+                            targetCell = _cachedPath[i];
+                            break;
+                        }
+                    }
+                }
+
+                if (targetCell == selfCell)
+                {
+                    return;
+                }
+
+                float now = _session.State.Time;
+                float expiresAt = now + durationSec;
+                PruneExpiredPenalties(now);
+
+                _cachedPlanFailed = false;
+                _cachedFailedSelfCell = -1;
+                _cachedFailedSelfComp = -1;
+                _cachedIsDirect = false;
+
+                for (int i = 0; i < _penalties.Count; i++)
+                {
+                    if (_penalties[i].Cell == targetCell)
+                    {
+                        _penalties[i] = (targetCell, MathF.Max(_penalties[i].ExpiresAt, expiresAt));
+                        _forceReplan = true;
+                        return;
+                    }
+                }
+
+                if (_penalties.Count >= MaxActivePenalties)
+                {
+                    _penalties.RemoveAt(0);
+                }
+                _penalties.Add((targetCell, expiresAt));
+                _forceReplan = true;
             }
         }
     }

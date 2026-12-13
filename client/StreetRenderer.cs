@@ -33,6 +33,8 @@ public partial class StreetRenderer : Node3D
         public ArrayMesh? Mesh;
         public Texture2D? BoundDeltaHeight;
         public Texture2D? BoundDeltaAlbedo;
+        public Texture? BoundBaseDem;
+        public bool HasBaseDem;
         public bool UniformsInitialized;
     }
 
@@ -284,6 +286,23 @@ public partial class StreetRenderer : Node3D
             {
                 t.Material.SetShaderParameter("delta_albedo_tex", daTex);
                 t.BoundDeltaAlbedo = daTex;
+            }
+            Texture? demTex = terrainRenderer.SionDemTex;
+            bool hasBaseDem = demTex is not null && terrainRenderer.SionDemGridRes > 1.5f && terrainRenderer.SionDemScaleSpan > 0f;
+            Texture effectiveDem = demTex ?? terrainRenderer.ZeroDemTex;
+            if (!ReferenceEquals(t.BoundBaseDem, effectiveDem) || t.HasBaseDem != hasBaseDem)
+            {
+                t.Material.SetShaderParameter("base_dem_tex", effectiveDem);
+                t.Material.SetShaderParameter("has_base_dem", hasBaseDem ? 1f : 0f);
+                if (hasBaseDem)
+                {
+                    t.Material.SetShaderParameter("dem_min_y", terrainRenderer.SionDemMinY);
+                    t.Material.SetShaderParameter("dem_scale_span", terrainRenderer.SionDemScaleSpan);
+                    t.Material.SetShaderParameter("dem_grid_res", terrainRenderer.SionDemGridRes);
+                    t.Material.SetShaderParameter("map_size", terrainRenderer.MapSizeMeters);
+                }
+                t.BoundBaseDem = effectiveDem;
+                t.HasBaseDem = hasBaseDem;
             }
 
             if (!t.Instance.Visible)

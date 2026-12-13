@@ -6,6 +6,7 @@ using System.Numerics;
 using RustToDust.ArenaBench;
 using RustToDust.ArenaBench.Submission;
 using RustToDust.ArenaBots;
+using RustToDust.ArenaBots.Brains;
 using RustToDust.ArenaBots.Brains.BehaviorTree;
 using RustToDust.ArenaBots.Brains.Goap;
 using RustToDust.ArenaBots.Brains.Utility;
@@ -52,6 +53,18 @@ namespace RustToDust.Tests
             }
             public bool IsPointBlocked(float x, float z, float padding = 0f) =>
                 BlockedPredicate is not null && BlockedPredicate(x, z, padding);
+            public bool TryGetRouteWaypoint(float goalX, float goalZ, out float wpX, out float wpZ)
+            {
+                wpX = 0f;
+                wpZ = 0f;
+                return false;
+            }
+            public bool TryGetRingWaypoint(out float wpX, out float wpZ)
+            {
+                wpX = 0f;
+                wpZ = 0f;
+                return false;
+            }
         }
 
         private sealed class SteadyLateralMoverBrain : IBotBrain

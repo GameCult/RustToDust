@@ -45,6 +45,7 @@ namespace RustToDust.Core
     [Union(21, typeof(FloodlightStateEvent))]
     [Union(22, typeof(ContenderRepairEvent))]
     [Union(23, typeof(DroneDestroyedEvent))]
+    [Union(24, typeof(SpectatorReinforcedEvent))]
     public interface ISimEvent
     {
     }
@@ -325,6 +326,8 @@ namespace RustToDust.Core
         [Key(9)] public float MaxCoreHp { get; set; }
         [Key(10)] public byte[] ArmorBytes { get; set; } = Array.Empty<byte>();
         [Key(11)] public List<MountedSlotDto> Mounted { get; set; } = new();
+        [Key(12)] public int SlotIndex { get; set; } = -1;
+        [Key(13)] public bool InPvs { get; set; } = true;
     }
 
     [MessagePackObject]
@@ -366,6 +369,8 @@ namespace RustToDust.Core
         [Key(18)] public byte[]? PersistentScars { get; set; }
         [Key(19)] public WeatherState? Weather { get; set; }
         [Key(20)] public byte[]? InitialDroneSwarmBlob { get; set; }
+        [Key(21)] public float FinalRingCenterX { get; set; }
+        [Key(22)] public float FinalRingCenterZ { get; set; }
     }
 
     [MessagePackObject]
@@ -449,7 +454,7 @@ namespace RustToDust.Core
     [MessagePackObject]
     public sealed class JoinReqMsg : ISchemaWireMessage
     {
-        public const string CurrentClientVersion = "rtd-12a";
+        public const string CurrentClientVersion = "rtd-13a";
 
         [Key(0)] public string Callsign { get; set; } = string.Empty;
         [Key(1)] public Guid ReconnectToken { get; set; }
@@ -705,5 +710,26 @@ namespace RustToDust.Core
         [Key(7)] public float ImpulseY { get; set; }
         [Key(8)] public float ImpulseZ { get; set; }
         [Key(9)] public uint ServerDroneSeq { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class SpectatorReinforcedEvent : ISimEvent
+    {
+        [Key(0)] public int SpectatorId { get; set; }
+        [Key(1)] public int SlotIndex { get; set; }
+        [Key(2)] public byte Tier { get; set; }
+        [Key(3)] public string ChassisId { get; set; } = string.Empty;
+        [Key(4)] public string[] ModuleIds { get; set; } = Array.Empty<string>();
+        [Key(5)] public float X { get; set; }
+        [Key(6)] public float Y { get; set; }
+        [Key(7)] public float Z { get; set; }
+        [Key(8)] public float Yaw { get; set; }
+        [Key(9)] public int TargetContenderId { get; set; } = -1;
+        [Key(10)] public List<MountedSlotDto> Mounted { get; set; } = new();
+        [Key(11)] public float VelX { get; set; }
+        [Key(12)] public float VelY { get; set; }
+        [Key(13)] public float VelZ { get; set; }
+        [Key(14)] public byte Stance { get; set; }
+        [Key(15)] public bool InPvs { get; set; } = true;
     }
 }

@@ -252,7 +252,7 @@ namespace RustToDust.Net
 
         public bool IsSpectatorVisible(int spectatorId)
         {
-            int idx = spectatorId >= 1000 ? spectatorId - 1000 : spectatorId;
+            int idx = _viewState.Spectators.ResolveSlotIndex(spectatorId);
             return idx >= 0 && idx < _spectatorVisible.Length && _spectatorVisible[idx];
         }
 
@@ -651,20 +651,12 @@ namespace RustToDust.Net
         public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha)
         {
             var list = _viewState.Spectators.Spectators;
-            SpectatorState? spec = null;
-            for (int i = 0; i < list.Count; i++)
-            {
-                if (list[i].Id == spectatorId)
-                {
-                    spec = list[i];
-                    break;
-                }
-            }
-            int idx = spectatorId >= 1000 ? spectatorId - 1000 : spectatorId;
-            if (spec is null || idx < 0 || idx >= _spectatorTimeline.Length)
+            int idx = _viewState.Spectators.ResolveSlotIndex(spectatorId);
+            if (idx < 0 || idx >= list.Count || idx >= _spectatorTimeline.Length)
             {
                 return (Vector3.Zero, Quaternion.Identity, Vector3.Zero);
             }
+            var spec = list[idx];
 
             var timeline = _spectatorTimeline[idx];
             if (timeline.Count == 0)
@@ -743,7 +735,7 @@ namespace RustToDust.Net
                 return false;
             }
 
-            int key = !isContender && id >= 1000 ? id - 1000 : id;
+            int key = isContender ? id : _viewState.Spectators.ResolveSlotIndex(id);
             var map = isContender ? _contenderWalkerTimelines : _spectatorWalkerTimelines;
             if (!map.TryGetValue(key, out var list) || list.Count == 0)
             {
@@ -1290,6 +1282,7 @@ namespace RustToDust.Net
             _lastKeepaliveUtcMs = _manualClockUtcMs >= 0
                 ? _manualClockUtcMs
                 : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _viewState.Spectators.SetReplicatedFinalCenter(dto.FinalRingCenterX, dto.FinalRingCenterZ);
             _viewState.Spectators.SetReplicatedSafeRadius(dto.SafeRadius);
             _viewState.OrbitalDrop.ApplyReplicatedWaveState(
                 dto.CurrentWaveIndex,
@@ -1381,22 +1374,33 @@ namespace RustToDust.Net
             for (int i = 0; i < dto.Spectators.Count; i++)
             {
                 var sd = dto.Spectators[i];
-                int sIdx = sd.Id >= 1000 ? sd.Id - 1000 : sd.Id;
+                int sIdx = sd.SlotIndex >= 0 ? sd.SlotIndex : _viewState.Spectators.ResolveSlotIndex(sd.Id);
                 if (sIdx < 0 || sIdx >= _viewState.Spectators.Spectators.Count) continue;
-                var s = _viewState.Spectators.Spectators[sIdx];
-                s.Stance = (SpectatorStance)sd.Stance;
-                s.X = sd.X; s.Y = sd.Y; s.Z = sd.Z; s.Yaw = sd.Yaw;
-                var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, sd.Yaw);
-                s.CurrRotX = q.X; s.CurrRotY = q.Y; s.CurrRotZ = q.Z; s.CurrRotW = q.W;
-                s.SnapPreviousPose();
                 var mounted = new List<(string, string, byte)>(sd.Mounted.Count);
-                for (int m = 0; m < sd.Mounted.Count; m++) mounted.Add((sd.Mounted[m].ModuleId, sd.Mounted[m].HardpointId, sd.Mounted[m].FireGroupMask));
-                if (Catalog.TryGetChassisSpecOrExemplar(sd.ChassisId, out var spec))
+                for (int m = 0; m < sd.Mounted.Count; m++)
                 {
-                    s.Grid.ApplyReplicatedLoadout(spec, sd.CoreHp, sd.MaxCoreHp, sd.ArmorBytes, mounted, null, id => Catalog.TryGetModule(id, out var ms) ? ms : null);
+                    mounted.Add((sd.Mounted[m].ModuleId, sd.Mounted[m].HardpointId, sd.Mounted[m].FireGroupMask));
                 }
-                _spectatorTimeline[sIdx].Clear();
-                _spectatorVisible[sIdx] = true;
+                ReplaceReplicatedSpectatorSlot(
+                    sIdx,
+                    sd.Id,
+                    (SpectatorTier)sd.Tier,
+                    sd.Stance,
+                    targetContenderId: -1,
+                    sd.ChassisId,
+                    sd.CoreHp,
+                    sd.MaxCoreHp,
+                    sd.ArmorBytes,
+                    mounted,
+                    sd.X,
+                    sd.Y,
+                    sd.Z,
+                    sd.Yaw,
+                    velX: 0f,
+                    velY: 0f,
+                    velZ: 0f,
+                    sd.InPvs,
+                    pushSpawnSample: false);
             }
 
             _contenderWalkerTimelines.Clear();
@@ -1743,7 +1747,8 @@ namespace RustToDust.Net
                 _predWalker,
                 ArenaSession.FixedDt,
                 injectEngineHeat: false,
-                _viewState.SionMap?.Streets);
+                _viewState.SionMap?.Streets,
+                _viewState.SionCity);
             if (_viewState.Terrain.IsHeightmapMode)
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
@@ -2550,7 +2555,7 @@ namespace RustToDust.Net
                         }
                         else if (hit.TargetKind == (byte)HitTargetKind.Spectator)
                         {
-                            int sIdx = hit.TargetId >= 1000 ? hit.TargetId - 1000 : hit.TargetId;
+                            int sIdx = _viewState.Spectators.ResolveSlotIndex(hit.TargetId);
                             if (sIdx >= 0 && sIdx < _viewState.Spectators.Spectators.Count)
                             {
                                 _viewState.Spectators.Spectators[sIdx].Grid.ApplyReplicatedDamage(
@@ -2729,7 +2734,7 @@ namespace RustToDust.Net
                         break;
                     case SpectatorDestroyedEvent sdet:
                     {
-                        int sIdx = sdet.SpectatorId >= 1000 ? sdet.SpectatorId - 1000 : sdet.SpectatorId;
+                        int sIdx = _viewState.Spectators.ResolveSlotIndex(sdet.SpectatorId);
                         if (sIdx >= 0 && sIdx < _viewState.Spectators.Spectators.Count)
                         {
                             var s = _viewState.Spectators.Spectators[sIdx];
@@ -2738,6 +2743,62 @@ namespace RustToDust.Net
                         if (sdet.KillerContenderId >= 0 && sdet.KillerContenderId < _viewState.Contenders.Count)
                         {
                             _viewState.Contenders[sdet.KillerContenderId].Kills = sdet.KillerKills;
+                        }
+                        break;
+                    }
+                    case SpectatorReinforcedEvent sre:
+                    {
+                        int sIdx = (uint)sre.SlotIndex < (uint)_viewState.Spectators.Spectators.Count
+                            ? sre.SlotIndex
+                            : _viewState.Spectators.ResolveSlotIndex(sre.SpectatorId);
+                        if (sIdx >= 0 && sIdx < _viewState.Spectators.Spectators.Count)
+                        {
+                            var mounted = new List<(string, string, byte)>(Math.Max(sre.Mounted.Count, sre.ModuleIds.Length));
+                            if (sre.Mounted.Count > 0)
+                            {
+                                for (int m = 0; m < sre.Mounted.Count; m++)
+                                {
+                                    mounted.Add((sre.Mounted[m].ModuleId, sre.Mounted[m].HardpointId, sre.Mounted[m].FireGroupMask));
+                                }
+                            }
+                            else if (sre.ModuleIds.Length > 0 && Catalog.TryGetChassisSpecOrExemplar(sre.ChassisId, out var fallbackSpec))
+                            {
+                                var usedHp = new HashSet<string>(StringComparer.Ordinal);
+                                for (int m = 0; m < sre.ModuleIds.Length; m++)
+                                {
+                                    string modId = sre.ModuleIds[m];
+                                    if (!Catalog.TryGetModule(modId, out var modSpec)) continue;
+                                    for (int h = 0; h < fallbackSpec.Hardpoints.Length; h++)
+                                    {
+                                        var hp = fallbackSpec.Hardpoints[h];
+                                        if (ChassisGrid.CanFit(hp, modSpec) && usedHp.Add(hp.Id))
+                                        {
+                                            mounted.Add((modId, hp.Id, 1));
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            ReplaceReplicatedSpectatorSlot(
+                                sIdx,
+                                sre.SpectatorId,
+                                (SpectatorTier)sre.Tier,
+                                sre.Stance,
+                                sre.TargetContenderId,
+                                sre.ChassisId,
+                                coreHp: -1f,
+                                maxCoreHp: -1f,
+                                ReadOnlySpan<byte>.Empty,
+                                mounted,
+                                sre.X,
+                                sre.Y,
+                                sre.Z,
+                                sre.Yaw,
+                                sre.VelX,
+                                sre.VelY,
+                                sre.VelZ,
+                                sre.InPvs,
+                                pushSpawnSample: true);
                         }
                         break;
                     }
@@ -2877,11 +2938,12 @@ namespace RustToDust.Net
             }
             else if (!sync.IsContender)
             {
-                int sIdx = sync.EntityId >= 1000 ? sync.EntityId - 1000 : sync.EntityId;
+                int sIdx = _viewState.Spectators.ResolveSlotIndex(sync.EntityId);
                 if (sIdx >= 0 && sIdx < _viewState.Spectators.Spectators.Count)
                 {
                     var s = _viewState.Spectators.Spectators[sIdx];
                     s.X = sync.PosX; s.Y = sync.PosY; s.Z = sync.PosZ; s.Yaw = sync.Yaw;
+                    s.TargetHoverAltY = s.Grid.Spec.IsVtol ? (s.Y - s.Grid.Spec.HalfHeight) : 0f;
                     var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, sync.Yaw);
                     s.CurrRotX = q.X; s.CurrRotY = q.Y; s.CurrRotZ = q.Z; s.CurrRotW = q.W;
                     s.SnapPreviousPose();
@@ -2891,6 +2953,106 @@ namespace RustToDust.Net
                     _spectatorWalkerTimelines.Remove(sIdx);
                     PushPoseSample(_spectatorTimeline[sIdx], _latestServerSimTime, new Vector3(s.X, s.Y, s.Z), q, Vector3.Zero);
                 }
+            }
+        }
+
+        private void ReplaceReplicatedSpectatorSlot(
+            int slotIndex,
+            int spectatorId,
+            SpectatorTier tier,
+            byte stanceByte,
+            int targetContenderId,
+            string chassisId,
+            float coreHp,
+            float maxCoreHp,
+            ReadOnlySpan<byte> armorBytes,
+            IReadOnlyList<(string ModuleId, string HardpointId, byte FireGroupMask)> mounted,
+            float x,
+            float y,
+            float z,
+            float yaw,
+            float velX,
+            float velY,
+            float velZ,
+            bool inPvs,
+            bool pushSpawnSample)
+        {
+            var prev = _viewState.Spectators.Spectators[slotIndex];
+            if (!Catalog.TryGetChassisSpecOrExemplar(chassisId, out var spec))
+            {
+                spec = prev.Grid.Spec;
+            }
+            var grid = new ChassisGrid(spec);
+            float resolvedMaxCore = maxCoreHp > 0f ? maxCoreHp : grid.MaxCoreHp;
+            float resolvedCore = coreHp >= 0f ? coreHp : resolvedMaxCore;
+            if (armorBytes.IsEmpty)
+            {
+                int cellCount = spec.Width * spec.Height;
+                Span<byte> fullArmor = cellCount <= 256 ? stackalloc byte[cellCount] : new byte[cellCount];
+                fullArmor.Fill(byte.MaxValue);
+                grid.ApplyReplicatedLoadout(
+                    spec,
+                    resolvedCore,
+                    resolvedMaxCore,
+                    fullArmor,
+                    mounted,
+                    null,
+                    id => Catalog.TryGetModule(id, out var ms) ? ms : null);
+            }
+            else
+            {
+                grid.ApplyReplicatedLoadout(
+                    spec,
+                    resolvedCore,
+                    resolvedMaxCore,
+                    armorBytes,
+                    mounted,
+                    null,
+                    id => Catalog.TryGetModule(id, out var ms) ? ms : null);
+            }
+
+            var (radarSig, aimSpread, maxSpeed, prefRange) = SpectatorLoadouts.GetTierDefaults(tier, grid.Spec);
+            var fresh = new SpectatorState(
+                spectatorId,
+                tier,
+                grid,
+                prev.RingAngle,
+                prev.RingOffset,
+                radarSig,
+                aimSpread,
+                maxSpeed,
+                prefRange)
+            {
+                Stance = (SpectatorStance)stanceByte,
+                TargetContenderId = targetContenderId >= 0 ? targetContenderId : null,
+                X = x,
+                Y = y,
+                Z = z,
+                Yaw = yaw,
+                VelX = velX,
+                VelY = velY,
+                VelZ = velZ,
+                TargetHoverAltY = grid.Spec.IsVtol ? (y - grid.Spec.HalfHeight) : 0f
+            };
+            var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
+            fresh.CurrRotX = q.X;
+            fresh.CurrRotY = q.Y;
+            fresh.CurrRotZ = q.Z;
+            fresh.CurrRotW = q.W;
+            fresh.SnapPreviousPose();
+
+            _viewState.Spectators.ApplyReplicatedSlotReplacement(slotIndex, fresh);
+            _spectatorTimeline[slotIndex].Clear();
+            _spectatorWalkerTimelines.Remove(slotIndex);
+            _spectatorVisible[slotIndex] = inPvs;
+            if (inPvs && pushSpawnSample)
+            {
+                PushPoseSample(
+                    _spectatorTimeline[slotIndex],
+                    _latestServerSimTime,
+                    new Vector3(x, y, z),
+                    q,
+                    new Vector3(velX, velY, velZ));
             }
         }
 

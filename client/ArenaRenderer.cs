@@ -138,6 +138,8 @@ public partial class ArenaRenderer : Node3D
     private MatchState? _activeConsumeState;
     private readonly HashSet<int> _seenActiveDropIds = new();
     private readonly List<int> _staleDropIds = new();
+    private readonly HashSet<int> _seenActiveSpectatorIds = new();
+    private readonly List<int> _staleSpectatorIds = new();
 
     private ShaderMaterial _safeRingMat = null!;
     private StandardMaterial3D _coverMat = null!;
@@ -155,6 +157,8 @@ public partial class ArenaRenderer : Node3D
     private uint _cityDebrisRng = 0x7A319D5Bu;
     private MatchState? _builtForState;
     private float _lastSafeRingRadius = -1f;
+    private float _lastSafeRingCenterX;
+    private float _lastSafeRingCenterZ;
     private SpotLight3D _playerHeadlight = null!;
     private float _nightFactor;
 
@@ -421,7 +425,7 @@ public partial class ArenaRenderer : Node3D
         Vector3 camPos = hasCam ? cam!.GlobalPosition : Vector3.Zero;
 
         _partPool.BeginFrame(hasCam ? cam : null);
-        UpdateSafeCircleRing(state.Terrain, state.Spectators.SafeRadius);
+        UpdateSafeCircleRing(state.Terrain, state.Spectators.SafeCenterX, state.Spectators.SafeCenterZ, state.Spectators.SafeRadius);
         SyncContenders(session, dt, alpha, hasCam, camPos);
         SyncSpectators(session, elapsedSeconds, dt, alpha, hasCam, camPos);
         SyncGroundDrops(state, elapsedSeconds, hasCam, camPos);
@@ -1121,6 +1125,8 @@ public partial class ArenaRenderer : Node3D
         }
         _contenderVisuals.Clear();
         _spectatorVisuals.Clear();
+        _seenActiveSpectatorIds.Clear();
+        _staleSpectatorIds.Clear();
         foreach (var kv in _dropVisuals)
         {
             if (kv.Value.ChassisVisual is { } cv && GodotObject.IsInstanceValid(cv.Root))
@@ -1132,6 +1138,8 @@ public partial class ArenaRenderer : Node3D
         _seenActiveDropIds.Clear();
         _staleDropIds.Clear();
         _lastSafeRingRadius = -1f;
+        _lastSafeRingCenterX = 0f;
+        _lastSafeRingCenterZ = 0f;
         ClearFallingTrees();
     }
 
@@ -1150,13 +1158,18 @@ public partial class ArenaRenderer : Node3D
         }
     }
 
-    private void UpdateSafeCircleRing(TerrainField terrain, float safeRadius)
+    private void UpdateSafeCircleRing(TerrainField terrain, float centerX, float centerZ, float safeRadius)
     {
-        if (_lastSafeRingRadius >= 0f && MathF.Abs(safeRadius - _lastSafeRingRadius) < 0.15f)
+        if (_lastSafeRingRadius >= 0f &&
+            MathF.Abs(safeRadius - _lastSafeRingRadius) < 0.15f &&
+            MathF.Abs(centerX - _lastSafeRingCenterX) < 0.15f &&
+            MathF.Abs(centerZ - _lastSafeRingCenterZ) < 0.15f)
         {
             return;
         }
         _lastSafeRingRadius = safeRadius;
+        _lastSafeRingCenterX = centerX;
+        _lastSafeRingCenterZ = centerZ;
 
         _safeRingImm.ClearSurfaces();
         _safeRingImm.SurfaceBegin(Mesh.PrimitiveType.Triangles);
@@ -1174,8 +1187,8 @@ public partial class ArenaRenderer : Node3D
             float c0 = MathF.Cos(a0), s0 = MathF.Sin(a0);
             float c1 = MathF.Cos(a1), s1 = MathF.Sin(a1);
 
-            float x0 = c0 * safeRadius, z0 = s0 * safeRadius;
-            float x1 = c1 * safeRadius, z1 = s1 * safeRadius;
+            float x0 = centerX + c0 * safeRadius, z0 = centerZ + s0 * safeRadius;
+            float x1 = centerX + c1 * safeRadius, z1 = centerZ + s1 * safeRadius;
             float y0 = terrain.SampleHeight(x0, z0);
             float y1 = terrain.SampleHeight(x1, z1);
 
@@ -1325,6 +1338,32 @@ public partial class ArenaRenderer : Node3D
     private void SyncSpectators(IClientArenaSession session, float elapsedSeconds, float dt, float alpha, bool hasCam, Vector3 camPos)
     {
         var specs = session.ViewState.Spectators.Spectators;
+
+        if (_spectatorVisuals.Count > 0)
+        {
+            _seenActiveSpectatorIds.Clear();
+            for (int i = 0; i < specs.Count; i++)
+            {
+                _seenActiveSpectatorIds.Add(specs[i].Id);
+            }
+            _staleSpectatorIds.Clear();
+            foreach (var kv in _spectatorVisuals)
+            {
+                if (!_seenActiveSpectatorIds.Contains(kv.Key))
+                {
+                    _staleSpectatorIds.Add(kv.Key);
+                }
+            }
+            for (int i = 0; i < _staleSpectatorIds.Count; i++)
+            {
+                int staleId = _staleSpectatorIds[i];
+                if (_spectatorVisuals.Remove(staleId, out var staleVis) &&
+                    GodotObject.IsInstanceValid(staleVis.Visual.Root))
+                {
+                    staleVis.Visual.Root.QueueFree();
+                }
+            }
+        }
 
         for (int i = 0; i < specs.Count; i++)
         {

@@ -3,6 +3,12 @@ render_mode cull_back, depth_draw_opaque;
 
 uniform sampler2D delta_height_tex : filter_linear, repeat_disable;
 uniform sampler2D delta_albedo_tex : source_color, filter_linear, repeat_disable;
+uniform sampler2D base_dem_tex : filter_linear, repeat_disable;
+uniform float dem_min_y = 0.0;
+uniform float dem_scale_span = 0.0;
+uniform float dem_grid_res = 1.0;
+uniform float map_size = 3072.0;
+uniform float has_base_dem = 0.0;
 uniform float tile_origin_x = 0.0;
 uniform float tile_origin_z = 0.0;
 uniform float tile_size = 192.0;
@@ -51,6 +57,14 @@ float vnoise2(vec2 p) {
 vec2 to_baked_uv(vec2 world_xz) {
 	vec2 tile_uv = clamp((world_xz - vec2(tile_origin_x, tile_origin_z)) / tile_size, vec2(0.0), vec2(1.0));
 	return (tile_uv * inner_span + gutter_center) / tex_size;
+}
+
+float sample_base_dem(vec2 world_xz) {
+	float half_arena = map_size * 0.5;
+	vec2 clamped = clamp(world_xz, vec2(-half_arena), vec2(half_arena));
+	float max_idx = max(1.0, dem_grid_res - 1.0);
+	vec2 dem_uv = ((clamped + half_arena) / map_size * max_idx + 0.5) / dem_grid_res;
+	return dem_min_y + textureLod(base_dem_tex, dem_uv, 0.0).r * dem_scale_span;
 }
 
 // Reconstruct world-space normal from OpenGL tangent-space normal (nx, ny) sampled via BC5 RgtcRg
@@ -120,9 +134,24 @@ void vertex() {
 
 	if (v_surf != 7) {
 		float delta_h = textureLod(delta_height_tex, v_uv_baked, 0.0).r;
-		if (abs(delta_h) > 0.005) {
+		if (delta_h < -0.005) {
 			VERTEX.y += delta_h;
 			wp.y += delta_h;
+		} else if (delta_h > 0.005) {
+			if (has_base_dem > 0.5) {
+				float base_h = sample_base_dem(wp.xz);
+				float cur_h = base_h + delta_h;
+				float road_offset = clamp(wp.y - base_h, 0.0, 0.25);
+				float target_y = max(wp.y, cur_h + road_offset);
+				float lift = target_y - wp.y;
+				if (lift > 0.005) {
+					VERTEX.y += lift;
+					wp.y += lift;
+				}
+			} else {
+				VERTEX.y += delta_h;
+				wp.y += delta_h;
+			}
 		}
 	}
 	v_world_pos = wp;

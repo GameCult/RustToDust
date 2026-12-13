@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using RustToDust.Core.Navigation;
 
 namespace RustToDust.Core
 {
@@ -169,6 +170,8 @@ namespace RustToDust.Core
         private readonly bool[] _contenderPresent = new bool[MatchState.ContenderCount];
         private PlayerContactMemory[] _spectatorContacts;
         private bool[] _spectatorPresent;
+        private readonly Dictionary<int, int> _spectatorSlotById = new();
+        private int _nextSpectatorSlot;
 
         public ObserverDetectionState(int spectatorCapacity = SpectatorRing.DefaultSpectatorCount)
         {
@@ -182,9 +185,6 @@ namespace RustToDust.Core
         public int DetectedByCount { get; set; }
         public int ContenderCapacity => _contenderContacts.Length;
         public int SpectatorCapacity => _spectatorContacts.Length;
-
-        public static int SpectatorIndexFromId(int spectatorId) =>
-            spectatorId >= 1000 ? spectatorId - 1000 : spectatorId;
 
         public void EnsureSpectatorCapacity(int minCount)
         {
@@ -218,10 +218,10 @@ namespace RustToDust.Core
 
         public ref PlayerContactMemory GetOrCreateSpectatorContactRef(int spectatorId)
         {
-            int idx = SpectatorIndexFromId(spectatorId);
-            if (idx < 0)
+            if (!_spectatorSlotById.TryGetValue(spectatorId, out int idx))
             {
-                throw new ArgumentOutOfRangeException(nameof(spectatorId));
+                idx = _nextSpectatorSlot++;
+                _spectatorSlotById[spectatorId] = idx;
             }
             if (idx >= _spectatorContacts.Length)
             {
@@ -248,21 +248,11 @@ namespace RustToDust.Core
 
         public bool TryGetSpectatorContact(int spectatorId, out PlayerContactMemory mem)
         {
-            int idx = SpectatorIndexFromId(spectatorId);
-            if ((uint)idx < (uint)_spectatorContacts.Length && _spectatorPresent[idx])
+            if (_spectatorSlotById.TryGetValue(spectatorId, out int idx) &&
+                (uint)idx < (uint)_spectatorContacts.Length &&
+                _spectatorPresent[idx])
             {
                 mem = _spectatorContacts[idx];
-                return true;
-            }
-            mem = PlayerContactMemory.Empty;
-            return false;
-        }
-
-        public bool TryGetSpectatorContactByIndex(int spectatorIndex, out PlayerContactMemory mem)
-        {
-            if ((uint)spectatorIndex < (uint)_spectatorContacts.Length && _spectatorPresent[spectatorIndex])
-            {
-                mem = _spectatorContacts[spectatorIndex];
                 return true;
             }
             mem = PlayerContactMemory.Empty;
@@ -281,10 +271,10 @@ namespace RustToDust.Core
 
         public void SetSpectatorContact(int spectatorId, in PlayerContactMemory mem)
         {
-            int idx = SpectatorIndexFromId(spectatorId);
-            if (idx < 0)
+            if (!_spectatorSlotById.TryGetValue(spectatorId, out int idx))
             {
-                return;
+                idx = _nextSpectatorSlot++;
+                _spectatorSlotById[spectatorId] = idx;
             }
             if (idx >= _spectatorContacts.Length)
             {
@@ -305,8 +295,8 @@ namespace RustToDust.Core
 
         public void RemoveSpectatorContact(int spectatorId)
         {
-            int idx = SpectatorIndexFromId(spectatorId);
-            if ((uint)idx < (uint)_spectatorContacts.Length)
+            if (_spectatorSlotById.TryGetValue(spectatorId, out int idx) &&
+                (uint)idx < (uint)_spectatorContacts.Length)
             {
                 _spectatorPresent[idx] = false;
                 _spectatorContacts[idx] = PlayerContactMemory.Empty;
@@ -321,6 +311,8 @@ namespace RustToDust.Core
 
         public void ClearSpectatorContacts()
         {
+            _spectatorSlotById.Clear();
+            _nextSpectatorSlot = 0;
             Array.Clear(_spectatorPresent);
             Array.Fill(_spectatorContacts, PlayerContactMemory.Empty);
         }
@@ -685,7 +677,8 @@ namespace RustToDust.Core
             byte squadSize = 1,
             ArenaScarLedgerSnapshot? initialScars = null,
             bool enableCameraDrones = true,
-            int cameraDroneCount = CameraDroneSwarm.DefaultDroneCount)
+            int cameraDroneCount = CameraDroneSwarm.DefaultDroneCount,
+            SionMapData? sionMapOverride = null)
         {
             Seed = seed;
             MapKind = mapKind;
@@ -700,7 +693,7 @@ namespace RustToDust.Core
             List<GearDropTarget> lootTargets;
             if (mapKind == ArenaMapKind.Sion)
             {
-                SionMap = SionMapLoader.Load();
+                SionMap = sionMapOverride ?? SionMapLoader.Load();
                 if (SionMap.CityCatalog is not null)
                 {
                     SionCity = new SionCityDestructionState(SionMap.CityCatalog);
@@ -719,13 +712,20 @@ namespace RustToDust.Core
                     SionMap.Metadata.MinY,
                     SionMap.Metadata.MaxY,
                     (ulong)seed);
-                if (SionMap.Tracks.Count > 0)
+                if (SionMap.Tracks.Count > 0 || SionMap.Crossings.Count > 0)
                 {
-                    Terrain.InitializeStaticBrushes(SionMap.Tracks.Brushes);
+                    var staticBrushes = new List<TerrainBrush>(SionMap.Tracks.Count + SionMap.Crossings.Count);
+                    staticBrushes.AddRange(SionMap.Tracks.Brushes);
+                    staticBrushes.AddRange(SionMap.Crossings.Brushes);
+                    Terrain.InitializeStaticBrushes(staticBrushes);
                 }
                 SionFloodlights = new SionFloodlightDestructionState(
                     SionFloodlightCatalog.CreateSionDefault(Terrain, SionMap.Streets));
                 ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
+                ArenaCoverBoxes = Array.Empty<ArenaBoxSpec>();
+                Occupancy = StaticOccupancy.BuildOrSharePristine(this);
+                Nav = new NavField(this, buildRingField: false);
+                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed, Nav);
                 if (initialScars is not null)
                 {
                     ApplyPersistentScars(initialScars);
@@ -735,8 +735,10 @@ namespace RustToDust.Core
                     SpectatorRing.DefaultSpectatorCount,
                     initialRadius: SionInitialSafeRadius,
                     minRadius: SionMinSafeRadius,
-                    arenaHalfExtent: Terrain.MapHalfExtent);
-                ArenaCoverBoxes = Array.Empty<ArenaBoxSpec>();
+                    arenaHalfExtent: Terrain.MapHalfExtent,
+                    finalCenterX: finalCenterX,
+                    finalCenterZ: finalCenterZ);
+                Nav.InitializeRingField(this);
                 ArenaBoundaryBoxes = BuildBoundaryBoxes(
                     Terrain.MapHalfExtent + 4f,
                     SionMap.Metadata.MinY - 12f,
@@ -749,15 +751,22 @@ namespace RustToDust.Core
             }
             else
             {
-                Spectators = new SpectatorRing(seed + 101);
                 var rawCover = BuildCoverBoxes();
                 Terrain = TerrainField.Generate((ulong)seed, rawCover);
                 ScarLedger = new ArenaScarLedger($"desert:{seed}");
+                ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
+                Occupancy = StaticOccupancy.BuildOrSharePristine(this);
+                Nav = new NavField(this, buildRingField: false);
+                var (finalCenterX, finalCenterZ) = RingCentrePicker.Pick(this, seed, Nav);
                 if (initialScars is not null)
                 {
                     ApplyPersistentScars(initialScars);
                 }
-                ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
+                Spectators = new SpectatorRing(
+                    seed + 101,
+                    finalCenterX: finalCenterX,
+                    finalCenterZ: finalCenterZ);
+                Nav.InitializeRingField(this);
                 ArenaBoundaryBoxes = BuildBoundaryBoxes(ArenaHalfExtent, -48f, 72f);
                 SpawnContenders();
                 AssignDefaultSquadIds();
@@ -933,6 +942,21 @@ namespace RustToDust.Core
             SionCity?.ApplyScarEntries(ScarLedger.Buildings.Values);
             SionTrees?.ApplyScarEntries(ScarLedger.Trees.Values);
             SionFloodlights?.ApplyScarEntries(ScarLedger.Floodlights.Values);
+            if (Nav is not null)
+            {
+                var terrainScars = ScarLedger.Terrain;
+                for (int i = 0; i < terrainScars.Count; i++)
+                {
+                    var s = terrainScars[i];
+                    var kind = (TerrainStampKind)s.Kind;
+                    if (kind == TerrainStampKind.Crater ||
+                        kind == TerrainStampKind.Rubble ||
+                        kind == TerrainStampKind.RubbleTalus)
+                    {
+                        Nav.MarkDirty(s.X, s.Z, s.Radius + NavField.CellSizeMeters);
+                    }
+                }
+            }
         }
 
         public bool ApplyBuildingFracture(ushort buildingId, ulong collapsedMask, ulong damagedMask, bool recordInLedger = true)
@@ -1002,6 +1026,7 @@ namespace RustToDust.Core
             {
                 case TerrainStampKind.Crater:
                     Terrain.StampCrater(stamp.X, stamp.Z, stamp.Radius, stamp.Depth);
+                    Nav?.MarkDirty(stamp.X, stamp.Z, stamp.Radius + 8f);
                     break;
                 case TerrainStampKind.Scorch:
                     Terrain.StampScorch(stamp.X, stamp.Z, stamp.Radius);
@@ -1011,9 +1036,11 @@ namespace RustToDust.Core
                     return;
                 case TerrainStampKind.Rubble:
                     Terrain.StampRubble(stamp.X, stamp.Z, stamp.Radius, stamp.Depth, stamp.Yaw);
+                    Nav?.MarkDirty(stamp.X, stamp.Z, stamp.Radius + 8f);
                     break;
                 case TerrainStampKind.RubbleTalus:
                     Terrain.StampRubbleTalus(stamp.X, stamp.Z, stamp.Radius, stamp.Depth, stamp.Yaw);
+                    Nav?.MarkDirty(stamp.X, stamp.Z, stamp.Radius + 8f);
                     break;
             }
             if (recordInLedger)
@@ -1029,12 +1056,17 @@ namespace RustToDust.Core
             SionTrees?.RepairAll();
             SionFloodlights?.RepairAll();
             ScarLedger.Clear();
+            Occupancy.Refresh(this);
+            Nav?.MarkAllDirty();
+            Nav?.Refresh(this, int.MaxValue);
         }
 
         public bool IsSolidBuildingAtXz(float x, float z, float padding = 0f) =>
             SionCity is not null
                 ? SionCity.IsSolidBuildingAtXz(x, z, padding)
                 : (SionMap is not null && SionMap.IsInsideAnyBuildingXz(x, z, padding));
+        public StaticOccupancy Occupancy { get; }
+        public NavField Nav { get; }
         public SpectatorRing Spectators { get; }
         public CameraDroneSwarm? CameraDrones { get; }
         public List<GroundDrop> GroundDrops { get; } = new();
@@ -2621,7 +2653,8 @@ namespace RustToDust.Core
             float pad,
             float minNy,
             float maxSearchRadius = 240f,
-            bool avoidContenders = false)
+            bool avoidContenders = false,
+            bool requireGiantComponent = true)
         {
             float maxB = Terrain.MapHalfExtent - 28f;
             float baseX = Math.Clamp(targetX, -maxB, maxB);
@@ -2630,6 +2663,14 @@ namespace RustToDust.Core
             bool IsValid(float cx, float cz)
             {
                 if (MathF.Abs(cx) > maxB || MathF.Abs(cz) > maxB)
+                {
+                    return false;
+                }
+                if (!Core.Navigation.GroundTraversal.IsOpen(this, cx, cz))
+                {
+                    return false;
+                }
+                if (requireGiantComponent && Nav is not null && !Nav.IsInGiantComponent(Nav.WorldToCellIndex(cx, cz), MobilityKind.Wheeled))
                 {
                     return false;
                 }
@@ -2675,10 +2716,30 @@ namespace RustToDust.Core
                 }
             }
 
-            // Fallback without minNy slope filter if tightly boxed in
+            // Fallback without minNy slope filter if tightly boxed in (keep giant-component filter first)
             if (minNy > 0f)
             {
-                return FindClearSionPoint(baseX, baseZ, pad, minNy: 0f, maxSearchRadius: maxSearchRadius + 160f, avoidContenders: false);
+                return FindClearSionPoint(
+                    baseX,
+                    baseZ,
+                    pad,
+                    minNy: 0f,
+                    maxSearchRadius: maxSearchRadius + 160f,
+                    avoidContenders: false,
+                    requireGiantComponent: requireGiantComponent);
+            }
+
+            // Last-resort fallback: relax giant component only if zero giant cells exist in expanded ring
+            if (requireGiantComponent)
+            {
+                return FindClearSionPoint(
+                    baseX,
+                    baseZ,
+                    pad,
+                    minNy: 0f,
+                    maxSearchRadius: maxSearchRadius,
+                    avoidContenders: false,
+                    requireGiantComponent: false);
             }
 
             return (baseX, baseZ);

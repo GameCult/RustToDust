@@ -778,7 +778,7 @@ namespace RustToDust.ArenaBench.Submission
         MapSelection Map = MapSelection.Both,
         bool WithDrop = false,
         int Mirrors = 2,
-        float MaxSeconds = 320f,
+        float MaxSeconds = BenchClock.MaxSeconds,
         int Threads = 0,
         double CpuBudgetMs = 0.25,
         string? OutputDir = null);

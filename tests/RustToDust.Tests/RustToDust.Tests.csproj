@@ -37,6 +37,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="Data\Cut33g2CalibrationEdges.csv" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\RustToDust.Core\RustToDust.Core.csproj" />
     <ProjectReference Include="..\..\src\RustToDust.Ymir\RustToDust.Ymir.csproj" />
     <ProjectReference Include="..\..\src\RustToDust.HbGpu\RustToDust.HbGpu.csproj" AdditionalProperties="HbGpuNativeConfiguration=$(YmirNativeConfiguration)" />

@@ -147,13 +147,13 @@ namespace RustToDust.Tests
                         ParentChampionId: slot.BotId,
                         Hypothesis: "Prep promotion to verify >12 active champion cohort cap");
 
-                    var synthMeta = new BenchmarkRunMetadata("eval", "ffa", "both", false, 2, 320f, 4, 1.0, 1.0, 0.25, true, "20261207_000000");
+                    var synthMeta = new BenchmarkRunMetadata("eval", "ffa", "both", false, 2, BenchClock.MaxSeconds, 4, 1.0, 1.0, 0.25, true, "20261207_000000");
                     var synthEntries = new[]
                     {
                         new LeaderboardEntry(1, cand.BotId, 1450.0, 80.0, 31.0, 3.0, 32, 32, 30, 60, 2.0, 1.1, 450, 1.5, 200, 0.01, 0.03, "desert:1#0", "OK", false, ConservativeScore: 22.0),
                         new LeaderboardEntry(2, slot.BotId, 1210.0, 80.0, 25.0, 3.0, 32, 32, 15, 40, 3.5, 0.6, 300, 1.0, 160, 0.01, 0.03, "desert:2#0", "OK", false, ConservativeScore: 16.0)
                     };
-                    var synthRun = new BenchmarkRunResult(synthMeta, synthEntries, Array.Empty<MatchFixtureResult>(), Array.Empty<string>(), null);
+                    var synthRun = new BenchmarkRunResult(synthMeta, synthEntries, MakeCompletedSyntheticFixtures(16, 16), Array.Empty<string>(), null);
 
                     // Intentionally use different IncumbentConservativeScore (16.0) vs starter incumbent (Mu=25, Sigma=8.333 -> Cons=0.0)
                     bool promoted = store.TryPromote(cand, synthRun, BenchmarkSuite.Eval, strictCpu: true, minLift: 0.5, evalRunId: $"synth_{slotKey}", out _);
@@ -392,13 +392,13 @@ namespace RustToDust.Tests
                     StrategyId: BotStrategyId.FlankAmbush,
                     ConfigJson: BrainArchitectureRegistry.SerializeConfig(promotedCfg));
                 var synthRun = new BenchmarkRunResult(
-                    new BenchmarkRunMetadata("eval", "ffa", "both", false, 2, 320f, 4, 1.0, 1.0, 0.25, true, "20261207_000000"),
+                    new BenchmarkRunMetadata("eval", "ffa", "both", false, 2, BenchClock.MaxSeconds, 4, 1.0, 1.0, 0.25, true, "20261207_000000"),
                     new[]
                     {
                         new LeaderboardEntry(1, cand.BotId, 1610.0, 90.0, 32.0, 2.0, 32, 32, 30, 60, 2.0, 1.0, 450, 1.5, 200, 0.01, 0.03, "desert:1#0", "OK", false, ConservativeScore: 26.0),
                         new LeaderboardEntry(2, goapSlot.BotId, 1200.0, 90.0, 25.0, 2.0, 32, 32, 15, 45, 3.5, 0.6, 300, 1.0, 170, 0.01, 0.03, "desert:2#0", "OK", false, ConservativeScore: 19.0)
                     },
-                    Array.Empty<MatchFixtureResult>(),
+                    MakeCompletedSyntheticFixtures(16, 16),
                     Array.Empty<string>(),
                     null);
                 Assert.True(store.TryPromote(cand, synthRun, BenchmarkSuite.Eval, strictCpu: true, minLift: 0.5, evalRunId: "eval_export_01", out _));
@@ -798,7 +798,7 @@ namespace RustToDust.Tests
                     Hypothesis: "Challenger defeated by strong starter incumbent on held-out Eval");
 
                 // 1. Non-Eval (Dev) rejection MUST NOT overwrite incumbent rating
-                var devMeta = new BenchmarkRunMetadata("dev", "ffa", "both", false, 2, 320f, 4, 1.0, 1.0, 0.25, true, "20261208_000001");
+                var devMeta = new BenchmarkRunMetadata("dev", "ffa", "both", false, 2, BenchClock.MaxSeconds, 4, 1.0, 1.0, 0.25, true, "20261208_000001");
                 var entries = new[]
                 {
                     new LeaderboardEntry(1, incumbentBefore.BotId, 1506.8, 70.0, 29.5, 2.0, 32, 32, 25, 65, 2.1, 1.2, 460, 1.8, 190, 0.01, 0.03, "desert:1#0", "OK", false, ConservativeScore: 23.5),
@@ -809,8 +809,8 @@ namespace RustToDust.Tests
                 Assert.Equal(1200.0, store.LoadRoster().Champions["utility__thermal_brawler"].Elo, precision: 6);
 
                 // 2. Full valid held-out Eval defense updates incumbent Elo/Cons/Mu/Sigma/EvalRunId without changing champion or history
-                var evalMeta = new BenchmarkRunMetadata("eval", "ffa", "both", false, 3, 320f, 4, 1.0, 1.0, 0.25, true, "20261208_000002");
-                var evalRun = new BenchmarkRunResult(evalMeta, entries, Array.Empty<MatchFixtureResult>(), Array.Empty<string>(), null);
+                var evalMeta = new BenchmarkRunMetadata("eval", "ffa", "both", false, 3, BenchClock.MaxSeconds, 4, 1.0, 1.0, 0.25, true, "20261208_000002");
+                var evalRun = new BenchmarkRunResult(evalMeta, entries, MakeCompletedSyntheticFixtures(16, 16), Array.Empty<string>(), null);
                 bool promoted = store.TryPromote(cand, evalRun, BenchmarkSuite.Eval, strictCpu: true, minLift: 0.5, evalRunId: "eval_defense_01", out var verdict);
                 Assert.False(promoted);
                 Assert.False(verdict.Promoted);
@@ -830,6 +830,35 @@ namespace RustToDust.Tests
             {
                 SafeDeleteDir(tempDir);
             }
+        }
+
+        private static MatchFixtureResult[] MakeCompletedSyntheticFixtures(int desertCount, int sionCount)
+        {
+            var list = new List<MatchFixtureResult>(desertCount + sionCount);
+            string[] slots = Enumerable.Repeat("v0_baseline", MatchState.ContenderCount).ToArray();
+            string[] squads = Enumerable.Repeat("v0_baseline", 4).ToArray();
+            int idx = 0;
+            for (int i = 0; i < desertCount; i++)
+            {
+                list.Add(new MatchFixtureResult(
+                    new MatchFixture(idx++, ArenaMapKind.Desert, 1000 + i, 1, false, slots, squads),
+                    DurationSec: 200f,
+                    EndReason: MatchEndReason.LastStanding,
+                    SlotResults: Array.Empty<SlotMatchResult>(),
+                    TeamPerformances: Array.Empty<RustToDust.ArenaBench.Rating.TeamPerformance>(),
+                    SquadRanks: new Dictionary<byte, int>()));
+            }
+            for (int i = 0; i < sionCount; i++)
+            {
+                list.Add(new MatchFixtureResult(
+                    new MatchFixture(idx++, ArenaMapKind.Sion, 2000 + i, 1, false, slots, squads),
+                    DurationSec: 200f,
+                    EndReason: MatchEndReason.LastStanding,
+                    SlotResults: Array.Empty<SlotMatchResult>(),
+                    TeamPerformances: Array.Empty<RustToDust.ArenaBench.Rating.TeamPerformance>(),
+                    SquadRanks: new Dictionary<byte, int>()));
+            }
+            return list.ToArray();
         }
 
         private static string CreateTempDir()

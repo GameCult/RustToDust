@@ -1322,6 +1322,8 @@ namespace RustToDust.Core
             _currentWaveIndex = waveIndex;
             var gearSpecs = BuildEscalatingWaveGear(waveIndex, _state.Seed);
             var gearTargets = new List<GearDropTarget>(gearSpecs.Count);
+            float ringCenterX = _state.Spectators.SafeCenterX;
+            float ringCenterZ = _state.Spectators.SafeCenterZ;
             float ringRadius = MathF.Max(65f, _state.Spectators.SafeRadius);
             (float minFrac, float maxFrac) = waveIndex switch
             {
@@ -1339,8 +1341,8 @@ namespace RustToDust.Core
                 }
                 float ang = (i / (float)Math.Max(1, gearSpecs.Count)) * MathF.Tau + waveIndex * 0.55f + (float)_state.Rng.NextDouble() * 0.25f;
                 float r = (minFrac + (maxFrac - minFrac) * (float)_state.Rng.NextDouble()) * ringRadius;
-                float rawX = MathF.Cos(ang) * r;
-                float rawZ = MathF.Sin(ang) * r;
+                float rawX = ringCenterX + MathF.Cos(ang) * r;
+                float rawZ = ringCenterZ + MathF.Sin(ang) * r;
                 var (cx, cz) = _state.FindClearDropPoint(rawX, rawZ, 3.5f);
                 gearTargets.Add(new GearDropTarget(
                     cx,
@@ -1404,8 +1406,8 @@ namespace RustToDust.Core
                 c.RespawnsRemaining = Math.Max(0, c.RespawnsRemaining - 1);
                 float ang = (i / (float)Math.Max(1, respawnQueue.Count)) * MathF.Tau + waveIndex * 0.9f;
                 float r = MathF.Min(safeR * 0.72f, MathF.Max(80f, safeR * 0.48f));
-                var (rx, rz) = _state.FindClearDropPoint(MathF.Cos(ang) * r, MathF.Sin(ang) * r, 4.0f);
-                float yaw = MathF.Atan2(-rx, -rz);
+                var (rx, rz) = _state.FindClearDropPoint(ringCenterX + MathF.Cos(ang) * r, ringCenterZ + MathF.Sin(ang) * r, 4.0f);
+                float yaw = MathF.Atan2(ringCenterX - rx, ringCenterZ - rz);
                 c.ResetForRedrop(Catalog.CreateStarterBuggy(), rx, 0f, rz, yaw);
                 LaunchContenderPod(c, waveIndex, rx, rz, yaw, surfaceQuery, isRespawn: true);
                 _state.NotifyContenderRespawned(c);

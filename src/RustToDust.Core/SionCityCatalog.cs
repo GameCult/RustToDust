@@ -541,6 +541,9 @@ namespace RustToDust.Core
             bool IsClosed,
             Rect2D[] InteriorCoreRects,
             Rect2D[] NeighborFallbackRects);
+        private readonly record struct InteriorTri2D(
+            float X0, float Z0, float X1, float Z1, float X2, float Z2,
+            float MinX, float MaxX, float MinZ, float MaxZ);
         private const int FootprintGridRes = 64;
         private readonly object _footprintLock = new();
         private List<ushort>[]? _footprintGrid;
@@ -549,6 +552,7 @@ namespace RustToDust.Core
         private float _fpGridInvCellX;
         private float _fpGridInvCellZ;
         private BuildingFootprint2D?[]? _buildingFootprints;
+        private InteriorTri2D[]?[]? _buildingInteriorTris;
 
         private SionCityCatalog(
             string sionDirectory,
@@ -1070,8 +1074,144 @@ namespace RustToDust.Core
                 _fpGridInvCellX = invX;
                 _fpGridInvCellZ = invZ;
                 Volatile.Write(ref _buildingFootprints, new BuildingFootprint2D?[_buildings.Length]);
+                Volatile.Write(ref _buildingInteriorTris, new InteriorTri2D[]?[_buildings.Length]);
                 Volatile.Write(ref _footprintGrid, grid);
             }
+        }
+
+        public static bool ShouldDeferPlinthToWalls(in CgaBuildingMeta b) =>
+            b.Name.StartsWith("Mur en pierres", StringComparison.OrdinalIgnoreCase) ||
+            (b.MicroZone == CgaMicroZone.Fortress && (b.BoundsMax.X - b.BoundsMin.X) > 40f);
+
+        internal static bool IsBuildingInteriorFillZone(
+            in CgaBuildingMeta b,
+            in CgaZoneMeta zm,
+            bool hasUpperStanding)
+        {
+            if (zm.IsOverpassDeck || zm.IsElevatedSpan)
+            {
+                return false;
+            }
+            return zm.Kind switch
+            {
+                CgaZoneKind.FloorSlab or CgaZoneKind.InteriorCore or CgaZoneKind.RoofSegment => true,
+                CgaZoneKind.Plinth => !ShouldDeferPlinthToWalls(in b) &&
+                    (zm.IsGroundAnchored || hasUpperStanding) &&
+                    (hasUpperStanding || zm.BoundsMax.Y > b.GroundY + 0.65f),
+                _ => false,
+            };
+        }
+
+        public bool IsPointInsideIntactBuildingFootprintOrInteriorXz(ushort buildingId, float x, float z, float padding = 0f)
+        {
+            if (buildingId >= _buildings.Length)
+            {
+                return false;
+            }
+
+            EnsureFootprintSpatialIndex();
+            var fp = GetOrBuildBuildingFootprint(buildingId);
+            float pad = MathF.Max(0f, padding);
+            float padSq = pad * pad;
+
+            if (fp.IsClosed)
+            {
+                if (IsPointInsidePolygonWinding(fp.Edges, x, z))
+                {
+                    return true;
+                }
+                if (pad > 0f && MinDistSqToEdges(fp.Edges, x, z) <= padSq)
+                {
+                    return true;
+                }
+                if (ContainsAnyRect(fp.InteriorCoreRects, x, z, pad))
+                {
+                    return true;
+                }
+                return false;
+            }
+
+            if (fp.Edges.Length > 0 && pad > 0f && MinDistSqToEdges(fp.Edges, x, z) <= padSq)
+            {
+                return true;
+            }
+            if (ContainsAnyRect(fp.InteriorCoreRects, x, z, pad))
+            {
+                return true;
+            }
+
+            var tris = GetOrBuildBuildingInteriorTris(buildingId);
+            for (int i = 0; i < tris.Length; i++)
+            {
+                ref readonly var t = ref tris[i];
+                if (x < t.MinX - pad || x > t.MaxX + pad ||
+                    z < t.MinZ - pad || z > t.MaxZ + pad)
+                {
+                    continue;
+                }
+                if (FloorSlabZoneGeometry.PointToTriDistanceSqXZ(
+                        x, z,
+                        new Vector2(t.X0, t.Z0),
+                        new Vector2(t.X1, t.Z1),
+                        new Vector2(t.X2, t.Z2)) <= padSq)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private InteriorTri2D[] GetOrBuildBuildingInteriorTris(ushort buildingId)
+        {
+            var cache = Volatile.Read(ref _buildingInteriorTris)!;
+            var existing = Volatile.Read(ref cache[buildingId]);
+            if (existing is not null)
+            {
+                return existing;
+            }
+
+            ref readonly var b = ref _buildings[buildingId];
+            InteriorTri2D[] built = Array.Empty<InteriorTri2D>();
+            if (TryGetTileGeometry(b.Tx, b.Tz, out var tile) && tile is not null && b.LocalSlot < tile.Buildings.Length)
+            {
+                ref readonly var bh = ref tile.Buildings[b.LocalSlot];
+                var list = new List<InteriorTri2D>(32);
+                var verts = tile.Vertices;
+                var indices = tile.Indices;
+                var slices = tile.Slices;
+                bool hasUpperStanding = b.ZoneCount > 1;
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    ref readonly var zm = ref _zones[b.FirstZoneIndex + z];
+                    if (!IsBuildingInteriorFillZone(in b, in zm, hasUpperStanding))
+                    {
+                        continue;
+                    }
+                    ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
+                    int triCount = sl.ColIndexCount / 3;
+                    for (int t = 0; t < triCount; t++)
+                    {
+                        int i0 = indices[sl.ColIndexOffset + t * 3];
+                        int i1 = indices[sl.ColIndexOffset + t * 3 + 1];
+                        int i2 = indices[sl.ColIndexOffset + t * 3 + 2];
+                        Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i0]);
+                        Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i1]);
+                        Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i2]);
+                        float minX = MathF.Min(p0.X, MathF.Min(p1.X, p2.X));
+                        float maxX = MathF.Max(p0.X, MathF.Max(p1.X, p2.X));
+                        float minZ = MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z));
+                        float maxZ = MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z));
+                        list.Add(new InteriorTri2D(p0.X, p0.Z, p1.X, p1.Z, p2.X, p2.Z, minX, maxX, minZ, maxZ));
+                    }
+                }
+                if (list.Count > 0)
+                {
+                    built = list.ToArray();
+                }
+            }
+
+            Volatile.Write(ref cache[buildingId], built);
+            return built;
         }
 
         private BuildingFootprint2D GetOrBuildBuildingFootprint(ushort buildingId)
@@ -2613,6 +2753,132 @@ namespace RustToDust.Core
             List<Vector3> outVerts,
             List<int> outIndices,
             SionCityDestructionState? destructionState = null)
+            => BuildTileCollisionMeshCore(tx, tz, getCollapsedMask, outVerts, outIndices, destructionState, interiorZonesOnly: false);
+
+        public void BuildTileBuildingInteriorMesh(
+            int tx,
+            int tz,
+            Func<ushort, ulong>? getCollapsedMask,
+            List<Vector3> outVerts,
+            List<int> outIndices,
+            SionCityDestructionState? destructionState = null)
+            => BuildTileCollisionMeshCore(tx, tz, getCollapsedMask, outVerts, outIndices, destructionState, interiorZonesOnly: true);
+
+        internal void BuildTileCollisionAndInteriorMeshes(
+            int tx,
+            int tz,
+            Func<ushort, ulong>? getCollapsedMask,
+            List<Vector3> outColVerts,
+            List<int> outColIndices,
+            List<int> outIntIndices,
+            SionCityDestructionState? destructionState = null,
+            List<int>? outPlinthIndices = null)
+        {
+            outColVerts.Clear();
+            outColIndices.Clear();
+            outIntIndices.Clear();
+            outPlinthIndices?.Clear();
+
+            if (!TryGetTileGeometry(tx, tz, out var tile) || tile is null)
+            {
+                return;
+            }
+
+            bool tileHasDecomposed = destructionState is not null && destructionState.HasDecomposedCellsInTile(tx, tz);
+            WallAssemblyRecipe? recipe = tileHasDecomposed ? WallAssemblyRecipe.LoadValereOrThrow() : null;
+
+            var bldgs = tile.Buildings;
+            var slices = tile.Slices;
+            var verts = tile.Vertices;
+            var indices = tile.Indices;
+
+            for (int b = 0; b < bldgs.Length; b++)
+            {
+                ref readonly var bh = ref bldgs[b];
+                ref readonly var bm = ref _buildings[bh.BuildingId];
+                ulong collapsed = getCollapsedMask is not null ? getCollapsedMask(bh.BuildingId) : 0UL;
+                ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
+                bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
+                bool bldgHasDecomposed = tileHasDecomposed && destructionState!.HasBuildingDecomposedCells(bh.BuildingId);
+
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    if ((collapsed & (1UL << z)) != 0)
+                    {
+                        continue;
+                    }
+
+                    ref readonly var zm = ref _zones[bm.FirstZoneIndex + z];
+                    bool isInterior = IsBuildingInteriorFillZone(in bm, in zm, hasUpperStanding);
+                    List<int>? intTarget = isInterior
+                        ? (zm.Kind == CgaZoneKind.Plinth && outPlinthIndices is not null ? outPlinthIndices : outIntIndices)
+                        : null;
+                    ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
+
+                    if (bldgHasDecomposed &&
+                        destructionState!.HasZoneDecomposedCells(bh.BuildingId, (byte)z))
+                    {
+                        if (zm.Kind == CgaZoneKind.FloorSlab)
+                        {
+                            int startColI = outColIndices.Count;
+                            BuildDecomposedFloorSlabCollisionMesh(
+                                this,
+                                bh.BuildingId,
+                                (byte)z,
+                                in zm,
+                                destructionState,
+                                outColVerts,
+                                outColIndices);
+                            if (intTarget is not null)
+                            {
+                                for (int ii = startColI; ii < outColIndices.Count; ii++)
+                                {
+                                    intTarget.Add(outColIndices[ii]);
+                                }
+                            }
+                            continue;
+                        }
+                        if (TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
+                        {
+                            BuildDecomposedZoneCollisionMesh(
+                                this,
+                                tile,
+                                in bh,
+                                in sl,
+                                bh.BuildingId,
+                                (byte)z,
+                                zoneData,
+                                recipe!,
+                                destructionState,
+                                outColVerts,
+                                outColIndices);
+                            continue;
+                        }
+                    }
+
+                    int baseColV = outColVerts.Count;
+                    for (int vi = 0; vi < sl.ColVertCount; vi++)
+                    {
+                        outColVerts.Add(tile.DecodePosition(in bh, in verts[sl.ColVertOffset + vi]));
+                    }
+                    for (int ii = 0; ii < sl.ColIndexCount; ii++)
+                    {
+                        int vIdx = baseColV + indices[sl.ColIndexOffset + ii];
+                        outColIndices.Add(vIdx);
+                        intTarget?.Add(vIdx);
+                    }
+                }
+            }
+        }
+
+        private void BuildTileCollisionMeshCore(
+            int tx,
+            int tz,
+            Func<ushort, ulong>? getCollapsedMask,
+            List<Vector3> outVerts,
+            List<int> outIndices,
+            SionCityDestructionState? destructionState,
+            bool interiorZonesOnly)
         {
             outVerts.Clear();
             outIndices.Clear();
@@ -2633,7 +2899,10 @@ namespace RustToDust.Core
             for (int b = 0; b < bldgs.Length; b++)
             {
                 ref readonly var bh = ref bldgs[b];
+                ref readonly var bm = ref _buildings[bh.BuildingId];
                 ulong collapsed = getCollapsedMask is not null ? getCollapsedMask(bh.BuildingId) : 0UL;
+                ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
+                bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
                 bool bldgHasDecomposed = tileHasDecomposed && destructionState!.HasBuildingDecomposedCells(bh.BuildingId);
 
                 for (int z = 0; z < bh.ZoneCount; z++)
@@ -2643,11 +2912,16 @@ namespace RustToDust.Core
                         continue;
                     }
 
+                    ref readonly var zm = ref _zones[bm.FirstZoneIndex + z];
+                    if (interiorZonesOnly && !IsBuildingInteriorFillZone(in bm, in zm, hasUpperStanding))
+                    {
+                        continue;
+                    }
+
                     ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
                     if (bldgHasDecomposed &&
                         destructionState!.HasZoneDecomposedCells(bh.BuildingId, (byte)z))
                     {
-                        ref readonly var zm = ref _zones[_buildings[bh.BuildingId].FirstZoneIndex + z];
                         if (zm.Kind == CgaZoneKind.FloorSlab)
                         {
                             BuildDecomposedFloorSlabCollisionMesh(
@@ -2660,7 +2934,7 @@ namespace RustToDust.Core
                                 outIndices);
                             continue;
                         }
-                        if (TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
+                        if (!interiorZonesOnly && TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
                         {
                             BuildDecomposedZoneCollisionMesh(
                                 this,

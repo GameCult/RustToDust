@@ -1916,10 +1916,12 @@ namespace RustToDust.Ymir
                     for (int vi = 0; vi < _scratchStreetVerts.Count; vi++)
                     {
                         var v = _scratchStreetVerts[vi];
-                        float dh = terrain.SampleDeltaHeight(v.X, v.Z);
-                        if (MathF.Abs(dh) > 0.005f)
+                        float baseH = terrain.SampleBaseHeight(v.X, v.Z);
+                        float curH = terrain.SampleHeight(v.X, v.Z);
+                        float adjY = TerrainField.ComputeBridgeAdjustedStreetY(v.Y, baseH, curH);
+                        if (adjY != v.Y)
                         {
-                            _scratchStreetVerts[vi] = new Vector3(v.X, v.Y + dh, v.Z);
+                            _scratchStreetVerts[vi] = new Vector3(v.X, adjY, v.Z);
                         }
                     }
                 }
