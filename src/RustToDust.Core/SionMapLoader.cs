@@ -56,7 +56,10 @@ namespace RustToDust.Core
         string OuterHeightmapFile = "",
         float OuterHeightmapMinY = 0f,
         float OuterHeightmapScale = 1f,
-        string OuterMaskTexture = "");
+        string OuterMaskTexture = "",
+        double CenterE = SionLv95Transform.DefaultCenterE,
+        double CenterN = SionLv95Transform.DefaultCenterN,
+        double BaseElevationM = SionLv95Transform.DefaultBaseElevationM);
 
     public readonly record struct SionBuildingAabb(
         string Id,
@@ -535,7 +538,7 @@ namespace RustToDust.Core
             }
         }
 
-        private static SionMetadata LoadMetadata(string path)
+        public static SionMetadata LoadMetadata(string path)
         {
             using var stream = File.OpenRead(path);
             using var doc = JsonDocument.Parse(stream);
@@ -604,7 +607,10 @@ namespace RustToDust.Core
                 OuterHeightmapFile: r.TryGetProperty("outerHeightmapFile", out var ohf) ? (ohf.GetString() ?? "") : "",
                 OuterHeightmapMinY: r.TryGetProperty("outerHeightmapMinY", out var ohmin) ? ohmin.GetSingle() : 0f,
                 OuterHeightmapScale: r.TryGetProperty("outerHeightmapScale", out var ohsc) ? ohsc.GetSingle() : 1f,
-                OuterMaskTexture: r.TryGetProperty("outerMaskTexture", out var omt) ? (omt.GetString() ?? "") : "");
+                OuterMaskTexture: r.TryGetProperty("outerMaskTexture", out var omt) ? (omt.GetString() ?? "") : "",
+                CenterE: r.TryGetProperty("centerE", out var ce) && ce.ValueKind == JsonValueKind.Number ? ce.GetDouble() : SionLv95Transform.DefaultCenterE,
+                CenterN: r.TryGetProperty("centerN", out var cn) && cn.ValueKind == JsonValueKind.Number ? cn.GetDouble() : SionLv95Transform.DefaultCenterN,
+                BaseElevationM: r.TryGetProperty("baseElevationM", out var be) && be.ValueKind == JsonValueKind.Number ? be.GetDouble() : SionLv95Transform.DefaultBaseElevationM);
         }
 
         private static ushort[] LoadHeightmapU16z(string path, int expectedGridRes, out float minY, out float scale)
