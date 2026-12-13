@@ -222,6 +222,32 @@ namespace RustToDust.Core
 
         public int AllocateNextSpectatorId() => 1000 + _nextSpectatorSerial++;
 
+        public int ResolveSlotIndex(int spectatorIdOrSlot)
+        {
+            if ((uint)spectatorIdOrSlot < (uint)_spectators.Count)
+            {
+                return spectatorIdOrSlot;
+            }
+            for (int i = 0; i < _spectators.Count; i++)
+            {
+                if (_spectators[i].Id == spectatorIdOrSlot)
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        public void ApplyReplicatedSlotReplacement(int slotIndex, SpectatorState fresh)
+        {
+            if ((uint)slotIndex >= (uint)_spectators.Count)
+            {
+                throw new ArgumentOutOfRangeException(nameof(slotIndex));
+            }
+            ArgumentNullException.ThrowIfNull(fresh);
+            _spectators[slotIndex] = fresh;
+        }
+
         public void SetReplicatedFinalCenter(float x, float z)
         {
             FinalCenterX = x;

@@ -138,6 +138,8 @@ public partial class ArenaRenderer : Node3D
     private MatchState? _activeConsumeState;
     private readonly HashSet<int> _seenActiveDropIds = new();
     private readonly List<int> _staleDropIds = new();
+    private readonly HashSet<int> _seenActiveSpectatorIds = new();
+    private readonly List<int> _staleSpectatorIds = new();
 
     private ShaderMaterial _safeRingMat = null!;
     private StandardMaterial3D _coverMat = null!;
@@ -1123,6 +1125,8 @@ public partial class ArenaRenderer : Node3D
         }
         _contenderVisuals.Clear();
         _spectatorVisuals.Clear();
+        _seenActiveSpectatorIds.Clear();
+        _staleSpectatorIds.Clear();
         foreach (var kv in _dropVisuals)
         {
             if (kv.Value.ChassisVisual is { } cv && GodotObject.IsInstanceValid(cv.Root))
@@ -1334,6 +1338,32 @@ public partial class ArenaRenderer : Node3D
     private void SyncSpectators(IClientArenaSession session, float elapsedSeconds, float dt, float alpha, bool hasCam, Vector3 camPos)
     {
         var specs = session.ViewState.Spectators.Spectators;
+
+        if (_spectatorVisuals.Count > 0)
+        {
+            _seenActiveSpectatorIds.Clear();
+            for (int i = 0; i < specs.Count; i++)
+            {
+                _seenActiveSpectatorIds.Add(specs[i].Id);
+            }
+            _staleSpectatorIds.Clear();
+            foreach (var kv in _spectatorVisuals)
+            {
+                if (!_seenActiveSpectatorIds.Contains(kv.Key))
+                {
+                    _staleSpectatorIds.Add(kv.Key);
+                }
+            }
+            for (int i = 0; i < _staleSpectatorIds.Count; i++)
+            {
+                int staleId = _staleSpectatorIds[i];
+                if (_spectatorVisuals.Remove(staleId, out var staleVis) &&
+                    GodotObject.IsInstanceValid(staleVis.Visual.Root))
+                {
+                    staleVis.Visual.Root.QueueFree();
+                }
+            }
+        }
 
         for (int i = 0; i < specs.Count; i++)
         {

@@ -489,7 +489,7 @@ namespace RustToDust.Ymir
             {
                 return entityId >= 0 && entityId < MatchState.ContenderCount && _contenderPvs[observerContenderId, entityId];
             }
-            int specIdx = entityId >= 1000 ? entityId - 1000 : entityId;
+            int specIdx = State.Spectators.ResolveSlotIndex(entityId);
             return specIdx >= 0 && specIdx < _spectatorPvs.GetLength(1) && _spectatorPvs[observerContenderId, specIdx];
         }
 
@@ -2305,9 +2305,17 @@ namespace RustToDust.Ymir
             if (RecordStepEvents)
             {
                 var moduleIds = new string[fresh.Grid.Mounted.Count];
+                var mounted = new List<MountedSlotDto>(fresh.Grid.Mounted.Count);
                 for (int m = 0; m < fresh.Grid.Mounted.Count; m++)
                 {
-                    moduleIds[m] = fresh.Grid.Mounted[m].Spec.Id;
+                    var mod = fresh.Grid.Mounted[m];
+                    moduleIds[m] = mod.Spec.Id;
+                    mounted.Add(new MountedSlotDto
+                    {
+                        ModuleId = mod.Spec.Id,
+                        HardpointId = mod.HardpointId,
+                        FireGroupMask = mod.FireGroupMask
+                    });
                 }
                 _stepEvents.Add(new SpectatorReinforcedEvent
                 {
@@ -2320,7 +2328,13 @@ namespace RustToDust.Ymir
                     Y = fresh.Y,
                     Z = fresh.Z,
                     Yaw = fresh.Yaw,
-                    TargetContenderId = req.ContenderId
+                    TargetContenderId = req.ContenderId,
+                    Mounted = mounted,
+                    VelX = fresh.VelX,
+                    VelY = fresh.VelY,
+                    VelZ = fresh.VelZ,
+                    Stance = (byte)fresh.Stance,
+                    InPvs = true
                 });
             }
         }

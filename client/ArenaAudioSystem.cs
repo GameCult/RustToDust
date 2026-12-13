@@ -863,25 +863,10 @@ public partial class ArenaAudioSystem : Node3D
     private void HandleSpectatorDestroyed(IClientArenaSession session, MatchState state, SpectatorDestroyedEvent sdet, Vector3 listenerPos)
     {
         if (!session.IsSpectatorVisible(sdet.SpectatorId)) return;
-        SpectatorState? s = null;
+        int sIdx = state.Spectators.ResolveSlotIndex(sdet.SpectatorId);
         var specs = state.Spectators.Spectators;
-        for (int i = 0; i < specs.Count; i++)
-        {
-            if (specs[i].Id == sdet.SpectatorId)
-            {
-                s = specs[i];
-                break;
-            }
-        }
-        if (s is null)
-        {
-            int sIdx = sdet.SpectatorId >= 1000 ? sdet.SpectatorId - 1000 : sdet.SpectatorId;
-            if (sIdx >= 0 && sIdx < specs.Count)
-            {
-                s = specs[sIdx];
-            }
-        }
-        if (s is null) return;
+        if (sIdx < 0 || sIdx >= specs.Count) return;
+        SpectatorState s = specs[sIdx];
 
         Vector3 pos = new(s.X, s.Y, s.Z);
         RecordExplosionPoint(s.X, s.Z);

@@ -73,16 +73,8 @@ public sealed class CameraJuiceState
             {
                 if (session.IsSpectatorVisible(id))
                 {
+                    int sIdx = session.ViewState.Spectators.ResolveSlotIndex(id);
                     var specs = session.ViewState.Spectators.Spectators;
-                    for (int s = 0; s < specs.Count; s++)
-                    {
-                        if (specs[s].Id == id)
-                        {
-                            var sp = specs[s];
-                            return (true, new Vector3(sp.X, sp.Y, sp.Z));
-                        }
-                    }
-                    int sIdx = id >= 1000 ? id - 1000 : id;
                     if (sIdx >= 0 && sIdx < specs.Count)
                     {
                         var sp = specs[sIdx];

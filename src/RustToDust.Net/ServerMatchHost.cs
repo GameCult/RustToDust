@@ -1555,12 +1555,12 @@ namespace RustToDust.Net
             for (int i = 0; i < _session.State.Spectators.Spectators.Count; i++)
             {
                 var s = _session.State.Spectators.Spectators[i];
-                bool inPvs = _session.IsEntityInPeerPvs(peer.AssignedContenderId, false, s.Id);
+                bool inPvs = _session.IsEntityInPeerPvs(peer.AssignedContenderId, false, i);
                 peer.SpectatorTrackers[i] = new EntityPvsTracker
                 {
                     InPvs = inPvs,
                     SnapNext = false,
-                    AckedLoadoutVersion = inPvs ? 1 : -1,
+                    AckedLoadoutVersion = s.Id,
                     AckedDamageVersion = inPvs ? s.Grid.HitSequence : -1
                 };
             }
@@ -1697,14 +1697,14 @@ namespace RustToDust.Net
                 for (int i = 0; i < _session.State.Spectators.Spectators.Count; i++)
                 {
                     var s = _session.State.Spectators.Spectators[i];
-                    bool inPvs = _session.IsEntityInPeerPvs(obsId, false, s.Id);
+                    bool inPvs = _session.IsEntityInPeerPvs(obsId, false, i);
                     ref var tracker = ref peer.SpectatorTrackers[i];
                     if (inPvs && !tracker.InPvs)
                     {
                         tracker.SnapNext = true;
-                        if (tracker.AckedLoadoutVersion != 1 || tracker.AckedDamageVersion != s.Grid.HitSequence)
+                        if (tracker.AckedLoadoutVersion != s.Id || tracker.AckedDamageVersion != s.Grid.HitSequence)
                         {
-                            tracker.AckedLoadoutVersion = 1;
+                            tracker.AckedLoadoutVersion = s.Id;
                             tracker.AckedDamageVersion = s.Grid.HitSequence;
                             SendSchemaToPeer(peer, new EntitySyncSnapshotMsg
                             {
@@ -1792,7 +1792,7 @@ namespace RustToDust.Net
                             }
                             else if (hit.TargetKind == (byte)HitTargetKind.Spectator)
                             {
-                                int specIdx = hit.TargetId >= 1000 ? hit.TargetId - 1000 : hit.TargetId;
+                                int specIdx = _session.State.Spectators.ResolveSlotIndex(hit.TargetId);
                                 bool targetInPvs = specIdx >= 0 && specIdx < peer.SpectatorTrackers.Length &&
                                                    _session.IsEntityInPeerPvs(obsId, false, specIdx);
                                 if (targetInPvs)
@@ -2003,6 +2003,47 @@ namespace RustToDust.Net
                             {
                                 peer.SentOrdnanceIds.Add(ord.OrdnanceId);
                                 filtered.Add(ord);
+                            }
+                            break;
+                        }
+                        case SpectatorReinforcedEvent sre:
+                        {
+                            bool inPvs = _session.IsEntityInPeerPvs(obsId, false, sre.SlotIndex);
+                            if ((uint)sre.SlotIndex < (uint)peer.SpectatorTrackers.Length)
+                            {
+                                ref var tracker = ref peer.SpectatorTrackers[sre.SlotIndex];
+                                tracker.InPvs = inPvs;
+                                tracker.SnapNext = true;
+                                tracker.AckedLoadoutVersion = sre.SpectatorId;
+                                tracker.AckedDamageVersion = inPvs
+                                    ? _session.State.Spectators.Spectators[sre.SlotIndex].Grid.HitSequence
+                                    : -1;
+                            }
+                            if (inPvs)
+                            {
+                                filtered.Add(sre);
+                            }
+                            else
+                            {
+                                filtered.Add(new SpectatorReinforcedEvent
+                                {
+                                    SpectatorId = sre.SpectatorId,
+                                    SlotIndex = sre.SlotIndex,
+                                    Tier = sre.Tier,
+                                    ChassisId = sre.ChassisId,
+                                    ModuleIds = sre.ModuleIds,
+                                    Mounted = sre.Mounted,
+                                    Stance = sre.Stance,
+                                    X = 0f,
+                                    Y = 0f,
+                                    Z = 0f,
+                                    Yaw = 0f,
+                                    VelX = 0f,
+                                    VelY = 0f,
+                                    VelZ = 0f,
+                                    TargetContenderId = -1,
+                                    InPvs = false
+                                });
                             }
                             break;
                         }
@@ -2556,10 +2597,10 @@ namespace RustToDust.Net
             }
 
             var sList = new List<NetRadarContact>(32);
-            int specCount = _session.State.Spectators.Spectators.Count;
-            for (int specIdx = 0; specIdx < specCount; specIdx++)
+            var specs = _session.State.Spectators.Spectators;
+            for (int specIdx = 0; specIdx < specs.Count; specIdx++)
             {
-                if (!obsState.TryGetSpectatorContactByIndex(specIdx, out var mem) || !MatchState.IsContactOnRadar(in mem)) continue;
+                if (!obsState.TryGetSpectatorContact(specs[specIdx].Id, out var mem) || !MatchState.IsContactOnRadar(in mem)) continue;
                 sList.Add(new NetRadarContact
                 {
                     EntityId = (byte)specIdx,
@@ -2679,21 +2720,28 @@ namespace RustToDust.Net
             for (int i = 0; i < _session.State.Spectators.Spectators.Count; i++)
             {
                 var s = _session.State.Spectators.Spectators[i];
-                if (!_session.IsEntityInPeerPvs(forContenderId, false, s.Id))
-                {
-                    continue;
-                }
+                bool inPvs = _session.IsEntityInPeerPvs(forContenderId, false, i);
                 var mounted = new List<MountedSlotDto>(s.Grid.Mounted.Count);
                 for (int m = 0; m < s.Grid.Mounted.Count; m++)
                 {
-                    mounted.Add(new MountedSlotDto { ModuleId = s.Grid.Mounted[m].Spec.Id, HardpointId = s.Grid.Mounted[m].HardpointId });
+                    mounted.Add(new MountedSlotDto
+                    {
+                        ModuleId = s.Grid.Mounted[m].Spec.Id,
+                        HardpointId = s.Grid.Mounted[m].HardpointId,
+                        FireGroupMask = s.Grid.Mounted[m].FireGroupMask
+                    });
                 }
                 dto.Spectators.Add(new SpectatorInitialDto
                 {
                     Id = s.Id,
+                    SlotIndex = i,
+                    InPvs = inPvs,
                     Tier = (byte)s.Tier,
                     Stance = (byte)s.Stance,
-                    X = s.X, Y = s.Y, Z = s.Z, Yaw = s.Yaw,
+                    X = inPvs ? s.X : 0f,
+                    Y = inPvs ? s.Y : 0f,
+                    Z = inPvs ? s.Z : 0f,
+                    Yaw = inPvs ? s.Yaw : 0f,
                     ChassisId = s.Grid.Spec.Id,
                     CoreHp = s.Grid.CoreHp,
                     MaxCoreHp = s.Grid.MaxCoreHp,
