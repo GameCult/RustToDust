@@ -7,6 +7,7 @@ using System.Threading;
 using MessagePack;
 using RustToDust.ArenaBots;
 using RustToDust.ArenaBots.Brains;
+using RustToDust.Client;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
 using RustToDust.Core.Navigation;
@@ -200,6 +201,33 @@ namespace RustToDust.Tests
             ring.ApplyReplicatedSlotReplacement(3, replaced);
             Assert.Equal(3, ring.ResolveSlotIndex(1099));
             Assert.Equal(-1, ring.ResolveSlotIndex(oldId));
+
+            // Consecutive replacements on slot 0 must keep resolving latest ID and rejecting every retired ID
+            int slot0InitialId = ring.Spectators[0].Id;
+            int[] consecutiveIds = { 1056, 1072, 1098, 1115, 1136 };
+            var retiredIds = new List<int> { slot0InitialId };
+            for (int r = 0; r < consecutiveIds.Length; r++)
+            {
+                int nextId = consecutiveIds[r];
+                var nextSpec = SpectatorLoadouts.CreateSpectatorState(
+                    id: nextId,
+                    gearTier: 3,
+                    chassis: Catalog.Anvil,
+                    angle: 0f,
+                    ringOffset: 30f,
+                    matchSeed: 100 + r,
+                    serial: 56 + r);
+                ring.ApplyReplicatedSlotReplacement(0, nextSpec);
+                Assert.Equal(0, ring.ResolveSlotIndex(nextId));
+                for (int prev = 0; prev < retiredIds.Count; prev++)
+                {
+                    Assert.Equal(-1, ring.ResolveSlotIndex(retiredIds[prev]));
+                }
+                retiredIds.Add(nextId);
+            }
+            Assert.Equal(-1, ring.ResolveSlotIndex(ring.Spectators.Count));
+            Assert.Equal(-1, ring.ResolveSlotIndex(999));
+            Assert.Equal(-1, ring.ResolveSlotIndex(int.MinValue));
             Assert.Throws<ArgumentOutOfRangeException>(() => ring.ApplyReplicatedSlotReplacement(-1, replaced));
             Assert.Throws<ArgumentOutOfRangeException>(() => ring.ApplyReplicatedSlotReplacement(ring.Spectators.Count, replaced));
         }
@@ -226,7 +254,9 @@ namespace RustToDust.Tests
             var ring = host.Session.State.Spectators;
 
             // Place clientA outside the ring on +X so it builds high ClearanceAggro (>= Tier 2 procedural gear)
-            // while remaining within ~90m clear LOS of the +X ring perimeter spawn; place clientB on the far opposite side (-X).
+            // while remaining within ~90m clear LOS of the +X ring perimeter spawn; place clientB on the far opposite side (-X)
+            // with OvercastFog sensor limit so clientB is strictly out of PVS of +X reinforcements while clientA stays in PVS.
+            host.ApplyAuthoritativeWeather(WeatherPresets.OvercastFog, emitEvent: false);
             var cA = host.Session.State.Contenders[localA];
             var cB = host.Session.State.Contenders[localB];
             (float ax, float az) = FindPassableAtRadius(host.Session.State, ring.SafeCenterX, ring.SafeCenterZ, ring.SafeRadius + 145f, 0f, cA.Grid.Spec.Mobility);
@@ -297,8 +327,8 @@ namespace RustToDust.Tests
             Assert.True(serverSpec.Id >= 1056, $"Expected reinforced id >= 1056, got {serverSpec.Id}");
             Assert.NotEqual(oldSpecId, serverSpec.Id);
 
-            // Wait a couple ticks for any snapshot synchronization and check PVS invariants.
-            StepBoth(host, ref nowMs, 3, clientA, clientB);
+            // Wait >= 6 ticks so both 30 Hz Core/Orbit and 10 Hz RadarContacts snapshots flush after reinforcement.
+            StepBoth(host, ref nowMs, 8, clientA, clientB);
 
             // Client A (in PVS): full SpectatorReinforcedEvent + ViewState + visibility + interpolated pose parity
             Assert.True(
@@ -322,24 +352,50 @@ namespace RustToDust.Tests
             var (retiredPos, _, _) = clientA.GetInterpolatedSpectatorPose(oldSpecId, 1f);
             Assert.Equal(Vector3.Zero, retiredPos);
 
-            // Client B (out of PVS if !IsEntityInPeerPvs): still gets id/tier/chassis/weapons, zero coordinates
+            // Client B (out of PVS at spawn): receives id/tier/chassis/weapons with zeroed coordinates & hidden visibility
             bool bInPvs = host.Session.IsEntityInPeerPvs(localB, false, targetSlot);
-            if (!bInPvs)
-            {
-                Assert.False(clientBReceivedSre!.InPvs);
-                Assert.Equal(0f, clientBReceivedSre.X);
-                Assert.Equal(0f, clientBReceivedSre.Y);
-                Assert.Equal(0f, clientBReceivedSre.Z);
-                Assert.Equal(0f, clientBReceivedSre.Yaw);
-                Assert.Equal(0f, clientBReceivedSre.VelX);
-                Assert.Equal(0f, clientBReceivedSre.VelY);
-                Assert.Equal(0f, clientBReceivedSre.VelZ);
-                Assert.Equal(-1, clientBReceivedSre.TargetContenderId);
+            Assert.False(bInPvs, "clientB on opposite side of arena under OvercastFog must start out of PVS");
+            Assert.False(clientBReceivedSre!.InPvs);
+            Assert.Equal(0f, clientBReceivedSre.X);
+            Assert.Equal(0f, clientBReceivedSre.Y);
+            Assert.Equal(0f, clientBReceivedSre.Z);
+            Assert.Equal(0f, clientBReceivedSre.Yaw);
+            Assert.Equal(0f, clientBReceivedSre.VelX);
+            Assert.Equal(0f, clientBReceivedSre.VelY);
+            Assert.Equal(0f, clientBReceivedSre.VelZ);
+            Assert.Equal(-1, clientBReceivedSre.TargetContenderId);
 
-                var clientBSpec = clientB.ViewState.Spectators.Spectators[targetSlot];
-                AssertSpectatorLoadoutMatches(serverSpec, clientBSpec, "Live out-of-PVS clientB");
-                Assert.False(clientB.IsSpectatorVisible(serverSpec.Id));
-            }
+            var clientBSpec = clientB.ViewState.Spectators.Spectators[targetSlot];
+            AssertSpectatorLoadoutMatches(serverSpec, clientBSpec, "Live out-of-PVS clientB");
+            Assert.False(clientB.IsSpectatorVisible(serverSpec.Id));
+
+            // Reinforced spectator must appear in server and clientA RadarContacts (not dropped by SendRadar/SpectatorIndexFromId)
+            Assert.True(
+                host.Session.State.TryGetObserverState(localA, out var obsA) &&
+                obsA is not null &&
+                obsA.TryGetSpectatorContact(serverSpec.Id, out var srvRadarA) &&
+                srvRadarA.VisibleToPlayer,
+                $"Server observer {localA} must track reinforced spectator {serverSpec.Id} as visible");
+            Assert.True(
+                clientA.TryGetLocalSpectatorContact(serverSpec.Id, out var cliRadarA) &&
+                cliRadarA.VisibleToPlayer,
+                $"ClientA RadarContacts must include reinforced spectator {serverSpec.Id}");
+            Assert.False(
+                clientA.TryGetLocalSpectatorContact(oldSpecId, out var retiredRadarA) && retiredRadarA.VisibleToPlayer,
+                $"Retired spectator {oldSpecId} must not remain live-visible on ClientA radar");
+
+            // Move clientB into PVS of serverSpec -> live out-of-PVS SpectatorReinforcedEvent must reveal visibility, pose, and radar!
+            host.Session.SetContenderPose(localB, serverSpec.X + 45f, serverSpec.Z, MathF.Atan2(-45f, 0f));
+            StepBoth(host, ref nowMs, 8, clientA, clientB);
+            Assert.True(host.Session.IsEntityInPeerPvs(localB, false, targetSlot));
+            Assert.True(clientB.IsSpectatorVisible(serverSpec.Id), "Live out-of-PVS reinforced spectator must reveal upon PVS entry");
+            var (bRevealedPos, _, _) = clientB.GetInterpolatedSpectatorPose(serverSpec.Id, 1f);
+            float bDelta = Vector3.Distance(bRevealedPos, new Vector3(serverSpec.X, serverSpec.Y, serverSpec.Z));
+            Assert.True(bDelta < 8f, $"ClientB revealed pose {bRevealedPos} too far from server ({serverSpec.X}, {serverSpec.Y}, {serverSpec.Z}), delta={bDelta:F2}");
+            Assert.True(
+                clientB.TryGetLocalSpectatorContact(serverSpec.Id, out var cliRadarB) &&
+                cliRadarB.VisibleToPlayer,
+                $"ClientB RadarContacts must include reinforced spectator {serverSpec.Id} after PVS entry");
 
             // Now deal non-lethal hit and then lethal hit to the reinforced spectator (targeting new Id >= 1056)
             // and verify HitImpactEvent and SpectatorDestroyedEvent update clientA's replicated slot!
@@ -551,6 +607,90 @@ namespace RustToDust.Tests
             var (revealedPos, _, _) = rejoinClientA.GetInterpolatedSpectatorPose(outSpec.Id, 1f);
             Assert.True(Vector3.Distance(revealedPos, new Vector3(outSpec.X, outSpec.Y, outSpec.Z)) < 8f,
                 $"Revealed pose {revealedPos} did not snap to server ({outSpec.X}, {outSpec.Y}, {outSpec.Z})");
+        }
+
+        private sealed class StaleIdClientSessionStub : IClientArenaSession
+        {
+            private readonly ObserverDetectionState _contacts = new();
+            public StaleIdClientSessionStub()
+            {
+                ViewState = new MatchState(seed: 77, ArenaMapKind.Desert, skipInitialDrop: true);
+                ConnectionStatus = new NetworkStatusSnapshot(NetworkMode.ListenHost, true, 0, 1, 12, "Active");
+            }
+
+            public MatchState ViewState { get; }
+            public int LocalContenderId => 0;
+            public ContenderState LocalContender => ViewState.Contenders[0];
+            public ClientMatchOutcome LocalOutcome => ClientMatchOutcome.Active;
+            public int LocalDetectedByCount => 0;
+            public NetworkStatusSnapshot ConnectionStatus { get; }
+            public IReadOnlyList<OrbitalPod> ActivePods => Array.Empty<OrbitalPod>();
+            public DropWaveState DropWaveState => default;
+            public IReadOnlyList<DropPodLifecycleEvent> PodEvents => Array.Empty<DropPodLifecycleEvent>();
+            public bool TryGetLocalContenderContact(int contenderId, out PlayerContactMemory mem) => _contacts.TryGetContenderContact(contenderId, out mem);
+            public bool TryGetLocalSpectatorContact(int spectatorId, out PlayerContactMemory mem) => _contacts.TryGetSpectatorContact(spectatorId, out mem);
+            public bool IsContenderVisible(int contenderId) => true;
+            public bool IsSpectatorVisible(int spectatorId) => true;
+            public void BeginRenderFrame(double dt, float physicsAlpha) { }
+            public void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick) { }
+            public void DrainSimEvents(List<ISimEvent> dest) { }
+            public bool RequestEquipCargo(int cargoIndex, string hardpointId) => false;
+            public bool RequestJettisonCargo(int cargoIndex) => false;
+            public bool RequestJettisonMounted(string hardpointId) => false;
+            public bool RequestSetWeaponGroupMask(string hardpointId, byte groupMask) => false;
+            public bool RequestToggleChainFireGroup(int groupIndex) => false;
+            public bool RequestAutoAssignWeaponGroups() => false;
+            public void RequestNewMatch(int seed, ArenaMapKind mapKind) { }
+            public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha) => (Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+            public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha) => (Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+            public bool TryGetInterpolatedPodPose(int podId, float alpha, out Vector3 pos, out Quaternion rot, out Vector3 vel)
+            {
+                pos = Vector3.Zero;
+                rot = Quaternion.Identity;
+                vel = Vector3.Zero;
+                return false;
+            }
+            public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap)
+            {
+                snap = default;
+                return false;
+            }
+            public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation) => default;
+            public void Dispose() { }
+        }
+
+        [Fact]
+        public void Cut33e2_ClientJuice_RejectsRetiredSpectatorIdAfterSlotReplacement()
+        {
+            using var session = new StaleIdClientSessionStub();
+            int oldId = session.ViewState.Spectators.Spectators[0].Id;
+            var fresh = SpectatorLoadouts.CreateSpectatorState(
+                id: 1056,
+                gearTier: 2,
+                chassis: Catalog.Breaker,
+                angle: 0f,
+                ringOffset: 30f,
+                matchSeed: 77,
+                serial: 56);
+            fresh.X = 10f;
+            fresh.Y = 0f;
+            fresh.Z = 0f;
+            session.ViewState.Spectators.ApplyReplicatedSlotReplacement(0, fresh);
+
+            var juice = new CameraJuiceState();
+            juice.ConsumeEvents(
+                new ISimEvent[] { new SpectatorDestroyedEvent { SpectatorId = oldId, KillerContenderId = 0 } },
+                localContenderId: 0,
+                localPos: Vector3.Zero,
+                session: session);
+            Assert.Equal(0f, juice.Trauma);
+
+            juice.ConsumeEvents(
+                new ISimEvent[] { new SpectatorDestroyedEvent { SpectatorId = 1056, KillerContenderId = 0 } },
+                localContenderId: 0,
+                localPos: Vector3.Zero,
+                session: session);
+            Assert.True(juice.Trauma > 0f, "Live reinforced spectator ID must trigger death trauma");
         }
     }
 }

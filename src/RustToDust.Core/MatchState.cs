@@ -170,6 +170,8 @@ namespace RustToDust.Core
         private readonly bool[] _contenderPresent = new bool[MatchState.ContenderCount];
         private PlayerContactMemory[] _spectatorContacts;
         private bool[] _spectatorPresent;
+        private readonly Dictionary<int, int> _spectatorSlotById = new();
+        private int _nextSpectatorSlot;
 
         public ObserverDetectionState(int spectatorCapacity = SpectatorRing.DefaultSpectatorCount)
         {
@@ -183,9 +185,6 @@ namespace RustToDust.Core
         public int DetectedByCount { get; set; }
         public int ContenderCapacity => _contenderContacts.Length;
         public int SpectatorCapacity => _spectatorContacts.Length;
-
-        public static int SpectatorIndexFromId(int spectatorId) =>
-            spectatorId >= 1000 ? spectatorId - 1000 : spectatorId;
 
         public void EnsureSpectatorCapacity(int minCount)
         {
@@ -219,10 +218,10 @@ namespace RustToDust.Core
 
         public ref PlayerContactMemory GetOrCreateSpectatorContactRef(int spectatorId)
         {
-            int idx = SpectatorIndexFromId(spectatorId);
-            if (idx < 0)
+            if (!_spectatorSlotById.TryGetValue(spectatorId, out int idx))
             {
-                throw new ArgumentOutOfRangeException(nameof(spectatorId));
+                idx = _nextSpectatorSlot++;
+                _spectatorSlotById[spectatorId] = idx;
             }
             if (idx >= _spectatorContacts.Length)
             {
@@ -249,21 +248,11 @@ namespace RustToDust.Core
 
         public bool TryGetSpectatorContact(int spectatorId, out PlayerContactMemory mem)
         {
-            int idx = SpectatorIndexFromId(spectatorId);
-            if ((uint)idx < (uint)_spectatorContacts.Length && _spectatorPresent[idx])
+            if (_spectatorSlotById.TryGetValue(spectatorId, out int idx) &&
+                (uint)idx < (uint)_spectatorContacts.Length &&
+                _spectatorPresent[idx])
             {
                 mem = _spectatorContacts[idx];
-                return true;
-            }
-            mem = PlayerContactMemory.Empty;
-            return false;
-        }
-
-        public bool TryGetSpectatorContactByIndex(int spectatorIndex, out PlayerContactMemory mem)
-        {
-            if ((uint)spectatorIndex < (uint)_spectatorContacts.Length && _spectatorPresent[spectatorIndex])
-            {
-                mem = _spectatorContacts[spectatorIndex];
                 return true;
             }
             mem = PlayerContactMemory.Empty;
@@ -282,10 +271,10 @@ namespace RustToDust.Core
 
         public void SetSpectatorContact(int spectatorId, in PlayerContactMemory mem)
         {
-            int idx = SpectatorIndexFromId(spectatorId);
-            if (idx < 0)
+            if (!_spectatorSlotById.TryGetValue(spectatorId, out int idx))
             {
-                return;
+                idx = _nextSpectatorSlot++;
+                _spectatorSlotById[spectatorId] = idx;
             }
             if (idx >= _spectatorContacts.Length)
             {
@@ -306,8 +295,8 @@ namespace RustToDust.Core
 
         public void RemoveSpectatorContact(int spectatorId)
         {
-            int idx = SpectatorIndexFromId(spectatorId);
-            if ((uint)idx < (uint)_spectatorContacts.Length)
+            if (_spectatorSlotById.TryGetValue(spectatorId, out int idx) &&
+                (uint)idx < (uint)_spectatorContacts.Length)
             {
                 _spectatorPresent[idx] = false;
                 _spectatorContacts[idx] = PlayerContactMemory.Empty;
@@ -322,6 +311,8 @@ namespace RustToDust.Core
 
         public void ClearSpectatorContacts()
         {
+            _spectatorSlotById.Clear();
+            _nextSpectatorSlot = 0;
             Array.Clear(_spectatorPresent);
             Array.Fill(_spectatorContacts, PlayerContactMemory.Empty);
         }

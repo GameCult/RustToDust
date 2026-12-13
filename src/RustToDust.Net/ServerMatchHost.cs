@@ -2597,10 +2597,10 @@ namespace RustToDust.Net
             }
 
             var sList = new List<NetRadarContact>(32);
-            int specCount = _session.State.Spectators.Spectators.Count;
-            for (int specIdx = 0; specIdx < specCount; specIdx++)
+            var specs = _session.State.Spectators.Spectators;
+            for (int specIdx = 0; specIdx < specs.Count; specIdx++)
             {
-                if (!obsState.TryGetSpectatorContactByIndex(specIdx, out var mem) || !MatchState.IsContactOnRadar(in mem)) continue;
+                if (!obsState.TryGetSpectatorContact(specs[specIdx].Id, out var mem) || !MatchState.IsContactOnRadar(in mem)) continue;
                 sList.Add(new NetRadarContact
                 {
                     EntityId = (byte)specIdx,
