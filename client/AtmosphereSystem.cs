@@ -27,6 +27,7 @@ public partial class AtmosphereSystem : Node
     private GroundCoverCompositorEffect? _groundCoverEffect;
     private Compositor? _compositor;
     private VolumetricEmitterPool _emitterPool = new();
+    private readonly SkyVisibilitySystem _skyVis = new();
     private FoliageRenderer? _foliage;
     private ArenaMapKind _currentMapKind = ArenaMapKind.Sion;
     private WeatherState _targetWeather = WeatherPresets.ClearAlpine;
@@ -48,6 +49,7 @@ public partial class AtmosphereSystem : Node
     public VolumetricCompositorEffect? VolumetricEffect => _volumetricEffect;
     public GroundCoverCompositorEffect? GroundCoverEffect => _groundCoverEffect;
     public VolumetricEmitterPool EmitterPool => _emitterPool;
+    public SkyVisibilitySystem SkyVisibility => _skyVis;
     public WeatherState CurrentVisualWeather => _visualWeather;
     public float NightFactor { get; private set; }
 
@@ -178,6 +180,7 @@ public partial class AtmosphereSystem : Node
         RegisterGlobalParamIfMissing("rtd_weather_surface", RenderingServer.GlobalShaderParameterType.Vec4, new Vector4(0f, 0f, 1650f, 0f));
         RegisterGlobalParamIfMissing("rtd_weather_wind", RenderingServer.GlobalShaderParameterType.Vec4, new Vector4(3.0f, 0f, 1.0f, 3.2f));
         RegisterGlobalParamIfMissing("rtd_lighting_env", RenderingServer.GlobalShaderParameterType.Vec4, new Vector4(0f, 1f, 0f, 0f));
+        _skyVis.EnsureInitialized(RegisterGlobalParamIfMissing);
 
         if (RenderingServer.GetRenderingDevice() is not null)
         {
@@ -273,6 +276,22 @@ public partial class AtmosphereSystem : Node
     public void BindFoliageRenderer(FoliageRenderer foliage)
     {
         _foliage = foliage;
+    }
+
+    public void RebuildSkyVisibility(
+        ArenaMapKind mapKind,
+        TerrainField terrain,
+        SionCityCatalog? cityCatalog,
+        SionCityDestructionState? destruction,
+        System.Collections.Generic.IReadOnlyList<ArenaBoxSpec>? arenaCoverBoxes)
+    {
+        EnsureInitialized();
+        _skyVis.RebuildForMap(mapKind, terrain, cityCatalog, destruction, arenaCoverBoxes);
+    }
+
+    public void SyncSkyVisibility(MatchState? state)
+    {
+        _skyVis.Sync(state);
     }
 
     public void ApplyMap(ArenaMapKind mapKind)
@@ -461,6 +480,7 @@ public partial class AtmosphereSystem : Node
         _lastNightFactor = nightFactor;
         _lastOvercastDim = overcastDim;
         UpdateAmbientLight();
+        _skyVis.UpdateSunBounce(_liveSunDir, _sun.LightEnergy, _sun.LightColor, nightFactor, overcastDim, _currentMapKind, _env.SdfgiEnabled);
 
         float fogMix = Math.Clamp((_visualWeather.ValleyFogDensity - 0.12f) / 0.88f, 0f, 1f);
         Color stormHaze = new(0.36f, 0.42f, 0.49f);
@@ -583,6 +603,7 @@ public partial class AtmosphereSystem : Node
                     : RenderingServer.EnvironmentSdfgiRayCount.Count4);
         }
         UpdateAmbientLight();
+        _skyVis.UpdateSunBounce(_liveSunDir, _sun.LightEnergy, _sun.LightColor, _lastNightFactor, _lastOvercastDim, _currentMapKind, _env.SdfgiEnabled);
     }
 
     private void UpdateAmbientLight()
@@ -606,24 +627,39 @@ public partial class AtmosphereSystem : Node
                 _env.AmbientLightSource = Godot.Environment.AmbientSource.Disabled;
                 _env.AmbientLightEnergy = sdfgiBaseEnergy;
             }
+            _skyMat.SetShaderParameter("cubemap_horizon_clamp", 0.0f);
+            _skyVis.SetStrength(0.0f);
             return;
         }
 
-        // With SDFGI Off, supply sky-hemisphere fill so shadowed facades, interiors, and rain banks
-        // do not crush to #000000; boost gently under overcast/rain and fade into cool night fill.
+        // With SDFGI Off, supply clamped sky-hemisphere + warm mineral ground-bounce fill so shadowed
+        // canyon facades, streets, and rain banks do not invert or crush to #000000.
         if (_lastNightFactor > 0.85f)
         {
             _env.AmbientLightSource = Godot.Environment.AmbientSource.Color;
             _env.AmbientLightColor = new Color(0.14f, 0.20f, 0.34f);
             _env.AmbientLightEnergy = 0.22f;
+            _skyMat.SetShaderParameter("cubemap_horizon_clamp", 1.0f);
+            _skyVis.SetStrength(0.65f);
         }
         else
         {
             float overcastT = Math.Clamp((1.0f - _lastOvercastDim) / 0.66f, 0f, 1f);
-            float daySkyEnergy = Mathf.Lerp(0.45f, 0.56f, overcastT);
+            float skyContrib = Mathf.Lerp(0.48f, 0.55f, overcastT);
+            float daySkyEnergy = Mathf.Lerp(0.42f, 0.52f, overcastT);
+            Color clearGroundBounce = _currentMapKind == ArenaMapKind.Desert
+                ? new Color(0.64f, 0.47f, 0.32f)
+                : new Color(0.54f, 0.50f, 0.44f);
+            Color overcastGroundBounce = new(0.42f, 0.44f, 0.47f);
+            Color nightFill = new(0.14f, 0.20f, 0.34f);
+            Color groundBounce = clearGroundBounce.Lerp(overcastGroundBounce, overcastT).Lerp(nightFill, _lastNightFactor);
+
+            _skyMat.SetShaderParameter("cubemap_horizon_clamp", 1.0f);
             _env.AmbientLightSource = Godot.Environment.AmbientSource.Sky;
-            _env.AmbientLightSkyContribution = 1.0f;
+            _env.AmbientLightColor = groundBounce;
+            _env.AmbientLightSkyContribution = skyContrib;
             _env.AmbientLightEnergy = Mathf.Lerp(daySkyEnergy, 0.20f, _lastNightFactor);
+            _skyVis.SetStrength(1.0f);
         }
     }
 
@@ -686,6 +722,7 @@ public partial class AtmosphereSystem : Node
                 RenderingServer.CallOnRenderThread(Callable.From(_groundCoverEffect.DisposeRdResources));
             }
         }
+        _skyVis.Dispose();
         if (_volumetricEffect is not null)
         {
             _volumetricEffect.Enabled = false;
@@ -695,7 +732,7 @@ public partial class AtmosphereSystem : Node
                 RenderingServer.ForceSync();
             }
         }
-        else if (_groundCoverEffect is not null && RenderingServer.GetRenderingDevice() is not null)
+        else if (RenderingServer.GetRenderingDevice() is not null)
         {
             RenderingServer.ForceSync();
         }

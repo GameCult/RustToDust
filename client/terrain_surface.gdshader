@@ -63,6 +63,8 @@ uniform float use_instance_data = 0.0;
 
 global uniform vec4 rtd_weather_surface;
 
+#include "res://sky_visibility_common.gdshaderinc"
+
 varying vec3 v_world_pos;
 varying vec2 v_delta_macro; // x=0 no delta, 1 delta on <=96m leaf, 2 delta on >96m leaf; y=macro_n
 varying vec3 v_outer_normal;
@@ -1317,9 +1319,13 @@ void fragment() {
 
 	NORMAL = view_normal;
 	ALBEDO = alb;
-	AO = pbr_ao;
-	AO_LIGHT_AFFECT = mix(0.28, 0.68, clamp(veg_canopy_w + rock_ao_boost * 0.5, 0.0, 1.0));
-	EMISSION = emissive_add;
+	float base_affect = mix(0.28, 0.68, clamp(veg_canopy_w + rock_ao_boost * 0.5, 0.0, 1.0));
+	vec3 bounce_gi;
+	apply_sky_visibility_and_bounce(
+		wp, world_normal, alb, wp.y,
+		pbr_ao, base_affect,
+		AO, AO_LIGHT_AFFECT, bounce_gi);
+	EMISSION = emissive_add + bounce_gi;
 	ROUGHNESS = rough;
 	METALLIC = metal;
 	SPECULAR = spec;

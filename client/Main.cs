@@ -718,6 +718,7 @@ public partial class Main : Node3D
             UpdateCamera(1f, 1f);
             if (_mapKind == ArenaMapKind.Sion)
             {
+                _atmosphere.SyncSkyVisibility(session.ViewState);
                 _worldCity.Sync(session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(session.ViewState, 0f);
                 _streets.Sync(session.ViewState, _terrain, _camera.GlobalPosition);
@@ -1613,6 +1614,7 @@ public partial class Main : Node3D
             _atmosphere.ApplyMap(ArenaMapKind.Sion);
             WeatherMode menuMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
             _atmosphere.SnapWeather(ResolveEffectiveWeather(menuMode, ArenaMapKind.Sion, hasEnvWeather));
+            _atmosphere.RebuildSkyVisibility(ArenaMapKind.Sion, _menuSionTerrain, _menuSionData.CityCatalog, null, null);
             _menuBackdropAtmoApplied = true;
         }
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
@@ -2039,6 +2041,7 @@ public partial class Main : Node3D
         _camera.Far = _mapKind == ArenaMapKind.Sion ? 42000f : 22000f;
         _atmosphere.ApplyMap(_mapKind);
         _atmosphere.SnapWeather(state.Weather);
+        _atmosphere.RebuildSkyVisibility(_mapKind, state.Terrain, state.SionMap?.CityCatalog, state.SionCity, state.ArenaCoverBoxes);
         _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
         _precip.ResetShelterMask();
 
@@ -3066,6 +3069,7 @@ public partial class Main : Node3D
                 _atmosphere.NightFactor);
             if (_mapKind == ArenaMapKind.Sion)
             {
+                _atmosphere.SyncSkyVisibility(_session.ViewState);
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(_session.ViewState, 0f);
@@ -3128,6 +3132,7 @@ public partial class Main : Node3D
                 _atmosphere.NightFactor);
             if (_mapKind == ArenaMapKind.Sion)
             {
+                _atmosphere.SyncSkyVisibility(_session.ViewState);
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(_session.ViewState, (float)delta);
@@ -3213,6 +3218,7 @@ public partial class Main : Node3D
             _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
             if (_mapKind == ArenaMapKind.Sion)
             {
+                _atmosphere.SyncSkyVisibility(_session.ViewState);
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(_session.ViewState, (float)delta);
