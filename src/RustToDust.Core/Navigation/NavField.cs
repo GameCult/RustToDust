@@ -190,7 +190,7 @@ namespace RustToDust.Core.Navigation
         private int _rebuildClass;
         private bool _rebuildClassSeeded;
 
-        private readonly int[] _lastTileColVersions;
+        private int _lastOccupancyVersion;
         private readonly bool[] _isCellDirty;
         private readonly List<int> _dirtyCells = new(256);
 
@@ -232,16 +232,7 @@ namespace RustToDust.Core.Navigation
                 _ringDir[m] = new sbyte[CellCount];
             }
 
-            if (state.SionCity is { } city)
-            {
-                var vers = city.TileColVersions;
-                _lastTileColVersions = new int[vers.Length];
-                Array.Copy(vers, _lastTileColVersions, vers.Length);
-            }
-            else
-            {
-                _lastTileColVersions = Array.Empty<int>();
-            }
+            _lastOccupancyVersion = state.Occupancy.Version;
 
             Version = 1;
 
@@ -307,12 +298,9 @@ namespace RustToDust.Core.Navigation
 
             byte bit = (byte)(1 << m);
             byte invBit = (byte)~bit;
-            if (m <= 1)
+            for (int i = 0; i < CellCount; i++)
             {
-                for (int i = 0; i < CellCount; i++)
-                {
-                    _giantComponentMask[i] &= invBit;
-                }
+                _giantComponentMask[i] &= invBit;
             }
 
             int nextCompId = 1;
@@ -363,7 +351,7 @@ namespace RustToDust.Core.Navigation
 
             _nextComponentId[m] = nextCompId;
 
-            if (m <= 1 && bestCompId > 0)
+            if (bestCompId > 0)
             {
                 for (int i = 0; i < CellCount; i++)
                 {
@@ -378,7 +366,7 @@ namespace RustToDust.Core.Navigation
         public bool IsInGiantComponent(int cellIdx, MobilityKind mobility)
         {
             int m = MobilityToIndex(mobility);
-            if (m < 0 || m > 1 || (uint)cellIdx >= (uint)CellCount)
+            if (m < 0 || m >= GroundMobilityCount || (uint)cellIdx >= (uint)CellCount)
             {
                 return false;
             }
@@ -398,7 +386,7 @@ namespace RustToDust.Core.Navigation
         public bool IntersectsGiantComponent(float centerX, float centerZ, float radiusMeters, MobilityKind mobility)
         {
             int m = MobilityToIndex(mobility);
-            if (m < 0 || m > 1 || !float.IsFinite(centerX) || !float.IsFinite(centerZ) || radiusMeters <= 0f)
+            if (m < 0 || m >= GroundMobilityCount || !float.IsFinite(centerX) || !float.IsFinite(centerZ) || radiusMeters <= 0f)
             {
                 return false;
             }
@@ -587,28 +575,34 @@ namespace RustToDust.Core.Navigation
         private int ResampleDirtyAndTileColChanges(MatchState state, out int recomputeComponentMask)
         {
             recomputeComponentMask = 0;
-            if (state.SionCity is { } city && _lastTileColVersions.Length > 0)
+            state.Occupancy.Refresh(state);
+            int curOccVer = state.Occupancy.Version;
+            if (curOccVer != _lastOccupancyVersion)
             {
-                var curVers = city.TileColVersions;
-                int count = Math.Min(curVers.Length, _lastTileColVersions.Length);
-                const float tileSize = SionCityCatalog.TileSizeMeters;
-                const int tileGrid = SionCityCatalog.TileGrid;
-                const float pad = GroundTraversal.ObstaclePadMeters + CellSizeMeters;
-                for (int t = 0; t < count; t++)
+                if (state.Occupancy.IsTiledSion)
                 {
-                    int cur = curVers[t];
-                    if (cur != _lastTileColVersions[t])
+                    const float tileSize = SionCityCatalog.TileSizeMeters;
+                    const int tileGrid = SionCityCatalog.TileGrid;
+                    const float pad = GroundTraversal.ObstaclePadMeters + CellSizeMeters;
+                    for (int t = 0; t < SionCityCatalog.TileCount; t++)
                     {
-                        _lastTileColVersions[t] = cur;
-                        int tx = t % tileGrid;
-                        int tz = t / tileGrid;
-                        float minX = -_halfExtent + tx * tileSize - pad;
-                        float maxX = -_halfExtent + (tx + 1) * tileSize + pad;
-                        float minZ = -_halfExtent + tz * tileSize - pad;
-                        float maxZ = -_halfExtent + (tz + 1) * tileSize + pad;
-                        MarkRectDirty(minX, minZ, maxX, maxZ);
+                        if (state.Occupancy.GetTileVersion(t) > _lastOccupancyVersion)
+                        {
+                            int tx = t % tileGrid;
+                            int tz = t / tileGrid;
+                            float minX = -_halfExtent + tx * tileSize - pad;
+                            float maxX = -_halfExtent + (tx + 1) * tileSize + pad;
+                            float minZ = -_halfExtent + tz * tileSize - pad;
+                            float maxZ = -_halfExtent + (tz + 1) * tileSize + pad;
+                            MarkRectDirty(minX, minZ, maxX, maxZ);
+                        }
                     }
                 }
+                else
+                {
+                    MarkAllDirty();
+                }
+                _lastOccupancyVersion = curOccVer;
             }
 
             int n = _dirtyCells.Count;
@@ -991,8 +985,7 @@ namespace RustToDust.Core.Navigation
                 float t = i * 0.25f;
                 float px = x0 + dx * t;
                 float pz = z0 + dz * t;
-                if (_state.IsSolidBuildingAtXz(px, pz, wallPad) ||
-                    _state.IsNearCoverBox(px, pz, wallPad))
+                if (_state.Occupancy.IsBlocked(px, pz, wallPad))
                 {
                     return false;
                 }

@@ -97,9 +97,7 @@ namespace RustToDust.Core
                         break;
                     }
                 }
-                bool isHollowOrChain =
-                    b.Name.StartsWith("Mur en pierres", StringComparison.OrdinalIgnoreCase) ||
-                    (b.MicroZone == CgaMicroZone.Fortress && (b.BoundsMax.X - b.BoundsMin.X) > 40f);
+                bool isHollowOrChain = SionCityCatalog.ShouldDeferPlinthToWalls(in b);
                 _bldgDeferPlinthToWalls[i] = isHollowOrChain;
                 _bldgUseZoneBounds[i] =
                     hasElevatedOrOverpass ||
@@ -154,6 +152,25 @@ namespace RustToDust.Core
             (uint)tx < SionCityCatalog.TileGrid &&
             (uint)tz < SionCityCatalog.TileGrid &&
             _tileHasDecomposedCells[tz * SionCityCatalog.TileGrid + tx];
+
+        public bool TryGetTileWorldBounds(int tx, int tz, out Vector3 boundsMin, out Vector3 boundsMax)
+        {
+            if ((uint)tx < SionCityCatalog.TileGrid && (uint)tz < SionCityCatalog.TileGrid)
+            {
+                int idx = tz * SionCityCatalog.TileGrid + tx;
+                Vector3 bMin = _tileBoundsMin[idx];
+                Vector3 bMax = _tileBoundsMax[idx];
+                if (bMin.X <= bMax.X && bMin.Z <= bMax.Z)
+                {
+                    boundsMin = bMin;
+                    boundsMax = bMax;
+                    return true;
+                }
+            }
+            boundsMin = default;
+            boundsMax = default;
+            return false;
+        }
 
         public static void GetOverlappingTileRange(
             float centerX,
@@ -2814,7 +2831,11 @@ namespace RustToDust.Core
                         ulong collapsed = GetCollapsedMask(bId);
                         if (collapsed == 0UL && !_bldgUseZoneBounds[bId])
                         {
-                            return true;
+                            if (_catalog.IsPointInsideIntactBuildingFootprintOrInteriorXz(bId, x, z, pad))
+                            {
+                                return true;
+                            }
+                            continue;
                         }
 
                         ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
