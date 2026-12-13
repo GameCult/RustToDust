@@ -78,6 +78,12 @@ namespace RustToDust.Core
         public bool HasSuperstructure => (Flags & CgaZoneFlags.HasSuperstructure) != 0;
     }
 
+    public readonly record struct OccupancyDirtyRect(
+        float MinX,
+        float MinZ,
+        float MaxX,
+        float MaxZ);
+
     public readonly record struct CgaBuildingMeta(
         ushort BuildingId,
         byte Tx,
@@ -2788,85 +2794,168 @@ namespace RustToDust.Core
             WallAssemblyRecipe? recipe = tileHasDecomposed ? WallAssemblyRecipe.LoadValereOrThrow() : null;
 
             var bldgs = tile.Buildings;
-            var slices = tile.Slices;
-            var verts = tile.Vertices;
-            var indices = tile.Indices;
-
             for (int b = 0; b < bldgs.Length; b++)
             {
                 ref readonly var bh = ref bldgs[b];
                 ref readonly var bm = ref _buildings[bh.BuildingId];
-                ulong collapsed = getCollapsedMask is not null ? getCollapsedMask(bh.BuildingId) : 0UL;
-                ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
-                bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
                 bool bldgHasDecomposed = tileHasDecomposed && destructionState!.HasBuildingDecomposedCells(bh.BuildingId);
+                AppendBuildingCollisionAndInteriorMeshesCore(
+                    tile,
+                    in bh,
+                    in bm,
+                    getCollapsedMask,
+                    bldgHasDecomposed,
+                    recipe,
+                    outColVerts,
+                    outColIndices,
+                    outIntIndices,
+                    destructionState,
+                    outPlinthIndices);
+            }
+        }
 
-                for (int z = 0; z < bh.ZoneCount; z++)
+        internal void AppendBuildingCollisionAndInteriorMeshes(
+            ushort bId,
+            Func<ushort, ulong>? getCollapsedMask,
+            List<Vector3> outColVerts,
+            List<int> outColIndices,
+            List<int> outIntIndices,
+            SionCityDestructionState? destructionState = null,
+            List<int>? outPlinthIndices = null)
+        {
+            if (bId >= _buildings.Length)
+            {
+                return;
+            }
+            ref readonly var bm = ref _buildings[bId];
+            if (!TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) || tile is null)
+            {
+                return;
+            }
+
+            var bldgs = tile.Buildings;
+            int slot = bm.LocalSlot < bldgs.Length && bldgs[bm.LocalSlot].BuildingId == bId
+                ? bm.LocalSlot
+                : -1;
+            if (slot < 0)
+            {
+                for (int i = 0; i < bldgs.Length; i++)
                 {
-                    if ((collapsed & (1UL << z)) != 0)
+                    if (bldgs[i].BuildingId == bId)
                     {
+                        slot = i;
+                        break;
+                    }
+                }
+                if (slot < 0)
+                {
+                    return;
+                }
+            }
+
+            ref readonly var bh = ref bldgs[slot];
+            bool bldgHasDecomposed = destructionState is not null && destructionState.HasBuildingDecomposedCells(bId);
+            WallAssemblyRecipe? recipe = bldgHasDecomposed ? WallAssemblyRecipe.LoadValereOrThrow() : null;
+            AppendBuildingCollisionAndInteriorMeshesCore(
+                tile,
+                in bh,
+                in bm,
+                getCollapsedMask,
+                bldgHasDecomposed,
+                recipe,
+                outColVerts,
+                outColIndices,
+                outIntIndices,
+                destructionState,
+                outPlinthIndices);
+        }
+
+        private void AppendBuildingCollisionAndInteriorMeshesCore(
+            RcgaTileGeometry tile,
+            in RcgaBuildingHeader bh,
+            in CgaBuildingMeta bm,
+            Func<ushort, ulong>? getCollapsedMask,
+            bool bldgHasDecomposed,
+            WallAssemblyRecipe? recipe,
+            List<Vector3> outColVerts,
+            List<int> outColIndices,
+            List<int> outIntIndices,
+            SionCityDestructionState? destructionState,
+            List<int>? outPlinthIndices)
+        {
+            var slices = tile.Slices;
+            var verts = tile.Vertices;
+            var indices = tile.Indices;
+
+            ulong collapsed = getCollapsedMask is not null ? getCollapsedMask(bh.BuildingId) : 0UL;
+            ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
+            bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
+
+            for (int z = 0; z < bh.ZoneCount; z++)
+            {
+                if ((collapsed & (1UL << z)) != 0)
+                {
+                    continue;
+                }
+
+                ref readonly var zm = ref _zones[bm.FirstZoneIndex + z];
+                bool isInterior = IsBuildingInteriorFillZone(in bm, in zm, hasUpperStanding);
+                List<int>? intTarget = isInterior
+                    ? (zm.Kind == CgaZoneKind.Plinth && outPlinthIndices is not null ? outPlinthIndices : outIntIndices)
+                    : null;
+                ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
+
+                if (bldgHasDecomposed &&
+                    destructionState!.HasZoneDecomposedCells(bh.BuildingId, (byte)z))
+                {
+                    if (zm.Kind == CgaZoneKind.FloorSlab)
+                    {
+                        int startColI = outColIndices.Count;
+                        BuildDecomposedFloorSlabCollisionMesh(
+                            this,
+                            bh.BuildingId,
+                            (byte)z,
+                            in zm,
+                            destructionState,
+                            outColVerts,
+                            outColIndices);
+                        if (intTarget is not null)
+                        {
+                            for (int ii = startColI; ii < outColIndices.Count; ii++)
+                            {
+                                intTarget.Add(outColIndices[ii]);
+                            }
+                        }
                         continue;
                     }
-
-                    ref readonly var zm = ref _zones[bm.FirstZoneIndex + z];
-                    bool isInterior = IsBuildingInteriorFillZone(in bm, in zm, hasUpperStanding);
-                    List<int>? intTarget = isInterior
-                        ? (zm.Kind == CgaZoneKind.Plinth && outPlinthIndices is not null ? outPlinthIndices : outIntIndices)
-                        : null;
-                    ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
-
-                    if (bldgHasDecomposed &&
-                        destructionState!.HasZoneDecomposedCells(bh.BuildingId, (byte)z))
+                    if (TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
                     {
-                        if (zm.Kind == CgaZoneKind.FloorSlab)
-                        {
-                            int startColI = outColIndices.Count;
-                            BuildDecomposedFloorSlabCollisionMesh(
-                                this,
-                                bh.BuildingId,
-                                (byte)z,
-                                in zm,
-                                destructionState,
-                                outColVerts,
-                                outColIndices);
-                            if (intTarget is not null)
-                            {
-                                for (int ii = startColI; ii < outColIndices.Count; ii++)
-                                {
-                                    intTarget.Add(outColIndices[ii]);
-                                }
-                            }
-                            continue;
-                        }
-                        if (TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
-                        {
-                            BuildDecomposedZoneCollisionMesh(
-                                this,
-                                tile,
-                                in bh,
-                                in sl,
-                                bh.BuildingId,
-                                (byte)z,
-                                zoneData,
-                                recipe!,
-                                destructionState,
-                                outColVerts,
-                                outColIndices);
-                            continue;
-                        }
+                        BuildDecomposedZoneCollisionMesh(
+                            this,
+                            tile,
+                            in bh,
+                            in sl,
+                            bh.BuildingId,
+                            (byte)z,
+                            zoneData,
+                            recipe!,
+                            destructionState,
+                            outColVerts,
+                            outColIndices);
+                        continue;
                     }
+                }
 
-                    int baseColV = outColVerts.Count;
-                    for (int vi = 0; vi < sl.ColVertCount; vi++)
-                    {
-                        outColVerts.Add(tile.DecodePosition(in bh, in verts[sl.ColVertOffset + vi]));
-                    }
-                    for (int ii = 0; ii < sl.ColIndexCount; ii++)
-                    {
-                        int vIdx = baseColV + indices[sl.ColIndexOffset + ii];
-                        outColIndices.Add(vIdx);
-                        intTarget?.Add(vIdx);
-                    }
+                int baseColV = outColVerts.Count;
+                for (int vi = 0; vi < sl.ColVertCount; vi++)
+                {
+                    outColVerts.Add(tile.DecodePosition(in bh, in verts[sl.ColVertOffset + vi]));
+                }
+                for (int ii = 0; ii < sl.ColIndexCount; ii++)
+                {
+                    int vIdx = baseColV + indices[sl.ColIndexOffset + ii];
+                    outColIndices.Add(vIdx);
+                    intTarget?.Add(vIdx);
                 }
             }
         }

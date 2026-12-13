@@ -694,10 +694,6 @@ namespace RustToDust.Core
             if (mapKind == ArenaMapKind.Sion)
             {
                 SionMap = sionMapOverride ?? SionMapLoader.Load();
-                if (SionMap.CityCatalog is not null)
-                {
-                    SionCity = new SionCityDestructionState(SionMap.CityCatalog);
-                }
                 if (SionMap.Trees.Count > 0)
                 {
                     SionTrees = new SionTreeDestructionState(SionMap.Trees);
@@ -712,6 +708,10 @@ namespace RustToDust.Core
                     SionMap.Metadata.MinY,
                     SionMap.Metadata.MaxY,
                     (ulong)seed);
+                if (SionMap.CityCatalog is not null)
+                {
+                    SionCity = new SionCityDestructionState(SionMap.CityCatalog, Terrain);
+                }
                 if (SionMap.Tracks.Count > 0 || SionMap.Crossings.Count > 0)
                 {
                     var staticBrushes = new List<TerrainBrush>(SionMap.Tracks.Count + SionMap.Crossings.Count);

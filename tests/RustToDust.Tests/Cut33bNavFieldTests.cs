@@ -386,14 +386,18 @@ namespace RustToDust.Tests
             Assert.Equal(0, nav.LastRefreshResampledCells);
             Assert.Equal(v1, nav.Version);
 
-            // 2. Building collapse bumps SionCity.TileColVersions and Refresh resamples only that tile's cells
+            // 2. Building collapse bumps SionCity.TileColVersions and Refresh resamples only the dirty AABB cells
             var bldg = state.SionCity!.Catalog.Buildings.First(b =>
-                (b.BoundsMax.X - b.BoundsMin.X) >= 12f && (b.BoundsMax.Z - b.BoundsMin.Z) >= 12f);
-            bool fractured = state.ApplyBuildingFracture(bldg.BuildingId, collapsedMask: 1UL, damagedMask: 1UL);
+                (b.BoundsMax.X - b.BoundsMin.X) >= 12f &&
+                (b.BoundsMax.Z - b.BoundsMin.Z) >= 12f &&
+                !state.SionCity.Catalog.GetZonesForBuilding(b.BuildingId).ToArray()
+                    .All(z => z.IsOverpassDeck || z.IsElevatedSpan));
+            ulong allMask = bldg.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bldg.ZoneCount) - 1UL);
+            bool fractured = state.ApplyBuildingFracture(bldg.BuildingId, collapsedMask: allMask, damagedMask: allMask);
             Assert.True(fractured);
             nav.Refresh(state);
             Assert.True(nav.Version > v1, "Expected Refresh after building fracture to bump NavField.Version");
-            Assert.InRange(nav.LastRefreshResampledCells, 1, 1200);
+            Assert.InRange(nav.LastRefreshResampledCells, 1, 150);
         }
 
         [Fact]

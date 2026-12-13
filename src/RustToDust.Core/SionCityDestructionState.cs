@@ -27,6 +27,7 @@ namespace RustToDust.Core
         public const float StructuralBlastDamageScale = 4.5f;
 
         private readonly SionCityCatalog _catalog;
+        private readonly TerrainField? _terrain;
         private readonly Dictionary<ushort, BuildingDamageState> _buildings = new();
         private readonly Dictionary<WallCellKey, WallCellState> _decomposedCells = new();
         private readonly Dictionary<ushort, List<WallCellKey>> _cellsByBuilding = new();
@@ -37,6 +38,7 @@ namespace RustToDust.Core
         private readonly int[] _tileColVersions = new int[SionCityCatalog.TileCount];
         private readonly int[] _tileRenderVersions = new int[SionCityCatalog.TileCount];
         private readonly int[] _tileDamageVersions = new int[SionCityCatalog.TileCount];
+        private readonly List<OccupancyDirtyRect> _occupancyDirtyRects = new(32);
         private readonly bool[] _tileHasCollapsed = new bool[SionCityCatalog.TileCount];
         private readonly Vector3[] _tileBoundsMin = new Vector3[SionCityCatalog.TileCount];
         private readonly Vector3[] _tileBoundsMax = new Vector3[SionCityCatalog.TileCount];
@@ -51,9 +53,10 @@ namespace RustToDust.Core
         private readonly bool[] _bldgHasDecomposed;
         private readonly RcgaTileGeometry?[] _tileCacheFast = new RcgaTileGeometry?[SionCityCatalog.TileCount];
 
-        public SionCityDestructionState(SionCityCatalog catalog)
+        public SionCityDestructionState(SionCityCatalog catalog, TerrainField? terrain = null)
         {
             _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+            _terrain = terrain;
             for (int i = 0; i < SionCityCatalog.TileCount; i++)
             {
                 _tileBoundsMin[i] = new Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
@@ -134,6 +137,18 @@ namespace RustToDust.Core
         public int[] TileDamageVersions => _tileDamageVersions;
         public int ColVersion { get; private set; } = 1;
         public int RenderVersion { get; private set; }
+        public IReadOnlyList<OccupancyDirtyRect> OccupancyDirtyRects => _occupancyDirtyRects;
+        public int OccupancyDirtySeq => _occupancyDirtyRects.Count;
+        public int OccupancyResetSeq { get; private set; }
+
+        private void PushOccupancyDirtyRect(in CgaBuildingMeta b)
+        {
+            _occupancyDirtyRects.Add(new OccupancyDirtyRect(
+                b.BoundsMin.X - 4f,
+                b.BoundsMin.Z - 4f,
+                b.BoundsMax.X + 4f,
+                b.BoundsMax.Z + 4f));
+        }
 
         private WallAssemblyRecipe GetOrLoadFortressRecipe()
         {
@@ -599,16 +614,20 @@ namespace RustToDust.Core
                         }
 
                         int tileIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
+                        bool pushedOccupancyDirty = false;
                         if (newlyCollapsed != 0UL)
                         {
                             _tileColVersions[tileIdx]++;
                             ColVersion++;
                             _tileRenderVersions[tileIdx]++;
                             _tileHasCollapsed[tileIdx] = true;
+                            PushOccupancyDirtyRect(in b);
+                            pushedOccupancyDirty = true;
                         }
 
                         bool maskChanged = nextCollapsed != prevCollapsed || nextDamaged != prevDamaged;
                         bool cellBreachChanged = false;
+                        bool groundBandBreachChanged = false;
                         if (rawDamage >= WallCellShockSolver.GlassSmallArmsMinDamage && nextCollapsed != allMask)
                         {
                             bool anyMaterialShockAllowed = false;
@@ -630,6 +649,10 @@ namespace RustToDust.Core
                                 for (int ui = 0; ui < updates.Count; ui++)
                                 {
                                     var upd = updates[ui];
+                                    if (DoesWallCellOverlapGroundBand(upd.Key, terrain))
+                                    {
+                                        groundBandBreachChanged = true;
+                                    }
                                     if (!bCellsCache.Contains(upd.Key))
                                     {
                                         bCellsCache.Add(upd.Key);
@@ -1055,6 +1078,11 @@ namespace RustToDust.Core
                                             ColVersion++;
                                             _tileRenderVersions[tileIdx]++;
                                             _tileHasCollapsed[tileIdx] = true;
+                                            if (!pushedOccupancyDirty)
+                                            {
+                                                PushOccupancyDirtyRect(in b);
+                                                pushedOccupancyDirty = true;
+                                            }
                                         }
                                     }
                                 }
@@ -1066,6 +1094,11 @@ namespace RustToDust.Core
                             _tileColVersions[tileIdx]++;
                             ColVersion++;
                             _tileRenderVersions[tileIdx]++;
+                            if (groundBandBreachChanged && !pushedOccupancyDirty)
+                            {
+                                PushOccupancyDirtyRect(in b);
+                                pushedOccupancyDirty = true;
+                            }
                         }
                         if (maskChanged || damageVisualChanged || cellBreachChanged)
                         {
@@ -1279,6 +1312,7 @@ namespace RustToDust.Core
                 {
                     _tileHasCollapsed[tileIdx] = true;
                 }
+                PushOccupancyDirtyRect(in b);
             }
             _tileDamageVersions[tileIdx]++;
             RenderVersion++;
@@ -1323,8 +1357,73 @@ namespace RustToDust.Core
             ColVersion++;
             _tileRenderVersions[tileIdx]++;
             _tileDamageVersions[tileIdx]++;
+            if (DoesWallCellOverlapGroundBand(key, _terrain))
+            {
+                PushOccupancyDirtyRect(in b);
+            }
             RenderVersion++;
             return true;
+        }
+
+        private bool DoesWallCellOverlapGroundBand(WallCellKey key, TerrainField? terrain)
+        {
+            if (key.Kind == ConstructiveMemberKind.FramedWindowUnit)
+            {
+                return false;
+            }
+            if (key.CellV <= 0)
+            {
+                return true;
+            }
+            TerrainField? t = terrain ?? _terrain;
+            if (t is null || key.Kind != ConstructiveMemberKind.WallCell)
+            {
+                return false;
+            }
+            if (!_catalog.TryGetConstructiveZoneData(key.BuildingId, key.ZoneIndex, out var zData) ||
+                key.SegIndex >= zData.Segments.Length)
+            {
+                return false;
+            }
+            var zones = _catalog.GetZonesForBuilding(key.BuildingId);
+            if (key.ZoneIndex >= zones.Length)
+            {
+                return false;
+            }
+            ref readonly var zm = ref zones[key.ZoneIndex];
+            ref readonly var seg = ref zData.Segments[key.SegIndex];
+            var prof = _catalog.ConstructiveProfiles[zData.ProfileIndices[key.SegIndex]];
+            var topo = _catalog.GetConstructiveTopology(key.BuildingId);
+            bool hasOvr = topo.TryGetWinOverride(key.ZoneIndex, key.SegIndex, out _);
+            bool allowProcWin = _catalog.SupportsZoneProceduralWindows(key.BuildingId, key.ZoneIndex, in zm);
+            float visYBot = _catalog.GetSegmentVisYBot(in seg, t);
+            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasOvr, visYBot, allowProcWin);
+            grid.GetCellBoundsU(key.CellU, out float u0, out float u1);
+            grid.GetCellBoundsY(in seg, key.CellV, out float y0, out float y1);
+            if (y1 - y0 < 0.02f)
+            {
+                return false;
+            }
+            float segUMin = MathF.Min(seg.UMin, seg.UMinInner);
+            float segUMax = MathF.Max(seg.UMax, seg.UMaxInner);
+            u0 = Math.Clamp(u0, segUMin, segUMax);
+            u1 = Math.Clamp(u1, segUMin, segUMax);
+
+            float gMin = float.PositiveInfinity;
+            float gMax = float.NegativeInfinity;
+            ReadOnlySpan<float> uSamples = stackalloc float[3] { u0, 0.5f * (u0 + u1), u1 };
+            ReadOnlySpan<float> dSamples = stackalloc float[3] { 0f, 0.75f, -(seg.WallThicknessM + 0.75f) };
+            for (int ui = 0; ui < 3; ui++)
+            {
+                for (int di = 0; di < 3; di++)
+                {
+                    Vector3 p = seg.LocalToWorld(uSamples[ui], 0f, dSamples[di]);
+                    float g = t.SampleHeight(p.X, p.Z);
+                    if (g < gMin) gMin = g;
+                    if (g > gMax) gMax = g;
+                }
+            }
+            return y1 >= gMin + 0.4f && y0 <= gMax + 2.5f;
         }
 
         public void ApplyScarEntries(IEnumerable<BuildingScarEntry> entries)
@@ -1394,6 +1493,11 @@ namespace RustToDust.Core
             Array.Clear(_bldgHasDecomposed);
             Array.Clear(_tileHasCollapsed);
             Array.Clear(_tileHasDecomposedCells);
+            if (_occupancyDirtyRects.Count > 0)
+            {
+                OccupancyResetSeq++;
+                _occupancyDirtyRects.Clear();
+            }
             if (anyChanged)
             {
                 RenderVersion++;
@@ -1520,21 +1624,27 @@ namespace RustToDust.Core
         public bool IsRayBlockedByBuildings(
             float ox, float oy, float oz,
             float dx, float dy, float dz,
-            float maxDistance) =>
-            RaycastBuildingsCore(ox, oy, oz, dx, dy, dz, maxDistance, findClosest: false, out _);
+            float maxDistance,
+            bool decodeColdTiles = true,
+            Func<int, bool>? isTileResident = null) =>
+            RaycastBuildingsCore(ox, oy, oz, dx, dy, dz, maxDistance, findClosest: false, decodeColdTiles, isTileResident, out _);
 
         public bool TryRaycastBuildings(
             float ox, float oy, float oz,
             float dx, float dy, float dz,
             float maxDistance,
-            out float hitDistance) =>
-            RaycastBuildingsCore(ox, oy, oz, dx, dy, dz, maxDistance, findClosest: true, out hitDistance);
+            out float hitDistance,
+            bool decodeColdTiles = true,
+            Func<int, bool>? isTileResident = null) =>
+            RaycastBuildingsCore(ox, oy, oz, dx, dy, dz, maxDistance, findClosest: true, decodeColdTiles, isTileResident, out hitDistance);
 
         private bool RaycastBuildingsCore(
             float ox, float oy, float oz,
             float dx, float dy, float dz,
             float maxDistance,
             bool findClosest,
+            bool decodeColdTiles,
+            Func<int, bool>? isTileResident,
             out float hitDistance)
         {
             hitDistance = maxDistance;
@@ -1599,6 +1709,36 @@ namespace RustToDust.Core
                     var tile = Volatile.Read(ref _tileCacheFast[tIdx]);
                     if (tile is null)
                     {
+                        bool shouldDecode = decodeColdTiles ||
+                                            _tileHasDecomposedCells[tIdx] ||
+                                            _bldgHasDecomposed[bId] ||
+                                            GetCollapsedMask(bId) != 0UL ||
+                                            (isTileResident is not null && isTileResident(tIdx));
+                        if (!shouldDecode)
+                        {
+                            ulong coldCollapsed = GetCollapsedMask(bId);
+                            var coldZones = _catalog.GetZonesForBuilding(bId);
+                            for (int zi = 0; zi < coldZones.Length; zi++)
+                            {
+                                if ((coldCollapsed & (1UL << zi)) != 0UL)
+                                {
+                                    continue;
+                                }
+                                ref readonly var zm = ref coldZones[zi];
+                                if (TryRaycastAabb(ox, oy, oz, dx, dy, dz, bestDist, zm.BoundsMin - pad, zm.BoundsMax + pad, out float zoneT, out _) &&
+                                    zoneT < bestDist)
+                                {
+                                    if (!findClosest)
+                                    {
+                                        hitDistance = zoneT;
+                                        return true;
+                                    }
+                                    bestDist = zoneT;
+                                    hitAny = true;
+                                }
+                            }
+                            continue;
+                        }
                         if (!_catalog.TryGetTileGeometry(tx, tz, out tile) || tile is null)
                         {
                             continue;
@@ -1606,79 +1746,12 @@ namespace RustToDust.Core
                         Interlocked.CompareExchange(ref _tileCacheFast[tIdx], tile, null);
                         tile = Volatile.Read(ref _tileCacheFast[tIdx])!;
                     }
-                    ref readonly var bh = ref tile.Buildings[_bldgLocalSlot[bId]];
-                    ulong collapsed = GetCollapsedMask(bId);
-                    var zones = _catalog.GetZonesForBuilding(bId);
-                    var slices = tile.Slices;
-                    var verts = tile.Vertices;
-                    var indices = tile.Indices;
-
-                    for (int zi = 0; zi < zones.Length; zi++)
+                    if (RaycastBuildingExact(
+                        tile, bId, ox, oy, oz, dx, dy, dz, pad, findClosest,
+                        ref bestDist, ref hitAny, out float earlyHitT))
                     {
-                        if ((collapsed & (1UL << zi)) != 0UL)
-                        {
-                            continue;
-                        }
-                        ref readonly var zm = ref zones[zi];
-                        if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, bestDist, zm.BoundsMin - pad, zm.BoundsMax + pad))
-                        {
-                            continue;
-                        }
-                        ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + zi];
-                        if (HasZoneDecomposedCells(bId, (byte)zi))
-                        {
-                            ref readonly var zMeta = ref zones[zi];
-                            if (zMeta.Kind == CgaZoneKind.FloorSlab)
-                            {
-                                if (RaycastDecomposedFloorSlab(
-                                    bId, (byte)zi, in zMeta,
-                                    ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float slabHitT))
-                                {
-                                    hitDistance = slabHitT;
-                                    return true;
-                                }
-                                continue;
-                            }
-                            if (_catalog.TryGetConstructiveZoneData(bId, zi, out var zoneData))
-                            {
-                                var fortressRecipe = GetOrLoadFortressRecipe();
-                                if (RaycastDecomposedZone(
-                                    tile, in bh, in sl, bId, (byte)zi, zoneData, fortressRecipe,
-                                    ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float fastHitT))
-                                {
-                                    hitDistance = fastHitT;
-                                    return true;
-                                }
-                                continue;
-                            }
-                        }
-                        int idxOff = sl.ColIndexOffset;
-                        int idxCnt = sl.ColIndexCount;
-                        int vertOff = sl.ColVertOffset;
-                        Vector3 pOrig = bh.PosOrigin;
-                        Vector3 pScale = bh.PosScale;
-                        for (int ii = 0; ii + 2 < idxCnt; ii += 3)
-                        {
-                            ref readonly var pv0 = ref verts[vertOff + indices[idxOff + ii]];
-                            ref readonly var pv1 = ref verts[vertOff + indices[idxOff + ii + 1]];
-                            ref readonly var pv2 = ref verts[vertOff + indices[idxOff + ii + 2]];
-                            var v0 = new Vector3(pOrig.X + pv0.Qx * pScale.X, pOrig.Y + pv0.Qy * pScale.Y, pOrig.Z + pv0.Qz * pScale.Z);
-                            var v1 = new Vector3(pOrig.X + pv1.Qx * pScale.X, pOrig.Y + pv1.Qy * pScale.Y, pOrig.Z + pv1.Qz * pScale.Z);
-                            var v2 = new Vector3(pOrig.X + pv2.Qx * pScale.X, pOrig.Y + pv2.Qy * pScale.Y, pOrig.Z + pv2.Qz * pScale.Z);
-                            if (RayIntersectsTriangle(ox, oy, oz, dx, dy, dz, bestDist, in v0, in v1, in v2, out float triT))
-                            {
-                                if (!findClosest)
-                                {
-                                    hitDistance = triT;
-                                    return true;
-                                }
-                                if (triT < bestDist)
-                                {
-                                    bestDist = triT;
-                                    hitAny = true;
-                                }
-                            }
-                        }
+                        hitDistance = earlyHitT;
+                        return true;
                     }
                 }
 
@@ -2431,6 +2504,95 @@ namespace RustToDust.Core
             return false;
         }
 
+        private bool RaycastBuildingExact(
+            RcgaTileGeometry tile,
+            ushort bId,
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            Vector3 pad,
+            bool findClosest,
+            ref float bestDist,
+            ref bool hitAny,
+            out float earlyHitT)
+        {
+            earlyHitT = 0f;
+            ref readonly var bh = ref tile.Buildings[_bldgLocalSlot[bId]];
+            ulong collapsed = GetCollapsedMask(bId);
+            var zones = _catalog.GetZonesForBuilding(bId);
+            var slices = tile.Slices;
+            var verts = tile.Vertices;
+            var indices = tile.Indices;
+
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if ((collapsed & (1UL << zi)) != 0UL)
+                {
+                    continue;
+                }
+                ref readonly var zm = ref zones[zi];
+                if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, bestDist, zm.BoundsMin - pad, zm.BoundsMax + pad))
+                {
+                    continue;
+                }
+                ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + zi];
+                if (HasZoneDecomposedCells(bId, (byte)zi))
+                {
+                    ref readonly var zMeta = ref zones[zi];
+                    if (zMeta.Kind == CgaZoneKind.FloorSlab)
+                    {
+                        if (RaycastDecomposedFloorSlab(
+                            bId, (byte)zi, in zMeta,
+                            ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float slabHitT))
+                        {
+                            earlyHitT = slabHitT;
+                            return true;
+                        }
+                        continue;
+                    }
+                    if (_catalog.TryGetConstructiveZoneData(bId, zi, out var zoneData))
+                    {
+                        var fortressRecipe = GetOrLoadFortressRecipe();
+                        if (RaycastDecomposedZone(
+                            tile, in bh, in sl, bId, (byte)zi, zoneData, fortressRecipe,
+                            ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float fastHitT))
+                        {
+                            earlyHitT = fastHitT;
+                            return true;
+                        }
+                        continue;
+                    }
+                }
+                int idxOff = sl.ColIndexOffset;
+                int idxCnt = sl.ColIndexCount;
+                int vertOff = sl.ColVertOffset;
+                Vector3 pOrig = bh.PosOrigin;
+                Vector3 pScale = bh.PosScale;
+                for (int ii = 0; ii + 2 < idxCnt; ii += 3)
+                {
+                    ref readonly var pv0 = ref verts[vertOff + indices[idxOff + ii]];
+                    ref readonly var pv1 = ref verts[vertOff + indices[idxOff + ii + 1]];
+                    ref readonly var pv2 = ref verts[vertOff + indices[idxOff + ii + 2]];
+                    var v0 = new Vector3(pOrig.X + pv0.Qx * pScale.X, pOrig.Y + pv0.Qy * pScale.Y, pOrig.Z + pv0.Qz * pScale.Z);
+                    var v1 = new Vector3(pOrig.X + pv1.Qx * pScale.X, pOrig.Y + pv1.Qy * pScale.Y, pOrig.Z + pv1.Qz * pScale.Z);
+                    var v2 = new Vector3(pOrig.X + pv2.Qx * pScale.X, pOrig.Y + pv2.Qy * pScale.Y, pOrig.Z + pv2.Qz * pScale.Z);
+                    if (RayIntersectsTriangle(ox, oy, oz, dx, dy, dz, bestDist, in v0, in v1, in v2, out float triT))
+                    {
+                        if (!findClosest)
+                        {
+                            earlyHitT = triT;
+                            return true;
+                        }
+                        if (triT < bestDist)
+                        {
+                            bestDist = triT;
+                            hitAny = true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
         public static bool RayIntersectsAabb(
             float ox, float oy, float oz,
             float dx, float dy, float dz,
@@ -2445,7 +2607,69 @@ namespace RustToDust.Core
             return tMax >= tMin;
         }
 
-        private static bool SlabClip1D(float o, float d, float minB, float maxB, ref float tMin, ref float tMax)
+        public static bool TryRaycastAabb(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance,
+            Vector3 min, Vector3 max,
+            out float hitT,
+            out Vector3 hitNormal)
+        {
+            hitT = 0f;
+            hitNormal = default;
+            float tMin = 0f;
+            float tMax = maxDistance;
+            int hitAxis = -1;
+            float hitSign = 0f;
+
+            if (!SlabClip1DWithAxis(ox, dx, min.X, max.X, 0, ref tMin, ref tMax, ref hitAxis, ref hitSign)) return false;
+            if (!SlabClip1DWithAxis(oy, dy, min.Y, max.Y, 1, ref tMin, ref tMax, ref hitAxis, ref hitSign)) return false;
+            if (!SlabClip1DWithAxis(oz, dz, min.Z, max.Z, 2, ref tMin, ref tMax, ref hitAxis, ref hitSign)) return false;
+
+            if (tMax < tMin || tMin <= 1e-4f || tMin > maxDistance)
+            {
+                return false;
+            }
+
+            hitT = tMin;
+            hitNormal = hitAxis switch
+            {
+                0 => new Vector3(hitSign, 0f, 0f),
+                1 => new Vector3(0f, hitSign, 0f),
+                2 => new Vector3(0f, 0f, hitSign),
+                _ => new Vector3(0f, 1f, 0f)
+            };
+            return true;
+        }
+
+        private static bool SlabClip1DWithAxis(
+            float o, float d, float minB, float maxB, int axis,
+            ref float tMin, ref float tMax, ref int hitAxis, ref float hitSign)
+        {
+            if (MathF.Abs(d) < 1e-8f)
+            {
+                return o >= minB && o <= maxB;
+            }
+            float invD = 1f / d;
+            float t1 = (minB - o) * invD;
+            float t2 = (maxB - o) * invD;
+            float sign = -1f;
+            if (t1 > t2)
+            {
+                (t1, t2) = (t2, t1);
+                sign = 1f;
+            }
+            if (t1 > tMin)
+            {
+                tMin = t1;
+                hitAxis = axis;
+                hitSign = sign;
+            }
+            if (t2 < tMax) tMax = t2;
+            return tMax >= tMin;
+        }
+
+        internal static bool SlabClip1D(float o, float d, float minB, float maxB, ref float tMin, ref float tMax)
         {
             if (MathF.Abs(d) < 1e-8f)
             {
@@ -2613,6 +2837,197 @@ namespace RustToDust.Core
             }
 
             return count;
+        }
+
+        public void CollectBuildingIdsInXzBounds(
+            float minX, float minZ, float maxX, float maxZ,
+            List<ushort> outBuildingIds)
+        {
+            outBuildingIds.Clear();
+            if (_catalog.Buildings.Count == 0)
+            {
+                return;
+            }
+            WorldToCell(minX, minZ, out int minCx, out int minCz);
+            WorldToCell(maxX, maxZ, out int maxCx, out int maxCz);
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    ushort[] list = _cellBuildings[cz * SpatialGridRes + cx];
+                    for (int i = 0; i < list.Length; i++)
+                    {
+                        ushort bId = list[i];
+                        ref readonly var bMin = ref _bldgBoundsMin[bId];
+                        ref readonly var bMax = ref _bldgBoundsMax[bId];
+                        if (bMax.X >= minX && bMin.X <= maxX &&
+                            bMax.Z >= minZ && bMin.Z <= maxZ &&
+                            !outBuildingIds.Contains(bId))
+                        {
+                            outBuildingIds.Add(bId);
+                        }
+                    }
+                }
+            }
+        }
+
+        public bool TryRaycastNonResidentBuildings(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance,
+            Func<int, bool> isTileResident,
+            out int hitTileIdx,
+            out Vector3 hitPoint,
+            out Vector3 hitNormal,
+            out float hitDist)
+        {
+            hitTileIdx = -1;
+            hitPoint = default;
+            hitNormal = default;
+            hitDist = maxDistance;
+
+            if (_catalog.Buildings.Count == 0 || maxDistance <= 0f)
+            {
+                return false;
+            }
+
+            float tMin = 0f;
+            float tMax = maxDistance;
+            if (!SlabClip1D(ox, dx, -ArenaHalfExtent, ArenaHalfExtent, ref tMin, ref tMax)) return false;
+            if (!SlabClip1D(oz, dz, -ArenaHalfExtent, ArenaHalfExtent, ref tMin, ref tMax)) return false;
+
+            float sx = ox + dx * tMin;
+            float sz = oz + dz * tMin;
+            WorldToCell(sx, sz, out int cx, out int cz);
+
+            float ex = ox + dx * tMax;
+            float ez = oz + dz * tMax;
+            WorldToCell(ex, ez, out int endCx, out int endCz);
+
+            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
+            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
+            float tDeltaX = stepX != 0 ? SpatialCellSize / MathF.Abs(dx) : float.PositiveInfinity;
+            float tDeltaZ = stepZ != 0 ? SpatialCellSize / MathF.Abs(dz) : float.PositiveInfinity;
+
+            float nextBx = -ArenaHalfExtent + (cx + (stepX > 0 ? 1 : 0)) * SpatialCellSize;
+            float nextBz = -ArenaHalfExtent + (cz + (stepZ > 0 ? 1 : 0)) * SpatialCellSize;
+            float tMaxX = stepX != 0 ? tMin + MathF.Max(0f, (nextBx - sx) / dx) : float.PositiveInfinity;
+            float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBz - sz) / dz) : float.PositiveInfinity;
+
+            float bestDist = maxDistance;
+            bool anyHit = false;
+            float curT = tMin;
+            const int maxSteps = SpatialGridRes * 2 + 4;
+            for (int iter = 0; iter < maxSteps; iter++)
+            {
+                if (curT > bestDist)
+                {
+                    break;
+                }
+
+                ushort[] list = _cellBuildings[cz * SpatialGridRes + cx];
+                for (int i = 0; i < list.Length; i++)
+                {
+                    ushort bId = list[i];
+                    if (IsBuildingFullyCollapsed(bId))
+                    {
+                        continue;
+                    }
+                    int ownerIdx = _bldgTz[bId] * SionCityCatalog.TileGrid + _bldgTx[bId];
+                    if (isTileResident(ownerIdx))
+                    {
+                        continue;
+                    }
+                    if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, bestDist, _bldgBoundsMin[bId], _bldgBoundsMax[bId]))
+                    {
+                        continue;
+                    }
+
+                    ulong collapsed = GetCollapsedMask(bId);
+                    var cachedTile = Volatile.Read(ref _tileCacheFast[ownerIdx]);
+                    if (cachedTile is not null ||
+                        _tileHasDecomposedCells[ownerIdx] ||
+                        _bldgHasDecomposed[bId] ||
+                        collapsed != 0UL)
+                    {
+                        if (cachedTile is null)
+                        {
+                            int tx = _bldgTx[bId];
+                            int tz = _bldgTz[bId];
+                            if (_catalog.TryGetTileGeometry(tx, tz, out cachedTile) && cachedTile is not null)
+                            {
+                                Interlocked.CompareExchange(ref _tileCacheFast[ownerIdx], cachedTile, null);
+                                cachedTile = Volatile.Read(ref _tileCacheFast[ownerIdx]);
+                            }
+                        }
+                        if (cachedTile is not null)
+                        {
+                            float prevBest = bestDist;
+                            bool exactHit = false;
+                            RaycastBuildingExact(
+                                cachedTile, bId, ox, oy, oz, dx, dy, dz, new Vector3(0.05f, 0.05f, 0.05f),
+                                findClosest: true, ref bestDist, ref exactHit, out _);
+                            if (exactHit && bestDist < prevBest)
+                            {
+                                hitTileIdx = ownerIdx;
+                                hitDist = bestDist;
+                                hitPoint = new Vector3(ox + dx * bestDist, oy + dy * bestDist, oz + dz * bestDist);
+                                float dLenSq = dx * dx + dy * dy + dz * dz;
+                                hitNormal = dLenSq > 1e-8f
+                                    ? new Vector3(-dx, -dy, -dz) / MathF.Sqrt(dLenSq)
+                                    : new Vector3(0f, 1f, 0f);
+                                anyHit = true;
+                            }
+                            continue;
+                        }
+                    }
+
+                    var zones = _catalog.GetZonesForBuilding(bId);
+                    for (int zi = 0; zi < zones.Length; zi++)
+                    {
+                        if ((collapsed & (1UL << zi)) != 0UL)
+                        {
+                            continue;
+                        }
+                        ref readonly var zm = ref zones[zi];
+                        if (TryRaycastAabb(ox, oy, oz, dx, dy, dz, bestDist, zm.BoundsMin, zm.BoundsMax, out float t, out Vector3 n) &&
+                            t < bestDist)
+                        {
+                            bestDist = t;
+                            hitTileIdx = ownerIdx;
+                            hitNormal = n;
+                            hitDist = t;
+                            hitPoint = new Vector3(ox + dx * t, oy + dy * t, oz + dz * t);
+                            anyHit = true;
+                        }
+                    }
+                }
+
+                if (cx == endCx && cz == endCz)
+                {
+                    break;
+                }
+
+                if (tMaxX <= tMaxZ)
+                {
+                    curT = tMaxX;
+                    tMaxX += tDeltaX;
+                    cx += stepX;
+                }
+                else
+                {
+                    curT = tMaxZ;
+                    tMaxZ += tDeltaZ;
+                    cz += stepZ;
+                }
+
+                if ((uint)cx >= SpatialGridRes || (uint)cz >= SpatialGridRes || curT > tMax)
+                {
+                    break;
+                }
+            }
+
+            return anyHit;
         }
 
         public void MarkOwnerTilesNear(float x, float z, float marginMeters, Span<bool> targetMask) =>

@@ -295,9 +295,16 @@ namespace RustToDust.Core
             }
         }
 
+        private const int RecentChangeRingSize = 16;
+
         private readonly SionTreeCatalog _catalog;
         private readonly byte[] _packedStates;
         private readonly int[] _tileColVersions = new int[SionTreeCatalog.TileCount];
+        private readonly int[] _nonTrampleableTileColVersions = new int[SionTreeCatalog.TileCount];
+        private readonly List<OccupancyDirtyRect> _occupancyDirtyRects = new(16);
+        private readonly (int RenderVer, float X, float Z)[] _recentChangeRing = new (int, float, float)[RecentChangeRingSize];
+        private int _recentChangeWriteIdx;
+        private int _lastRepairRenderVersion;
         private readonly Dictionary<ushort, float> _treeDamage = new();
         private readonly Dictionary<ushort, double> _treeRamCooldownUntil = new();
 
@@ -310,6 +317,39 @@ namespace RustToDust.Core
         public SionTreeCatalog Catalog => _catalog;
         public int RenderVersion { get; private set; }
         public int[] TileColVersions => _tileColVersions;
+        public int[] NonTrampleableTileColVersions => _nonTrampleableTileColVersions;
+        public IReadOnlyList<OccupancyDirtyRect> OccupancyDirtyRects => _occupancyDirtyRects;
+        public int OccupancyDirtySeq => _occupancyDirtyRects.Count;
+        public int OccupancyResetSeq { get; private set; }
+
+        public bool HasRecentChangeWithin(int sinceRenderVersion, float x, float z, float maxDistM)
+        {
+            if (RenderVersion <= sinceRenderVersion)
+            {
+                return false;
+            }
+            if (sinceRenderVersion < _lastRepairRenderVersion ||
+                (RenderVersion - sinceRenderVersion) > RecentChangeRingSize)
+            {
+                return true;
+            }
+
+            float maxDistSq = maxDistM * maxDistM;
+            for (int i = 0; i < RecentChangeRingSize; i++)
+            {
+                var entry = _recentChangeRing[i];
+                if (entry.RenderVer > sinceRenderVersion)
+                {
+                    float dx = entry.X - x;
+                    float dz = entry.Z - z;
+                    if (dx * dx + dz * dz <= maxDistSq)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
 
         public float GetTreeDamage(ushort treeId) =>
             _treeDamage.TryGetValue(treeId, out float dmg) ? dmg : 0f;
@@ -360,12 +400,20 @@ namespace RustToDust.Core
             _packedStates[byteIdx] = (byte)((_packedStates[byteIdx] & mask) | (((byte)newState & 0x3) << shift));
 
             RenderVersion++;
+            ref readonly var t = ref _catalog.AsSpan()[treeId];
+            _recentChangeRing[_recentChangeWriteIdx] = (RenderVersion, t.X, t.Z);
+            _recentChangeWriteIdx = (_recentChangeWriteIdx + 1) % RecentChangeRingSize;
             if (newState == SionTreeState.Snapped)
             {
-                ref readonly var t = ref _catalog.AsSpan()[treeId];
                 if (t.TrunkRadiusM >= MinColliderTrunkRadiusM)
                 {
                     _tileColVersions[t.TileIndex]++;
+                }
+                if (IsNonTrampleableCollider(in t))
+                {
+                    _nonTrampleableTileColVersions[t.TileIndex]++;
+                    float r = t.TrunkRadiusM * 1.10f + 4f;
+                    _occupancyDirtyRects.Add(new OccupancyDirtyRect(t.X - r, t.Z - r, t.X + r, t.Z + r));
                 }
             }
             return true;
@@ -380,6 +428,7 @@ namespace RustToDust.Core
 
             ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
             bool anyChanged = false;
+            bool anyNonTrampleableRepaired = false;
             for (int i = 0; i < trees.Length; i++)
             {
                 SionTreeState st = GetState((ushort)i);
@@ -389,6 +438,11 @@ namespace RustToDust.Core
                     if (st == SionTreeState.Snapped && trees[i].TrunkRadiusM >= MinColliderTrunkRadiusM)
                     {
                         _tileColVersions[trees[i].TileIndex]++;
+                        if (IsNonTrampleableCollider(in trees[i]))
+                        {
+                            _nonTrampleableTileColVersions[trees[i].TileIndex]++;
+                            anyNonTrampleableRepaired = true;
+                        }
                     }
                 }
             }
@@ -398,7 +452,15 @@ namespace RustToDust.Core
             if (anyChanged)
             {
                 Array.Clear(_packedStates);
+                Array.Clear(_recentChangeRing);
+                _recentChangeWriteIdx = 0;
                 RenderVersion++;
+                _lastRepairRenderVersion = RenderVersion;
+            }
+            if (anyNonTrampleableRepaired || _occupancyDirtyRects.Count > 0)
+            {
+                OccupancyResetSeq++;
+                _occupancyDirtyRects.Clear();
             }
         }
 
@@ -753,6 +815,293 @@ namespace RustToDust.Core
         public bool BuildTileNonTrampleableTrunkCollisionMesh(int tx, int tz, List<Vector3> outVerts, List<int> outIndices) =>
             BuildTileTrunkCollisionMeshCore(tx, tz, nonTrampleableOnly: true, outVerts, outIndices);
 
+        public bool BuildNonTrampleableTrunkCollisionMeshInRect(
+            float minX,
+            float minZ,
+            float maxX,
+            float maxZ,
+            List<Vector3> outVerts,
+            List<int> outIndices)
+        {
+            outVerts.Clear();
+            outIndices.Clear();
+            if (_catalog.Count == 0)
+            {
+                return false;
+            }
+
+            const float tileSize = SionTreeCatalog.TileSizeMeters;
+            const float half = SionTreeCatalog.ArenaHalfExtent;
+            const int grid = SionTreeCatalog.TileGrid;
+            const float margin = 4f;
+            int minTx = Math.Clamp((int)MathF.Floor((minX - margin + half) / tileSize), 0, grid - 1);
+            int maxTx = Math.Clamp((int)MathF.Floor((maxX + margin + half) / tileSize), 0, grid - 1);
+            int minTz = Math.Clamp((int)MathF.Floor((minZ - margin + half) / tileSize), 0, grid - 1);
+            int maxTz = Math.Clamp((int)MathF.Floor((maxZ + margin + half) / tileSize), 0, grid - 1);
+
+            ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    ReadOnlySpan<int> indices = _catalog.GetTileTreeIndices(tx, tz);
+                    for (int i = 0; i < indices.Length; i++)
+                    {
+                        ref readonly var t = ref trees[indices[i]];
+                        if (!IsNonTrampleableCollider(in t) || GetState(t.TreeId) == SionTreeState.Snapped)
+                        {
+                            continue;
+                        }
+                        float r = t.TrunkRadiusM * 1.10f + 1.0f;
+                        if (t.X + r < minX || t.X - r > maxX || t.Z + r < minZ || t.Z - r > maxZ)
+                        {
+                            continue;
+                        }
+                        AppendTrunkPrism(in t, outVerts, outIndices);
+                    }
+                }
+            }
+
+            return outIndices.Count > 0;
+        }
+
+        public bool TryRaycastNonResidentTrees(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance,
+            Func<int, bool> isTileResident,
+            out int hitTileIdx,
+            out Vector3 hitPoint,
+            out Vector3 hitNormal,
+            out float hitDist)
+        {
+            hitTileIdx = -1;
+            hitPoint = default;
+            hitNormal = default;
+            hitDist = maxDistance;
+
+            if (_catalog.Count == 0 || maxDistance <= 0f)
+            {
+                return false;
+            }
+
+            const float half = SionTreeCatalog.ArenaHalfExtent;
+            const float tileSize = SionTreeCatalog.TileSizeMeters;
+            const int grid = SionTreeCatalog.TileGrid;
+
+            float tMin = 0f;
+            float tMax = maxDistance;
+            if (!SionCityDestructionState.SlabClip1D(ox, dx, -half, half, ref tMin, ref tMax)) return false;
+            if (!SionCityDestructionState.SlabClip1D(oz, dz, -half, half, ref tMin, ref tMax)) return false;
+
+            float sx = ox + dx * tMin;
+            float sz = oz + dz * tMin;
+            int tx = Math.Clamp((int)MathF.Floor((sx + half) / tileSize), 0, grid - 1);
+            int tz = Math.Clamp((int)MathF.Floor((sz + half) / tileSize), 0, grid - 1);
+
+            float ex = ox + dx * tMax;
+            float ez = oz + dz * tMax;
+            int endTx = Math.Clamp((int)MathF.Floor((ex + half) / tileSize), 0, grid - 1);
+            int endTz = Math.Clamp((int)MathF.Floor((ez + half) / tileSize), 0, grid - 1);
+
+            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
+            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
+            float tDeltaX = stepX != 0 ? tileSize / MathF.Abs(dx) : float.PositiveInfinity;
+            float tDeltaZ = stepZ != 0 ? tileSize / MathF.Abs(dz) : float.PositiveInfinity;
+
+            float nextBx = -half + (tx + (stepX > 0 ? 1 : 0)) * tileSize;
+            float nextBz = -half + (tz + (stepZ > 0 ? 1 : 0)) * tileSize;
+            float tMaxX = stepX != 0 ? tMin + MathF.Max(0f, (nextBx - sx) / dx) : float.PositiveInfinity;
+            float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBz - sz) / dz) : float.PositiveInfinity;
+
+            ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
+            Span<ulong> seenTiles = stackalloc ulong[4];
+            float bestDist = maxDistance;
+            bool anyHit = false;
+            float curT = tMin;
+
+            const int maxSteps = grid * 2 + 4;
+            for (int iter = 0; iter < maxSteps; iter++)
+            {
+                if (curT > bestDist + 4f)
+                {
+                    break;
+                }
+
+                for (int ozOff = -1; ozOff <= 1; ozOff++)
+                {
+                    int ntz = tz + ozOff;
+                    if ((uint)ntz >= grid) continue;
+                    for (int oxOff = -1; oxOff <= 1; oxOff++)
+                    {
+                        int ntx = tx + oxOff;
+                        if ((uint)ntx >= grid) continue;
+                        int tileIdx = ntz * grid + ntx;
+                        int word = tileIdx >> 6;
+                        ulong bit = 1UL << (tileIdx & 63);
+                        if ((seenTiles[word] & bit) != 0UL) continue;
+                        seenTiles[word] |= bit;
+
+                        if (isTileResident(tileIdx)) continue;
+
+                        ReadOnlySpan<int> indices = _catalog.GetTileTreeIndices(ntx, ntz);
+                        for (int i = 0; i < indices.Length; i++)
+                        {
+                            ref readonly var t = ref trees[indices[i]];
+                            if (t.TrunkRadiusM < MinColliderTrunkRadiusM || GetState(t.TreeId) == SionTreeState.Snapped)
+                            {
+                                continue;
+                            }
+                            if (TryRaycastTrunkFrustum(ox, oy, oz, dx, dy, dz, bestDist, in t, out float dist, out Vector3 normal))
+                            {
+                                bestDist = dist;
+                                hitTileIdx = tileIdx;
+                                hitNormal = normal;
+                                hitDist = dist;
+                                hitPoint = new Vector3(ox + dx * dist, oy + dy * dist, oz + dz * dist);
+                                anyHit = true;
+                            }
+                        }
+                    }
+                }
+
+                if (tx == endTx && tz == endTz)
+                {
+                    break;
+                }
+
+                if (tMaxX <= tMaxZ)
+                {
+                    curT = tMaxX;
+                    tMaxX += tDeltaX;
+                    tx += stepX;
+                }
+                else
+                {
+                    curT = tMaxZ;
+                    tMaxZ += tDeltaZ;
+                    tz += stepZ;
+                }
+
+                if ((uint)tx >= grid || (uint)tz >= grid || curT > tMax)
+                {
+                    break;
+                }
+            }
+
+            return anyHit;
+        }
+
+        private static bool TryRaycastTrunkFrustum(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDist,
+            in SionTreePlacement t,
+            out float hitDist,
+            out Vector3 hitNormal)
+        {
+            hitDist = 0f;
+            hitNormal = default;
+
+            float rBase = t.TrunkRadiusM * 1.10f;
+            float rTop = t.TrunkRadiusM * 0.65f;
+            float yBase = t.Y - 1.0f;
+            float yTop = t.Y + MathF.Min(t.HeightM * 0.55f, 7.5f);
+            float h = yTop - yBase;
+            if (h <= 0.05f)
+            {
+                return false;
+            }
+
+            float aMinX = t.X - rBase, aMaxX = t.X + rBase;
+            float aMinZ = t.Z - rBase, aMaxZ = t.Z + rBase;
+            float tA = 0f, tB = maxDist;
+            if (!SionCityDestructionState.SlabClip1D(ox, dx, aMinX, aMaxX, ref tA, ref tB)) return false;
+            if (!SionCityDestructionState.SlabClip1D(oy, dy, yBase, yTop, ref tA, ref tB)) return false;
+            if (!SionCityDestructionState.SlabClip1D(oz, dz, aMinZ, aMaxZ, ref tA, ref tB)) return false;
+
+            float px = ox - t.X;
+            float pz = oz - t.Z;
+            float py = oy - yBase;
+            float slope = (rTop - rBase) / h;
+            float r0 = rBase + slope * py;
+            float sdy = slope * dy;
+
+            float a = dx * dx + dz * dz - sdy * sdy;
+            float hb = px * dx + pz * dz - r0 * sdy;
+            float c = px * px + pz * pz - r0 * r0;
+
+            float best = maxDist + 1f;
+            Vector3 bestN = default;
+            bool hit = false;
+
+            float disc = hb * hb - a * c;
+            if (disc >= 0f && MathF.Abs(a) > 1e-8f)
+            {
+                float sqrtD = MathF.Sqrt(disc);
+                float invA = 1f / a;
+                float s0 = (-hb - sqrtD) * invA;
+                float s1 = (-hb + sqrtD) * invA;
+                if (s0 > s1) (s0, s1) = (s1, s0);
+
+                for (int k = 0; k < 2; k++)
+                {
+                    float s = k == 0 ? s0 : s1;
+                    if (s > 1e-4f && s <= maxDist && s < best)
+                    {
+                        float y = oy + dy * s;
+                        if (y >= yBase && y <= yTop)
+                        {
+                            float hx = (ox + dx * s) - t.X;
+                            float hz = (oz + dz * s) - t.Z;
+                            float rAtY = rBase + slope * (y - yBase);
+                            Vector3 n = new(hx, -slope * rAtY, hz);
+                            float lenSq = n.LengthSquared();
+                            best = s;
+                            bestN = lenSq > 1e-8f ? n / MathF.Sqrt(lenSq) : new Vector3(0f, 1f, 0f);
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (MathF.Abs(dy) > 1e-6f)
+            {
+                float sTop = (yTop - oy) / dy;
+                if (sTop > 1e-4f && sTop <= maxDist && sTop < best)
+                {
+                    float hx = px + dx * sTop;
+                    float hz = pz + dz * sTop;
+                    if (hx * hx + hz * hz <= rTop * rTop)
+                    {
+                        best = sTop;
+                        bestN = new Vector3(0f, 1f, 0f);
+                        hit = true;
+                    }
+                }
+                float sBot = (yBase - oy) / dy;
+                if (sBot > 1e-4f && sBot <= maxDist && sBot < best)
+                {
+                    float hx = px + dx * sBot;
+                    float hz = pz + dz * sBot;
+                    if (hx * hx + hz * hz <= rBase * rBase)
+                    {
+                        best = sBot;
+                        bestN = new Vector3(0f, -1f, 0f);
+                        hit = true;
+                    }
+                }
+            }
+
+            if (hit)
+            {
+                hitDist = best;
+                hitNormal = bestN;
+            }
+            return hit;
+        }
+
         private bool BuildTileTrunkCollisionMeshCore(
             int tx,
             int tz,
@@ -770,7 +1119,6 @@ namespace RustToDust.Core
             }
 
             ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
-            Span<TreeStemWorld> stems = stackalloc TreeStemWorld[MaxStemsPerTree];
             for (int i = 0; i < indices.Length; i++)
             {
                 ref readonly var t = ref trees[indices[i]];
@@ -783,19 +1131,25 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                int stemCount = GetTreeStems(in t, stems);
-                for (int st = 0; st < stemCount; st++)
-                {
-                    ref readonly var stem = ref stems[st];
-                    float rBase = stem.TrunkRadiusM * 1.10f;
-                    float rTop = stem.TrunkRadiusM * 0.65f;
-                    float yBase = t.Y - 1.0f;
-                    float yTop = t.Y + MathF.Min(stem.HeightM * 0.55f, 7.5f);
-                    EmitTaperedHexPrism(stem.X, yBase, yTop, stem.Z, rBase, rTop, t.Yaw, outVerts, outIndices);
-                }
+                AppendTrunkPrism(in t, outVerts, outIndices);
             }
 
             return outIndices.Count > 0;
+        }
+
+        private static void AppendTrunkPrism(in SionTreePlacement t, List<Vector3> outVerts, List<int> outIndices)
+        {
+            Span<TreeStemWorld> stems = stackalloc TreeStemWorld[MaxStemsPerTree];
+            int stemCount = GetTreeStems(in t, stems);
+            for (int st = 0; st < stemCount; st++)
+            {
+                ref readonly var stem = ref stems[st];
+                float rBase = stem.TrunkRadiusM * 1.10f;
+                float rTop = stem.TrunkRadiusM * 0.65f;
+                float yBase = t.Y - 1.0f;
+                float yTop = t.Y + MathF.Min(stem.HeightM * 0.55f, 7.5f);
+                EmitTaperedHexPrism(stem.X, yBase, yTop, stem.Z, rBase, rTop, t.Yaw, outVerts, outIndices);
+            }
         }
 
         private static void EmitTaperedHexPrism(

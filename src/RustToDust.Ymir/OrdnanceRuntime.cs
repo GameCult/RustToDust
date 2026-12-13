@@ -104,6 +104,14 @@ namespace RustToDust.Ymir
             int shooterEntityId);
         void StampTerrainImpact(float x, float z, float craterRadius, float craterDepth, float scorchRadius);
         void PrewarmBuildingRayTiles(Vector3 origin, Vector3 dir, float distance);
+        bool TryRaycastNonResidentStatic(
+            Vector3 origin,
+            Vector3 dir,
+            float maxDistance,
+            out ulong stableId,
+            out Vector3 point,
+            out Vector3 normal,
+            out float distance);
         void ApplyBuildingImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage);
         void PrewarmTreeRayTiles(Vector3 origin, Vector3 dir, float distance);
         void ApplyTreeImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage);
@@ -897,8 +905,6 @@ namespace RustToDust.Ymir
 
             Vector3 dir = segDelta / segLen;
             _sink.PrewarmBuildingRayTiles(segStart, dir, segLen);
-            _sink.PrewarmTreeRayTiles(segStart, dir, segLen);
-            _sink.PrewarmFloodlightRayTiles(segStart, dir, segLen);
             Vector3 castOrigin = segStart;
             float remaining = segLen;
             bool skipSelf = inst.Age < 0.25f;
@@ -935,6 +941,28 @@ namespace RustToDust.Ymir
                     if (rn.LengthSquared() > 1e-4f)
                     {
                         boxNormal = Vector3.Normalize(rn);
+                    }
+                }
+
+                float analyticLimit = hitBox ? Vector3.Distance(castOrigin, boxPoint) : remaining;
+                if (analyticLimit > 1e-4f &&
+                    _sink.TryRaycastNonResidentStatic(
+                        castOrigin,
+                        dir,
+                        analyticLimit,
+                        out ulong nonResStableId,
+                        out Vector3 nonResPt,
+                        out Vector3 nonResNormal,
+                        out _))
+                {
+                    float nonResDistFromStart = Vector3.Distance(segStart, nonResPt);
+                    if (!hitBox || nonResDistFromStart < boxDist)
+                    {
+                        hitBox = true;
+                        hitStableId = nonResStableId;
+                        boxPoint = nonResPt;
+                        boxNormal = nonResNormal.LengthSquared() > 1e-4f ? Vector3.Normalize(nonResNormal) : -dir;
+                        boxDist = nonResDistFromStart;
                     }
                 }
 
@@ -1488,9 +1516,15 @@ namespace RustToDust.Ymir
             {
                 prewarmRange = MathF.Min(range, earlyTerrDist + 1.0f);
             }
+            var earlyBoxHit = _sink.World.CastRayClosest(
+                (muzzle.X, muzzle.Y, muzzle.Z),
+                (dir.X * prewarmRange, dir.Y * prewarmRange, dir.Z * prewarmRange));
+            if (earlyBoxHit.Hit && earlyBoxHit.StableId != shooterStableId)
+            {
+                float earlyBoxDist = Vector3.Distance(muzzle, new Vector3(earlyBoxHit.Point.X, earlyBoxHit.Point.Y, earlyBoxHit.Point.Z));
+                prewarmRange = MathF.Min(prewarmRange, earlyBoxDist + 1.0f);
+            }
             _sink.PrewarmBuildingRayTiles(muzzle, dir, prewarmRange);
-            _sink.PrewarmTreeRayTiles(muzzle, dir, prewarmRange);
-            _sink.PrewarmFloodlightRayTiles(muzzle, dir, prewarmRange);
             int penetrations = 0;
             ulong lastPenetratedId = 0;
             float currDmgScale = damageScale;
@@ -1566,6 +1600,29 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
+                bool hasStaticOrBoxHit = rayHit.Hit;
+                ulong effectiveStableId = rayHit.StableId;
+                (float X, float Y, float Z) effectivePoint = rayHit.Point;
+                Vector3 effectiveNormal = new(rayHit.Normal.X, rayHit.Normal.Y, rayHit.Normal.Z);
+
+                if (boxSegDist > 1e-4f &&
+                    _sink.TryRaycastNonResidentStatic(
+                        castOrigin,
+                        dir,
+                        boxSegDist,
+                        out ulong nonResStableId,
+                        out Vector3 nonResPt,
+                        out Vector3 nonResNormal,
+                        out float nonResDist) &&
+                    (!hasStaticOrBoxHit || nonResDist < boxSegDist))
+                {
+                    hasStaticOrBoxHit = true;
+                    boxSegDist = nonResDist;
+                    effectiveStableId = nonResStableId;
+                    effectivePoint = (nonResPt.X, nonResPt.Y, nonResPt.Z);
+                    effectiveNormal = nonResNormal;
+                }
+
                 bool hitTerrainSeg = _sink.State.Terrain.Raycast(
                     castOrigin.X, castOrigin.Y, castOrigin.Z,
                     dir.X, dir.Y, dir.Z,
@@ -1631,7 +1688,7 @@ namespace RustToDust.Ymir
                     return;
                 }
 
-                if (hitTerrainSeg && (!rayHit.Hit || terrainSegDist <= boxSegDist))
+                if (hitTerrainSeg && (!hasStaticOrBoxHit || terrainSegDist <= boxSegDist))
                 {
                     hitTerrain = true;
                     terrainHitX = stx;
@@ -1641,17 +1698,17 @@ namespace RustToDust.Ymir
                     break;
                 }
 
-                if (!rayHit.Hit)
+                if (!hasStaticOrBoxHit)
                 {
                     break;
                 }
 
-                var ptVec = new Vector3(rayHit.Point.X, rayHit.Point.Y, rayHit.Point.Z);
-                if (_sink.TryResolveActor(rayHit.StableId, out _, out _) && penetrations < def.MaxPenetrations)
+                var ptVec = new Vector3(effectivePoint.X, effectivePoint.Y, effectivePoint.Z);
+                if (_sink.TryResolveActor(effectiveStableId, out _, out _) && penetrations < def.MaxPenetrations)
                 {
                     _sink.ApplyDirectHit(
-                        rayHit.StableId,
-                        rayHit.Point,
+                        effectiveStableId,
+                        effectivePoint,
                         dir,
                         shooterPos,
                         def.VisualClass,
@@ -1665,30 +1722,29 @@ namespace RustToDust.Ymir
                         shooterEntityId);
                     penetrations++;
                     currDmgScale *= def.PenetrationDamageDecay;
-                    lastPenetratedId = rayHit.StableId;
+                    lastPenetratedId = effectiveStableId;
                     float skip = MathF.Max(0.25f, Vector3.Distance(castOrigin, ptVec) + 0.12f);
                     castOrigin += dir * skip;
                     remainingRange = MathF.Max(0f, remainingRange - skip);
                     continue;
                 }
 
-                if (Box3DPhysicsTileSync.IsHeightfieldTileStableId(rayHit.StableId))
+                if (Box3DPhysicsTileSync.IsHeightfieldTileStableId(effectiveStableId))
                 {
                     hitTerrain = true;
-                    terrainHitX = rayHit.Point.X;
-                    terrainHitY = rayHit.Point.Y;
-                    terrainHitZ = rayHit.Point.Z;
+                    terrainHitX = effectivePoint.X;
+                    terrainHitY = effectivePoint.Y;
+                    terrainHitZ = effectivePoint.Z;
                     hitAny = false;
                     break;
                 }
 
                 hitAny = true;
-                hitStableId = rayHit.StableId;
-                hitPoint = rayHit.Point;
-                Vector3 rn = new(rayHit.Normal.X, rayHit.Normal.Y, rayHit.Normal.Z);
-                if (rn.LengthSquared() > 1e-4f)
+                hitStableId = effectiveStableId;
+                hitPoint = effectivePoint;
+                if (effectiveNormal.LengthSquared() > 1e-4f)
                 {
-                    hitNormal = Vector3.Normalize(rn);
+                    hitNormal = Vector3.Normalize(effectiveNormal);
                 }
                 break;
             }
