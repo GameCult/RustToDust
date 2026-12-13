@@ -254,10 +254,16 @@ namespace RustToDust.Tests
             Assert.True(state.ApplyBuildingFracture(targetBldg, allMask, allMask, recordInLedger: false));
 
             long t0 = Stopwatch.GetTimestamp();
+            bool occChanged = state.Occupancy.Refresh(state);
+            double occMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+            long t1 = Stopwatch.GetTimestamp();
             state.Nav.Refresh(state);
-            double refreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+            double navMs = (Stopwatch.GetTimestamp() - t1) * (1000.0 / Stopwatch.Frequency);
+            double refreshMs = occMs + navMs;
 
-            _output.WriteLine($"BuildingCollapse dirty-AABB: refreshMs={refreshMs:F3}, resampledCells={state.Nav.LastRefreshResampledCells}");
+            _output.WriteLine($"BuildingCollapse dirty-AABB: occMs={occMs:F3}, navMs={navMs:F3}, totalMs={refreshMs:F3}, resampledCells={state.Nav.LastRefreshResampledCells}");
+
+            Assert.True(occChanged);
 
             Assert.True(state.Occupancy.Version > occVer0);
             Assert.True(state.Nav.Version > navVer0);
@@ -479,6 +485,7 @@ namespace RustToDust.Tests
             var breachScratch = new List<WallBreachEvent>(4);
 
             int trampleCursor = 0;
+            ArenaSession.PerfEnabled = true;
             for (int t = 0; t < soakTicks; t++)
             {
                 if (t % 25 == 0 && trampleCursor < normalTreeIds.Count)
@@ -493,9 +500,20 @@ namespace RustToDust.Tests
                     breachScratch.Clear();
                 }
 
+                double pRing0 = ArenaSession.PerfRingMs, pNav0 = ArenaSession.PerfNavMs, pAi0 = ArenaSession.PerfAiMs,
+                    pDrive0 = ArenaSession.PerfDriveMs, pWorld0 = ArenaSession.PerfWorldMs, pSync0 = ArenaSession.PerfBodySyncMs,
+                    pDetect0 = ArenaSession.PerfDetectMs, pWeapons0 = ArenaSession.PerfWeaponsMs, pDrones0 = ArenaSession.PerfDronesMs;
                 long ts0 = Stopwatch.GetTimestamp();
                 session.Step();
                 double ms = (Stopwatch.GetTimestamp() - ts0) * toMs;
+                if (ms > 12.0)
+                {
+                    _output.WriteLine(
+                        $"Spike tick {t}: total={ms:F2}ms ring={ArenaSession.PerfRingMs - pRing0:F2} nav={ArenaSession.PerfNavMs - pNav0:F2} " +
+                        $"ai={ArenaSession.PerfAiMs - pAi0:F2} drive={ArenaSession.PerfDriveMs - pDrive0:F2} world={ArenaSession.PerfWorldMs - pWorld0:F2} " +
+                        $"sync={ArenaSession.PerfBodySyncMs - pSync0:F2} detect={ArenaSession.PerfDetectMs - pDetect0:F2} " +
+                        $"weapons={ArenaSession.PerfWeaponsMs - pWeapons0:F2} drones={ArenaSession.PerfDronesMs - pDrones0:F2}");
+                }
 
                 stepTimes[t] = ms;
                 sumMs += ms;
@@ -505,6 +523,7 @@ namespace RustToDust.Tests
                     worstTick = t;
                 }
             }
+            ArenaSession.PerfEnabled = false;
 
             Array.Sort(stepTimes);
             double p95Ms = stepTimes[(int)(soakTicks * 0.95)];
