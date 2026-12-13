@@ -1590,9 +1590,12 @@ public partial class Main : Node3D
                 _menuSionData.Metadata.MinY,
                 _menuSionData.Metadata.MaxY,
                 42UL);
-            if (_menuSionData.Tracks.Count > 0)
+            if (_menuSionData.Tracks.Count > 0 || _menuSionData.Crossings.Count > 0)
             {
-                _menuSionTerrain.InitializeStaticBrushes(_menuSionData.Tracks.Brushes);
+                var menuStaticBrushes = new List<TerrainBrush>(_menuSionData.Tracks.Count + _menuSionData.Crossings.Count);
+                menuStaticBrushes.AddRange(_menuSionData.Tracks.Brushes);
+                menuStaticBrushes.AddRange(_menuSionData.Crossings.Brushes);
+                _menuSionTerrain.InitializeStaticBrushes(menuStaticBrushes);
             }
         }
 

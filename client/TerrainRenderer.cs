@@ -10,7 +10,7 @@ namespace RustToDust.Client;
 /// <summary>
 /// Unified Power-of-2 CDLOD Quadtree terrain renderer for both Desert (24.576 km root,
 /// +-768 m playable) and Sion (49.152 km root, +-1536 m playable).
-/// Owns both playable arena tiles (with 96-slot 388x388 GPU scar LRU pool) and outer
+/// Owns both playable arena tiles (with 256-slot 388x388 GPU scar LRU pool) and outer
 /// horizon relief through one unified <c>terrain_surface.gdshader</c> and 5 shared
 /// power-of-2-divisible <see cref="PlaneMesh"/> grids (192, 96, 48, 24, 12) with 2:1
 /// edge-snap and geomorphing via <c>INSTANCE_CUSTOM</c> (plus pooled 96m scar sub-leaves).
@@ -21,7 +21,7 @@ public partial class TerrainRenderer : Node3D
     public const float InnerTexelSpan = 384.0f;
     public const float GutterStartIndex = 2.0f;
     public const float GutterCenterOffset = 2.5f;
-    public const int MaxGpuScarTiles = 96;
+    public const int MaxGpuScarTiles = TerrainField.RequiredSionGpuScarTiles;
     public const int MaxDirtyRebakesPerSync = 4;
     public const float DesertRootSizeMeters = 24_576f;
     private const int BrushStrideBytes = 48;
@@ -338,6 +338,7 @@ public partial class TerrainRenderer : Node3D
     public Texture? SionOuterMaskTex => _sionOuterMaskTex;
     public Texture? DesertEdgeDemTex => _desertEdgeDemTex;
     public Texture NeutralDeltaHeightTex => _neutralDeltaHeightTex;
+    public Texture ZeroDemTex => _zeroDem1x1Tex;
     public float SionDemMinY => _sionDemMinY;
     public float SionDemScaleSpan => _sionDemScaleSpan;
     public float SionDemGridRes => _lastSionMap?.Metadata.GridRes ?? 1f;
@@ -614,7 +615,7 @@ public partial class TerrainRenderer : Node3D
         Span<bool> wantSlot = stackalloc bool[totalTiles];
         if (!isSion)
         {
-            // Desert 8x8 = 64 playable tiles <= MaxGpuScarTiles (96); outer desert tiles never allocate slots.
+            // Desert 8x8 = 64 playable tiles <= MaxGpuScarTiles (256); outer desert tiles never allocate slots.
             wantSlot.Fill(true);
         }
         else
@@ -651,7 +652,7 @@ public partial class TerrainRenderer : Node3D
             }
         }
 
-        // 0. Release LRU slots on playable tiles outside the active top-96 scarred set
+        // 0. Release LRU slots on playable tiles outside the active top-256 scarred set
         for (int tz = 0; tz < grid; tz++)
         {
             for (int tx = 0; tx < grid; tx++)
@@ -670,7 +671,7 @@ public partial class TerrainRenderer : Node3D
             }
         }
 
-        // 1. Structural dirty tiles, uninitialized tiles, and newly promoted top-96 tiles bake immediately
+        // 1. Structural dirty tiles, uninitialized tiles, and newly promoted top-256 tiles bake immediately
         for (int tz = 0; tz < grid; tz++)
         {
             for (int tx = 0; tx < grid; tx++)
@@ -712,7 +713,7 @@ public partial class TerrainRenderer : Node3D
             }
         }
 
-        // 2. Remaining passive visual dirty tiles inside top-96 throttled to <= MaxDirtyRebakesPerSync (4)
+        // 2. Remaining passive visual dirty tiles inside top-256 throttled to <= MaxDirtyRebakesPerSync (4)
         int rebakedThisSync = 0;
         int startCursor = _rebakeCursor;
         for (int step = 0; step < totalTiles; step++)
@@ -1969,8 +1970,7 @@ public partial class TerrainRenderer : Node3D
                 float maxR = (b.Kind == TerrainBrushKind.GradedTrack || b.Kind == TerrainBrushKind.Ramp)
                     ? MathF.Max(0.1f, b.RadiusX + b.RadiusZ)
                     : MathF.Max(0.1f, MathF.Max(b.RadiusX, b.RadiusZ));
-                float packedKind = (float)(int)b.Kind +
-                    ((b.Kind == TerrainBrushKind.GradedTrack || b.Kind == TerrainBrushKind.Ramp) ? Math.Clamp(b.Metallic, 0f, 0.98f) * 0.5f : 0f);
+                float packedKind = TerrainField.PackGpuBrushKind(b.Kind, b.Metallic);
                 gpuList.Add(new GpuBrush
                 {
                     PosRot = new Vector4(b.X, b.Z, MathF.Cos(b.RotationRad), MathF.Sin(b.RotationRad)),

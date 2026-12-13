@@ -1918,20 +1918,10 @@ namespace RustToDust.Ymir
                         var v = _scratchStreetVerts[vi];
                         float baseH = terrain.SampleBaseHeight(v.X, v.Z);
                         float curH = terrain.SampleHeight(v.X, v.Z);
-                        float dh = curH - baseH;
-                        if (dh < -0.005f)
+                        float adjY = TerrainField.ComputeBridgeAdjustedStreetY(v.Y, baseH, curH);
+                        if (adjY != v.Y)
                         {
-                            _scratchStreetVerts[vi] = new Vector3(v.X, v.Y + dh, v.Z);
-                        }
-                        else if (dh > 0.005f)
-                        {
-                            // Preserve authored bridge/causeway height above base DEM instead of double-adding ramp fill
-                            float roadOffset = Math.Clamp(v.Y - baseH, 0f, 0.25f);
-                            float targetY = MathF.Max(v.Y, curH + roadOffset);
-                            if (targetY > v.Y + 0.005f)
-                            {
-                                _scratchStreetVerts[vi] = new Vector3(v.X, targetY, v.Z);
-                            }
+                            _scratchStreetVerts[vi] = new Vector3(v.X, adjY, v.Z);
                         }
                     }
                 }
