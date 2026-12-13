@@ -122,6 +122,13 @@ public partial class Main : Node3D
     private bool _showcaseConfigured;
     private int _showcaseFrameCount;
     private int _showcaseTargetFrames;
+    private readonly List<SionCameraPoseSpec> _tourPoses = new();
+    private readonly List<TourCaptureRecord> _tourCaptures = new();
+    private int _tourPoseIndex;
+    private int _tourPoseFrameCount;
+    private string _tourOutDir = string.Empty;
+    private const int TourSettleFramesPerPose = 6;
+    private bool HasTourRun => _tourPoses.Count > 0;
     private int _perfWaitConnectFrames;
     private int _perfPhysicsTicks;
     private long _perfLastFrameTick;
@@ -452,15 +459,42 @@ public partial class Main : Node3D
 
         string? cliShowcase = GetCliArg("--showcase");
         string? cliRefPose = GetCliArg("--ref-pose");
+        string? cliMapTour = GetCliArg("--map-tour");
+        string? cliGeotagPose = GetCliArg("--geotag-pose", allowBareFlag: true);
+        string? cliTourOut = GetCliArg("--tour-out");
         _showcaseShot = (cliShowcase
             ?? cliRefPose
             ?? System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT")
             ?? System.Environment.GetEnvironmentVariable("RTD_REF_POSE"))?.Trim().ToLowerInvariant();
+
+        if (!string.IsNullOrWhiteSpace(cliMapTour) || cliGeotagPose is not null)
+        {
+            InitializeTourConfig(cliMapTour, cliGeotagPose, cliTourOut);
+        }
+
         if (!string.IsNullOrEmpty(_showcaseShot))
         {
             _mapKind = _showcaseShot.StartsWith("desert", StringComparison.Ordinal)
                 ? ArenaMapKind.Desert
                 : ArenaMapKind.Sion;
+        }
+        else if (HasTourRun)
+        {
+            string? mapVal = cliMap ?? System.Environment.GetEnvironmentVariable("RTD_MAP");
+            if (!string.IsNullOrWhiteSpace(mapVal))
+            {
+                _mapKind = string.Equals(mapVal, "desert", StringComparison.OrdinalIgnoreCase)
+                    ? ArenaMapKind.Desert
+                    : ArenaMapKind.Sion;
+            }
+            else if (cliGeotagPose is not null)
+            {
+                _mapKind = ArenaMapKind.Sion;
+            }
+            else
+            {
+                _mapKind = InferTourMapKind(cliMapTour);
+            }
         }
         else if (InitialMapKindOverride.HasValue)
         {
@@ -530,9 +564,9 @@ public partial class Main : Node3D
             _showcaseTargetFrames = 20;
         }
 
-        // Smoke.tscn and --showcase/--ref-pose flush Sion tiles synchronously for deterministic captures;
+        // Smoke.tscn and --showcase/--ref-pose/--map-tour/--geotag-pose flush Sion tiles synchronously for deterministic captures;
         // live play and RTD_PERF_FRAMES without --showcase exercise budgeted async streaming.
-        bool useSyncStreaming = IsAutomatedRun && (_perfTargetFrames == 0 || !string.IsNullOrEmpty(_showcaseShot));
+        bool useSyncStreaming = IsAutomatedRun && (_perfTargetFrames == 0 || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun);
         _worldCity.SynchronousStreaming = useSyncStreaming;
         _streets.SynchronousStreaming = useSyncStreaming;
 
@@ -558,13 +592,14 @@ public partial class Main : Node3D
             }
         }
 
-        bool perfCombat = _perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1" && string.IsNullOrEmpty(_showcaseShot);
-        bool skipInitialDrop = InitialSkipDropOverride || perfCombat || !string.IsNullOrEmpty(_showcaseShot);
+        bool perfCombat = _perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1" && string.IsNullOrEmpty(_showcaseShot) && !HasTourRun;
+        bool skipInitialDrop = InitialSkipDropOverride || perfCombat || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun;
         bool autoBypassMenu = InitialMapKindOverride.HasValue
             || InitialSkipDropOverride
             || InitialSkipMenuOverride
             || _perfTargetFrames > 0
             || !string.IsNullOrEmpty(_showcaseShot)
+            || HasTourRun
             || !string.IsNullOrWhiteSpace(connectTarget)
             || hostTarget is not null
             || cliSolo;
@@ -614,6 +649,10 @@ public partial class Main : Node3D
         if (!string.IsNullOrEmpty(_showcaseShot) && _session is not null)
         {
             SetupShowcaseShot(_session, _showcaseShot);
+        }
+        else if (HasTourRun && _session is not null)
+        {
+            SetupTourRun(_session);
         }
         // Join background botanical atlas warm before Frame 1 so GroundCoverCompositorEffect hits CPU cache.
         GroundCoverAtlasLibrary.WaitWarmComplete();
@@ -703,14 +742,7 @@ public partial class Main : Node3D
         var terrain = state.Terrain;
 
         // Park contenders and spectators well out of frame to eliminate dogpile clutter
-        for (int i = 0; i < state.Contenders.Count; i++)
-        {
-            inner.SetContenderPose(state.Contenders[i].Id, -1420f + i * 8f, 1420f, 0f);
-        }
-        for (int i = 0; i < state.Spectators.Spectators.Count; i++)
-        {
-            inner.SetSpectatorPose(state.Spectators.Spectators[i].Id, -1420f + i * 8f, 1400f, 0f);
-        }
+        ParkAutomatedEntities(inner, state);
 
         _hud.Visible = false;
         _dropReticleMesh.Visible = false;
@@ -1115,6 +1147,23 @@ public partial class Main : Node3D
             _showcaseLookPt = new Vector3(lookX, lookY, lookZ);
         }
 
+        FlushSceneForShowcasePose(local, state);
+    }
+
+    private static void ParkAutomatedEntities(ArenaSession inner, MatchState state)
+    {
+        for (int i = 0; i < state.Contenders.Count; i++)
+        {
+            inner.SetContenderPose(state.Contenders[i].Id, -1420f + i * 8f, 1420f, 0f);
+        }
+        for (int i = 0; i < state.Spectators.Spectators.Count; i++)
+        {
+            inner.SetSpectatorPose(state.Spectators.Spectators[i].Id, -1420f + i * 8f, 1400f, 0f);
+        }
+    }
+
+    private void FlushSceneForShowcasePose(LocalArenaSession local, MatchState state)
+    {
         _camera.GlobalPosition = _showcaseCamPos;
         _camera.LookAt(_showcaseLookPt, Vector3.Up);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
@@ -1134,6 +1183,197 @@ public partial class Main : Node3D
         {
             _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
+    }
+
+    private void InitializeTourConfig(string? cliMapTour, string? cliGeotagPose, string? cliTourOut)
+    {
+        _tourPoses.Clear();
+        _tourCaptures.Clear();
+        _tourPoseIndex = 0;
+        _tourPoseFrameCount = 0;
+
+        string defaultOutName = cliGeotagPose is not null ? "geotag_captures" : "tour_captures";
+        _tourOutDir = System.IO.Path.GetFullPath(string.IsNullOrWhiteSpace(cliTourOut)
+            ? System.IO.Path.Combine(System.Environment.CurrentDirectory, defaultOutName)
+            : cliTourOut);
+
+        SionMetadata? meta = TryLoadSionMetadata();
+        if (!string.IsNullOrWhiteSpace(cliMapTour))
+        {
+            _tourPoses.AddRange(GeotagPoseParser.Parse(cliMapTour, meta));
+        }
+        else if (cliGeotagPose is not null)
+        {
+            string resolved = (string.IsNullOrWhiteSpace(cliGeotagPose) ||
+                               string.Equals(cliGeotagPose.Trim(), "default", StringComparison.OrdinalIgnoreCase))
+                ? ResolveDefaultSionGeotagPath()
+                : cliGeotagPose;
+            _tourPoses.AddRange(GeotagPoseParser.Parse(resolved, meta));
+        }
+        if (_tourPoses.Count > 0 &&
+            int.TryParse(GetCliArg("--max-poses"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int maxPoses) &&
+            maxPoses > 0 &&
+            maxPoses < _tourPoses.Count)
+        {
+            _tourPoses.RemoveRange(maxPoses, _tourPoses.Count - maxPoses);
+        }
+    }
+
+    private static SionMetadata? TryLoadSionMetadata()
+    {
+        try
+        {
+            string sionDir = SionMapLoader.LocateSionDirectory();
+            string metaPath = System.IO.Path.Combine(sionDir, "metadata.json");
+            if (System.IO.File.Exists(metaPath))
+            {
+                return SionMapLoader.LoadMetadata(metaPath);
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
+    private static string ResolveDefaultSionGeotagPath()
+    {
+        string dir = AssetPathResolver.LocateSubdirectory(
+            System.IO.Path.Combine("maps", "sion"),
+            d => System.IO.Directory.Exists(d) && System.IO.File.Exists(System.IO.Path.Combine(d, "geotag_benchmark_sion.json")),
+            "containing geotag_benchmark_sion.json");
+        return System.IO.Path.Combine(dir, "geotag_benchmark_sion.json");
+    }
+
+    private static ArenaMapKind InferTourMapKind(string? tourPath)
+    {
+        if (!string.IsNullOrWhiteSpace(tourPath) && System.IO.File.Exists(tourPath))
+        {
+            try
+            {
+                using var fs = System.IO.File.OpenRead(tourPath);
+                using var doc = System.Text.Json.JsonDocument.Parse(fs);
+                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("map", out var mapEl) &&
+                    string.Equals(mapEl.GetString(), "desert", StringComparison.OrdinalIgnoreCase))
+                {
+                    return ArenaMapKind.Desert;
+                }
+            }
+            catch
+            {
+            }
+            if (tourPath.Contains("desert", StringComparison.OrdinalIgnoreCase))
+            {
+                return ArenaMapKind.Desert;
+            }
+        }
+        return ArenaMapKind.Sion;
+    }
+
+    private void SetupTourRun(IClientArenaSession session)
+    {
+        if (session is not LocalArenaSession local || _tourPoses.Count == 0)
+        {
+            return;
+        }
+        var inner = local.Inner;
+        var state = inner.State;
+        ParkAutomatedEntities(inner, state);
+        _hud.Visible = false;
+        _dropReticleMesh.Visible = false;
+        _showcaseConfigured = true;
+        _tourPoseIndex = 0;
+        _tourPoseFrameCount = 0;
+        ApplyTourPose(local, _tourPoses[0]);
+    }
+
+    private void ApplyTourPose(LocalArenaSession local, SionCameraPoseSpec pose)
+    {
+        var state = local.Inner.State;
+        float groundY = SionFloodlightCatalog.ResolvePadGroundY(pose.ArenaX, pose.ArenaZ, state.Terrain, state.SionMap?.Streets);
+        float camY = groundY + pose.HeightM;
+        _showcaseCamPos = new Vector3(pose.ArenaX, camY, pose.ArenaZ);
+        var dir = SionLv95Transform.CompassHeadingPitchToDirection(pose.YawDeg, pose.PitchDeg);
+        _showcaseLookPt = _showcaseCamPos + new Vector3(dir.X, dir.Y, dir.Z) * 80f;
+        _camera.Fov = pose.FovDeg;
+        FlushSceneForShowcasePose(local, state);
+    }
+
+    private void StepTourPoseAndCapture()
+    {
+        if (!HasTourRun || _tourPoseIndex >= _tourPoses.Count)
+        {
+            return;
+        }
+        _tourPoseFrameCount++;
+        if (_tourPoseFrameCount < TourSettleFramesPerPose)
+        {
+            return;
+        }
+
+        var pose = _tourPoses[_tourPoseIndex];
+        System.IO.Directory.CreateDirectory(_tourOutDir);
+        string fileName = $"{pose.Id}.png";
+        string outPngPath = System.IO.Path.Combine(_tourOutDir, fileName);
+        if (System.IO.File.Exists(outPngPath) && _tourCaptures.Exists(c => string.Equals(c.Image, fileName, StringComparison.OrdinalIgnoreCase)))
+        {
+            fileName = $"{pose.Id}_{_tourPoseIndex + 1:D2}.png";
+            outPngPath = System.IO.Path.Combine(_tourOutDir, fileName);
+        }
+
+        if (DisplayServer.GetName() != "headless")
+        {
+            var img = GetViewport().GetTexture()?.GetImage();
+            if (img is not null)
+            {
+                var err = img.SavePng(outPngPath);
+                GD.Print($"TOUR POSE SAVED: [{_tourPoseIndex + 1}/{_tourPoses.Count}] {outPngPath} ({img.GetWidth()}x{img.GetHeight()}, err={err})");
+            }
+        }
+
+        double lv95E = pose.Lv95E;
+        double lv95N = pose.Lv95N;
+        if (_session is LocalArenaSession localMeta && localMeta.Inner.State.SionMap is { } sionMap)
+        {
+            (lv95E, lv95N) = SionLv95Transform.ArenaToLv95(pose.ArenaX, pose.ArenaZ, sionMap.Metadata);
+        }
+
+        _tourCaptures.Add(new TourCaptureRecord(
+            Id: pose.Id,
+            Image: fileName,
+            ArenaX: _showcaseCamPos.X,
+            ArenaY: _showcaseCamPos.Y,
+            ArenaZ: _showcaseCamPos.Z,
+            Lv95E: lv95E,
+            Lv95N: lv95N,
+            HeightM: pose.HeightM,
+            YawDeg: pose.YawDeg,
+            PitchDeg: pose.PitchDeg,
+            FovDeg: pose.FovDeg,
+            Source: pose.Source,
+            Note: pose.Note));
+
+        _tourPoseIndex++;
+        if (_tourPoseIndex < _tourPoses.Count && _session is LocalArenaSession localNext)
+        {
+            _tourPoseFrameCount = 0;
+            ApplyTourPose(localNext, _tourPoses[_tourPoseIndex]);
+            return;
+        }
+
+        string capturesPath = System.IO.Path.Combine(_tourOutDir, "captures.json");
+        var jsonOpts = new System.Text.Json.JsonSerializerOptions
+        {
+            WriteIndented = true,
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+        };
+        System.IO.File.WriteAllText(
+            capturesPath,
+            System.Text.Json.JsonSerializer.Serialize(_tourCaptures, jsonOpts) + System.Environment.NewLine,
+            new System.Text.UTF8Encoding(false));
+        GD.Print($"TOUR CAPTURE COMPLETE: {_tourCaptures.Count} poses -> {capturesPath}");
+        GetTree().Quit(0);
     }
 
     private static bool TryResolveReferenceManifestPose(
@@ -1183,8 +1423,8 @@ public partial class Main : Node3D
                 if (item.TryGetProperty("heading_deg", out var hProp) &&
                     hProp.ValueKind == System.Text.Json.JsonValueKind.Number)
                 {
-                    float rad = hProp.GetSingle() * MathF.PI / 180f;
-                    var dir = new Vector3(MathF.Sin(rad), 0f, -MathF.Cos(rad));
+                    var d = SionLv95Transform.CompassHeadingPitchToDirection(hProp.GetSingle(), 0f);
+                    var dir = new Vector3(d.X, d.Y, d.Z);
                     lookPt = camPos + dir * 80f;
                 }
                 else
@@ -1892,8 +2132,11 @@ public partial class Main : Node3D
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_AUTO_EXIT_FRAMES"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_MENU_EXIT_FRAMES"))
         || !string.IsNullOrEmpty(_showcaseShot)
+        || HasTourRun
         || !string.IsNullOrEmpty(GetCliArg("--showcase"))
         || !string.IsNullOrEmpty(GetCliArg("--ref-pose"))
+        || !string.IsNullOrEmpty(GetCliArg("--map-tour"))
+        || GetCliArg("--geotag-pose", allowBareFlag: true) is not null
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_REF_POSE"));
 
@@ -2986,6 +3229,10 @@ public partial class Main : Node3D
                 {
                     SaveShowcasePreviewAndQuit();
                 }
+            }
+            else if (HasTourRun)
+            {
+                StepTourPoseAndCapture();
             }
         }
     }
