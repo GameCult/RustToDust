@@ -13,11 +13,11 @@ namespace RustToDust.ArenaBench
 {
     public static class NavCrossingsCommand
     {
-        private const string GeneratorVersion = "cut33g3.r2-v7";
+        private const string GeneratorVersion = "cut33g3.r2-v8";
         private const float MaxRampGrade = 0.45f; // <= 0.8 * GroundTraversal.MaxGrade(Wheeled) = 0.48
         private const float PreferredTrackedGrade = 0.30f;
         private static readonly float[] WideHalfWidths = { 7.5f, 6.0f, 5.0f, 4.0f, 3.0f, 2.25f };
-        private static readonly float[] RoadHalfWidths = { 6.0f, 5.0f, 4.0f, 3.5f, 2.75f, 2.25f, 2.0f };
+        private static readonly float[] RoadHalfWidths = { 8.0f, 7.0f, 6.0f, 5.0f, 4.0f, 3.5f, 2.75f, 2.25f, 2.0f };
         private static readonly int[] Dx8 = { 1, -1, 0, 0, 1, -1, 1, -1 };
         private static readonly int[] Dz8 = { 0, 0, 1, -1, 1, 1, -1, -1 };
 
@@ -115,24 +115,34 @@ namespace RustToDust.ArenaBench
             // Pass 2A: Iterative sealed-pocket + castle-hill ('c') + embankment ('b') ramps
             // Multiple rounds allow upper hillside/terrace pockets (Valere, Tourbillon, Clavau) to connect
             // into newly joined lower terraces without skipping over intermediate ground.
+            // Prefer ramps that steepen zero paved road cells first; only allow tiny paved-road margin in later rescue rounds.
             MatchState curState = BuildStateWithRamps(pristineMap, ramps, overlapRecords, rejected);
             var unconnectablePockets = new HashSet<int>();
             var triedRampKeys = new HashSet<(int P, int G)>();
             for (int round = 0; round < 10; round++)
             {
+                int maxNewSteep = round < 6 ? 0 : 6;
                 int added = GeneratePocketRampsRound(
-                    curState, ramps, rejected, unconnectablePockets, triedRampKeys,
-                    minPocketSize: 12, round: round, preferTrackedPreserving: true, recordRejects: false);
-                if (added == 0) break;
+                    curState, pavedRoad1m, ramps, rejected, unconnectablePockets, triedRampKeys,
+                    minPocketSize: 12, round: round, maxNewlySteepRoadCells: maxNewSteep, preferTrackedPreserving: true, recordRejects: false);
+                if (added == 0)
+                {
+                    if (round < 6)
+                    {
+                        round = 5;
+                        continue;
+                    }
+                    break;
+                }
                 curState = BuildStateWithRamps(pristineMap, ramps, overlapRecords, rejected);
             }
 
-            // Pass 2A-small: bridge 4..11-cell hillside terrace pockets (strictly preserving both Wheeled and Tracked giant)
+            // Pass 2A-small: bridge 4..11-cell hillside terrace pockets (strictly preserving Tracked & never steepening paved roads)
             for (int round = 0; round < 3; round++)
             {
                 int added = GeneratePocketRampsRound(
-                    curState, ramps, rejected, unconnectablePockets, triedRampKeys,
-                    minPocketSize: 4, round: round, preferTrackedPreserving: true, requireTrackedPreserving: true, recordRejects: false);
+                    curState, pavedRoad1m, ramps, rejected, unconnectablePockets, triedRampKeys,
+                    minPocketSize: 4, round: round, maxNewlySteepRoadCells: 0, preferTrackedPreserving: true, requireTrackedPreserving: true, recordRejects: false);
                 if (added == 0) break;
                 curState = BuildStateWithRamps(pristineMap, ramps, overlapRecords, rejected);
             }
@@ -140,13 +150,13 @@ namespace RustToDust.ArenaBench
             // Pass 2B: Ditch exits / enclosed downhill pits & one-way traps
             for (int round = 0; round < 2; round++)
             {
-                int added = GenerateDitchAndTrapExits(curState, ramps, rejected, recordRejects: round == 1);
+                int added = GenerateDitchAndTrapExits(curState, pavedRoad1m, ramps, rejected, recordRejects: round == 1);
                 if (added == 0) break;
                 curState = BuildStateWithRamps(pristineMap, ramps, overlapRecords, rejected);
             }
 
             // Pass 2C: Long one-way walls > 60 m inside the giant component every ~200 m
-            GenerateLongWallCrossings(curState, ramps);
+            GenerateLongWallCrossings(curState, pavedRoad1m, ramps);
             curState = BuildStateWithRamps(pristineMap, ramps, overlapRecords, rejected);
 
             // Final audit & rescue of any remaining Wheeled non-giant component >= 12 cells:
@@ -154,8 +164,8 @@ namespace RustToDust.ArenaBench
             for (int round = 0; round < 3; round++)
             {
                 int added = GeneratePocketRampsRound(
-                    curState, ramps, rejected, unconnectablePockets, triedRampKeys,
-                    minPocketSize: 12, round: 10 + round, preferTrackedPreserving: true, recordRejects: false);
+                    curState, pavedRoad1m, ramps, rejected, unconnectablePockets, triedRampKeys,
+                    minPocketSize: 12, round: 10 + round, maxNewlySteepRoadCells: 6, preferTrackedPreserving: true, recordRejects: false);
                 if (added == 0) break;
                 curState = BuildStateWithRamps(pristineMap, ramps, overlapRecords, rejected);
             }
@@ -317,7 +327,7 @@ namespace RustToDust.ArenaBench
                     continue;
                 }
 
-                if (TryBuildRoadGradeRamp(state, pavedRoad1m, t.X, t.Z, t.Tag, t.Priority, out var ramp, out var rej))
+                if (TryBuildRoadGradeRamp(state, pavedRoad1m, steepRoad1m, t.X, t.Z, t.Tag, t.Priority, out var ramp, out var rej))
                 {
                     ramps.Add(ramp);
                 }
@@ -331,6 +341,7 @@ namespace RustToDust.ArenaBench
         private static bool TryBuildRoadGradeRamp(
             MatchState state,
             bool[] pavedRoad1m,
+            bool[] steepRoad1m,
             float sx,
             float sz,
             string tag,
@@ -344,15 +355,17 @@ namespace RustToDust.ArenaBench
 
             float baseAngle = MathF.Atan2(tz, tx);
             float[] angleOffsets = allowNarrowerAndLonger
-                ? new[] { 0f, 0.20f, -0.20f, 0.40f, -0.40f, 0.65f, -0.65f, 0.90f, -0.90f, 1.20f, -1.20f, MathF.PI * 0.5f }
+                ? new[] { 0f, 0.22f, -0.22f, 0.50f, -0.50f, 0.85f, -0.85f, MathF.PI * 0.5f }
                 : new[] { 0f, 0.22f, -0.22f, MathF.PI * 0.5f };
 
             (float Ox, float Oz)[] centerShifts = allowNarrowerAndLonger
-                ? new[] { (0f, 0f), (2f, 0f), (-2f, 0f), (0f, 2f), (0f, -2f), (3f, 3f), (-3f, -3f) }
+                ? new[] { (0f, 0f), (2f, 0f), (-2f, 0f), (0f, 2f), (0f, -2f) }
                 : new[] { (0f, 0f) };
 
             SionCrossingRamp? best = null;
             float bestScore = float.PositiveInfinity;
+            int bestNetSteep = int.MaxValue;
+            bool isOldTown = tag.StartsWith("oldtown-", StringComparison.Ordinal);
 
             int[] reachSteps = allowNarrowerAndLonger
                 ? new[] { 0, 2, 4, 6, 8, 10, 12, 16, 20, 24, 30, 36 }
@@ -378,8 +391,26 @@ namespace RustToDust.ArenaBench
                             float bx = cx0 + rB * ux;
                             float bz = cz0 + rB * uz;
 
+                            if (DistanceToSegment2D(sx, sz, ax, az, bx, bz) > 4.4f) continue;
+
                             if (!IsNearPavedRoad(pavedRoad1m, half, occRes, ax, az, 3) &&
                                 !IsNearPavedRoad(pavedRoad1m, half, occRes, bx, bz, 3))
+                            {
+                                continue;
+                            }
+
+                            // Cheap pre-checks before full 0.25m/1m occupancy scan
+                            float hA = state.Terrain.SampleBaseHeight(ax, az);
+                            float hB = state.Terrain.SampleBaseHeight(bx, bz);
+                            float len = rA + rB;
+                            float grade = MathF.Abs(hB - hA) / len;
+                            if (grade > MaxRampGrade) continue;
+
+                            float slopeA = LocalSlope2m(state.Terrain, ax, az);
+                            float slopeB = LocalSlope2m(state.Terrain, bx, bz);
+                            if (slopeA > 0.60f || slopeB > 0.60f) continue;
+
+                            if (CountTreesNearSegment(state, ax, az, bx, bz, 1.8f) > 0)
                             {
                                 continue;
                             }
@@ -400,18 +431,9 @@ namespace RustToDust.ArenaBench
                             // Ensure ramp actually spans across the target drop (sx, sz)
                             if (DistanceToSegment2D(sx, sz, ax, az, bx, bz) > cand.HalfWidth * 0.55f) continue;
 
-                            // Ensure both endpoints are passable on terrain (not ending mid-cliff)
-                            float slopeA = LocalSlope2m(state.Terrain, ax, az);
-                            float slopeB = LocalSlope2m(state.Terrain, bx, bz);
-                            if (slopeA > 0.60f || slopeB > 0.60f) continue;
-
                             // Ensure ramp centerline makes a step across the steep center passable
                             var rampBrush = SionCrossingCatalog.ToTerrainBrush(cand);
                             if (!IsLinePassableWithCandidateRamp(state, rampBrush, ax, az, bx, bz, MobilityKind.Wheeled))
-                            {
-                                continue;
-                            }
-                            if (CountTreesNearSegment(state, ax, az, bx, bz, 1.8f) > 0)
                             {
                                 continue;
                             }
@@ -423,25 +445,35 @@ namespace RustToDust.ArenaBench
                                 continue;
                             }
 
-                            float hA = state.Terrain.SampleBaseHeight(ax, az);
-                            float hB = state.Terrain.SampleBaseHeight(bx, bz);
-                            float grade = MathF.Abs(hB - hA) / (2f * cand.HalfLen);
+                            int netSteep = EvaluateRampPavedRoadSteepDelta(state, pavedRoad1m, steepRoad1m, in rampBrush, out int newlySteep, out int newlyCleared);
+                            if (isOldTown)
+                            {
+                                if (newlySteep > newlyCleared + 12) continue;
+                            }
+                            else
+                            {
+                                // Non-OldTown road-grade ramps must strictly reduce steep paved road area (never create net-new steep berm cells)
+                                if (netSteep >= 0 || newlyCleared == 0) continue;
+                            }
+
                             float roadBonus = (IsNearPavedRoad(pavedRoad1m, half, occRes, ax, az, 2) ? 0f : 25f) +
                                               (IsNearPavedRoad(pavedRoad1m, half, occRes, bx, bz, 2) ? 0f : 25f);
                             float trackedPenalty = grade <= PreferredTrackedGrade ? 0f : 25f;
                             float shiftPenalty = (MathF.Abs(ox) + MathF.Abs(oz)) * 2f;
-                            float score = cand.HalfLen * 2f + grade * 30f + trackedPenalty + MathF.Abs(angOff) * 35f + roadBonus + shiftPenalty - cand.HalfWidth * 3f;
+                            float steepPenalty = newlySteep * 25f - newlyCleared * 15f;
+                            float score = cand.HalfLen * 2f + grade * 30f + trackedPenalty + MathF.Abs(angOff) * 35f + roadBonus + shiftPenalty + steepPenalty - cand.HalfWidth * 3f;
 
                             if (score < bestScore)
                             {
                                 bestScore = score;
                                 best = cand;
+                                bestNetSteep = netSteep;
                             }
                         }
                     }
-                    if (best is not null && angOff == 0f && ox == 0f && oz == 0f) break;
+                    if (best is not null && angOff == 0f && ox == 0f && oz == 0f && bestNetSteep < 0) break;
                 }
-                if (best is not null) break;
+                if (best is not null && bestNetSteep < 0) break;
             }
 
             if (best is not null)
@@ -503,7 +535,7 @@ namespace RustToDust.ArenaBench
                 bool bypassed = false;
                 if (severs && sideA.HasValue && sideB.HasValue)
                 {
-                    if (TryBuildBypassRamp(state, sideA.Value, sideB.Value, ov.ArenaX, ov.ArenaZ, ov.BuildingId, out var bypassRamp))
+                    if (TryBuildBypassRamp(state, pavedRoad1m, sideA.Value, sideB.Value, ov.ArenaX, ov.ArenaZ, ov.BuildingId, out var bypassRamp))
                     {
                         ramps.Add(bypassRamp);
                         bypassed = true;
@@ -626,6 +658,7 @@ namespace RustToDust.ArenaBench
 
         private static bool TryBuildBypassRamp(
             MatchState state,
+            bool[] pavedRoad1m,
             (float X, float Z) a,
             (float X, float Z) b,
             float ox,
@@ -671,6 +704,8 @@ namespace RustToDust.ArenaBench
                     float syMid = state.SionMap?.Streets.SampleStreetMaxY(midX, midZ) ?? float.NegativeInfinity;
                     float thMid = state.Terrain.SampleHeightWithAdditionalRamp(midX, midZ, in brush);
                     if (float.IsFinite(syMid) && syMid > thMid + 1.5f) continue;
+                    int bypassNetSteep = EvaluateRampPavedRoadSteepDelta(state, pavedRoad1m, steepRoadMask1m: null, in brush, out int bypassNewlySteep, out _);
+                    if (bypassNewlySteep > 4 && bypassNetSteep > 4) continue;
                     return true;
                 }
             }
@@ -681,12 +716,14 @@ namespace RustToDust.ArenaBench
 
         private static int GeneratePocketRampsRound(
             MatchState state,
+            bool[] pavedRoad1m,
             List<SionCrossingRamp> ramps,
             List<SionRejectedCrossing> rejected,
             HashSet<int> unconnectableSeeds,
             HashSet<(int P, int G)> triedRampKeys,
             int minPocketSize,
             int round,
+            int maxNewlySteepRoadCells = 0,
             bool preferTrackedPreserving = true,
             bool requireTrackedPreserving = false,
             bool recordRejects = false)
@@ -739,6 +776,8 @@ namespace RustToDust.ArenaBench
                 .ThenBy(kv => kv.Key)
                 .ToList();
 
+            bool[]? curSteepRoad1m = largePockets.Count > 0 ? BuildSteepRoadMask1m(state, pavedRoad1m) : null;
+
             int addedThisRound = 0;
             foreach (var (compId, cells) in largePockets)
             {
@@ -762,8 +801,8 @@ namespace RustToDust.ArenaBench
                 string kind = isCastleHill ? "c" : "b";
 
                 var candidates = FindPocketToGiantCandidates(
-                    state, nav, cells, giantBuckets, bRes, bucketShift, kind, compId, ramps, triedRampKeys,
-                    preferTrackedPreserving, requireTrackedPreserving);
+                    state, nav, pavedRoad1m, curSteepRoad1m!, cells, giantBuckets, bRes, bucketShift, kind, compId, ramps, triedRampKeys,
+                    maxNewlySteepRoadCells, preferTrackedPreserving, requireTrackedPreserving);
 
                 if (candidates.Count == 0)
                 {
@@ -902,6 +941,8 @@ namespace RustToDust.ArenaBench
         private static List<ScoredRamp> FindPocketToGiantCandidates(
             MatchState state,
             NavField nav,
+            bool[] pavedRoad1m,
+            bool[] curSteepRoad1m,
             List<int> pocketCells,
             List<int>[] giantBuckets,
             int bRes,
@@ -910,6 +951,7 @@ namespace RustToDust.ArenaBench
             int compId,
             List<SionCrossingRamp> existingRamps,
             HashSet<(int P, int G)> triedRampKeys,
+            int maxNewlySteepRoadCells,
             bool preferTrackedPreserving,
             bool requireTrackedPreserving)
         {
@@ -1005,9 +1047,15 @@ namespace RustToDust.ArenaBench
                     {
                         continue;
                     }
+                    int netSteep = EvaluateRampPavedRoadSteepDelta(state, pavedRoad1m, curSteepRoad1m, in brush, out int newlySteep, out _);
+                    if (newlySteep > maxNewlySteepRoadCells && netSteep > maxNewlySteepRoadCells)
+                    {
+                        continue;
+                    }
                     float gradePenalty = grade <= PreferredTrackedGrade ? grade * 10f : 30f + grade * 40f;
                     float trackedBonus = (preferTrackedPreserving && !preservesTracked) ? 80f : 0f;
-                    float localScore = dist + gradePenalty + trackedBonus + treeHits * 120f - cand.HalfWidth * 3f;
+                    float steepPenalty = newlySteep * 80f;
+                    float localScore = dist + gradePenalty + trackedBonus + steepPenalty + treeHits * 120f - cand.HalfWidth * 3f;
                     if (localScore < bestLocalScore)
                     {
                         bestLocalScore = localScore;
@@ -1262,6 +1310,7 @@ namespace RustToDust.ArenaBench
 
         private static int GenerateDitchAndTrapExits(
             MatchState state,
+            bool[] pavedRoad1m,
             List<SionCrossingRamp> ramps,
             List<SionRejectedCrossing> rejected,
             bool recordRejects)
@@ -1273,6 +1322,7 @@ namespace RustToDust.ArenaBench
             int n = nav.CellCount;
 
             bool[] trapMask = MapAuditCommand.DetectOneWayTraps(state, nav, occ, MobilityKind.Wheeled, out _);
+            bool[] curSteepRoad1m = BuildSteepRoadMask1m(state, pavedRoad1m);
 
             int added = 0;
             var handled = new bool[n];
@@ -1304,7 +1354,7 @@ namespace RustToDust.ArenaBench
                     }
                 }
 
-                if (TryConnectSmallBasinToGiant(state, nav, terrain, basin, "ditch-exit", out var ramp))
+                if (TryConnectSmallBasinToGiant(state, nav, terrain, pavedRoad1m, curSteepRoad1m, basin, "ditch-exit", out var ramp))
                 {
                     ramps.Add(ramp);
                     added++;
@@ -1325,6 +1375,8 @@ namespace RustToDust.ArenaBench
             MatchState state,
             NavField nav,
             TerrainField terrain,
+            bool[] pavedRoad1m,
+            bool[] curSteepRoad1m,
             List<int> basinCells,
             string tag,
             out SionCrossingRamp ramp)
@@ -1376,6 +1428,11 @@ namespace RustToDust.ArenaBench
                         {
                             continue;
                         }
+                        int netSteep = EvaluateRampPavedRoadSteepDelta(state, pavedRoad1m, curSteepRoad1m, in brush, out int newlySteep, out _);
+                        if (newlySteep > 0 && netSteep > 0)
+                        {
+                            continue;
+                        }
 
                         float score = dist + grade * 25f - cand.HalfWidth * 2f;
                         if (score < bestScore)
@@ -1398,10 +1455,12 @@ namespace RustToDust.ArenaBench
 
         private static void GenerateLongWallCrossings(
             MatchState state,
+            bool[] pavedRoad1m,
             List<SionCrossingRamp> ramps)
         {
             var nav = state.Nav;
             var terrain = state.Terrain;
+            bool[] curSteepRoad1m = BuildSteepRoadMask1m(state, pavedRoad1m);
             int r = nav.GridRes;
             int n = nav.CellCount;
 
@@ -1533,9 +1592,13 @@ namespace RustToDust.ArenaBench
                             var brush = SionCrossingCatalog.ToTerrainBrush(cand);
                             if (DoesCandidateConnectNavCells(state, nav, brush, c, nb, requireTrackedPreserving: true, out _))
                             {
-                                ramps.Add(cand);
-                                placedForWall.Add(cand);
-                                break;
+                                int netSteep = EvaluateRampPavedRoadSteepDelta(state, pavedRoad1m, curSteepRoad1m, in brush, out int newlySteep, out _);
+                                if (newlySteep == 0 || netSteep <= 0)
+                                {
+                                    ramps.Add(cand);
+                                    placedForWall.Add(cand);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -1654,7 +1717,9 @@ namespace RustToDust.ArenaBench
         {
             var occ = state.Occupancy;
             var city = state.SionCity;
-            float bound = state.Terrain.MapHalfExtent - GroundTraversal.ObstaclePadMeters;
+            float half = state.Terrain.MapHalfExtent;
+            int occRes = occ.GridRes;
+            float bound = half - GroundTraversal.ObstaclePadMeters;
             float cosR = MathF.Cos(yawRad);
             float sinR = MathF.Sin(yawRad);
 
@@ -1673,8 +1738,9 @@ namespace RustToDust.ArenaBench
                 }
             }
 
-            float maxLx = halfLen + halfWidth;
-            float maxLz = halfWidth + 0.2f;
+            // Fast coarse 0.5m pass before full 0.25m + 1m-cell rasterization
+            float maxLx = halfLen + halfWidth + 0.05f;
+            float maxLz = halfWidth + 0.05f;
             for (float lx = -maxLx; lx <= maxLx + 0.01f; lx += 0.5f)
             {
                 float clampedLx = Math.Clamp(lx, -maxLx, maxLx);
@@ -1683,26 +1749,214 @@ namespace RustToDust.ArenaBench
                 {
                     float clampedLz = Math.Clamp(lz, -maxLz, maxLz);
                     float distCap = MathF.Sqrt(endGap * endGap + clampedLz * clampedLz);
-                    if (distCap > halfWidth + 0.1f) continue;
+                    if (distCap > halfWidth + 0.05f) continue;
 
                     float wx = cx + clampedLx * cosR - clampedLz * sinR;
                     float wz = cz + clampedLx * sinR + clampedLz * cosR;
-                    if (MathF.Abs(wx) > bound || MathF.Abs(wz) > bound)
+                    if (MathF.Abs(wx) > bound || MathF.Abs(wz) > bound) return false;
+                    if (occ.IsBlocked(wx, wz, 0f) || occ.IsBuildingInterior(wx, wz)) return false;
+                    if (city is not null && city.IsSolidBuildingAtXz(wx, wz, 0.25f)) return false;
+                }
+            }
+
+            // Full 0.25m 2m-radius endpoint disks (matches GroundTraversal circular 2m pad without grid misses)
+            foreach (float sx in new[] { -halfLen, halfLen })
+            {
+                float ex = cx + sx * cosR;
+                float ez = cz + sx * sinR;
+                for (float dx = -2.0f; dx <= 2.001f; dx += 0.25f)
+                {
+                    for (float dz = -2.0f; dz <= 2.001f; dz += 0.25f)
                     {
-                        return false;
-                    }
-                    if (occ.IsBlocked(wx, wz, 0f) || occ.IsBuildingInterior(wx, wz))
-                    {
-                        return false;
-                    }
-                    if (city is not null && city.IsSolidBuildingAtXz(wx, wz, 0.25f))
-                    {
-                        return false;
+                        if (dx * dx + dz * dz > 4.001f) continue;
+                        float wx = ex + dx;
+                        float wz = ez + dz;
+                        if (MathF.Abs(wx) > half - 0.5f || MathF.Abs(wz) > half - 0.5f) return false;
+                        if (occ.IsBlocked(wx, wz, 0f) || occ.IsBuildingInterior(wx, wz)) return false;
+                        if (city is not null && city.IsSolidBuildingAtXz(wx, wz, 0f)) return false;
                     }
                 }
             }
 
+            // Full 0.25m rotated capsule lattice (d < 1.0 + safety epsilon)
+            for (float lx = -maxLx; lx <= maxLx + 0.005f; lx += 0.25f)
+            {
+                float clampedLx = Math.Clamp(lx, -maxLx, maxLx);
+                float endGap = MathF.Max(0f, MathF.Abs(clampedLx) - halfLen);
+                for (float lz = -maxLz; lz <= maxLz + 0.005f; lz += 0.25f)
+                {
+                    float clampedLz = Math.Clamp(lz, -maxLz, maxLz);
+                    float distCap = MathF.Sqrt(endGap * endGap + clampedLz * clampedLz);
+                    if (distCap > halfWidth + 0.05f) continue;
+
+                    float wx = cx + clampedLx * cosR - clampedLz * sinR;
+                    float wz = cz + clampedLx * sinR + clampedLz * cosR;
+                    if (MathF.Abs(wx) > bound || MathF.Abs(wz) > bound) return false;
+                    if (occ.IsBlocked(wx, wz, 0f) || occ.IsBuildingInterior(wx, wz)) return false;
+                    if (city is not null && city.IsSolidBuildingAtXz(wx, wz, 0.25f)) return false;
+                }
+            }
+
+            // Every 1m StaticOccupancy cell whose square [gx,gx+1]x[gz,gz+1] intersects the capsule (d < 1.0)
+            float extX = MathF.Abs(cosR) * halfLen + halfWidth + 1.0f;
+            float extZ = MathF.Abs(sinR) * halfLen + halfWidth + 1.0f;
+            int minGx = Math.Clamp((int)MathF.Floor(cx - extX + half), 0, occRes - 1);
+            int maxGx = Math.Clamp((int)MathF.Floor(cx + extX + half), 0, occRes - 1);
+            int minGz = Math.Clamp((int)MathF.Floor(cz - extZ + half), 0, occRes - 1);
+            int maxGz = Math.Clamp((int)MathF.Floor(cz + extZ + half), 0, occRes - 1);
+            float hwSq = halfWidth * halfWidth;
+
+            for (int gz = minGz; gz <= maxGz; gz++)
+            {
+                float wz = -half + gz + 0.5f;
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    float wx = -half + gx + 0.5f;
+                    // Test center + cell corners against capsule; a convex 1m square intersecting capsule d < 1
+                    // either contains a segment sample (already covered at 0.25m) or has a corner or center inside d < 1.0.
+                    float dxC = wx - cx;
+                    float dzC = wz - cz;
+                    float lxC = dxC * cosR + dzC * sinR;
+                    float lzC = -dxC * sinR + dzC * cosR;
+                    float egC = MathF.Max(0f, MathF.Abs(lxC) - halfLen);
+                    bool touches = egC * egC + lzC * lzC < hwSq;
+                    if (!touches && egC * egC + lzC * lzC <= (halfWidth + 0.72f) * (halfWidth + 0.72f))
+                    {
+                        for (int ci = 0; ci < 4 && !touches; ci++)
+                        {
+                            float sx = wx + ((ci & 1) == 0 ? -0.5f : 0.5f);
+                            float sz = wz + ((ci & 2) == 0 ? -0.5f : 0.5f);
+                            float dx = sx - cx;
+                            float dz = sz - cz;
+                            float lx = dx * cosR + dz * sinR;
+                            float lz = -dx * sinR + dz * cosR;
+                            float eg = MathF.Max(0f, MathF.Abs(lx) - halfLen);
+                            touches = eg * eg + lz * lz < hwSq;
+                        }
+                    }
+                    if (!touches) continue;
+
+                    if (occ.IsBlocked(wx, wz, 0f) || occ.IsBuildingInterior(wx, wz)) return false;
+                    if (city is not null && city.IsSolidBuildingAtXz(wx, wz, 0f)) return false;
+                }
+            }
+
             return true;
+        }
+
+        private static bool[] BuildSteepRoadMask1m(MatchState state, bool[] pavedRoad1m)
+        {
+            float half = state.Terrain.MapHalfExtent;
+            int occRes = state.Occupancy.GridRes;
+            var occ = state.Occupancy;
+            var city = state.SionCity;
+            float wheeledMax = GroundTraversal.MaxGrade(MobilityKind.Wheeled);
+            bool[] steep1m = new bool[occRes * occRes];
+
+            for (int gz = 0; gz < occRes; gz++)
+            {
+                float wz = -half + gz + 0.5f;
+                int row = gz * occRes;
+                for (int gx = 0; gx < occRes; gx++)
+                {
+                    int idx = row + gx;
+                    if (!pavedRoad1m[idx]) continue;
+                    float wx = -half + gx + 0.5f;
+                    if (occ.IsBuildingInterior(wx, wz) || (city is not null && city.IsSolidBuildingAtXz(wx, wz, 0f)))
+                    {
+                        continue;
+                    }
+                    if (ComputePavedSlopeBefore(state.Terrain, wx, wz) > wheeledMax)
+                    {
+                        steep1m[idx] = true;
+                    }
+                }
+            }
+            return steep1m;
+        }
+
+        private static int EvaluateRampPavedRoadSteepDelta(
+            MatchState state,
+            bool[] pavedRoad1m,
+            bool[]? steepRoadMask1m,
+            in TerrainBrush rampBrush,
+            out int newlySteep,
+            out int newlyCleared)
+        {
+            newlySteep = 0;
+            newlyCleared = 0;
+
+            float half = state.Terrain.MapHalfExtent;
+            int occRes = state.Occupancy.GridRes;
+            var occ = state.Occupancy;
+            var city = state.SionCity;
+            var terrain = state.Terrain;
+            float wheeledMax = GroundTraversal.MaxGrade(MobilityKind.Wheeled);
+
+            float cosR = MathF.Cos(rampBrush.RotationRad);
+            float sinR = MathF.Sin(rampBrush.RotationRad);
+            float halfLen = MathF.Max(0.1f, rampBrush.RadiusX);
+            float affectRad = rampBrush.RadiusZ + 4.5f;
+            float affectRadSq = affectRad * affectRad;
+
+            float extent = rampBrush.RadiusX + rampBrush.RadiusZ + 5.5f;
+            int minGx = Math.Clamp((int)MathF.Floor(rampBrush.X - extent + half), 0, occRes - 1);
+            int maxGx = Math.Clamp((int)MathF.Floor(rampBrush.X + extent + half), 0, occRes - 1);
+            int minGz = Math.Clamp((int)MathF.Floor(rampBrush.Z - extent + half), 0, occRes - 1);
+            int maxGz = Math.Clamp((int)MathF.Floor(rampBrush.Z + extent + half), 0, occRes - 1);
+
+            for (int gz = minGz; gz <= maxGz; gz++)
+            {
+                int row = gz * occRes;
+                float wz = -half + gz + 0.5f;
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    int idx = row + gx;
+                    if (!pavedRoad1m[idx]) continue;
+
+                    float wx = -half + gx + 0.5f;
+                    float dx = wx - rampBrush.X;
+                    float dz = wz - rampBrush.Z;
+                    float lx = dx * cosR + dz * sinR;
+                    float lz = -dx * sinR + dz * cosR;
+                    float eg = MathF.Max(0f, MathF.Abs(lx) - halfLen);
+                    if (eg * eg + lz * lz > affectRadSq) continue;
+
+                    if (occ.IsBuildingInterior(wx, wz) || (city is not null && city.IsSolidBuildingAtXz(wx, wz, 0f)))
+                    {
+                        continue;
+                    }
+
+                    bool steepBefore = steepRoadMask1m is not null
+                        ? steepRoadMask1m[idx]
+                        : ComputePavedSlopeBefore(terrain, wx, wz) > wheeledMax;
+                    bool steepAfter = ComputePavedSlopeAfter(terrain, in rampBrush, wx, wz) > wheeledMax;
+                    if (!steepBefore && steepAfter) newlySteep++;
+                    else if (steepBefore && !steepAfter) newlyCleared++;
+                }
+            }
+
+            return newlySteep - newlyCleared;
+        }
+
+        private static float ComputePavedSlopeBefore(TerrainField terrain, float wx, float wz)
+        {
+            float dhx = (terrain.SampleHeight(wx + 1f, wz) - terrain.SampleHeight(wx - 1f, wz)) * 0.5f;
+            float dhz = (terrain.SampleHeight(wx, wz + 1f) - terrain.SampleHeight(wx, wz - 1f)) * 0.5f;
+            float slope2m = MathF.Sqrt(dhx * dhx + dhz * dhz);
+            float rx8 = (terrain.SampleHeight(wx + 4f, wz) - terrain.SampleHeight(wx - 4f, wz)) * 0.125f;
+            float rz8 = (terrain.SampleHeight(wx, wz + 4f) - terrain.SampleHeight(wx, wz - 4f)) * 0.125f;
+            return MathF.Max(slope2m, MathF.Sqrt(rx8 * rx8 + rz8 * rz8));
+        }
+
+        private static float ComputePavedSlopeAfter(TerrainField terrain, in TerrainBrush rampBrush, float wx, float wz)
+        {
+            float dhx = (terrain.SampleHeightWithAdditionalRamp(wx + 1f, wz, in rampBrush) - terrain.SampleHeightWithAdditionalRamp(wx - 1f, wz, in rampBrush)) * 0.5f;
+            float dhz = (terrain.SampleHeightWithAdditionalRamp(wx, wz + 1f, in rampBrush) - terrain.SampleHeightWithAdditionalRamp(wx, wz - 1f, in rampBrush)) * 0.5f;
+            float slope2m = MathF.Sqrt(dhx * dhx + dhz * dhz);
+            float rx8 = (terrain.SampleHeightWithAdditionalRamp(wx + 4f, wz, in rampBrush) - terrain.SampleHeightWithAdditionalRamp(wx - 4f, wz, in rampBrush)) * 0.125f;
+            float rz8 = (terrain.SampleHeightWithAdditionalRamp(wx, wz + 4f, in rampBrush) - terrain.SampleHeightWithAdditionalRamp(wx, wz - 4f, in rampBrush)) * 0.125f;
+            return MathF.Max(slope2m, MathF.Sqrt(rx8 * rx8 + rz8 * rz8));
         }
 
         private static bool IsCastleHillRegion(float cx, float cz, float maxY)
