@@ -670,7 +670,9 @@ namespace RustToDust.Core.Navigation
                 }
             }
 
-            if (_rebuildActive && (!ranComponentBfsThisTick || maxRebuildPopsPerTick == int.MaxValue))
+            if (_rebuildActive &&
+                !ranComponentBfsThisTick &&
+                (resampled == 0 || maxRebuildPopsPerTick == int.MaxValue))
             {
                 StepRingRebuild(maxRebuildPopsPerTick);
             }

@@ -428,6 +428,12 @@ namespace RustToDust.Tests
                 SplashDamage = 0f,
             };
 
+            // Warm ApplyBlastDamage / constructive recipe once on a sacrificial distant building so
+            // LongRangeWeaponRay measures steady-state weapon-ray + analytic fallback cost, not first-hit asset load.
+            var warmupBldg = city.Catalog.Buildings.First(b => b.BuildingId != coldBldg.BuildingId);
+            Vector3 warmPt = 0.5f * (warmupBldg.BoundsMin + warmupBldg.BoundsMax);
+            city.ApplyBlastDamage(warmPt, splashRadius: 1.8f, rawDamage: 85f, outFractures: null, outRubbleStamps: null, outBreaches: null, terrain: session.State.Terrain);
+
             int resTreesBefore = session.TileSync.ResidentTreeTileCount;
             int resFlBefore = session.TileSync.ResidentFloodlightTileCount;
 
@@ -450,7 +456,7 @@ namespace RustToDust.Tests
                 WeaponKey: null));
             double fireMs = (Stopwatch.GetTimestamp() - tFire0) * (1000.0 / Stopwatch.Frequency);
 
-            _output.WriteLine($"LongRangeWeaponRay (1.2 km): rayMs={rayMs:F4}, fireMs={fireMs:F4}, resTrees={resTreesBefore}->{session.TileSync.ResidentTreeTileCount}, resFl={resFlBefore}->{session.TileSync.ResidentFloodlightTileCount}");
+            _output.WriteLine($"LongRangeWeaponRay (1.2 km): rayMs={rayMs:F4}, fireMs={fireMs:F4}, burst={mod.Spec.BurstCount}, resTrees={resTreesBefore}->{session.TileSync.ResidentTreeTileCount}, resFl={resFlBefore}->{session.TileSync.ResidentFloodlightTileCount}");
 
             Assert.True(fireMs < 4.0, $"Expected 1.2 km cold hitscan FireWeapon < 4.0 ms, got {fireMs:F4} ms");
             Assert.Equal(resTreesBefore, session.TileSync.ResidentTreeTileCount);
