@@ -473,9 +473,10 @@ namespace RustToDust.ArenaBots.Common
             float groundH = obs.World.SampleTerrainHeight(obs.Self.Position.X, obs.Self.Position.Z);
             float currentAgl = obs.Self.Position.Y - obs.Self.Chassis.HalfHeight - groundH;
             float predictedAgl = currentAgl + obs.Self.Velocity.Y * 0.20f;
+            float maxDesiredAgl = obs.Self.Chassis.HoverMaxAltitudeM * 0.82f;
             float desiredAgl = hasCombatTarget
-                ? MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.48f, combatBaseAgl + 4.0f * MathF.Sin(obs.Match.MatchTime * 1.25f + obs.Self.SlotId))
-                : MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.58f, 20f);
+                ? MathF.Min(maxDesiredAgl, combatBaseAgl + 4.0f * MathF.Sin(obs.Match.MatchTime * 1.25f + obs.Self.SlotId))
+                : MathF.Min(maxDesiredAgl, MathF.Max(20f, combatBaseAgl));
             return Math.Clamp((desiredAgl - predictedAgl) * 0.28f, -1f, 1f);
         }
 
