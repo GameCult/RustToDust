@@ -80,7 +80,7 @@ namespace RustToDust.Core
                         continue;
                     }
                     total++;
-                    if (GroundTraversal.IsPassable(state, cx + dx, cz + dz, MobilityKind.Wheeled))
+                    if (GroundTraversal.IsOpen(state, cx + dx, cz + dz))
                     {
                         passable++;
                     }

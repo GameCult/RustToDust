@@ -279,7 +279,8 @@ namespace RustToDust.Tests
                     float x = ring.SafeCenterX + MathF.Cos(ang) * targetR;
                     float z = ring.SafeCenterZ + MathF.Sin(ang) * targetR;
                     if (MathF.Abs(x) <= limit && MathF.Abs(z) <= limit &&
-                        GroundTraversal.IsPassable(state, x, z, MobilityKind.Wheeled))
+                        GroundTraversal.IsOpen(state, x, z) &&
+                        state.Nav.IsInGiantComponent(state.Nav.WorldToCellIndex(x, z), MobilityKind.Wheeled))
                     {
                         return (x, z);
                     }

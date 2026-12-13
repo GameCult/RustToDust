@@ -37,10 +37,11 @@ namespace RustToDust.Tests
             Assert.False(nav.IsWorldPassable(bldg.CenterX, bldg.CenterZ, MobilityKind.Wheeled),
                 $"Expected building cell at ({bldg.CenterX:F1}, {bldg.CenterZ:F1}) to be impassable for Wheeled");
 
-            // 2. GradedTrack cutting wall cell (steep slope > 0.75, not inside building) is impassable for Wheeled
+            // 2. GradedTrack cutting wall edge (steep terrain cutting, not inside building) is impassable for Wheeled
             bool foundSteepCutting = false;
             float cuttingX = 0f, cuttingZ = 0f;
-            float wheeledMaxSlope = GroundTraversal.MaxSlopeFor(MobilityKind.Wheeled);
+            float nbX = 0f, nbZ = 0f;
+            int cuttingCell = -1, cuttingDir = -1;
 
             foreach (var brush in state.Terrain.Brushes)
             {
@@ -58,27 +59,31 @@ namespace RustToDust.Tests
                         float wz = brush.Z + oz;
                         int cellIdx = nav.WorldToCellIndex(wx, wz);
                         nav.CellToWorld(cellIdx, out float cx, out float cz);
-                        if (MathF.Abs(cx) >= state.Terrain.MapHalfExtent - 8f ||
-                            MathF.Abs(cz) >= state.Terrain.MapHalfExtent - 8f)
-                        {
-                            continue;
-                        }
-                        if (state.IsSolidBuildingAtXz(cx, cz, GroundTraversal.ObstaclePadMeters))
+                        if (!GroundTraversal.IsOpen(state, cx, cz))
                         {
                             continue;
                         }
 
-                        float hL = state.Terrain.SampleHeight(cx - 4f, cz);
-                        float hR = state.Terrain.SampleHeight(cx + 4f, cz);
-                        float hD = state.Terrain.SampleHeight(cx, cz - 4f);
-                        float hU = state.Terrain.SampleHeight(cx, cz + 4f);
-                        float rx = (hR - hL) / 8f;
-                        float rz = (hU - hD) / 8f;
-                        if (rx * rx + rz * rz > wheeledMaxSlope * wheeledMaxSlope + 0.04f)
+                        for (int d = 0; d < 4 && !foundSteepCutting; d++)
                         {
-                            foundSteepCutting = true;
-                            cuttingX = cx;
-                            cuttingZ = cz;
+                            float dx = d == 0 ? 8f : d == 1 ? -8f : 0f;
+                            float dz = d == 2 ? 8f : d == 3 ? -8f : 0f;
+                            float nx = cx + dx;
+                            float nz = cz + dz;
+                            if (!GroundTraversal.IsOpen(state, nx, nz))
+                            {
+                                continue;
+                            }
+                            if (!GroundTraversal.IsStepPassable(state, cx, cz, nx, nz, MobilityKind.Wheeled))
+                            {
+                                foundSteepCutting = true;
+                                cuttingCell = cellIdx;
+                                cuttingDir = d;
+                                cuttingX = cx;
+                                cuttingZ = cz;
+                                nbX = nx;
+                                nbZ = nz;
+                            }
                         }
                     }
                 }
@@ -88,11 +93,11 @@ namespace RustToDust.Tests
                 }
             }
 
-            Assert.True(foundSteepCutting, "Expected to find at least one steep GradedTrack cutting cell on Sion");
-            Assert.False(nav.IsWorldPassable(cuttingX, cuttingZ, MobilityKind.Wheeled),
-                $"Expected steep GradedTrack cutting wall at ({cuttingX:F1}, {cuttingZ:F1}) to be impassable for Wheeled");
+            Assert.True(foundSteepCutting, "Expected to find at least one steep GradedTrack cutting edge on Sion");
+            Assert.False(nav.IsEdgePassable(cuttingCell, cuttingDir, MobilityKind.Wheeled),
+                $"Expected steep GradedTrack cutting edge ({cuttingX:F1},{cuttingZ:F1})->({nbX:F1},{nbZ:F1}) to be impassable for Wheeled");
 
-            // 3. Known street cell (Contender/Sion street near origin/Grand-Pont) is passable for Wheeled
+            // 3. Known street cell (Contender/Sion street near origin/Grand-Pont) is open/passable for Wheeled
             float streetX = float.NaN, streetZ = float.NaN;
             for (int oz = -40; oz <= 40 && float.IsNaN(streetX); oz += 8)
             {
@@ -100,17 +105,17 @@ namespace RustToDust.Tests
                 {
                     float cx = -178f + ox;
                     float cz = -260f + oz;
-                    if (GroundTraversal.IsPassable(state, cx, cz, MobilityKind.Wheeled))
+                    if (GroundTraversal.IsOpen(state, cx, cz))
                     {
                         streetX = cx;
                         streetZ = cz;
                     }
                 }
             }
-            Assert.False(float.IsNaN(streetX), "Expected a passable street cell near Rue du Grand-Pont");
-            Assert.True(GroundTraversal.IsPassable(state, streetX, streetZ, MobilityKind.Wheeled));
+            Assert.False(float.IsNaN(streetX), "Expected an open street cell near Rue du Grand-Pont");
+            Assert.True(GroundTraversal.IsOpen(state, streetX, streetZ));
             Assert.True(nav.IsWorldPassable(streetX, streetZ, MobilityKind.Wheeled),
-                $"Expected street cell at ({streetX:F1}, {streetZ:F1}) to be passable for Wheeled");
+                $"Expected street cell at ({streetX:F1}, {streetZ:F1}) to be open/passable for Wheeled");
         }
 
         [Fact]
@@ -1246,11 +1251,24 @@ namespace RustToDust.Tests
                 {
                     float wx = sx + dx * NavField.CellSizeMeters;
                     float wz = sz + dz * NavField.CellSizeMeters;
-                    bool gt = GroundTraversal.IsPassable(reloaded, wx, wz, MobilityKind.Wheeled);
+                    bool gt = GroundTraversal.IsOpen(reloaded, wx, wz);
                     bool nv = reloaded.Nav.IsWorldPassable(wx, wz, MobilityKind.Wheeled);
                     if (gt != nv)
                     {
                         mismatches++;
+                    }
+                    int cellIdx = reloaded.Nav.WorldToCellIndex(wx, wz);
+                    reloaded.Nav.CellToWorld(cellIdx, out float cx, out float cz);
+                    for (int dir = 0; dir < 4; dir++)
+                    {
+                        float nx = cx + (dir == 0 ? NavField.CellSizeMeters : dir == 1 ? -NavField.CellSizeMeters : 0f);
+                        float nz = cz + (dir == 2 ? NavField.CellSizeMeters : dir == 3 ? -NavField.CellSizeMeters : 0f);
+                        bool stepGt = GroundTraversal.IsStepPassable(reloaded, cx, cz, nx, nz, MobilityKind.Wheeled);
+                        bool edgeNv = reloaded.Nav.IsEdgePassable(cellIdx, dir, MobilityKind.Wheeled);
+                        if (stepGt != edgeNv)
+                        {
+                            mismatches++;
+                        }
                     }
                 }
             }
@@ -1342,7 +1360,10 @@ namespace RustToDust.Tests
                     !nav.IsWorldPassable(wx, wz, MobilityKind.Wheeled) &&
                     nav.IsWorldPassable(wsx, wz, MobilityKind.Wheeled) &&
                     nav.IsWorldPassable(esx, wz, MobilityKind.Wheeled) &&
-                    !float.IsInfinity(nav.GetRingCostAtWorld(wsx, wz, MobilityKind.Wheeled)))
+                    !float.IsInfinity(nav.GetRingCostAtWorld(wsx, wz, MobilityKind.Wheeled)) &&
+                    !float.IsInfinity(nav.GetRingCostAtWorld(esx, wz, MobilityKind.Wheeled)) &&
+                    nav.GetComponentId(nav.WorldToCellIndex(wsx, wz), MobilityKind.Wheeled) ==
+                    nav.GetComponentId(nav.WorldToCellIndex(esx, wz), MobilityKind.Wheeled))
                 {
                     startX = wx;
                     startZ = wz;
@@ -1447,17 +1468,17 @@ namespace RustToDust.Tests
         [Fact]
         public void NavField_HasClearLineOfTravel_RejectsDiagonalCornerCut()
         {
-            // Part A: Real Sion building corner pinch (-524,-996) -> (-516,-988)
+            // Part A: Real Sion building corner pinch (-564,-596) -> (-556,-588)
             var sionState = new MatchState(seed: 2001, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
             var sionNav = sionState.Nav;
-            Assert.True(sionNav.IsWorldPassable(-524f, -996f, MobilityKind.Wheeled));
-            Assert.True(sionNav.IsWorldPassable(-516f, -988f, MobilityKind.Wheeled));
+            Assert.True(sionNav.IsWorldPassable(-564f, -596f, MobilityKind.Wheeled));
+            Assert.True(sionNav.IsWorldPassable(-556f, -588f, MobilityKind.Wheeled));
             Assert.True(
-                !sionNav.IsWorldPassable(-516f, -996f, MobilityKind.Wheeled) ||
-                !sionNav.IsWorldPassable(-524f, -988f, MobilityKind.Wheeled),
-                "Expected Sion (-524,-996) -> (-516,-988) to have a blocked orthogonal corner cell");
-            Assert.False(sionNav.HasClearLineOfTravel(-524f, -996f, -516f, -988f, MobilityKind.Wheeled),
-                "HasClearLineOfTravel must not cut diagonally across Sion building corner (-524,-996)->(-516,-988)");
+                !sionNav.IsWorldPassable(-556f, -596f, MobilityKind.Wheeled) ||
+                !sionNav.IsWorldPassable(-564f, -588f, MobilityKind.Wheeled),
+                "Expected Sion (-564,-596) -> (-556,-588) to have a blocked orthogonal corner cell");
+            Assert.False(sionNav.HasClearLineOfTravel(-564f, -596f, -556f, -588f, MobilityKind.Wheeled),
+                "HasClearLineOfTravel must not cut diagonally across Sion building corner (-564,-596)->(-556,-588)");
 
             // Part B: General diagonal corner pinch on Desert (both cover/terrain corner and synthetic penalty corner)
             var desertState = new MatchState(seed: 101, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false);

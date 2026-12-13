@@ -2227,7 +2227,8 @@ namespace RustToDust.Ymir
                     float ang = baseAngle + (d == 0 ? s : -s) * stepRad;
                     float cx = ring.SafeCenterX + MathF.Cos(ang) * perimeterR;
                     float cz = ring.SafeCenterZ + MathF.Sin(ang) * perimeterR;
-                    if (!Core.Navigation.GroundTraversal.IsPassable(State, cx, cz, mobility))
+                    if (!Core.Navigation.GroundTraversal.IsOpen(State, cx, cz) ||
+                        (mobility != MobilityKind.Vtol && !State.Nav.IsInGiantComponent(State.Nav.WorldToCellIndex(cx, cz), mobility)))
                     {
                         continue;
                     }

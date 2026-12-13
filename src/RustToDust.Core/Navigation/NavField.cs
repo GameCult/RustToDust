@@ -151,7 +151,7 @@ namespace RustToDust.Core.Navigation
 
     public sealed class NavField
     {
-        public const float CellSizeMeters = GroundTraversal.StencilSpanMeters; // 8m
+        public const float CellSizeMeters = 8f;
         public const int GroundMobilityCount = 3; // Wheeled=0, Tracked=1, Walker=2
         public const int DefaultAStarExpansionCap = 6000;
         public const int DefaultRebuildPopsPerTick = 5000;
@@ -165,6 +165,7 @@ namespace RustToDust.Core.Navigation
         private static readonly int[] Dx = { 1, -1, 0, 0, 1, -1, 1, -1 };
         private static readonly int[] Dz = { 0, 0, 1, -1, 1, 1, -1, -1 };
         private static readonly sbyte[] OppositeDir = { 1, 0, 3, 2, 7, 6, 5, 4 };
+        private static readonly int[] ForwardDirs = { 0, 2, 4, 5 };
 
         private readonly MatchState _state;
         private readonly float _halfExtent;
@@ -172,12 +173,13 @@ namespace RustToDust.Core.Navigation
         private float _finalCenterZ;
         private float _finalRadius;
 
-        private readonly byte[] _passableMask;
+        private readonly byte[] _openMask;
+        private readonly byte[][] _edgeMask;
         private readonly byte[] _giantComponentMask;
         private readonly int[][] _componentId;
         private readonly int[] _nextComponentId;
         private readonly int[] _bfsQueue;
-        private readonly float[] _slope;
+        private readonly float[] _cellHeight;
 
         private float[][] _ringCost;
         private sbyte[][] _ringDir;
@@ -205,22 +207,26 @@ namespace RustToDust.Core.Navigation
             GridRes = (int)MathF.Ceiling((_halfExtent * 2f) / CellSizeMeters);
             CellCount = GridRes * GridRes;
 
-            _passableMask = new byte[CellCount];
+            _openMask = new byte[CellCount];
+            _edgeMask = new byte[GroundMobilityCount][];
             _giantComponentMask = new byte[CellCount];
             _componentId = new int[GroundMobilityCount][];
             _nextComponentId = new int[GroundMobilityCount];
             _bfsQueue = new int[CellCount];
             for (int m = 0; m < GroundMobilityCount; m++)
             {
+                _edgeMask[m] = new byte[CellCount];
                 _componentId[m] = new int[CellCount];
             }
-            _slope = new float[CellCount];
+            _cellHeight = new float[CellCount];
             _isCellDirty = new bool[CellCount];
 
             for (int i = 0; i < CellCount; i++)
             {
-                SampleCell(state, i);
+                SampleCellOpenAndHeight(state, i);
             }
+
+            PopulateAllOpenEdges(state.Terrain);
 
             ComputeAllComponents();
 
@@ -309,7 +315,7 @@ namespace RustToDust.Core.Navigation
 
             for (int start = 0; start < CellCount; start++)
             {
-                if ((_passableMask[start] & bit) == 0 || compIds[start] != 0)
+                if (_openMask[start] == 0 || compIds[start] != 0)
                 {
                     continue;
                 }
@@ -325,16 +331,16 @@ namespace RustToDust.Core.Navigation
                     int cur = queue[head++];
                     int cx = cur % GridRes;
                     int cz = cur / GridRes;
-                    for (int d = 0; d < 4; d++)
+                    for (int d = 0; d < 8; d++)
                     {
-                        int nx = cx + Dx[d];
-                        int nz = cz + Dz[d];
-                        if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
+                        if (!IsEdgePassableInternal(cur, d, m))
                         {
                             continue;
                         }
+                        int nx = cx + Dx[d];
+                        int nz = cz + Dz[d];
                         int nb = nz * GridRes + nx;
-                        if ((_passableMask[nb] & bit) != 0 && compIds[nb] == 0)
+                        if (compIds[nb] == 0)
                         {
                             compIds[nb] = compId;
                             queue[tail++] = nb;
@@ -436,6 +442,14 @@ namespace RustToDust.Core.Navigation
             _ => -1
         };
 
+        private static MobilityKind IndexToMobility(int mobilityIndex) => mobilityIndex switch
+        {
+            0 => MobilityKind.Wheeled,
+            1 => MobilityKind.Tracked,
+            2 => MobilityKind.Walker,
+            _ => MobilityKind.Wheeled
+        };
+
         public int WorldToCellIndex(float x, float z)
         {
             WorldToCell(x, z, out int gx, out int gz);
@@ -465,8 +479,50 @@ namespace RustToDust.Core.Navigation
             {
                 return false;
             }
-            return (_passableMask[cellIdx] & (1 << m)) != 0;
+            return _openMask[cellIdx] != 0;
         }
+
+        public bool IsEdgePassable(int cellIdx, int dir, MobilityKind mobility)
+        {
+            int m = MobilityToIndex(mobility);
+            if (m < 0 || (uint)cellIdx >= (uint)CellCount || (uint)dir >= 8u)
+            {
+                return false;
+            }
+            return IsEdgePassableInternal(cellIdx, dir, m);
+        }
+
+        private bool IsEdgePassableInternal(int cellIdx, int dir, int m)
+        {
+            if ((_edgeMask[m][cellIdx] & (1 << dir)) == 0)
+            {
+                return false;
+            }
+            if (dir >= 4)
+            {
+                int cx = cellIdx % GridRes;
+                int cz = cellIdx / GridRes;
+                if (_openMask[cz * GridRes + cx + Dx[dir]] == 0 ||
+                    _openMask[(cz + Dz[dir]) * GridRes + cx] == 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static int OffsetToDir(int dx, int dz) => (dx, dz) switch
+        {
+            (1, 0) => 0,
+            (-1, 0) => 1,
+            (0, 1) => 2,
+            (0, -1) => 3,
+            (1, 1) => 4,
+            (-1, 1) => 5,
+            (1, -1) => 6,
+            (-1, -1) => 7,
+            _ => -1
+        };
 
         public bool IsWorldPassable(float x, float z, MobilityKind mobility) =>
             IsCellPassable(WorldToCellIndex(x, z), mobility);
@@ -612,164 +668,93 @@ namespace RustToDust.Core.Navigation
                 {
                     int idx = _dirtyCells[i];
                     _isCellDirty[idx] = false;
-                    byte oldMask = _passableMask[idx];
-                    SampleCell(state, idx);
-                    byte newMask = _passableMask[idx];
-                    if (oldMask != newMask)
+                    byte oldOpen = _openMask[idx];
+                    SampleCellOpenAndHeight(state, idx);
+                    if (oldOpen != _openMask[idx])
                     {
-                        recomputeComponentMask |= UpdateComponentOnCellFlip(idx, oldMask, newMask);
+                        recomputeComponentMask = 0b111;
                     }
                 }
+
+                for (int i = 0; i < n; i++)
+                {
+                    int idx = _dirtyCells[i];
+                    recomputeComponentMask |= RecomputeCellEdges(state.Terrain, idx);
+                }
+
                 _dirtyCells.Clear();
             }
             return n;
         }
 
-        private int UpdateComponentOnCellFlip(int idx, byte oldMask, byte newMask)
+        private int RecomputeCellEdges(TerrainField terrain, int idx)
         {
-            int recomputeMask = 0;
             int cx = idx % GridRes;
             int cz = idx / GridRes;
+            CellToWorld(idx, out float curX, out float curZ);
+            bool curOpen = _openMask[idx] != 0;
+            int recomputeMask = 0;
 
-            for (int m = 0; m < GroundMobilityCount; m++)
+            for (int d = 0; d < 8; d++)
             {
-                byte bit = (byte)(1 << m);
-                bool wasPass = (oldMask & bit) != 0;
-                bool isPass = (newMask & bit) != 0;
-                if (wasPass == isPass)
+                int nx = cx + Dx[d];
+                int nz = cz + Dz[d];
+                byte dirBit = (byte)(1 << d);
+
+                if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
                 {
+                    for (int m = 0; m < GroundMobilityCount; m++)
+                    {
+                        _edgeMask[m][idx] &= (byte)~dirBit;
+                    }
                     continue;
                 }
 
-                var compIds = _componentId[m];
-                if (!wasPass && isPass)
+                int nb = nz * GridRes + nx;
+                byte newMobMask = 0;
+                if (curOpen && _openMask[nb] != 0)
                 {
-                    int commonComp = 0;
-                    bool multipleComps = false;
-                    for (int d = 0; d < 4; d++)
-                    {
-                        int nx = cx + Dx[d];
-                        int nz = cz + Dz[d];
-                        if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
-                        {
-                            continue;
-                        }
-                        int nb = nz * GridRes + nx;
-                        if ((_passableMask[nb] & bit) != 0)
-                        {
-                            int c = compIds[nb];
-                            if (c == 0)
-                            {
-                                multipleComps = true;
-                                break;
-                            }
-                            if (commonComp == 0)
-                            {
-                                commonComp = c;
-                            }
-                            else if (commonComp != c)
-                            {
-                                multipleComps = true;
-                                break;
-                            }
-                        }
-                    }
+                    CellToWorld(nb, out float nbX, out float nbZ);
+                    newMobMask = GroundTraversal.EvaluateOpenStepMobilityMask(terrain, curX, curZ, nbX, nbZ);
+                }
 
-                    if (multipleComps)
+                byte oppBit = (byte)(1 << OppositeDir[d]);
+                for (int m = 0; m < GroundMobilityCount; m++)
+                {
+                    byte[] edges = _edgeMask[m];
+                    bool oldEdge = (edges[idx] & dirBit) != 0;
+                    bool newEdge = (newMobMask & (1 << m)) != 0;
+
+                    if (newEdge)
                     {
-                        recomputeMask |= bit;
-                    }
-                    else if (commonComp != 0)
-                    {
-                        compIds[idx] = commonComp;
+                        edges[idx] |= dirBit;
+                        edges[nb] |= oppBit;
                     }
                     else
                     {
-                        compIds[idx] = _nextComponentId[m]++;
+                        edges[idx] &= (byte)~dirBit;
+                        edges[nb] &= (byte)~oppBit;
                     }
-                }
-                else
-                {
-                    compIds[idx] = 0;
-                    if (!ArePassableNeighborsConnectedIn3x3(cx, cz, bit))
+
+                    if (oldEdge != newEdge)
                     {
-                        recomputeMask |= bit;
+                        if (!oldEdge)
+                        {
+                            int[] compIds = _componentId[m];
+                            if (compIds[idx] == 0 || compIds[nb] == 0 || compIds[idx] != compIds[nb])
+                            {
+                                recomputeMask |= 1 << m;
+                            }
+                        }
+                        else
+                        {
+                            recomputeMask |= 1 << m;
+                        }
                     }
                 }
             }
 
             return recomputeMask;
-        }
-
-        private bool ArePassableNeighborsConnectedIn3x3(int cx, int cz, byte bit)
-        {
-            // Collect 4-neighbors of (cx, cz) inside the 3x3 local patch (indexed 0..8, center=4 excluded)
-            int neighborMask = 0;
-            int startLocal = -1;
-            for (int d = 0; d < 4; d++)
-            {
-                int nx = cx + Dx[d];
-                int nz = cz + Dz[d];
-                if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
-                {
-                    continue;
-                }
-                int nb = nz * GridRes + nx;
-                if ((_passableMask[nb] & bit) != 0)
-                {
-                    int localIdx = (1 + Dz[d]) * 3 + (1 + Dx[d]);
-                    neighborMask |= 1 << localIdx;
-                    if (startLocal < 0)
-                    {
-                        startLocal = localIdx;
-                    }
-                }
-            }
-
-            // 0 or 1 passable 4-neighbors cannot split a component
-            if (startLocal < 0 || (neighborMask & (neighborMask - 1)) == 0)
-            {
-                return true;
-            }
-
-            int visited = (1 << 4) | (1 << startLocal);
-            Span<int> stack = stackalloc int[9];
-            int sp = 0;
-            stack[sp++] = startLocal;
-
-            while (sp > 0)
-            {
-                int cur = stack[--sp];
-                int lx = cur % 3;
-                int lz = cur / 3;
-                for (int d = 0; d < 4; d++)
-                {
-                    int nlx = lx + Dx[d];
-                    int nlz = lz + Dz[d];
-                    if ((uint)nlx >= 3u || (uint)nlz >= 3u)
-                    {
-                        continue;
-                    }
-                    int nLocal = nlz * 3 + nlx;
-                    if ((visited & (1 << nLocal)) != 0)
-                    {
-                        continue;
-                    }
-                    int gx = cx + (nlx - 1);
-                    int gz = cz + (nlz - 1);
-                    if ((uint)gx >= (uint)GridRes || (uint)gz >= (uint)GridRes)
-                    {
-                        continue;
-                    }
-                    if ((_passableMask[gz * GridRes + gx] & bit) != 0)
-                    {
-                        visited |= 1 << nLocal;
-                        stack[sp++] = nLocal;
-                    }
-                }
-            }
-
-            return (visited & neighborMask) == neighborMask;
         }
 
         private void MarkRectDirty(float minX, float minZ, float maxX, float maxZ)
@@ -856,22 +841,61 @@ namespace RustToDust.Core.Navigation
             }
         }
 
-        private void SampleCell(MatchState state, int cellIdx)
+        private void SampleCellOpenAndHeight(MatchState state, int cellIdx)
         {
             CellToWorld(cellIdx, out float wx, out float wz);
-            if (!GroundTraversal.TrySampleTraversableSlope(state, wx, wz, out float slope))
-            {
-                _passableMask[cellIdx] = 0;
-                _slope[cellIdx] = float.PositiveInfinity;
-                return;
-            }
+            _openMask[cellIdx] = GroundTraversal.IsOpen(state, wx, wz) ? (byte)1 : (byte)0;
+            _cellHeight[cellIdx] = state.Terrain.SampleHeight(wx, wz);
+        }
 
-            byte mask = 0;
-            if (slope <= GroundTraversal.MaxSlopeFor(MobilityKind.Wheeled)) mask |= 1 << 0;
-            if (slope <= GroundTraversal.MaxSlopeFor(MobilityKind.Tracked)) mask |= 1 << 1;
-            if (slope <= GroundTraversal.MaxSlopeFor(MobilityKind.Walker)) mask |= 1 << 2;
-            _passableMask[cellIdx] = mask;
-            _slope[cellIdx] = slope;
+        private void PopulateAllOpenEdges(TerrainField terrain)
+        {
+            for (int cur = 0; cur < CellCount; cur++)
+            {
+                if (_openMask[cur] == 0)
+                {
+                    continue;
+                }
+
+                int cx = cur % GridRes;
+                int cz = cur / GridRes;
+                CellToWorld(cur, out float curX, out float curZ);
+
+                for (int i = 0; i < ForwardDirs.Length; i++)
+                {
+                    int d = ForwardDirs[i];
+                    int nx = cx + Dx[d];
+                    int nz = cz + Dz[d];
+                    if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
+                    {
+                        continue;
+                    }
+
+                    int nb = nz * GridRes + nx;
+                    if (_openMask[nb] == 0)
+                    {
+                        continue;
+                    }
+
+                    CellToWorld(nb, out float nbX, out float nbZ);
+                    byte mobMask = GroundTraversal.EvaluateOpenStepMobilityMask(terrain, curX, curZ, nbX, nbZ);
+                    if (mobMask == 0)
+                    {
+                        continue;
+                    }
+
+                    byte dirBit = (byte)(1 << d);
+                    byte oppBit = (byte)(1 << OppositeDir[d]);
+                    for (int m = 0; m < GroundMobilityCount; m++)
+                    {
+                        if ((mobMask & (1 << m)) != 0)
+                        {
+                            _edgeMask[m][cur] |= dirBit;
+                            _edgeMask[m][nb] |= oppBit;
+                        }
+                    }
+                }
+            }
         }
 
         private void SeedRingDijkstra(int mobilityIndex, float[] cost, sbyte[] dir, NavMinHeap heap)
@@ -880,7 +904,6 @@ namespace RustToDust.Core.Navigation
             Array.Fill(dir, (sbyte)-1);
             heap.Clear();
 
-            byte bit = (byte)(1 << mobilityIndex);
             float rSq = _finalRadius * _finalRadius;
             WorldToCell(_finalCenterX - _finalRadius, _finalCenterZ - _finalRadius, out int minGx, out int minGz);
             WorldToCell(_finalCenterX + _finalRadius, _finalCenterZ + _finalRadius, out int maxGx, out int maxGz);
@@ -899,7 +922,7 @@ namespace RustToDust.Core.Navigation
                         continue;
                     }
                     int idx = row + gx;
-                    if ((_passableMask[idx] & bit) != 0)
+                    if (_openMask[idx] != 0)
                     {
                         cost[idx] = 0f;
                         heap.Push(0f, idx);
@@ -920,7 +943,6 @@ namespace RustToDust.Core.Navigation
 
         private int StepRingDijkstra(int mobilityIndex, float[] cost, sbyte[] dir, NavMinHeap heap, int maxPops)
         {
-            byte bit = (byte)(1 << mobilityIndex);
             int pops = 0;
 
             while (heap.Count > 0 && pops < maxPops)
@@ -934,34 +956,21 @@ namespace RustToDust.Core.Navigation
 
                 int cx = cur % GridRes;
                 int cz = cur / GridRes;
-                float slopeCur = _slope[cur];
+                float hCur = _cellHeight[cur];
 
                 for (int d = 0; d < 8; d++)
                 {
+                    if (!IsEdgePassableInternal(cur, d, mobilityIndex))
+                    {
+                        continue;
+                    }
+
                     int nx = cx + Dx[d];
                     int nz = cz + Dz[d];
-                    if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
-                    {
-                        continue;
-                    }
-
                     int nb = nz * GridRes + nx;
-                    if ((_passableMask[nb] & bit) == 0)
-                    {
-                        continue;
-                    }
-
-                    if (d >= 4)
-                    {
-                        if ((_passableMask[cz * GridRes + nx] & bit) == 0 ||
-                            (_passableMask[nz * GridRes + cx] & bit) == 0)
-                        {
-                            continue;
-                        }
-                    }
 
                     float baseDist = d < 4 ? CellSizeMeters : DiagMeters;
-                    float edgeCost = baseDist * (1f + 0.5f * (slopeCur + _slope[nb]));
+                    float edgeCost = baseDist + MathF.Abs(_cellHeight[nb] - hCur);
                     float nextCost = curCost + edgeCost;
                     if (nextCost < cost[nb])
                     {
@@ -1003,15 +1012,24 @@ namespace RustToDust.Core.Navigation
             int preferredCompId,
             out int foundCell)
         {
-            byte bit = (byte)(1 << mobilityIndex);
             float[]? ringCosts = requireFiniteRingCost ? _ringCost[mobilityIndex] : null;
             int[] compIds = _componentId[mobilityIndex];
+            MobilityKind mobility = IndexToMobility(mobilityIndex);
+            bool startIsOpen = GroundTraversal.IsOpen(_state, startX, startZ);
 
-            if ((_passableMask[originCell] & bit) != 0 &&
+            if (_openMask[originCell] != 0 &&
                 (ringCosts is null || !float.IsInfinity(ringCosts[originCell])))
             {
-                foundCell = originCell;
-                return true;
+                CellToWorld(originCell, out float originWx, out float originWz);
+                bool canReachOrigin = startIsOpen
+                    ? GroundTraversal.IsStepPassable(_state, startX, startZ, originWx, originWz, mobility)
+                    : (HasClearWallSegment(startX, startZ, originWx, originWz) &&
+                       GroundTraversal.IsTerrainStepPassable(_state.Terrain, startX, startZ, originWx, originWz, mobility));
+                if (canReachOrigin)
+                {
+                    foundCell = originCell;
+                    return true;
+                }
             }
 
             int ox = originCell % GridRes;
@@ -1061,7 +1079,7 @@ namespace RustToDust.Core.Navigation
                     visited[localIdx] = true;
 
                     int nb = nz * GridRes + nx;
-                    if ((_passableMask[nb] & bit) != 0)
+                    if (_openMask[nb] != 0)
                     {
                         if (ringCosts is not null && float.IsInfinity(ringCosts[nb]))
                         {
@@ -1069,7 +1087,11 @@ namespace RustToDust.Core.Navigation
                         }
 
                         CellToWorld(nb, out float wx, out float wz);
-                        if (!HasClearWallSegment(startX, startZ, wx, wz))
+                        bool canReachNb = startIsOpen
+                            ? GroundTraversal.IsStepPassable(_state, startX, startZ, wx, wz, mobility)
+                            : (HasClearWallSegment(startX, startZ, wx, wz) &&
+                               GroundTraversal.IsTerrainStepPassable(_state.Terrain, startX, startZ, wx, wz, mobility));
+                        if (!canReachNb)
                         {
                             continue;
                         }
@@ -1110,11 +1132,10 @@ namespace RustToDust.Core.Navigation
             bool requireInsideSafeRing,
             out int foundCell)
         {
-            byte bit = (byte)(1 << mobilityIndex);
             int[] compIds = _componentId[mobilityIndex];
 
             // Passable goals in another disconnected component must fail cleanly rather than snapping across walls.
-            if ((_passableMask[originCell] & bit) != 0)
+            if (_openMask[originCell] != 0)
             {
                 if (compIds[originCell] == requiredCompId)
                 {
@@ -1169,7 +1190,7 @@ namespace RustToDust.Core.Navigation
                     visited[localIdx] = true;
 
                     int nb = nz * GridRes + nx;
-                    if ((_passableMask[nb] & bit) != 0)
+                    if (_openMask[nb] != 0)
                     {
                         if (compIds[nb] != requiredCompId)
                         {
@@ -1207,12 +1228,11 @@ namespace RustToDust.Core.Navigation
             int maxRadiusCells,
             out int foundCell)
         {
-            byte bit = (byte)(1 << mobilityIndex);
             int[] compIds = _componentId[mobilityIndex];
             int ox = originCell % GridRes;
             int oz = originCell / GridRes;
 
-            if ((_passableMask[originCell] & bit) != 0 &&
+            if (_openMask[originCell] != 0 &&
                 (requiredCompId == 0 || compIds[originCell] == requiredCompId))
             {
                 foundCell = originCell;
@@ -1240,7 +1260,7 @@ namespace RustToDust.Core.Navigation
                             continue;
                         }
                         int idx = row + gx;
-                        if ((_passableMask[idx] & bit) == 0)
+                        if (_openMask[idx] == 0)
                         {
                             continue;
                         }
@@ -1330,7 +1350,6 @@ namespace RustToDust.Core.Navigation
             {
                 return false;
             }
-            byte bit = (byte)(1 << m);
 
             float dx = x1 - x0;
             float dz = z1 - z0;
@@ -1338,15 +1357,25 @@ namespace RustToDust.Core.Navigation
             if (dist <= 1e-3f)
             {
                 int c = WorldToCellIndex(x0, z0);
-                return (_passableMask[c] & bit) != 0;
+                return _openMask[c] != 0 && GroundTraversal.IsOpen(_state, x0, z0);
             }
 
             int startCell = WorldToCellIndex(x0, z0);
+            if (_openMask[startCell] == 0)
+            {
+                return false;
+            }
             int targetCell = WorldToCellIndex(x1, z1);
+            if (startCell == targetCell)
+            {
+                return GroundTraversal.IsStepPassable(_state, x0, z0, x1, z1, mobility);
+            }
+
             int steps = Math.Max(1, (int)MathF.Ceiling(dist / (CellSizeMeters * 0.45f)));
             int prevCell = startCell;
             int prevGx = prevCell % GridRes;
             int prevGz = prevCell / GridRes;
+            bool checkedInitialSubCell = false;
             for (int i = 1; i <= steps; i++)
             {
                 float t = i / (float)steps;
@@ -1358,17 +1387,44 @@ namespace RustToDust.Core.Navigation
 
                 int gx = cell % GridRes;
                 int gz = cell / GridRes;
-                if (gx != prevGx && gz != prevGz)
+                int stepDx = gx - prevGx;
+                int stepDz = gz - prevGz;
+                int dir = OffsetToDir(stepDx, stepDz);
+                if (dir >= 0)
                 {
-                    int ortho1 = prevGz * GridRes + gx;
-                    int ortho2 = gz * GridRes + prevGx;
-                    if ((_passableMask[ortho1] & bit) == 0 ||
-                        (_passableMask[ortho2] & bit) == 0)
+                    if (!IsEdgePassableInternal(prevCell, dir, m))
                     {
                         return false;
                     }
-                    if (scratch is not null && penaltyGen > 0 &&
-                        (scratch.PenaltyStamp[ortho1] == penaltyGen || scratch.PenaltyStamp[ortho2] == penaltyGen))
+                    if (dir >= 4 && scratch is not null && penaltyGen > 0)
+                    {
+                        int ortho1 = prevGz * GridRes + gx;
+                        int ortho2 = gz * GridRes + prevGx;
+                        if (scratch.PenaltyStamp[ortho1] == penaltyGen || scratch.PenaltyStamp[ortho2] == penaltyGen)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                else
+                {
+                    if (_openMask[cell] == 0)
+                    {
+                        return false;
+                    }
+                    CellToWorld(prevCell, out float pwx, out float pwz);
+                    CellToWorld(cell, out float cwx, out float cwz);
+                    if (!GroundTraversal.IsStepPassable(_state, pwx, pwz, cwx, cwz, mobility))
+                    {
+                        return false;
+                    }
+                }
+
+                if (!checkedInitialSubCell)
+                {
+                    checkedInitialSubCell = true;
+                    CellToWorld(cell, out float firstWx, out float firstWz);
+                    if (!GroundTraversal.IsStepPassable(_state, x0, z0, firstWx, firstWz, mobility))
                     {
                         return false;
                     }
@@ -1377,14 +1433,17 @@ namespace RustToDust.Core.Navigation
                 prevCell = cell;
                 prevGx = gx;
                 prevGz = gz;
-                if ((_passableMask[cell] & bit) == 0)
-                {
-                    return false;
-                }
                 if (scratch is not null && penaltyGen > 0 && scratch.PenaltyStamp[cell] == penaltyGen)
                 {
                     return false;
                 }
+            }
+
+            CellToWorld(prevCell, out float lastWx, out float lastWz);
+            if ((x1 - lastWx) * (x1 - lastWx) + (z1 - lastWz) * (z1 - lastWz) > 1e-4f &&
+                !GroundTraversal.IsStepPassable(_state, lastWx, lastWz, x1, z1, mobility))
+            {
+                return false;
             }
             return true;
         }
@@ -1411,12 +1470,11 @@ namespace RustToDust.Core.Navigation
             }
 
             scratch.EnsureCapacity(CellCount);
-            byte bit = (byte)(1 << m);
 
             int rawStart = WorldToCellIndex(startX, startZ);
             int rawGoal = WorldToCellIndex(goalX, goalZ);
             int[] compIds = _componentId[m];
-            int preferredGoalComp = (_passableMask[rawGoal] & bit) != 0 ? compIds[rawGoal] : 0;
+            int preferredGoalComp = _openMask[rawGoal] != 0 ? compIds[rawGoal] : 0;
 
             if (!TrySnapStartPassable(startX, startZ, rawStart, m, 3, requireFiniteRingCost: false, preferredGoalComp, out int startCell))
             {
@@ -1430,7 +1488,7 @@ namespace RustToDust.Core.Navigation
             }
 
             int goalCell = rawGoal;
-            if ((_passableMask[goalCell] & bit) == 0 || compIds[goalCell] != startComp)
+            if (_openMask[goalCell] == 0 || compIds[goalCell] != startComp)
             {
                 bool goalInsideSafeRing = _state.Spectators.OutsideDistance(goalX, goalZ) <= 0f;
                 if (!TrySnapGoalInComponent(goalX, goalZ, rawGoal, m, startComp, 4, goalInsideSafeRing, out int resolvedGoal))
@@ -1521,41 +1579,28 @@ namespace RustToDust.Core.Navigation
                     bestFallbackCell = cur;
                 }
 
-                float slopeCur = _slope[cur];
+                float hCur = _cellHeight[cur];
 
                 for (int d = 0; d < 8; d++)
                 {
-                    int nx = cx + Dx[d];
-                    int nz = cz + Dz[d];
-                    if ((uint)nx >= (uint)GridRes || (uint)nz >= (uint)GridRes)
+                    if (!IsEdgePassableInternal(cur, d, m))
                     {
                         continue;
                     }
 
+                    int nx = cx + Dx[d];
+                    int nz = cz + Dz[d];
                     int nb = nz * GridRes + nx;
-                    if ((_passableMask[nb] & bit) == 0)
-                    {
-                        continue;
-                    }
                     if (nodeState[nb] == closedState)
                     {
                         continue;
-                    }
-
-                    if (d >= 4)
-                    {
-                        if ((_passableMask[cz * GridRes + nx] & bit) == 0 ||
-                            (_passableMask[nz * GridRes + cx] & bit) == 0)
-                        {
-                            continue;
-                        }
                     }
 
                     float baseDist = d < 4 ? CellSizeMeters : DiagMeters;
                     float penalty = penaltyGen > 0 && scratch.PenaltyStamp[nb] == penaltyGen
                         ? scratch.PenaltyCost[nb]
                         : 0f;
-                    float edgeCost = baseDist * (1f + 0.5f * (slopeCur + _slope[nb])) + penalty;
+                    float edgeCost = baseDist + MathF.Abs(_cellHeight[nb] - hCur) + penalty;
                     float tentativeG = curG + edgeCost;
 
                     if (nodeState[nb] != openState || tentativeG < gScore[nb])
@@ -1632,7 +1677,6 @@ namespace RustToDust.Core.Navigation
                 return false;
             }
 
-            byte bit = (byte)(1 << m);
             int[] compIds = _componentId[m];
             int startComp = compIds[startCell];
             var ringCost = _ringCost[m];
@@ -1706,8 +1750,7 @@ namespace RustToDust.Core.Navigation
                     break;
                 }
 
-                bool nextPassable = (_passableMask[next] & bit) != 0 &&
-                    (dir < 4 || ((_passableMask[cz * GridRes + nx] & bit) != 0 && (_passableMask[nz * GridRes + cx] & bit) != 0));
+                bool nextPassable = IsEdgePassableInternal(cur, dir, m);
                 if (!nextPassable)
                 {
                     hitImpassableDuringRebuild = true;
@@ -1728,7 +1771,7 @@ namespace RustToDust.Core.Navigation
                     int scan = blockedCur;
                     for (int s = 0; s < 24 && scan >= 0; s++)
                     {
-                        if ((_passableMask[scan] & bit) != 0 &&
+                        if (_openMask[scan] != 0 &&
                             compIds[scan] == startComp &&
                             (penaltyGen == 0 || scratch.PenaltyStamp[scan] != penaltyGen))
                         {

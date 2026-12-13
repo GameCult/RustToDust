@@ -203,51 +203,49 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void GroundTraversal_IsPassable_EnforcesBoundsObstaclesAndMobilitySlopeCeilings()
+        public void GroundTraversal_IsOpenAndIsStepPassable_EnforcesBoundsObstaclesAndMobilityCeilings()
         {
             var state = new MatchState(42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
 
-            // Out of bounds (beyond MapHalfExtent - 2m pad) is impassable
+            // Out of bounds (beyond MapHalfExtent - 2m pad) is not open
             float half = state.Terrain.MapHalfExtent;
-            Assert.False(GroundTraversal.IsPassable(state, half - 1.5f, 0f, MobilityKind.Walker));
-            Assert.False(GroundTraversal.IsPassable(state, 0f, -(half - 1.0f), MobilityKind.Wheeled));
+            Assert.False(GroundTraversal.IsOpen(state, half - 1.5f, 0f));
+            Assert.False(GroundTraversal.IsOpen(state, 0f, -(half - 1.0f)));
 
-            // Inside solid Sion building (+2m pad) is impassable
+            // Inside solid Sion building (+2m pad) is not open
             Assert.NotNull(state.SionMap);
             var bldg = state.SionMap!.Buildings[0];
-            Assert.False(GroundTraversal.IsPassable(state, bldg.CenterX, bldg.CenterZ, MobilityKind.Walker));
+            Assert.False(GroundTraversal.IsOpen(state, bldg.CenterX, bldg.CenterZ));
 
-            // Desert cover box (+2m pad) is impassable
+            // Desert cover box (+2m pad) is not open
             var desert = new MatchState(42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false);
             Assert.NotEmpty(desert.ArenaCoverBoxes);
             var box = desert.ArenaCoverBoxes[0];
-            Assert.False(GroundTraversal.IsPassable(desert, box.X, box.Z, MobilityKind.Walker));
+            Assert.False(GroundTraversal.IsOpen(desert, box.X, box.Z));
 
-            // Verify slope table constants match spec
-            Assert.Equal(0.75f, GroundTraversal.MaxSlopeFor(MobilityKind.Wheeled));
-            Assert.Equal(0.9f, GroundTraversal.MaxSlopeFor(MobilityKind.Tracked));
-            Assert.Equal(1.1f, GroundTraversal.MaxSlopeFor(MobilityKind.Walker));
+            // Calibrated ClimbRise2m / MaxGrade ordering: Walker >= Wheeled >= Tracked
+            Assert.True(GroundTraversal.ClimbRise2m(MobilityKind.Walker) >= GroundTraversal.ClimbRise2m(MobilityKind.Wheeled));
+            Assert.True(GroundTraversal.ClimbRise2m(MobilityKind.Wheeled) >= GroundTraversal.ClimbRise2m(MobilityKind.Tracked));
+            Assert.True(GroundTraversal.MaxGrade(MobilityKind.Walker) >= GroundTraversal.MaxGrade(MobilityKind.Wheeled));
+            Assert.True(GroundTraversal.MaxGrade(MobilityKind.Wheeled) >= GroundTraversal.MaxGrade(MobilityKind.Tracked));
 
-            // Real Sion terrain differentiates Wheeled (<=0.75), Tracked (<=0.9), and Walker (<=1.1)
-            bool sawTrackedOnly = false;
-            bool sawWalkerOnly = false;
+            // Real Sion terrain differentiates Tracked, Wheeled/Walker, and impassable cliffs along 8m steps
+            bool sawTrackedBlockedWheeledPass = false;
             bool sawTooSteep = false;
-            for (float x = -1200f; x <= 1200f && !(sawTrackedOnly && sawWalkerOnly && sawTooSteep); x += 24f)
+            for (float x = -1200f; x <= 1200f && !(sawTrackedBlockedWheeledPass && sawTooSteep); x += 8f)
             {
-                for (float z = -1200f; z <= 1200f && !(sawTrackedOnly && sawWalkerOnly && sawTooSteep); z += 24f)
+                for (float z = -1200f; z <= 1200f && !(sawTrackedBlockedWheeledPass && sawTooSteep); z += 8f)
                 {
-                    if (state.IsSolidBuildingAtXz(x, z, GroundTraversal.ObstaclePadMeters)) continue;
-                    bool w = GroundTraversal.IsPassable(state, x, z, MobilityKind.Wheeled);
-                    bool t = GroundTraversal.IsPassable(state, x, z, MobilityKind.Tracked);
-                    bool k = GroundTraversal.IsPassable(state, x, z, MobilityKind.Walker);
-                    if (!w && t && k) sawTrackedOnly = true;
-                    if (!w && !t && k) sawWalkerOnly = true;
-                    if (!w && !t && !k) sawTooSteep = true;
+                    if (!GroundTraversal.IsOpen(state, x, z) || !GroundTraversal.IsOpen(state, x + 8f, z)) continue;
+                    bool t = GroundTraversal.IsStepPassable(state, x, z, x + 8f, z, MobilityKind.Tracked);
+                    bool w = GroundTraversal.IsStepPassable(state, x, z, x + 8f, z, MobilityKind.Wheeled);
+                    bool k = GroundTraversal.IsStepPassable(state, x, z, x + 8f, z, MobilityKind.Walker);
+                    if (!t && w && k) sawTrackedBlockedWheeledPass = true;
+                    if (!t && !w && !k) sawTooSteep = true;
                 }
             }
-            Assert.True(sawTrackedOnly, "Expected Sion terrain to have slopes passable for Tracked (<=0.9) but not Wheeled (<=0.75).");
-            Assert.True(sawWalkerOnly, "Expected Sion terrain to have slopes passable for Walker (<=1.1) but not Tracked (<=0.9).");
-            Assert.True(sawTooSteep, "Expected Sion terrain to have cliffs impassable even for Walker (>1.1).");
+            Assert.True(sawTrackedBlockedWheeledPass, "Expected Sion terrain to have steps passable for Wheeled/Walker but not Tracked.");
+            Assert.True(sawTooSteep, "Expected Sion terrain to have cliffs impassable for all ground classes.");
         }
 
         [Fact]
