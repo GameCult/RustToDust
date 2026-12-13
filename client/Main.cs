@@ -3925,20 +3925,35 @@ public partial class Main : Node3D
         {
             _dropReticleMesh.Visible = false;
             Vector3 pivot = new(_killShotCam.AnchorPos.X, _killShotCam.AnchorPos.Y, _killShotCam.AnchorPos.Z);
-            float az = _killShotCam.OrbitAzimuthRad;
-            float pitch = _killShotCam.OrbitPitchRad;
-            float cosP = MathF.Cos(pitch);
-            float sinP = MathF.Sin(pitch);
-            Vector3 initialLookDir = new Vector3(MathF.Sin(az) * cosP, -sinP, MathF.Cos(az) * cosP).Normalized();
-            Vector3 backDir = -initialLookDir;
+            Vector3 aimTarget;
+            Vector3 fallbackLookDir;
 
-            float safeBackDist = _killShotCam.OrbitDistanceMeters;
-            if (CastStaticCameraRay(pivot, backDir, safeBackDist, out float backHitDist))
+            if (_killShotCam.IsUsingDroneFeed)
             {
-                safeBackDist = MathF.Min(safeBackDist, SafeCameraPullbackDist(backHitDist));
+                camPos = new Vector3(_killShotCam.ActiveCamPos.X, _killShotCam.ActiveCamPos.Y, _killShotCam.ActiveCamPos.Z);
+                aimTarget = new Vector3(_killShotCam.ActiveLookTarget.X, _killShotCam.ActiveLookTarget.Y, _killShotCam.ActiveLookTarget.Z);
+                Vector3 toPivot = pivot - camPos;
+                fallbackLookDir = toPivot.LengthSquared() > 1e-4f ? toPivot.Normalized() : camFwdHoriz;
+            }
+            else
+            {
+                float az = _killShotCam.OrbitAzimuthRad;
+                float pitch = _killShotCam.OrbitPitchRad;
+                float cosP = MathF.Cos(pitch);
+                float sinP = MathF.Sin(pitch);
+                fallbackLookDir = new Vector3(MathF.Sin(az) * cosP, -sinP, MathF.Cos(az) * cosP).Normalized();
+                Vector3 backDir = -fallbackLookDir;
+
+                float safeBackDist = _killShotCam.OrbitDistanceMeters;
+                if (CastStaticCameraRay(pivot, backDir, safeBackDist, out float backHitDist))
+                {
+                    safeBackDist = MathF.Min(safeBackDist, SafeCameraPullbackDist(backHitDist));
+                }
+
+                camPos = pivot + backDir * safeBackDist;
+                aimTarget = pivot + Vector3.Up * 0.65f;
             }
 
-            camPos = pivot + backDir * safeBackDist;
             float minTerrainY = Session.ViewState.Terrain.SampleHeight(camPos.X, camPos.Z) + 1.2f;
             if (camPos.Y < minTerrainY)
             {
@@ -3956,12 +3971,11 @@ public partial class Main : Node3D
                 }
             }
 
-            Vector3 aimTarget = pivot + Vector3.Up * 0.65f;
             Vector3 toTarget = aimTarget - camPos;
             float horizSq = toTarget.X * toTarget.X + toTarget.Z * toTarget.Z;
             lookDir = (horizSq > 0.04f && toTarget.LengthSquared() > 1e-4f)
                 ? toTarget.Normalized()
-                : initialLookDir;
+                : fallbackLookDir;
             Vector3 rightCandidate = lookDir.Cross(Vector3.Up);
             if (rightCandidate.LengthSquared() > 1e-4f)
             {
@@ -4062,10 +4076,12 @@ public partial class Main : Node3D
         _baseLookDir = lookDir;
         _hasBaseCamPose = true;
 
-        float targetFov = Math.Clamp(
-            CameraJuiceState.BaseFovDeg + _camJuice.FovOffsetDeg + _killShotCam.FovOffsetDeg,
-            42f,
-            95f);
+        float targetFov = _killShotCam.IsActive && _killShotCam.IsUsingDroneFeed
+            ? Math.Clamp(_killShotCam.ActiveFovDeg, 42f, 95f)
+            : Math.Clamp(
+                CameraJuiceState.BaseFovDeg + _camJuice.FovOffsetDeg + _killShotCam.FovOffsetDeg,
+                42f,
+                95f);
         if (MathF.Abs(_camera.Fov - targetFov) > 0.005f)
         {
             _camera.Fov = targetFov;

@@ -35,6 +35,15 @@ namespace RustToDust.Core
         SwatSector = 4
     }
 
+    public enum CameraDroneShotKind : byte
+    {
+        OverShoulder = 0,
+        CrossfireTwoShot = 1,
+        SlowHeroOrbit = 2,
+        HighEstablishing = 3,
+        LowTracking = 4
+    }
+
     public readonly record struct CameraDroneRenderSample(
         ushort DroneId,
         Vector3 Pos,
@@ -44,7 +53,11 @@ namespace RustToDust.Core
         CameraDroneLifecycle Lifecycle,
         CameraDroneIntensity Intensity,
         byte HealthQuarter,
-        bool SpotlightOn);
+        bool SpotlightOn,
+        Vector3 LookTarget = default,
+        float FovDeg = CameraDroneSwarm.DefaultCameraFovDeg,
+        CameraDroneShotKind ShotKind = CameraDroneShotKind.SlowHeroOrbit,
+        float ShotScore = 0f);
 
     public readonly record struct DroneDestroyedNotice(
         ushort DroneId,
@@ -73,7 +86,22 @@ namespace RustToDust.Core
     public sealed class CameraDroneSwarm
     {
         public const int MaxCapacity = 320;
-        public const int DefaultDroneCount = 240;
+        public const int DefaultDroneCount = 60;
+        public const int DesertDroneCount = 20;
+        public const float DefaultCameraFovDeg = 58.0f;
+
+        public static int DefaultCountForMap(ArenaMapKind mapKind) =>
+            mapKind == ArenaMapKind.Desert ? DesertDroneCount : DefaultDroneCount;
+
+        public static float GetBaseFovForShotKind(CameraDroneShotKind kind) => kind switch
+        {
+            CameraDroneShotKind.OverShoulder => 50.0f,
+            CameraDroneShotKind.CrossfireTwoShot => 70.0f,
+            CameraDroneShotKind.SlowHeroOrbit => 58.0f,
+            CameraDroneShotKind.HighEstablishing => 78.0f,
+            CameraDroneShotKind.LowTracking => 64.0f,
+            _ => DefaultCameraFovDeg
+        };
         public const float MaxHp = 18f;
         public const float HitRadius = 0.85f;
         public const float DestroyedPauseSeconds = 0.45f;
@@ -104,6 +132,7 @@ namespace RustToDust.Core
             public float Weight;
             public CameraDroneTargetKind Kind;
             public short TargetIndex;
+            public short NearestEnemyIndex;
             public CameraDroneIntensity Intensity;
         }
 
@@ -139,6 +168,19 @@ namespace RustToDust.Core
         public readonly float[] StateTimer;
         public readonly float[] SectorPullAlert;
         public readonly byte[] SpotlightOn;
+
+        // SoA directed camera framing
+        public readonly byte[] ShotKind;
+        public readonly float[] ShotScore;
+        public readonly float[] FovDeg;
+        public readonly float[] LookTargetX;
+        public readonly float[] LookTargetY;
+        public readonly float[] LookTargetZ;
+        private readonly float[] _prevLookTargetX;
+        private readonly float[] _prevLookTargetY;
+        private readonly float[] _prevLookTargetZ;
+        private readonly short[] _pairTargetIndex;
+        private readonly byte[] _shotLosCache;
 
         // Fixed zero-alloc 64x64 spatial hash
         private readonly short[] _cellHead = new short[GridCellCount];
@@ -212,6 +254,19 @@ namespace RustToDust.Core
             SectorPullAlert = new float[Count];
             SpotlightOn = new byte[Count];
 
+            ShotKind = new byte[Count];
+            ShotScore = new float[Count];
+            FovDeg = new float[Count];
+            LookTargetX = new float[Count];
+            LookTargetY = new float[Count];
+            LookTargetZ = new float[Count];
+            _prevLookTargetX = new float[Count];
+            _prevLookTargetY = new float[Count];
+            _prevLookTargetZ = new float[Count];
+            _pairTargetIndex = new short[Count];
+            _shotLosCache = new byte[Count];
+            Array.Fill(_pairTargetIndex, (short)-1);
+
             _cellNext = new short[Count];
             _droneAssignedFlag = new byte[Count];
 
@@ -278,7 +333,7 @@ namespace RustToDust.Core
                 float dirSign = (i & 1) == 0 ? 1f : -1f;
                 float tangX = -MathF.Sin(phase) * dirSign;
                 float tangZ = MathF.Cos(phase) * dirSign;
-                float speed = 20f;
+                float speed = 16f;
                 float vx = tangX * speed;
                 float vz = tangZ * speed;
                 float tangentYaw = MathF.Atan2(vx, vz);
@@ -312,6 +367,16 @@ namespace RustToDust.Core
                 StateTimer[i] = 0f;
                 SectorPullAlert[i] = 0f;
                 SpotlightOn[i] = 1;
+
+                ShotKind[i] = (byte)CameraDroneShotKind.HighEstablishing;
+                ShotScore[i] = 0.15f;
+                FovDeg[i] = GetBaseFovForShotKind(CameraDroneShotKind.HighEstablishing);
+                LookTargetX[i] = ax;
+                LookTargetY[i] = surfY + 2.0f;
+                LookTargetZ[i] = az;
+                _prevLookTargetX[i] = ax;
+                _prevLookTargetY[i] = surfY + 2.0f;
+                _prevLookTargetZ[i] = az;
             }
         }
 
@@ -324,10 +389,17 @@ namespace RustToDust.Core
                 PrevPosZ[i] = PosZ[i];
                 PrevYaw[i] = Yaw[i];
                 PrevPitch[i] = Pitch[i];
+                _prevLookTargetX[i] = LookTargetX[i];
+                _prevLookTargetY[i] = LookTargetY[i];
+                _prevLookTargetZ[i] = LookTargetZ[i];
             }
         }
 
-        public void Step(float dt, MatchState state, float mapHalfExtent)
+        public void Step(
+            float dt,
+            MatchState state,
+            float mapHalfExtent,
+            Func<float, float, float, float, float, float, bool>? hasLineOfSight = null)
         {
             if (Count == 0 || dt <= 0f)
             {
@@ -385,7 +457,7 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                StepOrbitDrone(i, dt, state, safeR, clampLim);
+                StepOrbitDrone(i, dt, state, safeR, clampLim, hasLineOfSight);
             }
 
             if (_spatialDirty || (_tickCounter & 1) == 0)
@@ -513,6 +585,18 @@ namespace RustToDust.Core
             StateTimer[i] = 0f;
             SectorPullAlert[i] = 16f;
             SpotlightOn[i] = 1;
+
+            ShotKind[i] = (byte)CameraDroneShotKind.HighEstablishing;
+            ShotScore[i] = 0f;
+            FovDeg[i] = GetBaseFovForShotKind(CameraDroneShotKind.HighEstablishing);
+            LookTargetX[i] = ax;
+            LookTargetY[i] = groundY + 2.0f;
+            LookTargetZ[i] = az;
+            _prevLookTargetX[i] = ax;
+            _prevLookTargetY[i] = groundY + 2.0f;
+            _prevLookTargetZ[i] = az;
+            _pairTargetIndex[i] = -1;
+            _shotLosCache[i] = 0;
         }
 
         private void StepReentryDrone(int i, float dt, MatchState state, float clampLim)
@@ -526,6 +610,13 @@ namespace RustToDust.Core
             float surfGoal = SampleClearanceSurfaceY(state, goalX, goalZ);
             float surfAnchor = SampleClearanceSurfaceY(state, ax, az);
             float goalY = MathF.Max(surfGoal, surfAnchor) + OrbitAltAgl[i];
+
+            ShotKind[i] = (byte)CameraDroneShotKind.HighEstablishing;
+            FovDeg[i] = GetBaseFovForShotKind(CameraDroneShotKind.HighEstablishing);
+            ShotScore[i] = 0f;
+            LookTargetX[i] = ax;
+            LookTargetY[i] = surfAnchor + 2.0f;
+            LookTargetZ[i] = az;
 
             float dx = goalX - PosX[i];
             float dy = goalY - PosY[i];
@@ -577,11 +668,19 @@ namespace RustToDust.Core
             SpotlightOn[i] = 1;
         }
 
-        private void StepOrbitDrone(int i, float dt, MatchState state, float safeR, float clampLim)
+        private void StepOrbitDrone(
+            int i,
+            float dt,
+            MatchState state,
+            float safeR,
+            float clampLim,
+            Func<float, float, float, float, float, float, bool>? hasLineOfSight)
         {
             var tk = (CameraDroneTargetKind)TargetKind[i];
             float lookTargetY = 0f;
             bool hasLookTargetY = false;
+            bool hasPrimaryContender = false;
+            float primaryYaw = OrbitPhase[i];
 
             if (tk == CameraDroneTargetKind.Contender)
             {
@@ -593,6 +692,8 @@ namespace RustToDust.Core
                     AnchorZ[i] = c.Z;
                     lookTargetY = c.Y + 1.5f;
                     hasLookTargetY = true;
+                    hasPrimaryContender = true;
+                    primaryYaw = c.Yaw;
                 }
                 else
                 {
@@ -600,6 +701,9 @@ namespace RustToDust.Core
                     TargetIndex[i] = -1;
                     Lifecycle[i] = (byte)CameraDroneLifecycle.Patrol;
                     Intensity[i] = (byte)CameraDroneIntensity.Ambient;
+                    ShotKind[i] = (byte)CameraDroneShotKind.HighEstablishing;
+                    _pairTargetIndex[i] = -1;
+                    _shotLosCache[i] = 0;
                     tk = CameraDroneTargetKind.PatrolRing;
                 }
             }
@@ -621,15 +725,157 @@ namespace RustToDust.Core
             }
 
             bool isTracking = (CameraDroneLifecycle)Lifecycle[i] == CameraDroneLifecycle.Tracking;
-            float orbR = isTracking ? OrbitRadius[i] : (185f + (i % 7) * 24f);
-            float tangentSpeed = isTracking ? 7.5f : 20.0f;
-            float angSpeed = tangentSpeed / MathF.Max(20f, orbR);
-            OrbitPhase[i] += OrbitDirSign[i] * angSpeed * dt;
-            if (OrbitPhase[i] > MathF.Tau) OrbitPhase[i] -= MathF.Tau;
-            else if (OrbitPhase[i] < 0f) OrbitPhase[i] += MathF.Tau;
+            var shotKind = isTracking ? (CameraDroneShotKind)ShotKind[i] : CameraDroneShotKind.HighEstablishing;
+            if (!isTracking)
+            {
+                ShotKind[i] = (byte)CameraDroneShotKind.HighEstablishing;
+            }
 
-            float desX = Math.Clamp(AnchorX[i] + MathF.Cos(OrbitPhase[i]) * orbR, -clampLim, clampLim);
-            float desZ = Math.Clamp(AnchorZ[i] + MathF.Sin(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+            int colVer = state.SionCity?.ColVersion ?? 0;
+            int structVer = state.Terrain.StructuralVersion;
+            float surfAnchor = isTracking
+                ? SampleAnchorClearanceY(i, state, AnchorX[i], AnchorZ[i], colVer, structVer)
+                : state.Terrain.SampleHeight(AnchorX[i], AnchorZ[i]);
+            if (!hasLookTargetY)
+            {
+                lookTargetY = surfAnchor + 2.0f;
+            }
+
+            float orbR;
+            float tangentSpeed;
+            float targetAgl;
+            float fovDeg;
+            float lookX = AnchorX[i];
+            float lookY = lookTargetY;
+            float lookZ = AnchorZ[i];
+            float desX;
+            float desZ;
+
+            if (!isTracking)
+            {
+                orbR = 185f + (i % 7) * 24f;
+                tangentSpeed = 16.0f;
+                targetAgl = OrbitAltAgl[i];
+                fovDeg = GetBaseFovForShotKind(CameraDroneShotKind.HighEstablishing);
+                float angSpeed = tangentSpeed / MathF.Max(20f, orbR);
+                OrbitPhase[i] += OrbitDirSign[i] * angSpeed * dt;
+                if (OrbitPhase[i] > MathF.Tau) OrbitPhase[i] -= MathF.Tau;
+                else if (OrbitPhase[i] < 0f) OrbitPhase[i] += MathF.Tau;
+
+                desX = Math.Clamp(AnchorX[i] + MathF.Cos(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+                desZ = Math.Clamp(AnchorZ[i] + MathF.Sin(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+            }
+            else
+            {
+                switch (shotKind)
+                {
+                    case CameraDroneShotKind.OverShoulder:
+                        orbR = Math.Clamp(OrbitRadius[i] * 0.85f, 24f, 28f);
+                        tangentSpeed = 5.0f;
+                        targetAgl = MinOrbitAgl + 3.0f;
+                        fovDeg = GetBaseFovForShotKind(CameraDroneShotKind.OverShoulder);
+                        {
+                            float angSpeed = tangentSpeed / orbR;
+                            OrbitPhase[i] += OrbitDirSign[i] * angSpeed * dt;
+                            if (OrbitPhase[i] > MathF.Tau) OrbitPhase[i] -= MathF.Tau;
+                            else if (OrbitPhase[i] < 0f) OrbitPhase[i] += MathF.Tau;
+
+                            desX = Math.Clamp(AnchorX[i] + MathF.Cos(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+                            desZ = Math.Clamp(AnchorZ[i] + MathF.Sin(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+                            if (hasPrimaryContender)
+                            {
+                                lookX = AnchorX[i] + MathF.Sin(primaryYaw) * 4.5f;
+                                lookZ = AnchorZ[i] + MathF.Cos(primaryYaw) * 4.5f;
+                            }
+                        }
+                        break;
+
+                    case CameraDroneShotKind.CrossfireTwoShot:
+                        orbR = Math.Clamp(OrbitRadius[i], 30f, 44f);
+                        tangentSpeed = 5.8f;
+                        targetAgl = MinOrbitAgl + 8.0f;
+                        fovDeg = GetBaseFovForShotKind(CameraDroneShotKind.CrossfireTwoShot);
+                        {
+                            float angSpeed = tangentSpeed / orbR;
+                            OrbitPhase[i] += OrbitDirSign[i] * angSpeed * dt;
+                            if (OrbitPhase[i] > MathF.Tau) OrbitPhase[i] -= MathF.Tau;
+                            else if (OrbitPhase[i] < 0f) OrbitPhase[i] += MathF.Tau;
+
+                            int pairId = _pairTargetIndex[i];
+                            if (hasPrimaryContender &&
+                                (uint)pairId < (uint)state.Contenders.Count &&
+                                state.Contenders[pairId].IsGroundedActive)
+                            {
+                                var c2 = state.Contenders[pairId];
+                                float ax = c2.X - AnchorX[i];
+                                float az = c2.Z - AnchorZ[i];
+                                float sep = MathF.Sqrt(ax * ax + az * az);
+                                float midShift = sep > 1e-3f ? MathF.Min(sep * 0.5f, 22f) / sep : 0f;
+                                float midX = AnchorX[i] + ax * midShift;
+                                float midZ = AnchorZ[i] + az * midShift;
+                                float midY = 0.5f * (lookTargetY + c2.Y + 1.5f);
+                                float twoShotR = Math.Clamp(MathF.Max(orbR, sep * 0.40f), 28f, 46f);
+                                desX = Math.Clamp(midX + MathF.Cos(OrbitPhase[i]) * twoShotR, -clampLim, clampLim);
+                                desZ = Math.Clamp(midZ + MathF.Sin(OrbitPhase[i]) * twoShotR, -clampLim, clampLim);
+                                lookX = midX;
+                                lookY = midY;
+                                lookZ = midZ;
+                            }
+                            else
+                            {
+                                desX = Math.Clamp(AnchorX[i] + MathF.Cos(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+                                desZ = Math.Clamp(AnchorZ[i] + MathF.Sin(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+                            }
+                        }
+                        break;
+
+                    case CameraDroneShotKind.HighEstablishing:
+                        orbR = Math.Clamp(OrbitRadius[i] * 1.15f, 40f, 55f);
+                        tangentSpeed = 8.0f;
+                        targetAgl = MaxOrbitAgl - 2.0f + (i % 3);
+                        fovDeg = GetBaseFovForShotKind(CameraDroneShotKind.HighEstablishing);
+                        {
+                            float angSpeed = tangentSpeed / orbR;
+                            OrbitPhase[i] += OrbitDirSign[i] * angSpeed * dt;
+                            if (OrbitPhase[i] > MathF.Tau) OrbitPhase[i] -= MathF.Tau;
+                            else if (OrbitPhase[i] < 0f) OrbitPhase[i] += MathF.Tau;
+                            desX = Math.Clamp(AnchorX[i] + MathF.Cos(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+                            desZ = Math.Clamp(AnchorZ[i] + MathF.Sin(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+                        }
+                        break;
+
+                    case CameraDroneShotKind.LowTracking:
+                        orbR = Math.Clamp(OrbitRadius[i] * 0.85f, 24f, 30f);
+                        tangentSpeed = 6.5f;
+                        targetAgl = MinOrbitAgl + 1.0f;
+                        fovDeg = GetBaseFovForShotKind(CameraDroneShotKind.LowTracking);
+                        {
+                            float angSpeed = tangentSpeed / orbR;
+                            OrbitPhase[i] += OrbitDirSign[i] * angSpeed * dt;
+                            if (OrbitPhase[i] > MathF.Tau) OrbitPhase[i] -= MathF.Tau;
+                            else if (OrbitPhase[i] < 0f) OrbitPhase[i] += MathF.Tau;
+                            desX = Math.Clamp(AnchorX[i] + MathF.Cos(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+                            desZ = Math.Clamp(AnchorZ[i] + MathF.Sin(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+                        }
+                        break;
+
+                    case CameraDroneShotKind.SlowHeroOrbit:
+                    default:
+                        orbR = Math.Clamp(OrbitRadius[i], 28f, 38f);
+                        tangentSpeed = 5.5f;
+                        targetAgl = MinOrbitAgl + 7.0f + (i % 4) * 1.0f;
+                        fovDeg = GetBaseFovForShotKind(CameraDroneShotKind.SlowHeroOrbit);
+                        {
+                            float angSpeed = tangentSpeed / orbR;
+                            OrbitPhase[i] += OrbitDirSign[i] * angSpeed * dt;
+                            if (OrbitPhase[i] > MathF.Tau) OrbitPhase[i] -= MathF.Tau;
+                            else if (OrbitPhase[i] < 0f) OrbitPhase[i] += MathF.Tau;
+                            desX = Math.Clamp(AnchorX[i] + MathF.Cos(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+                            desZ = Math.Clamp(AnchorZ[i] + MathF.Sin(OrbitPhase[i]) * orbR, -clampLim, clampLim);
+                        }
+                        break;
+                }
+            }
 
             float toX = desX - PosX[i];
             float toZ = desZ - PosZ[i];
@@ -639,7 +885,7 @@ namespace RustToDust.Core
             float maxCruiseSpeed = isTracking ? 44f : 30f;
             float desVx;
             float desVz;
-            if (toDist > 16f)
+            if (toDist > 24f)
             {
                 float spd = MathF.Min(maxCruiseSpeed, tangentSpeed + toDist * 0.85f);
                 float inv = 1f / toDist;
@@ -650,8 +896,8 @@ namespace RustToDust.Core
             {
                 float tangX = -MathF.Sin(OrbitPhase[i]) * OrbitDirSign[i];
                 float tangZ = MathF.Cos(OrbitPhase[i]) * OrbitDirSign[i];
-                desVx = tangX * tangentSpeed + toX * 1.15f;
-                desVz = tangZ * tangentSpeed + toZ * 1.15f;
+                desVx = tangX * tangentSpeed + toX * 0.95f;
+                desVz = tangZ * tangentSpeed + toZ * 0.95f;
             }
 
             // 3x3 spatial hash neighbor separation (soft, zero-alloc, capped to avoid jitter)
@@ -668,7 +914,7 @@ namespace RustToDust.Core
             }
 
             // Smooth bounded acceleration keeps dead-reckoning drift tiny (<= 8 cm over 200 ms on orbit)
-            float transitT = Math.Clamp((toDist - 16f) / 34f, 0f, 1f);
+            float transitT = Math.Clamp((toDist - 24f) / 34f, 0f, 1f);
             float accelRate = 2.2f + transitT * 22f;
             float dvx = desVx - VelX[i];
             float dvz = desVz - VelZ[i];
@@ -687,28 +933,18 @@ namespace RustToDust.Core
             float nextZ = Math.Clamp(PosZ[i] + VelZ[i] * dt, -clampLim, clampLim);
 
             // Altitude & building-roof clearance: Terrain + active Sion roof at current XZ and 0.45 s lookahead
-            int colVer = state.SionCity?.ColVersion ?? 0;
-            int structVer = state.Terrain.StructuralVersion;
             float surfNow = SampleNowClearanceY(i, state, nextX, nextZ, colVer);
             float aheadX = Math.Clamp(nextX + VelX[i] * 0.45f, -clampLim, clampLim);
             float aheadZ = Math.Clamp(nextZ + VelZ[i] * 0.45f, -clampLim, clampLim);
             float surfAhead = SampleAheadClearanceY(i, state, aheadX, aheadZ, colVer, structVer);
             float floorY = MathF.Max(surfNow, surfAhead);
-            if (isTracking)
+            if (isTracking && surfAnchor > floorY)
             {
-                float surfAnchor = SampleAnchorClearanceY(i, state, AnchorX[i], AnchorZ[i], colVer, structVer);
-                if (!hasLookTargetY)
-                {
-                    lookTargetY = surfAnchor + 2.0f;
-                }
-                if (surfAnchor > floorY)
-                {
-                    // Stay cleanly above the roof of the building sheltering a tracked contender
-                    floorY = MathF.Min(surfAnchor, surfNow + 20f);
-                }
+                // Stay cleanly above the roof of the building sheltering a tracked contender
+                floorY = MathF.Min(surfAnchor, surfNow + 20f);
             }
 
-            float desiredY = floorY + OrbitAltAgl[i];
+            float desiredY = floorY + targetAgl;
             float yErr = desiredY - PosY[i];
             float desVy = Math.Clamp(yErr * 1.6f, -8f, 12f);
             float dvy = Math.Clamp(desVy - VelY[i], -3.0f * dt, 4.5f * dt);
@@ -726,14 +962,14 @@ namespace RustToDust.Core
             PosY[i] = nextY;
             PosZ[i] = nextZ;
 
-            // Gimbal orientation: aim spotlight at tracked hotspot, or scan forward along flight path
+            // Gimbal orientation & SoA camera pose fields
             float targetYaw;
             float targetPitch;
             if (isTracking)
             {
-                float lx = AnchorX[i] - nextX;
-                float ly = lookTargetY - nextY;
-                float lz = AnchorZ[i] - nextZ;
+                float lx = lookX - nextX;
+                float ly = lookY - nextY;
+                float lz = lookZ - nextZ;
                 float lh = MathF.Sqrt(lx * lx + lz * lz);
                 targetYaw = MathF.Atan2(lx, lz);
                 targetPitch = Math.Clamp(MathF.Atan2(ly, MathF.Max(4f, lh)), -1.25f, -0.15f);
@@ -743,12 +979,59 @@ namespace RustToDust.Core
                 float vh = MathF.Sqrt(VelX[i] * VelX[i] + VelZ[i] * VelZ[i]);
                 targetYaw = vh > 1f ? MathF.Atan2(VelX[i], VelZ[i]) : Yaw[i];
                 targetPitch = -0.38f;
+                float fwdX = MathF.Sin(targetYaw);
+                float fwdZ = MathF.Cos(targetYaw);
+                lookX = nextX + fwdX * 26f;
+                lookY = MathF.Max(surfNow, nextY - 11f);
+                lookZ = nextZ + fwdZ * 26f;
             }
 
             float yawDiff = MatchRules.NormalizeAngle(targetYaw - Yaw[i]);
             Yaw[i] = MatchRules.NormalizeAngle(Yaw[i] + yawDiff * Math.Clamp(6f * dt, 0f, 1f));
             Pitch[i] += (targetPitch - Pitch[i]) * Math.Clamp(6f * dt, 0f, 1f);
             SpotlightOn[i] = 1;
+
+            LookTargetX[i] = lookX;
+            LookTargetY[i] = lookY;
+            LookTargetZ[i] = lookZ;
+            FovDeg[i] = fovDeg;
+
+            if (!isTracking)
+            {
+                ShotScore[i] = 0.15f;
+            }
+            else
+            {
+                int losMask = Count > 120 ? 31 : 15;
+                if (hasLineOfSight is not null && toDist <= 65f && (_shotLosCache[i] == 0 || ((_tickCounter + i) & losMask) == 0))
+                {
+                    bool clear = hasLineOfSight(nextX, nextY, nextZ, lookX, lookY, lookZ);
+                    _shotLosCache[i] = clear ? (byte)1 : (byte)2;
+                }
+
+                float baseScore = (CameraDroneIntensity)Intensity[i] switch
+                {
+                    CameraDroneIntensity.Promising => 0.78f,
+                    CameraDroneIntensity.SwatAlert => 0.72f,
+                    CameraDroneIntensity.Skirmish => 0.62f,
+                    _ => 0.42f
+                };
+                float kindBonus = shotKind switch
+                {
+                    CameraDroneShotKind.CrossfireTwoShot => 0.14f,
+                    CameraDroneShotKind.OverShoulder => 0.12f,
+                    CameraDroneShotKind.SlowHeroOrbit => 0.10f,
+                    CameraDroneShotKind.LowTracking => 0.08f,
+                    _ => 0.04f
+                };
+                float distPenalty = Math.Clamp(toDist / 120f, 0f, 0.25f);
+                float rawScore = Math.Clamp(baseScore + kindBonus - distPenalty, 0.05f, 1.0f);
+                if (hasLineOfSight is not null && _shotLosCache[i] == 2)
+                {
+                    rawScore *= 0.20f;
+                }
+                ShotScore[i] = rawScore;
+            }
         }
 
         private void ComputeNeighborSeparation(int i, out float sepX, out float sepZ)
@@ -820,6 +1103,8 @@ namespace RustToDust.Core
                 }
 
                 bool preFightNear = false;
+                short nearestEnemyIdx = -1;
+                float nearestEnemyDistSq = preFightSq;
                 for (int o = 0; o < cCount; o++)
                 {
                     if (o == c) continue;
@@ -827,10 +1112,12 @@ namespace RustToDust.Core
                     if (!other.IsGroundedActive || state.AreAllies(contender.Id, other.Id)) continue;
                     float dx = other.X - contender.X;
                     float dz = other.Z - contender.Z;
-                    if (dx * dx + dz * dz < preFightSq)
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 < nearestEnemyDistSq)
                     {
                         preFightNear = true;
-                        break;
+                        nearestEnemyDistSq = d2;
+                        nearestEnemyIdx = (short)other.Id;
                     }
                 }
 
@@ -866,6 +1153,7 @@ namespace RustToDust.Core
                     Weight = weight,
                     Kind = CameraDroneTargetKind.Contender,
                     TargetIndex = (short)contender.Id,
+                    NearestEnemyIndex = nearestEnemyIdx,
                     Intensity = intensity
                 };
             }
@@ -905,6 +1193,7 @@ namespace RustToDust.Core
                         Weight = w,
                         Kind = CameraDroneTargetKind.Gunfire,
                         TargetIndex = -1,
+                        NearestEnemyIndex = -1,
                         Intensity = CameraDroneIntensity.Skirmish
                     };
                 }
@@ -926,6 +1215,7 @@ namespace RustToDust.Core
                     Weight = pod.IsContested ? 36f : 28f,
                     Kind = CameraDroneTargetKind.DropZone,
                     TargetIndex = (short)Math.Clamp(pod.PodId, 0, short.MaxValue),
+                    NearestEnemyIndex = -1,
                     Intensity = pod.IsContested ? CameraDroneIntensity.Promising : CameraDroneIntensity.Skirmish
                 };
             }
@@ -957,6 +1247,10 @@ namespace RustToDust.Core
                         Intensity[i] = (byte)CameraDroneIntensity.Ambient;
                         TargetKind[i] = (byte)CameraDroneTargetKind.PatrolRing;
                         TargetIndex[i] = -1;
+                        ShotKind[i] = (byte)CameraDroneShotKind.HighEstablishing;
+                        FovDeg[i] = GetBaseFovForShotKind(CameraDroneShotKind.HighEstablishing);
+                        _pairTargetIndex[i] = -1;
+                        _shotLosCache[i] = 0;
                     }
                 }
                 return;
@@ -1019,7 +1313,7 @@ namespace RustToDust.Core
                           (AnchorX[i] - hs.X) * (AnchorX[i] - hs.X) + (AnchorZ[i] - hs.Z) * (AnchorZ[i] - hs.Z) <= 50f * 50f));
                     if (match)
                     {
-                        AssignDroneToHotspot(i, in hs);
+                        AssignDroneToHotspot(i, in hs, _hotspotAssigned[h]);
                         _droneAssignedFlag[i] = 1;
                         _hotspotAssigned[h]++;
                         break;
@@ -1061,7 +1355,7 @@ namespace RustToDust.Core
                         }
                     }
                     if (nearestIdx < 0) break;
-                    AssignDroneToHotspot(nearestIdx, in hs);
+                    AssignDroneToHotspot(nearestIdx, in hs, _hotspotAssigned[bestH]);
                     _droneAssignedFlag[nearestIdx] = 1;
                     _hotspotAssigned[bestH]++;
                 }
@@ -1076,6 +1370,10 @@ namespace RustToDust.Core
                 if (_droneAssignedFlag[i] != 0) continue;
                 Lifecycle[i] = (byte)CameraDroneLifecycle.Patrol;
                 Intensity[i] = (byte)CameraDroneIntensity.Ambient;
+                ShotKind[i] = (byte)CameraDroneShotKind.HighEstablishing;
+                FovDeg[i] = GetBaseFovForShotKind(CameraDroneShotKind.HighEstablishing);
+                _pairTargetIndex[i] = -1;
+                _shotLosCache[i] = 0;
                 if ((CameraDroneTargetKind)TargetKind[i] != CameraDroneTargetKind.PatrolRing)
                 {
                     TargetKind[i] = (byte)CameraDroneTargetKind.PatrolRing;
@@ -1088,14 +1386,56 @@ namespace RustToDust.Core
             }
         }
 
-        private void AssignDroneToHotspot(int i, in Hotspot hs)
+        private void AssignDroneToHotspot(int i, in Hotspot hs, int slotRank)
         {
+            bool targetChanged = TargetKind[i] != (byte)hs.Kind || TargetIndex[i] != hs.TargetIndex;
             Lifecycle[i] = (byte)CameraDroneLifecycle.Tracking;
             Intensity[i] = (byte)hs.Intensity;
             TargetKind[i] = (byte)hs.Kind;
             TargetIndex[i] = hs.TargetIndex;
             AnchorX[i] = hs.X;
             AnchorZ[i] = hs.Z;
+            _pairTargetIndex[i] = hs.NearestEnemyIndex;
+            if (!targetChanged)
+            {
+                return;
+            }
+            _shotLosCache[i] = 0;
+
+            CameraDroneShotKind shotKind;
+            if (hs.Kind == CameraDroneTargetKind.DropZone || hs.Kind == CameraDroneTargetKind.Gunfire)
+            {
+                shotKind = (slotRank % 3) switch
+                {
+                    0 => CameraDroneShotKind.HighEstablishing,
+                    1 => CameraDroneShotKind.SlowHeroOrbit,
+                    _ => CameraDroneShotKind.LowTracking
+                };
+            }
+            else if (hs.NearestEnemyIndex >= 0)
+            {
+                shotKind = (slotRank % 5) switch
+                {
+                    0 => CameraDroneShotKind.CrossfireTwoShot,
+                    1 => CameraDroneShotKind.OverShoulder,
+                    2 => CameraDroneShotKind.SlowHeroOrbit,
+                    3 => CameraDroneShotKind.LowTracking,
+                    _ => CameraDroneShotKind.HighEstablishing
+                };
+            }
+            else
+            {
+                shotKind = (slotRank % 4) switch
+                {
+                    0 => CameraDroneShotKind.SlowHeroOrbit,
+                    1 => CameraDroneShotKind.OverShoulder,
+                    2 => CameraDroneShotKind.LowTracking,
+                    _ => CameraDroneShotKind.HighEstablishing
+                };
+            }
+
+            ShotKind[i] = (byte)shotKind;
+            FovDeg[i] = GetBaseFovForShotKind(shotKind);
         }
 
         private float SampleNowClearanceY(int i, MatchState state, float x, float z, int colVer)
@@ -1560,6 +1900,9 @@ namespace RustToDust.Core
                 float px = PrevPosX[i] + (PosX[i] - PrevPosX[i]) * t;
                 float py = PrevPosY[i] + (PosY[i] - PrevPosY[i]) * t;
                 float pz = PrevPosZ[i] + (PosZ[i] - PrevPosZ[i]) * t;
+                float lx = _prevLookTargetX[i] + (LookTargetX[i] - _prevLookTargetX[i]) * t;
+                float ly = _prevLookTargetY[i] + (LookTargetY[i] - _prevLookTargetY[i]) * t;
+                float lz = _prevLookTargetZ[i] + (LookTargetZ[i] - _prevLookTargetZ[i]) * t;
                 float yaw = MatchRules.NormalizeAngle(PrevYaw[i] + MatchRules.NormalizeAngle(Yaw[i] - PrevYaw[i]) * t);
                 float pitch = PrevPitch[i] + (Pitch[i] - PrevPitch[i]) * t;
 
@@ -1572,9 +1915,79 @@ namespace RustToDust.Core
                     Lifecycle: lc,
                     Intensity: (CameraDroneIntensity)Intensity[i],
                     HealthQuarter: GetHealthQuarter(i),
-                    SpotlightOn: SpotlightOn[i] != 0);
+                    SpotlightOn: SpotlightOn[i] != 0,
+                    LookTarget: new Vector3(lx, ly, lz),
+                    FovDeg: FovDeg[i],
+                    ShotKind: (CameraDroneShotKind)ShotKind[i],
+                    ShotScore: ShotScore[i]);
             }
             return written;
+        }
+
+        public static bool TrySelectBestKillCamDrone(
+            ReadOnlySpan<CameraDroneRenderSample> samples,
+            Vector3 targetPos,
+            out CameraDroneRenderSample bestSample,
+            float maxRangeMeters = 120f,
+            Func<Vector3, Vector3, float, float>? rayClearance = null)
+        {
+            bestSample = default;
+            if (samples.IsEmpty || maxRangeMeters <= 4f)
+            {
+                return false;
+            }
+
+            float minDistSq = 4.0f * 4.0f;
+            float maxDistSq = maxRangeMeters * maxRangeMeters;
+            float bestComposite = float.NegativeInfinity;
+            bool found = false;
+
+            for (int i = 0; i < samples.Length; i++)
+            {
+                ref readonly var s = ref samples[i];
+                if (s.Lifecycle == CameraDroneLifecycle.DestroyedPause ||
+                    s.Lifecycle == CameraDroneLifecycle.Reentry)
+                {
+                    continue;
+                }
+
+                if (s.ShotScore <= 0.05f)
+                {
+                    continue;
+                }
+
+                Vector3 toDrone = s.Pos - targetPos;
+                float distSq = toDrone.LengthSquared();
+                if (distSq < minDistSq || distSq > maxDistSq)
+                {
+                    continue;
+                }
+
+                float dist = MathF.Sqrt(distSq);
+                if (rayClearance is not null)
+                {
+                    Vector3 dir = toDrone / dist;
+                    float clearDist = rayClearance(targetPos, dir, dist);
+                    if (clearDist < dist - 0.75f)
+                    {
+                        continue;
+                    }
+                }
+
+                float targetBonus = (s.LookTarget != Vector3.Zero &&
+                    Vector3.DistanceSquared(s.LookTarget, targetPos) <= 22f * 22f)
+                    ? 0.20f
+                    : 0f;
+                float composite = s.ShotScore + targetBonus - dist * 0.0015f;
+                if (!found || composite > bestComposite)
+                {
+                    bestComposite = composite;
+                    bestSample = s;
+                    found = true;
+                }
+            }
+
+            return found;
         }
 
         /// <summary>
@@ -1601,6 +2014,7 @@ namespace RustToDust.Core
             Intensity[droneId] = (byte)intensity;
             Hp[droneId] = MaxHp;
             SpotlightOn[droneId] = lifecycle == CameraDroneLifecycle.DestroyedPause ? (byte)0 : (byte)1;
+            _shotLosCache[droneId] = 0;
             _roofClearSafe[droneId] = 0;
             _aheadCacheColVer[droneId] = -1;
             _anchorCacheColVer[droneId] = -1;

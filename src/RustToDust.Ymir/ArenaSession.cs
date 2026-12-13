@@ -123,7 +123,7 @@ namespace RustToDust.Ymir
             bool enableParallelAi = true,
             Func<SpectatorState, IBotBrain>? spectatorBrainFactory = null,
             bool enableCameraDrones = true,
-            int cameraDroneCount = CameraDroneSwarm.DefaultDroneCount)
+            int cameraDroneCount = -1)
         {
             RecordStepEvents = recordStepEvents;
             _enableParallelAi = enableParallelAi;
@@ -2141,7 +2141,7 @@ namespace RustToDust.Ymir
                 return;
             }
 
-            drones.Step(FixedDt, State, State.Terrain.MapHalfExtent);
+            drones.Step(FixedDt, State, State.Terrain.MapHalfExtent, _hasLineOfSightFunc);
             if (!drones.LastStepWasReassignTick || State.Contenders.Count == 0)
             {
                 return;

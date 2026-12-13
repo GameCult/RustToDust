@@ -14,6 +14,7 @@ public sealed class KillShotCamTests
     {
         private readonly HashSet<int> _visibleContenders = new();
         private readonly ObserverDetectionState _localContacts = new();
+        public List<CameraDroneRenderSample> LiveDrones { get; } = new();
 
         public FakeClientSession(NetworkMode mode = NetworkMode.Solo, byte squadSize = 1)
         {
@@ -91,6 +92,22 @@ public sealed class KillShotCamTests
         {
             snap = default;
             return false;
+        }
+
+        public int CameraDroneCapacity => LiveDrones.Count;
+
+        public int SampleInterpolatedCameraDrones(float alpha, Span<CameraDroneRenderSample> dest)
+        {
+            int written = 0;
+            for (int i = 0; i < LiveDrones.Count && written < dest.Length; i++)
+            {
+                if (LiveDrones[i].Lifecycle == CameraDroneLifecycle.DestroyedPause)
+                {
+                    continue;
+                }
+                dest[written++] = LiveDrones[i];
+            }
+            return written;
         }
 
         public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation) => default;
@@ -526,5 +543,154 @@ public sealed class KillShotCamTests
             enabled: true);
         Assert.True(cam.IsActive);
         Assert.Equal(1, cam.ActivationCount);
+    }
+
+    [Fact]
+    public void KillShotCam_ConsumesHighestScoringLiveDrone_AndFallsBackWhenSwatted()
+    {
+        var session = new FakeClientSession(NetworkMode.Solo);
+        var victim = session.ViewState.Contenders[1];
+        victim.X = 48f;
+        victim.Z = 12f;
+        victim.Y = session.ViewState.Terrain.SampleHeight(victim.X, victim.Z) + victim.Grid.Spec.HalfHeight;
+        victim.Lifecycle = ContenderLifecycle.Eliminated;
+
+        Vector3 victimPos = new(victim.X, victim.Y, victim.Z);
+
+        // Inject drones:
+        // - Drone 1: DestroyedPause (even with score 0.99, must be ignored)
+        // - Drone 2: Occluded (at X < 0 where test rayClearance returns short hit, even with score 0.95)
+        // - Drone 3: Clear LOS, low score (0.35)
+        // - Drone 4: Clear LOS, highest score (0.88), CrossfireTwoShot with custom FOV 70
+        session.LiveDrones.Add(new CameraDroneRenderSample(
+            DroneId: 1,
+            Pos: victimPos + new Vector3(12f, 16f, 0f),
+            Vel: Vector3.Zero,
+            Yaw: 0f,
+            Pitch: -0.4f,
+            Lifecycle: CameraDroneLifecycle.DestroyedPause,
+            Intensity: CameraDroneIntensity.Promising,
+            HealthQuarter: 0,
+            SpotlightOn: false,
+            LookTarget: victimPos + new Vector3(0f, 1f, 0f),
+            FovDeg: 58f,
+            ShotKind: CameraDroneShotKind.SlowHeroOrbit,
+            ShotScore: 0.99f));
+
+        session.LiveDrones.Add(new CameraDroneRenderSample(
+            DroneId: 2,
+            Pos: victimPos + new Vector3(-24f, 18f, 0f),
+            Vel: Vector3.Zero,
+            Yaw: 0f,
+            Pitch: -0.4f,
+            Lifecycle: CameraDroneLifecycle.Tracking,
+            Intensity: CameraDroneIntensity.Promising,
+            HealthQuarter: 3,
+            SpotlightOn: true,
+            LookTarget: victimPos + new Vector3(0f, 1f, 0f),
+            FovDeg: 50f,
+            ShotKind: CameraDroneShotKind.OverShoulder,
+            ShotScore: 0.95f));
+
+        session.LiveDrones.Add(new CameraDroneRenderSample(
+            DroneId: 3,
+            Pos: victimPos + new Vector3(28f, 22f, 12f),
+            Vel: Vector3.Zero,
+            Yaw: 0f,
+            Pitch: -0.4f,
+            Lifecycle: CameraDroneLifecycle.Tracking,
+            Intensity: CameraDroneIntensity.Ambient,
+            HealthQuarter: 3,
+            SpotlightOn: true,
+            LookTarget: victimPos + new Vector3(0f, 1f, 0f),
+            FovDeg: 78f,
+            ShotKind: CameraDroneShotKind.HighEstablishing,
+            ShotScore: 0.35f));
+
+        Vector3 drone4Pos0 = victimPos + new Vector3(18f, 16f, -14f);
+        Vector3 drone4Look0 = victimPos + new Vector3(1.5f, 1.4f, -0.5f);
+        session.LiveDrones.Add(new CameraDroneRenderSample(
+            DroneId: 4,
+            Pos: drone4Pos0,
+            Vel: new Vector3(2f, 0f, 1f),
+            Yaw: 0f,
+            Pitch: -0.4f,
+            Lifecycle: CameraDroneLifecycle.Tracking,
+            Intensity: CameraDroneIntensity.Promising,
+            HealthQuarter: 3,
+            SpotlightOn: true,
+            LookTarget: drone4Look0,
+            FovDeg: 70f,
+            ShotKind: CameraDroneShotKind.CrossfireTwoShot,
+            ShotScore: 0.88f));
+
+        // Ray clearance blocks negative-X direction (drone 2) and leaves +X clear (drones 3, 4)
+        float TestRayClearance(Vector3 origin, Vector3 dir, float maxDist) =>
+            dir.X < -0.25f ? 3.5f : maxDist;
+
+        var cam = new KillShotCamController();
+        cam.ConsumeEvents(
+            new ISimEvent[] { new ContenderEliminatedEvent { KillerId = 0, VictimId = 1, IsSpectatorKiller = false } },
+            session,
+            realTimeSec: 10.0f,
+            enabled: true,
+            rayClearance: TestRayClearance);
+
+        Assert.True(cam.IsActive);
+        Assert.True(cam.IsUsingDroneFeed);
+        Assert.Equal((ushort)4, cam.ActiveDroneId);
+        Assert.Equal(CameraDroneShotKind.CrossfireTwoShot, cam.ActiveShotKind);
+        Assert.Equal(drone4Pos0, cam.ActiveCamPos);
+        Assert.Equal(drone4Look0, cam.ActiveLookTarget);
+        Assert.Equal(70f, cam.ActiveFovDeg);
+
+        // Move live drone 4 and verify Step tracks its updated pose & look target
+        Vector3 drone4Pos1 = drone4Pos0 + new Vector3(1.2f, 0.4f, 0.8f);
+        Vector3 drone4Look1 = drone4Look0 + new Vector3(0.3f, 0.1f, 0.2f);
+        session.LiveDrones[3] = session.LiveDrones[3] with { Pos = drone4Pos1, LookTarget = drone4Look1 };
+
+        cam.Step(0.15f, session, realTimeSec: 10.15f);
+        Assert.True(cam.IsActive);
+        Assert.True(cam.IsUsingDroneFeed);
+        Assert.Equal(drone4Pos1, cam.ActiveCamPos);
+        Assert.Equal(drone4Look1, cam.ActiveLookTarget);
+        float azimuthBeforeFallback = cam.OrbitAzimuthRad;
+
+        // Swat drone 4 mid-killcam -> must degrade seamlessly to procedural orbit (IsActive stays true, IsUsingDroneFeed becomes false)
+        session.LiveDrones[3] = session.LiveDrones[3] with { Lifecycle = CameraDroneLifecycle.DestroyedPause };
+        cam.Step(0.20f, session, realTimeSec: 10.35f);
+        Assert.True(cam.IsActive);
+        Assert.False(cam.IsUsingDroneFeed);
+        Assert.NotEqual(azimuthBeforeFallback, cam.OrbitAzimuthRad);
+
+        // Complete cooldown & test trigger when ALL nearby drones are swatted -> falls back immediately to procedural orbit
+        for (int s = 0; s < 15; s++)
+        {
+            cam.Step(0.20f, session, realTimeSec: 10.55f + s * 0.20f);
+        }
+        Assert.False(cam.IsActive);
+
+        session.LiveDrones.Clear();
+        session.LiveDrones.Add(new CameraDroneRenderSample(
+            DroneId: 5,
+            Pos: victimPos + new Vector3(15f, 16f, 0f),
+            Vel: Vector3.Zero,
+            Yaw: 0f,
+            Pitch: -0.4f,
+            Lifecycle: CameraDroneLifecycle.DestroyedPause,
+            Intensity: CameraDroneIntensity.Ambient,
+            HealthQuarter: 0,
+            SpotlightOn: false,
+            ShotScore: 0.90f));
+
+        cam.ConsumeEvents(
+            new ISimEvent[] { new ContenderEliminatedEvent { KillerId = 0, VictimId = 1, IsSpectatorKiller = false } },
+            session,
+            realTimeSec: 20.0f,
+            enabled: true,
+            rayClearance: TestRayClearance);
+
+        Assert.True(cam.IsActive);
+        Assert.False(cam.IsUsingDroneFeed);
     }
 }
