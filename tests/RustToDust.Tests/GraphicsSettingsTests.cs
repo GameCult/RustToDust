@@ -226,8 +226,8 @@ public sealed class GraphicsSettingsTests
         Assert.True(aHigh.UseFourSplits);
         Assert.Equal(280f, aHigh.MaxShadowDistM);
         Assert.False(aHigh.SsrEnabled);
-        Assert.False(aHigh.SsaoEnabled);
-        Assert.Equal(SsaoQualityLevel.VeryLow, aHigh.SsaoQuality);
+        Assert.True(aHigh.SsaoEnabled);
+        Assert.Equal(SsaoQualityLevel.Low, aHigh.SsaoQuality);
         Assert.Equal(1, aHigh.SsaoBlurPasses);
 
         var aUltra = GraphicsSettings.GetAtmosphereQualityConfig(TerrainQuality.Ultra);
@@ -299,5 +299,8 @@ public sealed class GraphicsSettingsTests
         Assert.True(wMed.VehicleFarLodM <= wHigh.VehicleFarLodM && wHigh.VehicleFarLodM <= wUltra.VehicleFarLodM);
         Assert.True(wMed.VehicleFarHysteresisM <= wHigh.VehicleFarHysteresisM && wHigh.VehicleFarHysteresisM <= wUltra.VehicleFarHysteresisM);
         Assert.True(wMed.VehicleShadowM <= wHigh.VehicleShadowM && wHigh.VehicleShadowM <= wUltra.VehicleShadowM);
+        Assert.True((aMed.SsaoEnabled ? 1 : 0) <= (aHigh.SsaoEnabled ? 1 : 0) && (aHigh.SsaoEnabled ? 1 : 0) <= (aUltra.SsaoEnabled ? 1 : 0));
+        Assert.True(aMed.SsaoQuality <= aHigh.SsaoQuality && aHigh.SsaoQuality <= aUltra.SsaoQuality);
+        Assert.True(aMed.SsaoBlurPasses <= aHigh.SsaoBlurPasses && aHigh.SsaoBlurPasses <= aUltra.SsaoBlurPasses);
     }
 }

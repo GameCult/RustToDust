@@ -588,7 +588,8 @@ void eval_sion_building_fragment(
 	out float out_ao,
 	out vec3 out_world_normal,
 	out bool out_custom_normal,
-	out vec3 out_emission
+	out vec3 out_emission,
+	out float out_terrain_y
 ) {
 	vec3 albedo;
 	float metal;
@@ -712,13 +713,19 @@ void eval_sion_building_fragment(
 	bool is_proc_win = false;
 	bool in_under_sill = false;
 
+	float terrain_y = wp.y;
+	bool sampled_dem = false;
+	bool need_dem_mid = mid_detail && is_wall && pal_id != 11 && pal_id != 24 && pal_id != 18;
+	if (has_dem_tex > 0.5 && (need_dem_mid || rtd_sky_vis_params.w > 0.001)) {
+		float max_idx = dem_grid_res - 1.0;
+		vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
+		terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+		sampled_dem = true;
+	}
+
 	if (mid_detail) {
 		float h_local = 10.0;
-		bool need_dem = is_wall && pal_id != 11 && pal_id != 24 && pal_id != 18;
-		if (has_dem_tex > 0.5 && need_dem) {
-			float max_idx = dem_grid_res - 1.0;
-			vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
-			float terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+		if (sampled_dem && need_dem_mid) {
 			h_local = max(0.0, wp.y - terrain_y);
 		}
 
@@ -1372,22 +1379,28 @@ void eval_sion_building_fragment(
 				rough = mix(rough, 0.28, cl_win);
 			} else if (pal_id == 8) {
 				// Cut 21c: PAL_CONCRETE_SLAB (retaining plinth / subterranean foundation) NEVER receives procedural residential window grids.
-				if (has_dem_tex > 0.5) {
-					float max_idx = dem_grid_res - 1.0;
-					vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
-					float terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
-					float h_local = max(0.0, wp.y - terrain_y);
+				if (sampled_dem || has_dem_tex > 0.5) {
+					float far_ty = terrain_y;
+					if (!sampled_dem) {
+						float max_idx = dem_grid_res - 1.0;
+						vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
+						far_ty = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+					}
+					float h_local = max(0.0, wp.y - far_ty);
 					float plinth_m = 1.0 - smoothstep(0.65, 1.45, h_local);
 					albedo *= mix(1.0, 0.72, plinth_m);
 					rough = mix(rough, 0.94, plinth_m);
 				}
 			} else if ((pal_id >= 2 && pal_id <= 7) || pal_id == 10 || pal_id == 26) {
 				float plinth_clear = 1.0;
-				if (has_dem_tex > 0.5) {
-					float max_idx = dem_grid_res - 1.0;
-					vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
-					float terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
-					float h_local = max(0.0, wp.y - terrain_y);
+				if (sampled_dem || has_dem_tex > 0.5) {
+					float far_ty = terrain_y;
+					if (!sampled_dem) {
+						float max_idx = dem_grid_res - 1.0;
+						vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
+						far_ty = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+					}
+					float h_local = max(0.0, wp.y - far_ty);
 					float plinth_m = 1.0 - smoothstep(0.65, 1.15, h_local);
 					albedo *= mix(1.0, 0.68, plinth_m);
 					rough = mix(rough, 0.92, plinth_m);
@@ -1501,4 +1514,5 @@ void eval_sion_building_fragment(
 	out_ao = surf_ao;
 	out_world_normal = surf_world_normal;
 	out_custom_normal = custom_normal;
+	out_terrain_y = terrain_y;
 }

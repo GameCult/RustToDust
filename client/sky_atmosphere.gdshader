@@ -10,6 +10,7 @@ uniform float horizon_elev = -0.0124;
 uniform float sun_disc_intensity = 8.5;
 uniform float mie_aureole_strength = 0.24;
 uniform float sky_exposure = 1.0;
+uniform float cubemap_horizon_clamp = 1.0;
 
 void sky() {
 	vec3 dir = normalize(EYEDIR);
@@ -52,6 +53,22 @@ void sky() {
 		float aureole = pow(max(sun_dot, 0.0), 64.0) * mie_aureole_strength;
 		float horizon_fade = smoothstep(-0.02, 0.04, dir.y);
 		sky_rad += sun_transmittance * (disc * limb * sun_disc_intensity + aureole) * horizon_fade;
+	} else if (AT_CUBEMAP_PASS && cubemap_horizon_clamp > 0.01) {
+		vec3 zenith_rad = textureLod(skyview_lut, vec2(0.5, 0.99), 0.0).rgb * sky_exposure;
+		float zenith_lum = max(0.04 * sky_exposure, dot(zenith_rad, vec3(0.2126, 0.7152, 0.0722)));
+		float sky_lum = dot(sky_rad, vec3(0.2126, 0.7152, 0.0722));
+		if (dir.y >= -0.05) {
+			float horizon_w = 1.0 - smoothstep(0.0, 0.30, abs(dir.y));
+			float max_lum = zenith_lum * 1.18;
+			float clamped_lum = (sky_lum > max_lum) ? (max_lum + (sky_lum - max_lum) * 0.18) : sky_lum;
+			vec3 clamped_rad = sky_rad * (clamped_lum / max(sky_lum, 1e-4));
+			sky_rad = mix(sky_rad, clamped_rad, horizon_w * cubemap_horizon_clamp);
+		}
+		if (dir.y < 0.0) {
+			float ground_w = (1.0 - smoothstep(-0.22, 0.02, dir.y)) * cubemap_horizon_clamp;
+			vec3 ground_bounce = vec3(zenith_lum * 0.34) * vec3(1.06, 0.97, 0.85);
+			sky_rad = mix(sky_rad, max(sky_rad, ground_bounce), ground_w);
+		}
 	}
 
 	COLOR = sky_rad;
