@@ -442,6 +442,14 @@ namespace RustToDust.Core.Navigation
             _ => -1
         };
 
+        private static MobilityKind IndexToMobility(int mobilityIndex) => mobilityIndex switch
+        {
+            0 => MobilityKind.Wheeled,
+            1 => MobilityKind.Tracked,
+            2 => MobilityKind.Walker,
+            _ => MobilityKind.Wheeled
+        };
+
         public int WorldToCellIndex(float x, float z)
         {
             WorldToCell(x, z, out int gx, out int gz);
@@ -1006,12 +1014,22 @@ namespace RustToDust.Core.Navigation
         {
             float[]? ringCosts = requireFiniteRingCost ? _ringCost[mobilityIndex] : null;
             int[] compIds = _componentId[mobilityIndex];
+            MobilityKind mobility = IndexToMobility(mobilityIndex);
+            bool startIsOpen = GroundTraversal.IsOpen(_state, startX, startZ);
 
             if (_openMask[originCell] != 0 &&
                 (ringCosts is null || !float.IsInfinity(ringCosts[originCell])))
             {
-                foundCell = originCell;
-                return true;
+                CellToWorld(originCell, out float originWx, out float originWz);
+                bool canReachOrigin = startIsOpen
+                    ? GroundTraversal.IsStepPassable(_state, startX, startZ, originWx, originWz, mobility)
+                    : (HasClearWallSegment(startX, startZ, originWx, originWz) &&
+                       GroundTraversal.IsTerrainStepPassable(_state.Terrain, startX, startZ, originWx, originWz, mobility));
+                if (canReachOrigin)
+                {
+                    foundCell = originCell;
+                    return true;
+                }
             }
 
             int ox = originCell % GridRes;
@@ -1069,7 +1087,11 @@ namespace RustToDust.Core.Navigation
                         }
 
                         CellToWorld(nb, out float wx, out float wz);
-                        if (!HasClearWallSegment(startX, startZ, wx, wz))
+                        bool canReachNb = startIsOpen
+                            ? GroundTraversal.IsStepPassable(_state, startX, startZ, wx, wz, mobility)
+                            : (HasClearWallSegment(startX, startZ, wx, wz) &&
+                               GroundTraversal.IsTerrainStepPassable(_state.Terrain, startX, startZ, wx, wz, mobility));
+                        if (!canReachNb)
                         {
                             continue;
                         }
@@ -1335,7 +1357,7 @@ namespace RustToDust.Core.Navigation
             if (dist <= 1e-3f)
             {
                 int c = WorldToCellIndex(x0, z0);
-                return _openMask[c] != 0;
+                return _openMask[c] != 0 && GroundTraversal.IsOpen(_state, x0, z0);
             }
 
             int startCell = WorldToCellIndex(x0, z0);
@@ -1344,10 +1366,16 @@ namespace RustToDust.Core.Navigation
                 return false;
             }
             int targetCell = WorldToCellIndex(x1, z1);
+            if (startCell == targetCell)
+            {
+                return GroundTraversal.IsStepPassable(_state, x0, z0, x1, z1, mobility);
+            }
+
             int steps = Math.Max(1, (int)MathF.Ceiling(dist / (CellSizeMeters * 0.45f)));
             int prevCell = startCell;
             int prevGx = prevCell % GridRes;
             int prevGz = prevCell / GridRes;
+            bool checkedInitialSubCell = false;
             for (int i = 1; i <= steps; i++)
             {
                 float t = i / (float)steps;
@@ -1392,6 +1420,16 @@ namespace RustToDust.Core.Navigation
                     }
                 }
 
+                if (!checkedInitialSubCell)
+                {
+                    checkedInitialSubCell = true;
+                    CellToWorld(cell, out float firstWx, out float firstWz);
+                    if (!GroundTraversal.IsStepPassable(_state, x0, z0, firstWx, firstWz, mobility))
+                    {
+                        return false;
+                    }
+                }
+
                 prevCell = cell;
                 prevGx = gx;
                 prevGz = gz;
@@ -1399,6 +1437,13 @@ namespace RustToDust.Core.Navigation
                 {
                     return false;
                 }
+            }
+
+            CellToWorld(prevCell, out float lastWx, out float lastWz);
+            if ((x1 - lastWx) * (x1 - lastWx) + (z1 - lastWz) * (z1 - lastWz) > 1e-4f &&
+                !GroundTraversal.IsStepPassable(_state, lastWx, lastWz, x1, z1, mobility))
+            {
+                return false;
             }
             return true;
         }

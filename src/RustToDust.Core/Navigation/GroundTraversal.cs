@@ -59,6 +59,17 @@ namespace RustToDust.Core.Navigation
                 return false;
             }
 
+            return IsTerrainStepPassable(state.Terrain, x0, z0, x1, z1, mobility);
+        }
+
+        internal static bool IsTerrainStepPassable(
+            TerrainField terrain,
+            float x0,
+            float z0,
+            float x1,
+            float z1,
+            MobilityKind mobility)
+        {
             float maxRiseLimit = ClimbRise2m(mobility);
             float maxGradeLimit = MaxGrade(mobility);
             if (float.IsInfinity(maxRiseLimit) && float.IsInfinity(maxGradeLimit))
@@ -66,7 +77,7 @@ namespace RustToDust.Core.Navigation
                 return true;
             }
 
-            MeasureStep(state.Terrain, x0, z0, x1, z1, out float maxRise2m, out float overallGrade);
+            MeasureStep(terrain, x0, z0, x1, z1, out float maxRise2m, out float overallGrade);
             return maxRise2m <= maxRiseLimit && overallGrade <= maxGradeLimit;
         }
 

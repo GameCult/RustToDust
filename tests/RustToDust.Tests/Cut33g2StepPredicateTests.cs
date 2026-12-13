@@ -46,11 +46,92 @@ namespace RustToDust.Tests
                     $"Expected along-street West edge from ({wx},{wz}) to pass for {mob}");
                 Assert.True(nav.IsEdgePassable(cell, 0, mob));
                 Assert.True(nav.IsEdgePassable(cell, 1, mob));
+                Assert.True(nav.HasClearLineOfTravel(wx, wz, wx + 8f, wz, mob),
+                    $"Expected HasClearLineOfTravel East along street from ({wx},{wz}) to pass for {mob}");
+                Assert.True(nav.HasClearLineOfTravel(wx, wz, wx - 8f, wz, mob),
+                    $"Expected HasClearLineOfTravel West along street from ({wx},{wz}) to pass for {mob}");
 
-                // Edge North (dir 2) across the retaining wall fails
+                // Edge North (dir 2) across the retaining wall fails even though both endpoints are open
+                Assert.True(GroundTraversal.IsOpen(state, wx, wz + 8f));
                 Assert.False(GroundTraversal.IsStepPassable(state, wx, wz, wx, wz + 8f, mob),
                     $"Expected across-wall North edge from ({wx},{wz}) to fail for {mob}");
                 Assert.False(nav.IsEdgePassable(cell, 2, mob));
+                Assert.False(nav.HasClearLineOfTravel(wx, wz, wx, wz + 8f, mob),
+                    $"Expected HasClearLineOfTravel across retaining wall ({wx},{wz})->({wx},{wz + 8f}) to fail for {mob}");
+                Assert.False(nav.HasClearLineOfTravel(wx, wz + 8f, wx, wz, mob),
+                    $"Expected HasClearLineOfTravel across retaining wall ({wx},{wz + 8f})->({wx},{wz}) to fail for {mob}");
+            }
+
+            // Multi-cell colinear HasClearLineOfTravel (a -> b -> c) across a retaining wall where all 3 cells are open
+            // and (a -> b) passes: initial sub-cell passes, so ONLY IsEdgePassableInternal on (b -> c) rejects it!
+            bool testedCrossWallSpan = false;
+            int[] dx = { 1, -1, 0, 0 };
+            int[] dz = { 0, 0, 1, -1 };
+            for (int gz = 40; gz < nav.GridRes - 40 && !testedCrossWallSpan; gz += 2)
+            {
+                for (int gx = 40; gx < nav.GridRes - 40 && !testedCrossWallSpan; gx += 2)
+                {
+                    int bCell = gz * nav.GridRes + gx;
+                    if (!nav.IsCellPassable(bCell, MobilityKind.Wheeled)) continue;
+                    for (int d = 0; d < 4; d++)
+                    {
+                        int aCell = (gz - dz[d]) * nav.GridRes + (gx - dx[d]);
+                        int cCell = (gz + dz[d]) * nav.GridRes + (gx + dx[d]);
+                        if (!nav.IsCellPassable(aCell, MobilityKind.Wheeled) ||
+                            !nav.IsCellPassable(cCell, MobilityKind.Wheeled))
+                        {
+                            continue;
+                        }
+                        if (nav.IsEdgePassable(aCell, d, MobilityKind.Wheeled) &&
+                            !nav.IsEdgePassable(bCell, d, MobilityKind.Wheeled))
+                        {
+                            nav.CellToWorld(aCell, out float ax, out float az);
+                            nav.CellToWorld(cCell, out float cx, out float cz);
+                            Assert.False(nav.HasClearLineOfTravel(ax, az, cx, cz, MobilityKind.Wheeled),
+                                $"Expected 3-cell cross-wall HasClearLineOfTravel ({ax},{az})->({cx},{cz}) to fail");
+                            testedCrossWallSpan = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            Assert.True(testedCrossWallSpan, "Expected to find a 3-cell colinear open span crossing a Sion retaining wall");
+        }
+
+        [Fact]
+        public void NavField_SubCellPit_RejectedByHasClearLineOfTravelAndTrySnapStart()
+        {
+            var state = new MatchState(seed: 2001, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var nav = state.Nav;
+            var scratch = new NavAStarScratch();
+            var path = new List<int>(64);
+
+            // Sub-cell sunken pit (-287.4, -501.8) inside cell 49692 whose center (-284, -500) sits 2.65m higher on the shelf.
+            const float pitX = -287.4f;
+            const float pitZ = -501.8f;
+            const float eastX = -276.0f;
+            const float eastZ = -500.0f;
+            int pitCell = nav.WorldToCellIndex(pitX, pitZ);
+            nav.CellToWorld(pitCell, out float centerX, out float centerZ);
+
+            foreach (var mob in new[] { MobilityKind.Wheeled, MobilityKind.Tracked, MobilityKind.Walker })
+            {
+                Assert.False(GroundTraversal.IsStepPassable(state, pitX, pitZ, centerX, centerZ, mob));
+                Assert.False(GroundTraversal.IsStepPassable(state, pitX, pitZ, eastX, eastZ, mob));
+
+                // HasClearLineOfTravel must reject starting inside the pit, crossing to East, intra-cell to center, and reverse into the pit
+                Assert.False(nav.HasClearLineOfTravel(pitX, pitZ, eastX, eastZ, mob),
+                    $"Expected HasClearLineOfTravel out of sub-cell pit ({pitX},{pitZ})->({eastX},{eastZ}) to fail for {mob}");
+                Assert.False(nav.HasClearLineOfTravel(pitX, pitZ, centerX, centerZ, mob),
+                    $"Expected intra-cell HasClearLineOfTravel from sub-cell pit ({pitX},{pitZ})->({centerX},{centerZ}) to fail for {mob}");
+                Assert.False(nav.HasClearLineOfTravel(eastX, eastZ, pitX, pitZ, mob),
+                    $"Expected HasClearLineOfTravel into sub-cell pit ({eastX},{eastZ})->({pitX},{pitZ}) to fail for {mob}");
+
+                // TrySnapStartPassable (via FindPath and TraceRingPath) must not snap out across the pit rim
+                Assert.False(nav.FindPath(pitX, pitZ, eastX, eastZ, mob, scratch, path),
+                    $"Expected FindPath from sub-cell pit ({pitX},{pitZ}) not to snap across pit wall for {mob}");
+                Assert.False(nav.TraceRingPath(pitX, pitZ, mob, scratch, path),
+                    $"Expected TraceRingPath from sub-cell pit ({pitX},{pitZ}) not to snap across pit wall for {mob}");
             }
         }
 
