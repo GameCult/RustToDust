@@ -206,6 +206,100 @@ namespace RustToDust.Tests
             Assert.Equal(205f, csvPoses[0].YawDeg, 2);
             Assert.Equal(-4f, csvPoses[0].PitchDeg, 2);
             Assert.Equal(62f, csvPoses[0].FovDeg, 2);
+
+            // 3. Aliases (e/n, x/z, headingDeg) + wrapper objects (poses/waypoints) + Desert map inference + error paths
+            var aliasPoses = GeotagPoseParser.Parse(
+                """{"waypoints":[{"e":2594250.0,"n":1120150.0,"headingDeg":123},{"x":-40,"z":80,"headingDeg":275,"source":"map-audit:desert"}]}""",
+                meta);
+            Assert.Equal(2, aliasPoses.Count);
+            Assert.Equal(100f, aliasPoses[0].ArenaX, 2);
+            Assert.Equal(-100f, aliasPoses[0].ArenaZ, 2);
+            Assert.Equal(123f, aliasPoses[0].YawDeg, 2);
+            Assert.Equal(-40f, aliasPoses[1].ArenaX, 2);
+            Assert.Equal(80f, aliasPoses[1].ArenaZ, 2);
+            Assert.Equal(275f, aliasPoses[1].YawDeg, 2);
+            Assert.Equal(2594110.0, aliasPoses[1].Lv95E, 2);
+            Assert.Equal(1119970.0, aliasPoses[1].Lv95N, 2);
+
+            string tmpDir = Path.Combine(Path.GetTempPath(), "rtd_33i_infer_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                string genericDesertPath = Path.Combine(tmpDir, "tour_waypoints.json");
+                File.WriteAllText(genericDesertPath, """[{"x":0,"z":0,"yawDeg":0,"source":"map-audit:desert"}]""");
+                Assert.True(GeotagPoseParser.IsDesertTourManifest(genericDesertPath));
+
+                string genericSionPath = Path.Combine(tmpDir, "tour_sion_waypoints.json");
+                File.WriteAllText(genericSionPath, """[{"x":0,"z":0,"yawDeg":0,"source":"map-audit:street"}]""");
+                Assert.False(GeotagPoseParser.IsDesertTourManifest(genericSionPath));
+            }
+            finally
+            {
+                try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+            }
+
+            Assert.Empty(GeotagPoseParser.Parse("[]", meta));
+            Assert.Throws<FormatException>(() => GeotagPoseParser.Parse("""[{"id":"no_coords"}]""", meta));
+            Assert.Throws<FormatException>(() => GeotagPoseParser.Parse("2593993.35,notanumber", meta));
+            Assert.Throws<FormatException>(() => GeotagPoseParser.ParseCsv("2593993.35"));
+            Assert.Throws<FileNotFoundException>(() => GeotagPoseParser.Parse(Path.Combine(Path.GetTempPath(), "missing_pose_manifest_33i.json"), meta));
+        }
+
+        [Fact]
+        public void DetectOneWayTrapsFromGrid_FindsDropInPit_AndClearsWithEscapeRamp()
+        {
+            const int gridRes = 5;
+            const float cellSize = 8f;
+            const float maxSlope = 0.75f; // max rise per 8m step = 6.0m
+
+            // 5x5 rim at y=20m, center cell (2,2) is a pit at y=0m (drop=20m > 6.0m).
+            var heights = new float[gridRes * gridRes];
+            var unblocked = new bool[gridRes * gridRes];
+            var giant = new bool[gridRes * gridRes];
+            var passable = new bool[gridRes * gridRes];
+            for (int gz = 0; gz < gridRes; gz++)
+            {
+                for (int gx = 0; gx < gridRes; gx++)
+                {
+                    int idx = gz * gridRes + gx;
+                    unblocked[idx] = true;
+                    bool isCenter = gx == 2 && gz == 2;
+                    bool isRing = gx >= 1 && gx <= 3 && gz >= 1 && gz <= 3 && !isCenter;
+                    if (isCenter)
+                    {
+                        heights[idx] = 0f;
+                        passable[idx] = true;
+                        giant[idx] = false;
+                    }
+                    else if (isRing)
+                    {
+                        // Inner rim edge: steep drop into center, not in giant component
+                        heights[idx] = 20f;
+                        passable[idx] = false;
+                        giant[idx] = false;
+                    }
+                    else
+                    {
+                        heights[idx] = 20f;
+                        passable[idx] = true;
+                        giant[idx] = true;
+                    }
+                }
+            }
+
+            bool[] traps = MapAuditCommand.DetectOneWayTrapsFromGrid(
+                gridRes, cellSize, heights, unblocked, giant, passable, maxSlope, out int trapCount);
+            Assert.Equal(1, trapCount);
+            Assert.True(traps[2 * gridRes + 2]);
+
+            // Add a gentle climbable 2-step ramp from center (2,2) -> (3,2) y=5 -> (4,2) y=10 (5m/8m = 0.625 <= 0.75) to giant at (4,1)/(4,2)
+            heights[2 * gridRes + 3] = 5f;
+            heights[2 * gridRes + 4] = 10f;
+            heights[1 * gridRes + 4] = 15f;
+            bool[] clearedTraps = MapAuditCommand.DetectOneWayTrapsFromGrid(
+                gridRes, cellSize, heights, unblocked, giant, passable, maxSlope, out int clearedCount);
+            Assert.Equal(0, clearedCount);
+            Assert.False(clearedTraps[2 * gridRes + 2]);
         }
 
         [Fact]
@@ -238,6 +332,34 @@ namespace RustToDust.Tests
 
                 Assert.True(sionReport.MobilitySummary[0].OpenGroundInGiantPct >= 80.0,
                     $"Expected Sion Wheeled openInGiant >= 80%, got {sionReport.MobilitySummary[0].OpenGroundInGiantPct:F2}%");
+
+                // Defend Sion defect ledger detection & counts
+                Assert.NotEmpty(sionReport.RoadBuildingOverlaps);
+                Assert.True(sionReport.Counts.RoadBuildingOverlapCount > 0);
+                Assert.True(sionReport.Counts.RoadBuildingOverlapAreaSqM > 0);
+                Assert.All(sionReport.RoadBuildingOverlaps, ov => Assert.True(ov.AreaSqM > 0));
+
+                Assert.NotEmpty(sionReport.SteepRoadDrops);
+                Assert.True(sionReport.Counts.SteepRoadDropCount > 0);
+                Assert.True(sionReport.SteepRoadDrops[0].MaxSlope > 0.75f);
+
+                Assert.NotEmpty(sionReport.OneWayTraps);
+                Assert.True(sionReport.Counts.OneWayTrapBasinCount > 0);
+                Assert.Contains(sionReport.MobilitySummary, m => m.OneWayTrapCellCount > 0 && m.OneWayTrapBasinCount > 0);
+
+                Assert.NotEmpty(sionReport.SealedPockets12Plus);
+                Assert.True(sionReport.Counts.SealedPocket12PlusCount > 0);
+                Assert.All(sionReport.SealedPockets12Plus, pk =>
+                {
+                    Assert.True(pk.CellCount >= 12);
+                    Assert.Equal(pk.CellCount * 64, pk.AreaSqM);
+                });
+
+                // Verify Desert tour inference works from the emitted tour_waypoints.json even when path lacks 'desert'
+                string neutralCopy = Path.Combine(tempRoot, "neutral_waypoints.json");
+                File.Copy(Path.Combine(desertOut, "tour_waypoints.json"), neutralCopy);
+                Assert.True(GeotagPoseParser.IsDesertTourManifest(neutralCopy));
+                Assert.False(GeotagPoseParser.IsDesertTourManifest(Path.Combine(sionOut, "tour_waypoints.json")));
             }
             finally
             {

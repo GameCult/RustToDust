@@ -128,6 +128,7 @@ public partial class Main : Node3D
     private int _tourPoseFrameCount;
     private string _tourOutDir = string.Empty;
     private const int TourSettleFramesPerPose = 6;
+    private int? _tourQuitCode;
     private bool HasTourRun => _tourPoses.Count > 0;
     private int _perfWaitConnectFrames;
     private int _perfPhysicsTicks;
@@ -459,7 +460,7 @@ public partial class Main : Node3D
 
         string? cliShowcase = GetCliArg("--showcase");
         string? cliRefPose = GetCliArg("--ref-pose");
-        string? cliMapTour = GetCliArg("--map-tour");
+        string? cliMapTour = GetCliArg("--map-tour", allowBareFlag: true);
         string? cliGeotagPose = GetCliArg("--geotag-pose", allowBareFlag: true);
         string? cliTourOut = GetCliArg("--tour-out");
         _showcaseShot = (cliShowcase
@@ -467,9 +468,14 @@ public partial class Main : Node3D
             ?? System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT")
             ?? System.Environment.GetEnvironmentVariable("RTD_REF_POSE"))?.Trim().ToLowerInvariant();
 
-        if (!string.IsNullOrWhiteSpace(cliMapTour) || cliGeotagPose is not null)
+        if (cliMapTour is not null || cliGeotagPose is not null)
         {
-            InitializeTourConfig(cliMapTour, cliGeotagPose, cliTourOut);
+            if (!InitializeTourConfig(cliMapTour, cliGeotagPose, cliTourOut))
+            {
+                _tourQuitCode = 1;
+                GetTree().Quit(1);
+                return;
+            }
         }
 
         if (!string.IsNullOrEmpty(_showcaseShot))
@@ -493,7 +499,9 @@ public partial class Main : Node3D
             }
             else
             {
-                _mapKind = InferTourMapKind(cliMapTour);
+                _mapKind = GeotagPoseParser.IsDesertTourManifest(cliMapTour, _tourPoses)
+                    ? ArenaMapKind.Desert
+                    : ArenaMapKind.Sion;
             }
         }
         else if (InitialMapKindOverride.HasValue)
@@ -1185,7 +1193,7 @@ public partial class Main : Node3D
         }
     }
 
-    private void InitializeTourConfig(string? cliMapTour, string? cliGeotagPose, string? cliTourOut)
+    private bool InitializeTourConfig(string? cliMapTour, string? cliGeotagPose, string? cliTourOut)
     {
         _tourPoses.Clear();
         _tourCaptures.Clear();
@@ -1197,26 +1205,48 @@ public partial class Main : Node3D
             ? System.IO.Path.Combine(System.Environment.CurrentDirectory, defaultOutName)
             : cliTourOut);
 
-        SionMetadata? meta = TryLoadSionMetadata();
-        if (!string.IsNullOrWhiteSpace(cliMapTour))
+        try
         {
-            _tourPoses.AddRange(GeotagPoseParser.Parse(cliMapTour, meta));
+            SionMetadata? meta = TryLoadSionMetadata();
+            if (cliMapTour is not null)
+            {
+                if (string.IsNullOrWhiteSpace(cliMapTour))
+                {
+                    GD.PrintErr("TOUR ERROR: --map-tour requires a pose manifest path.");
+                    return false;
+                }
+                _tourPoses.AddRange(GeotagPoseParser.Parse(cliMapTour, meta));
+            }
+            else if (cliGeotagPose is not null)
+            {
+                string resolved = (string.IsNullOrWhiteSpace(cliGeotagPose) ||
+                                   string.Equals(cliGeotagPose.Trim(), "default", StringComparison.OrdinalIgnoreCase))
+                    ? ResolveDefaultSionGeotagPath()
+                    : cliGeotagPose;
+                _tourPoses.AddRange(GeotagPoseParser.Parse(resolved, meta));
+            }
+            if (_tourPoses.Count > 0 &&
+                int.TryParse(GetCliArg("--max-poses"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int maxPoses) &&
+                maxPoses > 0 &&
+                maxPoses < _tourPoses.Count)
+            {
+                _tourPoses.RemoveRange(maxPoses, _tourPoses.Count - maxPoses);
+            }
         }
-        else if (cliGeotagPose is not null)
+        catch (Exception ex)
         {
-            string resolved = (string.IsNullOrWhiteSpace(cliGeotagPose) ||
-                               string.Equals(cliGeotagPose.Trim(), "default", StringComparison.OrdinalIgnoreCase))
-                ? ResolveDefaultSionGeotagPath()
-                : cliGeotagPose;
-            _tourPoses.AddRange(GeotagPoseParser.Parse(resolved, meta));
+            GD.PrintErr($"TOUR ERROR: failed loading tour poses: {ex.Message}");
+            _tourPoses.Clear();
+            return false;
         }
-        if (_tourPoses.Count > 0 &&
-            int.TryParse(GetCliArg("--max-poses"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int maxPoses) &&
-            maxPoses > 0 &&
-            maxPoses < _tourPoses.Count)
+
+        if (_tourPoses.Count == 0)
         {
-            _tourPoses.RemoveRange(maxPoses, _tourPoses.Count - maxPoses);
+            GD.PrintErr("TOUR ERROR: pose manifest is empty (0 poses); exiting cleanly.");
+            return false;
         }
+
+        return true;
     }
 
     private static SionMetadata? TryLoadSionMetadata()
@@ -1243,32 +1273,6 @@ public partial class Main : Node3D
             d => System.IO.Directory.Exists(d) && System.IO.File.Exists(System.IO.Path.Combine(d, "geotag_benchmark_sion.json")),
             "containing geotag_benchmark_sion.json");
         return System.IO.Path.Combine(dir, "geotag_benchmark_sion.json");
-    }
-
-    private static ArenaMapKind InferTourMapKind(string? tourPath)
-    {
-        if (!string.IsNullOrWhiteSpace(tourPath) && System.IO.File.Exists(tourPath))
-        {
-            try
-            {
-                using var fs = System.IO.File.OpenRead(tourPath);
-                using var doc = System.Text.Json.JsonDocument.Parse(fs);
-                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                    doc.RootElement.TryGetProperty("map", out var mapEl) &&
-                    string.Equals(mapEl.GetString(), "desert", StringComparison.OrdinalIgnoreCase))
-                {
-                    return ArenaMapKind.Desert;
-                }
-            }
-            catch
-            {
-            }
-            if (tourPath.Contains("desert", StringComparison.OrdinalIgnoreCase))
-            {
-                return ArenaMapKind.Desert;
-            }
-        }
-        return ArenaMapKind.Sion;
     }
 
     private void SetupTourRun(IClientArenaSession session)
@@ -2890,7 +2894,7 @@ public partial class Main : Node3D
 
     public override void _PhysicsProcess(double delta)
     {
-        if (_session is null)
+        if (_tourQuitCode.HasValue || _session is null)
         {
             return;
         }
@@ -2931,6 +2935,11 @@ public partial class Main : Node3D
 
     public override void _Process(double delta)
     {
+        if (_tourQuitCode.HasValue)
+        {
+            GetTree().Quit(_tourQuitCode.Value);
+            return;
+        }
         long nowRealTick = Stopwatch.GetTimestamp();
         float realDt = _lastRealFrameTick > 0
             ? (float)((nowRealTick - _lastRealFrameTick) / (double)Stopwatch.Frequency)

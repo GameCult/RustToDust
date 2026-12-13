@@ -819,11 +819,10 @@ namespace RustToDust.ArenaBench
             out int trapCount)
         {
             int n = nav.CellCount;
-            int gridRes = nav.GridRes;
             var unblocked = new bool[n];
             var heights = new float[n];
-            var dropReach = new bool[n];
-            var escapeReach = new bool[n];
+            var giantMask = new bool[n];
+            var passableMask = new bool[n];
 
             for (int i = 0; i < n; i++)
             {
@@ -835,14 +834,40 @@ namespace RustToDust.ArenaBench
                 {
                     unblocked[i] = true;
                 }
+                giantMask[i] = nav.IsInGiantComponent(i, mob);
+                passableMask[i] = nav.IsCellPassable(i, mob);
             }
 
-            float maxSlope = GroundTraversal.MaxSlopeFor(mob);
-            var qDrop = new Queue<int>(4096);
-            var qEsc = new Queue<int>(4096);
+            return DetectOneWayTrapsFromGrid(
+                nav.GridRes,
+                NavField.CellSizeMeters,
+                heights,
+                unblocked,
+                giantMask,
+                passableMask,
+                GroundTraversal.MaxSlopeFor(mob),
+                out trapCount);
+        }
+
+        internal static bool[] DetectOneWayTrapsFromGrid(
+            int gridRes,
+            float cellSizeMeters,
+            float[] heights,
+            bool[] unblocked,
+            bool[] giantMask,
+            bool[] passableMask,
+            float maxSlope,
+            out int trapCount)
+        {
+            int n = gridRes * gridRes;
+            var dropReach = new bool[n];
+            var escapeReach = new bool[n];
+            var qDrop = new Queue<int>(Math.Min(4096, n));
+            var qEsc = new Queue<int>(Math.Min(4096, n));
+
             for (int i = 0; i < n; i++)
             {
-                if (nav.IsInGiantComponent(i, mob))
+                if (giantMask[i])
                 {
                     dropReach[i] = true;
                     escapeReach[i] = true;
@@ -865,7 +890,7 @@ namespace RustToDust.ArenaBench
                     if ((uint)nx >= (uint)gridRes || (uint)nz >= (uint)gridRes) continue;
                     int next = nz * gridRes + nx;
                     if (!unblocked[next] || dropReach[next]) continue;
-                    float dist = d < 4 ? NavField.CellSizeMeters : NavField.CellSizeMeters * 1.41421356f;
+                    float dist = d < 4 ? cellSizeMeters : cellSizeMeters * 1.41421356f;
                     if ((heights[next] - hc) <= maxSlope * dist)
                     {
                         dropReach[next] = true;
@@ -888,7 +913,7 @@ namespace RustToDust.ArenaBench
                     if ((uint)nx >= (uint)gridRes || (uint)nz >= (uint)gridRes) continue;
                     int next = nz * gridRes + nx;
                     if (!unblocked[next] || escapeReach[next]) continue;
-                    float dist = d < 4 ? NavField.CellSizeMeters : NavField.CellSizeMeters * 1.41421356f;
+                    float dist = d < 4 ? cellSizeMeters : cellSizeMeters * 1.41421356f;
                     if ((hc - heights[next]) <= maxSlope * dist)
                     {
                         escapeReach[next] = true;
@@ -901,7 +926,7 @@ namespace RustToDust.ArenaBench
             trapCount = 0;
             for (int i = 0; i < n; i++)
             {
-                if (nav.IsCellPassable(i, mob) && dropReach[i] && !escapeReach[i])
+                if (passableMask[i] && dropReach[i] && !escapeReach[i])
                 {
                     traps[i] = true;
                     trapCount++;

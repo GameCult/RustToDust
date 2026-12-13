@@ -44,6 +44,83 @@ namespace RustToDust.Core
         public const float DefaultPitchDeg = 0f;
         public const float DefaultFovDeg = 56f;
 
+        public static bool IsDesertTourManifest(string? tourPath, IReadOnlyList<SionCameraPoseSpec>? parsedPoses = null)
+        {
+            if (parsedPoses is not null && parsedPoses.Count > 0)
+            {
+                bool anyDesert = false;
+                bool anySion = false;
+                for (int i = 0; i < parsedPoses.Count; i++)
+                {
+                    string src = parsedPoses[i].Source;
+                    if (src.StartsWith("map-audit:desert", StringComparison.OrdinalIgnoreCase))
+                        anyDesert = true;
+                    else if (src.StartsWith("map-audit:street", StringComparison.OrdinalIgnoreCase))
+                        anySion = true;
+                }
+                if (anyDesert && !anySion)
+                {
+                    return true;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(tourPath) && File.Exists(tourPath))
+            {
+                try
+                {
+                    using var fs = File.OpenRead(tourPath);
+                    using var doc = JsonDocument.Parse(fs);
+                    var root = doc.RootElement;
+                    if (root.ValueKind == JsonValueKind.Object)
+                    {
+                        if (root.TryGetProperty("map", out var mapEl) &&
+                            string.Equals(mapEl.GetString(), "desert", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                        if ((root.TryGetProperty("poses", out var arr) || root.TryGetProperty("waypoints", out arr)) &&
+                            arr.ValueKind == JsonValueKind.Array &&
+                            ArrayLooksDesert(arr))
+                        {
+                            return true;
+                        }
+                    }
+                    else if (root.ValueKind == JsonValueKind.Array && ArrayLooksDesert(root))
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                }
+
+                if (tourPath.Contains("desert", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool ArrayLooksDesert(JsonElement arr)
+        {
+            bool anyDesert = false;
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                string? src = TryGetString(item, "source");
+                if (!string.IsNullOrEmpty(src))
+                {
+                    if (src.StartsWith("map-audit:street", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    if (src.StartsWith("map-audit:desert", StringComparison.OrdinalIgnoreCase))
+                        anyDesert = true;
+                }
+            }
+            return anyDesert;
+        }
+
         public static IReadOnlyList<SionCameraPoseSpec> Parse(string inputOrPath, SionMetadata? metadata = null)
         {
             if (string.IsNullOrWhiteSpace(inputOrPath))
