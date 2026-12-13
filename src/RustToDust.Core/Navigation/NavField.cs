@@ -249,6 +249,14 @@ namespace RustToDust.Core.Navigation
 
             if (buildRingField)
             {
+                _backRingCost = new float[GroundMobilityCount][];
+                _backRingDir = new sbyte[GroundMobilityCount][];
+                for (int m = 0; m < GroundMobilityCount; m++)
+                {
+                    _backRingCost[m] = new float[CellCount];
+                    _backRingDir[m] = new sbyte[CellCount];
+                }
+                _rebuildHeap = new NavMinHeap(2048);
                 InitializeRingFieldInternal(state);
             }
 
@@ -600,6 +608,7 @@ namespace RustToDust.Core.Navigation
 
             int resampled = ResampleDirtyAndTileColChanges(state, out int recomputeMask, out bool anyTopologyChanged);
             _pendingComponentRecomputeMask |= recomputeMask;
+            bool ranComponentBfsThisTick = false;
             if (_pendingComponentRecomputeMask != 0)
             {
                 if (maxRebuildPopsPerTick == int.MaxValue)
@@ -622,6 +631,7 @@ namespace RustToDust.Core.Navigation
                         {
                             ComputeComponentsForMobility(m);
                             _pendingComponentRecomputeMask &= ~bit;
+                            ranComponentBfsThisTick = true;
                             break;
                         }
                     }
@@ -646,7 +656,7 @@ namespace RustToDust.Core.Navigation
                 }
             }
 
-            if (_rebuildActive)
+            if (_rebuildActive && (!ranComponentBfsThisTick || maxRebuildPopsPerTick == int.MaxValue))
             {
                 StepRingRebuild(maxRebuildPopsPerTick);
             }

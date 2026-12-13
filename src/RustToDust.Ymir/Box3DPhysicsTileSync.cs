@@ -916,12 +916,16 @@ namespace RustToDust.Ymir
                 return;
             }
 
+            int effectivePrefetchCap = maxImmediatePerTick < int.MaxValue
+                ? Math.Max(0, maxNewPrefetchPerTick - immediateBuilt)
+                : maxNewPrefetchPerTick;
+
             int newPrefetch = 0;
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
-                    if (newPrefetch >= maxNewPrefetchPerTick)
+                    if (newPrefetch >= effectivePrefetchCap)
                     {
                         return;
                     }
@@ -1296,12 +1300,16 @@ namespace RustToDust.Ymir
                 return;
             }
 
+            int effectivePrefetchCap = maxImmediatePerTick < int.MaxValue
+                ? Math.Max(0, maxNewPrefetchPerTick - immediateBuilt)
+                : maxNewPrefetchPerTick;
+
             int newPrefetch = 0;
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
-                    if (newPrefetch >= maxNewPrefetchPerTick)
+                    if (newPrefetch >= effectivePrefetchCap)
                     {
                         return;
                     }
@@ -1653,12 +1661,16 @@ namespace RustToDust.Ymir
                 return;
             }
 
+            int effectivePrefetchCap = maxImmediatePerTick < int.MaxValue
+                ? Math.Max(0, maxNewPrefetchPerTick - immediateBuilt)
+                : maxNewPrefetchPerTick;
+
             int newPrefetch = 0;
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
-                    if (newPrefetch >= maxNewPrefetchPerTick)
+                    if (newPrefetch >= effectivePrefetchCap)
                     {
                         return;
                     }
@@ -1911,12 +1923,16 @@ namespace RustToDust.Ymir
                 return;
             }
 
+            int effectivePrefetchCap = maxImmediatePerTick < int.MaxValue
+                ? Math.Max(0, maxNewPrefetchPerTick - immediateBuilt)
+                : maxNewPrefetchPerTick;
+
             int newPrefetch = 0;
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
-                    if (newPrefetch >= maxNewPrefetchPerTick)
+                    if (newPrefetch >= effectivePrefetchCap)
                     {
                         return;
                     }
@@ -2310,12 +2326,16 @@ namespace RustToDust.Ymir
                 return;
             }
 
+            int effectivePrefetchCap = maxImmediatePerTick < int.MaxValue
+                ? Math.Max(0, maxNewPrefetchPerTick - immediateBuilt)
+                : maxNewPrefetchPerTick;
+
             int newPrefetch = 0;
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
-                    if (newPrefetch >= maxNewPrefetchPerTick)
+                    if (newPrefetch >= effectivePrefetchCap)
                     {
                         return;
                     }
