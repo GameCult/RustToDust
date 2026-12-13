@@ -60,8 +60,10 @@ namespace RustToDust.ArenaBots.Brains
             float dxRing = selfX - obs.Match.SafeRingCenterX;
             float dzRing = selfZ - obs.Match.SafeRingCenterZ;
             float distFromRingCenter = MathF.Sqrt(dxRing * dxRing + dzRing * dzRing);
+            float ringMargin = obs.Match.SafeRingRadius - distFromRingCenter;
             float safeLimit = MathF.Max(32f, obs.Match.SafeRingRadius - 32f);
             bool outsideSafeRing = distFromRingCenter > safeLimit;
+            bool urgentRingEscape = RingRisk.ComputeEscapeUrgency(in obs, ringMargin, 32f) >= 1.10f;
 
             // 3. Target selection (contenders prioritized by finishability, distance, and Trios focus fire)
             float maxWeaponRange = ComputeEffectiveMaxWeaponRange(obs.Mounted);
@@ -80,7 +82,7 @@ namespace RustToDust.ArenaBots.Brains
             float goalZ = obs.Match.SafeRingCenterZ;
             bool hasGoal = outsideSafeRing;
 
-            if (!outsideSafeRing && _nav.ScavengeCooldown <= 0f)
+            if (!urgentRingEscape && _nav.ScavengeCooldown <= 0f)
             {
                 bool needsGear = string.Equals(obs.Self.Chassis.Id, "jackal", StringComparison.OrdinalIgnoreCase) ||
                                  CountOperationalWeapons(obs.Mounted) < 2;
@@ -127,7 +129,7 @@ namespace RustToDust.ArenaBots.Brains
                         float dropCenterDx = drop.X - obs.Match.SafeRingCenterX;
                         float dropCenterDz = drop.Z - obs.Match.SafeRingCenterZ;
                         float dropCenterR2 = dropCenterDx * dropCenterDx + dropCenterDz * dropCenterDz;
-                        if (!drop.IsContested && distFromRingCenter > 280f && dropCenterR2 > (distFromRingCenter + 20f) * (distFromRingCenter + 20f))
+                        if (drop.Chassis is null && !drop.IsContested && distFromRingCenter > 280f && dropCenterR2 > (distFromRingCenter + 20f) * (distFromRingCenter + 20f))
                         {
                             continue;
                         }
@@ -136,9 +138,12 @@ namespace RustToDust.ArenaBots.Brains
                     {
                         continue;
                     }
-                    float dRingX = drop.X - obs.Match.SafeRingCenterX;
-                    float dRingZ = drop.Z - obs.Match.SafeRingCenterZ;
-                    if (dRingX * dRingX + dRingZ * dRingZ > safeLimit * safeLimit)
+                    bool isChassisUpgrade = drop.Chassis is not null;
+                    bool isCriticalRepair = drop.RepairKind == FieldRepairKind.InstantCoreKit;
+                    float rawDropUtility = isChassisUpgrade
+                        ? Math.Clamp(0.65f + (drop.ChassisUpgradeScore - currentScore) * 0.16f, 0.70f, 2.20f)
+                        : (isCriticalRepair ? Math.Clamp((1f - selfDurability) * 3.2f, 0.60f, 2.40f) : 1.0f);
+                    if (RingRisk.DiscountDropUtility(in obs, drop.X, drop.Z, rawDropUtility, isChassisUpgrade, isCriticalRepair) <= 0f)
                     {
                         continue;
                     }
@@ -361,7 +366,8 @@ namespace RustToDust.ArenaBots.Brains
                 }
             }
 
-            if (!outsideSafeRing && !chasedDropId.HasValue)
+            bool ringGoal = outsideSafeRing && !chasedDropId.HasValue;
+            if (!ringGoal && !chasedDropId.HasValue)
             {
                 RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
             }
@@ -400,7 +406,7 @@ namespace RustToDust.ArenaBots.Brains
                 aimZ,
                 chasedDropId,
                 slowApproach: chasedDropId.HasValue || !bestContender.HasValue,
-                ringGoal: outsideSafeRing);
+                ringGoal: ringGoal);
 
             return new BotDecision(
                 Throttle: steering.Throttle,

@@ -74,7 +74,8 @@ namespace RustToDust.Tests
             Vector3 position,
             float yaw = 0f,
             float speed = 0f,
-            bool inDropPod = false)
+            bool inDropPod = false,
+            float ringClearanceAggro = 0f)
         {
             return new BotSelfState(
                 SlotId: 0,
@@ -118,7 +119,7 @@ namespace RustToDust.Tests
                 PodTargetZ: 0f,
                 AllowFlatRoofLanding: false,
                 ActiveHoTRemainingSec: 0f,
-                RingClearanceAggro: 0f);
+                RingClearanceAggro: ringClearanceAggro);
         }
 
         private static BotMatchContext CreateMatchContext(float safeRadius = 200f, float shrinkRate = 0f)
@@ -335,6 +336,133 @@ namespace RustToDust.Tests
             Assert.Equal(expectedPod.Throttle, actualPod.Throttle, 4);
             Assert.Equal(expectedPod.AimWorldX, actualPod.AimWorldX, 4);
             Assert.Equal(expectedPod.AimWorldZ, actualPod.AimWorldZ, 4);
+        }
+
+        [Theory]
+        [InlineData("simple_tuned")]
+        [InlineData("v0_baseline")]
+        public void Cut33c_SimpleTunedAndBaseline_RespectRingRiskOutsideLootRuling(string brainKind)
+        {
+            BotMatchContext match = CreateMatchContext(safeRadius: 300f, shrinkRate: 1.32f);
+            var mounted = new[]
+            {
+                new BotMountedSlot("hp.weapon.roof", Catalog.Mg762, 0f, 0.1f, 1f, true, -10f, 30f)
+            };
+            var raptorUpgrade = new BotVisibleDrop(
+                DropId: 91,
+                X: 0f,
+                Y: 0f,
+                Z: 315f,
+                Chassis: Catalog.Raptor,
+                Module: null,
+                ChassisUpgradeScore: Catalog.GetChassisUpgradeScore(Catalog.Raptor));
+            var weakModule = new BotVisibleDrop(
+                DropId: 92,
+                X: 0f,
+                Y: 0f,
+                Z: 315f,
+                Chassis: null,
+                Module: Catalog.Flak,
+                ChassisUpgradeScore: 0);
+
+            // 1. Low aggro inside ring near edge (Z=285) -> dips out for Raptor upgrade at Z=315
+            {
+                IBotBrain brain = CreateBrain(brainKind);
+                brain.Reset(matchSeed: 10, slotId: 0, squadId: 0, ArenaMapKind.Desert);
+                var world = new SpyNavWorldQuery();
+                var obs = new BotObservation
+                {
+                    Self = CreateSelf(new Vector3(0f, 0f, 285f), yaw: MathF.PI * 0.5f, ringClearanceAggro: 0f),
+                    Mounted = mounted,
+                    VisibleDrops = new[] { raptorUpgrade },
+                    Match = match,
+                    World = world
+                };
+                BotDecision decision = brain.Decide(in obs);
+                Assert.True(world.RouteWaypointQueries > 0 && MathF.Abs(world.LastRouteGoalZ - 315f) < 0.1f,
+                    $"{brainKind} should pursue outside Raptor upgrade at Z=315 when aggro=0 (got RouteQueries={world.RouteWaypointQueries}, LastGoalZ={world.LastRouteGoalZ:F1})");
+                Assert.True(decision.Steer >= 0.5f,
+                    $"{brainKind} facing +X should steer left/+Z toward outside Raptor upgrade, got Steer={decision.Steer:F3}");
+            }
+
+            // 2. Low aggro slightly outside ring (Z=302) -> still finishes Raptor dip at Z=315 via route waypoint
+            {
+                IBotBrain brain = CreateBrain(brainKind);
+                brain.Reset(matchSeed: 11, slotId: 0, squadId: 0, ArenaMapKind.Desert);
+                var world = new SpyNavWorldQuery();
+                var obs = new BotObservation
+                {
+                    Self = CreateSelf(new Vector3(0f, 0f, 302f), yaw: MathF.PI * 0.5f, ringClearanceAggro: 0f),
+                    Mounted = mounted,
+                    VisibleDrops = new[] { raptorUpgrade },
+                    Match = match,
+                    World = world
+                };
+                BotDecision decision = brain.Decide(in obs);
+                Assert.Equal(0, world.RingWaypointQueries);
+                Assert.True(world.RouteWaypointQueries > 0 && MathF.Abs(world.LastRouteGoalZ - 315f) < 0.1f,
+                    $"{brainKind} at Z=302 aggro=0 should continue Raptor excursion to Z=315");
+                Assert.True(decision.Steer >= 0.5f,
+                    $"{brainKind} should steer toward Z=315, got Steer={decision.Steer:F3}");
+            }
+
+            // 3. Weak module outside ring at Z=315 -> refused (from Z=285 and Z=302 returns inside ring)
+            {
+                IBotBrain brain = CreateBrain(brainKind);
+                brain.Reset(matchSeed: 12, slotId: 0, squadId: 0, ArenaMapKind.Desert);
+                var world = new SpyNavWorldQuery();
+                var obs = new BotObservation
+                {
+                    Self = CreateSelf(new Vector3(0f, 0f, 302f), yaw: MathF.PI * 0.5f, ringClearanceAggro: 0f),
+                    Mounted = mounted,
+                    VisibleDrops = new[] { weakModule },
+                    Match = match,
+                    World = world
+                };
+                BotDecision decision = brain.Decide(in obs);
+                Assert.True(world.RingWaypointQueries > 0, $"{brainKind} should escape ring instead of chasing outside weak module");
+                Assert.True(decision.Steer <= -0.5f,
+                    $"{brainKind} should turn south toward ring center, got Steer={decision.Steer:F3}");
+            }
+
+            // 4. High aggro (50f) inside ring (Z=250) with Raptor upgrade at Z=350 -> refused
+            {
+                IBotBrain brain = CreateBrain(brainKind);
+                brain.Reset(matchSeed: 13, slotId: 0, squadId: 0, ArenaMapKind.Desert);
+                var world = new SpyNavWorldQuery();
+                var farUpgrade = raptorUpgrade with { DropId = 93, Z = 350f };
+                var obs = new BotObservation
+                {
+                    Self = CreateSelf(new Vector3(0f, 0f, 250f), yaw: MathF.PI * 0.5f, ringClearanceAggro: 50f),
+                    Mounted = mounted,
+                    VisibleDrops = new[] { farUpgrade },
+                    Match = match,
+                    World = world
+                };
+                brain.Decide(in obs);
+                Assert.False(world.RouteWaypointQueries > 0 && MathF.Abs(world.LastRouteGoalZ - 350f) < 1f,
+                    $"{brainKind} must refuse outside Raptor upgrade at Z=350 when RingClearanceAggro=50");
+            }
+
+            // 5. Intermediate aggro (17f) outside ring (Z=320, ComputeEscapeUrgency >= 1.10) -> forces ring return despite positive drop utility
+            {
+                IBotBrain brain = CreateBrain(brainKind);
+                brain.Reset(matchSeed: 14, slotId: 0, squadId: 0, ArenaMapKind.Desert);
+                var world = new SpyNavWorldQuery();
+                var nearUpgrade = raptorUpgrade with { DropId = 94, Z = 326f };
+                var obs = new BotObservation
+                {
+                    Self = CreateSelf(new Vector3(0f, 0f, 320f), yaw: MathF.PI * 0.5f, ringClearanceAggro: 17f),
+                    Mounted = mounted,
+                    VisibleDrops = new[] { nearUpgrade },
+                    Match = match,
+                    World = world
+                };
+                BotDecision decision = brain.Decide(in obs);
+                Assert.True(world.RingWaypointQueries > 0, $"{brainKind} at Z=320 aggro=17 should escape via TryGetRingWaypoint");
+                Assert.True(decision.Steer <= -0.5f,
+                    $"{brainKind} should turn back into ring at Z=320 aggro=17, got Steer={decision.Steer:F3}");
+            }
         }
 
         [Fact]

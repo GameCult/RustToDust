@@ -83,7 +83,9 @@ namespace RustToDust.ArenaBots.Brains
             float ringDx = selfX - obs.Match.SafeRingCenterX;
             float ringDz = selfZ - obs.Match.SafeRingCenterZ;
             float distFromCenter = MathF.Sqrt(ringDx * ringDx + ringDz * ringDz);
+            float ringMargin = obs.Match.SafeRingRadius - distFromCenter;
             bool outsideSafeRing = distFromCenter > safeLimit;
+            bool urgentRingEscape = RingRisk.ComputeEscapeUrgency(in obs, ringMargin, 25f) >= 1.10f;
             float goalX = obs.Match.SafeRingCenterX;
             float goalZ = obs.Match.SafeRingCenterZ;
             bool hasGoal = outsideSafeRing;
@@ -108,7 +110,7 @@ namespace RustToDust.ArenaBots.Brains
             int? chasedDropId = null;
             bool inStarter = string.Equals(obs.Self.Chassis.Id, "jackal", StringComparison.OrdinalIgnoreCase);
 
-            if (!hasGoal && !_disableScavenging && _nav.ScavengeCooldown <= 0f)
+            if (!urgentRingEscape && !_disableScavenging && _nav.ScavengeCooldown <= 0f)
             {
                 float scavengeRadius = (inStarter || CountMountedWeapons(obs.Mounted) < 2)
                     ? (obs.Match.MapKind == ArenaMapKind.Sion ? 340f : 260f)
@@ -156,10 +158,19 @@ namespace RustToDust.ArenaBots.Brains
                         float dropRingDx = drop.X - obs.Match.SafeRingCenterX;
                         float dropRingDz = drop.Z - obs.Match.SafeRingCenterZ;
                         float dropR2 = dropRingDx * dropRingDx + dropRingDz * dropRingDz;
-                        if (!drop.IsContested && distFromCenter > 300f && dropR2 > (distFromCenter + 25f) * (distFromCenter + 25f))
+                        if (drop.Chassis is null && !drop.IsContested && distFromCenter > 300f && dropR2 > (distFromCenter + 25f) * (distFromCenter + 25f))
                         {
                             continue;
                         }
+                    }
+                    bool isChassisUpgrade = drop.Chassis is not null;
+                    bool isCriticalRepair = drop.RepairKind == FieldRepairKind.InstantCoreKit;
+                    float rawDropUtility = isChassisUpgrade
+                        ? Math.Clamp(0.65f + (drop.ChassisUpgradeScore - currentUpgradeScore) * 0.16f, 0.70f, 2.20f)
+                        : (isCriticalRepair ? Math.Clamp((1f - selfDurability) * 3.2f, 0.60f, 2.40f) : 1.0f);
+                    if (RingRisk.DiscountDropUtility(in obs, drop.X, drop.Z, rawDropUtility, isChassisUpgrade, isCriticalRepair) <= 0f)
+                    {
+                        continue;
                     }
 
                     float dx = drop.X - selfX;
@@ -235,7 +246,7 @@ namespace RustToDust.ArenaBots.Brains
                         chasedDropId = dropVal.DropId;
                     }
 
-                    if (bestDropDistSq <= MatchState.PickupRadius * MatchState.PickupRadius)
+                    if (bestDropDistSq <= 7.0f * 7.0f)
                     {
                         interactPickup = true;
                         preferredSwapDropId = dropVal.DropId;
@@ -338,7 +349,8 @@ namespace RustToDust.ArenaBots.Brains
                 }
             }
 
-            if (!outsideSafeRing && !chasedDropId.HasValue)
+            bool ringGoal = outsideSafeRing && !chasedDropId.HasValue;
+            if (!ringGoal && !chasedDropId.HasValue)
             {
                 RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
             }
@@ -356,7 +368,7 @@ namespace RustToDust.ArenaBots.Brains
                 navAimZ,
                 chasedDropId,
                 slowApproach: chasedDropId.HasValue || !target.HasValue,
-                ringGoal: outsideSafeRing);
+                ringGoal: ringGoal);
 
             float throttle = steering.Throttle;
             float steer = steering.Steer;
