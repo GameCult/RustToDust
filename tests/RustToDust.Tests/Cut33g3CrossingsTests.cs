@@ -95,6 +95,101 @@ namespace RustToDust.Tests
         }
 
         [Fact]
+        public void GpuRampPacking_And_BridgeStreetClamp_Parity()
+        {
+            // 1. PackGpuBrushKind must preserve gradeWeight = 1.0f exactly across TerrainRenderer -> terrain_tile_bake.glsl
+            float packedRamp = TerrainField.PackGpuBrushKind(TerrainBrushKind.Ramp, 1.0f);
+            float packedTrack = TerrainField.PackGpuBrushKind(TerrainBrushKind.GradedTrack, 1.0f);
+            Assert.Equal(9.5f, packedRamp);
+            Assert.Equal(8.5f, packedTrack);
+
+            int unpackedKind = (int)MathF.Floor(packedRamp + 0.01f);
+            float unpackedGradeWeight = Math.Clamp((packedRamp - unpackedKind) * 2.0f, 0.0f, 1.0f);
+            Assert.Equal(9, unpackedKind);
+            Assert.Equal(1.0f, unpackedGradeWeight);
+
+            // 50 m vertical drop ramp: 0.000 m divergence between CPU TerrainField and GLSL math
+            const float sizeM = 1536f;
+            const int res = 385;
+            var heights = new float[res * res];
+            float step = sizeM / (res - 1);
+            for (int iz = 0; iz < res; iz++)
+            {
+                for (int ix = 0; ix < res; ix++)
+                {
+                    float wx = -sizeM * 0.5f + ix * step;
+                    heights[iz * res + ix] = wx >= 0f ? 50f : 0f;
+                }
+            }
+
+            var terrain = TerrainField.LoadHeightmap(sizeM, res, heights, minY: -50f, maxY: 100f);
+            var ramp = new TerrainBrush(
+                Id: 0,
+                Kind: TerrainBrushKind.Ramp,
+                X: 0f,
+                Z: 0f,
+                RotationRad: 0f,
+                RadiusX: 40f,
+                RadiusZ: 6f,
+                HeightDelta: 0f,
+                Roughness: 0.90f,
+                Metallic: 1.0f,
+                AlbedoR: 0.5f,
+                AlbedoG: 0.47f,
+                AlbedoB: 0.42f,
+                Dynamic: false);
+            terrain.InitializeStaticBrushes(new[] { ramp });
+
+            float hA = terrain.SampleBaseHeight(-40f, 0f);
+            float hB = terrain.SampleBaseHeight(+40f, 0f);
+            foreach (float sx in new[] { -30f, -15f, -4f, 0f, 4f, 15f, 30f })
+            {
+                foreach (float sz in new[] { 0f, 2.5f, 4.0f, 5.1f })
+                {
+                    float baseH = terrain.SampleBaseHeight(sx, sz);
+                    float cpuY = terrain.SampleHeight(sx, sz);
+
+                    // Exact mirror of terrain_tile_bake.glsl lines 102-131 + 298
+                    float endGap = MathF.Max(0f, MathF.Abs(sx) - ramp.RadiusX);
+                    float d = MathF.Sqrt(endGap * endGap + sz * sz) / ramp.RadiusZ;
+                    float tAlong = Math.Clamp((sx + ramp.RadiusX) / (2.0f * ramp.RadiusX), 0f, 1f);
+                    float hAxis = hA + (hB - hA) * tAlong;
+                    float tBed = Math.Clamp((d - 0.55f) / 0.37f, 0f, 1f);
+                    float bedW = 1f - tBed * tBed * (3f - 2f * tBed);
+                    float tBerm = Math.Clamp((d - 0.65f) / 0.35f, 0f, 1f);
+                    float sBerm = MathF.Sin(MathF.PI * tBerm);
+                    float bermW = sBerm * sBerm;
+                    float dhTrack = (hAxis + ramp.HeightDelta - baseH) * (bedW * unpackedGradeWeight) + 0.22f * bermW * unpackedGradeWeight;
+                    float geomW = MathF.Max(bedW, bermW);
+                    float gpuDh = geomW > 1e-5f ? dhTrack : 0f;
+                    float gpuY = baseH + gpuDh;
+
+                    Assert.True(MathF.Abs(gpuY - cpuY) <= 1e-4f,
+                        $"CPU vs GPU ramp parity diverged at ({sx},{sz}): cpu={cpuY:F4}, gpu={gpuY:F4}");
+                }
+            }
+
+            // 2. Elevated bridge street deck clamp parity (no sky-launch above physics)
+            Assert.Equal(85.0f, TerrainField.ComputeBridgeAdjustedStreetY(rawVertexY: 85.0f, baseH: 74.0f, curH: 80.4f), precision: 4);
+            Assert.Equal(80.45f, TerrainField.ComputeBridgeAdjustedStreetY(rawVertexY: 74.05f, baseH: 74.0f, curH: 80.4f), precision: 4);
+            Assert.Equal(71.0f, TerrainField.ComputeBridgeAdjustedStreetY(rawVertexY: 74.0f, baseH: 74.0f, curH: 71.0f), precision: 4);
+
+            // 3. Static-brush tile coverage budget covers all 256 Sion playable tiles & client shaders/backdrop stay wired
+            Assert.True(TerrainField.RequiredSionGpuScarTiles >= 256,
+                $"RequiredSionGpuScarTiles must cover 16x16=256 Sion tiles, got {TerrainField.RequiredSionGpuScarTiles}");
+
+            string repoRoot = Path.GetFullPath(Path.Combine(SionMapLoader.LocateSionDirectory(), "..", "..", ".."));
+            string terrainRendererSrc = File.ReadAllText(Path.Combine(repoRoot, "client", "TerrainRenderer.cs"));
+            string streetShaderSrc = File.ReadAllText(Path.Combine(repoRoot, "client", "urban_street.gdshader"));
+            string mainSrc = File.ReadAllText(Path.Combine(repoRoot, "client", "Main.cs"));
+            Assert.Contains("TerrainField.PackGpuBrushKind", terrainRendererSrc, StringComparison.Ordinal);
+            Assert.Contains("TerrainField.RequiredSionGpuScarTiles", terrainRendererSrc, StringComparison.Ordinal);
+            Assert.Contains("sample_base_dem", streetShaderSrc, StringComparison.Ordinal);
+            Assert.Contains("clamp(wp.y - base_h, 0.0, 0.25)", streetShaderSrc, StringComparison.Ordinal);
+            Assert.Contains("Crossings.Brushes", mainSrc, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void SionMapLoader_AbsentCrossings_DefaultsEmpty_AndFromDocumentIncludesFingerprint()
         {
             var sionBase = SionMapLoader.Load().WithCrossings(SionCrossingCatalog.Empty);
@@ -134,16 +229,52 @@ namespace RustToDust.Tests
                     violations.Add($"{r.Kind} ({r.X:F1},{r.Z:F1}) halfLen={r.HalfLen:F1} halfWidth={r.HalfWidth:F1} [{r.Reason}]");
                 }
 
-                // Belt-and-suspenders check at endpoints with 2m pad and along centerline
+                // Belt-and-suspenders 0.25m rotated capsule (d < 1.0) + 0.25m 2m-radius endpoint disks
                 float cosR = MathF.Cos(r.YawRad);
                 float sinR = MathF.Sin(r.YawRad);
-                foreach (float sx in new[] { -r.HalfLen, 0f, r.HalfLen })
+                float maxLx = r.HalfLen + r.HalfWidth;
+                float maxLz = r.HalfWidth;
+                bool capsuleHit = false;
+                for (float lx = -maxLx; lx <= maxLx + 0.005f && !capsuleHit; lx += 0.25f)
                 {
-                    float px = r.X + sx * cosR;
-                    float pz = r.Z + sx * sinR;
-                    if (occ.IsBuildingInterior(px, pz) || occ.IsBlocked(px, pz, 2f) || city.IsSolidBuildingAtXz(px, pz, 2f))
+                    float clx = Math.Clamp(lx, -maxLx, maxLx);
+                    float endGap = MathF.Max(0f, MathF.Abs(clx) - r.HalfLen);
+                    for (float lz = -maxLz; lz <= maxLz + 0.005f; lz += 0.25f)
                     {
-                        violations.Add($"Endpoint/mid ({px:F1},{pz:F1}) of {r.Kind} ({r.X:F1},{r.Z:F1}) touches occupancy/building");
+                        float clz = Math.Clamp(lz, -maxLz, maxLz);
+                        float d = MathF.Sqrt(endGap * endGap + clz * clz) / r.HalfWidth;
+                        if (d >= 1.0f) continue;
+
+                        float px = r.X + clx * cosR - clz * sinR;
+                        float pz = r.Z + clx * sinR + clz * cosR;
+                        if (occ.IsBlocked(px, pz, 0f) || occ.IsBuildingInterior(px, pz) || city.IsSolidBuildingAtXz(px, pz, 0f))
+                        {
+                            violations.Add($"Capsule025m ({px:F2},{pz:F2}) d={d:F2} of {r.Kind} ({r.X:F1},{r.Z:F1}) touches occupancy/building");
+                            capsuleHit = true;
+                            break;
+                        }
+                    }
+                }
+
+                foreach (float sx in new[] { -r.HalfLen, r.HalfLen })
+                {
+                    float ex = r.X + sx * cosR;
+                    float ez = r.Z + sx * sinR;
+                    bool endHit = false;
+                    for (float dx = -2.0f; dx <= 2.001f && !endHit; dx += 0.25f)
+                    {
+                        for (float dz = -2.0f; dz <= 2.001f; dz += 0.25f)
+                        {
+                            if (dx * dx + dz * dz > 4.001f) continue;
+                            float px = ex + dx;
+                            float pz = ez + dz;
+                            if (occ.IsBlocked(px, pz, 0f) || occ.IsBuildingInterior(px, pz) || city.IsSolidBuildingAtXz(px, pz, 0f))
+                            {
+                                violations.Add($"EndDisk2m ({px:F2},{pz:F2}) of {r.Kind} ({r.X:F1},{r.Z:F1}) touches occupancy/building");
+                                endHit = true;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -301,51 +432,59 @@ namespace RustToDust.Tests
             foreach (var (cid, mob) in classes)
             {
                 var spec = Catalog.AllChassis.First(c => c.Id == cid);
-                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true, enableCameraDrones: false);
-                for (int i = 1; i < session.State.Contenders.Count; i++)
+                ArenaSession? session = null;
+                try
                 {
-                    session.SetContenderPose(i, -1480f + i * 12f, -1480f);
-                }
-                if (session.State.Contenders[0].Grid.Spec.Id != spec.Id)
-                {
-                    session.SetContenderPose(0, -1460f, -1460f, 0f);
-                    session.State.SpawnChassisDrop(-1460f, -1460f, spec);
-                    Assert.True(session.TrySwapNearbyChassis(0), $"Failed to swap into {cid}");
-                }
+                    int passed = 0;
+                    int eligible = 0;
 
-                int passed = 0;
-                int eligible = 0;
-
-                foreach (var r in sample)
-                {
-                    float cosR = MathF.Cos(r.YawRad);
-                    float sinR = MathF.Sin(r.YawRad);
-                    float ax = r.X - r.HalfLen * cosR;
-                    float az = r.Z - r.HalfLen * sinR;
-                    float bx = r.X + r.HalfLen * cosR;
-                    float bz = r.Z + r.HalfLen * sinR;
-
-                    if (!GroundTraversal.IsStepPassable(state, ax, az, bx, bz, mob))
+                    foreach (var r in sample)
                     {
-                        continue;
+                        float cosR = MathF.Cos(r.YawRad);
+                        float sinR = MathF.Sin(r.YawRad);
+                        float ax = r.X - r.HalfLen * cosR;
+                        float az = r.Z - r.HalfLen * sinR;
+                        float bx = r.X + r.HalfLen * cosR;
+                        float bz = r.Z + r.HalfLen * sinR;
+
+                        if (!GroundTraversal.IsStepPassable(state, ax, az, bx, bz, mob))
+                        {
+                            continue;
+                        }
+
+                        if (session is null || !session.State.Contenders[0].IsGroundedActive || session.State.Time > 90f)
+                        {
+                            session?.Dispose();
+                            session = CreateTestPlayerSession(spec);
+                        }
+
+                        eligible++;
+                        bool ab = DriveRampSegmentOnSession(session, ax, az, bx, bz, out string abInfo);
+                        if (!session.State.Contenders[0].IsGroundedActive || session.State.Time > 90f)
+                        {
+                            session.Dispose();
+                            session = CreateTestPlayerSession(spec);
+                        }
+                        bool ba = DriveRampSegmentOnSession(session, bx, bz, ax, az, out string baInfo);
+                        if (ab && ba) passed++;
+                        else
+                        {
+                            int nearProps = state.SionMap.Props.Props.Count(pr => MathF.Abs(pr.X - r.X) <= r.HalfLen + 4f && MathF.Abs(pr.Z - r.Z) <= r.HalfLen + 4f);
+                            int nearTrees = state.SionMap.Trees.Trees.Count(tr => MathF.Abs(tr.X - r.X) <= r.HalfLen + 4f && MathF.Abs(tr.Z - r.Z) <= r.HalfLen + 4f);
+                            _output.WriteLine($"  FAIL [{cid}] {r.Kind} ({r.X:F1},{r.Z:F1}) halfLen={r.HalfLen:F1} halfWidth={r.HalfWidth:F1} hA={state.Terrain.SampleHeight(ax,az):F2} hB={state.Terrain.SampleHeight(bx,bz):F2} props={nearProps} trees={nearTrees} AB={ab}({abInfo}) BA={ba}({baInfo}) [{r.Reason}]");
+                        }
                     }
-                    eligible++;
-                    bool ab = DriveRampSegmentOnSession(session, ax, az, bx, bz, out string abInfo);
-                    bool ba = DriveRampSegmentOnSession(session, bx, bz, ax, az, out string baInfo);
-                    if (ab && ba) passed++;
-                    else
+
+                    double pct = eligible > 0 ? 100.0 * passed / eligible : 0.0;
+                    _output.WriteLine($"Crossings_PlayerDrivable [{cid}/{mob}]: {passed}/{eligible} ({pct:F1}%) drove both up & down");
+                    if (eligible < 10 || pct < 90.0)
                     {
-                        int nearProps = state.SionMap.Props.Props.Count(pr => MathF.Abs(pr.X - r.X) <= r.HalfLen + 4f && MathF.Abs(pr.Z - r.Z) <= r.HalfLen + 4f);
-                        int nearTrees = state.SionMap.Trees.Trees.Count(tr => MathF.Abs(tr.X - r.X) <= r.HalfLen + 4f && MathF.Abs(tr.Z - r.Z) <= r.HalfLen + 4f);
-                        _output.WriteLine($"  FAIL [{cid}] {r.Kind} ({r.X:F1},{r.Z:F1}) halfLen={r.HalfLen:F1} halfWidth={r.HalfWidth:F1} hA={state.Terrain.SampleHeight(ax,az):F2} hB={state.Terrain.SampleHeight(bx,bz):F2} props={nearProps} trees={nearTrees} AB={ab}({abInfo}) BA={ba}({baInfo}) [{r.Reason}]");
+                        failures.Add($"[{cid}/{mob}] {passed}/{eligible} ({pct:F1}%)");
                     }
                 }
-
-                double pct = eligible > 0 ? 100.0 * passed / eligible : 0.0;
-                _output.WriteLine($"Crossings_PlayerDrivable [{cid}/{mob}]: {passed}/{eligible} ({pct:F1}%) drove both up & down");
-                if (eligible < 10 || pct < 90.0)
+                finally
                 {
-                    failures.Add($"[{cid}/{mob}] {passed}/{eligible} ({pct:F1}%)");
+                    session?.Dispose();
                 }
             }
             Assert.True(failures.Count == 0, "Failed classes: " + string.Join(", ", failures));
@@ -366,6 +505,22 @@ namespace RustToDust.Tests
 
             Assert.Equal(json1, json2);
             Assert.Equal(committed, json1);
+        }
+
+        private static ArenaSession CreateTestPlayerSession(ChassisSpec spec)
+        {
+            var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true, enableCameraDrones: false);
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(i, -1480f + i * 12f, -1480f);
+            }
+            if (session.State.Contenders[0].Grid.Spec.Id != spec.Id)
+            {
+                session.SetContenderPose(0, -1460f, -1460f, 0f);
+                session.State.SpawnChassisDrop(-1460f, -1460f, spec);
+                Assert.True(session.TrySwapNearbyChassis(0), $"Failed to swap into {spec.Id}");
+            }
+            return session;
         }
 
         private static bool DriveRampSegmentOnSession(ArenaSession s, float sx, float sz, float tx, float tz, out string info)
