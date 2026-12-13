@@ -83,53 +83,105 @@ namespace RustToDust.Tests
             var city = state.SionCity!;
             state.Nav.Refresh(state, int.MaxValue);
 
-            // 1. Find a constructive building with a FramedWindowUnit and fire small-arms damage (< MinBreachRawDamage)
+            // 1. Find a constructive building with a FramedWindowUnit and an upper-story WallCell (CellV >= 1)
+            var catalog = city.Catalog;
             ushort targetBldgId = ushort.MaxValue;
-            Vector3 hitPos = default;
+            byte targetZoneIdx = 0;
+            byte targetSegIdx = 0;
+            WallBaySegment targetSeg = default;
+            WindowApertureSpec winSpec = default;
+            short cellU = 0, cellV = 0;
+            bool foundWin = false;
             WallCellKey upperWallKey = default;
             bool foundUpperWall = false;
 
-            foreach (var b in city.Catalog.Buildings)
+            for (int bi = 0; bi < catalog.Buildings.Count && (!foundWin || !foundUpperWall); bi++)
             {
-                var topo = city.Catalog.GetConstructiveTopology(b.BuildingId);
-                if (!topo.IsValid) continue;
-                var zones = city.Catalog.GetZonesForBuilding(b.BuildingId);
-                for (int zi = 0; zi < zones.Length; zi++)
+                var b = catalog.Buildings[bi];
+                var zones = catalog.GetZonesForBuilding(b.BuildingId);
+                var topo = catalog.GetConstructiveTopology(b.BuildingId);
+                for (int zi = 0; zi < zones.Length && (!foundWin || !foundUpperWall); zi++)
                 {
-                    var segs = topo.GetZoneWallSegments((byte)zi);
-                    for (int si = 0; si < segs.Length; si++)
+                    if (zones[zi].Kind != CgaZoneKind.WallBay ||
+                        !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zones[zi]))
                     {
-                        ref readonly var seg = ref segs[si];
-                        if (seg.FramedWindowSpanCount > 0 && targetBldgId == ushort.MaxValue)
+                        continue;
+                    }
+                    if (!catalog.TryGetConstructiveZoneData(b.BuildingId, zi, out var zData))
+                    {
+                        continue;
+                    }
+                    for (int si = 0; si < zData.Segments.Length && (!foundWin || !foundUpperWall); si++)
+                    {
+                        var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
+                        ref readonly var candSeg = ref zData.Segments[si];
+                        bool hasOvr = topo.TryGetWinOverride((byte)zi, (byte)si, out var ovr);
+                        float segVisYBot = catalog.GetSegmentVisYBot(in candSeg, state.Terrain);
+                        var grid = SegmentCellGrid.ForSegment(in candSeg, in prof, hasOvr, segVisYBot);
+                        grid.GetCellRange(in candSeg, out short minCu, out short maxCu, out short minCv, out short maxCv);
+
+                        if (!foundUpperWall && maxCv >= 1)
                         {
-                            targetBldgId = b.BuildingId;
-                            hitPos = seg.Center + seg.N_Out * 0.1f;
-                        }
-                        if (!foundUpperWall && seg.CellCountV >= 2)
-                        {
-                            upperWallKey = new WallCellKey(b.BuildingId, (byte)zi, (byte)si, 0, 1, (byte)ConstructiveMemberKind.WallCell);
+                            upperWallKey = new WallCellKey(b.BuildingId, (byte)zi, (byte)si, minCu, 1, (byte)ConstructiveMemberKind.WallCell);
                             foundUpperWall = true;
+                        }
+
+                        if (!foundWin && prof.ProcWinCols > 0 && grid.IsProcWindowAligned)
+                        {
+                            for (short cv = minCv; cv <= maxCv && !foundWin; cv++)
+                            {
+                                for (short cu = minCu; cu <= maxCu && !foundWin; cu++)
+                                {
+                                    if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
+                                        in candSeg, in prof, hasOvr, in ovr, in grid, cu, cv, out var ws, segVisYBot - 0.75f, segVisYBot))
+                                    {
+                                        float wMidU = 0.5f * (ws.U0 + ws.U1);
+                                        float wMidY = 0.5f * (ws.Y0 + ws.Y1);
+                                        Vector3 wOutChk = candSeg.LocalToWorld(wMidU, wMidY, +1.0f);
+                                        if (state.Terrain.SampleHeight(wOutChk.X, wOutChk.Z) > wMidY - 0.35f)
+                                        {
+                                            continue;
+                                        }
+                                        targetBldgId = b.BuildingId;
+                                        targetZoneIdx = (byte)zi;
+                                        targetSegIdx = (byte)si;
+                                        targetSeg = candSeg;
+                                        winSpec = ws;
+                                        cellU = cu;
+                                        cellV = cv;
+                                        foundWin = true;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                if (targetBldgId != ushort.MaxValue && foundUpperWall)
-                {
-                    break;
-                }
             }
 
-            Assert.True(targetBldgId != ushort.MaxValue, "Expected a Sion constructive building with a window unit");
+            Assert.True(foundWin, "Expected a Sion constructive building with a FramedWindowUnit");
             Assert.True(foundUpperWall, "Expected a Sion constructive wall with CellV >= 1");
+
+            var hitTopo = catalog.GetConstructiveTopology(targetBldgId);
+            Assert.True(catalog.TryGetConstructiveZoneData(targetBldgId, targetZoneIdx, out var hitZData));
+            var hitProf = catalog.ConstructiveProfiles[hitZData.ProfileIndices[targetSegIdx]];
+            bool hitHasOvr = hitTopo.TryGetWinOverride(targetZoneIdx, targetSegIdx, out _);
+            float hitVisYBot = catalog.GetSegmentVisYBot(in targetSeg, state.Terrain);
+            var hitGrid = SegmentCellGrid.ForSegment(in targetSeg, in hitProf, hitHasOvr, hitVisYBot);
+            Span<ConstructiveLocalBox> wBoxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
+            ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(in targetSeg, in winSpec, in hitGrid, cellU, cellV, wBoxes);
+            float glassMidU = 0.5f * (wBoxes[38].U0 + wBoxes[43].U1);
+            float glassMidY = 0.5f * (wBoxes[38].Y0 + wBoxes[43].Y1);
+            Vector3 hitPos = targetSeg.LocalToWorld(glassMidU, glassMidY, -0.18f);
 
             int occVer0 = state.Occupancy.Version;
             int navVer0 = state.Nav.Version;
             int colVer0 = city.ColVersion;
 
-            // Small-arms glass shatter (25 dmg < 60 breach threshold)
+            // Small-arms glass shatter (18 dmg < 60 breach threshold)
             var fractures = new List<BuildingFractureEvent>(4);
             var rubble = new List<TerrainStampEvent>(4);
             var breaches = new List<WallBreachEvent>(4);
-            city.ApplyBlastDamage(hitPos, radius: 1.8f, rawDamage: 25f, fractures, rubble, breaches, state.Terrain);
+            city.ApplyBlastDamage(hitPos, splashRadius: 1.2f, rawDamage: 18f, fractures, rubble, breaches, state.Terrain);
 
             // Upper-story wall chip (CellV = 1)
             Assert.True(city.ApplyWallCellMissingMask(upperWallKey, 1UL, 0UL));
