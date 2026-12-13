@@ -278,17 +278,6 @@ namespace RustToDust.ArenaBots.Common
             float dz = drop.Z - obs.Self.Position.Z;
             float dist = MathF.Sqrt(dx * dx + dz * dz);
 
-            // Ring shrink ETA safety check
-            float maxSpeed = MathF.Max(14f, obs.Self.Chassis.MaxSpeed);
-            float travelTime = dist / maxSpeed;
-            float projectedSafeR = MathF.Max(25f, obs.Match.SafeRingRadius - obs.Match.SafeRingShrinkRateMps * travelTime - ringBufferM);
-            float dropRingDx = drop.X - obs.Match.SafeRingCenterX;
-            float dropRingDz = drop.Z - obs.Match.SafeRingCenterZ;
-            if (dropRingDx * dropRingDx + dropRingDz * dropRingDz > projectedSafeR * projectedSafeR)
-            {
-                return 0f;
-            }
-
             // Avoid suicidal drops surrounded closely by enemies at low durability
             float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
             float selfDurability = 0.60f * selfHpRatio + 0.40f * obs.Self.TotalArmorRatio;
@@ -319,6 +308,7 @@ namespace RustToDust.ArenaBots.Common
 
             float contestedMult = drop.IsContested ? 1.25f : 1.0f;
 
+            float rawUtility = 0f;
             if (drop.RepairKind != FieldRepairKind.None)
             {
                 float missing = 1f - selfDurability;
@@ -332,56 +322,71 @@ namespace RustToDust.ArenaBots.Common
                     {
                         return 0f;
                     }
-                    return Math.Clamp(missing * 2.3f, 0.25f, 1.90f) * contestedMult;
+                    rawUtility = Math.Clamp(missing * 2.3f, 0.25f, 1.90f) * contestedMult;
                 }
-                return Math.Clamp(missing * 3.2f + (obs.Self.MaxThermalRatio > 0.72f ? 0.35f : 0f), 0.50f, 2.75f) * contestedMult;
-            }
-
-            bool isStarterOrUnderarmed = string.Equals(obs.Self.Chassis.Id, "jackal", StringComparison.OrdinalIgnoreCase) ||
-                                         CountOperationalWeapons(obs.Mounted) < 2;
-
-            if (drop.Chassis is not null)
-            {
-                int currentScore = Catalog.GetChassisUpgradeScore(obs.Self.Chassis);
-                int delta = drop.ChassisUpgradeScore - currentScore;
-                if (delta <= 0)
+                else
                 {
-                    return 0f;
+                    rawUtility = Math.Clamp(missing * 3.2f + (obs.Self.MaxThermalRatio > 0.72f ? 0.35f : 0f), 0.50f, 2.75f) * contestedMult;
                 }
-                float urgencyBoost = isStarterOrUnderarmed ? 1.35f : 1.0f;
-                return Math.Clamp((0.45f + delta * 0.14f) * chassisUpgradeWeight * urgencyBoost, 0.1f, 2.8f) * contestedMult;
             }
-
-            if (drop.Module is not null)
+            else
             {
-                var hps = obs.Self.Chassis.Hardpoints;
-                float bestGain = 0f;
-                float candScore = ScoreModule(drop.Module, preference);
-                for (int h = 0; h < hps.Length; h++)
+                bool isStarterOrUnderarmed = string.Equals(obs.Self.Chassis.Id, "jackal", StringComparison.OrdinalIgnoreCase) ||
+                                             CountOperationalWeapons(obs.Mounted) < 2;
+
+                if (drop.Chassis is not null)
                 {
-                    var hp = hps[h];
-                    if (!ChassisGrid.CanFit(hp, drop.Module))
+                    int currentScore = Catalog.GetChassisUpgradeScore(obs.Self.Chassis);
+                    int delta = drop.ChassisUpgradeScore - currentScore;
+                    if (delta <= 0)
                     {
-                        continue;
+                        return 0f;
                     }
-                    var mounted = FindMountedSpec(obs.Mounted, hp.Id);
-                    if (mounted is null)
-                    {
-                        bestGain = MathF.Max(bestGain, 0.85f + Math.Clamp(candScore * 0.005f, 0f, 0.5f));
-                    }
-                    else if (MatchRules.IsBetterModule(drop.Module, mounted))
-                    {
-                        float diff = MathF.Max(4f, candScore - ScoreModule(mounted, preference));
-                        bestGain = MathF.Max(bestGain, Math.Clamp(0.35f + diff * 0.008f, 0.2f, 1.1f));
-                    }
+                    float urgencyBoost = isStarterOrUnderarmed ? 1.35f : 1.0f;
+                    rawUtility = Math.Clamp((0.45f + delta * 0.14f) * chassisUpgradeWeight * urgencyBoost, 0.1f, 2.8f) * contestedMult;
                 }
-                float baseGain = isStarterOrUnderarmed && bestGain > 0f
-                    ? Math.Clamp(bestGain * 1.25f, 0f, 1.6f)
-                    : bestGain;
-                return baseGain * contestedMult;
+                else if (drop.Module is not null)
+                {
+                    var hps = obs.Self.Chassis.Hardpoints;
+                    float bestGain = 0f;
+                    float candScore = ScoreModule(drop.Module, preference);
+                    for (int h = 0; h < hps.Length; h++)
+                    {
+                        var hp = hps[h];
+                        if (!ChassisGrid.CanFit(hp, drop.Module))
+                        {
+                            continue;
+                        }
+                        var mounted = FindMountedSpec(obs.Mounted, hp.Id);
+                        if (mounted is null)
+                        {
+                            bestGain = MathF.Max(bestGain, 0.85f + Math.Clamp(candScore * 0.005f, 0f, 0.5f));
+                        }
+                        else if (MatchRules.IsBetterModule(drop.Module, mounted))
+                        {
+                            float diff = MathF.Max(4f, candScore - ScoreModule(mounted, preference));
+                            bestGain = MathF.Max(bestGain, Math.Clamp(0.35f + diff * 0.008f, 0.2f, 1.1f));
+                        }
+                    }
+                    float baseGain = isStarterOrUnderarmed && bestGain > 0f
+                        ? Math.Clamp(bestGain * 1.25f, 0f, 1.6f)
+                        : bestGain;
+                    rawUtility = baseGain * contestedMult;
+                }
             }
 
-            return 0f;
+            if (rawUtility <= 0f)
+            {
+                return 0f;
+            }
+
+            return RingRisk.DiscountDropUtility(
+                in obs,
+                drop.X,
+                drop.Z,
+                rawUtility,
+                drop.Chassis is not null,
+                drop.RepairKind == FieldRepairKind.InstantCoreKit);
         }
 
         /// <summary>

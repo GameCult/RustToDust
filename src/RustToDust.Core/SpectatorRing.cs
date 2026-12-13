@@ -235,16 +235,24 @@ namespace RustToDust.Core
             (SafeCenterX, SafeCenterZ) = CenterAtRadius(SafeRadius);
         }
 
-        public (float X, float Z) CenterAtRadius(float radius)
+        public (float X, float Z) CenterAtRadius(float radius) =>
+            InterpolateCenter(radius, StartRadius, EndRadius, FinalCenterX, FinalCenterZ);
+
+        public static (float X, float Z) InterpolateCenter(
+            float radius,
+            float startRadius,
+            float endRadius,
+            float finalCenterX,
+            float finalCenterZ)
         {
-            float span = StartRadius - EndRadius;
+            float span = startRadius - endRadius;
             if (span <= 1e-4f)
             {
-                return (FinalCenterX, FinalCenterZ);
+                return (finalCenterX, finalCenterZ);
             }
-            float s = Math.Clamp((radius - EndRadius) / span, 0f, 1f);
+            float s = Math.Clamp((radius - endRadius) / span, 0f, 1f);
             float k = 1f - s;
-            return (FinalCenterX * k, FinalCenterZ * k);
+            return (finalCenterX * k, finalCenterZ * k);
         }
 
         public float SignedOutsideDistance(float x, float z)

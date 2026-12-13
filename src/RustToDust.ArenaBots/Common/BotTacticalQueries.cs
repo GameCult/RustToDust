@@ -559,7 +559,6 @@ namespace RustToDust.ArenaBots.Common
             float bestChassisScore = 0f;
             float bestModuleScore = 0f;
             float bestRepairScore = 0f;
-            float safeLimitSq = safeLimit * safeLimit;
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
             float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
@@ -580,13 +579,6 @@ namespace RustToDust.ArenaBots.Common
                 float distSq = dx * dx + dz * dz;
                 bool contestedOverride = drop.IsContested && selfDurability >= 0.65f;
                 if (!contestedOverride && distSq > maxSearchDistSq)
-                {
-                    continue;
-                }
-
-                float rdx = drop.X - obs.Match.SafeRingCenterX;
-                float rdz = drop.Z - obs.Match.SafeRingCenterZ;
-                if (rdx * rdx + rdz * rdz > safeLimitSq)
                 {
                     continue;
                 }
@@ -652,9 +644,13 @@ namespace RustToDust.ArenaBots.Common
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
 
-            if (obs.GunfirePings.Length > 0)
+            for (int i = 0; i < obs.GunfirePings.Length; i++)
             {
-                var p = obs.GunfirePings[0];
+                var p = obs.GunfirePings[i];
+                if (RingRisk.LeavesFutureSafeDisk(in obs, p.X, p.Z))
+                {
+                    continue;
+                }
                 contactX = p.X;
                 contactZ = p.Z;
                 dist = MathF.Sqrt((p.X - selfX) * (p.X - selfX) + (p.Z - selfZ) * (p.Z - selfZ));
@@ -667,6 +663,10 @@ namespace RustToDust.ArenaBots.Common
             {
                 ref readonly var ghost = ref obs.RadarGhosts[g];
                 if (ghost.IsSpectator || ghost.LastSeenAge > 6.0f)
+                {
+                    continue;
+                }
+                if (RingRisk.LeavesFutureSafeDisk(in obs, ghost.LastSeenX, ghost.LastSeenZ))
                 {
                     continue;
                 }
@@ -2013,6 +2013,27 @@ namespace RustToDust.ArenaBots.Common
                 return (goalX, goalZ, false);
             }
 
+            float routeX = goalX;
+            float routeZ = goalZ;
+            float navWpX = goalX;
+            float navWpZ = goalZ;
+            bool hasNavWp = !obs.Self.Chassis.IsVtol &&
+                            obs.World.TryGetRouteWaypoint(goalX, goalZ, out navWpX, out navWpZ);
+            if (hasNavWp)
+            {
+                float nDx = navWpX - selfX;
+                float nDz = navWpZ - selfZ;
+                float nDist = MathF.Sqrt(nDx * nDx + nDz * nDz);
+                if (nDist >= 1.5f)
+                {
+                    routeX = navWpX;
+                    routeZ = navWpZ;
+                    toGoalX = nDx;
+                    toGoalZ = nDz;
+                    distToGoal = nDist;
+                }
+            }
+
             float dirGoalX = toGoalX / distToGoal;
             float dirGoalZ = toGoalZ / distToGoal;
             float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 0.75f;
@@ -2101,10 +2122,12 @@ namespace RustToDust.ArenaBots.Common
             }
 
             float step = MathF.Min(MathF.Max(8f, lookaheadM), distToGoal);
-            ReadOnlySpan<float> headingOffsets = stackalloc float[] { 0f, 0.52f, -0.52f, 1.05f, -1.05f };
+            ReadOnlySpan<float> headingOffsets = hasNavWp
+                ? stackalloc float[] { 0f, 0.35f, -0.35f }
+                : stackalloc float[] { 0f, 0.52f, -0.52f, 1.05f, -1.05f };
 
-            float bestX = goalX;
-            float bestZ = goalZ;
+            float bestX = routeX;
+            float bestZ = routeZ;
             bool bestExposed = false;
             float bestScore = float.NegativeInfinity;
             bool foundAny = false;
@@ -2183,106 +2206,9 @@ namespace RustToDust.ArenaBots.Common
 
             if (!foundAny)
             {
-                return (goalX, goalZ, false);
+                return (routeX, routeZ, false);
             }
             return (bestX, bestZ, bestExposed);
-        }
-
-        /// <summary>
-        /// Unblocked street/corner approach toward an occluded offender for awakened spectators:
-        /// prefers forward progress and gaining line of sight instead of hiding behind cover.
-        /// </summary>
-        public static (float WaypointX, float WaypointZ) SelectHunterApproachWaypoint(
-            in BotObservation obs,
-            float goalX,
-            float goalZ,
-            float lookaheadM = 32f)
-        {
-            float selfX = obs.Self.Position.X;
-            float selfZ = obs.Self.Position.Z;
-            float toGoalX = goalX - selfX;
-            float toGoalZ = goalZ - selfZ;
-            float distToGoal = MathF.Sqrt(toGoalX * toGoalX + toGoalZ * toGoalZ);
-            if (distToGoal < 2.0f)
-            {
-                return (goalX, goalZ);
-            }
-
-            float dirGoalX = toGoalX / distToGoal;
-            float dirGoalZ = toGoalZ / distToGoal;
-            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 0.9f;
-            float safeLimit = ResolveAllowedRingLimit(in obs, ringMarginBuffer: 12f);
-            float safeLimitSq = safeLimit * safeLimit;
-            float eyeOffset = Math.Clamp(
-                MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis) - obs.World.SampleTerrainHeight(selfX, selfZ),
-                1.6f,
-                6.0f);
-            float goalEyeY = obs.World.SampleTerrainHeight(goalX, goalZ) + 2.4f;
-
-            float step = MathF.Min(MathF.Max(10f, lookaheadM), distToGoal);
-            ReadOnlySpan<float> headingOffsets = stackalloc float[]
-            {
-                0f, 0.38f, -0.38f, 0.78f, -0.78f, 1.18f, -1.18f, 1.57f, -1.57f, 2.05f, -2.05f
-            };
-
-            float bestX = goalX;
-            float bestZ = goalZ;
-            float bestScore = float.NegativeInfinity;
-            bool foundAny = false;
-            int losProbes = 0;
-
-            float minNy = obs.Self.Chassis.Mobility == MobilityKind.Walker ? 0.64f : 0.72f;
-            for (int i = 0; i < headingOffsets.Length; i++)
-            {
-                float c = MathF.Cos(headingOffsets[i]);
-                float s = MathF.Sin(headingOffsets[i]);
-                float candDirX = dirGoalX * c - dirGoalZ * s;
-                float candDirZ = dirGoalX * s + dirGoalZ * c;
-
-                float wx = selfX + candDirX * step;
-                float wz = selfZ + candDirZ * step;
-                bool valid = TryEvaluateCoverCandidate(
-                    in obs, wx, wz, pad, safeLimitSq, eyeOffset, minNy: minNy,
-                    out _, out _, out float eyeY, out _) &&
-                    !obs.World.IsPointBlocked(selfX + candDirX * (step * 0.5f), selfZ + candDirZ * (step * 0.5f), pad * 0.75f);
-
-                if (!valid && step > 14f)
-                {
-                    float shortStep = step * 0.55f;
-                    wx = selfX + candDirX * shortStep;
-                    wz = selfZ + candDirZ * shortStep;
-                    valid = TryEvaluateCoverCandidate(
-                        in obs, wx, wz, pad, safeLimitSq, eyeOffset, minNy: minNy,
-                        out _, out _, out eyeY, out _) &&
-                        !obs.World.IsPointBlocked(selfX + candDirX * (shortStep * 0.5f), selfZ + candDirZ * (shortStep * 0.5f), pad * 0.75f);
-                }
-
-                if (!valid)
-                {
-                    continue;
-                }
-
-                float progress = (candDirX * dirGoalX + candDirZ * dirGoalZ) * 3.0f;
-                float score = progress;
-                if (distToGoal < 240f && losProbes < 6)
-                {
-                    losProbes++;
-                    if (obs.World.HasLineOfSight(wx, eyeY, wz, goalX, goalEyeY, goalZ))
-                    {
-                        score += 3.5f;
-                    }
-                }
-
-                if (score > bestScore)
-                {
-                    bestScore = score;
-                    bestX = wx;
-                    bestZ = wz;
-                    foundAny = true;
-                }
-            }
-
-            return foundAny ? (bestX, bestZ) : (goalX, goalZ);
         }
 
         private struct OverwatchCandidate

@@ -33,6 +33,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public float MaxWeaponRange;
         public float SelectedWeaponRange;
         public float RingMargin;
+        public float EscapeUrgency;
         public float SafeRingCenterX;
         public float SafeRingCenterZ;
         public float SafeLimit;
@@ -77,6 +78,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public bool SpectatorCanFire;
 
         public bool HasDrop;
+        public bool HasChassisDrop;
         public BotVisibleDrop Drop;
         public float DropDist;
 
@@ -104,6 +106,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         // Outputs written by leaf BtAction nodes
         public float GoalX;
         public float GoalZ;
+        public bool GoalIsRing;
         public bool WantFire;
         public bool SlowApproach;
         public int? ChasedDropId;
@@ -395,7 +398,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 aimX,
                 aimZ,
                 _bb.ChasedDropId,
-                _bb.SlowApproach);
+                _bb.SlowApproach,
+                ringGoal: _bb.GoalIsRing);
 
             return new BotDecision(
                 Throttle: steerOut.Throttle,
@@ -434,6 +438,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             _bb.MaxWeaponRange = BotBallistics.ComputeEffectiveMaxWeaponRange(obs.Mounted);
             _bb.SelectedWeaponRange = _bb.MaxWeaponRange;
             _bb.RingMargin = BotTacticalQueries.ComputeRingSafetyMargin(in obs);
+            _bb.EscapeUrgency = RingRisk.ComputeEscapeUrgency(in obs, _bb.RingMargin, _config.RingEscapeMarginM);
             _bb.SafeRingCenterX = obs.Match.SafeRingCenterX;
             _bb.SafeRingCenterZ = obs.Match.SafeRingCenterZ;
             _bb.SafeLimit = MathF.Max(30f, obs.Match.SafeRingRadius - _config.RingEscapeMarginM);
@@ -461,6 +466,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             // Reset per-tick outputs
             _bb.GoalX = _bb.SafeRingCenterX;
             _bb.GoalZ = _bb.SafeRingCenterZ;
+            _bb.GoalIsRing = false;
             _bb.WantFire = false;
             _bb.SlowApproach = false;
             _bb.ChasedDropId = null;
@@ -532,6 +538,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                         foe,
                         flankRange,
                         _bb.StrafeSign);
+                    RingRisk.ClampDriftGoal(in obs, ref _bb.FlankX, ref _bb.FlankZ);
                 }
                 else
                 {
@@ -581,6 +588,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                         _bb.CombatGoalZ = blendZ;
                     }
                 }
+                RingRisk.ClampDriftGoal(in obs, ref _bb.CombatGoalX, ref _bb.CombatGoalZ);
 
                 // Multi-ring Sion urban cover / corner-peek (cached 0.25s)
                 bool needCover = _bb.SelfCoreHpRatio <= _config.CoverBreakHpRatio || _bb.AllWeaponsHot || _bb.CoverBreakTimer > 0f;
@@ -601,6 +609,10 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                                 out _bb.CoverX,
                                 out _bb.CoverZ,
                                 _config.RingEscapeMarginM);
+                            if (_bb.HasCoverPoint)
+                            {
+                                RingRisk.ClampDriftGoal(in obs, ref _bb.CoverX, ref _bb.CoverZ);
+                            }
                             _bb.HasPeekPoint = false;
                         }
                         else
@@ -611,6 +623,10 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                                 out _bb.PeekX,
                                 out _bb.PeekZ,
                                 _config.RingEscapeMarginM);
+                            if (_bb.HasPeekPoint)
+                            {
+                                RingRisk.ClampDriftGoal(in obs, ref _bb.PeekX, ref _bb.PeekZ);
+                            }
                             _bb.HasCoverPoint = false;
                         }
                     }
@@ -672,11 +688,13 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 out float repairDist);
 
             _bb.HasDrop = false;
+            _bb.HasChassisDrop = false;
             float chassisScore = bestChassis.HasValue ? chassisUtil / (chassisDist + 25f) : -1f;
             float moduleScore = bestModule.HasValue ? moduleUtil / (moduleDist + 25f) : -1f;
             if (bestChassis.HasValue && chassisScore >= moduleScore)
             {
                 _bb.HasDrop = true;
+                _bb.HasChassisDrop = true;
                 _bb.Drop = bestChassis.Value;
                 _bb.DropDist = chassisDist;
             }
@@ -700,11 +718,19 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
 
             // Contact lead & squad cohesion
             _bb.HasContact = BotTacticalQueries.FindBestContact(in obs, out _bb.ContactX, out _bb.ContactZ, out _);
+            if (_bb.HasContact)
+            {
+                RingRisk.ClampDriftGoal(in obs, ref _bb.ContactX, ref _bb.ContactZ);
+            }
             _bb.HasSquadAnchor = BotTacticalQueries.TryComputeSquadCohesionGoal(
                 in obs,
                 65f,
                 out _bb.SquadAnchorX,
                 out _bb.SquadAnchorZ);
+            if (_bb.HasSquadAnchor)
+            {
+                RingRisk.ClampDriftGoal(in obs, ref _bb.SquadAnchorX, ref _bb.SquadAnchorZ);
+            }
 
             // Obstacle-safe patrol sweep
             float maxR = _bb.SafeLimit * _config.PatrolSweepRadiusRatio;
@@ -725,16 +751,22 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     break;
                 }
             }
+            RingRisk.ClampDriftGoal(in obs, ref _bb.PatrolGoalX, ref _bb.PatrolGoalZ);
         }
 
         private BtNode BuildTree(BehaviorTreeStrategyConfig cfg)
         {
             var ringEscape = new BtSequence(
-                new BtCondition(bb => bb.RingMargin < cfg.RingEscapeMarginM),
+                new BtCondition(bb =>
+                    bb.EscapeUrgency > 0f &&
+                    (bb.EscapeUrgency >= 1.10f ||
+                     (!bb.HasChassisDrop &&
+                      !(bb.HasRepairDrop && bb.RepairDrop.RepairKind == FieldRepairKind.InstantCoreKit && bb.SelfDurability < 0.72f)))),
                 new BtAction(bb =>
                 {
                     bb.GoalX = bb.SafeRingCenterX;
                     bb.GoalZ = bb.SafeRingCenterZ;
+                    bb.GoalIsRing = true;
                     bb.WantFire = CanSnapFire(bb, cfg);
                     return BtStatus.Success;
                 }));

@@ -1102,6 +1102,18 @@ namespace RustToDust.Tests
             }
             public bool IsPointBlocked(float x, float z, float padding = 0f) =>
                 MathF.Abs(x) >= 768f - padding || MathF.Abs(z) >= 768f - padding;
+            public bool TryGetRouteWaypoint(float goalX, float goalZ, out float wpX, out float wpZ)
+            {
+                wpX = goalX;
+                wpZ = goalZ;
+                return false;
+            }
+            public bool TryGetRingWaypoint(out float wpX, out float wpZ)
+            {
+                wpX = 0f;
+                wpZ = 0f;
+                return false;
+            }
         }
 
         [Fact]
@@ -1280,9 +1292,12 @@ namespace RustToDust.Tests
             // Note: Sion seeds where contenders sit behind 100m+ concave building walls require cut-33b NavField routing.
             (ArenaMapKind Map, int Seed, float OffsetM, bool Occ, PromotedPresetSpec[]? Squad, string Label)[] cases =
             {
+                (ArenaMapKind.Desert, 2001, 150f, false, null, "Desert_PerfectAim_150m"),
                 (ArenaMapKind.Desert, 2001, 150f, false, squadPresets, "Desert_Promoted_150m"),
                 (ArenaMapKind.Desert, 2004, 300f, false, squadPresets, "Desert_Promoted_300m"),
                 (ArenaMapKind.Sion, 2002, 150f, false, null, "Sion_PerfectAim_Open_150m"),
+                (ArenaMapKind.Sion, 2004, 150f, false, null, "Sion_PerfectAim_Open_150m"),
+                (ArenaMapKind.Sion, 2001, 150f, true, squadPresets, "Sion_Promoted_Occ_150m"),
                 (ArenaMapKind.Sion, 2002, 150f, true, squadPresets, "Sion_Promoted_Occ_150m"),
                 (ArenaMapKind.Sion, 2001, 300f, true, squadPresets, "Sion_Promoted_Occ_300m"),
                 (ArenaMapKind.Sion, 2003, 300f, true, squadPresets, "Sion_Promoted_Occ_300m")
