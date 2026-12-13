@@ -711,13 +711,29 @@ namespace RustToDust.Core
 
         public float SampleHeight(float x, float z)
         {
+            return SampleHeightWithOptionalExtraRamp(x, z, hasExtra: false, default, default);
+        }
+
+        public float SampleHeightWithAdditionalRamp(float x, float z, in TerrainBrush extraRamp)
+        {
+            var precomp = BrushPrecomp.From(in extraRamp);
+            return SampleHeightWithOptionalExtraRamp(x, z, hasExtra: true, in extraRamp, in precomp);
+        }
+
+        private float SampleHeightWithOptionalExtraRamp(
+            float x,
+            float z,
+            bool hasExtra,
+            in TerrainBrush extraRamp,
+            in BrushPrecomp extraPrecomp)
+        {
             float half = MapHalfExtent;
             float cx = Math.Clamp(x, -half, half);
             float cz = Math.Clamp(z, -half, half);
 
             float h = SampleBaseHeight(cx, cz);
 
-            if (_brushes.Count > 0)
+            if (_brushes.Count > 0 || hasExtra)
             {
                 WorldToAccelCell(cx, cz, out int acx, out int acz);
                 var indices = _cellBrushIndices[acz * AccelGridCount + acx];
@@ -758,6 +774,13 @@ namespace RustToDust.Core
                     {
                         h += dh;
                     }
+                }
+                if (hasExtra && extraRamp.Kind == TerrainBrushKind.Ramp)
+                {
+                    EvaluateRampFast(in extraRamp, in extraPrecomp, cx, cz, h, out float etdh, out float etw);
+                    trackDhAccum += etdh;
+                    trackGeomWAccum += etw;
+                    if (etw > trackMaxGeomW) trackMaxGeomW = etw;
                 }
                 if (trackGeomWAccum > 1e-5f)
                 {

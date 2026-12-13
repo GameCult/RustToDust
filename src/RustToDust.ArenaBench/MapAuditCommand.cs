@@ -478,7 +478,7 @@ namespace RustToDust.ArenaBench
             return report;
         }
 
-        private static bool[] BuildPavedRoadMask1m(MatchState state, float half, int gridRes)
+        internal static bool[] BuildPavedRoadMask1m(MatchState state, float half, int gridRes)
         {
             var mask = new bool[gridRes * gridRes];
             var streets = state.SionMap?.Streets;
@@ -621,7 +621,7 @@ namespace RustToDust.ArenaBench
             return mask;
         }
 
-        private static List<MapAuditRoadBuildingOverlap> ClusterRoadBuildingOverlaps(
+        internal static List<MapAuditRoadBuildingOverlap> ClusterRoadBuildingOverlaps(
             MatchState state,
             bool[] overlap1m,
             int gridRes,
@@ -741,7 +741,7 @@ namespace RustToDust.ArenaBench
             return bestAabb;
         }
 
-        private static List<MapAuditSteepRoadDrop> ClusterSteepRoadDrops(
+        internal static List<MapAuditSteepRoadDrop> ClusterSteepRoadDrops(
             bool[] steepRoad1m,
             float[] roadSlope1m,
             float[] roadDrop1m,
@@ -814,7 +814,7 @@ namespace RustToDust.ArenaBench
             return result;
         }
 
-        private static bool[] DetectOneWayTraps(
+        internal static bool[] DetectOneWayTraps(
             MatchState state,
             NavField nav,
             StaticOccupancy occ,
