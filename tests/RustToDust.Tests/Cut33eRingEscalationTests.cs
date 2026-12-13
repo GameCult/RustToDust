@@ -241,22 +241,48 @@ namespace RustToDust.Tests
             var contacts = new[] { new RingContact(0, outX, outZ, Alive: true, Y: 2f) };
 
             var reqs = new ReinforcementRequest[4];
+            var seenIds = new HashSet<int>(ringA.Spectators.Select(s => s.Id));
 
-            // Body budget full: 0 requests even after sustained outside pressure
+            // Body budget full: live-slot upgrades retire lower-tier idle/non-LOS slots deterministically within the 56-slot cap.
             const float dt = 1f / 60f;
+            int liveUpgrades = 0;
             for (int t = 0; t < 60 * 20; t++)
             {
                 ringA.UpdateClearance(contacts, dt, static (_, _) => true);
                 ringB.UpdateClearance(contacts, dt, static (_, _) => true);
-                Assert.Equal(0, ringA.StepEscalation(dt, contacts, reqs));
-                Assert.Equal(0, ringB.StepEscalation(dt, contacts, reqs));
+                int countA = ringA.StepEscalation(dt, contacts, reqs);
+                int countB = ringB.StepEscalation(dt, contacts, reqs);
+                Assert.Equal(countA, countB);
+                for (int r = 0; r < countA; r++)
+                {
+                    var req = reqs[r];
+                    Assert.True(req.RetiresAliveSlot);
+                    liveUpgrades++;
+                    int newIdA = ringA.AllocateNextSpectatorId();
+                    int newIdB = ringB.AllocateNextSpectatorId();
+                    Assert.Equal(newIdA, newIdB);
+                    Assert.True(seenIds.Add(newIdA), $"Reused spectator Id {newIdA}.");
+                    var freshA = SpectatorLoadouts.CreateSpectatorState(
+                        newIdA, req.GearTier, req.Chassis, 0f, 40f, ringA.Seed, newIdA - 1000);
+                    freshA.Stance = SpectatorStance.Cleared;
+                    freshA.TargetContenderId = req.ContenderId;
+                    ringA.ReplaceSlot(req.SlotIndex, freshA, allowReplaceAlive: req.RetiresAliveSlot);
+
+                    var freshB = SpectatorLoadouts.CreateSpectatorState(
+                        newIdB, req.GearTier, req.Chassis, 0f, 40f, ringB.Seed, newIdB - 1000);
+                    freshB.Stance = SpectatorStance.Cleared;
+                    freshB.TargetContenderId = req.ContenderId;
+                    ringB.ReplaceSlot(req.SlotIndex, freshB, allowReplaceAlive: req.RetiresAliveSlot);
+                }
             }
 
+            Assert.True(liveUpgrades > 0, "Expected live-slot upgrade reinforcements when 56/56 alive at high aggro.");
+            Assert.Equal(SpectatorRing.DefaultSpectatorCount, ringA.Spectators.Count);
             Assert.True(ringA.GetContenderClearanceAggro(0) > 120f,
                 "ClearanceAggro must accumulate past the old 120 cap.");
             Assert.Equal(1.0f, ringA.GetContenderClearanceRatio(0), precision: 4);
 
-            // Destroy slots 5 and 2; lowest destroyed index (2) must refill first, then 5, then stop.
+            // Destroy slots 5 and 2; lowest destroyed index (2) must refill first, then 5, before any live retirement.
             int oldId2 = ringA.Spectators[2].Id;
             int oldId5 = ringA.Spectators[5].Id;
             ringA.Spectators[5].Grid.ApplyReplicatedDamage(0, 0, 0f, 20f, 0f, 1);
@@ -264,11 +290,10 @@ namespace RustToDust.Tests
             ringB.Spectators[5].Grid.ApplyReplicatedDamage(0, 0, 0f, 20f, 0f, 1);
             ringB.Spectators[2].Grid.ApplyReplicatedDamage(0, 0, 0f, 20f, 0f, 1);
 
-            var seqA = new List<(int Slot, int Id, string Chassis, string[] Modules)>();
-            var seqB = new List<(int Slot, int Id, string Chassis, string[] Modules)>();
-            var seenIds = new HashSet<int>(ringA.Spectators.Select(s => s.Id));
+            var seqA = new List<(int Slot, int Id, bool RetiresAlive, string Chassis, string[] Modules)>();
+            var seqB = new List<(int Slot, int Id, bool RetiresAlive, string Chassis, string[] Modules)>();
 
-            for (int t = 0; t < 60 * 5; t++)
+            for (int t = 0; t < 60 * 5 && seqA.Count < 2; t++)
             {
                 ringA.UpdateClearance(contacts, dt, static (_, _) => true);
                 int countA = ringA.StepEscalation(dt, contacts, reqs);
@@ -284,11 +309,11 @@ namespace RustToDust.Tests
                         newId, req.GearTier, req.Chassis, 0f, 40f, ringA.Seed, serial);
                     fresh.Stance = SpectatorStance.Cleared;
                     fresh.TargetContenderId = req.ContenderId;
-                    ringA.ReplaceSlot(req.SlotIndex, fresh);
+                    ringA.ReplaceSlot(req.SlotIndex, fresh, allowReplaceAlive: req.RetiresAliveSlot);
                     Assert.True(ringA.Spectators[req.SlotIndex].Alive);
                     Assert.Equal(SpectatorStance.Cleared, ringA.Spectators[req.SlotIndex].Stance);
                     Assert.Equal(req.ContenderId, ringA.Spectators[req.SlotIndex].TargetContenderId);
-                    seqA.Add((req.SlotIndex, newId, fresh.Grid.Spec.Id, fresh.Grid.Mounted.Select(m => m.Spec.Id).ToArray()));
+                    seqA.Add((req.SlotIndex, newId, req.RetiresAliveSlot, fresh.Grid.Spec.Id, fresh.Grid.Mounted.Select(m => m.Spec.Id).ToArray()));
                 }
 
                 ringB.UpdateClearance(contacts, dt, static (_, _) => true);
@@ -302,20 +327,23 @@ namespace RustToDust.Tests
                         newId, req.GearTier, req.Chassis, 0f, 40f, ringB.Seed, serial);
                     fresh.Stance = SpectatorStance.Cleared;
                     fresh.TargetContenderId = req.ContenderId;
-                    ringB.ReplaceSlot(req.SlotIndex, fresh);
-                    seqB.Add((req.SlotIndex, newId, fresh.Grid.Spec.Id, fresh.Grid.Mounted.Select(m => m.Spec.Id).ToArray()));
+                    ringB.ReplaceSlot(req.SlotIndex, fresh, allowReplaceAlive: req.RetiresAliveSlot);
+                    seqB.Add((req.SlotIndex, newId, req.RetiresAliveSlot, fresh.Grid.Spec.Id, fresh.Grid.Mounted.Select(m => m.Spec.Id).ToArray()));
                 }
             }
 
             Assert.Equal(SpectatorRing.DefaultSpectatorCount, ringA.Spectators.Count);
             Assert.Equal(2, seqA.Count);
             Assert.Equal(2, seqA[0].Slot);
+            Assert.False(seqA[0].RetiresAlive);
             Assert.Equal(5, seqA[1].Slot);
+            Assert.False(seqA[1].RetiresAlive);
             Assert.Equal(seqA.Count, seqB.Count);
             for (int i = 0; i < seqA.Count; i++)
             {
                 Assert.Equal(seqA[i].Slot, seqB[i].Slot);
                 Assert.Equal(seqA[i].Id, seqB[i].Id);
+                Assert.Equal(seqA[i].RetiresAlive, seqB[i].RetiresAlive);
                 Assert.Equal(seqA[i].Chassis, seqB[i].Chassis);
                 Assert.Equal(seqA[i].Modules, seqB[i].Modules);
             }
