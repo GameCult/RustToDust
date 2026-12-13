@@ -178,6 +178,12 @@ namespace RustToDust.Core
         int CrackedCount,
         float SpeedRetention);
 
+    public readonly record struct TreeStemWorld(
+        float X,
+        float Z,
+        float TrunkRadiusM,
+        float HeightM);
+
     /// <summary>
     /// Authoritative match-lifetime destruction state for Sion trees (2 bits/tree, ~1.6 KiB).
     /// </summary>
@@ -195,6 +201,99 @@ namespace RustToDust.Core
         public const float SnapMomentumRadiusCubeCoeff = 185_000f;
         public const float CrackMomentumFraction = 0.45f;
         public const double RamCooldownSeconds = 0.45;
+        public const int MaxStemsPerTree = 4;
+        public const float MaxCopseStemExtentM = 6.5f;
+
+        private readonly record struct CopseStemLocal(float Lx, float Lz, float Scale);
+
+        private static readonly CopseStemLocal[] PinusCopseStems =
+        {
+            new(0.0f, 0.0f, 1.02f),
+            new(1.85f, 1.05f, 0.94f),
+            new(-1.75f, 1.15f, 0.90f),
+            new(0.10f, -1.95f, 0.96f),
+        };
+
+        private static readonly CopseStemLocal[] QuercusCopseStems =
+        {
+            new(0.0f, 0.0f, 1.02f),
+            new(1.70f, 0.95f, 0.92f),
+            new(-1.60f, 0.95f, 0.90f),
+            new(-0.10f, -1.75f, 0.95f),
+        };
+
+        private static readonly CopseStemLocal[] PopulusCopseStems =
+        {
+            new(0.0f, 0.0f, 1.04f),
+            new(2.55f, 1.45f, 0.95f),
+            new(-2.45f, -1.55f, 0.91f),
+        };
+
+        private static readonly CopseStemLocal[] PiceaCopseStems =
+        {
+            new(0.0f, 0.0f, 1.02f),
+            new(1.80f, 1.00f, 0.92f),
+            new(-1.70f, 1.05f, 0.88f),
+            new(0.08f, -1.85f, 0.95f),
+        };
+
+        public static int GetTreeStems(in SionTreePlacement t, Span<TreeStemWorld> outStems)
+        {
+            if (t.Variant == 2 && TryGetCopseSpec(t.Species, out float canonH, out var offsets))
+            {
+                if (outStems.Length < offsets.Length)
+                {
+                    throw new ArgumentException($"outStems length {outStems.Length} < required {offsets.Length}.", nameof(outStems));
+                }
+
+                float scaleY = Math.Clamp(t.HeightM / canonH, 0.35f, 2.2f);
+                float scaleXZ = MathF.Max(scaleY, 0.72f);
+                float cos = MathF.Cos(t.Yaw);
+                float sin = MathF.Sin(t.Yaw);
+                for (int i = 0; i < offsets.Length; i++)
+                {
+                    CopseStemLocal st = offsets[i];
+                    float wx = t.X + (st.Lx * cos + st.Lz * sin) * scaleXZ;
+                    float wz = t.Z + (-st.Lx * sin + st.Lz * cos) * scaleXZ;
+                    outStems[i] = new TreeStemWorld(wx, wz, t.TrunkRadiusM * st.Scale, t.HeightM * st.Scale);
+                }
+                return offsets.Length;
+            }
+
+            if (outStems.Length < 1)
+            {
+                throw new ArgumentException("outStems length must be >= 1.", nameof(outStems));
+            }
+            outStems[0] = new TreeStemWorld(t.X, t.Z, t.TrunkRadiusM, t.HeightM);
+            return 1;
+        }
+
+        private static bool TryGetCopseSpec(SionTreeSpecies species, out float canonicalHeightM, out CopseStemLocal[] stems)
+        {
+            switch (species)
+            {
+                case SionTreeSpecies.PinusSylvestris:
+                    canonicalHeightM = 14.23f;
+                    stems = PinusCopseStems;
+                    return true;
+                case SionTreeSpecies.QuercusPubescens:
+                    canonicalHeightM = 13.86f;
+                    stems = QuercusCopseStems;
+                    return true;
+                case SionTreeSpecies.PopulusNigra:
+                    canonicalHeightM = 14.71f;
+                    stems = PopulusCopseStems;
+                    return true;
+                case SionTreeSpecies.PiceaAbies:
+                    canonicalHeightM = 13.79f;
+                    stems = PiceaCopseStems;
+                    return true;
+                default:
+                    canonicalHeightM = 0f;
+                    stems = Array.Empty<CopseStemLocal>();
+                    return false;
+            }
+        }
 
         private readonly SionTreeCatalog _catalog;
         private readonly byte[] _packedStates;
@@ -334,8 +433,9 @@ namespace RustToDust.Core
             float snapCoreRadius = MathF.Max(2.2f, effectiveRadius * 0.45f);
             float charRadiusSq = charRadius * charRadius;
 
-            GetTileRange(center.X, center.Z, charRadius + 1.0f, out int minTx, out int maxTx, out int minTz, out int maxTz);
+            GetTileRange(center.X, center.Z, charRadius + MaxCopseStemExtentM + 1.0f, out int minTx, out int maxTx, out int minTz, out int maxTz);
             ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
+            Span<TreeStemWorld> stems = stackalloc TreeStemWorld[MaxStemsPerTree];
             int changed = 0;
 
             for (int tz = minTz; tz <= maxTz; tz++)
@@ -353,14 +453,6 @@ namespace RustToDust.Core
                             continue;
                         }
 
-                        float dx = t.X - center.X;
-                        float dz = t.Z - center.Z;
-                        float distSq = dx * dx + dz * dz;
-                        if (distSq > charRadiusSq)
-                        {
-                            continue;
-                        }
-
                         if (center.Y < t.Y - 3.0f || center.Y > t.Y + t.HeightM + effectiveRadius + 2.0f)
                         {
                             continue;
@@ -371,8 +463,27 @@ namespace RustToDust.Core
                             continue;
                         }
 
+                        int stemCount = GetTreeStems(in t, stems);
+                        float distSq = float.MaxValue;
+                        float closestStemRadius = t.TrunkRadiusM;
+                        for (int s = 0; s < stemCount; s++)
+                        {
+                            float dx = stems[s].X - center.X;
+                            float dz = stems[s].Z - center.Z;
+                            float dSq = dx * dx + dz * dz;
+                            if (dSq < distSq)
+                            {
+                                distSq = dSq;
+                                closestStemRadius = stems[s].TrunkRadiusM;
+                            }
+                        }
+                        if (distSq > charRadiusSq)
+                        {
+                            continue;
+                        }
+
                         float dist = MathF.Sqrt(distSq);
-                        float shellDist = MathF.Max(0f, dist - t.TrunkRadiusM);
+                        float shellDist = MathF.Max(0f, dist - closestStemRadius);
                         float atten = MathF.Max(0f, 1f - shellDist / effectiveRadius);
                         float impulse = blastDamage * atten;
                         if (impulse <= 0f)
@@ -448,7 +559,7 @@ namespace RustToDust.Core
             float midX = worldX + 0.5f * stepDx;
             float midZ = worldZ + 0.5f * stepDz;
 
-            float searchRadius = walkerRadius + MonumentalRamResistanceRadiusM + sweepHalfLen + 0.35f;
+            float searchRadius = walkerRadius + MonumentalRamResistanceRadiusM + MaxCopseStemExtentM + sweepHalfLen + 0.35f;
             GetTileRange(midX, midZ, searchRadius, out int minTx, out int maxTx, out int minTz, out int maxTz);
 
             float rawMomentum = massKg * horizSpeed;
@@ -461,6 +572,7 @@ namespace RustToDust.Core
             float velDirZ = velZ / horizSpeed;
 
             ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
+            Span<TreeStemWorld> stems = stackalloc TreeStemWorld[MaxStemsPerTree];
             int snapped = 0;
             int cracked = 0;
             float speedRetention = 1f;
@@ -493,32 +605,47 @@ namespace RustToDust.Core
                             continue;
                         }
 
-                        float hitR = walkerRadius + t.TrunkRadiusM + 0.25f;
-                        float distSq;
-                        if (sweepLenSq > 1e-8f)
+                        int stemCount = GetTreeStems(in t, stems);
+                        int hitStemIdx = -1;
+                        float bestDistSq = float.MaxValue;
+                        for (int s = 0; s < stemCount; s++)
                         {
-                            float proj = Math.Clamp(
-                                ((t.X - worldX) * stepDx + (t.Z - worldZ) * stepDz) / sweepLenSq,
-                                0f,
-                                1f);
-                            float cx = worldX + proj * stepDx;
-                            float cz = worldZ + proj * stepDz;
-                            float cdx = t.X - cx;
-                            float cdz = t.Z - cz;
-                            distSq = cdx * cdx + cdz * cdz;
-                        }
-                        else
-                        {
-                            float cdx = t.X - worldX;
-                            float cdz = t.Z - worldZ;
-                            distSq = cdx * cdx + cdz * cdz;
+                            float sx = stems[s].X;
+                            float sz = stems[s].Z;
+                            float hitR = walkerRadius + stems[s].TrunkRadiusM + 0.25f;
+                            float distSq;
+                            if (sweepLenSq > 1e-8f)
+                            {
+                                float proj = Math.Clamp(
+                                    ((sx - worldX) * stepDx + (sz - worldZ) * stepDz) / sweepLenSq,
+                                    0f,
+                                    1f);
+                                float cx = worldX + proj * stepDx;
+                                float cz = worldZ + proj * stepDz;
+                                float cdx = sx - cx;
+                                float cdz = sz - cz;
+                                distSq = cdx * cdx + cdz * cdz;
+                            }
+                            else
+                            {
+                                float cdx = sx - worldX;
+                                float cdz = sz - worldZ;
+                                distSq = cdx * cdx + cdz * cdz;
+                            }
+
+                            if (distSq <= hitR * hitR && distSq < bestDistSq)
+                            {
+                                bestDistSq = distSq;
+                                hitStemIdx = s;
+                            }
                         }
 
-                        if (distSq > hitR * hitR)
+                        if (hitStemIdx < 0)
                         {
                             continue;
                         }
 
+                        TreeStemWorld hitStem = stems[hitStemIdx];
                         float snapMomentum = ComputeWalkerSnapMomentum(t.TrunkRadiusM);
                         float blastSnap = ComputeBlastSnapThreshold(t.TrunkRadiusM);
                         float priorFraction = _treeDamage.TryGetValue(t.TreeId, out float prevDmg)
@@ -526,8 +653,8 @@ namespace RustToDust.Core
                             : 0f;
                         float incomingFraction = effectiveMomentum / snapMomentum;
 
-                        float radX = t.X - worldX;
-                        float radZ = t.Z - worldZ;
+                        float radX = hitStem.X - worldX;
+                        float radZ = hitStem.Z - worldZ;
                         float radLen = MathF.Sqrt(radX * radX + radZ * radZ);
                         if (radLen > 1e-4f)
                         {
@@ -553,9 +680,9 @@ namespace RustToDust.Core
                             fallZ = velDirZ;
                         }
 
-                        float impactX = t.X - fallX * 2.0f;
+                        float impactX = hitStem.X - fallX * 2.0f;
                         float impactY = t.Y + 1.0f;
-                        float impactZ = t.Z - fallZ * 2.0f;
+                        float impactZ = hitStem.Z - fallZ * 2.0f;
 
                         if (incomingFraction < 1.0f &&
                             simTimeSeconds >= 0.0 &&
@@ -643,7 +770,7 @@ namespace RustToDust.Core
             }
 
             ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
-            const int sides = 6;
+            Span<TreeStemWorld> stems = stackalloc TreeStemWorld[MaxStemsPerTree];
             for (int i = 0; i < indices.Length; i++)
             {
                 ref readonly var t = ref trees[indices[i]];
@@ -656,55 +783,75 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                float rBase = t.TrunkRadiusM * 1.10f;
-                float rTop = t.TrunkRadiusM * 0.65f;
-                float yBase = t.Y - 1.0f;
-                float yTop = t.Y + MathF.Min(t.HeightM * 0.55f, 7.5f);
-                int baseVert = outVerts.Count;
-
-                for (int s = 0; s < sides; s++)
+                int stemCount = GetTreeStems(in t, stems);
+                for (int st = 0; st < stemCount; st++)
                 {
-                    float ang = MathF.Tau * s / sides + t.Yaw;
-                    float ca = MathF.Cos(ang);
-                    float sa = MathF.Sin(ang);
-                    outVerts.Add(new Vector3(t.X + ca * rBase, yBase, t.Z + sa * rBase));
-                }
-                for (int s = 0; s < sides; s++)
-                {
-                    float ang = MathF.Tau * s / sides + t.Yaw;
-                    float ca = MathF.Cos(ang);
-                    float sa = MathF.Sin(ang);
-                    outVerts.Add(new Vector3(t.X + ca * rTop, yTop, t.Z + sa * rTop));
-                }
-
-                // 6-sided tapered prism (outward CCW)
-                for (int s = 0; s < sides; s++)
-                {
-                    int sn = (s + 1) % sides;
-                    int b0 = baseVert + s;
-                    int b1 = baseVert + sn;
-                    int t0 = baseVert + sides + s;
-                    int t1 = baseVert + sides + sn;
-                    outIndices.Add(b0); outIndices.Add(t0); outIndices.Add(t1);
-                    outIndices.Add(b0); outIndices.Add(t1); outIndices.Add(b1);
-                }
-                // Top cap
-                for (int s = 1; s < sides - 1; s++)
-                {
-                    outIndices.Add(baseVert + sides);
-                    outIndices.Add(baseVert + sides + s + 1);
-                    outIndices.Add(baseVert + sides + s);
-                }
-                // Bottom cap
-                for (int s = 1; s < sides - 1; s++)
-                {
-                    outIndices.Add(baseVert);
-                    outIndices.Add(baseVert + s);
-                    outIndices.Add(baseVert + s + 1);
+                    ref readonly var stem = ref stems[st];
+                    float rBase = stem.TrunkRadiusM * 1.10f;
+                    float rTop = stem.TrunkRadiusM * 0.65f;
+                    float yBase = t.Y - 1.0f;
+                    float yTop = t.Y + MathF.Min(stem.HeightM * 0.55f, 7.5f);
+                    EmitTaperedHexPrism(stem.X, yBase, yTop, stem.Z, rBase, rTop, t.Yaw, outVerts, outIndices);
                 }
             }
 
             return outIndices.Count > 0;
+        }
+
+        private static void EmitTaperedHexPrism(
+            float x,
+            float yBase,
+            float yTop,
+            float z,
+            float rBase,
+            float rTop,
+            float yaw,
+            List<Vector3> outVerts,
+            List<int> outIndices)
+        {
+            const int sides = 6;
+            int baseVert = outVerts.Count;
+
+            for (int s = 0; s < sides; s++)
+            {
+                float ang = MathF.Tau * s / sides + yaw;
+                float ca = MathF.Cos(ang);
+                float sa = MathF.Sin(ang);
+                outVerts.Add(new Vector3(x + ca * rBase, yBase, z + sa * rBase));
+            }
+            for (int s = 0; s < sides; s++)
+            {
+                float ang = MathF.Tau * s / sides + yaw;
+                float ca = MathF.Cos(ang);
+                float sa = MathF.Sin(ang);
+                outVerts.Add(new Vector3(x + ca * rTop, yTop, z + sa * rTop));
+            }
+
+            // 6-sided tapered prism (outward CCW)
+            for (int s = 0; s < sides; s++)
+            {
+                int sn = (s + 1) % sides;
+                int b0 = baseVert + s;
+                int b1 = baseVert + sn;
+                int t0 = baseVert + sides + s;
+                int t1 = baseVert + sides + sn;
+                outIndices.Add(b0); outIndices.Add(t0); outIndices.Add(t1);
+                outIndices.Add(b0); outIndices.Add(t1); outIndices.Add(b1);
+            }
+            // Top cap
+            for (int s = 1; s < sides - 1; s++)
+            {
+                outIndices.Add(baseVert + sides);
+                outIndices.Add(baseVert + sides + s + 1);
+                outIndices.Add(baseVert + sides + s);
+            }
+            // Bottom cap
+            for (int s = 1; s < sides - 1; s++)
+            {
+                outIndices.Add(baseVert);
+                outIndices.Add(baseVert + s);
+                outIndices.Add(baseVert + s + 1);
+            }
         }
 
         public static void GetTileRange(
