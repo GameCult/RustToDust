@@ -1,0 +1,466 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Numerics;
+using RustToDust.Core;
+using RustToDust.Core.Navigation;
+using RustToDust.Ymir;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace RustToDust.Tests
+{
+    [Collection("SionShockSolver")]
+    public sealed class Cut34dZeroStallRefreshTests
+    {
+        private readonly ITestOutputHelper _output;
+
+        public Cut34dZeroStallRefreshTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
+        [Fact]
+        public void TreeTrampleNormalTrees_ZeroOccupancyAndNavCost()
+        {
+            var state = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var trees = state.SionTrees!;
+            state.Nav.Refresh(state, int.MaxValue);
+
+            var normalTrees = new List<SionTreePlacement>(20);
+            ReadOnlySpan<SionTreePlacement> allTrees = trees.Catalog.AsSpan();
+            for (int i = 0; i < allTrees.Length && normalTrees.Count < 20; i++)
+            {
+                ref readonly var t = ref allTrees[i];
+                if (t.TrunkRadiusM >= SionTreeDestructionState.MinColliderTrunkRadiusM &&
+                    !SionTreeDestructionState.IsNonTrampleableCollider(in t))
+                {
+                    normalTrees.Add(t);
+                }
+            }
+            Assert.Equal(20, normalTrees.Count);
+
+            int occVer0 = state.Occupancy.Version;
+            int navVer0 = state.Nav.Version;
+            int[] nonTramp0 = (int[])trees.NonTrampleableTileColVersions.Clone();
+            int[] tileCol0 = (int[])trees.TileColVersions.Clone();
+
+            for (int i = 0; i < normalTrees.Count; i++)
+            {
+                Assert.True(state.ApplyTreeState(normalTrees[i].TreeId, SionTreeState.Snapped, recordInLedger: false));
+            }
+
+            bool anyBox3dTreeBump = false;
+            for (int t = 0; t < tileCol0.Length; t++)
+            {
+                if (trees.TileColVersions[t] != tileCol0[t])
+                {
+                    anyBox3dTreeBump = true;
+                }
+                Assert.Equal(nonTramp0[t], trees.NonTrampleableTileColVersions[t]);
+            }
+            Assert.True(anyBox3dTreeBump, "Expected TileColVersions to bump for Box3D trunk collider sync");
+            Assert.Equal(0, trees.OccupancyDirtySeq);
+
+            long t0 = Stopwatch.GetTimestamp();
+            bool occRefreshed = state.Occupancy.Refresh(state);
+            state.Nav.Refresh(state);
+            double totalMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+
+            _output.WriteLine($"TreeTrampleNormalTrees (20 trees): totalMs={totalMs:F4}, resampled={state.Nav.LastRefreshResampledCells}");
+
+            Assert.False(occRefreshed);
+            Assert.Equal(occVer0, state.Occupancy.Version);
+            Assert.Equal(navVer0, state.Nav.Version);
+            Assert.Equal(0, state.Nav.LastRefreshResampledCells);
+        }
+
+        [Fact]
+        public void BuildingMinorHit_NoCollapse_ZeroOccupancyNavCost()
+        {
+            var state = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var city = state.SionCity!;
+            state.Nav.Refresh(state, int.MaxValue);
+
+            // 1. Find a constructive building with a FramedWindowUnit and fire small-arms damage (< MinBreachRawDamage)
+            ushort targetBldgId = ushort.MaxValue;
+            Vector3 hitPos = default;
+            WallCellKey upperWallKey = default;
+            bool foundUpperWall = false;
+
+            foreach (var b in city.Catalog.Buildings)
+            {
+                var topo = city.Catalog.GetConstructiveTopology(b.BuildingId);
+                if (!topo.IsValid) continue;
+                var zones = city.Catalog.GetZonesForBuilding(b.BuildingId);
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    var segs = topo.GetZoneWallSegments((byte)zi);
+                    for (int si = 0; si < segs.Length; si++)
+                    {
+                        ref readonly var seg = ref segs[si];
+                        if (seg.FramedWindowSpanCount > 0 && targetBldgId == ushort.MaxValue)
+                        {
+                            targetBldgId = b.BuildingId;
+                            hitPos = seg.Center + seg.N_Out * 0.1f;
+                        }
+                        if (!foundUpperWall && seg.CellCountV >= 2)
+                        {
+                            upperWallKey = new WallCellKey(b.BuildingId, (byte)zi, (byte)si, 0, 1, (byte)ConstructiveMemberKind.WallCell);
+                            foundUpperWall = true;
+                        }
+                    }
+                }
+                if (targetBldgId != ushort.MaxValue && foundUpperWall)
+                {
+                    break;
+                }
+            }
+
+            Assert.True(targetBldgId != ushort.MaxValue, "Expected a Sion constructive building with a window unit");
+            Assert.True(foundUpperWall, "Expected a Sion constructive wall with CellV >= 1");
+
+            int occVer0 = state.Occupancy.Version;
+            int navVer0 = state.Nav.Version;
+            int colVer0 = city.ColVersion;
+
+            // Small-arms glass shatter (25 dmg < 60 breach threshold)
+            var fractures = new List<BuildingFractureEvent>(4);
+            var rubble = new List<TerrainStampEvent>(4);
+            var breaches = new List<WallBreachEvent>(4);
+            city.ApplyBlastDamage(hitPos, radius: 1.8f, rawDamage: 25f, fractures, rubble, breaches, state.Terrain);
+
+            // Upper-story wall chip (CellV = 1)
+            Assert.True(city.ApplyWallCellMissingMask(upperWallKey, 1UL, 0UL));
+            Assert.True(city.ColVersion > colVer0, "Expected Box3D ColVersion to bump on window/wall-cell breach");
+            Assert.Equal(0UL, city.GetCollapsedMask(targetBldgId));
+
+            long t0 = Stopwatch.GetTimestamp();
+            bool occRefreshed = state.Occupancy.Refresh(state);
+            state.Nav.Refresh(state);
+            double totalMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+
+            _output.WriteLine($"BuildingMinorHit_NoCollapse: totalMs={totalMs:F4}, resampled={state.Nav.LastRefreshResampledCells}");
+
+            Assert.False(occRefreshed);
+            Assert.Equal(occVer0, state.Occupancy.Version);
+            Assert.Equal(navVer0, state.Nav.Version);
+            Assert.Equal(0, state.Nav.LastRefreshResampledCells);
+            Assert.True(totalMs <= 0.5, $"Expected minor hit occupancy+nav refresh <= 0.5 ms, got {totalMs:F4} ms");
+        }
+
+        [Fact]
+        public void BuildingCollapse_DirtyAabbMatchesFullRaster_AndFast()
+        {
+            var pristineRef = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var state = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var city = state.SionCity!;
+            var cat = city.Catalog;
+            state.Nav.Refresh(state, int.MaxValue);
+
+            ushort targetBldg = 0;
+            float probeX = 0f;
+            float probeZ = 0f;
+            bool found = false;
+            for (int bi = 0; bi < cat.Buildings.Count && !found; bi++)
+            {
+                var bm = cat.Buildings[bi];
+                float dx = bm.BoundsMax.X - bm.BoundsMin.X;
+                float dz = bm.BoundsMax.Z - bm.BoundsMin.Z;
+                if (dx < 12f || dz < 12f || dx > 28f || dz > 28f) continue;
+
+                float cx = MathF.Floor(0.5f * (bm.BoundsMin.X + bm.BoundsMax.X)) + 0.5f;
+                float cz = MathF.Floor(0.5f * (bm.BoundsMin.Z + bm.BoundsMax.Z)) + 0.5f;
+                if (!state.Occupancy.IsBuildingInterior(cx, cz) || !state.Occupancy.IsBlocked(cx, cz, 0f))
+                {
+                    continue;
+                }
+                if (state.Nav.IsWorldPassable(cx, cz, MobilityKind.Wheeled))
+                {
+                    continue;
+                }
+                // Verify flat passable ground just outside the building footprint
+                float outX = bm.BoundsMax.X + 4f;
+                float outZ = cz;
+                if (state.Occupancy.IsBlocked(outX, outZ, 0f) || !state.Nav.IsWorldPassable(outX, outZ, MobilityKind.Wheeled))
+                {
+                    continue;
+                }
+                targetBldg = bm.BuildingId;
+                probeX = cx;
+                probeZ = cz;
+                found = true;
+            }
+            Assert.True(found, "Expected an isolated Sion building for dirty-AABB collapse test");
+
+            var targetMeta = cat.Buildings[targetBldg];
+            ulong allMask = targetMeta.ZoneCount == 64 ? ulong.MaxValue : ((1UL << targetMeta.ZoneCount) - 1UL);
+            int occVer0 = state.Occupancy.Version;
+            int navVer0 = state.Nav.Version;
+
+            Assert.True(state.ApplyBuildingFracture(targetBldg, allMask, allMask, recordInLedger: false));
+
+            long t0 = Stopwatch.GetTimestamp();
+            state.Nav.Refresh(state);
+            double refreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+
+            _output.WriteLine($"BuildingCollapse dirty-AABB: refreshMs={refreshMs:F3}, resampledCells={state.Nav.LastRefreshResampledCells}");
+
+            Assert.True(state.Occupancy.Version > occVer0);
+            Assert.True(state.Nav.Version > navVer0);
+            Assert.InRange(state.Nav.LastRefreshResampledCells, 1, 63);
+            Assert.True(refreshMs < 4.0, $"Expected dirty-AABB Occupancy+Nav refresh < 4.0 ms, got {refreshMs:F3} ms");
+
+            Assert.False(state.Occupancy.IsBlocked(probeX, probeZ, 0f));
+            Assert.False(state.Occupancy.IsBuildingInterior(probeX, probeZ));
+
+            // Check dirty-rect parity: every 1 m cell inside [BoundsMin-4 .. BoundsMax+4] that is outside
+            // targetMeta's AABB (expanded by 1 m) must exactly match pristineRef.Occupancy!
+            float half = state.Occupancy.HalfExtent;
+            int minGx = Math.Clamp((int)MathF.Floor(targetMeta.BoundsMin.X - 4f + half), 0, state.Occupancy.GridRes - 1);
+            int maxGx = Math.Clamp((int)MathF.Floor(targetMeta.BoundsMax.X + 4f + half), 0, state.Occupancy.GridRes - 1);
+            int minGz = Math.Clamp((int)MathF.Floor(targetMeta.BoundsMin.Z - 4f + half), 0, state.Occupancy.GridRes - 1);
+            int maxGz = Math.Clamp((int)MathF.Floor(targetMeta.BoundsMax.Z + 4f + half), 0, state.Occupancy.GridRes - 1);
+
+            for (int gz = minGz; gz <= maxGz; gz++)
+            {
+                float wz = -half + gz + 0.5f;
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    float wx = -half + gx + 0.5f;
+                    bool insideTarget =
+                        wx >= targetMeta.BoundsMin.X - 1f && wx <= targetMeta.BoundsMax.X + 1f &&
+                        wz >= targetMeta.BoundsMin.Z - 1f && wz <= targetMeta.BoundsMax.Z + 1f;
+                    if (insideTarget)
+                    {
+                        continue;
+                    }
+                    Assert.Equal(pristineRef.Occupancy.IsBlocked(wx, wz, 0f), state.Occupancy.IsBlocked(wx, wz, 0f));
+                    Assert.Equal(pristineRef.Occupancy.IsBuildingInterior(wx, wz), state.Occupancy.IsBuildingInterior(wx, wz));
+                }
+            }
+        }
+
+        [Fact]
+        public void LongRangeWeaponRay_ColdTiles_HitsAnalyticallyWithoutStall()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                ArenaMapKind.Sion,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: false,
+                enableCameraDrones: false,
+                recordStepEvents: false);
+
+            var city = session.State.SionCity!;
+            var trees = session.State.SionTrees!;
+            var floodlights = session.State.SionFloodlights!;
+            var sink = (IOrdnanceTargetSink)session;
+
+            // Pick a cold building, a cold tree, and a cold floodlight >= 950 m from origin (0,0)
+            CgaBuildingMeta coldBldg = default;
+            bool foundBldg = false;
+            foreach (var b in city.Catalog.Buildings)
+            {
+                int tileIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
+                if (session.TileSync.IsBuildingTileActivated(tileIdx)) continue;
+                float cx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float cz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                float d = MathF.Sqrt(cx * cx + cz * cz);
+                if (d >= 1100f && d <= 1350f && (b.BoundsMax.Y - b.BoundsMin.Y) >= 8f)
+                {
+                    coldBldg = b;
+                    foundBldg = true;
+                    break;
+                }
+            }
+            Assert.True(foundBldg, "Expected a cold building 1.1-1.35 km from origin");
+
+            SionTreePlacement coldTree = default;
+            bool foundTree = false;
+            foreach (var t in trees.Catalog.AsSpan())
+            {
+                if (t.TrunkRadiusM < 0.45f || session.TileSync.IsTreeTileActivated(t.TileIndex)) continue;
+                float d = MathF.Sqrt(t.X * t.X + t.Z * t.Z);
+                if (d >= 1050f && d <= 1350f)
+                {
+                    coldTree = t;
+                    foundTree = true;
+                    break;
+                }
+            }
+            Assert.True(foundTree, "Expected a cold tree 1.05-1.35 km from origin");
+
+            SionFloodlightPlacement coldFl = default;
+            bool foundFl = false;
+            foreach (var f in floodlights.Catalog.AsSpan())
+            {
+                if (session.TileSync.IsFloodlightTileActivated(f.TileIndex)) continue;
+                float d = MathF.Sqrt(f.X * f.X + f.Z * f.Z);
+                if (d >= 900f)
+                {
+                    coldFl = f;
+                    foundFl = true;
+                    break;
+                }
+            }
+            Assert.True(foundFl, "Expected a cold floodlight >= 900 m from origin");
+
+            // 1. Direct analytic raycast checks from high vantage (clear of terrain) to each cold target
+            Vector3 bldgTarget = new(
+                0.5f * (coldBldg.BoundsMin.X + coldBldg.BoundsMax.X),
+                0.5f * (coldBldg.BoundsMin.Y + coldBldg.BoundsMax.Y),
+                0.5f * (coldBldg.BoundsMin.Z + coldBldg.BoundsMax.Z));
+            Vector3 bldgOrigin = bldgTarget - Vector3.Normalize(new Vector3(bldgTarget.X, 0f, bldgTarget.Z)) * 1200f;
+            bldgOrigin.Y = bldgTarget.Y;
+            Vector3 bldgDir = Vector3.Normalize(bldgTarget - bldgOrigin);
+
+            long tRay0 = Stopwatch.GetTimestamp();
+            bool bldgHit = sink.TryRaycastNonResidentStatic(bldgOrigin, bldgDir, 1300f, out ulong bldgStableId, out _, out _, out float bldgDist);
+            double rayMs = (Stopwatch.GetTimestamp() - tRay0) * (1000.0 / Stopwatch.Frequency);
+            Assert.True(bldgHit, "Expected 1.2 km analytic ray to hit cold building");
+            Assert.InRange(bldgDist, 100f, 1220f);
+            Assert.True(
+                Box3DPhysicsTileSync.IsBuildingTileStableId(bldgStableId) ||
+                Box3DPhysicsTileSync.IsTreeTileStableId(bldgStableId) ||
+                Box3DPhysicsTileSync.IsFloodlightStableId(bldgStableId));
+
+            // Cold tree analytic check
+            Vector3 treeTarget = new(coldTree.X, coldTree.Y + 2.0f, coldTree.Z);
+            Vector3 treeOrigin = treeTarget - Vector3.Normalize(new Vector3(coldTree.X, 0f, coldTree.Z)) * 1200f;
+            treeOrigin.Y = treeTarget.Y;
+            Vector3 treeDir = Vector3.Normalize(treeTarget - treeOrigin);
+            bool treeHit = sink.TryRaycastNonResidentStatic(treeOrigin, treeDir, 1300f, out _, out _, out _, out float treeDist);
+            Assert.True(treeHit, "Expected 1.2 km analytic ray to hit along cold tree path");
+            Assert.InRange(treeDist, 10f, 1210f);
+
+            // Cold floodlight analytic check (elevated horizontal shot directly at tower mast)
+            Vector3 flTarget = new(coldFl.X, coldFl.GroundY + 10.0f, coldFl.Z);
+            Vector3 flOrigin = flTarget - new Vector3(1200f, 0f, 0f);
+            Vector3 flDir = Vector3.Normalize(flTarget - flOrigin);
+            bool flHit = sink.TryRaycastNonResidentStatic(flOrigin, flDir, 1300f, out _, out _, out _, out float flDist);
+            Assert.True(flHit, "Expected 1.2 km analytic ray to hit along cold floodlight path");
+            Assert.InRange(flDist, 10f, 1210f);
+
+            // 2. Fire a full hitscan beam through OrdnanceRuntime across 1.2 km of cold tiles
+            var shooter = session.State.Contenders[0];
+            var mod = shooter.Grid.Mounted[0];
+            var beamDef = new OrdnanceNodeDef
+            {
+                Motion = OrdnanceMotion.HitscanBeam,
+                Range = 1400f,
+                DirectDamage = 85f,
+                SplashDamage = 0f,
+            };
+
+            int resTreesBefore = session.TileSync.ResidentTreeTileCount;
+            int resFlBefore = session.TileSync.ResidentFloodlightTileCount;
+
+            session.TileSync.BeginStepBudget(2);
+            long tFire0 = Stopwatch.GetTimestamp();
+            session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                Module: mod,
+                ShooterStableId: ArenaSession.ContenderStableIdBase + (ulong)shooter.Id,
+                ShooterContender: shooter,
+                ShooterLabel: shooter.Name,
+                IsSpectatorShooter: false,
+                ShooterEntityId: shooter.Id,
+                ShooterPos: bldgOrigin,
+                MuzzlePos: bldgOrigin,
+                AimDir: bldgDir,
+                AimDist: 1200f,
+                SpreadRad: 0f,
+                TargetEntityStableId: 0UL,
+                RootDef: beamDef,
+                WeaponKey: null));
+            double fireMs = (Stopwatch.GetTimestamp() - tFire0) * (1000.0 / Stopwatch.Frequency);
+
+            _output.WriteLine($"LongRangeWeaponRay (1.2 km): rayMs={rayMs:F4}, fireMs={fireMs:F4}, resTrees={resTreesBefore}->{session.TileSync.ResidentTreeTileCount}, resFl={resFlBefore}->{session.TileSync.ResidentFloodlightTileCount}");
+
+            Assert.True(fireMs < 4.0, $"Expected 1.2 km cold hitscan FireWeapon < 4.0 ms, got {fireMs:F4} ms");
+            Assert.Equal(resTreesBefore, session.TileSync.ResidentTreeTileCount);
+            Assert.Equal(resFlBefore, session.TileSync.ResidentFloodlightTileCount);
+        }
+
+        [Fact]
+        public void LiveSionCombatTrampleAndGunfireSoak_WorstSingleTickUnder16ms()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                ArenaMapKind.Sion,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: true,
+                enableCameraDrones: true,
+                recordStepEvents: false);
+
+            // Warm-up 60 ticks (1 s) for initial tile residency & warmers
+            for (int t = 0; t < 60; t++)
+            {
+                session.Step();
+            }
+
+            // Steady-state 600 ticks (10 s) of live Sion combat, tree trampling & gunfire
+            const int soakTicks = 600;
+            var stepTimes = new double[soakTicks];
+            double maxStepMs = 0.0;
+            int worstTick = -1;
+            double sumMs = 0.0;
+            double toMs = 1000.0 / Stopwatch.Frequency;
+
+            // Also inject realistic mid-match tree trample + gunfire building hits during steady state
+            var trees = session.State.SionTrees!;
+            var normalTreeIds = new List<ushort>(20);
+            foreach (var t in trees.Catalog.AsSpan())
+            {
+                if (t.TrunkRadiusM >= 0.25f && !SionTreeDestructionState.IsNonTrampleableCollider(in t))
+                {
+                    normalTreeIds.Add(t.TreeId);
+                    if (normalTreeIds.Count >= 20) break;
+                }
+            }
+            var city = session.State.SionCity!;
+            var bldg0 = city.Catalog.Buildings[0];
+            Vector3 bldgPos = new(0.5f * (bldg0.BoundsMin.X + bldg0.BoundsMax.X), bldg0.GroundY + 2f, 0.5f * (bldg0.BoundsMin.Z + bldg0.BoundsMax.Z));
+            var fracScratch = new List<BuildingFractureEvent>(4);
+            var rubScratch = new List<TerrainStampEvent>(4);
+            var breachScratch = new List<WallBreachEvent>(4);
+
+            int trampleCursor = 0;
+            for (int t = 0; t < soakTicks; t++)
+            {
+                if (t % 25 == 0 && trampleCursor < normalTreeIds.Count)
+                {
+                    session.State.ApplyTreeState(normalTreeIds[trampleCursor++], SionTreeState.Snapped, recordInLedger: false);
+                }
+                if (t % 30 == 0)
+                {
+                    city.ApplyBlastDamage(bldgPos, 1.8f, 24f, fracScratch, rubScratch, breachScratch, session.State.Terrain);
+                    fracScratch.Clear();
+                    rubScratch.Clear();
+                    breachScratch.Clear();
+                }
+
+                long ts0 = Stopwatch.GetTimestamp();
+                session.Step();
+                double ms = (Stopwatch.GetTimestamp() - ts0) * toMs;
+
+                stepTimes[t] = ms;
+                sumMs += ms;
+                if (ms > maxStepMs)
+                {
+                    maxStepMs = ms;
+                    worstTick = t;
+                }
+            }
+
+            Array.Sort(stepTimes);
+            double p95Ms = stepTimes[(int)(soakTicks * 0.95)];
+            double avgMs = sumMs / soakTicks;
+
+            _output.WriteLine($"LiveSionSoak (600 ticks): avg={avgMs:F3} ms, p95={p95Ms:F3} ms, maxStepMs={maxStepMs:F3} ms (tick {worstTick}), maxNavMs={session.MaxNavRefreshMs:F3} ms");
+
+            Assert.True(maxStepMs <= 16.0, $"Expected worst single-tick ArenaSession.Step <= 16.0 ms after warm-up, got {maxStepMs:F3} ms at tick {worstTick}");
+        }
+    }
+}
