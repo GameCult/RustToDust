@@ -419,8 +419,8 @@ public sealed class GraphicsSettings
             MaxShadowDistM: 280f,
             SsrEnabled: false,
             SsrMaxSteps: 16,
-            SsaoEnabled: false,
-            SsaoQuality: SsaoQualityLevel.VeryLow,
+            SsaoEnabled: true,
+            SsaoQuality: SsaoQualityLevel.Low,
             SsaoBlurPasses: 1)
     };
 
