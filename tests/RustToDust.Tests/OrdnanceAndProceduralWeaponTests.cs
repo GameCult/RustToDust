@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Numerics;
 using MessagePack;
+using RustToDust.ArenaBots.Brains;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
 using RustToDust.Net;

@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Numerics;
+using RustToDust.ArenaBots.Brains;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
 using RustToDust.Ymir;

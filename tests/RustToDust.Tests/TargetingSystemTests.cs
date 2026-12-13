@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Numerics;
 using System.Threading;
 using GameCult.Networking;
+using RustToDust.ArenaBots.Brains;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
 using RustToDust.Net;
