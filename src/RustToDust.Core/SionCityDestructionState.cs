@@ -1746,79 +1746,12 @@ namespace RustToDust.Core
                         Interlocked.CompareExchange(ref _tileCacheFast[tIdx], tile, null);
                         tile = Volatile.Read(ref _tileCacheFast[tIdx])!;
                     }
-                    ref readonly var bh = ref tile.Buildings[_bldgLocalSlot[bId]];
-                    ulong collapsed = GetCollapsedMask(bId);
-                    var zones = _catalog.GetZonesForBuilding(bId);
-                    var slices = tile.Slices;
-                    var verts = tile.Vertices;
-                    var indices = tile.Indices;
-
-                    for (int zi = 0; zi < zones.Length; zi++)
+                    if (RaycastBuildingExact(
+                        tile, bId, ox, oy, oz, dx, dy, dz, pad, findClosest,
+                        ref bestDist, ref hitAny, out float earlyHitT))
                     {
-                        if ((collapsed & (1UL << zi)) != 0UL)
-                        {
-                            continue;
-                        }
-                        ref readonly var zm = ref zones[zi];
-                        if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, bestDist, zm.BoundsMin - pad, zm.BoundsMax + pad))
-                        {
-                            continue;
-                        }
-                        ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + zi];
-                        if (HasZoneDecomposedCells(bId, (byte)zi))
-                        {
-                            ref readonly var zMeta = ref zones[zi];
-                            if (zMeta.Kind == CgaZoneKind.FloorSlab)
-                            {
-                                if (RaycastDecomposedFloorSlab(
-                                    bId, (byte)zi, in zMeta,
-                                    ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float slabHitT))
-                                {
-                                    hitDistance = slabHitT;
-                                    return true;
-                                }
-                                continue;
-                            }
-                            if (_catalog.TryGetConstructiveZoneData(bId, zi, out var zoneData))
-                            {
-                                var fortressRecipe = GetOrLoadFortressRecipe();
-                                if (RaycastDecomposedZone(
-                                    tile, in bh, in sl, bId, (byte)zi, zoneData, fortressRecipe,
-                                    ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float fastHitT))
-                                {
-                                    hitDistance = fastHitT;
-                                    return true;
-                                }
-                                continue;
-                            }
-                        }
-                        int idxOff = sl.ColIndexOffset;
-                        int idxCnt = sl.ColIndexCount;
-                        int vertOff = sl.ColVertOffset;
-                        Vector3 pOrig = bh.PosOrigin;
-                        Vector3 pScale = bh.PosScale;
-                        for (int ii = 0; ii + 2 < idxCnt; ii += 3)
-                        {
-                            ref readonly var pv0 = ref verts[vertOff + indices[idxOff + ii]];
-                            ref readonly var pv1 = ref verts[vertOff + indices[idxOff + ii + 1]];
-                            ref readonly var pv2 = ref verts[vertOff + indices[idxOff + ii + 2]];
-                            var v0 = new Vector3(pOrig.X + pv0.Qx * pScale.X, pOrig.Y + pv0.Qy * pScale.Y, pOrig.Z + pv0.Qz * pScale.Z);
-                            var v1 = new Vector3(pOrig.X + pv1.Qx * pScale.X, pOrig.Y + pv1.Qy * pScale.Y, pOrig.Z + pv1.Qz * pScale.Z);
-                            var v2 = new Vector3(pOrig.X + pv2.Qx * pScale.X, pOrig.Y + pv2.Qy * pScale.Y, pOrig.Z + pv2.Qz * pScale.Z);
-                            if (RayIntersectsTriangle(ox, oy, oz, dx, dy, dz, bestDist, in v0, in v1, in v2, out float triT))
-                            {
-                                if (!findClosest)
-                                {
-                                    hitDistance = triT;
-                                    return true;
-                                }
-                                if (triT < bestDist)
-                                {
-                                    bestDist = triT;
-                                    hitAny = true;
-                                }
-                            }
-                        }
+                        hitDistance = earlyHitT;
+                        return true;
                     }
                 }
 
@@ -2571,6 +2504,95 @@ namespace RustToDust.Core
             return false;
         }
 
+        private bool RaycastBuildingExact(
+            RcgaTileGeometry tile,
+            ushort bId,
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            Vector3 pad,
+            bool findClosest,
+            ref float bestDist,
+            ref bool hitAny,
+            out float earlyHitT)
+        {
+            earlyHitT = 0f;
+            ref readonly var bh = ref tile.Buildings[_bldgLocalSlot[bId]];
+            ulong collapsed = GetCollapsedMask(bId);
+            var zones = _catalog.GetZonesForBuilding(bId);
+            var slices = tile.Slices;
+            var verts = tile.Vertices;
+            var indices = tile.Indices;
+
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if ((collapsed & (1UL << zi)) != 0UL)
+                {
+                    continue;
+                }
+                ref readonly var zm = ref zones[zi];
+                if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, bestDist, zm.BoundsMin - pad, zm.BoundsMax + pad))
+                {
+                    continue;
+                }
+                ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + zi];
+                if (HasZoneDecomposedCells(bId, (byte)zi))
+                {
+                    ref readonly var zMeta = ref zones[zi];
+                    if (zMeta.Kind == CgaZoneKind.FloorSlab)
+                    {
+                        if (RaycastDecomposedFloorSlab(
+                            bId, (byte)zi, in zMeta,
+                            ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float slabHitT))
+                        {
+                            earlyHitT = slabHitT;
+                            return true;
+                        }
+                        continue;
+                    }
+                    if (_catalog.TryGetConstructiveZoneData(bId, zi, out var zoneData))
+                    {
+                        var fortressRecipe = GetOrLoadFortressRecipe();
+                        if (RaycastDecomposedZone(
+                            tile, in bh, in sl, bId, (byte)zi, zoneData, fortressRecipe,
+                            ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float fastHitT))
+                        {
+                            earlyHitT = fastHitT;
+                            return true;
+                        }
+                        continue;
+                    }
+                }
+                int idxOff = sl.ColIndexOffset;
+                int idxCnt = sl.ColIndexCount;
+                int vertOff = sl.ColVertOffset;
+                Vector3 pOrig = bh.PosOrigin;
+                Vector3 pScale = bh.PosScale;
+                for (int ii = 0; ii + 2 < idxCnt; ii += 3)
+                {
+                    ref readonly var pv0 = ref verts[vertOff + indices[idxOff + ii]];
+                    ref readonly var pv1 = ref verts[vertOff + indices[idxOff + ii + 1]];
+                    ref readonly var pv2 = ref verts[vertOff + indices[idxOff + ii + 2]];
+                    var v0 = new Vector3(pOrig.X + pv0.Qx * pScale.X, pOrig.Y + pv0.Qy * pScale.Y, pOrig.Z + pv0.Qz * pScale.Z);
+                    var v1 = new Vector3(pOrig.X + pv1.Qx * pScale.X, pOrig.Y + pv1.Qy * pScale.Y, pOrig.Z + pv1.Qz * pScale.Z);
+                    var v2 = new Vector3(pOrig.X + pv2.Qx * pScale.X, pOrig.Y + pv2.Qy * pScale.Y, pOrig.Z + pv2.Qz * pScale.Z);
+                    if (RayIntersectsTriangle(ox, oy, oz, dx, dy, dz, bestDist, in v0, in v1, in v2, out float triT))
+                    {
+                        if (!findClosest)
+                        {
+                            earlyHitT = triT;
+                            return true;
+                        }
+                        if (triT < bestDist)
+                        {
+                            bestDist = triT;
+                            hitAny = true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
         public static bool RayIntersectsAabb(
             float ox, float oy, float oz,
             float dx, float dy, float dz,
@@ -2604,19 +2626,9 @@ namespace RustToDust.Core
             if (!SlabClip1DWithAxis(oy, dy, min.Y, max.Y, 1, ref tMin, ref tMax, ref hitAxis, ref hitSign)) return false;
             if (!SlabClip1DWithAxis(oz, dz, min.Z, max.Z, 2, ref tMin, ref tMax, ref hitAxis, ref hitSign)) return false;
 
-            if (tMax < tMin || tMax <= 1e-4f || tMin > maxDistance)
+            if (tMax < tMin || tMin <= 1e-4f || tMin > maxDistance)
             {
                 return false;
-            }
-
-            if (tMin <= 1e-4f)
-            {
-                hitT = 0f;
-                float dLenSq = dx * dx + dy * dy + dz * dz;
-                hitNormal = dLenSq > 1e-8f
-                    ? new Vector3(-dx, -dy, -dz) / MathF.Sqrt(dLenSq)
-                    : new Vector3(0f, 1f, 0f);
-                return true;
             }
 
             hitT = tMin;
@@ -2932,6 +2944,44 @@ namespace RustToDust.Core
                     }
 
                     ulong collapsed = GetCollapsedMask(bId);
+                    var cachedTile = Volatile.Read(ref _tileCacheFast[ownerIdx]);
+                    if (cachedTile is not null ||
+                        _tileHasDecomposedCells[ownerIdx] ||
+                        _bldgHasDecomposed[bId] ||
+                        collapsed != 0UL)
+                    {
+                        if (cachedTile is null)
+                        {
+                            int tx = _bldgTx[bId];
+                            int tz = _bldgTz[bId];
+                            if (_catalog.TryGetTileGeometry(tx, tz, out cachedTile) && cachedTile is not null)
+                            {
+                                Interlocked.CompareExchange(ref _tileCacheFast[ownerIdx], cachedTile, null);
+                                cachedTile = Volatile.Read(ref _tileCacheFast[ownerIdx]);
+                            }
+                        }
+                        if (cachedTile is not null)
+                        {
+                            float prevBest = bestDist;
+                            bool exactHit = false;
+                            RaycastBuildingExact(
+                                cachedTile, bId, ox, oy, oz, dx, dy, dz, new Vector3(0.05f, 0.05f, 0.05f),
+                                findClosest: true, ref bestDist, ref exactHit, out _);
+                            if (exactHit && bestDist < prevBest)
+                            {
+                                hitTileIdx = ownerIdx;
+                                hitDist = bestDist;
+                                hitPoint = new Vector3(ox + dx * bestDist, oy + dy * bestDist, oz + dz * bestDist);
+                                float dLenSq = dx * dx + dy * dy + dz * dz;
+                                hitNormal = dLenSq > 1e-8f
+                                    ? new Vector3(-dx, -dy, -dz) / MathF.Sqrt(dLenSq)
+                                    : new Vector3(0f, 1f, 0f);
+                                anyHit = true;
+                            }
+                            continue;
+                        }
+                    }
+
                     var zones = _catalog.GetZonesForBuilding(bId);
                     for (int zi = 0; zi < zones.Length; zi++)
                     {
