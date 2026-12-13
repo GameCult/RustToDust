@@ -601,16 +601,19 @@ namespace RustToDust.Core.Navigation
                     ulong collapsed = city.GetCollapsedMask(bId);
                     var bm = catalog.Buildings[bId];
                     ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
-                    if ((collapsed & allMask) == allMask || IsAllOverpassOrElevated(catalog, bId, collapsed))
+                    if ((collapsed & allMask) == allMask)
                     {
                         continue;
                     }
                     _scratchStandingIds.Add(bId);
-                    GetBuildingFloodBounds(in bm, HalfExtent, GridRes, out int bx0, out int bx1, out int bz0, out int bz1);
-                    if (bx0 < wallMinGx) wallMinGx = bx0;
-                    if (bx1 > wallMaxGx) wallMaxGx = bx1;
-                    if (bz0 < wallMinGz) wallMinGz = bz0;
-                    if (bz1 > wallMaxGz) wallMaxGz = bz1;
+                    if (!IsAllOverpassOrElevated(catalog, bId, collapsed))
+                    {
+                        GetBuildingFloodBounds(in bm, HalfExtent, GridRes, out int bx0, out int bx1, out int bz0, out int bz1);
+                        if (bx0 < wallMinGx) wallMinGx = bx0;
+                        if (bx1 > wallMaxGx) wallMaxGx = bx1;
+                        if (bz0 < wallMinGz) wallMinGz = bz0;
+                        if (bz1 > wallMaxGz) wallMaxGz = bz1;
+                    }
                 }
 
                 if (_scratchStandingIds.Count > 0)
@@ -665,7 +668,12 @@ namespace RustToDust.Core.Navigation
 
                     for (int bi = 0; bi < _scratchStandingIds.Count; bi++)
                     {
-                        var bm = catalog.Buildings[_scratchStandingIds[bi]];
+                        ushort bId = _scratchStandingIds[bi];
+                        if (IsAllOverpassOrElevated(catalog, bId, city.GetCollapsedMask(bId)))
+                        {
+                            continue;
+                        }
+                        var bm = catalog.Buildings[bId];
                         RunBuildingEnclosedCavityFloodFillLocal(
                             in bm, HalfExtent, GridRes,
                             wallScratch, wallMinGx, wallMinGz, wallW, wallH,
@@ -1518,67 +1526,112 @@ namespace RustToDust.Core.Navigation
                     continue;
                 }
 
-                Vector2 a2 = new(a.X, a.Z);
-                Vector2 b2 = new(b.X, b.Z);
-                Vector2 c2 = new(c.X, c.Z);
                 Vector3 cross = Vector3.Cross(b - a, c - a);
                 float crossLen = cross.Length();
                 bool isFlat = crossLen > 1e-6f && MathF.Abs(cross.Y) >= 0.7f * crossLen;
+                bool usePrecomp = !isFlat || (triMaxY - triMinY) <= 0.02f;
 
-                for (int gz = gz0; gz <= gz1; gz++)
+                if (usePrecomp)
                 {
-                    float cz = -half + gz + 0.5f;
-                    bool inClipZ = gz >= clipMinGz && gz <= clipMaxGz;
-                    bool inWallZ = wallScratch is not null && gz >= wallMinGz && gz <= wallMaxGz;
-                    if (!inClipZ && !inWallZ)
+                    var tri = TriHit2D.Create(a, b, c);
+                    for (int gz = gz0; gz <= gz1; gz++)
                     {
-                        continue;
-                    }
-                    int tz = gz / SionTileCells;
-                    int rowOff = (gz - tz * SionTileCells) * SionTileCells;
-
-                    for (int gx = gx0; gx <= gx1; gx++)
-                    {
-                        bool inClip = inClipZ && gx >= clipMinGx && gx <= clipMaxGx;
-                        bool inWall = inWallZ && gx >= wallMinGx && gx <= wallMaxGx;
-                        if (!inClip && !inWall)
+                        float cz = -half + gz + 0.5f;
+                        bool inClipZ = gz >= clipMinGz && gz <= clipMaxGz;
+                        bool inWallZ = wallScratch is not null && gz >= wallMinGz && gz <= wallMaxGz;
+                        if (!inClipZ && !inWallZ)
                         {
                             continue;
                         }
+                        int tz = gz / SionTileCells;
+                        int rowOff = (gz - tz * SionTileCells) * SionTileCells;
 
-                        float cx = -half + gx + 0.5f;
-                        if (!PointToTriClosestXZ(cx, cz, a, b, c, a2, b2, c2, out float distSq, out float triYAtClosest) ||
-                            distSq > CellHitRadiusSq)
+                        for (int gx = gx0; gx <= gx1; gx++)
                         {
-                            continue;
-                        }
-
-                        float g = terrain.SampleHeight(cx, cz);
-                        if (isFlat)
-                        {
-                            if (triYAtClosest < g + GroundBandMinOffsetM || triYAtClosest > g + GroundBandMaxOffsetM)
+                            bool inClip = inClipZ && gx >= clipMinGx && gx <= clipMaxGx;
+                            bool inWall = inWallZ && gx >= wallMinGx && gx <= wallMaxGx;
+                            if (!inClip && !inWall)
                             {
                                 continue;
                             }
-                        }
-                        else
-                        {
+
+                            float cx = -half + gx + 0.5f;
+                            if (!tri.ContainsOrNear(cx, cz))
+                            {
+                                continue;
+                            }
+
+                            float g = terrain.SampleHeight(cx, cz);
                             if (triMaxY < g + GroundBandMinOffsetM || triMinY > g + GroundBandMaxOffsetM)
                             {
                                 continue;
                             }
-                        }
 
-                        if (inClip)
-                        {
-                            int tx = gx / SionTileCells;
-                            int tileIdx = tz * SionTileGrid + tx;
-                            int localIdx = rowOff + (gx - tx * SionTileCells);
-                            overlayBlocked[tileIdx]![localIdx >> 6] |= 1UL << (localIdx & 63);
+                            if (inClip)
+                            {
+                                int tx = gx / SionTileCells;
+                                int tileIdx = tz * SionTileGrid + tx;
+                                int localIdx = rowOff + (gx - tx * SionTileCells);
+                                overlayBlocked[tileIdx]![localIdx >> 6] |= 1UL << (localIdx & 63);
+                            }
+                            if (inWall)
+                            {
+                                wallScratch![(gz - wallMinGz) * wallW + (gx - wallMinGx)] = true;
+                            }
                         }
-                        if (inWall)
+                    }
+                }
+                else
+                {
+                    Vector2 a2 = new(a.X, a.Z);
+                    Vector2 b2 = new(b.X, b.Z);
+                    Vector2 c2 = new(c.X, c.Z);
+
+                    for (int gz = gz0; gz <= gz1; gz++)
+                    {
+                        float cz = -half + gz + 0.5f;
+                        bool inClipZ = gz >= clipMinGz && gz <= clipMaxGz;
+                        bool inWallZ = wallScratch is not null && gz >= wallMinGz && gz <= wallMaxGz;
+                        if (!inClipZ && !inWallZ)
                         {
-                            wallScratch![(gz - wallMinGz) * wallW + (gx - wallMinGx)] = true;
+                            continue;
+                        }
+                        int tz = gz / SionTileCells;
+                        int rowOff = (gz - tz * SionTileCells) * SionTileCells;
+
+                        for (int gx = gx0; gx <= gx1; gx++)
+                        {
+                            bool inClip = inClipZ && gx >= clipMinGx && gx <= clipMaxGx;
+                            bool inWall = inWallZ && gx >= wallMinGx && gx <= wallMaxGx;
+                            if (!inClip && !inWall)
+                            {
+                                continue;
+                            }
+
+                            float cx = -half + gx + 0.5f;
+                            if (!PointToTriClosestXZ(cx, cz, a, b, c, a2, b2, c2, out float distSq, out float triYAtClosest) ||
+                                distSq > CellHitRadiusSq)
+                            {
+                                continue;
+                            }
+
+                            float g = terrain.SampleHeight(cx, cz);
+                            if (triYAtClosest < g + GroundBandMinOffsetM || triYAtClosest > g + GroundBandMaxOffsetM)
+                            {
+                                continue;
+                            }
+
+                            if (inClip)
+                            {
+                                int tx = gx / SionTileCells;
+                                int tileIdx = tz * SionTileGrid + tx;
+                                int localIdx = rowOff + (gx - tx * SionTileCells);
+                                overlayBlocked[tileIdx]![localIdx >> 6] |= 1UL << (localIdx & 63);
+                            }
+                            if (inWall)
+                            {
+                                wallScratch![(gz - wallMinGz) * wallW + (gx - wallMinGx)] = true;
+                            }
                         }
                     }
                 }

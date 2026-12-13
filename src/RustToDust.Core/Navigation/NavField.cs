@@ -638,31 +638,15 @@ namespace RustToDust.Core.Navigation
             bool ranComponentBfsThisTick = false;
             if (_pendingComponentRecomputeMask != 0)
             {
-                if (maxRebuildPopsPerTick == int.MaxValue)
+                for (int m = 0; m < GroundMobilityCount; m++)
                 {
-                    for (int m = 0; m < GroundMobilityCount; m++)
+                    if ((_pendingComponentRecomputeMask & (1 << m)) != 0)
                     {
-                        if ((_pendingComponentRecomputeMask & (1 << m)) != 0)
-                        {
-                            ComputeComponentsForMobility(m);
-                        }
-                    }
-                    _pendingComponentRecomputeMask = 0;
-                }
-                else
-                {
-                    for (int m = 0; m < GroundMobilityCount; m++)
-                    {
-                        int bit = 1 << m;
-                        if ((_pendingComponentRecomputeMask & bit) != 0)
-                        {
-                            ComputeComponentsForMobility(m);
-                            _pendingComponentRecomputeMask &= ~bit;
-                            ranComponentBfsThisTick = true;
-                            break;
-                        }
+                        ComputeComponentsForMobility(m);
+                        ranComponentBfsThisTick = true;
                     }
                 }
+                _pendingComponentRecomputeMask = 0;
             }
 
             if (resampled > 0)
@@ -769,6 +753,16 @@ namespace RustToDust.Core.Navigation
                     }
                 }
 
+                // Opening a cell can unblock diagonal traversal between two adjacent cardinal neighbors
+                // whose pre-existing diagonal edge bit was previously blocked by this shoulder cell.
+                if (!anyClosed && _openedCellsScratch.Count > 0)
+                {
+                    for (int oi = 0; oi < _openedCellsScratch.Count; oi++)
+                    {
+                        EnqueueDiagonalShoulderMerges(_openedCellsScratch[oi]);
+                    }
+                }
+
                 if (_openedCellsScratch.Count > 0 || anyTopologyChanged)
                 {
                     if (anyClosed || _openedCellsScratch.Count > 256)
@@ -793,7 +787,7 @@ namespace RustToDust.Core.Navigation
                         for (int m = 0; m < GroundMobilityCount; m++)
                         {
                             int bit = 1 << m;
-                            if ((recomputeComponentMask & bit) == 0 &&
+                            if (((recomputeComponentMask | _pendingComponentRecomputeMask) & bit) == 0 &&
                                 (_openedCellsScratch.Count > 0 || _mergeEdgeCellsScratch[m].Count > 0) &&
                                 !TryPropagateOpenedComponentsForMobility(m))
                             {
@@ -1075,6 +1069,59 @@ namespace RustToDust.Core.Navigation
             }
 
             return recomputeMask;
+        }
+
+        private void EnqueueDiagonalShoulderMerges(int shoulderIdx)
+        {
+            int gx = shoulderIdx % GridRes;
+            int gz = shoulderIdx / GridRes;
+            bool hasE = gx + 1 < GridRes;
+            bool hasW = gx > 0;
+            bool hasN = gz + 1 < GridRes;
+            bool hasS = gz > 0;
+
+            int eIdx = shoulderIdx + 1;
+            int wIdx = shoulderIdx - 1;
+            int nIdx = shoulderIdx + GridRes;
+            int sIdx = shoulderIdx - GridRes;
+
+            // 4 diagonal pairs whose shoulder is shoulderIdx:
+            // (S, E) via NE (dir 4), other shoulder SE
+            if (hasS && hasE && _openMask[sIdx] != 0 && _openMask[eIdx] != 0 && _openMask[sIdx + 1] != 0)
+            {
+                EnqueueDiagonalPairIfUnmerged(sIdx, eIdx, 1 << 4);
+            }
+            // (S, W) via NW (dir 5), other shoulder SW
+            if (hasS && hasW && _openMask[sIdx] != 0 && _openMask[wIdx] != 0 && _openMask[sIdx - 1] != 0)
+            {
+                EnqueueDiagonalPairIfUnmerged(sIdx, wIdx, 1 << 5);
+            }
+            // (N, E) via SE (dir 6), other shoulder NE
+            if (hasN && hasE && _openMask[nIdx] != 0 && _openMask[eIdx] != 0 && _openMask[nIdx + 1] != 0)
+            {
+                EnqueueDiagonalPairIfUnmerged(nIdx, eIdx, 1 << 6);
+            }
+            // (N, W) via SW (dir 7), other shoulder NW
+            if (hasN && hasW && _openMask[nIdx] != 0 && _openMask[wIdx] != 0 && _openMask[nIdx - 1] != 0)
+            {
+                EnqueueDiagonalPairIfUnmerged(nIdx, wIdx, 1 << 7);
+            }
+        }
+
+        private void EnqueueDiagonalPairIfUnmerged(int cellA, int cellB, int diagBitFromA)
+        {
+            for (int m = 0; m < GroundMobilityCount; m++)
+            {
+                if ((_edgeMask[m][cellA] & diagBitFromA) == 0)
+                {
+                    continue;
+                }
+                int[] compIds = _componentId[m];
+                if (compIds[cellA] != 0 && compIds[cellB] != 0 && compIds[cellA] != compIds[cellB])
+                {
+                    _mergeEdgeCellsScratch[m].Add(cellA);
+                }
+            }
         }
 
         private void MarkRectDirty(float minX, float minZ, float maxX, float maxZ)

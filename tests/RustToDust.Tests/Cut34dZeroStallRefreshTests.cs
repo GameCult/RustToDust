@@ -331,23 +331,56 @@ namespace RustToDust.Tests
             var sink = (IOrdnanceTargetSink)session;
 
             // Pick a cold building, a cold tree, and a cold floodlight >= 950 m from origin (0,0)
+            var shooter = session.State.Contenders[0];
             CgaBuildingMeta coldBldg = default;
+            Vector3 bldgOrigin = default;
+            Vector3 bldgDir = default;
+            float bldgTargetDist = 0f;
             bool foundBldg = false;
             foreach (var b in city.Catalog.Buildings)
             {
                 int tileIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
                 if (session.TileSync.IsBuildingTileActivated(tileIdx)) continue;
                 float cx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float cy = 0.5f * (b.BoundsMin.Y + b.BoundsMax.Y);
                 float cz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
                 float d = MathF.Sqrt(cx * cx + cz * cz);
-                if (d >= 1100f && d <= 1350f && (b.BoundsMax.Y - b.BoundsMin.Y) >= 8f)
+                if (d < 1100f || d > 1350f || (b.BoundsMax.Y - b.BoundsMin.Y) < 8f) continue;
+
+                Vector3 candOrigin = new(shooter.X, cy, shooter.Z);
+                Vector3 candTarget = new(cx, cy, cz);
+                float distToBldg = Vector3.Distance(candOrigin, candTarget);
+                if (distToBldg < 900f || distToBldg > 1380f) continue;
+                Vector3 candDir = Vector3.Normalize(candTarget - candOrigin);
+                if (!sink.TryRaycastNonResidentStatic(candOrigin, candDir, 1500f, out _, out _, out _, out float candColdDist) ||
+                    candColdDist < 300f || candColdDist > 1380f)
                 {
-                    coldBldg = b;
-                    foundBldg = true;
-                    break;
+                    continue;
                 }
+                // Ensure the ray is clear of terrain past the cold hit AND clear of resident buildings before it,
+                // so ResolveHitscanBeam must hit via TryRaycastNonResidentStatic at candColdDist (and would fly past
+                // if TryRaycastNonResidentStatic were disabled).
+                if (session.State.Terrain.Raycast(
+                    candOrigin.X, candOrigin.Y, candOrigin.Z,
+                    candDir.X, candDir.Y, candDir.Z,
+                    candColdDist + 80f,
+                    out _, out _, out _, out _))
+                {
+                    continue;
+                }
+                Vector3 preHit = candOrigin + candDir * (candColdDist - 5f);
+                if (!session.HasLineOfSight(candOrigin.X, candOrigin.Y, candOrigin.Z, preHit.X, preHit.Y, preHit.Z))
+                {
+                    continue;
+                }
+                coldBldg = b;
+                bldgOrigin = candOrigin;
+                bldgDir = candDir;
+                bldgTargetDist = distToBldg;
+                foundBldg = true;
+                break;
             }
-            Assert.True(foundBldg, "Expected a cold building 1.1-1.35 km from origin");
+            Assert.True(foundBldg, "Expected a terrain-clear cold building 1.1-1.35 km from origin");
 
             SionTreePlacement coldTree = default;
             bool foundTree = false;
@@ -380,14 +413,6 @@ namespace RustToDust.Tests
             Assert.True(foundFl, "Expected a cold floodlight >= 900 m from origin");
 
             // 1. Direct analytic raycast checks from high vantage (clear of terrain) to each cold target
-            Vector3 bldgTarget = new(
-                0.5f * (coldBldg.BoundsMin.X + coldBldg.BoundsMax.X),
-                0.5f * (coldBldg.BoundsMin.Y + coldBldg.BoundsMax.Y),
-                0.5f * (coldBldg.BoundsMin.Z + coldBldg.BoundsMax.Z));
-            var shooter = session.State.Contenders[0];
-            Vector3 bldgOrigin = new(shooter.X, bldgTarget.Y + 4f, shooter.Z);
-            Vector3 bldgDir = Vector3.Normalize(bldgTarget - bldgOrigin);
-
             // Warm analytic raycast JIT once before timing steady-state ray cost
             sink.TryRaycastNonResidentStatic(bldgOrigin, bldgDir, 1300f, out _, out _, out _, out _);
 
@@ -453,6 +478,7 @@ namespace RustToDust.Tests
 
             int resTreesBefore = session.TileSync.ResidentTreeTileCount;
             int resFlBefore = session.TileSync.ResidentFloodlightTileCount;
+            int tracersBefore = session.State.Tracers.Count;
 
             session.TileSync.BeginStepBudget(2);
             long tFire0 = Stopwatch.GetTimestamp();
@@ -466,19 +492,185 @@ namespace RustToDust.Tests
                 ShooterPos: bldgOrigin,
                 MuzzlePos: bldgOrigin,
                 AimDir: bldgDir,
-                AimDist: bldgDist,
+                AimDist: 1500f,
                 SpreadRad: 0f,
                 TargetEntityStableId: 0UL,
                 RootDef: beamDef,
                 WeaponKey: null));
             double fireMs = (Stopwatch.GetTimestamp() - tFire0) * (1000.0 / Stopwatch.Frequency);
-            var lastTracer = session.State.Tracers.Count > 0 ? session.State.Tracers[^1] : default;
+            Assert.True(session.State.Tracers.Count > tracersBefore, "Expected hitscan FireWeapon to emit a tracer");
+            var lastTracer = session.State.Tracers[^1];
+            float tracerDist = Vector3.Distance(bldgOrigin, new Vector3(lastTracer.EndX, lastTracer.EndY, lastTracer.EndZ));
 
-            _output.WriteLine($"LongRangeWeaponRay (1.2 km): rayMs={rayMs:F4}, fireMs={fireMs:F4}, end=({lastTracer.EndX:F1},{lastTracer.EndY:F1},{lastTracer.EndZ:F1}), resTrees={resTreesBefore}->{session.TileSync.ResidentTreeTileCount}, resFl={resFlBefore}->{session.TileSync.ResidentFloodlightTileCount}");
+            _output.WriteLine($"LongRangeWeaponRay (1.2 km): rayMs={rayMs:F4}, fireMs={fireMs:F4}, bldgDist={bldgDist:F2}, tracerDist={tracerDist:F2}, targetDist={bldgTargetDist:F2}, resTrees={resTreesBefore}->{session.TileSync.ResidentTreeTileCount}, resFl={resFlBefore}->{session.TileSync.ResidentFloodlightTileCount}");
 
             Assert.True(fireMs < 4.0, $"Expected 1.2 km cold hitscan FireWeapon < 4.0 ms, got {fireMs:F4} ms");
+            Assert.True(MathF.Abs(tracerDist - bldgDist) < 2.0f, $"Expected ResolveHitscanBeam to terminate at cold analytic hit distance {bldgDist:F2}m, got {tracerDist:F2}m");
             Assert.Equal(resTreesBefore, session.TileSync.ResidentTreeTileCount);
             Assert.Equal(resFlBefore, session.TileSync.ResidentFloodlightTileCount);
+        }
+
+        [Fact]
+        public void OverpassNeighborCollapse_SlopedCellV1_AndNavFieldOracleParity_Hold()
+        {
+            var pristineRef = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var state = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var city = state.SionCity!;
+            var cat = city.Catalog;
+            state.Nav.Refresh(state, int.MaxValue);
+
+            // 1. Overpass neighbor collapse parity: collapsing bId=371 adjacent to overpass bId=2326 (Stade de Tourbillon Pitch)
+            //    must NOT erase ground-band blocked cells of bId=2326 and must match tiled pristine raster on untouched cells
+            //    (including cell (1258, 897)).
+            const ushort overpassId = 2326;
+            const ushort neighborId = 371;
+            var neighborMeta = cat.Buildings[neighborId];
+            ulong neighborAllMask = neighborMeta.ZoneCount == 64 ? ulong.MaxValue : ((1UL << neighborMeta.ZoneCount) - 1UL);
+            Assert.True(state.ApplyBuildingFracture(neighborId, neighborAllMask, neighborAllMask, recordInLedger: false));
+            Assert.True(state.Occupancy.Refresh(state));
+            state.Nav.Refresh(state);
+
+            float half = state.Occupancy.HalfExtent;
+            int minGx = Math.Clamp((int)MathF.Floor(neighborMeta.BoundsMin.X - 6f + half), 0, state.Occupancy.GridRes - 1);
+            int maxGx = Math.Clamp((int)MathF.Floor(neighborMeta.BoundsMax.X + 6f + half), 0, state.Occupancy.GridRes - 1);
+            int minGz = Math.Clamp((int)MathF.Floor(neighborMeta.BoundsMin.Z - 6f + half), 0, state.Occupancy.GridRes - 1);
+            int maxGz = Math.Clamp((int)MathF.Floor(neighborMeta.BoundsMax.Z + 6f + half), 0, state.Occupancy.GridRes - 1);
+            var overpassMeta = cat.Buildings[overpassId];
+            int overpassChecked = 0;
+            for (int gz = minGz; gz <= maxGz; gz++)
+            {
+                float wz = -half + gz + 0.5f;
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    float wx = -half + gx + 0.5f;
+                    bool insideNeighbor =
+                        wx >= neighborMeta.BoundsMin.X - 1f && wx <= neighborMeta.BoundsMax.X + 1f &&
+                        wz >= neighborMeta.BoundsMin.Z - 1f && wz <= neighborMeta.BoundsMax.Z + 1f;
+                    if (insideNeighbor) continue;
+                    bool inOverpass =
+                        wx >= overpassMeta.BoundsMin.X && wx <= overpassMeta.BoundsMax.X &&
+                        wz >= overpassMeta.BoundsMin.Z && wz <= overpassMeta.BoundsMax.Z;
+                    if (inOverpass && pristineRef.Occupancy.IsBlocked(wx, wz, 0f))
+                    {
+                        overpassChecked++;
+                    }
+                    Assert.Equal(pristineRef.Occupancy.IsBlocked(wx, wz, 0f), state.Occupancy.IsBlocked(wx, wz, 0f));
+                    Assert.Equal(pristineRef.Occupancy.IsBuildingInterior(wx, wz), state.Occupancy.IsBuildingInterior(wx, wz));
+                }
+            }
+            Assert.True(overpassChecked > 0, "Expected overpass bId=2326 blocked cells inside bId=371 dirty rect");
+
+            // Check specific cell (1258, 897) tiled-vs-local parity
+            float c1258X = -half + 1258 + 0.5f;
+            float c897Z = -half + 897 + 0.5f;
+            Assert.Equal(pristineRef.Occupancy.IsBlocked(c1258X, c897Z, 0f), state.Occupancy.IsBlocked(c1258X, c897Z, 0f));
+
+            // 2. Sloped CellV >= 1 ground-band breach must dirty StaticOccupancy
+            //    Find a real Sion WallCell with CellV >= 1 whose vertical bounds overlap [g+0.4, g+2.5] m.
+            WallCellKey slopedKey = default;
+            bool foundSloped = false;
+            for (int bi = 0; bi < cat.Buildings.Count && !foundSloped; bi++)
+            {
+                var b = cat.Buildings[bi];
+                var zones = cat.GetZonesForBuilding(b.BuildingId);
+                var topo = cat.GetConstructiveTopology(b.BuildingId);
+                for (int zi = 0; zi < zones.Length && !foundSloped; zi++)
+                {
+                    if (zones[zi].Kind != CgaZoneKind.WallBay ||
+                        !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zones[zi]))
+                    {
+                        continue;
+                    }
+                    if (!cat.TryGetConstructiveZoneData(b.BuildingId, zi, out var zData))
+                    {
+                        continue;
+                    }
+                    bool apw = cat.SupportsZoneProceduralWindows(b.BuildingId, (byte)zi, in zones[zi]);
+                    for (int si = 0; si < zData.Segments.Length && !foundSloped; si++)
+                    {
+                        ref readonly var seg = ref zData.Segments[si];
+                        var prof = cat.ConstructiveProfiles[zData.ProfileIndices[si]];
+                        bool ovr = topo.TryGetWinOverride((byte)zi, (byte)si, out _);
+                        float visYBot = cat.GetSegmentVisYBot(in seg, state.Terrain);
+                        var grid = SegmentCellGrid.ForSegment(in seg, in prof, ovr, visYBot, apw);
+                        grid.GetCellRange(in seg, out short minCu, out short maxCu, out short minCv, out short maxCv);
+                        for (short cv = Math.Max((short)1, minCv); cv <= maxCv && !foundSloped; cv++)
+                        {
+                            grid.GetCellBoundsY(in seg, cv, out float y0, out float y1);
+                            if (y1 - y0 < 0.05f) continue;
+                            for (short cu = minCu; cu <= maxCu && !foundSloped; cu++)
+                            {
+                                grid.GetCellBoundsU(cu, out float u0, out float u1);
+                                float segUMin = MathF.Min(seg.UMin, seg.UMinInner);
+                                float segUMax = MathF.Max(seg.UMax, seg.UMaxInner);
+                                float cu0 = Math.Clamp(u0, segUMin, segUMax);
+                                float cu1 = Math.Clamp(u1, segUMin, segUMax);
+                                Vector3 pm = seg.LocalToWorld(0.5f * (cu0 + cu1), 0f, 0f);
+                                float gm = state.Terrain.SampleHeight(pm.X, pm.Z);
+                                if (y1 >= gm + 0.4f && y0 <= gm + 2.5f && state.Occupancy.IsBlocked(pm.X, pm.Z, 0f))
+                                {
+                                    slopedKey = new WallCellKey(b.BuildingId, (byte)zi, (byte)si, cu, cv, (byte)ConstructiveMemberKind.WallCell);
+                                    foundSloped = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Assert.True(foundSloped, "Expected a Sion WallCell with CellV >= 1 overlapping [g+0.4, g+2.5] m");
+            int dirtySeqBefore = city.OccupancyDirtySeq;
+            Assert.True(city.ApplyWallCellMissingMask(slopedKey, ulong.MaxValue, WallCellState.HighMaskBits));
+            Assert.True(city.OccupancyDirtySeq > dirtySeqBefore, $"Expected sloped CellV={slopedKey.CellV} ground-band breach on bId={slopedKey.BuildingId} to push occupancy dirty rect");
+            Assert.True(state.Occupancy.Refresh(state));
+
+            // 3. NavField diagonal-shoulder + full-BFS oracle parity across all 3 mobility classes
+            //    Collapse bId=455 (known diagonal-shoulder cell 50800) + 2 neighbors using normal live-tick Refresh
+            ushort[] collapseIds = { 455, 456, 457 };
+            foreach (ushort bId in collapseIds)
+            {
+                if (bId >= cat.Buildings.Count) continue;
+                var bm = cat.Buildings[bId];
+                ulong mask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
+                state.ApplyBuildingFracture(bId, mask, mask, recordInLedger: false);
+                state.Occupancy.Refresh(state);
+                state.Nav.Refresh(state);
+            }
+
+            static void AssertNavOracleParity(MatchState s, string phase)
+            {
+                var oracle = new NavField(s);
+                int totalCells = s.Nav.GridRes * s.Nav.GridRes;
+                foreach (var mob in new[] { MobilityKind.Wheeled, MobilityKind.Tracked, MobilityKind.Walker })
+                {
+                    int mismatches = 0;
+                    int firstCell = -1;
+                    for (int c = 0; c < totalCells; c++)
+                    {
+                        if (s.Nav.IsInGiantComponent(c, mob) != oracle.IsInGiantComponent(c, mob))
+                        {
+                            if (firstCell < 0) firstCell = c;
+                            mismatches++;
+                        }
+                    }
+                    Assert.True(mismatches == 0, $"{phase} ({mob}): {mismatches} IsInGiantComponent mismatches vs full-BFS oracle (first cell={firstCell})");
+                }
+            }
+
+            AssertNavOracleParity(state, "AfterCollapses");
+
+            // 4. RepairAll single-tick parity (zero stale Giant cells on tick 0)
+            city.RepairAll();
+            state.Occupancy.Refresh(state);
+            state.Nav.Refresh(state);
+            AssertNavOracleParity(state, "AfterRepairAllTick0");
+
+            // 5. TryRaycastAabb origin-inside-AABB check
+            Vector3 boxMin = new(-5f, 0f, -5f);
+            Vector3 boxMax = new(5f, 10f, 5f);
+            Assert.True(SionCityDestructionState.TryRaycastAabb(0f, 5f, 0f, 1f, 0f, 0f, 50f, boxMin, boxMax, out float insideT, out _));
+            Assert.Equal(0f, insideT);
+            // Ray starting on exit face heading outward must NOT self-hit
+            Assert.False(SionCityDestructionState.TryRaycastAabb(5f, 5f, 0f, 1f, 0f, 0f, 50f, boxMin, boxMax, out _, out _));
         }
 
         [Fact]

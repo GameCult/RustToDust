@@ -973,7 +973,7 @@ namespace RustToDust.Ymir
 
             if (State.SionCity is { } sionCity)
             {
-                if (sionCity.IsRayBlockedByBuildings(ax, ay, az, dir.X, dir.Y, dir.Z, dist, decodeColdTiles: false))
+                if (sionCity.IsRayBlockedByBuildings(ax, ay, az, dir.X, dir.Y, dir.Z, dist, decodeColdTiles: false, isTileResident: _isBuildingTileActivated))
                 {
                     return false;
                 }
