@@ -1164,12 +1164,17 @@ namespace RustToDust.Ymir
                     !city.HasDecomposedCellsInTile(tx, tz) &&
                     ReferenceEquals(Volatile.Read(ref _predecodedBuildingCatalog), city.Catalog) &&
                     _predecodedBuildings.ContainsKey(idx);
-                if (!predecodedHit && _remainingColdRayBuildingTilesThisStep <= 0)
+                if (_remainingColdRayBuildingTilesThisStep <= 0)
                 {
                     continue;
                 }
+                if (!predecodedHit && _remainingColdRayBuildingTilesThisStep < int.MaxValue)
+                {
+                    // On live budgeted steps, never synchronously zlib/CGA-decode cold building tiles
+                    // along a ray path; analytic non-resident raycast handles uncached tiles without stalling.
+                    continue;
+                }
                 if (EnsureBuildingTileResident(world, city, tx, tz) &&
-                    !predecodedHit &&
                     _remainingColdRayBuildingTilesThisStep < int.MaxValue)
                 {
                     _remainingColdRayBuildingTilesThisStep--;
