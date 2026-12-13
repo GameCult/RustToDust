@@ -75,7 +75,7 @@ namespace RustToDust.Tests
                 float ang = baseAngle + dir * (step / 2) * (MathF.Tau / 36f);
                 float px = cx + MathF.Cos(ang) * radius;
                 float pz = cz + MathF.Sin(ang) * radius;
-                if (GroundTraversal.IsPassable(state, px, pz, mobility))
+                if (GroundTraversal.IsOpen(state, px, pz))
                 {
                     return (px, pz);
                 }

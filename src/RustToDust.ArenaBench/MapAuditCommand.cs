@@ -246,7 +246,7 @@ namespace RustToDust.ArenaBench
             bool[] steepRoad1m = new bool[occRes * occRes];
             float[] roadSlope1m = new float[occRes * occRes];
             float[] roadDrop1m = new float[occRes * occRes];
-            float wheeledMaxSlope = GroundTraversal.MaxSlopeFor(MobilityKind.Wheeled);
+            float wheeledMaxSlope = GroundTraversal.MaxGrade(MobilityKind.Wheeled);
 
             if (mapKind == ArenaMapKind.Sion && state.SionCity is { } city)
             {
@@ -845,7 +845,7 @@ namespace RustToDust.ArenaBench
                 unblocked,
                 giantMask,
                 passableMask,
-                GroundTraversal.MaxSlopeFor(mob),
+                GroundTraversal.MaxGrade(mob),
                 out trapCount);
         }
 
