@@ -50,7 +50,9 @@ namespace RustToDust.ArenaBench
         bool TimedOut,
         IReadOnlyList<SlotBalanceTelemetry> Contenders,
         string? EndReason = null,
-        int? AliveAtEnd = null);
+        int? AliveAtEnd = null,
+        int Reinforcements = 0,
+        int SpectatorKillsOutsideRing = 0);
 
     public sealed record CompletionRow(
         string MapScope,
@@ -208,6 +210,8 @@ namespace RustToDust.ArenaBench
         private readonly double[] _stalledOutsideSec;
         private readonly float?[] _ringEntrySec;
         private readonly Dictionary<(int Slot, string WeaponId, int Tier), (int Kills, double Damage)> _weaponStats = new(24);
+        private int _reinforcements;
+        private int _spectatorKillsOutsideRing;
 
         public BalanceTelemetryAccumulator(IReadOnlyList<ContenderState> contenders, byte squadSize)
         {
@@ -293,6 +297,21 @@ namespace RustToDust.ArenaBench
                             float dmg = MathF.Max(0f, hit.ArmorDamage) + MathF.Max(0f, hit.CoreDamage);
                             _weaponStats.TryGetValue(key, out var prev);
                             _weaponStats[key] = (prev.Kills + (hit.Killed ? 1 : 0), prev.Damage + dmg);
+                        }
+                        break;
+                    }
+
+                    case SpectatorReinforcedEvent:
+                        _reinforcements++;
+                        break;
+
+                    case ContenderEliminatedEvent elim:
+                    {
+                        if (elim.IsSpectatorKiller &&
+                            (uint)elim.VictimId < (uint)contenders.Count &&
+                            state.Spectators.OutsideDistance(contenders[elim.VictimId].X, contenders[elim.VictimId].Z) > 0f)
+                        {
+                            _spectatorKillsOutsideRing++;
                         }
                         break;
                     }
@@ -414,7 +433,9 @@ namespace RustToDust.ArenaBench
                 TimedOut: timedOut,
                 Contenders: slotRows,
                 EndReason: endReason.ToString(),
-                AliveAtEnd: aliveAtEnd);
+                AliveAtEnd: aliveAtEnd,
+                Reinforcements: _reinforcements,
+                SpectatorKillsOutsideRing: _spectatorKillsOutsideRing);
         }
     }
 

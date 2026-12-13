@@ -103,7 +103,7 @@ namespace RustToDust.ArenaBots.Common
             float retGain = returnSec *
                 (SpectatorRing.BoundaryAggroGainPerSec + 0.5f * goalOutsideAtArrival * SpectatorRing.BoundaryAggroDistGainPerSec);
             float expectedAggroGain = outGain + retGain;
-            float projectedAggro = MathF.Min(SpectatorRing.MaxClearanceAggro, obs.Self.RingClearanceAggro + expectedAggroGain);
+            float projectedAggro = obs.Self.RingClearanceAggro + expectedAggroGain;
 
             return new RingTripEstimate(
                 LeavesSafeDisk: true,
