@@ -42,6 +42,7 @@ namespace RustToDust.Core
             AimSpreadRad = aimSpreadRad;
             MaxSpeed = maxSpeed;
             PreferredRange = preferredRange;
+            TargetHoverAltY = grid.Spec.IsVtol ? float.NaN : 0f;
         }
 
         public int Id { get; }
@@ -97,6 +98,7 @@ namespace RustToDust.Core
         public float ThrottleCmd { get; set; }
         public float SteerCmd { get; set; }
         public float VerticalThrottleCmd { get; set; }
+        public float TargetHoverAltY { get; set; } = float.NaN;
         public bool BrakeCmd { get; set; }
         public bool FireCmd { get; set; }
         public byte FireGroupMaskCmd { get; set; }
@@ -176,6 +178,7 @@ namespace RustToDust.Core
             public float ClearanceAggro;
             public float AggroHoldTimer;
             public float ReinforceTimer;
+            public int ReinforceCount;
         }
 
         private readonly List<SpectatorState> _spectators = new();
@@ -886,7 +889,36 @@ namespace RustToDust.Core
                     continue;
                 }
 
+                int gearTier = RingEscalation.ReinforceGearTier(aggro);
+                SpectatorTier desiredSpecTier = SpectatorLoadouts.TierForGearTier(gearTier);
+
+                int vtolHunters = 0;
+                int losHunters = 0;
+                for (int i = 0; i < specCount; i++)
+                {
+                    var s = _spectators[i];
+                    if (!s.Alive || s.Stance == SpectatorStance.Neutral || s.TargetContenderId != contender.Id)
+                    {
+                        continue;
+                    }
+                    if (s.Grid.Spec.IsVtol)
+                    {
+                        vtolHunters++;
+                    }
+                    if (s.HasTargetLos)
+                    {
+                        losHunters++;
+                    }
+                }
+
+                bool airborne = aggro >= RingEscalation.Default.VtolAggro &&
+                    (vtolHunters == 0 ||
+                     (losHunters == 0 && vtolHunters < 3) ||
+                     ((aw.ReinforceCount & 1) == 1 && vtolHunters < 4));
+                ChassisSpec desiredChassis = RingEscalation.ReinforceChassis(aggro, airborne);
+
                 int slotIdx = -1;
+                bool retiresAlive = false;
                 for (int i = 0; i < specCount; i++)
                 {
                     if (!claimed[i] && !_spectators[i].Alive)
@@ -898,30 +930,79 @@ namespace RustToDust.Core
 
                 if (slotIdx < 0)
                 {
+                    int bestIsNeutral = -1;
+                    int bestIsNonVtol = -1;
+                    int bestTierRank = int.MaxValue;
+                    float bestDistSq = -1f;
+
+                    for (int i = 0; i < specCount; i++)
+                    {
+                        if (claimed[i])
+                        {
+                            continue;
+                        }
+                        var s = _spectators[i];
+                        if (!s.Alive || s.HasTargetLos || s.Stance == SpectatorStance.Provoked)
+                        {
+                            continue;
+                        }
+                        bool strictlyLower = (int)s.Tier < (int)desiredSpecTier || (airborne && !s.Grid.Spec.IsVtol);
+                        if (!strictlyLower)
+                        {
+                            continue;
+                        }
+
+                        int isNeutral = s.Stance == SpectatorStance.Neutral ? 1 : 0;
+                        int isNonVtol = !s.Grid.Spec.IsVtol ? 1 : 0;
+                        int tierRank = (int)s.Tier;
+                        float dx = s.X - contender.X;
+                        float dz = s.Z - contender.Z;
+                        float distSq = dx * dx + dz * dz;
+
+                        bool better = isNeutral > bestIsNeutral ||
+                            (isNeutral == bestIsNeutral && (isNonVtol > bestIsNonVtol ||
+                            (isNonVtol == bestIsNonVtol && (tierRank < bestTierRank ||
+                            (tierRank == bestTierRank && distSq > bestDistSq)))));
+                        if (better)
+                        {
+                            bestIsNeutral = isNeutral;
+                            bestIsNonVtol = isNonVtol;
+                            bestTierRank = tierRank;
+                            bestDistSq = distSq;
+                            slotIdx = i;
+                            retiresAlive = true;
+                        }
+                    }
+                }
+
+                if (slotIdx < 0)
+                {
                     aw.ReinforceTimer = interval;
                     continue;
                 }
 
                 claimed[slotIdx] = true;
                 aw.ReinforceTimer = 0f;
+                aw.ReinforceCount++;
                 dest[emitted++] = new ReinforcementRequest(
                     SlotIndex: slotIdx,
                     ContenderId: contender.Id,
-                    GearTier: RingEscalation.ReinforceGearTier(aggro),
-                    Chassis: RingEscalation.ReinforceChassis(aggro));
+                    GearTier: gearTier,
+                    Chassis: desiredChassis,
+                    RetiresAliveSlot: retiresAlive);
             }
 
             return emitted;
         }
 
-        public void ReplaceSlot(int index, SpectatorState fresh)
+        public void ReplaceSlot(int index, SpectatorState fresh, bool allowReplaceAlive = false)
         {
             if ((uint)index >= (uint)_spectators.Count)
             {
                 throw new ArgumentOutOfRangeException(nameof(index));
             }
             ArgumentNullException.ThrowIfNull(fresh);
-            if (_spectators[index].Alive)
+            if (_spectators[index].Alive && !allowReplaceAlive)
             {
                 throw new InvalidOperationException(
                     $"Cannot replace spectator slot {index} while spectator {_spectators[index].Id} is still alive.");

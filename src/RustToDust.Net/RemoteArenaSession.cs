@@ -1747,7 +1747,8 @@ namespace RustToDust.Net
                 _predWalker,
                 ArenaSession.FixedDt,
                 injectEngineHeat: false,
-                _viewState.SionMap?.Streets);
+                _viewState.SionMap?.Streets,
+                _viewState.SionCity);
             if (_viewState.Terrain.IsHeightmapMode)
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
@@ -2942,6 +2943,7 @@ namespace RustToDust.Net
                 {
                     var s = _viewState.Spectators.Spectators[sIdx];
                     s.X = sync.PosX; s.Y = sync.PosY; s.Z = sync.PosZ; s.Yaw = sync.Yaw;
+                    s.TargetHoverAltY = s.Grid.Spec.IsVtol ? (s.Y - s.Grid.Spec.HalfHeight) : 0f;
                     var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, sync.Yaw);
                     s.CurrRotX = q.X; s.CurrRotY = q.Y; s.CurrRotZ = q.Z; s.CurrRotW = q.W;
                     s.SnapPreviousPose();
@@ -3029,7 +3031,8 @@ namespace RustToDust.Net
                 Yaw = yaw,
                 VelX = velX,
                 VelY = velY,
-                VelZ = velZ
+                VelZ = velZ,
+                TargetHoverAltY = grid.Spec.IsVtol ? (y - grid.Spec.HalfHeight) : 0f
             };
             var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
             fresh.CurrRotX = q.X;

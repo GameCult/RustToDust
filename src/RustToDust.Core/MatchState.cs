@@ -2653,7 +2653,8 @@ namespace RustToDust.Core
             float pad,
             float minNy,
             float maxSearchRadius = 240f,
-            bool avoidContenders = false)
+            bool avoidContenders = false,
+            bool requireGiantComponent = true)
         {
             float maxB = Terrain.MapHalfExtent - 28f;
             float baseX = Math.Clamp(targetX, -maxB, maxB);
@@ -2662,6 +2663,14 @@ namespace RustToDust.Core
             bool IsValid(float cx, float cz)
             {
                 if (MathF.Abs(cx) > maxB || MathF.Abs(cz) > maxB)
+                {
+                    return false;
+                }
+                if (!Core.Navigation.GroundTraversal.IsOpen(this, cx, cz))
+                {
+                    return false;
+                }
+                if (requireGiantComponent && Nav is not null && !Nav.IsInGiantComponent(Nav.WorldToCellIndex(cx, cz), MobilityKind.Wheeled))
                 {
                     return false;
                 }
@@ -2707,10 +2716,30 @@ namespace RustToDust.Core
                 }
             }
 
-            // Fallback without minNy slope filter if tightly boxed in
+            // Fallback without minNy slope filter if tightly boxed in (keep giant-component filter first)
             if (minNy > 0f)
             {
-                return FindClearSionPoint(baseX, baseZ, pad, minNy: 0f, maxSearchRadius: maxSearchRadius + 160f, avoidContenders: false);
+                return FindClearSionPoint(
+                    baseX,
+                    baseZ,
+                    pad,
+                    minNy: 0f,
+                    maxSearchRadius: maxSearchRadius + 160f,
+                    avoidContenders: false,
+                    requireGiantComponent: requireGiantComponent);
+            }
+
+            // Last-resort fallback: relax giant component only if zero giant cells exist in expanded ring
+            if (requireGiantComponent)
+            {
+                return FindClearSionPoint(
+                    baseX,
+                    baseZ,
+                    pad,
+                    minNy: 0f,
+                    maxSearchRadius: maxSearchRadius,
+                    avoidContenders: false,
+                    requireGiantComponent: false);
             }
 
             return (baseX, baseZ);

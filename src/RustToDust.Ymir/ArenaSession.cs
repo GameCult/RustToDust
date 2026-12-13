@@ -2078,7 +2078,26 @@ namespace RustToDust.Ymir
             {
                 float volume = 8f * spec.HalfWidth * physHalfH * spec.HalfLength;
                 float density = spec.MassKg / MathF.Max(0.1f, volume);
-                spawnY = State.Terrain.SampleHeight(s.X, s.Z) + spec.HalfHeight + 0.15f;
+                if (spec.IsVtol)
+                {
+                    float groundY = State.Terrain.SampleHeight(s.X, s.Z);
+                    if (State.SionCity is not null &&
+                        State.SionCity.TryGetActiveRoofAt(s.X, s.Z, MathF.Max(spec.HalfWidth, spec.HalfLength) + 2f, out _, out float roofY))
+                    {
+                        groundY = MathF.Max(groundY, roofY);
+                    }
+                    float minAlt = MatchRules.VtolMinClearanceAgl;
+                    float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
+                    float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, minAlt, maxAlt);
+                    s.TargetHoverAltY = float.IsFinite(s.TargetHoverAltY)
+                        ? Math.Clamp(s.TargetHoverAltY, groundY + minAlt, groundY + maxAlt)
+                        : groundY + defaultAgl;
+                    spawnY = s.TargetHoverAltY + spec.HalfHeight;
+                }
+                else
+                {
+                    spawnY = State.Terrain.SampleHeight(s.X, s.Z) + spec.HalfHeight + 0.15f;
+                }
                 s.Y = spawnY;
                 handle = _world.AddBox(
                     stableId,
@@ -2209,6 +2228,7 @@ namespace RustToDust.Ymir
             const float minContenderClearanceSq = 80f * 80f;
             const int halfSteps = 36;
             const float stepRad = MathF.Tau / 72f;
+            float bound = MathF.Max(20f, State.Terrain.MapHalfExtent - 4f);
 
             bool foundFull = false;
             bool foundPassable = false;
@@ -2227,8 +2247,15 @@ namespace RustToDust.Ymir
                     float ang = baseAngle + (d == 0 ? s : -s) * stepRad;
                     float cx = ring.SafeCenterX + MathF.Cos(ang) * perimeterR;
                     float cz = ring.SafeCenterZ + MathF.Sin(ang) * perimeterR;
-                    if (!Core.Navigation.GroundTraversal.IsOpen(State, cx, cz) ||
-                        (mobility != MobilityKind.Vtol && !State.Nav.IsInGiantComponent(State.Nav.WorldToCellIndex(cx, cz), mobility)))
+                    if (mobility == MobilityKind.Vtol)
+                    {
+                        if (MathF.Abs(cx) > bound || MathF.Abs(cz) > bound)
+                        {
+                            continue;
+                        }
+                    }
+                    else if (!Core.Navigation.GroundTraversal.IsOpen(State, cx, cz) ||
+                             !State.Nav.IsInGiantComponent(State.Nav.WorldToCellIndex(cx, cz), mobility))
                     {
                         continue;
                     }
@@ -2279,7 +2306,6 @@ namespace RustToDust.Ymir
                 }
                 else
                 {
-                    float bound = MathF.Max(20f, State.Terrain.MapHalfExtent - 4f);
                     chosenX = Math.Clamp(chosenX, -bound, bound);
                     chosenZ = Math.Clamp(chosenZ, -bound, bound);
                 }
@@ -2300,7 +2326,7 @@ namespace RustToDust.Ymir
             fresh.TargetContenderId = req.ContenderId;
 
             int oldId = ring.Spectators[req.SlotIndex].Id;
-            ring.ReplaceSlot(req.SlotIndex, fresh);
+            ring.ReplaceSlot(req.SlotIndex, fresh, allowReplaceAlive: req.RetiresAliveSlot);
             ResetSpectatorSlotRuntime(req.SlotIndex, fresh, previousSpectatorId: oldId, recreateBrain: true);
 
             if (RecordStepEvents)
@@ -2366,7 +2392,8 @@ namespace RustToDust.Ymir
             WalkerState? walker,
             float dt,
             bool injectEngineHeat,
-            SionStreetCatalog? streets = null)
+            SionStreetCatalog? streets = null,
+            SionCityDestructionState? sionCity = null)
         {
             var view = world.View;
             int lane = body.Lane;
@@ -2386,7 +2413,26 @@ namespace RustToDust.Ymir
                 c.DriveGearSign = 0;
                 c.DriveReversalHoldTimer = 0f;
                 c.DriveIdleSettleTimer = 0f;
-                ApplyVtolFlightDrive(c, lane, mass, pos, q, vel, angVel, view, terrain, dt, injectEngineHeat);
+                float targetHoverAltY = c.TargetHoverAltY;
+                ApplyVtolFlightDrive(
+                    c.Grid,
+                    c.ThrottleCmd,
+                    c.SteerCmd,
+                    c.VerticalThrottleCmd,
+                    c.BrakeCmd,
+                    ref targetHoverAltY,
+                    lane,
+                    mass,
+                    pos,
+                    q,
+                    vel,
+                    angVel,
+                    view,
+                    terrain,
+                    dt,
+                    injectEngineHeat,
+                    sionCity);
+                c.TargetHoverAltY = targetHoverAltY;
                 return;
             }
 
@@ -3133,7 +3179,7 @@ namespace RustToDust.Ymir
                     _contenderWalkers[c.Id] = ws;
                 }
 
-                StepContenderPhysicsDrive(c, _world, handle, State.Terrain, State.MapKind, ws, FixedDt, injectEngineHeat: true, State.SionMap?.Streets);
+                StepContenderPhysicsDrive(c, _world, handle, State.Terrain, State.MapKind, ws, FixedDt, injectEngineHeat: true, State.SionMap?.Streets, State.SionCity);
             }
 
             // Spectators (unified Cut 25 StepChassisPhysicsDrive + zero-cost settled Neutral sleep)
@@ -3177,7 +3223,8 @@ namespace RustToDust.Ymir
                     (uint)i < (uint)_specHasCachedDecision.Length &&
                     _specHasCachedDecision[i];
 
-                bool settledBody = brainHoldingPerch &&
+                bool settledBody = !s.Grid.Spec.IsVtol &&
+                    brainHoldingPerch &&
                     vel.LengthSquared() < 0.04f &&
                     angVel.LengthSquared() < 0.04f &&
                     up.Y > 0.72f &&
@@ -3229,6 +3276,35 @@ namespace RustToDust.Ymir
                 bool allowSpecStaticSweep = s.Stance != SpectatorStance.Neutral ||
                     _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, pos.X, pos.Z);
                 bool injectHeat = s.Stance != SpectatorStance.Neutral;
+
+                if (s.Grid.Spec.IsVtol)
+                {
+                    s.IsScrambling = false;
+                    s.DriveGearSign = 0;
+                    s.DriveReversalHoldTimer = 0f;
+                    s.DriveIdleSettleTimer = 0f;
+                    float targetHoverAltY = s.TargetHoverAltY;
+                    ApplyVtolFlightDrive(
+                        s.Grid,
+                        s.ThrottleCmd,
+                        s.SteerCmd,
+                        s.VerticalThrottleCmd,
+                        s.BrakeCmd,
+                        ref targetHoverAltY,
+                        lane,
+                        mass,
+                        pos,
+                        q,
+                        vel,
+                        angVel,
+                        view,
+                        State.Terrain,
+                        FixedDt,
+                        injectHeat,
+                        State.SionCity);
+                    s.TargetHoverAltY = targetHoverAltY;
+                    continue;
+                }
 
                 bool isScrambling = s.IsScrambling;
                 sbyte gearSign = s.DriveGearSign;
@@ -3369,7 +3445,7 @@ namespace RustToDust.Ymir
                     }
                 }
 
-                if (sionCity is not null && s.Stance == SpectatorStance.Neutral)
+                if (sionCity is not null && s.Stance == SpectatorStance.Neutral && !s.Grid.Spec.IsVtol)
                 {
                     float vx = view.VelocityX[lane];
                     float vz = view.VelocityZ[lane];
@@ -3407,7 +3483,12 @@ namespace RustToDust.Ymir
         }
 
         private static void ApplyVtolFlightDrive(
-            ContenderState c,
+            ChassisGrid grid,
+            float throttleCmd,
+            float steerCmd,
+            float verticalThrottleCmd,
+            bool brakeCmd,
+            ref float targetHoverAltY,
             int lane,
             float mass,
             Vector3 pos,
@@ -3417,9 +3498,10 @@ namespace RustToDust.Ymir
             Box3DSoaView view,
             TerrainField terrain,
             float dt,
-            bool injectEngineHeat)
+            bool injectEngineHeat,
+            SionCityDestructionState? sionCity = null)
         {
-            var spec = c.Grid.Spec;
+            var spec = grid.Spec;
             var forward = Vector3.Transform(Vector3.UnitZ, q);
             forward.Y = 0f;
             if (forward.LengthSquared() < 1e-4f) forward = Vector3.UnitZ;
@@ -3490,58 +3572,88 @@ namespace RustToDust.Ymir
             const float ceilingSettleSpeed = 2.5f;
             float minAlt = MatchRules.VtolMinClearanceAgl;
             float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
-            float enginePerf = c.Grid.ComputeEngineThermalPerformance();
+            float enginePerf = grid.ComputeEngineThermalPerformance();
+            float bottomY = pos.Y - spec.HalfHeight;
+
+            if (sionCity is not null)
+            {
+                if (sionCity.TryGetActiveRoofAt(pos.X, pos.Z, perimDist, out _, out float roofHere))
+                {
+                    ghSafe = MathF.Max(ghSafe, roofHere);
+                    // Only include roofs the hull is already over/near in ghHullMax so taller roofs
+                    // outside/above the hull never trigger the unbounded ground-proximity spring.
+                    if (roofHere <= bottomY + minAlt)
+                    {
+                        float hullPad = MathF.Max(spec.HalfWidth, spec.HalfLength);
+                        if (sionCity.TryGetActiveRoofAt(pos.X, pos.Z, hullPad, out _, out float hullRoof) &&
+                            hullRoof <= bottomY + minAlt)
+                        {
+                            ghHullMax = MathF.Max(ghHullMax, hullRoof);
+                        }
+                    }
+                }
+                float lookRoofPad = MathF.Max(spec.HalfWidth, spec.HalfLength) + 1.5f;
+                if (sionCity.TryGetActiveRoofAt(look1X, look1Z, lookRoofPad, out _, out float roofLook1))
+                {
+                    ghLook1 = MathF.Max(ghLook1, roofLook1);
+                    ghSafe = MathF.Max(ghSafe, roofLook1);
+                }
+                if (sionCity.TryGetActiveRoofAt(look2X, look2Z, lookRoofPad, out _, out float roofLook2))
+                {
+                    ghLook2 = MathF.Max(ghLook2, roofLook2);
+                    ghSafe = MathF.Max(ghSafe, roofLook2);
+                }
+            }
 
             float ghRef = MathF.Max(ghSafe, ghHullMax);
             float floorY = ghRef + minAlt;
             float ceilY = ghRef + maxAlt;
-            float bottomY = pos.Y - spec.HalfHeight;
             float bottomAgl = bottomY - ghHullMax;
 
-            if (!float.IsFinite(c.TargetHoverAltY))
+            if (!float.IsFinite(targetHoverAltY))
             {
-                c.TargetHoverAltY = MathF.Max(bottomY, floorY);
+                targetHoverAltY = MathF.Max(bottomY, floorY);
             }
 
-            float prevTargetY = c.TargetHoverAltY;
+            float prevTargetY = targetHoverAltY;
             float floorLiftRate = 0f;
-            if (c.TargetHoverAltY < floorY)
+            if (targetHoverAltY < floorY)
             {
                 floorLiftRate = MathF.Min((floorY - prevTargetY) / dt, verticalSpeed * enginePerf);
-                c.TargetHoverAltY = floorY;
+                targetHoverAltY = floorY;
             }
 
-            if (c.TargetHoverAltY > ceilY)
+            if (targetHoverAltY > ceilY)
             {
                 // Above HoverMaxAltitudeM (e.g., flew off a tall cliff): block upward climb and settle gently.
                 // If pilot actively commands descent, allow TargetHoverAltY to pass through ceilY toward floorY.
-                if (c.VerticalThrottleCmd < 0f)
+                if (verticalThrottleCmd < 0f)
                 {
-                    float downSpeed = MathF.Max(ceilingSettleSpeed, -c.VerticalThrottleCmd * verticalSpeed);
-                    c.TargetHoverAltY = MathF.Max(floorY, c.TargetHoverAltY - downSpeed * dt);
+                    float downSpeed = MathF.Max(ceilingSettleSpeed, -verticalThrottleCmd * verticalSpeed);
+                    targetHoverAltY = MathF.Max(floorY, targetHoverAltY - downSpeed * dt);
                 }
                 else
                 {
-                    c.TargetHoverAltY = MathF.Max(floorY, MathF.Max(ceilY, c.TargetHoverAltY - ceilingSettleSpeed * dt));
+                    targetHoverAltY = MathF.Max(floorY, MathF.Max(ceilY, targetHoverAltY - ceilingSettleSpeed * dt));
                 }
             }
-            else if (c.VerticalThrottleCmd > 0f)
+            else if (verticalThrottleCmd > 0f)
             {
-                c.TargetHoverAltY = MathF.Min(ceilY, c.TargetHoverAltY + c.VerticalThrottleCmd * verticalSpeed * enginePerf * dt);
+                targetHoverAltY = MathF.Min(ceilY, targetHoverAltY + verticalThrottleCmd * verticalSpeed * enginePerf * dt);
             }
-            else if (c.VerticalThrottleCmd < 0f)
+            else if (verticalThrottleCmd < 0f)
             {
-                c.TargetHoverAltY = MathF.Max(floorY, c.TargetHoverAltY + c.VerticalThrottleCmd * verticalSpeed * dt);
+                targetHoverAltY = MathF.Max(floorY, targetHoverAltY + verticalThrottleCmd * verticalSpeed * dt);
             }
 
             // When overheated / thermally degraded lift causes the craft to sink below its setpoint,
             // pull TargetHoverAltY down to track actual bottomY so cooling back down never catapults upward.
-            if (enginePerf < 0.5f && bottomY < c.TargetHoverAltY && vel.Y < 0f && c.VerticalThrottleCmd <= 0f)
+            if (enginePerf < 0.5f && bottomY < targetHoverAltY && vel.Y < 0f && verticalThrottleCmd <= 0f)
             {
-                c.TargetHoverAltY = MathF.Max(floorY, bottomY);
+                targetHoverAltY = MathF.Max(floorY, bottomY);
             }
 
-            float targetCenterY = c.TargetHoverAltY + spec.HalfHeight;
+            float targetCenterY = targetHoverAltY + spec.HalfHeight;
             float altErr = targetCenterY - pos.Y;
 
             // Hover lift authority scales with engine thermal performance (overheated 0.00 -> loses climb authority and sinks gently)
@@ -3549,22 +3661,22 @@ namespace RustToDust.Ymir
             float baseHoverAccel = 20f * (0.85f + 0.15f * hoverSupportFrac);
             float altGain = 32f * enginePerf;
             float maxEngineLift = mass * (17.5f + 30.5f * enginePerf);
-            float headroom = MathF.Max(0f, maxAlt - bottomAgl);
+            float headroom = MathF.Max(0f, ceilY - bottomY);
             float maxSafeClimbVel = MathF.Sqrt(2f * 16f * headroom);
             float desiredVelY = 0f;
-            if (c.VerticalThrottleCmd > 0f && c.TargetHoverAltY < ceilY - 0.05f)
+            if (verticalThrottleCmd > 0f && targetHoverAltY < ceilY - 0.05f)
             {
-                desiredVelY = MathF.Min(c.VerticalThrottleCmd * verticalSpeed * enginePerf, maxSafeClimbVel);
+                desiredVelY = MathF.Min(verticalThrottleCmd * verticalSpeed * enginePerf, maxSafeClimbVel);
             }
-            else if (c.VerticalThrottleCmd < 0f && c.TargetHoverAltY > floorY + 0.05f)
+            else if (verticalThrottleCmd < 0f && targetHoverAltY > floorY + 0.05f)
             {
-                desiredVelY = c.VerticalThrottleCmd * verticalSpeed;
+                desiredVelY = verticalThrottleCmd * verticalSpeed;
             }
-            if (floorLiftRate > 0f && (c.VerticalThrottleCmd >= 0f || c.TargetHoverAltY <= floorY + 0.05f))
+            if (floorLiftRate > 0f && (verticalThrottleCmd >= 0f || targetHoverAltY <= floorY + 0.05f))
             {
                 desiredVelY = MathF.Max(desiredVelY, MathF.Min(floorLiftRate, maxSafeClimbVel));
             }
-            if (bottomY < floorY && c.VerticalThrottleCmd >= 0f)
+            if (bottomY < floorY && verticalThrottleCmd >= 0f)
             {
                 float floorCatchupVel = Math.Clamp((floorY - bottomY) * 4f, 0f, verticalSpeed * enginePerf);
                 desiredVelY = MathF.Max(desiredVelY, MathF.Min(floorCatchupVel, maxSafeClimbVel));
@@ -3578,25 +3690,27 @@ namespace RustToDust.Ymir
             }
             float hoverForceY = Math.Clamp(rawHover, 0f, maxEngineLift);
 
-            // Ground-proximity cushion + hard arrest whenever bottom clearance drops below VtolMinClearanceAgl (2.5m)
+            // Ground-proximity cushion + hard arrest whenever bottom clearance drops below VtolMinClearanceAgl (2.5m).
+            // Bounded by penetration clamps and climb-speed ceiling so no step can spike VelY or catapult upward.
             if (bottomAgl < minAlt)
             {
-                hoverForceY += mass * (minAlt - bottomAgl) * 35f;
-                if (bottomAgl < 1.2f)
-                {
-                    hoverForceY += mass * (1.2f - bottomAgl) * 140f;
-                }
+                float pen = Math.Clamp(minAlt - bottomAgl, 0f, minAlt);
+                float hardPen = Math.Clamp(1.2f - bottomAgl, 0f, 1.2f);
+                float cushionForce = mass * (pen * 35f + hardPen * 140f);
                 if (vel.Y < 0f)
                 {
                     float availDist = MathF.Max(0.15f, bottomAgl - 0.65f);
                     float reqDecel = (vel.Y * vel.Y) / (2f * availDist) + 20f;
                     float arrestAccel = MathF.Min(reqDecel, (-vel.Y / dt) + 20f);
-                    hoverForceY += mass * arrestAccel;
+                    cushionForce += mass * arrestAccel;
                 }
+                hoverForceY += cushionForce;
+                float maxHoverForClimbCap = mass * MathF.Max(0f, (verticalSpeed - vel.Y) / dt + 20f);
+                hoverForceY = MathF.Min(hoverForceY, maxHoverForClimbCap);
             }
 
-            float thrust = c.Grid.ComputeDriveThrust();
-            float maxSpeed = MathF.Max(6f, spec.MaxSpeed) * c.Grid.ComputeEngineSpeedFactor();
+            float thrust = grid.ComputeDriveThrust();
+            float maxSpeed = MathF.Max(6f, spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
             float forwardSpeed = Vector3.Dot(horizVel, forward);
             float lateralSpeed = Vector3.Dot(horizVel, right);
 
@@ -3644,7 +3758,7 @@ namespace RustToDust.Ymir
             bool steepLook = ghLook1 >= ghLook2
                 ? IsSteepRisingWall(terrain, pos.X, pos.Z, ghCenter, look1X, look1Z)
                 : IsSteepRisingWall(terrain, pos.X, pos.Z, ghCenter, look2X, look2Z);
-            Vector3 driveForce = forward * (c.ThrottleCmd * thrust) - forward * ((thrust / maxSpeed) * forwardSpeed);
+            Vector3 driveForce = forward * (throttleCmd * thrust) - forward * ((thrust / maxSpeed) * forwardSpeed);
 
             float brakeLimit = steepLook ? MathF.Max(1.5f, minAlt - 0.15f) : 1.5f;
             if (ghLookMax > ghCenter + 0.8f && lookClearance < brakeLimit)
@@ -3703,7 +3817,7 @@ namespace RustToDust.Ymir
 
             force += driveForce;
             force -= right * (lateralSpeed * mass * 3.8f);
-            if (c.BrakeCmd)
+            if (brakeCmd)
             {
                 force -= horizVel * (mass * 3.5f);
             }
@@ -3711,22 +3825,22 @@ namespace RustToDust.Ymir
             // Engine heat from hover lift + horizontal thrust
             if (injectEngineHeat)
             {
-                float liftWork = 0.25f + 0.55f * MathF.Abs(c.VerticalThrottleCmd);
-                float heatFraction = MathF.Max(MathF.Abs(c.ThrottleCmd), liftWork);
-                for (int m = 0; m < c.Grid.Mounted.Count; m++)
+                float liftWork = 0.25f + 0.55f * MathF.Abs(verticalThrottleCmd);
+                float heatFraction = MathF.Max(MathF.Abs(throttleCmd), liftWork);
+                for (int m = 0; m < grid.Mounted.Count; m++)
                 {
-                    var mod = c.Grid.Mounted[m];
+                    var mod = grid.Mounted[m];
                     if (mod.Spec.Kind == HardpointKind.Engine && mod.Spec.HeatOutput > 0f)
                     {
-                        c.Grid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput * heatFraction * dt);
+                        grid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput * heatFraction * dt);
                     }
                 }
             }
 
             // Gentle bank-into-turn and subtle nose-down pitch into forward thrust
             float speedScale = Math.Clamp(MathF.Abs(forwardSpeed) / MathF.Max(8f, maxSpeed * 0.5f), 0f, 1f);
-            float bankRad = -c.SteerCmd * speedScale * 0.26f;
-            float nosePitchRad = c.ThrottleCmd * 0.11f;
+            float bankRad = -steerCmd * speedScale * 0.26f;
+            float nosePitchRad = throttleCmd * 0.11f;
             Vector3 desiredUp = Vector3.Normalize(Vector3.UnitY + right * MathF.Sin(bankRad) + forward * MathF.Sin(nosePitchRad));
 
             Vector3 tiltAxis = Vector3.Cross(up, desiredUp);
@@ -3734,8 +3848,8 @@ namespace RustToDust.Ymir
             float iTilt = MathF.Max(1f, (spec.HalfHeight * spec.HalfHeight + maxFoot * maxFoot) / 3f);
             Vector3 torque = tiltAxis * (mass * 30f * iTilt) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 9.5f * iTilt);
 
-            float turnRate = c.Grid.ComputeTurnRate();
-            torque.Y = ComputeMassScaledYawTorque(mass, turnRate, c.SteerCmd, angVel.Y, view.Size0[lane], view.Size2[lane]);
+            float turnRate = grid.ComputeTurnRate();
+            torque.Y = ComputeMassScaledYawTorque(mass, turnRate, steerCmd, angVel.Y, view.Size0[lane], view.Size2[lane]);
 
             view.ForceX[lane] = force.X;
             view.ForceY[lane] = force.Y;
@@ -4767,7 +4881,7 @@ namespace RustToDust.Ymir
                 InArcWeaponCount: inArc,
                 OutOfArcWeaponCount: outArc,
                 DisabledWeaponCount: disabled,
-                TargetHoverAltY: 0f,
+                TargetHoverAltY: float.IsFinite(spec.TargetHoverAltY) ? spec.TargetHoverAltY : 0f,
                 InDropPod: false,
                 PodPhase: OrbitalPodPhase.Popped,
                 PodWaveIndex: 0,
