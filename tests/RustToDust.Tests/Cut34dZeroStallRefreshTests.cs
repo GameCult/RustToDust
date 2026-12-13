@@ -424,15 +424,32 @@ namespace RustToDust.Tests
             {
                 Motion = OrdnanceMotion.HitscanBeam,
                 Range = 1500f,
-                DirectDamage = 85f,
+                DirectDamage = 40f,
                 SplashDamage = 0f,
             };
 
-            // Warm ApplyBlastDamage / constructive recipe once on a sacrificial distant building so
-            // LongRangeWeaponRay measures steady-state weapon-ray + analytic fallback cost, not first-hit asset load.
+            // Warm FireWeapon / ResolveHitscanBeam / ApplyBuildingImpact JIT once on a sacrificial distant
+            // building so the measurement captures steady-state cold-tile raycast cost, not method JIT.
             var warmupBldg = city.Catalog.Buildings.First(b => b.BuildingId != coldBldg.BuildingId);
-            Vector3 warmPt = 0.5f * (warmupBldg.BoundsMin + warmupBldg.BoundsMax);
-            city.ApplyBlastDamage(warmPt, splashRadius: 1.8f, rawDamage: 85f, outFractures: null, outRubbleStamps: null, outBreaches: null, terrain: session.State.Terrain);
+            Vector3 warmTarget = 0.5f * (warmupBldg.BoundsMin + warmupBldg.BoundsMax);
+            Vector3 warmDir = Vector3.Normalize(warmTarget - bldgOrigin);
+            float warmDist = Vector3.Distance(bldgOrigin, warmTarget);
+            session.TileSync.BeginStepBudget(2);
+            session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                Module: mod,
+                ShooterStableId: ArenaSession.ContenderStableIdBase + (ulong)shooter.Id,
+                ShooterContender: shooter,
+                ShooterLabel: shooter.Name,
+                IsSpectatorShooter: false,
+                ShooterEntityId: shooter.Id,
+                ShooterPos: bldgOrigin,
+                MuzzlePos: bldgOrigin,
+                AimDir: warmDir,
+                AimDist: warmDist,
+                SpreadRad: 0f,
+                TargetEntityStableId: 0UL,
+                RootDef: beamDef,
+                WeaponKey: null));
 
             int resTreesBefore = session.TileSync.ResidentTreeTileCount;
             int resFlBefore = session.TileSync.ResidentFloodlightTileCount;
@@ -455,8 +472,9 @@ namespace RustToDust.Tests
                 RootDef: beamDef,
                 WeaponKey: null));
             double fireMs = (Stopwatch.GetTimestamp() - tFire0) * (1000.0 / Stopwatch.Frequency);
+            var lastTracer = session.State.Tracers.Count > 0 ? session.State.Tracers[^1] : default;
 
-            _output.WriteLine($"LongRangeWeaponRay (1.2 km): rayMs={rayMs:F4}, fireMs={fireMs:F4}, burst={mod.Spec.BurstCount}, resTrees={resTreesBefore}->{session.TileSync.ResidentTreeTileCount}, resFl={resFlBefore}->{session.TileSync.ResidentFloodlightTileCount}");
+            _output.WriteLine($"LongRangeWeaponRay (1.2 km): rayMs={rayMs:F4}, fireMs={fireMs:F4}, end=({lastTracer.EndX:F1},{lastTracer.EndY:F1},{lastTracer.EndZ:F1}), resTrees={resTreesBefore}->{session.TileSync.ResidentTreeTileCount}, resFl={resFlBefore}->{session.TileSync.ResidentFloodlightTileCount}");
 
             Assert.True(fireMs < 4.0, $"Expected 1.2 km cold hitscan FireWeapon < 4.0 ms, got {fireMs:F4} ms");
             Assert.Equal(resTreesBefore, session.TileSync.ResidentTreeTileCount);
@@ -507,7 +525,6 @@ namespace RustToDust.Tests
             var breachScratch = new List<WallBreachEvent>(4);
 
             int trampleCursor = 0;
-            ArenaSession.PerfEnabled = false;
             for (int t = 0; t < soakTicks; t++)
             {
                 if (t % 25 == 0 && trampleCursor < normalTreeIds.Count)

@@ -973,7 +973,7 @@ namespace RustToDust.Ymir
 
             if (State.SionCity is { } sionCity)
             {
-                if (sionCity.IsRayBlockedByBuildings(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
+                if (sionCity.IsRayBlockedByBuildings(ax, ay, az, dir.X, dir.Y, dir.Z, dist, decodeColdTiles: false))
                 {
                     return false;
                 }
@@ -1343,6 +1343,10 @@ namespace RustToDust.Ymir
         {
             if (state.MapKind == ArenaMapKind.Sion && state.SionMap is { } sion)
             {
+                if (state.SionCity is not null)
+                {
+                    _ = WallAssemblyRecipe.LoadValereOrThrow();
+                }
                 if (tileSync is not null && warmAllActors && state.Terrain.IsHeightmapMode)
                 {
                     Span<bool> needed = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];

@@ -1561,21 +1561,24 @@ namespace RustToDust.Core
         public bool IsRayBlockedByBuildings(
             float ox, float oy, float oz,
             float dx, float dy, float dz,
-            float maxDistance) =>
-            RaycastBuildingsCore(ox, oy, oz, dx, dy, dz, maxDistance, findClosest: false, out _);
+            float maxDistance,
+            bool decodeColdTiles = true) =>
+            RaycastBuildingsCore(ox, oy, oz, dx, dy, dz, maxDistance, findClosest: false, decodeColdTiles, out _);
 
         public bool TryRaycastBuildings(
             float ox, float oy, float oz,
             float dx, float dy, float dz,
             float maxDistance,
-            out float hitDistance) =>
-            RaycastBuildingsCore(ox, oy, oz, dx, dy, dz, maxDistance, findClosest: true, out hitDistance);
+            out float hitDistance,
+            bool decodeColdTiles = true) =>
+            RaycastBuildingsCore(ox, oy, oz, dx, dy, dz, maxDistance, findClosest: true, decodeColdTiles, out hitDistance);
 
         private bool RaycastBuildingsCore(
             float ox, float oy, float oz,
             float dx, float dy, float dz,
             float maxDistance,
             bool findClosest,
+            bool decodeColdTiles,
             out float hitDistance)
         {
             hitDistance = maxDistance;
@@ -1640,6 +1643,31 @@ namespace RustToDust.Core
                     var tile = Volatile.Read(ref _tileCacheFast[tIdx]);
                     if (tile is null)
                     {
+                        if (!decodeColdTiles)
+                        {
+                            ulong coldCollapsed = GetCollapsedMask(bId);
+                            var coldZones = _catalog.GetZonesForBuilding(bId);
+                            for (int zi = 0; zi < coldZones.Length; zi++)
+                            {
+                                if ((coldCollapsed & (1UL << zi)) != 0UL)
+                                {
+                                    continue;
+                                }
+                                ref readonly var zm = ref coldZones[zi];
+                                if (TryRaycastAabb(ox, oy, oz, dx, dy, dz, bestDist, zm.BoundsMin - pad, zm.BoundsMax + pad, out float zoneT, out _) &&
+                                    zoneT < bestDist)
+                                {
+                                    if (!findClosest)
+                                    {
+                                        hitDistance = zoneT;
+                                        return true;
+                                    }
+                                    bestDist = zoneT;
+                                    hitAny = true;
+                                }
+                            }
+                            continue;
+                        }
                         if (!_catalog.TryGetTileGeometry(tx, tz, out tile) || tile is null)
                         {
                             continue;
