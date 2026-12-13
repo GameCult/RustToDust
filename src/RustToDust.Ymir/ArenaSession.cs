@@ -7634,7 +7634,7 @@ namespace RustToDust.Ymir
                 return;
             }
 
-            if (State.SionCity is { } sionCity && splashDamage > 0f)
+            if (State.SionCity is { } sionCity && splashDamage > 0f && !Box3DPhysicsTileSync.IsBuildingTileStableId(ignoreStableId))
             {
                 _buildingFractureScratch.Clear();
                 _buildingRubbleScratch.Clear();
@@ -7644,7 +7644,7 @@ namespace RustToDust.Ymir
                     EmitBuildingFractureAndRubbleEvents(_buildingFractureScratch, _buildingRubbleScratch, _wallBreachScratch);
                 }
             }
-            if (State.SionTrees is { } sionTrees && splashDamage > 0f)
+            if (State.SionTrees is { } sionTrees && splashDamage > 0f && !Box3DPhysicsTileSync.IsTreeTileStableId(ignoreStableId))
             {
                 _treeEventsScratch.Clear();
                 if (sionTrees.ApplyBlast(center, radius, splashDamage, _treeEventsScratch) > 0)

@@ -1383,10 +1383,12 @@ namespace RustToDust.Ymir
                 {
                     if (Box3DPhysicsTileSync.IsBuildingTileStableId(targetStableId))
                     {
+                        directIgnoreId = targetStableId;
                         _sink.ApplyBuildingImpact(targetStableId, hitPoint, MathF.Max(1.8f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * inst.DamageScale);
                     }
                     else if (Box3DPhysicsTileSync.IsTreeTileStableId(targetStableId))
                     {
+                        directIgnoreId = targetStableId;
                         _sink.ApplyTreeImpact(targetStableId, hitPoint, MathF.Max(2.5f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * inst.DamageScale);
                     }
                     else if (Box3DPhysicsTileSync.IsFloodlightStableId(targetStableId))

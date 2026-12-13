@@ -3374,8 +3374,8 @@ namespace RustToDust.Core
         /// <summary>
         /// Flood-check over SupportMask DAG: returns updated collapsed mask including any
         /// above-ground zones that can no longer transitively reach an IsGroundAnchored zone.
-        /// If the building has WallBays and surviving supported WallBays drop to &lt;= half,
-        /// InteriorCore zones are stripped from alive and re-flooded so core-supported roofs collapse.
+        /// If the building has WallBays and InteriorCore and surviving supported WallBays drop to &lt;= half,
+        /// InteriorCore and RoofSegment zones are stripped from alive and re-flooded so roofs cannot hang in mid-air.
         /// </summary>
         public ulong ComputeUnsupportedCollapsedMask(ushort buildingId, ulong collapsedMask)
         {
@@ -3394,6 +3394,7 @@ namespace RustToDust.Core
             int wallTotal = 0;
             int supportedWallBays = 0;
             ulong interiorCoreMask = 0UL;
+            ulong roofMask = 0UL;
             for (int i = 0; i < n; i++)
             {
                 ulong bit = 1UL << i;
@@ -3410,12 +3411,20 @@ namespace RustToDust.Core
                 {
                     interiorCoreMask |= bit;
                 }
+                else if (kind == CgaZoneKind.RoofSegment)
+                {
+                    roofMask |= bit;
+                }
             }
 
-            if (wallTotal > 0 && supportedWallBays * 2 <= wallTotal && (alive & interiorCoreMask) != 0UL)
+            if (wallTotal > 0 && supportedWallBays * 2 <= wallTotal && interiorCoreMask != 0UL)
             {
-                alive &= ~interiorCoreMask;
-                supported = FloodSupportedZones(zones, alive, b.GroundAnchoredMask);
+                ulong cascadeStrip = interiorCoreMask | roofMask;
+                if ((alive & cascadeStrip) != 0UL)
+                {
+                    alive &= ~cascadeStrip;
+                    supported = FloodSupportedZones(zones, alive, b.GroundAnchoredMask);
+                }
             }
 
             return collapsedMask | (allMask & ~supported);

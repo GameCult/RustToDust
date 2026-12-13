@@ -3983,7 +3983,7 @@ def build_cga_building(
                 r_xz = np.array([r_c3[0], r_c3[2]], dtype=np.float64)
                 dists = [(float(np.linalg.norm(m - r_xz)), idx_b) for idx_b, m in zip(prev_bay_indices, prev_bay_mids)]
                 dists.sort()
-                r_sup = 0
+                r_sup = core_bit
                 for _, idx_b in dists[:3]:
                     r_sup |= (1 << idx_b)
             elif all_tier_supports_mask:
