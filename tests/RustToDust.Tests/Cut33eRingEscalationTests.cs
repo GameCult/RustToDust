@@ -633,8 +633,16 @@ namespace RustToDust.Tests
             var reinforcedSpec = session.State.Spectators.Spectators[0];
             Assert.True(reinforcedSpec.Alive);
             Assert.Equal(reinforcedEv.SpectatorId, reinforcedSpec.Id);
-            Assert.True(GroundTraversal.IsPassable(session.State, reinforcedEv.X, reinforcedEv.Z, reinforcedSpec.Grid.Spec.Mobility),
-                $"Reinforcement spawn ({reinforcedEv.X:F1},{reinforcedEv.Z:F1}) must be passable.");
+            Assert.True(GroundTraversal.IsOpen(session.State, reinforcedEv.X, reinforcedEv.Z),
+                $"Reinforcement spawn ({reinforcedEv.X:F1},{reinforcedEv.Z:F1}) must be open.");
+            if (reinforcedSpec.Grid.Spec.Mobility != MobilityKind.Vtol)
+            {
+                Assert.True(
+                    session.State.Nav.IsInGiantComponent(
+                        session.State.Nav.WorldToCellIndex(reinforcedEv.X, reinforcedEv.Z),
+                        reinforcedSpec.Grid.Spec.Mobility),
+                    $"Reinforcement spawn ({reinforcedEv.X:F1},{reinforcedEv.Z:F1}) must be in giant component.");
+            }
 
             // Check spawn clearance from the stationary contender at the emitted reinforcement event coordinates
             // (unleashed hunters later drive closer than 80m to engage).
@@ -1371,7 +1379,8 @@ namespace RustToDust.Tests
                 float ang = baseAngle + step * (MathF.Tau / 72f);
                 float cx = ring.SafeCenterX + MathF.Cos(ang) * targetRadius;
                 float cz = ring.SafeCenterZ + MathF.Sin(ang) * targetRadius;
-                if (!GroundTraversal.IsPassable(session.State, cx, cz, Catalog.Anvil.Mobility))
+                if (!GroundTraversal.IsOpen(session.State, cx, cz) ||
+                    !session.State.Nav.IsInGiantComponent(session.State.Nav.WorldToCellIndex(cx, cz), Catalog.Anvil.Mobility))
                 {
                     continue;
                 }
@@ -1522,7 +1531,8 @@ namespace RustToDust.Tests
                 float ang = startAngle + i * (MathF.Tau / 72f);
                 float x = cx + MathF.Cos(ang) * radius;
                 float z = cz + MathF.Sin(ang) * radius;
-                if (GroundTraversal.IsPassable(state, x, z, mobility))
+                if (GroundTraversal.IsOpen(state, x, z) &&
+                    (mobility == MobilityKind.Vtol || state.Nav.IsInGiantComponent(state.Nav.WorldToCellIndex(x, z), mobility)))
                 {
                     return (x, z);
                 }

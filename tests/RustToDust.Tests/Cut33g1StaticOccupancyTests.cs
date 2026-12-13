@@ -299,14 +299,15 @@ namespace RustToDust.Tests
                 if (bm.BoundsMax.X - bm.BoundsMin.X < 10f || bm.BoundsMax.Z - bm.BoundsMin.Z < 10f) continue;
                 if (!occ.IsBuildingInterior(cx, cz) || !occ.IsBlocked(cx, cz, 0f)) continue;
 
-                // Ensure terrain slope at (cx, cz) is well under Wheeled slope limit and no neighboring building overlaps it
-                const float halfSpan = GroundTraversal.StencilSpanMeters * 0.5f;
+                // Ensure terrain slope at (cx, cz) is well under Wheeled limit and no neighboring building overlaps it
+                const float span = NavField.CellSizeMeters;
+                const float halfSpan = span * 0.5f;
                 float hL = state.Terrain.SampleHeight(cx - halfSpan, cz);
                 float hR = state.Terrain.SampleHeight(cx + halfSpan, cz);
                 float hD = state.Terrain.SampleHeight(cx, cz - halfSpan);
                 float hU = state.Terrain.SampleHeight(cx, cz + halfSpan);
-                float rx = (hR - hL) / GroundTraversal.StencilSpanMeters;
-                float rz = (hU - hD) / GroundTraversal.StencilSpanMeters;
+                float rx = (hR - hL) / span;
+                float rz = (hU - hD) / span;
                 if (MathF.Sqrt(rx * rx + rz * rz) > 0.4f) continue;
 
                 // Check no other building within 4m of (cx, cz)
