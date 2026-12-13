@@ -79,6 +79,21 @@ namespace RustToDust.Ymir
         private int _floodlightSyncTick;
         private readonly List<Vector3> _scratchFloodlightVerts = new(96);
         private readonly List<int> _scratchFloodlightIndices = new(144);
+        private int _remainingColdRayBuildingTilesThisStep = int.MaxValue;
+
+        public void BeginStepBudget(int maxColdRayBuildingTilesPerTick = 2)
+        {
+            _remainingColdRayBuildingTilesThisStep = Math.Max(0, maxColdRayBuildingTilesPerTick);
+        }
+
+        public bool IsBuildingTileActivated(int idx) =>
+            (uint)idx < (uint)_buildingTileActivated.Length && _buildingTileActivated[idx];
+
+        public bool IsTreeTileActivated(int idx) =>
+            (uint)idx < (uint)_treeTileActivated.Length && _treeTileActivated[idx];
+
+        public bool IsFloodlightTileActivated(int idx) =>
+            (uint)idx < (uint)_floodlightTileActivated.Length && _floodlightTileActivated[idx];
 
         public static bool IsHeightfieldTileStableId(ulong stableId) =>
             stableId >= HeightfieldTileStableIdBase && stableId < HeightfieldTileStableIdBase + MaxTiles;
@@ -842,7 +857,9 @@ namespace RustToDust.Ymir
             SionCityDestructionState? city,
             ReadOnlySpan<bool> needed,
             ReadOnlySpan<bool> immediate = default,
-            int maxNewPrefetchPerTick = int.MaxValue)
+            int maxNewPrefetchPerTick = int.MaxValue,
+            int maxImmediatePerTick = int.MaxValue,
+            ReadOnlySpan<(float X, float Z)> focusPoints = default)
         {
             if (city is null)
             {
@@ -877,19 +894,26 @@ namespace RustToDust.Ymir
                 }
             }
 
-            if (!immediate.IsEmpty)
+            int immediateBuilt = 0;
+            if (!immediate.IsEmpty && maxImmediatePerTick > 0)
             {
-                for (int tz = 0; tz < grid; tz++)
+                Span<int> immIndices = stackalloc int[MaxTiles];
+                Span<float> immDistSq = stackalloc float[MaxTiles];
+                int immCount = CollectImmediateCandidates(
+                    grid, SionCityCatalog.TileSizeMeters, SionCityCatalog.TileGrid * SionCityCatalog.TileSizeMeters * 0.5f,
+                    immediate, _buildingTileActivated, focusPoints, immIndices, immDistSq);
+                while (immediateBuilt < maxImmediatePerTick && immCount > 0)
                 {
-                    for (int tx = 0; tx < grid; tx++)
+                    int idx = PopBestCandidate(immIndices, immDistSq, ref immCount);
+                    if (EnsureBuildingTileResident(world, city, idx % grid, idx / grid))
                     {
-                        int idx = tz * grid + tx;
-                        if (immediate[idx] && !_buildingTileActivated[idx])
-                        {
-                            EnsureBuildingTileResident(world, city, tx, tz);
-                        }
+                        immediateBuilt++;
                     }
                 }
+            }
+            if (maxImmediatePerTick < int.MaxValue && immediateBuilt >= maxImmediatePerTick)
+            {
+                return;
             }
 
             int newPrefetch = 0;
@@ -1118,14 +1142,34 @@ namespace RustToDust.Ymir
                 return;
             }
 
+            float clampedDist = MathF.Min(maxDistance, 256f);
             Span<int> tileIndices = stackalloc int[64];
-            int count = city.CollectIntersectingBuildingTiles(ox, oy, oz, dx, dy, dz, maxDistance, tileIndices);
+            int count = city.CollectIntersectingBuildingTiles(ox, oy, oz, dx, dy, dz, clampedDist, tileIndices);
             for (int i = 0; i < count; i++)
             {
                 int idx = tileIndices[i];
                 int tx = idx % SionCityCatalog.TileGrid;
                 int tz = idx / SionCityCatalog.TileGrid;
-                EnsureBuildingTileResident(world, city, tx, tz);
+                if (_buildingTileActivated[idx] && _syncedBuildingVersions[idx] == city.TileColVersions[idx])
+                {
+                    _buildingLastUsedTick[idx] = _buildingSyncTick;
+                    continue;
+                }
+                bool predecodedHit = city.TileColVersions[idx] == 0 &&
+                    !city.HasCollapsedBuildingsInTile(tx, tz) &&
+                    !city.HasDecomposedCellsInTile(tx, tz) &&
+                    ReferenceEquals(Volatile.Read(ref _predecodedBuildingCatalog), city.Catalog) &&
+                    _predecodedBuildings.ContainsKey(idx);
+                if (!predecodedHit && _remainingColdRayBuildingTilesThisStep <= 0)
+                {
+                    continue;
+                }
+                if (EnsureBuildingTileResident(world, city, tx, tz) &&
+                    !predecodedHit &&
+                    _remainingColdRayBuildingTilesThisStep < int.MaxValue)
+                {
+                    _remainingColdRayBuildingTilesThisStep--;
+                }
             }
         }
 
@@ -1193,7 +1237,9 @@ namespace RustToDust.Ymir
             SionTreeDestructionState? trees,
             ReadOnlySpan<bool> needed,
             ReadOnlySpan<bool> immediate = default,
-            int maxNewPrefetchPerTick = int.MaxValue)
+            int maxNewPrefetchPerTick = int.MaxValue,
+            int maxImmediatePerTick = int.MaxValue,
+            ReadOnlySpan<(float X, float Z)> focusPoints = default)
         {
             if (trees is null || trees.Catalog.Count == 0)
             {
@@ -1228,19 +1274,26 @@ namespace RustToDust.Ymir
                 }
             }
 
-            if (!immediate.IsEmpty)
+            int immediateBuilt = 0;
+            if (!immediate.IsEmpty && maxImmediatePerTick > 0)
             {
-                for (int tz = 0; tz < grid; tz++)
+                Span<int> immIndices = stackalloc int[MaxTiles];
+                Span<float> immDistSq = stackalloc float[MaxTiles];
+                int immCount = CollectImmediateCandidates(
+                    grid, SionTreeCatalog.TileSizeMeters, SionTreeCatalog.ArenaHalfExtent,
+                    immediate, _treeTileActivated, focusPoints, immIndices, immDistSq);
+                while (immediateBuilt < maxImmediatePerTick && immCount > 0)
                 {
-                    for (int tx = 0; tx < grid; tx++)
+                    int idx = PopBestCandidate(immIndices, immDistSq, ref immCount);
+                    if (EnsureTreeTileResident(world, trees, idx % grid, idx / grid))
                     {
-                        int idx = tz * grid + tx;
-                        if (immediate[idx] && !_treeTileActivated[idx])
-                        {
-                            EnsureTreeTileResident(world, trees, tx, tz);
-                        }
+                        immediateBuilt++;
                     }
                 }
+            }
+            if (maxImmediatePerTick < int.MaxValue && immediateBuilt >= maxImmediatePerTick)
+            {
+                return;
             }
 
             int newPrefetch = 0;
@@ -1516,7 +1569,9 @@ namespace RustToDust.Ymir
             SionFloodlightDestructionState? floodlights,
             ReadOnlySpan<bool> needed,
             ReadOnlySpan<bool> immediate = default,
-            int maxNewPrefetchPerTick = int.MaxValue)
+            int maxNewPrefetchPerTick = int.MaxValue,
+            int maxImmediatePerTick = int.MaxValue,
+            ReadOnlySpan<(float X, float Z)> focusPoints = default)
         {
             if (floodlights is null || floodlights.Catalog.Count == 0)
             {
@@ -1576,16 +1631,26 @@ namespace RustToDust.Ymir
                 }
             }
 
-            for (int tz = 0; tz < grid; tz++)
+            int immediateBuilt = 0;
+            if (maxImmediatePerTick > 0)
             {
-                for (int tx = 0; tx < grid; tx++)
+                Span<int> immIndices = stackalloc int[MaxTiles];
+                Span<float> immDistSq = stackalloc float[MaxTiles];
+                int immCount = CollectImmediateCandidates(
+                    grid, SionFloodlightCatalog.TileSizeMeters, SionFloodlightCatalog.ArenaHalfExtent,
+                    expandedImmediate, _floodlightTileActivated, focusPoints, immIndices, immDistSq);
+                while (immediateBuilt < maxImmediatePerTick && immCount > 0)
                 {
-                    int idx = tz * grid + tx;
-                    if (expandedImmediate[idx] && !_floodlightTileActivated[idx])
+                    int idx = PopBestCandidate(immIndices, immDistSq, ref immCount);
+                    if (EnsureSingleOwnerFloodlightTileResident(world, floodlights, idx % grid, idx / grid))
                     {
-                        EnsureSingleOwnerFloodlightTileResident(world, floodlights, tx, tz);
+                        immediateBuilt++;
                     }
                 }
+            }
+            if (maxImmediatePerTick < int.MaxValue && immediateBuilt >= maxImmediatePerTick)
+            {
+                return;
             }
 
             int newPrefetch = 0;
@@ -1787,7 +1852,9 @@ namespace RustToDust.Ymir
             ReadOnlySpan<bool> needed,
             ReadOnlySpan<bool> immediate = default,
             int maxNewPrefetchPerTick = int.MaxValue,
-            TerrainField? terrain = null)
+            TerrainField? terrain = null,
+            int maxImmediatePerTick = int.MaxValue,
+            ReadOnlySpan<(float X, float Z)> focusPoints = default)
         {
             if (streets is null || streets.PopulatedTileCount == 0)
             {
@@ -1822,19 +1889,26 @@ namespace RustToDust.Ymir
                 }
             }
 
-            if (!immediate.IsEmpty)
+            int immediateBuilt = 0;
+            if (!immediate.IsEmpty && maxImmediatePerTick > 0)
             {
-                for (int tz = 0; tz < grid; tz++)
+                Span<int> immIndices = stackalloc int[MaxTiles];
+                Span<float> immDistSq = stackalloc float[MaxTiles];
+                int immCount = CollectImmediateCandidates(
+                    grid, SionStreetCatalog.TileSizeMeters, SionStreetCatalog.ArenaHalfExtent,
+                    immediate, _streetTileActivated, focusPoints, immIndices, immDistSq);
+                while (immediateBuilt < maxImmediatePerTick && immCount > 0)
                 {
-                    for (int tx = 0; tx < grid; tx++)
+                    int idx = PopBestCandidate(immIndices, immDistSq, ref immCount);
+                    if (EnsureStreetTileResident(world, streets, idx % grid, idx / grid, terrain))
                     {
-                        int idx = tz * grid + tx;
-                        if (immediate[idx] && !_streetTileActivated[idx])
-                        {
-                            EnsureStreetTileResident(world, streets, tx, tz, terrain);
-                        }
+                        immediateBuilt++;
                     }
                 }
+            }
+            if (maxImmediatePerTick < int.MaxValue && immediateBuilt >= maxImmediatePerTick)
+            {
+                return;
             }
 
             int newPrefetch = 0;
@@ -2182,7 +2256,9 @@ namespace RustToDust.Ymir
             TerrainField terrain,
             ReadOnlySpan<bool> needed,
             ReadOnlySpan<bool> immediate = default,
-            int maxNewPrefetchPerTick = int.MaxValue)
+            int maxNewPrefetchPerTick = int.MaxValue,
+            int maxImmediatePerTick = int.MaxValue,
+            ReadOnlySpan<(float X, float Z)> focusPoints = default)
         {
             if (!terrain.IsHeightmapMode)
             {
@@ -2212,19 +2288,26 @@ namespace RustToDust.Ymir
                 }
             }
 
-            if (!immediate.IsEmpty)
+            int immediateBuilt = 0;
+            if (!immediate.IsEmpty && maxImmediatePerTick > 0)
             {
-                for (int tz = 0; tz < grid; tz++)
+                Span<int> immIndices = stackalloc int[MaxTiles];
+                Span<float> immDistSq = stackalloc float[MaxTiles];
+                int immCount = CollectImmediateCandidates(
+                    grid, terrain.MapTileSize, terrain.MapHalfExtent,
+                    immediate, _residentFlags, focusPoints, immIndices, immDistSq);
+                while (immediateBuilt < maxImmediatePerTick && immCount > 0)
                 {
-                    for (int tx = 0; tx < grid; tx++)
+                    int idx = PopBestCandidate(immIndices, immDistSq, ref immCount);
+                    if (EnsureTileResident(world, terrain, idx % grid, idx / grid))
                     {
-                        int idx = tz * grid + tx;
-                        if (immediate[idx] && !_residentFlags[idx])
-                        {
-                            EnsureTileResident(world, terrain, tx, tz);
-                        }
+                        immediateBuilt++;
                     }
                 }
+            }
+            if (maxImmediatePerTick < int.MaxValue && immediateBuilt >= maxImmediatePerTick)
+            {
+                return;
             }
 
             int newPrefetch = 0;
@@ -2246,6 +2329,81 @@ namespace RustToDust.Ymir
                     }
                 }
             }
+        }
+
+        private static int CollectImmediateCandidates(
+            int grid,
+            float tileSize,
+            float half,
+            ReadOnlySpan<bool> immediate,
+            ReadOnlySpan<bool> alreadyActivated,
+            ReadOnlySpan<(float X, float Z)> focusPoints,
+            Span<int> outIndices,
+            Span<float> outDistSq)
+        {
+            int count = 0;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                float tileMinZ = -half + tz * tileSize;
+                float tileMaxZ = tileMinZ + tileSize;
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (!immediate[idx] || alreadyActivated[idx])
+                    {
+                        continue;
+                    }
+                    float bestD2;
+                    if (focusPoints.IsEmpty)
+                    {
+                        bestD2 = idx;
+                    }
+                    else
+                    {
+                        float tileMinX = -half + tx * tileSize;
+                        float tileMaxX = tileMinX + tileSize;
+                        bestD2 = float.PositiveInfinity;
+                        for (int fi = 0; fi < focusPoints.Length; fi++)
+                        {
+                            var fp = focusPoints[fi];
+                            float dx = fp.X < tileMinX ? (tileMinX - fp.X) : (fp.X > tileMaxX ? (fp.X - tileMaxX) : 0f);
+                            float dz = fp.Z < tileMinZ ? (tileMinZ - fp.Z) : (fp.Z > tileMaxZ ? (fp.Z - tileMaxZ) : 0f);
+                            float d2 = dx * dx + dz * dz;
+                            if (d2 < bestD2)
+                            {
+                                bestD2 = d2;
+                            }
+                        }
+                    }
+                    outIndices[count] = idx;
+                    outDistSq[count] = bestD2;
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private static int PopBestCandidate(Span<int> indices, Span<float> distSq, ref int count)
+        {
+            int bestSlot = 0;
+            float bestD2 = distSq[0];
+            int bestIdx = indices[0];
+            for (int i = 1; i < count; i++)
+            {
+                float d2 = distSq[i];
+                int idx = indices[i];
+                if (d2 < bestD2 || (d2 == bestD2 && idx < bestIdx))
+                {
+                    bestSlot = i;
+                    bestD2 = d2;
+                    bestIdx = idx;
+                }
+            }
+            int last = count - 1;
+            indices[bestSlot] = indices[last];
+            distSq[bestSlot] = distSq[last];
+            count = last;
+            return bestIdx;
         }
 
         public void EnsureTilesAlongRay(
