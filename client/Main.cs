@@ -1764,6 +1764,7 @@ public partial class Main : Node3D
         bool paused = IsSoloSimulationPaused;
         _hud?.SetSimulationPaused(paused);
         _audio?.SetWorldPaused(paused);
+        _arena?.Volumetrics.SetSimulationPaused(paused);
         double particleSpeed = paused ? 0.0 : 1.0;
         if (_arena?.GpuSparks?.ParticlesNode is { } sparkParticles)
         {

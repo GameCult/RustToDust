@@ -6067,6 +6067,12 @@ public partial class Smoke : Node
             $"Cut36c: expected Precipitation SpeedScale==0 while Solo paused, got {_main.Precipitation.ParticlesNode.SpeedScale}");
         Check(_main.Arena.GpuSparks.ParticlesNode.SpeedScale == 0.0,
             $"Cut36c: expected GpuSparks SpeedScale==0 while Solo paused, got {_main.Arena.GpuSparks.ParticlesNode.SpeedScale}");
+        var volEmBuf = new byte[VolumetricEmitterPool.MaxEmitters * VolumetricEmitterPool.EmitterStrideBytes];
+        var volImpBuf = new byte[VolumetricEmitterPool.MaxFlowImpulses * VolumetricEmitterPool.ImpulseStrideBytes];
+        var volVtxBuf = new byte[VolumetricEmitterPool.MaxVortexBrushes * VolumetricEmitterPool.VortexStrideBytes];
+        _main.Arena.Volumetrics.CopyRenderSnapshot(volEmBuf, volImpBuf, volVtxBuf, out _, out _, out _, out _, out float pausedVolDt);
+        Check(pausedVolDt == 0f,
+            $"Cut36c: expected VolumetricEmitterPool.CopyRenderSnapshot dt==0 while Solo paused, got {pausedVolDt}");
 
         // UI audio must remain live while world audio is paused
         Check(_main.Audio.PlayUi("ui_pickup_module"), "Cut36c: expected PlayUi to succeed while Solo world audio is paused");
@@ -6110,6 +6116,9 @@ public partial class Smoke : Node
         }
         Check(_main.Session.ViewState.Time > pausedSimTime && _main.ElapsedSeconds > pausedElapsed,
             "Cut36c: expected Solo simulation and clocks to advance after resume");
+        _main.Arena.Volumetrics.CopyRenderSnapshot(volEmBuf, volImpBuf, volVtxBuf, out _, out _, out _, out _, out float resumedVolDt);
+        Check(resumedVolDt > 0f,
+            $"Cut36c: expected VolumetricEmitterPool.CopyRenderSnapshot dt>0 after resume, got {resumedVolDt}");
 
         // 4. ListenHost PauseOverlay must keep host simulation LIVE
         _main.StartListenHostSession(

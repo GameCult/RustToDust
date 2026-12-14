@@ -141,6 +141,11 @@ public partial class StreetRenderer : Node3D
             _hasUnloadedVisibleTile = true;
         }
 
+        _stageQueue.NotifyCameraPosition(
+            camPos.X,
+            camPos.Z,
+            (tx, tz, _) => DistanceSqXzToTile(camPos.X, camPos.Z, tx, tz));
+
         int maxUploads = SynchronousStreaming ? int.MaxValue : MaxUploadsPerFrame;
         double uploadBudgetMs = SynchronousStreaming ? 0.0 : MaxUploadBudgetMs;
         int uploadedThisFrame = _stageQueue.DrainBudgetedClosest(

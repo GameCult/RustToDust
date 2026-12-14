@@ -2343,5 +2343,119 @@ namespace RustToDust.Tests
                 $"Expected Wave 1 descending contender pod at 350m AGL to pre-warm Sion building tile {targetTileIdx} before touchdown while bots are grounded");
             _output.WriteLine($"Wave 1 Sion building tile {targetTileIdx} pre-warmed while descending (podY={pod.Y:F1}, groundY={groundY:F1})");
         }
+
+        [Fact]
+        public void Wave1Respawn_RemoteHigherTierContender_ResetsToStarterBuggyAndEarlyLocalLoadoutNotClobbered()
+        {
+            using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, 1), callsign: "Cut36cTest");
+            var state = remote.ViewState;
+
+            // Case A: Remote contender c2 died in Paladin (HalfHeight=5.658m); CorePvs Deploying arrives before Loadout.
+            var c2 = state.Contenders[2];
+            c2.Grid = new ChassisGrid(Catalog.Paladin);
+            c2.Grid.ApplyReplicatedDamage(0, 0, 0f, 0f, 0f, 1);
+            c2.Lifecycle = ContenderLifecycle.WaitingForRespawnWave;
+            Assert.True(c2.Grid.IsDestroyed);
+
+            // Case B: Remote contender c3 died in Paladin; PodLaunched arrives before both CorePvs and Loadout.
+            var c3 = state.Contenders[3];
+            c3.Grid = new ChassisGrid(Catalog.Paladin);
+            c3.Grid.ApplyReplicatedDamage(0, 0, 0f, 0f, 0f, 1);
+            c3.Lifecycle = ContenderLifecycle.WaitingForRespawnWave;
+            Assert.True(c3.Grid.IsDestroyed);
+
+            // Case C: Local contender died in Paladin; ContenderLoadoutEvent arrives BEFORE CorePvs while PodLaunched is delayed.
+            var local = state.Contenders[0];
+            local.Grid = new ChassisGrid(Catalog.Paladin);
+            local.Grid.ApplyReplicatedDamage(0, 0, 0f, 0f, 0f, 1);
+            local.Lifecycle = ContenderLifecycle.WaitingForRespawnWave;
+            Assert.True(local.Grid.IsDestroyed);
+
+            float jackalMaxHp = Catalog.CreateStarterBuggy().MaxCoreHp;
+            var earlyLocalLoadout = new ContenderLoadoutEvent
+            {
+                ContenderId = 0,
+                LoadoutVersion = 7,
+                ChassisId = Catalog.Jackal.Id,
+                CoreHp = jackalMaxHp,
+                MaxCoreHp = jackalMaxHp,
+                ArmorBytes = new byte[Catalog.Jackal.Width * Catalog.Jackal.Height],
+                Mounted = new List<MountedSlotDto>
+                {
+                    new() { ModuleId = "autocannon", HardpointId = Catalog.Jackal.Hardpoints[0].Id, FireGroupMask = 1 }
+                },
+                CargoIds = new List<string> { "mg_762" }
+            };
+            RemoteArenaSession.ApplyLoadoutToContender(local, earlyLocalLoadout);
+            Assert.False(local.Alive, "Local Lifecycle is still WaitingForRespawnWave until CorePvs/PodLaunched arrives");
+            Assert.False(local.Grid.IsDestroyed, "Early ContenderLoadoutEvent restored non-destroyed grid");
+
+            float expectedRemotePodY = 1080f;
+            var pvs = new DecodedCorePvsSnapshot
+            {
+                MatchGeneration = 1,
+                SnapshotSeq = 10,
+                SimTick = 600,
+                SimTime = 10f,
+                Phase = MatchPhase.Active,
+                CurrentWaveIndex = 1,
+                ContenderPvsMask = (ushort)((1 << 0) | (1 << 2)),
+                LocalAlive = true,
+                LocalLifecycle = ContenderLifecycle.Deploying,
+                LocalPodPhase = OrbitalPodPhase.Freefall,
+                LocalPos = new Vector3(-20f, 1080f + Catalog.Jackal.HalfHeight, 30f),
+                LocalRot = Quaternion.Identity,
+                LocalVel = new Vector3(0f, -80f, 0f),
+                LocalCoreHp = jackalMaxHp,
+                Contenders = new List<NetContenderState>
+                {
+                    new()
+                    {
+                        SlotId = 2,
+                        Alive = true,
+                        IsHuman = true,
+                        Lifecycle = ContenderLifecycle.Deploying,
+                        Pos = new Vector3(50f, expectedRemotePodY + Catalog.Jackal.HalfHeight, -40f),
+                        Rot = Quaternion.Identity,
+                        Vel = new Vector3(0f, -80f, 0f),
+                        CoreHpRatio = 1f
+                    }
+                }
+            };
+            remote.ApplyCorePvsSnapshot(pvs);
+
+            // Verify Case A: remote c2 reset to StarterBuggy (Jackal) before pod synthesis and CoreHpRatio
+            Assert.Equal(Catalog.Jackal.Id, c2.Grid.Spec.Id);
+            Assert.InRange(c2.Grid.CoreHp, jackalMaxHp - 0.1f, jackalMaxHp + 0.1f);
+            var c2Pod = state.OrbitalDrop.ActivePods.Single(p => p.PodKind == OrbitalPodKind.Contender && p.ContenderId == 2);
+            Assert.Equal(-3, c2Pod.PodId);
+            Assert.Equal(Catalog.Jackal.Id, c2Pod.Chassis?.Id);
+            Assert.InRange(MathF.Abs(c2Pod.Y - expectedRemotePodY), 0f, 0.01f);
+
+            // Verify Case C: local early ContenderLoadoutEvent was NOT clobbered back to StarterBuggy
+            Assert.Equal(7, local.LoadoutVersion);
+            Assert.Contains(local.Grid.Mounted, m => m.Spec.Id == "autocannon");
+            Assert.Single(local.Grid.Cargo);
+            Assert.Equal("mg_762", local.Grid.Cargo[0].Id);
+
+            // Verify Case B: remote c3 PodLaunched before Loadout & CorePvs resets to StarterBuggy before computing c3.Y
+            var c3Launch = new DropPodEvent
+            {
+                EventId = 101,
+                Kind = (byte)DropPodEventKind.PodLaunched,
+                WaveIndex = 1,
+                PodId = 19,
+                PodKind = (byte)OrbitalPodKind.Contender,
+                ContenderId = 3,
+                X = -90f,
+                Y = 1100f,
+                Z = 75f,
+                VelY = -80f,
+                ChassisId = Catalog.Jackal.Id
+            };
+            remote.ApplyReplicatedDropPodEventSmoothed(c3Launch);
+            Assert.Equal(Catalog.Jackal.Id, c3.Grid.Spec.Id);
+            Assert.InRange(MathF.Abs(c3.Y - (1100f + Catalog.Jackal.HalfHeight)), 0f, 0.01f);
+        }
     }
 }

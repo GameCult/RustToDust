@@ -1838,7 +1838,7 @@ namespace RustToDust.Net
             ArenaSession.SyncContenderPoseFromLane(local, _predWorld.View, _predBody.Value.Lane, _predWalker);
         }
 
-        private void ApplyCorePvsSnapshot(DecodedCorePvsSnapshot pkt)
+        internal void ApplyCorePvsSnapshot(DecodedCorePvsSnapshot pkt)
         {
             _viewState.Time = pkt.SimTime;
             if (_viewState.Phase == MatchPhase.Lobby && pkt.Phase != MatchPhase.Lobby)
@@ -1890,16 +1890,9 @@ namespace RustToDust.Net
             {
                 local.Grid.ApplyReplicatedDamage(0, 0, 0f, local.Grid.Temperature[0, 0], 0f, local.Grid.HitSequence + 1);
             }
-            else if (!wasLocalAlive && pkt.LocalAlive && pkt.LocalLifecycle == ContenderLifecycle.Deploying)
+            else if (!wasLocalAlive && pkt.LocalAlive && pkt.LocalLifecycle == ContenderLifecycle.Deploying && local.Grid.IsDestroyed)
             {
-                local.Grid = Catalog.CreateStarterBuggy();
-                if (pkt.LocalCoreHp > 0f)
-                {
-                    local.Grid.ApplyReplicatedCoreHp(pkt.LocalCoreHp);
-                }
-                local.LoadoutVersion++;
-                local.DamageVersion++;
-                _contenderWalkerTimelines.Remove(local.Id);
+                EnsureStarterBuggyFallbackForRespawn(local, pkt.LocalCoreHp);
             }
             else if (pkt.LocalAlive && local.Grid.CoreHp <= 0f)
             {
@@ -2308,8 +2301,13 @@ namespace RustToDust.Net
                 var nc = pkt.Contenders[i];
                 if (nc.SlotId == _localContenderId || nc.SlotId >= _viewState.Contenders.Count) continue;
                 var c = _viewState.Contenders[nc.SlotId];
+                bool wasRemoteAlive = c.Alive;
                 c.IsHuman = nc.IsHuman;
                 c.Lifecycle = nc.Lifecycle;
+                if (!wasRemoteAlive && nc.Alive && nc.Lifecycle == ContenderLifecycle.Deploying && c.Grid.IsDestroyed)
+                {
+                    EnsureStarterBuggyFallbackForRespawn(c);
+                }
                 if (nc.Lifecycle != ContenderLifecycle.Deploying)
                 {
                     _viewState.OrbitalDrop.CancelContenderPod(c.Id, emitEvent: false);
@@ -3117,7 +3115,20 @@ namespace RustToDust.Net
             }
         }
 
-        private static void ApplyLoadoutToContender(ContenderState c, ContenderLoadoutEvent cl)
+        private void EnsureStarterBuggyFallbackForRespawn(ContenderState c, float? coreHp = null)
+        {
+            if (!c.Grid.IsDestroyed) return;
+            c.Grid = Catalog.CreateStarterBuggy();
+            if (coreHp.HasValue && coreHp.Value > 0f)
+            {
+                c.Grid.ApplyReplicatedCoreHp(coreHp.Value);
+            }
+            c.LoadoutVersion++;
+            c.DamageVersion++;
+            _contenderWalkerTimelines.Remove(c.Id);
+        }
+
+        internal static void ApplyLoadoutToContender(ContenderState c, ContenderLoadoutEvent cl)
         {
             if (!Catalog.ChassisById.TryGetValue(cl.ChassisId, out var spec)) return;
             var mounted = new List<(string, string, byte)>(cl.Mounted.Count);
@@ -3156,7 +3167,7 @@ namespace RustToDust.Net
             }
         }
 
-        private void ApplyReplicatedDropPodEventSmoothed(DropPodEvent dpe)
+        internal void ApplyReplicatedDropPodEventSmoothed(DropPodEvent dpe)
         {
             var kind = (DropPodEventKind)dpe.Kind;
             var podKind = (OrbitalPodKind)dpe.PodKind;
@@ -3222,8 +3233,12 @@ namespace RustToDust.Net
                     dpe.ContenderId >= 0 &&
                     dpe.ContenderId < _viewState.Contenders.Count)
                 {
-                    _viewState.OrbitalDrop.ApplyReplicatedDropPodEvent(dpe, QueryLocalDropSurface);
                     var c = _viewState.Contenders[dpe.ContenderId];
+                    if (c.Grid.IsDestroyed)
+                    {
+                        EnsureStarterBuggyFallbackForRespawn(c);
+                    }
+                    _viewState.OrbitalDrop.ApplyReplicatedDropPodEvent(dpe, QueryLocalDropSurface);
                     c.X = dpe.X;
                     c.Y = dpe.Y + c.Grid.Spec.HalfHeight;
                     c.Z = dpe.Z;

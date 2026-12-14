@@ -402,6 +402,12 @@ public partial class WorldCityRenderer : Node3D
         float artPreloadSq = artPreloadDist * artPreloadDist;
 
         var catalog = sionMap.CityCatalog!;
+        _stageQueue.NotifyCameraPosition(
+            camPos.X,
+            camPos.Z,
+            (_, _, tileIdx) => _tileByIdx.TryGetValue(tileIdx, out var te)
+                ? DistanceSqXzToAabb(camPos.X, camPos.Z, te.BoundsMin, te.BoundsMax)
+                : float.PositiveInfinity);
         int maxUploads = SynchronousStreaming ? int.MaxValue : MaxUploadsPerFrame;
         double uploadBudgetMs = SynchronousStreaming ? 0.0 : MaxUploadBudgetMs;
         int uploadedThisFrame = _stageQueue.DrainBudgetedClosest(
