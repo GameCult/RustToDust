@@ -77,6 +77,7 @@ namespace RustToDust.Core
         private readonly List<int>[,] _tileBrushIndices;
         private readonly List<int>[,] _staticStructuralTileBrushes;
         private readonly List<int>[,] _dynamicStructuralTileBrushes;
+        private readonly int[,] _dynamicStructuralTileCounts;
         private readonly List<int>[] _cellBrushIndices = new List<int>[AccelCellCount];
         private readonly float[] _cellMaxHeight = new float[AccelCellCount];
         private readonly float[] _cellBaseMaxHeight = new float[AccelCellCount];
@@ -105,6 +106,7 @@ namespace RustToDust.Core
             _tileBrushIndices = new List<int>[tileGridCount, tileGridCount];
             _staticStructuralTileBrushes = new List<int>[tileGridCount, tileGridCount];
             _dynamicStructuralTileBrushes = new List<int>[tileGridCount, tileGridCount];
+            _dynamicStructuralTileCounts = new int[tileGridCount, tileGridCount];
             _staticTileHeights = new float[tileGridCount, tileGridCount][];
             _staticTileRubble = new float[tileGridCount, tileGridCount][];
             for (int tz = 0; tz < tileGridCount; tz++)
@@ -900,7 +902,7 @@ namespace RustToDust.Core
         public bool HasDynamicStructuralBrushes(int tx, int tz) =>
             (uint)tx < (uint)TileGridCount &&
             (uint)tz < (uint)TileGridCount &&
-            _dynamicStructuralTileBrushes[tx, tz].Count > 0;
+            Volatile.Read(ref _dynamicStructuralTileCounts[tx, tz]) > 0;
 
         public bool HasDynamicStructuralBrushesNearTile(int tx, int tz)
         {
@@ -1057,6 +1059,11 @@ namespace RustToDust.Core
                 return false;
             }
 
+            if (HasDynamicStructuralBrushes(tx, tz))
+            {
+                return false;
+            }
+
             version = Volatile.Read(ref StructuralTileVersions[tx, tz]);
             float[]? staticH = Volatile.Read(ref _staticTileHeights[tx, tz]);
             if (staticH is not null)
@@ -1080,7 +1087,7 @@ namespace RustToDust.Core
                 CopyBaseTileHeights(side, tx * samplesPerTile, tz * samplesPerTile, dst);
             }
 
-            if (Volatile.Read(ref StructuralTileVersions[tx, tz]) != version)
+            if (HasDynamicStructuralBrushes(tx, tz) || Volatile.Read(ref StructuralTileVersions[tx, tz]) != version)
             {
                 return false;
             }
@@ -1549,6 +1556,7 @@ namespace RustToDust.Core
                     _tileBrushIndices[tx, tz].Clear();
                     _staticStructuralTileBrushes[tx, tz].Clear();
                     _dynamicStructuralTileBrushes[tx, tz].Clear();
+                    Volatile.Write(ref _dynamicStructuralTileCounts[tx, tz], 0);
                 }
             }
             for (int c = 0; c < AccelCellCount; c++)
@@ -2098,6 +2106,7 @@ namespace RustToDust.Core
                         if (brush.Dynamic)
                         {
                             _dynamicStructuralTileBrushes[tx, tz].Add(index);
+                            Volatile.Write(ref _dynamicStructuralTileCounts[tx, tz], _dynamicStructuralTileBrushes[tx, tz].Count);
                         }
                         else
                         {
@@ -2160,6 +2169,7 @@ namespace RustToDust.Core
                         if (brush.Dynamic)
                         {
                             _dynamicStructuralTileBrushes[tx, tz].Remove(index);
+                            Volatile.Write(ref _dynamicStructuralTileCounts[tx, tz], _dynamicStructuralTileBrushes[tx, tz].Count);
                         }
                         else
                         {

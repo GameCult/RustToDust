@@ -979,7 +979,7 @@ namespace RustToDust.Ymir
             {
                 using (preEntry.Compiled)
                 {
-                    if (preEntry.Version == curVer)
+                    if (!terrain.HasDynamicStructuralBrushes(tx, tz) && preEntry.Version == curVer)
                     {
                         handle = world.AddStaticHeightField(
                             stableId,
