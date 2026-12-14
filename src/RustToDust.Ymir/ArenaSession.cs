@@ -2616,19 +2616,21 @@ namespace RustToDust.Ymir
                 if (rSlope.LengthSquared() > 1e-4f) driveRight = Vector3.Normalize(rSlope);
             }
 
+            bool isTracked = grid.Spec.Mobility == MobilityKind.Tracked;
             float thrust = grid.ComputeDriveThrust();
             float maxSpeed = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
             float forwardSpeed = Vector3.Dot(vel, driveForward);
             float lateralSpeed = Vector3.Dot(vel, driveRight);
-            float gripScale = groundedCorners > 0 ? (0.4f + 0.6f * (groundedCorners / 4f)) : (bellyContact ? 0.55f : 0f);
+            float gripScale = ContenderScramble.ComputeGroundDriveGripScale(grid.Spec.Mobility, groundedCorners, bellyContact);
 
             Vector3 force = supportForce;
             Vector3 effectiveDriveFwd = driveForward;
             float cliffGuardNy = scrambleActive
                 ? ContenderScramble.GroundDriveMaxSlopeNormalY
-                : ContenderScramble.NormalGroundDriveCliffGuardNy;
+                : (isTracked ? ContenderScramble.TrackedNormalDriveCliffGuardNy : ContenderScramble.NormalGroundDriveCliffGuardNy);
             bool blockedBySteepCliff = false;
             float lipReach = ContenderScramble.ComputeGroundDriveLipReach(grid.Spec);
+            float normalLipReach = ContenderScramble.ComputeNormalDriveLipReach(grid.Spec);
             float chassisBottomY = pos.Y - grid.Spec.HalfHeight;
             float driveSign = MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold ? MathF.Sign(throttleCmd) : 1f;
 
@@ -2643,7 +2645,7 @@ namespace RustToDust.Ymir
                         !(MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold &&
                           IsShortClimbableLipAhead(
                               terrain, pos, forward * driveSign, chassisBottomY,
-                              scrambleActive ? lipReach : MathF.Min(0.58f, lipReach * 0.55f),
+                              scrambleActive ? lipReach : normalLipReach,
                               grid.Spec.HalfLength * 0.55f,
                               requireUpwardLip: !scrambleActive && groundedCorners > 0)))
                     {
@@ -2656,26 +2658,62 @@ namespace RustToDust.Ymir
             }
 
             Vector3 rightingNormal = terrainNormal;
-            if (scrambleActive && MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold && !blockedBySteepCliff)
+            if ((scrambleActive || isTracked) && MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold && !blockedBySteepCliff)
             {
                 Vector3 probeDir = forward * driveSign;
                 float axleDist = grid.Spec.HalfLength * 0.85f;
                 float bumperDist = grid.Spec.HalfLength + 0.45f;
+                float aheadMinNy = scrambleActive
+                    ? ContenderScramble.GroundDriveMaxSlopeNormalY
+                    : ContenderScramble.TrackedNormalDriveCliffGuardNy;
+                float aheadLipReach = scrambleActive ? lipReach : normalLipReach;
                 Vector3? bestAheadClimbN = null;
 
                 for (int pIdx = 0; pIdx < 2; pIdx++)
                 {
                     float d = pIdx == 0 ? axleDist : bumperDist;
-                    var (anx, any, anz) = terrain.SampleNormal(pos.X + probeDir.X * d, pos.Z + probeDir.Z * d);
+                    float px = pos.X + probeDir.X * d;
+                    float pz = pos.Z + probeDir.Z * d;
+                    var (anx, any, anz) = terrain.SampleNormal(px, pz);
                     Vector3 aheadTerrN = new(anx, any, anz);
                     if (aheadTerrN.LengthSquared() <= 1e-4f) continue;
                     aheadTerrN = Vector3.Normalize(aheadTerrN);
                     Vector3 cliffHoriz = new Vector3(aheadTerrN.X, 0f, aheadTerrN.Z);
                     bool facesAgainstDrive = cliffHoriz.LengthSquared() > 1e-4f &&
                                              Vector3.Dot(probeDir, Vector3.Normalize(cliffHoriz)) < -0.15f;
-                    if (aheadTerrN.Y < ContenderScramble.GroundDriveMaxSlopeNormalY &&
+                    if (isTracked && facesAgainstDrive && aheadTerrN.Y < 0.94f)
+                    {
+                        float probeTopY = MathF.Max(pos.Y + 0.5f, chassisBottomY + aheadLipReach + 0.35f);
+                        float probeDrop = MathF.Max(2.5f, (probeTopY - chassisBottomY) + 1.5f);
+                        var aheadStatic = world.CastCapsuleClosest(
+                            (px, probeTopY, pz),
+                            0.12f,
+                            0f,
+                            (0f, -probeDrop, 0f),
+                            ignoreLane: lane,
+                            Box3DSoaQueryMask.Static);
+                        if (aheadStatic.Hit &&
+                            !aheadStatic.StartedSolid &&
+                            IsStaticDriveSurfaceStableId(aheadStatic.StableId) &&
+                            aheadStatic.Point.Y <= chassisBottomY + aheadLipReach + 0.35f)
+                        {
+                            Vector3 sn = new(aheadStatic.Normal.X, aheadStatic.Normal.Y, aheadStatic.Normal.Z);
+                            if (sn.LengthSquared() > 1e-4f)
+                            {
+                                sn = Vector3.Normalize(sn);
+                                if (sn.Y >= 0.50f)
+                                {
+                                    aheadTerrN = sn;
+                                    cliffHoriz = new Vector3(aheadTerrN.X, 0f, aheadTerrN.Z);
+                                    facesAgainstDrive = cliffHoriz.LengthSquared() > 1e-4f &&
+                                                        Vector3.Dot(probeDir, Vector3.Normalize(cliffHoriz)) < -0.15f;
+                                }
+                            }
+                        }
+                    }
+                    if (aheadTerrN.Y < aheadMinNy &&
                         facesAgainstDrive &&
-                        !IsShortClimbableLipAhead(terrain, pos, probeDir, chassisBottomY, lipReach, d))
+                        !IsShortClimbableLipAhead(terrain, pos, probeDir, chassisBottomY, aheadLipReach, d))
                     {
                         blockedBySteepCliff = true;
                         break;
@@ -2689,7 +2727,7 @@ namespace RustToDust.Ymir
 
                 if (!blockedBySteepCliff &&
                     bestAheadClimbN is { } climbN &&
-                    climbN.Y >= ContenderScramble.GroundDriveMaxSlopeNormalY &&
+                    climbN.Y >= aheadMinNy &&
                     (climbN.Y < terrainNormal.Y || effectiveDriveFwd.Y * driveSign < -0.02f))
                 {
                     rightingNormal = climbN;
@@ -2874,7 +2912,25 @@ namespace RustToDust.Ymir
                         driveIdleSettleTimer = 0f;
                     }
 
-                    force += effectiveDriveFwd * (throttleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                    if (isTracked && blockedBySteepCliff)
+                    {
+                        force -= effectiveDriveFwd * (forwardSpeed * mass * 4.5f * gripScale);
+                    }
+                    else
+                    {
+                        force += effectiveDriveFwd * (throttleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                    }
+                    if (isTracked && !blockedBySteepCliff && gripScale > 0f && MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold)
+                    {
+                        float tSign = MathF.Sign(throttleCmd);
+                        float uphillSin = MathF.Max(0f, effectiveDriveFwd.Y * tSign);
+                        float compForce = ContenderScramble.ComputeTrackedUphillTorqueCompensation(
+                            mass, WalkerState.ArenaGravity, uphillSin, throttleCmd, forwardSpeed * tSign, maxSpeed);
+                        if (compForce > 0f)
+                        {
+                            force += effectiveDriveFwd * (tSign * compForce * gripScale);
+                        }
+                    }
                 }
             }
             force -= driveRight * (lateralSpeed * mass * 8.5f * gripScale);

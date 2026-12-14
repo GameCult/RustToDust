@@ -31,8 +31,9 @@ namespace RustToDust.Core
         public const float WalkerHeatMultiplier = 2.8f;
 
         // Wheeled & Tracked
-        public const float NormalGroundDriveCliffGuardNy = 0.78f;  // ~38.7 deg
-        public const float GroundDriveMaxSlopeNormalY = 0.529919f; // cos(58 deg)
+        public const float NormalGroundDriveCliffGuardNy = 0.78f;   // ~38.7 deg
+        public const float TrackedNormalDriveCliffGuardNy = 0.72f;  // ~43.9 deg
+        public const float GroundDriveMaxSlopeNormalY = 0.529919f;  // cos(58 deg)
         public const float TrackedBaseSpeedMps = 1.75f;
         public const float WheeledBaseSpeedMps = 1.50f;
         public const float GroundDriveHeatMultiplier = 3.2f;
@@ -76,8 +77,40 @@ namespace RustToDust.Core
 
         public static float ComputeGroundDriveLipReach(ChassisSpec spec) =>
             spec.Mobility == MobilityKind.Tracked
-                ? Math.Clamp(0.75f * spec.HalfHeight, 0.55f, 1.10f)
+                ? Math.Clamp(1.30f * spec.HalfHeight, 1.10f, 1.35f)
                 : Math.Clamp(0.65f * spec.HalfHeight, 0.45f, 0.75f);
+
+        public static float ComputeNormalDriveLipReach(ChassisSpec spec)
+        {
+            float scrambleReach = ComputeGroundDriveLipReach(spec);
+            return spec.Mobility == MobilityKind.Tracked
+                ? MathF.Min(scrambleReach, Math.Clamp(1.15f * spec.HalfHeight, 0.95f, 1.15f))
+                : MathF.Min(0.58f, scrambleReach * 0.55f);
+        }
+
+        public static float ComputeGroundDriveGripScale(MobilityKind mobility, int groundedCorners, bool bellyContact) =>
+            mobility == MobilityKind.Tracked
+                ? (groundedCorners >= 2 ? 1.0f : (groundedCorners > 0 || bellyContact ? 0.90f : 0f))
+                : (groundedCorners > 0 ? (0.4f + 0.6f * (groundedCorners / 4f)) : (bellyContact ? 0.55f : 0f));
+
+        public static float ComputeTrackedUphillTorqueCompensation(
+            float massKg,
+            float gravity,
+            float uphillSin,
+            float throttleCmd,
+            float forwardAlongDrive,
+            float maxSpeed)
+        {
+            float absThrottle = MathF.Abs(throttleCmd);
+            if (absThrottle <= CommandThrottleThreshold || uphillSin <= 0.02f || massKg <= 0f || gravity <= 0f)
+            {
+                return 0f;
+            }
+            float fadeSpeed = MathF.Max(2.5f, maxSpeed * 0.55f);
+            float speedFade = Math.Clamp(1f - MathF.Max(0f, forwardAlongDrive) / fadeSpeed, 0f, 1f);
+            float slopeBias = Math.Clamp((uphillSin - 0.02f) / 0.12f, 0f, 1f);
+            return massKg * gravity * uphillSin * 0.72f * slopeBias * speedFade * absThrottle;
+        }
 
         public static bool IsClimbDriveActive(
             ChassisSpec spec,

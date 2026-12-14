@@ -1855,9 +1855,14 @@ namespace RustToDust.Tests
                 $"Expected {chassisId} plain S reverse downhill on ~40 deg bank to travel significantly further downhill than idle control (zPlainS={zPlainS:F2}, zIdle={zIdle:F2})");
         }
 
-        [Fact]
-        public void GroundDrive_FlatSionStreetOverSteepBuriedDem_PlainWDrivesSmoothlyWithoutCliffLockout()
+        [Theory]
+        [InlineData("jackal")]
+        [InlineData("ferret")]
+        [InlineData("ironclad")]
+        [InlineData("anvil")]
+        public void GroundDrive_FlatSionStreetOverSteepBuriedDem_PlainWDrivesSmoothlyWithoutCliffLockout(string chassisId)
         {
+            Assert.True(Catalog.TryGetChassisSpecOrExemplar(chassisId, out var spec));
             using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true)
             {
                 RecordStepEvents = false,
@@ -1872,7 +1877,7 @@ namespace RustToDust.Tests
             }
 
             var player = session.State.Contenders[0];
-            session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Jackal);
+            session.State.SpawnChassisDrop(player.X, player.Z, spec);
             Assert.True(session.TrySwapNearbyChassis(0));
 
             var streetSpots = new (float X, float Z, string Label)[]
@@ -1939,9 +1944,9 @@ namespace RustToDust.Tests
                 }
 
                 float disp = MathF.Sqrt((player.X - startPos.X) * (player.X - startPos.X) + (player.Z - startPos.Z) * (player.Z - startPos.Z));
-                _output.WriteLine($"{spot.Label} yaw={bestYaw:F2} demNy={dny:F3} upDot={bestUpDot:F2}: disp={disp:F2}m end=({player.X:F1},{player.Y:F2},{player.Z:F1}) speed={player.Speed:F2}");
+                _output.WriteLine($"[{chassisId}] {spot.Label} yaw={bestYaw:F2} demNy={dny:F3} upDot={bestUpDot:F2}: disp={disp:F2}m end=({player.X:F1},{player.Y:F2},{player.Z:F1}) speed={player.Speed:F2}");
                 Assert.True(disp >= 5.0f,
-                    $"Expected Jackal plain W on flat {spot.Label} over buried DEM to drive smoothly without cliff lockout (disp={disp:F2}m < 5.0m)");
+                    $"Expected {chassisId} plain W on flat {spot.Label} over buried DEM to drive smoothly without cliff lockout (disp={disp:F2}m < 5.0m)");
             }
         }
     }
