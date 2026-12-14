@@ -6098,8 +6098,10 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             tile_drift_count += 1
 
         tile_bldg_ids[(tx, tz)].append(bid)
-        if z_cnt <= 0 or z_cnt > MAX_ZONES_PER_BUILDING:
+        if z_cnt < 0 or z_cnt > MAX_ZONES_PER_BUILDING:
             raise RuntimeError(f"Building {bid} invalid zoneCount={z_cnt}")
+        if z_cnt == 0:
+            continue
 
         n = z_cnt
         color = [0] * n

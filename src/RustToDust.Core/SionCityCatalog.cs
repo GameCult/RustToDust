@@ -1775,9 +1775,9 @@ namespace RustToDust.Core
                 var microZone = (CgaMicroZone)bSpan[off + 5];
                 var archStyle = (CgaArchStyle)bSpan[off + 6];
                 byte zoneCount = bSpan[off + 7];
-                if (zoneCount < 1 || zoneCount > 64)
+                if (zoneCount > 64)
                 {
-                    throw new InvalidDataException($"RCGB building {bid} invalid zoneCount={zoneCount} (must be 1..64) in '{sourceName}'.");
+                    throw new InvalidDataException($"RCGB building {bid} invalid zoneCount={zoneCount} (must be 0..64) in '{sourceName}'.");
                 }
                 uint firstZoneU = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(off + 8, 4));
                 if (firstZoneU > (uint)totalZoneCount || (ulong)firstZoneU + zoneCount > (ulong)totalZoneCount)
@@ -3619,9 +3619,9 @@ namespace RustToDust.Core
             {
                 ushort bid = BinaryPrimitives.ReadUInt16LittleEndian(p.Slice(off, 2));
                 byte zCnt = p[off + 2];
-                if (zCnt < 1 || zCnt > 64)
+                if (zCnt > 64)
                 {
-                    throw new InvalidDataException($"RCGA building {bid} invalid zoneCount={zCnt} (must be 1..64) in '{sourceName}'.");
+                    throw new InvalidDataException($"RCGA building {bid} invalid zoneCount={zCnt} (must be 0..64) in '{sourceName}'.");
                 }
                 byte localSlot = p[off + 3];
                 var origin = ReadVec3(p.Slice(off + 4, 12));
