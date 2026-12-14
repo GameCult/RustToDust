@@ -254,14 +254,14 @@ namespace RustToDust.Core
                 : 0f;
 
             tracker.DynamicSpreadRad = Math.Clamp(
-                0.005f +
+                0.0035f +
                 acquireBloom +
-                crossOmega * 0.13f +
-                shooterSpeed * 0.00155f +
-                MathF.Abs(shooterYawRate) * 0.024f +
-                (spec.IsVtol ? 0.008f : 0f) +
-                MathF.Max(0f, dist - 120f) * 0.000145f,
-                0.005f,
+                crossOmega * 0.14f +
+                shooterSpeed * 0.00050f +
+                MathF.Abs(shooterYawRate) * 0.008f +
+                (spec.IsVtol ? 0.006f : 0f) +
+                MathF.Max(0f, dist - 120f) * 0.000045f,
+                0.0035f,
                 0.195f);
 
             wantFire = dist <= maxFireRange && aimToDesiredErr <= maxFireConeRad;

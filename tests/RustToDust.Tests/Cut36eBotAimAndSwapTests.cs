@@ -223,7 +223,7 @@ public sealed class Cut36eBotAimAndSwapTests
         float movingShooter = MeasureSettledSpread(botId, mounted, dist: 60f, shooterSpeed: 24f, targetVelX: 0f, ticks: 40);
         float crossingTarget = MeasureSettledSpread(botId, mounted, dist: 60f, shooterSpeed: 0f, targetVelX: 25f, ticks: 40);
 
-        Assert.True(movingShooter > settledClose + 0.03f,
+        Assert.True(movingShooter > settledClose + 0.01f,
             $"{botId}: shooter speed must inflate ExtraSpreadRad (stat={settledClose:F4}, move={movingShooter:F4}).");
         Assert.True(crossingTarget > settledClose + 0.02f,
             $"{botId}: target crossing rate must inflate ExtraSpreadRad (stat={settledClose:F4}, cross={crossingTarget:F4}).");
@@ -279,20 +279,22 @@ public sealed class Cut36eBotAimAndSwapTests
 
         Assert.True(tick0Close > settledClose + 0.03f,
             $"Acquire settle bloom must decay cleanly (tick0={tick0Close:F4}, settled={settledClose:F4}).");
-        Assert.True(movingShooter > settledClose + 0.035f,
+        Assert.True(movingShooter > settledClose + 0.01f,
             $"Shooter speed must inflate DynamicSpreadRad (stat={settledClose:F4}, move={movingShooter:F4}).");
-        Assert.True(turningShooter > settledClose + 0.02f,
+        Assert.True(turningShooter > settledClose + 0.005f,
             $"Shooter yaw rate must inflate DynamicSpreadRad (stat={settledClose:F4}, turn={turningShooter:F4}).");
         Assert.True(crossingTarget > settledClose + 0.05f,
             $"Target crossing rate must inflate DynamicSpreadRad (stat={settledClose:F4}, cross={crossingTarget:F4}).");
-        Assert.True(longRange > settledClose + 0.025f,
+        Assert.True(longRange > settledClose + 0.006f,
             $"300m range must inflate DynamicSpreadRad vs 60m (60m={settledClose:F4}, 300m={longRange:F4}).");
     }
 
-    [Fact]
-    public void DesertOpenDuel_JinkingPlayerSurvives600TicksAgainstLongRangeBot()
+    private static (bool HumanAlive, float TotalDamageDealt, int BotFireTicks) RunFlatDesertGaussDuel(
+        int seed,
+        float distanceMeters,
+        bool jinkHuman)
     {
-        using var session = new ArenaSession(seed: 3604, ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, recordStepEvents: false);
+        using var session = new ArenaSession(seed: seed, ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, recordStepEvents: false);
         for (int i = 2; i < session.State.Contenders.Count; i++)
         {
             session.SetContenderPose(i, -650f + i * 10f, -650f);
@@ -305,34 +307,51 @@ public sealed class Cut36eBotAimAndSwapTests
         var human = session.State.Contenders[0];
         var bot = session.State.Contenders[1];
 
-        session.SetContenderPose(human.Id, 0f, 0f, yaw: MathF.PI * 0.5f);
-        session.SetContenderPose(bot.Id, 0f, 280f, yaw: MathF.PI);
+        // Unobstructed flat Desert strip along Z=80 (no intervening sand dune)
+        float halfDist = distanceMeters * 0.5f;
+        session.SetContenderPose(human.Id, -halfDist, 80f, yaw: 0f);
+        session.SetContenderPose(bot.Id, halfDist, 80f, yaw: -MathF.PI * 0.5f);
 
-        // Swap bot onto Paladin and mount a real long-range HypervelocityGaussRail sniper (range >= 340m)
-        var paladinDrop = session.State.SpawnChassisDrop(0f, 280f, Catalog.Paladin, isContested: false, isSalvagedWreck: false);
+        // Swap bot onto Paladin, strip ALL starter weapons (including hp.weapon.sh_l mg_762),
+        // and mount only a long-range HypervelocityGaussRail sniper (range >= 340m)
+        var paladinDrop = session.State.SpawnChassisDrop(halfDist, 80f, Catalog.Paladin, isContested: false, isSalvagedWreck: false);
         Assert.True(session.State.TryInteractDropById(bot.Id, paladinDrop.Id));
         var gaussRail = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.HypervelocityGaussRail);
         Assert.True(gaussRail.Module.WeaponRange >= 340f,
             $"Expected HypervelocityGaussRail range >= 340m, got {gaussRail.Module.WeaponRange:F1}m.");
+        bot.Grid.Mounted.RemoveAll(m => m.Spec.Kind == HardpointKind.Weapon);
         var weaponHp = bot.Grid.Spec.Hardpoints.First(h => h.Kind == HardpointKind.Weapon && ChassisGrid.CanFit(h, gaussRail.Module));
-        bot.Grid.Mounted.RemoveAll(m => m.HardpointId == weaponHp.Id);
         Assert.True(bot.Grid.TryMount(gaussRail.Module, weaponHp.Id));
+        Assert.Single(bot.Grid.Mounted, m => m.Spec.Kind == HardpointKind.Weapon);
 
         session.SetBotBrain(bot.Id, BotRegistry.Create("utility__kite_sniper"));
 
-        // Jink laterally across open Desert sand for 10 seconds (600 ticks)
         int botFireTicks = 0;
         for (int t = 0; t < 600; t++)
         {
-            float steer = ((t / 90) & 1) == 0 ? 0.35f : -0.35f;
-            session.SetHumanInput(human.Id, new PlayerInput(
-                Throttle: 1f,
-                Steer: steer,
-                AimWorldX: bot.X,
-                AimWorldZ: bot.Z,
-                Fire: false,
-                InteractPickup: false,
-                Brake: false));
+            if (jinkHuman)
+            {
+                float steer = ((t / 90) & 1) == 0 ? 0.35f : -0.35f;
+                session.SetHumanInput(human.Id, new PlayerInput(
+                    Throttle: 1f,
+                    Steer: steer,
+                    AimWorldX: bot.X,
+                    AimWorldZ: bot.Z,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: false));
+            }
+            else
+            {
+                session.SetHumanInput(human.Id, new PlayerInput(
+                    Throttle: 0f,
+                    Steer: 0f,
+                    AimWorldX: bot.X,
+                    AimWorldZ: bot.Z,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: true));
+            }
             session.Step();
             if (bot.FireCmd)
             {
@@ -340,10 +359,35 @@ public sealed class Cut36eBotAimAndSwapTests
             }
         }
 
+        return (human.Alive, bot.DamageDealt, botFireTicks);
+    }
+
+    [Fact]
+    public void DesertOpenDuel_JinkingPlayerSurvives600TicksAgainstLongRangeBot()
+    {
+        var (humanAlive, totalDamageDealt, botFireTicks) = RunFlatDesertGaussDuel(
+            seed: 3604,
+            distanceMeters: 150f,
+            jinkHuman: true);
+
         Assert.True(botFireTicks >= 60,
-            $"Armed HypervelocityGaussRail sniper bot at 280m should actively engage jinking player, but only fired {botFireTicks} ticks.");
-        Assert.True(human.Alive,
-            $"Jinking player in open Desert at 280m was shredded inside 600 ticks (CoreHp={human.Grid.CoreHp:F1}/{human.Grid.MaxCoreHp:F1}).");
+            $"Armed HypervelocityGaussRail sniper bot at 150m on flat Desert should actively engage jinking player, but only fired {botFireTicks} ticks.");
+        Assert.True(humanAlive,
+            $"Jinking player on unobstructed flat Desert at 150m was shredded inside 600 ticks (botDmg={totalDamageDealt:F1}).");
+    }
+
+    [Fact]
+    public void DesertOpenDuel_StationaryParkedPlayerAt260mTakesRealGaussDamage()
+    {
+        var (_, totalDamageDealt, botFireTicks) = RunFlatDesertGaussDuel(
+            seed: 3604,
+            distanceMeters: 260f,
+            jinkHuman: false);
+
+        Assert.True(botFireTicks >= 60,
+            $"Armed HypervelocityGaussRail sniper bot at 260m on flat Desert should actively engage stationary player, but only fired {botFireTicks} ticks.");
+        Assert.True(totalDamageDealt > 0f,
+            $"Stationary parked Jackal at 260m on unobstructed flat Desert took 0 Gauss damage across {botFireTicks} fire ticks (sniper spread blinded bot).");
     }
 
     [Fact]
