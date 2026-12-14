@@ -40,10 +40,10 @@ namespace RustToDust.Tests
 
             var p0 = syncSession.State.Contenders[0];
             await warmSession.TileSync.WarmIntactCollisionAsync(
+                warmSession.State.Terrain,
                 warmSession.State.SionCity!.Catalog,
                 warmSession.State.SionMap!.Streets,
-                p0.X,
-                p0.Z,
+                new (float X, float Z)[] { (p0.X, p0.Z) },
                 maxWorkers: 2);
 
             Assert.True(warmSession.TileSync.PredecodedBuildingCacheCount > 100,
