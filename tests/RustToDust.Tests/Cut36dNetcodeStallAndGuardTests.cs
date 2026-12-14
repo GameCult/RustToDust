@@ -233,55 +233,110 @@ namespace RustToDust.Tests
                         ignoreStableId: 0UL);
                 }
 
-                // Stamp 5 distinct resident heightfield tiles in the local 3x3 window around LocalContender
-                // so a single server bubble-sync batch dirties >= 5 resident tiles at once.
+                // Stamp all 9 resident heightfield tiles in the local 3x3 window around LocalContender
+                // so a single server bubble-sync batch dirties 9 terrain + street + building tiles at once.
                 var terrain = client.ViewState.Terrain;
                 terrain.MapWorldToTile(local.X, local.Z, out int hCx, out int hCz);
                 int hGrid = terrain.TileGridCount;
                 float hTileSize = terrain.MapTileSize;
                 float hHalf = terrain.MapHalfExtent;
-                int stampCount = 0;
-                for (int dz = -1; dz <= 1 && stampCount < 5; dz++)
+                for (int dz = -1; dz <= 1; dz++)
                 {
-                    for (int dx = -1; dx <= 1 && stampCount < 5; dx++)
+                    for (int dx = -1; dx <= 1; dx++)
                     {
                         int tx = Math.Clamp(hCx + dx, 0, hGrid - 1);
                         int tz = Math.Clamp(hCz + dz, 0, hGrid - 1);
                         float wx = -hHalf + (tx + 0.5f) * hTileSize;
                         float wz = -hHalf + (tz + 0.5f) * hTileSize;
                         sink.StampTerrainImpact(wx, wz, craterRadius: 5f, craterDepth: 1.2f, scorchRadius: 6f);
-                        stampCount++;
                     }
                 }
 
-                // Suppress CorePvs during the multi-tile drain window so ApplyCorePvsSnapshot's SyncWindow
-                // does not mask FlushPendingPredictionTiles(maxTilesPerTick: 2) on schema event ticks.
-                client.DebugInboundLatestDropFilter = _ => true;
+                // Keep CorePvs LIVE (DebugInboundLatestDropFilter unset/null) and run SubmitLocalInput every tick
+                // so both ApplyCorePvsSnapshot (30 Hz) and grounded StepLocalPredictionTick (60 Hz) execute
+                // while FlushPendingPredictionTiles(maxTilesPerTick: 2) remains the sole dirty-tile rebuilder.
+                Assert.Null(client.DebugInboundLatestDropFilter);
+                var idleInput = new PlayerInput(
+                    Throttle: 0f,
+                    Steer: 0f,
+                    AimWorldX: local.X,
+                    AimWorldZ: local.Z + 50f,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: true);
 
-                // Step host and pump client tick-by-tick so the 576m bubble sync delivers the multi-tile batch
-                // and client drains dirty tiles at <= 2 tiles/tick.
-                int maxFlushedInSingleTick = 0;
+                int prevActualRebuilds = tileSync.DirtyTileRebuildCount;
                 int ticksWithFlush = 0;
                 int totalFlushed = 0;
-                for (int tick = 0; tick < 40; tick++)
+                int totalActualRebuilds = 0;
+                for (int tick = 0; tick < 60; tick++)
                 {
                     nowMs += 16;
                     host.StepOnce(nowMs);
                     client.PumpNetwork(nowMs);
+                    client.SubmitLocalInput(idleInput, isPhysicsTick: true);
+                    Assert.False(client.IsCorePvsStale,
+                        $"CorePvs unexpectedly went stale on fracture drain tick {tick}");
+
+                    int actualRebuilds = tileSync.DirtyTileRebuildCount - prevActualRebuilds;
+                    prevActualRebuilds = tileSync.DirtyTileRebuildCount;
                     int flushed = client.LastPredictionTileFlushCount;
+
+                    Assert.True(actualRebuilds <= 2,
+                        $"Tick {tick} actually rebuilt {actualRebuilds} dirty tiles (cap is 2; reported={flushed})");
                     Assert.True(flushed <= 2,
-                        $"Tick {tick} flushed {flushed} dirty prediction tiles (cap is 2)");
-                    if (flushed > maxFlushedInSingleTick) maxFlushedInSingleTick = flushed;
+                        $"Tick {tick} reported {flushed} flushed dirty prediction tiles (cap is 2)");
+                    Assert.Equal(flushed, actualRebuilds);
+
                     if (flushed > 0) ticksWithFlush++;
                     totalFlushed += flushed;
+                    totalActualRebuilds += actualRebuilds;
                     Thread.Sleep(2);
                 }
-                client.DebugInboundLatestDropFilter = null;
 
-                Assert.True(totalFlushed >= 3,
-                    $"Expected multi-tile batch to flush >=3 dirty tiles across ticks, flushed {totalFlushed}");
-                Assert.True(ticksWithFlush >= 2,
-                    $"Expected dirty tiles to drain across >=2 ticks due to 2-tile cap, drained in {ticksWithFlush} tick(s)");
+                Assert.True(totalActualRebuilds >= 10,
+                    $"Expected 9 craters + building/street fractures to rebuild >=10 dirty tiles, rebuilt {totalActualRebuilds}");
+                Assert.Equal(totalActualRebuilds, totalFlushed);
+                Assert.True(ticksWithFlush >= 5,
+                    $"Expected dirty tiles to drain across >=5 ticks due to 2-tile cap, drained in {ticksWithFlush} tick(s)");
+                Assert.Equal(0, client.LastPredictionTileFlushCount);
+
+                // Trigger RepairArenaScars under live CorePvs + SubmitLocalInput and verify the 2-tile cap
+                // still holds and converges across ticks without any Sync*Window bypass.
+                host.RepairArenaScars();
+                int repairTicksWithFlush = 0;
+                int repairTotalFlushed = 0;
+                int repairTotalActual = 0;
+                for (int tick = 0; tick < 60; tick++)
+                {
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    client.PumpNetwork(nowMs);
+                    client.SubmitLocalInput(idleInput, isPhysicsTick: true);
+                    Assert.False(client.IsCorePvsStale,
+                        $"CorePvs unexpectedly went stale on repair drain tick {tick}");
+
+                    int actualRebuilds = tileSync.DirtyTileRebuildCount - prevActualRebuilds;
+                    prevActualRebuilds = tileSync.DirtyTileRebuildCount;
+                    int flushed = client.LastPredictionTileFlushCount;
+
+                    Assert.True(actualRebuilds <= 2,
+                        $"Repair tick {tick} actually rebuilt {actualRebuilds} dirty tiles (cap is 2; reported={flushed})");
+                    Assert.True(flushed <= 2,
+                        $"Repair tick {tick} reported {flushed} flushed dirty prediction tiles (cap is 2)");
+                    Assert.Equal(flushed, actualRebuilds);
+
+                    if (flushed > 0) repairTicksWithFlush++;
+                    repairTotalFlushed += flushed;
+                    repairTotalActual += actualRebuilds;
+                    Thread.Sleep(2);
+                }
+
+                Assert.True(repairTotalActual >= 10,
+                    $"Expected RepairArenaScars to rebuild >=10 dirty tiles, rebuilt {repairTotalActual}");
+                Assert.Equal(repairTotalActual, repairTotalFlushed);
+                Assert.True(repairTicksWithFlush >= 5,
+                    $"Expected RepairArenaScars dirty tiles to drain across >=5 ticks, drained in {repairTicksWithFlush} tick(s)");
                 Assert.Equal(0, client.LastPredictionTileFlushCount);
 
                 // Dispose must cancel background warm and leak 0 compiled cache handles.

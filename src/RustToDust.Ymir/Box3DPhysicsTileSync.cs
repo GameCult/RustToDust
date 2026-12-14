@@ -141,6 +141,7 @@ namespace RustToDust.Ymir
         public int PredecodedBuildingCacheHits { get; private set; }
         public int PredecodedStreetCacheHits { get; private set; }
         public int PrecompiledHeightfieldCacheHits { get; private set; }
+        public int DirtyTileRebuildCount { get; private set; }
 
         /// <summary>
         /// Fires a bounded background off-thread BVH pre-compilation of intact Sion building and street
@@ -871,6 +872,7 @@ namespace RustToDust.Ymir
             PredecodedBuildingCacheHits = 0;
             PredecodedStreetCacheHits = 0;
             PrecompiledHeightfieldCacheHits = 0;
+            DirtyTileRebuildCount = 0;
             _lastEvictionStepCount = ulong.MaxValue;
             Array.Clear(_residentHandles);
             Array.Clear(_residentFlags);
@@ -959,6 +961,7 @@ namespace RustToDust.Ymir
                     friction: 0.15f,
                     restitution: 0.0f);
                 _syncedStructuralVersions[idx] = curVer;
+                DirtyTileRebuildCount++;
                 return true;
             }
 
@@ -1072,7 +1075,8 @@ namespace RustToDust.Ymir
             int idx = tz * SionCityCatalog.TileGrid + tx;
             _buildingLastUsedTick[idx] = _buildingSyncTick;
             int curVer = city.TileColVersions[idx];
-            if (_buildingTileActivated[idx] && _syncedBuildingVersions[idx] == curVer)
+            bool wasActivated = _buildingTileActivated[idx];
+            if (wasActivated && _syncedBuildingVersions[idx] == curVer)
             {
                 return false;
             }
@@ -1101,6 +1105,7 @@ namespace RustToDust.Ymir
                 }
                 _buildingTileActivated[idx] = true;
                 _syncedBuildingVersions[idx] = curVer;
+                if (wasActivated) DirtyTileRebuildCount++;
                 return true;
             }
 
@@ -1135,6 +1140,7 @@ namespace RustToDust.Ymir
                         ResidentBuildingTileCount++;
                         _buildingTileActivated[idx] = true;
                         _syncedBuildingVersions[idx] = curVer;
+                        if (wasActivated) DirtyTileRebuildCount++;
                         return true;
                     }
                 }
@@ -1167,6 +1173,7 @@ namespace RustToDust.Ymir
 
             _buildingTileActivated[idx] = true;
             _syncedBuildingVersions[idx] = curVer;
+            if (wasActivated) DirtyTileRebuildCount++;
             return true;
         }
 
@@ -1402,11 +1409,17 @@ namespace RustToDust.Ymir
             return rebuilt;
         }
 
-        public void SyncBuildingWindow(Box3DSoaWorld world, SionCityDestructionState? city, float centerX, float centerZ, int halfTileRadius = 1)
+        public bool SyncBuildingWindow(
+            Box3DSoaWorld world,
+            SionCityDestructionState? city,
+            float centerX,
+            float centerZ,
+            int halfTileRadius = 1,
+            bool rebuildDirtyResident = true)
         {
             if (city is null)
             {
-                return;
+                return false;
             }
 
             const int grid = SionCityCatalog.TileGrid;
@@ -1453,16 +1466,28 @@ namespace RustToDust.Ymir
                 }
             }
 
+            bool deferredDirty = false;
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
-                    if (windowMask[tz * grid + tx])
+                    int idx = tz * grid + tx;
+                    if (windowMask[idx])
                     {
+                        if (!rebuildDirtyResident && _buildingTileActivated[idx])
+                        {
+                            _buildingLastUsedTick[idx] = _buildingSyncTick;
+                            if (city.TileColVersions[idx] != _syncedBuildingVersions[idx])
+                            {
+                                deferredDirty = true;
+                            }
+                            continue;
+                        }
                         EnsureBuildingTileResident(world, city, tx, tz);
                     }
                 }
             }
+            return deferredDirty;
         }
 
         public void EnsureBuildingTilesAlongRay(
@@ -1516,7 +1541,8 @@ namespace RustToDust.Ymir
             int idx = tz * SionTreeCatalog.TileGrid + tx;
             _treeLastUsedTick[idx] = _treeSyncTick;
             int curVer = trees.TileColVersions[idx];
-            if (_treeTileActivated[idx] && _syncedTreeVersions[idx] == curVer)
+            bool wasActivated = _treeTileActivated[idx];
+            if (wasActivated && _syncedTreeVersions[idx] == curVer)
             {
                 return false;
             }
@@ -1545,6 +1571,7 @@ namespace RustToDust.Ymir
                 }
                 _treeTileActivated[idx] = true;
                 _syncedTreeVersions[idx] = curVer;
+                if (wasActivated) DirtyTileRebuildCount++;
                 return true;
             }
 
@@ -1572,6 +1599,7 @@ namespace RustToDust.Ymir
 
             _treeTileActivated[idx] = true;
             _syncedTreeVersions[idx] = curVer;
+            if (wasActivated) DirtyTileRebuildCount++;
             return true;
         }
 
@@ -1703,11 +1731,17 @@ namespace RustToDust.Ymir
             return rebuilt;
         }
 
-        public void SyncTreeWindow(Box3DSoaWorld world, SionTreeDestructionState? trees, float centerX, float centerZ, int halfTileRadius = 1)
+        public bool SyncTreeWindow(
+            Box3DSoaWorld world,
+            SionTreeDestructionState? trees,
+            float centerX,
+            float centerZ,
+            int halfTileRadius = 1,
+            bool rebuildDirtyResident = true)
         {
             if (trees is null || trees.Catalog.Count == 0)
             {
-                return;
+                return false;
             }
 
             const int grid = SionTreeCatalog.TileGrid;
@@ -1738,13 +1772,25 @@ namespace RustToDust.Ymir
                 }
             }
 
+            bool deferredDirty = false;
             for (int tz = minTz; tz <= maxTz; tz++)
             {
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
+                    int idx = tz * grid + tx;
+                    if (!rebuildDirtyResident && _treeTileActivated[idx])
+                    {
+                        _treeLastUsedTick[idx] = _treeSyncTick;
+                        if (trees.TileColVersions[idx] != _syncedTreeVersions[idx])
+                        {
+                            deferredDirty = true;
+                        }
+                        continue;
+                    }
                     EnsureTreeTileResident(world, trees, tx, tz);
                 }
             }
+            return deferredDirty;
         }
 
         public void EnsureTreeTilesAlongRay(
@@ -1866,7 +1912,8 @@ namespace RustToDust.Ymir
             int idx = tz * SionFloodlightCatalog.TileGrid + tx;
             _floodlightLastUsedTick[idx] = _floodlightSyncTick;
             int curVer = floodlights.TileColVersions[idx];
-            if (_floodlightTileActivated[idx] && _syncedFloodlightVersions[idx] == curVer)
+            bool wasActivated = _floodlightTileActivated[idx];
+            if (wasActivated && _syncedFloodlightVersions[idx] == curVer)
             {
                 return false;
             }
@@ -1895,6 +1942,7 @@ namespace RustToDust.Ymir
                 }
                 _floodlightTileActivated[idx] = true;
                 _syncedFloodlightVersions[idx] = curVer;
+                if (wasActivated) DirtyTileRebuildCount++;
                 return true;
             }
 
@@ -1922,6 +1970,7 @@ namespace RustToDust.Ymir
 
             _floodlightTileActivated[idx] = true;
             _syncedFloodlightVersions[idx] = curVer;
+            if (wasActivated) DirtyTileRebuildCount++;
             return true;
         }
 
@@ -2078,11 +2127,17 @@ namespace RustToDust.Ymir
             return rebuilt;
         }
 
-        public void SyncFloodlightWindow(Box3DSoaWorld world, SionFloodlightDestructionState? floodlights, float centerX, float centerZ, int halfTileRadius = 1)
+        public bool SyncFloodlightWindow(
+            Box3DSoaWorld world,
+            SionFloodlightDestructionState? floodlights,
+            float centerX,
+            float centerZ,
+            int halfTileRadius = 1,
+            bool rebuildDirtyResident = true)
         {
             if (floodlights is null || floodlights.Catalog.Count == 0)
             {
-                return;
+                return false;
             }
 
             const int grid = SionFloodlightCatalog.TileGrid;
@@ -2126,13 +2181,24 @@ namespace RustToDust.Ymir
                 }
             }
 
+            bool deferredDirty = false;
             for (int idx = 0; idx < MaxTiles; idx++)
             {
                 if (keepOwners[idx])
                 {
+                    if (!rebuildDirtyResident && _floodlightTileActivated[idx])
+                    {
+                        _floodlightLastUsedTick[idx] = _floodlightSyncTick;
+                        if (floodlights.TileColVersions[idx] != _syncedFloodlightVersions[idx])
+                        {
+                            deferredDirty = true;
+                        }
+                        continue;
+                    }
                     EnsureSingleOwnerFloodlightTileResident(world, floodlights, idx % grid, idx / grid);
                 }
             }
+            return deferredDirty;
         }
 
         public void EnsureFloodlightTilesAlongRay(
@@ -2315,7 +2381,8 @@ namespace RustToDust.Ymir
             int idx = tz * SionStreetCatalog.TileGrid + tx;
             _streetLastUsedTick[idx] = _streetSyncTick;
             int curVer = terrain is not null ? terrain.StructuralTileVersions[tx, tz] : 1;
-            if (_streetTileActivated[idx] && _syncedStreetStructuralVersions[idx] == curVer)
+            bool wasActivated = _streetTileActivated[idx];
+            if (wasActivated && _syncedStreetStructuralVersions[idx] == curVer)
             {
                 return false;
             }
@@ -2354,6 +2421,7 @@ namespace RustToDust.Ymir
                         ResidentStreetTileCount++;
                         _streetTileActivated[idx] = true;
                         _syncedStreetStructuralVersions[idx] = curVer;
+                        if (wasActivated) DirtyTileRebuildCount++;
                         return true;
                     }
                 }
@@ -2403,6 +2471,7 @@ namespace RustToDust.Ymir
                 }
                 _streetTileActivated[idx] = true;
                 _syncedStreetStructuralVersions[idx] = curVer;
+                if (wasActivated) DirtyTileRebuildCount++;
                 return true;
             }
 
@@ -2430,6 +2499,7 @@ namespace RustToDust.Ymir
 
             _streetTileActivated[idx] = true;
             _syncedStreetStructuralVersions[idx] = curVer;
+            if (wasActivated) DirtyTileRebuildCount++;
             return true;
         }
 
@@ -2553,11 +2623,18 @@ namespace RustToDust.Ymir
             return EnsureStreetTileResident(world, streets, tx, tz, terrain);
         }
 
-        public void SyncStreetWindow(Box3DSoaWorld world, SionStreetCatalog? streets, float centerX, float centerZ, int halfTileRadius = 1, TerrainField? terrain = null)
+        public bool SyncStreetWindow(
+            Box3DSoaWorld world,
+            SionStreetCatalog? streets,
+            float centerX,
+            float centerZ,
+            int halfTileRadius = 1,
+            TerrainField? terrain = null,
+            bool rebuildDirtyResident = true)
         {
             if (streets is null || streets.PopulatedTileCount == 0)
             {
-                return;
+                return false;
             }
 
             const int grid = SionStreetCatalog.TileGrid;
@@ -2588,13 +2665,26 @@ namespace RustToDust.Ymir
                 }
             }
 
+            bool deferredDirty = false;
             for (int tz = minTz; tz <= maxTz; tz++)
             {
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
+                    int idx = tz * grid + tx;
+                    if (!rebuildDirtyResident && _streetTileActivated[idx])
+                    {
+                        _streetLastUsedTick[idx] = _streetSyncTick;
+                        int curVer = terrain is not null ? terrain.StructuralTileVersions[tx, tz] : 1;
+                        if (curVer != _syncedStreetStructuralVersions[idx])
+                        {
+                            deferredDirty = true;
+                        }
+                        continue;
+                    }
                     EnsureStreetTileResident(world, streets, tx, tz, terrain);
                 }
             }
+            return deferredDirty;
         }
 
         public static void MarkTileRegion(TerrainField terrain, Span<bool> needed, float worldX, float worldZ, int halfTileRadius)
@@ -2936,11 +3026,17 @@ namespace RustToDust.Ymir
             return rebuilt;
         }
 
-        public void SyncWindow(Box3DSoaWorld world, TerrainField terrain, float centerX, float centerZ, int halfTileRadius = 1)
+        public bool SyncWindow(
+            Box3DSoaWorld world,
+            TerrainField terrain,
+            float centerX,
+            float centerZ,
+            int halfTileRadius = 1,
+            bool rebuildDirtyResident = true)
         {
             if (!terrain.IsHeightmapMode)
             {
-                return;
+                return false;
             }
 
             terrain.MapWorldToTile(centerX, centerZ, out int cx, out int cz);
@@ -2967,13 +3063,25 @@ namespace RustToDust.Ymir
                 }
             }
 
+            bool deferredDirty = false;
             for (int tz = minTz; tz <= maxTz; tz++)
             {
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
+                    int idx = tz * grid + tx;
+                    if (!rebuildDirtyResident && _residentFlags[idx])
+                    {
+                        _heightfieldLastUsedTick[idx] = _heightfieldSyncTick;
+                        if (terrain.StructuralTileVersions[tx, tz] != _syncedStructuralVersions[idx])
+                        {
+                            deferredDirty = true;
+                        }
+                        continue;
+                    }
                     EnsureTileResident(world, terrain, tx, tz);
                 }
             }
+            return deferredDirty;
         }
 
         public int EvictExcessDistantTilesIfLowSlots(Box3DSoaWorld world, int minFreeSlots = 128, int maxEvict = 4)

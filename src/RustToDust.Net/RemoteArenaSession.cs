@@ -1522,26 +1522,7 @@ namespace RustToDust.Net
             _predTileSync.Reset();
             ArenaSession.BuildStaticArena(_predWorld, _viewState, _predTileSync, warmAllActors: false);
             var local = LocalContender;
-            if (_viewState.Terrain.IsHeightmapMode)
-            {
-                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_viewState.SionCity is not null)
-            {
-                _predTileSync.SyncBuildingWindow(_predWorld, _viewState.SionCity, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_viewState.SionTrees is not null)
-            {
-                _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_viewState.SionFloodlights is not null)
-            {
-                _predTileSync.SyncFloodlightWindow(_predWorld, _viewState.SionFloodlights, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
-            {
-                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1, _viewState.Terrain);
-            }
+            SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: true);
             _predBody = null;
             _predWalker = null;
             _predChassisId = string.Empty;
@@ -1837,26 +1818,7 @@ namespace RustToDust.Net
                 injectEngineHeat: false,
                 _viewState.SionMap?.Streets,
                 _viewState.SionCity);
-            if (_viewState.Terrain.IsHeightmapMode)
-            {
-                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_viewState.SionCity is not null)
-            {
-                _predTileSync.SyncBuildingWindow(_predWorld, _viewState.SionCity, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_viewState.SionTrees is not null)
-            {
-                _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_viewState.SionFloodlights is not null)
-            {
-                _predTileSync.SyncFloodlightWindow(_predWorld, _viewState.SionFloodlights, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
-            {
-                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1, _viewState.Terrain);
-            }
+            SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
             _predWorld.Step(ArenaSession.FixedDt, subSteps);
             if (local.Grid.Spec.IsWalker && _predWalker is not null)
             {
@@ -2005,26 +1967,7 @@ namespace RustToDust.Net
             local.VelZ = pkt.LocalVel.Z;
             local.TargetHoverAltY = pkt.LocalTargetHoverAltY;
             local.IsScrambling = pkt.LocalIsScrambling;
-            if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
-            {
-                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_predWorld is not null && _viewState.SionCity is not null)
-            {
-                _predTileSync.SyncBuildingWindow(_predWorld, _viewState.SionCity, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_predWorld is not null && _viewState.SionTrees is not null)
-            {
-                _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_predWorld is not null && _viewState.SionFloodlights is not null)
-            {
-                _predTileSync.SyncFloodlightWindow(_predWorld, _viewState.SionFloodlights, local.X, local.Z, halfTileRadius: 1);
-            }
-            if (_predWorld is not null && _viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
-            {
-                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1, _viewState.Terrain);
-            }
+            SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
             SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
 
             bool isLocalDeploying = local.Lifecycle == ContenderLifecycle.Deploying;
@@ -3720,6 +3663,40 @@ namespace RustToDust.Net
                         break;
                     }
                 }
+            }
+        }
+
+        private void SyncPredictionTileWindows(float centerX, float centerZ, bool rebuildDirtyResident)
+        {
+            if (_predWorld is null)
+            {
+                return;
+            }
+
+            bool deferredDirty = false;
+            if (_viewState.Terrain.IsHeightmapMode)
+            {
+                deferredDirty |= _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, centerX, centerZ, halfTileRadius: 1, rebuildDirtyResident);
+            }
+            if (_viewState.SionCity is not null)
+            {
+                deferredDirty |= _predTileSync.SyncBuildingWindow(_predWorld, _viewState.SionCity, centerX, centerZ, halfTileRadius: 1, rebuildDirtyResident);
+            }
+            if (_viewState.SionTrees is not null)
+            {
+                deferredDirty |= _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, centerX, centerZ, halfTileRadius: 1, rebuildDirtyResident);
+            }
+            if (_viewState.SionFloodlights is not null)
+            {
+                deferredDirty |= _predTileSync.SyncFloodlightWindow(_predWorld, _viewState.SionFloodlights, centerX, centerZ, halfTileRadius: 1, rebuildDirtyResident);
+            }
+            if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
+            {
+                deferredDirty |= _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, centerX, centerZ, halfTileRadius: 1, _viewState.Terrain, rebuildDirtyResident);
+            }
+            if (deferredDirty)
+            {
+                _hasPendingDirtyPredTiles = true;
             }
         }
 
