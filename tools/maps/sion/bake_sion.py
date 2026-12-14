@@ -748,6 +748,491 @@ def fill_bare_earth_trenches(
     return hm_filled.astype(np.float32), fill_mask_05
 
 
+def condition_urban_plazas_and_roads(
+    hm_asl: np.ndarray,
+    cache_dir: Path,
+    out_dir: Path,
+    center_e: float,
+    center_n: float,
+    wms_masks: dict[str, np.ndarray] | None = None,
+) -> np.ndarray:
+    """
+    Systemically condition bare-earth DEM across urban plazas/parking aprons and paved surface roads:
+      Pass A: 6-step IRLS tilted planes on SwissTLM3D TLM_VERKEHRSAREAL (OBJEKTART in {5,8,10}) +
+              TLM_VERKEHRSBAUTE_PLY (OBJEKTART==4) polygons >= 250 m2, feathered 6m with outer-slope,
+              jump, and 1m TLM_GEBAEUDE_FOOTPRINT threshold guards.
+      Pass B: Snapped (0.25m) 1.5m-resampled graph over paved surface TLM_STRASSE segments with
+              35th-pct cross-track sampling, 160-step bi-Laplacian-damped longitudinal solve, and
+              class-prioritized carriageway blending (hw + sw*0.5, 4.5m feather) with steep-wall,
+              side-cut, and 1m building guards.
+    """
+    import pyogrio.raw
+    import shapely
+    import shapely.wkb
+
+    t0 = time.perf_counter()
+    tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
+    if not tlm_gdb.exists():
+        zip_path = cache_dir / "swisstlm3d_2026-02_2056_5728.gdb.zip"
+        if zip_path.exists():
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(cache_dir)
+    if not tlm_gdb.exists():
+        raise RuntimeError(f"swissTLM3D GDB missing at {tlm_gdb}; run cache setup first.")
+
+    hm_orig = hm_asl.astype(np.float64, copy=True)
+    hm = hm_orig.copy()
+    gy0, gx0 = np.gradient(hm_orig, CELL_SIZE_M)
+    slope0 = np.hypot(gx0, gy0)
+
+    e_min = center_e - HALF_EXTENT_M
+    n_max = center_n + HALF_EXTENT_M
+    grid_e = e_min + np.arange(GRID_RES, dtype=np.float64) * CELL_SIZE_M
+    grid_n = n_max - np.arange(GRID_RES, dtype=np.float64) * CELL_SIZE_M
+
+    # 1. Flowing water mask (matching fill_bare_earth_trenches)
+    if wms_masks and "tlm_color" in wms_masks:
+        c_rgb = wms_masks["tlm_color"][..., :3].astype(np.int16)
+        cyan = (c_rgb[..., 2] - c_rgb[..., 0] > 55) & (c_rgb[..., 2] > 200) & (c_rgb[..., 1] > 170) & (c_rgb[..., 0] < 180)
+        w4 = binary_closing(cyan, structure=np.ones((9, 9)))
+        w4_ch = gaussian_filter(w4.astype(np.float32), sigma=1.0) > (80.0 / 255.0)
+        s05 = np.arange(GRID_RES, dtype=np.float64) * ((SURFACE_TEX_RES - 1) / float(GRID_RES - 1))
+        r05, c05 = np.meshgrid(s05, s05, indexing="ij")
+        water_05 = map_coordinates(w4_ch.astype(np.uint8), [r05, c05], order=0, mode="nearest") > 0
+    elif (out_dir / "terrain_surface_mask.png").exists():
+        sm = imagecodecs.png_decode((out_dir / "terrain_surface_mask.png").read_bytes())
+        w_sm = sm[..., 3] > 80
+        s05 = np.arange(GRID_RES, dtype=np.float64) * ((sm.shape[0] - 1) / float(GRID_RES - 1))
+        r05, c05 = np.meshgrid(s05, s05, indexing="ij")
+        water_05 = map_coordinates(w_sm.astype(np.uint8), [r05, c05], order=0, mode="nearest") > 0
+    else:
+        water_05 = np.zeros((GRID_RES, GRID_RES), dtype=bool)
+
+    # 2. Building footprint mask & 1m threshold distance field
+    bbox = (e_min - 30.0, center_n - HALF_EXTENT_M - 30.0, center_e + HALF_EXTENT_M + 30.0, n_max + 30.0)
+    _, _, gf_g, _ = pyogrio.raw.read(str(tlm_gdb), layer="TLM_GEBAEUDE_FOOTPRINT", bbox=bbox, columns=[])
+    bldg_05 = np.zeros((GRID_RES, GRID_RES), dtype=bool)
+    for g_bytes in gf_g:
+        geom = shapely.force_2d(shapely.wkb.loads(g_bytes))
+        for p in (list(geom.geoms) if hasattr(geom, "geoms") else [geom]):
+            if p.is_empty:
+                continue
+            bx0, by0, bx1, by1 = p.bounds
+            ix0 = max(0, int(math.floor((bx0 - e_min) / CELL_SIZE_M)))
+            ix1 = min(GRID_RES - 1, int(math.ceil((bx1 - e_min) / CELL_SIZE_M)))
+            iz0 = max(0, int(math.floor((n_max - by1) / CELL_SIZE_M)))
+            iz1 = min(GRID_RES - 1, int(math.ceil((n_max - by0) / CELL_SIZE_M)))
+            if ix1 < ix0 or iz1 < iz0:
+                continue
+            ge, gn = np.meshgrid(grid_e[ix0 : ix1 + 1], grid_n[iz0 : iz1 + 1])
+            bldg_05[iz0 : iz1 + 1, ix0 : ix1 + 1] |= shapely.contains_xy(p, ge.ravel(), gn.ravel()).reshape(ge.shape)
+    bldg_dist_05 = distance_transform_edt(~bldg_05) * CELL_SIZE_M
+
+    # ------------------------------------------------------------------
+    # Pass A: Urban Plazas & Parking Aprons (6-step IRLS tilted planes)
+    # ------------------------------------------------------------------
+    m_vk, _, vk_g, vk_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSAREAL", bbox=bbox, columns=["OBJEKTART"])
+    vk_obj = vk_f[list(m_vk["fields"]).index("OBJEKTART")]
+    m_vkb, _, vkb_g, vkb_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSBAUTE_PLY", bbox=bbox, columns=["OBJEKTART"])
+    vkb_obj = vkb_f[list(m_vkb["fields"]).index("OBJEKTART")]
+
+    plaza_polys = []
+    for g_bytes, raw_obj in zip(vk_g, vk_obj):
+        if int(raw_obj) in {5, 8, 10}:
+            geom = shapely.force_2d(shapely.wkb.loads(g_bytes))
+            for p in (list(geom.geoms) if hasattr(geom, "geoms") else [geom]):
+                if not p.is_empty and p.area >= 250.0:
+                    plaza_polys.append(p)
+    for g_bytes, raw_obj in zip(vkb_g, vkb_obj):
+        if int(raw_obj) == 4:
+            geom = shapely.force_2d(shapely.wkb.loads(g_bytes))
+            for p in (list(geom.geoms) if hasattr(geom, "geoms") else [geom]):
+                if not p.is_empty and p.area >= 250.0:
+                    plaza_polys.append(p)
+
+    plaza_core_05 = np.zeros((GRID_RES, GRID_RES), dtype=bool)
+    n_plaza_fit = 0
+    plaza_feather_m = 6.0
+
+    for p in plaza_polys:
+        bx0, by0, bx1, by1 = p.bounds
+        pad = plaza_feather_m + 1.0
+        ix0 = max(1, int(math.floor((bx0 - pad - e_min) / CELL_SIZE_M)))
+        ix1 = min(GRID_RES - 2, int(math.ceil((bx1 + pad - e_min) / CELL_SIZE_M)))
+        iz0 = max(1, int(math.floor((n_max - (by1 + pad)) / CELL_SIZE_M)))
+        iz1 = min(GRID_RES - 2, int(math.ceil((n_max - (by0 - pad)) / CELL_SIZE_M)))
+        if ix1 < ix0 or iz1 < iz0:
+            continue
+
+        ge, gn = np.meshgrid(grid_e[ix0 : ix1 + 1], grid_n[iz0 : iz1 + 1])
+        poly_in = shapely.contains_xy(p, ge.ravel(), gn.ravel()).reshape(ge.shape)
+        w_sub = water_05[iz0 : iz1 + 1, ix0 : ix1 + 1]
+        bd_sub = bldg_dist_05[iz0 : iz1 + 1, ix0 : ix1 + 1]
+        fit_m = poly_in & (~w_sub) & (bd_sub > 1.0)
+        if int(fit_m.sum()) < 200:
+            continue
+
+        hm_sub = hm[iz0 : iz1 + 1, ix0 : ix1 + 1]
+        fe = ge[fit_m]
+        fn = gn[fit_m]
+        fz = hm_sub[fit_m]
+        e_bar = float(fe.mean())
+        n_bar = float(fn.mean())
+        dx = fe - e_bar
+        dn = fn - n_bar
+        A = np.column_stack([dx, dn, np.ones_like(dx)])
+
+        # 6-step IRLS tilted plane fit with asymmetric residual band [-0.28, +0.16]m
+        wts = np.ones(len(fz), dtype=np.float64)
+        coef = np.zeros(3, dtype=np.float64)
+        for _ in range(6):
+            sw = np.sqrt(wts)
+            coef, _, _, _ = np.linalg.lstsq(A * sw[:, None], fz * sw, rcond=None)
+            res = fz - (A @ coef)
+            in_band = (res >= -0.28) & (res <= 0.16)
+            wts = np.where(
+                in_band,
+                1.0 / (1.0 + (res / 0.08) ** 2),
+                0.015 / (1.0 + (res / 0.12) ** 2),
+            )
+
+        res = fz - (A @ coef)
+        inlier = (res >= -0.28) & (res <= 0.16)
+        inlier_frac = float(inlier.mean())
+        slope_plane = math.hypot(float(coef[0]), float(coef[1]))
+        if slope_plane > 0.08 or inlier_frac < 0.35:
+            continue
+        rms_in = float(np.sqrt(np.mean(res[inlier] ** 2)))
+        if rms_in > 0.18:
+            continue
+
+        # Final unweighted OLS refit on inliers to lock exact plane
+        coef, _, _, _ = np.linalg.lstsq(A[inlier], fz[inlier], rcond=None)
+        if math.hypot(float(coef[0]), float(coef[1])) > 0.08:
+            continue
+
+        z_plane = coef[0] * (ge - e_bar) + coef[1] * (gn - n_bar) + coef[2]
+        dist_out = distance_transform_edt(~poly_in) * CELL_SIZE_M
+        u = np.clip(dist_out / plaza_feather_m, 0.0, 1.0)
+        w = 1.0 - u * u * (3.0 - 2.0 * u)
+
+        # Outer slope & jump guards outside the polygon
+        outer = dist_out > 0.0
+        s0_sub = slope0[iz0 : iz1 + 1, ix0 : ix1 + 1]
+        jump = np.abs(z_plane - hm_sub)
+        w = np.where(outer, w * np.clip((0.35 - s0_sub) / 0.20, 0.0, 1.0) * np.clip((0.85 - jump) / 0.55, 0.0, 1.0), w)
+        w[w_sub] = 0.0
+        w[bldg_05[iz0 : iz1 + 1, ix0 : ix1 + 1]] = 0.0
+
+        delta = w * (z_plane - hm_sub)
+        # 1m building threshold guard: attenuate |delta| > 0.20m within 0..1m of footprints
+        near_b = (bd_sub <= 1.0) & (~bldg_05[iz0 : iz1 + 1, ix0 : ix1 + 1])
+        if np.any(near_b):
+            hm_orig_sub = hm_orig[iz0 : iz1 + 1, ix0 : ix1 + 1]
+            tot_d = (hm_sub + delta) - hm_orig_sub
+            clamped_d = np.clip(tot_d, -0.20, 0.20)
+            delta = np.where(near_b, (hm_orig_sub + clamped_d) - hm_sub, delta)
+
+        hm[iz0 : iz1 + 1, ix0 : ix1 + 1] = hm_sub + delta
+        plaza_core_05[iz0 : iz1 + 1, ix0 : ix1 + 1] |= fit_m
+        n_plaza_fit += 1
+
+    # ------------------------------------------------------------------
+    # Pass B: Paved Surface Roads (snapped graph + bi-Laplacian solve)
+    # ------------------------------------------------------------------
+    road_specs = {
+        2: (5.5, 0.0),
+        0: (4.6, 0.0),
+        1: (4.6, 0.0),
+        6: (4.2, 0.0),
+        8: (5.0, 1.65),
+        20: (4.0, 1.45),
+        9: (3.0, 1.25),
+        10: (2.2, 0.90),
+        11: (1.6, 0.0),
+        12: (5.2, 1.40),
+        4: (1.8, 0.0),
+    }
+    excl_kun = {200, 450, 900, 1000, 1100, 1200}
+
+    m_st, _, st_g, st_f = pyogrio.raw.read(
+        str(tlm_gdb), layer="TLM_STRASSE", bbox=bbox, columns=["OBJEKTART", "KUNSTBAUTE", "BELAGSART", "STUFE"]
+    )
+    st_idx = {str(name): i for i, name in enumerate(m_st["fields"])}
+    st_obj = st_f[st_idx["OBJEKTART"]]
+    st_kun = st_f[st_idx["KUNSTBAUTE"]]
+    st_bel = st_f[st_idx["BELAGSART"]]
+    st_stf = st_f[st_idx["STUFE"]]
+
+    def _snap_key(x_m: float, z_m: float) -> tuple[int, int]:
+        return (int(round(x_m * 4.0)), int(round(z_m * 4.0)))
+
+    excl_anchor_keys: set[tuple[int, int]] = set()
+    raw_road_segs: list[tuple[np.ndarray, float, float, int]] = []
+
+    for g_bytes, o_raw, k_raw, b_raw, s_raw in zip(st_g, st_obj, st_kun, st_bel, st_stf):
+        obj = int(o_raw)
+        kun = int(k_raw)
+        bel = int(b_raw)
+        stf = int(s_raw)
+        geom = shapely.force_2d(shapely.wkb.loads(g_bytes))
+        parts = list(geom.geoms) if hasattr(geom, "geoms") else [geom]
+        is_excl = (kun in excl_kun) or (stf != 0)
+        for ls in parts:
+            if not isinstance(ls, shapely.LineString):
+                continue
+            coords = np.asarray(ls.coords, dtype=np.float64)
+            if len(coords) < 2:
+                continue
+            xz = np.column_stack([coords[:, 0] - center_e, center_n - coords[:, 1]])
+            if is_excl:
+                excl_anchor_keys.add(_snap_key(float(xz[0, 0]), float(xz[0, 1])))
+                excl_anchor_keys.add(_snap_key(float(xz[-1, 0]), float(xz[-1, 1])))
+                continue
+            if not (bel == 100 or obj == 4):
+                continue
+            spec = road_specs.get(obj)
+            if spec is None:
+                continue
+            hw_m, sw_m = spec
+            raw_road_segs.append((xz, hw_m, sw_m, obj))
+
+    # Build 0.25m-snapped, 1.5m-resampled graph
+    node_key_to_id: dict[tuple[int, int], int] = {}
+    node_x: list[float] = []
+    node_z: list[float] = []
+    node_samples: list[list[float]] = []
+    node_pinned: list[bool] = []
+    seg_chains: list[tuple[list[int], float, float]] = []
+
+    def _get_or_add_node(x_m: float, z_m: float, snap: bool) -> int:
+        if snap:
+            key = _snap_key(x_m, z_m)
+            nid = node_key_to_id.get(key)
+            if nid is not None:
+                return nid
+            nid = len(node_x)
+            node_key_to_id[key] = nid
+            node_x.append(key[0] * 0.25)
+            node_z.append(key[1] * 0.25)
+            node_samples.append([])
+            node_pinned.append(key in excl_anchor_keys)
+            return nid
+        nid = len(node_x)
+        node_x.append(x_m)
+        node_z.append(z_m)
+        node_samples.append([])
+        node_pinned.append(False)
+        return nid
+
+    hm_f32_post_a = hm.astype(np.float32)
+    cross_offsets = np.linspace(-1.0, 1.0, 7, dtype=np.float64)
+
+    for xz, hw_m, sw_m, _obj in raw_road_segs:
+        diffs = np.diff(xz, axis=0)
+        lens = np.hypot(diffs[:, 0], diffs[:, 1])
+        keep = np.concatenate([[True], lens > 1e-4])
+        xz = xz[keep]
+        if len(xz) < 2:
+            continue
+        diffs = np.diff(xz, axis=0)
+        cum = np.concatenate([[0.0], np.cumsum(np.hypot(diffs[:, 0], diffs[:, 1]))])
+        tot = float(cum[-1])
+        if tot < 0.5:
+            continue
+        n_pts = max(2, int(round(tot / 1.5)) + 1)
+        s_vals = np.linspace(0.0, tot, n_pts)
+        px = np.interp(s_vals, cum, xz[:, 0])
+        pz = np.interp(s_vals, cum, xz[:, 1])
+
+        span = min(2.2, 0.45 * hw_m)
+        chain: list[int] = []
+        for k in range(n_pts):
+            k0 = max(0, k - 1)
+            k1 = min(n_pts - 1, k + 1)
+            tx = px[k1] - px[k0]
+            tz = pz[k1] - pz[k0]
+            tlen = math.hypot(tx, tz)
+            if tlen > 1e-6:
+                nx, nz = -tz / tlen, tx / tlen
+            else:
+                nx, nz = 0.0, 1.0
+            sx = px[k] + cross_offsets * span * nx
+            sz = pz[k] + cross_offsets * span * nz
+            hs = _sample_hm_asl(hm_f32_post_a, sx, sz)
+            cross_slope = abs(float(hs[-1] - hs[0])) / max(0.5, 2.0 * span)
+            pct = 35.0 + 15.0 * float(np.clip((cross_slope - 0.06) / 0.10, 0.0, 1.0))
+            h_rob = float(np.percentile(hs, pct))
+            nid = _get_or_add_node(float(px[k]), float(pz[k]), snap=(k == 0 or k == n_pts - 1))
+            node_samples[nid].append(h_rob)
+            if not chain or chain[-1] != nid:
+                chain.append(nid)
+        if len(chain) >= 2:
+            seg_chains.append((chain, hw_m, sw_m))
+
+    n_nodes = len(node_x)
+    n_road_edges = 0
+    if n_nodes > 0 and seg_chains:
+        nx_arr = np.asarray(node_x, dtype=np.float64)
+        nz_arr = np.asarray(node_z, dtype=np.float64)
+        h0 = np.array([float(np.median(s)) for s in node_samples], dtype=np.float64)
+        pinned = np.asarray(node_pinned, dtype=bool)
+
+        # Pin arena borders, plaza cores, and water
+        pinned |= (np.abs(nx_arr) >= HALF_EXTENT_M - 6.0) | (np.abs(nz_arr) >= HALF_EXTENT_M - 6.0)
+        ix_n = np.clip(np.round((nx_arr + HALF_EXTENT_M) / CELL_SIZE_M).astype(np.int32), 0, GRID_RES - 1)
+        iz_n = np.clip(np.round((nz_arr + HALF_EXTENT_M) / CELL_SIZE_M).astype(np.int32), 0, GRID_RES - 1)
+        pinned |= plaza_core_05[iz_n, ix_n] | water_05[iz_n, ix_n]
+
+        # Build undirected adjacency edge lists
+        edge_u_list: list[int] = []
+        edge_v_list: list[int] = []
+        for chain, _, _ in seg_chains:
+            for k in range(len(chain) - 1):
+                u_id, v_id = chain[k], chain[k + 1]
+                if u_id != v_id:
+                    edge_u_list.append(u_id)
+                    edge_v_list.append(v_id)
+        eu = np.asarray(edge_u_list, dtype=np.int32)
+        ev = np.asarray(edge_v_list, dtype=np.int32)
+        n_road_edges = len(eu)
+        deg = np.zeros(n_nodes, dtype=np.float64)
+        np.add.at(deg, eu, 1.0)
+        np.add.at(deg, ev, 1.0)
+        inv_deg = np.where(deg > 0.0, 1.0 / np.maximum(deg, 1.0), 0.0)
+        is_interior = deg >= 2.0
+
+        # 160-step bi-Laplacian-damped longitudinal solve (alpha=0.008, lam=0.5, |dH|<=0.55m)
+        h_sol = h0.copy()
+        alpha = 0.008
+        lam = 0.5
+        for _ in range(160):
+            nbr_sum = np.zeros(n_nodes, dtype=np.float64)
+            np.add.at(nbr_sum, eu, h_sol[ev])
+            np.add.at(nbr_sum, ev, h_sol[eu])
+            lap = np.where(is_interior, nbr_sum * inv_deg - h_sol, 0.0)
+
+            lap_nbr = np.zeros(n_nodes, dtype=np.float64)
+            np.add.at(lap_nbr, eu, lap[ev])
+            np.add.at(lap_nbr, ev, lap[eu])
+            bilap = np.where(deg > 0.0, lap_nbr * inv_deg - lap, 0.0)
+
+            h_sol = h_sol - (0.25 * lam) * bilap - alpha * (h_sol - h0)
+            h_sol = np.clip(h_sol, h0 - 0.55, h0 + 0.55)
+            h_sol[pinned] = h0[pinned]
+
+        # Blend class-prioritized carriageways (core_hw = hw + sw*0.5, 4.5m feather)
+        road_feather_m = 4.5
+        best_pri = np.full((GRID_RES, GRID_RES), -1.0, dtype=np.float32)
+        best_dist = np.full((GRID_RES, GRID_RES), 1e6, dtype=np.float32)
+        best_core = np.zeros((GRID_RES, GRID_RES), dtype=np.float32)
+        best_h = np.zeros((GRID_RES, GRID_RES), dtype=np.float32)
+
+        # Sort by core width ascending so higher-class roads overwrite lower-class ones cleanly
+        seg_chains.sort(key=lambda item: item[1] + item[2] * 0.5)
+        for chain, hw_m, sw_m in seg_chains:
+            core_hw = hw_m + sw_m * 0.5
+            tot_w = core_hw + road_feather_m
+            pri = float(core_hw)
+            for k in range(len(chain) - 1):
+                u_id, v_id = chain[k], chain[k + 1]
+                ax, az = float(nx_arr[u_id]), float(nz_arr[u_id])
+                bx, bz = float(nx_arr[v_id]), float(nz_arr[v_id])
+                hu, hv = float(h_sol[u_id]), float(h_sol[v_id])
+                ix0 = max(1, int(math.floor((min(ax, bx) - tot_w + HALF_EXTENT_M) / CELL_SIZE_M)))
+                ix1 = min(GRID_RES - 2, int(math.ceil((max(ax, bx) + tot_w + HALF_EXTENT_M) / CELL_SIZE_M)))
+                iz0 = max(1, int(math.floor((min(az, bz) - tot_w + HALF_EXTENT_M) / CELL_SIZE_M)))
+                iz1 = min(GRID_RES - 2, int(math.ceil((max(az, bz) + tot_w + HALF_EXTENT_M) / CELL_SIZE_M)))
+                if ix1 < ix0 or iz1 < iz0:
+                    continue
+                gx = -HALF_EXTENT_M + np.arange(ix0, ix1 + 1, dtype=np.float64)[None, :] * CELL_SIZE_M
+                gz = -HALF_EXTENT_M + np.arange(iz0, iz1 + 1, dtype=np.float64)[:, None] * CELL_SIZE_M
+                dx, dz = bx - ax, bz - az
+                l2 = dx * dx + dz * dz
+                if l2 < 1e-8:
+                    t = np.zeros((iz1 - iz0 + 1, ix1 - ix0 + 1), dtype=np.float64)
+                    dist = np.hypot(gx - ax, gz - az)
+                else:
+                    t = np.clip(((gx - ax) * dx + (gz - az) * dz) / l2, 0.0, 1.0)
+                    dist = np.hypot(gx - (ax + t * dx), gz - (az + t * dz))
+                in_r = dist < tot_w
+                if not np.any(in_r):
+                    continue
+                sub_pri = best_pri[iz0 : iz1 + 1, ix0 : ix1 + 1]
+                sub_dist = best_dist[iz0 : iz1 + 1, ix0 : ix1 + 1]
+                sub_core = best_core[iz0 : iz1 + 1, ix0 : ix1 + 1]
+                sub_h = best_h[iz0 : iz1 + 1, ix0 : ix1 + 1]
+
+                in_core = dist <= core_hw
+                prev_in_core = (sub_pri >= 0.0) & (sub_dist <= sub_core)
+                # Core beats feather; higher priority wins in core; closest wins on tie
+                win = in_r & (
+                    (sub_pri < 0.0)
+                    | (in_core & (~prev_in_core))
+                    | (in_core & prev_in_core & ((pri > sub_pri + 1e-4) | ((np.abs(pri - sub_pri) <= 1e-4) & (dist < sub_dist))))
+                    | ((~in_core) & (~prev_in_core) & ((dist - core_hw) < (sub_dist - sub_core)))
+                )
+                if np.any(win):
+                    h_edge = (hu + t * (hv - hu)).astype(np.float32)
+                    sub_pri[win] = pri
+                    sub_dist[win] = dist[win].astype(np.float32)
+                    sub_core[win] = core_hw
+                    sub_h[win] = h_edge[win]
+
+        active = (best_pri >= 0.0) & (~plaza_core_05) & (~water_05) & (~bldg_05)
+        if np.any(active):
+            hm_before_b = hm.copy()
+            water_dist_05 = distance_transform_edt(~water_05) * CELL_SIZE_M
+            u = np.clip((best_dist[active] - best_core[active]) / road_feather_m, 0.0, 1.0)
+            w = 1.0 - u * u * (3.0 - 2.0 * u)
+            outer = best_dist[active] > best_core[active]
+            s0_a = slope0[active]
+            hm_a = hm[active]
+            dh_a = best_h[active] - hm_a
+            # Outer steep-wall, water-edge, and systemic side-cut/hillside guards
+            side_cut_guard = np.clip((0.90 - np.abs(dh_a)) / 0.45, 0.0, 1.0)
+            hillside_guard = np.clip((0.32 - s0_a) / 0.14, 0.0, 1.0)
+            water_guard = np.clip(water_dist_05[active] / 2.0, 0.0, 1.0)
+            w = w * side_cut_guard * hillside_guard * water_guard
+            w = np.where(
+                outer,
+                w * np.clip((0.40 - s0_a) / 0.22, 0.0, 1.0),
+                w,
+            )
+            delta_b = np.zeros_like(hm)
+            delta_b[active] = w * dh_a
+            # Enforce 1m building perimeter guard before smoothing so no sharp step forms at 1.0m
+            near_b = (bldg_dist_05 <= 1.0) & (~bldg_05)
+            if np.any(near_b):
+                tot_pre = (hm_before_b[near_b] + delta_b[near_b]) - hm_orig[near_b]
+                delta_b[near_b] = (hm_orig[near_b] + np.clip(tot_pre, -0.20, 0.20)) - hm_before_b[near_b]
+            # Mild 0.6m Gaussian smoothing on Pass B delta prevents sharp 1-cell steps at mask/guard edges
+            delta_b = gaussian_filter(delta_b, sigma=1.2)
+            delta_b[plaza_core_05 | water_05 | bldg_05] = 0.0
+            hm = hm_before_b + delta_b
+            # Re-verify cumulative 1m building perimeter guard (|delta from hm_orig| <= 0.20m)
+            if np.any(near_b):
+                tot_d = np.clip(hm[near_b] - hm_orig[near_b], -0.20, 0.20)
+                hm[near_b] = hm_orig[near_b] + tot_d
+
+    # Keep arena border untouched
+    hm[0, :] = hm_orig[0, :]
+    hm[-1, :] = hm_orig[-1, :]
+    hm[:, 0] = hm_orig[:, 0]
+    hm[:, -1] = hm_orig[:, -1]
+
+    diff_abs = np.abs(hm - hm_orig)
+    touched = int((diff_abs > 0.01).sum())
+    perim_mask = (bldg_dist_05 <= 1.0) & (~bldg_05)
+    perim_over = int((diff_abs[perim_mask] > 0.30).sum()) if np.any(perim_mask) else 0
+    print(
+        f"[Sion DEM Condition] plazas_fit={n_plaza_fit}/{len(plaza_polys)}, road_nodes={n_nodes:,}, "
+        f"road_edges={n_road_edges:,}, touched_cells(>1cm)={touched:,}, max_delta={float(diff_abs.max()):.2f}m, "
+        f"bldg_perim(>0.30m)={perim_over} in {time.perf_counter() - t0:.2f}s"
+    )
+    return hm.astype(np.float32)
+
+
 def build_heightmap(
     tif_paths: dict[tuple[int, int], Path],
     center_e: float,
@@ -782,6 +1267,9 @@ def build_heightmap(
     if cache_dir is not None and out_dir is not None:
         hm_asl, _ = fill_bare_earth_trenches(
             hm_asl, cache_dir, out_dir, center_e, center_n, base_elev, wms_masks=wms_masks
+        )
+        hm_asl = condition_urban_plazas_and_roads(
+            hm_asl, cache_dir, out_dir, center_e, center_n, wms_masks=wms_masks
         )
 
     step_s = (GRID_RES - 1) / float(SURFACE_TEX_RES - 1)
@@ -1630,11 +2118,13 @@ def build_terrain_surface_texture(
         tlm_forest_mask = _poly_bool(bb_g, bb_f[0], {6, 12, 13, 14})
         urban_green_mask |= tlm_forest_mask
 
-        _, _, st_g, st_f = pyogrio.raw.read(
+        m_st, _, st_g, st_f = pyogrio.raw.read(
             str(tlm_gdb), layer="TLM_STRASSE", bbox=bbox, columns=["OBJEKTART", "KUNSTBAUTE", "BELAGSART"]
         )
+        st_idx = {str(name): i for i, name in enumerate(m_st["fields"])}
         _rasterize_road_lines_into(
-            st_g, st_f[0], st_f[1], st_f[2], tlm_road_mask, tlm_road_sw_mask,
+            st_g, st_f[st_idx["OBJEKTART"]], st_f[st_idx["KUNSTBAUTE"]], st_f[st_idx["BELAGSART"]],
+            tlm_road_mask, tlm_road_sw_mask,
             center_e, center_n, HALF_EXTENT_M, res, px_m,
         )
 
@@ -3210,11 +3700,47 @@ def bake_cga_city(
 
         all_rtd_pts = np.vstack(w_rtd + r_rtd + fl_rtd)
 
-        # Skip wall-less 0-height Offenes Gebaeude / Flugdach canopies (e.g. flat pergolas/parking ramps like sion_2216)
-        # so they do not extrude into 1.5m stone bunkers.
+        # Emit 0-zone empty-mesh slot for wall-less 0-height Offenes Gebaeude / Flugdach canopies
+        # so they vanish from render/collision/LOD2 while preserving contiguous bldg_id slots (0..N-1).
         raw_min_y = float(all_rtd_pts[:, 1].min())
         raw_max_y = float(all_rtd_pts[:, 1].max())
-        if objektart in ("Offenes Gebaeude", "Flugdach") and not w_faces_enz and (raw_max_y - raw_min_y) < 1.2:
+        if (
+            objektart in ("Offenes Gebaeude", "Flugdach")
+            and not w_faces_enz
+            and (raw_max_y - raw_min_y) < 1.2
+            and u.upper() not in cga_builder.HERO_LANDMARK_UUIDS
+        ):
+            b_min = all_rtd_pts.min(axis=0).astype(np.float32)
+            b_max = all_rtd_pts.max(axis=0).astype(np.float32)
+            b_ctr = 0.5 * (b_min + b_max)
+            tx = max(0, min(TILE_GRID - 1, int(math.floor((float(b_ctr[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+            tz = max(0, min(TILE_GRID - 1, int(math.floor((float(b_ctr[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+            slot = tile_slot_counter[(tx, tz)]
+            tile_slot_counter[(tx, tz)] += 1
+            empty_res = cga_builder.CgaBuildingResult(
+                building_id=bldg_id,
+                egid=egid_int,
+                uuid=u,
+                name=name,
+                objektart=objektart,
+                micro_zone=cga_builder.MICRO_RONQUOZ,
+                arch_style=cga_builder.ARCH_INDUSTRIAL,
+                tx=tx,
+                tz=tz,
+                local_slot=slot,
+                bounds_min=b_min,
+                bounds_max=b_max,
+                ground_y=float(b_min[1]),
+                roof_y=float(b_max[1]),
+                ground_anchored_mask=0,
+                zones=[],
+                lod2_tris=np.zeros((0, 3, 3), dtype=np.float32),
+                lod2_mats=np.zeros((0,), dtype=np.uint8),
+                lod2_solids=[],
+            )
+            all_cga_buildings.append(empty_res)
+            tile_buildings[(tx, tz)].append(empty_res)
+            micro_counts[empty_res.micro_zone] += 1
             continue
 
         # Orient raw roofs outward when needed
@@ -3652,8 +4178,9 @@ def main() -> None:
             "tiles": existing_meta.get("tiles", []),
         }
         outer_meta = reblend_outer_from_existing(out_dir, hm) if args.skip_outer else bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
-        meta.update(outer_meta)
-        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        existing_meta.update(meta)
+        existing_meta.update(outer_meta)
+        meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
         total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
         print(f"[Sion Baker] Terrain-only complete | Total assets/maps/sion = {total_assets_bytes/(1024*1024):.2f} MiB (< {MAX_TOTAL_ASSETS_BYTES/(1024*1024):.0f} MiB limit)")
         if total_assets_bytes >= MAX_TOTAL_ASSETS_BYTES:
@@ -3943,9 +4470,11 @@ def main() -> None:
         "cgaTiles": cga_tiles,
     }
     outer_meta = bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
-    meta.update(outer_meta)
     meta_path = out_dir / "metadata.json"
-    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    existing_full_meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    existing_full_meta.update(meta)
+    existing_full_meta.update(outer_meta)
+    meta_path.write_text(json.dumps(existing_full_meta, indent=2), encoding="utf-8")
 
     combined_glb_bytes = total_lod1_bytes + total_lod2_bytes
     total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())

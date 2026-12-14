@@ -1781,9 +1781,9 @@ namespace RustToDust.Core
                 var microZone = (CgaMicroZone)bSpan[off + 5];
                 var archStyle = (CgaArchStyle)bSpan[off + 6];
                 byte zoneCount = bSpan[off + 7];
-                if (zoneCount < 1 || zoneCount > 64)
+                if (zoneCount > 64)
                 {
-                    throw new InvalidDataException($"RCGB building {bid} invalid zoneCount={zoneCount} (must be 1..64) in '{sourceName}'.");
+                    throw new InvalidDataException($"RCGB building {bid} invalid zoneCount={zoneCount} (must be 0..64) in '{sourceName}'.");
                 }
                 uint firstZoneU = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(off + 8, 4));
                 if (firstZoneU > (uint)totalZoneCount || (ulong)firstZoneU + zoneCount > (ulong)totalZoneCount)
@@ -3470,9 +3470,13 @@ namespace RustToDust.Core
         {
             ref readonly var b = ref _buildings[buildingId];
             int n = b.ZoneCount;
-            if (n <= 0 || n > 64)
+            if (n == 0)
             {
-                throw new InvalidDataException($"Building {buildingId} has invalid ZoneCount={n} (expected 1..64).");
+                return 0UL;
+            }
+            if (n < 0 || n > 64)
+            {
+                throw new InvalidDataException($"Building {buildingId} has invalid ZoneCount={n} (expected 0..64).");
             }
 
             var zones = _zones.AsSpan(b.FirstZoneIndex, n);
@@ -3604,6 +3608,12 @@ namespace RustToDust.Core
         {
             ref readonly var b = ref _buildings[buildingId];
             int n = b.ZoneCount;
+            if (n == 0)
+            {
+                hasCycle = false;
+                allReachGround = true;
+                return true;
+            }
             var zones = _zones.AsSpan(b.FirstZoneIndex, n);
             Span<byte> color = stackalloc byte[n];
             hasCycle = false;
@@ -3717,9 +3727,9 @@ namespace RustToDust.Core
             {
                 ushort bid = BinaryPrimitives.ReadUInt16LittleEndian(p.Slice(off, 2));
                 byte zCnt = p[off + 2];
-                if (zCnt < 1 || zCnt > 64)
+                if (zCnt > 64)
                 {
-                    throw new InvalidDataException($"RCGA building {bid} invalid zoneCount={zCnt} (must be 1..64) in '{sourceName}'.");
+                    throw new InvalidDataException($"RCGA building {bid} invalid zoneCount={zCnt} (must be 0..64) in '{sourceName}'.");
                 }
                 byte localSlot = p[off + 3];
                 var origin = ReadVec3(p.Slice(off + 4, 12));

@@ -778,8 +778,10 @@ void fragment() {
 					float vx = max(0.0, m2.x - m1.x * m1.x);
 					float vy = max(0.0, m2.y - m1.y * m1.y);
 					float scar_keep = 1.0 - smoothstep(0.06, 0.16, delta_mask);
-					inner_slope_var = (vx + vy) * valid_g * scar_keep;
-					float leadr_n_w = valid_g * scar_keep * (1.0 - water_w) * (1.0 - is_asphalt * 0.85)
+					float urban_flat = clamp(max(is_asphalt, is_paver), 0.0, 1.0);
+					float leadr_urban_keep = 1.0 - urban_flat * 0.90;
+					inner_slope_var = (vx + vy) * valid_g * scar_keep * leadr_urban_keep;
+					float leadr_n_w = valid_g * scar_keep * (1.0 - water_w) * leadr_urban_keep
 						* smoothstep(18.0, 75.0, cam_dist);
 					inner_wn = normalize(mix(inner_wn, n_leadr, leadr_n_w * 0.85));
 					inner_leadr_ao = 1.0 / (1.0 + 0.72 * sqrt(inner_slope_var) * (1.0 - water_w));

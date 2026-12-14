@@ -26,11 +26,11 @@ public sealed class ConstructiveGrammarTests
     }
 
     [Fact]
-    public void RcgbV2_All3168BuildingsHaveValidConstructiveGrammarSupportDagAndWithin96MiBBudget()
+    public void RcgbV2_All3173BuildingsHaveValidConstructiveGrammarSupportDagAndWithin106MiBBudget()
     {
         var sion = SionMapLoader.Load();
         var catalog = sion.CityCatalog!;
-        Assert.Equal(3168, catalog.Buildings.Count);
+        Assert.Equal(3173, catalog.Buildings.Count);
         Assert.True(catalog.ConstructiveProfiles.Count >= 10_000,
             $"Expected >= 10,000 baked constructive profiles, got {catalog.ConstructiveProfiles.Count}");
 
@@ -1562,12 +1562,56 @@ public sealed class ConstructiveGrammarTests
         var city = session.State.SionCity!;
         var catalog = city.Catalog;
 
-        const ushort bldgId = 2;
-        const byte zoneIdx = 2;
+        // Find a sloped SwissCrepis WallBay zone with both a sub-threshold segment (spanVis in [1.50, 1.799]m)
+        // and a full-height procedural-window segment (spanVis >= 1.8m), checking Building 2 first.
+        ushort bldgId = 0;
+        byte zoneIdx = 0;
+        int segLoIdx = -1;
+        int segHiIdx = -1;
+
+        for (int pass = 0; pass < 2 && segLoIdx < 0; pass++)
+        {
+            int startBi = pass == 0 ? 2 : 0;
+            int endBi = pass == 0 ? 3 : catalog.Buildings.Count;
+            for (int bi = startBi; bi < endBi && segLoIdx < 0; bi++)
+            {
+                var candB = catalog.Buildings[bi];
+                if (candB.ZoneCount == 0) continue;
+                if (candB.MicroZone == CgaMicroZone.OldTown) continue;
+                var candZones = catalog.GetZonesForBuilding(candB.BuildingId);
+                var candTopo = catalog.GetConstructiveTopology(candB.BuildingId);
+                for (int zi = 0; zi < candZones.Length && segLoIdx < 0; zi++)
+                {
+                    if (candZones[zi].Kind != CgaZoneKind.WallBay) continue;
+                    if (!catalog.SupportsZoneProceduralWindows(candB.BuildingId, (byte)zi, in candZones[zi])) continue;
+                    if (!catalog.TryGetConstructiveZoneData(candB.BuildingId, (byte)zi, out var candZData)) continue;
+
+                    int foundLo = -1;
+                    int foundHi = -1;
+                    for (int si = 0; si < candZData.Segments.Length; si++)
+                    {
+                        ref readonly var seg = ref candZData.Segments[si];
+                        var prof = catalog.ConstructiveProfiles[candZData.ProfileIndices[si]];
+                        if (prof.ProcWinCols <= 0 || candTopo.TryGetWinOverride((byte)zi, (byte)si, out _)) continue;
+                        float vis = catalog.GetSegmentVisYBot(in seg, session.State.Terrain);
+                        float span = seg.YTop - vis;
+                        if (foundLo < 0 && span >= 1.50f && span <= 1.799f) foundLo = si;
+                        else if (foundHi < 0 && span >= SegmentCellGrid.MinProceduralWindowBayHeightM) foundHi = si;
+                    }
+                    if (foundLo >= 0 && foundHi >= 0)
+                    {
+                        bldgId = candB.BuildingId;
+                        zoneIdx = (byte)zi;
+                        segLoIdx = foundLo;
+                        segHiIdx = foundHi;
+                    }
+                }
+            }
+        }
+        Assert.True(segLoIdx >= 0 && segHiIdx >= 0, "Expected a sloped WallBay zone with both spanVis < 1.8m and spanVis >= 1.8m segments");
         var zones = catalog.GetZonesForBuilding(bldgId);
         var topo = catalog.GetConstructiveTopology(bldgId);
         Assert.True(catalog.TryGetConstructiveZoneData(bldgId, zoneIdx, out var zData));
-        Assert.True(zData.Segments.Length > 3);
 
         var bm = catalog.Buildings[bldgId];
         Assert.True(catalog.TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) && tile is not null);
@@ -1578,7 +1622,7 @@ public sealed class ConstructiveGrammarTests
         var packedColors = unpacked.ColorsRgba.ToArray();
         ConstructiveGeometryKernel.PackTileProceduralWindowChannels(catalog, tile, unpacked, indices, packedUvs, packedColors);
 
-        // Locate BLDG 2's slice offset in packed tile
+        // Locate building's slice offset in packed tile
         int bSlot = bm.LocalSlot;
         ref readonly var bh = ref tile.Buildings[bSlot];
         Assert.Equal(bldgId, bh.BuildingId);
@@ -1592,22 +1636,22 @@ public sealed class ConstructiveGrammarTests
         bool allowProcWin = catalog.SupportsZoneProceduralWindows(bldgId, zoneIdx, in zones[zoneIdx]);
         Assert.True(allowProcWin);
 
-        // Inspect s=0 (spanVis < 1.8m) and s=3 (spanVis >= 1.8m)
-        ref readonly var seg0 = ref zData.Segments[0];
-        var prof0 = catalog.ConstructiveProfiles[zData.ProfileIndices[0]];
-        bool ovr0 = topo.TryGetWinOverride(zoneIdx, 0, out var winOvr0);
+        // Inspect segLo (spanVis < 1.8m) and segHi (spanVis >= 1.8m)
+        ref readonly var seg0 = ref zData.Segments[segLoIdx];
+        var prof0 = catalog.ConstructiveProfiles[zData.ProfileIndices[segLoIdx]];
+        bool ovr0 = topo.TryGetWinOverride(zoneIdx, (byte)segLoIdx, out var winOvr0);
         float vis0 = catalog.GetSegmentVisYBot(in seg0, session.State.Terrain);
         float spanVis0 = seg0.YTop - vis0;
         Assert.InRange(spanVis0, 1.50f, 1.799f);
         var grid0 = SegmentCellGrid.ForSegment(in seg0, in prof0, ovr0, vis0, allowProcWin);
         Assert.False(grid0.IsProcWindowAligned);
 
-        ref readonly var seg3 = ref zData.Segments[3];
-        var prof3 = catalog.ConstructiveProfiles[zData.ProfileIndices[3]];
-        bool ovr3 = topo.TryGetWinOverride(zoneIdx, 3, out var winOvr3);
+        ref readonly var seg3 = ref zData.Segments[segHiIdx];
+        var prof3 = catalog.ConstructiveProfiles[zData.ProfileIndices[segHiIdx]];
+        bool ovr3 = topo.TryGetWinOverride(zoneIdx, (byte)segHiIdx, out var winOvr3);
         float vis3 = catalog.GetSegmentVisYBot(in seg3, session.State.Terrain);
         float spanVis3 = seg3.YTop - vis3;
-        Assert.True(spanVis3 >= SegmentCellGrid.MinProceduralWindowBayHeightM, $"Expected s=3 spanVis >= 1.8m, got {spanVis3:F3}");
+        Assert.True(spanVis3 >= SegmentCellGrid.MinProceduralWindowBayHeightM, $"Expected s={segHiIdx} spanVis >= 1.8m, got {spanVis3:F3}");
         var grid3 = SegmentCellGrid.ForSegment(in seg3, in prof3, ovr3, vis3, allowProcWin);
         Assert.True(grid3.IsProcWindowAligned);
         Assert.Equal(vis3, grid3.YOrigin, precision: 4);
@@ -1626,7 +1670,7 @@ public sealed class ConstructiveGrammarTests
         {
             sbyte sIdx = zData.RenderTriSegIndex[t / 3];
             int v0 = indices[zoneTriCursor + t];
-            if (sIdx == 0)
+            if (sIdx == segLoIdx)
             {
                 float dotN0 = unpacked.Normals[v0].X * seg0.N_Out.X + unpacked.Normals[v0].Z * seg0.N_Out.Z;
                 if (dotN0 > 0.70f && MathF.Abs(unpacked.Normals[v0].Y) < 0.35f)
@@ -1637,7 +1681,7 @@ public sealed class ConstructiveGrammarTests
                     Assert.Equal(ConstructiveFacadeStyle.SwissCrepis, style0);
                 }
             }
-            else if (sIdx == 3)
+            else if (sIdx == segHiIdx)
             {
                 float dotN3 = unpacked.Normals[v0].X * seg3.N_Out.X + unpacked.Normals[v0].Z * seg3.N_Out.Z;
                 if (dotN3 > 0.70f && MathF.Abs(unpacked.Normals[v0].Y) < 0.35f)
@@ -1653,7 +1697,7 @@ public sealed class ConstructiveGrammarTests
         }
         Assert.True(s0OutVerts > 0 && s3OutVerts > 0);
 
-        // Blast s=3 visible window aperture and verify every decomposed cell (cu, cv) lies cleanly inside grid3.GetCellRange
+        // Blast segHi visible window aperture and verify every decomposed cell (cu, cv) lies cleanly inside grid3.GetCellRange
         // AND GetZoneWallBayBearingIntegrity queries the exact same SegmentCellGrid
         float apMidU = 0.5f * (apBuf[0].U0 + apBuf[0].U1);
         float apMidY = 0.5f * (apBuf[0].Y0 + apBuf[0].Y1);
@@ -1668,7 +1712,7 @@ public sealed class ConstructiveGrammarTests
         int s3DecompCount = 0;
         foreach (var kv in city.DecomposedWallCells)
         {
-            if (kv.Key.BuildingId == bldgId && kv.Key.ZoneIndex == zoneIdx && kv.Key.SegIndex == 3)
+            if (kv.Key.BuildingId == bldgId && kv.Key.ZoneIndex == zoneIdx && kv.Key.SegIndex == segHiIdx)
             {
                 s3DecompCount++;
                 Assert.InRange(kv.Key.CellU, minCu3, maxCu3);
