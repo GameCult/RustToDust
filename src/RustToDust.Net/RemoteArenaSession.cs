@@ -21,6 +21,7 @@ namespace RustToDust.Net
         private const float ErrorDecayTauSec = 0.10f;
         private const float HalfRttEmaTauSec = 0.50f;
         private const long ClientDisconnectTimeoutMs = 6000;
+        private const long CorePvsStaleFreezeMs = 350;
 
         private readonly record struct BufferedInput(
             uint Seq,
@@ -127,8 +128,10 @@ namespace RustToDust.Net
         private bool _hasSmoothedHalfRtt;
         private int _connectedHumans = 1;
         private long _lastServerPacketUtcMs;
+        private long _lastCorePvsUtcMs;
         private long _lastKeepaliveUtcMs;
         private long _manualClockUtcMs = -1;
+        private bool _hasPendingDirtyPredTiles;
         private LobbySnapshotDto? _lobbyState;
         private float _podStepAccum;
         private float _timeSinceLastPhysicsPodStep;
@@ -180,10 +183,16 @@ namespace RustToDust.Net
             });
             _conn.Connect();
             _lastServerPacketUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _lastCorePvsUtcMs = _lastServerPacketUtcMs;
         }
 
+        public bool EnableBackgroundCollisionWarm { get; set; } = true;
+        public bool IsCorePvsStale => _joined && (CurrentClockUtcMs() - _lastCorePvsUtcMs) > CorePvsStaleFreezeMs;
         public Func<byte[], bool>? DebugInboundLatestDropFilter { get; set; }
-        public void DebugInjectInboundLatestPayload(ReadOnlySpan<byte> payload) => HandleLatestFrame(payload);
+        public void DebugInjectInboundLatestPayload(ReadOnlySpan<byte> payload) => HandleLatestFrame(payload, CurrentClockUtcMs());
+        internal string? DebugSionAssetFingerprintOverride { get; set; }
+        internal Box3DPhysicsTileSync PredictionTileSync => _predTileSync;
+        internal int LastPredictionTileFlushCount { get; private set; }
         internal Action<JoinChallengeMsg, byte[], byte[]>? DebugOnJoinChallengeAnswered { get; set; }
         internal Func<JoinChallengeMsg, (JoinChallengeMsg Echo, byte[] TokenBytes, byte[] PopSignature)>? DebugOverrideChallengeResponse { get; set; }
         public Guid ReconnectToken => _reconnectToken;
@@ -296,7 +305,18 @@ namespace RustToDust.Net
             MatchRules.AdvanceTracers(_viewState, fdt);
             MatchRules.AdvanceHitEvents(_viewState, fdt);
 
-            if (_joined && fdt > 0f)
+            bool corePvsStale = IsCorePvsStale;
+            if (corePvsStale)
+            {
+                _podStepAccum = 0f;
+                LocalContender.SnapPreviousPose();
+                if (_predWalker is { Initialized: true })
+                {
+                    _predWalker.SnapshotPrev();
+                }
+                FindActivePodForContender(_localContenderId)?.SnapPreviousPose();
+            }
+            else if (_joined && fdt > 0f)
             {
                 _timeSinceLastPhysicsPodStep += fdt;
                 if (_timeSinceLastPhysicsPodStep > 0.25f)
@@ -442,6 +462,23 @@ namespace RustToDust.Net
             }
             catch (SocketException)
             {
+            }
+
+            if (IsCorePvsStale)
+            {
+                var staleLocal = LocalContender;
+                staleLocal.SnapPreviousPose();
+                staleLocal.VelX = 0f;
+                staleLocal.VelY = 0f;
+                staleLocal.VelZ = 0f;
+                staleLocal.Speed = 0f;
+                if (_predWalker is { Initialized: true })
+                {
+                    _predWalker.SnapshotPrev();
+                }
+                FindActivePodForContender(_localContenderId)?.SnapPreviousPose();
+                _podStepAccum = 0f;
+                return;
             }
 
             var localForPre = LocalContender;
@@ -945,10 +982,13 @@ namespace RustToDust.Net
             return best;
         }
 
-        public void PumpNetwork() =>
-            PumpNetworkInternal(_manualClockUtcMs >= 0
+        private long CurrentClockUtcMs() =>
+            _manualClockUtcMs >= 0
                 ? _manualClockUtcMs
-                : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        public void PumpNetwork() =>
+            PumpNetworkInternal(CurrentClockUtcMs());
 
         public void PumpNetwork(long nowUtcMs)
         {
@@ -969,12 +1009,14 @@ namespace RustToDust.Net
                     Callsign = _callsign,
                     ReconnectToken = _reconnectToken,
                     PackedRequestedCosmetics = _packedRequestedCosmetics,
-                    RequestCosmeticChallenge = hasToken
+                    RequestCosmeticChallenge = hasToken,
+                    MapAssetHash = ResolveLocalSionAssetFingerprint()
                 });
             }
 
             _sameFrameTelemetry = null;
             _sameFrameTelemetryTick = 0;
+            LastPredictionTileFlushCount = 0;
 
             int loops = 0;
             while (loops < 256)
@@ -1015,12 +1057,17 @@ namespace RustToDust.Net
                     {
                         continue;
                     }
-                    HandleLatestFrame(rt.Payload.Span);
+                    HandleLatestFrame(rt.Payload.Span, nowUtcMs);
                 }
             }
 
             _sameFrameTelemetry = null;
             _sameFrameTelemetryTick = 0;
+
+            if (_hasPendingDirtyPredTiles && _predWorld is not null)
+            {
+                FlushPendingPredictionTiles(maxTilesPerTick: 2);
+            }
 
             if (_joined && _conn.Connected && _viewState.Phase == MatchPhase.Lobby && (nowUtcMs - _lastKeepaliveUtcMs) >= 1000)
             {
@@ -1106,16 +1153,25 @@ namespace RustToDust.Net
                             RequestCosmeticChallenge = true,
                             EntitlementTokenBytes = tokenBytes,
                             ChallengePopSignature = popSig,
-                            ChallengeEcho = echo
+                            ChallengeEcho = echo,
+                            MapAssetHash = ResolveLocalSionAssetFingerprint()
                         });
                     }
                     break;
                 case JoinAcceptedMsg accepted:
+                    if (!TryValidateInitialMatchStateMapHash(accepted.InitialState, out string? mismatchReason))
+                    {
+                        _joined = false;
+                        _lastError = mismatchReason;
+                        DisconnectGracefully(mismatchReason ?? "Sion map asset hash mismatch");
+                        break;
+                    }
                     _reconnectToken = accepted.ReconnectToken;
                     _localContenderId = accepted.AssignedContenderId;
                     _matchGeneration = accepted.MatchGeneration;
                     ApplyInitialMatchState(accepted.InitialState, accepted.AssignedContenderId);
                     _lastServerPacketUtcMs = nowUtcMs;
+                    _lastCorePvsUtcMs = nowUtcMs;
                     _lastKeepaliveUtcMs = nowUtcMs;
                     _lastError = null;
                     _joined = true;
@@ -1196,7 +1252,7 @@ namespace RustToDust.Net
             return false;
         }
 
-        private void HandleLatestFrame(ReadOnlySpan<byte> span)
+        private void HandleLatestFrame(ReadOnlySpan<byte> span, long nowUtcMs)
         {
             if (!_joined || span.IsEmpty) return;
 
@@ -1209,6 +1265,7 @@ namespace RustToDust.Net
                         if (!SnapshotCodec.TryDecodeCorePvs(span, out var core)) return;
                         if (core.MatchGeneration != _matchGeneration || core.SnapshotSeq <= _lastSnapshotSeq) return;
                         _lastSnapshotSeq = core.SnapshotSeq;
+                        _lastCorePvsUtcMs = nowUtcMs;
                         ApplyCorePvsSnapshot(core);
                         break;
                     case LatestPacketKind.SpectatorOrbitHalf:
@@ -1299,9 +1356,10 @@ namespace RustToDust.Net
                     }
                 }
             }
-            _lastKeepaliveUtcMs = _manualClockUtcMs >= 0
-                ? _manualClockUtcMs
-                : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            long initClockMs = CurrentClockUtcMs();
+            _lastKeepaliveUtcMs = initClockMs;
+            _lastCorePvsUtcMs = initClockMs;
+            _hasPendingDirtyPredTiles = false;
             _viewState.Spectators.SetReplicatedFinalCenter(dto.FinalRingCenterX, dto.FinalRingCenterZ);
             _viewState.Spectators.SetReplicatedSafeRadius(dto.SafeRadius);
             _viewState.OrbitalDrop.ApplyReplicatedWaveState(
@@ -1491,6 +1549,16 @@ namespace RustToDust.Net
             local.TargetHoverAltY = local.Grid.Spec.IsVtol ? (local.Y - local.Grid.Spec.HalfHeight) : 0f;
             var q = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
             SpawnLocalPredictionBody(new Vector3(local.X, local.Y, local.Z), q, Vector3.Zero, Vector3.Zero);
+            if (EnableBackgroundCollisionWarm && _viewState.MapKind == ArenaMapKind.Sion)
+            {
+                Span<(float X, float Z)> focusPoints = stackalloc (float X, float Z)[1];
+                focusPoints[0] = (local.X, local.Z);
+                _predTileSync.StartBackgroundCollisionWarm(
+                    _viewState.Terrain,
+                    _viewState.SionCity?.Catalog,
+                    _viewState.SionMap?.Streets,
+                    focusPoints);
+            }
         }
 
         private void SpawnLocalPredictionBody(Vector3 pos, Quaternion rot, Vector3 vel, Vector3 angVel)
@@ -2588,64 +2656,39 @@ namespace RustToDust.Net
                         break;
                     case BuildingFractureEvent bldgEv:
                         if (_viewState.ApplyBuildingFracture(bldgEv.BuildingId, bldgEv.CollapsedMask, bldgEv.DamagedMask, recordInLedger: true) &&
-                            _predWorld is not null && _viewState.SionCity is not null)
+                            _predWorld is not null)
                         {
-                            ReclaimPredWorldTombstones();
-                            _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, maxTilesPerTick: 16);
+                            _hasPendingDirtyPredTiles = true;
                         }
                         break;
                     case WallBreachEvent wallEv:
                         if (_viewState.ApplyWallCellBreach(wallEv, recordInLedger: true) &&
-                            _predWorld is not null && _viewState.SionCity is not null)
+                            _predWorld is not null)
                         {
-                            ReclaimPredWorldTombstones();
-                            _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, maxTilesPerTick: 16);
+                            _hasPendingDirtyPredTiles = true;
                         }
                         break;
                     case TreeStateEvent treeEv:
                         if (!treeEv.IsCrackOnly &&
                             _viewState.ApplyTreeState(treeEv.TreeId, (SionTreeState)treeEv.State, recordInLedger: true) &&
-                            _predWorld is not null && _viewState.SionTrees is not null)
+                            _predWorld is not null)
                         {
-                            ReclaimPredWorldTombstones();
-                            _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
+                            _hasPendingDirtyPredTiles = true;
                         }
                         break;
                     case FloodlightStateEvent floodEv:
                         if (_viewState.ApplyFloodlightState(floodEv.TowerId, (FloodlightState)floodEv.State, floodEv.CollapseYaw, recordInLedger: true) &&
-                            _predWorld is not null && _viewState.SionFloodlights is not null)
+                            _predWorld is not null)
                         {
-                            ReclaimPredWorldTombstones();
-                            _predTileSync.FlushDirtyFloodlightTiles(_predWorld, _viewState.SionFloodlights, maxTilesPerTick: 16);
+                            _hasPendingDirtyPredTiles = true;
                         }
                         break;
                     case ArenaRepairEvent:
                         _viewState.RepairArenaScars();
-                        ReclaimPredWorldTombstones();
-                        if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
+                        if (_predWorld is not null)
                         {
-                            _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
+                            _hasPendingDirtyPredTiles = true;
                         }
-                        ReclaimPredWorldTombstones();
-                        if (_predWorld is not null && _viewState.SionCity is not null)
-                        {
-                            _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, maxTilesPerTick: 16);
-                        }
-                        ReclaimPredWorldTombstones();
-                        if (_predWorld is not null && _viewState.SionTrees is not null)
-                        {
-                            _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
-                        }
-                        ReclaimPredWorldTombstones();
-                        if (_predWorld is not null && _viewState.SionFloodlights is not null)
-                        {
-                            _predTileSync.FlushDirtyFloodlightTiles(_predWorld, _viewState.SionFloodlights, maxTilesPerTick: 16);
-                        }
-                        if (_predWorld is not null && _viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
-                        {
-                            _predTileSync.FlushDirtyStreetTiles(_predWorld, _viewState.SionMap.Streets, _viewState.Terrain, maxTilesPerTick: 16);
-                        }
-                        ReclaimPredWorldTombstones();
                         break;
                     case DropSpawnedEvent ds:
                         _viewState.ApplyReplicatedDropSpawned(
@@ -2823,6 +2866,13 @@ namespace RustToDust.Net
                         break;
                     }
                     case MatchResetEvent reset:
+                        if (!TryValidateInitialMatchStateMapHash(reset.FullInitialState, out string? resetMismatchReason))
+                        {
+                            _joined = false;
+                            _lastError = resetMismatchReason;
+                            DisconnectGracefully(resetMismatchReason ?? "Sion map asset hash mismatch");
+                            return;
+                        }
                         ApplyInitialMatchState(reset.FullInitialState, reset.AssignedContenderId);
                         break;
                     case MatchStartedEvent started:
@@ -3103,12 +3153,7 @@ namespace RustToDust.Net
             _viewState.ApplyTerrainStamp(stamp, recordInLedger: true);
             if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
             {
-                ReclaimPredWorldTombstones();
-                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
-                if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
-                {
-                    _predTileSync.FlushDirtyStreetTiles(_predWorld, _viewState.SionMap.Streets, _viewState.Terrain, maxTilesPerTick: 16);
-                }
+                _hasPendingDirtyPredTiles = true;
             }
         }
 
@@ -3678,6 +3723,113 @@ namespace RustToDust.Net
             }
         }
 
+        private void FlushPendingPredictionTiles(int maxTilesPerTick)
+        {
+            if (_predWorld is null || maxTilesPerTick <= 0)
+            {
+                LastPredictionTileFlushCount = 0;
+                return;
+            }
+
+            int totalFlushed = 0;
+            bool hitCap = false;
+            var local = LocalContender;
+            Span<(float X, float Z)> focusPoints = stackalloc (float X, float Z)[1];
+            focusPoints[0] = (local.X, local.Z);
+
+            ReclaimPredWorldTombstones();
+
+            if (_viewState.Terrain.IsHeightmapMode && totalFlushed < maxTilesPerTick)
+            {
+                int remaining = maxTilesPerTick - totalFlushed;
+                int flushed = _predTileSync.FlushDirtyHeightfields(_predWorld, _viewState.Terrain, remaining);
+                totalFlushed += flushed;
+                if (flushed >= remaining) hitCap = true;
+            }
+
+            if (_viewState.SionCity is not null && totalFlushed < maxTilesPerTick)
+            {
+                ReclaimPredWorldTombstones();
+                int remaining = maxTilesPerTick - totalFlushed;
+                int flushed = _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, remaining, focusPoints);
+                totalFlushed += flushed;
+                if (flushed >= remaining) hitCap = true;
+            }
+
+            if (_viewState.SionTrees is not null && totalFlushed < maxTilesPerTick)
+            {
+                ReclaimPredWorldTombstones();
+                int remaining = maxTilesPerTick - totalFlushed;
+                int flushed = _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, remaining);
+                totalFlushed += flushed;
+                if (flushed >= remaining) hitCap = true;
+            }
+
+            if (_viewState.SionFloodlights is not null && totalFlushed < maxTilesPerTick)
+            {
+                ReclaimPredWorldTombstones();
+                int remaining = maxTilesPerTick - totalFlushed;
+                int flushed = _predTileSync.FlushDirtyFloodlightTiles(_predWorld, _viewState.SionFloodlights, remaining);
+                totalFlushed += flushed;
+                if (flushed >= remaining) hitCap = true;
+            }
+
+            if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 } && totalFlushed < maxTilesPerTick)
+            {
+                ReclaimPredWorldTombstones();
+                int remaining = maxTilesPerTick - totalFlushed;
+                int flushed = _predTileSync.FlushDirtyStreetTiles(_predWorld, _viewState.SionMap.Streets, _viewState.Terrain, remaining);
+                totalFlushed += flushed;
+                if (flushed >= remaining) hitCap = true;
+            }
+
+            ReclaimPredWorldTombstones();
+            LastPredictionTileFlushCount = totalFlushed;
+            _hasPendingDirtyPredTiles = hitCap || totalFlushed >= maxTilesPerTick;
+        }
+
+        private string ResolveLocalSionAssetFingerprint()
+        {
+            if (DebugSionAssetFingerprintOverride is not null)
+            {
+                return DebugSionAssetFingerprintOverride;
+            }
+            if (_viewState.SionMap is not null && !string.IsNullOrWhiteSpace(_viewState.SionMap.AssetFingerprint))
+            {
+                return _viewState.SionMap.AssetFingerprint;
+            }
+            try
+            {
+                return SionMapLoader.Load().AssetFingerprint ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private bool TryValidateInitialMatchStateMapHash(InitialMatchStateDto? dto, out string? mismatchReason)
+        {
+            if (dto is null || (ArenaMapKind)dto.MapKind != ArenaMapKind.Sion)
+            {
+                mismatchReason = null;
+                return true;
+            }
+
+            string localHash = ResolveLocalSionAssetFingerprint();
+            if (string.IsNullOrWhiteSpace(dto.MapAssetHash) ||
+                string.IsNullOrWhiteSpace(localHash) ||
+                !string.Equals(dto.MapAssetHash, localHash, StringComparison.Ordinal))
+            {
+                mismatchReason =
+                    $"Sion map asset mismatch (server='{(string.IsNullOrWhiteSpace(dto.MapAssetHash) ? "<empty>" : dto.MapAssetHash)}', local='{(string.IsNullOrWhiteSpace(localHash) ? "<empty>" : localHash)}').";
+                return false;
+            }
+
+            mismatchReason = null;
+            return true;
+        }
+
         private static Quaternion NormalizeQuat(Quaternion q) =>
             q.LengthSquared() < 1e-6f ? Quaternion.Identity : Quaternion.Normalize(q);
 
@@ -3686,6 +3838,7 @@ namespace RustToDust.Net
             if (_disposed) return;
             DisconnectGracefully("Disposed");
             _disposed = true;
+            _predTileSync.Dispose();
             _predWorld?.Dispose();
             _conn.Dispose();
             _socket.Dispose();

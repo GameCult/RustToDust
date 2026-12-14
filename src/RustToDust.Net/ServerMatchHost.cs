@@ -5,6 +5,8 @@ using System.Net;
 using System.Net.Sockets;
 using System.Numerics;
 using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
 using GameCult.Mesh;
 using GameCult.Networking;
 using RustToDust.ArenaBots.Contracts;
@@ -123,6 +125,12 @@ namespace RustToDust.Net
         private float _roundCompletedElapsed;
         private int _lastBroadcastCountdownSec = -1;
         private uint _lastScarSaveTick;
+        private readonly object _scarFlushGate = new();
+        private readonly List<(string Path, ArenaScarLedgerSnapshot Snapshot)> _pendingScarWrites = new();
+        private Task? _scarFlushTask;
+        private int _debugLastScarSaveThreadId;
+        internal Func<string>? DebugSionAssetFingerprintOverride { get; set; }
+        internal int DebugLastScarSaveThreadId => Volatile.Read(ref _debugLastScarSaveThreadId);
         private WeatherMode _configuredWeatherMode = WeatherMode.Clear;
         private SionLiveWeatherProvider? _liveWeatherProvider;
         private bool _ownsLiveWeatherProvider;
@@ -472,7 +480,7 @@ namespace RustToDust.Net
                 _inMemoryScarsByMap.Remove(mapKind);
             }
             _inMemoryScarsByMap[prevMapKind] = _session.State.ScarLedger.ToSnapshot();
-            FlushScarLedgerIfDirty();
+            FlushScarLedgerIfDirty(waitForCompletion: true);
 
             ArenaScarLedgerSnapshot? preservedScars = null;
             if (mapKind == prevMapKind)
@@ -484,6 +492,7 @@ namespace RustToDust.Net
                 _inMemoryScarsByMap.Remove(mapKind);
                 if (_persistScars)
                 {
+                    WaitForPendingScarWrites();
                     string targetPath = ResolveScarFilePath(_configuredScarPath, _initialMapKind, mapKind);
                     if (!string.IsNullOrWhiteSpace(targetPath))
                     {
@@ -502,6 +511,7 @@ namespace RustToDust.Net
                 }
                 else if (_persistScars)
                 {
+                    WaitForPendingScarWrites();
                     string targetPath = ResolveScarFilePath(_configuredScarPath, _initialMapKind, mapKind);
                     preservedScars = ArenaScarLedgerStore.Load(targetPath, expectedFp);
                 }
@@ -1254,6 +1264,28 @@ namespace RustToDust.Net
                     Reason = $"Client version mismatch (got '{join.ClientVersion ?? string.Empty}', expected '{JoinReqMsg.CurrentClientVersion}', protocol v{ProtocolVersion}). Download the latest build at https://rtd.gamecult.org"
                 });
                 return;
+            }
+
+            bool sionActiveOrSelected =
+                _session.State.MapKind == ArenaMapKind.Sion ||
+                _session.State.Lobby?.SelectedMap == ArenaMapKind.Sion;
+            if (sionActiveOrSelected || !string.IsNullOrEmpty(join.MapAssetHash))
+            {
+                string expectedSionHash = ResolveServerSionAssetFingerprint();
+                bool mismatch = sionActiveOrSelected
+                    ? string.IsNullOrWhiteSpace(join.MapAssetHash) ||
+                      string.IsNullOrWhiteSpace(expectedSionHash) ||
+                      !string.Equals(join.MapAssetHash, expectedSionHash, StringComparison.Ordinal)
+                    : !string.IsNullOrWhiteSpace(expectedSionHash) &&
+                      !string.Equals(join.MapAssetHash, expectedSionHash, StringComparison.Ordinal);
+                if (mismatch)
+                {
+                    SendSchemaRaw(transportPeer, new JoinRejectedMsg
+                    {
+                        Reason = $"Sion map asset mismatch (client='{(string.IsNullOrWhiteSpace(join.MapAssetHash) ? "<empty>" : join.MapAssetHash)}', server='{(string.IsNullOrWhiteSpace(expectedSionHash) ? "<empty>" : expectedSionHash)}'). Update your game build at https://rtd.gamecult.org"
+                    });
+                    return;
+                }
             }
 
             if (_peersByEndpoint.TryGetValue(epKey, out var existing))
@@ -2655,7 +2687,10 @@ namespace RustToDust.Net
                 CurrentWaveIndex = _session.State.OrbitalDrop.CurrentWaveIndex,
                 RespawnCutoffReached = _session.State.OrbitalDrop.RespawnCutoffReached,
                 Lobby = BuildLobbySnapshotDto(),
-                Weather = _session.State.Weather.Clone()
+                Weather = _session.State.Weather.Clone(),
+                MapAssetHash = _session.State.MapKind == ArenaMapKind.Sion
+                    ? ResolveServerSionAssetFingerprint()
+                    : string.Empty
             };
 
             var activePods = _session.State.OrbitalDrop.ActivePods;
@@ -3142,31 +3177,140 @@ namespace RustToDust.Net
         private static string GetAssetFingerprint(int seed, ArenaMapKind mapKind) =>
             mapKind == ArenaMapKind.Sion ? SionMapLoader.Load().AssetFingerprint : $"desert:{seed}";
 
-        private void FlushScarLedgerIfDirty()
+        private string ResolveServerSionAssetFingerprint()
+        {
+            if (DebugSionAssetFingerprintOverride is not null)
+            {
+                return DebugSionAssetFingerprintOverride() ?? string.Empty;
+            }
+            if (_session.State.SionMap is not null && !string.IsNullOrWhiteSpace(_session.State.SionMap.AssetFingerprint))
+            {
+                return _session.State.SionMap.AssetFingerprint;
+            }
+            try
+            {
+                return SionMapLoader.Load().AssetFingerprint ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private void FlushScarLedgerIfDirty(bool waitForCompletion = false)
         {
             if (!_persistScars)
             {
+                if (waitForCompletion) WaitForPendingScarWrites();
                 return;
             }
             string scarPath = ResolveScarFilePath(_configuredScarPath, _initialMapKind, _session.State.MapKind);
             if (string.IsNullOrWhiteSpace(scarPath))
             {
+                if (waitForCompletion) WaitForPendingScarWrites();
                 return;
             }
             if (!_session.State.ScarLedger.IsDirty && File.Exists(scarPath))
             {
+                _lastScarSaveTick = _simTick;
+                if (waitForCompletion) WaitForPendingScarWrites();
                 return;
             }
-            ArenaScarLedgerStore.Save(scarPath, _session.State.ScarLedger.ToSnapshot());
+
+            var snapshot = _session.State.ScarLedger.ToSnapshot();
             _session.State.ScarLedger.IsDirty = false;
             _lastScarSaveTick = _simTick;
+
+            lock (_scarFlushGate)
+            {
+                bool replaced = false;
+                for (int i = 0; i < _pendingScarWrites.Count; i++)
+                {
+                    if (string.Equals(_pendingScarWrites[i].Path, scarPath, StringComparison.Ordinal))
+                    {
+                        _pendingScarWrites[i] = (scarPath, snapshot);
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced)
+                {
+                    _pendingScarWrites.Add((scarPath, snapshot));
+                }
+                if (_scarFlushTask is null || _scarFlushTask.IsCompleted)
+                {
+                    _scarFlushTask = Task.Run(DrainScarWritesLoop);
+                }
+            }
+
+            if (waitForCompletion)
+            {
+                WaitForPendingScarWrites();
+            }
+        }
+
+        private void DrainScarWritesLoop()
+        {
+            while (true)
+            {
+                (string Path, ArenaScarLedgerSnapshot Snapshot) item;
+                lock (_scarFlushGate)
+                {
+                    if (_pendingScarWrites.Count == 0)
+                    {
+                        _scarFlushTask = null;
+                        return;
+                    }
+                    item = _pendingScarWrites[0];
+                    _pendingScarWrites.RemoveAt(0);
+                }
+
+                Volatile.Write(ref _debugLastScarSaveThreadId, Environment.CurrentManagedThreadId);
+                try
+                {
+                    ArenaScarLedgerStore.Save(item.Path, item.Snapshot);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private void WaitForPendingScarWrites()
+        {
+            while (true)
+            {
+                Task? task;
+                lock (_scarFlushGate)
+                {
+                    task = _scarFlushTask;
+                    if (task is null && _pendingScarWrites.Count == 0)
+                    {
+                        return;
+                    }
+                }
+                if (task is not null)
+                {
+                    try
+                    {
+                        task.GetAwaiter().GetResult();
+                    }
+                    catch
+                    {
+                    }
+                }
+                else
+                {
+                    Thread.Yield();
+                }
+            }
         }
 
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
-            FlushScarLedgerIfDirty();
+            FlushScarLedgerIfDirty(waitForCompletion: true);
             if (_ownsLiveWeatherProvider)
             {
                 _liveWeatherProvider?.Dispose();
