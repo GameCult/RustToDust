@@ -87,6 +87,12 @@ namespace RustToDust.Core
                 _bldgTz[i] = b.Tz;
                 _bldgLocalSlot[i] = b.LocalSlot;
 
+                if (b.ZoneCount == 0)
+                {
+                    // Option-1 empty-mesh canopy slots have no physical geometry; exclude from spatial index and tile bounds.
+                    continue;
+                }
+
                 bool hasElevatedOrOverpass = false;
                 var zones = _catalog.GetZonesForBuilding(b.BuildingId);
                 for (int zi = 0; zi < zones.Length; zi++)
@@ -2691,19 +2697,24 @@ namespace RustToDust.Core
                                 continue;
                             }
 
+                            var b = _catalog.Buildings[bId];
+                            if (b.ZoneCount == 0)
+                            {
+                                continue;
+                            }
+
                             ulong collapsed = GetCollapsedMask(bId);
+                            ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
+                            if (allMask == 0UL || (collapsed & allMask) == allMask)
+                            {
+                                continue;
+                            }
+
                             if (collapsed == 0UL && !_bldgUseZoneBounds[bId])
                             {
                                 PushOutOfRect(ref curX, ref curZ, bMin.X - pad, bMax.X + pad, bMin.Z - pad, bMax.Z + pad, ref pushNormal);
                                 moved = true;
                                 break;
-                            }
-
-                            var b = _catalog.Buildings[bId];
-                            ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
-                            if ((collapsed & allMask) == allMask)
-                            {
-                                continue;
                             }
 
                             var zones = _catalog.GetZonesForBuilding(bId);
@@ -2822,25 +2833,26 @@ namespace RustToDust.Core
                     {
                         ushort bId = cellList[ci];
                         var b = _catalog.Buildings[bId];
-                        if (x < b.BoundsMin.X - pad || x > b.BoundsMax.X + pad ||
+                        if (b.ZoneCount == 0 ||
+                            x < b.BoundsMin.X - pad || x > b.BoundsMax.X + pad ||
                             z < b.BoundsMin.Z - pad || z > b.BoundsMax.Z + pad)
                         {
                             continue;
                         }
 
                         ulong collapsed = GetCollapsedMask(bId);
+                        ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
+                        if (allMask == 0UL || (collapsed & allMask) == allMask)
+                        {
+                            continue;
+                        }
+
                         if (collapsed == 0UL && !_bldgUseZoneBounds[bId])
                         {
                             if (_catalog.IsPointInsideIntactBuildingFootprintOrInteriorXz(bId, x, z, pad))
                             {
                                 return true;
                             }
-                            continue;
-                        }
-
-                        ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
-                        if ((collapsed & allMask) == allMask)
-                        {
                             continue;
                         }
 

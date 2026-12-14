@@ -676,7 +676,7 @@ namespace RustToDust.Tests
             var sion = SionMapLoader.Load();
             var catalog = sion.CityCatalog!;
             Assert.NotNull(catalog);
-            Assert.Equal(3168, catalog.Buildings.Count);
+            Assert.Equal(3173, catalog.Buildings.Count);
 
             var terrain = TerrainField.LoadSharedHeightmap(
                 sion.Metadata.SizeMeters, sion.Metadata.GridRes, sion.Metadata.TileGrid,
@@ -1077,6 +1077,73 @@ namespace RustToDust.Tests
             Assert.Equal(standaloneVis, sharedVis);
             Assert.True(sw.Elapsed.TotalMilliseconds < 1.0,
                 $"Shared BaseDem GetSegmentVisYBot should be <1ms (0 file I/O), got {sw.Elapsed.TotalMilliseconds:F3}ms");
+        }
+
+        [Fact]
+        public void ZeroZoneCanopySlots_ValidateSupportDagAndProduceZeroGhostAabbPushout()
+        {
+            var sion = SionMapLoader.Load();
+            var catalog = sion.CityCatalog!;
+            var city = new SionCityDestructionState(catalog);
+
+            int zeroZoneCount = 0;
+            bool foundPlanta2216 = false;
+            int standaloneChecked = 0;
+
+            for (int bi = 0; bi < catalog.Buildings.Count; bi++)
+            {
+                var b = catalog.Buildings[bi];
+                if (b.ZoneCount != 0) continue;
+                zeroZoneCount++;
+
+                // (a) ValidateSupportDag & ComputeUnsupportedCollapsedMask must succeed cleanly on 0-zone canopy slots
+                Assert.Equal(0UL, catalog.ComputeUnsupportedCollapsedMask(b.BuildingId, 0UL));
+                Assert.True(catalog.ValidateSupportDag(b.BuildingId, out bool hasCycle, out bool allReachGround));
+                Assert.False(hasCycle);
+                Assert.True(allReachGround);
+
+                // (b) Zero-zone canopies must never produce ghost AABB pushout when not overlapped by a real building
+                float cx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float cz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+
+                bool isPlantaCanopy = cx >= -450f && cx <= -250f && cz >= -200f && cz <= -40f;
+                if (isPlantaCanopy)
+                {
+                    foundPlanta2216 = true;
+                    Assert.False(city.IsSolidBuildingAtXz(cx, cz, 0f),
+                        $"Place de la Planta canopy bid={b.BuildingId} ({b.Name}) at ({cx:F1},{cz:F1}) must not be solid");
+                    bool pushed = city.TryResolveSolidBuildingOverlapXz(cx, cz, 0f, out float outX, out float outZ, out var pushN);
+                    Assert.False(pushed, $"Place de la Planta canopy bid={b.BuildingId} produced ghost pushout to ({outX:F2},{outZ:F2}) n=({pushN.X:F2},{pushN.Y:F2})");
+                    Assert.Equal(cx, outX);
+                    Assert.Equal(cz, outZ);
+                }
+
+                // Check whether any real (ZoneCount > 0) building covers (cx, cz)
+                bool coveredByRealBuilding = false;
+                for (int oi = 0; oi < catalog.Buildings.Count; oi++)
+                {
+                    var ob = catalog.Buildings[oi];
+                    if (ob.ZoneCount == 0) continue;
+                    if (cx >= ob.BoundsMin.X && cx <= ob.BoundsMax.X && cz >= ob.BoundsMin.Z && cz <= ob.BoundsMax.Z)
+                    {
+                        coveredByRealBuilding = true;
+                        break;
+                    }
+                }
+                if (!coveredByRealBuilding)
+                {
+                    standaloneChecked++;
+                    Assert.False(city.IsSolidBuildingAtXz(cx, cz, 0f),
+                        $"0-zone canopy {b.BuildingId} ({b.Name}) at ({cx:F1},{cz:F1}) produced solid hit");
+                    bool pushed = city.TryResolveSolidBuildingOverlapXz(cx, cz, 0f, out float outX, out float outZ, out _);
+                    Assert.False(pushed,
+                        $"0-zone canopy {b.BuildingId} ({b.Name}) at ({cx:F1},{cz:F1}) produced ghost AABB pushout to ({outX:F2},{outZ:F2})");
+                }
+            }
+
+            Assert.Equal(74, zeroZoneCount);
+            Assert.True(foundPlanta2216, "Expected sion_2216 (Place de la Planta canopy) to be a 0-zone slot");
+            Assert.True(standaloneChecked >= 60, $"Expected >= 60 standalone 0-zone canopy slots checked, got {standaloneChecked}");
         }
     }
 }

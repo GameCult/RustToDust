@@ -3381,9 +3381,13 @@ namespace RustToDust.Core
         {
             ref readonly var b = ref _buildings[buildingId];
             int n = b.ZoneCount;
-            if (n <= 0 || n > 64)
+            if (n == 0)
             {
-                throw new InvalidDataException($"Building {buildingId} has invalid ZoneCount={n} (expected 1..64).");
+                return 0UL;
+            }
+            if (n < 0 || n > 64)
+            {
+                throw new InvalidDataException($"Building {buildingId} has invalid ZoneCount={n} (expected 0..64).");
             }
 
             var zones = _zones.AsSpan(b.FirstZoneIndex, n);
@@ -3506,6 +3510,12 @@ namespace RustToDust.Core
         {
             ref readonly var b = ref _buildings[buildingId];
             int n = b.ZoneCount;
+            if (n == 0)
+            {
+                hasCycle = false;
+                allReachGround = true;
+                return true;
+            }
             var zones = _zones.AsSpan(b.FirstZoneIndex, n);
             Span<byte> color = stackalloc byte[n];
             hasCycle = false;
