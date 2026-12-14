@@ -28,6 +28,8 @@ uniform float has_pbr_array = 0.0;
 
 global uniform vec4 rtd_weather_surface;
 
+#include "res://sky_visibility_common.gdshaderinc"
+
 varying vec3 v_world_pos;
 varying vec3 v_world_normal;
 varying vec2 v_uv;
@@ -562,8 +564,12 @@ void fragment() {
 
 		NORMAL = normalize((VIEW_MATRIX * vec4(world_normal, 0.0)).xyz);
 		ALBEDO = clamp(alb * mix(0.75, 1.02, v_ao), 0.0, 1.0);
-		AO = clamp(pbr_ao, 0.25, 1.0);
-		AO_LIGHT_AFFECT = 0.35;
+		vec3 bounce_gi;
+		apply_sky_visibility_and_bounce(
+			wp, wn, ALBEDO, wp.y,
+			clamp(pbr_ao, 0.25, 1.0), 0.35,
+			AO, AO_LIGHT_AFFECT, bounce_gi);
+		EMISSION = bounce_gi;
 		ROUGHNESS = clamp(rough, 0.12, 1.0);
 		METALLIC = clamp(metal, 0.0, 1.0);
 		SPECULAR = clamp(spec_val, 0.0, 1.0);

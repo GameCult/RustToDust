@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Numerics;
 
 namespace RustToDust.Core.Navigation
 {
@@ -178,6 +179,9 @@ namespace RustToDust.Core.Navigation
         private readonly byte[] _giantComponentMask;
         private readonly int[][] _componentId;
         private readonly int[] _nextComponentId;
+        private readonly int[] _giantComponentId;
+        private readonly List<int>[] _componentSizes;
+        private readonly List<int>[] _mergeEdgeCellsScratch;
         private readonly int[] _bfsQueue;
         private readonly float[] _cellHeight;
 
@@ -193,8 +197,15 @@ namespace RustToDust.Core.Navigation
         private bool _rebuildClassSeeded;
 
         private int _lastOccupancyVersion;
+        private int _lastAppliedDirtySeq;
+        private int _lastOccupancyResetEpoch;
+        private int _pendingComponentRecomputeMask;
         private readonly bool[] _isCellDirty;
         private readonly List<int> _dirtyCells = new(256);
+        private readonly List<int> _openedCellsScratch = new(64);
+        private readonly List<int> _openedPatchScratch = new(64);
+        private readonly HashSet<int> _openedPatchVisited = new();
+        private readonly int[] _dirCellOffsets;
 
         public NavField(MatchState state, bool buildRingField = true)
         {
@@ -212,14 +223,24 @@ namespace RustToDust.Core.Navigation
             _giantComponentMask = new byte[CellCount];
             _componentId = new int[GroundMobilityCount][];
             _nextComponentId = new int[GroundMobilityCount];
+            _giantComponentId = new int[GroundMobilityCount];
+            _componentSizes = new List<int>[GroundMobilityCount];
+            _mergeEdgeCellsScratch = new List<int>[GroundMobilityCount];
             _bfsQueue = new int[CellCount];
             for (int m = 0; m < GroundMobilityCount; m++)
             {
                 _edgeMask[m] = new byte[CellCount];
                 _componentId[m] = new int[CellCount];
+                _componentSizes[m] = new List<int>(64);
+                _mergeEdgeCellsScratch[m] = new List<int>(32);
             }
             _cellHeight = new float[CellCount];
             _isCellDirty = new bool[CellCount];
+            _dirCellOffsets = new int[]
+            {
+                1, -1, GridRes, -GridRes,
+                GridRes + 1, GridRes - 1, -GridRes + 1, -GridRes - 1
+            };
 
             for (int i = 0; i < CellCount; i++)
             {
@@ -239,11 +260,21 @@ namespace RustToDust.Core.Navigation
             }
 
             _lastOccupancyVersion = state.Occupancy.Version;
+            _lastAppliedDirtySeq = state.Occupancy.AppliedDirtySeq;
+            _lastOccupancyResetEpoch = state.Occupancy.ResetEpoch;
 
             Version = 1;
 
             if (buildRingField)
             {
+                _backRingCost = new float[GroundMobilityCount][];
+                _backRingDir = new sbyte[GroundMobilityCount][];
+                for (int m = 0; m < GroundMobilityCount; m++)
+                {
+                    _backRingCost[m] = new float[CellCount];
+                    _backRingDir[m] = new sbyte[CellCount];
+                }
+                _rebuildHeap = new NavMinHeap(2048);
                 InitializeRingFieldInternal(state);
             }
 
@@ -258,7 +289,7 @@ namespace RustToDust.Core.Navigation
             long t0 = Stopwatch.GetTimestamp();
 
             // Resample any cells dirtied by persistent scars applied after pristine grid construction
-            ResampleDirtyAndTileColChanges(state, out int recomputeMask);
+            ResampleDirtyAndTileColChanges(state, out int recomputeMask, out _);
             if (recomputeMask != 0)
             {
                 for (int m = 0; m < GroundMobilityCount; m++)
@@ -301,6 +332,12 @@ namespace RustToDust.Core.Navigation
             var compIds = _componentId[m];
             Array.Clear(compIds);
             var queue = _bfsQueue;
+            var edges = _edgeMask[m];
+            var openMask = _openMask;
+            var dirOffsets = _dirCellOffsets;
+            var sizes = _componentSizes[m];
+            sizes.Clear();
+            sizes.Add(0);
 
             byte bit = (byte)(1 << m);
             byte invBit = (byte)~bit;
@@ -315,7 +352,7 @@ namespace RustToDust.Core.Navigation
 
             for (int start = 0; start < CellCount; start++)
             {
-                if (_openMask[start] == 0 || compIds[start] != 0)
+                if (openMask[start] == 0 || compIds[start] != 0)
                 {
                     continue;
                 }
@@ -329,25 +366,27 @@ namespace RustToDust.Core.Navigation
                 while (head < tail)
                 {
                     int cur = queue[head++];
-                    int cx = cur % GridRes;
-                    int cz = cur / GridRes;
-                    for (int d = 0; d < 8; d++)
+                    uint edgeBits = edges[cur];
+                    while (edgeBits != 0)
                     {
-                        if (!IsEdgePassableInternal(cur, d, m))
+                        int d = BitOperations.TrailingZeroCount(edgeBits);
+                        edgeBits &= edgeBits - 1;
+                        int nb = cur + dirOffsets[d];
+                        if (compIds[nb] != 0)
                         {
                             continue;
                         }
-                        int nx = cx + Dx[d];
-                        int nz = cz + Dz[d];
-                        int nb = nz * GridRes + nx;
-                        if (compIds[nb] == 0)
+                        if (d >= 4 &&
+                            (openMask[cur + Dx[d]] == 0 || openMask[cur + Dz[d] * GridRes] == 0))
                         {
-                            compIds[nb] = compId;
-                            queue[tail++] = nb;
+                            continue;
                         }
+                        compIds[nb] = compId;
+                        queue[tail++] = nb;
                     }
                 }
 
+                sizes.Add(tail);
                 if (tail > bestSize)
                 {
                     bestSize = tail;
@@ -356,6 +395,7 @@ namespace RustToDust.Core.Navigation
             }
 
             _nextComponentId[m] = nextCompId;
+            _giantComponentId[m] = bestCompId;
 
             if (bestCompId > 0)
             {
@@ -593,21 +633,28 @@ namespace RustToDust.Core.Navigation
             long t0 = Stopwatch.GetTimestamp();
             LastRefreshResampledCells = 0;
 
-            int resampled = ResampleDirtyAndTileColChanges(state, out int recomputeMask);
-            if (recomputeMask != 0)
+            int resampled = ResampleDirtyAndTileColChanges(state, out int recomputeMask, out bool anyTopologyChanged);
+            _pendingComponentRecomputeMask |= recomputeMask;
+            bool ranComponentBfsThisTick = false;
+            if (_pendingComponentRecomputeMask != 0)
             {
                 for (int m = 0; m < GroundMobilityCount; m++)
                 {
-                    if ((recomputeMask & (1 << m)) != 0)
+                    if ((_pendingComponentRecomputeMask & (1 << m)) != 0)
                     {
                         ComputeComponentsForMobility(m);
+                        ranComponentBfsThisTick = true;
                     }
                 }
+                _pendingComponentRecomputeMask = 0;
             }
 
             if (resampled > 0)
             {
                 LastRefreshResampledCells = resampled;
+            }
+            if (anyTopologyChanged)
+            {
                 Version++;
                 if (!_rebuildActive)
                 {
@@ -620,7 +667,9 @@ namespace RustToDust.Core.Navigation
                 }
             }
 
-            if (_rebuildActive)
+            if (_rebuildActive &&
+                !ranComponentBfsThisTick &&
+                (resampled == 0 || maxRebuildPopsPerTick == int.MaxValue))
             {
                 StepRingRebuild(maxRebuildPopsPerTick);
             }
@@ -628,30 +677,33 @@ namespace RustToDust.Core.Navigation
             LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
         }
 
-        private int ResampleDirtyAndTileColChanges(MatchState state, out int recomputeComponentMask)
+        private int ResampleDirtyAndTileColChanges(MatchState state, out int recomputeComponentMask, out bool anyTopologyChanged)
         {
             recomputeComponentMask = 0;
+            anyTopologyChanged = false;
             state.Occupancy.Refresh(state);
             int curOccVer = state.Occupancy.Version;
             if (curOccVer != _lastOccupancyVersion)
             {
                 if (state.Occupancy.IsTiledSion)
                 {
-                    const float tileSize = SionCityCatalog.TileSizeMeters;
-                    const int tileGrid = SionCityCatalog.TileGrid;
-                    const float pad = GroundTraversal.ObstaclePadMeters + CellSizeMeters;
-                    for (int t = 0; t < SionCityCatalog.TileCount; t++)
+                    if (state.Occupancy.ResetEpoch != _lastOccupancyResetEpoch)
                     {
-                        if (state.Occupancy.GetTileVersion(t) > _lastOccupancyVersion)
+                        MarkAllDirty();
+                        _lastOccupancyResetEpoch = state.Occupancy.ResetEpoch;
+                        _lastAppliedDirtySeq = state.Occupancy.AppliedDirtySeq;
+                    }
+                    else
+                    {
+                        const float pad = GroundTraversal.ObstaclePadMeters + CellSizeMeters;
+                        var rects = state.Occupancy.AppliedDirtyRects;
+                        int targetSeq = state.Occupancy.AppliedDirtySeq;
+                        for (int i = _lastAppliedDirtySeq; i < targetSeq; i++)
                         {
-                            int tx = t % tileGrid;
-                            int tz = t / tileGrid;
-                            float minX = -_halfExtent + tx * tileSize - pad;
-                            float maxX = -_halfExtent + (tx + 1) * tileSize + pad;
-                            float minZ = -_halfExtent + tz * tileSize - pad;
-                            float maxZ = -_halfExtent + (tz + 1) * tileSize + pad;
-                            MarkRectDirty(minX, minZ, maxX, maxZ);
+                            var r = rects[i];
+                            MarkRectDirty(r.MinX - pad, r.MinZ - pad, r.MaxX + pad, r.MaxZ + pad);
                         }
+                        _lastAppliedDirtySeq = targetSeq;
                     }
                 }
                 else
@@ -664,6 +716,12 @@ namespace RustToDust.Core.Navigation
             int n = _dirtyCells.Count;
             if (n > 0)
             {
+                _openedCellsScratch.Clear();
+                for (int m = 0; m < GroundMobilityCount; m++)
+                {
+                    _mergeEdgeCellsScratch[m].Clear();
+                }
+                bool anyClosed = false;
                 for (int i = 0; i < n; i++)
                 {
                     int idx = _dirtyCells[i];
@@ -672,14 +730,72 @@ namespace RustToDust.Core.Navigation
                     SampleCellOpenAndHeight(state, idx);
                     if (oldOpen != _openMask[idx])
                     {
-                        recomputeComponentMask = 0b111;
+                        anyTopologyChanged = true;
+                        if (_openMask[idx] == 0)
+                        {
+                            anyClosed = true;
+                            recomputeComponentMask = 0b111;
+                        }
+                        else
+                        {
+                            _openedCellsScratch.Add(idx);
+                        }
                     }
                 }
 
                 for (int i = 0; i < n; i++)
                 {
                     int idx = _dirtyCells[i];
-                    recomputeComponentMask |= RecomputeCellEdges(state.Terrain, idx);
+                    recomputeComponentMask |= RecomputeCellEdges(state.Terrain, idx, out bool edgeChanged);
+                    if (edgeChanged)
+                    {
+                        anyTopologyChanged = true;
+                    }
+                }
+
+                // Opening a cell can unblock diagonal traversal between two adjacent cardinal neighbors
+                // whose pre-existing diagonal edge bit was previously blocked by this shoulder cell.
+                if (!anyClosed && _openedCellsScratch.Count > 0)
+                {
+                    for (int oi = 0; oi < _openedCellsScratch.Count; oi++)
+                    {
+                        EnqueueDiagonalShoulderMerges(_openedCellsScratch[oi]);
+                    }
+                }
+
+                if (_openedCellsScratch.Count > 0 || anyTopologyChanged)
+                {
+                    if (anyClosed || _openedCellsScratch.Count > 256)
+                    {
+                        if (anyClosed)
+                        {
+                            recomputeComponentMask = 0b111;
+                        }
+                        else
+                        {
+                            for (int m = 0; m < GroundMobilityCount; m++)
+                            {
+                                if (_openedCellsScratch.Count > 0 || _mergeEdgeCellsScratch[m].Count > 0)
+                                {
+                                    recomputeComponentMask |= 1 << m;
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int m = 0; m < GroundMobilityCount; m++)
+                        {
+                            int bit = 1 << m;
+                            if (((recomputeComponentMask | _pendingComponentRecomputeMask) & bit) == 0 &&
+                                (_openedCellsScratch.Count > 0 || _mergeEdgeCellsScratch[m].Count > 0) &&
+                                !TryPropagateOpenedComponentsForMobility(m))
+                            {
+                                recomputeComponentMask |= bit;
+                            }
+                        }
+                    }
+                    _openedCellsScratch.Clear();
                 }
 
                 _dirtyCells.Clear();
@@ -687,8 +803,201 @@ namespace RustToDust.Core.Navigation
             return n;
         }
 
-        private int RecomputeCellEdges(TerrainField terrain, int idx)
+        private bool TryPropagateOpenedComponentsForMobility(int m)
         {
+            const int MaxIncrementalPatchCells = 512;
+            int[] compIds = _componentId[m];
+            byte bit = (byte)(1 << m);
+            byte invBit = (byte)~bit;
+            byte[] edges = _edgeMask[m];
+            byte[] openMask = _openMask;
+            int[] dirOffsets = _dirCellOffsets;
+            var sizes = _componentSizes[m];
+            int giantCompId = _giantComponentId[m];
+            var mergeSeeds = _mergeEdgeCellsScratch[m];
+
+            int totalSeeds = _openedCellsScratch.Count + mergeSeeds.Count;
+            for (int si = 0; si < totalSeeds; si++)
+            {
+                int seed = si < _openedCellsScratch.Count
+                    ? _openedCellsScratch[si]
+                    : mergeSeeds[si - _openedCellsScratch.Count];
+                if (openMask[seed] == 0)
+                {
+                    continue;
+                }
+                int seedComp = compIds[seed];
+                if (si < _openedCellsScratch.Count && seedComp != 0)
+                {
+                    continue;
+                }
+
+                int largeCompId = 0;
+                int bestSmallCompId = 0;
+                int bestSmallSize = 0;
+                if (seedComp != 0)
+                {
+                    if (sizes[seedComp] > MaxIncrementalPatchCells)
+                    {
+                        largeCompId = seedComp;
+                    }
+                    else
+                    {
+                        bestSmallCompId = seedComp;
+                        bestSmallSize = sizes[seedComp];
+                    }
+                }
+
+                _openedPatchScratch.Clear();
+                _openedPatchVisited.Clear();
+                if (seedComp == 0 || sizes[seedComp] <= MaxIncrementalPatchCells)
+                {
+                    _openedPatchVisited.Add(seed);
+                    _openedPatchScratch.Add(seed);
+                }
+                else
+                {
+                    // Expand 1 hop from giant/large seed to reach the neighboring opened/small component(s)
+                    uint sEdges = edges[seed];
+                    while (sEdges != 0)
+                    {
+                        int d = BitOperations.TrailingZeroCount(sEdges);
+                        sEdges &= sEdges - 1;
+                        if (d >= 4 &&
+                            (openMask[seed + Dx[d]] == 0 || openMask[seed + Dz[d] * GridRes] == 0))
+                        {
+                            continue;
+                        }
+                        int nb = seed + dirOffsets[d];
+                        int nbComp = compIds[nb];
+                        if (nbComp == largeCompId)
+                        {
+                            continue;
+                        }
+                        if (nbComp == 0 || sizes[nbComp] <= MaxIncrementalPatchCells)
+                        {
+                            if (_openedPatchVisited.Add(nb))
+                            {
+                                _openedPatchScratch.Add(nb);
+                                if (nbComp != 0 && sizes[nbComp] > bestSmallSize)
+                                {
+                                    bestSmallSize = sizes[nbComp];
+                                    bestSmallCompId = nbComp;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            return false;
+                        }
+                    }
+                    if (_openedPatchScratch.Count == 0)
+                    {
+                        continue;
+                    }
+                }
+
+                int head = 0;
+                while (head < _openedPatchScratch.Count)
+                {
+                    int cur = _openedPatchScratch[head++];
+                    uint edgeBits = edges[cur];
+                    while (edgeBits != 0)
+                    {
+                        int d = BitOperations.TrailingZeroCount(edgeBits);
+                        edgeBits &= edgeBits - 1;
+                        if (d >= 4 &&
+                            (openMask[cur + Dx[d]] == 0 || openMask[cur + Dz[d] * GridRes] == 0))
+                        {
+                            continue;
+                        }
+                        int nb = cur + dirOffsets[d];
+                        int nbComp = compIds[nb];
+                        if (nbComp == 0)
+                        {
+                            if (openMask[nb] != 0 && _openedPatchVisited.Add(nb))
+                            {
+                                _openedPatchScratch.Add(nb);
+                                if (_openedPatchScratch.Count > MaxIncrementalPatchCells)
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                        else if (sizes[nbComp] <= MaxIncrementalPatchCells)
+                        {
+                            if (sizes[nbComp] > bestSmallSize)
+                            {
+                                bestSmallSize = sizes[nbComp];
+                                bestSmallCompId = nbComp;
+                            }
+                            if (_openedPatchVisited.Add(nb))
+                            {
+                                _openedPatchScratch.Add(nb);
+                                if (_openedPatchScratch.Count > MaxIncrementalPatchCells)
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            if (largeCompId == 0)
+                            {
+                                largeCompId = nbComp;
+                            }
+                            else if (largeCompId != nbComp)
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                }
+
+                int targetCompId = largeCompId != 0 ? largeCompId : bestSmallCompId;
+                if (targetCompId == 0)
+                {
+                    targetCompId = _nextComponentId[m]++;
+                    sizes.Add(0);
+                }
+
+                bool targetIsGiant = targetCompId == giantCompId;
+                for (int pi = 0; pi < _openedPatchScratch.Count; pi++)
+                {
+                    int c = _openedPatchScratch[pi];
+                    int prevComp = compIds[c];
+                    if (prevComp == targetCompId)
+                    {
+                        continue;
+                    }
+                    if (prevComp != 0)
+                    {
+                        sizes[prevComp]--;
+                    }
+                    compIds[c] = targetCompId;
+                    sizes[targetCompId]++;
+                    if (targetIsGiant)
+                    {
+                        _giantComponentMask[c] |= bit;
+                    }
+                    else
+                    {
+                        _giantComponentMask[c] &= invBit;
+                    }
+                }
+
+                if (giantCompId == 0 || (targetCompId != giantCompId && sizes[targetCompId] > sizes[giantCompId]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private int RecomputeCellEdges(TerrainField terrain, int idx, out bool anyEdgeChanged)
+        {
+            anyEdgeChanged = false;
             int cx = idx % GridRes;
             int cz = idx / GridRes;
             CellToWorld(idx, out float curX, out float curZ);
@@ -705,7 +1014,11 @@ namespace RustToDust.Core.Navigation
                 {
                     for (int m = 0; m < GroundMobilityCount; m++)
                     {
-                        _edgeMask[m][idx] &= (byte)~dirBit;
+                        if ((_edgeMask[m][idx] & dirBit) != 0)
+                        {
+                            _edgeMask[m][idx] &= (byte)~dirBit;
+                            anyEdgeChanged = true;
+                        }
                     }
                     continue;
                 }
@@ -738,12 +1051,13 @@ namespace RustToDust.Core.Navigation
 
                     if (oldEdge != newEdge)
                     {
+                        anyEdgeChanged = true;
                         if (!oldEdge)
                         {
                             int[] compIds = _componentId[m];
-                            if (compIds[idx] == 0 || compIds[nb] == 0 || compIds[idx] != compIds[nb])
+                            if (compIds[idx] != 0 && compIds[nb] != 0 && compIds[idx] != compIds[nb])
                             {
-                                recomputeMask |= 1 << m;
+                                _mergeEdgeCellsScratch[m].Add(idx);
                             }
                         }
                         else
@@ -755,6 +1069,59 @@ namespace RustToDust.Core.Navigation
             }
 
             return recomputeMask;
+        }
+
+        private void EnqueueDiagonalShoulderMerges(int shoulderIdx)
+        {
+            int gx = shoulderIdx % GridRes;
+            int gz = shoulderIdx / GridRes;
+            bool hasE = gx + 1 < GridRes;
+            bool hasW = gx > 0;
+            bool hasN = gz + 1 < GridRes;
+            bool hasS = gz > 0;
+
+            int eIdx = shoulderIdx + 1;
+            int wIdx = shoulderIdx - 1;
+            int nIdx = shoulderIdx + GridRes;
+            int sIdx = shoulderIdx - GridRes;
+
+            // 4 diagonal pairs whose shoulder is shoulderIdx:
+            // (S, E) via NE (dir 4), other shoulder SE
+            if (hasS && hasE && _openMask[sIdx] != 0 && _openMask[eIdx] != 0 && _openMask[sIdx + 1] != 0)
+            {
+                EnqueueDiagonalPairIfUnmerged(sIdx, eIdx, 1 << 4);
+            }
+            // (S, W) via NW (dir 5), other shoulder SW
+            if (hasS && hasW && _openMask[sIdx] != 0 && _openMask[wIdx] != 0 && _openMask[sIdx - 1] != 0)
+            {
+                EnqueueDiagonalPairIfUnmerged(sIdx, wIdx, 1 << 5);
+            }
+            // (N, E) via SE (dir 6), other shoulder NE
+            if (hasN && hasE && _openMask[nIdx] != 0 && _openMask[eIdx] != 0 && _openMask[nIdx + 1] != 0)
+            {
+                EnqueueDiagonalPairIfUnmerged(nIdx, eIdx, 1 << 6);
+            }
+            // (N, W) via SW (dir 7), other shoulder NW
+            if (hasN && hasW && _openMask[nIdx] != 0 && _openMask[wIdx] != 0 && _openMask[nIdx - 1] != 0)
+            {
+                EnqueueDiagonalPairIfUnmerged(nIdx, wIdx, 1 << 7);
+            }
+        }
+
+        private void EnqueueDiagonalPairIfUnmerged(int cellA, int cellB, int diagBitFromA)
+        {
+            for (int m = 0; m < GroundMobilityCount; m++)
+            {
+                if ((_edgeMask[m][cellA] & diagBitFromA) == 0)
+                {
+                    continue;
+                }
+                int[] compIds = _componentId[m];
+                if (compIds[cellA] != 0 && compIds[cellB] != 0 && compIds[cellA] != compIds[cellB])
+                {
+                    _mergeEdgeCellsScratch[m].Add(cellA);
+                }
+            }
         }
 
         private void MarkRectDirty(float minX, float minZ, float maxX, float maxZ)

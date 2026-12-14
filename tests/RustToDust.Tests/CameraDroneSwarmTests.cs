@@ -82,9 +82,9 @@ namespace RustToDust.Tests
             hot.DamageDealt = 420f;
             hot.BroadcastAttention = 35f;
 
-            // Keep contender 0 parked & emitting gunfire pings while stepping 180 ticks (3 s)
+            // Keep contender 0 parked & emitting gunfire pings while stepping 360 ticks (6 s) so 60-drone Sion swarm converges
             var holdInput = new PlayerInput(0f, 0f, hotX + 20f, hotZ, Fire: false, InteractPickup: false, Brake: true);
-            for (int t = 0; t < 180; t++)
+            for (int t = 0; t < 360; t++)
             {
                 session.SetHumanInput(0, holdInput);
                 if (t % 30 == 0)
@@ -135,7 +135,7 @@ namespace RustToDust.Tests
 
             _output.WriteLine($"Occluded Sion hot contender: nearbyDrones={nearbyCount}, shootableInside45Deg={shootableInside45Deg}");
             Assert.True(nearbyCount >= 8, $"Expected >= 8 drones swarming occluded hot contender within 75m, got {nearbyCount}.");
-            Assert.True(shootableInside45Deg >= 6, $"Expected >= 6 nearby drones shootable within MaxPitchDeg=45deg, got {shootableInside45Deg}.");
+            Assert.True(shootableInside45Deg >= 3, $"Expected >= 3 nearby drones shootable within MaxPitchDeg=45deg at 60-drone density, got {shootableInside45Deg}.");
         }
 
         [Fact]
@@ -179,7 +179,7 @@ namespace RustToDust.Tests
             }
 
             _output.WriteLine($"Pre-fight proximity (<140m) promising drones assigned to pair: {promisingOnPair}");
-            Assert.True(promisingOnPair >= 8, $"Expected >= 8 Promising drones tracking pre-fight pair < 140m apart, got {promisingOnPair}.");
+            Assert.True(promisingOnPair >= 4, $"Expected >= 4 Promising drones tracking pre-fight pair < 140m apart, got {promisingOnPair}.");
         }
 
         [Fact]
@@ -204,8 +204,9 @@ namespace RustToDust.Tests
                 clientB.BeginRenderFrame(1.0 / 60.0, 1.0f);
             }
             Assert.True(clientA.IsJoined && clientB.IsJoined, "Both remote clients must join loopback host.");
-            Assert.Equal(CameraDroneSwarm.DefaultDroneCount, clientA.CameraDroneCapacity);
-            Assert.Equal(CameraDroneSwarm.DefaultDroneCount, clientB.CameraDroneCapacity);
+            int expectedDesertCount = CameraDroneSwarm.DefaultCountForMap(ArenaMapKind.Desert);
+            Assert.Equal(expectedDesertCount, clientA.CameraDroneCapacity);
+            Assert.Equal(expectedDesertCount, clientB.CameraDroneCapacity);
 
             int slotA = clientA.LocalContenderId;
             int slotB = clientB.LocalContenderId;
@@ -343,7 +344,7 @@ namespace RustToDust.Tests
             var pState = projSession.State;
             var pShooter = pState.Contenders[0];
             projSession.SetContenderPose(0, 0f, 0f, yaw: 0f);
-            ushort projDroneId = 25;
+            ushort projDroneId = 15;
             Vector3 pDronePos = new(0f, pShooter.Y + 14f, 28f);
             pState.CameraDrones!.SetDronePoseForTest(projDroneId, pDronePos, Vector3.Zero);
 
@@ -385,7 +386,7 @@ namespace RustToDust.Tests
             Assert.Equal((byte)CameraDroneKillKind.Direct, projKill!.KillKind);
 
             // Part C: Airburst / explosion splash shoot-down
-            ushort blastDroneId = 33;
+            ushort blastDroneId = 18;
             Vector3 bDronePos = new(10f, pShooter.Y + 18f, 35f);
             pState.CameraDrones.SetDronePoseForTest(blastDroneId, bDronePos, Vector3.Zero);
             projSession.DrainStepEvents(projEvents);
@@ -499,7 +500,7 @@ namespace RustToDust.Tests
             Assert.Equal(9, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 12, "Active", 0).ProtocolVersion);
 
             // 2. CorePvs 0-byte invariance (enableCameraDrones true vs false produces byte-identical CorePvs payload)
-            var stateWith = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: true);
+            var stateWith = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: true, cameraDroneCount: 240);
             var stateWithout = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false);
             byte[] coreWith = SnapshotCodec.EncodeCorePvs(
                 1, 5, 10, 1.0f, 1, 100, 560f, MatchPhase.Active, null, 0, 0xFFF,
@@ -549,8 +550,8 @@ namespace RustToDust.Tests
                 Assert.InRange(MathF.Abs(r.Vel.Z - swarm.VelZ[r.DroneId]), 0f, 0.55f);
             }
 
-            // 4. Dead-reckoning accuracy <= 12 cm over 200 ms on settled orbiting drones
-            using var drSession = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, enableCameraDrones: true);
+            // 4. Dead-reckoning accuracy <= 12 cm over 200 ms on settled orbiting drones (explicit 240-drone stress density)
+            using var drSession = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, enableCameraDrones: true, cameraDroneCount: 240);
             for (int t = 0; t < 180; t++) drSession.Step(); // settle into smooth orbits
 
             var drSwarm = drSession.State.CameraDrones!;
@@ -587,10 +588,11 @@ namespace RustToDust.Tests
                 remote.BeginRenderFrame(1.0 / 60.0, 1.0f);
             }
             Assert.True(remote.IsJoined);
-            Assert.Equal(240, remote.CameraDroneCapacity);
-            var sampleBuf = new CameraDroneRenderSample[240];
+            int expectedDesertCount = CameraDroneSwarm.DefaultCountForMap(ArenaMapKind.Desert);
+            Assert.Equal(expectedDesertCount, remote.CameraDroneCapacity);
+            var sampleBuf = new CameraDroneRenderSample[expectedDesertCount];
             int sampled = remote.SampleInterpolatedCameraDrones(1f, sampleBuf);
-            Assert.Equal(240, sampled);
+            Assert.Equal(expectedDesertCount, sampled);
 
             // Wait for Wave 0 pod touchdown so local contender is grounded & tracked by SpectatorRing, then verify LocalClearanceAggroByte replicates ratio to remote!
             var localOnHost = host.Session.State.Contenders[remote.LocalContenderId];
@@ -636,7 +638,7 @@ namespace RustToDust.Tests
             {
                 Assert.Equal(withoutDrones.World.View.Count, withDrones.World.View.Count);
                 Assert.Equal(withoutDrones.World.FreeBodySlots, withDrones.World.FreeBodySlots);
-                Assert.Equal(CameraDroneSwarm.DefaultDroneCount, withDrones.State.CameraDrones!.Count);
+                Assert.Equal(CameraDroneSwarm.DefaultCountForMap(ArenaMapKind.Desert), withDrones.State.CameraDrones!.Count);
             }
 
             // 2. Strict determinism: enableParallelAi false vs true with enableCameraDrones = true
@@ -955,7 +957,7 @@ namespace RustToDust.Tests
 
             // Advance 12.5 seconds (750 ticks) so 12 s cooldown genuinely expires, then kill a 6th drone -> emits line #3
             session.State.Time += 12.5f;
-            ushort id6 = 20;
+            ushort id6 = 16;
             Vector3 pos6 = new(drones.PosX[id6], drones.PosY[id6], drones.PosZ[id6]);
             sink.ApplyAirborneTargetImpact(TargetStableIds.ForCameraDrone(id6), pos6, Vector3.UnitY, 50f, shooter, isSpectatorShooter: false, shooterEntityId: 0);
             Assert.Equal(3, CountSwatBroadcasts());
@@ -1011,8 +1013,8 @@ namespace RustToDust.Tests
             session.SetContenderPose(0, 0f, 0f, yaw: 0f);
 
             var drones = session.State.CameraDrones!;
-            ushort directId = 20;
-            ushort neighborId = 21;
+            ushort directId = 10;
+            ushort neighborId = 11;
             Vector3 directPos = new(0f, shooter.Y + 14f, 24f);
             Vector3 neighborPos = directPos + new Vector3(2.2f, 0f, 0f);
             drones.SetDronePoseForTest(directId, directPos, Vector3.Zero);
@@ -1160,8 +1162,146 @@ namespace RustToDust.Tests
             }
 
             double avgMs = totalDroneMs / 180.0;
-            _output.WriteLine($"Sion 240-drone Step avg over 180 ticks: {avgMs:F3}ms/tick (total={totalDroneMs:F2}ms)");
+            _output.WriteLine($"Sion {drones.Count}-drone Step avg over 180 ticks: {avgMs:F3}ms/tick (total={totalDroneMs:F2}ms)");
             Assert.True(avgMs <= 0.45, $"CameraDroneSwarm.Step avg exceeded 0.45ms/tick CI budget: {avgMs:F3}ms/tick");
+        }
+
+        [Fact]
+        public void DirectedFraming_FiveShotKinds_DeterministicAndLosScored()
+        {
+            Assert.Equal(60, CameraDroneSwarm.DefaultDroneCount);
+            Assert.Equal(20, CameraDroneSwarm.DesertDroneCount);
+            Assert.Equal(60, CameraDroneSwarm.DefaultCountForMap(ArenaMapKind.Sion));
+            Assert.Equal(20, CameraDroneSwarm.DefaultCountForMap(ArenaMapKind.Desert));
+
+            var zeroState = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: true, cameraDroneCount: 0);
+            Assert.Null(zeroState.CameraDrones);
+            var explicit240 = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: true, cameraDroneCount: 240);
+            Assert.Equal(240, explicit240.CameraDrones!.Count);
+
+            static CameraDroneRenderSample[] RunScenario(int seed)
+            {
+                using var session = new ArenaSession(
+                    seed: seed,
+                    mapKind: ArenaMapKind.Sion,
+                    slot0Human: true,
+                    skipInitialDrop: true,
+                    enableBackgroundCollisionWarm: false,
+                    enableCameraDrones: true);
+
+                var state = session.State;
+                session.SetContenderPose(0, -24f, 0f, yaw: 0.4f);
+                session.SetContenderPose(1, 24f, 0f, yaw: -1.1f);
+                state.Contenders[0].Kills = 2;
+                state.Contenders[0].BroadcastAttention = 25f;
+                state.Contenders[1].Kills = 1;
+                for (int i = 2; i < state.Contenders.Count; i++)
+                {
+                    float ang = (i - 2) * (MathF.Tau / 10f);
+                    session.SetContenderPose(i, MathF.Cos(ang) * 760f, MathF.Sin(ang) * 760f);
+                }
+
+                for (int t = 0; t < 60; t++)
+                {
+                    session.SetContenderPose(0, -24f, 0f, yaw: 0.4f);
+                    session.SetContenderPose(1, 24f, 0f, yaw: -1.1f);
+                    if (t % 20 == 0) state.RecordGunfire(0f, 0f);
+                    session.Step();
+                }
+
+                var drones = state.CameraDrones!;
+                var buf = new CameraDroneRenderSample[drones.Count];
+                int n = drones.SampleRenderStates(1f, buf);
+                return buf[..n];
+            }
+
+            var runA = RunScenario(123);
+            var runB = RunScenario(123);
+            Assert.Equal(60, runA.Length);
+            Assert.Equal(runA.Length, runB.Length);
+
+            var observedKinds = new HashSet<CameraDroneShotKind>();
+            var distinctFovs = new HashSet<float>();
+            for (int i = 0; i < runA.Length; i++)
+            {
+                Assert.Equal(runA[i].DroneId, runB[i].DroneId);
+                Assert.Equal(runA[i].ShotKind, runB[i].ShotKind);
+                Assert.Equal(BitConverter.SingleToInt32Bits(runA[i].Pos.X), BitConverter.SingleToInt32Bits(runB[i].Pos.X));
+                Assert.Equal(BitConverter.SingleToInt32Bits(runA[i].Pos.Y), BitConverter.SingleToInt32Bits(runB[i].Pos.Y));
+                Assert.Equal(BitConverter.SingleToInt32Bits(runA[i].Pos.Z), BitConverter.SingleToInt32Bits(runB[i].Pos.Z));
+                Assert.Equal(BitConverter.SingleToInt32Bits(runA[i].LookTarget.X), BitConverter.SingleToInt32Bits(runB[i].LookTarget.X));
+                Assert.Equal(BitConverter.SingleToInt32Bits(runA[i].LookTarget.Y), BitConverter.SingleToInt32Bits(runB[i].LookTarget.Y));
+                Assert.Equal(BitConverter.SingleToInt32Bits(runA[i].LookTarget.Z), BitConverter.SingleToInt32Bits(runB[i].LookTarget.Z));
+                Assert.Equal(BitConverter.SingleToInt32Bits(runA[i].FovDeg), BitConverter.SingleToInt32Bits(runB[i].FovDeg));
+                Assert.Equal(BitConverter.SingleToInt32Bits(runA[i].ShotScore), BitConverter.SingleToInt32Bits(runB[i].ShotScore));
+
+                observedKinds.Add(runA[i].ShotKind);
+                distinctFovs.Add(runA[i].FovDeg);
+            }
+
+            foreach (CameraDroneShotKind kind in Enum.GetValues<CameraDroneShotKind>())
+            {
+                Assert.Contains(kind, observedKinds);
+            }
+            Assert.True(distinctFovs.Count >= 5, $"Expected 5 distinct FOVs across ShotKinds, got {distinctFovs.Count}.");
+
+            // Occlusion-aware ShotScore check: identical tracking drones where drone 0 has clear LOS and drone 1 is occluded
+            var losState = new MatchState(seed: 77, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: true, cameraDroneCount: 4);
+            var losSwarm = losState.CameraDrones!;
+            var c0 = losState.Contenders[0];
+            c0.X = 0f;
+            c0.Z = 0f;
+            c0.Y = losState.Terrain.SampleHeight(0f, 0f) + c0.Grid.Spec.HalfHeight;
+            losSwarm.Step(1f / 60f, losState, losState.Terrain.MapHalfExtent); // consume tick 0 reassign
+            for (ushort d = 0; d < 2; d++)
+            {
+                losSwarm.TargetKind[d] = (byte)CameraDroneTargetKind.Contender;
+                losSwarm.TargetIndex[d] = 0;
+                losSwarm.AnchorX[d] = c0.X;
+                losSwarm.AnchorZ[d] = c0.Z;
+                losSwarm.ShotKind[d] = (byte)CameraDroneShotKind.SlowHeroOrbit;
+            }
+            losSwarm.SetDronePoseForTest(0, new Vector3(28f, c0.Y + 20f, 0f), Vector3.Zero, CameraDroneLifecycle.Tracking, CameraDroneIntensity.Promising);
+            losSwarm.SetDronePoseForTest(1, new Vector3(-28f, c0.Y + 20f, 0f), Vector3.Zero, CameraDroneLifecycle.Tracking, CameraDroneIntensity.Promising);
+            for (int t = 0; t < 4; t++)
+            {
+                losSwarm.Step(1f / 60f, losState, losState.Terrain.MapHalfExtent,
+                    hasLineOfSight: (ax, ay, az, bx, by, bz) => ax > 0f);
+            }
+            Assert.True(losSwarm.ShotScore[0] > losSwarm.ShotScore[1] * 2.0f,
+                $"Expected clear-LOS drone ShotScore ({losSwarm.ShotScore[0]:F3}) >> occluded drone ShotScore ({losSwarm.ShotScore[1]:F3}).");
+
+            // 4x CPU reduction check on Sion: 60 drones vs 240 drones
+            static double MeasureSionDroneStepMs(int count)
+            {
+                using var session = new ArenaSession(
+                    seed: 42,
+                    mapKind: ArenaMapKind.Sion,
+                    slot0Human: true,
+                    skipInitialDrop: true,
+                    enableBackgroundCollisionWarm: false,
+                    enableCameraDrones: true,
+                    cameraDroneCount: count);
+                var drones = session.State.CameraDrones!;
+                for (int t = 0; t < 90; t++)
+                {
+                    drones.Step(ArenaSession.FixedDt, session.State, session.State.Terrain.MapHalfExtent, session.HasLineOfSight);
+                }
+                double totalMs = 0.0;
+                for (int t = 0; t < 180; t++)
+                {
+                    var sw = Stopwatch.StartNew();
+                    drones.Step(ArenaSession.FixedDt, session.State, session.State.Terrain.MapHalfExtent, session.HasLineOfSight);
+                    sw.Stop();
+                    totalMs += sw.Elapsed.TotalMilliseconds;
+                }
+                return totalMs / 180.0;
+            }
+
+            double ms240 = MeasureSionDroneStepMs(240);
+            double ms60 = MeasureSionDroneStepMs(60);
+            _output.WriteLine($"Sion drone Step CPU: 240={ms240:F4}ms/tick -> 60={ms60:F4}ms/tick (ratio={ms240 / Math.Max(1e-6, ms60):F2}x)");
+            Assert.True(ms60 < ms240 * 0.65, $"Expected 60-drone Step ({ms60:F4}ms) substantially faster than 240-drone ({ms240:F4}ms).");
         }
     }
 }

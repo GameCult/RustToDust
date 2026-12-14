@@ -40,6 +40,7 @@ varying flat int v_facade_style;
 varying flat int v_bldg_slot;
 varying float v_edge_ao;
 
+#include "res://sky_visibility_common.gdshaderinc"
 #include "res://sion_building_common.gdshaderinc"
 
 void vertex() {
@@ -64,6 +65,7 @@ void fragment() {
 	vec3 surf_world_normal;
 	bool custom_normal;
 	vec3 emiss;
+	float terrain_y;
 
 	eval_sion_building_fragment(
 		v_world_pos,
@@ -86,7 +88,8 @@ void fragment() {
 		surf_ao,
 		surf_world_normal,
 		custom_normal,
-		emiss
+		emiss,
+		terrain_y
 	);
 
 	if (custom_normal) {
@@ -97,7 +100,10 @@ void fragment() {
 	METALLIC = metal;
 	ROUGHNESS = rough;
 	SPECULAR = spec;
-	AO = surf_ao;
-	AO_LIGHT_AFFECT = (v_pal_id == 1) ? 0.55 : 0.25;
-	EMISSION = emiss;
+	vec3 bounce_gi;
+	apply_sky_visibility_and_bounce(
+		v_world_pos, normalize(v_world_normal), albedo, terrain_y,
+		surf_ao, (v_pal_id == 1) ? 0.55 : 0.25,
+		AO, AO_LIGHT_AFFECT, bounce_gi);
+	EMISSION = emiss + bounce_gi;
 }

@@ -896,5 +896,592 @@ namespace RustToDust.Tests
             Assert.False(city.HasAnyZoneDamage(target.BuildingId));
             Assert.Equal((byte)0, city.GetZoneDamageByte(target.BuildingId, wallIdx));
         }
+
+        [Fact]
+        public void BuildingCollapse_WallBayLossCascadesInteriorCoreAndRoof()
+        {
+            var sion = SionMapLoader.Load();
+            var catalog = sion.CityCatalog!;
+            var city = new SionCityDestructionState(catalog);
+
+            // 1. Find an even, single-tier Sion building (>= 4 WallBays, no WallBay supported by another WallBay)
+            //    so collapsing exact wallTotal/2 WallBays tests the exact 50% boundary (supportedWallBays * 2 == wallTotal)
+            //    and pins <= vs < in ComputeUnsupportedCollapsedMask.
+            CgaBuildingMeta target = default;
+            var wallIndices = new List<int>();
+            ulong coreMask = 0UL;
+            ulong roofMask = 0UL;
+            bool found = false;
+
+            foreach (var b in catalog.Buildings)
+            {
+                if (b.ZoneCount < 6) continue;
+                var zones = catalog.GetZonesForBuilding(b.BuildingId);
+                wallIndices.Clear();
+                ulong wm = 0UL;
+                ulong cm = 0UL;
+                ulong rm = 0UL;
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind == CgaZoneKind.WallBay)
+                    {
+                        wallIndices.Add(zi);
+                        wm |= 1UL << zi;
+                    }
+                    else if (zones[zi].Kind == CgaZoneKind.InteriorCore) cm |= 1UL << zi;
+                    else if (zones[zi].Kind == CgaZoneKind.RoofSegment) rm |= 1UL << zi;
+                }
+                if (wallIndices.Count < 4 || (wallIndices.Count & 1) != 0 || cm == 0UL || rm == 0UL) continue;
+
+                // Ensure single-tier WallBays (none supported by another WallBay) so collapsing exactly half
+                // cannot cascade an extra WallBay and drop supportedWallBays strictly below wallTotal / 2.
+                bool singleTierWalls = true;
+                foreach (int wi in wallIndices)
+                {
+                    if ((zones[wi].SupportMask & wm) != 0UL)
+                    {
+                        singleTierWalls = false;
+                        break;
+                    }
+                }
+                if (!singleTierWalls) continue;
+
+                target = b;
+                coreMask = cm;
+                roofMask = rm;
+                found = true;
+                break;
+            }
+
+            Assert.True(found, "Expected an even, single-tier Sion building with >=4 WallBays, InteriorCore, and RoofSegment");
+            Assert.True(catalog.ValidateSupportDag(target.BuildingId, out bool hasCycle, out bool allReachGround));
+            Assert.False(hasCycle);
+            Assert.True(allReachGround);
+
+            // Losing (wallTotal/2 - 1) WallBays (strictly < 50% lost, supportedWallBays * 2 > wallTotal) keeps InteriorCore intact
+            int halfCount = wallIndices.Count / 2;
+            ulong belowHalfMask = 0UL;
+            for (int i = 0; i < halfCount - 1; i++)
+            {
+                belowHalfMask |= 1UL << wallIndices[i];
+            }
+            ulong afterBelowHalf = catalog.ComputeUnsupportedCollapsedMask(target.BuildingId, belowHalfMask);
+            Assert.Equal(0UL, afterBelowHalf & coreMask);
+
+            // Losing exact 50% of WallBays (supportedWallBays * 2 == wallTotal) strips InteriorCore AND all RoofSegments
+            ulong exactHalfMask = belowHalfMask | (1UL << wallIndices[halfCount - 1]);
+            ulong afterExactHalf = catalog.ComputeUnsupportedCollapsedMask(target.BuildingId, exactHalfMask);
+            // Confirm no extra WallBays cascaded (strictly exact 50% surviving WallBays)
+            ulong wallMask = 0UL;
+            foreach (int wi in wallIndices) wallMask |= 1UL << wi;
+            int survivingWalls = System.Numerics.BitOperations.PopCount(wallMask & ~afterExactHalf);
+            Assert.Equal(halfCount, survivingWalls);
+            Assert.Equal(coreMask, afterExactHalf & coreMask);
+            Assert.Equal(roofMask, afterExactHalf & roofMask);
+
+            // 2. Exhaustive regression check across all Sion buildings with WallBays + InteriorCore + RoofSegments:
+            //    losing >= 50% of WallBays must collapse BOTH InteriorCore AND all RoofSegments (0 roofs left floating).
+            int checkedBuildings = 0;
+            int floatingRoofs = 0;
+            int survivingCores = 0;
+            var tmpWalls = new List<int>(16);
+            foreach (var b in catalog.Buildings)
+            {
+                var zones = catalog.GetZonesForBuilding(b.BuildingId);
+                tmpWalls.Clear();
+                ulong cm = 0UL;
+                ulong rm = 0UL;
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind == CgaZoneKind.WallBay) tmpWalls.Add(zi);
+                    else if (zones[zi].Kind == CgaZoneKind.InteriorCore) cm |= 1UL << zi;
+                    else if (zones[zi].Kind == CgaZoneKind.RoofSegment) rm |= 1UL << zi;
+                }
+                if (tmpWalls.Count == 0 || cm == 0UL || rm == 0UL) continue;
+                checkedBuildings++;
+
+                int need = (tmpWalls.Count + 1) / 2;
+                ulong m = 0UL;
+                for (int i = 0; i < need; i++) m |= 1UL << tmpWalls[i];
+                ulong collapsed = catalog.ComputeUnsupportedCollapsedMask(b.BuildingId, m);
+                if ((collapsed & cm) != cm) survivingCores++;
+                floatingRoofs += System.Numerics.BitOperations.PopCount(rm & ~collapsed);
+            }
+            Assert.True(checkedBuildings > 1000, $"Expected >1000 walled Sion buildings with InteriorCore+Roof, checked {checkedBuildings}");
+            Assert.Equal(0, survivingCores);
+            Assert.Equal(0, floatingRoofs);
+
+            // 3. Verify live SionCityDestructionState.ApplyBlastDamage zeroes InteriorCore & RoofSegment ZoneHp
+            var targetZones = catalog.GetZonesForBuilding(target.BuildingId);
+            for (int i = 0; i < halfCount; i++)
+            {
+                var wz = targetZones[wallIndices[i]];
+                Vector3 pt = 0.5f * (wz.BoundsMin + wz.BoundsMax);
+                for (int hit = 0; hit < 10 && !city.IsZoneCollapsed(target.BuildingId, wallIndices[i]); hit++)
+                {
+                    city.ApplyBlastDamage(pt, 3.5f, 600f);
+                }
+            }
+            ulong liveCollapsed = city.GetCollapsedMask(target.BuildingId);
+            Assert.Equal(coreMask, liveCollapsed & coreMask);
+            Assert.Equal(roofMask, liveCollapsed & roofMask);
+        }
+
+        [Fact]
+        public void ProjectileDetonation_RecoillessAndRocket_BreachMasonryAndCollapseBuilding()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var city = session.State.SionCity!;
+            var sion = session.State.SionMap!;
+
+            // 1. Find an isolated Masonry WallBay and verify Tier-1 DumbRocketPod (Direct < 48, Direct+Splash >= 48) breaches it
+            var rocket = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.DumbRocketPod, seed: 0x5511UL, tier: 1);
+            Assert.True(rocket.RootNode.DirectDamage < 48f,
+                $"Expected Tier-1 DumbRocketPod DirectDamage < 48 Masonry threshold, got {rocket.RootNode.DirectDamage}");
+            Assert.True(rocket.RootNode.DirectDamage + rocket.RootNode.SplashDamage >= 48f,
+                $"Expected Tier-1 DumbRocketPod Direct+Splash >= 48 Masonry threshold");
+
+            CgaBuildingMeta masonryBldg = default;
+            CgaZoneMeta masonryWall = default;
+            Vector3 rocketFrom = default;
+            Vector3 rocketTo = default;
+            bool foundMasonry = false;
+
+            foreach (var b in city.Catalog.Buildings)
+            {
+                if (b.MicroZone != CgaMicroZone.Suburban || b.ZoneCount < 6 ||
+                    MathF.Abs(b.BoundsMin.X) > 650f || MathF.Abs(b.BoundsMin.Z) > 650f)
+                {
+                    continue;
+                }
+                var zones = city.Catalog.GetZonesForBuilding(b.BuildingId);
+                int wallTotal = 0;
+                ulong cm = 0UL;
+                ulong rm = 0UL;
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind == CgaZoneKind.WallBay) wallTotal++;
+                    else if (zones[zi].Kind == CgaZoneKind.InteriorCore) cm |= 1UL << zi;
+                    else if (zones[zi].Kind == CgaZoneKind.RoofSegment) rm |= 1UL << zi;
+                }
+                if (wallTotal is < 4 or > 6 || cm == 0UL || rm == 0UL) continue;
+
+                float bCx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float bCz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    var z = zones[zi];
+                    if (z.Kind != CgaZoneKind.WallBay || z.MaterialClass != CgaMaterialClass.Masonry ||
+                        z.BoundsMin.Y > b.GroundY + 7.5f || z.MaxHp > 1800f)
+                    {
+                        continue;
+                    }
+                    float wCx = 0.5f * (z.BoundsMin.X + z.BoundsMax.X);
+                    float wCz = 0.5f * (z.BoundsMin.Z + z.BoundsMax.Z);
+                    float dx = bCx - wCx;
+                    float dz = bCz - wCz;
+                    float len = MathF.Sqrt(dx * dx + dz * dz);
+                    if (len < 1.5f) continue;
+                    float nx = dx / len;
+                    float nz = dz / len;
+                    float rayY = 0.5f * (z.BoundsMin.Y + z.BoundsMax.Y);
+                    Vector3 outsideA = new(wCx - nx * 10.0f, rayY, wCz - nz * 10.0f);
+                    Vector3 insideB = new(wCx + nx * 2.0f, rayY, wCz + nz * 2.0f);
+                    if (sion.IsInsideAnyBuildingXz(outsideA.X, outsideA.Z, 1.5f)) continue;
+                    if (session.State.Terrain.Raycast(outsideA.X, outsideA.Y, outsideA.Z, nx, 0f, nz, 14f, out _, out _, out _, out _)) continue;
+                    var preHit = session.CastWorldRayClosest(outsideA, insideB - outsideA);
+                    if (preHit.Hit && Box3DPhysicsTileSync.IsBuildingTileStableId(preHit.StableId))
+                    {
+                        masonryBldg = b;
+                        masonryWall = z;
+                        rocketFrom = outsideA;
+                        rocketTo = insideB;
+                        foundMasonry = true;
+                        break;
+                    }
+                }
+                if (foundMasonry) break;
+            }
+            Assert.True(foundMasonry, "Expected an isolated Suburban Masonry building with 4..6 WallBays, InteriorCore, and RoofSegment");
+
+            var events = new List<ISimEvent>();
+            session.DrainStepEvents(events);
+            Vector3 rocketDir = Vector3.Normalize(rocketTo - rocketFrom);
+            bool sawRocketBreach = false;
+            for (int volley = 0; volley < 6 && !sawRocketBreach; volley++)
+            {
+                session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                    Module: new MountedModule(rocket.Module, "hp.weapon.main", rocket.Module.OptimalTemp),
+                    ShooterStableId: ArenaSession.ContenderStableIdBase,
+                    ShooterContender: session.State.Contenders[0],
+                    ShooterLabel: "RktBreacher",
+                    IsSpectatorShooter: false,
+                    ShooterEntityId: 0,
+                    ShooterPos: rocketFrom,
+                    MuzzlePos: rocketFrom,
+                    AimDir: rocketDir,
+                    AimDist: 16f,
+                    SpreadRad: 0f,
+                    TargetEntityStableId: 0UL,
+                    RootDef: rocket.RootNode,
+                    WeaponKey: rocket.Key));
+
+                for (int t = 0; t < 30; t++)
+                {
+                    session.Step();
+                    events.Clear();
+                    session.DrainStepEvents(events);
+                    foreach (var ev in events)
+                    {
+                        if (ev is WallBreachEvent wce && wce.BuildingId == masonryBldg.BuildingId)
+                        {
+                            sawRocketBreach = true;
+                        }
+                    }
+                    if (sawRocketBreach) break;
+                }
+            }
+            Assert.True(sawRocketBreach, "Expected DumbRocketPod projectile detonation (Direct+Splash) to breach Masonry wall cells");
+
+            // 2. Finish collapsing >= 50% of WallBays on that real Sion building with 105mm Recoilless -> InteriorCore + RoofSegments collapse
+            var recoillessRoot = OrdnanceCatalogMapper.ResolveRoot(Catalog.Recoilless);
+            var bZones = city.Catalog.GetZonesForBuilding(masonryBldg.BuildingId);
+            ulong bCoreMask = 0UL;
+            ulong bRoofMask = 0UL;
+            var bWalls = new List<int>();
+            for (int zi = 0; zi < bZones.Length; zi++)
+            {
+                if (bZones[zi].Kind == CgaZoneKind.WallBay) bWalls.Add(zi);
+                else if (bZones[zi].Kind == CgaZoneKind.InteriorCore) bCoreMask |= 1UL << zi;
+                else if (bZones[zi].Kind == CgaZoneKind.RoofSegment) bRoofMask |= 1UL << zi;
+            }
+
+            float mCx = 0.5f * (masonryBldg.BoundsMin.X + masonryBldg.BoundsMax.X);
+            float mCz = 0.5f * (masonryBldg.BoundsMin.Z + masonryBldg.BoundsMax.Z);
+            int targetCollapseWalls = (bWalls.Count + 1) / 2;
+            int collapsedWalls = 0;
+
+            foreach (int wi in bWalls)
+            {
+                if (city.IsZoneCollapsed(masonryBldg.BuildingId, wi))
+                {
+                    collapsedWalls++;
+                    continue;
+                }
+                if (collapsedWalls >= targetCollapseWalls) break;
+
+                var wz = bZones[wi];
+                float wCx = 0.5f * (wz.BoundsMin.X + wz.BoundsMax.X);
+                float wCz = 0.5f * (wz.BoundsMin.Z + wz.BoundsMax.Z);
+                float dx = mCx - wCx;
+                float dz = mCz - wCz;
+                float len = MathF.Sqrt(dx * dx + dz * dz);
+                if (len < 0.5f) continue;
+                float nx = dx / len;
+                float nz = dz / len;
+                float hitY = 0.5f * (wz.BoundsMin.Y + wz.BoundsMax.Y);
+                Vector3 muzzle = new(wCx - nx * 6.0f, hitY, wCz - nz * 6.0f);
+                Vector3 dir = new(nx, 0f, nz);
+
+                for (int shot = 0; shot < 12 && !city.IsZoneCollapsed(masonryBldg.BuildingId, wi); shot++)
+                {
+                    session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                        Module: new MountedModule(Catalog.Recoilless, "hp.weapon.main", Catalog.Recoilless.OptimalTemp),
+                        ShooterStableId: ArenaSession.ContenderStableIdBase,
+                        ShooterContender: session.State.Contenders[0],
+                        ShooterLabel: "RecBreacher",
+                        IsSpectatorShooter: false,
+                        ShooterEntityId: 0,
+                        ShooterPos: muzzle,
+                        MuzzlePos: muzzle,
+                        AimDir: dir,
+                        AimDist: 10f,
+                        SpreadRad: 0f,
+                        TargetEntityStableId: 0UL,
+                        RootDef: recoillessRoot,
+                        WeaponKey: default));
+                    session.Step();
+                    events.Clear();
+                    session.DrainStepEvents(events);
+                }
+
+                if (city.IsZoneCollapsed(masonryBldg.BuildingId, wi))
+                {
+                    collapsedWalls++;
+                }
+            }
+
+            Assert.True(collapsedWalls >= targetCollapseWalls,
+                $"Expected 105mm Recoilless to collapse >= {targetCollapseWalls} WallBays, collapsed {collapsedWalls}/{bWalls.Count}");
+            ulong finalCollapsed = city.GetCollapsedMask(masonryBldg.BuildingId);
+            Assert.Equal(bCoreMask, finalCollapsed & bCoreMask);
+            Assert.Equal(bRoofMask, finalCollapsed & bRoofMask);
+        }
+
+        [Fact]
+        public void ProjectileDetonation_RocketBuildingImpact_AppliesSplashOnceNotTwice()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var city = session.State.SionCity!;
+            var sion = session.State.SionMap!;
+
+            // Single Tier-1 DumbRocketPod projectile (Direct < 48 Masonry threshold, Direct+Splash >= 48)
+            var rocket = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.DumbRocketPod, seed: 0x5511UL, tier: 1);
+            var singleRocketRoot = rocket.RootNode;
+            Assert.True(singleRocketRoot.DirectDamage > 0f && singleRocketRoot.SplashDamage > 0f && singleRocketRoot.SplashRadius > 0.1f);
+
+            // Find an uncollapsed Masonry WallBay with enough HP to survive both 1x and 2x splash so damage bytes distinguish them cleanly
+            ushort bldgId = 0;
+            int wallIdx = -1;
+            Vector3 from = default;
+            Vector3 to = default;
+            bool found = false;
+
+            foreach (var b in city.Catalog.Buildings)
+            {
+                if (b.MicroZone != CgaMicroZone.Suburban || b.ZoneCount < 6 ||
+                    MathF.Abs(b.BoundsMin.X) > 650f || MathF.Abs(b.BoundsMin.Z) > 650f)
+                {
+                    continue;
+                }
+                var zones = city.Catalog.GetZonesForBuilding(b.BuildingId);
+                float bCx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float bCz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    var z = zones[zi];
+                    if (z.Kind != CgaZoneKind.WallBay || z.MaterialClass != CgaMaterialClass.Masonry ||
+                        z.MaxHp < 500f || z.MaxHp > 1200f || z.BoundsMin.Y > b.GroundY + 7.5f)
+                    {
+                        continue;
+                    }
+                    float wCx = 0.5f * (z.BoundsMin.X + z.BoundsMax.X);
+                    float wCz = 0.5f * (z.BoundsMin.Z + z.BoundsMax.Z);
+                    float dx = bCx - wCx;
+                    float dz = bCz - wCz;
+                    float len = MathF.Sqrt(dx * dx + dz * dz);
+                    if (len < 1.5f) continue;
+                    float nx = dx / len;
+                    float nz = dz / len;
+                    float rayY = 0.5f * (z.BoundsMin.Y + z.BoundsMax.Y);
+                    Vector3 outsideA = new(wCx - nx * 10.0f, rayY, wCz - nz * 10.0f);
+                    Vector3 insideB = new(wCx + nx * 2.0f, rayY, wCz + nz * 2.0f);
+                    if (sion.IsInsideAnyBuildingXz(outsideA.X, outsideA.Z, 1.5f)) continue;
+                    if (session.State.Terrain.Raycast(outsideA.X, outsideA.Y, outsideA.Z, nx, 0f, nz, 14f, out _, out _, out _, out _)) continue;
+                    var preHit = session.CastWorldRayClosest(outsideA, insideB - outsideA);
+                    if (preHit.Hit && Box3DPhysicsTileSync.IsBuildingTileStableId(preHit.StableId))
+                    {
+                        bldgId = b.BuildingId;
+                        wallIdx = zi;
+                        from = outsideA;
+                        to = insideB;
+                        found = true;
+                        break;
+                    }
+                }
+                if (found) break;
+            }
+            Assert.True(found, "Expected an isolated Sion Masonry WallBay with 500..1200 MaxHp");
+
+            var events = new List<ISimEvent>();
+            session.DrainStepEvents(events);
+            Vector3 dir = Vector3.Normalize(to - from);
+            session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                Module: new MountedModule(rocket.Module, "hp.weapon.main", rocket.Module.OptimalTemp),
+                ShooterStableId: ArenaSession.ContenderStableIdBase,
+                ShooterContender: session.State.Contenders[0],
+                ShooterLabel: "SingleRocketTester",
+                IsSpectatorShooter: false,
+                ShooterEntityId: 0,
+                ShooterPos: from,
+                MuzzlePos: from,
+                AimDir: dir,
+                AimDist: 16f,
+                SpreadRad: 0f,
+                TargetEntityStableId: 0UL,
+                RootDef: singleRocketRoot,
+                WeaponKey: rocket.Key));
+
+            Vector3? impactPt = null;
+            int impactCount = 0;
+            bool sawBreach = false;
+            for (int t = 0; t < 40 && impactPt is null; t++)
+            {
+                session.Step();
+                events.Clear();
+                session.DrainStepEvents(events);
+                foreach (var ev in events)
+                {
+                    if (ev is HitImpactEvent hit && hit.TargetKind == (byte)HitTargetKind.StaticCover)
+                    {
+                        impactPt = new Vector3(hit.HitX, hit.HitY, hit.HitZ);
+                        impactCount++;
+                    }
+                    else if (ev is WallBreachEvent wbe && wbe.BuildingId == bldgId)
+                    {
+                        sawBreach = true;
+                    }
+                }
+            }
+
+            Assert.True(impactPt.HasValue, "Expected single DumbRocketPod projectile to impact StaticCover building wall");
+            Assert.Equal(1, impactCount);
+            Assert.True(sawBreach, "Expected single DumbRocketPod impact (Direct+Splash) to breach Masonry wall cells");
+
+            // Compare actual zone damage byte against exact single-application (Direct + Splash) vs double-application (Direct + 2*Splash)
+            byte actualDmgByte = city.GetZoneDamageByte(bldgId, wallIdx);
+
+            var singleRef = new SionCityDestructionState(city.Catalog);
+            singleRef.ApplyBlastDamage(
+                impactPt.Value,
+                MathF.Max(1.8f, singleRocketRoot.SplashRadius),
+                singleRocketRoot.DirectDamage + singleRocketRoot.SplashDamage);
+            byte expectedSingleByte = singleRef.GetZoneDamageByte(bldgId, wallIdx);
+
+            var doubleRef = new SionCityDestructionState(city.Catalog);
+            doubleRef.ApplyBlastDamage(
+                impactPt.Value,
+                MathF.Max(1.8f, singleRocketRoot.SplashRadius),
+                singleRocketRoot.DirectDamage + singleRocketRoot.SplashDamage);
+            doubleRef.ApplyBlastDamage(
+                impactPt.Value,
+                singleRocketRoot.SplashRadius,
+                singleRocketRoot.SplashDamage);
+            byte expectedDoubleByte = doubleRef.GetZoneDamageByte(bldgId, wallIdx);
+
+            Assert.True(expectedSingleByte > 0, "Expected non-zero damage on struck WallBay");
+            Assert.True(expectedDoubleByte > expectedSingleByte + 10,
+                $"Expected double-application ({expectedDoubleByte}) to be clearly separated from single-application ({expectedSingleByte})");
+            Assert.Equal(expectedSingleByte, actualDmgByte);
+        }
+
+        [Fact]
+        public void CopseVariant2_EmitsPerStemCollidersMatchingVisualOffsetsAndTrample()
+        {
+            // 1. Verify GetTreeStems exact count, scaleXZ clamp (>= 0.72f), and Godot Y-up Yaw rotation for all 4 copse species
+            var specs = new (SionTreeSpecies Species, float CanonH, int ExpectedStems, (float Lx, float Lz, float Sc)[] Offsets)[]
+            {
+                (SionTreeSpecies.PinusSylvestris, 14.23f, 4, new[] { (0.0f, 0.0f, 1.02f), (1.85f, 1.05f, 0.94f), (-1.75f, 1.15f, 0.90f), (0.10f, -1.95f, 0.96f) }),
+                (SionTreeSpecies.QuercusPubescens, 13.86f, 4, new[] { (0.0f, 0.0f, 1.02f), (1.70f, 0.95f, 0.92f), (-1.60f, 0.95f, 0.90f), (-0.10f, -1.75f, 0.95f) }),
+                (SionTreeSpecies.PopulusNigra, 14.71f, 3, new[] { (0.0f, 0.0f, 1.04f), (2.55f, 1.45f, 0.95f), (-2.45f, -1.55f, 0.91f) }),
+                (SionTreeSpecies.PiceaAbies, 13.79f, 4, new[] { (0.0f, 0.0f, 1.02f), (1.80f, 1.00f, 0.92f), (-1.70f, 1.05f, 0.88f), (0.08f, -1.85f, 0.95f) }),
+            };
+
+            Span<TreeStemWorld> stems = stackalloc TreeStemWorld[SionTreeDestructionState.MaxStemsPerTree];
+            float testYaw = 0.87f;
+            float cos = MathF.Cos(testYaw);
+            float sin = MathF.Sin(testYaw);
+
+            foreach (var sp in specs)
+            {
+                // Short tree tests scaleXZ clamp at 0.72f; tall tree tests un-clamped scaleXZ
+                foreach (float heightM in new[] { 8.5f, sp.CanonH * 1.35f })
+                {
+                    var tp = new SionTreePlacement(0, 8, 8, 100f, 5f, -40f, testYaw, heightM, 0.34f, sp.Species, Variant: 2);
+                    int count = SionTreeDestructionState.GetTreeStems(in tp, stems);
+                    Assert.Equal(sp.ExpectedStems, count);
+
+                    float scaleY = Math.Clamp(heightM / sp.CanonH, 0.35f, 2.2f);
+                    float scaleXZ = MathF.Max(scaleY, 0.72f);
+                    for (int k = 0; k < count; k++)
+                    {
+                        var (lx, lz, sc) = sp.Offsets[k];
+                        float expX = tp.X + (lx * cos + lz * sin) * scaleXZ;
+                        float expZ = tp.Z + (-lx * sin + lz * cos) * scaleXZ;
+                        Assert.InRange(MathF.Abs(stems[k].X - expX), 0f, 1e-4f);
+                        Assert.InRange(MathF.Abs(stems[k].Z - expZ), 0f, 1e-4f);
+                        Assert.InRange(MathF.Abs(stems[k].TrunkRadiusM - tp.TrunkRadiusM * sc), 0f, 1e-4f);
+                    }
+                }
+            }
+
+            // 2. Verify BuildTileTrunkCollisionMesh emits exactly 1 prism per stem (12 verts / 36 indices per stem)
+            //    and BuildTileNonTrampleableTrunkCollisionMesh + StaticOccupancy match per-stem positions
+            var populusNonTrample = new SionTreePlacement(
+                TreeId: 0, Tx: 8, Tz: 8,
+                X: 24f, Y: 0f, Z: 24f,
+                Yaw: 1.1f, HeightM: 18.0f, TrunkRadiusM: 0.72f,
+                Species: SionTreeSpecies.PopulusNigra, Variant: 2);
+            var popCat = new SionTreeCatalog(new[] { populusNonTrample });
+            var popState = new SionTreeDestructionState(popCat);
+            var verts = new List<Vector3>();
+            var indices = new List<int>();
+            Assert.True(popState.BuildTileTrunkCollisionMesh(8, 8, verts, indices));
+            Assert.Equal(3 * 12, verts.Count);
+            Assert.Equal(3 * 60, indices.Count);
+
+            // BuildTileNonTrampleableTrunkCollisionMesh (consumed by StaticOccupancy) emits all 3 stems when non-trampleable,
+            // and 0 stems when trampleable (TrunkRadiusM < 0.70f)
+            var ntVerts = new List<Vector3>();
+            var ntIndices = new List<int>();
+            Assert.True(popState.BuildTileNonTrampleableTrunkCollisionMesh(8, 8, ntVerts, ntIndices));
+            Assert.Equal(3 * 12, ntVerts.Count);
+            Assert.Equal(3 * 60, ntIndices.Count);
+
+            int stemCount = SionTreeDestructionState.GetTreeStems(in populusNonTrample, stems);
+            Assert.Equal(3, stemCount);
+            for (int k = 0; k < stemCount; k++)
+            {
+                // Average the 6 base vertices of prism k -> must equal exact stem (X, Z)
+                float avgX = 0f;
+                float avgZ = 0f;
+                int b0 = k * 12;
+                for (int v = 0; v < 6; v++)
+                {
+                    avgX += verts[b0 + v].X;
+                    avgZ += verts[b0 + v].Z;
+                }
+                avgX /= 6f;
+                avgZ /= 6f;
+                Assert.InRange(MathF.Abs(avgX - stems[k].X), 0f, 1e-3f);
+                Assert.InRange(MathF.Abs(avgZ - stems[k].Z), 0f, 1e-3f);
+
+                float ntAvgX = 0f;
+                float ntAvgZ = 0f;
+                for (int v = 0; v < 6; v++)
+                {
+                    ntAvgX += ntVerts[b0 + v].X;
+                    ntAvgZ += ntVerts[b0 + v].Z;
+                }
+                ntAvgX /= 6f;
+                ntAvgZ /= 6f;
+                Assert.InRange(MathF.Abs(ntAvgX - stems[k].X), 0f, 1e-3f);
+                Assert.InRange(MathF.Abs(ntAvgZ - stems[k].Z), 0f, 1e-3f);
+            }
+
+            // 3. Verify ApplyWalkerTrample finds and snaps a copse across a 192m tile boundary when ramming its outer stem!
+            //    Tile tx=7 ends at X = -1536 + 8*192 = 0.0f. Place copse center in tile tx=8 at X = +1.0f, Yaw = 0,
+            //    so stem 2 (-2.45 * scaleXZ) sits inside tile tx=7 at X < -2.0f.
+            var borderCopse = new SionTreePlacement(
+                TreeId: 0, Tx: 8, Tz: 8,
+                X: 1.0f, Y: 0f, Z: 24.0f,
+                Yaw: 0f, HeightM: 22.0f, TrunkRadiusM: 0.34f,
+                Species: SionTreeSpecies.PopulusNigra, Variant: 2);
+            var borderCat = new SionTreeCatalog(new[] { borderCopse });
+            var borderState = new SionTreeDestructionState(borderCat);
+            Assert.False(borderState.BuildTileNonTrampleableTrunkCollisionMesh(8, 8, ntVerts, ntIndices));
+            int bCount = SionTreeDestructionState.GetTreeStems(in borderCopse, stems);
+            Assert.Equal(3, bCount);
+            TreeStemWorld outerStem = stems[2];
+            Assert.True(outerStem.X < -2.0f, $"Expected outer stem to cross into tx=7 (< -2.0f), got X={outerStem.X:F2}");
+
+            // Ram only the outer stem in tx=7 (walker stays well away from center at X=+1.0f)
+            var trampleEvents = new List<TreeStateEvent>();
+            var trampleRes = borderState.ApplyWalkerTrample(
+                worldX: outerStem.X - 1.2f,
+                worldZ: outerStem.Z,
+                walkerRadius: 2.0f,
+                massKg: 4_000f,
+                velX: 10.0f,
+                velZ: 0f,
+                dt: 1f / 60f,
+                outEvents: trampleEvents);
+            Assert.Equal(1, trampleRes.SnappedCount);
+            Assert.Equal(SionTreeState.Snapped, borderState.GetState(0));
+            Assert.Single(trampleEvents);
+            Assert.True(MathF.Abs(trampleEvents[0].ImpactX - outerStem.X) < 3.0f,
+                $"Expected trample impact near outer stem X={outerStem.X:F2}, got {trampleEvents[0].ImpactX:F2}");
+            Assert.False(borderState.BuildTileTrunkCollisionMesh(8, 8, verts, indices));
+        }
     }
 }

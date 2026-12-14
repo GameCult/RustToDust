@@ -78,6 +78,12 @@ namespace RustToDust.Core
         public bool HasSuperstructure => (Flags & CgaZoneFlags.HasSuperstructure) != 0;
     }
 
+    public readonly record struct OccupancyDirtyRect(
+        float MinX,
+        float MinZ,
+        float MaxX,
+        float MaxZ);
+
     public readonly record struct CgaBuildingMeta(
         ushort BuildingId,
         byte Tx,
@@ -1775,9 +1781,9 @@ namespace RustToDust.Core
                 var microZone = (CgaMicroZone)bSpan[off + 5];
                 var archStyle = (CgaArchStyle)bSpan[off + 6];
                 byte zoneCount = bSpan[off + 7];
-                if (zoneCount < 1 || zoneCount > 64)
+                if (zoneCount > 64)
                 {
-                    throw new InvalidDataException($"RCGB building {bid} invalid zoneCount={zoneCount} (must be 1..64) in '{sourceName}'.");
+                    throw new InvalidDataException($"RCGB building {bid} invalid zoneCount={zoneCount} (must be 0..64) in '{sourceName}'.");
                 }
                 uint firstZoneU = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(off + 8, 4));
                 if (firstZoneU > (uint)totalZoneCount || (ulong)firstZoneU + zoneCount > (ulong)totalZoneCount)
@@ -2788,85 +2794,168 @@ namespace RustToDust.Core
             WallAssemblyRecipe? recipe = tileHasDecomposed ? WallAssemblyRecipe.LoadValereOrThrow() : null;
 
             var bldgs = tile.Buildings;
-            var slices = tile.Slices;
-            var verts = tile.Vertices;
-            var indices = tile.Indices;
-
             for (int b = 0; b < bldgs.Length; b++)
             {
                 ref readonly var bh = ref bldgs[b];
                 ref readonly var bm = ref _buildings[bh.BuildingId];
-                ulong collapsed = getCollapsedMask is not null ? getCollapsedMask(bh.BuildingId) : 0UL;
-                ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
-                bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
                 bool bldgHasDecomposed = tileHasDecomposed && destructionState!.HasBuildingDecomposedCells(bh.BuildingId);
+                AppendBuildingCollisionAndInteriorMeshesCore(
+                    tile,
+                    in bh,
+                    in bm,
+                    getCollapsedMask,
+                    bldgHasDecomposed,
+                    recipe,
+                    outColVerts,
+                    outColIndices,
+                    outIntIndices,
+                    destructionState,
+                    outPlinthIndices);
+            }
+        }
 
-                for (int z = 0; z < bh.ZoneCount; z++)
+        internal void AppendBuildingCollisionAndInteriorMeshes(
+            ushort bId,
+            Func<ushort, ulong>? getCollapsedMask,
+            List<Vector3> outColVerts,
+            List<int> outColIndices,
+            List<int> outIntIndices,
+            SionCityDestructionState? destructionState = null,
+            List<int>? outPlinthIndices = null)
+        {
+            if (bId >= _buildings.Length)
+            {
+                return;
+            }
+            ref readonly var bm = ref _buildings[bId];
+            if (!TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) || tile is null)
+            {
+                return;
+            }
+
+            var bldgs = tile.Buildings;
+            int slot = bm.LocalSlot < bldgs.Length && bldgs[bm.LocalSlot].BuildingId == bId
+                ? bm.LocalSlot
+                : -1;
+            if (slot < 0)
+            {
+                for (int i = 0; i < bldgs.Length; i++)
                 {
-                    if ((collapsed & (1UL << z)) != 0)
+                    if (bldgs[i].BuildingId == bId)
                     {
+                        slot = i;
+                        break;
+                    }
+                }
+                if (slot < 0)
+                {
+                    return;
+                }
+            }
+
+            ref readonly var bh = ref bldgs[slot];
+            bool bldgHasDecomposed = destructionState is not null && destructionState.HasBuildingDecomposedCells(bId);
+            WallAssemblyRecipe? recipe = bldgHasDecomposed ? WallAssemblyRecipe.LoadValereOrThrow() : null;
+            AppendBuildingCollisionAndInteriorMeshesCore(
+                tile,
+                in bh,
+                in bm,
+                getCollapsedMask,
+                bldgHasDecomposed,
+                recipe,
+                outColVerts,
+                outColIndices,
+                outIntIndices,
+                destructionState,
+                outPlinthIndices);
+        }
+
+        private void AppendBuildingCollisionAndInteriorMeshesCore(
+            RcgaTileGeometry tile,
+            in RcgaBuildingHeader bh,
+            in CgaBuildingMeta bm,
+            Func<ushort, ulong>? getCollapsedMask,
+            bool bldgHasDecomposed,
+            WallAssemblyRecipe? recipe,
+            List<Vector3> outColVerts,
+            List<int> outColIndices,
+            List<int> outIntIndices,
+            SionCityDestructionState? destructionState,
+            List<int>? outPlinthIndices)
+        {
+            var slices = tile.Slices;
+            var verts = tile.Vertices;
+            var indices = tile.Indices;
+
+            ulong collapsed = getCollapsedMask is not null ? getCollapsedMask(bh.BuildingId) : 0UL;
+            ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
+            bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
+
+            for (int z = 0; z < bh.ZoneCount; z++)
+            {
+                if ((collapsed & (1UL << z)) != 0)
+                {
+                    continue;
+                }
+
+                ref readonly var zm = ref _zones[bm.FirstZoneIndex + z];
+                bool isInterior = IsBuildingInteriorFillZone(in bm, in zm, hasUpperStanding);
+                List<int>? intTarget = isInterior
+                    ? (zm.Kind == CgaZoneKind.Plinth && outPlinthIndices is not null ? outPlinthIndices : outIntIndices)
+                    : null;
+                ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
+
+                if (bldgHasDecomposed &&
+                    destructionState!.HasZoneDecomposedCells(bh.BuildingId, (byte)z))
+                {
+                    if (zm.Kind == CgaZoneKind.FloorSlab)
+                    {
+                        int startColI = outColIndices.Count;
+                        BuildDecomposedFloorSlabCollisionMesh(
+                            this,
+                            bh.BuildingId,
+                            (byte)z,
+                            in zm,
+                            destructionState,
+                            outColVerts,
+                            outColIndices);
+                        if (intTarget is not null)
+                        {
+                            for (int ii = startColI; ii < outColIndices.Count; ii++)
+                            {
+                                intTarget.Add(outColIndices[ii]);
+                            }
+                        }
                         continue;
                     }
-
-                    ref readonly var zm = ref _zones[bm.FirstZoneIndex + z];
-                    bool isInterior = IsBuildingInteriorFillZone(in bm, in zm, hasUpperStanding);
-                    List<int>? intTarget = isInterior
-                        ? (zm.Kind == CgaZoneKind.Plinth && outPlinthIndices is not null ? outPlinthIndices : outIntIndices)
-                        : null;
-                    ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
-
-                    if (bldgHasDecomposed &&
-                        destructionState!.HasZoneDecomposedCells(bh.BuildingId, (byte)z))
+                    if (TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
                     {
-                        if (zm.Kind == CgaZoneKind.FloorSlab)
-                        {
-                            int startColI = outColIndices.Count;
-                            BuildDecomposedFloorSlabCollisionMesh(
-                                this,
-                                bh.BuildingId,
-                                (byte)z,
-                                in zm,
-                                destructionState,
-                                outColVerts,
-                                outColIndices);
-                            if (intTarget is not null)
-                            {
-                                for (int ii = startColI; ii < outColIndices.Count; ii++)
-                                {
-                                    intTarget.Add(outColIndices[ii]);
-                                }
-                            }
-                            continue;
-                        }
-                        if (TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
-                        {
-                            BuildDecomposedZoneCollisionMesh(
-                                this,
-                                tile,
-                                in bh,
-                                in sl,
-                                bh.BuildingId,
-                                (byte)z,
-                                zoneData,
-                                recipe!,
-                                destructionState,
-                                outColVerts,
-                                outColIndices);
-                            continue;
-                        }
+                        BuildDecomposedZoneCollisionMesh(
+                            this,
+                            tile,
+                            in bh,
+                            in sl,
+                            bh.BuildingId,
+                            (byte)z,
+                            zoneData,
+                            recipe!,
+                            destructionState,
+                            outColVerts,
+                            outColIndices);
+                        continue;
                     }
+                }
 
-                    int baseColV = outColVerts.Count;
-                    for (int vi = 0; vi < sl.ColVertCount; vi++)
-                    {
-                        outColVerts.Add(tile.DecodePosition(in bh, in verts[sl.ColVertOffset + vi]));
-                    }
-                    for (int ii = 0; ii < sl.ColIndexCount; ii++)
-                    {
-                        int vIdx = baseColV + indices[sl.ColIndexOffset + ii];
-                        outColIndices.Add(vIdx);
-                        intTarget?.Add(vIdx);
-                    }
+                int baseColV = outColVerts.Count;
+                for (int vi = 0; vi < sl.ColVertCount; vi++)
+                {
+                    outColVerts.Add(tile.DecodePosition(in bh, in verts[sl.ColVertOffset + vi]));
+                }
+                for (int ii = 0; ii < sl.ColIndexCount; ii++)
+                {
+                    int vIdx = baseColV + indices[sl.ColIndexOffset + ii];
+                    outColIndices.Add(vIdx);
+                    intTarget?.Add(vIdx);
                 }
             }
         }
@@ -3374,19 +3463,70 @@ namespace RustToDust.Core
         /// <summary>
         /// Flood-check over SupportMask DAG: returns updated collapsed mask including any
         /// above-ground zones that can no longer transitively reach an IsGroundAnchored zone.
+        /// If the building has WallBays and InteriorCore and surviving supported WallBays drop to &lt;= half,
+        /// InteriorCore and RoofSegment zones are stripped from alive and re-flooded so roofs cannot hang in mid-air.
         /// </summary>
         public ulong ComputeUnsupportedCollapsedMask(ushort buildingId, ulong collapsedMask)
         {
             ref readonly var b = ref _buildings[buildingId];
             int n = b.ZoneCount;
-            if (n <= 0 || n > 64)
+            if (n == 0)
             {
-                throw new InvalidDataException($"Building {buildingId} has invalid ZoneCount={n} (expected 1..64).");
+                return 0UL;
+            }
+            if (n < 0 || n > 64)
+            {
+                throw new InvalidDataException($"Building {buildingId} has invalid ZoneCount={n} (expected 0..64).");
             }
 
             var zones = _zones.AsSpan(b.FirstZoneIndex, n);
-            ulong alive = (~collapsedMask) & (n == 64 ? ulong.MaxValue : ((1UL << n) - 1UL));
-            ulong supported = alive & b.GroundAnchoredMask;
+            ulong allMask = n == 64 ? ulong.MaxValue : ((1UL << n) - 1UL);
+            ulong alive = (~collapsedMask) & allMask;
+            ulong supported = FloodSupportedZones(zones, alive, b.GroundAnchoredMask);
+
+            int wallTotal = 0;
+            int supportedWallBays = 0;
+            ulong interiorCoreMask = 0UL;
+            ulong roofMask = 0UL;
+            for (int i = 0; i < n; i++)
+            {
+                ulong bit = 1UL << i;
+                CgaZoneKind kind = zones[i].Kind;
+                if (kind == CgaZoneKind.WallBay)
+                {
+                    wallTotal++;
+                    if ((supported & bit) != 0UL)
+                    {
+                        supportedWallBays++;
+                    }
+                }
+                else if (kind == CgaZoneKind.InteriorCore)
+                {
+                    interiorCoreMask |= bit;
+                }
+                else if (kind == CgaZoneKind.RoofSegment)
+                {
+                    roofMask |= bit;
+                }
+            }
+
+            if (wallTotal > 0 && supportedWallBays * 2 <= wallTotal && interiorCoreMask != 0UL)
+            {
+                ulong cascadeStrip = interiorCoreMask | roofMask;
+                if ((alive & cascadeStrip) != 0UL)
+                {
+                    alive &= ~cascadeStrip;
+                    supported = FloodSupportedZones(zones, alive, b.GroundAnchoredMask);
+                }
+            }
+
+            return collapsedMask | (allMask & ~supported);
+        }
+
+        private static ulong FloodSupportedZones(ReadOnlySpan<CgaZoneMeta> zones, ulong alive, ulong groundAnchoredMask)
+        {
+            int n = zones.Length;
+            ulong supported = alive & groundAnchoredMask;
 
             bool changed = true;
             while (changed)
@@ -3418,8 +3558,7 @@ namespace RustToDust.Core
                 }
             }
 
-            ulong allMask = n == 64 ? ulong.MaxValue : ((1UL << n) - 1UL);
-            return collapsedMask | (allMask & ~supported);
+            return supported;
         }
 
         /// <summary>
@@ -3469,6 +3608,12 @@ namespace RustToDust.Core
         {
             ref readonly var b = ref _buildings[buildingId];
             int n = b.ZoneCount;
+            if (n == 0)
+            {
+                hasCycle = false;
+                allReachGround = true;
+                return true;
+            }
             var zones = _zones.AsSpan(b.FirstZoneIndex, n);
             Span<byte> color = stackalloc byte[n];
             hasCycle = false;
@@ -3582,9 +3727,9 @@ namespace RustToDust.Core
             {
                 ushort bid = BinaryPrimitives.ReadUInt16LittleEndian(p.Slice(off, 2));
                 byte zCnt = p[off + 2];
-                if (zCnt < 1 || zCnt > 64)
+                if (zCnt > 64)
                 {
-                    throw new InvalidDataException($"RCGA building {bid} invalid zoneCount={zCnt} (must be 1..64) in '{sourceName}'.");
+                    throw new InvalidDataException($"RCGA building {bid} invalid zoneCount={zCnt} (must be 0..64) in '{sourceName}'.");
                 }
                 byte localSlot = p[off + 3];
                 var origin = ReadVec3(p.Slice(off + 4, 12));

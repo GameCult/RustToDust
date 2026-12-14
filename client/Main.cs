@@ -718,6 +718,7 @@ public partial class Main : Node3D
             UpdateCamera(1f, 1f);
             if (_mapKind == ArenaMapKind.Sion)
             {
+                _atmosphere.SyncSkyVisibility(session.ViewState);
                 _worldCity.Sync(session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(session.ViewState, 0f);
                 _streets.Sync(session.ViewState, _terrain, _camera.GlobalPosition);
@@ -1533,6 +1534,7 @@ public partial class Main : Node3D
     private void EnterMainMenuBackdrop()
     {
         DisposeSessionAndDirectory();
+        _audio?.ResetForSession(null);
         Failure = null;
         _hud.SetNetworkError(null);
         _menuBackdropAtmoApplied = false;
@@ -1613,6 +1615,7 @@ public partial class Main : Node3D
             _atmosphere.ApplyMap(ArenaMapKind.Sion);
             WeatherMode menuMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
             _atmosphere.SnapWeather(ResolveEffectiveWeather(menuMode, ArenaMapKind.Sion, hasEnvWeather));
+            _atmosphere.RebuildSkyVisibility(ArenaMapKind.Sion, _menuSionTerrain, _menuSionData.CityCatalog, null, null);
             _menuBackdropAtmoApplied = true;
         }
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
@@ -2039,6 +2042,7 @@ public partial class Main : Node3D
         _camera.Far = _mapKind == ArenaMapKind.Sion ? 42000f : 22000f;
         _atmosphere.ApplyMap(_mapKind);
         _atmosphere.SnapWeather(state.Weather);
+        _atmosphere.RebuildSkyVisibility(_mapKind, state.Terrain, state.SionMap?.CityCatalog, state.SionCity, state.ArenaCoverBoxes);
         _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
         _precip.ResetShelterMask();
 
@@ -3066,6 +3070,7 @@ public partial class Main : Node3D
                 _atmosphere.NightFactor);
             if (_mapKind == ArenaMapKind.Sion)
             {
+                _atmosphere.SyncSkyVisibility(_session.ViewState);
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(_session.ViewState, 0f);
@@ -3128,6 +3133,7 @@ public partial class Main : Node3D
                 _atmosphere.NightFactor);
             if (_mapKind == ArenaMapKind.Sion)
             {
+                _atmosphere.SyncSkyVisibility(_session.ViewState);
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(_session.ViewState, (float)delta);
@@ -3213,6 +3219,7 @@ public partial class Main : Node3D
             _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
             if (_mapKind == ArenaMapKind.Sion)
             {
+                _atmosphere.SyncSkyVisibility(_session.ViewState);
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(_session.ViewState, (float)delta);
@@ -3508,7 +3515,7 @@ public partial class Main : Node3D
         GD.Print($"TimePhysicsProcessMs: avg={Avg(_perfTimePhysicsProcess):F2}");
         GD.Print($"UpdateCameraMs/frame: avg={_perfCamMsSum / _perfFrameMs.Count:F2}");
         int ticks = Math.Max(1, _perfPhysicsTicks);
-        GD.Print($"StepBreakdownMs/tick: ring={ArenaSession.PerfRingMs / ticks:F2} ai={ArenaSession.PerfAiMs / ticks:F2} drive={ArenaSession.PerfDriveMs / ticks:F2} world={ArenaSession.PerfWorldMs / ticks:F2} sync={ArenaSession.PerfBodySyncMs / ticks:F2} detect={ArenaSession.PerfDetectMs / ticks:F2} weapons={ArenaSession.PerfWeaponsMs / ticks:F2} drones={ArenaSession.PerfDronesMs / ticks:F2}");
+        GD.Print($"StepBreakdownMs/tick: ring={ArenaSession.PerfRingMs / ticks:F2} nav={ArenaSession.PerfNavMs / ticks:F2} ai={ArenaSession.PerfAiMs / ticks:F2} drive={ArenaSession.PerfDriveMs / ticks:F2} world={ArenaSession.PerfWorldMs / ticks:F2} sync={ArenaSession.PerfBodySyncMs / ticks:F2} detect={ArenaSession.PerfDetectMs / ticks:F2} weapons={ArenaSession.PerfWeaponsMs / ticks:F2} drones={ArenaSession.PerfDronesMs / ticks:F2}");
         GD.Print($"CombatProbes: syncDamageHeatMsTotal={VehicleVisualInstance.PerfDamageHeatMs:F2} matDups={VehicleVisualInstance.PerfMaterialDupCount} bakeTileMsTotal={TerrainRenderer.PerfBakeTileMs:F2} bakeTileCalls={TerrainRenderer.PerfBakeTileCalls} debrisActive={_arena.Debris.ActiveCount} gpuSparksEmitted={_arena.GpuSparks.TotalEmittedCount} volEmitters={_arena.Volumetrics.ActiveEmitterCount} volImpulses={_arena.Volumetrics.ActiveImpulseCount} flashLightsPeak={_arena.Particles.PeakFlashLightCount} tracers={_session?.ViewState.Tracers.Count ?? 0}");
         if (_atmosphere.GroundCoverEffect is { } gcFx)
         {
@@ -3925,20 +3932,35 @@ public partial class Main : Node3D
         {
             _dropReticleMesh.Visible = false;
             Vector3 pivot = new(_killShotCam.AnchorPos.X, _killShotCam.AnchorPos.Y, _killShotCam.AnchorPos.Z);
-            float az = _killShotCam.OrbitAzimuthRad;
-            float pitch = _killShotCam.OrbitPitchRad;
-            float cosP = MathF.Cos(pitch);
-            float sinP = MathF.Sin(pitch);
-            Vector3 initialLookDir = new Vector3(MathF.Sin(az) * cosP, -sinP, MathF.Cos(az) * cosP).Normalized();
-            Vector3 backDir = -initialLookDir;
+            Vector3 aimTarget;
+            Vector3 fallbackLookDir;
 
-            float safeBackDist = _killShotCam.OrbitDistanceMeters;
-            if (CastStaticCameraRay(pivot, backDir, safeBackDist, out float backHitDist))
+            if (_killShotCam.IsUsingDroneFeed)
             {
-                safeBackDist = MathF.Min(safeBackDist, SafeCameraPullbackDist(backHitDist));
+                camPos = new Vector3(_killShotCam.ActiveCamPos.X, _killShotCam.ActiveCamPos.Y, _killShotCam.ActiveCamPos.Z);
+                aimTarget = new Vector3(_killShotCam.ActiveLookTarget.X, _killShotCam.ActiveLookTarget.Y, _killShotCam.ActiveLookTarget.Z);
+                Vector3 toPivot = pivot - camPos;
+                fallbackLookDir = toPivot.LengthSquared() > 1e-4f ? toPivot.Normalized() : camFwdHoriz;
+            }
+            else
+            {
+                float az = _killShotCam.OrbitAzimuthRad;
+                float pitch = _killShotCam.OrbitPitchRad;
+                float cosP = MathF.Cos(pitch);
+                float sinP = MathF.Sin(pitch);
+                fallbackLookDir = new Vector3(MathF.Sin(az) * cosP, -sinP, MathF.Cos(az) * cosP).Normalized();
+                Vector3 backDir = -fallbackLookDir;
+
+                float safeBackDist = _killShotCam.OrbitDistanceMeters;
+                if (CastStaticCameraRay(pivot, backDir, safeBackDist, out float backHitDist))
+                {
+                    safeBackDist = MathF.Min(safeBackDist, SafeCameraPullbackDist(backHitDist));
+                }
+
+                camPos = pivot + backDir * safeBackDist;
+                aimTarget = pivot + Vector3.Up * 0.65f;
             }
 
-            camPos = pivot + backDir * safeBackDist;
             float minTerrainY = Session.ViewState.Terrain.SampleHeight(camPos.X, camPos.Z) + 1.2f;
             if (camPos.Y < minTerrainY)
             {
@@ -3956,12 +3978,11 @@ public partial class Main : Node3D
                 }
             }
 
-            Vector3 aimTarget = pivot + Vector3.Up * 0.65f;
             Vector3 toTarget = aimTarget - camPos;
             float horizSq = toTarget.X * toTarget.X + toTarget.Z * toTarget.Z;
             lookDir = (horizSq > 0.04f && toTarget.LengthSquared() > 1e-4f)
                 ? toTarget.Normalized()
-                : initialLookDir;
+                : fallbackLookDir;
             Vector3 rightCandidate = lookDir.Cross(Vector3.Up);
             if (rightCandidate.LengthSquared() > 1e-4f)
             {
@@ -4062,10 +4083,12 @@ public partial class Main : Node3D
         _baseLookDir = lookDir;
         _hasBaseCamPose = true;
 
-        float targetFov = Math.Clamp(
-            CameraJuiceState.BaseFovDeg + _camJuice.FovOffsetDeg + _killShotCam.FovOffsetDeg,
-            42f,
-            95f);
+        float targetFov = _killShotCam.IsActive && _killShotCam.IsUsingDroneFeed
+            ? Math.Clamp(_killShotCam.ActiveFovDeg, 42f, 95f)
+            : Math.Clamp(
+                CameraJuiceState.BaseFovDeg + _camJuice.FovOffsetDeg + _killShotCam.FovOffsetDeg,
+                42f,
+                95f);
         if (MathF.Abs(_camera.Fov - targetFov) > 0.005f)
         {
             _camera.Fov = targetFov;
