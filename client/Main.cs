@@ -96,6 +96,11 @@ public partial class Main : Node3D
     private float _cameraZoom = 1.0f;
     private FollowCameraRigState _camRigState;
     private ContenderLifecycle _prevLocalLifecycle = ContenderLifecycle.Active;
+    private float _pausedRenderAlpha = 1f;
+    internal bool IsSoloSimulationPaused =>
+        _session is LocalArenaSession &&
+        (_screenMode == ClientScreenMode.PauseOverlay ||
+         (_screenMode == ClientScreenMode.Settings && _settingsReturnMode == ClientScreenMode.PauseOverlay));
     private MeshInstance3D _dropReticleMesh = null!;
     private Vector3 _baseCamPos;
     private Vector3 _baseLookDir = Vector3.Forward;
@@ -189,6 +194,10 @@ public partial class Main : Node3D
     public string? Failure { get; private set; }
     public int Seed => _seed;
     public float CameraYaw => _cameraYaw;
+    internal float CameraPitch => _cameraPitch;
+    internal float OrbitalPodCamBlend => _camRigState.OrbitalPodCamBlend;
+    internal float ElapsedSeconds => _elapsedSeconds;
+    internal bool IsDropReticleVisible => _dropReticleMesh?.Visible ?? false;
     internal Vector3 BaseCameraPosition => _baseCamPos;
     internal Vector3 BaseCameraLookDir => _baseLookDir;
     internal (float AimX, float AimY, float AimZ) ProbeCenterScreenAim() => ComputeCenterScreenAim();
@@ -1746,23 +1755,40 @@ public partial class Main : Node3D
                 _settingsOverlay.SetSettingsVisible(true);
                 break;
         }
+        SyncPausePresentationState();
         SyncMouseMode();
     }
 
-    private string BuildPauseContextLine()
+    private void SyncPausePresentationState()
+    {
+        bool paused = IsSoloSimulationPaused;
+        _hud?.SetSimulationPaused(paused);
+        _audio?.SetWorldPaused(paused);
+        double particleSpeed = paused ? 0.0 : 1.0;
+        if (_arena?.GpuSparks?.ParticlesNode is { } sparkParticles)
+        {
+            sparkParticles.SpeedScale = particleSpeed;
+        }
+        if (_precip?.ParticlesNode is { } precipParticles)
+        {
+            precipParticles.SpeedScale = particleSpeed;
+        }
+    }
+
+    internal string BuildPauseContextLine()
     {
         string mapLabel = _mapKind == ArenaMapKind.Sion ? "SION 3KM" : "DESERT RING";
         if (_session is null) return mapLabel;
         var net = _session.ConnectionStatus;
         return net.Mode switch
         {
-            NetworkMode.ListenHost => $"{mapLabel}  •  {net.StateLabel}",
-            NetworkMode.RemoteClient => $"{mapLabel}  •  {net.StateLabel}",
-            _ => $"SOLO  •  {mapLabel}  •  SEED {_seed}"
+            NetworkMode.ListenHost => $"{mapLabel}  •  {net.StateLabel}  •  MATCH LIVE",
+            NetworkMode.RemoteClient => $"{mapLabel}  •  {net.StateLabel}  •  MATCH LIVE",
+            _ => $"SOLO (SIM PAUSED)  •  {mapLabel}  •  SEED {_seed}"
         };
     }
 
-    private void StartListenHostSession(
+    internal void StartListenHostSession(
         string hostArg,
         string callsign,
         ArenaMapKind mapKind,
@@ -1997,6 +2023,38 @@ public partial class Main : Node3D
         StartRemoteSession(endpointText, callsign, fromBrowser: false);
     }
 
+    private void SyncLocalDropOrMatchResetTransition(ContenderState local, bool forceFullReset)
+    {
+        bool enteringDeploying = local.Lifecycle == ContenderLifecycle.Deploying &&
+                                 _prevLocalLifecycle != ContenderLifecycle.Deploying;
+        if (!forceFullReset && !enteringDeploying)
+        {
+            _prevLocalLifecycle = local.Lifecycle;
+            return;
+        }
+
+        _cameraYaw = local.Yaw;
+        _prevLocalLifecycle = local.Lifecycle;
+        if (local.IsInDropPod)
+        {
+            _cameraPitch = Mathf.DegToRad(34f);
+            _camRigState.Reset(_cameraPitch, initialPodBlend: 1.0f);
+        }
+        else
+        {
+            _cameraPitch = _mapKind == ArenaMapKind.Sion ? Mathf.DegToRad(5f) : Mathf.DegToRad(12f);
+            _camRigState.Reset(_cameraPitch, initialPodBlend: 0f);
+        }
+        _cameraZoom = 1.0f;
+        _hasBaseCamPose = false;
+        _hasLastNormalAim = false;
+        _camJuice.Reset();
+        _killShotCam.Reset();
+        Engine.TimeScale = 1.0;
+        _audio?.SetTimeScale(1.0f);
+        _hud?.SetKillCamActive(false);
+    }
+
     private void BindSessionPresentation(bool resetCamera)
     {
         if (_session is null) return;
@@ -2008,25 +2066,7 @@ public partial class Main : Node3D
 
         if (resetCamera)
         {
-            var p = _session.LocalContender;
-            _cameraYaw = p.Yaw;
-            _prevLocalLifecycle = p.Lifecycle;
-            if (p.IsInDropPod)
-            {
-                _cameraPitch = Mathf.DegToRad(34f);
-                _camRigState.Reset(_cameraPitch, initialPodBlend: 1.0f);
-            }
-            else
-            {
-                _cameraPitch = _mapKind == ArenaMapKind.Sion ? Mathf.DegToRad(5f) : Mathf.DegToRad(12f);
-                _camRigState.Reset(_cameraPitch, initialPodBlend: 0f);
-            }
-            _cameraZoom = 1.0f;
-            _hasBaseCamPose = false;
-            _hasLastNormalAim = false;
-            _camJuice.Reset();
-            _killShotCam.Reset();
-            Engine.TimeScale = 1.0;
+            SyncLocalDropOrMatchResetTransition(_session.LocalContender, forceFullReset: true);
             _footsteps.Clear();
             _frameEvents.Clear();
             _frameFootsteps.Clear();
@@ -2037,6 +2077,7 @@ public partial class Main : Node3D
         {
             _audio.ResetForSession(_session);
         }
+        SyncPausePresentationState();
 
         _camera.Near = 0.55f;
         _camera.Far = _mapKind == ArenaMapKind.Sion ? 42000f : 22000f;
@@ -2048,6 +2089,23 @@ public partial class Main : Node3D
 
         bool inLobby = _screenMode == ClientScreenMode.Lobby || state.Phase == MatchPhase.Lobby;
 
+        if (!inLobby)
+        {
+            if (_showcaseConfigured)
+            {
+                _camera.GlobalPosition = _showcaseCamPos;
+                _camera.LookAt(_showcaseLookPt, Vector3.Up);
+            }
+            else
+            {
+                UpdateCamera(1f, 1f);
+            }
+        }
+        else
+        {
+            UpdateLobbyOrMenuOrbitCamera(_mapKind, state.Terrain);
+        }
+
         _terrain.Visible = true;
         _terrain.InvalidateAll();
         _terrain.UpdateTileLod(_camera.GlobalPosition);
@@ -2056,26 +2114,12 @@ public partial class Main : Node3D
         if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
         {
             _worldCity.Visible = true;
-        _fortressBreach.ClearVisuals();
+            _fortressBreach.ClearVisuals();
             _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
             if (!inLobby)
             {
                 _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
-                if (_showcaseConfigured)
-                {
-                    _camera.GlobalPosition = _showcaseCamPos;
-                    _camera.LookAt(_showcaseLookPt, Vector3.Up);
-                }
-                else
-                {
-                    UpdateCamera(1f, 1f);
-                }
             }
-            else
-            {
-                UpdateLobbyOrMenuOrbitCamera(_mapKind, state.Terrain);
-            }
-            _terrain.UpdateTileLod(_camera.GlobalPosition);
             if (_showcaseConfigured)
             {
                 _worldCity.FlushPendingTilesSync(state, _camera.GlobalPosition);
@@ -2102,13 +2146,7 @@ public partial class Main : Node3D
             if (!inLobby)
             {
                 _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
-                UpdateCamera(1f, 1f);
             }
-            else
-            {
-                UpdateLobbyOrMenuOrbitCamera(_mapKind, state.Terrain);
-            }
-            _terrain.UpdateTileLod(_camera.GlobalPosition);
             _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
 
@@ -2180,7 +2218,7 @@ public partial class Main : Node3D
         }
     }
 
-    private void OpenSettingsFromCurrentScreen()
+    internal void OpenSettingsFromCurrentScreen()
     {
         if (_screenMode == ClientScreenMode.PauseOverlay || _screenMode == ClientScreenMode.MainMenu)
         {
@@ -2189,7 +2227,7 @@ public partial class Main : Node3D
         SetScreenMode(ClientScreenMode.Settings);
     }
 
-    private void CloseSettings()
+    internal void CloseSettings()
     {
         if (_screenMode == ClientScreenMode.Settings)
         {
@@ -2910,6 +2948,13 @@ public partial class Main : Node3D
             _elapsedSeconds += (float)delta;
             return;
         }
+        if (IsSoloSimulationPaused)
+        {
+            _interactQueued = false;
+            _pendingTargetOp = TargetSelectionOp.None;
+            _pendingExplicitTargetStableId = 0;
+            return;
+        }
 
         _elapsedSeconds += (float)delta;
         PlayerInput input;
@@ -2955,7 +3000,10 @@ public partial class Main : Node3D
         realDt = float.IsFinite(realDt) ? Math.Clamp(realDt, 0f, 0.25f) : 0f;
         _realElapsedSeconds += realDt;
 
-        PollLiveWeatherTelemetry(realDt);
+        if (!IsSoloSimulationPaused)
+        {
+            PollLiveWeatherTelemetry(realDt);
+        }
 
         if (_session is null)
         {
@@ -2992,8 +3040,19 @@ public partial class Main : Node3D
             return;
         }
 
-        float alpha = Math.Clamp((float)Engine.GetPhysicsInterpolationFraction(), 0f, 1f);
-        _session.BeginRenderFrame(delta, alpha);
+        bool soloPaused = IsSoloSimulationPaused;
+        float rawAlpha = Math.Clamp((float)Engine.GetPhysicsInterpolationFraction(), 0f, 1f);
+        if (!soloPaused)
+        {
+            _pausedRenderAlpha = rawAlpha;
+        }
+        float alpha = soloPaused ? _pausedRenderAlpha : rawAlpha;
+        double simDelta = soloPaused ? 0.0 : delta;
+        float simRealDt = soloPaused ? 0f : realDt;
+        if (!soloPaused)
+        {
+            _session.BeginRenderFrame(simDelta, alpha);
+        }
 
         if (_session is ListenHostArenaSession liveHost && _directoryReporter is not null)
         {
@@ -3042,13 +3101,16 @@ public partial class Main : Node3D
         }
         _wasNetConnected = nowConnected;
 
-        if (_session.ViewState.Weather is { } sessionWeather && !_showcaseConfigured)
+        if (!soloPaused)
         {
-            _atmosphere.SetTargetWeather(sessionWeather);
+            if (_session.ViewState.Weather is { } sessionWeather && !_showcaseConfigured)
+            {
+                _atmosphere.SetTargetWeather(sessionWeather);
+            }
+            _atmosphere.UpdateWeather(simRealDt);
+            _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
+            _audio.UpdateWeatherAudio(_atmosphere.CurrentVisualWeather, simRealDt);
         }
-        _atmosphere.UpdateWeather(realDt);
-        _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
-        _audio.UpdateWeatherAudio(_atmosphere.CurrentVisualWeather, realDt);
 
         if (_screenMode == ClientScreenMode.Lobby)
         {
@@ -3107,7 +3169,8 @@ public partial class Main : Node3D
             }
             else
             {
-                UpdateCamera((float)delta, alpha);
+                SyncLocalDropOrMatchResetTransition(_session.LocalContender, forceFullReset: false);
+                UpdateCamera((float)simDelta, alpha);
             }
             long tt0 = Stopwatch.GetTimestamp();
             _terrain.UpdateTileLod(_camera.GlobalPosition);
@@ -3203,8 +3266,9 @@ public partial class Main : Node3D
             }
             else
             {
-                StepKillShotCam(realDt, alpha);
-                UpdateCamera((float)delta, alpha);
+                SyncLocalDropOrMatchResetTransition(_session.LocalContender, forceFullReset: false);
+                StepKillShotCam(simRealDt, alpha);
+                UpdateCamera((float)simDelta, alpha);
             }
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
@@ -3214,15 +3278,23 @@ public partial class Main : Node3D
                 -_camera.GlobalTransform.Basis.Z,
                 _session.ViewState.SionCity,
                 _atmosphere.NightFactor);
-            _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
-            DrainAndFanSimEvents((float)delta, alpha);
-            _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
+            _arena.Sync(_session, _elapsedSeconds, (float)simDelta, alpha);
+            if (!soloPaused)
+            {
+                DrainAndFanSimEvents((float)simDelta, alpha);
+                _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)simDelta, alpha);
+            }
+            else
+            {
+                _frameEvents.Clear();
+                _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, realDt, alpha);
+            }
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _atmosphere.SyncSkyVisibility(_session.ViewState);
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
-                _fortressBreach.Sync(_session.ViewState, (float)delta);
+                _fortressBreach.Sync(_session.ViewState, (float)simDelta);
                 _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                 _props.Sync(_session.ViewState, _camera.GlobalPosition);
@@ -3376,13 +3448,6 @@ public partial class Main : Node3D
             MeasureKillCamRayClearance);
 
         var local = _session.LocalContender;
-        if (local.Lifecycle == ContenderLifecycle.Deploying && _prevLocalLifecycle != ContenderLifecycle.Deploying)
-        {
-            _cameraPitch = Mathf.DegToRad(34f);
-            _camRigState.CameraPitchRad = _cameraPitch;
-            _camRigState.OrbitalPodCamBlend = 1.0f;
-        }
-        _prevLocalLifecycle = local.Lifecycle;
 
         var localPos = new System.Numerics.Vector3(local.X, local.Y, local.Z);
         _camJuice.ConsumeEvents(_frameEvents, _session.LocalContenderId, localPos, _session);

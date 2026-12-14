@@ -632,4 +632,23 @@ public sealed class TerrainQuadtree
         }
         return true;
     }
+
+    public static bool IsSphereInFrustum(
+        ReadOnlySpan<(Vector3 N, float D)> planes,
+        float cx,
+        float cy,
+        float cz,
+        float radius)
+    {
+        float negR = -radius;
+        for (int p = 0; p < 6; p++)
+        {
+            var (n, d) = planes[p];
+            if (n.X * cx + n.Y * cy + n.Z * cz - d < negR)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 }

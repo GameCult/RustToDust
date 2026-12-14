@@ -1066,6 +1066,15 @@ public partial class Hud : CanvasLayer
 
     internal bool SimulateAutoAssignClick() => TryHandleWeaponGroupsClick(_wgAutoRect.GetCenter());
 
+    private bool _simulationPaused;
+
+    public bool IsSimulationPaused => _simulationPaused;
+
+    public void SetSimulationPaused(bool paused)
+    {
+        _simulationPaused = paused;
+    }
+
     public override void _Process(double delta)
     {
         if (!Visible)
@@ -1074,7 +1083,7 @@ public partial class Hud : CanvasLayer
             return;
         }
 
-        float dt = (float)delta;
+        float dt = _simulationPaused ? 0f : (float)delta;
         bool timerAdvanced = AdvanceTimers(dt);
 
         if (_vignetteRect is not null)

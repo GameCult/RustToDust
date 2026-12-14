@@ -1890,6 +1890,17 @@ namespace RustToDust.Net
             {
                 local.Grid.ApplyReplicatedDamage(0, 0, 0f, local.Grid.Temperature[0, 0], 0f, local.Grid.HitSequence + 1);
             }
+            else if (!wasLocalAlive && pkt.LocalAlive && pkt.LocalLifecycle == ContenderLifecycle.Deploying)
+            {
+                local.Grid = Catalog.CreateStarterBuggy();
+                if (pkt.LocalCoreHp > 0f)
+                {
+                    local.Grid.ApplyReplicatedCoreHp(pkt.LocalCoreHp);
+                }
+                local.LoadoutVersion++;
+                local.DamageVersion++;
+                _contenderWalkerTimelines.Remove(local.Id);
+            }
             else if (pkt.LocalAlive && local.Grid.CoreHp <= 0f)
             {
                 local.Grid.ApplyReplicatedDamage(0, 0, local.Grid.Armor[0, 0], local.Grid.Temperature[0, 0], pkt.LocalCoreHp, local.Grid.HitSequence);
@@ -1992,6 +2003,7 @@ namespace RustToDust.Net
                         pkt.LocalPos.X, podY, pkt.LocalPos.Z,
                         pkt.LocalVel.X, pkt.LocalVel.Y, pkt.LocalVel.Z,
                         qPod, yawPod, pkt.LocalPodPhase, agl);
+                    localPod.Chassis = local.Grid.Spec;
                 }
                 else
                 {
@@ -2008,6 +2020,7 @@ namespace RustToDust.Net
                     localPod.Yaw = yawPod;
                     localPod.Phase = pkt.LocalPodPhase;
                     localPod.LastAgl = agl;
+                    localPod.Chassis = local.Grid.Spec;
                 }
 
                 if (_unackedInputs.Count > 0)
@@ -2665,6 +2678,10 @@ namespace RustToDust.Net
                             {
                                 _contenderWalkerTimelines.Remove(cl.ContenderId);
                             }
+                            if (FindActivePodForContender(cl.ContenderId) is { } activeContenderPod)
+                            {
+                                activeContenderPod.Chassis = _viewState.Contenders[cl.ContenderId].Grid.Spec;
+                            }
                             if (cl.ContenderId == _localContenderId)
                             {
                                 var l = LocalContender;
@@ -3156,18 +3173,45 @@ namespace RustToDust.Net
             if (podKind == OrbitalPodKind.Contender &&
                 (kind == DropPodEventKind.PodLaunched || kind == DropPodEventKind.PodRetroBurnStart))
             {
-                OrbitalPod? existingContenderPod = FindActivePodById(dpe.PodId)
-                    ?? (dpe.ContenderId >= 0 ? FindActivePodForContender(dpe.ContenderId) : null);
-                if (existingContenderPod is not null)
+                OrbitalPod? existingContenderPod = (dpe.ContenderId >= 0 ? FindActivePodForContender(dpe.ContenderId) : null)
+                    ?? FindActivePodById(dpe.PodId);
+                if (existingContenderPod is not null && existingContenderPod.PodKind == OrbitalPodKind.Contender)
                 {
+                    int prevPodId = existingContenderPod.PodId;
+                    bool adoptingSynthetic = prevPodId < 0;
+                    bool waveChanged = existingContenderPod.WaveIndex != dpe.WaveIndex;
                     existingContenderPod.PodId = dpe.PodId;
+                    existingContenderPod.WaveIndex = dpe.WaveIndex;
+                    existingContenderPod.MapKind = _viewState.MapKind;
+                    if (dpe.ChassisId is not null && Catalog.ChassisById.TryGetValue(dpe.ChassisId, out var csAdopted))
+                    {
+                        existingContenderPod.Chassis = csAdopted;
+                    }
                     if (dpe.ContenderId >= 0 && dpe.ContenderId < _viewState.Contenders.Count)
                     {
-                        _viewState.Contenders[dpe.ContenderId].ActivePodId = dpe.PodId;
+                        var c = _viewState.Contenders[dpe.ContenderId];
+                        c.ActivePodId = dpe.PodId;
+                        existingContenderPod.AllowFlatRoofLanding = c.IsHuman && _viewState.MapKind == ArenaMapKind.Sion;
                     }
                     if (kind == DropPodEventKind.PodRetroBurnStart)
                     {
                         existingContenderPod.Phase = OrbitalPodPhase.RetroBurn;
+                    }
+                    if (adoptingSynthetic || waveChanged)
+                    {
+                        _podErrPos.Remove(prevPodId);
+                        _podErrRot.Remove(prevPodId);
+                        _podErrPos.Remove(dpe.PodId);
+                        _podErrRot.Remove(dpe.PodId);
+                        if (waveChanged && kind == DropPodEventKind.PodLaunched)
+                        {
+                            existingContenderPod.SnapPreviousPose();
+                        }
+                        if (dpe.ContenderId == _localContenderId)
+                        {
+                            _predErrorPos = Vector3.Zero;
+                            _predErrorRot = Quaternion.Identity;
+                        }
                     }
                     return;
                 }

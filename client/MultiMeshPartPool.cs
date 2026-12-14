@@ -175,7 +175,7 @@ public partial class MultiMeshPartPool : Node3D
 
     private readonly Dictionary<ulong, PoolBucket> _buckets = new();
     private readonly List<PoolBucket> _bucketList = new();
-    private readonly Plane[] _frustumPlanes = new Plane[6];
+    private readonly (System.Numerics.Vector3 N, float D)[] _frustumPlanes = new (System.Numerics.Vector3, float)[6];
     private ShaderMaterial _sharedMat = null!;
     private bool _hasFrustum;
     private Vector3 _camPos;
@@ -183,6 +183,11 @@ public partial class MultiMeshPartPool : Node3D
     public int BucketCount => _bucketList.Count;
     public int ActiveBucketCount { get; private set; }
     public int TotalSubmittedInstances { get; private set; }
+
+    internal int GetVisibleInstanceCount(ArrayMesh? mesh) =>
+        mesh is not null && _buckets.TryGetValue(mesh.GetInstanceId(), out PoolBucket? b) && b.Node.Visible
+            ? b.MultiMesh.VisibleInstanceCount
+            : 0;
 
     public override void _Ready()
     {
@@ -213,19 +218,29 @@ public partial class MultiMeshPartPool : Node3D
             _bucketList[i].Pending.Clear();
         }
 
-        if (cam is not null && cam.IsInsideTree())
+        if (cam is not null && cam.IsInsideTree() && cam.Projection == Camera3D.ProjectionType.Perspective)
         {
             _camPos = cam.GlobalPosition;
-            var planes = cam.GetFrustum();
-            if (planes.Count >= 6)
-            {
-                for (int i = 0; i < 6; i++)
-                {
-                    _frustumPlanes[i] = planes[i];
-                }
-                _hasFrustum = true;
-                return;
-            }
+            var xf = cam.GlobalTransform;
+            var basis = xf.Basis;
+            var origin = xf.Origin;
+            var vp = cam.GetViewport();
+            var vpSize = vp is not null ? vp.GetVisibleRect().Size : Vector2.Zero;
+            float aspect = (vpSize.X > 1f && vpSize.Y > 1f) ? (vpSize.X / vpSize.Y) : (16f / 9f);
+            float farDist = MathF.Max(cam.Far, 4000f);
+            _hasFrustum = TerrainQuadtree.BuildAnalyticFrustumPlanes(
+                new System.Numerics.Vector3(origin.X, origin.Y, origin.Z),
+                new System.Numerics.Vector3(basis.X.X, basis.X.Y, basis.X.Z),
+                new System.Numerics.Vector3(basis.Y.X, basis.Y.Y, basis.Y.Z),
+                new System.Numerics.Vector3(-basis.Z.X, -basis.Z.Y, -basis.Z.Z),
+                cam.Fov,
+                cam.KeepAspect == Camera3D.KeepAspectEnum.Width,
+                aspect,
+                cam.Near,
+                farDist,
+                _frustumPlanes,
+                marginScale: 1.03f);
+            return;
         }
         _hasFrustum = false;
     }
@@ -382,16 +397,6 @@ public partial class MultiMeshPartPool : Node3D
         return created;
     }
 
-    private bool IsSphereInFrustum(Vector3 center, float radius)
-    {
-        float margin = radius + 1.5f;
-        for (int i = 0; i < 6; i++)
-        {
-            if (_frustumPlanes[i].DistanceTo(center) > margin)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
+    private bool IsSphereInFrustum(Vector3 center, float radius) =>
+        TerrainQuadtree.IsSphereInFrustum(_frustumPlanes, center.X, center.Y, center.Z, radius + 1.5f);
 }

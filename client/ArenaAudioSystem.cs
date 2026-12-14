@@ -144,6 +144,7 @@ public partial class ArenaAudioSystem : Node3D
 
     public bool IsWeatherWindActive { get; private set; }
     public bool IsWeatherRainActive { get; private set; }
+    public bool IsWorldPaused { get; private set; }
     public float CurrentWeatherWindDb => _weatherWindDb;
     public float CurrentWeatherRainDb => _weatherRainDb;
 
@@ -294,9 +295,13 @@ public partial class ArenaAudioSystem : Node3D
         EnsureInitialized();
         for (int i = 0; i < _loopSlots.Length; i++)
         {
-            if (!_isDummyAudio && _loopSlots[i].Player.Playing)
+            if (!_isDummyAudio)
             {
-                _loopSlots[i].Player.Stop();
+                _loopSlots[i].Player.StreamPaused = false;
+                if (_loopSlots[i].Player.Playing)
+                {
+                    _loopSlots[i].Player.Stop();
+                }
             }
             _loopSlots[i].Active = false;
             _loopSlots[i].EntityId = -1;
@@ -304,9 +309,13 @@ public partial class ArenaAudioSystem : Node3D
         }
         for (int i = 0; i < _oneShotSlots.Length; i++)
         {
-            if (!_isDummyAudio && _oneShotSlots[i].Player.Playing)
+            if (!_isDummyAudio)
             {
-                _oneShotSlots[i].Player.Stop();
+                _oneShotSlots[i].Player.StreamPaused = false;
+                if (_oneShotSlots[i].Player.Playing)
+                {
+                    _oneShotSlots[i].Player.Stop();
+                }
             }
             _oneShotSlots[i].Active = false;
             _oneShotSlots[i].Priority = 0;
@@ -325,14 +334,20 @@ public partial class ArenaAudioSystem : Node3D
             _uiSlots[i].RemainingSec = 0f;
             _uiSlots[i].ClipKey = string.Empty;
         }
-        if (!_isDummyAudio && _weatherWindPlayer.Playing)
+        if (!_isDummyAudio)
         {
-            _weatherWindPlayer.Stop();
+            _weatherWindPlayer.StreamPaused = false;
+            if (_weatherWindPlayer.Playing)
+            {
+                _weatherWindPlayer.Stop();
+            }
+            _weatherRainPlayer.StreamPaused = false;
+            if (_weatherRainPlayer.Playing)
+            {
+                _weatherRainPlayer.Stop();
+            }
         }
-        if (!_isDummyAudio && _weatherRainPlayer.Playing)
-        {
-            _weatherRainPlayer.Stop();
-        }
+        IsWorldPaused = false;
         _weatherWindDb = -60f;
         _weatherRainDb = -60f;
         IsWeatherWindActive = false;
@@ -388,9 +403,36 @@ public partial class ArenaAudioSystem : Node3D
         }
     }
 
+    public void SetWorldPaused(bool paused)
+    {
+        EnsureInitialized();
+        if (IsWorldPaused == paused)
+        {
+            return;
+        }
+        IsWorldPaused = paused;
+        if (!_isDummyAudio)
+        {
+            for (int i = 0; i < _loopSlots.Length; i++)
+            {
+                _loopSlots[i].Player.StreamPaused = paused;
+            }
+            for (int i = 0; i < _oneShotSlots.Length; i++)
+            {
+                _oneShotSlots[i].Player.StreamPaused = paused;
+            }
+            _weatherWindPlayer.StreamPaused = paused;
+            _weatherRainPlayer.StreamPaused = paused;
+        }
+    }
+
     public void UpdateWeatherAudio(WeatherState? weather, float dt)
     {
         EnsureInitialized();
+        if (IsWorldPaused)
+        {
+            return;
+        }
         float clampedDt = float.IsFinite(dt) ? Math.Clamp(dt, 0f, 0.25f) : 0f;
         float alpha = clampedDt > 0f ? (1f - MathF.Exp(-clampedDt / 0.65f)) : 1f;
 
@@ -559,6 +601,12 @@ public partial class ArenaAudioSystem : Node3D
         EnsureInitialized();
 
         float stepDt = MathF.Max(0f, dt);
+        if (IsWorldPaused)
+        {
+            AdvanceUiVoices(stepDt);
+            return;
+        }
+
         _audioTime += stepDt;
         AdvanceVoices(stepDt);
 
@@ -1534,6 +1582,16 @@ public partial class ArenaAudioSystem : Node3D
                 slot.Priority = 0;
                 slot.RemainingSec = 0f;
             }
+        }
+
+        AdvanceUiVoices(dt);
+    }
+
+    private void AdvanceUiVoices(float dt)
+    {
+        if (dt <= 0f)
+        {
+            return;
         }
 
         for (int i = 0; i < _uiSlots.Length; i++)

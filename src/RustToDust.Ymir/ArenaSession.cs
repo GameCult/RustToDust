@@ -1604,7 +1604,8 @@ namespace RustToDust.Ymir
             {
                 var pod = state.OrbitalDrop.ActivePods[i];
                 float podAlt = pod.Y - terrain.SampleHeight(pod.X, pod.Z);
-                if (podAlt <= 220f)
+                float prefetchAlt = pod.PodKind == OrbitalPodKind.Contender ? 400f : 220f;
+                if (podAlt <= prefetchAlt)
                 {
                     if (podAlt <= 80f)
                     {
@@ -1643,7 +1644,8 @@ namespace RustToDust.Ymir
             for (int i = 0; i < state.OrbitalDrop.ActivePods.Count; i++)
             {
                 var pod = state.OrbitalDrop.ActivePods[i];
-                if (pod.Y - terrain.SampleHeight(pod.X, pod.Z) <= 220f)
+                float prefetchAlt = pod.PodKind == OrbitalPodKind.Contender ? 400f : 220f;
+                if (pod.Y - terrain.SampleHeight(pod.X, pod.Z) <= prefetchAlt)
                 {
                     Box3DPhysicsTileSync.MarkTileRegion(terrain, streetNeeded, pod.X, pod.Z, halfTileRadius: 0);
                 }
@@ -1661,6 +1663,28 @@ namespace RustToDust.Ymir
                     dst[count++] = (c.X, c.Z);
                 }
             }
+            for (int i = 0; i < state.OrbitalDrop.ActivePods.Count && count < dst.Length; i++)
+            {
+                var pod = state.OrbitalDrop.ActivePods[i];
+                if (pod.PodKind == OrbitalPodKind.Contender &&
+                    pod.ContenderId >= 0 &&
+                    pod.ContenderId < state.Contenders.Count &&
+                    state.Contenders[pod.ContenderId].IsHuman)
+                {
+                    dst[count++] = (pod.X, pod.Z);
+                }
+            }
+            for (int i = 0; i < state.OrbitalDrop.ActivePods.Count && count < dst.Length; i++)
+            {
+                var pod = state.OrbitalDrop.ActivePods[i];
+                if (pod.PodKind == OrbitalPodKind.Contender &&
+                    (pod.ContenderId < 0 ||
+                     pod.ContenderId >= state.Contenders.Count ||
+                     !state.Contenders[pod.ContenderId].IsHuman))
+                {
+                    dst[count++] = (pod.X, pod.Z);
+                }
+            }
             for (int i = 0; i < state.Contenders.Count && count < dst.Length; i++)
             {
                 var c = state.Contenders[i];
@@ -1676,7 +1700,10 @@ namespace RustToDust.Ymir
             for (int i = 0; i < state.OrbitalDrop.ActivePods.Count && count < dst.Length; i++)
             {
                 var pod = state.OrbitalDrop.ActivePods[i];
-                dst[count++] = (pod.X, pod.Z);
+                if (pod.PodKind != OrbitalPodKind.Contender)
+                {
+                    dst[count++] = (pod.X, pod.Z);
+                }
             }
             return count;
         }

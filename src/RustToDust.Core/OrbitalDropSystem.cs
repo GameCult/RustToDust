@@ -1674,7 +1674,15 @@ namespace RustToDust.Core
                 return existing;
             }
 
-            int podId = _nextPodId++;
+            // Negative provisional PodId (-1 - contenderId) never collides with server-assigned positive PodIds
+            int podId = -1 - Math.Max(0, contenderId);
+            bool allowFlatRoof = contenderId >= 0 &&
+                                 contenderId < _state.Contenders.Count &&
+                                 _state.Contenders[contenderId].IsHuman &&
+                                 _state.MapKind == ArenaMapKind.Sion;
+            ChassisSpec? chassis = contenderId >= 0 && contenderId < _state.Contenders.Count
+                ? _state.Contenders[contenderId].Grid.Spec
+                : null;
             var pod = new OrbitalPod
             {
                 PodId = podId,
@@ -1683,7 +1691,8 @@ namespace RustToDust.Core
                 Phase = phase,
                 WaveIndex = _currentWaveIndex,
                 ContenderId = contenderId,
-                AllowFlatRoofLanding = false,
+                Chassis = chassis,
+                AllowFlatRoofLanding = allowFlatRoof,
                 TargetX = x,
                 TargetZ = z,
                 X = x,
@@ -1849,18 +1858,16 @@ namespace RustToDust.Core
                     }
                     var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
 
-                    var existing = FindPodById(ev.PodId);
-                    if (existing is null && podKind == OrbitalPodKind.Contender && ev.ContenderId >= 0)
+                    OrbitalPod? existing = (podKind == OrbitalPodKind.Contender && ev.ContenderId >= 0)
+                        ? FindContenderPod(ev.ContenderId)
+                        : FindPodById(ev.PodId);
+                    if (existing is not null && podKind == OrbitalPodKind.Contender)
                     {
-                        existing = FindContenderPod(ev.ContenderId);
-                        if (existing is not null)
+                        existing.PodId = ev.PodId;
+                        if (ev.PodId >= _nextPodId) _nextPodId = ev.PodId + 1;
+                        if (ev.ContenderId >= 0 && ev.ContenderId < _state.Contenders.Count)
                         {
-                            existing.PodId = ev.PodId;
-                            if (ev.PodId >= _nextPodId) _nextPodId = ev.PodId + 1;
-                            if (ev.ContenderId < _state.Contenders.Count)
-                            {
-                                _state.Contenders[ev.ContenderId].ActivePodId = ev.PodId;
-                            }
+                            _state.Contenders[ev.ContenderId].ActivePodId = ev.PodId;
                         }
                     }
                     if (existing is null)
@@ -1901,6 +1908,12 @@ namespace RustToDust.Core
                     else
                     {
                         existing.MapKind = _state.MapKind;
+                        existing.WaveIndex = ev.WaveIndex;
+                        existing.AllowFlatRoofLanding = allowFlatRoof;
+                        if (ev.ChassisId is not null && Catalog.ChassisById.TryGetValue(ev.ChassisId, out var csExisting))
+                        {
+                            existing.Chassis = csExisting;
+                        }
                         existing.X = ev.X;
                         existing.Y = ev.Y;
                         existing.Z = ev.Z;
@@ -1913,18 +1926,24 @@ namespace RustToDust.Core
                 }
                 case DropPodEventKind.PodRetroBurnStart:
                 {
-                    var pod = FindPodById(ev.PodId);
-                    if (pod is null && (OrbitalPodKind)ev.PodKind == OrbitalPodKind.Contender && ev.ContenderId >= 0)
+                    var podKind = (OrbitalPodKind)ev.PodKind;
+                    OrbitalPod? pod = (podKind == OrbitalPodKind.Contender && ev.ContenderId >= 0)
+                        ? FindContenderPod(ev.ContenderId)
+                        : FindPodById(ev.PodId);
+                    if (pod is not null && podKind == OrbitalPodKind.Contender)
                     {
-                        pod = FindContenderPod(ev.ContenderId);
-                        if (pod is not null)
+                        pod.PodId = ev.PodId;
+                        if (ev.PodId >= _nextPodId) _nextPodId = ev.PodId + 1;
+                        if (ev.ContenderId >= 0 && ev.ContenderId < _state.Contenders.Count)
                         {
-                            pod.PodId = ev.PodId;
-                            if (ev.PodId >= _nextPodId) _nextPodId = ev.PodId + 1;
-                            if (ev.ContenderId < _state.Contenders.Count)
-                            {
-                                _state.Contenders[ev.ContenderId].ActivePodId = ev.PodId;
-                            }
+                            var c = _state.Contenders[ev.ContenderId];
+                            c.ActivePodId = ev.PodId;
+                            pod.AllowFlatRoofLanding = c.IsHuman && _state.MapKind == ArenaMapKind.Sion;
+                        }
+                        pod.WaveIndex = ev.WaveIndex;
+                        if (ev.ChassisId is not null && Catalog.ChassisById.TryGetValue(ev.ChassisId, out var csBurn))
+                        {
+                            pod.Chassis = csBurn;
                         }
                     }
                     if (pod is not null)
@@ -1945,9 +1964,12 @@ namespace RustToDust.Core
                 }
                 case DropPodEventKind.PodTouchdownBlowPetals:
                 {
+                    var podKind = (OrbitalPodKind)ev.PodKind;
                     for (int i = _activePods.Count - 1; i >= 0; i--)
                     {
-                        if (_activePods[i].PodId == ev.PodId)
+                        var p = _activePods[i];
+                        if (p.PodId == ev.PodId ||
+                            (podKind == OrbitalPodKind.Contender && ev.ContenderId >= 0 && p.PodKind == OrbitalPodKind.Contender && p.ContenderId == ev.ContenderId))
                         {
                             _activePods.RemoveAt(i);
                         }

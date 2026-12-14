@@ -320,6 +320,12 @@ public partial class Smoke : Node
 
         _main.SetPhysicsProcess(true);
 
+        if (string.Equals(System.Environment.GetEnvironmentVariable("RTD_SMOKE_ONLY"), "cut36c", StringComparison.OrdinalIgnoreCase))
+        {
+            await VerifyCut36cRespawnDropAndOfflinePauseAsync(isHeadless);
+            return;
+        }
+
         await VerifyHudAndShadersAsync(isHeadless);
         await VerifyCut16aInputAndControlsOverlayAsync(isHeadless);
         await VerifyCut3bVehiclesAndMechanismsAsync();
@@ -347,6 +353,7 @@ public partial class Smoke : Node
         await VerifyCut24b2MultiMeshBulkUploadAsync(isHeadless);
         await VerifyCut28aCosmeticsAsync(isHeadless);
         await VerifyCut30DragDropAndJettisonAsync(isHeadless);
+        await VerifyCut36cRespawnDropAndOfflinePauseAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -5986,6 +5993,154 @@ public partial class Smoke : Node
         Engine.TimeScale = 1.0;
 
         GD.Print($"SMOKE INFO: Cut 15c KillShotCam verified (headless={isHeadless}, minTimeScale={minObservedTimeScale:F3}, restoredTimeScale={Engine.TimeScale:F2})");
+    }
+
+    private async Task VerifyCut36cRespawnDropAndOfflinePauseAsync(bool isHeadless)
+    {
+        var (coreMesh, petalMesh) = _main.Arena.GetDropPodMeshesForTest();
+
+        // 1. Solo In-Match Respawn Drop (WaitingForRespawnWave -> Wave 1 Deploying) Frame-0 camera + pod visibility
+        _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+        _main.SetScriptedInput(new PlayerInput(0f, 0f, 0f, 0f, false, false, false));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var solo = (LocalArenaSession)_main.Session;
+        var local = solo.LocalContender;
+        Check(local.IsGroundedActive, $"Cut36c: expected grounded active before elimination, got {local.Lifecycle}");
+
+        // Force eliminate local player -> WaitingForRespawnWave
+        solo.Inner.ForceEliminateContender(local.Id);
+        for (int i = 0; i < 12 && local.Lifecycle != ContenderLifecycle.WaitingForRespawnWave; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Check(local.Lifecycle == ContenderLifecycle.WaitingForRespawnWave,
+            $"Cut36c: expected WaitingForRespawnWave after ForceEliminateContender, got {local.Lifecycle}");
+
+        // Advance past Wave 1 (85.0s) and catch Frame 0 of Deploying
+        solo.ViewState.Time = 84.95f;
+        for (int i = 0; i < 40 && local.Lifecycle != ContenderLifecycle.Deploying; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+        }
+        Check(local.Lifecycle == ContenderLifecycle.Deploying,
+            $"Cut36c: expected Deploying after Wave 1 trigger, got {local.Lifecycle}");
+
+        // Execute exact Frame 0 of respawn drop presentation
+        _main._Process(1.0 / 60.0);
+        float dropGroundY = solo.ViewState.Terrain.SampleHeight(local.X, local.Z);
+        int coreVis = _main.Arena.PartPool.GetVisibleInstanceCount(coreMesh);
+        int petalVis = _main.Arena.PartPool.GetVisibleInstanceCount(petalMesh);
+        Check(_main.OrbitalPodCamBlend >= 0.99f,
+            $"Cut36c: expected Frame-0 OrbitalPodCamBlend==1.0 on Wave 1 respawn, got {_main.OrbitalPodCamBlend:F3}");
+        Check(MathF.Abs(_main.CameraPitch - Mathf.DegToRad(34f)) < 0.03f,
+            $"Cut36c: expected Frame-0 drop CameraPitch~34deg on Wave 1 respawn, got {Mathf.RadToDeg(_main.CameraPitch):F2}deg");
+        Check(_main.Camera.GlobalPosition.Y > dropGroundY + 200f,
+            $"Cut36c: expected Frame-0 camera at pod altitude (> {dropGroundY + 200f:F1}), got {_main.Camera.GlobalPosition.Y:F1}");
+        Check(_main.IsDropReticleVisible, "Cut36c: expected drop reticle visible on Frame 0 of Wave 1 respawn");
+        Check(coreVis >= 1 && petalVis >= 4,
+            $"Cut36c: expected pod CoreMesh>=1 & PetalMesh>=4 visible on Frame 0 of Wave 1 respawn, got core={coreVis}, petals={petalVis}");
+
+        // 2. Match-2 Reset parity (fresh drop on Reset)
+        _main.Reset(43, ArenaMapKind.Sion, skipInitialDrop: false);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        int m2CoreVis = _main.Arena.PartPool.GetVisibleInstanceCount(coreMesh);
+        int m2PetalVis = _main.Arena.PartPool.GetVisibleInstanceCount(petalMesh);
+        Check(_main.OrbitalPodCamBlend >= 0.99f && m2CoreVis >= 1 && m2PetalVis >= 4 && _main.IsDropReticleVisible,
+            $"Cut36c: Match-2 Reset drop parity failed (blend={_main.OrbitalPodCamBlend:F2}, core={m2CoreVis}, petals={m2PetalVis}, reticle={_main.IsDropReticleVisible})");
+
+        // 3. Offline Solo TACTICAL PAUSE (PauseOverlay + Settings-from-PauseOverlay) vs ListenHost MATCH LIVE
+        _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
+        _main.SetScriptedInput(new PlayerInput(0f, 0f, 0f, 0f, false, false, false));
+        await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        _main.SetScreenMode(ClientScreenMode.PauseOverlay);
+        Check(_main.IsSoloSimulationPaused, "Cut36c: expected IsSoloSimulationPaused=true in Solo PauseOverlay");
+        Check(_main.Hud.IsSimulationPaused, "Cut36c: expected Hud.IsSimulationPaused=true in Solo PauseOverlay");
+        Check(_main.Audio.IsWorldPaused, "Cut36c: expected Audio.IsWorldPaused=true in Solo PauseOverlay");
+        Check(_main.BuildPauseContextLine().Contains("SOLO (SIM PAUSED)", StringComparison.Ordinal),
+            $"Cut36c: expected SOLO (SIM PAUSED) in pause context, got '{_main.BuildPauseContextLine()}'");
+        Check(_main.Precipitation.ParticlesNode.SpeedScale == 0.0,
+            $"Cut36c: expected Precipitation SpeedScale==0 while Solo paused, got {_main.Precipitation.ParticlesNode.SpeedScale}");
+        Check(_main.Arena.GpuSparks.ParticlesNode.SpeedScale == 0.0,
+            $"Cut36c: expected GpuSparks SpeedScale==0 while Solo paused, got {_main.Arena.GpuSparks.ParticlesNode.SpeedScale}");
+
+        // UI audio must remain live while world audio is paused
+        Check(_main.Audio.PlayUi("ui_pickup_module"), "Cut36c: expected PlayUi to succeed while Solo world audio is paused");
+        Check(_main.Audio.ActiveUiVoiceCount > 0, "Cut36c: expected UI voice active while Solo world audio is paused");
+
+        float pausedSimTime = _main.Session.ViewState.Time;
+        float pausedElapsed = _main.ElapsedSeconds;
+
+        for (int i = 0; i < 18; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+
+        // Open Settings from PauseOverlay -> must stay paused
+        _main.OpenSettingsFromCurrentScreen();
+        Check(_main.IsSoloSimulationPaused, "Cut36c: expected IsSoloSimulationPaused=true in Settings-from-PauseOverlay");
+        for (int i = 0; i < 14; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        _main.CloseSettings();
+        Check(_main.ScreenMode == ClientScreenMode.PauseOverlay && _main.IsSoloSimulationPaused,
+            "Cut36c: expected CloseSettings to return to PauseOverlay still paused");
+
+        Check(MathF.Abs(_main.Session.ViewState.Time - pausedSimTime) < 1e-5f,
+            $"Cut36c: Solo ViewState.Time advanced while paused ({pausedSimTime:F4} -> {_main.Session.ViewState.Time:F4})");
+        Check(MathF.Abs(_main.ElapsedSeconds - pausedElapsed) < 1e-5f,
+            $"Cut36c: Solo ElapsedSeconds advanced while paused ({pausedElapsed:F4} -> {_main.ElapsedSeconds:F4})");
+
+        // Resume Solo cleanly
+        _main.SetScreenMode(ClientScreenMode.InMatch);
+        Check(!_main.IsSoloSimulationPaused && !_main.Hud.IsSimulationPaused && !_main.Audio.IsWorldPaused,
+            "Cut36c: expected pause flags cleared on InMatch resume");
+        Check(_main.Precipitation.ParticlesNode.SpeedScale == 1.0 && _main.Arena.GpuSparks.ParticlesNode.SpeedScale == 1.0,
+            "Cut36c: expected particle SpeedScale restored to 1.0 on resume");
+        for (int i = 0; i < 6; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+        }
+        Check(_main.Session.ViewState.Time > pausedSimTime && _main.ElapsedSeconds > pausedElapsed,
+            "Cut36c: expected Solo simulation and clocks to advance after resume");
+
+        // 4. ListenHost PauseOverlay must keep host simulation LIVE
+        _main.StartListenHostSession(
+            hostArg: "127.0.0.1:0",
+            callsign: "SmokeHost",
+            mapKind: ArenaMapKind.Desert,
+            serverName: "SmokeHost",
+            startInLobby: false,
+            listOnPublicDirectory: false,
+            fallbackToLocalOnFailure: false);
+        await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        _main.SetScreenMode(ClientScreenMode.PauseOverlay);
+        Check(!_main.IsSoloSimulationPaused, "Cut36c: ListenHost PauseOverlay must NOT pause simulation");
+        Check(_main.BuildPauseContextLine().Contains("MATCH LIVE", StringComparison.Ordinal),
+            $"Cut36c: expected MATCH LIVE in ListenHost pause context, got '{_main.BuildPauseContextLine()}'");
+        float hostTimeBefore = _main.Session.ViewState.Time;
+        for (int i = 0; i < 10; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Check(_main.Session.ViewState.Time > hostTimeBefore,
+            $"Cut36c: expected ListenHost ViewState.Time to advance in PauseOverlay ({hostTimeBefore:F4} -> {_main.Session.ViewState.Time:F4})");
+
+        // Restore Solo clean state
+        _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
+        _main.SetScreenMode(ClientScreenMode.InMatch);
+        _main.SetScriptedInput(null);
+        GD.Print($"SMOKE INFO: Cut 36c Respawn Drop + Offline Solo Tactical Pause verified (headless={isHeadless}, wave1Core={coreVis}, wave1Petals={petalVis}, m2Core={m2CoreVis})");
     }
 
     private void CheckFinitePositiveLut(string label, Image img, int expectedW, int expectedH)

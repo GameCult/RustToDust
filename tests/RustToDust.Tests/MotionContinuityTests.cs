@@ -1217,5 +1217,88 @@ namespace RustToDust.Tests
             Assert.False(client.IsJoined, "Expected genuine >6000ms silence on active synthetic clock to disconnect.");
             Assert.Equal("Connection timed out", client.ConnectionStatus.LastError);
         }
+
+        [Fact]
+        public void AnalyticFrustum_IsSphereInFrustum_AcceptsTeleportedRespawnPodOnFrame0_AndRigResetMatchesWave0()
+        {
+            const float dropPitchRad = 34f * (MathF.PI / 180f);
+            const float groundPitchRad = 5f * (MathF.PI / 180f);
+            Vector3 podPos = new(180f, 1190f, -210f);
+            const float podRadius = 3.2f;
+
+            // 1. Old ground camera at (0, 110, 0) looking near-horizon along +Z does NOT contain the respawn pod at y=1190
+            Span<(Vector3 N, float D)> groundPlanes = stackalloc (Vector3, float)[6];
+            Assert.True(RustToDust.Client.TerrainQuadtree.BuildAnalyticFrustumPlanes(
+                camPos: new Vector3(0f, 110f, 0f),
+                right: new Vector3(-1f, 0f, 0f),
+                up: Vector3.UnitY,
+                forward: Vector3.UnitZ,
+                fovDeg: 62f,
+                keepWidth: false,
+                aspectWidthOverHeight: 16f / 9f,
+                nearDist: 0.55f,
+                farDist: 42000f,
+                outPlanes: groundPlanes,
+                marginScale: 1.03f));
+            Assert.False(
+                RustToDust.Client.TerrainQuadtree.IsSphereInFrustum(groundPlanes, podPos.X, podPos.Y, podPos.Z, podRadius),
+                "Sanity check: pod at 1080m altitude should be outside the pre-teleport ground frustum");
+
+            // 2. Compare Wave 0 initial drop rig vs Wave 1 respawn rig reset from grounded state
+            var wave0Rig = default(FollowCameraRigState);
+            wave0Rig.Reset(dropPitchRad, initialPodBlend: 1.0f);
+
+            var respawnRig = default(FollowCameraRigState);
+            respawnRig.Reset(groundPitchRad, initialPodBlend: 0.0f);
+            respawnRig.SmoothedShoulderY = 112f;
+            respawnRig.Initialized = true;
+            // Entering Deploying triggers SyncLocalDropOrMatchResetTransition -> Reset(34 deg, 1.0)
+            respawnRig.Reset(dropPitchRad, initialPodBlend: 1.0f);
+
+            var rigInput = new FollowCameraInput(
+                ContenderPos: podPos,
+                IsInDropPod: true,
+                ChassisId: Catalog.Jackal.Id,
+                HalfWidth: Catalog.Jackal.HalfWidth,
+                HalfHeight: Catalog.Jackal.HalfHeight,
+                HalfLength: Catalog.Jackal.HalfLength,
+                CameraYawRad: 0.75f,
+                CameraZoom: 1.0f,
+                TargetActivePitchRad: groundPitchRad,
+                FovDeg: CameraJuiceState.BaseFovDeg,
+                Dt: ArenaSession.FixedDt);
+
+            var wave0Pose = ClientCameraRigMath.ComputeFollowCameraPose(in rigInput, ref wave0Rig);
+            var respawnPose = ClientCameraRigMath.ComputeFollowCameraPose(in rigInput, ref respawnRig);
+
+            Assert.Equal(wave0Pose.Position, respawnPose.Position);
+            Assert.Equal(wave0Pose.LookDir, respawnPose.LookDir);
+            Assert.Equal(1.0f, respawnRig.OrbitalPodCamBlend);
+            Assert.Equal(dropPitchRad, respawnRig.CameraPitchRad, 4);
+
+            // 3. Build analytic frustum synchronously from the teleported Frame-0 respawn camera pose
+            Vector3 fwd = Vector3.Normalize(respawnPose.LookDir);
+            Vector3 right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
+            Vector3 up = Vector3.Normalize(Vector3.Cross(right, fwd));
+
+            Span<(Vector3 N, float D)> respawnPlanes = stackalloc (Vector3, float)[6];
+            Assert.True(RustToDust.Client.TerrainQuadtree.BuildAnalyticFrustumPlanes(
+                camPos: respawnPose.Position,
+                right: right,
+                up: up,
+                forward: fwd,
+                fovDeg: CameraJuiceState.BaseFovDeg,
+                keepWidth: false,
+                aspectWidthOverHeight: 16f / 9f,
+                nearDist: 0.55f,
+                farDist: 42000f,
+                outPlanes: respawnPlanes,
+                marginScale: 1.03f));
+
+            Assert.True(
+                RustToDust.Client.TerrainQuadtree.IsSphereInFrustum(respawnPlanes, podPos.X, podPos.Y, podPos.Z, podRadius),
+                "Expected analytic frustum built from teleported respawn camera to accept drop pod on Frame 0");
+            _output.WriteLine($"[Cut36cAnalyticFrustum] Teleported Frame-0 camPos={respawnPose.Position}, podPos={podPos}, dist={Vector3.Distance(respawnPose.Position, podPos):F2}m -> ACCEPTED.");
+        }
     }
 }

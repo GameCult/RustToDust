@@ -34,7 +34,7 @@ public partial class CameraDroneRenderer : Node3D
     private readonly CameraDroneRenderSample[] _samples = new CameraDroneRenderSample[MaxHullInstances];
     private readonly ConeCandidate[] _coneCandidates = new ConeCandidate[MaxHullInstances];
     private readonly float[] _reentryEmberCooldown = new float[MaxHullInstances];
-    private readonly Plane[] _frustumPlanes = new Plane[6];
+    private readonly (System.Numerics.Vector3 N, float D)[] _frustumPlanes = new (System.Numerics.Vector3, float)[6];
 
     private ArrayMesh _hullMesh = null!;
     private ArrayMesh _coneMesh = null!;
@@ -256,17 +256,27 @@ public partial class CameraDroneRenderer : Node3D
 
         float safeDt = float.IsFinite(dt) && dt > 0f ? Math.Clamp(dt, 0f, 0.1f) : 0f;
         bool hasFrustum = false;
-        if (hasCam && cam is not null && cam.IsInsideTree())
+        if (hasCam && cam is not null && cam.IsInsideTree() && cam.Projection == Camera3D.ProjectionType.Perspective)
         {
-            var planes = cam.GetFrustum();
-            if (planes.Count >= 6)
-            {
-                for (int p = 0; p < 6; p++)
-                {
-                    _frustumPlanes[p] = planes[p];
-                }
-                hasFrustum = true;
-            }
+            var xf = cam.GlobalTransform;
+            var basis = xf.Basis;
+            var origin = xf.Origin;
+            var vp = cam.GetViewport();
+            var vpSize = vp is not null ? vp.GetVisibleRect().Size : Vector2.Zero;
+            float aspect = (vpSize.X > 1f && vpSize.Y > 1f) ? (vpSize.X / vpSize.Y) : (16f / 9f);
+            float farDist = MathF.Max(cam.Far, 4000f);
+            hasFrustum = TerrainQuadtree.BuildAnalyticFrustumPlanes(
+                new System.Numerics.Vector3(origin.X, origin.Y, origin.Z),
+                new System.Numerics.Vector3(basis.X.X, basis.X.Y, basis.X.Z),
+                new System.Numerics.Vector3(basis.Y.X, basis.Y.Y, basis.Y.Z),
+                new System.Numerics.Vector3(-basis.Z.X, -basis.Z.Y, -basis.Z.Z),
+                cam.Fov,
+                cam.KeepAspect == Camera3D.KeepAspectEnum.Width,
+                aspect,
+                cam.Near,
+                farDist,
+                _frustumPlanes,
+                marginScale: 1.03f);
         }
 
         float[] hullBuf = MultiMeshBufferHelper.EnsureStagingBuffer16(_hullMultiMesh, ref _hullStaging);
@@ -456,17 +466,8 @@ public partial class CameraDroneRenderer : Node3D
         ConeVisibleCount = 0;
     }
 
-    private bool IsSphereInFrustum(Vector3 center, float radius)
-    {
-        for (int i = 0; i < 6; i++)
-        {
-            if (_frustumPlanes[i].DistanceTo(center) > radius)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
+    private bool IsSphereInFrustum(Vector3 center, float radius) =>
+        TerrainQuadtree.IsSphereInFrustum(_frustumPlanes, center.X, center.Y, center.Z, radius);
 
     /// <summary>
     /// Constructs a right-handed orthonormal basis with +Z pointing along <paramref name="forward"/>
