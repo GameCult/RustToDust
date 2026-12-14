@@ -167,10 +167,11 @@ namespace RustToDust.Tests
                 }
                 float stride2x = strideSum / (leg0PlantTimes.Count - 1);
 
-                // Phase 2: Slam full reverse Throttle = -1.0 and measure t0_rev, t90_rev, and plant dwell
+                // Phase 2: Slam full reverse Throttle = -1.0 and measure t0_rev, t90_rev, and physical stance support
                 float t0Rev = -1f;
                 float t90Rev = -1f;
-                bool sawReversalHold = false;
+                int groundedFloatTicks = 0;
+                int minPlantedReq = ws.Geom.LegCount == 2 ? 1 : 2;
                 float targetRev90 = -0.90f * vSteady;
 
                 for (int t = 0; t < 300; t++)
@@ -186,9 +187,14 @@ namespace RustToDust.Tests
                         Brake: false));
                     session.Step();
 
-                    if (ws.ReversalHoldTimer > 0f)
+                    if (ws.Grounded)
                     {
-                        sawReversalHold = true;
+                        int planted = 0;
+                        for (int i = 0; i < ws.Geom.LegCount; i++)
+                        {
+                            if (ws.Planted[i] && !ws.IsSwinging[i]) planted++;
+                        }
+                        if (planted < minPlantedReq) groundedFloatTicks++;
                     }
                     if (t0Rev < 0f && c.VelZ <= 0.05f)
                     {
@@ -201,7 +207,8 @@ namespace RustToDust.Tests
                     }
                 }
 
-                Assert.True(sawReversalHold, $"{spec.Id}: expected zero-cross plant dwell ReversalHoldTimer > 0");
+                Assert.Equal(0, groundedFloatTicks);
+                Assert.True(t0Rev >= 0.20f, $"{spec.Id}: expected finite physical deceleration window t0_rev={t0Rev:F3}s >= 0.20s");
                 Assert.True(t90Rev > 0f, $"{spec.Id}: did not reach -90% steady speed in 5.0 s");
                 float revToStrideRatio = t90Rev / stride2x;
                 walkerRevTimes[spec.Id] = t90Rev;
@@ -837,7 +844,7 @@ namespace RustToDust.Tests
 
             foreach (var spec in specs)
             {
-                // A. 1-tick [Space] tap right when dwell arms MUST NOT cancel ReversalHoldTimer / DriveReversalHoldTimer
+                // A. 1-tick [Space] tap during reversal MUST NOT cancel DriveReversalHoldTimer (ground drive) or bypass physical turnaround (walkers)
                 using (var session = CreateIsolatedSession(spec))
                 {
                     var c = session.State.Contenders[0];
@@ -851,11 +858,15 @@ namespace RustToDust.Tests
 
                     bool tappedSpaceOnDwell = false;
                     int dwellTicksObserved = 0;
+                    float prevSpeed = c.Speed;
+                    float maxDecel = 0f;
+                    int groundedFloatTicks = 0;
                     for (int t = 0; t < 240; t++)
                     {
                         PinEngineWarm(c.Grid);
-                        float curHold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
-                        bool sendSpaceTap = !tappedSpaceOnDwell && curHold > 0f;
+                        bool sendSpaceTap = ws is not null
+                            ? (!tappedSpaceOnDwell && c.VelZ <= 1.0f && c.VelZ >= -0.25f)
+                            : (!tappedSpaceOnDwell && c.DriveReversalHoldTimer > 0f);
                         if (sendSpaceTap) tappedSpaceOnDwell = true;
 
                         session.SetHumanInput(0, new PlayerInput(
@@ -869,13 +880,37 @@ namespace RustToDust.Tests
                             VerticalThrottle: sendSpaceTap ? 1f : 0f));
                         session.Step();
 
-                        float postHold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
-                        if (postHold > 0f) dwellTicksObserved++;
+                        float decel = (prevSpeed - c.Speed) / ArenaSession.FixedDt;
+                        if (decel > maxDecel) maxDecel = decel;
+                        prevSpeed = c.Speed;
+
+                        if (ws is not null)
+                        {
+                            if (ws.Grounded)
+                            {
+                                int planted = 0;
+                                for (int i = 0; i < ws.Geom.LegCount; i++)
+                                    if (ws.Planted[i] && !ws.IsSwinging[i]) planted++;
+                                if (planted < (ws.Geom.LegCount == 2 ? 1 : 2)) groundedFloatTicks++;
+                            }
+                        }
+                        else if (c.DriveReversalHoldTimer > 0f)
+                        {
+                            dwellTicksObserved++;
+                        }
                     }
 
-                    Assert.True(tappedSpaceOnDwell, $"{spec.Id}: never armed reversal dwell to test [Space] tap");
-                    Assert.True(dwellTicksObserved >= 8,
-                        $"{spec.Id}: 1-tick [Space] tap cancelled reversal dwell (only {dwellTicksObserved} dwell ticks)");
+                    Assert.True(tappedSpaceOnDwell, $"{spec.Id}: never reached zero-cross/dwell to test [Space] tap");
+                    Assert.True(maxDecel <= 60.0f, $"{spec.Id}: 1-tick [Space] tap caused illegal {maxDecel:F1} m/s^2 air-brake");
+                    if (ws is not null)
+                    {
+                        Assert.Equal(0, groundedFloatTicks);
+                    }
+                    else
+                    {
+                        Assert.True(dwellTicksObserved >= 8,
+                            $"{spec.Id}: 1-tick [Space] tap cancelled reversal dwell (only {dwellTicksObserved} dwell ticks)");
+                    }
                 }
 
                 // B. Hold [Space]+S from cruise MUST NOT cause > 60 m/s^2 air-braking or skip dwell
@@ -893,6 +928,7 @@ namespace RustToDust.Tests
                     float prevSpeed = c.Speed;
                     float maxDecel = 0f;
                     int dwellTicks = 0;
+                    int groundedFloatTicks = 0;
                     for (int t = 0; t < 200; t++)
                     {
                         PinEngineWarm(c.Grid);
@@ -910,15 +946,34 @@ namespace RustToDust.Tests
                         float decel = (prevSpeed - c.Speed) / ArenaSession.FixedDt;
                         if (decel > maxDecel) maxDecel = decel;
                         prevSpeed = c.Speed;
-                        float hold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
-                        if (hold > 0f) dwellTicks++;
+                        if (ws is not null)
+                        {
+                            if (ws.Grounded)
+                            {
+                                int planted = 0;
+                                for (int i = 0; i < ws.Geom.LegCount; i++)
+                                    if (ws.Planted[i] && !ws.IsSwinging[i]) planted++;
+                                if (planted < (ws.Geom.LegCount == 2 ? 1 : 2)) groundedFloatTicks++;
+                            }
+                        }
+                        else if (c.DriveReversalHoldTimer > 0f)
+                        {
+                            dwellTicks++;
+                        }
                     }
 
                     _output.WriteLine($"[Scramble Guard] {spec.Id,-10} holdSpaceS_maxDecel={maxDecel:F1}m/s^2 dwellTicks={dwellTicks}");
                     Assert.True(maxDecel <= 60.0f,
                         $"{spec.Id}: holding [Space]+S caused illegal {maxDecel:F1} m/s^2 air-brake spike (> 60 m/s^2)");
-                    Assert.True(dwellTicks >= 8,
-                        $"{spec.Id}: holding [Space]+S skipped zero-cross dwell (dwellTicks={dwellTicks})");
+                    if (ws is not null)
+                    {
+                        Assert.Equal(0, groundedFloatTicks);
+                    }
+                    else
+                    {
+                        Assert.True(dwellTicks >= 8,
+                            $"{spec.Id}: holding [Space]+S skipped zero-cross dwell (dwellTicks={dwellTicks})");
+                    }
                 }
             }
 
@@ -993,8 +1048,7 @@ namespace RustToDust.Tests
                         }
                         session.Step();
 
-                        float hold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
-                        if (hold > 0f) dwellTicks++;
+                        if (ws is null && c.DriveReversalHoldTimer > 0f) dwellTicks++;
 
                         if (c.VelZ <= -0.50f * vSteady)
                         {
@@ -1010,8 +1064,11 @@ namespace RustToDust.Tests
                     $"[Space+Steer Loophole] {spec.Id,-10} normal={normalT50:F3}s (dwell={normalDwell}) " +
                     $"exploit={exploitT50:F3}s (dwell={exploitDwell}) delta={(exploitT50 - normalT50):+0.000;-0.000}s");
                 Assert.True(normalT50 > 0f && exploitT50 > 0f, $"{spec.Id}: failed to reach -50% reverse speed");
-                Assert.True(exploitDwell >= Math.Max(8, normalDwell - 2),
-                    $"{spec.Id}: 1-tick [Space]+Steer wiped dwell ({exploitDwell} vs normal {normalDwell})");
+                if (!spec.IsWalker)
+                {
+                    Assert.True(exploitDwell >= Math.Max(8, normalDwell - 2),
+                        $"{spec.Id}: 1-tick [Space]+Steer wiped dwell ({exploitDwell} vs normal {normalDwell})");
+                }
                 Assert.True(exploitT50 >= normalT50 - ArenaSession.FixedDt,
                     $"{spec.Id}: 1-tick [Space]+Steer undercut reversal ({exploitT50:F3}s vs normal {normalT50:F3}s)");
             }
@@ -1020,10 +1077,10 @@ namespace RustToDust.Tests
         [Fact]
         public void BrakeTap_NeutralTap_AndMicroPeekOscillation_CannotBypassDwell()
         {
-            // A. Walkers: [Shift] brake-to-stop + immediate S cannot undercut normal S reversal or skip dwell
+            // A. Walkers: [Shift] brake-to-stop + immediate S cannot undercut normal S reversal or break physical foot support
             foreach (var spec in new[] { Catalog.Spectre, Catalog.Paladin })
             {
-                float MeasureReversal(bool useShiftBrakeTap, out int dwellTicks)
+                float MeasureReversal(bool useShiftBrakeTap, out int floatTicks)
                 {
                     using var session = CreateIsolatedSession(spec);
                     var c = session.State.Contenders[0];
@@ -1037,7 +1094,7 @@ namespace RustToDust.Tests
                     float vSteady = c.VelZ;
                     float targetRev90 = -0.90f * vSteady;
                     bool brakeReleased = false;
-                    dwellTicks = 0;
+                    floatTicks = 0;
                     for (int t = 0; t < 300; t++)
                     {
                         PinEngineWarm(c.Grid);
@@ -1055,7 +1112,13 @@ namespace RustToDust.Tests
                             InteractPickup: false,
                             Brake: brakingNow));
                         session.Step();
-                        if (ws.ReversalHoldTimer > 0f) dwellTicks++;
+                        if (ws.Grounded)
+                        {
+                            int planted = 0;
+                            for (int i = 0; i < ws.Geom.LegCount; i++)
+                                if (ws.Planted[i] && !ws.IsSwinging[i]) planted++;
+                            if (planted < (ws.Geom.LegCount == 2 ? 1 : 2)) floatTicks++;
+                        }
                         if (c.VelZ <= targetRev90)
                         {
                             return (t + 1) * ArenaSession.FixedDt;
@@ -1064,11 +1127,11 @@ namespace RustToDust.Tests
                     return -1f;
                 }
 
-                float normalT90 = MeasureReversal(false, out int normalDwell);
-                float shiftTapT90 = MeasureReversal(true, out int shiftDwell);
-                _output.WriteLine($"[Shift Tap] {spec.Id,-10} normal={normalT90:F3}s (dwell={normalDwell}) shiftTap={shiftTapT90:F3}s (dwell={shiftDwell})");
-                Assert.True(shiftDwell >= normalDwell - 2 && shiftDwell >= 8,
-                    $"{spec.Id}: [Shift] brake-tap bypassed plant dwell ({shiftDwell} vs normal {normalDwell})");
+                float normalT90 = MeasureReversal(false, out int normalFloats);
+                float shiftTapT90 = MeasureReversal(true, out int shiftFloats);
+                _output.WriteLine($"[Shift Tap] {spec.Id,-10} normal={normalT90:F3}s (floats={normalFloats}) shiftTap={shiftTapT90:F3}s (floats={shiftFloats})");
+                Assert.Equal(0, normalFloats);
+                Assert.Equal(0, shiftFloats);
                 Assert.True(shiftTapT90 >= normalT90 - 0.05f,
                     $"{spec.Id}: [Shift] brake-tap undercut reversal time ({shiftTapT90:F3}s vs {normalT90:F3}s)");
             }
@@ -1185,9 +1248,9 @@ namespace RustToDust.Tests
                     client.BeginRenderFrame(1.0 / 60.0, 1f);
                 }
 
-                // 2. Slam reverse until client & server enter dwell (state 3)
+                // 2. Slam reverse until client & server enter synchronized reversal (dwell state 3 on ground drive; physical zero-cross on walkers)
                 bool enteredDwell = false;
-                for (int t = 0; t < 90; t++)
+                for (int t = 0; t < 120; t++)
                 {
                     PinEngineWarm(srvC.Grid);
                     client.SubmitLocalInput(new PlayerInput(-1f, 0f, 0f, 100f, false, false, false), isPhysicsTick: true);
@@ -1196,13 +1259,21 @@ namespace RustToDust.Tests
                     host.StepOnce(nowMs);
                     Thread.Sleep(1);
                     client.BeginRenderFrame(1.0 / 60.0, 1f);
-                    if (srvC.DriveReversalHoldTimer > 0f && client.LocalContender.DriveReversalHoldTimer > 0f)
+                    if (spec.IsWalker)
+                    {
+                        if (srvC.VelZ <= 0.15f && client.LocalContender.VelZ <= 0.15f)
+                        {
+                            enteredDwell = true;
+                            break;
+                        }
+                    }
+                    else if (srvC.DriveReversalHoldTimer > 0f && client.LocalContender.DriveReversalHoldTimer > 0f)
                     {
                         enteredDwell = true;
                         break;
                     }
                 }
-                Assert.True(enteredDwell, $"{spec.Id}: failed to enter synchronized dwell state 3");
+                Assert.True(enteredDwell, $"{spec.Id}: failed to enter synchronized reversal/dwell window");
 
                 // 3. Simulate ~320ms client pause/hitch (20 server ticks without client submitting inputs) so server exits dwell 3 -> 2 while _unackedInputs drains to 0
                 for (int t = 0; t < 24; t++)
@@ -1765,11 +1836,21 @@ namespace RustToDust.Tests
                         session.SetHumanInput(0, input);
                         session.Step();
 
-                        float hold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
-                        if (hold > 0f)
+                        if (ws is null)
                         {
-                            dwellTicks++;
-                            if (hold > peakHoldSec) peakHoldSec = hold;
+                            float hold = c.DriveReversalHoldTimer;
+                            if (hold > 0f)
+                            {
+                                dwellTicks++;
+                                if (hold > peakHoldSec) peakHoldSec = hold;
+                            }
+                        }
+                        else if (ws.Grounded)
+                        {
+                            int planted = 0;
+                            for (int i = 0; i < ws.Geom.LegCount; i++)
+                                if (ws.Planted[i] && !ws.IsSwinging[i]) planted++;
+                            if (planted < (ws.Geom.LegCount == 2 ? 1 : 2)) dwellTicks++;
                         }
                         if (c.Z > peakZ) peakZ = c.Z;
                         if (peakZ - c.Z >= 1.0f)
@@ -1783,18 +1864,26 @@ namespace RustToDust.Tests
                 float normalBackout = RunBackout1m(false, out int normalDwell, out float normalPeakHold);
                 float chainBackout = RunBackout1m(true, out int chainDwell, out float chainPeakHold);
                 _output.WriteLine(
-                    $"[SpaceSteer->SpaceS] {spec.Id,-10} normal={normalBackout:F3}s (dwell={normalDwell}, peakHold={normalPeakHold:F3}s) " +
-                    $"chain={chainBackout:F3}s (dwell={chainDwell}, peakHold={chainPeakHold:F3}s) delta={(chainBackout - normalBackout):+0.000;-0.000}s");
+                    $"[SpaceSteer->SpaceS] {spec.Id,-10} normal={normalBackout:F3}s (dwell/floats={normalDwell}, peakHold={normalPeakHold:F3}s) " +
+                    $"chain={chainBackout:F3}s (dwell/floats={chainDwell}, peakHold={chainPeakHold:F3}s) delta={(chainBackout - normalBackout):+0.000;-0.000}s");
 
                 if (normalBackout <= 0f || chainBackout <= 0f)
                     failures.Add($"{spec.Id}: failed 1.0m backout (normal={normalBackout:F3}s, chain={chainBackout:F3}s)");
-                if (chainDwell < 8 || chainPeakHold <= 0.10f)
-                    failures.Add($"{spec.Id}: [Space]+Steer->[Space]+S skipped dwell (dwell={chainDwell}, peakHold={chainPeakHold:F3}s)");
+                if (spec.IsWalker)
+                {
+                    if (normalDwell > 0 || chainDwell > 0)
+                        failures.Add($"{spec.Id}: walker grounded float ticks detected (normal={normalDwell}, chain={chainDwell})");
+                }
+                else
+                {
+                    if (chainDwell < 8 || chainPeakHold <= 0.10f)
+                        failures.Add($"{spec.Id}: [Space]+Steer->[Space]+S skipped dwell (dwell={chainDwell}, peakHold={chainPeakHold:F3}s)");
+                }
                 if (chainBackout < normalBackout - ArenaSession.FixedDt)
                     failures.Add($"{spec.Id}: [Space]+Steer->[Space]+S undercut 1.0m backout ({chainBackout:F3}s < normal {normalBackout:F3}s)");
             }
 
-            // B. Continuous [Space] held while alternating W <-> S (2m jiggle) on flat ground MUST arm dwell on reversals
+            // B. Continuous [Space] held while alternating W <-> S (2m jiggle) on flat ground MUST preserve foot anchoring (walkers) / arm dwell (ground drive)
             foreach (var spec in specs)
             {
                 using var session = CreateIsolatedSession(spec);
@@ -1804,7 +1893,10 @@ namespace RustToDust.Tests
                 int dir = 1;
                 int reversals = 0;
                 int dwellTicks = 0;
+                int walkerFloatTicks = 0;
                 float peakHoldSec = 0f;
+                float prevSpeed = c.Speed;
+                float maxDecel = 0f;
 
                 for (int t = 0; t < 720 && reversals < 4; t++)
                 {
@@ -1824,21 +1916,45 @@ namespace RustToDust.Tests
                         VerticalThrottle: 1f));
                     session.Step();
 
-                    float hold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
-                    if (hold > 0f)
+                    float decel = (prevSpeed - c.Speed) / ArenaSession.FixedDt;
+                    if (decel > maxDecel) maxDecel = decel;
+                    prevSpeed = c.Speed;
+
+                    if (ws is null)
                     {
-                        dwellTicks++;
-                        if (hold > peakHoldSec) peakHoldSec = hold;
+                        float hold = c.DriveReversalHoldTimer;
+                        if (hold > 0f)
+                        {
+                            dwellTicks++;
+                            if (hold > peakHoldSec) peakHoldSec = hold;
+                        }
+                    }
+                    else if (ws.Grounded)
+                    {
+                        int planted = 0;
+                        for (int i = 0; i < ws.Geom.LegCount; i++)
+                            if (ws.Planted[i] && !ws.IsSwinging[i]) planted++;
+                        if (planted < (ws.Geom.LegCount == 2 ? 1 : 2)) walkerFloatTicks++;
                     }
                 }
 
                 _output.WriteLine(
-                    $"[ContinuousSpace Jiggle] {spec.Id,-10} reversals={reversals} dwellTicks={dwellTicks} peakHold={peakHoldSec:F3}s");
+                    $"[ContinuousSpace Jiggle] {spec.Id,-10} reversals={reversals} dwellTicks={dwellTicks} walkerFloats={walkerFloatTicks} maxDecel={maxDecel:F1}m/s^2");
 
                 if (reversals < 2)
                     failures.Add($"{spec.Id}: continuous [Space] 2m jiggle only achieved {reversals} reversals");
-                if (dwellTicks < 10 || peakHoldSec <= 0.10f)
-                    failures.Add($"{spec.Id}: continuous [Space] W<->S jiggle bypassed dwell (dwellTicks={dwellTicks}, peakHold={peakHoldSec:F3}s)");
+                if (maxDecel > 60.0f)
+                    failures.Add($"{spec.Id}: continuous [Space] jiggle caused air-brake {maxDecel:F1} m/s^2 > 60 m/s^2");
+                if (ws is not null)
+                {
+                    if (walkerFloatTicks > 0)
+                        failures.Add($"{spec.Id}: continuous [Space] jiggle had {walkerFloatTicks} grounded float ticks");
+                }
+                else
+                {
+                    if (dwellTicks < 10 || peakHoldSec <= 0.10f)
+                        failures.Add($"{spec.Id}: continuous [Space] W<->S jiggle bypassed dwell (dwellTicks={dwellTicks}, peakHold={peakHoldSec:F3}s)");
+                }
             }
 
             Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));

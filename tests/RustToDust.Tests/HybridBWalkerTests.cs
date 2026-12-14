@@ -242,8 +242,10 @@ namespace RustToDust.Tests
                 }
                 long t1 = Stopwatch.GetTimestamp();
                 double msPerTick = (t1 - t0) * 1000.0 / Stopwatch.Frequency / benchTicks;
-                _output.WriteLine($"12-mech simultaneous WalkerLocomotion CPU: {msPerTick:F4} ms/tick");
-                Assert.True(msPerTick < 1.5, $"12 simultaneous mechs CPU {msPerTick:F4} ms/tick exceeded 1.5 ms/tick budget");
+                double msPerWalkerTick = msPerTick / 12.0;
+                _output.WriteLine($"12-mech simultaneous WalkerLocomotion CPU: {msPerTick:F4} ms/tick ({msPerWalkerTick:F4} ms/walker/tick)");
+                Assert.True(msPerTick < 1.2, $"12 simultaneous mechs CPU {msPerTick:F4} ms/tick exceeded 1.2 ms/tick budget");
+                Assert.True(msPerWalkerTick < 0.1, $"Per-walker CPU {msPerWalkerTick:F4} ms/tick exceeded 0.1 ms/walker/tick budget");
             }
         }
 
@@ -2719,11 +2721,14 @@ namespace RustToDust.Tests
             ws.Grounded = true;
             ws.IsAirborne = false;
             ws.WasAirborne = false;
-            ws.StanceGroup = 0;
             ws.Planted[0] = true;
             ws.Planted[1] = false;
-            ws.SwingTime = 0.2f;
-            ws.SwingPhase = nearOne;
+            ws.IsSwinging[0] = false;
+            ws.IsSwinging[1] = true;
+            ws.SwingDuration[1] = 0.2f;
+            ws.SwingElapsed[1] = 0.2f * nearOne;
+            ws.Phase[0] = 0.2f;
+            ws.Phase[1] = nearOne;
 
             WalkerLocomotion.PostStepWalker(
                 ws,
@@ -2743,6 +2748,180 @@ namespace RustToDust.Tests
                     float.IsFinite(ws.FootSole[i].Z),
                     $"Leg {i} FootSole became non-finite: {ws.FootSole[i]}");
             }
+        }
+
+        [Fact]
+        public void WalkerLocomotion_HardTurnsAndReversals_ZeroDualFloat_AndBipedQuadParity()
+        {
+            var specs = new[]
+            {
+                Catalog.Breaker,
+                Catalog.Paladin,
+                Catalog.Raptor,
+                Catalog.Spectre,
+                Catalog.Kestrel,
+                Catalog.Manticore,
+                Catalog.Bastion
+            };
+
+            foreach (var spec in specs)
+            {
+                using var session = new ArenaSession(seed: 3601, mapKind: ArenaMapKind.Desert, slot0Human: true);
+                for (int i = 1; i < session.State.Contenders.Count; i++)
+                {
+                    session.SetContenderPose(i, 520f + i * 16f, 520f);
+                }
+                session.SetContenderPose(0, 0f, 0f, 0f);
+                session.State.SpawnChassisDrop(0f, 0f, spec);
+                Assert.True(session.TrySwapNearbyChassis(0), $"Failed swap to {spec.Id}");
+                session.SetContenderPose(0, 0f, 0f, 0f);
+
+                var player = session.State.Contenders[0];
+                var ws = session.GetWalkerState(true, player.Id)!;
+                int nLegs = ws.Geom.LegCount;
+                int minPlantedRequired = nLegs == 2 ? 1 : 2;
+                int supportViolations = 0;
+                float maxSwingDurObserved = 0f;
+                int[] curSwingTicks = new int[4];
+
+                // 360 ticks: 90t in-place 180/360 spin, 90t reverse spin, 90t instant W<->S reversals, 90t A<->D + throttle reversals
+                for (int t = 0; t < 360; t++)
+                {
+                    float throttle;
+                    float steer;
+                    if (t < 90)
+                    {
+                        throttle = 0f;
+                        steer = 1f;
+                    }
+                    else if (t < 180)
+                    {
+                        throttle = 0f;
+                        steer = -1f;
+                    }
+                    else if (t < 270)
+                    {
+                        throttle = ((t / 24) % 2 == 0) ? 1f : -1f;
+                        steer = 0f;
+                    }
+                    else
+                    {
+                        throttle = ((t / 20) % 2 == 0) ? 0.9f : -0.9f;
+                        steer = ((t / 15) % 2 == 0) ? 1f : -1f;
+                    }
+
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: throttle,
+                        Steer: steer,
+                        AimWorldX: player.X,
+                        AimWorldZ: player.Z + 80f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    if (ws.Grounded && !ws.IsScrambleClimbing)
+                    {
+                        int planted = 0;
+                        for (int i = 0; i < nLegs; i++)
+                        {
+                            if (ws.Planted[i] && !ws.IsSwinging[i])
+                            {
+                                planted++;
+                                curSwingTicks[i] = 0;
+                            }
+                            else
+                            {
+                                curSwingTicks[i]++;
+                                float dur = curSwingTicks[i] * ArenaSession.FixedDt;
+                                if (dur > maxSwingDurObserved) maxSwingDurObserved = dur;
+                            }
+                        }
+                        if (planted < minPlantedRequired)
+                        {
+                            supportViolations++;
+                        }
+                    }
+                }
+
+                _output.WriteLine($"[HardTurnsAndReversals] {spec.Id,-10} nLegs={nLegs} supportViolations={supportViolations} maxSwingDur={maxSwingDurObserved:F3}s");
+                Assert.Equal(0, supportViolations);
+                Assert.True(maxSwingDurObserved <= 0.36f, $"{spec.Id}: unbounded swing duration {maxSwingDurObserved:F3}s > 0.36s");
+            }
+        }
+
+        [Fact]
+        public void WalkerLocomotion_12MechSimultaneous_CpuUnder1_5MsPerTick()
+        {
+            var specs = new[]
+            {
+                Catalog.Breaker,
+                Catalog.Paladin,
+                Catalog.Raptor,
+                Catalog.Spectre,
+                Catalog.Kestrel,
+                Catalog.Manticore,
+                Catalog.Bastion
+            };
+
+            using var benchSession = new ArenaSession(seed: 199, mapKind: ArenaMapKind.Desert, slot0Human: true);
+            for (int i = 0; i < benchSession.State.Contenders.Count; i++)
+            {
+                var spec = specs[i % 7];
+                float x = (i - 5.5f) * 28f;
+                float z = -80f + (i % 3) * 35f;
+                benchSession.SetContenderPose(i, x, z, 0f);
+                if (benchSession.State.Contenders[i].Grid.Spec.Id != spec.Id)
+                {
+                    benchSession.State.Contenders[i].Grid.SwapChassis(spec);
+                    benchSession.SetContenderPose(i, x, z, 0f);
+                }
+            }
+
+            var walkers = new (ContenderState C, WalkerState Ws, Box3DSoaBodyHandle Body)[12];
+            for (int i = 0; i < 12; i++)
+            {
+                var c = benchSession.State.Contenders[i];
+                c.ThrottleCmd = 0.8f;
+                c.SteerCmd = (i % 2 == 0 ? 0.25f : -0.25f);
+                walkers[i] = (c, benchSession.GetWalkerState(true, c.Id)!, benchSession.GetContenderBody(c.Id)!.Value);
+            }
+
+            for (int w = 0; w < 20; w++)
+            {
+                benchSession.SetHumanInput(0, new PlayerInput(0.8f, 0.25f, 0f, 100f, false, false, false));
+                benchSession.Step();
+            }
+
+            var view = benchSession.World.View;
+            const int benchTicks = 300;
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long t0 = Stopwatch.GetTimestamp();
+            for (int t = 0; t < benchTicks; t++)
+            {
+                for (int i = 0; i < 12; i++)
+                {
+                    var (c, ws, body) = walkers[i];
+                    int lane = body.Lane;
+                    var q = new Quaternion(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
+                    var fwd = Vector3.Transform(Vector3.UnitZ, q);
+                    fwd.Y = 0f;
+                    fwd = fwd.LengthSquared() < 1e-4f ? Vector3.UnitZ : Vector3.Normalize(fwd);
+                    WalkerLocomotion.PreStepWalker(
+                        ws, c.Grid, benchSession.State.Terrain, benchSession.World, body, view.Mass[lane],
+                        fwd * (c.ThrottleCmd * c.Grid.Spec.MaxSpeed), 0.3f, false, ArenaSession.FixedDt);
+                    WalkerLocomotion.PostStepWalker(
+                        ws, c.Grid, benchSession.State.Terrain, benchSession.World, body, view.Mass[lane], ArenaSession.FixedDt);
+                }
+            }
+            long t1 = Stopwatch.GetTimestamp();
+            long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+            double msPerTick = (t1 - t0) * 1000.0 / Stopwatch.Frequency / benchTicks;
+            double msPerWalker = msPerTick / 12.0;
+            _output.WriteLine($"12-mech CPU: {msPerTick:F4} ms/tick ({msPerWalker:F4} ms/walker/tick), alloc={allocDelta} B");
+            Assert.True(msPerTick < 1.2, $"12 simultaneous mechs CPU {msPerTick:F4} ms/tick exceeded 1.2 ms/tick budget");
+            Assert.True(msPerWalker < 0.1, $"Per-walker CPU {msPerWalker:F4} ms/tick exceeded 0.1 ms/walker/tick budget");
+            Assert.Equal(0L, allocDelta);
         }
     }
 }

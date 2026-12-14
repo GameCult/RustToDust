@@ -2535,20 +2535,9 @@ namespace RustToDust.Ymir
 
                 bool walkerScrambling = walker.IsScrambling;
                 isScrambling = walkerScrambling;
-                if (walker.ReversalHoldTimer > 0f)
-                {
-                    driveGearSign = 0;
-                    driveReversalHoldTimer = walker.ReversalHoldTimer;
-                    driveIdleSettleTimer = 0f;
-                }
-                else
-                {
-                    driveReversalHoldTimer = 0f;
-                    driveIdleSettleTimer = walker.IdleSettleTimer;
-                    driveGearSign = walker.CommittedDriveDir.LengthSquared() < 0.25f
-                        ? (sbyte)0
-                        : (Vector3.Dot(walker.CommittedDriveDir, wFwd) >= 0f ? (sbyte)1 : (sbyte)-1);
-                }
+                driveGearSign = 0;
+                driveReversalHoldTimer = 0f;
+                driveIdleSettleTimer = 0f;
 
                 if (injectEngineHeat && (MathF.Abs(throttleCmd) > 0.05f || walkerScrambling))
                 {
@@ -3297,7 +3286,7 @@ namespace RustToDust.Ymir
                     vel.LengthSquared() < 0.04f &&
                     angVel.LengthSquared() < 0.04f &&
                     up.Y > 0.72f &&
-                    (!s.Grid.Spec.IsWalker || (ws is not null && ws.Grounded && !ws.DidStepUp && !ws.PreStepHadUpwardImpulse));
+                    (!s.Grid.Spec.IsWalker || (ws is not null && ws.Grounded && !ws.PreStepHadUpwardImpulse));
 
                 if (settledBody)
                 {
@@ -3469,7 +3458,6 @@ namespace RustToDust.Ymir
                     bool stationaryNeutral = isHeightmap &&
                         s.Stance == SpectatorStance.Neutral &&
                         ws.Grounded &&
-                        !ws.DidStepUp &&
                         !ws.PreStepHadUpwardImpulse &&
                         hasResidentHf &&
                         (view.VelocityX[lane] * view.VelocityX[lane] + view.VelocityZ[lane] * view.VelocityZ[lane]) < 0.01f &&
