@@ -5532,6 +5532,9 @@ namespace RustToDust.Ymir
                 }
             }
 
+            float effBotSensor = BotWorldQueryAdapter.SensorLimitMeters * State.Weather.GetSensorRangeMultiplier();
+            float effBotSensorSq = effBotSensor * effBotSensor;
+
             int visContCount = 0;
             int ghostCount = 0;
             for (int i = 0; i < State.Contenders.Count; i++)
@@ -5546,7 +5549,12 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
-                if (mem.VisibleToPlayer && c.IsGroundedActive && visContCount < scratch.Contenders.Length)
+                float cdx = c.X - self.X;
+                float cdy = c.Y - self.Y;
+                float cdz = c.Z - self.Z;
+                bool withinBotSensor = (cdx * cdx + cdy * cdy + cdz * cdz) <= effBotSensorSq;
+
+                if (mem.VisibleToPlayer && withinBotSensor && c.IsGroundedActive && visContCount < scratch.Contenders.Length)
                 {
                     float coreRatio = c.Grid.MaxCoreHp > 0f ? Math.Clamp(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0f, 1f) : 0f;
                     scratch.Contenders[visContCount++] = new BotVisibleContender(
@@ -5561,7 +5569,7 @@ namespace RustToDust.Ymir
                         TotalArmorRatio: c.Grid.TotalArmorRatio(),
                         MaxThermalRatio: c.MaxThermalRatio);
                 }
-                else if (c.Alive && !mem.VisibleToPlayer && MatchState.IsContactOnRadar(in mem) && ghostCount < scratch.Ghosts.Length)
+                else if (c.Alive && (!mem.VisibleToPlayer || !withinBotSensor) && MatchState.IsContactOnRadar(in mem) && ghostCount < scratch.Ghosts.Length)
                 {
                     scratch.Ghosts[ghostCount++] = new BotRadarGhost(
                         LastSeenX: mem.LastSeenX,

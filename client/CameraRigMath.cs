@@ -53,6 +53,8 @@ public static class ClientCameraRigMath
     public const float DropPivotHeightOffset = 4.0f;
     public const float DropRightOffset = 1.6f;
     public const float DefaultFovDeg = 58.0f;
+    public const float MinFovDeg = 12.0f;
+    public const float MaxFovDeg = 95.0f;
     public const float NearPlane = 0.55f;
     public const float FarPlane = 42000.0f;
 
@@ -212,7 +214,7 @@ public static class ClientCameraRigMath
             }
         }
 
-        float fov = Math.Clamp(input.FovDeg, 42f, 95f);
+        float fov = Math.Clamp(input.FovDeg, MinFovDeg, MaxFovDeg);
         return new CameraPose(
             camPos,
             camPos + lookDir * 60f,
@@ -273,5 +275,88 @@ public static class ClientCameraRigMath
     {
         float lenSq = v.LengthSquared();
         return lenSq > 1e-8f ? v / MathF.Sqrt(lenSq) : fallback;
+    }
+}
+
+/// <summary>
+/// Pure-C# 1x / 2x / 4x optical zoom state shared between <see cref="Main"/> and xUnit tests.
+/// Computes optical tangent magnification FOVs (<c>2 * atan(tan(base/2) / mag)</c>) and
+/// proportional tangent sensitivity scaling (<c>tan(cur/2) / tan(base/2)</c>) with exponential easing.
+/// </summary>
+public struct OpticalZoomState
+{
+    public static readonly float[] Steps = { 1f, 2f, 4f };
+    private const float SmoothRatePerSec = 14.0f;
+
+    private int _stepIndex;
+    private float _currentMag;
+
+    public int StepIndex => _stepIndex;
+    public float TargetMagnification => Steps[Math.Clamp(_stepIndex, 0, Steps.Length - 1)];
+    public float CurrentMagnification => _currentMag >= 1f ? _currentMag : 1f;
+    public bool IsZoomed => CurrentMagnification > 1.04f;
+    public float SensitivityScale => ComputeSensitivityScale(
+        ComputeFovDeg(ClientCameraRigMath.DefaultFovDeg),
+        ClientCameraRigMath.DefaultFovDeg);
+
+    public void CycleNext()
+    {
+        if (_currentMag < 1f)
+        {
+            _currentMag = 1f;
+        }
+        _stepIndex = (_stepIndex + 1) % Steps.Length;
+    }
+
+    public void Reset()
+    {
+        _stepIndex = 0;
+        _currentMag = 1f;
+    }
+
+    public void Step(float dt, bool allowZoom)
+    {
+        if (!allowZoom)
+        {
+            Reset();
+            return;
+        }
+
+        if (_currentMag < 1f)
+        {
+            _currentMag = 1f;
+        }
+
+        float target = TargetMagnification;
+        float safeDt = MathF.Max(0f, dt);
+        float alpha = 1f - MathF.Exp(-SmoothRatePerSec * safeDt);
+        _currentMag += (target - _currentMag) * alpha;
+        if (MathF.Abs(_currentMag - target) < 0.002f)
+        {
+            _currentMag = target;
+        }
+    }
+
+    public float ComputeFovDeg(float baseFovDeg) =>
+        ComputeFovForMagnification(baseFovDeg, CurrentMagnification);
+
+    public static float ComputeFovForMagnification(float baseFovDeg, float magnification)
+    {
+        float clampedBase = Math.Clamp(baseFovDeg, ClientCameraRigMath.MinFovDeg, ClientCameraRigMath.MaxFovDeg);
+        float mag = MathF.Max(1f, magnification);
+        float halfBaseRad = clampedBase * 0.5f * (MathF.PI / 180f);
+        float halfZoomRad = MathF.Atan(MathF.Tan(halfBaseRad) / mag);
+        return Math.Clamp(
+            halfZoomRad * 2f * (180f / MathF.PI),
+            ClientCameraRigMath.MinFovDeg,
+            ClientCameraRigMath.MaxFovDeg);
+    }
+
+    public static float ComputeSensitivityScale(float currentFovDeg, float baseFovDeg)
+    {
+        float curRad = Math.Clamp(currentFovDeg, ClientCameraRigMath.MinFovDeg, ClientCameraRigMath.MaxFovDeg) * 0.5f * (MathF.PI / 180f);
+        float baseRad = Math.Clamp(baseFovDeg, ClientCameraRigMath.MinFovDeg, ClientCameraRigMath.MaxFovDeg) * 0.5f * (MathF.PI / 180f);
+        float denom = MathF.Max(1e-4f, MathF.Tan(baseRad));
+        return Math.Clamp(MathF.Tan(curRad) / denom, 0.1f, 1.5f);
     }
 }

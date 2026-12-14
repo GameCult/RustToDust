@@ -376,7 +376,9 @@ namespace RustToDust.ArenaBots.Common
                 return default;
             }
 
-            float limit = MathF.Max(340f, maxWeaponRange * 1.35f);
+            float limit = MathF.Min(
+                380f,
+                MathF.Min(obs.World.MaxSensorRangeMeters, MathF.Max(300f, maxWeaponRange * 1.10f)));
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
             float eyeY = MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis);

@@ -54,6 +54,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public float TargetDist;
         public bool TargetHasLos;
         public bool HasReadyInArc;
+        public bool TurretFireCleared;
+        public float DynamicSpreadRad;
         public Vector3 TargetIntercept;
         public float FlankX;
         public float FlankZ;
@@ -269,9 +271,11 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         private readonly BehaviorTreeStrategyConfig _config;
         private readonly LoadoutPreference _loadoutPref;
         private readonly BotNavigationController _nav = new();
+        private readonly BotGunneryController _gunnery = new();
         private readonly BotBlackboard _bb = new();
         private readonly BtNode _root;
         private BotThermalController _thermal;
+        private float _lastSteer;
 
         public BehaviorTreeBrain(string id, BehaviorTreeStrategyConfig config)
         {
@@ -300,8 +304,12 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
         {
             _nav.Reset(slotId);
+            _gunnery.Reset(0f);
             _thermal.Reset();
             _root.Reset();
+            _lastSteer = 0f;
+            _bb.TurretFireCleared = false;
+            _bb.DynamicSpreadRad = 0.012f;
             _bb.ThermalPaused = false;
             _bb.AllWeaponsHot = false;
             _bb.FireGroupMask = 0;
@@ -319,6 +327,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public BotDecision Decide(in BotObservation obs)
         {
             bool poseJump = _nav.BeginTick(in obs);
+            _gunnery.SyncTick(in obs, poseJump);
             if (poseJump)
             {
                 _root.Reset();
@@ -383,11 +392,17 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 float ldx = _bb.GoalX - _bb.SelfPos.X;
                 float ldz = _bb.GoalZ - _bb.SelfPos.Z;
                 float len = MathF.Sqrt(ldx * ldx + ldz * ldz);
-                if (len > 2f)
-                {
-                    aimX = _bb.SelfPos.X + (ldx / len) * 50f;
-                    aimZ = _bb.SelfPos.Z + (ldz / len) * 50f;
-                }
+                float lookX = len > 2f ? _bb.SelfPos.X + (ldx / len) * 50f : aimX;
+                float lookZ = len > 2f ? _bb.SelfPos.Z + (ldz / len) * 50f : aimZ;
+                _gunnery.StepIdle(
+                    in obs,
+                    lookAimX: lookX,
+                    lookAimZ: lookZ,
+                    steer: _lastSteer,
+                    out aimX,
+                    out aimY,
+                    out aimZ);
+                _bb.DynamicSpreadRad = _gunnery.DynamicSpreadRad;
             }
 
             var steerOut = _nav.SteerTowardGoal(
@@ -400,6 +415,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 _bb.ChasedDropId,
                 _bb.SlowApproach,
                 ringGoal: _bb.GoalIsRing);
+            _lastSteer = steerOut.Steer;
 
             return new BotDecision(
                 Throttle: steerOut.Throttle,
@@ -414,7 +430,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 PreferredSwapDropId: _bb.PreferredSwapDropId,
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
-                ExtraSpreadRad: 0f,
+                ExtraSpreadRad: _bb.DynamicSpreadRad,
                 DiagnosticTargetContenderId: diagTargetId,
                 FireGroupMask: _bb.WantFire ? _bb.FireGroupMask : (byte)0);
         }
@@ -512,21 +528,29 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             _bb.AllWeaponsHot = firePlan.AllUsableWeaponsHot;
             _bb.ThermalPaused = firePlan.AllUsableWeaponsHot;
 
+            _bb.TurretFireCleared = false;
             if (targetRes.HasTarget)
             {
                 var foe = targetRes.Target;
                 _bb.Target = foe;
                 _bb.TargetDist = targetRes.Distance;
                 _bb.TargetHasLos = targetRes.HasLineOfSight;
-                _bb.TargetIntercept = BotBallistics.ComputeDesiredAimPoint(
+                _bb.TurretFireCleared = _gunnery.StepTargetAim(
                     in obs,
-                    foe.AimPosition,
-                    foe.Velocity,
-                    targetRes.Distance,
-                    _bb.FireGroupMask,
-                    out _,
+                    targetTrackerId: foe.SlotId,
+                    rawTargetAimPos: foe.AimPosition,
+                    rawTargetVel: foe.Velocity,
+                    targetDist: targetRes.Distance,
+                    allowedGroupMask: _bb.FireGroupMask,
+                    steer: _lastSteer,
+                    out float tx,
+                    out float ty,
+                    out float tz,
                     out _bb.HasReadyInArc,
-                    out _bb.SelectedWeaponRange);
+                    out _bb.SelectedWeaponRange,
+                    out _);
+                _bb.TargetIntercept = new Vector3(tx, ty, tz);
+                _bb.DynamicSpreadRad = _gunnery.DynamicSpreadRad;
                 _bb.AllyInLineOfFire = BotTacticalQueries.HasAllyInLineOfFire(in obs, _bb.EyePos, foe.AimPosition);
 
                 float flankRange = Math.Clamp(_bb.MaxWeaponRange * _config.EngageRangeRatio, 40f, 185f);
@@ -650,20 +674,28 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 _bb.HasSpectator = true;
                 _bb.Spectator = spec.Value;
                 _bb.SpectatorDist = Vector3.Distance(_bb.SelfPos, spec.Value.Position);
-                _bb.SpectatorIntercept = BotBallistics.ComputeDesiredAimPoint(
+                bool turretCleared = _gunnery.StepTargetAim(
                     in obs,
-                    spec.Value.AimPosition,
-                    spec.Value.Velocity,
-                    _bb.SpectatorDist,
-                    _bb.FireGroupMask,
-                    out _,
+                    targetTrackerId: BotGunneryController.SpectatorTrackerIdOffset + spec.Value.SpectatorId,
+                    rawTargetAimPos: spec.Value.AimPosition,
+                    rawTargetVel: spec.Value.Velocity,
+                    targetDist: _bb.SpectatorDist,
+                    allowedGroupMask: _bb.FireGroupMask,
+                    steer: _lastSteer,
+                    out float sx,
+                    out float sy,
+                    out float sz,
                     out bool inArc,
-                    out float selectedRange);
+                    out float selectedRange,
+                    out _);
+                _bb.SpectatorIntercept = new Vector3(sx, sy, sz);
+                _bb.DynamicSpreadRad = _gunnery.DynamicSpreadRad;
                 bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, _bb.EyePos, spec.Value.AimPosition);
-                _bb.SpectatorCanFire = _bb.FireGroupMask != 0 &&
+                _bb.SpectatorCanFire = turretCleared &&
+                                       _bb.FireGroupMask != 0 &&
                                        inArc &&
                                        !allyInLof &&
-                                       _bb.SpectatorDist <= selectedRange * 1.02f &&
+                                       _bb.SpectatorDist <= MathF.Min(selectedRange * 1.02f, BotGunneryController.MaxBotEngageRangeM) &&
                                        obs.World.HasLineOfSight(
                                            _bb.EyePos.X, _bb.EyePos.Y, _bb.EyePos.Z,
                                            spec.Value.AimPosition.X, spec.Value.AimPosition.Y, spec.Value.AimPosition.Z);
@@ -956,12 +988,13 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 bb.GoalX = bb.CombatGoalX;
                 bb.GoalZ = bb.CombatGoalZ;
                 bool losOk = !cfg.RequireLosForFlankPeek || bb.TargetHasLos;
-                bb.WantFire = bb.FireGroupMask != 0 &&
+                bb.WantFire = bb.TurretFireCleared &&
+                              bb.FireGroupMask != 0 &&
                               !bb.AllWeaponsHot &&
                               bb.HasReadyInArc &&
                               !bb.AllyInLineOfFire &&
                               losOk &&
-                              bb.TargetDist <= bb.SelectedWeaponRange * 1.06f;
+                              bb.TargetDist <= MathF.Min(bb.SelectedWeaponRange * 1.04f, BotGunneryController.MaxBotEngageRangeM);
                 return bb.PeekCommitTimer > 0.05f ? BtStatus.Running : BtStatus.Success;
             });
 
@@ -1004,10 +1037,11 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             }
             bool finishPush = bb.Target.CoreHpRatio < 0.22f;
             bool losOk = !cfg.RequireLosForFlankPeek || bb.TargetHasLos;
-            return (!bb.AllWeaponsHot || finishPush) &&
+            return bb.TurretFireCleared &&
+                   (!bb.AllWeaponsHot || finishPush) &&
                    bb.HasReadyInArc &&
                    losOk &&
-                   bb.TargetDist <= bb.SelectedWeaponRange * 1.06f;
+                   bb.TargetDist <= MathF.Min(bb.SelectedWeaponRange * 1.04f, BotGunneryController.MaxBotEngageRangeM);
         }
     }
 }

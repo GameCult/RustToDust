@@ -201,25 +201,31 @@ namespace RustToDust.Tests
             float preRatio = c.Grid.CoreHp / c.Grid.MaxCoreHp;
             Assert.InRange(preRatio, 0.29f, 0.31f);
 
-            // Spawn salvaged wreck next to contender and swap into it
+            // Spawn salvaged wreck next to contender and swap into it:
+            // salvaged wrecks carry 45% Armor & 45% CoreHp (ruling cut-36e-salvaged-wreck-core-hp).
             var wreckDrop = state.SpawnChassisDrop(c.X + 1.0f, c.Z, Catalog.Mule, isContested: false, isSalvagedWreck: true);
             Assert.True(state.TryInteractDropById(c.Id, wreckDrop.Id));
 
             float postRatio = c.Grid.CoreHp / c.Grid.MaxCoreHp;
-            Assert.InRange(postRatio, 0.29f, 0.31f); // NO 0.75f free heal floor!
+            Assert.InRange(postRatio, 0.44f, 0.46f); // exact 45% salvaged core HP!
             Assert.InRange(c.Grid.TotalArmorRatio(), 0.44f, 0.46f); // exact 45% salvaged armor!
 
-            // Old discarded hull must also be flagged IsSalvagedWreck = true
+            // Old discarded hull must also be flagged IsSalvagedWreck = true and retain clamped pre-swap CoreHp (~0.30)
             var discardedOld = state.GroundDrops[^1];
             Assert.NotNull(discardedOld.Chassis);
             Assert.True(discardedOld.IsSalvagedWreck);
+            Assert.InRange(discardedOld.CoreHpRatio, 0.29f, 0.31f);
 
-            // Fresh Orbital Wave chassis drop starts at 100% armor while still preserving exact CoreHp ratio
+            // Swapping back onto own discarded hull grants zero free CoreHp heal (stays at ~0.30)
+            Assert.True(state.TryInteractDropById(c.Id, discardedOld.Id));
+            Assert.InRange(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0.29f, 0.31f);
+
+            // Fresh Orbital Wave chassis drop starts at 100% CoreHp AND 100% Armor
             var freshPodDrop = state.SpawnChassisDrop(c.X + 1.0f, c.Z, Catalog.Paladin, isContested: true, isSalvagedWreck: false);
             Assert.True(state.TryInteractDropById(c.Id, freshPodDrop.Id));
 
             float afterFreshRatio = c.Grid.CoreHp / c.Grid.MaxCoreHp;
-            Assert.InRange(afterFreshRatio, 0.29f, 0.31f);
+            Assert.InRange(afterFreshRatio, 0.995f, 1.001f);
             Assert.InRange(c.Grid.TotalArmorRatio(), 0.995f, 1.001f);
             Assert.Equal(1, c.ContestedPickups);
         }
@@ -539,16 +545,25 @@ namespace RustToDust.Tests
             Assert.True(c.Grid.TotalArmorRatio() <= 0.0001f,
                 $"Ping-pong swap #2 back onto stripped Mule gained free armor: {c.Grid.TotalArmorRatio():F4}");
 
-            // CoreHp 1 HP (~0.002 ratio) must NOT heal upward to 5% on swap
+            // Fresh orbital chassis drop (isSalvagedWreck: false) restores 100% CoreHp & Armor,
+            // while the discarded 1 HP hull left on the ground retains ~1 HP so swapping back never heals to 5%
             var freshPaladin = state.SpawnChassisDrop(c.X + 1.0f, c.Z, Catalog.Paladin, isContested: false, isSalvagedWreck: false);
             c.Grid.ApplyReplicatedCoreHp(1.0f);
             float preRatio = c.Grid.CoreHp / c.Grid.MaxCoreHp;
             Assert.True(preRatio < 0.01f);
 
             Assert.True(state.TryInteractDropById(0, freshPaladin.Id));
+            Assert.InRange(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0.995f, 1.001f);
+            Assert.InRange(c.Grid.TotalArmorRatio(), 0.995f, 1.001f);
+
+            var discardedOneHpMule = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "mule");
+            Assert.True(discardedOneHpMule.CoreHpRatio < 0.01f,
+                $"Discarded 1 HP Mule must retain <1% CoreHpRatio, got {discardedOneHpMule.CoreHpRatio:F4}");
+
+            Assert.True(state.TryInteractDropById(0, discardedOneHpMule.Id));
             float expectedMax = MathF.Max(1.0f, c.Grid.MaxCoreHp * preRatio) + 0.05f;
             Assert.True(c.Grid.CoreHp <= expectedMax,
-                $"Swapping at 1 HP healed upward to {c.Grid.CoreHp:F2}/{c.Grid.MaxCoreHp:F2} (ratio={c.Grid.CoreHp / c.Grid.MaxCoreHp:F4})");
+                $"Swapping back onto discarded 1 HP hull healed upward to {c.Grid.CoreHp:F2}/{c.Grid.MaxCoreHp:F2} (ratio={c.Grid.CoreHp / c.Grid.MaxCoreHp:F4})");
             Assert.True(c.Grid.CoreHp < c.Grid.MaxCoreHp * 0.03f,
                 $"Expected swapped 1 HP chassis to stay well below 5% floor, got {c.Grid.CoreHp:F2}/{c.Grid.MaxCoreHp:F2}");
         }
@@ -936,12 +951,11 @@ namespace RustToDust.Tests
             c.Grid.ApplyReplicatedCoreHp(1.0f);
             Assert.Equal(1.0f, c.Grid.CoreHp, precision: 4);
 
-            // Swap Anvil (1 HP) -> Hornet -> Anvil
+            // Swap Anvil (1 HP) -> salvaged Hornet wreck (45% CoreHp) -> discarded Anvil (retains 1 HP, zero free heal)
             var hornetDrop = state.SpawnChassisDrop(c.X + 1.0f, c.Z, hornet, isContested: false, isSalvagedWreck: true, armorRatio: 0f);
             Assert.True(state.TryInteractDropById(0, hornetDrop.Id));
             Assert.Equal("hornet", c.Grid.Spec.Id);
-            Assert.True(c.Grid.CoreHp > 0f && c.Grid.CoreHp < 1.0f,
-                $"Expected Hornet proportional CoreHp in (0, 1), got {c.Grid.CoreHp:F5}");
+            Assert.InRange(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0.44f, 0.46f);
 
             var droppedAnvil = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "anvil");
             Assert.True(state.TryInteractDropById(0, droppedAnvil.Id));

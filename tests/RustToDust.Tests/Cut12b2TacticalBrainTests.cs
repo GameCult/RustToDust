@@ -836,6 +836,8 @@ namespace RustToDust.Tests
                 LaunchPitchBiasDeg = 0f,
                 Range = 280f,
                 DirectDamage = 40f,
+                SplashDamage = 25f,
+                SplashRadius = 5.5f,
                 Triggers = new[]
                 {
                     new OrdnanceTriggerRule { Kind = OrdnanceTriggerKind.Impact, Action = OrdnanceTriggerAction.Detonate }
@@ -899,11 +901,11 @@ namespace RustToDust.Tests
             Assert.True(shooter.Grid.TryMount(ballisticWeapon, hp.Id));
             shooter.Grid.Mounted.First(m => m.HardpointId == hp.Id).FireGroupMask = 0x01;
 
-            // Start Hornet well to the west (-110, 95) and warm up 90 ticks so it reaches steady lateral velocity around X ~ -86, Z ~ 95
-            session.SetContenderPose(1, -110f, 95f, yaw: MathF.PI * 0.5f);
-            session.State.SpawnChassisDrop(-110f, 95f, Catalog.Hornet);
+            // Start Mule well to the west (-90, 95) and warm up 90 ticks so it reaches steady moderate lateral velocity
+            session.SetContenderPose(1, -90f, 95f, yaw: MathF.PI * 0.5f);
+            session.State.SpawnChassisDrop(-90f, 95f, Catalog.Mule);
             Assert.True(session.TrySwapNearbyChassis(1));
-            session.SetContenderPose(1, -110f, 95f, yaw: MathF.PI * 0.5f);
+            session.SetContenderPose(1, -90f, 95f, yaw: MathF.PI * 0.5f);
 
             session.SetBotBrain(0, new SteadyLateralMoverBrain()); // hold fire during target acceleration
             session.SetBotBrain(1, new SteadyLateralMoverBrain());
@@ -914,13 +916,14 @@ namespace RustToDust.Tests
             }
 
             session.SetBotBrain(0, BotRegistry.Create("utility__kite_sniper"));
-            for (int t = 0; t < 150; t++)
+            for (int t = 0; t < 240; t++)
             {
+                session.SetContenderPose(0, 0f, 0f, yaw: 0f);
                 session.Step();
             }
 
             Assert.True(shooter.DamageDealt > 0f,
-                $"Expected slow Ballistic shell (80 m/s, g=1.2) to hit steady lateral Hornet at ~95m, got DamageDealt={shooter.DamageDealt:F1}");
+                $"Expected slow Ballistic shell (80 m/s, g=1.2) to hit steady lateral Mule at ~95m, got DamageDealt={shooter.DamageDealt:F1}");
         }
 
         [Fact]

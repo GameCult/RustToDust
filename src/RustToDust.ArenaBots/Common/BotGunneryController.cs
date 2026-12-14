@@ -1,0 +1,158 @@
+using System;
+using System.Numerics;
+using RustToDust.Core;
+using RustToDust.Core.Bots;
+
+namespace RustToDust.ArenaBots.Common
+{
+    /// <summary>
+    /// Shared allocation-free, deterministic MW-style vehicle gunnery controller used by all
+    /// contender bot brains. Wraps <see cref="PhysicalAimTracker"/>, <see cref="AimTrackerHelper"/>,
+    /// and <see cref="BotBallistics"/> so bots track lagged target estimates, slew turrets at
+    /// physical mass/health-scaled deg/s, gate firing on turret cone alignment, and emit
+    /// vehicle-motion/range/acquisition-settle dispersion via <see cref="DynamicSpreadRad"/>.
+    /// </summary>
+    public sealed class BotGunneryController
+    {
+        public const float MaxBotEngageRangeM = 340f;
+        public const int SpectatorTrackerIdOffset = 100000;
+
+        private PhysicalAimTracker _tracker;
+        private string? _lastChassisId;
+        private bool _initialized;
+
+        public float DynamicSpreadRad => _tracker.DynamicSpreadRad;
+        public float TargetAcquireAgeSec => _tracker.TargetAcquireAgeSec;
+        public float AimYawWorld => _tracker.AimYawWorld;
+
+        public void Reset(float yaw = 0f)
+        {
+            _tracker.Reset(yaw);
+            _lastChassisId = null;
+            _initialized = false;
+        }
+
+        public void SyncTick(in BotObservation obs, bool poseJump)
+        {
+            bool chassisChanged = !string.Equals(_lastChassisId, obs.Self.Chassis.Id, StringComparison.Ordinal);
+            if (!_initialized || obs.Self.InDropPod || poseJump || chassisChanged)
+            {
+                _tracker.Reset(obs.Self.Yaw);
+                _initialized = true;
+                _lastChassisId = obs.Self.Chassis.Id;
+            }
+        }
+
+        public static float ComputeTurnRate(ChassisSpec spec, float legIntegrity, ReadOnlySpan<BotMountedSlot> mounted)
+        {
+            float bonus = 0f;
+            float enginePerfSum = 0f;
+            int engineCount = 0;
+            for (int i = 0; i < mounted.Length; i++)
+            {
+                ref readonly var m = ref mounted[i];
+                if (m.Spec.Kind == HardpointKind.Engine)
+                {
+                    bonus += m.Spec.TurnBonus * m.CurrentPerformance;
+                    enginePerfSum += m.CurrentPerformance;
+                    engineCount++;
+                }
+            }
+            float baseFactor = engineCount > 0 ? Math.Clamp(enginePerfSum / engineCount, 0.35f, 1f) : 0.5f;
+            return (spec.BaseTurnRate * baseFactor + bonus) * (0.5f + 0.5f * legIntegrity);
+        }
+
+        public void StepIdle(
+            in BotObservation obs,
+            float lookAimX,
+            float lookAimZ,
+            float steer,
+            out float aimX,
+            out float aimY,
+            out float aimZ)
+        {
+            AimTrackerHelper.UpdateVisualEstimate(ref _tracker, targetId: -1, targetPos: null, obs.Match.Dt);
+
+            Vector3 eyePos = new(
+                obs.Self.Position.X,
+                MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis),
+                obs.Self.Position.Z);
+
+            float dx = lookAimX - eyePos.X;
+            float dz = lookAimZ - eyePos.Z;
+            float desiredYaw = (dx * dx + dz * dz) > 1e-3f ? MathF.Atan2(dx, dz) : obs.Self.Yaw;
+
+            AimTrackerHelper.StepTurretIdle(
+                ref _tracker,
+                obs.Self.Chassis,
+                obs.Self.CoreHp,
+                obs.Self.MaxCoreHp,
+                eyePos,
+                desiredYaw,
+                obs.Match.Dt,
+                out aimX,
+                out aimY,
+                out aimZ);
+        }
+
+        public bool StepTargetAim(
+            in BotObservation obs,
+            int targetTrackerId,
+            Vector3 rawTargetAimPos,
+            Vector3 rawTargetVel,
+            float targetDist,
+            byte allowedGroupMask,
+            float steer,
+            out float aimX,
+            out float aimY,
+            out float aimZ,
+            out bool hasReadyInArc,
+            out float selectedWeaponRange,
+            out float desiredPitchDeg)
+        {
+            AimTrackerHelper.UpdateVisualEstimate(ref _tracker, targetTrackerId, rawTargetAimPos, obs.Match.Dt);
+
+            Vector3 estPos = new(_tracker.EstPosX, _tracker.EstPosY, _tracker.EstPosZ);
+            Vector3 estVel = new(_tracker.EstVelX, _tracker.EstVelY, _tracker.EstVelZ);
+
+            Vector3 desiredAim = BotBallistics.ComputeDesiredAimPoint(
+                in obs,
+                estPos,
+                estVel,
+                targetDist,
+                allowedGroupMask,
+                out desiredPitchDeg,
+                out hasReadyInArc,
+                out selectedWeaponRange);
+
+            float maxEngageRange = MathF.Min(selectedWeaponRange * 1.04f, MaxBotEngageRangeM);
+            float shooterYawRate = -steer * ComputeTurnRate(obs.Self.Chassis, obs.Self.LegIntegrity, obs.Mounted);
+            Vector3 eyePos = new(
+                obs.Self.Position.X,
+                MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis),
+                obs.Self.Position.Z);
+
+            AimTrackerHelper.StepTurretAndGunnerySpread(
+                ref _tracker,
+                obs.Self.Chassis,
+                obs.Self.CoreHp,
+                obs.Self.MaxCoreHp,
+                eyePos,
+                obs.Self.Speed,
+                shooterYawRate,
+                desiredAimPos: desiredAim,
+                actualTargetPos: rawTargetAimPos,
+                targetVel: rawTargetVel,
+                dt: obs.Match.Dt,
+                maxFireRange: maxEngageRange,
+                out aimX,
+                out aimY,
+                out aimZ,
+                out bool turretCleared,
+                maxFireConeRad: AimTrackerHelper.MaxGunneryFireConeRad,
+                applyAcquireSettle: true);
+
+            return turretCleared;
+        }
+    }
+}

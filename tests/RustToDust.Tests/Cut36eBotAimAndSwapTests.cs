@@ -1,0 +1,490 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using RustToDust.ArenaBench.Submission;
+using RustToDust.ArenaBots;
+using RustToDust.ArenaBots.Brains;
+using RustToDust.ArenaBots.Common;
+using RustToDust.Client;
+using RustToDust.Core;
+using RustToDust.Core.Bots;
+using RustToDust.Ymir;
+using Xunit;
+
+namespace RustToDust.Tests;
+
+public sealed class Cut36eBotAimAndSwapTests
+{
+    [Fact]
+    public void SwapChassis_FreshOrbitalRestoresFullCoreAndArmor_SalvagedWreckCaps45_DiscardedGrantsZeroHeal()
+    {
+        var state = new MatchState(seed: 3601, ArenaMapKind.Desert, skipInitialDrop: true);
+        var c = state.Contenders[0];
+
+        // Damage starter Jackal down to 1 HP CoreHp and 10% Armor
+        c.Grid.ApplyReplicatedCoreHp(1.0f);
+        for (int y = 0; y < c.Grid.Spec.Height; y++)
+        {
+            for (int x = 0; x < c.Grid.Spec.Width; x++)
+            {
+                c.Grid.Armor[x, y] = c.Grid.MaxArmor[x, y] * 0.10f;
+            }
+        }
+        float preCoreRatio = c.Grid.CoreHp / c.Grid.MaxCoreHp;
+        Assert.True(preCoreRatio < 0.02f);
+
+        // 1. Fresh orbital / Wave-0 drop -> 100% CoreHp & 100% Armor
+        var freshPaladin = state.SpawnChassisDrop(c.X + 1.0f, c.Z, Catalog.Paladin, isContested: true, isSalvagedWreck: false);
+        Assert.Equal(1.0f, freshPaladin.CoreHpRatio, precision: 4);
+        Assert.Equal(1.0f, freshPaladin.ArmorRatio, precision: 4);
+        Assert.True(state.TryInteractDropById(c.Id, freshPaladin.Id));
+
+        Assert.InRange(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0.995f, 1.001f);
+        Assert.InRange(c.Grid.TotalArmorRatio(), 0.995f, 1.001f);
+
+        // 2. Discarded Jackal retains clamped pre-swap low CoreHp (~1 HP) and 10% Armor
+        var discardedJackal = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "jackal");
+        Assert.True(discardedJackal.IsSalvagedWreck);
+        Assert.True(discardedJackal.CoreHpRatio < 0.02f);
+        Assert.InRange(discardedJackal.ArmorRatio, 0.09f, 0.11f);
+
+        // Swapping back onto discarded hull grants zero free CoreHp heal
+        Assert.True(state.TryInteractDropById(c.Id, discardedJackal.Id));
+        Assert.True(c.Grid.CoreHp / c.Grid.MaxCoreHp <= preCoreRatio + 0.002f);
+
+        // 3. Salvaged enemy wreck drop -> 45% CoreHp & 45% Armor
+        var salvagedMule = state.SpawnChassisDrop(c.X + 1.0f, c.Z, Catalog.Mule, isContested: false, isSalvagedWreck: true);
+        Assert.Equal(ChassisGrid.SalvagedWreckCoreHpRatio, salvagedMule.CoreHpRatio, precision: 4);
+        Assert.Equal(ChassisGrid.SalvagedWreckArmorRatio, salvagedMule.ArmorRatio, precision: 4);
+        Assert.True(state.TryInteractDropById(c.Id, salvagedMule.Id));
+
+        Assert.InRange(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0.44f, 0.46f);
+        Assert.InRange(c.Grid.TotalArmorRatio(), 0.44f, 0.46f);
+    }
+
+    [Fact]
+    public void DesertClearWeather_ContenderBotObservationCapsAt450m_WhileHumanLosStaysOpenPast500m()
+    {
+        using var session = new ArenaSession(seed: 3602, ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, recordStepEvents: false);
+        for (int i = 2; i < session.State.Contenders.Count; i++)
+        {
+            session.SetContenderPose(i, -650f + i * 10f, -650f);
+        }
+        foreach (var s in session.State.Spectators.Spectators)
+        {
+            session.SetSpectatorPose(s.Id, 680f, 680f);
+        }
+
+        var human = session.State.Contenders[0];
+        var bot = session.State.Contenders[1];
+
+        // Place human & bot 520m apart in open Clear Desert (beyond 450m bot sensor cap, well inside human clear-weather LOS)
+        session.SetContenderPose(human.Id, -260f, 0f, yaw: MathF.PI * 0.5f);
+        session.SetContenderPose(bot.Id, 260f, 0f, yaw: -MathF.PI * 0.5f);
+
+        // Give bot long-range sniper weapon so range wouldn't otherwise prevent targeting
+        var sniper = Catalog.GildedLance with { WeaponRange = 600f };
+        var hp = bot.Grid.Spec.Hardpoints.FirstOrDefault(h => h.Kind == HardpointKind.Weapon && ChassisGrid.CanFit(h, sniper));
+        if (hp is not null)
+        {
+            bot.Grid.Mounted.RemoveAll(m => m.HardpointId == hp.Id);
+            bot.Grid.TryMount(sniper, hp.Id);
+        }
+        session.SetBotBrain(bot.Id, BotRegistry.Create("utility__kite_sniper"));
+
+        for (int t = 0; t < 15; t++)
+        {
+            session.SetHumanInput(human.Id, new PlayerInput(0f, 0f, bot.X, bot.Z, false, false, true));
+            session.Step();
+        }
+
+        // Human observer still sees bot across 520m clear-weather LOS
+        var obsHuman = session.State.GetOrCreateObserverState(human.Id);
+        bool humanSeesBot = obsHuman.TryGetContenderContact(bot.Id, out var mem) && mem.VisibleToPlayer;
+        Assert.True(humanSeesBot, "Human clear-weather Desert LOS must remain visible past 450m.");
+
+        // Bot must NOT acquire or fire at human beyond 450m sensor cap
+        Assert.NotEqual(human.Id, bot.AiTargetContenderId);
+        Assert.False(bot.FireCmd, "Contender bot must not fire at enemy beyond 450m clear-weather sensor cap.");
+    }
+
+    [Theory]
+    [InlineData("v0_baseline")]
+    [InlineData("simple_tuned")]
+    [InlineData("utility__kite_sniper")]
+    [InlineData("goap__flank_ambush")]
+    [InlineData("bt__zone_controller")]
+    public void AllContenderBrains_ObeyOffAxisSlewHold_InitialSettleBloom_AndVehicleSpreadScaling(string botId)
+    {
+        IBotBrain brain = BotRegistry.Create(botId);
+        brain.Reset(matchSeed: 3603, slotId: 0, squadId: 0, ArenaMapKind.Desert);
+
+        var longRangeLance = Catalog.GildedLance with { WeaponRange = 360f };
+        var mounted = new[]
+        {
+            new BotMountedSlot(
+                "hp.weapon.roof",
+                longRangeLance,
+                Cooldown: 0f,
+                CurrentTemp: 30f,
+                CurrentPerformance: 1f,
+                IsOperational: true,
+                MinPitchDeg: -15f,
+                MaxPitchDeg: 45f,
+                FireGroupMask: 0x01)
+        };
+
+        // 1. 90-degree off-axis target at 120m: tick 0 must hold fire while turret slews
+        var offAxisFoe = new[]
+        {
+            new BotVisibleContender(
+                SlotId: 1,
+                SquadId: 1,
+                Position: new Vector3(120f, 0f, 0f),
+                AimPosition: new Vector3(120f, 1.8f, 0f),
+                Velocity: Vector3.Zero,
+                Yaw: -MathF.PI * 0.5f,
+                Chassis: Catalog.Paladin,
+                CoreHpRatio: 1f,
+                TotalArmorRatio: 1f,
+                MaxThermalRatio: 0.2f)
+        };
+
+        var offAxisObs = BuildObs(
+            selfYaw: 0f,
+            selfSpeed: 0f,
+            mounted: mounted,
+            foes: offAxisFoe);
+
+        BotDecision tick0 = brain.Decide(in offAxisObs);
+        Assert.False(tick0.Fire, $"{botId} must not snap-fire on tick 0 at 90-deg off-axis target.");
+        Assert.True(tick0.ExtraSpreadRad >= 0.04f,
+            $"{botId} must open with initial acquisition settle spread, got {tick0.ExtraSpreadRad:F4}.");
+
+        bool eventuallyFired = false;
+        for (int t = 0; t < 120; t++)
+        {
+            BotDecision step = brain.Decide(in offAxisObs);
+            if (step.Fire)
+            {
+                eventuallyFired = true;
+            }
+        }
+        Assert.True(eventuallyFired, $"{botId} must fire once turret finishes slewing onto 90-deg target.");
+
+        // 2. Compare same-geometry stationary vs moving-shooter and crossing-target spread across all 5 brains
+        float settledClose = MeasureSettledSpread(botId, mounted, dist: 60f, shooterSpeed: 0f, targetVelX: 0f, ticks: 40);
+        float movingShooter = MeasureSettledSpread(botId, mounted, dist: 60f, shooterSpeed: 24f, targetVelX: 0f, ticks: 40);
+        float crossingTarget = MeasureSettledSpread(botId, mounted, dist: 60f, shooterSpeed: 0f, targetVelX: 25f, ticks: 40);
+
+        Assert.True(movingShooter > settledClose + 0.03f,
+            $"{botId}: shooter speed must inflate ExtraSpreadRad (stat={settledClose:F4}, move={movingShooter:F4}).");
+        Assert.True(crossingTarget > settledClose + 0.02f,
+            $"{botId}: target crossing rate must inflate ExtraSpreadRad (stat={settledClose:F4}, cross={crossingTarget:F4}).");
+    }
+
+    [Fact]
+    public void BotGunneryController_IsolatedAcquireDecay_Speed_YawRate_CrossRate_AndRangeBloom()
+    {
+        var longRangeLance = Catalog.GildedLance with { WeaponRange = 360f };
+        var mounted = new[]
+        {
+            new BotMountedSlot(
+                "hp.weapon.roof",
+                longRangeLance,
+                Cooldown: 0f,
+                CurrentTemp: 30f,
+                CurrentPerformance: 1f,
+                IsOperational: true,
+                MinPitchDeg: -15f,
+                MaxPitchDeg: 45f,
+                FireGroupMask: 0x01)
+        };
+
+        float MeasureController(float dist, float shooterSpeed, float steer, float targetVelX, int ticks)
+        {
+            var ctrl = new BotGunneryController();
+            ctrl.Reset(0f);
+            for (int t = 0; t < ticks; t++)
+            {
+                float fx = targetVelX * (t * (1f / 60f));
+                var targetAim = new Vector3(fx, 1.8f, dist);
+                var obs = BuildObs(selfYaw: 0f, selfSpeed: shooterSpeed, mounted: mounted, foes: Array.Empty<BotVisibleContender>());
+                ctrl.SyncTick(in obs, poseJump: false);
+                ctrl.StepTargetAim(
+                    in obs,
+                    targetTrackerId: 1,
+                    rawTargetAimPos: targetAim,
+                    rawTargetVel: new Vector3(targetVelX, 0f, 0f),
+                    targetDist: dist,
+                    allowedGroupMask: 0x01,
+                    steer: steer,
+                    out _, out _, out _, out _, out _, out _);
+            }
+            return ctrl.DynamicSpreadRad;
+        }
+
+        float tick0Close = MeasureController(dist: 60f, shooterSpeed: 0f, steer: 0f, targetVelX: 0f, ticks: 1);
+        float settledClose = MeasureController(dist: 60f, shooterSpeed: 0f, steer: 0f, targetVelX: 0f, ticks: 120);
+        float movingShooter = MeasureController(dist: 60f, shooterSpeed: 24f, steer: 0f, targetVelX: 0f, ticks: 120);
+        float turningShooter = MeasureController(dist: 60f, shooterSpeed: 0f, steer: 1f, targetVelX: 0f, ticks: 120);
+        float crossingTarget = MeasureController(dist: 60f, shooterSpeed: 0f, steer: 0f, targetVelX: 25f, ticks: 30);
+        float longRange = MeasureController(dist: 300f, shooterSpeed: 0f, steer: 0f, targetVelX: 0f, ticks: 120);
+
+        Assert.True(tick0Close > settledClose + 0.03f,
+            $"Acquire settle bloom must decay cleanly (tick0={tick0Close:F4}, settled={settledClose:F4}).");
+        Assert.True(movingShooter > settledClose + 0.035f,
+            $"Shooter speed must inflate DynamicSpreadRad (stat={settledClose:F4}, move={movingShooter:F4}).");
+        Assert.True(turningShooter > settledClose + 0.02f,
+            $"Shooter yaw rate must inflate DynamicSpreadRad (stat={settledClose:F4}, turn={turningShooter:F4}).");
+        Assert.True(crossingTarget > settledClose + 0.05f,
+            $"Target crossing rate must inflate DynamicSpreadRad (stat={settledClose:F4}, cross={crossingTarget:F4}).");
+        Assert.True(longRange > settledClose + 0.025f,
+            $"300m range must inflate DynamicSpreadRad vs 60m (60m={settledClose:F4}, 300m={longRange:F4}).");
+    }
+
+    [Fact]
+    public void DesertOpenDuel_JinkingPlayerSurvives600TicksAgainstLongRangeBot()
+    {
+        using var session = new ArenaSession(seed: 3604, ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, recordStepEvents: false);
+        for (int i = 2; i < session.State.Contenders.Count; i++)
+        {
+            session.SetContenderPose(i, -650f + i * 10f, -650f);
+        }
+        foreach (var s in session.State.Spectators.Spectators)
+        {
+            session.SetSpectatorPose(s.Id, 680f, 680f);
+        }
+
+        var human = session.State.Contenders[0];
+        var bot = session.State.Contenders[1];
+
+        session.SetContenderPose(human.Id, 0f, 0f, yaw: MathF.PI * 0.5f);
+        session.SetContenderPose(bot.Id, 0f, 280f, yaw: MathF.PI);
+        session.SetBotBrain(bot.Id, BotRegistry.Create("utility__kite_sniper"));
+
+        // Jink laterally across open Desert sand for 10 seconds (600 ticks)
+        for (int t = 0; t < 600; t++)
+        {
+            float steer = ((t / 90) & 1) == 0 ? 0.35f : -0.35f;
+            session.SetHumanInput(human.Id, new PlayerInput(
+                Throttle: 1f,
+                Steer: steer,
+                AimWorldX: bot.X,
+                AimWorldZ: bot.Z,
+                Fire: false,
+                InteractPickup: false,
+                Brake: false));
+            session.Step();
+        }
+
+        Assert.True(human.Alive,
+            $"Jinking player in open Desert at 280m was shredded inside 600 ticks (CoreHp={human.Grid.CoreHp:F1}/{human.Grid.MaxCoreHp:F1}).");
+    }
+
+    [Fact]
+    public void OpticalZoomState_ExactTangentFovAndSensitivityScaling_AndCameraRigAllows12DegMinFov()
+    {
+        OpticalZoomState zoom = default;
+
+        // Default uninitialized struct behaves as 1x
+        Assert.Equal(1f, zoom.CurrentMagnification, precision: 4);
+        Assert.Equal(58.0f, zoom.ComputeFovDeg(ClientCameraRigMath.DefaultFovDeg), precision: 2);
+        Assert.Equal(1.0f, zoom.SensitivityScale, precision: 3);
+
+        // Cycle to 2x and settle
+        zoom.CycleNext();
+        for (int i = 0; i < 60; i++)
+        {
+            zoom.Step(1f / 60f, allowZoom: true);
+        }
+        Assert.Equal(2f, zoom.CurrentMagnification, precision: 2);
+        float fov2x = zoom.ComputeFovDeg(ClientCameraRigMath.DefaultFovDeg);
+        Assert.InRange(fov2x, 30.8f, 31.3f);
+        Assert.InRange(zoom.SensitivityScale, 0.495f, 0.505f);
+
+        // Cycle to 4x and settle
+        zoom.CycleNext();
+        for (int i = 0; i < 60; i++)
+        {
+            zoom.Step(1f / 60f, allowZoom: true);
+        }
+        Assert.Equal(4f, zoom.CurrentMagnification, precision: 2);
+        float fov4x = zoom.ComputeFovDeg(ClientCameraRigMath.DefaultFovDeg);
+        Assert.InRange(fov4x, 15.6f, 16.0f);
+        Assert.InRange(zoom.SensitivityScale, 0.245f, 0.255f);
+
+        // ClientCameraRigMath must NOT clamp 4x zoom FOV upward to 42f
+        FollowCameraRigState rigState = default;
+        var rigInput = new FollowCameraInput(
+            ContenderPos: Vector3.Zero,
+            IsInDropPod: false,
+            ChassisId: "jackal",
+            HalfWidth: 1.5f,
+            HalfHeight: 1.2f,
+            HalfLength: 2.2f,
+            CameraYawRad: 0f,
+            CameraZoom: 1f,
+            TargetActivePitchRad: 0.2f,
+            FovDeg: fov4x,
+            Dt: 1f / 60f);
+        var pose = ClientCameraRigMath.ComputeFollowCameraPose(in rigInput, ref rigState);
+        Assert.InRange(pose.FovDeg, 15.6f, 16.0f);
+
+        // allowZoom: false (pod / dead / killcam) resets cleanly to 1x
+        zoom.Step(1f / 60f, allowZoom: false);
+        Assert.Equal(1f, zoom.CurrentMagnification, precision: 4);
+        Assert.Equal(1f, zoom.TargetMagnification, precision: 4);
+    }
+
+    [Fact]
+    public void BotSourceAuditor_PassesBotGunneryControllerAndAllArenaBotsSources()
+    {
+        string? repoRoot = Directory.GetCurrentDirectory();
+        while (repoRoot is not null && !Directory.Exists(Path.Combine(repoRoot, "src", "RustToDust.ArenaBots")))
+        {
+            repoRoot = Directory.GetParent(repoRoot)?.FullName;
+        }
+        Assert.NotNull(repoRoot);
+
+        string gunneryPath = Path.Combine(repoRoot!, "src", "RustToDust.ArenaBots", "Common", "BotGunneryController.cs");
+        Assert.True(File.Exists(gunneryPath), "BotGunneryController.cs must exist in RustToDust.ArenaBots/Common.");
+        Assert.Empty(BotSourceAuditor.InspectSourceText(File.ReadAllText(gunneryPath)));
+    }
+
+    private static float MeasureSettledSpread(
+        string botId,
+        BotMountedSlot[] mounted,
+        float dist,
+        float shooterSpeed,
+        float targetVelX,
+        int ticks = 120)
+    {
+        IBotBrain brain = BotRegistry.Create(botId);
+        brain.Reset(matchSeed: 3605, slotId: 0, squadId: 0, ArenaMapKind.Desert);
+
+        BotDecision last = default;
+        for (int t = 0; t < ticks; t++)
+        {
+            float fx = targetVelX * (t * (1f / 60f));
+            var foes = new[]
+            {
+                new BotVisibleContender(
+                    SlotId: 1,
+                    SquadId: 1,
+                    Position: new Vector3(fx, 0f, dist),
+                    AimPosition: new Vector3(fx, 1.8f, dist),
+                    Velocity: new Vector3(targetVelX, 0f, 0f),
+                    Yaw: MathF.PI,
+                    Chassis: Catalog.Paladin,
+                    CoreHpRatio: 1f,
+                    TotalArmorRatio: 1f,
+                    MaxThermalRatio: 0.2f)
+            };
+            var obs = BuildObs(selfYaw: 0f, selfSpeed: shooterSpeed, mounted: mounted, foes: foes);
+            last = brain.Decide(in obs);
+        }
+        return last.ExtraSpreadRad;
+    }
+
+    private static BotObservation BuildObs(
+        float selfYaw,
+        float selfSpeed,
+        BotMountedSlot[] mounted,
+        BotVisibleContender[] foes)
+    {
+        var self = new BotSelfState(
+            SlotId: 0,
+            SquadId: 0,
+            SquadSize: 1,
+            SquadRank: 0,
+            Lifecycle: ContenderLifecycle.Active,
+            RespawnsRemaining: 0,
+            Kills: 0,
+            Position: Vector3.Zero,
+            Velocity: new Vector3(0f, 0f, selfSpeed),
+            Rotation: Quaternion.CreateFromYawPitchRoll(selfYaw, 0f, 0f),
+            Yaw: selfYaw,
+            Speed: selfSpeed,
+            Chassis: Catalog.Paladin,
+            CoreHp: 220f,
+            MaxCoreHp: 220f,
+            TotalArmorRatio: 1f,
+            MaxThermalRatio: 0.2f,
+            LegIntegrity: 1f,
+            LoadoutVersion: 1,
+            DamageVersion: 1,
+            AimX: 0f,
+            AimY: 1.5f,
+            AimZ: 40f,
+            DetectedByCount: 0,
+            AllWeaponsOutOfArc: false,
+            InArcWeaponCount: 1,
+            OutOfArcWeaponCount: 0,
+            DisabledWeaponCount: 0,
+            TargetHoverAltY: 0f,
+            InDropPod: false,
+            PodPhase: OrbitalPodPhase.Popped,
+            PodWaveIndex: 0,
+            PodPosition: Vector3.Zero,
+            PodVelocity: Vector3.Zero,
+            PodYaw: 0f,
+            PodLookForward: Vector2.UnitY,
+            PodLastAgl: 0f,
+            PodTargetX: 0f,
+            PodTargetZ: 0f,
+            AllowFlatRoofLanding: false);
+
+        var match = new BotMatchContext(
+            MatchTime: 30f,
+            Dt: 1f / 60f,
+            MaxSimTime: 180f,
+            MapKind: ArenaMapKind.Desert,
+            ArenaHalfExtent: 800f,
+            SquadSize: 1,
+            SafeRingCenterX: 0f,
+            SafeRingCenterZ: 0f,
+            SafeRingRadius: 650f,
+            SafeRingStartRadius: 650f,
+            SafeRingEndRadius: 80f,
+            SafeRingShrinkRateMps: 0f,
+            GraceRemainingSec: 0f,
+            DropWave: default);
+
+        return new BotObservation
+        {
+            Self = self,
+            Mounted = mounted,
+            VisibleContenders = foes,
+            Match = match,
+            World = new OpenFlatWorldQuery()
+        };
+    }
+
+    private sealed class OpenFlatWorldQuery : IBotWorldQuery
+    {
+        public float MaxSensorRangeMeters => 450f;
+        public float SampleTerrainHeight(float x, float z) => 0f;
+        public (float Nx, float Ny, float Nz) SampleTerrainNormal(float x, float z) => (0f, 1f, 0f);
+        public bool IsPointBlocked(float x, float z, float padding = 0f) => false;
+        public bool HasLineOfSight(float ax, float ay, float az, float bx, float by, float bz) => true;
+        public bool RaycastStatic(Vector3 origin, Vector3 direction, float maxDistance, out float hitDistance)
+        {
+            hitDistance = 0f;
+            return false;
+        }
+        public bool TryGetRouteWaypoint(float goalX, float goalZ, out float wpX, out float wpZ)
+        {
+            wpX = 0f;
+            wpZ = 0f;
+            return false;
+        }
+        public bool TryGetRingWaypoint(out float wpX, out float wpZ)
+        {
+            wpX = 0f;
+            wpZ = 0f;
+            return false;
+        }
+    }
+}

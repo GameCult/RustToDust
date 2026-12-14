@@ -22,6 +22,7 @@ namespace RustToDust.Core
         public float PrevSampleZ;
         public bool HasPrevSample;
         public float DynamicSpreadRad;
+        public float TargetAcquireAgeSec;
 
         public void Reset(float yaw)
         {
@@ -40,6 +41,7 @@ namespace RustToDust.Core
             PrevSampleZ = 0f;
             HasPrevSample = false;
             DynamicSpreadRad = 0.012f;
+            TargetAcquireAgeSec = 0f;
         }
     }
 
@@ -47,6 +49,223 @@ namespace RustToDust.Core
     {
         private const float TauVel = 0.38f;
         private const float TauPos = 0.16f;
+        public const float AcquireSettleDurationSec = 0.55f;
+        public const float MaxGunneryFireConeRad = 0.085f;
+        private const float DegToRad = MathF.PI / 180f;
+
+        public static float ComputeYawSlewRateRad(ChassisSpec spec, float shooterCoreHp, float shooterMaxCoreHp)
+        {
+            float coreRatio = shooterMaxCoreHp > 0f
+                ? Math.Clamp(shooterCoreHp / shooterMaxCoreHp, 0f, 1f)
+                : 1f;
+            float healthRatio = 0.5f + 0.5f * coreRatio;
+            float yawDegS = Math.Clamp(185f - spec.MassKg * 0.022f, 75f, 165f) * healthRatio;
+            return yawDegS * DegToRad;
+        }
+
+        public static float ComputePitchSlewRateRad(ChassisSpec spec, float shooterCoreHp, float shooterMaxCoreHp)
+        {
+            float coreRatio = shooterMaxCoreHp > 0f
+                ? Math.Clamp(shooterCoreHp / shooterMaxCoreHp, 0f, 1f)
+                : 1f;
+            float healthRatio = 0.5f + 0.5f * coreRatio;
+            float pitchDegS = Math.Clamp(135f - spec.MassKg * 0.015f, 52f, 120f) * healthRatio;
+            return pitchDegS * DegToRad;
+        }
+
+        public static void UpdateVisualEstimate(
+            ref PhysicalAimTracker tracker,
+            int targetId,
+            Vector3? targetPos,
+            float dt)
+        {
+            if (!targetPos.HasValue)
+            {
+                tracker.HasTarget = false;
+                tracker.TargetId = -1;
+                tracker.HasPrevSample = false;
+                tracker.TargetAcquireAgeSec = 0f;
+                tracker.EstVelX = 0f;
+                tracker.EstVelY = 0f;
+                tracker.EstVelZ = 0f;
+                return;
+            }
+
+            Vector3 pos = targetPos.Value;
+            float safeDt = MathF.Max(1e-4f, dt);
+
+            if (!tracker.HasTarget || tracker.TargetId != targetId || !tracker.HasPrevSample)
+            {
+                tracker.HasTarget = true;
+                tracker.TargetId = targetId;
+                tracker.EstPosX = pos.X;
+                tracker.EstPosY = pos.Y;
+                tracker.EstPosZ = pos.Z;
+                tracker.EstVelX = 0f;
+                tracker.EstVelY = 0f;
+                tracker.EstVelZ = 0f;
+                tracker.PrevSampleX = pos.X;
+                tracker.PrevSampleY = pos.Y;
+                tracker.PrevSampleZ = pos.Z;
+                tracker.HasPrevSample = true;
+                tracker.TargetAcquireAgeSec = 0f;
+            }
+            else
+            {
+                float alphaVel = 1f - MathF.Exp(-safeDt / TauVel);
+                float alphaPos = 1f - MathF.Exp(-safeDt / TauPos);
+                Vector3 prevSample = new Vector3(tracker.PrevSampleX, tracker.PrevSampleY, tracker.PrevSampleZ);
+                Vector3 rawObsVel = (pos - prevSample) / safeDt;
+                Vector3 obsVel = new Vector3(
+                    Math.Clamp(rawObsVel.X, -70f, 70f),
+                    Math.Clamp(rawObsVel.Y, -70f, 70f),
+                    Math.Clamp(rawObsVel.Z, -70f, 70f));
+                tracker.PrevSampleX = pos.X;
+                tracker.PrevSampleY = pos.Y;
+                tracker.PrevSampleZ = pos.Z;
+
+                Vector3 estVel = new Vector3(tracker.EstVelX, tracker.EstVelY, tracker.EstVelZ);
+                estVel += (obsVel - estVel) * alphaVel;
+                Vector3 estPos = new Vector3(tracker.EstPosX, tracker.EstPosY, tracker.EstPosZ);
+                estPos = Vector3.Lerp(estPos + estVel * safeDt, pos, alphaPos);
+
+                tracker.EstVelX = estVel.X;
+                tracker.EstVelY = estVel.Y;
+                tracker.EstVelZ = estVel.Z;
+                tracker.EstPosX = estPos.X;
+                tracker.EstPosY = estPos.Y;
+                tracker.EstPosZ = estPos.Z;
+                tracker.TargetAcquireAgeSec += safeDt;
+            }
+        }
+
+        public static void StepTurretIdle(
+            ref PhysicalAimTracker tracker,
+            ChassisSpec spec,
+            float shooterCoreHp,
+            float shooterMaxCoreHp,
+            Vector3 shooterEyePos,
+            float desiredYaw,
+            float dt,
+            out float aimX,
+            out float aimY,
+            out float aimZ)
+        {
+            float safeDt = MathF.Max(1e-4f, dt);
+            float yawRadS = ComputeYawSlewRateRad(spec, shooterCoreHp, shooterMaxCoreHp);
+            float pitchRadS = ComputePitchSlewRateRad(spec, shooterCoreHp, shooterMaxCoreHp);
+
+            tracker.DynamicSpreadRad = 0.012f;
+
+            float yawDiff = MatchRules.NormalizeAngle(desiredYaw - tracker.AimYawWorld);
+            float maxYawStep = yawRadS * 0.45f * safeDt;
+            tracker.AimYawWorld = MatchRules.NormalizeAngle(
+                tracker.AimYawWorld + Math.Clamp(yawDiff, -maxYawStep, maxYawStep));
+
+            float pitchDiff = 0f - tracker.AimPitchRad;
+            float maxPitchStep = pitchRadS * 0.45f * safeDt;
+            tracker.AimPitchRad = Math.Clamp(
+                tracker.AimPitchRad + Math.Clamp(pitchDiff, -maxPitchStep, maxPitchStep),
+                -1.25f,
+                1.35f);
+
+            float cosP = MathF.Cos(tracker.AimPitchRad);
+            Vector3 idleDir = new Vector3(
+                MathF.Sin(tracker.AimYawWorld) * cosP,
+                MathF.Sin(tracker.AimPitchRad),
+                MathF.Cos(tracker.AimYawWorld) * cosP);
+            Vector3 idlePt = shooterEyePos + idleDir * 25f;
+            aimX = idlePt.X;
+            aimY = idlePt.Y;
+            aimZ = idlePt.Z;
+        }
+
+        public static void StepTurretAndGunnerySpread(
+            ref PhysicalAimTracker tracker,
+            ChassisSpec spec,
+            float shooterCoreHp,
+            float shooterMaxCoreHp,
+            Vector3 shooterEyePos,
+            float shooterSpeed,
+            float shooterYawRate,
+            Vector3 desiredAimPos,
+            Vector3 actualTargetPos,
+            Vector3 targetVel,
+            float dt,
+            float maxFireRange,
+            out float aimX,
+            out float aimY,
+            out float aimZ,
+            out bool wantFire,
+            float maxFireConeRad = MaxGunneryFireConeRad,
+            bool applyAcquireSettle = true)
+        {
+            float safeDt = MathF.Max(1e-4f, dt);
+            float yawRadS = ComputeYawSlewRateRad(spec, shooterCoreHp, shooterMaxCoreHp);
+            float pitchRadS = ComputePitchSlewRateRad(spec, shooterCoreHp, shooterMaxCoreHp);
+
+            Vector3 toDesired = desiredAimPos - shooterEyePos;
+            float desiredDist = toDesired.Length();
+            float desiredHoriz = MathF.Sqrt(toDesired.X * toDesired.X + toDesired.Z * toDesired.Z);
+            float desiredYaw = desiredHoriz > 1e-4f ? MathF.Atan2(toDesired.X, toDesired.Z) : tracker.AimYawWorld;
+            float desiredPitch = Math.Clamp(MathF.Atan2(toDesired.Y, MathF.Max(1e-3f, desiredHoriz)), -1.25f, 1.35f);
+
+            float yawStep = yawRadS * safeDt;
+            float yawErr = MatchRules.NormalizeAngle(desiredYaw - tracker.AimYawWorld);
+            tracker.AimYawWorld = MatchRules.NormalizeAngle(
+                tracker.AimYawWorld + Math.Clamp(yawErr, -yawStep, yawStep));
+
+            float pitchStep = pitchRadS * safeDt;
+            float pitchErr = desiredPitch - tracker.AimPitchRad;
+            tracker.AimPitchRad = Math.Clamp(
+                tracker.AimPitchRad + Math.Clamp(pitchErr, -pitchStep, pitchStep),
+                -1.25f,
+                1.35f);
+
+            float cosPitch = MathF.Cos(tracker.AimPitchRad);
+            Vector3 slewedDir = new Vector3(
+                MathF.Sin(tracker.AimYawWorld) * cosPitch,
+                MathF.Sin(tracker.AimPitchRad),
+                MathF.Cos(tracker.AimYawWorld) * cosPitch);
+
+            Vector3 toActual = actualTargetPos - shooterEyePos;
+            float dist = toActual.Length();
+            float rayDist = MathF.Max(10f, desiredDist > 1e-3f ? desiredDist : dist);
+            Vector3 aimPt = shooterEyePos + slewedDir * rayDist;
+            aimX = aimPt.X;
+            aimY = aimPt.Y;
+            aimZ = aimPt.Z;
+
+            Vector3 desiredDir = desiredDist > 1e-4f ? toDesired / desiredDist : slewedDir;
+            float aimToDesiredErr = MathF.Acos(Math.Clamp(Vector3.Dot(slewedDir, desiredDir), -1f, 1f));
+
+            Vector3 actualDir = dist > 1e-4f ? toActual / dist : slewedDir;
+            Vector3 effectiveTargetVel = targetVel;
+            if (effectiveTargetVel.LengthSquared() < 1e-4f)
+            {
+                effectiveTargetVel = new Vector3(tracker.EstVelX, tracker.EstVelY, tracker.EstVelZ);
+            }
+            Vector3 perpVel = effectiveTargetVel - actualDir * Vector3.Dot(effectiveTargetVel, actualDir);
+            float vPerp = perpVel.Length();
+            float crossOmega = vPerp / MathF.Max(8f, dist);
+
+            float acquireBloom = applyAcquireSettle
+                ? 0.038f * MathF.Exp(-tracker.TargetAcquireAgeSec / AcquireSettleDurationSec)
+                : 0f;
+
+            tracker.DynamicSpreadRad = Math.Clamp(
+                0.008f +
+                acquireBloom +
+                crossOmega * 0.19f +
+                shooterSpeed * 0.0018f +
+                MathF.Abs(shooterYawRate) * 0.036f +
+                (spec.IsVtol ? 0.008f : 0f) +
+                MathF.Max(0f, dist - 80f) * 0.00013f,
+                0.008f,
+                0.195f);
+
+            wantFire = dist <= maxFireRange && aimToDesiredErr <= maxFireConeRad;
+        }
 
         public static void StepTrackedAim(
             ref PhysicalAimTracker tracker,
@@ -125,149 +344,50 @@ namespace RustToDust.Core
             out bool wantFire,
             float maxFireRange = 165f)
         {
-            float coreRatio = shooterMaxCoreHp > 0f
-                ? Math.Clamp(shooterCoreHp / shooterMaxCoreHp, 0f, 1f)
-                : 1f;
-            float healthRatio = 0.5f + 0.5f * coreRatio;
-            float yawDegS = Math.Clamp(185f - spec.MassKg * 0.022f, 65f, 165f) * healthRatio;
-            float pitchDegS = Math.Clamp(135f - spec.MassKg * 0.015f, 52f, 120f) * healthRatio;
-            const float degToRad = MathF.PI / 180f;
-            float yawRadS = yawDegS * degToRad;
-            float pitchRadS = pitchDegS * degToRad;
-            float safeDt = MathF.Max(1e-4f, dt);
+            UpdateVisualEstimate(ref tracker, targetId, targetAimPos, dt);
 
             if (!targetAimPos.HasValue)
             {
-                tracker.HasTarget = false;
-                tracker.TargetId = -1;
-                tracker.HasPrevSample = false;
-                tracker.EstVelX = 0f;
-                tracker.EstVelY = 0f;
-                tracker.EstVelZ = 0f;
-                tracker.DynamicSpreadRad = 0.012f;
-
-                float yawDiff = MatchRules.NormalizeAngle(shooterYaw - tracker.AimYawWorld);
-                float maxYawStep = yawRadS * 0.45f * safeDt;
-                tracker.AimYawWorld = MatchRules.NormalizeAngle(
-                    tracker.AimYawWorld + Math.Clamp(yawDiff, -maxYawStep, maxYawStep));
-
-                float pitchDiff = 0f - tracker.AimPitchRad;
-                float maxPitchStep = pitchRadS * 0.45f * safeDt;
-                tracker.AimPitchRad = Math.Clamp(
-                    tracker.AimPitchRad + Math.Clamp(pitchDiff, -maxPitchStep, maxPitchStep),
-                    -1.25f,
-                    1.35f);
-
-                float cosP = MathF.Cos(tracker.AimPitchRad);
-                Vector3 idleDir = new Vector3(
-                    MathF.Sin(tracker.AimYawWorld) * cosP,
-                    MathF.Sin(tracker.AimPitchRad),
-                    MathF.Cos(tracker.AimYawWorld) * cosP);
-                Vector3 idlePt = shooterEyePos + idleDir * 25f;
-                aimX = idlePt.X;
-                aimY = idlePt.Y;
-                aimZ = idlePt.Z;
+                StepTurretIdle(
+                    ref tracker,
+                    spec,
+                    shooterCoreHp,
+                    shooterMaxCoreHp,
+                    shooterEyePos,
+                    shooterYaw,
+                    dt,
+                    out aimX,
+                    out aimY,
+                    out aimZ);
                 wantFire = false;
                 return;
             }
 
             Vector3 targetPos = targetAimPos.Value;
-
-            if (!tracker.HasTarget || tracker.TargetId != targetId || !tracker.HasPrevSample)
-            {
-                tracker.HasTarget = true;
-                tracker.TargetId = targetId;
-                tracker.EstPosX = targetPos.X;
-                tracker.EstPosY = targetPos.Y;
-                tracker.EstPosZ = targetPos.Z;
-                tracker.EstVelX = 0f;
-                tracker.EstVelY = 0f;
-                tracker.EstVelZ = 0f;
-                tracker.PrevSampleX = targetPos.X;
-                tracker.PrevSampleY = targetPos.Y;
-                tracker.PrevSampleZ = targetPos.Z;
-                tracker.HasPrevSample = true;
-            }
-            else
-            {
-                float alphaVel = 1f - MathF.Exp(-safeDt / TauVel);
-                float alphaPos = 1f - MathF.Exp(-safeDt / TauPos);
-                Vector3 prevSample = new Vector3(tracker.PrevSampleX, tracker.PrevSampleY, tracker.PrevSampleZ);
-                Vector3 rawObsVel = (targetPos - prevSample) / safeDt;
-                Vector3 obsVel = new Vector3(
-                    Math.Clamp(rawObsVel.X, -70f, 70f),
-                    Math.Clamp(rawObsVel.Y, -70f, 70f),
-                    Math.Clamp(rawObsVel.Z, -70f, 70f));
-                tracker.PrevSampleX = targetPos.X;
-                tracker.PrevSampleY = targetPos.Y;
-                tracker.PrevSampleZ = targetPos.Z;
-
-                Vector3 estVel = new Vector3(tracker.EstVelX, tracker.EstVelY, tracker.EstVelZ);
-                estVel += (obsVel - estVel) * alphaVel;
-                Vector3 estPos = new Vector3(tracker.EstPosX, tracker.EstPosY, tracker.EstPosZ);
-                estPos = Vector3.Lerp(estPos + estVel * safeDt, targetPos, alphaPos);
-
-                tracker.EstVelX = estVel.X;
-                tracker.EstVelY = estVel.Y;
-                tracker.EstVelZ = estVel.Z;
-                tracker.EstPosX = estPos.X;
-                tracker.EstPosY = estPos.Y;
-                tracker.EstPosZ = estPos.Z;
-            }
-
-            Vector3 toActual = targetPos - shooterEyePos;
-            float dist = toActual.Length();
+            float dist = (targetPos - shooterEyePos).Length();
             float leadTime = 0.22f * Math.Clamp(dist / 120f, 0f, 1f);
             Vector3 leadPos = new Vector3(tracker.EstPosX, tracker.EstPosY, tracker.EstPosZ) +
                               new Vector3(tracker.EstVelX, tracker.EstVelY, tracker.EstVelZ) * leadTime;
 
-            Vector3 toLead = leadPos - shooterEyePos;
-            float leadHoriz = MathF.Sqrt(toLead.X * toLead.X + toLead.Z * toLead.Z);
-            float desiredYaw = leadHoriz > 1e-4f ? MathF.Atan2(toLead.X, toLead.Z) : tracker.AimYawWorld;
-            float desiredPitch = Math.Clamp(MathF.Atan2(toLead.Y, MathF.Max(1e-3f, leadHoriz)), -1.25f, 1.35f);
-
-            float yawStep = yawRadS * safeDt;
-            float yawErr = MatchRules.NormalizeAngle(desiredYaw - tracker.AimYawWorld);
-            tracker.AimYawWorld = MatchRules.NormalizeAngle(
-                tracker.AimYawWorld + Math.Clamp(yawErr, -yawStep, yawStep));
-
-            float pitchStep = pitchRadS * safeDt;
-            float pitchErr = desiredPitch - tracker.AimPitchRad;
-            tracker.AimPitchRad = Math.Clamp(
-                tracker.AimPitchRad + Math.Clamp(pitchErr, -pitchStep, pitchStep),
-                -1.25f,
-                1.35f);
-
-            float cosPitch = MathF.Cos(tracker.AimPitchRad);
-            Vector3 slewedDir = new Vector3(
-                MathF.Sin(tracker.AimYawWorld) * cosPitch,
-                MathF.Sin(tracker.AimPitchRad),
-                MathF.Cos(tracker.AimYawWorld) * cosPitch);
-
-            float rayDist = MathF.Max(10f, dist);
-            Vector3 aimPt = shooterEyePos + slewedDir * rayDist;
-            aimX = aimPt.X;
-            aimY = aimPt.Y;
-            aimZ = aimPt.Z;
-
-            Vector3 actualDir = dist > 1e-4f ? toActual / dist : slewedDir;
-            float angErr = MathF.Acos(Math.Clamp(Vector3.Dot(slewedDir, actualDir), -1f, 1f));
-
-            Vector3 effectiveTargetVel = targetVel;
-            if (effectiveTargetVel.LengthSquared() < 1e-4f)
-            {
-                effectiveTargetVel = new Vector3(tracker.EstVelX, tracker.EstVelY, tracker.EstVelZ);
-            }
-            Vector3 perpVel = effectiveTargetVel - actualDir * Vector3.Dot(effectiveTargetVel, actualDir);
-            float vPerp = perpVel.Length();
-            float crossOmega = vPerp / MathF.Max(8f, dist);
-
-            tracker.DynamicSpreadRad = Math.Clamp(
-                0.012f + crossOmega * 0.18f + shooterSpeed * 0.0012f + MathF.Abs(shooterYawRate) * 0.032f,
-                0.010f,
-                0.145f);
-
-            wantFire = dist <= maxFireRange && angErr <= 0.24f;
+            StepTurretAndGunnerySpread(
+                ref tracker,
+                spec,
+                shooterCoreHp,
+                shooterMaxCoreHp,
+                shooterEyePos,
+                shooterSpeed,
+                shooterYawRate,
+                desiredAimPos: leadPos,
+                actualTargetPos: targetPos,
+                targetVel: targetVel,
+                dt: dt,
+                maxFireRange: maxFireRange,
+                out aimX,
+                out aimY,
+                out aimZ,
+                out wantFire,
+                maxFireConeRad: 0.24f,
+                applyAcquireSettle: false);
         }
     }
 

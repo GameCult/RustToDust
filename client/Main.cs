@@ -94,6 +94,7 @@ public partial class Main : Node3D
     private float _cameraYaw;
     private float _cameraPitch = Mathf.DegToRad(5f);
     private float _cameraZoom = 1.0f;
+    private OpticalZoomState _opticalZoom;
     private FollowCameraRigState _camRigState;
     private ContenderLifecycle _prevLocalLifecycle = ContenderLifecycle.Active;
     private float _pausedRenderAlpha = 1f;
@@ -297,7 +298,8 @@ public partial class Main : Node3D
             {
                 var p = _camera.GlobalPosition;
                 return new System.Numerics.Vector3(p.X, p.Y, p.Z);
-            }) { Name = "Hud" };
+            },
+            () => _opticalZoom.CurrentMagnification) { Name = "Hud" };
         _hud.BindGameSettings(_gameSettings);
         _hud.JoinRequested += OnJoinRequested;
         _hud.HostRequested += OnHostRequested;
@@ -2047,6 +2049,7 @@ public partial class Main : Node3D
             _camRigState.Reset(_cameraPitch, initialPodBlend: 0f);
         }
         _cameraZoom = 1.0f;
+        _opticalZoom.Reset();
         _hasBaseCamPose = false;
         _hasLastNormalAim = false;
         _camJuice.Reset();
@@ -2862,9 +2865,10 @@ public partial class Main : Node3D
             }
             if (!_killShotCam.IsActive && Input.MouseMode == Input.MouseModeEnum.Captured)
             {
-                _cameraYaw -= mm.Relative.X * 0.0028f;
+                float sensScale = _opticalZoom.SensitivityScale;
+                _cameraYaw -= mm.Relative.X * 0.0028f * sensScale;
                 _cameraPitch = Math.Clamp(
-                    _cameraPitch + mm.Relative.Y * 0.0024f,
+                    _cameraPitch + mm.Relative.Y * 0.0024f * sensScale,
                     Mathf.DegToRad(-78f),
                     Mathf.DegToRad(62f));
             }
@@ -2904,6 +2908,14 @@ public partial class Main : Node3D
             else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.CameraZoomOut, @event))
             {
                 _cameraZoom = Math.Clamp(_cameraZoom + 0.08f, 0.75f, 1.6f);
+            }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.OpticalZoom, @event))
+            {
+                var local = _session?.LocalContender;
+                if (local is not null && local.Alive && !local.IsInDropPod && !_killShotCam.IsActive)
+                {
+                    _opticalZoom.CycleNext();
+                }
             }
             else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.TargetReticle, @event))
             {
@@ -4109,8 +4121,12 @@ public partial class Main : Node3D
                 _dropReticleMesh.Visible = false;
             }
 
+            bool allowOpticalZoom = !p.IsInDropPod && p.Alive && !_killShotCam.IsActive;
+            _opticalZoom.Step(dt, allowOpticalZoom);
+
             float targetActivePitch = _mapKind == ArenaMapKind.Sion ? Mathf.DegToRad(8f) : Mathf.DegToRad(12f);
-            float fovDeg = CameraJuiceState.BaseFovDeg + _camJuice.FovOffsetDeg + _killShotCam.FovOffsetDeg;
+            float zoomedBaseFovDeg = _opticalZoom.ComputeFovDeg(CameraJuiceState.BaseFovDeg);
+            float fovDeg = zoomedBaseFovDeg + (_camJuice.FovOffsetDeg / _opticalZoom.CurrentMagnification) + _killShotCam.FovOffsetDeg;
             _camRigState.CameraPitchRad = _cameraPitch;
             var rigInput = new FollowCameraInput(
                 ContenderPos: posInterp,
@@ -4150,11 +4166,13 @@ public partial class Main : Node3D
         _hasBaseCamPose = true;
 
         float targetFov = _killShotCam.IsActive && _killShotCam.IsUsingDroneFeed
-            ? Math.Clamp(_killShotCam.ActiveFovDeg, 42f, 95f)
+            ? Math.Clamp(_killShotCam.ActiveFovDeg, ClientCameraRigMath.MinFovDeg, ClientCameraRigMath.MaxFovDeg)
             : Math.Clamp(
-                CameraJuiceState.BaseFovDeg + _camJuice.FovOffsetDeg + _killShotCam.FovOffsetDeg,
-                42f,
-                95f);
+                _opticalZoom.ComputeFovDeg(CameraJuiceState.BaseFovDeg) +
+                (_camJuice.FovOffsetDeg / _opticalZoom.CurrentMagnification) +
+                _killShotCam.FovOffsetDeg,
+                ClientCameraRigMath.MinFovDeg,
+                ClientCameraRigMath.MaxFovDeg);
         if (MathF.Abs(_camera.Fov - targetFov) > 0.005f)
         {
             _camera.Fov = targetFov;
