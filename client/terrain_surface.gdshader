@@ -63,6 +63,8 @@ uniform float use_instance_data = 0.0;
 
 global uniform vec4 rtd_weather_surface;
 
+#include "res://sky_visibility_common.gdshaderinc"
+
 varying vec3 v_world_pos;
 varying vec2 v_delta_macro; // x=0 no delta, 1 delta on <=96m leaf, 2 delta on >96m leaf; y=macro_n
 varying vec3 v_outer_normal;
@@ -776,8 +778,10 @@ void fragment() {
 					float vx = max(0.0, m2.x - m1.x * m1.x);
 					float vy = max(0.0, m2.y - m1.y * m1.y);
 					float scar_keep = 1.0 - smoothstep(0.06, 0.16, delta_mask);
-					inner_slope_var = (vx + vy) * valid_g * scar_keep;
-					float leadr_n_w = valid_g * scar_keep * (1.0 - water_w) * (1.0 - is_asphalt * 0.85)
+					float urban_flat = clamp(max(is_asphalt, is_paver), 0.0, 1.0);
+					float leadr_urban_keep = 1.0 - urban_flat * 0.90;
+					inner_slope_var = (vx + vy) * valid_g * scar_keep * leadr_urban_keep;
+					float leadr_n_w = valid_g * scar_keep * (1.0 - water_w) * leadr_urban_keep
 						* smoothstep(18.0, 75.0, cam_dist);
 					inner_wn = normalize(mix(inner_wn, n_leadr, leadr_n_w * 0.85));
 					inner_leadr_ao = 1.0 / (1.0 + 0.72 * sqrt(inner_slope_var) * (1.0 - water_w));
@@ -1111,27 +1115,49 @@ void fragment() {
 				snow_detail_ratio = mix(vec3(1.0), clamp(o_s_alb / max(pbr_layer_means[6], vec3(0.1)), vec3(0.88), vec3(1.10)), sn_amp);
 			}
 
-			// Alpine pine/spruce woodland canopy vs Rhone valley meadow & alpine pasture
-			vec3 conifer_dark = vec3(0.005, 0.026, 0.005);
-			vec3 conifer_mid = vec3(0.009, 0.038, 0.007);
-			vec3 forest_col = mix(conifer_dark, conifer_mid, canopy_n);
-			vec3 valley_pasture = mix(vec3(0.024, 0.104, 0.011), vec3(0.032, 0.128, 0.014), canopy_n);
-			vec3 high_pasture = mix(vec3(0.018, 0.080, 0.009), vec3(0.025, 0.100, 0.012), canopy_n);
-			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(25.0, 180.0, v_world_pos.y));
+			// Alpine pine/spruce woodland canopy vs Rhone valley autumn vineyard terraces & rocky slopes
+			float macro_patch = value_noise(v_world_pos.xz * 0.0045 + vec2(3.1, 7.7));
+			float micro_patch = value_noise(v_world_pos.xz * 0.018 + vec2(11.4, 2.9));
+			vec3 conifer_dark = vec3(0.018, 0.029, 0.016);
+			vec3 conifer_mid = vec3(0.036, 0.048, 0.024);
+			vec3 autumn_scrub = mix(vec3(0.095, 0.068, 0.032), vec3(0.055, 0.058, 0.032), micro_patch);
+			vec3 forest_col = mix(mix(conifer_dark, conifer_mid, canopy_n), autumn_scrub, smoothstep(0.35, 0.78, macro_patch) * 0.58);
+			vec3 valley_pasture = mix(vec3(0.058, 0.072, 0.032), vec3(0.092, 0.078, 0.038), canopy_n);
+			vec3 high_pasture = mix(vec3(0.048, 0.058, 0.032), vec3(0.076, 0.068, 0.042), canopy_n);
+			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(25.0, 220.0, v_world_pos.y));
 			vec3 veg_col = mix(pasture_col, forest_col, dense_forest);
+
+			// Valais terraced vineyard slopes (Mont d'Orge / Clavau / Rhone north flank: Y=18..255m, moderate slope)
+			float vine_elev = smoothstep(12.0, 34.0, v_world_pos.y) * (1.0 - smoothstep(185.0, 275.0, v_world_pos.y));
+			float vine_slope = smoothstep(0.04, 0.16, slope_steep) * (1.0 - smoothstep(0.48, 0.68, slope_steep));
+			float vine_aspect = smoothstep(-0.45, 0.15, outer_wn.z + outer_wn.x * 0.72);
+			float vine_w = clamp(vine_elev * vine_slope * vine_aspect * (1.0 - dense_forest * 0.25), 0.0, 1.0);
+			float terr_warp = (macro_patch - 0.5) * 3.4 + (micro_patch - 0.5) * 1.0;
+			float terr_phase = fract((v_world_pos.y + terr_warp) / 5.8);
+			float terr_wall = smoothstep(0.64, 0.82, terr_phase) * (1.0 - smoothstep(0.90, 0.99, terr_phase));
+			vec3 vine_russet = mix(vec3(0.20, 0.095, 0.072), vec3(0.155, 0.105, 0.068), micro_patch);
+			vec3 vine_olive = mix(vec3(0.088, 0.082, 0.056), vec3(0.138, 0.102, 0.068), canopy_n);
+			vec3 vine_strip = mix(vine_russet, vine_olive, smoothstep(0.32, 0.72, macro_patch));
+			vec3 terr_stone = vec3(0.42, 0.39, 0.36) * mix(0.85, 1.15, micro_patch);
+			vec3 vine_col = mix(vine_strip, terr_stone, terr_wall * 0.92);
 
 			// Valais limestone/gneiss rock modulated by anti-tiled PBR cliff detail
 			float strata = 0.5 + 0.5 * sin(v_world_pos.y * 0.19 + canopy_n * 3.8);
-			vec3 rock_col = mix(vec3(0.14, 0.16, 0.19), vec3(0.25, 0.27, 0.29), strata * 0.65 + canopy_n * 0.35) * rock_detail_ratio;
-			vec3 town_col = mix(vec3(0.09, 0.10, 0.11), vec3(0.17, 0.17, 0.18), canopy_n);
+			vec3 rock_col = mix(vec3(0.12, 0.13, 0.16), vec3(0.25, 0.245, 0.26), strata * 0.65 + canopy_n * 0.35) * rock_detail_ratio;
+			vec3 town_col = mix(vec3(0.14, 0.14, 0.145), vec3(0.28, 0.27, 0.25), canopy_n);
 
 			vec3 o_alb = mix(pasture_col, veg_col, clamp(om.g * 1.45, 0.0, 1.0));
-			o_alb = mix(o_alb, rock_col, rock_w);
+			o_alb = mix(o_alb, vine_col, vine_w * 0.96);
+			// Upper Mont d'Orge rocky crags: cool slate-grey rock exposure on dry hillside ridges
+			float crag_rock = clamp(rock_w + smoothstep(0.14, 0.32, slope_steep) * smoothstep(90.0, 210.0, v_world_pos.y) * 0.74, 0.0, 1.0);
+			o_alb = mix(o_alb, rock_col, crag_rock);
 			o_alb = mix(o_alb, town_col, clamp(om.b * 0.86, 0.0, 1.0) * (1.0 - rock_w * 0.72) * (1.0 - dense_forest * 0.85));
 
-			// Sharp snow/glacier contrast above ~2100m ASL
-			vec3 snow_col = mix(vec3(0.76, 0.81, 0.88), vec3(0.88, 0.91, 0.96), canopy_n) * snow_detail_ratio;
-			o_alb = mix(o_alb, snow_col, snow_blend * 0.94);
+			// Sharp snow/glacier contrast above ~1450m ASL (Haut de Cry crisp winter/autumn snowcap)
+			float alpine_snow_boost = smoothstep(720.0, 1180.0, v_world_pos.y) * smoothstep(0.26, 0.58, outer_wn.y);
+			float snow_eff = clamp(max(snow_blend, alpine_snow_boost * 0.95), 0.0, 1.0);
+			vec3 snow_col = mix(vec3(0.82, 0.87, 0.94), vec3(0.96, 0.97, 1.00), canopy_n) * snow_detail_ratio;
+			o_alb = mix(o_alb, snow_col, snow_eff * 0.96);
 
 			vec3 outer_water_col = vec3(0.020, 0.060, 0.074);
 			o_alb = mix(o_alb, outer_water_col, o_water * 0.92);
@@ -1317,9 +1343,13 @@ void fragment() {
 
 	NORMAL = view_normal;
 	ALBEDO = alb;
-	AO = pbr_ao;
-	AO_LIGHT_AFFECT = mix(0.28, 0.68, clamp(veg_canopy_w + rock_ao_boost * 0.5, 0.0, 1.0));
-	EMISSION = emissive_add;
+	float base_affect = mix(0.28, 0.68, clamp(veg_canopy_w + rock_ao_boost * 0.5, 0.0, 1.0));
+	vec3 bounce_gi;
+	apply_sky_visibility_and_bounce(
+		wp, world_normal, alb, wp.y,
+		pbr_ao, base_affect,
+		AO, AO_LIGHT_AFFECT, bounce_gi);
+	EMISSION = emissive_add + bounce_gi;
 	ROUGHNESS = rough;
 	METALLIC = metal;
 	SPECULAR = spec;

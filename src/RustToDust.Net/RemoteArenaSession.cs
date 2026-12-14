@@ -794,6 +794,22 @@ namespace RustToDust.Net
                 }
 
                 Vector3 pos = ComputeRemoteDronePos(in slot, queryTime);
+                var shotKind = (slot.Lifecycle == CameraDroneLifecycle.Patrol || slot.Lifecycle == CameraDroneLifecycle.Reentry)
+                    ? CameraDroneShotKind.HighEstablishing
+                    : (CameraDroneShotKind)(i % 5);
+                float fovDeg = CameraDroneSwarm.GetBaseFovForShotKind(shotKind);
+                float cosP = MathF.Cos(slot.AuthPitch);
+                Vector3 fwd = new(
+                    MathF.Sin(slot.AuthYaw) * cosP,
+                    MathF.Sin(slot.AuthPitch),
+                    MathF.Cos(slot.AuthYaw) * cosP);
+                float approxAlt = Math.Clamp(pos.Y - _viewState.Terrain.SampleHeight(pos.X, pos.Z), 10f, 60f);
+                float rayDist = fwd.Y < -0.05f ? Math.Clamp(approxAlt / -fwd.Y, 12f, 80f) : 28f;
+                Vector3 lookTarget = pos + fwd * rayDist;
+                float shotScore = slot.Lifecycle == CameraDroneLifecycle.Tracking
+                    ? Math.Clamp(0.45f + (int)slot.Intensity * 0.14f, 0.05f, 1.0f)
+                    : (slot.Lifecycle == CameraDroneLifecycle.Patrol ? 0.15f : 0f);
+
                 dest[written++] = new CameraDroneRenderSample(
                     DroneId: (ushort)i,
                     Pos: pos,
@@ -803,7 +819,11 @@ namespace RustToDust.Net
                     Lifecycle: slot.Lifecycle,
                     Intensity: slot.Intensity,
                     HealthQuarter: slot.HealthQuarter,
-                    SpotlightOn: slot.SpotlightOn);
+                    SpotlightOn: slot.SpotlightOn,
+                    LookTarget: lookTarget,
+                    FovDeg: fovDeg,
+                    ShotKind: shotKind,
+                    ShotScore: shotScore);
             }
             return written;
         }

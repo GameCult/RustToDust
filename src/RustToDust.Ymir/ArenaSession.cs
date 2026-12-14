@@ -26,6 +26,9 @@ namespace RustToDust.Ymir
 
         private readonly Box3DSoaWorld _world;
         private readonly Box3DPhysicsTileSync _tileSync = new();
+        private readonly Func<int, bool> _isBuildingTileActivated;
+        private readonly Func<int, bool> _isTreeTileActivated;
+        private readonly Func<int, bool> _isFloodlightTileActivated;
         private readonly Dictionary<int, Box3DSoaBodyHandle> _contenderBodies = new();
         private readonly Dictionary<int, Box3DSoaBodyHandle> _spectatorBodies = new();
         private readonly Dictionary<int, WalkerState> _contenderWalkers = new();
@@ -123,11 +126,14 @@ namespace RustToDust.Ymir
             bool enableParallelAi = true,
             Func<SpectatorState, IBotBrain>? spectatorBrainFactory = null,
             bool enableCameraDrones = true,
-            int cameraDroneCount = CameraDroneSwarm.DefaultDroneCount)
+            int cameraDroneCount = -1)
         {
             RecordStepEvents = recordStepEvents;
             _enableParallelAi = enableParallelAi;
             _sessionSeed = seed;
+            _isBuildingTileActivated = _tileSync.IsBuildingTileActivated;
+            _isTreeTileActivated = _tileSync.IsTreeTileActivated;
+            _isFloodlightTileActivated = _tileSync.IsFloodlightTileActivated;
             _hasLineOfSightFunc = HasLineOfSight;
             _spectatorBrainFactory = spectatorBrainFactory ?? (s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
             State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize, initialScars, enableCameraDrones, cameraDroneCount);
@@ -967,7 +973,7 @@ namespace RustToDust.Ymir
 
             if (State.SionCity is { } sionCity)
             {
-                if (sionCity.IsRayBlockedByBuildings(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
+                if (sionCity.IsRayBlockedByBuildings(ax, ay, az, dir.X, dir.Y, dir.Z, dist, decodeColdTiles: false, isTileResident: _isBuildingTileActivated))
                 {
                     return false;
                 }
@@ -1215,6 +1221,8 @@ namespace RustToDust.Ymir
                 }
             }
 
+            _tileSync.BeginStepBudget();
+
             if (!PerfEnabled)
             {
                 UpdateRingClearance();
@@ -1335,6 +1343,10 @@ namespace RustToDust.Ymir
         {
             if (state.MapKind == ArenaMapKind.Sion && state.SionMap is { } sion)
             {
+                if (state.SionCity is not null)
+                {
+                    _ = WallAssemblyRecipe.LoadValereOrThrow();
+                }
                 if (tileSync is not null && warmAllActors && state.Terrain.IsHeightmapMode)
                 {
                     Span<bool> needed = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
@@ -1674,30 +1686,31 @@ namespace RustToDust.Ymir
             Span<bool> neededBldg = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
             Span<bool> immediateBldg = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
             MarkPhysicsOccupancyTiles(State, needed, immediate, neededBldg, immediateBldg);
-            _tileSync.SyncNeededTiles(_world, State.Terrain, needed, immediate, maxNewPrefetchPerTick: 1);
+            Span<(float X, float Z)> focusBuf = stackalloc (float, float)[32];
+            int focusCount = CollectBuildingFlushFocusPoints(State, focusBuf);
+            ReadOnlySpan<(float X, float Z)> focus = focusBuf.Slice(0, focusCount);
+            _tileSync.SyncNeededTiles(_world, State.Terrain, needed, immediate, maxNewPrefetchPerTick: 1, maxImmediatePerTick: 4, focus);
             _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: 4);
             if (State.SionCity is not null)
             {
-                Span<(float X, float Z)> focusBuf = stackalloc (float, float)[32];
-                int focusCount = CollectBuildingFlushFocusPoints(State, focusBuf);
-                _tileSync.SyncNeededBuildingTiles(_world, State.SionCity, neededBldg, immediateBldg, maxNewPrefetchPerTick: 2);
-                _tileSync.FlushDirtyBuildingTiles(_world, State.SionCity, maxTilesPerTick: 2, focusBuf.Slice(0, focusCount));
+                _tileSync.SyncNeededBuildingTiles(_world, State.SionCity, neededBldg, immediateBldg, maxNewPrefetchPerTick: 2, maxImmediatePerTick: 2, focus);
+                _tileSync.FlushDirtyBuildingTiles(_world, State.SionCity, maxTilesPerTick: 2, focus);
             }
             if (State.SionTrees is not null)
             {
-                _tileSync.SyncNeededTreeTiles(_world, State.SionTrees, needed, immediate, maxNewPrefetchPerTick: 1);
+                _tileSync.SyncNeededTreeTiles(_world, State.SionTrees, needed, immediate, maxNewPrefetchPerTick: 1, maxImmediatePerTick: 2, focus);
                 _tileSync.FlushDirtyTreeTiles(_world, State.SionTrees, maxTilesPerTick: 4);
             }
             if (State.SionFloodlights is not null)
             {
-                _tileSync.SyncNeededFloodlightTiles(_world, State.SionFloodlights, needed, immediate, maxNewPrefetchPerTick: 2);
+                _tileSync.SyncNeededFloodlightTiles(_world, State.SionFloodlights, needed, immediate, maxNewPrefetchPerTick: 2, maxImmediatePerTick: 2, focus);
                 _tileSync.FlushDirtyFloodlightTiles(_world, State.SionFloodlights, maxTilesPerTick: 4);
             }
             if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
                 Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                 MarkStreetOccupancyTiles(State, streetNeeded);
-                _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Streets, streetNeeded, immediate, maxNewPrefetchPerTick: 1, State.Terrain);
+                _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Streets, streetNeeded, immediate, maxNewPrefetchPerTick: 1, State.Terrain, maxImmediatePerTick: 2, focus);
                 _tileSync.FlushDirtyStreetTiles(_world, State.SionMap.Streets, State.Terrain, maxTilesPerTick: 4);
             }
             if (_world.FreeBodySlots < 128)
@@ -2141,7 +2154,7 @@ namespace RustToDust.Ymir
                 return;
             }
 
-            drones.Step(FixedDt, State, State.Terrain.MapHalfExtent);
+            drones.Step(FixedDt, State, State.Terrain.MapHalfExtent, _hasLineOfSightFunc);
             if (!drones.LastStepWasReassignTick || State.Contenders.Count == 0)
             {
                 return;
@@ -2603,19 +2616,21 @@ namespace RustToDust.Ymir
                 if (rSlope.LengthSquared() > 1e-4f) driveRight = Vector3.Normalize(rSlope);
             }
 
+            bool isTracked = grid.Spec.Mobility == MobilityKind.Tracked;
             float thrust = grid.ComputeDriveThrust();
             float maxSpeed = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
             float forwardSpeed = Vector3.Dot(vel, driveForward);
             float lateralSpeed = Vector3.Dot(vel, driveRight);
-            float gripScale = groundedCorners > 0 ? (0.4f + 0.6f * (groundedCorners / 4f)) : (bellyContact ? 0.55f : 0f);
+            float gripScale = ContenderScramble.ComputeGroundDriveGripScale(grid.Spec.Mobility, groundedCorners, bellyContact);
 
             Vector3 force = supportForce;
             Vector3 effectiveDriveFwd = driveForward;
             float cliffGuardNy = scrambleActive
                 ? ContenderScramble.GroundDriveMaxSlopeNormalY
-                : ContenderScramble.NormalGroundDriveCliffGuardNy;
+                : (isTracked ? ContenderScramble.TrackedNormalDriveCliffGuardNy : ContenderScramble.NormalGroundDriveCliffGuardNy);
             bool blockedBySteepCliff = false;
             float lipReach = ContenderScramble.ComputeGroundDriveLipReach(grid.Spec);
+            float normalLipReach = ContenderScramble.ComputeNormalDriveLipReach(grid.Spec);
             float chassisBottomY = pos.Y - grid.Spec.HalfHeight;
             float driveSign = MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold ? MathF.Sign(throttleCmd) : 1f;
 
@@ -2630,7 +2645,7 @@ namespace RustToDust.Ymir
                         !(MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold &&
                           IsShortClimbableLipAhead(
                               terrain, pos, forward * driveSign, chassisBottomY,
-                              scrambleActive ? lipReach : MathF.Min(0.58f, lipReach * 0.55f),
+                              scrambleActive ? lipReach : normalLipReach,
                               grid.Spec.HalfLength * 0.55f,
                               requireUpwardLip: !scrambleActive && groundedCorners > 0)))
                     {
@@ -2643,26 +2658,62 @@ namespace RustToDust.Ymir
             }
 
             Vector3 rightingNormal = terrainNormal;
-            if (scrambleActive && MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold && !blockedBySteepCliff)
+            if ((scrambleActive || isTracked) && MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold && !blockedBySteepCliff)
             {
                 Vector3 probeDir = forward * driveSign;
                 float axleDist = grid.Spec.HalfLength * 0.85f;
                 float bumperDist = grid.Spec.HalfLength + 0.45f;
+                float aheadMinNy = scrambleActive
+                    ? ContenderScramble.GroundDriveMaxSlopeNormalY
+                    : ContenderScramble.TrackedNormalDriveCliffGuardNy;
+                float aheadLipReach = scrambleActive ? lipReach : normalLipReach;
                 Vector3? bestAheadClimbN = null;
 
                 for (int pIdx = 0; pIdx < 2; pIdx++)
                 {
                     float d = pIdx == 0 ? axleDist : bumperDist;
-                    var (anx, any, anz) = terrain.SampleNormal(pos.X + probeDir.X * d, pos.Z + probeDir.Z * d);
+                    float px = pos.X + probeDir.X * d;
+                    float pz = pos.Z + probeDir.Z * d;
+                    var (anx, any, anz) = terrain.SampleNormal(px, pz);
                     Vector3 aheadTerrN = new(anx, any, anz);
                     if (aheadTerrN.LengthSquared() <= 1e-4f) continue;
                     aheadTerrN = Vector3.Normalize(aheadTerrN);
                     Vector3 cliffHoriz = new Vector3(aheadTerrN.X, 0f, aheadTerrN.Z);
                     bool facesAgainstDrive = cliffHoriz.LengthSquared() > 1e-4f &&
                                              Vector3.Dot(probeDir, Vector3.Normalize(cliffHoriz)) < -0.15f;
-                    if (aheadTerrN.Y < ContenderScramble.GroundDriveMaxSlopeNormalY &&
+                    if (isTracked && facesAgainstDrive && aheadTerrN.Y < 0.94f)
+                    {
+                        float probeTopY = MathF.Max(pos.Y + 0.5f, chassisBottomY + aheadLipReach + 0.35f);
+                        float probeDrop = MathF.Max(2.5f, (probeTopY - chassisBottomY) + 1.5f);
+                        var aheadStatic = world.CastCapsuleClosest(
+                            (px, probeTopY, pz),
+                            0.12f,
+                            0f,
+                            (0f, -probeDrop, 0f),
+                            ignoreLane: lane,
+                            Box3DSoaQueryMask.Static);
+                        if (aheadStatic.Hit &&
+                            !aheadStatic.StartedSolid &&
+                            IsStaticDriveSurfaceStableId(aheadStatic.StableId) &&
+                            aheadStatic.Point.Y <= chassisBottomY + aheadLipReach + 0.35f)
+                        {
+                            Vector3 sn = new(aheadStatic.Normal.X, aheadStatic.Normal.Y, aheadStatic.Normal.Z);
+                            if (sn.LengthSquared() > 1e-4f)
+                            {
+                                sn = Vector3.Normalize(sn);
+                                if (sn.Y >= 0.50f)
+                                {
+                                    aheadTerrN = sn;
+                                    cliffHoriz = new Vector3(aheadTerrN.X, 0f, aheadTerrN.Z);
+                                    facesAgainstDrive = cliffHoriz.LengthSquared() > 1e-4f &&
+                                                        Vector3.Dot(probeDir, Vector3.Normalize(cliffHoriz)) < -0.15f;
+                                }
+                            }
+                        }
+                    }
+                    if (aheadTerrN.Y < aheadMinNy &&
                         facesAgainstDrive &&
-                        !IsShortClimbableLipAhead(terrain, pos, probeDir, chassisBottomY, lipReach, d))
+                        !IsShortClimbableLipAhead(terrain, pos, probeDir, chassisBottomY, aheadLipReach, d))
                     {
                         blockedBySteepCliff = true;
                         break;
@@ -2676,7 +2727,7 @@ namespace RustToDust.Ymir
 
                 if (!blockedBySteepCliff &&
                     bestAheadClimbN is { } climbN &&
-                    climbN.Y >= ContenderScramble.GroundDriveMaxSlopeNormalY &&
+                    climbN.Y >= aheadMinNy &&
                     (climbN.Y < terrainNormal.Y || effectiveDriveFwd.Y * driveSign < -0.02f))
                 {
                     rightingNormal = climbN;
@@ -2861,7 +2912,25 @@ namespace RustToDust.Ymir
                         driveIdleSettleTimer = 0f;
                     }
 
-                    force += effectiveDriveFwd * (throttleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                    if (isTracked && blockedBySteepCliff)
+                    {
+                        force -= effectiveDriveFwd * (forwardSpeed * mass * 4.5f * gripScale);
+                    }
+                    else
+                    {
+                        force += effectiveDriveFwd * (throttleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                    }
+                    if (isTracked && !blockedBySteepCliff && gripScale > 0f && MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold)
+                    {
+                        float tSign = MathF.Sign(throttleCmd);
+                        float uphillSin = MathF.Max(0f, effectiveDriveFwd.Y * tSign);
+                        float compForce = ContenderScramble.ComputeTrackedUphillTorqueCompensation(
+                            mass, WalkerState.ArenaGravity, uphillSin, throttleCmd, forwardSpeed * tSign, maxSpeed);
+                        if (compForce > 0f)
+                        {
+                            force += effectiveDriveFwd * (tSign * compForce * gripScale);
+                        }
+                    }
                 }
             }
             force -= driveRight * (lateralSpeed * mass * 8.5f * gripScale);
@@ -7634,7 +7703,7 @@ namespace RustToDust.Ymir
                 return;
             }
 
-            if (State.SionCity is { } sionCity && splashDamage > 0f)
+            if (State.SionCity is { } sionCity && splashDamage > 0f && !Box3DPhysicsTileSync.IsBuildingTileStableId(ignoreStableId))
             {
                 _buildingFractureScratch.Clear();
                 _buildingRubbleScratch.Clear();
@@ -7644,7 +7713,7 @@ namespace RustToDust.Ymir
                     EmitBuildingFractureAndRubbleEvents(_buildingFractureScratch, _buildingRubbleScratch, _wallBreachScratch);
                 }
             }
-            if (State.SionTrees is { } sionTrees && splashDamage > 0f)
+            if (State.SionTrees is { } sionTrees && splashDamage > 0f && !Box3DPhysicsTileSync.IsTreeTileStableId(ignoreStableId))
             {
                 _treeEventsScratch.Clear();
                 if (sionTrees.ApplyBlast(center, radius, splashDamage, _treeEventsScratch) > 0)
@@ -7936,6 +8005,90 @@ namespace RustToDust.Ymir
             {
                 _tileSync.EnsureBuildingTilesAlongRay(_world, city, origin.X, origin.Y, origin.Z, dir.X, dir.Y, dir.Z, distance);
             }
+        }
+
+        bool IOrdnanceTargetSink.TryRaycastNonResidentStatic(
+            Vector3 origin,
+            Vector3 dir,
+            float maxDistance,
+            out ulong stableId,
+            out Vector3 point,
+            out Vector3 normal,
+            out float distance)
+        {
+            stableId = 0UL;
+            point = default;
+            normal = default;
+            distance = maxDistance;
+            if (maxDistance <= 0f)
+            {
+                return false;
+            }
+
+            bool anyHit = false;
+            float bestDist = maxDistance;
+
+            if (State.SionCity is { } city &&
+                city.TryRaycastNonResidentBuildings(
+                    origin.X, origin.Y, origin.Z,
+                    dir.X, dir.Y, dir.Z,
+                    bestDist,
+                    _isBuildingTileActivated,
+                    out int bTile,
+                    out Vector3 bPt,
+                    out Vector3 bN,
+                    out float bDist) &&
+                bDist < bestDist)
+            {
+                bestDist = bDist;
+                stableId = Box3DPhysicsTileSync.BuildingTileStableIdBase + (ulong)bTile;
+                point = bPt;
+                normal = bN;
+                distance = bDist;
+                anyHit = true;
+            }
+
+            if (State.SionTrees is { } trees &&
+                trees.TryRaycastNonResidentTrees(
+                    origin.X, origin.Y, origin.Z,
+                    dir.X, dir.Y, dir.Z,
+                    bestDist,
+                    _isTreeTileActivated,
+                    out int tTile,
+                    out Vector3 tPt,
+                    out Vector3 tN,
+                    out float tDist) &&
+                tDist < bestDist)
+            {
+                bestDist = tDist;
+                stableId = Box3DPhysicsTileSync.TreeTileStableIdBase + (ulong)tTile;
+                point = tPt;
+                normal = tN;
+                distance = tDist;
+                anyHit = true;
+            }
+
+            if (State.SionFloodlights is { } floodlights &&
+                floodlights.TryRaycastNonResidentFloodlights(
+                    origin.X, origin.Y, origin.Z,
+                    dir.X, dir.Y, dir.Z,
+                    bestDist,
+                    _isFloodlightTileActivated,
+                    out int fTile,
+                    out Vector3 fPt,
+                    out Vector3 fN,
+                    out float fDist) &&
+                fDist < bestDist)
+            {
+                bestDist = fDist;
+                stableId = Box3DPhysicsTileSync.FloodlightTileStableIdBase + (ulong)fTile;
+                point = fPt;
+                normal = fN;
+                distance = fDist;
+                anyHit = true;
+            }
+
+            return anyHit;
         }
 
         void IOrdnanceTargetSink.ApplyBuildingImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage)

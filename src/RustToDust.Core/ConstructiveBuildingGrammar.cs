@@ -738,11 +738,15 @@ public static class ConstructiveKitCatalog
         {
             return ConstructiveFacadeStyle.HeritageOldTown;
         }
+        if (microZone == CgaMicroZone.OldTown)
+        {
+            return ConstructiveFacadeStyle.HeritageOldTown;
+        }
         if (wallPaletteId is >= 2 and <= 6)
         {
             return ConstructiveFacadeStyle.SwissCrepis;
         }
-        return microZone is CgaMicroZone.OldTown or CgaMicroZone.Suburban or CgaMicroZone.Clavau or CgaMicroZone.Civic
+        return microZone is CgaMicroZone.Suburban or CgaMicroZone.Clavau or CgaMicroZone.Civic
             ? ConstructiveFacadeStyle.SwissCrepis
             : ConstructiveFacadeStyle.HeritageOldTown;
     }
@@ -3144,6 +3148,34 @@ public static class ConstructiveGeometryKernel
                     }
                     else
                     {
+                        // Fallback for crepis residential/civic walls lacking constructive segments:
+                        // assign position-anchored procedural window UVs on flat coplanar triangles,
+                        // preserving the resolved wallStyle (e.g. HeritageOldTown vs SwissCrepis).
+                        if ((zData is null || zData.Segments.Length == 0) &&
+                            p0 is >= 2 and <= 6 && p1 == p0 && p2 == p0 &&
+                            Vector3.Dot(norms[v0], norms[v1]) > 0.96f &&
+                            Vector3.Dot(norms[v0], norms[v2]) > 0.96f)
+                        {
+                            var n0 = norms[v0];
+                            float nLen = MathF.Sqrt(n0.X * n0.X + n0.Z * n0.Z);
+                            if (nLen > 0.5f)
+                            {
+                                float tx = -n0.Z / nLen;
+                                float tz = n0.X / nLen;
+                                var fallbackStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zoneMat, p0);
+                                float encodedG = ConstructiveKitCatalog.PackPaletteColorG(
+                                    p0, hasWindows: true, fallbackStyle);
+                                for (int k = 0; k < 3; k++)
+                                {
+                                    int vk = k == 0 ? v0 : (k == 1 ? v1 : v2);
+                                    var p = positions[vk];
+                                    float lu = p.X * tx + p.Z * tz;
+                                    uvs[vk] = new Vector2(lu / 2.65f, MathF.Max(0.05f, p.Y - bm.GroundY));
+                                    colorsRgba[vk].Y = encodedG;
+                                    segUvAssigned[vk] = true;
+                                }
+                            }
+                        }
                         if (!segUvAssigned[v0] && p0 != 11)
                         {
                             colorsRgba[v0].Y = ConstructiveKitCatalog.PackPaletteColorG(

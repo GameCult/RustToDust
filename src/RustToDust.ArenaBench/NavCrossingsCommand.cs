@@ -14,10 +14,10 @@ namespace RustToDust.ArenaBench
     public static class NavCrossingsCommand
     {
         private const string GeneratorVersion = "cut33g3.r2-v8";
-        private const float MaxRampGrade = 0.45f; // <= 0.8 * GroundTraversal.MaxGrade(Wheeled) = 0.48
+        private const float MaxRampGrade = 0.38f; // drivable uphill by Wheeled/Walker without stalling in Box3D physics
         private const float PreferredTrackedGrade = 0.30f;
-        private static readonly float[] WideHalfWidths = { 7.5f, 6.0f, 5.0f, 4.0f, 3.0f, 2.25f };
-        private static readonly float[] RoadHalfWidths = { 8.0f, 7.0f, 6.0f, 5.0f, 4.0f, 3.5f, 2.75f, 2.25f, 2.0f };
+        private static readonly float[] WideHalfWidths = { 7.5f, 6.0f, 5.0f, 4.0f, 3.0f };
+        private static readonly float[] RoadHalfWidths = { 8.0f, 7.0f, 6.0f, 5.0f, 4.0f, 3.5f, 3.0f };
         private static readonly int[] Dx8 = { 1, -1, 0, 0, 1, -1, 1, -1 };
         private static readonly int[] Dz8 = { 0, 0, 1, -1, 1, 1, -1, -1 };
 
@@ -171,18 +171,28 @@ namespace RustToDust.ArenaBench
             }
 
             // Post-ramp belt-and-suspenders occupancy guard on the final ramped state:
-            // if any ramp shifted terrainY into a StaticOccupancy ground-band collider, prune it to rejected.
-            for (int i = ramps.Count - 1; i >= 0; i--)
+            // if any ramp shifted terrainY into a StaticOccupancy ground-band collider, prune it to rejected
+            // and iterate to a fixed point because pruning one ramp can shift terrain under a neighbor.
+            for (int prunePass = 0; prunePass < 8; prunePass++)
             {
-                var r = ramps[i];
-                if (!IsRampClearOfBuildingsAndOccupancy(curState, r.X, r.Z, r.YawRad, r.HalfLen, r.HalfWidth))
+                int pruned = 0;
+                for (int i = ramps.Count - 1; i >= 0; i--)
                 {
-                    ramps.RemoveAt(i);
-                    rejected.Add(new SionRejectedCrossing(
-                        r.X, r.Z, r.YawRad, r.HalfLen, r.HalfWidth, r.Kind, r.Reason, "post-ramp-occupancy-band-shift"));
+                    var r = ramps[i];
+                    if (!IsRampClearOfBuildingsAndOccupancy(curState, r.X, r.Z, r.YawRad, r.HalfLen, r.HalfWidth))
+                    {
+                        ramps.RemoveAt(i);
+                        rejected.Add(new SionRejectedCrossing(
+                            r.X, r.Z, r.YawRad, r.HalfLen, r.HalfWidth, r.Kind, r.Reason, "post-ramp-occupancy-band-shift"));
+                        pruned++;
+                    }
                 }
+                if (pruned == 0)
+                {
+                    break;
+                }
+                curState = BuildStateWithRamps(pristineMap, ramps, overlapRecords, rejected);
             }
-            curState = BuildStateWithRamps(pristineMap, ramps, overlapRecords, rejected);
 
             AuditRemainingLargePocketsIntoRejected(curState, rejected);
 
@@ -327,7 +337,7 @@ namespace RustToDust.ArenaBench
                     continue;
                 }
 
-                if (TryBuildRoadGradeRamp(state, pavedRoad1m, steepRoad1m, t.X, t.Z, t.Tag, t.Priority, out var ramp, out var rej))
+                if (TryBuildRoadGradeRamp(state, pavedRoad1m, steepRoad1m, ramps, t.X, t.Z, t.Tag, t.Priority, out var ramp, out var rej))
                 {
                     ramps.Add(ramp);
                 }
@@ -342,6 +352,7 @@ namespace RustToDust.ArenaBench
             MatchState state,
             bool[] pavedRoad1m,
             bool[] steepRoad1m,
+            List<SionCrossingRamp> existingRamps,
             float sx,
             float sz,
             string tag,
@@ -408,9 +419,14 @@ namespace RustToDust.ArenaBench
 
                             float slopeA = LocalSlope2m(state.Terrain, ax, az);
                             float slopeB = LocalSlope2m(state.Terrain, bx, bz);
-                            if (slopeA > 0.60f || slopeB > 0.60f) continue;
+                            if (slopeA > 0.52f || slopeB > 0.52f) continue;
 
-                            if (CountTreesNearSegment(state, ax, az, bx, bz, 1.8f) > 0)
+                            if (OverlapsAnyExistingRampCorridor(existingRamps, ax, az, bx, bz, pad: 1.5f))
+                            {
+                                continue;
+                            }
+
+                            if (CountTreesNearSegment(state, ax, az, bx, bz, 3.0f) > 0)
                             {
                                 continue;
                             }
@@ -434,6 +450,25 @@ namespace RustToDust.ArenaBench
                             // Ensure ramp centerline makes a step across the steep center passable
                             var rampBrush = SionCrossingCatalog.ToTerrainBrush(cand);
                             if (!IsLinePassableWithCandidateRamp(state, rampBrush, ax, az, bx, bz, MobilityKind.Wheeled))
+                            {
+                                continue;
+                            }
+
+                            // Avoid placing road-grade ramps underneath an elevated viaduct/bridge deck where streetY sits > 1.5m above terrain
+                            float midX = 0.5f * (ax + bx);
+                            float midZ = 0.5f * (az + bz);
+                            bool underElevatedDeck = false;
+                            foreach (var (qx, qz) in new[] { (ax, az), (midX, midZ), (bx, bz) })
+                            {
+                                float syQ = state.SionMap?.Streets.SampleStreetMaxY(qx, qz) ?? float.NegativeInfinity;
+                                float thQ = state.Terrain.SampleHeightWithAdditionalRamp(qx, qz, in rampBrush);
+                                if (float.IsFinite(syQ) && syQ > thQ + 1.5f)
+                                {
+                                    underElevatedDeck = true;
+                                    break;
+                                }
+                            }
+                            if (underElevatedDeck)
                             {
                                 continue;
                             }
@@ -535,7 +570,7 @@ namespace RustToDust.ArenaBench
                 bool bypassed = false;
                 if (severs && sideA.HasValue && sideB.HasValue)
                 {
-                    if (TryBuildBypassRamp(state, pavedRoad1m, sideA.Value, sideB.Value, ov.ArenaX, ov.ArenaZ, ov.BuildingId, out var bypassRamp))
+                    if (TryBuildBypassRamp(state, pavedRoad1m, ramps, sideA.Value, sideB.Value, ov.ArenaX, ov.ArenaZ, ov.BuildingId, out var bypassRamp))
                     {
                         ramps.Add(bypassRamp);
                         bypassed = true;
@@ -659,6 +694,7 @@ namespace RustToDust.ArenaBench
         private static bool TryBuildBypassRamp(
             MatchState state,
             bool[] pavedRoad1m,
+            List<SionCrossingRamp> existingRamps,
             (float X, float Z) a,
             (float X, float Z) b,
             float ox,
@@ -686,10 +722,12 @@ namespace RustToDust.ArenaBench
                 float az = a.Z + pz * off;
                 float bx = b.X + px * off;
                 float bz = b.Z + pz * off;
-                if (CountTreesNearSegment(state, ax, az, bx, bz, 2.0f) > 0) continue;
+                if (OverlapsAnyExistingRampCorridor(existingRamps, ax, az, bx, bz, pad: 1.5f)) continue;
+                if (LocalSlope2m(state.Terrain, ax, az) > 0.38f || LocalSlope2m(state.Terrain, bx, bz) > 0.38f) continue;
+                if (CountTreesNearSegment(state, ax, az, bx, bz, 3.0f) > 0) continue;
                 if (TryCreateClearRamp(
                         state, ax, az, bx, bz,
-                        maxGrade: MaxRampGrade,
+                        maxGrade: PreferredTrackedGrade,
                         halfWidths: RoadHalfWidths,
                         kind: "road-bypass",
                         reason: $"road-bypass bldg #{buildingId} ({ox:F1},{oz:F1})",
@@ -1042,8 +1080,8 @@ namespace RustToDust.ArenaBench
                         continue;
                     }
 
-                    int treeHits = CountTreesNearSegment(state, wx0, wz0, wx1, wz1, 2.2f);
-                    if (treeHits >= 2)
+                    int treeHits = CountTreesNearSegment(state, wx0, wz0, wx1, wz1, 3.0f);
+                    if (treeHits > 0)
                     {
                         continue;
                     }
@@ -1663,10 +1701,10 @@ namespace RustToDust.ArenaBench
             float dx = bx - ax;
             float dz = bz - az;
             float len = MathF.Sqrt(dx * dx + dz * dz);
-            if (len < 4f)
+            if (len < 4f || len > 80f)
             {
                 ramp = default!;
-                rejectReason = "too-short";
+                rejectReason = len < 4f ? "too-short" : "too-long";
                 return false;
             }
 
@@ -1684,6 +1722,20 @@ namespace RustToDust.ArenaBench
             float cz = 0.5f * (az + bz);
             float halfLen = 0.5f * len;
             float yawRad = MathF.Atan2(dz, dx);
+
+            if (LocalSlope2m(state.Terrain, ax, az) > 0.52f || LocalSlope2m(state.Terrain, bx, bz) > 0.52f)
+            {
+                ramp = default!;
+                rejectReason = "steep-endpoint";
+                return false;
+            }
+
+            if (CountTreesNearSegment(state, ax, az, bx, bz, 3.0f) > 0)
+            {
+                ramp = default!;
+                rejectReason = "touches-tree-trunk";
+                return false;
+            }
 
             foreach (float hw in halfWidths)
             {
@@ -1732,7 +1784,7 @@ namespace RustToDust.ArenaBench
                 {
                     return false;
                 }
-                if (city is not null && city.IsSolidBuildingAtXz(px, pz, GroundTraversal.ObstaclePadMeters))
+                if (city is not null && city.IsSolidBuildingAtXz(px, pz, 2.5f))
                 {
                     return false;
                 }

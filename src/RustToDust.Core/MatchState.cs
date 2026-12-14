@@ -677,7 +677,7 @@ namespace RustToDust.Core
             byte squadSize = 1,
             ArenaScarLedgerSnapshot? initialScars = null,
             bool enableCameraDrones = true,
-            int cameraDroneCount = CameraDroneSwarm.DefaultDroneCount,
+            int cameraDroneCount = -1,
             SionMapData? sionMapOverride = null)
         {
             Seed = seed;
@@ -694,10 +694,6 @@ namespace RustToDust.Core
             if (mapKind == ArenaMapKind.Sion)
             {
                 SionMap = sionMapOverride ?? SionMapLoader.Load();
-                if (SionMap.CityCatalog is not null)
-                {
-                    SionCity = new SionCityDestructionState(SionMap.CityCatalog);
-                }
                 if (SionMap.Trees.Count > 0)
                 {
                     SionTrees = new SionTreeDestructionState(SionMap.Trees);
@@ -712,6 +708,10 @@ namespace RustToDust.Core
                     SionMap.Metadata.MinY,
                     SionMap.Metadata.MaxY,
                     (ulong)seed);
+                if (SionMap.CityCatalog is not null)
+                {
+                    SionCity = new SionCityDestructionState(SionMap.CityCatalog, Terrain);
+                }
                 if (SionMap.Tracks.Count > 0 || SionMap.Crossings.Count > 0)
                 {
                     var staticBrushes = new List<TerrainBrush>(SionMap.Tracks.Count + SionMap.Crossings.Count);
@@ -781,9 +781,12 @@ namespace RustToDust.Core
                 _observerStates[i] = new ObserverDetectionState(specCap);
             }
 
-            if (enableCameraDrones && cameraDroneCount > 0)
+            int effectiveDroneCount = cameraDroneCount < 0
+                ? CameraDroneSwarm.DefaultCountForMap(mapKind)
+                : cameraDroneCount;
+            if (enableCameraDrones && effectiveDroneCount > 0)
             {
-                CameraDrones = new CameraDroneSwarm(seed + 777, this, cameraDroneCount);
+                CameraDrones = new CameraDroneSwarm(seed + 777, this, effectiveDroneCount);
             }
 
             if (startInLobby)

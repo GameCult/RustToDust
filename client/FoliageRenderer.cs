@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -88,6 +89,7 @@ public partial class FoliageRenderer : Node3D
     private SionTreeCatalog? _boundCatalog;
     private PrecomputedTree[] _precomputed = Array.Empty<PrecomputedTree>();
     private int _lastRenderVersion = -1;
+    private long _lastVersionOnlyRebuildTicks;
     private Vector3 _lastCamPos = new(float.NaN, float.NaN, float.NaN);
     private Vector2 _lastCamFwdXz = new(0f, 1f);
     private bool _lastCamConeActive;
@@ -358,9 +360,28 @@ public partial class FoliageRenderer : Node3D
         bool movedFar = !_lastCamPos.IsFinite() || _lastCamPos.DistanceSquaredTo(camPos) >= RebuildMoveThresholdSq;
         bool coneToggled = useCamCone != _lastCamConeActive;
         bool turnedFar = useCamCone && (_lastCamFwdXz.X * camFwdXz.X + _lastCamFwdXz.Y * camFwdXz.Y) < RebuildTurnCosThreshold;
-        if (!movedFar && !coneToggled && !turnedFar && curVer == _lastRenderVersion)
+        bool cameraDirty = movedFar || coneToggled || turnedFar;
+        if (!cameraDirty && curVer == _lastRenderVersion)
         {
             return;
+        }
+        if (!cameraDirty && curVer != _lastRenderVersion && destruction is not null)
+        {
+            if (!destruction.HasRecentChangeWithin(_lastRenderVersion, camPos.X, camPos.Z, ImpostorMaxDistanceM))
+            {
+                _lastRenderVersion = curVer;
+                return;
+            }
+            if (!destruction.HasRecentChangeWithin(_lastRenderVersion, camPos.X, camPos.Z, Lod0MaxDistanceM))
+            {
+                long nowTicks = Stopwatch.GetTimestamp();
+                if (_lastVersionOnlyRebuildTicks != 0 &&
+                    (nowTicks - _lastVersionOnlyRebuildTicks) < (long)(Stopwatch.Frequency * 0.10))
+                {
+                    return;
+                }
+                _lastVersionOnlyRebuildTicks = nowTicks;
+            }
         }
 
         _lastCamPos = camPos;
@@ -648,6 +669,8 @@ public partial class FoliageRenderer : Node3D
     private void BindCatalog(SionTreeCatalog catalog)
     {
         _boundCatalog = catalog;
+        _lastRenderVersion = -1;
+        _lastVersionOnlyRebuildTicks = 0;
         var trees = catalog.Trees;
         _precomputed = new PrecomputedTree[trees.Count];
 

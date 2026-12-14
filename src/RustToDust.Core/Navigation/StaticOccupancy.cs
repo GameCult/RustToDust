@@ -75,11 +75,20 @@ namespace RustToDust.Core.Navigation
         private readonly PristineRaster _pristine;
         private readonly ulong[]?[] _overlayBlocked;
         private readonly ulong[]?[] _overlayInterior;
-        private readonly int[] _tileVersions;
-        private readonly int[] _lastCityTileVers;
-        private readonly int[] _lastTreeTileVers;
-        private readonly int[] _lastFloodlightTileVers;
-        private readonly bool[] _dirtyTilesScratch;
+        private int _lastCityDirtySeq;
+        private int _lastCityResetSeq;
+        private int _lastTreeDirtySeq;
+        private int _lastTreeResetSeq;
+        private int _lastFloodlightDirtySeq;
+        private int _lastFloodlightResetSeq;
+        private readonly List<OccupancyDirtyRect> _appliedDirtyRects = new(32);
+        private readonly List<Vector3> _scratchVerts = new(1024);
+        private readonly List<int> _scratchColIndices = new(2048);
+        private readonly List<int> _scratchIntIndices = new(1024);
+        private readonly List<int> _scratchPlinthIndices = new(512);
+        private readonly List<ushort> _scratchBuildingIds = new(16);
+        private readonly List<ushort> _scratchStandingIds = new(16);
+        private readonly FloodFillScratch _bfsScratch = new();
 
         private StaticOccupancy(PristineRaster pristine, MatchState state, bool pristineBuiltHere)
         {
@@ -95,29 +104,17 @@ namespace RustToDust.Core.Navigation
             {
                 _overlayBlocked = new ulong[SionTileCount][];
                 _overlayInterior = new ulong[SionTileCount][];
-                _tileVersions = new int[SionTileCount];
-                Array.Fill(_tileVersions, 1);
-                _dirtyTilesScratch = new bool[SionTileCount];
-
-                _lastCityTileVers = state.SionCity is { } city
-                    ? (int[])city.TileColVersions.Clone()
-                    : Array.Empty<int>();
-                _lastTreeTileVers = state.SionTrees is { } trees
-                    ? (int[])trees.TileColVersions.Clone()
-                    : Array.Empty<int>();
-                _lastFloodlightTileVers = state.SionFloodlights is { } fl
-                    ? (int[])fl.TileColVersions.Clone()
-                    : Array.Empty<int>();
+                _lastCityDirtySeq = state.SionCity?.OccupancyDirtySeq ?? 0;
+                _lastCityResetSeq = state.SionCity?.OccupancyResetSeq ?? 0;
+                _lastTreeDirtySeq = state.SionTrees?.OccupancyDirtySeq ?? 0;
+                _lastTreeResetSeq = state.SionTrees?.OccupancyResetSeq ?? 0;
+                _lastFloodlightDirtySeq = state.SionFloodlights?.OccupancyDirtySeq ?? 0;
+                _lastFloodlightResetSeq = state.SionFloodlights?.OccupancyResetSeq ?? 0;
             }
             else
             {
                 _overlayBlocked = Array.Empty<ulong[]>();
                 _overlayInterior = Array.Empty<ulong[]>();
-                _tileVersions = Array.Empty<int>();
-                _dirtyTilesScratch = Array.Empty<bool>();
-                _lastCityTileVers = Array.Empty<int>();
-                _lastTreeTileVers = Array.Empty<int>();
-                _lastFloodlightTileVers = Array.Empty<int>();
             }
         }
 
@@ -125,15 +122,15 @@ namespace RustToDust.Core.Navigation
         public int GridRes { get; }
         public bool IsTiledSion { get; }
         public int Version { get; private set; }
+        public int ResetEpoch { get; private set; }
+        public IReadOnlyList<OccupancyDirtyRect> AppliedDirtyRects => _appliedDirtyRects;
+        public int AppliedDirtySeq => _appliedDirtyRects.Count;
         public double PristineBuildMs { get; }
         public bool PristineBuiltByThisInstance { get; }
         public string PristineBreakdown => _pristine.Breakdown;
 
         public bool SharesPristineWith(StaticOccupancy other) =>
             other is not null && ReferenceEquals(_pristine, other._pristine);
-
-        public int GetTileVersion(int tileIdx) =>
-            (uint)tileIdx < (uint)_tileVersions.Length ? _tileVersions[tileIdx] : 1;
 
         public static StaticOccupancy BuildOrSharePristine(MatchState state)
         {
@@ -261,148 +258,81 @@ namespace RustToDust.Core.Navigation
                 return false;
             }
 
-            Array.Clear(_dirtyTilesScratch);
-            bool anySourceChanged = false;
+            var city = state.SionCity;
+            var trees = state.SionTrees;
+            var fl = state.SionFloodlights;
 
-            if (state.SionCity is { } city && _lastCityTileVers.Length == SionTileCount)
+            int cityReset = city?.OccupancyResetSeq ?? 0;
+            int treeReset = trees?.OccupancyResetSeq ?? 0;
+            int flReset = fl?.OccupancyResetSeq ?? 0;
+            bool anyReset = cityReset != _lastCityResetSeq ||
+                            treeReset != _lastTreeResetSeq ||
+                            flReset != _lastFloodlightResetSeq;
+
+            if (anyReset)
             {
-                var curVers = city.TileColVersions;
-                for (int st = 0; st < SionTileCount; st++)
-                {
-                    int cur = curVers[st];
-                    if (cur != _lastCityTileVers[st])
-                    {
-                        _lastCityTileVers[st] = cur;
-                        anySourceChanged = true;
-                        MarkOverlappingCellTilesForCitySource(city, st);
-                    }
-                }
+                Array.Clear(_overlayBlocked);
+                Array.Clear(_overlayInterior);
+                _appliedDirtyRects.Clear();
+                _lastCityDirtySeq = 0;
+                _lastTreeDirtySeq = 0;
+                _lastFloodlightDirtySeq = 0;
+                _lastCityResetSeq = cityReset;
+                _lastTreeResetSeq = treeReset;
+                _lastFloodlightResetSeq = flReset;
+                ResetEpoch++;
             }
 
-            if (state.SionTrees is { } trees && _lastTreeTileVers.Length == SionTileCount)
-            {
-                var curVers = trees.TileColVersions;
-                for (int st = 0; st < SionTileCount; st++)
-                {
-                    int cur = curVers[st];
-                    if (cur != _lastTreeTileVers[st])
-                    {
-                        _lastTreeTileVers[st] = cur;
-                        anySourceChanged = true;
-                        MarkCellTileWithBorder(st, marginMeters: 4f);
-                    }
-                }
-            }
+            int citySeq = city?.OccupancyDirtySeq ?? 0;
+            int treeSeq = trees?.OccupancyDirtySeq ?? 0;
+            int flSeq = fl?.OccupancyDirtySeq ?? 0;
 
-            if (state.SionFloodlights is { } fl && _lastFloodlightTileVers.Length == SionTileCount)
-            {
-                var curVers = fl.TileColVersions;
-                for (int st = 0; st < SionTileCount; st++)
-                {
-                    int cur = curVers[st];
-                    if (cur != _lastFloodlightTileVers[st])
-                    {
-                        _lastFloodlightTileVers[st] = cur;
-                        anySourceChanged = true;
-                        MarkCellTileWithBorder(st, marginMeters: 4f);
-                    }
-                }
-            }
-
-            if (!anySourceChanged)
+            if (!anyReset &&
+                citySeq == _lastCityDirtySeq &&
+                treeSeq == _lastTreeDirtySeq &&
+                flSeq == _lastFloodlightDirtySeq)
             {
                 return false;
             }
 
-            var verts = new List<Vector3>(4096);
-            var colIndices = new List<int>(8192);
-            var intIndices = new List<int>(4096);
-            var plinthIndices = new List<int>(1024);
-            var bfsScratch = new FloodFillScratch();
-            var cityWallTile = new ulong[SionTileUlongCount];
-
-            bool anyUpdated = false;
-            for (int ct = 0; ct < SionTileCount; ct++)
+            if (city is not null && _lastCityDirtySeq < citySeq)
             {
-                if (!_dirtyTilesScratch[ct])
+                var rects = city.OccupancyDirtyRects;
+                for (int i = _lastCityDirtySeq; i < citySeq; i++)
                 {
-                    continue;
+                    var rect = rects[i];
+                    RasteriseSionDirtyRect(state, in rect);
+                    _appliedDirtyRects.Add(rect);
                 }
-
-                var blockedTile = _overlayBlocked[ct] ??= new ulong[SionTileUlongCount];
-                var interiorTile = _overlayInterior[ct] ??= new ulong[SionTileUlongCount];
-                Array.Clear(blockedTile);
-                Array.Clear(interiorTile);
-                Array.Clear(cityWallTile);
-
-                RasteriseSionCellTile(
-                    state,
-                    ct % SionTileGrid,
-                    ct / SionTileGrid,
-                    blockedTile,
-                    interiorTile,
-                    cityWallTile,
-                    verts,
-                    colIndices,
-                    intIndices,
-                    plinthIndices,
-                    bfsScratch);
-
-                Version++;
-                _tileVersions[ct] = Version;
-                anyUpdated = true;
+                _lastCityDirtySeq = citySeq;
             }
 
-            return anyUpdated;
-        }
-
-        private void MarkOverlappingCellTilesForCitySource(SionCityDestructionState city, int sourceTileIdx)
-        {
-            int stx = sourceTileIdx % SionTileGrid;
-            int stz = sourceTileIdx / SionTileGrid;
-            _dirtyTilesScratch[sourceTileIdx] = true;
-
-            if (!city.TryGetTileWorldBounds(stx, stz, out Vector3 bMin, out Vector3 bMax))
+            if (trees is not null && _lastTreeDirtySeq < treeSeq)
             {
-                return;
-            }
-
-            const float pad = 2f;
-            int minTx = Math.Clamp((int)MathF.Floor((bMin.X - pad + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
-            int maxTx = Math.Clamp((int)MathF.Floor((bMax.X + pad + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
-            int minTz = Math.Clamp((int)MathF.Floor((bMin.Z - pad + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
-            int maxTz = Math.Clamp((int)MathF.Floor((bMax.Z + pad + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
-
-            for (int tz = minTz; tz <= maxTz; tz++)
-            {
-                for (int tx = minTx; tx <= maxTx; tx++)
+                var rects = trees.OccupancyDirtyRects;
+                for (int i = _lastTreeDirtySeq; i < treeSeq; i++)
                 {
-                    _dirtyTilesScratch[tz * SionTileGrid + tx] = true;
+                    var rect = rects[i];
+                    RasteriseSionDirtyRect(state, in rect);
+                    _appliedDirtyRects.Add(rect);
                 }
+                _lastTreeDirtySeq = treeSeq;
             }
-        }
 
-        private void MarkCellTileWithBorder(int sourceTileIdx, float marginMeters)
-        {
-            int stx = sourceTileIdx % SionTileGrid;
-            int stz = sourceTileIdx / SionTileGrid;
-            float tileMinX = -HalfExtent + stx * SionCityCatalog.TileSizeMeters;
-            float tileMaxX = tileMinX + SionCityCatalog.TileSizeMeters;
-            float tileMinZ = -HalfExtent + stz * SionCityCatalog.TileSizeMeters;
-            float tileMaxZ = tileMinZ + SionCityCatalog.TileSizeMeters;
-
-            int minTx = Math.Clamp((int)MathF.Floor((tileMinX - marginMeters + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
-            int maxTx = Math.Clamp((int)MathF.Floor((tileMaxX + marginMeters + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
-            int minTz = Math.Clamp((int)MathF.Floor((tileMinZ - marginMeters + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
-            int maxTz = Math.Clamp((int)MathF.Floor((tileMaxZ + marginMeters + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
-
-            for (int tz = minTz; tz <= maxTz; tz++)
+            if (fl is not null && _lastFloodlightDirtySeq < flSeq)
             {
-                for (int tx = minTx; tx <= maxTx; tx++)
+                var rects = fl.OccupancyDirtyRects;
+                for (int i = _lastFloodlightDirtySeq; i < flSeq; i++)
                 {
-                    _dirtyTilesScratch[tz * SionTileGrid + tx] = true;
+                    var rect = rects[i];
+                    RasteriseSionDirtyRect(state, in rect);
+                    _appliedDirtyRects.Add(rect);
                 }
+                _lastFloodlightDirtySeq = flSeq;
             }
+
+            Version++;
+            return true;
         }
 
         private bool GetBlockedCell(int gx, int gz)
@@ -597,19 +527,52 @@ namespace RustToDust.Core.Navigation
             return new PristineRaster(fingerprint, half, gridRes, true, blockedTiles, interiorTiles, null, null, buildMs, breakdown);
         }
 
-        private void RasteriseSionCellTile(
-            MatchState state,
-            int targetTx,
-            int targetTz,
-            ulong[] targetBlockedTile,
-            ulong[] targetInteriorTile,
-            ulong[] cityWallTile,
-            List<Vector3> verts,
-            List<int> colIndices,
-            List<int> intIndices,
-            List<int> plinthIndices,
-            FloodFillScratch bfsScratch)
+        private void RasteriseSionDirtyRect(MatchState state, in OccupancyDirtyRect rect)
         {
+            int clipMinGx = Math.Clamp((int)MathF.Floor(rect.MinX + HalfExtent), 0, GridRes - 1);
+            int clipMaxGx = Math.Clamp((int)MathF.Floor(rect.MaxX + HalfExtent), 0, GridRes - 1);
+            int clipMinGz = Math.Clamp((int)MathF.Floor(rect.MinZ + HalfExtent), 0, GridRes - 1);
+            int clipMaxGz = Math.Clamp((int)MathF.Floor(rect.MaxZ + HalfExtent), 0, GridRes - 1);
+            if (clipMinGx > clipMaxGx || clipMinGz > clipMaxGz)
+            {
+                return;
+            }
+
+            int minTx = clipMinGx / SionTileCells;
+            int maxTx = clipMaxGx / SionTileCells;
+            int minTz = clipMinGz / SionTileCells;
+            int maxTz = clipMaxGz / SionTileCells;
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                int tMinGz = Math.Max(clipMinGz, tz * SionTileCells);
+                int tMaxGz = Math.Min(clipMaxGz, (tz + 1) * SionTileCells - 1);
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    int tileIdx = tz * SionTileGrid + tx;
+                    ulong[] blk = _overlayBlocked[tileIdx] ??= (ulong[])_pristine.BlockedTiles![tileIdx].Clone();
+                    ulong[] intr = _overlayInterior[tileIdx] ??= (ulong[])_pristine.InteriorTiles![tileIdx].Clone();
+
+                    int tMinGx = Math.Max(clipMinGx, tx * SionTileCells);
+                    int tMaxGx = Math.Min(clipMaxGx, (tx + 1) * SionTileCells - 1);
+                    int baseGx = tx * SionTileCells;
+                    int baseGz = tz * SionTileCells;
+
+                    for (int gz = tMinGz; gz <= tMaxGz; gz++)
+                    {
+                        int rowOff = (gz - baseGz) * SionTileCells;
+                        for (int gx = tMinGx; gx <= tMaxGx; gx++)
+                        {
+                            int localIdx = rowOff + (gx - baseGx);
+                            int word = localIdx >> 6;
+                            ulong invBit = ~(1UL << (localIdx & 63));
+                            blk[word] &= invBit;
+                            intr[word] &= invBit;
+                        }
+                    }
+                }
+            }
+
             var terrain = state.Terrain;
             var city = state.SionCity;
             var catalog = city?.Catalog;
@@ -617,170 +580,145 @@ namespace RustToDust.Core.Navigation
             var trees = state.SionTrees;
             var floodlights = state.SionFloodlights;
 
-            int clipMinGx = targetTx * SionTileCells;
-            int clipMaxGx = clipMinGx + SionTileCells - 1;
-            int clipMinGz = targetTz * SionTileCells;
-            int clipMaxGz = clipMinGz + SionTileCells - 1;
-
-            float targetMinX = -HalfExtent + clipMinGx;
-            float targetMaxX = targetMinX + SionTileCells;
-            float targetMinZ = -HalfExtent + clipMinGz;
-            float targetMaxZ = targetMinZ + SionTileCells;
-
-            // Collect city source tiles that may overlap target cell-tile (targetTx, targetTz).
-            int minNeighborTx = Math.Max(0, targetTx - 1);
-            int maxNeighborTx = Math.Min(SionTileGrid - 1, targetTx + 1);
-            int minNeighborTz = Math.Max(0, targetTz - 1);
-            int maxNeighborTz = Math.Min(SionTileGrid - 1, targetTz + 1);
+            float queryMinX = -HalfExtent + clipMinGx - 1.5f;
+            float queryMaxX = -HalfExtent + clipMaxGx + 2.5f;
+            float queryMinZ = -HalfExtent + clipMinGz - 1.5f;
+            float queryMaxZ = -HalfExtent + clipMaxGz + 2.5f;
 
             if (city is not null && catalog is not null)
             {
-                // For enclosed-cavity flood fill of buildings overlapping target tile, we need cityWall
-                // over the union of those overlapping buildings' AABBs (+1 border).
+                city.CollectBuildingIdsInXzBounds(queryMinX, queryMinZ, queryMaxX, queryMaxZ, _scratchBuildingIds);
+                _scratchStandingIds.Clear();
+
                 int wallMinGx = clipMinGx;
                 int wallMaxGx = clipMaxGx;
                 int wallMinGz = clipMinGz;
                 int wallMaxGz = clipMaxGz;
 
-                var overlappingBuildings = new List<ushort>(32);
-                for (int stz = 0; stz < SionTileGrid; stz++)
+                for (int bi = 0; bi < _scratchBuildingIds.Count; bi++)
                 {
-                    for (int stx = 0; stx < SionTileGrid; stx++)
+                    ushort bId = _scratchBuildingIds[bi];
+                    ulong collapsed = city.GetCollapsedMask(bId);
+                    var bm = catalog.Buildings[bId];
+                    ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
+                    if ((collapsed & allMask) == allMask)
                     {
-                        if (!city.TryGetTileWorldBounds(stx, stz, out Vector3 tMin, out Vector3 tMax))
-                        {
-                            continue;
-                        }
-                        if (tMax.X + 2f < targetMinX || tMin.X - 2f > targetMaxX ||
-                            tMax.Z + 2f < targetMinZ || tMin.Z - 2f > targetMaxZ)
-                        {
-                            continue;
-                        }
-
-                        var bIds = catalog.GetBuildingIdsForTile(stx, stz);
-                        for (int bi = 0; bi < bIds.Count; bi++)
-                        {
-                            ushort bId = (ushort)bIds[bi];
-                            var bm = catalog.Buildings[bId];
-                            if (bm.BoundsMax.X + 2f < targetMinX || bm.BoundsMin.X - 2f > targetMaxX ||
-                                bm.BoundsMax.Z + 2f < targetMinZ || bm.BoundsMin.Z - 2f > targetMaxZ)
-                            {
-                                continue;
-                            }
-                            ulong collapsed = city.GetCollapsedMask(bId);
-                            ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
-                            if ((collapsed & allMask) == allMask || IsAllOverpassOrElevated(catalog, bId, collapsed))
-                            {
-                                continue;
-                            }
-                            overlappingBuildings.Add(bId);
-                            GetBuildingFloodBounds(in bm, HalfExtent, GridRes, out int bx0, out int bx1, out int bz0, out int bz1);
-                            if (bx0 < wallMinGx) wallMinGx = bx0;
-                            if (bx1 > wallMaxGx) wallMaxGx = bx1;
-                            if (bz0 < wallMinGz) wallMinGz = bz0;
-                            if (bz1 > wallMaxGz) wallMaxGz = bz1;
-                        }
+                        continue;
+                    }
+                    _scratchStandingIds.Add(bId);
+                    if (!IsAllOverpassOrElevated(catalog, bId, collapsed))
+                    {
+                        GetBuildingFloodBounds(in bm, HalfExtent, GridRes, out int bx0, out int bx1, out int bz0, out int bz1);
+                        if (bx0 < wallMinGx) wallMinGx = bx0;
+                        if (bx1 > wallMaxGx) wallMaxGx = bx1;
+                        if (bz0 < wallMinGz) wallMinGz = bz0;
+                        if (bz1 > wallMaxGz) wallMaxGz = bz1;
                     }
                 }
 
-                int wallW = wallMaxGx - wallMinGx + 1;
-                int wallH = wallMaxGz - wallMinGz + 1;
-                bfsScratch.EnsureCityWallScratch(wallW * wallH);
-                var wallScratch = bfsScratch.CityWallScratch;
-                Array.Clear(wallScratch, 0, wallW * wallH);
-
-                for (int stz = 0; stz < SionTileGrid; stz++)
+                if (_scratchStandingIds.Count > 0)
                 {
-                    for (int stx = 0; stx < SionTileGrid; stx++)
+                    int wallW = wallMaxGx - wallMinGx + 1;
+                    int wallH = wallMaxGz - wallMinGz + 1;
+                    _bfsScratch.EnsureCityWallScratch(wallW * wallH);
+                    var wallScratch = _bfsScratch.CityWallScratch;
+                    Array.Clear(wallScratch, 0, wallW * wallH);
+
+                    _scratchVerts.Clear();
+                    _scratchColIndices.Clear();
+                    _scratchIntIndices.Clear();
+                    _scratchPlinthIndices.Clear();
+
+                    for (int bi = 0; bi < _scratchStandingIds.Count; bi++)
                     {
-                        if (!city.TryGetTileWorldBounds(stx, stz, out Vector3 tMin, out Vector3 tMax))
-                        {
-                            continue;
-                        }
-                        if (tMax.X + 2f < -HalfExtent + wallMinGx || tMin.X - 2f > -HalfExtent + wallMaxGx + 1 ||
-                            tMax.Z + 2f < -HalfExtent + wallMinGz || tMin.Z - 2f > -HalfExtent + wallMaxGz + 1)
-                        {
-                            continue;
-                        }
-
-                        bool overlapsTarget = !(tMax.X + 2f < targetMinX || tMin.X - 2f > targetMaxX ||
-                                                tMax.Z + 2f < targetMinZ || tMin.Z - 2f > targetMaxZ);
-                        if (overlapsTarget)
-                        {
-                            catalog.BuildTileCollisionAndInteriorMeshes(stx, stz, city.GetCollapsedMask, verts, colIndices, intIndices, destructionState: city, outPlinthIndices: plinthIndices);
-                            RasteriseGroundBandTrianglesLocal(
-                                verts, colIndices, terrain, HalfExtent,
-                                wallMinGx, wallMaxGx, wallMinGz, wallMaxGz,
-                                clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
-                                targetBlockedTile, wallScratch, wallW);
-                            RasteriseBuildingInteriorTrianglesSingleTile(
-                                verts, intIndices, terrain, HalfExtent,
-                                InteriorMinOffsetM,
-                                clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
-                                targetBlockedTile, targetInteriorTile);
-                            if (plinthIndices.Count > 0)
-                            {
-                                RasteriseBuildingInteriorTrianglesSingleTile(
-                                    verts, plinthIndices, terrain, HalfExtent,
-                                    GroundBandMinOffsetM,
-                                    clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
-                                    targetBlockedTile, targetInteriorTile);
-                            }
-                        }
-                        else
-                        {
-                            catalog.BuildTileCollisionMesh(stx, stz, city.GetCollapsedMask, verts, colIndices, destructionState: city);
-                            RasteriseGroundBandTrianglesLocal(
-                                verts, colIndices, terrain, HalfExtent,
-                                wallMinGx, wallMaxGx, wallMinGz, wallMaxGz,
-                                clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
-                                targetBlockedTile, wallScratch, wallW);
-                        }
+                        catalog.AppendBuildingCollisionAndInteriorMeshes(
+                            _scratchStandingIds[bi],
+                            city.GetCollapsedMask,
+                            _scratchVerts,
+                            _scratchColIndices,
+                            _scratchIntIndices,
+                            destructionState: city,
+                            outPlinthIndices: _scratchPlinthIndices);
                     }
-                }
 
-                for (int bi = 0; bi < overlappingBuildings.Count; bi++)
-                {
-                    var bm = catalog.Buildings[overlappingBuildings[bi]];
-                    RunBuildingEnclosedCavityFloodFillLocal(
-                        in bm, HalfExtent, GridRes,
-                        wallScratch, wallMinGx, wallMinGz, wallW, wallH,
-                        clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
-                        targetBlockedTile, targetInteriorTile, bfsScratch);
+                    if (_scratchColIndices.Count > 0)
+                    {
+                        RasteriseGroundBandTrianglesLocal(
+                            _scratchVerts, _scratchColIndices, terrain, HalfExtent,
+                            wallMinGx, wallMaxGx, wallMinGz, wallMaxGz,
+                            clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
+                            _overlayBlocked, wallScratch, wallW);
+                    }
+                    if (_scratchIntIndices.Count > 0)
+                    {
+                        RasteriseBuildingInteriorTrianglesLocal(
+                            _scratchVerts, _scratchIntIndices, terrain, HalfExtent,
+                            InteriorMinOffsetM,
+                            clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
+                            _overlayBlocked, _overlayInterior);
+                    }
+                    if (_scratchPlinthIndices.Count > 0)
+                    {
+                        RasteriseBuildingInteriorTrianglesLocal(
+                            _scratchVerts, _scratchPlinthIndices, terrain, HalfExtent,
+                            GroundBandMinOffsetM,
+                            clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
+                            _overlayBlocked, _overlayInterior);
+                    }
+
+                    for (int bi = 0; bi < _scratchStandingIds.Count; bi++)
+                    {
+                        ushort bId = _scratchStandingIds[bi];
+                        if (IsAllOverpassOrElevated(catalog, bId, city.GetCollapsedMask(bId)))
+                        {
+                            continue;
+                        }
+                        var bm = catalog.Buildings[bId];
+                        RunBuildingEnclosedCavityFloodFillLocal(
+                            in bm, HalfExtent, GridRes,
+                            wallScratch, wallMinGx, wallMinGz, wallW, wallH,
+                            clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
+                            _overlayBlocked, _overlayInterior, _bfsScratch);
+                    }
                 }
             }
 
-            // Streets, non-trampleable trees, floodlights within 3x3 neighborhood clipped to target tile
-            for (int ntz = minNeighborTz; ntz <= maxNeighborTz; ntz++)
+            int qMinTx = Math.Clamp((int)MathF.Floor((queryMinX - 4f + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
+            int qMaxTx = Math.Clamp((int)MathF.Floor((queryMaxX + 4f + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
+            int qMinTz = Math.Clamp((int)MathF.Floor((queryMinZ - 4f + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
+            int qMaxTz = Math.Clamp((int)MathF.Floor((queryMaxZ + 4f + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
+
+            for (int ntz = qMinTz; ntz <= qMaxTz; ntz++)
             {
-                for (int ntx = minNeighborTx; ntx <= maxNeighborTx; ntx++)
+                for (int ntx = qMinTx; ntx <= qMaxTx; ntx++)
                 {
-                    if (streets is not null && streets.BuildTileCollisionMesh(ntx, ntz, verts, colIndices))
+                    if (streets is not null && streets.BuildTileCollisionMesh(ntx, ntz, _scratchVerts, _scratchColIndices))
                     {
-                        RasteriseStreetGroundBandTrianglesSingleTile(
-                            verts, colIndices, terrain, HalfExtent,
+                        RasteriseStreetGroundBandTrianglesLocal(
+                            _scratchVerts, _scratchColIndices, terrain, HalfExtent,
                             clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
-                            targetBlockedTile);
+                            _overlayBlocked);
                     }
 
-                    if (trees is not null && trees.BuildTileNonTrampleableTrunkCollisionMesh(ntx, ntz, verts, colIndices))
+                    if (floodlights is not null && floodlights.BuildTileCollisionMesh(ntx, ntz, _scratchVerts, _scratchColIndices))
                     {
                         RasteriseGroundBandTrianglesLocal(
-                            verts, colIndices, terrain, HalfExtent,
+                            _scratchVerts, _scratchColIndices, terrain, HalfExtent,
                             clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
                             clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
-                            targetBlockedTile, wallScratch: null, wallW: 0);
-                    }
-
-                    if (floodlights is not null && floodlights.BuildTileCollisionMesh(ntx, ntz, verts, colIndices))
-                    {
-                        RasteriseGroundBandTrianglesLocal(
-                            verts, colIndices, terrain, HalfExtent,
-                            clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
-                            clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
-                            targetBlockedTile, wallScratch: null, wallW: 0);
+                            _overlayBlocked, wallScratch: null, wallW: 0);
                     }
                 }
+            }
+
+            if (trees is not null &&
+                trees.BuildNonTrampleableTrunkCollisionMeshInRect(queryMinX, queryMinZ, queryMaxX, queryMaxZ, _scratchVerts, _scratchColIndices))
+            {
+                RasteriseGroundBandTrianglesLocal(
+                    _scratchVerts, _scratchColIndices, terrain, HalfExtent,
+                    clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
+                    clipMinGx, clipMaxGx, clipMinGz, clipMaxGz,
+                    _overlayBlocked, wallScratch: null, wallW: 0);
             }
 
             if (state.ArenaCoverBoxes.Count > 0)
@@ -788,9 +726,9 @@ namespace RustToDust.Core.Navigation
                 for (int i = 0; i < state.ArenaCoverBoxes.Count; i++)
                 {
                     var b = state.ArenaCoverBoxes[i];
-                    RasteriseBoxSingleTile(
+                    RasteriseBoxLocal(
                         b.X - b.HalfX, b.X + b.HalfX, b.Z - b.HalfZ, b.Z + b.HalfZ,
-                        HalfExtent, clipMinGx, clipMaxGx, clipMinGz, clipMaxGz, targetBlockedTile);
+                        HalfExtent, clipMinGx, clipMaxGx, clipMinGz, clipMaxGz, _overlayBlocked);
                 }
             }
         }
@@ -1557,7 +1495,7 @@ namespace RustToDust.Core.Navigation
             int clipMaxGx,
             int clipMinGz,
             int clipMaxGz,
-            ulong[] targetBlockedTile,
+            ulong[]?[] overlayBlocked,
             bool[]? wallScratch,
             int wallW)
         {
@@ -1588,70 +1526,119 @@ namespace RustToDust.Core.Navigation
                     continue;
                 }
 
-                Vector2 a2 = new(a.X, a.Z);
-                Vector2 b2 = new(b.X, b.Z);
-                Vector2 c2 = new(c.X, c.Z);
                 Vector3 cross = Vector3.Cross(b - a, c - a);
                 float crossLen = cross.Length();
                 bool isFlat = crossLen > 1e-6f && MathF.Abs(cross.Y) >= 0.7f * crossLen;
+                bool usePrecomp = !isFlat || (triMaxY - triMinY) <= 0.02f;
 
-                for (int gz = gz0; gz <= gz1; gz++)
+                if (usePrecomp)
                 {
-                    float cz = -half + gz + 0.5f;
-                    bool inClipZ = gz >= clipMinGz && gz <= clipMaxGz;
-                    bool inWallZ = wallScratch is not null && gz >= wallMinGz && gz <= wallMaxGz;
-                    if (!inClipZ && !inWallZ)
+                    var tri = TriHit2D.Create(a, b, c);
+                    for (int gz = gz0; gz <= gz1; gz++)
                     {
-                        continue;
-                    }
-
-                    for (int gx = gx0; gx <= gx1; gx++)
-                    {
-                        bool inClip = inClipZ && gx >= clipMinGx && gx <= clipMaxGx;
-                        bool inWall = inWallZ && gx >= wallMinGx && gx <= wallMaxGx;
-                        if (!inClip && !inWall)
+                        float cz = -half + gz + 0.5f;
+                        bool inClipZ = gz >= clipMinGz && gz <= clipMaxGz;
+                        bool inWallZ = wallScratch is not null && gz >= wallMinGz && gz <= wallMaxGz;
+                        if (!inClipZ && !inWallZ)
                         {
                             continue;
                         }
+                        int tz = gz / SionTileCells;
+                        int rowOff = (gz - tz * SionTileCells) * SionTileCells;
 
-                        float cx = -half + gx + 0.5f;
-                        if (!PointToTriClosestXZ(cx, cz, a, b, c, a2, b2, c2, out float distSq, out float triYAtClosest) ||
-                            distSq > CellHitRadiusSq)
+                        for (int gx = gx0; gx <= gx1; gx++)
                         {
-                            continue;
-                        }
-
-                        float g = terrain.SampleHeight(cx, cz);
-                        if (isFlat)
-                        {
-                            if (triYAtClosest < g + GroundBandMinOffsetM || triYAtClosest > g + GroundBandMaxOffsetM)
+                            bool inClip = inClipZ && gx >= clipMinGx && gx <= clipMaxGx;
+                            bool inWall = inWallZ && gx >= wallMinGx && gx <= wallMaxGx;
+                            if (!inClip && !inWall)
                             {
                                 continue;
                             }
-                        }
-                        else
-                        {
+
+                            float cx = -half + gx + 0.5f;
+                            if (!tri.ContainsOrNear(cx, cz))
+                            {
+                                continue;
+                            }
+
+                            float g = terrain.SampleHeight(cx, cz);
                             if (triMaxY < g + GroundBandMinOffsetM || triMinY > g + GroundBandMaxOffsetM)
                             {
                                 continue;
                             }
-                        }
 
-                        if (inClip)
-                        {
-                            int localIdx = (gz - clipMinGz) * SionTileCells + (gx - clipMinGx);
-                            targetBlockedTile[localIdx >> 6] |= 1UL << (localIdx & 63);
+                            if (inClip)
+                            {
+                                int tx = gx / SionTileCells;
+                                int tileIdx = tz * SionTileGrid + tx;
+                                int localIdx = rowOff + (gx - tx * SionTileCells);
+                                overlayBlocked[tileIdx]![localIdx >> 6] |= 1UL << (localIdx & 63);
+                            }
+                            if (inWall)
+                            {
+                                wallScratch![(gz - wallMinGz) * wallW + (gx - wallMinGx)] = true;
+                            }
                         }
-                        if (inWall)
+                    }
+                }
+                else
+                {
+                    Vector2 a2 = new(a.X, a.Z);
+                    Vector2 b2 = new(b.X, b.Z);
+                    Vector2 c2 = new(c.X, c.Z);
+
+                    for (int gz = gz0; gz <= gz1; gz++)
+                    {
+                        float cz = -half + gz + 0.5f;
+                        bool inClipZ = gz >= clipMinGz && gz <= clipMaxGz;
+                        bool inWallZ = wallScratch is not null && gz >= wallMinGz && gz <= wallMaxGz;
+                        if (!inClipZ && !inWallZ)
                         {
-                            wallScratch![(gz - wallMinGz) * wallW + (gx - wallMinGx)] = true;
+                            continue;
+                        }
+                        int tz = gz / SionTileCells;
+                        int rowOff = (gz - tz * SionTileCells) * SionTileCells;
+
+                        for (int gx = gx0; gx <= gx1; gx++)
+                        {
+                            bool inClip = inClipZ && gx >= clipMinGx && gx <= clipMaxGx;
+                            bool inWall = inWallZ && gx >= wallMinGx && gx <= wallMaxGx;
+                            if (!inClip && !inWall)
+                            {
+                                continue;
+                            }
+
+                            float cx = -half + gx + 0.5f;
+                            if (!PointToTriClosestXZ(cx, cz, a, b, c, a2, b2, c2, out float distSq, out float triYAtClosest) ||
+                                distSq > CellHitRadiusSq)
+                            {
+                                continue;
+                            }
+
+                            float g = terrain.SampleHeight(cx, cz);
+                            if (triYAtClosest < g + GroundBandMinOffsetM || triYAtClosest > g + GroundBandMaxOffsetM)
+                            {
+                                continue;
+                            }
+
+                            if (inClip)
+                            {
+                                int tx = gx / SionTileCells;
+                                int tileIdx = tz * SionTileGrid + tx;
+                                int localIdx = rowOff + (gx - tx * SionTileCells);
+                                overlayBlocked[tileIdx]![localIdx >> 6] |= 1UL << (localIdx & 63);
+                            }
+                            if (inWall)
+                            {
+                                wallScratch![(gz - wallMinGz) * wallW + (gx - wallMinGx)] = true;
+                            }
                         }
                     }
                 }
             }
         }
 
-        private static void RasteriseStreetGroundBandTrianglesSingleTile(
+        private static void RasteriseStreetGroundBandTrianglesLocal(
             List<Vector3> verts,
             List<int> indices,
             TerrainField terrain,
@@ -1660,7 +1647,7 @@ namespace RustToDust.Core.Navigation
             int clipMaxGx,
             int clipMinGz,
             int clipMaxGz,
-            ulong[] targetBlockedTile)
+            ulong[]?[] overlayBlocked)
         {
             for (int i = 0; i + 2 < indices.Count; i += 3)
             {
@@ -1696,7 +1683,8 @@ namespace RustToDust.Core.Navigation
                 for (int gz = gz0; gz <= gz1; gz++)
                 {
                     float cz = -half + gz + 0.5f;
-                    int rowOff = (gz - clipMinGz) * SionTileCells;
+                    int tz = gz / SionTileCells;
+                    int rowOff = (gz - tz * SionTileCells) * SionTileCells;
                     for (int gx = gx0; gx <= gx1; gx++)
                     {
                         float cx = -half + gx + 0.5f;
@@ -1710,14 +1698,16 @@ namespace RustToDust.Core.Navigation
                             continue;
                         }
 
-                        int localIdx = rowOff + (gx - clipMinGx);
-                        targetBlockedTile[localIdx >> 6] |= 1UL << (localIdx & 63);
+                        int tx = gx / SionTileCells;
+                        int tileIdx = tz * SionTileGrid + tx;
+                        int localIdx = rowOff + (gx - tx * SionTileCells);
+                        overlayBlocked[tileIdx]![localIdx >> 6] |= 1UL << (localIdx & 63);
                     }
                 }
             }
         }
 
-        private static void RasteriseBuildingInteriorTrianglesSingleTile(
+        private static void RasteriseBuildingInteriorTrianglesLocal(
             List<Vector3> verts,
             List<int> indices,
             TerrainField terrain,
@@ -1727,8 +1717,8 @@ namespace RustToDust.Core.Navigation
             int clipMaxGx,
             int clipMinGz,
             int clipMaxGz,
-            ulong[] targetBlockedTile,
-            ulong[] targetInteriorTile)
+            ulong[]?[] overlayBlocked,
+            ulong[]?[] overlayInterior)
         {
             for (int i = 0; i + 2 < indices.Count; i += 3)
             {
@@ -1755,7 +1745,8 @@ namespace RustToDust.Core.Navigation
                 for (int gz = gz0; gz <= gz1; gz++)
                 {
                     float cz = -half + gz + 0.5f;
-                    int rowOff = (gz - clipMinGz) * SionTileCells;
+                    int tz = gz / SionTileCells;
+                    int rowOff = (gz - tz * SionTileCells) * SionTileCells;
                     for (int gx = gx0; gx <= gx1; gx++)
                     {
                         float cx = -half + gx + 0.5f;
@@ -1768,11 +1759,13 @@ namespace RustToDust.Core.Navigation
                             continue;
                         }
 
-                        int localIdx = rowOff + (gx - clipMinGx);
+                        int tx = gx / SionTileCells;
+                        int tileIdx = tz * SionTileGrid + tx;
+                        int localIdx = rowOff + (gx - tx * SionTileCells);
                         int word = localIdx >> 6;
                         ulong bit = 1UL << (localIdx & 63);
-                        targetBlockedTile[word] |= bit;
-                        targetInteriorTile[word] |= bit;
+                        overlayBlocked[tileIdx]![word] |= bit;
+                        overlayInterior[tileIdx]![word] |= bit;
                     }
                 }
             }
@@ -1937,8 +1930,8 @@ namespace RustToDust.Core.Navigation
             int clipMaxGx,
             int clipMinGz,
             int clipMaxGz,
-            ulong[] targetBlockedTile,
-            ulong[] targetInteriorTile,
+            ulong[]?[] overlayBlocked,
+            ulong[]?[] overlayInterior,
             FloodFillScratch scratch)
         {
             GetBuildingFloodBounds(in bm, half, gridRes, out int x0, out int x1, out int z0, out int z1);
@@ -2010,7 +2003,8 @@ namespace RustToDust.Core.Navigation
                 {
                     continue;
                 }
-                int rowOff = (gz - clipMinGz) * SionTileCells;
+                int tz = gz / SionTileCells;
+                int rowOff = (gz - tz * SionTileCells) * SionTileCells;
                 for (int lx = 1; lx < bw - 1; lx++)
                 {
                     int gx = x0 + lx;
@@ -2024,11 +2018,13 @@ namespace RustToDust.Core.Navigation
                         continue;
                     }
 
-                    int localIdx = rowOff + (gx - clipMinGx);
+                    int tx = gx / SionTileCells;
+                    int tileIdx = tz * SionTileGrid + tx;
+                    int localIdx = rowOff + (gx - tx * SionTileCells);
                     int word = localIdx >> 6;
                     ulong bit = 1UL << (localIdx & 63);
-                    targetBlockedTile[word] |= bit;
-                    targetInteriorTile[word] |= bit;
+                    overlayBlocked[tileIdx]![word] |= bit;
+                    overlayInterior[tileIdx]![word] |= bit;
                 }
             }
         }
@@ -2118,11 +2114,11 @@ namespace RustToDust.Core.Navigation
             }
         }
 
-        private static void RasteriseBoxSingleTile(
+        private static void RasteriseBoxLocal(
             float minX, float maxX, float minZ, float maxZ,
             float half,
             int clipMinGx, int clipMaxGx, int clipMinGz, int clipMaxGz,
-            ulong[] targetTile)
+            ulong[]?[] overlayBlocked)
         {
             int gx0 = Math.Clamp((int)MathF.Floor(minX - CellHitRadiusM + half), clipMinGx, clipMaxGx);
             int gx1 = Math.Clamp((int)MathF.Floor(maxX + CellHitRadiusM + half), clipMinGx, clipMaxGx);
@@ -2134,15 +2130,18 @@ namespace RustToDust.Core.Navigation
                 float dz = cz < minZ ? minZ - cz : (cz > maxZ ? cz - maxZ : 0f);
                 float dzSq = dz * dz;
                 if (dzSq > CellHitRadiusSq) continue;
-                int rowOff = (gz - clipMinGz) * SionTileCells;
+                int tz = gz / SionTileCells;
+                int rowOff = (gz - tz * SionTileCells) * SionTileCells;
                 for (int gx = gx0; gx <= gx1; gx++)
                 {
                     float cx = -half + gx + 0.5f;
                     float dx = cx < minX ? minX - cx : (cx > maxX ? cx - maxX : 0f);
                     if (dx * dx + dzSq <= CellHitRadiusSq)
                     {
-                        int localIdx = rowOff + (gx - clipMinGx);
-                        targetTile[localIdx >> 6] |= 1UL << (localIdx & 63);
+                        int tx = gx / SionTileCells;
+                        int tileIdx = tz * SionTileGrid + tx;
+                        int localIdx = rowOff + (gx - tx * SionTileCells);
+                        overlayBlocked[tileIdx]![localIdx >> 6] |= 1UL << (localIdx & 63);
                     }
                 }
             }

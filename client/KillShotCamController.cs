@@ -87,6 +87,7 @@ public sealed class KillShotCamController
     private float _durationRealSec;
     private float _startAzimuthRad;
     private float _sweepSign = 1.0f;
+    private readonly CameraDroneRenderSample[] _droneSampleBuf = new CameraDroneRenderSample[CameraDroneSwarm.MaxCapacity];
 
     public KillShotCamState State { get; private set; } = KillShotCamState.Idle;
     public KillShotCamMode Mode { get; private set; } = KillShotCamMode.None;
@@ -105,6 +106,13 @@ public sealed class KillShotCamController
     public Vector3 AnchorPos { get; private set; }
     public float ElapsedRealSec => _elapsedRealSec;
     public float DurationRealSec => _durationRealSec;
+
+    public bool IsUsingDroneFeed { get; private set; }
+    public ushort ActiveDroneId { get; private set; }
+    public CameraDroneShotKind ActiveShotKind { get; private set; } = CameraDroneShotKind.SlowHeroOrbit;
+    public Vector3 ActiveCamPos { get; private set; }
+    public Vector3 ActiveLookTarget { get; private set; }
+    public float ActiveFovDeg { get; private set; } = CameraDroneSwarm.DefaultCameraFovDeg;
 
     public void Reset()
     {
@@ -125,6 +133,7 @@ public sealed class KillShotCamController
         _sweepSign = 1.0f;
         _lastLocalHitRealSec = float.NegativeInfinity;
         _lastKillCamEndRealSec = float.NegativeInfinity;
+        ClearDroneFeed();
     }
 
     public bool Cancel(KillShotCamCancelReason reason, float realTimeSec = 0f)
@@ -133,6 +142,7 @@ public sealed class KillShotCamController
         {
             TargetTimeScale = 1.0;
             FovOffsetDeg = 0f;
+            ClearDroneFeed();
             return false;
         }
 
@@ -146,11 +156,22 @@ public sealed class KillShotCamController
         FovOffsetDeg = 0f;
         _elapsedRealSec = 0f;
         _durationRealSec = 0f;
+        ClearDroneFeed();
         if (float.IsFinite(realTimeSec) && realTimeSec > _lastKillCamEndRealSec)
         {
             _lastKillCamEndRealSec = realTimeSec;
         }
         return true;
+    }
+
+    private void ClearDroneFeed()
+    {
+        IsUsingDroneFeed = false;
+        ActiveDroneId = 0;
+        ActiveShotKind = CameraDroneShotKind.SlowHeroOrbit;
+        ActiveCamPos = Vector3.Zero;
+        ActiveLookTarget = Vector3.Zero;
+        ActiveFovDeg = CameraDroneSwarm.DefaultCameraFovDeg;
     }
 
     public bool NotifyPlayerInput(KillCamInputKind inputKind, float mouseDeltaPx = 0f, float realTimeSec = 0f)
@@ -362,6 +383,27 @@ public sealed class KillShotCamController
         OrbitPitchRad = HeroicPitchDeg * (MathF.PI / 180f);
         FovOffsetDeg = InitialFovOffsetDeg;
         TargetTimeScale = 1.0;
+
+        int cap = Math.Clamp(session.CameraDroneCapacity, 0, _droneSampleBuf.Length);
+        int count = cap > 0 ? session.SampleInterpolatedCameraDrones(1f, _droneSampleBuf.AsSpan(0, cap)) : 0;
+        if (count > 0 && CameraDroneSwarm.TrySelectBestKillCamDrone(
+            _droneSampleBuf.AsSpan(0, count),
+            pivot,
+            out CameraDroneRenderSample bestDrone,
+            maxRangeMeters: 120f,
+            rayClearance: rayClearance))
+        {
+            IsUsingDroneFeed = true;
+            ActiveDroneId = bestDrone.DroneId;
+            ActiveShotKind = bestDrone.ShotKind;
+            ActiveCamPos = bestDrone.Pos;
+            ActiveLookTarget = ResolveDroneKillLookTarget(in bestDrone, pivot);
+            ActiveFovDeg = bestDrone.FovDeg > 1f ? bestDrone.FovDeg : CameraDroneSwarm.DefaultCameraFovDeg;
+        }
+        else
+        {
+            ClearDroneFeed();
+        }
         return true;
     }
 
@@ -510,6 +552,47 @@ public sealed class KillShotCamController
         TargetTimeScale = Mode == KillShotCamMode.SoloDilated
             ? EvaluateSoloTimeScale(_elapsedRealSec)
             : 1.0;
+
+        if (IsUsingDroneFeed)
+        {
+            int cap = Math.Clamp(session.CameraDroneCapacity, 0, _droneSampleBuf.Length);
+            int count = cap > 0 ? session.SampleInterpolatedCameraDrones(alpha, _droneSampleBuf.AsSpan(0, cap)) : 0;
+            bool foundLive = false;
+            for (int i = 0; i < count; i++)
+            {
+                ref readonly var s = ref _droneSampleBuf[i];
+                if (s.DroneId == ActiveDroneId &&
+                    s.Lifecycle != CameraDroneLifecycle.DestroyedPause &&
+                    s.Lifecycle != CameraDroneLifecycle.Reentry)
+                {
+                    ActiveShotKind = s.ShotKind;
+                    ActiveCamPos = s.Pos;
+                    ActiveLookTarget = ResolveDroneKillLookTarget(in s, AnchorPos);
+                    ActiveFovDeg = s.FovDeg > 1f ? s.FovDeg : CameraDroneSwarm.DefaultCameraFovDeg;
+                    foundLive = true;
+                    break;
+                }
+            }
+
+            if (!foundLive)
+            {
+                // Swatted or transitioned to reentry mid-killcam -> degrade seamlessly to procedural orbit
+                ClearDroneFeed();
+            }
+        }
+    }
+
+    private static Vector3 ResolveDroneKillLookTarget(in CameraDroneRenderSample sample, Vector3 pivot)
+    {
+        if (sample.LookTarget != Vector3.Zero &&
+            float.IsFinite(sample.LookTarget.X) &&
+            float.IsFinite(sample.LookTarget.Y) &&
+            float.IsFinite(sample.LookTarget.Z) &&
+            Vector3.DistanceSquared(sample.LookTarget, pivot) <= 25f * 25f)
+        {
+            return sample.LookTarget;
+        }
+        return pivot + new Vector3(0f, 0.65f, 0f);
     }
 
     public static double EvaluateSoloTimeScale(float elapsedRealSec)

@@ -11,7 +11,7 @@ namespace RustToDust.Core.Navigation
         public static float ClimbRise2m(MobilityKind mobility) => mobility switch
         {
             MobilityKind.Wheeled => 1.25f,
-            MobilityKind.Tracked => 0.65f,
+            MobilityKind.Tracked => 1.40f,
             MobilityKind.Walker => 1.25f,
             MobilityKind.Vtol => float.PositiveInfinity,
             _ => 1.25f
@@ -20,7 +20,7 @@ namespace RustToDust.Core.Navigation
         public static float MaxGrade(MobilityKind mobility) => mobility switch
         {
             MobilityKind.Wheeled => 0.60f,
-            MobilityKind.Tracked => 0.50f,
+            MobilityKind.Tracked => 0.68f,
             MobilityKind.Walker => 0.60f,
             MobilityKind.Vtol => float.PositiveInfinity,
             _ => 0.60f
