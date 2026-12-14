@@ -2912,7 +2912,13 @@ public partial class Main : Node3D
             else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.OpticalZoom, @event))
             {
                 var local = _session?.LocalContender;
-                if (local is not null && local.Alive && !local.IsInDropPod && !_killShotCam.IsActive)
+                if (local is not null &&
+                    local.Alive &&
+                    !local.IsInDropPod &&
+                    !local.WaitingForRespawn &&
+                    local.Lifecycle == ContenderLifecycle.Active &&
+                    !_killShotCam.IsActive &&
+                    !IsSoloSimulationPaused)
                 {
                     _opticalZoom.CycleNext();
                 }
@@ -4003,6 +4009,21 @@ public partial class Main : Node3D
         Vector3 camRight = new(-MathF.Cos(_cameraYaw), 0f, MathF.Sin(_cameraYaw));
         Vector3 camFwdHoriz = new(MathF.Sin(_cameraYaw), 0f, MathF.Cos(_cameraYaw));
 
+        bool allowOpticalZoom = !_killShotCam.IsActive &&
+            !p.WaitingForRespawn &&
+            !p.IsInDropPod &&
+            p.Alive &&
+            p.Lifecycle == ContenderLifecycle.Active &&
+            !IsSoloSimulationPaused;
+        if (_killShotCam.IsActive || p.WaitingForRespawn || !p.Alive || p.Lifecycle != ContenderLifecycle.Active)
+        {
+            _opticalZoom.Reset();
+        }
+        else
+        {
+            _opticalZoom.Step(dt, allowOpticalZoom);
+        }
+
         Vector3 camPos;
         Vector3 lookDir;
 
@@ -4120,9 +4141,6 @@ public partial class Main : Node3D
             {
                 _dropReticleMesh.Visible = false;
             }
-
-            bool allowOpticalZoom = !p.IsInDropPod && p.Alive && !_killShotCam.IsActive;
-            _opticalZoom.Step(dt, allowOpticalZoom);
 
             float targetActivePitch = _mapKind == ArenaMapKind.Sion ? Mathf.DegToRad(8f) : Mathf.DegToRad(12f);
             float zoomedBaseFovDeg = _opticalZoom.ComputeFovDeg(CameraJuiceState.BaseFovDeg);

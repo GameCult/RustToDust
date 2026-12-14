@@ -372,6 +372,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             float aimX = _bb.SelfPos.X + MathF.Sin(_bb.SelfYaw) * 40f;
             float aimY = _bb.EyePos.Y;
             float aimZ = _bb.SelfPos.Z + MathF.Cos(_bb.SelfYaw) * 40f;
+            float navAimX = aimX;
+            float navAimZ = aimZ;
             int? diagTargetId = null;
 
             if (_bb.HasTarget)
@@ -379,6 +381,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 aimX = _bb.TargetIntercept.X;
                 aimY = _bb.TargetIntercept.Y;
                 aimZ = _bb.TargetIntercept.Z;
+                navAimX = _bb.Target.AimPosition.X;
+                navAimZ = _bb.Target.AimPosition.Z;
                 diagTargetId = _bb.Target.SlotId;
             }
             else if (_bb.HasSpectator)
@@ -386,6 +390,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 aimX = _bb.SpectatorIntercept.X;
                 aimY = _bb.SpectatorIntercept.Y;
                 aimZ = _bb.SpectatorIntercept.Z;
+                navAimX = _bb.Spectator.AimPosition.X;
+                navAimZ = _bb.Spectator.AimPosition.Z;
             }
             else
             {
@@ -402,6 +408,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     out aimX,
                     out aimY,
                     out aimZ);
+                navAimX = lookX;
+                navAimZ = lookZ;
                 _bb.DynamicSpreadRad = _gunnery.DynamicSpreadRad;
             }
 
@@ -410,8 +418,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 _bb.GoalX,
                 _bb.GoalZ,
                 _bb.HasTarget,
-                aimX,
-                aimZ,
+                navAimX,
+                navAimZ,
                 _bb.ChasedDropId,
                 _bb.SlowApproach,
                 ringGoal: _bb.GoalIsRing);

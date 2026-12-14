@@ -63,6 +63,39 @@ public sealed class Cut36eBotAimAndSwapTests
         Assert.InRange(c.Grid.TotalArmorRatio(), 0.44f, 0.46f);
     }
 
+    private sealed class ObservationSpyBrain : IBotBrain
+    {
+        public string Id => "test_observation_spy";
+        public bool LastSawTarget { get; private set; }
+        public int TargetSlotId { get; set; }
+
+        public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
+        {
+            LastSawTarget = false;
+        }
+
+        public BotDecision Decide(in BotObservation obs)
+        {
+            bool saw = false;
+            for (int i = 0; i < obs.VisibleContenders.Length; i++)
+            {
+                if (obs.VisibleContenders[i].SlotId == TargetSlotId)
+                {
+                    saw = true;
+                    break;
+                }
+            }
+            LastSawTarget = saw;
+            return new BotDecision(
+                Throttle: 0f,
+                Steer: 0f,
+                AimWorldX: obs.Self.Position.X + MathF.Sin(obs.Self.Yaw) * 20f,
+                AimWorldZ: obs.Self.Position.Z + MathF.Cos(obs.Self.Yaw) * 20f,
+                Fire: false,
+                Brake: true);
+        }
+    }
+
     [Fact]
     public void DesertClearWeather_ContenderBotObservationCapsAt450m_WhileHumanLosStaysOpenPast500m()
     {
@@ -79,34 +112,46 @@ public sealed class Cut36eBotAimAndSwapTests
         var human = session.State.Contenders[0];
         var bot = session.State.Contenders[1];
 
-        // Place human & bot 520m apart in open Clear Desert (beyond 450m bot sensor cap, well inside human clear-weather LOS)
-        session.SetContenderPose(human.Id, -260f, 0f, yaw: MathF.PI * 0.5f);
-        session.SetContenderPose(bot.Id, 260f, 0f, yaw: -MathF.PI * 0.5f);
+        var spy = new ObservationSpyBrain { TargetSlotId = human.Id };
+        session.SetBotBrain(bot.Id, spy);
 
-        // Give bot long-range sniper weapon so range wouldn't otherwise prevent targeting
-        var sniper = Catalog.GildedLance with { WeaponRange = 600f };
-        var hp = bot.Grid.Spec.Hardpoints.FirstOrDefault(h => h.Kind == HardpointKind.Weapon && ChassisGrid.CanFit(h, sniper));
-        if (hp is not null)
-        {
-            bot.Grid.Mounted.RemoveAll(m => m.HardpointId == hp.Id);
-            bot.Grid.TryMount(sniper, hp.Id);
-        }
-        session.SetBotBrain(bot.Id, BotRegistry.Create("utility__kite_sniper"));
-
-        for (int t = 0; t < 15; t++)
+        // 1. At 440m (inside 450m clear-weather bot sensor cap): BuildBotObservation MUST include human in VisibleContenders
+        session.SetContenderPose(human.Id, -220f, 0f, yaw: MathF.PI * 0.5f);
+        session.SetContenderPose(bot.Id, 220f, 0f, yaw: -MathF.PI * 0.5f);
+        for (int t = 0; t < 8; t++)
         {
             session.SetHumanInput(human.Id, new PlayerInput(0f, 0f, bot.X, bot.Z, false, false, true));
             session.Step();
         }
+        Assert.True(spy.LastSawTarget, "Bot observation must include visible enemy at 440m (inside 450m clear-weather cap).");
 
-        // Human observer still sees bot across 520m clear-weather LOS
-        var obsHuman = session.State.GetOrCreateObserverState(human.Id);
-        bool humanSeesBot = obsHuman.TryGetContenderContact(bot.Id, out var mem) && mem.VisibleToPlayer;
-        Assert.True(humanSeesBot, "Human clear-weather Desert LOS must remain visible past 450m.");
+        // 2. At 460m (just beyond 450m cap): BuildBotObservation MUST filter human out of VisibleContenders while human LOS stays open
+        session.SetContenderPose(human.Id, -230f, 0f, yaw: MathF.PI * 0.5f);
+        session.SetContenderPose(bot.Id, 230f, 0f, yaw: -MathF.PI * 0.5f);
+        for (int t = 0; t < 8; t++)
+        {
+            session.SetHumanInput(human.Id, new PlayerInput(0f, 0f, bot.X, bot.Z, false, false, true));
+            session.Step();
+        }
+        Assert.False(spy.LastSawTarget, "Bot observation must cap VisibleContenders at 450m in clear weather (460m must be excluded).");
 
-        // Bot must NOT acquire or fire at human beyond 450m sensor cap
-        Assert.NotEqual(human.Id, bot.AiTargetContenderId);
-        Assert.False(bot.FireCmd, "Contender bot must not fire at enemy beyond 450m clear-weather sensor cap.");
+        var obsHuman460 = session.State.GetOrCreateObserverState(human.Id);
+        Assert.True(obsHuman460.TryGetContenderContact(bot.Id, out var mem460) && mem460.VisibleToPlayer,
+            "Human clear-weather Desert LOS must remain visible at 460m.");
+
+        // 3. At 520m (well past 450m): human LOS remains open while bot observation remains capped out
+        session.SetContenderPose(human.Id, -260f, 0f, yaw: MathF.PI * 0.5f);
+        session.SetContenderPose(bot.Id, 260f, 0f, yaw: -MathF.PI * 0.5f);
+        for (int t = 0; t < 8; t++)
+        {
+            session.SetHumanInput(human.Id, new PlayerInput(0f, 0f, bot.X, bot.Z, false, false, true));
+            session.Step();
+        }
+        Assert.False(spy.LastSawTarget, "Bot observation must exclude enemy at 520m beyond 450m sensor cap.");
+
+        var obsHuman520 = session.State.GetOrCreateObserverState(human.Id);
+        Assert.True(obsHuman520.TryGetContenderContact(bot.Id, out var mem520) && mem520.VisibleToPlayer,
+            "Human clear-weather Desert LOS must remain visible past 500m.");
     }
 
     [Theory]
@@ -262,9 +307,21 @@ public sealed class Cut36eBotAimAndSwapTests
 
         session.SetContenderPose(human.Id, 0f, 0f, yaw: MathF.PI * 0.5f);
         session.SetContenderPose(bot.Id, 0f, 280f, yaw: MathF.PI);
+
+        // Swap bot onto Paladin and mount a real long-range HypervelocityGaussRail sniper (range >= 340m)
+        var paladinDrop = session.State.SpawnChassisDrop(0f, 280f, Catalog.Paladin, isContested: false, isSalvagedWreck: false);
+        Assert.True(session.State.TryInteractDropById(bot.Id, paladinDrop.Id));
+        var gaussRail = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.HypervelocityGaussRail);
+        Assert.True(gaussRail.Module.WeaponRange >= 340f,
+            $"Expected HypervelocityGaussRail range >= 340m, got {gaussRail.Module.WeaponRange:F1}m.");
+        var weaponHp = bot.Grid.Spec.Hardpoints.First(h => h.Kind == HardpointKind.Weapon && ChassisGrid.CanFit(h, gaussRail.Module));
+        bot.Grid.Mounted.RemoveAll(m => m.HardpointId == weaponHp.Id);
+        Assert.True(bot.Grid.TryMount(gaussRail.Module, weaponHp.Id));
+
         session.SetBotBrain(bot.Id, BotRegistry.Create("utility__kite_sniper"));
 
         // Jink laterally across open Desert sand for 10 seconds (600 ticks)
+        int botFireTicks = 0;
         for (int t = 0; t < 600; t++)
         {
             float steer = ((t / 90) & 1) == 0 ? 0.35f : -0.35f;
@@ -277,8 +334,14 @@ public sealed class Cut36eBotAimAndSwapTests
                 InteractPickup: false,
                 Brake: false));
             session.Step();
+            if (bot.FireCmd)
+            {
+                botFireTicks++;
+            }
         }
 
+        Assert.True(botFireTicks >= 60,
+            $"Armed HypervelocityGaussRail sniper bot at 280m should actively engage jinking player, but only fired {botFireTicks} ticks.");
         Assert.True(human.Alive,
             $"Jinking player in open Desert at 280m was shredded inside 600 ticks (CoreHp={human.Grid.CoreHp:F1}/{human.Grid.MaxCoreHp:F1}).");
     }

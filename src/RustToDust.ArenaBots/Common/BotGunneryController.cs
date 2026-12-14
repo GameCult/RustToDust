@@ -90,9 +90,15 @@ namespace RustToDust.ArenaBots.Common
                 eyePos,
                 desiredYaw,
                 obs.Match.Dt,
-                out aimX,
-                out aimY,
-                out aimZ);
+                out _,
+                out _,
+                out _);
+
+            // Preserve the brain's immediate look-ahead / navigation heading for BotDecision.AimWorldX/Z
+            // while keeping the internal turret tracker smoothly aligned for the next target acquisition.
+            aimX = lookAimX;
+            aimY = eyePos.Y;
+            aimZ = lookAimZ;
         }
 
         public bool StepTargetAim(

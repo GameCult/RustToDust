@@ -47,9 +47,9 @@ namespace RustToDust.Core
 
     public static class AimTrackerHelper
     {
-        private const float TauVel = 0.38f;
-        private const float TauPos = 0.16f;
-        public const float AcquireSettleDurationSec = 0.55f;
+        private const float TauVel = 0.35f;
+        private const float TauPos = 0.08f;
+        public const float AcquireSettleDurationSec = 0.30f;
         public const float MaxGunneryFireConeRad = 0.085f;
         private const float DegToRad = MathF.PI / 180f;
 
@@ -254,14 +254,14 @@ namespace RustToDust.Core
                 : 0f;
 
             tracker.DynamicSpreadRad = Math.Clamp(
-                0.008f +
+                0.005f +
                 acquireBloom +
-                crossOmega * 0.19f +
-                shooterSpeed * 0.0018f +
-                MathF.Abs(shooterYawRate) * 0.036f +
+                crossOmega * 0.13f +
+                shooterSpeed * 0.00155f +
+                MathF.Abs(shooterYawRate) * 0.024f +
                 (spec.IsVtol ? 0.008f : 0f) +
-                MathF.Max(0f, dist - 80f) * 0.00013f,
-                0.008f,
+                MathF.Max(0f, dist - 120f) * 0.000145f,
+                0.005f,
                 0.195f);
 
             wantFire = dist <= maxFireRange && aimToDesiredErr <= maxFireConeRad;

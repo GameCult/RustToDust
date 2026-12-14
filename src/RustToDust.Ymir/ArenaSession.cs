@@ -6873,7 +6873,12 @@ namespace RustToDust.Ymir
                 ? new Vector3(MathF.Sin(shooterYaw), 0f, MathF.Cos(shooterYaw))
                 : aimDelta / MathF.Sqrt(aimDistSq);
 
-            float totalSpread = MatchRules.SanitizeFiniteClamp(mod.Spec.SpreadRad + extraSpread, 0f, MathF.PI);
+            float baseSpread = MathF.Max(0f, mod.Spec.SpreadRad);
+            float addSpread = MathF.Max(0f, extraSpread);
+            float totalSpread = MatchRules.SanitizeFiniteClamp(
+                MathF.Sqrt(baseSpread * baseSpread + addSpread * addSpread),
+                0f,
+                MathF.PI);
             float aimDist = float.IsFinite(aimDistSq) ? MathF.Sqrt(aimDistSq) : 100f;
             OrdnanceNodeDef rootDef = OrdnanceCatalogMapper.ResolveRoot(mod.Spec);
             bool requireLiveLosForLock = rootDef.Motion == OrdnanceMotion.HomingMissile;
