@@ -525,6 +525,13 @@ namespace RustToDust.Tests
 
         private static bool DriveRampSegmentOnSession(ArenaSession s, float sx, float sz, float tx, float tz, out string info)
         {
+            for (int i = 1; i < s.State.Contenders.Count; i++)
+            {
+                if (s.State.Contenders[i].IsGroundedActive)
+                {
+                    s.SetContenderPose(i, -1480f + i * 12f, -1480f);
+                }
+            }
             float yaw = MathF.Atan2(tx - sx, tz - sz);
             s.SetContenderPose(0, sx, sz, yaw);
             var p = s.State.Contenders[0];
