@@ -87,6 +87,9 @@ namespace RustToDust.Core
         private float _baseScale;
         private readonly float[]?[,] _staticTileHeights;
         private readonly float[]?[,] _staticTileRubble;
+        private TerrainBrush[]? _frozenStaticBrushes;
+        private BrushPrecomp[]? _frozenStaticPrecomps;
+        private int[]?[]? _frozenStaticCellIndices;
         private int _nextBrushId = 1;
 
         public TerrainField(ulong seed, int tileGridCount = DesertTileGridCount)
@@ -822,6 +825,279 @@ namespace RustToDust.Core
                 }
             }
             return total;
+        }
+
+        public void FreezeAllStaticTileHeights()
+        {
+            if (!IsHeightmapMode)
+            {
+                return;
+            }
+            int grid = TileGridCount;
+            int samplesPerTile = (HeightmapRes - 1) / grid;
+            int side = samplesPerTile + 1;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                int gz0 = tz * samplesPerTile;
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    if (_staticStructuralTileBrushes[tx, tz].Count > 0)
+                    {
+                        EnsureStaticTileHeights(tx, tz, side, tx * samplesPerTile, gz0, out _);
+                    }
+                }
+            }
+
+            if (Volatile.Read(ref _frozenStaticCellIndices) is null && _brushes.Count > 0)
+            {
+                int n = _brushes.Count;
+                var brushesCopy = new TerrainBrush[n];
+                var precompsCopy = new BrushPrecomp[n];
+                for (int i = 0; i < n; i++)
+                {
+                    brushesCopy[i] = _brushes[i];
+                    precompsCopy[i] = _brushPrecomps[i];
+                }
+                var cellCopy = new int[]?[AccelCellCount];
+                for (int ci = 0; ci < AccelCellCount; ci++)
+                {
+                    var src = _cellBrushIndices[ci];
+                    if (src.Count == 0)
+                    {
+                        continue;
+                    }
+                    int staticCount = 0;
+                    for (int k = 0; k < src.Count; k++)
+                    {
+                        int bi = src[k];
+                        if (bi < n && !brushesCopy[bi].Dynamic)
+                        {
+                            staticCount++;
+                        }
+                    }
+                    if (staticCount == 0)
+                    {
+                        continue;
+                    }
+                    var dstCell = new int[staticCount];
+                    int w = 0;
+                    for (int k = 0; k < src.Count; k++)
+                    {
+                        int bi = src[k];
+                        if (bi < n && !brushesCopy[bi].Dynamic)
+                        {
+                            dstCell[w++] = bi;
+                        }
+                    }
+                    cellCopy[ci] = dstCell;
+                }
+                _frozenStaticBrushes = brushesCopy;
+                _frozenStaticPrecomps = precompsCopy;
+                Volatile.Write(ref _frozenStaticCellIndices, cellCopy);
+            }
+        }
+
+        public bool HasDynamicStructuralBrushes(int tx, int tz) =>
+            (uint)tx < (uint)TileGridCount &&
+            (uint)tz < (uint)TileGridCount &&
+            _dynamicStructuralTileBrushes[tx, tz].Count > 0;
+
+        public bool HasDynamicStructuralBrushesNearTile(int tx, int tz)
+        {
+            if (_brushes.Count == 0)
+            {
+                return false;
+            }
+            int grid = TileGridCount;
+            int minTx = Math.Max(0, tx - 1);
+            int maxTx = Math.Min(grid - 1, tx + 1);
+            int minTz = Math.Max(0, tz - 1);
+            int maxTz = Math.Min(grid - 1, tz + 1);
+            for (int z = minTz; z <= maxTz; z++)
+            {
+                for (int x = minTx; x <= maxTx; x++)
+                {
+                    if (_dynamicStructuralTileBrushes[x, z].Count > 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Thread-safe static-only height sample for background street BVH pre-compilation.
+        /// Reads only immutable base heights and the frozen static brush snapshot created by
+        /// <see cref="FreezeAllStaticTileHeights"/> (never reads mutable <see cref="_brushes"/>).
+        /// </summary>
+        public float SampleStaticHeightThreadSafe(float x, float z)
+        {
+            float half = MapHalfExtent;
+            float cx = Math.Clamp(x, -half, half);
+            float cz = Math.Clamp(z, -half, half);
+            float h = SampleBaseHeight(cx, cz);
+
+            var cellIndices = Volatile.Read(ref _frozenStaticCellIndices);
+            if (cellIndices is null)
+            {
+                return Math.Clamp(h, MapMinHeight, MapMaxHeight);
+            }
+            var brushes = _frozenStaticBrushes!;
+            var precomps = _frozenStaticPrecomps!;
+
+            WorldToAccelCell(cx, cz, out int acx, out int acz);
+            var indices = cellIndices[acz * AccelGridCount + acx];
+            if (indices is null)
+            {
+                return Math.Clamp(h, MapMinHeight, MapMaxHeight);
+            }
+
+            float rubbleDelta = 0f;
+            float trackDhAccum = 0f;
+            float trackGeomWAccum = 0f;
+            float trackMaxGeomW = 0f;
+            for (int i = 0; i < indices.Length; i++)
+            {
+                int idx = indices[i];
+                ref readonly var b = ref brushes[idx];
+                if (b.Kind == TerrainBrushKind.Track || b.Kind == TerrainBrushKind.Scorch)
+                {
+                    continue;
+                }
+                if (b.Kind == TerrainBrushKind.GradedTrack || b.Kind == TerrainBrushKind.Ramp)
+                {
+                    float tdh, tw;
+                    if (b.Kind == TerrainBrushKind.GradedTrack)
+                    {
+                        EvaluateGradedTrackFast(in b, in precomps[idx], cx, cz, h, out tdh, out tw);
+                    }
+                    else
+                    {
+                        EvaluateRampFast(in b, in precomps[idx], cx, cz, h, out tdh, out tw);
+                    }
+                    trackDhAccum += tdh;
+                    trackGeomWAccum += tw;
+                    if (tw > trackMaxGeomW) trackMaxGeomW = tw;
+                    continue;
+                }
+                float dh = EvaluateBrushHeightFast(in b, in precomps[idx], cx, cz);
+                if (b.Kind == TerrainBrushKind.Rubble)
+                {
+                    rubbleDelta += dh;
+                }
+                else
+                {
+                    h += dh;
+                }
+            }
+
+            if (trackGeomWAccum > 1e-5f)
+            {
+                h += (trackDhAccum / trackGeomWAccum) * trackMaxGeomW;
+            }
+            if (rubbleDelta > 0f)
+            {
+                h += MathF.Min(1.10f, rubbleDelta);
+            }
+            return Math.Clamp(h, MapMinHeight, MapMaxHeight);
+        }
+
+        public bool HasStructuralBrushesNearTile(int tx, int tz)
+        {
+            if (_brushes.Count == 0)
+            {
+                return false;
+            }
+            int grid = TileGridCount;
+            int minTx = Math.Max(0, tx - 1);
+            int maxTx = Math.Min(grid - 1, tx + 1);
+            int minTz = Math.Max(0, tz - 1);
+            int maxTz = Math.Min(grid - 1, tz + 1);
+            for (int z = minTz; z <= maxTz; z++)
+            {
+                for (int x = minTx; x <= maxTx; x++)
+                {
+                    if (_staticStructuralTileBrushes[x, z].Count > 0 ||
+                        _dynamicStructuralTileBrushes[x, z].Count > 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Thread-safe height extraction for background BVH compilation. Reads only immutable base heights
+        /// and pre-frozen <see cref="_staticTileHeights"/>/<see cref="_staticTileRubble"/> snapshots.
+        /// Caller must invoke <see cref="FreezeAllStaticTileHeights"/> on the owning thread before spawning workers.
+        /// </summary>
+        public bool ExtractBaseOrStaticTilePhysicsHeightsThreadSafe(
+            int tx,
+            int tz,
+            Span<float> dst,
+            out float minY,
+            out float maxY,
+            out int version)
+        {
+            minY = 0f;
+            maxY = 0f;
+            version = 0;
+            if (!IsHeightmapMode || (uint)tx >= (uint)TileGridCount || (uint)tz >= (uint)TileGridCount)
+            {
+                return false;
+            }
+
+            int samplesPerTile = (HeightmapRes - 1) / TileGridCount;
+            int side = samplesPerTile + 1;
+            int count = side * side;
+            if (dst.Length < count)
+            {
+                return false;
+            }
+
+            version = Volatile.Read(ref StructuralTileVersions[tx, tz]);
+            float[]? staticH = Volatile.Read(ref _staticTileHeights[tx, tz]);
+            if (staticH is not null)
+            {
+                staticH.AsSpan(0, count).CopyTo(dst);
+                float[]? staticRubble = _staticTileRubble[tx, tz];
+                if (staticRubble is not null)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        float rd = staticRubble[i];
+                        if (rd > 0f)
+                        {
+                            dst[i] += MathF.Min(1.10f, rd);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                CopyBaseTileHeights(side, tx * samplesPerTile, tz * samplesPerTile, dst);
+            }
+
+            if (Volatile.Read(ref StructuralTileVersions[tx, tz]) != version)
+            {
+                return false;
+            }
+
+            float minVal = float.PositiveInfinity;
+            float maxVal = float.NegativeInfinity;
+            for (int i = 0; i < count; i++)
+            {
+                float clamped = Math.Clamp(dst[i], MapMinHeight, MapMaxHeight);
+                dst[i] = clamped;
+                if (clamped < minVal) minVal = clamped;
+                if (clamped > maxVal) maxVal = clamped;
+            }
+
+            minY = float.IsPositiveInfinity(minVal) ? 0f : minVal;
+            maxY = float.IsNegativeInfinity(maxVal) ? 0f : maxVal;
+            return true;
         }
 
         public void ExtractTilePhysicsHeights(int tx, int tz, Span<float> dst, out float minY, out float maxY)

@@ -471,7 +471,7 @@ namespace RustToDust.Tests
             var sync = new Box3DPhysicsTileSync();
 
             Assert.True(sync.EnsureBuildingTileResident(world, city, tx, tz));
-            Assert.True(sync.TryGetResidentBuildingHandle(tx, tz, out _));
+            Assert.True(sync.TryGetResidentBuildingHandle(tx, tz, out var handleBefore));
             Assert.Equal(1, sync.ResidentBuildingTileCount);
             Assert.Equal(1, world.FreeBodySlots);
 
@@ -480,9 +480,12 @@ namespace RustToDust.Tests
             Assert.True(city.ApplyFractureState(sampleBldg.BuildingId, firstBit, firstBit));
             Assert.True(city.HasCollapsedBuildingsInTile(tx, tz));
 
-            // Rebuild must refuse cleanly and preserve the live resident building collider rather than stripping it
-            Assert.False(sync.EnsureBuildingTileResident(world, city, tx, tz));
-            Assert.True(sync.TryGetResidentBuildingHandle(tx, tz, out _));
+            // With in-place SwapStaticMesh, dirty rebuild succeeds at FreeBodySlots == 1 without consuming a slot
+            // while preserving the live resident collider on the same lane with bumped generation.
+            Assert.True(sync.EnsureBuildingTileResident(world, city, tx, tz));
+            Assert.True(sync.TryGetResidentBuildingHandle(tx, tz, out var handleAfter));
+            Assert.Equal(handleBefore.Lane, handleAfter.Lane);
+            Assert.Equal(handleBefore.Generation + 1u, handleAfter.Generation);
             Assert.Equal(1, sync.ResidentBuildingTileCount);
             Assert.Equal(1, world.FreeBodySlots);
 
@@ -1287,7 +1290,7 @@ namespace RustToDust.Tests
             session.DrainStepEvents(events);
             Vector3 dir = Vector3.Normalize(to - from);
             session.Ordnance.FireWeapon(new OrdnanceFireRequest(
-                Module: new MountedModule(rocket.Module, "hp.weapon.main", rocket.Module.OptimalTemp),
+                Module: new MountedModule(rocket.Module with { BurstCount = 1 }, "hp.weapon.main", rocket.Module.OptimalTemp),
                 ShooterStableId: ArenaSession.ContenderStableIdBase,
                 ShooterContender: session.State.Contenders[0],
                 ShooterLabel: "SingleRocketTester",
@@ -1353,6 +1356,97 @@ namespace RustToDust.Tests
             Assert.True(expectedDoubleByte > expectedSingleByte + 10,
                 $"Expected double-application ({expectedDoubleByte}) to be clearly separated from single-application ({expectedSingleByte})");
             Assert.Equal(expectedSingleByte, actualDmgByte);
+        }
+
+        [Fact]
+        public void ProjectileDetonation_RocketBurst2_DoesNotRebuildActiveBuildingTileMidStep()
+        {
+            using var session = new ArenaSession(
+                seed: 1337,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: false);
+            var city = session.State.SionCity!;
+            var sion = session.State.SionMap!;
+
+            var rocket = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.DumbRocketPod, seed: 0x5511UL, tier: 1);
+            Assert.True(rocket.Module.BurstCount >= 2, "Expected DumbRocketPod Tier 1 to have BurstCount >= 2");
+
+            int tileTx = -1, tileTz = -1;
+            Vector3 from = default, to = default;
+            bool found = false;
+            foreach (var b in city.Catalog.Buildings)
+            {
+                if (b.MicroZone != CgaMicroZone.Suburban || b.ZoneCount < 6 ||
+                    MathF.Abs(b.BoundsMin.X) > 650f || MathF.Abs(b.BoundsMin.Z) > 650f)
+                {
+                    continue;
+                }
+                var zones = city.Catalog.GetZonesForBuilding(b.BuildingId);
+                float bCx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float bCz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    var z = zones[zi];
+                    if (z.Kind != CgaZoneKind.WallBay || z.MaterialClass != CgaMaterialClass.Masonry ||
+                        z.MaxHp < 500f || z.MaxHp > 1200f || z.BoundsMin.Y > b.GroundY + 7.5f)
+                    {
+                        continue;
+                    }
+                    float wCx = 0.5f * (z.BoundsMin.X + z.BoundsMax.X);
+                    float wCz = 0.5f * (z.BoundsMin.Z + z.BoundsMax.Z);
+                    float dx = bCx - wCx;
+                    float dz = bCz - wCz;
+                    float len = MathF.Sqrt(dx * dx + dz * dz);
+                    if (len < 1.5f) continue;
+                    float nx = dx / len;
+                    float nz = dz / len;
+                    float rayY = 0.5f * (z.BoundsMin.Y + z.BoundsMax.Y);
+                    Vector3 outsideA = new(wCx - nx * 10.0f, rayY, wCz - nz * 10.0f);
+                    Vector3 insideB = new(wCx + nx * 2.0f, rayY, wCz + nz * 2.0f);
+                    if (sion.IsInsideAnyBuildingXz(outsideA.X, outsideA.Z, 1.5f)) continue;
+                    if (session.State.Terrain.Raycast(outsideA.X, outsideA.Y, outsideA.Z, nx, 0f, nz, 14f, out _, out _, out _, out _)) continue;
+                    var preHit = session.CastWorldRayClosest(outsideA, insideB - outsideA);
+                    if (preHit.Hit && Box3DPhysicsTileSync.IsBuildingTileStableId(preHit.StableId))
+                    {
+                        const float half = SionCityCatalog.TileGrid * SionCityCatalog.TileSizeMeters * 0.5f;
+                        tileTx = Math.Clamp((int)MathF.Floor((wCx + half) / SionCityCatalog.TileSizeMeters), 0, SionCityCatalog.TileGrid - 1);
+                        tileTz = Math.Clamp((int)MathF.Floor((wCz + half) / SionCityCatalog.TileSizeMeters), 0, SionCityCatalog.TileGrid - 1);
+                        from = outsideA;
+                        to = insideB;
+                        found = true;
+                        break;
+                    }
+                }
+                if (found) break;
+            }
+            Assert.True(found, "Expected an isolated Sion Masonry WallBay");
+
+            Assert.True(session.TileSync.TryGetResidentBuildingHandle(tileTx, tileTz, out var handleBefore));
+            int tileIdx = tileTz * SionCityCatalog.TileGrid + tileTx;
+            int verBefore = city.TileColVersions[tileIdx];
+
+            // Dirtify the already-activated building tile, then invoke EnsureBuildingTilesAlongRay:
+            // it must NOT rebuild or swap the resident handle mid-step.
+            city.ApplyBlastDamage(to, 4.0f, 900f);
+            Assert.True(city.TileColVersions[tileIdx] > verBefore, "Expected blast damage to dirty the building tile");
+
+            Vector3 dir = Vector3.Normalize(to - from);
+            session.TileSync.EnsureBuildingTilesAlongRay(
+                session.World, city, from.X, from.Y, from.Z, dir.X, dir.Y, dir.Z, 16f);
+
+            Assert.True(session.TileSync.TryGetResidentBuildingHandle(tileTx, tileTz, out var handleAfterRay));
+            Assert.Equal(handleBefore, handleAfterRay);
+
+            // Now flush dirty tiles (post-step authority) and verify in-place SwapStaticMesh bumped generation on the same lane.
+            int flushed = session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 4);
+            Assert.True(flushed >= 1, "Expected FlushDirtyBuildingTiles to process the dirty building tile");
+            if (session.TileSync.TryGetResidentBuildingHandle(tileTx, tileTz, out var handleAfterFlush))
+            {
+                Assert.Equal(handleBefore.Lane, handleAfterFlush.Lane);
+                Assert.Equal(handleBefore.Generation + 1u, handleAfterFlush.Generation);
+            }
         }
 
         [Fact]

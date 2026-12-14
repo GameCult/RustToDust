@@ -866,7 +866,7 @@ namespace RustToDust.Tests
             Assert.True(avgMs <= 6.0, $"Expected steady-state avg ArenaSession.Step <= 6.0 ms, got {avgMs:F3} ms");
             Assert.True(p95Ms <= 15.0, $"Expected steady-state p95 ArenaSession.Step <= 15.0 ms, got {p95Ms:F3} ms");
             Assert.True(session.MaxNavRefreshMs <= 1.0, $"Expected worst NavField.Refresh <= 1.0 ms during soak, got {session.MaxNavRefreshMs:F3} ms");
-            Assert.True(maxStepMs <= 45.0, $"Expected worst single-tick ArenaSession.Step <= 45.0 ms (bounded synchronous Ymir.Box3D cold-tile BVH cost tracked in rtd-v075:follow_up:ymir-box3d-async-bvh-compile), got {maxStepMs:F3} ms at tick {worstTick}");
+            Assert.True(maxStepMs <= 16.0, $"Expected worst single-tick ArenaSession.Step <= 16.0 ms (60 Hz frame budget), got {maxStepMs:F3} ms at tick {worstTick}");
         }
     }
 }

@@ -222,18 +222,24 @@ namespace RustToDust.Ymir
             UpdateObserverDetectionMemories();
             if (enableBackgroundCollisionWarm && State.MapKind == ArenaMapKind.Sion && State.SionCity is not null)
             {
-                float focusX = 0f;
-                float focusZ = 0f;
-                for (int i = 0; i < State.Contenders.Count; i++)
+                int focusCount = Math.Min(State.Contenders.Count, 32);
+                Span<(float X, float Z)> focusPoints = stackalloc (float X, float Z)[Math.Max(1, focusCount)];
+                if (focusCount > 0)
                 {
-                    if (State.Contenders[i].IsHuman)
+                    for (int i = 0; i < focusCount; i++)
                     {
-                        focusX = State.Contenders[i].X;
-                        focusZ = State.Contenders[i].Z;
-                        break;
+                        focusPoints[i] = (State.Contenders[i].X, State.Contenders[i].Z);
                     }
                 }
-                _tileSync.StartBackgroundCollisionWarm(State.SionCity.Catalog, State.SionMap?.Streets, focusX, focusZ);
+                else
+                {
+                    focusPoints[0] = (0f, 0f);
+                }
+                _tileSync.StartBackgroundCollisionWarm(
+                    State.Terrain,
+                    State.SionCity.Catalog,
+                    State.SionMap?.Streets,
+                    focusPoints);
             }
         }
 
