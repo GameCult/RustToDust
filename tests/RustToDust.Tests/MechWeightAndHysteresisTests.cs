@@ -615,6 +615,122 @@ namespace RustToDust.Tests
         }
 
         [Fact]
+        public void WheeledHandbrakeDrift_ExitsOnNeutralReverseRoll_AndOverRotatedHold_PreservingShortHairpin()
+        {
+            // 1. Neutral-gear reverse roll & over-rotated negative-forward-speed gate checks
+            Assert.False(MatchRules.IsWheeledHandbrakeDrifting(
+                Catalog.Jackal,
+                brakeCmd: true,
+                horizSpeed: 10.5f,
+                forwardSpeed: -10.5f,
+                driveGearSign: 0,
+                throttleCmd: 0f,
+                steerCmd: 1f,
+                groundedCorners: 4,
+                scrambleActive: false));
+            Assert.False(MatchRules.IsWheeledHandbrakeDrifting(
+                Catalog.Jackal,
+                brakeCmd: true,
+                horizSpeed: 10.5f,
+                forwardSpeed: 0.9f,
+                driveGearSign: 1,
+                throttleCmd: 1f,
+                steerCmd: 1f,
+                groundedCorners: 4,
+                scrambleActive: false));
+            Assert.True(MatchRules.IsWheeledHandbrakeDrifting(
+                Catalog.Jackal,
+                brakeCmd: true,
+                horizSpeed: 16.0f,
+                forwardSpeed: 12.0f,
+                driveGearSign: 1,
+                throttleCmd: 1f,
+                steerCmd: 1f,
+                groundedCorners: 4,
+                scrambleActive: false));
+
+            // 2. Long 0.8s (48-tick) W+D+Shift hold exits drift cleanly into normal braking once forwardSpeed <= 1.0 m/s
+            using (var longHoldSession = CreateIsolatedSession(Catalog.Jackal))
+            {
+                var c = longHoldSession.State.Contenders[0];
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    longHoldSession.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false));
+                    longHoldSession.Step();
+                }
+
+                float entrySpeed = c.Speed;
+                float minFwdDuringHold = float.PositiveInfinity;
+                bool sawDriftActive = false;
+                bool exitedDriftIntoBraking = false;
+                for (int t = 0; t < 48; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    longHoldSession.SetHumanInput(0, new PlayerInput(1f, 1f, c.X, c.Z + 100f, false, false, Brake: true));
+                    longHoldSession.Step();
+
+                    float fwdX = MathF.Sin(c.Yaw);
+                    float fwdZ = MathF.Cos(c.Yaw);
+                    float fwdSpd = c.VelX * fwdX + c.VelZ * fwdZ;
+                    minFwdDuringHold = MathF.Min(minFwdDuringHold, fwdSpd);
+
+                    if (c.DriveDriftSnapTimer > 0f)
+                    {
+                        sawDriftActive = true;
+                    }
+                    else if (sawDriftActive && fwdSpd <= 1.0f)
+                    {
+                        exitedDriftIntoBraking = true;
+                    }
+                }
+
+                _output.WriteLine(
+                    $"[0.8s Drift Hold] entry={entrySpeed:F2}m/s endSpd={c.Speed:F2}m/s minFwd={minFwdDuringHold:F2}m/s " +
+                    $"endSnapT={c.DriveDriftSnapTimer:F3} exited={exitedDriftIntoBraking}");
+
+                Assert.True(sawDriftActive, "Expected 0.8s hold to enter handbrake drift initially.");
+                Assert.True(exitedDriftIntoBraking, $"Expected 0.8s hold to exit drift cleanly once forwardSpeed <= 1.0f (minFwd={minFwdDuringHold:F2}, endSnapT={c.DriveDriftSnapTimer:F3}).");
+                Assert.Equal(0f, c.DriveDriftSnapTimer);
+                Assert.True(c.Speed < entrySpeed * 0.50f, $"Expected normal braking after drift exit to bleed speed below 50% entry ({c.Speed:F2} vs {entrySpeed:F2}).");
+            }
+
+            // 3. Short 0.4s (24-tick) whip & release preserves ~180-deg hairpin recovery
+            using (var hairpinSession = CreateIsolatedSession(Catalog.Jackal))
+            {
+                var c = hairpinSession.State.Contenders[0];
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    hairpinSession.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false));
+                    hairpinSession.Step();
+                }
+
+                float startYaw = c.Yaw;
+                for (int t = 0; t < 24; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    hairpinSession.SetHumanInput(0, new PlayerInput(1f, 1f, c.X, c.Z + 100f, false, false, Brake: true));
+                    hairpinSession.Step();
+                }
+                Assert.True(c.DriveDriftSnapTimer > 0f, "Expected DriveDriftSnapTimer armed at end of 0.4s whip.");
+
+                for (int t = 0; t < 24; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    hairpinSession.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, Brake: false));
+                    hairpinSession.Step();
+                }
+
+                float yawDelta = MathF.Abs(MatchRules.NormalizeAngle(c.Yaw - startYaw));
+                float fwdSpd = c.VelX * MathF.Sin(c.Yaw) + c.VelZ * MathF.Cos(c.Yaw);
+                _output.WriteLine($"[0.4s Hairpin] yawDelta={yawDelta:F2}rad postFwd={fwdSpd:F2}m/s");
+                Assert.True(yawDelta >= 1.25f, $"Expected sharp hairpin whip yawDelta >= 1.25 rad, got {yawDelta:F2}");
+                Assert.True(fwdSpd >= 12.0f, $"Expected hairpin release forward speed >= 12.0 m/s, got {fwdSpd:F2}");
+            }
+        }
+
+        [Fact]
         public void CornerPeekExposure_WeightTransfer_AndCleanLegs()
         {
             var specs = new[] { Catalog.Spectre, Catalog.Paladin, Catalog.Mule, Catalog.Anvil };
@@ -1056,6 +1172,229 @@ namespace RustToDust.Tests
                 Assert.Equal(0, client.UnackedInputCount);
                 Assert.True(maxPredErr < 0.05f, $"{spec.Id}: maxPredErr {maxPredErr:F4}m >= 0.05m during reversal+turn");
                 Assert.True(finalPosErr < 0.05f, $"{spec.Id}: finalPosErr {finalPosErr:F4}m >= 0.05m");
+            }
+        }
+
+        [Fact]
+        public void NetPredictionParity_HandbrakeDriftRelease_StaysUnder5cm()
+        {
+            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
+
+            var modes = new[] { "Lockstep_0Queue", "Constant_3TickLag", "Intermittent_DrainMidSnap" };
+            var specs = new[] { Catalog.Jackal, Catalog.Mule, Catalog.Mammoth };
+
+            foreach (var spec in specs)
+            {
+                foreach (var mode in modes)
+                {
+                    using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
+                    var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+                    using var client = new RemoteArenaSession(serverEp, "DriftParityClient");
+
+                    long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 3000));
+
+                    int slot = client.LocalContenderId;
+                    for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+                    {
+                        if (i != slot)
+                        {
+                            host.Session.SetContenderPose(i, 520f + i * 16f, 520f, 0f);
+                        }
+                    }
+
+                    host.Session.SetContenderPose(slot, 0f, -40f, 0f);
+                    host.Session.State.SpawnChassisDrop(0f, -40f, spec);
+                    Assert.True(host.Session.TrySwapNearbyChassis(slot), $"Failed swap to {spec.Id}");
+                    host.Session.SetContenderPose(slot, 0f, -40f, 0f);
+                    PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+
+                    Assert.True(PumpUntil(
+                        host,
+                        client,
+                        () => string.Equals(client.LocalContender.Grid.Spec.Id, spec.Id, StringComparison.Ordinal) &&
+                              client.LocalContender.IsGroundedActive &&
+                              client.UnackedInputCount == 0,
+                        ref nowMs,
+                        3000));
+
+                    var delayedSnapshots = new Queue<(int DeliverTick, byte[] Payload)>();
+                    var heldMidSnap = new List<byte[]>();
+                    int tickCursor = 0;
+                    const int accelTicks = 120;
+                    const int driftTicks = 15;
+                    const int releaseTicks = 30;
+                    int totalTicks = accelTicks + driftTicks + releaseTicks;
+                    int releaseStart = accelTicks + driftTicks;
+
+                    client.DebugInboundLatestDropFilter = payload =>
+                    {
+                        if (payload.Length == 0 || payload[0] != (byte)LatestPacketKind.CorePvs)
+                        {
+                            return false;
+                        }
+                        if (string.Equals(mode, "Constant_3TickLag", StringComparison.Ordinal))
+                        {
+                            delayedSnapshots.Enqueue((tickCursor + 3, payload));
+                            return true;
+                        }
+                        if (string.Equals(mode, "Intermittent_DrainMidSnap", StringComparison.Ordinal) &&
+                            tickCursor >= releaseStart &&
+                            tickCursor < releaseStart + 4)
+                        {
+                            heldMidSnap.Add(payload);
+                            return true;
+                        }
+                        return false;
+                    };
+
+                    float maxPredErr = 0f;
+                    float maxPosErrDirect = 0f;
+                    float maxSnapPhaseErr = 0f;
+                    int maxErrTick = -1;
+                    bool sawServerDriftSnap = false;
+                    bool sawClientDriftSnapOnRelease = false;
+
+                    for (int t = 0; t < totalTicks; t++)
+                    {
+                        tickCursor = t;
+                        PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+
+                        bool inDrift = t >= accelTicks && t < releaseStart;
+                        float thr = 1f;
+                        float str = inDrift ? 1f : 0f;
+                        bool brk = inDrift;
+
+                        client.SubmitLocalInput(new PlayerInput(
+                            Throttle: thr,
+                            Steer: str,
+                            AimWorldX: 0f,
+                            AimWorldZ: 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: brk), isPhysicsTick: true);
+
+                        Thread.Sleep(1);
+                        nowMs += 16;
+                        host.StepOnce(nowMs);
+                        Thread.Sleep(1);
+                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+
+                        if (string.Equals(mode, "Constant_3TickLag", StringComparison.Ordinal))
+                        {
+                            while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= t)
+                            {
+                                client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                            }
+                        }
+                        else if (string.Equals(mode, "Intermittent_DrainMidSnap", StringComparison.Ordinal) &&
+                                 t == releaseStart + 4 &&
+                                 heldMidSnap.Count > 0)
+                        {
+                            for (int h = 0; h < heldMidSnap.Count; h++)
+                            {
+                                client.DebugInjectInboundLatestPayload(heldMidSnap[h]);
+                            }
+                            heldMidSnap.Clear();
+                        }
+
+                        var sc = host.Session.State.Contenders[slot];
+                        var cc = client.LocalContender;
+                        if (sc.DriveDriftSnapTimer > 0f)
+                        {
+                            sawServerDriftSnap = true;
+                        }
+                        if (t >= releaseStart && t < releaseStart + 10 && cc.DriveDriftSnapTimer > 0f)
+                        {
+                            sawClientDriftSnapOnRelease = true;
+                        }
+
+                        if (t >= 10)
+                        {
+                            float err = client.CurrentPredictionError.Length();
+                            float directErr = Vector3.Distance(
+                                new Vector3(sc.X, sc.Y, sc.Z),
+                                new Vector3(cc.X, cc.Y, cc.Z));
+                            if (err > maxPredErr)
+                            {
+                                maxPredErr = err;
+                                maxErrTick = t;
+                            }
+                            if (directErr > maxPosErrDirect)
+                            {
+                                maxPosErrDirect = directErr;
+                            }
+                            if (t >= accelTicks && directErr > maxSnapPhaseErr)
+                            {
+                                maxSnapPhaseErr = directErr;
+                            }
+                        }
+                    }
+
+                    // Brake to rest so trailing snapshot drain checks settled final position
+                    for (int t = 0; t < 45; t++)
+                    {
+                        tickCursor = totalTicks + t;
+                        PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+                        client.SubmitLocalInput(new PlayerInput(
+                            Throttle: 0f,
+                            Steer: 0f,
+                            AimWorldX: 0f,
+                            AimWorldZ: 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: true), isPhysicsTick: true);
+                        Thread.Sleep(1);
+                        nowMs += 16;
+                        host.StepOnce(nowMs);
+                        Thread.Sleep(1);
+                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+
+                        if (string.Equals(mode, "Constant_3TickLag", StringComparison.Ordinal))
+                        {
+                            while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= tickCursor)
+                            {
+                                client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                            }
+                        }
+
+                        float err = client.CurrentPredictionError.Length();
+                        if (err > maxPredErr)
+                        {
+                            maxPredErr = err;
+                            maxErrTick = tickCursor;
+                        }
+                    }
+
+                    client.DebugInboundLatestDropFilter = null;
+                    while (delayedSnapshots.Count > 0)
+                    {
+                        client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                    }
+                    for (int t = 0; t < 15; t++)
+                    {
+                        nowMs += 16;
+                        host.StepOnce(nowMs);
+                        Thread.Sleep(1);
+                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    }
+
+                    var finalSrv = host.Session.State.Contenders[slot];
+                    var finalCli = client.LocalContender;
+                    float finalPosErr = Vector3.Distance(
+                        new Vector3(finalSrv.X, finalSrv.Y, finalSrv.Z),
+                        new Vector3(finalCli.X, finalCli.Y, finalCli.Z));
+
+                    _output.WriteLine(
+                        $"[Drift Net Parity] {spec.Id,-8} {mode,-25} maxPredErr={maxPredErr:F4}m (@t={maxErrTick}) " +
+                        $"maxDirect={maxPosErrDirect:F4}m maxSnapPhase={maxSnapPhaseErr:F4}m finalErr={finalPosErr:F4}m");
+
+                    Assert.True(sawServerDriftSnap, $"{spec.Id}/{mode}: server never entered handbrake drift snap.");
+                    Assert.True(sawClientDriftSnapOnRelease, $"{spec.Id}/{mode}: client lost DriveDriftSnapTimer during release.");
+                    Assert.True(maxPredErr < 0.05f, $"{spec.Id}/{mode}: maxPredErr {maxPredErr:F4}m >= 0.05m (at tick {maxErrTick}).");
+                    Assert.True(maxPosErrDirect < 0.05f, $"{spec.Id}/{mode}: maxPosErrDirect {maxPosErrDirect:F4}m >= 0.05m.");
+                    Assert.True(finalPosErr < 0.05f, $"{spec.Id}/{mode}: finalPosErr {finalPosErr:F4}m >= 0.05m.");
+                }
             }
         }
 

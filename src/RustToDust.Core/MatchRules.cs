@@ -942,7 +942,8 @@ namespace RustToDust.Core
                    horizSpeed > WheeledHandbrakeDriftMinSpeedMps &&
                    MathF.Abs(steerCmd) > 0.10f &&
                    throttleCmd >= -0.10f &&
-                   (driveGearSign >= 0 || forwardSpeed > 1.0f);
+                   driveGearSign >= 0 &&
+                   forwardSpeed > 1.0f;
         }
 
         public static float ComputeWheeledDriftTargetYawRate(

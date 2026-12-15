@@ -1923,6 +1923,7 @@ namespace RustToDust.Net
             bool chassisChanged = !string.Equals(_predChassisId, local.Grid.Spec.Id, StringComparison.Ordinal);
             bool hadSavedPrevSnap = _predWalker is { Initialized: true };
             WalkerVisualSnapshot savedPrevSnap = hadSavedPrevSnap ? _predWalker!.PrevSnap : default;
+            float preSnapshotDriftSnapTimer = local.DriveDriftSnapTimer;
 
             // Discard acked inputs
             int removeCount = 0;
@@ -2101,7 +2102,6 @@ namespace RustToDust.Net
                 }
                 else
                 {
-                    local.DriveDriftSnapTimer = 0f;
                     switch (pkt.LocalDriveGearState)
                     {
                         case 1:
@@ -2127,6 +2127,54 @@ namespace RustToDust.Net
                             local.DriveReversalHoldTimer = 0f;
                             local.DriveIdleSettleTimer = 0f;
                             break;
+                    }
+
+                    if (local.Grid.Spec.Mobility != MobilityKind.Wheeled || pkt.LocalDriveGearState == 3)
+                    {
+                        local.DriveDriftSnapTimer = 0f;
+                    }
+                    else if (preSnapshotDriftSnapTimer > 0f)
+                    {
+                        int simTickDelta = (_lastCorePvsSimTick > 0 && pkt.SimTick > _lastCorePvsSimTick)
+                            ? (int)(pkt.SimTick - _lastCorePvsSimTick)
+                            : 0;
+                        if (removeCount > 0 || simTickDelta == 0)
+                        {
+                            local.DriveDriftSnapTimer = preSnapshotDriftSnapTimer;
+                        }
+                        else if (local.BrakeCmd)
+                        {
+                            Quaternion qSnap = NormalizeQuat(pkt.LocalRot);
+                            Vector3 fwdSnap = Vector3.Transform(Vector3.UnitZ, qSnap);
+                            Vector3 horizFwd = new(fwdSnap.X, 0f, fwdSnap.Z);
+                            Vector3 effFwd = horizFwd.LengthSquared() > 1e-4f ? Vector3.Normalize(horizFwd) : Vector3.UnitZ;
+                            float fwdSpd = Vector3.Dot(pkt.LocalVel, effFwd);
+                            float horizSpd = MathF.Sqrt(pkt.LocalVel.X * pkt.LocalVel.X + pkt.LocalVel.Z * pkt.LocalVel.Z);
+                            local.DriveDriftSnapTimer = MatchRules.IsWheeledHandbrakeDrifting(
+                                local.Grid.Spec,
+                                local.BrakeCmd,
+                                horizSpd,
+                                fwdSpd,
+                                local.DriveGearSign,
+                                local.ThrottleCmd,
+                                local.SteerCmd,
+                                groundedCorners: 1,
+                                scrambleActive: pkt.LocalIsScrambling)
+                                ? 0.28f
+                                : 0f;
+                        }
+                        else if (local.ThrottleCmd < -0.10f)
+                        {
+                            local.DriveDriftSnapTimer = 0f;
+                        }
+                        else
+                        {
+                            local.DriveDriftSnapTimer = MathF.Max(0f, preSnapshotDriftSnapTimer - simTickDelta * ArenaSession.FixedDt);
+                        }
+                    }
+                    else
+                    {
+                        local.DriveDriftSnapTimer = 0f;
                     }
                 }
 
