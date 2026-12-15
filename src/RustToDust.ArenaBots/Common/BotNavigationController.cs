@@ -237,60 +237,87 @@ namespace RustToDust.ArenaBots.Common
                 }
             }
 
-            if (hasCombatTarget && obs.Self.OutOfArcWeaponCount > 0 && _unstuckTimer <= 0f && !ringGoal)
-            {
-                float targetYaw = MathF.Atan2(aimX - selfX, aimZ - selfZ);
-                bool alignsWithRoute = !hasRoute || MathF.Abs(MatchRules.NormalizeAngle(targetYaw - routeYaw)) <= 0.65f;
-                if (alignsWithRoute && IsHeadingPassable(obs.World, selfX, selfZ, targetYaw, pad))
-                {
-                    desiredYaw = targetYaw;
-                }
-            }
-
-            float yawError = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
-            float absYawError = MathF.Abs(yawError);
-            float steer = -Math.Clamp(yawError * 1.95f, -1f, 1f);
-            float throttle = obs.Self.Speed < 3.0f
-                ? (absYawError > 0.85f ? 0.35f : 1.0f)
-                : (absYawError > 0.85f ? 0.30f : 0.92f);
-
-            if ((slowApproach || chasedDropId.HasValue || !hasCombatTarget) && goalDistSq < 20f * 20f)
+            float steer;
+            float throttle;
+            if (obs.Self.Chassis.IsVtol)
             {
                 float goalDist = MathF.Sqrt(goalDistSq);
-                throttle = absYawError > 0.65f
-                    ? 0.24f
-                    : MathF.Min(throttle, Math.Clamp(goalDist * 0.05f, 0.30f, 0.80f));
-            }
-
-            if (obs.Self.Chassis.Mobility == MobilityKind.Wheeled && absYawError > 0.65f && obs.Self.Speed > 5.0f)
-            {
-                if (obs.Self.Speed > 9.5f && absYawError > 0.90f)
+                if (goalDist <= 1.5f)
                 {
                     throttle = 0f;
+                    steer = 0f;
                 }
                 else
                 {
-                    float cornerScale = Math.Clamp(1f - (absYawError - 0.65f) / 0.70f, 0f, 1f);
-                    throttle = MathF.Min(throttle, obs.Self.Speed > 8.0f ? 0.12f * cornerScale : 0.18f * cornerScale);
+                    float fwdX = MathF.Sin(obs.Self.Yaw);
+                    float fwdZ = MathF.Cos(obs.Self.Yaw);
+                    float rightX = -fwdZ;
+                    float rightZ = fwdX;
+                    float dirX = toGoalX / goalDist;
+                    float dirZ = toGoalZ / goalDist;
+                    float localFwd = dirX * fwdX + dirZ * fwdZ;
+                    float localRight = dirX * rightX + dirZ * rightZ;
+                    float speedMag = (slowApproach || chasedDropId.HasValue || !hasCombatTarget) && goalDist < 20f
+                        ? Math.Clamp((goalDist - 1.5f) / 18.5f, 0.20f, 0.85f)
+                        : 0.95f;
+                    throttle = localFwd * speedMag;
+                    steer = localRight * speedMag;
                 }
             }
-
-            if (obs.Self.Chassis.Mobility == MobilityKind.Wheeled && !IsRecovering && obs.Self.Speed > 7.5f)
+            else
             {
-                float fwdX = MathF.Sin(obs.Self.Yaw);
-                float fwdZ = MathF.Cos(obs.Self.Yaw);
-                float lookPad = MathF.Max(obs.Self.Chassis.HalfWidth * 0.85f, 0.75f);
-                float dNear = obs.Self.Chassis.HalfLength + 3.5f + obs.Self.Speed * 0.30f;
-                float dFar = obs.Self.Chassis.HalfLength + 5.5f + obs.Self.Speed * 0.55f;
-                if (obs.World.IsPointBlocked(selfX + fwdX * dNear, selfZ + fwdZ * dNear, lookPad) ||
-                    obs.World.IsPointBlocked(selfX + fwdX * dFar, selfZ + fwdZ * dFar, lookPad))
+                if (hasCombatTarget && obs.Self.OutOfArcWeaponCount > 0 && _unstuckTimer <= 0f && !ringGoal)
                 {
-                    throttle = MathF.Min(throttle, obs.Self.Speed > 11.5f ? 0f : 0.14f);
+                    float targetYaw = MathF.Atan2(aimX - selfX, aimZ - selfZ);
+                    bool alignsWithRoute = !hasRoute || MathF.Abs(MatchRules.NormalizeAngle(targetYaw - routeYaw)) <= 0.65f;
+                    if (alignsWithRoute && IsHeadingPassable(obs.World, selfX, selfZ, targetYaw, pad))
+                    {
+                        desiredYaw = targetYaw;
+                    }
                 }
-            }
 
-            if (!obs.Self.Chassis.IsVtol)
-            {
+                float yawError = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
+                float absYawError = MathF.Abs(yawError);
+                steer = -Math.Clamp(yawError * 1.95f, -1f, 1f);
+                throttle = obs.Self.Speed < 3.0f
+                    ? (absYawError > 0.85f ? 0.35f : 1.0f)
+                    : (absYawError > 0.85f ? 0.30f : 0.92f);
+
+                if ((slowApproach || chasedDropId.HasValue || !hasCombatTarget) && goalDistSq < 20f * 20f)
+                {
+                    float goalDist = MathF.Sqrt(goalDistSq);
+                    throttle = absYawError > 0.65f
+                        ? 0.24f
+                        : MathF.Min(throttle, Math.Clamp(goalDist * 0.05f, 0.30f, 0.80f));
+                }
+
+                if (obs.Self.Chassis.Mobility == MobilityKind.Wheeled && absYawError > 0.65f && obs.Self.Speed > 5.0f)
+                {
+                    if (obs.Self.Speed > 9.5f && absYawError > 0.90f)
+                    {
+                        throttle = 0f;
+                    }
+                    else
+                    {
+                        float cornerScale = Math.Clamp(1f - (absYawError - 0.65f) / 0.70f, 0f, 1f);
+                        throttle = MathF.Min(throttle, obs.Self.Speed > 8.0f ? 0.12f * cornerScale : 0.18f * cornerScale);
+                    }
+                }
+
+                if (obs.Self.Chassis.Mobility == MobilityKind.Wheeled && !IsRecovering && obs.Self.Speed > 7.5f)
+                {
+                    float fwdX = MathF.Sin(obs.Self.Yaw);
+                    float fwdZ = MathF.Cos(obs.Self.Yaw);
+                    float lookPad = MathF.Max(obs.Self.Chassis.HalfWidth * 0.85f, 0.75f);
+                    float dNear = obs.Self.Chassis.HalfLength + 3.5f + obs.Self.Speed * 0.30f;
+                    float dFar = obs.Self.Chassis.HalfLength + 5.5f + obs.Self.Speed * 0.55f;
+                    if (obs.World.IsPointBlocked(selfX + fwdX * dNear, selfZ + fwdZ * dNear, lookPad) ||
+                        obs.World.IsPointBlocked(selfX + fwdX * dFar, selfZ + fwdZ * dFar, lookPad))
+                    {
+                        throttle = MathF.Min(throttle, obs.Self.Speed > 11.5f ? 0f : 0.14f);
+                    }
+                }
+
                 float routeCost = obs.World is IBotRouteFeedback routeFeedback &&
                                   routeFeedback.TryGetRouteCostToGo(goalX, goalZ, ringGoal, out float ctg)
                     ? ctg

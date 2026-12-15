@@ -277,7 +277,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 _perchTransitTime = 0f;
                 float desiredYaw = MathF.Atan2(centerX - obs.Self.Position.X, centerZ - obs.Self.Position.Z);
                 float yawErr = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
-                if (MathF.Abs(yawErr) <= 0.22f || obs.Self.Chassis.Mobility == MobilityKind.Wheeled)
+                if (MathF.Abs(yawErr) <= 0.22f || obs.Self.Chassis.Mobility == MobilityKind.Wheeled || obs.Self.Chassis.IsVtol)
                 {
                     return new BotDecision(
                         Throttle: 0f,
@@ -434,7 +434,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 _perchTransitTime = 0f;
                 float desiredYaw = MathF.Atan2(laneAimX - selfX, laneAimZ - selfZ);
                 float yawErr = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
-                if (MathF.Abs(yawErr) <= 0.22f || obs.Self.Chassis.Mobility == MobilityKind.Wheeled)
+                if (MathF.Abs(yawErr) <= 0.22f || obs.Self.Chassis.Mobility == MobilityKind.Wheeled || obs.Self.Chassis.IsVtol)
                 {
                     return new BotDecision(
                         Throttle: 0f,

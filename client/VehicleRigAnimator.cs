@@ -254,7 +254,7 @@ public static class VehicleRigAnimator
                 break;
 
             case MobilityKind.Vtol:
-                UpdateVtol(visual, st, forwardSpeed, throttleCmd, vertCmd, enginePerf, dt, blendMed);
+                UpdateVtol(visual, st, forwardSpeed, throttleCmd, steerCmd, vertCmd, enginePerf, dt, blendMed);
                 break;
 
             case MobilityKind.Walker:
@@ -412,13 +412,15 @@ public static class VehicleRigAnimator
         RigState st,
         float forwardSpeed,
         float throttleCmd,
+        float steerCmd,
         float vertCmd,
         float enginePerf,
         float dt,
         float blend)
     {
+        float horizDemand = MathF.Min(1f, MathF.Sqrt(throttleCmd * throttleCmd + steerCmd * steerCmd));
         float rotorSpeed = (5.5f + 18.0f * enginePerf) *
-                           (1f + 0.35f * MathF.Max(0f, vertCmd) + 0.16f * MathF.Abs(throttleCmd));
+                           (1f + 0.35f * MathF.Max(0f, vertCmd) + 0.16f * horizDemand);
         st.RotorSpinRad = MathF.IEEERemainder(st.RotorSpinRad + rotorSpeed * dt, MathF.Tau);
 
         float targetTilt = throttleCmd * 0.42f + (forwardSpeed / 42f) * 0.28f;

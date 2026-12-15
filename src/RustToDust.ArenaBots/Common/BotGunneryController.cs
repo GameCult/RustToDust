@@ -146,6 +146,17 @@ namespace RustToDust.ArenaBots.Common
                     turnRate,
                     gripScale: 1f);
             }
+            else if (obs.Self.Chassis.IsVtol)
+            {
+                shooterYawRate = MatchRules.ComputeVtolTargetYawRate(
+                    obs.Self.Chassis,
+                    obs.Self.Yaw,
+                    desiredAim.X,
+                    desiredAim.Z,
+                    obs.Self.Position.X,
+                    obs.Self.Position.Z,
+                    turnRate);
+            }
             else
             {
                 shooterYawRate = -steer * turnRate;
