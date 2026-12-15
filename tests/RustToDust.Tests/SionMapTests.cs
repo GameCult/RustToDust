@@ -1215,5 +1215,175 @@ namespace RustToDust.Tests
             Assert.InRange(terrain.SampleHeight(637f, 522f), 1.0f, 1.6f);         // A9 median #1 untouched
             Assert.InRange(terrain.SampleHeight(-90f, 957f), 4.3f, 5.0f);         // A9 median #2 untouched
         }
+
+        [Fact]
+        public void AsyncHeightfieldT4Tests_DeterministicSwapDoubleCraterSupersedeAndLifecycleDrain()
+        {
+            using var syncSession = new ArenaSession(
+                seed: 1337,
+                ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: false);
+            using var warmSession = new ArenaSession(
+                seed: 1337,
+                ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: true);
+
+            for (int t = 0; t < 45; t++)
+            {
+                syncSession.Step();
+                warmSession.Step();
+            }
+
+            var sion = syncSession.State.SionMap!;
+            var player = syncSession.State.Contenders[0];
+            syncSession.State.Terrain.MapWorldToTile(player.X, player.Z, out int pTx, out int pTz);
+            int grid = syncSession.State.Terrain.TileGridCount;
+            float tileSize = syncSession.State.Terrain.MapTileSize;
+            float half = syncSession.State.Terrain.MapHalfExtent;
+            float cx = 0f, cz = 0f;
+            int targetTx = pTx, targetTz = pTz;
+            bool found = false;
+            {
+                int tx = pTx;
+                int tz = pTz;
+                if (syncSession.TileSync.TryGetResidentHandle(tx, tz, grid, out _) &&
+                    warmSession.TileSync.TryGetResidentHandle(tx, tz, grid, out _))
+                {
+                    float minX = -half + tx * tileSize + 12f;
+                    float maxX = -half + (tx + 1) * tileSize - 12f;
+                    float minZ = -half + tz * tileSize + 12f;
+                    float maxZ = -half + (tz + 1) * tileSize - 12f;
+                    float rayStartY0 = sion.Metadata.MaxY + 25f;
+                    float raySpanY0 = -(sion.Metadata.MaxY - sion.Metadata.MinY + 60f);
+                    ulong expectedStableId = Box3DPhysicsTileSync.HeightfieldTileStableIdBase + (ulong)(tz * grid + tx);
+                    for (float z = minZ; z <= maxZ && !found; z += 12f)
+                    {
+                        for (float x = minX; x <= maxX; x += 12f)
+                        {
+                            if (MathF.Abs(x - player.X) < 10f && MathF.Abs(z - player.Z) < 10f)
+                            {
+                                continue; // keep stationary human player clear of crater stamp
+                            }
+                            if (!sion.IsInsideAnyBuildingXz(x, z, padding: 10f))
+                            {
+                                var probeHit = syncSession.CastWorldRayClosest(new Vector3(x, rayStartY0, z), new Vector3(0f, raySpanY0, 0f));
+                                if (probeHit.Hit && probeHit.StableId == expectedStableId)
+                                {
+                                    cx = x;
+                                    cz = z;
+                                    targetTx = tx;
+                                    targetTz = tz;
+                                    found = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Assert.True(found, "Expected open-sky spot in stationary player's resident heightfield tile on Sion");
+
+            Assert.True(syncSession.TileSync.TryGetResidentHandle(targetTx, targetTz, grid, out var syncHandleBefore));
+            Assert.True(warmSession.TileSync.TryGetResidentHandle(targetTx, targetTz, grid, out var warmHandleBefore));
+            int residentBefore = syncSession.TileSync.ResidentTileCount;
+
+            var crater1 = new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Crater,
+                X = cx,
+                Z = cz,
+                Radius = 6f,
+                Depth = 2.0f
+            };
+            syncSession.State.ApplyTerrainStamp(crater1);
+            warmSession.State.ApplyTerrainStamp(crater1);
+
+            // Ticks 0..3 after crater: 0 heightfield swaps (lag == DirtyHeightfieldSwapLagTicks == 4)
+            for (int i = 0; i < Box3DPhysicsTileSync.DirtyHeightfieldSwapLagTicks; i++)
+            {
+                syncSession.Step();
+                warmSession.Step();
+                Assert.Equal(0, syncSession.TileSync.LastStepDirtyHeightfieldSwaps);
+                Assert.Equal(0, warmSession.TileSync.LastStepDirtyHeightfieldSwaps);
+            }
+
+            // Tick T+4: exact deterministic swap (<= 1/tick), zero heightfield body slot leaks, bit-exact sync == warm height parity
+            syncSession.Step();
+            warmSession.Step();
+            Assert.Equal(1, syncSession.TileSync.LastStepDirtyHeightfieldSwaps);
+            Assert.Equal(1, warmSession.TileSync.LastStepDirtyHeightfieldSwaps);
+            Assert.Equal(residentBefore, syncSession.TileSync.ResidentTileCount);
+            Assert.Equal(residentBefore, warmSession.TileSync.ResidentTileCount);
+
+            Assert.True(syncSession.TileSync.TryGetResidentHandle(targetTx, targetTz, grid, out var syncHandleAfter));
+            Assert.True(warmSession.TileSync.TryGetResidentHandle(targetTx, targetTz, grid, out var warmHandleAfter));
+            Assert.NotEqual(syncHandleBefore, syncHandleAfter);
+            Assert.NotEqual(warmHandleBefore, warmHandleAfter);
+
+            float rayStartY = sion.Metadata.MaxY + 25f;
+            float raySpanY = -(sion.Metadata.MaxY - sion.Metadata.MinY + 60f);
+            var syncHit = syncSession.CastWorldRayClosest(new Vector3(cx, rayStartY, cz), new Vector3(0f, raySpanY, 0f));
+            var warmHit = warmSession.CastWorldRayClosest(new Vector3(cx, rayStartY, cz), new Vector3(0f, raySpanY, 0f));
+            Assert.True(syncHit.Hit && warmHit.Hit);
+            Assert.Equal(syncHit.Point.Y, warmHit.Point.Y);
+            Assert.True(MathF.Abs(syncHit.Point.Y - syncSession.State.Terrain.SampleHeight(cx, cz)) < 0.05f);
+
+            // Double-crater supersession at T+2: stale T+4 does NOT swap; swaps once at (T+2)+4 = T+6
+            var crater2 = new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Crater,
+                X = cx,
+                Z = cz,
+                Radius = 7f,
+                Depth = 2.8f
+            };
+            var crater3 = new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Crater,
+                X = cx,
+                Z = cz,
+                Radius = 8f,
+                Depth = 3.8f
+            };
+            warmSession.State.ApplyTerrainStamp(crater2);
+            syncSession.State.ApplyTerrainStamp(crater2);
+            for (int i = 0; i < 2; i++) // T, T+1
+            {
+                syncSession.Step();
+                warmSession.Step();
+                Assert.Equal(0, warmSession.TileSync.LastStepDirtyHeightfieldSwaps);
+            }
+            // Stamp at T+2 -> supersedes T+4 schedule with T+6
+            syncSession.State.ApplyTerrainStamp(crater3);
+            warmSession.State.ApplyTerrainStamp(crater3);
+            for (int i = 0; i < Box3DPhysicsTileSync.DirtyHeightfieldSwapLagTicks; i++) // T+2, T+3, T+4 (stale!), T+5
+            {
+                syncSession.Step();
+                warmSession.Step();
+                Assert.Equal(0, syncSession.TileSync.LastStepDirtyHeightfieldSwaps);
+                Assert.Equal(0, warmSession.TileSync.LastStepDirtyHeightfieldSwaps);
+            }
+            syncSession.Step();
+            warmSession.Step();
+            Assert.Equal(1, syncSession.TileSync.LastStepDirtyHeightfieldSwaps);
+            Assert.Equal(1, warmSession.TileSync.LastStepDirtyHeightfieldSwaps);
+
+            var syncHit2 = syncSession.CastWorldRayClosest(new Vector3(cx, rayStartY, cz), new Vector3(0f, raySpanY, 0f));
+            var warmHit2 = warmSession.CastWorldRayClosest(new Vector3(cx, rayStartY, cz), new Vector3(0f, raySpanY, 0f));
+            Assert.True(syncHit2.Hit && warmHit2.Hit);
+            Assert.Equal(syncHit2.Point.Y, warmHit2.Point.Y);
+            Assert.True(syncHit2.Point.Y < syncHit.Point.Y - 1.0f);
+
+            // Reset & Dispose drain pending tasks cleanly without leaks
+            warmSession.State.ApplyTerrainStamp(crater1);
+            warmSession.Step(); // schedules pending async compile
+            warmSession.TileSync.Reset();
+            Assert.Equal(0, warmSession.TileSync.LastStepDirtyHeightfieldSwaps);
+            Assert.Equal(0, warmSession.TileSync.PendingDirtyHeightfieldAsyncHits);
+        }
     }
 }
