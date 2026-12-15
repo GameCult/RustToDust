@@ -2821,7 +2821,14 @@ namespace RustToDust.Core
             List<int> outColIndices,
             List<int> outIntIndices,
             SionCityDestructionState? destructionState = null,
-            List<int>? outPlinthIndices = null)
+            List<int>? outPlinthIndices = null,
+            float clipMinX = float.NegativeInfinity,
+            float clipMaxX = float.PositiveInfinity,
+            float clipMinZ = float.NegativeInfinity,
+            float clipMaxZ = float.PositiveInfinity,
+            float clipColMinY = float.NegativeInfinity,
+            float clipColMaxY = float.PositiveInfinity,
+            float clipIntMinY = float.NegativeInfinity)
         {
             if (bId >= _buildings.Length)
             {
@@ -2867,7 +2874,14 @@ namespace RustToDust.Core
                 outColIndices,
                 outIntIndices,
                 destructionState,
-                outPlinthIndices);
+                outPlinthIndices,
+                clipMinX,
+                clipMaxX,
+                clipMinZ,
+                clipMaxZ,
+                clipColMinY,
+                clipColMaxY,
+                clipIntMinY);
         }
 
         private void AppendBuildingCollisionAndInteriorMeshesCore(
@@ -2881,7 +2895,14 @@ namespace RustToDust.Core
             List<int> outColIndices,
             List<int> outIntIndices,
             SionCityDestructionState? destructionState,
-            List<int>? outPlinthIndices)
+            List<int>? outPlinthIndices,
+            float clipMinX = float.NegativeInfinity,
+            float clipMaxX = float.PositiveInfinity,
+            float clipMinZ = float.NegativeInfinity,
+            float clipMaxZ = float.PositiveInfinity,
+            float clipColMinY = float.NegativeInfinity,
+            float clipColMaxY = float.PositiveInfinity,
+            float clipIntMinY = float.NegativeInfinity)
         {
             var slices = tile.Slices;
             var verts = tile.Vertices;
@@ -2890,6 +2911,7 @@ namespace RustToDust.Core
             ulong collapsed = getCollapsedMask is not null ? getCollapsedMask(bh.BuildingId) : 0UL;
             ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
             bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
+            bool hasClip = float.IsFinite(clipMinX);
 
             for (int z = 0; z < bh.ZoneCount; z++)
             {
@@ -2900,6 +2922,23 @@ namespace RustToDust.Core
 
                 ref readonly var zm = ref _zones[bm.FirstZoneIndex + z];
                 bool isInterior = IsBuildingInteriorFillZone(in bm, in zm, hasUpperStanding);
+                bool inColBand = true;
+                if (hasClip)
+                {
+                    if (zm.BoundsMax.X < clipMinX || zm.BoundsMin.X > clipMaxX ||
+                        zm.BoundsMax.Z < clipMinZ || zm.BoundsMin.Z > clipMaxZ)
+                    {
+                        continue;
+                    }
+                    inColBand = zm.BoundsMax.Y >= clipColMinY - 0.05f && zm.BoundsMin.Y <= clipColMaxY + 0.05f;
+                    float floorMinY = isInterior
+                        ? (zm.Kind == CgaZoneKind.Plinth && outPlinthIndices is not null ? clipColMinY : clipIntMinY)
+                        : clipColMinY;
+                    if (zm.BoundsMax.Y < floorMinY - 0.05f || (!inColBand && !isInterior))
+                    {
+                        continue;
+                    }
+                }
                 List<int>? intTarget = isInterior
                     ? (zm.Kind == CgaZoneKind.Plinth && outPlinthIndices is not null ? outPlinthIndices : outIntIndices)
                     : null;
@@ -2910,7 +2949,6 @@ namespace RustToDust.Core
                 {
                     if (zm.Kind == CgaZoneKind.FloorSlab)
                     {
-                        int startColI = outColIndices.Count;
                         BuildDecomposedFloorSlabCollisionMesh(
                             this,
                             bh.BuildingId,
@@ -2918,17 +2956,10 @@ namespace RustToDust.Core
                             in zm,
                             destructionState,
                             outColVerts,
-                            outColIndices);
-                        if (intTarget is not null)
-                        {
-                            for (int ii = startColI; ii < outColIndices.Count; ii++)
-                            {
-                                intTarget.Add(outColIndices[ii]);
-                            }
-                        }
+                            intTarget ?? outColIndices);
                         continue;
                     }
-                    if (TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
+                    if (inColBand && TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
                     {
                         BuildDecomposedZoneCollisionMesh(
                             this,
@@ -2944,6 +2975,10 @@ namespace RustToDust.Core
                             outColIndices);
                         continue;
                     }
+                    if (!inColBand)
+                    {
+                        continue;
+                    }
                 }
 
                 int baseColV = outColVerts.Count;
@@ -2951,11 +2986,13 @@ namespace RustToDust.Core
                 {
                     outColVerts.Add(tile.DecodePosition(in bh, in verts[sl.ColVertOffset + vi]));
                 }
-                for (int ii = 0; ii < sl.ColIndexCount; ii++)
+                List<int>? colDest = intTarget ?? (inColBand ? outColIndices : null);
+                if (colDest is not null)
                 {
-                    int vIdx = baseColV + indices[sl.ColIndexOffset + ii];
-                    outColIndices.Add(vIdx);
-                    intTarget?.Add(vIdx);
+                    for (int ii = 0; ii < sl.ColIndexCount; ii++)
+                    {
+                        colDest.Add(baseColV + indices[sl.ColIndexOffset + ii]);
+                    }
                 }
             }
         }

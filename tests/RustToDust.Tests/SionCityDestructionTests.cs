@@ -159,6 +159,12 @@ namespace RustToDust.Tests
             Assert.True(session.HasLineOfSight(outsideA.X, outsideA.Y, outsideA.Z, insideB.X, insideB.Y, insideB.Z),
                 "Expected HasLineOfSight to flip true across breached WallBay");
 
+            // Under deterministic-async-k4, Box3D dirty building swap commits deterministically at T+4.
+            for (int k = 0; k < Box3DPhysicsTileSync.DirtyBuildingSwapLagTicks; k++)
+            {
+                session.Step();
+            }
+
             // And a follow-up Box3D raycast passes straight through the front breach to insideB (does not stop at front wall)
             float dist = Vector3.Distance(outsideA, insideB);
             var followUpHit = session.CastWorldRayClosest(outsideA, shotDir * dist);
@@ -737,6 +743,10 @@ namespace RustToDust.Tests
             Assert.True(firstShotImpactedWing, "Expected first SabotSlugCannon shot inside (7,9) to impact overhanging wing instead of ghosting");
             Assert.True(city.DamagedBuildings.ContainsKey(bldg.BuildingId), "Expected bldg=13 to receive ZoneHp damage from (7,9) overhang shot");
             Assert.True(sawFracture, "Expected SabotSlugCannon shots in (7,9) to fracture overhanging bldg=13");
+            for (int k = 0; k < Box3DPhysicsTileSync.DirtyBuildingSwapLagTicks; k++)
+            {
+                session.Step();
+            }
             ulong expectedOwnerStableId = Box3DPhysicsTileSync.BuildingTileStableIdBase + (ulong)(9 * SionCityCatalog.TileGrid + 8);
             Assert.True(session.TileSync.TryGetResidentBuildingHandle(8, 9, out _),
                 "Expected owner tile (8,9) to be faulted in by ray prewarm along overhang in (7,9)");

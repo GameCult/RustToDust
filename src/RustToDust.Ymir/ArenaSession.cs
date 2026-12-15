@@ -98,6 +98,8 @@ namespace RustToDust.Ymir
         private int _specLastTickHeavyReplans;
         private long _specTotalDecisionCalls;
         private readonly bool _enableParallelAi;
+        private readonly bool _enableBackgroundCollisionWarm;
+        private int _simStepTick;
         private readonly List<ISimEvent> _stepEvents = new();
         private readonly List<BuildingFractureEvent> _buildingFractureScratch = new(16);
         private readonly List<TerrainStampEvent> _buildingRubbleScratch = new(16);
@@ -130,6 +132,7 @@ namespace RustToDust.Ymir
         {
             RecordStepEvents = recordStepEvents;
             _enableParallelAi = enableParallelAi;
+            _enableBackgroundCollisionWarm = enableBackgroundCollisionWarm;
             _sessionSeed = seed;
             _isBuildingTileActivated = _tileSync.IsBuildingTileActivated;
             _isTreeTileActivated = _tileSync.IsTreeTileActivated;
@@ -692,7 +695,7 @@ namespace RustToDust.Ymir
                 _tileSync.EnsureTileRegion(_world, State.Terrain, x, z, halfTileRadius: 1);
                 if (State.SionCity is not null)
                 {
-                    _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, x, z);
+                    _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, x, z, rebuildDirtyResident: false);
                 }
             }
             if (c.IsGroundedActive)
@@ -1228,6 +1231,7 @@ namespace RustToDust.Ymir
                 }
             }
 
+            _simStepTick++;
             _tileSync.BeginStepBudget();
 
             if (!PerfEnabled)
@@ -1457,7 +1461,7 @@ namespace RustToDust.Ymir
                     if (c.IsHuman)
                     {
                         _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 1);
-                        _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z);
+                        _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z, rebuildDirtyResident: false);
                         _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
                         _tileSync.EnsureTreeTileResident(_world, State.SionTrees,
                             Math.Clamp((int)MathF.Floor((c.X + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1),
@@ -1469,7 +1473,7 @@ namespace RustToDust.Ymir
                     else
                     {
                         _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 0);
-                        _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z);
+                        _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z, rebuildDirtyResident: false);
                         _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
                     }
                 }
@@ -1728,7 +1732,6 @@ namespace RustToDust.Ymir
             if (State.SionCity is not null)
             {
                 _tileSync.SyncNeededBuildingTiles(_world, State.SionCity, neededBldg, immediateBldg, maxNewPrefetchPerTick: 2, maxImmediatePerTick: 2, focus);
-                _tileSync.FlushDirtyBuildingTiles(_world, State.SionCity, maxTilesPerTick: 2, focus);
             }
             if (State.SionTrees is not null)
             {
@@ -1826,7 +1829,7 @@ namespace RustToDust.Ymir
                 {
                     if (tileSync is not null && state.SionCity is not null)
                     {
-                        tileSync.EnsureBuildingTileResidentForWorldPos(world, state.SionCity, x, z);
+                        tileSync.EnsureBuildingTileResidentForWorldPos(world, state.SionCity, x, z, rebuildDirtyResident: false);
                     }
                     if (centerOverBuilding || referenceMaxY < queryRoofY + 2.0f)
                     {
@@ -6493,7 +6496,13 @@ namespace RustToDust.Ymir
             {
                 Span<(float X, float Z)> focusBuf = stackalloc (float, float)[32];
                 int focusCount = CollectBuildingFlushFocusPoints(State, focusBuf);
-                _tileSync.FlushDirtyBuildingTiles(_world, State.SionCity, maxTilesPerTick: 2, focusBuf.Slice(0, focusCount));
+                _tileSync.StepDirtyBuildingTiles(
+                    _world,
+                    State.SionCity,
+                    _simStepTick,
+                    focusBuf.Slice(0, focusCount),
+                    maxSwapsPerTick: 1,
+                    asyncWorkerEnabled: _enableBackgroundCollisionWarm);
             }
             _ordnanceNetScratch.Clear();
             Ordnance.DrainNetEvents(_ordnanceNetScratch);
