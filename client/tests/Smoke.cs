@@ -1711,14 +1711,16 @@ public partial class Smoke : Node
         // 13. Loopback IClientArenaSession check: ServerMatchHost + RemoteArenaSession join + snapshot sync
         {
             using var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 42, mapKind: ArenaMapKind.Desert);
-            using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "SmokeClient");
+            using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "SmokeClient");
             IClientArenaSession remoteIface = remote;
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            for (int t = 0; t < 15 && !remote.IsJoined; t++)
+            var joinDeadline = DateTimeOffset.UtcNow.AddMilliseconds(3000);
+            for (int t = 0; DateTimeOffset.UtcNow < joinDeadline && !remote.IsJoined; t++)
             {
                 host.StepOnce(nowMs + t * 16);
                 remoteIface.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                System.Threading.Thread.Sleep(2);
             }
             Check(remote.IsJoined && remoteIface.ConnectionStatus.Connected,
                 $"Expected RemoteArenaSession loopback connect inside Smoke, label='{remoteIface.ConnectionStatus.StateLabel}'");

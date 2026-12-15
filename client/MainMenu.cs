@@ -772,7 +772,7 @@ public sealed partial class MainMenu : Godot.Node
                 BoundLabel("mm_status_info", st, "status_text", "caption_cyan", wrap: true, visible: StateBindBool(st, "show_status_info")),
                 BoundLabel("mm_status_err", st, "status_text", "caption_red", wrap: true, visible: StateBindBool(st, "show_status_error")),
 
-                Label("mm_footer", "Data: swisstopo 3km Sion  |  CultNet UDP 3076", "caption_muted")
+                Label("mm_footer", "Data: swisstopo 3km Sion  |  CultNet QUIC 3076", "caption_muted")
             },
             gap: 8.0,
             padH: 20.0,

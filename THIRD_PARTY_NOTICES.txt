@@ -18,3 +18,10 @@ font assets under their respective licenses:
    Copyright (c) 2026 CosmonautFrog (https://github.com/FrogCosmonaut/cosmo_tree_gen)
    License: MIT License
    Full license text: third_party/cosmo_tree_gen/LICENSE.md
+
+4. CultNet QUIC Native Runtime (cultnet_quic.dll / libcultnet_quic.so)
+   Bundles the following Rust crates via CultLib packages/cultnet-quic:
+   - quinn / quinn-proto / quinn-udp (Copyright (c) 2018 The quinn developers) — MIT OR Apache-2.0
+   - rustls / rustls-pki-types / rustls-webpki (Copyright (c) 2016 Joseph Birr-Pixton) — Apache-2.0 OR ISC OR MIT
+   - ring (Copyright (c) 2015-2024 Brian Smith) — ISC / OpenSSL / BoringSSL-style permissive
+   - tokio (Copyright (c) Tokio Contributors) — MIT
