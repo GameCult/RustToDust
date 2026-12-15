@@ -791,18 +791,31 @@ void main() {
                         hasFlow = true;
                     }
 
-                    // Uncuffed 3D flow advection + wind/buoyancy shear + Mixwell analytical RDF + Gabor-attenuated Tri3D curl
-                    vec3 flowOffset = flowSample.rgb * (0.28 + 0.45 * ageNorm);
+                    // Uncuffed 3D flow advection + wind/buoyancy shear + Mixwell analytical RDF + Gabor-attenuated Tri3D curl.
+                    // For pinned ribbons, anchor the live head segment (ageNorm == 0) squarely on the pod/rocket axis:
+                    // ambient wind drift and 11m macro-curl only ramp in downstream as frozen tail segments age (ageNorm > 0.08),
+                    // preserving C0 continuity across the head->tail joint while keeping zero lateral shift over the hull.
+                    float advectRamp = (ribbonId != 0u) ? smoothstep(0.08, 0.68, ageNorm) : 1.0;
+                    vec3 flowOffset = flowSample.rgb * ((ribbonId != 0u) ? (0.68 * advectRamp) : (0.28 + 0.45 * ageNorm));
                     float advSegT = ab2 > 1e-5 ? clamp(dot((worldPos - flowOffset) - A, ab) / ab2, 0.0, 1.0) : 0.0;
-                    flowOffset += vec3(flowSample.r, 0.0, flowSample.b) * (0.32 * advSegT * (0.35 + ageNorm));
+                    if (ribbonId != 0u) {
+                        flowOffset += vec3(flowSample.r, 0.0, flowSample.b) * (0.32 * advectRamp * advSegT);
+                    } else {
+                        flowOffset += vec3(flowSample.r, 0.0, flowSample.b) * (0.32 * advSegT * (0.35 + ageNorm));
+                    }
                     float fOffLen = length(flowOffset);
                     if (fOffLen > 0.45 * radAvg) {
                         flowOffset *= (0.45 * radAvg) / fOffLen;
                     }
                     vec3 advectedPos = worldPos - flowOffset;
 
-                    float curlScale = mix(0.18, 0.34, clamp(ageNorm * 1.1 + advSegT * 0.45, 0.0, 1.0)) * radAvg;
-                    vec3 evalPos = advectedPos + stepMixwell + stepCurl * curlScale;
+                    float curlAmt = (ribbonId != 0u)
+                        ? mix(0.015, 0.24, smoothstep(0.06, 0.70, ageNorm))
+                        : mix(0.18, 0.34, clamp(ageNorm * 1.1 + advSegT * 0.45, 0.0, 1.0));
+                    float mixAmt = (ribbonId != 0u)
+                        ? smoothstep(0.05, 0.45, ageNorm)
+                        : 1.0;
+                    vec3 evalPos = advectedPos + stepMixwell * mixAmt + stepCurl * (curlAmt * radAvg);
 
                     float segT = ab2 > 1e-5 ? clamp(dot(evalPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
                     vec3 closest = A + ab * segT;
