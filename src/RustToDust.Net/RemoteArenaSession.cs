@@ -115,6 +115,8 @@ namespace RustToDust.Net
         private long _outSchemaSeq = 1;
         private uint _lastSnapshotSeq;
         private uint _lastCorePvsSimTick;
+        private float _lastCorePvsDriftSnapTimer;
+        private PlayerInput _lastAckedInput;
         private LockedTargetTelemetryEvent? _sameFrameTelemetry;
         private uint _sameFrameTelemetryTick;
         private uint _lastOrbitSeq;
@@ -1301,6 +1303,8 @@ namespace RustToDust.Net
             _matchGeneration = dto.MatchGeneration;
             _lastSnapshotSeq = 0;
             _lastCorePvsSimTick = 0;
+            _lastCorePvsDriftSnapTimer = 0f;
+            _lastAckedInput = default;
             _sameFrameTelemetry = null;
             _sameFrameTelemetryTick = 0;
             _lastOrbitSeq = 0;
@@ -1930,11 +1934,21 @@ namespace RustToDust.Net
             int removeCount = 0;
             while (removeCount < _unackedInputs.Count && _unackedInputs[removeCount].Seq <= pkt.AckedInputSeq)
             {
+                _lastAckedInput = _unackedInputs[removeCount].Input;
                 removeCount++;
             }
             if (removeCount > 0)
             {
                 _unackedInputs.RemoveRange(0, removeCount);
+            }
+            if ((!wasLocalAlive && pkt.LocalAlive) ||
+                !pkt.LocalAlive ||
+                chassisChanged ||
+                _pendingChassisSwapSnap ||
+                (local.Lifecycle == ContenderLifecycle.Deploying && prevLocalLifecycle != ContenderLifecycle.Deploying))
+            {
+                _lastCorePvsDriftSnapTimer = 0f;
+                _lastAckedInput = default;
             }
 
             // Update heavily EMA-smoothed half-RTT (combines wall-clock echo and acked input queue half-RTT)
@@ -1985,6 +1999,7 @@ namespace RustToDust.Net
                 local.DriveGearSign = 0;
                 local.DriveReversalHoldTimer = 0f;
                 local.DriveIdleSettleTimer = 0f;
+                _lastCorePvsDriftSnapTimer = 0f;
                 local.DriveDriftSnapTimer = 0f;
                 var localPod = FindActivePodForContender(local.Id);
                 var qPod = NormalizeQuat(pkt.LocalRot);
@@ -2068,6 +2083,11 @@ namespace RustToDust.Net
             }
             else
             {
+                int simTickDelta = (prevCorePvsSimTick > 0 && pkt.SimTick > prevCorePvsSimTick)
+                    ? (int)(pkt.SimTick - prevCorePvsSimTick)
+                    : 0;
+                int unpredictedServerTicks = Math.Max(0, simTickDelta - removeCount);
+
                 if (hasReplayBase)
                 {
                     if (pkt.LocalIsScrambling)
@@ -2075,6 +2095,7 @@ namespace RustToDust.Net
                         local.DriveGearSign = 0;
                         local.DriveReversalHoldTimer = 0f;
                         local.DriveIdleSettleTimer = 0f;
+                        _lastCorePvsDriftSnapTimer = 0f;
                         local.DriveDriftSnapTimer = 0f;
                     }
                     else if (pkt.LocalDriveGearState != 3)
@@ -2082,12 +2103,15 @@ namespace RustToDust.Net
                         local.DriveGearSign = pkt.LocalDriveGearState == 1 ? (sbyte)1 : (pkt.LocalDriveGearState == 2 ? (sbyte)-1 : (sbyte)0);
                         local.DriveReversalHoldTimer = 0f;
                         local.DriveIdleSettleTimer = replayBaseGearSign == local.DriveGearSign ? replayBaseIdleSettle : 0f;
-                        local.DriveDriftSnapTimer = local.IsGroundedActive ? replayBaseDriftSnap : 0f;
+                        float baseDriftSnap = removeCount > 0 ? replayBaseDriftSnap : _lastCorePvsDriftSnapTimer;
+                        _lastCorePvsDriftSnapTimer = AdvanceCorePvsDriftSnapTimer(local, pkt, baseDriftSnap, unpredictedServerTicks);
+                        local.DriveDriftSnapTimer = local.IsGroundedActive ? _lastCorePvsDriftSnapTimer : 0f;
                     }
                     else
                     {
                         local.DriveGearSign = 0;
                         local.DriveIdleSettleTimer = 0f;
+                        _lastCorePvsDriftSnapTimer = 0f;
                         local.DriveDriftSnapTimer = 0f;
                         local.DriveReversalHoldTimer = replayBaseReversalHold > 0f
                             ? replayBaseReversalHold
@@ -2099,6 +2123,7 @@ namespace RustToDust.Net
                     local.DriveGearSign = 0;
                     local.DriveReversalHoldTimer = 0f;
                     local.DriveIdleSettleTimer = 0f;
+                    _lastCorePvsDriftSnapTimer = 0f;
                     local.DriveDriftSnapTimer = 0f;
                 }
                 else
@@ -2130,54 +2155,9 @@ namespace RustToDust.Net
                             break;
                     }
 
-                    if (local.Grid.Spec.Mobility != MobilityKind.Wheeled || pkt.LocalDriveGearState == 3)
-                    {
-                        local.DriveDriftSnapTimer = 0f;
-                    }
-                    else if (preSnapshotDriftSnapTimer > 0f)
-                    {
-                        int simTickDelta = (prevCorePvsSimTick > 0 && pkt.SimTick > prevCorePvsSimTick)
-                            ? (int)(pkt.SimTick - prevCorePvsSimTick)
-                            : 0;
-                        int unpredictedServerTicks = Math.Max(0, simTickDelta - removeCount);
-                        if (unpredictedServerTicks == 0)
-                        {
-                            local.DriveDriftSnapTimer = preSnapshotDriftSnapTimer;
-                        }
-                        else if (local.BrakeCmd)
-                        {
-                            Quaternion qSnap = NormalizeQuat(pkt.LocalRot);
-                            Vector3 fwdSnap = Vector3.Transform(Vector3.UnitZ, qSnap);
-                            Vector3 horizFwd = new(fwdSnap.X, 0f, fwdSnap.Z);
-                            Vector3 effFwd = horizFwd.LengthSquared() > 1e-4f ? Vector3.Normalize(horizFwd) : Vector3.UnitZ;
-                            float fwdSpd = Vector3.Dot(pkt.LocalVel, effFwd);
-                            float horizSpd = MathF.Sqrt(pkt.LocalVel.X * pkt.LocalVel.X + pkt.LocalVel.Z * pkt.LocalVel.Z);
-                            local.DriveDriftSnapTimer = MatchRules.IsWheeledHandbrakeDrifting(
-                                local.Grid.Spec,
-                                local.BrakeCmd,
-                                horizSpd,
-                                fwdSpd,
-                                local.DriveGearSign,
-                                local.ThrottleCmd,
-                                local.SteerCmd,
-                                groundedCorners: 1,
-                                scrambleActive: pkt.LocalIsScrambling)
-                                ? 0.28f
-                                : 0f;
-                        }
-                        else if (local.ThrottleCmd < -0.10f)
-                        {
-                            local.DriveDriftSnapTimer = 0f;
-                        }
-                        else
-                        {
-                            local.DriveDriftSnapTimer = MathF.Max(0f, preSnapshotDriftSnapTimer - unpredictedServerTicks * ArenaSession.FixedDt);
-                        }
-                    }
-                    else
-                    {
-                        local.DriveDriftSnapTimer = 0f;
-                    }
+                    float baseDriftSnap = removeCount > 0 ? preSnapshotDriftSnapTimer : _lastCorePvsDriftSnapTimer;
+                    _lastCorePvsDriftSnapTimer = AdvanceCorePvsDriftSnapTimer(local, pkt, baseDriftSnap, unpredictedServerTicks);
+                    local.DriveDriftSnapTimer = _lastCorePvsDriftSnapTimer;
                 }
 
                 if (replayBaseWalker is { } baseCp &&
@@ -2234,6 +2214,7 @@ namespace RustToDust.Net
                 {
                     for (int i = 0; i < _unackedInputs.Count; i++)
                     {
+                        _unackedInputs[i] = _unackedInputs[i] with { PreDriveDriftSnapTimer = local.DriveDriftSnapTimer };
                         StepLocalPredictionTick(_unackedInputs[i].Input, updatePreviousPose: false);
                     }
                 }
@@ -2746,6 +2727,8 @@ namespace RustToDust.Net
                                 if (chassisSwapped)
                                 {
                                     _pendingChassisSwapSnap = true;
+                                    _lastCorePvsDriftSnapTimer = 0f;
+                                    _lastAckedInput = default;
                                     _predErrorPos = Vector3.Zero;
                                     _predErrorRot = Quaternion.Identity;
                                     if (l.IsGroundedActive)
@@ -3006,6 +2989,8 @@ namespace RustToDust.Net
                     if (!string.Equals(prevChassisId, c.Grid.Spec.Id, StringComparison.Ordinal))
                     {
                         _pendingChassisSwapSnap = true;
+                        _lastCorePvsDriftSnapTimer = 0f;
+                        _lastAckedInput = default;
                         _predErrorPos = Vector3.Zero;
                         _predErrorRot = Quaternion.Identity;
                     }
@@ -3627,6 +3612,53 @@ namespace RustToDust.Net
                 if (_viewState.Contenders[i].IsHuman) humans++;
             }
             return Math.Max(1, humans);
+        }
+
+        private float AdvanceCorePvsDriftSnapTimer(
+            ContenderState local,
+            DecodedCorePvsSnapshot pkt,
+            float baseTimer,
+            int unpredictedServerTicks)
+        {
+            if (!local.IsGroundedActive ||
+                local.Grid.Spec.Mobility != MobilityKind.Wheeled ||
+                pkt.LocalIsScrambling ||
+                pkt.LocalDriveGearState == 3)
+            {
+                return 0f;
+            }
+            if (unpredictedServerTicks <= 0)
+            {
+                return baseTimer;
+            }
+            if (_lastAckedInput.Brake)
+            {
+                Quaternion qSnap = NormalizeQuat(pkt.LocalRot);
+                Vector3 fwdSnap = Vector3.Transform(Vector3.UnitZ, qSnap);
+                Vector3 horizFwd = new(fwdSnap.X, 0f, fwdSnap.Z);
+                Vector3 effFwd = horizFwd.LengthSquared() > 1e-4f ? Vector3.Normalize(horizFwd) : Vector3.UnitZ;
+                float fwdSpd = Vector3.Dot(pkt.LocalVel, effFwd);
+                float horizSpd = MathF.Sqrt(pkt.LocalVel.X * pkt.LocalVel.X + pkt.LocalVel.Z * pkt.LocalVel.Z);
+                return MatchRules.IsWheeledHandbrakeDrifting(
+                    local.Grid.Spec,
+                    _lastAckedInput.Brake,
+                    horizSpd,
+                    fwdSpd,
+                    local.DriveGearSign,
+                    _lastAckedInput.Throttle,
+                    _lastAckedInput.Steer,
+                    groundedCorners: 1,
+                    scrambleActive: pkt.LocalIsScrambling)
+                    ? 0.28f
+                    : 0f;
+            }
+            if (_lastAckedInput.Throttle < -0.10f)
+            {
+                return 0f;
+            }
+            return baseTimer > 0f
+                ? MathF.Max(0f, baseTimer - unpredictedServerTicks * ArenaSession.FixedDt)
+                : 0f;
         }
 
         private void ApplyReplicatedTargetLockFromCorePvs(ContenderState local, DecodedCorePvsSnapshot pkt)

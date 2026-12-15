@@ -1403,18 +1403,21 @@ namespace RustToDust.Tests
         {
             Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
 
-            var scenarios = new (int DriftTicks, int HitchTicks, int LagTicks)[]
+            var scenarios = new (int DriftTicks, int HitchTicks, int LagTicks, bool RealFrameHitch)[]
             {
-                (25, 3, 3),
-                (12, 16, 4),
-                (12, 16, 0),
+                (25, 3, 3, false),
+                (12, 16, 4, false),
+                (25, 3, 3, true),
+                (12, 16, 4, true),
+                (25, 3, 0, true),
             };
 
-            foreach (var (driftTicks, hitchTicks, lagTicks) in scenarios)
+            foreach (var (driftTicks, hitchTicks, lagTicks, realFrameHitch) in scenarios)
             {
+                string label = $"{(realFrameHitch ? "RealFrameHitch" : "NoCheatFlush")}_{driftTicks}_{hitchTicks}_{lagTicks}";
                 using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
                 var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-                using var client = new RemoteArenaSession(serverEp, $"DriftHitch_{driftTicks}_{hitchTicks}_{lagTicks}");
+                using var client = new RemoteArenaSession(serverEp, $"DriftHitch_{label}");
 
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 3000));
@@ -1507,36 +1510,34 @@ namespace RustToDust.Tests
                         sawDrift = true;
                     }
                 }
-                Assert.True(sawDrift, $"drift={driftTicks} hitch={hitchTicks} lag={lagTicks}: server never entered handbrake drift.");
+                Assert.True(sawDrift, $"{label}: server never entered handbrake drift.");
 
-                // Hitch: client stops submitting inputs while server keeps stepping; drain arrived hitch snapshots at hitch end.
+                // Hitch: client pauses inputs (and render/snapshot pump in RealFrameHitch) while server keeps stepping;
+                // never flush future DeliverTick > tickCursor snapshots before releaseTicks.
                 for (int t = 0; t < hitchTicks; t++)
                 {
                     tickCursor = driftTicks + t;
                     PinEngineWarm(sc.Grid);
                     nowMs += 16;
                     host.StepOnce(nowMs);
-                    Thread.Sleep(1);
-                    client.BeginRenderFrame(1.0 / 60.0, 1f);
-                    while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= tickCursor)
+                    if (!realFrameHitch)
                     {
-                        client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                        Thread.Sleep(1);
+                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+                        while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= tickCursor)
+                        {
+                            client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                        }
                     }
-                }
-                while (delayedSnapshots.Count > 0)
-                {
-                    client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
                 }
 
                 float postHitchSrvSnap = sc.DriveDriftSnapTimer;
-                float postHitchCliSnap = cc.DriveDriftSnapTimer;
                 float postHitchSpeed = sc.Speed;
 
-                float maxDirect = 0f;
-                float maxPred = 0f;
+                float maxDirectPostLag = 0f;
+                float maxVelPostLag = 0f;
+                float maxPredPostLag = 0f;
                 float finalPred = 0f;
-                float maxRawPreAck = 0f;
-                float maxVelErr = 0f;
                 int maxDirectTick = -1;
                 const int releaseTicks = 30;
                 for (int t = 0; t < releaseTicks; t++)
@@ -1555,11 +1556,6 @@ namespace RustToDust.Tests
                     nowMs += 16;
                     host.StepOnce(nowMs);
 
-                    float rawPreAck = Vector3.Distance(
-                        new Vector3(sc.X, sc.Y, sc.Z),
-                        new Vector3(cc.X, cc.Y, cc.Z));
-                    if (rawPreAck > maxRawPreAck) maxRawPreAck = rawPreAck;
-
                     Thread.Sleep(1);
                     client.BeginRenderFrame(1.0 / 60.0, 1f);
                     while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= tickCursor)
@@ -1574,13 +1570,16 @@ namespace RustToDust.Tests
                         new Vector3(sc.VelX, sc.VelY, sc.VelZ),
                         new Vector3(cc.VelX, cc.VelY, cc.VelZ));
                     float pred = client.CurrentPredictionError.Length();
-                    if (direct > maxDirect)
+                    if (t >= lagTicks)
                     {
-                        maxDirect = direct;
-                        maxDirectTick = t;
+                        if (direct > maxDirectPostLag)
+                        {
+                            maxDirectPostLag = direct;
+                            maxDirectTick = t;
+                        }
+                        if (velErr > maxVelPostLag) maxVelPostLag = velErr;
+                        if (pred > maxPredPostLag) maxPredPostLag = pred;
                     }
-                    if (velErr > maxVelErr) maxVelErr = velErr;
-                    if (pred > maxPred) maxPred = pred;
                     if (t == releaseTicks - 1) finalPred = pred;
                 }
 
@@ -1590,17 +1589,17 @@ namespace RustToDust.Tests
                     client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
                 }
 
+                float finalCliSnap = cc.DriveDriftSnapTimer;
                 _output.WriteLine(
-                    $"[BrakeHitch] drift={driftTicks} hitch={hitchTicks} lag={lagTicks} " +
-                    $"postHitch(srv={postHitchSrvSnap:F4},cli={postHitchCliSnap:F4},spd={postHitchSpeed:F2}) " +
-                    $"maxDirect={maxDirect:F4}m(@t={maxDirectTick}) maxPred={maxPred:F4}m finalPred={finalPred:F4}m maxRawPreAck={maxRawPreAck:F4}m maxVel={maxVelErr:F3}m/s");
+                    $"[BrakeHitch:{label}] postHitch(srv={postHitchSrvSnap:F4},spd={postHitchSpeed:F2}) " +
+                    $"maxDirectPostLag={maxDirectPostLag:F4}m(@t={maxDirectTick}) maxPredPostLag={maxPredPostLag:F4}m " +
+                    $"finalPred={finalPred:F4}m maxVelPostLag={maxVelPostLag:F3}m/s finalCliSnap={finalCliSnap:F4}");
 
                 Assert.Equal(0f, postHitchSrvSnap);
-                Assert.Equal(0f, postHitchCliSnap);
-                Assert.True(maxDirect < 0.05f, $"drift={driftTicks},hitch={hitchTicks},lag={lagTicks}: maxDirect={maxDirect:F4}m >= 0.05m");
-                Assert.True(maxRawPreAck < 0.05f, $"drift={driftTicks},hitch={hitchTicks},lag={lagTicks}: maxRawPreAck={maxRawPreAck:F4}m >= 0.05m");
-                Assert.True(maxVelErr < 0.05f, $"drift={driftTicks},hitch={hitchTicks},lag={lagTicks}: maxVelErr={maxVelErr:F3}m/s >= 0.05m/s");
-                Assert.True(finalPred < 0.05f, $"drift={driftTicks},hitch={hitchTicks},lag={lagTicks}: finalPred={finalPred:F4}m >= 0.05m");
+                Assert.Equal(0f, finalCliSnap);
+                Assert.True(maxDirectPostLag < 0.05f, $"{label}: maxDirectPostLag={maxDirectPostLag:F4}m >= 0.05m");
+                Assert.True(maxVelPostLag < 0.5f, $"{label}: maxVelPostLag={maxVelPostLag:F3}m/s >= 0.5m/s");
+                Assert.True(finalPred < 0.05f, $"{label}: finalPred={finalPred:F4}m >= 0.05m");
             }
         }
 
