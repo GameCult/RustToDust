@@ -177,6 +177,8 @@ namespace RustToDust.Tests
                     $"liftoffDelta={maxLiftoffDelta:F4}m tdGroundErr={maxTouchdownGroundErr:F5}m swapOmegaJump={maxOmegaJumpAtSwap:F3} swaps={swapCount}");
 
                 Assert.True(minUpDot >= 0.90f, $"{spec.Id}: unstable tilt minUpDot={minUpDot:F3}");
+                Assert.True(ws.MaxFootSlipM < 0.08f,
+                    $"{spec.Id}: Phase B dune turn/climb foot slip {ws.MaxFootSlipM:F4}m >= 0.08m");
                 Assert.True(swapCount >= 4, $"{spec.Id}: expected >= 4 gait transitions, got {swapCount}");
                 Assert.True(maxLiftoffDelta <= 0.35f * MathF.Max(1f, geomScale),
                     $"{spec.Id}: Bug 1 liftoff teleport detected: liftoffDelta={maxLiftoffDelta:F4}m");
@@ -1340,6 +1342,8 @@ namespace RustToDust.Tests
                             $"{spec.Id} @ {deg}deg: stalled or kicked back (minFwdSpd={minSpeedAfterAccel:F2}m/s)");
                         Assert.True(ratio >= reqRatio,
                             $"{spec.Id} @ {deg}deg: speed {endHorizSpeed:F2}m/s ({ratio * 100f:F1}% of flat {flatSpeed:F2}) < {reqRatio * 100f:F0}%");
+                        Assert.True(ratio <= 1.00f,
+                            $"{spec.Id} @ {deg}deg: uphill speed {endHorizSpeed:F2}m/s ({ratio * 100f:F1}%) exceeded flat speed {flatSpeed:F2}m/s");
                     }
                 }
                 _output.WriteLine(summary);
