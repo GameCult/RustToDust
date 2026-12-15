@@ -352,8 +352,6 @@ namespace RustToDust.Tests
                 (Catalog.Paladin, 0.22f, 0.65f),
                 (Catalog.Ferret,  0.55f, 0.30f),
                 (Catalog.Anvil,   0.22f, 0.70f),
-                (Catalog.Hornet,  0.65f, 0.25f),
-                (Catalog.Condor,  0.40f, 0.42f),
             };
 
             var yawRevSecById = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
@@ -433,6 +431,114 @@ namespace RustToDust.Tests
                     $"{spec.Id}: per-tick angular velocity jump {maxObservedDelta:F3} rad/s > {maxTickDelta:F2} rad/s");
                 Assert.True(yaw90Sec >= minYawRevSec,
                     $"{spec.Id}: yaw reversal time {yaw90Sec:F3}s < {minYawRevSec:F2}s");
+            }
+
+            // VTOLs: A/D Steer=+-1 holds zero yaw under fixed forward AimWorld, while AimWorld +-90 deg reversals obey snap caps and mass ordering.
+            var vtolCases = new (ChassisSpec Spec, float MaxTickDeltaOmega, float MinYawRevSec)[]
+            {
+                (Catalog.Hornet, 0.65f, 0.20f),
+                (Catalog.Condor, 0.40f, 0.30f),
+            };
+            foreach (var (spec, maxTickDelta, minYawRevSec) in vtolCases)
+            {
+                // 1. Verify Steer=+-1 produces zero yaw when AimWorld is fixed forward along hull nose
+                using (var strafeSession = CreateIsolatedSession(spec))
+                {
+                    var cs = strafeSession.State.Contenders[0];
+                    int sLane = strafeSession.GetContenderBody(cs.Id)!.Value.Lane;
+                    for (int t = 0; t < 30; t++)
+                    {
+                        PinEngineWarm(cs.Grid);
+                        float steer = t < 15 ? 1f : -1f;
+                        strafeSession.SetHumanInput(0, new PlayerInput(
+                            Throttle: 0f,
+                            Steer: steer,
+                            AimWorldX: cs.X,
+                            AimWorldZ: cs.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        strafeSession.Step();
+                        Assert.True(MathF.Abs(cs.Yaw) < 0.02f,
+                            $"{spec.Id}: Steer={steer} with fixed forward AimWorld drifted yaw to {cs.Yaw:F4} rad");
+                        Assert.True(MathF.Abs(strafeSession.World.View.AngularVelocityY[sLane]) < 0.03f,
+                            $"{spec.Id}: Steer={steer} with fixed forward AimWorld spun angVelY={strafeSession.World.View.AngularVelocityY[sLane]:F4}");
+                    }
+                }
+
+                // 2. AimWorld +-90 deg yaw reversal inertia and zero single-tick snap
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                float prevOmega = session.World.View.AngularVelocityY[lane];
+                float maxObservedDelta = 0f;
+
+                for (int t = 0; t < 45; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    float aimYaw = c.Yaw - MathF.PI * 0.5f;
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 0f,
+                        Steer: 0f,
+                        AimWorldX: c.X + MathF.Sin(aimYaw) * 100f,
+                        AimWorldZ: c.Z + MathF.Cos(aimYaw) * 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    float curOmega = session.World.View.AngularVelocityY[lane];
+                    float dOmega = MathF.Abs(curOmega - prevOmega);
+                    if (dOmega > maxObservedDelta) maxObservedDelta = dOmega;
+                    prevOmega = curOmega;
+                }
+
+                float spinOmegaStart = prevOmega;
+                Assert.True(spinOmegaStart < -1.0f, $"{spec.Id}: failed to reach negative angular velocity for -90 deg AimWorld ({spinOmegaStart:F2})");
+                float targetRevOmega = 0.90f * MathF.Abs(spinOmegaStart);
+
+                float yaw0Sec = -1f;
+                float yaw90Sec = -1f;
+                float flipTick0Delta = 0f;
+                for (int t = 0; t < 90; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    float aimYaw = c.Yaw + MathF.PI * 0.5f;
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 0f,
+                        Steer: 0f,
+                        AimWorldX: c.X + MathF.Sin(aimYaw) * 100f,
+                        AimWorldZ: c.Z + MathF.Cos(aimYaw) * 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    float curOmega = session.World.View.AngularVelocityY[lane];
+                    float dOmega = MathF.Abs(curOmega - prevOmega);
+                    if (t == 0) flipTick0Delta = dOmega;
+                    if (dOmega > maxObservedDelta) maxObservedDelta = dOmega;
+                    prevOmega = curOmega;
+
+                    if (yaw0Sec < 0f && curOmega >= 0f)
+                    {
+                        yaw0Sec = (t + 1) * ArenaSession.FixedDt;
+                    }
+                    if (yaw90Sec < 0f && curOmega >= targetRevOmega)
+                    {
+                        yaw90Sec = (t + 1) * ArenaSession.FixedDt;
+                    }
+                }
+
+                yawRevSecById[spec.Id] = yaw90Sec;
+                _output.WriteLine(
+                    $"[VTOL AimYaw Inertia] {spec.Id,-10} ({spec.MassKg,4:F0}kg) startOmega={spinOmegaStart:F2} " +
+                    $"yaw0={yaw0Sec:F3}s yaw90={yaw90Sec:F3}s tick0Delta={flipTick0Delta:F3} maxDelta={maxObservedDelta:F3} (cap={maxTickDelta:F2})");
+
+                Assert.True(maxObservedDelta <= maxTickDelta,
+                    $"{spec.Id}: per-tick angular velocity jump {maxObservedDelta:F3} rad/s > {maxTickDelta:F2} rad/s");
+                Assert.True(yaw90Sec >= minYawRevSec,
+                    $"{spec.Id}: AimWorld yaw reversal time {yaw90Sec:F3}s < {minYawRevSec:F2}s");
             }
 
             Assert.True(yawRevSecById["paladin"] > yawRevSecById["spectre"] && yawRevSecById["spectre"] > yawRevSecById["kestrel"],
@@ -2257,10 +2363,31 @@ namespace RustToDust.Tests
                 return -1f;
             }
 
+            float MeasureVtolPartialAimYawT90(ChassisSpec spec)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                const float targetAngle = 0.35f;
+                float threshYaw = 0.90f * targetAngle;
+                for (int t = 0; t < 180; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    float aimX = c.X + MathF.Sin(targetAngle) * 100f;
+                    float aimZ = c.Z + MathF.Cos(targetAngle) * 100f;
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, aimX, aimZ, false, false, false));
+                    session.Step();
+                    if (c.Yaw >= threshYaw)
+                    {
+                        return (t + 1) * ArenaSession.FixedDt;
+                    }
+                }
+                return -1f;
+            }
+
             float ferretT90 = MeasureStationaryPartialSteerT90(Catalog.Ferret);
             float anvilT90 = MeasureStationaryPartialSteerT90(Catalog.Anvil);
-            float hornetT90 = MeasureStationaryPartialSteerT90(Catalog.Hornet);
-            float condorT90 = MeasureStationaryPartialSteerT90(Catalog.Condor);
+            float hornetT90 = MeasureVtolPartialAimYawT90(Catalog.Hornet);
+            float condorT90 = MeasureVtolPartialAimYawT90(Catalog.Condor);
             float jackalT90 = MeasureMovingWheeledPartialSteerT90(Catalog.Jackal);
             float mammothT90 = MeasureMovingWheeledPartialSteerT90(Catalog.Mammoth);
 

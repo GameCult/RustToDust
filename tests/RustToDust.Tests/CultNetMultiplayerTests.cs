@@ -1,5 +1,7 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -1315,6 +1317,249 @@ namespace RustToDust.Tests
             Assert.True(maxTargetAltDelta <= 0.10f, $"TargetHoverAltY prediction delta exceeded 0.10m (got {maxTargetAltDelta:F4}m)");
             Assert.True(maxPosYDelta <= 0.25f, $"World Y prediction delta exceeded 0.25m (got {maxPosYDelta:F4}m)");
             Assert.True(maxPredErr < 4.0f, $"Hard-snap threshold breached (maxPredErr={maxPredErr:F3}m >= 4.0m)");
+        }
+
+        [Fact]
+        public void Vtol_MouseYawAndDiagonalStrafe_NetPredictionParity_Under5cm_AndProtocolV10()
+        {
+            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+
+            static void StepLockstepTick(
+                ServerMatchHost host,
+                RemoteArenaSession client,
+                ref long nowMs,
+                bool hasInput,
+                Func<uint>? getInterceptedCoreSimTick = null)
+            {
+                long nextNowMs = nowMs + 16;
+                if (hasInput)
+                {
+                    uint expectedInputSeq = client.LastSubmittedInputSeq;
+                    int contenderId = client.LocalContenderId;
+                    long inputDeadline = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 100L) / 1000L;
+                    while (!host.PollIncomingAndHasInputSeq(nextNowMs, contenderId, expectedInputSeq) &&
+                           Stopwatch.GetTimestamp() < inputDeadline)
+                    {
+                        Thread.Sleep(1);
+                    }
+                }
+
+                uint prevSnapshotSeq = client.LastSnapshotSeq;
+                nowMs = nextNowMs;
+                host.StepOnce(nowMs);
+
+                if ((host.SimTick & 1u) == 0u)
+                {
+                    uint expectedSimTick = host.SimTick;
+                    long deadlineTicks = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 100L) / 1000L;
+                    while (true)
+                    {
+                        client.PumpNetwork();
+                        bool arrived = getInterceptedCoreSimTick is not null
+                            ? getInterceptedCoreSimTick() >= expectedSimTick
+                            : client.LastSnapshotSeq != prevSnapshotSeq;
+                        if (arrived || Stopwatch.GetTimestamp() >= deadlineTicks)
+                        {
+                            break;
+                        }
+                        Thread.Sleep(1);
+                    }
+                }
+
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+            }
+
+            static void PinEngineWarm(ChassisGrid grid)
+            {
+                for (int i = 0; i < grid.Mounted.Count; i++)
+                {
+                    var mod = grid.Mounted[i];
+                    if (mod.Spec.Kind != HardpointKind.Engine) continue;
+                    var hp = grid.FindHardpoint(mod.HardpointId);
+                    if (hp is null) continue;
+                    float optimal = mod.Spec.OptimalTemp;
+                    for (int dy = 0; dy < hp.Height; dy++)
+                    {
+                        for (int dx = 0; dx < hp.Width; dx++)
+                        {
+                            if (grid.Spec.IsActive(hp.X + dx, hp.Y + dy))
+                            {
+                                grid.Temperature[hp.X + dx, hp.Y + dy] = optimal;
+                            }
+                        }
+                    }
+                }
+            }
+
+            var modes = new[] { "Lockstep_0Queue", "Constant_3TickLag", "Intermittent_DrainMidSnap" };
+            var specs = new[] { Catalog.Hornet, Catalog.Condor };
+
+            foreach (var spec in specs)
+            {
+                foreach (var mode in modes)
+                {
+                    using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
+                    var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+                    using var client = new RemoteArenaSession(ep, host.LocalPeerId, "VtolParityPilot");
+
+                    long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    Assert.True(PumpUntil(host, new[] { client }, () => client.IsJoined && client.LocalContenderId >= 0, ref nowMs, 4000));
+
+                    int slot = client.LocalContenderId;
+                    for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+                    {
+                        if (i == slot) continue;
+                        host.Session.SetHumanSlot(i, isHuman: true);
+                        host.Session.SetHumanInput(i, new PlayerInput(0f, 0f, 0f, 0f, false, false, true));
+                        host.Session.SetContenderPose(i, 520f + i * 16f, 520f, 0f);
+                    }
+
+                    host.Session.SetContenderPose(slot, 0f, -40f, 0f);
+                    host.Session.State.SpawnChassisDrop(0f, -40f, spec);
+                    Assert.True(host.Session.TrySwapNearbyChassis(slot), $"Failed swap to {spec.Id}");
+                    host.Session.SetContenderPose(slot, 0f, -40f, 0f, vtolHoverAgl: 14f);
+                    PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+
+                    var hostContender = host.Session.State.Contenders[slot];
+                    Assert.True(PumpUntil(
+                        host,
+                        new[] { client },
+                        () => string.Equals(client.LocalContender.Grid.Spec.Id, spec.Id, StringComparison.Ordinal) &&
+                              client.LocalContender.IsGroundedActive &&
+                              client.UnackedInputCount == 0 &&
+                              MathF.Abs(client.LocalContender.TargetHoverAltY - hostContender.TargetHoverAltY) < 0.25f,
+                        ref nowMs,
+                        4000));
+
+                    var delayedSnapshots = new Queue<(int DeliverTick, byte[] Payload)>();
+                    var heldMidSnap = new List<byte[]>();
+                    int tickCursor = 0;
+                    uint latestSeenCoreSimTick = 0;
+                    const int totalTicks = 150;
+                    const int drainStart = 70;
+
+                    client.DebugInboundLatestDropFilter = payload =>
+                    {
+                        if (payload.Length == 0 || payload[0] != (byte)LatestPacketKind.CorePvs)
+                        {
+                            return false;
+                        }
+                        if (payload.Length >= 13)
+                        {
+                            uint simTick = BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(9, 4));
+                            if (simTick > latestSeenCoreSimTick) latestSeenCoreSimTick = simTick;
+                        }
+                        if (string.Equals(mode, "Constant_3TickLag", StringComparison.Ordinal))
+                        {
+                            delayedSnapshots.Enqueue((tickCursor + 3, payload));
+                            return true;
+                        }
+                        if (string.Equals(mode, "Intermittent_DrainMidSnap", StringComparison.Ordinal) &&
+                            tickCursor >= drainStart &&
+                            tickCursor < drainStart + 6)
+                        {
+                            heldMidSnap.Add(payload);
+                            return true;
+                        }
+                        return false;
+                    };
+
+                    float maxPredErr = 0f;
+                    float maxPosErrDirect = 0f;
+                    float maxYawErr = 0f;
+
+                    for (int t = 0; t < totalTicks; t++)
+                    {
+                        tickCursor = t;
+                        PinEngineWarm(hostContender.Grid);
+
+                        float sweepAngle = MathF.Sin(t * 0.045f) * 1.15f;
+                        var ccBefore = client.LocalContender;
+                        float aimX = ccBefore.X + MathF.Sin(sweepAngle) * 120f;
+                        float aimZ = ccBefore.Z + MathF.Cos(sweepAngle) * 120f;
+
+                        client.SubmitLocalInput(new PlayerInput(
+                            Throttle: 1f,
+                            Steer: 1f,
+                            AimWorldX: aimX,
+                            AimWorldZ: aimZ,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false), isPhysicsTick: true);
+
+                        StepLockstepTick(host, client, ref nowMs, hasInput: true, () => latestSeenCoreSimTick);
+
+                        if (string.Equals(mode, "Constant_3TickLag", StringComparison.Ordinal))
+                        {
+                            while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= t)
+                            {
+                                client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                            }
+                        }
+                        else if (string.Equals(mode, "Intermittent_DrainMidSnap", StringComparison.Ordinal) &&
+                                 t == drainStart + 6 &&
+                                 heldMidSnap.Count > 0)
+                        {
+                            for (int h = 0; h < heldMidSnap.Count; h++)
+                            {
+                                client.DebugInjectInboundLatestPayload(heldMidSnap[h]);
+                            }
+                            heldMidSnap.Clear();
+                        }
+
+                        if (t >= 10)
+                        {
+                            var cc = client.LocalContender;
+                            float err = client.CurrentPredictionError.Length();
+                            float directErr = Vector3.Distance(
+                                new Vector3(hostContender.X, hostContender.Y, hostContender.Z),
+                                new Vector3(cc.X, cc.Y, cc.Z));
+                            float yawErr = MathF.Abs(MatchRules.NormalizeAngle(cc.Yaw - hostContender.Yaw));
+                            maxPredErr = MathF.Max(maxPredErr, err);
+                            maxPosErrDirect = MathF.Max(maxPosErrDirect, directErr);
+                            maxYawErr = MathF.Max(maxYawErr, yawErr);
+                        }
+                    }
+
+                    client.DebugInboundLatestDropFilter = null;
+                    while (delayedSnapshots.Count > 0)
+                    {
+                        client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                    }
+                    for (int t = 0; t < 15; t++)
+                    {
+                        PinEngineWarm(hostContender.Grid);
+                        var ccBefore = client.LocalContender;
+                        client.SubmitLocalInput(new PlayerInput(
+                            Throttle: 0f,
+                            Steer: 0f,
+                            AimWorldX: ccBefore.X + MathF.Sin(ccBefore.Yaw) * 120f,
+                            AimWorldZ: ccBefore.Z + MathF.Cos(ccBefore.Yaw) * 120f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: true), isPhysicsTick: true);
+                        StepLockstepTick(host, client, ref nowMs, hasInput: true);
+                    }
+
+                    var finalCli = client.LocalContender;
+                    float finalPosErr = Vector3.Distance(
+                        new Vector3(hostContender.X, hostContender.Y, hostContender.Z),
+                        new Vector3(finalCli.X, finalCli.Y, finalCli.Z));
+                    float finalYawErr = MathF.Abs(MatchRules.NormalizeAngle(finalCli.Yaw - hostContender.Yaw));
+                    float displacement = Vector2.Distance(new Vector2(hostContender.X, hostContender.Z), new Vector2(0f, -40f));
+
+                    _output.WriteLine(
+                        $"[VTOL Net Parity] {spec.Id,-7} {mode,-25} disp={displacement:F2}m maxPredErr={maxPredErr:F4}m " +
+                        $"maxDirect={maxPosErrDirect:F4}m maxYawErr={maxYawErr:F4}rad finalPosErr={finalPosErr:F4}m finalYawErr={finalYawErr:F4}rad");
+
+                    Assert.True(displacement > 15f, $"{spec.Id}/{mode}: VTOL did not move meaningfully ({displacement:F2}m)");
+                    Assert.True(maxPredErr < 0.05f, $"{spec.Id}/{mode}: maxPredErr {maxPredErr:F4}m >= 0.05m");
+                    Assert.True(maxPosErrDirect < 0.05f, $"{spec.Id}/{mode}: maxPosErrDirect {maxPosErrDirect:F4}m >= 0.05m");
+                    Assert.True(maxYawErr < 0.02f, $"{spec.Id}/{mode}: maxYawErr {maxYawErr:F4}rad >= 0.02rad");
+                    Assert.True(finalPosErr < 0.05f, $"{spec.Id}/{mode}: finalPosErr {finalPosErr:F4}m >= 0.05m");
+                    Assert.True(finalYawErr < 0.02f, $"{spec.Id}/{mode}: finalYawErr {finalYawErr:F4}rad >= 0.02rad");
+                }
+            }
         }
 
         [Fact]
