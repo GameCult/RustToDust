@@ -350,11 +350,13 @@ void main() {
             }
         } else {
             vec2 scaleToMarch = vec2(marchRes) / vec2(fullRes);
+            vec2 fullUv = (vec2(px) + 0.5) / vec2(fullRes);
             vec2 halfCoord = (vec2(px) + 0.5) * scaleToMarch - 0.5;
-            ivec2 baseHalf = clamp(ivec2(round(halfCoord)), ivec2(0), marchRes - ivec2(1));
+            ivec2 mMax = marchRes - ivec2(1);
+            ivec2 baseHalf = clamp(ivec2(round(halfCoord)), ivec2(0), mMax);
 
-            ivec2 tMin = clamp(baseHalf - ivec2(1), ivec2(0), marchRes - ivec2(1)) / 16;
-            ivec2 tMax = clamp(baseHalf + ivec2(1), ivec2(0), marchRes - ivec2(1)) / 16;
+            ivec2 tMin = clamp(baseHalf - ivec2(1), ivec2(0), mMax) / 16;
+            ivec2 tMax = clamp(baseHalf + ivec2(1), ivec2(0), mMax) / 16;
             uint anyCount;
             if (all(equal(tMin, tMax))) {
                 anyCount = u_tiles.tiles[uint(tMin.y) * tilesX + uint(tMin.x)].count;
@@ -371,43 +373,72 @@ void main() {
                 float vDL = texelFetch(u_depthTex, max(px - ivec2(2, 0), ivec2(0)), 0).r;
                 float vDD = texelFetch(u_depthTex, min(px + ivec2(0, 2), fullRes - ivec2(1)), 0).r;
                 float vDU = texelFetch(u_depthTex, max(px - ivec2(0, 2), ivec2(0)), 0).r;
-                bool volSkySmooth = (centerDepth <= 0.0 && vDR <= 0.0 && vDL <= 0.0 && vDD <= 0.0 && vDU <= 0.0);
-                float volMaxEdge = max(max(abs(vDR - centerDepth), abs(vDL - centerDepth)), max(abs(vDD - centerDepth), abs(vDU - centerDepth))) / max(centerDepth, 0.0025);
-                ivec2 mMax = marchRes - ivec2(1);
-                if (volSkySmooth || (centerDepth > 0.0 && volMaxEdge < 0.015)) {
-                    vol = texelFetch(u_halfVolTex, baseHalf, 0) * 0.25
-                        + (texelFetch(u_halfVolTex, clamp(baseHalf + ivec2(-1, 0), ivec2(0), mMax), 0)
-                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2( 1, 0), ivec2(0), mMax), 0)
-                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2( 0,-1), ivec2(0), mMax), 0)
-                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2( 0, 1), ivec2(0), mMax), 0)) * 0.125
-                        + (texelFetch(u_halfVolTex, clamp(baseHalf + ivec2(-1,-1), ivec2(0), mMax), 0)
-                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2( 1,-1), ivec2(0), mMax), 0)
-                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2(-1, 1), ivec2(0), mMax), 0)
-                         + texelFetch(u_halfVolTex, clamp(baseHalf + ivec2( 1, 1), ivec2(0), mMax), 0)) * 0.0625;
+                float nDR = texelFetch(u_depthTex, min(px + ivec2(1, 0), fullRes - ivec2(1)), 0).r;
+                float nDL = texelFetch(u_depthTex, max(px - ivec2(1, 0), ivec2(0)), 0).r;
+                float nDD = texelFetch(u_depthTex, min(px + ivec2(0, 1), fullRes - ivec2(1)), 0).r;
+                float nDU = texelFetch(u_depthTex, max(px - ivec2(0, 1), ivec2(0)), 0).r;
+                bool volSkySmooth = (centerDepth <= 0.0
+                    && vDR <= 0.0 && vDL <= 0.0 && vDD <= 0.0 && vDU <= 0.0
+                    && nDR <= 0.0 && nDL <= 0.0 && nDD <= 0.0 && nDU <= 0.0);
+                float dFullLin = linearizeReverseZ(centerDepth);
+                float dR = linearizeReverseZ(vDR);
+                float dL = linearizeReverseZ(vDL);
+                float dD = linearizeReverseZ(vDD);
+                float dU = linearizeReverseZ(vDU);
+                float ndR = linearizeReverseZ(nDR);
+                float ndL = linearizeReverseZ(nDL);
+                float ndD = linearizeReverseZ(nDD);
+                float ndU = linearizeReverseZ(nDU);
+                float dMaxDelta = max(
+                    max(max(abs(dR - dFullLin), abs(dL - dFullLin)), max(abs(dD - dFullLin), abs(dU - dFullLin))),
+                    max(max(abs(ndR - dFullLin), abs(ndL - dFullLin)), max(abs(ndD - dFullLin), abs(ndU - dFullLin))));
+                float lapMax = max(
+                    max(abs(0.5 * (dR + dL) - dFullLin), abs(0.5 * (dD + dU) - dFullLin)),
+                    max(abs(0.5 * (ndR + ndL) - dFullLin), abs(0.5 * (ndD + ndU) - dFullLin)));
+                float linEdge = dMaxDelta / max(dFullLin, 0.75);
+                float lapEdge = lapMax / max(dFullLin, 0.75);
+
+                if (volSkySmooth || (centerDepth > 0.0 && (linEdge < 0.08 || lapEdge < 0.020))) {
+                    vol = textureLod(u_halfVolTex, fullUv, 0.0);
                 } else {
-                    float dFullLin = linearizeReverseZ(centerDepth);
                     vec4 accum = vec4(0.0);
                     float wSum = 0.0;
                     float minMarchDepth = 1e9;
+                    float bestDiff = 1e9;
+                    vec4 bestVol = vec4(0.0, 0.0, 0.0, 1.0);
 
                     for (int oy = -1; oy <= 1; ++oy) {
                         for (int ox = -1; ox <= 1; ++ox) {
                             ivec2 sp = clamp(baseHalf + ivec2(ox, oy), ivec2(0), mMax);
-                            ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToMarch - 0.5)), ivec2(0), fullRes - ivec2(1));
-                            float halfD = texelFetch(u_depthTex, fullTap, 0).r;
-                            minMarchDepth = min(minMarchDepth, linearizeReverseZ(halfD));
-                            float dDiff = abs(halfD - centerDepth) / max(centerDepth, 1e-4);
-                            float depthW = exp(-dDiff * 48.0);
-                            float gaussW = (ox == 0 && oy == 0) ? 0.25 : ((abs(ox) + abs(oy) == 1) ? 0.125 : 0.0625);
-                            float w = depthW * gaussW;
-                            accum += texelFetch(u_halfVolTex, sp, 0) * w;
+                            // Match volumetric_raymarch.glsl dMax over the full-res block mapped to half-res texel sp
+                            ivec2 b0 = clamp(ivec2(floor(vec2(sp) / scaleToMarch)), ivec2(0), fullRes - ivec2(1));
+                            ivec2 b1 = clamp(ivec2(ceil(vec2(sp + ivec2(1)) / scaleToMarch)) - ivec2(1), b0, fullRes - ivec2(1));
+                            float spMaxLin = 0.0;
+                            for (int sy = b0.y; sy <= b1.y; ++sy) {
+                                for (int sx = b0.x; sx <= b1.x; ++sx) {
+                                    spMaxLin = max(spMaxLin, linearizeReverseZ(texelFetch(u_depthTex, ivec2(sx, sy), 0).r));
+                                }
+                            }
+                            minMarchDepth = min(minMarchDepth, spMaxLin);
+                            float absDiff = abs(spMaxLin - dFullLin);
+                            float dRel = absDiff / max(0.35, dFullLin * 0.045);
+                            float depthW = exp(-dRel * dRel * 5.0);
+                            vec2 subOff = vec2(sp) - halfCoord;
+                            float spatialW = exp(-1.6 * dot(subOff, subOff));
+                            float w = depthW * spatialW;
+                            vec4 tapVol = texelFetch(u_halfVolTex, sp, 0);
+                            if (absDiff < bestDiff) {
+                                bestDiff = absDiff;
+                                bestVol = tapVol;
+                            }
+                            accum += tapVol * w;
                             wSum += w;
                         }
                     }
 
-                    // Thin foreground occluder strictly in front of all 3x3 taps: preserve crisp edge
+                    // Thin foreground occluder strictly in front of all 3x3 behind-object taps: preserve clean edge
                     if (!(wSum < 1e-3 && dFullLin < minMarchDepth * 0.92)) {
-                        vol = (wSum > 1e-5) ? (accum / wSum) : texelFetch(u_halfVolTex, baseHalf, 0);
+                        vol = (wSum > 1e-5) ? (accum / wSum) : bestVol;
                     }
                 }
             }

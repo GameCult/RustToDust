@@ -698,6 +698,91 @@ public partial class Main : Node3D
         {
             var inner = local.Inner;
             var p = inner.State.Contenders[0];
+            bool perfRockets = System.Environment.GetEnvironmentVariable("RTD_PERF_ROCKETS") == "1";
+            if (perfRockets)
+            {
+                var rocketSpec = ProceduralWeaponGenerator.Generate(
+                    new ProceduralWeaponKey(42, (byte)ManufacturerId.KorrathiIronworks, (byte)WeaponArchetypeKind.DumbRocketPod, 2, 1)).Module;
+                static void MountAllRockets(ContenderState cs, ModuleSpec rSpec)
+                {
+                    for (int m = cs.Grid.Mounted.Count - 1; m >= 0; m--)
+                    {
+                        if (cs.Grid.Mounted[m].Spec.Kind == HardpointKind.Weapon)
+                        {
+                            cs.Grid.TryJettisonMounted(cs.Grid.Mounted[m].HardpointId, out _);
+                        }
+                    }
+                    foreach (var hp in cs.Grid.Spec.Hardpoints)
+                    {
+                        if (hp.Kind == HardpointKind.Weapon)
+                        {
+                            cs.Grid.TryMount(rSpec, hp.Id);
+                        }
+                    }
+                    WeaponGroupRules.GenerateWeaponGroups(cs.Grid);
+                }
+
+                p.Grid.SwapChassis(Catalog.Paladin);
+                p.Grid.TryMount(Catalog.NobleCore, "hp.engine.chest");
+                p.Grid.TryMount(Catalog.GoldRadiator, "hp.radiator.back_l");
+                p.Grid.TryMount(Catalog.GoldRadiator, "hp.radiator.back_r");
+                p.Grid.TryMount(Catalog.GildedPlate, "hp.armor.torso");
+                p.Grid.TryMount(Catalog.GildedPlate, "hp.armor.legs");
+                MountAllRockets(p, rocketSpec);
+
+                if (_mapKind == ArenaMapKind.Desert)
+                {
+                    var terrain = inner.State.Terrain;
+                    float bestScore = float.MaxValue;
+                    float bestX = p.X, bestZ = p.Z, bestYaw = p.Yaw;
+                    for (int gx = -240; gx <= 240; gx += 60)
+                    {
+                        for (int gz = -240; gz <= 240; gz += 60)
+                        {
+                            float h0 = terrain.SampleHeight(gx, gz);
+                            for (int a = 0; a < 8; a++)
+                            {
+                                float yaw = a * (MathF.PI * 0.25f);
+                                float fx = MathF.Sin(yaw), fz = MathF.Cos(yaw);
+                                float rx = -fz, rz = fx;
+                                float minH = h0, maxH = h0, maxSpike = 0f;
+                                for (float d = 10f; d <= 155f; d += 15f)
+                                {
+                                    for (float lat = -28f; lat <= 28f; lat += 28f)
+                                    {
+                                        float h = terrain.SampleHeight(gx + fx * d + rx * lat, gz + fz * d + rz * lat);
+                                        if (h < minH) minH = h;
+                                        if (h > maxH) maxH = h;
+                                        float spike = h - h0;
+                                        if (spike > maxSpike) maxSpike = spike;
+                                    }
+                                }
+                                // Reject immediate cliff walls on right/left OTS shoulder
+                                float nearSideSpike = MathF.Max(
+                                    terrain.SampleHeight(gx + rx * 12f + fx * 10f, gz + rz * 12f + fz * 10f) - h0,
+                                    terrain.SampleHeight(gx - rx * 12f + fx * 10f, gz - rz * 12f + fz * 10f) - h0);
+                                float score = MathF.Max(0f, maxSpike - 2.5f) * 20f
+                                    + MathF.Max(0f, nearSideSpike - 1.5f) * 30f
+                                    + (maxH - minH);
+                                if (score < bestScore)
+                                {
+                                    bestScore = score;
+                                    bestX = gx; bestZ = gz; bestYaw = yaw;
+                                }
+                            }
+                        }
+                    }
+                    inner.SetContenderPose(p.Id, bestX, bestZ, bestYaw);
+                    _cameraYaw = p.Yaw;
+                    _cameraPitch = Mathf.DegToRad(8f);
+                    _camRigState.Reset(_cameraPitch, initialPodBlend: 0f);
+                }
+
+                for (int i = 1; i <= 4 && i < inner.State.Contenders.Count; i++)
+                {
+                    MountAllRockets(inner.State.Contenders[i], rocketSpec);
+                }
+            }
             float fwdX = MathF.Sin(p.Yaw);
             float fwdZ = MathF.Cos(p.Yaw);
             float rightX = -fwdZ;
@@ -705,8 +790,10 @@ public partial class Main : Node3D
 
             for (int i = 1; i <= 8 && i < inner.State.Contenders.Count; i++)
             {
-                float dist = 65f + (i % 4) * 11f;
-                float lat = (i - 4.5f) * 11f;
+                float dist = (perfRockets ? 92f : 65f) + (i % 4) * (perfRockets ? 18f : 11f);
+                float lat = perfRockets
+                    ? (i == 1 ? 0f : (i - 4.5f) * 7.5f)
+                    : (i - 4.5f) * 11f;
                 float tx = p.X + fwdX * dist + rightX * lat;
                 float tz = p.Z + fwdZ * dist + rightZ * lat;
                 inner.SetContenderPose(inner.State.Contenders[i].Id, tx, tz, p.Yaw + MathF.PI);
@@ -724,14 +811,18 @@ public partial class Main : Node3D
             }
 
             var aimTarget = inner.State.Contenders[1];
+            float aimY = perfRockets
+                ? inner.State.Terrain.SampleHeight(aimTarget.X, aimTarget.Z) + 2.6f
+                : float.NaN;
             _scriptedInput = new PlayerInput(
-                Throttle: 0.4f,
+                Throttle: perfRockets ? 0f : 0.4f,
                 Steer: 0f,
                 AimWorldX: aimTarget.X,
                 AimWorldZ: aimTarget.Z,
                 Fire: true,
                 InteractPickup: false,
-                Brake: false);
+                Brake: false,
+                AimWorldY: aimY);
 
             _arena.Sync(session, _elapsedSeconds, 0f, 1f);
             UpdateCamera(1f, 1f);

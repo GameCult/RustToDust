@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Godot;
 using RustToDust.Core;
@@ -49,9 +50,12 @@ public sealed class VolumetricEmitterPool
     private struct EmitterSlot
     {
         public bool Active;
+        public bool IsPinnedHead;
+        public uint Generation;
         public uint Type;
         public int Priority;
         public byte Seed;
+        public byte RibbonId;
         public Vector3 StartPos;
         public Vector3 EndPos;
         public Vector3 VelStart;
@@ -71,7 +75,19 @@ public sealed class VolumetricEmitterPool
         public Color Tint0;
         public Color Tint1;
         public float Age;
+        public float AgeA;
+        public float AgeB;
         public float Lifetime;
+    }
+
+    private struct PinnedRibbonState
+    {
+        public byte RibbonId;
+        public byte Seed;
+        public int HeadSlot;
+        public uint HeadGen;
+        public Vector3 AnchorDir;
+        public float LastTouchElapsed;
     }
 
     private struct ImpulseSlot
@@ -96,6 +112,8 @@ public sealed class VolumetricEmitterPool
     private readonly EmitterSlot[] _emitters = new EmitterSlot[MaxEmitters];
     private readonly ImpulseSlot[] _impulses = new ImpulseSlot[MaxFlowImpulses];
     private readonly VortexBrushPool _vortices = new();
+    private readonly Dictionary<ulong, PinnedRibbonState> _ribbons = new(32);
+    private readonly List<ulong> _staleRibbonKeys = new(16);
 
     private readonly object _sync = new();
     private readonly byte[] _emitterBytes = new byte[MaxEmitters * EmitterStrideBytes];
@@ -107,6 +125,8 @@ public sealed class VolumetricEmitterPool
     private bool _simulationPaused;
     private uint _rng = 0x51F29D4Bu;
     private byte _seedSeq;
+    private byte _ribbonIdSeq;
+    private uint _slotGenSeq = 1u;
 
     public int ActiveEmitterCount { get; private set; }
     public int ActiveImpulseCount { get; private set; }
@@ -118,6 +138,9 @@ public sealed class VolumetricEmitterPool
         Array.Clear(_emitters, 0, _emitters.Length);
         Array.Clear(_impulses, 0, _impulses.Length);
         _vortices.ClearAll();
+        _ribbons.Clear();
+        _staleRibbonKeys.Clear();
+        _slotGenSeq++;
         ActiveEmitterCount = 0;
         ActiveImpulseCount = 0;
         lock (_sync)
@@ -134,6 +157,24 @@ public sealed class VolumetricEmitterPool
         float stepDt = float.IsFinite(dt) && dt > 0f ? Math.Clamp(dt, 0f, 0.05f) : 0f;
         _elapsedTime += stepDt;
 
+        // Auto-retire any pinned ribbon head whose source stopped touching it (despawned/detonated without explicit retire)
+        if (_ribbons.Count > 0 && stepDt > 0f)
+        {
+            _staleRibbonKeys.Clear();
+            float staleCutoff = MathF.Max(0.12f, stepDt * 3.5f);
+            foreach (var kvp in _ribbons)
+            {
+                if ((_elapsedTime - kvp.Value.LastTouchElapsed) > staleCutoff)
+                {
+                    _staleRibbonKeys.Add(kvp.Key);
+                }
+            }
+            for (int i = 0; i < _staleRibbonKeys.Count; i++)
+            {
+                RetireRibbonByKey(_staleRibbonKeys[i]);
+            }
+        }
+
         Span<int> order = stackalloc int[MaxEmitters];
         int emCount = 0;
         for (int i = 0; i < MaxEmitters; i++)
@@ -145,10 +186,17 @@ public sealed class VolumetricEmitterPool
             }
             if (stepDt > 0f)
             {
-                s.Age += stepDt;
-                if (s.Age >= s.Lifetime)
+                s.AgeB += stepDt;
+                if (!s.IsPinnedHead)
+                {
+                    s.AgeA += stepDt;
+                }
+                s.Age = s.AgeA;
+                if (s.AgeA >= s.Lifetime)
                 {
                     s.Active = false;
+                    s.IsPinnedHead = false;
+                    s.Generation = ++_slotGenSeq;
                     continue;
                 }
                 if (s.Drag > 0f)
@@ -159,18 +207,19 @@ public sealed class VolumetricEmitterPool
                 }
                 s.VelStart.Y += s.Buoyancy * stepDt;
                 s.VelEnd.Y += s.Buoyancy * stepDt;
-                s.StartPos += s.VelStart * stepDt;
+                if (!s.IsPinnedHead)
+                {
+                    s.StartPos += s.VelStart * stepDt;
+                }
                 s.EndPos += s.VelEnd * stepDt;
             }
 
-            float t = Math.Clamp(s.Age / MathF.Max(0.01f, s.Lifetime), 0f, 1f);
-            float density = Mathf.Lerp(s.Density0, s.Density1, t);
-            // Smooth fade-out tail in last 25% of lifetime
-            if (t > 0.75f)
-            {
-                density *= 1f - (t - 0.75f) / 0.25f;
-            }
-            if (density <= 0.002f)
+            float life = MathF.Max(0.01f, s.Lifetime);
+            float tA = Math.Clamp(s.AgeA / life, 0f, 1f);
+            float tB = Math.Clamp(s.AgeB / life, 0f, 1f);
+            float densA = EvalSegmentDensity(in s, tA);
+            float densB = s.RibbonId != 0 ? EvalSegmentDensity(in s, tB) : densA;
+            if (MathF.Max(densA, densB) <= 0.002f)
             {
                 continue;
             }
@@ -198,21 +247,29 @@ public sealed class VolumetricEmitterPool
         {
             ref readonly EmitterSlot s = ref _emitters[order[k]];
 
-            float t = Math.Clamp(s.Age / MathF.Max(0.01f, s.Lifetime), 0f, 1f);
-            float density = Mathf.Lerp(s.Density0, s.Density1, t);
-            if (t > 0.75f)
-            {
-                density *= 1f - (t - 0.75f) / 0.25f;
-            }
+            float life = MathF.Max(0.01f, s.Lifetime);
+            float tA = Math.Clamp(s.AgeA / life, 0f, 1f);
+            float tB = Math.Clamp(s.AgeB / life, 0f, 1f);
+            float densA = EvalSegmentDensity(in s, tA);
+            float densB = s.RibbonId != 0 ? EvalSegmentDensity(in s, tB) : densA;
 
-            float rA = MathF.Max(0.25f, Mathf.Lerp(s.RadiusA0, s.RadiusA1, t));
-            float rB = MathF.Max(0.25f, Mathf.Lerp(s.RadiusB0, s.RadiusB1, t));
-            float tempT = MathF.Pow(t, 1.45f);
-            float temp = MathF.Max(0f, Mathf.Lerp(s.Temp0, s.Temp1, tempT));
-            Color tint = s.Tint0.Lerp(s.Tint1, t);
+            float rA = MathF.Max(0.25f, Mathf.Lerp(s.RadiusA0, s.RadiusA1, tA));
+            float rB = MathF.Max(0.25f, Mathf.Lerp(s.RadiusB0, s.RadiusB1, tB));
+            float tempA = MathF.Max(0f, Mathf.Lerp(s.Temp0, s.Temp1, MathF.Pow(tA, 1.45f)));
+            float tempB = s.RibbonId != 0 ? MathF.Max(0f, Mathf.Lerp(s.Temp0, s.Temp1, MathF.Pow(tB, 1.45f))) : tempA;
+            Color tint = s.Tint0.Lerp(s.Tint1, 0.5f * (tA + tB));
 
-            uint ageByte = (uint)Math.Clamp((int)(t * 255f), 0, 255);
-            uint packedFlags = (s.Type & 0xFu) | (ageByte << 4) | ((uint)s.Seed << 12);
+            uint ageByte = (uint)Math.Clamp((int)(tA * 255f), 0, 255);
+            uint packedFlags = (s.Type & 0xFu)
+                             | (ageByte << 4)
+                             | ((uint)s.Seed << 12)
+                             | (((uint)s.RibbonId & 0x3Fu) << 20);
+
+            float flowOrEndDt = s.RibbonId != 0
+                ? BitConverter.UInt32BitsToSingle(
+                    (uint)BitConverter.HalfToUInt16Bits((Half)Math.Clamp(densB, 0f, 16f)) |
+                    ((uint)BitConverter.HalfToUInt16Bits((Half)Math.Clamp(tempB, 0f, 16f)) << 16))
+                : s.FlowSpeed;
 
             gpuEmitters[k] = new GpuVolumetricEmitter
             {
@@ -223,10 +280,10 @@ public sealed class VolumetricEmitterPool
                 Bx = s.EndPos.X,
                 By = s.EndPos.Y,
                 Bz = s.EndPos.Z,
-                Temp = temp,
-                DensityMult = density,
+                Temp = tempA,
+                DensityMult = densA,
                 RadiusB = rB,
-                FlowSpeed = s.FlowSpeed,
+                FlowSpeed = flowOrEndDt,
                 PackedFlags = BitConverter.UInt32BitsToSingle(packedFlags),
                 R = MathF.Max(0f, tint.R),
                 G = MathF.Max(0f, tint.G),
@@ -420,9 +477,12 @@ public sealed class VolumetricEmitterPool
         _emitters[slot] = new EmitterSlot
         {
             Active = true,
+            IsPinnedHead = false,
+            Generation = ++_slotGenSeq,
             Type = type,
             Priority = priority,
             Seed = _seedSeq++,
+            RibbonId = 0,
             StartPos = startPos,
             EndPos = endPos,
             VelStart = velStart,
@@ -442,9 +502,203 @@ public sealed class VolumetricEmitterPool
             Tint0 = tint0,
             Tint1 = tint1,
             Age = 0f,
+            AgeA = 0f,
+            AgeB = 0f,
             Lifetime = MathF.Max(0.05f, lifetime)
         };
         ActiveEmitterCount = CountActiveEmitters();
+    }
+
+    private static float EvalSegmentDensity(in EmitterSlot s, float t)
+    {
+        float density = Mathf.Lerp(s.Density0, s.Density1, t);
+        if (t > 0.75f)
+        {
+            density *= 1f - (t - 0.75f) / 0.25f;
+        }
+        return density;
+    }
+
+    private void AdvancePinnedRibbon(
+        ulong ribbonKey,
+        uint type,
+        Vector3 liveHeadPos,
+        Vector3 travelVel,
+        Vector3 driftVel,
+        float radius0,
+        float radius1,
+        float density0,
+        float density1,
+        float temp0,
+        float temp1,
+        Color tint0,
+        Color tint1,
+        float lifetime,
+        float softness,
+        float drag,
+        float buoyancy,
+        float splitLen,
+        float maxHeadAge,
+        float maxCosTurn,
+        int headPriority,
+        int tailPriority)
+    {
+        float spdSq = travelVel.LengthSquared();
+        Vector3 fwdDir = spdSq > 1e-4f ? travelVel / MathF.Sqrt(spdSq) : Vector3.Down;
+        float safeLife = MathF.Max(0.05f, lifetime);
+
+        if (_ribbons.TryGetValue(ribbonKey, out PinnedRibbonState state))
+        {
+            int idx = state.HeadSlot;
+            if (idx >= 0 && idx < MaxEmitters &&
+                _emitters[idx].Active &&
+                _emitters[idx].Generation == state.HeadGen &&
+                _emitters[idx].RibbonId == state.RibbonId)
+            {
+                ref EmitterSlot head = ref _emitters[idx];
+                // Pin leading endpoint directly to the live entity every frame
+                head.StartPos = liveHeadPos;
+                head.AgeA = 0f;
+                head.Age = 0f;
+                head.VelStart = driftVel;
+                head.Priority = headPriority;
+                head.Temp0 = temp0;
+                head.Temp1 = temp1;
+                head.Density0 = density0;
+                head.Density1 = density1;
+                head.Tint0 = tint0;
+                head.Tint1 = tint1;
+
+                Vector3 span = liveHeadPos - head.EndPos;
+                float spanLen = span.Length();
+                bool hitLen = spanLen >= splitLen;
+                bool hitAge = head.AgeB >= maxHeadAge;
+                bool hitTurn = spanLen > 2.2f && (span / spanLen).Dot(state.AnchorDir) < maxCosTurn;
+
+                if (hitLen || hitAge || hitTurn)
+                {
+                    // Freeze previous head as tail segment (StartPos == liveHeadPos, AgeA == 0, VelStart == driftVel)
+                    head.IsPinnedHead = false;
+                    head.Priority = tailPriority;
+
+                    int newSlot = FindOrEvictEmitterSlot(headPriority);
+                    if (newSlot >= 0)
+                    {
+                        uint newGen = ++_slotGenSeq;
+                        _emitters[newSlot] = new EmitterSlot
+                        {
+                            Active = true,
+                            IsPinnedHead = true,
+                            Generation = newGen,
+                            Type = type,
+                            Priority = headPriority,
+                            Seed = state.Seed,
+                            RibbonId = state.RibbonId,
+                            StartPos = liveHeadPos,
+                            EndPos = liveHeadPos,
+                            VelStart = driftVel,
+                            VelEnd = driftVel,
+                            Drag = drag,
+                            Buoyancy = buoyancy,
+                            RadiusA0 = radius0,
+                            RadiusA1 = radius1,
+                            RadiusB0 = radius0,
+                            RadiusB1 = radius1,
+                            Density0 = density0,
+                            Density1 = density1,
+                            Temp0 = temp0,
+                            Temp1 = temp1,
+                            FlowSpeed = 0f,
+                            Softness = softness,
+                            Tint0 = tint0,
+                            Tint1 = tint1,
+                            Age = 0f,
+                            AgeA = 0f,
+                            AgeB = 0f,
+                            Lifetime = safeLife
+                        };
+                        state.HeadSlot = newSlot;
+                        state.HeadGen = newGen;
+                        state.AnchorDir = fwdDir;
+                    }
+                }
+                state.LastTouchElapsed = _elapsedTime;
+                _ribbons[ribbonKey] = state;
+                ActiveEmitterCount = CountActiveEmitters();
+                return;
+            }
+        }
+
+        // First-frame or post-eviction initialization: open active pinned head segment
+        int slot = FindOrEvictEmitterSlot(headPriority);
+        if (slot < 0)
+        {
+            return;
+        }
+        byte ribbonId = (byte)((_ribbonIdSeq % 63) + 1);
+        _ribbonIdSeq = ribbonId;
+        byte seed = _seedSeq++;
+        uint gen = ++_slotGenSeq;
+        Vector3 initTail = liveHeadPos - fwdDir * 0.40f;
+
+        _emitters[slot] = new EmitterSlot
+        {
+            Active = true,
+            IsPinnedHead = true,
+            Generation = gen,
+            Type = type,
+            Priority = headPriority,
+            Seed = seed,
+            RibbonId = ribbonId,
+            StartPos = liveHeadPos,
+            EndPos = initTail,
+            VelStart = driftVel,
+            VelEnd = driftVel,
+            Drag = drag,
+            Buoyancy = buoyancy,
+            RadiusA0 = radius0,
+            RadiusA1 = radius1,
+            RadiusB0 = radius0,
+            RadiusB1 = radius1,
+            Density0 = density0,
+            Density1 = density1,
+            Temp0 = temp0,
+            Temp1 = temp1,
+            FlowSpeed = 0f,
+            Softness = softness,
+            Tint0 = tint0,
+            Tint1 = tint1,
+            Age = 0f,
+            AgeA = 0f,
+            AgeB = 0f,
+            Lifetime = safeLife
+        };
+        _ribbons[ribbonKey] = new PinnedRibbonState
+        {
+            RibbonId = ribbonId,
+            Seed = seed,
+            HeadSlot = slot,
+            HeadGen = gen,
+            AnchorDir = fwdDir,
+            LastTouchElapsed = _elapsedTime
+        };
+        ActiveEmitterCount = CountActiveEmitters();
+    }
+
+    private void RetireRibbonByKey(ulong ribbonKey)
+    {
+        if (!_ribbons.TryGetValue(ribbonKey, out PinnedRibbonState state))
+        {
+            return;
+        }
+        int idx = state.HeadSlot;
+        if (idx >= 0 && idx < MaxEmitters &&
+            _emitters[idx].Active &&
+            _emitters[idx].Generation == state.HeadGen)
+        {
+            _emitters[idx].IsPinnedHead = false;
+        }
+        _ribbons.Remove(ribbonKey);
     }
 
     public void SpawnFlowImpulse(
@@ -674,12 +928,12 @@ public sealed class VolumetricEmitterPool
 
         SpawnEmitter(
             EmitterSmoke,
-            startPos: start + dir * 0.2f,
+            startPos: start - dir * 0.25f,
             endPos: start + dir * (2.6f * scale),
             velStart: dir * 2.8f + Vector3.Up * 0.8f,
             velEnd: dir * 4.2f + Vector3.Up * 1.4f,
-            radiusA0: 0.48f * scale,
-            radiusA1: 1.55f * scale,
+            radiusA0: 0.78f * scale,
+            radiusA1: 1.75f * scale,
             radiusB0: 0.75f * scale,
             radiusB1: 2.15f * scale,
             density0: 1.35f,
@@ -793,12 +1047,56 @@ public sealed class VolumetricEmitterPool
             priority: 9);
     }
 
+    public void UpdateOrdnanceRibbon(int ordnanceId, Vector3 pos, Vector3 vel, Color accentCol, bool isRocket)
+    {
+        Vector3 back = vel.LengthSquared() > 1f ? -vel.Normalized() : Vector3.Up;
+        Vector3 drift = back * 1.4f + Vector3.Up * 0.55f;
+        AdvancePinnedRibbon(
+            ribbonKey: (2UL << 32) | (uint)ordnanceId,
+            type: isRocket ? EmitterFireball : EmitterSmoke,
+            liveHeadPos: pos,
+            travelVel: vel,
+            driftVel: drift,
+            radius0: isRocket ? 0.68f : 0.45f,
+            radius1: isRocket ? 2.10f : 1.25f,
+            density0: isRocket ? 1.10f : 0.65f,
+            density1: 0.05f,
+            temp0: isRocket ? 0.88f : 0.10f,
+            temp1: 0f,
+            tint0: isRocket ? new Color(0.64f, 0.58f, 0.52f) : accentCol * 0.65f,
+            tint1: new Color(0.32f, 0.30f, 0.28f),
+            lifetime: isRocket ? 1.25f : 0.55f,
+            softness: 0.48f,
+            drag: 1.6f,
+            buoyancy: 0.45f,
+            splitLen: isRocket ? 15.0f : 10.0f,
+            maxHeadAge: 0.16f,
+            maxCosTurn: 0.985f,
+            headPriority: isRocket ? 6 : 5,
+            tailPriority: 4);
+
+        if (isRocket &&
+            ActiveVortexCount < 42 &&
+            !_vortices.HasRecentTubeNear(new System.Numerics.Vector3(pos.X, pos.Y, pos.Z), maxDistance: 4.5f, maxAgeSec: 0.10f))
+        {
+            Vector3 segEnd = pos + back * 4.5f;
+            SpawnVortexTube(
+                posA: pos,
+                posB: segEnd,
+                gamma: 14f,
+                coreEpsilon: 0.75f,
+                axialVel: -6.0f,
+                decayRate: 0.40f,
+                lifetime: 1.15f,
+                priority: 4);
+        }
+    }
+
+    public void RetireOrdnanceRibbon(int ordnanceId) =>
+        RetireRibbonByKey((2UL << 32) | (uint)ordnanceId);
+
     public void EmitOrdnanceTrailCapsule(Vector3 tailPos, Vector3 pos, Vector3 vel, Color accentCol, bool isRocket)
     {
-        if (ActiveEmitterCount >= 112)
-        {
-            return;
-        }
         Vector3 back = vel.LengthSquared() > 1f ? -vel.Normalized() : Vector3.Up;
         Vector3 segStart = pos;
         Vector3 segEnd = pos.DistanceSquaredTo(tailPos) > 0.25f ? tailPos : pos + back * 2.2f;
@@ -886,14 +1184,67 @@ public sealed class VolumetricEmitterPool
             priority: 4);
     }
 
+    public void UpdatePodReentryRibbon(int podId, Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender)
+    {
+        float scale = isContender ? 1.25f : 0.85f;
+        float speed = podVel.Length();
+        Vector3 upTrail = speed > 1f ? (-podVel / speed) : Vector3.Up;
+        // Pin head forward of the heatshield nose with radius > hull radius so plasma/smoke wraps camera-facing flanks up to sceneDepth.
+        Vector3 headTip = podPos - upTrail * (0.55f * scale);
+        Vector3 driftVel = upTrail * 2.4f;
+        AdvancePinnedRibbon(
+            ribbonKey: (1UL << 32) | (uint)podId,
+            type: EmitterRetroPlume,
+            liveHeadPos: headTip,
+            travelVel: podVel,
+            driftVel: driftVel,
+            radius0: 1.92f * scale,
+            radius1: 2.65f * scale,
+            density0: 0.96f,
+            density1: 0.08f,
+            temp0: 1.08f + heatGlow * 0.45f,
+            temp1: 0.02f,
+            tint0: new Color(0.56f, 0.44f, 0.36f),
+            tint1: new Color(0.28f, 0.26f, 0.25f),
+            lifetime: 0.58f,
+            softness: 0.46f,
+            drag: 1.6f,
+            buoyancy: 0.4f,
+            splitLen: 11.5f,
+            maxHeadAge: 0.16f,
+            maxCosTurn: 0.985f,
+            headPriority: isContender ? 7 : 5,
+            tailPriority: isContender ? 6 : 4);
+
+        if (ActiveVortexCount < 44 &&
+            !_vortices.HasRecentTubeNear(new System.Numerics.Vector3(headTip.X, headTip.Y, headTip.Z), maxDistance: 4.5f, maxAgeSec: 0.10f))
+        {
+            SpawnVortexTube(
+                posA: headTip,
+                posB: headTip + upTrail * (4.5f * scale),
+                gamma: isContender ? 18f : 12f,
+                coreEpsilon: 0.95f * scale,
+                axialVel: -8.0f,
+                decayRate: 0.55f,
+                lifetime: 0.52f,
+                priority: isContender ? 7 : 4);
+        }
+    }
+
+    public void RetirePodReentryRibbon(int podId) =>
+        RetireRibbonByKey((1UL << 32) | (uint)podId);
+
     public void EmitPodReentryPlume(Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender)
     {
         float scale = isContender ? 1.25f : 0.85f;
-        Vector3 upTrail = podVel.LengthSquared() > 1f ? -podVel.Normalized() : Vector3.Up;
+        float speed = podVel.Length();
+        Vector3 upTrail = speed > 1f ? (-podVel / speed) : Vector3.Up;
+        // ArenaRenderer emits reentry plumes every 0.085s (~6.5-8.0m spacing at descent speed): match tail overlap so capsules fuse cleanly.
+        float trailLen = MathF.Max(4.5f * scale, speed * 0.095f + 0.8f * scale);
         SpawnEmitter(
             EmitterRetroPlume,
-            startPos: podPos + upTrail * 0.8f,
-            endPos: podPos + upTrail * (4.5f * scale),
+            startPos: podPos + upTrail * (0.55f * scale),
+            endPos: podPos + upTrail * trailLen,
             velStart: upTrail * 2.5f,
             velEnd: upTrail * 4.0f,
             radiusA0: 0.75f * scale,
@@ -936,12 +1287,12 @@ public sealed class VolumetricEmitterPool
         float jetLen = MathF.Min(12f * scale, MathF.Max(3.5f, agl * 0.6f));
         SpawnEmitter(
             EmitterRetroPlume,
-            startPos: podBasePos,
+            startPos: podBasePos + Vector3.Up * (0.35f * scale),
             endPos: podBasePos - new Vector3(0f, jetLen, 0f),
             velStart: new Vector3(0f, -8f, 0f),
             velEnd: new Vector3(NextSigned() * 2.5f, -4f, NextSigned() * 2.5f),
-            radiusA0: 0.85f * scale,
-            radiusA1: 1.6f * scale,
+            radiusA0: 1.55f * scale,
+            radiusA1: 2.25f * scale,
             radiusB0: 1.65f * scale,
             radiusB1: 3.4f * scale,
             density0: 1.85f,
@@ -1133,11 +1484,11 @@ public sealed class VolumetricEmitterPool
             endPos: pos + new Vector3(0f, 1.4f, 0f),
             velStart: new Vector3(NextSigned() * 0.6f, 2.2f, NextSigned() * 0.6f),
             velEnd: new Vector3(NextSigned() * 0.8f, 3.0f, NextSigned() * 0.8f),
-            radiusA0: 0.45f,
-            radiusA1: 1.45f + heatT * 0.4f,
-            radiusB0: 0.55f,
-            radiusB1: 1.65f + heatT * 0.5f,
-            density0: 0.72f,
+            radiusA0: 0.85f,
+            radiusA1: 1.55f + heatT * 0.4f,
+            radiusB0: 0.95f,
+            radiusB1: 1.75f + heatT * 0.5f,
+            density0: 0.62f,
             density1: 0.06f,
             temp0: 0.25f + heatT * 0.45f,
             temp1: 0f,
@@ -1164,9 +1515,9 @@ public sealed class VolumetricEmitterPool
             endPos: pos + new Vector3(0f, 1.8f, 0f),
             velStart: new Vector3(NextSigned() * 0.5f, 2.1f, NextSigned() * 0.5f),
             velEnd: new Vector3(NextSigned() * 0.8f, 3.2f, NextSigned() * 0.8f),
-            radiusA0: 0.62f,
-            radiusA1: 1.95f + dmgT * 0.65f,
-            radiusB0: 0.75f,
+            radiusA0: 0.95f,
+            radiusA1: 2.00f + dmgT * 0.65f,
+            radiusB0: 1.10f,
             radiusB1: 2.35f + dmgT * 0.75f,
             density0: 1.65f,
             density1: 0.24f,
@@ -1225,10 +1576,12 @@ public sealed class VolumetricEmitterPool
             {
                 return i;
             }
-            if (_emitters[i].Priority < lowestPri ||
-                (_emitters[i].Priority == lowestPri && _emitters[i].Age > oldestAge))
+            // Active pinned ribbon heads keep a +100 effective priority shield so live trails aren't severed mid-flight
+            int effPri = _emitters[i].Priority + (_emitters[i].IsPinnedHead ? 100 : 0);
+            if (effPri < lowestPri ||
+                (effPri == lowestPri && _emitters[i].Age > oldestAge))
             {
-                lowestPri = _emitters[i].Priority;
+                lowestPri = effPri;
                 oldestAge = _emitters[i].Age;
                 oldestIdx = i;
             }

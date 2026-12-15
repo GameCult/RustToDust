@@ -429,6 +429,24 @@ public partial class ParticlePool : Node3D
         }
     }
 
+    public void EmitPodReentryRibbon(int podId, Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender, Vector3 camPos, bool hasCam, bool emitSparks)
+    {
+        EnsureInitialized();
+        if (hasCam && podPos.DistanceSquaredTo(camPos) > 650f * 650f)
+        {
+            return;
+        }
+
+        _volumetrics?.UpdatePodReentryRibbon(podId, podPos, podVel, heatGlow, isContender);
+        if (emitSparks)
+        {
+            _gpuSparks?.EmitEmberBurst(podPos, isContender ? 20 : 12, new Color(4.4f, 2.2f, 0.55f, 0.95f), 2.8f, 0.030f);
+        }
+    }
+
+    public void RetirePodReentryRibbon(int podId) =>
+        _volumetrics?.RetirePodReentryRibbon(podId);
+
     public void EmitPodReentryStreak(Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender, Vector3 camPos, bool hasCam)
     {
         EnsureInitialized();
