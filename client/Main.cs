@@ -4310,7 +4310,9 @@ public partial class Main : Node3D
         var (pPos, _, _) = Session.GetInterpolatedContenderPose(player.Id, 1f);
         Vector3 playerCenter = new Vector3(pPos.X, pPos.Y, pPos.Z);
         float camToCenterProj = (playerCenter - rayOrigin).Dot(rayDir);
-        float minForwardDot = -MathF.Max(spec.HalfWidth, spec.HalfLength) * 0.35f;
+        float minForwardDot = spec.IsVtol
+            ? MathF.Max(0.25f, spec.HalfLength * 0.25f)
+            : -MathF.Max(spec.HalfWidth, spec.HalfLength) * 0.35f;
 
         bool IsValidForwardHit(Vector3 pt, float distFromCam) =>
             (pt - playerCenter).Dot(rayDir) >= minForwardDot &&

@@ -957,5 +957,93 @@ namespace RustToDust.Core
             float gripFactor = Math.Clamp(gripScale, 0.55f, 1f);
             return -clampedSteer * effectiveTurnRate * agilityMult * gripFactor;
         }
+
+        public const float VtolStrafeSpeedScale = 0.85f;
+
+        public static Vector3 ComputeVtolWishHorizontalVelocity(
+            Vector3 forward,
+            Vector3 right,
+            float throttleCmd,
+            float steerCmd,
+            float maxSpeed,
+            out float effThrottle,
+            out float effSteer)
+        {
+            float thr = float.IsFinite(throttleCmd) ? Math.Clamp(throttleCmd, -1f, 1f) : 0f;
+            float str = float.IsFinite(steerCmd) ? Math.Clamp(steerCmd, -1f, 1f) : 0f;
+            float hypot = MathF.Sqrt(thr * thr + str * str);
+            if (hypot > 1f)
+            {
+                thr /= hypot;
+                str /= hypot;
+            }
+            effThrottle = thr;
+            effSteer = str;
+
+            if (!float.IsFinite(maxSpeed) || maxSpeed <= 0f)
+            {
+                return Vector3.Zero;
+            }
+
+            Vector3 wish = forward * (effThrottle * maxSpeed) + right * (effSteer * maxSpeed * VtolStrafeSpeedScale);
+            wish.Y = 0f;
+            float wishLenSq = wish.LengthSquared();
+            if (wishLenSq > maxSpeed * maxSpeed)
+            {
+                wish *= maxSpeed / MathF.Sqrt(wishLenSq);
+            }
+            return wish;
+        }
+
+        public static float ComputeVtolTargetYawRate(
+            ChassisSpec spec,
+            float hullYaw,
+            float aimX,
+            float aimZ,
+            float posX,
+            float posZ,
+            float effectiveTurnRate)
+        {
+            if (!float.IsFinite(hullYaw) ||
+                !float.IsFinite(aimX) || !float.IsFinite(aimZ) ||
+                !float.IsFinite(posX) || !float.IsFinite(posZ) ||
+                !float.IsFinite(effectiveTurnRate) ||
+                effectiveTurnRate <= 0f)
+            {
+                return 0f;
+            }
+
+            float dx = aimX - posX;
+            float dz = aimZ - posZ;
+            float distSq = dx * dx + dz * dz;
+            if (distSq < 1e-4f)
+            {
+                return 0f;
+            }
+
+            float dist = MathF.Sqrt(distSq);
+            float proxScale = Math.Clamp((dist - 1.5f) / 4.0f, 0f, 1f);
+            if (proxScale <= 0f)
+            {
+                return 0f;
+            }
+
+            float aimYaw = MathF.Atan2(dx, dz);
+            float yawErr = NormalizeAngle(aimYaw - hullYaw);
+            float absErr = MathF.Abs(yawErr);
+            if (absErr <= 0.002f)
+            {
+                return 0f;
+            }
+
+            float yawMassFactor = Math.Clamp(MathF.Pow(1400f / MathF.Max(600f, spec.MassKg), 0.42f), 0.42f, 1.35f);
+            float brakeDecel = Math.Clamp(effectiveTurnRate * (4.1f * yawMassFactor), 5.5f, 26.0f) * 0.40f;
+            float stopLimitedOmega = MathF.Sqrt(2f * brakeDecel * absErr);
+            float linearGain = 9.0f * MathF.Min(1.0f, yawMassFactor * 0.75f);
+            float linearOmega = linearGain * absErr;
+            float maxOmega = effectiveTurnRate * proxScale;
+            float omegaMag = MathF.Min(maxOmega, MathF.Min(linearOmega, stopLimitedOmega));
+            return MathF.CopySign(omegaMag, yawErr);
+        }
     }
 }

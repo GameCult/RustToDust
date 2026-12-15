@@ -974,5 +974,222 @@ namespace RustToDust.Tests
             desertSession.SetContenderPose(desertPlayer.Id, lowX, lowZ, 0f, vtolHoverAgl: null);
             Assert.Equal(0f, desertPlayer.TargetHoverAltY, precision: 3);
         }
+
+        [Fact]
+        public void Vtol_MouseYawTracksAimWorld_AndAdStrafeClampsDiagonalSpeed_WithCrispBank()
+        {
+            var settleSecById = new System.Collections.Generic.Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var spec in new[] { Catalog.Hornet, Catalog.Condor })
+            {
+                // 1. Pure A/D strafe: perpendicular displacement, |yawDelta| < 0.03 rad, crisp +right/-left bank
+                using (var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true))
+                {
+                    var player = session.State.Contenders[0];
+                    IsolateContenders(session, player.Id);
+                    session.SetContenderPose(player.Id, 0f, 0f, 0f);
+                    session.State.SpawnChassisDrop(0f, 0f, spec);
+                    Assert.True(session.TrySwapNearbyChassis(0));
+                    session.SetContenderPose(player.Id, 0f, 0f, 0f, vtolHoverAgl: 14f);
+
+                    float maxRightBank = float.NegativeInfinity;
+                    float maxYawDrift = 0f;
+                    for (int t = 0; t < 60; t++)
+                    {
+                        session.SetHumanInput(0, new PlayerInput(0f, 1f, player.X, player.Z + 120f, false, false, false));
+                        session.Step();
+                        maxYawDrift = MathF.Max(maxYawDrift, MathF.Abs(MatchRules.NormalizeAngle(player.Yaw)));
+                        var q = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
+                        var fwd = Vector3.Normalize(new Vector3(MathF.Sin(player.Yaw), 0f, MathF.Cos(player.Yaw)));
+                        var right = Vector3.Cross(fwd, Vector3.UnitY);
+                        var up = Vector3.Transform(Vector3.UnitY, q);
+                        maxRightBank = MathF.Max(maxRightBank, Vector3.Dot(up, right));
+                    }
+                    // +right in Ymir when Yaw=0 is -X
+                    Assert.True(player.X < -5f, $"{spec.Id}: expected D strafe to move along +right (-X), got X={player.X:F2}m");
+                    Assert.True(MathF.Abs(player.Z) < 2.0f, $"{spec.Id}: expected pure lateral D strafe, got Z={player.Z:F2}m");
+                    Assert.True(maxYawDrift < 0.03f, $"{spec.Id}: D strafe yaw drift {maxYawDrift:F4} rad >= 0.03 rad");
+                    Assert.True(maxRightBank > 0.12f, $"{spec.Id}: expected crisp +right bank on D strafe, got {maxRightBank:F4}");
+
+                    float xBeforeLeft = player.X;
+                    float minLeftBank = float.PositiveInfinity;
+                    for (int t = 0; t < 150; t++)
+                    {
+                        session.SetHumanInput(0, new PlayerInput(0f, -1f, player.X, player.Z + 120f, false, false, false));
+                        session.Step();
+                        maxYawDrift = MathF.Max(maxYawDrift, MathF.Abs(MatchRules.NormalizeAngle(player.Yaw)));
+                        var q = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
+                        var fwd = Vector3.Normalize(new Vector3(MathF.Sin(player.Yaw), 0f, MathF.Cos(player.Yaw)));
+                        var right = Vector3.Cross(fwd, Vector3.UnitY);
+                        var up = Vector3.Transform(Vector3.UnitY, q);
+                        minLeftBank = MathF.Min(minLeftBank, Vector3.Dot(up, right));
+                    }
+                    Assert.True(player.X > xBeforeLeft + 8f, $"{spec.Id}: expected A strafe to move along -right (+X), got X={player.X:F2}m from {xBeforeLeft:F2}m");
+                    Assert.True(maxYawDrift < 0.03f, $"{spec.Id}: A strafe yaw drift {maxYawDrift:F4} rad >= 0.03 rad");
+                    Assert.True(minLeftBank < -0.12f, $"{spec.Id}: expected crisp -left bank on A strafe, got {minLeftBank:F4}");
+                }
+
+                // 2. W+D diagonal speed clamp <= spec.MaxSpeed * 1.02
+                using (var diagSession = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true))
+                {
+                    var player = diagSession.State.Contenders[0];
+                    IsolateContenders(diagSession, player.Id);
+                    diagSession.SetContenderPose(player.Id, 0f, 0f, 0f);
+                    diagSession.State.SpawnChassisDrop(0f, 0f, spec);
+                    Assert.True(diagSession.TrySwapNearbyChassis(0));
+                    diagSession.SetContenderPose(player.Id, 0f, 0f, 0f, vtolHoverAgl: 14f);
+
+                    float maxHorizSpeed = 0f;
+                    for (int t = 0; t < 180; t++)
+                    {
+                        diagSession.SetHumanInput(0, new PlayerInput(1f, 1f, player.X, player.Z + 120f, false, false, false));
+                        diagSession.Step();
+                        float speed = MathF.Sqrt(player.VelX * player.VelX + player.VelZ * player.VelZ);
+                        if (speed > maxHorizSpeed) maxHorizSpeed = speed;
+                    }
+                    Assert.True(maxHorizSpeed <= spec.MaxSpeed * 1.02f,
+                        $"{spec.Id}: W+D diagonal speed {maxHorizSpeed:F2} exceeded MaxSpeed*1.02 ({spec.MaxSpeed * 1.02f:F2})");
+                    Assert.True(maxHorizSpeed >= spec.MaxSpeed * 0.65f,
+                        $"{spec.Id}: W+D diagonal speed {maxHorizSpeed:F2} too slow vs MaxSpeed {spec.MaxSpeed:F2}");
+                }
+
+                // 3. Mouse-yaw tracking to +60 deg AimWorld with zero overshoot/ringing and tracer convergence
+                using (var aimSession = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true))
+                {
+                    var player = aimSession.State.Contenders[0];
+                    IsolateContenders(aimSession, player.Id);
+                    aimSession.SetContenderPose(player.Id, 0f, 0f, 0f);
+                    aimSession.State.SpawnChassisDrop(0f, 0f, spec);
+                    Assert.True(aimSession.TrySwapNearbyChassis(0));
+                    aimSession.SetContenderPose(player.Id, 0f, 0f, 0f, vtolHoverAgl: 14f);
+
+                    float targetYaw = MathF.PI / 3f;
+                    float aimX = MathF.Sin(targetYaw) * 120f;
+                    float aimZ = MathF.Cos(targetYaw) * 120f;
+                    float aimY = player.Y;
+                    float settleSec = -1f;
+                    float maxOvershoot = 0f;
+                    int tracerCountBeforeFire = aimSession.State.Tracers.Count(tr =>
+                        MathF.Abs(tr.StartX - player.X) < 10f && MathF.Abs(tr.StartZ - player.Z) < 10f);
+
+                    for (int t = 0; t < 180; t++)
+                    {
+                        bool fire = t >= 150;
+                        aimSession.SetHumanInput(0, new PlayerInput(0f, 0f, aimX, aimZ, Fire: fire, InteractPickup: false, Brake: false, AimWorldY: aimY));
+                        aimSession.Step();
+
+                        float desiredYaw = MathF.Atan2(aimX - player.X, aimZ - player.Z);
+                        float signedErr = MatchRules.NormalizeAngle(desiredYaw - player.Yaw);
+                        if (signedErr < 0f)
+                        {
+                            maxOvershoot = MathF.Max(maxOvershoot, -signedErr);
+                        }
+                        if (settleSec < 0f && MathF.Abs(signedErr) < 0.05f)
+                        {
+                            settleSec = (t + 1) * ArenaSession.FixedDt;
+                        }
+                    }
+
+                    float finalYaw = MathF.Atan2(aimX - player.X, aimZ - player.Z);
+                    float finalErr = MathF.Abs(MatchRules.NormalizeAngle(finalYaw - player.Yaw));
+                    Assert.True(settleSec > 0f, $"{spec.Id}: failed to slew to +60 deg AimWorld within 3s (finalErr={finalErr:F4})");
+                    Assert.True(finalErr < 0.05f, $"{spec.Id}: final AimWorld yaw error {finalErr:F4} >= 0.05 rad");
+                    Assert.True(maxOvershoot < 0.025f, $"{spec.Id}: AimWorld yaw overshoot {maxOvershoot:F4} rad >= 0.025 rad");
+                    settleSecById[spec.Id] = settleSec;
+
+                    var playerTracers = aimSession.State.Tracers.Where(tr =>
+                        MathF.Abs(tr.StartX - player.X) < 10f && MathF.Abs(tr.StartZ - player.Z) < 10f).ToList();
+                    Assert.True(playerTracers.Count > tracerCountBeforeFire, $"{spec.Id}: expected fired tracers");
+                    var tr = playerTracers[^1];
+                    Vector3 start = new(tr.StartX, tr.StartY, tr.StartZ);
+                    Vector3 end = new(tr.EndX, tr.EndY, tr.EndZ);
+                    Vector3 seg = Vector3.Normalize(end - start);
+                    Vector3 toAim = Vector3.Normalize(new Vector3(aimX, aimY, aimZ) - start);
+                    float aimDot = Vector3.Dot(seg, toAim);
+                    Assert.True(aimDot > 0.990f, $"{spec.Id}: tracer did not converge on AimWorld (dot={aimDot:F5})");
+                }
+            }
+
+            Assert.True(settleSecById[Catalog.Hornet.Id] < settleSecById[Catalog.Condor.Id],
+                $"Expected Hornet ({settleSecById[Catalog.Hornet.Id]:F3}s) to slew faster than Condor ({settleSecById[Catalog.Condor.Id]:F3}s)");
+        }
+
+        [Fact]
+        public void Vtol_BotContenderAndSpectator_CircleStrafeWhileTrackingTarget()
+        {
+            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: false, skipInitialDrop: true);
+            var bot = session.State.Contenders[0];
+            var target = session.State.Contenders[1];
+            IsolateContenders(session, bot.Id, target.Id);
+
+            session.SetContenderPose(bot.Id, 0f, 0f, 0f);
+            session.State.SpawnChassisDrop(0f, 0f, Catalog.Hornet);
+            Assert.True(session.State.TrySwapNearbyChassis(bot.Id));
+            session.SetContenderPose(bot.Id, 0f, 0f, 0f, vtolHoverAgl: 14f);
+            session.SetBotBrain(bot.Id, new BaselineBotBrain(disableScavenging: true));
+
+            session.SetContenderPose(target.Id, 0f, 70f, MathF.PI);
+            session.SetBotBrain(target.Id, new BaselineBotBrain(disableScavenging: true));
+
+            // Also place an active Condor VTOL spectator provoked against target
+            var condorSpec = SpectatorLoadouts.CreateSpectatorState(9001, 2, Catalog.Condor, -55f, 35f, 42, 0);
+            condorSpec.Stance = SpectatorStance.Provoked;
+            condorSpec.TargetContenderId = target.Id;
+            session.State.Spectators.ReplaceSlot(0, condorSpec, allowReplaceAlive: true);
+            float specInitYaw = MathF.Atan2(target.X - (-55f), target.Z - 35f);
+            session.SetSpectatorPose(condorSpec.Id, -55f, 35f, specInitYaw);
+            condorSpec.HasTargetLos = true;
+            condorSpec.LastKnownTargetX = target.X;
+            condorSpec.LastKnownTargetY = target.Y;
+            condorSpec.LastKnownTargetZ = target.Z;
+            condorSpec.TimeSinceLastSeen = 0f;
+
+            float botMinAlignDot = 1f;
+            int botLateralTicks = 0;
+            int specLateralTicks = 0;
+            float specMinAlignDot = 1f;
+
+            for (int t = 0; t < 240; t++)
+            {
+                // Pin target in place so we observe clean orbit/circle-strafe + nose tracking
+                session.SetContenderPose(target.Id, 0f, 70f, MathF.PI);
+                session.Step();
+
+                if (t >= 45)
+                {
+                    float toTgtX = target.X - bot.X;
+                    float toTgtZ = target.Z - bot.Z;
+                    float toTgtLen = MathF.Sqrt(toTgtX * toTgtX + toTgtZ * toTgtZ);
+                    if (toTgtLen > 1f)
+                    {
+                        float dot = (MathF.Sin(bot.Yaw) * toTgtX + MathF.Cos(bot.Yaw) * toTgtZ) / toTgtLen;
+                        if (dot < botMinAlignDot) botMinAlignDot = dot;
+                    }
+                    if (MathF.Abs(bot.SteerCmd) > 0.15f && MathF.Sqrt(bot.VelX * bot.VelX + bot.VelZ * bot.VelZ) > 3f)
+                    {
+                        botLateralTicks++;
+                    }
+
+                    float sToTgtX = target.X - condorSpec.X;
+                    float sToTgtZ = target.Z - condorSpec.Z;
+                    float sLen = MathF.Sqrt(sToTgtX * sToTgtX + sToTgtZ * sToTgtZ);
+                    if (sLen > 1f)
+                    {
+                        float sDot = (MathF.Sin(condorSpec.Yaw) * sToTgtX + MathF.Cos(condorSpec.Yaw) * sToTgtZ) / sLen;
+                        if (sDot < specMinAlignDot) specMinAlignDot = sDot;
+                    }
+                    if (MathF.Abs(condorSpec.SteerCmd) > 0.15f && MathF.Sqrt(condorSpec.VelX * condorSpec.VelX + condorSpec.VelZ * condorSpec.VelZ) > 3f)
+                    {
+                        specLateralTicks++;
+                    }
+                }
+            }
+
+            _output.WriteLine($"Bot Hornet: minAlignDot={botMinAlignDot:F3}, lateralTicks={botLateralTicks} | Spec Condor: minAlignDot={specMinAlignDot:F3}, lateralTicks={specLateralTicks}");
+            Assert.True(botMinAlignDot > 0.70f, $"Hornet contender bot spun away from target while strafing (minAlignDot={botMinAlignDot:F3})");
+            Assert.True(botLateralTicks >= 20, $"Hornet contender bot stalled or failed to circle-strafe via Steer (lateralTicks={botLateralTicks})");
+            Assert.True(specMinAlignDot > 0.70f, $"Condor spectator spun away from target while strafing (minAlignDot={specMinAlignDot:F3})");
+            Assert.True(specLateralTicks >= 20, $"Condor spectator stalled or failed to circle-strafe via Steer (lateralTicks={specLateralTicks})");
+        }
     }
 }
