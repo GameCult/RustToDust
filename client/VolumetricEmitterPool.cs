@@ -889,11 +889,14 @@ public sealed class VolumetricEmitterPool
     public void EmitPodReentryPlume(Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender)
     {
         float scale = isContender ? 1.25f : 0.85f;
-        Vector3 upTrail = podVel.LengthSquared() > 1f ? -podVel.Normalized() : Vector3.Up;
+        float speed = podVel.Length();
+        Vector3 upTrail = speed > 1f ? (-podVel / speed) : Vector3.Up;
+        // ArenaRenderer emits reentry plumes every 0.085s (~6.5-8.0m spacing at descent speed): match tail overlap so capsules fuse cleanly.
+        float trailLen = MathF.Max(4.5f * scale, speed * 0.095f + 0.8f * scale);
         SpawnEmitter(
             EmitterRetroPlume,
-            startPos: podPos + upTrail * 0.8f,
-            endPos: podPos + upTrail * (4.5f * scale),
+            startPos: podPos + upTrail * (0.55f * scale),
+            endPos: podPos + upTrail * trailLen,
             velStart: upTrail * 2.5f,
             velEnd: upTrail * 4.0f,
             radiusA0: 0.75f * scale,

@@ -44,6 +44,13 @@ layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
     uvec4 qualityParams;
     mat4 lightViewProj;
     vec4 smokeShadowParams;
+    vec4 weatherWindParams;
+    vec4 weatherFogParams;
+    vec4 cloudParams0;
+    vec4 cloudParams1;
+    uvec4 cloudGridParams;
+    mat4 prevViewProj;
+    vec4 weatherTintParams;
 } u_frame;
 
 layout(set = 0, binding = 1, std430) readonly buffer EmitterBuffer {
@@ -62,6 +69,7 @@ layout(set = 0, binding = 6, std430) readonly buffer VortexBrushBuffer {
 } u_vortices;
 layout(set = 0, binding = 7) uniform sampler2D u_smokeShadowB0;
 layout(set = 0, binding = 8) uniform sampler2D u_smokeShadowMoments;
+layout(set = 0, binding = 9, r16f) uniform writeonly image2D u_halfVolDepth;
 
 shared uint sTileCount;
 shared uint sTileVortexCount;
@@ -464,6 +472,7 @@ void main() {
     if (sTileCount == 0u) {
         if (all(lessThan(px, marchRes))) {
             imageStore(u_halfVol, px, vec4(0.0, 0.0, 0.0, 1.0));
+            imageStore(u_halfVolDepth, px, vec4(0.0));
         }
         return;
     }
@@ -575,7 +584,7 @@ void main() {
 
     for (uint k = 0u; k < sTileCount; k++) {
         VolumetricEmitter em = sEmitters[k];
-        float rBound = max(em.posRadius.w, em.params.y) * 1.45;
+        float rBound = max(em.posRadius.w, em.params.y) * 1.56;
         float t0, t1;
         if (intersectCapsule(ro, rd, em.posRadius.xyz, em.endRadiusTemp.xyz, rBound, t0, t1)) {
             t0 = max(2.0, t0);
@@ -600,11 +609,14 @@ void main() {
 
     if (hitCount == 0u) {
         imageStore(u_halfVol, px, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(u_halfVolDepth, px, vec4(0.0));
         return;
     }
 
-    // Static spatial R2 low-discrepancy dither (zero temporal frameIdx scrambling)
-    float jitter = fract(0.5 + float(px.x) * 0.7548776662466927 + float(px.y) * 0.5698402909980532);
+    // Spatio-temporal R2 + golden-ratio offset across 16 phases (blue-noise spectrum, paired with volumetric_reproject)
+    float r2 = fract(0.5 + float(px.x) * 0.7548776662466927 + float(px.y) * 0.5698402909980532);
+    uint framePhase = u_frame.tileGridParams.w & 15u;
+    float jitter = fract(r2 + float(framePhase) * 0.38196601125);
 
     float elapsed = u_frame.camPosTime.w;
     float pixelAngle = 2.0 * u_frame.camUpTanHalfFov.w / float(max(1u, u_frame.tileGridParams.y));
@@ -617,6 +629,8 @@ void main() {
 
     vec3 L = vec3(0.0);
     float T = 1.0;
+    float opacitySum = 0.0;
+    float depthNumSum = 0.0;
     uint nextIdx = 0u;
     uint activeMask = 0u;
     int steps = 0;
@@ -624,16 +638,14 @@ void main() {
     int maxSteps = clamp(int(u_frame.qualityParams.x), 1, 64);
     int maxIter = clamp(max(int(u_frame.qualityParams.y), maxSteps * 2), 1, 96);
     float stepScale = 10.0 / max(float(maxSteps), 1.0);
-    int stepCap = maxSteps;
-    int iterCap = maxIter;
+    int stepCap = min(64, maxSteps + 4);
+    int iterCap = min(96, maxIter + 6);
     float lastSmokeSelfT = 1.0;
     bool hasSmokeSelfT = false;
-    int denseSelfSteps = 0;
 
-    // Camera-space logarithmic ray lattice: ds(t) ~= (0.38 + 0.013 * t) * stepScale.
-    // kCell = 0 aligns at t = 0.0; cellLo >= 0 for all kCell >= 0 regardless of stepScale.
-    float aLat = 0.013 * stepScale;
-    float bLat = 0.38 * stepScale;
+    // Camera-space logarithmic ray lattice: finer mid/far resolution while scaling cleanly by preset.
+    float aLat = 0.0075 * stepScale;
+    float bLat = 0.30 * stepScale;
     float rateLat = aLat / bLat;
     float invRate = bLat / aLat;
     float expA = exp(aLat);
@@ -698,7 +710,7 @@ void main() {
             continue;
         }
 
-        float tEval = min(mix(loEff, hiEff, 0.5 + (jitter - 0.5) * 0.38), tEndMax - 1e-4);
+        float tEval = min(mix(loEff, hiEff, 0.5 + (jitter - 0.5) * 0.50), tEndMax - 1e-4);
 
         // Near-camera fade (2.0..6.8m) so lens-adjacent plumes never blind the viewport or stall raymarching
         if (tEval >= 2.0) {
@@ -710,7 +722,7 @@ void main() {
                 vec4 flowSample = vec4(0.0);
                 float shock = 0.0;
                 vec3 stepCurl = vec3(0.0);
-                float coneWidth = max(tEval * pixelAngle, dsCell * 0.45);
+                float coneWidth = max(tEval * pixelAngle, dsCell * 0.16);
 
                 float rhoSum = 0.0;
                 vec3 albedoSum = vec3(0.0);
@@ -740,11 +752,11 @@ void main() {
                     vec3 ab = B - A;
                     float ab2 = dot(ab, ab);
 
-                    // Conservative squared-distance guard BEFORE sampling 3D flow texture or Tri3D curl (matches 1.45 * rad rBound)
+                    // Conservative squared-distance guard BEFORE sampling 3D flow texture or Tri3D curl (matches 1.56 * rad rBound)
                     float preSegT = ab2 > 1e-5 ? clamp(dot(worldPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
                     float preRad = mix(rA, rB, preSegT);
                     vec3 preDelta = worldPos - (A + ab * preSegT);
-                    float rGuard = 1.05 * preRad + 0.35 * radAvg;
+                    float rGuard = 1.15 * preRad + 0.38 * radAvg;
                     float preLen2 = dot(preDelta, preDelta);
                     if (preLen2 > rGuard * rGuard) {
                         continue;
@@ -775,33 +787,33 @@ void main() {
                     vec3 advectedPos = worldPos - flowOffset;
 
                     vec3 mixwellDelta = tileVortexCount > 0u ? evalMixwellVortices(advectedPos, tileVortexCount) : vec3(0.0);
-                    float curlScale = mix(0.18, 0.34, clamp(ageNorm * 1.1 + advSegT * 0.45, 0.0, 1.0)) * radAvg;
+                    float curlScale = mix(0.26, 0.48, clamp(ageNorm * 1.1 + advSegT * 0.45, 0.0, 1.0)) * radAvg;
                     vec3 evalPos = advectedPos + mixwellDelta + stepCurl * curlScale;
 
                     float segT = ab2 > 1e-5 ? clamp(dot(evalPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
                     vec3 closest = A + ab * segT;
-                    float taper = ab2 > 0.15 ? mix(1.02, 0.78, segT) : 1.0;
+                    float taper = (ab2 > 0.15 && rB < rA * 0.98) ? mix(1.0, 0.90, segT) : 1.0;
                     float rad = mix(rA, rB, segT) * taper;
                     vec3 radialVec = evalPos - closest;
                     float distNorm = length(radialVec) / max(0.15, rad);
 
-                    if (distNorm < 1.32) {
+                    if (distNorm < 1.50) {
                         // True Aetheria gradient-offset pattern (Volumetric.cginc:210-215):
                         // triNoise3dLod ONLY offsets the smooth radial SDF gradient by a small centered displacement << 1.0
-                        float invNoiseScale = 0.32 / max(1.4, rad * 0.95);
+                        float invNoiseScale = 0.44 / max(1.15, rad * 0.90);
                         vec3 nCoord = evalPos * invNoiseScale + vec3(seed);
                         float n1 = triNoise3dLod(nCoord, elapsed * 0.32, invNoiseScale, coneWidth);
                         float s2 = invNoiseScale * 3.6;
                         float wFN2 = coneWidth * (s2 * 1.4);
                         float gN2 = exp(-4.934802 * wFN2 * wFN2);
-                        float n2 = (gN2 < 0.14) ? 0.20 : triNoise3dLod(nCoord * 3.6, elapsed * 0.52, s2, coneWidth);
-                        float dispAmp = 0.35 + 0.65 * clamp(distNorm, 0.0, 1.0);
-                        float disp = ((n1 - 0.45 * n2) - 0.11) * 0.88 * dispAmp;
+                        float n2 = (gN2 < 0.04) ? 0.1984 : triNoise3dLod(nCoord * 3.6, elapsed * 0.52, s2, coneWidth);
+                        float dispAmp = 0.45 + 0.72 * clamp(distNorm, 0.0, 1.0);
+                        float disp = ((n1 - 0.48 * n2) - 0.14) * 1.18 * dispAmp;
                         float warpedDist = clamp(distNorm - disp, 0.0, 1.2);
 
                         if (warpedDist < 1.0) {
                             float guardFade = 1.0 - smoothstep(0.84 * rGuard, 0.995 * rGuard, sqrt(preLen2));
-                            float distFade = 1.0 - smoothstep(1.06, 1.31, distNorm);
+                            float distFade = 1.0 - smoothstep(1.16, 1.48, distNorm);
                             float softness = clamp(em.tintSoftness.a, 0.18, 0.75);
                             float falloffEdge = mix(0.04, 0.14, softness);
                             float profile = (1.0 - smoothstep(falloffEdge, 1.0, warpedDist)) * guardFade * distFade;
@@ -835,31 +847,33 @@ void main() {
                     vec3 albedo = albedoSum / rhoSum;
                     vec3 localUpOrRadial = safeNorm(radialSum);
 
-                    // Layer 1 & 2: Aetheria inverse-density charcoal soot contour (CloudShader.shader:96-97 / Volumetric.cginc:234)
-                    // Dense interiors stay deep velvety charcoal soot; rimBoost (1.65) applies strictly to thin outer sunlit vapor edges
-                    float sootContour = 1.0 / (1.0 + 4.6 * rawDens);
+                    // Layer 1 & 2: Aetheria inverse-density charcoal soot contour + Beer-Powder sunlit wisps
+                    float sootContour = 1.0 / (1.0 + 3.8 * rawDens);
                     float sunAlignment = clamp(dot(localUpOrRadial, sunDir), -1.0, 1.0);
                     float rimBias = max(0.0, sunAlignment);
-                    float rimFactor = 1.0 + 0.65 * smoothstep(0.25, 0.72, sootContour);
-                    vec3 sunlitEdgeTint = mix(albedo, albedo * 1.35 + vec3(0.045, 0.040, 0.036), sootContour * smoothstep(0.10, 0.78, max(0.0, sunAlignment) + phase));
-                    float vaporEdgeFade = smoothstep(0.0, 0.08, rawDens);
-                    vec3 skyBounce = max(0.0, localUpOrRadial.y) * 0.08 * ambRad;
+                    float wrapLit = clamp(sunAlignment * 0.5 + 0.5, 0.0, 1.0);
+                    float rimFactor = 1.0 + 0.68 * smoothstep(0.25, 0.72, sootContour);
+                    vec3 sunlitEdgeTint = mix(albedo, albedo * 1.38 + vec3(0.050, 0.044, 0.038), sootContour * smoothstep(0.08, 0.76, rimBias + phase));
+                    float vaporEdgeFade = smoothstep(0.0, 0.07, rawDens);
+                    vec3 skyBounce = (0.35 + 0.65 * max(0.0, localUpOrRadial.y)) * 0.14 * ambRad;
                     float smokeSelfT = 1.0;
                     if (rawDens > 0.015) {
-                        if (!hasSmokeSelfT || u_frame.qualityParams.x > 10u || (denseSelfSteps & 1) == 0) {
-                            lastSmokeSelfT = evalMboitTransmittance(worldPos);
-                            hasSmokeSelfT = true;
-                        }
-                        denseSelfSteps++;
+                        lastSmokeSelfT = evalMboitTransmittance(worldPos);
+                        hasSmokeSelfT = true;
                         smokeSelfT = lastSmokeSelfT;
                     }
-                    float selfShadow = mix(0.28, 1.0, smokeSelfT);
-                    vec3 scatterLum = sunlitEdgeTint * (sootContour * vaporEdgeFade * rimFactor) * (sunRad * selfShadow * (rimBias + phase * 2.6) + skyBounce);
+                    float selfShadow = mix(0.30, 1.0, smokeSelfT);
+                    float sigmaT = rawDens * extScale;
+                    float stepTrans = exp(-sigmaT * dsStep);
+                    float beerPowder = 1.0 - 0.55 * exp(-sigmaT * max(dsStep, 0.25) * 3.2);
+                    float powderLift = mix(1.0, beerPowder * 1.38, 0.48);
+                    vec3 scatterLum = sunlitEdgeTint * (sootContour * vaporEdgeFade * rimFactor)
+                                    * (sunRad * selfShadow * ((rimBias * 0.82 + wrapLit * 0.18) + phase * 2.55) * powderLift + skyBounce);
 
                     // Layer 3: Sharp turbulent core-only combustion peeking through dark soot crevices
                     vec3 plasmaEmit = vec3(0.0);
                     float coreSignal = coreTemp * (0.85 + 0.30 * stepNoise);
-                    float coreGate = smoothstep(0.58, 1.08, coreSignal);
+                    float coreGate = smoothstep(0.46, 1.10, coreSignal);
                     if (coreGate > 0.001) {
                         float coreGlow = pow(clamp(rawDens, 0.0, 1.4), 1.75) * coreGate;
                         vec3 bb = blackbodyRamp(coreTemp);
@@ -870,11 +884,12 @@ void main() {
                         plasmaEmit = bb * (coreGlow * 3.8) * emitNearFade;
                     }
 
-                    float sigmaT = rawDens * extScale;
-                    float stepTrans = exp(-sigmaT * dsStep);
                     // CloudShader.shader:96-97: do NOT multiply scatterLum by sigmaT before dividing by sigmaT
                     float integDivExt = sigmaT > 1e-4 ? (1.0 - stepTrans) / sigmaT : dsStep;
-                    vec3 stepLight = (scatterLum + plasmaEmit) * integDivExt * nearFade;
+                    vec3 stepLight = (scatterLum + plasmaEmit) * integDivExt;
+                    float stepAlpha = T * (1.0 - stepTrans);
+                    opacitySum += stepAlpha;
+                    depthNumSum += stepAlpha * tEval;
                     L += T * stepLight;
                     T *= stepTrans;
                     if (rawDens > 0.012) {
@@ -893,5 +908,7 @@ void main() {
         iter++;
     }
 
+    float volDepth = opacitySum > 1e-4 ? (depthNumSum / opacitySum) : 0.0;
     imageStore(u_halfVol, px, vec4(min(L, vec3(24.0)), clamp(T, 0.0, 1.0)));
+    imageStore(u_halfVolDepth, px, vec4(volDepth, 0.0, 0.0, 0.0));
 }
