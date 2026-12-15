@@ -248,6 +248,7 @@ public partial class Hud : CanvasLayer
 
     private readonly List<string> _hintLines = new(2);
     private int _lastHintMode = -1;
+    private bool _usingGamepadPrompts;
     private InputBindings? _inputBindings;
     private GameSettings? _gameSettings;
     private string _cachedMoveLabel = "WASD";
@@ -258,6 +259,17 @@ public partial class Hud : CanvasLayer
     private string _cachedNetSuffix = "  •  [F9] NET";
     private string _cachedOutcomeNewDrop = "[F5] New Drop";
     private string _cachedOutcomeRedeploy = "[F5] Redeploy";
+
+    private const string GamepadMoveLabel = "LS";
+    private const string GamepadInteractLabel = "X";
+    private const string GamepadCrateHint = "Press [X] near crates.";
+    private const string GamepadWgFooter = "RT/LT/RB/UP  ALPHA:LB  •  X:CHAIN";
+    private const string GamepadOutcomeNewDrop = "[X] New Drop";
+    private const string GamepadOutcomeRedeploy = "[X] Redeploy";
+    private const string GamepadScramblePrompt = "WEDGED? HOLD [A] + LS TO SCRAMBLE";
+    private const string GamepadHintPod = "LS Steer Pod | RS Look | Retro-Burn Auto | L3 Zoom";
+    private const string GamepadHintVtol = "LS Fly | A/B Alt | RS Aim | RT/LT/RB/LB Fire | X Bolt | Y Optic | Back Garage";
+    private const string GamepadHintGround = "LS Drive | A+LS Scramble | B Brake | RS Aim | RT/LT/RB/LB Fire | X Bolt | Y Optic | Back Garage";
 
     private IClientArenaSession? _latestSession;
     private string? _cachedChassisName;
@@ -335,28 +347,66 @@ public partial class Hud : CanvasLayer
         OnInputBindingsChanged(_inputBindings);
     }
 
-    private void OnInputBindingsChanged(InputBindings bindings)
+    public void SetUsingGamepadPrompts(bool usingGamepad)
     {
-        _cachedMoveLabel = FormatMoveCluster(bindings);
-        _cachedInteractLabel = bindings.FormatShortLabel(InputActionId.Interact);
-        _cachedCrateHint = $"Press [{_cachedInteractLabel}] near crates.";
-        string netKey = bindings.FormatShortLabel(InputActionId.NetworkOverlay);
-        _cachedNetSuffix = $"  •  [{netKey}] NET";
-        string g1 = bindings.FormatShortLabel(InputActionId.FireGroup1);
-        string g2 = bindings.FormatShortLabel(InputActionId.FireGroup2);
-        string g3 = bindings.FormatShortLabel(InputActionId.FireGroup3);
-        string g4 = bindings.FormatShortLabel(InputActionId.FireGroup4);
-        string g5 = bindings.FormatShortLabel(InputActionId.FireGroup5);
-        string g6 = bindings.FormatShortLabel(InputActionId.FireGroup6);
-        string alpha = bindings.FormatShortLabel(InputActionId.AlphaStrike);
-        string g46 = (g4 == "4" && g5 == "5" && g6 == "6") ? "4-6" : $"{g4}/{g5}/{g6}";
-        _cachedWgFooter = $"{g1}/{g2}/{g3} {g46}  {alpha}:ALPHA  •  HDR:CHAIN";
-        string newMatchKey = bindings.FormatShortLabel(InputActionId.NewMatch);
-        _cachedOutcomeNewDrop = $"[{newMatchKey}] New Drop";
-        _cachedOutcomeRedeploy = $"[{newMatchKey}] Redeploy";
-        string scrambleKey = bindings.FormatShortLabel(InputActionId.VtolAscend);
-        string fwdKey = bindings.FormatShortLabel(InputActionId.MoveForward);
-        _cachedScramblePrompt = $"WEDGED? HOLD [{scrambleKey}] + {fwdKey} TO SCRAMBLE";
+        if (_usingGamepadPrompts == usingGamepad)
+        {
+            return;
+        }
+        _usingGamepadPrompts = usingGamepad;
+        RefreshInputLabels();
+    }
+
+    private void OnInputBindingsChanged(InputBindings bindings) => RefreshInputLabels();
+
+    private void RefreshInputLabels()
+    {
+        string netKey = _inputBindings?.FormatShortLabel(InputActionId.NetworkOverlay) ?? "F9";
+        if (_usingGamepadPrompts)
+        {
+            _cachedMoveLabel = GamepadMoveLabel;
+            _cachedInteractLabel = GamepadInteractLabel;
+            _cachedCrateHint = GamepadCrateHint;
+            _cachedNetSuffix = $"  •  [{netKey}] NET";
+            _cachedWgFooter = GamepadWgFooter;
+            _cachedOutcomeNewDrop = GamepadOutcomeNewDrop;
+            _cachedOutcomeRedeploy = GamepadOutcomeRedeploy;
+            _cachedScramblePrompt = GamepadScramblePrompt;
+        }
+        else if (_inputBindings is { } bindings)
+        {
+            _cachedMoveLabel = FormatMoveCluster(bindings);
+            _cachedInteractLabel = bindings.FormatShortLabel(InputActionId.Interact);
+            _cachedCrateHint = $"Press [{_cachedInteractLabel}] near crates.";
+            _cachedNetSuffix = $"  •  [{netKey}] NET";
+            string g1 = bindings.FormatShortLabel(InputActionId.FireGroup1);
+            string g2 = bindings.FormatShortLabel(InputActionId.FireGroup2);
+            string g3 = bindings.FormatShortLabel(InputActionId.FireGroup3);
+            string g4 = bindings.FormatShortLabel(InputActionId.FireGroup4);
+            string g5 = bindings.FormatShortLabel(InputActionId.FireGroup5);
+            string g6 = bindings.FormatShortLabel(InputActionId.FireGroup6);
+            string alpha = bindings.FormatShortLabel(InputActionId.AlphaStrike);
+            string g46 = (g4 == "4" && g5 == "5" && g6 == "6") ? "4-6" : $"{g4}/{g5}/{g6}";
+            _cachedWgFooter = $"{g1}/{g2}/{g3} {g46}  {alpha}:ALPHA  •  HDR:CHAIN";
+            string newMatchKey = bindings.FormatShortLabel(InputActionId.NewMatch);
+            _cachedOutcomeNewDrop = $"[{newMatchKey}] New Drop";
+            _cachedOutcomeRedeploy = $"[{newMatchKey}] Redeploy";
+            string scrambleKey = bindings.FormatShortLabel(InputActionId.VtolAscend);
+            string fwdKey = bindings.FormatShortLabel(InputActionId.MoveForward);
+            _cachedScramblePrompt = $"WEDGED? HOLD [{scrambleKey}] + {fwdKey} TO SCRAMBLE";
+        }
+        else
+        {
+            _cachedMoveLabel = "WASD";
+            _cachedInteractLabel = "E";
+            _cachedCrateHint = "Press [E] near crates.";
+            _cachedNetSuffix = "  •  [F9] NET";
+            _cachedWgFooter = "LMB/RMB/MMB  4-6  G:ALPHA  •  HDR:CHAIN";
+            _cachedOutcomeNewDrop = "[F5] New Drop";
+            _cachedOutcomeRedeploy = "[F5] Redeploy";
+            _cachedScramblePrompt = "WEDGED? HOLD [SPC] + W TO SCRAMBLE";
+        }
+
         string nextTitle = $"MULTIPLAYER LINK  [{netKey}]";
         if (!string.Equals(_netTitleText, nextTitle, StringComparison.Ordinal))
         {
@@ -4662,6 +4712,18 @@ public partial class Hud : CanvasLayer
             return;
         }
         _lastHintMode = mode;
+
+        if (_usingGamepadPrompts)
+        {
+            string padHint = mode switch
+            {
+                0 => GamepadHintPod,
+                1 => GamepadHintVtol,
+                _ => GamepadHintGround
+            };
+            WrapTextInto(padHint, 376f, 10.0f, 350f, _hintLines);
+            return;
+        }
 
         var b = _inputBindings;
         string move = b is not null ? FormatMoveCluster(b) : "WASD";
