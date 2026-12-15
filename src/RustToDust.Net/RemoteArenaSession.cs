@@ -1887,6 +1887,7 @@ namespace RustToDust.Net
             local.AllWeaponsOutOfArc = pkt.AllWeaponsOutOfArc;
             local.MaxThermalRatio = pkt.LocalMaxThermalRatio;
             local.ActiveHoTRemainingSec = pkt.LocalHoTRemainingSec;
+            uint prevCorePvsSimTick = _lastCorePvsSimTick;
             ApplyReplicatedTargetLockFromCorePvs(local, pkt);
             if (!pkt.LocalAlive && local.Grid.CoreHp > 0f)
             {
@@ -2081,7 +2082,7 @@ namespace RustToDust.Net
                         local.DriveGearSign = pkt.LocalDriveGearState == 1 ? (sbyte)1 : (pkt.LocalDriveGearState == 2 ? (sbyte)-1 : (sbyte)0);
                         local.DriveReversalHoldTimer = 0f;
                         local.DriveIdleSettleTimer = replayBaseGearSign == local.DriveGearSign ? replayBaseIdleSettle : 0f;
-                        local.DriveDriftSnapTimer = replayBaseDriftSnap;
+                        local.DriveDriftSnapTimer = local.IsGroundedActive ? replayBaseDriftSnap : 0f;
                     }
                     else
                     {
@@ -2135,10 +2136,11 @@ namespace RustToDust.Net
                     }
                     else if (preSnapshotDriftSnapTimer > 0f)
                     {
-                        int simTickDelta = (_lastCorePvsSimTick > 0 && pkt.SimTick > _lastCorePvsSimTick)
-                            ? (int)(pkt.SimTick - _lastCorePvsSimTick)
+                        int simTickDelta = (prevCorePvsSimTick > 0 && pkt.SimTick > prevCorePvsSimTick)
+                            ? (int)(pkt.SimTick - prevCorePvsSimTick)
                             : 0;
-                        if (removeCount > 0 || simTickDelta == 0)
+                        int unpredictedServerTicks = Math.Max(0, simTickDelta - removeCount);
+                        if (unpredictedServerTicks == 0)
                         {
                             local.DriveDriftSnapTimer = preSnapshotDriftSnapTimer;
                         }
@@ -2169,7 +2171,7 @@ namespace RustToDust.Net
                         }
                         else
                         {
-                            local.DriveDriftSnapTimer = MathF.Max(0f, preSnapshotDriftSnapTimer - simTickDelta * ArenaSession.FixedDt);
+                            local.DriveDriftSnapTimer = MathF.Max(0f, preSnapshotDriftSnapTimer - unpredictedServerTicks * ArenaSession.FixedDt);
                         }
                     }
                     else
