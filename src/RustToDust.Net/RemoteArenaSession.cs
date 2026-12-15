@@ -29,7 +29,8 @@ namespace RustToDust.Net
             WalkerCheckpoint? PreWalker,
             sbyte PreDriveGearSign,
             float PreDriveReversalHoldTimer,
-            float PreDriveIdleSettleTimer);
+            float PreDriveIdleSettleTimer,
+            float PreDriveDriftSnapTimer);
 
         private struct PoseSample
         {
@@ -488,12 +489,13 @@ namespace RustToDust.Net
             sbyte preDriveGearSign = localForPre.DriveGearSign;
             float preDriveReversalHoldTimer = localForPre.DriveReversalHoldTimer;
             float preDriveIdleSettleTimer = localForPre.DriveIdleSettleTimer;
+            float preDriveDriftSnapTimer = localForPre.DriveDriftSnapTimer;
 
             if (_unackedInputs.Count >= MaxUnackedInputs)
             {
                 _unackedInputs.RemoveAt(0);
             }
-            _unackedInputs.Add(new BufferedInput(seq, input, preWalker, preDriveGearSign, preDriveReversalHoldTimer, preDriveIdleSettleTimer));
+            _unackedInputs.Add(new BufferedInput(seq, input, preWalker, preDriveGearSign, preDriveReversalHoldTimer, preDriveIdleSettleTimer, preDriveDriftSnapTimer));
 
             StepLocalPredictionTick(input, updatePreviousPose: true);
             StepNonLocalReplicatedPods(ArenaSession.FixedDt);
@@ -1957,6 +1959,7 @@ namespace RustToDust.Net
             sbyte replayBaseGearSign = hasReplayBase ? _unackedInputs[0].PreDriveGearSign : (sbyte)0;
             float replayBaseReversalHold = hasReplayBase ? _unackedInputs[0].PreDriveReversalHoldTimer : 0f;
             float replayBaseIdleSettle = hasReplayBase ? _unackedInputs[0].PreDriveIdleSettleTimer : 0f;
+            float replayBaseDriftSnap = hasReplayBase ? _unackedInputs[0].PreDriveDriftSnapTimer : 0f;
 
             // Snap single-body physics state to authoritative snapshot
             local.X = pkt.LocalPos.X;
@@ -1979,6 +1982,8 @@ namespace RustToDust.Net
             {
                 local.DriveGearSign = 0;
                 local.DriveReversalHoldTimer = 0f;
+                local.DriveIdleSettleTimer = 0f;
+                local.DriveDriftSnapTimer = 0f;
                 var localPod = FindActivePodForContender(local.Id);
                 var qPod = NormalizeQuat(pkt.LocalRot);
                 var fwdPod = Vector3.Transform(Vector3.UnitZ, qPod);
@@ -2068,17 +2073,20 @@ namespace RustToDust.Net
                         local.DriveGearSign = 0;
                         local.DriveReversalHoldTimer = 0f;
                         local.DriveIdleSettleTimer = 0f;
+                        local.DriveDriftSnapTimer = 0f;
                     }
                     else if (pkt.LocalDriveGearState != 3)
                     {
                         local.DriveGearSign = pkt.LocalDriveGearState == 1 ? (sbyte)1 : (pkt.LocalDriveGearState == 2 ? (sbyte)-1 : (sbyte)0);
                         local.DriveReversalHoldTimer = 0f;
                         local.DriveIdleSettleTimer = replayBaseGearSign == local.DriveGearSign ? replayBaseIdleSettle : 0f;
+                        local.DriveDriftSnapTimer = replayBaseDriftSnap;
                     }
                     else
                     {
                         local.DriveGearSign = 0;
                         local.DriveIdleSettleTimer = 0f;
+                        local.DriveDriftSnapTimer = 0f;
                         local.DriveReversalHoldTimer = replayBaseReversalHold > 0f
                             ? replayBaseReversalHold
                             : Math.Clamp(0.14f + 0.045f * (local.Grid.Spec.MassKg / 1000f), 0.16f, 0.36f) * 0.5f;
@@ -2089,9 +2097,11 @@ namespace RustToDust.Net
                     local.DriveGearSign = 0;
                     local.DriveReversalHoldTimer = 0f;
                     local.DriveIdleSettleTimer = 0f;
+                    local.DriveDriftSnapTimer = 0f;
                 }
                 else
                 {
+                    local.DriveDriftSnapTimer = 0f;
                     switch (pkt.LocalDriveGearState)
                     {
                         case 1:

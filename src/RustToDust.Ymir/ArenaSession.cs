@@ -679,6 +679,7 @@ namespace RustToDust.Ymir
             c.DriveGearSign = 0;
             c.DriveReversalHoldTimer = 0f;
             c.DriveIdleSettleTimer = 0f;
+            c.DriveDriftSnapTimer = 0f;
 
             if (_contenderBodies.TryGetValue(contenderId, out var oldHandle))
             {
@@ -2459,6 +2460,7 @@ namespace RustToDust.Ymir
                 c.DriveGearSign = 0;
                 c.DriveReversalHoldTimer = 0f;
                 c.DriveIdleSettleTimer = 0f;
+                c.DriveDriftSnapTimer = 0f;
                 float targetHoverAltY = c.TargetHoverAltY;
                 ApplyVtolFlightDrive(
                     c.Grid,
@@ -2486,6 +2488,7 @@ namespace RustToDust.Ymir
             sbyte gearSign = c.DriveGearSign;
             float revHold = c.DriveReversalHoldTimer;
             float idleSettle = c.DriveIdleSettleTimer;
+            float driftSnap = c.DriveDriftSnapTimer;
 
             StepChassisPhysicsDrive(
                 c.Grid,
@@ -2498,6 +2501,7 @@ namespace RustToDust.Ymir
                 ref gearSign,
                 ref revHold,
                 ref idleSettle,
+                ref driftSnap,
                 world,
                 body,
                 terrain,
@@ -2512,6 +2516,7 @@ namespace RustToDust.Ymir
             c.DriveGearSign = gearSign;
             c.DriveReversalHoldTimer = revHold;
             c.DriveIdleSettleTimer = idleSettle;
+            c.DriveDriftSnapTimer = driftSnap;
         }
 
         private static void StepChassisPhysicsDrive(
@@ -2525,6 +2530,7 @@ namespace RustToDust.Ymir
             ref sbyte driveGearSign,
             ref float driveReversalHoldTimer,
             ref float driveIdleSettleTimer,
+            ref float driveDriftSnapTimer,
             Box3DSoaWorld world,
             Box3DSoaBodyHandle body,
             TerrainField terrain,
@@ -2966,12 +2972,63 @@ namespace RustToDust.Ymir
                     }
                 }
             }
-            force -= driveRight * (lateralSpeed * mass * 8.5f * gripScale);
-
-            if (brakeCmd && groundedCorners > 0)
+            bool isWheeled = grid.Spec.Mobility == MobilityKind.Wheeled;
+            bool isHandbrakeDrift = MatchRules.IsWheeledHandbrakeDrifting(
+                grid.Spec,
+                brakeCmd,
+                horizSpdNow,
+                forwardSpeed,
+                driveGearSign,
+                throttleCmd,
+                steerCmd,
+                groundedCorners,
+                scrambleActive);
+            if (isHandbrakeDrift)
             {
+                driveDriftSnapTimer = 0.28f;
+                force -= driveRight * (lateralSpeed * mass * 1.50f * gripScale);
                 var horizVel = new Vector3(vel.X, 0f, vel.Z);
-                force -= horizVel * (mass * 7f);
+                force -= horizVel * (mass * 0.40f * gripScale);
+            }
+            else
+            {
+                if (!isWheeled || scrambleActive || brakeCmd || throttleCmd < -0.10f)
+                {
+                    driveDriftSnapTimer = 0f;
+                }
+                else if (driveDriftSnapTimer > 0f)
+                {
+                    driveDriftSnapTimer = MathF.Max(0f, driveDriftSnapTimer - dt);
+                }
+
+                bool snapTraction = isWheeled &&
+                                    !scrambleActive &&
+                                    !brakeCmd &&
+                                    driveDriftSnapTimer > 0f &&
+                                    groundedCorners > 0 &&
+                                    MathF.Abs(lateralSpeed) > 1.5f &&
+                                    horizSpdNow > 4.0f &&
+                                    throttleCmd >= -0.10f &&
+                                    (driveGearSign >= 0 || forwardSpeed > -2.5f);
+                float lateralDampingRate = snapTraction ? 11.5f : 8.5f;
+                force -= driveRight * (lateralSpeed * mass * lateralDampingRate * gripScale);
+                if (snapTraction)
+                {
+                    float targetExitSpeed = MathF.Min(maxSpeed, horizSpdNow * 0.95f);
+                    if (forwardSpeed < targetExitSpeed)
+                    {
+                        float transferAccel = MathF.Min(
+                            MathF.Min(MathF.Abs(lateralSpeed) * 14.0f * gripScale, 85f),
+                            (targetExitSpeed - forwardSpeed) / dt);
+                        force += effectiveDriveFwd * (mass * transferAccel);
+                    }
+                }
+
+                if (brakeCmd && groundedCorners > 0)
+                {
+                    var horizVel = new Vector3(vel.X, 0f, vel.Z);
+                    force -= horizVel * (mass * 7f);
+                }
             }
 
             bool climbDriveActive = ContenderScramble.IsClimbDriveActive(grid.Spec, scrambleActive, throttleCmd, blockedBySteepCliff);
@@ -3000,14 +3057,37 @@ namespace RustToDust.Ymir
             float yawGroundScale = hasGroundYawSupport ? uprightScale : 0f;
             if (yawGroundScale > 0f)
             {
-                float yawTorque = ComputeMassScaledYawTorque(
-                    mass,
-                    scrambleActive ? turnRate * 0.75f : turnRate,
-                    steerCmd,
-                    angVel.Y,
-                    view.Size0[lane],
-                    view.Size2[lane],
-                    lowGearTorqueBoost: (scrambleActive && !blockedBySteepCliff) ? 1.75f : 1.0f);
+                float effectiveTurnRate = scrambleActive ? turnRate * 0.75f : turnRate;
+                float lowGearBoost = (scrambleActive && !blockedBySteepCliff) ? 1.75f : 1.0f;
+                float yawTorque;
+                if (isWheeled)
+                {
+                    float steerForwardSpeed = (throttleCmd > 0.10f && driveGearSign > 0 && forwardSpeed < 0f && forwardSpeed > -1.25f)
+                        ? 0f
+                        : forwardSpeed;
+                    float targetYawVel = isHandbrakeDrift
+                        ? MatchRules.ComputeWheeledDriftTargetYawRate(grid.Spec, steerCmd, effectiveTurnRate, gripScale)
+                        : MatchRules.ComputeWheeledTargetYawRate(grid.Spec, steerForwardSpeed, steerCmd, effectiveTurnRate, gripScale);
+                    yawTorque = ComputeMassScaledYawTorqueForTarget(
+                        mass,
+                        effectiveTurnRate,
+                        targetYawVel,
+                        angVel.Y,
+                        view.Size0[lane],
+                        view.Size2[lane],
+                        lowGearTorqueBoost: isHandbrakeDrift ? 1.35f : lowGearBoost);
+                }
+                else
+                {
+                    yawTorque = ComputeMassScaledYawTorque(
+                        mass,
+                        effectiveTurnRate,
+                        steerCmd,
+                        angVel.Y,
+                        view.Size0[lane],
+                        view.Size2[lane],
+                        lowGearTorqueBoost: lowGearBoost);
+                }
                 torque.Y = yawTorque * yawGroundScale;
             }
             else
@@ -3143,10 +3223,26 @@ namespace RustToDust.Ymir
             float curAngVelY,
             float halfExtentX,
             float halfExtentZ,
+            float lowGearTorqueBoost = 1.0f) =>
+            ComputeMassScaledYawTorqueForTarget(
+                mass,
+                turnRate,
+                targetYawVel: -steerCmd * turnRate,
+                curAngVelY,
+                halfExtentX,
+                halfExtentZ,
+                lowGearTorqueBoost);
+
+        private static float ComputeMassScaledYawTorqueForTarget(
+            float mass,
+            float turnRate,
+            float targetYawVel,
+            float curAngVelY,
+            float halfExtentX,
+            float halfExtentZ,
             float lowGearTorqueBoost = 1.0f)
         {
             float iy = mass * (halfExtentX * halfExtentX + halfExtentZ * halfExtentZ) / 3f;
-            float targetYawVel = -steerCmd * turnRate;
             float yawMassFactor = Math.Clamp(MathF.Pow(1400f / MathF.Max(600f, mass), 0.42f), 0.42f, 1.35f);
             bool isZeroSteer = MathF.Abs(targetYawVel) < 1e-3f;
             bool isReversing = !isZeroSteer && curAngVelY * targetYawVel < -0.05f;
@@ -3385,6 +3481,7 @@ namespace RustToDust.Ymir
                     s.DriveGearSign = 0;
                     s.DriveReversalHoldTimer = 0f;
                     s.DriveIdleSettleTimer = 0f;
+                    s.DriveDriftSnapTimer = 0f;
                     float targetHoverAltY = s.TargetHoverAltY;
                     ApplyVtolFlightDrive(
                         s.Grid,
@@ -3412,6 +3509,7 @@ namespace RustToDust.Ymir
                 sbyte gearSign = s.DriveGearSign;
                 float revHold = s.DriveReversalHoldTimer;
                 float idleSettle = s.DriveIdleSettleTimer;
+                float driftSnap = s.DriveDriftSnapTimer;
 
                 StepChassisPhysicsDrive(
                     s.Grid,
@@ -3424,6 +3522,7 @@ namespace RustToDust.Ymir
                     ref gearSign,
                     ref revHold,
                     ref idleSettle,
+                    ref driftSnap,
                     _world,
                     handle,
                     State.Terrain,
@@ -3438,6 +3537,7 @@ namespace RustToDust.Ymir
                 s.DriveGearSign = gearSign;
                 s.DriveReversalHoldTimer = revHold;
                 s.DriveIdleSettleTimer = idleSettle;
+                s.DriveDriftSnapTimer = driftSnap;
             }
         }
 

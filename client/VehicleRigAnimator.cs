@@ -351,7 +351,8 @@ public static class VehicleRigAnimator
 
         st.WheelSpinRad = MathF.IEEERemainder(st.WheelSpinRad + (forwardSpeed / MathF.Max(0.25f, wheelRadius)) * dt, MathF.Tau);
 
-        float targetSteer = -steerCmd * Mathf.DegToRad(28f);
+        float maxSteerRad = MatchRules.GetWheeledMaxSteerRad(visual.Package.Id);
+        float targetSteer = -steerCmd * maxSteerRad;
         st.SteerRad += (targetSteer - st.SteerRad) * blend;
 
         foreach (var (jid, j) in visual.Joints)
@@ -362,7 +363,8 @@ public static class VehicleRigAnimator
             }
             else if (jid.StartsWith("joint.steer_", StringComparison.Ordinal))
             {
-                float clampedSteer = Math.Clamp(st.SteerRad, j.MinRad, j.MaxRad);
+                float jointSteer = st.SteerRad * MatchRules.GetWheeledSteerJointScale(jid);
+                float clampedSteer = Math.Clamp(jointSteer, j.MinRad, j.MaxRad);
                 SetJointAngle(j, clampedSteer);
             }
         }

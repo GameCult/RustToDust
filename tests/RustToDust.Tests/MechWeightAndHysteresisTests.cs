@@ -292,7 +292,7 @@ namespace RustToDust.Tests
                 (Catalog.Kestrel, 0.65f, 0.30f),
                 (Catalog.Spectre, 0.40f, 0.42f),
                 (Catalog.Paladin, 0.22f, 0.65f),
-                (Catalog.Jackal,  0.65f, 0.35f),
+                (Catalog.Ferret,  0.55f, 0.30f),
                 (Catalog.Anvil,   0.22f, 0.70f),
                 (Catalog.Hornet,  0.65f, 0.25f),
                 (Catalog.Condor,  0.40f, 0.42f),
@@ -379,10 +379,239 @@ namespace RustToDust.Tests
 
             Assert.True(yawRevSecById["paladin"] > yawRevSecById["spectre"] && yawRevSecById["spectre"] > yawRevSecById["kestrel"],
                 $"Walkers must be mass-ordered: Paladin={yawRevSecById["paladin"]:F3}s > Spectre={yawRevSecById["spectre"]:F3}s > Kestrel={yawRevSecById["kestrel"]:F3}s");
-            Assert.True(yawRevSecById["anvil"] > yawRevSecById["jackal"],
-                $"Ground must be mass-ordered: Anvil={yawRevSecById["anvil"]:F3}s > Jackal={yawRevSecById["jackal"]:F3}s");
+            Assert.True(yawRevSecById["anvil"] > yawRevSecById["ferret"],
+                $"Tracked must be mass-ordered: Anvil={yawRevSecById["anvil"]:F3}s > Ferret={yawRevSecById["ferret"]:F3}s");
             Assert.True(yawRevSecById["condor"] > yawRevSecById["hornet"],
                 $"VTOL must be mass-ordered: Condor={yawRevSecById["condor"]:F3}s > Hornet={yawRevSecById["hornet"]:F3}s");
+        }
+
+        [Fact]
+        public void WheeledAckermann_ZeroPivotAtRest_NonzeroTurningRadius_AndReverseInversion()
+        {
+            var specs = new[] { Catalog.Jackal, Catalog.Mule, Catalog.Mammoth };
+            var measuredRadiusById = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var spec in specs)
+            {
+                // 1. Zero pivot at rest (Throttle = 0, Steer = +-1)
+                using (var session = CreateIsolatedSession(spec))
+                {
+                    var c = session.State.Contenders[0];
+                    int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                    float startYaw = c.Yaw;
+                    float maxAbsOmega = 0f;
+
+                    for (int t = 0; t < 45; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: 0f,
+                            Steer: t < 25 ? 1f : -1f,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+                        maxAbsOmega = MathF.Max(maxAbsOmega, MathF.Abs(session.World.View.AngularVelocityY[lane]));
+                    }
+
+                    float yawDelta = MathF.Abs(MatchRules.NormalizeAngle(c.Yaw - startYaw));
+                    _output.WriteLine($"[Ackermann Rest] {spec.Id,-8} maxOmega={maxAbsOmega:F4} rad/s yawDelta={yawDelta:F4} rad");
+                    Assert.True(maxAbsOmega < 0.05f, $"{spec.Id}: wheeled must not pivot at rest (maxOmega={maxAbsOmega:F4})");
+                    Assert.True(yawDelta < 0.03f, $"{spec.Id}: wheeled yaw drifted at rest (yawDelta={yawDelta:F4})");
+                }
+
+                // 2. Nonzero turning radius matching L / tan(deltaMax)
+                float expectedRMin = MatchRules.GetWheeledMinTurningRadiusM(spec);
+                float fwdOmegaAtSteerPos1;
+                using (var session = CreateIsolatedSession(spec))
+                {
+                    var c = session.State.Contenders[0];
+                    int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                    float rSum = 0f;
+                    int rSamples = 0;
+                    float omegaSum = 0f;
+
+                    for (int t = 0; t < 180; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: 0.22f,
+                            Steer: 1f,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+
+                        if (t >= 120)
+                        {
+                            float spd = c.Speed;
+                            float omega = session.World.View.AngularVelocityY[lane];
+                            if (spd > 1.0f && MathF.Abs(omega) > 0.1f)
+                            {
+                                rSum += spd / MathF.Abs(omega);
+                                omegaSum += omega;
+                                rSamples++;
+                            }
+                        }
+                    }
+
+                    Assert.True(rSamples >= 30, $"{spec.Id}: insufficient steady turning samples ({rSamples})");
+                    float measuredR = rSum / rSamples;
+                    fwdOmegaAtSteerPos1 = omegaSum / rSamples;
+                    measuredRadiusById[spec.Id] = measuredR;
+
+                    _output.WriteLine(
+                        $"[Ackermann Radius] {spec.Id,-8} R_measured={measuredR:F2}m vs R_min={expectedRMin:F2}m, omega={fwdOmegaAtSteerPos1:F3} rad/s");
+                    Assert.True(fwdOmegaAtSteerPos1 < -0.35f, $"{spec.Id}: expected negative yaw rate for fwd Steer=+1, got {fwdOmegaAtSteerPos1:F3}");
+                    Assert.InRange(measuredR, expectedRMin * 0.80f, expectedRMin * 1.35f);
+                }
+
+                // 3. Reverse steering inversion (Throttle = -0.35, Steer = +1 => positive angVel.Y)
+                using (var session = CreateIsolatedSession(spec))
+                {
+                    var c = session.State.Contenders[0];
+                    int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                    float revOmegaSum = 0f;
+                    int revSamples = 0;
+
+                    for (int t = 0; t < 180; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: -0.35f,
+                            Steer: 1f,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+
+                        if (t >= 120)
+                        {
+                            revOmegaSum += session.World.View.AngularVelocityY[lane];
+                            revSamples++;
+                        }
+                    }
+
+                    float revOmega = revOmegaSum / Math.Max(1, revSamples);
+                    _output.WriteLine($"[Ackermann Reverse] {spec.Id,-8} fwdOmega={fwdOmegaAtSteerPos1:F3} revOmega={revOmega:F3}");
+                    Assert.True(revOmega > 0.25f, $"{spec.Id}: expected positive yaw rate when reversing with Steer=+1, got {revOmega:F3}");
+                }
+            }
+
+            Assert.True(
+                measuredRadiusById["mammoth"] > measuredRadiusById["mule"] &&
+                measuredRadiusById["mule"] > measuredRadiusById["jackal"],
+                $"Expected turning radii ordered mammoth > mule > jackal, got mammoth={measuredRadiusById["mammoth"]:F2}m, mule={measuredRadiusById["mule"]:F2}m, jackal={measuredRadiusById["jackal"]:F2}m");
+        }
+
+        [Fact]
+        public void WheeledJackal_EmpoweringHandbrakeDrift_PreservesMomentum_WhipsTighter_AndSnapsTractionOnRelease()
+        {
+            float RunStraightBrakeSpeedAfter24Ticks()
+            {
+                using var session = CreateIsolatedSession(Catalog.Jackal);
+                var c = session.State.Contenders[0];
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false));
+                    session.Step();
+                }
+                for (int t = 0; t < 24; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, c.X, c.Z + 100f, false, false, Brake: true));
+                    session.Step();
+                }
+                return c.Speed;
+            }
+
+            (float yawDelta, float peakOmega) RunAckermannTurn24Ticks()
+            {
+                using var session = CreateIsolatedSession(Catalog.Jackal);
+                var c = session.State.Contenders[0];
+                int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false));
+                    session.Step();
+                }
+                float startYaw = c.Yaw;
+                float peak = 0f;
+                for (int t = 0; t < 24; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(1f, 1f, c.X, c.Z + 100f, false, false, Brake: false));
+                    session.Step();
+                    peak = MathF.Max(peak, MathF.Abs(session.World.View.AngularVelocityY[lane]));
+                }
+                return (MathF.Abs(MatchRules.NormalizeAngle(c.Yaw - startYaw)), peak);
+            }
+
+            float straightBrakeSpeed = RunStraightBrakeSpeedAfter24Ticks();
+            var (ackYawDelta, ackPeakOmega) = RunAckermannTurn24Ticks();
+
+            using var driftSession = CreateIsolatedSession(Catalog.Jackal);
+            var dc = driftSession.State.Contenders[0];
+            int dLane = driftSession.GetContenderBody(dc.Id)!.Value.Lane;
+            for (int t = 0; t < 120; t++)
+            {
+                PinEngineWarm(dc.Grid);
+                driftSession.SetHumanInput(0, new PlayerInput(1f, 0f, dc.X, dc.Z + 100f, false, false, false));
+                driftSession.Step();
+            }
+
+            float entrySpeed = dc.Speed;
+            float driftStartYaw = dc.Yaw;
+            float driftPeakOmega = 0f;
+            float peakLateralSpeed = 0f;
+            for (int t = 0; t < 24; t++)
+            {
+                PinEngineWarm(dc.Grid);
+                driftSession.SetHumanInput(0, new PlayerInput(1f, 1f, dc.X, dc.Z + 100f, false, false, Brake: true));
+                driftSession.Step();
+                driftPeakOmega = MathF.Max(driftPeakOmega, MathF.Abs(driftSession.World.View.AngularVelocityY[dLane]));
+                float fwdX = MathF.Sin(dc.Yaw);
+                float fwdZ = MathF.Cos(dc.Yaw);
+                float lat = MathF.Abs(dc.VelX * (-fwdZ) + dc.VelZ * fwdX);
+                peakLateralSpeed = MathF.Max(peakLateralSpeed, lat);
+            }
+
+            float driftEndSpeed = dc.Speed;
+            float driftYawDelta = MathF.Abs(MatchRules.NormalizeAngle(dc.Yaw - driftStartYaw));
+
+            // Release Shift and steer straight -> forward traction snaps cleanly along new heading
+            for (int t = 0; t < 20; t++)
+            {
+                PinEngineWarm(dc.Grid);
+                driftSession.SetHumanInput(0, new PlayerInput(1f, 0f, dc.X, dc.Z + 100f, false, false, Brake: false));
+                driftSession.Step();
+            }
+            float postFwdX = MathF.Sin(dc.Yaw);
+            float postFwdZ = MathF.Cos(dc.Yaw);
+            float postForwardSpeed = dc.VelX * postFwdX + dc.VelZ * postFwdZ;
+            float postLateralSpeed = MathF.Abs(dc.VelX * (-postFwdZ) + dc.VelZ * postFwdX);
+
+            _output.WriteLine(
+                $"[Jackal Drift] entry={entrySpeed:F2}m/s driftEnd={driftEndSpeed:F2}m/s straightBrake={straightBrakeSpeed:F2}m/s | " +
+                $"yawDelta={driftYawDelta:F2}rad vs ack={ackYawDelta:F2}rad | peakOmega={driftPeakOmega:F2} vs ack={ackPeakOmega:F2} | " +
+                $"peakLat={peakLateralSpeed:F2}m/s -> postFwd={postForwardSpeed:F2}m/s postLat={postLateralSpeed:F2}m/s");
+
+            Assert.True(entrySpeed > 20f);
+            Assert.True(driftEndSpeed >= entrySpeed * 0.68f, $"Expected drift to preserve longitudinal momentum (got {driftEndSpeed:F2} vs entry {entrySpeed:F2})");
+            Assert.True(driftEndSpeed > straightBrakeSpeed + 8.0f, $"Expected minimal drift bleed vs full straight brake ({driftEndSpeed:F2} vs {straightBrakeSpeed:F2})");
+            Assert.True(peakLateralSpeed >= 5.0f, $"Expected real rear-end rally slide lateral speed >= 5 m/s, got {peakLateralSpeed:F2}");
+            Assert.True(driftYawDelta > ackYawDelta * 1.35f, $"Expected sharper drift nose-whip yaw delta ({driftYawDelta:F2} vs Ackermann {ackYawDelta:F2})");
+            Assert.True(driftPeakOmega > ackPeakOmega * 1.40f, $"Expected higher drift nose-whip omega ({driftPeakOmega:F2} vs Ackermann {ackPeakOmega:F2})");
+            Assert.True(postForwardSpeed >= driftEndSpeed * 0.72f, $"Expected traction snap along new heading ({postForwardSpeed:F2} vs {driftEndSpeed:F2})");
+            Assert.True(postLateralSpeed <= 2.5f, $"Expected lateral slide to arrest cleanly on release (postLat={postLateralSpeed:F2})");
         }
 
         [Fact]
@@ -682,7 +911,7 @@ namespace RustToDust.Tests
             }
 
             // 2. Live loopback ServerMatchHost + RemoteArenaSession forward -> reverse -> turn parity (< 0.05 m)
-            foreach (var spec in new[] { Catalog.Spectre, Catalog.Anvil })
+            foreach (var spec in new[] { Catalog.Jackal, Catalog.Spectre, Catalog.Anvil })
             {
                 using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
                 var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
@@ -1346,9 +1575,9 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void PartialSteer015_YawMassOrdering_AnvilHeavierThanJackal_CondorHeavierThanHornet()
+        public void PartialSteer015_YawMassOrdering_AnvilHeavierThanFerret_CondorHeavierThanHornet_MammothHeavierThanJackal()
         {
-            float MeasurePartialSteerT90(ChassisSpec spec)
+            float MeasureStationaryPartialSteerT90(ChassisSpec spec)
             {
                 using var session = CreateIsolatedSession(spec);
                 var c = session.State.Contenders[0];
@@ -1368,19 +1597,53 @@ namespace RustToDust.Tests
                 return -1f;
             }
 
-            float jackalT90 = MeasurePartialSteerT90(Catalog.Jackal);
-            float anvilT90 = MeasurePartialSteerT90(Catalog.Anvil);
-            float hornetT90 = MeasurePartialSteerT90(Catalog.Hornet);
-            float condorT90 = MeasurePartialSteerT90(Catalog.Condor);
+            float MeasureMovingWheeledPartialSteerT90(ChassisSpec spec)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                for (int t = 0; t < 90; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(0.6f, 0f, c.X, c.Z + 100f, false, false, false));
+                    session.Step();
+                }
+
+                float turnRate = c.Grid.ComputeTurnRate();
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    float fwdSpeed = c.VelX * MathF.Sin(c.Yaw) + c.VelZ * MathF.Cos(c.Yaw);
+                    float targetOmega = MatchRules.ComputeWheeledTargetYawRate(spec, fwdSpeed, 0.15f, turnRate, 1f);
+                    float thresh = 0.90f * MathF.Abs(targetOmega);
+                    session.SetHumanInput(0, new PlayerInput(0.6f, 0.15f, c.X, c.Z + 100f, false, false, false));
+                    session.Step();
+                    if (thresh > 0.05f && MathF.Abs(session.World.View.AngularVelocityY[lane]) >= thresh)
+                    {
+                        return (t + 1) * ArenaSession.FixedDt;
+                    }
+                }
+                return -1f;
+            }
+
+            float ferretT90 = MeasureStationaryPartialSteerT90(Catalog.Ferret);
+            float anvilT90 = MeasureStationaryPartialSteerT90(Catalog.Anvil);
+            float hornetT90 = MeasureStationaryPartialSteerT90(Catalog.Hornet);
+            float condorT90 = MeasureStationaryPartialSteerT90(Catalog.Condor);
+            float jackalT90 = MeasureMovingWheeledPartialSteerT90(Catalog.Jackal);
+            float mammothT90 = MeasureMovingWheeledPartialSteerT90(Catalog.Mammoth);
 
             _output.WriteLine(
-                $"[Partial Steer 0.15] jackal={jackalT90:F3}s anvil={anvilT90:F3}s (ratio={anvilT90 / jackalT90:F2}x) | " +
-                $"hornet={hornetT90:F3}s condor={condorT90:F3}s (ratio={condorT90 / hornetT90:F2}x)");
+                $"[Partial Steer 0.15] ferret={ferretT90:F3}s anvil={anvilT90:F3}s (ratio={anvilT90 / ferretT90:F2}x) | " +
+                $"hornet={hornetT90:F3}s condor={condorT90:F3}s (ratio={condorT90 / hornetT90:F2}x) | " +
+                $"jackal={jackalT90:F3}s mammoth={mammothT90:F3}s (ratio={mammothT90 / jackalT90:F2}x)");
 
-            Assert.True(jackalT90 > 0f && anvilT90 > 0f && anvilT90 / jackalT90 >= 1.40f,
-                $"Expected Anvil/Jackal partial-steer t90 ratio >= 1.40x (got {anvilT90:F3}s / {jackalT90:F3}s = {anvilT90 / jackalT90:F2}x)");
+            Assert.True(ferretT90 > 0f && anvilT90 > 0f && anvilT90 / ferretT90 >= 1.40f,
+                $"Expected Anvil/Ferret partial-steer t90 ratio >= 1.40x (got {anvilT90:F3}s / {ferretT90:F3}s = {anvilT90 / ferretT90:F2}x)");
             Assert.True(hornetT90 > 0f && condorT90 > 0f && condorT90 / hornetT90 >= 1.20f,
                 $"Expected Condor/Hornet partial-steer t90 ratio >= 1.20x (got {condorT90:F3}s / {hornetT90:F3}s = {condorT90 / hornetT90:F2}x)");
+            Assert.True(jackalT90 > 0f && mammothT90 > 0f && mammothT90 / jackalT90 >= 1.40f,
+                $"Expected Mammoth/Jackal moving partial-steer t90 ratio >= 1.40x (got {mammothT90:F3}s / {jackalT90:F3}s = {mammothT90 / jackalT90:F2}x)");
         }
 
         private static (TerrainField Terrain, float[] Heights, int GridRes, float CellSize, float MinY, float MaxY) MakeSyntheticFlatTerrain()
