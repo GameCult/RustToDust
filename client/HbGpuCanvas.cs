@@ -36,13 +36,16 @@ public partial class HbGpuCanvas : Control
 
     private readonly object _syncLock = new();
     private readonly HbGpuQuadInstance[] _stagedQuads = new HbGpuQuadInstance[HbGpuCommandWriter.MaxQuads];
+    private readonly HbGpuQuadInstance[] _renderQuads = new HbGpuQuadInstance[HbGpuCommandWriter.MaxQuads];
     private readonly byte[] _stagedAtlasMirror = new byte[HbGpuAtlasAllocator.TotalBytes];
+    private readonly byte[] _renderAtlasMirror = new byte[HbGpuAtlasAllocator.TotalBytes];
     private bool _stagedAtlasDirty;
     private int _stagedQuadCount;
     private float _stagedLogicalW = 1280f;
     private float _stagedLogicalH = 720f;
     private int _stagedPhysW = 1280;
     private int _stagedPhysH = 720;
+    private bool _stagedProfilingEnabled;
     private bool _hasStagedFrame;
 
     private TextureRect? _outputRect;
@@ -399,15 +402,43 @@ public partial class HbGpuCanvas : Control
             return;
         }
 
-        float halfThickDesign = Math.Clamp(strokePx / radiusPx * 250f, 2f, 200f);
-        // Screen Y-down angles -> design Y-up angles (negate angles so screen clockwise matches -design angle)
-        CachedBlob blob = HbGpuVectorShapes.EncodeArcStrokeDynamic(_blobCache, -endRadScreen, -startRadScreen, 500f, halfThickDesign);
-        float s = radiusPx * 0.002f;
-        _writer.DrawBlob(
-            blob, cx, cy,
-            s, 0f, 0f, -s,
-            0f, 0f,
-            color.R, color.G, color.B, color.A);
+        float sweep = MathF.Abs(endRadScreen - startRadScreen);
+        if (sweep < 1e-4f)
+        {
+            return;
+        }
+
+        sweep = MathF.Min(sweep, MathF.PI * 2f);
+        float halfSpan = sweep * 0.5f;
+        float midRad = (startRadScreen + endRadScreen) * 0.5f;
+
+        uint packed = HbGpuQuadInstance.PackAnalyticArcParams(halfSpan, radiusPx, strokePx, out float rOuterPx);
+        float cos = MathF.Cos(midRad);
+        float sin = MathF.Sin(midRad);
+
+        _writer.TryAddQuad(new HbGpuQuadInstance
+        {
+            EmMinX = -1f,
+            EmMinY = -1f,
+            EmMaxX = 1f,
+            EmMaxY = 1f,
+            AnchorEmX = 0f,
+            AnchorEmY = 0f,
+            ScreenX = cx,
+            ScreenY = cy,
+            M00 = cos * rOuterPx,
+            M01 = -sin * rOuterPx,
+            M10 = sin * rOuterPx,
+            M11 = cos * rOuterPx,
+            ColorR = color.R,
+            ColorG = color.G,
+            ColorB = color.B,
+            ColorA = color.A,
+            AtlasTexelOffset = packed,
+            Flags = HbGpuQuadInstance.FlagAnalyticArc,
+            ClipMinPacked = 0u,
+            ClipMaxPacked = HbGpuQuadInstance.Unclipped
+        });
     }
 
     public void EndFrameAndSubmit()
@@ -439,8 +470,8 @@ public partial class HbGpuCanvas : Control
             _stagedLogicalH = logicalH;
             _stagedPhysW = physW;
             _stagedPhysH = physH;
+            _stagedProfilingEnabled = ProfilingEnabled;
             _hasStagedFrame = true;
-            _backend.ProfilingEnabled = ProfilingEnabled;
         }
 
         RenderingServer.CallOnRenderThread(_renderCallable);
@@ -487,6 +518,14 @@ public partial class HbGpuCanvas : Control
             return;
         }
 
+        int quadCount;
+        bool atlasDirty;
+        float logicalW;
+        float logicalH;
+        int physW;
+        int physH;
+        bool profilingEnabled;
+
         lock (_syncLock)
         {
             if (!_hasStagedFrame)
@@ -494,18 +533,34 @@ public partial class HbGpuCanvas : Control
                 return;
             }
             _hasStagedFrame = false;
-            bool atlasDirty = _stagedAtlasDirty;
-            _stagedAtlasDirty = false;
-            _backend.RenderFrame(
-                _stagedQuads,
-                _stagedQuadCount,
-                _stagedAtlasMirror,
-                atlasDirty,
-                _stagedLogicalW,
-                _stagedLogicalH,
-                _stagedPhysW,
-                _stagedPhysH);
+            quadCount = _stagedQuadCount;
+            if (quadCount > 0)
+            {
+                Array.Copy(_stagedQuads, 0, _renderQuads, 0, quadCount);
+            }
+            atlasDirty = _stagedAtlasDirty;
+            if (atlasDirty)
+            {
+                Buffer.BlockCopy(_stagedAtlasMirror, 0, _renderAtlasMirror, 0, _stagedAtlasMirror.Length);
+                _stagedAtlasDirty = false;
+            }
+            logicalW = _stagedLogicalW;
+            logicalH = _stagedLogicalH;
+            physW = _stagedPhysW;
+            physH = _stagedPhysH;
+            profilingEnabled = _stagedProfilingEnabled;
         }
+
+        _backend.ProfilingEnabled = profilingEnabled;
+        _backend.RenderFrame(
+            _renderQuads,
+            quadCount,
+            _renderAtlasMirror,
+            atlasDirty,
+            logicalW,
+            logicalH,
+            physW,
+            physH);
     }
 
     private void DisposeOnRenderThread()
@@ -1070,6 +1125,19 @@ void main() {{
     if ((v_flags & 2u) != 0u) {{
         vec2 edgeDist = (500.0 - abs(v_em)) * pixelsPerEm;
         cov = clamp(min(edgeDist.x, edgeDist.y) + 0.5, 0.0, 1.0);
+    }} else if ((v_flags & 4u) != 0u) {{
+        float halfSpan = float(v_blob_loc & 0xFFFu) * (3.14159265359 / 4095.0);
+        float rRatio = float((v_blob_loc >> 12u) & 0x3FFu) / 1023.0;
+        float halfStrokeRatio = float((v_blob_loc >> 22u) & 0x3FFu) / 1023.0;
+        vec2 p = vec2(v_em.x, abs(v_em.y));
+        float s = sin(halfSpan);
+        float c = cos(halfSpan);
+        float d = (c * p.y > s * p.x)
+            ? length(p - rRatio * vec2(c, s))
+            : abs(length(p) - rRatio);
+        float sdEm = d - halfStrokeRatio;
+        float sdPx = sdEm * min(pixelsPerEm.x, pixelsPerEm.y);
+        cov = clamp(0.5 - sdPx, 0.0, 1.0);
     }} else {{
         cov = _hb_gpu_slug(v_em, pixelsPerEm, v_blob_loc);
         if ((v_flags & 1u) != 0u) {{
