@@ -469,6 +469,81 @@ namespace RustToDust.Tests
             Assert.DoesNotContain("GltfDocument", worldCitySrc, StringComparison.Ordinal);
         }
 
+        [Fact]
+        public void DamagedArticulationSnapshot_MatchesSyncBuildAndStagesOffThread()
+        {
+            using var session = new RustToDust.Ymir.ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var state = session.State;
+            var city = state.SionCity!;
+            var catalog = city.Catalog;
+
+            CgaBuildingMeta target = default;
+            bool found = false;
+            foreach (var b in catalog.Buildings)
+            {
+                if (b.MicroZone == CgaMicroZone.OldTown && b.ZoneCount >= 4 &&
+                    MathF.Abs(b.BoundsMin.X) < 300f && MathF.Abs(b.BoundsMin.Z) < 300f)
+                {
+                    target = b;
+                    found = true;
+                    break;
+                }
+            }
+            Assert.True(found);
+
+            var hitPt = new Vector3(
+                0.5f * (target.BoundsMin.X + target.BoundsMax.X),
+                target.GroundY + 2.5f,
+                0.5f * (target.BoundsMin.Z + target.BoundsMax.Z));
+            city.ApplyBlastDamage(hitPt, 14f, 650f);
+            int tileIdx = target.Tz * SionCityCatalog.TileGrid + target.Tx;
+            int renderVer = city.TileRenderVersions[tileIdx];
+            if (renderVer == 0)
+            {
+                city.ApplyFractureState(target.BuildingId, 1UL, 1UL);
+                renderVer = city.TileRenderVersions[tileIdx];
+            }
+            Assert.True(renderVer > 0);
+
+            var syncArt = SionTileMeshStaging.BuildArticulationTile(
+                catalog, target.Tx, target.Tz, city, terrain: null,
+                includeMullions: false, renderVer: renderVer, qualityTier: 1);
+
+            var snapshot = SionTileArticulationSnapshot.Capture(catalog, target.Tx, target.Tz, city);
+            var snapArt = SionTileMeshStaging.BuildArticulationTile(
+                catalog, snapshot, terrain: null,
+                includeMullions: false, renderVer: renderVer, qualityTier: 1);
+
+            Assert.Equal(syncArt.Positions, snapArt.Positions);
+            Assert.Equal(syncArt.Normals, snapArt.Normals);
+            Assert.Equal(syncArt.Uvs, snapArt.Uvs);
+            Assert.Equal(syncArt.ColorsRgba, snapArt.ColorsRgba);
+            Assert.Equal(syncArt.Indices, snapArt.Indices);
+
+            var expectedWithTerrain = SionTileMeshStaging.BuildArticulationTile(
+                catalog, snapshot, state.Terrain,
+                includeMullions: false, renderVer: renderVer, qualityTier: 1);
+
+            using var queue = new SionAsyncTileStageQueue(maxWorkers: 1);
+            Assert.True(queue.EnqueueDamagedArticulation(
+                catalog, state.Terrain, snapshot, target.Tx, target.Tz, tileIdx,
+                distanceSq: 100f, qualityTier: 1, renderVer: renderVer));
+            Assert.True(queue.IsDamagedArticulationStagedOrPending(tileIdx, renderVer, qualityTier: 1));
+
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (queue.PendingCount > 0 && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(5);
+            }
+            Assert.Equal(0, queue.PendingCount);
+            Assert.True(queue.TryDequeueCompleted(out var res));
+            Assert.Null(res.Error);
+            Assert.Equal(SionTileStageKind.DamagedArticulation, res.Kind);
+            Assert.Equal(renderVer, res.RenderVer);
+            var staged = Assert.IsType<StagedArticulationTile>(res.Payload);
+            Assert.Equal(expectedWithTerrain.Indices, staged.Indices);
+        }
+
         private static string LocateRepoRoot()
         {
             string? dir = AppContext.BaseDirectory;

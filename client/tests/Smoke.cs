@@ -354,6 +354,7 @@ public partial class Smoke : Node
         await VerifyCut28aCosmeticsAsync(isHeadless);
         await VerifyCut30DragDropAndJettisonAsync(isHeadless);
         await VerifyCut36cRespawnDropAndOfflinePauseAsync(isHeadless);
+        await VerifyCut37h2RedropAndResetAsync();
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -3729,11 +3730,17 @@ public partial class Smoke : Node
             sionCity.ApplyFractureState(partialBid, 1UL, 1UL);
 
             int starveArtRebuilds = 0;
-            for (int f = 0; f < 5; f++)
+            for (int f = 0; f < 60 && starveArtRebuilds == 0; f++)
             {
                 liveCity.Sync(sionState, starveCam);
+                Check(liveCity.LastFrameArticulationRebuilds <= WorldCityRenderer.MaxArticulationRebuildsPerFrame,
+                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameArticulationRebuilds} articulation tiles > cap {WorldCityRenderer.MaxArticulationRebuildsPerFrame} on starve frame {f}");
                 starveArtRebuilds += liveCity.LastFrameArticulationRebuilds;
-                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                if (starveArtRebuilds == 0)
+                {
+                    System.Threading.Thread.Sleep(5);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
             }
             Check(starveArtRebuilds >= 1,
                 $"Cut 24a-2: AllCollapsed close tile (7,7) starved articulation rebuild on farther damaged tile (8,7) (artRebuilds={starveArtRebuilds})");
@@ -8797,6 +8804,79 @@ public partial class Smoke : Node
             {
                 _main.Hud.ToggleGarage();
             }
+            _main.SetPhysicsProcess(prevPhysics);
+        }
+    }
+
+    private async Task VerifyCut37h2RedropAndResetAsync()
+    {
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        _main.SetPhysicsProcess(false);
+        try
+        {
+            // 1. Rank 6: Wave-1 redrop Ironclad (larger hull) -> StarterBuggy (3x4 Jackal) must evict stale visual before hidden SyncDamageAndHeat
+            _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            var local = _main.Session.LocalContender;
+            local.Grid = new ChassisGrid(Catalog.Ironclad);
+            local.Lifecycle = ContenderLifecycle.Active;
+            _main.Arena.Sync(_main.Session, _main.ElapsedSeconds, 1f / 60f, 1f);
+
+            var starterBuggy = Catalog.CreateStarterBuggy();
+            local.ResetForRedrop(starterBuggy, local.X, local.Y + 240f, local.Z, local.Yaw);
+            Check(local.Lifecycle == ContenderLifecycle.Deploying && !local.IsGroundedActive && local.Grid.Spec.Id == starterBuggy.Spec.Id,
+                $"Cut37h2: expected Deploying StarterBuggy after ResetForRedrop, got {local.Lifecycle}/{local.Grid.Spec.Id}");
+            _main.Arena.Sync(_main.Session, _main.ElapsedSeconds, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            local.Lifecycle = ContenderLifecycle.Active;
+            local.Y = _main.Session.ViewState.Terrain.SampleHeight(local.X, local.Z) + local.Grid.Spec.HalfHeight;
+            _main.Arena.Sync(_main.Session, _main.ElapsedSeconds, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            // 2. Rank 5: Async SkyVisibility dirty bake + Sion -> Desert -> Sion reset produces 0 invalid RID frees
+            var sionState = _main.Session.ViewState;
+            var sionCity = sionState.SionCity!;
+            var skyVis = _main.Atmosphere.SkyVisibility;
+            long dirtyBefore = skyVis.DirtyBakeCount;
+            var targetBldg = sionCity.Catalog.Buildings.First(b =>
+                b.MicroZone == CgaMicroZone.Suburban &&
+                !b.Name.StartsWith("SBB Catenary", StringComparison.OrdinalIgnoreCase) &&
+                b.ZoneCount > 0);
+            ulong allMask = targetBldg.ZoneCount >= 64 ? ulong.MaxValue : ((1UL << targetBldg.ZoneCount) - 1UL);
+            sionCity.ApplyFractureState(targetBldg.BuildingId, allMask, allMask);
+
+            bool hasRd = RenderingServer.GetRenderingDevice() is not null;
+            for (int f = 0; f < 40; f++)
+            {
+                _main.Atmosphere.SyncSkyVisibility(sionState);
+                if (!hasRd && skyVis.Grid.LastColVersion == sionCity.ColVersion && skyVis.Grid.QueuedDirtyTileCount == 0)
+                {
+                    break;
+                }
+                if (hasRd && skyVis.DirtyBakeCount > dirtyBefore)
+                {
+                    break;
+                }
+                System.Threading.Thread.Sleep(5);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            if (hasRd)
+            {
+                Check(skyVis.DirtyBakeCount > dirtyBefore,
+                    $"Cut37h2: expected async SkyVisibility dirty bake to complete on Sion collapse (before={dirtyBefore}, after={skyVis.DirtyBakeCount})");
+            }
+
+            _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(_main.Failure is null, $"Cut37h2: Sion->Desert reset failed: {_main.Failure}");
+
+            _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(_main.Failure is null, $"Cut37h2: Desert->Sion reset failed: {_main.Failure}");
+        }
+        finally
+        {
             _main.SetPhysicsProcess(prevPhysics);
         }
     }

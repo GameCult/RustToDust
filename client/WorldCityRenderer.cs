@@ -7,6 +7,73 @@ using RustToDust.Core;
 
 namespace RustToDust.Client;
 
+public sealed class StagedGodotArticulationPayload
+{
+    public static readonly StagedGodotArticulationPayload Empty = new(
+        -1, -1, 0, -1,
+        Array.Empty<Vector3>(),
+        Array.Empty<Vector3>(),
+        Array.Empty<Vector2>(),
+        Array.Empty<Color>(),
+        Array.Empty<int>());
+
+    public StagedGodotArticulationPayload(
+        int tx,
+        int tz,
+        int renderVer,
+        int qualityTier,
+        Vector3[] positions,
+        Vector3[] normals,
+        Vector2[] uvs,
+        Color[] colors,
+        int[] indices)
+    {
+        Tx = tx;
+        Tz = tz;
+        RenderVer = renderVer;
+        QualityTier = qualityTier;
+        Positions = positions;
+        Normals = normals;
+        Uvs = uvs;
+        Colors = colors;
+        Indices = indices;
+    }
+
+    public int Tx { get; }
+    public int Tz { get; }
+    public int RenderVer { get; }
+    public int QualityTier { get; }
+    public Vector3[] Positions { get; }
+    public Vector3[] Normals { get; }
+    public Vector2[] Uvs { get; }
+    public Color[] Colors { get; }
+    public int[] Indices { get; }
+    public bool IsEmpty => Positions.Length == 0 || Indices.Length == 0;
+
+    public static StagedGodotArticulationPayload FromStaged(StagedArticulationTile staged)
+    {
+        if (staged.IsEmpty)
+        {
+            return new StagedGodotArticulationPayload(
+                staged.Tx, staged.Tz, staged.RenderVer, staged.QualityTier,
+                Array.Empty<Vector3>(), Array.Empty<Vector3>(),
+                Array.Empty<Vector2>(), Array.Empty<Color>(),
+                Array.Empty<int>());
+        }
+
+        return new StagedGodotArticulationPayload(
+            staged.Tx,
+            staged.Tz,
+            staged.RenderVer,
+            staged.QualityTier,
+            MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Positions).ToArray(),
+            MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Normals).ToArray(),
+            MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs).ToArray(),
+            MemoryMarshal.Cast<System.Numerics.Vector4, Color>(staged.ColorsRgba).ToArray(),
+            staged.Indices);
+    }
+}
+
 /// <summary>
 /// Destructible 16x16 Sion city renderer backed by RCGA v1 tiles (&lt;= 620m) and
 /// merged single-surface LOD2 hulls (620..2200m), strictly <c>cull_back</c>.
@@ -63,11 +130,17 @@ public partial class WorldCityRenderer : Node3D
 
     private readonly List<CityTileEntry> _tiles = new(240);
     private readonly Dictionary<int, CityTileEntry> _tileByIdx = new(256);
-    private readonly SionAsyncTileStageQueue _stageQueue = new();
+    private readonly SionAsyncTileStageQueue _stageQueue = new(
+        articulationPayloadTransform: StagedGodotArticulationPayload.FromStaged);
     private readonly Godot.Collections.Array _reusableSurfaceArrays = CreateSurfaceArrayTemplate();
     private long _stagingGeneration = 1;
     private Shader? _shader;
     private Shader? _intactShader;
+    private ShaderMaterial? _damagePrewarmMat;
+    private ArrayMesh? _damagePrewarmMesh;
+    private MeshInstance3D? _damagePrewarmInstance;
+    private int _damageWarmupFrames;
+    private bool _hasPrewarmedDamageShader;
 
     private static Godot.Collections.Array CreateSurfaceArrayTemplate()
     {
@@ -143,6 +216,10 @@ public partial class WorldCityRenderer : Node3D
         {
             ApplyQualityParams(_lod2Material);
         }
+        if (_damagePrewarmMat is not null)
+        {
+            ApplyQualityParams(_damagePrewarmMat);
+        }
         if (tierChanged)
         {
             _stagingGeneration = _stageQueue.CancelAndBumpGeneration();
@@ -175,6 +252,11 @@ public partial class WorldCityRenderer : Node3D
     {
         if (state.MapKind != ArenaMapKind.Sion || state.SionMap is null || state.SionMap.CityCatalog is null)
         {
+            _damageWarmupFrames = 0;
+            if (_damagePrewarmInstance is not null)
+            {
+                _damagePrewarmInstance.Visible = false;
+            }
             Visible = false;
             return;
         }
@@ -195,6 +277,11 @@ public partial class WorldCityRenderer : Node3D
     {
         if (state.MapKind != ArenaMapKind.Sion || state.SionMap is null || state.SionMap.CityCatalog is null)
         {
+            _damageWarmupFrames = 0;
+            if (_damagePrewarmInstance is not null)
+            {
+                _damagePrewarmInstance.Visible = false;
+            }
             Visible = false;
             return;
         }
@@ -243,6 +330,10 @@ public partial class WorldCityRenderer : Node3D
         if (_lod2Material is not null)
         {
             ApplyDemParams(_lod2Material);
+        }
+        if (_damagePrewarmMat is not null)
+        {
+            ApplyDemParams(_damagePrewarmMat);
         }
         for (int i = 0; i < _tiles.Count; i++)
         {
@@ -317,6 +408,68 @@ public partial class WorldCityRenderer : Node3D
         ApplyValereWallParams(_lod2Material);
         ApplyBuildingPbrParams(_lod2Material);
         ApplyQualityParams(_lod2Material);
+
+        _damagePrewarmMat = new ShaderMaterial { Shader = _shader };
+        _damagePrewarmMat.SetShaderParameter("damage_tex", _neutralDamageTex);
+        _damagePrewarmMat.SetShaderParameter("has_damage_tex", 1f);
+        _damagePrewarmMat.SetShaderParameter("is_lod2", false);
+        ApplyDemParams(_damagePrewarmMat);
+        ApplyValereWallParams(_damagePrewarmMat);
+        ApplyBuildingPbrParams(_damagePrewarmMat);
+        ApplyQualityParams(_damagePrewarmMat);
+
+        _damagePrewarmMesh = new ArrayMesh();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = new[]
+        {
+            new Vector3(0f, 0f, 0f),
+            new Vector3(0.001f, 0f, 0f),
+            new Vector3(0f, 0.001f, 0f),
+        };
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = new[] { Vector3.Up, Vector3.Up, Vector3.Up };
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = new[] { Vector2.Zero, new Vector2(0.001f, 0f), new Vector2(0f, 0.001f) };
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = new[]
+        {
+            new Color(0f, 0f, 0f, 0f),
+            new Color(0f, 0f, 0f, 0f),
+            new Color(0f, 0f, 0f, 0f),
+        };
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = new[] { 0, 1, 2, 0, 2, 1 };
+        _damagePrewarmMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
+        for (int s = 0; s < _reusableSurfaceArrays.Count; s++)
+        {
+            _reusableSurfaceArrays[s] = default;
+        }
+
+        _damagePrewarmInstance = new MeshInstance3D
+        {
+            Name = "DamageShaderPrewarm",
+            Mesh = _damagePrewarmMesh,
+            MaterialOverride = _damagePrewarmMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+            Visible = false,
+        };
+        AddChild(_damagePrewarmInstance);
+    }
+
+    /// <summary>
+    /// Pre-warms damaged <c>sion_building.gdshader</c> for 2 cold frames using a tiny
+    /// 0.001-scale triangle so first combat building damage does not stall Vulkan PSO compilation.
+    /// </summary>
+    public void PrewarmDamageShader(Vector3 nearPos, Vector3 camForward)
+    {
+        if (_hasPrewarmedDamageShader)
+        {
+            return;
+        }
+        _hasPrewarmedDamageShader = true;
+        EnsureSharedShaderResources();
+        if (_damagePrewarmInstance is not null)
+        {
+            Vector3 fwd = camForward.LengthSquared() > 1e-4f ? camForward.Normalized() : Vector3.Forward;
+            _damagePrewarmInstance.Position = nearPos + fwd * 4f + new Vector3(0f, 1.5f, 0f);
+            _damagePrewarmInstance.Visible = true;
+            _damageWarmupFrames = 2;
+        }
     }
 
     private void ApplyValereWallParams(ShaderMaterial mat)
@@ -353,6 +506,14 @@ public partial class WorldCityRenderer : Node3D
     {
         EnsureSharedShaderResources();
         Visible = true;
+        if (_damageWarmupFrames > 0)
+        {
+            _damageWarmupFrames--;
+        }
+        else if (_damagePrewarmInstance is not null && _damagePrewarmInstance.Visible)
+        {
+            _damagePrewarmInstance.Visible = false;
+        }
 
         if (!IsBuilt || !string.Equals(_builtForDir, sionMap.DirectoryPath, StringComparison.OrdinalIgnoreCase))
         {
@@ -408,6 +569,7 @@ public partial class WorldCityRenderer : Node3D
             (_, _, tileIdx) => _tileByIdx.TryGetValue(tileIdx, out var te)
                 ? DistanceSqXzToAabb(camPos.X, camPos.Z, te.BoundsMin, te.BoundsMax)
                 : float.PositiveInfinity);
+        int articulationRebuildsThisFrame = 0;
         int maxUploads = SynchronousStreaming ? int.MaxValue : MaxUploadsPerFrame;
         double uploadBudgetMs = SynchronousStreaming ? 0.0 : MaxUploadBudgetMs;
         int uploadedThisFrame = _stageQueue.DrainBudgetedClosest(
@@ -421,9 +583,19 @@ public partial class WorldCityRenderer : Node3D
                 }
                 return float.PositiveInfinity;
             },
-            res => CommitStagedResult(res, catalog, destruction),
+            res =>
+            {
+                if (CommitStagedResult(res, catalog, destruction))
+                {
+                    articulationRebuildsThisFrame++;
+                }
+            },
             out double uploadMs,
-            out double maxSingleMs);
+            out double maxSingleMs,
+            canCommit: SynchronousStreaming
+                ? null
+                : res => (res.Kind != SionTileStageKind.IntactArticulation && res.Kind != SionTileStageKind.DamagedArticulation)
+                    || articulationRebuildsThisFrame < MaxArticulationRebuildsPerFrame);
         LastFrameUploadCount = uploadedThisFrame;
         LastFrameUploadMs = uploadMs;
         StagedUploadCount += uploadedThisFrame;
@@ -455,17 +627,13 @@ public partial class WorldCityRenderer : Node3D
         int artCount = 0;
         int culledCount = 0;
         int destructionRebuildsThisFrame = 0;
-        int articulationRebuildsThisFrame = 0;
 
-        // In live (non-synchronous) mode, pre-select the nearest dirty destruction tile and
-        // nearest dirty damaged-articulation tile so heavy combat barrages never hitch a single frame.
+        // In live (non-synchronous) mode, pre-select the nearest dirty destruction tile
+        // so heavy combat barrages never hitch a single frame.
         int allowedDestructionTileIdx = -1;
-        int allowedArticulationTileIdx = -1;
         if (!SynchronousStreaming && destruction is not null)
         {
             float bestDestructD2 = float.PositiveInfinity;
-            float bestArtD2 = float.PositiveInfinity;
-            bool allowArtRebuild = uploadMs < MaxUploadBudgetMs;
 
             for (int i = 0; i < _tiles.Count; i++)
             {
@@ -486,29 +654,6 @@ public partial class WorldCityRenderer : Node3D
                     {
                         bestDestructD2 = d2;
                         allowedDestructionTileIdx = t.TileIdx;
-                    }
-                }
-                if (allowArtRebuild && artDist > 1f && d2 <= artSq && curRenderVer > 0 &&
-                    !t.AllCollapsed && t.RcgaMesh.GetSurfaceCount() > 0 &&
-                    (!t.HasArticulationBuilt || t.ArticulationRenderVer != curRenderVer || t.ArticulationQualityTier != _qualityTier))
-                {
-                    bool artRearCulled = false;
-                    if (useCamCone && d2 > FrustumCullMinDistSq)
-                    {
-                        float rdx = t.CenterX - camPos.X;
-                        float rdz = t.CenterZ - camPos.Z;
-                        float cDistSq = rdx * rdx + rdz * rdz;
-                        float dot = rdx * camFwdXz.X + rdz * camFwdXz.Y;
-                        if (dot < 0f && dot * dot > cDistSq * FrustumRearConeCosSq)
-                        {
-                            artRearCulled = true;
-                        }
-                    }
-                    if (!artRearCulled &&
-                        (d2 < bestArtD2 || (d2 == bestArtD2 && (allowedArticulationTileIdx < 0 || t.TileIdx < allowedArticulationTileIdx))))
-                    {
-                        bestArtD2 = d2;
-                        allowedArticulationTileIdx = t.TileIdx;
                     }
                 }
             }
@@ -717,15 +862,14 @@ public partial class WorldCityRenderer : Node3D
                 {
                     if (!t.HasArticulationBuilt || t.ArticulationRenderVer != curRenderVer || t.ArticulationQualityTier != _qualityTier)
                     {
-                        if (SynchronousStreaming ||
-                            (curRenderVer > 0 && articulationRebuildsThisFrame < MaxArticulationRebuildsPerFrame && t.TileIdx == allowedArticulationTileIdx))
+                        if (SynchronousStreaming)
                         {
                             var stagedArt = SionTileMeshStaging.BuildArticulationTile(
                                 catalog, t.Tx, t.Tz, destruction, terrain,
                                 includeMullions: _qualityTier >= 2,
                                 renderVer: curRenderVer,
                                 qualityTier: _qualityTier);
-                            UploadStagedArticulationTile(t, stagedArt);
+                            UploadStagedArticulationTile(t, StagedGodotArticulationPayload.FromStaged(stagedArt));
                             t.HasArticulationBuilt = true;
                             t.ArticulationRenderVer = curRenderVer;
                             t.ArticulationQualityTier = _qualityTier;
@@ -734,6 +878,12 @@ public partial class WorldCityRenderer : Node3D
                         else if (curRenderVer == 0)
                         {
                             _stageQueue.EnqueueIntactArticulation(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f, _qualityTier);
+                        }
+                        else if (!_stageQueue.IsDamagedArticulationStagedOrPending(t.TileIdx, curRenderVer, _qualityTier))
+                        {
+                            var snapshot = SionTileArticulationSnapshot.Capture(catalog, t.Tx, t.Tz, destruction);
+                            _stageQueue.EnqueueDamagedArticulation(
+                                catalog, terrain, snapshot, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f, _qualityTier, curRenderVer);
                         }
                     }
                     if (t.ArticulationInstance is not null)
@@ -1040,23 +1190,23 @@ public partial class WorldCityRenderer : Node3D
         return 1;
     }
 
-    private void CommitStagedResult(
+    private bool CommitStagedResult(
         SionTileStageResult res,
         SionCityCatalog catalog,
         SionCityDestructionState? destruction)
     {
         if (res.Generation != _stagingGeneration)
         {
-            return;
+            return false;
         }
         if (res.Error is not null)
         {
             GD.PushWarning($"WorldCityRenderer: async stage failed for {res.Kind} ({res.Tx},{res.Tz}): {res.Error.Message}");
-            return;
+            return false;
         }
         if (!_tileByIdx.TryGetValue(res.TileIdx, out var entry))
         {
-            return;
+            return false;
         }
 
         switch (res.Kind)
@@ -1066,7 +1216,7 @@ public partial class WorldCityRenderer : Node3D
                 {
                     entry.Lod2Mesh = UploadStagedLod2Mesh(stagedLod2);
                 }
-                break;
+                return false;
 
             case SionTileStageKind.Lod1Rcga:
                 if (entry.RcgaMesh is null && res.Payload is StagedRcgaTile stagedRcga)
@@ -1083,23 +1233,37 @@ public partial class WorldCityRenderer : Node3D
                         LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     }
                 }
-                break;
+                return false;
 
             case SionTileStageKind.IntactArticulation:
-                if (res.QualityTier == _qualityTier && res.Payload is StagedArticulationTile stagedArt)
+            case SionTileStageKind.DamagedArticulation:
+                if (res.QualityTier == _qualityTier)
                 {
                     int curRenderVer = destruction is not null ? destruction.TileRenderVersions[entry.TileIdx] : 0;
                     if (res.RenderVer == curRenderVer &&
                         (!entry.HasArticulationBuilt || entry.ArticulationQualityTier != _qualityTier || entry.ArticulationRenderVer != curRenderVer))
                     {
-                        UploadStagedArticulationTile(entry, stagedArt);
+                        if (res.Payload is StagedGodotArticulationPayload godotArt)
+                        {
+                            UploadStagedArticulationTile(entry, godotArt);
+                        }
+                        else if (res.Payload is StagedArticulationTile stagedArt)
+                        {
+                            UploadStagedArticulationTile(entry, StagedGodotArticulationPayload.FromStaged(stagedArt));
+                        }
+                        else
+                        {
+                            return false;
+                        }
                         entry.HasArticulationBuilt = true;
                         entry.ArticulationRenderVer = curRenderVer;
                         entry.ArticulationQualityTier = _qualityTier;
+                        return true;
                     }
                 }
-                break;
+                return false;
         }
+        return false;
     }
 
     private ArrayMesh UploadStagedLod2Mesh(StagedLod2Mesh staged)
@@ -1189,7 +1353,7 @@ public partial class WorldCityRenderer : Node3D
         return outMesh;
     }
 
-    private void UploadStagedArticulationTile(CityTileEntry entry, StagedArticulationTile staged)
+    private void UploadStagedArticulationTile(CityTileEntry entry, StagedGodotArticulationPayload staged)
     {
         if (staged.IsEmpty)
         {
@@ -1199,10 +1363,10 @@ public partial class WorldCityRenderer : Node3D
 
         entry.ArticulationMesh ??= new ArrayMesh();
         entry.ArticulationMesh.ClearSurfaces();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Positions).ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Normals).ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs).ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(staged.ColorsRgba).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = staged.Positions;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = staged.Normals;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = staged.Uvs;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = staged.Colors;
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = staged.Indices;
         entry.ArticulationMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
         for (int s = 0; s < _reusableSurfaceArrays.Count; s++)
@@ -1937,6 +2101,11 @@ public partial class WorldCityRenderer : Node3D
     private void ClearBuilt()
     {
         _stagingGeneration = _stageQueue.CancelAndBumpGeneration();
+        _damageWarmupFrames = 0;
+        if (_damagePrewarmInstance is not null)
+        {
+            _damagePrewarmInstance.Visible = false;
+        }
         for (int i = 0; i < _tiles.Count; i++)
         {
             var t = _tiles[i];
