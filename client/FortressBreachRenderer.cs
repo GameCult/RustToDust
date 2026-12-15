@@ -52,8 +52,32 @@ public partial class FortressBreachRenderer : Node3D
         public required MultiMeshInstance3D Node;
         public readonly List<StaticStoneEntry> StaticInstances = new(32);
         public float[]? StagingBuffer;
-        public int DynamicOffset;
         public int ActiveCount;
+    }
+
+    private sealed class TransientBucketSlot
+    {
+        public required MultiMesh MultiMesh;
+        public required MultiMeshInstance3D Node;
+        public float[]? StagingBuffer;
+        public int ActiveCount;
+    }
+
+    private sealed class CachedBuildingBreach
+    {
+        public ushort BuildingId;
+        public int TileIdx;
+        public int RenderVersion = -1;
+        public int StaticStoneCount;
+        public int TalusHeroStoneCount;
+        public uint BucketMask;
+        public int MinTx, MaxTx, MinTz, MaxTz;
+        public int[] SyncedTerrainTileVers = Array.Empty<int>();
+        public readonly List<StaticStoneEntry> Stones = new(64);
+        public readonly List<EmittedMortarRecord> MortarRecords = new(32);
+        public readonly List<GdVector3> MortarPos = new(64);
+        public readonly List<GdVector3> MortarNorm = new(64);
+        public readonly List<int> MortarIdx = new(96);
     }
 
     private const float Gravity = -20f;
@@ -74,15 +98,23 @@ public partial class FortressBreachRenderer : Node3D
     private ShaderMaterial? _stoneMaterial;
     private StandardMaterial3D? _mortarMaterial;
     private BucketSlot[]? _buckets;
-    private MeshInstance3D? _mortarInstance;
-    private ArrayMesh? _mortarMesh;
+    private TransientBucketSlot[]? _transientBuckets;
+    private readonly MeshInstance3D?[] _mortarTileInstances = new MeshInstance3D?[SionCityCatalog.TileCount];
+    private readonly ArrayMesh?[] _mortarTileMeshes = new ArrayMesh?[SionCityCatalog.TileCount];
+    private readonly int[] _mortarTileFaceCounts = new int[SionCityCatalog.TileCount];
+    private readonly bool[] _dirtyMortarTiles = new bool[SionCityCatalog.TileCount];
+    private readonly Dictionary<ushort, CachedBuildingBreach> _cachedBuildings = new();
+    private readonly List<GdVector3> _tileMortarPosScratch = new(512);
+    private readonly List<GdVector3> _tileMortarNormScratch = new(512);
+    private readonly List<int> _tileMortarIdxScratch = new(768);
     private readonly List<TransientFallingStone> _transientStones = new(64);
     private readonly List<EmittedMortarRecord> _emittedMortarRecords = new(256);
 
     private SionCityDestructionState? _boundCity;
     private TerrainField? _boundTerrain;
     private int _syncedRenderVersion = -1;
-    private long _syncedTerrainVersion = -1;
+    private long _syncedTerrainGlobalVersion = -1;
+    private uint _prevTransientBucketMask;
     private bool _transientDirty;
     private int _warmupFramesRemaining;
     private bool _hasPrewarmedShaders;
@@ -93,10 +125,13 @@ public partial class FortressBreachRenderer : Node3D
     public int TransientStoneCount => _transientStones.Count;
     public int TrimmedMortarFaceCount { get; private set; }
     public bool HasBuildingPbr => _pbrAssets is not null && !_pbrAssets.IsFallback;
-    public int RebarGridInstanceCount => _buckets is not null ? _buckets[BucketRebarGrid].MultiMesh.VisibleInstanceCount : 0;
+    public int RebarGridInstanceCount =>
+        (_buckets is not null ? _buckets[BucketRebarGrid].MultiMesh.VisibleInstanceCount : 0) +
+        (_transientBuckets is not null ? _transientBuckets[BucketRebarGrid].MultiMesh.VisibleInstanceCount : 0);
     public int GetBucketVisibleCount(int bucketIndex) =>
         (_buckets is not null && (uint)bucketIndex < (uint)_buckets.Length)
-            ? _buckets[bucketIndex].MultiMesh.VisibleInstanceCount
+            ? _buckets[bucketIndex].MultiMesh.VisibleInstanceCount +
+              (_transientBuckets is not null ? _transientBuckets[bucketIndex].MultiMesh.VisibleInstanceCount : 0)
             : 0;
     public IReadOnlyList<EmittedMortarRecord> EmittedMortarRecords => _emittedMortarRecords;
 
@@ -109,6 +144,10 @@ public partial class FortressBreachRenderer : Node3D
             for (int i = 0; i < _buckets.Length; i++)
             {
                 sum += _buckets[i].MultiMesh.VisibleInstanceCount;
+                if (_transientBuckets is not null)
+                {
+                    sum += _transientBuckets[i].MultiMesh.VisibleInstanceCount;
+                }
             }
             return sum;
         }
@@ -148,19 +187,9 @@ public partial class FortressBreachRenderer : Node3D
             CullMode = BaseMaterial3D.CullModeEnum.Back,
         };
 
-        _mortarMesh = new ArrayMesh();
-        _mortarInstance = new MeshInstance3D
-        {
-            Name = "ChauxMortarMesh",
-            Mesh = _mortarMesh,
-            MaterialOverride = _mortarMaterial,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
-            Visible = false,
-        };
-        AddChild(_mortarInstance);
-
         var aabb = new Aabb(new GdVector3(-1600f, -60f, -1600f), new GdVector3(3200f, 450f, 3200f));
         _buckets = new BucketSlot[TotalBucketCount];
+        _transientBuckets = new TransientBucketSlot[TotalBucketCount];
         var unitBoxMesh = new BoxMesh { Size = new GdVector3(1f, 1f, 1f) };
         ArrayMesh brickChunkMesh = BuildBrickChunkMesh();
         ArrayMesh rebarGridMesh = BuildRebarGridMesh();
@@ -201,6 +230,32 @@ public partial class FortressBreachRenderer : Node3D
             {
                 MultiMesh = mm,
                 Node = mmi,
+            };
+
+            var tmm = new MultiMesh
+            {
+                TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+                UseColors = false,
+                UseCustomData = true,
+                Mesh = bucketMesh,
+                InstanceCount = 0,
+                VisibleInstanceCount = 0,
+            };
+            var tmmi = new MultiMeshInstance3D
+            {
+                Name = $"BreachTransientBucket_{i}",
+                Multimesh = tmm,
+                MaterialOverride = _stoneMaterial,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+                CustomAabb = aabb,
+                PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+                Visible = false,
+            };
+            AddChild(tmmi);
+            _transientBuckets[i] = new TransientBucketSlot
+            {
+                MultiMesh = tmm,
+                Node = tmmi,
             };
         }
 
@@ -321,11 +376,8 @@ public partial class FortressBreachRenderer : Node3D
 
         if (!ReferenceEquals(_boundCity, city))
         {
+            ClearVisuals(force: true);
             _boundCity = city;
-            _syncedRenderVersion = -1;
-            _syncedTerrainVersion = -1;
-            _transientStones.Clear();
-            _transientDirty = false;
         }
         _boundTerrain = state.Terrain;
 
@@ -360,21 +412,46 @@ public partial class FortressBreachRenderer : Node3D
             StepTransientStones(Math.Clamp(dt, 0f, 0.05f), state.Terrain);
         }
 
-        long curTerrainVer = hasCells ? ComputeTerrainStructuralChecksum(state.Terrain) : -1;
-        bool needStaticRebuild = _syncedRenderVersion != city.RenderVersion ||
-            (hasCells && _syncedTerrainVersion != curTerrainVer);
-        if (needStaticRebuild)
+        bool cityRenderChanged = _syncedRenderVersion != city.RenderVersion;
+        bool terrainChanged = hasCells && _syncedTerrainGlobalVersion != state.Terrain.StructuralVersion;
+        if (hasCells && (cityRenderChanged || terrainChanged))
         {
-            RebuildStaticFromMissingMasks(city, state.Terrain);
+            SyncIncrementalStaticBuildings(city, state.Terrain, terrainChanged);
             _syncedRenderVersion = city.RenderVersion;
-            _syncedTerrainVersion = curTerrainVer;
+            _syncedTerrainGlobalVersion = state.Terrain.StructuralVersion;
+        }
+        else if (!hasCells && _cachedBuildings.Count > 0)
+        {
+            ClearStaticCachedVisuals();
         }
 
-        if (needStaticRebuild || stepTransient || _transientDirty)
+        if (stepTransient || _transientDirty)
         {
-            CommitMultiMeshBuckets();
+            CommitTransientBuckets();
             _transientDirty = false;
         }
+    }
+
+    private (MeshInstance3D Instance, ArrayMesh Mesh) EnsureMortarTileSlot(int tileIdx)
+    {
+        var inst = _mortarTileInstances[tileIdx];
+        var mesh = _mortarTileMeshes[tileIdx];
+        if (inst is null || mesh is null)
+        {
+            mesh = new ArrayMesh();
+            inst = new MeshInstance3D
+            {
+                Name = $"ChauxMortarTile_{tileIdx}",
+                Mesh = mesh,
+                MaterialOverride = _mortarMaterial,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+                Visible = false,
+            };
+            AddChild(inst);
+            _mortarTileMeshes[tileIdx] = mesh;
+            _mortarTileInstances[tileIdx] = inst;
+        }
+        return (inst, mesh);
     }
 
     /// <summary>
@@ -395,23 +472,21 @@ public partial class FortressBreachRenderer : Node3D
         _warmupFramesRemaining = 2;
         Visible = true;
 
-        if (_mortarMesh is not null && _mortarInstance is not null)
+        var (warmMortarInst, warmMortarMesh) = EnsureMortarTileSlot(0);
+        warmMortarMesh.ClearSurfaces();
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = new[]
         {
-            _mortarMesh.ClearSurfaces();
-            var arrays = new Godot.Collections.Array();
-            arrays.Resize((int)Mesh.ArrayType.Max);
-            arrays[(int)Mesh.ArrayType.Vertex] = new[]
-            {
-                pos,
-                pos + new GdVector3(0.001f, 0f, 0f),
-                pos + new GdVector3(0f, 0.001f, 0f),
-            };
-            arrays[(int)Mesh.ArrayType.Normal] = new[] { GdVector3.Up, GdVector3.Up, GdVector3.Up };
-            arrays[(int)Mesh.ArrayType.Index] = new[] { 0, 1, 2 };
-            _mortarMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-            _mortarMesh.SurfaceSetMaterial(0, _mortarMaterial);
-            _mortarInstance.Visible = true;
-        }
+            pos,
+            pos + new GdVector3(0.001f, 0f, 0f),
+            pos + new GdVector3(0f, 0.001f, 0f),
+        };
+        arrays[(int)Mesh.ArrayType.Normal] = new[] { GdVector3.Up, GdVector3.Up, GdVector3.Up };
+        arrays[(int)Mesh.ArrayType.Index] = new[] { 0, 1, 2 };
+        warmMortarMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        warmMortarMesh.SurfaceSetMaterial(0, _mortarMaterial);
+        warmMortarInst.Visible = true;
 
         if (_buckets is not null)
         {
@@ -442,30 +517,25 @@ public partial class FortressBreachRenderer : Node3D
         }
     }
 
-    public void ClearVisuals(bool force = false)
+    private void ClearStaticCachedVisuals()
     {
-        if (!force && _warmupFramesRemaining > 0)
-        {
-            _warmupFramesRemaining--;
-            return;
-        }
-        _warmupFramesRemaining = 0;
-        Visible = false;
         StaticStoneCount = 0;
         TalusHeroStoneCount = 0;
         TrimmedMortarFaceCount = 0;
         _emittedMortarRecords.Clear();
-        _transientStones.Clear();
-        _transientDirty = false;
-        _syncedRenderVersion = -1;
-        _syncedTerrainVersion = -1;
-        if (_mortarMesh is not null)
+        _cachedBuildings.Clear();
+        Array.Clear(_dirtyMortarTiles);
+        Array.Clear(_mortarTileFaceCounts);
+        for (int i = 0; i < _mortarTileInstances.Length; i++)
         {
-            _mortarMesh.ClearSurfaces();
-        }
-        if (_mortarInstance is not null)
-        {
-            _mortarInstance.Visible = false;
+            if (_mortarTileMeshes[i] is { } mesh)
+            {
+                mesh.ClearSurfaces();
+            }
+            if (_mortarTileInstances[i] is { } inst)
+            {
+                inst.Visible = false;
+            }
         }
         if (_buckets is not null)
         {
@@ -475,6 +545,32 @@ public partial class FortressBreachRenderer : Node3D
                 _buckets[i].ActiveCount = 0;
                 _buckets[i].MultiMesh.VisibleInstanceCount = 0;
                 _buckets[i].Node.Visible = false;
+            }
+        }
+    }
+
+    public void ClearVisuals(bool force = false)
+    {
+        if (!force && _warmupFramesRemaining > 0)
+        {
+            _warmupFramesRemaining--;
+            return;
+        }
+        _warmupFramesRemaining = 0;
+        Visible = false;
+        _transientStones.Clear();
+        _transientDirty = false;
+        _prevTransientBucketMask = 0u;
+        _syncedRenderVersion = -1;
+        _syncedTerrainGlobalVersion = -1;
+        ClearStaticCachedVisuals();
+        if (_transientBuckets is not null)
+        {
+            for (int i = 0; i < _transientBuckets.Length; i++)
+            {
+                _transientBuckets[i].ActiveCount = 0;
+                _transientBuckets[i].MultiMesh.VisibleInstanceCount = 0;
+                _transientBuckets[i].Node.Visible = false;
             }
         }
     }
@@ -521,39 +617,161 @@ public partial class FortressBreachRenderer : Node3D
         _transientDirty = true;
     }
 
-    private void RebuildStaticFromMissingMasks(SionCityDestructionState city, TerrainField terrain)
+    private void SyncIncrementalStaticBuildings(SionCityDestructionState city, TerrainField terrain, bool terrainChanged)
     {
-        var buckets = _buckets!;
-        for (int i = 0; i < buckets.Length; i++)
-        {
-            buckets[i].StaticInstances.Clear();
-        }
-        _emittedMortarRecords.Clear();
-
+        var decompIds = city.DecomposedBuildingIds;
         var recipe = _assets!.Recipe;
-        var mortarPos = new List<GdVector3>(1024);
-        var mortarNorm = new List<GdVector3>(1024);
-        var mortarIdx = new List<int>(1536);
-
-        int staticCount = 0;
-        int talusCount = 0;
         Span<float> sootByPrim = stackalloc float[WallAssemblyRecipe.ExpectedPrimitiveCount];
 
-        foreach (var kv in city.DecomposedWallCells)
+        uint dirtyBucketMask = 0u;
+        bool anyBuildingUpdated = false;
+
+        for (int bi = 0; bi < decompIds.Count; bi++)
         {
-            var key = kv.Key;
-            var cell = kv.Value;
+            ushort bId = decompIds[bi];
+            int curRenderVer = city.GetBuildingRenderVersion(bId);
+            if (!_cachedBuildings.TryGetValue(bId, out var entry))
+            {
+                entry = CreateCachedBuildingEntry(city, terrain, bId);
+                _cachedBuildings[bId] = entry;
+            }
+            else if (entry.RenderVersion == curRenderVer &&
+                     (!terrainChanged || !HasOverlappingTerrainChanged(entry, terrain)))
+            {
+                continue;
+            }
+
+            uint oldBucketMask = entry.BucketMask;
+            RebuildBuildingBreachEntry(entry, city, terrain, recipe, sootByPrim);
+            entry.RenderVersion = curRenderVer;
+            SnapshotOverlappingTerrainVersions(entry, terrain);
+
+            dirtyBucketMask |= oldBucketMask | entry.BucketMask;
+            _dirtyMortarTiles[entry.TileIdx] = true;
+            anyBuildingUpdated = true;
+        }
+
+        if (!anyBuildingUpdated)
+        {
+            return;
+        }
+
+        int totalStatic = 0;
+        int totalTalus = 0;
+        _emittedMortarRecords.Clear();
+        foreach (var entry in _cachedBuildings.Values)
+        {
+            totalStatic += entry.StaticStoneCount;
+            totalTalus += entry.TalusHeroStoneCount;
+            if (entry.MortarRecords.Count > 0)
+            {
+                _emittedMortarRecords.AddRange(entry.MortarRecords);
+            }
+        }
+        StaticStoneCount = totalStatic;
+        TalusHeroStoneCount = totalTalus;
+
+        CommitDirtyStaticBuckets(dirtyBucketMask);
+        CommitDirtyMortarTiles();
+    }
+
+    private static CachedBuildingBreach CreateCachedBuildingEntry(
+        SionCityDestructionState city,
+        TerrainField terrain,
+        ushort bId)
+    {
+        var bm = city.Catalog.Buildings[bId];
+        float half = terrain.MapHalfExtent;
+        int grid = terrain.TileGridCount;
+        terrain.MapWorldToTile(Math.Clamp(bm.BoundsMin.X - 6f, -half, half), Math.Clamp(bm.BoundsMin.Z - 6f, -half, half), out int minTx, out int minTz);
+        terrain.MapWorldToTile(Math.Clamp(bm.BoundsMax.X + 6f, -half, half), Math.Clamp(bm.BoundsMax.Z + 6f, -half, half), out int maxTx, out int maxTz);
+        int spanX = Math.Max(1, maxTx - minTx + 1);
+        int spanZ = Math.Max(1, maxTz - minTz + 1);
+        return new CachedBuildingBreach
+        {
+            BuildingId = bId,
+            TileIdx = bm.Tz * SionCityCatalog.TileGrid + bm.Tx,
+            MinTx = minTx,
+            MaxTx = maxTx,
+            MinTz = minTz,
+            MaxTz = maxTz,
+            SyncedTerrainTileVers = new int[spanX * spanZ],
+        };
+    }
+
+    private static bool HasOverlappingTerrainChanged(CachedBuildingBreach entry, TerrainField terrain)
+    {
+        var tileVers = terrain.StructuralTileVersions;
+        int k = 0;
+        for (int tz = entry.MinTz; tz <= entry.MaxTz; tz++)
+        {
+            for (int tx = entry.MinTx; tx <= entry.MaxTx; tx++)
+            {
+                if (entry.SyncedTerrainTileVers[k++] != tileVers[tx, tz])
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void SnapshotOverlappingTerrainVersions(CachedBuildingBreach entry, TerrainField terrain)
+    {
+        var tileVers = terrain.StructuralTileVersions;
+        int k = 0;
+        for (int tz = entry.MinTz; tz <= entry.MaxTz; tz++)
+        {
+            for (int tx = entry.MinTx; tx <= entry.MaxTx; tx++)
+            {
+                entry.SyncedTerrainTileVers[k++] = tileVers[tx, tz];
+            }
+        }
+    }
+
+    private static void RebuildBuildingBreachEntry(
+        CachedBuildingBreach entry,
+        SionCityDestructionState city,
+        TerrainField terrain,
+        WallAssemblyRecipe recipe,
+        Span<float> sootByPrim)
+    {
+        entry.Stones.Clear();
+        entry.MortarRecords.Clear();
+        entry.MortarPos.Clear();
+        entry.MortarNorm.Clear();
+        entry.MortarIdx.Clear();
+        entry.StaticStoneCount = 0;
+        entry.TalusHeroStoneCount = 0;
+        entry.BucketMask = 0u;
+
+        var cells = city.GetDecomposedCellsForBuilding(entry.BuildingId);
+        if (cells.Count == 0)
+        {
+            return;
+        }
+
+        var bZones = city.Catalog.GetZonesForBuilding(entry.BuildingId);
+        int staticCount = 0;
+        int talusCount = 0;
+
+        for (int ci = 0; ci < cells.Count; ci++)
+        {
+            var key = cells[ci];
+            if (!city.TryGetWallCellState(key, out var cell) || cell is null)
+            {
+                continue;
+            }
             if (city.IsZoneCollapsed(key.BuildingId, key.ZoneIndex))
             {
                 continue;
             }
 
-            var bZones = city.Catalog.GetZonesForBuilding(key.BuildingId);
             CgaMaterialClass zoneMat = key.ZoneIndex < bZones.Length ? bZones[key.ZoneIndex].MaterialClass : CgaMaterialClass.FortressStone;
             int wallPal = ResolveZoneWallPaletteId(city, key.BuildingId, key.ZoneIndex);
             if (key.Kind != ConstructiveMemberKind.WallCell)
             {
-                staticCount += EmitConstructiveMemberStatic(city, terrain, buckets, in key, cell, zoneMat, wallPal, bZones);
+                staticCount += EmitConstructiveMemberStatic(city, terrain, entry, in key, cell, zoneMat, wallPal, bZones);
                 continue;
             }
 
@@ -602,7 +820,7 @@ public partial class FortressBreachRenderer : Node3D
                     {
                         float dMid = -0.5f * seg.WallThicknessM;
                         float rebarHalfD = MathF.Min(0.08f, MathF.Max(0.03f, seg.WallThicknessM * 0.25f));
-                        AddStaticStone(buckets, BucketRebarGrid, in seg, ru0, ru1, ry0, ry1, dMid - rebarHalfD, dMid + rebarHalfD,
+                        AddStaticStone(entry, BucketRebarGrid, in seg, ru0, ru1, ry0, ry1, dMid - rebarHalfD, dMid + rebarHalfD,
                             flipInnerFace: false,
                             isBlocage: false,
                             soot: 0.25f,
@@ -630,7 +848,7 @@ public partial class FortressBreachRenderer : Node3D
                     }
                 }
 
-                AddStaticStone(buckets, PickWallCellBucket(zoneMat, prim.MeshVariantIndex), in seg, u0, u1, y0, y1, d0, d1,
+                AddStaticStone(entry, PickWallCellBucket(zoneMat, prim.MeshVariantIndex), in seg, u0, u1, y0, y1, d0, d1,
                     prim.Role == WallPrimitiveRole.InnerMoellon,
                     prim.Role == WallPrimitiveRole.Blocage,
                     sootByPrim[pid],
@@ -661,7 +879,7 @@ public partial class FortressBreachRenderer : Node3D
                     {
                         d1 += 0.003f;
                     }
-                    AddStaticStone(buckets, PickWallCellBucket(zoneMat, prim.MeshVariantIndex), in seg, u0, clippedU1, y0, y1, d0, d1,
+                    AddStaticStone(entry, PickWallCellBucket(zoneMat, prim.MeshVariantIndex), in seg, u0, clippedU1, y0, y1, d0, d1,
                         prim.Role == WallPrimitiveRole.InnerMoellon,
                         prim.Role == WallPrimitiveRole.Blocage,
                         0.12f,
@@ -696,8 +914,8 @@ public partial class FortressBreachRenderer : Node3D
                         }
                         if (mcd1 - mcd0 >= 0.004f)
                         {
-                            EmitMortarBox(in seg, mu0, mu1, my0, my1, mcd0, mcd1, mortarPos, mortarNorm, mortarIdx);
-                            _emittedMortarRecords.Add(new EmittedMortarRecord(key, bi, bond.NodeA, bond.NodeB));
+                            EmitMortarBox(in seg, mu0, mu1, my0, my1, mcd0, mcd1, entry.MortarPos, entry.MortarNorm, entry.MortarIdx);
+                            entry.MortarRecords.Add(new EmittedMortarRecord(key, bi, bond.NodeA, bond.NodeB));
                         }
                     }
                 }
@@ -796,61 +1014,129 @@ public partial class FortressBreachRenderer : Node3D
                         ScaleLocal(rot, new GdVector3(sx, sy, sz)),
                         stonePos);
                     float soot = 0.04f + r4 * 0.07f;
-                    buckets[bucketIdx].StaticInstances.Add(new StaticStoneEntry
+                    entry.Stones.Add(new StaticStoneEntry
                     {
                         BucketIndex = bucketIdx,
                         Xform = xf,
                         Custom = new GdColor(soot, isBlocage ? 1.0f : 0.0f, r2, talusTint),
                     });
+                    entry.BucketMask |= 1u << bucketIdx;
                     talusCount++;
                 }
             }
         }
 
-        StaticStoneCount = staticCount;
-        TalusHeroStoneCount = talusCount;
-        TrimmedMortarFaceCount = mortarIdx.Count / 3;
-
-        _mortarMesh!.ClearSurfaces();
-        if (mortarPos.Count > 0 && mortarIdx.Count > 0)
-        {
-            var arrays = new Godot.Collections.Array();
-            arrays.Resize((int)Mesh.ArrayType.Max);
-            arrays[(int)Mesh.ArrayType.Vertex] = mortarPos.ToArray();
-            arrays[(int)Mesh.ArrayType.Normal] = mortarNorm.ToArray();
-            arrays[(int)Mesh.ArrayType.Index] = mortarIdx.ToArray();
-            _mortarMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-            _mortarMesh.SurfaceSetMaterial(0, _mortarMaterial);
-            _mortarInstance!.Visible = true;
-        }
-        else
-        {
-            _mortarInstance!.Visible = false;
-        }
+        entry.StaticStoneCount = staticCount;
+        entry.TalusHeroStoneCount = talusCount;
     }
 
-    private void CommitMultiMeshBuckets()
+    private void CommitDirtyMortarTiles()
     {
+        for (int tileIdx = 0; tileIdx < _dirtyMortarTiles.Length; tileIdx++)
+        {
+            if (!_dirtyMortarTiles[tileIdx])
+            {
+                continue;
+            }
+            _dirtyMortarTiles[tileIdx] = false;
+
+            _tileMortarPosScratch.Clear();
+            _tileMortarNormScratch.Clear();
+            _tileMortarIdxScratch.Clear();
+
+            foreach (var entry in _cachedBuildings.Values)
+            {
+                if (entry.TileIdx != tileIdx || entry.MortarIdx.Count == 0)
+                {
+                    continue;
+                }
+                int vBase = _tileMortarPosScratch.Count;
+                _tileMortarPosScratch.AddRange(entry.MortarPos);
+                _tileMortarNormScratch.AddRange(entry.MortarNorm);
+                for (int ii = 0; ii < entry.MortarIdx.Count; ii++)
+                {
+                    _tileMortarIdxScratch.Add(vBase + entry.MortarIdx[ii]);
+                }
+            }
+
+            if (_tileMortarPosScratch.Count == 0 || _tileMortarIdxScratch.Count == 0)
+            {
+                _mortarTileFaceCounts[tileIdx] = 0;
+                if (_mortarTileMeshes[tileIdx] is { } existingMesh)
+                {
+                    existingMesh.ClearSurfaces();
+                }
+                if (_mortarTileInstances[tileIdx] is { } existingInst)
+                {
+                    existingInst.Visible = false;
+                }
+                continue;
+            }
+
+            var (inst, mesh) = EnsureMortarTileSlot(tileIdx);
+            mesh.ClearSurfaces();
+            var arrays = new Godot.Collections.Array();
+            arrays.Resize((int)Mesh.ArrayType.Max);
+            arrays[(int)Mesh.ArrayType.Vertex] = _tileMortarPosScratch.ToArray();
+            arrays[(int)Mesh.ArrayType.Normal] = _tileMortarNormScratch.ToArray();
+            arrays[(int)Mesh.ArrayType.Index] = _tileMortarIdxScratch.ToArray();
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+            mesh.SurfaceSetMaterial(0, _mortarMaterial);
+            inst.Visible = true;
+            _mortarTileFaceCounts[tileIdx] = _tileMortarIdxScratch.Count / 3;
+        }
+
+        int totalFaces = 0;
+        for (int i = 0; i < _mortarTileFaceCounts.Length; i++)
+        {
+            totalFaces += _mortarTileFaceCounts[i];
+        }
+        TrimmedMortarFaceCount = totalFaces;
+    }
+
+    private void CommitDirtyStaticBuckets(uint dirtyBucketMask)
+    {
+        if (dirtyBucketMask == 0u)
+        {
+            return;
+        }
+
         var buckets = _buckets!;
         for (int bi = 0; bi < buckets.Length; bi++)
         {
-            buckets[bi].DynamicOffset = buckets[bi].StaticInstances.Count;
-            buckets[bi].ActiveCount = buckets[bi].StaticInstances.Count;
+            if ((dirtyBucketMask & (1u << bi)) == 0u)
+            {
+                continue;
+            }
+            buckets[bi].StaticInstances.Clear();
         }
 
-        for (int ti = 0; ti < _transientStones.Count; ti++)
+        foreach (var entry in _cachedBuildings.Values)
         {
-            int bi = _transientStones[ti].BucketIndex;
-            if ((uint)bi < (uint)buckets.Length)
+            if ((entry.BucketMask & dirtyBucketMask) == 0u)
             {
-                buckets[bi].ActiveCount++;
+                continue;
+            }
+            var stones = entry.Stones;
+            for (int si = 0; si < stones.Count; si++)
+            {
+                var st = stones[si];
+                if ((dirtyBucketMask & (1u << st.BucketIndex)) != 0u)
+                {
+                    buckets[st.BucketIndex].StaticInstances.Add(st);
+                }
             }
         }
 
         for (int bi = 0; bi < buckets.Length; bi++)
         {
+            if ((dirtyBucketMask & (1u << bi)) == 0u)
+            {
+                continue;
+            }
             var b = buckets[bi];
-            int total = b.ActiveCount;
+            int total = b.StaticInstances.Count;
+            b.ActiveCount = total;
             if (total == 0)
             {
                 MultiMeshBufferHelper.Commit16(b.MultiMesh, ref b.StagingBuffer, 0);
@@ -862,36 +1148,83 @@ public partial class FortressBreachRenderer : Node3D
                 b.MultiMesh.InstanceCount = Math.Max(32, total * 2);
             }
             float[] staging = MultiMeshBufferHelper.EnsureStagingBuffer16(b.MultiMesh, ref b.StagingBuffer);
-            for (int i = 0; i < b.StaticInstances.Count; i++)
+            for (int i = 0; i < total; i++)
             {
                 var st = b.StaticInstances[i];
                 MultiMeshBufferHelper.WriteInstance16(staging, i, in st.Xform, in st.Custom);
             }
+            MultiMeshBufferHelper.Commit16(b.MultiMesh, ref b.StagingBuffer, total);
+            b.Node.Visible = true;
+        }
+    }
+
+    private void CommitTransientBuckets()
+    {
+        var tBuckets = _transientBuckets!;
+        uint activeMask = 0u;
+        for (int bi = 0; bi < tBuckets.Length; bi++)
+        {
+            tBuckets[bi].ActiveCount = 0;
         }
 
-        Span<int> dynCursors = stackalloc int[TotalBucketCount];
-        for (int bi = 0; bi < buckets.Length; bi++)
+        for (int ti = 0; ti < _transientStones.Count; ti++)
         {
-            dynCursors[bi] = buckets[bi].DynamicOffset;
+            int bi = _transientStones[ti].BucketIndex;
+            if ((uint)bi < (uint)tBuckets.Length)
+            {
+                tBuckets[bi].ActiveCount++;
+                activeMask |= 1u << bi;
+            }
         }
+
+        uint touchedMask = activeMask | _prevTransientBucketMask;
+        _prevTransientBucketMask = activeMask;
+        if (touchedMask == 0u)
+        {
+            return;
+        }
+
+        for (int bi = 0; bi < tBuckets.Length; bi++)
+        {
+            if ((touchedMask & (1u << bi)) == 0u)
+            {
+                continue;
+            }
+            var b = tBuckets[bi];
+            int total = b.ActiveCount;
+            if (total == 0)
+            {
+                MultiMeshBufferHelper.Commit16(b.MultiMesh, ref b.StagingBuffer, 0);
+                b.Node.Visible = false;
+                continue;
+            }
+            if (b.MultiMesh.InstanceCount < total)
+            {
+                b.MultiMesh.InstanceCount = Math.Max(32, total * 2);
+            }
+            _ = MultiMeshBufferHelper.EnsureStagingBuffer16(b.MultiMesh, ref b.StagingBuffer);
+        }
+
+        Span<int> cursors = stackalloc int[TotalBucketCount];
         for (int ti = 0; ti < _transientStones.Count; ti++)
         {
             var ts = _transientStones[ti];
             int bi = ts.BucketIndex;
-            if ((uint)bi >= (uint)buckets.Length) continue;
-            int idx = dynCursors[bi]++;
+            if ((uint)bi >= (uint)tBuckets.Length) continue;
+            int idx = cursors[bi]++;
             var xf = new GdTransform3D(ScaleLocal(ts.Rotation, ts.Scale), ts.Position);
-            MultiMeshBufferHelper.WriteInstance16(buckets[bi].StagingBuffer!, idx, in xf, in ts.Custom);
+            MultiMeshBufferHelper.WriteInstance16(tBuckets[bi].StagingBuffer!, idx, in xf, in ts.Custom);
         }
 
-        for (int bi = 0; bi < buckets.Length; bi++)
+        for (int bi = 0; bi < tBuckets.Length; bi++)
         {
-            var b = buckets[bi];
-            if (b.ActiveCount > 0)
+            if ((activeMask & (1u << bi)) == 0u)
             {
-                MultiMeshBufferHelper.Commit16(b.MultiMesh, ref b.StagingBuffer, b.ActiveCount);
-                b.Node.Visible = true;
+                continue;
             }
+            var b = tBuckets[bi];
+            MultiMeshBufferHelper.Commit16(b.MultiMesh, ref b.StagingBuffer, b.ActiveCount);
+            b.Node.Visible = true;
         }
     }
 
@@ -932,7 +1265,7 @@ public partial class FortressBreachRenderer : Node3D
     private static int EmitConstructiveMemberStatic(
         SionCityDestructionState city,
         TerrainField? terrain,
-        BucketSlot[] buckets,
+        CachedBuildingBreach entry,
         in WallCellKey key,
         WallCellState cell,
         CgaMaterialClass zoneMat,
@@ -955,7 +1288,7 @@ public partial class FortressBreachRenderer : Node3D
             {
                 if (cell.IsMissing(pid) || !qBoxes[pid].IsValid) continue;
                 int bucket = PickBucketForConstructiveRole(zoneMat, qBoxes[pid].Role, pid);
-                AddStaticObb(buckets, bucket, in qBoxes[pid], 0.14f, (pid * 0.17f) % 1f,
+                AddStaticObb(entry, bucket, in qBoxes[pid], 0.14f, (pid * 0.17f) % 1f,
                     ConstructiveKitCatalog.GetShaderMaterialTintClass(zoneMat, qBoxes[pid].Role, wallPal));
                 emitted++;
             }
@@ -974,14 +1307,14 @@ public partial class FortressBreachRenderer : Node3D
                 {
                     if (matProfile.HasRebarCage && sBoxes[pid].Role == ConstructivePrimRole.SlabPlateUpper)
                     {
-                        AddStaticObb(buckets, BucketRebarGrid, in sBoxes[pid], 0.25f, (pid * 0.23f) % 1f,
+                        AddStaticObb(entry, BucketRebarGrid, in sBoxes[pid], 0.25f, (pid * 0.23f) % 1f,
                             ConstructiveKitCatalog.RebarShaderTintClass, horizontalRebar: true);
                         emitted++;
                     }
                     continue;
                 }
                 int bucket = PickBucketForConstructiveRole(zoneMat, sBoxes[pid].Role, pid);
-                AddStaticObb(buckets, bucket, in sBoxes[pid], 0.18f, (pid * 0.23f) % 1f,
+                AddStaticObb(entry, bucket, in sBoxes[pid], 0.18f, (pid * 0.23f) % 1f,
                     ConstructiveKitCatalog.GetShaderMaterialTintClass(zoneMat, sBoxes[pid].Role, wallPal));
                 emitted++;
             }
@@ -1026,7 +1359,7 @@ public partial class FortressBreachRenderer : Node3D
                 }
                 int bucket = PickBucketForConstructiveRole(zoneMat, wb.Role, pid);
                 float matTint = ConstructiveKitCatalog.GetShaderMaterialTintClass(zoneMat, wb.Role, wallPal);
-                AddStaticStone(buckets, bucket, in seg, wu0, wu1, wb.Y0, wb.Y1, wb.D0, wb.D1,
+                AddStaticStone(entry, bucket, in seg, wu0, wu1, wb.Y0, wb.Y1, wb.D0, wb.D1,
                     flipInnerFace: false, isBlocage: false, soot: 0.12f, blockSeed: (pid * 0.13f) % 1f, matTintClass: matTint);
                 emitted++;
             }
@@ -1157,7 +1490,7 @@ public partial class FortressBreachRenderer : Node3D
     }
 
     private static void AddStaticObb(
-        BucketSlot[] buckets,
+        CachedBuildingBreach entry,
         int bucketIdx,
         in ConstructiveObb obb,
         float soot,
@@ -1190,16 +1523,17 @@ public partial class FortressBreachRenderer : Node3D
                 basis.X = -basis.X;
             }
         }
-        buckets[bucketIdx].StaticInstances.Add(new StaticStoneEntry
+        entry.Stones.Add(new StaticStoneEntry
         {
             BucketIndex = bucketIdx,
             Xform = new GdTransform3D(basis, new GdVector3(c.X, c.Y, c.Z)),
             Custom = new GdColor(soot, 0.0f, blockSeed, matTintClass),
         });
+        entry.BucketMask |= 1u << bucketIdx;
     }
 
     private static void AddStaticStone(
-        BucketSlot[] buckets,
+        CachedBuildingBreach entry,
         int bucketIdx,
         in WallBaySegment seg,
         float u0, float u1,
@@ -1215,12 +1549,13 @@ public partial class FortressBreachRenderer : Node3D
         var basis = BuildCellLocalBasis(in seg, flipInnerFace);
         var scale = new GdVector3(u1 - u0, y1 - y0, d1 - d0);
         var xf = new GdTransform3D(ScaleLocal(basis, scale), new GdVector3(wc.X, wc.Y, wc.Z));
-        buckets[bucketIdx].StaticInstances.Add(new StaticStoneEntry
+        entry.Stones.Add(new StaticStoneEntry
         {
             BucketIndex = bucketIdx,
             Xform = xf,
             Custom = new GdColor(soot, isBlocage ? 1.0f : 0.0f, blockSeed, matTintClass),
         });
+        entry.BucketMask |= 1u << bucketIdx;
     }
 
     private static GdBasis ScaleLocal(in GdBasis basis, in GdVector3 scale) =>
@@ -1288,23 +1623,6 @@ public partial class FortressBreachRenderer : Node3D
         x ^= x << 5;
         _rngState = x;
         return (x & 0x00FFFFFFu) / 16777216f;
-    }
-
-    private static long ComputeTerrainStructuralChecksum(TerrainField terrain)
-    {
-        var versions = terrain.StructuralTileVersions;
-        int w = versions.GetLength(0);
-        int h = versions.GetLength(1);
-        ulong hash = 14695981039346656037UL;
-        for (int tx = 0; tx < w; tx++)
-        {
-            for (int tz = 0; tz < h; tz++)
-            {
-                hash ^= (uint)versions[tx, tz];
-                hash *= 1099511628211UL;
-            }
-        }
-        return (long)(hash & 0x7FFFFFFFFFFFFFFFUL);
     }
 
     private static ArrayMesh BuildBrickChunkMesh()
