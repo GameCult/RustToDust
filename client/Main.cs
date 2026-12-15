@@ -121,6 +121,10 @@ public partial class Main : Node3D
     private ushort _pendingExplicitTargetStableId;
     private byte _clientTargetOpSeq;
     private readonly ObserverDetectionState _reticleDetectionScratch = new();
+    private readonly GamepadControllerState _gamepadState = new();
+    private GamepadGodotDriver _gamepadDriver = null!;
+    private GamepadRawSnapshot _latestPadRaw;
+    private GamepadCombatSnapshot _latestPadCombat;
     private int _seed = 42;
     private int? _pinnedSeed;
 
@@ -391,6 +395,9 @@ public partial class Main : Node3D
         _lobbyScreen.LeaveRequested += ReturnToMainMenu;
         AddChild(_lobbyScreen);
         _lobbyScreen.BindThingUi(_thingUi);
+
+        _gamepadDriver = new GamepadGodotDriver { Name = "GamepadGodotDriver" };
+        AddChild(_gamepadDriver);
 
         var reticleShader = new Shader
         {
@@ -2871,6 +2878,19 @@ public partial class Main : Node3D
 
     public override void _Input(InputEvent @event)
     {
+        if (_gamepadDriver is not null && !_gamepadDriver.IsSyntheticOrWarpEvent(@event))
+        {
+            bool realKbmActivity = @event is InputEventKey { Pressed: true, Echo: false }
+                || @event is InputEventMouseButton { Pressed: true }
+                || (@event is InputEventMouseMotion mm && mm.Relative.LengthSquared() > 0.25f);
+            if (realKbmActivity)
+            {
+                ReleaseGamepadSyntheticMouseButtonsSafe();
+                _gamepadState.NotifyKeyboardOrMouseActivity();
+                _hud.SetUsingGamepadPrompts(false);
+            }
+        }
+
         if (_screenMode == ClientScreenMode.Settings && _settingsOverlay.TryHandleOverlayInput(@event))
         {
             GetViewport().SetInputAsHandled();
@@ -2998,6 +3018,10 @@ public partial class Main : Node3D
 
         if (@event is InputEventMouseMotion mm)
         {
+            if (_gamepadDriver is not null && _gamepadDriver.IsSyntheticOrWarpEvent(@event))
+            {
+                return;
+            }
             if (_killShotCam.NotifyPlayerInput(KillCamInputKind.MouseMotion, mm.Relative.Length(), _realElapsedSeconds))
             {
                 Engine.TimeScale = 1.0;
@@ -3159,6 +3183,8 @@ public partial class Main : Node3D
         _lastRealFrameTick = nowRealTick;
         realDt = float.IsFinite(realDt) ? Math.Clamp(realDt, 0f, 0.25f) : 0f;
         _realElapsedSeconds += realDt;
+
+        StepGamepad(realDt);
 
         if (!IsSoloSimulationPaused)
         {
@@ -3932,7 +3958,7 @@ public partial class Main : Node3D
         }
         bool fire = fireGroupMask != 0;
 
-        return new PlayerInput(
+        var kbInput = new PlayerInput(
             Throttle: throttle,
             Steer: steer,
             AimWorldX: aimX,
@@ -3946,6 +3972,215 @@ public partial class Main : Node3D
             TargetOp: !inPod ? _pendingTargetOp : TargetSelectionOp.None,
             TargetOpSeq: (!inPod && _pendingTargetOp != TargetSelectionOp.None) ? _clientTargetOpSeq : (byte)0,
             ExplicitTargetStableId: !inPod ? _pendingExplicitTargetStableId : (ushort)0);
+
+        return GamepadControllerState.ComputeMergedCombatInput(in kbInput, in _latestPadCombat, local.Grid.Spec, inPod);
+    }
+
+    private void ReleaseGamepadSyntheticMouseButtonsSafe()
+    {
+        if (_gamepadState.IsSyntheticLeftButtonHeld || _gamepadState.IsSyntheticRightButtonHeld)
+        {
+            _hud?.CancelDrag();
+            _gamepadDriver.ReleaseSyntheticMouseButtons(_gamepadState);
+        }
+    }
+
+    private void StepGamepad(float realDt)
+    {
+        if (_gamepadDriver is null)
+        {
+            return;
+        }
+
+        _gamepadDriver.TickWarpEcho(realDt);
+        _latestPadRaw = _gamepadDriver.PollRawSnapshot();
+
+        bool isUiCursorMode = _session is null
+            || _screenMode != ClientScreenMode.InMatch
+            || _hud.GarageExpanded
+            || _hud.NetworkPanelOpen;
+
+        if (isUiCursorMode)
+        {
+            _latestPadCombat = default;
+            Viewport? vp = GetViewport();
+            Vector2 vpSize = vp is not null ? vp.GetVisibleRect().Size : new Vector2(1280f, 720f);
+            Vector2 curMouse = vp is not null ? vp.GetMousePosition() : vpSize * 0.5f;
+            GamepadUiCursorStep uiStep = _gamepadState.StepUiCursor(
+                in _latestPadRaw, realDt, vpSize.X, vpSize.Y, curMouse.X, curMouse.Y);
+
+            _hud.SetUsingGamepadPrompts(_gamepadState.UsingGamepadPrompts);
+            if (vp is not null)
+            {
+                _gamepadDriver.DispatchUiStep(vp, in uiStep, _gamepadState);
+            }
+
+            if (uiStep.EscapeOrBlurPressed)
+            {
+                if (_screenMode == ClientScreenMode.Settings && _settingsOverlay.IsCapturingInput)
+                {
+                    _gamepadDriver.DispatchSyntheticEscape();
+                }
+                else if (_thingUi.IsTextInputFocused ||
+                         _hud.IsUiTextInputFocused ||
+                         _settingsOverlay.IsTextInputFocused ||
+                         _mainMenu.IsTextInputFocused ||
+                         _serverBrowser.IsTextInputFocused ||
+                         _lobbyScreen.IsTextInputFocused)
+                {
+                    _thingUi.ClearFocus();
+                }
+                else
+                {
+                    _gamepadDriver.DispatchSyntheticEscape();
+                }
+            }
+
+            if (uiStep.ToggleGaragePressed &&
+                _session is not null &&
+                _screenMode == ClientScreenMode.InMatch &&
+                !_hud.NetworkPanelOpen)
+            {
+                _hud.ToggleGarage();
+                SyncMouseMode();
+                ReleaseGamepadSyntheticMouseButtonsSafe();
+            }
+
+            if (uiStep.PausePressed)
+            {
+                if (_screenMode == ClientScreenMode.PauseOverlay)
+                {
+                    SetScreenMode(ClientScreenMode.InMatch);
+                }
+                else if (_screenMode == ClientScreenMode.Settings)
+                {
+                    CloseSettings();
+                }
+                else if (_screenMode == ClientScreenMode.InMatch)
+                {
+                    if (_hud.NetworkPanelOpen)
+                    {
+                        _hud.SetNetworkPanelOpen(false);
+                        SyncMouseMode();
+                    }
+                    else if (_hud.GarageExpanded)
+                    {
+                        _hud.ToggleGarage();
+                        SyncMouseMode();
+                    }
+                    else
+                    {
+                        SetScreenMode(ClientScreenMode.PauseOverlay);
+                    }
+                }
+                ReleaseGamepadSyntheticMouseButtonsSafe();
+            }
+
+            _gamepadDriver.UpdateReticleVisual(
+                _gamepadState.VirtualCursorVisible,
+                _gamepadState.CursorX,
+                _gamepadState.CursorY,
+                _gamepadState.IsSyntheticLeftButtonHeld);
+            return;
+        }
+
+        ReleaseGamepadSyntheticMouseButtonsSafe();
+
+        _latestPadCombat = _gamepadState.StepCombat(in _latestPadRaw, realDt, _opticalZoom.SensitivityScale);
+        _gamepadDriver.UpdateReticleVisual(false, 0f, 0f, false);
+        _hud.SetUsingGamepadPrompts(_gamepadState.UsingGamepadPrompts);
+
+        if (_latestPadCombat.Edges.CancelKillCam &&
+            _killShotCam.NotifyPlayerInput(KillCamInputKind.KeyOrButton, 0f, _realElapsedSeconds))
+        {
+            Engine.TimeScale = 1.0;
+            _audio.SetTimeScale(1.0f);
+            _hud.SetKillCamActive(false);
+        }
+
+        bool combatTextFocused = _thingUi.IsTextInputFocused ||
+                                 _hud.IsUiTextInputFocused ||
+                                 _settingsOverlay.IsTextInputFocused;
+        if (!_killShotCam.IsActive &&
+            !combatTextFocused &&
+            (_latestPadCombat.AimDeltaYawRad != 0f || _latestPadCombat.AimDeltaPitchRad != 0f))
+        {
+            _cameraYaw += _latestPadCombat.AimDeltaYawRad;
+            _cameraPitch = Math.Clamp(
+                _cameraPitch + _latestPadCombat.AimDeltaPitchRad,
+                Mathf.DegToRad(-78f),
+                Mathf.DegToRad(62f));
+        }
+
+        if (!combatTextFocused && _latestPadCombat.Edges.HasAny)
+        {
+            var local = _session?.LocalContender;
+            bool inPod = local is not null && local.IsInDropPod;
+            if (_latestPadCombat.Edges.Interact && _session is not null)
+            {
+                bool isSoloPostMatch = _session.ConnectionStatus.Mode != NetworkMode.RemoteClient &&
+                    (_session.LocalOutcome == ClientMatchOutcome.Victory ||
+                     _session.LocalOutcome == ClientMatchOutcome.Defeat);
+                if (isSoloPostMatch)
+                {
+                    _session.RequestNewMatch(ResolveSeedForRematch(), _mapKind);
+                }
+                else if (!inPod)
+                {
+                    _interactQueued = true;
+                }
+            }
+
+            if (_latestPadCombat.Edges.OpticalZoom &&
+                local is not null &&
+                local.Alive &&
+                !inPod &&
+                !local.WaitingForRespawn &&
+                local.Lifecycle == ContenderLifecycle.Active &&
+                !_killShotCam.IsActive &&
+                !IsSoloSimulationPaused)
+            {
+                _opticalZoom.CycleNext();
+            }
+
+            if (_latestPadCombat.Edges.CameraZoomCycle)
+            {
+                _cameraZoom = GamepadControllerState.NextCameraZoom(_cameraZoom);
+            }
+
+            if (_latestPadCombat.Edges.TargetOp != TargetSelectionOp.None && !inPod)
+            {
+                if (_latestPadCombat.Edges.TargetLockPreferReticle)
+                {
+                    ushort reticleId = PickVisibleTargetUnderCameraReticle();
+                    if (reticleId != 0)
+                    {
+                        _pendingTargetOp = TargetSelectionOp.SelectUnderReticle;
+                        _clientTargetOpSeq = (byte)((_clientTargetOpSeq % 31) + 1);
+                        _pendingExplicitTargetStableId = reticleId;
+                    }
+                    else
+                    {
+                        QueueTargetOp(TargetSelectionOp.SelectNearest);
+                    }
+                }
+                else
+                {
+                    QueueTargetOp(_latestPadCombat.Edges.TargetOp);
+                }
+            }
+
+            if (_latestPadCombat.Edges.ToggleGarage)
+            {
+                _hud.ToggleGarage();
+                SyncMouseMode();
+            }
+
+            if (_latestPadCombat.Edges.Pause)
+            {
+                SetScreenMode(ClientScreenMode.PauseOverlay);
+            }
+        }
     }
 
     private void QueueTargetOp(TargetSelectionOp op)
