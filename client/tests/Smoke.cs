@@ -2381,6 +2381,10 @@ public partial class Smoke : Node
 
         // cut-37h3: analytic DrawArcStrokeDynamic sweep executes 0 AllocateDynamic and 0 rd.TextureUpdate uploads
         var hb = _main.Hud.HbCanvas!;
+        if (!isHeadless)
+        {
+            RenderingServer.ForceSync();
+        }
         uint dynCursorBefore = hb.DynamicAtlasCursor;
         int texUpdatesBefore = hb.AtlasTextureUpdateCount;
         for (int sweepStep = 1; sweepStep <= 16; sweepStep++)
@@ -2391,7 +2395,7 @@ public partial class Smoke : Node
             hb.EndFrameAndSubmit();
             if (!isHeadless)
             {
-                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                RenderingServer.ForceSync();
             }
         }
         Check(hb.DynamicAtlasCursor == dynCursorBefore,
