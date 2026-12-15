@@ -2472,6 +2472,8 @@ namespace RustToDust.Ymir
                     c.SteerCmd,
                     c.VerticalThrottleCmd,
                     c.BrakeCmd,
+                    c.AimX,
+                    c.AimZ,
                     ref targetHoverAltY,
                     lane,
                     mass,
@@ -3482,6 +3484,8 @@ namespace RustToDust.Ymir
                         s.SteerCmd,
                         s.VerticalThrottleCmd,
                         s.BrakeCmd,
+                        s.AimX,
+                        s.AimZ,
                         ref targetHoverAltY,
                         lane,
                         mass,
@@ -3682,6 +3686,8 @@ namespace RustToDust.Ymir
             float steerCmd,
             float verticalThrottleCmd,
             bool brakeCmd,
+            float aimX,
+            float aimZ,
             ref float targetHoverAltY,
             int lane,
             float mass,
@@ -3905,7 +3911,14 @@ namespace RustToDust.Ymir
 
             float thrust = grid.ComputeDriveThrust();
             float maxSpeed = MathF.Max(6f, spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
-            float forwardSpeed = Vector3.Dot(horizVel, forward);
+            Vector3 wishHorizVel = MatchRules.ComputeVtolWishHorizontalVelocity(
+                forward,
+                right,
+                throttleCmd,
+                steerCmd,
+                maxSpeed,
+                out float effThrottle,
+                out float effSteer);
             float lateralSpeed = Vector3.Dot(horizVel, right);
 
             Vector3 force = Vector3.UnitY * hoverForceY;
@@ -3952,7 +3965,7 @@ namespace RustToDust.Ymir
             bool steepLook = ghLook1 >= ghLook2
                 ? IsSteepRisingWall(terrain, pos.X, pos.Z, ghCenter, look1X, look1Z)
                 : IsSteepRisingWall(terrain, pos.X, pos.Z, ghCenter, look2X, look2Z);
-            Vector3 driveForce = forward * (throttleCmd * thrust) - forward * ((thrust / maxSpeed) * forwardSpeed);
+            Vector3 driveForce = (wishHorizVel - horizVel) * (thrust / maxSpeed);
 
             float brakeLimit = steepLook ? MathF.Max(1.5f, minAlt - 0.15f) : 1.5f;
             if (ghLookMax > ghCenter + 0.8f && lookClearance < brakeLimit)
@@ -4010,7 +4023,17 @@ namespace RustToDust.Ymir
             }
 
             force += driveForce;
-            force -= right * (lateralSpeed * mass * 3.8f);
+            float wishSpeedSq = wishHorizVel.LengthSquared();
+            if (wishSpeedSq > 1e-4f)
+            {
+                Vector3 wishDir = wishHorizVel / MathF.Sqrt(wishSpeedSq);
+                Vector3 perpVel = horizVel - wishDir * Vector3.Dot(horizVel, wishDir);
+                force -= perpVel * (mass * 2.4f);
+            }
+            else
+            {
+                force -= horizVel * (mass * 1.4f);
+            }
             if (brakeCmd)
             {
                 force -= horizVel * (mass * 3.5f);
@@ -4020,7 +4043,8 @@ namespace RustToDust.Ymir
             if (injectEngineHeat)
             {
                 float liftWork = 0.25f + 0.55f * MathF.Abs(verticalThrottleCmd);
-                float heatFraction = MathF.Max(MathF.Abs(throttleCmd), liftWork);
+                float horizDemand = MathF.Sqrt(effThrottle * effThrottle + effSteer * effSteer);
+                float heatFraction = MathF.Max(horizDemand, liftWork);
                 for (int m = 0; m < grid.Mounted.Count; m++)
                 {
                     var mod = grid.Mounted[m];
@@ -4031,10 +4055,17 @@ namespace RustToDust.Ymir
                 }
             }
 
-            // Gentle bank-into-turn and subtle nose-down pitch into forward thrust
-            float speedScale = Math.Clamp(MathF.Abs(forwardSpeed) / MathF.Max(8f, maxSpeed * 0.5f), 0f, 1f);
-            float bankRad = -steerCmd * speedScale * 0.26f;
-            float nosePitchRad = throttleCmd * 0.11f;
+            float turnRate = grid.ComputeTurnRate();
+            float hullYaw = MathF.Atan2(forward.X, forward.Z);
+            float targetYawVel = MatchRules.ComputeVtolTargetYawRate(spec, hullYaw, aimX, aimZ, pos.X, pos.Z, turnRate);
+
+            // Strafe bank (+right), lateral acceleration flare, subtle mouse-turn bank, and nose pitch into thrust
+            float wishLat = effSteer * maxSpeed * MatchRules.VtolStrafeSpeedScale;
+            float latAccelFlare = Math.Clamp((wishLat - lateralSpeed) / MathF.Max(10f, maxSpeed), -1f, 1f) * 0.06f;
+            float normYawRate = turnRate > 1e-3f ? Math.Clamp(targetYawVel / turnRate, -1f, 1f) : 0f;
+            float turnBank = -normYawRate * 0.06f;
+            float bankRad = Math.Clamp(effSteer * 0.22f + latAccelFlare + turnBank, -0.32f, 0.32f);
+            float nosePitchRad = effThrottle * 0.11f;
             Vector3 desiredUp = Vector3.Normalize(Vector3.UnitY + right * MathF.Sin(bankRad) + forward * MathF.Sin(nosePitchRad));
 
             Vector3 tiltAxis = Vector3.Cross(up, desiredUp);
@@ -4042,8 +4073,7 @@ namespace RustToDust.Ymir
             float iTilt = MathF.Max(1f, (spec.HalfHeight * spec.HalfHeight + maxFoot * maxFoot) / 3f);
             Vector3 torque = tiltAxis * (mass * 30f * iTilt) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 9.5f * iTilt);
 
-            float turnRate = grid.ComputeTurnRate();
-            torque.Y = ComputeMassScaledYawTorque(mass, turnRate, steerCmd, angVel.Y, view.Size0[lane], view.Size2[lane]);
+            torque.Y = ComputeMassScaledYawTorqueForTarget(mass, turnRate, targetYawVel, angVel.Y, view.Size0[lane], view.Size2[lane]);
 
             view.ForceX[lane] = force.X;
             view.ForceY[lane] = force.Y;
