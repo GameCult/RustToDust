@@ -1585,5 +1585,46 @@ namespace RustToDust.Tests
                 Assert.True(batchedRubbleSum <= 1.10f + 1e-4f, $"Expected simultaneous batched Rubble brush sum <= 1.10m, got {batchedRubbleSum:F3}m");
             }
         }
+
+        [Fact]
+        public void RepairEpoch_IncrementsOnRepairAll_And_ConstructiveGeometryKernelHasAggressiveOptimization()
+        {
+            using var session = CreateSionSession();
+            var city = session.State.SionCity!;
+            int epoch0 = city.RepairEpoch;
+            city.RepairAll();
+            Assert.Equal(epoch0, city.RepairEpoch);
+
+            var fracs = new List<BuildingFractureEvent>();
+            var stamps = new List<TerrainStampEvent>();
+            var breaches = new List<WallBreachEvent>();
+            city.ApplyBlastDamage(ValereHitPoint, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, session.State.Terrain);
+            Assert.True(city.ActiveDecomposedCellCount > 0);
+            Assert.Contains((ushort)451, city.DecomposedBuildingIds);
+
+            city.RepairAll();
+            Assert.Equal(epoch0 + 1, city.RepairEpoch);
+            Assert.Equal(0, city.ActiveDecomposedCellCount);
+            Assert.Empty(city.DecomposedBuildingIds);
+
+            city.ApplyBlastDamage(ValereHitPoint, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, session.State.Terrain);
+            Assert.True(city.ActiveDecomposedCellCount > 0);
+            Assert.Equal(epoch0 + 1, city.RepairEpoch);
+
+            SionCityCatalog.PrewarmSionSimulationJit();
+            var flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static;
+            foreach (string methodName in new[]
+            {
+                nameof(ConstructiveGeometryKernel.TryGetIntactCellCrossSection),
+                nameof(ConstructiveGeometryKernel.TryGetIntactCellCrossSectionForUInterval),
+                nameof(ConstructiveGeometryKernel.TryGetBreachedMiterCapSpan),
+            })
+            {
+                var mi = typeof(ConstructiveGeometryKernel).GetMethod(methodName, flags);
+                Assert.NotNull(mi);
+                Assert.True((mi!.MethodImplementationFlags & System.Reflection.MethodImplAttributes.AggressiveOptimization) != 0,
+                    $"Expected AggressiveOptimization on ConstructiveGeometryKernel.{methodName}");
+            }
+        }
     }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace RustToDust.Core;
 
@@ -2818,6 +2819,7 @@ public static class ConstructiveGeometryKernel
     /// with the mitered trapezoid of <paramref name="seg"/> in local (u, d) coordinates (CCW order).
     /// Shared identically by Render, Box3D, and Core raycast.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static int TryGetIntactCellCrossSection(
         in WallBaySegment seg,
         short cu,
@@ -2845,6 +2847,7 @@ public static class ConstructiveGeometryKernel
         return TryGetIntactCellCrossSectionForUInterval(in seg, alt.X, alt.Y, outPolyUD);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static int TryGetIntactCellCrossSectionForUInterval(
         in WallBaySegment seg,
         float cellU0,
@@ -2952,6 +2955,7 @@ public static class ConstructiveGeometryKernel
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static bool TryGetBreachedMiterCapSpan(
         in WallBaySegment seg,
         bool isMaxEnd,

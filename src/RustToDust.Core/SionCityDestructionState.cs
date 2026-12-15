@@ -157,6 +157,7 @@ namespace RustToDust.Core
         public IReadOnlyList<OccupancyDirtyRect> OccupancyDirtyRects => _occupancyDirtyRects;
         public int OccupancyDirtySeq => _occupancyDirtyRects.Count;
         public int OccupancyResetSeq { get; private set; }
+        public int RepairEpoch { get; private set; }
 
         private void PushOccupancyDirtyRect(in CgaBuildingMeta b, int dedupeStartIndex = int.MaxValue)
         {
@@ -1546,6 +1547,7 @@ namespace RustToDust.Core
             {
                 RenderVersion++;
             }
+            RepairEpoch++;
         }
 
         public bool HasCollapsedBuildingsInTile(int tx, int tz) =>

@@ -2920,6 +2920,9 @@ namespace RustToDust.Core
             PreparePrivateMethod(typeof(SionCityCatalog), nameof(TryGetConstructiveZoneData), BindingFlags.Instance | BindingFlags.Public);
             PreparePrivateMethod(typeof(SionCityCatalog), nameof(TryGetIntactCellCrossSection), BindingFlags.Static | BindingFlags.Public);
             PreparePrivateMethod(typeof(SionCityCatalog), nameof(TryGetBreachedMiterCapSpan), BindingFlags.Static | BindingFlags.Public);
+            PreparePrivateMethod(typeof(ConstructiveGeometryKernel), nameof(ConstructiveGeometryKernel.TryGetIntactCellCrossSection), BindingFlags.Static | BindingFlags.Public);
+            PreparePrivateMethod(typeof(ConstructiveGeometryKernel), nameof(ConstructiveGeometryKernel.TryGetIntactCellCrossSectionForUInterval), BindingFlags.Static | BindingFlags.Public);
+            PreparePrivateMethod(typeof(ConstructiveGeometryKernel), nameof(ConstructiveGeometryKernel.TryGetBreachedMiterCapSpan), BindingFlags.Static | BindingFlags.Public);
             PreparePrivateMethod(typeof(FortressWallZoneData), nameof(FortressWallZoneData.HasAnyActiveQuoinMin), BindingFlags.Instance | BindingFlags.Public);
             PreparePrivateMethod(typeof(FortressWallZoneData), nameof(FortressWallZoneData.HasAnyActiveQuoinMax), BindingFlags.Instance | BindingFlags.Public);
             PreparePrivateMethod(typeof(FortressWallZoneData), "HasAnyActiveQuoin", BindingFlags.Static);
