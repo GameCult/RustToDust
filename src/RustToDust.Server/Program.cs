@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Threading;
 using RustToDust.ArenaBots.Contracts;
@@ -43,6 +44,8 @@ namespace RustToDust.Server
             string? botTierStr = Environment.GetEnvironmentVariable("RTD_BOT_TIER");
             bool allowAllCosmetics = TryParseBool(Environment.GetEnvironmentVariable("RTD_ALLOW_ALL_COSMETICS"), false);
             string? cosmeticIssuerKeysEnv = Environment.GetEnvironmentVariable("RTD_COSMETIC_ISSUER_KEYS");
+            string? rpkKeyFilePath = Environment.GetEnvironmentVariable("RTD_RPK_KEY_FILE");
+            int? pingPort = TryParseOptionalInt(Environment.GetEnvironmentVariable("RTD_PING_PORT"));
             var cosmeticIssuerKeyArgs = new List<string>();
 
             for (int i = 0; i < args.Length; i++)
@@ -105,6 +108,10 @@ namespace RustToDust.Server
                 else if (a.StartsWith("--allow-all-cosmetics=", StringComparison.Ordinal)) allowAllCosmetics = TryParseBool(a.Substring("--allow-all-cosmetics=".Length), true);
                 else if (a == "--cosmetic-issuer-key" && i + 1 < args.Length) cosmeticIssuerKeyArgs.Add(args[++i]);
                 else if (a.StartsWith("--cosmetic-issuer-key=", StringComparison.Ordinal)) cosmeticIssuerKeyArgs.Add(a.Substring("--cosmetic-issuer-key=".Length));
+                else if (a == "--rpk-key-file" && i + 1 < args.Length) rpkKeyFilePath = args[++i];
+                else if (a.StartsWith("--rpk-key-file=", StringComparison.Ordinal)) rpkKeyFilePath = a.Substring("--rpk-key-file=".Length);
+                else if (a == "--ping-port" && i + 1 < args.Length) pingPort = TryParseOptionalInt(args[++i]) ?? pingPort;
+                else if (a.StartsWith("--ping-port=", StringComparison.Ordinal)) pingPort = TryParseOptionalInt(a.Substring("--ping-port=".Length)) ?? pingPort;
             }
 
             if (!CosmeticTrustedKeys.TryParseAndMerge(
@@ -148,6 +155,9 @@ namespace RustToDust.Server
                 seed = MatchRules.RollFreshRandomSeed();
             }
 
+            string resolvedRpkKeyPath = ResolveRpkKeyFilePath(rpkKeyFilePath, scarFilePath);
+            byte[] rpkSeed = ServerRpkKeyStore.LoadOrCreateSeed(resolvedRpkKeyPath);
+
             DirectoryReporter? reporter = null;
             try
             {
@@ -171,7 +181,9 @@ namespace RustToDust.Server
                     botTier: botTier,
                     allowAllCosmetics: allowAllCosmetics,
                     trustedIssuerPublicKeys: trustedIssuerKeys,
-                    randomizeRestartSeed: !seedPinned);
+                    randomizeRestartSeed: !seedPinned,
+                    rpkSeed: rpkSeed,
+                    pingPort: pingPort);
                 host.LogMessage += msg => Console.WriteLine(msg);
                 if (weatherMode == WeatherMode.LiveSion)
                 {
@@ -191,7 +203,11 @@ namespace RustToDust.Server
                         h.ConnectedHumanCount,
                         h.MaxHumans,
                         h.Session.State.Phase.ToString(),
-                        h.Session.State.OrbitalDrop.CurrentWaveIndex);
+                        h.Session.State.OrbitalDrop.CurrentWaveIndex,
+                        ServerMatchHost.ProtocolVersion,
+                        HasPassword: false,
+                        ServerPeerId: h.LocalPeerId.ToHex(),
+                        PingPort: h.PingPort);
 
                 object dirSnapGate = new();
                 DirectoryHeartbeatSnapshot cachedDirSnap = BuildSnapshot(host, publicHost);
@@ -209,7 +225,11 @@ namespace RustToDust.Server
                         });
                 }
 
-                Console.WriteLine($"RustToDust.Server listening on {bindIp}:{host.BoundPort} (name=\"{host.ServerName}\", map={mapKind}, seed={seed}, maxHumans={maxHumans}, lobby={startInLobby}, cosmetics={(allowAllCosmetics ? "allow-all" : $"strict(keys={trustedIssuerKeys.Count})")})");
+                string displayHost = !string.IsNullOrWhiteSpace(publicHost) && !string.Equals(publicHost, "auto", StringComparison.OrdinalIgnoreCase)
+                    ? publicHost.Trim()
+                    : bindIp.ToString();
+                Console.WriteLine($"RustToDust.Server listening on {bindIp}:{host.BoundPort} (ping={host.PingPort}/udp, name=\"{host.ServerName}\", map={mapKind}, seed={seed}, maxHumans={maxHumans}, lobby={startInLobby}, cosmetics={(allowAllCosmetics ? "allow-all" : $"strict(keys={trustedIssuerKeys.Count})")})");
+                Console.WriteLine($"RustToDust.Server QUIC PeerId={host.LocalPeerId.ToHex()} ConnectUri={displayHost}:{host.BoundPort}@{host.LocalPeerId.ToHex()} (keyFile={resolvedRpkKeyPath})");
 
                 double tickSec = ArenaSession.FixedDt;
                 var sw = Stopwatch.StartNew();
@@ -288,6 +308,39 @@ namespace RustToDust.Server
                 AppDomain.CurrentDomain.ProcessExit -= exitHandler;
             }
         }
+
+        private static string ResolveRpkKeyFilePath(string? configuredKeyFile, string? scarFilePath)
+        {
+            if (!string.IsNullOrWhiteSpace(configuredKeyFile))
+            {
+                return configuredKeyFile.Trim();
+            }
+
+            if (!string.IsNullOrWhiteSpace(scarFilePath))
+            {
+                string trimmedScar = scarFilePath.Trim();
+                if (trimmedScar.EndsWith(Path.DirectorySeparatorChar) ||
+                    trimmedScar.EndsWith(Path.AltDirectorySeparatorChar) ||
+                    Directory.Exists(trimmedScar))
+                {
+                    return Path.Combine(trimmedScar, ServerRpkKeyStore.DefaultServerFileName);
+                }
+                string? scarDir = Path.GetDirectoryName(trimmedScar);
+                if (!string.IsNullOrWhiteSpace(scarDir))
+                {
+                    return Path.Combine(scarDir, ServerRpkKeyStore.DefaultServerFileName);
+                }
+            }
+
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string stateRoot = !string.IsNullOrWhiteSpace(localApp)
+                ? Path.Combine(localApp, "RustToDust")
+                : Path.Combine(Path.GetTempPath(), "RustToDust");
+            return Path.Combine(stateRoot, ServerRpkKeyStore.DefaultServerFileName);
+        }
+
+        private static int? TryParseOptionalInt(string? s) =>
+            int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : null;
 
         private static int TryParseInt(string? s, int fallback) =>
             int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : fallback;

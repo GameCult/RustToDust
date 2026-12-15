@@ -15,8 +15,10 @@ namespace RustToDust.DirectoryService
         public int MaxHumans { get; set; } = 12;
         public string Phase { get; set; } = "Active";
         public int Wave { get; set; }
-        public int ProtocolVersion { get; set; } = 9;
+        public int ProtocolVersion { get; set; } = 10;
         public bool HasPassword { get; set; }
+        public string? ServerPeerId { get; set; }
+        public int PingPort { get; set; }
     }
 
     public sealed class DirectoryHeartbeatResponse
@@ -40,6 +42,8 @@ namespace RustToDust.DirectoryService
         public int Wave { get; set; }
         public int ProtocolVersion { get; set; }
         public bool HasPassword { get; set; }
+        public string? ServerPeerId { get; set; }
+        public int PingPort { get; set; }
         public DateTimeOffset ExpiresAtUtc { get; set; }
     }
 }
