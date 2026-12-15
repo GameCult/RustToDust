@@ -222,18 +222,24 @@ namespace RustToDust.Ymir
             UpdateObserverDetectionMemories();
             if (enableBackgroundCollisionWarm && State.MapKind == ArenaMapKind.Sion && State.SionCity is not null)
             {
-                float focusX = 0f;
-                float focusZ = 0f;
-                for (int i = 0; i < State.Contenders.Count; i++)
+                int focusCount = Math.Min(State.Contenders.Count, 32);
+                Span<(float X, float Z)> focusPoints = stackalloc (float X, float Z)[Math.Max(1, focusCount)];
+                if (focusCount > 0)
                 {
-                    if (State.Contenders[i].IsHuman)
+                    for (int i = 0; i < focusCount; i++)
                     {
-                        focusX = State.Contenders[i].X;
-                        focusZ = State.Contenders[i].Z;
-                        break;
+                        focusPoints[i] = (State.Contenders[i].X, State.Contenders[i].Z);
                     }
                 }
-                _tileSync.StartBackgroundCollisionWarm(State.SionCity.Catalog, State.SionMap?.Streets, focusX, focusZ);
+                else
+                {
+                    focusPoints[0] = (0f, 0f);
+                }
+                _tileSync.StartBackgroundCollisionWarm(
+                    State.Terrain,
+                    State.SionCity.Catalog,
+                    State.SionMap?.Streets,
+                    focusPoints);
             }
         }
 
@@ -1598,7 +1604,8 @@ namespace RustToDust.Ymir
             {
                 var pod = state.OrbitalDrop.ActivePods[i];
                 float podAlt = pod.Y - terrain.SampleHeight(pod.X, pod.Z);
-                if (podAlt <= 220f)
+                float prefetchAlt = pod.PodKind == OrbitalPodKind.Contender ? 400f : 220f;
+                if (podAlt <= prefetchAlt)
                 {
                     if (podAlt <= 80f)
                     {
@@ -1637,7 +1644,8 @@ namespace RustToDust.Ymir
             for (int i = 0; i < state.OrbitalDrop.ActivePods.Count; i++)
             {
                 var pod = state.OrbitalDrop.ActivePods[i];
-                if (pod.Y - terrain.SampleHeight(pod.X, pod.Z) <= 220f)
+                float prefetchAlt = pod.PodKind == OrbitalPodKind.Contender ? 400f : 220f;
+                if (pod.Y - terrain.SampleHeight(pod.X, pod.Z) <= prefetchAlt)
                 {
                     Box3DPhysicsTileSync.MarkTileRegion(terrain, streetNeeded, pod.X, pod.Z, halfTileRadius: 0);
                 }
@@ -1655,6 +1663,28 @@ namespace RustToDust.Ymir
                     dst[count++] = (c.X, c.Z);
                 }
             }
+            for (int i = 0; i < state.OrbitalDrop.ActivePods.Count && count < dst.Length; i++)
+            {
+                var pod = state.OrbitalDrop.ActivePods[i];
+                if (pod.PodKind == OrbitalPodKind.Contender &&
+                    pod.ContenderId >= 0 &&
+                    pod.ContenderId < state.Contenders.Count &&
+                    state.Contenders[pod.ContenderId].IsHuman)
+                {
+                    dst[count++] = (pod.X, pod.Z);
+                }
+            }
+            for (int i = 0; i < state.OrbitalDrop.ActivePods.Count && count < dst.Length; i++)
+            {
+                var pod = state.OrbitalDrop.ActivePods[i];
+                if (pod.PodKind == OrbitalPodKind.Contender &&
+                    (pod.ContenderId < 0 ||
+                     pod.ContenderId >= state.Contenders.Count ||
+                     !state.Contenders[pod.ContenderId].IsHuman))
+                {
+                    dst[count++] = (pod.X, pod.Z);
+                }
+            }
             for (int i = 0; i < state.Contenders.Count && count < dst.Length; i++)
             {
                 var c = state.Contenders[i];
@@ -1670,7 +1700,10 @@ namespace RustToDust.Ymir
             for (int i = 0; i < state.OrbitalDrop.ActivePods.Count && count < dst.Length; i++)
             {
                 var pod = state.OrbitalDrop.ActivePods[i];
-                dst[count++] = (pod.X, pod.Z);
+                if (pod.PodKind != OrbitalPodKind.Contender)
+                {
+                    dst[count++] = (pod.X, pod.Z);
+                }
             }
             return count;
         }
@@ -5499,6 +5532,9 @@ namespace RustToDust.Ymir
                 }
             }
 
+            float effBotSensor = BotWorldQueryAdapter.SensorLimitMeters * State.Weather.GetSensorRangeMultiplier();
+            float effBotSensorSq = effBotSensor * effBotSensor;
+
             int visContCount = 0;
             int ghostCount = 0;
             for (int i = 0; i < State.Contenders.Count; i++)
@@ -5513,7 +5549,12 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
-                if (mem.VisibleToPlayer && c.IsGroundedActive && visContCount < scratch.Contenders.Length)
+                float cdx = c.X - self.X;
+                float cdy = c.Y - self.Y;
+                float cdz = c.Z - self.Z;
+                bool withinBotSensor = (cdx * cdx + cdy * cdy + cdz * cdz) <= effBotSensorSq;
+
+                if (mem.VisibleToPlayer && withinBotSensor && c.IsGroundedActive && visContCount < scratch.Contenders.Length)
                 {
                     float coreRatio = c.Grid.MaxCoreHp > 0f ? Math.Clamp(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0f, 1f) : 0f;
                     scratch.Contenders[visContCount++] = new BotVisibleContender(
@@ -5528,7 +5569,7 @@ namespace RustToDust.Ymir
                         TotalArmorRatio: c.Grid.TotalArmorRatio(),
                         MaxThermalRatio: c.MaxThermalRatio);
                 }
-                else if (c.Alive && !mem.VisibleToPlayer && MatchState.IsContactOnRadar(in mem) && ghostCount < scratch.Ghosts.Length)
+                else if (c.Alive && (!mem.VisibleToPlayer || !withinBotSensor) && MatchState.IsContactOnRadar(in mem) && ghostCount < scratch.Ghosts.Length)
                 {
                     scratch.Ghosts[ghostCount++] = new BotRadarGhost(
                         LastSeenX: mem.LastSeenX,
@@ -6832,7 +6873,12 @@ namespace RustToDust.Ymir
                 ? new Vector3(MathF.Sin(shooterYaw), 0f, MathF.Cos(shooterYaw))
                 : aimDelta / MathF.Sqrt(aimDistSq);
 
-            float totalSpread = MatchRules.SanitizeFiniteClamp(mod.Spec.SpreadRad + extraSpread, 0f, MathF.PI);
+            float baseSpread = MathF.Max(0f, mod.Spec.SpreadRad);
+            float addSpread = MathF.Max(0f, extraSpread);
+            float totalSpread = MatchRules.SanitizeFiniteClamp(
+                MathF.Sqrt(baseSpread * baseSpread + addSpread * addSpread),
+                0f,
+                MathF.PI);
             float aimDist = float.IsFinite(aimDistSq) ? MathF.Sqrt(aimDistSq) : 100f;
             OrdnanceNodeDef rootDef = OrdnanceCatalogMapper.ResolveRoot(mod.Spec);
             bool requireLiveLosForLock = rootDef.Motion == OrdnanceMotion.HomingMissile;

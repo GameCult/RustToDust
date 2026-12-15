@@ -25,6 +25,7 @@ public sealed class InputBindingsTests
         // Zoom, Target Nearest, NewMatch, Garage, Interact, Map, Net Debug
         Assert.Equal(InputBindingCode.FromWheel(CanonicalMouseWheel.Up), bindings.GetPrimary(InputActionId.CameraZoomIn));
         Assert.Equal(InputBindingCode.FromWheel(CanonicalMouseWheel.Down), bindings.GetPrimary(InputActionId.CameraZoomOut));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.V), bindings.GetPrimary(InputActionId.OpticalZoom));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.R), bindings.GetPrimary(InputActionId.TargetNearest));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.F5), bindings.GetPrimary(InputActionId.NewMatch));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Tab), bindings.GetPrimary(InputActionId.ToggleGarage));

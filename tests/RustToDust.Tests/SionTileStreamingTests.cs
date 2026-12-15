@@ -342,6 +342,96 @@ namespace RustToDust.Tests
         }
 
         [Fact]
+        public void Wave1Respawn_AsyncStageQueue_CameraJumpOver100m_ReprioritizesNewTilesAheadOfStaleQueuedTiles()
+        {
+            using var queue = new SionAsyncTileStageQueue(maxWorkers: 1);
+            using var blockerStarted = new ManualResetEventSlim(false);
+            using var releaseBlocker = new ManualResetEventSlim(false);
+            var executionOrder = new List<int>(4);
+            var orderGate = new object();
+
+            // Establish pre-jump camera at (0, 0)
+            Assert.False(queue.NotifyCameraPosition(0f, 0f));
+
+            // Occupy the single worker so subsequent items remain in _pendingByKey
+            queue.EnqueueCustom(tx: 0, tz: 0, tileIdx: 0, distanceSq: 1f, () =>
+            {
+                blockerStarted.Set();
+                releaseBlocker.Wait(TimeSpan.FromSeconds(10));
+                lock (orderGate) executionOrder.Add(0);
+                return 0;
+            });
+            Assert.True(blockerStarted.Wait(TimeSpan.FromSeconds(10)), "Expected worker to start blocker item");
+
+            // Enqueue stale pre-jump tile near (0, 0) with tiny DistanceSq=50
+            queue.EnqueueCustom(tx: 0, tz: 0, tileIdx: 10, distanceSq: 50f, () =>
+            {
+                lock (orderGate) executionOrder.Add(10);
+                return 10;
+            });
+
+            // Small <100m move must NOT trigger jump invalidation
+            Assert.False(queue.NotifyCameraPosition(40f, 0f));
+
+            // Simulate >100m respawn camera jump to (1200, 1200) with live distance re-evaluation
+            bool jumped = queue.NotifyCameraPosition(
+                1200f,
+                1200f,
+                (tx, tz, tileIdx) => tileIdx == 10 ? (1200f * 1200f + 1200f * 1200f) : 400f);
+            Assert.True(jumped, "Expected >100m camera jump to invalidate/recompute pending tile distances");
+
+            // Enqueue new respawn destination tile near (1200, 1200) with DistanceSq=400 (larger than stale 50, smaller than recomputed 2.88M)
+            queue.EnqueueCustom(tx: 12, tz: 12, tileIdx: 240, distanceSq: 400f, () =>
+            {
+                lock (orderGate) executionOrder.Add(240);
+                return 240;
+            });
+
+            releaseBlocker.Set();
+
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (queue.PendingCount > 0 && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(5);
+            }
+            Assert.Equal(0, queue.PendingCount);
+            Assert.Equal(new[] { 0, 240, 10 }, executionOrder);
+
+            // Also verify null selector (infinity invalidation) deprioritizes stale pre-jump tiles below any newly enqueued tile
+            using var blocker2Started = new ManualResetEventSlim(false);
+            using var releaseBlocker2 = new ManualResetEventSlim(false);
+            var order2 = new List<int>(4);
+            queue.EnqueueCustom(tx: 12, tz: 12, tileIdx: 1, distanceSq: 1f, () =>
+            {
+                blocker2Started.Set();
+                releaseBlocker2.Wait(TimeSpan.FromSeconds(10));
+                lock (orderGate) order2.Add(1);
+                return 1;
+            });
+            Assert.True(blocker2Started.Wait(TimeSpan.FromSeconds(10)));
+            queue.EnqueueCustom(tx: 12, tz: 12, tileIdx: 11, distanceSq: 25f, () =>
+            {
+                lock (orderGate) order2.Add(11);
+                return 11;
+            });
+            Assert.True(queue.NotifyCameraPosition(0f, 0f, distanceSqSelector: null));
+            queue.EnqueueCustom(tx: 0, tz: 0, tileIdx: 241, distanceSq: 900f, () =>
+            {
+                lock (orderGate) order2.Add(241);
+                return 241;
+            });
+            releaseBlocker2.Set();
+
+            deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (queue.PendingCount > 0 && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(5);
+            }
+            Assert.Equal(0, queue.PendingCount);
+            Assert.Equal(new[] { 1, 241, 11 }, order2);
+        }
+
+        [Fact]
         public void MainCs_CallsPrecipUpdateWeatherStrictlyOncePerProcessBranch_AndWorldCityRemovesGltfDocument()
         {
             string repoRoot = LocateRepoRoot();

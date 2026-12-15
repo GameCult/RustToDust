@@ -210,7 +210,7 @@ namespace RustToDust.Core
         {
             Spec = spec ?? throw new ArgumentNullException(nameof(spec));
             AllocateCellBuffers(spec);
-            InitializeGridState(spec, preserveCoreRatio: false, previousRatio: 1f);
+            InitializeGridState(spec, initialCoreHpRatio: 1f);
         }
 
         private void AllocateCellBuffers(ChassisSpec spec)
@@ -715,6 +715,7 @@ namespace RustToDust.Core
         }
 
         public const float SalvagedWreckArmorRatio = 0.45f;
+        public const float SalvagedWreckCoreHpRatio = 0.45f;
 
         public (float CoreDelta, float ArmorDelta) ApplyProportionalRepair(
             float coreFraction,
@@ -766,7 +767,7 @@ namespace RustToDust.Core
             return (coreDelta, armorDelta);
         }
 
-        public List<ModuleSpec> SwapChassis(ChassisSpec next, float initialArmorRatio = 1f)
+        public List<ModuleSpec> SwapChassis(ChassisSpec next, float initialArmorRatio = 1f, float initialCoreHpRatio = 1f)
         {
             if (next is null)
             {
@@ -774,13 +775,13 @@ namespace RustToDust.Core
             }
 
             float clampedArmorRatio = Math.Clamp(initialArmorRatio, 0f, 1f);
+            float clampedCoreRatio = Math.Clamp(initialCoreHpRatio, 0f, 1f);
             var previousMounted = new List<ModuleSpec>(Mounted.Count);
             for (int i = 0; i < Mounted.Count; i++)
             {
                 previousMounted.Add(Mounted[i].Spec);
             }
             var previousCargo = new List<ModuleSpec>(Cargo);
-            float coreRatio = MaxCoreHp > 0f ? CoreHp / MaxCoreHp : 1f;
 
             Mounted.Clear();
             Cargo.Clear();
@@ -788,7 +789,7 @@ namespace RustToDust.Core
             Spec = next;
             AllocateCellBuffers(next);
 
-            InitializeGridState(next, preserveCoreRatio: true, previousRatio: coreRatio, initialArmorRatio: clampedArmorRatio);
+            InitializeGridState(next, initialCoreHpRatio: clampedCoreRatio, initialArmorRatio: clampedArmorRatio);
 
             var dropped = new List<ModuleSpec>();
 
@@ -1215,7 +1216,7 @@ namespace RustToDust.Core
             {
                 Spec = spec;
                 AllocateCellBuffers(spec);
-                InitializeGridState(spec, preserveCoreRatio: false, previousRatio: 1f);
+                InitializeGridState(spec, initialCoreHpRatio: 1f);
             }
 
             Mounted.Clear();
@@ -1337,7 +1338,7 @@ namespace RustToDust.Core
             return (bestDx, bestDy);
         }
 
-        private void InitializeGridState(ChassisSpec spec, bool preserveCoreRatio, float previousRatio, float initialArmorRatio = 1f)
+        private void InitializeGridState(ChassisSpec spec, float initialCoreHpRatio = 1f, float initialArmorRatio = 1f)
         {
             int activeCount = 0;
             for (int y = 0; y < spec.Height; y++)
@@ -1367,10 +1368,11 @@ namespace RustToDust.Core
                 }
             }
 
+            float clampedCoreRatio = Math.Clamp(initialCoreHpRatio, 0f, 1f);
             MaxCoreHp = 100f + activeCount * 8f + spec.BaseCellArmor * 2.5f;
-            CoreHp = preserveCoreRatio
-                ? (previousRatio <= 0f ? 0f : Math.Clamp(MaxCoreHp * previousRatio, 1e-3f, MaxCoreHp))
-                : MaxCoreHp;
+            CoreHp = clampedCoreRatio <= 0f
+                ? 0f
+                : Math.Clamp(MaxCoreHp * clampedCoreRatio, 1e-3f, MaxCoreHp);
 
             float clampedArmorRatio = Math.Clamp(initialArmorRatio, 0f, 1f);
             RefreshHardpointIndices();

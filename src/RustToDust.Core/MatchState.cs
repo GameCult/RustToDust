@@ -400,7 +400,8 @@ namespace RustToDust.Core
             FieldRepairKind repairKind = FieldRepairKind.None,
             bool isContested = false,
             bool isSalvagedWreck = false,
-            float? armorRatio = null)
+            float? armorRatio = null,
+            float? coreHpRatio = null)
         {
             Id = id;
             X = x;
@@ -413,6 +414,9 @@ namespace RustToDust.Core
             ArmorRatio = armorRatio.HasValue
                 ? Math.Clamp(armorRatio.Value, 0f, 1f)
                 : (isSalvagedWreck ? ChassisGrid.SalvagedWreckArmorRatio : 1.0f);
+            CoreHpRatio = coreHpRatio.HasValue
+                ? Math.Clamp(coreHpRatio.Value, 0f, 1f)
+                : (isSalvagedWreck ? ChassisGrid.SalvagedWreckCoreHpRatio : 1.0f);
         }
 
         public int Id { get; }
@@ -424,6 +428,7 @@ namespace RustToDust.Core
         public bool IsContested { get; }
         public bool IsSalvagedWreck { get; }
         public float ArmorRatio { get; }
+        public float CoreHpRatio { get; }
         public byte QuantizedArmorRatioByte => (byte)Math.Clamp(MathF.Round(ArmorRatio * 255f), 0f, 255f);
         public static float DequantizeArmorRatio(byte armorRatioByte) => armorRatioByte / 255f;
         public bool HasPayload => Chassis is not null || Module is not null || RepairKind != FieldRepairKind.None;
@@ -1215,9 +1220,10 @@ namespace RustToDust.Core
             ChassisSpec chassis,
             bool isContested = false,
             bool isSalvagedWreck = false,
-            float? armorRatio = null)
+            float? armorRatio = null,
+            float? coreHpRatio = null)
         {
-            var drop = new GroundDrop(_nextDropId++, x, z, chassis, null, FieldRepairKind.None, isContested, isSalvagedWreck, armorRatio);
+            var drop = new GroundDrop(_nextDropId++, x, z, chassis, null, FieldRepairKind.None, isContested, isSalvagedWreck, armorRatio, coreHpRatio);
             GroundDrops.Add(drop);
             DropSpawned?.Invoke(drop);
             return drop;
@@ -1728,7 +1734,8 @@ namespace RustToDust.Core
 
             var oldChassis = contender.Grid.Spec;
             float preSwapArmorRatio = contender.Grid.TotalArmorRatio();
-            var overflow = contender.Grid.SwapChassis(drop.Chassis, drop.ArmorRatio);
+            float preSwapCoreRatio = contender.Grid.MaxCoreHp > 0f ? contender.Grid.CoreHp / contender.Grid.MaxCoreHp : 1f;
+            var overflow = contender.Grid.SwapChassis(drop.Chassis, drop.ArmorRatio, drop.CoreHpRatio);
             drop.PickedUp = true;
             if (drop.IsContested)
             {
@@ -1737,7 +1744,15 @@ namespace RustToDust.Core
             DropPickedUp?.Invoke(drop.Id, contender.Id);
 
             float discardedArmorRatio = MathF.Min(preSwapArmorRatio, ChassisGrid.SalvagedWreckArmorRatio);
-            SpawnChassisDrop(contender.X - 2.2f, contender.Z - 2.2f, oldChassis, isContested: false, isSalvagedWreck: true, armorRatio: discardedArmorRatio);
+            float discardedCoreRatio = MathF.Min(preSwapCoreRatio, ChassisGrid.SalvagedWreckCoreHpRatio);
+            SpawnChassisDrop(
+                contender.X - 2.2f,
+                contender.Z - 2.2f,
+                oldChassis,
+                isContested: false,
+                isSalvagedWreck: true,
+                armorRatio: discardedArmorRatio,
+                coreHpRatio: discardedCoreRatio);
             for (int i = 0; i < overflow.Count; i++)
             {
                 SpawnModuleDrop(contender.X + 1.5f + i * 0.7f, contender.Z - 1.5f, overflow[i], isContested: false, isSalvagedWreck: true);

@@ -175,6 +175,11 @@ public partial class ArenaRenderer : Node3D
     public FloodlightRenderer Floodlights => _floodlights;
     public CameraDroneRenderer CameraDrones => _cameraDrones;
     internal MultiMeshPartPool PartPool => _partPool;
+    internal (ArrayMesh CoreMesh, ArrayMesh PetalMesh) GetDropPodMeshesForTest()
+    {
+        var tpl = _assetCache.GetOrLoadDropPod();
+        return (tpl.CoreMesh, tpl.PetalMesh);
+    }
     internal PomDecalPool PomDecals => _pomDecals;
     internal ClientOrdnanceMirror OrdnanceMirror => _ordnanceMirror;
     internal SpotLight3D PlayerHeadlight => _playerHeadlight;

@@ -10,9 +10,7 @@ namespace RustToDust.ArenaBots.Brains
     {
         private readonly bool _disableScavenging;
         private readonly BotNavigationController _nav = new();
-        private PhysicalAimTracker _aimTracker;
-        private string? _lastChassisId;
-        private bool _aimInitialized;
+        private readonly BotGunneryController _gunnery = new();
         private byte _hotGroupMask;
 
         public BaselineBotBrain(bool disableScavenging = false)
@@ -25,23 +23,14 @@ namespace RustToDust.ArenaBots.Brains
         public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
         {
             _nav.Reset(slotId);
-            _aimTracker.Reset(0f);
-            _lastChassisId = null;
-            _aimInitialized = false;
+            _gunnery.Reset(0f);
             _hotGroupMask = 0;
         }
 
         public BotDecision Decide(in BotObservation obs)
         {
-            bool chassisChanged = !string.Equals(_lastChassisId, obs.Self.Chassis.Id, StringComparison.Ordinal);
             bool poseJump = _nav.BeginTick(in obs);
-
-            if (!_aimInitialized || obs.Self.InDropPod || poseJump || chassisChanged)
-            {
-                _aimTracker.Reset(obs.Self.Yaw);
-                _aimInitialized = true;
-                _lastChassisId = obs.Self.Chassis.Id;
-            }
+            _gunnery.SyncTick(in obs, poseJump);
 
             if (obs.Self.InDropPod)
             {
@@ -393,45 +382,59 @@ namespace RustToDust.ArenaBots.Brains
                 }
             }
 
-            float shooterYawRate = -steer * ComputeTurnRate(obs.Self.Chassis, obs.Self.LegIntegrity, obs.Mounted);
-            float aiEyeY = MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis);
-            float maxFireRange = ComputeMaxWeaponRange(obs.Mounted);
-
-            AimTrackerHelper.StepTrackedAim(
-                ref _aimTracker,
-                obs.Self.Chassis,
-                obs.Self.CoreHp,
-                obs.Self.MaxCoreHp,
-                new Vector3(selfX, aiEyeY, selfZ),
-                obs.Self.Yaw,
-                obs.Self.Speed,
-                shooterYawRate,
-                target?.SlotId ?? -1,
-                target?.AimPosition,
-                target?.Velocity ?? Vector3.Zero,
-                dt,
-                out float aimX,
-                out float aimY,
-                out float aimZ,
-                out bool wantFire,
-                maxFireRange: maxFireRange);
-
-            // Keep weapon groups in their optimal thermal plateau and ease engine throttle while firing hot
+            float aimX;
+            float aimY;
+            float aimZ;
+            bool wantFire = false;
             byte fireGroupMask = 0;
-            if (wantFire && target.HasValue)
+
+            if (target.HasValue)
             {
+                var foe = target.Value;
                 float targetDist = MathF.Sqrt(bestEnemyDistSq);
-                bool killPush = target.Value.CoreHpRatio < 0.35f;
-                fireGroupMask = SelectCoolFireGroupMask(obs.Mounted, targetDist, killPush);
-                if (fireGroupMask == 0)
+                bool killPush = foe.CoreHpRatio < 0.35f;
+                byte candidateMask = SelectCoolFireGroupMask(obs.Mounted, targetDist, killPush);
+                byte aimMask = candidateMask != 0 ? candidateMask : WeaponGroupRules.AllGroupsMask;
+
+                bool turretCleared = _gunnery.StepTargetAim(
+                    in obs,
+                    targetTrackerId: foe.SlotId,
+                    rawTargetAimPos: foe.AimPosition,
+                    rawTargetVel: foe.Velocity,
+                    targetDist: targetDist,
+                    allowedGroupMask: aimMask,
+                    steer: steer,
+                    out aimX,
+                    out aimY,
+                    out aimZ,
+                    out bool hasReadyInArc,
+                    out float selectedWeaponRange,
+                    out _);
+
+                if (turretCleared &&
+                    candidateMask != 0 &&
+                    hasReadyInArc &&
+                    targetDist <= MathF.Min(selectedWeaponRange * 1.04f, BotGunneryController.MaxBotEngageRangeM))
                 {
-                    wantFire = false;
+                    wantFire = true;
+                    fireGroupMask = candidateMask;
+                    if (!steering.InUnstuckRecovery && obs.Self.MaxThermalRatio >= 0.58f)
+                    {
+                        // Ease throttle during sustained hot fire to reduce engine waste heat without stalling movement.
+                        throttle = MathF.Min(throttle, 0.38f);
+                    }
                 }
-                else if (!steering.InUnstuckRecovery && obs.Self.MaxThermalRatio >= 0.58f)
-                {
-                    // Ease throttle during sustained hot fire to reduce engine waste heat without stalling movement.
-                    throttle = MathF.Min(throttle, 0.38f);
-                }
+            }
+            else
+            {
+                _gunnery.StepIdle(
+                    in obs,
+                    lookAimX: goalX,
+                    lookAimZ: goalZ,
+                    steer: steer,
+                    out aimX,
+                    out aimY,
+                    out aimZ);
             }
 
             return new BotDecision(
@@ -447,7 +450,7 @@ namespace RustToDust.ArenaBots.Brains
                 PreferredSwapDropId: preferredSwapDropId,
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
-                ExtraSpreadRad: _aimTracker.DynamicSpreadRad,
+                ExtraSpreadRad: _gunnery.DynamicSpreadRad,
                 DiagnosticTargetContenderId: target?.SlotId,
                 FireGroupMask: fireGroupMask);
         }
@@ -549,29 +552,6 @@ namespace RustToDust.ArenaBots.Brains
             return coolMask != 0 ? coolMask : fallbackMask;
         }
 
-        private static float ComputeMaxWeaponRange(ReadOnlySpan<BotMountedSlot> mounted)
-        {
-            float bestReady = 0f;
-            float bestAny = 165f;
-            for (int i = 0; i < mounted.Length; i++)
-            {
-                ref readonly var m = ref mounted[i];
-                if (!m.IsOperational || m.Spec.Kind != HardpointKind.Weapon)
-                {
-                    continue;
-                }
-                if (m.Spec.WeaponRange > bestAny)
-                {
-                    bestAny = m.Spec.WeaponRange;
-                }
-                if (!m.ThermalLocked && m.CurrentPerformance > 0.05f && m.Spec.WeaponRange > bestReady)
-                {
-                    bestReady = m.Spec.WeaponRange;
-                }
-            }
-            return bestReady > 0f ? bestReady : bestAny;
-        }
-
         private static ModuleSpec? FindMountedSpec(ReadOnlySpan<BotMountedSlot> mounted, string hardpointId)
         {
             for (int i = 0; i < mounted.Length; i++)
@@ -595,25 +575,6 @@ namespace RustToDust.ArenaBots.Brains
                 }
             }
             return count;
-        }
-
-        private static float ComputeTurnRate(ChassisSpec spec, float legIntegrity, ReadOnlySpan<BotMountedSlot> mounted)
-        {
-            float bonus = 0f;
-            float enginePerfSum = 0f;
-            int engineCount = 0;
-            for (int i = 0; i < mounted.Length; i++)
-            {
-                ref readonly var m = ref mounted[i];
-                if (m.Spec.Kind == HardpointKind.Engine)
-                {
-                    bonus += m.Spec.TurnBonus * m.CurrentPerformance;
-                    enginePerfSum += m.CurrentPerformance;
-                    engineCount++;
-                }
-            }
-            float baseFactor = engineCount > 0 ? Math.Clamp(enginePerfSum / engineCount, 0.35f, 1f) : 0.5f;
-            return (spec.BaseTurnRate * baseFactor + bonus) * (0.5f + 0.5f * legIntegrity);
         }
     }
 }

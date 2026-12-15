@@ -86,6 +86,7 @@ public partial class Hud : CanvasLayer
     private readonly Func<float> _getCameraYaw;
     private readonly Func<System.Numerics.Vector3, (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal)>? _projectWorld;
     private readonly Func<System.Numerics.Vector3>? _getCameraWorldPos;
+    private readonly Func<float>? _getOpticalZoomMag;
 
     private ColorRect _vignetteRect = null!;
     private ShaderMaterial _vignetteMat = null!;
@@ -279,13 +280,15 @@ public partial class Hud : CanvasLayer
         Func<float>? getCameraYaw = null,
         Func<System.Numerics.Vector3, (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal)>? projectWorld = null,
         InputBindings? inputBindings = null,
-        Func<System.Numerics.Vector3>? getCameraWorldPos = null)
+        Func<System.Numerics.Vector3>? getCameraWorldPos = null,
+        Func<float>? getOpticalZoomMag = null)
     {
         _getSession = getSession;
         _onEquipCargo = onEquipCargo;
         _getCameraYaw = getCameraYaw ?? (() => 0f);
         _projectWorld = projectWorld;
         _getCameraWorldPos = getCameraWorldPos;
+        _getOpticalZoomMag = getOpticalZoomMag;
         Layer = 10;
         if (inputBindings is not null)
         {
@@ -1066,6 +1069,15 @@ public partial class Hud : CanvasLayer
 
     internal bool SimulateAutoAssignClick() => TryHandleWeaponGroupsClick(_wgAutoRect.GetCenter());
 
+    private bool _simulationPaused;
+
+    public bool IsSimulationPaused => _simulationPaused;
+
+    public void SetSimulationPaused(bool paused)
+    {
+        _simulationPaused = paused;
+    }
+
     public override void _Process(double delta)
     {
         if (!Visible)
@@ -1074,7 +1086,7 @@ public partial class Hud : CanvasLayer
             return;
         }
 
-        float dt = (float)delta;
+        float dt = _simulationPaused ? 0f : (float)delta;
         bool timerAdvanced = AdvanceTimers(dt);
 
         if (_vignetteRect is not null)
@@ -2378,6 +2390,29 @@ public partial class Hud : CanvasLayer
         _hbCanvas.DrawLineSegment(center.X + gap, center.Y, center.X + gap + tick, center.Y, 1.6f, retCol);
         _hbCanvas.DrawLineSegment(center.X, center.Y - gap - tick, center.X, center.Y - gap, 1.6f, retCol);
         _hbCanvas.DrawLineSegment(center.X, center.Y + gap, center.X, center.Y + gap + tick, 1.6f, retCol);
+
+        // Subtle zero-GC optical magnification readout & scope bracket ticks when optically zoomed (2x / 4x)
+        float optMag = _getOpticalZoomMag?.Invoke() ?? 1f;
+        if (optMag > 1.04f && player.Alive && !player.IsInDropPod)
+        {
+            Color optCol = new(CyanCol.R, CyanCol.G, CyanCol.B, 0.72f);
+            Color optTickCol = new(CyanCol.R, CyanCol.G, CyanCol.B, 0.34f);
+            const float bracketR = 38f;
+            const float bracketLen = 7f;
+            _hbCanvas.DrawLineSegment(center.X - bracketR, center.Y - bracketLen, center.X - bracketR, center.Y + bracketLen, 1.4f, optTickCol);
+            _hbCanvas.DrawLineSegment(center.X + bracketR, center.Y - bracketLen, center.X + bracketR, center.Y + bracketLen, 1.4f, optTickCol);
+            _hbCanvas.DrawLineSegment(center.X - bracketR, center.Y - bracketLen, center.X - bracketR + 4f, center.Y - bracketLen, 1.4f, optTickCol);
+            _hbCanvas.DrawLineSegment(center.X - bracketR, center.Y + bracketLen, center.X - bracketR + 4f, center.Y + bracketLen, 1.4f, optTickCol);
+            _hbCanvas.DrawLineSegment(center.X + bracketR - 4f, center.Y - bracketLen, center.X + bracketR, center.Y - bracketLen, 1.4f, optTickCol);
+            _hbCanvas.DrawLineSegment(center.X + bracketR - 4f, center.Y + bracketLen, center.X + bracketR, center.Y + bracketLen, 1.4f, optTickCol);
+
+            SpanWriter optSw = new(_scratch);
+            optSw.Append("OPT ");
+            optSw.AppendInt((int)MathF.Round(optMag));
+            optSw.Append("X");
+            _hbCanvas.DrawText(optSw.Span, center.X + 49f, center.Y + 5f, 10.5f, ShadowCol, wght: 650f);
+            _hbCanvas.DrawText(optSw.Span, center.X + 48f, center.Y + 4f, 10.5f, optCol, wght: 650f);
+        }
 
         // Outgoing hit-marker X-flash
         if (_hitMarkerRemaining > 0f && _hitMarkerDuration > 0.001f && _hitMarkerKind != HitMarkerKind.None)
@@ -4585,12 +4620,13 @@ public partial class Hud : CanvasLayer
         string garage = b?.FormatShortLabel(InputActionId.ToggleGarage) ?? "TAB";
         string map = b?.FormatShortLabel(InputActionId.ToggleMap) ?? "M";
         string net = b?.FormatShortLabel(InputActionId.NetworkOverlay) ?? "F9";
+        string optic = b?.FormatShortLabel(InputActionId.OpticalZoom) ?? "V";
 
         string hint = mode switch
         {
             0 => $"{move} Steer Pod | Mouse Look | Retro-Burn Auto | {zoom} Zoom",
-            1 => $"{move} Fly | {vtolUp}/{vtolDn} Alt | Mouse Aim | {fire} Fire | {interact} Bolt | {garage} Garage | {map} Map | {net} Net",
-            _ => $"{move} Drive | {vtolUp}+{fwd} Scramble | Mouse Aim | {fire} Fire | {interact} Bolt | {garage} Garage | {map} Map | {net} Net | {zoom} Zoom"
+            1 => $"{move} Fly | {vtolUp}/{vtolDn} Alt | Mouse Aim | {fire} Fire | {interact} Bolt | {optic} Optic | {garage} Garage | {map} Map | {net} Net",
+            _ => $"{move} Drive | {vtolUp}+{fwd} Scramble | Mouse Aim | {fire} Fire | {interact} Bolt | {optic} Optic | {garage} Garage | {map} Map | {net} Net | {zoom} Zoom"
         };
         WrapTextInto(hint, 376f, 10.0f, 350f, _hintLines);
     }

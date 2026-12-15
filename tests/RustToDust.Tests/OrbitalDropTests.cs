@@ -2210,5 +2210,252 @@ namespace RustToDust.Tests
                 }
             }
         }
+
+        [Fact]
+        public void Wave1Respawn_SyntheticContenderPod_UsesNegativeIdAndAdoptsServerPodIdWithoutGearCollision()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var state = session.State;
+            var drop = state.OrbitalDrop;
+            var local = state.Contenders[0];
+            // Put local contender on a higher-tier chassis then eliminate
+            local.Grid = new ChassisGrid(Catalog.Paladin);
+            local.Grid.ApplyReplicatedDamage(0, 0, 0f, 0f, 0f, 1);
+            local.Lifecycle = ContenderLifecycle.WaitingForRespawnWave;
+
+            // Simulate a server gear pod already occupying PodId = 1 (the first positive ID)
+            var gearEv = new DropPodEvent
+            {
+                EventId = 10,
+                Kind = (byte)DropPodEventKind.PodLaunched,
+                WaveIndex = 1,
+                PodId = 1,
+                PodKind = (byte)OrbitalPodKind.Chassis,
+                ContenderId = -1,
+                X = 120f,
+                Y = 900f,
+                Z = -80f,
+                VelY = -60f,
+                ChassisId = Catalog.Ironclad.Id
+            };
+            drop.ApplyReplicatedDropPodEvent(gearEv);
+
+            // Out-of-order CorePvs arrives before PodLaunched -> synthesizes provisional contender pod
+            var synth = drop.SynthesizeReplicatedContenderPod(
+                contenderId: 0,
+                x: -45f, y: 1120f, z: 60f,
+                velX: 0f, velY: -80f, velZ: 0f,
+                rot: Quaternion.Identity,
+                yaw: 0.5f,
+                phase: OrbitalPodPhase.Freefall,
+                lastAgl: 980f);
+
+            Assert.True(synth.PodId < 0, $"Expected negative synthetic PodId, got {synth.PodId}");
+            Assert.Equal(-1, synth.PodId);
+            Assert.True(synth.AllowFlatRoofLanding, "Expected human Sion synthetic pod to preserve AllowFlatRoofLanding");
+            Assert.Equal(2, drop.ActivePods.Count);
+
+            // Now server PodLaunched arrives with PodId = 7 for contender 0 -> must adopt synth pod by ContenderId, NOT touch gear pod 1
+            var launchEv = new DropPodEvent
+            {
+                EventId = 11,
+                Kind = (byte)DropPodEventKind.PodLaunched,
+                WaveIndex = 1,
+                PodId = 7,
+                PodKind = (byte)OrbitalPodKind.Contender,
+                ContenderId = 0,
+                X = -45f,
+                Y = 1100f,
+                Z = 60f,
+                VelY = -82f,
+                ChassisId = Catalog.Jackal.Id
+            };
+            drop.ApplyReplicatedDropPodEvent(launchEv);
+
+            Assert.Equal(2, drop.ActivePods.Count);
+            Assert.Equal(7, synth.PodId);
+            Assert.Equal(7, local.ActivePodId);
+            Assert.Equal(Catalog.Jackal.Id, synth.Chassis?.Id);
+            Assert.Equal(1, synth.WaveIndex);
+            var gearPod = drop.ActivePods.Single(p => p.PodId == 1);
+            Assert.Equal(OrbitalPodKind.Chassis, gearPod.PodKind);
+            Assert.Equal(-1, gearPod.ContenderId);
+        }
+
+        [Fact]
+        public void Wave1Respawn_SionDescendingContenderPod_PreWarmsBuildingTilesWhileBotsGrounded()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var sion = session.State.SionMap!;
+
+            // Verify bots are grounded active
+            Assert.True(session.State.Contenders.Skip(1).Any(c => !c.IsHuman && c.IsGroundedActive),
+                "Expected grounded bots active in Sion");
+
+            // Find a Sion building tile that is NOT yet activated in Box3DPhysicsTileSync
+            int targetTileIdx = -1;
+            float targetX = 0f, targetZ = 0f;
+            for (int i = 0; i < sion.Buildings.Count; i++)
+            {
+                var b = sion.Buildings[i];
+                if (MathF.Abs(b.CenterX) > 1200f || MathF.Abs(b.CenterZ) > 1200f) continue;
+                session.State.Terrain.MapWorldToTile(b.CenterX, b.CenterZ, out int tx, out int tz);
+                int tIdx = tz * session.State.Terrain.TileGridCount + tx;
+                if (!session.TileSync.IsBuildingTileActivated(tIdx))
+                {
+                    targetTileIdx = tIdx;
+                    targetX = b.CenterX;
+                    targetZ = b.CenterZ;
+                    break;
+                }
+            }
+            Assert.True(targetTileIdx >= 0, "Expected at least one inactive Sion building tile for Wave 1 respawn pre-warm test");
+
+            // Eliminate human contender and launch Wave 1 respawn pod at 350m AGL (between 220m and 400m) above targetTileIdx
+            session.ForceEliminateContender(0);
+            var local = session.State.Contenders[0];
+            float groundY = session.State.Terrain.SampleHeight(targetX, targetZ);
+            local.ResetForRedrop(Catalog.CreateStarterBuggy(), targetX, groundY + 350f, targetZ, yaw: 0f);
+            session.State.OrbitalDrop.LaunchContenderPod(
+                c: local,
+                waveIndex: 1,
+                targetX: targetX,
+                targetZ: targetZ,
+                yaw: 0f,
+                surfaceQuery: session.QueryDropSurface,
+                isRespawn: true);
+            var pod = session.State.OrbitalDrop.ActivePods.Single(p => p.PodKind == OrbitalPodKind.Contender && p.ContenderId == 0);
+            pod.Y = groundY + 350f;
+            pod.SnapPreviousPose();
+
+            // Step enough ticks for background flush to activate the descending pod's target building tile BEFORE touchdown
+            bool activatedWhileDescending = false;
+            for (int step = 0; step < 90 && local.IsInDropPod; step++)
+            {
+                session.Step();
+                if (session.TileSync.IsBuildingTileActivated(targetTileIdx))
+                {
+                    activatedWhileDescending = true;
+                    break;
+                }
+            }
+            Assert.True(activatedWhileDescending,
+                $"Expected Wave 1 descending contender pod at 350m AGL to pre-warm Sion building tile {targetTileIdx} before touchdown while bots are grounded");
+            _output.WriteLine($"Wave 1 Sion building tile {targetTileIdx} pre-warmed while descending (podY={pod.Y:F1}, groundY={groundY:F1})");
+        }
+
+        [Fact]
+        public void Wave1Respawn_RemoteHigherTierContender_ResetsToStarterBuggyAndEarlyLocalLoadoutNotClobbered()
+        {
+            using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, 1), callsign: "Cut36cTest");
+            var state = remote.ViewState;
+
+            // Case A: Remote contender c2 died in Paladin (HalfHeight=5.658m); CorePvs Deploying arrives before Loadout.
+            var c2 = state.Contenders[2];
+            c2.Grid = new ChassisGrid(Catalog.Paladin);
+            c2.Grid.ApplyReplicatedDamage(0, 0, 0f, 0f, 0f, 1);
+            c2.Lifecycle = ContenderLifecycle.WaitingForRespawnWave;
+            Assert.True(c2.Grid.IsDestroyed);
+
+            // Case B: Remote contender c3 died in Paladin; PodLaunched arrives before both CorePvs and Loadout.
+            var c3 = state.Contenders[3];
+            c3.Grid = new ChassisGrid(Catalog.Paladin);
+            c3.Grid.ApplyReplicatedDamage(0, 0, 0f, 0f, 0f, 1);
+            c3.Lifecycle = ContenderLifecycle.WaitingForRespawnWave;
+            Assert.True(c3.Grid.IsDestroyed);
+
+            // Case C: Local contender died in Paladin; ContenderLoadoutEvent arrives BEFORE CorePvs while PodLaunched is delayed.
+            var local = state.Contenders[0];
+            local.Grid = new ChassisGrid(Catalog.Paladin);
+            local.Grid.ApplyReplicatedDamage(0, 0, 0f, 0f, 0f, 1);
+            local.Lifecycle = ContenderLifecycle.WaitingForRespawnWave;
+            Assert.True(local.Grid.IsDestroyed);
+
+            float jackalMaxHp = Catalog.CreateStarterBuggy().MaxCoreHp;
+            var earlyLocalLoadout = new ContenderLoadoutEvent
+            {
+                ContenderId = 0,
+                LoadoutVersion = 7,
+                ChassisId = Catalog.Jackal.Id,
+                CoreHp = jackalMaxHp,
+                MaxCoreHp = jackalMaxHp,
+                ArmorBytes = new byte[Catalog.Jackal.Width * Catalog.Jackal.Height],
+                Mounted = new List<MountedSlotDto>
+                {
+                    new() { ModuleId = "autocannon", HardpointId = Catalog.Jackal.Hardpoints[0].Id, FireGroupMask = 1 }
+                },
+                CargoIds = new List<string> { "mg_762" }
+            };
+            RemoteArenaSession.ApplyLoadoutToContender(local, earlyLocalLoadout);
+            Assert.False(local.Alive, "Local Lifecycle is still WaitingForRespawnWave until CorePvs/PodLaunched arrives");
+            Assert.False(local.Grid.IsDestroyed, "Early ContenderLoadoutEvent restored non-destroyed grid");
+
+            float expectedRemotePodY = 1080f;
+            var pvs = new DecodedCorePvsSnapshot
+            {
+                MatchGeneration = 1,
+                SnapshotSeq = 10,
+                SimTick = 600,
+                SimTime = 10f,
+                Phase = MatchPhase.Active,
+                CurrentWaveIndex = 1,
+                ContenderPvsMask = (ushort)((1 << 0) | (1 << 2)),
+                LocalAlive = true,
+                LocalLifecycle = ContenderLifecycle.Deploying,
+                LocalPodPhase = OrbitalPodPhase.Freefall,
+                LocalPos = new Vector3(-20f, 1080f + Catalog.Jackal.HalfHeight, 30f),
+                LocalRot = Quaternion.Identity,
+                LocalVel = new Vector3(0f, -80f, 0f),
+                LocalCoreHp = jackalMaxHp,
+                Contenders = new List<NetContenderState>
+                {
+                    new()
+                    {
+                        SlotId = 2,
+                        Alive = true,
+                        IsHuman = true,
+                        Lifecycle = ContenderLifecycle.Deploying,
+                        Pos = new Vector3(50f, expectedRemotePodY + Catalog.Jackal.HalfHeight, -40f),
+                        Rot = Quaternion.Identity,
+                        Vel = new Vector3(0f, -80f, 0f),
+                        CoreHpRatio = 1f
+                    }
+                }
+            };
+            remote.ApplyCorePvsSnapshot(pvs);
+
+            // Verify Case A: remote c2 reset to StarterBuggy (Jackal) before pod synthesis and CoreHpRatio
+            Assert.Equal(Catalog.Jackal.Id, c2.Grid.Spec.Id);
+            Assert.InRange(c2.Grid.CoreHp, jackalMaxHp - 0.1f, jackalMaxHp + 0.1f);
+            var c2Pod = state.OrbitalDrop.ActivePods.Single(p => p.PodKind == OrbitalPodKind.Contender && p.ContenderId == 2);
+            Assert.Equal(-3, c2Pod.PodId);
+            Assert.Equal(Catalog.Jackal.Id, c2Pod.Chassis?.Id);
+            Assert.InRange(MathF.Abs(c2Pod.Y - expectedRemotePodY), 0f, 0.01f);
+
+            // Verify Case C: local early ContenderLoadoutEvent was NOT clobbered back to StarterBuggy
+            Assert.Equal(7, local.LoadoutVersion);
+            Assert.Contains(local.Grid.Mounted, m => m.Spec.Id == "autocannon");
+            Assert.Single(local.Grid.Cargo);
+            Assert.Equal("mg_762", local.Grid.Cargo[0].Id);
+
+            // Verify Case B: remote c3 PodLaunched before Loadout & CorePvs resets to StarterBuggy before computing c3.Y
+            var c3Launch = new DropPodEvent
+            {
+                EventId = 101,
+                Kind = (byte)DropPodEventKind.PodLaunched,
+                WaveIndex = 1,
+                PodId = 19,
+                PodKind = (byte)OrbitalPodKind.Contender,
+                ContenderId = 3,
+                X = -90f,
+                Y = 1100f,
+                Z = 75f,
+                VelY = -80f,
+                ChassisId = Catalog.Jackal.Id
+            };
+            remote.ApplyReplicatedDropPodEventSmoothed(c3Launch);
+            Assert.Equal(Catalog.Jackal.Id, c3.Grid.Spec.Id);
+            Assert.InRange(MathF.Abs(c3.Y - (1100f + Catalog.Jackal.HalfHeight)), 0f, 0.01f);
+        }
     }
 }

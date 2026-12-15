@@ -104,6 +104,7 @@ public sealed class VolumetricEmitterPool
     private int _packedImpulseCount;
     private float _elapsedTime;
     private float _lastStepDt = 1f / 60f;
+    private bool _simulationPaused;
     private uint _rng = 0x51F29D4Bu;
     private byte _seedSeq;
 
@@ -298,6 +299,18 @@ public sealed class VolumetricEmitterPool
         }
     }
 
+    public void SetSimulationPaused(bool paused)
+    {
+        lock (_sync)
+        {
+            _simulationPaused = paused;
+            if (paused)
+            {
+                _lastStepDt = 0f;
+            }
+        }
+    }
+
     public void CopyRenderSnapshot(
         byte[] dstEmitters,
         byte[] dstImpulses,
@@ -313,7 +326,7 @@ public sealed class VolumetricEmitterPool
             emitterCount = _packedEmitterCount;
             impulseCount = _packedImpulseCount;
             elapsedTime = _elapsedTime;
-            dt = _lastStepDt;
+            dt = _simulationPaused ? 0f : _lastStepDt;
             if (emitterCount > 0)
             {
                 Buffer.BlockCopy(_emitterBytes, 0, dstEmitters, 0, emitterCount * EmitterStrideBytes);

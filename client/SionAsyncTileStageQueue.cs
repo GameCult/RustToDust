@@ -62,9 +62,15 @@ public sealed class SionAsyncTileStageQueue : IDisposable
     private readonly List<SionTileStageResult> _readyList = new(64);
     private readonly int _maxWorkers;
 
+    public const float CameraJumpInvalidateThresholdM = 100f;
+    public const float CameraJumpInvalidateThresholdSq = CameraJumpInvalidateThresholdM * CameraJumpInvalidateThresholdM;
+
     private long _generation = 1;
     private int _activeWorkers;
     private bool _disposed;
+    private bool _hasLastCamPos;
+    private float _lastCamX;
+    private float _lastCamZ;
 
     public SionAsyncTileStageQueue(int? maxWorkers = null)
     {
@@ -226,9 +232,72 @@ public sealed class SionAsyncTileStageQueue : IDisposable
             _pendingByKey.Clear();
             _readyList.Clear();
             _readyKeys.Clear();
+            _hasLastCamPos = false;
             while (_completed.TryDequeue(out _)) { }
             return _generation;
         }
+    }
+
+    /// <summary>
+    /// Tracks camera XZ movement and invalidates or re-evaluates queued pending tile distances
+    /// whenever the camera jumps more than <see cref="CameraJumpInvalidateThresholdM"/> meters
+    /// (e.g. Wave 1/2 respawn drop, killcam swap, or rematch reset) so newly visible tiles
+    /// execute ahead of stale pre-jump queued tiles.
+    /// </summary>
+    public bool NotifyCameraPosition(
+        float camX,
+        float camZ,
+        Func<int, int, int, float>? distanceSqSelector = null)
+    {
+        if (!float.IsFinite(camX) || !float.IsFinite(camZ))
+        {
+            return false;
+        }
+
+        bool jumped = false;
+        lock (_gate)
+        {
+            if (_hasLastCamPos)
+            {
+                float dx = camX - _lastCamX;
+                float dz = camZ - _lastCamZ;
+                if (dx * dx + dz * dz > CameraJumpInvalidateThresholdSq)
+                {
+                    jumped = true;
+                    InvalidatePendingDistancesLocked(distanceSqSelector);
+                }
+            }
+            _lastCamX = camX;
+            _lastCamZ = camZ;
+            _hasLastCamPos = true;
+        }
+        return jumped;
+    }
+
+    /// <summary>
+    /// Invalidates (sets to <see cref="float.PositiveInfinity"/>) or recomputes all pending
+    /// queued tile distances immediately.
+    /// </summary>
+    public int InvalidatePendingDistances(Func<int, int, int, float>? distanceSqSelector = null)
+    {
+        lock (_gate)
+        {
+            return InvalidatePendingDistancesLocked(distanceSqSelector);
+        }
+    }
+
+    private int InvalidatePendingDistancesLocked(Func<int, int, int, float>? distanceSqSelector)
+    {
+        int updated = 0;
+        foreach (var req in _pendingByKey.Values)
+        {
+            float nextDist = distanceSqSelector is not null
+                ? distanceSqSelector(req.Tx, req.Tz, req.TileIdx)
+                : float.PositiveInfinity;
+            req.DistanceSq = float.IsNaN(nextDist) ? float.PositiveInfinity : nextDist;
+            updated++;
+        }
+        return updated;
     }
 
     /// <summary>
@@ -373,9 +442,11 @@ public sealed class SionAsyncTileStageQueue : IDisposable
                         SionTileStageKind.IntactArticulation => 2,
                         _ => 1,
                     };
+                    bool sameDist = (float.IsPositiveInfinity(req.DistanceSq) && float.IsPositiveInfinity(bestDist)) ||
+                        MathF.Abs(req.DistanceSq - bestDist) <= 1f;
                     if (next is null ||
                         req.DistanceSq < bestDist - 1f ||
-                        (MathF.Abs(req.DistanceSq - bestDist) <= 1f && (prio < bestPriority || (prio == bestPriority && req.TileIdx < next.TileIdx))))
+                        (sameDist && (prio < bestPriority || (prio == bestPriority && req.TileIdx < next.TileIdx))))
                     {
                         next = req;
                         nextKey = kv.Key;

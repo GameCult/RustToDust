@@ -253,6 +253,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
         private readonly GoapStrategyConfig _config;
         private readonly LoadoutPreference _loadoutPref;
         private readonly BotNavigationController _nav = new();
+        private readonly BotGunneryController _gunnery = new();
         private BotThermalController _thermal;
 
         private readonly GoapActionKind[] _plan = new GoapActionKind[8];
@@ -297,6 +298,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
         public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
         {
             _nav.Reset(slotId);
+            _gunnery.Reset(0f);
             _thermal.Reset();
             _planLength = 0;
             _planStepIndex = 0;
@@ -313,6 +315,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
         public BotDecision Decide(in BotObservation obs)
         {
             bool poseJump = _nav.BeginTick(in obs);
+            _gunnery.SyncTick(in obs, poseJump);
             if (poseJump)
             {
                 _planLength = 0;
@@ -663,63 +666,20 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
             _nav.TrackChasedDrop(chasedDropId, dt);
 
-            float aimX = selfX + MathF.Sin(obs.Self.Yaw) * 40f;
-            float aimY = eyePos.Y;
-            float aimZ = selfZ + MathF.Cos(obs.Self.Yaw) * 40f;
-            bool wantFire = false;
-            byte emitFireMask = 0;
+            float lookAimX = selfX + MathF.Sin(obs.Self.Yaw) * 40f;
+            float lookAimZ = selfZ + MathF.Cos(obs.Self.Yaw) * 40f;
             int? diagTargetId = null;
 
             if (targetRes.HasTarget)
             {
-                var foe = targetRes.Target;
-                diagTargetId = foe.SlotId;
-                Vector3 intercept = BotBallistics.ComputeDesiredAimPoint(
-                    in obs,
-                    foe.AimPosition,
-                    foe.Velocity,
-                    targetRes.Distance,
-                    firePlan.FireGroupMask,
-                    out _,
-                    out bool hasReadyInArc,
-                    out float selectedRange);
-                aimX = intercept.X;
-                aimY = intercept.Y;
-                aimZ = intercept.Z;
-
-                bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, foe.AimPosition);
-                wantFire = !suppressFireForVent &&
-                           firePlan.AnyWeaponToFire &&
-                           hasReadyInArc &&
-                           !allyInLof &&
-                           targetRes.Distance <= selectedRange * 1.06f &&
-                           targetRes.HasLineOfSight;
-                emitFireMask = wantFire ? firePlan.FireGroupMask : (byte)0;
+                diagTargetId = targetRes.Target.SlotId;
+                lookAimX = targetRes.Target.AimPosition.X;
+                lookAimZ = targetRes.Target.AimPosition.Z;
             }
             else if (bestSpec.HasValue)
             {
-                var spec = bestSpec.Value;
-                float specDist = Vector3.Distance(obs.Self.Position, spec.Position);
-                Vector3 intercept = BotBallistics.ComputeDesiredAimPoint(
-                    in obs,
-                    spec.AimPosition,
-                    spec.Velocity,
-                    specDist,
-                    firePlan.FireGroupMask,
-                    out _,
-                    out bool hasReadyInArc,
-                    out float selectedRange);
-                aimX = intercept.X;
-                aimY = intercept.Y;
-                aimZ = intercept.Z;
-
-                bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, spec.AimPosition);
-                wantFire = firePlan.AnyWeaponToFire &&
-                           hasReadyInArc &&
-                           !allyInLof &&
-                           specDist <= selectedRange * 1.02f &&
-                           obs.World.HasLineOfSight(eyePos.X, eyePos.Y, eyePos.Z, spec.AimPosition.X, spec.AimPosition.Y, spec.AimPosition.Z);
-                emitFireMask = wantFire ? firePlan.FireGroupMask : (byte)0;
+                lookAimX = bestSpec.Value.AimPosition.X;
+                lookAimZ = bestSpec.Value.AimPosition.Z;
             }
             else
             {
@@ -728,8 +688,8 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 float lookLen = MathF.Sqrt(lookDx * lookDx + lookDz * lookDz);
                 if (lookLen > 2f)
                 {
-                    aimX = selfX + (lookDx / lookLen) * 48f;
-                    aimZ = selfZ + (lookDz / lookLen) * 48f;
+                    lookAimX = selfX + (lookDx / lookLen) * 48f;
+                    lookAimZ = selfZ + (lookDz / lookLen) * 48f;
                 }
             }
 
@@ -738,11 +698,85 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 goalX,
                 goalZ,
                 targetRes.HasTarget,
-                aimX,
-                aimZ,
+                lookAimX,
+                lookAimZ,
                 chasedDropId,
                 slowApproach,
                 ringGoal: ringGoal);
+
+            float aimX;
+            float aimY;
+            float aimZ;
+            bool wantFire = false;
+            byte emitFireMask = 0;
+
+            if (targetRes.HasTarget)
+            {
+                var foe = targetRes.Target;
+                bool turretCleared = _gunnery.StepTargetAim(
+                    in obs,
+                    targetTrackerId: foe.SlotId,
+                    rawTargetAimPos: foe.AimPosition,
+                    rawTargetVel: foe.Velocity,
+                    targetDist: targetRes.Distance,
+                    allowedGroupMask: firePlan.FireGroupMask,
+                    steer: steerOut.Steer,
+                    out aimX,
+                    out aimY,
+                    out aimZ,
+                    out bool hasReadyInArc,
+                    out float selectedRange,
+                    out _);
+
+                bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, foe.AimPosition);
+                wantFire = turretCleared &&
+                           !suppressFireForVent &&
+                           firePlan.AnyWeaponToFire &&
+                           hasReadyInArc &&
+                           !allyInLof &&
+                           targetRes.Distance <= MathF.Min(selectedRange * 1.04f, BotGunneryController.MaxBotEngageRangeM) &&
+                           targetRes.HasLineOfSight;
+                emitFireMask = wantFire ? firePlan.FireGroupMask : (byte)0;
+            }
+            else if (bestSpec.HasValue)
+            {
+                var spec = bestSpec.Value;
+                float specDist = Vector3.Distance(obs.Self.Position, spec.Position);
+                bool turretCleared = _gunnery.StepTargetAim(
+                    in obs,
+                    targetTrackerId: BotGunneryController.SpectatorTrackerIdOffset + spec.SpectatorId,
+                    rawTargetAimPos: spec.AimPosition,
+                    rawTargetVel: spec.Velocity,
+                    targetDist: specDist,
+                    allowedGroupMask: firePlan.FireGroupMask,
+                    steer: steerOut.Steer,
+                    out aimX,
+                    out aimY,
+                    out aimZ,
+                    out bool hasReadyInArc,
+                    out float selectedRange,
+                    out _);
+
+                bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, spec.AimPosition);
+                wantFire = turretCleared &&
+                           firePlan.AnyWeaponToFire &&
+                           hasReadyInArc &&
+                           !allyInLof &&
+                           specDist <= MathF.Min(selectedRange * 1.02f, BotGunneryController.MaxBotEngageRangeM) &&
+                           obs.World.HasLineOfSight(eyePos.X, eyePos.Y, eyePos.Z, spec.AimPosition.X, spec.AimPosition.Y, spec.AimPosition.Z);
+                emitFireMask = wantFire ? firePlan.FireGroupMask : (byte)0;
+            }
+            else
+            {
+                _gunnery.StepIdle(
+                    in obs,
+                    lookAimX: lookAimX,
+                    lookAimZ: lookAimZ,
+                    steer: steerOut.Steer,
+                    out aimX,
+                    out aimY,
+                    out aimZ);
+            }
 
             return new BotDecision(
                 Throttle: steerOut.Throttle,
@@ -757,7 +791,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 PreferredSwapDropId: preferredSwapDropId,
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
-                ExtraSpreadRad: 0f,
+                ExtraSpreadRad: _gunnery.DynamicSpreadRad,
                 DiagnosticTargetContenderId: diagTargetId,
                 FireGroupMask: emitFireMask);
         }

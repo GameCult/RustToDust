@@ -371,6 +371,7 @@ namespace RustToDust.Core
         [Key(20)] public byte[]? InitialDroneSwarmBlob { get; set; }
         [Key(21)] public float FinalRingCenterX { get; set; }
         [Key(22)] public float FinalRingCenterZ { get; set; }
+        [Key(23)] public string MapAssetHash { get; set; } = string.Empty;
     }
 
     [MessagePackObject]
@@ -464,6 +465,7 @@ namespace RustToDust.Core
         [Key(5)] public byte[]? EntitlementTokenBytes { get; set; }
         [Key(6)] public byte[]? ChallengePopSignature { get; set; }
         [Key(7)] public JoinChallengeMsg? ChallengeEcho { get; set; }
+        [Key(8)] public string MapAssetHash { get; set; } = string.Empty;
     }
 
     [MessagePackObject]

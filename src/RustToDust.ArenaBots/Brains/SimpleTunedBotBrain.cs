@@ -10,6 +10,7 @@ namespace RustToDust.ArenaBots.Brains
     public sealed class SimpleTunedBotBrain : IBotBrain
     {
         private readonly BotNavigationController _nav = new();
+        private readonly BotGunneryController _gunnery = new();
         private float _strafeSign = 1f;
         private float _strafeFlipTimer;
         private bool _thermalHold;
@@ -19,6 +20,7 @@ namespace RustToDust.ArenaBots.Brains
         public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
         {
             _nav.Reset(slotId);
+            _gunnery.Reset(0f);
             _strafeSign = (slotId & 1) == 0 ? 1f : -1f;
             _strafeFlipTimer = 1.8f + (slotId % 3) * 0.45f;
             _thermalHold = false;
@@ -26,7 +28,8 @@ namespace RustToDust.ArenaBots.Brains
 
         public BotDecision Decide(in BotObservation obs)
         {
-            _nav.BeginTick(in obs);
+            bool poseJump = _nav.BeginTick(in obs);
+            _gunnery.SyncTick(in obs, poseJump);
 
             if (obs.Self.InDropPod)
             {
@@ -66,7 +69,7 @@ namespace RustToDust.ArenaBots.Brains
             bool urgentRingEscape = RingRisk.ComputeEscapeUrgency(in obs, ringMargin, 32f) >= 1.10f;
 
             // 3. Target selection (contenders prioritized by finishability, distance, and Trios focus fire)
-            float maxWeaponRange = ComputeEffectiveMaxWeaponRange(obs.Mounted);
+            float maxWeaponRange = BotBallistics.ComputeEffectiveMaxWeaponRange(obs.Mounted);
             BotVisibleContender? bestContender = SelectBestContender(in obs, maxWeaponRange, out float targetDist);
             BotVisibleSpectator? bestSpectator = null;
             if (!bestContender.HasValue)
@@ -202,10 +205,8 @@ namespace RustToDust.ArenaBots.Brains
 
             // 5. Combat positioning & ordnance evasion
             Vector3 eyePos = new(selfX, MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis), selfZ);
-            float aimX = selfX + MathF.Sin(obs.Self.Yaw) * 40f;
-            float aimY = eyePos.Y;
-            float aimZ = selfZ + MathF.Cos(obs.Self.Yaw) * 40f;
-            bool wantFire = false;
+            float lookAimX = selfX + MathF.Sin(obs.Self.Yaw) * 40f;
+            float lookAimZ = selfZ + MathF.Cos(obs.Self.Yaw) * 40f;
             int? diagTargetId = null;
 
             bool dodgeTriggered = TryComputeOrdnanceDodge(in obs, out float dodgeX, out float dodgeZ);
@@ -214,23 +215,10 @@ namespace RustToDust.ArenaBots.Brains
             {
                 var foe = bestContender.Value;
                 diagTargetId = foe.SlotId;
+                lookAimX = foe.AimPosition.X;
+                lookAimZ = foe.AimPosition.Z;
 
-                float projSpeed = SelectPrimaryProjectileSpeed(obs.Mounted, targetDist);
-                Vector3 intercept = SolveBallisticIntercept(eyePos, foe.AimPosition, foe.Velocity, projSpeed);
-                aimX = intercept.X;
-                aimY = intercept.Y;
-                aimZ = intercept.Z;
-
-                Vector3 aimDelta = intercept - eyePos;
-                float pitchDeg = MatchRules.ComputeLocalPitchDeg(aimDelta, obs.Self.Rotation);
-                bool hasInArcWeapon = HasReadyWeaponInPitchArc(obs.Mounted, pitchDeg, targetDist);
-                bool killPush = foe.CoreHpRatio < 0.25f;
-                bool heatOk = !_thermalHold || killPush;
-
-                wantFire = hasInArcWeapon &&
-                           heatOk &&
-                           targetDist <= maxWeaponRange * 1.05f &&
-                           obs.World.HasLineOfSight(eyePos.X, eyePos.Y, eyePos.Z, foe.AimPosition.X, foe.AimPosition.Y, foe.AimPosition.Z);
+                float rawPitchDeg = MatchRules.ComputeLocalPitchDeg(foe.AimPosition - eyePos, obs.Self.Rotation);
 
                 if (!hasGoal)
                 {
@@ -242,7 +230,7 @@ namespace RustToDust.ArenaBots.Brains
                     }
                     else
                     {
-                        float preferredRange = ComputePreferredCombatRange(in obs, maxWeaponRange, pitchDeg);
+                        float preferredRange = ComputePreferredCombatRange(in obs, maxWeaponRange, rawPitchDeg);
                         float toSelfX = selfX - foe.Position.X;
                         float toSelfZ = selfZ - foe.Position.Z;
                         float baseAngle = MathF.Atan2(toSelfZ, toSelfX);
@@ -268,18 +256,8 @@ namespace RustToDust.ArenaBots.Brains
             else if (bestSpectator.HasValue)
             {
                 var spec = bestSpectator.Value;
-                float specDist = Vector3.Distance(obs.Self.Position, spec.Position);
-                float projSpeed = SelectPrimaryProjectileSpeed(obs.Mounted, specDist);
-                Vector3 intercept = SolveBallisticIntercept(eyePos, spec.AimPosition, spec.Velocity, projSpeed);
-                aimX = intercept.X;
-                aimY = intercept.Y;
-                aimZ = intercept.Z;
-
-                float pitchDeg = MatchRules.ComputeLocalPitchDeg(intercept - eyePos, obs.Self.Rotation);
-                wantFire = !_thermalHold &&
-                           HasReadyWeaponInPitchArc(obs.Mounted, pitchDeg, specDist) &&
-                           specDist <= maxWeaponRange &&
-                           obs.World.HasLineOfSight(eyePos.X, eyePos.Y, eyePos.Z, spec.AimPosition.X, spec.AimPosition.Y, spec.AimPosition.Z);
+                lookAimX = spec.AimPosition.X;
+                lookAimZ = spec.AimPosition.Z;
 
                 if (!hasGoal && dodgeTriggered)
                 {
@@ -377,9 +355,8 @@ namespace RustToDust.ArenaBots.Brains
             {
                 if (obs.Self.DetectedByCount > 0 && obs.GunfirePings.Length > 0)
                 {
-                    aimX = obs.GunfirePings[0].X;
-                    aimZ = obs.GunfirePings[0].Z;
-                    aimY = obs.World.SampleTerrainHeight(aimX, aimZ) + 2.0f;
+                    lookAimX = obs.GunfirePings[0].X;
+                    lookAimZ = obs.GunfirePings[0].Z;
                 }
                 else
                 {
@@ -388,8 +365,8 @@ namespace RustToDust.ArenaBots.Brains
                     float lookLen = MathF.Sqrt(lookDx * lookDx + lookDz * lookDz);
                     if (lookLen > 2f)
                     {
-                        aimX = selfX + (lookDx / lookLen) * 50f;
-                        aimZ = selfZ + (lookDz / lookLen) * 50f;
+                        lookAimX = selfX + (lookDx / lookLen) * 50f;
+                        lookAimZ = selfZ + (lookDz / lookLen) * 50f;
                     }
                 }
             }
@@ -402,11 +379,79 @@ namespace RustToDust.ArenaBots.Brains
                 goalX,
                 goalZ,
                 bestContender.HasValue,
-                aimX,
-                aimZ,
+                lookAimX,
+                lookAimZ,
                 chasedDropId,
                 slowApproach: chasedDropId.HasValue || !bestContender.HasValue,
                 ringGoal: ringGoal);
+
+            float aimX;
+            float aimY;
+            float aimZ;
+            bool wantFire = false;
+
+            if (bestContender.HasValue)
+            {
+                var foe = bestContender.Value;
+                bool turretCleared = _gunnery.StepTargetAim(
+                    in obs,
+                    targetTrackerId: foe.SlotId,
+                    rawTargetAimPos: foe.AimPosition,
+                    rawTargetVel: foe.Velocity,
+                    targetDist: targetDist,
+                    allowedGroupMask: WeaponGroupRules.AllGroupsMask,
+                    steer: steering.Steer,
+                    out aimX,
+                    out aimY,
+                    out aimZ,
+                    out bool hasReadyInArc,
+                    out float selectedRange,
+                    out _);
+
+                bool killPush = foe.CoreHpRatio < 0.25f;
+                bool heatOk = !_thermalHold || killPush;
+                wantFire = turretCleared &&
+                           hasReadyInArc &&
+                           heatOk &&
+                           targetDist <= MathF.Min(selectedRange * 1.04f, BotGunneryController.MaxBotEngageRangeM) &&
+                           obs.World.HasLineOfSight(eyePos.X, eyePos.Y, eyePos.Z, foe.AimPosition.X, foe.AimPosition.Y, foe.AimPosition.Z);
+            }
+            else if (bestSpectator.HasValue)
+            {
+                var spec = bestSpectator.Value;
+                float specDist = Vector3.Distance(obs.Self.Position, spec.Position);
+                bool turretCleared = _gunnery.StepTargetAim(
+                    in obs,
+                    targetTrackerId: BotGunneryController.SpectatorTrackerIdOffset + spec.SpectatorId,
+                    rawTargetAimPos: spec.AimPosition,
+                    rawTargetVel: spec.Velocity,
+                    targetDist: specDist,
+                    allowedGroupMask: WeaponGroupRules.AllGroupsMask,
+                    steer: steering.Steer,
+                    out aimX,
+                    out aimY,
+                    out aimZ,
+                    out bool hasReadyInArc,
+                    out float selectedRange,
+                    out _);
+
+                wantFire = turretCleared &&
+                           !_thermalHold &&
+                           hasReadyInArc &&
+                           specDist <= MathF.Min(selectedRange * 1.02f, BotGunneryController.MaxBotEngageRangeM) &&
+                           obs.World.HasLineOfSight(eyePos.X, eyePos.Y, eyePos.Z, spec.AimPosition.X, spec.AimPosition.Y, spec.AimPosition.Z);
+            }
+            else
+            {
+                _gunnery.StepIdle(
+                    in obs,
+                    lookAimX: lookAimX,
+                    lookAimZ: lookAimZ,
+                    steer: steering.Steer,
+                    out aimX,
+                    out aimY,
+                    out aimZ);
+            }
 
             return new BotDecision(
                 Throttle: steering.Throttle,
@@ -421,7 +466,7 @@ namespace RustToDust.ArenaBots.Brains
                 PreferredSwapDropId: preferredSwapDropId,
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
-                ExtraSpreadRad: 0f,
+                ExtraSpreadRad: _gunnery.DynamicSpreadRad,
                 DiagnosticTargetContenderId: diagTargetId);
         }
 
@@ -517,20 +562,6 @@ namespace RustToDust.ArenaBots.Brains
             return count;
         }
 
-        private static float ComputeEffectiveMaxWeaponRange(ReadOnlySpan<BotMountedSlot> mounted)
-        {
-            float best = 160f;
-            for (int i = 0; i < mounted.Length; i++)
-            {
-                ref readonly var m = ref mounted[i];
-                if (m.IsOperational && m.Spec.Kind == HardpointKind.Weapon && m.Spec.WeaponRange > best)
-                {
-                    best = m.Spec.WeaponRange;
-                }
-            }
-            return best;
-        }
-
         private static BotVisibleContender? SelectBestContender(
             in BotObservation obs,
             float maxWeaponRange,
@@ -603,104 +634,6 @@ namespace RustToDust.ArenaBots.Brains
                 }
             }
             return best;
-        }
-
-        private static float SelectPrimaryProjectileSpeed(ReadOnlySpan<BotMountedSlot> mounted, float targetDist)
-        {
-            float bestDps = -1f;
-            float bestSpeed = 240f;
-            for (int i = 0; i < mounted.Length; i++)
-            {
-                ref readonly var m = ref mounted[i];
-                if (!m.IsOperational || m.Spec.Kind != HardpointKind.Weapon)
-                {
-                    continue;
-                }
-                if (targetDist > m.Spec.WeaponRange * 1.15f)
-                {
-                    continue;
-                }
-                float cd = MathF.Max(0.05f, m.Spec.FireCooldown);
-                float dps = m.Spec.WeaponDamage * MathF.Max(1, m.Spec.BurstCount) / cd;
-                if (m.Cooldown <= 0.1f)
-                {
-                    dps *= 1.4f;
-                }
-                if (dps > bestDps)
-                {
-                    bestDps = dps;
-                    bestSpeed = m.Spec.ProjectileSpeed;
-                }
-            }
-            return bestSpeed;
-        }
-
-        private static Vector3 SolveBallisticIntercept(
-            Vector3 shooterEye,
-            Vector3 targetAimPos,
-            Vector3 targetVel,
-            float projectileSpeed)
-        {
-            if (projectileSpeed <= 1f)
-            {
-                return targetAimPos;
-            }
-
-            Vector3 rel = targetAimPos - shooterEye;
-            float v2 = Vector3.Dot(targetVel, targetVel);
-            float s2 = projectileSpeed * projectileSpeed;
-            float a = v2 - s2;
-            float b = 2f * Vector3.Dot(rel, targetVel);
-            float c = Vector3.Dot(rel, rel);
-
-            float t;
-            if (MathF.Abs(a) < 1e-4f)
-            {
-                t = MathF.Abs(b) > 1e-4f ? -c / b : 0f;
-            }
-            else
-            {
-                float disc = b * b - 4f * a * c;
-                if (disc < 0f)
-                {
-                    t = MathF.Sqrt(c) / projectileSpeed;
-                }
-                else
-                {
-                    float sqrtD = MathF.Sqrt(disc);
-                    float t1 = (-b - sqrtD) / (2f * a);
-                    float t2 = (-b + sqrtD) / (2f * a);
-                    if (t1 > 0f && t2 > 0f) t = MathF.Min(t1, t2);
-                    else if (t1 > 0f) t = t1;
-                    else if (t2 > 0f) t = t2;
-                    else t = 0f;
-                }
-            }
-
-            t = Math.Clamp(t, 0f, 1.8f);
-            return targetAimPos + targetVel * t;
-        }
-
-        private static bool HasReadyWeaponInPitchArc(
-            ReadOnlySpan<BotMountedSlot> mounted,
-            float pitchDeg,
-            float targetDist)
-        {
-            for (int i = 0; i < mounted.Length; i++)
-            {
-                ref readonly var m = ref mounted[i];
-                if (!m.IsOperational || m.Spec.Kind != HardpointKind.Weapon)
-                {
-                    continue;
-                }
-                if (targetDist <= m.Spec.WeaponRange * 1.08f &&
-                    pitchDeg >= m.MinPitchDeg &&
-                    pitchDeg <= m.MaxPitchDeg)
-                {
-                    return true;
-                }
-            }
-            return false;
         }
 
         private static float ComputePreferredCombatRange(in BotObservation obs, float maxWeaponRange, float pitchDeg)
