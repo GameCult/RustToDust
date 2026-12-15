@@ -59,6 +59,8 @@ public partial class HbGpuCanvas : Control
     public double LastHbGpuMs => _backend?.LastHbGpuMs ?? 0.0;
     public int LastDrawCallCount => _backend?.LastDrawCallCount ?? 0;
     public int LastQuadCount { get; private set; }
+    public uint DynamicAtlasCursor => _atlas.DynamicCursor;
+    public int AtlasTextureUpdateCount => _backend?.AtlasTextureUpdateCount ?? 0;
     public bool IsVulkanActive => RenderingServer.GetRenderingDevice() is not null;
 
     public HbGpuFontCache Fonts => _fontCache;
@@ -670,6 +672,7 @@ public partial class HbGpuCanvas : Control
         public bool ProfilingEnabled { get; set; }
         public double LastHbGpuMs { get; private set; }
         public int LastDrawCallCount { get; private set; }
+        public int AtlasTextureUpdateCount { get; private set; }
 
         public HbGpuVulkanBackend(Texture2Drd outputTexRd)
         {
@@ -710,6 +713,7 @@ public partial class HbGpuCanvas : Control
                 if (atlasDirty)
                 {
                     rd.TextureUpdate(_atlasTexRid, 0, atlasMirrorBytes);
+                    AtlasTextureUpdateCount++;
                 }
                 if (physW != _fbWidth || physH != _fbHeight)
                 {
