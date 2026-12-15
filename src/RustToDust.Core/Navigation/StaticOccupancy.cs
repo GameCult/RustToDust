@@ -1,9 +1,15 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace RustToDust.Core.Navigation
 {
@@ -29,6 +35,10 @@ namespace RustToDust.Core.Navigation
         private const int SionTileBitCount = SionTileCells * SionTileCells; // 36,864
         private const int SionTileUlongCount = SionTileBitCount >> 6; // 576
         private const int MaxCachedPristineEntries = 32;
+        private const int DiskCacheFormatVersion = 1;
+        private const uint DiskCacheMagic = 0x524F4343u; // "ROCC"
+        private const int DiskCacheHeaderBytes = 4 + 4 + 4 + 4 + 32 + 32 + 4; // 84
+        private const int SionDiskCachePayloadBytes = 3 * SionTileCount * SionTileUlongCount * sizeof(ulong); // 3,538,944
 
         private sealed class PristineRaster
         {
@@ -74,6 +84,7 @@ namespace RustToDust.Core.Navigation
         private static readonly object PristineCacheLock = new();
         private static readonly Dictionary<string, PristineRaster> PristineCache = new(StringComparer.Ordinal);
         private static readonly Queue<string> PristineInsertionOrder = new();
+        private static readonly Dictionary<string, Task> InFlightPrewarms = new(StringComparer.Ordinal);
 
         private readonly PristineRaster _pristine;
         private readonly ulong[]?[] _overlayBlocked;
@@ -143,7 +154,15 @@ namespace RustToDust.Core.Navigation
         public bool SharesPristineWith(StaticOccupancy other) =>
             other is not null && ReferenceEquals(_pristine, other._pristine);
 
-        public static StaticOccupancy BuildOrSharePristine(MatchState state)
+        public static StaticOccupancy BuildOrSharePristine(MatchState state) =>
+            BuildOrSharePristine(state, bypassDiskCache: false, diskCacheDirOverride: null);
+
+        public static StaticOccupancy BuildOrSharePristine(
+            MatchState state,
+            bool bypassDiskCache,
+            string? diskCacheDirOverride = null,
+            bool bypassInMemoryCache = false,
+            bool forceSequential = false)
         {
             ArgumentNullException.ThrowIfNull(state);
 
@@ -151,19 +170,61 @@ namespace RustToDust.Core.Navigation
                 ? state.SionMap.AssetFingerprint
                 : $"desert:{state.Seed}:{state.Terrain.MapHalfExtent:F1}";
 
-            PristineRaster? cached;
-            lock (PristineCacheLock)
+            if (!bypassInMemoryCache)
             {
-                PristineCache.TryGetValue(fp, out cached);
+                PristineRaster? cached;
+                lock (PristineCacheLock)
+                {
+                    PristineCache.TryGetValue(fp, out cached);
+                }
+
+                if (cached is not null)
+                {
+                    return new StaticOccupancy(cached, state, pristineBuiltHere: false);
+                }
             }
 
-            if (cached is not null)
+            float half = state.Terrain.MapHalfExtent;
+            int gridRes = (int)MathF.Ceiling(half * 2f);
+            bool isTiledSion = state.MapKind == ArenaMapKind.Sion &&
+                               state.SionCity is not null &&
+                               gridRes == SionTileGrid * SionTileCells;
+            bool canUseDiskCache = isTiledSion &&
+                                   !bypassDiskCache &&
+                                   state.ArenaCoverBoxes.Count == 0 &&
+                                   state.SionMap is not null;
+
+            PristineRaster? built = null;
+            byte[]? keyHash = null;
+            string? cachePath = null;
+            if (canUseDiskCache)
             {
-                return new StaticOccupancy(cached, state, pristineBuiltHere: false);
+                keyHash = ComputeSionDiskCacheKeySha256(
+                    state.SionMap!.AssetFingerprint,
+                    half,
+                    gridRes,
+                    state.SionFloodlights);
+                cachePath = ResolveDiskCacheFilePath(keyHash, diskCacheDirOverride);
+                TryLoadSionDiskCache(cachePath, fp, half, gridRes, keyHash, out built);
             }
 
-            var built = BuildPristineRaster(fp, state);
-            bool builtHere = true;
+            bool builtFromCold = false;
+            if (built is null)
+            {
+                built = BuildPristineRaster(fp, state, parallel: !forceSequential);
+                builtFromCold = true;
+                if (canUseDiskCache && cachePath is not null && keyHash is not null && built.IsTiledSion)
+                {
+                    TrySaveSionDiskCache(cachePath, keyHash, built);
+                }
+            }
+
+            if (bypassInMemoryCache)
+            {
+                return new StaticOccupancy(built, state, pristineBuiltHere: builtFromCold);
+            }
+
+            bool builtHere = builtFromCold;
             lock (PristineCacheLock)
             {
                 if (PristineCache.TryGetValue(fp, out var existing))
@@ -173,29 +234,163 @@ namespace RustToDust.Core.Navigation
                 }
                 else
                 {
-                    if (PristineCache.Count >= MaxCachedPristineEntries)
-                    {
-                        while (PristineCache.Count >= MaxCachedPristineEntries && PristineInsertionOrder.Count > 0)
-                        {
-                            string evictKey = PristineInsertionOrder.Dequeue();
-                            // Keep Sion map fingerprints pinned; only evict per-seed desert rasters.
-                            if (evictKey.StartsWith("desert:", StringComparison.Ordinal))
-                            {
-                                PristineCache.Remove(evictKey);
-                            }
-                            else
-                            {
-                                PristineInsertionOrder.Enqueue(evictKey);
-                                break;
-                            }
-                        }
-                    }
-                    PristineCache[fp] = built;
-                    PristineInsertionOrder.Enqueue(fp);
+                    InsertPristineCacheLocked(fp, built);
                 }
             }
 
             return new StaticOccupancy(built, state, pristineBuiltHere: builtHere);
+        }
+
+        private static void InsertPristineCacheLocked(string fp, PristineRaster built)
+        {
+            if (PristineCache.Count >= MaxCachedPristineEntries)
+            {
+                while (PristineCache.Count >= MaxCachedPristineEntries && PristineInsertionOrder.Count > 0)
+                {
+                    string evictKey = PristineInsertionOrder.Dequeue();
+                    // Keep Sion map fingerprints pinned; only evict per-seed desert rasters.
+                    if (evictKey.StartsWith("desert:", StringComparison.Ordinal))
+                    {
+                        PristineCache.Remove(evictKey);
+                    }
+                    else
+                    {
+                        PristineInsertionOrder.Enqueue(evictKey);
+                        break;
+                    }
+                }
+            }
+            PristineCache[fp] = built;
+            PristineInsertionOrder.Enqueue(fp);
+        }
+
+        public static Task PrewarmSionPristineAsync(SionMapData? sionMap, string? diskCacheDirOverride = null)
+        {
+            if (sionMap?.CityCatalog is null)
+            {
+                return Task.CompletedTask;
+            }
+
+            string fp = sionMap.AssetFingerprint;
+            lock (PristineCacheLock)
+            {
+                if (PristineCache.ContainsKey(fp))
+                {
+                    return Task.CompletedTask;
+                }
+                if (InFlightPrewarms.TryGetValue(fp, out var existingTask))
+                {
+                    return existingTask;
+                }
+
+                Task task = Task.Run(() =>
+                {
+                    try
+                    {
+                        PrewarmSionPristineCore(sionMap, diskCacheDirOverride);
+                    }
+                    finally
+                    {
+                        lock (PristineCacheLock)
+                        {
+                            InFlightPrewarms.Remove(fp);
+                        }
+                    }
+                });
+                InFlightPrewarms[fp] = task;
+                return task;
+            }
+        }
+
+        private static void PrewarmSionPristineCore(SionMapData sionMap, string? diskCacheDirOverride)
+        {
+            string fp = sionMap.AssetFingerprint;
+            lock (PristineCacheLock)
+            {
+                if (PristineCache.ContainsKey(fp))
+                {
+                    return;
+                }
+            }
+
+            SionCityCatalog.PrewarmSionSimulationJit();
+
+            var terrain = TerrainField.LoadSharedHeightmap(
+                sionMap.Metadata.SizeMeters,
+                sionMap.Metadata.GridRes,
+                sionMap.Metadata.TileGrid,
+                sionMap.BaseDem,
+                sionMap.BaseDemMinY,
+                sionMap.BaseDemScale,
+                sionMap.Metadata.MinY,
+                sionMap.Metadata.MaxY,
+                42UL);
+            if (sionMap.Tracks.Count > 0 || sionMap.Crossings.Count > 0)
+            {
+                var staticBrushes = new List<TerrainBrush>(sionMap.Tracks.Count + sionMap.Crossings.Count);
+                staticBrushes.AddRange(sionMap.Tracks.Brushes);
+                staticBrushes.AddRange(sionMap.Crossings.Brushes);
+                terrain.InitializeStaticBrushes(staticBrushes);
+            }
+
+            var catalog = sionMap.CityCatalog!;
+            var trees = sionMap.Trees.Count > 0 ? new SionTreeDestructionState(sionMap.Trees) : null;
+            var floodlights = new SionFloodlightDestructionState(
+                SionFloodlightCatalog.CreateSionDefault(terrain, sionMap.Streets));
+
+            float half = terrain.MapHalfExtent;
+            int gridRes = (int)MathF.Ceiling(half * 2f);
+            byte[] keyHash = ComputeSionDiskCacheKeySha256(fp, half, gridRes, floodlights);
+            string cachePath = ResolveDiskCacheFilePath(keyHash, diskCacheDirOverride);
+
+            if (!TryLoadSionDiskCache(cachePath, fp, half, gridRes, keyHash, out var raster) || raster is null)
+            {
+                raster = BuildPristineRasterCore(
+                    fp,
+                    terrain,
+                    catalog,
+                    sionMap.Streets,
+                    trees,
+                    floodlights,
+                    coverBoxes: null,
+                    parallel: true);
+                if (raster.IsTiledSion)
+                {
+                    TrySaveSionDiskCache(cachePath, keyHash, raster);
+                }
+            }
+
+            lock (PristineCacheLock)
+            {
+                if (!PristineCache.ContainsKey(fp))
+                {
+                    InsertPristineCacheLocked(fp, raster);
+                }
+            }
+        }
+
+        public static bool ArePristineRastersBitEqual(StaticOccupancy a, StaticOccupancy b)
+        {
+            if (a._pristine.IsTiledSion != b._pristine.IsTiledSion ||
+                a._pristine.GridRes != b._pristine.GridRes)
+            {
+                return false;
+            }
+            if (!a._pristine.IsTiledSion)
+            {
+                return a._pristine.FlatBlocked.AsSpan().SequenceEqual(b._pristine.FlatBlocked) &&
+                       a._pristine.FlatInterior.AsSpan().SequenceEqual(b._pristine.FlatInterior);
+            }
+            for (int t = 0; t < SionTileCount; t++)
+            {
+                if (!a._pristine.BlockedTiles![t].AsSpan().SequenceEqual(b._pristine.BlockedTiles![t]) ||
+                    !a._pristine.InteriorTiles![t].AsSpan().SequenceEqual(b._pristine.InteriorTiles![t]) ||
+                    !a._pristine.CityWallTiles![t].AsSpan().SequenceEqual(b._pristine.CityWallTiles![t]))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         public bool IsBlocked(float x, float z, float padding = 0f)
@@ -444,13 +639,58 @@ namespace RustToDust.Core.Navigation
             }
         }
 
-        private static PristineRaster BuildPristineRaster(string fingerprint, MatchState state)
+        private static PristineRaster BuildPristineRaster(string fingerprint, MatchState state, bool parallel = true) =>
+            BuildPristineRasterCore(
+                fingerprint,
+                state.Terrain,
+                state.SionCity?.Catalog,
+                state.SionMap?.Streets,
+                state.SionTrees,
+                state.SionFloodlights,
+                state.ArenaCoverBoxes,
+                parallel);
+
+        private sealed class WorkerRasterScratch
+        {
+            public readonly ulong[][] Blocked = new ulong[SionTileCount][];
+            public readonly ulong[][] Interior = new ulong[SionTileCount][];
+            public readonly ulong[][] CityWall = new ulong[SionTileCount][];
+            public readonly List<Vector3> ColVerts = new(8192);
+            public readonly List<int> ColIndices = new(16384);
+            public readonly List<int> IntIndices = new(16384);
+            public readonly List<int> PlinthIndices = new(4096);
+            public long MeshTicks;
+            public long CityBandTicks;
+            public long InteriorTicks;
+            public long StreetTicks;
+            public long TreeTicks;
+            public long FlTicks;
+
+            public WorkerRasterScratch()
+            {
+                for (int t = 0; t < SionTileCount; t++)
+                {
+                    Blocked[t] = new ulong[SionTileUlongCount];
+                    Interior[t] = new ulong[SionTileUlongCount];
+                    CityWall[t] = new ulong[SionTileUlongCount];
+                }
+            }
+        }
+
+        private static PristineRaster BuildPristineRasterCore(
+            string fingerprint,
+            TerrainField terrain,
+            SionCityCatalog? catalog,
+            SionStreetCatalog? streets,
+            SionTreeDestructionState? trees,
+            SionFloodlightDestructionState? floodlights,
+            IReadOnlyList<ArenaBoxSpec>? coverBoxes,
+            bool parallel)
         {
             long t0 = Stopwatch.GetTimestamp();
-            float half = state.Terrain.MapHalfExtent;
+            float half = terrain.MapHalfExtent;
             int gridRes = (int)MathF.Ceiling(half * 2f);
-            bool isTiledSion = state.MapKind == ArenaMapKind.Sion &&
-                               state.SionCity is not null &&
+            bool isTiledSion = catalog is not null &&
                                gridRes == SionTileGrid * SionTileCells;
 
             if (!isTiledSion)
@@ -459,7 +699,10 @@ namespace RustToDust.Core.Navigation
                 int ulongCount = (bitCount + 63) >> 6;
                 var flatBlocked = new ulong[ulongCount];
                 var flatInterior = new ulong[ulongCount];
-                RasteriseCoverBoxesFlat(state.ArenaCoverBoxes, half, gridRes, flatBlocked);
+                if (coverBoxes is not null)
+                {
+                    RasteriseCoverBoxesFlat(coverBoxes, half, gridRes, flatBlocked);
+                }
                 double ms = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
                 return new PristineRaster(fingerprint, half, gridRes, false, null, null, null, flatBlocked, flatInterior, ms);
             }
@@ -474,13 +717,6 @@ namespace RustToDust.Core.Navigation
                 cityWallTiles[t] = new ulong[SionTileUlongCount];
             }
 
-            var terrain = state.Terrain;
-            var city = state.SionCity!;
-            var catalog = city.Catalog;
-            var streets = state.SionMap?.Streets;
-            var trees = state.SionTrees;
-            var floodlights = state.SionFloodlights;
-
             int blockGrid = gridRes >> 2; // 768 for 3072
             var terrainCache = new float[gridRes * gridRes];
             Array.Fill(terrainCache, float.NaN);
@@ -493,83 +729,169 @@ namespace RustToDust.Core.Navigation
                 out _, out _);
             double minMaxMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
 
-            var colVerts = new List<Vector3>(8192);
-            var colIndices = new List<int>(16384);
-            var intIndices = new List<int>(16384);
-            var plinthIndices = new List<int>(4096);
             long meshTicks = 0, cityBandTicks = 0, interiorTicks = 0, streetTicks = 0, treeTicks = 0, flTicks = 0;
 
-            // Pass 1: rasterise every tile's collision meshes across the whole tiled grid
-            // (handling overhanging buildings cleanly across tile borders).
-            for (int tz = 0; tz < SionTileGrid; tz++)
+            void RasterizeSingleTile(
+                int tileIndex,
+                ulong[][] dstBlocked,
+                ulong[][] dstInterior,
+                ulong[][] dstCityWall,
+                List<Vector3> colVerts,
+                List<int> colIndices,
+                List<int> intIndices,
+                List<int> plinthIndices,
+                ref long mTicks,
+                ref long cbTicks,
+                ref long iTicks,
+                ref long sTicks,
+                ref long trTicks,
+                ref long fTicks)
             {
-                for (int tx = 0; tx < SionTileGrid; tx++)
-                {
-                    long ts0 = Stopwatch.GetTimestamp();
-                    catalog.BuildTileCollisionAndInteriorMeshes(tx, tz, null, colVerts, colIndices, intIndices, destructionState: null, outPlinthIndices: plinthIndices);
-                    long ts1 = Stopwatch.GetTimestamp();
-                    meshTicks += ts1 - ts0;
+                int tx = tileIndex % SionTileGrid;
+                int tz = tileIndex / SionTileGrid;
+                long ts0 = Stopwatch.GetTimestamp();
+                catalog!.BuildTileCollisionAndInteriorMeshes(tx, tz, null, colVerts, colIndices, intIndices, destructionState: null, outPlinthIndices: plinthIndices);
+                long ts1 = Stopwatch.GetTimestamp();
+                mTicks += ts1 - ts0;
 
-                    // 1a. City ground-band collision mesh (walls + ground colliders)
+                RasteriseGroundBandTrianglesTiled(
+                    colVerts, colIndices, terrain, terrainCache, 0, 0, gridRes, half,
+                    dstBlocked, dstCityWall,
+                    blockMinY, blockMaxY, 0, 0, blockGrid, blockGrid,
+                    clipMinGx: 0, clipMaxGx: gridRes - 1, clipMinGz: 0, clipMaxGz: gridRes - 1);
+                long ts2 = Stopwatch.GetTimestamp();
+                cbTicks += ts2 - ts1;
+
+                RasteriseBuildingInteriorTrianglesTiled(
+                    colVerts, intIndices, terrain, terrainCache, 0, 0, gridRes, half,
+                    dstBlocked, dstInterior, dstCityWall, blockMinY, blockMaxY, 0, 0, blockGrid, blockGrid,
+                    InteriorMinOffsetM,
+                    clipMinGx: 0, clipMaxGx: gridRes - 1, clipMinGz: 0, clipMaxGz: gridRes - 1);
+                if (plinthIndices.Count > 0)
+                {
+                    RasteriseBuildingInteriorTrianglesTiled(
+                        colVerts, plinthIndices, terrain, terrainCache, 0, 0, gridRes, half,
+                        dstBlocked, dstInterior, dstCityWall, blockMinY, blockMaxY, 0, 0, blockGrid, blockGrid,
+                        GroundBandMinOffsetM,
+                        clipMinGx: 0, clipMaxGx: gridRes - 1, clipMinGz: 0, clipMaxGz: gridRes - 1);
+                }
+                long ts3 = Stopwatch.GetTimestamp();
+                iTicks += ts3 - ts2;
+
+                if (streets is not null && streets.BuildTileCollisionMesh(tx, tz, colVerts, colIndices))
+                {
+                    RasteriseStreetGroundBandTrianglesTiled(
+                        colVerts, colIndices, terrain, terrainCache, 0, 0, gridRes, half,
+                        dstBlocked, blockMinY, blockMaxY, 0, 0, blockGrid, blockGrid,
+                        clipMinGx: 0, clipMaxGx: gridRes - 1, clipMinGz: 0, clipMaxGz: gridRes - 1);
+                }
+                long ts4 = Stopwatch.GetTimestamp();
+                sTicks += ts4 - ts3;
+
+                if (trees is not null && trees.BuildTileNonTrampleableTrunkCollisionMesh(tx, tz, colVerts, colIndices))
+                {
                     RasteriseGroundBandTrianglesTiled(
                         colVerts, colIndices, terrain, terrainCache, 0, 0, gridRes, half,
-                        blockedTiles, cityWallTiles,
+                        dstBlocked, secondTiles: null,
                         blockMinY, blockMaxY, 0, 0, blockGrid, blockGrid,
                         clipMinGx: 0, clipMaxGx: gridRes - 1, clipMinGz: 0, clipMaxGz: gridRes - 1);
-                    long ts2 = Stopwatch.GetTimestamp();
-                    cityBandTicks += ts2 - ts1;
+                }
+                long ts5 = Stopwatch.GetTimestamp();
+                trTicks += ts5 - ts4;
 
-                    // 1b. City non-overpass building-interior zones (FloorSlab, InteriorCore, RoofSegment at -1.0m; Plinth above +0.4m)
-                    // Fused pass updates blockedTiles, interiorTiles, and cityWallTiles together without duplicate triangle setup.
-                    RasteriseBuildingInteriorTrianglesTiled(
-                        colVerts, intIndices, terrain, terrainCache, 0, 0, gridRes, half,
-                        blockedTiles, interiorTiles, cityWallTiles, blockMinY, blockMaxY, 0, 0, blockGrid, blockGrid,
-                        InteriorMinOffsetM,
+                if (floodlights is not null && floodlights.BuildTileCollisionMesh(tx, tz, colVerts, colIndices))
+                {
+                    RasteriseGroundBandTrianglesTiled(
+                        colVerts, colIndices, terrain, terrainCache, 0, 0, gridRes, half,
+                        dstBlocked, secondTiles: null,
+                        blockMinY, blockMaxY, 0, 0, blockGrid, blockGrid,
                         clipMinGx: 0, clipMaxGx: gridRes - 1, clipMinGz: 0, clipMaxGz: gridRes - 1);
-                    if (plinthIndices.Count > 0)
-                    {
-                        RasteriseBuildingInteriorTrianglesTiled(
-                            colVerts, plinthIndices, terrain, terrainCache, 0, 0, gridRes, half,
-                            blockedTiles, interiorTiles, cityWallTiles, blockMinY, blockMaxY, 0, 0, blockGrid, blockGrid,
-                            GroundBandMinOffsetM,
-                            clipMinGx: 0, clipMaxGx: gridRes - 1, clipMinGz: 0, clipMaxGz: gridRes - 1);
-                    }
-                    long ts3 = Stopwatch.GetTimestamp();
-                    interiorTicks += ts3 - ts2;
+                }
+                fTicks += Stopwatch.GetTimestamp() - ts5;
+            }
 
-                    // 1c. Street ground-band collision mesh (vertical curbs/walls/parapets only; skip flat road decks)
-                    if (streets is not null && streets.BuildTileCollisionMesh(tx, tz, colVerts, colIndices))
+            if (parallel)
+            {
+                object mergeLock = new();
+                var opts = new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8)
+                };
+                Parallel.For(
+                    0,
+                    SionTileCount,
+                    opts,
+                    static () => new WorkerRasterScratch(),
+                    (tileIndex, _, worker) =>
                     {
-                        RasteriseStreetGroundBandTrianglesTiled(
-                            colVerts, colIndices, terrain, terrainCache, 0, 0, gridRes, half,
-                            blockedTiles, blockMinY, blockMaxY, 0, 0, blockGrid, blockGrid,
-                            clipMinGx: 0, clipMaxGx: gridRes - 1, clipMinGz: 0, clipMaxGz: gridRes - 1);
-                    }
-                    long ts4 = Stopwatch.GetTimestamp();
-                    streetTicks += ts4 - ts3;
-
-                    // 1d. Non-trampleable tree trunks
-                    if (trees is not null && trees.BuildTileNonTrampleableTrunkCollisionMesh(tx, tz, colVerts, colIndices))
+                        RasterizeSingleTile(
+                            tileIndex,
+                            worker.Blocked,
+                            worker.Interior,
+                            worker.CityWall,
+                            worker.ColVerts,
+                            worker.ColIndices,
+                            worker.IntIndices,
+                            worker.PlinthIndices,
+                            ref worker.MeshTicks,
+                            ref worker.CityBandTicks,
+                            ref worker.InteriorTicks,
+                            ref worker.StreetTicks,
+                            ref worker.TreeTicks,
+                            ref worker.FlTicks);
+                        return worker;
+                    },
+                    worker =>
                     {
-                        RasteriseGroundBandTrianglesTiled(
-                            colVerts, colIndices, terrain, terrainCache, 0, 0, gridRes, half,
-                            blockedTiles, secondTiles: null,
-                            blockMinY, blockMaxY, 0, 0, blockGrid, blockGrid,
-                            clipMinGx: 0, clipMaxGx: gridRes - 1, clipMinGz: 0, clipMaxGz: gridRes - 1);
-                    }
-                    long ts5 = Stopwatch.GetTimestamp();
-                    treeTicks += ts5 - ts4;
-
-                    // 1e. Floodlight towers
-                    if (floodlights is not null && floodlights.BuildTileCollisionMesh(tx, tz, colVerts, colIndices))
-                    {
-                        RasteriseGroundBandTrianglesTiled(
-                            colVerts, colIndices, terrain, terrainCache, 0, 0, gridRes, half,
-                            blockedTiles, secondTiles: null,
-                            blockMinY, blockMaxY, 0, 0, blockGrid, blockGrid,
-                            clipMinGx: 0, clipMaxGx: gridRes - 1, clipMinGz: 0, clipMaxGz: gridRes - 1);
-                    }
-                    flTicks += Stopwatch.GetTimestamp() - ts5;
+                        lock (mergeLock)
+                        {
+                            for (int t = 0; t < SionTileCount; t++)
+                            {
+                                ulong[] sBlk = worker.Blocked[t];
+                                ulong[] sInt = worker.Interior[t];
+                                ulong[] sWal = worker.CityWall[t];
+                                ulong[] dBlk = blockedTiles[t];
+                                ulong[] dInt = interiorTiles[t];
+                                ulong[] dWal = cityWallTiles[t];
+                                for (int w = 0; w < SionTileUlongCount; w++)
+                                {
+                                    if (sBlk[w] != 0UL) dBlk[w] |= sBlk[w];
+                                    if (sInt[w] != 0UL) dInt[w] |= sInt[w];
+                                    if (sWal[w] != 0UL) dWal[w] |= sWal[w];
+                                }
+                            }
+                            meshTicks += worker.MeshTicks;
+                            cityBandTicks += worker.CityBandTicks;
+                            interiorTicks += worker.InteriorTicks;
+                            streetTicks += worker.StreetTicks;
+                            treeTicks += worker.TreeTicks;
+                            flTicks += worker.FlTicks;
+                        }
+                    });
+            }
+            else
+            {
+                var colVerts = new List<Vector3>(8192);
+                var colIndices = new List<int>(16384);
+                var intIndices = new List<int>(16384);
+                var plinthIndices = new List<int>(4096);
+                for (int t = 0; t < SionTileCount; t++)
+                {
+                    RasterizeSingleTile(
+                        t,
+                        blockedTiles,
+                        interiorTiles,
+                        cityWallTiles,
+                        colVerts,
+                        colIndices,
+                        intIndices,
+                        plinthIndices,
+                        ref meshTicks,
+                        ref cityBandTicks,
+                        ref interiorTicks,
+                        ref streetTicks,
+                        ref treeTicks,
+                        ref flTicks);
                 }
             }
 
@@ -577,7 +899,7 @@ namespace RustToDust.Core.Navigation
             // within each building's AABB (+1 cell border).
             long bfs0 = Stopwatch.GetTimestamp();
             var bfsScratch = new FloodFillScratch();
-            var buildings = catalog.Buildings;
+            var buildings = catalog!.Buildings;
             for (int bId = 0; bId < buildings.Count; bId++)
             {
                 var bm = buildings[bId];
@@ -594,9 +916,9 @@ namespace RustToDust.Core.Navigation
             double bfsMs = (Stopwatch.GetTimestamp() - bfs0) * (1000.0 / Stopwatch.Frequency);
 
             // Cover boxes (usually empty on Sion, kept for parity if ever populated)
-            if (state.ArenaCoverBoxes.Count > 0)
+            if (coverBoxes is not null && coverBoxes.Count > 0)
             {
-                RasteriseCoverBoxesTiled(state.ArenaCoverBoxes, half, gridRes, blockedTiles, 0, gridRes - 1, 0, gridRes - 1);
+                RasteriseCoverBoxesTiled(coverBoxes, half, gridRes, blockedTiles, 0, gridRes - 1, 0, gridRes - 1);
             }
 
             double tickToMs = 1000.0 / Stopwatch.Frequency;
@@ -606,6 +928,264 @@ namespace RustToDust.Core.Navigation
                 $"interior={interiorTicks * tickToMs:F0}ms street={streetTicks * tickToMs:F0}ms " +
                 $"tree={treeTicks * tickToMs:F0}ms fl={flTicks * tickToMs:F0}ms bfs={bfsMs:F0}ms";
             return new PristineRaster(fingerprint, half, gridRes, true, blockedTiles, interiorTiles, cityWallTiles, null, null, buildMs, breakdown);
+        }
+
+        private static byte[] ComputeSionDiskCacheKeySha256(
+            string assetFingerprint,
+            float halfExtent,
+            int gridRes,
+            SionFloodlightDestructionState? floodlights)
+        {
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            Span<byte> buf = stackalloc byte[32];
+            BinaryPrimitives.WriteInt32LittleEndian(buf[..4], DiskCacheFormatVersion);
+            BinaryPrimitives.WriteSingleLittleEndian(buf[4..8], halfExtent);
+            BinaryPrimitives.WriteInt32LittleEndian(buf[8..12], gridRes);
+            sha.AppendData(buf[..12]);
+
+            byte[] fpBytes = System.Text.Encoding.UTF8.GetBytes(assetFingerprint);
+            BinaryPrimitives.WriteInt32LittleEndian(buf[..4], fpBytes.Length);
+            sha.AppendData(buf[..4]);
+            sha.AppendData(fpBytes);
+
+            if (floodlights is not null)
+            {
+                var towers = floodlights.Catalog.AsSpan();
+                BinaryPrimitives.WriteInt32LittleEndian(buf[..4], towers.Length);
+                sha.AppendData(buf[..4]);
+                for (int i = 0; i < towers.Length; i++)
+                {
+                    ref readonly var t = ref towers[i];
+                    BinaryPrimitives.WriteUInt16LittleEndian(buf[..2], t.TowerId);
+                    BinaryPrimitives.WriteSingleLittleEndian(buf[2..6], t.X);
+                    BinaryPrimitives.WriteSingleLittleEndian(buf[6..10], t.GroundY);
+                    BinaryPrimitives.WriteSingleLittleEndian(buf[10..14], t.Z);
+                    BinaryPrimitives.WriteSingleLittleEndian(buf[14..18], t.HeightM);
+                    BinaryPrimitives.WriteSingleLittleEndian(buf[18..22], t.HingeY);
+                    sha.AppendData(buf[..22]);
+                }
+            }
+            else
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(buf[..4], -1);
+                sha.AppendData(buf[..4]);
+            }
+
+            return sha.GetHashAndReset();
+        }
+
+        internal static string ResolveDiskCacheFilePath(byte[] keyHash, string? dirOverride)
+        {
+            string dir = !string.IsNullOrWhiteSpace(dirOverride)
+                ? dirOverride
+                : Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "RustToDust",
+                    "occupancy-cache");
+            string hex = Convert.ToHexString(keyHash).ToLowerInvariant()[..16];
+            return Path.Combine(dir, $"sion_{hex}_v{DiskCacheFormatVersion}.occ");
+        }
+
+        private static bool TryLoadSionDiskCache(
+            string cachePath,
+            string fingerprint,
+            float expectedHalf,
+            int expectedGridRes,
+            byte[] expectedKeyHash,
+            out PristineRaster? raster)
+        {
+            raster = null;
+            if (!File.Exists(cachePath))
+            {
+                return false;
+            }
+
+            long t0 = Stopwatch.GetTimestamp();
+            try
+            {
+                byte[] fileBytes = File.ReadAllBytes(cachePath);
+                if (fileBytes.Length <= DiskCacheHeaderBytes)
+                {
+                    TryDeleteCorruptCacheFile(cachePath);
+                    return false;
+                }
+
+                ReadOnlySpan<byte> hdr = fileBytes.AsSpan(0, DiskCacheHeaderBytes);
+                uint magic = BinaryPrimitives.ReadUInt32LittleEndian(hdr[0..4]);
+                int ver = BinaryPrimitives.ReadInt32LittleEndian(hdr[4..8]);
+                float half = BinaryPrimitives.ReadSingleLittleEndian(hdr[8..12]);
+                int gridRes = BinaryPrimitives.ReadInt32LittleEndian(hdr[12..16]);
+                ReadOnlySpan<byte> fileKeyHash = hdr.Slice(16, 32);
+                ReadOnlySpan<byte> expectedPayloadSha = hdr.Slice(48, 32);
+                int uncompressedLen = BinaryPrimitives.ReadInt32LittleEndian(hdr[80..84]);
+
+                if (magic != DiskCacheMagic ||
+                    ver != DiskCacheFormatVersion ||
+                    half != expectedHalf ||
+                    gridRes != expectedGridRes ||
+                    uncompressedLen != SionDiskCachePayloadBytes ||
+                    !CryptographicOperations.FixedTimeEquals(fileKeyHash, expectedKeyHash))
+                {
+                    TryDeleteCorruptCacheFile(cachePath);
+                    return false;
+                }
+
+                byte[] payload = new byte[SionDiskCachePayloadBytes];
+                using (var ms = new MemoryStream(fileBytes, DiskCacheHeaderBytes, fileBytes.Length - DiskCacheHeaderBytes, writable: false))
+                using (var zlib = new ZLibStream(ms, CompressionMode.Decompress))
+                {
+                    int readTotal = 0;
+                    while (readTotal < payload.Length)
+                    {
+                        int n = zlib.Read(payload, readTotal, payload.Length - readTotal);
+                        if (n <= 0)
+                        {
+                            break;
+                        }
+                        readTotal += n;
+                    }
+                    if (readTotal != payload.Length)
+                    {
+                        TryDeleteCorruptCacheFile(cachePath);
+                        return false;
+                    }
+                }
+
+                Span<byte> actualPayloadSha = stackalloc byte[32];
+                SHA256.HashData(payload, actualPayloadSha);
+                if (!CryptographicOperations.FixedTimeEquals(actualPayloadSha, expectedPayloadSha))
+                {
+                    TryDeleteCorruptCacheFile(cachePath);
+                    return false;
+                }
+
+                var blockedTiles = new ulong[SionTileCount][];
+                var interiorTiles = new ulong[SionTileCount][];
+                var cityWallTiles = new ulong[SionTileCount][];
+                int tileBytes = SionTileUlongCount * sizeof(ulong);
+                int offset = 0;
+                for (int t = 0; t < SionTileCount; t++)
+                {
+                    blockedTiles[t] = new ulong[SionTileUlongCount];
+                    Buffer.BlockCopy(payload, offset, blockedTiles[t], 0, tileBytes);
+                    offset += tileBytes;
+                }
+                for (int t = 0; t < SionTileCount; t++)
+                {
+                    interiorTiles[t] = new ulong[SionTileUlongCount];
+                    Buffer.BlockCopy(payload, offset, interiorTiles[t], 0, tileBytes);
+                    offset += tileBytes;
+                }
+                for (int t = 0; t < SionTileCount; t++)
+                {
+                    cityWallTiles[t] = new ulong[SionTileUlongCount];
+                    Buffer.BlockCopy(payload, offset, cityWallTiles[t], 0, tileBytes);
+                    offset += tileBytes;
+                }
+
+                double loadMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+                raster = new PristineRaster(
+                    fingerprint,
+                    expectedHalf,
+                    expectedGridRes,
+                    true,
+                    blockedTiles,
+                    interiorTiles,
+                    cityWallTiles,
+                    null,
+                    null,
+                    loadMs,
+                    $"diskCacheHit={loadMs:F1}ms");
+                return true;
+            }
+            catch
+            {
+                TryDeleteCorruptCacheFile(cachePath);
+                return false;
+            }
+        }
+
+        private static void TrySaveSionDiskCache(string cachePath, byte[] keyHash, PristineRaster raster)
+        {
+            if (!raster.IsTiledSion ||
+                raster.BlockedTiles is null ||
+                raster.InteriorTiles is null ||
+                raster.CityWallTiles is null)
+            {
+                return;
+            }
+
+            string? dir = Path.GetDirectoryName(cachePath);
+            if (string.IsNullOrEmpty(dir))
+            {
+                return;
+            }
+
+            string tmpPath = Path.Combine(dir, $".tmp_{Guid.NewGuid():N}.occ");
+            try
+            {
+                Directory.CreateDirectory(dir);
+                byte[] payload = new byte[SionDiskCachePayloadBytes];
+                int tileBytes = SionTileUlongCount * sizeof(ulong);
+                int offset = 0;
+                for (int t = 0; t < SionTileCount; t++)
+                {
+                    Buffer.BlockCopy(raster.BlockedTiles[t], 0, payload, offset, tileBytes);
+                    offset += tileBytes;
+                }
+                for (int t = 0; t < SionTileCount; t++)
+                {
+                    Buffer.BlockCopy(raster.InteriorTiles[t], 0, payload, offset, tileBytes);
+                    offset += tileBytes;
+                }
+                for (int t = 0; t < SionTileCount; t++)
+                {
+                    Buffer.BlockCopy(raster.CityWallTiles[t], 0, payload, offset, tileBytes);
+                    offset += tileBytes;
+                }
+
+                Span<byte> payloadSha = stackalloc byte[32];
+                SHA256.HashData(payload, payloadSha);
+
+                byte[] header = new byte[DiskCacheHeaderBytes];
+                BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0, 4), DiskCacheMagic);
+                BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(4, 4), DiskCacheFormatVersion);
+                BinaryPrimitives.WriteSingleLittleEndian(header.AsSpan(8, 4), raster.HalfExtent);
+                BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(12, 4), raster.GridRes);
+                keyHash.CopyTo(header.AsSpan(16, 32));
+                payloadSha.CopyTo(header.AsSpan(48, 32));
+                BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(80, 4), SionDiskCachePayloadBytes);
+
+                using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    fs.Write(header, 0, header.Length);
+                    using (var zlib = new ZLibStream(fs, CompressionLevel.Fastest, leaveOpen: true))
+                    {
+                        zlib.Write(payload, 0, payload.Length);
+                    }
+                    fs.Flush();
+                }
+
+                File.Move(tmpPath, cachePath, overwrite: true);
+            }
+            catch
+            {
+                TryDeleteCorruptCacheFile(tmpPath);
+            }
+        }
+
+        private static void TryDeleteCorruptCacheFile(string path)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch
+            {
+            }
         }
 
         private void EnsureLocalBlock4Scratch(int blockCount, int sampleCount, int cacheSize)
@@ -962,6 +1542,9 @@ namespace RustToDust.Core.Navigation
             return h;
         }
 
+        public static bool TestTriHit2DContainsOrNearForTest(Vector3 a, Vector3 b, Vector3 c, float px, float pz) =>
+            TriHit2D.Create(a, b, c).ContainsOrNear(px, pz);
+
         private readonly struct TriHit2D
         {
             public readonly bool IsSegment;
@@ -1055,12 +1638,12 @@ namespace RustToDust.Core.Navigation
                     float dpx = px - Ax;
                     float cross = r1 - Abz * dpx;
                     float crossSq = cross * cross;
-                    if (crossSq > T1)
+                    if (Pad1 > 1e-8f && crossSq > T1)
                     {
                         return false;
                     }
                     float dot = dpx * Abx + r2;
-                    if (Pad1 > 0f && dot >= 0f && dot <= Pad1 && crossSq <= T1 * 0.999f)
+                    if (Pad1 > 1e-8f && dot >= 0f && dot <= Pad1 && crossSq <= T1 * 0.999f)
                     {
                         return true;
                     }
@@ -2536,6 +3119,7 @@ namespace RustToDust.Core.Navigation
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static bool PointToTriClosestXZ(
             float px,
             float pz,

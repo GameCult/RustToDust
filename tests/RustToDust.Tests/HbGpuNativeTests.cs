@@ -268,4 +268,37 @@ public sealed class HbGpuNativeTests
             bigArgs[..a]);
         Assert.True(recovered.IsValid);
     }
+
+    [Fact]
+    public void PackAnalyticArcParamsQuantizesWithinSubpixelBudgetAcrossFullSpans()
+    {
+        Assert.Equal(4u, HbGpuQuadInstance.FlagAnalyticArc);
+
+        ReadOnlySpan<float> spans = stackalloc float[] { 0.04f, 0.25f, MathF.PI * 0.5f, MathF.PI, MathF.PI * 1.5f, MathF.PI * 1.99f, MathF.PI * 2f };
+        ReadOnlySpan<float> radii = stackalloc float[] { 12f, 24f, 34f, 62f, 82f };
+        ReadOnlySpan<float> strokes = stackalloc float[] { 1.5f, 2.4f, 4.0f, 5.5f };
+
+        foreach (float radius in radii)
+        {
+            foreach (float stroke in strokes)
+            {
+                foreach (float fullSpan in spans)
+                {
+                    float halfSpan = fullSpan * 0.5f;
+                    uint packed = HbGpuQuadInstance.PackAnalyticArcParams(halfSpan, radius, stroke, out float rOuterPx);
+                    Assert.True(rOuterPx >= radius + stroke * 0.5f);
+
+                    HbGpuQuadInstance.UnpackAnalyticArcParams(packed, rOuterPx, out float outHalfSpan, out float outRadius, out float outStroke);
+
+                    float arcEndErrPx = MathF.Abs(outHalfSpan - halfSpan) * radius;
+                    float radiusErrPx = MathF.Abs(outRadius - radius);
+                    float halfStrokeErrPx = MathF.Abs(outStroke - stroke) * 0.5f;
+
+                    Assert.True(arcEndErrPx < 0.05f, $"arcEndErrPx={arcEndErrPx:F4} for r={radius}, span={fullSpan}");
+                    Assert.True(radiusErrPx < 0.05f, $"radiusErrPx={radiusErrPx:F4} for r={radius}, stroke={stroke}");
+                    Assert.True(halfStrokeErrPx < 0.05f, $"halfStrokeErrPx={halfStrokeErrPx:F4} for r={radius}, stroke={stroke}");
+                }
+            }
+        }
+    }
 }

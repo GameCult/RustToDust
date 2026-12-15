@@ -1461,7 +1461,7 @@ namespace RustToDust.Ymir
                 {
                     if (c.IsHuman)
                     {
-                        _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 1);
+                        _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 1, rebuildDirtyResident: false);
                         _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z, rebuildDirtyResident: false);
                         _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
                         _tileSync.EnsureTreeTileResident(_world, State.SionTrees,
@@ -1473,7 +1473,7 @@ namespace RustToDust.Ymir
                     }
                     else
                     {
-                        _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 0);
+                        _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 0, rebuildDirtyResident: false);
                         _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z, rebuildDirtyResident: false);
                         _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
                     }
@@ -1658,7 +1658,7 @@ namespace RustToDust.Ymir
             }
         }
 
-        private static int CollectBuildingFlushFocusPoints(MatchState state, Span<(float X, float Z)> dst)
+        private static int CollectTileFlushFocusPoints(MatchState state, Span<(float X, float Z)> dst)
         {
             int count = 0;
             for (int i = 0; i < state.Contenders.Count && count < dst.Length; i++)
@@ -1726,10 +1726,16 @@ namespace RustToDust.Ymir
             Span<bool> immediateBldg = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
             MarkPhysicsOccupancyTiles(State, needed, immediate, neededBldg, immediateBldg);
             Span<(float X, float Z)> focusBuf = stackalloc (float, float)[32];
-            int focusCount = CollectBuildingFlushFocusPoints(State, focusBuf);
+            int focusCount = CollectTileFlushFocusPoints(State, focusBuf);
             ReadOnlySpan<(float X, float Z)> focus = focusBuf.Slice(0, focusCount);
             _tileSync.SyncNeededTiles(_world, State.Terrain, needed, immediate, maxNewPrefetchPerTick: 1, maxImmediatePerTick: 4, focus);
-            _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: 4);
+            _tileSync.StepDirtyHeightfieldTiles(
+                _world,
+                State.Terrain,
+                _simStepTick,
+                focus,
+                maxSwapsPerTick: 1,
+                asyncWorkerEnabled: _enableBackgroundCollisionWarm);
             if (State.SionCity is not null)
             {
                 _tileSync.SyncNeededBuildingTiles(_world, State.SionCity, neededBldg, immediateBldg, maxNewPrefetchPerTick: 2, maxImmediatePerTick: 2, focus);
@@ -6514,7 +6520,7 @@ namespace RustToDust.Ymir
             if (State.SionCity is not null)
             {
                 Span<(float X, float Z)> focusBuf = stackalloc (float, float)[32];
-                int focusCount = CollectBuildingFlushFocusPoints(State, focusBuf);
+                int focusCount = CollectTileFlushFocusPoints(State, focusBuf);
                 _tileSync.StepDirtyBuildingTiles(
                     _world,
                     State.SionCity,

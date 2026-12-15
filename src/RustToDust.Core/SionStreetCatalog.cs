@@ -333,6 +333,7 @@ namespace RustToDust.Core
             return tile is not null;
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         public bool BuildTileCollisionMesh(int tx, int tz, List<Vector3> outVerts, List<int> outIndices)
         {
             outVerts.Clear();

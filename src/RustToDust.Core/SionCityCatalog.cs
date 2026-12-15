@@ -1093,6 +1093,7 @@ namespace RustToDust.Core
             b.Name.StartsWith("Mur en pierres", StringComparison.OrdinalIgnoreCase) ||
             (b.MicroZone == CgaMicroZone.Fortress && (b.BoundsMax.X - b.BoundsMin.X) > 40f);
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static bool IsBuildingInteriorFillZone(
             in CgaBuildingMeta b,
             in CgaZoneMeta zm,
@@ -2226,12 +2227,15 @@ namespace RustToDust.Core
             /// <summary>All CornerQuoinNode indices meeting UMax (supports multi-wing T-junctions without overwriting).</summary>
             public ushort[][] QuoinIndicesMax { get; }
 
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             public bool HasAnyActiveQuoinMin(int segIdx, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1) =>
                 HasAnyActiveQuoin(QuoinIndicesMin[segIdx], destruction, buildingId, cellY0, cellY1);
 
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             public bool HasAnyActiveQuoinMax(int segIdx, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1) =>
                 HasAnyActiveQuoin(QuoinIndicesMax[segIdx], destruction, buildingId, cellY0, cellY1);
 
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             private static bool HasAnyActiveQuoin(ushort[] quoins, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1)
             {
                 if (quoins.Length == 0) return false;
@@ -2251,12 +2255,15 @@ namespace RustToDust.Core
                 return false;
             }
 
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             public bool AreAllQuoinPeersDecomposedMin(int segIdx, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex) =>
                 AreAllQuoinPeersDecomposed(QuoinIndicesMin[segIdx], destruction, buildingId, selfZoneIndex, (byte)segIdx);
 
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             public bool AreAllQuoinPeersDecomposedMax(int segIdx, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex) =>
                 AreAllQuoinPeersDecomposed(QuoinIndicesMax[segIdx], destruction, buildingId, selfZoneIndex, (byte)segIdx);
 
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             private static bool AreAllQuoinPeersDecomposed(ushort[] quoins, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex, byte selfSegIndex)
             {
                 if (quoins.Length == 0) return false;
@@ -2270,6 +2277,7 @@ namespace RustToDust.Core
                 return true;
             }
 
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             public bool ShouldEmitMiterCapMin(int segIdx, ReadOnlySpan<bool> segHasDecomp, bool peerWingDecomposed = false)
             {
                 if (peerWingDecomposed)
@@ -2280,6 +2288,7 @@ namespace RustToDust.Core
                 return nb == -1 || (nb >= 0 && !segHasDecomp[nb]);
             }
 
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             public bool ShouldEmitMiterCapMax(int segIdx, ReadOnlySpan<bool> segHasDecomp, bool peerWingDecomposed = false)
             {
                 if (peerWingDecomposed)
@@ -2297,6 +2306,7 @@ namespace RustToDust.Core
         public bool TryGetFortressWallZoneData(ushort buildingId, int zoneIndex, out FortressWallZoneData data) =>
             TryGetConstructiveZoneData(buildingId, zoneIndex, out data);
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public bool TryGetConstructiveZoneData(ushort buildingId, int zoneIndex, out FortressWallZoneData data)
         {
             if (buildingId >= _buildings.Length || (uint)zoneIndex >= _buildings[buildingId].ZoneCount)
@@ -2756,6 +2766,7 @@ namespace RustToDust.Core
             return u >= uLo - uPad && u <= uHi + uPad;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void BuildTileCollisionMesh(
             int tx,
             int tz,
@@ -2818,6 +2829,7 @@ namespace RustToDust.Core
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal void AppendBuildingCollisionAndInteriorMeshes(
             ushort bId,
             Func<ushort, ulong>? getCollapsedMask,
@@ -2900,7 +2912,28 @@ namespace RustToDust.Core
             }
 
             PreparePrivateMethod(typeof(SionCityCatalog), nameof(BuildDecomposedZoneCollisionMesh), BindingFlags.Static);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(AppendBuildingCollisionAndInteriorMeshes), BindingFlags.Instance);
             PreparePrivateMethod(typeof(SionCityCatalog), nameof(AppendBuildingCollisionAndInteriorMeshesCore), BindingFlags.Instance);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(BuildTileCollisionMesh), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(BuildTileCollisionMeshCore), BindingFlags.Instance);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(IsBuildingInteriorFillZone), BindingFlags.Static);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(TryGetConstructiveZoneData), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(TryGetIntactCellCrossSection), BindingFlags.Static | BindingFlags.Public);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(TryGetBreachedMiterCapSpan), BindingFlags.Static | BindingFlags.Public);
+            PreparePrivateMethod(typeof(ConstructiveGeometryKernel), nameof(ConstructiveGeometryKernel.TryGetIntactCellCrossSection), BindingFlags.Static | BindingFlags.Public);
+            PreparePrivateMethod(typeof(ConstructiveGeometryKernel), nameof(ConstructiveGeometryKernel.TryGetIntactCellCrossSectionForUInterval), BindingFlags.Static | BindingFlags.Public);
+            PreparePrivateMethod(typeof(ConstructiveGeometryKernel), nameof(ConstructiveGeometryKernel.TryGetBreachedMiterCapSpan), BindingFlags.Static | BindingFlags.Public);
+            PreparePrivateMethod(typeof(FortressWallZoneData), nameof(FortressWallZoneData.HasAnyActiveQuoinMin), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(FortressWallZoneData), nameof(FortressWallZoneData.HasAnyActiveQuoinMax), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(FortressWallZoneData), "HasAnyActiveQuoin", BindingFlags.Static);
+            PreparePrivateMethod(typeof(FortressWallZoneData), nameof(FortressWallZoneData.AreAllQuoinPeersDecomposedMin), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(FortressWallZoneData), nameof(FortressWallZoneData.AreAllQuoinPeersDecomposedMax), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(FortressWallZoneData), "AreAllQuoinPeersDecomposed", BindingFlags.Static);
+            PreparePrivateMethod(typeof(FortressWallZoneData), nameof(FortressWallZoneData.ShouldEmitMiterCapMin), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(FortressWallZoneData), nameof(FortressWallZoneData.ShouldEmitMiterCapMax), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(SionCityDestructionState), nameof(SionCityDestructionState.CollectBuildingIdsInXzBounds), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(SionStreetCatalog), nameof(SionStreetCatalog.BuildTileCollisionMesh), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "PointToTriClosestXZ", BindingFlags.Static);
             PreparePrivateMethod(typeof(SionCityCatalog), nameof(BuildDecomposedFloorSlabCollisionMesh), BindingFlags.Static);
             PreparePrivateMethod(typeof(SionCityCatalog), nameof(EmitCollisionBox), BindingFlags.Static);
             PreparePrivateMethod(typeof(SionCityCatalog), nameof(EmitCollisionPrismCcw), BindingFlags.Static);
@@ -3108,6 +3141,7 @@ namespace RustToDust.Core
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void BuildTileCollisionMeshCore(
             int tx,
             int tz,
@@ -3480,6 +3514,7 @@ namespace RustToDust.Core
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static int TryGetIntactCellCrossSection(
             in WallBaySegment seg,
             short cu,
@@ -3489,6 +3524,7 @@ namespace RustToDust.Core
             bool quoinMaxActive = false) =>
             ConstructiveGeometryKernel.TryGetIntactCellCrossSection(in seg, cu, cw, outPolyUD, quoinMinActive, quoinMaxActive);
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static bool TryGetBreachedMiterCapSpan(
             in WallBaySegment seg,
             bool isMaxEnd,

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace RustToDust.Core
@@ -51,6 +52,9 @@ namespace RustToDust.Core
         private readonly bool[] _bldgDeferPlinthToWalls;
         private readonly ulong[] _collapsedMasks;
         private readonly bool[] _bldgHasDecomposed;
+        private readonly int[] _bldgRenderVersions;
+        private readonly List<ushort> _decomposedBuildingIds = new(16);
+        private readonly bool[] _decomposedBuildingListed;
         private readonly RcgaTileGeometry?[] _tileCacheFast = new RcgaTileGeometry?[SionCityCatalog.TileCount];
 
         public SionCityDestructionState(SionCityCatalog catalog, TerrainField? terrain = null)
@@ -80,6 +84,8 @@ namespace RustToDust.Core
             _bldgDeferPlinthToWalls = new bool[bCount];
             _collapsedMasks = new ulong[bCount];
             _bldgHasDecomposed = new bool[bCount];
+            _bldgRenderVersions = new int[bCount];
+            _decomposedBuildingListed = new bool[bCount];
 
             for (int i = 0; i < bCount; i++)
             {
@@ -143,9 +149,15 @@ namespace RustToDust.Core
         public int[] TileDamageVersions => _tileDamageVersions;
         public int ColVersion { get; private set; } = 1;
         public int RenderVersion { get; private set; }
+        public int GetBuildingRenderVersion(ushort buildingId) =>
+            buildingId < _bldgRenderVersions.Length ? _bldgRenderVersions[buildingId] : 0;
+        public IReadOnlyList<ushort> DecomposedBuildingIds => _decomposedBuildingIds;
+        public IReadOnlyList<WallCellKey> GetDecomposedCellsForBuilding(ushort buildingId) =>
+            _cellsByBuilding.TryGetValue(buildingId, out var list) ? list : Array.Empty<WallCellKey>();
         public IReadOnlyList<OccupancyDirtyRect> OccupancyDirtyRects => _occupancyDirtyRects;
         public int OccupancyDirtySeq => _occupancyDirtyRects.Count;
         public int OccupancyResetSeq { get; private set; }
+        public int RepairEpoch { get; private set; }
 
         private void PushOccupancyDirtyRect(in CgaBuildingMeta b, int dedupeStartIndex = int.MaxValue)
         {
@@ -247,6 +259,15 @@ namespace RustToDust.Core
                 }
             }
             return changed;
+        }
+
+        private void MarkBuildingDecomposedListed(ushort bId)
+        {
+            if (bId < _decomposedBuildingListed.Length && !_decomposedBuildingListed[bId])
+            {
+                _decomposedBuildingListed[bId] = true;
+                _decomposedBuildingIds.Add(bId);
+            }
         }
 
         public bool HasBuildingDecomposedCells(ushort buildingId) =>
@@ -656,6 +677,7 @@ namespace RustToDust.Core
                                 cellBreachChanged = true;
                                 _tileHasDecomposedCells[tileIdx] = true;
                                 _bldgHasDecomposed[bId] = true;
+                                MarkBuildingDecomposedListed(bId);
                                 if (bCellsCache is null && !_cellsByBuilding.TryGetValue(bId, out bCellsCache))
                                 {
                                     bCellsCache = new List<WallCellKey>(8);
@@ -1121,6 +1143,7 @@ namespace RustToDust.Core
                         }
                         if (maskChanged || cellBreachChanged)
                         {
+                            _bldgRenderVersions[bId]++;
                             RenderVersion++;
                             changedBuildings++;
 
@@ -1330,6 +1353,7 @@ namespace RustToDust.Core
                 PushOccupancyDirtyRect(in b);
             }
             _tileDamageVersions[tileIdx]++;
+            _bldgRenderVersions[buildingId]++;
             RenderVersion++;
             return true;
         }
@@ -1352,6 +1376,7 @@ namespace RustToDust.Core
             {
                 _decomposedCells[key] = new WallCellState(key, missingLo, hi);
                 _bldgHasDecomposed[key.BuildingId] = true;
+                MarkBuildingDecomposedListed(key.BuildingId);
                 if (!_cellsByBuilding.TryGetValue(key.BuildingId, out var list))
                 {
                     list = new List<WallCellKey>(8);
@@ -1376,6 +1401,7 @@ namespace RustToDust.Core
             {
                 PushOccupancyDirtyRect(in b);
             }
+            _bldgRenderVersions[key.BuildingId]++;
             RenderVersion++;
             return true;
         }
@@ -1486,6 +1512,7 @@ namespace RustToDust.Core
                 if (kv.Value.DamagedMask != 0UL || kv.Value.CollapsedMask != 0UL || HasAnyZoneDamage(kv.Key))
                 {
                     _tileDamageVersions[tileIdx]++;
+                    _bldgRenderVersions[kv.Key]++;
                     anyChanged = true;
                 }
             }
@@ -1498,14 +1525,17 @@ namespace RustToDust.Core
                 ColVersion++;
                 _tileRenderVersions[tileIdx]++;
                 _tileDamageVersions[tileIdx]++;
+                _bldgRenderVersions[bid]++;
                 anyChanged = true;
             }
 
             _buildings.Clear();
             _decomposedCells.Clear();
             _cellsByBuilding.Clear();
+            _decomposedBuildingIds.Clear();
             Array.Clear(_collapsedMasks);
             Array.Clear(_bldgHasDecomposed);
+            Array.Clear(_decomposedBuildingListed);
             Array.Clear(_tileHasCollapsed);
             Array.Clear(_tileHasDecomposedCells);
             if (_occupancyDirtyRects.Count > 0)
@@ -1517,6 +1547,7 @@ namespace RustToDust.Core
             {
                 RenderVersion++;
             }
+            RepairEpoch++;
         }
 
         public bool HasCollapsedBuildingsInTile(int tx, int tz) =>
@@ -2854,6 +2885,7 @@ namespace RustToDust.Core
             return count;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void CollectBuildingIdsInXzBounds(
             float minX, float minZ, float maxX, float maxZ,
             List<ushort> outBuildingIds)

@@ -1656,6 +1656,10 @@ public partial class Main : Node3D
         _hud.SetNetworkError(null);
         _menuBackdropAtmoApplied = false;
         EnsureMenuSionBackdrop();
+        if (_menuSionData is not null)
+        {
+            _ = RustToDust.Core.Navigation.StaticOccupancy.PrewarmSionPristineAsync(_menuSionData);
+        }
         _mainMenu.SetDefaults(_callsign, _directoryUrl, _mapKind, DefaultNetPort, _squadSize);
         _mainMenu.SetCosmetics(_gameSettings.Cosmetics);
         _mainMenu.SetHostPanelOpen(false);

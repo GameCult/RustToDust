@@ -2379,6 +2379,30 @@ public partial class Smoke : Node
         GD.Print($"SMOKE INFO: Cut 16c Targeting Hud.Sync x16 managed allocs={gcDelta} B, rect={tpRect}, leadPips={_main.Hud.LastLeadPipCount}, drawCalls={_main.Hud.HbCanvas!.LastDrawCallCount}");
         Check(gcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 with TargetPanel+LeadPip, got {gcDelta} B");
 
+        // cut-37h3: analytic DrawArcStrokeDynamic sweep executes 0 AllocateDynamic and 0 rd.TextureUpdate uploads
+        var hb = _main.Hud.HbCanvas!;
+        if (!isHeadless)
+        {
+            RenderingServer.ForceSync();
+        }
+        uint dynCursorBefore = hb.DynamicAtlasCursor;
+        int texUpdatesBefore = hb.AtlasTextureUpdateCount;
+        for (int sweepStep = 1; sweepStep <= 16; sweepStep++)
+        {
+            float endAngle = -MathF.PI * 0.5f + MathF.PI * 2f * (sweepStep / 16f);
+            hb.BeginFrame();
+            hb.DrawArcStrokeDynamic(320f, 240f, 28f, 2.4f, -MathF.PI * 0.5f, endAngle, new Color(0.95f, 0.72f, 0.22f, 1.0f));
+            hb.EndFrameAndSubmit();
+            if (!isHeadless)
+            {
+                RenderingServer.ForceSync();
+            }
+        }
+        Check(hb.DynamicAtlasCursor == dynCursorBefore,
+            $"Expected 0 AllocateDynamic writes during DrawArcStrokeDynamic lock sweep ({dynCursorBefore} -> {hb.DynamicAtlasCursor})");
+        Check(hb.AtlasTextureUpdateCount == texUpdatesBefore,
+            $"Expected 0 rd.TextureUpdate uploads during DrawArcStrokeDynamic lock sweep ({texUpdatesBefore} -> {hb.AtlasTextureUpdateCount})");
+
         if (!isHeadless)
         {
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -7119,14 +7143,45 @@ public partial class Smoke : Node
                     $"Expected bit-identical MissingMask after reload for cell {kv.Key}");
             }
 
+            // cut-37h3: verify incremental FortressBreachRenderer across transient step -> crater -> zone collapse -> RepairArenaScars()
+            int staticAfterBreach = _main.FortressBreach.StaticStoneCount;
+            int mortarFacesAfterBreach = _main.FortressBreach.TrimmedMortarFaceCount;
+            Check(staticAfterBreach > 0 && mortarFacesAfterBreach > 0,
+                $"Expected non-zero static stones ({staticAfterBreach}) and mortar faces ({mortarFacesAfterBreach})");
+
+            _main.FortressBreach.Sync(sionState, 0.016f);
+            Check(_main.FortressBreach.StaticStoneCount == staticAfterBreach,
+                $"Expected static stone count preserved across transient step ({staticAfterBreach} -> {_main.FortressBreach.StaticStoneCount})");
+
+            sionState.ApplyTerrainStamp(new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Crater,
+                X = hitPt.X,
+                Z = hitPt.Z,
+                Radius = 4.0f,
+                Depth = 0.8f
+            }, recordInLedger: true);
+            _main.FortressBreach.Sync(sionState, 0f);
+            Check(_main.FortressBreach.StaticStoneCount == staticAfterBreach,
+                $"Expected static stone count preserved after local talus crater refresh ({staticAfterBreach} -> {_main.FortressBreach.StaticStoneCount})");
+
+            sionCity.ApplyFractureState(451, 1UL << 11, 1UL << 11);
+            _main.FortressBreach.Sync(sionState, 0f);
+            Check(_main.FortressBreach.StaticStoneCount == 0 &&
+                  _main.FortressBreach.EmittedMortarRecords.Count == 0 &&
+                  _main.FortressBreach.TrimmedMortarFaceCount == 0,
+                $"Expected zone 11 collapse to clear Valere static stones/mortar (stones={_main.FortressBreach.StaticStoneCount}, mortarRecs={_main.FortressBreach.EmittedMortarRecords.Count}, faces={_main.FortressBreach.TrimmedMortarFaceCount})");
+
             // RepairArenaScars restores intact wall & frees breach renderers cleanly
             inner.RepairArenaScars();
             _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
             _main.FortressBreach.Sync(sionState, 0f);
             Check(sionCity.ActiveDecomposedCellCount == 0,
                 $"Expected RepairArenaScars() to clear decomposed cells, remaining={sionCity.ActiveDecomposedCellCount}");
-            Check(!_main.FortressBreach.Visible && _main.FortressBreach.TotalVisibleMultiMeshInstances == 0,
-                $"Expected FortressBreachRenderer hidden with 0 visible instances after RepairArenaScars() (visible={_main.FortressBreach.Visible}, instances={_main.FortressBreach.TotalVisibleMultiMeshInstances})");
+            Check(!_main.FortressBreach.Visible &&
+                  _main.FortressBreach.TotalVisibleMultiMeshInstances == 0 &&
+                  _main.FortressBreach.TrimmedMortarFaceCount == 0,
+                $"Expected FortressBreachRenderer hidden with 0 visible instances and 0 mortar faces after RepairArenaScars() (visible={_main.FortressBreach.Visible}, instances={_main.FortressBreach.TotalVisibleMultiMeshInstances}, faces={_main.FortressBreach.TrimmedMortarFaceCount})");
                 if (foundGap)
                 {
                     Check(!inner.HasLineOfSight(outRay.X, outRay.Y, outRay.Z, inRay.X, inRay.Y, inRay.Z),

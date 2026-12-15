@@ -65,7 +65,42 @@ public struct HbGpuQuadInstance
 
     public const uint FlagStemDarken = 1u;
     public const uint FlagSolidRect = 2u;
+    public const uint FlagAnalyticArc = 4u;
     public const uint Unclipped = 0xFFFFFFFFu;
+
+    /// <summary>
+    /// Packs analytic circular-arc SDF parameters into 32 bits for <see cref="AtlasTexelOffset"/>:
+    /// bits [0..11] halfSpanRad in [0, PI], bits [12..21] radiusPx/rOuterPx in [0, 1],
+    /// bits [22..31] (strokePx*0.5)/rOuterPx in [0, 1].
+    /// </summary>
+    public static uint PackAnalyticArcParams(float halfSpanRad, float radiusPx, float strokePx, out float rOuterPx)
+    {
+        float halfSpan = Math.Clamp(halfSpanRad, 0f, MathF.PI);
+        float safeRadius = MathF.Max(0f, radiusPx);
+        float halfStroke = MathF.Max(0f, strokePx * 0.5f);
+        rOuterPx = MathF.Max(1f, safeRadius + halfStroke + 1.5f);
+        float rRatio = Math.Clamp(safeRadius / rOuterPx, 0f, 1f);
+        float halfStrokeRatio = Math.Clamp(halfStroke / rOuterPx, 0f, 1f);
+
+        uint qHalfSpan = (uint)Math.Clamp((int)MathF.Round(halfSpan / MathF.PI * 4095f), 0, 4095);
+        uint qRRatio = (uint)Math.Clamp((int)MathF.Round(rRatio * 1023f), 0, 1023);
+        uint qHalfStroke = (uint)Math.Clamp((int)MathF.Round(halfStrokeRatio * 1023f), 0, 1023);
+        return qHalfSpan | (qRRatio << 12) | (qHalfStroke << 22);
+    }
+
+    public static void UnpackAnalyticArcParams(
+        uint packed,
+        float rOuterPx,
+        out float halfSpanRad,
+        out float radiusPx,
+        out float strokePx)
+    {
+        halfSpanRad = (packed & 0xFFFu) * (MathF.PI / 4095f);
+        float rRatio = ((packed >> 12) & 0x3FFu) / 1023f;
+        float halfStrokeRatio = ((packed >> 22) & 0x3FFu) / 1023f;
+        radiusPx = rRatio * rOuterPx;
+        strokePx = halfStrokeRatio * rOuterPx * 2f;
+    }
 }
 
 [Flags]

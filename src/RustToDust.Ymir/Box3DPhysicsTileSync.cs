@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Numerics;
@@ -39,6 +40,7 @@ namespace RustToDust.Ymir
         public const int MaxTiles = 256;
         public const int RayTileGraceTicks = 600;
         public const int DirtyBuildingSwapLagTicks = 4;
+        public const int DirtyHeightfieldSwapLagTicks = 4;
 
         private sealed class PendingDirtyBuildingEntry
         {
@@ -49,6 +51,21 @@ namespace RustToDust.Ymir
             public Task<Box3DCompiledMesh?>? CompileTask;
             public CancellationTokenSource? Cts;
             public bool IsEmptyMesh;
+        }
+
+        private sealed class PendingDirtyHeightfieldEntry
+        {
+            public int SnapshotVer;
+            public int TargetApplyTick;
+            public int Side;
+            public float OriginX;
+            public float OriginZ;
+            public float CellSize;
+            public float MinY;
+            public float MaxY;
+            public float[]? Heights;
+            public Task<Box3DCompiledHeightField?>? CompileTask;
+            public CancellationTokenSource? Cts;
         }
 
         private readonly object _warmLock = new();
@@ -110,6 +127,7 @@ namespace RustToDust.Ymir
         private readonly List<Vector3> _scratchFloodlightVerts = new(96);
         private readonly List<int> _scratchFloodlightIndices = new(144);
         private readonly PendingDirtyBuildingEntry?[] _pendingDirtyBuildings = new PendingDirtyBuildingEntry?[MaxTiles];
+        private readonly PendingDirtyHeightfieldEntry?[] _pendingDirtyHeightfields = new PendingDirtyHeightfieldEntry?[MaxTiles];
         private int _remainingColdRayBuildingTilesThisStep = int.MaxValue;
         private int _remainingDirtyBuildingSwapsThisStep = 1;
 
@@ -118,6 +136,7 @@ namespace RustToDust.Ymir
             _remainingColdRayBuildingTilesThisStep = Math.Max(0, maxColdRayBuildingTilesPerTick);
             _remainingDirtyBuildingSwapsThisStep = Math.Max(0, maxDirtyBuildingSwapsPerTick);
             LastStepDirtyBuildingSwaps = 0;
+            LastStepDirtyHeightfieldSwaps = 0;
         }
 
         public bool IsBuildingTileActivated(int idx) =>
@@ -160,6 +179,8 @@ namespace RustToDust.Ymir
         public int DirtyTileRebuildCount { get; private set; }
         public int LastStepDirtyBuildingSwaps { get; private set; }
         public int PendingDirtyBuildingAsyncHits { get; private set; }
+        public int LastStepDirtyHeightfieldSwaps { get; private set; }
+        public int PendingDirtyHeightfieldAsyncHits { get; private set; }
 
         /// <summary>
         /// Fires a bounded background off-thread BVH pre-compilation of intact Sion building and street
@@ -659,6 +680,7 @@ namespace RustToDust.Ymir
         public void ClearPredecodedCache()
         {
             ClearAllPendingDirtyBuildings();
+            ClearAllPendingDirtyHeightfields();
             lock (_warmLock)
             {
                 CancelBackgroundWarmLocked();
@@ -776,6 +798,7 @@ namespace RustToDust.Ymir
                 }
             }
             ClearAllPendingDirtyBuildings();
+            ClearAllPendingDirtyHeightfields();
         }
 
         public bool TryGetResidentHandle(int tx, int tz, int tileGridCount, out Box3DSoaBodyHandle handle)
@@ -895,8 +918,11 @@ namespace RustToDust.Ymir
             DirtyTileRebuildCount = 0;
             LastStepDirtyBuildingSwaps = 0;
             PendingDirtyBuildingAsyncHits = 0;
+            LastStepDirtyHeightfieldSwaps = 0;
+            PendingDirtyHeightfieldAsyncHits = 0;
             _remainingDirtyBuildingSwapsThisStep = 1;
             ClearAllPendingDirtyBuildings();
+            ClearAllPendingDirtyHeightfields();
             _lastEvictionStepCount = ulong.MaxValue;
             Array.Clear(_residentHandles);
             Array.Clear(_residentFlags);
@@ -956,10 +982,15 @@ namespace RustToDust.Ymir
             int curVer = terrain.StructuralTileVersions[tx, tz];
             if (_residentFlags[idx] && _syncedStructuralVersions[idx] == curVer)
             {
+                if (_pendingDirtyHeightfields[idx] is not null)
+                {
+                    ClearPendingDirtyHeightfield(idx);
+                }
                 return false;
             }
             if (_residentFlags[idx])
             {
+                ClearPendingDirtyHeightfield(idx);
                 int samplesPerTile = (terrain.HeightmapRes - 1) / grid;
                 int side = samplesPerTile + 1;
                 int sampleCount = side * side;
@@ -1061,7 +1092,13 @@ namespace RustToDust.Ymir
             return true;
         }
 
-        public void EnsureTileRegion(Box3DSoaWorld world, TerrainField terrain, float worldX, float worldZ, int halfTileRadius)
+        public void EnsureTileRegion(
+            Box3DSoaWorld world,
+            TerrainField terrain,
+            float worldX,
+            float worldZ,
+            int halfTileRadius,
+            bool rebuildDirtyResident = true)
         {
             if (!terrain.IsHeightmapMode)
             {
@@ -1080,6 +1117,12 @@ namespace RustToDust.Ymir
             {
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
+                    int idx = tz * grid + tx;
+                    if (!rebuildDirtyResident && _residentFlags[idx])
+                    {
+                        _heightfieldLastUsedTick[idx] = _heightfieldSyncTick;
+                        continue;
+                    }
                     EnsureTileResident(world, terrain, tx, tz);
                 }
             }
@@ -3126,6 +3169,7 @@ namespace RustToDust.Ymir
                     }
                     else if (_residentFlags[idx])
                     {
+                        ClearPendingDirtyHeightfield(idx);
                         world.RemoveBody(_residentHandles[idx]);
                         _residentHandles[idx] = default;
                         _residentFlags[idx] = false;
@@ -3392,6 +3436,332 @@ namespace RustToDust.Ymir
             return rebuilt;
         }
 
+        public int StepDirtyHeightfieldTiles(
+            Box3DSoaWorld world,
+            TerrainField terrain,
+            int simTick,
+            ReadOnlySpan<(float X, float Z)> focusPoints = default,
+            int maxSwapsPerTick = 1,
+            bool asyncWorkerEnabled = true)
+        {
+            LastStepDirtyHeightfieldSwaps = 0;
+            if (!terrain.IsHeightmapMode)
+            {
+                return 0;
+            }
+
+            int grid = terrain.TileGridCount;
+            int tileCount = grid * grid;
+            Span<int> readyIndices = stackalloc int[MaxTiles];
+            Span<float> readyDistSq = stackalloc float[MaxTiles];
+            int readyCount = 0;
+
+            for (int idx = 0; idx < tileCount; idx++)
+            {
+                int tx = idx % grid;
+                int tz = idx / grid;
+                int curVer = terrain.StructuralTileVersions[tx, tz];
+                if (!_residentFlags[idx])
+                {
+                    if (_pendingDirtyHeightfields[idx] is not null)
+                    {
+                        ClearPendingDirtyHeightfield(idx);
+                    }
+                    continue;
+                }
+
+                if (_syncedStructuralVersions[idx] == curVer)
+                {
+                    if (_pendingDirtyHeightfields[idx] is not null)
+                    {
+                        ClearPendingDirtyHeightfield(idx);
+                    }
+                    continue;
+                }
+
+                var pending = _pendingDirtyHeightfields[idx];
+                if (pending is not null && pending.SnapshotVer != curVer)
+                {
+                    ClearPendingDirtyHeightfield(idx);
+                    pending = null;
+                }
+                if (pending is null)
+                {
+                    pending = SchedulePendingDirtyHeightfield(terrain, tx, tz, idx, curVer, simTick + DirtyHeightfieldSwapLagTicks, asyncWorkerEnabled);
+                }
+
+                if (pending.TargetApplyTick <= simTick)
+                {
+                    readyIndices[readyCount] = idx;
+                    readyDistSq[readyCount] = focusPoints.IsEmpty
+                        ? 0f
+                        : ComputeTileFocusDistSq(grid, terrain.MapTileSize, terrain.MapHalfExtent, tx, tz, focusPoints);
+                    readyCount++;
+                }
+            }
+
+            int budget = Math.Max(0, maxSwapsPerTick);
+            int swapped = 0;
+            while (swapped < budget && readyCount > 0)
+            {
+                int bestSlot = 0;
+                float bestD2 = readyDistSq[0];
+                int bestIdx = readyIndices[0];
+                for (int i = 1; i < readyCount; i++)
+                {
+                    float d2 = readyDistSq[i];
+                    int idx = readyIndices[i];
+                    if (d2 < bestD2 || (d2 == bestD2 && idx < bestIdx))
+                    {
+                        bestSlot = i;
+                        bestD2 = d2;
+                        bestIdx = idx;
+                    }
+                }
+                if (!focusPoints.IsEmpty && !float.IsFinite(bestD2))
+                {
+                    break;
+                }
+
+                int last = readyCount - 1;
+                readyIndices[bestSlot] = readyIndices[last];
+                readyDistSq[bestSlot] = readyDistSq[last];
+                readyCount = last;
+
+                var entry = Interlocked.Exchange(ref _pendingDirtyHeightfields[bestIdx], null);
+                if (entry is null)
+                {
+                    continue;
+                }
+
+                Box3DCompiledHeightField? compiled = null;
+                bool usedAsync = false;
+                try
+                {
+                    if (entry.CompileTask is { } compileTask)
+                    {
+                        usedAsync = compileTask.IsCompleted;
+                        compiled = compileTask.GetAwaiter().GetResult();
+                    }
+                    else if (entry.Heights is { } syncHeights)
+                    {
+                        try
+                        {
+                            int count = entry.Side * entry.Side;
+                            compiled = Box3DSoaWorld.CompileHeightField(
+                                syncHeights.AsSpan(0, count),
+                                entry.Side,
+                                entry.Side,
+                                (entry.CellSize, 1.0f, entry.CellSize),
+                                entry.MinY - 2f,
+                                entry.MaxY + 2f);
+                        }
+                        finally
+                        {
+                            ArrayPool<float>.Shared.Return(syncHeights);
+                            entry.Heights = null;
+                        }
+                    }
+
+                    if (compiled is null)
+                    {
+                        int tx = bestIdx % grid;
+                        int tz = bestIdx / grid;
+                        EnsureTileResident(world, terrain, tx, tz);
+                    }
+                    else
+                    {
+                        using (compiled)
+                        {
+                            _residentHandles[bestIdx] = world.SwapStaticHeightField(
+                                _residentHandles[bestIdx],
+                                (entry.OriginX, 0f, entry.OriginZ),
+                                compiled,
+                                friction: 0.15f,
+                                restitution: 0.0f);
+                        }
+                        _syncedStructuralVersions[bestIdx] = entry.SnapshotVer;
+                        DirtyTileRebuildCount++;
+                    }
+                }
+                finally
+                {
+                    entry.Cts?.Dispose();
+                }
+
+                if (usedAsync)
+                {
+                    PendingDirtyHeightfieldAsyncHits++;
+                }
+                LastStepDirtyHeightfieldSwaps++;
+                swapped++;
+
+                int bTx = bestIdx % grid;
+                int bTz = bestIdx / grid;
+                int latestVer = terrain.StructuralTileVersions[bTx, bTz];
+                if (latestVer != _syncedStructuralVersions[bestIdx])
+                {
+                    SchedulePendingDirtyHeightfield(terrain, bTx, bTz, bestIdx, latestVer, simTick + DirtyHeightfieldSwapLagTicks, asyncWorkerEnabled);
+                }
+            }
+
+            return swapped;
+        }
+
+        private PendingDirtyHeightfieldEntry SchedulePendingDirtyHeightfield(
+            TerrainField terrain,
+            int tx,
+            int tz,
+            int idx,
+            int snapshotVer,
+            int targetApplyTick,
+            bool asyncWorkerEnabled)
+        {
+            int grid = terrain.TileGridCount;
+            int samplesPerTile = (terrain.HeightmapRes - 1) / grid;
+            int side = samplesPerTile + 1;
+            int sampleCount = side * side;
+            float[] heights = ArrayPool<float>.Shared.Rent(sampleCount);
+            terrain.ExtractTilePhysicsHeights(tx, tz, heights.AsSpan(0, sampleCount), out float minY, out float maxY);
+
+            float originX = -terrain.MapHalfExtent + tx * terrain.MapTileSize;
+            float originZ = -terrain.MapHalfExtent + tz * terrain.MapTileSize;
+            float cellSize = terrain.HeightmapCellSize;
+
+            var entry = new PendingDirtyHeightfieldEntry
+            {
+                SnapshotVer = snapshotVer,
+                TargetApplyTick = targetApplyTick,
+                Side = side,
+                OriginX = originX,
+                OriginZ = originZ,
+                CellSize = cellSize,
+                MinY = minY,
+                MaxY = maxY
+            };
+
+            if (asyncWorkerEnabled && Volatile.Read(ref _disposed) == 0)
+            {
+                var cts = new CancellationTokenSource();
+                entry.Cts = cts;
+                entry.CompileTask = Task.Run(() =>
+                {
+                    try
+                    {
+                        if (cts.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+                        {
+                            return (Box3DCompiledHeightField?)null;
+                        }
+                        return Box3DSoaWorld.CompileHeightField(
+                            heights.AsSpan(0, sampleCount),
+                            side,
+                            side,
+                            (cellSize, 1.0f, cellSize),
+                            minY - 2f,
+                            maxY + 2f);
+                    }
+                    finally
+                    {
+                        ArrayPool<float>.Shared.Return(heights);
+                    }
+                });
+            }
+            else
+            {
+                entry.Heights = heights;
+            }
+
+            _pendingDirtyHeightfields[idx] = entry;
+            return entry;
+        }
+
+        private static float ComputeTileFocusDistSq(
+            int grid,
+            float tileSize,
+            float half,
+            int tx,
+            int tz,
+            ReadOnlySpan<(float X, float Z)> focusPoints)
+        {
+            float tileMinX = -half + tx * tileSize;
+            float tileMaxX = tileMinX + tileSize;
+            float tileMinZ = -half + tz * tileSize;
+            float tileMaxZ = tileMinZ + tileSize;
+            float bestD2 = float.PositiveInfinity;
+            for (int fi = 0; fi < focusPoints.Length; fi++)
+            {
+                var fp = focusPoints[fi];
+                float dx = fp.X < tileMinX ? (tileMinX - fp.X) : (fp.X > tileMaxX ? (fp.X - tileMaxX) : 0f);
+                float dz = fp.Z < tileMinZ ? (tileMinZ - fp.Z) : (fp.Z > tileMaxZ ? (fp.Z - tileMaxZ) : 0f);
+                float d2 = dx * dx + dz * dz;
+                if (d2 < bestD2)
+                {
+                    bestD2 = d2;
+                }
+            }
+            return bestD2;
+        }
+
+        private void ClearPendingDirtyHeightfield(int idx)
+        {
+            var entry = Interlocked.Exchange(ref _pendingDirtyHeightfields[idx], null);
+            if (entry is null)
+            {
+                return;
+            }
+            try
+            {
+                entry.Cts?.Cancel();
+            }
+            catch
+            {
+            }
+            if (entry.CompileTask is { } task)
+            {
+                try
+                {
+                    if (!task.IsCompleted)
+                    {
+                        task.Wait(1000);
+                    }
+                    if (task.IsCompletedSuccessfully)
+                    {
+                        task.Result?.Dispose();
+                    }
+                    else if (!task.IsCompleted)
+                    {
+                        _ = task.ContinueWith(static t =>
+                        {
+                            if (t.IsCompletedSuccessfully)
+                            {
+                                t.Result?.Dispose();
+                            }
+                        }, TaskScheduler.Default);
+                    }
+                }
+                catch
+                {
+                }
+            }
+            if (entry.Heights is { } syncHeights)
+            {
+                ArrayPool<float>.Shared.Return(syncHeights);
+                entry.Heights = null;
+            }
+            entry.Cts?.Dispose();
+        }
+
+        private void ClearAllPendingDirtyHeightfields()
+        {
+            for (int i = 0; i < _pendingDirtyHeightfields.Length; i++)
+            {
+                if (_pendingDirtyHeightfields[i] is not null)
+                {
+                    ClearPendingDirtyHeightfield(i);
+                }
+            }
+        }
+
         public bool SyncWindow(
             Box3DSoaWorld world,
             TerrainField terrain,
@@ -3420,6 +3790,7 @@ namespace RustToDust.Ymir
                     int idx = tz * grid + tx;
                     if (_residentFlags[idx] && (tx < minTx || tx > maxTx || tz < minTz || tz > maxTz))
                     {
+                        ClearPendingDirtyHeightfield(idx);
                         world.RemoveBody(_residentHandles[idx]);
                         _residentHandles[idx] = default;
                         _residentFlags[idx] = false;
@@ -3595,6 +3966,7 @@ namespace RustToDust.Ymir
 
                 if (bestKind == 0)
                 {
+                    ClearPendingDirtyHeightfield(bestIdx);
                     world.RemoveBody(_residentHandles[bestIdx]);
                     _residentHandles[bestIdx] = default;
                     _residentFlags[bestIdx] = false;
