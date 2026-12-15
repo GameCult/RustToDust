@@ -397,6 +397,20 @@ namespace RustToDust.Net
         public int MaxHumans => _maxHumans;
         public int ConnectedHumanCount => _peersByEndpoint.Count + (_hostContenderId.HasValue ? 1 : 0);
         internal int RemotePeerCount => _peersByEndpoint.Count;
+
+        internal bool PollIncomingAndHasInputSeq(long nowUtcMs, int contenderId, uint minInputSeq)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            PollIncoming(nowUtcMs);
+            foreach (var peer in _peersByEndpoint.Values)
+            {
+                if (peer.Active && peer.AssignedContenderId == contenderId)
+                {
+                    return peer.LastAcceptedInputSeq >= minInputSeq;
+                }
+            }
+            return false;
+        }
         public bool AllowAllCosmetics => _allowAllCosmetics;
         public int TrustedIssuerKeyCount => _trustedIssuerPublicKeys.Count;
         public CosmeticLoadout HostApprovedCosmetics => _hostApprovedCosmetics;

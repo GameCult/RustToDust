@@ -294,6 +294,7 @@ namespace RustToDust.Net
         public bool HasEverJoined => _everJoined;
         private bool IsConnectionLive => _conn is { IsConnected: true };
         public uint LastSnapshotSeq => _lastSnapshotSeq;
+        internal uint LastSubmittedInputSeq => _nextInputSeq - 1;
         public int UnackedInputCount => _unackedInputs.Count;
         public Vector3 CurrentPredictionError => _predErrorPos;
         public float? PredictedWalkerSimTime => _predWalker is { Initialized: true } ? _predWalker.SimTime : null;
