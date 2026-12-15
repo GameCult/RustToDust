@@ -616,7 +616,7 @@ namespace RustToDust.Tests
 
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 707, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-            using var client = new RemoteArenaSession(serverEp, "Client01");
+            using var client = new RemoteArenaSession(serverEp, host.LocalPeerId, "Client01");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var deadline = DateTimeOffset.UtcNow.AddSeconds(3);
             while (DateTimeOffset.UtcNow < deadline && !client.IsJoined)
@@ -832,7 +832,7 @@ namespace RustToDust.Tests
         {
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-            using var client = new RemoteArenaSession(serverEp, "PvsObserver");
+            using var client = new RemoteArenaSession(serverEp, host.LocalPeerId, "PvsObserver");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var deadline = DateTimeOffset.UtcNow.AddSeconds(3);

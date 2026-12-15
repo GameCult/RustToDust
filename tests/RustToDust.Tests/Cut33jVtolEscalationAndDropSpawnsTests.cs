@@ -354,7 +354,7 @@ namespace RustToDust.Tests
             }
 
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-            using var clientA = new RemoteArenaSession(ep, "VtolObserver");
+            using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "VtolObserver");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(WaitForJoin(host, nowMs, out nowMs, clientA), "ClientA failed to join.");
@@ -428,7 +428,7 @@ namespace RustToDust.Tests
                 $"Expected valid TargetHoverAltY on client, got {clientCondor.TargetHoverAltY:F2}");
 
             // Late-joiner receives InitialMatchStateDto with Condor chassis/weapons/airborne pose intact.
-            using var lateJoiner = new RemoteArenaSession(ep, "VtolLateJoiner");
+            using var lateJoiner = new RemoteArenaSession(ep, host.LocalPeerId, "VtolLateJoiner");
             Assert.True(WaitForJoin(host, nowMs, out nowMs, clientA, lateJoiner), "Late-joiner failed to join.");
             var lateCondor = lateJoiner.ViewState.Spectators.Spectators[slot];
             Assert.Equal(serverCondor.Id, lateCondor.Id);

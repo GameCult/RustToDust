@@ -1,11 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Numerics;
 using System.Threading;
-using GameCult.Mesh;
-using GameCult.Networking;
+using GameCult.Networking.Quic;
 using RustToDust.Core;
 using RustToDust.Net;
 using RustToDust.Ymir;
@@ -82,37 +82,27 @@ namespace RustToDust.Tests
             byte[] p1 = SnapshotCodec.EncodeCorePvs(
                 1, 42, 84, 1.4f, 10, 100, 450f, MatchPhase.Active, null, 2, 0xFFF,
                 local, new Vector3(0.1f, 0.2f, 0.05f), contenders, walkers, specs);
-            byte[] w1 = SnapshotCodec.WrapLatest(p1, 1, 1);
 
             byte[] p2 = SnapshotCodec.EncodeSpectatorOrbitHalf(1, 42, 0, Enumerable.Range(0, 28).Select(i => specs[i % specs.Count]).ToList());
-            byte[] w2 = SnapshotCodec.WrapLatest(p2, 1, 2);
 
             var radarList = Enumerable.Range(0, 32).Select(i => new NetRadarContact { EntityId = (byte)i, Visible = true, LastSeenX = i * 5f, LastSeenZ = -i * 5f }).ToList();
             byte[] p3 = SnapshotCodec.EncodeRadarContacts(1, 42, radarList.Take(11).ToList(), radarList);
-            byte[] w3 = SnapshotCodec.WrapLatest(p3, 1, 3);
 
             byte[] pIn = SnapshotCodec.EncodeClientInput(new ClientInputPacket(1, 99, 1234, new PlayerInput(1f, -0.5f, 10f, 20f, true, true, false, 2f, 0.5f)));
-            byte[] wIn = SnapshotCodec.WrapLatest(pIn, 1, 4, SnapshotCodec.SchemaInputId);
 
-            byte[] udp1 = EncodeRudpLatestDatagram(w1, 1);
-            byte[] udp2 = EncodeRudpLatestDatagram(w2, 2);
-            byte[] udp3 = EncodeRudpLatestDatagram(w3, 3);
-            byte[] udpIn = EncodeRudpLatestDatagram(wIn, 4);
+            _output.WriteLine($"Max QUIC datagram bytes: Packet1={p1.Length}B, Packet2={p2.Length}B, Packet3={p3.Length}B, Input={pIn.Length}B");
 
-            _output.WriteLine($"Max frame bytes: Packet1={w1.Length}B, Packet2={w2.Length}B, Packet3={w3.Length}B, Input={wIn.Length}B");
-            _output.WriteLine($"Max UDP wire bytes: Packet1={udp1.Length}B, Packet2={udp2.Length}B, Packet3={udp3.Length}B, Input={udpIn.Length}B");
+            Assert.True(p1.Length <= SnapshotCodec.MaxLatestPayloadBytes, $"Packet1 {p1.Length}B > {SnapshotCodec.MaxLatestPayloadBytes}B");
+            Assert.True(p2.Length <= SnapshotCodec.MaxLatestPayloadBytes, $"Packet2 {p2.Length}B > {SnapshotCodec.MaxLatestPayloadBytes}B");
+            Assert.True(p3.Length <= SnapshotCodec.MaxLatestPayloadBytes, $"Packet3 {p3.Length}B > {SnapshotCodec.MaxLatestPayloadBytes}B");
+            Assert.True(pIn.Length <= SnapshotCodec.MaxLatestPayloadBytes, $"Input {pIn.Length}B > {SnapshotCodec.MaxLatestPayloadBytes}B");
 
-            Assert.True(w1.Length <= SnapshotCodec.MaxLatestFrameBytes, $"Packet1 frame {w1.Length}B > {SnapshotCodec.MaxLatestFrameBytes}B");
-            Assert.True(w2.Length <= SnapshotCodec.MaxLatestFrameBytes, $"Packet2 frame {w2.Length}B > {SnapshotCodec.MaxLatestFrameBytes}B");
-            Assert.True(w3.Length <= SnapshotCodec.MaxLatestFrameBytes, $"Packet3 frame {w3.Length}B > {SnapshotCodec.MaxLatestFrameBytes}B");
-            Assert.True(wIn.Length <= SnapshotCodec.MaxLatestFrameBytes, $"Input frame {wIn.Length}B > {SnapshotCodec.MaxLatestFrameBytes}B");
+            Assert.True(p1.Length <= SnapshotCodec.MaxLatestDatagramBytes, $"Packet1 DG {p1.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
+            Assert.True(p2.Length <= SnapshotCodec.MaxLatestDatagramBytes, $"Packet2 DG {p2.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
+            Assert.True(p3.Length <= SnapshotCodec.MaxLatestDatagramBytes, $"Packet3 DG {p3.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
+            Assert.True(pIn.Length <= SnapshotCodec.MaxLatestDatagramBytes, $"Input DG {pIn.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
 
-            Assert.True(udp1.Length <= SnapshotCodec.MaxLatestDatagramBytes, $"Packet1 UDP {udp1.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
-            Assert.True(udp2.Length <= SnapshotCodec.MaxLatestDatagramBytes, $"Packet2 UDP {udp2.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
-            Assert.True(udp3.Length <= SnapshotCodec.MaxLatestDatagramBytes, $"Packet3 UDP {udp3.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
-            Assert.True(udpIn.Length <= SnapshotCodec.MaxLatestDatagramBytes, $"Input UDP {udpIn.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
-
-            var decoded = SnapshotCodec.DecodeCorePvs(SnapshotCodec.Unwrap(w1).Payload.Span);
+            var decoded = SnapshotCodec.DecodeCorePvs(p1);
             Assert.Equal(12, decoded.Contenders.Count);
             Assert.Equal(42u, decoded.SnapshotSeq);
         }
@@ -123,8 +113,8 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var clientA = new RemoteArenaSession(ep, "Alpha");
-            using var clientB = new RemoteArenaSession(ep, "Bravo");
+            using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "Alpha");
+            using var clientB = new RemoteArenaSession(ep, host.LocalPeerId, "Bravo");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { clientA, clientB }, () => clientA.IsJoined && clientB.IsJoined, ref nowMs, 3000),
@@ -176,8 +166,8 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 12, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var clientA = new RemoteArenaSession(ep, "Alpha");
-            using var clientB = new RemoteArenaSession(ep, "Bravo");
+            using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "Alpha");
+            using var clientB = new RemoteArenaSession(ep, host.LocalPeerId, "Bravo");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { clientA, clientB }, () => clientA.IsJoined && clientB.IsJoined, ref nowMs, 3000));
@@ -199,11 +189,12 @@ namespace RustToDust.Tests
             for (int t = 0; t < 10; t++)
             {
                 clientB.SubmitLocalInput(new PlayerInput(1f, 0f, 0f, 0f, false, false, false), true);
+                Thread.Sleep(3);
                 nowMs += 16;
                 host.StepOnce(nowMs);
+                Thread.Sleep(2);
                 clientA.BeginRenderFrame(1.0 / 60.0, 1f);
                 clientB.BeginRenderFrame(1.0 / 60.0, 1f);
-                Thread.Sleep(1);
             }
 
             Assert.False(host.Session.IsEntityInPeerPvs(slotA, true, slotB), "Occluded rival > 65m must NOT be in Peer A PVS");
@@ -237,7 +228,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var client = new RemoteArenaSession(serverEp, "Predictor");
+            using var client = new RemoteArenaSession(serverEp, host.LocalPeerId, "Predictor");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { client }, () => client.IsJoined, ref nowMs, 3000));
 
@@ -283,6 +274,7 @@ namespace RustToDust.Tests
             {
                 nowMs += 16;
                 host.StepOnce(nowMs);
+                Thread.Sleep(3);
                 client.BeginRenderFrame(1.0 / 60.0, 1f);
                 var p = client.GetInterpolatedContenderPose(slot, 1f).Pos;
                 if (Vector2.Distance(new Vector2(p.X, p.Z), new Vector2(45f, 45f)) < 2.0f)
@@ -291,7 +283,6 @@ namespace RustToDust.Tests
                     errAtSnap = client.CurrentPredictionError.Length();
                     break;
                 }
-                Thread.Sleep(1);
             }
 
             Assert.True(sawTeleportSnap, "Client should receive >4m teleport snapshot");
@@ -307,7 +298,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            var clientA = new RemoteArenaSession(serverEp, "Nomad");
+            var clientA = new RemoteArenaSession(serverEp, host.LocalPeerId, "Nomad");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { clientA }, () => clientA.IsJoined, ref nowMs, 3000));
 
@@ -331,7 +322,7 @@ namespace RustToDust.Tests
             Assert.Equal(0, host.ConnectedHumanCount);
 
             // 2. Reconnect presenting matching ReconnectToken -> reclaims exact same slot!
-            using var clientAReconnect = new RemoteArenaSession(serverEp, "Nomad", token);
+            using var clientAReconnect = new RemoteArenaSession(serverEp, host.LocalPeerId, "Nomad", token);
             Assert.True(PumpUntil(host, new[] { clientAReconnect }, () => clientAReconnect.IsJoined, ref nowMs, 3000));
             Assert.Equal(originalSlot, clientAReconnect.LocalContenderId);
             Assert.True(host.Session.State.Contenders[originalSlot].IsHuman);
@@ -381,7 +372,7 @@ namespace RustToDust.Tests
             Assert.NotNull(chosen);
             var building = chosen!.Value;
 
-            using var clientA = new RemoteArenaSession(ep, "Alpha");
+            using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "Alpha");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { clientA }, () => clientA.IsJoined, ref nowMs, 3000));
             int slotA = clientA.LocalContenderId;
@@ -401,7 +392,7 @@ namespace RustToDust.Tests
             Assert.False(host.Session.IsEntityInPeerPvs(slotA, true, slotB),
                 "Occluded rival 30m across Sion building must NOT be in Peer A PVS (no 65m blind bypass)");
 
-            using var clientB = new RemoteArenaSession(ep, "Bravo");
+            using var clientB = new RemoteArenaSession(ep, host.LocalPeerId, "Bravo");
             Assert.True(PumpUntil(host, new[] { clientA, clientB }, () => clientB.IsJoined, ref nowMs, 3000));
             int realSlotB = clientB.LocalContenderId;
 
@@ -420,7 +411,7 @@ namespace RustToDust.Tests
                 Thread.Sleep(1);
             }
 
-            using var clientARejoin = new RemoteArenaSession(ep, "Alpha", tokenA);
+            using var clientARejoin = new RemoteArenaSession(ep, host.LocalPeerId, "Alpha", tokenA);
             Assert.True(PumpUntil(host, new[] { clientARejoin, clientB }, () => clientARejoin.IsJoined, ref nowMs, 3000));
             Assert.Equal(slotA, clientARejoin.LocalContenderId);
             Assert.False(clientARejoin.IsContenderVisible(realSlotB), "Occluded rival 30m across building must not be visible in InitialMatchStateDto");
@@ -509,7 +500,7 @@ namespace RustToDust.Tests
                 }
             }
 
-            using var client = new RemoteArenaSession(proxyEp, "Walker");
+            using var client = new RemoteArenaSession(proxyEp, host.LocalPeerId, "Walker");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var deadline = DateTimeOffset.UtcNow.AddMilliseconds(4000);
             while (DateTimeOffset.UtcNow < deadline && !client.IsJoined)
@@ -663,7 +654,6 @@ namespace RustToDust.Tests
             byte[] p1 = SnapshotCodec.EncodeCorePvs(
                 1, 7, 14, 0.25f, 5, 100, 450f, MatchPhase.Active, null, 1, 0xFFF,
                 local, Vector3.Zero, contenders, walkers, combatSpecs, out int writtenInP1);
-            byte[] w1 = SnapshotCodec.WrapLatest(p1, 1, 1);
 
             var packet2List = new List<NetSpectatorState>();
             for (int i = writtenInP1; i < combatSpecs.Count; i++) packet2List.Add(combatSpecs[i]);
@@ -680,15 +670,12 @@ namespace RustToDust.Tests
                 });
             }
             byte[] p2 = SnapshotCodec.EncodeSpectatorOrbitHalf(1, 7, 0, packet2List);
-            byte[] w2 = SnapshotCodec.WrapLatest(p2, 1, 2);
 
-            Assert.True(w1.Length <= SnapshotCodec.MaxLatestFrameBytes);
-            Assert.True(w2.Length <= SnapshotCodec.MaxLatestFrameBytes);
-            Assert.True(EncodeRudpLatestDatagram(w1, 1).Length <= SnapshotCodec.MaxLatestDatagramBytes);
-            Assert.True(EncodeRudpLatestDatagram(w2, 2).Length <= SnapshotCodec.MaxLatestDatagramBytes);
+            Assert.True(p1.Length <= SnapshotCodec.MaxLatestDatagramBytes);
+            Assert.True(p2.Length <= SnapshotCodec.MaxLatestDatagramBytes);
 
-            var dec1 = SnapshotCodec.DecodeCorePvs(SnapshotCodec.Unwrap(w1).Payload.Span);
-            var dec2 = SnapshotCodec.DecodeSpectatorOrbitHalf(SnapshotCodec.Unwrap(w2).Payload.Span);
+            var dec1 = SnapshotCodec.DecodeCorePvs(p1);
+            var dec2 = SnapshotCodec.DecodeSpectatorOrbitHalf(p2);
             var deliveredCombatIds = dec1.CombatSpectators.Select(s => s.Id)
                 .Concat(dec2.Spectators.Where(s => s.Stance != SpectatorStance.Neutral).Select(s => s.Id))
                 .OrderBy(id => id)
@@ -714,7 +701,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var client = new RemoteArenaSession(ep, "Ghost");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "Ghost");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { client }, () => client.IsJoined, ref nowMs, 3000));
             int slot = client.LocalContenderId;
@@ -735,7 +722,7 @@ namespace RustToDust.Tests
             Assert.False(deadContender.Alive);
 
             // b) Reconnecting with dead-slot ReconnectToken MUST be rejected cleanly instead of hijacking another AI slot!
-            using var deadReconnect = new RemoteArenaSession(ep, "Ghost", token);
+            using var deadReconnect = new RemoteArenaSession(ep, host.LocalPeerId, "Ghost", token);
             Assert.False(PumpUntil(host, new[] { deadReconnect }, () => deadReconnect.IsJoined, ref nowMs, 800));
             Assert.NotNull(deadReconnect.ConnectionStatus.LastError);
             Assert.Contains("destroyed", deadReconnect.ConnectionStatus.LastError!, StringComparison.OrdinalIgnoreCase);
@@ -748,7 +735,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var client = new RemoteArenaSession(ep, "QuadLead");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "QuadLead");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { client }, () => client.IsJoined, ref nowMs, 3000));
             int slot = client.LocalContenderId;
@@ -773,8 +760,7 @@ namespace RustToDust.Tests
                 if (SnapshotCodec.TryDecodeCorePvs(payload, out var core))
                 {
                     lastCore = core;
-                    byte[] frame = SnapshotCodec.WrapLatest(payload, 1, core.SnapshotSeq);
-                    maxUdpBytes = Math.Max(maxUdpBytes, EncodeRudpLatestDatagram(frame, core.SnapshotSeq).Length);
+                    maxUdpBytes = Math.Max(maxUdpBytes, payload.Length);
                 }
                 return false;
             };
@@ -841,7 +827,7 @@ namespace RustToDust.Tests
             // 2. End-to-end ServerMatchHost + RemoteArenaSession checks
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-            using var client = new RemoteArenaSession(ep, "NetWalker");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "NetWalker");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { client }, () => client.IsJoined, ref nowMs, 3000));
             int slot = client.LocalContenderId;
@@ -975,7 +961,7 @@ namespace RustToDust.Tests
             float scarredHistH = host.Session.State.Terrain.SampleHeight(histX, histZ);
             Assert.True(scarredHistH < baseHistH - 1.2f);
 
-            using var clientA = new RemoteArenaSession(ep, "Scout");
+            using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "Scout");
             Assert.True(PumpUntil(host, new[] { clientA }, () => clientA.IsJoined, ref nowMs, 3000));
 
             // Out-of-PVS historical crater must be present immediately via PersistentScars
@@ -1059,7 +1045,7 @@ namespace RustToDust.Tests
             float liveHostH = host.Session.State.Terrain.SampleHeight(cx, cz);
             float liveHostEdgeH = host.Session.State.Terrain.SampleHeight(cx + 2.5f, cz - 1.5f);
 
-            using var clientA = new RemoteArenaSession(ep, "Joiner");
+            using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "Joiner");
             Assert.True(PumpUntil(host, new[] { clientA }, () => clientA.IsJoined, ref nowMs, 3000));
 
             float clientJoinH = clientA.ViewState.Terrain.SampleHeight(cx, cz);
@@ -1084,7 +1070,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var client = new RemoteArenaSession(ep, "HpProbe");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "HpProbe");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { client }, () => client.IsJoined, ref nowMs, 3000));
             int localSlot = client.LocalContenderId;
@@ -1132,7 +1118,7 @@ namespace RustToDust.Tests
                 hostContenderId: 0, startInLobby: true);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var clientA = new RemoteArenaSession(ep, "ClientA");
+            using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "ClientA");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { clientA }, () => clientA.IsJoined, ref nowMs, 3000));
             Assert.Equal(WeatherMode.Clear, clientA.ViewState.Weather.Mode);
@@ -1155,7 +1141,7 @@ namespace RustToDust.Tests
                 ref nowMs, 2500));
 
             // Late-joining clientB receives InitialMatchStateDto.Weather == RainStorm immediately on join
-            using var clientB = new RemoteArenaSession(ep, "ClientB");
+            using var clientB = new RemoteArenaSession(ep, host.LocalPeerId, "ClientB");
             Assert.True(PumpUntil(host, new[] { clientA, clientB },
                 () => clientB.IsJoined && clientB.ViewState.Weather.Mode == WeatherMode.RainStorm,
                 ref nowMs, 3000));
@@ -1171,9 +1157,8 @@ namespace RustToDust.Tests
             byte[] p1 = SnapshotCodec.EncodeCorePvs(
                 1, 42, 84, 1.4f, 10, 100, 450f, MatchPhase.Active, null, 2, 0xFFF,
                 local, new Vector3(0.1f, 0.2f, 0.05f), contenders, Array.Empty<NetWalkerEntry>(), Array.Empty<NetSpectatorState>());
-            byte[] w1 = SnapshotCodec.WrapLatest(p1, 1, 1);
-            Assert.True(w1.Length <= SnapshotCodec.MaxLatestFrameBytes,
-                $"Expected CorePvs frame <= {SnapshotCodec.MaxLatestFrameBytes} B, got {w1.Length} B");
+            Assert.True(p1.Length <= SnapshotCodec.MaxLatestDatagramBytes,
+                $"Expected CorePvs datagram <= {SnapshotCodec.MaxLatestDatagramBytes} B, got {p1.Length} B");
         }
 
         [Fact]
@@ -1187,7 +1172,7 @@ namespace RustToDust.Tests
             Assert.True(listenHost.RequestSetWeatherMode(WeatherMode.LiveSion));
 
             var ep = new IPEndPoint(IPAddress.Loopback, listenHost.Host.BoundPort);
-            using var remoteClient = new RemoteArenaSession(ep, "Peer");
+            using var remoteClient = new RemoteArenaSession(ep, listenHost.Host.LocalPeerId, "Peer");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(listenHost.Host, new[] { remoteClient }, () => remoteClient.IsJoined, ref nowMs, 3000));
 
@@ -1273,7 +1258,7 @@ namespace RustToDust.Tests
             // Part B: ServerMatchHost + RemoteArenaSession UDP loopback on ArenaMapKind.Sion with Hornet
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-            using var client = new RemoteArenaSession(ep, "SionHornetPilot");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "SionHornetPilot");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { client }, () => client.IsJoined && client.LocalContenderId >= 0, ref nowMs, 4000));
@@ -1314,13 +1299,14 @@ namespace RustToDust.Tests
             {
                 float vert = t < 30 ? 1f : 0f;
                 client.SubmitLocalInput(new PlayerInput(1f, 0f, startX, startZ + 120f, false, false, false, VerticalThrottle: vert), isPhysicsTick: true);
-                Thread.Sleep(1);
+                Thread.Sleep(6);
                 nowMs += 16;
                 host.StepOnce(nowMs);
-                Thread.Sleep(1);
+                Thread.Sleep(4);
                 client.BeginRenderFrame(1.0 / 60.0, 1f);
 
-                maxTargetAltDelta = MathF.Max(maxTargetAltDelta, MathF.Abs(client.LocalContender.TargetHoverAltY - hostContender.TargetHoverAltY));
+                float dAlt = MathF.Abs(client.LocalContender.TargetHoverAltY - hostContender.TargetHoverAltY);
+                maxTargetAltDelta = MathF.Max(maxTargetAltDelta, dAlt);
                 maxPosYDelta = MathF.Max(maxPosYDelta, MathF.Abs(client.LocalContender.Y - hostContender.Y));
                 maxPredErr = MathF.Max(maxPredErr, client.CurrentPredictionError.Length());
             }
@@ -1331,16 +1317,153 @@ namespace RustToDust.Tests
             Assert.True(maxPredErr < 4.0f, $"Hard-snap threshold breached (maxPredErr={maxPredErr:F3}m >= 4.0m)");
         }
 
-        private static byte[] EncodeRudpLatestDatagram(byte[] frameBytes, uint sequence) =>
-            CultNetRudpPacketCodec.Encode(new CultNetRudpPacket
+        [Fact]
+        public void DirectConnect_SilentTofu_StrictRpkPinning_And_EndpointPinParser_AllPathsHold()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "rtd-tofu-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
             {
-                PacketType = CultNetRudpPacketType.Data,
-                ConnectionId = 0x52544431,
-                Sequence = sequence,
-                ChannelId = SnapshotCodec.ChannelLatest,
-                Sequenced = true,
-                Payload = frameBytes
-            });
+                string knownHostsPath = Path.Combine(tempDir, KnownHostsStore.DefaultFileName);
+                string seedPath1 = Path.Combine(tempDir, "srv1.seed");
+                string seedPath2 = Path.Combine(tempDir, "srv2.seed");
+
+                byte[] seed1 = ServerRpkKeyStore.LoadOrCreateSeed(seedPath1);
+                byte[] seed1Reloaded = ServerRpkKeyStore.LoadOrCreateSeed(seedPath1);
+                Assert.Equal(seed1, seed1Reloaded);
+                byte[] seed2 = ServerRpkKeyStore.LoadOrCreateSeed(seedPath2);
+                Assert.NotEqual(seed1, seed2);
+
+                // EndpointPinParser checks (valid bare, valid @pin, ipv6, malformed @pin fail-closed)
+                Assert.True(EndpointPinParser.TryParse("127.0.0.1:3076", 3076, out var barePin, out _));
+                Assert.Equal("127.0.0.1", barePin.Host);
+                Assert.Equal(3076, barePin.Port);
+                Assert.Null(barePin.PinnedPeerId);
+                Assert.Equal("127.0.0.1:3076", barePin.CanonicalHostKey);
+
+                string sampleHex = new string('c', 64);
+                Assert.True(EndpointPinParser.TryParse($"[::1]:3088@{sampleHex}", 3076, out var ipv6Pin, out _));
+                Assert.Equal("::1", ipv6Pin.Host);
+                Assert.Equal(3088, ipv6Pin.Port);
+                Assert.Equal(QuicPeerId.Parse(sampleHex), ipv6Pin.PinnedPeerId);
+                Assert.Equal("[::1]:3088", ipv6Pin.CanonicalHostKey);
+
+                Assert.False(EndpointPinParser.TryParse("127.0.0.1:3076@not-valid-hex", 3076, out _, out _));
+                Assert.False(EndpointPinParser.TryParse("127.0.0.1:3076@", 3076, out _, out _));
+                Assert.False(EndpointPinParser.TryParse($"127.0.0.1:3076@{sampleHex}@extra", 3076, out _, out _));
+
+                var store = new KnownHostsStore(knownHostsPath);
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                int fixedPort;
+                QuicPeerId peerId1;
+
+                using (var host1 = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, autoRestartSec: 0, rpkSeed: seed1))
+                {
+                    fixedPort = host1.BoundPort;
+                    peerId1 = host1.LocalPeerId;
+                    var ep = new IPEndPoint(IPAddress.Loopback, fixedPort);
+                    string hostKey = KnownHostsStore.CanonicalKey(ep);
+
+                    // 0. Bare RemoteArenaSession(ep, null) without KnownHostsStore MUST fail closed!
+                    using (var failClosedClient = new RemoteArenaSession(ep, null, "NoStore"))
+                    {
+                        var deadline = DateTimeOffset.UtcNow.AddMilliseconds(1500);
+                        while (DateTimeOffset.UtcNow < deadline && failClosedClient.ConnectionStatus.LastError is null && !failClosedClient.IsJoined)
+                        {
+                            host1.StepOnce(nowMs += 16);
+                            failClosedClient.PumpNetwork(nowMs);
+                            Thread.Sleep(5);
+                        }
+                        Assert.False(failClosedClient.IsJoined);
+                        Assert.NotNull(failClosedClient.ConnectionStatus.LastError);
+                    }
+
+                    // 1. First bare connect silently trusts and saves host:port -> peerId1 in known_hosts.json
+                    using (var tofuFirst = new RemoteArenaSession(ep, null, "TofuFirst", knownHostsStore: store, knownHostKey: hostKey))
+                    {
+                        Assert.True(PumpUntil(host1, new[] { tofuFirst }, () => tofuFirst.IsJoined, ref nowMs, 3000),
+                            $"First TOFU connect failed: {tofuFirst.ConnectionStatus.LastError}");
+                    }
+                    var reloadedStore = new KnownHostsStore(knownHostsPath);
+                    Assert.True(reloadedStore.TryGetPinnedPeer(hostKey, out var savedPin));
+                    Assert.Equal(peerId1, savedPin);
+
+                    // TryTrustFirstUse MUST never overwrite an existing pin
+                    Assert.False(reloadedStore.TryTrustFirstUse(hostKey, QuicPeerId.Parse(sampleHex)));
+                    Assert.True(reloadedStore.TryGetPinnedPeer(hostKey, out var stillSaved));
+                    Assert.Equal(peerId1, stillSaved);
+
+                    // 2. Repeat connect enforces saved pin
+                    using (var tofuRepeat = new RemoteArenaSession(ep, null, "TofuRepeat", knownHostsStore: reloadedStore, knownHostKey: hostKey))
+                    {
+                        Assert.True(PumpUntil(host1, new[] { tofuRepeat }, () => tofuRepeat.IsJoined, ref nowMs, 3000),
+                            $"Repeat TOFU connect failed: {tofuRepeat.ConnectionStatus.LastError}");
+                    }
+                }
+
+                // 3. Server key changes on the same port -> fail-closed with IsRpkPinMismatch and old key preserved
+                using (var host2 = new ServerMatchHost(IPAddress.Loopback, fixedPort, seed: 42, ArenaMapKind.Desert, autoRestartSec: 0, rpkSeed: seed2))
+                {
+                    var ep = new IPEndPoint(IPAddress.Loopback, fixedPort);
+                    string hostKey = KnownHostsStore.CanonicalKey(ep);
+                    QuicPeerId peerId2 = host2.LocalPeerId;
+                    Assert.NotEqual(peerId1, peerId2);
+
+                    using (var mismatchClient = new RemoteArenaSession(ep, null, "Mismatch", knownHostsStore: store, knownHostKey: hostKey))
+                    {
+                        var deadline = DateTimeOffset.UtcNow.AddMilliseconds(2000);
+                        while (DateTimeOffset.UtcNow < deadline && !mismatchClient.IsRpkPinMismatch && !mismatchClient.IsJoined)
+                        {
+                            host2.StepOnce(nowMs += 16);
+                            mismatchClient.PumpNetwork(nowMs);
+                            Thread.Sleep(5);
+                        }
+                        Assert.False(mismatchClient.IsJoined);
+                        Assert.True(mismatchClient.IsRpkPinMismatch, $"Expected IsRpkPinMismatch, error={mismatchClient.ConnectionStatus.LastError}");
+                        Assert.Equal(hostKey, mismatchClient.RpkMismatchHostKey);
+                    }
+                    // Old pin must still be preserved
+                    Assert.True(store.TryGetPinnedPeer(hostKey, out var preservedPin));
+                    Assert.Equal(peerId1, preservedPin);
+
+                    // 4. Explicit Replace updates saved key and connects cleanly
+                    store.ReplacePinnedPeer(hostKey, peerId2);
+                    using (var replacedClient = new RemoteArenaSession(ep, null, "Replaced", knownHostsStore: store, knownHostKey: hostKey))
+                    {
+                        Assert.True(PumpUntil(host2, new[] { replacedClient }, () => replacedClient.IsJoined, ref nowMs, 3000),
+                            $"Replaced-key connect failed: {replacedClient.ConnectionStatus.LastError}");
+                    }
+
+                    // 5. Explicit @<peerId> strictly pins without touching known_hosts
+                    store.ForgetPeer(hostKey);
+                    Assert.False(store.TryGetPinnedPeer(hostKey, out _));
+                    using (var explicitPinClient = new RemoteArenaSession(ep, peerId2, "ExplicitPin"))
+                    {
+                        Assert.True(PumpUntil(host2, new[] { explicitPinClient }, () => explicitPinClient.IsJoined, ref nowMs, 3000));
+                    }
+                    Assert.False(store.TryGetPinnedPeer(hostKey, out _));
+
+                    // Wrong explicit pin fails closed with IsRpkPinMismatch
+                    using (var wrongExplicit = new RemoteArenaSession(ep, peerId1, "WrongExplicitPin"))
+                    {
+                        var deadline = DateTimeOffset.UtcNow.AddMilliseconds(2000);
+                        while (DateTimeOffset.UtcNow < deadline && !wrongExplicit.IsRpkPinMismatch && !wrongExplicit.IsJoined)
+                        {
+                            host2.StepOnce(nowMs += 16);
+                            wrongExplicit.PumpNetwork(nowMs);
+                            Thread.Sleep(5);
+                        }
+                        Assert.False(wrongExplicit.IsJoined);
+                        Assert.True(wrongExplicit.IsRpkPinMismatch);
+                        Assert.Null(wrongExplicit.RpkMismatchHostKey);
+                    }
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
 
         private static bool PumpUntil(
             ServerMatchHost host,

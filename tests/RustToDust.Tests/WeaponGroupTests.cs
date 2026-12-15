@@ -270,7 +270,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var client = new RemoteArenaSession(ep, "GroupPilot");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "GroupPilot");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             for (int i = 0; i < 200 && !client.IsJoined; i++)
             {

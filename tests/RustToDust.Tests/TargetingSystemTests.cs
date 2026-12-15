@@ -5,7 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Numerics;
 using System.Threading;
-using GameCult.Networking;
+using GameCult.Networking.Quic;
 using RustToDust.ArenaBots.Brains;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
@@ -256,7 +256,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var client = new RemoteArenaSession(ep, "HonestPilot");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "HonestPilot");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { client }, () => client.IsJoined, ref nowMs));
 
@@ -299,7 +299,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var client = new RemoteArenaSession(ep, "LockPilot");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "LockPilot");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { client }, () => client.IsJoined, ref nowMs));
 
@@ -550,64 +550,52 @@ namespace RustToDust.Tests
         public void ServerMatchHost_Rejects_V1_rtd5c_Client()
         {
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 4, autoRestartSec: 60.0);
-            using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false };
-            sock.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-
-            using var conn = new CultNetRudpSocketTransportConnection(new CultNetRudpSocketTransportOptions
-            {
-                Mode = CultNetRudpSocketMode.Client,
-                RuntimeId = "legacy-rtd5c-client",
-                Socket = sock,
-                RemoteEndPoint = new IPEndPoint(IPAddress.Loopback, host.BoundPort),
-                ConnectionId = 0x52544431,
-                ResendDelayMs = 100,
-                MaxFragmentBytes = SnapshotCodec.MaxLatestFrameBytes,
-                MaxPayloadBytes = 256 * 1024,
-                MaxPendingReliablePackets = 2048
-            });
-            conn.Connect();
+            using var runtime = new QuicRuntime();
+            using var id = QuicRpkIdentity.Generate();
+            using var clientEp = QuicEndpoint.BindClient(runtime, new IPEndPoint(IPAddress.Loopback, 0), id, QuicTrustPolicy.Pinned(host.LocalPeerId));
+            using var conn = clientEp.ConnectAsync(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId).GetAwaiter().GetResult();
+            using var stream = conn.OpenBidirectionalStreamAsync().GetAwaiter().GetResult();
 
             long nowMs = 10_000;
-            bool sentJoin = false;
+            byte[] payload = SnapshotCodec.SerializeSchemaMessage(new JoinReqMsg
+            {
+                Callsign = "LegacyPilot",
+                ReconnectToken = Guid.Empty,
+                ClientVersion = "rtd-5c"
+            });
+            stream.SendFramed(payload);
+
             JoinRejectedMsg? rejected = null;
             bool sawAccepted = false;
             bool sawEntitySync = false;
             bool sawCorePvs = false;
+            var readTask = stream.ReadFramedAsync().AsTask();
 
-            for (int step = 0; step < 120 && rejected is null; step++)
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(3);
+            while (DateTimeOffset.UtcNow < deadline && rejected is null)
             {
                 nowMs += 16;
-                if (conn.Connected && !sentJoin)
-                {
-                    sentJoin = true;
-                    byte[] payload = SnapshotCodec.SerializeSchemaMessage(new JoinReqMsg
-                    {
-                        Callsign = "LegacyPilot",
-                        ReconnectToken = Guid.Empty,
-                        ClientVersion = "rtd-5c"
-                    });
-                    byte[] wire = SnapshotCodec.WrapSchema(payload, producerEpoch: 0, sequence: 1);
-                    conn.SendSchema(wire);
-                }
-
                 host.StepOnce(nowMs);
-                while (conn.TryReceiveOnce(out var frame) && frame is not null)
+                if (readTask.IsCompletedSuccessfully)
                 {
-                    var rt = SnapshotCodec.Unwrap(frame.Payload);
-                    if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelSchema, StringComparison.Ordinal))
+                    byte[]? frame = readTask.Result;
+                    if (frame is not null)
                     {
-                        var msg = SnapshotCodec.DeserializeSchemaMessage(rt.Payload);
+                        var msg = SnapshotCodec.DeserializeSchemaMessage(frame);
                         if (msg is JoinRejectedMsg rej) rejected = rej;
                         else if (msg is JoinAcceptedMsg) sawAccepted = true;
                         else if (msg is EntitySyncSnapshotMsg) sawEntitySync = true;
+                        readTask = stream.ReadFramedAsync().AsTask();
                     }
-                    else if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelLatest, StringComparison.Ordinal) &&
-                             SnapshotCodec.TryDecodeCorePvs(rt.Payload.Span, out _))
+                }
+                while (conn.TryReceiveDatagram(out byte[] dg))
+                {
+                    if (SnapshotCodec.TryDecodeCorePvs(dg, out _))
                     {
                         sawCorePvs = true;
                     }
                 }
-                Thread.Sleep(1);
+                Thread.Sleep(2);
             }
 
             Assert.NotNull(rejected);
@@ -623,25 +611,14 @@ namespace RustToDust.Tests
         [Fact]
         public void RemoteArenaSession_LateLockedTargetTelemetry_DoesNotReArmClearedLock()
         {
-            using var srvSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false };
-            srvSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            int port = ((IPEndPoint)srvSocket.LocalEndPoint!).Port;
+            using var runtime = new QuicRuntime();
+            using var srvId = QuicRpkIdentity.Generate();
+            using var srvEp = QuicEndpoint.BindServer(runtime, new IPEndPoint(IPAddress.Loopback, 0), srvId, QuicTrustPolicy.AllowAnyRpkInsecureOptIn());
+            int port = srvEp.BoundPort;
 
-            using var srv = new CultNetRudpSocketTransportServer(new CultNetRudpSocketTransportServerOptions
-            {
-                RuntimeId = "mock-rtd-srv",
-                Socket = srvSocket,
-                ConnectionId = 0x52544431,
-                ResendDelayMs = 100,
-                MaxFragmentBytes = SnapshotCodec.MaxLatestFrameBytes,
-                MaxPayloadBytes = 256 * 1024,
-                MaxPendingReliablePackets = 2048
-            });
-
-            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, port), "Tester");
-            CultNetRudpSocketServerPeer? connectedPeer = null;
-            long schemaSeq = 1;
-            long latestSeq = 1;
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, port), srvId.PeerId, "Tester");
+            QuicConnection? connectedPeer = null;
+            QuicStream? peerStream = null;
 
             var localState = new ContenderState(0, "Tester", true, new ChassisGrid(Catalog.Paladin), 0f, 0f, 0f)
             {
@@ -657,35 +634,46 @@ namespace RustToDust.Tests
                 SquadSize = 1
             };
 
-            for (int step = 0; step < 120 && !client.IsJoined; step++)
+            var acceptTask = srvEp.AcceptAsync().AsTask();
+            System.Threading.Tasks.Task<QuicStream?>? streamAcceptTask = null;
+            System.Threading.Tasks.Task<byte[]?>? readTask = null;
+
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(3);
+            while (DateTimeOffset.UtcNow < deadline && !client.IsJoined)
             {
                 client.BeginRenderFrame(1.0 / 60.0, 1f);
-                while (srv.TryReceiveOnce(out var frame) && frame is not null)
+                if (connectedPeer is null && acceptTask.IsCompletedSuccessfully && acceptTask.Result is { } accepted)
                 {
-                    if (string.Equals(frame.Frame.ChannelId, SnapshotCodec.ChannelSchema, StringComparison.Ordinal))
-                    {
-                        var rt = SnapshotCodec.Unwrap(frame.Frame.Payload);
-                        if (SnapshotCodec.DeserializeSchemaMessage(rt.Payload) is JoinReqMsg)
-                        {
-                            connectedPeer = frame.Peer;
-                            byte[] acc = SnapshotCodec.SerializeSchemaMessage(new JoinAcceptedMsg
-                            {
-                                PeerId = 1,
-                                ReconnectToken = Guid.NewGuid(),
-                                AssignedContenderId = 0,
-                                MatchGeneration = 1,
-                                InitialState = initState
-                            });
-                            srv.SendSchema(connectedPeer, SnapshotCodec.WrapSchema(acc, 1, schemaSeq++));
-                        }
-                    }
+                    connectedPeer = accepted;
+                    streamAcceptTask = connectedPeer.AcceptStreamAsync().AsTask();
                 }
-                srv.PollResends();
-                Thread.Sleep(1);
+                if (peerStream is null && streamAcceptTask is { IsCompletedSuccessfully: true, Result: { } strm })
+                {
+                    peerStream = strm;
+                    readTask = peerStream.ReadFramedAsync().AsTask();
+                }
+                if (peerStream is not null && readTask is { IsCompletedSuccessfully: true, Result: { } frame })
+                {
+                    if (SnapshotCodec.DeserializeSchemaMessage(frame) is JoinReqMsg)
+                    {
+                        byte[] acc = SnapshotCodec.SerializeSchemaMessage(new JoinAcceptedMsg
+                        {
+                            PeerId = 1,
+                            ReconnectToken = Guid.NewGuid(),
+                            AssignedContenderId = 0,
+                            MatchGeneration = 1,
+                            InitialState = initState
+                        });
+                        peerStream.SendFramed(acc);
+                    }
+                    readTask = peerStream.ReadFramedAsync().AsTask();
+                }
+                Thread.Sleep(2);
             }
 
             Assert.True(client.IsJoined);
             Assert.NotNull(connectedPeer);
+            Assert.NotNull(peerStream);
 
             var emptyContenders = new List<NetContenderState>();
             var emptyWalkers = new List<NetWalkerEntry>();
@@ -698,12 +686,12 @@ namespace RustToDust.Tests
             byte[] pvsLock = SnapshotCodec.EncodeCorePvs(
                 1, 1, 10, 0.3f, 1, 1, 400f, MatchPhase.Active, null, 0, 0x1,
                 localState, Vector3.Zero, emptyContenders, emptyWalkers, emptySpecs);
-            srv.Send(connectedPeer!, SnapshotCodec.ChannelLatest, SnapshotCodec.WrapLatest(pvsLock, 1, latestSeq++));
+            connectedPeer!.SendDatagram(pvsLock);
 
-            for (int s = 0; s < 15 && client.LocalTargetLock.LockedStableId != 1004; s++)
+            for (int s = 0; s < 30 && client.LocalTargetLock.LockedStableId != 1004; s++)
             {
                 client.BeginRenderFrame(1.0 / 60.0, 1f);
-                Thread.Sleep(1);
+                Thread.Sleep(2);
             }
             Assert.Equal(1004UL, client.LocalTargetLock.LockedStableId);
 
@@ -712,12 +700,12 @@ namespace RustToDust.Tests
             byte[] pvsClear = SnapshotCodec.EncodeCorePvs(
                 1, 2, 11, 0.35f, 2, 2, 400f, MatchPhase.Active, null, 0, 0x1,
                 localState, Vector3.Zero, emptyContenders, emptyWalkers, emptySpecs);
-            srv.Send(connectedPeer!, SnapshotCodec.ChannelLatest, SnapshotCodec.WrapLatest(pvsClear, 1, latestSeq++));
+            connectedPeer.SendDatagram(pvsClear);
 
-            for (int s = 0; s < 15 && client.LocalTargetLock.LockedStableId != 0; s++)
+            for (int s = 0; s < 30 && client.LocalTargetLock.LockedStableId != 0; s++)
             {
                 client.BeginRenderFrame(1.0 / 60.0, 1f);
-                Thread.Sleep(1);
+                Thread.Sleep(2);
             }
             Assert.Equal(0UL, client.LocalTargetLock.LockedStableId);
 
@@ -742,21 +730,22 @@ namespace RustToDust.Tests
                     }
                 }
             });
-            srv.SendSchema(connectedPeer!, SnapshotCodec.WrapSchema(lateBatch, 1, schemaSeq++));
+            peerStream!.SendFramed(lateBatch);
 
             var drained = new List<ISimEvent>(4);
-            for (int s = 0; s < 20; s++)
+            for (int s = 0; s < 25; s++)
             {
                 client.BeginRenderFrame(1.0 / 60.0, 1f);
                 client.DrainSimEvents(drained);
-                srv.PollResends();
-                Thread.Sleep(1);
+                Thread.Sleep(2);
             }
 
             Assert.Equal(0UL, client.LocalTargetLock.LockedStableId);
             Assert.False(client.LocalTargetLock.HasLiveLos);
             Assert.Equal(string.Empty, client.LocalTargetLock.LastKnownName);
             Assert.Equal(0f, client.LocalTargetLock.LastKnownCoreHp);
+            peerStream.Dispose();
+            connectedPeer.Dispose();
         }
     }
 }

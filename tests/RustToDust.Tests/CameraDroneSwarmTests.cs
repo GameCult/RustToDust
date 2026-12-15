@@ -193,15 +193,17 @@ namespace RustToDust.Tests
                 mapKind: ArenaMapKind.Desert,
                 autoRestartSec: 0);
 
-            using var clientA = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "ShooterA");
-            using var clientB = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "ObserverB");
+            using var clientA = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "ShooterA");
+            using var clientB = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "ObserverB");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            for (int t = 0; t < 80 && (!clientA.IsJoined || !clientB.IsJoined); t++)
+            var joinDeadline = DateTimeOffset.UtcNow.AddSeconds(3);
+            for (int t = 0; DateTimeOffset.UtcNow < joinDeadline && (!clientA.IsJoined || !clientB.IsJoined); t++)
             {
                 host.StepOnce(nowMs + t * 16);
                 clientA.BeginRenderFrame(1.0 / 60.0, 1.0f);
                 clientB.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                System.Threading.Thread.Sleep(2);
             }
             Assert.True(clientA.IsJoined && clientB.IsJoined, "Both remote clients must join loopback host.");
             int expectedDesertCount = CameraDroneSwarm.DefaultCountForMap(ArenaMapKind.Desert);
@@ -304,8 +306,10 @@ namespace RustToDust.Tests
                     serverState.CameraDrones.SetDronePoseForTest(targetDroneId, dronePos, Vector3.Zero);
                 }
                 clientA.SubmitLocalInput(fireInput with { Fire = t < 3 }, isPhysicsTick: true);
+                System.Threading.Thread.Sleep(2);
                 simNowMs += 16;
                 host.StepOnce(simNowMs);
+                System.Threading.Thread.Sleep(2);
                 clientA.PumpNetwork(simNowMs);
                 clientB.PumpNetwork(simNowMs);
                 clientA.BeginRenderFrame(1.0 / 60.0, 1.0f);
@@ -493,11 +497,11 @@ namespace RustToDust.Tests
         [Fact]
         public void WireProtocolV6_ZeroCorePvsBloat_14ByteRecordDeadReckoningAndBandwidthBudget()
         {
-            // 1. ProtocolVersion = 9 / "rtd-13a" across Net & Directory
-            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
-            Assert.Equal("rtd-13a", JoinReqMsg.CurrentClientVersion);
-            Assert.Equal(9, new DirectoryHeartbeatRequest().ProtocolVersion);
-            Assert.Equal(9, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 12, "Active", 0).ProtocolVersion);
+            // 1. ProtocolVersion = 10 / "rtd-14a" across Net & Directory
+            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+            Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
+            Assert.Equal(10, new DirectoryHeartbeatRequest().ProtocolVersion);
+            Assert.Equal(10, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 12, "Active", 0).ProtocolVersion);
 
             // 2. CorePvs 0-byte invariance (enableCameraDrones true vs false produces byte-identical CorePvs payload)
             var stateWith = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: true, cameraDroneCount: 240);
@@ -580,12 +584,14 @@ namespace RustToDust.Tests
 
             // 5. InitialDroneSwarmBlob join parity + LocalClearanceAggroByte HUD ratio sync
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 55, mapKind: ArenaMapKind.Desert, autoRestartSec: 0);
-            using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "JoinParity");
+            using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "JoinParity");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            for (int t = 0; t < 60 && !remote.IsJoined; t++)
+            var joinDeadline = DateTimeOffset.UtcNow.AddSeconds(3);
+            for (int t = 0; DateTimeOffset.UtcNow < joinDeadline && !remote.IsJoined; t++)
             {
                 host.StepOnce(nowMs + t * 16);
                 remote.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                System.Threading.Thread.Sleep(2);
             }
             Assert.True(remote.IsJoined);
             int expectedDesertCount = CameraDroneSwarm.DefaultCountForMap(ArenaMapKind.Desert);
@@ -708,11 +714,12 @@ namespace RustToDust.Tests
             Assert.Null(typeof(DroneDestroyedEvent).GetProperty("ReentryTargetZ"));
 
             using var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 42, mapKind: ArenaMapKind.Desert, autoRestartSec: 0);
-            using var clientA = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "OccludedShooter");
-            using var clientB = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "DistantPeer");
+            using var clientA = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "OccludedShooter");
+            using var clientB = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "DistantPeer");
 
             long simMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            for (int t = 0; t < 80 && (!clientA.IsJoined || !clientB.IsJoined); t++)
+            var joinDeadline = DateTimeOffset.UtcNow.AddSeconds(3);
+            while (DateTimeOffset.UtcNow < joinDeadline && (!clientA.IsJoined || !clientB.IsJoined))
             {
                 simMs += 16;
                 host.StepOnce(simMs);
@@ -720,6 +727,7 @@ namespace RustToDust.Tests
                 clientB.PumpNetwork(simMs);
                 clientA.BeginRenderFrame(1.0 / 60.0, 1.0f);
                 clientB.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                System.Threading.Thread.Sleep(2);
             }
             Assert.True(clientA.IsJoined && clientB.IsJoined);
 
@@ -796,15 +804,17 @@ namespace RustToDust.Tests
         public void SoulProbe2_OutOfOrderAndDuplicateDroneSwarmState_NeverResurrectsDestroyedDrone()
         {
             using var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 61, mapKind: ArenaMapKind.Desert, autoRestartSec: 0);
-            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "ReorderClient");
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "ReorderClient");
 
             long simMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            for (int t = 0; t < 80 && !client.IsJoined; t++)
+            var joinDeadline = DateTimeOffset.UtcNow.AddSeconds(3);
+            while (DateTimeOffset.UtcNow < joinDeadline && !client.IsJoined)
             {
                 simMs += 16;
                 host.StepOnce(simMs);
                 client.PumpNetwork(simMs);
                 client.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                System.Threading.Thread.Sleep(2);
             }
             Assert.True(client.IsJoined);
 

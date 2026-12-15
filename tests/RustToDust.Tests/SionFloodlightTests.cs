@@ -328,10 +328,10 @@ namespace RustToDust.Tests
         [Fact]
         public void CultNet_ProtocolV4FloodlightReplicationLateJoinPersistenceAndRepair()
         {
-            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
-            Assert.Equal("rtd-13a", JoinReqMsg.CurrentClientVersion);
-            Assert.Equal(9, new DirectoryHeartbeatRequest().ProtocolVersion);
-            Assert.Equal(9, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "sion", 42, 0, 12, "Active", 0).ProtocolVersion);
+            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+            Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
+            Assert.Equal(10, new DirectoryHeartbeatRequest().ProtocolVersion);
+            Assert.Equal(10, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "sion", 42, 0, 12, "Active", 0).ProtocolVersion);
 
             string tempDir = Path.Combine(Path.GetTempPath(), "rtd-cut19b2-floodlight-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
@@ -347,7 +347,7 @@ namespace RustToDust.Tests
                     var histTower = hostFloodlights.Catalog.Towers[0];
                     Assert.True(host.Session.State.ApplyFloodlightState(histTower.TowerId, FloodlightState.Collapsed, collapseYaw: 1.25f, recordInLedger: true));
 
-                    using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "FloodTester");
+                    using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "FloodTester");
                     long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     for (int i = 0; i < 120 && !client.IsJoined; i++)
                     {

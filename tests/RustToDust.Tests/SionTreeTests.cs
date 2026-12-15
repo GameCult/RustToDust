@@ -638,7 +638,7 @@ namespace RustToDust.Tests
             var histTree = hostTrees.Catalog.Trees[0];
             host.Session.State.ApplyTreeState(histTree.TreeId, SionTreeState.Snapped, recordInLedger: true);
 
-            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "TreeTester");
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "TreeTester");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             for (int i = 0; i < 120 && !client.IsJoined; i++)
             {
@@ -769,7 +769,7 @@ namespace RustToDust.Tests
             }
             Assert.True(found, "Expected an isolated thick Sion tree with flat approach");
 
-            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "CrackTester");
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "CrackTester");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             for (int i = 0; i < 120 && !client.IsJoined; i++)
             {

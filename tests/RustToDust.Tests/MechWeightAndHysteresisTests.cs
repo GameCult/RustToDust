@@ -979,7 +979,7 @@ namespace RustToDust.Tests
         [Fact]
         public void NetPredictionParity_ReversalAndTurn_StaysUnder5cm_AndProtocolV5()
         {
-            Assert.Equal(9, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(10, ServerMatchHost.ProtocolVersion);
 
             // 1. Verify CorePvs localFlags bits 6..7 pack/unpack all 4 LocalDriveGearState values with zero collision against bit 5 (LocalIsScrambling)
             using (var probeSession = CreateIsolatedSession(Catalog.Anvil))
@@ -1031,7 +1031,7 @@ namespace RustToDust.Tests
             {
                 using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
                 var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-                using var client = new RemoteArenaSession(serverEp, "WeightClient");
+                using var client = new RemoteArenaSession(serverEp, host.LocalPeerId, "WeightClient");
 
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 3000));
@@ -1178,7 +1178,7 @@ namespace RustToDust.Tests
         [Fact]
         public void NetPredictionParity_HandbrakeDriftRelease_StaysUnder5cm()
         {
-            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
 
             var modes = new[] { "Lockstep_0Queue", "Constant_3TickLag", "Intermittent_DrainMidSnap" };
             var specs = new[] { Catalog.Jackal, Catalog.Mule, Catalog.Mammoth };
@@ -1189,7 +1189,7 @@ namespace RustToDust.Tests
                 {
                     using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
                     var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-                    using var client = new RemoteArenaSession(serverEp, "DriftParityClient");
+                    using var client = new RemoteArenaSession(serverEp, host.LocalPeerId, "DriftParityClient");
 
                     long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 3000));
@@ -1401,7 +1401,7 @@ namespace RustToDust.Tests
         [Fact]
         public void NetPredictionParity_HandbrakeDriftBrakeHitch_StaysUnder5cm()
         {
-            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
 
             var scenarios = new (int DriftTicks, int HitchTicks, int LagTicks, bool RealFrameHitch)[]
             {
@@ -1417,7 +1417,7 @@ namespace RustToDust.Tests
                 string label = $"{(realFrameHitch ? "RealFrameHitch" : "NoCheatFlush")}_{driftTicks}_{hitchTicks}_{lagTicks}";
                 using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
                 var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-                using var client = new RemoteArenaSession(serverEp, $"DriftHitch_{label}");
+                using var client = new RemoteArenaSession(serverEp, host.LocalPeerId, $"DriftHitch_{label}");
 
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 3000));
@@ -1917,7 +1917,7 @@ namespace RustToDust.Tests
             {
                 using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
                 var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-                using var client = new RemoteArenaSession(ep, $"Hitch_{spec.Id}");
+                using var client = new RemoteArenaSession(ep, host.LocalPeerId, $"Hitch_{spec.Id}");
 
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 Assert.True(PumpUntil(host, client, () => client.IsJoined && client.LocalContenderId >= 0, ref nowMs, 4000));

@@ -290,7 +290,7 @@ public sealed class CosmeticEntitlementNetTests
         var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
         // First join Peer B (unauthenticated observer) so Peer B is already connected before Peer A joins
-        using var peerB = new RemoteArenaSession(ep, "ObserverB");
+        using var peerB = new RemoteArenaSession(ep, host.LocalPeerId, "ObserverB");
         Assert.True(PumpUntil(host, new[] { peerB }, () => peerB.IsJoined, ref nowMs, 3000), "Observer Peer B must join");
 
         // Join Peer A with valid token + PoP; capture exact PoP handshake tuple to attempt UDP replay!
@@ -299,7 +299,7 @@ public sealed class CosmeticEntitlementNetTests
         byte[]? capturedPopSig = null;
 
         var credsA = new CosmeticAuthCredentials(deviceAPriv, deviceAPub, peerAToken);
-        using var peerA = new RemoteArenaSession(ep, "PilotA", requestedCosmetics: FullRequestedLoadout, authCredentials: credsA)
+        using var peerA = new RemoteArenaSession(ep, host.LocalPeerId, "PilotA", requestedCosmetics: FullRequestedLoadout, authCredentials: credsA)
         {
             DebugOnJoinChallengeAnswered = (ch, tok, sig) =>
             {
@@ -342,7 +342,7 @@ public sealed class CosmeticEntitlementNetTests
 
         // Attacker C1: replays Peer A's exact token bytes, signed with Attacker's wrong DevicePrivateKeySeed
         var attackerWrongKeyCreds = new CosmeticAuthCredentials(attackerPriv, attackerPub, peerAToken);
-        using var attackerC1 = new RemoteArenaSession(ep, "AttackerWrongKey", requestedCosmetics: FullRequestedLoadout, authCredentials: attackerWrongKeyCreds);
+        using var attackerC1 = new RemoteArenaSession(ep, host.LocalPeerId, "AttackerWrongKey", requestedCosmetics: FullRequestedLoadout, authCredentials: attackerWrongKeyCreds);
         Assert.True(PumpUntil(host, new[] { peerA, peerB, attackerC1 }, () => attackerC1.IsJoined, ref nowMs, 3000),
             "Fail-open play: Attacker with bad PoP must still be admitted to play");
         Assert.Equal(CosmeticLoadout.Default, host.Session.State.Contenders[attackerC1.LocalContenderId].Cosmetics);
@@ -350,7 +350,7 @@ public sealed class CosmeticEntitlementNetTests
 
         // Attacker C2: replays Peer A's EXACT sniffed (ChallengeEcho, TokenBytes, PopSignature) from another UDP endpoint
         var attackerReplayCreds = new CosmeticAuthCredentials(attackerPriv, attackerPub, peerAToken);
-        using var attackerC2 = new RemoteArenaSession(ep, "AttackerReplay", requestedCosmetics: FullRequestedLoadout, authCredentials: attackerReplayCreds)
+        using var attackerC2 = new RemoteArenaSession(ep, host.LocalPeerId, "AttackerReplay", requestedCosmetics: FullRequestedLoadout, authCredentials: attackerReplayCreds)
         {
             DebugOverrideChallengeResponse = _ => (capturedChallenge!, capturedToken!, capturedPopSig!)
         };
@@ -361,7 +361,7 @@ public sealed class CosmeticEntitlementNetTests
 
         // Expired token Peer D -> admitted cleanly with all paid cosmetics stripped to stock
         var expiredCreds = new CosmeticAuthCredentials(expiredDevicePriv, expiredDevicePub, expiredToken);
-        using var peerD = new RemoteArenaSession(ep, "ExpiredPilot", requestedCosmetics: FullRequestedLoadout, authCredentials: expiredCreds);
+        using var peerD = new RemoteArenaSession(ep, host.LocalPeerId, "ExpiredPilot", requestedCosmetics: FullRequestedLoadout, authCredentials: expiredCreds);
         Assert.True(PumpUntil(host, new[] { peerA, peerB, attackerC1, attackerC2, peerD }, () => peerD.IsJoined, ref nowMs, 3000),
             "Fail-open play: Expired token client must still be admitted to play");
         Assert.Equal(CosmeticLoadout.Default, host.Session.State.Contenders[peerD.LocalContenderId].Cosmetics);
@@ -387,7 +387,7 @@ public sealed class CosmeticEntitlementNetTests
 
         bool sawChallenge = false;
         var creds = new CosmeticAuthCredentials(devicePriv, devicePub, token);
-        using var client = new RemoteArenaSession(ep, "StatelessCheck", requestedCosmetics: FullRequestedLoadout, authCredentials: creds)
+        using var client = new RemoteArenaSession(ep, host.LocalPeerId, "StatelessCheck", requestedCosmetics: FullRequestedLoadout, authCredentials: creds)
         {
             DebugOverrideChallengeResponse = ch =>
             {
@@ -420,8 +420,8 @@ public sealed class CosmeticEntitlementNetTests
         var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        using var peerA = new RemoteArenaSession(ep, "PermissiveA", requestedCosmetics: FullRequestedLoadout);
-        using var peerB = new RemoteArenaSession(ep, "ObserverB");
+        using var peerA = new RemoteArenaSession(ep, host.LocalPeerId, "PermissiveA", requestedCosmetics: FullRequestedLoadout);
+        using var peerB = new RemoteArenaSession(ep, host.LocalPeerId, "ObserverB");
         Assert.True(PumpUntil(host, new[] { peerA, peerB }, () => peerA.IsJoined && peerB.IsJoined, ref nowMs, 3000));
 
         int slotA = peerA.LocalContenderId;
@@ -491,7 +491,7 @@ public sealed class CosmeticEntitlementNetTests
 
         var listenEp = new IPEndPoint(IPAddress.Loopback, listenHost.Host.BoundPort);
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        using var listenPeer = new RemoteArenaSession(listenEp, "FriendPeer", requestedCosmetics: FullRequestedLoadout);
+        using var listenPeer = new RemoteArenaSession(listenEp, listenHost.Host.LocalPeerId, "FriendPeer", requestedCosmetics: FullRequestedLoadout);
         Assert.True(PumpUntil(listenHost.Host, new[] { listenPeer }, () => listenPeer.IsJoined, ref nowMs, 3000));
 
         int peerSlot = listenPeer.LocalContenderId;
@@ -542,6 +542,7 @@ public sealed class CosmeticEntitlementNetTests
 
         using var strictPeer = new RemoteArenaSession(
             strictEp,
+            strictHost.LocalPeerId,
             "StrictPilot",
             requestedCosmetics: FullRequestedLoadout,
             authCredentials: new CosmeticAuthCredentials(devPriv, devPub, strictToken));
@@ -561,8 +562,8 @@ public sealed class CosmeticEntitlementNetTests
     [Fact]
     public void WireGuards_ProtocolVersion6_CorePvsZeroByteDelta_ClientInput38Bytes()
     {
-        Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
-        Assert.Equal("rtd-13a", JoinReqMsg.CurrentClientVersion);
+        Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+        Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
         // ClientInputPacket remains strictly 38 B
         byte[] inputBytes = SnapshotCodec.EncodeClientInput(new ClientInputPacket(

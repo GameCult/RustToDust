@@ -421,7 +421,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             using var relay = new JitteredUdpRelay(new IPEndPoint(IPAddress.Loopback, host.BoundPort), seed: 1000 + renderHz);
             var clientEp = relay.AddClientEndpoint();
-            using var client = new RemoteArenaSession(clientEp, "DropMP");
+            using var client = new RemoteArenaSession(clientEp, host.LocalPeerId, "DropMP");
 
             double nowSimMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, relay, new[] { client }, () => client.IsJoined, ref nowSimMs, 300), "MP client failed to join.");
@@ -511,13 +511,14 @@ namespace RustToDust.Tests
                     }
 
                     host.StepOnce((long)Math.Round(nowSimMs));
-
+                    Thread.Sleep(1);
                     relay.Pump(nowSimMs);
                     simAccum -= ArenaSession.FixedDt;
                 }
 
                 float alpha = (float)(simAccum / ArenaSession.FixedDt);
                 relay.Pump(nowSimMs);
+                Thread.Sleep(1);
                 client.BeginRenderFrame(dtRender, alpha);
                 simEvents.Clear();
                 client.DrainSimEvents(simEvents);
@@ -642,8 +643,8 @@ namespace RustToDust.Tests
             var epA = relay.AddClientEndpoint();
             var epB = relay.AddClientEndpoint();
 
-            using var clientA = new RemoteArenaSession(epA, "ObserverA");
-            using var clientB = new RemoteArenaSession(epB, "DropperB");
+            using var clientA = new RemoteArenaSession(epA, host.LocalPeerId, "ObserverA");
+            using var clientB = new RemoteArenaSession(epB, host.LocalPeerId, "DropperB");
 
             double nowSimMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, relay, new[] { clientA, clientB }, () => clientA.IsJoined && clientB.IsJoined, ref nowSimMs, 320),
@@ -732,14 +733,17 @@ namespace RustToDust.Tests
                     var steerB = new PlayerInput(0.25f, 0f, 0f, 120f, false, false, false);
                     clientA.SubmitLocalInput(in idleA, isPhysicsTick: true);
                     clientB.SubmitLocalInput(in steerB, isPhysicsTick: true);
+                    Thread.Sleep(1);
                     relay.Pump(nowSimMs);
                     host.StepOnce((long)Math.Round(nowSimMs));
+                    Thread.Sleep(1);
                     relay.Pump(nowSimMs);
                     simAccum -= ArenaSession.FixedDt;
                 }
 
                 float alpha = (float)(simAccum / ArenaSession.FixedDt);
                 relay.Pump(nowSimMs);
+                Thread.Sleep(1);
                 clientA.BeginRenderFrame(dtRender, alpha);
                 clientB.BeginRenderFrame(dtRender, alpha);
 
@@ -932,8 +936,8 @@ namespace RustToDust.Tests
             var epA = relay.AddClientEndpoint();
             var epB = relay.AddClientEndpoint();
 
-            using var clientA = new RemoteArenaSession(epA, "ActiveA");
-            using var clientB = new RemoteArenaSession(epB, "RemoteB");
+            using var clientA = new RemoteArenaSession(epA, host.LocalPeerId, "ActiveA");
+            using var clientB = new RemoteArenaSession(epB, host.LocalPeerId, "RemoteB");
 
             double nowSimMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, relay, new[] { clientA, clientB }, () => clientA.IsJoined && clientB.IsJoined, ref nowSimMs, 320),
@@ -1097,8 +1101,8 @@ namespace RustToDust.Tests
             var epA = relay.AddClientEndpoint();
             var epB = relay.AddClientEndpoint();
 
-            using var clientA = new RemoteArenaSession(epA, "ObserverA");
-            using var clientB = new RemoteArenaSession(epB, "RespawnerB");
+            using var clientA = new RemoteArenaSession(epA, host.LocalPeerId, "ObserverA");
+            using var clientB = new RemoteArenaSession(epB, host.LocalPeerId, "RespawnerB");
 
             double nowSimMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, relay, new[] { clientA, clientB }, () => clientA.IsJoined && clientB.IsJoined, ref nowSimMs, 320),
@@ -1186,7 +1190,7 @@ namespace RustToDust.Tests
         public void RemoteArenaSession_SyntheticClockBeginRenderFrame_DoesNotFalseTimeoutAgainstWallClock_StillDisconnectsOnRealSilence()
         {
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 4, autoRestartSec: 0);
-            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "ClockTester");
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "ClockTester");
 
             // Synthetic clock intentionally lags wall clock by 12,000 ms (> 6,000 ms ClientDisconnectTimeoutMs)
             long syntheticMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 12_000L;
@@ -1204,9 +1208,12 @@ namespace RustToDust.Tests
             {
                 syntheticMs += 16;
                 host.StepOnce(syntheticMs);
+                Thread.Sleep(2);
                 client.PumpNetwork(syntheticMs);
                 client.BeginRenderFrame(ArenaSession.FixedDt, 1.0f);
             }
+            Thread.Sleep(5);
+            client.PumpNetwork(syntheticMs);
             Assert.True(client.IsJoined,
                 $"BeginRenderFrame falsely disconnected against wall-clock offset (LastError={client.ConnectionStatus.LastError})");
             Assert.Null(client.ConnectionStatus.LastError);

@@ -4,7 +4,6 @@ using System.Linq;
 using System.Net;
 using System.Numerics;
 using System.Threading;
-using GameCult.Networking;
 using RustToDust.Core;
 using RustToDust.Net;
 using RustToDust.Ymir;
@@ -490,24 +489,14 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var client = new RemoteArenaSession(ep, "DropPilot");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "DropPilot");
             IClientArenaSession clientIface = client;
 
             int maxUdpBytes = 0;
             int latestPacketsSeen = 0;
             client.DebugInboundLatestDropFilter = payload =>
             {
-                byte[] frame = SnapshotCodec.WrapLatest(payload, host.MatchGeneration, (uint)(latestPacketsSeen + 1));
-                byte[] udp = CultNetRudpPacketCodec.Encode(new CultNetRudpPacket
-                {
-                    PacketType = CultNetRudpPacketType.Data,
-                    ConnectionId = 0x52544431,
-                    Sequence = (uint)(latestPacketsSeen + 1),
-                    ChannelId = SnapshotCodec.ChannelLatest,
-                    Sequenced = true,
-                    Payload = frame
-                });
-                maxUdpBytes = Math.Max(maxUdpBytes, udp.Length);
+                maxUdpBytes = Math.Max(maxUdpBytes, payload.Length);
                 latestPacketsSeen++;
                 return false;
             };
@@ -565,7 +554,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var client = new RemoteArenaSession(ep, "SionDropPilot");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "SionDropPilot");
             IClientArenaSession clientIface = client;
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -655,7 +644,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var client = new RemoteArenaSession(ep, "RespawnPilot");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "RespawnPilot");
             IClientArenaSession clientIface = client;
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -1078,7 +1067,7 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var client = new RemoteArenaSession(ep, "PvsObserver");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "PvsObserver");
             IClientArenaSession clientIface = client;
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -1619,9 +1608,8 @@ namespace RustToDust.Tests
             byte[] payload = SnapshotCodec.EncodeCorePvs(
                 1, 10, 20, 12.5f, 0, 0, 772f, MatchPhase.Active, null, 0, 0xFFF,
                 local, Vector3.Zero, contenders, walkers, specs);
-            byte[] wire = SnapshotCodec.WrapLatest(payload, 1, 10);
-            Assert.True(wire.Length <= SnapshotCodec.MaxLatestDatagramBytes,
-                $"CorePvs wire frame {wire.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
+            Assert.True(payload.Length <= SnapshotCodec.MaxLatestDatagramBytes,
+                $"CorePvs QUIC datagram {payload.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
         }
 
         [Fact]

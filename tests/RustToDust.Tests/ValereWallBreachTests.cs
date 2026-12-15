@@ -405,7 +405,7 @@ namespace RustToDust.Tests
                     Assert.Contains(host2.Session.State.Terrain.Brushes, b => b.Kind == TerrainBrushKind.Rubble);
 
                     // Late-join client receives MissingMask directly with 0 ShockSolver calls and 0 freshly falling bursts
-                    using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host2.BoundPort), "LateJoiner");
+                    using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host2.BoundPort), host2.LocalPeerId, "LateJoiner");
                     long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     for (int i = 0; i < 150 && (!client.IsJoined || client.ViewState.SionCity!.ActiveDecomposedCellCount < expectedMasks.Count); i++)
                     {

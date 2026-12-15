@@ -572,7 +572,7 @@ namespace RustToDust.Tests
         [Fact]
         public void Scramble_CorePvsBit5Replication_ZeroExtraBytes_AndWalkerCheckpointParity()
         {
-            Assert.Equal(9, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(10, ServerMatchHost.ProtocolVersion);
 
             var grid = new ChassisGrid(Catalog.Spectre);
             var c = new ContenderState(0, "Pilot", true, grid, 12f, -8f, 0.4f)
@@ -1244,7 +1244,7 @@ namespace RustToDust.Tests
         {
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-            using var client = new RemoteArenaSession(ep, "HoistPilot");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "HoistPilot");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             static bool PumpUntil(ServerMatchHost h, RemoteArenaSession c, Func<bool> pred, ref long tMs, int maxMs)
@@ -1416,7 +1416,7 @@ namespace RustToDust.Tests
             // using a deterministic Sion vertical retaining edge whose step height sits inside Spectre's [1.3, 2.15m] hoist reach.
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion, maxHumans: 12, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-            using var client = new RemoteArenaSession(ep, "VerticalHoistPilot");
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "VerticalHoistPilot");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             static bool PumpUntil(ServerMatchHost h, RemoteArenaSession c, Func<bool> pred, ref long tMs, int maxMs)
