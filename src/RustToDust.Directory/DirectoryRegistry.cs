@@ -50,6 +50,8 @@ namespace RustToDust.DirectoryService
             public int Wave;
             public int ProtocolVersion;
             public bool HasPassword;
+            public string? ServerPeerId;
+            public int PingPort;
             public DateTimeOffset ExpiresAtUtc;
         }
 
@@ -106,6 +108,20 @@ namespace RustToDust.DirectoryService
                 {
                     return new(DirectoryOpStatus.BadRequest, null, "udpPort must be in 1..65535.");
                 }
+                if (req.PingPort < 0 || req.PingPort > 65535)
+                {
+                    return new(DirectoryOpStatus.BadRequest, null, "pingPort must be in 0..65535.");
+                }
+
+                int protocolVersion = Math.Max(1, req.ProtocolVersion);
+                if (!TryNormalizeServerPeerId(req.ServerPeerId, out string? normalizedPeerId))
+                {
+                    return new(DirectoryOpStatus.BadRequest, null, "serverPeerId must be 64 hexadecimal characters.");
+                }
+                if (protocolVersion >= 10 && normalizedPeerId is null)
+                {
+                    return new(DirectoryOpStatus.BadRequest, null, "serverPeerId is required for protocolVersion >= 10.");
+                }
 
                 string resolvedHost;
                 if (string.IsNullOrWhiteSpace(req.PublicHost) ||
@@ -133,7 +149,6 @@ namespace RustToDust.DirectoryService
                 int maxHumans = Math.Clamp(req.MaxHumans, 1, 12);
                 int humans = Math.Clamp(req.Humans, 0, maxHumans);
                 int wave = Math.Max(0, req.Wave);
-                int protocolVersion = Math.Max(1, req.ProtocolVersion);
 
                 if (req.ServerId is { } serverId && serverId != Guid.Empty)
                 {
@@ -158,6 +173,8 @@ namespace RustToDust.DirectoryService
                     existing.Wave = wave;
                     existing.ProtocolVersion = protocolVersion;
                     existing.HasPassword = req.HasPassword;
+                    existing.ServerPeerId = normalizedPeerId;
+                    existing.PingPort = req.PingPort;
                     existing.ExpiresAtUtc = now + _options.EntryTtl;
 
                     return new(DirectoryOpStatus.Ok, new DirectoryHeartbeatResponse
@@ -205,6 +222,8 @@ namespace RustToDust.DirectoryService
                     Wave = wave,
                     ProtocolVersion = protocolVersion,
                     HasPassword = req.HasPassword,
+                    ServerPeerId = normalizedPeerId,
+                    PingPort = req.PingPort,
                     ExpiresAtUtc = now + _options.EntryTtl
                 };
                 _entries[newId] = created;
@@ -276,6 +295,8 @@ namespace RustToDust.DirectoryService
                         Wave = entry.Wave,
                         ProtocolVersion = entry.ProtocolVersion,
                         HasPassword = entry.HasPassword,
+                        ServerPeerId = entry.ServerPeerId,
+                        PingPort = entry.PingPort,
                         ExpiresAtUtc = entry.ExpiresAtUtc
                     });
                 }
@@ -400,6 +421,33 @@ namespace RustToDust.DirectoryService
                 }
             }
             return false;
+        }
+
+        private static bool TryNormalizeServerPeerId(string? raw, out string? normalized)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                normalized = null;
+                return true;
+            }
+            string trimmed = raw.Trim();
+            if (trimmed.Length != 64)
+            {
+                normalized = null;
+                return false;
+            }
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char c = trimmed[i];
+                bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!isHex)
+                {
+                    normalized = null;
+                    return false;
+                }
+            }
+            normalized = trimmed.ToLowerInvariant();
+            return true;
         }
 
         private static string SanitizeLabel(string? raw, string fallback, int maxLen)

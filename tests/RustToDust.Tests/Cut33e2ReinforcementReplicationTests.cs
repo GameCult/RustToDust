@@ -104,10 +104,10 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void Cut33e2_ProtocolVersionRemains9Rtd13a_RoundTripsNewFields()
+        public void Cut33e2_ProtocolVersionIs10Rtd14a_RoundTripsNewFields()
         {
-            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
-            Assert.Equal("rtd-13a", JoinReqMsg.CurrentClientVersion);
+            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+            Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
             var procKey = new ProceduralWeaponKey(0xCAFEBABE12345678UL, 1, (byte)WeaponArchetypeKind.FlakBurstCannon, 2, 0);
             string procId = procKey.ToString();
@@ -243,8 +243,8 @@ namespace RustToDust.Tests
             }
 
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-            using var clientA = new RemoteArenaSession(ep, "ReinforceObserverInPvs");
-            using var clientB = new RemoteArenaSession(ep, "ReinforceObserverOutOfPvs");
+            using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "ReinforceObserverInPvs");
+            using var clientB = new RemoteArenaSession(ep, host.LocalPeerId, "ReinforceObserverOutOfPvs");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(WaitForJoin(host, nowMs, out nowMs, clientA, clientB), "Both peers failed to join.");
@@ -484,7 +484,7 @@ namespace RustToDust.Tests
             }
 
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-            using var clientA = new RemoteArenaSession(ep, "InitialPeer");
+            using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "InitialPeer");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(WaitForJoin(host, nowMs, out nowMs, clientA));
@@ -568,7 +568,7 @@ namespace RustToDust.Tests
             Assert.False(host.Session.IsEntityInPeerPvs(localA, false, outPvsSlot));
 
             // 1. Late-join a fresh peer at (+X) -> must see inPvsSlot AND receive outPvsSlot metadata with zeroed coordinates
-            using var lateClient = new RemoteArenaSession(ep, "LateJoiner");
+            using var lateClient = new RemoteArenaSession(ep, host.LocalPeerId, "LateJoiner");
             Assert.True(WaitForJoin(host, nowMs, out nowMs, clientA, lateClient));
             int lateId = lateClient.LocalContenderId;
             var latePos = host.Session.State.Contenders[lateId];
@@ -580,7 +580,7 @@ namespace RustToDust.Tests
             clientA.Dispose();
             StepBoth(host, ref nowMs, 10, lateClient);
 
-            using var rejoinClientA = new RemoteArenaSession(ep, "InitialPeer", tokenA);
+            using var rejoinClientA = new RemoteArenaSession(ep, host.LocalPeerId, "InitialPeer", tokenA);
             Assert.True(WaitForJoin(host, nowMs, out nowMs, lateClient, rejoinClientA));
 
             // Verify rejoinClientA received both replaced slots via InitialMatchStateDto

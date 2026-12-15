@@ -383,8 +383,8 @@ namespace RustToDust.Tests
         [Fact]
         public void WireRoundTrip_ReplicatesFieldRepairKind_IsContested_ContenderRepairEvent_AndCorePvsHoT()
         {
-            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
-            Assert.Equal("rtd-13a", JoinReqMsg.CurrentClientVersion);
+            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+            Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
             // 1. SnapshotCodec CorePvs HoT round-trip + <= 1152B guarantee
             var snapState = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true);
@@ -400,7 +400,7 @@ namespace RustToDust.Tests
             // 2. Full ServerMatchHost <-> RemoteArenaSession round-trip
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, autoRestartSec: 0);
             host.Session.State.OrbitalDrop.DeployAllPodsImmediately(host.Session.QueryDropSurface);
-            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "RepairTester");
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "RepairTester");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             for (int t = 0; t < 180 && !client.IsJoined; t++)
@@ -1003,7 +1003,7 @@ namespace RustToDust.Tests
             var preJoinHalfWreck = host.Session.State.SpawnChassisDrop(
                 4f, 0f, Catalog.Mule, isContested: true, isSalvagedWreck: true, armorRatio: 0.45f);
 
-            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "WreckRatioTester");
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "WreckRatioTester");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             for (int t = 0; t < 180 && !client.IsJoined; t++)
             {

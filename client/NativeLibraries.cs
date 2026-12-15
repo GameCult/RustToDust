@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using GameCult.Networking.Quic;
 using Godot;
 using RustToDust.HbGpu;
 using RustToDust.ThingBridge;
@@ -18,6 +19,7 @@ internal static class NativeLibraries
     private const string YmirLibrary = "ymir_box3d";
     private const string HbGpuLibrary = "rtd_hbgpu";
     private const string ThingLibrary = "thing_ffi";
+    private const string QuicLibrary = "cultnet_quic";
 
 #pragma warning disable CA2255 // application code: the resolver must exist before the first DllImport
     [ModuleInitializer]
@@ -26,6 +28,7 @@ internal static class NativeLibraries
         NativeLibrary.SetDllImportResolver(typeof(Box3DSoaWorld).Assembly, Resolve);
         NativeLibrary.SetDllImportResolver(typeof(HbGpuNative).Assembly, Resolve);
         NativeLibrary.SetDllImportResolver(typeof(ThingNative).Assembly, Resolve);
+        NativeLibrary.SetDllImportResolver(typeof(QuicRuntime).Assembly, Resolve);
     }
 
     private static IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath)
@@ -35,6 +38,7 @@ internal static class NativeLibraries
             YmirLibrary => YmirLibrary,
             HbGpuLibrary => HbGpuLibrary,
             ThingLibrary => ThingLibrary,
+            QuicLibrary => QuicLibrary,
             _ => null
         };
         if (stem is null)

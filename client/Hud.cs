@@ -108,6 +108,7 @@ public partial class Hud : CanvasLayer
     private string _netCallsign = GameSettings.DefaultCallsign;
     private string _netEndpoint = "127.0.0.1:3076";
     private string? _uiNetError;
+    private string? _rpkMismatchHostKey;
 
     // Layout rects (logical pixels)
     private Rect2 _topLeftRect;
@@ -269,6 +270,7 @@ public partial class Hud : CanvasLayer
     private Color _repairToastColor = RepairPatchCol;
 
     public event Action<string, string>? JoinRequested;
+    public event Action<string>? ReplaceSavedKeyRequested;
     public event Action<int, string>? HostRequested;
     public event Action? SoloRequested;
     public event Action<bool>? NetworkPanelToggled;
@@ -532,7 +534,8 @@ public partial class Hud : CanvasLayer
             "status_orange",
             "status_red",
             "callsign",
-            "endpoint");
+            "endpoint",
+            "can_replace_key");
 
         _thingUi.RegisterSurface(BuildNetworkPanelSurface(), HandleNetworkPanelCommand, OnNetworkPanelInputBlurred);
         PushNetworkPanelState();
@@ -597,13 +600,37 @@ public partial class Hud : CanvasLayer
     public void SetNetworkError(string? err)
     {
         string? next = string.IsNullOrWhiteSpace(err) ? null : err;
-        if (!string.Equals(_uiNetError, next, StringComparison.Ordinal))
+        bool changed = !string.Equals(_uiNetError, next, StringComparison.Ordinal);
+        if (next is null && _rpkMismatchHostKey is not null)
+        {
+            _rpkMismatchHostKey = null;
+            changed = true;
+        }
+        if (changed)
         {
             _uiNetError = next;
             if (NetworkPanelOpen && _latestSession is not null)
             {
                 SyncNetworkPanelState(_latestSession.ConnectionStatus, forcePush: true);
             }
+            else
+            {
+                PushNetworkPanelState();
+            }
+        }
+    }
+
+    public void SetRpkMismatch(string? hostKey, string? message)
+    {
+        _rpkMismatchHostKey = string.IsNullOrWhiteSpace(hostKey) ? null : hostKey.Trim();
+        _uiNetError = string.IsNullOrWhiteSpace(message) ? null : message.Trim();
+        if (_latestSession is not null)
+        {
+            SyncNetworkPanelState(_latestSession.ConnectionStatus, forcePush: true);
+        }
+        else
+        {
+            PushNetworkPanelState();
         }
     }
 
@@ -5349,7 +5376,9 @@ public partial class Hud : CanvasLayer
                     ImperialButton("net_btn_join", "JOIN", "net_join", ImperialThingPalette.OliveCol, minHeight: 28.0, textStyle: "button_sm", grow: 1.0),
                     ImperialButton("net_btn_solo", "SOLO", "net_solo", ImperialThingPalette.GoldCol, minHeight: 28.0, textStyle: "button_sm", grow: 1.0),
                     ImperialButton("net_btn_close", "CLOSE", "net_close", ImperialThingPalette.BorderCol, minHeight: 28.0, textStyle: "button_sm")
-                }, gap: 6.0)
+                }, gap: 6.0),
+
+                ImperialButton("net_btn_replace_key", "REPLACE SAVED KEY", "net_replace_key", ImperialThingPalette.RedCol, minHeight: 28.0, textStyle: "button_sm", visible: StateBindBool(st, "can_replace_key"))
             },
             gap: 8.0,
             padH: 14.0,
@@ -5387,6 +5416,7 @@ public partial class Hud : CanvasLayer
                 Cmd("net_submit_endpoint", "net_endpoint"),
                 Cmd("net_host", "net_callsign", "net_endpoint"),
                 Cmd("net_join", "net_callsign", "net_endpoint"),
+                Cmd("net_replace_key", "net_callsign", "net_endpoint"),
                 Cmd("net_solo"),
                 Cmd("net_close")
             });
@@ -5414,7 +5444,7 @@ public partial class Hud : CanvasLayer
         {
             string raw = text ?? string.Empty;
             string trimmed = raw.Trim();
-            if (trimmed.Length > 96) trimmed = trimmed[..96];
+            if (trimmed.Length > 256) trimmed = trimmed[..256];
             bool stateChanged = !string.Equals(_netEndpoint, trimmed, StringComparison.Ordinal);
             bool draftDiverged = !string.Equals(raw, trimmed, StringComparison.Ordinal);
             if (stateChanged)
@@ -5445,7 +5475,7 @@ public partial class Hud : CanvasLayer
         if (TryGetCapturedText(inv, "net_endpoint", out string? rawEp))
         {
             string trimmed = (rawEp ?? string.Empty).Trim();
-            if (trimmed.Length > 96) trimmed = trimmed[..96];
+            if (trimmed.Length > 256) trimmed = trimmed[..256];
             _netEndpoint = trimmed;
         }
 
@@ -5458,18 +5488,32 @@ public partial class Hud : CanvasLayer
 
             case "net_host":
                 _uiNetError = null;
+                _rpkMismatchHostKey = null;
                 PushNetworkPanelState();
                 HostRequested?.Invoke(ParsePort(_netEndpoint, 3076), _netCallsign);
                 return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
             case "net_join":
                 _uiNetError = null;
+                _rpkMismatchHostKey = null;
                 PushNetworkPanelState();
                 JoinRequested?.Invoke(_netEndpoint, _netCallsign);
                 return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
+            case "net_replace_key":
+                if (!string.IsNullOrWhiteSpace(_rpkMismatchHostKey))
+                {
+                    string hostKey = _rpkMismatchHostKey;
+                    _rpkMismatchHostKey = null;
+                    _uiNetError = null;
+                    PushNetworkPanelState();
+                    ReplaceSavedKeyRequested?.Invoke(hostKey);
+                }
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
             case "net_solo":
                 _uiNetError = null;
+                _rpkMismatchHostKey = null;
                 PushNetworkPanelState();
                 SoloRequested?.Invoke();
                 return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
@@ -5562,7 +5606,7 @@ public partial class Hud : CanvasLayer
 
         _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, NetPanelStateSchema, NetPanelStateKey, (ref MessagePack.MessagePackWriter w) =>
         {
-            w.WriteArrayHeader(12);
+            w.WriteArrayHeader(13);
             w.Write(_netTitleText);
             w.Write(_netModeBadgeText);
             w.Write(_netModeIsSolo);
@@ -5575,12 +5619,18 @@ public partial class Hud : CanvasLayer
             w.Write(_netStatusKind == 4);
             w.Write(_netCallsign);
             w.Write(_netEndpoint);
+            w.Write(!string.IsNullOrEmpty(_rpkMismatchHostKey));
         });
     }
 
     private static int ParsePort(string text, int fallback)
     {
         string trimmed = (text ?? string.Empty).Trim();
+        int at = trimmed.IndexOf('@');
+        if (at >= 0)
+        {
+            trimmed = trimmed[..at].Trim();
+        }
         int colon = trimmed.LastIndexOf(':');
         if (colon >= 0 && colon + 1 < trimmed.Length &&
             int.TryParse(trimmed[(colon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) &&

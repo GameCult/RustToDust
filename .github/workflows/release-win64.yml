@@ -71,10 +71,12 @@ jobs:
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Rust build for Thing
+      - name: Cache Rust build for Thing and cultnet-quic
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: Thing
+          workspaces: |
+            Thing
+            CultLib/packages/cultnet-quic
 
       - name: Cache Godot 4.7.2-stable Mono & export templates
         id: godot-cache
@@ -180,7 +182,7 @@ jobs:
             $entries = @($archive.Entries | ForEach-Object { $_.FullName })
             $pdbs = @($entries | Where-Object { $_ -like '*.pdb' })
             if ($pdbs.Count -gt 0) { throw "Found unexpected PDB files in zip: $($pdbs -join ', ')" }
-            foreach ($req in @('RustToDust.exe', 'RustToDust.pck', 'ymir_box3d.dll', 'rtd_hbgpu.dll', 'thing_ffi.dll', 'OFL-1.1.txt', 'THIRD_PARTY_NOTICES.txt')) {
+            foreach ($req in @('RustToDust.exe', 'RustToDust.pck', 'ymir_box3d.dll', 'rtd_hbgpu.dll', 'thing_ffi.dll', 'cultnet_quic.dll', 'OFL-1.1.txt', 'THIRD_PARTY_NOTICES.txt')) {
               if ($entries -notcontains $req) { throw "Missing required archive entry: $req" }
             }
             Write-Host "Verified $($entries.Count) archive entries (0 PDBs) in $zipPath ($((Get-Item $zipPath).Length) B)"

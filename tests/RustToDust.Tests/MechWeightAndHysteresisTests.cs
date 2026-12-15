@@ -1,5 +1,7 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Net;
 using System.Numerics;
 using System.Threading;
@@ -83,6 +85,55 @@ namespace RustToDust.Tests
                 Thread.Sleep(1);
             }
             return predicate();
+        }
+
+        private static void StepLockstepTick(
+            ServerMatchHost host,
+            RemoteArenaSession client,
+            ref long nowMs,
+            bool hasInput,
+            Func<uint>? getInterceptedCoreSimTick = null)
+        {
+            long nextNowMs = nowMs + 16;
+            if (hasInput)
+            {
+                // Poll host incoming datagrams until this tick's ClientInputPacket arrives from the
+                // client Tokio worker (bounded at 100ms), eliminating fixed-sleep scheduling races.
+                uint expectedInputSeq = client.LastSubmittedInputSeq;
+                int contenderId = client.LocalContenderId;
+                long inputDeadline = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 100L) / 1000L;
+                while (!host.PollIncomingAndHasInputSeq(nextNowMs, contenderId, expectedInputSeq) &&
+                       Stopwatch.GetTimestamp() < inputDeadline)
+                {
+                    Thread.Sleep(1);
+                }
+            }
+
+            uint prevSnapshotSeq = client.LastSnapshotSeq;
+            nowMs = nextNowMs;
+            host.StepOnce(nowMs);
+
+            if ((host.SimTick & 1u) == 0u)
+            {
+                // Host emits CorePvs at 30 Hz (even SimTicks). Poll PumpNetwork until this tick's snapshot
+                // reaches the client (applied directly or intercepted by a test drop filter), bounded at 100ms.
+                uint expectedSimTick = host.SimTick;
+                long deadlineTicks = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 100L) / 1000L;
+                while (true)
+                {
+                    client.PumpNetwork();
+                    bool arrived = getInterceptedCoreSimTick is not null
+                        ? getInterceptedCoreSimTick() >= expectedSimTick
+                        : client.LastSnapshotSeq != prevSnapshotSeq;
+                    if (arrived || Stopwatch.GetTimestamp() >= deadlineTicks)
+                    {
+                        break;
+                    }
+                    Thread.Sleep(1);
+                }
+            }
+
+            client.BeginRenderFrame(1.0 / 60.0, 1f);
         }
 
         private sealed class ScriptedParityBotBrain : IBotBrain
@@ -979,7 +1030,7 @@ namespace RustToDust.Tests
         [Fact]
         public void NetPredictionParity_ReversalAndTurn_StaysUnder5cm_AndProtocolV5()
         {
-            Assert.Equal(9, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(10, ServerMatchHost.ProtocolVersion);
 
             // 1. Verify CorePvs localFlags bits 6..7 pack/unpack all 4 LocalDriveGearState values with zero collision against bit 5 (LocalIsScrambling)
             using (var probeSession = CreateIsolatedSession(Catalog.Anvil))
@@ -1031,7 +1082,7 @@ namespace RustToDust.Tests
             {
                 using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
                 var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-                using var client = new RemoteArenaSession(serverEp, "WeightClient");
+                using var client = new RemoteArenaSession(serverEp, host.LocalPeerId, "WeightClient");
 
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 3000));
@@ -1086,11 +1137,7 @@ namespace RustToDust.Tests
                         InteractPickup: false,
                         Brake: false), isPhysicsTick: true);
 
-                    Thread.Sleep(1);
-                    nowMs += 16;
-                    host.StepOnce(nowMs);
-                    Thread.Sleep(1);
-                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    StepLockstepTick(host, client, ref nowMs, hasInput: true);
 
                     var scDisp = host.Session.State.Contenders[slot];
                     float dFromStart = Vector2.Distance(new Vector2(scDisp.X, scDisp.Z), new Vector2(0f, -40f));
@@ -1127,11 +1174,7 @@ namespace RustToDust.Tests
                         Fire: false,
                         InteractPickup: false,
                         Brake: true), isPhysicsTick: true);
-                    Thread.Sleep(1);
-                    nowMs += 16;
-                    host.StepOnce(nowMs);
-                    Thread.Sleep(1);
-                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    StepLockstepTick(host, client, ref nowMs, hasInput: true);
 
                     float err = client.CurrentPredictionError.Length();
                     if (err > maxPredErr)
@@ -1152,10 +1195,7 @@ namespace RustToDust.Tests
                 // Drain final snapshot packets at rest so unacked queue empties
                 for (int t = 0; t < 15; t++)
                 {
-                    nowMs += 16;
-                    host.StepOnce(nowMs);
-                    Thread.Sleep(1);
-                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    StepLockstepTick(host, client, ref nowMs, hasInput: false);
                 }
 
                 var srvC = host.Session.State.Contenders[slot];
@@ -1178,7 +1218,7 @@ namespace RustToDust.Tests
         [Fact]
         public void NetPredictionParity_HandbrakeDriftRelease_StaysUnder5cm()
         {
-            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
 
             var modes = new[] { "Lockstep_0Queue", "Constant_3TickLag", "Intermittent_DrainMidSnap" };
             var specs = new[] { Catalog.Jackal, Catalog.Mule, Catalog.Mammoth };
@@ -1189,7 +1229,7 @@ namespace RustToDust.Tests
                 {
                     using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
                     var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-                    using var client = new RemoteArenaSession(serverEp, "DriftParityClient");
+                    using var client = new RemoteArenaSession(serverEp, host.LocalPeerId, "DriftParityClient");
 
                     long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 3000));
@@ -1221,6 +1261,7 @@ namespace RustToDust.Tests
                     var delayedSnapshots = new Queue<(int DeliverTick, byte[] Payload)>();
                     var heldMidSnap = new List<byte[]>();
                     int tickCursor = 0;
+                    uint latestSeenCoreSimTick = 0;
                     const int accelTicks = 120;
                     const int driftTicks = 15;
                     const int releaseTicks = 30;
@@ -1232,6 +1273,11 @@ namespace RustToDust.Tests
                         if (payload.Length == 0 || payload[0] != (byte)LatestPacketKind.CorePvs)
                         {
                             return false;
+                        }
+                        if (payload.Length >= 13)
+                        {
+                            uint simTick = BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(9, 4));
+                            if (simTick > latestSeenCoreSimTick) latestSeenCoreSimTick = simTick;
                         }
                         if (string.Equals(mode, "Constant_3TickLag", StringComparison.Ordinal))
                         {
@@ -1274,11 +1320,7 @@ namespace RustToDust.Tests
                             InteractPickup: false,
                             Brake: brk), isPhysicsTick: true);
 
-                        Thread.Sleep(1);
-                        nowMs += 16;
-                        host.StepOnce(nowMs);
-                        Thread.Sleep(1);
-                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+                        StepLockstepTick(host, client, ref nowMs, hasInput: true, () => latestSeenCoreSimTick);
 
                         if (string.Equals(mode, "Constant_3TickLag", StringComparison.Ordinal))
                         {
@@ -1344,11 +1386,7 @@ namespace RustToDust.Tests
                             Fire: false,
                             InteractPickup: false,
                             Brake: true), isPhysicsTick: true);
-                        Thread.Sleep(1);
-                        nowMs += 16;
-                        host.StepOnce(nowMs);
-                        Thread.Sleep(1);
-                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+                        StepLockstepTick(host, client, ref nowMs, hasInput: true, () => latestSeenCoreSimTick);
 
                         if (string.Equals(mode, "Constant_3TickLag", StringComparison.Ordinal))
                         {
@@ -1373,10 +1411,7 @@ namespace RustToDust.Tests
                     }
                     for (int t = 0; t < 15; t++)
                     {
-                        nowMs += 16;
-                        host.StepOnce(nowMs);
-                        Thread.Sleep(1);
-                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+                        StepLockstepTick(host, client, ref nowMs, hasInput: false);
                     }
 
                     var finalSrv = host.Session.State.Contenders[slot];
@@ -1401,7 +1436,7 @@ namespace RustToDust.Tests
         [Fact]
         public void NetPredictionParity_HandbrakeDriftBrakeHitch_StaysUnder5cm()
         {
-            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
 
             var scenarios = new (int DriftTicks, int HitchTicks, int LagTicks, bool RealFrameHitch)[]
             {
@@ -1417,7 +1452,7 @@ namespace RustToDust.Tests
                 string label = $"{(realFrameHitch ? "RealFrameHitch" : "NoCheatFlush")}_{driftTicks}_{hitchTicks}_{lagTicks}";
                 using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
                 var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-                using var client = new RemoteArenaSession(serverEp, $"DriftHitch_{label}");
+                using var client = new RemoteArenaSession(serverEp, host.LocalPeerId, $"DriftHitch_{label}");
 
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 3000));
@@ -1461,27 +1496,30 @@ namespace RustToDust.Tests
                         Fire: false,
                         InteractPickup: false,
                         Brake: false), isPhysicsTick: true);
-                    Thread.Sleep(1);
-                    nowMs += 16;
-                    host.StepOnce(nowMs);
-                    Thread.Sleep(1);
-                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    StepLockstepTick(host, client, ref nowMs, hasInput: true);
                 }
 
                 var delayedSnapshots = new Queue<(int DeliverTick, byte[] Payload)>();
                 int tickCursor = 0;
-                if (lagTicks > 0)
+                uint latestSeenCoreSimTick = 0;
+                client.DebugInboundLatestDropFilter = payload =>
                 {
-                    client.DebugInboundLatestDropFilter = payload =>
+                    if (payload.Length == 0 || payload[0] != (byte)LatestPacketKind.CorePvs)
                     {
-                        if (payload.Length == 0 || payload[0] != (byte)LatestPacketKind.CorePvs)
-                        {
-                            return false;
-                        }
-                        delayedSnapshots.Enqueue((tickCursor + lagTicks, payload));
-                        return true;
-                    };
-                }
+                        return false;
+                    }
+                    if (payload.Length >= 13)
+                    {
+                        uint simTick = BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(9, 4));
+                        if (simTick > latestSeenCoreSimTick) latestSeenCoreSimTick = simTick;
+                    }
+                    if (lagTicks <= 0)
+                    {
+                        return false;
+                    }
+                    delayedSnapshots.Enqueue((tickCursor + lagTicks, payload));
+                    return true;
+                };
 
                 bool sawDrift = false;
                 for (int t = 0; t < driftTicks; t++)
@@ -1496,11 +1534,7 @@ namespace RustToDust.Tests
                         Fire: false,
                         InteractPickup: false,
                         Brake: true), isPhysicsTick: true);
-                    Thread.Sleep(1);
-                    nowMs += 16;
-                    host.StepOnce(nowMs);
-                    Thread.Sleep(1);
-                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    StepLockstepTick(host, client, ref nowMs, hasInput: true, () => latestSeenCoreSimTick);
                     while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= tickCursor)
                     {
                         client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
@@ -1518,16 +1552,18 @@ namespace RustToDust.Tests
                 {
                     tickCursor = driftTicks + t;
                     PinEngineWarm(sc.Grid);
-                    nowMs += 16;
-                    host.StepOnce(nowMs);
                     if (!realFrameHitch)
                     {
-                        Thread.Sleep(1);
-                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+                        StepLockstepTick(host, client, ref nowMs, hasInput: false, () => latestSeenCoreSimTick);
                         while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= tickCursor)
                         {
                             client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
                         }
+                    }
+                    else
+                    {
+                        nowMs += 16;
+                        host.StepOnce(nowMs);
                     }
                 }
 
@@ -1552,12 +1588,7 @@ namespace RustToDust.Tests
                         Fire: false,
                         InteractPickup: false,
                         Brake: false), isPhysicsTick: true);
-                    Thread.Sleep(1);
-                    nowMs += 16;
-                    host.StepOnce(nowMs);
-
-                    Thread.Sleep(1);
-                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    StepLockstepTick(host, client, ref nowMs, hasInput: true, () => latestSeenCoreSimTick);
                     while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= tickCursor)
                     {
                         client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
@@ -1917,7 +1948,7 @@ namespace RustToDust.Tests
             {
                 using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
                 var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
-                using var client = new RemoteArenaSession(ep, $"Hitch_{spec.Id}");
+                using var client = new RemoteArenaSession(ep, host.LocalPeerId, $"Hitch_{spec.Id}");
 
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 Assert.True(PumpUntil(host, client, () => client.IsJoined && client.LocalContenderId >= 0, ref nowMs, 4000));
@@ -1951,11 +1982,7 @@ namespace RustToDust.Tests
                 {
                     PinEngineWarm(srvC.Grid);
                     client.SubmitLocalInput(new PlayerInput(1f, 0f, 0f, 100f, false, false, false), isPhysicsTick: true);
-                    Thread.Sleep(1);
-                    nowMs += 16;
-                    host.StepOnce(nowMs);
-                    Thread.Sleep(1);
-                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    StepLockstepTick(host, client, ref nowMs, hasInput: true);
                 }
 
                 // 2. Slam reverse until client & server enter dwell (state 3)
@@ -1964,11 +1991,7 @@ namespace RustToDust.Tests
                 {
                     PinEngineWarm(srvC.Grid);
                     client.SubmitLocalInput(new PlayerInput(-1f, 0f, 0f, 100f, false, false, false), isPhysicsTick: true);
-                    Thread.Sleep(1);
-                    nowMs += 16;
-                    host.StepOnce(nowMs);
-                    Thread.Sleep(1);
-                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    StepLockstepTick(host, client, ref nowMs, hasInput: true);
                     if (srvC.DriveReversalHoldTimer > 0f && client.LocalContender.DriveReversalHoldTimer > 0f)
                     {
                         enteredDwell = true;
@@ -1981,10 +2004,7 @@ namespace RustToDust.Tests
                 for (int t = 0; t < 24; t++)
                 {
                     PinEngineWarm(srvC.Grid);
-                    nowMs += 16;
-                    host.StepOnce(nowMs);
-                    Thread.Sleep(1);
-                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    StepLockstepTick(host, client, ref nowMs, hasInput: false);
                 }
                 Assert.Equal(0, client.UnackedInputCount);
 
@@ -1997,11 +2017,7 @@ namespace RustToDust.Tests
                 {
                     PinEngineWarm(srvC.Grid);
                     client.SubmitLocalInput(new PlayerInput(-1f, 0f, 0f, 100f, false, false, false), isPhysicsTick: true);
-                    Thread.Sleep(1);
-                    nowMs += 16;
-                    host.StepOnce(nowMs);
-                    Thread.Sleep(1);
-                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    StepLockstepTick(host, client, ref nowMs, hasInput: true);
                     float err = client.CurrentPredictionError.Length();
                     float rawPosErr = Vector3.Distance(
                         new Vector3(srvC.X, srvC.Y, srvC.Z),

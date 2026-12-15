@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
-using GameCult.Networking;
+using GameCult.Networking.Quic;
 using RustToDust.Core;
 using RustToDust.DirectoryService;
 using RustToDust.Net;
@@ -409,11 +409,11 @@ namespace RustToDust.Tests
         [Fact]
         public void MultiplayerUdp_RemoteJettisonReplicatesToPeer_AndServerRejectsForgedPackets()
         {
-            // Protocol v9 / rtd-13a pins
-            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
-            Assert.Equal("rtd-13a", JoinReqMsg.CurrentClientVersion);
-            Assert.Equal(9, new DirectoryHeartbeatRequest().ProtocolVersion);
-            Assert.Equal(9, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 12, "Active", 0).ProtocolVersion);
+            // Protocol v10 / rtd-14a pins
+            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+            Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
+            Assert.Equal(10, new DirectoryHeartbeatRequest().ProtocolVersion);
+            Assert.Equal(10, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 12, "Active", 0).ProtocolVersion);
 
             // ListenHost local check
             using (var listenHost = new ListenHostArenaSession(IPAddress.Loopback, 0, seed: 42, mapKind: ArenaMapKind.Desert, maxHumans: 4))
@@ -442,8 +442,8 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 6, autoRestartSec: 0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var clientA = new RemoteArenaSession(ep, "Alpha");
-            using var clientB = new RemoteArenaSession(ep, "Bravo");
+            using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "Alpha");
+            using var clientB = new RemoteArenaSession(ep, host.LocalPeerId, "Bravo");
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert.True(PumpUntil(host, new[] { clientA, clientB }, () => clientA.IsJoined && clientB.IsJoined, ref nowMs, 3000));
@@ -507,56 +507,43 @@ namespace RustToDust.Tests
                 3000), "Remote mounted jettison should replicate unmounted weapon & DropSpawnedEvent to peer");
             Assert.Equal(Catalog.TouringPlasma, clientB.ViewState.GroundDrops[^1].Module);
 
-            // 3. Forged raw wire packet tests via CultNetRudpSocketTransportConnection
-            using var rawSock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false };
-            rawSock.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            using var attacker = new CultNetRudpSocketTransportConnection(new CultNetRudpSocketTransportOptions
+            // 3. Forged raw wire packet tests via QuicEndpoint
+            using var runtime = new QuicRuntime();
+            using var attackerId = QuicRpkIdentity.Generate();
+            using var attackerEp = QuicEndpoint.BindClient(runtime, new IPEndPoint(IPAddress.Loopback, 0), attackerId, QuicTrustPolicy.Pinned(host.LocalPeerId));
+            using var attackerConn = attackerEp.ConnectAsync(ep, host.LocalPeerId).GetAwaiter().GetResult();
+            using var attackerStream = attackerConn.OpenBidirectionalStreamAsync().GetAwaiter().GetResult();
+
+            byte[] jp = SnapshotCodec.SerializeSchemaMessage(new JoinReqMsg
             {
-                Mode = CultNetRudpSocketMode.Client,
-                RuntimeId = "cut30-forger",
-                Socket = rawSock,
-                RemoteEndPoint = ep,
-                ConnectionId = 0x52544431,
-                ResendDelayMs = 100,
-                MaxFragmentBytes = SnapshotCodec.MaxLatestFrameBytes,
-                MaxPayloadBytes = 256 * 1024,
-                MaxPendingReliablePackets = 2048
+                Callsign = "Forger",
+                ReconnectToken = Guid.Empty,
+                ClientVersion = JoinReqMsg.CurrentClientVersion
             });
-            attacker.Connect();
+            attackerStream.SendFramed(jp);
 
             bool attackerJoined = false;
             int attackerSlot = -1;
-            uint schemaSeq = 1;
-            bool sentJoin = false;
+            var readTask = attackerStream.ReadFramedAsync().AsTask();
             var joinDeadline = DateTimeOffset.UtcNow.AddMilliseconds(3000);
             while (DateTimeOffset.UtcNow < joinDeadline && !attackerJoined)
             {
                 nowMs += 16;
-                if (attacker.Connected && !sentJoin)
-                {
-                    sentJoin = true;
-                    byte[] jp = SnapshotCodec.SerializeSchemaMessage(new JoinReqMsg
-                    {
-                        Callsign = "Forger",
-                        ReconnectToken = Guid.Empty,
-                        ClientVersion = JoinReqMsg.CurrentClientVersion
-                    });
-                    attacker.SendSchema(SnapshotCodec.WrapSchema(jp, 0, schemaSeq++));
-                }
                 host.StepOnce(nowMs);
-                while (attacker.TryReceiveOnce(out var frame) && frame is not null)
+                if (readTask.IsCompletedSuccessfully)
                 {
-                    if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelSchema, StringComparison.Ordinal))
+                    byte[]? frame = readTask.Result;
+                    if (frame is not null)
                     {
-                        var rt = SnapshotCodec.Unwrap(frame.Payload);
-                        if (SnapshotCodec.DeserializeSchemaMessage(rt.Payload) is JoinAcceptedMsg ja)
+                        if (SnapshotCodec.DeserializeSchemaMessage(frame) is JoinAcceptedMsg ja)
                         {
                             attackerJoined = true;
                             attackerSlot = ja.AssignedContenderId;
                         }
+                        readTask = attackerStream.ReadFramedAsync().AsTask();
                     }
                 }
-                Thread.Sleep(1);
+                Thread.Sleep(2);
             }
             Assert.True(attackerJoined && attackerSlot >= 0);
 
@@ -578,7 +565,7 @@ namespace RustToDust.Tests
             void SendForged(JettisonModuleCmdMsg cmd)
             {
                 byte[] p = SnapshotCodec.SerializeSchemaMessage(cmd);
-                attacker.SendSchema(SnapshotCodec.WrapSchema(p, 1, schemaSeq++));
+                attackerStream.SendFramed(p);
             }
 
             // Reject ReqSeq == 0, out-of-bounds cargo (-1, 999), unknown hardpoint, sole engine
@@ -590,12 +577,11 @@ namespace RustToDust.Tests
             // Replayed ReqSeq <= 4 must also be rejected even with valid CargoIndex = 0
             SendForged(new JettisonModuleCmdMsg { ReqSeq = 4, IsMounted = false, CargoIndex = 0 });
 
-            for (int i = 0; i < 15; i++)
+            for (int i = 0; i < 20; i++)
             {
                 nowMs += 16;
                 host.StepOnce(nowMs);
-                while (attacker.TryReceiveOnce(out _)) { }
-                Thread.Sleep(1);
+                Thread.Sleep(2);
             }
 
             Assert.Equal(dropsBeforeForged, host.Session.State.GroundDrops.Count);
@@ -617,12 +603,11 @@ namespace RustToDust.Tests
             {
                 SendForged(new JettisonModuleCmdMsg { ReqSeq = seq, IsMounted = false, CargoIndex = 0 });
             }
-            for (int i = 0; i < 15; i++)
+            for (int i = 0; i < 20; i++)
             {
                 nowMs += 10;
                 host.StepOnce(nowMs);
-                while (attacker.TryReceiveOnce(out _)) { }
-                Thread.Sleep(1);
+                Thread.Sleep(2);
             }
             int acceptedBurst = host.Session.State.GroundDrops.Count - dropsBeforeBurst;
             Assert.True(acceptedBurst <= 8, $"Per-peer burst limiter must cap jettisons at <= 8/sec, accepted {acceptedBurst}");

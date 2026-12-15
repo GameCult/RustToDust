@@ -9,7 +9,7 @@ using System.Numerics;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using GameCult.Networking;
+using GameCult.Networking.Quic;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using RustToDust.Core;
@@ -68,6 +68,33 @@ namespace RustToDust.Tests
             try
             {
                 using var http = new HttpClient { BaseAddress = new Uri(baseUrl) };
+                string testPeerId = new string('a', 64);
+
+                // 0. ProtocolVersion >= 10 without valid 64-hex ServerPeerId is rejected (400 BadRequest)
+                using (var missingPeerResp = await http.PostAsJsonAsync("/api/v1/servers/heartbeat", new DirectoryHeartbeatRequest
+                {
+                    Name = "NoPin",
+                    PublicHost = "203.0.113.42",
+                    UdpPort = 3076,
+                    PingPort = 3077,
+                    ProtocolVersion = 10,
+                    ServerPeerId = null
+                }))
+                {
+                    Assert.Equal(HttpStatusCode.BadRequest, missingPeerResp.StatusCode);
+                }
+                using (var badPeerResp = await http.PostAsJsonAsync("/api/v1/servers/heartbeat", new DirectoryHeartbeatRequest
+                {
+                    Name = "BadPin",
+                    PublicHost = "203.0.113.42",
+                    UdpPort = 3076,
+                    PingPort = 3077,
+                    ProtocolVersion = 10,
+                    ServerPeerId = "not-64-hex"
+                }))
+                {
+                    Assert.Equal(HttpStatusCode.BadRequest, badPeerResp.StatusCode);
+                }
 
                 // 1. Register with empty publicHost behind simulated nginx X-Real-IP -> auto-resolves to caller IP
                 using var regReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/servers/heartbeat")
@@ -77,6 +104,8 @@ namespace RustToDust.Tests
                         Name = "Yggdrasil Ring",
                         PublicHost = "",
                         UdpPort = 3076,
+                        PingPort = 3077,
+                        ServerPeerId = testPeerId.ToUpperInvariant(),
                         Map = "sion",
                         Seed = 77,
                         Humans = 2,
@@ -95,7 +124,7 @@ namespace RustToDust.Tests
                 Assert.False(string.IsNullOrWhiteSpace(ack.LeaseToken));
                 Assert.True(ack.TtlSeconds >= 1);
 
-                // 2. GET /api/v1/servers returns resolved publicHost and NEVER exposes leaseToken
+                // 2. GET /api/v1/servers returns resolved publicHost, normalized ServerPeerId, PingPort, and NEVER exposes leaseToken
                 string rawListJson = await http.GetStringAsync("/api/v1/servers");
                 Assert.DoesNotContain(ack.LeaseToken, rawListJson, StringComparison.Ordinal);
 
@@ -105,6 +134,8 @@ namespace RustToDust.Tests
                 Assert.Equal("203.0.113.42", list[0].PublicHost);
                 Assert.Equal("sion", list[0].Map);
                 Assert.Equal("Lobby", list[0].Phase);
+                Assert.Equal(testPeerId, list[0].ServerPeerId);
+                Assert.Equal(3077, list[0].PingPort);
 
                 // 3. Non-loopback X-Real-IP attempting to spoof loopback publicHost is rejected (400)
                 foreach (string spoofHost in new[] { "127.0.0.1", "localhost", "::1" })
@@ -115,7 +146,9 @@ namespace RustToDust.Tests
                         {
                             Name = "Spoofed",
                             PublicHost = spoofHost,
-                            UdpPort = 3076
+                            UdpPort = 3076,
+                            PingPort = 3077,
+                            ServerPeerId = testPeerId
                         })
                     };
                     spoofReq.Headers.TryAddWithoutValidation("X-Real-IP", "203.0.113.42");
@@ -130,7 +163,9 @@ namespace RustToDust.Tests
                     LeaseToken = "wrong-token-value",
                     Name = "Hijacked",
                     PublicHost = "203.0.113.42",
-                    UdpPort = 3076
+                    UdpPort = 3076,
+                    PingPort = 3077,
+                    ServerPeerId = testPeerId
                 });
                 Assert.Equal(HttpStatusCode.Forbidden, badRefresh.StatusCode);
 
@@ -152,6 +187,8 @@ namespace RustToDust.Tests
                     Name = "Yggdrasil Ring Updated",
                     PublicHost = "203.0.113.42",
                     UdpPort = 3076,
+                    PingPort = 3077,
+                    ServerPeerId = testPeerId,
                     Humans = 5,
                     Phase = "Active",
                     Wave = 1
@@ -179,6 +216,7 @@ namespace RustToDust.Tests
             {
                 int humans = 1;
                 string phase = "Lobby";
+                string reporterPeerId = new string('b', 64);
 
                 var reporter = new DirectoryReporter(
                     baseUrl,
@@ -191,7 +229,11 @@ namespace RustToDust.Tests
                         humans,
                         12,
                         phase,
-                        0),
+                        0,
+                        ServerMatchHost.ProtocolVersion,
+                        false,
+                        reporterPeerId,
+                        3080),
                     heartbeatInterval: TimeSpan.FromSeconds(30));
 
                 try
@@ -248,7 +290,7 @@ namespace RustToDust.Tests
                 mapKind: ArenaMapKind.Desert,
                 serverName: "Ping Coexistence Arena",
                 startInLobby: false);
-            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "ProbePilot");
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "ProbePilot");
 
             var joinDeadline = DateTime.UtcNow.AddSeconds(3);
             while (!client.IsJoined && DateTime.UtcNow < joinDeadline)
@@ -258,14 +300,14 @@ namespace RustToDust.Tests
             }
             Assert.True(client.IsJoined);
 
-            // Drive and fire concurrently on the active RUDP session while probing RTDP pings
+            // Drive and fire concurrently on the active QUIC session while probing RTDP pings on dedicated PingPort
             for (int i = 0; i < 15; i++)
             {
                 client.SubmitLocalInput(new PlayerInput(1f, 0.25f, 30f, 40f, Fire: true, InteractPickup: false, Brake: false), isPhysicsTick: true);
                 PumpHostAndClients(host, client);
             }
 
-            var target = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+            var target = new IPEndPoint(IPAddress.Loopback, host.PingPort);
             var pingTask = Task.Run(async () =>
             {
                 var results = new List<ServerPingResult>(4);
@@ -349,6 +391,7 @@ namespace RustToDust.Tests
                 serverName: "Host Authority Lobby");
             using var client = new RemoteArenaSession(
                 new IPEndPoint(IPAddress.Loopback, listenHost.Host.BoundPort),
+                listenHost.Host.LocalPeerId,
                 "Guest");
 
             var joinDeadline = DateTime.UtcNow.AddSeconds(3);
@@ -387,8 +430,8 @@ namespace RustToDust.Tests
                 allowClientReset: true,
                 startInLobby: true,
                 minHumansToStart: 2);
-            using var peerA = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "Alpha");
-            using var peerB = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "Bravo");
+            using var peerA = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "Alpha");
+            using var peerB = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "Bravo");
 
             var deadline = DateTime.UtcNow.AddSeconds(3);
             while ((!peerA.IsJoined || !peerB.IsJoined) && DateTime.UtcNow < deadline)
@@ -467,7 +510,7 @@ namespace RustToDust.Tests
                 seed: 42,
                 mapKind: ArenaMapKind.Desert,
                 startInLobby: true);
-            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "IdlePilot");
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "IdlePilot");
 
             long simNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             for (int i = 0; i < 100 && !client.IsJoined; i++)
@@ -485,6 +528,7 @@ namespace RustToDust.Tests
                 simNowMs += 50;
                 host.StepOnce(simNowMs);
                 client.PumpNetwork(simNowMs);
+                Thread.Sleep(2);
             }
 
             Assert.True(client.IsJoined);
@@ -506,6 +550,7 @@ namespace RustToDust.Tests
                 minHumansToStart: 2);
             using var remote = new RemoteArenaSession(
                 new IPEndPoint(IPAddress.Loopback, listenHost.Host.BoundPort),
+                listenHost.Host.LocalPeerId,
                 "DropMate");
 
             var deadline = DateTime.UtcNow.AddSeconds(3);
@@ -581,19 +626,9 @@ namespace RustToDust.Tests
             byte[] payload = SnapshotCodec.EncodeCorePvs(
                 1, 5, 10, 0f, 0, 0, 772f, MatchPhase.Lobby, null, 0, 0xFFF,
                 local, Vector3.Zero, contenders, walkers, specs);
-            byte[] wireFrame = SnapshotCodec.WrapLatest(payload, 1, 5);
-            byte[] rudpDatagram = CultNetRudpPacketCodec.Encode(new CultNetRudpPacket
-            {
-                ConnectionId = 0x52544431,
-                PacketType = CultNetRudpPacketType.Data,
-                ChannelId = SnapshotCodec.ChannelLatest,
-                Sequence = 5,
-                Sequenced = true,
-                Payload = wireFrame
-            });
 
-            Assert.True(rudpDatagram.Length <= SnapshotCodec.MaxLatestDatagramBytes,
-                $"Lobby CorePvs UDP datagram {rudpDatagram.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
+            Assert.True(payload.Length <= SnapshotCodec.MaxLatestDatagramBytes,
+                $"Lobby CorePvs QUIC datagram {payload.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
 
             Assert.True(SnapshotCodec.TryDecodeCorePvs(payload, out var decoded));
             Assert.Equal(MatchPhase.Lobby, decoded.Phase);
@@ -620,7 +655,7 @@ namespace RustToDust.Tests
                 serverName: multiByteName,
                 startInLobby: true);
 
-            var target = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+            var target = new IPEndPoint(IPAddress.Loopback, host.PingPort);
             var pingTask = ServerPingProbe.ProbeAsync(target, TimeSpan.FromSeconds(2));
             while (!pingTask.IsCompleted)
             {
@@ -647,6 +682,7 @@ namespace RustToDust.Tests
                 squadSize: 3);
             using var remote = new RemoteArenaSession(
                 new IPEndPoint(IPAddress.Loopback, listenHost.Host.BoundPort),
+                listenHost.Host.LocalPeerId,
                 "WingBuddy");
 
             var deadline = DateTime.UtcNow.AddSeconds(3);
@@ -722,7 +758,7 @@ namespace RustToDust.Tests
                 squadSize: 3);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-            using var clientA = new RemoteArenaSession(ep, "LeaderSwap");
+            using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "LeaderSwap");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var deadline = DateTime.UtcNow.AddSeconds(3);
             while (!clientA.IsJoined && DateTime.UtcNow < deadline)
@@ -795,7 +831,7 @@ namespace RustToDust.Tests
                 Thread.Sleep(1);
             }
 
-            using var clientARejoin = new RemoteArenaSession(ep, "LeaderSwap", tokenA);
+            using var clientARejoin = new RemoteArenaSession(ep, host.LocalPeerId, "LeaderSwap", tokenA);
             deadline = DateTime.UtcNow.AddSeconds(3);
             while (!clientARejoin.IsJoined && DateTime.UtcNow < deadline)
             {
@@ -808,7 +844,7 @@ namespace RustToDust.Tests
             Assert.Equal(0, clientARejoin.LocalContenderId);
 
             // 2. Late-join a fresh clientB mid-match while non-allies are outside PVS
-            using var clientB = new RemoteArenaSession(ep, "LateJoiner");
+            using var clientB = new RemoteArenaSession(ep, host.LocalPeerId, "LateJoiner");
             deadline = DateTime.UtcNow.AddSeconds(3);
             while (!clientB.IsJoined && DateTime.UtcNow < deadline)
             {

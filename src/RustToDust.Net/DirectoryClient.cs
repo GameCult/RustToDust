@@ -22,7 +22,9 @@ namespace RustToDust.Net
         int Wave,
         int ProtocolVersion,
         bool HasPassword,
-        DateTimeOffset ExpiresAtUtc);
+        DateTimeOffset ExpiresAtUtc,
+        string? ServerPeerId = null,
+        int PingPort = 0);
 
     public readonly record struct DirectoryHeartbeatSnapshot(
         string Name,
@@ -35,7 +37,9 @@ namespace RustToDust.Net
         string Phase,
         int Wave,
         int ProtocolVersion = ServerMatchHost.ProtocolVersion,
-        bool HasPassword = false);
+        bool HasPassword = false,
+        string? ServerPeerId = null,
+        int PingPort = 0);
 
     public static class DirectoryBrowserClient
     {
@@ -94,7 +98,9 @@ namespace RustToDust.Net
             string Phase,
             int Wave,
             int ProtocolVersion,
-            bool HasPassword);
+            bool HasPassword,
+            string? ServerPeerId,
+            int PingPort);
 
         private sealed class HeartbeatAck
         {
@@ -231,7 +237,9 @@ namespace RustToDust.Net
                     snap.Phase,
                     snap.Wave,
                     snap.ProtocolVersion,
-                    snap.HasPassword);
+                    snap.HasPassword,
+                    snap.ServerPeerId,
+                    snap.PingPort);
 
                 using var resp = await _http.PostAsJsonAsync($"{_baseUrl}/api/v1/servers/heartbeat", body, ct).ConfigureAwait(false);
                 if (resp.StatusCode == HttpStatusCode.Conflict || resp.StatusCode == HttpStatusCode.NotFound)

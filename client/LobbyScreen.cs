@@ -291,7 +291,7 @@ public sealed partial class LobbyScreen : Godot.Node
         {
             SetField(ref _countdownText, net.LastError is not null
                 ? $"CONNECTION LOST — {net.LastError}"
-                : "ESTABLISHING RUDP UPLINK TO SERVER LOBBY...");
+                : "ESTABLISHING QUIC UPLINK TO SERVER LOBBY...");
             SetField(ref _countdownColor, net.LastError is not null ? 3 : 2);
             SetField(ref _rosterSummary, "Awaiting authoritative lobby roster...");
             SetField(ref _canReady, false);

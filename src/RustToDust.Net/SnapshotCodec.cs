@@ -3,7 +3,6 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Text;
-using GameCult.Mesh;
 using MessagePack;
 using RustToDust.Core;
 
@@ -182,63 +181,12 @@ namespace RustToDust.Net
         public const byte PingWireVersion = 1;
         public const byte PingKindRequest = 1;
         public const byte PingKindResponse = 2;
-        public const string ChannelLatest = "latest";
-        public const string ChannelSchema = "schema";
-        public const string SchemaLatestId = "rtd.snap";
-        public const string SchemaInputId = "rtd.in";
-        public const string SchemaEventsId = "rtd.evt";
-        public const string BodyMatchId = "m";
-
-        // CultNetRudpPacketCodec fixed header (36) + "latest" (6) = 42 bytes
-        public const int CultNetRudpLatestOverheadBytes = 42;
-        // CultMeshRealtimeWireProtocol fixed header (37) + "latest" (6) + "rtd.snap" (8) + "m" (1) = 52 bytes
-        public const int CultMeshLatestOverheadBytes = 52;
-        public const int MaxLatestFrameBytes = MaxLatestDatagramBytes - CultNetRudpLatestOverheadBytes; // 1110 bytes
-        public const int MaxLatestPayloadBytes = MaxLatestFrameBytes - CultMeshLatestOverheadBytes; // 1058 bytes
+        public const int MaxLatestPayloadBytes = MaxLatestDatagramBytes; // 1152 bytes over QUIC RFC 9221 datagram
         public const int DroneSwarmHeaderBytes = 14;
         public const int DroneSwarmRecordBytes = 14;
-        public const int MaxDroneSwarmRecordsPerPacket = (MaxLatestPayloadBytes - DroneSwarmHeaderBytes) / DroneSwarmRecordBytes; // 74 records
+        public const int MaxDroneSwarmRecordsPerPacket = (MaxLatestPayloadBytes - DroneSwarmHeaderBytes) / DroneSwarmRecordBytes; // 81 records
         private const float MaxWirePelvisOffsetM = 1.27f;
         private const float MaxWireLeanRad = 15f * (MathF.PI / 180f);
-
-        public static byte[] WrapLatest(ReadOnlySpan<byte> payload, long producerEpoch, long sequence, string schemaId = SchemaLatestId)
-        {
-            var frame = new CultMeshRealtimeFrame
-            {
-                ChannelId = ChannelLatest,
-                SchemaId = schemaId,
-                BodyId = BodyMatchId,
-                ProducerEpoch = producerEpoch,
-                Sequence = sequence,
-                Delivery = CultMeshRealtimeDelivery.LatestOnly,
-                Payload = payload.ToArray()
-            };
-            byte[] encoded = CultMeshRealtimeWireProtocol.EncodeFrame(frame);
-            if (encoded.Length > MaxLatestFrameBytes)
-            {
-                throw new InvalidOperationException(
-                    $"Latest frame exceeded {MaxLatestFrameBytes}B cap ({encoded.Length}B; UDP wire cap {MaxLatestDatagramBytes}B).");
-            }
-            return encoded;
-        }
-
-        public static byte[] WrapSchema(ReadOnlySpan<byte> payload, long producerEpoch, long sequence, string schemaId = SchemaEventsId)
-        {
-            var frame = new CultMeshRealtimeFrame
-            {
-                ChannelId = ChannelSchema,
-                SchemaId = schemaId,
-                BodyId = BodyMatchId,
-                ProducerEpoch = producerEpoch,
-                Sequence = sequence,
-                Delivery = CultMeshRealtimeDelivery.ReliableOrdered,
-                Payload = payload.ToArray()
-            };
-            return CultMeshRealtimeWireProtocol.EncodeFrame(frame);
-        }
-
-        public static CultMeshRealtimeFrame Unwrap(byte[] wireBytes) =>
-            CultMeshRealtimeWireProtocol.DecodeFrame(wireBytes);
 
         public static byte[] SerializeSchemaMessage(ISchemaWireMessage msg) =>
             MessagePackSerializer.Serialize<ISchemaWireMessage>(msg);

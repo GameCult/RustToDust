@@ -29,7 +29,7 @@ public enum ClientScreenMode
 public partial class Main : Node3D
 {
     private const ulong ContenderStableIdBase = TargetStableIds.ContenderBase;
-    private const int DefaultNetPort = 3076;
+    internal const int DefaultNetPort = 3076;
 
     private TerrainRenderer _terrain = null!;
     private WorldCityRenderer _worldCity = null!;
@@ -53,6 +53,7 @@ public partial class Main : Node3D
     private GraphicsSettings _graphicsSettings = new();
     private GameSettings _gameSettings = new();
     private CosmeticEntitlementStore _cosmeticEntitlementStore = new();
+    private KnownHostsStore _knownHostsStore = new();
     private InputBindings _inputBindings = new();
     private IClientArenaSession? _session;
     private MatchState? _boundViewState;
@@ -89,6 +90,10 @@ public partial class Main : Node3D
     private bool _hasCallsignOverride;
     private string _lastSyncedGameCallsign = GameSettings.DefaultCallsign;
     private string _lastEndpoint = $"127.0.0.1:{DefaultNetPort}";
+    private string? _pendingRemoteEndpoint;
+    private string _pendingRemoteCallsign = GameSettings.DefaultCallsign;
+    private bool _pendingRemoteFromBrowser;
+    private bool _reportedRpkMismatchForSession;
 
     private PlayerInput? _scriptedInput;
     private float _cameraYaw;
@@ -215,6 +220,7 @@ public partial class Main : Node3D
         _gameSettings = GameSettings.Load(ResolveGameSettingsPath(), gfxPath, persistMigrated: !IsAutomatedRun);
         _gameSettings.Changed += OnGameSettingsChanged;
         _cosmeticEntitlementStore = new CosmeticEntitlementStore(IsAutomatedRun ? null : ResolveCosmeticAuthPath());
+        _knownHostsStore = new KnownHostsStore(IsAutomatedRun ? null : ResolveKnownHostsPath());
         _callsign = _gameSettings.Callsign;
         _lastSyncedGameCallsign = _gameSettings.Callsign;
         _inputBindings = InputBindings.Load(ResolveInputBindingsPath());
@@ -302,6 +308,7 @@ public partial class Main : Node3D
             () => _opticalZoom.CurrentMagnification) { Name = "Hud" };
         _hud.BindGameSettings(_gameSettings);
         _hud.JoinRequested += OnJoinRequested;
+        _hud.ReplaceSavedKeyRequested += OnReplaceSavedKeyRequested;
         _hud.HostRequested += OnHostRequested;
         _hud.SoloRequested += OnSoloRequested;
         _hud.CallsignChanged += OnInteractiveCallsignChanged;
@@ -369,6 +376,7 @@ public partial class Main : Node3D
 
         _serverBrowser = new ServerBrowser { Name = "ServerBrowser" };
         _serverBrowser.JoinRequested += OnBrowserJoinRequested;
+        _serverBrowser.ReplaceSavedKeyRequested += OnReplaceSavedKeyRequested;
         _serverBrowser.CallsignChanged += OnInteractiveCallsignChanged;
         _serverBrowser.HostRequested += () =>
         {
@@ -1813,6 +1821,10 @@ public partial class Main : Node3D
         {
             IPAddress defaultBind = listOnPublicDirectory || !fallbackToLocalOnFailure ? IPAddress.Any : IPAddress.Loopback;
             ParseBindAndPort(hostArg, defaultBind, DefaultNetPort, out IPAddress bindIp, out int port);
+            string? hostRpkSeedPath = IsAutomatedRun ? null : ResolveHostRpkSeedPath();
+            byte[]? hostRpkSeed = !string.IsNullOrWhiteSpace(hostRpkSeedPath)
+                ? ServerRpkKeyStore.LoadOrCreateSeed(hostRpkSeedPath)
+                : null;
             var hostSession = new ListenHostArenaSession(
                 bindIp,
                 port,
@@ -1822,7 +1834,8 @@ public partial class Main : Node3D
                 serverName: cleanServerName,
                 minHumansToStart: 1,
                 squadSize: activeSquadSize,
-                hostCosmetics: _gameSettings.Cosmetics);
+                hostCosmetics: _gameSettings.Cosmetics,
+                rpkSeed: hostRpkSeed);
             hostSession.Host.Session.SetHumanSlot(0, true, nextCallsign);
             if (_liveWeatherProvider is not null)
             {
@@ -1836,6 +1849,7 @@ public partial class Main : Node3D
             _mapKind = mapKind;
             _serverName = cleanServerName;
             _lastEndpoint = $"{(bindIp.Equals(IPAddress.Any) ? IPAddress.Loopback : bindIp)}:{hostSession.Host.BoundPort}";
+            GD.Print($"ListenHost QUIC listening on {_lastEndpoint}@{hostSession.Host.LocalPeerId.ToHex()} (pingPort={hostSession.Host.PingPort}/udp)");
             SyncCallsignState(nextCallsign);
 
             if (listOnPublicDirectory)
@@ -1870,22 +1884,35 @@ public partial class Main : Node3D
     {
         string nextCallsign = CommitCallsignForSessionLaunch(callsign, GameSettings.DefaultCallsign);
         Failure = null;
+        _hud.SetRpkMismatch(null, null);
         _hud.SetNetworkError(null);
+        _serverBrowser.SetRpkMismatch(null, null);
         _serverBrowser.SetError(null);
 
         try
         {
-            IPEndPoint ep = ResolveEndPoint(endpointText, DefaultNetPort);
+            ParsedEndpointPin pin = EndpointPinParser.Parse(endpointText, DefaultNetPort);
+            IPEndPoint ep = ResolveHostAndPort(pin.Host, pin.Port);
+            KnownHostsStore? tofuStore = pin.PinnedPeerId.HasValue ? null : _knownHostsStore;
+            string? tofuHostKey = pin.PinnedPeerId.HasValue ? null : pin.CanonicalHostKey;
+
             var remote = new RemoteArenaSession(
                 ep,
-                nextCallsign,
+                expectedServerPeerId: pin.PinnedPeerId,
+                callsign: nextCallsign,
                 requestedCosmetics: _gameSettings.Cosmetics,
-                authCredentials: _cosmeticEntitlementStore.LoadCredentials(createIfMissing: !IsAutomatedRun));
+                authCredentials: _cosmeticEntitlementStore.LoadCredentials(createIfMissing: !IsAutomatedRun),
+                knownHostsStore: tofuStore,
+                knownHostKey: tofuHostKey);
             remote.PumpNetwork();
 
             DisposeSessionAndDirectory();
             _session = remote;
             _lastEndpoint = endpointText.Trim();
+            _pendingRemoteEndpoint = _lastEndpoint;
+            _pendingRemoteCallsign = nextCallsign;
+            _pendingRemoteFromBrowser = fromBrowser;
+            _reportedRpkMismatchForSession = false;
             SyncCallsignState(nextCallsign);
             SetScreenMode(fromBrowser ? ClientScreenMode.Lobby : ClientScreenMode.InMatch);
             BindSessionPresentation(resetCamera: true);
@@ -1903,6 +1930,13 @@ public partial class Main : Node3D
             _serverBrowser.SetError(ex.Message);
             GD.PushError("RemoteArenaSession startup failed: " + ex);
         }
+    }
+
+    private void OnReplaceSavedKeyRequested(string hostKey)
+    {
+        _knownHostsStore.ForgetPeer(hostKey);
+        string endpointToRetry = string.IsNullOrWhiteSpace(_pendingRemoteEndpoint) ? hostKey : _pendingRemoteEndpoint;
+        StartRemoteSession(endpointToRetry, _pendingRemoteCallsign, _pendingRemoteFromBrowser);
     }
 
     private DirectoryHeartbeatSnapshot ReadCachedDirectorySnapshot()
@@ -1942,7 +1976,11 @@ public partial class Main : Node3D
                 Humans: humans,
                 MaxHumans: MatchState.ContenderCount,
                 Phase: phaseStr,
-                Wave: wave);
+                Wave: wave,
+                ProtocolVersion: ServerMatchHost.ProtocolVersion,
+                HasPassword: false,
+                ServerPeerId: hostSession.Host.LocalPeerId.ToHex(),
+                PingPort: hostSession.Host.PingPort);
         }
 
         if (changed)
@@ -2478,6 +2516,30 @@ public partial class Main : Node3D
         }
     }
 
+    private static string? ResolveKnownHostsPath()
+    {
+        try
+        {
+            return ProjectSettings.GlobalizePath("user://" + KnownHostsStore.DefaultFileName);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? ResolveHostRpkSeedPath()
+    {
+        try
+        {
+            return ProjectSettings.GlobalizePath("user://" + ServerRpkKeyStore.DefaultListenHostFileName);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static string? ResolveGraphicsSettingsPath()
     {
         try
@@ -2685,27 +2747,8 @@ public partial class Main : Node3D
         }
     }
 
-    private static IPEndPoint ResolveEndPoint(string endpointText, int defaultPort)
+    private static IPEndPoint ResolveHostAndPort(string host, int port)
     {
-        string trimmed = (endpointText ?? string.Empty).Trim();
-        if (string.IsNullOrEmpty(trimmed))
-        {
-            throw new ArgumentException("Server endpoint cannot be empty.");
-        }
-
-        string host = trimmed;
-        int port = defaultPort;
-        int colon = trimmed.LastIndexOf(':');
-        if (colon > 0 && trimmed[..colon].IndexOf(':') < 0)
-        {
-            host = trimmed[..colon].Trim();
-            string portStr = trimmed[(colon + 1)..].Trim();
-            if (!int.TryParse(portStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out port) || port is <= 0 or > 65535)
-            {
-                throw new FormatException($"Invalid port in endpoint '{endpointText}'.");
-            }
-        }
-
         if (IPAddress.TryParse(host, out var ip))
         {
             return new IPEndPoint(ip, port);
@@ -3079,6 +3122,24 @@ public partial class Main : Node3D
         }
 
         bool nowConnected = _session.ConnectionStatus.Connected;
+        if (_session is RemoteArenaSession { IsRpkPinMismatch: true } rpkMismatchSession && !_reportedRpkMismatchForSession)
+        {
+            _reportedRpkMismatchForSession = true;
+            string mismatchMsg = rpkMismatchSession.ConnectionStatus.LastError ?? "Server identity key mismatch.";
+            string? mismatchHostKey = rpkMismatchSession.RpkMismatchHostKey;
+            if (_pendingRemoteFromBrowser && !rpkMismatchSession.HasEverJoined)
+            {
+                DisposeSessionAndDirectory();
+                EnsureMenuSionBackdrop();
+                SetScreenMode(ClientScreenMode.ServerBrowser);
+                _serverBrowser.SetRpkMismatch(mismatchHostKey, mismatchMsg);
+                return;
+            }
+
+            _hud.SetRpkMismatch(mismatchHostKey, mismatchMsg);
+            _hud.SetNetworkPanelOpen(true);
+        }
+
         bool sessionReadyForPhaseRouting = _session is not RemoteArenaSession || nowConnected;
         if (sessionReadyForPhaseRouting)
         {

@@ -446,10 +446,10 @@ namespace RustToDust.Tests
         [Fact]
         public void CorePvsReplication_MirrorsThermalLockedBitWithoutExtraBytes()
         {
-            Assert.Equal(9, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(10, ServerMatchHost.ProtocolVersion);
 
             using var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 42, mapKind: ArenaMapKind.Desert);
-            using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "ThermalClient");
+            using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "ThermalClient");
             IClientArenaSession remoteIface = remote;
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -658,7 +658,7 @@ namespace RustToDust.Tests
         [Fact]
         public void Anvil_NineMountedModules_CorePvsMirrorsIndex8WeaponLockoutAndEngineSagParity()
         {
-            Assert.Equal(9, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(10, ServerMatchHost.ProtocolVersion);
             Assert.Equal(9, Catalog.Anvil.Hardpoints.Length);
 
             static ModuleSpec DefaultModuleFor(HardpointKind kind) => kind switch
@@ -694,7 +694,7 @@ namespace RustToDust.Tests
 
             // Subcase A: 9-module Anvil with Weapon at index 8 -> full loopback ServerMatchHost + RemoteArenaSession
             using (var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 42, mapKind: ArenaMapKind.Desert))
-            using (var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "AnvilIndex8Client"))
+            using (var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "AnvilIndex8Client"))
             {
                 IClientArenaSession remoteIface = remote;
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

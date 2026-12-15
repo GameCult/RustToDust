@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Numerics;
-using GameCult.Networking;
 using RustToDust.Core;
 using RustToDust.Net;
 using RustToDust.Ymir;
@@ -1834,21 +1833,11 @@ namespace RustToDust.Tests
             byte[] payload = SnapshotCodec.EncodeCorePvs(
                 1, 42, 84, 1.4f, 10, 100, 450f, MatchPhase.Active, null, 2, 0xFFF,
                 local, new Vector3(0.1f, 0.2f, 0.05f), contenders, walkers, specs);
-            byte[] wire = SnapshotCodec.WrapLatest(payload, 1, 1);
-            byte[] udp = CultNetRudpPacketCodec.Encode(new CultNetRudpPacket
-            {
-                ConnectionId = 0x52544431,
-                PacketType = CultNetRudpPacketType.Data,
-                ChannelId = SnapshotCodec.ChannelLatest,
-                Sequence = 1,
-                Sequenced = true,
-                Payload = wire
-            });
 
             Assert.True(payload.Length <= SnapshotCodec.MaxLatestPayloadBytes,
                 $"Payload {payload.Length}B > {SnapshotCodec.MaxLatestPayloadBytes}B");
-            Assert.True(udp.Length <= SnapshotCodec.MaxLatestDatagramBytes,
-                $"UDP {udp.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
+            Assert.True(payload.Length <= SnapshotCodec.MaxLatestDatagramBytes,
+                $"QUIC datagram {payload.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
             Assert.True(SnapshotCodec.TryDecodeCorePvs(payload, out var dec));
             Assert.NotEmpty(dec.Walkers);
             var s0 = dec.Walkers[0].Snapshot;

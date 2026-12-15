@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
-using GameCult.Networking;
+using GameCult.Networking.Quic;
 using RustToDust.Core;
 using RustToDust.Core.Navigation;
 using RustToDust.Net;
@@ -249,60 +249,47 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void ServerMatchHost_Refuses33aClientAtJoin_AndReplicatesFinalCentreToV9Client()
+        public void ServerMatchHost_Refuses33aClientAtJoin_AndReplicatesFinalCentreToV10Client()
         {
-            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
 
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 2001, ArenaMapKind.Desert, maxHumans: 4, autoRestartSec: 60.0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
             // 1. A 33a-era client ("rtd-12a") must be refused at join rather than accepted and desyncing.
-            using (var sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false })
+            using (var runtime = new QuicRuntime())
+            using (var legacyId = QuicRpkIdentity.Generate())
+            using (var legacyEp = QuicEndpoint.BindClient(runtime, new IPEndPoint(IPAddress.Loopback, 0), legacyId, QuicTrustPolicy.Pinned(host.LocalPeerId)))
+            using (var legacyConn = legacyEp.ConnectAsync(ep, host.LocalPeerId).GetAwaiter().GetResult())
+            using (var legacyStream = legacyConn.OpenBidirectionalStreamAsync().GetAwaiter().GetResult())
             {
-                sock.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-                using var legacyConn = new CultNetRudpSocketTransportConnection(new CultNetRudpSocketTransportOptions
-                {
-                    Mode = CultNetRudpSocketMode.Client,
-                    RuntimeId = "legacy-33a-client",
-                    Socket = sock,
-                    RemoteEndPoint = ep,
-                    ConnectionId = 0x52544431,
-                    ResendDelayMs = 100,
-                    MaxFragmentBytes = SnapshotCodec.MaxLatestFrameBytes,
-                    MaxPayloadBytes = 256 * 1024,
-                    MaxPendingReliablePackets = 2048
-                });
-                legacyConn.Connect();
-
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                bool sentJoin = false;
+                byte[] payload = SnapshotCodec.SerializeSchemaMessage(new JoinReqMsg
+                {
+                    Callsign = "Client33a",
+                    ReconnectToken = Guid.Empty,
+                    ClientVersion = "rtd-12a"
+                });
+                legacyStream.SendFramed(payload);
+
                 JoinRejectedMsg? rejected = null;
                 bool sawAccepted = false;
+                var readTask = legacyStream.ReadFramedAsync().AsTask();
 
-                for (int step = 0; step < 150 && rejected is null; step++)
+                var rejectDeadline = DateTimeOffset.UtcNow.AddMilliseconds(3000);
+                while (DateTimeOffset.UtcNow < rejectDeadline && rejected is null)
                 {
                     nowMs += 16;
-                    if (legacyConn.Connected && !sentJoin)
-                    {
-                        sentJoin = true;
-                        byte[] payload = SnapshotCodec.SerializeSchemaMessage(new JoinReqMsg
-                        {
-                            Callsign = "Client33a",
-                            ReconnectToken = Guid.Empty,
-                            ClientVersion = "rtd-12a"
-                        });
-                        legacyConn.SendSchema(SnapshotCodec.WrapSchema(payload, producerEpoch: 0, sequence: 1));
-                    }
-
                     host.StepOnce(nowMs);
-                    while (legacyConn.TryReceiveOnce(out var frame) && frame is not null)
+                    if (readTask.IsCompletedSuccessfully)
                     {
-                        var rt = SnapshotCodec.Unwrap(frame.Payload);
-                        if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelSchema, StringComparison.Ordinal))
+                        byte[]? frame = readTask.Result;
+                        if (frame is not null)
                         {
-                            var msg = SnapshotCodec.DeserializeSchemaMessage(rt.Payload);
+                            var msg = SnapshotCodec.DeserializeSchemaMessage(frame);
                             if (msg is JoinRejectedMsg rej) rejected = rej;
                             else if (msg is JoinAcceptedMsg) sawAccepted = true;
+                            readTask = legacyStream.ReadFramedAsync().AsTask();
                         }
                     }
                     Thread.Sleep(2);
@@ -311,11 +298,11 @@ namespace RustToDust.Tests
                 Assert.NotNull(rejected);
                 Assert.False(sawAccepted);
                 Assert.Contains("rtd-12a", rejected!.Reason, StringComparison.Ordinal);
-                Assert.Contains("protocol v9", rejected.Reason, StringComparison.Ordinal);
+                Assert.Contains("protocol v10", rejected.Reason, StringComparison.Ordinal);
             }
 
-            // 2. Current v9 client receives server FinalCenter and tracks SafeCenter as radius shrinks.
-            using var client = new RemoteArenaSession(ep, "V9Pilot");
+            // 2. Current v10 client receives server FinalCenter and tracks SafeCenter as radius shrinks.
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "V10Pilot");
             long pumpNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var deadline = DateTimeOffset.UtcNow.AddMilliseconds(3000);
             while (DateTimeOffset.UtcNow < deadline && !client.IsJoined)
@@ -326,7 +313,7 @@ namespace RustToDust.Tests
                 Thread.Sleep(2);
             }
 
-            Assert.True(client.IsJoined, $"Expected v9 client to join, error={client.ConnectionStatus.LastError}");
+            Assert.True(client.IsJoined, $"Expected v10 client to join, error={client.ConnectionStatus.LastError}");
             Assert.Equal(host.Session.State.Spectators.FinalCenterX, client.ViewState.Spectators.FinalCenterX);
             Assert.Equal(host.Session.State.Spectators.FinalCenterZ, client.ViewState.Spectators.FinalCenterZ);
 

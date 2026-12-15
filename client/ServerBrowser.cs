@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using GameCult.Networking.Quic;
 using GameCult.Thing.Contract;
 using Godot;
 using MessagePack;
@@ -40,7 +41,8 @@ public sealed partial class ServerBrowser : Godot.Node
         "direct_endpoint",
         "can_join",
         "footer_error",
-        "show_footer_error"
+        "show_footer_error",
+        "can_replace_key"
     };
 
     private static readonly string[] BrowserRowMembers =
@@ -74,6 +76,8 @@ public sealed partial class ServerBrowser : Godot.Node
         public required string RecordKey;
         public required string Host;
         public required int Port;
+        public int PingPort;
+        public QuicPeerId? ExpectedPeerId;
         public required string Name;
         public required string Map;
         public required int Humans;
@@ -85,7 +89,8 @@ public sealed partial class ServerBrowser : Godot.Node
         public bool TimedOut;
         public bool Probing = true;
         public bool Disposed;
-        public bool IsProtocolCompatible => ProtocolVersion == ServerMatchHost.ProtocolVersion;
+        public bool HasValidPeerId => IsLocalProbe || (ExpectedPeerId is { IsValid: true });
+        public bool IsProtocolCompatible => ProtocolVersion == ServerMatchHost.ProtocolVersion && HasValidPeerId;
     }
 
     private readonly ConcurrentQueue<Action> _mainThreadQueue = new();
@@ -105,11 +110,13 @@ public sealed partial class ServerBrowser : Godot.Node
     private bool _probeLocalhost = true;
     private string _directEndpoint = "127.0.0.1:3076";
     private string _footerError = string.Empty;
+    private string? _rpkMismatchHostKey;
     private string? _selectedKey;
     private string? _lastClickedKey;
     private long _lastClickMs;
 
     public event Action<string, string>? JoinRequested;
+    public event Action<string>? ReplaceSavedKeyRequested;
     public event Action<string>? CallsignChanged;
     public event Action? HostRequested;
     public event Action? BackRequested;
@@ -197,11 +204,24 @@ public sealed partial class ServerBrowser : Godot.Node
     public void SetError(string? message)
     {
         string next = string.IsNullOrWhiteSpace(message) ? string.Empty : message.Trim();
-        if (!string.Equals(_footerError, next, StringComparison.Ordinal))
+        bool changed = !string.Equals(_footerError, next, StringComparison.Ordinal);
+        if (string.IsNullOrEmpty(next) && _rpkMismatchHostKey is not null)
+        {
+            _rpkMismatchHostKey = null;
+            changed = true;
+        }
+        if (changed)
         {
             _footerError = next;
             PushBrowserState();
         }
+    }
+
+    public void SetRpkMismatch(string? hostKey, string? message)
+    {
+        _rpkMismatchHostKey = string.IsNullOrWhiteSpace(hostKey) ? null : hostKey.Trim();
+        _footerError = string.IsNullOrWhiteSpace(message) ? string.Empty : message.Trim();
+        PushBrowserState();
     }
 
     public void Refresh()
@@ -215,6 +235,7 @@ public sealed partial class ServerBrowser : Godot.Node
         _selectedKey = null;
         _lastClickedKey = null;
         _footerError = string.Empty;
+        _rpkMismatchHostKey = null;
 
         if (_probeLocalhost)
         {
@@ -224,6 +245,7 @@ public sealed partial class ServerBrowser : Godot.Node
                 RecordKey = $"{BrowserRowKeyPrefix}{_rowOrderSeq++:0000}:local",
                 Host = "127.0.0.1",
                 Port = 3076,
+                PingPort = 3077,
                 Name = "LOCALHOST (127.0.0.1:3076)",
                 Map = "-",
                 Humans = 0,
@@ -295,12 +317,18 @@ public sealed partial class ServerBrowser : Godot.Node
             }
 
             string key = $"dir:{s.ServerId:N}:{s.PublicHost}:{s.UdpPort}";
+            QuicPeerId? expectedPeerId = QuicPeerId.TryParse(s.ServerPeerId, out var parsedPeerId) ? parsedPeerId : null;
+            int pingPort = s.PingPort is > 0 and <= 65535
+                ? s.PingPort
+                : (s.UdpPort < 65535 ? s.UdpPort + 1 : 0);
             var row = new ServerRowModel
             {
                 Key = key,
                 RecordKey = $"{BrowserRowKeyPrefix}{_rowOrderSeq++:0000}:{s.ServerId:N}",
                 Host = s.PublicHost,
                 Port = s.UdpPort,
+                PingPort = pingPort,
+                ExpectedPeerId = expectedPeerId,
                 Name = string.IsNullOrWhiteSpace(s.Name) ? $"{s.PublicHost}:{s.UdpPort}" : s.Name.Trim(),
                 Map = FormatMap(s.Map),
                 Humans = s.Humans,
@@ -319,7 +347,8 @@ public sealed partial class ServerBrowser : Godot.Node
     {
         try
         {
-            var result = await ServerPingProbe.ProbeAsync(row.Host, row.Port, TimeSpan.FromMilliseconds(1400), ct).ConfigureAwait(false);
+            int probePort = row.PingPort > 0 ? row.PingPort : row.Port;
+            var result = await ServerPingProbe.ProbeAsync(row.Host, probePort, TimeSpan.FromMilliseconds(1400), ct).ConfigureAwait(false);
             _mainThreadQueue.Enqueue(() =>
             {
                 if (!IsInsideTree() || seq != _refreshSeq || row.Disposed || !_rows.Contains(row)) return;
@@ -475,9 +504,11 @@ public sealed partial class ServerBrowser : Godot.Node
         }
 
         bool selected = string.Equals(_selectedKey, row.Key, StringComparison.Ordinal);
-        bool incompatible = !row.Probing && !row.TimedOut && !row.IsProtocolCompatible;
+        bool incompatible = (!row.Probing && !row.TimedOut && row.ProtocolVersion != ServerMatchHost.ProtocolVersion) || !row.HasValidPeerId;
         bool mutedName = incompatible || (row.TimedOut && row.IsLocalProbe);
-        string displayPhase = incompatible ? $"v{row.ProtocolVersion} (INCOMPATIBLE)" : row.Phase;
+        string displayPhase = !row.HasValidPeerId
+            ? "NO RPK PIN"
+            : ((!row.Probing && !row.TimedOut && row.ProtocolVersion != ServerMatchHost.ProtocolVersion) ? $"v{row.ProtocolVersion} (INCOMPATIBLE)" : row.Phase);
 
         int phaseKind = incompatible ? 3 : row.Phase switch
         {
@@ -549,6 +580,7 @@ public sealed partial class ServerBrowser : Godot.Node
 
         bool canJoin = ComputeCanJoinSelected();
         bool hasErr = !string.IsNullOrEmpty(_footerError);
+        bool canReplaceKey = !string.IsNullOrEmpty(_rpkMismatchHostKey);
 
         _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, BrowserStateSchema, BrowserStateKey, (ref MessagePackWriter w) =>
         {
@@ -567,6 +599,7 @@ public sealed partial class ServerBrowser : Godot.Node
             WB(ref w, canJoin);
             WS(ref w, _footerError);
             WB(ref w, hasErr);
+            WB(ref w, canReplaceKey);
             if (written != BrowserStateMembers.Length)
             {
                 throw new InvalidOperationException($"BrowserState mismatch: wrote {written}, schema {BrowserStateMembers.Length}.");
@@ -617,7 +650,7 @@ public sealed partial class ServerBrowser : Godot.Node
             case "sb_direct_endpoint":
             {
                 string trimmed = raw.Trim();
-                if (trimmed.Length > 96) trimmed = trimmed[..96];
+                if (trimmed.Length > 256) trimmed = trimmed[..256];
                 if (!string.Equals(_directEndpoint, trimmed, StringComparison.Ordinal))
                 {
                     _directEndpoint = trimmed;
@@ -638,7 +671,7 @@ public sealed partial class ServerBrowser : Godot.Node
         if (TryGetCapturedText(inv, "sb_direct_endpoint", out string? rawEp))
         {
             string trimmed = (rawEp ?? string.Empty).Trim();
-            if (trimmed.Length > 96) trimmed = trimmed[..96];
+            if (trimmed.Length > 256) trimmed = trimmed[..256];
             _directEndpoint = trimmed;
         }
 
@@ -684,6 +717,17 @@ public sealed partial class ServerBrowser : Godot.Node
                 JoinSelected();
                 return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
+            case "sb_replace_key":
+                if (!string.IsNullOrWhiteSpace(_rpkMismatchHostKey))
+                {
+                    string hostKey = _rpkMismatchHostKey;
+                    _rpkMismatchHostKey = null;
+                    _footerError = string.Empty;
+                    PushBrowserState();
+                    ReplaceSavedKeyRequested?.Invoke(hostKey);
+                }
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
             default:
                 return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
         }
@@ -714,12 +758,23 @@ public sealed partial class ServerBrowser : Godot.Node
             var row = _rows[i];
             if (string.Equals(row.Key, _selectedKey, StringComparison.Ordinal))
             {
-                if (!row.Probing && !row.TimedOut && !row.IsProtocolCompatible)
+                if (!row.Probing && !row.TimedOut && row.ProtocolVersion != ServerMatchHost.ProtocolVersion)
                 {
                     SetError($"Server uses protocol v{row.ProtocolVersion}; this client requires v{ServerMatchHost.ProtocolVersion}. Download the latest build at https://rtd.gamecult.org");
                     return;
                 }
-                SetError(null);
+                if (!row.IsLocalProbe)
+                {
+                    if (row.ExpectedPeerId is not { IsValid: true } pin)
+                    {
+                        SetError("Directory row is missing a valid ServerPeerId; cannot verify server identity.");
+                        return;
+                    }
+                    SetRpkMismatch(null, null);
+                    JoinRequested?.Invoke($"{KnownHostsStore.CanonicalKey(row.Host, row.Port)}@{pin.ToHex()}", _callsign);
+                    return;
+                }
+                SetRpkMismatch(null, null);
                 JoinRequested?.Invoke($"{row.Host}:{row.Port}", _callsign);
                 return;
             }
@@ -731,10 +786,15 @@ public sealed partial class ServerBrowser : Godot.Node
         string ep = _directEndpoint.Trim();
         if (string.IsNullOrEmpty(ep))
         {
-            SetError("Enter host:port to connect directly.");
+            SetError("Enter host:port or host:port@<peerId> to connect directly.");
             return;
         }
-        SetError(null);
+        if (!EndpointPinParser.TryParse(ep, Main.DefaultNetPort, out _, out string? parseErr))
+        {
+            SetError(parseErr ?? "Invalid endpoint. Use host:port or host:port@<64-hex-peerId>.");
+            return;
+        }
+        SetRpkMismatch(null, null);
         JoinRequested?.Invoke(ep, _callsign);
     }
 
@@ -932,9 +992,10 @@ public sealed partial class ServerBrowser : Godot.Node
 
         var footerRow = Row("sb_footer_row", new ThingNode[]
         {
-            Label("sb_ep_lbl", "DIRECT IP:PORT", "body_muted"),
+            Label("sb_ep_lbl", "DIRECT HOST:PORT", "body_muted"),
             TextInputField("sb_direct_endpoint", "127.0.0.1:3076", StateBindText(st, "direct_endpoint"), "sb_submit_direct", minHeight: 24.0, width: 240.0),
             ImperialButton("sb_btn_direct", "DIRECT CONNECT", "sb_direct_connect", ImperialThingPalette.OrangeCol, minHeight: 34.0, textStyle: "button_sm", width: 150.0),
+            ImperialButton("sb_btn_replace_key", "REPLACE SAVED KEY", "sb_replace_key", ImperialThingPalette.RedCol, minHeight: 34.0, textStyle: "button_sm", width: 175.0, visible: StateBindBool(st, "can_replace_key")),
             new BoxNode(Common("sb_footer_spacer"), MakeStyle(grow: 1.0), EmptyPaint, new RoleGroup(), Array.Empty<ThingNode>()),
             ImperialButton("sb_btn_join", "JOIN SELECTED", "sb_join_selected", ImperialThingPalette.OliveCol, minHeight: 34.0, textStyle: "button", width: 170.0, enabled: StateBindBool(st, "can_join"))
         }, gap: 10.0);
@@ -988,6 +1049,7 @@ public sealed partial class ServerBrowser : Godot.Node
                 Cmd("sb_select_row"),
                 Cmd("sb_submit_direct", "sb_callsign", "sb_direct_endpoint"),
                 Cmd("sb_direct_connect", "sb_callsign", "sb_direct_endpoint"),
+                Cmd("sb_replace_key", "sb_callsign", "sb_direct_endpoint"),
                 Cmd("sb_join_selected", "sb_callsign")
             });
     }

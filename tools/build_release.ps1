@@ -28,6 +28,8 @@ $MinReleaseHbGpuDllBytes = 100000L
 $MaxReleaseHbGpuDllBytes = 2621440L # < 2.5 MiB HarfBuzz 15.2.0 hb-gpu DLL budget
 $MinReleaseThingFfiDllBytes = 1000000L
 $MaxReleaseThingFfiDllBytes = 25000000L # Release thing-ffi DLL (~9-11 MiB; Debug is much larger)
+$MinReleaseCultNetQuicDllBytes = 500000L
+$MaxReleaseCultNetQuicDllBytes = 10485760L # Release cultnet_quic.dll (~1-10 MB)
 
 function Resolve-RepoPath {
     param([string]$PathValue, [string]$BaseDir)
@@ -301,6 +303,24 @@ if ($thingFfiDllLen -lt $MinReleaseThingFfiDllBytes -or $thingFfiDllLen -gt $Max
 }
 Write-Host "Verified Release thing_ffi.dll ($thingFfiDllLen B)."
 
+Write-Host "`n[1d/5] Building Release cultnet_quic.dll..."
+$cultNetQuicBuildScript = Join-Path $CultLibRoot "scripts\build-cultnet-quic-native.ps1"
+$cultNetQuicOutDir = Join-Path $CultLibRoot "artifacts\cultnet-quic-native\win-x64"
+& powershell -NoProfile -ExecutionPolicy Bypass -File $cultNetQuicBuildScript -Configuration Release -OutputDirectory $cultNetQuicOutDir
+if ($LASTEXITCODE -ne 0) {
+    throw "build-cultnet-quic-native.ps1 failed with exit code $LASTEXITCODE."
+}
+
+$cultNetQuicDllPath = Join-Path $cultNetQuicOutDir "cultnet_quic.dll"
+if (-not (Test-Path $cultNetQuicDllPath)) {
+    throw "Release cultnet_quic.dll not found at '$cultNetQuicDllPath'."
+}
+$cultNetQuicDllLen = (Get-Item $cultNetQuicDllPath).Length
+if ($cultNetQuicDllLen -lt $MinReleaseCultNetQuicDllBytes -or $cultNetQuicDllLen -gt $MaxReleaseCultNetQuicDllBytes) {
+    throw "cultnet_quic.dll size outside Release range ($MinReleaseCultNetQuicDllBytes..$MaxReleaseCultNetQuicDllBytes B): got $cultNetQuicDllLen bytes at '$cultNetQuicDllPath'."
+}
+Write-Host "Verified Release cultnet_quic.dll ($cultNetQuicDllLen B)."
+
 # Step 2: Export Windows Desktop Release via Godot
 Write-Host "`n[2/5] Exporting Windows Desktop Release..."
 if (Test-Path $StageDir) {
@@ -370,7 +390,7 @@ if (-not $stagedDataDir) {
 # Remove PDBs if any slipped through
 Get-ChildItem -Path $StageDir -Recurse -Filter "*.pdb" -File | Remove-Item -Force
 
-# Step 3: Stage Release ymir_box3d.dll, rtd_hbgpu.dll, thing_ffi.dll, licenses & runtime assets/
+# Step 3: Stage Release ymir_box3d.dll, rtd_hbgpu.dll, thing_ffi.dll, cultnet_quic.dll, licenses & runtime assets/
 Write-Host "`n[3/5] Staging Release native DLLs, licenses, and runtime assets/..."
 Copy-Item -Path $ymirDllPath -Destination (Join-Path $StageDir "ymir_box3d.dll") -Force
 Copy-Item -Path $ymirDllPath -Destination (Join-Path $stagedDataDir "ymir_box3d.dll") -Force
@@ -378,6 +398,8 @@ Copy-Item -Path $hbGpuDllPath -Destination (Join-Path $StageDir "rtd_hbgpu.dll")
 Copy-Item -Path $hbGpuDllPath -Destination (Join-Path $stagedDataDir "rtd_hbgpu.dll") -Force
 Copy-Item -Path $thingFfiDllPath -Destination (Join-Path $StageDir "thing_ffi.dll") -Force
 Copy-Item -Path $thingFfiDllPath -Destination (Join-Path $stagedDataDir "thing_ffi.dll") -Force
+Copy-Item -Path $cultNetQuicDllPath -Destination (Join-Path $StageDir "cultnet_quic.dll") -Force
+Copy-Item -Path $cultNetQuicDllPath -Destination (Join-Path $stagedDataDir "cultnet_quic.dll") -Force
 
 $fontLicenseSrc = Join-Path $AssetsSrcDir "fonts\OFL-1.1.txt"
 if (-not (Test-Path $fontLicenseSrc)) {

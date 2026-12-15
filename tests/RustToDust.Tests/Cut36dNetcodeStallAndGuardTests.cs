@@ -37,6 +37,7 @@ namespace RustToDust.Tests
                 startInLobby: false);
             using var client = new RemoteArenaSession(
                 new IPEndPoint(IPAddress.Loopback, host.BoundPort),
+                expectedServerPeerId: host.LocalPeerId,
                 callsign: "StallGuard");
 
             PumpUntilJoined(host, client, ref nowMs);
@@ -157,6 +158,7 @@ namespace RustToDust.Tests
                 startInLobby: false);
             var client = new RemoteArenaSession(
                 new IPEndPoint(IPAddress.Loopback, host.BoundPort),
+                expectedServerPeerId: host.LocalPeerId,
                 callsign: "SionWarmTest")
             {
                 EnableBackgroundCollisionWarm = true
@@ -453,6 +455,7 @@ namespace RustToDust.Tests
             // 1. Server rejects JoinReqMsg with empty Sion MapAssetHash.
             using (var emptyClient = new RemoteArenaSession(
                 new IPEndPoint(IPAddress.Loopback, host.BoundPort),
+                expectedServerPeerId: host.LocalPeerId,
                 callsign: "EmptyHash")
             {
                 EnableBackgroundCollisionWarm = false,
@@ -474,6 +477,7 @@ namespace RustToDust.Tests
             // 2. Server rejects JoinReqMsg with mismatched Sion MapAssetHash.
             using (var badClient = new RemoteArenaSession(
                 new IPEndPoint(IPAddress.Loopback, host.BoundPort),
+                expectedServerPeerId: host.LocalPeerId,
                 callsign: "BadHash")
             {
                 EnableBackgroundCollisionWarm = false,
@@ -504,6 +508,7 @@ namespace RustToDust.Tests
 
             using (var clientRejectingBadServer = new RemoteArenaSession(
                 new IPEndPoint(IPAddress.Loopback, host.BoundPort),
+                expectedServerPeerId: host.LocalPeerId,
                 callsign: "ClientGuard")
             {
                 EnableBackgroundCollisionWarm = false

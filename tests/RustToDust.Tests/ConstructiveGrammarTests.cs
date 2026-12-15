@@ -428,8 +428,8 @@ public sealed class ConstructiveGrammarTests
     [Fact]
     public void ProtocolV3AndConstructivePersistence_ReloadAndLateJoinPreserveMemberKindWithZeroSolvers()
     {
-        Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
-        Assert.Equal("rtd-13a", JoinReqMsg.CurrentClientVersion);
+        Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+        Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
         string tempDir = Path.Combine(Path.GetTempPath(), "rtd-cut18b2a-persist-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
@@ -469,7 +469,7 @@ public sealed class ConstructiveGrammarTests
                 Assert.True(city2.TryGetWallCellState(in winKey, out var rw) && rw!.MissingLo == wMask);
                 Assert.True(city2.TryGetWallCellState(in slabKey, out var rs) && rs!.MissingLo == sMask);
 
-                using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host2.BoundPort), "GrammarJoiner");
+                using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host2.BoundPort), host2.LocalPeerId, "GrammarJoiner");
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 for (int i = 0; i < 150 && (!client.IsJoined || client.ViewState.SionCity!.ActiveDecomposedCellCount < 3); i++)
                 {
@@ -498,10 +498,11 @@ public sealed class ConstructiveGrammarTests
             IPAddress.Loopback, 0, seed: 101, ArenaMapKind.Desert, autoRestartSec: 0, persistScars: false);
         var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
-        using var clientA = new RemoteArenaSession(ep, "ObserverA");
-        using var clientB = new RemoteArenaSession(ep, "BlockerB");
+        using var clientA = new RemoteArenaSession(ep, host.LocalPeerId, "ObserverA");
+        using var clientB = new RemoteArenaSession(ep, host.LocalPeerId, "BlockerB");
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        for (int i = 0; i < 100 && (!clientA.IsJoined || !clientB.IsJoined); i++)
+        var joinDeadline = DateTimeOffset.UtcNow.AddSeconds(3);
+        while (DateTimeOffset.UtcNow < joinDeadline && (!clientA.IsJoined || !clientB.IsJoined))
         {
             nowMs += 16;
             host.StepOnce(nowMs);
@@ -509,6 +510,7 @@ public sealed class ConstructiveGrammarTests
             clientB.PumpNetwork(nowMs);
             clientA.BeginRenderFrame(1f / 60f, 1f);
             clientB.BeginRenderFrame(1f / 60f, 1f);
+            System.Threading.Thread.Sleep(2);
         }
         Assert.True(clientA.IsJoined && clientB.IsJoined);
 

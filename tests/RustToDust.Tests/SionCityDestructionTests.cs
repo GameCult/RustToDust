@@ -390,7 +390,7 @@ namespace RustToDust.Tests
             ulong histAll = histBldg.ZoneCount == 64 ? ulong.MaxValue : ((1UL << histBldg.ZoneCount) - 1UL);
             Assert.True(host.Session.State.ApplyBuildingFracture(histBldg.BuildingId, histAll, histAll, recordInLedger: true));
 
-            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "CityTester");
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "CityTester");
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             for (int i = 0; i < 120 && !client.IsJoined; i++)
             {

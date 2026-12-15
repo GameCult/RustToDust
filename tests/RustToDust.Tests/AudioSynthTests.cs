@@ -255,13 +255,15 @@ public sealed class AudioSynthTests
 
         // Loopback host + remote receives ShotFiredEvent through IClientArenaSession.DrainSimEvents
         using var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 42, mapKind: ArenaMapKind.Desert);
-        using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "AudioRemote");
+        using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "AudioRemote");
         IClientArenaSession remoteIface = remote;
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        for (int t = 0; t < 15 && !remote.IsJoined; t++)
+        var joinDeadline = DateTimeOffset.UtcNow.AddMilliseconds(3000);
+        for (int t = 0; DateTimeOffset.UtcNow < joinDeadline && !remote.IsJoined; t++)
         {
             host.StepOnce(nowMs + t * 16);
             remoteIface.BeginRenderFrame(1.0 / 60.0, 1.0f);
+            System.Threading.Thread.Sleep(2);
         }
         Assert.True(remote.IsJoined);
         host.Session.SetContenderPose(remote.LocalContenderId, 0f, 0f, 0f);
@@ -288,17 +290,19 @@ public sealed class AudioSynthTests
     public void RemoteArenaSession_UpdatesRemoteContenderSpeedAndYawFromSnapshot()
     {
         using var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 42, mapKind: ArenaMapKind.Desert);
-        using var remoteA = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "Observer");
-        using var remoteB = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "Driver");
+        using var remoteA = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "Observer");
+        using var remoteB = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "Driver");
         IClientArenaSession ifaceA = remoteA;
         IClientArenaSession ifaceB = remoteB;
 
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        for (int t = 0; t < 20 && (!remoteA.IsJoined || !remoteB.IsJoined); t++)
+        var joinDeadline = DateTimeOffset.UtcNow.AddMilliseconds(3000);
+        for (int t = 0; DateTimeOffset.UtcNow < joinDeadline && (!remoteA.IsJoined || !remoteB.IsJoined); t++)
         {
             host.StepOnce(nowMs + t * 16);
             ifaceA.BeginRenderFrame(1.0 / 60.0, 1.0f);
             ifaceB.BeginRenderFrame(1.0 / 60.0, 1.0f);
+            System.Threading.Thread.Sleep(2);
         }
         Assert.True(remoteA.IsJoined && remoteB.IsJoined);
 
