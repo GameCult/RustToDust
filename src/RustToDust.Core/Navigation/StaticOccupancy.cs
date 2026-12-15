@@ -625,6 +625,7 @@ namespace RustToDust.Core.Navigation
             Array.Fill(_localTerrainCache, float.NaN, 0, cacheSize);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void RasteriseSionDirtyRect(MatchState state, in OccupancyDirtyRect rect)
         {
             int clipMinGx = Math.Clamp((int)MathF.Floor(rect.MinX + HalfExtent), 0, GridRes - 1);
@@ -727,10 +728,39 @@ namespace RustToDust.Core.Navigation
                     float clipColMinY = globalMinY + GroundBandMinOffsetM;
                     float clipColMaxY = globalMaxY + GroundBandMaxOffsetM;
                     float clipIntMinY = globalMinY + InteriorMinOffsetM;
+                    float allAboveOffset = MathF.Max(InteriorMinOffsetM, GroundBandMaxOffsetM) + 0.05f;
                     for (int bi = 0; bi < _scratchStandingIds.Count; bi++)
                     {
+                        ushort standId = _scratchStandingIds[bi];
+                        var standBm = catalog.Buildings[standId];
+                        int bGx0 = Math.Clamp((int)MathF.Floor(standBm.BoundsMin.X - CellHitRadiusM + HalfExtent), clipMinGx, clipMaxGx);
+                        int bGx1 = Math.Clamp((int)MathF.Floor(standBm.BoundsMax.X + CellHitRadiusM + HalfExtent), clipMinGx, clipMaxGx);
+                        int bGz0 = Math.Clamp((int)MathF.Floor(standBm.BoundsMin.Z - CellHitRadiusM + HalfExtent), clipMinGz, clipMaxGz);
+                        int bGz1 = Math.Clamp((int)MathF.Floor(standBm.BoundsMax.Z + CellHitRadiusM + HalfExtent), clipMinGz, clipMaxGz);
+                        float bldgMaxY = globalMaxY;
+                        if (bGx0 <= bGx1 && bGz0 <= bGz1)
+                        {
+                            int bx0 = Math.Clamp((bGx0 >> 2) - blockBaseBx, 0, blockW - 1);
+                            int bx1 = Math.Clamp((bGx1 >> 2) - blockBaseBx, 0, blockW - 1);
+                            int bz0 = Math.Clamp((bGz0 >> 2) - blockBaseBz, 0, blockH - 1);
+                            int bz1 = Math.Clamp((bGz1 >> 2) - blockBaseBz, 0, blockH - 1);
+                            float localMax = float.NegativeInfinity;
+                            for (int bz = bz0; bz <= bz1; bz++)
+                            {
+                                int row = bz * blockW;
+                                for (int bx = bx0; bx <= bx1; bx++)
+                                {
+                                    float v = _localBlockMaxY[row + bx];
+                                    if (v > localMax) localMax = v;
+                                }
+                            }
+                            if (float.IsFinite(localMax))
+                            {
+                                bldgMaxY = localMax;
+                            }
+                        }
                         catalog.AppendBuildingCollisionAndInteriorMeshes(
-                            _scratchStandingIds[bi],
+                            standId,
                             city.GetCollapsedMask,
                             _scratchVerts,
                             _scratchColIndices,
@@ -743,7 +773,8 @@ namespace RustToDust.Core.Navigation
                             clipMaxZ: queryMaxZ,
                             clipColMinY: clipColMinY,
                             clipColMaxY: clipColMaxY,
-                            clipIntMinY: clipIntMinY);
+                            clipIntMinY: clipIntMinY,
+                            clipAllAboveIntY: bldgMaxY + allAboveOffset);
                     }
 
                     if (_scratchColIndices.Count > 0)
@@ -932,20 +963,20 @@ namespace RustToDust.Core.Navigation
         private readonly struct TriHit2D
         {
             public readonly bool IsSegment;
-            public readonly float Ax, Az, Abx, Abz, InvAb, T1, InvAbz;
-            public readonly float Bx, Bz, Bcx, Bcz, InvBc, T2, InvBcz;
-            public readonly float Cx, Cz, Cax, Caz, InvCa, T3, InvCaz;
+            public readonly float Ax, Az, Abx, Abz, InvAb, T1, InvAbz, Pad1;
+            public readonly float Bx, Bz, Bcx, Bcz, InvBc, T2, InvBcz, Pad2;
+            public readonly float Cx, Cz, Cax, Caz, InvCa, T3, InvCaz, Pad3;
 
             private TriHit2D(
                 bool isSegment,
-                float ax, float az, float abx, float abz, float invAb, float t1, float invAbz,
-                float bx, float bz, float bcx, float bcz, float invBc, float t2, float invBcz,
-                float cx, float cz, float cax, float caz, float invCa, float t3, float invCaz)
+                float ax, float az, float abx, float abz, float invAb, float t1, float invAbz, float pad1,
+                float bx, float bz, float bcx, float bcz, float invBc, float t2, float invBcz, float pad2,
+                float cx, float cz, float cax, float caz, float invCa, float t3, float invCaz, float pad3)
             {
                 IsSegment = isSegment;
-                Ax = ax; Az = az; Abx = abx; Abz = abz; InvAb = invAb; T1 = t1; InvAbz = invAbz;
-                Bx = bx; Bz = bz; Bcx = bcx; Bcz = bcz; InvBc = invBc; T2 = t2; InvBcz = invBcz;
-                Cx = cx; Cz = cz; Cax = cax; Caz = caz; InvCa = invCa; T3 = t3; InvCaz = invCaz;
+                Ax = ax; Az = az; Abx = abx; Abz = abz; InvAb = invAb; T1 = t1; InvAbz = invAbz; Pad1 = pad1;
+                Bx = bx; Bz = bz; Bcx = bcx; Bcz = bcz; InvBc = invBc; T2 = t2; InvBcz = invBcz; Pad2 = pad2;
+                Cx = cx; Cz = cz; Cax = cax; Caz = caz; InvCa = invCa; T3 = t3; InvCaz = invCaz; Pad3 = pad3;
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -976,7 +1007,7 @@ namespace RustToDust.Core.Navigation
                     float inv = l2 > 1e-8f ? 1f / l2 : 0f;
                     float threshSq = l2 > 1e-8f ? CellHitRadiusSq * l2 : 0f;
                     float invVz = MathF.Abs(vz) > 1e-5f ? 1f / vz : 0f;
-                    return new TriHit2D(true, sx, sz, vx, vz, inv, threshSq, invVz, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                    return new TriHit2D(true, sx, sz, vx, vz, inv, threshSq, invVz, l2, 0, 0, 0, 0, 0, 0, 0, MathF.Sqrt(threshSq) + 1e-3f, 0, 0, 0, 0, 0, 0, 0, 0);
                 }
 
                 if (area < 0f)
@@ -990,34 +1021,58 @@ namespace RustToDust.Core.Navigation
                 float abL2 = abx * abx + abz * abz;
                 float bcL2 = bcx * bcx + bcz * bcz;
                 float caL2 = cax * cax + caz * caz;
+                float t1 = CellHitRadiusSq * abL2;
+                float t2 = CellHitRadiusSq * bcL2;
+                float t3 = CellHitRadiusSq * caL2;
                 return new TriHit2D(
                     false,
-                    a.X, a.Z, abx, abz, abL2 > 1e-8f ? 1f / abL2 : 0f, CellHitRadiusSq * abL2, MathF.Abs(abz) > 1e-5f ? 1f / abz : 0f,
-                    b.X, b.Z, bcx, bcz, bcL2 > 1e-8f ? 1f / bcL2 : 0f, CellHitRadiusSq * bcL2, MathF.Abs(bcz) > 1e-5f ? 1f / bcz : 0f,
-                    c.X, c.Z, cax, caz, caL2 > 1e-8f ? 1f / caL2 : 0f, CellHitRadiusSq * caL2, MathF.Abs(caz) > 1e-5f ? 1f / caz : 0f);
+                    a.X, a.Z, abx, abz, abL2 > 1e-8f ? 1f / abL2 : 0f, t1, MathF.Abs(abz) > 1e-5f ? 1f / abz : 0f, MathF.Sqrt(t1),
+                    b.X, b.Z, bcx, bcz, bcL2 > 1e-8f ? 1f / bcL2 : 0f, t2, MathF.Abs(bcz) > 1e-5f ? 1f / bcz : 0f, MathF.Sqrt(t2),
+                    c.X, c.Z, cax, caz, caL2 > 1e-8f ? 1f / caL2 : 0f, t3, MathF.Abs(caz) > 1e-5f ? 1f / caz : 0f, MathF.Sqrt(t3));
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public bool ContainsOrNear(float px, float pz)
+            public void PrepareRow(float cz, out float r1, out float r2, out float r3)
+            {
+                r1 = Abx * (cz - Az);
+                if (IsSegment)
+                {
+                    r2 = (cz - Az) * Abz;
+                    r3 = 0f;
+                    return;
+                }
+                r2 = Bcx * (cz - Bz);
+                r3 = Cax * (cz - Cz);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool ContainsOrNearRow(float px, float pz, float r1, float r2, float r3)
             {
                 if (IsSegment)
                 {
-                    float cross = Abx * (pz - Az) - Abz * (px - Ax);
-                    if (cross * cross > T1)
+                    float dpx = px - Ax;
+                    float cross = r1 - Abz * dpx;
+                    float crossSq = cross * cross;
+                    if (crossSq > T1)
                     {
                         return false;
                     }
-                    float u = InvAb > 0f ? Math.Clamp(((px - Ax) * Abx + (pz - Az) * Abz) * InvAb, 0f, 1f) : 0f;
+                    float dot = dpx * Abx + r2;
+                    if (dot >= 0f && dot <= Pad1 && crossSq <= T1 * 0.999f)
+                    {
+                        return true;
+                    }
+                    float u = InvAb > 0f ? Math.Clamp(dot * InvAb, 0f, 1f) : 0f;
                     float dx = px - (Ax + Abx * u);
                     float dz = pz - (Az + Abz * u);
                     return dx * dx + dz * dz <= CellHitRadiusSq;
                 }
 
-                float e1 = Abx * (pz - Az) - Abz * (px - Ax);
+                float e1 = r1 - Abz * (px - Ax);
                 if (e1 < 0f && e1 * e1 > T1) return false;
-                float e2 = Bcx * (pz - Bz) - Bcz * (px - Bx);
+                float e2 = r2 - Bcz * (px - Bx);
                 if (e2 < 0f && e2 * e2 > T2) return false;
-                float e3 = Cax * (pz - Cz) - Caz * (px - Cx);
+                float e3 = r3 - Caz * (px - Cx);
                 if (e3 < 0f && e3 * e3 > T3) return false;
                 if (e1 >= 0f && e2 >= 0f && e3 >= 0f)
                 {
@@ -1047,46 +1102,64 @@ namespace RustToDust.Core.Navigation
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool ContainsOrNear(float px, float pz)
+            {
+                PrepareRow(pz, out float r1, out float r2, out float r3);
+                return ContainsOrNearRow(px, pz, r1, r2, r3);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public bool TryGetRowGxRange(float cz, float half, int gx0, int gx1, out int rowGx0, out int rowGx1)
             {
-                if (gx1 - gx0 <= 2)
-                {
-                    rowGx0 = gx0;
-                    rowGx1 = gx1;
-                    return true;
-                }
-
-                float minX = -half + gx0 + 0.5f;
-                float maxX = -half + gx1 + 0.5f;
                 if (IsSegment)
                 {
-                    if (InvAbz != 0f)
+                    if (InvAbz == 0f)
                     {
-                        const float rPad = CellHitRadiusM + 1e-3f;
-                        float t0 = (cz - rPad - Az) * InvAbz;
-                        float t1 = (cz + rPad - Az) * InvAbz;
-                        float tMin = MathF.Max(0f, MathF.Min(t0, t1));
-                        float tMax = MathF.Min(1f, MathF.Max(t0, t1));
-                        if (tMin > tMax)
+                        if (MathF.Abs(cz - Az) > CellHitRadiusM + 1e-3f)
                         {
                             rowGx0 = 1;
                             rowGx1 = 0;
                             return false;
                         }
-                        float x0 = Ax + tMin * Abx;
-                        float x1 = Ax + tMax * Abx;
-                        float lo = MathF.Min(x0, x1) - rPad;
-                        float hi = MathF.Max(x0, x1) + rPad;
-                        if (lo > minX) minX = lo;
-                        if (hi < maxX) maxX = hi;
+                        rowGx0 = gx0;
+                        rowGx1 = gx1;
+                        return true;
                     }
+                    const float rPad = CellHitRadiusM + 1e-3f;
+                    float segMinX = MathF.Min(Ax, Ax + Abx) - rPad;
+                    float segMaxX = MathF.Max(Ax, Ax + Abx) + rPad;
+                    float t0 = (cz - rPad - Az) * InvAbz;
+                    float t1 = (cz + rPad - Az) * InvAbz;
+                    float tMin = MathF.Max(0f, MathF.Min(t0, t1));
+                    float tMax = MathF.Min(1f, MathF.Max(t0, t1));
+                    if (tMin > tMax)
+                    {
+                        rowGx0 = 1;
+                        rowGx1 = 0;
+                        return false;
+                    }
+                    float xMid = Ax + Abx * ((cz - Az) * InvAbz);
+                    float xHalf = Pad2 * MathF.Abs(InvAbz);
+                    float x0 = Ax + tMin * Abx;
+                    float x1 = Ax + tMax * Abx;
+                    float lo = MathF.Max(segMinX, MathF.Max(xMid - xHalf, MathF.Min(x0, x1) - rPad));
+                    float hi = MathF.Min(segMaxX, MathF.Min(xMid + xHalf, MathF.Max(x0, x1) + rPad));
+                    if (lo > hi)
+                    {
+                        rowGx0 = 1;
+                        rowGx1 = 0;
+                        return false;
+                    }
+                    rowGx0 = Math.Max(gx0, (int)MathF.Ceiling(lo + half - 0.5f - 1e-4f));
+                    rowGx1 = Math.Min(gx1, (int)MathF.Floor(hi + half - 0.5f + 1e-4f));
+                    return rowGx0 <= rowGx1;
                 }
-                else
-                {
-                    ClipHalfPlaneX(Ax, Az, Abx, Abz, InvAbz, CellHitRadiusM * (MathF.Abs(Abx) + MathF.Abs(Abz)), cz, ref minX, ref maxX);
-                    ClipHalfPlaneX(Bx, Bz, Bcx, Bcz, InvBcz, CellHitRadiusM * (MathF.Abs(Bcx) + MathF.Abs(Bcz)), cz, ref minX, ref maxX);
-                    ClipHalfPlaneX(Cx, Cz, Cax, Caz, InvCaz, CellHitRadiusM * (MathF.Abs(Cax) + MathF.Abs(Caz)), cz, ref minX, ref maxX);
-                }
+
+                float minX = -half + gx0 + 0.5f;
+                float maxX = -half + gx1 + 0.5f;
+                ClipHalfPlaneX(Ax, Az, Abx, Abz, InvAbz, Pad1, cz, ref minX, ref maxX);
+                ClipHalfPlaneX(Bx, Bz, Bcx, Bcz, InvBcz, Pad2, cz, ref minX, ref maxX);
+                ClipHalfPlaneX(Cx, Cz, Cax, Caz, InvCaz, Pad3, cz, ref minX, ref maxX);
 
                 if (minX > maxX)
                 {
@@ -1095,8 +1168,8 @@ namespace RustToDust.Core.Navigation
                     return false;
                 }
 
-                rowGx0 = Math.Max(gx0, (int)MathF.Floor(minX + half - 0.5f));
-                rowGx1 = Math.Min(gx1, (int)MathF.Ceiling(maxX + half - 0.5f));
+                rowGx0 = Math.Max(gx0, (int)MathF.Ceiling(minX + half - 0.5f - 1e-4f));
+                rowGx1 = Math.Min(gx1, (int)MathF.Floor(maxX + half - 0.5f + 1e-4f));
                 return rowGx0 <= rowGx1;
 
                 [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1114,8 +1187,57 @@ namespace RustToDust.Core.Navigation
                     }
                 }
             }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool TryGetRowInteriorGxRange(
+                float half, int rowGx0, int rowGx1, float r1, float r2, float r3, out int inGx0, out int inGx1)
+            {
+                if (IsSegment || rowGx1 - rowGx0 < 2)
+                {
+                    inGx0 = 1;
+                    inGx1 = 0;
+                    return false;
+                }
+
+                float minX = -half + rowGx0 + 0.5f;
+                float maxX = -half + rowGx1 + 0.5f;
+                if (!ClipInteriorHalfPlaneX(Ax, r1, InvAbz, ref minX, ref maxX) ||
+                    !ClipInteriorHalfPlaneX(Bx, r2, InvBcz, ref minX, ref maxX) ||
+                    !ClipInteriorHalfPlaneX(Cx, r3, InvCaz, ref minX, ref maxX) ||
+                    minX > maxX)
+                {
+                    inGx0 = 1;
+                    inGx1 = 0;
+                    return false;
+                }
+
+                inGx0 = Math.Max(rowGx0, (int)MathF.Ceiling(minX + half - 0.5f));
+                inGx1 = Math.Min(rowGx1, (int)MathF.Floor(maxX + half - 0.5f));
+                return inGx0 <= inGx1;
+
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                static bool ClipInteriorHalfPlaneX(float px, float r, float invDz, ref float minX, ref float maxX)
+                {
+                    if (invDz > 0f)
+                    {
+                        float hi = px + (r - 1e-3f) * invDz;
+                        if (hi < maxX) maxX = hi;
+                    }
+                    else if (invDz < 0f)
+                    {
+                        float lo = px + (r - 1e-3f) * invDz;
+                        if (lo > minX) minX = lo;
+                    }
+                    else if (r < 0.05f)
+                    {
+                        return false;
+                    }
+                    return true;
+                }
+            }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void RasteriseGroundBandTrianglesTiled(
             List<Vector3> verts,
             List<int> indices,
@@ -1251,6 +1373,11 @@ namespace RustToDust.Core.Navigation
                             int lx1 = rowGx1 - fastBaseGx;
                             int w0 = lx0 >> 6;
                             int w1 = lx1 >> 6;
+                            bool rowPrepped = false;
+                            float r1 = 0f, r2 = 0f, r3 = 0f;
+                            bool hasIn = false;
+                            int inLx0 = 0, inLx1 = -1;
+                            int cacheRow = (gz - cacheBaseGz) * cacheW - cacheBaseGx;
                             for (int w = w0; w <= w1; w++)
                             {
                                 int bStart = w == w0 ? (lx0 & 63) : 0;
@@ -1263,22 +1390,88 @@ namespace RustToDust.Core.Navigation
                                 {
                                     continue;
                                 }
+                                if (!rowPrepped)
+                                {
+                                    rowPrepped = true;
+                                    tri.PrepareRow(cz, out r1, out r2, out r3);
+                                    if (!tri.IsSegment && (rowGx1 - rowGx0) >= 2 &&
+                                        tri.TryGetRowInteriorGxRange(half, rowGx0, rowGx1, r1, r2, r3, out int inGx0, out int inGx1))
+                                    {
+                                        hasIn = true;
+                                        inLx0 = inGx0 - fastBaseGx;
+                                        inLx1 = inGx1 - fastBaseGx;
+                                    }
+                                }
 
                                 int wordGx = fastBaseGx + (w << 6);
                                 ulong setBits = 0UL;
+                                if (hasIn)
+                                {
+                                    int wStartCell = w << 6;
+                                    int wEndCell = wStartCell + 63;
+                                    int ib0 = Math.Max(inLx0, wStartCell) - wStartCell;
+                                    int ib1 = Math.Min(inLx1, wEndCell) - wStartCell;
+                                    if (ib0 <= ib1)
+                                    {
+                                        int iCount = ib1 - ib0 + 1;
+                                        ulong inMask = (iCount == 64 ? ulong.MaxValue : (((1UL << iCount) - 1UL) << ib0)) & todo;
+                                        if (inMask != 0UL)
+                                        {
+                                            todo &= ~inMask;
+                                            if (alwaysInBand)
+                                            {
+                                                setBits |= inMask;
+                                            }
+                                            else
+                                            {
+                                                while (inMask != 0UL)
+                                                {
+                                                    int bitIdx = BitOperations.TrailingZeroCount(inMask);
+                                                    inMask &= inMask - 1UL;
+                                                    int gx = wordGx + bitIdx;
+                                                    float g = terrainCache[cacheRow + gx];
+                                                    if (float.IsNaN(g))
+                                                    {
+                                                        g = terrain.SampleHeight(-half + gx + 0.5f, cz);
+                                                        terrainCache[cacheRow + gx] = g;
+                                                    }
+                                                    if (triMaxY >= g + GroundBandMinOffsetM && triMinY <= g + GroundBandMaxOffsetM)
+                                                    {
+                                                        setBits |= 1UL << bitIdx;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 while (todo != 0UL)
                                 {
                                     int bitIdx = BitOperations.TrailingZeroCount(todo);
                                     todo &= todo - 1UL;
                                     int gx = wordGx + bitIdx;
+                                    float g = 0f;
+                                    bool needSample = !alwaysInBand;
+                                    if (needSample)
+                                    {
+                                        g = terrainCache[cacheRow + gx];
+                                        if (!float.IsNaN(g))
+                                        {
+                                            if (triMaxY < g + GroundBandMinOffsetM || triMinY > g + GroundBandMaxOffsetM)
+                                            {
+                                                continue;
+                                            }
+                                            needSample = false;
+                                        }
+                                    }
                                     float cx = -half + gx + 0.5f;
-                                    if (!tri.ContainsOrNear(cx, cz))
+                                    if (!tri.ContainsOrNearRow(cx, cz, r1, r2, r3))
                                     {
                                         continue;
                                     }
-                                    if (!alwaysInBand)
+                                    if (needSample)
                                     {
-                                        float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz);
+                                        g = terrain.SampleHeight(cx, cz);
+                                        terrainCache[cacheRow + gx] = g;
                                         if (triMaxY < g + GroundBandMinOffsetM || triMinY > g + GroundBandMaxOffsetM)
                                         {
                                             continue;
@@ -1621,6 +1814,7 @@ namespace RustToDust.Core.Navigation
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void RasteriseBuildingInteriorTrianglesTiled(
             List<Vector3> verts,
             List<int> indices,
@@ -1743,10 +1937,10 @@ namespace RustToDust.Core.Navigation
                     int tileIdx = minTz * SionTileGrid + minTx;
                     ulong[] blkArr = blockedTiles[tileIdx]!;
                     ulong[] intArr = interiorTiles[tileIdx]!;
-                    ulong[] wallArr = cityWallTiles[tileIdx]!;
+                    bool fusedWall = checkWall && wallUsePrecomp;
+                    ulong[]? wallArr = fusedWall ? cityWallTiles[tileIdx]! : null;
                     int fastBaseGx = minTx * SionTileCells;
                     int fastBaseGz = minTz * SionTileCells;
-                    bool fusedWall = checkWall && wallUsePrecomp;
 
                     for (int gz = gz0; gz <= gz1; gz++)
                     {
@@ -1760,6 +1954,11 @@ namespace RustToDust.Core.Navigation
                         int lx1 = rowGx1 - fastBaseGx;
                         int w0 = lx0 >> 6;
                         int w1 = lx1 >> 6;
+                        bool rowPrepped = false;
+                        float r1 = 0f, r2 = 0f, r3 = 0f;
+                        bool hasIn = false;
+                        int inLx0 = 0, inLx1 = -1;
+                        int cacheRow = (gz - cacheBaseGz) * cacheW - cacheBaseGx;
                         for (int w = w0; w <= w1; w++)
                         {
                             int bStart = w == w0 ? (lx0 & 63) : 0;
@@ -1768,34 +1967,115 @@ namespace RustToDust.Core.Navigation
                             ulong segMask = count == 64 ? ulong.MaxValue : (((1UL << count) - 1UL) << bStart);
                             int wordIdx = rowWordBase + w;
                             ulong intWord = intArr[wordIdx];
-                            ulong wallWord = wallArr[wordIdx];
-                            ulong doneMask = fusedWall ? (intWord & wallWord) : intWord;
+                            ulong wallWord = wallArr is not null ? wallArr[wordIdx] : 0UL;
+                            ulong doneMask = wallArr is not null ? (intWord & wallWord) : intWord;
                             ulong todo = segMask & ~doneMask;
                             if (todo == 0UL)
                             {
                                 continue;
                             }
+                            if (!rowPrepped)
+                            {
+                                rowPrepped = true;
+                                tri.PrepareRow(cz, out r1, out r2, out r3);
+                                if (!tri.IsSegment && (rowGx1 - rowGx0) >= 2 &&
+                                    tri.TryGetRowInteriorGxRange(half, rowGx0, rowGx1, r1, r2, r3, out int inGx0, out int inGx1))
+                                {
+                                    hasIn = true;
+                                    inLx0 = inGx0 - fastBaseGx;
+                                    inLx1 = inGx1 - fastBaseGx;
+                                }
+                            }
 
                             int wordGx = fastBaseGx + (w << 6);
                             ulong setInt = 0UL;
                             ulong setWall = 0UL;
+                            if (hasIn)
+                            {
+                                int wStartCell = w << 6;
+                                int wEndCell = wStartCell + 63;
+                                int ib0 = Math.Max(inLx0, wStartCell) - wStartCell;
+                                int ib1 = Math.Min(inLx1, wEndCell) - wStartCell;
+                                if (ib0 <= ib1)
+                                {
+                                    int iCount = ib1 - ib0 + 1;
+                                    ulong inMask = (iCount == 64 ? ulong.MaxValue : (((1UL << iCount) - 1UL) << ib0)) & todo;
+                                    if (inMask != 0UL)
+                                    {
+                                        todo &= ~inMask;
+                                        if (alwaysAboveTerrain && (!fusedWall || wallAlways))
+                                        {
+                                            setInt |= inMask & ~intWord;
+                                            if (fusedWall) setWall |= inMask & ~wallWord;
+                                        }
+                                        else
+                                        {
+                                            while (inMask != 0UL)
+                                            {
+                                                int bitIdx = BitOperations.TrailingZeroCount(inMask);
+                                                ulong bit = 1UL << bitIdx;
+                                                inMask &= inMask - 1UL;
+                                                bool needInt = (intWord & bit) == 0UL;
+                                                bool needWall = fusedWall && (wallWord & bit) == 0UL;
+                                                float g = 0f;
+                                                if ((needInt && !alwaysAboveTerrain) || (needWall && !wallAlways))
+                                                {
+                                                    int gx = wordGx + bitIdx;
+                                                    g = terrainCache[cacheRow + gx];
+                                                    if (float.IsNaN(g))
+                                                    {
+                                                        g = terrain.SampleHeight(-half + gx + 0.5f, cz);
+                                                        terrainCache[cacheRow + gx] = g;
+                                                    }
+                                                }
+                                                if (needInt && (alwaysAboveTerrain || triMaxY >= g + minOffsetM))
+                                                {
+                                                    setInt |= bit;
+                                                }
+                                                if (needWall && (wallAlways || (triMaxY >= g + GroundBandMinOffsetM && triMinY <= g + GroundBandMaxOffsetM)))
+                                                {
+                                                    setWall |= bit;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             while (todo != 0UL)
                             {
                                 int bitIdx = BitOperations.TrailingZeroCount(todo);
                                 ulong bit = 1UL << bitIdx;
                                 todo &= todo - 1UL;
                                 int gx = wordGx + bitIdx;
+                                bool needInt = (intWord & bit) == 0UL;
+                                bool needWall = fusedWall && (wallWord & bit) == 0UL;
+                                bool checkIntH = needInt && !alwaysAboveTerrain;
+                                bool checkWallH = needWall && !wallAlways;
+                                float g = 0f;
+                                bool hasG = false;
+                                if (checkIntH || checkWallH)
+                                {
+                                    g = terrainCache[cacheRow + gx];
+                                    if (!float.IsNaN(g))
+                                    {
+                                        hasG = true;
+                                        bool canInt = needInt && (alwaysAboveTerrain || triMaxY >= g + minOffsetM);
+                                        bool canWall = needWall && (wallAlways || (triMaxY >= g + GroundBandMinOffsetM && triMinY <= g + GroundBandMaxOffsetM));
+                                        if (!canInt && !canWall)
+                                        {
+                                            continue;
+                                        }
+                                    }
+                                }
                                 float cx = -half + gx + 0.5f;
-                                if (!tri.ContainsOrNear(cx, cz))
+                                if (!tri.ContainsOrNearRow(cx, cz, r1, r2, r3))
                                 {
                                     continue;
                                 }
-                                bool needInt = (intWord & bit) == 0UL;
-                                bool needWall = fusedWall && (wallWord & bit) == 0UL;
-                                float g = 0f;
-                                if ((needInt && !alwaysAboveTerrain) || (needWall && !wallAlways))
+                                if ((checkIntH || checkWallH) && !hasG)
                                 {
-                                    g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz);
+                                    g = terrain.SampleHeight(cx, cz);
+                                    terrainCache[cacheRow + gx] = g;
                                 }
                                 if (needInt && (alwaysAboveTerrain || triMaxY >= g + minOffsetM))
                                 {
@@ -1811,7 +2091,7 @@ namespace RustToDust.Core.Navigation
                             {
                                 blkArr[wordIdx] |= anyBits;
                                 if (setInt != 0UL) intArr[wordIdx] = intWord | setInt;
-                                if (setWall != 0UL) wallArr[wordIdx] = wallWord | setWall;
+                                if (setWall != 0UL) wallArr![wordIdx] = wallWord | setWall;
                             }
                         }
                     }
@@ -1940,16 +2220,7 @@ namespace RustToDust.Core.Navigation
             z1 = Math.Clamp((int)MathF.Floor(bm.BoundsMax.Z + 1f + half) + 1, 0, gridRes - 1);
         }
 
-        private static bool ReadTileBit(ulong[]?[] tiles, ulong[][]? fallbackTiles, int gx, int gz)
-        {
-            int tx = gx / SionTileCells;
-            int tz = gz / SionTileCells;
-            int tileIdx = tz * SionTileGrid + tx;
-            ulong[] bits = tiles[tileIdx] ?? fallbackTiles![tileIdx];
-            int localIdx = (gz - tz * SionTileCells) * SionTileCells + (gx - tx * SionTileCells);
-            return (bits[localIdx >> 6] & (1UL << (localIdx & 63))) != 0;
-        }
-
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void RunBuildingEnclosedCavityFloodFillTiled(
             in CgaBuildingMeta bm,
             float half,
@@ -1975,182 +2246,131 @@ namespace RustToDust.Core.Navigation
             }
 
             int total = bw * bh;
-            scratch.EnsureFloodSize(total);
-            var visited = scratch.Visited;
-            var queue = scratch.Queue;
-            Array.Clear(visited, 0, total);
-
-            int head = 0;
-            int tail = 0;
-
             int minTileX = x0 / SionTileCells;
             int maxTileX = x1 / SionTileCells;
             int minTileZ = z0 / SionTileCells;
             int maxTileZ = z1 / SionTileCells;
-            if (minTileX == maxTileX && minTileZ == maxTileZ)
+            bool singleTile = minTileX == maxTileX && minTileZ == maxTileZ;
+            if (singleTile)
             {
                 int tileIdx = minTileZ * SionTileGrid + minTileX;
                 ulong[] wallBits = cityWallTiles[tileIdx] ?? fallbackCityWallTiles![tileIdx];
-                ulong[] blkBits = blockedTiles[tileIdx]!;
                 ulong[] intBits = interiorTiles[tileIdx]!;
-                int baseOff = (z0 - minTileZ * SionTileCells) * SionTileCells + (x0 - minTileX * SionTileCells);
+                int tileBaseGx = minTileX * SionTileCells;
+                int tileBaseGz = minTileZ * SionTileCells;
 
-                for (int lx = 0; lx < bw; lx++)
+                int ix0 = Math.Max(x0 + 1, clipMinGx);
+                int ix1 = Math.Min(x1 - 1, clipMaxGx);
+                int iz0 = Math.Max(z0 + 1, clipMinGz);
+                int iz1 = Math.Min(z1 - 1, clipMaxGz);
+                int ilx0 = ix0 - tileBaseGx;
+                int ilx1 = ix1 - tileBaseGx;
+                int iw0 = ilx0 >> 6;
+                int iw1 = ilx1 >> 6;
+                bool anyUnfilled = false;
+                for (int gz = iz0; gz <= iz1 && !anyUnfilled; gz++)
                 {
-                    int topIdx = lx;
-                    if (!visited[topIdx])
+                    int rowWordBase = ((gz - tileBaseGz) * SionTileCells) >> 6;
+                    for (int w = iw0; w <= iw1; w++)
                     {
-                        int tc = baseOff + lx;
-                        if ((wallBits[tc >> 6] & (1UL << (tc & 63))) == 0)
+                        int bStart = w == iw0 ? (ilx0 & 63) : 0;
+                        int bEnd = w == iw1 ? (ilx1 & 63) : 63;
+                        int count = bEnd - bStart + 1;
+                        ulong segMask = count == 64 ? ulong.MaxValue : (((1UL << count) - 1UL) << bStart);
+                        int wIdx = rowWordBase + w;
+                        if ((segMask & ~(intBits[wIdx] | wallBits[wIdx])) != 0UL)
                         {
-                            visited[topIdx] = true;
-                            queue[tail++] = lx;
-                        }
-                    }
-                    int botRow = bh - 1;
-                    int botIdx = botRow * bw + lx;
-                    if (!visited[botIdx])
-                    {
-                        int bc = baseOff + botRow * SionTileCells + lx;
-                        if ((wallBits[bc >> 6] & (1UL << (bc & 63))) == 0)
-                        {
-                            visited[botIdx] = true;
-                            queue[tail++] = (botRow << 16) | lx;
+                            anyUnfilled = true;
+                            break;
                         }
                     }
                 }
-                for (int lz = 1; lz < bh - 1; lz++)
+                if (!anyUnfilled)
                 {
-                    int leftIdx = lz * bw;
-                    int rowCell = baseOff + lz * SionTileCells;
-                    if (!visited[leftIdx])
-                    {
-                        if ((wallBits[rowCell >> 6] & (1UL << (rowCell & 63))) == 0)
-                        {
-                            visited[leftIdx] = true;
-                            queue[tail++] = lz << 16;
-                        }
-                    }
-                    int rightLx = bw - 1;
-                    int rightIdx = leftIdx + rightLx;
-                    if (!visited[rightIdx])
-                    {
-                        int rc = rowCell + rightLx;
-                        if ((wallBits[rc >> 6] & (1UL << (rc & 63))) == 0)
-                        {
-                            visited[rightIdx] = true;
-                            queue[tail++] = (lz << 16) | rightLx;
-                        }
-                    }
+                    return;
                 }
-
-                while (head < tail)
-                {
-                    int packed = queue[head++];
-                    int lx = packed & 0xFFFF;
-                    int lz = packed >> 16;
-                    int lIdx = lz * bw + lx;
-                    int cIdx = baseOff + lz * SionTileCells + lx;
-
-                    if (lx > 0 && !visited[lIdx - 1])
-                    {
-                        int nc = cIdx - 1;
-                        if ((wallBits[nc >> 6] & (1UL << (nc & 63))) == 0)
-                        {
-                            visited[lIdx - 1] = true;
-                            queue[tail++] = packed - 1;
-                        }
-                    }
-                    if (lx + 1 < bw && !visited[lIdx + 1])
-                    {
-                        int nc = cIdx + 1;
-                        if ((wallBits[nc >> 6] & (1UL << (nc & 63))) == 0)
-                        {
-                            visited[lIdx + 1] = true;
-                            queue[tail++] = packed + 1;
-                        }
-                    }
-                    if (lz > 0 && !visited[lIdx - bw])
-                    {
-                        int nc = cIdx - SionTileCells;
-                        if ((wallBits[nc >> 6] & (1UL << (nc & 63))) == 0)
-                        {
-                            visited[lIdx - bw] = true;
-                            queue[tail++] = packed - (1 << 16);
-                        }
-                    }
-                    if (lz + 1 < bh && !visited[lIdx + bw])
-                    {
-                        int nc = cIdx + SionTileCells;
-                        if ((wallBits[nc >> 6] & (1UL << (nc & 63))) == 0)
-                        {
-                            visited[lIdx + bw] = true;
-                            queue[tail++] = packed + (1 << 16);
-                        }
-                    }
-                }
-
-                for (int lz = 1; lz < bh - 1; lz++)
-                {
-                    int gz = z0 + lz;
-                    if (gz < clipMinGz || gz > clipMaxGz)
-                    {
-                        continue;
-                    }
-                    int rowCell = baseOff + lz * SionTileCells;
-                    int rowL = lz * bw;
-                    for (int lx = 1; lx < bw - 1; lx++)
-                    {
-                        int gx = x0 + lx;
-                        if (gx < clipMinGx || gx > clipMaxGx)
-                        {
-                            continue;
-                        }
-                        if (visited[rowL + lx])
-                        {
-                            continue;
-                        }
-                        int localIdx = rowCell + lx;
-                        int word = localIdx >> 6;
-                        ulong bit = 1UL << (localIdx & 63);
-                        if ((wallBits[word] & bit) != 0)
-                        {
-                            continue;
-                        }
-                        blkBits[word] |= bit;
-                        intBits[word] |= bit;
-                    }
-                }
-                return;
             }
 
+            scratch.EnsureFloodSize(total);
+            var state = scratch.Visited;
+            var queue = scratch.Queue;
+            Array.Clear(state, 0, total);
+
+            for (int tz = minTileZ; tz <= maxTileZ; tz++)
+            {
+                int tileBaseGz = tz * SionTileCells;
+                int gzStart = Math.Max(z0, tileBaseGz);
+                int gzEnd = Math.Min(z1, tileBaseGz + SionTileCells - 1);
+                for (int tx = minTileX; tx <= maxTileX; tx++)
+                {
+                    int tileIdx = tz * SionTileGrid + tx;
+                    ulong[] wallBits = cityWallTiles[tileIdx] ?? fallbackCityWallTiles![tileIdx];
+                    int tileBaseGx = tx * SionTileCells;
+                    int gxStart = Math.Max(x0, tileBaseGx);
+                    int gxEnd = Math.Min(x1, tileBaseGx + SionTileCells - 1);
+                    int tlx0 = gxStart - tileBaseGx;
+                    int tlx1 = gxEnd - tileBaseGx;
+                    int w0 = tlx0 >> 6;
+                    int w1 = tlx1 >> 6;
+                    for (int gz = gzStart; gz <= gzEnd; gz++)
+                    {
+                        int rowL = (gz - z0) * bw - x0 + tileBaseGx;
+                        int rowWordBase = ((gz - tileBaseGz) * SionTileCells) >> 6;
+                        for (int w = w0; w <= w1; w++)
+                        {
+                            int bStart = w == w0 ? (tlx0 & 63) : 0;
+                            int bEnd = w == w1 ? (tlx1 & 63) : 63;
+                            int count = bEnd - bStart + 1;
+                            ulong segMask = count == 64 ? ulong.MaxValue : (((1UL << count) - 1UL) << bStart);
+                            ulong bits = wallBits[rowWordBase + w] & segMask;
+                            if (bits == 0UL)
+                            {
+                                continue;
+                            }
+                            int wordOff = rowL + (w << 6);
+                            while (bits != 0UL)
+                            {
+                                int bi = BitOperations.TrailingZeroCount(bits);
+                                bits &= bits - 1UL;
+                                state[wordOff + bi] = 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            int head = 0;
+            int tail = 0;
+            int botRow = bh - 1;
+            int botBase = botRow * bw;
             for (int lx = 0; lx < bw; lx++)
             {
-                if (!visited[lx] && !ReadTileBit(cityWallTiles, fallbackCityWallTiles, x0 + lx, z0))
+                if (state[lx] == 0)
                 {
-                    visited[lx] = true;
+                    state[lx] = 2;
                     queue[tail++] = lx;
                 }
-                int botIdx = (bh - 1) * bw + lx;
-                if (!visited[botIdx] && !ReadTileBit(cityWallTiles, fallbackCityWallTiles, x0 + lx, z0 + bh - 1))
+                int botIdx = botBase + lx;
+                if (state[botIdx] == 0)
                 {
-                    visited[botIdx] = true;
-                    queue[tail++] = ((bh - 1) << 16) | lx;
+                    state[botIdx] = 2;
+                    queue[tail++] = (botRow << 16) | lx;
                 }
             }
+            int rightLx = bw - 1;
             for (int lz = 1; lz < bh - 1; lz++)
             {
                 int leftIdx = lz * bw;
-                if (!visited[leftIdx] && !ReadTileBit(cityWallTiles, fallbackCityWallTiles, x0, z0 + lz))
+                if (state[leftIdx] == 0)
                 {
-                    visited[leftIdx] = true;
+                    state[leftIdx] = 2;
                     queue[tail++] = lz << 16;
                 }
-                int rightIdx = leftIdx + bw - 1;
-                if (!visited[rightIdx] && !ReadTileBit(cityWallTiles, fallbackCityWallTiles, x0 + bw - 1, z0 + lz))
+                int rightIdx = leftIdx + rightLx;
+                if (state[rightIdx] == 0)
                 {
-                    visited[rightIdx] = true;
-                    queue[tail++] = (lz << 16) | (bw - 1);
+                    state[rightIdx] = 2;
+                    queue[tail++] = (lz << 16) | rightLx;
                 }
             }
 
@@ -2161,57 +2381,69 @@ namespace RustToDust.Core.Navigation
                 int lz = packed >> 16;
                 int lIdx = lz * bw + lx;
 
-                if (lx > 0 && !visited[lIdx - 1] && !ReadTileBit(cityWallTiles, fallbackCityWallTiles, x0 + lx - 1, z0 + lz))
+                if (lx > 0 && state[lIdx - 1] == 0)
                 {
-                    visited[lIdx - 1] = true;
+                    state[lIdx - 1] = 2;
                     queue[tail++] = packed - 1;
                 }
-                if (lx + 1 < bw && !visited[lIdx + 1] && !ReadTileBit(cityWallTiles, fallbackCityWallTiles, x0 + lx + 1, z0 + lz))
+                if (lx + 1 < bw && state[lIdx + 1] == 0)
                 {
-                    visited[lIdx + 1] = true;
+                    state[lIdx + 1] = 2;
                     queue[tail++] = packed + 1;
                 }
-                if (lz > 0 && !visited[lIdx - bw] && !ReadTileBit(cityWallTiles, fallbackCityWallTiles, x0 + lx, z0 + lz - 1))
+                if (lz > 0 && state[lIdx - bw] == 0)
                 {
-                    visited[lIdx - bw] = true;
+                    state[lIdx - bw] = 2;
                     queue[tail++] = packed - (1 << 16);
                 }
-                if (lz + 1 < bh && !visited[lIdx + bw] && !ReadTileBit(cityWallTiles, fallbackCityWallTiles, x0 + lx, z0 + lz + 1))
+                if (lz + 1 < bh && state[lIdx + bw] == 0)
                 {
-                    visited[lIdx + bw] = true;
+                    state[lIdx + bw] = 2;
                     queue[tail++] = packed + (1 << 16);
                 }
             }
 
-            for (int lz = 1; lz < bh - 1; lz++)
+            int writeGx0 = Math.Max(x0 + 1, clipMinGx);
+            int writeGx1 = Math.Min(x1 - 1, clipMaxGx);
+            int writeGz0 = Math.Max(z0 + 1, clipMinGz);
+            int writeGz1 = Math.Min(z1 - 1, clipMaxGz);
+            for (int tz = minTileZ; tz <= maxTileZ; tz++)
             {
-                int gz = z0 + lz;
-                if (gz < clipMinGz || gz > clipMaxGz)
+                int tileBaseGz = tz * SionTileCells;
+                int gzStart = Math.Max(writeGz0, tileBaseGz);
+                int gzEnd = Math.Min(writeGz1, tileBaseGz + SionTileCells - 1);
+                if (gzStart > gzEnd)
                 {
                     continue;
                 }
-                int tz = gz / SionTileCells;
-                int rowOff = (gz - tz * SionTileCells) * SionTileCells;
-                for (int lx = 1; lx < bw - 1; lx++)
+                for (int tx = minTileX; tx <= maxTileX; tx++)
                 {
-                    int gx = x0 + lx;
-                    if (gx < clipMinGx || gx > clipMaxGx)
+                    int tileBaseGx = tx * SionTileCells;
+                    int gxStart = Math.Max(writeGx0, tileBaseGx);
+                    int gxEnd = Math.Min(writeGx1, tileBaseGx + SionTileCells - 1);
+                    if (gxStart > gxEnd)
                     {
                         continue;
                     }
-                    int lIdx = lz * bw + lx;
-                    if (visited[lIdx] || ReadTileBit(cityWallTiles, fallbackCityWallTiles, gx, gz))
-                    {
-                        continue;
-                    }
-
-                    int tx = gx / SionTileCells;
                     int tileIdx = tz * SionTileGrid + tx;
-                    int localIdx = rowOff + (gx - tx * SionTileCells);
-                    int word = localIdx >> 6;
-                    ulong bit = 1UL << (localIdx & 63);
-                    blockedTiles[tileIdx]![word] |= bit;
-                    interiorTiles[tileIdx]![word] |= bit;
+                    ulong[] blkBits = blockedTiles[tileIdx]!;
+                    ulong[] intBits = interiorTiles[tileIdx]!;
+                    for (int gz = gzStart; gz <= gzEnd; gz++)
+                    {
+                        int rowL = (gz - z0) * bw - x0;
+                        int rowCell = (gz - tileBaseGz) * SionTileCells - tileBaseGx;
+                        for (int gx = gxStart; gx <= gxEnd; gx++)
+                        {
+                            if (state[rowL + gx] == 0)
+                            {
+                                int localIdx = rowCell + gx;
+                                int word = localIdx >> 6;
+                                ulong bit = 1UL << (localIdx & 63);
+                                blkBits[word] |= bit;
+                                intBits[word] |= bit;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2391,7 +2623,7 @@ namespace RustToDust.Core.Navigation
 
         private sealed class FloodFillScratch
         {
-            public bool[] Visited = Array.Empty<bool>();
+            public byte[] Visited = Array.Empty<byte>();
             public int[] Queue = Array.Empty<int>();
 
             public void EnsureFloodSize(int size)
@@ -2399,7 +2631,7 @@ namespace RustToDust.Core.Navigation
                 if (Visited.Length < size)
                 {
                     int cap = Math.Max(size, Visited.Length == 0 ? 4096 : Visited.Length * 2);
-                    Visited = new bool[cap];
+                    Visited = new byte[cap];
                     Queue = new int[cap];
                 }
             }

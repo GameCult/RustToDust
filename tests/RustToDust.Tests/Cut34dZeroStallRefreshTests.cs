@@ -261,6 +261,7 @@ namespace RustToDust.Tests
             {
                 state.Nav.Refresh(state, int.MaxValue);
             }
+            System.Threading.Thread.Sleep(50);
 
             ulong allMask = targetMeta.ZoneCount == 64 ? ulong.MaxValue : ((1UL << targetMeta.ZoneCount) - 1UL);
             int occVer0 = state.Occupancy.Version;
@@ -891,20 +892,35 @@ namespace RustToDust.Tests
                 .ToList();
             Assert.True(oldTownBldgs.Count >= 4, "Expected at least 4 OldTown buildings");
 
-            // Warm up JIT on non-OldTown buildings (including a blast + multi-zone collapse)
-            var warmBldgs = cat.Buildings.Where(b => b.MicroZone != CgaMicroZone.OldTown && b.ZoneCount >= 4).Take(2).ToList();
+            // Warm up JIT + Valere wall assembly recipe cache on non-OldTown buildings
+            // (both full multi-zone collapse and partial/decomposed-wall blasts) so the timed loop
+            // measures Tier-1 steady-state execution rather than cold JIT or first-time recipe load.
+            var warmBldgs = cat.Buildings
+                .Where(b => b.MicroZone != CgaMicroZone.OldTown && b.ZoneCount >= 4)
+                .OrderByDescending(b => (b.BoundsMax.X - b.BoundsMin.X) * (b.BoundsMax.Z - b.BoundsMin.Z))
+                .Take(35)
+                .ToList();
             var fracs = new List<BuildingFractureEvent>(16);
             var rubbles = new List<TerrainStampEvent>(16);
             var breaches = new List<WallBreachEvent>(16);
-            foreach (var warmB in warmBldgs)
+            for (int wi = 0; wi < warmBldgs.Count; wi++)
             {
-                ulong warmMask = warmB.ZoneCount == 64 ? ulong.MaxValue : ((1UL << warmB.ZoneCount) - 1UL);
-                state.ApplyBuildingFracture(warmB.BuildingId, warmMask, warmMask, recordInLedger: false);
-                var warmCenter = new Vector3(
-                    0.5f * (warmB.BoundsMin.X + warmB.BoundsMax.X),
-                    warmB.GroundY + 2.0f,
-                    0.5f * (warmB.BoundsMin.Z + warmB.BoundsMax.Z));
-                city.ApplyBlastDamage(warmCenter, 12f, 900f, fracs, rubbles, breaches, state.Terrain);
+                var warmB = warmBldgs[wi];
+                if (wi == 0)
+                {
+                    ulong warmMask = warmB.ZoneCount == 64 ? ulong.MaxValue : ((1UL << warmB.ZoneCount) - 1UL);
+                    state.ApplyBuildingFracture(warmB.BuildingId, warmMask, warmMask, recordInLedger: false);
+                }
+                var warmCenter = wi % 2 == 1
+                    ? new Vector3(warmB.BoundsMin.X, warmB.GroundY + 2.0f, warmB.BoundsMin.Z)
+                    : new Vector3(
+                        0.5f * (warmB.BoundsMin.X + warmB.BoundsMax.X),
+                        warmB.GroundY + 2.0f,
+                        0.5f * (warmB.BoundsMin.Z + warmB.BoundsMax.Z));
+                fracs.Clear();
+                rubbles.Clear();
+                breaches.Clear();
+                city.ApplyBlastDamage(warmCenter, wi % 2 == 1 ? 8f : 12f, wi % 2 == 1 ? 260f : 900f, fracs, rubbles, breaches, state.Terrain);
                 state.Occupancy.Refresh(state);
                 state.Nav.Refresh(state, int.MaxValue);
             }
@@ -912,6 +928,7 @@ namespace RustToDust.Tests
             {
                 state.Nav.Refresh(state, int.MaxValue);
             }
+            System.Threading.Thread.Sleep(50);
 
             double maxOccNavMs = 0.0;
             double worstOccMs = 0.0;

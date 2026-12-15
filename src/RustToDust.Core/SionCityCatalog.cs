@@ -2828,7 +2828,8 @@ namespace RustToDust.Core
             float clipMaxZ = float.PositiveInfinity,
             float clipColMinY = float.NegativeInfinity,
             float clipColMaxY = float.PositiveInfinity,
-            float clipIntMinY = float.NegativeInfinity)
+            float clipIntMinY = float.NegativeInfinity,
+            float clipAllAboveIntY = float.PositiveInfinity)
         {
             if (bId >= _buildings.Length)
             {
@@ -2881,7 +2882,8 @@ namespace RustToDust.Core
                 clipMaxZ,
                 clipColMinY,
                 clipColMaxY,
-                clipIntMinY);
+                clipIntMinY,
+                clipAllAboveIntY);
         }
 
         private void AppendBuildingCollisionAndInteriorMeshesCore(
@@ -2902,7 +2904,8 @@ namespace RustToDust.Core
             float clipMaxZ = float.PositiveInfinity,
             float clipColMinY = float.NegativeInfinity,
             float clipColMaxY = float.PositiveInfinity,
-            float clipIntMinY = float.NegativeInfinity)
+            float clipIntMinY = float.NegativeInfinity,
+            float clipAllAboveIntY = float.PositiveInfinity)
         {
             var slices = tile.Slices;
             var verts = tile.Vertices;
@@ -2912,6 +2915,8 @@ namespace RustToDust.Core
             ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
             bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
             bool hasClip = float.IsFinite(clipMinX);
+            Span<int> alwaysAboveIntZones = stackalloc int[16];
+            int alwaysAboveIntCount = 0;
 
             for (int z = 0; z < bh.ZoneCount; z++)
             {
@@ -2978,6 +2983,61 @@ namespace RustToDust.Core
                     if (!inColBand)
                     {
                         continue;
+                    }
+                }
+
+                bool trackAlwaysAboveInt = intTarget == outIntIndices && zm.BoundsMin.Y >= clipAllAboveIntY;
+                if (trackAlwaysAboveInt)
+                {
+                    bool duplicateFootprint = false;
+                    for (int pi = 0; pi < alwaysAboveIntCount; pi++)
+                    {
+                        int pz = alwaysAboveIntZones[pi];
+                        ref readonly var pzm = ref _zones[bm.FirstZoneIndex + pz];
+                        ref readonly var psl = ref slices[bh.FirstZoneSliceIndex + pz];
+                        if (sl.ColVertCount == psl.ColVertCount &&
+                            sl.ColIndexCount == psl.ColIndexCount &&
+                            zm.BoundsMin.X == pzm.BoundsMin.X &&
+                            zm.BoundsMax.X == pzm.BoundsMax.X &&
+                            zm.BoundsMin.Z == pzm.BoundsMin.Z &&
+                            zm.BoundsMax.Z == pzm.BoundsMax.Z)
+                        {
+                            bool match = true;
+                            for (int vi = 0; vi < sl.ColVertCount; vi++)
+                            {
+                                ref readonly var va = ref verts[sl.ColVertOffset + vi];
+                                ref readonly var vb = ref verts[psl.ColVertOffset + vi];
+                                if (va.Qx != vb.Qx || va.Qz != vb.Qz)
+                                {
+                                    match = false;
+                                    break;
+                                }
+                            }
+                            if (match)
+                            {
+                                for (int ii = 0; ii < sl.ColIndexCount; ii++)
+                                {
+                                    if (indices[sl.ColIndexOffset + ii] != indices[psl.ColIndexOffset + ii])
+                                    {
+                                        match = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (match)
+                            {
+                                duplicateFootprint = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (duplicateFootprint)
+                    {
+                        continue;
+                    }
+                    if (alwaysAboveIntCount < alwaysAboveIntZones.Length)
+                    {
+                        alwaysAboveIntZones[alwaysAboveIntCount++] = z;
                     }
                 }
 

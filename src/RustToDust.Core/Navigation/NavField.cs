@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace RustToDust.Core.Navigation
 {
@@ -640,6 +641,7 @@ namespace RustToDust.Core.Navigation
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Refresh(MatchState state, int maxRebuildPopsPerTick = DefaultRebuildPopsPerTick)
         {
             ArgumentNullException.ThrowIfNull(state);
@@ -690,6 +692,7 @@ namespace RustToDust.Core.Navigation
             LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private int ResampleDirtyAndTileColChanges(MatchState state, out int recomputeComponentMask, out bool anyTopologyChanged)
         {
             recomputeComponentMask = 0;
@@ -739,7 +742,6 @@ namespace RustToDust.Core.Navigation
                 for (int i = 0; i < n; i++)
                 {
                     int idx = _dirtyCells[i];
-                    _isCellDirty[idx] = false;
                     byte oldOpen = _openMask[idx];
                     SampleCellOpenAndHeight(state, idx);
                     if (oldOpen != _openMask[idx])
@@ -765,6 +767,11 @@ namespace RustToDust.Core.Navigation
                     {
                         anyTopologyChanged = true;
                     }
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    _isCellDirty[_dirtyCells[i]] = false;
                 }
 
                 // Opening a cell can unblock diagonal traversal between two adjacent cardinal neighbors
@@ -969,6 +976,7 @@ namespace RustToDust.Core.Navigation
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private bool TryPropagateOpenedComponentsForMobility(int m)
         {
             const int MaxIncrementalPatchCells = 4096;
@@ -1259,6 +1267,7 @@ namespace RustToDust.Core.Navigation
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private int RecomputeCellEdges(TerrainField terrain, int idx, out bool anyEdgeChanged)
         {
             anyEdgeChanged = false;
@@ -1288,8 +1297,14 @@ namespace RustToDust.Core.Navigation
                 }
 
                 int nb = nz * GridRes + nx;
+                bool nbOpen = _openMask[nb] != 0;
+                if (curOpen && nbOpen && _isCellDirty[nb] && nb < idx)
+                {
+                    continue;
+                }
+
                 byte newMobMask = 0;
-                if (curOpen && _openMask[nb] != 0)
+                if (curOpen && nbOpen)
                 {
                     CellToWorld(nb, out float nbX, out float nbZ);
                     newMobMask = GroundTraversal.EvaluateOpenStepMobilityMask(terrain, curX, curZ, nbX, nbZ);
@@ -1472,6 +1487,7 @@ namespace RustToDust.Core.Navigation
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void SampleCellOpenAndHeight(MatchState state, int cellIdx)
         {
             CellToWorld(cellIdx, out float wx, out float wz);
