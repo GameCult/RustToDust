@@ -2162,9 +2162,9 @@ public partial class Main : Node3D
             _arena.Particles.PrewarmFlashLights(startVec, startFwd);
             _arena.GpuSparks.Prewarm(startVec);
             _arena.PomDecals.PrewarmShader(startVec);
-            _fortressBreach.PrewarmShaders(startVec, startFwd);
             if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
             {
+                _fortressBreach.PrewarmShaders(startVec, startFwd);
                 _worldCity.PrewarmDamageShader(startVec, startFwd);
             }
             _hud.PrewarmVignette();
@@ -3233,6 +3233,7 @@ public partial class Main : Node3D
             }
             else
             {
+                _fortressBreach.ClearVisuals();
                 _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             long th0 = Stopwatch.GetTimestamp();

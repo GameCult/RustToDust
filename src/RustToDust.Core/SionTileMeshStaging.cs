@@ -707,7 +707,7 @@ namespace RustToDust.Core
                                 // Sample exact local terrain elevation under this window so sloped Old Town blocks stay accurate
                                 Vector3 winWorld = seg.LocalToWorld(0.5f * (wu0 + wu1), wv0, 0f);
                                 float localGroundY = terrain is not null
-                                    ? (baseHeightOnly ? terrain.SampleBaseHeight(winWorld.X, winWorld.Z) : terrain.SampleHeight(winWorld.X, winWorld.Z))
+                                    ? (baseHeightOnly ? terrain.SampleStaticHeightThreadSafe(winWorld.X, winWorld.Z) : terrain.SampleHeight(winWorld.X, winWorld.Z))
                                     : bldgMinWallY;
                                 float heightAboveGround = wv0 - localGroundY;
                                 bool isUpperStory = heightAboveGround >= 3.0f;
@@ -922,7 +922,7 @@ namespace RustToDust.Core
                             }
 
                             int balcCount = ConstructiveGeometryKernel.ComputeSwissCrepisBalconySpans(
-                                catalog, buildingId, in seg, in prof, hasWinOvr, bldgIsMultiStory, bldgMinWallY, segVisYBot, balcSpans, baseHeightOnly ? null : terrain);
+                                catalog, buildingId, in seg, in prof, hasWinOvr, bldgIsMultiStory, bldgMinWallY, segVisYBot, balcSpans, terrain, staticTerrainOnly: baseHeightOnly);
                             for (int bk = 0; bk < balcCount; bk++)
                             {
                                 ref readonly var bs = ref balcSpans[bk];

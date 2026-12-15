@@ -585,17 +585,32 @@ public partial class WorldCityRenderer : Node3D
             },
             res =>
             {
-                if (CommitStagedResult(res, catalog, destruction))
+                bool uploaded = CommitStagedResult(res, catalog, destruction, out bool rebuiltArticulation);
+                if (rebuiltArticulation)
                 {
                     articulationRebuildsThisFrame++;
                 }
+                return uploaded;
             },
             out double uploadMs,
             out double maxSingleMs,
             canCommit: SynchronousStreaming
                 ? null
-                : res => (res.Kind != SionTileStageKind.IntactArticulation && res.Kind != SionTileStageKind.DamagedArticulation)
-                    || articulationRebuildsThisFrame < MaxArticulationRebuildsPerFrame);
+                : res =>
+                {
+                    if (res.Kind != SionTileStageKind.IntactArticulation && res.Kind != SionTileStageKind.DamagedArticulation)
+                    {
+                        return true;
+                    }
+                    if (articulationRebuildsThisFrame < MaxArticulationRebuildsPerFrame)
+                    {
+                        return true;
+                    }
+                    int curTileRenderVer = destruction is not null && (uint)res.TileIdx < (uint)destruction.TileRenderVersions.Length
+                        ? destruction.TileRenderVersions[res.TileIdx]
+                        : 0;
+                    return res.QualityTier != _qualityTier || res.RenderVer != curTileRenderVer;
+                });
         LastFrameUploadCount = uploadedThisFrame;
         LastFrameUploadMs = uploadMs;
         StagedUploadCount += uploadedThisFrame;
@@ -879,7 +894,7 @@ public partial class WorldCityRenderer : Node3D
                         {
                             _stageQueue.EnqueueIntactArticulation(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f, _qualityTier);
                         }
-                        else if (!_stageQueue.IsDamagedArticulationStagedOrPending(t.TileIdx, curRenderVer, _qualityTier))
+                        else if (_stageQueue.CanEnqueueDamagedArticulation(t.TileIdx, curRenderVer, _qualityTier))
                         {
                             var snapshot = SionTileArticulationSnapshot.Capture(catalog, t.Tx, t.Tz, destruction);
                             _stageQueue.EnqueueDamagedArticulation(
@@ -1193,8 +1208,10 @@ public partial class WorldCityRenderer : Node3D
     private bool CommitStagedResult(
         SionTileStageResult res,
         SionCityCatalog catalog,
-        SionCityDestructionState? destruction)
+        SionCityDestructionState? destruction,
+        out bool rebuiltArticulation)
     {
+        rebuiltArticulation = false;
         if (res.Generation != _stagingGeneration)
         {
             return false;
@@ -1215,6 +1232,7 @@ public partial class WorldCityRenderer : Node3D
                 if (entry.Lod2Mesh is null && res.Payload is StagedLod2Mesh stagedLod2)
                 {
                     entry.Lod2Mesh = UploadStagedLod2Mesh(stagedLod2);
+                    return true;
                 }
                 return false;
 
@@ -1232,6 +1250,7 @@ public partial class WorldCityRenderer : Node3D
                         TileRebuilds++;
                         LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     }
+                    return true;
                 }
                 return false;
 
@@ -1258,6 +1277,7 @@ public partial class WorldCityRenderer : Node3D
                         entry.HasArticulationBuilt = true;
                         entry.ArticulationRenderVer = curRenderVer;
                         entry.ArticulationQualityTier = _qualityTier;
+                        rebuiltArticulation = true;
                         return true;
                     }
                 }

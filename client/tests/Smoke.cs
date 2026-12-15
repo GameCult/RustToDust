@@ -325,6 +325,12 @@ public partial class Smoke : Node
             await VerifyCut36cRespawnDropAndOfflinePauseAsync(isHeadless);
             return;
         }
+        if (string.Equals(System.Environment.GetEnvironmentVariable("RTD_SMOKE_ONLY"), "cut37h2", StringComparison.OrdinalIgnoreCase))
+        {
+            await VerifyCut37h2RedropAndResetAsync();
+            await VerifyCut24a2DestructionBudgetAndShelterFilterAsync(_main.Session.ViewState);
+            return;
+        }
 
         await VerifyHudAndShadersAsync(isHeadless);
         await VerifyCut16aInputAndControlsOverlayAsync(isHeadless);
@@ -8866,6 +8872,7 @@ public partial class Smoke : Node
                 Check(skyVis.DirtyBakeCount > dirtyBefore,
                     $"Cut37h2: expected async SkyVisibility dirty bake to complete on Sion collapse (before={dirtyBefore}, after={skyVis.DirtyBakeCount})");
             }
+            long dirtyDelta = skyVis.DirtyBakeCount - dirtyBefore;
 
             _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -8874,6 +8881,7 @@ public partial class Smoke : Node
             _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             Check(_main.Failure is null, $"Cut37h2: Desert->Sion reset failed: {_main.Failure}");
+            GD.Print($"SMOKE INFO: Cut 37h2 verified (dirtyBakes={dirtyDelta}, failure={_main.Failure ?? "none"})");
         }
         finally
         {

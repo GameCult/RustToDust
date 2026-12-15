@@ -159,11 +159,14 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         int tileIdx,
         float distanceSq,
         int qualityTier,
-        int renderVer) =>
-        EnqueueInternal(
+        int renderVer)
+    {
+        terrain?.FreezeAllStaticTileHeights();
+        return EnqueueInternal(
             SionTileStageKind.DamagedArticulation, tx, tz, tileIdx, distanceSq,
             qualityTier: qualityTier, renderVer: renderVer,
             cityCatalog: catalog, streetCatalog: null, terrain: terrain, articulationSnapshot: snapshot, lod2Path: null, customWork: null);
+    }
 
     public bool IsDamagedArticulationStagedOrPending(int tileIdx, int renderVer, int qualityTier)
     {
@@ -184,6 +187,28 @@ public sealed class SionAsyncTileStageQueue : IDisposable
                 return readyMeta.RenderVer == renderVer && readyMeta.QualityTier == qualityTier;
             }
             return false;
+        }
+    }
+
+    public bool CanEnqueueDamagedArticulation(int tileIdx, int renderVer, int qualityTier)
+    {
+        var key = new SionTileStageKey(SionTileStageKind.DamagedArticulation, tileIdx);
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return false;
+            }
+            AbsorbCompletedLocked();
+            if (_inFlight.ContainsKey((key, _generation)) || _readyKeys.ContainsKey(key))
+            {
+                return false;
+            }
+            if (_pendingByKey.TryGetValue(key, out var pending))
+            {
+                return pending.RenderVer != renderVer || pending.QualityTier != qualityTier;
+            }
+            return true;
         }
     }
 
@@ -382,6 +407,27 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         Action<SionTileStageResult> commitAction,
         out double elapsedMs,
         out double maxSingleMs,
+        Func<SionTileStageResult, bool>? canCommit = null) =>
+        DrainBudgetedClosest(
+            maxUploads,
+            maxBudgetMs,
+            distanceSqSelector,
+            res =>
+            {
+                commitAction(res);
+                return true;
+            },
+            out elapsedMs,
+            out maxSingleMs,
+            canCommit);
+
+    public int DrainBudgetedClosest(
+        int maxUploads,
+        double maxBudgetMs,
+        Func<SionTileStageResult, float> distanceSqSelector,
+        Func<SionTileStageResult, bool> tryCommitAction,
+        out double elapsedMs,
+        out double maxSingleMs,
         Func<SionTileStageResult, bool>? canCommit = null)
     {
         elapsedMs = 0.0;
@@ -446,8 +492,14 @@ public sealed class SionAsyncTileStageQueue : IDisposable
             }
 
             long itemT0 = Stopwatch.GetTimestamp();
-            commitAction(next);
+            bool didCommit = tryCommitAction(next);
             long itemT1 = Stopwatch.GetTimestamp();
+
+            elapsedMs = (itemT1 - frameT0) * toMs;
+            if (!didCommit)
+            {
+                continue;
+            }
 
             double itemMs = (itemT1 - itemT0) * toMs;
             if (itemMs > maxSingleMs)
@@ -455,7 +507,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
                 maxSingleMs = itemMs;
             }
             committed++;
-            elapsedMs = (itemT1 - frameT0) * toMs;
             if (maxBudgetMs > 0.0 && elapsedMs >= maxBudgetMs)
             {
                 break;
