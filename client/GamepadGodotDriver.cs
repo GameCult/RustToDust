@@ -12,8 +12,6 @@ namespace RustToDust.Client;
 public partial class GamepadGodotDriver : CanvasLayer
 {
     private const int SyntheticIdRingCapacity = 64;
-    private const float WarpEchoWindowSec = 0.12f;
-    private const float WarpEchoMaxDistancePx = 3.0f;
 
     private static readonly Color ReticleCyan = Color.FromHtml("#44d9e8");
     private static readonly Color ReticleDragAmber = Color.FromHtml("#f0b840");
@@ -30,8 +28,7 @@ public partial class GamepadGodotDriver : CanvasLayer
     private float _lastReticleY = float.NaN;
     private bool _lastReticleLmbHeld;
 
-    private Vector2 _lastWarpPos;
-    private float _warpEchoTimeRemaining;
+    private GamepadWarpEchoFilter _warpEcho;
     private Vector2 _prevDispatchedCursorPos;
     private bool _hasPrevDispatchedCursorPos;
 
@@ -62,59 +59,32 @@ public partial class GamepadGodotDriver : CanvasLayer
 
     public GamepadRawSnapshot PollRawSnapshot()
     {
-        if (_connectedDevices.Count == 0)
+        int count = _connectedDevices.Count;
+        if (count == 0)
         {
             _activeDeviceId = -1;
             return GamepadRawSnapshot.Disconnected;
         }
 
-        if (_activeDeviceId >= 0 && _connectedDevices.Contains(_activeDeviceId))
+        Span<GamepadDeviceCandidate> candidates = count <= 16
+            ? stackalloc GamepadDeviceCandidate[count]
+            : new GamepadDeviceCandidate[count];
+        for (int i = 0; i < count; i++)
         {
-            GamepadRawSnapshot currentSnap = ReadDeviceSnapshot(_activeDeviceId);
-            if (GamepadControllerState.HasRawActivity(in currentSnap))
-            {
-                return currentSnap;
-            }
-
-            if (_connectedDevices.Count > 1)
-            {
-                for (int i = 0; i < _connectedDevices.Count; i++)
-                {
-                    int candidateId = _connectedDevices[i];
-                    if (candidateId == _activeDeviceId)
-                    {
-                        continue;
-                    }
-                    GamepadRawSnapshot candidateSnap = ReadDeviceSnapshot(candidateId);
-                    if (GamepadControllerState.HasRawActivity(in candidateSnap))
-                    {
-                        _activeDeviceId = candidateId;
-                        return candidateSnap;
-                    }
-                }
-            }
-
-            return currentSnap;
+            int id = _connectedDevices[i];
+            bool known = Input.IsJoyKnown(id);
+            candidates[i] = new GamepadDeviceCandidate(
+                id,
+                known,
+                known ? ReadDeviceSnapshot(id) : GamepadRawSnapshot.Disconnected);
         }
 
-        int fallbackId = _connectedDevices[0];
-        for (int i = 0; i < _connectedDevices.Count; i++)
-        {
-            int candidateId = _connectedDevices[i];
-            GamepadRawSnapshot candidateSnap = ReadDeviceSnapshot(candidateId);
-            if (GamepadControllerState.HasRawActivity(in candidateSnap))
-            {
-                _activeDeviceId = candidateId;
-                return candidateSnap;
-            }
-            if (!Input.IsJoyKnown(fallbackId) && Input.IsJoyKnown(candidateId))
-            {
-                fallbackId = candidateId;
-            }
-        }
+        return GamepadControllerState.SelectActiveDevice(candidates, ref _activeDeviceId);
+    }
 
-        _activeDeviceId = fallbackId;
-        return ReadDeviceSnapshot(_activeDeviceId);
+    public void TickWarpEcho(float realDt)
+    {
+        _warpEcho.Tick(realDt);
     }
 
     public bool IsSyntheticOrWarpEvent(InputEvent @event)
@@ -131,12 +101,9 @@ public partial class GamepadGodotDriver : CanvasLayer
             }
         }
 
-        if (_warpEchoTimeRemaining > 0f && @event is InputEventMouseMotion mm)
+        if (@event is InputEventMouseMotion mm && _warpEcho.Matches(mm.Position.X, mm.Position.Y))
         {
-            if (mm.Position.DistanceTo(_lastWarpPos) <= WarpEchoMaxDistancePx)
-            {
-                return true;
-            }
+            return true;
         }
 
         return false;
@@ -145,14 +112,8 @@ public partial class GamepadGodotDriver : CanvasLayer
     public void DispatchUiStep(
         Viewport viewport,
         in GamepadUiCursorStep step,
-        GamepadControllerState state,
-        float realDt)
+        GamepadControllerState state)
     {
-        if (float.IsFinite(realDt) && realDt > 0f)
-        {
-            _warpEchoTimeRemaining = MathF.Max(0f, _warpEchoTimeRemaining - realDt);
-        }
-
         Vector2 pos = new(step.CursorX, step.CursorY);
         MouseButtonMask mask = BuildButtonMask(state);
 
@@ -162,8 +123,7 @@ public partial class GamepadGodotDriver : CanvasLayer
             _prevDispatchedCursorPos = pos;
             _hasPrevDispatchedCursorPos = true;
 
-            _lastWarpPos = pos;
-            _warpEchoTimeRemaining = WarpEchoWindowSec;
+            _warpEcho.Arm(pos.X, pos.Y);
             viewport.WarpMouse(pos);
 
             var mm = new InputEventMouseMotion

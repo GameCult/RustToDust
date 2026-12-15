@@ -333,4 +333,101 @@ public sealed class GamepadInputTests
         Assert.False(held.Edges.ToggleGarage);
         Assert.False(held.Edges.Pause);
     }
+
+    [Fact]
+    public void KnownGamepadFilter_SkipsUnknownDevicesWithNonzeroAxes_AndAllowsRealGamepadClaim()
+    {
+        var noisyUnknown = MakePad(ly: -1.0f, rt: 1.0f, buttons: GamepadButton.A);
+        var idleKnown = MakePad();
+        var activeKnown = MakePad(lx: 0.75f, buttons: GamepadButton.A);
+
+        // 1. Unknown device at index 0 with resting nonzero axes + idle known device at index 1 -> picks 1, zero phantom activity
+        int activeId = -1;
+        GamepadDeviceCandidate[] onlyNoisyPlusIdle =
+        [
+            new(0, IsKnown: false, noisyUnknown),
+            new(1, IsKnown: true, idleKnown)
+        ];
+        var snap1 = GamepadControllerState.SelectActiveDevice(onlyNoisyPlusIdle, ref activeId);
+        Assert.Equal(1, activeId);
+        Assert.False(GamepadControllerState.HasRawActivity(in snap1));
+
+        // 2. Active known device idle + active known device 2 -> switches to 2 despite noisy unknown device 0
+        GamepadDeviceCandidate[] withSecondKnown =
+        [
+            new(0, IsKnown: false, noisyUnknown),
+            new(1, IsKnown: true, idleKnown),
+            new(2, IsKnown: true, activeKnown)
+        ];
+        var snap2 = GamepadControllerState.SelectActiveDevice(withSecondKnown, ref activeId);
+        Assert.Equal(2, activeId);
+        Assert.Equal(activeKnown, snap2);
+
+        // 3. Previously active device becomes unknown -> evicted cleanly to known device 1
+        activeId = 0;
+        var snap3 = GamepadControllerState.SelectActiveDevice(onlyNoisyPlusIdle, ref activeId);
+        Assert.Equal(1, activeId);
+        Assert.Equal(idleKnown, snap3);
+
+        // 4. Only unknown device(s) connected -> Disconnected, activeDeviceId == -1
+        GamepadDeviceCandidate[] unknownOnly = [new(0, IsKnown: false, noisyUnknown)];
+        var snap4 = GamepadControllerState.SelectActiveDevice(unknownOnly, ref activeId);
+        Assert.Equal(-1, activeId);
+        Assert.Equal(GamepadRawSnapshot.Disconnected, snap4);
+    }
+
+    [Fact]
+    public void WarpEchoFilter_TicksDownAcrossFrames_AndClearsCleanlyOnExpiry()
+    {
+        var filter = default(GamepadWarpEchoFilter);
+        filter.Arm(640f, 360f);
+
+        Assert.True(filter.IsActive);
+        Assert.Equal(GamepadWarpEchoFilter.WindowSec, filter.TimeRemaining);
+
+        // Immediately after UI->Combat exit (within 0.12s window), deferred WarpMouse echo at center is filtered
+        filter.Tick(0.016f);
+        Assert.True(filter.IsActive);
+        Assert.True(filter.Matches(640f, 360f));
+        Assert.True(filter.Matches(641.5f, 361.5f));
+        Assert.False(filter.Matches(644f, 360f));
+
+        // Additional combat ticks drive timer past 0.12s and clear cleanly
+        filter.Tick(0.05f);
+        Assert.True(filter.IsActive);
+        filter.Tick(0.06f);
+        Assert.False(filter.IsActive);
+        Assert.Equal(0f, filter.TimeRemaining);
+        Assert.False(filter.Matches(640f, 360f));
+    }
+
+    [Fact]
+    public void SyntheticDragRelease_RemainsHeldOnBackOrStart_UntilExplicitRelease()
+    {
+        var pad = new GamepadControllerState();
+        _ = pad.StepUiCursor(MakePad(), 0.016f, 1280f, 720f, 400f, 500f);
+
+        var startDrag = pad.StepUiCursor(MakePad(buttons: GamepadButton.A), 0.016f, 1280f, 720f, 400f, 500f);
+        Assert.True(startDrag.LeftButtonPressed);
+        Assert.True(pad.IsSyntheticLeftButtonHeld);
+
+        var closeWithBackMidDrag = pad.StepUiCursor(
+            MakePad(lx: 0.8f, buttons: GamepadButton.A | GamepadButton.Back),
+            0.05f, 1280f, 720f, 400f, 500f);
+        Assert.True(closeWithBackMidDrag.ToggleGaragePressed);
+        Assert.True(closeWithBackMidDrag.LeftButtonHeld);
+        Assert.False(closeWithBackMidDrag.LeftButtonReleased);
+        Assert.True(pad.IsSyntheticLeftButtonHeld);
+
+        // Caller cancels active drag first, then releases synthetic mouse buttons
+        pad.ReleaseHeldSyntheticMouseButtons(out bool relL, out bool relR);
+        Assert.True(relL);
+        Assert.False(relR);
+        Assert.False(pad.IsSyntheticLeftButtonHeld);
+
+        // Second release is a no-op
+        pad.ReleaseHeldSyntheticMouseButtons(out bool relL2, out bool relR2);
+        Assert.False(relL2);
+        Assert.False(relR2);
+    }
 }

@@ -2885,7 +2885,7 @@ public partial class Main : Node3D
                 || (@event is InputEventMouseMotion mm && mm.Relative.LengthSquared() > 0.25f);
             if (realKbmActivity)
             {
-                _gamepadDriver.ReleaseSyntheticMouseButtons(_gamepadState);
+                ReleaseGamepadSyntheticMouseButtonsSafe();
                 _gamepadState.NotifyKeyboardOrMouseActivity();
                 _hud.SetUsingGamepadPrompts(false);
             }
@@ -3018,6 +3018,10 @@ public partial class Main : Node3D
 
         if (@event is InputEventMouseMotion mm)
         {
+            if (_gamepadDriver is not null && _gamepadDriver.IsSyntheticOrWarpEvent(@event))
+            {
+                return;
+            }
             if (_killShotCam.NotifyPlayerInput(KillCamInputKind.MouseMotion, mm.Relative.Length(), _realElapsedSeconds))
             {
                 Engine.TimeScale = 1.0;
@@ -3972,6 +3976,15 @@ public partial class Main : Node3D
         return GamepadControllerState.ComputeMergedCombatInput(in kbInput, in _latestPadCombat, local.Grid.Spec, inPod);
     }
 
+    private void ReleaseGamepadSyntheticMouseButtonsSafe()
+    {
+        if (_gamepadState.IsSyntheticLeftButtonHeld || _gamepadState.IsSyntheticRightButtonHeld)
+        {
+            _hud?.CancelDrag();
+            _gamepadDriver.ReleaseSyntheticMouseButtons(_gamepadState);
+        }
+    }
+
     private void StepGamepad(float realDt)
     {
         if (_gamepadDriver is null)
@@ -3979,6 +3992,7 @@ public partial class Main : Node3D
             return;
         }
 
+        _gamepadDriver.TickWarpEcho(realDt);
         _latestPadRaw = _gamepadDriver.PollRawSnapshot();
 
         bool isUiCursorMode = _session is null
@@ -3998,7 +4012,7 @@ public partial class Main : Node3D
             _hud.SetUsingGamepadPrompts(_gamepadState.UsingGamepadPrompts);
             if (vp is not null)
             {
-                _gamepadDriver.DispatchUiStep(vp, in uiStep, _gamepadState, realDt);
+                _gamepadDriver.DispatchUiStep(vp, in uiStep, _gamepadState);
             }
 
             if (uiStep.EscapeOrBlurPressed)
@@ -4027,14 +4041,13 @@ public partial class Main : Node3D
                 _screenMode == ClientScreenMode.InMatch &&
                 !_hud.NetworkPanelOpen)
             {
-                _gamepadDriver.ReleaseSyntheticMouseButtons(_gamepadState);
                 _hud.ToggleGarage();
                 SyncMouseMode();
+                ReleaseGamepadSyntheticMouseButtonsSafe();
             }
 
             if (uiStep.PausePressed)
             {
-                _gamepadDriver.ReleaseSyntheticMouseButtons(_gamepadState);
                 if (_screenMode == ClientScreenMode.PauseOverlay)
                 {
                     SetScreenMode(ClientScreenMode.InMatch);
@@ -4060,6 +4073,7 @@ public partial class Main : Node3D
                         SetScreenMode(ClientScreenMode.PauseOverlay);
                     }
                 }
+                ReleaseGamepadSyntheticMouseButtonsSafe();
             }
 
             _gamepadDriver.UpdateReticleVisual(
@@ -4070,10 +4084,7 @@ public partial class Main : Node3D
             return;
         }
 
-        if (_gamepadState.IsSyntheticLeftButtonHeld || _gamepadState.IsSyntheticRightButtonHeld)
-        {
-            _gamepadDriver.ReleaseSyntheticMouseButtons(_gamepadState);
-        }
+        ReleaseGamepadSyntheticMouseButtonsSafe();
 
         _latestPadCombat = _gamepadState.StepCombat(in _latestPadRaw, realDt, _opticalZoom.SensitivityScale);
         _gamepadDriver.UpdateReticleVisual(false, 0f, 0f, false);

@@ -36,6 +36,65 @@ public readonly record struct GamepadRawSnapshot(
     public static readonly GamepadRawSnapshot Disconnected = default;
 }
 
+public readonly record struct GamepadDeviceCandidate(
+    int DeviceId,
+    bool IsKnown,
+    GamepadRawSnapshot Snapshot);
+
+public struct GamepadWarpEchoFilter
+{
+    public const float WindowSec = 0.12f;
+    public const float MaxDistancePx = 3.0f;
+
+    private float _timeRemaining;
+    private float _lastWarpX;
+    private float _lastWarpY;
+
+    public readonly bool IsActive => _timeRemaining > 0f;
+    public readonly float TimeRemaining => _timeRemaining;
+
+    public void Arm(float x, float y)
+    {
+        _lastWarpX = float.IsFinite(x) ? x : 0f;
+        _lastWarpY = float.IsFinite(y) ? y : 0f;
+        _timeRemaining = WindowSec;
+    }
+
+    public void Tick(float realDt)
+    {
+        if (_timeRemaining <= 0f)
+        {
+            return;
+        }
+        if (float.IsFinite(realDt) && realDt > 0f)
+        {
+            _timeRemaining = MathF.Max(0f, _timeRemaining - realDt);
+            if (_timeRemaining <= 0f)
+            {
+                Clear();
+            }
+        }
+    }
+
+    public void Clear()
+    {
+        _timeRemaining = 0f;
+        _lastWarpX = 0f;
+        _lastWarpY = 0f;
+    }
+
+    public readonly bool Matches(float x, float y)
+    {
+        if (_timeRemaining <= 0f || !float.IsFinite(x) || !float.IsFinite(y))
+        {
+            return false;
+        }
+        float dx = x - _lastWarpX;
+        float dy = y - _lastWarpY;
+        return dx * dx + dy * dy <= MaxDistancePx * MaxDistancePx;
+    }
+}
+
 public readonly record struct GamepadCombatEdgeActions(
     bool Interact,
     bool OpticalZoom,
@@ -178,6 +237,82 @@ public sealed class GamepadControllerState
         float rx = SanitizeFinite(raw.RightX);
         float ry = SanitizeFinite(raw.RightY);
         return rx * rx + ry * ry > AimDeadzone * AimDeadzone;
+    }
+
+    /// <summary>
+    /// Selects the active gamepad strictly from SDL/Godot-known devices (<c>IsKnown == true</c>),
+    /// skipping unmapped HID/HOTAS/vJoy devices whose idle axes can rest nonzero.
+    /// </summary>
+    public static GamepadRawSnapshot SelectActiveDevice(
+        ReadOnlySpan<GamepadDeviceCandidate> candidates,
+        ref int activeDeviceId)
+    {
+        int currentIdx = -1;
+        int firstKnownIdx = -1;
+
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            if (!candidates[i].IsKnown)
+            {
+                continue;
+            }
+            if (firstKnownIdx < 0)
+            {
+                firstKnownIdx = i;
+            }
+            if (candidates[i].DeviceId == activeDeviceId)
+            {
+                currentIdx = i;
+            }
+        }
+
+        if (firstKnownIdx < 0)
+        {
+            activeDeviceId = -1;
+            return GamepadRawSnapshot.Disconnected;
+        }
+
+        if (currentIdx >= 0)
+        {
+            GamepadRawSnapshot currentSnap = candidates[currentIdx].Snapshot;
+            if (HasRawActivity(in currentSnap))
+            {
+                return currentSnap;
+            }
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (i == currentIdx || !candidates[i].IsKnown)
+                {
+                    continue;
+                }
+                GamepadRawSnapshot candidateSnap = candidates[i].Snapshot;
+                if (HasRawActivity(in candidateSnap))
+                {
+                    activeDeviceId = candidates[i].DeviceId;
+                    return candidateSnap;
+                }
+            }
+
+            return currentSnap;
+        }
+
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            if (!candidates[i].IsKnown)
+            {
+                continue;
+            }
+            GamepadRawSnapshot candidateSnap = candidates[i].Snapshot;
+            if (HasRawActivity(in candidateSnap))
+            {
+                activeDeviceId = candidates[i].DeviceId;
+                return candidateSnap;
+            }
+        }
+
+        activeDeviceId = candidates[firstKnownIdx].DeviceId;
+        return candidates[firstKnownIdx].Snapshot;
     }
 
     public static float NextCameraZoom(float currentZoom)
