@@ -137,6 +137,189 @@ namespace RustToDust.Core
     }
 
     /// <summary>
+    /// Immutable per-tile snapshot of <see cref="SionCityDestructionState"/> for lock-free
+    /// background <c>DamagedArticulation</c> staging on worker threads.
+    /// </summary>
+    public sealed class SionTileArticulationSnapshot
+    {
+        private readonly ushort[] _buildingIds;
+        private readonly ulong[] _collapsedMasks;
+        private readonly bool[] _bldgHasDecomp;
+        private readonly Dictionary<WallCellKey, (ulong MissingLo, ulong MissingHi)>? _cellStates;
+        private readonly HashSet<(ushort BuildingId, byte ZoneIndex)>? _decompZones;
+        private readonly HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex)>? _decompSegs;
+        private readonly HashSet<(ushort BuildingId, ushort QuoinIndex, short CellV)>? _decompQuoins;
+        private readonly HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex, short CellU, short CellV)>? _structurallyBreachedCells;
+
+        private SionTileArticulationSnapshot(
+            int tx,
+            int tz,
+            ushort[] buildingIds,
+            ulong[] collapsedMasks,
+            bool[] bldgHasDecomp,
+            Dictionary<WallCellKey, (ulong MissingLo, ulong MissingHi)>? cellStates,
+            HashSet<(ushort BuildingId, byte ZoneIndex)>? decompZones,
+            HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex)>? decompSegs,
+            HashSet<(ushort BuildingId, ushort QuoinIndex, short CellV)>? decompQuoins,
+            HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex, short CellU, short CellV)>? structurallyBreachedCells)
+        {
+            Tx = tx;
+            Tz = tz;
+            _buildingIds = buildingIds;
+            _collapsedMasks = collapsedMasks;
+            _bldgHasDecomp = bldgHasDecomp;
+            _cellStates = cellStates;
+            _decompZones = decompZones;
+            _decompSegs = decompSegs;
+            _decompQuoins = decompQuoins;
+            _structurallyBreachedCells = structurallyBreachedCells;
+        }
+
+        public int Tx { get; }
+        public int Tz { get; }
+
+        public static SionTileArticulationSnapshot Capture(
+            SionCityCatalog catalog,
+            int tx,
+            int tz,
+            SionCityDestructionState? destruction)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+            if (!catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null || tile.Buildings.Length == 0)
+            {
+                return new SionTileArticulationSnapshot(
+                    tx, tz,
+                    Array.Empty<ushort>(), Array.Empty<ulong>(), Array.Empty<bool>(),
+                    null, null, null, null, null);
+            }
+
+            int count = tile.Buildings.Length;
+            var buildingIds = new ushort[count];
+            var collapsedMasks = new ulong[count];
+            var bldgHasDecomp = new bool[count];
+            Dictionary<WallCellKey, (ulong MissingLo, ulong MissingHi)>? cellStates = null;
+            HashSet<(ushort BuildingId, byte ZoneIndex)>? decompZones = null;
+            HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex)>? decompSegs = null;
+            HashSet<(ushort BuildingId, ushort QuoinIndex, short CellV)>? decompQuoins = null;
+            HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex, short CellU, short CellV)>? structurallyBreachedCells = null;
+
+            for (int bi = 0; bi < count; bi++)
+            {
+                ushort bId = tile.Buildings[bi].BuildingId;
+                buildingIds[bi] = bId;
+                if (destruction is null)
+                {
+                    continue;
+                }
+                collapsedMasks[bi] = destruction.GetCollapsedMask(bId);
+                if (!destruction.HasBuildingDecomposedCells(bId))
+                {
+                    continue;
+                }
+                bldgHasDecomp[bi] = true;
+                var keys = destruction.GetDecomposedCellKeysForBuilding(bId);
+                if (keys.Count == 0)
+                {
+                    continue;
+                }
+                cellStates ??= new Dictionary<WallCellKey, (ulong MissingLo, ulong MissingHi)>();
+                decompZones ??= new HashSet<(ushort BuildingId, byte ZoneIndex)>();
+                decompSegs ??= new HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex)>();
+                decompQuoins ??= new HashSet<(ushort BuildingId, ushort QuoinIndex, short CellV)>();
+
+                var topo = catalog.GetConstructiveTopology(bId);
+                for (int ki = 0; ki < keys.Count; ki++)
+                {
+                    var k = keys[ki];
+                    if (!destruction.TryGetWallCellState(in k, out var st) || st is null)
+                    {
+                        continue;
+                    }
+                    cellStates[k] = (st.MissingLo, st.MissingHi);
+                    decompZones.Add((bId, k.ZoneIndex));
+                    if (k.Kind == ConstructiveMemberKind.WallCell || k.Kind == ConstructiveMemberKind.FramedWindowUnit)
+                    {
+                        decompSegs.Add((bId, k.ZoneIndex, k.SegIndex));
+                        if (ConstructiveGeometryKernel.IsCellStructurallyBreached(destruction, bId, k.ZoneIndex, k.SegIndex, k.CellU, k.CellV))
+                        {
+                            structurallyBreachedCells ??= new HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex, short CellU, short CellV)>();
+                            structurallyBreachedCells.Add((bId, k.ZoneIndex, k.SegIndex, k.CellU, k.CellV));
+                        }
+                    }
+                    else if (k.Kind == ConstructiveMemberKind.CornerQuoinColumn && st.MissingCount > 0)
+                    {
+                        ushort qi = k.CornerQuoinIndex;
+                        decompQuoins.Add((bId, qi, k.CellV));
+                        if (topo.TryGetQuoinNode(qi, out var qn))
+                        {
+                            decompZones.Add((bId, qn.ZoneB));
+                            decompSegs.Add((bId, qn.ZoneA, qn.SegA));
+                            decompSegs.Add((bId, qn.ZoneB, qn.SegB));
+                        }
+                    }
+                }
+            }
+
+            return new SionTileArticulationSnapshot(
+                tx, tz, buildingIds, collapsedMasks, bldgHasDecomp,
+                cellStates, decompZones, decompSegs, decompQuoins, structurallyBreachedCells);
+        }
+
+        internal ulong GetCollapsedMaskForTileSlot(int bi, ushort buildingId) =>
+            (uint)bi < (uint)_collapsedMasks.Length && _buildingIds[bi] == buildingId ? _collapsedMasks[bi] : 0UL;
+
+        internal bool HasBuildingDecomposedCellsForTileSlot(int bi, ushort buildingId) =>
+            (uint)bi < (uint)_bldgHasDecomp.Length && _buildingIds[bi] == buildingId && _bldgHasDecomp[bi];
+
+        internal bool HasZoneDecomposedCells(ushort buildingId, byte zoneIndex) =>
+            _decompZones is not null && _decompZones.Contains((buildingId, zoneIndex));
+
+        internal bool HasSegmentDecomposedCells(ushort buildingId, byte zoneIndex, byte segIndex) =>
+            _decompSegs is not null && _decompSegs.Contains((buildingId, zoneIndex, segIndex));
+
+        internal bool HasAnyActiveQuoin(ushort[] quoins, ushort buildingId, float cellY0, float cellY1)
+        {
+            if (quoins.Length == 0 || _decompQuoins is null)
+            {
+                return false;
+            }
+            short minQv = (short)MathF.Floor(cellY0 / ConstructiveGeometryKernel.CellHeightM);
+            short maxQv = (short)MathF.Floor((cellY1 - 1e-4f) / ConstructiveGeometryKernel.CellHeightM);
+            for (int i = 0; i < quoins.Length; i++)
+            {
+                ushort qi = quoins[i];
+                for (short qv = minQv; qv <= maxQv; qv++)
+                {
+                    if (_decompQuoins.Contains((buildingId, qi, qv)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        internal bool IsCellDecomposed(ushort buildingId, byte zoneIndex, byte segIndex, short cu, short cv)
+        {
+            if (_cellStates is null)
+            {
+                return false;
+            }
+            var wallKey = new WallCellKey(buildingId, zoneIndex, segIndex, cu, cv);
+            if (_cellStates.ContainsKey(wallKey))
+            {
+                return true;
+            }
+            var winKey = new WallCellKey(buildingId, zoneIndex, segIndex, cu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit);
+            return _cellStates.ContainsKey(winKey);
+        }
+
+        internal bool IsCellStructurallyBreached(ushort buildingId, byte zoneIndex, byte segIndex, short cu, short cv) =>
+            _structurallyBreachedCells is not null &&
+            _structurallyBreachedCells.Contains((buildingId, zoneIndex, segIndex, cu, cv));
+    }
+
+    /// <summary>
     /// Pure-C# Sion visual tile staging builders shared by both async background workers and
     /// synchronous main-thread flushes (<c>Smoke.tscn</c>, <c>--showcase</c>, <c>--ref-pose</c>).
     /// Zero Godot dependencies: all buffers use <see cref="System.Numerics"/> value types matching
@@ -215,9 +398,40 @@ namespace RustToDust.Core
             TerrainField? terrain,
             bool includeMullions,
             int renderVer = 0,
+            int qualityTier = 1) =>
+            BuildArticulationTileCore(
+                catalog, tx, tz, destruction, snapshot: null, terrain, includeMullions, renderVer, qualityTier);
+
+        /// <summary>
+        /// Thread-safe background worker overload building close-LOD 3D facade articulation
+        /// from an immutable <see cref="SionTileArticulationSnapshot"/> and base terrain heights only.
+        /// </summary>
+        public static StagedArticulationTile BuildArticulationTile(
+            SionCityCatalog catalog,
+            SionTileArticulationSnapshot snapshot,
+            TerrainField? terrain,
+            bool includeMullions,
+            int renderVer = 0,
             int qualityTier = 1)
         {
+            ArgumentNullException.ThrowIfNull(snapshot);
+            return BuildArticulationTileCore(
+                catalog, snapshot.Tx, snapshot.Tz, destruction: null, snapshot, terrain, includeMullions, renderVer, qualityTier);
+        }
+
+        private static StagedArticulationTile BuildArticulationTileCore(
+            SionCityCatalog catalog,
+            int tx,
+            int tz,
+            SionCityDestructionState? destruction,
+            SionTileArticulationSnapshot? snapshot,
+            TerrainField? terrain,
+            bool includeMullions,
+            int renderVer,
+            int qualityTier)
+        {
             ArgumentNullException.ThrowIfNull(catalog);
+            bool baseHeightOnly = snapshot is not null;
             if (!catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null)
             {
                 return new StagedArticulationTile(
@@ -244,10 +458,14 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                ulong collapsedMask = destruction is not null ? destruction.GetCollapsedMask(buildingId) : 0UL;
+                ulong collapsedMask = snapshot is not null
+                    ? snapshot.GetCollapsedMaskForTileSlot(bi, buildingId)
+                    : (destruction is not null ? destruction.GetCollapsedMask(buildingId) : 0UL);
                 var zones = catalog.GetZonesForBuilding(buildingId);
                 var topo = catalog.GetConstructiveTopology(buildingId);
-                bool bldgHasDecomp = destruction is not null && destruction.HasBuildingDecomposedCells(buildingId);
+                bool bldgHasDecomp = snapshot is not null
+                    ? snapshot.HasBuildingDecomposedCellsForTileSlot(bi, buildingId)
+                    : (destruction is not null && destruction.HasBuildingDecomposedCells(buildingId));
                 float slotA = Math.Clamp((int)bh.LocalSlot, 0, 63) / 255f;
 
                 float bldgMinWallY = float.PositiveInfinity;
@@ -326,7 +544,9 @@ namespace RustToDust.Core
                     var eaveFasciaCol = new Vector4(zoneR, darkTrimG, 0.82f, slotA);
                     var modernSillCol = new Vector4(zoneR, darkTrimG, 0.86f, slotA);
 
-                    bool zoneDecomp = bldgHasDecomp && destruction!.HasZoneDecomposedCells(buildingId, (byte)z);
+                    bool zoneDecomp = bldgHasDecomp && (snapshot is not null
+                        ? snapshot.HasZoneDecomposedCells(buildingId, (byte)z)
+                        : destruction!.HasZoneDecomposedCells(buildingId, (byte)z));
                     for (int si = 0; si < zData.Segments.Length; si++)
                     {
                         WallBaySegment seg = zData.Segments[si];
@@ -345,7 +565,9 @@ namespace RustToDust.Core
                             continue;
                         }
 
-                        bool segDecomp = zoneDecomp && destruction!.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si);
+                        bool segDecomp = zoneDecomp && (snapshot is not null
+                            ? snapshot.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si)
+                            : destruction!.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si));
                         var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot, allowProceduralWindows: true);
                         float bldgTerrainY = segVisYBot - 0.75f;
 
@@ -356,12 +578,16 @@ namespace RustToDust.Core
                                 return true;
                             }
                             if (u0 < seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM &&
-                                zData.HasAnyActiveQuoinMin(si, destruction!, buildingId, y0, y1))
+                                (snapshot is not null
+                                    ? snapshot.HasAnyActiveQuoin(zData.QuoinIndicesMin[si], buildingId, y0, y1)
+                                    : zData.HasAnyActiveQuoinMin(si, destruction!, buildingId, y0, y1)))
                             {
                                 return false;
                             }
                             if (u1 > seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM &&
-                                zData.HasAnyActiveQuoinMax(si, destruction!, buildingId, y0, y1))
+                                (snapshot is not null
+                                    ? snapshot.HasAnyActiveQuoin(zData.QuoinIndicesMax[si], buildingId, y0, y1)
+                                    : zData.HasAnyActiveQuoinMax(si, destruction!, buildingId, y0, y1)))
                             {
                                 return false;
                             }
@@ -373,7 +599,10 @@ namespace RustToDust.Core
                             {
                                 for (short cu = cuMin; cu <= cuMax; cu++)
                                 {
-                                    if (IsCellDecomposed(destruction!, buildingId, (byte)z, (byte)si, cu, cv))
+                                    bool cellDecomp = snapshot is not null
+                                        ? snapshot.IsCellDecomposed(buildingId, (byte)z, (byte)si, cu, cv)
+                                        : IsCellDecomposed(destruction!, buildingId, (byte)z, (byte)si, cu, cv);
+                                    if (cellDecomp)
                                     {
                                         return false;
                                     }
@@ -389,12 +618,16 @@ namespace RustToDust.Core
                                 return true;
                             }
                             if (u0 < seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM &&
-                                zData.HasAnyActiveQuoinMin(si, destruction!, buildingId, y0, y1))
+                                (snapshot is not null
+                                    ? snapshot.HasAnyActiveQuoin(zData.QuoinIndicesMin[si], buildingId, y0, y1)
+                                    : zData.HasAnyActiveQuoinMin(si, destruction!, buildingId, y0, y1)))
                             {
                                 return false;
                             }
                             if (u1 > seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM &&
-                                zData.HasAnyActiveQuoinMax(si, destruction!, buildingId, y0, y1))
+                                (snapshot is not null
+                                    ? snapshot.HasAnyActiveQuoin(zData.QuoinIndicesMax[si], buildingId, y0, y1)
+                                    : zData.HasAnyActiveQuoinMax(si, destruction!, buildingId, y0, y1)))
                             {
                                 return false;
                             }
@@ -406,7 +639,10 @@ namespace RustToDust.Core
                             {
                                 for (short cu = cuMin; cu <= cuMax; cu++)
                                 {
-                                    if (ConstructiveGeometryKernel.IsCellStructurallyBreached(destruction!, buildingId, (byte)z, (byte)si, cu, cv))
+                                    bool cellBreached = snapshot is not null
+                                        ? snapshot.IsCellStructurallyBreached(buildingId, (byte)z, (byte)si, cu, cv)
+                                        : ConstructiveGeometryKernel.IsCellStructurallyBreached(destruction!, buildingId, (byte)z, (byte)si, cu, cv);
+                                    if (cellBreached)
                                     {
                                         return false;
                                     }
@@ -470,7 +706,9 @@ namespace RustToDust.Core
                                 float winW = wu1 - wu0;
                                 // Sample exact local terrain elevation under this window so sloped Old Town blocks stay accurate
                                 Vector3 winWorld = seg.LocalToWorld(0.5f * (wu0 + wu1), wv0, 0f);
-                                float localGroundY = terrain is not null ? terrain.SampleHeight(winWorld.X, winWorld.Z) : bldgMinWallY;
+                                float localGroundY = terrain is not null
+                                    ? (baseHeightOnly ? terrain.SampleStaticHeightThreadSafe(winWorld.X, winWorld.Z) : terrain.SampleHeight(winWorld.X, winWorld.Z))
+                                    : bldgMinWallY;
                                 float heightAboveGround = wv0 - localGroundY;
                                 bool isUpperStory = heightAboveGround >= 3.0f;
                                 bool isGroundShop = heightAboveGround < 3.0f && bm.MicroZone == CgaMicroZone.OldTown;
@@ -684,7 +922,7 @@ namespace RustToDust.Core
                             }
 
                             int balcCount = ConstructiveGeometryKernel.ComputeSwissCrepisBalconySpans(
-                                catalog, buildingId, in seg, in prof, hasWinOvr, bldgIsMultiStory, bldgMinWallY, segVisYBot, balcSpans, terrain);
+                                catalog, buildingId, in seg, in prof, hasWinOvr, bldgIsMultiStory, bldgMinWallY, segVisYBot, balcSpans, terrain, staticTerrainOnly: baseHeightOnly);
                             for (int bk = 0; bk < balcCount; bk++)
                             {
                                 ref readonly var bs = ref balcSpans[bk];

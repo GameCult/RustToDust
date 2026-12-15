@@ -188,4 +188,82 @@ public sealed class SkyVisibilityTests
         float expectedTop = box.Y + box.HalfY;
         Assert.True(boxCenterHOcc >= expectedTop - 0.1f, $"Expected Desert cover box H_occ ({boxCenterHOcc}) >= topY ({expectedTop})");
     }
+
+    [Fact]
+    public void SionSnapshotRasterize_MatchesSynchronous18KiBPatchAndPreservesFootprintExclusion()
+    {
+        using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+        var state = session.State;
+        var city = state.SionCity!;
+        var syncGrid = new SkyVisibilityGrid();
+        var snapGrid = new SkyVisibilityGrid();
+
+        syncGrid.RebuildForMap(ArenaMapKind.Sion, state.Terrain, city.Catalog, city, state.ArenaCoverBoxes);
+        snapGrid.RebuildForMap(ArenaMapKind.Sion, state.Terrain, city.Catalog, city, state.ArenaCoverBoxes);
+
+        CgaBuildingMeta target = default;
+        bool found = false;
+        foreach (var b in city.Catalog.Buildings)
+        {
+            if (b.MicroZone != CgaMicroZone.Suburban ||
+                b.Name.StartsWith("SBB Catenary", StringComparison.OrdinalIgnoreCase) ||
+                (b.BoundsMax.X - b.BoundsMin.X) < 8f ||
+                (b.BoundsMax.Z - b.BoundsMin.Z) < 8f ||
+                (b.RoofY - b.GroundY) < 6f)
+            {
+                continue;
+            }
+            float cx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+            float cz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+            if (city.Catalog.IsInsideOrNearBuildingFootprintXz(cx, cz, 0f))
+            {
+                target = b;
+                found = true;
+                break;
+            }
+        }
+        Assert.True(found);
+
+        float bx = 0.5f * (target.BoundsMin.X + target.BoundsMax.X);
+        float bz = 0.5f * (target.BoundsMin.Z + target.BoundsMax.Z);
+        for (int attempt = 0; attempt < 20 && !city.IsBuildingFullyCollapsed(target.BuildingId); attempt++)
+        {
+            city.ApplyBlastDamage(
+                new Vector3(bx, target.GroundY + 3f, bz),
+                splashRadius: MathF.Max(target.BoundsMax.X - target.BoundsMin.X, target.BoundsMax.Z - target.BoundsMin.Z) + 12f,
+                rawDamage: 50_000f);
+        }
+        Assert.True(city.IsBuildingFullyCollapsed(target.BuildingId));
+
+        Assert.True(syncGrid.CollectDirtyTiles(city.Catalog, city));
+        Assert.True(snapGrid.CollectDirtyTiles(city.Catalog, city));
+
+        byte[] syncPatch = new byte[SkyVisibilityGrid.TilePatchBytes];
+        byte[] snapPatch = new byte[SkyVisibilityGrid.TilePatchBytes];
+        Half[] scratch = new Half[SkyVisibilityGrid.TilePatchTexels];
+        int comparedTiles = 0;
+
+        while (syncGrid.DequeueAndRasterizeNextDirtyTile(city.Catalog, city, syncPatch, out int stx, out int stz))
+        {
+            Assert.True(snapGrid.TryDequeueDirtyTileSnapshot(city.Catalog, city, out int ntx, out int ntz, out var masks));
+            Assert.Equal(stx, ntx);
+            Assert.Equal(stz, ntz);
+
+            snapGrid.RasterizeSionTilePatchWithSnapshot(ntx, ntz, city.Catalog, masks, scratch, snapPatch);
+            Assert.Equal(syncPatch, snapPatch);
+
+            snapGrid.ApplyTilePatchToHOcc(ntx, ntz, snapPatch);
+            comparedTiles++;
+        }
+
+        Assert.False(snapGrid.TryDequeueDirtyTileSnapshot(city.Catalog, city, out _, out _, out _));
+        Assert.True(comparedTiles >= 1);
+
+        // Verify street texels near Rue du Grand-Pont stay at base DEM (footprint exclusion preserved)
+        var meta = state.SionMap!.Metadata;
+        float grandPontX = (float)(2593993.35 - meta.CenterE);
+        float grandPontZ = (float)(-(1120356.82 - meta.CenterN));
+        float grandPontDem = state.Terrain.SampleBaseHeight(grandPontX, grandPontZ);
+        Assert.InRange(snapGrid.SampleHOccAtWorld(grandPontX, grandPontZ), grandPontDem - 0.5f, grandPontDem + 0.5f);
+    }
 }

@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using Godot;
 using RustToDust.Core;
 
@@ -13,7 +16,8 @@ namespace RustToDust.Client;
 /// </summary>
 public sealed class SkyVisibilitySystem
 {
-    private const int MaxDirtyTilesPerFrame = 2;
+    private const int MaxDirtyTilesPerFrame = 1;
+    private const int MaxPooledPatchBuffers = 32;
     private const int PushConstantBytes = 48;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -44,10 +48,66 @@ public sealed class SkyVisibilitySystem
         }
     }
 
+    private readonly struct DirtyRasterizeWorkItem
+    {
+        public readonly long Generation;
+        public readonly int Tx;
+        public readonly int Tz;
+        public readonly Half[] BaseTerrainHeights;
+        public readonly float HalfMapSizeMeters;
+        public readonly int GridRes;
+        public readonly SionCityCatalog Catalog;
+        public readonly Dictionary<ushort, ulong>? CollapsedMasksSnapshot;
+
+        public DirtyRasterizeWorkItem(
+            long generation,
+            int tx,
+            int tz,
+            Half[] baseTerrainHeights,
+            float halfMapSizeMeters,
+            int gridRes,
+            SionCityCatalog catalog,
+            Dictionary<ushort, ulong>? collapsedMasksSnapshot)
+        {
+            Generation = generation;
+            Tx = tx;
+            Tz = tz;
+            BaseTerrainHeights = baseTerrainHeights;
+            HalfMapSizeMeters = halfMapSizeMeters;
+            GridRes = gridRes;
+            Catalog = catalog;
+            CollapsedMasksSnapshot = collapsedMasksSnapshot;
+        }
+    }
+
+    private readonly struct DirtyRasterizeCompletedItem
+    {
+        public readonly long Generation;
+        public readonly int Tx;
+        public readonly int Tz;
+        public readonly byte[] PatchBytes;
+
+        public DirtyRasterizeCompletedItem(long generation, int tx, int tz, byte[] patchBytes)
+        {
+            Generation = generation;
+            Tx = tx;
+            Tz = tz;
+            PatchBytes = patchBytes;
+        }
+    }
+
     private readonly SkyVisibilityGrid _grid = new();
     private readonly byte[] _pushBytes = new byte[PushConstantBytes];
     private readonly object _pendingLock = new();
     private readonly List<PendingDirtyTile> _pendingDirtyTiles = new();
+    private readonly ConcurrentBag<byte[]> _patchPool = new();
+    private readonly object _workerLock = new();
+    private readonly Queue<DirtyRasterizeWorkItem> _workerInputQueue = new();
+    private readonly ConcurrentQueue<DirtyRasterizeCompletedItem> _completedDirtyTiles = new();
+    private readonly Half[] _workerScratch96x96 = new Half[SkyVisibilityGrid.TilePatchTexels];
+    private long _mapGeneration = 1;
+    private bool _workerRunning;
+    private bool _disposed;
 
     private Texture2Drd? _skyVisTexRd;
     private Texture2Drd? _hOccTexRd;
@@ -143,6 +203,16 @@ public sealed class SkyVisibilitySystem
     {
         ArgumentNullException.ThrowIfNull(terrain);
 
+        lock (_workerLock)
+        {
+            Interlocked.Increment(ref _mapGeneration);
+            _workerInputQueue.Clear();
+        }
+        while (_completedDirtyTiles.TryDequeue(out var stale))
+        {
+            ReturnPatchBuffer(stale.PatchBytes);
+        }
+
         _grid.RebuildForMap(mapKind, terrain, cityCatalog, destruction, arenaCoverBoxes);
         PublishParamsGlobal();
 
@@ -153,6 +223,10 @@ public sealed class SkyVisibilitySystem
 
         lock (_pendingLock)
         {
+            for (int i = 0; i < _pendingDirtyTiles.Count; i++)
+            {
+                ReturnPatchBuffer(_pendingDirtyTiles[i].PatchBytes);
+            }
             _pendingDirtyTiles.Clear();
             _pendingFullBaseDemBytes = _grid.CopyBaseDemBytes();
             _pendingFullHOccBytes = _grid.CopyHOccBytes();
@@ -184,23 +258,52 @@ public sealed class SkyVisibilitySystem
         {
             return;
         }
-        if (!_grid.CollectDirtyTiles(catalog, destruction))
+
+        if (_grid.CollectDirtyTiles(catalog, destruction))
         {
-            return;
+            bool spawnWorker = false;
+            Half[] baseHeights = _grid.BaseTerrainHeights;
+            float halfMap = _grid.HalfMapSizeMeters;
+            int gridRes = _grid.GridRes;
+            lock (_workerLock)
+            {
+                if (!_disposed)
+                {
+                    long gen = Volatile.Read(ref _mapGeneration);
+                    while (_grid.TryDequeueDirtyTileSnapshot(catalog, destruction, out int tx, out int tz, out var masks))
+                    {
+                        _workerInputQueue.Enqueue(new DirtyRasterizeWorkItem(
+                            gen, tx, tz, baseHeights, halfMap, gridRes, catalog, masks));
+                    }
+                    if (_workerInputQueue.Count > 0 && !_workerRunning)
+                    {
+                        _workerRunning = true;
+                        spawnWorker = true;
+                    }
+                }
+            }
+            if (spawnWorker)
+            {
+                _ = Task.Run(DirtyRasterizeWorkerLoop);
+            }
         }
 
+        long liveGen = Volatile.Read(ref _mapGeneration);
         bool queuedAny = false;
-        for (int i = 0; i < MaxDirtyTilesPerFrame; i++)
+        int forwarded = 0;
+        while (forwarded < MaxDirtyTilesPerFrame && _completedDirtyTiles.TryDequeue(out var completed))
         {
-            byte[] patchBytes = new byte[SkyVisibilityGrid.TilePatchBytes];
-            if (!_grid.DequeueAndRasterizeNextDirtyTile(catalog, destruction, patchBytes, out int tx, out int tz))
+            if (completed.Generation != liveGen)
             {
-                break;
+                ReturnPatchBuffer(completed.PatchBytes);
+                continue;
             }
+            _grid.ApplyTilePatchToHOcc(completed.Tx, completed.Tz, completed.PatchBytes);
             lock (_pendingLock)
             {
-                _pendingDirtyTiles.Add(new PendingDirtyTile(tx, tz, patchBytes));
+                _pendingDirtyTiles.Add(new PendingDirtyTile(completed.Tx, completed.Tz, completed.PatchBytes));
             }
+            forwarded++;
             queuedAny = true;
         }
 
@@ -212,6 +315,25 @@ public sealed class SkyVisibilitySystem
 
     public void Dispose()
     {
+        lock (_workerLock)
+        {
+            _disposed = true;
+            Interlocked.Increment(ref _mapGeneration);
+            _workerInputQueue.Clear();
+        }
+        while (_completedDirtyTiles.TryDequeue(out var stale))
+        {
+            ReturnPatchBuffer(stale.PatchBytes);
+        }
+        lock (_pendingLock)
+        {
+            for (int i = 0; i < _pendingDirtyTiles.Count; i++)
+            {
+                ReturnPatchBuffer(_pendingDirtyTiles[i].PatchBytes);
+            }
+            _pendingDirtyTiles.Clear();
+        }
+
         if (_skyVisTexRd is not null)
         {
             _skyVisTexRd.TextureRdRid = new Rid();
@@ -335,20 +457,85 @@ public sealed class SkyVisibilitySystem
             if (setsToFree[i].IsValid) rd.FreeRid(setsToFree[i]);
         }
 
-        if (_hOccTexRd is not null) _hOccTexRd.TextureRdRid = _hOccRid;
-        if (_skyVisTexRd is not null) _skyVisTexRd.TextureRdRid = _skyVisRid;
+        if (_hOccTexRd is not null && _hOccTexRd.TextureRdRid != _hOccRid)
+        {
+            _hOccTexRd.TextureRdRid = _hOccRid;
+        }
+        if (_skyVisTexRd is not null && _skyVisTexRd.TextureRdRid != _skyVisRid)
+        {
+            _skyVisTexRd.TextureRdRid = _skyVisRid;
+        }
         _hasActiveMapTextures = _hOccRid.IsValid && _skyVisRid.IsValid;
         FullBakeCount++;
     }
 
+    private void DirtyRasterizeWorkerLoop()
+    {
+        while (true)
+        {
+            DirtyRasterizeWorkItem work;
+            lock (_workerLock)
+            {
+                if (_disposed || _workerInputQueue.Count == 0)
+                {
+                    _workerRunning = false;
+                    return;
+                }
+                work = _workerInputQueue.Dequeue();
+            }
+
+            if (work.Generation != Volatile.Read(ref _mapGeneration))
+            {
+                continue;
+            }
+
+            byte[] patchBytes = RentPatchBuffer();
+            bool published = false;
+            try
+            {
+                SkyVisibilityGrid.RasterizeSionTilePatchWithSnapshot(
+                    work.Tx,
+                    work.Tz,
+                    work.BaseTerrainHeights,
+                    work.HalfMapSizeMeters,
+                    work.GridRes,
+                    work.Catalog,
+                    work.CollapsedMasksSnapshot,
+                    _workerScratch96x96,
+                    patchBytes);
+
+                if (!_disposed && work.Generation == Volatile.Read(ref _mapGeneration))
+                {
+                    _completedDirtyTiles.Enqueue(new DirtyRasterizeCompletedItem(
+                        work.Generation, work.Tx, work.Tz, patchBytes));
+                    published = true;
+                }
+            }
+            finally
+            {
+                if (!published)
+                {
+                    ReturnPatchBuffer(patchBytes);
+                }
+            }
+        }
+    }
+
+    private byte[] RentPatchBuffer() =>
+        _patchPool.TryTake(out byte[]? buf) && buf.Length == SkyVisibilityGrid.TilePatchBytes
+            ? buf
+            : new byte[SkyVisibilityGrid.TilePatchBytes];
+
+    private void ReturnPatchBuffer(byte[]? buf)
+    {
+        if (buf is not null && buf.Length == SkyVisibilityGrid.TilePatchBytes && _patchPool.Count < MaxPooledPatchBuffers)
+        {
+            _patchPool.Add(buf);
+        }
+    }
+
     private void BakeDirtyTilesOnRenderThread()
     {
-        RenderingDevice? rd = RenderingServer.GetRenderingDevice();
-        if (rd is null || !_rdInitialized || !_hOccRid.IsValid || !_skyVisRid.IsValid || _bakedGridRes <= 0)
-        {
-            return;
-        }
-
         List<PendingDirtyTile> batch;
         lock (_pendingLock)
         {
@@ -360,61 +547,78 @@ public sealed class SkyVisibilitySystem
             _pendingDirtyTiles.Clear();
         }
 
+        RenderingDevice? rd = RenderingServer.GetRenderingDevice();
+        if (rd is null || !_rdInitialized || !_hOccRid.IsValid || !_skyVisRid.IsValid || _bakedGridRes <= 0)
+        {
+            for (int t = 0; t < batch.Count; t++)
+            {
+                ReturnPatchBuffer(batch[t].PatchBytes);
+            }
+            return;
+        }
+
         var setsToFree = new List<Rid>(SkyVisibilityGrid.MipCount + 1);
         for (int t = 0; t < batch.Count; t++)
         {
             PendingDirtyTile item = batch[t];
-            if (item.PatchBytes.Length != SkyVisibilityGrid.TilePatchBytes)
+            try
             {
-                continue;
-            }
+                if (item.PatchBytes.Length != SkyVisibilityGrid.TilePatchBytes)
+                {
+                    continue;
+                }
 
-            rd.BufferUpdate(_tilePatchSsboRid, 0, SkyVisibilityGrid.TilePatchBytes, item.PatchBytes);
+                rd.BufferUpdate(_tilePatchSsboRid, 0, SkyVisibilityGrid.TilePatchBytes, item.PatchBytes);
 
-            long cl = rd.ComputeListBegin();
-            rd.ComputeListBindComputePipeline(cl, _pipeRid);
+                long cl = rd.ComputeListBegin();
+                rd.ComputeListBindComputePipeline(cl, _pipeRid);
 
-            // Stage 0: Scatter 96x96 tile into H_occ mip 0
-            Rid scatterSet = BuildUniformSet(rd, _hOccMipViews[0], _dummy1x1R16fRid, _dummy1x1Rgba8Rid, bindSamplers: false);
-            setsToFree.Add(scatterSet);
-            DispatchStage(
-                rd, cl, scatterSet, stage: 0u,
-                item.Tx * SkyVisibilityGrid.SionTileTexels,
-                item.Tz * SkyVisibilityGrid.SionTileTexels,
-                SkyVisibilityGrid.SionTileTexels,
-                SkyVisibilityGrid.SionTileTexels,
-                _bakedGridRes,
-                _bakedGridRes,
-                _bakedGridRes);
-            rd.ComputeListAddBarrier(cl);
-
-            // Stage 1: Max-mip update over dirty tile bounds in mips 1..5
-            for (int m = 1; m < SkyVisibilityGrid.MipCount; m++)
-            {
-                int srcSize = Math.Max(1, _bakedGridRes >> (m - 1));
-                SkyVisibilityGrid.ComputeDirtyMipRect(item.Tx, item.Tz, m, _bakedGridRes, out int minX, out int minZ, out int w, out int h);
-                Rid mipSet = BuildUniformSet(rd, _hOccMipViews[m], _hOccMipViews[m - 1], _dummy1x1Rgba8Rid, bindSamplers: false);
-                setsToFree.Add(mipSet);
-                DispatchStage(rd, cl, mipSet, stage: 1u, minX, minZ, w, h, _bakedGridRes, srcSize, srcSize);
+                // Stage 0: Scatter 96x96 tile into H_occ mip 0
+                Rid scatterSet = BuildUniformSet(rd, _hOccMipViews[0], _dummy1x1R16fRid, _dummy1x1Rgba8Rid, bindSamplers: false);
+                setsToFree.Add(scatterSet);
+                DispatchStage(
+                    rd, cl, scatterSet, stage: 0u,
+                    item.Tx * SkyVisibilityGrid.SionTileTexels,
+                    item.Tz * SkyVisibilityGrid.SionTileTexels,
+                    SkyVisibilityGrid.SionTileTexels,
+                    SkyVisibilityGrid.SionTileTexels,
+                    _bakedGridRes,
+                    _bakedGridRes,
+                    _bakedGridRes);
                 rd.ComputeListAddBarrier(cl);
+
+                // Stage 1: Max-mip update over dirty tile bounds in mips 1..5
+                for (int m = 1; m < SkyVisibilityGrid.MipCount; m++)
+                {
+                    int srcSize = Math.Max(1, _bakedGridRes >> (m - 1));
+                    SkyVisibilityGrid.ComputeDirtyMipRect(item.Tx, item.Tz, m, _bakedGridRes, out int minX, out int minZ, out int w, out int h);
+                    Rid mipSet = BuildUniformSet(rd, _hOccMipViews[m], _hOccMipViews[m - 1], _dummy1x1Rgba8Rid, bindSamplers: false);
+                    setsToFree.Add(mipSet);
+                    DispatchStage(rd, cl, mipSet, stage: 1u, minX, minZ, w, h, _bakedGridRes, srcSize, srcSize);
+                    rd.ComputeListAddBarrier(cl);
+                }
+                rd.ComputeListEnd();
+
+                // Stage 2: Horizon-cone rebuild strictly over dirty tile + 80m halo
+                SkyVisibilityGrid.ComputeDirtyHorizonRect(item.Tx, item.Tz, _bakedGridRes, out int hMinX, out int hMinZ, out int hW, out int hH);
+                long cl2 = rd.ComputeListBegin();
+                rd.ComputeListBindComputePipeline(cl2, _pipeRid);
+                Rid horizonSet = BuildUniformSet(rd, _dummy1x1R16fRid, _dummy1x1R16fRid, _skyVisRid, bindSamplers: true);
+                setsToFree.Add(horizonSet);
+                DispatchStage(rd, cl2, horizonSet, stage: 2u, hMinX, hMinZ, hW, hH, _bakedGridRes, _bakedGridRes, _bakedGridRes);
+                rd.ComputeListEnd();
+
+                for (int i = 0; i < setsToFree.Count; i++)
+                {
+                    if (setsToFree[i].IsValid) rd.FreeRid(setsToFree[i]);
+                }
+                setsToFree.Clear();
+                DirtyBakeCount++;
             }
-            rd.ComputeListEnd();
-
-            // Stage 2: Horizon-cone rebuild strictly over dirty tile + 80m halo
-            SkyVisibilityGrid.ComputeDirtyHorizonRect(item.Tx, item.Tz, _bakedGridRes, out int hMinX, out int hMinZ, out int hW, out int hH);
-            long cl2 = rd.ComputeListBegin();
-            rd.ComputeListBindComputePipeline(cl2, _pipeRid);
-            Rid horizonSet = BuildUniformSet(rd, _dummy1x1R16fRid, _dummy1x1R16fRid, _skyVisRid, bindSamplers: true);
-            setsToFree.Add(horizonSet);
-            DispatchStage(rd, cl2, horizonSet, stage: 2u, hMinX, hMinZ, hW, hH, _bakedGridRes, _bakedGridRes, _bakedGridRes);
-            rd.ComputeListEnd();
-
-            for (int i = 0; i < setsToFree.Count; i++)
+            finally
             {
-                if (setsToFree[i].IsValid) rd.FreeRid(setsToFree[i]);
+                ReturnPatchBuffer(item.PatchBytes);
             }
-            setsToFree.Clear();
-            DirtyBakeCount++;
         }
     }
 
@@ -636,6 +840,14 @@ public sealed class SkyVisibilitySystem
 
     private void FreeMapTexturesOnRenderThread(RenderingDevice rd)
     {
+        if (_hOccTexRd is not null)
+        {
+            _hOccTexRd.TextureRdRid = new Rid();
+        }
+        if (_skyVisTexRd is not null)
+        {
+            _skyVisTexRd.TextureRdRid = new Rid();
+        }
         for (int m = 0; m < _hOccMipViews.Length; m++)
         {
             if (_hOccMipViews[m].IsValid)

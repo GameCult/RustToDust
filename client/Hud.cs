@@ -200,6 +200,8 @@ public partial class Hud : CanvasLayer
     private float _lowCoreRatio;
     private float _overheatPulse;
     private float _vignetteTime;
+    private int _vignetteWarmupFrames;
+    private bool _hasPrewarmedVignette;
     private readonly IncomingHitArc[] _incomingArcs = new IncomingHitArc[8];
     private int _incomingArcCount;
     private HitMarkerKind _hitMarkerKind;
@@ -422,12 +424,32 @@ public partial class Hud : CanvasLayer
         _dirtyEmit = true;
     }
 
+    /// <summary>
+    /// Pre-warms <c>hud_vignette.gdshader</c> for 2 cold frames with zeroed pulse parameters
+    /// (fully transparent alpha=0) before combat begins.
+    /// </summary>
+    public void PrewarmVignette()
+    {
+        if (_hasPrewarmedVignette || _vignetteRect is null)
+        {
+            return;
+        }
+        _hasPrewarmedVignette = true;
+        _vignetteWarmupFrames = 2;
+        _vignetteMat.SetShaderParameter("damage_pulse", 0f);
+        _vignetteMat.SetShaderParameter("low_core_ratio", 0f);
+        _vignetteMat.SetShaderParameter("overheat_pulse", 0f);
+        _vignetteMat.SetShaderParameter("time_sec", _vignetteTime);
+        _vignetteRect.Visible = true;
+    }
+
     internal void ResetFeedback()
     {
         _damagePulse = 0f;
         _lowCoreRatio = 0f;
         _overheatPulse = 0f;
         _vignetteTime = 0f;
+        _vignetteWarmupFrames = 0;
         _incomingArcCount = 0;
         _hitMarkerKind = HitMarkerKind.None;
         _hitMarkerRemaining = 0f;
@@ -1123,7 +1145,8 @@ public partial class Hud : CanvasLayer
                 _damagePulse = MathF.Max(0f, _damagePulse - dt * 2.4f);
                 if (_damagePulse < 0.005f) _damagePulse = 0f;
             }
-            bool active = _damagePulse >= 0.01f || _lowCoreRatio >= 0.01f || _overheatPulse >= 0.01f;
+            bool warming = _vignetteWarmupFrames > 0;
+            bool active = warming || _damagePulse >= 0.01f || _lowCoreRatio >= 0.01f || _overheatPulse >= 0.01f;
             _vignetteRect.Visible = active;
             if (active)
             {
@@ -1132,6 +1155,10 @@ public partial class Hud : CanvasLayer
                 _vignetteMat.SetShaderParameter("low_core_ratio", _lowCoreRatio);
                 _vignetteMat.SetShaderParameter("overheat_pulse", _overheatPulse);
                 _vignetteMat.SetShaderParameter("time_sec", _vignetteTime);
+            }
+            if (warming)
+            {
+                _vignetteWarmupFrames--;
             }
         }
         else if (dt > 0f)
@@ -1284,7 +1311,7 @@ public partial class Hud : CanvasLayer
 
         if (_vignetteRect is not null)
         {
-            bool active = _damagePulse >= 0.01f || _lowCoreRatio >= 0.01f || _overheatPulse >= 0.01f;
+            bool active = _vignetteWarmupFrames > 0 || _damagePulse >= 0.01f || _lowCoreRatio >= 0.01f || _overheatPulse >= 0.01f;
             _vignetteRect.Visible = active;
             if (active)
             {

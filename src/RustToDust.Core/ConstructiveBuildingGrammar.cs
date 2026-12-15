@@ -3290,7 +3290,8 @@ public static class ConstructiveGeometryKernel
         float bldgMinWallY,
         float segVisYBot,
         Span<BalconySpanSpec> outSpans,
-        TerrainField? terrain = null)
+        TerrainField? terrain = null,
+        bool staticTerrainOnly = false)
     {
         float spanU = seg.UMax - seg.UMin;
         if (outSpans.IsEmpty ||
@@ -3359,7 +3360,7 @@ public static class ConstructiveGeometryKernel
             }
 
             // Local uphill terrain clearance: NEVER emit a balcony < 2.2m above local sidewalk grade
-            float localTerrainMaxY = catalog.GetSpanTerrainMaxY(in seg, bU0, bU1, depthOutM: BalconyDepthM, terrain: terrain);
+            float localTerrainMaxY = catalog.GetSpanTerrainMaxY(in seg, bU0, bU1, depthOutM: BalconyDepthM, terrain: terrain, staticTerrainOnly: staticTerrainOnly);
             if (slabY0 - localTerrainMaxY < MinBalconyClearanceAboveTerrainM)
             {
                 continue;

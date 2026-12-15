@@ -1622,7 +1622,7 @@ public partial class Main : Node3D
 
         _terrain.Visible = true;
         _worldCity.Visible = true;
-        _fortressBreach.ClearVisuals();
+        _fortressBreach.ClearVisuals(force: true);
         _streets.Visible = true;
         _props.Visible = true;
         _arena.Visible = false;
@@ -2156,7 +2156,7 @@ public partial class Main : Node3D
         if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
         {
             _worldCity.Visible = true;
-            _fortressBreach.ClearVisuals();
+            _fortressBreach.ClearVisuals(force: true);
             _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
             if (!inLobby)
             {
@@ -2181,7 +2181,7 @@ public partial class Main : Node3D
         else
         {
             _worldCity.Visible = false;
-            _fortressBreach.ClearVisuals();
+            _fortressBreach.ClearVisuals(force: true);
             _streets.Visible = false;
             _foliage.Visible = false;
             _props.Visible = false;
@@ -2200,6 +2200,13 @@ public partial class Main : Node3D
             _arena.Particles.PrewarmFlashLights(startVec, startFwd);
             _arena.GpuSparks.Prewarm(startVec);
             _arena.PomDecals.PrewarmShader(startVec);
+            if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
+            {
+                _fortressBreach.PrewarmShaders(startVec, startFwd);
+                _worldCity.PrewarmDamageShader(startVec, startFwd);
+            }
+            _hud.PrewarmVignette();
+            _arena.PrewarmVfxShaders(startVec, startFwd);
             _hud.Sync(_session);
         }
         else
@@ -3287,6 +3294,7 @@ public partial class Main : Node3D
             }
             else
             {
+                _fortressBreach.ClearVisuals();
                 _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             long th0 = Stopwatch.GetTimestamp();

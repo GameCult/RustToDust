@@ -116,6 +116,10 @@ public partial class ArenaRenderer : Node3D
     private readonly List<(Transform3D Xf, Color Col)> _mirrorRings = new(128);
     private readonly List<ClientOrdnanceMirror.ActiveBeamSpec> _mirrorBeams = new(64);
     private int _activeBeamCount;
+    private int _vfxBeamWarmupFrames;
+    private int _vfxTransientWarmupFrames;
+    private Vector3 _vfxWarmupPos;
+    private bool _hasPrewarmedVfx;
 
     // Continuous emitter rate limiters (keyed by (IsContender, EntityId))
     private readonly Dictionary<(bool IsContender, int Id), float> _tireDustNextTime = new();
@@ -1113,6 +1117,8 @@ public partial class ArenaRenderer : Node3D
         _vfxClock = 0f;
         _lastSyncElapsed = 0f;
         _activeBeamCount = 0;
+        _vfxBeamWarmupFrames = 0;
+        _vfxTransientWarmupFrames = 0;
         if (_vfxBeamMm is not null)
         {
             _vfxBeamMm.VisibleInstanceCount = 0;
@@ -1229,11 +1235,21 @@ public partial class ArenaRenderer : Node3D
         for (int i = 0; i < contenders.Count; i++)
         {
             var c = contenders[i];
+            if (_contenderVisuals.TryGetValue(c.Id, out var existingVis) &&
+                (existingVis.Visual.ChassisId != c.Grid.Spec.Id || c.Lifecycle == ContenderLifecycle.Deploying))
+            {
+                if (GodotObject.IsInstanceValid(existingVis.Visual.Root))
+                {
+                    existingVis.Visual.Root.QueueFree();
+                }
+                _contenderVisuals.Remove(c.Id);
+            }
+
             if (!c.IsGroundedActive || !session.IsContenderVisible(c.Id))
             {
                 if (_contenderVisuals.TryGetValue(c.Id, out var hiddenVis))
                 {
-                    if (!c.IsGroundedActive)
+                    if (!c.IsGroundedActive && hiddenVis.Visual.ChassisId == c.Grid.Spec.Id)
                     {
                         hiddenVis.Visual.SyncDamageAndHeat(c.Grid, _debris, Vector3.Zero);
                     }
@@ -1373,11 +1389,21 @@ public partial class ArenaRenderer : Node3D
         for (int i = 0; i < specs.Count; i++)
         {
             var s = specs[i];
+            if (_spectatorVisuals.TryGetValue(s.Id, out var existingVis) &&
+                existingVis.Visual.ChassisId != s.Grid.Spec.Id)
+            {
+                if (GodotObject.IsInstanceValid(existingVis.Visual.Root))
+                {
+                    existingVis.Visual.Root.QueueFree();
+                }
+                _spectatorVisuals.Remove(s.Id);
+            }
+
             if (!s.Alive || !session.IsSpectatorVisible(s.Id))
             {
                 if (_spectatorVisuals.TryGetValue(s.Id, out var hiddenVis))
                 {
-                    if (!s.Alive)
+                    if (!s.Alive && hiddenVis.Visual.ChassisId == s.Grid.Spec.Id)
                     {
                         hiddenVis.Visual.SyncDamageAndHeat(s.Grid, _debris, Vector3.Zero);
                     }
@@ -2198,6 +2224,18 @@ public partial class ArenaRenderer : Node3D
             SubmitCapsuleBeam(ref beamIdx, b.Start, b.End, b.Radius, b.HdrTint, b.CoreSharpness, b.CoreRadiusFrac, b.TailFade);
         }
 
+        if (_vfxBeamWarmupFrames > 0)
+        {
+            if (beamIdx == 0)
+            {
+                _vfxBeamMm.SetInstanceTransform(0, new Transform3D(Basis.FromScale(new Vector3(0.001f, 0.001f, 0.001f)), _vfxWarmupPos));
+                _vfxBeamMm.SetInstanceColor(0, new Color(0f, 0f, 0f, 0f));
+                _vfxBeamMm.SetInstanceCustomData(0, new Color(3.4f, 0.14f, 1.0f, 0f));
+                beamIdx = 1;
+            }
+            _vfxBeamWarmupFrames--;
+        }
+
         _activeBeamCount = beamIdx;
         _vfxBeamMm.VisibleInstanceCount = beamIdx;
         _vfxBeamMmi.Visible = beamIdx > 0;
@@ -2338,10 +2376,69 @@ public partial class ArenaRenderer : Node3D
             }
         }
 
+        if (_vfxTransientWarmupFrames > 0)
+        {
+            Transform3D warmupXf = new(Basis.FromScale(new Vector3(0.001f, 0.001f, 0.001f)), _vfxWarmupPos);
+            if (sphereIdx == 0)
+            {
+                _vfxSphereMm.SetInstanceTransform(0, warmupXf);
+                _vfxSphereMm.SetInstanceCustomData(0, new Color(0f, 0f, 0f, 0f));
+                sphereIdx = 1;
+            }
+            if (ringIdx == 0)
+            {
+                _vfxRingMm.SetInstanceTransform(0, warmupXf);
+                _vfxRingMm.SetInstanceCustomData(0, new Color(0f, 0f, 0f, 0f));
+                ringIdx = 1;
+            }
+            _vfxTransientWarmupFrames--;
+        }
+
         _vfxSphereMm.VisibleInstanceCount = sphereIdx;
         _vfxSphereMmi.Visible = sphereIdx > 0;
         _vfxRingMm.VisibleInstanceCount = ringIdx;
         _vfxRingMmi.Visible = ringIdx > 0;
+    }
+
+    /// <summary>
+    /// Pre-warms <c>volumetric_capsule_beam.gdshader</c> and <see cref="_vfxMat"/> for 2 cold frames
+    /// using tiny 0.001-scale alpha-0 instances before combat begins.
+    /// </summary>
+    public void PrewarmVfxShaders(Vector3 nearPos, Vector3 camForward)
+    {
+        if (_hasPrewarmedVfx)
+        {
+            return;
+        }
+        _hasPrewarmedVfx = true;
+        Vector3 fwd = camForward.LengthSquared() > 1e-4f ? camForward.Normalized() : Vector3.Forward;
+        _vfxWarmupPos = nearPos + fwd * 4f + new Vector3(0f, 1.5f, 0f);
+        _vfxBeamWarmupFrames = 2;
+        _vfxTransientWarmupFrames = 2;
+
+        Transform3D warmupXf = new(Basis.FromScale(new Vector3(0.001f, 0.001f, 0.001f)), _vfxWarmupPos);
+        if (_vfxBeamMm is not null && _vfxBeamMm.VisibleInstanceCount == 0)
+        {
+            _vfxBeamMm.SetInstanceTransform(0, warmupXf);
+            _vfxBeamMm.SetInstanceColor(0, new Color(0f, 0f, 0f, 0f));
+            _vfxBeamMm.SetInstanceCustomData(0, new Color(3.4f, 0.14f, 1.0f, 0f));
+            _vfxBeamMm.VisibleInstanceCount = 1;
+            _vfxBeamMmi.Visible = true;
+        }
+        if (_vfxSphereMm is not null && _vfxSphereMm.VisibleInstanceCount == 0)
+        {
+            _vfxSphereMm.SetInstanceTransform(0, warmupXf);
+            _vfxSphereMm.SetInstanceCustomData(0, new Color(0f, 0f, 0f, 0f));
+            _vfxSphereMm.VisibleInstanceCount = 1;
+            _vfxSphereMmi.Visible = true;
+        }
+        if (_vfxRingMm is not null && _vfxRingMm.VisibleInstanceCount == 0)
+        {
+            _vfxRingMm.SetInstanceTransform(0, warmupXf);
+            _vfxRingMm.SetInstanceCustomData(0, new Color(0f, 0f, 0f, 0f));
+            _vfxRingMm.VisibleInstanceCount = 1;
+            _vfxRingMmi.Visible = true;
+        }
     }
 
     private void EmitContinuousActorParticles(

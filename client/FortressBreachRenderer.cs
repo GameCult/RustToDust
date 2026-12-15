@@ -84,6 +84,8 @@ public partial class FortressBreachRenderer : Node3D
     private int _syncedRenderVersion = -1;
     private long _syncedTerrainVersion = -1;
     private bool _transientDirty;
+    private int _warmupFramesRemaining;
+    private bool _hasPrewarmedShaders;
     private uint _rngState = 0x51A9F321u;
 
     public int StaticStoneCount { get; private set; }
@@ -330,19 +332,25 @@ public partial class FortressBreachRenderer : Node3D
         bool hasCells = city.ActiveDecomposedCellCount > 0;
         if (!hasCells && _syncedRenderVersion >= 0 && _syncedRenderVersion != city.RenderVersion)
         {
-            ClearVisuals();
+            ClearVisuals(force: true);
             return;
         }
         bool hasTransient = _transientStones.Count > 0;
         if (!hasCells && !hasTransient)
         {
+            if (_warmupFramesRemaining > 0)
+            {
+                _warmupFramesRemaining--;
+                return;
+            }
             if (Visible)
             {
-                ClearVisuals();
+                ClearVisuals(force: true);
             }
             return;
         }
 
+        _warmupFramesRemaining = 0;
         EnsureInitialized();
         Visible = true;
 
@@ -369,8 +377,79 @@ public partial class FortressBreachRenderer : Node3D
         }
     }
 
-    public void ClearVisuals()
+    /// <summary>
+    /// Pre-warms <c>fortress_breach_stone.gdshader</c> and mortar material for 2 cold frames
+    /// with tiny 0.001-scale instances across all representative mesh buckets before combat begins.
+    /// </summary>
+    public void PrewarmShaders(GdVector3 nearPos, GdVector3 camForward)
     {
+        if (_hasPrewarmedShaders || StaticStoneCount > 0 || _transientStones.Count > 0)
+        {
+            return;
+        }
+        _hasPrewarmedShaders = true;
+        EnsureInitialized();
+
+        GdVector3 fwd = camForward.LengthSquared() > 1e-4f ? camForward.Normalized() : GdVector3.Forward;
+        GdVector3 pos = nearPos + fwd * 4f + new GdVector3(0f, 1.5f, 0f);
+        _warmupFramesRemaining = 2;
+        Visible = true;
+
+        if (_mortarMesh is not null && _mortarInstance is not null)
+        {
+            _mortarMesh.ClearSurfaces();
+            var arrays = new Godot.Collections.Array();
+            arrays.Resize((int)Mesh.ArrayType.Max);
+            arrays[(int)Mesh.ArrayType.Vertex] = new[]
+            {
+                pos,
+                pos + new GdVector3(0.001f, 0f, 0f),
+                pos + new GdVector3(0f, 0.001f, 0f),
+            };
+            arrays[(int)Mesh.ArrayType.Normal] = new[] { GdVector3.Up, GdVector3.Up, GdVector3.Up };
+            arrays[(int)Mesh.ArrayType.Index] = new[] { 0, 1, 2 };
+            _mortarMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+            _mortarMesh.SurfaceSetMaterial(0, _mortarMaterial);
+            _mortarInstance.Visible = true;
+        }
+
+        if (_buckets is not null)
+        {
+            ReadOnlySpan<int> repBuckets = stackalloc int[]
+            {
+                0,
+                BucketLintelStone,
+                BucketBrickChunk,
+                BucketRebarGrid,
+                BucketCorrugatedSteel,
+                BucketTimberBeam,
+            };
+            var xf = new GdTransform3D(GdBasis.FromScale(new GdVector3(0.001f, 0.001f, 0.001f)), pos);
+            var custom = new GdColor(0f, 0f, 0f, 0f);
+            for (int k = 0; k < repBuckets.Length; k++)
+            {
+                var b = _buckets[repBuckets[k]];
+                if (b.MultiMesh.InstanceCount < 1)
+                {
+                    b.MultiMesh.InstanceCount = 32;
+                }
+                float[] staging = MultiMeshBufferHelper.EnsureStagingBuffer16(b.MultiMesh, ref b.StagingBuffer);
+                MultiMeshBufferHelper.WriteInstance16(staging, 0, in xf, in custom);
+                MultiMeshBufferHelper.Commit16(b.MultiMesh, ref b.StagingBuffer, 1);
+                b.ActiveCount = 1;
+                b.Node.Visible = true;
+            }
+        }
+    }
+
+    public void ClearVisuals(bool force = false)
+    {
+        if (!force && _warmupFramesRemaining > 0)
+        {
+            _warmupFramesRemaining--;
+            return;
+        }
+        _warmupFramesRemaining = 0;
         Visible = false;
         StaticStoneCount = 0;
         TalusHeroStoneCount = 0;
@@ -380,6 +459,10 @@ public partial class FortressBreachRenderer : Node3D
         _transientDirty = false;
         _syncedRenderVersion = -1;
         _syncedTerrainVersion = -1;
+        if (_mortarMesh is not null)
+        {
+            _mortarMesh.ClearSurfaces();
+        }
         if (_mortarInstance is not null)
         {
             _mortarInstance.Visible = false;

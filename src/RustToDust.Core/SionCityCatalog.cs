@@ -764,7 +764,7 @@ namespace RustToDust.Core
             return zm.MaterialClass == CgaMaterialClass.Masonry;
         }
 
-        public float GetSpanTerrainMaxY(in WallBaySegment seg, float u0, float u1, float depthOutM = 0f, TerrainField? terrain = null)
+        public float GetSpanTerrainMaxY(in WallBaySegment seg, float u0, float u1, float depthOutM = 0f, TerrainField? terrain = null, bool staticTerrainOnly = false)
         {
             float spanU = MathF.Max(0f, u1 - u0);
             int uSteps = Math.Max(5, (int)MathF.Ceiling(spanU / 0.25f));
@@ -781,7 +781,9 @@ namespace RustToDust.Core
                     float ty;
                     if (terrain is not null)
                     {
-                        ty = MathF.Max(terrain.SampleBaseHeight(wp.X, wp.Z), terrain.SampleHeight(wp.X, wp.Z));
+                        ty = staticTerrainOnly
+                            ? MathF.Max(terrain.SampleBaseHeight(wp.X, wp.Z), terrain.SampleStaticHeightThreadSafe(wp.X, wp.Z))
+                            : MathF.Max(terrain.SampleBaseHeight(wp.X, wp.Z), terrain.SampleHeight(wp.X, wp.Z));
                     }
                     else if (!TrySampleBaseDemY(wp.X, wp.Z, null, out ty))
                     {

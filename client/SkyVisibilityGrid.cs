@@ -64,10 +64,7 @@ public sealed class SkyVisibilityGrid
         HalfMapSizeMeters = MapSizeMeters * 0.5f;
 
         int total = GridRes * GridRes;
-        if (BaseTerrainHeights.Length != total)
-        {
-            BaseTerrainHeights = new Half[total];
-        }
+        BaseTerrainHeights = new Half[total];
         if (HOccHeights.Length != total)
         {
             HOccHeights = new Half[total];
@@ -198,6 +195,140 @@ public sealed class SkyVisibilityGrid
         return true;
     }
 
+    public bool TryDequeueDirtyTileSnapshot(
+        SionCityCatalog catalog,
+        SionCityDestructionState destruction,
+        out int tx,
+        out int tz,
+        out Dictionary<ushort, ulong>? collapsedMasksSnapshot)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(destruction);
+        if (_dirtyTileQueue.Count == 0)
+        {
+            tx = 0;
+            tz = 0;
+            collapsedMasksSnapshot = null;
+            return false;
+        }
+
+        int tileIdx = _dirtyTileQueue.Dequeue();
+        _dirtyTileQueued[tileIdx] = false;
+        tx = tileIdx % SionTileGrid;
+        tz = tileIdx / SionTileGrid;
+
+        float half = HalfMapSizeMeters;
+        float tileMinX = -half + tx * SionCityCatalog.TileSizeMeters;
+        float tileMaxX = tileMinX + SionCityCatalog.TileSizeMeters;
+        float tileMinZ = -half + tz * SionCityCatalog.TileSizeMeters;
+        float tileMaxZ = tileMinZ + SionCityCatalog.TileSizeMeters;
+
+        int nMinTx = Math.Max(0, tx - 1);
+        int nMaxTx = Math.Min(SionTileGrid - 1, tx + 1);
+        int nMinTz = Math.Max(0, tz - 1);
+        int nMaxTz = Math.Min(SionTileGrid - 1, tz + 1);
+
+        Dictionary<ushort, ulong>? masks = null;
+        var buildings = catalog.Buildings;
+        for (int ntz = nMinTz; ntz <= nMaxTz; ntz++)
+        {
+            for (int ntx = nMinTx; ntx <= nMaxTx; ntx++)
+            {
+                var ids = catalog.GetBuildingIdsForTile(ntx, ntz);
+                for (int i = 0; i < ids.Count; i++)
+                {
+                    int bIdInt = ids[i];
+                    ushort bId = (ushort)bIdInt;
+                    ulong mask = destruction.GetCollapsedMask(bId);
+                    if (mask == 0UL)
+                    {
+                        continue;
+                    }
+                    var b = buildings[bIdInt];
+                    if (b.BoundsMax.X < tileMinX || b.BoundsMin.X > tileMaxX ||
+                        b.BoundsMax.Z < tileMinZ || b.BoundsMin.Z > tileMaxZ)
+                    {
+                        continue;
+                    }
+                    masks ??= new Dictionary<ushort, ulong>();
+                    masks[bId] = mask;
+                }
+            }
+        }
+
+        collapsedMasksSnapshot = masks;
+        return true;
+    }
+
+    public void RasterizeSionTilePatchWithSnapshot(
+        int tx,
+        int tz,
+        SionCityCatalog catalog,
+        IReadOnlyDictionary<ushort, ulong>? collapsedMasksSnapshot,
+        Half[] scratch96x96,
+        Span<byte> patch18KiBOut) =>
+        RasterizeSionTilePatchWithSnapshot(
+            tx, tz, BaseTerrainHeights, HalfMapSizeMeters, GridRes,
+            catalog, collapsedMasksSnapshot, scratch96x96, patch18KiBOut);
+
+    public static void RasterizeSionTilePatchWithSnapshot(
+        int tx,
+        int tz,
+        Half[] baseTerrainHeights,
+        float halfMapSizeMeters,
+        int gridRes,
+        SionCityCatalog catalog,
+        IReadOnlyDictionary<ushort, ulong>? collapsedMasksSnapshot,
+        Half[] scratch96x96,
+        Span<byte> patch18KiBOut)
+    {
+        ArgumentNullException.ThrowIfNull(baseTerrainHeights);
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(scratch96x96);
+        if (scratch96x96.Length < TilePatchTexels)
+        {
+            throw new ArgumentException($"Scratch buffer must be at least {TilePatchTexels} Half elements.", nameof(scratch96x96));
+        }
+        if (patch18KiBOut.Length < TilePatchBytes)
+        {
+            throw new ArgumentException($"Patch buffer must be at least {TilePatchBytes} bytes.", nameof(patch18KiBOut));
+        }
+
+        int tilePxMin = tx * SionTileTexels;
+        int tilePzMin = tz * SionTileTexels;
+        for (int lz = 0; lz < SionTileTexels; lz++)
+        {
+            int rowOff = (tilePzMin + lz) * gridRes + tilePxMin;
+            Array.Copy(baseTerrainHeights, rowOff, scratch96x96, lz * SionTileTexels, SionTileTexels);
+        }
+
+        RasterizeSionTileBuildingsCore(
+            tx, tz, halfMapSizeMeters, gridRes,
+            catalog, destruction: null, collapsedMasksSnapshot,
+            scratch96x96, SionTileTexels, tilePxMin, tilePzMin);
+
+        MemoryMarshal.AsBytes(scratch96x96.AsSpan(0, TilePatchTexels)).CopyTo(patch18KiBOut);
+    }
+
+    public void ApplyTilePatchToHOcc(int tx, int tz, ReadOnlySpan<byte> patch18KiB)
+    {
+        if (patch18KiB.Length < TilePatchBytes)
+        {
+            throw new ArgumentException($"Patch buffer must be at least {TilePatchBytes} bytes.", nameof(patch18KiB));
+        }
+        int tilePxMin = tx * SionTileTexels;
+        int tilePzMin = tz * SionTileTexels;
+        const int rowBytes = SionTileTexels * 2;
+        int srcByteOffset = 0;
+        for (int lz = 0; lz < SionTileTexels; lz++)
+        {
+            int rowOff = (tilePzMin + lz) * GridRes + tilePxMin;
+            Span<Half> dstRow = HOccHeights.AsSpan(rowOff, SionTileTexels);
+            MemoryMarshal.Cast<byte, Half>(patch18KiB.Slice(srcByteOffset, rowBytes)).CopyTo(dstRow);
+            srcByteOffset += rowBytes;
+        }
+    }
+
     public void RasterizeSionTile(int tx, int tz, SionCityCatalog catalog, SionCityDestructionState? destruction)
     {
         int tilePxMin = tx * SionTileTexels;
@@ -284,9 +415,25 @@ public sealed class SkyVisibilityGrid
         }
     }
 
-    private void RasterizeSionTileBuildingsOnly(int tx, int tz, SionCityCatalog catalog, SionCityDestructionState? destruction)
+    private void RasterizeSionTileBuildingsOnly(int tx, int tz, SionCityCatalog catalog, SionCityDestructionState? destruction) =>
+        RasterizeSionTileBuildingsCore(
+            tx, tz, HalfMapSizeMeters, GridRes,
+            catalog, destruction, collapsedMasksSnapshot: null,
+            HOccHeights, GridRes, targetBasePx: 0, targetBasePz: 0);
+
+    private static void RasterizeSionTileBuildingsCore(
+        int tx,
+        int tz,
+        float half,
+        int gridRes,
+        SionCityCatalog catalog,
+        SionCityDestructionState? destruction,
+        IReadOnlyDictionary<ushort, ulong>? collapsedMasksSnapshot,
+        Half[] targetBuffer,
+        int targetStride,
+        int targetBasePx,
+        int targetBasePz)
     {
-        float half = HalfMapSizeMeters;
         int tilePxMin = tx * SionTileTexels;
         int tilePzMin = tz * SionTileTexels;
         int tilePxMax = tilePxMin + SionTileTexels - 1;
@@ -311,11 +458,24 @@ public sealed class SkyVisibilityGrid
                 {
                     int bIdInt = ids[i];
                     ushort bId = (ushort)bIdInt;
-                    if (destruction is not null && destruction.IsBuildingFullyCollapsed(bId))
-                    {
-                        continue;
-                    }
                     var b = buildings[bIdInt];
+                    ulong snapCollapsedMask = 0UL;
+                    if (destruction is not null)
+                    {
+                        if (destruction.IsBuildingFullyCollapsed(bId))
+                        {
+                            continue;
+                        }
+                    }
+                    else if (collapsedMasksSnapshot is not null && collapsedMasksSnapshot.TryGetValue(bId, out snapCollapsedMask))
+                    {
+                        ulong allMask = b.ZoneCount >= 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
+                        if ((snapCollapsedMask & allMask) == allMask)
+                        {
+                            continue;
+                        }
+                    }
+
                     if (b.Name.StartsWith("SBB Catenary", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
@@ -329,10 +489,18 @@ public sealed class SkyVisibilityGrid
                     var zones = catalog.GetZonesForBuilding(bId);
                     for (int z = 0; z < zones.Length; z++)
                     {
-                        if (destruction is not null && destruction.IsZoneCollapsed(bId, z))
+                        if (destruction is not null)
+                        {
+                            if (destruction.IsZoneCollapsed(bId, z))
+                            {
+                                continue;
+                            }
+                        }
+                        else if ((uint)z < 64u && (snapCollapsedMask & (1UL << z)) != 0UL)
                         {
                             continue;
                         }
+
                         ref readonly var zm = ref zones[z];
                         if (zm.IsElevatedSpan)
                         {
@@ -353,19 +521,21 @@ public sealed class SkyVisibilityGrid
                         for (int pz = pz0; pz <= pz1; pz++)
                         {
                             float wz = -half + (pz + 0.5f) * TexelSizeMeters;
-                            int row = pz * GridRes;
+                            int row = (pz - targetBasePz) * targetStride;
                             for (int px = px0; px <= px1; px++)
                             {
-                                float wx = -half + (px + 0.5f) * TexelSizeMeters;
-                                if (!catalog.IsInsideOrNearBuildingFootprintXz(wx, wz, 0f))
+                                int idx = row + (px - targetBasePx);
+                                float curHOcc = (float)targetBuffer[idx];
+                                if (topY <= curHOcc)
                                 {
                                     continue;
                                 }
-                                int idx = row + px;
-                                if (topY > (float)HOccHeights[idx])
+                                float wx = -half + (px + 0.5f) * TexelSizeMeters;
+                                if (!catalog.IsPointInsideIntactBuildingFootprintOrInteriorXz(bId, wx, wz))
                                 {
-                                    HOccHeights[idx] = (Half)topY;
+                                    continue;
                                 }
+                                targetBuffer[idx] = (Half)topY;
                             }
                         }
                     }
