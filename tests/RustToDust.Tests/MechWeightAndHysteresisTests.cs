@@ -1984,7 +1984,19 @@ namespace RustToDust.Tests
                 PinEngineWarm(c.Grid);
 
                 var ws = session.GetWalkerState(true, c.Id)!;
+                int nLegs = ws.Geom.LegCount;
+                var prevFoot = new Vector3[nLegs];
+                var prevPlanted = new bool[nLegs];
+                var unplSec = new float[nLegs];
+                for (int i = 0; i < nLegs; i++)
+                {
+                    prevFoot[i] = ws.FootSole[i];
+                    prevPlanted[i] = ws.Planted[i];
+                }
                 int zeroPlantedGroundedTicks = 0;
+                int zombieHangTicks = 0;
+                float maxUnplantedSec = 0f;
+                float maxTruePlantedSlipXZ = 0f;
 
                 for (int t = 0; t < 480; t++)
                 {
@@ -2004,21 +2016,48 @@ namespace RustToDust.Tests
                     if (ws.Grounded && !ws.IsAirborne)
                     {
                         int plantedCount = 0;
-                        for (int i = 0; i < ws.Geom.LegCount; i++)
+                        for (int i = 0; i < nLegs; i++)
                         {
                             if (ws.Planted[i]) plantedCount++;
+                            if (!ws.Planted[i] && !ws.IsSwinging[i]) zombieHangTicks++;
+                            if (!ws.Planted[i])
+                            {
+                                unplSec[i] += ArenaSession.FixedDt;
+                                if (unplSec[i] > maxUnplantedSec) maxUnplantedSec = unplSec[i];
+                            }
+                            else unplSec[i] = 0f;
+                            if (prevPlanted[i] && ws.Planted[i])
+                            {
+                                float slipXZ = Vector2.Distance(
+                                    new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z),
+                                    new Vector2(prevFoot[i].X, prevFoot[i].Z));
+                                if (slipXZ > maxTruePlantedSlipXZ) maxTruePlantedSlipXZ = slipXZ;
+                            }
                         }
                         if (plantedCount == 0) zeroPlantedGroundedTicks++;
+                    }
+                    else
+                    {
+                        Array.Clear(unplSec, 0, nLegs);
+                    }
+                    for (int i = 0; i < nLegs; i++)
+                    {
+                        prevFoot[i] = ws.FootSole[i];
+                        prevPlanted[i] = ws.Planted[i];
                     }
                 }
 
                 _output.WriteLine(
-                    $"[Sion Curb/Plinth] {spec.Id,-10} endPos=({c.X:F1},{c.Y:F1},{c.Z:F1}) maxFootSlip={ws.MaxFootSlipM:F4}m zeroPlantedGrounded={zeroPlantedGroundedTicks}");
+                    $"[Sion Curb/Plinth] {spec.Id,-10} endPos=({c.X:F1},{c.Y:F1},{c.Z:F1}) maxFootSlip={ws.MaxFootSlipM:F4}m trueSlip={maxTruePlantedSlipXZ:F4}m maxUnpl={maxUnplantedSec:F3}s zombie={zombieHangTicks} zeroPlantedGrounded={zeroPlantedGroundedTicks}");
 
                 if (zeroPlantedGroundedTicks > 0)
                     failures.Add($"Sion {spec.Id}: grounded walker had 0 planted legs for {zeroPlantedGroundedTicks} ticks");
-                if (ws.MaxFootSlipM >= 0.08f)
-                    failures.Add($"Sion {spec.Id}: MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
+                if (zombieHangTicks > 0)
+                    failures.Add($"Sion {spec.Id}: zombie !Planted && !IsSwinging hang for {zombieHangTicks} leg-ticks");
+                if (maxUnplantedSec > 0.36f)
+                    failures.Add($"Sion {spec.Id}: real unplanted duration {maxUnplantedSec:F3}s > 0.36s");
+                if (ws.MaxFootSlipM >= 0.08f || maxTruePlantedSlipXZ >= 0.08f)
+                    failures.Add($"Sion {spec.Id}: foot slip >= 0.08m (ws={ws.MaxFootSlipM:F4}m, true={maxTruePlantedSlipXZ:F4}m)");
             }
 
             Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
