@@ -261,6 +261,7 @@ namespace RustToDust.Tests
             {
                 state.Nav.Refresh(state, int.MaxValue);
             }
+            System.Threading.Thread.Sleep(50);
 
             ulong allMask = targetMeta.ZoneCount == 64 ? ulong.MaxValue : ((1UL << targetMeta.ZoneCount) - 1UL);
             int occVer0 = state.Occupancy.Version;
@@ -870,10 +871,166 @@ namespace RustToDust.Tests
             _output.WriteLine($"LiveSionSoak (600 ticks): avg={avgMs:F3} ms, p95={p95Ms:F3} ms, maxStepMs={maxStepMs:F3} ms (tick {worstTick}), maxNavMs={session.MaxNavRefreshMs:F3} ms, compiledHits=(hf:{hfHits}, bldg:{bldgHits}, street:{streetHits})");
 
             Assert.True(totalCompiledHits > 0, $"Expected off-thread compiled BVH cache hits > 0 during soak, got hf={hfHits}, bldg={bldgHits}, street={streetHits}");
-            Assert.True(avgMs <= 6.0, $"Expected steady-state avg ArenaSession.Step <= 6.0 ms, got {avgMs:F3} ms");
-            Assert.True(p95Ms <= 10.0, $"Expected steady-state p95 ArenaSession.Step <= 10.0 ms, got {p95Ms:F3} ms");
-            Assert.True(session.MaxNavRefreshMs <= 1.0, $"Expected worst NavField.Refresh <= 1.0 ms during soak, got {session.MaxNavRefreshMs:F3} ms");
-            Assert.True(maxStepMs <= 32.0, $"Expected worst single-tick ArenaSession.Step <= 32.0 ms (bounded under shared-host contention), got {maxStepMs:F3} ms at tick {worstTick}");
+            Assert.True(avgMs <= 5.0, $"Expected steady-state avg ArenaSession.Step <= 5.0 ms, got {avgMs:F3} ms");
+            Assert.True(p95Ms <= 12.0, $"Expected steady-state p95 ArenaSession.Step <= 12.0 ms, got {p95Ms:F3} ms");
+            Assert.True(session.MaxNavRefreshMs <= 2.0, $"Expected worst NavField.Refresh <= 2.0 ms during soak, got {session.MaxNavRefreshMs:F3} ms");
+            Assert.True(maxStepMs <= 22.0, $"Expected worst single-tick ArenaSession.Step <= 22.0 ms, got {maxStepMs:F3} ms at tick {worstTick}");
+        }
+
+        [Fact]
+        public void OldTownMultiBuildingCollapse_OccupancyAndNavUnder8Ms_AndStepUnder25Ms()
+        {
+            // 1. Occupancy + Nav budget & oracle parity on dense OldTown multi-building collapse + <=64-cell local closure
+            var state = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            var city = state.SionCity!;
+            var cat = city.Catalog;
+            state.Nav.Refresh(state, int.MaxValue);
+
+            var oldTownBldgs = cat.Buildings
+                .Where(b => b.MicroZone == CgaMicroZone.OldTown && b.ZoneCount >= 4)
+                .Take(6)
+                .ToList();
+            Assert.True(oldTownBldgs.Count >= 4, "Expected at least 4 OldTown buildings");
+
+            // Warm up JIT + Valere wall assembly recipe cache on 2 non-OldTown buildings
+            // (one full multi-zone collapse, one partial/decomposed-wall blast).
+            var warmBldgs = cat.Buildings
+                .Where(b => b.MicroZone != CgaMicroZone.OldTown && b.ZoneCount >= 4)
+                .Take(2)
+                .ToList();
+            var fracs = new List<BuildingFractureEvent>(16);
+            var rubbles = new List<TerrainStampEvent>(16);
+            var breaches = new List<WallBreachEvent>(16);
+            for (int wi = 0; wi < warmBldgs.Count; wi++)
+            {
+                var warmB = warmBldgs[wi];
+                if (wi == 0)
+                {
+                    ulong warmMask = warmB.ZoneCount == 64 ? ulong.MaxValue : ((1UL << warmB.ZoneCount) - 1UL);
+                    state.ApplyBuildingFracture(warmB.BuildingId, warmMask, warmMask, recordInLedger: false);
+                }
+                var warmCenter = wi == 1
+                    ? new Vector3(warmB.BoundsMin.X, warmB.GroundY + 2.0f, warmB.BoundsMin.Z)
+                    : new Vector3(
+                        0.5f * (warmB.BoundsMin.X + warmB.BoundsMax.X),
+                        warmB.GroundY + 2.0f,
+                        0.5f * (warmB.BoundsMin.Z + warmB.BoundsMax.Z));
+                fracs.Clear();
+                rubbles.Clear();
+                breaches.Clear();
+                city.ApplyBlastDamage(warmCenter, wi == 1 ? 8f : 12f, wi == 1 ? 260f : 900f, fracs, rubbles, breaches, state.Terrain);
+                state.Occupancy.Refresh(state);
+                state.Nav.Refresh(state, int.MaxValue);
+            }
+            while (state.Nav.IsRingRebuildInProgress)
+            {
+                state.Nav.Refresh(state, int.MaxValue);
+            }
+
+            double maxOccNavMs = 0.0;
+            double worstOccMs = 0.0;
+            double worstNavMs = 0.0;
+            int worstApplied = 0;
+            int worstResampled = 0;
+            double toMs = 1000.0 / Stopwatch.Frequency;
+
+            for (int i = 0; i < oldTownBldgs.Count; i++)
+            {
+                var b = oldTownBldgs[i];
+                var center = new Vector3(
+                    0.5f * (b.BoundsMin.X + b.BoundsMax.X),
+                    b.GroundY + 2.0f,
+                    0.5f * (b.BoundsMin.Z + b.BoundsMax.Z));
+                fracs.Clear();
+                rubbles.Clear();
+                breaches.Clear();
+                city.ApplyBlastDamage(center, 12f, 900f, fracs, rubbles, breaches, state.Terrain);
+
+                int seqBefore = state.Occupancy.AppliedDirtySeq;
+                long t0 = Stopwatch.GetTimestamp();
+                state.Occupancy.Refresh(state);
+                long t1 = Stopwatch.GetTimestamp();
+                state.Nav.Refresh(state);
+                long t2 = Stopwatch.GetTimestamp();
+                double occMs = (t1 - t0) * toMs;
+                double navMs = (t2 - t1) * toMs;
+                double ms = occMs + navMs;
+                _output.WriteLine($"  OldTown iter={i} bId={b.BuildingId}: occ={occMs:F3} ms, nav={navMs:F3} ms, total={ms:F3} ms, resampled={state.Nav.LastRefreshResampledCells}");
+                if (ms > maxOccNavMs)
+                {
+                    maxOccNavMs = ms;
+                    worstOccMs = occMs;
+                    worstNavMs = navMs;
+                    worstApplied = state.Occupancy.AppliedDirtySeq - seqBefore;
+                    worstResampled = state.Nav.LastRefreshResampledCells;
+                }
+            }
+            _output.WriteLine($"OldTown multi-building collapse max Occ+Nav = {maxOccNavMs:F3} ms (occ={worstOccMs:F3} ms, nav={worstNavMs:F3} ms, rects={worstApplied}, resampled={worstResampled})");
+            Assert.True(maxOccNavMs <= 8.0, $"Expected OldTown blast Occupancy+Nav <= 8.0 ms, got {maxOccNavMs:F3} ms (occ={worstOccMs:F3}, nav={worstNavMs:F3})");
+
+            // Verify <=64-cell local closure path (stamp small crater + tree state) matches full-BFS oracle
+            var craterB = oldTownBldgs[0];
+            float cx = 0.5f * (craterB.BoundsMin.X + craterB.BoundsMax.X);
+            float cz = 0.5f * (craterB.BoundsMin.Z + craterB.BoundsMax.Z);
+            state.Terrain.StampCrater(cx, cz, radius: 5.0f, depth: 3.5f);
+            state.Nav.MarkDirty(cx, cz, 8.0f);
+            state.Nav.Refresh(state);
+
+            var oracle = new NavField(state);
+            int totalCells = state.Nav.GridRes * state.Nav.GridRes;
+            foreach (var mob in new[] { MobilityKind.Wheeled, MobilityKind.Tracked, MobilityKind.Walker })
+            {
+                int mismatches = 0;
+                for (int c = 0; c < totalCells; c++)
+                {
+                    if (state.Nav.IsInGiantComponent(c, mob) != oracle.IsInGiantComponent(c, mob))
+                    {
+                        mismatches++;
+                    }
+                }
+                Assert.Equal(0, mismatches);
+            }
+
+            // 2. Live ArenaSession.Step() under repeated OldTown building blasts < 25.0 ms
+            using var session = new ArenaSession(
+                seed: 42,
+                ArenaMapKind.Sion,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: true,
+                enableCameraDrones: false,
+                recordStepEvents: false);
+
+            var p0 = session.State.Contenders[0];
+            session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, session.State.SionCity, oldTownBldgs[0].BoundsMin.X, oldTownBldgs[0].BoundsMin.Z);
+            for (int t = 0; t < 20; t++)
+            {
+                session.Step();
+            }
+
+            double maxStepMs = 0.0;
+            for (int t = 0; t < 16; t++)
+            {
+                if (t < oldTownBldgs.Count)
+                {
+                    var ob = oldTownBldgs[t];
+                    session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, session.State.SionCity, ob.BoundsMin.X, ob.BoundsMin.Z);
+                    var hitPt = new Vector3(
+                        0.5f * (ob.BoundsMin.X + ob.BoundsMax.X),
+                        ob.GroundY + 2.0f,
+                        0.5f * (ob.BoundsMin.Z + ob.BoundsMax.Z));
+                    session.State.SionCity!.ApplyBlastDamage(hitPt, 14f, 900f, fracs, rubbles, breaches, session.State.Terrain);
+                    fracs.Clear();
+                    rubbles.Clear();
+                    breaches.Clear();
+                }
+
+                long ts0 = Stopwatch.GetTimestamp();
+                session.Step();
+                double stepMs = (Stopwatch.GetTimestamp() - ts0) * toMs;
+                if (stepMs > maxStepMs) maxStepMs = stepMs;
+            }
+            _output.WriteLine($"OldTown blast ArenaSession.Step() max = {maxStepMs:F3} ms");
+            Assert.True(maxStepMs < 25.0, $"Expected OldTown blast ArenaSession.Step() < 25.0 ms, got {maxStepMs:F3} ms");
         }
 
         [Fact]

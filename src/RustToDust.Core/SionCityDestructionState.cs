@@ -147,13 +147,21 @@ namespace RustToDust.Core
         public int OccupancyDirtySeq => _occupancyDirtyRects.Count;
         public int OccupancyResetSeq { get; private set; }
 
-        private void PushOccupancyDirtyRect(in CgaBuildingMeta b)
+        private void PushOccupancyDirtyRect(in CgaBuildingMeta b, int dedupeStartIndex = int.MaxValue)
         {
-            _occupancyDirtyRects.Add(new OccupancyDirtyRect(
-                b.BoundsMin.X - 4f,
-                b.BoundsMin.Z - 4f,
-                b.BoundsMax.X + 4f,
-                b.BoundsMax.Z + 4f));
+            float minX = b.BoundsMin.X - 4f;
+            float minZ = b.BoundsMin.Z - 4f;
+            float maxX = b.BoundsMax.X + 4f;
+            float maxZ = b.BoundsMax.Z + 4f;
+            for (int i = dedupeStartIndex; i < _occupancyDirtyRects.Count; i++)
+            {
+                var r = _occupancyDirtyRects[i];
+                if (r.MinX <= minX && r.MinZ <= minZ && r.MaxX >= maxX && r.MaxZ >= maxZ)
+                {
+                    return;
+                }
+            }
+            _occupancyDirtyRects.Add(new OccupancyDirtyRect(minX, minZ, maxX, maxZ));
         }
 
         private WallAssemblyRecipe GetOrLoadFortressRecipe()
@@ -473,6 +481,7 @@ namespace RustToDust.Core
 
             var visited = new HashSet<ushort>();
             int changedBuildings = 0;
+            int blastDirtyBatchStart = _occupancyDirtyRects.Count;
 
             for (int cz = minCz; cz <= maxCz; cz++)
             {
@@ -627,7 +636,7 @@ namespace RustToDust.Core
                             ColVersion++;
                             _tileRenderVersions[tileIdx]++;
                             _tileHasCollapsed[tileIdx] = true;
-                            PushOccupancyDirtyRect(in b);
+                            PushOccupancyDirtyRect(in b, blastDirtyBatchStart);
                             pushedOccupancyDirty = true;
                         }
 
@@ -1086,7 +1095,7 @@ namespace RustToDust.Core
                                             _tileHasCollapsed[tileIdx] = true;
                                             if (!pushedOccupancyDirty)
                                             {
-                                                PushOccupancyDirtyRect(in b);
+                                                PushOccupancyDirtyRect(in b, blastDirtyBatchStart);
                                                 pushedOccupancyDirty = true;
                                             }
                                         }
@@ -1102,7 +1111,7 @@ namespace RustToDust.Core
                             _tileRenderVersions[tileIdx]++;
                             if (groundBandBreachChanged && !pushedOccupancyDirty)
                             {
-                                PushOccupancyDirtyRect(in b);
+                                PushOccupancyDirtyRect(in b, blastDirtyBatchStart);
                                 pushedOccupancyDirty = true;
                             }
                         }

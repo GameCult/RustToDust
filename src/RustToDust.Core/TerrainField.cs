@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace RustToDust.Core
@@ -644,6 +645,7 @@ namespace RustToDust.Core
                 Dynamic: true));
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public float SampleBaseHeight(float x, float z)
         {
             float half = MapHalfExtent;
@@ -725,6 +727,7 @@ namespace RustToDust.Core
             return SampleHeightWithOptionalExtraRamp(x, z, hasExtra: true, in extraRamp, in precomp);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private float SampleHeightWithOptionalExtraRamp(
             float x,
             float z,
@@ -1805,6 +1808,7 @@ namespace RustToDust.Core
             geomWeight = MathF.Max(bedW, bermW);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static float EvaluateBrushHeightFast(in TerrainBrush b, in BrushPrecomp p, float worldX, float worldZ)
         {
             float dx = worldX - b.X;

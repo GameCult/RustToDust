@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Numerics;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -2823,7 +2825,15 @@ namespace RustToDust.Core
             List<int> outColIndices,
             List<int> outIntIndices,
             SionCityDestructionState? destructionState = null,
-            List<int>? outPlinthIndices = null)
+            List<int>? outPlinthIndices = null,
+            float clipMinX = float.NegativeInfinity,
+            float clipMaxX = float.PositiveInfinity,
+            float clipMinZ = float.NegativeInfinity,
+            float clipMaxZ = float.PositiveInfinity,
+            float clipColMinY = float.NegativeInfinity,
+            float clipColMaxY = float.PositiveInfinity,
+            float clipIntMinY = float.NegativeInfinity,
+            float clipAllAboveIntY = float.PositiveInfinity)
         {
             if (bId >= _buildings.Length)
             {
@@ -2869,9 +2879,64 @@ namespace RustToDust.Core
                 outColIndices,
                 outIntIndices,
                 destructionState,
-                outPlinthIndices);
+                outPlinthIndices,
+                clipMinX,
+                clipMaxX,
+                clipMinZ,
+                clipMaxZ,
+                clipColMinY,
+                clipColMaxY,
+                clipIntMinY,
+                clipAllAboveIntY);
         }
 
+        private static int _sionSimulationJitPrewarmed;
+
+        public static void PrewarmSionSimulationJit()
+        {
+            if (Interlocked.Exchange(ref _sionSimulationJitPrewarmed, 1) != 0)
+            {
+                return;
+            }
+
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(BuildDecomposedZoneCollisionMesh), BindingFlags.Static);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(AppendBuildingCollisionAndInteriorMeshesCore), BindingFlags.Instance);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(BuildDecomposedFloorSlabCollisionMesh), BindingFlags.Static);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(EmitCollisionBox), BindingFlags.Static);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(EmitCollisionPrismCcw), BindingFlags.Static);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(EmitCollisionQuadCcw), BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "Refresh", BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "RasteriseSionDirtyRect", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "ComputeBlock4TerrainMinMax", BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "RasteriseGroundBandTrianglesTiled", BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "RasteriseBuildingInteriorTrianglesTiled", BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "RasteriseStreetGroundBandTrianglesTiled", BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "RunBuildingEnclosedCavityFloodFillTiled", BindingFlags.Static);
+            PreparePrivateMethod(typeof(TerrainField), "SampleBaseHeight", BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(TerrainField), "SampleHeightWithOptionalExtraRamp", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(TerrainField), "EvaluateBrushHeightFast", BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.NavField), "Refresh", BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(Navigation.NavField), "ResampleDirtyAndTileColChanges", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.NavField), "TryPropagateOpenedComponentsForMobility", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.NavField), "TryVerifyLocalClosureNoSplit", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.NavField), "RecomputeCellEdges", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.NavField), "SampleCellOpenAndHeight", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.NavField), "ComputeComponentsForMobility", BindingFlags.Instance);
+
+            static void PreparePrivateMethod(Type type, string name, BindingFlags kind)
+            {
+                var flags = (kind & BindingFlags.Public) != 0
+                    ? kind
+                    : BindingFlags.NonPublic | kind;
+                var mi = type.GetMethod(name, flags);
+                if (mi is not null)
+                {
+                    RuntimeHelpers.PrepareMethod(mi.MethodHandle);
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void AppendBuildingCollisionAndInteriorMeshesCore(
             RcgaTileGeometry tile,
             in RcgaBuildingHeader bh,
@@ -2883,7 +2948,15 @@ namespace RustToDust.Core
             List<int> outColIndices,
             List<int> outIntIndices,
             SionCityDestructionState? destructionState,
-            List<int>? outPlinthIndices)
+            List<int>? outPlinthIndices,
+            float clipMinX = float.NegativeInfinity,
+            float clipMaxX = float.PositiveInfinity,
+            float clipMinZ = float.NegativeInfinity,
+            float clipMaxZ = float.PositiveInfinity,
+            float clipColMinY = float.NegativeInfinity,
+            float clipColMaxY = float.PositiveInfinity,
+            float clipIntMinY = float.NegativeInfinity,
+            float clipAllAboveIntY = float.PositiveInfinity)
         {
             var slices = tile.Slices;
             var verts = tile.Vertices;
@@ -2892,6 +2965,9 @@ namespace RustToDust.Core
             ulong collapsed = getCollapsedMask is not null ? getCollapsedMask(bh.BuildingId) : 0UL;
             ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
             bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
+            bool hasClip = float.IsFinite(clipMinX);
+            Span<int> alwaysAboveIntZones = stackalloc int[16];
+            int alwaysAboveIntCount = 0;
 
             for (int z = 0; z < bh.ZoneCount; z++)
             {
@@ -2902,6 +2978,23 @@ namespace RustToDust.Core
 
                 ref readonly var zm = ref _zones[bm.FirstZoneIndex + z];
                 bool isInterior = IsBuildingInteriorFillZone(in bm, in zm, hasUpperStanding);
+                bool inColBand = true;
+                if (hasClip)
+                {
+                    if (zm.BoundsMax.X < clipMinX || zm.BoundsMin.X > clipMaxX ||
+                        zm.BoundsMax.Z < clipMinZ || zm.BoundsMin.Z > clipMaxZ)
+                    {
+                        continue;
+                    }
+                    inColBand = zm.BoundsMax.Y >= clipColMinY - 0.05f && zm.BoundsMin.Y <= clipColMaxY + 0.05f;
+                    float floorMinY = isInterior
+                        ? (zm.Kind == CgaZoneKind.Plinth && outPlinthIndices is not null ? clipColMinY : clipIntMinY)
+                        : clipColMinY;
+                    if (zm.BoundsMax.Y < floorMinY - 0.05f || (!inColBand && !isInterior))
+                    {
+                        continue;
+                    }
+                }
                 List<int>? intTarget = isInterior
                     ? (zm.Kind == CgaZoneKind.Plinth && outPlinthIndices is not null ? outPlinthIndices : outIntIndices)
                     : null;
@@ -2912,7 +3005,6 @@ namespace RustToDust.Core
                 {
                     if (zm.Kind == CgaZoneKind.FloorSlab)
                     {
-                        int startColI = outColIndices.Count;
                         BuildDecomposedFloorSlabCollisionMesh(
                             this,
                             bh.BuildingId,
@@ -2920,17 +3012,10 @@ namespace RustToDust.Core
                             in zm,
                             destructionState,
                             outColVerts,
-                            outColIndices);
-                        if (intTarget is not null)
-                        {
-                            for (int ii = startColI; ii < outColIndices.Count; ii++)
-                            {
-                                intTarget.Add(outColIndices[ii]);
-                            }
-                        }
+                            intTarget ?? outColIndices);
                         continue;
                     }
-                    if (TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
+                    if (inColBand && TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
                     {
                         BuildDecomposedZoneCollisionMesh(
                             this,
@@ -2946,6 +3031,65 @@ namespace RustToDust.Core
                             outColIndices);
                         continue;
                     }
+                    if (!inColBand)
+                    {
+                        continue;
+                    }
+                }
+
+                bool trackAlwaysAboveInt = intTarget == outIntIndices && zm.BoundsMin.Y >= clipAllAboveIntY;
+                if (trackAlwaysAboveInt)
+                {
+                    bool duplicateFootprint = false;
+                    for (int pi = 0; pi < alwaysAboveIntCount; pi++)
+                    {
+                        int pz = alwaysAboveIntZones[pi];
+                        ref readonly var pzm = ref _zones[bm.FirstZoneIndex + pz];
+                        ref readonly var psl = ref slices[bh.FirstZoneSliceIndex + pz];
+                        if (sl.ColVertCount == psl.ColVertCount &&
+                            sl.ColIndexCount == psl.ColIndexCount &&
+                            zm.BoundsMin.X == pzm.BoundsMin.X &&
+                            zm.BoundsMax.X == pzm.BoundsMax.X &&
+                            zm.BoundsMin.Z == pzm.BoundsMin.Z &&
+                            zm.BoundsMax.Z == pzm.BoundsMax.Z)
+                        {
+                            bool match = true;
+                            for (int vi = 0; vi < sl.ColVertCount; vi++)
+                            {
+                                ref readonly var va = ref verts[sl.ColVertOffset + vi];
+                                ref readonly var vb = ref verts[psl.ColVertOffset + vi];
+                                if (va.Qx != vb.Qx || va.Qz != vb.Qz)
+                                {
+                                    match = false;
+                                    break;
+                                }
+                            }
+                            if (match)
+                            {
+                                for (int ii = 0; ii < sl.ColIndexCount; ii++)
+                                {
+                                    if (indices[sl.ColIndexOffset + ii] != indices[psl.ColIndexOffset + ii])
+                                    {
+                                        match = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (match)
+                            {
+                                duplicateFootprint = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (duplicateFootprint)
+                    {
+                        continue;
+                    }
+                    if (alwaysAboveIntCount < alwaysAboveIntZones.Length)
+                    {
+                        alwaysAboveIntZones[alwaysAboveIntCount++] = z;
+                    }
                 }
 
                 int baseColV = outColVerts.Count;
@@ -2953,11 +3097,13 @@ namespace RustToDust.Core
                 {
                     outColVerts.Add(tile.DecodePosition(in bh, in verts[sl.ColVertOffset + vi]));
                 }
-                for (int ii = 0; ii < sl.ColIndexCount; ii++)
+                List<int>? colDest = intTarget ?? (inColBand ? outColIndices : null);
+                if (colDest is not null)
                 {
-                    int vIdx = baseColV + indices[sl.ColIndexOffset + ii];
-                    outColIndices.Add(vIdx);
-                    intTarget?.Add(vIdx);
+                    for (int ii = 0; ii < sl.ColIndexCount; ii++)
+                    {
+                        colDest.Add(baseColV + indices[sl.ColIndexOffset + ii]);
+                    }
                 }
             }
         }
@@ -3056,6 +3202,7 @@ namespace RustToDust.Core
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void BuildDecomposedFloorSlabCollisionMesh(
             SionCityCatalog catalog,
             ushort buildingId,
@@ -3088,6 +3235,7 @@ namespace RustToDust.Core
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void BuildDecomposedZoneCollisionMesh(
             SionCityCatalog catalog,
             RcgaTileGeometry tile,
@@ -3350,6 +3498,7 @@ namespace RustToDust.Core
             out Vector2 ptB_UD) =>
             ConstructiveGeometryKernel.TryGetBreachedMiterCapSpan(in seg, isMaxEnd, cu, cw, out ptA_UD, out ptB_UD);
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void EmitCollisionPrismCcw(
             in WallBaySegment seg,
             ReadOnlySpan<Vector2> polyUD,
@@ -3400,6 +3549,7 @@ namespace RustToDust.Core
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void EmitCollisionQuadCcw(
             in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d,
             List<Vector3> outVerts,
@@ -3414,6 +3564,7 @@ namespace RustToDust.Core
             outIndices.Add(bv); outIndices.Add(bv + 2); outIndices.Add(bv + 3);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void EmitCollisionBox(
             in WallBaySegment seg,
             float u0, float u1,

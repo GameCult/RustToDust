@@ -726,5 +726,141 @@ namespace RustToDust.Tests
                 }
             }
         }
+
+        [Fact]
+        public void StepDirtyBuildingTiles_CapsAt1PerTick_QueryDropSurfaceZeroCompiles_AndAsyncDeterminismMatchesSync()
+        {
+            using var syncSession = new ArenaSession(
+                seed: 1337,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: false);
+
+            using var warmSession = new ArenaSession(
+                seed: 1337,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: true);
+
+            // Wait for initial intact tile warm to settle so dirty-swap step measurements are isolated.
+            for (int t = 0; t < 45; t++)
+            {
+                syncSession.Step();
+                warmSession.Step();
+            }
+
+            // Pick 2 distinct activated building tiles near contender 0
+            var cat = syncSession.State.SionCity!.Catalog;
+            const int grid = SionCityCatalog.TileGrid;
+            var targetBldgs = new List<CgaBuildingMeta>(2);
+            var seenTiles = new HashSet<int>();
+            foreach (var b in cat.Buildings)
+            {
+                int tIdx = b.Tz * grid + b.Tx;
+                if (seenTiles.Contains(tIdx)) continue;
+                if (syncSession.TileSync.IsBuildingTileActivated(tIdx) &&
+                    warmSession.TileSync.IsBuildingTileActivated(tIdx) &&
+                    syncSession.TileSync.TryGetResidentBuildingHandle(b.Tx, b.Tz, out _))
+                {
+                    seenTiles.Add(tIdx);
+                    targetBldgs.Add(b);
+                    if (targetBldgs.Count >= 2) break;
+                }
+            }
+            Assert.Equal(2, targetBldgs.Count);
+
+            // Blast both buildings identically on sync & warm sessions
+            for (int i = 0; i < targetBldgs.Count; i++)
+            {
+                var b = targetBldgs[i];
+                var hitPt = new Vector3(
+                    0.5f * (b.BoundsMin.X + b.BoundsMax.X),
+                    b.GroundY + 2.0f,
+                    0.5f * (b.BoundsMin.Z + b.BoundsMax.Z));
+                syncSession.State.SionCity!.ApplyBlastDamage(hitPt, 8.0f, 600f, terrain: syncSession.State.Terrain);
+                warmSession.State.SionCity!.ApplyBlastDamage(hitPt, 8.0f, 600f, terrain: warmSession.State.Terrain);
+            }
+
+            // cut-36d.s2: QueryDropSurface over an activated dirty building tile must trigger 0 sync compiles
+            var b0 = targetBldgs[0];
+            float qx = 0.5f * (b0.BoundsMin.X + b0.BoundsMax.X);
+            float qz = 0.5f * (b0.BoundsMin.Z + b0.BoundsMax.Z);
+            int rebuildsBeforeDrop = syncSession.TileSync.DirtyTileRebuildCount;
+            syncSession.TileSync.TryGetResidentBuildingHandle(b0.Tx, b0.Tz, out var handleBeforeDrop);
+            _ = syncSession.QueryDropSurface(qx, qz, footRadius: 1.5f, referenceMaxY: b0.BoundsMax.Y + 5f);
+            Assert.Equal(rebuildsBeforeDrop, syncSession.TileSync.DirtyTileRebuildCount);
+            syncSession.TileSync.TryGetResidentBuildingHandle(b0.Tx, b0.Tz, out var handleAfterDrop);
+            Assert.Equal(handleBeforeDrop, handleAfterDrop);
+
+            // Step 12 ticks: deterministic T+4 lag, <= 1 swap/tick, async worker completes off-thread, bit-identical sync == warm
+            double maxWarmStepMs = 0.0;
+            double maxSwapStepMs = 0.0;
+            double toMs = 1000.0 / Stopwatch.Frequency;
+            int totalWarmSwaps = 0;
+            for (int tick = 0; tick < 12; tick++)
+            {
+                syncSession.Step();
+                long ts0 = Stopwatch.GetTimestamp();
+                warmSession.Step();
+                double ms = (Stopwatch.GetTimestamp() - ts0) * toMs;
+                if (ms > maxWarmStepMs) maxWarmStepMs = ms;
+
+                Assert.InRange(syncSession.TileSync.LastStepDirtyBuildingSwaps, 0, 1);
+                Assert.InRange(warmSession.TileSync.LastStepDirtyBuildingSwaps, 0, 1);
+                Assert.Equal(syncSession.TileSync.LastStepDirtyBuildingSwaps, warmSession.TileSync.LastStepDirtyBuildingSwaps);
+                if (warmSession.TileSync.LastStepDirtyBuildingSwaps > 0 && ms > maxSwapStepMs)
+                {
+                    maxSwapStepMs = ms;
+                }
+                totalWarmSwaps += warmSession.TileSync.LastStepDirtyBuildingSwaps;
+
+                // Ensure ticks 0..3 (before T+4) do NOT swap prematurely
+                if (tick < Box3DPhysicsTileSync.DirtyBuildingSwapLagTicks - 1)
+                {
+                    Assert.Equal(0, warmSession.TileSync.LastStepDirtyBuildingSwaps);
+                }
+
+                // Wait briefly between test ticks so background worker finishes within the T+4 window even under CI load
+                if (tick < Box3DPhysicsTileSync.DirtyBuildingSwapLagTicks - 1)
+                {
+                    Thread.Sleep(25);
+                }
+            }
+
+            _output.WriteLine($"DirtyBuildingAsyncDeterminism: totalSwaps={totalWarmSwaps}, asyncHits={warmSession.TileSync.PendingDirtyBuildingAsyncHits}, maxSwapStepMs={maxSwapStepMs:F3} ms, maxWarmStepMs={maxWarmStepMs:F3} ms");
+            Assert.True(totalWarmSwaps >= 2, $"Expected both dirty building tiles to swap within 12 ticks, got {totalWarmSwaps}");
+            Assert.True(warmSession.TileSync.PendingDirtyBuildingAsyncHits >= 1, $"Expected >= 1 off-thread dirty BVH compile hit, got {warmSession.TileSync.PendingDirtyBuildingAsyncHits}");
+            Assert.True(maxSwapStepMs < 16.0, $"Expected warmSession dirty-building swap step < 16.0 ms, got {maxSwapStepMs:F3} ms");
+
+            for (int i = 0; i < syncSession.State.Contenders.Count; i++)
+            {
+                var a = syncSession.State.Contenders[i];
+                var b = warmSession.State.Contenders[i];
+                Assert.Equal(BitConverter.SingleToInt32Bits(a.X), BitConverter.SingleToInt32Bits(b.X));
+                Assert.Equal(BitConverter.SingleToInt32Bits(a.Y), BitConverter.SingleToInt32Bits(b.Y));
+                Assert.Equal(BitConverter.SingleToInt32Bits(a.Z), BitConverter.SingleToInt32Bits(b.Z));
+                Assert.Equal(BitConverter.SingleToInt32Bits(a.Yaw), BitConverter.SingleToInt32Bits(b.Yaw));
+            }
+
+            var origin = new Vector3(syncSession.State.Contenders[0].X, syncSession.State.Contenders[0].Y + 3.0f, syncSession.State.Contenders[0].Z);
+            for (int r = 0; r < 16; r++)
+            {
+                float ang = r * (MathF.Tau / 16f);
+                var delta = new Vector3(MathF.Cos(ang) * 180f, -6f, MathF.Sin(ang) * 180f);
+                Box3DSoaRayHit hitA = syncSession.CastWorldRayClosest(origin, delta);
+                Box3DSoaRayHit hitB = warmSession.CastWorldRayClosest(origin, delta);
+                Assert.Equal(hitA.Hit, hitB.Hit);
+                if (hitA.Hit)
+                {
+                    Assert.Equal(hitA.StableId, hitB.StableId);
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Fraction), BitConverter.SingleToInt32Bits(hitB.Fraction));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.X), BitConverter.SingleToInt32Bits(hitB.Point.X));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Y), BitConverter.SingleToInt32Bits(hitB.Point.Y));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Z), BitConverter.SingleToInt32Bits(hitB.Point.Z));
+                }
+            }
+        }
     }
 }
