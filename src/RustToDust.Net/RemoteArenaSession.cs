@@ -2283,10 +2283,6 @@ namespace RustToDust.Net
                     if (pkt.LocalIsScrambling)
                     {
                         _predWalker.IsScrambling = true;
-                        _predWalker.ReversalHoldTimer = 0f;
-                        _predWalker.IdleSettleTimer = 0f;
-                        _predWalker.BrakingWeightBias = 0f;
-                        _predWalker.CommittedDriveDir = Vector3.Zero;
                         _predWalker.PendingExternalImpulse = false;
                         _predWalker.PreStepHadUpwardImpulse = false;
                         _predWalker.InExternalBlastArc = false;
@@ -2298,31 +2294,9 @@ namespace RustToDust.Net
                         _predWalker.PostStepVelY = pkt.LocalVel.Y;
                         _predWalker.PostStepGrounded = true;
                     }
-                    else if (pkt.LocalDriveGearState != 3 && _predWalker.ReversalHoldTimer > 0f)
-                    {
-                        // Server already exited plant dwell while client's buffered checkpoint still held a stale timer
-                        _predWalker.ReversalHoldTimer = 0f;
-                        _predWalker.IdleSettleTimer = 0f;
-                        if (pkt.LocalDriveGearState == 0)
-                        {
-                            _predWalker.CommittedDriveDir = Vector3.Zero;
-                        }
-                        else
-                        {
-                            Vector3 srvFwd = Vector3.Transform(Vector3.UnitZ, pkt.LocalRot);
-                            srvFwd.Y = 0f;
-                            srvFwd = srvFwd.LengthSquared() > 1e-4f ? Vector3.Normalize(srvFwd) : Vector3.UnitZ;
-                            _predWalker.CommittedDriveDir = pkt.LocalDriveGearState == 1 ? srvFwd : -srvFwd;
-                        }
-                    }
-                    else if (pkt.LocalDriveGearState == 3 && _predWalker.ReversalHoldTimer <= 0f)
-                    {
-                        _predWalker.ReversalHoldTimer = Math.Clamp(0.10f + 0.048f * (local.Grid.Spec.MassKg / 1000f), 0.16f, 0.32f) * 0.5f;
-                        _predWalker.IdleSettleTimer = 0f;
-                    }
                 }
 
-                // Replay unacked inputs, or sync idle walker state cleanly on server post-blast / dwell-exit reconciliation
+                // Replay unacked inputs, or sync idle walker state cleanly on server post-blast reconciliation
                 if (_unackedInputs.Count > 0)
                 {
                     for (int i = 0; i < _unackedInputs.Count; i++)
@@ -2333,28 +2307,6 @@ namespace RustToDust.Net
                 }
                 else if (local.IsGroundedActive && local.Grid.Spec.IsWalker && _predWalker is not null)
                 {
-                    if (pkt.LocalIsScrambling || pkt.LocalDriveGearState != 3)
-                    {
-                        _predWalker.ReversalHoldTimer = 0f;
-                        _predWalker.IdleSettleTimer = 0f;
-                        if (pkt.LocalIsScrambling || pkt.LocalDriveGearState == 0)
-                        {
-                            _predWalker.BrakingWeightBias = 0f;
-                            _predWalker.CommittedDriveDir = Vector3.Zero;
-                        }
-                        else
-                        {
-                            Vector3 srvFwd = Vector3.Transform(Vector3.UnitZ, pkt.LocalRot);
-                            srvFwd.Y = 0f;
-                            srvFwd = srvFwd.LengthSquared() > 1e-4f ? Vector3.Normalize(srvFwd) : Vector3.UnitZ;
-                            _predWalker.CommittedDriveDir = pkt.LocalDriveGearState == 1 ? srvFwd : -srvFwd;
-                        }
-                    }
-                    else if (_predWalker.ReversalHoldTimer <= 0f)
-                    {
-                        _predWalker.ReversalHoldTimer = Math.Clamp(0.10f + 0.048f * (local.Grid.Spec.MassKg / 1000f), 0.16f, 0.32f) * 0.5f;
-                        _predWalker.IdleSettleTimer = 0f;
-                    }
                     _predWalker.SyncIdleReconciledPose(
                         pkt.LocalPos,
                         pkt.LocalRot,

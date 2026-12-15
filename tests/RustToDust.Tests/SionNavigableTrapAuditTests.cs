@@ -610,7 +610,7 @@ namespace RustToDust.Tests
             Assert.False(decOff.LocalIsScrambling);
             Assert.True(decOn.LocalIsScrambling);
 
-            // WalkerCheckpoint roundtrip must preserve scramble climb state cleanly for rollback replay
+            // WalkerCheckpoint roundtrip must preserve scramble climb + Starke LMP gait state bit-identically for rollback replay
             var ws = new WalkerState(Catalog.Spectre)
             {
                 IsScrambling = true,
@@ -618,8 +618,19 @@ namespace RustToDust.Tests
                 ScrambleTargetTopY = 14.25f,
                 ScrambleDir = new Vector3(0.6f, 0f, 0.8f),
                 ScrambleClimbTimer = 0.85f,
-                LastScrambleEndedAt = 12.4f
+                LastScrambleEndedAt = 12.4f,
+                PivotLegIdx = 1,
+                HasPendingPivot = true
             };
+            ws.Phase[0] = 0.37f;
+            ws.Phase[1] = 0.84f;
+            ws.PhaseAmplitude[0] = 0.92f;
+            ws.PhaseAmplitude[1] = 0.15f;
+            ws.IsSwinging[0] = false;
+            ws.IsSwinging[1] = true;
+            ws.SwingDuration[0] = 0.24f;
+            ws.SwingDuration[1] = 0.19f;
+
             var cp = ws.CaptureCheckpoint();
             var ws2 = new WalkerState(Catalog.Spectre);
             ws2.RestoreCheckpoint(in cp);
@@ -629,6 +640,16 @@ namespace RustToDust.Tests
             Assert.Equal(new Vector3(0.6f, 0f, 0.8f), ws2.ScrambleDir);
             Assert.Equal(0.85f, ws2.ScrambleClimbTimer, precision: 4);
             Assert.Equal(12.4f, ws2.LastScrambleEndedAt, precision: 4);
+            Assert.Equal(1, ws2.PivotLegIdx);
+            Assert.True(ws2.HasPendingPivot);
+            Assert.Equal(0.37f, ws2.Phase[0]);
+            Assert.Equal(0.84f, ws2.Phase[1]);
+            Assert.Equal(0.92f, ws2.PhaseAmplitude[0]);
+            Assert.Equal(0.15f, ws2.PhaseAmplitude[1]);
+            Assert.False(ws2.IsSwinging[0]);
+            Assert.True(ws2.IsSwinging[1]);
+            Assert.Equal(0.24f, ws2.SwingDuration[0]);
+            Assert.Equal(0.19f, ws2.SwingDuration[1]);
         }
 
         [Fact]
