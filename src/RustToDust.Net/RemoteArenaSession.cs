@@ -1,11 +1,12 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
-using System.Net.Sockets;
 using System.Numerics;
 using System.Threading;
-using GameCult.Mesh;
-using GameCult.Networking;
+using System.Threading.Tasks;
+using GameCult.Networking.Quic;
 using RustToDust.Core;
 using RustToDust.Ymir;
 using Ymir.Box3D;
@@ -63,8 +64,16 @@ namespace RustToDust.Net
             public uint DestroySuppressedSeq;
         }
 
-        private readonly Socket _socket;
-        private readonly CultNetRudpSocketTransportConnection _conn;
+        private readonly QuicRpkIdentity _identity;
+        private readonly QuicRuntime _runtime;
+        private readonly QuicEndpoint _endpoint;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly ConcurrentQueue<byte[]> _inboundSchemaQueue = new();
+        private readonly Task<(QuicConnection Connection, QuicStream SchemaStream)> _connectTask;
+        private readonly KnownHostsStore? _knownHostsStore;
+        private readonly string? _knownHostKey;
+        private readonly QuicPeerId? _effectivePinnedPeerId;
+        private readonly bool _isTofuFirstUse;
         private readonly string _callsign;
         private readonly CosmeticLoadout _requestedCosmetics;
         private readonly ulong _packedRequestedCosmetics;
@@ -111,8 +120,12 @@ namespace RustToDust.Net
         private TargetSelectionOp _latchedTargetOp;
         private ushort _latchedExplicitTargetId;
         private int _targetOpRepeatTicks;
-        private long _outLatestSeq = 1;
-        private long _outSchemaSeq = 1;
+        private QuicConnection? _conn;
+        private QuicStream? _schemaStream;
+        private bool _connectHandled;
+        private bool _gracefulLeaveSent;
+        private bool _isRpkPinMismatch;
+        private string? _rpkMismatchHostKey;
         private uint _lastSnapshotSeq;
         private uint _lastCorePvsSimTick;
         private float _lastCorePvsDriftSnapTimer;
@@ -147,10 +160,13 @@ namespace RustToDust.Net
 
         public RemoteArenaSession(
             IPEndPoint serverEndPoint,
+            QuicPeerId? expectedServerPeerId = null,
             string callsign = "Pilot",
             Guid reconnectToken = default,
             CosmeticLoadout? requestedCosmetics = null,
-            CosmeticAuthCredentials? authCredentials = null)
+            CosmeticAuthCredentials? authCredentials = null,
+            KnownHostsStore? knownHostsStore = null,
+            string? knownHostKey = null)
         {
             _callsign = string.IsNullOrWhiteSpace(callsign) ? "Pilot" : callsign.Trim();
             _reconnectToken = reconnectToken;
@@ -164,29 +180,102 @@ namespace RustToDust.Net
             _viewState = new MatchState(42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false);
             for (int i = 0; i < _contenderVisible.Length; i++) _contenderVisible[i] = i == 0;
 
-            _socket = new Socket(serverEndPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp)
+            QuicTrustPolicy trustPolicy;
+            if (expectedServerPeerId.HasValue)
             {
-                Blocking = false
-            };
-            _socket.Bind(new IPEndPoint(
-                serverEndPoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any,
-                0));
+                if (expectedServerPeerId.Value.IsValid)
+                {
+                    _effectivePinnedPeerId = expectedServerPeerId.Value;
+                    trustPolicy = QuicTrustPolicy.Pinned(expectedServerPeerId.Value);
+                }
+                else
+                {
+                    trustPolicy = QuicTrustPolicy.Default;
+                }
+            }
+            else if (knownHostsStore is not null && !string.IsNullOrWhiteSpace(knownHostKey))
+            {
+                _knownHostsStore = knownHostsStore;
+                _knownHostKey = knownHostKey.Trim();
+                if (knownHostsStore.TryGetPinnedPeer(_knownHostKey, out var savedPin) && savedPin.IsValid)
+                {
+                    _effectivePinnedPeerId = savedPin;
+                    trustPolicy = QuicTrustPolicy.Pinned(savedPin);
+                }
+                else
+                {
+                    _isTofuFirstUse = true;
+                    trustPolicy = QuicTrustPolicy.AllowAnyRpkInsecureOptIn();
+                }
+            }
+            else
+            {
+                trustPolicy = QuicTrustPolicy.Default;
+            }
 
-            _conn = new CultNetRudpSocketTransportConnection(new CultNetRudpSocketTransportOptions
+            _identity = authCredentials is { DevicePrivateKeySeed.Length: QuicRpkIdentity.SeedSize }
+                ? QuicRpkIdentity.FromSeed(authCredentials.DevicePrivateKeySeed)
+                : QuicRpkIdentity.Generate();
+            _runtime = new QuicRuntime();
+            try
             {
-                Mode = CultNetRudpSocketMode.Client,
-                RuntimeId = "rtd-client",
-                Socket = _socket,
-                RemoteEndPoint = serverEndPoint,
-                ConnectionId = 0x52544431,
-                ResendDelayMs = 100,
-                MaxFragmentBytes = SnapshotCodec.MaxLatestFrameBytes,
-                MaxPayloadBytes = 256 * 1024,
-                MaxPendingReliablePackets = 2048
-            });
-            _conn.Connect();
+                var bindEp = new IPEndPoint(
+                    serverEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any,
+                    0);
+                _endpoint = QuicEndpoint.BindClient(_runtime, bindEp, _identity, trustPolicy);
+            }
+            catch
+            {
+                _runtime.Dispose();
+                _identity.Dispose();
+                _cts.Dispose();
+                throw;
+            }
+
+            _connectTask = ConnectAndOpenStreamAsync(serverEndPoint, _effectivePinnedPeerId, _cts.Token);
             _lastServerPacketUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             _lastCorePvsUtcMs = _lastServerPacketUtcMs;
+        }
+
+        private async Task<(QuicConnection Connection, QuicStream SchemaStream)> ConnectAndOpenStreamAsync(
+            IPEndPoint serverEndPoint,
+            QuicPeerId? expectedPeerId,
+            CancellationToken ct)
+        {
+            QuicConnection conn = await _endpoint.ConnectAsync(serverEndPoint, expectedPeerId, cancellationToken: ct).ConfigureAwait(false);
+            try
+            {
+                QuicStream stream = await conn.OpenBidirectionalStreamAsync(ct).ConfigureAwait(false);
+                _ = Task.Run(() => ReadSchemaLoopAsync(stream, ct), ct);
+                return (conn, stream);
+            }
+            catch
+            {
+                conn.Dispose();
+                throw;
+            }
+        }
+
+        private async Task ReadSchemaLoopAsync(QuicStream stream, CancellationToken ct)
+        {
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    byte[]? frame = await stream.ReadFramedAsync(ct).ConfigureAwait(false);
+                    if (frame is null)
+                    {
+                        break;
+                    }
+                    _inboundSchemaQueue.Enqueue(frame);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch
+            {
+            }
         }
 
         public bool EnableBackgroundCollisionWarm { get; set; } = true;
@@ -200,6 +289,10 @@ namespace RustToDust.Net
         internal Func<JoinChallengeMsg, (JoinChallengeMsg Echo, byte[] TokenBytes, byte[] PopSignature)>? DebugOverrideChallengeResponse { get; set; }
         public Guid ReconnectToken => _reconnectToken;
         public bool IsJoined => _joined;
+        public bool IsRpkPinMismatch => _isRpkPinMismatch;
+        public string? RpkMismatchHostKey => _rpkMismatchHostKey;
+        public bool HasEverJoined => _everJoined;
+        private bool IsConnectionLive => _conn is { IsConnected: true };
         public uint LastSnapshotSeq => _lastSnapshotSeq;
         public int UnackedInputCount => _unackedInputs.Count;
         public Vector3 CurrentPredictionError => _predErrorPos;
@@ -245,11 +338,11 @@ namespace RustToDust.Net
         public NetworkStatusSnapshot ConnectionStatus =>
             new(
                 NetworkMode.RemoteClient,
-                Connected: _joined && _conn.Connected,
+                Connected: _joined && IsConnectionLive,
                 PingMs: _pingMs,
                 ConnectedHumans: _connectedHumans,
                 MaxHumans: MatchState.ContenderCount,
-                StateLabel: (_joined && _conn.Connected)
+                StateLabel: (_joined && IsConnectionLive)
                     ? $"ONLINE ({_pingMs} ms)"
                     : (_lastError is not null ? $"DISCONNECTED ({_lastError})" : (_everJoined ? "DISCONNECTED" : "CONNECTING")),
                 LastError: _lastError);
@@ -286,11 +379,16 @@ namespace RustToDust.Net
             if (_disposed) return;
             try
             {
-                if (_conn.Connected)
+                if (!_gracefulLeaveSent && _conn is { IsConnected: true } && _schemaStream is { IsClosed: false })
                 {
+                    _gracefulLeaveSent = true;
                     SendSchemaMessage(new LeaveMsg { Reason = reason });
-                    _conn.PollResends();
-                    _conn.Disconnect();
+                    Thread.Sleep(20);
+                    _conn.Close(0, reason);
+                }
+                else if (_conn is { IsClosed: false })
+                {
+                    _conn.Close(0, reason);
                 }
             }
             catch
@@ -458,12 +556,14 @@ namespace RustToDust.Net
             }
             var pkt = new ClientInputPacket(_matchGeneration, seq, nowMs, wireInput, _interactSeq);
             byte[] payload = SnapshotCodec.EncodeClientInput(pkt);
-            byte[] wire = SnapshotCodec.WrapLatest(payload, _matchGeneration, _outLatestSeq++, SnapshotCodec.SchemaInputId);
             try
             {
-                _conn.SendLatest(wire);
+                if (_conn is { IsConnected: true } && payload.Length <= _conn.MaxDatagramSize)
+                {
+                    _conn.SendDatagram(payload);
+                }
             }
-            catch (SocketException)
+            catch
             {
             }
 
@@ -1000,11 +1100,56 @@ namespace RustToDust.Net
             PumpNetworkInternal(nowUtcMs);
         }
 
+        private static bool IsRpkVerificationFailure(string? message)
+        {
+            if (string.IsNullOrWhiteSpace(message)) return false;
+            return message.Contains("ApplicationVerificationFailure", StringComparison.OrdinalIgnoreCase) ||
+                   message.Contains("UntrustedPeer", StringComparison.OrdinalIgnoreCase) ||
+                   message.Contains("invalid peer certificate", StringComparison.OrdinalIgnoreCase) ||
+                   message.Contains("RPK trust policy", StringComparison.OrdinalIgnoreCase);
+        }
+
         private void PumpNetworkInternal(long nowUtcMs)
         {
             if (_disposed) return;
 
-            if (_conn.Connected && !_joinSent)
+            if (!_connectHandled && _connectTask.IsCompleted)
+            {
+                _connectHandled = true;
+                if (_connectTask.IsFaulted)
+                {
+                    Exception rootEx = _connectTask.Exception?.Flatten().InnerExceptions.FirstOrDefault()
+                                       ?? (Exception?)_connectTask.Exception
+                                       ?? new InvalidOperationException("QUIC connect failed.");
+                    if (_effectivePinnedPeerId.HasValue && IsRpkVerificationFailure(rootEx.Message))
+                    {
+                        _isRpkPinMismatch = true;
+                        _rpkMismatchHostKey = _knownHostKey;
+                        _lastError = _knownHostKey is not null
+                            ? $"Server identity key changed for {_knownHostKey} (saved pin {_effectivePinnedPeerId.Value.ToHex()[..12]}... mismatch)."
+                            : $"Server identity mismatch (expected {_effectivePinnedPeerId.Value.ToHex()[..12]}...).";
+                    }
+                    else
+                    {
+                        _lastError ??= rootEx.Message;
+                    }
+                }
+                else if (_connectTask.IsCanceled)
+                {
+                    _lastError ??= "Connection cancelled";
+                }
+                else
+                {
+                    (_conn, _schemaStream) = _connectTask.Result;
+                    if (_isTofuFirstUse && _knownHostsStore is not null && !string.IsNullOrWhiteSpace(_knownHostKey))
+                    {
+                        _knownHostsStore.TryTrustFirstUse(_knownHostKey, _conn.RemotePeerId);
+                    }
+                    _lastServerPacketUtcMs = nowUtcMs;
+                }
+            }
+
+            if (_conn is { IsConnected: true } && _schemaStream is not null && !_joinSent)
             {
                 _joinSent = true;
                 bool hasToken = _authCredentials is { HasToken: true };
@@ -1022,46 +1167,26 @@ namespace RustToDust.Net
             _sameFrameTelemetryTick = 0;
             LastPredictionTileFlushCount = 0;
 
-            int loops = 0;
-            while (loops < 256)
+            int schemaLoops = 0;
+            while (schemaLoops < 256 && _inboundSchemaQueue.TryDequeue(out byte[]? schemaPayload))
             {
-                CultNetTransportFrame? frame;
-                try
-                {
-                    if (!_conn.TryReceiveOnce(out frame))
-                    {
-                        break;
-                    }
-                }
-                catch (SocketException)
-                {
-                    break;
-                }
-                loops++;
-                if (frame is null) continue;
+                schemaLoops++;
                 _lastServerPacketUtcMs = nowUtcMs;
+                HandleSchemaFrame(schemaPayload, nowUtcMs);
+            }
 
-                CultMeshRealtimeFrame rt;
-                try
+            if (_conn is not null)
+            {
+                int dgLoops = 0;
+                while (dgLoops < 256 && _conn.TryReceiveDatagram(out byte[] dgPayload))
                 {
-                    rt = SnapshotCodec.Unwrap(frame.Payload);
-                }
-                catch
-                {
-                    continue;
-                }
-
-                if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelSchema, StringComparison.Ordinal))
-                {
-                    HandleSchemaFrame(rt.Payload, nowUtcMs);
-                }
-                else if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelLatest, StringComparison.Ordinal))
-                {
-                    if (DebugInboundLatestDropFilter is not null && DebugInboundLatestDropFilter(rt.Payload.ToArray()))
+                    dgLoops++;
+                    _lastServerPacketUtcMs = nowUtcMs;
+                    if (DebugInboundLatestDropFilter is not null && DebugInboundLatestDropFilter(dgPayload))
                     {
                         continue;
                     }
-                    HandleLatestFrame(rt.Payload.Span, nowUtcMs);
+                    HandleLatestFrame(dgPayload, nowUtcMs);
                 }
             }
 
@@ -1073,38 +1198,21 @@ namespace RustToDust.Net
                 FlushPendingPredictionTiles(maxTilesPerTick: 2);
             }
 
-            if (_joined && _conn.Connected && _viewState.Phase == MatchPhase.Lobby && (nowUtcMs - _lastKeepaliveUtcMs) >= 1000)
+            if (_joined && IsConnectionLive && _viewState.Phase == MatchPhase.Lobby && (nowUtcMs - _lastKeepaliveUtcMs) >= 1000)
             {
                 _lastKeepaliveUtcMs = nowUtcMs;
                 SendSchemaMessage(new ClientKeepaliveMsg { ClientSendMs = unchecked((uint)nowUtcMs) });
             }
 
-            try
-            {
-                _conn.PollResends();
-            }
-            catch (SocketException)
-            {
-            }
-
-            bool transportTimedOut = false;
-            try
-            {
-                transportTimedOut = _conn.CheckTimeout(ClientDisconnectTimeoutMs);
-            }
-            catch
-            {
-            }
-
-            if (_joined && (!_conn.Connected || transportTimedOut || (nowUtcMs - _lastServerPacketUtcMs) > ClientDisconnectTimeoutMs))
+            if (_joined && (!IsConnectionLive || (nowUtcMs - _lastServerPacketUtcMs) > ClientDisconnectTimeoutMs))
             {
                 _joined = false;
                 _lastError ??= "Connection timed out";
                 try
                 {
-                    if (_conn.Connected)
+                    if (_conn is { IsClosed: false })
                     {
-                        _conn.Disconnect();
+                        _conn.Close(0, _lastError);
                     }
                 }
                 catch
@@ -1190,9 +1298,9 @@ namespace RustToDust.Net
                     _lastError = string.IsNullOrWhiteSpace(leave.Reason) ? "Disconnected by server" : leave.Reason;
                     try
                     {
-                        if (_conn.Connected)
+                        if (_conn is { IsClosed: false })
                         {
-                            _conn.Disconnect();
+                            _conn.Close(0, _lastError);
                         }
                     }
                     catch
@@ -1271,6 +1379,10 @@ namespace RustToDust.Net
                         _lastSnapshotSeq = core.SnapshotSeq;
                         _lastCorePvsUtcMs = nowUtcMs;
                         ApplyCorePvsSnapshot(core);
+                        if (_manualClockUtcMs < 0)
+                        {
+                            _lastCorePvsUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        }
                         break;
                     case LatestPacketKind.SpectatorOrbitHalf:
                         if (!SnapshotCodec.TryDecodeSpectatorOrbitHalf(span, out var orbit)) return;
@@ -3593,13 +3705,13 @@ namespace RustToDust.Net
 
         private void SendSchemaMessage(ISchemaWireMessage msg)
         {
+            if (_schemaStream is null || _schemaStream.IsClosed) return;
             byte[] payload = SnapshotCodec.SerializeSchemaMessage(msg);
-            byte[] wire = SnapshotCodec.WrapSchema(payload, _matchGeneration, _outSchemaSeq++);
             try
             {
-                _conn.SendSchema(wire);
+                _schemaStream.SendFramed(payload);
             }
-            catch (SocketException)
+            catch
             {
             }
         }
@@ -3966,10 +4078,15 @@ namespace RustToDust.Net
             if (_disposed) return;
             DisconnectGracefully("Disposed");
             _disposed = true;
+            _cts.Cancel();
+            try { _schemaStream?.Dispose(); } catch { }
+            try { _conn?.Dispose(); } catch { }
+            try { _endpoint.Dispose(); } catch { }
+            try { _runtime.Dispose(); } catch { }
+            try { _identity.Dispose(); } catch { }
+            _cts.Dispose();
             _predTileSync.Dispose();
             _predWorld?.Dispose();
-            _conn.Dispose();
-            _socket.Dispose();
         }
     }
 }

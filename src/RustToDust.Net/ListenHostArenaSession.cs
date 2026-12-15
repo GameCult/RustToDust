@@ -22,7 +22,9 @@ namespace RustToDust.Net
             byte squadSize = 1,
             bool allowAllCosmetics = true,
             IReadOnlyDictionary<string, byte[]>? trustedIssuerPublicKeys = null,
-            CosmeticLoadout? hostCosmetics = null)
+            CosmeticLoadout? hostCosmetics = null,
+            byte[]? rpkSeed = null,
+            int? pingPort = null)
         {
             _host = new ServerMatchHost(
                 bindAddress,
@@ -39,7 +41,9 @@ namespace RustToDust.Net
                 squadSize: squadSize,
                 allowAllCosmetics: allowAllCosmetics,
                 trustedIssuerPublicKeys: trustedIssuerPublicKeys,
-                hostCosmetics: hostCosmetics);
+                hostCosmetics: hostCosmetics,
+                rpkSeed: rpkSeed,
+                pingPort: pingPort);
         }
 
         public ServerMatchHost Host => _host;
