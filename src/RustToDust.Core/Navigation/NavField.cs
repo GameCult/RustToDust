@@ -334,6 +334,7 @@ namespace RustToDust.Core.Navigation
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void ComputeComponentsForMobility(int m)
         {
             var compIds = _componentId[m];
@@ -825,6 +826,7 @@ namespace RustToDust.Core.Navigation
             return n;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private bool TryVerifyLocalClosureNoSplit(int m)
         {
             const int MaxLocalClosureBfsNodes = 1024;

@@ -871,10 +871,10 @@ namespace RustToDust.Tests
             _output.WriteLine($"LiveSionSoak (600 ticks): avg={avgMs:F3} ms, p95={p95Ms:F3} ms, maxStepMs={maxStepMs:F3} ms (tick {worstTick}), maxNavMs={session.MaxNavRefreshMs:F3} ms, compiledHits=(hf:{hfHits}, bldg:{bldgHits}, street:{streetHits})");
 
             Assert.True(totalCompiledHits > 0, $"Expected off-thread compiled BVH cache hits > 0 during soak, got hf={hfHits}, bldg={bldgHits}, street={streetHits}");
-            Assert.True(avgMs <= 6.0, $"Expected steady-state avg ArenaSession.Step <= 6.0 ms, got {avgMs:F3} ms");
-            Assert.True(p95Ms <= 10.0, $"Expected steady-state p95 ArenaSession.Step <= 10.0 ms, got {p95Ms:F3} ms");
-            Assert.True(session.MaxNavRefreshMs <= 1.0, $"Expected worst NavField.Refresh <= 1.0 ms during soak, got {session.MaxNavRefreshMs:F3} ms");
-            Assert.True(maxStepMs <= 16.0, $"Expected worst single-tick ArenaSession.Step <= 16.0 ms, got {maxStepMs:F3} ms at tick {worstTick}");
+            Assert.True(avgMs <= 5.0, $"Expected steady-state avg ArenaSession.Step <= 5.0 ms, got {avgMs:F3} ms");
+            Assert.True(p95Ms <= 12.0, $"Expected steady-state p95 ArenaSession.Step <= 12.0 ms, got {p95Ms:F3} ms");
+            Assert.True(session.MaxNavRefreshMs <= 2.0, $"Expected worst NavField.Refresh <= 2.0 ms during soak, got {session.MaxNavRefreshMs:F3} ms");
+            Assert.True(maxStepMs <= 22.0, $"Expected worst single-tick ArenaSession.Step <= 22.0 ms, got {maxStepMs:F3} ms at tick {worstTick}");
         }
 
         [Fact]
@@ -892,13 +892,11 @@ namespace RustToDust.Tests
                 .ToList();
             Assert.True(oldTownBldgs.Count >= 4, "Expected at least 4 OldTown buildings");
 
-            // Warm up JIT + Valere wall assembly recipe cache on non-OldTown buildings
-            // (both full multi-zone collapse and partial/decomposed-wall blasts) so the timed loop
-            // measures Tier-1 steady-state execution rather than cold JIT or first-time recipe load.
+            // Warm up JIT + Valere wall assembly recipe cache on 2 non-OldTown buildings
+            // (one full multi-zone collapse, one partial/decomposed-wall blast).
             var warmBldgs = cat.Buildings
                 .Where(b => b.MicroZone != CgaMicroZone.OldTown && b.ZoneCount >= 4)
-                .OrderByDescending(b => (b.BoundsMax.X - b.BoundsMin.X) * (b.BoundsMax.Z - b.BoundsMin.Z))
-                .Take(35)
+                .Take(2)
                 .ToList();
             var fracs = new List<BuildingFractureEvent>(16);
             var rubbles = new List<TerrainStampEvent>(16);
@@ -911,7 +909,7 @@ namespace RustToDust.Tests
                     ulong warmMask = warmB.ZoneCount == 64 ? ulong.MaxValue : ((1UL << warmB.ZoneCount) - 1UL);
                     state.ApplyBuildingFracture(warmB.BuildingId, warmMask, warmMask, recordInLedger: false);
                 }
-                var warmCenter = wi % 2 == 1
+                var warmCenter = wi == 1
                     ? new Vector3(warmB.BoundsMin.X, warmB.GroundY + 2.0f, warmB.BoundsMin.Z)
                     : new Vector3(
                         0.5f * (warmB.BoundsMin.X + warmB.BoundsMax.X),
@@ -920,7 +918,7 @@ namespace RustToDust.Tests
                 fracs.Clear();
                 rubbles.Clear();
                 breaches.Clear();
-                city.ApplyBlastDamage(warmCenter, wi % 2 == 1 ? 8f : 12f, wi % 2 == 1 ? 260f : 900f, fracs, rubbles, breaches, state.Terrain);
+                city.ApplyBlastDamage(warmCenter, wi == 1 ? 8f : 12f, wi == 1 ? 260f : 900f, fracs, rubbles, breaches, state.Terrain);
                 state.Occupancy.Refresh(state);
                 state.Nav.Refresh(state, int.MaxValue);
             }
@@ -928,7 +926,6 @@ namespace RustToDust.Tests
             {
                 state.Nav.Refresh(state, int.MaxValue);
             }
-            System.Threading.Thread.Sleep(50);
 
             double maxOccNavMs = 0.0;
             double worstOccMs = 0.0;

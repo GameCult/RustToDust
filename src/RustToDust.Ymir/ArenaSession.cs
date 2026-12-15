@@ -1354,6 +1354,7 @@ namespace RustToDust.Ymir
         {
             if (state.MapKind == ArenaMapKind.Sion && state.SionMap is { } sion)
             {
+                SionCityCatalog.PrewarmSionSimulationJit();
                 if (state.SionCity is not null)
                 {
                     _ = WallAssemblyRecipe.LoadValereOrThrow();

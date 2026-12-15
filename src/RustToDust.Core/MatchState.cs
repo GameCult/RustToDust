@@ -700,6 +700,7 @@ namespace RustToDust.Core
             List<GearDropTarget> lootTargets;
             if (mapKind == ArenaMapKind.Sion)
             {
+                SionCityCatalog.PrewarmSionSimulationJit();
                 SionMap = sionMapOverride ?? SionMapLoader.Load();
                 if (SionMap.Trees.Count > 0)
                 {

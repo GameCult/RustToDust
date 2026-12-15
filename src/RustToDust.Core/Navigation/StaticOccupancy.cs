@@ -261,6 +261,7 @@ namespace RustToDust.Core.Navigation
             return GetInteriorCell(gx, gz);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public bool Refresh(MatchState state)
         {
             ArgumentNullException.ThrowIfNull(state);
@@ -874,6 +875,7 @@ namespace RustToDust.Core.Navigation
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void ComputeBlock4TerrainMinMax(
             TerrainField terrain,
             float[] terrainCache,
@@ -1058,7 +1060,7 @@ namespace RustToDust.Core.Navigation
                         return false;
                     }
                     float dot = dpx * Abx + r2;
-                    if (dot >= 0f && dot <= Pad1 && crossSq <= T1 * 0.999f)
+                    if (Pad1 > 0f && dot >= 0f && dot <= Pad1 && crossSq <= T1 * 0.999f)
                     {
                         return true;
                     }
@@ -1616,6 +1618,7 @@ namespace RustToDust.Core.Navigation
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void RasteriseStreetGroundBandTrianglesTiled(
             List<Vector3> verts,
             List<int> indices,

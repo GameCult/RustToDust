@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Numerics;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -2886,6 +2888,53 @@ namespace RustToDust.Core
                 clipAllAboveIntY);
         }
 
+        private static int _sionSimulationJitPrewarmed;
+
+        public static void PrewarmSionSimulationJit()
+        {
+            if (Interlocked.Exchange(ref _sionSimulationJitPrewarmed, 1) != 0)
+            {
+                return;
+            }
+
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(BuildDecomposedZoneCollisionMesh), BindingFlags.Static);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(AppendBuildingCollisionAndInteriorMeshesCore), BindingFlags.Instance);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(BuildDecomposedFloorSlabCollisionMesh), BindingFlags.Static);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(EmitCollisionBox), BindingFlags.Static);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(EmitCollisionPrismCcw), BindingFlags.Static);
+            PreparePrivateMethod(typeof(SionCityCatalog), nameof(EmitCollisionQuadCcw), BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "Refresh", BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "RasteriseSionDirtyRect", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "ComputeBlock4TerrainMinMax", BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "RasteriseGroundBandTrianglesTiled", BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "RasteriseBuildingInteriorTrianglesTiled", BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "RasteriseStreetGroundBandTrianglesTiled", BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "RunBuildingEnclosedCavityFloodFillTiled", BindingFlags.Static);
+            PreparePrivateMethod(typeof(TerrainField), "SampleBaseHeight", BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(TerrainField), "SampleHeightWithOptionalExtraRamp", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(TerrainField), "EvaluateBrushHeightFast", BindingFlags.Static);
+            PreparePrivateMethod(typeof(Navigation.NavField), "Refresh", BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(Navigation.NavField), "ResampleDirtyAndTileColChanges", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.NavField), "TryPropagateOpenedComponentsForMobility", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.NavField), "TryVerifyLocalClosureNoSplit", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.NavField), "RecomputeCellEdges", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.NavField), "SampleCellOpenAndHeight", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.NavField), "ComputeComponentsForMobility", BindingFlags.Instance);
+
+            static void PreparePrivateMethod(Type type, string name, BindingFlags kind)
+            {
+                var flags = (kind & BindingFlags.Public) != 0
+                    ? kind
+                    : BindingFlags.NonPublic | kind;
+                var mi = type.GetMethod(name, flags);
+                if (mi is not null)
+                {
+                    RuntimeHelpers.PrepareMethod(mi.MethodHandle);
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void AppendBuildingCollisionAndInteriorMeshesCore(
             RcgaTileGeometry tile,
             in RcgaBuildingHeader bh,
@@ -3151,6 +3200,7 @@ namespace RustToDust.Core
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void BuildDecomposedFloorSlabCollisionMesh(
             SionCityCatalog catalog,
             ushort buildingId,
@@ -3183,6 +3233,7 @@ namespace RustToDust.Core
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void BuildDecomposedZoneCollisionMesh(
             SionCityCatalog catalog,
             RcgaTileGeometry tile,
@@ -3445,6 +3496,7 @@ namespace RustToDust.Core
             out Vector2 ptB_UD) =>
             ConstructiveGeometryKernel.TryGetBreachedMiterCapSpan(in seg, isMaxEnd, cu, cw, out ptA_UD, out ptB_UD);
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void EmitCollisionPrismCcw(
             in WallBaySegment seg,
             ReadOnlySpan<Vector2> polyUD,
@@ -3495,6 +3547,7 @@ namespace RustToDust.Core
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void EmitCollisionQuadCcw(
             in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d,
             List<Vector3> outVerts,
@@ -3509,6 +3562,7 @@ namespace RustToDust.Core
             outIndices.Add(bv); outIndices.Add(bv + 2); outIndices.Add(bv + 3);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void EmitCollisionBox(
             in WallBaySegment seg,
             float u0, float u1,
