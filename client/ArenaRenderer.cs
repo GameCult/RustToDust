@@ -2469,10 +2469,12 @@ public partial class ArenaRenderer : Node3D
             var pod = pods[i];
             if (pod.Phase == OrbitalPodPhase.Popped)
             {
+                _particles.RetirePodReentryRibbon(pod.PodId);
                 continue;
             }
             if (!session.TryGetInterpolatedPodPose(pod.PodId, alpha, out var sysPos, out _, out var sysVel))
             {
+                _particles.RetirePodReentryRibbon(pod.PodId);
                 continue;
             }
             bool isContender = pod.PodKind == OrbitalPodKind.Contender;
@@ -2480,6 +2482,7 @@ public partial class ArenaRenderer : Node3D
             Vector3 podPos = new(sysPos.X, sysPos.Y, sysPos.Z);
             if (pod.Phase == OrbitalPodPhase.RetroBurn)
             {
+                _particles.RetirePodReentryRibbon(pod.PodId);
                 float nextBurn = _podRetroNextTime.GetValueOrDefault(pod.PodId);
                 if (_vfxClock >= nextBurn)
                 {
@@ -2494,15 +2497,20 @@ public partial class ArenaRenderer : Node3D
                         hasCam);
                 }
             }
-            else if (pod.HeatGlow > 0.12f)
+            else if (pod.HeatGlow > 0.08f)
             {
                 float nextStreak = _podStreakNextTime.GetValueOrDefault(pod.PodId);
-                if (_vfxClock >= nextStreak)
+                bool emitSparks = _vfxClock >= nextStreak;
+                if (emitSparks)
                 {
                     _podStreakNextTime[pod.PodId] = _vfxClock + 0.085f;
-                    Vector3 podVel = new(sysVel.X, sysVel.Y, sysVel.Z);
-                    _particles.EmitPodReentryStreak(podPos, podVel, pod.HeatGlow, isContender, camPos, hasCam);
                 }
+                Vector3 podVel = new(sysVel.X, sysVel.Y, sysVel.Z);
+                _particles.EmitPodReentryRibbon(pod.PodId, podPos, podVel, pod.HeatGlow, isContender, camPos, hasCam, emitSparks);
+            }
+            else
+            {
+                _particles.RetirePodReentryRibbon(pod.PodId);
             }
         }
 

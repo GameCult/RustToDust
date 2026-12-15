@@ -584,7 +584,7 @@ void main() {
 
     for (uint k = 0u; k < sTileCount; k++) {
         VolumetricEmitter em = sEmitters[k];
-        float rBound = max(em.posRadius.w, em.params.y) * 1.56;
+        float rBound = max(em.posRadius.w, em.params.y) * 1.22;
         float t0, t1;
         if (intersectCapsule(ro, rd, em.posRadius.xyz, em.endRadiusTemp.xyz, rBound, t0, t1)) {
             t0 = max(2.0, t0);
@@ -725,11 +725,21 @@ void main() {
                 float coneWidth = max(tEval * pixelAngle, dsCell * 0.16);
 
                 float rhoSum = 0.0;
+                float maxSingleRho = 0.0;
                 vec3 albedoSum = vec3(0.0);
                 vec3 radialSum = vec3(0.0);
                 float tempSum = 0.0;
                 float noiseSum = 0.0;
                 float plasmaSum = 0.0;
+
+                uint rIds[4] = uint[4](0u, 0u, 0u, 0u);
+                float rMaxRho[4] = float[4](0.0, 0.0, 0.0, 0.0);
+                vec3 rAlb[4];
+                vec3 rRad[4];
+                float rTemp[4];
+                float rNoise[4];
+                float rPlasma[4];
+                uint rCount = 0u;
 
                 uint am = activeMask;
                 while (am != 0u) {
@@ -742,6 +752,7 @@ void main() {
                     uint emType = flags & 0xFu;
                     float ageNorm = float((flags >> 4u) & 0xFFu) / 255.0;
                     float seed = float((flags >> 12u) & 0xFFu) * 0.371;
+                    uint ribbonId = (flags >> 20u) & 0x3Fu;
 
                     float rA = em.posRadius.w;
                     float rB = em.params.y;
@@ -752,11 +763,11 @@ void main() {
                     vec3 ab = B - A;
                     float ab2 = dot(ab, ab);
 
-                    // Conservative squared-distance guard BEFORE sampling 3D flow texture or Tri3D curl (matches 1.56 * rad rBound)
+                    // Conservative squared-distance guard BEFORE sampling 3D flow texture or Tri3D curl
                     float preSegT = ab2 > 1e-5 ? clamp(dot(worldPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
                     float preRad = mix(rA, rB, preSegT);
                     vec3 preDelta = worldPos - (A + ab * preSegT);
-                    float rGuard = 1.15 * preRad + 0.38 * radAvg;
+                    float rGuard = 1.02 * preRad + 0.18 * radAvg;
                     float preLen2 = dot(preDelta, preDelta);
                     if (preLen2 > rGuard * rGuard) {
                         continue;
@@ -781,67 +792,129 @@ void main() {
                     float advSegT = ab2 > 1e-5 ? clamp(dot((worldPos - flowOffset) - A, ab) / ab2, 0.0, 1.0) : 0.0;
                     flowOffset += vec3(flowSample.r, 0.0, flowSample.b) * (0.32 * advSegT * (0.35 + ageNorm));
                     float fOffLen = length(flowOffset);
-                    if (fOffLen > 0.62 * radAvg) {
-                        flowOffset *= (0.62 * radAvg) / fOffLen;
+                    if (fOffLen > 0.45 * radAvg) {
+                        flowOffset *= (0.45 * radAvg) / fOffLen;
                     }
                     vec3 advectedPos = worldPos - flowOffset;
 
                     vec3 mixwellDelta = tileVortexCount > 0u ? evalMixwellVortices(advectedPos, tileVortexCount) : vec3(0.0);
-                    float curlScale = mix(0.26, 0.48, clamp(ageNorm * 1.1 + advSegT * 0.45, 0.0, 1.0)) * radAvg;
+                    float curlScale = mix(0.18, 0.34, clamp(ageNorm * 1.1 + advSegT * 0.45, 0.0, 1.0)) * radAvg;
                     vec3 evalPos = advectedPos + mixwellDelta + stepCurl * curlScale;
 
                     float segT = ab2 > 1e-5 ? clamp(dot(evalPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
                     vec3 closest = A + ab * segT;
-                    float taper = (ab2 > 0.15 && rB < rA * 0.98) ? mix(1.0, 0.90, segT) : 1.0;
-                    float rad = mix(rA, rB, segT) * taper;
+                    float rad = mix(rA, rB, segT);
                     vec3 radialVec = evalPos - closest;
                     float distNorm = length(radialVec) / max(0.15, rad);
 
-                    if (distNorm < 1.50) {
-                        // True Aetheria gradient-offset pattern (Volumetric.cginc:210-215):
-                        // triNoise3dLod ONLY offsets the smooth radial SDF gradient by a small centered displacement << 1.0
-                        float invNoiseScale = 0.44 / max(1.15, rad * 0.90);
+                    // Treat emitter radius strictly as a conservative bounding volume (falloff hits 0 inside r < 1.0)
+                    if (distNorm < 0.94) {
+                        float env = 1.0 - smoothstep(0.02, 0.93, distNorm);
+                        env = env * (1.15 - 0.15 * env);
+
+                        // Continuous fixed world-space frequency for pinned ribbons prevents stretch/seams across joints;
+                        // smaller discrete puffs use higher relative frequency so spherical radii break up into organic wisps.
+                        float invNoiseScale = (ribbonId != 0u)
+                            ? 0.40
+                            : clamp(0.48 / max(1.0, rad * 0.78), 0.12, 0.52);
                         vec3 nCoord = evalPos * invNoiseScale + vec3(seed);
                         float n1 = triNoise3dLod(nCoord, elapsed * 0.32, invNoiseScale, coneWidth);
-                        float s2 = invNoiseScale * 3.6;
+                        float s2 = invNoiseScale * 3.4;
                         float wFN2 = coneWidth * (s2 * 1.4);
                         float gN2 = exp(-4.934802 * wFN2 * wFN2);
-                        float n2 = (gN2 < 0.04) ? 0.1984 : triNoise3dLod(nCoord * 3.6, elapsed * 0.52, s2, coneWidth);
-                        float dispAmp = 0.45 + 0.72 * clamp(distNorm, 0.0, 1.0);
-                        float disp = ((n1 - 0.48 * n2) - 0.14) * 1.18 * dispAmp;
-                        float warpedDist = clamp(distNorm - disp, 0.0, 1.2);
+                        float n2 = (gN2 < 0.04) ? 0.1984 : triNoise3dLod(nCoord * 3.4, elapsed * 0.50, s2, coneWidth);
 
-                        if (warpedDist < 1.0) {
-                            float guardFade = 1.0 - smoothstep(0.84 * rGuard, 0.995 * rGuard, sqrt(preLen2));
-                            float distFade = 1.0 - smoothstep(1.16, 1.48, distNorm);
-                            float softness = clamp(em.tintSoftness.a, 0.18, 0.75);
-                            float falloffEdge = mix(0.04, 0.14, softness);
-                            float profile = (1.0 - smoothstep(falloffEdge, 1.0, warpedDist)) * guardFade * distFade;
-                            float rho_k = profile * em.params.x * nearFade;
+                        // Strictly INWARD 3D turbulent curl erosion (never pushes density out to a bounding capsule wall)
+                        float turbRaw = clamp((n1 + 0.36 * n2 - 0.07) * 1.75, 0.0, 1.0);
+                        float softness = clamp(em.tintSoftness.a, 0.18, 0.75);
+                        float edgeErodeAmp = (ribbonId != 0u)
+                            ? mix(0.30, 0.58, softness) * (1.0 - 0.65 * env)
+                            : mix(0.38, 0.72, softness) * (1.0 - 0.62 * env);
+                        float eroded = clamp((env - turbRaw * edgeErodeAmp) / max(0.34, 1.0 - edgeErodeAmp * 0.65), 0.0, 1.0);
+
+                        if (eroded > 1e-4) {
+                            float guardFade = 1.0 - smoothstep(0.80 * rGuard, 0.98 * rGuard, sqrt(preLen2));
+                            float profile = eroded * guardFade;
+
+                            vec2 endDensTemp = (ribbonId != 0u)
+                                ? unpackHalf2x16(floatBitsToUint(em.params.z))
+                                : vec2(em.params.x, em.endRadiusTemp.w);
+                            float emDens = mix(em.params.x, endDensTemp.x, segT);
+                            float emTemp = mix(em.endRadiusTemp.w, endDensTemp.y, segT);
+
+                            float rho_k = profile * emDens * nearFade;
 
                             // Shock-front cavity carving + adiabatic compression rim
                             rho_k *= clamp(1.0 - shock * 0.42, 0.32, 1.0) * (1.0 + 0.45 * smoothstep(0.2, 0.9, shock));
 
                             if (rho_k > 1e-4) {
-                                rhoSum += rho_k;
-                                albedoSum += em.tintSoftness.rgb * rho_k;
-                                radialSum += safeNorm(radialVec + vec3(0.0, 0.28 * rad, 0.0)) * rho_k;
+                                vec3 radN = safeNorm(radialVec + vec3(0.0, 0.28 * rad, 0.0));
+                                float coreRadial = pow(clamp(eroded, 0.0, 1.0), 1.35) * clamp(1.0 - distNorm, 0.0, 1.0);
+                                float localTemp = max(emTemp * coreRadial, shock * 0.22);
+                                float localNoise = clamp((n1 - 0.45 * n2) * 2.5 + 0.25, 0.0, 1.0);
+                                float localPlasma = (emType == 3u || emType == 4u) ? 1.0 : 0.0;
 
-                                // Tight radial temperature falloff: outer shell cools to un-emissive rolling soot
-                                float coreRadial = pow(clamp(1.0 - warpedDist, 0.0, 1.0), 1.90);
-                                float localTemp = max(em.endRadiusTemp.w * coreRadial, shock * 0.22);
-                                tempSum += localTemp * rho_k;
-                                noiseSum += clamp((n1 - 0.45 * n2) * 2.5 + 0.25, 0.0, 1.0) * rho_k;
-                                if (emType == 3u || emType == 4u) {
-                                    plasmaSum += rho_k;
+                                bool mergedIntoRibbon = false;
+                                if (ribbonId != 0u) {
+                                    for (uint rb = 0u; rb < rCount; rb++) {
+                                        if (rIds[rb] == ribbonId) {
+                                            // Same-ribbon smooth-max: zero 2x joint bulge where seg[i].End == seg[i+1].Start
+                                            float prevR = rMaxRho[rb];
+                                            float kSm = 0.05;
+                                            float hSm = max(kSm - abs(prevR - rho_k), 0.0) / kSm;
+                                            float wNew = rho_k / max(prevR + rho_k, 1e-5);
+                                            rMaxRho[rb] = max(prevR, rho_k) + 0.25 * hSm * hSm * kSm;
+                                            rAlb[rb] = mix(rAlb[rb], em.tintSoftness.rgb, wNew);
+                                            rRad[rb] = mix(rRad[rb], radN, wNew);
+                                            rTemp[rb] = mix(rTemp[rb], localTemp, wNew);
+                                            rNoise[rb] = mix(rNoise[rb], localNoise, wNew);
+                                            rPlasma[rb] = mix(rPlasma[rb], localPlasma, wNew);
+                                            mergedIntoRibbon = true;
+                                            break;
+                                        }
+                                    }
+                                    if (!mergedIntoRibbon && rCount < 4u) {
+                                        rIds[rCount] = ribbonId;
+                                        rMaxRho[rCount] = rho_k;
+                                        rAlb[rCount] = em.tintSoftness.rgb;
+                                        rRad[rCount] = radN;
+                                        rTemp[rCount] = localTemp;
+                                        rNoise[rCount] = localNoise;
+                                        rPlasma[rCount] = localPlasma;
+                                        rCount++;
+                                        mergedIntoRibbon = true;
+                                    }
+                                }
+
+                                if (!mergedIntoRibbon) {
+                                    rhoSum += rho_k;
+                                    maxSingleRho = max(maxSingleRho, rho_k);
+                                    albedoSum += em.tintSoftness.rgb * rho_k;
+                                    radialSum += radN * rho_k;
+                                    tempSum += localTemp * rho_k;
+                                    noiseSum += localNoise * rho_k;
+                                    plasmaSum += localPlasma * rho_k;
                                 }
                             }
                         }
                     }
                 }
 
+                for (uint rb = 0u; rb < rCount; rb++) {
+                    float rr = rMaxRho[rb];
+                    rhoSum += rr;
+                    maxSingleRho = max(maxSingleRho, rr);
+                    albedoSum += rAlb[rb] * rr;
+                    radialSum += rRad[rb] * rr;
+                    tempSum += rTemp[rb] * rr;
+                    noiseSum += rNoise[rb] * rr;
+                    plasmaSum += rPlasma[rb] * rr;
+                }
+
                 if (rhoSum > 0.002) {
-                    float rawDens = rhoSum;
+                    // Smooth-union overlapping distinct puffs/ribbons before scattering & extinction
+                    float overlapExcess = max(0.0, rhoSum - maxSingleRho);
+                    float rawDens = maxSingleRho + overlapExcess / (1.0 + 0.35 * overlapExcess);
                     float coreTemp = tempSum / rhoSum;
                     float stepNoise = noiseSum / rhoSum;
                     vec3 albedo = albedoSum / rhoSum;

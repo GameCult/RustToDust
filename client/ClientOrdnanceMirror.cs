@@ -132,6 +132,7 @@ public sealed class ClientOrdnanceMirror
                     if (ev.ParentOrdnanceId != 0 && _slotById.TryGetValue(ev.ParentOrdnanceId, out int parentIdx) && _slots[parentIdx].Active)
                     {
                         wasSabot = _slots[parentIdx].VisualShape == OrdnanceVisualShape.SabotCarrier;
+                        volumetrics.RetireOrdnanceRibbon(ev.ParentOrdnanceId);
                         RemoveAtSlot(parentIdx);
                     }
                     UpsertSlot(ev, pos, vel, col, def, shape);
@@ -178,6 +179,7 @@ public sealed class ClientOrdnanceMirror
                 }
 
                 case OrdnanceEventKind.Split:
+                    volumetrics.RetireOrdnanceRibbon(ev.OrdnanceId);
                     RemoveById(ev.OrdnanceId);
                     particles.EmitOrdnanceBurst(pos, col, sparkCount: 6, radiusScale: 1.05f, camPos, hasCam);
                     emitTransient(new TransientVfxSpec(
@@ -194,6 +196,7 @@ public sealed class ClientOrdnanceMirror
 
                 case OrdnanceEventKind.Detonated:
                 {
+                    volumetrics.RetireOrdnanceRibbon(ev.OrdnanceId);
                     RemoveById(ev.OrdnanceId);
                     float splashR = def is not null && def.SplashRadius > 0.5f ? def.SplashRadius : 4.2f;
                     particles.EmitOrdnanceBurst(pos, col, sparkCount: 6, radiusScale: Math.Clamp(splashR / 4.5f, 0.7f, 1.6f), camPos, hasCam);
@@ -215,11 +218,13 @@ public sealed class ClientOrdnanceMirror
                 }
 
                 case OrdnanceEventKind.Intercepted:
+                    volumetrics.RetireOrdnanceRibbon(ev.OrdnanceId);
                     RemoveById(ev.OrdnanceId);
                     particles.EmitOrdnanceBurst(pos, new Color(1.0f, 0.75f, 0.28f), sparkCount: 5, radiusScale: 0.7f, camPos, hasCam);
                     break;
 
                 case OrdnanceEventKind.Expired:
+                    volumetrics.RetireOrdnanceRibbon(ev.OrdnanceId);
                     RemoveById(ev.OrdnanceId);
                     break;
             }
@@ -269,6 +274,7 @@ public sealed class ClientOrdnanceMirror
                 s.StageAge += stepDt;
                 if (s.Age > maxLife + 2.5f)
                 {
+                    volumetrics.RetireOrdnanceRibbon(s.OrdnanceId);
                     RemoveAtSlot(i);
                     continue;
                 }
@@ -283,8 +289,9 @@ public sealed class ClientOrdnanceMirror
                 s.TailPos = s.TailPos.Lerp(s.Pos, tailLerp);
             }
 
-            if (hasCam && s.Pos.DistanceSquaredTo(camPos) > 340f * 340f)
+            if (hasCam && s.Pos.DistanceSquaredTo(camPos) > 480f * 480f)
             {
+                volumetrics.RetireOrdnanceRibbon(s.OrdnanceId);
                 continue;
             }
 
@@ -357,15 +364,7 @@ public sealed class ClientOrdnanceMirror
 
                 if (stepDt > 0f)
                 {
-                    s.TrailTimer += stepDt;
-                    if (s.TrailTimer >= 0.075f)
-                    {
-                        s.TrailTimer = 0f;
-                        if (!hasCam || s.Pos.DistanceSquaredTo(camPos) <= 240f * 240f)
-                        {
-                            volumetrics.EmitOrdnanceTrailCapsule(s.TailPos, s.Pos, s.Vel, s.Color, isRocket: def?.Motion != OrdnanceMotion.LoiterOrbit);
-                        }
-                    }
+                    volumetrics.UpdateOrdnanceRibbon(s.OrdnanceId, s.Pos, s.Vel, s.Color, isRocket: def?.Motion != OrdnanceMotion.LoiterOrbit);
                 }
                 continue;
             }
@@ -410,15 +409,7 @@ public sealed class ClientOrdnanceMirror
 
                 if (stepDt > 0f)
                 {
-                    s.TrailTimer += stepDt;
-                    if (s.TrailTimer >= (isRocket ? 0.055f : 0.075f))
-                    {
-                        s.TrailTimer = 0f;
-                        if (!hasCam || s.Pos.DistanceSquaredTo(camPos) <= 240f * 240f)
-                        {
-                            volumetrics.EmitOrdnanceTrailCapsule(s.TailPos, s.Pos - dir * 0.18f, s.Vel, s.Color, isRocket);
-                        }
-                    }
+                    volumetrics.UpdateOrdnanceRibbon(s.OrdnanceId, s.Pos - dir * 0.18f, s.Vel, s.Color, isRocket);
                 }
             }
         }

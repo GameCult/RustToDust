@@ -138,7 +138,9 @@ void main() {
     bool tileAccepted = false;
     if (tid < emitterCount) {
         VolumetricEmitter em = u_emitters.emitters[tid];
-        if (em.params.x > 1e-4) {
+        uint ribbonId = (floatBitsToUint(em.params.w) >> 20u) & 0x3Fu;
+        float maxDens = ribbonId != 0u ? max(em.params.x, unpackHalf2x16(floatBitsToUint(em.params.z)).x) : em.params.x;
+        if (maxDens > 1e-4) {
             float rMax = max(0.25, max(em.posRadius.w, em.params.y));
             vec3 lpA = (u_frame.lightViewProj * vec4(em.posRadius.xyz, 1.0)).xyz;
             vec3 lpB = (u_frame.lightViewProj * vec4(em.endRadiusTemp.xyz, 1.0)).xyz;
@@ -237,7 +239,11 @@ void main() {
             continue;
         }
 
-        float tau = (2.0 / 3.0) * em.params.x * chordLen * extScale * (1.0 - rNorm2);
+        uint ribbonId = (floatBitsToUint(em.params.w) >> 20u) & 0x3Fu;
+        float emDens = ribbonId != 0u
+            ? mix(em.params.x, unpackHalf2x16(floatBitsToUint(em.params.z)).x, segT)
+            : em.params.x;
+        float tau = (2.0 / 3.0) * emDens * chordLen * extScale * (1.0 - rNorm2);
         if (tau <= 1e-5) {
             continue;
         }
