@@ -40,6 +40,9 @@ namespace RustToDust.ArenaBots.Common
         private bool _unstuckScramble;
         private bool _unstuckSustainedClimb;
         private float _scrambleElapsedSec;
+        private float _kTurnCooldown;
+        private bool _proactiveKTurnActive;
+        private bool _recoveryStartedAngled;
 
         private int? _chasedDropId;
         private float _dropChaseTimer;
@@ -77,6 +80,9 @@ namespace RustToDust.ArenaBots.Common
             _unstuckScramble = false;
             _unstuckSustainedClimb = false;
             _scrambleElapsedSec = 0f;
+            _kTurnCooldown = 0f;
+            _proactiveKTurnActive = false;
+            _recoveryStartedAngled = false;
 
             _chasedDropId = null;
             _dropChaseTimer = 0f;
@@ -118,11 +124,17 @@ namespace RustToDust.ArenaBots.Common
                 _unstuckSustainedClimb = false;
                 _scrambleElapsedSec = 0f;
                 _unstuckTimer = 0f;
+                _kTurnCooldown = 0f;
+                _proactiveKTurnActive = false;
+                _recoveryStartedAngled = false;
             }
             else if (!string.Equals(_lastChassisId, obs.Self.Chassis.Id, StringComparison.Ordinal))
             {
                 _lastChassisId = obs.Self.Chassis.Id;
                 _scavengeCooldown = 2.6f;
+                _kTurnCooldown = 0f;
+                _proactiveKTurnActive = false;
+                _recoveryStartedAngled = false;
             }
 
             _lastPos = obs.Self.Position;
@@ -131,6 +143,7 @@ namespace RustToDust.ArenaBots.Common
             if (!obs.Self.InDropPod)
             {
                 _scavengeCooldown = MathF.Max(0f, _scavengeCooldown - dt);
+                _kTurnCooldown = MathF.Max(0f, _kTurnCooldown - dt);
                 if (_ignoredDropTimer > 0f)
                 {
                     _ignoredDropTimer = MathF.Max(0f, _ignoredDropTimer - dt);
@@ -235,17 +248,45 @@ namespace RustToDust.ArenaBots.Common
             }
 
             float yawError = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
+            float absYawError = MathF.Abs(yawError);
             float steer = -Math.Clamp(yawError * 1.95f, -1f, 1f);
             float throttle = obs.Self.Speed < 3.0f
-                ? (MathF.Abs(yawError) > 0.85f ? 0.35f : 1.0f)
-                : (MathF.Abs(yawError) > 0.85f ? 0.30f : 0.92f);
+                ? (absYawError > 0.85f ? 0.35f : 1.0f)
+                : (absYawError > 0.85f ? 0.30f : 0.92f);
 
             if ((slowApproach || chasedDropId.HasValue || !hasCombatTarget) && goalDistSq < 20f * 20f)
             {
                 float goalDist = MathF.Sqrt(goalDistSq);
-                throttle = MathF.Abs(yawError) > 0.65f
+                throttle = absYawError > 0.65f
                     ? 0.24f
                     : MathF.Min(throttle, Math.Clamp(goalDist * 0.05f, 0.30f, 0.80f));
+            }
+
+            if (obs.Self.Chassis.Mobility == MobilityKind.Wheeled && absYawError > 0.65f && obs.Self.Speed > 5.0f)
+            {
+                if (obs.Self.Speed > 9.5f && absYawError > 0.90f)
+                {
+                    throttle = 0f;
+                }
+                else
+                {
+                    float cornerScale = Math.Clamp(1f - (absYawError - 0.65f) / 0.70f, 0f, 1f);
+                    throttle = MathF.Min(throttle, obs.Self.Speed > 8.0f ? 0.12f * cornerScale : 0.18f * cornerScale);
+                }
+            }
+
+            if (obs.Self.Chassis.Mobility == MobilityKind.Wheeled && !IsRecovering && obs.Self.Speed > 7.5f)
+            {
+                float fwdX = MathF.Sin(obs.Self.Yaw);
+                float fwdZ = MathF.Cos(obs.Self.Yaw);
+                float lookPad = MathF.Max(obs.Self.Chassis.HalfWidth * 0.85f, 0.75f);
+                float dNear = obs.Self.Chassis.HalfLength + 3.5f + obs.Self.Speed * 0.30f;
+                float dFar = obs.Self.Chassis.HalfLength + 5.5f + obs.Self.Speed * 0.55f;
+                if (obs.World.IsPointBlocked(selfX + fwdX * dNear, selfZ + fwdZ * dNear, lookPad) ||
+                    obs.World.IsPointBlocked(selfX + fwdX * dFar, selfZ + fwdZ * dFar, lookPad))
+                {
+                    throttle = MathF.Min(throttle, obs.Self.Speed > 11.5f ? 0f : 0.14f);
+                }
             }
 
             if (!obs.Self.Chassis.IsVtol)
@@ -269,6 +310,58 @@ namespace RustToDust.ArenaBots.Common
                 {
                     _madeRouteProgressThisTick = true;
                     _bestRouteCostToGo = routeCost;
+                }
+
+                if (obs.Self.Chassis.Mobility == MobilityKind.Wheeled &&
+                    !IsRecovering &&
+                    _kTurnCooldown <= 0f &&
+                    absYawError > 1.35f &&
+                    obs.Self.Speed < 6.0f &&
+                    goalDistSq > 5f * 5f)
+                {
+                    float fwdX = MathF.Sin(obs.Self.Yaw);
+                    float fwdZ = MathF.Cos(obs.Self.Yaw);
+                    float probePad = MathF.Max(obs.Self.Chassis.HalfWidth * 0.85f, 0.75f);
+                    float rMin = MatchRules.GetWheeledMinTurningRadiusM(obs.Self.Chassis);
+                    float fwdCheckDist = rMin * 0.85f + obs.Self.Chassis.HalfLength;
+                    float fwdMidDist = MathF.Min(fwdCheckDist, obs.Self.Chassis.HalfLength + (fwdCheckDist - obs.Self.Chassis.HalfLength) * 0.5f);
+                    bool forwardStaticBlocked =
+                        obs.World.IsPointBlocked(selfX + fwdX * fwdMidDist, selfZ + fwdZ * fwdMidDist, probePad) ||
+                        obs.World.IsPointBlocked(selfX + fwdX * fwdCheckDist, selfZ + fwdZ * fwdCheckDist, probePad);
+                    float rearDist1 = obs.Self.Chassis.HalfLength + 1.5f;
+                    float rearDist2 = obs.Self.Chassis.HalfLength + 3.2f;
+                    bool rearOpen =
+                        !obs.World.IsPointBlocked(selfX - fwdX * rearDist1, selfZ - fwdZ * rearDist1, probePad) &&
+                        !obs.World.IsPointBlocked(selfX - fwdX * rearDist2, selfZ - fwdZ * rearDist2, probePad) &&
+                        obs.World.SampleTerrainNormal(selfX - fwdX * rearDist2, selfZ - fwdZ * rearDist2).Ny >= 0.65f;
+                    if (forwardStaticBlocked && rearOpen)
+                    {
+                        if (absYawError > 2.45f)
+                        {
+                            // Right vector is (-fwdZ, fwdX); steer=+1 in reverse swings rear toward right.
+                            bool rearRightClear = !obs.World.IsPointBlocked(
+                                selfX - fwdX * rearDist1 - fwdZ * 2.5f,
+                                selfZ - fwdZ * rearDist1 + fwdX * 2.5f,
+                                probePad);
+                            bool rearLeftClear = !obs.World.IsPointBlocked(
+                                selfX - fwdX * rearDist1 + fwdZ * 2.5f,
+                                selfZ - fwdZ * rearDist1 - fwdX * 2.5f,
+                                probePad);
+                            if (rearRightClear != rearLeftClear)
+                            {
+                                _unstuckTurnSign = rearRightClear ? 1f : -1f;
+                            }
+                        }
+                        _proactiveKTurnActive = true;
+                        _recoveryStartedAngled = true;
+                        _unstuckScramble = false;
+                        _unstuckSustainedClimb = false;
+                        _scrambleElapsedSec = 0f;
+                        _unstuckTimer = 1.65f;
+                        _stuckTimer = 0f;
+                        _progressTimer = 0f;
+                        _kTurnCooldown = 2.5f;
+                    }
                 }
 
                 ApplyStuckRecovery(in obs, dt, goalDistSq, desiredYaw, routeCost, chasedDropId, ref throttle, ref steer);
@@ -299,6 +392,16 @@ namespace RustToDust.ArenaBots.Common
             _turnGraceTimer = 0f;
         }
 
+        private static float ComputeWheeledReverseSteer(float yawError, float fallbackSign)
+        {
+            float absErr = MathF.Abs(yawError);
+            if (absErr > 0.35f && absErr <= 2.45f)
+            {
+                return MathF.Sign(yawError);
+            }
+            return fallbackSign;
+        }
+
         private void ApplyStuckRecovery(
             in BotObservation obs,
             float dt,
@@ -311,6 +414,8 @@ namespace RustToDust.ArenaBots.Common
         {
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
+            bool isWheeled = obs.Self.Chassis.Mobility == MobilityKind.Wheeled;
+            float yawError = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
 
             if (_unstuckTimer > 0f)
             {
@@ -321,7 +426,9 @@ namespace RustToDust.ArenaBots.Common
                     if (_unstuckTimer > 1.50f)
                     {
                         throttle = -0.95f;
-                        steer = _unstuckTurnSign * 0.85f;
+                        steer = isWheeled
+                            ? ComputeWheeledReverseSteer(yawError, _unstuckTurnSign) * 0.85f
+                            : _unstuckTurnSign * 0.85f;
                     }
                     else
                     {
@@ -333,7 +440,11 @@ namespace RustToDust.ArenaBots.Common
                                             obs.World.IsPointBlocked(selfX + fwdX * 5.0f, selfZ + fwdZ * 5.0f, pad * 0.5f);
                         float groundHere = obs.World.SampleTerrainHeight(selfX, selfZ);
                         float groundAhead = obs.World.SampleTerrainHeight(selfX + fwdX * 2.2f, selfZ + fwdZ * 2.2f);
-                        bool climbingSlope = !blockedAhead && (obs.Self.Velocity.Y > 0.06f || (groundAhead - groundHere) > 0.22f);
+                        float groundFarAhead = obs.World.SampleTerrainHeight(selfX + fwdX * 4.2f, selfZ + fwdZ * 4.2f);
+                        bool climbingSlope = !blockedAhead &&
+                            (obs.Self.Velocity.Y > 0.06f ||
+                             (MathF.Max(groundAhead, groundFarAhead) - groundHere) > 0.22f ||
+                             _scrambleElapsedSec < 1.35f);
 
                         if (blockedAhead || !climbingSlope || (obs.Self.Speed < 0.4f && _scrambleElapsedSec > 1.45f))
                         {
@@ -341,6 +452,8 @@ namespace RustToDust.ArenaBots.Common
                             _unstuckScramble = false;
                             _unstuckSustainedClimb = false;
                             _scrambleElapsedSec = 0f;
+                            _proactiveKTurnActive = false;
+                            _recoveryStartedAngled = false;
                         }
                         else
                         {
@@ -357,21 +470,49 @@ namespace RustToDust.ArenaBots.Common
                         _unstuckScramble = false;
                         _unstuckSustainedClimb = false;
                         _scrambleElapsedSec = 0f;
+                        _proactiveKTurnActive = false;
+                        _recoveryStartedAngled = false;
                     }
                 }
                 else
                 {
-                    if (_unstuckTimer > 0.60f)
+                    float reverseExitThreshold = _proactiveKTurnActive ? 0.25f : 0.60f;
+                    bool rearBlocked = false;
+                    bool alignedAndFrontClear = false;
+                    if (isWheeled)
+                    {
+                        float fwdX = MathF.Sin(obs.Self.Yaw);
+                        float fwdZ = MathF.Cos(obs.Self.Yaw);
+                        float probePad = MathF.Max(obs.Self.Chassis.HalfWidth * 0.85f, 0.75f);
+                        float rearDist = obs.Self.Chassis.HalfLength + 1.25f;
+                        rearBlocked = obs.World.IsPointBlocked(selfX - fwdX * rearDist, selfZ - fwdZ * rearDist, probePad);
+                        if ((_proactiveKTurnActive || (_recoveryStartedAngled && _unstuckTimer <= 0.90f)) &&
+                            MathF.Abs(yawError) <= 0.65f)
+                        {
+                            float fwdClearDist = obs.Self.Chassis.HalfLength + 2.2f;
+                            alignedAndFrontClear = !obs.World.IsPointBlocked(selfX + fwdX * fwdClearDist, selfZ + fwdZ * fwdClearDist, probePad);
+                        }
+                    }
+
+                    if (_unstuckTimer > reverseExitThreshold && !rearBlocked && !alignedAndFrontClear)
                     {
                         throttle = -0.95f;
-                        steer = _unstuckTurnSign;
+                        steer = isWheeled
+                            ? ComputeWheeledReverseSteer(yawError, _unstuckTurnSign)
+                            : _unstuckTurnSign;
                     }
                     else
                     {
                         FlushPendingPenalty(obs.World);
+                        if (_proactiveKTurnActive)
+                        {
+                            _kTurnCooldown = MathF.Max(_kTurnCooldown, 2.0f);
+                        }
                         // Resume forward along the newly replanned route
                         _unstuckTimer = 0f;
                         _unstuckScramble = false;
+                        _proactiveKTurnActive = false;
+                        _recoveryStartedAngled = false;
                     }
                 }
                 return;
@@ -445,6 +586,8 @@ namespace RustToDust.ArenaBots.Common
                 _unstuckSustainedClimb = _consecutiveStucks >= 2 && inSteepPit;
                 _scrambleElapsedSec = 0f;
                 _unstuckTimer = _unstuckSustainedClimb ? 2.25f : 1.45f;
+                _proactiveKTurnActive = false;
+                _recoveryStartedAngled = isWheeled && MathF.Abs(yawError) > 1.35f;
 
                 _hasPendingPenalty = true;
                 _pendingPenaltyX = selfX + MathF.Sin(desiredYaw) * 2.0f;
@@ -456,7 +599,7 @@ namespace RustToDust.ArenaBots.Common
                     _ignoredDropTimer = 15.0f;
                 }
                 throttle = -0.95f;
-                steer = _unstuckTurnSign;
+                steer = isWheeled ? ComputeWheeledReverseSteer(yawError, _unstuckTurnSign) : _unstuckTurnSign;
             }
         }
 

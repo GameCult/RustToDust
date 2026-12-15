@@ -67,6 +67,14 @@ namespace RustToDust.Tests
             }
         }
 
+        private sealed class ZeroInputBrain : IBotBrain
+        {
+            public string Id => "test_zero_input";
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) { }
+            public BotDecision Decide(in BotObservation obs) =>
+                new(Throttle: 0f, Steer: 0f, AimWorldX: obs.Self.Position.X, AimWorldZ: obs.Self.Position.Z + 20f, Fire: false, Brake: true);
+        }
+
         private sealed class SteadyLateralMoverBrain : IBotBrain
         {
             public string Id => "test_steady_mover";
@@ -909,6 +917,10 @@ namespace RustToDust.Tests
 
             session.SetBotBrain(0, new SteadyLateralMoverBrain()); // hold fire during target acceleration
             session.SetBotBrain(1, new SteadyLateralMoverBrain());
+            for (int i = 2; i < session.State.Contenders.Count; i++)
+            {
+                session.SetBotBrain(i, new ZeroInputBrain());
+            }
             for (int t = 0; t < 90; t++)
             {
                 session.SetContenderPose(0, 0f, 0f, yaw: 0f);

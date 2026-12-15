@@ -502,6 +502,7 @@ namespace RustToDust.Core
                 c.DriveGearSign = 0;
                 c.DriveReversalHoldTimer = 0f;
                 c.DriveIdleSettleTimer = 0f;
+                c.DriveDriftSnapTimer = 0f;
                 state.OrbitalDrop.ApplyPlayerSteerInput(c);
                 return;
             }
@@ -543,6 +544,7 @@ namespace RustToDust.Core
                 human.DriveGearSign = 0;
                 human.DriveReversalHoldTimer = 0f;
                 human.DriveIdleSettleTimer = 0f;
+                human.DriveDriftSnapTimer = 0f;
                 return;
             }
 
@@ -597,6 +599,7 @@ namespace RustToDust.Core
                 bot.DriveGearSign = 0;
                 bot.DriveReversalHoldTimer = 0f;
                 bot.DriveIdleSettleTimer = 0f;
+                bot.DriveDriftSnapTimer = 0f;
                 return;
             }
 
@@ -849,6 +852,110 @@ namespace RustToDust.Core
                 HardpointKind.Armor => candidate.ArmorBonus > current.ArmorBonus,
                 _ => false
             };
+        }
+
+        // ---------------- WHEELED ACKERMANN STEERING & HANDBRAKE DRIFT ----------------
+
+        public const float WheeledHandbrakeDriftMinSpeedMps = 8.0f;
+
+        public static float GetWheeledWheelbaseM(ChassisSpec spec) => spec.Id.ToLowerInvariant() switch
+        {
+            "jackal" => 2.20f,
+            "mule" => 2.92f,
+            "mammoth" => 3.22f,
+            _ => MathF.Max(1.4f, 1.25f * spec.HalfLength)
+        };
+
+        public static float GetWheeledMaxSteerRad(string? chassisId)
+        {
+            float deg = chassisId?.ToLowerInvariant() switch
+            {
+                "jackal" => 32f,
+                "mule" => 30f,
+                "mammoth" => 28f,
+                _ => 28f
+            };
+            return deg * (MathF.PI / 180f);
+        }
+
+        public static float GetWheeledMaxSteerRad(ChassisSpec spec) =>
+            GetWheeledMaxSteerRad(spec.Id);
+
+        public static float GetWheeledMinTurningRadiusM(ChassisSpec spec)
+        {
+            float wheelbase = GetWheeledWheelbaseM(spec);
+            float tanMax = MathF.Max(1e-3f, MathF.Tan(GetWheeledMaxSteerRad(spec)));
+            return wheelbase / tanMax;
+        }
+
+        public static float GetWheeledSteerJointScale(string? jointId)
+        {
+            if (!string.IsNullOrEmpty(jointId) &&
+                (jointId.EndsWith("fl2", StringComparison.OrdinalIgnoreCase) ||
+                 jointId.EndsWith("fr2", StringComparison.OrdinalIgnoreCase)))
+            {
+                return 0.64f;
+            }
+            return 1.0f;
+        }
+
+        public static float ComputeWheeledTargetYawRate(
+            ChassisSpec spec,
+            float signedForwardSpeed,
+            float steerCmd,
+            float effectiveTurnRate,
+            float gripScale = 1f)
+        {
+            float absSpeed = MathF.Abs(signedForwardSpeed);
+            float speedGate = Math.Clamp((absSpeed - 0.08f) / (0.25f - 0.08f), 0f, 1f);
+            if (speedGate <= 0f)
+            {
+                return 0f;
+            }
+
+            float clampedSteer = Math.Clamp(steerCmd, -1f, 1f);
+            float delta = clampedSteer * GetWheeledMaxSteerRad(spec);
+            float wheelbase = GetWheeledWheelbaseM(spec);
+            float omegaKin = -(signedForwardSpeed / wheelbase) * MathF.Tan(delta) * speedGate;
+
+            float clampedGrip = Math.Clamp(gripScale, 0.35f, 1f);
+            float maxLatAccel = Math.Clamp(14f + effectiveTurnRate * 2.5f, 18f, 30f) * clampedGrip;
+            float omegaGrip = MathF.Min(effectiveTurnRate, maxLatAccel / MathF.Max(absSpeed, 0.5f));
+            return Math.Clamp(omegaKin, -omegaGrip, omegaGrip);
+        }
+
+        public static bool IsWheeledHandbrakeDrifting(
+            ChassisSpec spec,
+            bool brakeCmd,
+            float horizSpeed,
+            float forwardSpeed,
+            sbyte driveGearSign,
+            float throttleCmd,
+            float steerCmd,
+            int groundedCorners,
+            bool scrambleActive)
+        {
+            return spec.Mobility == MobilityKind.Wheeled &&
+                   !scrambleActive &&
+                   brakeCmd &&
+                   groundedCorners > 0 &&
+                   horizSpeed > WheeledHandbrakeDriftMinSpeedMps &&
+                   MathF.Abs(steerCmd) > 0.10f &&
+                   throttleCmd >= -0.10f &&
+                   driveGearSign >= 0 &&
+                   forwardSpeed > 1.0f;
+        }
+
+        public static float ComputeWheeledDriftTargetYawRate(
+            ChassisSpec spec,
+            float steerCmd,
+            float effectiveTurnRate,
+            float gripScale = 1f)
+        {
+            float clampedSteer = Math.Clamp(steerCmd, -1f, 1f);
+            float agilityMult = string.Equals(spec.Id, "jackal", StringComparison.OrdinalIgnoreCase) ? 1.12f : 0.78f;
+            float gripFactor = Math.Clamp(gripScale, 0.55f, 1f);
+            return -clampedSteer * effectiveTurnRate * agilityMult * gripFactor;
         }
     }
 }

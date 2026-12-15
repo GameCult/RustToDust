@@ -292,7 +292,7 @@ namespace RustToDust.Tests
                 (Catalog.Kestrel, 0.65f, 0.30f),
                 (Catalog.Spectre, 0.40f, 0.42f),
                 (Catalog.Paladin, 0.22f, 0.65f),
-                (Catalog.Jackal,  0.65f, 0.35f),
+                (Catalog.Ferret,  0.55f, 0.30f),
                 (Catalog.Anvil,   0.22f, 0.70f),
                 (Catalog.Hornet,  0.65f, 0.25f),
                 (Catalog.Condor,  0.40f, 0.42f),
@@ -379,10 +379,355 @@ namespace RustToDust.Tests
 
             Assert.True(yawRevSecById["paladin"] > yawRevSecById["spectre"] && yawRevSecById["spectre"] > yawRevSecById["kestrel"],
                 $"Walkers must be mass-ordered: Paladin={yawRevSecById["paladin"]:F3}s > Spectre={yawRevSecById["spectre"]:F3}s > Kestrel={yawRevSecById["kestrel"]:F3}s");
-            Assert.True(yawRevSecById["anvil"] > yawRevSecById["jackal"],
-                $"Ground must be mass-ordered: Anvil={yawRevSecById["anvil"]:F3}s > Jackal={yawRevSecById["jackal"]:F3}s");
+            Assert.True(yawRevSecById["anvil"] > yawRevSecById["ferret"],
+                $"Tracked must be mass-ordered: Anvil={yawRevSecById["anvil"]:F3}s > Ferret={yawRevSecById["ferret"]:F3}s");
             Assert.True(yawRevSecById["condor"] > yawRevSecById["hornet"],
                 $"VTOL must be mass-ordered: Condor={yawRevSecById["condor"]:F3}s > Hornet={yawRevSecById["hornet"]:F3}s");
+        }
+
+        [Fact]
+        public void WheeledAckermann_ZeroPivotAtRest_NonzeroTurningRadius_AndReverseInversion()
+        {
+            var specs = new[] { Catalog.Jackal, Catalog.Mule, Catalog.Mammoth };
+            var measuredRadiusById = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var spec in specs)
+            {
+                // 1. Zero pivot at rest (Throttle = 0, Steer = +-1)
+                using (var session = CreateIsolatedSession(spec))
+                {
+                    var c = session.State.Contenders[0];
+                    int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                    float startYaw = c.Yaw;
+                    float maxAbsOmega = 0f;
+
+                    for (int t = 0; t < 45; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: 0f,
+                            Steer: t < 25 ? 1f : -1f,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+                        maxAbsOmega = MathF.Max(maxAbsOmega, MathF.Abs(session.World.View.AngularVelocityY[lane]));
+                    }
+
+                    float yawDelta = MathF.Abs(MatchRules.NormalizeAngle(c.Yaw - startYaw));
+                    _output.WriteLine($"[Ackermann Rest] {spec.Id,-8} maxOmega={maxAbsOmega:F4} rad/s yawDelta={yawDelta:F4} rad");
+                    Assert.True(maxAbsOmega < 0.05f, $"{spec.Id}: wheeled must not pivot at rest (maxOmega={maxAbsOmega:F4})");
+                    Assert.True(yawDelta < 0.03f, $"{spec.Id}: wheeled yaw drifted at rest (yawDelta={yawDelta:F4})");
+                }
+
+                // 2. Nonzero turning radius matching L / tan(deltaMax)
+                float expectedRMin = MatchRules.GetWheeledMinTurningRadiusM(spec);
+                float fwdOmegaAtSteerPos1;
+                using (var session = CreateIsolatedSession(spec))
+                {
+                    var c = session.State.Contenders[0];
+                    int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                    float rSum = 0f;
+                    int rSamples = 0;
+                    float omegaSum = 0f;
+
+                    for (int t = 0; t < 180; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: 0.22f,
+                            Steer: 1f,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+
+                        if (t >= 120)
+                        {
+                            float spd = c.Speed;
+                            float omega = session.World.View.AngularVelocityY[lane];
+                            if (spd > 1.0f && MathF.Abs(omega) > 0.1f)
+                            {
+                                rSum += spd / MathF.Abs(omega);
+                                omegaSum += omega;
+                                rSamples++;
+                            }
+                        }
+                    }
+
+                    Assert.True(rSamples >= 30, $"{spec.Id}: insufficient steady turning samples ({rSamples})");
+                    float measuredR = rSum / rSamples;
+                    fwdOmegaAtSteerPos1 = omegaSum / rSamples;
+                    measuredRadiusById[spec.Id] = measuredR;
+
+                    _output.WriteLine(
+                        $"[Ackermann Radius] {spec.Id,-8} R_measured={measuredR:F2}m vs R_min={expectedRMin:F2}m, omega={fwdOmegaAtSteerPos1:F3} rad/s");
+                    Assert.True(fwdOmegaAtSteerPos1 < -0.35f, $"{spec.Id}: expected negative yaw rate for fwd Steer=+1, got {fwdOmegaAtSteerPos1:F3}");
+                    Assert.InRange(measuredR, expectedRMin * 0.80f, expectedRMin * 1.35f);
+                }
+
+                // 3. Reverse steering inversion (Throttle = -0.35, Steer = +1 => positive angVel.Y)
+                using (var session = CreateIsolatedSession(spec))
+                {
+                    var c = session.State.Contenders[0];
+                    int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                    float revOmegaSum = 0f;
+                    int revSamples = 0;
+
+                    for (int t = 0; t < 180; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: -0.35f,
+                            Steer: 1f,
+                            AimWorldX: c.X,
+                            AimWorldZ: c.Z + 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+
+                        if (t >= 120)
+                        {
+                            revOmegaSum += session.World.View.AngularVelocityY[lane];
+                            revSamples++;
+                        }
+                    }
+
+                    float revOmega = revOmegaSum / Math.Max(1, revSamples);
+                    _output.WriteLine($"[Ackermann Reverse] {spec.Id,-8} fwdOmega={fwdOmegaAtSteerPos1:F3} revOmega={revOmega:F3}");
+                    Assert.True(revOmega > 0.25f, $"{spec.Id}: expected positive yaw rate when reversing with Steer=+1, got {revOmega:F3}");
+                }
+            }
+
+            Assert.True(
+                measuredRadiusById["mammoth"] > measuredRadiusById["mule"] &&
+                measuredRadiusById["mule"] > measuredRadiusById["jackal"],
+                $"Expected turning radii ordered mammoth > mule > jackal, got mammoth={measuredRadiusById["mammoth"]:F2}m, mule={measuredRadiusById["mule"]:F2}m, jackal={measuredRadiusById["jackal"]:F2}m");
+        }
+
+        [Fact]
+        public void WheeledJackal_EmpoweringHandbrakeDrift_PreservesMomentum_WhipsTighter_AndSnapsTractionOnRelease()
+        {
+            float RunStraightBrakeSpeedAfter24Ticks()
+            {
+                using var session = CreateIsolatedSession(Catalog.Jackal);
+                var c = session.State.Contenders[0];
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false));
+                    session.Step();
+                }
+                for (int t = 0; t < 24; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, c.X, c.Z + 100f, false, false, Brake: true));
+                    session.Step();
+                }
+                return c.Speed;
+            }
+
+            (float yawDelta, float peakOmega) RunAckermannTurn24Ticks()
+            {
+                using var session = CreateIsolatedSession(Catalog.Jackal);
+                var c = session.State.Contenders[0];
+                int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false));
+                    session.Step();
+                }
+                float startYaw = c.Yaw;
+                float peak = 0f;
+                for (int t = 0; t < 24; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(1f, 1f, c.X, c.Z + 100f, false, false, Brake: false));
+                    session.Step();
+                    peak = MathF.Max(peak, MathF.Abs(session.World.View.AngularVelocityY[lane]));
+                }
+                return (MathF.Abs(MatchRules.NormalizeAngle(c.Yaw - startYaw)), peak);
+            }
+
+            float straightBrakeSpeed = RunStraightBrakeSpeedAfter24Ticks();
+            var (ackYawDelta, ackPeakOmega) = RunAckermannTurn24Ticks();
+
+            using var driftSession = CreateIsolatedSession(Catalog.Jackal);
+            var dc = driftSession.State.Contenders[0];
+            int dLane = driftSession.GetContenderBody(dc.Id)!.Value.Lane;
+            for (int t = 0; t < 120; t++)
+            {
+                PinEngineWarm(dc.Grid);
+                driftSession.SetHumanInput(0, new PlayerInput(1f, 0f, dc.X, dc.Z + 100f, false, false, false));
+                driftSession.Step();
+            }
+
+            float entrySpeed = dc.Speed;
+            float driftStartYaw = dc.Yaw;
+            float driftPeakOmega = 0f;
+            float peakLateralSpeed = 0f;
+            for (int t = 0; t < 24; t++)
+            {
+                PinEngineWarm(dc.Grid);
+                driftSession.SetHumanInput(0, new PlayerInput(1f, 1f, dc.X, dc.Z + 100f, false, false, Brake: true));
+                driftSession.Step();
+                driftPeakOmega = MathF.Max(driftPeakOmega, MathF.Abs(driftSession.World.View.AngularVelocityY[dLane]));
+                float fwdX = MathF.Sin(dc.Yaw);
+                float fwdZ = MathF.Cos(dc.Yaw);
+                float lat = MathF.Abs(dc.VelX * (-fwdZ) + dc.VelZ * fwdX);
+                peakLateralSpeed = MathF.Max(peakLateralSpeed, lat);
+            }
+
+            float driftEndSpeed = dc.Speed;
+            float driftYawDelta = MathF.Abs(MatchRules.NormalizeAngle(dc.Yaw - driftStartYaw));
+
+            // Release Shift and steer straight -> forward traction snaps cleanly along new heading
+            for (int t = 0; t < 20; t++)
+            {
+                PinEngineWarm(dc.Grid);
+                driftSession.SetHumanInput(0, new PlayerInput(1f, 0f, dc.X, dc.Z + 100f, false, false, Brake: false));
+                driftSession.Step();
+            }
+            float postFwdX = MathF.Sin(dc.Yaw);
+            float postFwdZ = MathF.Cos(dc.Yaw);
+            float postForwardSpeed = dc.VelX * postFwdX + dc.VelZ * postFwdZ;
+            float postLateralSpeed = MathF.Abs(dc.VelX * (-postFwdZ) + dc.VelZ * postFwdX);
+
+            _output.WriteLine(
+                $"[Jackal Drift] entry={entrySpeed:F2}m/s driftEnd={driftEndSpeed:F2}m/s straightBrake={straightBrakeSpeed:F2}m/s | " +
+                $"yawDelta={driftYawDelta:F2}rad vs ack={ackYawDelta:F2}rad | peakOmega={driftPeakOmega:F2} vs ack={ackPeakOmega:F2} | " +
+                $"peakLat={peakLateralSpeed:F2}m/s -> postFwd={postForwardSpeed:F2}m/s postLat={postLateralSpeed:F2}m/s");
+
+            Assert.True(entrySpeed > 20f);
+            Assert.True(driftEndSpeed >= entrySpeed * 0.68f, $"Expected drift to preserve longitudinal momentum (got {driftEndSpeed:F2} vs entry {entrySpeed:F2})");
+            Assert.True(driftEndSpeed > straightBrakeSpeed + 8.0f, $"Expected minimal drift bleed vs full straight brake ({driftEndSpeed:F2} vs {straightBrakeSpeed:F2})");
+            Assert.True(peakLateralSpeed >= 5.0f, $"Expected real rear-end rally slide lateral speed >= 5 m/s, got {peakLateralSpeed:F2}");
+            Assert.True(driftYawDelta > ackYawDelta * 1.35f, $"Expected sharper drift nose-whip yaw delta ({driftYawDelta:F2} vs Ackermann {ackYawDelta:F2})");
+            Assert.True(driftPeakOmega > ackPeakOmega * 1.40f, $"Expected higher drift nose-whip omega ({driftPeakOmega:F2} vs Ackermann {ackPeakOmega:F2})");
+            Assert.True(postForwardSpeed >= driftEndSpeed * 0.72f, $"Expected traction snap along new heading ({postForwardSpeed:F2} vs {driftEndSpeed:F2})");
+            Assert.True(postLateralSpeed <= 2.5f, $"Expected lateral slide to arrest cleanly on release (postLat={postLateralSpeed:F2})");
+        }
+
+        [Fact]
+        public void WheeledHandbrakeDrift_ExitsOnNeutralReverseRoll_AndOverRotatedHold_PreservingShortHairpin()
+        {
+            // 1. Neutral-gear reverse roll & over-rotated negative-forward-speed gate checks
+            Assert.False(MatchRules.IsWheeledHandbrakeDrifting(
+                Catalog.Jackal,
+                brakeCmd: true,
+                horizSpeed: 10.5f,
+                forwardSpeed: -10.5f,
+                driveGearSign: 0,
+                throttleCmd: 0f,
+                steerCmd: 1f,
+                groundedCorners: 4,
+                scrambleActive: false));
+            Assert.False(MatchRules.IsWheeledHandbrakeDrifting(
+                Catalog.Jackal,
+                brakeCmd: true,
+                horizSpeed: 10.5f,
+                forwardSpeed: 0.9f,
+                driveGearSign: 1,
+                throttleCmd: 1f,
+                steerCmd: 1f,
+                groundedCorners: 4,
+                scrambleActive: false));
+            Assert.True(MatchRules.IsWheeledHandbrakeDrifting(
+                Catalog.Jackal,
+                brakeCmd: true,
+                horizSpeed: 16.0f,
+                forwardSpeed: 12.0f,
+                driveGearSign: 1,
+                throttleCmd: 1f,
+                steerCmd: 1f,
+                groundedCorners: 4,
+                scrambleActive: false));
+
+            // 2. Long 0.8s (48-tick) W+D+Shift hold exits drift cleanly into normal braking once forwardSpeed <= 1.0 m/s
+            using (var longHoldSession = CreateIsolatedSession(Catalog.Jackal))
+            {
+                var c = longHoldSession.State.Contenders[0];
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    longHoldSession.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false));
+                    longHoldSession.Step();
+                }
+
+                float entrySpeed = c.Speed;
+                float minFwdDuringHold = float.PositiveInfinity;
+                bool sawDriftActive = false;
+                bool exitedDriftIntoBraking = false;
+                for (int t = 0; t < 48; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    longHoldSession.SetHumanInput(0, new PlayerInput(1f, 1f, c.X, c.Z + 100f, false, false, Brake: true));
+                    longHoldSession.Step();
+
+                    float fwdX = MathF.Sin(c.Yaw);
+                    float fwdZ = MathF.Cos(c.Yaw);
+                    float fwdSpd = c.VelX * fwdX + c.VelZ * fwdZ;
+                    minFwdDuringHold = MathF.Min(minFwdDuringHold, fwdSpd);
+
+                    if (c.DriveDriftSnapTimer > 0f)
+                    {
+                        sawDriftActive = true;
+                    }
+                    else if (sawDriftActive && fwdSpd <= 1.0f)
+                    {
+                        exitedDriftIntoBraking = true;
+                    }
+                }
+
+                _output.WriteLine(
+                    $"[0.8s Drift Hold] entry={entrySpeed:F2}m/s endSpd={c.Speed:F2}m/s minFwd={minFwdDuringHold:F2}m/s " +
+                    $"endSnapT={c.DriveDriftSnapTimer:F3} exited={exitedDriftIntoBraking}");
+
+                Assert.True(sawDriftActive, "Expected 0.8s hold to enter handbrake drift initially.");
+                Assert.True(exitedDriftIntoBraking, $"Expected 0.8s hold to exit drift cleanly once forwardSpeed <= 1.0f (minFwd={minFwdDuringHold:F2}, endSnapT={c.DriveDriftSnapTimer:F3}).");
+                Assert.Equal(0f, c.DriveDriftSnapTimer);
+                Assert.True(c.Speed < entrySpeed * 0.50f, $"Expected normal braking after drift exit to bleed speed below 50% entry ({c.Speed:F2} vs {entrySpeed:F2}).");
+            }
+
+            // 3. Short 0.4s (24-tick) whip & release preserves ~180-deg hairpin recovery
+            using (var hairpinSession = CreateIsolatedSession(Catalog.Jackal))
+            {
+                var c = hairpinSession.State.Contenders[0];
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    hairpinSession.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false));
+                    hairpinSession.Step();
+                }
+
+                float startYaw = c.Yaw;
+                for (int t = 0; t < 24; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    hairpinSession.SetHumanInput(0, new PlayerInput(1f, 1f, c.X, c.Z + 100f, false, false, Brake: true));
+                    hairpinSession.Step();
+                }
+                Assert.True(c.DriveDriftSnapTimer > 0f, "Expected DriveDriftSnapTimer armed at end of 0.4s whip.");
+
+                for (int t = 0; t < 24; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    hairpinSession.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, Brake: false));
+                    hairpinSession.Step();
+                }
+
+                float yawDelta = MathF.Abs(MatchRules.NormalizeAngle(c.Yaw - startYaw));
+                float fwdSpd = c.VelX * MathF.Sin(c.Yaw) + c.VelZ * MathF.Cos(c.Yaw);
+                _output.WriteLine($"[0.4s Hairpin] yawDelta={yawDelta:F2}rad postFwd={fwdSpd:F2}m/s");
+                Assert.True(yawDelta >= 1.25f, $"Expected sharp hairpin whip yawDelta >= 1.25 rad, got {yawDelta:F2}");
+                Assert.True(fwdSpd >= 12.0f, $"Expected hairpin release forward speed >= 12.0 m/s, got {fwdSpd:F2}");
+            }
         }
 
         [Fact]
@@ -682,7 +1027,7 @@ namespace RustToDust.Tests
             }
 
             // 2. Live loopback ServerMatchHost + RemoteArenaSession forward -> reverse -> turn parity (< 0.05 m)
-            foreach (var spec in new[] { Catalog.Spectre, Catalog.Anvil })
+            foreach (var spec in new[] { Catalog.Jackal, Catalog.Spectre, Catalog.Anvil })
             {
                 using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
                 var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
@@ -827,6 +1172,434 @@ namespace RustToDust.Tests
                 Assert.Equal(0, client.UnackedInputCount);
                 Assert.True(maxPredErr < 0.05f, $"{spec.Id}: maxPredErr {maxPredErr:F4}m >= 0.05m during reversal+turn");
                 Assert.True(finalPosErr < 0.05f, $"{spec.Id}: finalPosErr {finalPosErr:F4}m >= 0.05m");
+            }
+        }
+
+        [Fact]
+        public void NetPredictionParity_HandbrakeDriftRelease_StaysUnder5cm()
+        {
+            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
+
+            var modes = new[] { "Lockstep_0Queue", "Constant_3TickLag", "Intermittent_DrainMidSnap" };
+            var specs = new[] { Catalog.Jackal, Catalog.Mule, Catalog.Mammoth };
+
+            foreach (var spec in specs)
+            {
+                foreach (var mode in modes)
+                {
+                    using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
+                    var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+                    using var client = new RemoteArenaSession(serverEp, "DriftParityClient");
+
+                    long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 3000));
+
+                    int slot = client.LocalContenderId;
+                    for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+                    {
+                        if (i != slot)
+                        {
+                            host.Session.SetContenderPose(i, 520f + i * 16f, 520f, 0f);
+                        }
+                    }
+
+                    host.Session.SetContenderPose(slot, 0f, -40f, 0f);
+                    host.Session.State.SpawnChassisDrop(0f, -40f, spec);
+                    Assert.True(host.Session.TrySwapNearbyChassis(slot), $"Failed swap to {spec.Id}");
+                    host.Session.SetContenderPose(slot, 0f, -40f, 0f);
+                    PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+
+                    Assert.True(PumpUntil(
+                        host,
+                        client,
+                        () => string.Equals(client.LocalContender.Grid.Spec.Id, spec.Id, StringComparison.Ordinal) &&
+                              client.LocalContender.IsGroundedActive &&
+                              client.UnackedInputCount == 0,
+                        ref nowMs,
+                        3000));
+
+                    var delayedSnapshots = new Queue<(int DeliverTick, byte[] Payload)>();
+                    var heldMidSnap = new List<byte[]>();
+                    int tickCursor = 0;
+                    const int accelTicks = 120;
+                    const int driftTicks = 15;
+                    const int releaseTicks = 30;
+                    int totalTicks = accelTicks + driftTicks + releaseTicks;
+                    int releaseStart = accelTicks + driftTicks;
+
+                    client.DebugInboundLatestDropFilter = payload =>
+                    {
+                        if (payload.Length == 0 || payload[0] != (byte)LatestPacketKind.CorePvs)
+                        {
+                            return false;
+                        }
+                        if (string.Equals(mode, "Constant_3TickLag", StringComparison.Ordinal))
+                        {
+                            delayedSnapshots.Enqueue((tickCursor + 3, payload));
+                            return true;
+                        }
+                        if (string.Equals(mode, "Intermittent_DrainMidSnap", StringComparison.Ordinal) &&
+                            tickCursor >= releaseStart &&
+                            tickCursor < releaseStart + 4)
+                        {
+                            heldMidSnap.Add(payload);
+                            return true;
+                        }
+                        return false;
+                    };
+
+                    float maxPredErr = 0f;
+                    float maxPosErrDirect = 0f;
+                    float maxSnapPhaseErr = 0f;
+                    int maxErrTick = -1;
+                    bool sawServerDriftSnap = false;
+                    bool sawClientDriftSnapOnRelease = false;
+
+                    for (int t = 0; t < totalTicks; t++)
+                    {
+                        tickCursor = t;
+                        PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+
+                        bool inDrift = t >= accelTicks && t < releaseStart;
+                        float thr = 1f;
+                        float str = inDrift ? 1f : 0f;
+                        bool brk = inDrift;
+
+                        client.SubmitLocalInput(new PlayerInput(
+                            Throttle: thr,
+                            Steer: str,
+                            AimWorldX: 0f,
+                            AimWorldZ: 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: brk), isPhysicsTick: true);
+
+                        Thread.Sleep(1);
+                        nowMs += 16;
+                        host.StepOnce(nowMs);
+                        Thread.Sleep(1);
+                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+
+                        if (string.Equals(mode, "Constant_3TickLag", StringComparison.Ordinal))
+                        {
+                            while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= t)
+                            {
+                                client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                            }
+                        }
+                        else if (string.Equals(mode, "Intermittent_DrainMidSnap", StringComparison.Ordinal) &&
+                                 t == releaseStart + 4 &&
+                                 heldMidSnap.Count > 0)
+                        {
+                            for (int h = 0; h < heldMidSnap.Count; h++)
+                            {
+                                client.DebugInjectInboundLatestPayload(heldMidSnap[h]);
+                            }
+                            heldMidSnap.Clear();
+                        }
+
+                        var sc = host.Session.State.Contenders[slot];
+                        var cc = client.LocalContender;
+                        if (sc.DriveDriftSnapTimer > 0f)
+                        {
+                            sawServerDriftSnap = true;
+                        }
+                        if (t >= releaseStart && t < releaseStart + 10 && cc.DriveDriftSnapTimer > 0f)
+                        {
+                            sawClientDriftSnapOnRelease = true;
+                        }
+
+                        if (t >= 10)
+                        {
+                            float err = client.CurrentPredictionError.Length();
+                            float directErr = Vector3.Distance(
+                                new Vector3(sc.X, sc.Y, sc.Z),
+                                new Vector3(cc.X, cc.Y, cc.Z));
+                            if (err > maxPredErr)
+                            {
+                                maxPredErr = err;
+                                maxErrTick = t;
+                            }
+                            if (directErr > maxPosErrDirect)
+                            {
+                                maxPosErrDirect = directErr;
+                            }
+                            if (t >= accelTicks && directErr > maxSnapPhaseErr)
+                            {
+                                maxSnapPhaseErr = directErr;
+                            }
+                        }
+                    }
+
+                    // Brake to rest so trailing snapshot drain checks settled final position
+                    for (int t = 0; t < 45; t++)
+                    {
+                        tickCursor = totalTicks + t;
+                        PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+                        client.SubmitLocalInput(new PlayerInput(
+                            Throttle: 0f,
+                            Steer: 0f,
+                            AimWorldX: 0f,
+                            AimWorldZ: 100f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: true), isPhysicsTick: true);
+                        Thread.Sleep(1);
+                        nowMs += 16;
+                        host.StepOnce(nowMs);
+                        Thread.Sleep(1);
+                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+
+                        if (string.Equals(mode, "Constant_3TickLag", StringComparison.Ordinal))
+                        {
+                            while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= tickCursor)
+                            {
+                                client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                            }
+                        }
+
+                        float err = client.CurrentPredictionError.Length();
+                        if (err > maxPredErr)
+                        {
+                            maxPredErr = err;
+                            maxErrTick = tickCursor;
+                        }
+                    }
+
+                    client.DebugInboundLatestDropFilter = null;
+                    while (delayedSnapshots.Count > 0)
+                    {
+                        client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                    }
+                    for (int t = 0; t < 15; t++)
+                    {
+                        nowMs += 16;
+                        host.StepOnce(nowMs);
+                        Thread.Sleep(1);
+                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    }
+
+                    var finalSrv = host.Session.State.Contenders[slot];
+                    var finalCli = client.LocalContender;
+                    float finalPosErr = Vector3.Distance(
+                        new Vector3(finalSrv.X, finalSrv.Y, finalSrv.Z),
+                        new Vector3(finalCli.X, finalCli.Y, finalCli.Z));
+
+                    _output.WriteLine(
+                        $"[Drift Net Parity] {spec.Id,-8} {mode,-25} maxPredErr={maxPredErr:F4}m (@t={maxErrTick}) " +
+                        $"maxDirect={maxPosErrDirect:F4}m maxSnapPhase={maxSnapPhaseErr:F4}m finalErr={finalPosErr:F4}m");
+
+                    Assert.True(sawServerDriftSnap, $"{spec.Id}/{mode}: server never entered handbrake drift snap.");
+                    Assert.True(sawClientDriftSnapOnRelease, $"{spec.Id}/{mode}: client lost DriveDriftSnapTimer during release.");
+                    Assert.True(maxPredErr < 0.05f, $"{spec.Id}/{mode}: maxPredErr {maxPredErr:F4}m >= 0.05m (at tick {maxErrTick}).");
+                    Assert.True(maxPosErrDirect < 0.05f, $"{spec.Id}/{mode}: maxPosErrDirect {maxPosErrDirect:F4}m >= 0.05m.");
+                    Assert.True(finalPosErr < 0.05f, $"{spec.Id}/{mode}: finalPosErr {finalPosErr:F4}m >= 0.05m.");
+                }
+            }
+        }
+
+        [Fact]
+        public void NetPredictionParity_HandbrakeDriftBrakeHitch_StaysUnder5cm()
+        {
+            Assert.Equal((ushort)9, ServerMatchHost.ProtocolVersion);
+
+            var scenarios = new (int DriftTicks, int HitchTicks, int LagTicks, bool RealFrameHitch)[]
+            {
+                (25, 3, 3, false),
+                (12, 16, 4, false),
+                (25, 3, 3, true),
+                (12, 16, 4, true),
+                (25, 3, 0, true),
+            };
+
+            foreach (var (driftTicks, hitchTicks, lagTicks, realFrameHitch) in scenarios)
+            {
+                string label = $"{(realFrameHitch ? "RealFrameHitch" : "NoCheatFlush")}_{driftTicks}_{hitchTicks}_{lagTicks}";
+                using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
+                var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+                using var client = new RemoteArenaSession(serverEp, $"DriftHitch_{label}");
+
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 3000));
+
+                int slot = client.LocalContenderId;
+                for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+                {
+                    if (i != slot)
+                    {
+                        host.Session.SetContenderPose(i, 520f + i * 16f, 520f, 0f);
+                    }
+                }
+
+                host.Session.SetContenderPose(slot, 0f, -40f, 0f);
+                host.Session.State.SpawnChassisDrop(0f, -40f, Catalog.Jackal);
+                Assert.True(host.Session.TrySwapNearbyChassis(slot), "Failed swap to jackal");
+                host.Session.SetContenderPose(slot, 0f, -40f, 0f);
+                PinEngineWarm(host.Session.State.Contenders[slot].Grid);
+
+                Assert.True(PumpUntil(
+                    host,
+                    client,
+                    () => string.Equals(client.LocalContender.Grid.Spec.Id, Catalog.Jackal.Id, StringComparison.Ordinal) &&
+                          client.LocalContender.IsGroundedActive &&
+                          client.UnackedInputCount == 0,
+                    ref nowMs,
+                    3000));
+
+                var sc = host.Session.State.Contenders[slot];
+                var cc = client.LocalContender;
+
+                const int accelTicks = 120;
+                for (int t = 0; t < accelTicks; t++)
+                {
+                    PinEngineWarm(sc.Grid);
+                    client.SubmitLocalInput(new PlayerInput(
+                        Throttle: 1f,
+                        Steer: 0f,
+                        AimWorldX: 0f,
+                        AimWorldZ: 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false), isPhysicsTick: true);
+                    Thread.Sleep(1);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    Thread.Sleep(1);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                }
+
+                var delayedSnapshots = new Queue<(int DeliverTick, byte[] Payload)>();
+                int tickCursor = 0;
+                if (lagTicks > 0)
+                {
+                    client.DebugInboundLatestDropFilter = payload =>
+                    {
+                        if (payload.Length == 0 || payload[0] != (byte)LatestPacketKind.CorePvs)
+                        {
+                            return false;
+                        }
+                        delayedSnapshots.Enqueue((tickCursor + lagTicks, payload));
+                        return true;
+                    };
+                }
+
+                bool sawDrift = false;
+                for (int t = 0; t < driftTicks; t++)
+                {
+                    tickCursor = t;
+                    PinEngineWarm(sc.Grid);
+                    client.SubmitLocalInput(new PlayerInput(
+                        Throttle: 1f,
+                        Steer: 1f,
+                        AimWorldX: 0f,
+                        AimWorldZ: 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: true), isPhysicsTick: true);
+                    Thread.Sleep(1);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    Thread.Sleep(1);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= tickCursor)
+                    {
+                        client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                    }
+                    if (sc.DriveDriftSnapTimer > 0f)
+                    {
+                        sawDrift = true;
+                    }
+                }
+                Assert.True(sawDrift, $"{label}: server never entered handbrake drift.");
+
+                // Hitch: client pauses inputs (and render/snapshot pump in RealFrameHitch) while server keeps stepping;
+                // never flush future DeliverTick > tickCursor snapshots before releaseTicks.
+                for (int t = 0; t < hitchTicks; t++)
+                {
+                    tickCursor = driftTicks + t;
+                    PinEngineWarm(sc.Grid);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    if (!realFrameHitch)
+                    {
+                        Thread.Sleep(1);
+                        client.BeginRenderFrame(1.0 / 60.0, 1f);
+                        while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= tickCursor)
+                        {
+                            client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                        }
+                    }
+                }
+
+                float postHitchSrvSnap = sc.DriveDriftSnapTimer;
+                float postHitchSpeed = sc.Speed;
+
+                float maxDirectPostLag = 0f;
+                float maxVelPostLag = 0f;
+                float maxPredPostLag = 0f;
+                float finalPred = 0f;
+                int maxDirectTick = -1;
+                const int releaseTicks = 30;
+                for (int t = 0; t < releaseTicks; t++)
+                {
+                    tickCursor = driftTicks + hitchTicks + t;
+                    PinEngineWarm(sc.Grid);
+                    client.SubmitLocalInput(new PlayerInput(
+                        Throttle: 1f,
+                        Steer: 0f,
+                        AimWorldX: 0f,
+                        AimWorldZ: 100f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false), isPhysicsTick: true);
+                    Thread.Sleep(1);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+
+                    Thread.Sleep(1);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= tickCursor)
+                    {
+                        client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                    }
+
+                    float direct = Vector3.Distance(
+                        new Vector3(sc.X, sc.Y, sc.Z),
+                        new Vector3(cc.X, cc.Y, cc.Z));
+                    float velErr = Vector3.Distance(
+                        new Vector3(sc.VelX, sc.VelY, sc.VelZ),
+                        new Vector3(cc.VelX, cc.VelY, cc.VelZ));
+                    float pred = client.CurrentPredictionError.Length();
+                    if (t >= lagTicks)
+                    {
+                        if (direct > maxDirectPostLag)
+                        {
+                            maxDirectPostLag = direct;
+                            maxDirectTick = t;
+                        }
+                        if (velErr > maxVelPostLag) maxVelPostLag = velErr;
+                        if (pred > maxPredPostLag) maxPredPostLag = pred;
+                    }
+                    if (t == releaseTicks - 1) finalPred = pred;
+                }
+
+                client.DebugInboundLatestDropFilter = null;
+                while (delayedSnapshots.Count > 0)
+                {
+                    client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                }
+
+                float finalCliSnap = cc.DriveDriftSnapTimer;
+                _output.WriteLine(
+                    $"[BrakeHitch:{label}] postHitch(srv={postHitchSrvSnap:F4},spd={postHitchSpeed:F2}) " +
+                    $"maxDirectPostLag={maxDirectPostLag:F4}m(@t={maxDirectTick}) maxPredPostLag={maxPredPostLag:F4}m " +
+                    $"finalPred={finalPred:F4}m maxVelPostLag={maxVelPostLag:F3}m/s finalCliSnap={finalCliSnap:F4}");
+
+                Assert.Equal(0f, postHitchSrvSnap);
+                Assert.Equal(0f, finalCliSnap);
+                Assert.True(maxDirectPostLag < 0.05f, $"{label}: maxDirectPostLag={maxDirectPostLag:F4}m >= 0.05m");
+                Assert.True(maxVelPostLag < 0.5f, $"{label}: maxVelPostLag={maxVelPostLag:F3}m/s >= 0.5m/s");
+                Assert.True(finalPred < 0.05f, $"{label}: finalPred={finalPred:F4}m >= 0.05m");
             }
         }
 
@@ -1346,9 +2119,9 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void PartialSteer015_YawMassOrdering_AnvilHeavierThanJackal_CondorHeavierThanHornet()
+        public void PartialSteer015_YawMassOrdering_AnvilHeavierThanFerret_CondorHeavierThanHornet_MammothHeavierThanJackal()
         {
-            float MeasurePartialSteerT90(ChassisSpec spec)
+            float MeasureStationaryPartialSteerT90(ChassisSpec spec)
             {
                 using var session = CreateIsolatedSession(spec);
                 var c = session.State.Contenders[0];
@@ -1368,19 +2141,53 @@ namespace RustToDust.Tests
                 return -1f;
             }
 
-            float jackalT90 = MeasurePartialSteerT90(Catalog.Jackal);
-            float anvilT90 = MeasurePartialSteerT90(Catalog.Anvil);
-            float hornetT90 = MeasurePartialSteerT90(Catalog.Hornet);
-            float condorT90 = MeasurePartialSteerT90(Catalog.Condor);
+            float MeasureMovingWheeledPartialSteerT90(ChassisSpec spec)
+            {
+                using var session = CreateIsolatedSession(spec);
+                var c = session.State.Contenders[0];
+                int lane = session.GetContenderBody(c.Id)!.Value.Lane;
+                for (int t = 0; t < 90; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    session.SetHumanInput(0, new PlayerInput(0.6f, 0f, c.X, c.Z + 100f, false, false, false));
+                    session.Step();
+                }
+
+                float turnRate = c.Grid.ComputeTurnRate();
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(c.Grid);
+                    float fwdSpeed = c.VelX * MathF.Sin(c.Yaw) + c.VelZ * MathF.Cos(c.Yaw);
+                    float targetOmega = MatchRules.ComputeWheeledTargetYawRate(spec, fwdSpeed, 0.15f, turnRate, 1f);
+                    float thresh = 0.90f * MathF.Abs(targetOmega);
+                    session.SetHumanInput(0, new PlayerInput(0.6f, 0.15f, c.X, c.Z + 100f, false, false, false));
+                    session.Step();
+                    if (thresh > 0.05f && MathF.Abs(session.World.View.AngularVelocityY[lane]) >= thresh)
+                    {
+                        return (t + 1) * ArenaSession.FixedDt;
+                    }
+                }
+                return -1f;
+            }
+
+            float ferretT90 = MeasureStationaryPartialSteerT90(Catalog.Ferret);
+            float anvilT90 = MeasureStationaryPartialSteerT90(Catalog.Anvil);
+            float hornetT90 = MeasureStationaryPartialSteerT90(Catalog.Hornet);
+            float condorT90 = MeasureStationaryPartialSteerT90(Catalog.Condor);
+            float jackalT90 = MeasureMovingWheeledPartialSteerT90(Catalog.Jackal);
+            float mammothT90 = MeasureMovingWheeledPartialSteerT90(Catalog.Mammoth);
 
             _output.WriteLine(
-                $"[Partial Steer 0.15] jackal={jackalT90:F3}s anvil={anvilT90:F3}s (ratio={anvilT90 / jackalT90:F2}x) | " +
-                $"hornet={hornetT90:F3}s condor={condorT90:F3}s (ratio={condorT90 / hornetT90:F2}x)");
+                $"[Partial Steer 0.15] ferret={ferretT90:F3}s anvil={anvilT90:F3}s (ratio={anvilT90 / ferretT90:F2}x) | " +
+                $"hornet={hornetT90:F3}s condor={condorT90:F3}s (ratio={condorT90 / hornetT90:F2}x) | " +
+                $"jackal={jackalT90:F3}s mammoth={mammothT90:F3}s (ratio={mammothT90 / jackalT90:F2}x)");
 
-            Assert.True(jackalT90 > 0f && anvilT90 > 0f && anvilT90 / jackalT90 >= 1.40f,
-                $"Expected Anvil/Jackal partial-steer t90 ratio >= 1.40x (got {anvilT90:F3}s / {jackalT90:F3}s = {anvilT90 / jackalT90:F2}x)");
+            Assert.True(ferretT90 > 0f && anvilT90 > 0f && anvilT90 / ferretT90 >= 1.40f,
+                $"Expected Anvil/Ferret partial-steer t90 ratio >= 1.40x (got {anvilT90:F3}s / {ferretT90:F3}s = {anvilT90 / ferretT90:F2}x)");
             Assert.True(hornetT90 > 0f && condorT90 > 0f && condorT90 / hornetT90 >= 1.20f,
                 $"Expected Condor/Hornet partial-steer t90 ratio >= 1.20x (got {condorT90:F3}s / {hornetT90:F3}s = {condorT90 / hornetT90:F2}x)");
+            Assert.True(jackalT90 > 0f && mammothT90 > 0f && mammothT90 / jackalT90 >= 1.40f,
+                $"Expected Mammoth/Jackal moving partial-steer t90 ratio >= 1.40x (got {mammothT90:F3}s / {jackalT90:F3}s = {mammothT90 / jackalT90:F2}x)");
         }
 
         private static (TerrainField Terrain, float[] Heights, int GridRes, float CellSize, float MinY, float MaxY) MakeSyntheticFlatTerrain()

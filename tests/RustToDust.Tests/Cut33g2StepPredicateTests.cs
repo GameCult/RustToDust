@@ -455,15 +455,94 @@ namespace RustToDust.Tests
                 s.Step();
             }
 
+            bool isWheeled = spec.Mobility == MobilityKind.Wheeled;
+            int kTurnTicks = 0;
+            int kTurnCooldown = 0;
+            float kTurnSteerSign = 1f;
+            float anchorX = p.X;
+            float anchorZ = p.Z;
+            int anchorTick = 0;
+            bool stalledAngled = false;
+
             float d0 = MathF.Sqrt((p.X - tx) * (p.X - tx) + (p.Z - tz) * (p.Z - tz));
             float cap = 12f + d0 / 3f;
             int ticks = (int)(cap / ArenaSession.FixedDt);
             for (int k = 0; k < ticks; k++)
             {
+                float dNow = MathF.Sqrt((p.X - tx) * (p.X - tx) + (p.Z - tz) * (p.Z - tz));
                 float desired = MathF.Atan2(tx - p.X, tz - p.Z);
                 float err = MatchRules.NormalizeAngle(desired - p.Yaw);
-                float steer = -Math.Clamp(err * 1.95f, -1f, 1f);
-                float thr = MathF.Abs(err) > 1.2f ? 0.5f : 1f;
+                float absErr = MathF.Abs(err);
+
+                if (kTurnCooldown > 0)
+                {
+                    kTurnCooldown--;
+                }
+
+                if (isWheeled && kTurnTicks <= 0)
+                {
+                    float movedSq = (p.X - anchorX) * (p.X - anchorX) + (p.Z - anchorZ) * (p.Z - anchorZ);
+                    if (movedSq >= 0.35f * 0.35f)
+                    {
+                        anchorX = p.X;
+                        anchorZ = p.Z;
+                        anchorTick = k;
+                    }
+                    else if (k - anchorTick >= 45 && absErr > 0.35f)
+                    {
+                        stalledAngled = true;
+                        anchorX = p.X;
+                        anchorZ = p.Z;
+                        anchorTick = k;
+                    }
+                }
+
+                float steer;
+                float thr;
+                if (isWheeled)
+                {
+                    if (kTurnTicks <= 0 && kTurnCooldown <= 0 &&
+                        (absErr > 1.35f || (dNow < 8f && absErr > 0.90f) || stalledAngled))
+                    {
+                        kTurnTicks = 60;
+                        kTurnSteerSign = err >= 0f ? 1f : -1f;
+                        stalledAngled = false;
+                    }
+
+                    if (kTurnTicks > 0 && absErr <= 0.45f)
+                    {
+                        kTurnTicks = 0;
+                        kTurnCooldown = 45;
+                        anchorX = p.X;
+                        anchorZ = p.Z;
+                        anchorTick = k;
+                    }
+
+                    if (kTurnTicks > 0)
+                    {
+                        thr = -0.85f;
+                        steer = absErr > 2.45f ? kTurnSteerSign : (err >= 0f ? 1f : -1f);
+                        kTurnTicks--;
+                        if (kTurnTicks == 0)
+                        {
+                            kTurnCooldown = 60;
+                            anchorX = p.X;
+                            anchorZ = p.Z;
+                            anchorTick = k;
+                        }
+                    }
+                    else
+                    {
+                        steer = -Math.Clamp(err * 1.95f, -1f, 1f);
+                        thr = absErr > 1.2f ? 0.5f : (absErr > 0.65f ? 0.7f : 1f);
+                    }
+                }
+                else
+                {
+                    steer = -Math.Clamp(err * 1.95f, -1f, 1f);
+                    thr = absErr > 1.2f ? 0.5f : 1f;
+                }
+
                 s.SetHumanInput(0, new PlayerInput(thr, steer, tx, tz, false, false, false));
                 s.Step();
                 float d = MathF.Sqrt((p.X - tx) * (p.X - tx) + (p.Z - tz) * (p.Z - tz));

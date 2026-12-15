@@ -517,6 +517,7 @@ namespace RustToDust.Core
         public sbyte DriveGearSign { get; set; }
         public float DriveReversalHoldTimer { get; set; }
         public float DriveIdleSettleTimer { get; set; }
+        public float DriveDriftSnapTimer { get; set; }
         public int? AiTargetContenderId { get; set; }
         public int ContenderKills { get; set; }
         public int SpectatorKills { get; set; }
@@ -577,6 +578,7 @@ namespace RustToDust.Core
             DriveGearSign = 0;
             DriveReversalHoldTimer = 0f;
             DriveIdleSettleTimer = 0f;
+            DriveDriftSnapTimer = 0f;
             OverheatWarned = false;
             MaxThermalRatio = 0f;
             BroadcastAttention = 0f;

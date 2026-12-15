@@ -107,6 +107,7 @@ namespace RustToDust.Core
         public sbyte DriveGearSign { get; set; }
         public float DriveReversalHoldTimer { get; set; }
         public float DriveIdleSettleTimer { get; set; }
+        public float DriveDriftSnapTimer { get; set; }
         public bool AllWeaponsOutOfArc { get; set; }
         public int OutOfArcWeaponCount { get; set; }
         public int InArcWeaponCount { get; set; }
@@ -126,6 +127,7 @@ namespace RustToDust.Core
             DriveGearSign = 0;
             DriveReversalHoldTimer = 0f;
             DriveIdleSettleTimer = 0f;
+            DriveDriftSnapTimer = 0f;
         }
 
         public void SnapPreviousPose()

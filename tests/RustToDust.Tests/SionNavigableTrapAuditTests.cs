@@ -5,8 +5,10 @@ using System.Numerics;
 using System.Threading;
 using RustToDust.ArenaBots;
 using RustToDust.ArenaBots.Brains;
+using RustToDust.ArenaBots.Common;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
+using RustToDust.Core.Navigation;
 using RustToDust.Net;
 using RustToDust.Ymir;
 using Xunit;
@@ -1948,6 +1950,282 @@ namespace RustToDust.Tests
                 Assert.True(disp >= 5.0f,
                     $"Expected {chassisId} plain W on flat {spot.Label} over buried DEM to drive smoothly without cliff lockout (disp={disp:F2}m < 5.0m)");
             }
+        }
+
+        private sealed class FixedGoalNavBrain : IBotBrain
+        {
+            private readonly BotNavigationController _nav = new();
+            private readonly float _goalX;
+            private readonly float _goalZ;
+            public bool SawRecovery { get; private set; }
+            public bool SawReverseInRecovery { get; private set; }
+
+            public FixedGoalNavBrain(float goalX, float goalZ)
+            {
+                _goalX = goalX;
+                _goalZ = goalZ;
+            }
+
+            public string Id => "test_fixed_goal_nav";
+            public string DisplayName => "Test Fixed Goal Nav";
+            public string StrategySummary => "Drives directly via BotNavigationController to a fixed Sion route goal.";
+
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
+            {
+                _nav.Reset(slotId);
+                SawRecovery = false;
+                SawReverseInRecovery = false;
+            }
+
+            public BotDecision Decide(in BotObservation obs)
+            {
+                _nav.BeginTick(in obs);
+                var steering = _nav.SteerTowardGoal(
+                    in obs,
+                    _goalX,
+                    _goalZ,
+                    hasCombatTarget: false,
+                    aimX: _goalX,
+                    aimZ: _goalZ);
+                if (steering.InUnstuckRecovery)
+                {
+                    SawRecovery = true;
+                    if (steering.Throttle < -0.1f)
+                    {
+                        SawReverseInRecovery = true;
+                    }
+                }
+                return new BotDecision(
+                    Throttle: steering.Throttle,
+                    Steer: steering.Steer,
+                    AimWorldX: _goalX,
+                    AimWorldZ: _goalZ,
+                    Fire: false,
+                    Brake: false,
+                    AimWorldY: obs.Self.Position.Y,
+                    VerticalThrottle: steering.VerticalThrottle,
+                    ExtraSpreadRad: 0f,
+                    FireGroupMask: 0);
+            }
+        }
+
+        [Fact]
+        public void Wheeled_SionDeadEndKTurn_AndNavigationSuite_PassAtLeast95Percent()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: false, skipInitialDrop: true)
+            {
+                RecordStepEvents = false,
+                EnableNetworkPvs = false
+            };
+
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetHumanSlot(i, isHuman: true);
+                session.SetHumanInput(i, new PlayerInput(0f, 0f, 0f, 0f, false, false, Brake: true));
+                session.SetContenderPose(i, -680f + i * 6f, -680f, 0f);
+            }
+
+            var nav = session.State.Nav!;
+            var bot = session.State.Contenders[0];
+            var scratch = new NavAStarScratch();
+            var path = new List<int>();
+
+            // Part A: Find genuine Sion street spots facing a building wall ~3.5-5.0m ahead with >= 14m open street behind
+            var deadEndSpots = new List<(float StartX, float StartZ, float Yaw, float GoalX, float GoalZ)>();
+            var searchAnchors = new (float X, float Z)[]
+            {
+                (-84f, -356f), (180f, -60f), (-346f, -118f), (-210f, 80f), (60f, -220f), (-120f, 220f)
+            };
+            foreach (var (ax, az) in searchAnchors)
+            {
+                for (float dx = -60f; dx <= 60f && deadEndSpots.Count < 4; dx += 12f)
+                {
+                    for (float dz = -60f; dz <= 60f && deadEndSpots.Count < 4; dz += 12f)
+                    {
+                        float px = ax + dx;
+                        float pz = az + dz;
+                        if (!nav.IsWorldPassable(px, pz, MobilityKind.Wheeled) ||
+                            !nav.IsInGiantComponent(nav.WorldToCellIndex(px, pz), MobilityKind.Wheeled))
+                        {
+                            continue;
+                        }
+                        session.SetContenderPose(0, px, pz, 0f);
+                        session.Step();
+
+                        for (int k = 0; k < 8; k++)
+                        {
+                            float yaw = k * (MathF.PI * 0.25f);
+                            float fx = MathF.Sin(yaw);
+                            float fz = MathF.Cos(yaw);
+                            var fwdHit = session.World.CastRayClosest((px, bot.Y + 0.35f, pz), (fx * 7.0f, 0f, fz * 7.0f));
+                            if (!fwdHit.Hit || !Box3DPhysicsTileSync.IsBuildingTileStableId(fwdHit.StableId))
+                            {
+                                continue;
+                            }
+                            float wallDist = fwdHit.Fraction * 7.0f;
+                            if (wallDist < 3.0f || wallDist > 5.0f)
+                            {
+                                continue;
+                            }
+                            var rearHit = session.World.CastRayClosest((px, bot.Y + 0.35f, pz), (-fx * 18.0f, 0f, -fz * 18.0f));
+                            if (rearHit.Hit)
+                            {
+                                continue;
+                            }
+                            float gx = px - fx * 22.0f;
+                            float gz = pz - fz * 22.0f;
+                            if (!nav.IsWorldPassable(gx, gz, MobilityKind.Wheeled) ||
+                                !nav.FindPath(px, pz, gx, gz, MobilityKind.Wheeled, scratch, path))
+                            {
+                                continue;
+                            }
+                            deadEndSpots.Add((px, pz, yaw, gx, gz));
+                            break;
+                        }
+                    }
+                }
+            }
+            Assert.True(deadEndSpots.Count >= 2, $"Expected >= 2 Sion building dead-end K-turn test sites, found {deadEndSpots.Count}");
+
+            foreach (var spec in new[] { Catalog.Jackal, Catalog.Mule })
+            {
+                session.State.SpawnChassisDrop(bot.X, bot.Z, spec);
+                Assert.True(session.TrySwapNearbyChassis(0));
+
+                for (int sIdx = 0; sIdx < Math.Min(2, deadEndSpots.Count); sIdx++)
+                {
+                    var spot = deadEndSpots[sIdx];
+                    var brain = new FixedGoalNavBrain(spot.GoalX, spot.GoalZ);
+                    session.SetBotBrain(0, brain);
+                    session.SetContenderPose(0, spot.StartX, spot.StartZ, spot.Yaw);
+
+                    bool escaped = false;
+                    float minGoalDist = float.PositiveInfinity;
+                    for (int t = 0; t < 540; t++)
+                    {
+                        session.Step();
+                        float dGoal = MathF.Sqrt((bot.X - spot.GoalX) * (bot.X - spot.GoalX) + (bot.Z - spot.GoalZ) * (bot.Z - spot.GoalZ));
+                        if (dGoal < minGoalDist) minGoalDist = dGoal;
+                        if (dGoal <= 8.0f)
+                        {
+                            escaped = true;
+                            break;
+                        }
+                    }
+
+                    _output.WriteLine(
+                        $"[Sion Dead-End K-Turn] {spec.Id,-6} spot#{sIdx} ({spot.StartX:F1},{spot.StartZ:F1}) -> ({spot.GoalX:F1},{spot.GoalZ:F1}): " +
+                        $"escaped={escaped} minDist={minGoalDist:F2}m sawRecovery={brain.SawRecovery} sawReverse={brain.SawReverseInRecovery}");
+                    Assert.True(brain.SawReverseInRecovery, $"{spec.Id} spot#{sIdx}: expected K-turn reverse leg when facing Sion wall");
+                    Assert.True(escaped, $"{spec.Id} spot#{sIdx}: failed to escape Sion dead-end wall via K-turn (minDist={minGoalDist:F2}m)");
+                }
+            }
+
+            // Part B: Sion urban navigation routes across Jackal & Mule (>= 95% pass without nose-lock)
+            var routes = new List<(float Sx, float Sz, float Syaw, float Gx, float Gz)>();
+            for (float ox = -360f; ox <= 360f && routes.Count < 12; ox += 48f)
+            {
+                for (float oz = -360f; oz <= 360f && routes.Count < 12; oz += 48f)
+                {
+                    if (!nav.IsWorldPassable(ox, oz, MobilityKind.Wheeled) ||
+                        !nav.IsInGiantComponent(nav.WorldToCellIndex(ox, oz), MobilityKind.Wheeled) ||
+                        session.State.Occupancy.IsBlocked(ox, oz, 2.0f))
+                    {
+                        continue;
+                    }
+                    bool tooClose = false;
+                    for (int prev = 0; prev < routes.Count; prev++)
+                    {
+                        float pdx = routes[prev].Sx - ox;
+                        float pdz = routes[prev].Sz - oz;
+                        if (pdx * pdx + pdz * pdz < 96f * 96f)
+                        {
+                            tooClose = true;
+                            break;
+                        }
+                    }
+                    if (tooClose) continue;
+
+                    for (int d = 0; d < 4; d++)
+                    {
+                        float ang = (d * 0.5f + 0.25f) * MathF.PI;
+                        float gx = ox + MathF.Sin(ang) * 48f;
+                        float gz = oz + MathF.Cos(ang) * 48f;
+                        if (nav.IsWorldPassable(gx, gz, MobilityKind.Wheeled) &&
+                            !session.State.Occupancy.IsBlocked(gx, gz, 2.0f) &&
+                            nav.IsInGiantComponent(nav.WorldToCellIndex(gx, gz), MobilityKind.Wheeled) &&
+                            nav.FindPath(ox, oz, gx, gz, MobilityKind.Wheeled, scratch, path) &&
+                            path.Count >= 4 &&
+                            path.Count <= 28)
+                        {
+                            nav.CellToWorld(path[^1], out float endX, out float endZ);
+                            float endDx = endX - gx;
+                            float endDz = endZ - gz;
+                            if (endDx * endDx + endDz * endDz > 6.0f * 6.0f)
+                            {
+                                continue;
+                            }
+                            // Start angled 90 deg off from goal to force urban cornering / K-turn where constrained
+                            routes.Add((ox, oz, MatchRules.NormalizeAngle(ang + 1.55f), gx, gz));
+                            break;
+                        }
+                    }
+                }
+            }
+            Assert.True(routes.Count >= 10, $"Expected >= 10 valid Sion urban routes, got {routes.Count}");
+
+            int totalRuns = 0;
+            int passedRuns = 0;
+            var routeFailures = new List<string>();
+            foreach (var spec in new[] { Catalog.Jackal, Catalog.Mule })
+            {
+                session.State.SpawnChassisDrop(bot.X, bot.Z, spec);
+                Assert.True(session.TrySwapNearbyChassis(0));
+
+                for (int rIdx = 0; rIdx < routes.Count; rIdx++)
+                {
+                    var r = routes[rIdx];
+                    totalRuns++;
+                    var brain = new FixedGoalNavBrain(r.Gx, r.Gz);
+                    session.SetHumanSlot(0, isHuman: true);
+                    session.SetContenderPose(0, r.Sx, r.Sz, r.Syaw);
+                    for (int sTick = 0; sTick < 20; sTick++)
+                    {
+                        session.SetHumanInput(0, new PlayerInput(0f, 0f, r.Sx + MathF.Sin(r.Syaw) * 20f, r.Sz + MathF.Cos(r.Syaw) * 20f, false, false, Brake: true));
+                        session.Step();
+                    }
+                    session.SetHumanSlot(0, isHuman: false);
+                    session.SetBotBrain(0, brain);
+                    session.SetContenderPose(0, r.Sx, r.Sz, r.Syaw);
+
+                    bool reached = false;
+                    float bestDist = float.PositiveInfinity;
+                    for (int t = 0; t < 900; t++)
+                    {
+                        session.Step();
+                        float d = MathF.Sqrt((bot.X - r.Gx) * (bot.X - r.Gx) + (bot.Z - r.Gz) * (bot.Z - r.Gz));
+                        if (d < bestDist) bestDist = d;
+                        if (d <= 10.5f)
+                        {
+                            reached = true;
+                            break;
+                        }
+                    }
+
+                    if (reached)
+                    {
+                        passedRuns++;
+                    }
+                    else
+                    {
+                        routeFailures.Add($"{spec.Id} route#{rIdx} ({r.Sx:F0},{r.Sz:F0})->({r.Gx:F0},{r.Gz:F0}) bestDist={bestDist:F1}m");
+                    }
+                }
+            }
+
+            double passRate = totalRuns > 0 ? (double)passedRuns / totalRuns : 0.0;
+            _output.WriteLine($"[Sion Urban Nav Suite] {passedRuns}/{totalRuns} ({passRate * 100.0:F1}%) passed; failures: {string.Join("; ", routeFailures)}");
+            Assert.True(passRate >= 0.95, $"Expected >= 95% Sion urban navigation pass rate, got {passedRuns}/{totalRuns} ({passRate * 100.0:F1}%): {string.Join("; ", routeFailures)}");
         }
     }
 }

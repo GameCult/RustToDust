@@ -132,7 +132,24 @@ namespace RustToDust.ArenaBots.Common
                 out selectedWeaponRange);
 
             float maxEngageRange = MathF.Min(selectedWeaponRange * 1.04f, MaxBotEngageRangeM);
-            float shooterYawRate = -steer * ComputeTurnRate(obs.Self.Chassis, obs.Self.LegIntegrity, obs.Mounted);
+            float turnRate = ComputeTurnRate(obs.Self.Chassis, obs.Self.LegIntegrity, obs.Mounted);
+            float shooterYawRate;
+            if (obs.Self.Chassis.Mobility == MobilityKind.Wheeled)
+            {
+                float sinY = MathF.Sin(obs.Self.Yaw);
+                float cosY = MathF.Cos(obs.Self.Yaw);
+                float signedForwardSpeed = obs.Self.Velocity.X * sinY + obs.Self.Velocity.Z * cosY;
+                shooterYawRate = MatchRules.ComputeWheeledTargetYawRate(
+                    obs.Self.Chassis,
+                    signedForwardSpeed,
+                    steer,
+                    turnRate,
+                    gripScale: 1f);
+            }
+            else
+            {
+                shooterYawRate = -steer * turnRate;
+            }
             Vector3 eyePos = new(
                 obs.Self.Position.X,
                 MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis),
