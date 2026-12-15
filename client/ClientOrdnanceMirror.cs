@@ -409,7 +409,7 @@ public sealed class ClientOrdnanceMirror
 
                 if (stepDt > 0f)
                 {
-                    volumetrics.UpdateOrdnanceRibbon(s.OrdnanceId, s.Pos - dir * 0.18f, s.Vel, s.Color, isRocket);
+                    volumetrics.UpdateOrdnanceRibbon(s.OrdnanceId, s.Pos - dir * 0.06f, s.Vel, s.Color, isRocket);
                 }
             }
         }

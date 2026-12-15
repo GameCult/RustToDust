@@ -928,12 +928,12 @@ public sealed class VolumetricEmitterPool
 
         SpawnEmitter(
             EmitterSmoke,
-            startPos: start + dir * 0.2f,
+            startPos: start - dir * 0.25f,
             endPos: start + dir * (2.6f * scale),
             velStart: dir * 2.8f + Vector3.Up * 0.8f,
             velEnd: dir * 4.2f + Vector3.Up * 1.4f,
-            radiusA0: 0.48f * scale,
-            radiusA1: 1.55f * scale,
+            radiusA0: 0.78f * scale,
+            radiusA1: 1.75f * scale,
             radiusB0: 0.75f * scale,
             radiusB1: 2.15f * scale,
             density0: 1.35f,
@@ -1057,7 +1057,7 @@ public sealed class VolumetricEmitterPool
             liveHeadPos: pos,
             travelVel: vel,
             driftVel: drift,
-            radius0: isRocket ? 0.58f : 0.40f,
+            radius0: isRocket ? 0.68f : 0.45f,
             radius1: isRocket ? 2.10f : 1.25f,
             density0: isRocket ? 1.10f : 0.65f,
             density1: 0.05f,
@@ -1189,7 +1189,8 @@ public sealed class VolumetricEmitterPool
         float scale = isContender ? 1.25f : 0.85f;
         float speed = podVel.Length();
         Vector3 upTrail = speed > 1f ? (-podVel / speed) : Vector3.Up;
-        Vector3 headTip = podPos + upTrail * (0.45f * scale);
+        // Pin head forward of the heatshield nose with radius > hull radius so plasma/smoke wraps camera-facing flanks up to sceneDepth.
+        Vector3 headTip = podPos - upTrail * (0.55f * scale);
         Vector3 driftVel = upTrail * 2.4f;
         AdvancePinnedRibbon(
             ribbonKey: (1UL << 32) | (uint)podId,
@@ -1197,11 +1198,11 @@ public sealed class VolumetricEmitterPool
             liveHeadPos: headTip,
             travelVel: podVel,
             driftVel: driftVel,
-            radius0: 0.95f * scale,
+            radius0: 1.92f * scale,
             radius1: 2.65f * scale,
-            density0: 1.05f,
+            density0: 0.96f,
             density1: 0.08f,
-            temp0: 0.76f + heatGlow * 0.45f,
+            temp0: 1.08f + heatGlow * 0.45f,
             temp1: 0.02f,
             tint0: new Color(0.56f, 0.44f, 0.36f),
             tint1: new Color(0.28f, 0.26f, 0.25f),
@@ -1286,12 +1287,12 @@ public sealed class VolumetricEmitterPool
         float jetLen = MathF.Min(12f * scale, MathF.Max(3.5f, agl * 0.6f));
         SpawnEmitter(
             EmitterRetroPlume,
-            startPos: podBasePos,
+            startPos: podBasePos + Vector3.Up * (0.35f * scale),
             endPos: podBasePos - new Vector3(0f, jetLen, 0f),
             velStart: new Vector3(0f, -8f, 0f),
             velEnd: new Vector3(NextSigned() * 2.5f, -4f, NextSigned() * 2.5f),
-            radiusA0: 0.85f * scale,
-            radiusA1: 1.6f * scale,
+            radiusA0: 1.55f * scale,
+            radiusA1: 2.25f * scale,
             radiusB0: 1.65f * scale,
             radiusB1: 3.4f * scale,
             density0: 1.85f,
@@ -1483,11 +1484,11 @@ public sealed class VolumetricEmitterPool
             endPos: pos + new Vector3(0f, 1.4f, 0f),
             velStart: new Vector3(NextSigned() * 0.6f, 2.2f, NextSigned() * 0.6f),
             velEnd: new Vector3(NextSigned() * 0.8f, 3.0f, NextSigned() * 0.8f),
-            radiusA0: 0.45f,
-            radiusA1: 1.45f + heatT * 0.4f,
-            radiusB0: 0.55f,
-            radiusB1: 1.65f + heatT * 0.5f,
-            density0: 0.72f,
+            radiusA0: 0.85f,
+            radiusA1: 1.55f + heatT * 0.4f,
+            radiusB0: 0.95f,
+            radiusB1: 1.75f + heatT * 0.5f,
+            density0: 0.62f,
             density1: 0.06f,
             temp0: 0.25f + heatT * 0.45f,
             temp1: 0f,
@@ -1514,9 +1515,9 @@ public sealed class VolumetricEmitterPool
             endPos: pos + new Vector3(0f, 1.8f, 0f),
             velStart: new Vector3(NextSigned() * 0.5f, 2.1f, NextSigned() * 0.5f),
             velEnd: new Vector3(NextSigned() * 0.8f, 3.2f, NextSigned() * 0.8f),
-            radiusA0: 0.62f,
-            radiusA1: 1.95f + dmgT * 0.65f,
-            radiusB0: 0.75f,
+            radiusA0: 0.95f,
+            radiusA1: 2.00f + dmgT * 0.65f,
+            radiusB0: 1.10f,
             radiusB1: 2.35f + dmgT * 0.75f,
             density0: 1.65f,
             density1: 0.24f,

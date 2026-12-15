@@ -373,15 +373,28 @@ void main() {
                 float vDL = texelFetch(u_depthTex, max(px - ivec2(2, 0), ivec2(0)), 0).r;
                 float vDD = texelFetch(u_depthTex, min(px + ivec2(0, 2), fullRes - ivec2(1)), 0).r;
                 float vDU = texelFetch(u_depthTex, max(px - ivec2(0, 2), ivec2(0)), 0).r;
-                bool volSkySmooth = (centerDepth <= 0.0 && vDR <= 0.0 && vDL <= 0.0 && vDD <= 0.0 && vDU <= 0.0);
+                float nDR = texelFetch(u_depthTex, min(px + ivec2(1, 0), fullRes - ivec2(1)), 0).r;
+                float nDL = texelFetch(u_depthTex, max(px - ivec2(1, 0), ivec2(0)), 0).r;
+                float nDD = texelFetch(u_depthTex, min(px + ivec2(0, 1), fullRes - ivec2(1)), 0).r;
+                float nDU = texelFetch(u_depthTex, max(px - ivec2(0, 1), ivec2(0)), 0).r;
+                bool volSkySmooth = (centerDepth <= 0.0
+                    && vDR <= 0.0 && vDL <= 0.0 && vDD <= 0.0 && vDU <= 0.0
+                    && nDR <= 0.0 && nDL <= 0.0 && nDD <= 0.0 && nDU <= 0.0);
                 float dFullLin = linearizeReverseZ(centerDepth);
                 float dR = linearizeReverseZ(vDR);
                 float dL = linearizeReverseZ(vDL);
                 float dD = linearizeReverseZ(vDD);
                 float dU = linearizeReverseZ(vDU);
-                float dMaxDelta = max(max(abs(dR - dFullLin), abs(dL - dFullLin)),
-                                      max(abs(dD - dFullLin), abs(dU - dFullLin)));
-                float lapMax = max(abs(0.5 * (dR + dL) - dFullLin), abs(0.5 * (dD + dU) - dFullLin));
+                float ndR = linearizeReverseZ(nDR);
+                float ndL = linearizeReverseZ(nDL);
+                float ndD = linearizeReverseZ(nDD);
+                float ndU = linearizeReverseZ(nDU);
+                float dMaxDelta = max(
+                    max(max(abs(dR - dFullLin), abs(dL - dFullLin)), max(abs(dD - dFullLin), abs(dU - dFullLin))),
+                    max(max(abs(ndR - dFullLin), abs(ndL - dFullLin)), max(abs(ndD - dFullLin), abs(ndU - dFullLin))));
+                float lapMax = max(
+                    max(abs(0.5 * (dR + dL) - dFullLin), abs(0.5 * (dD + dU) - dFullLin)),
+                    max(abs(0.5 * (ndR + ndL) - dFullLin), abs(0.5 * (ndD + ndU) - dFullLin)));
                 float linEdge = dMaxDelta / max(dFullLin, 0.75);
                 float lapEdge = lapMax / max(dFullLin, 0.75);
 
@@ -397,10 +410,17 @@ void main() {
                     for (int oy = -1; oy <= 1; ++oy) {
                         for (int ox = -1; ox <= 1; ++ox) {
                             ivec2 sp = clamp(baseHalf + ivec2(ox, oy), ivec2(0), mMax);
-                            ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToMarch - 0.5)), ivec2(0), fullRes - ivec2(1));
-                            float halfLin = linearizeReverseZ(texelFetch(u_depthTex, fullTap, 0).r);
-                            minMarchDepth = min(minMarchDepth, halfLin);
-                            float absDiff = abs(halfLin - dFullLin);
+                            // Match volumetric_raymarch.glsl dMax over the full-res block mapped to half-res texel sp
+                            ivec2 b0 = clamp(ivec2(floor(vec2(sp) / scaleToMarch)), ivec2(0), fullRes - ivec2(1));
+                            ivec2 b1 = clamp(ivec2(ceil(vec2(sp + ivec2(1)) / scaleToMarch)) - ivec2(1), b0, fullRes - ivec2(1));
+                            float spMaxLin = 0.0;
+                            for (int sy = b0.y; sy <= b1.y; ++sy) {
+                                for (int sx = b0.x; sx <= b1.x; ++sx) {
+                                    spMaxLin = max(spMaxLin, linearizeReverseZ(texelFetch(u_depthTex, ivec2(sx, sy), 0).r));
+                                }
+                            }
+                            minMarchDepth = min(minMarchDepth, spMaxLin);
+                            float absDiff = abs(spMaxLin - dFullLin);
                             float dRel = absDiff / max(0.35, dFullLin * 0.045);
                             float depthW = exp(-dRel * dRel * 5.0);
                             vec2 subOff = vec2(sp) - halfCoord;
@@ -416,7 +436,7 @@ void main() {
                         }
                     }
 
-                    // Thin foreground occluder strictly in front of all 3x3 taps: keep un-bled edge
+                    // Thin foreground occluder strictly in front of all 3x3 behind-object taps: preserve clean edge
                     if (!(wSum < 1e-3 && dFullLin < minMarchDepth * 0.92)) {
                         vol = (wSum > 1e-5) ? (accum / wSum) : bestVol;
                     }

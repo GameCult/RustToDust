@@ -138,7 +138,7 @@ void main() {
         VolumetricEmitter em = u_emitters.emitters[tid];
         float rA = em.posRadius.w;
         float rB = em.params.y;
-        float rBound = max(rA, rB) * 1.95;
+        float rBound = max(rA, rB) * 1.28;
 
         vec3 wA = em.posRadius.xyz - u_frame.camPosTime.xyz;
         vec3 wB = em.endRadiusTemp.xyz - u_frame.camPosTime.xyz;

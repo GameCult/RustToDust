@@ -722,6 +722,7 @@ void main() {
                 vec4 flowSample = vec4(0.0);
                 float shock = 0.0;
                 vec3 stepCurl = vec3(0.0);
+                vec3 stepMixwell = vec3(0.0);
                 float coneWidth = max(tEval * pixelAngle, dsCell * 0.16);
 
                 float rhoSum = 0.0;
@@ -784,6 +785,9 @@ void main() {
                         stepCurl = (curlLod < 0.06)
                             ? vec3(0.0)
                             : aetheriaFlow(worldPos - flowSample.rgb * 0.20, 11.0, 0.09, elapsed) * curlLod;
+                        stepMixwell = tileVortexCount > 0u
+                            ? evalMixwellVortices(worldPos - flowSample.rgb * 0.35, tileVortexCount)
+                            : vec3(0.0);
                         hasFlow = true;
                     }
 
@@ -797,9 +801,8 @@ void main() {
                     }
                     vec3 advectedPos = worldPos - flowOffset;
 
-                    vec3 mixwellDelta = tileVortexCount > 0u ? evalMixwellVortices(advectedPos, tileVortexCount) : vec3(0.0);
                     float curlScale = mix(0.18, 0.34, clamp(ageNorm * 1.1 + advSegT * 0.45, 0.0, 1.0)) * radAvg;
-                    vec3 evalPos = advectedPos + mixwellDelta + stepCurl * curlScale;
+                    vec3 evalPos = advectedPos + stepMixwell + stepCurl * curlScale;
 
                     float segT = ab2 > 1e-5 ? clamp(dot(evalPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
                     vec3 closest = A + ab * segT;
@@ -849,7 +852,9 @@ void main() {
 
                             if (rho_k > 1e-4) {
                                 vec3 radN = safeNorm(radialVec + vec3(0.0, 0.28 * rad, 0.0));
-                                float coreRadial = pow(clamp(eroded, 0.0, 1.0), 1.35) * clamp(1.0 - distNorm, 0.0, 1.0);
+                                float coreRadial = (emType == 2u)
+                                    ? pow(clamp(eroded, 0.0, 1.0), 0.85)
+                                    : pow(clamp(eroded, 0.0, 1.0), 1.35) * clamp(1.0 - distNorm, 0.0, 1.0);
                                 float localTemp = max(emTemp * coreRadial, shock * 0.22);
                                 float localNoise = clamp((n1 - 0.45 * n2) * 2.5 + 0.25, 0.0, 1.0);
                                 float localPlasma = (emType == 3u || emType == 4u) ? 1.0 : 0.0;
