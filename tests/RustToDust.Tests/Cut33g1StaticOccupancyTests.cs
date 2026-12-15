@@ -456,9 +456,114 @@ namespace RustToDust.Tests
         public void Occupancy_Construction_Budget()
         {
             var state = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
-            _output.WriteLine($"StaticOccupancy pristine build time: {state.Occupancy.PristineBuildMs:F1} ms (builtHere={state.Occupancy.PristineBuiltByThisInstance}) [{state.Occupancy.PristineBreakdown}]");
-            Assert.True(state.Occupancy.PristineBuildMs <= 2500.0,
-                $"Expected pristine StaticOccupancy raster build <= 2500 ms, got {state.Occupancy.PristineBuildMs:F1} ms ({state.Occupancy.PristineBreakdown})");
+            var coldParallel = StaticOccupancy.BuildOrSharePristine(
+                state,
+                bypassDiskCache: true,
+                diskCacheDirOverride: null,
+                bypassInMemoryCache: true,
+                forceSequential: false);
+            _output.WriteLine($"StaticOccupancy cold parallel build time: {coldParallel.PristineBuildMs:F1} ms [{coldParallel.PristineBreakdown}]");
+            Assert.True(coldParallel.PristineBuiltByThisInstance);
+            Assert.True(coldParallel.PristineBuildMs <= 2500.0,
+                $"Expected cold parallel StaticOccupancy raster build <= 2500 ms, got {coldParallel.PristineBuildMs:F1} ms ({coldParallel.PristineBreakdown})");
+
+            var coldSequential = StaticOccupancy.BuildOrSharePristine(
+                state,
+                bypassDiskCache: true,
+                diskCacheDirOverride: null,
+                bypassInMemoryCache: true,
+                forceSequential: true);
+            Assert.True(StaticOccupancy.ArePristineRastersBitEqual(coldParallel, coldSequential),
+                "Expected parallel BuildPristineRaster to have 0-bit diff vs sequential BuildPristineRaster");
+        }
+
+        [Fact]
+        public void Occupancy_DiskCache_RoundTripAndCorruptAutoRebuild()
+        {
+            var state = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);
+            string tempDir = Path.Combine(Path.GetTempPath(), "rtd_occ_cache_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                // 1. Cold miss writes cache file
+                var built = StaticOccupancy.BuildOrSharePristine(
+                    state,
+                    bypassDiskCache: false,
+                    diskCacheDirOverride: tempDir,
+                    bypassInMemoryCache: true);
+                Assert.True(built.PristineBuiltByThisInstance);
+                string[] files = Directory.GetFiles(tempDir, "*.occ");
+                Assert.Single(files);
+
+                // 2. Warm disk-cache load (bypassing in-memory PristineCache) < 50 ms & 0-bit diff
+                var loaded = StaticOccupancy.BuildOrSharePristine(
+                    state,
+                    bypassDiskCache: false,
+                    diskCacheDirOverride: tempDir,
+                    bypassInMemoryCache: true);
+                Assert.False(loaded.PristineBuiltByThisInstance);
+                _output.WriteLine($"Disk cache load time: {loaded.PristineBuildMs:F2} ms [{loaded.PristineBreakdown}]");
+                Assert.True(loaded.PristineBuildMs < 50.0,
+                    $"Expected Sion disk cache load < 50 ms, got {loaded.PristineBuildMs:F2} ms");
+                Assert.True(StaticOccupancy.ArePristineRastersBitEqual(built, loaded));
+
+                // 3. Corrupt disk cache file -> auto-deleted, rebuilt cleanly, and re-saved
+                byte[] bytes = File.ReadAllBytes(files[0]);
+                bytes[^1] ^= 0xFF;
+                File.WriteAllBytes(files[0], bytes);
+
+                var rebuilt = StaticOccupancy.BuildOrSharePristine(
+                    state,
+                    bypassDiskCache: false,
+                    diskCacheDirOverride: tempDir,
+                    bypassInMemoryCache: true);
+                Assert.True(rebuilt.PristineBuiltByThisInstance);
+                Assert.True(StaticOccupancy.ArePristineRastersBitEqual(built, rebuilt));
+
+                var reloadedAfterRepair = StaticOccupancy.BuildOrSharePristine(
+                    state,
+                    bypassDiskCache: false,
+                    diskCacheDirOverride: tempDir,
+                    bypassInMemoryCache: true);
+                Assert.False(reloadedAfterRepair.PristineBuiltByThisInstance);
+                Assert.True(StaticOccupancy.ArePristineRastersBitEqual(built, reloadedAfterRepair));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public void TriHit2D_TinySegment_MatchesExactCircleParity()
+        {
+            // Degenerate triangle whose longest edge has 0 < l2 <= 1e-8f (e.g. 5e-5m edge => l2 = 2.5e-9 <= 1e-8)
+            var a = new Vector3(10.0f, 0f, 20.0f);
+            var b = new Vector3(10.0f + 5e-5f, 0f, 20.0f);
+            var c = new Vector3(10.0f, 0f, 20.0f + 1e-5f);
+
+            // Sample grid around (10, 20) within +/- 1.0m: must match exact 0.71m circle
+            float rSq = StaticOccupancy.CellHitRadiusM * StaticOccupancy.CellHitRadiusM;
+            for (int iz = -10; iz <= 10; iz++)
+            {
+                for (int ix = -10; ix <= 10; ix++)
+                {
+                    float px = a.X + ix * 0.1f;
+                    float pz = a.Z + iz * 0.1f;
+                    float dx = px - a.X;
+                    float dz = pz - a.Z;
+                    bool expected = dx * dx + dz * dz <= rSq;
+                    bool actual = StaticOccupancy.TestTriHit2DContainsOrNearForTest(a, b, c, px, pz);
+                    Assert.Equal(expected, actual);
+                }
+            }
+
+            // Also test 0-length degenerate point
+            Assert.True(StaticOccupancy.TestTriHit2DContainsOrNearForTest(a, a, a, 10.5f, 20.5f)); // dist^2 = 0.5 <= 0.5041
+            Assert.False(StaticOccupancy.TestTriHit2DContainsOrNearForTest(a, a, a, 10.6f, 20.6f)); // dist^2 = 0.72 > 0.5041
         }
 
         [Fact]
