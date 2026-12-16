@@ -6001,7 +6001,14 @@ namespace RustToDust.Ymir
                                         {
                                             ws.FootSole[i] = snappedVert;
                                             ws.FootNormal[i] = WalkerState.SampleTerrainNormal(terrain, snappedVert.X, snappedVert.Z);
+                                            pulledToGround = true;
                                         }
+                                    }
+                                    if (!pulledToGround && !IsSoleOnSurface(ws.FootSole[i], terrain, gaitWorld, 0.14f) &&
+                                        CountOtherPlantedSupport(ws, i) >= Math.Min(ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot), 2))
+                                    {
+                                        BeginLegSwing(ws, i, pos, qYaw, horizVel, horizVel, yawRate, yawRate, rideH, MathF.Max(0f, -ws.PelvisOffset.Y), 0.10f, GetActiveDuty(ws), terrain, gaitWorld);
+                                        liftedInPostStep[i] = true;
                                     }
                                 }
                                 else
