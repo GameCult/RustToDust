@@ -167,7 +167,7 @@ namespace RustToDust.Ymir
             Geom = WalkerGeometrySpec.GetForChassis(spec.Id);
             GeomScale = Geom.ModelHalfHeight > 1e-4f ? spec.HalfHeight / Geom.ModelHalfHeight : 1f;
             PivotLegIdx = -1;
-            CurrentDuty = Geom.LegCount == 2 ? 0.54f : 0.62f;
+            CurrentDuty = Geom.LegCount >= 4 ? 0.72f : 0.54f;
         }
 
         public void TranslateHoriz(float dx, float dz)
@@ -1063,7 +1063,7 @@ namespace RustToDust.Ymir
             ws.Geom.LegCount == 2 ||
             (ws.CurrentDuty < 0.52f && slopeNy >= 0.985f && !ws.IsScrambling && !reversing)
                 ? 1
-                : 2;
+                : ((ws.CurrentDuty >= 0.64f || slopeNy < 0.94f) ? 3 : 2);
 
         private static int CountOtherPlantedSupport(WalkerState ws, int excludeIdx)
         {
@@ -2479,11 +2479,15 @@ namespace RustToDust.Ymir
                         }
                         if (!swingToGround)
                         {
+                            bool wasSwingingLand = ws.IsSwinging[i];
                             if (landDists[i] > 0.75f && reachedGround) genuinelyGroundedLand++;
                             ws.Planted[i] = true;
                             ws.IsSwinging[i] = false;
                             ws.SwingElapsed[i] = 0f;
-                            ws.Phase[i] = 0f;
+                            if (wasSwingingLand || ws.Phase[i] >= GetActiveDuty(ws))
+                            {
+                                ws.Phase[i] = 0f;
+                            }
                             ws.FootSole[i] = plantSole;
                             ws.FootNormal[i] = plantN;
                             ws.SwingStartSole[i] = ws.FootSole[i];
@@ -2645,7 +2649,7 @@ namespace RustToDust.Ymir
             }
 
             float steepBlend = Math.Clamp((0.97f - groundN.Y) / 0.14f, 0f, 1f);
-            float couplingK = (isQuad && ws.QuadGaitAlpha > 0.60f) ? 10.5f : 4.5f;
+            float couplingK = (isQuad && ws.QuadGaitAlpha > 0.65f) ? 16.0f : 4.5f;
             Span<float> nextPhase = stackalloc float[4];
             for (int i = 0; i < n; i++)
             {
@@ -2674,7 +2678,7 @@ namespace RustToDust.Ymir
                         couplingTerm += MathF.Sin(MathF.Tau * err);
                     }
                     float dPhi = (baseFreq * ws.PhaseAmplitude[i] + (couplingK / MathF.Max(1, n - 1)) * couplingTerm / MathF.Tau) * dt;
-                    float candPhi = ws.Phase[i] + dPhi;
+                    float candPhi = MathF.Max(0f, ws.Phase[i] + dPhi);
                     // Never advance a stance leg past duty unless it is allowed to begin swing
                     if (candPhi >= duty)
                     {
@@ -2806,7 +2810,9 @@ namespace RustToDust.Ymir
                 float arachHorizNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipWorld.X, hipWorld.Z));
                 bool arachnidTucked = ws.Geom.IsArachnidUp &&
                                       (arachHorizNow < arachMinPre * ws.GeomScale ||
-                                       Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNext.X, hipNext.Z)) < (arachMinPre - 0.05f) * ws.GeomScale);
+                                       Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNext.X, hipNext.Z)) < (arachMinPre - 0.05f) * ws.GeomScale ||
+                                       distNow < leg.MinLegReach * 1.62f * ws.GeomScale ||
+                                       distNext < leg.MinLegReach * 1.56f * ws.GeomScale);
                 Vector3 footRelCurr = Vector3.Transform(new Vector3(ws.FootSole[i].X - pos.X, 0f, ws.FootSole[i].Z - pos.Z), qYawInv);
                 Vector3 footRelNextMid = Vector3.Transform(new Vector3(ws.FootSole[i].X - posNextMid.X, 0f, ws.FootSole[i].Z - posNextMid.Z), qNextMidInv);
                 bool latCrossed = false;
@@ -2876,13 +2882,22 @@ namespace RustToDust.Ymir
                             break;
                         }
                     }
-                    if (ws.Geom.IsArachnidUp && arachnidTurnOrRev)
+                    if (ws.Geom.IsArachnidUp)
                     {
-                        float arachHorizJ = Vector2.Distance(new Vector2(ws.FootSole[j].X, ws.FootSole[j].Z), new Vector2(hipJ.X, hipJ.Z));
-                        if (arachHorizJ < 0.72f * ws.GeomScale && arachHorizJ < arachHorizNow - 0.04f * ws.GeomScale)
+                        float distJ = (ankJ - hipJ).Length();
+                        if (distJ < legJ.MinLegReach * 1.66f * ws.GeomScale && distJ < distNow - 0.02f * ws.GeomScale)
                         {
                             trapsUrgentOther = true;
                             break;
+                        }
+                        if (arachnidTurnOrRev)
+                        {
+                            float arachHorizJ = Vector2.Distance(new Vector2(ws.FootSole[j].X, ws.FootSole[j].Z), new Vector2(hipJ.X, hipJ.Z));
+                            if (arachHorizJ < 0.72f * ws.GeomScale && arachHorizJ < arachHorizNow - 0.04f * ws.GeomScale)
+                            {
+                                trapsUrgentOther = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -2946,25 +2961,7 @@ namespace RustToDust.Ymir
                 Vector3 swingDesHoriz = (ws.IsScrambling && desHSpeed > ContenderScramble.WalkerMaxSpeedMps)
                     ? Vector3.Normalize(desHoriz) * ContenderScramble.WalkerMaxSpeedMps
                     : desHoriz;
-                float candidateSwingDur = actualSwingDur;
-                if (isQuad && ws.QuadGaitAlpha > 0.60f && !ws.IsScrambling && !reversing)
-                {
-                    float phaseErr = 0f;
-                    int plantedRefs = 0;
-                    for (int j = 0; j < n; j++)
-                    {
-                        if (j == bestCandidate || !ws.Planted[j] || ws.IsSwinging[j]) continue;
-                        float deltaIJ = GetTargetPhaseOffset(ws, bestCandidate, j, steepBlend);
-                        phaseErr += ShortestPhaseDiff(ws.Phase[j] + deltaIJ, ws.Phase[bestCandidate]);
-                        plantedRefs++;
-                    }
-                    if (plantedRefs > 0)
-                    {
-                        float avgErr = phaseErr / plantedRefs;
-                        candidateSwingDur = Math.Clamp(actualSwingDur * (1f - Math.Clamp(avgErr * 0.55f, -0.18f, 0.18f)), 0.18f, 0.335f);
-                    }
-                }
-                BeginLegSwing(ws, bestCandidate, pos, qYaw, horizVel, swingDesHoriz, yawRate, targetYawVel, rideH, crouchM, candidateSwingDur, duty, terrain, queryWorld);
+                BeginLegSwing(ws, bestCandidate, pos, qYaw, horizVel, swingDesHoriz, yawRate, targetYawVel, rideH, crouchM, actualSwingDur, duty, terrain, queryWorld);
                 ws.LiftedInPreStep[bestCandidate] = true;
                 if (gallopCruiseEligible && curPlantedAll == 1 && ws.GallopTakeoffTimer > 0f)
                 {
@@ -4840,13 +4837,13 @@ namespace RustToDust.Ymir
                         bool flatStraightPre = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f && curHSpeed <= 15.5f;
                         bool flatStraightFast = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f;
                         float arachMinPost = arachnidTurnOrRevPre ? 0.64f : 0.52f;
-                        float minArachPre = (flatStraightFast ? legI.MinLegReach * 1.48f : MathF.Max(legI.MinLegReach * 1.48f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
+                        float minArachPre = (flatStraightFast ? legI.MinLegReach * 1.60f : MathF.Max(legI.MinLegReach * 1.60f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
                         float arachRadNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipI.X, hipI.Z));
                         float arachRadNext = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNextI.X, hipNextI.Z));
                         bool arachnidTuckedPost = ws.Geom.IsArachnidUp &&
                                                   (arachRadNow < arachMinPost * ws.GeomScale ||
                                                    arachRadNext < (arachMinPost - 0.05f) * ws.GeomScale ||
-                                                   (!flatStraightFast && dNow < minArachPre));
+                                                   dNow < minArachPre);
                         float preNowFrac = n >= 4
                             ? (flatStraightFast ? 0.925f : 0.890f)
                             : (flatStraightPre ? 0.955f : (curHSpeed <= 16.5f ? 0.905f : 0.895f));
