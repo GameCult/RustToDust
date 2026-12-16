@@ -4571,7 +4571,7 @@ namespace RustToDust.Tests
                     session.SetContenderPose(0, 0f, 0f, 0f);
 
                     var c = session.State.Contenders[0];
-                    var ws = session.GetWalkerState(true, c.Id)!;
+                    var wsTurn = session.GetWalkerState(true, c.Id)!;
                     for (int t = 0; t < 130; t++)
                     {
                         float steer = t >= 45 ? steerCmd : 0f;
@@ -4587,13 +4587,13 @@ namespace RustToDust.Tests
                     }
                     if (steerCmd < 0f)
                     {
-                        Assert.True(ws.QuadLeadSign < 0f, $"{spec.Id} Left turn expected FL lead (QuadLeadSign < 0), got {ws.QuadLeadSign}");
+                        Assert.True(wsTurn.QuadLeadSign < 0f, $"{spec.Id} Left turn expected FL lead (QuadLeadSign < 0), got {wsTurn.QuadLeadSign}");
                     }
                     else
                     {
-                        Assert.True(ws.QuadLeadSign > 0f, $"{spec.Id} Right turn expected FR lead (QuadLeadSign > 0), got {ws.QuadLeadSign}");
+                        Assert.True(wsTurn.QuadLeadSign > 0f, $"{spec.Id} Right turn expected FR lead (QuadLeadSign > 0), got {wsTurn.QuadLeadSign}");
                     }
-                    Assert.False(ws.InGallopSuspension);
+                    Assert.False(wsTurn.InGallopSuspension);
                 }
             }
         }
