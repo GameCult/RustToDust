@@ -2019,20 +2019,20 @@ namespace RustToDust.ArenaBots.Common
             public float PreScore;
         }
 
-        private static bool IsHoldLikelyOccluded2D(
+        private static bool Is2DLaneBlocked(
             IBotWorldQuery world,
-            float hx,
-            float hz,
-            float targetX,
-            float targetZ)
+            float ax,
+            float az,
+            float bx,
+            float bz)
         {
-            if (!HasClear2DBuildingLane(world, hx, hz, targetX, targetZ))
+            if (!HasClear2DBuildingLane(world, ax, az, bx, bz))
             {
                 return true;
             }
 
-            float dx = targetX - hx;
-            float dz = targetZ - hz;
+            float dx = bx - ax;
+            float dz = bz - az;
             float len = MathF.Sqrt(dx * dx + dz * dz);
             if (len < 6f)
             {
@@ -2040,9 +2040,10 @@ namespace RustToDust.ArenaBots.Common
             }
             float dirX = dx / len;
             float dirZ = dz / len;
-            return (len > 6f && world.IsPointBlocked(hx + dirX * 4.5f, hz + dirZ * 4.5f, 0.55f)) ||
-                   (len > 11f && world.IsPointBlocked(hx + dirX * 8.5f, hz + dirZ * 8.5f, 0.55f)) ||
-                   (len > 16f && world.IsPointBlocked(hx + dirX * 13.5f, hz + dirZ * 13.5f, 0.55f));
+            return (len > 6f && world.IsPointBlocked(ax + dirX * 4.5f, az + dirZ * 4.5f, 0.55f)) ||
+                   (len > 11f && world.IsPointBlocked(ax + dirX * 8.5f, az + dirZ * 8.5f, 0.55f)) ||
+                   (len > 16f && world.IsPointBlocked(ax + dirX * 13.5f, az + dirZ * 13.5f, 0.55f)) ||
+                   (len > 22f && world.IsPointBlocked(ax + dirX * 20.0f, az + dirZ * 20.0f, 0.55f));
         }
 
         private static void InsertCornerPeekCandidate(
@@ -2127,8 +2128,8 @@ namespace RustToDust.ArenaBots.Common
                 return;
             }
 
-            if (!HasClear2DBuildingLane(obs.World, px, pz, targetX, targetZ) ||
-                !IsHoldLikelyOccluded2D(obs.World, hx, hz, targetX, targetZ))
+            if (Is2DLaneBlocked(obs.World, px, pz, targetX, targetZ) ||
+                !Is2DLaneBlocked(obs.World, hx, hz, targetX, targetZ))
             {
                 return;
             }
@@ -2208,9 +2209,9 @@ namespace RustToDust.ArenaBots.Common
             int topCount = 0;
 
             // 1. Direct local corner around current self position (covers both "currently in Hold" and "currently at Peek")
-            ReadOnlySpan<float> latSteps = stackalloc float[] { 4.5f, 7.0f, 9.5f };
+            ReadOnlySpan<float> latSteps = stackalloc float[] { 4.5f, 7.0f, 9.5f, 11.0f };
             ReadOnlySpan<float> fwdShifts = stackalloc float[] { 0f, 3.5f, -3.5f };
-            bool selfHasLane = HasClear2DBuildingLane(obs.World, selfX, selfZ, targetAimPos.X, targetAimPos.Z);
+            bool selfHasLane = !Is2DLaneBlocked(obs.World, selfX, selfZ, targetAimPos.X, targetAimPos.Z);
             for (int f = 0; f < fwdShifts.Length; f++)
             {
                 for (int l = 0; l < latSteps.Length; l++)
