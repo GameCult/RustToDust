@@ -1673,7 +1673,7 @@ namespace RustToDust.Tests
                     (tourist.X, tourist.Y + 2f, tourist.Z),
                     shotDir,
                     shooterPos,
-                    WeaponVisualClass.Ballistic,
+                    WeaponVisualClass.KineticLight,
                     Catalog.Mg762.Id,
                     isAirburst: false,
                     damage: Catalog.Mg762.WeaponDamage,

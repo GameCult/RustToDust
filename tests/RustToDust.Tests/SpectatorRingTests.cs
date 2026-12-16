@@ -256,7 +256,7 @@ namespace RustToDust.Tests
             // Advance 1.5s hold + 2.5s decay (40 dmg / 18 = 2.22s -> decays to 0)
             for (int t = 0; t < 240; t++)
             {
-                ring.UpdateClearance(contenders, 1f / 60f);
+                ring.UpdateClearance(contenders, 1f / 60f, static (_, _) => true);
             }
 
             // Two more stray hits from contender 0 start from a fresh zeroed ledger and still do not provoke
