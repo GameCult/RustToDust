@@ -3489,8 +3489,8 @@ namespace RustToDust.Tests
                             prevPlanted[i] = ws.Planted[i];
                             prevFoot[i] = ws.FootSole[i];
                         }
-                        int tickMinSupport = (nLegs >= 4 && ws.Grounded && !ws.IsAirborne && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.985f && !ws.HasPendingPivot)
-                            ? ((ws.CurrentDuty < 0.44f && (ws.InGallopSuspension || ws.GallopTakeoffTimer > 0f)) ? 0 : 1)
+                        int tickMinSupport = (nLegs >= 4 && ws.Grounded && !ws.IsAirborne && ws.CurrentDuty < 0.52f && !ws.IsScrambling && !ws.HasPendingPivot)
+                            ? ((ws.CurrentDuty < 0.44f && ws.GroundNormal.Y >= 0.985f && (ws.InGallopSuspension || ws.GallopTakeoffTimer > 0f)) ? 0 : 1)
                             : minSupportWalk;
                         if (plantedNow < tickMinSupport) underSupport++;
                         prevGrounded = true;
