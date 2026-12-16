@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using RustToDust.Core.Bots;
 
 namespace RustToDust.ArenaBots.Common
@@ -29,6 +30,8 @@ namespace RustToDust.ArenaBots.Common
     public struct BotCornerPeekController
     {
         private const float EdgeRefreshIntervalSec = 0.45f;
+        private const float GhostMaxAgeSec = 4.5f;
+        private const float FireWindowTimeoutBackoffSec = 0.65f;
 
         private CornerPeekPhase _phase;
         private float _phaseTimer;
@@ -38,10 +41,12 @@ namespace RustToDust.ArenaBots.Common
         private CornerPeekEdge _edge;
         private float _lastPrimaryCooldown;
         private float _fireWindowTimer;
+        private float _stepOutBackoffTimer;
 
         public CornerPeekPhase CurrentPhase => _phase;
         public bool HasActiveEdge => _hasEdge;
         public CornerPeekEdge ActiveEdge => _edge;
+        public int CachedTargetId => _cachedTargetId;
 
         public void Reset()
         {
@@ -53,6 +58,7 @@ namespace RustToDust.ArenaBots.Common
             _edge = default;
             _lastPrimaryCooldown = 0f;
             _fireWindowTimer = 0f;
+            _stepOutBackoffTimer = 0f;
         }
 
         public CornerPeekCommand Step(
@@ -63,11 +69,55 @@ namespace RustToDust.ArenaBots.Common
             in BotVisibleContender target,
             bool targetHasLos,
             float preferredRange,
-            float ringMarginBuffer = 16f)
+            float ringMarginBuffer = 16f,
+            bool suppressPeekOut = false)
         {
-            if (!hasTarget || obs.Self.Chassis.IsVtol || !loadout.PrefersCornerPeek)
+            if (obs.Self.Chassis.IsVtol || !loadout.PrefersCornerPeek)
             {
                 Reset();
+                return default;
+            }
+
+            int effTargetId;
+            Vector3 effAimPos;
+            bool effHasLos;
+            if (hasTarget)
+            {
+                effTargetId = target.SlotId;
+                effAimPos = target.AimPosition;
+                effHasLos = targetHasLos;
+            }
+            else if (_hasEdge &&
+                     BotTacticalQueries.TryFindCornerPeekGhostTarget(
+                         in obs,
+                         _cachedTargetId,
+                         GhostMaxAgeSec,
+                         out int ghostId,
+                         out Vector3 ghostAim))
+            {
+                effTargetId = ghostId;
+                effAimPos = ghostAim;
+                effHasLos = false;
+            }
+            else
+            {
+                Reset();
+                return default;
+            }
+
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float toEffDx = effAimPos.X - selfX;
+            float toEffDz = effAimPos.Z - selfZ;
+            float effDist = MathF.Sqrt(toEffDx * toEffDx + toEffDz * toEffDz);
+            float minStandoff = loadout.PrimaryArchetype == BotWeaponArchetype.Sniper
+                ? MathF.Max(85f, preferredRange * 0.48f)
+                : 12f;
+            float minActiveStandoff = _hasEdge ? minStandoff * 0.90f : minStandoff;
+            if (effDist < minActiveStandoff)
+            {
+                Reset();
+                _lastPrimaryCooldown = loadout.PrimaryRemainingCooldownSec;
                 return default;
             }
 
@@ -77,16 +127,21 @@ namespace RustToDust.ArenaBots.Common
             {
                 _edgeCacheTimer = MathF.Max(0f, _edgeCacheTimer - dt);
             }
+            if (_stepOutBackoffTimer > 0f)
+            {
+                _stepOutBackoffTimer = MathF.Max(0f, _stepOutBackoffTimer - dt);
+            }
 
-            bool targetChanged = _cachedTargetId != target.SlotId;
+            bool targetChanged = _cachedTargetId != effTargetId;
             if (targetChanged)
             {
-                _cachedTargetId = target.SlotId;
+                _cachedTargetId = effTargetId;
                 _hasEdge = false;
                 _edgeCacheTimer = 0f;
                 _phase = CornerPeekPhase.Inactive;
                 _phaseTimer = 0f;
                 _fireWindowTimer = 0f;
+                _stepOutBackoffTimer = 0f;
             }
 
             bool allowEdgeRefresh = !_hasEdge ||
@@ -96,10 +151,11 @@ namespace RustToDust.ArenaBots.Common
                 _edgeCacheTimer = EdgeRefreshIntervalSec;
                 if (BotTacticalQueries.TryFindCornerPeekEdge(
                         in obs,
-                        target.AimPosition,
+                        effAimPos,
                         preferredRange,
                         out CornerPeekEdge found,
-                        ringMarginBuffer))
+                        ringMarginBuffer,
+                        minStandoff))
                 {
                     float hx = found.HoldX;
                     float hz = found.HoldZ;
@@ -110,21 +166,19 @@ namespace RustToDust.ArenaBots.Common
                     _edge = found with { HoldX = hx, HoldZ = hz, PeekX = px, PeekZ = pz };
                     _hasEdge = true;
                 }
-                else if (!_hasEdge)
+                else
                 {
-                    _phase = CornerPeekPhase.Inactive;
+                    Reset();
                     _lastPrimaryCooldown = loadout.PrimaryRemainingCooldownSec;
                     return default;
                 }
             }
 
-            float selfX = obs.Self.Position.X;
-            float selfZ = obs.Self.Position.Z;
             float distHoldSq = (_edge.HoldX - selfX) * (_edge.HoldX - selfX) + (_edge.HoldZ - selfZ) * (_edge.HoldZ - selfZ);
             float distPeekSq = (_edge.PeekX - selfX) * (_edge.PeekX - selfX) + (_edge.PeekZ - selfZ) * (_edge.PeekZ - selfZ);
             if (MathF.Min(distHoldSq, distPeekSq) > 48f * 48f)
             {
-                _phase = CornerPeekPhase.Inactive;
+                Reset();
                 _lastPrimaryCooldown = loadout.PrimaryRemainingCooldownSec;
                 return default;
             }
@@ -140,17 +194,24 @@ namespace RustToDust.ArenaBots.Common
 
             if (_phase == CornerPeekPhase.Inactive)
             {
-                if (shotFired || firePlan.AllUsableWeaponsHot)
+                if (suppressPeekOut)
+                {
+                    _phase = (effHasLos || shotFired || firePlan.AllUsableWeaponsHot)
+                        ? CornerPeekPhase.RetreatCover
+                        : CornerPeekPhase.HoldCover;
+                    _phaseTimer = 0f;
+                }
+                else if (shotFired || firePlan.AllUsableWeaponsHot)
                 {
                     _phase = CornerPeekPhase.RetreatCover;
                     _phaseTimer = 0f;
                 }
-                else if (curCd > stepOutLeadSec)
+                else if (curCd > stepOutLeadSec || _stepOutBackoffTimer > 0f)
                 {
                     _phase = CornerPeekPhase.HoldCover;
                     _phaseTimer = 0f;
                 }
-                else if (targetHasLos && curCd <= 0.03f)
+                else if (effHasLos && curCd <= 0.03f)
                 {
                     _phase = CornerPeekPhase.FireWindow;
                     _phaseTimer = 0f;
@@ -172,7 +233,10 @@ namespace RustToDust.ArenaBots.Common
                         _phase = CornerPeekPhase.RetreatCover;
                         _phaseTimer = 0f;
                     }
-                    else if (!firePlan.AllUsableWeaponsHot && curCd <= stepOutLeadSec)
+                    else if (!suppressPeekOut &&
+                             !firePlan.AllUsableWeaponsHot &&
+                             curCd <= stepOutLeadSec &&
+                             _stepOutBackoffTimer <= 0f)
                     {
                         _phase = CornerPeekPhase.StepOutPeek;
                         _phaseTimer = 0f;
@@ -182,12 +246,12 @@ namespace RustToDust.ArenaBots.Common
 
                 case CornerPeekPhase.StepOutPeek:
                 {
-                    if (shotFired || firePlan.AllUsableWeaponsHot)
+                    if (suppressPeekOut || shotFired || firePlan.AllUsableWeaponsHot)
                     {
                         _phase = CornerPeekPhase.RetreatCover;
                         _phaseTimer = 0f;
                     }
-                    else if (targetHasLos && curCd <= 0.03f)
+                    else if (effHasLos && curCd <= 0.03f)
                     {
                         _phase = CornerPeekPhase.FireWindow;
                         _phaseTimer = 0f;
@@ -198,6 +262,7 @@ namespace RustToDust.ArenaBots.Common
                         _phase = CornerPeekPhase.HoldCover;
                         _phaseTimer = 0f;
                         _edgeCacheTimer = 0f;
+                        _stepOutBackoffTimer = 0.45f;
                     }
                     break;
                 }
@@ -205,16 +270,17 @@ namespace RustToDust.ArenaBots.Common
                 case CornerPeekPhase.FireWindow:
                 {
                     _fireWindowTimer += dt;
-                    if (shotFired || firePlan.AllUsableWeaponsHot)
+                    if (suppressPeekOut || shotFired || firePlan.AllUsableWeaponsHot)
                     {
                         _phase = CornerPeekPhase.RetreatCover;
                         _phaseTimer = 0f;
                     }
-                    else if ((!targetHasLos && _fireWindowTimer > 0.25f) || _fireWindowTimer >= 0.85f)
+                    else if ((!effHasLos && _fireWindowTimer > 0.25f) || _fireWindowTimer >= 0.85f)
                     {
                         _phase = CornerPeekPhase.HoldCover;
                         _phaseTimer = 0f;
-                        if (!targetHasLos)
+                        _stepOutBackoffTimer = FireWindowTimeoutBackoffSec;
+                        if (!effHasLos)
                         {
                             _edgeCacheTimer = 0f;
                         }
@@ -224,7 +290,7 @@ namespace RustToDust.ArenaBots.Common
 
                 case CornerPeekPhase.RetreatCover:
                 {
-                    bool tuckedInHold = (!targetHasLos && _phaseTimer >= 0.16f) ||
+                    bool tuckedInHold = (!effHasLos && _phaseTimer >= 0.16f) ||
                                         distHoldSq <= 2.4f * 2.4f ||
                                         _phaseTimer >= 0.55f;
                     if (tuckedInHold)
@@ -256,7 +322,7 @@ namespace RustToDust.ArenaBots.Common
                     GoalZ: _edge.PeekZ,
                     SlowApproach: distPeekSq <= 3.2f * 3.2f,
                     AllowReverseStep: false,
-                    SuppressFire: curCd > 0.03f || !targetHasLos || firePlan.AllUsableWeaponsHot),
+                    SuppressFire: curCd > 0.03f || !effHasLos || firePlan.AllUsableWeaponsHot),
 
                 CornerPeekPhase.FireWindow => new CornerPeekCommand(
                     IsActive: true,

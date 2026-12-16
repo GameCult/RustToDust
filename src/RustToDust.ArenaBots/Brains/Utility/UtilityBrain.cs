@@ -194,6 +194,10 @@ namespace RustToDust.ArenaBots.Brains.Utility
             bool hasContact = BotTacticalQueries.FindBestContact(in obs, out float contactX, out float contactZ, out float contactDist);
             bool needRegroup = BotTacticalQueries.TryComputeSquadCohesionGoal(in obs, 64f, out float allyGoalX, out float allyGoalZ);
 
+            float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
+            float selfDurability = 0.65f * selfHpRatio + 0.35f * obs.Self.TotalArmorRatio;
+            bool lowHpCover = selfDurability < 0.42f && obs.Self.DetectedByCount >= 2;
+
             float preferredCombatRange = Math.Clamp(maxWeaponRange * effectiveRangeRatio, 36f, 325f);
             BotVisibleContender peekTarget = targetRes.HasTarget ? targetRes.Target : default;
             CornerPeekCommand peekCmd = _cornerPeek.Step(
@@ -204,24 +208,23 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 in peekTarget,
                 targetRes.HasTarget && targetRes.HasLineOfSight,
                 preferredCombatRange,
-                _config.RingPanicBufferM);
+                _config.RingPanicBufferM,
+                suppressPeekOut: lowHpCover);
 
             // 3. Urban cover / peek sampling (cached 0.35s per target/mode; skipped when cadence corner-peek already owns edge)
-            float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
-            float selfDurability = 0.65f * selfHpRatio + 0.35f * obs.Self.TotalArmorRatio;
-            bool wantCoverVent = targetRes.HasTarget &&
-                                 (firePlan.AllUsableWeaponsHot || (selfDurability < 0.42f && obs.Self.DetectedByCount >= 2));
+            bool wantCoverVent = targetRes.HasTarget && (firePlan.AllUsableWeaponsHot || lowHpCover);
+            bool needCoverSample = wantCoverVent && !peekCmd.IsActive;
             bool wantPeekLos = targetRes.HasTarget && !wantCoverVent && !targetRes.HasLineOfSight && !peekCmd.IsActive;
 
-            if (targetRes.HasTarget && (wantCoverVent || wantPeekLos))
+            if (targetRes.HasTarget && (needCoverSample || wantPeekLos))
             {
-                int desiredMode = wantCoverVent ? 1 : 2;
+                int desiredMode = needCoverSample ? 1 : 2;
                 if (_coverCacheTimer <= 0f || _cachedCoverTargetId != targetRes.Target.SlotId || _cachedCoverMode != desiredMode)
                 {
                     _cachedCoverTargetId = targetRes.Target.SlotId;
                     _cachedCoverMode = desiredMode;
                     _coverCacheTimer = 0.35f;
-                    _hasCachedCover = wantCoverVent
+                    _hasCachedCover = needCoverSample
                         ? BotTacticalQueries.TryFindUrbanCoverPoint(
                             in obs,
                             targetRes.Target.AimPosition,
@@ -250,7 +253,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
 
             float sEscapeRing = ScoreEscapeRing(in obs, ringMargin);
             float sDodge = ordThreat.HasThreat ? ScoreDodge(ordThreat.NearestDist, ordThreat.Urgency, selfDurability) : 0f;
-            float sCoverVent = wantCoverVent && _hasCachedCover
+            float sCoverVent = wantCoverVent && (peekCmd.IsActive || _hasCachedCover)
                 ? ScoreCoverVent(firePlan.AllUsableWeaponsHot, selfDurability, obs.Self.DetectedByCount)
                 : 0f;
             float sRepositionPeek = wantPeekLos && _hasCachedCover
@@ -331,6 +334,22 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     break;
 
                 case UtilityAction.CoverVent:
+                    if (peekCmd.IsActive && (!lowHpCover || peekCmd.Phase is CornerPeekPhase.HoldCover or CornerPeekPhase.RetreatCover))
+                    {
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
+                    }
+                    else
+                    {
+                        goalX = _cachedCoverX;
+                        goalZ = _cachedCoverZ;
+                    }
+                    RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
+                    break;
+
                 case UtilityAction.RepositionPeek:
                     if (peekCmd.IsActive)
                     {
@@ -453,8 +472,19 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 }
 
                 case UtilityAction.HuntContact:
-                    goalX = contactX;
-                    goalZ = contactZ;
+                    if (peekCmd.IsActive)
+                    {
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
+                    }
+                    else
+                    {
+                        goalX = contactX;
+                        goalZ = contactZ;
+                    }
                     RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
 
@@ -465,7 +495,18 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     break;
 
                 default:
-                    ComputePatrolGoal(in obs, safeLimit, out goalX, out goalZ);
+                    if (peekCmd.IsActive)
+                    {
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
+                    }
+                    else
+                    {
+                        ComputePatrolGoal(in obs, safeLimit, out goalX, out goalZ);
+                    }
                     RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
             }
@@ -505,6 +546,12 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 diagTargetId = targetRes.Target.SlotId;
                 lookAimX = targetRes.Target.AimPosition.X;
                 lookAimZ = targetRes.Target.AimPosition.Z;
+            }
+            else if (peekCmd.IsActive &&
+                     BotTacticalQueries.TryFindCornerPeekGhostTarget(in obs, _cornerPeek.CachedTargetId, 4.5f, out _, out Vector3 ghostAim))
+            {
+                lookAimX = ghostAim.X;
+                lookAimZ = ghostAim.Z;
             }
             else if (bestSpec.HasValue)
             {

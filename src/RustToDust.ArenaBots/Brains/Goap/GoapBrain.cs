@@ -405,6 +405,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             float flankCos = targetRes.HasTarget ? targetRes.FlankCos : 1f;
 
             float preferredCombatRange = Math.Clamp(maxWeaponRange * effectiveRangeRatio, 36f, 325f);
+            bool lowHpCover = selfDurability < 0.42f && obs.Self.DetectedByCount >= 2;
             BotVisibleContender peekTarget = targetRes.HasTarget ? targetRes.Target : default;
             CornerPeekCommand peekCmd = _cornerPeek.Step(
                 in obs,
@@ -414,9 +415,10 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 in peekTarget,
                 targetRes.HasTarget && targetRes.HasLineOfSight,
                 preferredCombatRange,
-                _config.RingMarginM);
+                _config.RingMarginM,
+                suppressPeekOut: lowHpCover);
 
-            bool wantCoverSearch = targetRes.HasTarget && firePlan.AllUsableWeaponsHot;
+            bool wantCoverSearch = targetRes.HasTarget && firePlan.AllUsableWeaponsHot && !peekCmd.IsActive;
             bool wantPeekSearch = targetRes.HasTarget && !firePlan.AllUsableWeaponsHot && !targetRes.HasLineOfSight && !peekCmd.IsActive;
             if (targetRes.HasTarget && (wantCoverSearch || wantPeekSearch))
             {
@@ -549,7 +551,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
                 case GoapActionKind.VentInCover:
                     suppressFireForVent = true;
-                    if (peekCmd.IsActive)
+                    if (peekCmd.IsActive && (!lowHpCover || peekCmd.Phase is CornerPeekPhase.HoldCover or CornerPeekPhase.RetreatCover))
                     {
                         goalX = peekCmd.GoalX;
                         goalZ = peekCmd.GoalZ;
@@ -688,13 +690,35 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 }
 
                 case GoapActionKind.SearchContact when hasContact:
-                    goalX = contactX;
-                    goalZ = contactZ;
+                    if (peekCmd.IsActive)
+                    {
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
+                    }
+                    else
+                    {
+                        goalX = contactX;
+                        goalZ = contactZ;
+                    }
                     RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
 
                 default:
-                    ComputeZoneHoldGoal(in obs, safeLimit, out goalX, out goalZ);
+                    if (peekCmd.IsActive)
+                    {
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
+                    }
+                    else
+                    {
+                        ComputeZoneHoldGoal(in obs, safeLimit, out goalX, out goalZ);
+                    }
                     RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
             }
@@ -732,6 +756,12 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 diagTargetId = targetRes.Target.SlotId;
                 lookAimX = targetRes.Target.AimPosition.X;
                 lookAimZ = targetRes.Target.AimPosition.Z;
+            }
+            else if (peekCmd.IsActive &&
+                     BotTacticalQueries.TryFindCornerPeekGhostTarget(in obs, _cornerPeek.CachedTargetId, 4.5f, out _, out Vector3 ghostAim))
+            {
+                lookAimX = ghostAim.X;
+                lookAimZ = ghostAim.Z;
             }
             else if (bestSpec.HasValue)
             {

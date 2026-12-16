@@ -699,6 +699,81 @@ namespace RustToDust.ArenaBots.Common
             return found;
         }
 
+        /// <summary>
+        /// Zero-allocation lookup of a fresh RadarGhost (preferred tracked entity or nearest non-spectator ghost
+        /// within <paramref name="maxAgeSec"/>) so cadence corner-peek survives single-tick FoW occlusion behind cover.
+        /// </summary>
+        public static bool TryFindCornerPeekGhostTarget(
+            in BotObservation obs,
+            int preferredEntityId,
+            float maxAgeSec,
+            out int entityId,
+            out Vector3 aimPosition)
+        {
+            entityId = -1;
+            aimPosition = default;
+            if (obs.RadarGhosts.Length == 0)
+            {
+                return false;
+            }
+
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float maxRange = MathF.Max(360f, obs.World.MaxSensorRangeMeters);
+            float maxRangeSq = maxRange * maxRange;
+
+            bool found = false;
+            float bestDistSq = maxRangeSq;
+            float bestX = 0f;
+            float bestZ = 0f;
+
+            for (int i = 0; i < obs.RadarGhosts.Length; i++)
+            {
+                ref readonly var ghost = ref obs.RadarGhosts[i];
+                if (ghost.IsSpectator ||
+                    ghost.LastSeenAge > maxAgeSec ||
+                    !float.IsFinite(ghost.LastSeenX) ||
+                    !float.IsFinite(ghost.LastSeenZ))
+                {
+                    continue;
+                }
+
+                float dx = ghost.LastSeenX - selfX;
+                float dz = ghost.LastSeenZ - selfZ;
+                float d2 = dx * dx + dz * dz;
+                if (d2 > maxRangeSq)
+                {
+                    continue;
+                }
+
+                if (preferredEntityId >= 0 && ghost.EntityId == preferredEntityId)
+                {
+                    float gy = obs.World.SampleTerrainHeight(ghost.LastSeenX, ghost.LastSeenZ) + 2.2f;
+                    entityId = ghost.EntityId;
+                    aimPosition = new Vector3(ghost.LastSeenX, gy, ghost.LastSeenZ);
+                    return true;
+                }
+
+                if (d2 < bestDistSq)
+                {
+                    bestDistSq = d2;
+                    entityId = ghost.EntityId;
+                    bestX = ghost.LastSeenX;
+                    bestZ = ghost.LastSeenZ;
+                    found = true;
+                }
+            }
+
+            if (!found)
+            {
+                return false;
+            }
+
+            float bestGy = obs.World.SampleTerrainHeight(bestX, bestZ) + 2.2f;
+            aimPosition = new Vector3(bestX, bestGy, bestZ);
+            return true;
+        }
+
         public static float ComputeSquadFlankOffsetRad(in BotObservation obs)
         {
             if (obs.Self.SquadSize <= 1)
@@ -2099,6 +2174,7 @@ namespace RustToDust.ArenaBots.Common
             float targetX,
             float targetZ,
             float prefR,
+            float minTargetRange,
             float pad,
             float safeLimitSq,
             float clampedEyeOffset,
@@ -2145,7 +2221,7 @@ namespace RustToDust.ArenaBots.Common
             float pToTgtX = targetX - px;
             float pToTgtZ = targetZ - pz;
             float pToTgtLen = MathF.Sqrt(pToTgtX * pToTgtX + pToTgtZ * pToTgtZ);
-            if (pToTgtLen < 12f)
+            if (pToTgtLen < minTargetRange)
             {
                 return;
             }
@@ -2174,9 +2250,11 @@ namespace RustToDust.ArenaBots.Common
             Vector3 targetAimPos,
             float preferredRange,
             out CornerPeekEdge edge,
-            float ringMarginBuffer = 16f)
+            float ringMarginBuffer = 16f,
+            float minTargetRange = 12f)
         {
             edge = default;
+            float minRange = MathF.Max(12f, minTargetRange);
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
             float eyeOffset = MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis) -
@@ -2195,7 +2273,7 @@ namespace RustToDust.ArenaBots.Common
             float toTgtX = targetAimPos.X - selfX;
             float toTgtZ = targetAimPos.Z - selfZ;
             float toTgtLen = MathF.Sqrt(toTgtX * toTgtX + toTgtZ * toTgtZ);
-            if (toTgtLen < 12f)
+            if (toTgtLen < minRange)
             {
                 return false;
             }
@@ -2228,7 +2306,7 @@ namespace RustToDust.ArenaBots.Common
                             TryQueueCornerPair(
                                 in obs, candX, candZ, selfX, selfZ,
                                 selfX, selfZ, targetAimPos.X, targetAimPos.Z,
-                                prefR, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
+                                prefR, minRange, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
                         }
                         else
                         {
@@ -2236,7 +2314,7 @@ namespace RustToDust.ArenaBots.Common
                             TryQueueCornerPair(
                                 in obs, selfX, selfZ, candX, candZ,
                                 selfX, selfZ, targetAimPos.X, targetAimPos.Z,
-                                prefR, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
+                                prefR, minRange, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
                         }
                     }
                 }
@@ -2275,14 +2353,14 @@ namespace RustToDust.ArenaBots.Common
                             TryQueueCornerPair(
                                 in obs, hx, hz, px, pz,
                                 selfX, selfZ, targetAimPos.X, targetAimPos.Z,
-                                prefR, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
+                                prefR, minRange, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
 
                             float hx2 = px - fwdX * 2.5f - rightX * (side * 6.0f);
                             float hz2 = pz - fwdZ * 2.5f - rightZ * (side * 6.0f);
                             TryQueueCornerPair(
                                 in obs, hx2, hz2, px, pz,
                                 selfX, selfZ, targetAimPos.X, targetAimPos.Z,
-                                prefR, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
+                                prefR, minRange, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
                             break;
                         }
                     }
