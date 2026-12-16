@@ -2558,7 +2558,7 @@ namespace RustToDust.Ymir
                         : (allowGallopBand ? 1.00f : 0.65f));
                 float targetAlpha = MathF.Min(rawAlpha, alphaCap);
                 float nextAlpha = Math.Clamp(ws.QuadGaitAlpha + Math.Clamp(targetAlpha - ws.QuadGaitAlpha, -4.5f * dt, 2.5f * dt), 0f, 1f);
-                if (ws.Grounded && ws.QuadGaitAlpha >= 0.55f && nextAlpha < 0.55f && groundN.Y >= 0.985f && !ws.IsScrambling && !reversing)
+                if (ws.Grounded && ws.QuadGaitAlpha >= 0.55f && nextAlpha < 0.55f && groundN.Y >= 0.94f && !ws.IsScrambling && !reversing)
                 {
                     int curPlantedAlpha = 0;
                     for (int k = 0; k < n; k++)
@@ -5251,25 +5251,19 @@ namespace RustToDust.Ymir
                 }
             }
 
-            // Enforce Hard Support Invariant when slope/duty transitions (e.g. Canter->slope <0.985) drop minSupport below current planted count
-            if (n >= 4 && ws.Grounded && !ws.IsAirborne && !ws.InGallopSuspension && ws.GallopTakeoffTimer <= 0f)
+            // Enforce Hard Support Invariant when flat Canter (1-support) rolls onto a gentle 0.965..0.985 crest
+            if (n >= 4 && !ws.Geom.IsArachnidUp && ws.CurrentDuty < 0.52f &&
+                ws.GroundNormal.Y >= 0.965f && ws.GroundNormal.Y < 0.985f &&
+                ws.Grounded && !ws.IsAirborne && !ws.InGallopSuspension && ws.GallopTakeoffTimer <= 0f)
             {
-                int reqInv = ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot);
-                for (int attempt = 0; attempt < n; attempt++)
+                int curP = 0;
+                for (int j = 0; j < n; j++)
                 {
-                    int curP = 0;
-                    for (int j = 0; j < n; j++)
-                    {
-                        if (ws.Planted[j] && !ws.IsSwinging[j]) curP++;
-                    }
-                    if (curP >= reqInv) break;
+                    if (ws.Planted[j] && !ws.IsSwinging[j]) curP++;
+                }
+                if (curP < 2)
+                {
                     TryEmergencyLandSwingingLeg(ws, n, -1, pos, pelvisShift, qTotal, terrain, gaitWorld, postGroundRefY, soleAtStart, landedThisTick, liftedInPostStep, mass, refLoadN);
-                    int afterP = 0;
-                    for (int j = 0; j < n; j++)
-                    {
-                        if (ws.Planted[j] && !ws.IsSwinging[j]) afterP++;
-                    }
-                    if (afterP <= curP) break;
                 }
             }
 
