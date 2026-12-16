@@ -78,6 +78,7 @@ namespace RustToDust.Tests
                 seed: 42,
                 mapKind: ArenaMapKind.Sion,
                 maxHumans: 4,
+                allowClientReset: true,
                 startInLobby: true);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
 
@@ -138,6 +139,8 @@ namespace RustToDust.Tests
                 Thread.Sleep(2);
             }
             Assert.True(client.IsJoined, "Timed Sion join failed");
+            Assert.Equal(MatchPhase.Lobby, client.ViewState.Phase);
+            Assert.Equal(0, client.PredTileSync.ResidentTileCount);
             Assert.False(client.ViewState.HasNavigation);
             Assert.Null(client.ViewState.Nav);
             Assert.Null(client.ViewState.Occupancy);
@@ -154,6 +157,46 @@ namespace RustToDust.Tests
             }
             host.StepOnce(joinHandledMs + 16500);
             Assert.Equal(1, host.ConnectedHumanCount);
+        }
+
+        [Fact]
+        public void RemoteArenaSession_SionLobbyToActive_LazilyPopulatesPredictionTiles()
+        {
+            using var host = new ServerMatchHost(
+                IPAddress.Loopback,
+                0,
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                maxHumans: 4,
+                allowClientReset: true,
+                startInLobby: true);
+            var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "TransitionPilot");
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            for (int i = 0; i < 200 && !client.IsJoined; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.PumpNetwork(nowMs);
+                Thread.Sleep(2);
+            }
+            Assert.True(client.IsJoined);
+            Assert.Equal(MatchPhase.Lobby, client.ViewState.Phase);
+            Assert.Equal(0, client.PredTileSync.ResidentTileCount);
+
+            Assert.True(host.LaunchFromLobby(client.LocalContenderId));
+            Assert.True(host.LaunchFromLobby(client.LocalContenderId));
+            for (int i = 0; i < 200 && client.ViewState.Phase == MatchPhase.Lobby; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.PumpNetwork(nowMs);
+                Thread.Sleep(2);
+            }
+
+            Assert.Equal(MatchPhase.Active, client.ViewState.Phase);
+            Assert.InRange(client.PredTileSync.ResidentTileCount, 1, 9);
         }
 
         [Fact]

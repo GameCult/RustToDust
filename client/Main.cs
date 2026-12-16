@@ -2017,6 +2017,14 @@ public partial class Main : Node3D
             _reportedRpkMismatchForSession = false;
             SyncCallsignState(nextCallsign);
             SetScreenMode(fromBrowser ? ClientScreenMode.Lobby : ClientScreenMode.InMatch);
+            if (!fromBrowser)
+            {
+                EnsureMenuSionBackdrop();
+                if (!_showcaseConfigured)
+                {
+                    _hud.Sync(_session);
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -2249,6 +2257,7 @@ public partial class Main : Node3D
             UpdateLobbyOrMenuOrbitCamera(_mapKind, state.Terrain);
         }
 
+        _arena.Visible = !inLobby;
         _terrain.Visible = true;
         _terrain.InvalidateAll();
         _terrain.UpdateTileLod(_camera.GlobalPosition);
@@ -3277,7 +3286,8 @@ public partial class Main : Node3D
             _hud.SetNetworkPanelOpen(true);
         }
 
-        bool sessionReadyForPhaseRouting = _session is not RemoteArenaSession || nowConnected;
+        bool awaitingInitialRemoteJoin = _session is RemoteArenaSession r0 && !r0.HasEverJoined;
+        bool sessionReadyForPhaseRouting = !awaitingInitialRemoteJoin;
         bool justConnected = !_wasNetConnected && nowConnected;
         bool boundThisFrame = false;
         if (sessionReadyForPhaseRouting)
@@ -3344,7 +3354,7 @@ public partial class Main : Node3D
             _frameEvents.Clear();
             _session.DrainSimEvents(_frameEvents);
 
-            if (!sessionReadyForPhaseRouting)
+            if (awaitingInitialRemoteJoin)
             {
                 EnsureMenuSionBackdrop();
                 _precip.UpdateWeather(
@@ -3391,7 +3401,7 @@ public partial class Main : Node3D
 
         if (_perfTargetFrames > 0)
         {
-            if (_session.ConnectionStatus.Mode == NetworkMode.RemoteClient && !nowConnected && _perfWaitConnectFrames < 300)
+            if (_session.ConnectionStatus.Mode == NetworkMode.RemoteClient && awaitingInitialRemoteJoin && _perfWaitConnectFrames < 300)
             {
                 _perfWaitConnectFrames++;
                 _lastRealFrameTick = Stopwatch.GetTimestamp();
@@ -3496,8 +3506,15 @@ public partial class Main : Node3D
                 PrintPerfSummaryAndQuit();
             }
         }
-        else if (!sessionReadyForPhaseRouting)
+        else if (awaitingInitialRemoteJoin)
         {
+            EnsureMenuSionBackdrop();
+            _precip.UpdateWeather(
+                _atmosphere.CurrentVisualWeather,
+                _camera.GlobalPosition,
+                -_camera.GlobalTransform.Basis.Z,
+                sionCity: null,
+                _atmosphere.NightFactor);
             if (!_showcaseConfigured)
             {
                 _hud.Sync(_session, alpha);

@@ -1649,14 +1649,17 @@ namespace RustToDust.Net
             _predTileSync.Reset();
             ArenaSession.BuildStaticArena(_predWorld, _viewState, _predTileSync, warmAllActors: false);
             var local = LocalContender;
-            SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: true);
             _predBody = null;
             _predWalker = null;
             _predChassisId = string.Empty;
 
-            local.TargetHoverAltY = local.Grid.Spec.IsVtol ? (local.Y - local.Grid.Spec.HalfHeight) : 0f;
-            var q = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
-            SpawnLocalPredictionBody(new Vector3(local.X, local.Y, local.Z), q, Vector3.Zero, Vector3.Zero);
+            if (_viewState.Phase != MatchPhase.Lobby)
+            {
+                SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: true);
+                local.TargetHoverAltY = local.Grid.Spec.IsVtol ? (local.Y - local.Grid.Spec.HalfHeight) : 0f;
+                var q = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
+                SpawnLocalPredictionBody(new Vector3(local.X, local.Y, local.Z), q, Vector3.Zero, Vector3.Zero);
+            }
             if (EnableBackgroundCollisionWarm && _viewState.MapKind == ArenaMapKind.Sion)
             {
                 Span<(float X, float Z)> focusPoints = stackalloc (float X, float Z)[1];
@@ -2111,8 +2114,11 @@ namespace RustToDust.Net
             local.VelZ = pkt.LocalVel.Z;
             local.TargetHoverAltY = pkt.LocalTargetHoverAltY;
             local.IsScrambling = pkt.LocalIsScrambling;
-            SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
-            SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
+            if (pkt.Phase != MatchPhase.Lobby)
+            {
+                SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
+                SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
+            }
 
             bool isLocalDeploying = local.Lifecycle == ContenderLifecycle.Deploying;
             if (isLocalDeploying)
@@ -2957,8 +2963,14 @@ namespace RustToDust.Net
                     case MatchStartedEvent started:
                         if (started.MatchGeneration == _matchGeneration || started.MatchGeneration == 0)
                         {
+                            bool wasLobby = _viewState.Phase == MatchPhase.Lobby;
                             _viewState.Phase = MatchPhase.Active;
                             _lobbyState = null;
+                            if (wasLobby && _predWorld is not null)
+                            {
+                                var local = LocalContender;
+                                SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
+                            }
                         }
                         break;
                     case LockedTargetTelemetryEvent tel:
