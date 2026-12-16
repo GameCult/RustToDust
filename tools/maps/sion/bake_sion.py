@@ -565,6 +565,113 @@ def _pit_4dir(arr: np.ndarray, r: int, mode: str = "min") -> np.ndarray:
     return (np.minimum(ns, we) if mode == "min" else np.maximum(ns, we)) - arr
 
 
+def _pit_8dir_max(arr: np.ndarray, radii: tuple[int, ...] = (4, 8, 12)) -> np.ndarray:
+    h, w = arr.shape
+    max_r = max(radii)
+    dirs = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
+    dir_max = [np.full_like(arr, -1e9) for _ in dirs]
+    best = np.full_like(arr, -1e9)
+    for k in range(1, max_r + 1):
+        for di, (dr, dc) in enumerate(dirs):
+            r0_dst = max(0, -k * dr)
+            r1_dst = h - max(0, k * dr)
+            c0_dst = max(0, -k * dc)
+            c1_dst = w - max(0, k * dc)
+            r0_src = r0_dst + k * dr
+            r1_src = r1_dst + k * dr
+            c0_src = c0_dst + k * dc
+            c1_src = c1_dst + k * dc
+            if r1_dst > r0_dst and c1_dst > c0_dst:
+                dir_max[di][r0_dst:r1_dst, c0_dst:c1_dst] = np.maximum(
+                    dir_max[di][r0_dst:r1_dst, c0_dst:c1_dst],
+                    arr[r0_src:r1_src, c0_src:c1_src],
+                )
+        if k in radii:
+            ring_min = dir_max[0]
+            for di in range(1, 8):
+                ring_min = np.minimum(ring_min, dir_max[di])
+            best = np.maximum(best, ring_min - arr)
+    return best
+
+
+def _compute_water_masks(
+    dem_asl: np.ndarray,
+    base_elev: float,
+    wms_masks: dict[str, np.ndarray] | None,
+    tlm_gdb: Path | None,
+    out_dir: Path | None,
+    center_e: float,
+    center_n: float,
+    res: int,
+    elev_cap_wms: float = 25.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Single shared water authority at grid resolution `res`:
+      1. wms_tlm_color cyan extraction (elev < base_elev + elev_cap_wms)
+      2. TLM_BODENBEDECKUNG OBJEKTART in {5, 10} (Fliessgewaesser / Stehendes Gewaesser)
+      3. TLM_FLIESSGEWAESSER VERLAUF==100 open stream corridors (OBJ != 0 bed <= 2.3m)
+    Returns (water_mask, open_stream_bed_mask, open_stream_dist_m).
+    """
+    import pyogrio.raw
+    import shapely
+    import shapely.affinity
+    import shapely.wkb
+
+    px_m = ARENA_SIZE_M / float(res - 1)
+    water_mask = np.zeros((res, res), dtype=bool)
+    elev_rel = dem_asl - base_elev
+
+    if wms_masks and "tlm_color" in wms_masks:
+        c_rgb = wms_masks["tlm_color"][..., :3].astype(np.int16)
+        cyan = (c_rgb[..., 2] - c_rgb[..., 0] > 55) & (c_rgb[..., 2] > 200) & (c_rgb[..., 1] > 170) & (c_rgb[..., 0] < 180)
+        w_src = binary_closing(cyan, structure=np.ones((9, 9)))
+        if w_src.shape[0] != res:
+            s_idx = np.arange(res, dtype=np.float64) * ((w_src.shape[0] - 1) / float(res - 1))
+            rr, cc = np.meshgrid(s_idx, s_idx, indexing="ij")
+            w_wms = map_coordinates(w_src.astype(np.uint8), [rr, cc], order=0, mode="nearest") > 0
+        else:
+            w_wms = w_src
+        water_mask |= w_wms & (elev_rel < elev_cap_wms)
+    elif tlm_gdb is None and out_dir is not None and (out_dir / "terrain_surface_mask.png").exists():
+        sm = imagecodecs.png_decode((out_dir / "terrain_surface_mask.png").read_bytes())
+        w_sm = sm[..., 3] > 80
+        s_idx = np.arange(res, dtype=np.float64) * ((sm.shape[0] - 1) / float(res - 1))
+        rr, cc = np.meshgrid(s_idx, s_idx, indexing="ij")
+        water_mask |= map_coordinates(w_sm.astype(np.uint8), [rr, cc], order=0, mode="nearest") > 0
+
+    open_stream_bed = np.zeros((res, res), dtype=bool)
+    open_stream_dist_m = np.full((res, res), 1e6, dtype=np.float32)
+
+    if tlm_gdb is not None and tlm_gdb.exists():
+        bbox = (center_e - HALF_EXTENT_M - 80.0, center_n - HALF_EXTENT_M - 80.0, center_e + HALF_EXTENT_M + 80.0, center_n + HALF_EXTENT_M + 80.0)
+        _, _, bb_g, bb_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_BODENBEDECKUNG", bbox=bbox, columns=["OBJEKTART"])
+        bb_arr = np.zeros((res, res), dtype=np.float32)
+        _rasterize_polygons_into(
+            bb_g, bb_f[0], bb_arr, center_e, center_n, HALF_EXTENT_M, res, px_m,
+            {5: 1.0, 10: 1.0}, mode="max",
+        )
+        water_mask |= (bb_arr > 0.5)
+
+        _, _, fg_g, fg_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_FLIESSGEWAESSER", bbox=bbox, columns=["OBJEKTART", "VERLAUF", "NAME"])
+        canal_lines = []
+        for g_bytes, obj_raw, ver_raw, nm_raw in zip(fg_g, fg_f[0], fg_f[1], fg_f[2]):
+            if int(ver_raw) == 100 and int(obj_raw) != 0 and bool(nm_raw and str(nm_raw).strip()):
+                gm = shapely.affinity.affine_transform(
+                    shapely.force_2d(shapely.wkb.loads(g_bytes)),
+                    [1.0, 0.0, 0.0, -1.0, -center_e, center_n],
+                )
+                for p in (list(gm.geoms) if hasattr(gm, "geoms") else [gm]):
+                    if isinstance(p, shapely.LineString):
+                        canal_lines.append(p)
+        if canal_lines:
+            stream_px = _rasterize_trench_lines(canal_lines, res, px_m, HALF_EXTENT_M)
+            open_stream_dist_m = (distance_transform_edt(~stream_px) * px_m).astype(np.float32)
+            open_stream_bed = open_stream_dist_m <= 2.3
+            water_mask |= open_stream_bed
+
+    return water_mask, open_stream_bed, open_stream_dist_m
+
+
 def fill_bare_earth_trenches(
     hm_asl: np.ndarray,
     cache_dir: Path,
@@ -588,30 +695,6 @@ def fill_bare_earth_trenches(
     hm_orig = hm_asl.copy()
     hm_filled = hm_asl.copy()
 
-    # 1. Flowing water mask (matching terrain_surface_mask.png A > 80)
-    if wms_masks and "tlm_color" in wms_masks:
-        c_rgb = wms_masks["tlm_color"][..., :3].astype(np.int16)
-        cyan = (c_rgb[..., 2] - c_rgb[..., 0] > 55) & (c_rgb[..., 2] > 200) & (c_rgb[..., 1] > 170) & (c_rgb[..., 0] < 180)
-        w4 = binary_closing(cyan, structure=np.ones((9, 9)))
-        s4 = np.arange(SURFACE_TEX_RES, dtype=np.float64) * ((GRID_RES - 1) / float(SURFACE_TEX_RES - 1))
-        r4, c4 = np.meshgrid(s4, s4, indexing="ij")
-        dem4 = map_coordinates(hm_orig, [r4, c4], order=1, mode="nearest")
-        w4 &= (dem4 - base_elev) < 25.0
-        w4_ch = gaussian_filter(w4.astype(np.float32), sigma=1.0) > (80.0 / 255.0)
-        s05 = np.arange(GRID_RES, dtype=np.float64) * ((SURFACE_TEX_RES - 1) / float(GRID_RES - 1))
-        r05, c05 = np.meshgrid(s05, s05, indexing="ij")
-        water_05 = map_coordinates(w4_ch.astype(np.uint8), [r05, c05], order=0, mode="nearest") > 0
-    elif (out_dir / "terrain_surface_mask.png").exists():
-        sm = imagecodecs.png_decode((out_dir / "terrain_surface_mask.png").read_bytes())
-        w_sm = sm[..., 3] > 80
-        s05 = np.arange(GRID_RES, dtype=np.float64) * ((sm.shape[0] - 1) / float(GRID_RES - 1))
-        r05, c05 = np.meshgrid(s05, s05, indexing="ij")
-        water_05 = map_coordinates(w_sm.astype(np.uint8), [r05, c05], order=0, mode="nearest") > 0
-    else:
-        water_05 = np.zeros((GRID_RES, GRID_RES), dtype=bool)
-    water_1m = water_05[::2, ::2]
-
-    # 2. Read swissTLM3D layers
     tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
     if not tlm_gdb.exists():
         zip_path = cache_dir / "swisstlm3d_2026-02_2056_5728.gdb.zip"
@@ -621,6 +704,13 @@ def fill_bare_earth_trenches(
     if not tlm_gdb.exists():
         raise RuntimeError(f"swissTLM3D GDB missing at {tlm_gdb}; run cache setup first.")
 
+    # 1. Unified flowing water mask (wms_tlm_color cyan + TLM_BODENBEDECKUNG + TLM_FLIESSGEWAESSER VERLAUF==100)
+    water_05, _, open_stream_dist_05 = _compute_water_masks(
+        hm_orig, base_elev, wms_masks, tlm_gdb, out_dir, center_e, center_n, GRID_RES
+    )
+    water_1m = water_05[::2, ::2]
+
+    # 2. Read swissTLM3D layers
     bbox = (center_e - HALF_EXTENT_M - 80.0, center_n - HALF_EXTENT_M - 80.0, center_e + HALF_EXTENT_M + 80.0, center_n + HALF_EXTENT_M + 80.0)
 
     def _to_xz(g_bytes):
@@ -629,19 +719,22 @@ def fill_bare_earth_trenches(
 
     _, _, eb_g, eb_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_EISENBAHN", bbox=bbox, columns=["KUNSTBAUTE"])
     _, _, st_g, st_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_STRASSE", bbox=bbox, columns=["OBJEKTART", "KUNSTBAUTE", "STUFE"])
-    _, _, fg_g, fg_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_FLIESSGEWAESSER", bbox=bbox, columns=["VERLAUF"])
+    _, _, fg_g, fg_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_FLIESSGEWAESSER", bbox=bbox, columns=["VERLAUF", "NAME"])
 
     stream_open_lines = []
-    for g, v in zip(fg_g, fg_f[0]):
-        if int(v) == 100:
+    for g, v, nm in zip(fg_g, fg_f[0], fg_f[1]):
+        if int(v) == 100 and bool(nm and str(nm).strip()):
             gm = _to_xz(g)
             for p in (list(gm.geoms) if hasattr(gm, "geoms") else [gm]):
                 if isinstance(p, shapely.LineString):
                     stream_open_lines.append(p)
     res_1m = (GRID_RES + 1) // 2  # 3073 @ 1.0 m/px
-    m_open_stream_1m = distance_transform_edt(~_rasterize_trench_lines(stream_open_lines, res_1m, 1.0, HALF_EXTENT_M)) <= 10.0
+    m_open_stream_1m = (open_stream_dist_05[::2, ::2] <= 10.0) | (
+        distance_transform_edt(~_rasterize_trench_lines(stream_open_lines, res_1m, 1.0, HALF_EXTENT_M)) <= 10.0
+    )
+    stream_open_buf_4m = shapely.ops.unary_union([s.buffer(4.0) for s in stream_open_lines]) if stream_open_lines else None
 
-    # Pass 1: Longitudinal chord fill along non-tunnel rail corridors and valley KUNSTBAUTE=200 road culverts
+    # Pass 1: Longitudinal chord fill along non-tunnel rail corridors and dry non-water KUNSTBAUTE=200 road culverts
     rail_lines = []
     for g, kun in zip(eb_g, eb_f[0]):
         if int(kun) == 1000:
@@ -663,7 +756,9 @@ def fill_bare_earth_trenches(
                 continue
             if int(kun) == 200 and p.length <= 28.0:
                 c = np.asarray(p.coords, dtype=np.float64)
-                if float(np.max(_sample_hm_asl(hm_filled, c[:, 0], c[:, 1]) - base_elev)) < 45.0:
+                is_dry_culvert = (stream_open_buf_4m is None) or (not stream_open_buf_4m.intersects(p))
+                max_rel_h = float(np.max(_sample_hm_asl(hm_filled, c[:, 0], c[:, 1]) - base_elev))
+                if is_dry_culvert and max_rel_h < 120.0:
                     road_k200.append(p)
             if int(stf) < 0 and int(kun) != 1000:
                 stf_neg.append(p)
@@ -718,17 +813,21 @@ def fill_bare_earth_trenches(
     under_roi = binary_dilation(u_keep, iterations=2)
     n_under_comp = _solve_laplace_mask(under_roi)
 
-    # Pass 2b: Enclosed basement lightwells & pinched adjacent pockets (re-evaluated post-underpass fill)
+    # Pass 2b: Unified 8-dir enclosed vertical shaft & lightwell detection across all elevations
     hm1_post = hm_filled[::2, ::2]
     pit4_15 = _pit_4dir(hm1_post, 15, mode="min")
+    min_8dir = _pit_8dir_max(hm1_post, radii=(4, 8, 12))
     gy1, gx1 = np.gradient(hm1_post, 1.0)
     slope1 = np.hypot(gx1, gy1)
     a9_excl = distance_transform_edt(~_rasterize_trench_lines(a9_lines, res_1m, 1.0, HALF_EXTENT_M)) <= 25.0
-    lw_cand = (pit4_15 >= 1.2) & (pit4_15 <= 14.0) & (~water_1m) & (~m_open_stream_1m) & (~a9_excl)
-    lw_seed = lw_cand & (pit4_15 >= 2.2) & (slope1 >= 1.0) & ((hm1_post - base_elev) < 25.0)
+    lw_cand = ((min_8dir >= 1.2) | (pit4_15 >= 1.2)) & (~water_1m) & (~m_open_stream_1m) & (~a9_excl)
+    lw_seed_deep = lw_cand & (min_8dir >= 5.0)
+    lw_seed_lw = lw_cand & (pit4_15 >= 2.2) & (slope1 >= 1.0)
     llbl, _ = label(lw_cand)
     lsz = np.bincount(llbl.ravel())
-    lw_keep = np.isin(llbl, [int(l) for l in np.unique(llbl[lw_seed & (llbl > 0)]) if 6 <= lsz[l] <= 600])
+    deep_lbls = {int(l) for l in np.unique(llbl[lw_seed_deep & (llbl > 0)]) if 1 <= lsz[l] <= 600}
+    lw_lbls = {int(l) for l in np.unique(llbl[lw_seed_lw & (llbl > 0)]) if 6 <= lsz[l] <= 600}
+    lw_keep = np.isin(llbl, sorted(deep_lbls | lw_lbls))
     iso_lw = binary_dilation(lw_keep, iterations=2) & (~water_1m) & (~m_open_stream_1m)
     n_lw_comp = _solve_laplace_mask(iso_lw)
     n_comp = n_under_comp + n_lw_comp
@@ -790,23 +889,11 @@ def condition_urban_plazas_and_roads(
     grid_e = e_min + np.arange(GRID_RES, dtype=np.float64) * CELL_SIZE_M
     grid_n = n_max - np.arange(GRID_RES, dtype=np.float64) * CELL_SIZE_M
 
-    # 1. Flowing water mask (matching fill_bare_earth_trenches)
-    if wms_masks and "tlm_color" in wms_masks:
-        c_rgb = wms_masks["tlm_color"][..., :3].astype(np.int16)
-        cyan = (c_rgb[..., 2] - c_rgb[..., 0] > 55) & (c_rgb[..., 2] > 200) & (c_rgb[..., 1] > 170) & (c_rgb[..., 0] < 180)
-        w4 = binary_closing(cyan, structure=np.ones((9, 9)))
-        w4_ch = gaussian_filter(w4.astype(np.float32), sigma=1.0) > (80.0 / 255.0)
-        s05 = np.arange(GRID_RES, dtype=np.float64) * ((SURFACE_TEX_RES - 1) / float(GRID_RES - 1))
-        r05, c05 = np.meshgrid(s05, s05, indexing="ij")
-        water_05 = map_coordinates(w4_ch.astype(np.uint8), [r05, c05], order=0, mode="nearest") > 0
-    elif (out_dir / "terrain_surface_mask.png").exists():
-        sm = imagecodecs.png_decode((out_dir / "terrain_surface_mask.png").read_bytes())
-        w_sm = sm[..., 3] > 80
-        s05 = np.arange(GRID_RES, dtype=np.float64) * ((sm.shape[0] - 1) / float(GRID_RES - 1))
-        r05, c05 = np.meshgrid(s05, s05, indexing="ij")
-        water_05 = map_coordinates(w_sm.astype(np.uint8), [r05, c05], order=0, mode="nearest") > 0
-    else:
-        water_05 = np.zeros((GRID_RES, GRID_RES), dtype=bool)
+    # 1. Flowing water mask (shared _compute_water_masks authority)
+    base_elev_est = round(float(np.percentile(hm_orig, 5.0)), 2)
+    water_05, _, _ = _compute_water_masks(
+        hm_orig.astype(np.float32), base_elev_est, wms_masks, tlm_gdb, out_dir, center_e, center_n, GRID_RES
+    )
 
     # 2. Building footprint mask & 1m threshold distance field
     bbox = (e_min - 30.0, center_n - HALF_EXTENT_M - 30.0, center_e + HALF_EXTENT_M + 30.0, n_max + 30.0)
@@ -952,8 +1039,31 @@ def condition_urban_plazas_and_roads(
         11: (1.6, 0.0),
         12: (5.2, 1.40),
         4: (1.8, 0.0),
+        15: (1.5, 0.0),
+        16: (1.2, 0.0),
     }
     excl_kun = {200, 450, 900, 1000, 1100, 1200}
+
+    # Urban settlement mask & vineyard exclusion so paved climbing lanes (obj 15/16) bench Old Town
+    # (Rue des Chateaux / Place de la Majorie) without disturbing Clavau dry-stone footpaths.
+    _, _, sn_g, sn_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_SIEDLUNGSNAME", bbox=bbox, columns=["OBJEKTART"])
+    sied_polys = [
+        p
+        for g_b, o_r in zip(sn_g, sn_f[0])
+        if int(o_r) in {2, 3}
+        for p in (lambda gm: list(gm.geoms) if hasattr(gm, "geoms") else [gm])(shapely.force_2d(shapely.wkb.loads(g_b)))
+        if not p.is_empty
+    ]
+    _, _, na_g_b, na_f_b = pyogrio.raw.read(str(tlm_gdb), layer="TLM_NUTZUNGSAREAL", bbox=bbox, columns=["OBJEKTART"])
+    reben_polys = [
+        p
+        for g_b, o_r in zip(na_g_b, na_f_b[0])
+        if int(o_r) == 17
+        for p in (lambda gm: list(gm.geoms) if hasattr(gm, "geoms") else [gm])(shapely.force_2d(shapely.wkb.loads(g_b)))
+        if not p.is_empty
+    ]
+    sied_tree = shapely.STRtree(sied_polys) if sied_polys else None
+    reben_tree = shapely.STRtree(reben_polys) if reben_polys else None
 
     m_st, _, st_g, st_f = pyogrio.raw.read(
         str(tlm_gdb), layer="TLM_STRASSE", bbox=bbox, columns=["OBJEKTART", "KUNSTBAUTE", "BELAGSART", "STUFE"]
@@ -989,7 +1099,15 @@ def condition_urban_plazas_and_roads(
                 excl_anchor_keys.add(_snap_key(float(xz[0, 0]), float(xz[0, 1])))
                 excl_anchor_keys.add(_snap_key(float(xz[-1, 0]), float(xz[-1, 1])))
                 continue
-            if not (bel == 100 or obj == 4):
+            if obj in {15, 16}:
+                if bel != 100:
+                    continue
+                mid_lv = ls.interpolate(0.5, normalized=True)
+                in_sied = bool(sied_tree is not None and any(sied_polys[int(si)].contains(mid_lv) for si in sied_tree.query(mid_lv)))
+                in_reben = bool(reben_tree is not None and any(reben_polys[int(ri)].contains(mid_lv) for ri in reben_tree.query(mid_lv)))
+                if not in_sied or in_reben:
+                    continue
+            elif not (bel == 100 or obj == 4):
                 continue
             spec = road_specs.get(obj)
             if spec is None:
@@ -1189,15 +1307,15 @@ def condition_urban_plazas_and_roads(
             s0_a = slope0[active]
             hm_a = hm[active]
             dh_a = best_h[active] - hm_a
-            # Outer steep-wall, water-edge, and systemic side-cut/hillside guards
-            side_cut_guard = np.clip((0.90 - np.abs(dh_a)) / 0.45, 0.0, 1.0)
-            hillside_guard = np.clip((0.32 - s0_a) / 0.14, 0.0, 1.0)
+            # Full longitudinal grade leveling inside roadbed cores (dist <= best_core);
+            # widen outer feather shoulders up to |dh| <= 2.6m & slope <= 0.85 while protecting water edges.
             water_guard = np.clip(water_dist_05[active] / 2.0, 0.0, 1.0)
-            w = w * side_cut_guard * hillside_guard * water_guard
+            outer_dh_guard = np.clip((2.60 - np.abs(dh_a)) / 0.80, 0.0, 1.0)
+            outer_slope_guard = np.clip((0.85 - s0_a) / 0.30, 0.0, 1.0)
             w = np.where(
                 outer,
-                w * np.clip((0.40 - s0_a) / 0.22, 0.0, 1.0),
-                w,
+                w * outer_dh_guard * outer_slope_guard * water_guard,
+                w * water_guard,
             )
             delta_b = np.zeros_like(hm)
             delta_b[active] = w * dh_a
@@ -2233,32 +2351,12 @@ def build_terrain_surface_texture(
     )
     rgb = rgb * (1.0 - cliff_t[..., None]) + cliff_col * cliff_t[..., None]
 
-    # 5. Rhone river, Borgne tributary & canals (gravel banks + glacial teal water)
-    water_mask = np.zeros((res, res), dtype=bool)
-    if wms_masks and "tlm_color" in wms_masks:
-        c_rgb = wms_masks["tlm_color"][..., :3].astype(np.int16)
-        cyan = (c_rgb[..., 2] - c_rgb[..., 0] > 55) & (c_rgb[..., 2] > 200) & (c_rgb[..., 1] > 170) & (c_rgb[..., 0] < 180)
-        water_mask = binary_closing(cyan, structure=np.ones((9, 9)))
-        water_mask &= elev_rel < 25.0
-    else:
-        r_px = 60
-        n_max = maximum_filter1d(dem_asl, size=r_px, axis=0, origin=-(r_px // 2))
-        s_max = maximum_filter1d(dem_asl, size=r_px, axis=0, origin=(r_px // 2))
-        w_max = maximum_filter1d(dem_asl, size=r_px, axis=1, origin=-(r_px // 2))
-        e_max = maximum_filter1d(dem_asl, size=r_px, axis=1, origin=(r_px // 2))
-        trough = np.maximum(np.minimum(n_max, s_max) - dem_asl, np.minimum(w_max, e_max) - dem_asl)
-        water_mask = (trough > 3.2) & (slope < 0.03) & (elev_rel < 10.0)
-        water_mask = binary_closing(binary_opening(water_mask, structure=np.ones((3, 3))), structure=np.ones((7, 7)))
-
-    if np.any(water_mask):
-        bank_mask = binary_dilation(water_mask, iterations=4) & (~water_mask)
-        bank_soft = gaussian_filter(bank_mask.astype(np.float32), sigma=1.2)
-        bank_col = np.array([0.44, 0.42, 0.37], dtype=np.float32)
-        rgb = rgb * (1.0 - bank_soft[..., None] * 0.80) + bank_col * (bank_soft[..., None] * 0.80)
-
-        water_soft = gaussian_filter(water_mask.astype(np.float32), sigma=1.0)
-        water_col = np.array([0.13, 0.27, 0.34], dtype=np.float32) + (fbm[..., None] - 0.5) * 0.03
-        rgb = rgb * (1.0 - water_soft[..., None] * 0.96) + water_col * (water_soft[..., None] * 0.96)
+    # 5. Shared water authority + dressed Valais stone bank walls on VERLAUF==100 canals (La Sionne)
+    water_mask, open_stream_bed, open_stream_dist_m = _compute_water_masks(
+        dem_asl, base_elev, wms_masks, tlm_gdb, None, center_e, center_n, res
+    )
+    bank_wall_mask = (~water_mask) & (open_stream_dist_m <= 6.2) & (normal_y < 0.90)
+    bank_wall_t = gaussian_filter(bank_wall_mask.astype(np.float32), sigma=0.55) if np.any(bank_wall_mask) else np.zeros((res, res), dtype=np.float32)
 
     # 6. Crisp RSTR-aligned cool dark charcoal roadways ~(52, 54, 58) sRGB with zero grass bleed
     road_total = np.zeros((res, res), dtype=np.float32)
@@ -2270,27 +2368,50 @@ def build_terrain_surface_texture(
         wms_road_soft = gaussian_filter(r_alpha.astype(np.float32), sigma=0.45)
         road_total = np.maximum(road_total, wms_road_soft)
     road_total = np.clip(road_total, 0.0, 1.0)
+
+    # Zero asphalt/sidewalk/building bleed inside water channels & stone canal walls
+    water_ch = np.clip(
+        np.maximum(water_mask.astype(np.float32), gaussian_filter(water_mask.astype(np.float32), sigma=0.55)),
+        0.0, 1.0,
+    ) if np.any(water_mask) else np.zeros((res, res), dtype=np.float32)
+    canal_keepout = np.clip(np.maximum(water_ch, bank_wall_t), 0.0, 1.0)
+    road_total = road_total * (1.0 - canal_keepout)
+    sidewalk_soft = sidewalk_soft * (1.0 - canal_keepout)
+
     road_charcoal = np.array([0.204, 0.212, 0.227], dtype=np.float32)
     rgb = rgb * (1.0 - road_total[..., None] * 0.96) + road_charcoal * (road_total[..., None] * 0.96)
 
+    if np.any(bank_wall_mask):
+        ashlar = 0.5 + 0.5 * np.sin(dem_asl * 3.8 + fbm * 2.4)
+        stone_wall_col = (
+            np.array([0.43, 0.41, 0.38], dtype=np.float32)
+            + (ashlar[..., None] - 0.5) * np.array([0.07, 0.06, 0.05], dtype=np.float32)
+            + (fbm2[..., None] - 0.5) * 0.03
+        )
+        rgb = rgb * (1.0 - bank_wall_t[..., None] * 0.94) + stone_wall_col * (bank_wall_t[..., None] * 0.94)
+
+    if np.any(water_mask):
+        bank_mask = binary_dilation(water_mask, iterations=4) & (~water_mask) & (~bank_wall_mask)
+        bank_soft = gaussian_filter(bank_mask.astype(np.float32), sigma=1.0) * (1.0 - road_total) * (1.0 - bank_wall_t)
+        bank_col = np.array([0.44, 0.42, 0.37], dtype=np.float32)
+        rgb = rgb * (1.0 - bank_soft[..., None] * 0.80) + bank_col * (bank_soft[..., None] * 0.80)
+
+        water_col = np.array([0.13, 0.27, 0.34], dtype=np.float32) + (fbm[..., None] - 0.5) * 0.03
+        rgb = rgb * (1.0 - water_ch[..., None] * 0.97) + water_col * (water_ch[..., None] * 0.97)
+
     # Darken slightly under exact building footprints for subtle ambient grounding
-    bldg_under = all_bldg_mask & (normal_y > 0.75)
+    bldg_under = all_bldg_mask & (normal_y > 0.75) & (~water_mask) & (~bank_wall_mask)
     rgb[bldg_under] *= 0.88
 
     # Build 2048x2048 RGBA8 surface class mask:
-    # R = rock_cliff
-    # G = vegetated green (grass / park / forest / vineyard; 0 on urban paving / road / bldg / water)
-    # B = urban paving vs road asphalt:
-    #     [0.34..0.60] (~0.48) = concrete sidewalks / courtyards / stone-paver plazas / civic yards
-    #     [0.80..0.94]         = road asphalt / parking asphalt / rail ballast / building footprints
-    #     < 0.25               = rural shoulders (never classified as urban concrete paver)
-    # A = water_channel
-    bldg_excl = binary_dilation(all_bldg_mask & (normal_y > 0.72), iterations=1).astype(np.float32)
-    water_ch = gaussian_filter(water_mask.astype(np.float32), sigma=1.0) if np.any(water_mask) else np.zeros((res, res), dtype=np.float32)
-    asphalt_road = np.clip(np.maximum(bldg_excl, np.maximum(road_total, np.maximum(parking_soft, np.maximum(runway_soft, rail_ch)))), 0.0, 1.0)
-    urban_paving = np.clip(np.maximum(sidewalk_soft, fort_y_soft if np.any(fort_yard_mask) else 0.0) * (1.0 - asphalt_road), 0.0, 1.0)
-    rock_cliff = np.clip(cliff_t, 0.0, 1.0)
-    water_ch = np.clip(water_ch, 0.0, 1.0)
+    # R = rock_cliff (includes dressed Valais stone canal walls)
+    # G = vegetated green (grass / park / forest / vineyard; 0 on urban paving / road / bldg / water / canal walls)
+    # B = urban paving vs road asphalt (0 inside water & stone canal walls)
+    # A = water_channel (crisp 255 inside open waterways & La Sionne canal)
+    bldg_excl = binary_dilation(all_bldg_mask & (normal_y > 0.72), iterations=1).astype(np.float32) * (1.0 - canal_keepout)
+    asphalt_road = np.clip(np.maximum(bldg_excl, np.maximum(road_total, np.maximum(parking_soft, np.maximum(runway_soft, rail_ch)))) * (1.0 - canal_keepout), 0.0, 1.0)
+    urban_paving = np.clip(np.maximum(sidewalk_soft, fort_y_soft if np.any(fort_yard_mask) else 0.0) * (1.0 - asphalt_road) * (1.0 - canal_keepout), 0.0, 1.0)
+    rock_cliff = np.clip(np.maximum(cliff_t, bank_wall_t), 0.0, 1.0)
     step = max(1, res // SURFACE_MASK_RES)
     def _ds(arr: np.ndarray) -> np.ndarray:
         return arr.reshape(SURFACE_MASK_RES, step, SURFACE_MASK_RES, step).mean(axis=(1, 3)) if step > 1 else arr
@@ -2299,12 +2420,13 @@ def build_terrain_surface_texture(
     asph_ds = _ds(asphalt_road)
     pav_ds = _ds(urban_paving)
     bldg_ds = _ds(bldg_excl)
+    canal_ds = _ds(canal_keepout)
     is_asph_ds = asph_ds >= 0.45
     is_pav_ds = (pav_ds >= 0.45) & (~is_asph_ds)
     asph_b_ds = np.where(is_asph_ds, np.clip(0.80 + 0.14 * asph_ds, 0.80, 0.94), asph_ds * 0.40)
     pav_b_ds = np.where(is_pav_ds, np.clip(pav_ds * 0.48, 0.34, 0.48), pav_ds * 0.30)
-    b_ds = np.clip(np.maximum(asph_b_ds, pav_b_ds), 0.0, 1.0)
-    g_ds = np.clip((1.0 - rock_ds) * (1.0 - water_ds) * (1.0 - np.maximum(asph_ds, pav_ds)) * (1.0 - bldg_ds), 0.0, 1.0)
+    b_ds = np.clip(np.maximum(asph_b_ds, pav_b_ds) * (1.0 - np.clip(canal_ds * 1.4, 0.0, 1.0)), 0.0, 1.0)
+    g_ds = np.clip((1.0 - rock_ds) * (1.0 - water_ds) * (1.0 - np.maximum(asph_ds, pav_ds)) * (1.0 - bldg_ds) * (1.0 - canal_ds), 0.0, 1.0)
     g_ds[is_asph_ds | is_pav_ds] = 0.0
     mask_ds = np.stack([rock_ds, g_ds, b_ds, water_ds], axis=-1)
     mask_u8 = np.clip(np.round(mask_ds * 255.0), 0, 255).astype(np.uint8)

@@ -2732,6 +2732,14 @@ namespace RustToDust.Core
                 {
                     return false;
                 }
+                if (SionMap is not null && SionMap.IsWaterAt(cx, cz, padMeters: pad))
+                {
+                    float streetY = SionMap.Streets.SampleStreetMaxY(cx, cz);
+                    if (!(float.IsFinite(streetY) && streetY > Terrain.SampleHeight(cx, cz) + 0.25f))
+                    {
+                        return false;
+                    }
+                }
                 if (minNy > 0f && Terrain.SampleNormal(cx, cz).Ny < minNy)
                 {
                     return false;
