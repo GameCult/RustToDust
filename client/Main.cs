@@ -2017,7 +2017,6 @@ public partial class Main : Node3D
             _reportedRpkMismatchForSession = false;
             SyncCallsignState(nextCallsign);
             SetScreenMode(fromBrowser ? ClientScreenMode.Lobby : ClientScreenMode.InMatch);
-            BindSessionPresentation(resetCamera: true);
         }
         catch (Exception ex)
         {
@@ -2545,6 +2544,16 @@ public partial class Main : Node3D
             case "live":
             case "live_sion":
                 mode = WeatherMode.LiveSion;
+                return true;
+            case "night":
+            case "night_clear":
+            case "nightclear":
+                mode = WeatherMode.NightClear;
+                return true;
+            case "golden":
+            case "golden_hour":
+            case "goldenhour":
+                mode = WeatherMode.GoldenHour;
                 return true;
             default:
                 mode = default;
@@ -3269,49 +3278,54 @@ public partial class Main : Node3D
         }
 
         bool sessionReadyForPhaseRouting = _session is not RemoteArenaSession || nowConnected;
+        bool justConnected = !_wasNetConnected && nowConnected;
+        bool boundThisFrame = false;
         if (sessionReadyForPhaseRouting)
         {
             if (_session.ViewState.Phase == MatchPhase.Lobby && _screenMode != ClientScreenMode.Lobby)
             {
                 SetScreenMode(ClientScreenMode.Lobby);
                 BindSessionPresentation(resetCamera: true);
+                boundThisFrame = true;
             }
             else if (_session.ViewState.Phase != MatchPhase.Lobby && _screenMode == ClientScreenMode.Lobby)
             {
                 SetScreenMode(ClientScreenMode.InMatch);
                 BindSessionPresentation(resetCamera: true);
+                boundThisFrame = true;
             }
         }
 
-        if (!ReferenceEquals(_boundViewState, _session.ViewState) || (!_wasNetConnected && nowConnected))
+        if (sessionReadyForPhaseRouting && (!ReferenceEquals(_boundViewState, _session.ViewState) || (!_wasNetConnected && nowConnected)))
         {
             BindSessionPresentation(resetCamera: true);
-            if (_perfTargetFrames > 0 && !_wasNetConnected && nowConnected)
-            {
-                _perfFrameCount = 0;
-                _perfPhysicsTicks = 0;
-                _perfFrameMs.Clear();
-                _perfPhysicsStepMs.Clear();
-                _perfTerrainSyncMs.Clear();
-                _perfArenaSyncMs.Clear();
-                _perfHudMs.Clear();
-                _perfDirtyRebakeDelta.Clear();
-                _perfDrawCalls.Clear();
-                _perfPrimitives.Clear();
-                _perfObjects.Clear();
-                _perfNodeCount.Clear();
-                _perfTimeProcess.Clear();
-                _perfTimePhysicsProcess.Clear();
-                _perfCamMsSum = 0;
-                _lastRealFrameTick = Stopwatch.GetTimestamp();
-        _perfLastFrameTick = _lastRealFrameTick;
-            }
+            boundThisFrame = true;
+        }
+        if (_perfTargetFrames > 0 && justConnected)
+        {
+            _perfFrameCount = 0;
+            _perfPhysicsTicks = 0;
+            _perfFrameMs.Clear();
+            _perfPhysicsStepMs.Clear();
+            _perfTerrainSyncMs.Clear();
+            _perfArenaSyncMs.Clear();
+            _perfHudMs.Clear();
+            _perfDirtyRebakeDelta.Clear();
+            _perfDrawCalls.Clear();
+            _perfPrimitives.Clear();
+            _perfObjects.Clear();
+            _perfNodeCount.Clear();
+            _perfTimeProcess.Clear();
+            _perfTimePhysicsProcess.Clear();
+            _perfCamMsSum = 0;
+            _lastRealFrameTick = Stopwatch.GetTimestamp();
+            _perfLastFrameTick = _lastRealFrameTick;
         }
         _wasNetConnected = nowConnected;
 
         if (!soloPaused)
         {
-            if (_session.ViewState.Weather is { } sessionWeather && !_showcaseConfigured)
+            if (sessionReadyForPhaseRouting && _session.ViewState.Weather is { } sessionWeather && !_showcaseConfigured)
             {
                 _atmosphere.SetTargetWeather(sessionWeather);
             }
@@ -3329,32 +3343,49 @@ public partial class Main : Node3D
 
             _frameEvents.Clear();
             _session.DrainSimEvents(_frameEvents);
-            UpdateLobbyOrMenuOrbitCamera(_mapKind, _session.ViewState.Terrain);
-            _terrain.UpdateTileLod(_camera.GlobalPosition);
-            _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
+
+            if (!sessionReadyForPhaseRouting)
+            {
+                EnsureMenuSionBackdrop();
+                _precip.UpdateWeather(
+                    _atmosphere.CurrentVisualWeather,
+                    _camera.GlobalPosition,
+                    -_camera.GlobalTransform.Basis.Z,
+                    sionCity: null,
+                    _atmosphere.NightFactor);
+                _lobbyScreen.Sync(_session);
+                return;
+            }
+
             _precip.UpdateWeather(
                 _atmosphere.CurrentVisualWeather,
                 _camera.GlobalPosition,
                 -_camera.GlobalTransform.Basis.Z,
                 _session.ViewState.SionCity,
                 _atmosphere.NightFactor);
-            if (_mapKind == ArenaMapKind.Sion)
+            if (!boundThisFrame)
             {
-                _atmosphere.SyncSkyVisibility(_session.ViewState);
-                _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
-                _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
-                _fortressBreach.Sync(_session.ViewState, 0f);
-                _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
-                _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
-                _props.Sync(_session.ViewState, _camera.GlobalPosition);
-                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
+                UpdateLobbyOrMenuOrbitCamera(_mapKind, _session.ViewState.Terrain);
+                _terrain.UpdateTileLod(_camera.GlobalPosition);
+                _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
+                if (_mapKind == ArenaMapKind.Sion)
+                {
+                    _atmosphere.SyncSkyVisibility(_session.ViewState);
+                    _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
+                    _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
+                    _fortressBreach.Sync(_session.ViewState, 0f);
+                    _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
+                    _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
+                    _props.Sync(_session.ViewState, _camera.GlobalPosition);
+                    _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
+                }
+                else
+                {
+                    _fortressBreach.ClearVisuals();
+                    _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
+                }
+                _lobbyScreen.Sync(_session);
             }
-            else
-            {
-                _fortressBreach.ClearVisuals();
-                _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-            }
-            _lobbyScreen.Sync(_session);
             return;
         }
 
@@ -3463,6 +3494,13 @@ public partial class Main : Node3D
             if (_perfFrameCount >= _perfTargetFrames)
             {
                 PrintPerfSummaryAndQuit();
+            }
+        }
+        else if (!sessionReadyForPhaseRouting)
+        {
+            if (!_showcaseConfigured)
+            {
+                _hud.Sync(_session, alpha);
             }
         }
         else

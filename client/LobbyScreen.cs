@@ -118,7 +118,8 @@ public sealed partial class LobbyScreen : Godot.Node
         new("3", "OVERCAST FOG"),
         new("4", "RAIN STORM"),
         new("5", "SNOW SQUALL"),
-        new("6", "NIGHT CLEAR")
+        new("6", "NIGHT CLEAR"),
+        new("7", "GOLDEN HOUR")
     };
 
     private readonly struct SlotSnapshot : IEquatable<SlotSnapshot>
@@ -789,6 +790,7 @@ public sealed partial class LobbyScreen : Godot.Node
         WeatherMode.RainStorm => 4,
         WeatherMode.SnowSquall => 5,
         WeatherMode.NightClear => 6,
+        WeatherMode.GoldenHour => 7,
         _ => 1
     };
 
@@ -801,6 +803,7 @@ public sealed partial class LobbyScreen : Godot.Node
         4 => WeatherMode.RainStorm,
         5 => WeatherMode.SnowSquall,
         6 => WeatherMode.NightClear,
+        7 => WeatherMode.GoldenHour,
         _ => WeatherMode.Clear
     };
 

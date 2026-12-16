@@ -193,6 +193,7 @@ namespace RustToDust.Tests
         {
             Assert.Equal(1.00f, WeatherPresets.ClearAlpine.GetSensorRangeMultiplier(), 3);
             Assert.Equal(1.00f, WeatherPresets.NightClear.GetSensorRangeMultiplier(), 3);
+            Assert.Equal(1.00f, WeatherPresets.GoldenHour.GetSensorRangeMultiplier(), 3);
             Assert.Equal(0.88f, WeatherPresets.StormBreak.GetSensorRangeMultiplier(), 3);
             Assert.Equal(0.72f, WeatherPresets.RainStorm.GetSensorRangeMultiplier(), 3);
             Assert.Equal(0.56f, WeatherPresets.OvercastFog.GetSensorRangeMultiplier(), 3);
@@ -396,6 +397,68 @@ namespace RustToDust.Tests
             }
             Assert.Equal(0UL, player.TargetLock.LockedStableId);
             Assert.Equal(TargetKind.None, player.TargetLock.Kind);
+        }
+
+        [Fact]
+        public void GoldenHour_PresetAndHostSyncAndCliEnvLobbyWiring_WorkEndToEnd()
+        {
+            WeatherState preset = WeatherPresets.GoldenHour;
+            Assert.Equal(WeatherMode.GoldenHour, preset.Mode);
+            Assert.Equal(12f, preset.SolarElevationDeg);
+            Assert.Equal(240f, preset.SolarAzimuthDeg);
+            Assert.Equal(1.00f, preset.GetSensorRangeMultiplier(), 3);
+
+            WeatherState forSion = WeatherPresets.ForMode(WeatherMode.GoldenHour, ArenaMapKind.Sion);
+            WeatherState forDesert = WeatherPresets.ForMode(WeatherMode.GoldenHour, ArenaMapKind.Desert);
+            Assert.Equal(WeatherMode.GoldenHour, forSion.Mode);
+            Assert.Equal(WeatherMode.GoldenHour, forDesert.Mode);
+            Assert.Equal(12f, forSion.SolarElevationDeg);
+            Assert.Equal(240f, forSion.SolarAzimuthDeg);
+
+            using var host = new ServerMatchHost(
+                IPAddress.Loopback,
+                0,
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                startInLobby: true);
+            using var client = new RemoteArenaSession(
+                new IPEndPoint(IPAddress.Loopback, host.BoundPort),
+                host.LocalPeerId,
+                "GoldenPilot");
+
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            for (int i = 0; i < 120 && !client.IsJoined; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.PumpNetwork(nowMs);
+                System.Threading.Thread.Sleep(2);
+            }
+            Assert.True(client.IsJoined, "Client failed to join Sion lobby for GoldenHour weather sync test");
+
+            host.SetWeatherMode(WeatherMode.GoldenHour);
+            for (int i = 0; i < 60 && client.ViewState.Weather.Mode != WeatherMode.GoldenHour; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.PumpNetwork(nowMs);
+                System.Threading.Thread.Sleep(2);
+            }
+            Assert.Equal(WeatherMode.GoldenHour, host.ConfiguredWeatherMode);
+            Assert.Equal(WeatherMode.GoldenHour, client.ViewState.Weather.Mode);
+            Assert.Equal(12f, client.ViewState.Weather.SolarElevationDeg);
+            Assert.Equal(240f, client.ViewState.Weather.SolarAzimuthDeg);
+
+            string repoRoot = System.IO.Path.GetFullPath(System.IO.Path.Combine(SionMapLoader.LocateSionDirectory(), "..", "..", ".."));
+            string serverProgram = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot, "src", "RustToDust.Server", "Program.cs"));
+            string mainCs = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot, "client", "Main.cs"));
+            string lobbyCs = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot, "client", "LobbyScreen.cs"));
+            Assert.Contains("\"golden\"", serverProgram, StringComparison.Ordinal);
+            Assert.Contains("WeatherMode.GoldenHour", serverProgram, StringComparison.Ordinal);
+            Assert.Contains("\"golden\"", mainCs, StringComparison.Ordinal);
+            Assert.Contains("WeatherMode.GoldenHour", mainCs, StringComparison.Ordinal);
+            Assert.Contains("GOLDEN HOUR", lobbyCs, StringComparison.Ordinal);
+            Assert.Contains("WeatherMode.GoldenHour", lobbyCs, StringComparison.Ordinal);
         }
     }
 }

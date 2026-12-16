@@ -374,6 +374,7 @@ namespace RustToDust.Server
                 "snow" or "squall" or "snow_squall" or "snowsquall" => WeatherMode.SnowSquall,
                 "storm_break" or "stormbreak" or "break" => WeatherMode.StormBreak,
                 "night" or "night_clear" or "nightclear" => WeatherMode.NightClear,
+                "golden" or "golden_hour" or "goldenhour" => WeatherMode.GoldenHour,
                 _ => WeatherMode.Clear
             };
         }
