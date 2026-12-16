@@ -142,6 +142,28 @@ public partial class GpuSparksSystem : Node3D
         }
     }
 
+    public void EmitPodAblationEmbers(Vector3 shoulderPos, Vector3 upTrail, float podScale, int count, Color hdrColor, float widthM = 0.030f)
+    {
+        EnsureInitialized();
+        int scaled = ScaleBurstCount(count);
+        Vector3 trailDir = upTrail.LengthSquared() > 1e-4f ? upTrail.Normalized() : Vector3.Up;
+        Vector3 refVec = MathF.Abs(trailDir.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
+        Vector3 tangentA = refVec.Cross(trailDir).Normalized();
+        Vector3 tangentB = trailDir.Cross(tangentA).Normalized();
+        float ringRadius = 1.32f * podScale;
+        for (int i = 0; i < scaled; i++)
+        {
+            float ang = NextFloat() * MathF.Tau;
+            Vector3 radial = tangentA * MathF.Cos(ang) + tangentB * MathF.Sin(ang);
+            Vector3 spawnPos = shoulderPos + radial * (ringRadius * (0.85f + 0.25f * NextFloat())) + trailDir * (NextFloat() * 0.35f * podScale);
+            float radialSpeed = (3.4f + NextFloat() * 4.8f) * podScale;
+            float wakeSpeed = 9.0f + NextFloat() * 11.0f;
+            Vector3 vel = radial * radialSpeed + trailDir * wakeSpeed;
+            float life = 0.65f + NextFloat() * 0.95f;
+            EmitRaw(spawnPos, vel, hdrColor, widthM, life, TypeBuoyantEmber, 1.6f);
+        }
+    }
+
     public void EmitDustMotes(Vector3 pos, Vector3 normal, int count, Color dustColor, float speed, float widthM = 0.065f)
     {
         EnsureInitialized();

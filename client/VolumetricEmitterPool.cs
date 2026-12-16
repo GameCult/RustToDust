@@ -1186,11 +1186,11 @@ public sealed class VolumetricEmitterPool
 
     public void UpdatePodReentryRibbon(int podId, Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender)
     {
-        float scale = isContender ? 1.25f : 0.85f;
+        float podScale = isContender ? 1.0f : 0.72f;
         float speed = podVel.Length();
         Vector3 upTrail = speed > 1f ? (-podVel / speed) : Vector3.Up;
-        // Pin head forward of the heatshield nose with radius > hull radius so plasma/smoke wraps camera-facing flanks up to sceneDepth.
-        Vector3 headTip = podPos - upTrail * (0.55f * scale);
+        // Anchor wake behind the heatshield shoulder so the front-most capsule bound stays strictly behind y=0 nose.
+        Vector3 headTip = podPos + upTrail * (2.25f * podScale);
         Vector3 driftVel = upTrail * 2.4f;
         AdvancePinnedRibbon(
             ribbonKey: (1UL << 32) | (uint)podId,
@@ -1198,14 +1198,14 @@ public sealed class VolumetricEmitterPool
             liveHeadPos: headTip,
             travelVel: podVel,
             driftVel: driftVel,
-            radius0: 1.92f * scale,
-            radius1: 2.65f * scale,
-            density0: 0.96f,
-            density1: 0.08f,
-            temp0: 1.08f + heatGlow * 0.45f,
-            temp1: 0.02f,
-            tint0: new Color(0.56f, 0.44f, 0.36f),
-            tint1: new Color(0.28f, 0.26f, 0.25f),
+            radius0: 1.10f * podScale,
+            radius1: 3.35f * podScale,
+            density0: 0.72f,
+            density1: 0.05f,
+            temp0: 0.85f + heatGlow * 0.55f,
+            temp1: 0.0f,
+            tint0: new Color(0.42f, 0.30f, 0.24f),
+            tint1: new Color(0.18f, 0.17f, 0.17f),
             lifetime: 0.58f,
             softness: 0.46f,
             drag: 1.6f,
@@ -1221,9 +1221,9 @@ public sealed class VolumetricEmitterPool
         {
             SpawnVortexTube(
                 posA: headTip,
-                posB: headTip + upTrail * (4.5f * scale),
+                posB: headTip + upTrail * (4.5f * podScale),
                 gamma: isContender ? 18f : 12f,
-                coreEpsilon: 0.95f * scale,
+                coreEpsilon: 0.95f * podScale,
                 axialVel: -8.0f,
                 decayRate: 0.55f,
                 lifetime: 0.52f,
@@ -1233,53 +1233,6 @@ public sealed class VolumetricEmitterPool
 
     public void RetirePodReentryRibbon(int podId) =>
         RetireRibbonByKey((1UL << 32) | (uint)podId);
-
-    public void EmitPodReentryPlume(Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender)
-    {
-        float scale = isContender ? 1.25f : 0.85f;
-        float speed = podVel.Length();
-        Vector3 upTrail = speed > 1f ? (-podVel / speed) : Vector3.Up;
-        // ArenaRenderer emits reentry plumes every 0.085s (~6.5-8.0m spacing at descent speed): match tail overlap so capsules fuse cleanly.
-        float trailLen = MathF.Max(4.5f * scale, speed * 0.095f + 0.8f * scale);
-        SpawnEmitter(
-            EmitterRetroPlume,
-            startPos: podPos + upTrail * (0.55f * scale),
-            endPos: podPos + upTrail * trailLen,
-            velStart: upTrail * 2.5f,
-            velEnd: upTrail * 4.0f,
-            radiusA0: 0.75f * scale,
-            radiusA1: 1.85f * scale,
-            radiusB0: 1.15f * scale,
-            radiusB1: 2.65f * scale,
-            density0: 0.90f,
-            density1: 0.08f,
-            temp0: 0.72f + heatGlow * 0.45f,
-            temp1: 0.04f,
-            tint0: new Color(0.55f, 0.42f, 0.34f),
-            tint1: new Color(0.28f, 0.26f, 0.25f),
-            lifetime: 0.42f,
-            flowSpeed: 0.90f,
-            softness: 0.42f,
-            drag: 1.6f,
-            buoyancy: 0.4f,
-            priority: isContender ? 7 : 4);
-
-        Vector3 reentryA = podPos + upTrail * 0.8f;
-        Vector3 reentryB = podPos + upTrail * (4.5f * scale);
-        if (ActiveVortexCount < 44 &&
-            !_vortices.HasRecentTubeNear(new System.Numerics.Vector3(reentryA.X, reentryA.Y, reentryA.Z), maxDistance: 3.0f, maxAgeSec: 0.10f))
-        {
-            SpawnVortexTube(
-                posA: reentryA,
-                posB: reentryB,
-                gamma: isContender ? 18f : 12f,
-                coreEpsilon: 0.95f * scale,
-                axialVel: -8.0f,
-                decayRate: 0.55f,
-                lifetime: 0.45f,
-                priority: isContender ? 7 : 4);
-        }
-    }
 
     public void EmitPodRetroPlume(Vector3 podBasePos, float agl, Color groundTint, bool isContender)
     {

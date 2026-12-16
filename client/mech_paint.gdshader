@@ -54,6 +54,7 @@ varying vec4 v_color;
 varying vec4 v_mat_data;
 varying float v_scorch;
 varying float v_heat;
+varying float v_reentry;
 varying float v_role;
 varying float v_alpha;
 
@@ -128,7 +129,10 @@ void vertex() {
 	v_color = COLOR;
 	v_mat_data = vec4(UV.x, UV.y, UV2.x, UV2.y);
 	v_scorch = clamp(max(INSTANCE_CUSTOM.x, scorch), 0.0, 1.0);
-	v_heat = clamp(max(INSTANCE_CUSTOM.y, heat_glow), 0.0, 1.0);
+	v_reentry = step(1.5, INSTANCE_CUSTOM.y);
+	v_heat = v_reentry > 0.5
+		? clamp(INSTANCE_CUSTOM.y - 2.0, 0.0, 1.0)
+		: clamp(max(INSTANCE_CUSTOM.y, heat_glow), 0.0, 1.0);
 	v_role = INSTANCE_CUSTOM.z;
 	v_alpha = use_vertex_material ? clamp(INSTANCE_CUSTOM.w, 0.0, 1.0) : 1.0;
 }
@@ -308,15 +312,28 @@ void fragment() {
 	out_metallic *= (1.0 - scorch_mask * 0.75);
 	out_rough = mix(out_rough, 0.94, scorch_mask);
 
-	// Live combat channel 2: heat_glow (incandescent orange-red emission without cloning material)
-	float heat_mod = mix(0.25, 1.15, pow(edge, 1.4) * 0.6 + mid_n * 0.4);
-	float h_val = clamp(v_heat * heat_mod, 0.0, 1.0);
-	vec3 heat_col = mix(vec3(0.85, 0.12, 0.01), vec3(1.0, 0.52, 0.10), smoothstep(0.25, 0.95, h_val));
+	// Live combat channel 2: heat_glow (standard combat heat vs orbital pod nose/skirt reentry incandescence)
+	vec3 heat_emission;
+	if (v_reentry > 0.5) {
+		float shield_w = map_range(height_m, 2.25, 0.65, 0.0, 1.0);
+		float rim_w = pow(edge, 1.25) * map_range(height_m, 2.55, 0.90, 0.0, 1.0) * 0.72;
+		float flow_nrm = mix(0.28, 1.0, map_range(nrm.y, 0.55, -0.55, 0.0, 1.0));
+		float reentry_w = clamp(max(shield_w, rim_w) * flow_nrm * mix(0.84, 1.14, mid_n), 0.0, 1.15);
+		float h_reentry = clamp(v_heat * reentry_w, 0.0, 1.0);
+		vec3 bb_low = mix(vec3(0.75, 0.06, 0.01), vec3(2.4, 0.78, 0.09), map_range(h_reentry, 0.05, 0.55, 0.0, 1.0));
+		vec3 bb_col = mix(bb_low, vec3(5.8, 3.6, 1.4), map_range(h_reentry, 0.50, 0.98, 0.0, 1.0));
+		heat_emission = bb_col * pow(h_reentry, 1.25);
+	} else {
+		float heat_mod = mix(0.25, 1.15, pow(edge, 1.4) * 0.6 + mid_n * 0.4);
+		float h_val = clamp(v_heat * heat_mod, 0.0, 1.0);
+		vec3 heat_col = mix(vec3(0.85, 0.12, 0.01), vec3(1.0, 0.52, 0.10), smoothstep(0.25, 0.95, h_val));
+		heat_emission = heat_col * (pow(v_heat, 1.35) * heat_mod * heat_emission_energy);
+	}
 
 	ALBEDO = col;
 	METALLIC = clamp(out_metallic, 0.0, 1.0);
 	ROUGHNESS = out_rough;
 	AO = mix(1.0, occ, 0.65);
 	AO_LIGHT_AFFECT = 0.65;
-	EMISSION = mat_base_col * mat_static_emit + heat_col * (pow(v_heat, 1.35) * heat_mod * heat_emission_energy);
+	EMISSION = mat_base_col * mat_static_emit + heat_emission;
 }
