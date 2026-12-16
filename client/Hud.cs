@@ -1730,35 +1730,6 @@ public partial class Hud : CanvasLayer
         var state = session.ViewState;
         var player = session.LocalContender;
         var net = session.ConnectionStatus;
-
-        if (session is RemoteArenaSession { HasEverJoined: false })
-        {
-            if (_bottomLeftBg is not null && _bottomLeftBg.Visible)
-            {
-                _bottomLeftBg.Visible = false;
-            }
-            if (_schematic is not null && _schematic.Visible)
-            {
-                _schematic.Visible = false;
-            }
-            if (NetworkPanelOpen)
-            {
-                SyncNetworkPanelState(net, forcePush: false);
-            }
-            EmitHudFrame(session);
-            _emittedThisFrame = true;
-            _dirtyEmit = false;
-            return;
-        }
-
-        if (_bottomLeftBg.Visible != !_killCamActive)
-        {
-            _bottomLeftBg.Visible = !_killCamActive;
-        }
-        if (_schematic.Visible != !_killCamActive)
-        {
-            _schematic.Visible = !_killCamActive;
-        }
         OrbitalPod? localPod = FindLocalContenderPod(session, player);
 
         _hbCanvas.BeginFrame();
