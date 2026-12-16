@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using RustToDust.ArenaBots.Brains.BehaviorTree;
 using RustToDust.ArenaBots.Brains.Goap;
 using RustToDust.ArenaBots.Brains.Utility;
+using RustToDust.Core;
 using RustToDust.Core.Bots;
 
 namespace RustToDust.ArenaBots.Contracts
@@ -235,6 +236,27 @@ namespace RustToDust.ArenaBots.Contracts
             ArgumentNullException.ThrowIfNull(config);
             var desc = GetRequired(config.ArchitectureId);
             return desc.CreateBrain(botId, config);
+        }
+
+        public static IBotBrain CreateConfiguredBrain(string botId, IBotStrategyConfig config, ContenderTuning? tuning)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            if (tuning is null || tuning.Value.IsNeutral)
+            {
+                return CreateConfiguredBrain(botId, config);
+            }
+
+            var desc = GetRequired(config.ArchitectureId);
+            desc.EnsureCompatible(config.StrategyId);
+            config.Validate();
+
+            return config switch
+            {
+                UtilityStrategyConfig u => new UtilityBrain(botId, u, tuning),
+                GoapStrategyConfig g => new GoapBrain(botId, g, tuning),
+                BehaviorTreeStrategyConfig b => new BehaviorTreeBrain(botId, b, tuning),
+                _ => desc.CreateBrain(botId, config)
+            };
         }
 
         private static Dictionary<string, BrainArchitectureDescriptor> BuildDescriptors()

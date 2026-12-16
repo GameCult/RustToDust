@@ -50,10 +50,16 @@ namespace RustToDust.ArenaBots.Contracts
             int matchSeed,
             int slotId,
             int squadSize,
-            BotDifficultyTier tier = BotDifficultyTier.Mixed)
+            BotDifficultyTier tier = BotDifficultyTier.Mixed,
+            string? contenderCallsign = null)
         {
             int slot = ((slotId % RosterSlotCapacity) + RosterSlotCapacity) % RosterSlotCapacity;
             int sqSize = Math.Clamp(squadSize, 1, 4);
+
+            ContenderProfile profile = !string.IsNullOrWhiteSpace(contenderCallsign) &&
+                                       ContenderRoster.TryGetByCallsign(contenderCallsign, out var byCallsign)
+                ? byCallsign
+                : ContenderRoster.GetSlotAssignment(matchSeed, slot, sqSize);
 
             switch (tier)
             {
@@ -69,10 +75,10 @@ namespace RustToDust.ArenaBots.Contracts
                     int role = roleOrder[slot];
                     if (role < 0)
                     {
-                        return new SimpleTunedBotBrain();
+                        return new SimpleTunedBotBrain(profile.Tuning);
                     }
                     var starter = StarterPresets.All[role % StarterPresets.All.Count];
-                    return BrainArchitectureRegistry.CreateConfiguredBrain(starter.BotId, starter.Config);
+                    return BrainArchitectureRegistry.CreateConfiguredBrain(starter.BotId, starter.Config, profile.Tuning);
                 }
 
                 case BotDifficultyTier.Mixed:
@@ -82,10 +88,10 @@ namespace RustToDust.ArenaBots.Contracts
                     int role = roleOrder[slot];
                     if (role < 0)
                     {
-                        return new SimpleTunedBotBrain();
+                        return new SimpleTunedBotBrain(profile.Tuning);
                     }
                     var promoted = PromotedPresets.All[role % PromotedPresets.All.Count];
-                    return BrainArchitectureRegistry.CreateConfiguredBrain(promoted.ChampionBotId, promoted.Config);
+                    return BrainArchitectureRegistry.CreateConfiguredBrain(promoted.ChampionBotId, promoted.Config, profile.Tuning);
                 }
 
                 case BotDifficultyTier.Apex:
@@ -94,12 +100,26 @@ namespace RustToDust.ArenaBots.Contracts
                     Span<int> perm = stackalloc int[count];
                     BuildPermutation(perm, matchSeed, 0x44u);
                     var promoted = PromotedPresets.All[perm[slot % count]];
-                    return BrainArchitectureRegistry.CreateConfiguredBrain(promoted.ChampionBotId, promoted.Config);
+                    return BrainArchitectureRegistry.CreateConfiguredBrain(promoted.ChampionBotId, promoted.Config, profile.Tuning);
                 }
 
                 default:
                     throw new ArgumentOutOfRangeException(nameof(tier), tier, "Unsupported BotDifficultyTier.");
             }
+        }
+
+        public static IBotBrain CreateBrainForProfile(ContenderProfile profile, bool useSimpleTuned = false)
+        {
+            ArgumentNullException.ThrowIfNull(profile);
+            if (useSimpleTuned)
+            {
+                return new SimpleTunedBotBrain(profile.Tuning);
+            }
+
+            PromotedPresetSpec promoted = PromotedPresets.TryGetBySlotKey(profile.SlotKey, out var found)
+                ? found
+                : PromotedPresets.All[0];
+            return BrainArchitectureRegistry.CreateConfiguredBrain(promoted.ChampionBotId, promoted.Config, profile.Tuning);
         }
 
         public static IBotBrain CreateBrainForSpectator(int seed, SpectatorTier tier, int spectatorId)
@@ -110,66 +130,8 @@ namespace RustToDust.ArenaBots.Contracts
 
         private static int[] BuildMixedRoleTable(int matchSeed, int squadSize, int simpleCount, uint salt)
         {
-            int presetCount = PromotedPresets.All.Count;
-            Span<int> presetPerm = stackalloc int[presetCount];
-            BuildPermutation(presetPerm, matchSeed, salt);
-
             var table = new int[RosterSlotCapacity];
-            if (squadSize <= 1)
-            {
-                int presetSlots = RosterSlotCapacity - simpleCount;
-                for (int i = 0; i < presetSlots; i++)
-                {
-                    table[i] = presetPerm[i % presetCount];
-                }
-                for (int i = presetSlots; i < RosterSlotCapacity; i++)
-                {
-                    table[i] = -1;
-                }
-                Shuffle(table, matchSeed, salt ^ 0x9E37u);
-                return table;
-            }
-
-            // Squad-diverse assignment: spread SimpleTuned bots across distinct squads and guarantee
-            // no two squadmates share the same Architecture x Strategy preset (squadSize <= 4 < 9).
-            int squadCount = Math.Max(1, (RosterSlotCapacity + squadSize - 1) / squadSize);
-            int[] squadOrder = new int[squadCount];
-            for (int q = 0; q < squadCount; q++)
-            {
-                squadOrder[q] = q;
-            }
-            Shuffle(squadOrder, matchSeed, salt ^ 0x517Cu);
-
-            bool[] isSimpleSlot = new bool[RosterSlotCapacity];
-            int assignedSimple = 0;
-            for (int qIdx = 0; qIdx < squadCount && assignedSimple < simpleCount; qIdx++)
-            {
-                int q = squadOrder[qIdx];
-                int baseSlot = q * squadSize;
-                int memberSpan = Math.Min(squadSize, RosterSlotCapacity - baseSlot);
-                if (memberSpan <= 0)
-                {
-                    continue;
-                }
-                int memberPick = (int)(SplitMix64((uint)matchSeed, (uint)q, salt ^ 0xA5A5u) % (uint)memberSpan);
-                isSimpleSlot[baseSlot + memberPick] = true;
-                assignedSimple++;
-            }
-
-            int pCursor = 0;
-            for (int i = 0; i < RosterSlotCapacity; i++)
-            {
-                if (isSimpleSlot[i])
-                {
-                    table[i] = -1;
-                }
-                else
-                {
-                    table[i] = presetPerm[pCursor % presetCount];
-                    pCursor++;
-                }
-            }
-
+            ContenderRoster.ComputeMatchSlotPlan(matchSeed, squadSize, simpleCount, salt, table);
             return table;
         }
 
@@ -183,15 +145,6 @@ namespace RustToDust.ArenaBots.Contracts
             {
                 int j = (int)(SplitMix64((uint)matchSeed, (uint)i, salt) % (uint)(i + 1));
                 (perm[i], perm[j]) = (perm[j], perm[i]);
-            }
-        }
-
-        private static void Shuffle(int[] arr, int matchSeed, uint salt)
-        {
-            for (int i = arr.Length - 1; i > 0; i--)
-            {
-                int j = (int)(SplitMix64((uint)matchSeed, (uint)i, salt) % (uint)(i + 1));
-                (arr[i], arr[j]) = (arr[j], arr[i]);
             }
         }
 

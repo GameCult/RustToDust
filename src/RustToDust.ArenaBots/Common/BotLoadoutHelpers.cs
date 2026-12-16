@@ -8,7 +8,11 @@ namespace RustToDust.ArenaBots.Common
         float RangeWeight = 1.0f,
         float DamageWeight = 1.0f,
         float CoolingWeight = 1.0f,
-        float ArmorWeight = 1.0f)
+        float ArmorWeight = 1.0f,
+        BotWeaponAffinity WeaponAffinity = BotWeaponAffinity.None,
+        ContenderChassisPreference ChassisPref = ContenderChassisPreference.Balanced,
+        float LootGreed = 1.0f,
+        float ChassisUpgradeBias = 1.0f)
     {
         public static readonly LoadoutPreference Balanced = new(1.0f, 1.0f, 1.0f, 1.0f);
     }
@@ -345,7 +349,9 @@ namespace RustToDust.ArenaBots.Common
                         return 0f;
                     }
                     float urgencyBoost = isStarterOrUnderarmed ? 1.35f : 1.0f;
-                    rawUtility = Math.Clamp((0.45f + delta * 0.14f) * chassisUpgradeWeight * urgencyBoost, 0.1f, 2.8f) * contestedMult;
+                    float prefBias = preference.ChassisUpgradeBias > 0f ? preference.ChassisUpgradeBias : 1.0f;
+                    float chassisPrefMult = GetChassisPreferenceMultiplier(drop.Chassis, preference.ChassisPref);
+                    rawUtility = Math.Clamp((0.45f + delta * 0.14f) * chassisUpgradeWeight * prefBias * chassisPrefMult * urgencyBoost, 0.1f, 3.2f) * contestedMult;
                 }
                 else if (drop.Module is not null)
                 {
@@ -364,16 +370,20 @@ namespace RustToDust.ArenaBots.Common
                         {
                             bestGain = MathF.Max(bestGain, 0.85f + Math.Clamp(candScore * 0.005f, 0f, 0.5f));
                         }
-                        else if (MatchRules.IsBetterModule(drop.Module, mounted))
+                        else if (MatchRules.IsBetterModule(drop.Module, mounted) ||
+                                 (MatchesWeaponAffinity(drop.Module, preference.WeaponAffinity) &&
+                                  !MatchesWeaponAffinity(mounted, preference.WeaponAffinity) &&
+                                  candScore - ScoreModule(mounted, preference) > 8f))
                         {
                             float diff = MathF.Max(4f, candScore - ScoreModule(mounted, preference));
-                            bestGain = MathF.Max(bestGain, Math.Clamp(0.35f + diff * 0.008f, 0.2f, 1.1f));
+                            bestGain = MathF.Max(bestGain, Math.Clamp(0.35f + diff * 0.008f, 0.2f, 1.15f));
                         }
                     }
                     float baseGain = isStarterOrUnderarmed && bestGain > 0f
                         ? Math.Clamp(bestGain * 1.25f, 0f, 1.6f)
                         : bestGain;
-                    rawUtility = baseGain * contestedMult;
+                    float greed = preference.LootGreed > 0f ? preference.LootGreed : 1.0f;
+                    rawUtility = baseGain * greed * contestedMult;
                 }
             }
 
@@ -450,6 +460,100 @@ namespace RustToDust.ArenaBots.Common
             return null;
         }
 
+        public static bool MatchesWeaponAffinity(ModuleSpec spec, BotWeaponAffinity affinity)
+        {
+            if (spec is null || spec.Kind != HardpointKind.Weapon || affinity == BotWeaponAffinity.None)
+            {
+                return false;
+            }
+
+            if (affinity == BotWeaponAffinity.PointDefense)
+            {
+                return spec.IsWideArc ||
+                       string.Equals(spec.Id, "pd_flak", StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(spec.Id, "imperial_aegis_pd", StringComparison.OrdinalIgnoreCase) ||
+                       spec.Procedural?.Archetype == WeaponArchetypeKind.PointDefenseWeb;
+            }
+
+            if (spec.IsWideArc)
+            {
+                return false;
+            }
+
+            if (spec.Procedural is { } proc)
+            {
+                return affinity switch
+                {
+                    BotWeaponAffinity.Explosives => proc.Archetype is
+                        WeaponArchetypeKind.DumbRocketPod or
+                        WeaponArchetypeKind.ClusterSiegeMortar or
+                        WeaponArchetypeKind.GyrojetBunkerBuster or
+                        WeaponArchetypeKind.SabotRocketSled or
+                        WeaponArchetypeKind.MirvMineBlanket or
+                        WeaponArchetypeKind.FlakBurstCannon,
+                    BotWeaponAffinity.Precision => proc.Archetype is
+                        WeaponArchetypeKind.HypervelocityGaussRail or
+                        WeaponArchetypeKind.RailPlasmaBeam or
+                        WeaponArchetypeKind.RefractingPrismLance or
+                        WeaponArchetypeKind.SabotSlugCannon,
+                    BotWeaponAffinity.AutoBallistic => proc.Archetype is
+                        WeaponArchetypeKind.RotaryAutocannon,
+                    BotWeaponAffinity.ThermalBeam => proc.Archetype is
+                        WeaponArchetypeKind.PulsedBeamSweeper or
+                        WeaponArchetypeKind.ArcDischargeLance or
+                        WeaponArchetypeKind.ThermalOverloadOrb or
+                        WeaponArchetypeKind.PlasmaPoolMortar or
+                        WeaponArchetypeKind.LoiteringLaserDrone,
+                    BotWeaponAffinity.Scattergun => proc.Archetype is
+                        WeaponArchetypeKind.FlakBurstCannon or
+                        WeaponArchetypeKind.MirvMineBlanket,
+                    BotWeaponAffinity.AreaSaturation => proc.Archetype is
+                        WeaponArchetypeKind.HomingSwarmPod or
+                        WeaponArchetypeKind.AirburstProximitySwarm or
+                        WeaponArchetypeKind.MirvMineBlanket or
+                        WeaponArchetypeKind.ClusterSiegeMortar or
+                        WeaponArchetypeKind.PlasmaPoolMortar or
+                        WeaponArchetypeKind.SmartSpiderMineTrap or
+                        WeaponArchetypeKind.DumbRocketPod,
+                    _ => false
+                };
+            }
+
+            return affinity switch
+            {
+                BotWeaponAffinity.Explosives => string.Equals(spec.Id, "recoilless", StringComparison.OrdinalIgnoreCase) ||
+                                                string.Equals(spec.Id, "flak", StringComparison.OrdinalIgnoreCase) ||
+                                                spec.VisualClassOverride == WeaponVisualClass.Explosive,
+                BotWeaponAffinity.Precision => string.Equals(spec.Id, "gilded_lance", StringComparison.OrdinalIgnoreCase) ||
+                                               (spec.WeaponRange >= 255f && spec.SpreadRad <= 0.02f),
+                BotWeaponAffinity.AutoBallistic => string.Equals(spec.Id, "mg_762", StringComparison.OrdinalIgnoreCase) ||
+                                                   string.Equals(spec.Id, "autocannon", StringComparison.OrdinalIgnoreCase),
+                BotWeaponAffinity.ThermalBeam => string.Equals(spec.Id, "touring_plasma", StringComparison.OrdinalIgnoreCase) ||
+                                                 spec.VisualClassOverride == WeaponVisualClass.ThermalBeam,
+                BotWeaponAffinity.Scattergun => string.Equals(spec.Id, "flak", StringComparison.OrdinalIgnoreCase) ||
+                                                (spec.BurstCount >= 3 && spec.WeaponRange <= 200f),
+                BotWeaponAffinity.AreaSaturation => spec.VisualClassOverride is WeaponVisualClass.RocketSalvo or WeaponVisualClass.SwarmSmart,
+                _ => false
+            };
+        }
+
+        public static float GetChassisPreferenceMultiplier(ChassisSpec spec, ContenderChassisPreference pref)
+        {
+            if (spec is null || pref == ContenderChassisPreference.Balanced)
+            {
+                return 1.0f;
+            }
+
+            int tier = Catalog.GetChassisUpgradeScore(spec);
+            return pref switch
+            {
+                ContenderChassisPreference.VtolHunter => spec.IsVtol ? 1.32f : 0.92f,
+                ContenderChassisPreference.LightAgile => (!spec.IsVtol && tier <= 6) || spec.IsVtol ? 1.24f : 0.88f,
+                ContenderChassisPreference.HeavySiege => tier >= 9 ? 1.28f : 0.90f,
+                _ => 1.0f
+            };
+        }
+
         public static float ScoreModule(ModuleSpec spec, LoadoutPreference pref)
         {
             float imperialBonus = spec.IsImperial ? 25f : 0f;
@@ -462,7 +566,15 @@ namespace RustToDust.ArenaBots.Common
                     float dmgScore = dps * 0.45f * pref.DamageWeight;
                     float heatPenalty = spec.HeatOutput * 0.04f;
                     float score = imperialBonus + dmgScore + rangeScore - heatPenalty;
-                    return spec.IsWideArc ? score * 0.72f : score;
+                    if (spec.IsWideArc)
+                    {
+                        score *= pref.WeaponAffinity == BotWeaponAffinity.PointDefense ? 1.08f : 0.72f;
+                    }
+                    if (MatchesWeaponAffinity(spec, pref.WeaponAffinity))
+                    {
+                        score = score * 1.38f + 28f;
+                    }
+                    return score;
                 }
                 case HardpointKind.Radiator:
                     return imperialBonus + spec.CoolingPower * 0.8f * pref.CoolingWeight;

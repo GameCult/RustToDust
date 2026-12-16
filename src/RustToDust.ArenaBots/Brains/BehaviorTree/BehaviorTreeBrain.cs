@@ -282,6 +282,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
     {
         private readonly string _id;
         private readonly BehaviorTreeStrategyConfig _config;
+        private readonly ContenderTuning _tuning;
         private readonly LoadoutPreference _loadoutPref;
         private readonly BotNavigationController _nav = new();
         private readonly BotGunneryController _gunnery = new();
@@ -292,6 +293,11 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         private float _lastSteer;
 
         public BehaviorTreeBrain(string id, BehaviorTreeStrategyConfig config)
+            : this(id, config, null)
+        {
+        }
+
+        public BehaviorTreeBrain(string id, BehaviorTreeStrategyConfig config, ContenderTuning? tuning)
         {
             if (!BotRegistry.IsValidBotId(id))
             {
@@ -302,12 +308,25 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
 
             _id = id;
             _config = config;
-            _loadoutPref = config.StrategyId switch
+            _tuning = tuning ?? ContenderTuning.Neutral;
+            _gunnery.ConfigureTuning(tuning);
+
+            LoadoutPreference basePref = config.StrategyId switch
             {
                 BotStrategyId.KiteSniper => new LoadoutPreference(RangeWeight: 1.65f, DamageWeight: 1.20f, CoolingWeight: 1.15f, ArmorWeight: 0.85f),
                 BotStrategyId.FlankAmbush => new LoadoutPreference(RangeWeight: 0.95f, DamageWeight: 1.50f, CoolingWeight: 1.10f, ArmorWeight: 0.95f),
                 _ => new LoadoutPreference(RangeWeight: 1.30f, DamageWeight: 1.25f, CoolingWeight: 1.25f, ArmorWeight: 1.15f)
             };
+            _loadoutPref = _tuning.IsNeutral
+                ? basePref
+                : basePref with
+                {
+                    CoolingWeight = basePref.CoolingWeight * Math.Clamp(_tuning.CoolingWeight, 0.45f, 1.85f),
+                    WeaponAffinity = _tuning.WeaponAffinity,
+                    ChassisPref = _tuning.ChassisPref,
+                    LootGreed = _tuning.LootGreed > 0f ? _tuning.LootGreed : 1.0f,
+                    ChassisUpgradeBias = _tuning.ChassisUpgradeBias > 0f ? _tuning.ChassisUpgradeBias : 1.0f
+                };
 
             _root = BuildTree(config);
         }
@@ -358,7 +377,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
 
             if (obs.Self.InDropPod)
             {
-                return BotNavigationController.DecideDropPod(in obs, chassisBias: 0.45f);
+                return BotNavigationController.DecideDropPod(in obs, chassisBias: 0.45f, _tuning.IsNeutral ? null : _tuning);
             }
 
             var (equipCargoIndex, equipHardpointId) = BotLoadoutHelpers.SelectCargoEquip(in obs, _loadoutPref);
@@ -530,16 +549,21 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             WeaponLoadoutProfile loadout = BotWeaponClassifier.Classify(obs.Mounted, _config.StrategyId);
             _bb.LiveWeaponArchetype = loadout.PrimaryArchetype;
             _bb.EffectiveStrategyId = loadout.EffectiveStrategyId;
-            _bb.EffectiveRangeRatio = BotWeaponClassifier.BlendStandOffRatio(_config.EngageRangeRatio, in loadout);
+            _bb.EffectiveRangeRatio = Math.Clamp(
+                BotWeaponClassifier.BlendStandOffRatio(_config.EngageRangeRatio, in loadout) + _tuning.PreferredRangeBias,
+                0.18f,
+                0.96f);
 
-            OrdnanceThreatAssessment ordThreat = BotTacticalQueries.AssessOrdnanceThreat(in obs, _config.DodgeThreatRadiusM);
+            float dodgeRadius = _config.DodgeThreatRadiusM * (_tuning.DodgeSkill > 0f ? Math.Clamp(_tuning.DodgeSkill, 0.65f, 1.45f) : 1.0f);
+            OrdnanceThreatAssessment ordThreat = BotTacticalQueries.AssessOrdnanceThreat(in obs, dodgeRadius);
             _bb.HasDodge = ordThreat.HasThreat;
             _bb.DodgeX = ordThreat.EscapeX;
             _bb.DodgeZ = ordThreat.EscapeZ;
             _bb.OrdnanceUrgency = ordThreat.Urgency;
 
             // Target selection & thermal evaluation via shared Common primitives
-            TacticalTargetResult targetRes = BotTacticalQueries.SelectTacticalTarget(in obs, _bb.MaxWeaponRange, focusFireBonus: 1.30f);
+            float focusBonus = _tuning.IsNeutral ? 1.30f : Math.Clamp(1.30f * _tuning.FocusSkill, 0.85f, 2.80f);
+            TacticalTargetResult targetRes = BotTacticalQueries.SelectTacticalTarget(in obs, _bb.MaxWeaponRange, focusFireBonus: focusBonus);
             _bb.HasTarget = targetRes.HasTarget;
 
             _bb.HasSpectator = false;
@@ -547,23 +571,30 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 ? BotTacticalQueries.SelectThreatSpectator(in obs, _bb.MaxWeaponRange)
                 : null;
 
+            float thermalPause = _tuning.ThermalHoldTarget > 0f
+                ? Math.Clamp((_config.ThermalPauseRatio + _tuning.ThermalHoldTarget) * 0.5f, 0.65f, 0.98f)
+                : _config.ThermalPauseRatio;
+            float thermalResume = _tuning.ThermalHoldTarget > 0f
+                ? Math.Clamp(thermalPause - 0.16f, 0.35f, 0.90f)
+                : _config.ThermalResumeRatio;
+
             WeaponFirePlan firePlan;
             if (targetRes.HasTarget)
             {
                 var foe = targetRes.Target;
                 bool finishPush = foe.CoreHpRatio < 0.22f;
                 float rawPitch = MatchRules.ComputeLocalPitchDeg(foe.AimPosition - _bb.EyePos, obs.Self.Rotation);
-                firePlan = _thermal.Evaluate(in obs, targetRes.Distance, rawPitch, _config.ThermalPauseRatio, _config.ThermalResumeRatio, finishPush);
+                firePlan = _thermal.Evaluate(in obs, targetRes.Distance, rawPitch, thermalPause, thermalResume, finishPush);
             }
             else if (spec.HasValue)
             {
                 float specDist = Vector3.Distance(_bb.SelfPos, spec.Value.Position);
                 float rawPitch = MatchRules.ComputeLocalPitchDeg(spec.Value.AimPosition - _bb.EyePos, obs.Self.Rotation);
-                firePlan = _thermal.Evaluate(in obs, specDist, rawPitch, _config.ThermalPauseRatio, _config.ThermalResumeRatio, killPush: false);
+                firePlan = _thermal.Evaluate(in obs, specDist, rawPitch, thermalPause, thermalResume, killPush: false);
             }
             else
             {
-                firePlan = _thermal.Evaluate(in obs, 0f, float.NaN, _config.ThermalPauseRatio, _config.ThermalResumeRatio, killPush: false);
+                firePlan = _thermal.Evaluate(in obs, 0f, float.NaN, thermalPause, thermalResume, killPush: false);
             }
 
             _bb.FireGroupMask = firePlan.FireGroupMask;
@@ -629,11 +660,12 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 {
                     prefRange = flankRange;
                     desiredRange = flankRange;
-                    strafeOffset = 0.45f;
+                    strafeOffset = _tuning.IsNeutral ? 0.45f : Math.Clamp(0.45f * _tuning.FlankSkill, 0.25f, 0.75f);
                 }
                 else
                 {
-                    prefRange = Math.Clamp(_bb.MaxWeaponRange * _bb.EffectiveRangeRatio, 36f, 260f);
+                    float aggroShift = _tuning.IsNeutral ? 1.0f : Math.Clamp(1.0f - (_tuning.Aggression - 1.0f) * 0.22f, 0.72f, 1.30f);
+                    prefRange = Math.Clamp(_bb.MaxWeaponRange * _bb.EffectiveRangeRatio * aggroShift, 36f, 260f);
                     desiredRange = prefRange;
                     strafeOffset = 0.48f;
                 }
@@ -793,8 +825,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             BotTacticalQueries.FindBestSafeDrops(
                 in obs,
                 _bb.SafeLimit,
-                maxSearchDist: 280f,
-                chassisUpgradeWeight: 1.15f,
+                maxSearchDist: 280f * (_tuning.LootGreed > 0f ? Math.Clamp(_tuning.LootGreed, 0.75f, 1.35f) : 1.0f),
+                chassisUpgradeWeight: 1.15f * (_tuning.ChassisUpgradeBias > 0f ? _tuning.ChassisUpgradeBias : 1.0f),
                 _loadoutPref,
                 _nav,
                 out BotVisibleDrop? bestChassis,
