@@ -1545,7 +1545,7 @@ namespace RustToDust.Ymir
             float effYawSwing = 0.65f * yawRate + 0.35f * targetYawVel;
             float predYawDelta = effYawSwing * (effSwingDur * 0.95f);
             Quaternion qPred = Quaternion.Normalize(qYaw * Quaternion.CreateFromAxisAngle(Vector3.UnitY, predYawDelta));
-            Vector3 swingMoveVel = (ws.Geom.IsArachnidUp && MathF.Abs(effYawSwing) > 0.05f)
+            Vector3 swingMoveVel = ((ws.Geom.IsArachnidUp || (ws.Geom.LegCount >= 4 && !ws.IsScrambling && terrain.SampleNormal(comPos.X, comPos.Z).Ny >= 0.985f)) && MathF.Abs(effYawSwing) > 0.05f)
                 ? Vector3.Transform(horizVel, Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.5f * effYawSwing * effSwingDur))
                 : horizVel;
             Vector3 predCom = comPos + swingMoveVel * effSwingDur;
@@ -2861,9 +2861,7 @@ namespace RustToDust.Ymir
             // Count currently planted legs so we can stagger feet immediately when accelerating from idle double-support
             int curPlantedAll = 0;
             bool walkOtherEarlySwing = false;
-            float effAlphaWalkGate = (groundN.Y >= 0.985f && !slopeBelow985Ahead)
-                ? Math.Clamp(ws.QuadGaitAlpha, 0f, 1f) * (1f - Math.Clamp(steepBlend, 0f, 1f))
-                : 0f;
+            float effAlphaWalkGate = Math.Clamp(ws.QuadGaitAlpha, 0f, 1f) * (1f - Math.Clamp(steepBlend, 0f, 1f));
             float walkSwingGate = 0.72f * (1f - Math.Clamp(effAlphaWalkGate / 0.28f, 0f, 1f));
             for (int i = 0; i < n; i++)
             {
@@ -6328,6 +6326,13 @@ namespace RustToDust.Ymir
                                 {
                                     BeginLegSwing(ws, i, pos, qYaw, horizVel, horizVel, yawRate, yawRate, rideH, MathF.Max(0f, -ws.PelvisOffset.Y), 0.10f, GetActiveDuty(ws), terrain, gaitWorld);
                                     liftedInPostStep[i] = true;
+                                    Vector3 liftDelta = mCand - soleAtStart[i];
+                                    float liftLen = liftDelta.Length();
+                                    ws.FootSole[i] = liftLen > 0.26f && liftLen > 1e-4f
+                                        ? soleAtStart[i] + liftDelta * (0.26f / liftLen)
+                                        : mCand;
+                                    ws.FootNormal[i] = mHit.Normal;
+                                    ankleWorld = ws.FootSole[i] + ws.FootNormal[i] * ankleH;
                                 }
                                 else if (!wasPlantedBefore[i] || !ws.Planted[i] ||
                                          Vector2.Distance(new Vector2(mCand.X, mCand.Z), new Vector2(soleAtStart[i].X, soleAtStart[i].Z)) < 0.075f)
@@ -6340,8 +6345,8 @@ namespace RustToDust.Ymir
                         }
                     }
                 }
-                // Absolute end-of-tick grounded 1-tick foot displacement cap (<= 1.58m, well under 1.65m)
-                if (ws.Grounded && ws.WasGrounded && safeDt > 1e-5f)
+                // Absolute end-of-tick grounded (including grounded->airborne transition) 1-tick foot displacement cap (<= 1.58m, well under 1.65m)
+                if (ws.WasGrounded && safeDt > 1e-5f)
                 {
                     Vector3 endDelta = ws.FootSole[i] - soleAtStart[i];
                     float endDisp = endDelta.Length();
