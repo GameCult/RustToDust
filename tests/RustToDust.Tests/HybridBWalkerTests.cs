@@ -4560,65 +4560,83 @@ namespace RustToDust.Tests
                     Assert.Equal(ws.GallopTakeoffTimer, wsCopy.GallopTakeoffTimer);
                 }
 
-                // 1b. Steady Walk [0, 0.5, 0.25, 0.75] and Trot [0, 0.5, 0.5, 0] phase convergence
-                foreach (var (spdFrac, isWalk) in new[] { (0.16f, true), (0.50f, false) })
+                // 1b. Steady Walk [0, 0.5, 0.25, 0.75] (including 0.25) and Trot [0, 0.5, 0.5, 0] (including 0.40..0.45) phase convergence
+                foreach (var (spdFrac, isWalk) in new[] { (0.16f, true), (0.25f, true), (0.40f, false), (0.45f, false), (0.50f, false) })
                 {
-                    var (w2, b2, ws2, g2) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f, armedDefaultLoadout: true);
-                    using (w2)
+                    foreach (bool warmEngines in new[] { false, true })
                     {
-                        int lane2 = b2.Lane;
-                        var view2 = w2.View;
-                        float errSum = 0f;
-                        int errSamples = 0;
-                        int simTouchdowns = 0;
-                        var prevPlanted = new[] { true, true, true, true };
-                        for (int t = 0; t < 260; t++)
+                        var (w2, b2, ws2, g2) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f, armedDefaultLoadout: true);
+                        using (w2)
                         {
-                            float maxSpdNow = MathF.Max(4f, g2.Spec.MaxSpeed) * g2.LegIntegrity * g2.ComputeEngineSpeedFactor();
-                            WalkerLocomotion.PreStepWalker(
-                                ws2, g2, flat.Terrain, w2, b2, view2.Mass[lane2],
-                                new Vector3(0f, 0f, maxSpdNow * spdFrac), 0f, false, ArenaSession.FixedDt);
-                            w2.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
-                            WalkerLocomotion.PostStepWalker(
-                                ws2, g2, flat.Terrain, w2, b2, view2.Mass[lane2], ArenaSession.FixedDt);
-
-                            if (t >= 160)
+                            if (warmEngines)
                             {
-                                float[] target = isWalk
-                                    ? new[] { 0.00f, 0.50f, 0.25f, 0.75f }
-                                    : new[] { 0.00f, 0.50f, 0.50f, 0.00f };
-                                float maxErr = 0f;
-                                for (int k = 1; k < 4; k++)
+                                for (int m = 0; m < g2.Mounted.Count; m++)
                                 {
-                                    float got = ws2.Phase[k] - ws2.Phase[0];
-                                    got -= MathF.Floor(got + 0.5f);
-                                    float exp = target[k] - target[0];
-                                    exp -= MathF.Floor(exp + 0.5f);
-                                    float d = got - exp;
-                                    d -= MathF.Floor(d + 0.5f);
-                                    maxErr = MathF.Max(maxErr, MathF.Abs(d));
+                                    if (g2.Mounted[m].Spec.Kind == HardpointKind.Engine)
+                                    {
+                                        float optT = g2.Mounted[m].Spec.OptimalTemp;
+                                        g2.Mounted[m].CurrentTemp = optT;
+                                        g2.Mounted[m].CurrentPerformance = g2.Mounted[m].Spec.Performance(optT);
+                                    }
                                 }
-                                errSum += maxErr;
-                                errSamples++;
-
-                                int tdCount = 0;
-                                for (int k = 0; k < 4; k++)
-                                {
-                                    if (!prevPlanted[k] && ws2.Planted[k]) tdCount++;
-                                }
-                                if (isWalk && tdCount >= 2) simTouchdowns++;
                             }
-                            for (int k = 0; k < 4; k++) prevPlanted[k] = ws2.Planted[k];
+                            int lane2 = b2.Lane;
+                            var view2 = w2.View;
+                            float errSum = 0f;
+                            float peakErr = 0f;
+                            int errSamples = 0;
+                            int simTouchdowns = 0;
+                            var prevPlanted = new[] { true, true, true, true };
+                            for (int t = 0; t < 260; t++)
+                            {
+                                float maxSpdNow = MathF.Max(4f, g2.Spec.MaxSpeed) * g2.LegIntegrity * g2.ComputeEngineSpeedFactor();
+                                WalkerLocomotion.PreStepWalker(
+                                    ws2, g2, flat.Terrain, w2, b2, view2.Mass[lane2],
+                                    new Vector3(0f, 0f, maxSpdNow * spdFrac), 0f, false, ArenaSession.FixedDt);
+                                w2.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                                WalkerLocomotion.PostStepWalker(
+                                    ws2, g2, flat.Terrain, w2, b2, view2.Mass[lane2], ArenaSession.FixedDt);
+
+                                if (t >= 160)
+                                {
+                                    float[] target = isWalk
+                                        ? new[] { 0.00f, 0.50f, 0.25f, 0.75f }
+                                        : new[] { 0.00f, 0.50f, 0.50f, 0.00f };
+                                    float maxErr = 0f;
+                                    for (int k = 1; k < 4; k++)
+                                    {
+                                        float got = ws2.Phase[k] - ws2.Phase[0];
+                                        got -= MathF.Floor(got + 0.5f);
+                                        float exp = target[k] - target[0];
+                                        exp -= MathF.Floor(exp + 0.5f);
+                                        float d = got - exp;
+                                        d -= MathF.Floor(d + 0.5f);
+                                        maxErr = MathF.Max(maxErr, MathF.Abs(d));
+                                    }
+                                    errSum += maxErr;
+                                    peakErr = MathF.Max(peakErr, maxErr);
+                                    errSamples++;
+
+                                    int tdCount = 0;
+                                    for (int k = 0; k < 4; k++)
+                                    {
+                                        if (!prevPlanted[k] && ws2.Planted[k]) tdCount++;
+                                    }
+                                    if (isWalk && tdCount >= 2) simTouchdowns++;
+                                }
+                                for (int k = 0; k < 4; k++) prevPlanted[k] = ws2.Planted[k];
+                            }
+                            float meanErr = errSum / Math.Max(1, errSamples);
+                            _output.WriteLine($"[Cut37b2 {(isWalk ? "Walk" : "Trot")}_{spdFrac:F2}{(warmEngines ? "W" : "C")}] {spec.Id,-10} meanPhaseErr={meanErr:F3} peakErr={peakErr:F3} simTd={simTouchdowns} duty={ws2.CurrentDuty:F3} alpha={ws2.QuadGaitAlpha:F3} phases=[{ws2.Phase[0]:F2},{ws2.Phase[1]:F2},{ws2.Phase[2]:F2},{ws2.Phase[3]:F2}]");
+                            Assert.True(meanErr <= 0.14f, $"{spec.Id} {(isWalk ? "Walk" : "Trot")}_{spdFrac:F2}{(warmEngines ? "W" : "C")}: meanPhaseErr={meanErr:F3} > 0.14");
+                            if (isWalk) Assert.Equal(0, simTouchdowns);
                         }
-                        float meanErr = errSum / Math.Max(1, errSamples);
-                        _output.WriteLine($"[Cut37b2 {(isWalk ? "Walk" : "Trot")}] {spec.Id,-10} meanPhaseErr={meanErr:F3} simTd={simTouchdowns} duty={ws2.CurrentDuty:F3} alpha={ws2.QuadGaitAlpha:F3} phases=[{ws2.Phase[0]:F2},{ws2.Phase[1]:F2},{ws2.Phase[2]:F2},{ws2.Phase[3]:F2}]");
-                        Assert.True(meanErr <= 0.14f, $"{spec.Id} {(isWalk ? "Walk" : "Trot")}: meanPhaseErr={meanErr:F3} > 0.14");
-                        if (isWalk) Assert.Equal(0, simTouchdowns);
                     }
                 }
 
-                // 2. Canter Turn Lead-Leg Selection: Left turn (Steer=-0.55 => FL lead, QuadLeadSign < 0) vs Right turn (Steer=+0.55 => FR lead, QuadLeadSign > 0)
-                foreach (float steerCmd in new[] { -0.55f, +0.55f })
+                // 2. Canter Turn Lead-Leg Selection & Steady Phase Convergence (t=200..319 at +/-0.55 and +/-0.85):
+                //    Left turn (Steer < 0 => FL lead, QuadLeadSign < 0) vs Right turn (Steer > 0 => FR lead, QuadLeadSign > 0)
+                foreach (float steerCmd in new[] { -0.55f, +0.55f, -0.85f, +0.85f })
                 {
                     using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
                     for (int i = 1; i < session.State.Contenders.Count; i++) session.SetContenderPose(i, 900f + i * 16f, 900f);
@@ -4635,7 +4653,8 @@ namespace RustToDust.Tests
                     float canterErrSum = 0f;
                     int canterSettledSamples = 0;
                     float canterSettledErrSum = 0f;
-                    for (int t = 0; t < 220; t++)
+                    float maxSettledManifoldErr = 0f;
+                    for (int t = 0; t < 320; t++)
                     {
                         float steer = t >= 45 ? steerCmd : 0f;
                         session.SetHumanInput(0, new PlayerInput(
@@ -4686,11 +4705,15 @@ namespace RustToDust.Tests
                                 dm -= MathF.Floor(dm + 0.5f);
                                 maxManifoldErr = MathF.Max(maxManifoldErr, MathF.Abs(dm));
                             }
-                            canterErrSum += maxCErr;
-                            canterSamples++;
-                            if (t >= 180)
+                            if (t < 240)
+                            {
+                                canterErrSum += maxCErr;
+                                canterSamples++;
+                            }
+                            if (t >= 200)
                             {
                                 canterSettledErrSum += maxManifoldErr;
+                                maxSettledManifoldErr = MathF.Max(maxSettledManifoldErr, maxManifoldErr);
                                 canterSettledSamples++;
                             }
                         }
@@ -4698,14 +4721,14 @@ namespace RustToDust.Tests
                     }
                     float meanCanterErr = canterErrSum / Math.Max(1, canterSamples);
                     float settledCanterErr = canterSettledErrSum / Math.Max(1, canterSettledSamples);
-                    _output.WriteLine($"[Cut37b2 Canter] {spec.Id,-10} steer={steerCmd:+0.00;-0.00} lead={wsTurn.QuadLeadSign:+0;-0} duty={wsTurn.CurrentDuty:F3} alpha={wsTurn.QuadGaitAlpha:F3} meanErr={meanCanterErr:F3} settledManifoldErr={settledCanterErr:F3} td3={threeLegSimultaneous} phases=[{wsTurn.Phase[0]:F2},{wsTurn.Phase[1]:F2},{wsTurn.Phase[2]:F2},{wsTurn.Phase[3]:F2}]");
+                    _output.WriteLine($"[Cut37b2 Canter] {spec.Id,-10} steer={steerCmd:+0.00;-0.00} lead={wsTurn.QuadLeadSign:+0;-0} duty={wsTurn.CurrentDuty:F3} alpha={wsTurn.QuadGaitAlpha:F3} meanErr={meanCanterErr:F3} settledManifoldErr={settledCanterErr:F3} maxSettledM={maxSettledManifoldErr:F3} td3={threeLegSimultaneous} phases=[{wsTurn.Phase[0]:F2},{wsTurn.Phase[1]:F2},{wsTurn.Phase[2]:F2},{wsTurn.Phase[3]:F2}]");
                     if (steerCmd < 0f)
                         Assert.True(wsTurn.QuadLeadSign < 0f, $"{spec.Id} left turn should select left lead (QuadLeadSign < 0)");
                     else
                         Assert.True(wsTurn.QuadLeadSign > 0f, $"{spec.Id} right turn should select right lead (QuadLeadSign > 0)");
                     Assert.Equal(0, threeLegSimultaneous);
                     Assert.True(meanCanterErr <= 0.18f, $"{spec.Id} Canter steer={steerCmd:+0.00;-0.00}: meanErr={meanCanterErr:F3} > 0.18");
-                    Assert.True(settledCanterErr <= 0.18f, $"{spec.Id} Canter steer={steerCmd:+0.00;-0.00}: settledManifoldErr={settledCanterErr:F3} > 0.18");
+                    Assert.True(settledCanterErr <= 0.14f, $"{spec.Id} Canter steer={steerCmd:+0.00;-0.00}: settledManifoldErr={settledCanterErr:F3} > 0.14");
                 }
             }
         }
