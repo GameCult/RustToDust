@@ -760,17 +760,17 @@ namespace VehiclePacker
 
                 ["anvil"] = new(
                     Mobility: MobilityKind.Tracked,
-                    MassKg: 4800f, MaxSpeed: 19f, TurnRate: 2.0f, ThrustNewtons: 42000f, HoverMaxAltitudeM: 0f,
-                    ArmorPerCell: 66f, Conductivity: 9.5f, BaseCellThermalMass: 19f, CargoCapacity: 9,
+                    MassKg: 4800f, MaxSpeed: 17.5f, TurnRate: 1.85f, ThrustNewtons: 42000f, HoverMaxAltitudeM: 0f,
+                    ArmorPerCell: 60f, Conductivity: 9.5f, BaseCellThermalMass: 19f, CargoCapacity: 9,
                     DefaultLoadout: new() { ["hp.weapon.siege_l"] = "autocannon", ["hp.weapon.siege_r"] = "autocannon", ["hp.weapon.sponson_l"] = "mg_762", ["hp.engine.rear"] = "turbo_core", ["hp.radiator.l"] = "copper_rad", ["hp.armor.front"] = "welded_plate" },
                     HardpointTuning: new()
                     {
-                        ["hp.armor.front"] = new(26f),
-                        ["hp.weapon.sponson_l"] = new(14f, -10f, 30f),
-                        ["hp.weapon.siege_l"] = new(18f, -10f, 30f),
-                        ["hp.armor.sides"] = new(18f),
-                        ["hp.weapon.siege_r"] = new(18f, -10f, 30f),
-                        ["hp.weapon.sponson_r"] = new(14f, -10f, 30f),
+                        ["hp.armor.front"] = new(22f),
+                        ["hp.weapon.sponson_l"] = new(11f, -10f, 30f),
+                        ["hp.weapon.siege_l"] = new(15f, -10f, 30f),
+                        ["hp.armor.sides"] = new(15f),
+                        ["hp.weapon.siege_r"] = new(15f, -10f, 30f),
+                        ["hp.weapon.sponson_r"] = new(11f, -10f, 30f),
                         ["hp.engine.rear"] = new(12f),
                         ["hp.radiator.l"] = new(0f),
                         ["hp.radiator.r"] = new(0f)
@@ -778,17 +778,17 @@ namespace VehiclePacker
 
                 ["hornet"] = new(
                     Mobility: MobilityKind.Vtol,
-                    MassKg: 820f, MaxSpeed: 42f, TurnRate: 4.8f, ThrustNewtons: 18500f, HoverMaxAltitudeM: 42f,
-                    ArmorPerCell: 14f, Conductivity: 9.0f, BaseCellThermalMass: 9f, CargoCapacity: 4,
+                    MassKg: 820f, MaxSpeed: 46f, TurnRate: 4.8f, ThrustNewtons: 22500f, HoverMaxAltitudeM: 42f,
+                    ArmorPerCell: 21f, Conductivity: 9.0f, BaseCellThermalMass: 11f, CargoCapacity: 4,
                     DefaultLoadout: new() { ["hp.weapon.chin"] = "autocannon", ["hp.weapon.wing_l"] = "mg_762", ["hp.weapon.wing_r"] = "mg_762", ["hp.engine.core"] = "turbo_core", ["hp.radiator.nacelle_l"] = "copper_rad" },
                     HardpointTuning: new()
                     {
-                        ["hp.weapon.chin"] = new(2f, -55f, 20f),
+                        ["hp.weapon.chin"] = new(6f, -55f, 20f),
                         ["hp.radiator.nacelle_l"] = new(0f),
                         ["hp.radiator.nacelle_r"] = new(0f),
-                        ["hp.weapon.wing_l"] = new(2f, -55f, 20f),
-                        ["hp.engine.core"] = new(4f),
-                        ["hp.weapon.wing_r"] = new(2f, -55f, 20f)
+                        ["hp.weapon.wing_l"] = new(5f, -55f, 20f),
+                        ["hp.engine.core"] = new(8f),
+                        ["hp.weapon.wing_r"] = new(5f, -55f, 20f)
                     }),
 
                 ["condor"] = new(

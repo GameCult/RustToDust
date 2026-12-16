@@ -828,10 +828,18 @@ namespace RustToDust.Core
 
         public static int RollFreshRandomSeed() => Random.Shared.Next(1, int.MaxValue);
 
-        public static float GetModulePowerScore(ModuleSpec mod) =>
-            mod.EffectivePowerScore > 0f
-                ? mod.EffectivePowerScore
-                : mod.WeaponDamage * MathF.Max(1, mod.BurstCount);
+        public static float GetModulePowerScore(ModuleSpec mod)
+        {
+            if (mod.EffectivePowerScore > 0f)
+            {
+                return mod.EffectivePowerScore;
+            }
+
+            float alpha = mod.WeaponDamage * MathF.Max(1, mod.BurstCount);
+            float dps = alpha / MathF.Max(0.15f, mod.FireCooldown);
+            float score = 0.65f * dps + 0.35f * alpha;
+            return mod.IsWideArc ? score * 0.72f : score;
+        }
 
         public static bool IsBetterModule(ModuleSpec candidate, ModuleSpec current)
         {

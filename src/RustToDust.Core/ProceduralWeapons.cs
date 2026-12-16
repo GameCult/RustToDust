@@ -356,7 +356,7 @@ namespace RustToDust.Core
             var built = BuildArchetype(buildCtx);
             var flattened = OrdnanceGraphValidator.ValidateAndFlatten(built.Root);
 
-            float powerScore = ComputePowerScore(built.Root, built.BurstCount, built.Cooldown, built.DirectSummaryDmg);
+            float powerScore = ComputePowerScore(built.Root, built.BurstCount, built.Cooldown, built.DirectSummaryDmg, isWideArc);
             string id = FormatId(key);
             bool isImperial = mfg != ManufacturerId.ScrapFrontier;
 
@@ -1368,8 +1368,8 @@ namespace RustToDust.Core
                 // ---- VEX-NINE COLLECTIVE (12..15) ----
                 case WeaponArchetypeKind.HomingSwarmPod:
                 {
-                    float dmg = 26f * baseDmgScale;
-                    float splash = 18f * baseDmgScale;
+                    float dmg = 15f * baseDmgScale;
+                    float splash = 10f * baseDmgScale;
                     int burst = Math.Clamp(3 + c.RxBurstAdd, 2, 5);
                     float range = 270f * c.RxRangeMult;
                     var root = new OrdnanceNodeDef
@@ -1380,15 +1380,15 @@ namespace RustToDust.Core
                         ThrustAccel = 125f,
                         BurnTime = 2.0f,
                         MaxSpeed = 165f * velScale,
-                        TurnRateRad = 4.8f,
-                        SeekerConeDeg = 110f,
+                        TurnRateRad = 3.6f,
+                        SeekerConeDeg = 90f,
                         SeekerRange = range,
-                        InterceptHp = 18f,
+                        InterceptHp = 10f,
                         MaxLifetime = 3.2f,
                         Range = range,
                         DirectDamage = dmg,
                         SplashDamage = splash,
-                        SplashRadius = 4.0f,
+                        SplashRadius = 3.2f,
                         CraterRadius = 2.0f,
                         CraterDepth = 0.35f,
                         ScorchRadius = 2.5f,
@@ -1416,10 +1416,10 @@ namespace RustToDust.Core
                         OptimalTemp = 80f,
                         PlateauWidth = 85f,
                         MaxTemp = 195f,
-                        HeatOutput = 82f * heatScale,
-                        DirectSummaryDmg = dmg + splash * 0.6f,
+                        HeatOutput = 96f * heatScale,
+                        DirectSummaryDmg = dmg + splash * 0.5f,
                         Range = range,
-                        Cooldown = 1.15f * cdScale,
+                        Cooldown = 1.55f * cdScale,
                         DisplaySpeed = 165f * velScale,
                         SpreadRad = (0.065f + c.FdSpreadAdd) * spreadScale,
                         BurstCount = burst
@@ -1576,9 +1576,9 @@ namespace RustToDust.Core
 
                 case WeaponArchetypeKind.PointDefenseWeb:
                 {
-                    float dmg = 15f * energyDmgScale;
-                    int burst = Math.Clamp(3 + c.RxBurstAdd, 2, 5);
-                    float range = 205f * c.RxRangeMult;
+                    float dmg = 6.5f * energyDmgScale;
+                    int burst = Math.Clamp(3 + c.RxBurstAdd, 2, 4);
+                    float range = 185f * c.RxRangeMult;
                     var root = new OrdnanceNodeDef
                     {
                         Motion = OrdnanceMotion.HitscanBeam,
@@ -1586,7 +1586,7 @@ namespace RustToDust.Core
                         Range = range,
                         DirectDamage = dmg,
                         IsAirburst = true,
-                        HeatTransfer = 6f,
+                        HeatTransfer = 2.5f,
                         VisualClass = WeaponVisualClass.SwarmSmart,
                         AudioClass = OrdnanceAudioClass.CannonLight,
                         ColorRgba = c.ColorRgba,
@@ -1608,12 +1608,12 @@ namespace RustToDust.Core
                         OptimalTemp = 85f,
                         PlateauWidth = 90f,
                         MaxTemp = 210f,
-                        HeatOutput = 30f * heatScale,
+                        HeatOutput = 38f * heatScale,
                         DirectSummaryDmg = dmg,
                         Range = range,
-                        Cooldown = 0.18f * cdScale,
+                        Cooldown = 0.24f * cdScale,
                         DisplaySpeed = 420f * velScale,
-                        SpreadRad = (0.022f + c.FdSpreadAdd) * spreadScale,
+                        SpreadRad = (0.032f + c.FdSpreadAdd) * spreadScale,
                         BurstCount = burst
                     };
                 }
@@ -1857,20 +1857,22 @@ namespace RustToDust.Core
             }
         }
 
-        private static float ComputePowerScore(OrdnanceNodeDef root, int burstCount, float cooldown, float summaryDmg)
+        private static float ComputePowerScore(OrdnanceNodeDef root, int burstCount, float cooldown, float summaryDmg, bool isWideArc = false)
         {
             float effectivePerShot = MathF.Max(summaryDmg, root.DirectDamage + root.SplashDamage * 0.8f);
-            float dps = (effectivePerShot * MathF.Max(1, burstCount)) / MathF.Max(0.15f, cooldown);
-            float complexityBonus = 1f;
-            if (root.Motion is OrdnanceMotion.RocketBoosted or OrdnanceMotion.HomingMissile or OrdnanceMotion.LoiterOrbit)
+            float alpha = effectivePerShot * MathF.Max(1, burstCount);
+            float dps = alpha / MathF.Max(0.15f, cooldown);
+            float baseScore = 0.65f * dps + 0.35f * alpha;
+            float complexityBonus = isWideArc ? 0.72f : 1f;
+            if (!isWideArc && root.Motion is OrdnanceMotion.RocketBoosted or OrdnanceMotion.HomingMissile or OrdnanceMotion.LoiterOrbit)
             {
                 complexityBonus += 0.25f;
             }
-            if (root.Triggers.Length > 1 || root.WhileAlive is not null || root.MaxPenetrations > 0)
+            if (!isWideArc && (root.Triggers.Length > 1 || root.WhileAlive is not null || root.MaxPenetrations > 0))
             {
                 complexityBonus += 0.35f;
             }
-            return dps * complexityBonus;
+            return baseScore * complexityBonus;
         }
 
         private static ulong Mix64(ulong x)
