@@ -2483,6 +2483,7 @@ namespace RustToDust.Ymir
                             ws.Planted[i] = true;
                             ws.IsSwinging[i] = false;
                             ws.SwingElapsed[i] = 0f;
+                            ws.Phase[i] = 0f;
                             ws.FootSole[i] = plantSole;
                             ws.FootNormal[i] = plantN;
                             ws.SwingStartSole[i] = ws.FootSole[i];
@@ -2538,10 +2539,10 @@ namespace RustToDust.Ymir
                     rawAlpha = 0f;
                 else if (spdRatio <= 0.42f)
                     rawAlpha = 0.30f * ((spdRatio - 0.12f) / 0.30f);
-                else if (spdRatio <= 0.76f)
-                    rawAlpha = 0.30f + 0.35f * ((spdRatio - 0.42f) / 0.34f);
+                else if (spdRatio <= 0.78f)
+                    rawAlpha = 0.30f + 0.35f * ((spdRatio - 0.42f) / 0.36f);
                 else
-                    rawAlpha = 0.65f + 0.35f * Math.Clamp((spdRatio - 0.76f) / 0.20f, 0f, 1f);
+                    rawAlpha = 0.65f + 0.35f * Math.Clamp((spdRatio - 0.78f) / 0.18f, 0f, 1f);
 
                 bool allowGallopBand = groundN.Y >= 0.985f && !ws.IsScrambling && !reversing && !brakeCmd &&
                                        MathF.Abs(yawRate) <= 0.85f && MathF.Abs(targetYawVel) <= 0.85f &&
@@ -2549,7 +2550,7 @@ namespace RustToDust.Ymir
                 float alphaCap = (groundN.Y < 0.94f || ws.IsScrambling || reversing)
                     ? 0.25f
                     : (groundN.Y < 0.985f
-                        ? 0.40f
+                        ? 0.30f
                         : (allowGallopBand ? 1.00f : 0.65f));
                 float targetAlpha = MathF.Min(rawAlpha, alphaCap);
                 ws.QuadGaitAlpha = Math.Clamp(ws.QuadGaitAlpha + Math.Clamp(targetAlpha - ws.QuadGaitAlpha, -4.5f * dt, 2.5f * dt), 0f, 1f);
@@ -2739,7 +2740,7 @@ namespace RustToDust.Ymir
             }
 
             ws.GallopTakeoffTimer = MathF.Max(0f, ws.GallopTakeoffTimer - dt);
-            bool gallopCruiseEligible = n == 4 && ws.CurrentDuty < 0.44f &&
+            bool gallopCruiseEligible = n == 4 && ws.WasGrounded && ws.CurrentDuty < 0.44f &&
                                         curHSpeed >= maxSpd * 0.94f && groundN.Y >= 0.985f &&
                                         !ws.IsScrambling && !reversing && !brakeCmd &&
                                         MathF.Abs(yawRate) <= 0.85f && MathF.Abs(targetYawVel) <= 0.85f;
@@ -2801,7 +2802,7 @@ namespace RustToDust.Ymir
                                          (MathF.Abs(yawRate) > 0.12f ||
                                           Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f ||
                                           Vector3.Dot(desHoriz, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f);
-                float arachMinPre = arachnidTurnOrRev ? 0.85f : 0.54f;
+                float arachMinPre = arachnidTurnOrRev ? 0.85f : 0.62f;
                 float arachHorizNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipWorld.X, hipWorld.Z));
                 bool arachnidTucked = ws.Geom.IsArachnidUp &&
                                       (arachHorizNow < arachMinPre * ws.GeomScale ||
@@ -2817,7 +2818,7 @@ namespace RustToDust.Ymir
                     latOwnCurr = footRelCurr.X * sideSign;
                     float latCrossThresh = ws.IsScrambling ? 0.20f * ws.GeomScale : 0.12f * ws.GeomScale;
                     float latSoonCurrThresh = ws.IsScrambling ? 0.48f * ws.GeomScale : 0.35f * ws.GeomScale;
-                    float latSoonNextThresh = ws.IsScrambling ? 0.32f * ws.GeomScale : 0.22f * ws.GeomScale;
+                    float latSoonNextThresh = ws.IsScrambling ? 0.38f * ws.GeomScale : 0.22f * ws.GeomScale;
                     latCrossed = latOwnCurr < latCrossThresh;
                     latCrossingSoon = (MathF.Abs(yawRate) > 0.12f || MathF.Abs(targetYawVel) > 0.12f) &&
                                       (latOwnCurr < latSoonCurrThresh || footRelNextMid.X * sideSign < latSoonNextThresh);
@@ -2865,7 +2866,7 @@ namespace RustToDust.Ymir
                         float sideSignJ = legJ.RestFootXZ.X >= 0f ? 1f : -1f;
                         float latJ = Vector3.Transform(new Vector3(ws.FootSole[j].X - pos.X, 0f, ws.FootSole[j].Z - pos.Z), qYawInv).X * sideSignJ;
                         float latJNext = Vector3.Transform(new Vector3(ws.FootSole[j].X - posTrap4.X, 0f, ws.FootSole[j].Z - posTrap4.Z), qTrap4Inv).X * sideSignJ;
-                        float trapLatThresh = ws.IsScrambling ? 0.28f * ws.GeomScale : 0.22f * ws.GeomScale;
+                        float trapLatThresh = ws.IsScrambling ? 0.38f * ws.GeomScale : 0.22f * ws.GeomScale;
                         if (latJ < 0.18f * ws.GeomScale ||
                             ((ws.IsScrambling || MathF.Abs(yawRate) > 0.5f || MathF.Abs(targetYawVel) > 0.5f) &&
                              latJNext < trapLatThresh && latJNext < latJ &&
@@ -4818,8 +4819,8 @@ namespace RustToDust.Ymir
                         bool isStretching = (curHSpeed < 0.4f && MathF.Abs(yawRate) < 0.2f) || dNext >= dNow - 0.005f;
                         bool arachnidTurnOrRevPre = ws.Geom.IsArachnidUp &&
                                                     (MathF.Abs(yawRate) > 0.12f || Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f);
-                        float arachMinPost = arachnidTurnOrRevPre ? 0.64f : 0.50f;
-                        float minArachPre = MathF.Max(legI.MinLegReach * 1.32f, legI.MaxLegReach * 0.25f) * ws.GeomScale;
+                        float arachMinPost = arachnidTurnOrRevPre ? 0.64f : 0.60f;
+                        float minArachPre = MathF.Max(legI.MinLegReach * 1.46f, legI.MaxLegReach * 0.31f) * ws.GeomScale;
                         float arachRadNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipI.X, hipI.Z));
                         float arachRadNext = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNextI.X, hipNextI.Z));
                         bool flatStraightPre = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f && curHSpeed <= 15.5f;
@@ -4827,7 +4828,7 @@ namespace RustToDust.Ymir
                         bool arachnidTuckedPost = ws.Geom.IsArachnidUp &&
                                                   (arachRadNow < arachMinPost * ws.GeomScale ||
                                                    arachRadNext < (arachMinPost - 0.05f) * ws.GeomScale ||
-                                                   (!flatStraightFast && dNow < minArachPre));
+                                                   dNow < minArachPre);
                         float preNowFrac = n >= 4
                             ? (flatStraightFast ? 0.925f : 0.890f)
                             : (flatStraightPre ? 0.955f : (curHSpeed <= 16.5f ? 0.905f : 0.895f));
@@ -4836,8 +4837,8 @@ namespace RustToDust.Ymir
                             : (flatStraightPre ? 0.980f : (curHSpeed <= 16.5f ? 0.935f : 0.925f));
                         bool urgentArachLift = ws.Geom.IsArachnidUp &&
                             (arachnidTurnOrRevPre
-                                ? (arachRadNow < 0.56f * ws.GeomScale || arachRadNext < 0.50f * ws.GeomScale || (!flatStraightFast && dNow < minArachPre))
-                                : (arachRadNow < 0.46f * ws.GeomScale || (!flatStraightFast && dNow < minArachPre)));
+                                ? (arachRadNow < 0.56f * ws.GeomScale || arachRadNext < 0.50f * ws.GeomScale || dNow < minArachPre)
+                                : (arachRadNow < 0.56f * ws.GeomScale || dNow < minArachPre));
                         Quaternion qNext4YawPost = Quaternion.Normalize(qYaw * Quaternion.CreateFromAxisAngle(Vector3.UnitY, yawRate * (4f * safeDt)));
                         Vector3 soleRelCurr = Vector3.Transform(new Vector3(ws.FootSole[i].X - pos.X, 0f, ws.FootSole[i].Z - pos.Z), qYawInvPost);
                         Vector3 soleRelNext = Vector3.Transform(new Vector3(ws.FootSole[i].X - (pos.X + horizVel.X * safeDt), 0f, ws.FootSole[i].Z - (pos.Z + horizVel.Z * safeDt)), Quaternion.Conjugate(qNextYaw));
@@ -5081,7 +5082,27 @@ namespace RustToDust.Ymir
                                             soleAtStart[bestSw], ref swSole, ref swNorm);
                                     }
                                     bool swOnGround = IsSoleOnSurface(swSole, terrain, gaitWorld, 0.14f);
-                                    if (swOnGround && arachEmgOk &&
+                                    bool swSideOk = MathF.Abs(legSw.RestFootXZ.X) <= 0.10f ||
+                                                    (Vector3.Transform(new Vector3(swSole.X - pos.X, 0f, swSole.Z - pos.Z), qYawInvPost).X *
+                                                     (legSw.RestFootXZ.X >= 0f ? 1f : -1f)) >= (ws.IsScrambling ? 0.12f : 0.02f) * ws.GeomScale;
+                                    if (!swSideOk && MathF.Abs(legSw.RestFootXZ.X) > 0.10f)
+                                    {
+                                        float sideS = legSw.RestFootXZ.X >= 0f ? 1f : -1f;
+                                        Vector3 swRelFix = Vector3.Transform(new Vector3(swSole.X - pos.X, 0f, swSole.Z - pos.Z), qYawInvPost);
+                                        swRelFix.X = sideS * MathF.Max(0.16f * ws.GeomScale, MathF.Abs(legSw.RestFootXZ.X) * ws.GeomScale * 0.25f);
+                                        Vector3 swFixW = pos + Vector3.Transform(swRelFix, qYaw);
+                                        var fixHit = SampleWalkableCandidate(terrain, gaitWorld, swFixW.X, swFixW.Z, pos.Y + 0.75f, postGroundRefY, 0.14f);
+                                        Vector3 fixCand = new(swFixW.X, fixHit.SurfaceY, swFixW.Z);
+                                        if ((fixCand + fixHit.Normal * (legSw.AnkleH * ws.GeomScale) - hipSw).Length() <= legSw.MaxLegReach * ws.GeomScale * 1.005f &&
+                                            Vector3.Distance(fixCand, soleAtStart[bestSw]) <= maxEmgDisp &&
+                                            IsSoleOnSurface(fixCand, terrain, gaitWorld, 0.14f))
+                                        {
+                                            swSole = fixCand;
+                                            swNorm = fixHit.Normal;
+                                            swSideOk = true;
+                                        }
+                                    }
+                                    if (swOnGround && swSideOk && arachEmgOk &&
                                         (swSole + swNorm * (legSw.AnkleH * ws.GeomScale) - hipSw).Length() <= legSw.MaxLegReach * ws.GeomScale * 1.01f &&
                                         Vector3.Distance(swSole, soleAtStart[bestSw]) <= maxEmgDisp)
                                     {
@@ -5127,7 +5148,8 @@ namespace RustToDust.Ymir
                                         Quaternion qNext35J = Quaternion.Normalize(qYaw * Quaternion.CreateFromAxisAngle(Vector3.UnitY, yawRate * (3.5f * safeDt)));
                                         Vector3 posJ35 = pos + horizVel * (3.5f * safeDt);
                                         float latJNext = Vector3.Transform(new Vector3(ws.FootSole[j].X - posJ35.X, 0f, ws.FootSole[j].Z - posJ35.Z), Quaternion.Conjugate(qNext35J)).X * sideSignJ;
-                                        if (latJNext < 0.24f * ws.GeomScale && latJNext < latJNow)
+                                        float trapBipedThresh = ws.IsScrambling ? 0.36f * ws.GeomScale : 0.24f * ws.GeomScale;
+                                        if (latJNext < trapBipedThresh && latJNext < latJNow)
                                         {
                                             blockBipedTrapLift = true;
                                         }
