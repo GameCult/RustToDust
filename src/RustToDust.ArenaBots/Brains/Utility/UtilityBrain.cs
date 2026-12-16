@@ -36,6 +36,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
         private readonly BotNavigationController _nav = new();
         private readonly BotGunneryController _gunnery = new();
         private BotThermalController _thermal;
+        private BotCornerPeekController _cornerPeek;
 
         private UtilityAction _activeAction = UtilityAction.None;
         private float _strafeSign = 1f;
@@ -76,6 +77,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
             _nav.Reset(slotId);
             _gunnery.Reset(0f);
             _thermal.Reset();
+            _cornerPeek.Reset();
             _activeAction = UtilityAction.None;
             _strafeSign = ((slotId ^ matchSeed) & 1) == 0 ? 1f : -1f;
             _strafeFlipTimer = 1.9f + (slotId % 3) * 0.4f;
@@ -91,6 +93,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
             _gunnery.SyncTick(in obs, poseJump);
             if (poseJump)
             {
+                _cornerPeek.Reset();
                 _coverCacheTimer = 0f;
                 _cachedCoverTargetId = -1;
                 _cachedCoverMode = 0;
@@ -115,8 +118,10 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 _coverCacheTimer = MathF.Max(0f, _coverCacheTimer - dt);
             }
 
-            // 1. Cargo equipping
+            // 1. Cargo equipping & live weapon-archetype classification
             var (equipCargoIndex, equipHardpointId) = BotLoadoutHelpers.SelectCargoEquip(in obs, _loadoutPref);
+            WeaponLoadoutProfile loadout = BotWeaponClassifier.Classify(obs.Mounted, _config.StrategyId);
+            float effectiveRangeRatio = BotWeaponClassifier.BlendStandOffRatio(_config.PreferredRangeRatio, in loadout);
 
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
@@ -189,12 +194,24 @@ namespace RustToDust.ArenaBots.Brains.Utility
             bool hasContact = BotTacticalQueries.FindBestContact(in obs, out float contactX, out float contactZ, out float contactDist);
             bool needRegroup = BotTacticalQueries.TryComputeSquadCohesionGoal(in obs, 64f, out float allyGoalX, out float allyGoalZ);
 
-            // 3. Urban cover / peek sampling (cached 0.25s per target/mode)
+            float preferredCombatRange = Math.Clamp(maxWeaponRange * effectiveRangeRatio, 36f, 325f);
+            BotVisibleContender peekTarget = targetRes.HasTarget ? targetRes.Target : default;
+            CornerPeekCommand peekCmd = _cornerPeek.Step(
+                in obs,
+                in loadout,
+                in firePlan,
+                hasTarget: targetRes.HasTarget,
+                in peekTarget,
+                targetRes.HasTarget && targetRes.HasLineOfSight,
+                preferredCombatRange,
+                _config.RingPanicBufferM);
+
+            // 3. Urban cover / peek sampling (cached 0.35s per target/mode; skipped when cadence corner-peek already owns edge)
             float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
             float selfDurability = 0.65f * selfHpRatio + 0.35f * obs.Self.TotalArmorRatio;
             bool wantCoverVent = targetRes.HasTarget &&
                                  (firePlan.AllUsableWeaponsHot || (selfDurability < 0.42f && obs.Self.DetectedByCount >= 2));
-            bool wantPeekLos = targetRes.HasTarget && !wantCoverVent && !targetRes.HasLineOfSight;
+            bool wantPeekLos = targetRes.HasTarget && !wantCoverVent && !targetRes.HasLineOfSight && !peekCmd.IsActive;
 
             if (targetRes.HasTarget && (wantCoverVent || wantPeekLos))
             {
@@ -263,10 +280,10 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 sEscapeRing = MathF.Min(sEscapeRing, maxEscapeWhileDipping);
             }
             float sEngageStandOff = targetRes.HasTarget
-                ? ScoreEngageStandOff(targetRes.Target, targetRes.Distance, maxWeaponRange, selfDurability, thermalHeadroom)
+                ? ScoreEngageStandOff(targetRes.Target, targetRes.Distance, maxWeaponRange, effectiveRangeRatio, selfDurability, thermalHeadroom)
                 : 0f;
             float sEngagePress = targetRes.HasTarget
-                ? ScoreEngagePress(targetRes.Target, targetRes.Distance, maxWeaponRange, selfDurability, thermalHeadroom)
+                ? ScoreEngagePress(targetRes.Target, targetRes.Distance, maxWeaponRange, effectiveRangeRatio, loadout.PrimaryArchetype, selfDurability, thermalHeadroom)
                 : 0f;
             float sHunt = !targetRes.HasTarget && hasContact
                 ? ScoreHuntContact(contactDist, ringMargin)
@@ -297,6 +314,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
             int? preferredSwapDropId = null;
             bool slowApproach = false;
             bool ringGoal = false;
+            bool allowReverseStep = false;
+            bool applyCornerPeekFireGate = false;
 
             switch (chosen)
             {
@@ -313,8 +332,19 @@ namespace RustToDust.ArenaBots.Brains.Utility
 
                 case UtilityAction.CoverVent:
                 case UtilityAction.RepositionPeek:
-                    goalX = _cachedCoverX;
-                    goalZ = _cachedCoverZ;
+                    if (peekCmd.IsActive)
+                    {
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
+                    }
+                    else
+                    {
+                        goalX = _cachedCoverX;
+                        goalZ = _cachedCoverZ;
+                    }
                     RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
 
@@ -368,34 +398,56 @@ namespace RustToDust.ArenaBots.Brains.Utility
 
                 case UtilityAction.EngageStandOff when targetRes.HasTarget:
                 {
-                    var foe = targetRes.Target;
-                    float desiredRange = Math.Clamp(maxWeaponRange * _config.PreferredRangeRatio, 46f, 220f);
-                    if (obs.Self.AllWeaponsOutOfArc || firePlan.AllUsableWeaponsHot || selfDurability < 0.45f)
+                    if (peekCmd.IsActive)
                     {
-                        desiredRange = MathF.Min(maxWeaponRange * 0.88f, desiredRange * 1.18f);
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
                     }
-                    (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
-                        in obs,
-                        in foe,
-                        desiredRange,
-                        strafeRadians: 0.56f,
-                        _strafeSign,
-                        _config.RingPanicBufferM);
+                    else
+                    {
+                        var foe = targetRes.Target;
+                        float desiredRange = Math.Clamp(maxWeaponRange * effectiveRangeRatio, 36f, 325f);
+                        if (obs.Self.AllWeaponsOutOfArc || firePlan.AllUsableWeaponsHot || selfDurability < 0.45f)
+                        {
+                            desiredRange = MathF.Min(maxWeaponRange * 0.90f, desiredRange * 1.18f);
+                        }
+                        (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                            in obs,
+                            in foe,
+                            desiredRange,
+                            strafeRadians: 0.56f,
+                            _strafeSign,
+                            _config.RingPanicBufferM);
+                    }
                     RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
                 }
 
                 case UtilityAction.EngagePress when targetRes.HasTarget:
                 {
-                    var foe = targetRes.Target;
-                    float pressRange = Math.Clamp(maxWeaponRange * (_config.PreferredRangeRatio * 0.62f), 32f, 115f);
-                    (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
-                        in obs,
-                        in foe,
-                        pressRange,
-                        strafeRadians: 0.34f,
-                        _strafeSign,
-                        _config.RingPanicBufferM);
+                    if (peekCmd.IsActive)
+                    {
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
+                    }
+                    else
+                    {
+                        var foe = targetRes.Target;
+                        float pressRange = Math.Clamp(maxWeaponRange * (effectiveRangeRatio * 0.62f), 30f, 165f);
+                        (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                            in obs,
+                            in foe,
+                            pressRange,
+                            strafeRadians: 0.34f,
+                            _strafeSign,
+                            _config.RingPanicBufferM);
+                    }
                     RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
                 }
@@ -485,7 +537,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 lookAimZ,
                 chasedDropId,
                 slowApproach,
-                ringGoal: ringGoal);
+                ringGoal: ringGoal,
+                allowReverseStep: allowReverseStep);
 
             float aimX;
             float aimY;
@@ -512,7 +565,9 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     out _);
 
                 bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, foe.AimPosition);
+                bool peekAllowsFire = !applyCornerPeekFireGate || !peekCmd.SuppressFire;
                 wantFire = turretCleared &&
+                           peekAllowsFire &&
                            firePlan.AnyWeaponToFire &&
                            hasReadyInArc &&
                            !allyInLof &&
@@ -648,17 +703,18 @@ namespace RustToDust.ArenaBots.Brains.Utility
             return Math.Clamp(baseScore * boost, 0f, 1.18f);
         }
 
-        private float ScoreEngageStandOff(
+        private static float ScoreEngageStandOff(
             in BotVisibleContender foe,
             float foeDist,
             float maxWeaponRange,
+            float effectiveRangeRatio,
             float selfDurability,
             float thermalHeadroom)
         {
-            float rangeScore = Math.Clamp(1.1f - MathF.Abs(foeDist / MathF.Max(40f, maxWeaponRange) - _config.PreferredRangeRatio), 0.2f, 1f);
+            float rangeScore = Math.Clamp(1.1f - MathF.Abs(foeDist / MathF.Max(40f, maxWeaponRange) - effectiveRangeRatio), 0.2f, 1f);
             float targetWeak = Math.Clamp(1.05f - 0.45f * foe.CoreHpRatio, 0.45f, 1f);
             float coolFactor = Math.Clamp(0.45f + 0.55f * thermalHeadroom, 0.35f, 1f);
-            float standOffBias = 0.55f + 0.45f * _config.PreferredRangeRatio;
+            float standOffBias = 0.55f + 0.45f * effectiveRangeRatio;
             return CompensatedScore(rangeScore, targetWeak, coolFactor) * standOffBias * (0.85f + 0.25f * selfDurability);
         }
 
@@ -666,6 +722,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
             in BotVisibleContender foe,
             float foeDist,
             float maxWeaponRange,
+            float effectiveRangeRatio,
+            BotWeaponArchetype archetype,
             float selfDurability,
             float thermalHeadroom)
         {
@@ -674,9 +732,12 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 : Math.Clamp((_config.AggressivePushHpRatio + 0.25f - foe.CoreHpRatio) * 1.8f, 0.05f, 0.75f);
             float enemyOverheated = foe.MaxThermalRatio > 0.85f ? 1.15f : 1.0f;
             float closeEase = Math.Clamp(1f - foeDist / MathF.Max(80f, maxWeaponRange * 1.2f), 0.15f, 1f);
-            float brawlerBias = 1.25f - 0.55f * _config.PreferredRangeRatio;
+            float brawlerBias = 1.25f - 0.55f * effectiveRangeRatio;
+            float archetypeMult = archetype == BotWeaponArchetype.Sniper && foe.CoreHpRatio > _config.AggressivePushHpRatio
+                ? 0.45f
+                : (archetype == BotWeaponArchetype.Brawler ? 1.18f : 1.0f);
             return CompensatedScore(foeHurt, closeEase, Math.Clamp(selfDurability, 0.2f, 1f), Math.Clamp(0.4f + 0.6f * thermalHeadroom, 0.3f, 1f))
-                   * enemyOverheated * brawlerBias;
+                   * enemyOverheated * brawlerBias * archetypeMult;
         }
 
         private float ScoreHuntContact(float contactDist, float ringMargin)

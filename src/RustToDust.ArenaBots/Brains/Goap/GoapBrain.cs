@@ -255,6 +255,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
         private readonly BotNavigationController _nav = new();
         private readonly BotGunneryController _gunnery = new();
         private BotThermalController _thermal;
+        private BotCornerPeekController _cornerPeek;
 
         private readonly GoapActionKind[] _plan = new GoapActionKind[8];
         private int _planLength;
@@ -300,6 +301,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             _nav.Reset(slotId);
             _gunnery.Reset(0f);
             _thermal.Reset();
+            _cornerPeek.Reset();
             _planLength = 0;
             _planStepIndex = 0;
             _replanTimer = 0f;
@@ -318,6 +320,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             _gunnery.SyncTick(in obs, poseJump);
             if (poseJump)
             {
+                _cornerPeek.Reset();
                 _planLength = 0;
                 _planStepIndex = 0;
                 _replanTimer = 0f;
@@ -340,6 +343,8 @@ namespace RustToDust.ArenaBots.Brains.Goap
             }
 
             var (equipCargoIndex, equipHardpointId) = BotLoadoutHelpers.SelectCargoEquip(in obs, _loadoutPref);
+            WeaponLoadoutProfile loadout = BotWeaponClassifier.Classify(obs.Mounted, _config.StrategyId);
+            float effectiveRangeRatio = BotWeaponClassifier.BlendStandOffRatio(_config.PreferRangeRatio, in loadout);
 
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
@@ -399,8 +404,20 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
             float flankCos = targetRes.HasTarget ? targetRes.FlankCos : 1f;
 
+            float preferredCombatRange = Math.Clamp(maxWeaponRange * effectiveRangeRatio, 36f, 325f);
+            BotVisibleContender peekTarget = targetRes.HasTarget ? targetRes.Target : default;
+            CornerPeekCommand peekCmd = _cornerPeek.Step(
+                in obs,
+                in loadout,
+                in firePlan,
+                hasTarget: targetRes.HasTarget,
+                in peekTarget,
+                targetRes.HasTarget && targetRes.HasLineOfSight,
+                preferredCombatRange,
+                _config.RingMarginM);
+
             bool wantCoverSearch = targetRes.HasTarget && firePlan.AllUsableWeaponsHot;
-            bool wantPeekSearch = targetRes.HasTarget && !firePlan.AllUsableWeaponsHot && !targetRes.HasLineOfSight;
+            bool wantPeekSearch = targetRes.HasTarget && !firePlan.AllUsableWeaponsHot && !targetRes.HasLineOfSight && !peekCmd.IsActive;
             if (targetRes.HasTarget && (wantCoverSearch || wantPeekSearch))
             {
                 int desiredMode = wantCoverSearch ? 1 : 2;
@@ -514,6 +531,8 @@ namespace RustToDust.ArenaBots.Brains.Goap
             bool slowApproach = false;
             bool suppressFireForVent = false;
             bool ringGoal = false;
+            bool allowReverseStep = false;
+            bool applyCornerPeekFireGate = false;
 
             switch (activeAction)
             {
@@ -530,14 +549,22 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
                 case GoapActionKind.VentInCover:
                     suppressFireForVent = true;
-                    if (_hasCachedCover && _cachedCoverMode == 1)
+                    if (peekCmd.IsActive)
+                    {
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
+                    }
+                    else if (_hasCachedCover && _cachedCoverMode == 1)
                     {
                         goalX = _cachedCoverX;
                         goalZ = _cachedCoverZ;
                     }
                     else if (targetRes.HasTarget)
                     {
-                        float ventRange = Math.Clamp(maxWeaponRange * 1.15f, 75f, 220f);
+                        float ventRange = Math.Clamp(maxWeaponRange * 1.15f, 75f, 260f);
                         (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
                             in obs,
                             targetRes.Target,
@@ -594,14 +621,22 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     break;
 
                 case GoapActionKind.PeekForLos when targetRes.HasTarget:
-                    if (_hasCachedCover && _cachedCoverMode == 2)
+                    if (peekCmd.IsActive)
+                    {
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
+                    }
+                    else if (_hasCachedCover && _cachedCoverMode == 2)
                     {
                         goalX = _cachedCoverX;
                         goalZ = _cachedCoverZ;
                     }
                     else
                     {
-                        float standOff = Math.Clamp(maxWeaponRange * _config.PreferRangeRatio, 40f, 180f);
+                        float standOff = Math.Clamp(maxWeaponRange * effectiveRangeRatio, 36f, 325f);
                         (goalX, goalZ, _) = BotTacticalQueries.ComputeFlankApproachPoint(in obs, targetRes.Target, standOff, _flankSideSign);
                     }
                     RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
@@ -609,23 +644,45 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
                 case GoapActionKind.FlankTarget when targetRes.HasTarget:
                 {
-                    float standOff = Math.Clamp(maxWeaponRange * _config.PreferRangeRatio, 40f, 180f);
-                    (goalX, goalZ, _) = BotTacticalQueries.ComputeFlankApproachPoint(in obs, targetRes.Target, standOff, _flankSideSign);
+                    if (peekCmd.IsActive)
+                    {
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
+                    }
+                    else
+                    {
+                        float standOff = Math.Clamp(maxWeaponRange * effectiveRangeRatio, 36f, 325f);
+                        (goalX, goalZ, _) = BotTacticalQueries.ComputeFlankApproachPoint(in obs, targetRes.Target, standOff, _flankSideSign);
+                    }
                     RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
                 }
 
                 case GoapActionKind.Assault when targetRes.HasTarget:
                 {
-                    var foe = targetRes.Target;
-                    float desiredRange = Math.Clamp(maxWeaponRange * _config.PreferRangeRatio, 38f, 175f);
-                    (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
-                        in obs,
-                        in foe,
-                        desiredRange,
-                        strafeRadians: 0.42f,
-                        _flankSideSign,
-                        _config.RingMarginM);
+                    if (peekCmd.IsActive)
+                    {
+                        goalX = peekCmd.GoalX;
+                        goalZ = peekCmd.GoalZ;
+                        slowApproach = peekCmd.SlowApproach;
+                        allowReverseStep = peekCmd.AllowReverseStep;
+                        applyCornerPeekFireGate = true;
+                    }
+                    else
+                    {
+                        var foe = targetRes.Target;
+                        float desiredRange = Math.Clamp(maxWeaponRange * effectiveRangeRatio, 36f, 325f);
+                        (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                            in obs,
+                            in foe,
+                            desiredRange,
+                            strafeRadians: 0.42f,
+                            _flankSideSign,
+                            _config.RingMarginM);
+                    }
                     RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     break;
                 }
@@ -702,7 +759,8 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 lookAimZ,
                 chasedDropId,
                 slowApproach,
-                ringGoal: ringGoal);
+                ringGoal: ringGoal,
+                allowReverseStep: allowReverseStep);
 
             float aimX;
             float aimY;
@@ -729,8 +787,10 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     out _);
 
                 bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, foe.AimPosition);
+                bool peekAllowsFire = !applyCornerPeekFireGate || !peekCmd.SuppressFire;
                 wantFire = turretCleared &&
                            !suppressFireForVent &&
+                           peekAllowsFire &&
                            firePlan.AnyWeaponToFire &&
                            hasReadyInArc &&
                            !allyInLof &&
