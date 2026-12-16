@@ -4819,12 +4819,12 @@ namespace RustToDust.Ymir
                         bool isStretching = (curHSpeed < 0.4f && MathF.Abs(yawRate) < 0.2f) || dNext >= dNow - 0.005f;
                         bool arachnidTurnOrRevPre = ws.Geom.IsArachnidUp &&
                                                     (MathF.Abs(yawRate) > 0.12f || Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f);
+                        bool flatStraightPre = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f && curHSpeed <= 15.5f;
+                        bool flatStraightFast = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f;
                         float arachMinPost = arachnidTurnOrRevPre ? 0.64f : 0.52f;
                         float minArachPre = (flatStraightFast ? legI.MinLegReach * 1.28f : MathF.Max(legI.MinLegReach * 1.32f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
                         float arachRadNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipI.X, hipI.Z));
                         float arachRadNext = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNextI.X, hipNextI.Z));
-                        bool flatStraightPre = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f && curHSpeed <= 15.5f;
-                        bool flatStraightFast = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f;
                         bool arachnidTuckedPost = ws.Geom.IsArachnidUp &&
                                                   (arachRadNow < arachMinPost * ws.GeomScale ||
                                                    arachRadNext < (arachMinPost - 0.05f) * ws.GeomScale ||
