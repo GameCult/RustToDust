@@ -157,9 +157,19 @@ namespace RustToDust.ArenaBots.Common
                     obs.Self.Position.Z,
                     turnRate);
             }
+            else if (obs.Self.Chassis.IsWalker)
+            {
+                shooterYawRate = MatchRules.ComputeWalkerTargetYawRate(
+                    obs.Self.Chassis,
+                    obs.Self.Speed,
+                    steer,
+                    turnRate,
+                    gripScale: 1f,
+                    isScrambling: obs.Self.IsScrambling);
+            }
             else
             {
-                shooterYawRate = -steer * turnRate;
+                shooterYawRate = -Math.Clamp(steer, -1f, 1f) * turnRate;
             }
             Vector3 eyePos = new(
                 obs.Self.Position.X,
