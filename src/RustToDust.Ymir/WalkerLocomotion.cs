@@ -4860,12 +4860,11 @@ namespace RustToDust.Ymir
                                                   (arachRadNow < arachMinPost * ws.GeomScale ||
                                                    arachRadNext < (arachMinPost - 0.05f) * ws.GeomScale ||
                                                    (!ws.IsScrambling && (ws.CurrentDuty >= 0.60f || !flatStraightFast) && dNow < minArachPre));
-                        bool flatGallopQuad = n >= 4 && flatStraightFast && ws.CurrentDuty < 0.44f;
                         float preNowFrac = n >= 4
-                            ? (flatGallopQuad ? 0.950f : (flatStraightFast ? 0.925f : 0.890f))
+                            ? (flatStraightFast ? 0.925f : 0.890f)
                             : (flatStraightPre ? 0.955f : (curHSpeed <= 16.5f ? 0.905f : 0.895f));
                         float preNextFrac = n >= 4
-                            ? (flatGallopQuad ? 0.972f : (flatStraightFast ? 0.955f : 0.920f))
+                            ? (flatStraightFast ? 0.955f : 0.920f)
                             : (flatStraightPre ? 0.980f : (curHSpeed <= 16.5f ? 0.935f : 0.925f));
                         bool urgentArachLift = ws.Geom.IsArachnidUp &&
                             (arachnidTurnOrRevPre
@@ -6132,7 +6131,7 @@ namespace RustToDust.Ymir
                         ankleWorld = ws.FootSole[i] + ws.FootNormal[i] * ankleH;
                     }
                 }
-                if (!ws.Planted[i] && ws.Grounded && MathF.Abs(leg.RestFootXZ.X) > 0.10f && (ws.IsScrambling || MathF.Abs(yawRate) > 1.2f))
+                if (!ws.Planted[i] && ws.Grounded && MathF.Abs(leg.RestFootXZ.X) > 0.10f && ws.IsScrambling)
                 {
                     float sideSignPost = leg.RestFootXZ.X >= 0f ? 1f : -1f;
                     Vector3 swPostRel = Vector3.Transform(new Vector3(ws.FootSole[i].X - pos.X, 0f, ws.FootSole[i].Z - pos.Z), Quaternion.Conjugate(qYaw));
