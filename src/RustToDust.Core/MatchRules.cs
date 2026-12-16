@@ -932,6 +932,52 @@ namespace RustToDust.Core
             return Math.Clamp(omegaKin, -omegaGrip, omegaGrip);
         }
 
+        public const float WalkerCentripetalKneeSpeedMps = 5.0f;
+
+        public static float ComputeWalkerMaxCentripetalAccel(ChassisSpec spec, float gripScale = 1f)
+        {
+            // Monotonic by chassis mass & base turn rate: ~23 m/s^2 for light Kestrel down to ~12 m/s^2 for heavy Bastion
+            float massTons = MathF.Max(0.5f, spec.MassKg / 1000f);
+            float turnFactor = Math.Clamp(spec.BaseTurnRate / 3.0f, 0.55f, 1.45f);
+            float rawLatAccel = (19.0f / MathF.Pow(massTons / 2.2f, 0.40f)) * (0.52f + 0.48f * turnFactor);
+            float clampedGrip = Math.Clamp(gripScale, 0.35f, 1f);
+            return Math.Clamp(rawLatAccel, 11.8f, 24.5f) * clampedGrip;
+        }
+
+        public static float ComputeWalkerMaxCentripetalYawRate(
+            ChassisSpec spec,
+            float horizSpeed,
+            float effectiveTurnRate,
+            float gripScale = 1f,
+            bool isScrambling = false)
+        {
+            if (!float.IsFinite(effectiveTurnRate) || effectiveTurnRate <= 0f)
+            {
+                return 0f;
+            }
+            float absSpeed = float.IsFinite(horizSpeed) ? MathF.Abs(horizSpeed) : 0f;
+            if (isScrambling || absSpeed <= 0.35f)
+            {
+                return effectiveTurnRate;
+            }
+            float maxLatAccel = ComputeWalkerMaxCentripetalAccel(spec, gripScale);
+            float omegaCentripetal = maxLatAccel / MathF.Max(absSpeed, WalkerCentripetalKneeSpeedMps);
+            return MathF.Min(effectiveTurnRate, omegaCentripetal);
+        }
+
+        public static float ComputeWalkerTargetYawRate(
+            ChassisSpec spec,
+            float horizSpeed,
+            float steerCmd,
+            float effectiveTurnRate,
+            float gripScale = 1f,
+            bool isScrambling = false)
+        {
+            float clampedSteer = float.IsFinite(steerCmd) ? Math.Clamp(steerCmd, -1f, 1f) : 0f;
+            float maxOmega = ComputeWalkerMaxCentripetalYawRate(spec, horizSpeed, effectiveTurnRate, gripScale, isScrambling);
+            return -clampedSteer * maxOmega;
+        }
+
         public static bool IsWheeledHandbrakeDrifting(
             ChassisSpec spec,
             bool brakeCmd,

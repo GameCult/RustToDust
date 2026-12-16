@@ -1950,6 +1950,19 @@ namespace RustToDust.Net
                 _viewState.SionCity);
             SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
             _predWorld.Step(ArenaSession.FixedDt, subSteps);
+            bool hasPredHf = _predTileSync.HasResidentHeightfieldAt(
+                _viewState.Terrain,
+                _predWorld.View.PositionX[_predBody.Value.Lane],
+                _predWorld.View.PositionZ[_predBody.Value.Lane]);
+            ArenaSession.EnforceGroundAndIntactBuildingContainmentForBody(
+                _predWorld,
+                _predBody.Value,
+                local.Grid.Spec,
+                _viewState.Terrain,
+                _viewState.SionCity,
+                _predWalker,
+                hasPredHf,
+                allowStaticFloorClamp: false);
             if (local.Grid.Spec.IsWalker && _predWalker is not null)
             {
                 float predMass = _predWorld.View.Mass[_predBody.Value.Lane];

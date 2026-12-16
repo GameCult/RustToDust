@@ -45,7 +45,8 @@ namespace RustToDust.Core.Bots
         float PodTargetZ,
         bool AllowFlatRoofLanding,
         float ActiveHoTRemainingSec = 0f,
-        float RingClearanceAggro = 0f);
+        float RingClearanceAggro = 0f,
+        bool IsScrambling = false);
 
     public readonly record struct BotMountedSlot(
         string HardpointId,

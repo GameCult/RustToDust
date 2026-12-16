@@ -1409,6 +1409,146 @@ public partial class Smoke : Node
             debris.QueueFree();
         }
 
+        // 9b. MovingDistantWalkerSpectatorStaysAnimatedAt140m (no WalkerVisualSnapshot -> procedural fallback, stays !IsStaticLod)
+        {
+            var budget = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
+            foreach (var (wId, footNodeName, pelvisNodeName) in new[]
+                     {
+                         ("breaker", "LegL.Foot", "Pelvis"),
+                         ("paladin", "LegL.Ankle", "Pelvis"),
+                         ("raptor", "FootL", "Pelvis"),
+                         ("spectre", "LegL.Ankle", "Pelvis"),
+                         ("kestrel", "LegL.Foot", "Pelvis"),
+                         ("manticore", "FootFL", "Hull"),
+                         ("bastion", "Ankle.fl", "Trunk"),
+                     })
+            {
+                var wVis = VehicleVisualInstance.Create(cache, wId, VehicleVisualRole.SpectatorPatron);
+                wVis.Root.Position = new Vector3(0f, 0f, 140f);
+                AddChild(wVis.Root);
+
+                Vector3 moveVel = new Vector3(0f, 0f, 12f);
+                bool useStaticLod = ArenaRenderer.ShouldUseStaticLod(
+                    budget,
+                    wVis,
+                    isWalker: true,
+                    speedSq: moveVel.LengthSquared(),
+                    distSq: 140f * 140f,
+                    isLocal: false);
+                Check(!useStaticLod, $"Expected moving walker '{wId}' at 140m to stay !IsStaticLod");
+                wVis.SetLodState(useStaticLod, castShadows: false);
+                Check(!wVis.IsStaticLod && wVis.ModelRoot.Visible,
+                    $"Expected moving walker '{wId}' at 140m to keep ModelRoot.Visible");
+
+                Node3D? footNode = wVis.GetNamedNode(footNodeName);
+                Node3D? pelvisNode = wVis.GetNamedNode(pelvisNodeName);
+                Check(footNode is not null && pelvisNode is not null,
+                    $"Missing procedural walker nodes '{footNodeName}'/'{pelvisNodeName}' on '{wId}'");
+
+                float minFootZ = float.PositiveInfinity;
+                float maxFootZ = float.NegativeInfinity;
+                float minFootX = float.PositiveInfinity;
+                float maxFootX = float.NegativeInfinity;
+                for (int frame = 0; frame < 45; frame++)
+                {
+                    var rigInp = new VehicleRigDriveInput(
+                        Velocity: moveVel,
+                        Yaw: 0f,
+                        AimYawWorld: 0f,
+                        AimPitchDeg: 0f,
+                        SteerCmd: 0f,
+                        ThrottleCmd: 0.6f,
+                        VerticalThrottleCmd: 0f,
+                        EngineThermalPerf: 1f,
+                        DeltaTime: 1f / 60f,
+                        IsGrounded: true);
+                    VehicleRigAnimator.Update(wVis, in rigInp, Basis.Identity);
+                    if (footNode is not null && pelvisNode is not null)
+                    {
+                        Vector3 fp = TransformPointToAncestor(footNode, pelvisNode, Vector3.Zero);
+                        if (fp.Z < minFootZ) minFootZ = fp.Z;
+                        if (fp.Z > maxFootZ) maxFootZ = fp.Z;
+                        if (fp.X < minFootX) minFootX = fp.X;
+                        if (fp.X > maxFootX) maxFootX = fp.X;
+                    }
+                }
+
+                float spanXZ = MathF.Max(maxFootZ - minFootZ, maxFootX - minFootX);
+                GD.Print($"SMOKE INFO: MovingDistantWalkerSpectatorStaysAnimatedAt140m {wId} strideSpanXZ={spanXZ:F3}m");
+                Check(spanXZ > 0.10f,
+                    $"Expected distant moving '{wId}' at 140m without snapshot to animate procedural stride > 0.10m, got {spanXZ:F3}m");
+
+                wVis.Root.QueueFree();
+            }
+
+            // Verify lateral stride sign (moving right -X swings lifted foot toward -X) & in-place pivot turn animation
+            {
+                var latVis = VehicleVisualInstance.Create(cache, "kestrel", VehicleVisualRole.SpectatorPatron);
+                latVis.Root.Position = new Vector3(0f, 0f, 140f);
+                AddChild(latVis.Root);
+                Node3D? footL = latVis.GetNamedNode("LegL.Foot");
+                Node3D? pelvis = latVis.GetNamedNode("Pelvis");
+                Check(footL is not null && pelvis is not null, "Missing Kestrel nodes for lateral stride sign check");
+
+                float prevX = 0f, prevY = 0f;
+                int liftedRightSteps = 0;
+                for (int frame = 0; frame < 60; frame++)
+                {
+                    var rigInp = new VehicleRigDriveInput(
+                        Velocity: new Vector3(-12f, 0f, 0f),
+                        Yaw: 0f,
+                        AimYawWorld: 0f,
+                        AimPitchDeg: 0f,
+                        SteerCmd: 0f,
+                        ThrottleCmd: 0f,
+                        VerticalThrottleCmd: 0f,
+                        EngineThermalPerf: 1f,
+                        DeltaTime: 1f / 60f,
+                        IsGrounded: true);
+                    VehicleRigAnimator.Update(latVis, in rigInp, Basis.Identity);
+                    if (footL is not null && pelvis is not null)
+                    {
+                        Vector3 fp = TransformPointToAncestor(footL, pelvis, Vector3.Zero);
+                        if (frame > 4 && fp.Y > prevY && fp.X < prevX)
+                        {
+                            liftedRightSteps++;
+                        }
+                        prevX = fp.X;
+                        prevY = fp.Y;
+                    }
+                }
+                Check(liftedRightSteps >= 1,
+                    $"Expected Kestrel procedural strafe-right (-X) to step lifted foot toward -X, got {liftedRightSteps} ticks");
+
+                // In-place turn (v=0, SteerCmd=1.0f) should animate feet
+                float minTurnZ = float.PositiveInfinity, maxTurnZ = float.NegativeInfinity;
+                for (int frame = 0; frame < 45; frame++)
+                {
+                    var turnInp = new VehicleRigDriveInput(
+                        Velocity: Vector3.Zero,
+                        Yaw: 0f,
+                        AimYawWorld: 0f,
+                        AimPitchDeg: 0f,
+                        SteerCmd: 1.0f,
+                        ThrottleCmd: 0f,
+                        VerticalThrottleCmd: 0f,
+                        EngineThermalPerf: 1f,
+                        DeltaTime: 1f / 60f,
+                        IsGrounded: true);
+                    VehicleRigAnimator.Update(latVis, in turnInp, Basis.Identity);
+                    if (footL is not null && pelvis is not null)
+                    {
+                        Vector3 fp = TransformPointToAncestor(footL, pelvis, Vector3.Zero);
+                        if (fp.Z < minTurnZ) minTurnZ = fp.Z;
+                        if (fp.Z > maxTurnZ) maxTurnZ = fp.Z;
+                    }
+                }
+                Check(maxTurnZ - minTurnZ > 0.05f,
+                    $"Expected Kestrel procedural in-place turn (v=0, SteerCmd=1) to step foot, got spanZ={maxTurnZ - minTurnZ:F3}m");
+                latVis.Root.QueueFree();
+            }
+        }
+
         // 10. MultiMeshPartPool & PomDecalPool sanity: live arena submits into MultiMeshPartPool and PomDecalPool stamps impacts cleanly
         {
             var localC = _main.Session.LocalContender;

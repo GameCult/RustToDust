@@ -20,6 +20,8 @@ public partial class ArenaRenderer : Node3D
         public required VehicleVisualInstance Visual;
         public float RigDtAccum;
         public int RigSkipFrames;
+        public float PrevYaw;
+        public bool HasPrevYaw;
     }
 
     private sealed class DropVisualEntry
@@ -1293,11 +1295,14 @@ public partial class ArenaRenderer : Node3D
 
             float distSq = hasCam ? pos.DistanceSquaredTo(camPos) : 0f;
             float shadowDist = _lodBudget.VehicleShadowM;
-            float farLodDist = _lodBudget.VehicleFarLodM;
-            float farHystDist = _lodBudget.VehicleFarHysteresisM;
             bool castShadows = !hasCam || c.Id == localId || distSq <= shadowDist * shadowDist;
-            bool useStaticLod = hasCam && c.Id != localId && !vis.Visual.HasAnyStrippedCell &&
-                (vis.Visual.IsStaticLod ? distSq > farHystDist * farHystDist : distSq > farLodDist * farLodDist);
+            bool useStaticLod = hasCam && ShouldUseStaticLod(
+                _lodBudget,
+                vis.Visual,
+                c.Grid.Spec.IsWalker,
+                vel.LengthSquared(),
+                distSq,
+                c.Id == localId);
             vis.Visual.SetLodState(useStaticLod, castShadows);
 
             vis.Visual.SyncMountedGear(c.Grid);
@@ -1437,24 +1442,31 @@ public partial class ArenaRenderer : Node3D
             Vector3 specPos = new Vector3(interpPos.X, interpPos.Y, interpPos.Z);
             Vector3 vel = new Vector3(interpVel.X, interpVel.Y, interpVel.Z);
             var q = new Quaternion(interpRot.X, interpRot.Y, interpRot.Z, interpRot.W);
-            vis.Visual.Root.Transform = new Transform3D(new Basis(q), specPos);
+            var rootBasis = new Basis(q);
+            vis.Visual.Root.Transform = new Transform3D(rootBasis, specPos);
+
+            float specYaw = MathF.Atan2(rootBasis.Z.X, rootBasis.Z.Z);
+            float derivedYawRate = vis.HasPrevYaw && dt > 1e-4f
+                ? MatchRules.NormalizeAngle(specYaw - vis.PrevYaw) / dt
+                : 0f;
+            vis.PrevYaw = specYaw;
+            vis.HasPrevYaw = true;
+            float derivedSteer = Math.Clamp(-derivedYawRate / MathF.Max(0.5f, s.Grid.ComputeTurnRate()), -1f, 1f);
+            float specSteerCmd = MathF.Abs(s.SteerCmd) > MathF.Abs(derivedSteer) ? s.SteerCmd : derivedSteer;
 
             vis.Visual.SyncDamageAndHeat(s.Grid, _debris, vel);
 
-            bool useStaticLod = false;
-            bool castShadows = true;
-            if (hasCam)
-            {
-                float distSq = specPos.DistanceSquaredTo(camPos);
-                float shadowDist = _lodBudget.VehicleShadowM;
-                float farLodDist = _lodBudget.VehicleFarLodM;
-                float farHystDist = _lodBudget.VehicleFarHysteresisM;
-                castShadows = distSq <= shadowDist * shadowDist;
-                if (!vis.Visual.HasAnyStrippedCell)
-                {
-                    useStaticLod = vis.Visual.IsStaticLod ? distSq > farHystDist * farHystDist : distSq > farLodDist * farLodDist;
-                }
-            }
+            float distSq = hasCam ? specPos.DistanceSquaredTo(camPos) : 0f;
+            float shadowDist = _lodBudget.VehicleShadowM;
+            bool castShadows = !hasCam || distSq <= shadowDist * shadowDist;
+            float lodDriveSq = MathF.Max(vel.LengthSquared(), MathF.Abs(derivedYawRate) > 0.12f ? 1f : 0f);
+            bool useStaticLod = hasCam && ShouldUseStaticLod(
+                _lodBudget,
+                vis.Visual,
+                s.Grid.Spec.IsWalker,
+                lodDriveSq,
+                distSq,
+                isLocal: false);
             vis.Visual.SetLodState(useStaticLod, castShadows);
 
             ContenderState? target = s.TargetContenderId.HasValue &&
@@ -1463,50 +1475,93 @@ public partial class ArenaRenderer : Node3D
                 ? session.ViewState.Contenders[s.TargetContenderId.Value]
                 : null;
 
+            vis.Visual.SyncMountedGear(s.Grid);
             if (!useStaticLod)
             {
-                float aimYawWorld = s.Yaw;
-                float aimPitchDeg = 0f;
-                if (s.Stance != SpectatorStance.Neutral && target is { Alive: true } &&
-                    (target.Id == session.LocalContenderId || session.IsContenderVisible(target.Id)))
+                bool shouldUpdateRig = !hasCam || distSq <= 55f * 55f;
+                float rigDt = dt;
+                if (!shouldUpdateRig)
                 {
-                    float tdx = target.X - s.X;
-                    float tdz = target.Z - s.Z;
-                    if (tdx * tdx + tdz * tdz > 0.01f)
+                    vis.RigDtAccum += dt;
+                    vis.RigSkipFrames++;
+                    if (vis.RigSkipFrames >= 2)
                     {
-                        aimYawWorld = MathF.Atan2(tdx, tdz);
-                        float horiz = MathF.Sqrt(tdx * tdx + tdz * tdz);
-                        float eyeY = MatchRules.GetObserverEyeY(s.Y, s.Grid.Spec);
-                        float targetY = MatchRules.GetTargetAimY(target.Y, target.Grid.Spec);
-                        aimPitchDeg = Mathf.RadToDeg(MathF.Atan2(targetY - eyeY, horiz));
+                        shouldUpdateRig = true;
+                        rigDt = vis.RigDtAccum;
+                        vis.RigDtAccum = 0f;
+                        vis.RigSkipFrames = 0;
                     }
-                }
-
-                var rigInput = new VehicleRigDriveInput(
-                    Velocity: vel,
-                    Yaw: s.Yaw,
-                    AimYawWorld: aimYawWorld,
-                    AimPitchDeg: aimPitchDeg,
-                    SteerCmd: 0f,
-                    ThrottleCmd: vel.Length() > 0.5f ? 0.6f : 0f,
-                    VerticalThrottleCmd: 0f,
-                    EngineThermalPerf: s.Grid.ComputeEngineThermalPerformance(),
-                    DeltaTime: dt,
-                    IsGrounded: !s.Grid.Spec.IsVtol);
-
-                vis.Visual.SyncMountedGear(s.Grid);
-                if (s.Grid.Spec.IsWalker && session.TrySampleInterpolatedWalkerPose(false, s.Id, alpha, out var walkerSnap))
-                {
-                    VehicleRigAnimator.Update(vis.Visual, in rigInput, vis.Visual.Root.Basis, in walkerSnap);
                 }
                 else
                 {
-                    VehicleRigAnimator.Update(vis.Visual, in rigInput, vis.Visual.Root.Basis);
+                    vis.RigDtAccum = 0f;
+                    vis.RigSkipFrames = 0;
+                }
+
+                if (shouldUpdateRig)
+                {
+                    float aimYawWorld = s.Yaw;
+                    float aimPitchDeg = 0f;
+                    if (s.Stance != SpectatorStance.Neutral && target is { Alive: true } &&
+                        (target.Id == session.LocalContenderId || session.IsContenderVisible(target.Id)))
+                    {
+                        float tdx = target.X - s.X;
+                        float tdz = target.Z - s.Z;
+                        if (tdx * tdx + tdz * tdz > 0.01f)
+                        {
+                            aimYawWorld = MathF.Atan2(tdx, tdz);
+                            float horiz = MathF.Sqrt(tdx * tdx + tdz * tdz);
+                            float eyeY = MatchRules.GetObserverEyeY(s.Y, s.Grid.Spec);
+                            float targetY = MatchRules.GetTargetAimY(target.Y, target.Grid.Spec);
+                            aimPitchDeg = Mathf.RadToDeg(MathF.Atan2(targetY - eyeY, horiz));
+                        }
+                    }
+
+                    var rigInput = new VehicleRigDriveInput(
+                        Velocity: vel,
+                        Yaw: s.Yaw,
+                        AimYawWorld: aimYawWorld,
+                        AimPitchDeg: aimPitchDeg,
+                        SteerCmd: specSteerCmd,
+                        ThrottleCmd: vel.Length() > 0.5f ? 0.6f : 0f,
+                        VerticalThrottleCmd: 0f,
+                        EngineThermalPerf: s.Grid.ComputeEngineThermalPerformance(),
+                        DeltaTime: rigDt,
+                        IsGrounded: !s.Grid.Spec.IsVtol);
+
+                    if (s.Grid.Spec.IsWalker && session.TrySampleInterpolatedWalkerPose(false, s.Id, alpha, out var walkerSnap))
+                    {
+                        VehicleRigAnimator.Update(vis.Visual, in rigInput, vis.Visual.Root.Basis, in walkerSnap);
+                    }
+                    else
+                    {
+                        VehicleRigAnimator.Update(vis.Visual, in rigInput, vis.Visual.Root.Basis);
+                    }
                 }
             }
 
             vis.Visual.SubmitToPool(_partPool);
         }
+    }
+
+    internal static bool ShouldUseStaticLod(
+        WorldLodBudget lodBudget,
+        VehicleVisualInstance visual,
+        bool isWalker,
+        float speedSq,
+        float distSq,
+        bool isLocal)
+    {
+        if (isLocal || visual.HasAnyStrippedCell)
+        {
+            return false;
+        }
+        bool movingWalker = isWalker && (speedSq > 0.04f || visual.RigState.WalkBlend > 0.05f);
+        float farLodDist = movingWalker ? lodBudget.MovingWalkerFarLodM : lodBudget.VehicleFarLodM;
+        float farHystDist = movingWalker ? lodBudget.MovingWalkerFarHysteresisM : lodBudget.VehicleFarHysteresisM;
+        return visual.IsStaticLod
+            ? distSq > farHystDist * farHystDist
+            : distSq > farLodDist * farLodDist;
     }
 
     private ActorVisual CreateSpectatorVisualWrapper(VehicleVisualInstance instance)

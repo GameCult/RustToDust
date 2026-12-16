@@ -77,7 +77,22 @@ public readonly record struct WorldLodBudget(
     float TreeImpostorM,
     float VehicleFarLodM,
     float VehicleFarHysteresisM,
-    float VehicleShadowM);
+    float VehicleShadowM)
+{
+    public float MovingWalkerFarLodM => VehicleFarLodM switch
+    {
+        <= 46f => 220f,
+        >= 66f => 306f,
+        _ => 234f
+    };
+
+    public float MovingWalkerFarHysteresisM => VehicleFarHysteresisM switch
+    {
+        <= 43f => 205f,
+        >= 62f => 288f,
+        _ => 216f
+    };
+}
 
 public readonly record struct SdfgiSettingsConfig(
     bool Enabled,

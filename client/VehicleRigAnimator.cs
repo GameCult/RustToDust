@@ -112,6 +112,8 @@ public static class VehicleRigAnimator
         public float ChassisPitchRad;
         public float ChassisRollRad;
         public float ElapsedSeconds;
+        public float WalkCyclePhase;
+        public float WalkBlend;
         public BreakerMechRig? BreakerRig;
         public WalkerVisualRig? WalkerRig;
     }
@@ -262,9 +264,20 @@ public static class VehicleRigAnimator
                 {
                     UpdateWalkerFromSnapshot(visual, st, in walkerSnap, relYaw, aimPitchRad, isScrambling, dt, blendMed);
                 }
-                else if (string.Equals(visual.ModelId, "manticore", StringComparison.OrdinalIgnoreCase))
+                else
                 {
-                    AnimateManticoreTail(visual, st, relYaw, aimPitchRad, blendMed);
+                    AnimateWalkerProceduralFallback(
+                        visual,
+                        st,
+                        forwardSpeed,
+                        lateralSpeed,
+                        steerCmd,
+                        relYaw,
+                        aimPitchRad,
+                        input.IsGrounded,
+                        isScrambling,
+                        dt,
+                        blendMed);
                 }
                 break;
 
@@ -484,8 +497,6 @@ public static class VehicleRigAnimator
         int count = Math.Min(rig.Legs.Length, snap.LegCount);
         for (int i = 0; i < count; i++)
         {
-            var legRig = rig.Legs[i];
-            var legSpec = geom.Legs[i];
             var ang = snap.LegAngles[i];
             if (!float.IsFinite(ang.HipPitch) || !float.IsFinite(ang.HipRoll) ||
                 !float.IsFinite(ang.KneeFlex) || !float.IsFinite(ang.HockFlex) ||
@@ -493,75 +504,7 @@ public static class VehicleRigAnimator
             {
                 continue;
             }
-
-            Vector3 footNormModel = ToGodot(System.Numerics.Vector3.Transform(snap.FootNormal[i], bodyRotInv));
-            footNormModel = footNormModel.LengthSquared() > 1e-6f ? footNormModel.Normalized() : Vector3.Up;
-
-            Vector3 r0 = ToGodot(legSpec.LegRight0);
-            Vector3 f0 = ToGodot(legSpec.LegFwd0);
-
-            Basis curModelBasis = Basis.Identity;
-
-            if (snap.IsArachnidUp)
-            {
-                float coxaYaw = ang.HipRoll;
-                Vector3 legOut = (f0 * MathF.Cos(coxaYaw) + r0 * MathF.Sin(coxaYaw)).Normalized();
-                Vector3 legRight = (r0 * MathF.Cos(coxaYaw) - f0 * MathF.Sin(coxaYaw)).Normalized();
-
-                if (legRig.Coxa is { } coxaSeg)
-                {
-                    Basis coxaBasis = BasisFromDownAndRight(-legOut, Vector3.Up.Cross(legOut)) * coxaSeg.QOffset;
-                    curModelBasis = ApplySegmentModelBasis(coxaSeg, curModelBasis, coxaBasis);
-                }
-
-                Vector3 s1Dir = (legOut * MathF.Cos(ang.HipPitch) + Vector3.Up * MathF.Sin(ang.HipPitch)).Normalized();
-                float s2Elev = ang.HipPitch - ang.KneeFlex;
-                Vector3 s2Dir = (legOut * MathF.Cos(s2Elev) + Vector3.Up * MathF.Sin(s2Elev)).Normalized();
-
-                Basis thighBasis = BasisFromDownAndRight(s1Dir, legRight) * legRig.Thigh.QOffset;
-                curModelBasis = ApplySegmentModelBasis(legRig.Thigh, curModelBasis, thighBasis);
-
-                Basis shinBasis = BasisFromDownAndRight(s2Dir, legRight) * legRig.Shin.QOffset;
-                curModelBasis = ApplySegmentModelBasis(legRig.Shin, curModelBasis, shinBasis);
-
-                float lat = Math.Clamp(footNormModel.Dot(legRight), -0.85f, 0.85f);
-                float planarMag = MathF.Sqrt(MathF.Max(0.01f, 1f - lat * lat));
-                Vector3 footUp = (legRight * lat + (Vector3.Up * MathF.Cos(ang.AnklePitch) + legOut * MathF.Sin(ang.AnklePitch)) * planarMag).Normalized();
-                Basis footBasis = BasisFromDownAndRight(-footUp, legRight) * legRig.Foot.QOffset;
-                ApplySegmentModelBasis(legRig.Foot, curModelBasis, footBasis);
-            }
-            else
-            {
-                float hipRoll = ang.HipRoll;
-                Vector3 legRight = (r0 * MathF.Cos(hipRoll) + Vector3.Up * MathF.Sin(hipRoll)).Normalized();
-                Vector3 downTilted = (-Vector3.Up * MathF.Cos(hipRoll) + r0 * MathF.Sin(hipRoll)).Normalized();
-
-                Vector3 thighDir = (downTilted * MathF.Cos(ang.HipPitch) + f0 * MathF.Sin(ang.HipPitch)).Normalized();
-                float shinAngle = ang.HipPitch - ang.KneeFlex;
-                Vector3 shinDir = (downTilted * MathF.Cos(shinAngle) + f0 * MathF.Sin(shinAngle)).Normalized();
-
-                Basis thighBasis = BasisFromDownAndRight(thighDir, legRight) * legRig.Thigh.QOffset;
-                curModelBasis = ApplySegmentModelBasis(legRig.Thigh, curModelBasis, thighBasis);
-
-                Basis shinBasis = BasisFromDownAndRight(shinDir, legRight) * legRig.Shin.QOffset;
-                curModelBasis = ApplySegmentModelBasis(legRig.Shin, curModelBasis, shinBasis);
-
-                if (snap.IsDigitigrade && legRig.Cannon is { } cannonSeg)
-                {
-                    float cannonAngle = shinAngle + ang.HockFlex;
-                    Vector3 cannonDir = (downTilted * MathF.Cos(cannonAngle) + f0 * MathF.Sin(cannonAngle)).Normalized();
-                    Basis cannonBasis = BasisFromDownAndRight(cannonDir, legRight) * cannonSeg.QOffset;
-                    curModelBasis = ApplySegmentModelBasis(cannonSeg, curModelBasis, cannonBasis);
-                }
-
-                float lat = Math.Clamp(footNormModel.Dot(r0), -0.85f, 0.85f);
-                float planarMag = MathF.Sqrt(MathF.Max(0.01f, 1f - lat * lat));
-                Vector3 footUp = (r0 * lat + (Vector3.Up * MathF.Cos(ang.AnklePitch) + f0 * MathF.Sin(ang.AnklePitch)) * planarMag).Normalized();
-                Vector3 footRight = r0 - footUp * r0.Dot(footUp);
-                footRight = footRight.LengthSquared() > 1e-6f ? footRight.Normalized() : legRight;
-                Basis footBasis = BasisFromDownAndRight(-footUp, footRight) * legRig.Foot.QOffset;
-                ApplySegmentModelBasis(legRig.Foot, curModelBasis, footBasis);
-            }
+            ApplyWalkerLegFk(rig, i, in ang, bodyRotInv, snap.FootNormal[i], snap.IsDigitigrade, snap.IsArachnidUp);
         }
 
         string id = visual.ModelId;
@@ -572,6 +515,210 @@ public static class VehicleRigAnimator
         else if (string.Equals(id, "breaker", StringComparison.OrdinalIgnoreCase))
         {
             StepBreakerLinkages(visual, snap.LoadG[0], snap.LoadG[1], dt);
+        }
+    }
+
+    private static void AnimateWalkerProceduralFallback(
+        VehicleVisualInstance visual,
+        RigState st,
+        float forwardSpeed,
+        float lateralSpeed,
+        float steerCmd,
+        float relYaw,
+        float aimPitchRad,
+        bool isGrounded,
+        bool isScrambling,
+        float dt,
+        float blend)
+    {
+        var rig = st.WalkerRig ??= InitWalkerRig(visual);
+        if (rig is null)
+        {
+            if (string.Equals(visual.ModelId, "manticore", StringComparison.OrdinalIgnoreCase))
+            {
+                AnimateManticoreTail(visual, st, relYaw, aimPitchRad, blend);
+            }
+            return;
+        }
+
+        var geom = rig.Geom;
+        int n = Math.Min(rig.Legs.Length, geom.LegCount);
+        float horizSpeed = MathF.Sqrt(forwardSpeed * forwardSpeed + lateralSpeed * lateralSpeed);
+        float turnDrive = MathF.Abs(steerCmd) * 2.5f;
+        float motionDrive = isGrounded ? MathF.Max(horizSpeed, turnDrive) : 0f;
+        float targetBlend = motionDrive > 0.25f ? Math.Clamp(motionDrive / 6.0f, 0.28f, 1.0f) : 0f;
+        st.WalkBlend += (targetBlend - st.WalkBlend) * blend;
+
+        if (motionDrive > 0.25f)
+        {
+            float strideSpan = MathF.Max(1.8f, geom.MaxStepRadius * 1.9f);
+            float freqHz = Math.Clamp(motionDrive / strideSpan, 0.75f, 2.65f);
+            st.WalkCyclePhase = MathF.IEEERemainder(st.WalkCyclePhase + MathF.Tau * freqHz * dt, MathF.Tau);
+        }
+
+        float walkBlend = st.WalkBlend;
+        float bob = walkBlend * 0.08f * geom.ModelRideHeight * (0.5f - 0.5f * MathF.Cos(2f * st.WalkCyclePhase));
+        float leanPitch = walkBlend * Math.Clamp(forwardSpeed / 22f, -0.07f, 0.09f) + (isScrambling ? 0.045f : 0f);
+        float leanRoll = walkBlend * Math.Clamp(-lateralSpeed / 26f - steerCmd * 0.04f, -0.06f, 0.06f);
+        var pelvisOffset = new System.Numerics.Vector3(0f, -bob - (isScrambling ? 0.08f : 0f), 0f);
+
+        var qLean = System.Numerics.Quaternion.CreateFromYawPitchRoll(0f, leanPitch, leanRoll);
+        Basis leanBasis = new Basis(new Quaternion(qLean.X, qLean.Y, qLean.Z, qLean.W));
+        visual.ModelRoot.Transform = new Transform3D(leanBasis, ToGodot(pelvisOffset)) * rig.RestModelTransform;
+        var qInv = System.Numerics.Quaternion.Conjugate(qLean);
+
+        float fwdDir = horizSpeed > 0.25f ? forwardSpeed / horizSpeed : 1f;
+        float latDir = horizSpeed > 0.25f ? lateralSpeed / horizSpeed : 0f;
+        float stepAmp = walkBlend * MathF.Min(geom.MaxStepRadius * 0.58f, geom.Legs[0].MaxLegReach * 0.34f);
+        float liftAmp = walkBlend * MathF.Min(0.75f, geom.SwingArcHeight * 0.85f);
+        float turnAmp = horizSpeed <= 0.6f && MathF.Abs(steerCmd) > 0.05f
+            ? walkBlend * Math.Clamp(steerCmd, -1f, 1f) * MathF.Min(geom.MaxStepRadius * 0.35f, 0.75f)
+            : 0f;
+
+        for (int i = 0; i < n; i++)
+        {
+            var legSpec = geom.Legs[i];
+            float legPhaseOff = n == 2
+                ? (i == 0 ? 0f : MathF.PI)
+                : ((i == 0 || i == 3) ? 0f : MathF.PI);
+            float phi = st.WalkCyclePhase + legPhaseOff;
+            float sinPhi = MathF.Sin(phi);
+            float cosPhi = MathF.Cos(phi);
+            float stride = stepAmp * sinPhi;
+            float lift = cosPhi > 0f ? liftAmp * MathF.Pow(cosPhi, 0.85f) : 0f;
+            float tangX = -legSpec.RestFootXZ.Y;
+            float tangZ = legSpec.RestFootXZ.X;
+            float tangLen = MathF.Sqrt(tangX * tangX + tangZ * tangZ);
+            float turnOffX = tangLen > 1e-4f ? (tangX / tangLen) * turnAmp * sinPhi : 0f;
+            float turnOffZ = tangLen > 1e-4f ? (tangZ / tangLen) * turnAmp * sinPhi : 0f;
+
+            var hipModel = new System.Numerics.Vector3(0f, geom.ModelRideHeight, 0f) +
+                pelvisOffset +
+                System.Numerics.Vector3.Transform(legSpec.HipInCom, qLean);
+            // Local +X is vehicle left while right = (-fwd.Z, 0, fwd.X) points along -X,
+            // so positive lateralSpeed (moving right) steps along -X during swing.
+            var soleModel = new System.Numerics.Vector3(
+                legSpec.RestFootXZ.X - latDir * stride + turnOffX,
+                lift,
+                legSpec.RestFootXZ.Y + fwdDir * stride + turnOffZ);
+            var ankleModel = soleModel + System.Numerics.Vector3.UnitY * legSpec.AnkleH;
+
+            var delta = ankleModel - hipModel;
+            float dLen = delta.Length();
+            float maxR = legSpec.MaxLegReach * 0.96f;
+            if (dLen > maxR && dLen > 1e-4f)
+            {
+                ankleModel = hipModel + delta * (maxR / dLen);
+            }
+            else if (dLen < legSpec.MinLegReach && dLen > 1e-4f)
+            {
+                ankleModel = hipModel + delta * (legSpec.MinLegReach / dLen);
+            }
+
+            var ang = RustToDust.Ymir.WalkerLocomotion.SolveLegTargetAngles(
+                geom,
+                scale: 1f,
+                legIdx: i,
+                hipWorld: hipModel,
+                qBody: qLean,
+                ankleWorld: ankleModel,
+                footNormalWorld: System.Numerics.Vector3.UnitY,
+                swingToePitch: lift > 0.02f ? -0.15f : 0f);
+            ApplyWalkerLegFk(rig, i, in ang, qInv, System.Numerics.Vector3.UnitY, geom.IsDigitigrade, geom.IsArachnidUp);
+        }
+
+        string id = visual.ModelId;
+        if (string.Equals(id, "manticore", StringComparison.OrdinalIgnoreCase))
+        {
+            AnimateManticoreTail(visual, st, relYaw, aimPitchRad, blend);
+        }
+        else if (string.Equals(id, "breaker", StringComparison.OrdinalIgnoreCase))
+        {
+            float loadL = 0.9f - 0.7f * MathF.Max(0f, MathF.Cos(st.WalkCyclePhase)) * walkBlend;
+            float loadR = 0.9f - 0.7f * MathF.Max(0f, MathF.Cos(st.WalkCyclePhase + MathF.PI)) * walkBlend;
+            StepBreakerLinkages(visual, loadL, loadR, dt);
+        }
+    }
+
+    private static void ApplyWalkerLegFk(
+        WalkerVisualRig rig,
+        int legIdx,
+        in WalkerLegAngles ang,
+        System.Numerics.Quaternion bodyRotInv,
+        System.Numerics.Vector3 footNormalWorld,
+        bool isDigitigrade,
+        bool isArachnidUp)
+    {
+        var legRig = rig.Legs[legIdx];
+        var legSpec = rig.Geom.Legs[legIdx];
+
+        Vector3 footNormModel = ToGodot(System.Numerics.Vector3.Transform(footNormalWorld, bodyRotInv));
+        footNormModel = footNormModel.LengthSquared() > 1e-6f ? footNormModel.Normalized() : Vector3.Up;
+
+        Vector3 r0 = ToGodot(legSpec.LegRight0);
+        Vector3 f0 = ToGodot(legSpec.LegFwd0);
+
+        Basis curModelBasis = Basis.Identity;
+
+        if (isArachnidUp)
+        {
+            float coxaYaw = ang.HipRoll;
+            Vector3 legOut = (f0 * MathF.Cos(coxaYaw) + r0 * MathF.Sin(coxaYaw)).Normalized();
+            Vector3 legRight = (r0 * MathF.Cos(coxaYaw) - f0 * MathF.Sin(coxaYaw)).Normalized();
+
+            if (legRig.Coxa is { } coxaSeg)
+            {
+                Basis coxaBasis = BasisFromDownAndRight(-legOut, Vector3.Up.Cross(legOut)) * coxaSeg.QOffset;
+                curModelBasis = ApplySegmentModelBasis(coxaSeg, curModelBasis, coxaBasis);
+            }
+
+            Vector3 s1Dir = (legOut * MathF.Cos(ang.HipPitch) + Vector3.Up * MathF.Sin(ang.HipPitch)).Normalized();
+            float s2Elev = ang.HipPitch - ang.KneeFlex;
+            Vector3 s2Dir = (legOut * MathF.Cos(s2Elev) + Vector3.Up * MathF.Sin(s2Elev)).Normalized();
+
+            Basis thighBasis = BasisFromDownAndRight(s1Dir, legRight) * legRig.Thigh.QOffset;
+            curModelBasis = ApplySegmentModelBasis(legRig.Thigh, curModelBasis, thighBasis);
+
+            Basis shinBasis = BasisFromDownAndRight(s2Dir, legRight) * legRig.Shin.QOffset;
+            curModelBasis = ApplySegmentModelBasis(legRig.Shin, curModelBasis, shinBasis);
+
+            float lat = Math.Clamp(footNormModel.Dot(legRight), -0.85f, 0.85f);
+            float planarMag = MathF.Sqrt(MathF.Max(0.01f, 1f - lat * lat));
+            Vector3 footUp = (legRight * lat + (Vector3.Up * MathF.Cos(ang.AnklePitch) + legOut * MathF.Sin(ang.AnklePitch)) * planarMag).Normalized();
+            Basis footBasis = BasisFromDownAndRight(-footUp, legRight) * legRig.Foot.QOffset;
+            ApplySegmentModelBasis(legRig.Foot, curModelBasis, footBasis);
+        }
+        else
+        {
+            float hipRoll = ang.HipRoll;
+            Vector3 legRight = (r0 * MathF.Cos(hipRoll) + Vector3.Up * MathF.Sin(hipRoll)).Normalized();
+            Vector3 downTilted = (-Vector3.Up * MathF.Cos(hipRoll) + r0 * MathF.Sin(hipRoll)).Normalized();
+
+            Vector3 thighDir = (downTilted * MathF.Cos(ang.HipPitch) + f0 * MathF.Sin(ang.HipPitch)).Normalized();
+            float shinAngle = ang.HipPitch - ang.KneeFlex;
+            Vector3 shinDir = (downTilted * MathF.Cos(shinAngle) + f0 * MathF.Sin(shinAngle)).Normalized();
+
+            Basis thighBasis = BasisFromDownAndRight(thighDir, legRight) * legRig.Thigh.QOffset;
+            curModelBasis = ApplySegmentModelBasis(legRig.Thigh, curModelBasis, thighBasis);
+
+            Basis shinBasis = BasisFromDownAndRight(shinDir, legRight) * legRig.Shin.QOffset;
+            curModelBasis = ApplySegmentModelBasis(legRig.Shin, curModelBasis, shinBasis);
+
+            if (isDigitigrade && legRig.Cannon is { } cannonSeg)
+            {
+                float cannonAngle = shinAngle + ang.HockFlex;
+                Vector3 cannonDir = (downTilted * MathF.Cos(cannonAngle) + f0 * MathF.Sin(cannonAngle)).Normalized();
+                Basis cannonBasis = BasisFromDownAndRight(cannonDir, legRight) * cannonSeg.QOffset;
+                curModelBasis = ApplySegmentModelBasis(cannonSeg, curModelBasis, cannonBasis);
+            }
+
+            float lat = Math.Clamp(footNormModel.Dot(r0), -0.85f, 0.85f);
+            float planarMag = MathF.Sqrt(MathF.Max(0.01f, 1f - lat * lat));
+            Vector3 footUp = (r0 * lat + (Vector3.Up * MathF.Cos(ang.AnklePitch) + f0 * MathF.Sin(ang.AnklePitch)) * planarMag).Normalized();
+            Vector3 footRight = r0 - footUp * r0.Dot(footUp);
+            footRight = footRight.LengthSquared() > 1e-6f ? footRight.Normalized() : legRight;
+            Basis footBasis = BasisFromDownAndRight(-footUp, footRight) * legRig.Foot.QOffset;
+            ApplySegmentModelBasis(legRig.Foot, curModelBasis, footBasis);
         }
     }
 
