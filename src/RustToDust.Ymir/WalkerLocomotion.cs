@@ -2558,7 +2558,7 @@ namespace RustToDust.Ymir
                         : (allowGallopBand ? 1.00f : 0.65f));
                 float targetAlpha = MathF.Min(rawAlpha, alphaCap);
                 float nextAlpha = Math.Clamp(ws.QuadGaitAlpha + Math.Clamp(targetAlpha - ws.QuadGaitAlpha, -4.5f * dt, 2.5f * dt), 0f, 1f);
-                if (ws.Grounded && ws.QuadGaitAlpha >= 0.55f && nextAlpha < 0.55f && groundN.Y >= 0.94f && !ws.IsScrambling && !reversing)
+                if (ws.Grounded && ws.QuadGaitAlpha >= 0.55f && nextAlpha < 0.55f && groundN.Y >= 0.985f && !ws.IsScrambling && !reversing)
                 {
                     int curPlantedAlpha = 0;
                     for (int k = 0; k < n; k++)
@@ -2977,8 +2977,8 @@ namespace RustToDust.Ymir
                 {
                     enteringGallopSuspension = true;
                 }
-                bool allowQuadDiagTrot = n == 4 && duty >= 0.50f && steepBlend < 0.08f &&
-                                         (curHSpeed > 13.5f || (MathF.Abs(yawRate) < 0.15f && MathF.Abs(targetYawVel) < 0.15f));
+                bool allowQuadDiagTrot = n == 4 && duty >= 0.50f && steepBlend < 0.35f &&
+                                         (curHSpeed > 13.5f || (steepBlend < 0.12f && MathF.Abs(yawRate) < 0.15f && MathF.Abs(targetYawVel) < 0.15f));
                 if (allowQuadDiagTrot)
                 {
                     int diagPartner = 3 - bestCandidate;
@@ -4861,10 +4861,10 @@ namespace RustToDust.Ymir
                                                    arachRadNext < (arachMinPost - 0.05f) * ws.GeomScale ||
                                                    (!ws.IsScrambling && (ws.CurrentDuty >= 0.60f || !flatStraightFast) && dNow < minArachPre));
                         float preNowFrac = n >= 4
-                            ? (flatStraightFast ? 0.925f : (!ws.Geom.IsArachnidUp ? 0.875f : 0.890f))
+                            ? (flatStraightFast ? 0.925f : 0.890f)
                             : (flatStraightPre ? 0.955f : (curHSpeed <= 16.5f ? 0.905f : 0.895f));
                         float preNextFrac = n >= 4
-                            ? (flatStraightFast ? 0.955f : (!ws.Geom.IsArachnidUp ? 0.905f : 0.920f))
+                            ? (flatStraightFast ? 0.955f : 0.920f)
                             : (flatStraightPre ? 0.980f : (curHSpeed <= 16.5f ? 0.935f : 0.925f));
                         bool urgentArachLift = ws.Geom.IsArachnidUp &&
                             (arachnidTurnOrRevPre
@@ -5251,6 +5251,28 @@ namespace RustToDust.Ymir
                 }
             }
 
+            // Enforce Hard Support Invariant when slope/duty transitions (e.g. Canter->slope <0.985) drop minSupport below current planted count
+            if (n >= 4 && ws.Grounded && !ws.IsAirborne && !ws.InGallopSuspension && ws.GallopTakeoffTimer <= 0f)
+            {
+                int reqInv = ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot);
+                for (int attempt = 0; attempt < n; attempt++)
+                {
+                    int curP = 0;
+                    for (int j = 0; j < n; j++)
+                    {
+                        if (ws.Planted[j] && !ws.IsSwinging[j]) curP++;
+                    }
+                    if (curP >= reqInv) break;
+                    TryEmergencyLandSwingingLeg(ws, n, -1, pos, pelvisShift, qTotal, terrain, gaitWorld, postGroundRefY, soleAtStart, landedThisTick, liftedInPostStep, mass, refLoadN);
+                    int afterP = 0;
+                    for (int j = 0; j < n; j++)
+                    {
+                        if (ws.Planted[j] && !ws.IsSwinging[j]) afterP++;
+                    }
+                    if (afterP <= curP) break;
+                }
+            }
+
             for (int i = 0; i < n; i++)
             {
                 var leg = ws.Geom.Legs[i];
@@ -5310,7 +5332,7 @@ namespace RustToDust.Ymir
                         {
                             TryEmergencyLandSwingingLeg(ws, n, i, pos, pelvisShift, qTotal, terrain, gaitWorld, postGroundRefY, soleAtStart, landedThisTick, liftedInPostStep, mass, refLoadN);
                         }
-                        if (candSlipXZ >= 0.065f && ws.Grounded && CountOtherPlantedSupport(ws, i) >= minSupportPost)
+                        if (candSlipXZ >= 0.065f && ws.Grounded && CountOtherPlantedSupport(ws, i) >= Math.Min(minSupportPost, 2))
                         {
                             // Lift cleanly into swing when reach is exceeded instead of dragging a planted foot >= 8cm
                             BeginLegSwing(ws, i, pos, qYaw, horizVel, horizVel, yawRate, yawRate, rideH, MathF.Max(0f, -ws.PelvisOffset.Y), 0.10f, GetActiveDuty(ws), terrain, gaitWorld);
@@ -5750,7 +5772,7 @@ namespace RustToDust.Ymir
                                     {
                                         TryEmergencyLandSwingingLeg(ws, n, i, pos, pelvisShift, qTotal, terrain, gaitWorld, postGroundRefY, soleAtStart, landedThisTick, liftedInPostStep, mass, refLoadN);
                                     }
-                                    if (!snappedOnGround && isExistingPlanted && CountOtherPlantedSupport(ws, i) >= ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot))
+                                    if (!snappedOnGround && isExistingPlanted && CountOtherPlantedSupport(ws, i) >= Math.Min(ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot), 2))
                                     {
                                         BeginLegSwing(ws, i, pos, qYaw, horizVel, horizVel, yawRate, yawRate, rideH, MathF.Max(0f, -ws.PelvisOffset.Y), 0.10f, GetActiveDuty(ws), terrain, gaitWorld);
                                         liftedInPostStep[i] = true;
