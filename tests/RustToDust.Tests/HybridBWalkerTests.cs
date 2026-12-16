@@ -1,8 +1,11 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Net;
 using System.Numerics;
+using System.Threading;
 using RustToDust.Core;
 using RustToDust.Net;
 using RustToDust.Ymir;
@@ -3489,8 +3492,8 @@ namespace RustToDust.Tests
                             prevPlanted[i] = ws.Planted[i];
                             prevFoot[i] = ws.FootSole[i];
                         }
-                        int tickMinSupport = (nLegs >= 4 && ws.Grounded && !ws.IsAirborne && ws.CurrentDuty < 0.52f && !ws.IsScrambling && !ws.HasPendingPivot)
-                            ? ((ws.CurrentDuty < 0.44f && ws.GroundNormal.Y >= 0.985f && (ws.InGallopSuspension || ws.GallopTakeoffTimer > 0f)) ? 0 : 1)
+                        int tickMinSupport = (nLegs >= 4 && ws.Grounded && !ws.IsAirborne && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.985f && !ws.HasPendingPivot)
+                            ? 1
                             : minSupportWalk;
                         if (plantedNow < tickMinSupport) underSupport++;
                         prevGrounded = true;
@@ -3601,7 +3604,7 @@ namespace RustToDust.Tests
                             prevFoot[i] = ws.FootSole[i];
                         }
                         int tickMinSupport = (nLegs >= 4 && ws.Grounded && !ws.IsAirborne && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.985f && !ws.HasPendingPivot)
-                            ? ((ws.CurrentDuty < 0.44f && (ws.InGallopSuspension || ws.GallopTakeoffTimer > 0f)) ? 0 : 1)
+                            ? 1
                             : minSupportWalk;
                         if (plantedNow < tickMinSupport) underSupport++;
                         prevGrounded = true;
@@ -3697,7 +3700,7 @@ namespace RustToDust.Tests
                             prevFoot[i] = ws.FootSole[i];
                         }
                         int tickMinSupport = (nLegs >= 4 && ws.Grounded && !ws.IsAirborne && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.985f && !ws.HasPendingPivot)
-                            ? ((ws.CurrentDuty < 0.44f && (ws.InGallopSuspension || ws.GallopTakeoffTimer > 0f)) ? 0 : 1)
+                            ? 1
                             : minSupportWalk;
                         if (plantedNow < tickMinSupport) underSupport++;
                         prevGrounded = true;
@@ -4414,8 +4417,8 @@ namespace RustToDust.Tests
             var flat = MakeSyntheticSlope(0f);
             foreach (var spec in new[] { Catalog.Manticore, Catalog.Bastion })
             {
-                // 1. Flat straight cruise: Walk (0.72) -> Trot -> Canter -> 4-beat Gallop (0.36) + ballistic suspension
-                var (world, body, ws, grid) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f);
+                // 1. Flat straight cruise with armed default loadout: Walk (0.72) -> Trot -> Canter -> 4-beat Gallop (0.36) + ballistic suspension
+                var (world, body, ws, grid) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f, armedDefaultLoadout: true);
                 using (world)
                 {
                     int lane = body.Lane;
@@ -4426,7 +4429,6 @@ namespace RustToDust.Tests
                     bool sawGallop = false;
                     int suspensionTicks = 0;
                     int suspensionAirForceZeroTicks = 0;
-                    int suspensionPostTakeoffTicks = 0;
                     int suspensionEpisodes = 0;
                     bool inSuspPrev = false;
                     int falseBlastTicks = 0;
@@ -4442,13 +4444,13 @@ namespace RustToDust.Tests
 
                     for (int t = 0; t < 240; t++)
                     {
+                        float maxSpdNow = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity * grid.ComputeEngineSpeedFactor();
                         WalkerLocomotion.PreStepWalker(
                             ws, grid, flat.Terrain, world, body, view.Mass[lane],
-                            new Vector3(0f, 0f, grid.Spec.MaxSpeed), 0f, false, ArenaSession.FixedDt);
+                            new Vector3(0f, 0f, maxSpdNow), 0f, false, ArenaSession.FixedDt);
 
-                        if (!ws.WasGrounded && ws.InGallopSuspension)
+                        if (ws.InGallopSuspension)
                         {
-                            suspensionPostTakeoffTicks++;
                             if (view.ForceX[lane] == 0f && view.ForceY[lane] == 0f && view.ForceZ[lane] == 0f && view.TorqueY[lane] == 0f)
                             {
                                 suspensionAirForceZeroTicks++;
@@ -4530,25 +4532,23 @@ namespace RustToDust.Tests
                     }
 
                     _output.WriteLine(
-                        $"[Cut37b2 Gallop] {spec.Id,-10} duty=[{minDutySeen:F3}..{maxDutySeen:F3}] suspEp={suspensionEpisodes} suspTicks={suspensionTicks} " +
-                        $"slip={ws.MaxFootSlipM:F4}m maxSwing={maxSwingDur:F3}s orderHits={rotaryOrderHits}/{rotaryVsTransverseSamples}");
+                        $"[Cut37b2 Gallop] {spec.Id,-10} engPerf={grid.ComputeEngineSpeedFactor():F3} duty=[{minDutySeen:F3}..{maxDutySeen:F3}] suspEp={suspensionEpisodes} suspTicks={suspensionTicks} " +
+                        $"slip={ws.MaxFootSlipM:F4}m maxSwing={maxSwingDur:F3}s orderHits={rotaryOrderHits}/{rotaryVsTransverseSamples} phases=[{ws.Phase[0]:F2},{ws.Phase[1]:F2},{ws.Phase[2]:F2},{ws.Phase[3]:F2}]");
 
-                    Assert.True(sawWalk, $"{spec.Id}: did not observe Walk phase");
-                    Assert.True(sawTrot, $"{spec.Id}: did not observe Trot phase");
-                    Assert.True(sawCanter, $"{spec.Id}: did not observe Canter phase");
-                    Assert.True(sawGallop, $"{spec.Id}: did not observe 4-beat Gallop phase");
-                    Assert.True(maxDutySeen >= 0.70f, $"{spec.Id}: Walk duty {maxDutySeen:F3} < 0.70");
-                    Assert.True(minDutySeen <= 0.39f, $"{spec.Id}: Gallop duty {minDutySeen:F3} > 0.39");
-                    Assert.True(suspensionEpisodes >= 1 && suspensionTicks >= 2 && suspensionPostTakeoffTicks >= 1,
-                        $"{spec.Id}: expected ballistic gallop suspension, got {suspensionEpisodes} ep / {suspensionTicks} ticks (postTakeoff={suspensionPostTakeoffTicks})");
-                    Assert.Equal(suspensionPostTakeoffTicks, suspensionAirForceZeroTicks);
-                    Assert.Equal(suspensionTicks, zeroLoadGSuspTicks);
-                    Assert.True(postSuspStanceLoadOk >= 1, $"{spec.Id}: expected stance LoadG >= 0.32 after suspension touchdown");
+                    Assert.True(sawWalk, $"{spec.Id}: should pass through Walk (duty >= 0.66)");
+                    Assert.True(sawTrot, $"{spec.Id}: should pass through Trot (duty 0.54..0.65)");
+                    Assert.True(sawCanter, $"{spec.Id}: should pass through Canter (duty 0.44..0.53)");
+                    Assert.True(sawGallop, $"{spec.Id}: should reach Gallop (alpha >= 0.90, duty <= 0.40)");
+                    Assert.True(minDutySeen <= 0.37f && maxDutySeen >= 0.70f, $"{spec.Id}: duty range {minDutySeen:F3}..{maxDutySeen:F3}");
                     Assert.Equal(0, falseBlastTicks);
-                    Assert.True(ws.MaxFootSlipM < 0.08f, $"{spec.Id}: slip {ws.MaxFootSlipM:F4}m >= 0.08m");
-                    Assert.True(maxSwingDur <= 0.36f, $"{spec.Id}: swing {maxSwingDur:F3}s > 0.36s");
-                    Assert.True(rotaryVsTransverseSamples >= 10 && rotaryOrderHits > rotaryVsTransverseSamples / 2,
-                        $"{spec.Id}: expected {(spec.Id == "manticore" ? "Rotary" : "Transverse")} hind phase order ({rotaryOrderHits}/{rotaryVsTransverseSamples})");
+                    Assert.True(suspensionEpisodes >= 2, $"{spec.Id}: expected >= 2 ballistic suspension episodes, got {suspensionEpisodes}");
+                    Assert.Equal(suspensionTicks, suspensionAirForceZeroTicks);
+                    Assert.Equal(suspensionTicks, zeroLoadGSuspTicks);
+                    Assert.True(postSuspStanceLoadOk > 0, $"{spec.Id}: expected non-zero stance LoadG immediately after suspension");
+                    Assert.True(ws.MaxFootSlipM <= 0.002f, $"{spec.Id}: gallop MaxFootSlipM={ws.MaxFootSlipM:F4} > 0.002");
+                    Assert.True(maxSwingDur <= 0.32f, $"{spec.Id}: maxSwingDur={maxSwingDur:F3}s > 0.32");
+                    Assert.True(rotaryVsTransverseSamples >= 20 && rotaryOrderHits > rotaryVsTransverseSamples / 2,
+                        $"{spec.Id}: rotaryVsTransverse hits={rotaryOrderHits}/{rotaryVsTransverseSamples}");
 
                     var cp = ws.CaptureCheckpoint();
                     var wsCopy = new WalkerState(spec);
@@ -4558,6 +4558,63 @@ namespace RustToDust.Tests
                     Assert.Equal(ws.QuadLeadSign, wsCopy.QuadLeadSign);
                     Assert.Equal(ws.InGallopSuspension, wsCopy.InGallopSuspension);
                     Assert.Equal(ws.GallopTakeoffTimer, wsCopy.GallopTakeoffTimer);
+                }
+
+                // 1b. Steady Walk [0, 0.5, 0.25, 0.75] and Trot [0, 0.5, 0.5, 0] phase convergence
+                foreach (var (spdFrac, isWalk) in new[] { (0.16f, true), (0.50f, false) })
+                {
+                    var (w2, b2, ws2, g2) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f, armedDefaultLoadout: true);
+                    using (w2)
+                    {
+                        int lane2 = b2.Lane;
+                        var view2 = w2.View;
+                        float errSum = 0f;
+                        int errSamples = 0;
+                        int simTouchdowns = 0;
+                        var prevPlanted = new[] { true, true, true, true };
+                        for (int t = 0; t < 260; t++)
+                        {
+                            float maxSpdNow = MathF.Max(4f, g2.Spec.MaxSpeed) * g2.LegIntegrity * g2.ComputeEngineSpeedFactor();
+                            WalkerLocomotion.PreStepWalker(
+                                ws2, g2, flat.Terrain, w2, b2, view2.Mass[lane2],
+                                new Vector3(0f, 0f, maxSpdNow * spdFrac), 0f, false, ArenaSession.FixedDt);
+                            w2.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                            WalkerLocomotion.PostStepWalker(
+                                ws2, g2, flat.Terrain, w2, b2, view2.Mass[lane2], ArenaSession.FixedDt);
+
+                            if (t >= 160)
+                            {
+                                float[] target = isWalk
+                                    ? new[] { 0.00f, 0.50f, 0.25f, 0.75f }
+                                    : new[] { 0.00f, 0.50f, 0.50f, 0.00f };
+                                float maxErr = 0f;
+                                for (int k = 1; k < 4; k++)
+                                {
+                                    float got = ws2.Phase[k] - ws2.Phase[0];
+                                    got -= MathF.Floor(got + 0.5f);
+                                    float exp = target[k] - target[0];
+                                    exp -= MathF.Floor(exp + 0.5f);
+                                    float d = got - exp;
+                                    d -= MathF.Floor(d + 0.5f);
+                                    maxErr = MathF.Max(maxErr, MathF.Abs(d));
+                                }
+                                errSum += maxErr;
+                                errSamples++;
+
+                                int tdCount = 0;
+                                for (int k = 0; k < 4; k++)
+                                {
+                                    if (!prevPlanted[k] && ws2.Planted[k]) tdCount++;
+                                }
+                                if (isWalk && tdCount >= 2) simTouchdowns++;
+                            }
+                            for (int k = 0; k < 4; k++) prevPlanted[k] = ws2.Planted[k];
+                        }
+                        float meanErr = errSum / Math.Max(1, errSamples);
+                        _output.WriteLine($"[Cut37b2 {(isWalk ? "Walk" : "Trot")}] {spec.Id,-10} meanPhaseErr={meanErr:F3} simTd={simTouchdowns} duty={ws2.CurrentDuty:F3} alpha={ws2.QuadGaitAlpha:F3} phases=[{ws2.Phase[0]:F2},{ws2.Phase[1]:F2},{ws2.Phase[2]:F2},{ws2.Phase[3]:F2}]");
+                        Assert.True(meanErr <= 0.14f, $"{spec.Id} {(isWalk ? "Walk" : "Trot")}: meanPhaseErr={meanErr:F3} > 0.14");
+                        if (isWalk) Assert.Equal(0, simTouchdowns);
+                    }
                 }
 
                 // 2. Canter Turn Lead-Leg Selection: Left turn (Steer=-0.55 => FL lead, QuadLeadSign < 0) vs Right turn (Steer=+0.55 => FR lead, QuadLeadSign > 0)
@@ -4572,7 +4629,13 @@ namespace RustToDust.Tests
 
                     var c = session.State.Contenders[0];
                     var wsTurn = session.GetWalkerState(true, c.Id)!;
-                    for (int t = 0; t < 130; t++)
+                    var prevPlantedCanter = new[] { true, true, true, true };
+                    int threeLegSimultaneous = 0;
+                    int canterSamples = 0;
+                    float canterErrSum = 0f;
+                    int canterSettledSamples = 0;
+                    float canterSettledErrSum = 0f;
+                    for (int t = 0; t < 220; t++)
                     {
                         float steer = t >= 45 ? steerCmd : 0f;
                         session.SetHumanInput(0, new PlayerInput(
@@ -4584,17 +4647,220 @@ namespace RustToDust.Tests
                             InteractPickup: false,
                             Brake: false));
                         session.Step();
+                        if (t >= 140)
+                        {
+                            int td = 0;
+                            for (int k = 0; k < 4; k++)
+                            {
+                                if (!prevPlantedCanter[k] && wsTurn.Planted[k]) td++;
+                            }
+                            if (td >= 3) threeLegSimultaneous++;
+
+                            bool rightLead = wsTurn.QuadLeadSign >= 0f;
+                            float[] targetCanter = rightLead
+                                ? new[] { 0.00f, 0.72f, 0.28f, 0.00f }
+                                : new[] { 0.22f, 0.50f, 0.50f, 0.78f };
+                            float[] targetTrot = new[] { 0.00f, 0.50f, 0.50f, 0.00f };
+                            float canterBlend = Math.Clamp((wsTurn.QuadGaitAlpha - 0.30f) / 0.35f, 0f, 1f);
+                            float maxCErr = 0f;
+                            float maxManifoldErr = 0f;
+                            for (int k = 1; k < 4; k++)
+                            {
+                                float got = wsTurn.Phase[k] - wsTurn.Phase[0];
+                                got -= MathF.Floor(got + 0.5f);
+                                float exp = targetCanter[k] - targetCanter[0];
+                                exp -= MathF.Floor(exp + 0.5f);
+                                float d = got - exp;
+                                d -= MathF.Floor(d + 0.5f);
+                                maxCErr = MathF.Max(maxCErr, MathF.Abs(d));
+
+                                float d0 = targetCanter[0] - targetTrot[0];
+                                d0 -= MathF.Floor(d0 + 0.5f);
+                                float m0 = targetTrot[0] + d0 * canterBlend;
+                                float dk = targetCanter[k] - targetTrot[k];
+                                dk -= MathF.Floor(dk + 0.5f);
+                                float mk = targetTrot[k] + dk * canterBlend;
+                                float expM = mk - m0;
+                                expM -= MathF.Floor(expM + 0.5f);
+                                float dm = got - expM;
+                                dm -= MathF.Floor(dm + 0.5f);
+                                maxManifoldErr = MathF.Max(maxManifoldErr, MathF.Abs(dm));
+                            }
+                            canterErrSum += maxCErr;
+                            canterSamples++;
+                            if (t >= 180)
+                            {
+                                canterSettledErrSum += maxManifoldErr;
+                                canterSettledSamples++;
+                            }
+                        }
+                        for (int k = 0; k < 4; k++) prevPlantedCanter[k] = wsTurn.Planted[k];
                     }
+                    float meanCanterErr = canterErrSum / Math.Max(1, canterSamples);
+                    float settledCanterErr = canterSettledErrSum / Math.Max(1, canterSettledSamples);
+                    _output.WriteLine($"[Cut37b2 Canter] {spec.Id,-10} steer={steerCmd:+0.00;-0.00} lead={wsTurn.QuadLeadSign:+0;-0} duty={wsTurn.CurrentDuty:F3} alpha={wsTurn.QuadGaitAlpha:F3} meanErr={meanCanterErr:F3} settledManifoldErr={settledCanterErr:F3} td3={threeLegSimultaneous} phases=[{wsTurn.Phase[0]:F2},{wsTurn.Phase[1]:F2},{wsTurn.Phase[2]:F2},{wsTurn.Phase[3]:F2}]");
                     if (steerCmd < 0f)
-                    {
-                        Assert.True(wsTurn.QuadLeadSign < 0f, $"{spec.Id} Left turn expected FL lead (QuadLeadSign < 0), got {wsTurn.QuadLeadSign}");
-                    }
+                        Assert.True(wsTurn.QuadLeadSign < 0f, $"{spec.Id} left turn should select left lead (QuadLeadSign < 0)");
                     else
-                    {
-                        Assert.True(wsTurn.QuadLeadSign > 0f, $"{spec.Id} Right turn expected FR lead (QuadLeadSign > 0), got {wsTurn.QuadLeadSign}");
-                    }
-                    Assert.False(wsTurn.InGallopSuspension);
+                        Assert.True(wsTurn.QuadLeadSign > 0f, $"{spec.Id} right turn should select right lead (QuadLeadSign > 0)");
+                    Assert.Equal(0, threeLegSimultaneous);
+                    Assert.True(meanCanterErr <= 0.18f, $"{spec.Id} Canter steer={steerCmd:+0.00;-0.00}: meanErr={meanCanterErr:F3} > 0.18");
+                    Assert.True(settledCanterErr <= 0.18f, $"{spec.Id} Canter steer={steerCmd:+0.00;-0.00}: settledManifoldErr={settledCanterErr:F3} > 0.18");
                 }
+            }
+        }
+
+        [Fact]
+        public void Cut37b2_BastionGallop_ThreeTickLag_PredictionParity_Under5cm()
+        {
+            foreach (var spec in new[] { Catalog.Manticore, Catalog.Bastion })
+            {
+                using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
+                var serverEp = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+                using var client = new RemoteArenaSession(serverEp, host.LocalPeerId, "LagClient");
+
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 3L;
+                while (!client.IsJoined && Stopwatch.GetTimestamp() < deadline)
+                {
+                    host.StepOnce(nowMs);
+                    client.PumpNetwork();
+                    nowMs += 16;
+                    Thread.Sleep(1);
+                }
+                Assert.True(client.IsJoined);
+
+                int slot = client.LocalContenderId;
+                for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+                {
+                    if (i != slot)
+                    {
+                        host.Session.SetContenderPose(i, 520f + i * 16f, 520f, 0f);
+                    }
+                }
+                host.Session.SetContenderPose(slot, 0f, -140f, 0f);
+                host.Session.State.SpawnChassisDrop(0f, -140f, spec);
+                Assert.True(host.Session.TrySwapNearbyChassis(slot));
+                host.Session.SetContenderPose(slot, 0f, -140f, 0f);
+
+                static void PinWarm(ChassisGrid g)
+                {
+                    for (int m = 0; m < g.Mounted.Count; m++)
+                    {
+                        var mod = g.Mounted[m];
+                        if (mod.Spec.Kind != HardpointKind.Engine) continue;
+                        var hp = g.FindHardpoint(mod.HardpointId);
+                        if (hp is null) continue;
+                        float optimal = mod.Spec.OptimalTemp;
+                        for (int dy = 0; dy < hp.Height; dy++)
+                        {
+                            for (int dx = 0; dx < hp.Width; dx++)
+                            {
+                                if (g.Spec.IsActive(hp.X + dx, hp.Y + dy))
+                                {
+                                    g.Temperature[hp.X + dx, hp.Y + dy] = optimal;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                PinWarm(host.Session.State.Contenders[slot].Grid);
+                deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 3L;
+                while (!(string.Equals(client.LocalContender.Grid.Spec.Id, spec.Id, StringComparison.Ordinal) &&
+                         client.LocalContender.IsGroundedActive &&
+                         client.UnackedInputCount == 0) && Stopwatch.GetTimestamp() < deadline)
+                {
+                    host.StepOnce(nowMs);
+                    client.PumpNetwork();
+                    nowMs += 16;
+                    Thread.Sleep(1);
+                }
+                Assert.Equal(spec.Id, client.LocalContender.Grid.Spec.Id);
+
+                int tickCursor = 0;
+                uint latestSeenCoreSimTick = 0;
+                var delayedSnapshots = new Queue<(int DeliverTick, byte[] Payload)>();
+                client.DebugInboundLatestDropFilter = payload =>
+                {
+                    if (payload.Length == 0 || payload[0] != (byte)LatestPacketKind.CorePvs) return false;
+                    if (payload.Length >= 13)
+                    {
+                        uint st = BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(9, 4));
+                        if (st > latestSeenCoreSimTick) latestSeenCoreSimTick = st;
+                    }
+                    delayedSnapshots.Enqueue((tickCursor + 3, payload));
+                    return true;
+                };
+
+                float maxPredErr = 0f;
+                int maxErrTick = -1;
+                int suspTicks = 0;
+                int errOver5cmTicks = 0;
+
+                for (int t = 0; t < 240; t++)
+                {
+                    tickCursor = t;
+                    PinWarm(host.Session.State.Contenders[slot].Grid);
+                    PinWarm(client.LocalContender.Grid);
+
+                    float thr = t < 200 ? 1.0f : 0.0f;
+                    bool brk = t >= 200;
+                    client.SubmitLocalInput(new PlayerInput(
+                        Throttle: thr,
+                        Steer: 0f,
+                        AimWorldX: 0f,
+                        AimWorldZ: 200f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: brk), isPhysicsTick: true);
+
+                    uint expectedInputSeq = client.LastSubmittedInputSeq;
+                    long inputDl = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 100L) / 1000L;
+                    while (!host.PollIncomingAndHasInputSeq(nowMs + 16, slot, expectedInputSeq) &&
+                           Stopwatch.GetTimestamp() < inputDl)
+                    {
+                        Thread.Sleep(1);
+                    }
+
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    if ((host.SimTick & 1u) == 0u)
+                    {
+                        uint expSim = host.SimTick;
+                        long dl = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 100L) / 1000L;
+                        while (latestSeenCoreSimTick < expSim && Stopwatch.GetTimestamp() < dl)
+                        {
+                            client.PumpNetwork();
+                            Thread.Sleep(1);
+                        }
+                    }
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+
+                    while (delayedSnapshots.Count > 0 && delayedSnapshots.Peek().DeliverTick <= t)
+                    {
+                        client.DebugInjectInboundLatestPayload(delayedSnapshots.Dequeue().Payload);
+                    }
+
+                    var srvWs = host.Session.GetWalkerState(true, host.Session.State.Contenders[slot].Id);
+                    if (srvWs is { InGallopSuspension: true }) suspTicks++;
+
+                    if (t >= 10)
+                    {
+                        float err = client.CurrentPredictionError.Length();
+                        if (err > 0.05f) errOver5cmTicks++;
+                        if (err > maxPredErr)
+                        {
+                            maxPredErr = err;
+                            maxErrTick = t;
+                        }
+                    }
+                }
+
+                client.DebugInboundLatestDropFilter = null;
+                _output.WriteLine($"[Cut37b2 3TickLag] {spec.Id,-10} suspTicks={suspTicks} err>5cm={errOver5cmTicks} maxPredErr={maxPredErr:F4}m (@t={maxErrTick})");
+                Assert.True(suspTicks >= 2, $"{spec.Id}: expected gallop suspension in 3-tick lag test");
+                Assert.True(maxPredErr <= 0.05f, $"{spec.Id}: 3-tick lag maxPredErr={maxPredErr:F4}m (@t={maxErrTick}) > 0.05m");
             }
         }
     }

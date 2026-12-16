@@ -1173,8 +1173,8 @@ namespace RustToDust.Ymir
             float ankleHSw = legSw.AnkleH * ws.GeomScale;
             float maxRSw = legSw.MaxLegReach * ws.GeomScale * 0.992f;
             float maxEmgSw = MathF.Abs(soleAtStart[bestSw].Y - terrain.SampleHeight(soleAtStart[bestSw].X, soleAtStart[bestSw].Z)) > 0.35f
-                ? 2.10f
-                : 1.65f;
+                ? 1.62f
+                : 1.53f;
             float lx = ws.SwingStartSole[bestSw].X + (ws.SwingTargetSole[bestSw].X - ws.SwingStartSole[bestSw].X) * sSw;
             float lz = ws.SwingStartSole[bestSw].Z + (ws.SwingTargetSole[bestSw].Z - ws.SwingStartSole[bestSw].Z) * sSw;
             var swHit = SampleWalkableCandidate(terrain, gaitWorld, lx, lz, pos.Y + 0.75f, postGroundRefY, 0.14f);
@@ -1366,7 +1366,8 @@ namespace RustToDust.Ymir
             Vector2 comXZ,
             Vector2 velXZ,
             float rideH,
-            bool grounded)
+            bool grounded,
+            bool allowGallopTakeoff = false)
         {
             if (!grounded || ws.IsScrambleClimbing)
             {
@@ -1417,7 +1418,7 @@ namespace RustToDust.Ymir
                 }
             }
             bool highSpeedGait = ws.CurrentDuty < 0.52f && ws.GroundNormal.Y >= 0.985f && !ws.IsScrambling && !ws.HasPendingPivot;
-            if (highSpeedGait && ws.CurrentDuty < 0.44f && ws.GallopTakeoffTimer > 0f && otherPlanted == 0)
+            if (allowGallopTakeoff && highSpeedGait && ws.CurrentDuty < 0.44f && ws.GallopTakeoffTimer > 0f && otherPlanted == 0)
             {
                 return true;
             }
@@ -1450,7 +1451,7 @@ namespace RustToDust.Ymir
             int b = plantedIdx[1];
             bool isDiagonal = (a == 0 && b == 3) || (a == 3 && b == 0) ||
                               (a == 1 && b == 2) || (a == 2 && b == 1);
-            if (!highSpeedGait && !isDiagonal)
+            if (!highSpeedGait && ws.QuadGaitAlpha >= 0.25f && !isDiagonal)
             {
                 return false;
             }
@@ -1581,9 +1582,28 @@ namespace RustToDust.Ymir
             GuardSwingTargetSides(ws, legIdx, comPos, qYaw, predCom, qPred, ref tx, ref tz);
 
             // Arachnid quadrupeds (e.g. Manticore) must maintain outward radial leg clearance from their own hip
+            // (including lateral clearance past the mid-stance hip track during curved turns so inside legs never pass under the hip).
             if (ws.Geom.IsArachnidUp)
             {
                 Vector3 predHipXZ = predCom + Vector3.Transform(leg.HipInCom * ws.GeomScale, qPred);
+                if (effSpd > 2.0f && (MathF.Abs(yawRate) > 0.12f || MathF.Abs(targetYawVel) > 0.12f) && MathF.Abs(leg.RestFootXZ.X) > 0.10f)
+                {
+                    float effYawAvg = 0.65f * yawRate + 0.35f * targetYawVel;
+                    float midDt = MathF.Min(0.18f, 0.45f * nextStanceDur);
+                    Quaternion qMidStance = Quaternion.Normalize(qPred * Quaternion.CreateFromAxisAngle(Vector3.UnitY, effYawAvg * midDt));
+                    Vector3 arcVel = Vector3.Transform(effVel, Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.5f * effYawAvg * (effSwingDur + midDt)));
+                    Vector3 midHipXZ = predCom + arcVel * midDt + Vector3.Transform(leg.HipInCom * ws.GeomScale, qMidStance);
+                    Vector3 relMidHip = Vector3.Transform(new Vector3(tx - midHipXZ.X, 0f, tz - midHipXZ.Z), Quaternion.Conjugate(qMidStance));
+                    float sideS = leg.RestFootXZ.X >= 0f ? 1f : -1f;
+                    float minTurnLatFromHip = 0.85f * ws.GeomScale;
+                    if (relMidHip.X * sideS < minTurnLatFromHip)
+                    {
+                        relMidHip.X = sideS * minTurnLatFromHip;
+                        Vector3 shifted = midHipXZ + Vector3.Transform(relMidHip, qMidStance);
+                        tx = shifted.X;
+                        tz = shifted.Z;
+                    }
+                }
                 float minArachnidRad = 0.86f * ws.GeomScale;
                 float rx = tx - predHipXZ.X;
                 float rz = tz - predHipXZ.Z;
@@ -1833,7 +1853,7 @@ namespace RustToDust.Ymir
                 float predYawDelta = 2f * MathF.Atan2(qDelta.Y, qDelta.W);
                 Vector3 fwdCurr = Vector3.Transform(Vector3.UnitZ, qYaw);
                 float comFwdStep = Vector3.Dot(predCom - comPos, fwdCurr);
-                if (MathF.Abs(predYawDelta) > 0.20f || comFwdStep < -0.05f)
+                if (ws.IsScrambling || comFwdStep < 0.50f || MathF.Abs(predYawDelta) > 0.32f)
                 {
                     bool isFront = leg.RestFootXZ.Y >= 0f;
                     int partnerIdx = legIdx ^ 2;
@@ -2257,7 +2277,7 @@ namespace RustToDust.Ymir
                     if (sequentialGallopLand && ws.IsSwinging[i])
                     {
                         float uSw = ws.SwingElapsed[i] / MathF.Max(0.050f, ws.SwingDuration[i]);
-                        if (uSw >= 0.80f && landDists[i] <= 0.75f)
+                        if (uSw >= 0.90f && landDists[i] <= 0.75f)
                         {
                             willPlant[i] = true;
                             plantedOnLand++;
@@ -2522,6 +2542,55 @@ namespace RustToDust.Ymir
             float speedFrac = Math.Clamp(curHSpeed / MathF.Max(1f, spec.MaxSpeed * 0.55f), 0f, 1f);
             float crouchM = 0.18f * rideH * speedFrac;
 
+            bool activelyMoving = desHSpeed > 0.25f || curHSpeed > 0.35f;
+            float nearSlopeRise = nearAheadHit.Hit
+                ? nearAheadDist * MathF.Sqrt(MathF.Max(0f, 1f - nearAheadHit.Normal.Y * nearAheadHit.Normal.Y)) / MathF.Max(0.30f, nearAheadHit.Normal.Y)
+                : 0f;
+            float nearStepRise = nearAheadHit.Hit ? (nearAheadHit.SurfaceY - groundY) - nearSlopeRise : 0f;
+            bool tallWallAhead = !ws.IsScrambling && nearAheadHit.Hit && nearAheadHit.FromStaticBoxOrMesh &&
+                                 nearStepRise > WalkerState.MaxStepUpM + 0.15f;
+            bool curbAhead = false;
+            float curbSurfaceY = float.NegativeInfinity;
+            float maxPreLiftRise = ws.IsScrambling ? MathF.Min(1.15f, maxLedgeReach * 0.65f) : WalkerState.MaxStepUpM + 0.05f;
+            bool allowScrambleTerrainPreLift = ws.IsScrambling && steepSlopePresent;
+            if (activelyMoving && !tallWallAhead)
+            {
+                if (aheadHit.Hit && (aheadHit.FromStaticBoxOrMesh || allowScrambleTerrainPreLift) && aheadHit.Normal.Y >= minGroundNy)
+                {
+                    float aheadRise = aheadHit.SurfaceY - groundY;
+                    float minPreRise = aheadHit.FromStaticBoxOrMesh ? 0.04f : 0.22f;
+                    if (aheadRise > minPreRise && aheadRise <= maxPreLiftRise)
+                    {
+                        curbSurfaceY = MathF.Max(curbSurfaceY, aheadHit.SurfaceY);
+                        curbAhead = true;
+                    }
+                }
+                if (midAheadHit.Hit && (midAheadHit.FromStaticBoxOrMesh || allowScrambleTerrainPreLift) && midAheadHit.Normal.Y >= minGroundNy)
+                {
+                    float midRise = midAheadHit.SurfaceY - groundY;
+                    float minPreRise = midAheadHit.FromStaticBoxOrMesh ? 0.04f : 0.22f;
+                    if (midRise > minPreRise && midRise <= maxPreLiftRise)
+                    {
+                        curbSurfaceY = MathF.Max(curbSurfaceY, midAheadHit.SurfaceY);
+                        curbAhead = true;
+                    }
+                }
+                if (nearAheadHit.Hit && (nearAheadHit.FromStaticBoxOrMesh || allowScrambleTerrainPreLift) && nearAheadHit.Normal.Y >= minGroundNy)
+                {
+                    float nearRise = nearAheadHit.SurfaceY - groundY;
+                    float minPreRise = nearAheadHit.FromStaticBoxOrMesh ? 0.04f : 0.22f;
+                    if (nearRise > minPreRise && nearRise <= maxPreLiftRise)
+                    {
+                        curbSurfaceY = MathF.Max(curbSurfaceY, nearAheadHit.SurfaceY);
+                        curbAhead = true;
+                    }
+                }
+            }
+            bool slopeBelow985Ahead =
+                (aheadHit.Hit && aheadHit.Normal.Y >= minGroundNy && aheadHit.Normal.Y < 0.985f) ||
+                (midAheadHit.Hit && midAheadHit.Normal.Y >= minGroundNy && midAheadHit.Normal.Y < 0.985f) ||
+                (nearAheadHit.Hit && nearAheadHit.Normal.Y >= minGroundNy && nearAheadHit.Normal.Y < 0.985f);
+
             // 6. Starke LMP Per-Limb Phase Coupling (Delta_ij) + Continuous Quad Gait Manifold + Hard Support Invariant + Pivot Commitment
             bool isQuad = n >= 4;
             if (isQuad)
@@ -2550,17 +2619,19 @@ namespace RustToDust.Ymir
 
                 bool steepTerrainDropAhead = (aheadHit.Hit && !aheadHit.FromStaticBoxOrMesh && aheadHit.Normal.Y < 0.94f) ||
                                              (midAheadHit.Hit && !midAheadHit.FromStaticBoxOrMesh && midAheadHit.Normal.Y < 0.94f);
-                bool allowGallopBand = groundN.Y >= 0.985f && !steepTerrainDropAhead && !ws.IsScrambling && !reversing && !brakeCmd &&
+                bool allowGallopBand = groundN.Y >= 0.985f && !steepTerrainDropAhead && !curbAhead && !slopeBelow985Ahead &&
+                                       !ws.IsScrambling && !reversing && !brakeCmd &&
                                        MathF.Abs(yawRate) <= 0.85f && MathF.Abs(targetYawVel) <= 0.85f &&
                                        (curHSpeed >= maxSpd * 0.94f || (ws.QuadGaitAlpha > 0.70f && curHSpeed >= maxSpd * 0.90f));
                 float alphaCap = (groundN.Y < 0.94f || ws.IsScrambling || reversing)
                     ? 0.25f
-                    : ((groundN.Y < 0.985f || steepTerrainDropAhead)
+                    : ((groundN.Y < 0.985f || steepTerrainDropAhead || curbAhead || slopeBelow985Ahead)
                         ? 0.50f
                         : (allowGallopBand ? 1.00f : 0.65f));
                 float targetAlpha = MathF.Min(rawAlpha, alphaCap);
                 float nextAlpha = Math.Clamp(ws.QuadGaitAlpha + Math.Clamp(targetAlpha - ws.QuadGaitAlpha, -4.5f * dt, 2.5f * dt), 0f, 1f);
-                if (ws.Grounded && ws.QuadGaitAlpha >= 0.55f && nextAlpha < 0.55f && groundN.Y >= 0.94f && !ws.IsScrambling && !reversing)
+                if (ws.Grounded && ws.QuadGaitAlpha >= 0.55f && nextAlpha < 0.55f &&
+                    groundN.Y >= 0.985f && !ws.IsScrambling && !reversing)
                 {
                     int curPlantedAlpha = 0;
                     for (int k = 0; k < n; k++)
@@ -2608,7 +2679,12 @@ namespace RustToDust.Ymir
             float targetStepLen = MathF.Max(0.85f * ws.GeomScale, meanHalfChord * 1.82f);
             // Frequency scaled so stride stays bold at walk speeds (stepDur >= 0.21s) and scales up cleanly to ~2.02 Hz in Gallop (swingDur <= 0.34s)
             float rawFreq = effMotionSpeed / MathF.Max(0.8f, targetStepLen * (n == 2 ? 1.32f : 1.68f));
-            float minActiveFreq = n == 2 ? 0.78f : 0.68f;
+            if (isQuad && curHSpeed > 0.4f && duty > 0.45f)
+            {
+                float stanceDistFreq = (curHSpeed * duty) / MathF.Max(0.8f, meanHalfChord * 1.20f);
+                rawFreq = MathF.Max(rawFreq, stanceDistFreq);
+            }
+            float minActiveFreq = n == 2 ? 0.78f : (ws.QuadGaitAlpha < 0.30f ? 1.28f : 0.72f);
             if (isQuad && ws.QuadGaitAlpha > 0.50f)
             {
                 float canterGallopBlend = Math.Clamp((ws.QuadGaitAlpha - 0.50f) / 0.15f, 0f, 1f);
@@ -2617,8 +2693,8 @@ namespace RustToDust.Ymir
             }
             float sprintFreqBlend = MathF.Max(
                 Math.Clamp((curHSpeed - 16.5f) / 9.5f, 0f, 1f),
-                isQuad ? Math.Clamp((ws.QuadGaitAlpha - 0.45f) / 0.45f, 0f, 1f) : 0f);
-            float walkMaxFreq = n == 2 ? 1.82f : 1.58f;
+                isQuad ? Math.Clamp((ws.QuadGaitAlpha - 0.35f) / 0.45f, 0f, 1f) : 0f);
+            float walkMaxFreq = 1.82f;
             float physicalSprintFreq = spec.MaxSpeed / MathF.Max(1.0f, targetStepLen * (n == 2 ? 1.05f : 1.55f));
             float gallopFreqTarget = MathF.Max(physicalSprintFreq, 1.88f + 0.14f * Math.Clamp((ws.QuadGaitAlpha - 0.65f) / 0.35f, 0f, 1f));
             float gallopBlend = isQuad ? Math.Clamp((ws.QuadGaitAlpha - 0.50f) / 0.50f, 0f, 1f) : 0f;
@@ -2626,6 +2702,13 @@ namespace RustToDust.Ymir
                 ? Math.Clamp(physicalSprintFreq + (gallopFreqTarget - physicalSprintFreq) * gallopBlend, 1.45f, 2.02f)
                 : Math.Clamp(physicalSprintFreq, 2.25f, 3.05f);
             float maxActiveFreq = walkMaxFreq + (sprintMaxFreq - walkMaxFreq) * sprintFreqBlend;
+            if (isQuad && ws.QuadGaitAlpha <= 0.65f && curHSpeed > 0.4f && duty > 0.44f && groundN.Y >= 0.985f && !ws.IsScrambling &&
+                (meanHalfChord < 2.2f * ws.GeomScale || (ws.CurrentDuty < 0.55f && MathF.Abs(yawRate) > 0.20f)))
+            {
+                float shortChordFreq = (effMotionSpeed * duty) / MathF.Max(0.8f, meanHalfChord * 1.15f);
+                rawFreq = MathF.Max(rawFreq, shortChordFreq);
+                maxActiveFreq = MathF.Max(maxActiveFreq, MathF.Min(meanHalfChord < 2.2f * ws.GeomScale ? 2.75f : 2.35f, shortChordFreq));
+            }
             float baseFreq = effMotionSpeed > 0.20f ? Math.Clamp(rawFreq, minActiveFreq, maxActiveFreq) : 0f;
 
             // Linear reversal pivot commitment: anchor the loaded stance leg until the swinging leg lands
@@ -2664,13 +2747,15 @@ namespace RustToDust.Ymir
             }
 
             float steepBlend = Math.Clamp((0.97f - groundN.Y) / 0.14f, 0f, 1f);
-            float couplingK = (isQuad && ws.QuadGaitAlpha > 0.65f) ? 16.0f : 4.5f;
+            float couplingK = isQuad
+                ? MathF.Max(5.2f, baseFreq * (ws.QuadGaitAlpha > 0.65f ? 11.0f : 6.4f))
+                : 4.5f;
             Span<float> nextPhase = stackalloc float[4];
             for (int i = 0; i < n; i++)
             {
-                // LMP amplitude a_i: collapses toward 0 on idle
+                // LMP amplitude a_i: collapses toward 0 on idle, full amplitude from slow walk through sprint
                 float targetAmp = effMotionSpeed > 0.18f
-                    ? Math.Clamp(effMotionSpeed / MathF.Max(1.5f, spec.MaxSpeed * 0.25f), 0.25f, 1.0f)
+                    ? Math.Clamp(effMotionSpeed / MathF.Max(1.2f, spec.MaxSpeed * 0.12f), 0.35f, 1.0f)
                     : 0f;
                 float ampRate = targetAmp > ws.PhaseAmplitude[i] ? 10f : 6f;
                 ws.PhaseAmplitude[i] = ws.PhaseAmplitude[i] + (targetAmp - ws.PhaseAmplitude[i]) * MathF.Min(1f, ampRate * dt);
@@ -2697,7 +2782,18 @@ namespace RustToDust.Ymir
                             ? MathF.CopySign(1f, err)
                             : MathF.Sin(MathF.Tau * err);
                     }
-                    float dPhi = (baseFreq * ws.PhaseAmplitude[i] + (couplingK / MathF.Max(1, n - 1)) * couplingTerm / MathF.Tau) * dt;
+                    float kDeltaRate = (couplingK / MathF.Max(1, n - 1)) * couplingTerm / MathF.Tau;
+                    if (isQuad && ws.QuadGaitAlpha <= 0.65f && baseFreq > 0.1f && ws.PhaseAmplitude[i] > 0.12f)
+                    {
+                        float maxModRate = 0.52f * baseFreq * ws.PhaseAmplitude[i];
+                        kDeltaRate = Math.Clamp(kDeltaRate, -maxModRate, maxModRate);
+                    }
+                    float dPhi = (baseFreq * ws.PhaseAmplitude[i] + kDeltaRate) * dt;
+                    if (isQuad && baseFreq > 0.1f && ws.PhaseAmplitude[i] > 0.12f)
+                    {
+                        float minStep = 0.08f * baseFreq * ws.PhaseAmplitude[i] * dt;
+                        if (dPhi < minStep) dPhi = minStep;
+                    }
                     float candPhi = MathF.Max(0f, ws.Phase[i] + dPhi);
                     // Never advance a stance leg past duty unless it is allowed to begin swing
                     if (candPhi >= duty)
@@ -2730,9 +2826,15 @@ namespace RustToDust.Ymir
 
             // Count currently planted legs so we can stagger feet immediately when accelerating from idle double-support
             int curPlantedAll = 0;
+            bool walkOtherEarlySwing = false;
             for (int i = 0; i < n; i++)
             {
                 if (ws.Planted[i] && !ws.IsSwinging[i]) curPlantedAll++;
+                if (isQuad && ws.QuadGaitAlpha < 0.30f && !ws.IsScrambling && !reversing &&
+                    ws.IsSwinging[i] && (ws.SwingElapsed[i] / MathF.Max(0.05f, ws.SwingDuration[i])) < 0.72f)
+                {
+                    walkOtherEarlySwing = true;
+                }
             }
             bool allFeetPlanted = curPlantedAll == n;
 
@@ -2763,18 +2865,25 @@ namespace RustToDust.Ymir
                 }
             }
 
+            bool wasGallopTakeoffArmed = ws.GallopTakeoffTimer > 0f;
             ws.GallopTakeoffTimer = MathF.Max(0f, ws.GallopTakeoffTimer - dt);
             bool gallopCruiseEligible = n == 4 && ws.WasGrounded && ws.CurrentDuty < 0.44f &&
                                         curHSpeed >= maxSpd * 0.94f && groundN.Y >= 0.985f &&
+                                        !curbAhead && !slopeBelow985Ahead &&
                                         !ws.IsScrambling && !reversing && !brakeCmd &&
                                         MathF.Abs(yawRate) <= 0.85f && MathF.Abs(targetYawVel) <= 0.85f;
-            if (gallopCruiseEligible && curPlantedAll == 1)
+            if (!gallopCruiseEligible)
+            {
+                ws.GallopTakeoffTimer = 0f;
+                wasGallopTakeoffArmed = false;
+            }
+            else if (curPlantedAll == 1)
             {
                 for (int k = 0; k < n; k++)
                 {
-                    if (ws.Planted[k] && !ws.IsSwinging[k] && ws.Phase[k] >= duty - 0.08f)
+                    if (ws.Planted[k] && !ws.IsSwinging[k] && ws.Phase[k] >= duty - 0.045f)
                     {
-                        ws.GallopTakeoffTimer = 0.08f;
+                        ws.GallopTakeoffTimer = 0.06f;
                         break;
                     }
                 }
@@ -2815,25 +2924,33 @@ namespace RustToDust.Ymir
                 float reachFrac = MathF.Max(distNow, distNext) / maxLegR;
 
                 bool isFlatStraightPre = groundN.Y > 0.99f && MathF.Abs(yawRate) < 0.08f;
+                bool isFlatQuadWalkOrTrot = n == 4 && groundN.Y >= 0.985f && ws.CurrentDuty >= 0.52f && MathF.Abs(yawRate) <= 0.85f && !ws.IsScrambling;
+                bool isFlatQuadCanterTurn = n == 4 && groundN.Y >= 0.985f && ws.CurrentDuty < 0.52f && MathF.Abs(yawRate) <= 0.95f && !ws.IsScrambling;
                 float driftFrac = isFlatStraightPre
                     ? (curHSpeed <= 16.5f ? 0.96f : (n >= 4 ? 0.88f : 0.86f))
                     : (curHSpeed <= 16.5f ? 0.94f : 0.85f);
-                float reachTrig = isFlatStraightPre
-                    ? (curHSpeed <= 16.5f ? 0.935f : (n >= 4 ? 0.89f : 0.89f))
-                    : (curHSpeed <= 16.5f ? 0.920f : 0.880f);
-                float driftTrig = MathF.Max(0.45f * ws.GeomScale, ComputeUsableHalfChord(ws, i, rideH, crouchM) * driftFrac);
+                float reachTrig = isFlatQuadWalkOrTrot
+                    ? 0.962f
+                    : (isFlatStraightPre
+                        ? (curHSpeed <= 16.5f ? 0.935f : (n >= 4 ? 0.89f : 0.89f))
+                        : (isFlatQuadCanterTurn ? 0.920f : (curHSpeed <= 16.5f ? 0.920f : 0.880f)));
+                float driftTrig = (n == 4 && groundN.Y >= 0.985f && !ws.IsScrambling)
+                    ? float.PositiveInfinity
+                    : MathF.Max(0.45f * ws.GeomScale, ComputeUsableHalfChord(ws, i, rideH, crouchM) * driftFrac);
                 bool arachnidTurnOrRev = ws.Geom.IsArachnidUp &&
                                          (MathF.Abs(yawRate) > 0.12f ||
                                           Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f ||
                                           Vector3.Dot(desHoriz, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f);
-                float arachMinPre = arachnidTurnOrRev ? 0.85f : 0.54f;
+                float arachMinPre = isFlatQuadCanterTurn ? 0.22f : ((arachnidTurnOrRev && !isFlatQuadCanterTurn) ? 0.85f : 0.54f);
                 float arachHorizNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipWorld.X, hipWorld.Z));
-                float arachWalkScale = (!ws.IsScrambling && ws.CurrentDuty >= 0.60f && groundN.Y >= 0.985f) ? 2.02f : 1.56f;
+                float arachWalkScale = (!ws.IsScrambling && ws.CurrentDuty >= 0.60f && groundN.Y >= 0.985f)
+                    ? 2.02f
+                    : (isFlatQuadCanterTurn ? 1.15f : 1.56f);
                 bool arachnidTucked = ws.Geom.IsArachnidUp &&
                                       (arachHorizNow < arachMinPre * ws.GeomScale ||
-                                       Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNext.X, hipNext.Z)) < (arachMinPre - 0.05f) * ws.GeomScale ||
+                                       (!isFlatQuadCanterTurn && Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNext.X, hipNext.Z)) < (arachMinPre - 0.05f) * ws.GeomScale) ||
                                        (!ws.IsScrambling && (distNow < leg.MinLegReach * arachWalkScale * ws.GeomScale ||
-                                        distNext < leg.MinLegReach * (arachWalkScale - 0.06f) * ws.GeomScale)));
+                                        (!isFlatQuadCanterTurn && distNext < leg.MinLegReach * (arachWalkScale - 0.06f) * ws.GeomScale))));
                 Vector3 footRelCurr = Vector3.Transform(new Vector3(ws.FootSole[i].X - pos.X, 0f, ws.FootSole[i].Z - pos.Z), qYawInv);
                 Vector3 footRelNextMid = Vector3.Transform(new Vector3(ws.FootSole[i].X - posNextMid.X, 0f, ws.FootSole[i].Z - posNextMid.Z), qNextMidInv);
                 bool latCrossed = false;
@@ -2848,6 +2965,7 @@ namespace RustToDust.Ymir
                     float latSoonNextThresh = ws.IsScrambling ? 0.38f * ws.GeomScale : 0.22f * ws.GeomScale;
                     latCrossed = latOwnCurr < latCrossThresh;
                     latCrossingSoon = (MathF.Abs(yawRate) > 0.12f || MathF.Abs(targetYawVel) > 0.12f) &&
+                                      (!isFlatQuadCanterTurn || ws.Phase[i] >= 0.25f) &&
                                       (latOwnCurr < latSoonCurrThresh || footRelNextMid.X * sideSign < latSoonNextThresh);
                 }
                 bool sagCrossing = false;
@@ -2861,13 +2979,26 @@ namespace RustToDust.Ymir
                         : footRelCurr.Z > partnerZ - 0.30f * ws.GeomScale;
                 }
 
-                bool phaseReady = ws.PhaseAmplitude[i] > 0.12f && ws.Phase[i] >= duty - 0.015f;
-                float minReachForEarlyLift = isFlatStraightPre ? 0.94f : 0.90f;
-                float hardReachFrac = isFlatStraightPre ? 0.965f : 0.945f;
-                bool minStanceElapsed = n == 2 || ws.Phase[i] >= 0.30f || (stretching && reachFrac >= minReachForEarlyLift) || arachnidTucked || latCrossed || latCrossingSoon || sagCrossing;
-                bool reachUrgent = minStanceElapsed && ((stretching && (reachFrac >= reachTrig || footDrift >= driftTrig)) || distNow >= maxLegR * hardReachFrac || arachnidTucked || latCrossed || latCrossingSoon || sagCrossing);
-                bool earlyStartStep = allFeetPlanted && effMotionSpeed > 0.50f && footDrift >= 0.14f * ws.GeomScale &&
-                                      (n == 2 ? (ws.Phase[i] >= ws.Phase[i ^ 1]) : (i == 0 || i == 3));
+                float distNowFrac = distNow / maxLegR;
+                bool phaseReady = !walkOtherEarlySwing && ws.PhaseAmplitude[i] > 0.12f && ws.Phase[i] >= duty - 0.015f;
+                float minReachForEarlyLift = isFlatQuadWalkOrTrot ? 0.962f : (isFlatStraightPre ? 0.94f : (isFlatQuadCanterTurn ? 0.925f : 0.90f));
+                float hardReachFrac = isFlatStraightPre ? 0.965f : (isFlatQuadWalkOrTrot ? 0.972f : 0.945f);
+                bool minStanceElapsed = n == 2 || ws.Phase[i] >= (ws.CurrentDuty < 0.44f ? 0.26f : 0.30f) || (stretching && distNowFrac >= minReachForEarlyLift) || arachnidTucked || latCrossed || latCrossingSoon || sagCrossing;
+                bool reachUrgent = minStanceElapsed && ((stretching && ((ws.CurrentDuty < 0.44f ? distNowFrac >= 0.925f : reachFrac >= reachTrig) || footDrift >= driftTrig)) || distNow >= maxLegR * hardReachFrac || arachnidTucked || latCrossed || latCrossingSoon || sagCrossing);
+                bool quadPhasesSynchronized = isQuad;
+                if (isQuad)
+                {
+                    for (int k = 1; k < n; k++)
+                    {
+                        if (MathF.Abs(ShortestPhaseDiff(ws.Phase[k], ws.Phase[0])) >= 0.08f)
+                        {
+                            quadPhasesSynchronized = false;
+                            break;
+                        }
+                    }
+                }
+                bool earlyStartStep = !walkOtherEarlySwing && allFeetPlanted && effMotionSpeed > 0.50f && footDrift >= 0.14f * ws.GeomScale &&
+                                      (n == 2 ? (ws.Phase[i] >= ws.Phase[i ^ 1]) : (quadPhasesSynchronized && (ws.QuadGaitAlpha < 0.25f ? i == 1 : (i == 0 || i == 3))));
                 bool idleRecenter = effMotionSpeed <= 0.18f && footDrift > 0.55f * ws.GeomScale;
 
                 // Never lift leg i if another planted leg j is closer to over-extending or crossing midline (prevents trapping j)
@@ -2903,7 +3034,7 @@ namespace RustToDust.Ymir
                             break;
                         }
                     }
-                    if (ws.Geom.IsArachnidUp && arachnidTurnOrRev)
+                    if (ws.Geom.IsArachnidUp && arachnidTurnOrRev && !isFlatQuadCanterTurn)
                     {
                         float arachHorizJ = Vector2.Distance(new Vector2(ws.FootSole[j].X, ws.FootSole[j].Z), new Vector2(hipJ.X, hipJ.Z));
                         if (arachHorizJ < 0.72f * ws.GeomScale && arachHorizJ < arachHorizNow - 0.04f * ws.GeomScale)
@@ -2916,11 +3047,22 @@ namespace RustToDust.Ymir
                 if (trapsUrgentOther) continue;
 
                 if ((phaseReady || reachUrgent || earlyStartStep || idleRecenter) &&
-                    CanBeginSwing(ws, i, pos, qYaw, comXZ, velXZ, rideH, ws.Grounded))
+                    CanBeginSwing(ws, i, pos, qYaw, comXZ, velXZ, rideH, ws.Grounded, allowGallopTakeoff: gallopCruiseEligible && wasGallopTakeoffArmed))
                 {
+                    float manifoldLead = 0f;
+                    if (isQuad && phaseReady && !reachUrgent)
+                    {
+                        for (int j = 0; j < n; j++)
+                        {
+                            if (j == i) continue;
+                            float deltaIJ = GetTargetPhaseOffset(ws, i, j, steepBlend);
+                            manifoldLead += ShortestPhaseDiff(ws.Phase[i], ws.Phase[j] + deltaIJ);
+                        }
+                        manifoldLead /= MathF.Max(1, n - 1);
+                    }
                     float remUrg = remStanceSec[i] < 0.12f ? (0.12f - remStanceSec[i]) * 18.0f : 0f;
                     float midlineUrg = (latCrossed || sagCrossing) ? 3.2f : (latCrossingSoon ? 1.8f : 0f);
-                    float urgency = (reachUrgent ? 2.0f + reachFrac : 0f) + (arachnidTucked ? 1.5f : 0f) + midlineUrg + remUrg + (phaseReady ? 1.0f : 0f) + (earlyStartStep ? 0.5f : 0f) + footDrift;
+                    float urgency = (reachUrgent ? 2.0f + reachFrac : 0f) + (arachnidTucked ? 1.5f : 0f) + midlineUrg + remUrg + (phaseReady ? 1.0f + 0.5f * manifoldLead : 0f) + (earlyStartStep ? 0.5f : 0f) + footDrift;
                     if (urgency > bestUrgency)
                     {
                         bestUrgency = urgency;
@@ -2952,8 +3094,9 @@ namespace RustToDust.Ymir
                     float physFastBound = curHSpeed > 18f
                         ? Math.Clamp((meanHalfChord * 1.15f) / curHSpeed, 0.062f, flatStraightAny && n >= 4 ? 0.165f : 0.10f)
                         : (flatStraightAny && n >= 4 ? 0.165f : 0.10f);
+                    float walkCycleSwing = isQuad && ws.CurrentDuty >= 0.52f && baseFreq > 0.1f ? (1f - duty) / baseFreq : 0.23f;
                     float minSwingBound = flatStraightWalk
-                        ? Math.Clamp((meanHalfChord * 1.62f) / MathF.Max(6.0f, curHSpeed), 0.14f, 0.23f)
+                        ? (isQuad ? Math.Clamp(walkCycleSwing * 0.92f, 0.22f, 0.335f) : Math.Clamp((meanHalfChord * 1.62f) / MathF.Max(6.0f, curHSpeed), 0.14f, 0.23f))
                         : physFastBound;
                     if (isQuad && ws.CurrentDuty < 0.52f && groundN.Y >= 0.985f && !ws.IsScrambling && !reversing &&
                         MathF.Abs(yawRate) <= 0.85f && MathF.Abs(targetYawVel) <= 0.85f)
@@ -2975,11 +3118,11 @@ namespace RustToDust.Ymir
                     : desHoriz;
                 BeginLegSwing(ws, bestCandidate, pos, qYaw, horizVel, swingDesHoriz, yawRate, targetYawVel, rideH, crouchM, actualSwingDur, duty, terrain, queryWorld);
                 ws.LiftedInPreStep[bestCandidate] = true;
-                if (gallopCruiseEligible && curPlantedAll == 1 && ws.GallopTakeoffTimer > 0f)
+                if (gallopCruiseEligible && curPlantedAll == 1 && wasGallopTakeoffArmed)
                 {
                     enteringGallopSuspension = true;
                 }
-                bool allowQuadDiagTrot = n == 4 && duty >= 0.50f && steepBlend < 0.35f &&
+                bool allowQuadDiagTrot = n == 4 && ws.QuadGaitAlpha >= 0.20f && duty >= 0.50f && duty <= 0.65f && steepBlend < 0.35f &&
                                          (curHSpeed > 13.5f || (steepBlend < 0.12f && MathF.Abs(yawRate) < 0.15f && MathF.Abs(targetYawVel) < 0.15f));
                 if (allowQuadDiagTrot)
                 {
@@ -3055,53 +3198,14 @@ namespace RustToDust.Ymir
             float supportPlaneY = plantedCount > 0 ? supportPlaneYSum / plantedCount : groundY;
             // Drive targetComY from stance supportPlaneY (bounded relative to center groundY so crests never false-launch
             // and stationary hillsides never float above rideH + 0.12m), plus pre-lift for climbable curbs/scramble rims.
-            bool activelyMoving = desHSpeed > 0.25f || curHSpeed > 0.35f;
             float maxSupportAboveGround = (curHSpeed > 14.0f && groundN.Y < 0.99f) ? (n >= 4 ? 0.04f : 0.0f) : (activelyMoving ? 0.10f : 0.08f);
             float clampedSupportPlaneY = plantedCount > 0
                 ? Math.Clamp(supportPlaneY, groundY - 0.25f, groundY + maxSupportAboveGround)
                 : groundY;
-            float nearSlopeRise = nearAheadHit.Hit
-                ? nearAheadDist * MathF.Sqrt(MathF.Max(0f, 1f - nearAheadHit.Normal.Y * nearAheadHit.Normal.Y)) / MathF.Max(0.30f, nearAheadHit.Normal.Y)
-                : 0f;
-            float nearStepRise = nearAheadHit.Hit ? (nearAheadHit.SurfaceY - groundY) - nearSlopeRise : 0f;
-            bool tallWallAhead = !ws.IsScrambling && nearAheadHit.Hit && nearAheadHit.FromStaticBoxOrMesh &&
-                                 nearStepRise > WalkerState.MaxStepUpM + 0.15f;
             float refGroundY = MathF.Max(clampedSupportPlaneY, groundY - 0.12f);
-            bool curbAhead = false;
-            float maxPreLiftRise = ws.IsScrambling ? MathF.Min(1.15f, maxLedgeReach * 0.65f) : WalkerState.MaxStepUpM + 0.05f;
-            bool allowScrambleTerrainPreLift = ws.IsScrambling && steepSlopePresent;
-            if (activelyMoving && !tallWallAhead)
+            if (curbAhead)
             {
-                if (aheadHit.Hit && (aheadHit.FromStaticBoxOrMesh || allowScrambleTerrainPreLift) && aheadHit.Normal.Y >= minGroundNy)
-                {
-                    float aheadRise = aheadHit.SurfaceY - groundY;
-                    float minPreRise = aheadHit.FromStaticBoxOrMesh ? 0.04f : 0.22f;
-                    if (aheadRise > minPreRise && aheadRise <= maxPreLiftRise)
-                    {
-                        refGroundY = MathF.Max(refGroundY, aheadHit.SurfaceY);
-                        curbAhead = true;
-                    }
-                }
-                if (midAheadHit.Hit && (midAheadHit.FromStaticBoxOrMesh || allowScrambleTerrainPreLift) && midAheadHit.Normal.Y >= minGroundNy)
-                {
-                    float midRise = midAheadHit.SurfaceY - groundY;
-                    float minPreRise = midAheadHit.FromStaticBoxOrMesh ? 0.04f : 0.22f;
-                    if (midRise > minPreRise && midRise <= maxPreLiftRise)
-                    {
-                        refGroundY = MathF.Max(refGroundY, midAheadHit.SurfaceY);
-                        curbAhead = true;
-                    }
-                }
-                if (nearAheadHit.Hit && (nearAheadHit.FromStaticBoxOrMesh || allowScrambleTerrainPreLift) && nearAheadHit.Normal.Y >= minGroundNy)
-                {
-                    float nearRise = nearAheadHit.SurfaceY - groundY;
-                    float minPreRise = nearAheadHit.FromStaticBoxOrMesh ? 0.04f : 0.22f;
-                    if (nearRise > minPreRise && nearRise <= maxPreLiftRise)
-                    {
-                        refGroundY = MathF.Max(refGroundY, nearAheadHit.SurfaceY);
-                        curbAhead = true;
-                    }
-                }
+                refGroundY = MathF.Max(refGroundY, curbSurfaceY);
             }
 
             if (activelyMoving && !centerHit.FromStaticBoxOrMesh && !curbAhead &&
@@ -3188,19 +3292,12 @@ namespace RustToDust.Ymir
                     ? MathF.Max(-10.0f, signedSlopeVy)
                     : (allowUphillSlopeFollow ? Math.Clamp(signedSlopeVy, 0f, 12.5f) : 0f);
                 float rawY = mass * WalkerState.ArenaGravity + kpY * (targetComY - pos.Y) - kdY * (vel.Y - terrainFollowVy);
-                bool isGallopPushOff = !curbAhead && gallopCruiseEligible &&
-                                       (enteringGallopSuspension || (ws.GallopTakeoffTimer > 0f && plantedCount <= 1));
+                bool isGallopPushOff = !curbAhead && !slopeBelow985Ahead && gallopCruiseEligible &&
+                                       !enteringGallopSuspension && ws.GallopTakeoffTimer > 0f && plantedCount == 1 && vel.Y < 0.35f;
                 if (isGallopPushOff)
                 {
-                    if (enteringGallopSuspension)
-                    {
-                        float neededAccY = Math.Clamp((0.75f - vel.Y) / MathF.Max(dt, 1f / 60f), 14f, 48f);
-                        rawY = mass * (WalkerState.ArenaGravity + neededAccY);
-                    }
-                    else
-                    {
-                        rawY = MathF.Max(rawY, mass * (WalkerState.ArenaGravity + 14f));
-                    }
+                    float neededAccY = Math.Clamp((0.52f - vel.Y) / MathF.Max(dt, 1f / 60f), 0f, 36f);
+                    rawY = mass * (WalkerState.ArenaGravity + neededAccY);
                 }
                 float crestAbsorbMinSpd = ((n >= 4 && groundN.Y < 0.99f) || spec.MaxSpeed <= 18.0f) ? 10.0f : 4.0f;
                 bool steepQuadClimb = n >= 4 && groundN.Y < 0.94f;
@@ -3775,16 +3872,22 @@ namespace RustToDust.Ymir
                 }
             }
 
-            view.ForceX[lane] = totalForceXZ.X;
-            view.ForceY[lane] = forceY;
-            view.ForceZ[lane] = totalForceXZ.Z;
-            view.TorqueY[lane] = box3dTorqueY;
-
-            if (enteringGallopSuspension && !curbAhead)
+            if (enteringGallopSuspension && !curbAhead && !slopeBelow985Ahead)
             {
+                view.ForceX[lane] = 0f;
+                view.ForceY[lane] = 0f;
+                view.ForceZ[lane] = 0f;
+                view.TorqueY[lane] = 0f;
                 ws.InGallopSuspension = true;
                 ws.Grounded = false;
                 ws.IsAirborne = true;
+            }
+            else
+            {
+                view.ForceX[lane] = totalForceXZ.X;
+                view.ForceY[lane] = forceY;
+                view.ForceZ[lane] = totalForceXZ.Z;
+                view.TorqueY[lane] = box3dTorqueY;
             }
 
             ws.PrevVelY = vel.Y;
@@ -4142,7 +4245,8 @@ namespace RustToDust.Ymir
                             ? (stanceCritical ? (flatStraightSwing ? 0.45f : 0.18f) : (flatStraightSwing ? 0.72f : 0.56f))
                             : (stanceCritical ? (flatStraightSwing ? 0.25f : 0.16f) : (flatStraightSwing ? 0.55f : 0.44f)));
                     float minEarlySwingSec = curHSpeed > 20f ? 0.042f : 0.06f;
-                    bool blockGallopEarlyPlant = n == 4 && ws.CurrentDuty < 0.44f && flatStraightSwing &&
+                    bool blockGallopEarlyPlant = n == 4 && ws.CurrentDuty < 0.52f && ws.GroundNormal.Y >= 0.985f &&
+                                                 !ws.IsScrambling && MathF.Abs(yawRate) <= 0.95f &&
                                                  !(CountOtherPlantedSupport(ws, i) == 0 && stanceImminentSlip && uSwing >= 0.85f);
                     bool earlyPlantHere = !firstSwingTick && !blockGallopEarlyPlant && ws.SwingElapsed[i] >= minEarlySwingSec &&
                                           (stanceUrgent || stanceCritical || stanceImminentSlip) && uSwing >= earlyMinU && uSwing < 1f;
@@ -4790,6 +4894,14 @@ namespace RustToDust.Ymir
             // so a leg at 0.91*maxR can never steal the last quad swing slot from a leg at 1.02*maxR!
             if (ws.Grounded && !ws.IsScrambleClimbing)
             {
+                if (n == 4)
+                {
+                    int minSupGuard = Math.Min(ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot), 2);
+                    if (CountOtherPlantedSupport(ws, -1) < minSupGuard)
+                    {
+                        TryEmergencyLandSwingingLeg(ws, n, -1, pos, pelvisShift, qTotal, terrain, gaitWorld, postGroundRefY, soleAtStart, landedThisTick, liftedInPostStep, mass, refLoadN);
+                    }
+                }
                 Vector2 postComXZ = new(pos.X, pos.Z);
                 Vector2 postVelXZ = new(vel.X, vel.Z);
                 float liveCrouch = MathF.Max(0f, -ws.PelvisOffset.Y);
@@ -4853,25 +4965,27 @@ namespace RustToDust.Ymir
                                                     (MathF.Abs(yawRate) > 0.12f || Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f);
                         bool flatStraightPre = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f && curHSpeed <= 15.5f;
                         bool flatStraightFast = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f;
-                        float arachMinPost = arachnidTurnOrRevPre ? 0.64f : 0.52f;
-                        float arachWalkPreMult = (flatStraightFast && !ws.IsScrambling && ws.CurrentDuty >= 0.60f) ? 2.02f : 1.48f;
-                        float minArachPre = (flatStraightFast ? legI.MinLegReach * arachWalkPreMult : MathF.Max(legI.MinLegReach * 1.48f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
+                        bool flatQuadCanterTurn = n >= 4 && ws.GroundNormal.Y >= 0.985f && ws.CurrentDuty < 0.52f && MathF.Abs(yawRate) <= 0.95f && !ws.IsScrambling;
+                        bool flatQuadWalkOrTrotPost = n >= 4 && ws.GroundNormal.Y >= 0.985f && ws.CurrentDuty >= 0.52f && MathF.Abs(yawRate) <= 0.85f && !ws.IsScrambling;
+                        float arachMinPost = flatQuadCanterTurn ? 0.22f : ((arachnidTurnOrRevPre && !flatQuadCanterTurn) ? 0.64f : 0.52f);
+                        float arachWalkPreMult = (flatStraightFast && !ws.IsScrambling && ws.CurrentDuty >= 0.60f) ? 2.02f : (flatQuadCanterTurn ? 1.15f : 1.48f);
+                        float minArachPre = ((flatStraightFast || flatQuadCanterTurn) ? legI.MinLegReach * arachWalkPreMult : MathF.Max(legI.MinLegReach * 1.48f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
                         float arachRadNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipI.X, hipI.Z));
                         float arachRadNext = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNextI.X, hipNextI.Z));
                         bool arachnidTuckedPost = ws.Geom.IsArachnidUp &&
                                                   (arachRadNow < arachMinPost * ws.GeomScale ||
-                                                   arachRadNext < (arachMinPost - 0.05f) * ws.GeomScale ||
+                                                   (!flatQuadCanterTurn && arachRadNext < (arachMinPost - 0.05f) * ws.GeomScale) ||
                                                    (!ws.IsScrambling && (ws.CurrentDuty >= 0.60f || !flatStraightFast) && dNow < minArachPre));
                         float preNowFrac = n >= 4
-                            ? (flatStraightFast ? 0.925f : 0.890f)
+                            ? (flatQuadWalkOrTrotPost ? 0.964f : (flatStraightFast ? 0.952f : (flatQuadCanterTurn ? 0.935f : 0.890f)))
                             : (flatStraightPre ? 0.955f : (curHSpeed <= 16.5f ? 0.905f : 0.895f));
                         float preNextFrac = n >= 4
-                            ? (flatStraightFast ? 0.955f : 0.920f)
+                            ? (flatQuadWalkOrTrotPost ? 0.980f : (flatStraightFast ? 0.975f : (flatQuadCanterTurn ? 0.958f : 0.920f)))
                             : (flatStraightPre ? 0.980f : (curHSpeed <= 16.5f ? 0.935f : 0.925f));
                         bool urgentArachLift = ws.Geom.IsArachnidUp &&
-                            (arachnidTurnOrRevPre
+                            ((arachnidTurnOrRevPre && !flatQuadCanterTurn)
                                 ? (arachRadNow < 0.56f * ws.GeomScale || arachRadNext < 0.50f * ws.GeomScale || dNow < minArachPre)
-                                : (arachRadNow < 0.48f * ws.GeomScale || dNow < minArachPre));
+                                : (arachRadNow < (flatQuadCanterTurn ? 0.22f : 0.48f) * ws.GeomScale || dNow < minArachPre));
                         Quaternion qNext4YawPost = Quaternion.Normalize(qYaw * Quaternion.CreateFromAxisAngle(Vector3.UnitY, yawRate * (4f * safeDt)));
                         Vector3 soleRelCurr = Vector3.Transform(new Vector3(ws.FootSole[i].X - pos.X, 0f, ws.FootSole[i].Z - pos.Z), qYawInvPost);
                         Vector3 soleRelNext = Vector3.Transform(new Vector3(ws.FootSole[i].X - (pos.X + horizVel.X * safeDt), 0f, ws.FootSole[i].Z - (pos.Z + horizVel.Z * safeDt)), Quaternion.Conjugate(qNextYaw));
@@ -4908,7 +5022,7 @@ namespace RustToDust.Ymir
                         bool urgentSlipLift = dNow > maxRI * 0.970f || (isStretching && dNext > maxRI * 0.980f) || urgentArachLift || midlineUrgent || sagUrgentLift;
                         bool wantsLift = pass == 0
                             ? urgentSlipLift
-                            : ((isStretching && (dNow > maxRI * preNowFrac || dNext > maxRI * preNextFrac)) || dNow > maxRI * (flatStraightPre ? 0.968f : 0.935f) || arachnidTuckedPost || midlinePreLift || sagPreLift);
+                            : ((isStretching && (dNow > maxRI * preNowFrac || dNext > maxRI * preNextFrac)) || dNow > maxRI * ((flatStraightPre || (n >= 4 && flatStraightFast)) ? 0.968f : 0.935f) || arachnidTuckedPost || midlinePreLift || sagPreLift);
                         if (wantsLift)
                         {
                             // If the committed pivot leg itself hits reach limit while support legs are planted, release pivot so it steps instead of skating
