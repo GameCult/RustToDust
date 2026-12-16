@@ -20,10 +20,29 @@ namespace RustToDust.ArenaBots.Common
         private PhysicalAimTracker _tracker;
         private string? _lastChassisId;
         private bool _initialized;
+        private float _aimSpreadBiasRad;
+        private float _dynamicSpreadMult = 1f;
+        private float _reactionDelaySec;
 
         public float DynamicSpreadRad => _tracker.DynamicSpreadRad;
         public float TargetAcquireAgeSec => _tracker.TargetAcquireAgeSec;
         public float AimYawWorld => _tracker.AimYawWorld;
+
+        public void ConfigureTuning(ContenderTuning? tuning)
+        {
+            if (tuning is { } t)
+            {
+                _aimSpreadBiasRad = t.AimSpreadBiasRad;
+                _dynamicSpreadMult = t.DynamicSpreadMult > 0f ? t.DynamicSpreadMult : 1f;
+                _reactionDelaySec = MathF.Max(0f, t.ReactionDelaySec);
+            }
+            else
+            {
+                _aimSpreadBiasRad = 0f;
+                _dynamicSpreadMult = 1f;
+                _reactionDelaySec = 0f;
+            }
+        }
 
         public void Reset(float yaw = 0f)
         {
@@ -185,6 +204,19 @@ namespace RustToDust.ArenaBots.Common
                 out bool turretCleared,
                 maxFireConeRad: AimTrackerHelper.MaxGunneryFireConeRad,
                 applyAcquireSettle: true);
+
+            if (_dynamicSpreadMult != 1f || _aimSpreadBiasRad != 0f)
+            {
+                _tracker.DynamicSpreadRad = Math.Clamp(
+                    _tracker.DynamicSpreadRad * _dynamicSpreadMult + _aimSpreadBiasRad,
+                    0.002f,
+                    0.24f);
+            }
+
+            if (_reactionDelaySec > 0f && _tracker.TargetAcquireAgeSec < _reactionDelaySec)
+            {
+                turretCleared = false;
+            }
 
             return turretCleared;
         }

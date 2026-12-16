@@ -32,6 +32,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
 
         private readonly string _id;
         private readonly UtilityStrategyConfig _config;
+        private readonly ContenderTuning _tuning;
         private readonly LoadoutPreference _loadoutPref;
         private readonly BotNavigationController _nav = new();
         private readonly BotGunneryController _gunnery = new();
@@ -50,6 +51,11 @@ namespace RustToDust.ArenaBots.Brains.Utility
         private float _cachedCoverZ;
 
         public UtilityBrain(string id, UtilityStrategyConfig config)
+            : this(id, config, null)
+        {
+        }
+
+        public UtilityBrain(string id, UtilityStrategyConfig config, ContenderTuning? tuning)
         {
             if (!BotRegistry.IsValidBotId(id))
             {
@@ -60,13 +66,26 @@ namespace RustToDust.ArenaBots.Brains.Utility
 
             _id = id;
             _config = config;
-            _loadoutPref = config.StrategyId switch
+            _tuning = tuning ?? ContenderTuning.Neutral;
+            _gunnery.ConfigureTuning(tuning);
+
+            LoadoutPreference basePref = config.StrategyId switch
             {
                 BotStrategyId.KiteSniper => new LoadoutPreference(RangeWeight: 1.65f, DamageWeight: 1.15f, CoolingWeight: 1.1f, ArmorWeight: 0.8f),
                 BotStrategyId.ThermalBrawler => new LoadoutPreference(RangeWeight: 0.75f, DamageWeight: 1.45f, CoolingWeight: 1.55f, ArmorWeight: 1.35f),
                 BotStrategyId.SalvageScavenger => new LoadoutPreference(RangeWeight: 1.1f, DamageWeight: 1.25f, CoolingWeight: 1.15f, ArmorWeight: 1.15f),
                 _ => new LoadoutPreference(RangeWeight: 1.25f, DamageWeight: 1.20f, CoolingWeight: 1.20f, ArmorWeight: 1.15f)
             };
+            _loadoutPref = _tuning.IsNeutral
+                ? basePref
+                : basePref with
+                {
+                    CoolingWeight = basePref.CoolingWeight * Math.Clamp(_tuning.CoolingWeight, 0.45f, 1.85f),
+                    WeaponAffinity = _tuning.WeaponAffinity,
+                    ChassisPref = _tuning.ChassisPref,
+                    LootGreed = _tuning.LootGreed > 0f ? _tuning.LootGreed : 1.0f,
+                    ChassisUpgradeBias = _tuning.ChassisUpgradeBias > 0f ? _tuning.ChassisUpgradeBias : 1.0f
+                };
         }
 
         public string Id => _id;
@@ -103,7 +122,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
             if (obs.Self.InDropPod)
             {
                 float dropBias = Math.Clamp(0.65f / MathF.Max(0.4f, _config.ChassisUpgradeWeight), 0.25f, 0.85f);
-                return BotNavigationController.DecideDropPod(in obs, dropBias);
+                return BotNavigationController.DecideDropPod(in obs, dropBias, _tuning.IsNeutral ? null : _tuning);
             }
 
             float dt = obs.Match.Dt;
@@ -121,7 +140,10 @@ namespace RustToDust.ArenaBots.Brains.Utility
             // 1. Cargo equipping & live weapon-archetype classification
             var (equipCargoIndex, equipHardpointId) = BotLoadoutHelpers.SelectCargoEquip(in obs, _loadoutPref);
             WeaponLoadoutProfile loadout = BotWeaponClassifier.Classify(obs.Mounted, _config.StrategyId);
-            float effectiveRangeRatio = BotWeaponClassifier.BlendStandOffRatio(_config.PreferredRangeRatio, in loadout);
+            float effectiveRangeRatio = Math.Clamp(
+                BotWeaponClassifier.BlendStandOffRatio(_config.PreferredRangeRatio, in loadout) + _tuning.PreferredRangeBias,
+                0.18f,
+                0.96f);
 
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
@@ -131,10 +153,20 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float maxWeaponRange = BotBallistics.ComputeEffectiveMaxWeaponRange(obs.Mounted);
 
             // 2. Sense targets, ordnance threats, drops, contact, squad cohesion
-            TacticalTargetResult targetRes = BotTacticalQueries.SelectTacticalTarget(in obs, maxWeaponRange, _config.FocusFireBonus);
+            float focusBonus = _tuning.IsNeutral
+                ? _config.FocusFireBonus
+                : Math.Clamp(_config.FocusFireBonus * _tuning.FocusSkill, 0.85f, 3.25f);
+            TacticalTargetResult targetRes = BotTacticalQueries.SelectTacticalTarget(in obs, maxWeaponRange, focusBonus);
             BotVisibleSpectator? bestSpec = !targetRes.HasTarget
                 ? BotTacticalQueries.SelectThreatSpectator(in obs, maxWeaponRange)
                 : null;
+
+            float thermalHold = _tuning.ThermalHoldTarget > 0f
+                ? Math.Clamp((_config.ThermalHoldRatio + _tuning.ThermalHoldTarget) * 0.5f, 0.65f, 0.98f)
+                : _config.ThermalHoldRatio;
+            float thermalResume = _tuning.ThermalHoldTarget > 0f
+                ? Math.Clamp(thermalHold - 0.16f, 0.35f, 0.90f)
+                : _config.ThermalResumeRatio;
 
             WeaponFirePlan firePlan;
             if (targetRes.HasTarget)
@@ -145,8 +177,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     in obs,
                     targetRes.Distance,
                     rawPitch,
-                    _config.ThermalHoldRatio,
-                    _config.ThermalResumeRatio,
+                    thermalHold,
+                    thermalResume,
                     finishPush);
             }
             else if (bestSpec.HasValue)
@@ -157,8 +189,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     in obs,
                     specDist,
                     rawPitch,
-                    _config.ThermalHoldRatio,
-                    _config.ThermalResumeRatio,
+                    thermalHold,
+                    thermalResume,
                     killPush: false);
             }
             else
@@ -167,8 +199,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     in obs,
                     0f,
                     float.NaN,
-                    _config.ThermalHoldRatio,
-                    _config.ThermalResumeRatio,
+                    thermalHold,
+                    thermalResume,
                     killPush: false);
             }
 
@@ -178,7 +210,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 in obs,
                 safeLimit,
                 maxSearchDist: 340f,
-                _config.ChassisUpgradeWeight,
+                _config.ChassisUpgradeWeight * (_tuning.ChassisUpgradeBias > 0f ? _tuning.ChassisUpgradeBias : 1.0f),
                 _loadoutPref,
                 _nav,
                 out BotVisibleDrop? bestChassisDrop,
@@ -254,7 +286,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float sEscapeRing = ScoreEscapeRing(in obs, ringMargin);
             float sDodge = ordThreat.HasThreat ? ScoreDodge(ordThreat.NearestDist, ordThreat.Urgency, selfDurability) : 0f;
             float sCoverVent = wantCoverVent && (peekCmd.IsActive || _hasCachedCover)
-                ? ScoreCoverVent(firePlan.AllUsableWeaponsHot, selfDurability, obs.Self.DetectedByCount)
+                ? ScoreCoverVent(firePlan.AllUsableWeaponsHot, selfDurability, obs.Self.DetectedByCount) * Math.Clamp(_tuning.CoolingWeight, 0.55f, 1.55f)
                 : 0f;
             float sRepositionPeek = wantPeekLos && _hasCachedCover
                 ? ScoreRepositionPeek(targetRes.Distance, maxWeaponRange)
@@ -687,7 +719,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
         {
             float prox = Math.Clamp(1f - threatDist / 60f, 0.15f, 1f);
             float vuln = Math.Clamp(1.25f - 0.5f * selfDurability, 0.6f, 1.25f);
-            return CompensatedScore(prox, vuln) * Math.Clamp(threatUrgency, 0.55f, 1.35f) * _config.OrdnanceDodgeWeight;
+            float dodgeSkill = _tuning.DodgeSkill > 0f ? _tuning.DodgeSkill : 1.0f;
+            return CompensatedScore(prox, vuln) * Math.Clamp(threatUrgency, 0.55f, 1.35f) * _config.OrdnanceDodgeWeight * dodgeSkill;
         }
 
         private static float ScoreCoverVent(bool allHot, float selfDurability, int detectedByCount)
@@ -714,7 +747,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float safetyCurve = Math.Clamp((foeDist - 35f) / 90f, 0.25f, 1f);
             float needBoost = needsGear ? 1.25f : (isContested ? 1.18f : 0.90f);
             float baseScore = CompensatedScore(Math.Clamp(utility * 0.7f, 0.1f, 1f), distCurve, safetyCurve);
-            return baseScore * needBoost * Math.Clamp(_config.ChassisUpgradeWeight * 0.72f, 0.25f, 1.45f);
+            float greedMult = _tuning.IsNeutral ? 1f : Math.Clamp(_tuning.ChassisUpgradeBias * (0.7f + 0.3f * _tuning.LootGreed), 0.55f, 1.85f);
+            return baseScore * needBoost * Math.Clamp(_config.ChassisUpgradeWeight * 0.72f, 0.25f, 1.45f) * greedMult;
         }
 
         private float ScoreScavengeModule(float utility, float dist, bool needsGear, float foeDist, bool isContested)
@@ -723,7 +757,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float distCurve = Math.Clamp(1f - dist / distScale, isContested ? 0.20f : 0.05f, 1f);
             float safetyCurve = Math.Clamp((foeDist - 40f) / 100f, 0.2f, 1f);
             float baseScore = CompensatedScore(Math.Clamp(utility * 0.75f, 0.1f, 1f), distCurve, safetyCurve);
-            return baseScore * _config.ScavengeDesire * (needsGear ? 1.15f : (isContested ? 1.08f : 0.85f));
+            float greedMult = _tuning.LootGreed > 0f ? _tuning.LootGreed : 1.0f;
+            return baseScore * _config.ScavengeDesire * greedMult * (needsGear ? 1.15f : (isContested ? 1.08f : 0.85f));
         }
 
         private static float ScoreScavengeRepair(
@@ -750,7 +785,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
             return Math.Clamp(baseScore * boost, 0f, 1.18f);
         }
 
-        private static float ScoreEngageStandOff(
+        private float ScoreEngageStandOff(
             in BotVisibleContender foe,
             float foeDist,
             float maxWeaponRange,
@@ -762,7 +797,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float targetWeak = Math.Clamp(1.05f - 0.45f * foe.CoreHpRatio, 0.45f, 1f);
             float coolFactor = Math.Clamp(0.45f + 0.55f * thermalHeadroom, 0.35f, 1f);
             float standOffBias = 0.55f + 0.45f * effectiveRangeRatio;
-            return CompensatedScore(rangeScore, targetWeak, coolFactor) * standOffBias * (0.85f + 0.25f * selfDurability);
+            float flankBias = _tuning.IsNeutral ? 1f : Math.Clamp(0.85f + 0.15f * _tuning.FlankSkill, 0.75f, 1.25f);
+            return CompensatedScore(rangeScore, targetWeak, coolFactor) * standOffBias * (0.85f + 0.25f * selfDurability) * flankBias;
         }
 
         private float ScoreEngagePress(
@@ -783,8 +819,9 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float archetypeMult = archetype == BotWeaponArchetype.Sniper && foe.CoreHpRatio > _config.AggressivePushHpRatio
                 ? 0.45f
                 : (archetype == BotWeaponArchetype.Brawler ? 1.18f : 1.0f);
+            float aggroMult = _tuning.Aggression > 0f ? _tuning.Aggression : 1.0f;
             return CompensatedScore(foeHurt, closeEase, Math.Clamp(selfDurability, 0.2f, 1f), Math.Clamp(0.4f + 0.6f * thermalHeadroom, 0.3f, 1f))
-                   * enemyOverheated * brawlerBias * archetypeMult;
+                   * enemyOverheated * brawlerBias * archetypeMult * aggroMult;
         }
 
         private float ScoreHuntContact(float contactDist, float ringMargin)

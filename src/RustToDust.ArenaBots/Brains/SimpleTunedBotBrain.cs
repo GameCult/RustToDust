@@ -11,9 +11,33 @@ namespace RustToDust.ArenaBots.Brains
     {
         private readonly BotNavigationController _nav = new();
         private readonly BotGunneryController _gunnery = new();
+        private readonly ContenderTuning _tuning;
+        private readonly LoadoutPreference _loadoutPref;
         private float _strafeSign = 1f;
         private float _strafeFlipTimer;
         private bool _thermalHold;
+
+        public SimpleTunedBotBrain()
+            : this(ContenderTuning.Neutral)
+        {
+        }
+
+        public SimpleTunedBotBrain(ContenderTuning tuning)
+        {
+            _tuning = tuning;
+            _gunnery.ConfigureTuning(tuning.IsNeutral ? null : tuning);
+            _loadoutPref = tuning.IsNeutral
+                ? LoadoutPreference.Balanced
+                : new LoadoutPreference(
+                    RangeWeight: Math.Clamp(1.0f + tuning.PreferredRangeBias, 0.55f, 1.65f),
+                    DamageWeight: Math.Clamp(1.0f + (tuning.Aggression - 1.0f) * 0.45f, 0.65f, 1.65f),
+                    CoolingWeight: Math.Clamp(tuning.CoolingWeight, 0.45f, 1.85f),
+                    ArmorWeight: 1.0f,
+                    WeaponAffinity: tuning.WeaponAffinity,
+                    ChassisPref: tuning.ChassisPref,
+                    LootGreed: tuning.LootGreed > 0f ? tuning.LootGreed : 1.0f,
+                    ChassisUpgradeBias: tuning.ChassisUpgradeBias > 0f ? tuning.ChassisUpgradeBias : 1.0f);
+        }
 
         public string Id => "simple_tuned";
 
@@ -33,7 +57,9 @@ namespace RustToDust.ArenaBots.Brains
 
             if (obs.Self.InDropPod)
             {
-                return BotNavigationController.DecideDropPod(in obs, chassisBias: 0.45f);
+                return _tuning.IsNeutral
+                    ? BotNavigationController.DecideDropPod(in obs, chassisBias: 0.45f)
+                    : BotNavigationController.DecideDropPod(in obs, chassisBias: 0.45f, _tuning);
             }
 
             float dt = obs.Match.Dt;
@@ -46,14 +72,22 @@ namespace RustToDust.ArenaBots.Brains
             }
 
             // 1. Cargo upgrade equipping (prioritize filling empty weapon hardpoints first, then best upgrade)
-            var (equipCargoIndex, equipHardpointId) = SelectCargoEquip(in obs);
+            var (equipCargoIndex, equipHardpointId) = _tuning.IsNeutral
+                ? SelectCargoEquip(in obs)
+                : BotLoadoutHelpers.SelectCargoEquip(in obs, _loadoutPref);
 
             // 2. Thermal hysteresis so weapons stay on the Aetheria plateau instead of zeroing out
-            if (obs.Self.MaxThermalRatio >= 0.92f)
+            float thermalHoldThreshold = _tuning.ThermalHoldTarget > 0f
+                ? Math.Clamp(_tuning.ThermalHoldTarget, 0.65f, 0.96f)
+                : 0.92f;
+            float thermalResumeThreshold = _tuning.ThermalHoldTarget > 0f
+                ? Math.Clamp(thermalHoldThreshold - 0.16f, 0.35f, 0.88f)
+                : 0.76f;
+            if (obs.Self.MaxThermalRatio >= thermalHoldThreshold)
             {
                 _thermalHold = true;
             }
-            else if (obs.Self.MaxThermalRatio <= 0.76f)
+            else if (obs.Self.MaxThermalRatio <= thermalResumeThreshold)
             {
                 _thermalHold = false;
             }
@@ -166,6 +200,24 @@ namespace RustToDust.ArenaBots.Brains
                         : drop.RepairKind == FieldRepairKind.SlowPatch
                             ? 0.62f
                             : (drop.Chassis is not null ? 0.40f : 0.72f);
+                    if (!_tuning.IsNeutral)
+                    {
+                        if (drop.Chassis is not null)
+                        {
+                            float bias = _tuning.ChassisUpgradeBias > 0f ? _tuning.ChassisUpgradeBias : 1.0f;
+                            float prefMult = BotLoadoutHelpers.GetChassisPreferenceMultiplier(drop.Chassis, _tuning.ChassisPref);
+                            weight /= Math.Clamp(bias * prefMult, 0.55f, 2.10f);
+                        }
+                        else if (drop.Module is not null)
+                        {
+                            float greed = _tuning.LootGreed > 0f ? _tuning.LootGreed : 1.0f;
+                            weight /= Math.Clamp(greed, 0.60f, 2.00f);
+                            if (BotLoadoutHelpers.MatchesWeaponAffinity(drop.Module, _tuning.WeaponAffinity))
+                            {
+                                weight *= 0.42f;
+                            }
+                        }
+                    }
                     if (drop.IsContested)
                     {
                         weight *= 0.80f;
@@ -231,6 +283,11 @@ namespace RustToDust.ArenaBots.Brains
                     else
                     {
                         float preferredRange = ComputePreferredCombatRange(in obs, maxWeaponRange, rawPitchDeg);
+                        if (!_tuning.IsNeutral)
+                        {
+                            float aggroScale = Math.Clamp(1.0f - (_tuning.Aggression - 1.0f) * 0.25f + _tuning.PreferredRangeBias, 0.55f, 1.45f);
+                            preferredRange = Math.Clamp(preferredRange * aggroScale, 36f, MathF.Max(140f, maxWeaponRange * 0.96f));
+                        }
                         float toSelfX = selfX - foe.Position.X;
                         float toSelfZ = selfZ - foe.Position.Z;
                         float baseAngle = MathF.Atan2(toSelfZ, toSelfX);

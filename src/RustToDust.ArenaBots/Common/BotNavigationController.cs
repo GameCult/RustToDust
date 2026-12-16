@@ -753,7 +753,7 @@ namespace RustToDust.ArenaBots.Common
             return MatchRules.NormalizeAngle(desiredYaw + preferred * 1.45f);
         }
 
-        public static BotDecision DecideDropPod(in BotObservation obs, float chassisBias = 0.45f)
+        public static BotDecision DecideDropPod(in BotObservation obs, float chassisBias = 0.45f, ContenderTuning? tuning = null)
         {
             if (obs.Self.PodPhase != OrbitalPodPhase.Freefall)
             {
@@ -851,7 +851,31 @@ namespace RustToDust.ArenaBots.Common
                     {
                         continue;
                     }
-                    float score = MathF.Sqrt(distSq) * (d.Chassis is not null ? Math.Clamp(chassisBias, 0.25f, 0.95f) : 0.85f);
+                    float weight;
+                    if (tuning is { } t && !t.IsNeutral)
+                    {
+                        if (d.Chassis is not null)
+                        {
+                            float baseChassisMult = Math.Clamp(1.05f - t.PodChassisBias * 0.85f, 0.22f, 0.95f);
+                            float prefMult = BotLoadoutHelpers.GetChassisPreferenceMultiplier(d.Chassis, t.ChassisPref);
+                            weight = baseChassisMult / MathF.Max(0.5f, prefMult);
+                        }
+                        else if (d.Module is not null)
+                        {
+                            float greedFactor = Math.Clamp(1.10f - (t.LootGreed - 1.0f) * 0.35f, 0.45f, 1.25f);
+                            float affFactor = BotLoadoutHelpers.MatchesWeaponAffinity(d.Module, t.WeaponAffinity) ? 0.38f : 1.0f;
+                            weight = 0.85f * greedFactor * affFactor;
+                        }
+                        else
+                        {
+                            weight = 0.85f;
+                        }
+                    }
+                    else
+                    {
+                        weight = d.Chassis is not null ? Math.Clamp(chassisBias, 0.25f, 0.95f) : 0.85f;
+                    }
+                    float score = MathF.Sqrt(distSq) * weight;
                     if (score < bestScore)
                     {
                         bestScore = score;

@@ -251,6 +251,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
     {
         private readonly string _id;
         private readonly GoapStrategyConfig _config;
+        private readonly ContenderTuning _tuning;
         private readonly LoadoutPreference _loadoutPref;
         private readonly BotNavigationController _nav = new();
         private readonly BotGunneryController _gunnery = new();
@@ -273,6 +274,11 @@ namespace RustToDust.ArenaBots.Brains.Goap
         private float _cachedCoverZ;
 
         public GoapBrain(string id, GoapStrategyConfig config)
+            : this(id, config, null)
+        {
+        }
+
+        public GoapBrain(string id, GoapStrategyConfig config, ContenderTuning? tuning)
         {
             if (!BotRegistry.IsValidBotId(id))
             {
@@ -283,13 +289,26 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
             _id = id;
             _config = config;
-            _loadoutPref = config.StrategyId switch
+            _tuning = tuning ?? ContenderTuning.Neutral;
+            _gunnery.ConfigureTuning(tuning);
+
+            LoadoutPreference basePref = config.StrategyId switch
             {
                 BotStrategyId.SalvageScavenger => new LoadoutPreference(RangeWeight: 1.15f, DamageWeight: 1.35f, CoolingWeight: 1.25f, ArmorWeight: 1.20f),
                 BotStrategyId.FlankAmbush => new LoadoutPreference(RangeWeight: 0.90f, DamageWeight: 1.50f, CoolingWeight: 1.10f, ArmorWeight: 0.95f),
                 BotStrategyId.ThermalBrawler => new LoadoutPreference(RangeWeight: 0.80f, DamageWeight: 1.45f, CoolingWeight: 1.60f, ArmorWeight: 1.30f),
                 _ => new LoadoutPreference(RangeWeight: 1.25f, DamageWeight: 1.20f, CoolingWeight: 1.20f, ArmorWeight: 1.15f)
             };
+            _loadoutPref = _tuning.IsNeutral
+                ? basePref
+                : basePref with
+                {
+                    CoolingWeight = basePref.CoolingWeight * Math.Clamp(_tuning.CoolingWeight, 0.45f, 1.85f),
+                    WeaponAffinity = _tuning.WeaponAffinity,
+                    ChassisPref = _tuning.ChassisPref,
+                    LootGreed = _tuning.LootGreed > 0f ? _tuning.LootGreed : 1.0f,
+                    ChassisUpgradeBias = _tuning.ChassisUpgradeBias > 0f ? _tuning.ChassisUpgradeBias : 1.0f
+                };
         }
 
         public string Id => _id;
@@ -333,7 +352,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             if (obs.Self.InDropPod)
             {
                 float dropBias = string.Equals(_config.StrategyId, BotStrategyId.SalvageScavenger, StringComparison.Ordinal) ? 0.30f : 0.48f;
-                return BotNavigationController.DecideDropPod(in obs, dropBias);
+                return BotNavigationController.DecideDropPod(in obs, dropBias, _tuning.IsNeutral ? null : _tuning);
             }
 
             float dt = obs.Match.Dt;
@@ -344,7 +363,10 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
             var (equipCargoIndex, equipHardpointId) = BotLoadoutHelpers.SelectCargoEquip(in obs, _loadoutPref);
             WeaponLoadoutProfile loadout = BotWeaponClassifier.Classify(obs.Mounted, _config.StrategyId);
-            float effectiveRangeRatio = BotWeaponClassifier.BlendStandOffRatio(_config.PreferRangeRatio, in loadout);
+            float effectiveRangeRatio = Math.Clamp(
+                BotWeaponClassifier.BlendStandOffRatio(_config.PreferRangeRatio, in loadout) + _tuning.PreferredRangeBias,
+                0.18f,
+                0.96f);
 
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
@@ -353,37 +375,41 @@ namespace RustToDust.ArenaBots.Brains.Goap
             float safeLimit = MathF.Max(30f, obs.Match.SafeRingRadius - _config.RingMarginM);
             float maxWeaponRange = BotBallistics.ComputeEffectiveMaxWeaponRange(obs.Mounted);
 
-            TacticalTargetResult targetRes = BotTacticalQueries.SelectTacticalTarget(in obs, maxWeaponRange, focusFireBonus: 1.30f);
+            float focusBonus = _tuning.IsNeutral ? 1.30f : Math.Clamp(1.30f * _tuning.FocusSkill, 0.85f, 2.80f);
+            TacticalTargetResult targetRes = BotTacticalQueries.SelectTacticalTarget(in obs, maxWeaponRange, focusFireBonus: focusBonus);
             BotVisibleSpectator? bestSpec = !targetRes.HasTarget
                 ? BotTacticalQueries.SelectThreatSpectator(in obs, maxWeaponRange)
                 : null;
 
-            float resumeRatio = Math.Clamp(_config.ThermalVentThreshold - 0.16f, 0.35f, 0.90f);
+            float thermalHold = _tuning.ThermalHoldTarget > 0f
+                ? Math.Clamp((_config.ThermalVentThreshold + _tuning.ThermalHoldTarget) * 0.5f, 0.65f, 0.98f)
+                : _config.ThermalVentThreshold;
+            float resumeRatio = Math.Clamp(thermalHold - 0.16f, 0.35f, 0.90f);
             WeaponFirePlan firePlan;
             if (targetRes.HasTarget)
             {
                 bool killPush = targetRes.Target.CoreHpRatio < 0.24f;
                 float rawPitch = MatchRules.ComputeLocalPitchDeg(targetRes.Target.AimPosition - eyePos, obs.Self.Rotation);
-                firePlan = _thermal.Evaluate(in obs, targetRes.Distance, rawPitch, _config.ThermalVentThreshold, resumeRatio, killPush);
+                firePlan = _thermal.Evaluate(in obs, targetRes.Distance, rawPitch, thermalHold, resumeRatio, killPush);
             }
             else if (bestSpec.HasValue)
             {
                 float specDist = Vector3.Distance(obs.Self.Position, bestSpec.Value.Position);
                 float rawPitch = MatchRules.ComputeLocalPitchDeg(bestSpec.Value.AimPosition - eyePos, obs.Self.Rotation);
-                firePlan = _thermal.Evaluate(in obs, specDist, rawPitch, _config.ThermalVentThreshold, resumeRatio, killPush: false);
+                firePlan = _thermal.Evaluate(in obs, specDist, rawPitch, thermalHold, resumeRatio, killPush: false);
             }
             else
             {
-                firePlan = _thermal.Evaluate(in obs, 0f, float.NaN, _config.ThermalVentThreshold, resumeRatio, killPush: false);
+                firePlan = _thermal.Evaluate(in obs, 0f, float.NaN, thermalHold, resumeRatio, killPush: false);
             }
 
-            OrdnanceThreatAssessment ordThreat = BotTacticalQueries.AssessOrdnanceThreat(in obs, 52f);
+            OrdnanceThreatAssessment ordThreat = BotTacticalQueries.AssessOrdnanceThreat(in obs, 52f * (_tuning.DodgeSkill > 0f ? Math.Clamp(_tuning.DodgeSkill, 0.70f, 1.40f) : 1.0f));
 
             BotTacticalQueries.FindBestSafeDrops(
                 in obs,
                 safeLimit,
                 maxSearchDist: 340f,
-                chassisUpgradeWeight: 1.2f,
+                chassisUpgradeWeight: 1.2f * (_tuning.ChassisUpgradeBias > 0f ? _tuning.ChassisUpgradeBias : 1.0f),
                 _loadoutPref,
                 _nav,
                 out BotVisibleDrop? bestChassisDrop,
@@ -999,24 +1025,26 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
             if ((worldState & GoapFact.OrdnanceSafe) == 0)
             {
+                float dodgeScale = _tuning.DodgeSkill > 0f ? Math.Clamp(_tuning.DodgeSkill, 0.50f, 1.80f) : 1.0f;
                 ops[opCount++] = new GoapOperator(
                     GoapActionKind.EvadeOrdnance,
                     RequiredTrue: GoapFact.None,
                     RequiredFalse: GoapFact.OrdnanceSafe,
                     AddFacts: GoapFact.OrdnanceSafe,
                     RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostRingEscape * 0.85f);
+                    Cost: (_config.ActionCostRingEscape * 0.85f) / dodgeScale);
             }
 
             if ((worldState & GoapFact.ThermalReady) == 0)
             {
+                float coolScale = _tuning.CoolingWeight > 0f ? Math.Clamp(_tuning.CoolingWeight, 0.45f, 1.85f) : 1.0f;
                 ops[opCount++] = new GoapOperator(
                     GoapActionKind.VentInCover,
                     RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe,
                     RequiredFalse: GoapFact.ThermalReady,
                     AddFacts: GoapFact.ThermalReady,
                     RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostVentInCover);
+                    Cost: _config.ActionCostVentInCover / coolScale);
             }
 
             if ((worldState & GoapFact.HasChassisDropVisible) != 0 && (worldState & GoapFact.HasUpgradeChassis) == 0)
@@ -1024,24 +1052,26 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 GoapFact chassisReq = allowOutsideChassisTrip
                     ? GoapFact.OrdnanceSafe | GoapFact.HasChassisDropVisible
                     : GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasChassisDropVisible;
+                float chassisGreed = _tuning.IsNeutral ? 1.0f : Math.Clamp(_tuning.LootGreed * _tuning.ChassisUpgradeBias, 0.45f, 2.50f);
                 ops[opCount++] = new GoapOperator(
                     GoapActionKind.AcquireChassis,
                     RequiredTrue: chassisReq,
                     RequiredFalse: GoapFact.HasUpgradeChassis,
                     AddFacts: GoapFact.HasUpgradeChassis,
                     RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostScavenge);
+                    Cost: _config.ActionCostScavenge / chassisGreed);
             }
 
             if ((worldState & GoapFact.HasModuleDropVisible) != 0 && (worldState & GoapFact.HasTargetWeapons) == 0)
             {
+                float modGreed = _tuning.LootGreed > 0f ? Math.Clamp(_tuning.LootGreed, 0.45f, 2.20f) : 1.0f;
                 ops[opCount++] = new GoapOperator(
                     GoapActionKind.AcquireModule,
                     RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasModuleDropVisible,
                     RequiredFalse: GoapFact.HasTargetWeapons,
                     AddFacts: GoapFact.HasTargetWeapons,
                     RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostScavenge * 1.15f);
+                    Cost: (_config.ActionCostScavenge * 1.15f) / modGreed);
             }
 
             if ((worldState & GoapFact.HasRepairDropVisible) != 0 && (worldState & GoapFact.HullRepaired) == 0)
@@ -1073,13 +1103,14 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
             if ((worldState & GoapFact.HasFlankPosition) == 0)
             {
+                float flankScale = _tuning.FlankSkill > 0f ? Math.Clamp(_tuning.FlankSkill, 0.50f, 1.80f) : 1.0f;
                 ops[opCount++] = new GoapOperator(
                     GoapActionKind.FlankTarget,
                     RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy,
                     RequiredFalse: GoapFact.HasFlankPosition,
                     AddFacts: GoapFact.HasFlankPosition,
                     RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostFlank);
+                    Cost: _config.ActionCostFlank / flankScale);
             }
 
             GoapFact assaultPrecond = GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy | GoapFact.HasFiringLos;
@@ -1087,13 +1118,14 @@ namespace RustToDust.ArenaBots.Brains.Goap
             {
                 assaultPrecond |= GoapFact.HasFlankPosition;
             }
+            float aggroScale = _tuning.Aggression > 0f ? Math.Clamp(_tuning.Aggression, 0.50f, 1.80f) : 1.0f;
             ops[opCount++] = new GoapOperator(
                 GoapActionKind.Assault,
                 RequiredTrue: assaultPrecond,
                 RequiredFalse: GoapFact.None,
                 AddFacts: GoapFact.EnemyNeutralized,
                 RemoveFacts: GoapFact.None,
-                Cost: _config.ActionCostAssault);
+                Cost: _config.ActionCostAssault / aggroScale);
 
             if ((worldState & GoapFact.HasVisibleEnemy) == 0)
             {
