@@ -928,7 +928,8 @@ namespace RustToDust.Tests
             }
 
             session.SetBotBrain(0, BotRegistry.Create("utility__kite_sniper"));
-            for (int t = 0; t < 240; t++)
+            // Allow 300 ticks (5.0s) so 80 m/s shells (~1.36s flight) fired after the Mule clears the t~120 dune have time to land.
+            for (int t = 0; t < 300; t++)
             {
                 session.SetContenderPose(0, 0f, 0f, yaw: 0f);
                 session.Step();
