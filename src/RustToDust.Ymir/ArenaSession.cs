@@ -5496,41 +5496,42 @@ namespace RustToDust.Ymir
 
             if (spec.Stance == SpectatorStance.Neutral)
             {
-                // Neutral Tourists & Patrons need 0 contender raycasts.
-                // Neutral Exemplars see strictly in-LOS contenders so occluded approach / ambush spots avoid crossing sightlines.
-                if (spec.Tier == SpectatorTier.Exemplar)
+                // Neutral Exemplars scan up to effSensorLimit; Neutral Tourists/Patrons use a 210m XZ prefilter (0 raycasts when distant).
+                float maxContSq = spec.Tier == SpectatorTier.Exemplar
+                    ? effSensorSq
+                    : MathF.Min(effSensorSq, 210f * 210f);
+                for (int i = 0; i < State.Contenders.Count && visContCount < scratch.Contenders.Length; i++)
                 {
-                    for (int i = 0; i < State.Contenders.Count && visContCount < scratch.Contenders.Length; i++)
+                    var c = State.Contenders[i];
+                    if (!c.IsGroundedActive)
                     {
-                        var c = State.Contenders[i];
-                        if (!c.IsGroundedActive)
-                        {
-                            continue;
-                        }
-                        float dx = c.X - spec.X;
-                        float dz = c.Z - spec.Z;
-                        if (dx * dx + dz * dz > effSensorSq)
-                        {
-                            continue;
-                        }
-                        float cAimY = MatchRules.GetTargetAimY(c.Y, c.Grid.Spec);
-                        if (!HasLineOfSight(spec.X, specEyeY, spec.Z, c.X, cAimY, c.Z))
-                        {
-                            continue;
-                        }
-                        float coreRatio = c.Grid.MaxCoreHp > 0f ? Math.Clamp(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0f, 1f) : 0f;
-                        scratch.Contenders[visContCount++] = new BotVisibleContender(
-                            SlotId: c.Id,
-                            SquadId: c.SquadId,
-                            Position: new Vector3(c.X, c.Y, c.Z),
-                            AimPosition: new Vector3(c.X, cAimY, c.Z),
-                            Velocity: new Vector3(c.VelX, c.VelY, c.VelZ),
-                            Yaw: c.Yaw,
-                            Chassis: c.Grid.Spec,
-                            CoreHpRatio: coreRatio,
-                            TotalArmorRatio: c.Grid.TotalArmorRatio(),
-                            MaxThermalRatio: c.MaxThermalRatio);
+                        continue;
                     }
+                    float dx = c.X - spec.X;
+                    float dz = c.Z - spec.Z;
+                    if (dx * dx + dz * dz > maxContSq)
+                    {
+                        continue;
+                    }
+                    float cAimY = MatchRules.GetTargetAimY(c.Y, c.Grid.Spec);
+                    if (!HasLineOfSight(spec.X, specEyeY, spec.Z, c.X, cAimY, c.Z))
+                    {
+                        continue;
+                    }
+                    float coreRatio = c.Grid.MaxCoreHp > 0f ? Math.Clamp(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0f, 1f) : 0f;
+                    scratch.Contenders[visContCount++] = new BotVisibleContender(
+                        SlotId: c.Id,
+                        SquadId: c.SquadId,
+                        Position: new Vector3(c.X, c.Y, c.Z),
+                        AimPosition: new Vector3(c.X, cAimY, c.Z),
+                        Velocity: new Vector3(c.VelX, c.VelY, c.VelZ),
+                        Yaw: c.Yaw,
+                        Chassis: c.Grid.Spec,
+                        CoreHpRatio: coreRatio,
+                        TotalArmorRatio: c.Grid.TotalArmorRatio(),
+                        MaxThermalRatio: c.MaxThermalRatio,
+                        AimPoint: new Vector3(c.AimX, float.IsFinite(c.AimY) ? c.AimY : c.Y, c.AimZ),
+                        IsFiring: c.FireCmd);
                 }
             }
             else
@@ -5553,7 +5554,9 @@ namespace RustToDust.Ymir
                             Chassis: pt.Grid.Spec,
                             CoreHpRatio: coreRatio,
                             TotalArmorRatio: pt.Grid.TotalArmorRatio(),
-                            MaxThermalRatio: pt.MaxThermalRatio);
+                            MaxThermalRatio: pt.MaxThermalRatio,
+                            AimPoint: new Vector3(pt.AimX, float.IsFinite(pt.AimY) ? pt.AimY : pt.Y, pt.AimZ),
+                            IsFiring: pt.FireCmd);
                     }
                     else if (!spec.HasTargetLos && spec.TimeSinceLastSeen < SpectatorRing.TargetMemoryDuration && ghostCount < scratch.Ghosts.Length)
                     {
@@ -5597,15 +5600,18 @@ namespace RustToDust.Ymir
                         Chassis: c.Grid.Spec,
                         CoreHpRatio: coreRatio,
                         TotalArmorRatio: c.Grid.TotalArmorRatio(),
-                        MaxThermalRatio: c.MaxThermalRatio);
+                        MaxThermalRatio: c.MaxThermalRatio,
+                        AimPoint: new Vector3(c.AimX, float.IsFinite(c.AimY) ? c.AimY : c.Y, c.AimZ),
+                        IsFiring: c.FireCmd);
                 }
             }
 
-            // Hostile ordnance within 140m for awakened spectators
+            // Hostile ordnance within 140m for awakened spectators, or 95m for Neutral spectators near visible contenders
             int visOrdCount = 0;
-            if (spec.Stance != SpectatorStance.Neutral && Ordnance.ActiveCount > 0)
+            if ((spec.Stance != SpectatorStance.Neutral || visContCount > 0) && Ordnance.ActiveCount > 0)
             {
-                const float maxSpecOrdSq = 140f * 140f;
+                float maxSpecOrdRange = spec.Stance != SpectatorStance.Neutral ? 140f : 95f;
+                float maxSpecOrdSq = maxSpecOrdRange * maxSpecOrdRange;
                 ulong selfStableId = SpectatorStableIdBase + (ulong)spec.Id;
                 var pool = Ordnance.PoolSpan;
                 Ordnance.GetActiveMasks(out ulong om0, out ulong om1, out ulong om2, out ulong om3);
@@ -5983,7 +5989,9 @@ namespace RustToDust.Ymir
                         Chassis: c.Grid.Spec,
                         CoreHpRatio: coreRatio,
                         TotalArmorRatio: c.Grid.TotalArmorRatio(),
-                        MaxThermalRatio: c.MaxThermalRatio);
+                        MaxThermalRatio: c.MaxThermalRatio,
+                        AimPoint: new Vector3(c.AimX, float.IsFinite(c.AimY) ? c.AimY : c.Y, c.AimZ),
+                        IsFiring: c.FireCmd);
                 }
                 else if (c.Alive && (!mem.VisibleToPlayer || !withinBotSensor) && MatchState.IsContactOnRadar(in mem) && ghostCount < scratch.Ghosts.Length)
                 {
@@ -7806,6 +7814,7 @@ namespace RustToDust.Ymir
             WeaponVisualClass weaponClass,
             string weaponId,
             bool isPdFlak,
+            bool isSplash,
             float damage,
             float heatTransfer,
             ContenderState? shooterContender,
@@ -7901,13 +7910,52 @@ namespace RustToDust.Ymir
 
                 if (shooterContender is not null)
                 {
+                    ulong specStableId = SpectatorStableIdBase + (ulong)spec.Id;
+                    ulong lockedId = shooterContender.TargetLock.LockedStableId;
+                    bool lockedOnThisSpec = lockedId == specStableId;
+                    bool lockedOnOtherContender =
+                        TargetStableIds.TryDecode(lockedId, out var lockKind, out _) &&
+                        lockKind == TargetKind.Contender;
+
+                    bool isIntentionalAim = lockedOnThisSpec;
+                    if (!isIntentionalAim && !isSplash && !lockedOnOtherContender)
+                    {
+                        Vector3 aimPt = new(
+                            shooterContender.AimX,
+                            float.IsFinite(shooterContender.AimY) ? shooterContender.AimY : shooterContender.Y,
+                            shooterContender.AimZ);
+                        Vector3 shooterOrigin = new(
+                            shooterContender.X,
+                            MatchRules.GetObserverEyeY(shooterContender.Y, shooterContender.Grid.Spec),
+                            shooterContender.Z);
+                        Vector3 aimVec = aimPt - shooterOrigin;
+                        Vector3 toSpec = new Vector3(
+                            spec.X,
+                            MatchRules.GetTargetAimY(spec.Y, spec.Grid.Spec),
+                            spec.Z) - shooterOrigin;
+                        float aimLenSq = aimVec.LengthSquared();
+                        float toSpecLenSq = toSpec.LengthSquared();
+                        if (aimLenSq > 1e-4f && toSpecLenSq > 1e-4f)
+                        {
+                            float cos = Vector3.Dot(aimVec, toSpec) / MathF.Sqrt(aimLenSq * toSpecLenSq);
+                            isIntentionalAim = cos >= 0.992f;
+                        }
+                    }
+
                     float inDx = shooterContender.X - hitPoint.X;
                     float inDz = shooterContender.Z - hitPoint.Z;
                     float inLen = MathF.Sqrt(inDx * inDx + inDz * inDz);
                     float? inDirX = inLen > 1e-3f ? inDx / inLen : null;
                     float? inDirZ = inLen > 1e-3f ? inDz / inLen : null;
 
-                    bool newlyProvoked = State.Spectators.OnSpectatorDamaged(spec, shooterContender.Id, inDirX, inDirZ);
+                    bool newlyProvoked = State.Spectators.OnSpectatorDamaged(
+                        spec,
+                        shooterContender.Id,
+                        inDirX,
+                        inDirZ,
+                        damage,
+                        isSplash,
+                        isIntentionalAim);
                     if (newlyProvoked)
                     {
                         spec.BroadcastWakeupEmitted = true;
@@ -8160,6 +8208,7 @@ namespace RustToDust.Ymir
                 weaponClass,
                 weaponId,
                 isAirburst,
+                isSplash: false,
                 damage,
                 heatTransfer,
                 shooterContender,
@@ -8272,6 +8321,7 @@ namespace RustToDust.Ymir
                     weaponClass,
                     weaponId,
                     isPdFlak: false,
+                    isSplash: true,
                     splashDamage * atten,
                     heatTransfer * atten,
                     shooterContender,
@@ -8320,6 +8370,7 @@ namespace RustToDust.Ymir
                     weaponClass,
                     weaponId,
                     isPdFlak: false,
+                    isSplash: true,
                     splashDamage * atten,
                     heatTransfer * atten,
                     shooterContender,

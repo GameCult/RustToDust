@@ -38,6 +38,13 @@ namespace RustToDust.ArenaBots.Common
         float StepOutDistM,
         float Score);
 
+    public readonly record struct LineOfFireAvoidance(
+        bool HasHazard,
+        bool ShouldYield,
+        float EscapeDirX,
+        float EscapeDirZ,
+        float Strength);
+
     public static class BotTacticalQueries
     {
         private static readonly float[] CoverSampleRadii = { 11f, 21f, 33f };
@@ -2662,10 +2669,15 @@ namespace RustToDust.ArenaBots.Common
             out float perchX,
             out float perchZ)
         {
-            float fallbackR = obs.Match.SafeRingRadius + (obs.Spectator?.RingOffset ?? 28f);
+            float fallbackR = MathF.Max(
+                obs.Match.SafeRingRadius + 24f,
+                obs.Match.SafeRingRadius + (obs.Spectator?.RingOffset ?? 30f));
             float maxBound = MathF.Max(40f, obs.Match.ArenaHalfExtent - 18f);
-            perchX = Math.Clamp(obs.Match.SafeRingCenterX + MathF.Cos(sectorAngle) * fallbackR, -maxBound, maxBound);
-            perchZ = Math.Clamp(obs.Match.SafeRingCenterZ + MathF.Sin(sectorAngle) * fallbackR, -maxBound, maxBound);
+            (perchX, perchZ) = EnsureOutsideSafeRing(
+                in obs,
+                obs.Match.SafeRingCenterX + MathF.Cos(sectorAngle) * fallbackR,
+                obs.Match.SafeRingCenterZ + MathF.Sin(sectorAngle) * fallbackR,
+                minOuterMarginM: 24f);
 
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
@@ -2676,13 +2688,15 @@ namespace RustToDust.ArenaBots.Common
             float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
             float sensorLimit = MathF.Max(60f, obs.World.MaxSensorRangeMeters - 6f);
             float sensorLimitSq = sensorLimit * sensorLimit;
+            float minFloorRadius = obs.Match.SafeRingRadius + 24f;
+            float minFloorRadiusSq = minFloorRadius * minFloorRadius;
 
             ReadOnlySpan<float> azOffsets = stackalloc float[] { 0f, 0.08f, -0.08f, 0.16f, -0.16f };
             ReadOnlySpan<float> radii = stackalloc float[]
             {
-                obs.Match.SafeRingRadius + 18f,
-                obs.Match.SafeRingRadius + 44f,
-                obs.Match.SafeRingRadius + 70f
+                obs.Match.SafeRingRadius + 30f,
+                obs.Match.SafeRingRadius + 55f,
+                obs.Match.SafeRingRadius + 80f
             };
 
             Span<OverwatchCandidate> cands = stackalloc OverwatchCandidate[15];
@@ -2698,6 +2712,12 @@ namespace RustToDust.ArenaBots.Common
                 {
                     float cx = Math.Clamp(obs.Match.SafeRingCenterX + cosA * radii[r], -maxBound, maxBound);
                     float cz = Math.Clamp(obs.Match.SafeRingCenterZ + sinA * radii[r], -maxBound, maxBound);
+                    float rdx = cx - obs.Match.SafeRingCenterX;
+                    float rdz = cz - obs.Match.SafeRingCenterZ;
+                    if (rdx * rdx + rdz * rdz < minFloorRadiusSq)
+                    {
+                        continue;
+                    }
 
                     if (!TryEvaluateCoverCandidate(
                         in obs, cx, cz, pad, float.PositiveInfinity, eyeOffset, minNy: 0.78f,
@@ -2725,6 +2745,14 @@ namespace RustToDust.ArenaBots.Common
 
                     float hInward = obs.World.SampleTerrainHeight(cx + inX * 26f, cz + inZ * 26f);
                     float elevScore = hHere * 2.0f + MathF.Max(0f, hHere - hInward) * 1.1f;
+                    if (obs.VisibleContenders.Length > 0 || obs.VisibleOrdnance.Length > 0)
+                    {
+                        float hazard = AccumulatePointCorridorHazard(in obs, cx, cz, out _, out _);
+                        if (hazard > 0f)
+                        {
+                            elevScore -= 60f * hazard;
+                        }
+                    }
 
                     cands[count++] = new OverwatchCandidate
                     {
@@ -2915,6 +2943,414 @@ namespace RustToDust.ArenaBots.Common
                 }
             }
             return best;
+        }
+
+        public static (float X, float Z) EnsureOutsideSafeRing(
+            in BotObservation obs,
+            float goalX,
+            float goalZ,
+            float minOuterMarginM = 24f)
+        {
+            float maxBound = MathF.Max(40f, obs.Match.ArenaHalfExtent - 18f);
+            float cx = obs.Match.SafeRingCenterX;
+            float cz = obs.Match.SafeRingCenterZ;
+            float minR = obs.Match.SafeRingRadius + MathF.Max(0f, minOuterMarginM);
+
+            float dx = goalX - cx;
+            float dz = goalZ - cz;
+            float d2 = dx * dx + dz * dz;
+            if (d2 >= minR * minR)
+            {
+                return (Math.Clamp(goalX, -maxBound, maxBound), Math.Clamp(goalZ, -maxBound, maxBound));
+            }
+
+            float dirX;
+            float dirZ;
+            if (d2 > 1e-4f)
+            {
+                float d = MathF.Sqrt(d2);
+                dirX = dx / d;
+                dirZ = dz / d;
+            }
+            else
+            {
+                float sdx = obs.Self.Position.X - cx;
+                float sdz = obs.Self.Position.Z - cz;
+                float sd2 = sdx * sdx + sdz * sdz;
+                if (sd2 > 1e-4f)
+                {
+                    float sd = MathF.Sqrt(sd2);
+                    dirX = sdx / sd;
+                    dirZ = sdz / sd;
+                }
+                else
+                {
+                    dirX = MathF.Sin(obs.Self.Yaw);
+                    dirZ = MathF.Cos(obs.Self.Yaw);
+                }
+            }
+
+            float outX = Math.Clamp(cx + dirX * minR, -maxBound, maxBound);
+            float outZ = Math.Clamp(cz + dirZ * minR, -maxBound, maxBound);
+            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
+            if (!obs.World.IsPointBlocked(outX, outZ, pad))
+            {
+                return (outX, outZ);
+            }
+
+            float baseAng = MathF.Atan2(dirZ, dirX);
+            ReadOnlySpan<float> azSteps = stackalloc float[] { 0.12f, -0.12f, 0.24f, -0.24f, 0.40f, -0.40f };
+            for (int rStep = 0; rStep <= 2; rStep++)
+            {
+                float candR = minR + rStep * 14f;
+                for (int a = 0; a < azSteps.Length; a++)
+                {
+                    float ang = baseAng + azSteps[a];
+                    float tx = Math.Clamp(cx + MathF.Cos(ang) * candR, -maxBound, maxBound);
+                    float tz = Math.Clamp(cz + MathF.Sin(ang) * candR, -maxBound, maxBound);
+                    if (!obs.World.IsPointBlocked(tx, tz, pad))
+                    {
+                        return (tx, tz);
+                    }
+                }
+            }
+
+            return (outX, outZ);
+        }
+
+        public static (float WaypointX, float WaypointZ) ComputeTangentialPerimeterWaypoint(
+            in BotObservation obs,
+            float goalX,
+            float goalZ,
+            float minOuterMarginM = 24f,
+            float lookaheadM = 38f)
+        {
+            (float clampedGoalX, float clampedGoalZ) = EnsureOutsideSafeRing(in obs, goalX, goalZ, minOuterMarginM);
+            float cx = obs.Match.SafeRingCenterX;
+            float cz = obs.Match.SafeRingCenterZ;
+            float minR = obs.Match.SafeRingRadius + MathF.Max(0f, minOuterMarginM);
+            float maxBound = MathF.Max(40f, obs.Match.ArenaHalfExtent - 18f);
+
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float segX = clampedGoalX - selfX;
+            float segZ = clampedGoalZ - selfZ;
+            float segLenSq = segX * segX + segZ * segZ;
+            if (segLenSq < 9f)
+            {
+                return (clampedGoalX, clampedGoalZ);
+            }
+
+            float rsx = selfX - cx;
+            float rsz = selfZ - cz;
+            float selfR = MathF.Sqrt(rsx * rsx + rsz * rsz);
+
+            float t = Math.Clamp(((cx - selfX) * segX + (cz - selfZ) * segZ) / segLenSq, 0f, 1f);
+            float closestX = selfX + segX * t;
+            float closestZ = selfZ + segZ * t;
+            float closestDistSq = (closestX - cx) * (closestX - cx) + (closestZ - cz) * (closestZ - cz);
+
+            if (selfR >= minR - 2f && closestDistSq >= minR * minR)
+            {
+                return (clampedGoalX, clampedGoalZ);
+            }
+
+            float rgx = clampedGoalX - cx;
+            float rgz = clampedGoalZ - cz;
+            float goalR = MathF.Sqrt(rgx * rgx + rgz * rgz);
+
+            float selfAng = selfR > 1e-3f ? MathF.Atan2(rsz, rsx) : MathF.Atan2(rgz, rgx);
+            float goalAng = goalR > 1e-3f ? MathF.Atan2(rgz, rgx) : selfAng;
+            float deltaAng = MatchRules.NormalizeAngle(goalAng - selfAng);
+
+            float targetR = selfR < minR
+                ? MathF.Max(minR, goalR)
+                : MathF.Max(minR, selfR + Math.Clamp(goalR - selfR, -20f, 20f));
+
+            float arcRadius = MathF.Max(minR, selfR);
+            float stepArc = MathF.Min(MathF.Abs(deltaAng), MathF.Max(0.22f, lookaheadM / MathF.Max(20f, arcRadius)));
+            float wpAng = selfAng + (deltaAng >= 0f ? stepArc : -stepArc);
+            float wpX = Math.Clamp(cx + MathF.Cos(wpAng) * targetR, -maxBound, maxBound);
+            float wpZ = Math.Clamp(cz + MathF.Sin(wpAng) * targetR, -maxBound, maxBound);
+
+            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
+            if (!obs.World.IsPointBlocked(wpX, wpZ, pad))
+            {
+                return (wpX, wpZ);
+            }
+
+            for (int rStep = 1; rStep <= 3; rStep++)
+            {
+                float altR = targetR + rStep * 14f;
+                float ax = Math.Clamp(cx + MathF.Cos(wpAng) * altR, -maxBound, maxBound);
+                float az = Math.Clamp(cz + MathF.Sin(wpAng) * altR, -maxBound, maxBound);
+                if (!obs.World.IsPointBlocked(ax, az, pad))
+                {
+                    return (ax, az);
+                }
+            }
+
+            return (wpX, wpZ);
+        }
+
+        public static LineOfFireAvoidance ComputeLineOfFireAvoidance(
+            in BotObservation obs,
+            float goalX,
+            float goalZ)
+        {
+            if (obs.VisibleContenders.Length == 0 && obs.VisibleOrdnance.Length == 0)
+            {
+                return default;
+            }
+
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float selfStrength = AccumulatePointCorridorHazard(in obs, selfX, selfZ, out float escX, out float escZ);
+            if (selfStrength > 0f)
+            {
+                return new LineOfFireAvoidance(
+                    HasHazard: true,
+                    ShouldYield: false,
+                    EscapeDirX: escX,
+                    EscapeDirZ: escZ,
+                    Strength: selfStrength);
+            }
+
+            float dx = goalX - selfX;
+            float dz = goalZ - selfZ;
+            float dist = MathF.Sqrt(dx * dx + dz * dz);
+            if (dist >= 2f)
+            {
+                float probeDist = MathF.Min(dist, 22f);
+                float lx = selfX + (dx / dist) * probeDist;
+                float lz = selfZ + (dz / dist) * probeDist;
+                float lookStrength = AccumulatePointCorridorHazard(in obs, lx, lz, out float lookEscX, out float lookEscZ);
+                if (lookStrength > 0f)
+                {
+                    return new LineOfFireAvoidance(
+                        HasHazard: false,
+                        ShouldYield: true,
+                        EscapeDirX: lookEscX,
+                        EscapeDirZ: lookEscZ,
+                        Strength: lookStrength);
+                }
+            }
+
+            return default;
+        }
+
+        private static float AccumulatePointCorridorHazard(
+            in BotObservation obs,
+            float px,
+            float pz,
+            out float escapeDirX,
+            out float escapeDirZ)
+        {
+            float outDx = px - obs.Match.SafeRingCenterX;
+            float outDz = pz - obs.Match.SafeRingCenterZ;
+            float outLen = MathF.Sqrt(outDx * outDx + outDz * outDz);
+            float outX = outLen > 1e-3f ? outDx / outLen : MathF.Sin(obs.Self.Yaw);
+            float outZ = outLen > 1e-3f ? outDz / outLen : MathF.Cos(obs.Self.Yaw);
+
+            float sumX = 0f;
+            float sumZ = 0f;
+            float maxStrength = 0f;
+
+            // 1. Visible contender aim / firing cones
+            for (int i = 0; i < obs.VisibleContenders.Length; i++)
+            {
+                ref readonly var c = ref obs.VisibleContenders[i];
+                float aimDx;
+                float aimDz;
+                if (c.AimPoint != Vector3.Zero)
+                {
+                    aimDx = c.AimPoint.X - c.Position.X;
+                    aimDz = c.AimPoint.Z - c.Position.Z;
+                }
+                else
+                {
+                    aimDx = MathF.Sin(c.Yaw);
+                    aimDz = MathF.Cos(c.Yaw);
+                }
+
+                float aimLenSq = aimDx * aimDx + aimDz * aimDz;
+                if (aimLenSq < 1e-4f)
+                {
+                    aimDx = MathF.Sin(c.Yaw);
+                    aimDz = MathF.Cos(c.Yaw);
+                }
+                else
+                {
+                    float invAimLen = 1f / MathF.Sqrt(aimLenSq);
+                    aimDx *= invAimLen;
+                    aimDz *= invAimLen;
+                }
+
+                float toPx = px - c.Position.X;
+                float toPz = pz - c.Position.Z;
+                float along = toPx * aimDx + toPz * aimDz;
+                if (along < 0f || along > 215f)
+                {
+                    continue;
+                }
+
+                float perpBaseX = -aimDz;
+                float perpBaseZ = aimDx;
+                float perpSigned = toPx * perpBaseX + toPz * perpBaseZ;
+                float perpDist = MathF.Abs(perpSigned);
+                float coneHalfW = (c.IsFiring ? 10f : 7f) + along * (c.IsFiring ? 0.22f : 0.14f);
+                if (perpDist < coneHalfW)
+                {
+                    float strength = (c.IsFiring ? 1.5f : 0.85f) * (1f - perpDist / coneHalfW);
+                    float sideSign = perpDist >= 1.0f
+                        ? (perpSigned >= 0f ? 1f : -1f)
+                        : ((perpBaseX * outX + perpBaseZ * outZ) >= 0f ? 1f : -1f);
+                    AddBiasedEscape(perpBaseX * sideSign, perpBaseZ * sideSign, outX, outZ, strength, ref sumX, ref sumZ, ref maxStrength);
+                }
+            }
+
+            // 2. Duel corridors between opposing visible contenders
+            for (int i = 0; i < obs.VisibleContenders.Length; i++)
+            {
+                ref readonly var a = ref obs.VisibleContenders[i];
+                for (int j = i + 1; j < obs.VisibleContenders.Length; j++)
+                {
+                    ref readonly var b = ref obs.VisibleContenders[j];
+                    if (a.SquadId == b.SquadId)
+                    {
+                        continue;
+                    }
+
+                    float segX = b.Position.X - a.Position.X;
+                    float segZ = b.Position.Z - a.Position.Z;
+                    float segLenSq = segX * segX + segZ * segZ;
+                    if (segLenSq <= 4f || segLenSq > 220f * 220f)
+                    {
+                        continue;
+                    }
+
+                    float t = Math.Clamp(((px - a.Position.X) * segX + (pz - a.Position.Z) * segZ) / segLenSq, 0f, 1f);
+                    float cx = a.Position.X + segX * t;
+                    float cz = a.Position.Z + segZ * t;
+                    float offX = px - cx;
+                    float offZ = pz - cz;
+                    float dist = MathF.Sqrt(offX * offX + offZ * offZ);
+                    bool activeFire = a.IsFiring || b.IsFiring;
+                    float corridorHalfW = activeFire ? 18f : 12f;
+                    if (dist < corridorHalfW)
+                    {
+                        float strength = (activeFire ? 1.4f : 0.9f) * (1f - dist / corridorHalfW);
+                        float invSegLen = 1f / MathF.Sqrt(segLenSq);
+                        float perpBaseX = -segZ * invSegLen;
+                        float perpBaseZ = segX * invSegLen;
+                        float sideSign = dist >= 1.0f
+                            ? ((offX * perpBaseX + offZ * perpBaseZ) >= 0f ? 1f : -1f)
+                            : ((perpBaseX * outX + perpBaseZ * outZ) >= 0f ? 1f : -1f);
+                        AddBiasedEscape(perpBaseX * sideSign, perpBaseZ * sideSign, outX, outZ, strength, ref sumX, ref sumZ, ref maxStrength);
+                    }
+                }
+            }
+
+            // 3. Visible ordnance trajectories
+            for (int i = 0; i < obs.VisibleOrdnance.Length; i++)
+            {
+                ref readonly var ord = ref obs.VisibleOrdnance[i];
+                if (!ord.IsHostile && !ord.IsTargetingSelf)
+                {
+                    continue;
+                }
+
+                float toPx = px - ord.Position.X;
+                float toPz = pz - ord.Position.Z;
+                float vXzSq = ord.Velocity.X * ord.Velocity.X + ord.Velocity.Z * ord.Velocity.Z;
+                if (vXzSq < 4f)
+                {
+                    if (ord.ThreatRadius > 0f)
+                    {
+                        float d2 = toPx * toPx + toPz * toPz;
+                        float hazardR = MathF.Max(ord.ThreatRadius, 4f) + 8f;
+                        if (d2 < hazardR * hazardR)
+                        {
+                            float d = MathF.Sqrt(d2);
+                            float strength = 1.6f * (1f - d / hazardR);
+                            float ax = d > 1e-3f ? toPx / d : outX;
+                            float az = d > 1e-3f ? toPz / d : outZ;
+                            AddBiasedEscape(ax, az, outX, outZ, strength, ref sumX, ref sumZ, ref maxStrength);
+                        }
+                    }
+                    continue;
+                }
+
+                float tCpa = (toPx * ord.Velocity.X + toPz * ord.Velocity.Z) / vXzSq;
+                if (tCpa < 0f || tCpa > 1.8f)
+                {
+                    continue;
+                }
+
+                float cpaX = toPx - ord.Velocity.X * tCpa;
+                float cpaZ = toPz - ord.Velocity.Z * tCpa;
+                float cpaDist = MathF.Sqrt(cpaX * cpaX + cpaZ * cpaZ);
+                float ordHazardR = MathF.Max(ord.ThreatRadius, 4f) + 10f;
+                if (cpaDist < ordHazardR)
+                {
+                    float strength = 2.0f * (1f - cpaDist / ordHazardR);
+                    float invV = 1f / MathF.Sqrt(vXzSq);
+                    float perpBaseX = -ord.Velocity.Z * invV;
+                    float perpBaseZ = ord.Velocity.X * invV;
+                    float sideSign = cpaDist >= 1.0f
+                        ? ((cpaX * perpBaseX + cpaZ * perpBaseZ) >= 0f ? 1f : -1f)
+                        : ((perpBaseX * outX + perpBaseZ * outZ) >= 0f ? 1f : -1f);
+                    AddBiasedEscape(perpBaseX * sideSign, perpBaseZ * sideSign, outX, outZ, strength, ref sumX, ref sumZ, ref maxStrength);
+                }
+            }
+
+            float sumLenSq = sumX * sumX + sumZ * sumZ;
+            if (sumLenSq > 1e-4f)
+            {
+                float inv = 1f / MathF.Sqrt(sumLenSq);
+                escapeDirX = sumX * inv;
+                escapeDirZ = sumZ * inv;
+            }
+            else
+            {
+                escapeDirX = outX;
+                escapeDirZ = outZ;
+            }
+
+            return maxStrength;
+
+            static void AddBiasedEscape(
+                float perpX,
+                float perpZ,
+                float outX,
+                float outZ,
+                float strength,
+                ref float sumX,
+                ref float sumZ,
+                ref float maxStrength)
+            {
+                float bx = perpX * 0.88f + outX * 0.35f;
+                float bz = perpZ * 0.88f + outZ * 0.35f;
+                float bLenSq = bx * bx + bz * bz;
+                if (bLenSq > 1e-4f)
+                {
+                    float inv = 1f / MathF.Sqrt(bLenSq);
+                    bx *= inv;
+                    bz *= inv;
+                }
+                else
+                {
+                    bx = outX;
+                    bz = outZ;
+                }
+
+                sumX += bx * strength;
+                sumZ += bz * strength;
+                if (strength > maxStrength)
+                {
+                    maxStrength = strength;
+                }
+            }
         }
     }
 }

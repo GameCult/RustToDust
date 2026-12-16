@@ -91,7 +91,9 @@ namespace RustToDust.Core.Bots
         ChassisSpec Chassis,
         float CoreHpRatio,
         float TotalArmorRatio,
-        float MaxThermalRatio);
+        float MaxThermalRatio,
+        Vector3 AimPoint = default,
+        bool IsFiring = false);
 
     public readonly record struct BotRadarGhost(
         float LastSeenX,

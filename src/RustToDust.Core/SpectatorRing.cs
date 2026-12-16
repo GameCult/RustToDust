@@ -169,6 +169,17 @@ namespace RustToDust.Core
         public const float ClearanceAggroDecayPerSec = 0.65f;
         public const float ClearanceAggroProportionalDecayPerSec = 0.25f;
         public const float ClearanceAggroHoldSec = 2.0f;
+        public const float ProvocationGraceHoldSec = 1.5f;
+        public const float ProvocationDecayPerSec = 18f;
+        public const float ProvocationIntentionalDamageThreshold = 55f;
+        public const float ProvocationStrayDamageThreshold = 75f;
+        public const int ProvocationIntentionalHitsThreshold = 3;
+        public const int ProvocationStrayHitsThreshold = 4;
+        public const float ProvocationSplashScale = 0.25f;
+        public const float DesertLateGrandstandFloorM = 195f;
+        public const float SionLateGrandstandFloorM = 230f;
+        public const float LateGrandstandRampStartDesert = 220f;
+        public const float LateGrandstandRampStartSion = 260f;
 
         private struct ContenderAwareness
         {
@@ -183,8 +194,16 @@ namespace RustToDust.Core
             public int ReinforceCount;
         }
 
+        private struct ProvocationLedgerEntry
+        {
+            public float AccumulatedDamage;
+            public float HoldTimer;
+            public int DirectHitCount;
+        }
+
         private readonly List<SpectatorState> _spectators = new();
         private readonly ContenderAwareness[] _awarenessByContender = new ContenderAwareness[MatchState.ContenderCount];
+        private readonly ProvocationLedgerEntry[] _provocationLedger;
         private int _nextSpectatorSerial;
 
         public SpectatorRing(
@@ -211,6 +230,7 @@ namespace RustToDust.Core
                 _awarenessByContender[i].TimeSinceSeen = TargetMemoryDuration + 1f;
             }
             SpawnRing(rng, count);
+            _provocationLedger = new ProvocationLedgerEntry[_spectators.Count * MatchState.ContenderCount];
             _nextSpectatorSerial = _spectators.Count;
         }
 
@@ -452,7 +472,13 @@ namespace RustToDust.Core
                     aw.ClearanceAggro = 0f;
                     aw.AggroHoldTimer = 0f;
                     aw.ReinforceTimer = 0f;
+                    ClearContenderProvocation(contender.Id);
                     continue;
+                }
+
+                if (dt > 0f)
+                {
+                    AdvanceContenderProvocationDecay(contender.Id, dt);
                 }
 
                 float outsideDist = ComputeOutsideDist(contender);
@@ -1032,6 +1058,7 @@ namespace RustToDust.Core
                 }
             }
 
+            ClearSlotProvocation(index);
             _spectators[index] = fresh;
         }
 
@@ -1039,15 +1066,55 @@ namespace RustToDust.Core
             SpectatorState spectator,
             int attackerContenderId,
             float? incomingDirX = null,
-            float? incomingDirZ = null)
+            float? incomingDirZ = null,
+            float damage = 100f,
+            bool isSplash = false,
+            bool isIntentionalAim = true)
         {
-            if (!spectator.Alive)
+            if (!spectator.Alive || damage <= 0f)
             {
                 return false;
             }
 
             if (spectator.Stance == SpectatorStance.Neutral || spectator.Stance == SpectatorStance.Cleared)
             {
+                bool shouldProvoke;
+                int slotIdx = FindSlotIndex(spectator);
+                if (slotIdx >= 0 && (uint)attackerContenderId < (uint)MatchState.ContenderCount)
+                {
+                    float scaledDmg = isSplash ? damage * ProvocationSplashScale : damage;
+                    ref var entry = ref _provocationLedger[slotIdx * MatchState.ContenderCount + attackerContenderId];
+                    entry.AccumulatedDamage += scaledDmg;
+                    if (!isSplash)
+                    {
+                        entry.DirectHitCount++;
+                    }
+                    entry.HoldTimer = ProvocationGraceHoldSec;
+
+                    float dmgThreshold = isIntentionalAim
+                        ? ProvocationIntentionalDamageThreshold
+                        : ProvocationStrayDamageThreshold;
+                    int hitThreshold = isIntentionalAim
+                        ? ProvocationIntentionalHitsThreshold
+                        : ProvocationStrayHitsThreshold;
+
+                    // Splash grazes alone (0 direct hits) never solo-provoke; once a direct hit lands or threshold is met, provoke.
+                    shouldProvoke = (!isSplash || entry.DirectHitCount > 0) &&
+                        (entry.AccumulatedDamage >= dmgThreshold || entry.DirectHitCount >= hitThreshold);
+                }
+                else
+                {
+                    float dmgThreshold = isIntentionalAim
+                        ? ProvocationIntentionalDamageThreshold
+                        : ProvocationStrayDamageThreshold;
+                    shouldProvoke = !isSplash && damage >= dmgThreshold;
+                }
+
+                if (!shouldProvoke)
+                {
+                    return false;
+                }
+
                 bool sameTargetWithFreshMemory = spectator.TargetContenderId == attackerContenderId &&
                     (spectator.HasTargetLos || spectator.TimeSinceLastSeen < TargetMemoryDuration);
 
@@ -1109,12 +1176,75 @@ namespace RustToDust.Core
             return outsideDist + aggroExcess;
         }
 
-        private static void ResetToNeutral(SpectatorState spec)
+        private void ResetToNeutral(SpectatorState spec)
         {
             spec.Stance = SpectatorStance.Neutral;
             spec.TargetContenderId = null;
             spec.HasTargetLos = false;
             spec.TimeSinceLastSeen = TargetMemoryDuration + 1f;
+            int slotIdx = FindSlotIndex(spec);
+            if (slotIdx >= 0)
+            {
+                ClearSlotProvocation(slotIdx);
+            }
+        }
+
+        private int FindSlotIndex(SpectatorState spec)
+        {
+            for (int i = 0; i < _spectators.Count; i++)
+            {
+                if (ReferenceEquals(_spectators[i], spec) || _spectators[i].Id == spec.Id)
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private void ClearSlotProvocation(int slotIdx)
+        {
+            if ((uint)slotIdx >= (uint)_spectators.Count)
+            {
+                return;
+            }
+            int rowStart = slotIdx * MatchState.ContenderCount;
+            Array.Clear(_provocationLedger, rowStart, MatchState.ContenderCount);
+        }
+
+        private void ClearContenderProvocation(int contenderId)
+        {
+            if ((uint)contenderId >= (uint)MatchState.ContenderCount)
+            {
+                return;
+            }
+            for (int s = 0; s < _spectators.Count; s++)
+            {
+                _provocationLedger[s * MatchState.ContenderCount + contenderId] = default;
+            }
+        }
+
+        private void AdvanceContenderProvocationDecay(int contenderId, float dt)
+        {
+            if ((uint)contenderId >= (uint)MatchState.ContenderCount)
+            {
+                return;
+            }
+            for (int s = 0; s < _spectators.Count; s++)
+            {
+                ref var entry = ref _provocationLedger[s * MatchState.ContenderCount + contenderId];
+                if (entry.HoldTimer > 0f)
+                {
+                    entry.HoldTimer = MathF.Max(0f, entry.HoldTimer - dt);
+                }
+                else if (entry.AccumulatedDamage > 0f || entry.DirectHitCount > 0)
+                {
+                    entry.AccumulatedDamage = MathF.Max(0f, entry.AccumulatedDamage - ProvocationDecayPerSec * dt);
+                    if (entry.AccumulatedDamage <= 0f)
+                    {
+                        entry.DirectHitCount = 0;
+                    }
+                }
+            }
         }
 
         private void UpdateWatcherTracking(
@@ -1242,6 +1372,17 @@ namespace RustToDust.Core
         public (float X, float Z) GetPerimeterSlot(SpectatorState spec)
         {
             float r = SafeRadius + spec.RingOffset;
+            if (spec.Tier == SpectatorTier.Tourist)
+            {
+                bool isSion = StartRadius > 800f;
+                float rampStart = isSion ? LateGrandstandRampStartSion : LateGrandstandRampStartDesert;
+                if (SafeRadius < rampStart)
+                {
+                    float floor = isSion ? SionLateGrandstandFloorM : DesertLateGrandstandFloorM;
+                    float staggeredFloor = floor + MathF.Max(0f, spec.RingOffset - 25f) * 0.4f;
+                    r = MathF.Max(r, staggeredFloor);
+                }
+            }
             return (SafeCenterX + MathF.Cos(spec.RingAngle) * r, SafeCenterZ + MathF.Sin(spec.RingAngle) * r);
         }
 

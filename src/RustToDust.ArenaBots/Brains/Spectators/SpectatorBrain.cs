@@ -149,16 +149,25 @@ namespace RustToDust.ArenaBots.Brains.Spectators
         {
             float maxBound = MathF.Max(40f, obs.Match.ArenaHalfExtent - 18f);
             float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.5f;
-            float gx = Math.Clamp(ctx.PerimeterSlotX, -maxBound, maxBound);
-            float gz = Math.Clamp(ctx.PerimeterSlotZ, -maxBound, maxBound);
+            float grandstandFloor = obs.Match.MapKind == ArenaMapKind.Sion
+                ? SpectatorRing.SionLateGrandstandFloorM
+                : SpectatorRing.DesertLateGrandstandFloorM;
+            float minOuterMargin = MathF.Max(24f, grandstandFloor - obs.Match.SafeRingRadius);
+
+            (float gx, float gz) = BotTacticalQueries.EnsureOutsideSafeRing(
+                in obs,
+                ctx.PerimeterSlotX,
+                ctx.PerimeterSlotZ,
+                minOuterMargin);
 
             if (obs.World.IsPointBlocked(gx, gz, pad))
             {
                 float baseAng = MathF.Atan2(gz - obs.Match.SafeRingCenterZ, gx - obs.Match.SafeRingCenterX);
+                float baseR = MathF.Max(obs.Match.SafeRingRadius + minOuterMargin, obs.Match.SafeRingRadius + ctx.RingOffset);
                 bool found = false;
                 for (int step = 0; step <= 8 && !found; step++)
                 {
-                    float r = obs.Match.SafeRingRadius + ctx.RingOffset + step * 12f;
+                    float r = baseR + step * 12f;
                     for (int sign = -1; sign <= 1; sign += 2)
                     {
                         float ang = baseAng + sign * (step + 1) * 0.03f;
@@ -175,15 +184,18 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 }
                 if (!found && !obs.World.IsPointBlocked(obs.Self.Position.X, obs.Self.Position.Z, pad * 0.7f))
                 {
-                    gx = obs.Self.Position.X;
-                    gz = obs.Self.Position.Z;
+                    (gx, gz) = BotTacticalQueries.EnsureOutsideSafeRing(
+                        in obs,
+                        obs.Self.Position.X,
+                        obs.Self.Position.Z,
+                        minOuterMargin);
                 }
             }
 
             float centerX = obs.Match.SafeRingCenterX;
             float centerZ = obs.Match.SafeRingCenterZ;
 
-            // Polite parade berth: steer laterally around parked Patrons/Exemplars or other spectators on the ring
+            // Polite parade berth: steer laterally around parked Patrons/Exemplars or other spectators, clamped outside safe ring
             float pushX = 0f;
             float pushZ = 0f;
             for (int a = 0; a < obs.Allies.Length; a++)
@@ -202,8 +214,11 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             }
             if (pushX != 0f || pushZ != 0f)
             {
-                float nx = Math.Clamp(gx + pushX, -maxBound, maxBound);
-                float nz = Math.Clamp(gz + pushZ, -maxBound, maxBound);
+                (float nx, float nz) = BotTacticalQueries.EnsureOutsideSafeRing(
+                    in obs,
+                    gx + pushX,
+                    gz + pushZ,
+                    minOuterMargin);
                 if (!obs.World.IsPointBlocked(nx, nz, pad))
                 {
                     gx = nx;
@@ -213,10 +228,44 @@ namespace RustToDust.ArenaBots.Brains.Spectators
 
             float centerY = obs.World.SampleTerrainHeight(centerX, centerZ) + 2.5f;
 
-            var steering = _nav.SteerTowardGoal(
+            var lof = BotTacticalQueries.ComputeLineOfFireAvoidance(in obs, gx, gz);
+            if (lof.HasHazard)
+            {
+                (float ex, float ez) = BotTacticalQueries.EnsureOutsideSafeRing(
+                    in obs,
+                    obs.Self.Position.X + lof.EscapeDirX * 28f,
+                    obs.Self.Position.Z + lof.EscapeDirZ * 28f,
+                    minOuterMargin);
+                if (!obs.World.IsPointBlocked(ex, ez, pad))
+                {
+                    gx = ex;
+                    gz = ez;
+                }
+            }
+            else if (lof.ShouldYield)
+            {
+                return new BotDecision(
+                    Throttle: 0f,
+                    Steer: 0f,
+                    AimWorldX: centerX,
+                    AimWorldZ: centerZ,
+                    Fire: false,
+                    Brake: false,
+                    AimWorldY: centerY,
+                    ExtraSpreadRad: 0.035f,
+                    FireGroupMask: 0);
+            }
+
+            (float wpX, float wpZ) = BotTacticalQueries.ComputeTangentialPerimeterWaypoint(
                 in obs,
                 gx,
                 gz,
+                minOuterMarginM: minOuterMargin);
+
+            var steering = _nav.SteerTowardGoal(
+                in obs,
+                wpX,
+                wpZ,
                 hasCombatTarget: false,
                 aimX: centerX,
                 aimZ: centerZ,
@@ -250,23 +299,48 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 }
                 else
                 {
-                    _perchX = ctx.PerimeterSlotX;
-                    _perchZ = ctx.PerimeterSlotZ;
+                    (_perchX, _perchZ) = BotTacticalQueries.EnsureOutsideSafeRing(
+                        in obs,
+                        ctx.PerimeterSlotX,
+                        ctx.PerimeterSlotZ,
+                        minOuterMarginM: 24f);
                 }
                 _perchSafeRadius = obs.Match.SafeRingRadius;
                 _hasPerch = true;
                 _perchTransitTime = 0f;
             }
 
+            (_perchX, _perchZ) = BotTacticalQueries.EnsureOutsideSafeRing(
+                in obs,
+                _perchX,
+                _perchZ,
+                minOuterMarginM: 24f);
+
             float centerX = obs.Match.SafeRingCenterX;
             float centerZ = obs.Match.SafeRingCenterZ;
             float centerY = obs.World.SampleTerrainHeight(centerX, centerZ) + 2.5f;
+
+            var lof = BotTacticalQueries.ComputeLineOfFireAvoidance(in obs, _perchX, _perchZ);
+            if (lof.HasHazard)
+            {
+                float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
+                (float ex, float ez) = BotTacticalQueries.EnsureOutsideSafeRing(
+                    in obs,
+                    obs.Self.Position.X + lof.EscapeDirX * 24f,
+                    obs.Self.Position.Z + lof.EscapeDirZ * 24f,
+                    minOuterMarginM: 24f);
+                if (!obs.World.IsPointBlocked(ex, ez, pad))
+                {
+                    _perchX = ex;
+                    _perchZ = ez;
+                }
+            }
 
             float dx = _perchX - obs.Self.Position.X;
             float dz = _perchZ - obs.Self.Position.Z;
             float distSq = dx * dx + dz * dz;
 
-            if (distSq <= 2.4f * 2.4f || _perchTransitTime >= 9.5f || (_perchTransitTime >= 6.5f && _nav.IsRecovering))
+            if (!lof.HasHazard && (distSq <= 2.4f * 2.4f || _perchTransitTime >= 9.5f || (_perchTransitTime >= 6.5f && _nav.IsRecovering)))
             {
                 if (distSq > 2.4f * 2.4f)
                 {
@@ -303,11 +377,31 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     FireGroupMask: 0);
             }
 
-            _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
-            var steering = _nav.SteerTowardGoal(
+            if (lof.ShouldYield && !lof.HasHazard)
+            {
+                return new BotDecision(
+                    Throttle: 0f,
+                    Steer: 0f,
+                    AimWorldX: centerX,
+                    AimWorldZ: centerZ,
+                    Fire: false,
+                    Brake: false,
+                    AimWorldY: centerY,
+                    ExtraSpreadRad: 0.015f,
+                    FireGroupMask: 0);
+            }
+
+            (float wpX, float wpZ) = BotTacticalQueries.ComputeTangentialPerimeterWaypoint(
                 in obs,
                 _perchX,
                 _perchZ,
+                minOuterMarginM: 24f);
+
+            _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
+            var steering = _nav.SteerTowardGoal(
+                in obs,
+                wpX,
+                wpZ,
                 hasCombatTarget: false,
                 aimX: centerX,
                 aimZ: centerZ,
@@ -414,15 +508,52 @@ namespace RustToDust.ArenaBots.Brains.Spectators
 
             float goalX = _hasAmbushSpot ? _perchX : ctx.PerimeterSlotX;
             float goalZ = _hasAmbushSpot ? _perchZ : ctx.PerimeterSlotZ;
+            bool endgameOuterHold = obs.Match.SafeRingRadius < 180f;
+            if (endgameOuterHold)
+            {
+                (goalX, goalZ) = BotTacticalQueries.EnsureOutsideSafeRing(in obs, goalX, goalZ, minOuterMarginM: 24f);
+            }
             float laneAimX = _hasAmbushSpot ? _ambushSpot.LaneAimX : centerX;
             float laneAimZ = _hasAmbushSpot ? _ambushSpot.LaneAimZ : centerZ;
             float laneAimY = obs.World.SampleTerrainHeight(laneAimX, laneAimZ) + 2.2f;
+
+            var lof = BotTacticalQueries.ComputeLineOfFireAvoidance(in obs, goalX, goalZ);
+            if (!lof.HasHazard && (goalX - selfX) * (goalX - selfX) + (goalZ - selfZ) * (goalZ - selfZ) <= 2.4f * 2.4f)
+            {
+                _perchTransitTime = 0f;
+                float desiredYaw = MathF.Atan2(laneAimX - selfX, laneAimZ - selfZ);
+                float yawErr = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
+                if (MathF.Abs(yawErr) <= 0.22f || obs.Self.Chassis.Mobility == MobilityKind.Wheeled || obs.Self.Chassis.IsVtol)
+                {
+                    return new BotDecision(
+                        Throttle: 0f,
+                        Steer: 0f,
+                        AimWorldX: laneAimX,
+                        AimWorldZ: laneAimZ,
+                        Fire: false,
+                        Brake: true,
+                        AimWorldY: laneAimY,
+                        ExtraSpreadRad: 0.002f,
+                        FireGroupMask: 0);
+                }
+
+                return new BotDecision(
+                    Throttle: 0f,
+                    Steer: -Math.Clamp(yawErr * 1.1f, -0.55f, 0.55f),
+                    AimWorldX: laneAimX,
+                    AimWorldZ: laneAimZ,
+                    Fire: false,
+                    Brake: false,
+                    AimWorldY: laneAimY,
+                    ExtraSpreadRad: 0.002f,
+                    FireGroupMask: 0);
+            }
 
             float dx = goalX - selfX;
             float dz = goalZ - selfZ;
             float distSq = dx * dx + dz * dz;
 
-            if (distSq <= 2.4f * 2.4f || _perchTransitTime >= 9.5f || (_perchTransitTime >= 6.5f && _nav.IsRecovering))
+            if (!lof.HasHazard && (_perchTransitTime >= 9.5f || (_perchTransitTime >= 6.5f && _nav.IsRecovering)))
             {
                 if (distSq > 2.4f * 2.4f)
                 {
@@ -460,12 +591,58 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     FireGroupMask: 0);
             }
 
+            if (lof.ShouldYield && !lof.HasHazard)
+            {
+                return new BotDecision(
+                    Throttle: 0f,
+                    Steer: 0f,
+                    AimWorldX: laneAimX,
+                    AimWorldZ: laneAimZ,
+                    Fire: false,
+                    Brake: false,
+                    AimWorldY: laneAimY,
+                    ExtraSpreadRad: 0.002f,
+                    FireGroupMask: 0);
+            }
+
+            float transitX = goalX;
+            float transitZ = goalZ;
+            if (lof.HasHazard)
+            {
+                float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
+                float ex = selfX + lof.EscapeDirX * 24f;
+                float ez = selfZ + lof.EscapeDirZ * 24f;
+                if (endgameOuterHold)
+                {
+                    (ex, ez) = BotTacticalQueries.EnsureOutsideSafeRing(in obs, ex, ez, minOuterMarginM: 24f);
+                }
+                if (!obs.World.IsPointBlocked(ex, ez, pad))
+                {
+                    transitX = ex;
+                    transitZ = ez;
+                }
+            }
+
+            (float wpX, float wpZ, _) = BotTacticalQueries.SelectOccludedApproachWaypoint(
+                in obs,
+                transitX,
+                transitZ,
+                lookaheadM: 30f);
+            if (endgameOuterHold)
+            {
+                (wpX, wpZ) = BotTacticalQueries.ComputeTangentialPerimeterWaypoint(
+                    in obs,
+                    wpX,
+                    wpZ,
+                    minOuterMarginM: 24f);
+            }
+
             _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
 
             var steering = _nav.SteerTowardGoal(
                 in obs,
-                goalX,
-                goalZ,
+                wpX,
+                wpZ,
                 hasCombatTarget: false,
                 aimX: laneAimX,
                 aimZ: laneAimZ,
@@ -496,7 +673,9 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             float centerX = obs.Match.SafeRingCenterX;
             float centerZ = obs.Match.SafeRingCenterZ;
 
-            float minBandR = MathF.Max(140f, obs.Match.SafeRingRadius * 0.40f);
+            float minBandR = obs.Match.SafeRingRadius < 180f
+                ? obs.Match.SafeRingRadius + 24f
+                : MathF.Max(140f, obs.Match.SafeRingRadius * 0.40f);
             float maxBandR = MathF.Min(MathF.Max(60f, obs.Match.ArenaHalfExtent - 18f), obs.Match.SafeRingRadius + 80f);
             float minBandSq = minBandR * minBandR;
             float maxBandSq = maxBandR * maxBandR;
@@ -628,7 +807,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             float bestScore = float.NegativeInfinity;
 
             ReadOnlySpan<float> azOff = stackalloc float[] { 0f, 0.08f, -0.08f, 0.16f, -0.16f };
-            ReadOnlySpan<float> radOff = stackalloc float[] { 18f, 44f };
+            ReadOnlySpan<float> radOff = stackalloc float[] { 24f, 48f };
 
             for (int a = 0; a < azOff.Length; a++)
             {

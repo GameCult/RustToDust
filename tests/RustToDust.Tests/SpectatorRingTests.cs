@@ -193,5 +193,99 @@ namespace RustToDust.Tests
         {
             Assert.False(Catalog.TryGetChassisSpecOrExemplar("exemplar_frame", out _));
         }
+
+        [Fact]
+        public void Provocation_StrayHitsAndSplashGrace_DoNotProvokeWhileDeliberateAndRepeatedFireDo()
+        {
+            var ring = new SpectatorRing(seed: 707);
+            var specA = ring.Spectators[0];
+            var specB = ring.Spectators[1];
+            var specC = ring.Spectators[2];
+            var specD = ring.Spectators[3];
+
+            // 1. Stray MG hits (12 dmg each, locked onto another target) tolerate 3 hits and provoke on 4th
+            Assert.False(ring.OnSpectatorDamaged(specA, 0, damage: 12f, isSplash: false, isIntentionalAim: false));
+            Assert.False(ring.OnSpectatorDamaged(specA, 0, damage: 12f, isSplash: false, isIntentionalAim: false));
+            Assert.False(ring.OnSpectatorDamaged(specA, 0, damage: 12f, isSplash: false, isIntentionalAim: false));
+            Assert.Equal(SpectatorStance.Neutral, specA.Stance);
+            Assert.True(ring.OnSpectatorDamaged(specA, 0, damage: 12f, isSplash: false, isIntentionalAim: false));
+            Assert.Equal(SpectatorStance.Provoked, specA.Stance);
+            Assert.Equal(0, specA.TargetContenderId);
+
+            // 2. Repeated splash grazes alone (0 direct hits) never solo-provoke
+            for (int i = 0; i < 5; i++)
+            {
+                Assert.False(ring.OnSpectatorDamaged(specB, 0, damage: 85f, isSplash: true, isIntentionalAim: false));
+                Assert.Equal(SpectatorStance.Neutral, specB.Stance);
+            }
+
+            // 3. Deliberate MG hits (12 dmg each) provoke on 3rd direct hit
+            Assert.False(ring.OnSpectatorDamaged(specC, 0, damage: 12f, isSplash: false, isIntentionalAim: true));
+            Assert.False(ring.OnSpectatorDamaged(specC, 0, damage: 12f, isSplash: false, isIntentionalAim: true));
+            Assert.True(ring.OnSpectatorDamaged(specC, 0, damage: 12f, isSplash: false, isIntentionalAim: true));
+            Assert.Equal(SpectatorStance.Provoked, specC.Stance);
+
+            // 4. High single-shot damage provokes immediately (>=55 intentional, >=75 stray)
+            Assert.True(ring.OnSpectatorDamaged(specD, 1, damage: 55f, isSplash: false, isIntentionalAim: true));
+            Assert.Equal(SpectatorStance.Provoked, specD.Stance);
+            Assert.Equal(1, specD.TargetContenderId);
+
+            var specE = ring.Spectators[4];
+            Assert.True(ring.OnSpectatorDamaged(specE, 2, damage: 75f, isSplash: false, isIntentionalAim: false));
+            Assert.Equal(SpectatorStance.Provoked, specE.Stance);
+        }
+
+        [Fact]
+        public void Provocation_LedgerDecaysCleanlyOverWindow_AndGrandstandFloorHoldsInEndgame()
+        {
+            var ring = new SpectatorRing(seed: 808);
+            var spec = ring.Spectators[0];
+            var contenders = new[]
+            {
+                new RingContact(0, ring.SafeCenterX, ring.SafeCenterZ, true),
+                new RingContact(1, ring.SafeCenterX + 10f, ring.SafeCenterZ, true)
+            };
+
+            // Per-(spectator, contender) isolation: 2 stray hits from contender 0 + 2 from contender 1 stay Neutral
+            Assert.False(ring.OnSpectatorDamaged(spec, 0, damage: 20f, isSplash: false, isIntentionalAim: false));
+            Assert.False(ring.OnSpectatorDamaged(spec, 0, damage: 20f, isSplash: false, isIntentionalAim: false));
+            Assert.False(ring.OnSpectatorDamaged(spec, 1, damage: 20f, isSplash: false, isIntentionalAim: false));
+            Assert.False(ring.OnSpectatorDamaged(spec, 1, damage: 20f, isSplash: false, isIntentionalAim: false));
+            Assert.Equal(SpectatorStance.Neutral, spec.Stance);
+
+            // Advance 1.5s hold + 2.5s decay (40 dmg / 18 = 2.22s -> decays to 0)
+            for (int t = 0; t < 240; t++)
+            {
+                ring.UpdateClearance(contenders, 1f / 60f);
+            }
+
+            // Two more stray hits from contender 0 start from a fresh zeroed ledger and still do not provoke
+            Assert.False(ring.OnSpectatorDamaged(spec, 0, damage: 20f, isSplash: false, isIntentionalAim: false));
+            Assert.False(ring.OnSpectatorDamaged(spec, 0, damage: 20f, isSplash: false, isIntentionalAim: false));
+            Assert.Equal(SpectatorStance.Neutral, spec.Stance);
+
+            // Endgame grandstand floors: Desert >= 195m at SafeRadius=85m, Sion >= 230m at SafeRadius=120m
+            ring.UpdateSafeRadius(SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration);
+            Assert.Equal(SpectatorRing.MinRadius, ring.SafeRadius, 1);
+            foreach (var t in ring.Spectators.Where(s => s.Tier == SpectatorTier.Tourist))
+            {
+                var (sx, sz) = ring.GetPerimeterSlot(t);
+                float r = MathF.Sqrt((sx - ring.SafeCenterX) * (sx - ring.SafeCenterX) + (sz - ring.SafeCenterZ) * (sz - ring.SafeCenterZ));
+                Assert.True(r >= SpectatorRing.DesertLateGrandstandFloorM - 0.1f, $"Desert endgame Tourist slot radius {r:F1}m < 195m");
+            }
+
+            var sionRing = new SpectatorRing(
+                seed: 808,
+                initialRadius: MatchState.SionInitialSafeRadius,
+                minRadius: MatchState.SionMinSafeRadius,
+                arenaHalfExtent: 1500f);
+            sionRing.UpdateSafeRadius(SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration);
+            foreach (var t in sionRing.Spectators.Where(s => s.Tier == SpectatorTier.Tourist))
+            {
+                var (sx, sz) = sionRing.GetPerimeterSlot(t);
+                float r = MathF.Sqrt((sx - sionRing.SafeCenterX) * (sx - sionRing.SafeCenterX) + (sz - sionRing.SafeCenterZ) * (sz - sionRing.SafeCenterZ));
+                Assert.True(r >= SpectatorRing.SionLateGrandstandFloorM - 0.1f, $"Sion endgame Tourist slot radius {r:F1}m < 230m");
+            }
+        }
     }
 }

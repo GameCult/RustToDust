@@ -743,13 +743,13 @@ namespace RustToDust.Tests
         public void Patron_RejectsBlindHighCraterWithoutSightline_ClaimsRealOverwatchAndSleepsAtZeroAiCost()
         {
             // Part A: Synthetic blind-crater mutation check
-            // Enclosed crater at angle 0.0 (r = 578m): height = 24m, Ny = 0.96, unblocked, BUT zero interior LOS!
-            // Open ridge at angle +0.08 (r = 578m): height = 14m, Ny = 0.96, unblocked, AND clear interior LOS!
+            // Enclosed crater at angle 0.0 (r = 590m): height = 24m, Ny = 0.96, unblocked, BUT zero interior LOS!
+            // Open ridge at angle +0.08 (r = 590m): height = 14m, Ny = 0.96, unblocked, AND clear interior LOS!
             float safeR = 560f;
-            float craterX = MathF.Cos(0f) * (safeR + 18f);
-            float craterZ = MathF.Sin(0f) * (safeR + 18f);
-            float ridgeX = MathF.Cos(0.08f) * (safeR + 18f);
-            float ridgeZ = MathF.Sin(0.08f) * (safeR + 18f);
+            float craterX = MathF.Cos(0f) * (safeR + 30f);
+            float craterZ = MathF.Sin(0f) * (safeR + 30f);
+            float ridgeX = MathF.Cos(0.08f) * (safeR + 30f);
+            float ridgeZ = MathF.Sin(0.08f) * (safeR + 30f);
 
             var synthWorld = new SyntheticWorldQuery
             {
@@ -780,7 +780,7 @@ namespace RustToDust.Tests
                 Match = CreateMatchContext(ArenaMapKind.Desert, safeR),
                 World = synthWorld,
                 Spectator = new BotSpectatorContext(
-                    SpectatorTier.Patron, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, craterX, craterZ, 18f, true)
+                    SpectatorTier.Patron, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, craterX, craterZ, 30f, true)
             };
 
             Assert.True(BotTacticalQueries.TryFindOverwatchPerch(in obs, sectorAngle: 0f, out float perchX, out float perchZ));
@@ -1473,5 +1473,259 @@ namespace RustToDust.Tests
                 SafeRingShrinkRateMps: 0f,
                 GraceRemainingSec: 35f,
                 DropWave: default);
+
+        [Fact]
+        public void Tourist_DesertLateGrandstand_ClampsRepulsionOutsideSafeRing_AndRoutesTangentiallyWithoutChords()
+        {
+            // Part A: Tangential anti-chord routing & outer grandstand floor (SafeRadius=85m -> >=195m)
+            var world = new SyntheticWorldQuery
+            {
+                HeightFunc = (_, _) => 0f,
+                NormalFunc = (_, _) => (0f, 1f, 0f),
+                BlockedFunc = (_, _, _) => false,
+                LosFunc = (_, _, _, _, _, _) => true
+            };
+
+            float curX = 195f;
+            float curZ = 0f;
+            const float goalX = -195f;
+            const float goalZ = 0f;
+            for (int step = 0; step < 25; step++)
+            {
+                var self = CreateSpectatorSelf(1001, new Vector3(curX, 2f, curZ), MathF.PI, Catalog.Paladin);
+                var obs = new BotObservation
+                {
+                    Self = self,
+                    Match = CreateMatchContext(ArenaMapKind.Desert, 85f),
+                    World = world,
+                    Spectator = new BotSpectatorContext(
+                        SpectatorTier.Tourist, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, goalX, goalZ, 30f, true)
+                };
+
+                var (wx, wz) = BotTacticalQueries.ComputeTangentialPerimeterWaypoint(in obs, goalX, goalZ, minOuterMarginM: 110f);
+                float wpR = MathF.Sqrt(wx * wx + wz * wz);
+                Assert.True(wpR >= 195f - 0.1f, $"Tangential waypoint cut inside 195m grandstand (r={wpR:F1}m)");
+
+                // Verify segment from cur -> wp never crosses inside SafeRadius=85m
+                float midX = (curX + wx) * 0.5f;
+                float midZ = (curZ + wz) * 0.5f;
+                float midR = MathF.Sqrt(midX * midX + midZ * midZ);
+                Assert.True(midR >= 85f + 24f, $"Chord midpoint entered safe ring margin (midR={midR:F1}m)");
+
+                float dx = wx - curX;
+                float dz = wz - curZ;
+                float len = MathF.Sqrt(dx * dx + dz * dz);
+                if (len < 2f)
+                {
+                    break;
+                }
+                float move = MathF.Min(18f, len);
+                curX += (dx / len) * move;
+                curZ += (dz / len) * move;
+            }
+
+            // Part B: Live Desert late-game ArenaSession (SafeRadius=85m) holds Tourists on outer grandstand >=195m
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false);
+
+            session.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration;
+            session.State.Spectators.UpdateSafeRadius(session.State.Time);
+            var ring = session.State.Spectators;
+            Assert.True(ring.SafeRadius <= 86f);
+
+            var tourists = ring.Spectators.Where(s => s.Tier == SpectatorTier.Tourist).ToList();
+            foreach (var t in tourists)
+            {
+                var (sx, sz) = ring.GetPerimeterSlot(t);
+                float syaw = MathF.Atan2(ring.SafeCenterX - sx, ring.SafeCenterZ - sz);
+                session.SetSpectatorPose(t.Id, sx, sz, syaw);
+            }
+
+            for (int tick = 0; tick < 120; tick++)
+            {
+                session.Step();
+                for (int i = 0; i < tourists.Count; i++)
+                {
+                    var t = tourists[i];
+                    if (!t.Alive || t.Stance != SpectatorStance.Neutral)
+                    {
+                        continue;
+                    }
+                    float dist = MathF.Sqrt((t.X - ring.SafeCenterX) * (t.X - ring.SafeCenterX) + (t.Z - ring.SafeCenterZ) * (t.Z - ring.SafeCenterZ));
+                    Assert.True(dist >= ring.SafeRadius + 24f && dist >= SpectatorRing.DesertLateGrandstandFloorM - 4f,
+                        $"Desert endgame Neutral Tourist {t.Id} drifted inward to {dist:F1}m (SafeRadius={ring.SafeRadius:F1}m) at tick {tick}");
+                    Assert.False(t.FireCmd);
+                    Assert.False(t.BrakeCmd);
+                }
+            }
+        }
+
+        [Fact]
+        public void NeutralSpectators_AvoidActiveFiringConesAndDuelCorridors()
+        {
+            var world = new SyntheticWorldQuery
+            {
+                HeightFunc = (_, _) => 0f,
+                NormalFunc = (_, _) => (0f, 1f, 0f),
+                BlockedFunc = (_, _, _) => false,
+                LosFunc = (_, _, _, _, _, _) => true
+            };
+
+            // Contender 0 at (0, 0) firing straight along +Z at (0, 120) toward Contender 1;
+            // Neutral Tourist at (2, 85) is squarely inside the active firing cone / duel corridor.
+            var fighters = new[]
+            {
+                new BotVisibleContender(0, 0, new Vector3(0f, 1.5f, 0f), new Vector3(0f, 2.5f, 0f), Vector3.Zero, 0f, Catalog.Jackal, 1f, 1f, 0.1f, AimPoint: new Vector3(0f, 2.5f, 120f), IsFiring: true),
+                new BotVisibleContender(1, 1, new Vector3(0f, 1.5f, 120f), new Vector3(0f, 2.5f, 120f), Vector3.Zero, MathF.PI, Catalog.Jackal, 1f, 1f, 0.1f, AimPoint: new Vector3(0f, 2.5f, 0f), IsFiring: true)
+            };
+
+            var selfInside = CreateSpectatorSelf(1002, new Vector3(2f, 2f, 210f), MathF.PI, Catalog.Paladin);
+            var obsInside = new BotObservation
+            {
+                Self = selfInside,
+                VisibleContenders = fighters,
+                Match = CreateMatchContext(ArenaMapKind.Desert, 85f),
+                World = world,
+                Spectator = new BotSpectatorContext(
+                    SpectatorTier.Tourist, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, 0f, 210f, 30f, true)
+            };
+
+            var lofInside = BotTacticalQueries.ComputeLineOfFireAvoidance(in obsInside, 0f, 210f);
+            Assert.True(lofInside.HasHazard);
+            Assert.True(MathF.Abs(lofInside.EscapeDirX) > 0.5f, $"Expected perpendicular X escape out of Z firing corridor, got ({lofInside.EscapeDirX:F2}, {lofInside.EscapeDirZ:F2})");
+
+            // Spectator outside the cone at (64, 210) heading toward (0, 210) detects corridor ahead and yields
+            var selfOutside = CreateSpectatorSelf(1003, new Vector3(64f, 2f, 210f), -MathF.PI * 0.5f, Catalog.Paladin);
+            var obsOutside = new BotObservation
+            {
+                Self = selfOutside,
+                VisibleContenders = fighters,
+                Match = CreateMatchContext(ArenaMapKind.Desert, 85f),
+                World = world,
+                Spectator = new BotSpectatorContext(
+                    SpectatorTier.Tourist, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, 0f, 210f, 30f, true)
+            };
+
+            var lofAhead = BotTacticalQueries.ComputeLineOfFireAvoidance(in obsOutside, 0f, 210f);
+            Assert.True(lofAhead.ShouldYield);
+
+            var brain = new SpectatorBrain(SpectatorTier.Tourist, seed: 5);
+            brain.Reset(5, 1003, 250, ArenaMapKind.Desert);
+            var decYield = brain.Decide(in obsOutside);
+            Assert.Equal(0f, decYield.Throttle);
+            Assert.False(decYield.Brake);
+            Assert.False(decYield.Fire);
+        }
+
+        [Fact]
+        public void LiveArenaSession_StrayMgAndSplashDuringDuel_DoNotProvokeWhileDeliberateAimProvokes()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: true,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false);
+
+            var shooter = session.State.Contenders[0];
+            var rival = session.State.Contenders[1];
+            var tourist = session.State.Spectators.Spectators.First(s => s.Tier == SpectatorTier.Tourist);
+
+            session.SetContenderPose(shooter.Id, 0f, 0f, 0f);
+            session.SetContenderPose(rival.Id, 0f, 65f, MathF.PI);
+            session.SetSpectatorPose(tourist.Id, 3f, 80f, MathF.PI);
+
+            foreach (var other in session.State.Spectators.Spectators)
+            {
+                if (other.Id != tourist.Id)
+                {
+                    session.SetSpectatorPose(other.Id, -720f + (other.Id % 8) * 14f, -720f + ((other.Id - 1000) / 8) * 14f);
+                }
+            }
+
+            // Lock shooter onto rival contender (dueling Contender 1)
+            shooter.TargetLock.LockedStableId = ArenaSession.ContenderStableIdBase + (ulong)rival.Id;
+            shooter.TargetLock.Kind = TargetKind.Contender;
+            shooter.TargetLock.EntityId = rival.Id;
+            shooter.TargetLock.LockProgress = 1.0f;
+            shooter.AimX = rival.X;
+            shooter.AimY = rival.Y + 2f;
+            shooter.AimZ = rival.Z;
+
+            var sink = (IOrdnanceTargetSink)session;
+            ulong touristStableId = ArenaSession.SpectatorStableIdBase + (ulong)tourist.Id;
+            Vector3 shotDir = Vector3.UnitZ;
+            Vector3 shooterPos = new(shooter.X, shooter.Y + 2f, shooter.Z);
+
+            // 2 stray MG hits + 1 stray splash graze while locked onto rival -> MUST remain Neutral
+            for (int i = 0; i < 2; i++)
+            {
+                sink.ApplyDirectHit(
+                    touristStableId,
+                    (tourist.X, tourist.Y + 2f, tourist.Z),
+                    shotDir,
+                    shooterPos,
+                    WeaponVisualClass.Ballistic,
+                    Catalog.Mg762.Id,
+                    isAirburst: false,
+                    damage: Catalog.Mg762.WeaponDamage,
+                    heatTransfer: 1f,
+                    shooterContender: shooter,
+                    shooterLabel: shooter.Name,
+                    isSpectatorShooter: false,
+                    shooterEntityId: shooter.Id);
+            }
+            sink.ApplySplashDamage(
+                new Vector3(tourist.X - 2.5f, tourist.Y + 1f, tourist.Z),
+                radius: 8f,
+                splashDamage: 32f,
+                heatTransfer: 2f,
+                WeaponVisualClass.Explosive,
+                Catalog.Recoilless.Id,
+                shooterContender: shooter,
+                shooterLabel: shooter.Name,
+                isSpectatorShooter: false,
+                shooterEntityId: shooter.Id,
+                ignoreStableId: 0UL);
+
+            session.Step();
+            Assert.Equal(SpectatorStance.Neutral, tourist.Stance);
+            Assert.False(tourist.FireCmd);
+
+            // Now shooter deliberately locks/aims onto the Tourist and fires a direct hit -> MUST flip Provoked
+            shooter.TargetLock.LockedStableId = touristStableId;
+            shooter.TargetLock.Kind = TargetKind.Spectator;
+            shooter.TargetLock.EntityId = tourist.Id;
+            shooter.AimX = tourist.X;
+            shooter.AimY = tourist.Y + 2f;
+            shooter.AimZ = tourist.Z;
+
+            sink.ApplyDirectHit(
+                touristStableId,
+                (tourist.X, tourist.Y + 2f, tourist.Z),
+                shotDir,
+                shooterPos,
+                WeaponVisualClass.Explosive,
+                Catalog.Recoilless.Id,
+                isAirburst: false,
+                damage: Catalog.Recoilless.WeaponDamage,
+                heatTransfer: 10f,
+                shooterContender: shooter,
+                shooterLabel: shooter.Name,
+                isSpectatorShooter: false,
+                shooterEntityId: shooter.Id);
+
+            Assert.Equal(SpectatorStance.Provoked, tourist.Stance);
+            Assert.Equal(shooter.Id, tourist.TargetContenderId);
+            Assert.True(tourist.BroadcastWakeupEmitted);
+        }
     }
 }
