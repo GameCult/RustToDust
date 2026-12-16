@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Numerics;
@@ -14,6 +15,7 @@ using Xunit.Abstractions;
 
 namespace RustToDust.Tests
 {
+    [Collection("SionShockSolver")]
     public sealed class Cut37c1BalanceAndPeekTests
     {
         private readonly ITestOutputHelper _output;
@@ -75,19 +77,34 @@ namespace RustToDust.Tests
             float bx, float by, float bz,
             float minX, float maxX, float minZ, float maxZ, float maxY)
         {
-            const int Steps = 24;
-            for (int i = 1; i < Steps; i++)
+            float dx = bx - ax;
+            float dy = by - ay;
+            float dz = bz - az;
+            float tMin = 0f;
+            float tMax = 1f;
+
+            static bool ClipAxis(float origin, float delta, float lo, float hi, ref float t0, ref float t1)
             {
-                float t = i / (float)Steps;
-                float x = ax + (bx - ax) * t;
-                float y = ay + (by - ay) * t;
-                float z = az + (bz - az) * t;
-                if (x >= minX && x <= maxX && z >= minZ && z <= maxZ && y <= maxY)
+                if (MathF.Abs(delta) < 1e-6f)
                 {
-                    return true;
+                    return origin >= lo && origin <= hi;
                 }
+                float inv = 1f / delta;
+                float a = (lo - origin) * inv;
+                float b = (hi - origin) * inv;
+                if (a > b)
+                {
+                    (a, b) = (b, a);
+                }
+                if (a > t0) t0 = a;
+                if (b < t1) t1 = b;
+                return t0 <= t1;
             }
-            return false;
+
+            if (!ClipAxis(ax, dx, minX, maxX, ref tMin, ref tMax)) return false;
+            if (!ClipAxis(ay, dy, -100f, maxY, ref tMin, ref tMax)) return false;
+            if (!ClipAxis(az, dz, minZ, maxZ, ref tMin, ref tMax)) return false;
+            return tMax > 0f && tMin < 1f;
         }
 
         private static BotSelfState CreateSelf(ChassisSpec chassis, Vector3 pos, float yaw, float speed = 0f)
@@ -544,6 +561,515 @@ namespace RustToDust.Tests
             Assert.True(hoveringDmg > 0.05f, $"Hovering close Hornet must take reliable auto-PD hits (dmg={hoveringDmg:F4}).");
             Assert.True(highSpeedDmg < hoveringDmg,
                 $"High lateral-speed Hornet ({highSpeedDmg:F4}) must take less auto-PD damage than stationary hovering Hornet ({hoveringDmg:F4}).");
+        }
+
+        [Fact]
+        public void WideArcPointDefense_NeverStripsDirectCannonsFromIroncladOrAnvil()
+        {
+            float recoillessScore = MatchRules.GetModulePowerScore(Catalog.Recoilless);
+            float autocannonScore = MatchRules.GetModulePowerScore(Catalog.Autocannon);
+            float aegisPdScore = MatchRules.GetModulePowerScore(Catalog.ImperialAegisPd);
+            float flakPdScore = MatchRules.GetModulePowerScore(Catalog.PointDefenseFlak);
+
+            Assert.True(aegisPdScore < recoillessScore,
+                $"ImperialAegisPd ({aegisPdScore:F2}) must score strictly below Recoilless ({recoillessScore:F2}).");
+            Assert.True(flakPdScore < recoillessScore,
+                $"PointDefenseFlak ({flakPdScore:F2}) must score strictly below Recoilless ({recoillessScore:F2}).");
+            Assert.True(aegisPdScore < autocannonScore,
+                $"ImperialAegisPd ({aegisPdScore:F2}) must score strictly below Autocannon ({autocannonScore:F2}).");
+
+            var rolledPds = new List<ModuleSpec> { Catalog.PointDefenseFlak, Catalog.ImperialAegisPd };
+            for (byte tier = 0; tier <= 3; tier++)
+            {
+                for (int s = 0; s < 15; s++)
+                {
+                    ulong seed = 0x51A00001UL + (ulong)(tier * 100 + s) * 0x9E3779B97F4A7C15UL;
+                    byte mfg = (byte)((s % 4) + 1);
+                    var key = new ProceduralWeaponKey(seed, mfg, (byte)WeaponArchetypeKind.PointDefenseWeb, tier, (byte)((s % 3) + 1));
+                    ModuleSpec pdMod = ProceduralWeaponGenerator.Generate(key).Module;
+                    float pdScore = MatchRules.GetModulePowerScore(pdMod);
+                    Assert.True(pdScore < recoillessScore,
+                        $"Rolled PointDefenseWeb tier={tier} seed={seed:X} score ({pdScore:F2}) must be < Recoilless ({recoillessScore:F2}).");
+                    Assert.True(pdScore < autocannonScore,
+                        $"Rolled PointDefenseWeb tier={tier} seed={seed:X} score ({pdScore:F2}) must be < Autocannon ({autocannonScore:F2}).");
+                    if (s == 0 && tier == 3)
+                    {
+                        rolledPds.Add(pdMod);
+                    }
+                }
+            }
+
+            var mirv = ProceduralWeaponGenerator.CreateDreamMirvMineBlanket();
+            Assert.True(MatchRules.GetModulePowerScore(mirv.Module) > MatchRules.GetModulePowerScore(Catalog.Mg762),
+                "MirvMineBlanket must still outrank starter Mg762.");
+
+            var pref = new LoadoutPreference(1.65f, 1.15f, 1.1f, 0.8f);
+
+            // Ironclad with Recoilless (hp.weapon.main) + Flak (hp.weapon.coax), and Ironclad with Autocannon (hp.weapon.main)
+            var ironcladRecoillessObs = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Ironclad, Vector3.Zero, 0f),
+                Mounted = new[]
+                {
+                    new BotMountedSlot("hp.weapon.main", Catalog.Recoilless, 0f, 30f, 1f, true, -10f, 30f, 0x01),
+                    new BotMountedSlot("hp.weapon.coax", Catalog.Flak, 0f, 30f, 1f, true, -10f, 30f, 0x02)
+                },
+                Cargo = rolledPds.ToArray(),
+                Match = CreateMatchContext(ArenaMapKind.Desert, 10f, 1f / 60f, 500f),
+                World = new CornerWorldQuery()
+            };
+            Assert.Null(BotLoadoutHelpers.SelectCargoEquip(in ironcladRecoillessObs, pref).CargoIndex);
+
+            var ironcladAutocannonObs = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Ironclad, Vector3.Zero, 0f),
+                Mounted = new[]
+                {
+                    new BotMountedSlot("hp.weapon.main", Catalog.Autocannon, 0f, 30f, 1f, true, -10f, 30f, 0x01),
+                    new BotMountedSlot("hp.weapon.coax", Catalog.Flak, 0f, 30f, 1f, true, -10f, 30f, 0x02)
+                },
+                Cargo = rolledPds.ToArray(),
+                Match = CreateMatchContext(ArenaMapKind.Desert, 10f, 1f / 60f, 500f),
+                World = new CornerWorldQuery()
+            };
+            Assert.Null(BotLoadoutHelpers.SelectCargoEquip(in ironcladAutocannonObs, pref).CargoIndex);
+
+            // Anvil with Autocannon + Recoilless + GildedLance
+            var anvilObs = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Anvil, Vector3.Zero, 0f),
+                Mounted = new[]
+                {
+                    new BotMountedSlot("hp.weapon.siege_l", Catalog.Recoilless, 0f, 30f, 1f, true, -10f, 30f, 0x01),
+                    new BotMountedSlot("hp.weapon.siege_r", Catalog.GildedLance, 0f, 30f, 1f, true, -10f, 30f, 0x02),
+                    new BotMountedSlot("hp.weapon.sponson_l", Catalog.Autocannon, 0f, 30f, 1f, true, -10f, 30f, 0x04),
+                    new BotMountedSlot("hp.weapon.sponson_r", Catalog.Autocannon, 0f, 30f, 1f, true, -10f, 30f, 0x08)
+                },
+                Cargo = rolledPds.ToArray(),
+                Match = CreateMatchContext(ArenaMapKind.Desert, 10f, 1f / 60f, 500f),
+                World = new CornerWorldQuery()
+            };
+            Assert.Null(BotLoadoutHelpers.SelectCargoEquip(in anvilObs, pref).CargoIndex);
+        }
+
+        private sealed class LiveFowSpyBrain : IBotBrain
+        {
+            private readonly IBotBrain _inner;
+            public int OccludedGhostTicks { get; private set; }
+            public int VisibleTicks { get; private set; }
+            public int FireTicks { get; private set; }
+            public int FireEventsAfterOcclusion { get; private set; }
+            public IBotWorldQuery? LastWorld { get; private set; }
+            private bool _sawOcclusion;
+
+            public LiveFowSpyBrain(IBotBrain inner) => _inner = inner;
+            public string Id => _inner.Id;
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) => _inner.Reset(matchSeed, slotId, squadId, mapKind);
+
+            public BotDecision Decide(in BotObservation obs)
+            {
+                LastWorld = obs.World;
+                if (obs.VisibleContenders.Length == 0 && obs.RadarGhosts.Length > 0)
+                {
+                    OccludedGhostTicks++;
+                    _sawOcclusion = true;
+                }
+                else if (obs.VisibleContenders.Length > 0)
+                {
+                    VisibleTicks++;
+                }
+
+                BotDecision d = _inner.Decide(in obs);
+                if (d.Fire)
+                {
+                    FireTicks++;
+                    if (_sawOcclusion)
+                    {
+                        FireEventsAfterOcclusion++;
+                    }
+                }
+                return d;
+            }
+        }
+
+        [Theory]
+        [InlineData("utility__kite_sniper")]
+        [InlineData("goap__thermal_brawler")]
+        [InlineData("bt__flank_ambush")]
+        public void CornerPeek_LiveSionFow_PersistsThroughRadarGhostBehindCover(string botId)
+        {
+            // Direct unit check of BotCornerPeekController RadarGhost persistence first
+            var wallWorld = new CornerWorldQuery
+            {
+                BlockedFunc = (x, z, pad) => InBoxXz(x, z, -14f, 2f, 10f, 26f, pad),
+                LosFunc = (ax, ay, az, bx, by, bz) => !RayHitsBox3D(ax, ay, az, bx, by, bz, -14f, 2f, 10f, 26f, 14f)
+            };
+            var visFoe = new BotVisibleContender(
+                SlotId: 7, SquadId: 1,
+                Position: new Vector3(14f, 0f, 175f), AimPosition: new Vector3(14f, 2.2f, 175f),
+                Velocity: Vector3.Zero, Yaw: MathF.PI, Chassis: Catalog.Paladin,
+                CoreHpRatio: 1f, TotalArmorRatio: 1f, MaxThermalRatio: 0.2f);
+            var mounted = new[] { new BotMountedSlot("hp.weapon.siege_l", Catalog.GildedLance, Cooldown: 0.45f, CurrentTemp: 40f, 1f, true, -10f, 30f, 0x01) };
+            WeaponLoadoutProfile loadout = BotWeaponClassifier.Classify(mounted, BotStrategyId.KiteSniper);
+            var firePlan = new WeaponFirePlan(0x01, AnyWeaponToFire: true, AllUsableWeaponsHot: false, 0.2f, 310f);
+
+            var peekCtrl = new BotCornerPeekController();
+            var initObs = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Anvil, new Vector3(-4.5f, 0f, 2.0f), yaw: 0f),
+                Mounted = mounted,
+                VisibleContenders = new[] { visFoe },
+                Match = CreateMatchContext(ArenaMapKind.Sion, 0f, 1f / 60f, 500f),
+                World = wallWorld
+            };
+            CornerPeekCommand c0 = peekCtrl.Step(in initObs, in loadout, in firePlan, hasTarget: true, in visFoe, targetHasLos: false, preferredRange: 255f);
+            Assert.True(c0.IsActive);
+
+            // Simulate live FoW dropping VisibleContenders to empty while emitting RadarGhost for SlotId 7
+            var ghostOnlyObs = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Anvil, new Vector3(-4.5f, 0f, 2.0f), yaw: 0f),
+                Mounted = mounted,
+                VisibleContenders = Array.Empty<BotVisibleContender>(),
+                RadarGhosts = new[] { new BotRadarGhost(14f, 175f, LastSeenAge: 0.5f, FaintHorizonPing: false, EntityId: 7, IsSpectator: false) },
+                Match = CreateMatchContext(ArenaMapKind.Sion, 0.1f, 1f / 60f, 500f),
+                World = wallWorld
+            };
+            BotVisibleContender emptyFoe = default;
+            CornerPeekCommand c1 = peekCtrl.Step(in ghostOnlyObs, in loadout, in firePlan, hasTarget: false, in emptyFoe, targetHasLos: false, preferredRange: 255f);
+            Assert.True(c1.IsActive, "BotCornerPeekController must persist via RadarGhost instead of Reset() behind cover.");
+            Assert.Equal(CornerPeekPhase.HoldCover, c1.Phase);
+
+            // Now verify inside a real live Sion ArenaSession with true FoW (no hardcoded hasTarget: true)
+            using var session = new ArenaSession(seed: 371, ArenaMapKind.Sion, slot0Human: false, skipInitialDrop: true, recordStepEvents: false);
+            var spy = new LiveFowSpyBrain(BotRegistry.Create(botId));
+            var bot = session.State.Contenders[0];
+            var target = session.State.Contenders[1];
+
+            session.State.SpawnChassisDrop(bot.X, bot.Z, Catalog.Anvil);
+            Assert.True(session.State.TrySwapNearbyChassis(bot.Id));
+            bot.Grid.TryMount(Catalog.GildedLance, "hp.weapon.siege_l");
+            session.SetBotBrain(bot.Id, spy);
+            session.SetBotBrain(target.Id, new BaselineBotBrain(disableScavenging: true));
+
+            for (int i = 2; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(session.State.Contenders[i].Id, -1200f + i * 8f, -1200f);
+            }
+            for (int i = 0; i < session.State.Spectators.Spectators.Count; i++)
+            {
+                session.SetSpectatorPose(session.State.Spectators.Spectators[i].Id, 1200f, 1200f);
+            }
+            foreach (var d in session.State.GroundDrops)
+            {
+                d.PickedUp = true;
+            }
+
+            // Probe 5 Sion corner coordinates: hold=(-360,-360) peek=(-354,-360) -> tgt=(-353,-450)
+            session.SetContenderPose(bot.Id, -354f, -360f, yaw: MathF.PI);
+            session.SetContenderPose(target.Id, -353f, -490f, yaw: 0f);
+            var targetBody = session.GetContenderBody(target.Id);
+            if (targetBody.HasValue)
+            {
+                session.World.SetBodyMotion(targetBody.Value, linearVelocity: (0f, 0f, 0f));
+            }
+
+            for (int t = 0; t < 240; t++)
+            {
+                // Keep target anchored as stationary Sion firing dummy so corner cadence can cycle repeatedly
+                session.SetContenderPose(target.Id, -353f, -490f, yaw: 0f);
+                foreach (var m in bot.Grid.Mounted)
+                {
+                    m.CurrentTemp = m.Spec.OptimalTemp;
+                }
+                session.Step();
+            }
+
+            _output.WriteLine($"{botId} live Sion FoW: visible={spy.VisibleTicks}, occludedGhost={spy.OccludedGhostTicks}, fire={spy.FireTicks}, fireAfterOcclusion={spy.FireEventsAfterOcclusion}");
+            Assert.True(spy.VisibleTicks > 0, $"{botId} must acquire target in live Sion FoW.");
+            Assert.True(spy.OccludedGhostTicks > 0, $"{botId} must tuck behind Sion cover into RadarGhost-only FoW state.");
+            Assert.True(spy.FireTicks > 0 && spy.FireEventsAfterOcclusion > 0,
+                $"{botId} must survive RadarGhost occlusion behind cover, step back out, and fire again (fire={spy.FireTicks}, postOcc={spy.FireEventsAfterOcclusion}).");
+        }
+
+        [Theory]
+        [InlineData("utility__kite_sniper")]
+        [InlineData("bt__zone_controller")]
+        [InlineData("goap__thermal_brawler")]
+        public void CornerPeek_LowHpCoverVent_StaysShelteredBehindCover(string botId)
+        {
+            // 4x32x14m wall: X=[-16, 16], Z=[2, 6], Height=14m. Bot starts tucked behind wall at (0, -2), 2 foes at (-12, 160) & (12, 160).
+            var world = new CornerWorldQuery
+            {
+                BlockedFunc = (x, z, pad) => InBoxXz(x, z, -16f, 16f, 2f, 6f, pad),
+                LosFunc = (ax, ay, az, bx, by, bz) => !RayHitsBox3D(ax, ay, az, bx, by, bz, -16f, 16f, 2f, 6f, 14f)
+            };
+
+            IBotBrain brain = BotRegistry.Create(botId);
+            brain.Reset(matchSeed: 401, slotId: 0, squadId: 0, ArenaMapKind.Sion);
+
+            var mounted = new[]
+            {
+                new BotMountedSlot("hp.weapon.siege_l", Catalog.GildedLance, Cooldown: 0f, CurrentTemp: 40f, 1f, true, -10f, 30f, 0x01)
+            };
+            var foes = new[]
+            {
+                new BotVisibleContender(1, 1, new Vector3(-12f, 0f, 160f), new Vector3(-12f, 2.2f, 160f), Vector3.Zero, MathF.PI, Catalog.Paladin, 1f, 1f, 0.2f),
+                new BotVisibleContender(2, 2, new Vector3(12f, 0f, 160f), new Vector3(12f, 2.2f, 160f), Vector3.Zero, MathF.PI, Catalog.Paladin, 1f, 1f, 0.2f)
+            };
+
+            const float dt = 1f / 60f;
+            float posX = 0f, posZ = -2f, yaw = 0f, speed = 0f;
+            int exposedTicks = 0;
+
+            for (int t = 0; t < 180; t++)
+            {
+                var selfBase = CreateSelf(Catalog.Anvil, new Vector3(posX, 0f, posZ), yaw, MathF.Abs(speed));
+                var lowHpSelf = selfBase with
+                {
+                    CoreHp = 25f,
+                    MaxCoreHp = 100f,
+                    TotalArmorRatio = 0.20f,
+                    DetectedByCount = 2
+                };
+
+                var obs = new BotObservation
+                {
+                    Self = lowHpSelf,
+                    Mounted = mounted,
+                    VisibleContenders = foes,
+                    Match = CreateMatchContext(ArenaMapKind.Sion, 10f + t * dt, dt, 600f),
+                    World = world
+                };
+                BotDecision dec = brain.Decide(in obs);
+                yaw = MatchRules.NormalizeAngle(yaw - dec.Steer * Catalog.Anvil.BaseTurnRate * dt);
+                speed = dec.Throttle * Catalog.Anvil.MaxSpeed;
+                float nx = posX + MathF.Sin(yaw) * speed * dt;
+                float nz = posZ + MathF.Cos(yaw) * speed * dt;
+                if (!world.IsPointBlocked(nx, nz, 1.5f))
+                {
+                    posX = nx;
+                    posZ = nz;
+                }
+
+                if (!RayHitsBox3D(posX, 3.2f, posZ, foes[0].AimPosition.X, foes[0].AimPosition.Y, foes[0].AimPosition.Z, -16f, 16f, 2f, 6f, 14f))
+                {
+                    exposedTicks++;
+                }
+            }
+
+            _output.WriteLine($"{botId} low-HP CoverVent: endPos=({posX:F1},{posZ:F1}), exposedTicks={exposedTicks}/180");
+            Assert.True(exposedTicks <= 15,
+                $"{botId} critically damaged Sniper must shelter behind cover instead of stepping into LOS (exposed {exposedTicks}/180 ticks).");
+        }
+
+        [Fact]
+        public void CornerPeek_FlankedEnemy_ClearsStaleEdgeImmediately()
+        {
+            // Wall X=[-10, 10], Z=[10, 20], Height=14m.
+            var world = new CornerWorldQuery
+            {
+                BlockedFunc = (x, z, pad) => InBoxXz(x, z, -10f, 10f, 10f, 20f, pad),
+                LosFunc = (ax, ay, az, bx, by, bz) => !RayHitsBox3D(ax, ay, az, bx, by, bz, -10f, 10f, 10f, 20f, 14f)
+            };
+
+            var mounted = new[] { new BotMountedSlot("hp.weapon.siege_l", Catalog.GildedLance, Cooldown: 0.50f, CurrentTemp: 40f, 1f, true, -10f, 30f, 0x01) };
+            WeaponLoadoutProfile loadout = BotWeaponClassifier.Classify(mounted, BotStrategyId.KiteSniper);
+            var firePlan = new WeaponFirePlan(0x01, AnyWeaponToFire: true, AllUsableWeaponsHot: false, 0.2f, 310f);
+            var ctrl = new BotCornerPeekController();
+
+            var northFoe = new BotVisibleContender(1, 1, new Vector3(0f, 0f, 180f), new Vector3(0f, 2.2f, 180f), Vector3.Zero, MathF.PI, Catalog.Paladin, 1f, 1f, 0.2f);
+            var obsNorth = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Anvil, new Vector3(-4.5f, 0f, 2.0f), yaw: 0f),
+                Mounted = mounted,
+                VisibleContenders = new[] { northFoe },
+                Match = CreateMatchContext(ArenaMapKind.Sion, 0f, 1f / 60f, 500f),
+                World = world
+            };
+            CornerPeekCommand cmdNorth = ctrl.Step(in obsNorth, in loadout, in firePlan, hasTarget: true, in northFoe, targetHasLos: false, preferredRange: 255f);
+            Assert.True(cmdNorth.IsActive && ctrl.HasActiveEdge);
+
+            // Enemy flanks south to (0, -120) on open street: no occluded-Hold vs clear-Peek edge exists
+            var southFoe = new BotVisibleContender(1, 1, new Vector3(0f, 0f, -120f), new Vector3(0f, 2.2f, -120f), Vector3.Zero, 0f, Catalog.Paladin, 1f, 1f, 0.2f);
+            CornerPeekCommand lastCmd = cmdNorth;
+            const float dt = 1f / 60f;
+            for (int t = 1; t <= 35; t++)
+            {
+                var obsSouth = new BotObservation
+                {
+                    Self = CreateSelf(Catalog.Anvil, new Vector3(-4.5f, 0f, 2.0f), yaw: 0f),
+                    Mounted = mounted,
+                    VisibleContenders = new[] { southFoe },
+                    Match = CreateMatchContext(ArenaMapKind.Sion, t * dt, dt, 500f),
+                    World = world
+                };
+                lastCmd = ctrl.Step(in obsSouth, in loadout, in firePlan, hasTarget: true, in southFoe, targetHasLos: true, preferredRange: 255f);
+            }
+
+            Assert.False(ctrl.HasActiveEdge, "Scheduled edge refresh returning false on flanked foe must Reset() stale edge.");
+            Assert.False(lastCmd.IsActive);
+            Assert.False(lastCmd.SuppressFire);
+        }
+
+        [Theory]
+        [InlineData("utility__kite_sniper")]
+        [InlineData("goap__thermal_brawler")]
+        [InlineData("bt__flank_ambush")]
+        public void CornerPeek_SniperInBrawlerRange_KitesOutInsteadOfTrapping(string botId)
+        {
+            // Building corner at X=[-14, 2], Z=[10, 26]; bot at (-4.5, 2.0), foe at (-4.5, 60.0) -> 58m brawler range!
+            var world = new CornerWorldQuery
+            {
+                BlockedFunc = (x, z, pad) => InBoxXz(x, z, -14f, 2f, 10f, 26f, pad),
+                LosFunc = (ax, ay, az, bx, by, bz) => !RayHitsBox3D(ax, ay, az, bx, by, bz, -14f, 2f, 10f, 26f, 14f)
+            };
+
+            IBotBrain brain = BotRegistry.Create(botId);
+            brain.Reset(matchSeed: 403, slotId: 0, squadId: 0, ArenaMapKind.Sion);
+
+            var mounted = new[] { new BotMountedSlot("hp.weapon.siege_l", Catalog.GildedLance, 0f, 40f, 1f, true, -10f, 30f, 0x01) };
+            var foes = new[]
+            {
+                new BotVisibleContender(1, 1, new Vector3(-4.5f, 0f, 60f), new Vector3(-4.5f, 2.2f, 60f), Vector3.Zero, MathF.PI, Catalog.Paladin, 1f, 1f, 0.2f)
+            };
+
+            const float dt = 1f / 60f;
+            float posX = -4.5f, posZ = 2.0f, yaw = 0f, speed = 0f;
+            for (int t = 0; t < 660; t++)
+            {
+                var obs = new BotObservation
+                {
+                    Self = CreateSelf(Catalog.Anvil, new Vector3(posX, 0f, posZ), yaw, MathF.Abs(speed)),
+                    Mounted = mounted,
+                    VisibleContenders = foes,
+                    Match = CreateMatchContext(ArenaMapKind.Sion, 10f + t * dt, dt, 600f),
+                    World = world
+                };
+                BotDecision dec = brain.Decide(in obs);
+                yaw = MatchRules.NormalizeAngle(yaw - dec.Steer * Catalog.Anvil.BaseTurnRate * dt);
+                speed = dec.Throttle * Catalog.Anvil.MaxSpeed;
+                float nx = posX + MathF.Sin(yaw) * speed * dt;
+                float nz = posZ + MathF.Cos(yaw) * speed * dt;
+                if (!world.IsPointBlocked(nx, nz, 1.5f))
+                {
+                    posX = nx;
+                    posZ = nz;
+                }
+            }
+
+            float endDist = MathF.Sqrt((posX - (-4.5f)) * (posX - (-4.5f)) + (posZ - 60f) * (posZ - 60f));
+            _output.WriteLine($"{botId} Sniper@58m near corner: endDist={endDist:F1}m");
+            Assert.True(endDist > 110f,
+                $"{botId} GildedLance Sniper starting at 58m must kite out of brawler range instead of locking onto a close corner (ended at {endDist:F1}m).");
+        }
+
+        [Fact]
+        public void CornerPeek_FireWindowTimeout_EntersHoldCoverBackoff()
+        {
+            var world = new CornerWorldQuery
+            {
+                BlockedFunc = (x, z, pad) => InBoxXz(x, z, -14f, 2f, 10f, 26f, pad),
+                LosFunc = (ax, ay, az, bx, by, bz) => !RayHitsBox3D(ax, ay, az, bx, by, bz, -14f, 2f, 10f, 26f, 14f)
+            };
+
+            var foe = new BotVisibleContender(1, 1, new Vector3(14f, 0f, 175f), new Vector3(14f, 2.2f, 175f), Vector3.Zero, MathF.PI, Catalog.Paladin, 1f, 1f, 0.2f);
+            var mounted = new[] { new BotMountedSlot("hp.weapon.siege_l", Catalog.GildedLance, Cooldown: 0f, CurrentTemp: 40f, 1f, true, -10f, 30f, 0x01) };
+            WeaponLoadoutProfile loadout = BotWeaponClassifier.Classify(mounted, BotStrategyId.KiteSniper);
+            var firePlan = new WeaponFirePlan(0x01, AnyWeaponToFire: true, AllUsableWeaponsHot: false, 0.2f, 310f);
+            var ctrl = new BotCornerPeekController();
+
+            const float dt = 1f / 60f;
+            CornerPeekPhase prevPhase = CornerPeekPhase.Inactive;
+            int timeoutHoldDuration = 0;
+            bool measuringHold = false;
+            int recordedHoldTicks = 0;
+
+            for (int t = 0; t < 180; t++)
+            {
+                var obs = new BotObservation
+                {
+                    Self = CreateSelf(Catalog.Anvil, new Vector3(5.5f, 0f, 2.0f), yaw: 0f),
+                    Mounted = mounted,
+                    VisibleContenders = new[] { foe },
+                    Match = CreateMatchContext(ArenaMapKind.Sion, t * dt, dt, 500f),
+                    World = world
+                };
+                CornerPeekCommand cmd = ctrl.Step(in obs, in loadout, in firePlan, hasTarget: true, in foe, targetHasLos: true, preferredRange: 255f);
+
+                if (prevPhase == CornerPeekPhase.FireWindow && cmd.Phase == CornerPeekPhase.HoldCover)
+                {
+                    measuringHold = true;
+                    timeoutHoldDuration = 1;
+                }
+                else if (measuringHold)
+                {
+                    if (cmd.Phase == CornerPeekPhase.HoldCover)
+                    {
+                        timeoutHoldDuration++;
+                    }
+                    else
+                    {
+                        recordedHoldTicks = timeoutHoldDuration;
+                        measuringHold = false;
+                        break;
+                    }
+                }
+                prevPhase = cmd.Phase;
+            }
+
+            Assert.True(recordedHoldTicks >= 30,
+                $"After FireWindow 0.85s unfired timeout, HoldCover must back off for >=30 ticks (~0.5s+) instead of 1-tick bouncing (saw {recordedHoldTicks} ticks).");
+        }
+
+        [Fact]
+        public void CornerPeek_ActiveEdge_SkipsRedundantUrbanCoverProbes()
+        {
+            var world = new CornerWorldQuery
+            {
+                BlockedFunc = (x, z, pad) => InBoxXz(x, z, -14f, 2f, 10f, 26f, pad),
+                LosFunc = (ax, ay, az, bx, by, bz) => !RayHitsBox3D(ax, ay, az, bx, by, bz, -14f, 2f, 10f, 26f, 14f)
+            };
+            var foe = new BotVisibleContender(1, 1, new Vector3(14f, 0f, 175f), new Vector3(14f, 2.2f, 175f), Vector3.Zero, MathF.PI, Catalog.Paladin, 1f, 1f, 0.2f);
+            var mounted = new[] { new BotMountedSlot("hp.weapon.siege_l", Catalog.GildedLance, Cooldown: 0.4f, CurrentTemp: 225f, 1f, true, -10f, 30f, 0x01) };
+
+            foreach (string botId in new[] { "utility__kite_sniper", "goap__thermal_brawler", "bt__zone_controller" })
+            {
+                IBotBrain brain = BotRegistry.Create(botId);
+                brain.Reset(matchSeed: 407, slotId: 0, squadId: 0, ArenaMapKind.Sion);
+
+                // Warm up initial edge discovery
+                var initObs = new BotObservation
+                {
+                    Self = CreateSelf(Catalog.Anvil, new Vector3(-4.5f, 0f, 2.0f), yaw: 0f) with { MaxThermalRatio = 0.96f },
+                    Mounted = mounted,
+                    VisibleContenders = new[] { foe },
+                    Match = CreateMatchContext(ArenaMapKind.Sion, 10f, 1f / 60f, 500f),
+                    World = world
+                };
+                brain.Decide(in initObs);
+                world.ResetProbeCount();
+
+                // Over 30 ticks (0.50s, crossing both 0.35s cover cache and 0.45s corner refresh),
+                // only 1 corner-peek refresh (<=10 probes) + 1 ally-in-LOF check/tick should run; NO 16+ TryFindUrbanCoverPoint probes.
+                const float dt = 1f / 60f;
+                for (int t = 1; t <= 30; t++)
+                {
+                    var obs = new BotObservation
+                    {
+                        Self = CreateSelf(Catalog.Anvil, new Vector3(-4.5f, 0f, 2.0f), yaw: 0f) with { MaxThermalRatio = 0.96f },
+                        Mounted = mounted,
+                        VisibleContenders = new[] { foe },
+                        Match = CreateMatchContext(ArenaMapKind.Sion, 10f + t * dt, dt, 500f),
+                        World = world
+                    };
+                    brain.Decide(in obs);
+                }
+
+                _output.WriteLine($"{botId} overheated 30-tick probe count with active corner-peek: {world.LosProbeCount}");
+                Assert.True(world.LosProbeCount <= 45,
+                    $"{botId} spent too many LOS probes ({world.LosProbeCount}) while corner-peek already owned the edge.");
+            }
         }
     }
 }
