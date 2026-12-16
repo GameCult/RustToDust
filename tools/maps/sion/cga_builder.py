@@ -3713,6 +3713,7 @@ def build_cga_building(
 
     # Build real-footprint + pitched-roof watertight LOD2 solids
     lod2_solids: list[tuple[np.ndarray, int]] = []
+    zone_lod2_idx: dict[int, int] = {}
     primary_l2_fp: Polygon | None = None
     if not is_stade_stand:
         l2_simp = 0.35 if is_mauer else (2.2 if (micro_zone in (MICRO_FORTRESS, MICRO_CIVIC, MICRO_OLD_TOWN) or u_up in HERO_LANDMARK_UUIDS) else 4.5)
@@ -3963,6 +3964,7 @@ def build_cga_building(
                 break
             r_idx = add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, core_bit, r_render, r_render)
             lod2_solids.append((r_col[2], pal["roof"]))
+            zone_lod2_idx[r_idx] = len(lod2_solids) - 1
     else:
         # 4. Standard Multi-Story Decomposition (Core + WallBays + FloorSlabs + Roofs)
         if is_hero_preserve:
@@ -4301,12 +4303,13 @@ def build_cga_building(
                     if flat_roof_l2_solids:
                         lod2_solids.extend(flat_roof_l2_solids)
             else:
-                add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], roof_flags, r_sup, r_render, r_render)
+                r_idx = add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], roof_flags, r_sup, r_render, r_render)
                 emitted_l2_roof = False
                 if r_i < lod2_roof_cap and (hero_zone or len(r_rtd) > 0):
                     r_l2 = r_col[2]
                     if not (micro_zone not in (MICRO_FORTRESS, MICRO_CIVIC) and (float(np.max(r_l2[:, :, 1])) - float(np.min(r_l2[:, :, 1])) < 0.55)):
                         lod2_solids.append((r_l2, pal["roof"]))
+                        zone_lod2_idx[r_idx] = len(lod2_solids) - 1
                         emitted_l2_roof = True
                 if not emitted_l2_roof and r_i == 0 and pal["wall"] not in (2, 3, 4, 5, 6, 7, 8, 9) and primary_l2_fp is not None:
                     l2_cap_fp = _clean_polygon_2d(primary_l2_fp.buffer(-0.02, join_style="bevel"), min_area=0.8) or primary_l2_fp
@@ -4477,8 +4480,9 @@ def build_cga_building(
                                 spire_apex = max(hi_eave + 2.2, band_r_max_y)
                                 sp_parts = _build_pyramidal_spire_parts(wing_fp, hi_eave, spire_apex, pal["roof"], pal["trim"])
                                 if len(zones) < MAX_ZONES_PER_BUILDING:
-                                    add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, rsup or wing_sup, sp_parts, sp_parts)
+                                    r_idx = add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, rsup or wing_sup, sp_parts, sp_parts)
                                     lod2_solids.append((sp_parts[0], pal["roof"]))
+                                    zone_lod2_idx[r_idx] = len(lod2_solids) - 1
                             else:
                                 hi_roofs = _build_roof_zones(
                                     band_r, [wing_fp], hi_eave, np.array([wing_fp.centroid.x, wing_fp.centroid.y]),
@@ -4487,8 +4491,9 @@ def build_cga_building(
                                 for r_render, r_col, _ in hi_roofs:
                                     if len(zones) >= MAX_ZONES_PER_BUILDING:
                                         break
-                                    add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, rsup or wing_sup, r_render, r_render)
+                                    r_idx = add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, rsup or wing_sup, r_render, r_render)
                                     lod2_solids.append((r_col[2], pal["roof"]))
+                                    zone_lod2_idx[r_idx] = len(lod2_solids) - 1
                 prev_cut = hi_cut
 
         # 5b-ii. Cut 18b-1: Valere LiDAR NE curtain spur & secondary South/West bastion wings
@@ -4514,20 +4519,27 @@ def build_cga_building(
                 -1.2, 1.2, -1.2, 1.2, 0.0, 2.4,
                 PAL_ROOF_LAUZES, PAL_ROOF_LAUZES, PAL_ROOF_LAUZES,
             )
-            add_zone(ZONE_ROOF_SEGMENT, MAT_CLASS_MASONRY, ZONE_FLAG_EXTERIOR, 1 << lid, spire_parts, spire_parts)
+            r_idx = add_zone(ZONE_ROOF_SEGMENT, MAT_CLASS_MASONRY, ZONE_FLAG_EXTERIOR, 1 << lid, spire_parts, spire_parts)
             lod2_solids.append((spire_parts[0], PAL_ROOF_LAUZES))
+            zone_lod2_idx[r_idx] = len(lod2_solids) - 1
 
     # Seat any remaining orphan floating roof components so exact 3D BFS finds 0 unsupported roofs
     def _shift_zone_xyz(rz: CgaZoneMesh, dx: float, dy: float, dz: float) -> None:
         delta = np.array([dx, dy, dz], dtype=np.float64)
         old_xz = rz.render_tris[:, :, [0, 2]].copy()
         rz.render_tris += delta
-        rz.col_tris += delta
+        if rz.col_tris is not None and rz.col_tris is not rz.render_tris:
+            rz.col_tris += delta
         rz.bounds_min += delta
         rz.bounds_max += delta
-        for si, (st, sm) in enumerate(lod2_solids):
-            if st.shape == rz.render_tris.shape and np.allclose(st[:, :, [0, 2]], old_xz, atol=0.05):
-                lod2_solids[si] = (st + delta, sm)
+        l2_si = zone_lod2_idx.get(rz.zone_index)
+        if l2_si is not None:
+            st, sm = lod2_solids[l2_si]
+            lod2_solids[l2_si] = (st + delta, sm)
+        else:
+            for si, (st, sm) in enumerate(lod2_solids):
+                if st.shape == rz.render_tris.shape and np.allclose(st[:, :, [0, 2]], old_xz, atol=0.05):
+                    lod2_solids[si] = (st + delta, sm)
 
     for _pass_r in range(6):
         bad_rz_idxs = _find_unsupported_roof_zones(zones, y_tol=0.35, xz_pad=0.05)

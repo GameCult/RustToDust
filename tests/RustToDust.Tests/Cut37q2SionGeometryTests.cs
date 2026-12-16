@@ -19,8 +19,10 @@ namespace RustToDust.Tests
             Assert.Equal(3173, catalog.Buildings.Count);
 
             var failures = new List<string>();
+            var boundsFailures = new List<string>();
             const float tol = 0.35f;
             const float tolSq = tol * tol;
+            const float boundsTol = 0.05f;
 
             for (int bi = 0; bi < catalog.Buildings.Count; bi++)
             {
@@ -31,37 +33,56 @@ namespace RustToDust.Tests
                     continue;
                 }
 
+                Assert.True(catalog.TryGetTileGeometry(b.Tx, b.Tz, out var tile) && tile is not null,
+                    $"Missing RCGA tile ({b.Tx},{b.Tz}) for building {b.BuildingId}");
+                ref readonly var bh = ref tile!.Buildings[b.LocalSlot];
+                var zVerts = new Vector3[zones.Length][];
+                var zIndices = new ushort[zones.Length][];
                 bool hasRoof = false;
                 for (int zi = 0; zi < zones.Length; zi++)
                 {
                     if (zones[zi].Kind == CgaZoneKind.RoofSegment)
                     {
                         hasRoof = true;
-                        break;
                     }
-                }
-                if (!hasRoof)
-                {
-                    continue;
-                }
-
-                Assert.True(catalog.TryGetTileGeometry(b.Tx, b.Tz, out var tile) && tile is not null,
-                    $"Missing RCGA tile ({b.Tx},{b.Tz}) for building {b.BuildingId}");
-                ref readonly var bh = ref tile!.Buildings[b.LocalSlot];
-                var zVerts = new Vector3[zones.Length][];
-                var zIndices = new ushort[zones.Length][];
-                for (int zi = 0; zi < zones.Length; zi++)
-                {
                     ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + zi];
                     var verts = new Vector3[sl.RenderVertCount];
+                    float rMinY = float.PositiveInfinity;
+                    float rMaxY = float.NegativeInfinity;
                     for (int vi = 0; vi < sl.RenderVertCount; vi++)
                     {
-                        verts[vi] = tile.DecodePosition(in bh, in tile.Vertices[sl.RenderVertOffset + vi]);
+                        var p = tile.DecodePosition(in bh, in tile.Vertices[sl.RenderVertOffset + vi]);
+                        verts[vi] = p;
+                        if (p.Y < rMinY) rMinY = p.Y;
+                        if (p.Y > rMaxY) rMaxY = p.Y;
                     }
+                    float cMinY = float.PositiveInfinity;
+                    float cMaxY = float.NegativeInfinity;
+                    for (int vi = 0; vi < sl.ColVertCount; vi++)
+                    {
+                        var p = tile.DecodePosition(in bh, in tile.Vertices[sl.ColVertOffset + vi]);
+                        if (p.Y < cMinY) cMinY = p.Y;
+                        if (p.Y > cMaxY) cMaxY = p.Y;
+                    }
+                    var zm = zones[zi];
+                    if (sl.ColVertCount > 0 && (MathF.Abs(cMinY - zm.BoundsMin.Y) > boundsTol || MathF.Abs(cMaxY - zm.BoundsMax.Y) > boundsTol))
+                    {
+                        boundsFailures.Add($"bid={b.BuildingId} z={zi} colY=[{cMinY:F3},{cMaxY:F3}] metaY=[{zm.BoundsMin.Y:F3},{zm.BoundsMax.Y:F3}]");
+                    }
+                    if (sl.RenderVertCount > 0 && (MathF.Abs(rMinY - zm.BoundsMin.Y) > boundsTol ||
+                        (sl.RenderVertCount == sl.ColVertCount && MathF.Abs(rMaxY - zm.BoundsMax.Y) > boundsTol)))
+                    {
+                        boundsFailures.Add($"bid={b.BuildingId} z={zi} renY=[{rMinY:F3},{rMaxY:F3}] metaY=[{zm.BoundsMin.Y:F3},{zm.BoundsMax.Y:F3}]");
+                    }
+
                     var idx = new ushort[sl.RenderIndexCount];
                     Array.Copy(tile.Indices, sl.RenderIndexOffset, idx, 0, sl.RenderIndexCount);
                     zVerts[zi] = verts;
                     zIndices[zi] = idx;
+                }
+                if (!hasRoof)
+                {
+                    continue;
                 }
 
                 var supported = new bool[zones.Length];
@@ -109,8 +130,47 @@ namespace RustToDust.Tests
                 }
             }
 
+            Assert.True(boundsFailures.Count == 0,
+                $"Expected RCGA vertex min/max Y within {boundsTol:F2}m of CgaZoneMeta.BoundsMin/BoundsMax across all 3,173 Sion buildings, found {boundsFailures.Count}: {string.Join("; ", boundsFailures.GetRange(0, Math.Min(10, boundsFailures.Count)))}");
             Assert.True(failures.Count == 0,
                 $"Expected 0 floating roof zones (3D BFS tol={tol:F2}m) across 3,173 Sion buildings, found {failures.Count}: {string.Join("; ", failures.GetRange(0, Math.Min(10, failures.Count)))}");
+        }
+
+        [Fact]
+        public void Tile7_7_HasZeroSteepStreetCollisionTrisOverWater()
+        {
+            var sion = SionMapLoader.Load();
+            Assert.True(sion.Streets.TryGetTile(7, 7, out var tile) && tile is not null, "Missing RSTR street tile (7,7)");
+
+            var steepOverWater = new List<string>();
+            for (int i = 0; i + 2 < tile!.ColIndices.Length; i += 3)
+            {
+                var p0 = tile.ColPositions[tile.ColIndices[i]];
+                var p1 = tile.ColPositions[tile.ColIndices[i + 1]];
+                var p2 = tile.ColPositions[tile.ColIndices[i + 2]];
+                var cross = Vector3.Cross(p1 - p0, p2 - p0);
+                float len = cross.Length();
+                if (len < 1e-6f)
+                {
+                    continue;
+                }
+                float ny = MathF.Abs(cross.Y) / len;
+                if (ny >= 0.70f)
+                {
+                    continue;
+                }
+                var cen = (p0 + p1 + p2) / 3f;
+                if (sion.IsWaterAt(cen.X, cen.Z, padMeters: 0f, alphaThreshold: 144) ||
+                    sion.IsWaterAt(p0.X, p0.Z, padMeters: 0f, alphaThreshold: 144) ||
+                    sion.IsWaterAt(p1.X, p1.Z, padMeters: 0f, alphaThreshold: 144) ||
+                    sion.IsWaterAt(p2.X, p2.Z, padMeters: 0f, alphaThreshold: 144))
+                {
+                    steepOverWater.Add($"ctri={i / 3} ({cen.X:F2},{cen.Y:F2},{cen.Z:F2}) ny={ny:F3}");
+                }
+            }
+
+            Assert.True(steepOverWater.Count == 0,
+                $"Expected 0 steep (ny < 0.70) street collision tris over A >= 144 water in tile (7,7), found {steepOverWater.Count}: {string.Join("; ", steepOverWater.GetRange(0, Math.Min(8, steepOverWater.Count)))}");
         }
 
         private static bool ZonesTouchWithin3D(

@@ -3351,6 +3351,8 @@ def _build_chains_and_emit_topology(
             committed_insert_fn=_committed_insert,
             emitted_sw_polys=emitted_sw_polys,
             pending_sw_outer_edges=pending_sw_outer_edges,
+            water_excl_polys=water_excl_polys,
+            water_excl_tree=water_excl_tree,
         )
         if chain_mouth_pts is not None:
             for ma_ref, gl_p, c_p, gr_p in chain_mouth_pts:
@@ -4116,8 +4118,28 @@ def _emit_variable_miter_strip(
     committed_insert_fn=None,
     emitted_sw_polys: list[tuple[Polygon, float, float]] | None = None,
     pending_sw_outer_edges: list[tuple] | None = None,
+    water_excl_polys: list[Polygon] | None = None,
+    water_excl_tree: STRtree | None = None,
 ) -> tuple[list[tuple[MouthAnchor, np.ndarray, np.ndarray, np.ndarray]] | None, tuple[tuple[float, float], tuple[float, float]], tuple[tuple[float, float], tuple[float, float]]]:
     """Emit variable-width mitered chain strip welded to MouthAnchors with unified collision deck + curb bevels."""
+    def _curb_col_in_water(pa: np.ndarray, pb: np.ndarray, pc: np.ndarray, pd: np.ndarray) -> bool:
+        if water_excl_tree is None or not water_excl_polys:
+            return False
+        chk = (
+            (float(pa[0]), float(pa[2])),
+            (float(pb[0]), float(pb[2])),
+            (float(pc[0]), float(pc[2])),
+            (float(pd[0]), float(pd[2])),
+            (0.25 * float(pa[0] + pb[0] + pc[0] + pd[0]), 0.25 * float(pa[2] + pb[2] + pc[2] + pd[2])),
+            ((float(pa[0] + pb[0] + pc[0])) / 3.0, (float(pa[2] + pb[2] + pc[2])) / 3.0),
+            ((float(pa[0] + pc[0] + pd[0])) / 3.0, (float(pa[2] + pc[2] + pd[2])) / 3.0),
+        )
+        for px_c, pz_c in chk:
+            pt_c = Point(px_c, pz_c)
+            for wi in water_excl_tree.query(pt_c):
+                if water_excl_polys[int(wi)].contains(pt_c):
+                    return True
+        return False
     self_cid = int(ch["cid"])
     geom = precomputed_geom if precomputed_geom is not None else _compute_chain_strip_geom(
         hm, ch, eval_props_fn, sc_a, sc_b, anchor_a, anchor_b,
@@ -4547,14 +4569,19 @@ def _emit_variable_miter_strip(
                                 rmp1_off = min(0.42, 0.04 + ssw1 * 0.55)
                                 rmp0 = np.array([sg0[0] + sgn * snr0[0] * rmp0_off, sys0, sg0[2] + sgn * snr0[1] * rmp0_off], dtype=np.float64)
                                 rmp1 = np.array([sg1[0] + sgn * snr1[0] * rmp1_off, sys1, sg1[2] + sgn * snr1[1] * rmp1_off], dtype=np.float64)
-                                if not skip_curb and not skip_sw:
+                                emit_curb_col = (
+                                    (not skip_curb)
+                                    and (ssw0 > 0.05 and ssw1 > 0.05)
+                                    and (bool(overpass_mask[i]) or bool(overpass_mask[i + 1]) or not _curb_col_in_water(sg0, rmp0, rmp1, sg1))
+                                )
+                                if emit_curb_col and not skip_sw:
                                     if is_right:
                                         tb_s.add_col_quad_up(sg0, rmp0, rmp1, sg1)
                                         tb_s.add_col_quad_up(rmp0, so0, so1, rmp1)
                                     else:
                                         tb_s.add_col_quad_up(rmp0, sg0, sg1, rmp1)
                                         tb_s.add_col_quad_up(so0, rmp0, rmp1, so1)
-                                elif not skip_curb:
+                                elif emit_curb_col:
                                     if is_right:
                                         tb_s.add_col_quad_up(sg0, rmp0, rmp1, sg1)
                                     else:
@@ -4667,6 +4694,10 @@ def _emit_variable_miter_strip(
                 or seg_skip_l_sw[k] != seg_skip_l_sw[last_k]
                 or seg_skip_r_curb[k] != seg_skip_r_curb[last_k]
                 or seg_skip_r_sw[k] != seg_skip_r_sw[last_k]
+                or (sw_l[k] > 0.05) != (sw_l[last_k] > 0.05)
+                or (sw_l[k + 1] > 0.05) != (sw_l[last_k] > 0.05)
+                or (sw_r[k] > 0.05) != (sw_r[last_k] > 0.05)
+                or (sw_r[k + 1] > 0.05) != (sw_r[last_k] > 0.05)
             )
             if not must_split:
                 ds_span = max(1e-6, float(s_cum[k + 1] - s_cum[last_k]))
@@ -4731,12 +4762,18 @@ def _emit_variable_miter_strip(
                 rmp1 = min(wl1 + 0.42, cwl1 + swl1 * 0.55)
                 cl_r0 = pt3(p0, nr0, -rmp0, float(y_sw[i0]))
                 cl_r1 = pt3(p1, nr1, -rmp1, float(y_sw[i1]))
-                if not skip_l_c and not skip_l_s:
+                seg_has_ov = any(bool(overpass_mask[k]) for k in range(i0, i1 + 1))
+                emit_l_c = (
+                    (not skip_l_c)
+                    and (swl0 > 0.05 and swl1 > 0.05)
+                    and (seg_has_ov or not _curb_col_in_water(cl_r0, gl0, gl1, cl_r1))
+                )
+                if emit_l_c and not skip_l_s:
                     tb_c.add_col_quad_up(cl_r0, gl0, gl1, cl_r1)
                     sl_out0 = pt3(p0, nr0, -(cwl0 + swl0), float(y_sw[i0]))
                     sl_out1 = pt3(p1, nr1, -(cwl1 + swl1), float(y_sw[i1]))
                     tb_c.add_col_quad_up(sl_out0, cl_r0, cl_r1, sl_out1)
-                elif not skip_l_c:
+                elif emit_l_c:
                     tb_c.add_col_quad_up(cl_r0, gl0, gl1, cl_r1)
                 elif not skip_l_s:
                     cl_top0 = pt3(p0, nr0, -cwl0, float(y_sw[i0]))
@@ -4753,12 +4790,18 @@ def _emit_variable_miter_strip(
                 rmp1 = min(wr1 + 0.42, cwr1 + swr1 * 0.55)
                 cr_r0 = pt3(p0, nr0, +rmp0, float(y_sw[i0]))
                 cr_r1 = pt3(p1, nr1, +rmp1, float(y_sw[i1]))
-                if not skip_r_c and not skip_r_s:
+                seg_has_ov = any(bool(overpass_mask[k]) for k in range(i0, i1 + 1))
+                emit_r_c = (
+                    (not skip_r_c)
+                    and (swr0 > 0.05 and swr1 > 0.05)
+                    and (seg_has_ov or not _curb_col_in_water(gr0, cr_r0, cr_r1, gr1))
+                )
+                if emit_r_c and not skip_r_s:
                     tb_c.add_col_quad_up(gr0, cr_r0, cr_r1, gr1)
                     sr_out0 = pt3(p0, nr0, +(cwr0 + swr0), float(y_sw[i0]))
                     sr_out1 = pt3(p1, nr1, +(cwr1 + swr1), float(y_sw[i1]))
                     tb_c.add_col_quad_up(cr_r0, sr_out0, sr_out1, cr_r1)
-                elif not skip_r_c:
+                elif emit_r_c:
                     tb_c.add_col_quad_up(gr0, cr_r0, cr_r1, gr1)
                 elif not skip_r_s:
                     cr_top0 = pt3(p0, nr0, +cwr0, float(y_sw[i0]))
