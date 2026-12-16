@@ -355,12 +355,24 @@ namespace RustToDust.Tests
             var controller = new BotCornerPeekController();
             controller.Reset();
 
-            var mountedCooling = new[]
-            {
-                new BotMountedSlot("hp.weapon.siege_l", Catalog.GildedLance, Cooldown: 0.55f, CurrentTemp: 40f, 1f, true, -10f, 30f, 0x01)
-            };
-            WeaponLoadoutProfile loadoutCool = BotWeaponClassifier.Classify(mountedCooling, BotStrategyId.KiteSniper);
+            var mounted = new BotMountedSlot[1];
+            var foes = new[] { foe };
             var firePlan = new WeaponFirePlan(0x01, AnyWeaponToFire: true, AllUsableWeaponsHot: false, 0.2f, 310f);
+
+            // Warm up JIT before timing steady-state per-tick CPU budget
+            mounted[0] = new BotMountedSlot("hp.weapon.siege_l", Catalog.GildedLance, Cooldown: 0.55f, CurrentTemp: 40f, 1f, true, -10f, 30f, 0x01);
+            WeaponLoadoutProfile warmupLoadout = BotWeaponClassifier.Classify(mounted, BotStrategyId.KiteSniper);
+            var warmupObs = new BotObservation
+            {
+                Self = CreateSelf(Catalog.Anvil, new Vector3(-4.5f, 0f, 2.0f), yaw: 0f),
+                Mounted = mounted,
+                VisibleContenders = foes,
+                Match = CreateMatchContext(ArenaMapKind.Sion, 0f, 1f / 60f, 500f),
+                World = world
+            };
+            controller.Step(in warmupObs, in warmupLoadout, in firePlan, hasTarget: true, in foe, targetHasLos: false, preferredRange: 255f);
+            controller.Reset();
+            world.ResetProbeCount();
 
             float selfX = -4.5f;
             float selfZ = 2.0f;
@@ -376,10 +388,7 @@ namespace RustToDust.Tests
             const int totalTicks = 90;
             for (int t = 0; t < totalTicks; t++)
             {
-                var mounted = new[]
-                {
-                    new BotMountedSlot("hp.weapon.siege_l", Catalog.GildedLance, Cooldown: cooldown, CurrentTemp: 40f, 1f, true, -10f, 30f, 0x01)
-                };
+                mounted[0] = new BotMountedSlot("hp.weapon.siege_l", Catalog.GildedLance, Cooldown: cooldown, CurrentTemp: 40f, 1f, true, -10f, 30f, 0x01);
                 WeaponLoadoutProfile loadout = BotWeaponClassifier.Classify(mounted, BotStrategyId.KiteSniper);
                 bool hasLos = !RayHitsBox3D(selfX, 3.2f, selfZ, foe.AimPosition.X, foe.AimPosition.Y, foe.AimPosition.Z, -14f, 2f, 10f, 26f, 14f);
 
@@ -387,7 +396,7 @@ namespace RustToDust.Tests
                 {
                     Self = CreateSelf(Catalog.Anvil, new Vector3(selfX, 0f, selfZ), yaw: 0f),
                     Mounted = mounted,
-                    VisibleContenders = new[] { foe },
+                    VisibleContenders = foes,
                     Match = CreateMatchContext(ArenaMapKind.Sion, t * dt, dt, 500f),
                     World = world
                 };
