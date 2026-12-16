@@ -2933,7 +2933,10 @@ namespace RustToDust.Ymir
 
                 bool isFlatStraightPre = groundN.Y > 0.99f && MathF.Abs(yawRate) < 0.08f;
                 bool isFlatQuadWalkOrTrot = flatOpenQuadPre && ws.CurrentDuty >= 0.52f && MathF.Abs(yawRate) <= 0.85f;
-                bool isFlatQuadCanterTurn = flatOpenQuadPre && ws.CurrentDuty < 0.52f && MathF.Abs(yawRate) <= 0.95f;
+                bool isFlatQuadCanterTurn = flatOpenQuadPre && !reversing &&
+                                            Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) >= 0.5f &&
+                                            Vector3.Dot(desHoriz, Vector3.Transform(Vector3.UnitZ, qYaw)) >= 0.5f &&
+                                            ws.CurrentDuty < 0.52f && MathF.Abs(yawRate) <= 0.95f;
                 float driftFrac = isFlatStraightPre
                     ? (curHSpeed <= 16.5f ? 0.96f : (n >= 4 ? 0.88f : 0.86f))
                     : (curHSpeed <= 16.5f ? 0.94f : 0.85f);
@@ -4984,7 +4987,9 @@ namespace RustToDust.Ymir
                                               terrain.SampleNormal(
                                                   pos.X + (curHSpeed > 0.25f ? (horizVel.X / curHSpeed) * MathF.Max(0.45f, curHSpeed * 0.25f) : 0f),
                                                   pos.Z + (curHSpeed > 0.25f ? (horizVel.Z / curHSpeed) * MathF.Max(0.45f, curHSpeed * 0.25f) : 0f)).Ny >= 0.985f));
-                        bool flatQuadCanterTurn = n >= 4 && postFlatOpen && ws.CurrentDuty < 0.52f && MathF.Abs(yawRate) <= 0.95f;
+                        bool flatQuadCanterTurn = n >= 4 && postFlatOpen &&
+                                                  Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) >= 0.5f &&
+                                                  ws.CurrentDuty < 0.52f && MathF.Abs(yawRate) <= 0.95f;
                         bool flatQuadWalkOrTrotPost = n >= 4 && postFlatOpen && ws.CurrentDuty >= 0.52f && MathF.Abs(yawRate) <= 0.85f;
                         float arachMinPost = flatQuadCanterTurn ? 0.22f : ((arachnidTurnOrRevPre && !flatQuadCanterTurn) ? 0.64f : 0.52f);
                         float arachWalkPreMult = (flatStraightFast && !ws.IsScrambling && ws.CurrentDuty >= 0.60f) ? 2.02f : (flatQuadCanterTurn ? 1.15f : 1.48f);
