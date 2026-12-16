@@ -838,7 +838,7 @@ namespace RustToDust.Core
             float alpha = mod.WeaponDamage * MathF.Max(1, mod.BurstCount);
             float dps = alpha / MathF.Max(0.15f, mod.FireCooldown);
             float score = 0.65f * dps + 0.35f * alpha;
-            return mod.IsWideArc ? score * 0.72f : score;
+            return mod.IsWideArc ? score * 0.38f : score;
         }
 
         public static bool IsBetterModule(ModuleSpec candidate, ModuleSpec current)

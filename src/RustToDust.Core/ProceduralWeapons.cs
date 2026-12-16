@@ -1863,7 +1863,7 @@ namespace RustToDust.Core
             float alpha = effectivePerShot * MathF.Max(1, burstCount);
             float dps = alpha / MathF.Max(0.15f, cooldown);
             float baseScore = 0.65f * dps + 0.35f * alpha;
-            float complexityBonus = isWideArc ? 0.72f : 1f;
+            float complexityBonus = isWideArc ? 0.38f : 1f;
             if (!isWideArc && root.Motion is OrdnanceMotion.RocketBoosted or OrdnanceMotion.HomingMissile or OrdnanceMotion.LoiterOrbit)
             {
                 complexityBonus += 0.25f;
