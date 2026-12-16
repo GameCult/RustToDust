@@ -1063,7 +1063,7 @@ namespace RustToDust.Ymir
             ws.Geom.LegCount == 2 ||
             (ws.CurrentDuty < 0.52f && slopeNy >= 0.985f && !ws.IsScrambling && !reversing)
                 ? 1
-                : (slopeNy < 0.94f ? 3 : 2);
+                : ((ws.CurrentDuty >= 0.64f || slopeNy < 0.94f) ? 3 : 2);
 
         private static int CountOtherPlantedSupport(WalkerState ws, int excludeIdx)
         {
@@ -2557,7 +2557,20 @@ namespace RustToDust.Ymir
                         ? 0.50f
                         : (allowGallopBand ? 1.00f : 0.65f));
                 float targetAlpha = MathF.Min(rawAlpha, alphaCap);
-                ws.QuadGaitAlpha = Math.Clamp(ws.QuadGaitAlpha + Math.Clamp(targetAlpha - ws.QuadGaitAlpha, -4.5f * dt, 2.5f * dt), 0f, 1f);
+                float nextAlpha = Math.Clamp(ws.QuadGaitAlpha + Math.Clamp(targetAlpha - ws.QuadGaitAlpha, -4.5f * dt, 2.5f * dt), 0f, 1f);
+                if (ws.Grounded && ws.QuadGaitAlpha >= 0.55f && nextAlpha < 0.55f && groundN.Y >= 0.94f && !ws.IsScrambling && !reversing)
+                {
+                    int curPlantedAlpha = 0;
+                    for (int k = 0; k < n; k++)
+                    {
+                        if (ws.Planted[k] && !ws.IsSwinging[k]) curPlantedAlpha++;
+                    }
+                    if (curPlantedAlpha < 2)
+                    {
+                        nextAlpha = MathF.Max(0.565f, nextAlpha);
+                    }
+                }
+                ws.QuadGaitAlpha = nextAlpha;
             }
             else
             {
@@ -2811,8 +2824,8 @@ namespace RustToDust.Ymir
                 bool arachnidTucked = ws.Geom.IsArachnidUp &&
                                       (arachHorizNow < arachMinPre * ws.GeomScale ||
                                        Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNext.X, hipNext.Z)) < (arachMinPre - 0.05f) * ws.GeomScale ||
-                                       distNow < leg.MinLegReach * 1.62f * ws.GeomScale ||
-                                       distNext < leg.MinLegReach * 1.56f * ws.GeomScale);
+                                       distNow < leg.MinLegReach * 2.20f * ws.GeomScale ||
+                                       distNext < leg.MinLegReach * 2.12f * ws.GeomScale);
                 Vector3 footRelCurr = Vector3.Transform(new Vector3(ws.FootSole[i].X - pos.X, 0f, ws.FootSole[i].Z - pos.Z), qYawInv);
                 Vector3 footRelNextMid = Vector3.Transform(new Vector3(ws.FootSole[i].X - posNextMid.X, 0f, ws.FootSole[i].Z - posNextMid.Z), qNextMidInv);
                 bool latCrossed = false;
@@ -2885,7 +2898,7 @@ namespace RustToDust.Ymir
                     if (ws.Geom.IsArachnidUp)
                     {
                         float distJ = (ankJ - hipJ).Length();
-                        if (distJ < legJ.MinLegReach * 1.66f * ws.GeomScale && distJ < distNow - 0.02f * ws.GeomScale)
+                        if (distJ < legJ.MinLegReach * 2.25f * ws.GeomScale && distJ < distNow - 0.02f * ws.GeomScale)
                         {
                             trapsUrgentOther = true;
                             break;
@@ -3295,7 +3308,12 @@ namespace RustToDust.Ymir
                     : MathF.Min(baseMaxAccel, MathF.Max(7.2f, physicalTurnaroundAccel) * 1.25f));
 
             // Stance-foot traction scaling: full Coulomb friction cone whenever >= minSupport feet hold stance
-            float supportTractionScale = plantedCount >= ComputeMinSupport(ws, groundN.Y, reversing) ? 1.0f : 0.72f;
+            int reqTractionSupport = ComputeMinSupport(ws, groundN.Y, reversing);
+            if (groundN.Y >= 0.94f && !reversing && reqTractionSupport > 2)
+            {
+                reqTractionSupport = 2;
+            }
+            float supportTractionScale = plantedCount >= reqTractionSupport ? 1.0f : 0.72f;
             maxHorizAccel *= supportTractionScale;
 
             // Uphill slope gravity compensation on walkable slopes (<= 35 deg), never exceeding flat speed;
@@ -4837,7 +4855,7 @@ namespace RustToDust.Ymir
                         bool flatStraightPre = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f && curHSpeed <= 15.5f;
                         bool flatStraightFast = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f;
                         float arachMinPost = arachnidTurnOrRevPre ? 0.64f : 0.52f;
-                        float minArachPre = (flatStraightFast ? legI.MinLegReach * 1.60f : MathF.Max(legI.MinLegReach * 1.60f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
+                        float minArachPre = (flatStraightFast ? legI.MinLegReach * 2.15f : MathF.Max(legI.MinLegReach * 2.15f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
                         float arachRadNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipI.X, hipI.Z));
                         float arachRadNext = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNextI.X, hipNextI.Z));
                         bool arachnidTuckedPost = ws.Geom.IsArachnidUp &&
