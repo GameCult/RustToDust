@@ -1545,7 +1545,7 @@ namespace RustToDust.Ymir
             float effYawSwing = 0.65f * yawRate + 0.35f * targetYawVel;
             float predYawDelta = effYawSwing * (effSwingDur * 0.95f);
             Quaternion qPred = Quaternion.Normalize(qYaw * Quaternion.CreateFromAxisAngle(Vector3.UnitY, predYawDelta));
-            Vector3 swingMoveVel = MathF.Abs(effYawSwing) > 0.05f
+            Vector3 swingMoveVel = (ws.Geom.IsArachnidUp && MathF.Abs(effYawSwing) > 0.05f)
                 ? Vector3.Transform(horizVel, Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.5f * effYawSwing * effSwingDur))
                 : horizVel;
             Vector3 predCom = comPos + swingMoveVel * effSwingDur;
@@ -2861,11 +2861,14 @@ namespace RustToDust.Ymir
             // Count currently planted legs so we can stagger feet immediately when accelerating from idle double-support
             int curPlantedAll = 0;
             bool walkOtherEarlySwing = false;
-            float walkSwingGate = 0.72f * (1f - Math.Clamp(ws.QuadGaitAlpha / 0.28f, 0f, 1f));
+            float effAlphaWalkGate = (groundN.Y >= 0.985f && !slopeBelow985Ahead)
+                ? Math.Clamp(ws.QuadGaitAlpha, 0f, 1f) * (1f - Math.Clamp(steepBlend, 0f, 1f))
+                : 0f;
+            float walkSwingGate = 0.72f * (1f - Math.Clamp(effAlphaWalkGate / 0.28f, 0f, 1f));
             for (int i = 0; i < n; i++)
             {
                 if (ws.Planted[i] && !ws.IsSwinging[i]) curPlantedAll++;
-                if (isQuad && ws.QuadGaitAlpha < 0.28f && !ws.IsScrambling && !reversing &&
+                if (isQuad && effAlphaWalkGate < 0.28f && !ws.IsScrambling && !reversing &&
                     ws.IsSwinging[i] && (ws.SwingElapsed[i] / MathF.Max(0.05f, ws.SwingDuration[i])) < walkSwingGate)
                 {
                     walkOtherEarlySwing = true;
@@ -5124,8 +5127,10 @@ namespace RustToDust.Ymir
                                 }
                             }
                             int minSupport = ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot);
-                            bool highSpeedGaitPost = ws.CurrentDuty < 0.52f && ws.GroundNormal.Y >= 0.985f && !ws.IsScrambling && !ws.HasPendingPivot;
-                            bool nonDiagTrotSupport = n == 4 && !highSpeedGaitPost && ws.QuadGaitAlpha >= 0.25f && otherPlantedCount == 2 &&
+                            bool flatTrotDiagGuardPost = n == 4 && pass == 1 && ws.GroundNormal.Y >= 0.985f &&
+                                                         ws.CurrentDuty >= 0.52f && ws.QuadGaitAlpha >= 0.25f &&
+                                                         !ws.IsScrambling && !ws.HasPendingPivot;
+                            bool nonDiagTrotSupport = flatTrotDiagGuardPost && otherPlantedCount == 2 &&
                                                       !((otherPlantedA == 0 && otherPlantedB == 3) || (otherPlantedA == 3 && otherPlantedB == 0) ||
                                                         (otherPlantedA == 1 && otherPlantedB == 2) || (otherPlantedA == 2 && otherPlantedB == 1));
                             int reqPostLandSupport = nonDiagTrotSupport ? 3 : minSupport;
@@ -6323,9 +6328,6 @@ namespace RustToDust.Ymir
                                 {
                                     BeginLegSwing(ws, i, pos, qYaw, horizVel, horizVel, yawRate, yawRate, rideH, MathF.Max(0f, -ws.PelvisOffset.Y), 0.10f, GetActiveDuty(ws), terrain, gaitWorld);
                                     liftedInPostStep[i] = true;
-                                    ws.FootSole[i] = mCand;
-                                    ws.FootNormal[i] = mHit.Normal;
-                                    ankleWorld = ws.FootSole[i] + ws.FootNormal[i] * ankleH;
                                 }
                                 else if (!wasPlantedBefore[i] || !ws.Planted[i] ||
                                          Vector2.Distance(new Vector2(mCand.X, mCand.Z), new Vector2(soleAtStart[i].X, soleAtStart[i].Z)) < 0.075f)
