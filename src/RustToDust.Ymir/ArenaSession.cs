@@ -926,7 +926,7 @@ namespace RustToDust.Ymir
         public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap)
         {
             var dict = isContender ? _contenderWalkers : _spectatorWalkers;
-            if (!dict.TryGetValue(id, out var ws) || !ws.Initialized)
+            if (!dict.TryGetValue(id, out var ws) || !ws.Initialized || ws.SkippedGaitIk)
             {
                 snap = default;
                 return false;
@@ -2576,7 +2576,14 @@ namespace RustToDust.Ymir
                 wFwd = wFwd.LengthSquared() < 1e-4f ? Vector3.UnitZ : Vector3.Normalize(wFwd);
                 float wMaxSpeed = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity * grid.ComputeEngineSpeedFactor();
                 Vector3 desiredHorizVel = wFwd * (throttleCmd * wMaxSpeed);
-                float wTargetYawVel = -steerCmd * grid.ComputeTurnRate();
+                float horizSpeed = MathF.Sqrt(vel.X * vel.X + vel.Z * vel.Z);
+                float wTargetYawVel = MatchRules.ComputeWalkerTargetYawRate(
+                    grid.Spec,
+                    horizSpeed,
+                    steerCmd,
+                    grid.ComputeTurnRate(),
+                    gripScale: 1f,
+                    isScrambling: walker.IsScrambling);
 
                 WalkerLocomotion.PreStepWalker(
                     walker, grid, terrain, world, body, mass,
@@ -3544,8 +3551,163 @@ namespace RustToDust.Ymir
             }
         }
 
+        public static void EnforceGroundAndIntactBuildingContainmentForBody(
+            Box3DSoaWorld world,
+            Box3DSoaBodyHandle handle,
+            ChassisSpec spec,
+            TerrainField terrain,
+            SionCityDestructionState? sionCity,
+            WalkerState? walker,
+            bool hasResidentHeightfield,
+            bool allowStaticFloorClamp)
+        {
+            if (spec.IsVtol)
+            {
+                return;
+            }
+
+            var view = world.View;
+            int lane = handle.Lane;
+            float px = view.PositionX[lane];
+            float py = view.PositionY[lane];
+            float pz = view.PositionZ[lane];
+            float vx = view.VelocityX[lane];
+            float vy = view.VelocityY[lane];
+            float vz = view.VelocityZ[lane];
+            float physHalfH = GetPhysicsHalfHeight(spec);
+            bool modified = false;
+
+            bool isHeightmap = terrain.IsHeightmapMode;
+            if (!isHeightmap)
+            {
+                float terrY = terrain.SampleHeight(px, pz);
+                if (py - physHalfH < terrY - 0.04f)
+                {
+                    py = terrY + physHalfH;
+                    var (nx, ny, nz) = terrain.SampleNormal(px, pz);
+                    Vector3 tNorm = new(nx, ny, nz);
+                    tNorm = tNorm.LengthSquared() > 1e-6f ? Vector3.Normalize(tNorm) : Vector3.UnitY;
+                    float vn = vx * tNorm.X + vy * tNorm.Y + vz * tNorm.Z;
+                    if (vn < 0f)
+                    {
+                        vx -= tNorm.X * vn;
+                        vy -= tNorm.Y * vn;
+                        vz -= tNorm.Z * vn;
+                    }
+                    if (vy < 0f)
+                    {
+                        vy = 0f;
+                    }
+                    if (walker is not null)
+                    {
+                        walker.Grounded = true;
+                        walker.IsAirborne = false;
+                    }
+                    modified = true;
+                }
+            }
+            else if (!hasResidentHeightfield && allowStaticFloorClamp)
+            {
+                float minY = terrain.SampleHeight(px, pz) + spec.HalfHeight;
+                if (py < minY)
+                {
+                    py = minY;
+                    if (vy < 0f) vy = 0f;
+                    modified = true;
+                }
+            }
+
+            if (sionCity is not null)
+            {
+                float wallPad;
+                if (spec.IsWalker)
+                {
+                    WalkerLocomotion.GetWalkerCapsuleParams(spec, out float capR, out _);
+                    wallPad = capR * 0.50f;
+                }
+                else
+                {
+                    wallPad = MathF.Min(0.45f, MathF.Min(spec.HalfWidth, spec.HalfLength) * 0.35f);
+                }
+                float yBottom = py - physHalfH;
+                float yTop = py + physHalfH;
+                if (sionCity.TryResolveIntactBuildingOverlap(px, yBottom, yTop, pz, wallPad, out float rx, out float rz, out Vector2 pushN))
+                {
+                    float minY = terrain.SampleHeight(rx, rz) + physHalfH + 0.02f;
+                    if ((!isHeightmap || !hasResidentHeightfield) && py < minY)
+                    {
+                        py = minY;
+                        if (vy < 0f) vy = 0f;
+                    }
+                    float vn = vx * pushN.X + vz * pushN.Y;
+                    if (vn < 0f)
+                    {
+                        vx -= pushN.X * vn;
+                        vz -= pushN.Y * vn;
+                    }
+                    if (walker is not null)
+                    {
+                        walker.TranslateHoriz(rx - px, rz - pz);
+                    }
+                    px = rx;
+                    pz = rz;
+                    modified = true;
+                }
+            }
+
+            if (modified)
+            {
+                world.SetBodyMotion(
+                    handle,
+                    position: (px, py, pz),
+                    linearVelocity: (vx, vy, vz));
+            }
+        }
+
+        private void EnforceGroundAndIntactBuildingContainment()
+        {
+            var view = _world.View;
+            var sionCity = State.SionCity;
+
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                var c = State.Contenders[i];
+                if (!c.IsGroundedActive || c.Grid.Spec.IsVtol || !_contenderBodies.TryGetValue(c.Id, out var handle))
+                {
+                    continue;
+                }
+                if (view.Mass[handle.Lane] <= 0f) continue;
+                _contenderWalkers.TryGetValue(c.Id, out var ws);
+                float px = view.PositionX[handle.Lane];
+                float pz = view.PositionZ[handle.Lane];
+                bool hasResidentHf = _tileSync.HasResidentHeightfieldAt(State.Terrain, px, pz);
+                EnforceGroundAndIntactBuildingContainmentForBody(
+                    _world, handle, c.Grid.Spec, State.Terrain, sionCity, ws, hasResidentHf, allowStaticFloorClamp: false);
+            }
+
+            for (int i = 0; i < State.Spectators.Spectators.Count; i++)
+            {
+                var s = State.Spectators.Spectators[i];
+                if (!s.Alive || s.Grid.Spec.IsVtol || _sleepingSpectatorWalkers.Contains(s.Id) ||
+                    !_spectatorBodies.TryGetValue(s.Id, out var handle))
+                {
+                    continue;
+                }
+                if (view.Mass[handle.Lane] <= 0f) continue;
+                _spectatorWalkers.TryGetValue(s.Id, out var ws);
+                float px = view.PositionX[handle.Lane];
+                float pz = view.PositionZ[handle.Lane];
+                bool hasResidentHf = _tileSync.HasResidentHeightfieldAt(State.Terrain, px, pz);
+                EnforceGroundAndIntactBuildingContainmentForBody(
+                    _world, handle, s.Grid.Spec, State.Terrain, sionCity, ws, hasResidentHf,
+                    allowStaticFloorClamp: s.Stance == SpectatorStance.Neutral);
+            }
+        }
+
         private void PostStepWalkers()
         {
+            EnforceGroundAndIntactBuildingContainment();
+
             var view = _world.View;
             bool isHeightmap = State.Terrain.IsHeightmapMode;
             float nearEdge = State.Terrain.MapHalfExtent - 16f;
@@ -3632,56 +3794,6 @@ namespace RustToDust.Ymir
                         skipGaitIk = minD2 > 75f * 75f;
                     }
                     WalkerLocomotion.PostStepWalker(ws, s.Grid, State.Terrain, _world, handle, mass, FixedDt, allowSweep, allowGaitSweep, hasResidentHf, skipGaitIk);
-                    px = view.PositionX[lane];
-                    pz = view.PositionZ[lane];
-                }
-                else if (isHeightmap && !hasResidentHf && s.Stance == SpectatorStance.Neutral)
-                {
-                    float py = view.PositionY[lane];
-                    float minY = State.Terrain.SampleHeight(px, pz) + s.Grid.Spec.HalfHeight;
-                    if (py < minY)
-                    {
-                        float vy = MathF.Max(0f, view.VelocityY[lane]);
-                        _world.SetBodyMotion(
-                            handle,
-                            position: (px, minY, pz),
-                            linearVelocity: (view.VelocityX[lane], vy, view.VelocityZ[lane]));
-                    }
-                }
-
-                if (sionCity is not null && s.Stance == SpectatorStance.Neutral && !s.Grid.Spec.IsVtol)
-                {
-                    float vx = view.VelocityX[lane];
-                    float vz = view.VelocityZ[lane];
-                    if (State.Time <= 0.05f || vx * vx + vz * vz >= 0.0025f)
-                    {
-                        float wallPad = MathF.Max(1.0f, MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 0.35f);
-                        if (sionCity.TryResolveSolidBuildingOverlapXz(px, pz, wallPad, out float rx, out float rz, out Vector2 pushN))
-                        {
-                            float py = view.PositionY[lane];
-                            float minY = State.Terrain.SampleHeight(rx, rz) + GetPhysicsHalfHeight(s.Grid.Spec) + 0.02f;
-                            float vy = view.VelocityY[lane];
-                            if (!hasResidentHf && py < minY)
-                            {
-                                py = minY;
-                                if (vy < 0f) vy = 0f;
-                            }
-                            float vn = vx * pushN.X + vz * pushN.Y;
-                            if (vn < 0f)
-                            {
-                                vx -= pushN.X * vn;
-                                vz -= pushN.Y * vn;
-                            }
-                            _world.SetBodyMotion(
-                                handle,
-                                position: (rx, py, rz),
-                                linearVelocity: (vx, vy, vz));
-                            if (s.Grid.Spec.IsWalker && _spectatorWalkers.TryGetValue(s.Id, out var pws))
-                            {
-                                pws.TranslateHoriz(rx - px, rz - pz);
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -5123,7 +5235,8 @@ namespace RustToDust.Ymir
                 PodTargetX: spec.X,
                 PodTargetZ: spec.Z,
                 AllowFlatRoofLanding: false,
-                ActiveHoTRemainingSec: 0f);
+                ActiveHoTRemainingSec: 0f,
+                IsScrambling: spec.IsScrambling);
 
             // Spectator allies: up to 8 nearest awake spectators within 160m for combat deconfliction,
             // or up to 4 nearest alive spectators within 28m for Neutral Tourists so orbiting parades steer clear of parked perches.
@@ -5577,7 +5690,8 @@ namespace RustToDust.Ymir
                 PodTargetZ: selfPod?.TargetZ ?? self.Z,
                 AllowFlatRoofLanding: selfPod?.AllowFlatRoofLanding ?? false,
                 ActiveHoTRemainingSec: self.ActiveHoTRemainingSec,
-                RingClearanceAggro: State.Spectators.GetContenderClearanceAggro(self.Id));
+                RingClearanceAggro: State.Spectators.GetContenderClearanceAggro(self.Id),
+                IsScrambling: self.IsScrambling);
 
             int mountedCount = 0;
             for (int m = 0; m < self.Grid.Mounted.Count && mountedCount < scratch.Mounted.Length; m++)

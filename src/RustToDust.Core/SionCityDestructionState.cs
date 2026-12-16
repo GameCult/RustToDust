@@ -3111,6 +3111,157 @@ namespace RustToDust.Core
             }
         }
 
+        public bool TryResolveIntactBuildingOverlap(
+            float x,
+            float yBottom,
+            float yTop,
+            float z,
+            float padding,
+            out float outX,
+            out float outZ,
+            out Vector2 pushNormal)
+        {
+            outX = x;
+            outZ = z;
+            pushNormal = Vector2.Zero;
+
+            float pad = MathF.Max(0f, padding);
+            float curX = x;
+            float curZ = z;
+            bool anyResolved = false;
+
+            for (int pass = 0; pass < 4; pass++)
+            {
+                bool moved = false;
+                WorldToCell(curX - pad, curZ - pad, out int minCx, out int minCz);
+                WorldToCell(curX + pad, curZ + pad, out int maxCx, out int maxCz);
+
+                for (int cz = minCz; cz <= maxCz && !moved; cz++)
+                {
+                    for (int cx = minCx; cx <= maxCx && !moved; cx++)
+                    {
+                        ushort[] cellList = _cellBuildings[cz * SpatialGridRes + cx];
+                        for (int ci = 0; ci < cellList.Length; ci++)
+                        {
+                            ushort bId = cellList[ci];
+                            ref readonly var bMin = ref _bldgBoundsMin[bId];
+                            ref readonly var bMax = ref _bldgBoundsMax[bId];
+                            if (curX < bMin.X - pad || curX > bMax.X + pad ||
+                                curZ < bMin.Z - pad || curZ > bMax.Z + pad)
+                            {
+                                continue;
+                            }
+
+                            var b = _catalog.Buildings[bId];
+                            if (b.ZoneCount == 0)
+                            {
+                                continue;
+                            }
+
+                            if (yBottom >= b.RoofY - 0.65f || yTop <= b.GroundY + 0.35f)
+                            {
+                                continue;
+                            }
+
+                            if (TryGetActiveRoofAt(curX, curZ, pad, out var roofHit, out float activeRoofY) &&
+                                roofHit.BuildingId == bId &&
+                                yBottom >= activeRoofY - 0.85f)
+                            {
+                                continue;
+                            }
+
+                            if (HasBuildingDecomposedCells(bId))
+                            {
+                                continue;
+                            }
+
+                            ulong collapsed = GetCollapsedMask(bId);
+                            ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
+                            if (allMask == 0UL || (collapsed & allMask) == allMask)
+                            {
+                                continue;
+                            }
+
+                            if (collapsed == 0UL && !_bldgUseZoneBounds[bId])
+                            {
+                                if (_catalog.TryResolveIntactBuildingFootprintOverlapXz(bId, curX, curZ, pad, out float rx, out float rz, out Vector2 pn))
+                                {
+                                    curX = rx;
+                                    curZ = rz;
+                                    pushNormal = pn;
+                                    moved = true;
+                                    anyResolved = true;
+                                    break;
+                                }
+                                continue;
+                            }
+
+                            var zones = _catalog.GetZonesForBuilding(bId);
+                            bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
+                            for (int zi = 0; zi < zones.Length; zi++)
+                            {
+                                if ((collapsed & (1UL << zi)) != 0UL || HasZoneDecomposedCells(bId, (byte)zi))
+                                {
+                                    continue;
+                                }
+                                ref readonly var zm = ref zones[zi];
+                                if (zm.IsElevatedSpan || zm.IsOverpassDeck)
+                                {
+                                    continue;
+                                }
+                                if (yBottom >= zm.BoundsMax.Y - 0.20f || yTop <= zm.BoundsMin.Y + 0.15f)
+                                {
+                                    continue;
+                                }
+                                if (zm.Kind == CgaZoneKind.Plinth &&
+                                    (_bldgDeferPlinthToWalls[bId] || (!hasUpperStanding && zm.BoundsMax.Y <= b.GroundY + 0.65f)))
+                                {
+                                    continue;
+                                }
+                                if (zm.Kind == CgaZoneKind.WallBay &&
+                                    !IsPointOverWallBaySegmentPrism(bId, zi, curX, curZ, pad))
+                                {
+                                    continue;
+                                }
+                                if (curX >= zm.BoundsMin.X - pad && curX <= zm.BoundsMax.X + pad &&
+                                    curZ >= zm.BoundsMin.Z - pad && curZ <= zm.BoundsMax.Z + pad)
+                                {
+                                    PushOutOfRect(ref curX, ref curZ, zm.BoundsMin.X - pad, zm.BoundsMax.X + pad, zm.BoundsMin.Z - pad, zm.BoundsMax.Z + pad, ref pushNormal);
+                                    moved = true;
+                                    anyResolved = true;
+                                    break;
+                                }
+                            }
+                            if (moved) break;
+                        }
+                    }
+                }
+
+                if (!moved)
+                {
+                    break;
+                }
+            }
+
+            if (!anyResolved)
+            {
+                return false;
+            }
+
+            outX = Math.Clamp(curX, -(ArenaHalfExtent - 14f), ArenaHalfExtent - 14f);
+            outZ = Math.Clamp(curZ, -(ArenaHalfExtent - 14f), ArenaHalfExtent - 14f);
+            Vector2 netDelta = new(outX - x, outZ - z);
+            if (netDelta.LengthSquared() > 1e-6f)
+            {
+                pushNormal = Vector2.Normalize(netDelta);
+            }
+            else if (pushNormal.LengthSquared() < 1e-6f)
+            {
+                pushNormal = Vector2.UnitX;
+            }
+            return true;
+        }
+
         public bool TryResolveSolidBuildingOverlapXz(
             float x,
             float z,

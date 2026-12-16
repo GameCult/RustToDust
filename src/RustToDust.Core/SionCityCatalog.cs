@@ -1172,6 +1172,150 @@ namespace RustToDust.Core
             return false;
         }
 
+        public bool TryResolveIntactBuildingFootprintOverlapXz(
+            ushort buildingId,
+            float x,
+            float z,
+            float padding,
+            out float outX,
+            out float outZ,
+            out Vector2 pushNormal)
+        {
+            outX = x;
+            outZ = z;
+            pushNormal = Vector2.Zero;
+            if (!IsPointInsideIntactBuildingFootprintOrInteriorXz(buildingId, x, z, padding))
+            {
+                return false;
+            }
+
+            float pad = MathF.Max(0f, padding);
+            float clearPad = pad + 0.06f;
+            var fp = GetOrBuildBuildingFootprint(buildingId);
+
+            if (fp.Edges.Length > 0)
+            {
+                float bestDistSq = float.PositiveInfinity;
+                float bestCx = x;
+                float bestCz = z;
+                int bestEdgeIdx = 0;
+                for (int i = 0; i < fp.Edges.Length; i++)
+                {
+                    ref readonly var e = ref fp.Edges[i];
+                    float dx = e.Bx - e.Ax;
+                    float dz = e.Bz - e.Az;
+                    float lenSq = dx * dx + dz * dz;
+                    float cx, cz;
+                    if (lenSq < 1e-8f)
+                    {
+                        cx = e.Ax;
+                        cz = e.Az;
+                    }
+                    else
+                    {
+                        float t = Math.Clamp(((x - e.Ax) * dx + (z - e.Az) * dz) / lenSq, 0f, 1f);
+                        cx = e.Ax + t * dx;
+                        cz = e.Az + t * dz;
+                    }
+                    float ex = x - cx;
+                    float ez = z - cz;
+                    float dSq = ex * ex + ez * ez;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestCx = cx;
+                        bestCz = cz;
+                        bestEdgeIdx = i;
+                    }
+                }
+
+                bool insidePoly = fp.IsClosed && IsPointInsidePolygonWinding(fp.Edges, x, z);
+                Vector2 outDir = Vector2.Zero;
+                if (bestDistSq > 1e-8f)
+                {
+                    float invD = 1f / MathF.Sqrt(bestDistSq);
+                    outDir = insidePoly
+                        ? new Vector2((bestCx - x) * invD, (bestCz - z) * invD)
+                        : new Vector2((x - bestCx) * invD, (z - bestCz) * invD);
+                }
+
+                if (outDir == Vector2.Zero ||
+                    (fp.IsClosed && IsPointInsidePolygonWinding(fp.Edges, bestCx + outDir.X * clearPad, bestCz + outDir.Y * clearPad)))
+                {
+                    ref readonly var be = ref fp.Edges[bestEdgeIdx];
+                    float edx = be.Bx - be.Ax;
+                    float edz = be.Bz - be.Az;
+                    float eLen = MathF.Sqrt(edx * edx + edz * edz);
+                    if (eLen > 1e-5f)
+                    {
+                        Vector2 nA = new(edz / eLen, -edx / eLen);
+                        Vector2 nB = -nA;
+                        if (!fp.IsClosed || !IsPointInsidePolygonWinding(fp.Edges, bestCx + nA.X * 0.25f, bestCz + nA.Y * 0.25f))
+                        {
+                            outDir = nA;
+                        }
+                        else if (!IsPointInsidePolygonWinding(fp.Edges, bestCx + nB.X * 0.25f, bestCz + nB.Y * 0.25f))
+                        {
+                            outDir = nB;
+                        }
+                    }
+                }
+
+                if (outDir != Vector2.Zero)
+                {
+                    float candX = bestCx + outDir.X * clearPad;
+                    float candZ = bestCz + outDir.Y * clearPad;
+                    if (!fp.IsClosed || !IsPointInsidePolygonWinding(fp.Edges, candX, candZ))
+                    {
+                        outX = candX;
+                        outZ = candZ;
+                        pushNormal = outDir;
+                        return true;
+                    }
+                }
+            }
+
+            Rect2D[] rects = fp.InteriorCoreRects.Length > 0
+                ? fp.InteriorCoreRects
+                : (fp.NeighborFallbackRects.Length > 0
+                    ? fp.NeighborFallbackRects
+                    : new[] { new Rect2D(_buildings[buildingId].BoundsMin.X, _buildings[buildingId].BoundsMax.X, _buildings[buildingId].BoundsMin.Z, _buildings[buildingId].BoundsMax.Z) });
+            for (int r = 0; r < rects.Length; r++)
+            {
+                ref readonly var rc = ref rects[r];
+                if (x >= rc.MinX - pad && x <= rc.MaxX + pad &&
+                    z >= rc.MinZ - pad && z <= rc.MaxZ + pad)
+                {
+                    float dL = x - (rc.MinX - pad);
+                    float dR = (rc.MaxX + pad) - x;
+                    float dD = z - (rc.MinZ - pad);
+                    float dU = (rc.MaxZ + pad) - z;
+                    float best = dL;
+                    int side = 0;
+                    if (dR < best) { best = dR; side = 1; }
+                    if (dD < best) { best = dD; side = 2; }
+                    if (dU < best) { side = 3; }
+                    switch (side)
+                    {
+                        case 0: outX = rc.MinX - pad - 0.06f; pushNormal = new Vector2(-1f, 0f); break;
+                        case 1: outX = rc.MaxX + pad + 0.06f; pushNormal = new Vector2(1f, 0f); break;
+                        case 2: outZ = rc.MinZ - pad - 0.06f; pushNormal = new Vector2(0f, -1f); break;
+                        default: outZ = rc.MaxZ + pad + 0.06f; pushNormal = new Vector2(0f, 1f); break;
+                    }
+                    return true;
+                }
+            }
+
+            ref readonly var bm = ref _buildings[buildingId];
+            float cxB = 0.5f * (bm.BoundsMin.X + bm.BoundsMax.X);
+            float czB = 0.5f * (bm.BoundsMin.Z + bm.BoundsMax.Z);
+            Vector2 fb = new(x - cxB, z - czB);
+            pushNormal = fb.LengthSquared() > 1e-6f ? Vector2.Normalize(fb) : Vector2.UnitX;
+            outX = x + pushNormal.X * MathF.Max(0.25f, clearPad);
+            outZ = z + pushNormal.Y * MathF.Max(0.25f, clearPad);
+            return true;
+        }
+
         private InteriorTri2D[] GetOrBuildBuildingInteriorTris(ushort buildingId)
         {
             var cache = Volatile.Read(ref _buildingInteriorTris)!;
