@@ -3424,7 +3424,7 @@ namespace RustToDust.Tests
                 var c = session.State.Contenders[0];
                 var ws = session.GetWalkerState(true, c.Id)!;
                 int nLegs = ws.Geom.LegCount;
-                int minSupport = nLegs >= 4 ? 2 : 1;
+                int minSupportWalk = nLegs >= 4 ? 2 : 1;
                 var prevPlanted = new bool[nLegs];
                 var prevGrounded = false;
                 var prevFoot = new Vector3[nLegs];
@@ -3489,7 +3489,10 @@ namespace RustToDust.Tests
                             prevPlanted[i] = ws.Planted[i];
                             prevFoot[i] = ws.FootSole[i];
                         }
-                        if (plantedNow < minSupport) underSupport++;
+                        int tickMinSupport = (nLegs >= 4 && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.94f && !ws.HasPendingPivot)
+                            ? 1
+                            : minSupportWalk;
+                        if (plantedNow < tickMinSupport) underSupport++;
                         prevGrounded = true;
                     }
                     else
@@ -3543,7 +3546,7 @@ namespace RustToDust.Tests
 
                 var ws = desert.GetWalkerState(true, c.Id)!;
                 int nLegs = ws.Geom.LegCount;
-                int minSupport = nLegs >= 4 ? 2 : 1;
+                int minSupportWalk = nLegs >= 4 ? 2 : 1;
                 var prevPlanted = new bool[nLegs];
                 var prevGrounded = false;
                 var prevFoot = new Vector3[nLegs];
@@ -3597,7 +3600,10 @@ namespace RustToDust.Tests
                             prevPlanted[i] = ws.Planted[i];
                             prevFoot[i] = ws.FootSole[i];
                         }
-                        if (plantedNow < minSupport) underSupport++;
+                        int tickMinSupport = (nLegs >= 4 && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.94f && !ws.HasPendingPivot)
+                            ? 1
+                            : minSupportWalk;
+                        if (plantedNow < tickMinSupport) underSupport++;
                         prevGrounded = true;
                     }
                     else
@@ -3636,7 +3642,7 @@ namespace RustToDust.Tests
                 var c = session.State.Contenders[0];
                 var ws = session.GetWalkerState(true, c.Id)!;
                 int nLegs = ws.Geom.LegCount;
-                int minSupport = nLegs >= 4 ? 2 : 1;
+                int minSupportWalk = nLegs >= 4 ? 2 : 1;
                 var prevPlanted = new bool[nLegs];
                 var prevGrounded = false;
                 var prevFoot = new Vector3[nLegs];
@@ -3690,7 +3696,10 @@ namespace RustToDust.Tests
                             prevPlanted[i] = ws.Planted[i];
                             prevFoot[i] = ws.FootSole[i];
                         }
-                        if (plantedNow < minSupport) underSupport++;
+                        int tickMinSupport = (nLegs >= 4 && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.94f && !ws.HasPendingPivot)
+                            ? 1
+                            : minSupportWalk;
+                        if (plantedNow < tickMinSupport) underSupport++;
                         prevGrounded = true;
                     }
                     else
@@ -4272,37 +4281,49 @@ namespace RustToDust.Tests
                 Assert.Equal(0, sagCross);
             }
 
-            // 2. ScrambleTurn (Throttle=1, Steer=1, VerticalThrottle=1) for kestrel & manticore
-            foreach (var spec in new[] { Catalog.Kestrel, Catalog.Manticore })
+            // 2. ScrambleTurn (Throttle=1, Steer=+1 and -1, VerticalThrottle=1) across ALL 7 walkers
+            foreach (var spec in new[]
             {
-                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
-                for (int i = 1; i < session.State.Contenders.Count; i++) session.SetContenderPose(i, 900f + i * 16f, 900f);
-                session.SetContenderPose(0, 0f, 0f, 0f);
-                session.State.SpawnChassisDrop(0f, 0f, spec);
-                Assert.True(session.TrySwapNearbyChassis(0));
-                session.SetContenderPose(0, 0f, 0f, 0f);
-
-                var c = session.State.Contenders[0];
-                var ws = session.GetWalkerState(true, c.Id)!;
-                int latCross = 0;
-                int sagCross = 0;
-                for (int t = 0; t < 180; t++)
+                Catalog.Breaker,
+                Catalog.Paladin,
+                Catalog.Raptor,
+                Catalog.Spectre,
+                Catalog.Kestrel,
+                Catalog.Manticore,
+                Catalog.Bastion
+            })
+            {
+                foreach (float steerDir in new[] { 1.0f, -1.0f })
                 {
-                    session.SetHumanInput(0, new PlayerInput(
-                        Throttle: 1.0f,
-                        Steer: 1.0f,
-                        AimWorldX: c.X + 40f,
-                        AimWorldZ: c.Z,
-                        Fire: false,
-                        InteractPickup: false,
-                        Brake: false,
-                        VerticalThrottle: 1.0f));
-                    session.Step();
-                    latCross += CountCrossings(session, c, ws, out int sag);
-                    sagCross += sag;
+                    using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+                    for (int i = 1; i < session.State.Contenders.Count; i++) session.SetContenderPose(i, 900f + i * 16f, 900f);
+                    session.SetContenderPose(0, 0f, 0f, 0f);
+                    session.State.SpawnChassisDrop(0f, 0f, spec);
+                    Assert.True(session.TrySwapNearbyChassis(0));
+                    session.SetContenderPose(0, 0f, 0f, 0f);
+
+                    var c = session.State.Contenders[0];
+                    var ws = session.GetWalkerState(true, c.Id)!;
+                    int latCross = 0;
+                    int sagCross = 0;
+                    for (int t = 0; t < 180; t++)
+                    {
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: 1.0f,
+                            Steer: steerDir,
+                            AimWorldX: c.X + 40f,
+                            AimWorldZ: c.Z,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false,
+                            VerticalThrottle: 1.0f));
+                        session.Step();
+                        latCross += CountCrossings(session, c, ws, out int sag);
+                        sagCross += sag;
+                    }
+                    Assert.True(latCross == 0, $"{spec.Id} ScrambleTurn steer={steerDir:+0;-0}: latCross={latCross}");
+                    Assert.True(sagCross == 0, $"{spec.Id} ScrambleTurn steer={steerDir:+0;-0}: sagCross={sagCross}");
                 }
-                Assert.Equal(0, latCross);
-                Assert.Equal(0, sagCross);
             }
 
             // 3. Manticore ReverseTurn (Throttle=-1, Steer=1)
@@ -4385,6 +4406,196 @@ namespace RustToDust.Tests
                 }
             }
             Assert.True(maxFootJump <= 1.65f, $"Kestrel Desert Slalom 1-tick jump exceeded 1.65m ({maxFootJump:F3}m)");
+        }
+
+        [Fact]
+        public void Cut37b2_QuadWalkTrotCanterGallop_DutySuspensionAndLeadLeg()
+        {
+            var flat = MakeSyntheticSlope(0f);
+            foreach (var spec in new[] { Catalog.Manticore, Catalog.Bastion })
+            {
+                // 1. Flat straight cruise: Walk (0.72) -> Trot -> Canter -> 4-beat Gallop (0.36) + ballistic suspension
+                var (world, body, ws, grid) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f);
+                using (world)
+                {
+                    int lane = body.Lane;
+                    var view = world.View;
+                    bool sawWalk = false;
+                    bool sawTrot = false;
+                    bool sawCanter = false;
+                    bool sawGallop = false;
+                    int suspensionTicks = 0;
+                    int suspensionAirForceZeroTicks = 0;
+                    int suspensionPostTakeoffTicks = 0;
+                    int suspensionEpisodes = 0;
+                    bool inSuspPrev = false;
+                    int falseBlastTicks = 0;
+                    int zeroLoadGSuspTicks = 0;
+                    int postSuspStanceLoadOk = 0;
+                    int pendingPostSuspCheck = 0;
+                    float maxDutySeen = 0f;
+                    float minDutySeen = 1f;
+                    float maxSwingDur = 0f;
+                    int[] swingTicks = new int[4];
+                    int rotaryVsTransverseSamples = 0;
+                    int rotaryOrderHits = 0;
+
+                    for (int t = 0; t < 240; t++)
+                    {
+                        WalkerLocomotion.PreStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane],
+                            new Vector3(0f, 0f, grid.Spec.MaxSpeed), 0f, false, ArenaSession.FixedDt);
+
+                        if (!ws.WasGrounded && ws.InGallopSuspension)
+                        {
+                            suspensionPostTakeoffTicks++;
+                            if (view.ForceX[lane] == 0f && view.ForceY[lane] == 0f && view.ForceZ[lane] == 0f && view.TorqueY[lane] == 0f)
+                            {
+                                suspensionAirForceZeroTicks++;
+                            }
+                        }
+
+                        world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                        WalkerLocomotion.PostStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+
+                        if (ws.CurrentDuty > maxDutySeen) maxDutySeen = ws.CurrentDuty;
+                        if (ws.CurrentDuty < minDutySeen) minDutySeen = ws.CurrentDuty;
+
+                        if (ws.QuadGaitAlpha <= 0.15f && ws.CurrentDuty >= 0.66f) sawWalk = true;
+                        if (ws.QuadGaitAlpha >= 0.28f && ws.QuadGaitAlpha <= 0.50f && ws.CurrentDuty >= 0.54f && ws.CurrentDuty <= 0.65f) sawTrot = true;
+                        if (ws.QuadGaitAlpha >= 0.52f && ws.QuadGaitAlpha <= 0.68f && ws.CurrentDuty >= 0.44f && ws.CurrentDuty <= 0.53f) sawCanter = true;
+                        if (ws.QuadGaitAlpha >= 0.90f && ws.CurrentDuty <= 0.40f) sawGallop = true;
+
+                        if (ws.InExternalBlastArc) falseBlastTicks++;
+
+                        if (ws.InGallopSuspension)
+                        {
+                            suspensionTicks++;
+                            if (!inSuspPrev) suspensionEpisodes++;
+                            Assert.False(ws.Grounded);
+                            Assert.True(ws.IsAirborne);
+                            Assert.False(ws.InExternalBlastArc);
+                            bool allZeroLoad = true;
+                            for (int i = 0; i < 4; i++)
+                            {
+                                if (ws.LoadG[i] != 0f) allZeroLoad = false;
+                            }
+                            if (allZeroLoad) zeroLoadGSuspTicks++;
+                            pendingPostSuspCheck = 12;
+                        }
+                        else if (pendingPostSuspCheck > 0)
+                        {
+                            pendingPostSuspCheck--;
+                            if (ws.Grounded && !ws.IsAirborne)
+                            {
+                                for (int i = 0; i < 4; i++)
+                                {
+                                    if (ws.Planted[i] && ws.LoadG[i] >= 0.32f * 0.99f)
+                                    {
+                                        postSuspStanceLoadOk++;
+                                    }
+                                }
+                            }
+                        }
+                        inSuspPrev = ws.InGallopSuspension;
+
+                        if (ws.QuadGaitAlpha >= 0.92f)
+                        {
+                            // Rotary (Manticore, QuadLeadSign >= 0): HL(2)=0.02, HR(3)=0.26 -> ShortestPhaseDiff(HL, HR) ~ -0.24 (< 0)
+                            // Transverse (Bastion, QuadLeadSign >= 0): HL(2)=0.26, HR(3)=0.02 -> ShortestPhaseDiff(HL, HR) ~ +0.24 (> 0)
+                            float dHind = ws.Phase[2] - ws.Phase[3];
+                            dHind -= MathF.Floor(dHind + 0.5f);
+                            rotaryVsTransverseSamples++;
+                            if ((spec.Id == "manticore" && dHind < -0.05f) ||
+                                (spec.Id == "bastion" && dHind > 0.05f))
+                            {
+                                rotaryOrderHits++;
+                            }
+                        }
+
+                        for (int i = 0; i < 4; i++)
+                        {
+                            if (!ws.Planted[i])
+                            {
+                                swingTicks[i]++;
+                                float dur = swingTicks[i] * ArenaSession.FixedDt;
+                                if (dur > maxSwingDur) maxSwingDur = dur;
+                            }
+                            else
+                            {
+                                swingTicks[i] = 0;
+                            }
+                        }
+                    }
+
+                    _output.WriteLine(
+                        $"[Cut37b2 Gallop] {spec.Id,-10} duty=[{minDutySeen:F3}..{maxDutySeen:F3}] suspEp={suspensionEpisodes} suspTicks={suspensionTicks} " +
+                        $"slip={ws.MaxFootSlipM:F4}m maxSwing={maxSwingDur:F3}s orderHits={rotaryOrderHits}/{rotaryVsTransverseSamples}");
+
+                    Assert.True(sawWalk, $"{spec.Id}: did not observe Walk phase");
+                    Assert.True(sawTrot, $"{spec.Id}: did not observe Trot phase");
+                    Assert.True(sawCanter, $"{spec.Id}: did not observe Canter phase");
+                    Assert.True(sawGallop, $"{spec.Id}: did not observe 4-beat Gallop phase");
+                    Assert.True(maxDutySeen >= 0.70f, $"{spec.Id}: Walk duty {maxDutySeen:F3} < 0.70");
+                    Assert.True(minDutySeen <= 0.39f, $"{spec.Id}: Gallop duty {minDutySeen:F3} > 0.39");
+                    Assert.True(suspensionEpisodes >= 1 && suspensionTicks >= 2 && suspensionPostTakeoffTicks >= 1,
+                        $"{spec.Id}: expected ballistic gallop suspension, got {suspensionEpisodes} ep / {suspensionTicks} ticks (postTakeoff={suspensionPostTakeoffTicks})");
+                    Assert.Equal(suspensionPostTakeoffTicks, suspensionAirForceZeroTicks);
+                    Assert.Equal(suspensionTicks, zeroLoadGSuspTicks);
+                    Assert.True(postSuspStanceLoadOk >= 1, $"{spec.Id}: expected stance LoadG >= 0.32 after suspension touchdown");
+                    Assert.Equal(0, falseBlastTicks);
+                    Assert.True(ws.MaxFootSlipM < 0.08f, $"{spec.Id}: slip {ws.MaxFootSlipM:F4}m >= 0.08m");
+                    Assert.True(maxSwingDur <= 0.36f, $"{spec.Id}: swing {maxSwingDur:F3}s > 0.36s");
+                    Assert.True(rotaryVsTransverseSamples >= 10 && rotaryOrderHits > rotaryVsTransverseSamples / 2,
+                        $"{spec.Id}: expected {(spec.Id == "manticore" ? "Rotary" : "Transverse")} hind phase order ({rotaryOrderHits}/{rotaryVsTransverseSamples})");
+
+                    var cp = ws.CaptureCheckpoint();
+                    var wsCopy = new WalkerState(spec);
+                    wsCopy.RestoreCheckpoint(in cp);
+                    Assert.Equal(ws.CurrentDuty, wsCopy.CurrentDuty);
+                    Assert.Equal(ws.QuadGaitAlpha, wsCopy.QuadGaitAlpha);
+                    Assert.Equal(ws.QuadLeadSign, wsCopy.QuadLeadSign);
+                    Assert.Equal(ws.InGallopSuspension, wsCopy.InGallopSuspension);
+                    Assert.Equal(ws.GallopTakeoffTimer, wsCopy.GallopTakeoffTimer);
+                }
+
+                // 2. Canter Turn Lead-Leg Selection: Left turn (Steer=-0.55 => FL lead, QuadLeadSign < 0) vs Right turn (Steer=+0.55 => FR lead, QuadLeadSign > 0)
+                foreach (float steerCmd in new[] { -0.55f, +0.55f })
+                {
+                    using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+                    for (int i = 1; i < session.State.Contenders.Count; i++) session.SetContenderPose(i, 900f + i * 16f, 900f);
+                    session.SetContenderPose(0, 0f, 0f, 0f);
+                    session.State.SpawnChassisDrop(0f, 0f, spec);
+                    Assert.True(session.TrySwapNearbyChassis(0));
+                    session.SetContenderPose(0, 0f, 0f, 0f);
+
+                    var c = session.State.Contenders[0];
+                    var ws = session.GetWalkerState(true, c.Id)!;
+                    for (int t = 0; t < 130; t++)
+                    {
+                        float steer = t >= 45 ? steerCmd : 0f;
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: 0.72f,
+                            Steer: steer,
+                            AimWorldX: c.X + 40f * MathF.Sin(c.Yaw),
+                            AimWorldZ: c.Z + 40f * MathF.Cos(c.Yaw),
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+                    }
+                    if (steerCmd < 0f)
+                    {
+                        Assert.True(ws.QuadLeadSign < 0f, $"{spec.Id} Left turn expected FL lead (QuadLeadSign < 0), got {ws.QuadLeadSign}");
+                    }
+                    else
+                    {
+                        Assert.True(ws.QuadLeadSign > 0f, $"{spec.Id} Right turn expected FR lead (QuadLeadSign > 0), got {ws.QuadLeadSign}");
+                    }
+                    Assert.False(ws.InGallopSuspension);
+                }
+            }
         }
     }
 }
