@@ -1063,7 +1063,7 @@ namespace RustToDust.Ymir
             ws.Geom.LegCount == 2 ||
             (ws.CurrentDuty < 0.52f && slopeNy >= 0.985f && !ws.IsScrambling && !reversing)
                 ? 1
-                : ((ws.CurrentDuty >= 0.64f || slopeNy < 0.94f) ? 3 : 2);
+                : (slopeNy < 0.94f ? 3 : 2);
 
         private static int CountOtherPlantedSupport(WalkerState ws, int excludeIdx)
         {
