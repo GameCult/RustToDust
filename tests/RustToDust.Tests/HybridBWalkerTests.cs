@@ -2786,7 +2786,7 @@ namespace RustToDust.Tests
                     Vector3 reachableTarget = tLen > 1e-5f ? targetLocal * (clampedLen / tLen) : targetLocal;
                     float angErr = Vector3.Distance(tgtFk, reachableTarget);
                     maxAngularFkErr = MathF.Max(maxAngularFkErr, angErr);
-                    maxTargetFkErr = MathF.Max(maxTargetFkErr, tErr);
+                    if (tErr > maxTargetFkErr) maxTargetFkErr = tErr;
                     if (t < 60) maxFlatTargetFkErr = MathF.Max(maxFlatTargetFkErr, tErr);
 
                     var actAng = ws.Actuators[i].Theta;
@@ -3304,7 +3304,10 @@ namespace RustToDust.Tests
         {
             // 1. Bare, Oblique35_Warm, Oblique35_YawWarm, and HalfThr_Warm uphill <= flat across t=4..239 on 6..22 deg
             var flat = MakeSyntheticSlope(0f);
-            float[] slopesDeg = { 6f, 12f, 15f, 18f, 22f };
+            float[] slopesDeg =
+            {
+                6f, 7f, 8f, 9f, 10f, 11f, 12f, 13f, 14f, 15f, 16f, 17f, 18f, 19f, 20f, 21f, 22f
+            };
             var slopeTerrains = new (float Deg, (TerrainField Terrain, float[] Heights, int GridRes, float CellSize, float MinY, float MaxY) Syn)[slopesDeg.Length];
             for (int s = 0; s < slopesDeg.Length; s++)
             {
@@ -3312,8 +3315,14 @@ namespace RustToDust.Tests
             }
 
             const int rampTicks = 240;
-            float obliqueRad = 35f * (MathF.PI / 180f);
-            Vector3 obliqueDir = new(MathF.Sin(obliqueRad), 0f, MathF.Cos(obliqueRad));
+            static Vector3 DirAtDeg(float deg)
+            {
+                float rad = deg * (MathF.PI / 180f);
+                return new Vector3(MathF.Sin(rad), 0f, MathF.Cos(rad));
+            }
+            Vector3 oblique20Dir = DirAtDeg(20f);
+            Vector3 oblique24Dir = DirAtDeg(24f);
+            Vector3 obliqueDir = DirAtDeg(35f);
 
             static void WarmEngines(ChassisGrid grid)
             {
@@ -3339,6 +3348,8 @@ namespace RustToDust.Tests
                 Catalog.Kestrel, Catalog.Manticore, Catalog.Bastion
             })
             {
+                cases.Add((spec, true, true, oblique20Dir, 1.0f, 0f, "Oblique20_Warm"));
+                cases.Add((spec, true, true, oblique24Dir, 1.0f, 0f, "Oblique24_Warm"));
                 cases.Add((spec, true, true, obliqueDir, 1.0f, 0f, "Oblique35_Warm"));
                 cases.Add((spec, true, true, obliqueDir, 1.0f, 0.55f, "Oblique35_YawWarm"));
                 cases.Add((spec, true, true, Vector3.UnitZ, 0.5f, 0f, "HalfThr_Warm"));
@@ -3423,6 +3434,10 @@ namespace RustToDust.Tests
                 int zombieHangs = 0;
                 int underSupport = 0;
                 float maxTrueSlipXZ = 0f;
+                float maxUnplantedSec = 0f;
+                float maxFootJump = 0f;
+                float minPlantedLoadG = float.PositiveInfinity;
+                var unplSec = new float[nLegs];
 
                 for (int t = 0; t < 360; t++)
                 {
@@ -3436,9 +3451,16 @@ namespace RustToDust.Tests
                         int plantedNow = 0;
                         for (int i = 0; i < nLegs; i++)
                         {
+                            if (t > 0 && prevGrounded)
+                            {
+                                float footJump = Vector3.Distance(ws.FootSole[i], prevFoot[i]);
+                                if (footJump > maxFootJump) maxFootJump = footJump;
+                            }
                             if (ws.Planted[i])
                             {
                                 plantedNow++;
+                                unplSec[i] = 0f;
+                                if (ws.LoadG[i] < minPlantedLoadG) minPlantedLoadG = ws.LoadG[i];
                                 if (prevGrounded && swingStreak[i] == 1) singleTickSwings++;
                                 swingStreak[i] = 0;
 
@@ -3454,6 +3476,8 @@ namespace RustToDust.Tests
                             }
                             else
                             {
+                                unplSec[i] += ArenaSession.FixedDt;
+                                if (unplSec[i] > maxUnplantedSec) maxUnplantedSec = unplSec[i];
                                 if (!ws.IsSwinging[i]) zombieHangs++;
                                 swingStreak[i] = prevGrounded && (prevPlanted[i] || swingStreak[i] > 0) ? swingStreak[i] + 1 : 0;
                             }
@@ -3472,12 +3496,16 @@ namespace RustToDust.Tests
                     {
                         prevGrounded = false;
                         Array.Clear(swingStreak);
+                        Array.Clear(unplSec);
                     }
                 }
                 Assert.Equal(0, singleTickSwings);
                 Assert.Equal(0, midAirPlanted);
                 Assert.Equal(0, zombieHangs);
                 Assert.Equal(0, underSupport);
+                Assert.True(maxUnplantedSec <= 0.36f, $"{spec.Id} SionCurb swing exceeded 0.36s ({maxUnplantedSec:F3}s)");
+                Assert.True(maxFootJump <= 1.65f, $"{spec.Id} SionCurb 1-tick jump exceeded 1.65m ({maxFootJump:F3}m)");
+                Assert.True(minPlantedLoadG >= 0.20f, $"{spec.Id} SionCurb planted LoadG dipped below 0.20f ({minPlantedLoadG:F3})");
                 Assert.True(ws.MaxFootSlipM < 0.08f && maxTrueSlipXZ < 0.08f,
                     $"{spec.Id} SionCurb slip >= 0.08m (ws={ws.MaxFootSlipM:F4}, true={maxTrueSlipXZ:F4})");
             }
@@ -3670,6 +3698,368 @@ namespace RustToDust.Tests
                 Assert.True(ws.MaxFootSlipM < 0.08f && maxTrueSlipXZ < 0.08f,
                     $"kestrel Site7_Turn (uphillYaw={useUphillYaw}) slip >= 0.08m (ws={ws.MaxFootSlipM:F4}, true={maxTrueSlipXZ:F4})");
             }
+        }
+
+        [Fact]
+        public void Cut37b1_CentripetalYawCoupling_MassOrdered_ZeroSidewaysHipTwist_AndNoLegCrossing()
+        {
+            var orderedSpecs = new[]
+            {
+                Catalog.Kestrel,
+                Catalog.Raptor,
+                Catalog.Spectre,
+                Catalog.Manticore,
+                Catalog.Breaker,
+                Catalog.Paladin,
+                Catalog.Bastion
+            };
+
+            float prevLatAccel = float.PositiveInfinity;
+            var sprintTurnSpeeds = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var spec in orderedSpecs)
+            {
+                var grid = Catalog.CreateWithDefaultLoadout(spec);
+                float turnRate = grid.ComputeTurnRate();
+                float latAccel = MatchRules.ComputeWalkerMaxCentripetalAccel(spec);
+                float pivotOmega = MatchRules.ComputeWalkerMaxCentripetalYawRate(spec, 0f, turnRate);
+                float scrambleOmega = MatchRules.ComputeWalkerMaxCentripetalYawRate(spec, spec.MaxSpeed, turnRate, isScrambling: true);
+                float sprintOmega = MatchRules.ComputeWalkerMaxCentripetalYawRate(spec, spec.MaxSpeed, turnRate);
+                float expectedSprintOmega = MathF.Min(turnRate, latAccel / MathF.Max(spec.MaxSpeed, MatchRules.WalkerCentripetalKneeSpeedMps));
+
+                Assert.Equal(turnRate, pivotOmega, precision: 4);
+                Assert.Equal(turnRate, scrambleOmega, precision: 4);
+                Assert.Equal(expectedSprintOmega, sprintOmega, precision: 4);
+                Assert.True(latAccel <= prevLatAccel + 1e-4f,
+                    $"Centripetal latAccel should be monotonically non-increasing by mass/inertia: {spec.Id}={latAccel:F2} > prev={prevLatAccel:F2}");
+                prevLatAccel = latAccel;
+                sprintTurnSpeeds[spec.Id] = sprintOmega;
+
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+                for (int i = 1; i < session.State.Contenders.Count; i++)
+                {
+                    session.SetContenderPose(i, 900f + i * 16f, 900f);
+                }
+                // Pick an open, obstacle-free Desert basin spot (zero ArenaCoverBoxes & ny >= 0.88 across sprint-turn arc)
+                float openX = 0f, openZ = 0f;
+                bool foundOpen = false;
+                for (float cz = -220f; cz <= 220f && !foundOpen; cz += 20f)
+                {
+                    for (float cx = -220f; cx <= 220f && !foundOpen; cx += 20f)
+                    {
+                        bool clearBoxes = true;
+                        var boxes = session.State.ArenaCoverBoxes;
+                        for (int bi = 0; bi < boxes.Count; bi++)
+                        {
+                            var b = boxes[bi];
+                            float dx = MathF.Max(b.X - b.HalfX - cx, MathF.Max(0f, cx - (b.X + b.HalfX)));
+                            float dz = MathF.Max(b.Z - b.HalfZ - cz, MathF.Max(0f, cz - (b.Z + b.HalfZ)));
+                            if (dx * dx + dz * dz < 62f * 62f)
+                            {
+                                clearBoxes = false;
+                                break;
+                            }
+                        }
+                        if (!clearBoxes) continue;
+                        bool gentleTerrain = true;
+                        for (float dz = -55f; dz <= 65f && gentleTerrain; dz += 15f)
+                        {
+                            for (float dx = -60f; dx <= 20f && gentleTerrain; dx += 15f)
+                            {
+                                var (_, ny, _) = session.State.Terrain.SampleNormal(cx + dx, cz + dz);
+                                if (ny < 0.88f) gentleTerrain = false;
+                            }
+                        }
+                        if (gentleTerrain)
+                        {
+                            openX = cx;
+                            openZ = cz;
+                            foundOpen = true;
+                        }
+                    }
+                }
+                session.SetContenderPose(0, openX, openZ, 0f);
+                session.State.SpawnChassisDrop(openX, openZ, spec);
+                Assert.True(session.TrySwapNearbyChassis(0), $"Failed swap to {spec.Id}");
+                session.SetContenderPose(0, openX, openZ, 0f);
+
+                var player = session.State.Contenders[0];
+                var ws = session.GetWalkerState(true, player.Id)!;
+                int lane = session.GetContenderBody(player.Id)!.Value.Lane;
+                float maxSideslipDeg = 0f;
+                int legCrossTicks = 0;
+                int peakSlipTick = -1;
+                Vector3 peakSlipPos = default, peakSlipVel = default;
+                float peakSlipNy = 1f;
+
+                // Sprint straight for 90 ticks, then sprint + full steer for 150 ticks while aiming +X
+                var aimTracker = new PhysicalAimTracker();
+                aimTracker.Reset(player.Yaw);
+                for (int t = 0; t < 240; t++)
+                {
+                    float steer = t >= 90 ? 1.0f : 0f;
+                    float aimX = player.X + 80f;
+                    float aimZ = player.Z;
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 1.0f,
+                        Steer: steer,
+                        AimWorldX: aimX,
+                        AimWorldZ: aimZ,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+
+                    float hullYawRate = session.World.View.AngularVelocityY[lane];
+                    var eyePos = new Vector3(player.X, MatchRules.GetObserverEyeY(player.Y, spec), player.Z);
+                    AimTrackerHelper.StepTrackedAim(
+                        ref aimTracker,
+                        spec,
+                        player.Grid.CoreHp,
+                        player.Grid.MaxCoreHp,
+                        eyePos,
+                        player.Yaw,
+                        player.Speed,
+                        hullYawRate,
+                        targetId: 99,
+                        targetAimPos: new Vector3(aimX, eyePos.Y, aimZ),
+                        targetVel: Vector3.Zero,
+                        ArenaSession.FixedDt,
+                        out _, out _, out _, out _);
+
+                    if (t >= 95 && player.Speed > 2.5f)
+                    {
+                        var qHull = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
+                        Vector3 fwd = Vector3.Transform(Vector3.UnitZ, qHull);
+                        fwd.Y = 0f;
+                        fwd = Vector3.Normalize(fwd);
+                        Vector3 vDir = Vector3.Normalize(new Vector3(player.VelX, 0f, player.VelZ));
+                        float dot = Math.Clamp(Vector3.Dot(fwd, vDir), -1f, 1f);
+                        float slipDeg = MathF.Acos(dot) * (180f / MathF.PI);
+                        if (slipDeg > maxSideslipDeg)
+                        {
+                            maxSideslipDeg = slipDeg;
+                            peakSlipTick = t;
+                            peakSlipPos = new Vector3(player.X, player.Y, player.Z);
+                            peakSlipVel = new Vector3(player.VelX, player.VelY, player.VelZ);
+                            (_, peakSlipNy, _) = session.State.Terrain.SampleNormal(player.X, player.Z);
+                        }
+
+                        Quaternion qInv = Quaternion.Conjugate(Quaternion.CreateFromAxisAngle(Vector3.UnitY, player.Yaw));
+                        for (int li = 0; li < ws.Geom.LegCount; li++)
+                        {
+                            if (MathF.Abs(ws.Geom.Legs[li].RestFootXZ.X) > 0.1f)
+                            {
+                                float sideSign = ws.Geom.Legs[li].RestFootXZ.X >= 0f ? 1f : -1f;
+                                Vector3 relSole = Vector3.Transform(
+                                    new Vector3(ws.FootSole[li].X - player.X, 0f, ws.FootSole[li].Z - player.Z),
+                                    qInv);
+                                if (relSole.X * sideSign < -0.05f * ws.GeomScale)
+                                {
+                                    legCrossTicks++;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                _output.WriteLine($"[Cut37b1 Centripetal] {spec.Id,-10} latAcc={latAccel:F2} omegaSprint={sprintOmega:F2} maxSideslip={maxSideslipDeg:F1}deg (t={peakSlipTick} pos=({peakSlipPos.X:F1},{peakSlipPos.Y:F1},{peakSlipPos.Z:F1}) vel=({peakSlipVel.X:F1},{peakSlipVel.Z:F1}) ny={peakSlipNy:F2}) crossTicks={legCrossTicks}");
+                Assert.True(maxSideslipDeg < 45f,
+                    $"{spec.Id}: sideslip {maxSideslipDeg:F1} deg >= 45 deg at t={peakSlipTick} pos=({peakSlipPos.X:F1},{peakSlipPos.Y:F1},{peakSlipPos.Z:F1}) vel=({peakSlipVel.X:F1},{peakSlipVel.Z:F1}) ny={peakSlipNy:F2}");
+                Assert.Equal(0, legCrossTicks);
+
+                // Verify turret/torso aim tracks +X independently of centripetal hull cap
+                float aimErrToPosX = MathF.Abs(MatchRules.NormalizeAngle(aimTracker.AimYawWorld - MathF.PI * 0.5f));
+                Assert.True(aimErrToPosX < 0.25f,
+                    $"{spec.Id}: turret aim failed to track +X independently under centripetal sprint-turn cap (err={aimErrToPosX:F3}rad)");
+            }
+
+            Assert.True(sprintTurnSpeeds["kestrel"] > sprintTurnSpeeds["bastion"],
+                $"Expected Kestrel sprint turn ({sprintTurnSpeeds["kestrel"]:F2}) > Bastion ({sprintTurnSpeeds["bastion"]:F2})");
+        }
+
+        [Fact]
+        public void Cut37b1_DesertDuneAndSionBuildingClip_SprintPerpTurnAndScramble_ZeroPenetration()
+        {
+            // 1. Desert steep dune straight sprint, sprint+90deg turn, throttle=0 perp turn, scramble+turn, and CoverBox charge
+            foreach (var spec in new[] { Catalog.Kestrel, Catalog.Spectre, Catalog.Manticore, Catalog.Bastion })
+            {
+                using var desert = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+                for (int i = 1; i < desert.State.Contenders.Count; i++)
+                {
+                    desert.SetContenderPose(i, 900f + i * 16f, 900f);
+                }
+
+                TerrainBrush? ridge = null;
+                float bestH = float.NegativeInfinity;
+                foreach (var b in desert.State.Terrain.Brushes)
+                {
+                    if (b.Kind == TerrainBrushKind.DuneRidge && b.HeightDelta > bestH)
+                    {
+                        bestH = b.HeightDelta;
+                        ridge = b;
+                    }
+                }
+                Assert.True(ridge.HasValue);
+                var r = ridge!.Value;
+                float startX = r.X - 28f;
+                float startZ = r.Z - 28f;
+                float startYaw = MathF.Atan2(r.X - startX, r.Z - startZ);
+                desert.SetContenderPose(0, startX, startZ, startYaw);
+                desert.State.SpawnChassisDrop(startX, startZ, spec);
+                Assert.True(desert.TrySwapNearbyChassis(0));
+                desert.SetContenderPose(0, startX, startZ, startYaw);
+
+                var c = desert.State.Contenders[0];
+                float physHalfH = ArenaSession.GetPhysicsHalfHeight(spec);
+                float minRelClearance = float.PositiveInfinity;
+
+                for (int t = 0; t < 240; t++)
+                {
+                    float thr = t < 160 ? 1.0f : (t < 200 ? 0f : 1.0f);
+                    float str = t >= 80 && t < 160 ? 1.0f : (t >= 160 && t < 200 ? -1.0f : 0.65f);
+                    bool vThr = t >= 200;
+                    desert.SetHumanInput(0, new PlayerInput(
+                        Throttle: thr,
+                        Steer: str,
+                        AimWorldX: c.X + 40f * MathF.Sin(c.Yaw),
+                        AimWorldZ: c.Z + 40f * MathF.Cos(c.Yaw),
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false,
+                        VerticalThrottle: vThr ? 1.0f : 0f));
+                    desert.Step();
+
+                    float terrY = desert.State.Terrain.SampleHeight(c.X, c.Z);
+                    float relBottom = (c.Y - physHalfH) - terrY;
+                    if (relBottom < minRelClearance) minRelClearance = relBottom;
+                }
+                Assert.True(minRelClearance >= -0.08f,
+                    $"{spec.Id} Desert dune sprint+turn/scramble tunneled underground: minBottom={minRelClearance:F3}m");
+
+                // Desert CoverBox penetration check
+                Assert.NotEmpty(desert.State.ArenaCoverBoxes);
+                var box = desert.State.ArenaCoverBoxes[0];
+                float boxApproachX = box.X;
+                float boxApproachZ = box.Z - box.HalfZ - spec.HalfLength - 14f;
+                desert.SetContenderPose(0, boxApproachX, boxApproachZ, 0f);
+                WalkerLocomotion.GetWalkerCapsuleParams(spec, out float capR, out _);
+                for (int t = 0; t < 120; t++)
+                {
+                    desert.SetHumanInput(0, new PlayerInput(1.0f, 0f, box.X, box.Z, false, false, false));
+                    desert.Step();
+                    bool insideXz = MathF.Abs(c.X - box.X) < box.HalfX + capR * 0.5f &&
+                                    MathF.Abs(c.Z - box.Z) < box.HalfZ + capR * 0.5f;
+                    bool insideY = (c.Y - physHalfH) < box.Y + box.HalfY - 0.15f &&
+                                   (c.Y + physHalfH) > box.Y - box.HalfY;
+                    Assert.False(insideXz && insideY,
+                        $"{spec.Id} penetrated Desert CoverBox[0] at ({c.X:F2},{c.Y:F2},{c.Z:F2})");
+                }
+            }
+
+            // 2. Sion intact building zero-penetration + breached opening passability + roof-walker support
+            using var sion = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            for (int i = 1; i < sion.State.Contenders.Count; i++)
+            {
+                sion.SetContenderPose(i, 500f + i * 18f, 500f, 0f);
+            }
+            var sionCity = sion.State.SionCity!;
+            Assert.NotNull(sionCity);
+            var catalog = sionCity.Catalog;
+
+            // Find an intact building with a reachable exterior WallBay segment adjacent to an open street point
+            ushort targetBldg = ushort.MaxValue;
+            Vector3 approachPos = default;
+            Vector3 wallCenter = default;
+            for (ushort bId = 0; bId < catalog.Buildings.Count; bId++)
+            {
+                var b = catalog.Buildings[bId];
+                if (b.ZoneCount == 0 || b.RoofY - b.GroundY < 6f) continue;
+                float cx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float cz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                if (MathF.Abs(cx) > 350f || MathF.Abs(cz) > 350f) continue;
+                var zones = catalog.GetZonesForBuilding(bId);
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind != CgaZoneKind.WallBay) continue;
+                    var segs = catalog.GetFortressWallSegments(bId, zi);
+                    for (int si = 0; si < segs.Length; si++)
+                    {
+                        ref readonly var seg = ref segs[si];
+                        if (seg.YTop - seg.YBot < 2.0f) continue;
+                        float midU = 0.5f * (seg.UMin + seg.UMax);
+                        float midY = MathF.Min(seg.YTop - 0.8f, seg.YBot + 1.8f);
+                        Vector3 midWall = seg.LocalToWorld(midU, midY, -0.5f * seg.WallThicknessM);
+                        Vector3 outSpot = seg.LocalToWorld(midU, seg.YBot, 10.0f);
+                        if (!sionCity.IsSolidBuildingAtXz(outSpot.X, outSpot.Z, 3.0f))
+                        {
+                            targetBldg = bId;
+                            approachPos = new Vector3(outSpot.X, 0f, outSpot.Z);
+                            wallCenter = midWall;
+                            break;
+                        }
+                    }
+                    if (targetBldg != ushort.MaxValue) break;
+                }
+                if (targetBldg != ushort.MaxValue) break;
+            }
+            Assert.NotEqual(ushort.MaxValue, targetBldg);
+
+            var kestrel = Catalog.Kestrel;
+            float approachYaw = MathF.Atan2(wallCenter.X - approachPos.X, wallCenter.Z - approachPos.Z);
+            sion.SetContenderPose(0, approachPos.X, approachPos.Z, approachYaw);
+            sion.State.SpawnChassisDrop(approachPos.X, approachPos.Z, kestrel);
+            Assert.True(sion.TrySwapNearbyChassis(0));
+            sion.SetContenderPose(0, approachPos.X, approachPos.Z, approachYaw);
+
+            var sc = sion.State.Contenders[0];
+            float kHalfH = ArenaSession.GetPhysicsHalfHeight(kestrel);
+            WalkerLocomotion.GetWalkerCapsuleParams(kestrel, out float kCapR, out _);
+            for (int t = 0; t < 120; t++)
+            {
+                sion.SetHumanInput(0, new PlayerInput(
+                    Throttle: 1.0f,
+                    Steer: MathF.Sin(t * 0.1f) * 0.25f,
+                    AimWorldX: wallCenter.X,
+                    AimWorldZ: wallCenter.Z,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: false,
+                    VerticalThrottle: t >= 80 ? 1.0f : 0f));
+                sion.Step();
+                Assert.False(
+                    sionCity.TryResolveIntactBuildingOverlap(
+                        sc.X, sc.Y - kHalfH, sc.Y + kHalfH, sc.Z,
+                        kCapR * 0.5f, out _, out _, out _),
+                    $"Kestrel penetrated intact Sion building #{targetBldg} at ({sc.X:F2},{sc.Y:F2},{sc.Z:F2})");
+            }
+
+            // Roof-walker support: place walker on intact building roof and verify it stays supported on roof without horizontal ejection
+            var tb = catalog.Buildings[targetBldg];
+            float roofX = 0.5f * (tb.BoundsMin.X + tb.BoundsMax.X);
+            float roofZ = 0.5f * (tb.BoundsMin.Z + tb.BoundsMax.Z);
+            sion.TileSync.EnsureTileRegion(sion.World, sion.State.Terrain, roofX, roofZ, halfTileRadius: 1);
+            sion.TileSync.EnsureBuildingTileResidentForWorldPos(sion.World, sionCity, roofX, roofZ);
+            Assert.False(
+                sionCity.TryResolveIntactBuildingOverlap(
+                    roofX, tb.RoofY, tb.RoofY + kHalfH * 2f, roofZ,
+                    kCapR + 0.06f, out _, out _, out _),
+                "Roof walker above RoofY must NOT be ejected by intact building containment");
+
+            // Breached opening preservation: blast the building's WallBay and verify TryResolveIntactBuildingOverlap skips breached building
+            var fracs = new List<BuildingFractureEvent>();
+            var stamps = new List<TerrainStampEvent>();
+            var breaches = new List<WallBreachEvent>();
+            for (int shot = 0; shot < 4; shot++)
+            {
+                sionCity.ApplyBlastDamage(wallCenter, splashRadius: 3.5f, rawDamage: 220f, fracs, stamps, breaches, sion.State.Terrain);
+            }
+            Assert.True(sionCity.HasBuildingDecomposedCells(targetBldg), "Expected blast to decompose wall cells on target building");
+            Assert.False(
+                sionCity.TryResolveIntactBuildingOverlap(
+                    wallCenter.X, tb.GroundY + 0.5f, tb.GroundY + 4.0f, wallCenter.Z,
+                    kCapR + 0.06f, out _, out _, out _),
+                "Breached building with decomposed cells must remain passable through TryResolveIntactBuildingOverlap");
         }
     }
 }

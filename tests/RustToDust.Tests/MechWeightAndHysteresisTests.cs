@@ -2947,6 +2947,12 @@ namespace RustToDust.Tests
                 int zombieHangTicks = 0;
                 float maxUnplantedSec = 0f;
                 float maxTruePlantedSlipXZ = 0f;
+                float minPlantedLoadG = float.PositiveInfinity;
+                int falseFootstepArmTicks = 0;
+                var footTracker = new RustToDust.Client.WalkerFootstepTracker();
+                var footPulses = new List<RustToDust.Client.FootstepPulse>(4);
+                int spuriousFootstepPulses = 0;
+                int steadyAllPlantedTicks = 0;
 
                 for (int t = 0; t < 480; t++)
                 {
@@ -2963,12 +2969,38 @@ namespace RustToDust.Tests
                         Brake: false));
                     session.Step();
 
+                    bool allStayPlanted = ws.Grounded && !ws.IsAirborne;
+                    for (int i = 0; i < nLegs; i++)
+                    {
+                        if (!prevPlanted[i] || !ws.Planted[i]) allStayPlanted = false;
+                    }
+                    steadyAllPlantedTicks = allStayPlanted ? steadyAllPlantedTicks + 1 : 0;
+                    footPulses.Clear();
+                    footTracker.StepActor(
+                        isContender: true,
+                        entityId: c.Id,
+                        chassisId: spec.Id,
+                        massKg: spec.MassKg,
+                        in ws.CurrSnap,
+                        session.State.Terrain,
+                        ArenaSession.FixedDt,
+                        footPulses);
+                    if (steadyAllPlantedTicks >= 12 && footPulses.Count > 0)
+                    {
+                        spuriousFootstepPulses += footPulses.Count;
+                    }
+
                     if (ws.Grounded && !ws.IsAirborne)
                     {
                         int plantedCount = 0;
                         for (int i = 0; i < nLegs; i++)
                         {
-                            if (ws.Planted[i]) plantedCount++;
+                            if (ws.Planted[i])
+                            {
+                                plantedCount++;
+                                if (ws.LoadG[i] < minPlantedLoadG) minPlantedLoadG = ws.LoadG[i];
+                                if (ws.LoadG[i] < RustToDust.Client.WalkerFootstepTracker.ArmLoadGThreshold) falseFootstepArmTicks++;
+                            }
                             if (!ws.Planted[i] && !ws.IsSwinging[i]) zombieHangTicks++;
                             if (!ws.Planted[i])
                             {
@@ -2998,7 +3030,7 @@ namespace RustToDust.Tests
                 }
 
                 _output.WriteLine(
-                    $"[Sion Curb/Plinth] {spec.Id,-10} endPos=({c.X:F1},{c.Y:F1},{c.Z:F1}) maxFootSlip={ws.MaxFootSlipM:F4}m trueSlip={maxTruePlantedSlipXZ:F4}m maxUnpl={maxUnplantedSec:F3}s zombie={zombieHangTicks} zeroPlantedGrounded={zeroPlantedGroundedTicks}");
+                    $"[Sion Curb/Plinth] {spec.Id,-10} endPos=({c.X:F1},{c.Y:F1},{c.Z:F1}) maxFootSlip={ws.MaxFootSlipM:F4}m trueSlip={maxTruePlantedSlipXZ:F4}m maxUnpl={maxUnplantedSec:F3}s minLoadG={minPlantedLoadG:F3} falseArm={falseFootstepArmTicks} spurious={spuriousFootstepPulses} zombie={zombieHangTicks} zeroPlantedGrounded={zeroPlantedGroundedTicks}");
 
                 if (zeroPlantedGroundedTicks > 0)
                     failures.Add($"Sion {spec.Id}: grounded walker had 0 planted legs for {zeroPlantedGroundedTicks} ticks");
@@ -3006,8 +3038,37 @@ namespace RustToDust.Tests
                     failures.Add($"Sion {spec.Id}: zombie !Planted && !IsSwinging hang for {zombieHangTicks} leg-ticks");
                 if (maxUnplantedSec > 0.36f)
                     failures.Add($"Sion {spec.Id}: real unplanted duration {maxUnplantedSec:F3}s > 0.36s");
+                if (minPlantedLoadG < 0.20f || falseFootstepArmTicks > 0 || spuriousFootstepPulses > 0)
+                    failures.Add($"Sion {spec.Id}: planted LoadG false-armed FootstepTracker (minLoadG={minPlantedLoadG:F3}, falseArm={falseFootstepArmTicks}, spurious={spuriousFootstepPulses})");
                 if (ws.MaxFootSlipM >= 0.08f || maxTruePlantedSlipXZ >= 0.08f)
                     failures.Add($"Sion {spec.Id}: foot slip >= 0.08m (ws={ws.MaxFootSlipM:F4}m, true={maxTruePlantedSlipXZ:F4}m)");
+            }
+
+            // Turret-aim independence under centripetal sprint-turn cap
+            {
+                using var sprintAimSession = CreateIsolatedSession(Catalog.Spectre);
+                var sc = sprintAimSession.State.Contenders[0];
+                var tracker = new PhysicalAimTracker();
+                tracker.Reset(sc.Yaw);
+                for (int t = 0; t < 120; t++)
+                {
+                    PinEngineWarm(sc.Grid);
+                    float steer = t >= 60 ? 1.0f : 0f;
+                    float aimX = sc.X + 80f;
+                    float aimZ = sc.Z;
+                    sprintAimSession.SetHumanInput(0, new PlayerInput(1.0f, steer, aimX, aimZ, false, false, false));
+                    sprintAimSession.Step();
+                    int lane = sprintAimSession.GetContenderBody(sc.Id)!.Value.Lane;
+                    float hullYawRate = sprintAimSession.World.View.AngularVelocityY[lane];
+                    var eye = new Vector3(sc.X, MatchRules.GetObserverEyeY(sc.Y, sc.Grid.Spec), sc.Z);
+                    AimTrackerHelper.StepTrackedAim(
+                        ref tracker, sc.Grid.Spec, sc.Grid.CoreHp, sc.Grid.MaxCoreHp,
+                        eye, sc.Yaw, sc.Speed, hullYawRate, 99, new Vector3(aimX, eye.Y, aimZ), Vector3.Zero,
+                        ArenaSession.FixedDt, out _, out _, out _, out _);
+                }
+                float aimErr = MathF.Abs(MatchRules.NormalizeAngle(tracker.AimYawWorld - MathF.PI * 0.5f));
+                if (aimErr >= 0.25f)
+                    failures.Add($"Spectre turret aim failed under centripetal sprint-turn cap: err={aimErr:F3}rad");
             }
 
             Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
