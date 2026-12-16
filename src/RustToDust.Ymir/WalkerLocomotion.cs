@@ -2537,12 +2537,12 @@ namespace RustToDust.Ymir
                 float rawAlpha;
                 if (spdRatio <= 0.12f)
                     rawAlpha = 0f;
-                else if (spdRatio <= 0.42f)
-                    rawAlpha = 0.30f * ((spdRatio - 0.12f) / 0.30f);
-                else if (spdRatio <= 0.78f)
-                    rawAlpha = 0.30f + 0.35f * ((spdRatio - 0.42f) / 0.36f);
+                else if (spdRatio <= 0.40f)
+                    rawAlpha = 0.30f * ((spdRatio - 0.12f) / 0.28f);
+                else if (spdRatio <= 0.80f)
+                    rawAlpha = 0.30f + 0.35f * ((spdRatio - 0.40f) / 0.40f);
                 else
-                    rawAlpha = 0.65f + 0.35f * Math.Clamp((spdRatio - 0.78f) / 0.18f, 0f, 1f);
+                    rawAlpha = 0.65f + 0.35f * Math.Clamp((spdRatio - 0.80f) / 0.16f, 0f, 1f);
 
                 bool allowGallopBand = groundN.Y >= 0.985f && !ws.IsScrambling && !reversing && !brakeCmd &&
                                        MathF.Abs(yawRate) <= 0.85f && MathF.Abs(targetYawVel) <= 0.85f &&
@@ -2550,7 +2550,7 @@ namespace RustToDust.Ymir
                 float alphaCap = (groundN.Y < 0.94f || ws.IsScrambling || reversing)
                     ? 0.25f
                     : (groundN.Y < 0.985f
-                        ? 0.30f
+                        ? 0.50f
                         : (allowGallopBand ? 1.00f : 0.65f));
                 float targetAlpha = MathF.Min(rawAlpha, alphaCap);
                 ws.QuadGaitAlpha = Math.Clamp(ws.QuadGaitAlpha + Math.Clamp(targetAlpha - ws.QuadGaitAlpha, -4.5f * dt, 2.5f * dt), 0f, 1f);
@@ -2802,7 +2802,7 @@ namespace RustToDust.Ymir
                                          (MathF.Abs(yawRate) > 0.12f ||
                                           Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f ||
                                           Vector3.Dot(desHoriz, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f);
-                float arachMinPre = arachnidTurnOrRev ? 0.85f : 0.62f;
+                float arachMinPre = arachnidTurnOrRev ? 0.85f : 0.54f;
                 float arachHorizNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipWorld.X, hipWorld.Z));
                 bool arachnidTucked = ws.Geom.IsArachnidUp &&
                                       (arachHorizNow < arachMinPre * ws.GeomScale ||
@@ -4819,8 +4819,8 @@ namespace RustToDust.Ymir
                         bool isStretching = (curHSpeed < 0.4f && MathF.Abs(yawRate) < 0.2f) || dNext >= dNow - 0.005f;
                         bool arachnidTurnOrRevPre = ws.Geom.IsArachnidUp &&
                                                     (MathF.Abs(yawRate) > 0.12f || Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f);
-                        float arachMinPost = arachnidTurnOrRevPre ? 0.64f : 0.60f;
-                        float minArachPre = MathF.Max(legI.MinLegReach * 1.46f, legI.MaxLegReach * 0.31f) * ws.GeomScale;
+                        float arachMinPost = arachnidTurnOrRevPre ? 0.64f : 0.52f;
+                        float minArachPre = (flatStraightFast ? legI.MinLegReach * 1.28f : MathF.Max(legI.MinLegReach * 1.32f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
                         float arachRadNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipI.X, hipI.Z));
                         float arachRadNext = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNextI.X, hipNextI.Z));
                         bool flatStraightPre = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f && curHSpeed <= 15.5f;
@@ -4828,7 +4828,7 @@ namespace RustToDust.Ymir
                         bool arachnidTuckedPost = ws.Geom.IsArachnidUp &&
                                                   (arachRadNow < arachMinPost * ws.GeomScale ||
                                                    arachRadNext < (arachMinPost - 0.05f) * ws.GeomScale ||
-                                                   dNow < minArachPre);
+                                                   (!flatStraightFast && dNow < minArachPre));
                         float preNowFrac = n >= 4
                             ? (flatStraightFast ? 0.925f : 0.890f)
                             : (flatStraightPre ? 0.955f : (curHSpeed <= 16.5f ? 0.905f : 0.895f));
@@ -4838,7 +4838,7 @@ namespace RustToDust.Ymir
                         bool urgentArachLift = ws.Geom.IsArachnidUp &&
                             (arachnidTurnOrRevPre
                                 ? (arachRadNow < 0.56f * ws.GeomScale || arachRadNext < 0.50f * ws.GeomScale || dNow < minArachPre)
-                                : (arachRadNow < 0.56f * ws.GeomScale || dNow < minArachPre));
+                                : (arachRadNow < 0.48f * ws.GeomScale || dNow < minArachPre));
                         Quaternion qNext4YawPost = Quaternion.Normalize(qYaw * Quaternion.CreateFromAxisAngle(Vector3.UnitY, yawRate * (4f * safeDt)));
                         Vector3 soleRelCurr = Vector3.Transform(new Vector3(ws.FootSole[i].X - pos.X, 0f, ws.FootSole[i].Z - pos.Z), qYawInvPost);
                         Vector3 soleRelNext = Vector3.Transform(new Vector3(ws.FootSole[i].X - (pos.X + horizVel.X * safeDt), 0f, ws.FootSole[i].Z - (pos.Z + horizVel.Z * safeDt)), Quaternion.Conjugate(qNextYaw));
