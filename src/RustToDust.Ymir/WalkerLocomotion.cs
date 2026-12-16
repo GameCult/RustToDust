@@ -4116,6 +4116,17 @@ namespace RustToDust.Ymir
                 }
             }
 
+            if (ws.Grounded || ws.InGallopSuspension)
+            {
+                Vector3 endSwDelta = nextSwingSole - soleAtStartI;
+                float endSwLen = endSwDelta.Length();
+                float maxSwEndMove = (firstSwingTick && (wasPlantedBeforeI || !(n == 2 && curHSpeed > 24f))) ? 0.32f : 1.58f;
+                if (endSwLen > maxSwEndMove && endSwLen > 1e-4f)
+                {
+                    nextSwingSole = soleAtStartI + endSwDelta * (maxSwEndMove / endSwLen);
+                }
+            }
+
             ws.FootSole[i] = nextSwingSole;
             Vector3 nLerp = Vector3.Lerp(ws.SwingStartNormal[i], ws.SwingTargetNormal[i], sCurve);
             ws.FootNormal[i] = nLerp.LengthSquared() > 1e-5f ? Vector3.Normalize(nLerp) : Vector3.UnitY;
@@ -6345,8 +6356,8 @@ namespace RustToDust.Ymir
                         }
                     }
                 }
-                // Absolute end-of-tick grounded (including grounded->airborne transition) 1-tick foot displacement cap (<= 1.58m, well under 1.65m)
-                if (ws.WasGrounded && safeDt > 1e-5f)
+                // Absolute end-of-tick grounded 1-tick foot displacement cap (<= 1.58m, well under 1.65m)
+                if (ws.Grounded && ws.WasGrounded && safeDt > 1e-5f)
                 {
                     Vector3 endDelta = ws.FootSole[i] - soleAtStart[i];
                     float endDisp = endDelta.Length();
