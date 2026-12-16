@@ -5378,7 +5378,8 @@ namespace RustToDust.Ymir
                 // Prevent any sole from dipping below terrain surface on steep downhill slopes (or freshly-landed sole from hovering off terrain) without overflowing reach
                 float terrFloorY = terrain.SampleHeight(ws.FootSole[i].X, ws.FootSole[i].Z);
                 if (ws.FootSole[i].Y < terrFloorY - 0.01f ||
-                    (ws.Grounded && ws.Planted[i] && (!wasPlantedBefore[i] || justLanded) && ws.FootSole[i].Y > terrFloorY + 0.045f))
+                    (ws.Grounded && ws.Planted[i] &&
+                     (ws.FootSole[i].Y > terrFloorY + 0.12f || ((!wasPlantedBefore[i] || justLanded) && ws.FootSole[i].Y > terrFloorY + 0.045f))))
                 {
                     var tfHit = SampleGroundAt(terrain, gaitWorld, ws.FootSole[i].X, ws.FootSole[i].Z, pos.Y + 0.5f, 0.14f);
                     if (!tfHit.FromStaticBoxOrMesh)
