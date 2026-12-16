@@ -30,6 +30,14 @@ namespace RustToDust.ArenaBots.Common
         float LaneAimZ,
         float Score);
 
+    public readonly record struct CornerPeekEdge(
+        float HoldX,
+        float HoldZ,
+        float PeekX,
+        float PeekZ,
+        float StepOutDistM,
+        float Score);
+
     public static class BotTacticalQueries
     {
         private static readonly float[] CoverSampleRadii = { 11f, 21f, 33f };
@@ -1994,6 +2002,352 @@ namespace RustToDust.ArenaBots.Common
             if (foundStrict)
             {
                 spot = bestSpot;
+                return true;
+            }
+            return false;
+        }
+
+        private struct CornerPeekPreCandidate
+        {
+            public float HoldX;
+            public float HoldZ;
+            public float HoldEyeY;
+            public float PeekX;
+            public float PeekZ;
+            public float PeekEyeY;
+            public float StepOutDistM;
+            public float PreScore;
+        }
+
+        private static bool IsHoldLikelyOccluded2D(
+            IBotWorldQuery world,
+            float hx,
+            float hz,
+            float targetX,
+            float targetZ)
+        {
+            if (!HasClear2DBuildingLane(world, hx, hz, targetX, targetZ))
+            {
+                return true;
+            }
+
+            float dx = targetX - hx;
+            float dz = targetZ - hz;
+            float len = MathF.Sqrt(dx * dx + dz * dz);
+            if (len < 6f)
+            {
+                return false;
+            }
+            float dirX = dx / len;
+            float dirZ = dz / len;
+            return (len > 6f && world.IsPointBlocked(hx + dirX * 4.5f, hz + dirZ * 4.5f, 0.55f)) ||
+                   (len > 11f && world.IsPointBlocked(hx + dirX * 8.5f, hz + dirZ * 8.5f, 0.55f)) ||
+                   (len > 16f && world.IsPointBlocked(hx + dirX * 13.5f, hz + dirZ * 13.5f, 0.55f));
+        }
+
+        private static void InsertCornerPeekCandidate(
+            Span<CornerPeekPreCandidate> top,
+            ref int topCount,
+            in CornerPeekPreCandidate cand)
+        {
+            for (int e = 0; e < topCount; e++)
+            {
+                float hdx = top[e].HoldX - cand.HoldX;
+                float hdz = top[e].HoldZ - cand.HoldZ;
+                float pdx = top[e].PeekX - cand.PeekX;
+                float pdz = top[e].PeekZ - cand.PeekZ;
+                if (hdx * hdx + hdz * hdz < 5f * 5f && pdx * pdx + pdz * pdz < 5f * 5f)
+                {
+                    if (cand.PreScore > top[e].PreScore)
+                    {
+                        top[e] = cand;
+                    }
+                    return;
+                }
+            }
+
+            if (topCount < top.Length)
+            {
+                top[topCount++] = cand;
+            }
+            else
+            {
+                int worstIdx = 0;
+                for (int e = 1; e < topCount; e++)
+                {
+                    if (top[e].PreScore < top[worstIdx].PreScore)
+                    {
+                        worstIdx = e;
+                    }
+                }
+                if (cand.PreScore > top[worstIdx].PreScore)
+                {
+                    top[worstIdx] = cand;
+                }
+            }
+        }
+
+        private static void TryQueueCornerPair(
+            in BotObservation obs,
+            float hx,
+            float hz,
+            float px,
+            float pz,
+            float selfX,
+            float selfZ,
+            float targetX,
+            float targetZ,
+            float prefR,
+            float pad,
+            float safeLimitSq,
+            float clampedEyeOffset,
+            Span<CornerPeekPreCandidate> top,
+            ref int topCount)
+        {
+            float stepDx = px - hx;
+            float stepDz = pz - hz;
+            float stepDistSq = stepDx * stepDx + stepDz * stepDz;
+            if (stepDistSq < 3.0f * 3.0f || stepDistSq > 11.5f * 11.5f)
+            {
+                return;
+            }
+
+            if (!TryEvaluateCoverCandidate(
+                    in obs, hx, hz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.70f,
+                    out _, out _, out float holdEyeY, out _) ||
+                !TryEvaluateCoverCandidate(
+                    in obs, px, pz, pad, safeLimitSq, clampedEyeOffset, minNy: 0.70f,
+                    out _, out _, out float peekEyeY, out _))
+            {
+                return;
+            }
+
+            if (obs.World.IsPointBlocked((hx + px) * 0.5f, (hz + pz) * 0.5f, pad * 0.55f))
+            {
+                return;
+            }
+
+            if (!HasClear2DBuildingLane(obs.World, px, pz, targetX, targetZ) ||
+                !IsHoldLikelyOccluded2D(obs.World, hx, hz, targetX, targetZ))
+            {
+                return;
+            }
+
+            float dSelfHold = MathF.Sqrt((hx - selfX) * (hx - selfX) + (hz - selfZ) * (hz - selfZ));
+            float dSelfPeek = MathF.Sqrt((px - selfX) * (px - selfX) + (pz - selfZ) * (pz - selfZ));
+            float nearDist = MathF.Min(dSelfHold, dSelfPeek);
+            if (nearDist > 42f)
+            {
+                return;
+            }
+
+            float pToTgtX = targetX - px;
+            float pToTgtZ = targetZ - pz;
+            float pToTgtLen = MathF.Sqrt(pToTgtX * pToTgtX + pToTgtZ * pToTgtZ);
+            if (pToTgtLen < 12f)
+            {
+                return;
+            }
+
+            float stepDist = MathF.Sqrt(stepDistSq);
+            float rangeErr = MathF.Abs(pToTgtLen - prefR);
+            float stepErr = MathF.Abs(stepDist - 6.0f);
+            float preScore = 18.0f - nearDist * 0.35f - stepErr * 0.45f - rangeErr * 0.04f;
+
+            var cand = new CornerPeekPreCandidate
+            {
+                HoldX = hx,
+                HoldZ = hz,
+                HoldEyeY = holdEyeY,
+                PeekX = px,
+                PeekZ = pz,
+                PeekEyeY = peekEyeY,
+                StepOutDistM = stepDist,
+                PreScore = preScore
+            };
+            InsertCornerPeekCandidate(top, ref topCount, in cand);
+        }
+
+        public static bool TryFindCornerPeekEdge(
+            in BotObservation obs,
+            Vector3 targetAimPos,
+            float preferredRange,
+            out CornerPeekEdge edge,
+            float ringMarginBuffer = 16f)
+        {
+            edge = default;
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float eyeOffset = MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis) -
+                              obs.World.SampleTerrainHeight(selfX, selfZ);
+            float clampedEyeOffset = Math.Clamp(eyeOffset, 1.6f, 6.0f);
+            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 0.70f;
+            float safeLimit = ResolveAllowedRingLimit(in obs, ringMarginBuffer);
+            float safeLimitSq = safeLimit * safeLimit;
+            float prefR = Math.Clamp(preferredRange, 36f, 265f);
+
+            float tgtGroundY = obs.World.SampleTerrainHeight(targetAimPos.X, targetAimPos.Z);
+            float targetEyeY = float.IsFinite(targetAimPos.Y) && targetAimPos.Y > tgtGroundY + 0.4f
+                ? targetAimPos.Y
+                : tgtGroundY + 2.2f;
+
+            float toTgtX = targetAimPos.X - selfX;
+            float toTgtZ = targetAimPos.Z - selfZ;
+            float toTgtLen = MathF.Sqrt(toTgtX * toTgtX + toTgtZ * toTgtZ);
+            if (toTgtLen < 12f)
+            {
+                return false;
+            }
+            float fwdX = toTgtX / toTgtLen;
+            float fwdZ = toTgtZ / toTgtLen;
+            float rightX = fwdZ;
+            float rightZ = -fwdX;
+
+            const int MaxPreCandidates = 5;
+            Span<CornerPeekPreCandidate> top = stackalloc CornerPeekPreCandidate[MaxPreCandidates];
+            int topCount = 0;
+
+            // 1. Direct local corner around current self position (covers both "currently in Hold" and "currently at Peek")
+            ReadOnlySpan<float> latSteps = stackalloc float[] { 4.5f, 7.0f, 9.5f };
+            ReadOnlySpan<float> fwdShifts = stackalloc float[] { 0f, 3.5f, -3.5f };
+            bool selfHasLane = HasClear2DBuildingLane(obs.World, selfX, selfZ, targetAimPos.X, targetAimPos.Z);
+            for (int f = 0; f < fwdShifts.Length; f++)
+            {
+                for (int l = 0; l < latSteps.Length; l++)
+                {
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        float ox = rightX * (side * latSteps[l]) + fwdX * fwdShifts[f];
+                        float oz = rightZ * (side * latSteps[l]) + fwdZ * fwdShifts[f];
+                        float candX = selfX + ox;
+                        float candZ = selfZ + oz;
+                        if (selfHasLane)
+                        {
+                            // Self is exposed -> candidate might be Hold behind adjacent wall
+                            TryQueueCornerPair(
+                                in obs, candX, candZ, selfX, selfZ,
+                                selfX, selfZ, targetAimPos.X, targetAimPos.Z,
+                                prefR, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
+                        }
+                        else
+                        {
+                            // Self is occluded -> candidate might be Peek stepping out into lane
+                            TryQueueCornerPair(
+                                in obs, selfX, selfZ, candX, candZ,
+                                selfX, selfZ, targetAimPos.X, targetAimPos.Z,
+                                prefR, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
+                        }
+                    }
+                }
+            }
+
+            // 2. Scan nearby building walls around self and step tangentially along the wall to find true corner edges
+            ReadOnlySpan<float> scanRadii = stackalloc float[] { 6f, 12f, 20f, 30f };
+            ReadOnlySpan<float> scanAngles = stackalloc float[] { 0f, 0.55f, -0.55f, 1.15f, -1.15f, 1.75f, -1.75f, 2.4f, -2.4f, MathF.PI };
+            float baseYaw = MathF.Atan2(fwdX, fwdZ);
+            for (int r = 0; r < scanRadii.Length; r++)
+            {
+                for (int a = 0; a < scanAngles.Length; a++)
+                {
+                    float ang = baseYaw + scanAngles[a];
+                    float wx = selfX + MathF.Sin(ang) * scanRadii[r];
+                    float wz = selfZ + MathF.Cos(ang) * scanRadii[r];
+                    if (!obs.World.IsPointBlocked(wx, wz, pad * 0.65f))
+                    {
+                        continue;
+                    }
+
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        for (int step = 1; step <= 6; step++)
+                        {
+                            float d = step * 3.0f;
+                            float px = wx + rightX * (side * d);
+                            float pz = wz + rightZ * (side * d);
+                            if (obs.World.IsPointBlocked(px, pz, pad))
+                            {
+                                continue;
+                            }
+
+                            float hx = px - fwdX * 4.5f - rightX * (side * 4.5f);
+                            float hz = pz - fwdZ * 4.5f - rightZ * (side * 4.5f);
+                            TryQueueCornerPair(
+                                in obs, hx, hz, px, pz,
+                                selfX, selfZ, targetAimPos.X, targetAimPos.Z,
+                                prefR, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
+
+                            float hx2 = px - fwdX * 2.5f - rightX * (side * 6.0f);
+                            float hz2 = pz - fwdZ * 2.5f - rightZ * (side * 6.0f);
+                            TryQueueCornerPair(
+                                in obs, hx2, hz2, px, pz,
+                                selfX, selfZ, targetAimPos.X, targetAimPos.Z,
+                                prefR, pad, safeLimitSq, clampedEyeOffset, top, ref topCount);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (topCount == 0)
+            {
+                return false;
+            }
+
+            // Sort descending by PreScore
+            for (int i = 1; i < topCount; i++)
+            {
+                var key = top[i];
+                int j = i - 1;
+                while (j >= 0 && top[j].PreScore < key.PreScore)
+                {
+                    top[j + 1] = top[j];
+                    j--;
+                }
+                top[j + 1] = key;
+            }
+
+            // Bounded <= 10 LOS probes across pre-ranked candidates
+            int losProbes = 0;
+            float bestScore = float.NegativeInfinity;
+            CornerPeekEdge bestEdge = default;
+            bool found = false;
+
+            for (int i = 0; i < topCount && losProbes < 10; i++)
+            {
+                ref readonly var c = ref top[i];
+                losProbes++;
+                if (obs.World.HasLineOfSight(c.HoldX, c.HoldEyeY, c.HoldZ, targetAimPos.X, targetEyeY, targetAimPos.Z))
+                {
+                    continue;
+                }
+
+                if (losProbes >= 10)
+                {
+                    break;
+                }
+                losProbes++;
+                if (!obs.World.HasLineOfSight(c.PeekX, c.PeekEyeY, c.PeekZ, targetAimPos.X, targetEyeY, targetAimPos.Z))
+                {
+                    continue;
+                }
+
+                if (c.PreScore > bestScore)
+                {
+                    bestScore = c.PreScore;
+                    bestEdge = new CornerPeekEdge(
+                        HoldX: c.HoldX,
+                        HoldZ: c.HoldZ,
+                        PeekX: c.PeekX,
+                        PeekZ: c.PeekZ,
+                        StepOutDistM: c.StepOutDistM,
+                        Score: c.PreScore);
+                    found = true;
+                }
+            }
+
+            if (found)
+            {
+                edge = bestEdge;
                 return true;
             }
             return false;
