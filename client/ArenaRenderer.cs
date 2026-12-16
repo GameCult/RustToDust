@@ -187,6 +187,7 @@ public partial class ArenaRenderer : Node3D
     public FloodlightRenderer Floodlights => _floodlights;
     public CameraDroneRenderer CameraDrones => _cameraDrones;
     internal MultiMeshPartPool PartPool => _partPool;
+    internal MultiMesh? PodBowShockMultimesh => _podBowShockMm;
     internal (ArrayMesh CoreMesh, ArrayMesh PetalMesh) GetDropPodMeshesForTest()
     {
         var tpl = _assetCache.GetOrLoadDropPod();
@@ -460,8 +461,8 @@ public partial class ArenaRenderer : Node3D
         {
             float v = iy / (float)axialRings;
             float y = -0.22f + 3.42f * MathF.Pow(v, 1.85f);
-            float r = 2.75f * (1f - MathF.Pow(1f - v, 2.05f));
-            float drdv = 2.75f * 2.05f * MathF.Pow(MathF.Max(0f, 1f - v), 1.05f);
+            float r = 2.85f * (1f - MathF.Pow(1f - v, 2.25f));
+            float drdv = 2.85f * 2.25f * MathF.Pow(MathF.Max(0f, 1f - v), 1.25f);
             float dydv = v > 1e-4f ? 3.42f * 1.85f * MathF.Pow(v, 0.85f) : 0f;
 
             for (int ix = 0; ix <= radialSegments; ix++)
@@ -2047,8 +2048,11 @@ public partial class ArenaRenderer : Node3D
 
                 Vector3 pos = new(sysPos.X, sysPos.Y, sysPos.Z);
                 Quaternion q = new(sysRot.X, sysRot.Y, sysRot.Z, sysRot.W);
+                Vector3 podVel = new(sysVel.X, sysVel.Y, sysVel.Z);
+                Vector3 podUp = ResolvePodVisualUp(pod.Phase, pod.BurnElapsed, pod.LastAgl, podVel);
+                Quaternion visualRot = ComputePodVisualRotation(q, pod.Yaw, podUp);
 
-                Transform3D podXf = BuildPodTransform(pos, q, pod.PodKind);
+                Transform3D podXf = BuildPodTransform(pos, visualRot, pod.PodKind);
                 CosmeticLoadout? podCosmetics = pod.PodKind == OrbitalPodKind.Contender &&
                                                 pod.ContenderId >= 0 &&
                                                 pod.ContenderId < session.ViewState.Contenders.Count
@@ -2135,6 +2139,104 @@ public partial class ArenaRenderer : Node3D
             basis *= Basis.FromScale(Vector3.One * scale);
         }
         return new Transform3D(basis, pos);
+    }
+
+    private static float SmoothStep(float edge0, float edge1, float x)
+    {
+        float denom = edge1 - edge0;
+        if (MathF.Abs(denom) < 1e-6f)
+        {
+            return x >= edge1 ? 1f : 0f;
+        }
+        float t = Math.Clamp((x - edge0) / denom, 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    internal static Vector3 ResolvePodVisualUp(
+        OrbitalPodPhase phase,
+        float burnElapsed,
+        float lastAgl,
+        Vector3 podVel)
+    {
+        float speed = podVel.Length();
+        Vector3 upTrail = (float.IsFinite(speed) && speed > 1f && podVel.Y < -0.5f)
+            ? -podVel / speed
+            : Vector3.Up;
+
+        if (phase == OrbitalPodPhase.Freefall)
+        {
+            return upTrail;
+        }
+        if (phase == OrbitalPodPhase.RetroBurn)
+        {
+            float rightT = MathF.Max(
+                SmoothStep(0f, 0.42f, burnElapsed),
+                SmoothStep(6f, 1.5f, lastAgl) * Math.Clamp(burnElapsed / 0.12f, 0f, 1f));
+            return SlerpDirection(upTrail, Vector3.Up, rightT);
+        }
+        return Vector3.Up;
+    }
+
+    internal static Quaternion ComputePodVisualRotation(
+        Quaternion simRot,
+        float fallbackYaw,
+        Vector3 podUp)
+    {
+        Vector3 up = podUp.LengthSquared() > 1e-6f ? podUp.Normalized() : Vector3.Up;
+        Quaternion normSim = simRot.LengthSquared() > 1e-6f ? simRot.Normalized() : Quaternion.Identity;
+        Vector3 fwd = new Basis(normSim).Z;
+        float xzLenSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
+        float yaw = xzLenSq > 1e-6f ? MathF.Atan2(fwd.X, fwd.Z) : fallbackYaw;
+        Quaternion yawQ = new(Vector3.Up, yaw);
+        return (ShortestArcQuat(Vector3.Up, up) * yawQ).Normalized();
+    }
+
+    internal static Vector3 SlerpDirection(Vector3 from, Vector3 to, float t)
+    {
+        float clampedT = Math.Clamp(t, 0f, 1f);
+        Vector3 a = from.LengthSquared() > 1e-6f ? from.Normalized() : Vector3.Up;
+        Vector3 b = to.LengthSquared() > 1e-6f ? to.Normalized() : Vector3.Up;
+        if (clampedT <= 0f) return a;
+        if (clampedT >= 1f) return b;
+
+        float dot = Math.Clamp(a.Dot(b), -1f, 1f);
+        if (dot > 0.9999f)
+        {
+            Vector3 lerp = a.Lerp(b, clampedT);
+            return lerp.LengthSquared() > 1e-6f ? lerp.Normalized() : b;
+        }
+        if (dot < -0.9999f)
+        {
+            Vector3 ortho = MathF.Abs(a.X) < 0.9f ? Vector3.Right : Vector3.Forward;
+            Vector3 perp = a.Cross(ortho).Normalized();
+            float ang = clampedT * MathF.PI;
+            return (a * MathF.Cos(ang) + perp * MathF.Sin(ang)).Normalized();
+        }
+
+        float theta = MathF.Acos(dot);
+        float sinTheta = MathF.Sin(theta);
+        float wA = MathF.Sin((1f - clampedT) * theta) / sinTheta;
+        float wB = MathF.Sin(clampedT * theta) / sinTheta;
+        return (a * wA + b * wB).Normalized();
+    }
+
+    internal static Quaternion ShortestArcQuat(Vector3 from, Vector3 to)
+    {
+        Vector3 a = from.LengthSquared() > 1e-6f ? from.Normalized() : Vector3.Up;
+        Vector3 b = to.LengthSquared() > 1e-6f ? to.Normalized() : Vector3.Up;
+        float dot = Math.Clamp(a.Dot(b), -1f, 1f);
+        if (dot > 0.999999f)
+        {
+            return Quaternion.Identity;
+        }
+        if (dot < -0.999999f)
+        {
+            Vector3 ortho = MathF.Abs(a.X) < 0.9f ? Vector3.Right : Vector3.Forward;
+            Vector3 axis = a.Cross(ortho).Normalized();
+            return new Quaternion(axis, MathF.PI);
+        }
+        Vector3 cross = a.Cross(b);
+        return new Quaternion(cross.X, cross.Y, cross.Z, 1f + dot).Normalized();
     }
 
     internal static float ResolvePodRoleIndex(
@@ -2783,6 +2885,7 @@ public partial class ArenaRenderer : Node3D
             bool isLocal = isContender && pod.ContenderId == localId;
             Vector3 podPos = new(sysPos.X, sysPos.Y, sysPos.Z);
             Vector3 podVel = new(sysVel.X, sysVel.Y, sysVel.Z);
+            Vector3 podUp = ResolvePodVisualUp(pod.Phase, pod.BurnElapsed, pod.LastAgl, podVel);
             float speed = podVel.Length();
             if (pod.Phase == OrbitalPodPhase.RetroBurn)
             {
@@ -2795,6 +2898,7 @@ public partial class ArenaRenderer : Node3D
                         podPos,
                         pod.LastAgl,
                         sampleGroundTint(podPos.X, podPos.Z),
+                        podUp,
                         isContender,
                         isLocal,
                         camPos,
@@ -2809,7 +2913,7 @@ public partial class ArenaRenderer : Node3D
                 {
                     _podStreakNextTime[pod.PodId] = _vfxClock + 0.085f;
                 }
-                _particles.EmitPodReentryRibbon(pod.PodId, podPos, podVel, pod.HeatGlow, isContender, camPos, hasCam, emitSparks);
+                _particles.EmitPodReentryRibbon(pod.PodId, podPos, podVel, podUp, pod.HeatGlow, isContender, camPos, hasCam, emitSparks);
             }
             else
             {
