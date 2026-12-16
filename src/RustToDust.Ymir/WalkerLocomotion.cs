@@ -5312,7 +5312,7 @@ namespace RustToDust.Ymir
                         {
                             TryEmergencyLandSwingingLeg(ws, n, i, pos, pelvisShift, qTotal, terrain, gaitWorld, postGroundRefY, soleAtStart, landedThisTick, liftedInPostStep, mass, refLoadN);
                         }
-                        if (candSlipXZ >= 0.065f && ws.Grounded && CountOtherPlantedSupport(ws, i) >= ((!ws.Geom.IsArachnidUp && candSlipXZ >= 0.072f) ? Math.Min(minSupportPost, 2) : minSupportPost))
+                        if (candSlipXZ >= 0.065f && ws.Grounded && CountOtherPlantedSupport(ws, i) >= (!ws.Geom.IsArachnidUp ? Math.Min(minSupportPost, 2) : minSupportPost))
                         {
                             // Lift cleanly into swing when reach is exceeded instead of dragging a planted foot >= 8cm
                             BeginLegSwing(ws, i, pos, qYaw, horizVel, horizVel, yawRate, yawRate, rideH, MathF.Max(0f, -ws.PelvisOffset.Y), 0.10f, GetActiveDuty(ws), terrain, gaitWorld);
