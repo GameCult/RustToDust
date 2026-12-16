@@ -572,7 +572,7 @@ public static class VehicleRigAnimator
         float stepAmp = walkBlend * MathF.Min(geom.MaxStepRadius * 0.58f, geom.Legs[0].MaxLegReach * 0.34f);
         float liftAmp = walkBlend * MathF.Min(0.75f, geom.SwingArcHeight * 0.85f);
         float turnAmp = horizSpeed <= 0.6f && MathF.Abs(steerCmd) > 0.05f
-            ? walkBlend * Math.Clamp(-steerCmd, -1f, 1f) * MathF.Min(geom.MaxStepRadius * 0.35f, 0.75f)
+            ? walkBlend * Math.Clamp(steerCmd, -1f, 1f) * MathF.Min(geom.MaxStepRadius * 0.35f, 0.75f)
             : 0f;
 
         for (int i = 0; i < n; i++)
@@ -595,8 +595,10 @@ public static class VehicleRigAnimator
             var hipModel = new System.Numerics.Vector3(0f, geom.ModelRideHeight, 0f) +
                 pelvisOffset +
                 System.Numerics.Vector3.Transform(legSpec.HipInCom, qLean);
+            // Local +X is vehicle left while right = (-fwd.Z, 0, fwd.X) points along -X,
+            // so positive lateralSpeed (moving right) steps along -X during swing.
             var soleModel = new System.Numerics.Vector3(
-                legSpec.RestFootXZ.X + latDir * stride + turnOffX,
+                legSpec.RestFootXZ.X - latDir * stride + turnOffX,
                 lift,
                 legSpec.RestFootXZ.Y + fwdDir * stride + turnOffZ);
             var ankleModel = soleModel + System.Numerics.Vector3.UnitY * legSpec.AnkleH;

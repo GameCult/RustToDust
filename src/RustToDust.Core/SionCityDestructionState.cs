@@ -3170,11 +3170,6 @@ namespace RustToDust.Core
                                 continue;
                             }
 
-                            if (HasBuildingDecomposedCells(bId))
-                            {
-                                continue;
-                            }
-
                             ulong collapsed = GetCollapsedMask(bId);
                             ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
                             if (allMask == 0UL || (collapsed & allMask) == allMask)
@@ -3182,7 +3177,7 @@ namespace RustToDust.Core
                                 continue;
                             }
 
-                            if (collapsed == 0UL && !_bldgUseZoneBounds[bId])
+                            if (collapsed == 0UL && !_bldgUseZoneBounds[bId] && !HasBuildingDecomposedCells(bId))
                             {
                                 if (_catalog.TryResolveIntactBuildingFootprintOverlapXz(bId, curX, curZ, pad, out float rx, out float rz, out Vector2 pn))
                                 {
@@ -3218,8 +3213,22 @@ namespace RustToDust.Core
                                 {
                                     continue;
                                 }
+                                if (zm.Kind == CgaZoneKind.FloorSlab &&
+                                    HasBuildingDecomposedCells(bId) &&
+                                    (zm.BoundsMax.Y - zm.BoundsMin.Y) <= 0.65f &&
+                                    yBottom < zm.BoundsMin.Y)
+                                {
+                                    continue;
+                                }
                                 if (zm.Kind == CgaZoneKind.WallBay &&
                                     !IsPointOverWallBaySegmentPrism(bId, zi, curX, curZ, pad))
+                                {
+                                    continue;
+                                }
+                                if (!_bldgUseZoneBounds[bId] &&
+                                    zm.Kind != CgaZoneKind.WallBay &&
+                                    zm.Kind != CgaZoneKind.InteriorCore &&
+                                    !_catalog.IsPointInsideIntactBuildingFootprintOrInteriorXz(bId, curX, curZ, pad))
                                 {
                                     continue;
                                 }

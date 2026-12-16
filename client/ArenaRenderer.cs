@@ -20,6 +20,8 @@ public partial class ArenaRenderer : Node3D
         public required VehicleVisualInstance Visual;
         public float RigDtAccum;
         public int RigSkipFrames;
+        public float PrevYaw;
+        public bool HasPrevYaw;
     }
 
     private sealed class DropVisualEntry
@@ -1440,18 +1442,29 @@ public partial class ArenaRenderer : Node3D
             Vector3 specPos = new Vector3(interpPos.X, interpPos.Y, interpPos.Z);
             Vector3 vel = new Vector3(interpVel.X, interpVel.Y, interpVel.Z);
             var q = new Quaternion(interpRot.X, interpRot.Y, interpRot.Z, interpRot.W);
-            vis.Visual.Root.Transform = new Transform3D(new Basis(q), specPos);
+            var rootBasis = new Basis(q);
+            vis.Visual.Root.Transform = new Transform3D(rootBasis, specPos);
+
+            float specYaw = MathF.Atan2(rootBasis.Z.X, rootBasis.Z.Z);
+            float derivedYawRate = vis.HasPrevYaw && dt > 1e-4f
+                ? MatchRules.NormalizeAngle(specYaw - vis.PrevYaw) / dt
+                : 0f;
+            vis.PrevYaw = specYaw;
+            vis.HasPrevYaw = true;
+            float derivedSteer = Math.Clamp(-derivedYawRate / MathF.Max(0.5f, s.Grid.ComputeTurnRate()), -1f, 1f);
+            float specSteerCmd = MathF.Abs(s.SteerCmd) > MathF.Abs(derivedSteer) ? s.SteerCmd : derivedSteer;
 
             vis.Visual.SyncDamageAndHeat(s.Grid, _debris, vel);
 
             float distSq = hasCam ? specPos.DistanceSquaredTo(camPos) : 0f;
             float shadowDist = _lodBudget.VehicleShadowM;
             bool castShadows = !hasCam || distSq <= shadowDist * shadowDist;
+            float lodDriveSq = MathF.Max(vel.LengthSquared(), MathF.Abs(derivedYawRate) > 0.12f ? 1f : 0f);
             bool useStaticLod = hasCam && ShouldUseStaticLod(
                 _lodBudget,
                 vis.Visual,
                 s.Grid.Spec.IsWalker,
-                vel.LengthSquared(),
+                lodDriveSq,
                 distSq,
                 isLocal: false);
             vis.Visual.SetLodState(useStaticLod, castShadows);
@@ -1509,7 +1522,7 @@ public partial class ArenaRenderer : Node3D
                         Yaw: s.Yaw,
                         AimYawWorld: aimYawWorld,
                         AimPitchDeg: aimPitchDeg,
-                        SteerCmd: 0f,
+                        SteerCmd: specSteerCmd,
                         ThrottleCmd: vel.Length() > 0.5f ? 0.6f : 0f,
                         VerticalThrottleCmd: 0f,
                         EngineThermalPerf: s.Grid.ComputeEngineThermalPerformance(),

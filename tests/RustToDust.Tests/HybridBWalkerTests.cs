@@ -3553,6 +3553,7 @@ namespace RustToDust.Tests
                 int zombieHangs = 0;
                 int underSupport = 0;
                 float maxTrueSlipXZ = 0f;
+                float maxAirDropFootJump = 0f;
 
                 for (int t = 0; t < 240; t++)
                 {
@@ -3569,6 +3570,11 @@ namespace RustToDust.Tests
                         int plantedNow = 0;
                         for (int i = 0; i < nLegs; i++)
                         {
+                            if (t > 0 && prevGrounded)
+                            {
+                                float footJump = Vector3.Distance(ws.FootSole[i], prevFoot[i]);
+                                if (footJump > maxAirDropFootJump) maxAirDropFootJump = footJump;
+                            }
                             if (ws.Planted[i])
                             {
                                 plantedNow++;
@@ -3604,6 +3610,8 @@ namespace RustToDust.Tests
                 Assert.Equal(0, midAirPlanted);
                 Assert.Equal(0, zombieHangs);
                 Assert.Equal(0, underSupport);
+                Assert.True(maxAirDropFootJump <= 1.65f,
+                    $"{spec.Id} AirSteepDrop 1-tick jump exceeded 1.65m ({maxAirDropFootJump:F3}m)");
                 Assert.True(ws.MaxFootSlipM < 0.08f && maxTrueSlipXZ < 0.08f,
                     $"{spec.Id} AirSteepDrop slip >= 0.08m (ws={ws.MaxFootSlipM:F4}, true={maxTrueSlipXZ:F4})");
             }
@@ -4046,7 +4054,9 @@ namespace RustToDust.Tests
                     kCapR + 0.06f, out _, out _, out _),
                 "Roof walker above RoofY must NOT be ejected by intact building containment");
 
-            // Breached opening preservation: blast the building's WallBay and verify TryResolveIntactBuildingOverlap skips breached building
+            // Breached opening preservation + intact opposite wall containment:
+            // Blast one WallBay zone, verify TryResolveIntactBuildingOverlap allows entry through the breached zone
+            // while still rejecting overlap and 34 m/s charge penetration on an intact opposite WallBay zone.
             var fracs = new List<BuildingFractureEvent>();
             var stamps = new List<TerrainStampEvent>();
             var breaches = new List<WallBreachEvent>();
@@ -4057,9 +4067,324 @@ namespace RustToDust.Tests
             Assert.True(sionCity.HasBuildingDecomposedCells(targetBldg), "Expected blast to decompose wall cells on target building");
             Assert.False(
                 sionCity.TryResolveIntactBuildingOverlap(
-                    wallCenter.X, tb.GroundY + 0.5f, tb.GroundY + 4.0f, wallCenter.Z,
+                    wallCenter.X, wallCenter.Y - 1.2f, wallCenter.Y + 2.0f, wallCenter.Z,
                     kCapR + 0.06f, out _, out _, out _),
-                "Breached building with decomposed cells must remain passable through TryResolveIntactBuildingOverlap");
+                "Breached WallBay zone must remain passable through TryResolveIntactBuildingOverlap");
+
+            // Find an intact opposite/other WallBay zone on a multi-zone building (prefer targetBldg if it has an intact WallBay)
+            ushort partialBldg = targetBldg;
+            Vector3 intactOppWall = default;
+            Vector3 intactOppOut = default;
+            bool foundIntactOpp = false;
+            var targetZones = catalog.GetZonesForBuilding(targetBldg);
+            for (int zi = 0; zi < targetZones.Length && !foundIntactOpp; zi++)
+            {
+                if (targetZones[zi].Kind != CgaZoneKind.WallBay || sionCity.HasZoneDecomposedCells(targetBldg, (byte)zi))
+                {
+                    continue;
+                }
+                var segs = catalog.GetFortressWallSegments(targetBldg, zi);
+                for (int si = 0; si < segs.Length; si++)
+                {
+                    ref readonly var seg = ref segs[si];
+                    if (seg.YTop - seg.YBot < 2.0f) continue;
+                    float midU = 0.5f * (seg.UMin + seg.UMax);
+                    float midY = MathF.Min(seg.YTop - 0.8f, seg.YBot + 1.8f);
+                    Vector3 midWall = seg.LocalToWorld(midU, midY, -0.5f * seg.WallThicknessM);
+                    Vector3 outSpot = seg.LocalToWorld(midU, seg.YBot, 10.0f);
+                    if (!sionCity.IsSolidBuildingAtXz(outSpot.X, outSpot.Z, 3.0f))
+                    {
+                        intactOppWall = midWall;
+                        intactOppOut = outSpot;
+                        foundIntactOpp = true;
+                        break;
+                    }
+                }
+            }
+            if (!foundIntactOpp)
+            {
+                // Fallback: locate any multi-zone Sion building with >=2 WallBay zones, blast one zone, and test the intact opposite WallBay
+                for (ushort bId = 0; bId < catalog.Buildings.Count && !foundIntactOpp; bId++)
+                {
+                    var b = catalog.Buildings[bId];
+                    if (b.ZoneCount < 6 || b.RoofY - b.GroundY < 6f) continue;
+                    var zones = catalog.GetZonesForBuilding(bId);
+                    var wallBayZones = new List<(int Zi, Vector3 Wall, Vector3 Out)>();
+                    for (int zi = 0; zi < zones.Length; zi++)
+                    {
+                        if (zones[zi].Kind != CgaZoneKind.WallBay) continue;
+                        var segs = catalog.GetFortressWallSegments(bId, zi);
+                        for (int si = 0; si < segs.Length; si++)
+                        {
+                            ref readonly var seg = ref segs[si];
+                            if (seg.YTop - seg.YBot < 2.0f) continue;
+                            float midU = 0.5f * (seg.UMin + seg.UMax);
+                            float midY = MathF.Min(seg.YTop - 0.8f, seg.YBot + 1.8f);
+                            Vector3 midWall = seg.LocalToWorld(midU, midY, -0.5f * seg.WallThicknessM);
+                            Vector3 outSpot = seg.LocalToWorld(midU, seg.YBot, 10.0f);
+                            if (!sionCity.IsSolidBuildingAtXz(outSpot.X, outSpot.Z, 3.0f))
+                            {
+                                wallBayZones.Add((zi, midWall, outSpot));
+                                break;
+                            }
+                        }
+                    }
+                    if (wallBayZones.Count >= 2)
+                    {
+                        partialBldg = bId;
+                        var breachPick = wallBayZones[0];
+                        var intactPick = wallBayZones[^1];
+                        for (int shot = 0; shot < 4; shot++)
+                        {
+                            sionCity.ApplyBlastDamage(breachPick.Wall, splashRadius: 3.5f, rawDamage: 220f, fracs, stamps, breaches, sion.State.Terrain);
+                        }
+                        if (sionCity.HasZoneDecomposedCells(partialBldg, (byte)breachPick.Zi) &&
+                            !sionCity.HasZoneDecomposedCells(partialBldg, (byte)intactPick.Zi))
+                        {
+                            intactOppWall = intactPick.Wall;
+                            intactOppOut = intactPick.Out;
+                            foundIntactOpp = true;
+                        }
+                    }
+                }
+            }
+            Assert.True(foundIntactOpp, "Expected to find an intact opposite WallBay zone on a partially breached Sion building");
+            var pb = catalog.Buildings[partialBldg];
+            Assert.True(
+                sionCity.TryResolveIntactBuildingOverlap(
+                    intactOppWall.X, intactOppWall.Y - 1.2f, intactOppWall.Y + 2.0f, intactOppWall.Z,
+                    kCapR + 0.06f, out _, out _, out _),
+                $"Intact opposite WallBay on partially breached building #{partialBldg} must still reject overlap");
+
+            // Charge Kestrel at full speed into that intact opposite wall with background collision prewarm disabled
+            using var noWarmSion = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true, enableBackgroundCollisionWarm: false);
+            for (int i = 1; i < noWarmSion.State.Contenders.Count; i++)
+            {
+                noWarmSion.SetContenderPose(i, 500f + i * 18f, 500f, 0f);
+            }
+            var nwCity = noWarmSion.State.SionCity!;
+            for (int zi = 0; zi < catalog.GetZonesForBuilding(partialBldg).Length; zi++)
+            {
+                if (sionCity.HasZoneDecomposedCells(partialBldg, (byte)zi))
+                {
+                    var segs = catalog.GetFortressWallSegments(partialBldg, zi);
+                    if (segs.Length > 0)
+                    {
+                        ref readonly var seg = ref segs[0];
+                        Vector3 bPt = seg.LocalToWorld(0.5f * (seg.UMin + seg.UMax), MathF.Min(seg.YTop - 0.8f, seg.YBot + 1.8f), -0.5f * seg.WallThicknessM);
+                        for (int shot = 0; shot < 4; shot++)
+                        {
+                            nwCity.ApplyBlastDamage(bPt, splashRadius: 3.5f, rawDamage: 220f, fracs, stamps, breaches, noWarmSion.State.Terrain);
+                        }
+                        break;
+                    }
+                }
+            }
+            float oppYaw = MathF.Atan2(intactOppWall.X - intactOppOut.X, intactOppWall.Z - intactOppOut.Z);
+            noWarmSion.SetContenderPose(0, intactOppOut.X, intactOppOut.Z, oppYaw);
+            noWarmSion.State.SpawnChassisDrop(intactOppOut.X, intactOppOut.Z, kestrel);
+            Assert.True(noWarmSion.TrySwapNearbyChassis(0));
+            noWarmSion.SetContenderPose(0, intactOppOut.X, intactOppOut.Z, oppYaw);
+            var nwc = noWarmSion.State.Contenders[0];
+            for (int t = 0; t < 120; t++)
+            {
+                noWarmSion.SetHumanInput(0, new PlayerInput(
+                    Throttle: 1.0f,
+                    Steer: 0f,
+                    AimWorldX: intactOppWall.X,
+                    AimWorldZ: intactOppWall.Z,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: false));
+                noWarmSion.Step();
+                Assert.False(
+                    nwCity.TryResolveIntactBuildingOverlap(
+                        nwc.X, nwc.Y - kHalfH, nwc.Y + kHalfH, nwc.Z,
+                        kCapR * 0.45f, out _, out _, out _),
+                    $"Kestrel penetrated intact opposite WallBay on partially breached building #{partialBldg} at ({nwc.X:F2},{nwc.Y:F2},{nwc.Z:F2})");
+            }
+        }
+
+        [Fact]
+        public void Cut37b1_PivotAndScrambleAndReverseTurn_ZeroMidlineOrSagittalLegCrossing()
+        {
+            static int CountCrossings(ArenaSession session, ContenderState c, WalkerState ws, out int sagCrossTicks)
+            {
+                int latCross = 0;
+                sagCrossTicks = 0;
+                Quaternion qInv = Quaternion.Conjugate(Quaternion.CreateFromAxisAngle(Vector3.UnitY, c.Yaw));
+                int n = ws.Geom.LegCount;
+                float[] relX = new float[n];
+                float[] relZ = new float[n];
+                for (int li = 0; li < n; li++)
+                {
+                    Vector3 rel = Vector3.Transform(new Vector3(ws.FootSole[li].X - c.X, 0f, ws.FootSole[li].Z - c.Z), qInv);
+                    relX[li] = rel.X;
+                    relZ[li] = rel.Z;
+                    if (MathF.Abs(ws.Geom.Legs[li].RestFootXZ.X) > 0.10f)
+                    {
+                        float sideSign = ws.Geom.Legs[li].RestFootXZ.X >= 0f ? 1f : -1f;
+                        if (rel.X * sideSign < -0.05f * ws.GeomScale)
+                        {
+                            latCross++;
+                        }
+                    }
+                }
+                if (n == 4)
+                {
+                    if (relZ[0] <= relZ[2] || relZ[1] <= relZ[3])
+                    {
+                        sagCrossTicks++;
+                    }
+                }
+                return latCross;
+            }
+
+            // 1. v=0 Pivot (Throttle=0, Steer=1) for kestrel, raptor, spectre, manticore
+            foreach (var spec in new[] { Catalog.Kestrel, Catalog.Raptor, Catalog.Spectre, Catalog.Manticore })
+            {
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+                for (int i = 1; i < session.State.Contenders.Count; i++) session.SetContenderPose(i, 900f + i * 16f, 900f);
+                session.SetContenderPose(0, 0f, 0f, 0f);
+                session.State.SpawnChassisDrop(0f, 0f, spec);
+                Assert.True(session.TrySwapNearbyChassis(0));
+                session.SetContenderPose(0, 0f, 0f, 0f);
+
+                var c = session.State.Contenders[0];
+                var ws = session.GetWalkerState(true, c.Id)!;
+                int latCross = 0;
+                int sagCross = 0;
+                for (int t = 0; t < 180; t++)
+                {
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 0f,
+                        Steer: 1.0f,
+                        AimWorldX: c.X + 40f,
+                        AimWorldZ: c.Z,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+                    latCross += CountCrossings(session, c, ws, out int sag);
+                    sagCross += sag;
+                }
+                Assert.Equal(0, latCross);
+                Assert.Equal(0, sagCross);
+            }
+
+            // 2. ScrambleTurn (Throttle=1, Steer=1, VerticalThrottle=1) for kestrel & manticore
+            foreach (var spec in new[] { Catalog.Kestrel, Catalog.Manticore })
+            {
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+                for (int i = 1; i < session.State.Contenders.Count; i++) session.SetContenderPose(i, 900f + i * 16f, 900f);
+                session.SetContenderPose(0, 0f, 0f, 0f);
+                session.State.SpawnChassisDrop(0f, 0f, spec);
+                Assert.True(session.TrySwapNearbyChassis(0));
+                session.SetContenderPose(0, 0f, 0f, 0f);
+
+                var c = session.State.Contenders[0];
+                var ws = session.GetWalkerState(true, c.Id)!;
+                int latCross = 0;
+                int sagCross = 0;
+                for (int t = 0; t < 180; t++)
+                {
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: 1.0f,
+                        Steer: 1.0f,
+                        AimWorldX: c.X + 40f,
+                        AimWorldZ: c.Z,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false,
+                        VerticalThrottle: 1.0f));
+                    session.Step();
+                    latCross += CountCrossings(session, c, ws, out int sag);
+                    sagCross += sag;
+                }
+                Assert.Equal(0, latCross);
+                Assert.Equal(0, sagCross);
+            }
+
+            // 3. Manticore ReverseTurn (Throttle=-1, Steer=1)
+            {
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+                for (int i = 1; i < session.State.Contenders.Count; i++) session.SetContenderPose(i, 900f + i * 16f, 900f);
+                session.SetContenderPose(0, 0f, 0f, 0f);
+                session.State.SpawnChassisDrop(0f, 0f, Catalog.Manticore);
+                Assert.True(session.TrySwapNearbyChassis(0));
+                session.SetContenderPose(0, 0f, 0f, 0f);
+
+                var c = session.State.Contenders[0];
+                var ws = session.GetWalkerState(true, c.Id)!;
+                int latCross = 0;
+                int sagCross = 0;
+                for (int t = 0; t < 180; t++)
+                {
+                    session.SetHumanInput(0, new PlayerInput(
+                        Throttle: -1.0f,
+                        Steer: 1.0f,
+                        AimWorldX: c.X + 40f,
+                        AimWorldZ: c.Z,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                    session.Step();
+                    latCross += CountCrossings(session, c, ws, out int sag);
+                    sagCross += sag;
+                }
+                Assert.Equal(0, latCross);
+                Assert.Equal(0, sagCross);
+            }
+        }
+
+        [Fact]
+        public void Cut37b1_KestrelDesertSlalom_FootJumpUnder165cm()
+        {
+            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+            for (int i = 1; i < session.State.Contenders.Count; i++) session.SetContenderPose(i, 900f + i * 16f, 900f);
+            session.SetContenderPose(0, 0f, 0f, 0f);
+            session.State.SpawnChassisDrop(0f, 0f, Catalog.Kestrel);
+            Assert.True(session.TrySwapNearbyChassis(0));
+            session.SetContenderPose(0, 0f, 0f, 0f);
+
+            var c = session.State.Contenders[0];
+            var ws = session.GetWalkerState(true, c.Id)!;
+            var prevFoot = new Vector3[ws.Geom.LegCount];
+            float maxFootJump = 0f;
+            bool prevGrounded = false;
+
+            for (int t = 0; t < 240; t++)
+            {
+                float steer = t < 90 ? 0f : MathF.Sin((t - 90) * 0.14f) * 0.65f;
+                session.SetHumanInput(0, new PlayerInput(
+                    Throttle: 1.0f,
+                    Steer: steer,
+                    AimWorldX: c.X + 40f * MathF.Sin(c.Yaw),
+                    AimWorldZ: c.Z + 40f * MathF.Cos(c.Yaw),
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: false));
+                session.Step();
+
+                if (ws.Grounded && !ws.IsAirborne)
+                {
+                    for (int i = 0; i < ws.Geom.LegCount; i++)
+                    {
+                        if (prevGrounded)
+                        {
+                            float d = Vector3.Distance(ws.FootSole[i], prevFoot[i]);
+                            if (d > maxFootJump) maxFootJump = d;
+                        }
+                        prevFoot[i] = ws.FootSole[i];
+                    }
+                    prevGrounded = true;
+                }
+                else
+                {
+                    prevGrounded = false;
+                }
+            }
+            Assert.True(maxFootJump <= 1.65f, $"Kestrel Desert Slalom 1-tick jump exceeded 1.65m ({maxFootJump:F3}m)");
         }
     }
 }
