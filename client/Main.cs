@@ -1783,6 +1783,10 @@ public partial class Main : Node3D
             _mainMenu.SetCustomizePanelOpen(false);
             _cosmeticPreview?.Deactivate();
         }
+        if (mode != ClientScreenMode.InMatch)
+        {
+            _hud.SetScoreboardOpen(false);
+        }
         switch (mode)
         {
             case ClientScreenMode.MainMenu:
@@ -2802,7 +2806,7 @@ public partial class Main : Node3D
             Input.MouseMode = Input.MouseModeEnum.Visible;
             return;
         }
-        bool uiOpen = _hud.GarageExpanded || _hud.NetworkPanelOpen;
+        bool uiOpen = _hud.GarageExpanded || _hud.NetworkPanelOpen || _hud.ScoreboardOpen;
         Input.MouseMode = uiOpen ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Captured;
     }
 
@@ -3008,6 +3012,26 @@ public partial class Main : Node3D
             return;
         }
 
+        if (isDiscretePress &&
+            !_thingUi.IsTextInputFocused &&
+            !_hud.IsUiTextInputFocused &&
+            !_settingsOverlay.IsTextInputFocused &&
+            @event is InputEventKey f8Key &&
+            f8Key.Pressed &&
+            !f8Key.Echo &&
+            f8Key.Keycode == Key.F8)
+        {
+            if (_killShotCam.NotifyPlayerInput(KillCamInputKind.KeyOrButton, 0f, _realElapsedSeconds))
+            {
+                Engine.TimeScale = 1.0;
+                _audio.SetTimeScale(1.0f);
+                _hud.SetKillCamActive(false);
+            }
+            _hud.ToggleScoreboard();
+            SyncMouseMode();
+            return;
+        }
+
         if (@event is InputEventKey escKey && escKey.Pressed && !escKey.Echo && escKey.Keycode == Key.Escape)
         {
             if (_killShotCam.NotifyPlayerInput(KillCamInputKind.KeyOrButton, 0f, _realElapsedSeconds))
@@ -3016,7 +3040,12 @@ public partial class Main : Node3D
                 _audio.SetTimeScale(1.0f);
                 _hud.SetKillCamActive(false);
             }
-            if (_hud.NetworkPanelOpen)
+            if (_hud.ScoreboardOpen)
+            {
+                _hud.SetScoreboardOpen(false);
+                SyncMouseMode();
+            }
+            else if (_hud.NetworkPanelOpen)
             {
                 _hud.SetNetworkPanelOpen(false);
                 SyncMouseMode();
@@ -4003,7 +4032,7 @@ public partial class Main : Node3D
             brake = false;
         }
         bool pointerOnHud = Input.MouseMode != Input.MouseModeEnum.Captured &&
-                            (_hud.NetworkPanelOpen || _hud.ShouldSuppressWorldFire || _hud.IsPointerOverInteractiveHud(GetViewport().GetMousePosition()));
+                            (_hud.NetworkPanelOpen || _hud.ScoreboardOpen || _hud.ShouldSuppressWorldFire || _hud.IsPointerOverInteractiveHud(GetViewport().GetMousePosition()));
         byte fireGroupMask = 0;
         if (!inPod && !pointerOnHud)
         {
@@ -4057,7 +4086,8 @@ public partial class Main : Node3D
         bool isUiCursorMode = _session is null
             || _screenMode != ClientScreenMode.InMatch
             || _hud.GarageExpanded
-            || _hud.NetworkPanelOpen;
+            || _hud.NetworkPanelOpen
+            || _hud.ScoreboardOpen;
 
         if (isUiCursorMode)
         {

@@ -54,7 +54,23 @@ public sealed partial class LobbyScreen : Godot.Node
         "ready_off",
         "launch_text",
         "show_launch",
-        "net_status"
+        "net_status",
+        "selected_callsign",
+        "selected_role_tag",
+        "selected_weapon_tag",
+        "selected_sig_tag",
+        "selected_quip",
+        "has_dossier",
+        "aim_val",
+        "agg_val",
+        "col_val",
+        "grd_val",
+        "crf_val",
+        "aim_0", "aim_1", "aim_2", "aim_3", "aim_4", "aim_5", "aim_6", "aim_7",
+        "agg_0", "agg_1", "agg_2", "agg_3", "agg_4", "agg_5", "agg_6", "agg_7",
+        "col_0", "col_1", "col_2", "col_3", "col_4", "col_5", "col_6", "col_7",
+        "grd_0", "grd_1", "grd_2", "grd_3", "grd_4", "grd_5", "grd_6", "grd_7",
+        "crf_0", "crf_1", "crf_2", "crf_3", "crf_4", "crf_5", "crf_6", "crf_7"
     };
 
     private static readonly string[] LobbySlotMembers =
@@ -83,7 +99,9 @@ public sealed partial class LobbyScreen : Godot.Node
         "ready_muted",
         "is_local",
         "is_other_human",
-        "is_bot"
+        "is_bot",
+        "is_selected",
+        "role_short"
     };
 
     private static readonly Rgba[] SquadPalette =
@@ -135,6 +153,9 @@ public sealed partial class LobbyScreen : Godot.Node
         public readonly string ReadyBadge;
         public readonly int ReadyStyle;
         public readonly int FrameKind;
+        public readonly string RoleShortTag;
+        public readonly bool HasBotDossier;
+        public readonly bool IsSelected;
 
         public SlotSnapshot(
             string key,
@@ -147,7 +168,10 @@ public sealed partial class LobbyScreen : Godot.Node
             int roleStyle,
             string readyBadge,
             int readyStyle,
-            int frameKind)
+            int frameKind,
+            string roleShortTag = "",
+            bool hasBotDossier = false,
+            bool isSelected = false)
         {
             Key = key;
             SlotLabel = slotLabel;
@@ -160,6 +184,9 @@ public sealed partial class LobbyScreen : Godot.Node
             ReadyBadge = readyBadge;
             ReadyStyle = readyStyle;
             FrameKind = frameKind;
+            RoleShortTag = roleShortTag;
+            HasBotDossier = hasBotDossier;
+            IsSelected = isSelected;
         }
 
         public bool Equals(SlotSnapshot other) =>
@@ -173,7 +200,10 @@ public sealed partial class LobbyScreen : Godot.Node
             RoleStyle == other.RoleStyle &&
             ReadyBadge == other.ReadyBadge &&
             ReadyStyle == other.ReadyStyle &&
-            FrameKind == other.FrameKind;
+            FrameKind == other.FrameKind &&
+            RoleShortTag == other.RoleShortTag &&
+            HasBotDossier == other.HasBotDossier &&
+            IsSelected == other.IsSelected;
     }
 
     private readonly SlotSnapshot[] _lastSlots = new SlotSnapshot[MatchState.ContenderCount];
@@ -211,6 +241,18 @@ public sealed partial class LobbyScreen : Godot.Node
     private string _launchText = "LAUNCH DROP";
     private bool _showLaunch;
     private string _netStatus = string.Empty;
+    private int _selectedSlotIndex = -1;
+    private string _selectedCallsign = string.Empty;
+    private string _selectedRoleTag = string.Empty;
+    private string _selectedWeaponTag = string.Empty;
+    private string _selectedSigTag = string.Empty;
+    private string _selectedQuip = string.Empty;
+    private bool _hasSelectedDossier;
+    private int _aimStat;
+    private int _aggroStat;
+    private int _coolStat;
+    private int _greedStat;
+    private int _craftStat;
     private bool _stateDirty = true;
 
     public event Action? LeaveRequested;
@@ -313,6 +355,8 @@ public sealed partial class LobbyScreen : Godot.Node
         int readyCount = 0;
         int aiCount = 0;
         byte squadSize = (byte)Math.Clamp((int)lobby.SquadSize, 1, 4);
+        int firstBotDossierSlot = -1;
+        int prevSelected = _selectedSlotIndex;
 
         for (int i = 0; i < MatchState.ContenderCount; i++)
         {
@@ -348,26 +392,67 @@ public sealed partial class LobbyScreen : Godot.Node
                         roleStyle: isHostSlot ? 0 : 1,
                         readyBadge: ready,
                         readyStyle: slot.IsReady ? 0 : 1,
-                        frameKind: isLocalSlot ? 0 : 1));
+                        frameKind: isLocalSlot ? 0 : 1,
+                        roleShortTag: string.Empty,
+                        hasBotDossier: false,
+                        isSelected: false));
                 }
                 else
                 {
                     aiCount++;
+                    string aiName = string.IsNullOrWhiteSpace(slot.Callsign) ? "AI BACKFILL" : slot.Callsign;
+                    bool hasProfile = ContenderRoster.TryGetByCallsign(aiName, out var profile);
+                    string roleShort = hasProfile ? profile.RoleShortTag : string.Empty;
+                    string roleBadge = hasProfile ? $"[BOT {profile.RoleShortTag}]" : "[BOT]";
+                    if (hasProfile && firstBotDossierSlot < 0)
+                    {
+                        firstBotDossierSlot = i;
+                    }
+
                     UpdateSlot(i, new SlotSnapshot(
                         key: $"{i:00}",
                         slotLabel: slotLabel,
                         squadBadge: sqBadge,
                         squadColorIdx: sqColIdx,
-                        name: "AI BACKFILL",
-                        nameStyle: 2,
-                        roleBadge: "[BOT]",
-                        roleStyle: 2,
+                        name: aiName,
+                        nameStyle: hasProfile ? 0 : 2,
+                        roleBadge: roleBadge,
+                        roleStyle: hasProfile ? 1 : 2,
                         readyBadge: "[ARMED]",
                         readyStyle: 2,
-                        frameKind: 2));
+                        frameKind: 2,
+                        roleShortTag: roleShort,
+                        hasBotDossier: hasProfile,
+                        isSelected: prevSelected == i && hasProfile));
                 }
             }
         }
+
+        int resolvedSelection = prevSelected;
+        if (resolvedSelection < 0 ||
+            resolvedSelection >= MatchState.ContenderCount ||
+            !_lastSlots[resolvedSelection].HasBotDossier)
+        {
+            resolvedSelection = firstBotDossierSlot;
+        }
+        if (resolvedSelection != prevSelected)
+        {
+            _selectedSlotIndex = resolvedSelection;
+            for (int i = 0; i < MatchState.ContenderCount; i++)
+            {
+                var snap = _lastSlots[i];
+                bool shouldSelect = i == resolvedSelection && snap.HasBotDossier;
+                if (snap.IsSelected != shouldSelect)
+                {
+                    UpdateSlot(i, new SlotSnapshot(
+                        snap.Key, snap.SlotLabel, snap.SquadBadge, snap.SquadColorIdx,
+                        snap.Name, snap.NameStyle, snap.RoleBadge, snap.RoleStyle,
+                        snap.ReadyBadge, snap.ReadyStyle, snap.FrameKind,
+                        snap.RoleShortTag, snap.HasBotDossier, shouldSelect));
+                }
+            }
+        }
+        RefreshSelectedDossier();
 
         SetField(ref _rosterSummary, $"HUMANS: {humanCount}/{MatchState.ContenderCount}   •   READY: {readyCount}/{Math.Max(1, humanCount)}   •   AI BACKFILL: {aiCount}");
 
@@ -535,11 +620,85 @@ public sealed partial class LobbyScreen : Godot.Node
             WB(ref w, snap.FrameKind == 0);
             WB(ref w, snap.FrameKind == 1);
             WB(ref w, snap.FrameKind == 2);
+            WB(ref w, snap.IsSelected);
+            WS(ref w, snap.RoleShortTag);
             if (written != LobbySlotMembers.Length)
             {
                 throw new InvalidOperationException($"LobbySlot state mismatch: wrote {written}, schema {LobbySlotMembers.Length}.");
             }
         });
+    }
+
+    private void RefreshSelectedDossier()
+    {
+        if (_selectedSlotIndex >= 0 &&
+            _selectedSlotIndex < MatchState.ContenderCount &&
+            _lastSlots[_selectedSlotIndex].HasBotDossier &&
+            ContenderRoster.TryGetByCallsign(_lastSlots[_selectedSlotIndex].Name, out var profile))
+        {
+            SetField(ref _hasSelectedDossier, true);
+            SetField(ref _selectedCallsign, profile.Callsign.ToUpperInvariant());
+            SetField(ref _selectedRoleTag, $"[{profile.RoleShortTag}]");
+            SetField(ref _selectedWeaponTag, profile.WeaponShortTag);
+            SetField(ref _selectedSigTag, profile.SignatureTag);
+            SetField(ref _selectedQuip, $"\"{profile.Quip}\"");
+            SetField(ref _aimStat, profile.Stats.Aim);
+            SetField(ref _aggroStat, profile.Stats.Aggro);
+            SetField(ref _coolStat, profile.Stats.Cool);
+            SetField(ref _greedStat, profile.Stats.Greed);
+            SetField(ref _craftStat, profile.Stats.Craft);
+        }
+        else
+        {
+            SetField(ref _hasSelectedDossier, false);
+            SetField(ref _selectedCallsign, string.Empty);
+            SetField(ref _selectedRoleTag, string.Empty);
+            SetField(ref _selectedWeaponTag, string.Empty);
+            SetField(ref _selectedSigTag, string.Empty);
+            SetField(ref _selectedQuip, string.Empty);
+            SetField(ref _aimStat, 0);
+            SetField(ref _aggroStat, 0);
+            SetField(ref _coolStat, 0);
+            SetField(ref _greedStat, 0);
+            SetField(ref _craftStat, 0);
+        }
+    }
+
+    private void SelectSlotByKey(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key) || !int.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx))
+        {
+            return;
+        }
+        if (idx < 0 || idx >= MatchState.ContenderCount || !_lastSlots[idx].HasBotDossier)
+        {
+            return;
+        }
+        if (_selectedSlotIndex != idx)
+        {
+            int prev = _selectedSlotIndex;
+            _selectedSlotIndex = idx;
+            if (prev >= 0 && prev < MatchState.ContenderCount)
+            {
+                var pSnap = _lastSlots[prev];
+                if (pSnap.IsSelected)
+                {
+                    UpdateSlot(prev, new SlotSnapshot(
+                        pSnap.Key, pSnap.SlotLabel, pSnap.SquadBadge, pSnap.SquadColorIdx,
+                        pSnap.Name, pSnap.NameStyle, pSnap.RoleBadge, pSnap.RoleStyle,
+                        pSnap.ReadyBadge, pSnap.ReadyStyle, pSnap.FrameKind,
+                        pSnap.RoleShortTag, pSnap.HasBotDossier, isSelected: false));
+                }
+            }
+            var nSnap = _lastSlots[idx];
+            UpdateSlot(idx, new SlotSnapshot(
+                nSnap.Key, nSnap.SlotLabel, nSnap.SquadBadge, nSnap.SquadColorIdx,
+                nSnap.Name, nSnap.NameStyle, nSnap.RoleBadge, nSnap.RoleStyle,
+                nSnap.ReadyBadge, nSnap.ReadyStyle, nSnap.FrameKind,
+                nSnap.RoleShortTag, nSnap.HasBotDossier, isSelected: true));
+            RefreshSelectedDossier();
+            PushLobbyState();
+        }
     }
 
     private void PushLobbyState(bool force = false)
@@ -587,11 +746,37 @@ public sealed partial class LobbyScreen : Godot.Node
             WS(ref w, _launchText);
             WB(ref w, _showLaunch);
             WS(ref w, _netStatus);
+            WS(ref w, _selectedCallsign);
+            WS(ref w, _selectedRoleTag);
+            WS(ref w, _selectedWeaponTag);
+            WS(ref w, _selectedSigTag);
+            WS(ref w, _selectedQuip);
+            WB(ref w, _hasSelectedDossier);
+            WS(ref w, _aimStat.ToString(CultureInfo.InvariantCulture));
+            WS(ref w, _aggroStat.ToString(CultureInfo.InvariantCulture));
+            WS(ref w, _coolStat.ToString(CultureInfo.InvariantCulture));
+            WS(ref w, _greedStat.ToString(CultureInfo.InvariantCulture));
+            WS(ref w, _craftStat.ToString(CultureInfo.InvariantCulture));
+            WritePipBools(ref w, _aimStat, ref written);
+            WritePipBools(ref w, _aggroStat, ref written);
+            WritePipBools(ref w, _coolStat, ref written);
+            WritePipBools(ref w, _greedStat, ref written);
+            WritePipBools(ref w, _craftStat, ref written);
             if (written != LobbyStateMembers.Length)
             {
                 throw new InvalidOperationException($"LobbyState mismatch: wrote {written}, schema {LobbyStateMembers.Length}.");
             }
         });
+    }
+
+    private static void WritePipBools(ref MessagePackWriter wr, int statValue, ref int written)
+    {
+        int litCount = statValue <= 0 ? 0 : Math.Clamp((statValue * 8 + 50) / 100, 1, 8);
+        for (int i = 0; i < 8; i++)
+        {
+            wr.Write(i < litCount);
+            written++;
+        }
     }
 
     private void OnLobbyTextBlurred(string nodeId, string text)
@@ -693,6 +878,13 @@ public sealed partial class LobbyScreen : Godot.Node
             case "lobby_leave":
                 LeaveRequested?.Invoke();
                 return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            case "lobby_select_slot":
+                if (inv.Items.Length > 0)
+                {
+                    SelectSlotByKey(inv.Items[0]);
+                }
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
 
             default:
                 return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
@@ -877,14 +1069,15 @@ public sealed partial class LobbyScreen : Godot.Node
             });
         _ = countdownBanner;
 
-        var slotTemplate = new BoxNode(
+        var slotInner = new BoxNode(
             Common("lobby_slot_frame"),
             MakeStyle(
                 direction: new DirectionRow(),
                 gapX: 8.0,
-                padding: Pad(8.0, 4.0),
-                minHeight: Px(28.0),
-                alignItems: new ItemAlignCenter()),
+                padding: Pad(8.0, 3.0),
+                minHeight: Px(25.0),
+                alignItems: new ItemAlignCenter(),
+                grow: 1.0),
             new Paint(ImperialThingPalette.BgInner, new Border(ImperialThingPalette.WithAlpha(ImperialThingPalette.BorderCol, 140), 1.0), 0.0),
             new RoleListItem(),
             new ThingNode[]
@@ -900,6 +1093,12 @@ public sealed partial class LobbyScreen : Godot.Node
                     Common("lobby_slot_human_bg", StateBindBool(ItemState, "is_other_human")),
                     MakeStyle(position: new PositionAbsolute(), inset: ZeroEdges),
                     new Paint(ImperialThingPalette.BgInner, new Border(ImperialThingPalette.BorderCol, 1.0), 0.0),
+                    new RoleGroup(),
+                    Array.Empty<ThingNode>()),
+                new BoxNode(
+                    Common("lobby_slot_sel_bg", StateBindBool(ItemState, "is_selected")),
+                    MakeStyle(position: new PositionAbsolute(), inset: ZeroEdges),
+                    new Paint(ImperialThingPalette.BgPressed, new Border(ImperialThingPalette.GoldCol, 1.5), 0.0),
                     new RoleGroup(),
                     Array.Empty<ThingNode>()),
 
@@ -935,7 +1134,7 @@ public sealed partial class LobbyScreen : Godot.Node
 
                 new BoxNode(
                     Common("ls_role_box"),
-                    MakeStyle(direction: new DirectionRow(), width: Px(92.0), minWidth: Px(92.0), justifyContent: new ContentAlignEnd(), alignItems: new ItemAlignCenter(), shrink: 0.0),
+                    MakeStyle(direction: new DirectionRow(), width: Px(104.0), minWidth: Px(104.0), justifyContent: new ContentAlignEnd(), alignItems: new ItemAlignCenter(), shrink: 0.0),
                     EmptyPaint,
                     new RoleGroup(),
                     new ThingNode[]
@@ -958,11 +1157,87 @@ public sealed partial class LobbyScreen : Godot.Node
                     })
             });
 
+        var slotTemplate = new ButtonNode(
+            Common("lobby_slot_btn"),
+            new ThingNode[] { slotInner },
+            CmdRef("lobby_select_slot"),
+            AlwaysEnabled);
+
+        static ThingNode BuildStatPipRow(StateRef stRef, string idPrefix, string label, string memberPrefix, string valMember, Rgba fillCol)
+        {
+            var pips = new ThingNode[8];
+            for (int p = 0; p < 8; p++)
+            {
+                pips[p] = new BoxNode(
+                    Common($"{idPrefix}_pip_bg_{p}"),
+                    MakeStyle(width: Px(13.0), height: Px(7.0)),
+                    new Paint(ImperialThingPalette.BgDark, new Border(ImperialThingPalette.BorderCol, 1.0), 0.0),
+                    new RoleGroup(),
+                    new ThingNode[]
+                    {
+                        new BoxNode(
+                            Common($"{idPrefix}_pip_on_{p}", StateBindBool(stRef, $"{memberPrefix}_{p}")),
+                            MakeStyle(position: new PositionAbsolute(), inset: ZeroEdges),
+                            new Paint(fillCol, null, 0.0),
+                            new RoleGroup(),
+                            Array.Empty<ThingNode>())
+                    });
+            }
+
+            return Row($"{idPrefix}_row", new ThingNode[]
+            {
+                FixedLabel($"{idPrefix}_lbl", label, 34.0, "caption_gold"),
+                new BoxNode(
+                    Common($"{idPrefix}_bar"),
+                    MakeStyle(direction: new DirectionRow(), gapX: 2.0, alignItems: new ItemAlignCenter()),
+                    EmptyPaint,
+                    new RoleGroup(),
+                    pips),
+                FixedBoundLabel($"{idPrefix}_val", stRef, valMember, 22.0, "caption_light")
+            }, gap: 6.0);
+        }
+
+        var dossierPanel = new BoxNode(
+            Common("lobby_dossier_card", StateBindBool(st, "has_dossier")),
+            MakeStyle(
+                direction: new DirectionColumn(),
+                gapY: 4.0,
+                padding: Pad(10.0, 7.0),
+                alignItems: new ItemAlignStretch()),
+            new Paint(ImperialThingPalette.BgInner, new Border(ImperialThingPalette.WithAlpha(ImperialThingPalette.GoldCol, 180), 1.0), 0.0),
+            new RoleGroup(),
+            new ThingNode[]
+            {
+                Row("lobby_dos_hdr", new ThingNode[]
+                {
+                    Label("lobby_dos_kicker", "CONTENDER DOSSIER", "caption_orange"),
+                    BoundLabel("lobby_dos_name", st, "selected_callsign", "heading_gold"),
+                    BoundLabel("lobby_dos_role", st, "selected_role_tag", "caption_cyan"),
+                    BoundLabel("lobby_dos_wpn", st, "selected_weapon_tag", "caption_olive"),
+                    BoundLabel("lobby_dos_sig", st, "selected_sig_tag", "caption")
+                }, gap: 8.0),
+                BoundLabel("lobby_dos_quip", st, "selected_quip", "caption_light"),
+                Row("lobby_dos_stats_grid", new ThingNode[]
+                {
+                    Col("lobby_dos_col_l", new ThingNode[]
+                    {
+                        BuildStatPipRow(st, "dos_aim", "AIM", "aim", "aim_val", ImperialThingPalette.CyanCol),
+                        BuildStatPipRow(st, "dos_agg", "AGG", "agg", "agg_val", ImperialThingPalette.OrangeCol),
+                        BuildStatPipRow(st, "dos_col", "COL", "col", "col_val", ImperialThingPalette.OliveCol)
+                    }, gap: 3.0, grow: 1.0),
+                    Col("lobby_dos_col_r", new ThingNode[]
+                    {
+                        BuildStatPipRow(st, "dos_grd", "GRD", "grd", "grd_val", ImperialThingPalette.GoldCol),
+                        BuildStatPipRow(st, "dos_crf", "CRF", "crf", "crf_val", ImperialThingPalette.TextLight)
+                    }, gap: 3.0, grow: 1.0)
+                }, gap: 14.0, alignItems: new ItemAlignStart())
+            });
+
         var leftCol = new BoxNode(
             Common("lobby_left_col"),
             MakeStyle(
                 direction: new DirectionColumn(),
-                gapY: 4.0,
+                gapY: 3.0,
                 grow: 1.35,
                 shrink: 1.0,
                 basis: Px(0.0),
@@ -971,13 +1246,14 @@ public sealed partial class LobbyScreen : Godot.Node
             new RoleGroup(),
             new ThingNode[]
             {
-                Label("lobby_roster_hdr", "CONTENDER ROSTER (SLOTS 01 – 12)", "caption_orange"),
+                Label("lobby_roster_hdr", "CONTENDER ROSTER (SLOTS 01 – 12)  •  CLICK BOT TO INSPECT", "caption_orange"),
                 Repeat(
                     "lobby_slots_repeat",
                     new RecordsSource(ThingUiLayer.DefaultProviderId, LobbySlotSchema, LobbySlotKeyPrefix),
                     "key",
                     slotTemplate),
-                BoundLabel("lobby_roster_summary", st, "roster_summary", "caption_olive")
+                BoundLabel("lobby_roster_summary", st, "roster_summary", "caption_olive"),
+                dossierPanel
             });
 
         var rightCol = new BoxNode(
@@ -1110,7 +1386,8 @@ public sealed partial class LobbyScreen : Godot.Node
                 Cmd("lobby_switch_squad"),
                 Cmd("lobby_ready"),
                 Cmd("lobby_launch"),
-                Cmd("lobby_leave")
+                Cmd("lobby_leave"),
+                Cmd("lobby_select_slot")
             });
     }
 }

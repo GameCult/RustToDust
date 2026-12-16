@@ -129,8 +129,23 @@ public partial class Hud : CanvasLayer
     private readonly byte[] _leadPipGroupMaskScratch = new byte[WeaponGroupRules.GroupCount];
     private string? _cachedTargetNameRaw;
     private string _cachedTargetNameUpper = string.Empty;
+    private ulong _cachedTargetProfileStableId;
+    private bool _cachedTargetProfileIsHuman;
+    private ContenderProfile? _cachedTargetProfile;
+    private string _cachedTargetBadgeLine = string.Empty;
     private string? _cachedTargetChassisRaw;
     private string _cachedTargetChassisUpper = string.Empty;
+
+    // Pre-allocated contender label/dossier caches (0 B steady-state GC)
+    private readonly string?[] _cachedContenderRawNames = new string?[MatchState.ContenderCount];
+    private readonly bool[] _cachedContenderIsHuman = new bool[MatchState.ContenderCount];
+    private readonly ContenderProfile?[] _cachedContenderProfiles = new ContenderProfile?[MatchState.ContenderCount];
+    private readonly string[] _cachedPodLabels = new string[MatchState.ContenderCount];
+    private readonly string[] _cachedTargetBadges = new string[MatchState.ContenderCount];
+    private readonly string[] _cachedScoreboardNames = new string[MatchState.ContenderCount];
+    private readonly string[] _cachedScoreboardTags = new string[MatchState.ContenderCount];
+    private bool _contenderCachesInit;
+    private bool _scoreboardOpen;
 
     // Weapon Groups matrix hitboxes (zero dynamic Control allocations)
     private Rect2 _wgAutoRect;
@@ -424,6 +439,7 @@ public partial class Hud : CanvasLayer
 
     public HbGpuCanvas HbCanvas => _hbCanvas;
     public bool GarageExpanded => _garageExpanded;
+    public bool ScoreboardOpen => _scoreboardOpen;
     public bool NetworkPanelOpen => _thingUi?.IsSurfaceActive(NetPanelSurfaceKey) ?? false;
     public bool IsKillCamActive => _killCamActive;
     public bool IsUiTextInputFocused => _thingUi?.IsSurfaceTextInputFocused(NetPanelSurfaceKey) ?? false;
@@ -717,6 +733,30 @@ public partial class Hud : CanvasLayer
         _dirtyEmit = true;
     }
 
+    public void ToggleScoreboard()
+    {
+        _scoreboardOpen = !_scoreboardOpen;
+        if (_scoreboardOpen)
+        {
+            CancelDrag();
+        }
+        _dirtyEmit = true;
+    }
+
+    public void SetScoreboardOpen(bool open)
+    {
+        if (_scoreboardOpen == open)
+        {
+            return;
+        }
+        _scoreboardOpen = open;
+        if (open)
+        {
+            CancelDrag();
+        }
+        _dirtyEmit = true;
+    }
+
     public void SetInputBlocked(bool blocked)
     {
         _inputBlocked = blocked;
@@ -750,6 +790,7 @@ public partial class Hud : CanvasLayer
         if (!active)
         {
             SetKillCamActive(false);
+            SetScoreboardOpen(false);
             _inputBlocked = false;
             if (NetworkPanelOpen)
             {
@@ -768,7 +809,7 @@ public partial class Hud : CanvasLayer
 
     public override void _Input(InputEvent @event)
     {
-        if (!Visible || _inputBlocked || NetworkPanelOpen || _killCamActive || IsAwaitingInitialRemoteJoin)
+        if (!Visible || _inputBlocked || NetworkPanelOpen || _scoreboardOpen || _killCamActive || IsAwaitingInitialRemoteJoin)
         {
             CancelDrag();
             _suppressFireUntilRmbRelease = false;
@@ -1508,6 +1549,7 @@ public partial class Hud : CanvasLayer
 
         UpdatePromptCache(state, player, localPod);
         UpdateHintCache(player);
+        SyncContenderCaches(state);
 
         if (_selectedCargoIndex >= player.Grid.Cargo.Count)
         {
@@ -1766,7 +1808,7 @@ public partial class Hud : CanvasLayer
         // 4b. Top-Center Locked Target Telemetry & Mini Armor Paperdoll
         if (_targetPanelVisible)
         {
-            EmitTargetPanel(player);
+            EmitTargetPanel(state, player);
         }
 
         // 5. Bottom-Left Schematic Panel Frame + Hardpoint Overlay + Hover + Cargo Rack + Garage
@@ -1782,6 +1824,12 @@ public partial class Hud : CanvasLayer
         if (_outcomeVisible)
         {
             EmitOutcomeBanner(session, state, player, net);
+        }
+
+        // 9. [F8] Contender Roster & RPG Dossier Scoreboard Overlay
+        if (_scoreboardOpen)
+        {
+            EmitScoreboardOverlay(session, state, vpSize);
         }
 
         EmitDragGhost(player, vpSize);
@@ -3223,7 +3271,49 @@ public partial class Hud : CanvasLayer
         _hbCanvas.DrawText(footerSpan, wgX + 10f, wgY + wgH - 6f, 8.5f, TextMuted, wght: 450f);
     }
 
-    private void EmitTargetPanel(ContenderState player)
+    private void SyncContenderCaches(MatchState state)
+    {
+        var contenders = state.Contenders;
+        int count = Math.Min(MatchState.ContenderCount, contenders.Count);
+        for (int i = 0; i < count; i++)
+        {
+            var c = contenders[i];
+            if (_contenderCachesInit &&
+                ReferenceEquals(_cachedContenderRawNames[i], c.Name) &&
+                _cachedContenderIsHuman[i] == c.IsHuman)
+            {
+                continue;
+            }
+
+            _cachedContenderRawNames[i] = c.Name;
+            _cachedContenderIsHuman[i] = c.IsHuman;
+
+            ContenderProfile? profile = !c.IsHuman && ContenderRoster.TryGetByCallsign(c.Name, out var found)
+                ? found
+                : null;
+            _cachedContenderProfiles[i] = profile;
+
+            string upperName = string.IsNullOrWhiteSpace(c.Name)
+                ? $"CONTENDER {i + 1:00}"
+                : c.Name.ToUpperInvariant();
+            _cachedScoreboardNames[i] = upperName;
+            if (profile is not null)
+            {
+                _cachedPodLabels[i] = $"{upperName} [{profile.RoleShortTag}]";
+                _cachedTargetBadges[i] = $"{upperName} [{profile.RoleShortTag}]";
+                _cachedScoreboardTags[i] = $"{profile.RoleShortTag} · {profile.WeaponShortTag}";
+            }
+            else
+            {
+                _cachedPodLabels[i] = upperName;
+                _cachedTargetBadges[i] = upperName;
+                _cachedScoreboardTags[i] = c.IsHuman ? "PILOT" : "BOT";
+            }
+        }
+        _contenderCachesInit = true;
+    }
+
+    private void EmitTargetPanel(MatchState state, ContenderState player)
     {
         var tl = player.TargetLock;
         if (tl.LockedStableId == 0)
@@ -3316,10 +3406,30 @@ public partial class Hud : CanvasLayer
         float ry = py;
 
         string rawName = string.IsNullOrEmpty(tl.LastKnownName) ? "TARGET" : tl.LastKnownName;
-        if (!ReferenceEquals(_cachedTargetNameRaw, rawName))
+        bool isHumanTarget = TargetStableIds.TryDecode(tl.LockedStableId, out var tKind, out int tEntityId) &&
+                             tKind == TargetKind.Contender &&
+                             (uint)tEntityId < (uint)state.Contenders.Count &&
+                             state.Contenders[tEntityId].IsHuman;
+        if (!ReferenceEquals(_cachedTargetNameRaw, rawName) ||
+            _cachedTargetProfileStableId != tl.LockedStableId ||
+            _cachedTargetProfileIsHuman != isHumanTarget)
         {
             _cachedTargetNameRaw = rawName;
             _cachedTargetNameUpper = rawName.ToUpperInvariant();
+            _cachedTargetProfileStableId = tl.LockedStableId;
+            _cachedTargetProfileIsHuman = isHumanTarget;
+            if (!isHumanTarget &&
+                tKind == TargetKind.Contender &&
+                ContenderRoster.TryGetByCallsign(rawName, out var foundProf))
+            {
+                _cachedTargetProfile = foundProf;
+                _cachedTargetBadgeLine = $"{foundProf.RoleShortTag} · {foundProf.WeaponShortTag}  •  {foundProf.SignatureTag}";
+            }
+            else
+            {
+                _cachedTargetProfile = null;
+                _cachedTargetBadgeLine = string.Empty;
+            }
         }
 
         // Status badge right-aligned
@@ -3345,12 +3455,12 @@ public partial class Hud : CanvasLayer
             badgeCol = GoldCol;
         }
         float badgeW = _hbCanvas.MeasureTextWidth(badgeSw.Span, 10.5f, wght: 700f);
-        _hbCanvas.DrawText(badgeSw.Span, rightX - badgeW, ry + 12f, 10.5f, badgeCol, wght: 700f);
+        _hbCanvas.DrawText(badgeSw.Span, rightX - badgeW, ry + 11f, 10.5f, badgeCol, wght: 700f);
 
         // Target name (truncated cleanly before badge; avoid overwriting _scratch while badgeSw is drawn first)
-        ReadOnlySpan<char> nameSpan = TruncateWithEllipsis(_cachedTargetNameUpper, MathF.Max(40f, colW - badgeW - 8f), 13f, 700f, _scratch);
-        _hbCanvas.DrawText(nameSpan, rx, ry + 13f, 13f, TextLight, wght: 700f);
-        ry += 20f;
+        ReadOnlySpan<char> nameSpan = TruncateWithEllipsis(_cachedTargetNameUpper, MathF.Max(40f, colW - badgeW - 8f), 12.5f, 700f, _scratch);
+        _hbCanvas.DrawText(nameSpan, rx, ry + 11.5f, 12.5f, TextLight, wght: 700f);
+        ry += 17f;
 
         // Chassis + Range + Speed
         string rawCh = string.IsNullOrEmpty(tl.LastKnownChassisId) ? "UNKNOWN" : tl.LastKnownChassisId;
@@ -3374,17 +3484,17 @@ public partial class Hud : CanvasLayer
         sw.Append("m  •  ");
         sw.AppendFloat(speedMs, "F1");
         sw.Append(" m/s");
-        _hbCanvas.DrawText(sw.Span, rx, ry + 11f, 10.5f, tl.HasLiveLos ? CyanCol : TextMuted, wght: 500f);
-        ry += 17f;
+        _hbCanvas.DrawText(sw.Span, rx, ry + 10f, 10f, tl.HasLiveLos ? CyanCol : TextMuted, wght: 500f);
+        ry += 14f;
 
         // Lock Progress Bar
-        _hbCanvas.DrawRectFilled(rx, ry, colW, 5f, BgInner);
-        _hbCanvas.DrawRectOutline(rx, ry, colW, 5f, 1.0f, BorderCol);
+        _hbCanvas.DrawRectFilled(rx, ry, colW, 4f, BgInner);
+        _hbCanvas.DrawRectOutline(rx, ry, colW, 4f, 1.0f, BorderCol);
         if (tl.LockProgress > 0.01f)
         {
-            _hbCanvas.DrawRectFilled(rx + 1f, ry + 1f, MathF.Max(1f, (colW - 2f) * Math.Clamp(tl.LockProgress, 0f, 1f)), 3f, accentCol);
+            _hbCanvas.DrawRectFilled(rx + 1f, ry + 1f, MathF.Max(1f, (colW - 2f) * Math.Clamp(tl.LockProgress, 0f, 1f)), 2f, accentCol);
         }
-        ry += 12f;
+        ry += 8f;
 
         // Core HP Bar
         float maxCore = MathF.Max(1f, tl.LastKnownMaxCoreHp);
@@ -3395,17 +3505,17 @@ public partial class Hud : CanvasLayer
         sw.AppendFloat(coreHp, "F0");
         sw.Append("/");
         sw.AppendFloat(maxCore, "F0");
-        float coreLblW = _hbCanvas.MeasureTextWidth(sw.Span, 10.5f, wght: 550f);
+        float coreLblW = _hbCanvas.MeasureTextWidth(sw.Span, 10f, wght: 550f);
         float coreBarW = MathF.Max(48f, colW - coreLblW - 8f);
-        _hbCanvas.DrawRectFilled(rx, ry, coreBarW, 12f, BgInner);
-        _hbCanvas.DrawRectOutline(rx, ry, coreBarW, 12f, 1.0f, BorderCol);
+        _hbCanvas.DrawRectFilled(rx, ry, coreBarW, 10f, BgInner);
+        _hbCanvas.DrawRectOutline(rx, ry, coreBarW, 10f, 1.0f, BorderCol);
         if (coreFrac > 0.001f)
         {
             Color cFill = !tl.HasLiveLos ? TextMuted : (coreFrac < 0.35f ? RedCol : OliveCol);
-            _hbCanvas.DrawRectFilled(rx + 1f, ry + 1f, MathF.Max(1f, (coreBarW - 2f) * coreFrac), 10f, cFill);
+            _hbCanvas.DrawRectFilled(rx + 1f, ry + 1f, MathF.Max(1f, (coreBarW - 2f) * coreFrac), 8f, cFill);
         }
-        _hbCanvas.DrawText(sw.Span, rx + coreBarW + 6f, ry + 10f, 10.5f, TextLight, wght: 550f);
-        ry += 19f;
+        _hbCanvas.DrawText(sw.Span, rx + coreBarW + 6f, ry + 8.5f, 10f, TextLight, wght: 550f);
+        ry += 14f;
 
         // Thermal Bar
         float thermFrac = Math.Clamp(tl.LastKnownMaxThermalRatio / 1.5f, 0f, 1f);
@@ -3413,19 +3523,39 @@ public partial class Hud : CanvasLayer
         sw.Append("THERM ");
         sw.AppendInt(Math.Clamp((int)MathF.Round(tl.LastKnownMaxThermalRatio * 100f), 0, 999));
         sw.Append("%");
-        float thermLblW = _hbCanvas.MeasureTextWidth(sw.Span, 10f, wght: 500f);
+        float thermLblW = _hbCanvas.MeasureTextWidth(sw.Span, 9.5f, wght: 500f);
         float thermBarW = MathF.Max(48f, colW - thermLblW - 8f);
-        _hbCanvas.DrawRectFilled(rx, ry, thermBarW, 10f, BgInner);
-        _hbCanvas.DrawRectOutline(rx, ry, thermBarW, 10f, 1.0f, BorderCol);
+        _hbCanvas.DrawRectFilled(rx, ry, thermBarW, 8f, BgInner);
+        _hbCanvas.DrawRectOutline(rx, ry, thermBarW, 8f, 1.0f, BorderCol);
         if (thermFrac > 0.001f)
         {
             Color tFill = !tl.HasLiveLos ? TextMuted : (tl.LastKnownMaxThermalRatio >= 0.85f ? RedCol : (tl.LastKnownMaxThermalRatio >= 0.55f ? OrangeCol : CyanCol));
-            _hbCanvas.DrawRectFilled(rx + 1f, ry + 1f, MathF.Max(1f, (thermBarW - 2f) * thermFrac), 8f, tFill);
+            _hbCanvas.DrawRectFilled(rx + 1f, ry + 1f, MathF.Max(1f, (thermBarW - 2f) * thermFrac), 6f, tFill);
         }
-        _hbCanvas.DrawText(sw.Span, rx + thermBarW + 6f, ry + 8.5f, 10f, TextMuted, wght: 500f);
-        ry += 18f;
+        _hbCanvas.DrawText(sw.Span, rx + thermBarW + 6f, ry + 7f, 9.5f, TextMuted, wght: 500f);
+        ry += 13f;
 
-        if (!tl.HasLiveLos)
+        if (_cachedTargetProfile is { } prof)
+        {
+            ReadOnlySpan<char> roleLine = TruncateWithEllipsis(_cachedTargetBadgeLine, colW, 9f, 650f, _scratch);
+            _hbCanvas.DrawText(roleLine, rx, ry + 8f, 9f, GoldCol, wght: 650f);
+            ry += 13f;
+
+            float cellW = colW / 3f;
+            EmitTargetMicroStat(rx, ry, "AIM", prof.Stats.Aim, CyanCol);
+            EmitTargetMicroStat(rx + cellW, ry, "AGG", prof.Stats.Aggro, OrangeCol);
+            EmitTargetMicroStat(rx + cellW * 2f, ry, "COL", prof.Stats.Cool, OliveCol);
+            ry += 11f;
+
+            EmitTargetMicroStat(rx, ry, "GRD", prof.Stats.Greed, GoldCol);
+            EmitTargetMicroStat(rx + cellW, ry, "CRF", prof.Stats.Craft, TextLight);
+
+            ReadOnlySpan<char> lockTxt = !tl.HasLiveLos ? "LOS LOST" : (tl.IsHardLocked ? "HARD LOCK" : "TRACKING");
+            Color lockCol = !tl.HasLiveLos ? OrangeCol : (tl.IsHardLocked ? RedCol : GoldCol);
+            float lw = _hbCanvas.MeasureTextWidth(lockTxt, 8.5f, wght: 600f);
+            _hbCanvas.DrawText(lockTxt, rightX - lw, ry + 7f, 8.5f, lockCol, wght: 600f);
+        }
+        else if (!tl.HasLiveLos)
         {
             _hbCanvas.DrawText("LOS LOST  •  TELEMETRY FROZEN", rx, ry + 10f, 9.5f, OrangeCol, wght: 600f);
         }
@@ -3436,6 +3566,149 @@ public partial class Hud : CanvasLayer
         else
         {
             _hbCanvas.DrawText("TRACKING  •  HOLD CONE TO LOCK", rx, ry + 10f, 9.5f, GoldCol, wght: 500f);
+        }
+    }
+
+    private void EmitTargetMicroStat(float x, float y, ReadOnlySpan<char> label, int statValue, Color fillCol)
+    {
+        _hbCanvas.DrawText(label, x, y + 7f, 8.5f, TextMuted, wght: 600f);
+        float barX = x + 24f;
+        const float barW = 42f;
+        const float barH = 5f;
+        _hbCanvas.DrawRectFilled(barX, y + 2f, barW, barH, BgInner);
+        _hbCanvas.DrawRectOutline(barX, y + 2f, barW, barH, 1.0f, BorderCol);
+        float frac = Math.Clamp(statValue / 99f, 0f, 1f);
+        if (frac > 0.01f)
+        {
+            _hbCanvas.DrawRectFilled(barX + 1f, y + 3f, MathF.Max(1f, (barW - 2f) * frac), barH - 2f, fillCol);
+        }
+    }
+
+    private void EmitScoreboardOverlay(IClientArenaSession session, MatchState state, Vector2 vpSize)
+    {
+        float panelW = MathF.Min(860f, vpSize.X - 40f);
+        float panelH = MathF.Min(432f, vpSize.Y - 40f);
+        var rect = new Rect2(
+            MathF.Round((vpSize.X - panelW) * 0.5f),
+            MathF.Round((vpSize.Y - panelH) * 0.5f),
+            panelW,
+            panelH);
+        _hbCanvas.DrawPanelFrame(rect, new Color(BgDark.R, BgDark.G, BgDark.B, 0.96f), BorderCol, CyanCol, cornerLen: 14f, borderPx: 2.0f);
+
+        float x = rect.Position.X + 16f;
+        float rightX = rect.End.X - 16f;
+        float y = rect.Position.Y + 24f;
+
+        _hbCanvas.DrawText("CONTENDER ROSTER & DOSSIER  [F8 / ESC]", x, y, 14f, CyanCol, wght: 700f);
+
+        SpanWriter hdrSw = new(_scratch);
+        hdrSw.Append("SEED ");
+        hdrSw.AppendInt(state.Seed);
+        hdrSw.Append("  •  ");
+        if (state.SquadSize > 1)
+        {
+            hdrSw.Append("SQUAD ");
+            hdrSw.AppendInt(state.SquadSize);
+        }
+        else
+        {
+            hdrSw.Append("FFA");
+        }
+        float hdrW = _hbCanvas.MeasureTextWidth(hdrSw.Span, 11f, wght: 600f);
+        _hbCanvas.DrawText(hdrSw.Span, rightX - hdrW, y, 11f, GoldCol, wght: 600f);
+        y += 14f;
+
+        _hbCanvas.DrawRectFilled(x, y, rightX - x, 1f, BorderCol);
+        y += 16f;
+
+        float colSlot = x;
+        float colName = x + 52f;
+        float colRole = x + 216f;
+        float colKd = x + 332f;
+        float colStatus = x + 432f;
+        float colStats = x + 526f;
+
+        _hbCanvas.DrawText("SLOT", colSlot, y, 9.5f, TextMuted, wght: 650f);
+        _hbCanvas.DrawText("CONTENDER", colName, y, 9.5f, TextMuted, wght: 650f);
+        _hbCanvas.DrawText("ROLE / WPN", colRole, y, 9.5f, TextMuted, wght: 650f);
+        _hbCanvas.DrawText("K / DMG", colKd, y, 9.5f, TextMuted, wght: 650f);
+        _hbCanvas.DrawText("STATUS", colStatus, y, 9.5f, TextMuted, wght: 650f);
+        _hbCanvas.DrawText("AIM    AGG    COL    GRD    CRF", colStats, y, 9.5f, TextMuted, wght: 650f);
+        y += 10f;
+
+        int localId = session.LocalContenderId;
+        int count = Math.Min(MatchState.ContenderCount, state.Contenders.Count);
+        const float rowH = 29f;
+
+        for (int i = 0; i < count; i++)
+        {
+            var c = state.Contenders[i];
+            float rowTop = y + i * rowH;
+            bool isLocal = c.Id == localId;
+            bool isAlly = !isLocal && state.SquadSize > 1 && state.AreAllies(localId, c.Id);
+
+            Color rowBg = isLocal
+                ? new Color(CyanCol.R, CyanCol.G, CyanCol.B, 0.14f)
+                : (isAlly ? new Color(AlliedCol.R, AlliedCol.G, AlliedCol.B, 0.08f) : BgInner);
+            _hbCanvas.DrawRectFilled(x, rowTop, rightX - x, rowH - 3f, rowBg);
+            _hbCanvas.DrawRectOutline(x, rowTop, rightX - x, rowH - 3f, 1.0f, isLocal ? CyanCol : BorderCol);
+
+            float textY = rowTop + 16.5f;
+            SpanWriter sw = new(_scratch);
+            sw.AppendInt(i + 1);
+            if (state.SquadSize > 1)
+            {
+                sw.Append(" S");
+                sw.AppendInt(c.SquadId + 1);
+            }
+            _hbCanvas.DrawText(sw.Span, colSlot + 6f, textY, 10f, isAlly ? AlliedCol : TextMuted, wght: 600f);
+
+            Color nameCol = !c.Alive ? TextMuted : (isLocal ? CyanCol : (isAlly ? AlliedCol : TextLight));
+            ReadOnlySpan<char> sbName = TruncateWithEllipsis(_cachedScoreboardNames[i], 154f, 11f, 650f, _scratch);
+            _hbCanvas.DrawText(sbName, colName, textY, 11f, nameCol, wght: 650f);
+
+            Color tagCol = c.IsHuman ? CyanCol : GoldCol;
+            _hbCanvas.DrawText(_cachedScoreboardTags[i], colRole, textY, 10f, tagCol, wght: 600f);
+
+            sw = new SpanWriter(_scratch);
+            sw.AppendInt(c.Kills);
+            sw.Append(" / ");
+            sw.AppendFloat(c.DamageDealt, "F0");
+            _hbCanvas.DrawText(sw.Span, colKd, textY, 10f, TextLight, wght: 550f);
+
+            ReadOnlySpan<char> statusText = !c.Alive
+                ? (c.WaitingForRespawn ? "REDEPLOY" : "ELIM")
+                : (c.IsInDropPod ? "IN POD" : "ACTIVE");
+            Color statusCol = !c.Alive ? RedCol : (c.IsInDropPod ? GoldCol : OliveCol);
+            _hbCanvas.DrawText(statusText, colStatus, textY, 10f, statusCol, wght: 650f);
+
+            if (!c.IsHuman && _cachedContenderProfiles[i] is { } prof)
+            {
+                const float sbBarW = 46f;
+                const float sbStep = 56f;
+                float by = rowTop + 10f;
+                DrawScoreboardStatBar(colStats + sbStep * 0f, by, sbBarW, prof.Stats.Aim, CyanCol);
+                DrawScoreboardStatBar(colStats + sbStep * 1f, by, sbBarW, prof.Stats.Aggro, OrangeCol);
+                DrawScoreboardStatBar(colStats + sbStep * 2f, by, sbBarW, prof.Stats.Cool, OliveCol);
+                DrawScoreboardStatBar(colStats + sbStep * 3f, by, sbBarW, prof.Stats.Greed, GoldCol);
+                DrawScoreboardStatBar(colStats + sbStep * 4f, by, sbBarW, prof.Stats.Craft, TextLight);
+            }
+            else
+            {
+                ReadOnlySpan<char> humanTag = isLocal ? "[YOU · HUMAN PILOT]" : "[HUMAN PILOT]";
+                _hbCanvas.DrawText(humanTag, colStats, textY, 10f, CyanCol, wght: 600f);
+            }
+        }
+    }
+
+    private void DrawScoreboardStatBar(float x, float y, float w, int statValue, Color col)
+    {
+        _hbCanvas.DrawRectFilled(x, y, w, 6f, BgDark);
+        _hbCanvas.DrawRectOutline(x, y, w, 6f, 1.0f, BorderCol);
+        float frac = Math.Clamp(statValue / 99f, 0f, 1f);
+        if (frac > 0.01f)
+        {
+            _hbCanvas.DrawRectFilled(x + 1f, y + 1f, MathF.Max(1f, (w - 2f) * frac), 4f, col);
         }
     }
 
@@ -3614,6 +3887,77 @@ public partial class Hud : CanvasLayer
             }
         }
 
+        // 1b. Descending enemy contender drop-pod markers (ONLY when IsContenderVisible && dist<=450m && !occluded)
+        var activePods = session.ActivePods;
+        if (activePods.Count > 0)
+        {
+            System.Numerics.Vector3 podRayOrigin = _getCameraWorldPos is not null
+                ? _getCameraWorldPos()
+                : localPos + new System.Numerics.Vector3(0f, 2.0f, 0f);
+            for (int i = 0; i < activePods.Count; i++)
+            {
+                var pod = activePods[i];
+                if (pod.PodKind != OrbitalPodKind.Contender || pod.Phase == OrbitalPodPhase.Popped)
+                {
+                    continue;
+                }
+                int cid = pod.ContenderId;
+                if (cid < 0 || cid >= state.Contenders.Count || cid == localId || state.AreAllies(localId, cid))
+                {
+                    continue;
+                }
+                if (!session.IsContenderVisible(cid))
+                {
+                    continue;
+                }
+
+                System.Numerics.Vector3 podPos = session.TryGetInterpolatedPodPose(pod.PodId, _syncAlpha, out var ipos, out _, out _)
+                    ? ipos
+                    : new System.Numerics.Vector3(pod.X, pod.Y, pod.Z);
+                float dist = (podPos - localPos).Length();
+                if (dist > 450f)
+                {
+                    continue;
+                }
+                if (IsDropOccludedByStaticWorld(session, state.Terrain, podRayOrigin, podPos))
+                {
+                    continue;
+                }
+
+                var worldAnchor = new System.Numerics.Vector3(podPos.X, podPos.Y + 2.4f, podPos.Z);
+                var (valid, inFront, sp, _) = _projectWorld(worldAnchor);
+                if (!valid || !inFront ||
+                    sp.X < BorderPad || sp.X > viewSize.X - BorderPad ||
+                    sp.Y < BorderPad || sp.Y > viewSize.Y - BorderPad)
+                {
+                    continue;
+                }
+
+                ReadOnlySpan<char> podName = _cachedPodLabels[cid];
+                float nameW = _hbCanvas.MeasureTextWidth(podName, 10f, wght: 650f);
+                SpanWriter podSw = new(_scratch);
+                podSw.Append("POD ");
+                podSw.AppendFloat(dist, "F0");
+                podSw.Append("m");
+                ReadOnlySpan<char> distSpan = podSw.Span;
+                float distW = _hbCanvas.MeasureTextWidth(distSpan, 9.5f, wght: 600f);
+
+                float maxW = MathF.Max(nameW, distW);
+                float nx = Math.Clamp(sp.X - nameW * 0.5f, 6f, MathF.Max(6f, viewSize.X - nameW - 6f));
+                float dxText = Math.Clamp(sp.X - distW * 0.5f, 6f, MathF.Max(6f, viewSize.X - distW - 6f));
+                float boxX = MathF.Min(nx, dxText) - 2f;
+                float ny = sp.Y - 18f;
+                var podBox = new Rect2(boxX, ny - 10f, maxW + 4f, 24f);
+                if (!IntersectsStaticHudPanel(podBox) && podBox.Position.Y >= 2f)
+                {
+                    _hbCanvas.DrawText(podName, nx + 1f, ny + 1f, 10f, ShadowCol, wght: 650f);
+                    _hbCanvas.DrawText(podName, nx, ny, 10f, GoldCol, wght: 650f);
+                    _hbCanvas.DrawText(distSpan, dxText + 1f, ny + 12f, 9.5f, ShadowCol, wght: 600f);
+                    _hbCanvas.DrawText(distSpan, dxText, ny + 11f, 9.5f, OrangeCol, wght: 600f);
+                }
+            }
+        }
+
         // 2. Visible enemy contenders (strictly obeying fog-of-war / LOS)
         _offscreenHostiles.Clear();
         ulong playerLockedStableId = localPlayer.TargetLock.LockedStableId;
@@ -3643,7 +3987,7 @@ public partial class Hud : CanvasLayer
             ProcessHostileTarget(
                 pos, rot, halfBoundW, halfBoundH, halfBoundL,
                 dist, hpRatio, col, targetingLocal,
-                isPlayerLocked, playerLockProgress, playerLockLiveLos, viewSize);
+                isPlayerLocked, playerLockProgress, playerLockLiveLos, viewSize, c.Id);
 
             if (isPlayerLocked && playerLockLiveLos)
             {
@@ -4047,7 +4391,8 @@ public partial class Hud : CanvasLayer
         bool isPlayerLockedTarget,
         float lockProgress,
         bool hasLiveLos,
-        Vector2 viewSize)
+        Vector2 viewSize,
+        int contenderId = -1)
     {
         var (cValid, cInFront, cSp, cCamLocal) = _projectWorld!(worldCenter);
         if (!cValid) return;
@@ -4120,7 +4465,7 @@ public partial class Hud : CanvasLayer
         Vector2 boxCenter = new((minX + maxX) * 0.5f, (minY + maxY) * 0.5f);
         var rect = new Rect2(boxCenter.X - boxW * 0.5f, boxCenter.Y - boxH * 0.5f, boxW, boxH);
 
-        EmitTargetBox(rect, col, dist, hpRatio, isLockedOnLocal, isPlayerLockedTarget, lockProgress, hasLiveLos, viewSize);
+        EmitTargetBox(rect, col, dist, hpRatio, isLockedOnLocal, isPlayerLockedTarget, lockProgress, hasLiveLos, viewSize, contenderId);
     }
 
     private void EmitTargetBox(
@@ -4132,7 +4477,8 @@ public partial class Hud : CanvasLayer
         bool isPlayerLockedTarget,
         float lockProgress,
         bool hasLiveLos,
-        Vector2 viewSize)
+        Vector2 viewSize,
+        int contenderId = -1)
     {
         float x0 = rect.Position.X;
         float y0 = rect.Position.Y;
@@ -4262,6 +4608,22 @@ public partial class Hud : CanvasLayer
 
         _hbCanvas.DrawText(label, tx + 1f, chosenTextY + 1f, 10.5f, ShadowCol, wght: 600f);
         _hbCanvas.DrawText(label, tx, chosenTextY, 10.5f, strokeCol, wght: 600f);
+
+        if (isPlayerLockedTarget &&
+            (uint)contenderId < (uint)_cachedTargetBadges.Length &&
+            !string.IsNullOrEmpty(_cachedTargetBadges[contenderId]))
+        {
+            ReadOnlySpan<char> badge = _cachedTargetBadges[contenderId];
+            float bw = _hbCanvas.MeasureTextWidth(badge, 10f, wght: 650f);
+            float bx = Math.Clamp(centerX - bw * 0.5f, 6f, MathF.Max(6f, viewSize.X - bw - 6f));
+            float by = chosenTextY - 13f;
+            var badgeRect = new Rect2(bx - 1f, by - 10f, bw + 2f, 12f);
+            if (!IntersectsStaticHudPanel(badgeRect) && badgeRect.Position.Y >= 2f)
+            {
+                _hbCanvas.DrawText(badge, bx + 1f, by + 1f, 10f, ShadowCol, wght: 650f);
+                _hbCanvas.DrawText(badge, bx, by, 10f, GoldCol, wght: 650f);
+            }
+        }
     }
 
     private static Rect2 MakeTagBounds(float barX, float barY, float barW, float tx, float ty, float textW, bool above)
