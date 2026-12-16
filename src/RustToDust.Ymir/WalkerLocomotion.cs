@@ -1063,7 +1063,7 @@ namespace RustToDust.Ymir
             ws.Geom.LegCount == 2 ||
             (ws.CurrentDuty < 0.52f && slopeNy >= 0.985f && !ws.IsScrambling && !reversing)
                 ? 1
-                : ((ws.CurrentDuty >= 0.64f || slopeNy < 0.94f) ? 3 : 2);
+                : (slopeNy < 0.94f ? 3 : 2);
 
         private static int CountOtherPlantedSupport(WalkerState ws, int excludeIdx)
         {
@@ -2682,13 +2682,18 @@ namespace RustToDust.Ymir
                 else
                 {
                     // Kuramoto phase coupling across all legs via Delta_ij
+                    // In quadruped Gallop (> 0.65), replace sin(tau*err) near the 0.50-cycle antipodal saddle
+                    // so Manticore Canter (+0.28) always flips cleanly into Rotary (-0.24) instead of locking at sin(pi)=0.
                     float couplingTerm = 0f;
+                    bool strongGallopSync = isQuad && ws.QuadGaitAlpha > 0.65f && !ws.IsScrambling && !reversing;
                     for (int j = 0; j < n; j++)
                     {
                         if (j == i) continue;
                         float deltaIJ = GetTargetPhaseOffset(ws, i, j, steepBlend);
                         float err = ShortestPhaseDiff(ws.Phase[j] + deltaIJ, ws.Phase[i]);
-                        couplingTerm += MathF.Sin(MathF.Tau * err);
+                        couplingTerm += (strongGallopSync && MathF.Abs(err) >= 0.25f)
+                            ? MathF.CopySign(1f, err)
+                            : MathF.Sin(MathF.Tau * err);
                     }
                     float dPhi = (baseFreq * ws.PhaseAmplitude[i] + (couplingK / MathF.Max(1, n - 1)) * couplingTerm / MathF.Tau) * dt;
                     float candPhi = MathF.Max(0f, ws.Phase[i] + dPhi);
@@ -2896,25 +2901,13 @@ namespace RustToDust.Ymir
                             break;
                         }
                     }
-                    if (ws.Geom.IsArachnidUp)
+                    if (ws.Geom.IsArachnidUp && arachnidTurnOrRev)
                     {
-                        if (!ws.IsScrambling && ws.CurrentDuty >= 0.64f && groundN.Y >= 0.985f)
+                        float arachHorizJ = Vector2.Distance(new Vector2(ws.FootSole[j].X, ws.FootSole[j].Z), new Vector2(hipJ.X, hipJ.Z));
+                        if (arachHorizJ < 0.72f * ws.GeomScale && arachHorizJ < arachHorizNow - 0.04f * ws.GeomScale)
                         {
-                            float distJ = (ankJ - hipJ).Length();
-                            if (distJ < legJ.MinLegReach * 2.04f * ws.GeomScale && distJ < distNow - 0.04f * ws.GeomScale)
-                            {
-                                trapsUrgentOther = true;
-                                break;
-                            }
-                        }
-                        if (arachnidTurnOrRev)
-                        {
-                            float arachHorizJ = Vector2.Distance(new Vector2(ws.FootSole[j].X, ws.FootSole[j].Z), new Vector2(hipJ.X, hipJ.Z));
-                            if (arachHorizJ < 0.72f * ws.GeomScale && arachHorizJ < arachHorizNow - 0.04f * ws.GeomScale)
-                            {
-                                trapsUrgentOther = true;
-                                break;
-                            }
+                            trapsUrgentOther = true;
+                            break;
                         }
                     }
                 }
