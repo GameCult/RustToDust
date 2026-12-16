@@ -16,6 +16,7 @@ namespace RustToDust.ArenaBots.Brains
         private float _strafeSign = 1f;
         private float _strafeFlipTimer;
         private bool _thermalHold;
+        private int _lastTargetSlotId = -1;
 
         public SimpleTunedBotBrain()
             : this(ContenderTuning.Neutral)
@@ -48,6 +49,7 @@ namespace RustToDust.ArenaBots.Brains
             _strafeSign = (slotId & 1) == 0 ? 1f : -1f;
             _strafeFlipTimer = 1.8f + (slotId % 3) * 0.45f;
             _thermalHold = false;
+            _lastTargetSlotId = -1;
         }
 
         public BotDecision Decide(in BotObservation obs)
@@ -64,11 +66,21 @@ namespace RustToDust.ArenaBots.Brains
 
             float dt = obs.Match.Dt;
 
+            float dodgeSkill = _tuning.IsNeutral
+                ? 1.0f
+                : (_tuning.DodgeSkill > 0f ? Math.Clamp(_tuning.DodgeSkill, 0.40f, 1.80f) : 1.0f);
+            float flankSkill = _tuning.IsNeutral
+                ? 1.0f
+                : (_tuning.FlankSkill > 0f ? Math.Clamp(_tuning.FlankSkill, 0.40f, 1.80f) : 1.0f);
+            float strafeFlipPeriod = _tuning.IsNeutral
+                ? 2.2f
+                : 2.2f / Math.Clamp(dodgeSkill, 0.60f, 1.65f);
+
             _strafeFlipTimer -= dt;
             if (_strafeFlipTimer <= 0f)
             {
                 _strafeSign = -_strafeSign;
-                _strafeFlipTimer = 2.2f;
+                _strafeFlipTimer = strafeFlipPeriod;
             }
 
             // 1. Cargo upgrade equipping (prioritize filling empty weapon hardpoints first, then best upgrade)
@@ -261,7 +273,10 @@ namespace RustToDust.ArenaBots.Brains
             float lookAimZ = selfZ + MathF.Cos(obs.Self.Yaw) * 40f;
             int? diagTargetId = null;
 
-            bool dodgeTriggered = TryComputeOrdnanceDodge(in obs, out float dodgeX, out float dodgeZ);
+            bool dodgeTriggered = TryComputeOrdnanceDodge(in obs, dodgeSkill, out float dodgeX, out float dodgeZ);
+            float dodgeStepDist = _tuning.IsNeutral
+                ? 36f
+                : 36f * Math.Clamp(dodgeSkill, 0.50f, 1.55f);
 
             if (bestContender.HasValue)
             {
@@ -276,8 +291,8 @@ namespace RustToDust.ArenaBots.Brains
                 {
                     if (dodgeTriggered)
                     {
-                        goalX = selfX + dodgeX * 36f;
-                        goalZ = selfZ + dodgeZ * 36f;
+                        goalX = selfX + dodgeX * dodgeStepDist;
+                        goalZ = selfZ + dodgeZ * dodgeStepDist;
                         hasGoal = true;
                     }
                     else
@@ -291,7 +306,10 @@ namespace RustToDust.ArenaBots.Brains
                         float toSelfX = selfX - foe.Position.X;
                         float toSelfZ = selfZ - foe.Position.Z;
                         float baseAngle = MathF.Atan2(toSelfZ, toSelfX);
-                        float strafeOffset = targetDist <= preferredRange * 1.15f ? 0.62f * _strafeSign : 0.24f * _strafeSign;
+                        float baseStrafe = targetDist <= preferredRange * 1.15f ? 0.62f : 0.24f;
+                        float strafeOffset = _tuning.IsNeutral
+                            ? baseStrafe * _strafeSign
+                            : Math.Clamp(baseStrafe * flankSkill, 0.10f, 1.15f) * _strafeSign;
                         float candAngle = baseAngle + strafeOffset;
                         float candX = foe.Position.X + MathF.Cos(candAngle) * preferredRange;
                         float candZ = foe.Position.Z + MathF.Sin(candAngle) * preferredRange;
@@ -318,15 +336,18 @@ namespace RustToDust.ArenaBots.Brains
 
                 if (!hasGoal && dodgeTriggered)
                 {
-                    goalX = selfX + dodgeX * 32f;
-                    goalZ = selfZ + dodgeZ * 32f;
+                    float specDodgeStep = _tuning.IsNeutral
+                        ? 32f
+                        : 32f * Math.Clamp(dodgeSkill, 0.50f, 1.55f);
+                    goalX = selfX + dodgeX * specDodgeStep;
+                    goalZ = selfZ + dodgeZ * specDodgeStep;
                     hasGoal = true;
                 }
             }
             else if (dodgeTriggered && !hasGoal)
             {
-                goalX = selfX + dodgeX * 36f;
-                goalZ = selfZ + dodgeZ * 36f;
+                goalX = selfX + dodgeX * dodgeStepDist;
+                goalZ = selfZ + dodgeZ * dodgeStepDist;
                 hasGoal = true;
             }
 
@@ -575,9 +596,14 @@ namespace RustToDust.ArenaBots.Brains
             return (null, null);
         }
 
-        private static bool IsDropModuleUseful(in BotObservation obs, ModuleSpec candidate)
+        private bool IsDropModuleUseful(in BotObservation obs, ModuleSpec candidate)
         {
             var hps = obs.Self.Chassis.Hardpoints;
+            float candScore = !_tuning.IsNeutral && BotLoadoutHelpers.MatchesWeaponAffinity(candidate, _loadoutPref.WeaponAffinity)
+                ? BotLoadoutHelpers.ScoreModule(candidate, _loadoutPref)
+                : 0f;
+            bool candidateHasAffinity = candScore > 0f;
+
             for (int h = 0; h < hps.Length; h++)
             {
                 var hp = hps[h];
@@ -587,6 +613,12 @@ namespace RustToDust.ArenaBots.Brains
                 }
                 var mounted = FindMountedSpec(obs.Mounted, hp.Id);
                 if (mounted is null || MatchRules.IsBetterModule(candidate, mounted))
+                {
+                    return true;
+                }
+                if (candidateHasAffinity &&
+                    !BotLoadoutHelpers.MatchesWeaponAffinity(mounted, _loadoutPref.WeaponAffinity) &&
+                    candScore - BotLoadoutHelpers.ScoreModule(mounted, _loadoutPref) > 8f)
                 {
                     return true;
                 }
@@ -619,7 +651,7 @@ namespace RustToDust.ArenaBots.Brains
             return count;
         }
 
-        private static BotVisibleContender? SelectBestContender(
+        private BotVisibleContender? SelectBestContender(
             in BotObservation obs,
             float maxWeaponRange,
             out float selectedDist)
@@ -628,6 +660,9 @@ namespace RustToDust.ArenaBots.Brains
             float bestScore = float.PositiveInfinity;
             selectedDist = float.PositiveInfinity;
             float maxConsiderDist = MathF.Max(320f, maxWeaponRange * 1.25f);
+            float focusScale = _tuning.IsNeutral
+                ? 1.0f
+                : (_tuning.FocusSkill > 0f ? Math.Clamp(_tuning.FocusSkill, 0.40f, 1.80f) : 1.0f);
 
             for (int i = 0; i < obs.VisibleContenders.Length; i++)
             {
@@ -647,13 +682,19 @@ namespace RustToDust.ArenaBots.Brains
                     {
                         if (obs.Allies[a].TargetContenderId == foe.SlotId)
                         {
-                            focusBonus = 0.72f;
+                            focusBonus = _tuning.IsNeutral
+                                ? 0.72f
+                                : Math.Clamp(0.72f / MathF.Sqrt(focusScale), 0.50f, 0.95f);
                             break;
                         }
                     }
                 }
 
-                float score = dist * healthFactor * rangePenalty * focusBonus;
+                float lockPersistMult = !_tuning.IsNeutral && foe.SlotId == _lastTargetSlotId
+                    ? Math.Clamp(1.0f - (focusScale - 0.35f) * 0.24f, 0.58f, 0.99f)
+                    : 1.0f;
+
+                float score = dist * healthFactor * rangePenalty * focusBonus * lockPersistMult;
                 if (score < bestScore)
                 {
                     bestScore = score;
@@ -662,6 +703,7 @@ namespace RustToDust.ArenaBots.Brains
                 }
             }
 
+            _lastTargetSlotId = best.HasValue ? best.Value.SlotId : -1;
             return best;
         }
 
@@ -709,11 +751,12 @@ namespace RustToDust.ArenaBots.Brains
             return Math.Clamp(maxWeaponRange * 0.58f, 68f, 112f);
         }
 
-        private static bool TryComputeOrdnanceDodge(in BotObservation obs, out float dodgeX, out float dodgeZ)
+        private bool TryComputeOrdnanceDodge(in BotObservation obs, float dodgeSkill, out float dodgeX, out float dodgeZ)
         {
             dodgeX = 0f;
             dodgeZ = 0f;
-            float bestThreatDistSq = 55f * 55f;
+            float threatDist = _tuning.IsNeutral ? 55f : 55f * Math.Clamp(dodgeSkill, 0.55f, 1.55f);
+            float bestThreatDistSq = threatDist * threatDist;
             bool found = false;
 
             for (int i = 0; i < obs.VisibleOrdnance.Length; i++)

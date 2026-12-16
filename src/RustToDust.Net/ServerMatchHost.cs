@@ -1593,6 +1593,7 @@ namespace RustToDust.Net
 
             Guid token = join.ReconnectToken != Guid.Empty ? join.ReconnectToken : Guid.NewGuid();
             _reconnectTokens[token] = (slotId, callsign);
+            Span<string?> prevNames = SnapshotContenderNames();
             _session.SetHumanSlot(slotId, true, callsign);
             var joinedContender = _session.State.Contenders[slotId];
             joinedContender.Cosmetics = approvedCosmetics;
@@ -1635,6 +1636,7 @@ namespace RustToDust.Net
                 Name = callsign,
                 Reason = (byte)reason
             });
+            EmitRenamedAiSlotControlEvents(slotId, prevNames);
         }
 
         private void HandleLatestFrame(PeerSessionEntry session, byte[] payload, long nowUtcMs)
@@ -1729,6 +1731,7 @@ namespace RustToDust.Net
             int slot = peer.AssignedContenderId;
             if (slot >= 0 && slot < _session.State.Contenders.Count)
             {
+                Span<string?> prevNames = SnapshotContenderNames();
                 _session.SetHumanSlot(slot, false);
                 var c = _session.State.Contenders[slot];
                 c.Cosmetics = CosmeticLoadout.Default;
@@ -1740,6 +1743,7 @@ namespace RustToDust.Net
                     Name = c.Name,
                     Reason = (byte)reason
                 });
+                EmitRenamedAiSlotControlEvents(slot, prevNames);
             }
             if (_session.State.Phase == MatchPhase.Lobby && _session.State.Lobby is { } lobby)
             {
@@ -1747,6 +1751,38 @@ namespace RustToDust.Net
                 BroadcastLobbySnapshot();
             }
             LogMessage?.Invoke($"[tick {_simTick}] Peer #{peer.PeerId} '{peer.Callsign}' disconnected from slot {slot} ({reason}), humans={ConnectedHumanCount}/{_maxHumans}");
+        }
+
+        private string?[] SnapshotContenderNames()
+        {
+            var contenders = _session.State.Contenders;
+            var names = new string?[contenders.Count];
+            for (int i = 0; i < contenders.Count; i++)
+            {
+                names[i] = contenders[i].Name;
+            }
+            return names;
+        }
+
+        private void EmitRenamedAiSlotControlEvents(int primarySlotId, ReadOnlySpan<string?> prevNames)
+        {
+            var contenders = _session.State.Contenders;
+            int count = Math.Min(contenders.Count, prevNames.Length);
+            for (int k = 0; k < count; k++)
+            {
+                if (k == primarySlotId) continue;
+                var c = contenders[k];
+                if (!c.IsHuman && !string.Equals(prevNames[k], c.Name, StringComparison.Ordinal))
+                {
+                    _stepEvents.Add(new EntitySlotControlEvent
+                    {
+                        ContenderId = k,
+                        IsHuman = false,
+                        Name = c.Name,
+                        Reason = (byte)SlotControlReason.HandedToAi
+                    });
+                }
+            }
         }
 
         private void InitPeerTrackers(ConnectedPeer peer)

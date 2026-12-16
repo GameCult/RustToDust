@@ -4616,9 +4616,11 @@ public partial class Hud : CanvasLayer
             ReadOnlySpan<char> badge = _cachedTargetBadges[contenderId];
             float bw = _hbCanvas.MeasureTextWidth(badge, 10f, wght: 650f);
             float bx = Math.Clamp(centerX - bw * 0.5f, 6f, MathF.Max(6f, viewSize.X - bw - 6f));
-            float by = chosenTextY - 13f;
+            float by = chosenTextY > y1 ? chosenTextY + 13f : chosenTextY - 13f;
             var badgeRect = new Rect2(bx - 1f, by - 10f, bw + 2f, 12f);
-            if (!IntersectsStaticHudPanel(badgeRect) && badgeRect.Position.Y >= 2f)
+            if (!IntersectsStaticHudPanel(badgeRect) &&
+                badgeRect.Position.Y >= 2f &&
+                badgeRect.End.Y <= viewSize.Y - 2f)
             {
                 _hbCanvas.DrawText(badge, bx + 1f, by + 1f, 10f, ShadowCol, wght: 650f);
                 _hbCanvas.DrawText(badge, bx, by, 10f, GoldCol, wght: 650f);

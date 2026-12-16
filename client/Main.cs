@@ -4147,7 +4147,12 @@ public partial class Main : Node3D
                 }
                 else if (_screenMode == ClientScreenMode.InMatch)
                 {
-                    if (_hud.NetworkPanelOpen)
+                    if (_hud.ScoreboardOpen)
+                    {
+                        _hud.SetScoreboardOpen(false);
+                        SyncMouseMode();
+                    }
+                    else if (_hud.NetworkPanelOpen)
                     {
                         _hud.SetNetworkPanelOpen(false);
                         SyncMouseMode();
