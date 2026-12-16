@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatorHash": "852efa82494516b8",
+  "generatorHash": "2b3902fcb5582e44",
   "ramps": [
     {
       "x": -65.313,
@@ -39,13 +39,22 @@
       "reason": "road-grade steep_road_004 at (741.6,-1144.5)"
     },
     {
-      "x": 459.829,
-      "z": 1284.836,
-      "yawRad": 2.98858,
+      "x": 630.836,
+      "z": 529.863,
+      "yawRad": -2.32354,
+      "halfLen": 12,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_005 at (628.1,526.9)"
+    },
+    {
+      "x": 460.012,
+      "z": 1284.881,
+      "yawRad": 2.99066,
       "halfLen": 24,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_005 at (459.8,1284.8)"
+      "reason": "road-grade steep_road_006 at (460.0,1284.9)"
     },
     {
       "x": -988.202,
@@ -54,16 +63,7 @@
       "halfLen": 11,
       "halfWidth": 4,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_006 at (-979.4,-95.4)"
-    },
-    {
-      "x": 628.088,
-      "z": 526.006,
-      "yawRad": 2.48689,
-      "halfLen": 12,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_007 at (631.3,523.6)"
+      "reason": "road-grade steep_road_007 at (-979.4,-95.4)"
     },
     {
       "x": 1185.156,
@@ -93,22 +93,22 @@
       "reason": "road-grade steep_road_011 at (563.8,1270.7)"
     },
     {
+      "x": -987.852,
+      "z": 1149.236,
+      "yawRad": -1.70638,
+      "halfLen": 10,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_012 at (-988.7,1143.3)"
+    },
+    {
       "x": 1132.931,
       "z": -1295.254,
       "yawRad": 2.54545,
       "halfLen": 12,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_012 at (1136.2,-1297.5)"
-    },
-    {
-      "x": 251.839,
-      "z": 343.268,
-      "yawRad": -1.7134,
-      "halfLen": 14,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_014 at (253.3,353.2)"
+      "reason": "road-grade steep_road_013 at (1136.2,-1297.5)"
     },
     {
       "x": 1428.895,
@@ -117,7 +117,7 @@
       "halfLen": 9,
       "halfWidth": 5,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_015 at (1434.9,-1527.1)"
+      "reason": "road-grade steep_road_014 at (1434.9,-1527.1)"
     },
     {
       "x": 1069.847,
@@ -135,16 +135,16 @@
       "halfLen": 16,
       "halfWidth": 7,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_017 at (1388.8,-1504.6)"
+      "reason": "road-grade steep_road_018 at (1388.8,-1504.6)"
     },
     {
-      "x": -965.376,
-      "z": -167.253,
+      "x": -958.882,
+      "z": -169.923,
       "yawRad": 2.75507,
-      "halfLen": 14,
+      "halfLen": 7,
       "halfWidth": 3,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_018 at (-959.8,-169.5)"
+      "reason": "road-grade steep_road_019 at (-959.8,-169.5)"
     },
     {
       "x": 64.259,
@@ -153,7 +153,16 @@
       "halfLen": 15,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_019 at (63.4,-1325.4)"
+      "reason": "road-grade steep_road_021 at (63.4,-1325.4)"
+    },
+    {
+      "x": -905.567,
+      "z": -288.65,
+      "yawRad": 0,
+      "halfLen": 9,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_022 at (-906.6,-288.6)"
     },
     {
       "x": 104.478,
@@ -162,25 +171,16 @@
       "halfLen": 20,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_021 at (102.6,-1430.2)"
+      "reason": "road-grade steep_road_023 at (102.6,-1430.2)"
     },
     {
-      "x": -905.553,
-      "z": -288.763,
-      "yawRad": 0,
-      "halfLen": 9,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_022 at (-906.6,-288.8)"
-    },
-    {
-      "x": 678.552,
-      "z": -913.621,
+      "x": 674.561,
+      "z": -913.356,
       "yawRad": 3.07548,
-      "halfLen": 9,
-      "halfWidth": 8,
+      "halfLen": 5,
+      "halfWidth": 5,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_023 at (677.6,-913.6)"
+      "reason": "road-grade steep_road_025 at (677.6,-913.6)"
     },
     {
       "x": 56.449,
@@ -189,13 +189,13 @@
       "halfLen": 16,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_024 at (55.8,-1277.1)"
+      "reason": "road-grade steep_road_026 at (55.8,-1277.1)"
     },
     {
-      "x": 238.052,
-      "z": -1493.701,
-      "yawRad": 0.75103,
-      "halfLen": 9,
+      "x": 230.348,
+      "z": -1499.998,
+      "yawRad": 0.53103,
+      "halfLen": 7,
       "halfWidth": 3.5,
       "kind": "road-grade",
       "reason": "road-grade steep_road_029 at (232.9,-1498.5)"
@@ -210,13 +210,22 @@
       "reason": "road-grade steep_road_030 at (120.3,-1483.0)"
     },
     {
-      "x": -136.023,
-      "z": -1069.591,
-      "yawRad": 1.40865,
-      "halfLen": 11,
-      "halfWidth": 6,
+      "x": -1106.03,
+      "z": 1125.556,
+      "yawRad": -1.89834,
+      "halfLen": 16,
+      "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_032 at (-134.6,-1060.7)"
+      "reason": "road-grade steep_road_031 at (-1103.5,1133.1)"
+    },
+    {
+      "x": -136.184,
+      "z": -1070.578,
+      "yawRad": 1.40865,
+      "halfLen": 14,
+      "halfWidth": 4,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_034 at (-134.6,-1060.7)"
     },
     {
       "x": 1001.295,
@@ -225,7 +234,7 @@
       "halfLen": 24,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_035 at (1001.3,-1131.2)"
+      "reason": "road-grade steep_road_036 at (1001.3,-1131.2)"
     },
     {
       "x": 1105.591,
@@ -234,52 +243,34 @@
       "halfLen": 16,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_037 at (1101.9,-1281.4)"
+      "reason": "road-grade steep_road_038 at (1101.9,-1281.4)"
     },
     {
-      "x": -147.439,
-      "z": -560.945,
-      "yawRad": 2.3893,
-      "halfLen": 17,
-      "halfWidth": 5,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_039 at (-142.3,-565.7)"
-    },
-    {
-      "x": -956.838,
-      "z": -287.689,
+      "x": -955.845,
+      "z": -287.565,
       "yawRad": 0.12436,
-      "halfLen": 6,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_040 at (-954.9,-287.4)"
-    },
-    {
-      "x": 1261.406,
-      "z": -285.136,
-      "yawRad": 2.23294,
-      "halfLen": 4,
-      "halfWidth": 3,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_042 at (1260.2,-283.6)"
-    },
-    {
-      "x": -1165.812,
-      "z": -113.146,
-      "yawRad": 3.01003,
       "halfLen": 5,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_043 at (-1166.8,-113.0)"
+      "reason": "road-grade steep_road_041 at (-954.9,-287.4)"
     },
     {
-      "x": -1111.196,
-      "z": 1135.862,
-      "yawRad": 2.81405,
-      "halfLen": 16,
+      "x": -278.003,
+      "z": 761.963,
+      "yawRad": 1.48409,
+      "halfLen": 22,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_044 at (-1103.6,1133.3)"
+      "reason": "road-grade steep_road_042 at (-278.2,760.0)"
+    },
+    {
+      "x": -1166.803,
+      "z": -113.015,
+      "yawRad": 3.01002,
+      "halfLen": 6,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_043 at (-1166.8,-113.0)"
     },
     {
       "x": 90.712,
@@ -291,13 +282,22 @@
       "reason": "road-grade steep_road_045 at (90.7,-1389.9)"
     },
     {
-      "x": -41.075,
-      "z": -49.71,
+      "x": 1262.102,
+      "z": -285.866,
+      "yawRad": 2.23294,
+      "halfLen": 5,
+      "halfWidth": 3,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_046 at (1260.3,-283.5)"
+    },
+    {
+      "x": -39.423,
+      "z": -52.215,
       "yawRad": 2.15365,
-      "halfLen": 7,
+      "halfLen": 6,
       "halfWidth": 6,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_046 at (-41.6,-48.9)"
+      "reason": "road-grade steep_road_047 at (-41.6,-48.9)"
     },
     {
       "x": -1171.909,
@@ -306,7 +306,7 @@
       "halfLen": 20,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_048 at (-1168.2,-456.2)"
+      "reason": "road-grade steep_road_049 at (-1168.2,-456.2)"
     },
     {
       "x": 1351.508,
@@ -315,7 +315,7 @@
       "halfLen": 15,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_049 at (1348.1,-1470.6)"
+      "reason": "road-grade steep_road_051 at (1348.1,-1470.6)"
     },
     {
       "x": 116.205,
@@ -324,25 +324,16 @@
       "halfLen": 4,
       "halfWidth": 4,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_050 at (116.6,-1465.5)"
+      "reason": "road-grade steep_road_052 at (116.6,-1465.5)"
     },
     {
-      "x": 549.546,
-      "z": 383.876,
-      "yawRad": 0.69971,
-      "halfLen": 15,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_051 at (556.4,389.7)"
-    },
-    {
-      "x": 192.826,
-      "z": 1354.562,
+      "x": 192.702,
+      "z": 1354.72,
       "yawRad": 2.4111,
       "halfLen": 6,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_054 at (189.8,1357.2)"
+      "reason": "road-grade steep_road_054 at (189.7,1357.4)"
     },
     {
       "x": -1203.33,
@@ -351,7 +342,16 @@
       "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_055 at (-1205.3,-185.2)"
+      "reason": "road-grade steep_road_056 at (-1205.3,-185.2)"
+    },
+    {
+      "x": -1400.86,
+      "z": 215.563,
+      "yawRad": 1.93169,
+      "halfLen": 8,
+      "halfWidth": 6,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_057 at (-1400.2,213.7)"
     },
     {
       "x": -594.187,
@@ -360,25 +360,25 @@
       "halfLen": 5,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_057 at (-591.7,-1104.1)"
+      "reason": "road-grade steep_road_059 at (-591.7,-1104.1)"
     },
     {
-      "x": -446.645,
-      "z": -51.448,
+      "x": -261.428,
+      "z": 652.94,
+      "yawRad": 1.97351,
+      "halfLen": 7,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_060 at (-261.8,653.9)"
+    },
+    {
+      "x": -448.688,
+      "z": -58.144,
       "yawRad": 1.27456,
-      "halfLen": 16,
+      "halfLen": 9,
       "halfWidth": 3.5,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_058 at (-449.0,-59.1)"
-    },
-    {
-      "x": -1400.766,
-      "z": 215.371,
-      "yawRad": 1.93169,
-      "halfLen": 8,
-      "halfWidth": 6,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_059 at (-1400.1,213.5)"
+      "reason": "road-grade steep_road_061 at (-449.0,-59.1)"
     },
     {
       "x": 802.893,
@@ -387,7 +387,16 @@
       "halfLen": 16,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_060 at (799.5,-882.2)"
+      "reason": "road-grade steep_road_062 at (799.5,-882.2)"
+    },
+    {
+      "x": 1019.984,
+      "z": 1224.012,
+      "yawRad": 2.4654,
+      "halfLen": 6,
+      "halfWidth": 5,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_064 at (1021.5,1222.8)"
     },
     {
       "x": -1078.996,
@@ -396,25 +405,7 @@
       "halfLen": 18,
       "halfWidth": 6,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_062 at (-1080.5,-50.8)"
-    },
-    {
-      "x": -927.202,
-      "z": -548.136,
-      "yawRad": 0.41052,
-      "halfLen": 11,
-      "halfWidth": 5,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_063 at (-935.5,-551.7)"
-    },
-    {
-      "x": 1018.244,
-      "z": 1225.367,
-      "yawRad": 2.46541,
-      "halfLen": 8,
-      "halfWidth": 5,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_064 at (1021.4,1222.9)"
+      "reason": "road-grade steep_road_065 at (-1080.5,-50.8)"
     },
     {
       "x": 1311.814,
@@ -423,25 +414,25 @@
       "halfLen": 20,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_066 at (1308.5,-1426.3)"
+      "reason": "road-grade steep_road_069 at (1308.5,-1426.3)"
     },
     {
       "x": 1108.233,
       "z": 1390.194,
       "yawRad": 2.66439,
       "halfLen": 6,
-      "halfWidth": 8,
+      "halfWidth": 6,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_067 at (1111.8,1388.4)"
+      "reason": "road-grade steep_road_070 at (1111.8,1388.4)"
     },
     {
-      "x": -264.595,
-      "z": 417.976,
+      "x": -264.548,
+      "z": 417.929,
       "yawRad": 2.15707,
       "halfLen": 6,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_068 at (-264.6,418.0)"
+      "reason": "road-grade steep_road_071 at (-264.5,417.9)"
     },
     {
       "x": 127.786,
@@ -450,25 +441,43 @@
       "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_070 at (127.8,-1406.9)"
+      "reason": "road-grade steep_road_073 at (127.8,-1406.9)"
     },
     {
-      "x": -90.848,
-      "z": -1138.859,
-      "yawRad": 2.42197,
-      "halfLen": 5,
-      "halfWidth": 7,
+      "x": -1359.123,
+      "z": 178.533,
+      "yawRad": 2.60778,
+      "halfLen": 9,
+      "halfWidth": 5,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_071 at (-91.6,-1138.2)"
+      "reason": "road-grade steep_road_074 at (-1358.3,178.0)"
     },
     {
-      "x": -40.95,
-      "z": -630.984,
-      "yawRad": 0.79735,
+      "x": -84.079,
+      "z": -1144.791,
+      "yawRad": 2.42197,
+      "halfLen": 14,
+      "halfWidth": 6,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_075 at (-91.6,-1138.2)"
+    },
+    {
+      "x": -272.513,
+      "z": 788.75,
+      "yawRad": 2.88904,
       "halfLen": 4,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_077 at (-274.5,789.2)"
+    },
+    {
+      "x": -42.347,
+      "z": -632.415,
+      "yawRad": 0.79735,
+      "halfLen": 6,
       "halfWidth": 3,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_074 at (-39.6,-629.6)"
+      "reason": "road-grade steep_road_078 at (-39.6,-629.6)"
     },
     {
       "x": -1404.268,
@@ -477,7 +486,16 @@
       "halfLen": 4,
       "halfWidth": 4,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_076 at (-1404.1,-1285.1)"
+      "reason": "road-grade steep_road_081 at (-1404.1,-1285.1)"
+    },
+    {
+      "x": 1389.324,
+      "z": 995.559,
+      "yawRad": 3.0735,
+      "halfLen": 4,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_083 at (1389.3,995.6)"
     },
     {
       "x": -1285.631,
@@ -486,7 +504,7 @@
       "halfLen": 7,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_078 at (-1290.4,-416.4)"
+      "reason": "road-grade steep_road_086 at (-1290.4,-416.4)"
     },
     {
       "x": -1470.491,
@@ -495,7 +513,16 @@
       "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_079 at (-1472.0,-45.0)"
+      "reason": "road-grade steep_road_087 at (-1472.0,-45.0)"
+    },
+    {
+      "x": -1185.673,
+      "z": 1205.324,
+      "yawRad": 2.47169,
+      "halfLen": 15,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_088 at (-1178.6,1199.7)"
     },
     {
       "x": 483.764,
@@ -504,7 +531,16 @@
       "halfLen": 5,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_080 at (482.4,313.6)"
+      "reason": "road-grade steep_road_089 at (482.4,313.6)"
+    },
+    {
+      "x": 892.825,
+      "z": 398.077,
+      "yawRad": 2.07181,
+      "halfLen": 13,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_091 at (896.2,391.9)"
     },
     {
       "x": 1129.833,
@@ -513,16 +549,25 @@
       "halfLen": 12,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_082 at (1137.8,1467.4)"
+      "reason": "road-grade steep_road_093 at (1137.8,1467.4)"
     },
     {
-      "x": 586.458,
-      "z": -72.416,
-      "yawRad": 0.51392,
-      "halfLen": 14,
+      "x": -279.52,
+      "z": 724.243,
+      "yawRad": 1.20701,
+      "halfLen": 12,
+      "halfWidth": 3,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_096 at (-282.4,716.8)"
+    },
+    {
+      "x": 904.131,
+      "z": 370.893,
+      "yawRad": 1.86742,
+      "halfLen": 15,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_085 at (595.2,-67.5)"
+      "reason": "road-grade steep_road_098 at (901.5,379.5)"
     },
     {
       "x": 62.556,
@@ -531,16 +576,7 @@
       "halfLen": 7,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_090 at (63.9,-1299.7)"
-    },
-    {
-      "x": -1359.018,
-      "z": 178.49,
-      "yawRad": 2.60898,
-      "halfLen": 9,
-      "halfWidth": 5,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_091 at (-1356.4,177.0)"
+      "reason": "road-grade steep_road_099 at (63.9,-1299.7)"
     },
     {
       "x": -1524.5,
@@ -549,16 +585,7 @@
       "halfLen": 4,
       "halfWidth": 5,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_092 at (-1526.5,-962.5)"
-    },
-    {
-      "x": -281.717,
-      "z": 718.441,
-      "yawRad": 1.20701,
-      "halfLen": 6,
-      "halfWidth": 3,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_094 at (-282.4,716.6)"
+      "reason": "road-grade steep_road_100 at (-1526.5,-962.5)"
     },
     {
       "x": -324.721,
@@ -567,16 +594,7 @@
       "halfLen": 11,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_097 at (-318.0,-902.5)"
-    },
-    {
-      "x": 1391.111,
-      "z": 995.133,
-      "yawRad": 3.07349,
-      "halfLen": 4,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_098 at (1389.1,995.3)"
+      "reason": "road-grade steep_road_107 at (-318.0,-902.5)"
     },
     {
       "x": -1462.212,
@@ -585,16 +603,7 @@
       "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_100 at (-1463.7,-52.0)"
-    },
-    {
-      "x": -682.724,
-      "z": 282.874,
-      "yawRad": 1.77633,
-      "halfLen": 10,
-      "halfWidth": 4,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_102 at (-681.5,277.0)"
+      "reason": "road-grade steep_road_109 at (-1463.7,-52.0)"
     },
     {
       "x": 1034.168,
@@ -603,7 +612,7 @@
       "halfLen": 11,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_104 at (1038.6,-1243.4)"
+      "reason": "road-grade steep_road_114 at (1038.6,-1243.4)"
     },
     {
       "x": 412.011,
@@ -612,7 +621,7 @@
       "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_105 at (414.0,742.0)"
+      "reason": "road-grade steep_road_115 at (414.0,742.0)"
     },
     {
       "x": -493.086,
@@ -621,7 +630,16 @@
       "halfLen": 11,
       "halfWidth": 4,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_107 at (-488.4,-543.6)"
+      "reason": "road-grade steep_road_119 at (-488.4,-543.6)"
+    },
+    {
+      "x": 965.123,
+      "z": 925.256,
+      "yawRad": 0.84944,
+      "halfLen": 17,
+      "halfWidth": 3.5,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_120 at (960.5,920.0)"
     },
     {
       "x": -1157.917,
@@ -630,16 +648,16 @@
       "halfLen": 16,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_109 at (-1157.9,9.6)"
+      "reason": "road-grade steep_road_122 at (-1157.9,9.6)"
     },
     {
-      "x": 699.602,
-      "z": -816.719,
-      "yawRad": 2.70524,
-      "halfLen": 6,
+      "x": 703.227,
+      "z": -818.409,
+      "yawRad": 2.92524,
+      "halfLen": 10,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_111 at (703.2,-818.4)"
+      "reason": "road-grade steep_road_124 at (703.2,-818.4)"
     },
     {
       "x": 473.841,
@@ -648,7 +666,7 @@
       "halfLen": 7,
       "halfWidth": 3,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_113 at (477.3,1167.0)"
+      "reason": "road-grade steep_road_125 at (477.3,1167.0)"
     },
     {
       "x": -648.954,
@@ -657,7 +675,7 @@
       "halfLen": 4,
       "halfWidth": 3,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_114 at (-649.0,-249.0)"
+      "reason": "road-grade steep_road_126 at (-649.0,-249.0)"
     },
     {
       "x": 685.919,
@@ -666,7 +684,7 @@
       "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_116 at (684.0,-1137.4)"
+      "reason": "road-grade steep_road_128 at (684.0,-1137.4)"
     },
     {
       "x": -1244.489,
@@ -675,16 +693,25 @@
       "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_118 at (-1242.6,-433.6)"
+      "reason": "road-grade steep_road_130 at (-1242.6,-433.6)"
     },
     {
-      "x": -202.484,
-      "z": -598.087,
-      "yawRad": 0.98766,
-      "halfLen": 5,
+      "x": 117.097,
+      "z": -361.017,
+      "yawRad": 2.65391,
+      "halfLen": 10,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_131 at (118.9,-362.0)"
+    },
+    {
+      "x": -200.282,
+      "z": -594.748,
+      "yawRad": 0.98765,
+      "halfLen": 9,
       "halfWidth": 3.5,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_119 at (-204.1,-600.6)"
+      "reason": "road-grade steep_road_132 at (-204.1,-600.6)"
     },
     {
       "x": -16.345,
@@ -693,7 +720,7 @@
       "halfLen": 5,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_121 at (-13.8,-1306.9)"
+      "reason": "road-grade steep_road_134 at (-13.8,-1306.9)"
     },
     {
       "x": -1312.394,
@@ -702,7 +729,7 @@
       "halfLen": 17,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_123 at (-1318.5,-149.0)"
+      "reason": "road-grade steep_road_136 at (-1318.5,-149.0)"
     },
     {
       "x": 1428.552,
@@ -711,7 +738,16 @@
       "halfLen": 22,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_124 at (1430.0,-1390.5)"
+      "reason": "road-grade steep_road_139 at (1430.0,-1390.5)"
+    },
+    {
+      "x": -664.676,
+      "z": -53.583,
+      "yawRad": 2.74902,
+      "halfLen": 9,
+      "halfWidth": 3.5,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_142 at (-665.6,-53.2)"
     },
     {
       "x": -1215.648,
@@ -720,16 +756,16 @@
       "halfLen": 5,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_126 at (-1218.5,-179.0)"
+      "reason": "road-grade steep_road_143 at (-1218.5,-179.0)"
     },
     {
-      "x": -30.268,
-      "z": -638.08,
-      "yawRad": 3.03813,
+      "x": -24.507,
+      "z": -640.689,
+      "yawRad": -1.67426,
       "halfLen": 10,
-      "halfWidth": 3,
+      "halfWidth": 4,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_127 at (-24.3,-638.7)"
+      "reason": "road-grade steep_road_144 at (-24.3,-638.7)"
     },
     {
       "x": 1461.083,
@@ -738,16 +774,7 @@
       "halfLen": 16,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_128 at (1467.0,-1425.5)"
-    },
-    {
-      "x": 1245.424,
-      "z": -1235.933,
-      "yawRad": 1.21722,
-      "halfLen": 9,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_129 at (1243.0,-1242.5)"
+      "reason": "road-grade steep_road_145 at (1467.0,-1425.5)"
     },
     {
       "x": -1353.463,
@@ -756,16 +783,25 @@
       "halfLen": 4,
       "halfWidth": 6,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_130 at (-1355.0,84.5)"
+      "reason": "road-grade steep_road_147 at (-1355.0,84.5)"
     },
     {
-      "x": -76.389,
-      "z": -601.278,
+      "x": -79.259,
+      "z": -602.149,
       "yawRad": -2.84678,
-      "halfLen": 6,
+      "halfLen": 5,
+      "halfWidth": 3.5,
+      "kind": "road-grade",
+      "reason": "road-grade steep_road_150 at (-76.4,-601.3)"
+    },
+    {
+      "x": 212.514,
+      "z": 309.708,
+      "yawRad": 0.88378,
+      "halfLen": 7,
       "halfWidth": 3,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_134 at (-76.4,-601.3)"
+      "reason": "road-grade steep_road_151 at (210.6,307.4)"
     },
     {
       "x": 1400.056,
@@ -774,16 +810,16 @@
       "halfLen": 16,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_139 at (1400.1,-1352.9)"
+      "reason": "road-grade steep_road_155 at (1400.1,-1352.9)"
     },
     {
-      "x": 266.794,
-      "z": 1324.16,
-      "yawRad": 2.86733,
-      "halfLen": 9,
+      "x": 269.682,
+      "z": 1323.347,
+      "yawRad": 2.86732,
+      "halfLen": 14,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_142 at (260.1,1326.1)"
+      "reason": "road-grade steep_road_158 at (260.1,1326.1)"
     },
     {
       "x": -1493.5,
@@ -792,7 +828,7 @@
       "halfLen": 9,
       "halfWidth": 5,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_143 at (-1486.5,-372.5)"
+      "reason": "road-grade steep_road_159 at (-1486.5,-372.5)"
     },
     {
       "x": 1399.875,
@@ -801,16 +837,7 @@
       "halfLen": 4,
       "halfWidth": 4,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_147 at (1399.9,105.6)"
-    },
-    {
-      "x": -996.963,
-      "z": 1145.04,
-      "yawRad": 3.00614,
-      "halfLen": 16,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_149 at (-993.0,1144.5)"
+      "reason": "road-grade steep_road_162 at (1399.9,105.6)"
     },
     {
       "x": -388.488,
@@ -819,25 +846,16 @@
       "halfLen": 20,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_156 at (-391.5,-1252.0)"
+      "reason": "road-grade steep_road_168 at (-391.5,-1252.0)"
     },
     {
-      "x": 966.444,
-      "z": 926.758,
-      "yawRad": 0.84944,
-      "halfLen": 15,
-      "halfWidth": 3.5,
-      "kind": "road-grade",
-      "reason": "road-grade steep_road_157 at (960.5,920.0)"
-    },
-    {
-      "x": 1254.485,
-      "z": -1244.66,
-      "yawRad": 0.59032,
+      "x": -625.877,
+      "z": 100.521,
+      "yawRad": 1.18665,
       "halfLen": 14,
-      "halfWidth": 8,
+      "halfWidth": 5,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_158 at (1249.5,-1248.0)"
+      "reason": "road-grade steep_road_170 at (-629.6,91.2)"
     },
     {
       "x": -1328.941,
@@ -846,7 +864,7 @@
       "halfLen": 12,
       "halfWidth": 3,
       "kind": "road-grade",
-      "reason": "road-grade steep_road_160 at (-1325.0,-1292.5)"
+      "reason": "road-grade steep_road_171 at (-1325.0,-1292.5)"
     },
     {
       "x": 1371.968,
@@ -858,31 +876,31 @@
       "reason": "road-grade road-edge-1899-1900 at (1376.0,-1500.0)"
     },
     {
-      "x": 227.869,
-      "z": -1454.171,
-      "yawRad": 2.47649,
-      "halfLen": 26,
-      "halfWidth": 3.5,
+      "x": 242.903,
+      "z": -1489.248,
+      "yawRad": 0.75859,
+      "halfLen": 4,
+      "halfWidth": 5,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-2141-2142 at (240.0,-1492.0)"
+    },
+    {
+      "x": 220,
+      "z": -1448,
+      "yawRad": 1.97649,
+      "halfLen": 4,
+      "halfWidth": 4,
       "kind": "road-grade",
       "reason": "road-grade road-edge-4059-4443 at (220.0,-1448.0)"
     },
     {
-      "x": 204.08,
-      "z": -1423.458,
+      "x": 202.773,
+      "z": -1421.944,
       "yawRad": 2.28283,
-      "halfLen": 6,
+      "halfLen": 8,
       "halfWidth": 5,
       "kind": "road-grade",
       "reason": "road-grade road-edge-5209-5210 at (208.0,-1428.0)"
-    },
-    {
-      "x": 50.185,
-      "z": -1423.858,
-      "yawRad": 2.23759,
-      "halfLen": 26,
-      "halfWidth": 6,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-5573-5957 at (44.0,-1416.0)"
     },
     {
       "x": 1291.905,
@@ -903,11 +921,11 @@
       "reason": "road-grade road-edge-6351-6735 at (124.0,-1400.0)"
     },
     {
-      "x": 191.494,
-      "z": -1396.862,
-      "yawRad": 1.04032,
-      "halfLen": 7,
-      "halfWidth": 4,
+      "x": 191.079,
+      "z": -1395.609,
+      "yawRad": 2.74032,
+      "halfLen": 5,
+      "halfWidth": 5,
       "kind": "road-grade",
       "reason": "road-grade road-edge-6743-6744 at (192.0,-1396.0)"
     },
@@ -921,10 +939,10 @@
       "reason": "road-grade road-edge-7837-7838 at (-272.0,-1372.0)"
     },
     {
-      "x": 1218.973,
-      "z": -1350.676,
-      "yawRad": 2.40857,
-      "halfLen": 16,
+      "x": 1216,
+      "z": -1348,
+      "yawRad": 2.18856,
+      "halfLen": 12,
       "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-9175-9176 at (1216.0,-1348.0)"
@@ -948,15 +966,6 @@
       "reason": "road-grade road-edge-9369-9753 at (-308.0,-1336.0)"
     },
     {
-      "x": 1355.911,
-      "z": -1322.839,
-      "yawRad": 2.93021,
-      "halfLen": 16,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-10344-10345 at (1352.0,-1324.0)"
-    },
-    {
       "x": 1329.284,
       "z": -1311.654,
       "yawRad": 2.5673,
@@ -975,13 +984,22 @@
       "reason": "road-grade road-edge-11284-11285 at (-344.0,-1300.0)"
     },
     {
-      "x": 1311.308,
-      "z": -1295.056,
-      "yawRad": 2.62443,
-      "halfLen": 14,
+      "x": 1322.017,
+      "z": -1297.779,
+      "yawRad": -2.30796,
+      "halfLen": 7,
       "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-11492-11493 at (1320.0,-1300.0)"
+    },
+    {
+      "x": 1304.361,
+      "z": -1292.121,
+      "yawRad": 2.38446,
+      "halfLen": 6,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-11874-12258 at (1300.0,-1288.0)"
     },
     {
       "x": 1293.859,
@@ -1020,22 +1038,31 @@
       "reason": "road-grade road-edge-13022-13406 at (1268.0,-1264.0)"
     },
     {
-      "x": 1262.333,
-      "z": -1253.505,
-      "yawRad": -2.6191,
-      "halfLen": 11,
+      "x": 1255.129,
+      "z": -1255.903,
+      "yawRad": 2.60393,
+      "halfLen": 8,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-13405-13789 at (1260.0,-1256.0)"
+      "reason": "road-grade road-edge-13405-13406 at (1264.0,-1260.0)"
     },
     {
-      "x": 1231.844,
-      "z": -1246.214,
-      "yawRad": 2.52453,
-      "halfLen": 10,
+      "x": 1240,
+      "z": -1252,
+      "yawRad": 2.74453,
+      "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-13786-13787 at (1240.0,-1252.0)"
+    },
+    {
+      "x": 1249.494,
+      "z": -1239.122,
+      "yawRad": 0.94926,
+      "halfLen": 6,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-14171-14172 at (1248.0,-1244.0)"
     },
     {
       "x": -417.617,
@@ -1047,22 +1074,22 @@
       "reason": "road-grade road-edge-14347-14348 at (-416.0,-1236.0)"
     },
     {
-      "x": 1212.035,
-      "z": -1228,
-      "yawRad": 1.56211,
-      "halfLen": 6,
+      "x": 1219.455,
+      "z": -1238.665,
+      "yawRad": 2.4121,
+      "halfLen": 10,
       "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-14551-14935 at (1212.0,-1232.0)"
     },
     {
-      "x": 1203.181,
-      "z": -1214.07,
-      "yawRad": 1.45242,
-      "halfLen": 14,
+      "x": 1209.406,
+      "z": -1226.578,
+      "yawRad": -2.35078,
+      "halfLen": 6,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-14934-15318 at (1204.0,-1224.0)"
+      "reason": "road-grade road-edge-14934-14935 at (1208.0,-1228.0)"
     },
     {
       "x": 969.133,
@@ -1090,15 +1117,6 @@
       "halfWidth": 4,
       "kind": "road-grade",
       "reason": "road-grade road-edge-16813-16814 at (880.0,-1188.0)"
-    },
-    {
-      "x": -91.183,
-      "z": -1152.042,
-      "yawRad": 2.73464,
-      "halfLen": 14,
-      "halfWidth": 3,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-18229-18230 at (-80.0,-1156.0)"
     },
     {
       "x": 773.805,
@@ -1135,6 +1153,15 @@
       "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-29827-29828 at (544.0,-916.0)"
+    },
+    {
+      "x": 681.626,
+      "z": -922.354,
+      "yawRad": -2.3577,
+      "halfLen": 11,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-29845-29846 at (688.0,-916.0)"
     },
     {
       "x": 812,
@@ -1182,56 +1209,47 @@
       "reason": "road-grade road-edge-36746-37130 at (596.0,-768.0)"
     },
     {
-      "x": 788.868,
-      "z": -724.437,
-      "yawRad": 1.21536,
-      "halfLen": 21,
+      "x": 791.312,
+      "z": -717.51,
+      "yawRad": 2.28615,
+      "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-39458-39459 at (792.0,-716.0)"
     },
     {
-      "x": -507.917,
-      "z": -668.001,
-      "yawRad": 1.55703,
-      "halfLen": 6,
-      "halfWidth": 5,
+      "x": -504.267,
+      "z": -667.028,
+      "yawRad": 2.47088,
+      "halfLen": 16,
+      "halfWidth": 4,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-41216-41600 at (-508.0,-672.0)"
+      "reason": "road-grade road-edge-41217-41601 at (-500.0,-672.0)"
     },
     {
-      "x": 334,
-      "z": -668.1,
-      "yawRad": -3.13161,
-      "halfLen": 20,
+      "x": 338.25,
+      "z": -669.716,
+      "yawRad": -2.85161,
+      "halfLen": 10,
       "halfWidth": 4,
       "kind": "road-grade",
       "reason": "road-grade road-edge-41706-41707 at (344.0,-668.0)"
     },
     {
-      "x": 307.193,
-      "z": -661.377,
+      "x": 305.271,
+      "z": -661.928,
       "yawRad": -2.86262,
-      "halfLen": 7,
+      "halfLen": 9,
       "halfWidth": 3,
       "kind": "road-grade",
       "reason": "road-grade road-edge-42086-42087 at (312.0,-660.0)"
     },
     {
-      "x": 936.732,
-      "z": -643.318,
-      "yawRad": -2.39174,
-      "halfLen": 5,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-42932-42933 at (936.0,-644.0)"
-    },
-    {
-      "x": 979.015,
-      "z": -596.506,
+      "x": 985.108,
+      "z": -605.665,
       "yawRad": 2.15777,
-      "halfLen": 11,
-      "halfWidth": 3,
+      "halfLen": 4,
+      "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-44858-44859 at (984.0,-604.0)"
     },
@@ -1272,10 +1290,10 @@
       "reason": "road-grade road-edge-49619-50003 at (-868.0,-496.0)"
     },
     {
-      "x": -1271.881,
-      "z": -413.876,
-      "yawRad": -2.35509,
-      "halfLen": 7,
+      "x": -1273.853,
+      "z": -421.375,
+      "yawRad": 2.1373,
+      "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-53408-53792 at (-1276.0,-416.0)"
@@ -1290,11 +1308,11 @@
       "reason": "road-grade road-edge-55690-56074 at (-1452.0,-368.0)"
     },
     {
-      "x": 1416.91,
-      "z": -341.27,
-      "yawRad": -0.14157,
-      "halfLen": 21,
-      "halfWidth": 8,
+      "x": 1398.216,
+      "z": -344.069,
+      "yawRad": 0.20843,
+      "halfLen": 10,
+      "halfWidth": 5,
       "kind": "road-grade",
       "reason": "road-grade road-edge-57583-57584 at (1408.0,-340.0)"
     },
@@ -1308,49 +1326,67 @@
       "reason": "road-grade road-edge-57804-58188 at (100.0,-328.0)"
     },
     {
-      "x": 1462.138,
-      "z": -303.999,
-      "yawRad": 1.58804,
-      "halfLen": 16,
+      "x": 1466.899,
+      "z": -289.244,
+      "yawRad": 0.76009,
+      "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-59510-59894 at (1460.0,-296.0)"
+      "reason": "road-grade road-edge-59894-59895 at (1464.0,-292.0)"
     },
     {
       "x": 1264.624,
       "z": -276.782,
       "yawRad": 2.24423,
       "halfLen": 7,
-      "halfWidth": 8,
+      "halfWidth": 5,
       "kind": "road-grade",
       "reason": "road-grade road-edge-60637-60638 at (1264.0,-276.0)"
     },
     {
-      "x": -777.472,
-      "z": -219.1,
-      "yawRad": 2.2549,
-      "halfLen": 8,
-      "halfWidth": 3,
+      "x": -775.529,
+      "z": -213.762,
+      "yawRad": -2.67749,
+      "halfLen": 5,
+      "halfWidth": 3.5,
       "kind": "road-grade",
       "reason": "road-grade road-edge-63070-63454 at (-780.0,-216.0)"
     },
     {
-      "x": -1442.99,
-      "z": -63.343,
-      "yawRad": 2.41495,
-      "halfLen": 4,
-      "halfWidth": 4,
+      "x": -1447.829,
+      "z": -69.778,
+      "yawRad": 2.47003,
+      "halfLen": 14,
+      "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-70283-70284 at (-1440.0,-68.0)"
+      "reason": "road-grade road-edge-69899-69900 at (-1440.0,-76.0)"
     },
     {
-      "x": -77.695,
-      "z": -65.061,
-      "yawRad": 0.55913,
-      "halfLen": 4,
-      "halfWidth": 5,
+      "x": -81.028,
+      "z": -67.584,
+      "yawRad": 0.45735,
+      "halfLen": 10,
+      "halfWidth": 4,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-70454-70838 at (-76.0,-64.0)"
+      "reason": "road-grade road-edge-70068-70452 at (-92.0,-72.0)"
+    },
+    {
+      "x": 618.716,
+      "z": -74.725,
+      "yawRad": 0.43885,
+      "halfLen": 7,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-70156-70157 at (616.0,-76.0)"
+    },
+    {
+      "x": -440.262,
+      "z": -42.257,
+      "yawRad": 1.27684,
+      "halfLen": 6,
+      "halfWidth": 6,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-71176-71560 at (-444.0,-48.0)"
     },
     {
       "x": -1481.797,
@@ -1365,17 +1401,17 @@
       "x": -1505.001,
       "z": -31.642,
       "yawRad": 2.69072,
-      "halfLen": 14,
+      "halfLen": 20,
       "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-71812-71813 at (-1496.0,-36.0)"
     },
     {
-      "x": -1136.392,
-      "z": -10.49,
-      "yawRad": 2.43538,
-      "halfLen": 10,
-      "halfWidth": 7,
+      "x": -1141.348,
+      "z": -5.402,
+      "yawRad": 2.65538,
+      "halfLen": 5,
+      "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-73392-73393 at (-1144.0,-4.0)"
     },
@@ -1398,10 +1434,19 @@
       "reason": "road-grade road-edge-80740-80741 at (-728.0,148.0)"
     },
     {
-      "x": 443.928,
-      "z": 278.094,
-      "yawRad": 0.65533,
-      "halfLen": 20,
+      "x": -683.101,
+      "z": 272.439,
+      "yawRad": 0.4543,
+      "halfLen": 7,
+      "halfWidth": 4,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-86506-86890 at (-684.0,272.0)"
+    },
+    {
+      "x": 437.586,
+      "z": 273.219,
+      "yawRad": 0.65534,
+      "halfLen": 4,
       "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-86646-87030 at (436.0,272.0)"
@@ -1416,31 +1461,31 @@
       "reason": "road-grade road-edge-87278-87662 at (-652.0,288.0)"
     },
     {
-      "x": 188.987,
-      "z": 345.951,
-      "yawRad": 1.4719,
-      "halfLen": 20,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-89687-90071 at (188.0,336.0)"
-    },
-    {
-      "x": 269.842,
-      "z": 346.632,
+      "x": 268.868,
+      "z": 346.86,
       "yawRad": 2.91151,
-      "halfLen": 6,
+      "halfLen": 7,
       "halfWidth": 8,
       "kind": "road-grade",
       "reason": "road-grade road-edge-90464-90465 at (264.0,348.0)"
     },
     {
-      "x": 492.663,
-      "z": 367.582,
-      "yawRad": -0.36631,
-      "halfLen": 14,
-      "halfWidth": 5,
+      "x": 260.729,
+      "z": 355.933,
+      "yawRad": -1.75406,
+      "halfLen": 4,
+      "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-91262-91263 at (504.0,364.0)"
+      "reason": "road-grade road-edge-90464-90848 at (260.0,352.0)"
+    },
+    {
+      "x": 914.242,
+      "z": 352.688,
+      "yawRad": 2.16591,
+      "halfLen": 4,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-90929-90930 at (912.0,356.0)"
     },
     {
       "x": 257.33,
@@ -1452,22 +1497,49 @@
       "reason": "road-grade road-edge-97376-97760 at (260.0,496.0)"
     },
     {
-      "x": -1077.393,
-      "z": 1164.57,
-      "yawRad": 0.35008,
-      "halfLen": 26,
-      "halfWidth": 8,
+      "x": 640.575,
+      "z": 525.298,
+      "yawRad": -2.28312,
+      "halfLen": 9,
+      "halfWidth": 4,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-129466-129850 at (-1068.0,1168.0)"
+      "reason": "road-grade road-edge-98575-98959 at (636.0,520.0)"
     },
     {
-      "x": -1048.457,
-      "z": 1193.963,
-      "yawRad": 2.10147,
-      "halfLen": 17,
+      "x": 622.68,
+      "z": 536.733,
+      "yawRad": -2.31915,
+      "halfLen": 9,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-131004-131388 at (-1052.0,1200.0)"
+      "reason": "road-grade road-edge-99341-99725 at (620.0,536.0)"
+    },
+    {
+      "x": -836.38,
+      "z": 836.24,
+      "yawRad": 1.15685,
+      "halfLen": 11,
+      "halfWidth": 5,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-113366-113367 at (-840.0,828.0)"
+    },
+    {
+      "x": -962.966,
+      "z": 1136.693,
+      "yawRad": 3.04238,
+      "halfLen": 13,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-127944-128328 at (-956.0,1136.0)"
+    },
+    {
+      "x": 692.423,
+      "z": 1182.526,
+      "yawRad": 2.43063,
+      "halfLen": 20,
+      "halfWidth": 7,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-130071-130455 at (700.0,1176.0)"
     },
     {
       "x": 1035.412,
@@ -1479,13 +1551,13 @@
       "reason": "road-grade road-edge-132033-132034 at (1040.0,1212.0)"
     },
     {
-      "x": 1007.29,
-      "z": 1236.704,
-      "yawRad": 2.36013,
-      "halfLen": 5,
+      "x": 1008.429,
+      "z": 1235.499,
+      "yawRad": 2.36637,
+      "halfLen": 7,
       "halfWidth": 8,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-133181-133182 at (1008.0,1236.0)"
+      "reason": "road-grade road-edge-132798-133182 at (1012.0,1232.0)"
     },
     {
       "x": 606.304,
@@ -1497,6 +1569,15 @@
       "reason": "road-grade road-edge-133899-133900 at (608.0,1252.0)"
     },
     {
+      "x": -1484,
+      "z": 1408,
+      "yawRad": 0.7419,
+      "halfLen": 4,
+      "halfWidth": 8,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-140934-141318 at (-1484.0,1408.0)"
+    },
+    {
       "x": 1315.301,
       "z": -1467.79,
       "yawRad": 2.25765,
@@ -1506,40 +1587,13 @@
       "reason": "road-bypass bldg #3159 (1335.4,-1453.2)"
     },
     {
-      "x": 488,
-      "z": -312,
-      "yawRad": -0.62025,
-      "halfLen": 34.409,
-      "halfWidth": 4,
+      "x": 492,
+      "z": -308,
+      "yawRad": -0.7854,
+      "halfLen": 33.941,
+      "halfWidth": 5,
       "kind": "c",
-      "reason": "pocket-1692 (1529 cells) -\u003E giant"
-    },
-    {
-      "x": -1468,
-      "z": -156,
-      "yawRad": 0,
-      "halfLen": 8,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2047 (1454 cells) -\u003E giant"
-    },
-    {
-      "x": -1100,
-      "z": -216,
-      "yawRad": 0.46365,
-      "halfLen": 8.944,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2047 (1454 cells) -\u003E giant"
-    },
-    {
-      "x": 688,
-      "z": -720,
-      "yawRad": -2.81984,
-      "halfLen": 37.947,
-      "halfWidth": 7.5,
-      "kind": "c",
-      "reason": "pocket-1197 (727 cells) -\u003E giant"
+      "reason": "pocket-1692 (1528 cells) -\u003E giant"
     },
     {
       "x": 1124,
@@ -1566,7 +1620,7 @@
       "halfLen": 8.944,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-205 (80 cells) -\u003E giant"
+      "reason": "pocket-204 (80 cells) -\u003E giant"
     },
     {
       "x": -56,
@@ -1575,7 +1629,7 @@
       "halfLen": 12.649,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-205 (80 cells) -\u003E giant"
+      "reason": "pocket-204 (80 cells) -\u003E giant"
     },
     {
       "x": 292,
@@ -1584,7 +1638,7 @@
       "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-853 (72 cells) -\u003E giant"
+      "reason": "pocket-855 (72 cells) -\u003E giant"
     },
     {
       "x": 472,
@@ -1593,7 +1647,7 @@
       "halfLen": 12.649,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-853 (72 cells) -\u003E giant"
+      "reason": "pocket-855 (72 cells) -\u003E giant"
     },
     {
       "x": -1436,
@@ -1620,7 +1674,7 @@
       "halfLen": 8.944,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-1134 (71 cells) -\u003E giant"
+      "reason": "pocket-1136 (71 cells) -\u003E giant"
     },
     {
       "x": 584,
@@ -1629,25 +1683,7 @@
       "halfLen": 14.422,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-1134 (71 cells) -\u003E giant"
-    },
-    {
-      "x": -1504,
-      "z": -140,
-      "yawRad": -0.87606,
-      "halfLen": 31.241,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-2363 (66 cells) -\u003E giant"
-    },
-    {
-      "x": 260,
-      "z": -1452,
-      "yawRad": 1.5708,
-      "halfLen": 16,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-10 (63 cells) -\u003E giant"
+      "reason": "pocket-1136 (71 cells) -\u003E giant"
     },
     {
       "x": 328,
@@ -1659,13 +1695,22 @@
       "reason": "pocket-10 (63 cells) -\u003E giant"
     },
     {
+      "x": 252,
+      "z": -1456,
+      "yawRad": 0.24498,
+      "halfLen": 16.492,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-10 (63 cells) -\u003E giant"
+    },
+    {
       "x": -1092,
       "z": -544,
       "yawRad": 2.67794,
       "halfLen": 8.944,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1411 (59 cells) -\u003E giant"
+      "reason": "pocket-1413 (59 cells) -\u003E giant"
     },
     {
       "x": -1160,
@@ -1674,7 +1719,7 @@
       "halfLen": 20.396,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1411 (59 cells) -\u003E giant"
+      "reason": "pocket-1413 (59 cells) -\u003E giant"
     },
     {
       "x": -1340,
@@ -1683,7 +1728,7 @@
       "halfLen": 24,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2665 (58 cells) -\u003E giant"
+      "reason": "pocket-2662 (58 cells) -\u003E giant"
     },
     {
       "x": 300,
@@ -1692,7 +1737,7 @@
       "halfLen": 12,
       "halfWidth": 4,
       "kind": "c",
-      "reason": "pocket-2310 (57 cells) -\u003E giant"
+      "reason": "pocket-2309 (57 cells) -\u003E giant"
     },
     {
       "x": 408,
@@ -1701,7 +1746,7 @@
       "halfLen": 5.657,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-911 (56 cells) -\u003E giant"
+      "reason": "pocket-913 (56 cells) -\u003E giant"
     },
     {
       "x": 480,
@@ -1710,7 +1755,25 @@
       "halfLen": 14.422,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-911 (56 cells) -\u003E giant"
+      "reason": "pocket-913 (56 cells) -\u003E giant"
+    },
+    {
+      "x": -1244,
+      "z": 44,
+      "yawRad": 0,
+      "halfLen": 8,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-2539 (48 cells) -\u003E giant"
+    },
+    {
+      "x": -1328,
+      "z": 80,
+      "yawRad": 2.60117,
+      "halfLen": 23.324,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-2539 (48 cells) -\u003E giant"
     },
     {
       "x": 60,
@@ -1719,7 +1782,7 @@
       "halfLen": 40,
       "halfWidth": 7.5,
       "kind": "c",
-      "reason": "pocket-1747 (38 cells) -\u003E giant"
+      "reason": "pocket-1746 (38 cells) -\u003E giant"
     },
     {
       "x": -52,
@@ -1728,7 +1791,7 @@
       "halfLen": 17.889,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2969 (38 cells) -\u003E giant"
+      "reason": "pocket-2973 (38 cells) -\u003E giant"
     },
     {
       "x": -1316,
@@ -1737,7 +1800,7 @@
       "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1867 (36 cells) -\u003E giant"
+      "reason": "pocket-1866 (36 cells) -\u003E giant"
     },
     {
       "x": -1348,
@@ -1746,7 +1809,7 @@
       "halfLen": 8.944,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-1867 (36 cells) -\u003E giant"
+      "reason": "pocket-1866 (36 cells) -\u003E giant"
     },
     {
       "x": 676,
@@ -1755,7 +1818,7 @@
       "halfLen": 11.314,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-439 (35 cells) -\u003E giant"
+      "reason": "pocket-440 (35 cells) -\u003E giant"
     },
     {
       "x": 592,
@@ -1764,25 +1827,7 @@
       "halfLen": 28.284,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-439 (35 cells) -\u003E giant"
-    },
-    {
-      "x": 456,
-      "z": 224,
-      "yawRad": -0.7854,
-      "halfLen": 5.657,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-2719 (34 cells) -\u003E giant"
-    },
-    {
-      "x": 472,
-      "z": 296,
-      "yawRad": 0.7854,
-      "halfLen": 5.657,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-2719 (34 cells) -\u003E giant"
+      "reason": "pocket-440 (35 cells) -\u003E giant"
     },
     {
       "x": 576,
@@ -1791,7 +1836,25 @@
       "halfLen": 20.396,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-869 (33 cells) -\u003E giant"
+      "reason": "pocket-871 (33 cells) -\u003E giant"
+    },
+    {
+      "x": -1472,
+      "z": 236,
+      "yawRad": 3.14159,
+      "halfLen": 4,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-2671 (33 cells) -\u003E giant"
+    },
+    {
+      "x": -1420,
+      "z": 168,
+      "yawRad": -1.5708,
+      "halfLen": 28,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-2671 (33 cells) -\u003E giant"
     },
     {
       "x": -780,
@@ -1818,7 +1881,7 @@
       "halfLen": 5.657,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-2712 (32 cells) -\u003E giant"
+      "reason": "pocket-2709 (32 cells) -\u003E giant"
     },
     {
       "x": -804,
@@ -1827,7 +1890,25 @@
       "halfLen": 25.298,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2712 (32 cells) -\u003E giant"
+      "reason": "pocket-2709 (32 cells) -\u003E giant"
+    },
+    {
+      "x": 456,
+      "z": 224,
+      "yawRad": -0.7854,
+      "halfLen": 5.657,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-2717 (32 cells) -\u003E giant"
+    },
+    {
+      "x": 420,
+      "z": 268,
+      "yawRad": 3.14159,
+      "halfLen": 8,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-2717 (32 cells) -\u003E giant"
     },
     {
       "x": -816,
@@ -1836,7 +1917,7 @@
       "halfLen": 8.944,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-2346 (31 cells) -\u003E giant"
+      "reason": "pocket-2345 (31 cells) -\u003E giant"
     },
     {
       "x": -724,
@@ -1845,7 +1926,16 @@
       "halfLen": 17.889,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2346 (31 cells) -\u003E giant"
+      "reason": "pocket-2345 (31 cells) -\u003E giant"
+    },
+    {
+      "x": -1008,
+      "z": -72,
+      "yawRad": -2.60117,
+      "halfLen": 23.324,
+      "halfWidth": 5,
+      "kind": "b",
+      "reason": "pocket-2425 (31 cells) -\u003E giant"
     },
     {
       "x": 172,
@@ -1854,7 +1944,7 @@
       "halfLen": 11.314,
       "halfWidth": 7.5,
       "kind": "c",
-      "reason": "pocket-1260 (28 cells) -\u003E giant"
+      "reason": "pocket-1262 (28 cells) -\u003E giant"
     },
     {
       "x": 132,
@@ -1863,7 +1953,34 @@
       "halfLen": 17.889,
       "halfWidth": 7.5,
       "kind": "c",
-      "reason": "pocket-1260 (28 cells) -\u003E giant"
+      "reason": "pocket-1262 (28 cells) -\u003E giant"
+    },
+    {
+      "x": -1108,
+      "z": -84,
+      "yawRad": -1.10715,
+      "halfLen": 17.889,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-2439 (28 cells) -\u003E giant"
+    },
+    {
+      "x": -1168,
+      "z": -52,
+      "yawRad": 3.14159,
+      "halfLen": 20,
+      "halfWidth": 5,
+      "kind": "b",
+      "reason": "pocket-2439 (28 cells) -\u003E giant"
+    },
+    {
+      "x": -1188,
+      "z": -196,
+      "yawRad": 0,
+      "halfLen": 8,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-2061 (26 cells) -\u003E giant"
     },
     {
       "x": -1172,
@@ -1875,22 +1992,22 @@
       "reason": "pocket-2061 (26 cells) -\u003E giant"
     },
     {
+      "x": -1188,
+      "z": 52,
+      "yawRad": -0.98279,
+      "halfLen": 28.844,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-2577 (26 cells) -\u003E giant"
+    },
+    {
       "x": 860,
       "z": -1320,
       "yawRad": 0.24498,
       "halfLen": 16.492,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-458 (23 cells) -\u003E giant"
-    },
-    {
-      "x": 800,
-      "z": -1284,
-      "yawRad": 3.14159,
-      "halfLen": 36,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-497 (22 cells) -\u003E giant"
+      "reason": "pocket-459 (23 cells) -\u003E giant"
     },
     {
       "x": 940,
@@ -1899,7 +2016,7 @@
       "halfLen": 33.941,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-497 (22 cells) -\u003E giant"
+      "reason": "pocket-498 (22 cells) -\u003E giant"
     },
     {
       "x": -792,
@@ -1908,7 +2025,7 @@
       "halfLen": 12.649,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-976 (22 cells) -\u003E giant"
+      "reason": "pocket-978 (22 cells) -\u003E giant"
     },
     {
       "x": -840,
@@ -1917,7 +2034,7 @@
       "halfLen": 20,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-976 (22 cells) -\u003E giant"
+      "reason": "pocket-978 (22 cells) -\u003E giant"
     },
     {
       "x": -1276,
@@ -1926,7 +2043,7 @@
       "halfLen": 17.889,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1267 (22 cells) -\u003E giant"
+      "reason": "pocket-1269 (22 cells) -\u003E giant"
     },
     {
       "x": -956,
@@ -1953,7 +2070,16 @@
       "halfLen": 8.944,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-1063 (21 cells) -\u003E giant"
+      "reason": "pocket-1065 (21 cells) -\u003E giant"
+    },
+    {
+      "x": -1284,
+      "z": -192,
+      "yawRad": 2.1588,
+      "halfLen": 14.422,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-2091 (21 cells) -\u003E giant"
     },
     {
       "x": -264,
@@ -1962,16 +2088,7 @@
       "halfLen": 23.324,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2807 (21 cells) -\u003E giant"
-    },
-    {
-      "x": 776,
-      "z": -1256,
-      "yawRad": -3.03094,
-      "halfLen": 36.222,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-576 (18 cells) -\u003E giant"
+      "reason": "pocket-2809 (21 cells) -\u003E giant"
     },
     {
       "x": -1396,
@@ -1980,7 +2097,7 @@
       "halfLen": 14.422,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-1759 (18 cells) -\u003E giant"
+      "reason": "pocket-1758 (18 cells) -\u003E giant"
     },
     {
       "x": -1360,
@@ -1989,22 +2106,22 @@
       "halfLen": 12.649,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-1759 (18 cells) -\u003E giant"
+      "reason": "pocket-1758 (18 cells) -\u003E giant"
     },
     {
-      "x": 724,
-      "z": -1256,
-      "yawRad": -2.67794,
-      "halfLen": 8.944,
+      "x": 748,
+      "z": -1260,
+      "yawRad": 3.14159,
+      "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
       "reason": "pocket-596 (17 cells) -\u003E giant"
     },
     {
-      "x": 780,
-      "z": -1276,
-      "yawRad": 3.14159,
-      "halfLen": 16,
+      "x": 712,
+      "z": -1260,
+      "yawRad": -2.55359,
+      "halfLen": 14.422,
       "halfWidth": 7.5,
       "kind": "b",
       "reason": "pocket-596 (17 cells) -\u003E giant"
@@ -2016,7 +2133,7 @@
       "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-782 (17 cells) -\u003E giant"
+      "reason": "pocket-785 (17 cells) -\u003E giant"
     },
     {
       "x": 380,
@@ -2025,7 +2142,7 @@
       "halfLen": 8.944,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-782 (17 cells) -\u003E giant"
+      "reason": "pocket-785 (17 cells) -\u003E giant"
     },
     {
       "x": -748,
@@ -2034,7 +2151,7 @@
       "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1268 (17 cells) -\u003E giant"
+      "reason": "pocket-1270 (17 cells) -\u003E giant"
     },
     {
       "x": -784,
@@ -2043,43 +2160,16 @@
       "halfLen": 12,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-1268 (17 cells) -\u003E giant"
+      "reason": "pocket-1270 (17 cells) -\u003E giant"
     },
     {
-      "x": 360,
-      "z": 332,
-      "yawRad": -2.03444,
+      "x": 356,
+      "z": 336,
+      "yawRad": -2.67794,
       "halfLen": 8.944,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2822 (17 cells) -\u003E giant"
-    },
-    {
-      "x": 336,
-      "z": 344,
-      "yawRad": -1.89255,
-      "halfLen": 12.649,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-2822 (17 cells) -\u003E giant"
-    },
-    {
-      "x": 1236,
-      "z": -1508,
-      "yawRad": 2.81984,
-      "halfLen": 25.298,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-20 (16 cells) -\u003E giant"
-    },
-    {
-      "x": 1184,
-      "z": -1488,
-      "yawRad": 2.81984,
-      "halfLen": 37.947,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-20 (16 cells) -\u003E giant"
+      "reason": "pocket-2824 (17 cells) -\u003E giant"
     },
     {
       "x": 828,
@@ -2088,7 +2178,7 @@
       "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1094 (16 cells) -\u003E giant"
+      "reason": "pocket-1096 (16 cells) -\u003E giant"
     },
     {
       "x": 808,
@@ -2097,7 +2187,7 @@
       "halfLen": 12.649,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1094 (16 cells) -\u003E giant"
+      "reason": "pocket-1096 (16 cells) -\u003E giant"
     },
     {
       "x": 16,
@@ -2106,7 +2196,7 @@
       "halfLen": 5.657,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2659 (16 cells) -\u003E giant"
+      "reason": "pocket-2656 (16 cells) -\u003E giant"
     },
     {
       "x": -188,
@@ -2115,16 +2205,7 @@
       "halfLen": 8.944,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-2291 (15 cells) -\u003E giant"
-    },
-    {
-      "x": 112,
-      "z": -588,
-      "yawRad": 0.38051,
-      "halfLen": 21.541,
-      "halfWidth": 7.5,
-      "kind": "c",
-      "reason": "pocket-1310 (14 cells) -\u003E giant"
+      "reason": "pocket-2290 (15 cells) -\u003E giant"
     },
     {
       "x": -1232,
@@ -2154,13 +2235,22 @@
       "reason": "pocket-1709 (14 cells) -\u003E giant"
     },
     {
+      "x": -1456,
+      "z": -12,
+      "yawRad": -0.588,
+      "halfLen": 14.422,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-2463 (14 cells) -\u003E giant"
+    },
+    {
       "x": 892,
       "z": -1116,
       "yawRad": 2.55359,
       "halfLen": 28.844,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-923 (12 cells) -\u003E giant"
+      "reason": "pocket-925 (12 cells) -\u003E giant"
     },
     {
       "x": -912,
@@ -2169,385 +2259,7 @@
       "halfLen": 25.612,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-2266 (12 cells) -\u003E giant"
-    },
-    {
-      "x": -52,
-      "z": 892,
-      "yawRad": 1.5708,
-      "halfLen": 8,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-2911 (12 cells) -\u003E giant"
-    },
-    {
-      "x": 492,
-      "z": -292,
-      "yawRad": -0.9273,
-      "halfLen": 40,
-      "halfWidth": 7.5,
-      "kind": "c",
-      "reason": "pocket-1669 (1522 cells) -\u003E giant"
-    },
-    {
-      "x": 428,
-      "z": -424,
-      "yawRad": -1.15257,
-      "halfLen": 39.395,
-      "halfWidth": 7.5,
-      "kind": "c",
-      "reason": "pocket-1669 (1522 cells) -\u003E giant"
-    },
-    {
-      "x": 640,
-      "z": -1164,
-      "yawRad": 3.14159,
-      "halfLen": 12,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-776 (65 cells) -\u003E giant"
-    },
-    {
-      "x": 668,
-      "z": -1164,
-      "yawRad": 3.14159,
-      "halfLen": 40,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-776 (65 cells) -\u003E giant"
-    },
-    {
-      "x": -1244,
-      "z": 44,
-      "yawRad": 0,
-      "halfLen": 8,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2513 (48 cells) -\u003E giant"
-    },
-    {
-      "x": -1328,
-      "z": 80,
-      "yawRad": 2.60117,
-      "halfLen": 23.324,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-2513 (48 cells) -\u003E giant"
-    },
-    {
-      "x": 540,
-      "z": -504,
-      "yawRad": -1.05165,
-      "halfLen": 32.249,
-      "halfWidth": 7.5,
-      "kind": "c",
-      "reason": "pocket-1547 (39 cells) -\u003E giant"
-    },
-    {
-      "x": 420,
-      "z": 264,
-      "yawRad": 2.67794,
-      "halfLen": 8.944,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-2689 (34 cells) -\u003E giant"
-    },
-    {
-      "x": -1472,
-      "z": 236,
-      "yawRad": 3.14159,
-      "halfLen": 4,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-2644 (33 cells) -\u003E giant"
-    },
-    {
-      "x": -1420,
-      "z": 168,
-      "yawRad": -1.5708,
-      "halfLen": 28,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-2644 (33 cells) -\u003E giant"
-    },
-    {
-      "x": -1320,
-      "z": -300,
-      "yawRad": 2.03444,
-      "halfLen": 8.944,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-1860 (31 cells) -\u003E giant"
-    },
-    {
-      "x": -1284,
-      "z": -324,
-      "yawRad": 0,
-      "halfLen": 8,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-1860 (31 cells) -\u003E giant"
-    },
-    {
-      "x": -1008,
-      "z": -72,
-      "yawRad": -2.60117,
-      "halfLen": 23.324,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-2398 (31 cells) -\u003E giant"
-    },
-    {
-      "x": -772,
-      "z": -472,
-      "yawRad": 2.49809,
-      "halfLen": 20,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-1472 (30 cells) -\u003E giant"
-    },
-    {
-      "x": -720,
-      "z": -476,
-      "yawRad": 0,
-      "halfLen": 28,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-1472 (30 cells) -\u003E giant"
-    },
-    {
-      "x": 1116,
-      "z": -1368,
-      "yawRad": 3.01724,
-      "halfLen": 32.249,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-259 (28 cells) -\u003E giant"
-    },
-    {
-      "x": 1080,
-      "z": -1364,
-      "yawRad": -0.70863,
-      "halfLen": 36.878,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-426 (28 cells) -\u003E giant"
-    },
-    {
-      "x": 1220,
-      "z": -1444,
-      "yawRad": 2.89661,
-      "halfLen": 32.985,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-24 (27 cells) -\u003E giant"
-    },
-    {
-      "x": 1276,
-      "z": -1488,
-      "yawRad": 2.58299,
-      "halfLen": 37.736,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-24 (27 cells) -\u003E giant"
-    },
-    {
-      "x": -1108,
-      "z": -84,
-      "yawRad": -1.10715,
-      "halfLen": 17.889,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2412 (27 cells) -\u003E giant"
-    },
-    {
-      "x": -1168,
-      "z": -52,
-      "yawRad": -2.76109,
-      "halfLen": 21.541,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-2412 (27 cells) -\u003E giant"
-    },
-    {
-      "x": -1188,
-      "z": 52,
-      "yawRad": -0.98279,
-      "halfLen": 28.844,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2551 (26 cells) -\u003E giant"
-    },
-    {
-      "x": -1192,
-      "z": 32,
-      "yawRad": -1.24905,
-      "halfLen": 12.649,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2490 (23 cells) -\u003E giant"
-    },
-    {
-      "x": -968,
-      "z": -484,
-      "yawRad": -1.81578,
-      "halfLen": 16.492,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-1556 (21 cells) -\u003E giant"
-    },
-    {
-      "x": -940,
-      "z": -444,
-      "yawRad": 2.35619,
-      "halfLen": 11.314,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-1556 (21 cells) -\u003E giant"
-    },
-    {
-      "x": -1240,
-      "z": -216,
-      "yawRad": -0.32175,
-      "halfLen": 12.649,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2067 (21 cells) -\u003E giant"
-    },
-    {
-      "x": -1284,
-      "z": -192,
-      "yawRad": 2.1588,
-      "halfLen": 14.422,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-2067 (21 cells) -\u003E giant"
-    },
-    {
-      "x": 336,
-      "z": -112,
-      "yawRad": 2.35619,
-      "halfLen": 5.657,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-2286 (21 cells) -\u003E giant"
-    },
-    {
-      "x": -1296,
-      "z": 184,
-      "yawRad": 2.35619,
-      "halfLen": 5.657,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-2581 (21 cells) -\u003E giant"
-    },
-    {
-      "x": 820,
-      "z": -1236,
-      "yawRad": -0.7854,
-      "halfLen": 22.627,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-677 (19 cells) -\u003E giant"
-    },
-    {
-      "x": 888,
-      "z": -1300,
-      "yawRad": 2.46685,
-      "halfLen": 25.612,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-472 (17 cells) -\u003E giant"
-    },
-    {
-      "x": 848,
-      "z": -1280,
-      "yawRad": 2.35619,
-      "halfLen": 28.284,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-472 (17 cells) -\u003E giant"
-    },
-    {
-      "x": 928,
-      "z": -1152,
-      "yawRad": 2.52134,
-      "halfLen": 34.409,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-845 (17 cells) -\u003E giant"
-    },
-    {
-      "x": -1308,
-      "z": -428,
-      "yawRad": 3.14159,
-      "halfLen": 8,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-1590 (17 cells) -\u003E giant"
-    },
-    {
-      "x": 876,
-      "z": -1272,
-      "yawRad": 2.97644,
-      "halfLen": 24.331,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-536 (16 cells) -\u003E giant"
-    },
-    {
-      "x": 936,
-      "z": -1140,
-      "yawRad": 2.55359,
-      "halfLen": 14.422,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-880 (16 cells) -\u003E giant"
-    },
-    {
-      "x": 312,
-      "z": -144,
-      "yawRad": 2.81984,
-      "halfLen": 12.649,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-2216 (16 cells) -\u003E giant"
-    },
-    {
-      "x": 28,
-      "z": -380,
-      "yawRad": 3.14159,
-      "halfLen": 8,
-      "halfWidth": 3,
-      "kind": "c",
-      "reason": "pocket-1761 (14 cells) -\u003E giant"
-    },
-    {
-      "x": -1456,
-      "z": -12,
-      "yawRad": -0.588,
-      "halfLen": 14.422,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-2437 (14 cells) -\u003E giant"
-    },
-    {
-      "x": 924,
-      "z": -1304,
-      "yawRad": 2.97644,
-      "halfLen": 24.331,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-514 (12 cells) -\u003E giant"
-    },
-    {
-      "x": 960,
-      "z": -1320,
-      "yawRad": -0.40489,
-      "halfLen": 30.463,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-514 (12 cells) -\u003E giant"
+      "reason": "pocket-2265 (12 cells) -\u003E giant"
     },
     {
       "x": -1516,
@@ -2556,7 +2268,25 @@
       "halfLen": 16,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2507 (12 cells) -\u003E giant"
+      "reason": "pocket-2533 (12 cells) -\u003E giant"
+    },
+    {
+      "x": -52,
+      "z": 892,
+      "yawRad": 1.5708,
+      "halfLen": 8,
+      "halfWidth": 5,
+      "kind": "b",
+      "reason": "pocket-2914 (12 cells) -\u003E giant"
+    },
+    {
+      "x": 444,
+      "z": -452,
+      "yawRad": 2.49809,
+      "halfLen": 40,
+      "halfWidth": 7.5,
+      "kind": "c",
+      "reason": "pocket-1174 (727 cells) -\u003E giant"
     },
     {
       "x": 148,
@@ -2565,7 +2295,7 @@
       "halfLen": 24,
       "halfWidth": 7.5,
       "kind": "c",
-      "reason": "pocket-2135 (71 cells) -\u003E giant"
+      "reason": "pocket-2147 (71 cells) -\u003E giant"
     },
     {
       "x": -1432,
@@ -2574,178 +2304,124 @@
       "halfLen": 39.598,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-2687 (68 cells) -\u003E giant"
+      "reason": "pocket-2697 (68 cells) -\u003E giant"
     },
     {
-      "x": 1248,
-      "z": -1436,
-      "yawRad": -0.87606,
-      "halfLen": 31.241,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-255 (40 cells) -\u003E giant"
-    },
-    {
-      "x": 724,
-      "z": -1172,
-      "yawRad": 0,
-      "halfLen": 8,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-768 (33 cells) -\u003E giant"
-    },
-    {
-      "x": 764,
-      "z": -1188,
-      "yawRad": 0.46365,
-      "halfLen": 17.889,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-768 (33 cells) -\u003E giant"
-    },
-    {
-      "x": 820,
-      "z": -1204,
-      "yawRad": 2.67794,
-      "halfLen": 35.777,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-601 (31 cells) -\u003E giant"
-    },
-    {
-      "x": 932,
-      "z": -1264,
-      "yawRad": -0.86217,
-      "halfLen": 36.878,
+      "x": 640,
+      "z": -1164,
+      "yawRad": 3.14159,
+      "halfLen": 12,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-601 (31 cells) -\u003E giant"
+      "reason": "pocket-774 (65 cells) -\u003E giant"
     },
     {
-      "x": 996,
-      "z": -1196,
-      "yawRad": 2.49809,
+      "x": 668,
+      "z": -1164,
+      "yawRad": 3.14159,
       "halfLen": 40,
-      "halfWidth": 5,
+      "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-674 (22 cells) -\u003E giant"
+      "reason": "pocket-774 (65 cells) -\u003E giant"
     },
     {
-      "x": 8,
-      "z": -284,
-      "yawRad": 2.55359,
-      "halfLen": 14.422,
-      "halfWidth": 4,
-      "kind": "c",
-      "reason": "pocket-1870 (20 cells) -\u003E giant"
-    },
-    {
-      "x": -1288,
-      "z": 108,
-      "yawRad": -1.32582,
-      "halfLen": 16.492,
-      "halfWidth": 7.5,
+      "x": -1320,
+      "z": -300,
+      "yawRad": 2.03444,
+      "halfLen": 8.944,
+      "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-2559 (19 cells) -\u003E giant"
+      "reason": "pocket-1855 (31 cells) -\u003E giant"
     },
     {
-      "x": -1300,
-      "z": 176,
+      "x": -1284,
+      "z": -324,
+      "yawRad": 0,
+      "halfLen": 8,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-1855 (31 cells) -\u003E giant"
+    },
+    {
+      "x": -772,
+      "z": -472,
       "yawRad": 2.49809,
       "halfLen": 20,
-      "halfWidth": 5,
+      "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-2559 (19 cells) -\u003E giant"
+      "reason": "pocket-1469 (30 cells) -\u003E giant"
     },
     {
-      "x": 780,
-      "z": -1172,
-      "yawRad": 2.89661,
-      "halfLen": 32.985,
+      "x": -720,
+      "z": -476,
+      "yawRad": 0,
+      "halfLen": 28,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-1469 (30 cells) -\u003E giant"
+    },
+    {
+      "x": 1128,
+      "z": -1376,
+      "yawRad": 3.03094,
+      "halfLen": 36.222,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-769 (18 cells) -\u003E giant"
-    },
-    {
-      "x": -696,
-      "z": -524,
-      "yawRad": -0.70863,
-      "halfLen": 36.878,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-1466 (18 cells) -\u003E giant"
-    },
-    {
-      "x": 1300,
-      "z": -1468,
-      "yawRad": -1.10715,
-      "halfLen": 35.777,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-147 (15 cells) -\u003E giant"
-    },
-    {
-      "x": -1180,
-      "z": 72,
-      "yawRad": 2.49809,
-      "halfLen": 20,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2492 (15 cells) -\u003E giant"
+      "reason": "pocket-249 (28 cells) -\u003E giant"
     },
     {
       "x": 1268,
-      "z": -1444,
-      "yawRad": -0.9273,
-      "halfLen": 40,
+      "z": -1484,
+      "yawRad": -1.24905,
+      "halfLen": 25.298,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-271 (12 cells) -\u003E giant"
+      "reason": "pocket-22 (27 cells) -\u003E giant"
     },
     {
-      "x": 1024,
-      "z": -1172,
-      "yawRad": 3.14159,
-      "halfLen": 36,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-735 (12 cells) -\u003E giant"
-    },
-    {
-      "x": 1120,
-      "z": -1212,
-      "yawRad": 2.55359,
-      "halfLen": 14.422,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-431 (69 cells) -\u003E giant"
-    },
-    {
-      "x": 1080,
-      "z": -1192,
-      "yawRad": 2.11122,
-      "halfLen": 23.324,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-431 (69 cells) -\u003E giant"
-    },
-    {
-      "x": 1012,
-      "z": -1304,
-      "yawRad": 2.67794,
-      "halfLen": 26.833,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-375 (32 cells) -\u003E giant"
-    },
-    {
-      "x": -1340,
-      "z": 192,
-      "yawRad": 2.89661,
+      "x": -968,
+      "z": -484,
+      "yawRad": -1.81578,
       "halfLen": 16.492,
-      "halfWidth": 3,
+      "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2544 (25 cells) -\u003E giant"
+      "reason": "pocket-1553 (21 cells) -\u003E giant"
+    },
+    {
+      "x": -940,
+      "z": -444,
+      "yawRad": 2.35619,
+      "halfLen": 11.314,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-1553 (21 cells) -\u003E giant"
+    },
+    {
+      "x": -1240,
+      "z": -216,
+      "yawRad": -0.32175,
+      "halfLen": 12.649,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-2063 (21 cells) -\u003E giant"
+    },
+    {
+      "x": 336,
+      "z": -112,
+      "yawRad": 2.35619,
+      "halfLen": 5.657,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-2281 (21 cells) -\u003E giant"
+    },
+    {
+      "x": -1296,
+      "z": 184,
+      "yawRad": 2.35619,
+      "halfLen": 5.657,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-2569 (21 cells) -\u003E giant"
     },
     {
       "x": -1252,
@@ -2754,7 +2430,16 @@
       "halfLen": 24.331,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2544 (25 cells) -\u003E giant"
+      "reason": "pocket-2569 (21 cells) -\u003E giant"
+    },
+    {
+      "x": 8,
+      "z": -284,
+      "yawRad": 2.55359,
+      "halfLen": 14.422,
+      "halfWidth": 4,
+      "kind": "c",
+      "reason": "pocket-1879 (20 cells) -\u003E giant"
     },
     {
       "x": 44,
@@ -2763,7 +2448,259 @@
       "halfLen": 22.627,
       "halfWidth": 4,
       "kind": "c",
-      "reason": "pocket-1858 (20 cells) -\u003E giant"
+      "reason": "pocket-1879 (20 cells) -\u003E giant"
+    },
+    {
+      "x": 828,
+      "z": -1252,
+      "yawRad": -0.9273,
+      "halfLen": 40,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-675 (19 cells) -\u003E giant"
+    },
+    {
+      "x": 928,
+      "z": -1152,
+      "yawRad": 2.52134,
+      "halfLen": 34.409,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-842 (17 cells) -\u003E giant"
+    },
+    {
+      "x": -1308,
+      "z": -428,
+      "yawRad": 3.14159,
+      "halfLen": 8,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-1587 (17 cells) -\u003E giant"
+    },
+    {
+      "x": 932,
+      "z": -1304,
+      "yawRad": -0.86217,
+      "halfLen": 36.878,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-529 (16 cells) -\u003E giant"
+    },
+    {
+      "x": 312,
+      "z": -144,
+      "yawRad": 2.81984,
+      "halfLen": 12.649,
+      "halfWidth": 5,
+      "kind": "b",
+      "reason": "pocket-2211 (16 cells) -\u003E giant"
+    },
+    {
+      "x": -1184,
+      "z": 72,
+      "yawRad": 2.60117,
+      "halfLen": 23.324,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-2502 (15 cells) -\u003E giant"
+    },
+    {
+      "x": 28,
+      "z": -380,
+      "yawRad": 3.14159,
+      "halfLen": 8,
+      "halfWidth": 3,
+      "kind": "c",
+      "reason": "pocket-1756 (14 cells) -\u003E giant"
+    },
+    {
+      "x": 496,
+      "z": -496,
+      "yawRad": 2.11122,
+      "halfLen": 23.324,
+      "halfWidth": 7.5,
+      "kind": "c",
+      "reason": "pocket-1169 (714 cells) -\u003E giant"
+    },
+    {
+      "x": 724,
+      "z": -1172,
+      "yawRad": 0,
+      "halfLen": 8,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-767 (33 cells) -\u003E giant"
+    },
+    {
+      "x": 764,
+      "z": -1188,
+      "yawRad": 0.46365,
+      "halfLen": 17.889,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-767 (33 cells) -\u003E giant"
+    },
+    {
+      "x": 1068,
+      "z": -1356,
+      "yawRad": -0.7854,
+      "halfLen": 22.627,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-417 (28 cells) -\u003E giant"
+    },
+    {
+      "x": 1304,
+      "z": -1512,
+      "yawRad": 2.60117,
+      "halfLen": 23.324,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-22 (25 cells) -\u003E giant"
+    },
+    {
+      "x": 1256,
+      "z": -1440,
+      "yawRad": 2.35619,
+      "halfLen": 39.598,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-22 (25 cells) -\u003E giant"
+    },
+    {
+      "x": 996,
+      "z": -1196,
+      "yawRad": 2.49809,
+      "halfLen": 40,
+      "halfWidth": 5,
+      "kind": "b",
+      "reason": "pocket-672 (22 cells) -\u003E giant"
+    },
+    {
+      "x": 1160,
+      "z": -1360,
+      "yawRad": -0.54042,
+      "halfLen": 23.324,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-401 (18 cells) -\u003E giant"
+    },
+    {
+      "x": 808,
+      "z": -1252,
+      "yawRad": -0.70863,
+      "halfLen": 36.878,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-667 (18 cells) -\u003E giant"
+    },
+    {
+      "x": 888,
+      "z": -1300,
+      "yawRad": 2.46685,
+      "halfLen": 25.612,
+      "halfWidth": 5,
+      "kind": "b",
+      "reason": "pocket-463 (17 cells) -\u003E giant"
+    },
+    {
+      "x": 876,
+      "z": -1272,
+      "yawRad": -0.16515,
+      "halfLen": 24.331,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-540 (33 cells) -\u003E giant"
+    },
+    {
+      "x": 800,
+      "z": -1284,
+      "yawRad": 3.14159,
+      "halfLen": 36,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-540 (33 cells) -\u003E giant"
+    },
+    {
+      "x": 1064,
+      "z": -1340,
+      "yawRad": -0.67474,
+      "halfLen": 25.612,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-411 (21 cells) -\u003E giant"
+    },
+    {
+      "x": 1052,
+      "z": -1224,
+      "yawRad": 2.44685,
+      "halfLen": 31.241,
+      "halfWidth": 5,
+      "kind": "b",
+      "reason": "pocket-530 (19 cells) -\u003E giant"
+    },
+    {
+      "x": 780,
+      "z": -1172,
+      "yawRad": 2.89661,
+      "halfLen": 32.985,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-768 (18 cells) -\u003E giant"
+    },
+    {
+      "x": 1300,
+      "z": -1468,
+      "yawRad": -1.10715,
+      "halfLen": 35.777,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-138 (15 cells) -\u003E giant"
+    },
+    {
+      "x": 112,
+      "z": -588,
+      "yawRad": 0.38051,
+      "halfLen": 21.541,
+      "halfWidth": 7.5,
+      "kind": "c",
+      "reason": "pocket-1275 (14 cells) -\u003E giant"
+    },
+    {
+      "x": 1236,
+      "z": -1448,
+      "yawRad": -0.46365,
+      "halfLen": 8.944,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-216 (13 cells) -\u003E giant"
+    },
+    {
+      "x": 1208,
+      "z": -1420,
+      "yawRad": -0.38051,
+      "halfLen": 21.541,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-216 (13 cells) -\u003E giant"
+    },
+    {
+      "x": 820,
+      "z": -1204,
+      "yawRad": 2.67794,
+      "halfLen": 35.777,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-589 (31 cells) -\u003E giant"
+    },
+    {
+      "x": 880,
+      "z": -1216,
+      "yawRad": 2.52134,
+      "halfLen": 34.409,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-589 (31 cells) -\u003E giant"
     },
     {
       "x": 1252,
@@ -2775,40 +2712,58 @@
       "reason": "pocket-272 (19 cells) -\u003E giant"
     },
     {
-      "x": 1208,
-      "z": -1380,
-      "yawRad": -1.10715,
-      "halfLen": 8.944,
+      "x": 1160,
+      "z": -1296,
+      "yawRad": 2.81984,
+      "halfLen": 12.649,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-272 (19 cells) -\u003E giant"
+      "reason": "pocket-491 (14 cells) -\u003E giant"
     },
     {
-      "x": 1052,
-      "z": -1224,
-      "yawRad": 2.44685,
-      "halfLen": 31.241,
+      "x": 1200,
+      "z": -1380,
+      "yawRad": 2.55359,
+      "halfLen": 14.422,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-256 (12 cells) -\u003E giant"
+    },
+    {
+      "x": 1024,
+      "z": -1172,
+      "yawRad": 3.14159,
+      "halfLen": 36,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-725 (12 cells) -\u003E giant"
+    },
+    {
+      "x": 1120,
+      "z": -1212,
+      "yawRad": 2.55359,
+      "halfLen": 14.422,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-428 (69 cells) -\u003E giant"
+    },
+    {
+      "x": 1080,
+      "z": -1192,
+      "yawRad": 2.11122,
+      "halfLen": 23.324,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-428 (69 cells) -\u003E giant"
+    },
+    {
+      "x": 956,
+      "z": -1272,
+      "yawRad": 2.24554,
+      "halfLen": 25.612,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-525 (19 cells) -\u003E giant"
-    },
-    {
-      "x": 1152,
-      "z": -1364,
-      "yawRad": -0.9273,
-      "halfLen": 20,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-396 (18 cells) -\u003E giant"
-    },
-    {
-      "x": 948,
-      "z": -1264,
-      "yawRad": -0.89606,
-      "halfLen": 25.612,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-588 (13 cells) -\u003E giant"
+      "reason": "pocket-536 (15 cells) -\u003E giant"
     },
     {
       "x": 1316,
@@ -2817,25 +2772,7 @@
       "halfLen": 32.985,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-262 (48 cells) -\u003E giant"
-    },
-    {
-      "x": 1176,
-      "z": -1308,
-      "yawRad": 2.76109,
-      "halfLen": 21.541,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-373 (25 cells) -\u003E giant"
-    },
-    {
-      "x": -1212,
-      "z": 92,
-      "yawRad": -1.5708,
-      "halfLen": 8,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2460 (17 cells) -\u003E giant"
+      "reason": "pocket-261 (48 cells) -\u003E giant"
     },
     {
       "x": 1112,
@@ -2844,7 +2781,7 @@
       "halfLen": 16.971,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-602 (14 cells) -\u003E giant"
+      "reason": "pocket-611 (14 cells) -\u003E giant"
     },
     {
       "x": 1160,
@@ -2853,25 +2790,7 @@
       "halfLen": 12.649,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-602 (14 cells) -\u003E giant"
-    },
-    {
-      "x": 1096,
-      "z": -1324,
-      "yawRad": -0.67474,
-      "halfLen": 25.612,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-453 (13 cells) -\u003E giant"
-    },
-    {
-      "x": 1276,
-      "z": -1372,
-      "yawRad": 2.55359,
-      "halfLen": 28.844,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-127 (111 cells) -\u003E giant"
+      "reason": "pocket-611 (14 cells) -\u003E giant"
     },
     {
       "x": 1364,
@@ -2880,7 +2799,7 @@
       "halfLen": 8.944,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-262 (35 cells) -\u003E giant"
+      "reason": "pocket-261 (35 cells) -\u003E giant"
     },
     {
       "x": 1388,
@@ -2889,16 +2808,7 @@
       "halfLen": 40,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-262 (35 cells) -\u003E giant"
-    },
-    {
-      "x": 1148,
-      "z": -1268,
-      "yawRad": 2.1588,
-      "halfLen": 28.844,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-484 (13 cells) -\u003E giant"
+      "reason": "pocket-261 (35 cells) -\u003E giant"
     },
     {
       "x": 1428,
@@ -2907,16 +2817,7 @@
       "halfLen": 40,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-56 (42 cells) -\u003E giant"
-    },
-    {
-      "x": 1224,
-      "z": -1320,
-      "yawRad": 2.9442,
-      "halfLen": 20.396,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-388 (17 cells) -\u003E giant"
+      "reason": "pocket-53 (42 cells) -\u003E giant"
     },
     {
       "x": 1468,
@@ -2925,7 +2826,7 @@
       "halfLen": 17.889,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-35 (62 cells) -\u003E giant"
+      "reason": "pocket-32 (62 cells) -\u003E giant"
     },
     {
       "x": 1428,
@@ -2934,7 +2835,7 @@
       "halfLen": 32.249,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-35 (62 cells) -\u003E giant"
+      "reason": "pocket-32 (62 cells) -\u003E giant"
     },
     {
       "x": 1416,
@@ -2943,16 +2844,7 @@
       "halfLen": 20,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-125 (101 cells) -\u003E giant"
-    },
-    {
-      "x": 1412,
-      "z": -1460,
-      "yawRad": -0.24498,
-      "halfLen": 32.985,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-126 (24 cells) -\u003E giant"
+      "reason": "pocket-115 (110 cells) -\u003E giant"
     },
     {
       "x": 1400,
@@ -2961,16 +2853,16 @@
       "halfLen": 14.422,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-254 (12 cells) -\u003E giant"
+      "reason": "pocket-253 (12 cells) -\u003E giant"
     },
     {
       "x": 1012,
-      "z": -1356,
-      "yawRad": 3.14159,
-      "halfLen": 40,
-      "halfWidth": 5,
+      "z": -1336,
+      "yawRad": 2.97644,
+      "halfLen": 24.331,
+      "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-360 (11 cells) -\u003E giant"
+      "reason": "pocket-361 (11 cells) -\u003E giant"
     },
     {
       "x": 820,
@@ -2979,7 +2871,16 @@
       "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-427 (11 cells) -\u003E giant"
+      "reason": "pocket-433 (11 cells) -\u003E giant"
+    },
+    {
+      "x": 944,
+      "z": -1272,
+      "yawRad": 2.19105,
+      "halfLen": 34.409,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-519 (11 cells) -\u003E giant"
     },
     {
       "x": -600,
@@ -2988,7 +2889,7 @@
       "halfLen": 5.657,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1391 (11 cells) -\u003E giant"
+      "reason": "pocket-1404 (11 cells) -\u003E giant"
     },
     {
       "x": -1468,
@@ -2997,7 +2898,7 @@
       "halfLen": 8.944,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1689 (11 cells) -\u003E giant"
+      "reason": "pocket-1697 (11 cells) -\u003E giant"
     },
     {
       "x": -1040,
@@ -3006,7 +2907,7 @@
       "halfLen": 14.422,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-2288 (11 cells) -\u003E giant"
+      "reason": "pocket-2299 (11 cells) -\u003E giant"
     },
     {
       "x": -988,
@@ -3015,7 +2916,7 @@
       "halfLen": 4,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2594 (11 cells) -\u003E giant"
+      "reason": "pocket-2604 (11 cells) -\u003E giant"
     },
     {
       "x": -896,
@@ -3024,16 +2925,16 @@
       "halfLen": 14.422,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2696 (11 cells) -\u003E giant"
+      "reason": "pocket-2709 (11 cells) -\u003E giant"
     },
     {
-      "x": 1168,
-      "z": -1360,
-      "yawRad": -0.7854,
-      "halfLen": 16.971,
+      "x": 768,
+      "z": -1272,
+      "yawRad": -3.03094,
+      "halfLen": 36.222,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-363 (10 cells) -\u003E giant"
+      "reason": "pocket-583 (10 cells) -\u003E giant"
     },
     {
       "x": 356,
@@ -3042,340 +2943,7 @@
       "halfLen": 8.944,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-640 (10 cells) -\u003E giant"
-    },
-    {
-      "x": 812,
-      "z": -1092,
-      "yawRad": 2.49809,
-      "halfLen": 40,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-893 (10 cells) -\u003E giant"
-    },
-    {
-      "x": -1088,
-      "z": -860,
-      "yawRad": -2.03444,
-      "halfLen": 8.944,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-1059 (10 cells) -\u003E giant"
-    },
-    {
-      "x": -1060,
-      "z": -528,
-      "yawRad": 2.67794,
-      "halfLen": 8.944,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-1347 (10 cells) -\u003E giant"
-    },
-    {
-      "x": -1048,
-      "z": -296,
-      "yawRad": -2.35619,
-      "halfLen": 5.657,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-1879 (10 cells) -\u003E giant"
-    },
-    {
-      "x": 148,
-      "z": -1092,
-      "yawRad": 3.14159,
-      "halfLen": 8,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-929 (9 cells) -\u003E giant"
-    },
-    {
-      "x": -600,
-      "z": -560,
-      "yawRad": 0.7854,
-      "halfLen": 5.657,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-1290 (9 cells) -\u003E giant"
-    },
-    {
-      "x": -656,
-      "z": -568,
-      "yawRad": -0.7854,
-      "halfLen": 5.657,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-1327 (9 cells) -\u003E giant"
-    },
-    {
-      "x": -1116,
-      "z": -152,
-      "yawRad": -2.67794,
-      "halfLen": 8.944,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2153 (9 cells) -\u003E giant"
-    },
-    {
-      "x": -1364,
-      "z": -152,
-      "yawRad": 0.46365,
-      "halfLen": 8.944,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2173 (9 cells) -\u003E giant"
-    },
-    {
-      "x": -1520,
-      "z": -156,
-      "yawRad": -1.10715,
-      "halfLen": 8.944,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-2188 (9 cells) -\u003E giant"
-    },
-    {
-      "x": 356,
-      "z": 224,
-      "yawRad": 0.98279,
-      "halfLen": 14.422,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-2615 (9 cells) -\u003E giant"
-    },
-    {
-      "x": -352,
-      "z": 368,
-      "yawRad": -2.35619,
-      "halfLen": 5.657,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-2746 (9 cells) -\u003E giant"
-    },
-    {
-      "x": 1292,
-      "z": -1512,
-      "yawRad": 2.49809,
-      "halfLen": 20,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-23 (8 cells) -\u003E giant"
-    },
-    {
-      "x": 1332,
-      "z": -1392,
-      "yawRad": -0.69474,
-      "halfLen": 31.241,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-315 (8 cells) -\u003E giant"
-    },
-    {
-      "x": 1052,
-      "z": -1284,
-      "yawRad": -0.7854,
-      "halfLen": 22.627,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-582 (8 cells) -\u003E giant"
-    },
-    {
-      "x": 272,
-      "z": -1084,
-      "yawRad": -0.588,
-      "halfLen": 14.422,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-940 (8 cells) -\u003E giant"
-    },
-    {
-      "x": 676,
-      "z": -1052,
-      "yawRad": 2.35619,
-      "halfLen": 11.314,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-982 (8 cells) -\u003E giant"
-    },
-    {
-      "x": 700,
-      "z": -1044,
-      "yawRad": 2.03444,
-      "halfLen": 17.889,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-984 (8 cells) -\u003E giant"
-    },
-    {
-      "x": 40,
-      "z": -856,
-      "yawRad": -2.35619,
-      "halfLen": 5.657,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-1064 (8 cells) -\u003E giant"
-    },
-    {
-      "x": -1504,
-      "z": -568,
-      "yawRad": 0.32175,
-      "halfLen": 12.649,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-1313 (8 cells) -\u003E giant"
-    },
-    {
-      "x": -780,
-      "z": -268,
-      "yawRad": 0,
-      "halfLen": 16,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-1941 (8 cells) -\u003E giant"
-    },
-    {
-      "x": -688,
-      "z": -224,
-      "yawRad": -0.7854,
-      "halfLen": 5.657,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-2025 (8 cells) -\u003E giant"
-    },
-    {
-      "x": -608,
-      "z": 292,
-      "yawRad": 2.03444,
-      "halfLen": 8.944,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-2683 (8 cells) -\u003E giant"
-    },
-    {
-      "x": 16,
-      "z": 1356,
-      "yawRad": 0,
-      "halfLen": 36,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2908 (8 cells) -\u003E giant"
-    },
-    {
-      "x": 1504,
-      "z": -1480,
-      "yawRad": 2.60117,
-      "halfLen": 23.324,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-104 (7 cells) -\u003E giant"
-    },
-    {
-      "x": 1504,
-      "z": -1460,
-      "yawRad": 2.55359,
-      "halfLen": 14.422,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-169 (7 cells) -\u003E giant"
-    },
-    {
-      "x": 744,
-      "z": -1300,
-      "yawRad": 2.2143,
-      "halfLen": 20,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-445 (7 cells) -\u003E giant"
-    },
-    {
-      "x": -1272,
-      "z": -616,
-      "yawRad": 0.7854,
-      "halfLen": 5.657,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-1195 (7 cells) -\u003E giant"
-    },
-    {
-      "x": -512,
-      "z": -620,
-      "yawRad": -1.10715,
-      "halfLen": 8.944,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-1222 (7 cells) -\u003E giant"
-    },
-    {
-      "x": 56,
-      "z": -620,
-      "yawRad": -0.38051,
-      "halfLen": 21.541,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-1226 (7 cells) -\u003E giant"
-    },
-    {
-      "x": -872,
-      "z": -240,
-      "yawRad": -2.35619,
-      "halfLen": 5.657,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-1992 (7 cells) -\u003E giant"
-    },
-    {
-      "x": -912,
-      "z": -112,
-      "yawRad": -0.7854,
-      "halfLen": 5.657,
-      "halfWidth": 4,
-      "kind": "b",
-      "reason": "pocket-2327 (7 cells) -\u003E giant"
-    },
-    {
-      "x": -280,
-      "z": 48,
-      "yawRad": 0.7854,
-      "halfLen": 5.657,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-2432 (7 cells) -\u003E giant"
-    },
-    {
-      "x": -388,
-      "z": 1436,
-      "yawRad": 2.67794,
-      "halfLen": 17.889,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2961 (7 cells) -\u003E giant"
-    },
-    {
-      "x": 1036,
-      "z": -1368,
-      "yawRad": 2.89661,
-      "halfLen": 16.492,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-340 (6 cells) -\u003E giant"
-    },
-    {
-      "x": 784,
-      "z": -1236,
-      "yawRad": 0,
-      "halfLen": 12,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-626 (6 cells) -\u003E giant"
-    },
-    {
-      "x": -536,
-      "z": -1196,
-      "yawRad": 2.55359,
-      "halfLen": 14.422,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-651 (6 cells) -\u003E giant"
+      "reason": "pocket-654 (10 cells) -\u003E giant"
     },
     {
       "x": 980,
@@ -3384,7 +2952,277 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-840 (6 cells) -\u003E giant"
+      "reason": "pocket-855 (10 cells) -\u003E giant"
+    },
+    {
+      "x": 812,
+      "z": -1092,
+      "yawRad": 2.49809,
+      "halfLen": 40,
+      "halfWidth": 5,
+      "kind": "b",
+      "reason": "pocket-908 (10 cells) -\u003E giant"
+    },
+    {
+      "x": -1088,
+      "z": -860,
+      "yawRad": -2.03444,
+      "halfLen": 8.944,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-1074 (10 cells) -\u003E giant"
+    },
+    {
+      "x": -1060,
+      "z": -528,
+      "yawRad": 2.67794,
+      "halfLen": 8.944,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-1362 (10 cells) -\u003E giant"
+    },
+    {
+      "x": -1048,
+      "z": -296,
+      "yawRad": -2.35619,
+      "halfLen": 5.657,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-1887 (10 cells) -\u003E giant"
+    },
+    {
+      "x": -1520,
+      "z": -156,
+      "yawRad": -1.10715,
+      "halfLen": 8.944,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-2197 (10 cells) -\u003E giant"
+    },
+    {
+      "x": 148,
+      "z": -1092,
+      "yawRad": 3.14159,
+      "halfLen": 8,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-944 (9 cells) -\u003E giant"
+    },
+    {
+      "x": -600,
+      "z": -560,
+      "yawRad": 0.7854,
+      "halfLen": 5.657,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-1305 (9 cells) -\u003E giant"
+    },
+    {
+      "x": -656,
+      "z": -568,
+      "yawRad": -0.7854,
+      "halfLen": 5.657,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-1342 (9 cells) -\u003E giant"
+    },
+    {
+      "x": -1116,
+      "z": -152,
+      "yawRad": -2.67794,
+      "halfLen": 8.944,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-2163 (9 cells) -\u003E giant"
+    },
+    {
+      "x": -1364,
+      "z": -152,
+      "yawRad": 0.46365,
+      "halfLen": 8.944,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-2183 (9 cells) -\u003E giant"
+    },
+    {
+      "x": 356,
+      "z": 224,
+      "yawRad": 0.98279,
+      "halfLen": 14.422,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-2625 (9 cells) -\u003E giant"
+    },
+    {
+      "x": -352,
+      "z": 368,
+      "yawRad": -2.35619,
+      "halfLen": 5.657,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-2761 (9 cells) -\u003E giant"
+    },
+    {
+      "x": 1144,
+      "z": -1264,
+      "yawRad": 2.11122,
+      "halfLen": 23.324,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-542 (8 cells) -\u003E giant"
+    },
+    {
+      "x": 272,
+      "z": -1084,
+      "yawRad": -0.588,
+      "halfLen": 14.422,
+      "halfWidth": 5,
+      "kind": "b",
+      "reason": "pocket-955 (8 cells) -\u003E giant"
+    },
+    {
+      "x": 676,
+      "z": -1052,
+      "yawRad": 2.35619,
+      "halfLen": 11.314,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-997 (8 cells) -\u003E giant"
+    },
+    {
+      "x": 40,
+      "z": -856,
+      "yawRad": -2.35619,
+      "halfLen": 5.657,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-1079 (8 cells) -\u003E giant"
+    },
+    {
+      "x": -1504,
+      "z": -568,
+      "yawRad": 0.32175,
+      "halfLen": 12.649,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-1328 (8 cells) -\u003E giant"
+    },
+    {
+      "x": -780,
+      "z": -268,
+      "yawRad": 0,
+      "halfLen": 16,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-1952 (8 cells) -\u003E giant"
+    },
+    {
+      "x": -688,
+      "z": -224,
+      "yawRad": -0.7854,
+      "halfLen": 5.657,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-2036 (8 cells) -\u003E giant"
+    },
+    {
+      "x": -608,
+      "z": 292,
+      "yawRad": 2.03444,
+      "halfLen": 8.944,
+      "halfWidth": 5,
+      "kind": "b",
+      "reason": "pocket-2694 (8 cells) -\u003E giant"
+    },
+    {
+      "x": 16,
+      "z": 1356,
+      "yawRad": 0,
+      "halfLen": 36,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-2923 (8 cells) -\u003E giant"
+    },
+    {
+      "x": 1504,
+      "z": -1480,
+      "yawRad": 2.60117,
+      "halfLen": 23.324,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-95 (7 cells) -\u003E giant"
+    },
+    {
+      "x": -1272,
+      "z": -616,
+      "yawRad": 0.7854,
+      "halfLen": 5.657,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-1210 (7 cells) -\u003E giant"
+    },
+    {
+      "x": -512,
+      "z": -620,
+      "yawRad": -1.10715,
+      "halfLen": 8.944,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-1237 (7 cells) -\u003E giant"
+    },
+    {
+      "x": 56,
+      "z": -620,
+      "yawRad": -0.38051,
+      "halfLen": 21.541,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-1241 (7 cells) -\u003E giant"
+    },
+    {
+      "x": -872,
+      "z": -240,
+      "yawRad": -2.35619,
+      "halfLen": 5.657,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-2003 (7 cells) -\u003E giant"
+    },
+    {
+      "x": -908,
+      "z": -112,
+      "yawRad": -0.46365,
+      "halfLen": 8.944,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-2338 (7 cells) -\u003E giant"
+    },
+    {
+      "x": -280,
+      "z": 48,
+      "yawRad": 0.7854,
+      "halfLen": 5.657,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-2442 (7 cells) -\u003E giant"
+    },
+    {
+      "x": -388,
+      "z": 1436,
+      "yawRad": 2.67794,
+      "halfLen": 17.889,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-2976 (7 cells) -\u003E giant"
+    },
+    {
+      "x": -536,
+      "z": -1196,
+      "yawRad": 2.55359,
+      "halfLen": 14.422,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-665 (6 cells) -\u003E giant"
     },
     {
       "x": 208,
@@ -3393,7 +3231,7 @@
       "halfLen": 12,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-955 (6 cells) -\u003E giant"
+      "reason": "pocket-970 (6 cells) -\u003E giant"
     },
     {
       "x": 236,
@@ -3402,7 +3240,7 @@
       "halfLen": 4,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1071 (6 cells) -\u003E giant"
+      "reason": "pocket-1086 (6 cells) -\u003E giant"
     },
     {
       "x": -104,
@@ -3411,7 +3249,7 @@
       "halfLen": 5.657,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-1415 (6 cells) -\u003E giant"
+      "reason": "pocket-1428 (6 cells) -\u003E giant"
     },
     {
       "x": -680,
@@ -3420,7 +3258,7 @@
       "halfLen": 20.396,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-1457 (6 cells) -\u003E giant"
+      "reason": "pocket-1468 (6 cells) -\u003E giant"
     },
     {
       "x": -484,
@@ -3429,7 +3267,7 @@
       "halfLen": 11.314,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1462 (6 cells) -\u003E giant"
+      "reason": "pocket-1473 (6 cells) -\u003E giant"
     },
     {
       "x": -544,
@@ -3438,7 +3276,7 @@
       "halfLen": 8.944,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1487 (6 cells) -\u003E giant"
+      "reason": "pocket-1499 (6 cells) -\u003E giant"
     },
     {
       "x": -896,
@@ -3447,7 +3285,16 @@
       "halfLen": 12.649,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1863 (6 cells) -\u003E giant"
+      "reason": "pocket-1870 (6 cells) -\u003E giant"
+    },
+    {
+      "x": 512,
+      "z": -308,
+      "yawRad": -1.10715,
+      "halfLen": 26.833,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-1916 (6 cells) -\u003E giant"
     },
     {
       "x": -836,
@@ -3456,7 +3303,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2006 (6 cells) -\u003E giant"
+      "reason": "pocket-2017 (6 cells) -\u003E giant"
     },
     {
       "x": -1320,
@@ -3465,7 +3312,7 @@
       "halfLen": 5.657,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2035 (6 cells) -\u003E giant"
+      "reason": "pocket-2046 (6 cells) -\u003E giant"
     },
     {
       "x": -1080,
@@ -3474,7 +3321,7 @@
       "halfLen": 5.657,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-2324 (6 cells) -\u003E giant"
+      "reason": "pocket-2335 (6 cells) -\u003E giant"
     },
     {
       "x": -776,
@@ -3483,7 +3330,7 @@
       "halfLen": 4,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-2353 (6 cells) -\u003E giant"
+      "reason": "pocket-2364 (6 cells) -\u003E giant"
     },
     {
       "x": 160,
@@ -3492,16 +3339,16 @@
       "halfLen": 4,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2504 (6 cells) -\u003E giant"
+      "reason": "pocket-2513 (6 cells) -\u003E giant"
     },
     {
-      "x": -836,
-      "z": 212,
-      "yawRad": -2.67794,
-      "halfLen": 17.889,
-      "halfWidth": 4,
+      "x": -668,
+      "z": 288,
+      "yawRad": -0.46365,
+      "halfLen": 8.944,
+      "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-2622 (6 cells) -\u003E giant"
+      "reason": "pocket-2710 (6 cells) -\u003E giant"
     },
     {
       "x": -264,
@@ -3510,7 +3357,7 @@
       "halfLen": 5.657,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-2703 (6 cells) -\u003E giant"
+      "reason": "pocket-2717 (6 cells) -\u003E giant"
     },
     {
       "x": 1004,
@@ -3519,7 +3366,7 @@
       "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2836 (6 cells) -\u003E giant"
+      "reason": "pocket-2851 (6 cells) -\u003E giant"
     },
     {
       "x": 448,
@@ -3528,7 +3375,7 @@
       "halfLen": 5.657,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-2850 (6 cells) -\u003E giant"
+      "reason": "pocket-2865 (6 cells) -\u003E giant"
     },
     {
       "x": 48,
@@ -3537,16 +3384,16 @@
       "halfLen": 31.241,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-150 (5 cells) -\u003E giant"
+      "reason": "pocket-142 (5 cells) -\u003E giant"
     },
     {
-      "x": 1332,
-      "z": -1416,
-      "yawRad": -0.98279,
-      "halfLen": 14.422,
-      "halfWidth": 4,
+      "x": 1172,
+      "z": -1424,
+      "yawRad": 2.67794,
+      "halfLen": 26.833,
+      "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-263 (5 cells) -\u003E giant"
+      "reason": "pocket-218 (5 cells) -\u003E giant"
     },
     {
       "x": -12,
@@ -3555,7 +3402,7 @@
       "halfLen": 28.844,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-302 (5 cells) -\u003E giant"
+      "reason": "pocket-305 (5 cells) -\u003E giant"
     },
     {
       "x": 608,
@@ -3564,16 +3411,7 @@
       "halfLen": 5.657,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-802 (5 cells) -\u003E giant"
-    },
-    {
-      "x": 168,
-      "z": -1080,
-      "yawRad": 2.81984,
-      "halfLen": 12.649,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-939 (5 cells) -\u003E giant"
+      "reason": "pocket-817 (5 cells) -\u003E giant"
     },
     {
       "x": 368,
@@ -3582,7 +3420,7 @@
       "halfLen": 4,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-956 (5 cells) -\u003E giant"
+      "reason": "pocket-971 (5 cells) -\u003E giant"
     },
     {
       "x": -1368,
@@ -3591,7 +3429,7 @@
       "halfLen": 5.657,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1016 (5 cells) -\u003E giant"
+      "reason": "pocket-1031 (5 cells) -\u003E giant"
     },
     {
       "x": -1072,
@@ -3600,7 +3438,7 @@
       "halfLen": 5.657,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1029 (5 cells) -\u003E giant"
+      "reason": "pocket-1044 (5 cells) -\u003E giant"
     },
     {
       "x": -48,
@@ -3609,7 +3447,7 @@
       "halfLen": 5.657,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-1183 (5 cells) -\u003E giant"
+      "reason": "pocket-1198 (5 cells) -\u003E giant"
     },
     {
       "x": -96,
@@ -3618,7 +3456,7 @@
       "halfLen": 8.944,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-1330 (5 cells) -\u003E giant"
+      "reason": "pocket-1345 (5 cells) -\u003E giant"
     },
     {
       "x": -1000,
@@ -3627,7 +3465,7 @@
       "halfLen": 12.649,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-1690 (5 cells) -\u003E giant"
+      "reason": "pocket-1698 (5 cells) -\u003E giant"
     },
     {
       "x": -1128,
@@ -3636,7 +3474,7 @@
       "halfLen": 14.422,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-1722 (5 cells) -\u003E giant"
+      "reason": "pocket-1728 (5 cells) -\u003E giant"
     },
     {
       "x": -1100,
@@ -3645,7 +3483,7 @@
       "halfLen": 8.944,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1951 (5 cells) -\u003E giant"
+      "reason": "pocket-1962 (5 cells) -\u003E giant"
     },
     {
       "x": -708,
@@ -3654,7 +3492,7 @@
       "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1953 (5 cells) -\u003E giant"
+      "reason": "pocket-1964 (5 cells) -\u003E giant"
     },
     {
       "x": -1380,
@@ -3663,25 +3501,16 @@
       "halfLen": 11.314,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2054 (5 cells) -\u003E giant"
+      "reason": "pocket-2065 (5 cells) -\u003E giant"
     },
     {
-      "x": -1380,
-      "z": -188,
-      "yawRad": 0,
+      "x": -1292,
+      "z": -220,
+      "yawRad": -1.5708,
       "halfLen": 8,
-      "halfWidth": 4,
+      "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2072 (5 cells) -\u003E giant"
-    },
-    {
-      "x": -1352,
-      "z": -208,
-      "yawRad": -2.35619,
-      "halfLen": 16.971,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-2093 (5 cells) -\u003E giant"
+      "reason": "pocket-2069 (5 cells) -\u003E giant"
     },
     {
       "x": -1220,
@@ -3690,16 +3519,7 @@
       "halfLen": 8.944,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-2114 (5 cells) -\u003E giant"
-    },
-    {
-      "x": -992,
-      "z": -168,
-      "yawRad": -0.7854,
-      "halfLen": 5.657,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-2177 (5 cells) -\u003E giant"
+      "reason": "pocket-2125 (5 cells) -\u003E giant"
     },
     {
       "x": 128,
@@ -3708,7 +3528,7 @@
       "halfLen": 5.657,
       "halfWidth": 3,
       "kind": "c",
-      "reason": "pocket-2424 (5 cells) -\u003E giant"
+      "reason": "pocket-2434 (5 cells) -\u003E giant"
     },
     {
       "x": -1300,
@@ -3717,7 +3537,7 @@
       "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2457 (5 cells) -\u003E giant"
+      "reason": "pocket-2466 (5 cells) -\u003E giant"
     },
     {
       "x": 88,
@@ -3726,7 +3546,16 @@
       "halfLen": 5.657,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-2506 (5 cells) -\u003E giant"
+      "reason": "pocket-2515 (5 cells) -\u003E giant"
+    },
+    {
+      "x": -1288,
+      "z": 120,
+      "yawRad": 2.35619,
+      "halfLen": 5.657,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-2518 (5 cells) -\u003E giant"
     },
     {
       "x": -512,
@@ -3735,16 +3564,16 @@
       "halfLen": 5.657,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-2540 (5 cells) -\u003E giant"
+      "reason": "pocket-2550 (5 cells) -\u003E giant"
     },
     {
-      "x": 1188,
-      "z": -1396,
-      "yawRad": 2.35619,
-      "halfLen": 22.627,
-      "halfWidth": 7.5,
+      "x": -836,
+      "z": 212,
+      "yawRad": -2.67794,
+      "halfLen": 17.889,
+      "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-251 (4 cells) -\u003E giant"
+      "reason": "pocket-2632 (5 cells) -\u003E giant"
     },
     {
       "x": 1060,
@@ -3753,7 +3582,7 @@
       "halfLen": 22.627,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-309 (4 cells) -\u003E giant"
+      "reason": "pocket-312 (4 cells) -\u003E giant"
     },
     {
       "x": 648,
@@ -3762,7 +3591,7 @@
       "halfLen": 12.649,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-464 (4 cells) -\u003E giant"
+      "reason": "pocket-472 (4 cells) -\u003E giant"
     },
     {
       "x": 452,
@@ -3771,16 +3600,7 @@
       "halfLen": 8.944,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-545 (4 cells) -\u003E giant"
-    },
-    {
-      "x": 756,
-      "z": -1224,
-      "yawRad": 0.16515,
-      "halfLen": 24.331,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-657 (4 cells) -\u003E giant"
+      "reason": "pocket-551 (4 cells) -\u003E giant"
     },
     {
       "x": -872,
@@ -3789,16 +3609,7 @@
       "halfLen": 5.657,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-853 (4 cells) -\u003E giant"
-    },
-    {
-      "x": 792,
-      "z": -1104,
-      "yawRad": 2.81984,
-      "halfLen": 12.649,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-915 (4 cells) -\u003E giant"
+      "reason": "pocket-867 (4 cells) -\u003E giant"
     },
     {
       "x": 736,
@@ -3807,7 +3618,7 @@
       "halfLen": 16.971,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-933 (4 cells) -\u003E giant"
+      "reason": "pocket-948 (4 cells) -\u003E giant"
     },
     {
       "x": -1400,
@@ -3816,16 +3627,16 @@
       "halfLen": 5.657,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-966 (4 cells) -\u003E giant"
+      "reason": "pocket-981 (4 cells) -\u003E giant"
     },
     {
-      "x": 300,
-      "z": -1060,
-      "yawRad": -0.7854,
-      "halfLen": 11.314,
-      "halfWidth": 6,
+      "x": 288,
+      "z": -1036,
+      "yawRad": 2.03444,
+      "halfLen": 8.944,
+      "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-988 (4 cells) -\u003E giant"
+      "reason": "pocket-1003 (4 cells) -\u003E giant"
     },
     {
       "x": -1372,
@@ -3834,7 +3645,7 @@
       "halfLen": 8.944,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1002 (4 cells) -\u003E giant"
+      "reason": "pocket-1017 (4 cells) -\u003E giant"
     },
     {
       "x": 716,
@@ -3843,7 +3654,7 @@
       "halfLen": 11.314,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-1049 (4 cells) -\u003E giant"
+      "reason": "pocket-1064 (4 cells) -\u003E giant"
     },
     {
       "x": 468,
@@ -3852,7 +3663,7 @@
       "halfLen": 4,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-1099 (4 cells) -\u003E giant"
+      "reason": "pocket-1114 (4 cells) -\u003E giant"
     },
     {
       "x": -744,
@@ -3861,16 +3672,7 @@
       "halfLen": 4,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-1288 (4 cells) -\u003E giant"
-    },
-    {
-      "x": -868,
-      "z": -520,
-      "yawRad": -1.5708,
-      "halfLen": 4,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-1454 (4 cells) -\u003E giant"
+      "reason": "pocket-1303 (4 cells) -\u003E giant"
     },
     {
       "x": -940,
@@ -3879,7 +3681,7 @@
       "halfLen": 8.944,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-1518 (4 cells) -\u003E giant"
+      "reason": "pocket-1531 (4 cells) -\u003E giant"
     },
     {
       "x": 276,
@@ -3888,7 +3690,7 @@
       "halfLen": 25.298,
       "halfWidth": 7.5,
       "kind": "c",
-      "reason": "pocket-1657 (4 cells) -\u003E giant"
+      "reason": "pocket-1668 (4 cells) -\u003E giant"
     },
     {
       "x": -1040,
@@ -3897,7 +3699,7 @@
       "halfLen": 5.657,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1725 (4 cells) -\u003E giant"
+      "reason": "pocket-1731 (4 cells) -\u003E giant"
     },
     {
       "x": -636,
@@ -3906,7 +3708,7 @@
       "halfLen": 11.314,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-1744 (4 cells) -\u003E giant"
+      "reason": "pocket-1750 (4 cells) -\u003E giant"
     },
     {
       "x": -660,
@@ -3915,16 +3717,16 @@
       "halfLen": 14.422,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-1763 (4 cells) -\u003E giant"
+      "reason": "pocket-1769 (4 cells) -\u003E giant"
     },
     {
-      "x": -636,
-      "z": -356,
-      "yawRad": 1.5708,
+      "x": -628,
+      "z": -364,
+      "yawRad": 0,
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1765 (4 cells) -\u003E giant"
+      "reason": "pocket-1771 (4 cells) -\u003E giant"
     },
     {
       "x": 88,
@@ -3933,7 +3735,7 @@
       "halfLen": 4,
       "halfWidth": 5,
       "kind": "c",
-      "reason": "pocket-1780 (4 cells) -\u003E giant"
+      "reason": "pocket-1786 (4 cells) -\u003E giant"
     },
     {
       "x": -640,
@@ -3942,16 +3744,16 @@
       "halfLen": 5.657,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-1883 (4 cells) -\u003E giant"
+      "reason": "pocket-1891 (4 cells) -\u003E giant"
     },
     {
       "x": 420,
       "z": -196,
       "yawRad": -0.32175,
       "halfLen": 25.298,
-      "halfWidth": 7.5,
+      "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-2110 (4 cells) -\u003E giant"
+      "reason": "pocket-2121 (4 cells) -\u003E giant"
     },
     {
       "x": 4,
@@ -3960,7 +3762,16 @@
       "halfLen": 22.627,
       "halfWidth": 7.5,
       "kind": "c",
-      "reason": "pocket-2203 (4 cells) -\u003E giant"
+      "reason": "pocket-2212 (4 cells) -\u003E giant"
+    },
+    {
+      "x": -1512,
+      "z": -124,
+      "yawRad": 2.03444,
+      "halfLen": 8.944,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-2274 (4 cells) -\u003E giant"
     },
     {
       "x": -1348,
@@ -3969,7 +3780,7 @@
       "halfLen": 4,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2286 (4 cells) -\u003E giant"
+      "reason": "pocket-2297 (4 cells) -\u003E giant"
     },
     {
       "x": -1108,
@@ -3978,7 +3789,7 @@
       "halfLen": 8.944,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2399 (4 cells) -\u003E giant"
+      "reason": "pocket-2409 (4 cells) -\u003E giant"
     },
     {
       "x": 204,
@@ -3987,7 +3798,7 @@
       "halfLen": 8.944,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-2526 (4 cells) -\u003E giant"
+      "reason": "pocket-2536 (4 cells) -\u003E giant"
     },
     {
       "x": -1348,
@@ -3996,16 +3807,7 @@
       "halfLen": 8.944,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-2527 (4 cells) -\u003E giant"
-    },
-    {
-      "x": -1420,
-      "z": 272,
-      "yawRad": 2.49809,
-      "halfLen": 20,
-      "halfWidth": 5,
-      "kind": "b",
-      "reason": "pocket-2649 (4 cells) -\u003E giant"
+      "reason": "pocket-2537 (4 cells) -\u003E giant"
     },
     {
       "x": -688,
@@ -4014,7 +3816,7 @@
       "halfLen": 8.944,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2852 (4 cells) -\u003E giant"
+      "reason": "pocket-2868 (4 cells) -\u003E giant"
     },
     {
       "x": -224,
@@ -4023,7 +3825,7 @@
       "halfLen": 8.944,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-2924 (4 cells) -\u003E giant"
+      "reason": "pocket-2939 (4 cells) -\u003E giant"
     },
     {
       "x": -588,
@@ -4032,25 +3834,43 @@
       "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2619 (32 cells) -\u003E giant"
+      "reason": "pocket-2634 (32 cells) -\u003E giant"
     },
     {
-      "x": 964,
-      "z": -1152,
-      "yawRad": -2.67794,
+      "x": 1368,
+      "z": -1460,
+      "yawRad": -1.10715,
       "halfLen": 8.944,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-829 (10 cells) -\u003E giant"
-    },
-    {
-      "x": 1028,
-      "z": -1348,
-      "yawRad": 0,
-      "halfLen": 8,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-379 (9 cells) -\u003E giant"
+      "reason": "pocket-131 (21 cells) -\u003E giant"
+    },
+    {
+      "x": 1332,
+      "z": -1404,
+      "yawRad": 2.67794,
+      "halfLen": 35.777,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-152 (12 cells) -\u003E giant"
+    },
+    {
+      "x": -1504,
+      "z": -144,
+      "yawRad": -0.1974,
+      "halfLen": 20.396,
+      "halfWidth": 5,
+      "kind": "b",
+      "reason": "pocket-2138 (10 cells) -\u003E giant"
+    },
+    {
+      "x": 1428,
+      "z": -1464,
+      "yawRad": -0.24498,
+      "halfLen": 16.492,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-153 (9 cells) -\u003E giant"
     },
     {
       "x": -628,
@@ -4059,34 +3879,43 @@
       "halfLen": 8.944,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-1257 (9 cells) -\u003E giant"
+      "reason": "pocket-1275 (9 cells) -\u003E giant"
     },
     {
-      "x": -656,
-      "z": -560,
-      "yawRad": -0.32175,
-      "halfLen": 12.649,
-      "halfWidth": 6,
+      "x": 1008,
+      "z": -1268,
+      "yawRad": 3.14159,
+      "halfLen": 28,
+      "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-1296 (9 cells) -\u003E giant"
+      "reason": "pocket-569 (8 cells) -\u003E giant"
     },
     {
-      "x": 1092,
-      "z": -1304,
-      "yawRad": 2.89661,
-      "halfLen": 16.492,
+      "x": 700,
+      "z": -1044,
+      "yawRad": 2.03444,
+      "halfLen": 17.889,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-457 (8 cells) -\u003E giant"
+      "reason": "pocket-976 (8 cells) -\u003E giant"
     },
     {
-      "x": -728,
+      "x": -724,
       "z": -200,
-      "yawRad": 2.35619,
-      "halfLen": 5.657,
-      "halfWidth": 6,
+      "yawRad": 2.67794,
+      "halfLen": 8.944,
+      "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-1974 (8 cells) -\u003E giant"
+      "reason": "pocket-1984 (8 cells) -\u003E giant"
+    },
+    {
+      "x": 744,
+      "z": -1304,
+      "yawRad": 2.35619,
+      "halfLen": 16.971,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-440 (7 cells) -\u003E giant"
     },
     {
       "x": -1260,
@@ -4095,7 +3924,7 @@
       "halfLen": 8.944,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1166 (7 cells) -\u003E giant"
+      "reason": "pocket-1184 (7 cells) -\u003E giant"
     },
     {
       "x": -880,
@@ -4104,16 +3933,25 @@
       "halfLen": 8.944,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1942 (7 cells) -\u003E giant"
+      "reason": "pocket-1952 (7 cells) -\u003E giant"
     },
     {
-      "x": -916,
-      "z": -92,
-      "yawRad": 1.10715,
-      "halfLen": 17.889,
+      "x": -956,
+      "z": -76,
+      "yawRad": 2.35619,
+      "halfLen": 11.314,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-2261 (7 cells) -\u003E giant"
+      "reason": "pocket-2274 (7 cells) -\u003E giant"
+    },
+    {
+      "x": 1028,
+      "z": -1356,
+      "yawRad": 2.35619,
+      "halfLen": 11.314,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-333 (6 cells) -\u003E giant"
     },
     {
       "x": 736,
@@ -4122,7 +3960,7 @@
       "halfLen": 5.657,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-939 (6 cells) -\u003E giant"
+      "reason": "pocket-955 (6 cells) -\u003E giant"
     },
     {
       "x": 480,
@@ -4131,7 +3969,7 @@
       "halfLen": 12.649,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2776 (6 cells) -\u003E giant"
+      "reason": "pocket-2793 (6 cells) -\u003E giant"
     },
     {
       "x": 652,
@@ -4140,7 +3978,16 @@
       "halfLen": 16.492,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-781 (5 cells) -\u003E giant"
+      "reason": "pocket-796 (5 cells) -\u003E giant"
+    },
+    {
+      "x": 176,
+      "z": -1088,
+      "yawRad": -2.81984,
+      "halfLen": 12.649,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-929 (5 cells) -\u003E giant"
     },
     {
       "x": 640,
@@ -4149,7 +3996,7 @@
       "halfLen": 20.396,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-957 (5 cells) -\u003E giant"
+      "reason": "pocket-973 (5 cells) -\u003E giant"
     },
     {
       "x": -1356,
@@ -4158,16 +4005,16 @@
       "halfLen": 14.422,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-990 (5 cells) -\u003E giant"
+      "reason": "pocket-1008 (5 cells) -\u003E giant"
     },
     {
       "x": -24,
-      "z": -660,
-      "yawRad": -0.588,
-      "halfLen": 14.422,
-      "halfWidth": 3,
+      "z": -656,
+      "yawRad": -0.32175,
+      "halfLen": 12.649,
+      "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-1154 (5 cells) -\u003E giant"
+      "reason": "pocket-1172 (5 cells) -\u003E giant"
     },
     {
       "x": -808,
@@ -4176,25 +4023,16 @@
       "halfLen": 8.944,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1850 (5 cells) -\u003E giant"
+      "reason": "pocket-1859 (5 cells) -\u003E giant"
     },
     {
-      "x": -1080,
-      "z": -272,
+      "x": -1352,
+      "z": -208,
       "yawRad": -2.35619,
       "halfLen": 16.971,
-      "halfWidth": 3,
+      "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-1902 (5 cells) -\u003E giant"
-    },
-    {
-      "x": -1312,
-      "z": -180,
-      "yawRad": 0.2783,
-      "halfLen": 29.12,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "pocket-2037 (5 cells) -\u003E giant"
+      "reason": "pocket-2050 (5 cells) -\u003E giant"
     },
     {
       "x": -996,
@@ -4203,7 +4041,7 @@
       "halfLen": 11.314,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2155 (5 cells) -\u003E giant"
+      "reason": "pocket-2167 (5 cells) -\u003E giant"
     },
     {
       "x": 132,
@@ -4212,25 +4050,34 @@
       "halfLen": 11.314,
       "halfWidth": 3,
       "kind": "c",
-      "reason": "pocket-2357 (5 cells) -\u003E giant"
+      "reason": "pocket-2369 (5 cells) -\u003E giant"
     },
     {
-      "x": 192,
-      "z": -1084,
-      "yawRad": -2.55359,
+      "x": 792,
+      "z": -1104,
+      "yawRad": 2.81984,
+      "halfLen": 12.649,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-908 (4 cells) -\u003E giant"
+    },
+    {
+      "x": 300,
+      "z": -1060,
+      "yawRad": -0.7854,
+      "halfLen": 11.314,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-980 (4 cells) -\u003E giant"
+    },
+    {
+      "x": -1400,
+      "z": -180,
+      "yawRad": 2.55359,
       "halfLen": 14.422,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-931 (4 cells) -\u003E giant"
-    },
-    {
-      "x": -1016,
-      "z": -124,
-      "yawRad": 2.03444,
-      "halfLen": 8.944,
-      "halfWidth": 6,
-      "kind": "b",
-      "reason": "pocket-2182 (4 cells) -\u003E giant"
+      "reason": "pocket-2048 (4 cells) -\u003E giant"
     },
     {
       "x": -1308,
@@ -4239,7 +4086,16 @@
       "halfLen": 14.422,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-2397 (4 cells) -\u003E giant"
+      "reason": "pocket-2408 (4 cells) -\u003E giant"
+    },
+    {
+      "x": -1280,
+      "z": 100,
+      "yawRad": -1.10715,
+      "halfLen": 8.944,
+      "halfWidth": 6,
+      "kind": "b",
+      "reason": "pocket-2452 (4 cells) -\u003E giant"
     },
     {
       "x": -1340,
@@ -4248,16 +4104,7 @@
       "halfLen": 14.422,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-2459 (4 cells) -\u003E giant"
-    },
-    {
-      "x": -1036,
-      "z": 220,
-      "yawRad": 1.10715,
-      "halfLen": 17.889,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-2538 (4 cells) -\u003E giant"
+      "reason": "pocket-2471 (4 cells) -\u003E giant"
     },
     {
       "x": -672,
@@ -4266,7 +4113,7 @@
       "halfLen": 8.944,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2778 (4 cells) -\u003E giant"
+      "reason": "pocket-2796 (4 cells) -\u003E giant"
     },
     {
       "x": -1068,
@@ -4275,16 +4122,16 @@
       "halfLen": 8.944,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-1034 (10 cells) -\u003E giant"
+      "reason": "pocket-1040 (10 cells) -\u003E giant"
     },
     {
-      "x": -1076,
-      "z": -260,
-      "yawRad": 0.7854,
-      "halfLen": 11.314,
-      "halfWidth": 4,
+      "x": -664,
+      "z": -556,
+      "yawRad": -0.38051,
+      "halfLen": 21.541,
+      "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-1901 (8 cells) -\u003E giant"
+      "reason": "pocket-1304 (9 cells) -\u003E giant"
     },
     {
       "x": -544,
@@ -4293,7 +4140,7 @@
       "halfLen": 4,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-2602 (8 cells) -\u003E giant"
+      "reason": "pocket-2609 (8 cells) -\u003E giant"
     },
     {
       "x": 692,
@@ -4302,7 +4149,16 @@
       "halfLen": 31.241,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-958 (7 cells) -\u003E giant"
+      "reason": "pocket-964 (7 cells) -\u003E giant"
+    },
+    {
+      "x": 1012,
+      "z": -1304,
+      "yawRad": 2.67794,
+      "halfLen": 26.833,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-462 (6 cells) -\u003E giant"
     },
     {
       "x": 756,
@@ -4311,7 +4167,16 @@
       "halfLen": 16,
       "halfWidth": 4,
       "kind": "b",
-      "reason": "pocket-941 (6 cells) -\u003E giant"
+      "reason": "pocket-947 (6 cells) -\u003E giant"
+    },
+    {
+      "x": 964,
+      "z": -1268,
+      "yawRad": 2.35619,
+      "halfLen": 11.314,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-552 (4 cells) -\u003E giant"
     },
     {
       "x": 64,
@@ -4320,7 +4185,7 @@
       "halfLen": 20,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "one-way-wall-crossing span=124m"
+      "reason": "one-way-wall-crossing span=116m"
     },
     {
       "x": 96,
@@ -4339,15 +4204,6 @@
       "halfWidth": 7.5,
       "kind": "b",
       "reason": "one-way-wall-crossing span=111m"
-    },
-    {
-      "x": 368,
-      "z": -748,
-      "yawRad": 0,
-      "halfLen": 12,
-      "halfWidth": 7.5,
-      "kind": "b",
-      "reason": "one-way-wall-crossing span=62m"
     },
     {
       "x": 484,
@@ -4374,16 +4230,25 @@
       "halfLen": 4,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-899 (36 cells) -\u003E giant"
+      "reason": "pocket-903 (39 cells) -\u003E giant"
     },
     {
-      "x": 148,
-      "z": -1080,
-      "yawRad": 2.67794,
-      "halfLen": 26.833,
+      "x": 128,
+      "z": -1084,
+      "yawRad": 0.588,
+      "halfLen": 14.422,
       "halfWidth": 7.5,
       "kind": "b",
-      "reason": "pocket-899 (36 cells) -\u003E giant"
+      "reason": "pocket-903 (39 cells) -\u003E giant"
+    },
+    {
+      "x": 1260,
+      "z": -1360,
+      "yawRad": -0.46365,
+      "halfLen": 8.944,
+      "halfWidth": 7.5,
+      "kind": "b",
+      "reason": "pocket-352 (19 cells) -\u003E giant"
     }
   ],
   "roadBuildingOverlaps": [
@@ -4413,9 +4278,9 @@
     },
     {
       "buildingId": 2319,
-      "x": 340.9771,
-      "z": 738.4281,
-      "areaSqM": 153,
+      "x": 340.99667,
+      "z": 738.42053,
+      "areaSqM": 151,
       "seversRoad": false,
       "bypassed": false
     },
@@ -4676,7 +4541,7 @@
       "bypassed": false
     },
     {
-      "buildingId": 2623,
+      "buildingId": 2624,
       "x": -877.3,
       "z": -894.54,
       "areaSqM": 25,
@@ -4812,6 +4677,14 @@
       "bypassed": false
     },
     {
+      "buildingId": 2403,
+      "x": -1419.2894,
+      "z": -93.86842,
+      "areaSqM": 19,
+      "seversRoad": false,
+      "bypassed": false
+    },
+    {
       "buildingId": 2513,
       "x": -1030.8684,
       "z": -798.4474,
@@ -4828,7 +4701,7 @@
       "bypassed": false
     },
     {
-      "buildingId": 2628,
+      "buildingId": 2629,
       "x": -836.6053,
       "z": -923.8684,
       "areaSqM": 19,
@@ -4975,6 +4848,14 @@
       "buildingId": 566,
       "x": 150.5,
       "z": 498.5,
+      "areaSqM": 15,
+      "seversRoad": false,
+      "bypassed": false
+    },
+    {
+      "buildingId": 1217,
+      "x": -299.23334,
+      "z": -224.43333,
       "areaSqM": 15,
       "seversRoad": false,
       "bypassed": false
@@ -5196,14 +5077,6 @@
       "bypassed": false
     },
     {
-      "buildingId": 1217,
-      "x": -299.16666,
-      "z": -224.75,
-      "areaSqM": 12,
-      "seversRoad": false,
-      "bypassed": false
-    },
-    {
       "buildingId": 1338,
       "x": -451.5,
       "z": -51,
@@ -5364,7 +5237,7 @@
       "bypassed": false
     },
     {
-      "buildingId": 2629,
+      "buildingId": 2630,
       "x": -954.0455,
       "z": -848.2273,
       "areaSqM": 11,
@@ -5870,6 +5743,26 @@
   ],
   "rejected": [
     {
+      "x": 104,
+      "z": -1508,
+      "yawRad": 0.9419042,
+      "halfLen": 8,
+      "halfWidth": 2,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-1356-1357",
+      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
+    },
+    {
+      "x": 104,
+      "z": -1500,
+      "yawRad": 2.0079699,
+      "halfLen": 8,
+      "halfWidth": 2,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-1740-1741",
+      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
+    },
+    {
       "x": 1364,
       "z": -1488,
       "yawRad": 2.3371534,
@@ -5910,13 +5803,33 @@
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
-      "x": 1264,
-      "z": -1260,
-      "yawRad": 2.3839257,
+      "x": 1352,
+      "z": -1324,
+      "yawRad": 2.4302068,
       "halfLen": 8,
       "halfWidth": 2,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-13405-13406",
+      "reason": "road-grade road-edge-10344-10345",
+      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
+    },
+    {
+      "x": 1348,
+      "z": -1320,
+      "yawRad": 2.4165127,
+      "halfLen": 8,
+      "halfWidth": 2,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-10344-10728",
+      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
+    },
+    {
+      "x": 1240,
+      "z": -1236,
+      "yawRad": 0.9543345,
+      "halfLen": 8,
+      "halfWidth": 2,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-14554-14555",
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
@@ -6050,6 +5963,26 @@
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
+      "x": 800,
+      "z": -716,
+      "yawRad": 0.25970644,
+      "halfLen": 8,
+      "halfWidth": 2,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-39459-39460",
+      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
+    },
+    {
+      "x": 796,
+      "z": -712,
+      "yawRad": 0.9173241,
+      "halfLen": 8,
+      "halfWidth": 2,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-39459-39843",
+      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
+    },
+    {
       "x": 992,
       "z": -716,
       "yawRad": 2.3600428,
@@ -6090,13 +6023,13 @@
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
-      "x": -500,
+      "x": -508,
       "z": -672,
-      "yawRad": 2.4708805,
+      "yawRad": 2.4070313,
       "halfLen": 8,
       "halfWidth": 2,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-41217-41601",
+      "reason": "road-grade road-edge-41216-41600",
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
@@ -6137,6 +6070,16 @@
       "halfWidth": 2,
       "kind": "road-grade",
       "reason": "road-grade road-edge-42912-43296",
+      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
+    },
+    {
+      "x": 936,
+      "z": -644,
+      "yawRad": 2.3206482,
+      "halfLen": 8,
+      "halfWidth": 2,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-42932-42933",
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
@@ -6207,6 +6150,26 @@
       "halfWidth": 2,
       "kind": "road-grade",
       "reason": "road-grade road-edge-45798-45799",
+      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
+    },
+    {
+      "x": -144,
+      "z": -564,
+      "yawRad": 2.3406982,
+      "halfLen": 8,
+      "halfWidth": 2,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-46637-46638",
+      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
+    },
+    {
+      "x": -140,
+      "z": -560,
+      "yawRad": 2.6333365,
+      "halfLen": 8,
+      "halfWidth": 2,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-46638-47022",
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
@@ -6370,6 +6333,16 @@
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
+      "x": -1268,
+      "z": -416,
+      "yawRad": 2.2978961,
+      "halfLen": 8,
+      "halfWidth": 2,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-53409-53793",
+      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
+    },
+    {
       "x": -1292,
       "z": -408,
       "yawRad": 2.452072,
@@ -6530,13 +6503,13 @@
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
-      "x": 116,
-      "z": -360,
-      "yawRad": 2.5892634,
+      "x": 1412,
+      "z": -336,
+      "yawRad": 0.6932304,
       "halfLen": 8,
       "halfWidth": 2,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-56270-56654",
+      "reason": "road-grade road-edge-57584-57968",
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
@@ -6550,6 +6523,16 @@
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
+      "x": -796,
+      "z": -320,
+      "yawRad": 2.3561945,
+      "halfLen": 8,
+      "halfWidth": 2,
+      "kind": "road-grade",
+      "reason": "road-grade road-edge-58076-58460",
+      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
+    },
+    {
       "x": -728,
       "z": -292,
       "yawRad": 2.5533895,
@@ -6557,16 +6540,6 @@
       "halfWidth": 2,
       "kind": "road-grade",
       "reason": "road-grade road-edge-59620-59621",
-      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
-    },
-    {
-      "x": 680,
-      "z": -284,
-      "yawRad": 2.5287437,
-      "halfLen": 8,
-      "halfWidth": 2,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-60180-60181",
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
@@ -6580,26 +6553,6 @@
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
-      "x": 656,
-      "z": -220,
-      "yawRad": 2.3574138,
-      "halfLen": 8,
-      "halfWidth": 2,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-63249-63250",
-      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
-    },
-    {
-      "x": 648,
-      "z": -196,
-      "yawRad": 2.4447923,
-      "halfLen": 8,
-      "halfWidth": 2,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-64400-64401",
-      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
-    },
-    {
       "x": -808,
       "z": -116,
       "yawRad": 2.63177,
@@ -6610,73 +6563,33 @@
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
-      "x": 624,
-      "z": -100,
-      "yawRad": 2.8047945,
+      "x": 592,
+      "z": -68,
+      "yawRad": 0.36616683,
       "halfLen": 8,
       "halfWidth": 2,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-69005-69006",
+      "reason": "road-grade road-edge-70537-70538",
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
-      "x": 624,
-      "z": -92,
-      "yawRad": 2.482753,
+      "x": 188,
+      "z": 336,
+      "yawRad": 0.62189734,
       "halfLen": 8,
       "halfWidth": 2,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-69389-69390",
+      "reason": "road-grade road-edge-89687-90071",
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
-      "x": 616,
-      "z": -84,
-      "yawRad": 1.8184347,
+      "x": 248,
+      "z": 356,
+      "yawRad": 3.025163,
       "halfLen": 8,
       "halfWidth": 2,
       "kind": "road-grade",
-      "reason": "road-grade road-edge-69772-69773",
-      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
-    },
-    {
-      "x": -92,
-      "z": -72,
-      "yawRad": 0.69099736,
-      "halfLen": 8,
-      "halfWidth": 2,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-70068-70452",
-      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
-    },
-    {
-      "x": 616,
-      "z": -76,
-      "yawRad": 0.43885025,
-      "halfLen": 8,
-      "halfWidth": 2,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-70156-70157",
-      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
-    },
-    {
-      "x": -228,
-      "z": 968,
-      "yawRad": 1.9901396,
-      "halfLen": 8,
-      "halfWidth": 2,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-119971-120355",
-      "rejectReason": "touches-occupancy-or-no-flat-endpoint"
-    },
-    {
-      "x": -220,
-      "z": 984,
-      "yawRad": 1.0041473,
-      "halfLen": 8,
-      "halfWidth": 2,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-120740-121124",
+      "reason": "road-grade road-edge-90846-90847",
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
@@ -6730,33 +6643,23 @@
       "rejectReason": "touches-occupancy-or-no-flat-endpoint"
     },
     {
+      "x": 1052,
+      "z": -1372,
+      "yawRad": 3.14159,
+      "halfLen": 8,
+      "halfWidth": 4,
+      "kind": "b",
+      "reason": "pocket-318 (4 cells) -\u003E giant",
+      "rejectReason": "post-ramp-occupancy-band-shift"
+    },
+    {
       "x": -1116,
       "z": -836,
       "yawRad": 2.67794,
       "halfLen": 17.889,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-1033 (10 cells) -\u003E giant",
-      "rejectReason": "post-ramp-occupancy-band-shift"
-    },
-    {
-      "x": -1292,
-      "z": -232,
-      "yawRad": -1.5708,
-      "halfLen": 20,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-2058 (5 cells) -\u003E giant",
-      "rejectReason": "post-ramp-occupancy-band-shift"
-    },
-    {
-      "x": 72,
-      "z": -340,
-      "yawRad": -0.2783,
-      "halfLen": 29.12,
-      "halfWidth": 3,
-      "kind": "c",
-      "reason": "pocket-1870 (20 cells) -\u003E giant",
+      "reason": "pocket-1051 (10 cells) -\u003E giant",
       "rejectReason": "post-ramp-occupancy-band-shift"
     },
     {
@@ -6766,7 +6669,7 @@
       "halfLen": 12,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1874 (12 cells) -\u003E giant",
+      "reason": "pocket-1873 (12 cells) -\u003E giant",
       "rejectReason": "post-ramp-occupancy-band-shift"
     },
     {
@@ -6776,7 +6679,7 @@
       "halfLen": 12,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-958 (13 cells) -\u003E giant",
+      "reason": "pocket-960 (13 cells) -\u003E giant",
       "rejectReason": "post-ramp-occupancy-band-shift"
     },
     {
@@ -6786,7 +6689,7 @@
       "halfLen": 5.657,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2807 (21 cells) -\u003E giant",
+      "reason": "pocket-2809 (21 cells) -\u003E giant",
       "rejectReason": "post-ramp-occupancy-band-shift"
     },
     {
@@ -6796,7 +6699,7 @@
       "halfLen": 4,
       "halfWidth": 5,
       "kind": "b",
-      "reason": "pocket-1267 (22 cells) -\u003E giant",
+      "reason": "pocket-1269 (22 cells) -\u003E giant",
       "rejectReason": "post-ramp-occupancy-band-shift"
     },
     {
@@ -6806,7 +6709,7 @@
       "halfLen": 8,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-458 (23 cells) -\u003E giant",
+      "reason": "pocket-459 (23 cells) -\u003E giant",
       "rejectReason": "post-ramp-occupancy-band-shift"
     },
     {
@@ -6816,17 +6719,7 @@
       "halfLen": 24.331,
       "halfWidth": 6,
       "kind": "b",
-      "reason": "pocket-751 (29 cells) -\u003E giant",
-      "rejectReason": "post-ramp-occupancy-band-shift"
-    },
-    {
-      "x": 109.002,
-      "z": -1505.357,
-      "yawRad": 0.7219,
-      "halfLen": 12,
-      "halfWidth": 8,
-      "kind": "road-grade",
-      "reason": "road-grade road-edge-1356-1357 at (104.0,-1508.0)",
+      "reason": "pocket-754 (29 cells) -\u003E giant",
       "rejectReason": "post-ramp-occupancy-band-shift"
     },
     {
@@ -6836,7 +6729,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-721 (74 cells)",
+      "reason": "pocket-729 (74 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6846,7 +6739,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1376 (53 cells)",
+      "reason": "pocket-1382 (53 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6856,7 +6749,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2791 (38 cells)",
+      "reason": "pocket-2801 (38 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6866,7 +6759,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "c",
-      "reason": "pocket-1855 (32 cells)",
+      "reason": "pocket-1854 (32 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6876,17 +6769,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2542 (32 cells)",
-      "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
-    },
-    {
-      "x": 1256.267,
-      "z": -1358.4,
-      "yawRad": 0,
-      "halfLen": 8,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-286 (30 cells)",
+      "reason": "pocket-2546 (32 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6896,17 +6779,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2282 (30 cells)",
-      "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
-    },
-    {
-      "x": 1196.96,
-      "z": -1514.72,
-      "yawRad": 0,
-      "halfLen": 8,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-17 (25 cells)",
+      "reason": "pocket-2286 (30 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6916,7 +6789,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2613 (25 cells)",
+      "reason": "pocket-2621 (25 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6926,7 +6799,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-28 (24 cells)",
+      "reason": "pocket-27 (24 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6936,7 +6809,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1852 (24 cells)",
+      "reason": "pocket-1851 (24 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6946,17 +6819,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2492 (24 cells)",
-      "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
-    },
-    {
-      "x": -999.478,
-      "z": -56.87,
-      "yawRad": 0,
-      "halfLen": 8,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-2289 (23 cells)",
+      "reason": "pocket-2495 (24 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6966,7 +6829,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-979 (21 cells)",
+      "reason": "pocket-986 (21 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6976,7 +6839,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2169 (21 cells)",
+      "reason": "pocket-2172 (21 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -6986,7 +6849,17 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2453 (20 cells)",
+      "reason": "pocket-2456 (20 cells)",
+      "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
+    },
+    {
+      "x": 794.737,
+      "z": -1228.842,
+      "yawRad": 0,
+      "halfLen": 8,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-615 (19 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7006,7 +6879,17 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "c",
-      "reason": "pocket-2044 (19 cells)",
+      "reason": "pocket-2045 (19 cells)",
+      "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
+    },
+    {
+      "x": -716.444,
+      "z": -506.667,
+      "yawRad": 0,
+      "halfLen": 8,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-1404 (18 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7016,7 +6899,17 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2463 (18 cells)",
+      "reason": "pocket-2466 (18 cells)",
+      "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
+    },
+    {
+      "x": 1243.529,
+      "z": -1329.647,
+      "yawRad": 0,
+      "halfLen": 8,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-375 (17 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7026,7 +6919,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-487 (17 cells)",
+      "reason": "pocket-498 (17 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7036,7 +6929,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1172 (17 cells)",
+      "reason": "pocket-1179 (17 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7046,7 +6939,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2101 (17 cells)",
+      "reason": "pocket-2105 (17 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7056,7 +6949,17 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2820 (17 cells)",
+      "reason": "pocket-2829 (17 cells)",
+      "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
+    },
+    {
+      "x": 1105,
+      "z": -1339.5,
+      "yawRad": 0,
+      "halfLen": 8,
+      "halfWidth": 3,
+      "kind": "b",
+      "reason": "pocket-370 (16 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7066,7 +6969,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1277 (16 cells)",
+      "reason": "pocket-1284 (16 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7076,7 +6979,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-1510 (16 cells)",
+      "reason": "pocket-1517 (16 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7086,7 +6989,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "c",
-      "reason": "pocket-1974 (16 cells)",
+      "reason": "pocket-1977 (16 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7096,17 +6999,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2494 (16 cells)",
-      "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
-    },
-    {
-      "x": 1321.333,
-      "z": -1381.067,
-      "yawRad": 0,
-      "halfLen": 8,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-269 (15 cells)",
+      "reason": "pocket-2497 (16 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7116,17 +7009,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-831 (15 cells)",
-      "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
-    },
-    {
-      "x": -712.8,
-      "z": -504.267,
-      "yawRad": 0,
-      "halfLen": 8,
-      "halfWidth": 3,
-      "kind": "b",
-      "reason": "pocket-1401 (15 cells)",
+      "reason": "pocket-838 (15 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7136,7 +7019,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2149 (15 cells)",
+      "reason": "pocket-2152 (15 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7146,7 +7029,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-79 (14 cells)",
+      "reason": "pocket-75 (14 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7156,7 +7039,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "c",
-      "reason": "pocket-1432 (14 cells)",
+      "reason": "pocket-1437 (14 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7166,7 +7049,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2311 (14 cells)",
+      "reason": "pocket-2314 (14 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7176,7 +7059,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2941 (14 cells)",
+      "reason": "pocket-2950 (14 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7186,7 +7069,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "c",
-      "reason": "pocket-1943 (13 cells)",
+      "reason": "pocket-1946 (13 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7196,7 +7079,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-2550 (13 cells)",
+      "reason": "pocket-2555 (13 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     },
     {
@@ -7206,7 +7089,7 @@
       "halfLen": 8,
       "halfWidth": 3,
       "kind": "b",
-      "reason": "pocket-447 (12 cells)",
+      "reason": "pocket-458 (12 cells)",
       "rejectReason": "no-clear-occupancy-free-corridor-to-giant"
     }
   ]
