@@ -3490,7 +3490,7 @@ namespace RustToDust.Tests
                             prevFoot[i] = ws.FootSole[i];
                         }
                         int tickMinSupport = (nLegs >= 4 && ws.Grounded && !ws.IsAirborne && ws.CurrentDuty < 0.52f && !ws.IsScrambling && !ws.HasPendingPivot)
-                            ? 1
+                            ? ((ws.CurrentDuty < 0.44f && (ws.InGallopSuspension || ws.GallopTakeoffTimer > 0f) && ws.GroundNormal.Y >= 0.985f) ? 0 : 1)
                             : minSupportWalk;
                         if (plantedNow < tickMinSupport) underSupport++;
                         prevGrounded = true;

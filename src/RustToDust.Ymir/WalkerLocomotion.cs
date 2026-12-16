@@ -4860,11 +4860,12 @@ namespace RustToDust.Ymir
                                                   (arachRadNow < arachMinPost * ws.GeomScale ||
                                                    arachRadNext < (arachMinPost - 0.05f) * ws.GeomScale ||
                                                    (!ws.IsScrambling && (ws.CurrentDuty >= 0.60f || !flatStraightFast) && dNow < minArachPre));
+                        bool flatGallopQuad = n >= 4 && flatStraightFast && ws.CurrentDuty < 0.44f;
                         float preNowFrac = n >= 4
-                            ? (flatStraightFast ? 0.925f : 0.890f)
+                            ? (flatGallopQuad ? 0.950f : (flatStraightFast ? 0.925f : 0.890f))
                             : (flatStraightPre ? 0.955f : (curHSpeed <= 16.5f ? 0.905f : 0.895f));
                         float preNextFrac = n >= 4
-                            ? (flatStraightFast ? 0.955f : 0.920f)
+                            ? (flatGallopQuad ? 0.972f : (flatStraightFast ? 0.955f : 0.920f))
                             : (flatStraightPre ? 0.980f : (curHSpeed <= 16.5f ? 0.935f : 0.925f));
                         bool urgentArachLift = ws.Geom.IsArachnidUp &&
                             (arachnidTurnOrRevPre
@@ -5215,7 +5216,7 @@ namespace RustToDust.Ymir
                             if (otherPlantedCount >= reqSupport && !blockSecondSteepSwing && !blockBipedTrapLift && !blockArachnidTrapLift)
                             {
                                 float duty = GetActiveDuty(ws);
-                                float maxEmgDur = n >= 4 ? 0.28f : 0.25f;
+                                float maxEmgDur = (n >= 4 && duty < 0.52f && flatStraightFast) ? 0.32f : (n >= 4 ? 0.28f : 0.25f);
                                 float emergencyDur = Math.Clamp(ws.SwingDuration[i], 0.055f, maxEmgDur);
                                 float minSafeEmgDur = float.PositiveInfinity;
                                 for (int j = 0; j < n; j++)
@@ -5236,9 +5237,11 @@ namespace RustToDust.Ymir
                                 }
                                 if (float.IsFinite(minSafeEmgDur))
                                 {
-                                    float minEmgBound = curHSpeed > 18f
-                                        ? Math.Clamp((ComputeUsableHalfChord(ws, i, rideH, liveCrouch) * 1.15f) / curHSpeed, 0.062f, (flatStraightFast && n >= 4) ? 0.165f : 0.10f)
-                                        : ((flatStraightFast && n >= 4) ? 0.165f : 0.10f);
+                                    float minEmgBound = (n >= 4 && duty < 0.52f && flatStraightFast && ws.GroundNormal.Y >= 0.985f)
+                                        ? Math.Clamp(ws.SwingDuration[i] * 0.92f, 0.23f, maxEmgDur)
+                                        : (curHSpeed > 18f
+                                            ? Math.Clamp((ComputeUsableHalfChord(ws, i, rideH, liveCrouch) * 1.15f) / curHSpeed, 0.062f, (flatStraightFast && n >= 4) ? 0.165f : 0.10f)
+                                            : ((flatStraightFast && n >= 4) ? 0.165f : 0.10f));
                                     emergencyDur = MathF.Min(emergencyDur, Math.Clamp(minSafeEmgDur, minEmgBound, maxEmgDur));
                                 }
                                 BeginLegSwing(ws, i, pos, qYaw, horizVel, horizVel, yawRate, yawRate, rideH, liveCrouch, emergencyDur, duty, terrain, gaitWorld);
