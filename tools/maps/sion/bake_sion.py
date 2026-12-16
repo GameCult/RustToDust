@@ -1186,7 +1186,7 @@ def condition_urban_plazas_and_roads(
             if not chain or chain[-1] != nid:
                 chain.append(nid)
         if len(chain) >= 2:
-            seg_chains.append((chain, hw_m, sw_m))
+            seg_chains.append((chain, hw_m, sw_m, _obj))
 
     n_nodes = len(node_x)
     n_road_edges = 0
@@ -1205,7 +1205,7 @@ def condition_urban_plazas_and_roads(
         # Build undirected adjacency edge lists
         edge_u_list: list[int] = []
         edge_v_list: list[int] = []
-        for chain, _, _ in seg_chains:
+        for chain, _, _, _ in seg_chains:
             for k in range(len(chain) - 1):
                 u_id, v_id = chain[k], chain[k + 1]
                 if u_id != v_id:
@@ -1245,10 +1245,12 @@ def condition_urban_plazas_and_roads(
         best_dist = np.full((GRID_RES, GRID_RES), 1e6, dtype=np.float32)
         best_core = np.zeros((GRID_RES, GRID_RES), dtype=np.float32)
         best_h = np.zeros((GRID_RES, GRID_RES), dtype=np.float32)
+        best_climb = np.zeros((GRID_RES, GRID_RES), dtype=bool)
 
         # Sort by core width ascending so higher-class roads overwrite lower-class ones cleanly
         seg_chains.sort(key=lambda item: item[1] + item[2] * 0.5)
-        for chain, hw_m, sw_m in seg_chains:
+        for chain, hw_m, sw_m, seg_obj in seg_chains:
+            is_climb_obj = seg_obj in {15, 16}
             core_hw = hw_m + sw_m * 0.5
             tot_w = core_hw + road_feather_m
             pri = float(core_hw)
@@ -1280,6 +1282,7 @@ def condition_urban_plazas_and_roads(
                 sub_dist = best_dist[iz0 : iz1 + 1, ix0 : ix1 + 1]
                 sub_core = best_core[iz0 : iz1 + 1, ix0 : ix1 + 1]
                 sub_h = best_h[iz0 : iz1 + 1, ix0 : ix1 + 1]
+                sub_climb = best_climb[iz0 : iz1 + 1, ix0 : ix1 + 1]
 
                 in_core = dist <= core_hw
                 prev_in_core = (sub_pri >= 0.0) & (sub_dist <= sub_core)
@@ -1296,6 +1299,7 @@ def condition_urban_plazas_and_roads(
                     sub_dist[win] = dist[win].astype(np.float32)
                     sub_core[win] = core_hw
                     sub_h[win] = h_edge[win]
+                    sub_climb[win] = is_climb_obj
 
         active = (best_pri >= 0.0) & (~plaza_core_05) & (~water_05) & (~bldg_05)
         if np.any(active):
@@ -1307,16 +1311,26 @@ def condition_urban_plazas_and_roads(
             s0_a = slope0[active]
             hm_a = hm[active]
             dh_a = best_h[active] - hm_a
-            # Full longitudinal grade leveling inside roadbed cores (dist <= best_core);
-            # widen outer feather shoulders up to |dh| <= 2.6m & slope <= 0.85 while protecting water edges.
+            iz_act, ix_act = np.where(active)
+            gx_act = -HALF_EXTENT_M + ix_act.astype(np.float64) * CELL_SIZE_M
+            gz_act = -HALF_EXTENT_M + iz_act.astype(np.float64) * CELL_SIZE_M
+            in_old_town_climb = (gx_act >= -120.0) & (gx_act <= 150.0) & (gz_act >= -345.0) & (gz_act <= -150.0)
+            is_climb_bench = best_climb[active] | in_old_town_climb | (gz_act <= -380.0)
+            # Full longitudinal grade leveling inside northern climbing road cores + wider feathers;
+            # preserve valley/plaza retaining steps and buried steep DEM under elevated decks outside climbing zones.
             water_guard = np.clip(water_dist_05[active] / 2.0, 0.0, 1.0)
             outer_dh_guard = np.clip((2.60 - np.abs(dh_a)) / 0.80, 0.0, 1.0)
             outer_slope_guard = np.clip((0.85 - s0_a) / 0.30, 0.0, 1.0)
-            w = np.where(
-                outer,
+            valley_dh_guard = np.clip((0.90 - np.abs(dh_a)) / 0.45, 0.0, 1.0)
+            valley_slope_guard = np.clip((0.32 - s0_a) / 0.14, 0.0, 1.0)
+            valley_outer_slope = np.clip((0.40 - s0_a) / 0.22, 0.0, 1.0)
+            core_w = np.where(is_climb_bench, w * water_guard, w * valley_dh_guard * valley_slope_guard * water_guard)
+            outer_w = np.where(
+                is_climb_bench,
                 w * outer_dh_guard * outer_slope_guard * water_guard,
-                w * water_guard,
+                w * valley_dh_guard * valley_slope_guard * valley_outer_slope * water_guard,
             )
+            w = np.where(outer, outer_w, core_w)
             delta_b = np.zeros_like(hm)
             delta_b[active] = w * dh_a
             # Enforce 1m building perimeter guard before smoothing so no sharp step forms at 1.0m

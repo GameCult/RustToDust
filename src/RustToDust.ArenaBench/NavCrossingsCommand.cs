@@ -13,7 +13,7 @@ namespace RustToDust.ArenaBench
 {
     public static class NavCrossingsCommand
     {
-        private const string GeneratorVersion = "cut33g3.r2-v8";
+        private const string GeneratorVersion = "cut37q2.h2-v9";
         private const float MaxRampGrade = 0.38f; // drivable uphill by Wheeled/Walker without stalling in Box3D physics
         private const float PreferredTrackedGrade = 0.30f;
         private static readonly float[] WideHalfWidths = { 7.5f, 6.0f, 5.0f, 4.0f, 3.0f };
@@ -439,7 +439,8 @@ namespace RustToDust.ArenaBench
                                     kind: "road-grade",
                                     reason: $"road-grade {tag} at ({sx:F1},{sz:F1})",
                                     out var cand,
-                                    out _))
+                                    out _,
+                                    checkProfile: false))
                             {
                                 continue;
                             }
@@ -476,6 +477,10 @@ namespace RustToDust.ArenaBench
                             // Preserve Tracked connectivity where Tracked already connected the endpoints
                             bool trackedBefore = GroundTraversal.IsStepPassable(state, ax, az, bx, bz, MobilityKind.Tracked);
                             if (trackedBefore && !IsLinePassableWithCandidateRamp(state, rampBrush, ax, az, bx, bz, MobilityKind.Tracked))
+                            {
+                                continue;
+                            }
+                            if (!HasDrivableRampProfile(state, in rampBrush))
                             {
                                 continue;
                             }
@@ -1067,7 +1072,8 @@ namespace RustToDust.ArenaBench
                             kind: kind,
                             reason: $"pocket-{compId} ({pocketCells.Count} cells) -> giant",
                             out var cand,
-                            out _))
+                            out _,
+                            checkProfile: false))
                     {
                         continue;
                     }
@@ -1080,13 +1086,18 @@ namespace RustToDust.ArenaBench
                         continue;
                     }
 
-                    int treeHits = CountTreesNearSegment(state, wx0, wz0, wx1, wz1, 3.0f);
+                    int treeHits = CountTreesNearSegment(state, wx0, wz0, wx1, wz1, MathF.Max(3.0f, MathF.Min(cand.HalfWidth * 0.65f, 4.5f)));
                     if (treeHits > 0)
                     {
                         continue;
                     }
                     int netSteep = EvaluateRampPavedRoadSteepDelta(state, pavedRoad1m, curSteepRoad1m, in brush, out int newlySteep, out _);
                     if (newlySteep > maxNewlySteepRoadCells && netSteep > maxNewlySteepRoadCells)
+                    {
+                        continue;
+                    }
+                    if (!HasDrivableRampProfile(state, in brush)
+                        || !PreservesOverlappingExistingRamps(state, existingRamps, in brush))
                     {
                         continue;
                     }
@@ -1456,7 +1467,8 @@ namespace RustToDust.ArenaBench
                                 kind: "b",
                                 reason: $"{tag} ({wx0:F1},{wz0:F1})",
                                 out var cand,
-                                out _))
+                                out _,
+                                checkProfile: false))
                         {
                             continue;
                         }
@@ -1625,7 +1637,8 @@ namespace RustToDust.ArenaBench
                                 kind: "b",
                                 reason: $"one-way-wall-crossing span={span:F0}m",
                                 out var cand,
-                                out _))
+                                out _,
+                                checkProfile: false))
                         {
                             var brush = SionCrossingCatalog.ToTerrainBrush(cand);
                             if (DoesCandidateConnectNavCells(state, nav, brush, c, nb, requireTrackedPreserving: true, out _))
@@ -1696,7 +1709,8 @@ namespace RustToDust.ArenaBench
             string kind,
             string reason,
             out SionCrossingRamp ramp,
-            out string? rejectReason)
+            out string? rejectReason,
+            bool checkProfile = true)
         {
             float dx = bx - ax;
             float dz = bz - az;
@@ -1730,33 +1744,123 @@ namespace RustToDust.ArenaBench
                 return false;
             }
 
-            if (CountTreesNearSegment(state, ax, az, bx, bz, 3.0f) > 0)
-            {
-                ramp = default!;
-                rejectReason = "touches-tree-trunk";
-                return false;
-            }
-
+            bool sawTree = false;
+            bool sawOcc = false;
+            bool sawProfile = false;
             foreach (float hw in halfWidths)
             {
-                if (IsRampClearOfBuildingsAndOccupancy(state, cx, cz, yawRad, halfLen, hw))
+                float treeRadius = MathF.Max(3.0f, MathF.Min(hw * 0.65f, 4.5f));
+                if (CountTreesNearSegment(state, ax, az, bx, bz, treeRadius) > 0)
                 {
-                    ramp = new SionCrossingRamp(
-                        X: MathF.Round(cx, 3),
-                        Z: MathF.Round(cz, 3),
-                        YawRad: MathF.Round(yawRad, 5),
-                        HalfLen: MathF.Round(halfLen, 3),
-                        HalfWidth: hw,
-                        Kind: kind,
-                        Reason: reason);
-                    rejectReason = null;
-                    return true;
+                    sawTree = true;
+                    continue;
                 }
+                if (!IsRampClearOfBuildingsAndOccupancy(state, cx, cz, yawRad, halfLen, hw))
+                {
+                    sawOcc = true;
+                    continue;
+                }
+                var cand = new SionCrossingRamp(
+                    X: MathF.Round(cx, 3),
+                    Z: MathF.Round(cz, 3),
+                    YawRad: MathF.Round(yawRad, 5),
+                    HalfLen: MathF.Round(halfLen, 3),
+                    HalfWidth: hw,
+                    Kind: kind,
+                    Reason: reason);
+                var brush = SionCrossingCatalog.ToTerrainBrush(cand);
+                if (checkProfile && !HasDrivableRampProfile(state, in brush))
+                {
+                    sawProfile = true;
+                    continue;
+                }
+                ramp = cand;
+                rejectReason = null;
+                return true;
             }
 
             ramp = default!;
-            rejectReason = "touches-occupancy-or-building";
+            rejectReason = sawProfile
+                ? "non-drivable-profile"
+                : (sawTree && !sawOcc ? "touches-tree-trunk" : "touches-occupancy-or-building");
             return false;
+        }
+
+        private static bool HasDrivableRampProfile(MatchState state, in TerrainBrush brush)
+        {
+            return HasDrivableRampProfileCore(state, in brush, hasExtra: false, default);
+        }
+
+        private static bool PreservesOverlappingExistingRamps(
+            MatchState state,
+            List<SionCrossingRamp> existingRamps,
+            in TerrainBrush extraBrush)
+        {
+            for (int i = 0; i < existingRamps.Count; i++)
+            {
+                var ex = existingRamps[i];
+                if (ex.Kind is not ("c" or "b"))
+                {
+                    continue;
+                }
+                float dx = ex.X - extraBrush.X;
+                float dz = ex.Z - extraBrush.Z;
+                float reach = ex.HalfLen + extraBrush.RadiusX + ex.HalfWidth + extraBrush.RadiusZ + 2f;
+                if (dx * dx + dz * dz > reach * reach)
+                {
+                    continue;
+                }
+                var exBrush = SionCrossingCatalog.ToTerrainBrush(ex);
+                if (!HasDrivableRampProfileCore(state, in exBrush, hasExtra: true, in extraBrush))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool HasDrivableRampProfileCore(
+            MatchState state,
+            in TerrainBrush target,
+            bool hasExtra,
+            in TerrainBrush extra)
+        {
+            var terrain = state.Terrain;
+            var streets = state.SionMap?.Streets;
+            float cosR = MathF.Cos(target.RotationRad);
+            float sinR = MathF.Sin(target.RotationRad);
+            float len = 2f * target.RadiusX;
+            int steps = Math.Max(4, (int)MathF.Ceiling(len / 2.5f));
+            float ds = len / steps;
+
+            float prevC = 0f;
+            for (int k = 0; k <= steps; k++)
+            {
+                float s = -target.RadiusX + k * ds;
+                float cx = target.X + s * cosR;
+                float cz = target.Z + s * sinR;
+                float hc = hasExtra
+                    ? terrain.SampleHeightWithAdditionalRamp(cx, cz, in extra)
+                    : terrain.SampleHeightWithAdditionalRamp(cx, cz, in target);
+
+                // Reject ramps grading underneath elevated bridge/viaduct decks (e.g. road-grade under bridge collision mesh)
+                if (!hasExtra && streets is not null)
+                {
+                    float sy = streets.SampleStreetMaxY(cx, cz);
+                    if (float.IsFinite(sy) && sy > hc + 1.2f && sy < hc + 8.0f)
+                    {
+                        return false;
+                    }
+                }
+
+                if (k > 0 && MathF.Abs(hc - prevC) / ds > 0.60f)
+                {
+                    return false;
+                }
+
+                prevC = hc;
+            }
+            return true;
         }
 
         public static bool IsRampClearOfBuildingsAndOccupancy(

@@ -19,54 +19,176 @@ namespace RustToDust.Tests
             Assert.Equal(3173, catalog.Buildings.Count);
 
             var failures = new List<string>();
-            const float yTol = 0.35f;
-            const float xzPad = 0.05f;
+            const float tol = 0.35f;
+            const float tolSq = tol * tol;
 
             for (int bi = 0; bi < catalog.Buildings.Count; bi++)
             {
                 var b = catalog.Buildings[bi];
                 var zones = catalog.GetZonesForBuilding(b.BuildingId);
+                if (zones.Length == 0)
+                {
+                    continue;
+                }
+
+                bool hasRoof = false;
                 for (int zi = 0; zi < zones.Length; zi++)
                 {
-                    var rz = zones[zi];
-                    if (rz.Kind != CgaZoneKind.RoofSegment)
+                    if (zones[zi].Kind == CgaZoneKind.RoofSegment)
                     {
-                        continue;
+                        hasRoof = true;
+                        break;
                     }
+                }
+                if (!hasRoof)
+                {
+                    continue;
+                }
 
-                    bool supported = false;
-                    for (int si = 0; si < zones.Length; si++)
+                Assert.True(catalog.TryGetTileGeometry(b.Tx, b.Tz, out var tile) && tile is not null,
+                    $"Missing RCGA tile ({b.Tx},{b.Tz}) for building {b.BuildingId}");
+                ref readonly var bh = ref tile!.Buildings[b.LocalSlot];
+                var zVerts = new Vector3[zones.Length][];
+                var zIndices = new ushort[zones.Length][];
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + zi];
+                    var verts = new Vector3[sl.RenderVertCount];
+                    for (int vi = 0; vi < sl.RenderVertCount; vi++)
                     {
-                        if (si == zi)
+                        verts[vi] = tile.DecodePosition(in bh, in tile.Vertices[sl.RenderVertOffset + vi]);
+                    }
+                    var idx = new ushort[sl.RenderIndexCount];
+                    Array.Copy(tile.Indices, sl.RenderIndexOffset, idx, 0, sl.RenderIndexCount);
+                    zVerts[zi] = verts;
+                    zIndices[zi] = idx;
+                }
+
+                var supported = new bool[zones.Length];
+                var q = new Queue<int>(zones.Length);
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind != CgaZoneKind.RoofSegment)
+                    {
+                        supported[zi] = true;
+                        q.Enqueue(zi);
+                    }
+                }
+
+                while (q.Count > 0)
+                {
+                    int u = q.Dequeue();
+                    var zu = zones[u];
+                    for (int v = 0; v < zones.Length; v++)
+                    {
+                        if (supported[v] || zones[v].Kind != CgaZoneKind.RoofSegment)
                         {
                             continue;
                         }
-                        var sz = zones[si];
-                        if (sz.Kind == CgaZoneKind.RoofSegment && sz.BoundsMin.Y >= rz.BoundsMin.Y - 0.05f)
+                        var zv = zones[v];
+                        if (zu.BoundsMax.X < zv.BoundsMin.X - tol || zv.BoundsMax.X < zu.BoundsMin.X - tol ||
+                            zu.BoundsMax.Y < zv.BoundsMin.Y - tol || zv.BoundsMax.Y < zu.BoundsMin.Y - tol ||
+                            zu.BoundsMax.Z < zv.BoundsMin.Z - tol || zv.BoundsMax.Z < zu.BoundsMin.Z - tol)
                         {
                             continue;
                         }
-                        bool xzOverlap =
-                            sz.BoundsMax.X >= rz.BoundsMin.X - xzPad &&
-                            rz.BoundsMax.X >= sz.BoundsMin.X - xzPad &&
-                            sz.BoundsMax.Z >= rz.BoundsMin.Z - xzPad &&
-                            rz.BoundsMax.Z >= sz.BoundsMin.Z - xzPad;
-                        if (xzOverlap && sz.BoundsMax.Y >= rz.BoundsMin.Y - yTol)
+                        if (ZonesTouchWithin3D(zVerts[u], zIndices[u], in zu, zVerts[v], zIndices[v], in zv, tol, tolSq))
                         {
-                            supported = true;
-                            break;
+                            supported[v] = true;
+                            q.Enqueue(v);
                         }
                     }
+                }
 
-                    if (!supported)
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind == CgaZoneKind.RoofSegment && !supported[zi])
                     {
-                        failures.Add($"bid={b.BuildingId} ({b.Name}) zone={zi} roofMinY={rz.BoundsMin.Y:F2}");
+                        failures.Add($"bid={b.BuildingId} ({b.Name}) zone={zi} roofMinY={zones[zi].BoundsMin.Y:F2}");
                     }
                 }
             }
 
             Assert.True(failures.Count == 0,
-                $"Expected 0 floating roof zones across 3,173 Sion buildings, found {failures.Count}: {string.Join("; ", failures.GetRange(0, Math.Min(10, failures.Count)))}");
+                $"Expected 0 floating roof zones (3D BFS tol={tol:F2}m) across 3,173 Sion buildings, found {failures.Count}: {string.Join("; ", failures.GetRange(0, Math.Min(10, failures.Count)))}");
+        }
+
+        private static bool ZonesTouchWithin3D(
+            Vector3[] vertsA, ushort[] idxA, in CgaZoneMeta metaA,
+            Vector3[] vertsB, ushort[] idxB, in CgaZoneMeta metaB,
+            float tol, float tolSq)
+        {
+            return VertsTouchTris3D(vertsA, vertsB, idxB, in metaB, tol, tolSq) ||
+                   VertsTouchTris3D(vertsB, vertsA, idxA, in metaA, tol, tolSq);
+        }
+
+        private static bool VertsTouchTris3D(
+            Vector3[] pts, Vector3[] triVerts, ushort[] triIdx, in CgaZoneMeta triMeta,
+            float tol, float tolSq)
+        {
+            for (int pi = 0; pi < pts.Length; pi++)
+            {
+                var p = pts[pi];
+                if (p.X < triMeta.BoundsMin.X - tol || p.X > triMeta.BoundsMax.X + tol ||
+                    p.Y < triMeta.BoundsMin.Y - tol || p.Y > triMeta.BoundsMax.Y + tol ||
+                    p.Z < triMeta.BoundsMin.Z - tol || p.Z > triMeta.BoundsMax.Z + tol)
+                {
+                    continue;
+                }
+                for (int ti = 0; ti + 2 < triIdx.Length; ti += 3)
+                {
+                    var a = triVerts[triIdx[ti]];
+                    var b = triVerts[triIdx[ti + 1]];
+                    var c = triVerts[triIdx[ti + 2]];
+                    float minX = MathF.Min(a.X, MathF.Min(b.X, c.X)) - tol;
+                    float maxX = MathF.Max(a.X, MathF.Max(b.X, c.X)) + tol;
+                    if (p.X < minX || p.X > maxX) continue;
+                    float minY = MathF.Min(a.Y, MathF.Min(b.Y, c.Y)) - tol;
+                    float maxY = MathF.Max(a.Y, MathF.Max(b.Y, c.Y)) + tol;
+                    if (p.Y < minY || p.Y > maxY) continue;
+                    float minZ = MathF.Min(a.Z, MathF.Min(b.Z, c.Z)) - tol;
+                    float maxZ = MathF.Max(a.Z, MathF.Max(b.Z, c.Z)) + tol;
+                    if (p.Z < minZ || p.Z > maxZ) continue;
+                    if (PointToTriangleDistSq(p, a, b, c) <= tolSq)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static float PointToTriangleDistSq(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
+        {
+            Vector3 ab = b - a, ac = c - a, ap = p - a;
+            float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);
+            if (d1 <= 0f && d2 <= 0f) return Vector3.DistanceSquared(p, a);
+            Vector3 bp = p - b;
+            float d3 = Vector3.Dot(ab, bp), d4 = Vector3.Dot(ac, bp);
+            if (d3 >= 0f && d4 <= d3) return Vector3.DistanceSquared(p, b);
+            float vc = d1 * d4 - d3 * d2;
+            if (vc <= 0f && d1 >= 0f && d3 <= 0f)
+            {
+                float v = d1 / (d1 - d3);
+                return Vector3.DistanceSquared(p, a + v * ab);
+            }
+            Vector3 cp = p - c;
+            float d5 = Vector3.Dot(ab, cp), d6 = Vector3.Dot(ac, cp);
+            if (d6 >= 0f && d5 <= d6) return Vector3.DistanceSquared(p, c);
+            float vb = d5 * d2 - d1 * d6;
+            if (vb <= 0f && d2 >= 0f && d6 <= 0f)
+            {
+                float w = d2 / (d2 - d6);
+                return Vector3.DistanceSquared(p, a + w * ac);
+            }
+            float va = d3 * d6 - d5 * d4;
+            if (va <= 0f && (d4 - d3) >= 0f && (d5 - d6) >= 0f)
+            {
+                float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+                return Vector3.DistanceSquared(p, b + w * (c - b));
+            }
+            float denom = 1f / (va + vb + vc);
+            return Vector3.DistanceSquared(p, a + ab * (vb * denom) + ac * (vc * denom));
         }
 
         private static TerrainField LoadSionTerrain(SionMapData sion)

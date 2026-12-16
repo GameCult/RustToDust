@@ -733,6 +733,113 @@ def make_box_prism(
     return tris, mats, ao, uvs
 
 
+def _pt_tri_dist_3d(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
+    """Exact 3D Euclidean distance from point p to triangle (a, b, c) (Ericson)."""
+    ab = b - a
+    ac = c - a
+    ap = p - a
+    d1 = float(np.dot(ab, ap))
+    d2 = float(np.dot(ac, ap))
+    if d1 <= 0.0 and d2 <= 0.0:
+        return float(np.linalg.norm(p - a))
+    bp = p - b
+    d3 = float(np.dot(ab, bp))
+    d4 = float(np.dot(ac, bp))
+    if d3 >= 0.0 and d4 <= d3:
+        return float(np.linalg.norm(p - b))
+    vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+        v = d1 / (d1 - d3)
+        return float(np.linalg.norm(p - (a + v * ab)))
+    cp = p - c
+    d5 = float(np.dot(ab, cp))
+    d6 = float(np.dot(ac, cp))
+    if d6 >= 0.0 and d5 <= d6:
+        return float(np.linalg.norm(p - c))
+    vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+        w = d2 / (d2 - d6)
+        return float(np.linalg.norm(p - (a + w * ac)))
+    va = d3 * d6 - d5 * d4
+    if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
+        w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+        return float(np.linalg.norm(p - (b + w * (c - b))))
+    denom = 1.0 / (va + vb + vc)
+    v = vb * denom
+    w = vc * denom
+    return float(np.linalg.norm(p - (a + ab * v + ac * w)))
+
+
+def _zone_min_dist_3d(za: CgaZoneMesh, zb: CgaZoneMesh, early_tol: float | None = None) -> float:
+    """Symmetric 3D vertex-to-triangle minimum Euclidean distance between two zones."""
+    if early_tol is not None:
+        if np.any(za.bounds_max < zb.bounds_min - early_tol) or np.any(zb.bounds_max < za.bounds_min - early_tol):
+            return early_tol + 1.0
+    ta = za.render_tris
+    tb = zb.render_tris
+    if len(ta) == 0 or len(tb) == 0:
+        return 1e9
+    va = np.unique(ta.reshape(-1, 3), axis=0)
+    vb = np.unique(tb.reshape(-1, 3), axis=0)
+    ta_min = ta.min(axis=1)
+    ta_max = ta.max(axis=1)
+    tb_min = tb.min(axis=1)
+    tb_max = tb.max(axis=1)
+    best = 1e9
+    tol_check = early_tol if early_tol is not None else 1e9
+
+    for p in va:
+        if early_tol is not None and (np.any(p < zb.bounds_min - early_tol) or np.any(p > zb.bounds_max + early_tol)):
+            continue
+        d_box = np.maximum(0.0, np.maximum(tb_min - p[None, :], p[None, :] - tb_max))
+        d2_box = np.sum(d_box * d_box, axis=1)
+        order = np.argsort(d2_box)
+        for ti in order:
+            if d2_box[ti] > min(best, tol_check) ** 2 + 1e-9:
+                break
+            d = _pt_tri_dist_3d(p, tb[ti, 0], tb[ti, 1], tb[ti, 2])
+            if d < best:
+                best = d
+                if early_tol is not None and best <= early_tol:
+                    return best
+    for p in vb:
+        if early_tol is not None and (np.any(p < za.bounds_min - early_tol) or np.any(p > za.bounds_max + early_tol)):
+            continue
+        d_box = np.maximum(0.0, np.maximum(ta_min - p[None, :], p[None, :] - ta_max))
+        d2_box = np.sum(d_box * d_box, axis=1)
+        order = np.argsort(d2_box)
+        for ti in order:
+            if d2_box[ti] > min(best, tol_check) ** 2 + 1e-9:
+                break
+            d = _pt_tri_dist_3d(p, ta[ti, 0], ta[ti, 1], ta[ti, 2])
+            if d < best:
+                best = d
+                if early_tol is not None and best <= early_tol:
+                    return best
+    return best
+
+
+def _face_3d_dist(fa: np.ndarray, fb: np.ndarray, tol: float) -> bool:
+    """True if two raw face point rings are within 3D point-to-triangle tolerance."""
+    if len(fa) < 3 or len(fb) < 3:
+        return False
+    a_min, a_max = fa.min(axis=0), fa.max(axis=0)
+    b_min, b_max = fb.min(axis=0), fb.max(axis=0)
+    if np.any(a_max < b_min - tol) or np.any(b_max < a_min - tol):
+        return False
+    tris_a = np.array([[fa[0], fa[k], fa[k + 1]] for k in range(1, len(fa) - 1)], dtype=np.float64)
+    tris_b = np.array([[fb[0], fb[k], fb[k + 1]] for k in range(1, len(fb) - 1)], dtype=np.float64)
+    for p in fa:
+        for tri in tris_b:
+            if _pt_tri_dist_3d(p, tri[0], tri[1], tri[2]) <= tol:
+                return True
+    for p in fb:
+        for tri in tris_a:
+            if _pt_tri_dist_3d(p, tri[0], tri[1], tri[2]) <= tol:
+                return True
+    return False
+
+
 def _compute_auto_stepped_bands(
     w_rtd: list[np.ndarray],
     r_rtd: list[np.ndarray],
@@ -750,28 +857,28 @@ def _compute_auto_stepped_bands(
     if w_max <= base_eave_y + 0.45:
         return None
 
-    r_aabbs = [
-        (
-            float(rf[:, 0].min()), float(rf[:, 2].min()),
-            float(rf[:, 0].max()), float(rf[:, 2].max()),
-            float(rf[:, 1].min()), float(rf[:, 1].max()),
-            rf,
-        )
+    r_info = [
+        (float(rf[:, 1].min()), float(rf[:, 1].max()), rf)
         for rf in r_rtd
+        if len(rf) >= 3
     ]
+    # Transitive 3D contact BFS from base-eave roofs so stacked ungrounded roofs are never treated as supported
+    n_r = len(r_info)
+    grounded = [r_min <= base_eave_y + 0.35 for r_min, _, _ in r_info]
+    q_r = [i for i, g in enumerate(grounded) if g]
+    while q_r:
+        u = q_r.pop(0)
+        for v in range(n_r):
+            if not grounded[v] and r_info[v][0] <= w_max + 1.50:
+                if _face_3d_dist(r_info[u][2], r_info[v][2], tol=0.35):
+                    grounded[v] = True
+                    q_r.append(v)
+
     upper_roofs: list[tuple[float, float, np.ndarray]] = []
-    for rx0, rz0, rx1, rz1, r_min, r_max, rf in r_aabbs:
-        if r_min <= base_eave_y + 0.35 or r_min > w_max + 1.50:
+    for i, (r_min, r_max, rf) in enumerate(r_info):
+        if grounded[i] or r_min <= base_eave_y + 0.35 or r_min > w_max + 1.50:
             continue
-        covered_by_lower = any(
-            lx1 >= rx0 - 0.05 and rx1 >= lx0 - 0.05
-            and lz1 >= rz0 - 0.05 and rz1 >= lz0 - 0.05
-            and l_min < r_min - 0.05
-            and l_max >= r_min - 0.35
-            for lx0, lz0, lx1, lz1, l_min, l_max, _ in r_aabbs
-        )
-        if not covered_by_lower:
-            upper_roofs.append((r_min, r_max, rf))
+        upper_roofs.append((r_min, r_max, rf))
     if not upper_roofs:
         return None
 
@@ -813,41 +920,23 @@ def _find_unsupported_roof_zones(
     y_tol: float = 0.35,
     xz_pad: float = 0.05,
 ) -> list[int]:
-    """Return indices of ZONE_ROOF_SEGMENT zones lacking horizontal+vertical support within y_tol."""
-    non_roof = [z for z in zones if z.zone_kind != ZONE_ROOF_SEGMENT]
-    roofs = [z for z in zones if z.zone_kind == ZONE_ROOF_SEGMENT]
-    bad: list[int] = []
-    for rz in roofs:
-        rx0, ry0, rz0 = float(rz.bounds_min[0]), float(rz.bounds_min[1]), float(rz.bounds_min[2])
-        rx1, _, rz1 = float(rz.bounds_max[0]), float(rz.bounds_max[1]), float(rz.bounds_max[2])
-        ok = False
-        for sz in non_roof:
-            if (
-                float(sz.bounds_max[0]) >= rx0 - xz_pad
-                and rx1 >= float(sz.bounds_min[0]) - xz_pad
-                and float(sz.bounds_max[2]) >= rz0 - xz_pad
-                and rz1 >= float(sz.bounds_min[2]) - xz_pad
-                and float(sz.bounds_max[1]) >= ry0 - y_tol
-            ):
-                ok = True
-                break
-        if not ok:
-            for sz in roofs:
-                if sz.zone_index == rz.zone_index:
-                    continue
-                if (
-                    float(sz.bounds_max[0]) >= rx0 - xz_pad
-                    and rx1 >= float(sz.bounds_min[0]) - xz_pad
-                    and float(sz.bounds_max[2]) >= rz0 - xz_pad
-                    and rz1 >= float(sz.bounds_min[2]) - xz_pad
-                    and float(sz.bounds_max[1]) >= ry0 - y_tol
-                    and float(sz.bounds_min[1]) < ry0 - 0.05
-                ):
-                    ok = True
-                    break
-        if not ok:
-            bad.append(rz.zone_index)
-    return bad
+    """Return indices of ZONE_ROOF_SEGMENT zones unreachable via 3D point-to-triangle BFS (tol <= y_tol) from non-roof zones."""
+    del xz_pad
+    roof_idxs = [z.zone_index for z in zones if z.zone_kind == ZONE_ROOF_SEGMENT]
+    if not roof_idxs:
+        return []
+    supported = {z.zone_index for z in zones if z.zone_kind != ZONE_ROOF_SEGMENT}
+    queue = list(supported)
+    while queue:
+        u = queue.pop(0)
+        zu = zones[u]
+        for v in roof_idxs:
+            if v in supported:
+                continue
+            if _zone_min_dist_3d(zu, zones[v], early_tol=y_tol) <= y_tol:
+                supported.add(v)
+                queue.append(v)
+    return [v for v in roof_idxs if v not in supported]
 
 
 def _concat_parts(parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -1925,7 +2014,8 @@ def _build_pyramidal_spire_parts(
         aspect = 1.0
 
     if aspect <= 1.35:
-        rad = max(1.0, 0.50 * min(fp.bounds[2] - fp.bounds[0], fp.bounds[3] - fp.bounds[1]) + 0.18)
+        max_fp_r = max((math.hypot(px - cx, pz - cz) for px, pz in fp.exterior.coords), default=1.0)
+        rad = max(1.0, max(0.50 * min(fp.bounds[2] - fp.bounds[0], fp.bounds[3] - fp.bounds[1]) + 0.18, max_fp_r + 0.14))
         n_sides = 8
         angs = [2.0 * math.pi * k / n_sides for k in range(n_sides)]
         ring_xz = [(cx + rad * math.cos(a), cz - rad * math.sin(a)) for a in angs]
@@ -4427,42 +4517,148 @@ def build_cga_building(
             add_zone(ZONE_ROOF_SEGMENT, MAT_CLASS_MASONRY, ZONE_FLAG_EXTERIOR, 1 << lid, spire_parts, spire_parts)
             lod2_solids.append((spire_parts[0], PAL_ROOF_LAUZES))
 
-    # Seat any remaining orphan floating roof zones (e.g. raw Roof eave slightly above Wall max)
-    for _pass_r in range(3):
+    # Seat any remaining orphan floating roof components so exact 3D BFS finds 0 unsupported roofs
+    def _shift_zone_xyz(rz: CgaZoneMesh, dx: float, dy: float, dz: float) -> None:
+        delta = np.array([dx, dy, dz], dtype=np.float64)
+        old_xz = rz.render_tris[:, :, [0, 2]].copy()
+        rz.render_tris += delta
+        rz.col_tris += delta
+        rz.bounds_min += delta
+        rz.bounds_max += delta
+        for si, (st, sm) in enumerate(lod2_solids):
+            if st.shape == rz.render_tris.shape and np.allclose(st[:, :, [0, 2]], old_xz, atol=0.05):
+                lod2_solids[si] = (st + delta, sm)
+
+    for _pass_r in range(6):
         bad_rz_idxs = _find_unsupported_roof_zones(zones, y_tol=0.35, xz_pad=0.05)
         if not bad_rz_idxs:
             break
+        bad_set = set(bad_rz_idxs)
+        sup_idxs = [z.zone_index for z in zones if z.zone_index not in bad_set]
+        comps: list[list[int]] = []
+        vis_b: set[int] = set()
+        for bi in bad_rz_idxs:
+            if bi in vis_b:
+                continue
+            comp = [bi]
+            vis_b.add(bi)
+            qi = 0
+            while qi < len(comp):
+                cur = comp[qi]
+                qi += 1
+                for nxt in bad_rz_idxs:
+                    if nxt not in vis_b and _zone_min_dist_3d(zones[cur], zones[nxt], early_tol=0.35) <= 0.35:
+                        vis_b.add(nxt)
+                        comp.append(nxt)
+            comps.append(comp)
+
         changed_rz = False
-        for rzi in bad_rz_idxs:
-            rz = zones[rzi]
-            rx0, ry0, rz0 = float(rz.bounds_min[0]), float(rz.bounds_min[1]), float(rz.bounds_min[2])
-            rx1, _, rz1 = float(rz.bounds_max[0]), float(rz.bounds_max[1]), float(rz.bounds_max[2])
-            sup_tops: list[float] = []
-            for sz in zones:
-                if sz.zone_index == rzi:
-                    continue
-                if sz.zone_kind == ZONE_ROOF_SEGMENT and float(sz.bounds_min[1]) >= ry0 - 0.05:
-                    continue
-                if (
-                    float(sz.bounds_max[0]) >= rx0 - 0.05
-                    and rx1 >= float(sz.bounds_min[0]) - 0.05
-                    and float(sz.bounds_max[2]) >= rz0 - 0.05
-                    and rz1 >= float(sz.bounds_min[2]) - 0.05
-                ):
-                    sup_tops.append(float(sz.bounds_max[1]))
-            if sup_tops:
-                target_top = max(sup_tops)
-                shift_y = (target_top - 0.12) - ry0
-                if shift_y < -0.05:
-                    rz.render_tris[:, :, 1] += shift_y
-                    rz.col_tris[:, :, 1] += shift_y
-                    rz.bounds_min[1] += shift_y
-                    rz.bounds_max[1] += shift_y
-                    for si, (st, sm) in enumerate(lod2_solids):
-                        if st.shape == rz.render_tris.shape and np.allclose(st[:, :, [0, 2]], rz.render_tris[:, :, [0, 2]], atol=0.05):
-                            st_new = st.copy()
-                            st_new[:, :, 1] += shift_y
-                            lod2_solids[si] = (st_new, sm)
+        for comp in comps:
+            comp_verts = np.unique(np.vstack([zones[ci].render_tris.reshape(-1, 3) for ci in comp]), axis=0)
+            comp_tris = np.vstack([zones[ci].render_tris for ci in comp])
+            comp_bmin = np.min([zones[ci].bounds_min for ci in comp], axis=0)
+            comp_bmax = np.max([zones[ci].bounds_max for ci in comp], axis=0)
+
+            def _shifted_zones(dx_s: float, dy_s: float, dz_s: float) -> list[CgaZoneMesh]:
+                dv = np.array([dx_s, dy_s, dz_s], dtype=np.float64)
+                return [
+                    CgaZoneMesh(
+                        zone_index=zones[ci].zone_index, zone_kind=zones[ci].zone_kind,
+                        material_class=zones[ci].material_class, flags=zones[ci].flags,
+                        support_mask=zones[ci].support_mask, max_hp=zones[ci].max_hp, mass_kg=zones[ci].mass_kg,
+                        bounds_min=zones[ci].bounds_min + dv,
+                        bounds_max=zones[ci].bounds_max + dv,
+                        render_tris=zones[ci].render_tris + dv,
+                        render_mats=zones[ci].render_mats, render_ao=zones[ci].render_ao, render_uvs=zones[ci].render_uvs,
+                        col_tris=zones[ci].col_tris, col_mats=zones[ci].col_mats,
+                    )
+                    for ci in comp
+                ]
+
+            best_shift: tuple[float, float, float, float] | None = None
+            for si in sup_idxs:
+                sz = zones[si]
+                xz_ov = (
+                    float(sz.bounds_max[0]) >= float(comp_bmin[0]) - 0.15
+                    and float(comp_bmax[0]) >= float(sz.bounds_min[0]) - 0.15
+                    and float(sz.bounds_max[2]) >= float(comp_bmin[2]) - 0.15
+                    and float(comp_bmax[2]) >= float(sz.bounds_min[2]) - 0.15
+                )
+                sz_tris = sz.render_tris
+                sz_verts = np.unique(sz_tris.reshape(-1, 3), axis=0)
+                nr_bonus = 0.0 if sz.zone_kind != ZONE_ROOF_SEGMENT else 0.5
+                vert_ok = False
+                if xz_ov:
+                    sup_y_cand: list[float] = []
+                    for p in comp_verts:
+                        if float(sz.bounds_min[0]) - 0.15 <= p[0] <= float(sz.bounds_max[0]) + 0.15 and float(sz.bounds_min[2]) - 0.15 <= p[2] <= float(sz.bounds_max[2]) + 0.15:
+                            d_xz = np.maximum(0.0, np.maximum(sz_tris[:, :, 0].min(axis=1) - p[0], p[0] - sz_tris[:, :, 0].max(axis=1))) + \
+                                   np.maximum(0.0, np.maximum(sz_tris[:, :, 2].min(axis=1) - p[2], p[2] - sz_tris[:, :, 2].max(axis=1)))
+                            near_t = sz_tris[d_xz <= 0.25]
+                            if len(near_t) > 0:
+                                sup_y_cand.append(float(near_t[:, :, 1].max()) - float(p[1]) - 0.14)
+                                sup_y_cand.append(float(near_t[:, :, 1].min()) - float(p[1]) - 0.14)
+                    for q in sz_verts:
+                        if float(comp_bmin[0]) - 0.15 <= q[0] <= float(comp_bmax[0]) + 0.15 and float(comp_bmin[2]) - 0.15 <= q[2] <= float(comp_bmax[2]) + 0.15:
+                            d_xz = np.maximum(0.0, np.maximum(comp_tris[:, :, 0].min(axis=1) - q[0], q[0] - comp_tris[:, :, 0].max(axis=1))) + \
+                                   np.maximum(0.0, np.maximum(comp_tris[:, :, 2].min(axis=1) - q[2], q[2] - comp_tris[:, :, 2].max(axis=1)))
+                            near_c = comp_tris[d_xz <= 0.25]
+                            if len(near_c) > 0:
+                                sup_y_cand.append(float(q[1]) - float(near_c[:, :, 1].min()) - 0.14)
+                    if sup_y_cand:
+                        # Test vertical shift candidates (prefer smallest downward seat that achieves 3D contact <= 0.28m)
+                        downs = sorted([dy for dy in sup_y_cand if dy < -0.02], reverse=True)
+                        ups = sorted([dy for dy in sup_y_cand if dy >= -0.02])
+                        dy_trials = downs + ups
+                        best_dy_ok: float | None = None
+                        for dy_t in dy_trials[:8]:
+                            tmp_z = _shifted_zones(0.0, dy_t, 0.0)
+                            d_post = min(_zone_min_dist_3d(tz, sz, early_tol=0.28) for tz in tmp_z)
+                            if d_post <= 0.28:
+                                best_dy_ok = dy_t
+                                break
+                            # One refinement step if vertical gap remained
+                            tmp_z2 = _shifted_zones(0.0, dy_t - min(2.0, d_post), 0.0)
+                            if min(_zone_min_dist_3d(tz, sz, early_tol=0.28) for tz in tmp_z2) <= 0.28:
+                                best_dy_ok = dy_t - min(2.0, d_post)
+                                break
+                        if best_dy_ok is not None:
+                            vert_ok = True
+                            score = abs(best_dy_ok) + nr_bonus
+                            if best_shift is None or score < best_shift[0]:
+                                best_shift = (score, 0.0, best_dy_ok, 0.0)
+
+                if not vert_ok:
+                    # 3D nearest-point shift against vertices + triangle midpoints/centroids of sz
+                    sz_samples = np.vstack([
+                        sz_verts,
+                        sz_tris.mean(axis=1),
+                        0.5 * (sz_tris[:, 0] + sz_tris[:, 1]),
+                        0.5 * (sz_tris[:, 1] + sz_tris[:, 2]),
+                        0.5 * (sz_tris[:, 2] + sz_tris[:, 0]),
+                    ])
+                    d_min_3d = 1e9
+                    best_vec = None
+                    for p in comp_verts:
+                        diffs = sz_samples - p[None, :]
+                        d2s = np.sum(diffs * diffs, axis=1)
+                        k = int(np.argmin(d2s))
+                        d3 = math.sqrt(float(d2s[k]))
+                        if d3 < d_min_3d:
+                            d_min_3d = d3
+                            best_vec = diffs[k]
+                    if best_vec is not None and d_min_3d > 0.20:
+                        shrink = max(0.0, d_min_3d - 0.14) / max(1e-6, d_min_3d)
+                        vec = best_vec * shrink
+                        score = d_min_3d + nr_bonus + 10.0
+                        if best_shift is None or score < best_shift[0]:
+                            best_shift = (score, float(vec[0]), float(vec[1]), float(vec[2]))
+
+            if best_shift is not None:
+                _, dx, dy, dz = best_shift
+                if abs(dx) + abs(dy) + abs(dz) > 0.02:
+                    for ci in comp:
+                        _shift_zone_xyz(zones[ci], dx, dy, dz)
                     changed_rz = True
         if not changed_rz:
             break
