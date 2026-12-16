@@ -196,8 +196,9 @@ namespace RustToDust.ArenaBots.Common
             float aimZ,
             int? chasedDropId = null,
             bool slowApproach = false,
-            float vtolBaseAgl = 14f,
-            bool ringGoal = false)
+            float vtolBaseAgl = 0f,
+            bool ringGoal = false,
+            bool allowReverseStep = false)
         {
             float dt = obs.Match.Dt;
             float selfX = obs.Self.Position.X;
@@ -283,7 +284,37 @@ namespace RustToDust.ArenaBots.Common
                     ? (absYawError > 0.85f ? 0.35f : 1.0f)
                     : (absYawError > 0.85f ? 0.30f : 0.92f);
 
-                if ((slowApproach || chasedDropId.HasValue || !hasCombatTarget) && goalDistSq < 20f * 20f)
+                bool reverseStepping = false;
+                if (allowReverseStep &&
+                    obs.Self.Chassis.Mobility != MobilityKind.Wheeled &&
+                    goalDistSq > 1.5f * 1.5f &&
+                    goalDistSq <= 24f * 24f &&
+                    MathF.Cos(yawError) < -0.45f &&
+                    _unstuckTimer <= 0f)
+                {
+                    float fwdX = MathF.Sin(obs.Self.Yaw);
+                    float fwdZ = MathF.Cos(obs.Self.Yaw);
+                    float revPad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 0.65f;
+                    float check1 = obs.Self.Chassis.HalfLength + 1.8f;
+                    float check2 = obs.Self.Chassis.HalfLength + 4.0f;
+                    float rx1 = selfX - fwdX * check1;
+                    float rz1 = selfZ - fwdZ * check1;
+                    float rx2 = selfX - fwdX * check2;
+                    float rz2 = selfZ - fwdZ * check2;
+                    if (!obs.World.IsPointBlocked(rx1, rz1, revPad) &&
+                        !obs.World.IsPointBlocked(rx2, rz2, revPad) &&
+                        obs.World.SampleTerrainNormal(rx1, rz1).Ny >= 0.65f &&
+                        obs.World.SampleTerrainNormal(rx2, rz2).Ny >= 0.65f)
+                    {
+                        reverseStepping = true;
+                        float goalDist = MathF.Sqrt(goalDistSq);
+                        throttle = -Math.Clamp(0.32f + goalDist * 0.045f, 0.35f, 0.85f);
+                        float rearYawError = MatchRules.NormalizeAngle(desiredYaw - (obs.Self.Yaw + MathF.PI));
+                        steer = -Math.Clamp(rearYawError * 1.35f, -0.75f, 0.75f);
+                    }
+                }
+
+                if (!reverseStepping && (slowApproach || chasedDropId.HasValue || !hasCombatTarget) && goalDistSq < 20f * 20f)
                 {
                     float goalDist = MathF.Sqrt(goalDistSq);
                     throttle = absYawError > 0.65f
@@ -394,7 +425,12 @@ namespace RustToDust.ArenaBots.Common
                 ApplyStuckRecovery(in obs, dt, goalDistSq, desiredYaw, routeCost, chasedDropId, ref throttle, ref steer);
             }
 
-            float verticalThrottle = ComputeVtolVerticalThrottle(in obs, hasCombatTarget, vtolBaseAgl);
+            float resolvedVtolBaseAgl = vtolBaseAgl > 0f
+                ? vtolBaseAgl
+                : (chasedDropId.HasValue
+                    ? 14f
+                    : (obs.Self.Chassis.HoverMaxAltitudeM >= 40f ? 24f : 18f));
+            float verticalThrottle = ComputeVtolVerticalThrottle(in obs, hasCombatTarget, resolvedVtolBaseAgl);
             if (!obs.Self.Chassis.IsVtol && _unstuckScramble && _unstuckTimer > 0f && MathF.Abs(throttle) > 0.05f)
             {
                 verticalThrottle = 1.0f;

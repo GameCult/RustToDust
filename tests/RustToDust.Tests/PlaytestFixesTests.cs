@@ -76,9 +76,15 @@ namespace RustToDust.Tests
                     {
                         session.Step();
                     }
-                    var droppedChassisIds = state.GroundDrops
-                        .Where(d => d.Chassis is not null)
-                        .Select(d => d.Chassis!.Id)
+                    var wave0GearTouchdowns = state.PodEvents
+                        .Where(e =>
+                            e.Kind == DropPodEventKind.PodTouchdownBlowPetals &&
+                            e.WaveIndex == 0 &&
+                            e.PodKind != OrbitalPodKind.Contender)
+                        .ToList();
+                    var droppedChassisIds = wave0GearTouchdowns
+                        .Where(e => e.ChassisId is not null)
+                        .Select(e => e.ChassisId!)
                         .ToHashSet(StringComparer.OrdinalIgnoreCase);
                     string[] wave0Ids = { "hornet", "ferret", "kestrel", "mule", "raptor", "spectre" };
                     string[] heavyIds = { "condor", "manticore", "ironclad", "breaker", "mammoth", "paladin", "bastion", "anvil" };
@@ -90,14 +96,14 @@ namespace RustToDust.Tests
                     {
                         Assert.DoesNotContain(id, droppedChassisIds);
                     }
-                    Assert.Equal(8, state.GroundDrops.Count(d => d.RepairKind == FieldRepairKind.SlowPatch));
-                    Assert.Equal(0, state.GroundDrops.Count(d => d.RepairKind == FieldRepairKind.InstantCoreKit));
+                    Assert.Equal(8, wave0GearTouchdowns.Count(e => e.RepairKind == FieldRepairKind.SlowPatch));
+                    Assert.Equal(0, wave0GearTouchdowns.Count(e => e.RepairKind == FieldRepairKind.InstantCoreKit));
 
                     if (map == ArenaMapKind.Sion)
                     {
-                        int nearRingDrops = state.GroundDrops.Count(d =>
+                        int nearRingDrops = wave0GearTouchdowns.Count(e =>
                         {
-                            float r = MathF.Sqrt(d.X * d.X + d.Z * d.Z);
+                            float r = MathF.Sqrt(e.X * e.X + e.Z * e.Z);
                             return r >= 110f && r <= 190f;
                         });
                         Assert.True(nearRingDrops >= 3,

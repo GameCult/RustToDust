@@ -6713,6 +6713,22 @@ namespace RustToDust.Ymir
                 if (bestVtol is not null)
                 {
                     float aimY = MatchRules.GetTargetAimY(bestVtol.Y, bestVtol.Grid.Spec);
+                    Vector3 vtolMuzzle = ComputeWeaponMuzzle(shooterPos, shooterYaw, grid.Spec, bestVtol.X, bestVtol.Z);
+                    Vector3 toVtol = new Vector3(bestVtol.X - vtolMuzzle.X, aimY - vtolMuzzle.Y, bestVtol.Z - vtolMuzzle.Z);
+                    float toVtolDist = toVtol.Length();
+                    Vector3 vtolVel = new Vector3(bestVtol.VelX, bestVtol.VelY, bestVtol.VelZ);
+                    float vtolLatSpeed;
+                    if (toVtolDist > 1e-3f)
+                    {
+                        Vector3 losDir = toVtol / toVtolDist;
+                        Vector3 latVel = vtolVel - losDir * Vector3.Dot(vtolVel, losDir);
+                        vtolLatSpeed = latVel.Length();
+                    }
+                    else
+                    {
+                        vtolLatSpeed = MathF.Sqrt(bestVtol.VelX * bestVtol.VelX + bestVtol.VelZ * bestVtol.VelZ);
+                    }
+                    float vtolSpread = Math.Clamp(0.018f + vtolLatSpeed * 0.0012f, 0.018f, 0.075f);
                     FireSingleWeapon(
                         mod,
                         shooterStableId,
@@ -6726,7 +6742,7 @@ namespace RustToDust.Ymir
                         bestVtol.X,
                         aimY,
                         bestVtol.Z,
-                        extraSpread: 0f,
+                        extraSpread: vtolSpread,
                         view: view);
                 }
                 else

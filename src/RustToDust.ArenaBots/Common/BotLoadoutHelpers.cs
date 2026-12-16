@@ -248,7 +248,9 @@ namespace RustToDust.ArenaBots.Common
                     }
                     float mountedScore = ScoreModule(mounted, preference);
                     float gain = itemScore - mountedScore;
-                    bool better = MatchRules.IsBetterModule(item, mounted) || gain > 8f;
+                    bool isBetterByPower = MatchRules.IsBetterModule(item, mounted);
+                    bool allowPreferenceOverride = item.Kind != HardpointKind.Weapon || !item.IsWideArc || mounted.IsWideArc;
+                    bool better = isBetterByPower || (allowPreferenceOverride && gain > 8f);
                     if (better && gain > bestSwapGain)
                     {
                         bestSwapGain = gain;
@@ -459,7 +461,8 @@ namespace RustToDust.ArenaBots.Common
                     float rangeScore = spec.WeaponRange * 0.16f * pref.RangeWeight;
                     float dmgScore = dps * 0.45f * pref.DamageWeight;
                     float heatPenalty = spec.HeatOutput * 0.04f;
-                    return imperialBonus + dmgScore + rangeScore - heatPenalty;
+                    float score = imperialBonus + dmgScore + rangeScore - heatPenalty;
+                    return spec.IsWideArc ? score * 0.72f : score;
                 }
                 case HardpointKind.Radiator:
                     return imperialBonus + spec.CoolingPower * 0.8f * pref.CoolingWeight;

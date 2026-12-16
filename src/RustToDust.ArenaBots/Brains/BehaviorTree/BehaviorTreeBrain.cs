@@ -99,6 +99,18 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public float PatrolGoalX;
         public float PatrolGoalZ;
 
+        // Live weapon-archetype classification & cadence corner-peek
+        public BotWeaponArchetype LiveWeaponArchetype;
+        public string EffectiveStrategyId = BotStrategyId.ZoneController;
+        public float EffectiveRangeRatio = 0.65f;
+        public bool CornerPeekActive;
+        public CornerPeekPhase CornerPeekPhase;
+        public float CornerPeekGoalX;
+        public float CornerPeekGoalZ;
+        public bool CornerPeekSlowApproach;
+        public bool CornerPeekAllowReverseStep;
+        public bool CornerPeekSuppressFire;
+
         // Mutable persistent BT state
         public float PeekCommitTimer;
         public float CoverBreakTimer;
@@ -111,6 +123,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public bool GoalIsRing;
         public bool WantFire;
         public bool SlowApproach;
+        public bool AllowReverseStep;
         public int? ChasedDropId;
         public bool InteractPickup;
         public int? PreferredSwapDropId;
@@ -275,6 +288,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         private readonly BotBlackboard _bb = new();
         private readonly BtNode _root;
         private BotThermalController _thermal;
+        private BotCornerPeekController _cornerPeek;
         private float _lastSteer;
 
         public BehaviorTreeBrain(string id, BehaviorTreeStrategyConfig config)
@@ -306,6 +320,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             _nav.Reset(slotId);
             _gunnery.Reset(0f);
             _thermal.Reset();
+            _cornerPeek.Reset();
             _root.Reset();
             _lastSteer = 0f;
             _bb.TurretFireCleared = false;
@@ -330,6 +345,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             _gunnery.SyncTick(in obs, poseJump);
             if (poseJump)
             {
+                _cornerPeek.Reset();
                 _root.Reset();
                 _bb.PeekCommitTimer = 0f;
                 _bb.CoverBreakTimer = 0f;
@@ -395,11 +411,22 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             }
             else
             {
-                float ldx = _bb.GoalX - _bb.SelfPos.X;
-                float ldz = _bb.GoalZ - _bb.SelfPos.Z;
-                float len = MathF.Sqrt(ldx * ldx + ldz * ldz);
-                float lookX = len > 2f ? _bb.SelfPos.X + (ldx / len) * 50f : aimX;
-                float lookZ = len > 2f ? _bb.SelfPos.Z + (ldz / len) * 50f : aimZ;
+                float lookX;
+                float lookZ;
+                if (_bb.CornerPeekActive &&
+                    BotTacticalQueries.TryFindCornerPeekGhostTarget(in obs, _cornerPeek.CachedTargetId, 4.5f, out _, out Vector3 ghostAim))
+                {
+                    lookX = ghostAim.X;
+                    lookZ = ghostAim.Z;
+                }
+                else
+                {
+                    float ldx = _bb.GoalX - _bb.SelfPos.X;
+                    float ldz = _bb.GoalZ - _bb.SelfPos.Z;
+                    float len = MathF.Sqrt(ldx * ldx + ldz * ldz);
+                    lookX = len > 2f ? _bb.SelfPos.X + (ldx / len) * 50f : aimX;
+                    lookZ = len > 2f ? _bb.SelfPos.Z + (ldz / len) * 50f : aimZ;
+                }
                 _gunnery.StepIdle(
                     in obs,
                     lookAimX: lookX,
@@ -422,7 +449,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 navAimZ,
                 _bb.ChasedDropId,
                 _bb.SlowApproach,
-                ringGoal: _bb.GoalIsRing);
+                ringGoal: _bb.GoalIsRing,
+                allowReverseStep: _bb.AllowReverseStep);
             _lastSteer = steerOut.Steer;
 
             return new BotDecision(
@@ -493,10 +521,16 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             _bb.GoalIsRing = false;
             _bb.WantFire = false;
             _bb.SlowApproach = false;
+            _bb.AllowReverseStep = false;
             _bb.ChasedDropId = null;
             _bb.InteractPickup = false;
             _bb.PreferredSwapDropId = null;
             _bb.AllyInLineOfFire = false;
+
+            WeaponLoadoutProfile loadout = BotWeaponClassifier.Classify(obs.Mounted, _config.StrategyId);
+            _bb.LiveWeaponArchetype = loadout.PrimaryArchetype;
+            _bb.EffectiveStrategyId = loadout.EffectiveStrategyId;
+            _bb.EffectiveRangeRatio = BotWeaponClassifier.BlendStandOffRatio(_config.EngageRangeRatio, in loadout);
 
             OrdnanceThreatAssessment ordThreat = BotTacticalQueries.AssessOrdnanceThreat(in obs, _config.DodgeThreatRadiusM);
             _bb.HasDodge = ordThreat.HasThreat;
@@ -561,9 +595,9 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 _bb.DynamicSpreadRad = _gunnery.DynamicSpreadRad;
                 _bb.AllyInLineOfFire = BotTacticalQueries.HasAllyInLineOfFire(in obs, _bb.EyePos, foe.AimPosition);
 
-                float flankRange = Math.Clamp(_bb.MaxWeaponRange * _config.EngageRangeRatio, 40f, 185f);
+                float flankRange = Math.Clamp(_bb.MaxWeaponRange * _bb.EffectiveRangeRatio, 36f, 260f);
                 _bb.FlankCos = targetRes.FlankCos;
-                if (string.Equals(_config.StrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal))
+                if (string.Equals(_bb.EffectiveStrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal))
                 {
                     (_bb.FlankX, _bb.FlankZ, _bb.FlankCos) = BotTacticalQueries.ComputeFlankApproachPoint(
                         in obs,
@@ -578,53 +612,79 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     _bb.FlankZ = _bb.SelfPos.Z;
                 }
 
-                // Precompute obstacle-safe tactical combat goal for active BT strategy
+                // Precompute cadence corner-peek first; skip expensive tactical/urban cover probes when it owns the edge
+                bool lowHpCover = _bb.SelfCoreHpRatio <= _config.CoverBreakHpRatio || _bb.CoverBreakTimer > 0f;
+                float prefRange;
                 float desiredRange;
                 float strafeOffset;
-                if (string.Equals(_config.StrategyId, BotStrategyId.KiteSniper, StringComparison.Ordinal))
+                if (string.Equals(_bb.EffectiveStrategyId, BotStrategyId.KiteSniper, StringComparison.Ordinal))
                 {
-                    float prefRange = Math.Clamp(_bb.MaxWeaponRange * _config.EngageRangeRatio, 75f, 230f);
+                    prefRange = Math.Clamp(_bb.MaxWeaponRange * _bb.EffectiveRangeRatio, 65f, 325f);
                     desiredRange = _bb.TargetDist < prefRange * 0.78f
-                        ? Math.Clamp(_bb.TargetDist + 42f, 75f, 230f)
+                        ? Math.Clamp(_bb.TargetDist + 42f, 65f, 325f)
                         : prefRange;
                     strafeOffset = 0.58f;
                 }
-                else if (string.Equals(_config.StrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal))
+                else if (string.Equals(_bb.EffectiveStrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal))
                 {
+                    prefRange = flankRange;
                     desiredRange = flankRange;
                     strafeOffset = 0.45f;
                 }
                 else
                 {
-                    desiredRange = Math.Clamp(_bb.MaxWeaponRange * _config.EngageRangeRatio, 55f, 195f);
+                    prefRange = Math.Clamp(_bb.MaxWeaponRange * _bb.EffectiveRangeRatio, 36f, 260f);
+                    desiredRange = prefRange;
                     strafeOffset = 0.48f;
                 }
 
-                (_bb.CombatGoalX, _bb.CombatGoalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                CornerPeekCommand peekCmd = _cornerPeek.Step(
                     in obs,
+                    in loadout,
+                    in firePlan,
+                    hasTarget: true,
                     in foe,
-                    desiredRange,
-                    strafeOffset,
-                    _bb.StrafeSign,
+                    _bb.TargetHasLos,
+                    prefRange,
                     _config.RingEscapeMarginM,
-                    requireLos: _config.RequireLosForFlankPeek && !_bb.TargetHasLos);
+                    suppressPeekOut: lowHpCover);
+                _bb.CornerPeekActive = peekCmd.IsActive;
+                _bb.CornerPeekPhase = peekCmd.Phase;
+                _bb.CornerPeekGoalX = peekCmd.GoalX;
+                _bb.CornerPeekGoalZ = peekCmd.GoalZ;
+                _bb.CornerPeekSlowApproach = peekCmd.SlowApproach;
+                _bb.CornerPeekAllowReverseStep = peekCmd.AllowReverseStep;
+                _bb.CornerPeekSuppressFire = peekCmd.SuppressFire;
 
-                if (string.Equals(_config.StrategyId, BotStrategyId.ZoneController, StringComparison.Ordinal))
+                if (!peekCmd.IsActive)
                 {
-                    float blendX = _bb.CombatGoalX * 0.78f + _bb.SafeRingCenterX * 0.22f;
-                    float blendZ = _bb.CombatGoalZ * 0.78f + _bb.SafeRingCenterZ * 0.22f;
-                    float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
-                    if (!obs.World.IsPointBlocked(blendX, blendZ, pad))
-                    {
-                        _bb.CombatGoalX = blendX;
-                        _bb.CombatGoalZ = blendZ;
-                    }
-                }
-                RingRisk.ClampDriftGoal(in obs, ref _bb.CombatGoalX, ref _bb.CombatGoalZ);
+                    (_bb.CombatGoalX, _bb.CombatGoalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                        in obs,
+                        in foe,
+                        desiredRange,
+                        strafeOffset,
+                        _bb.StrafeSign,
+                        _config.RingEscapeMarginM,
+                        requireLos: _config.RequireLosForFlankPeek && !_bb.TargetHasLos);
 
-                // Multi-ring Sion urban cover / corner-peek (cached 0.25s)
-                bool needCover = _bb.SelfCoreHpRatio <= _config.CoverBreakHpRatio || _bb.AllWeaponsHot || _bb.CoverBreakTimer > 0f;
-                bool needPeek = !needCover && !_bb.TargetHasLos;
+                    if (string.Equals(_bb.EffectiveStrategyId, BotStrategyId.ZoneController, StringComparison.Ordinal))
+                    {
+                        float blendX = _bb.CombatGoalX * 0.78f + _bb.SafeRingCenterX * 0.22f;
+                        float blendZ = _bb.CombatGoalZ * 0.78f + _bb.SafeRingCenterZ * 0.22f;
+                        float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
+                        if (!obs.World.IsPointBlocked(blendX, blendZ, pad))
+                        {
+                            _bb.CombatGoalX = blendX;
+                            _bb.CombatGoalZ = blendZ;
+                        }
+                    }
+                    RingRisk.ClampDriftGoal(in obs, ref _bb.CombatGoalX, ref _bb.CombatGoalZ);
+                }
+
+                // Multi-ring Sion urban cover / corner-peek (cached 0.35s; skipped when cadence corner-peek already owns edge)
+                bool isCoverState = lowHpCover || _bb.AllWeaponsHot;
+                bool needCover = isCoverState && !peekCmd.IsActive;
+                bool needPeek = !isCoverState && !_bb.TargetHasLos && !peekCmd.IsActive;
                 if (needCover || needPeek)
                 {
                     int desiredMode = needCover ? 1 : 2;
@@ -672,6 +732,26 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             }
             else
             {
+                bool lowHpCover = _bb.SelfCoreHpRatio <= _config.CoverBreakHpRatio || _bb.CoverBreakTimer > 0f;
+                float prefRange = Math.Clamp(_bb.MaxWeaponRange * _bb.EffectiveRangeRatio, 36f, 325f);
+                BotVisibleContender dummyTarget = default;
+                CornerPeekCommand peekCmd = _cornerPeek.Step(
+                    in obs,
+                    in loadout,
+                    in firePlan,
+                    hasTarget: false,
+                    in dummyTarget,
+                    targetHasLos: false,
+                    prefRange,
+                    _config.RingEscapeMarginM,
+                    suppressPeekOut: lowHpCover);
+                _bb.CornerPeekActive = peekCmd.IsActive;
+                _bb.CornerPeekPhase = peekCmd.Phase;
+                _bb.CornerPeekGoalX = peekCmd.GoalX;
+                _bb.CornerPeekGoalZ = peekCmd.GoalZ;
+                _bb.CornerPeekSlowApproach = peekCmd.SlowApproach;
+                _bb.CornerPeekAllowReverseStep = peekCmd.AllowReverseStep;
+                _bb.CornerPeekSuppressFire = peekCmd.SuppressFire;
                 _bb.HasCoverPoint = false;
                 _bb.HasPeekPoint = false;
                 _bb.CachedCoverMode = 0;
@@ -849,7 +929,15 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     {
                         bb.CoverBreakTimer = MathF.Max(bb.CoverBreakTimer, 0.45f);
                     }
-                    if (bb.HasCoverPoint)
+                    if (bb.CornerPeekActive &&
+                        bb.CornerPeekPhase is CornerPeekPhase.HoldCover or CornerPeekPhase.RetreatCover)
+                    {
+                        bb.GoalX = bb.CornerPeekGoalX;
+                        bb.GoalZ = bb.CornerPeekGoalZ;
+                        bb.SlowApproach = bb.CornerPeekSlowApproach;
+                        bb.AllowReverseStep = bb.CornerPeekAllowReverseStep;
+                    }
+                    else if (bb.HasCoverPoint)
                     {
                         bb.GoalX = bb.CoverX;
                         bb.GoalZ = bb.CoverZ;
@@ -898,7 +986,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 }));
 
             var acquireFiringLos = new BtSequence(
-                new BtCondition(bb => bb.HasTarget && !bb.TargetHasLos && bb.HasPeekPoint),
+                new BtCondition(bb => bb.HasTarget && !bb.TargetHasLos && !bb.CornerPeekActive && bb.HasPeekPoint),
                 new BtAction(bb =>
                 {
                     bb.GoalX = bb.PeekX;
@@ -907,12 +995,17 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     return BtStatus.Success;
                 }));
 
-            var combatSubtree = cfg.StrategyId switch
-            {
-                BotStrategyId.FlankAmbush => BuildFlankAmbushSubtree(cfg),
-                BotStrategyId.KiteSniper => BuildKiteSniperSubtree(cfg),
-                _ => BuildZoneControllerSubtree(cfg)
-            };
+            var flankSubtree = BuildFlankAmbushSubtree(cfg);
+            var kiteSubtree = BuildKiteSniperSubtree(cfg);
+            var zoneSubtree = BuildZoneControllerSubtree(cfg);
+            var combatSubtree = new BtSelector(
+                new BtSequence(
+                    new BtCondition(bb => string.Equals(bb.EffectiveStrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal)),
+                    flankSubtree),
+                new BtSequence(
+                    new BtCondition(bb => string.Equals(bb.EffectiveStrategyId, BotStrategyId.KiteSniper, StringComparison.Ordinal)),
+                    kiteSubtree),
+                zoneSubtree);
 
             var spectatorEngage = new BtSequence(
                 new BtCondition(bb => bb.HasSpectator),
@@ -921,6 +1014,18 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     bb.GoalX = bb.SafeRingCenterX;
                     bb.GoalZ = bb.SafeRingCenterZ;
                     bb.WantFire = bb.SpectatorCanFire;
+                    return BtStatus.Success;
+                }));
+
+            var cornerPeekPersist = new BtSequence(
+                new BtCondition(bb => bb.CornerPeekActive),
+                new BtAction(bb =>
+                {
+                    bb.GoalX = bb.CornerPeekGoalX;
+                    bb.GoalZ = bb.CornerPeekGoalZ;
+                    bb.SlowApproach = bb.CornerPeekSlowApproach;
+                    bb.AllowReverseStep = bb.CornerPeekAllowReverseStep;
+                    bb.WantFire = false;
                     return BtStatus.Success;
                 }));
 
@@ -959,6 +1064,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 acquireFiringLos,
                 combatSubtree,
                 spectatorEngage,
+                cornerPeekPersist,
                 huntContact,
                 squadRegroup,
                 patrolSweep);
@@ -971,6 +1077,15 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 if (!bb.HasTarget)
                 {
                     return BtStatus.Failure;
+                }
+                if (bb.CornerPeekActive)
+                {
+                    bb.GoalX = bb.CornerPeekGoalX;
+                    bb.GoalZ = bb.CornerPeekGoalZ;
+                    bb.SlowApproach = bb.CornerPeekSlowApproach;
+                    bb.AllowReverseStep = bb.CornerPeekAllowReverseStep;
+                    bb.WantFire = CanSnapFire(bb, cfg);
+                    return BtStatus.Success;
                 }
                 if (bb.FlankCos <= cfg.FlankCosThreshold || bb.PeekCommitTimer > 0f)
                 {
@@ -993,10 +1108,22 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 {
                     bb.PeekCommitTimer = cfg.PeekCommitSec;
                 }
-                bb.GoalX = bb.CombatGoalX;
-                bb.GoalZ = bb.CombatGoalZ;
+                if (bb.CornerPeekActive)
+                {
+                    bb.GoalX = bb.CornerPeekGoalX;
+                    bb.GoalZ = bb.CornerPeekGoalZ;
+                    bb.SlowApproach = bb.CornerPeekSlowApproach;
+                    bb.AllowReverseStep = bb.CornerPeekAllowReverseStep;
+                }
+                else
+                {
+                    bb.GoalX = bb.CombatGoalX;
+                    bb.GoalZ = bb.CombatGoalZ;
+                }
                 bool losOk = !cfg.RequireLosForFlankPeek || bb.TargetHasLos;
+                bool peekAllowsFire = !bb.CornerPeekActive || !bb.CornerPeekSuppressFire;
                 bb.WantFire = bb.TurretFireCleared &&
+                              peekAllowsFire &&
                               bb.FireGroupMask != 0 &&
                               !bb.AllWeaponsHot &&
                               bb.HasReadyInArc &&
@@ -1017,8 +1144,18 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 new BtCondition(bb => bb.HasTarget),
                 new BtAction(bb =>
                 {
-                    bb.GoalX = bb.CombatGoalX;
-                    bb.GoalZ = bb.CombatGoalZ;
+                    if (bb.CornerPeekActive)
+                    {
+                        bb.GoalX = bb.CornerPeekGoalX;
+                        bb.GoalZ = bb.CornerPeekGoalZ;
+                        bb.SlowApproach = bb.CornerPeekSlowApproach;
+                        bb.AllowReverseStep = bb.CornerPeekAllowReverseStep;
+                    }
+                    else
+                    {
+                        bb.GoalX = bb.CombatGoalX;
+                        bb.GoalZ = bb.CombatGoalZ;
+                    }
                     bb.WantFire = CanSnapFire(bb, cfg);
                     return BtStatus.Success;
                 }));
@@ -1030,8 +1167,18 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 new BtCondition(bb => bb.HasTarget),
                 new BtAction(bb =>
                 {
-                    bb.GoalX = bb.CombatGoalX;
-                    bb.GoalZ = bb.CombatGoalZ;
+                    if (bb.CornerPeekActive)
+                    {
+                        bb.GoalX = bb.CornerPeekGoalX;
+                        bb.GoalZ = bb.CornerPeekGoalZ;
+                        bb.SlowApproach = bb.CornerPeekSlowApproach;
+                        bb.AllowReverseStep = bb.CornerPeekAllowReverseStep;
+                    }
+                    else
+                    {
+                        bb.GoalX = bb.CombatGoalX;
+                        bb.GoalZ = bb.CombatGoalZ;
+                    }
                     bb.WantFire = CanSnapFire(bb, cfg);
                     return BtStatus.Success;
                 }));
@@ -1040,6 +1187,10 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         private static bool CanSnapFire(BotBlackboard bb, BehaviorTreeStrategyConfig cfg)
         {
             if (!bb.HasTarget || bb.FireGroupMask == 0 || bb.AllyInLineOfFire)
+            {
+                return false;
+            }
+            if (bb.CornerPeekActive && bb.CornerPeekSuppressFire)
             {
                 return false;
             }

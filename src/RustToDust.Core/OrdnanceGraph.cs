@@ -352,7 +352,8 @@ namespace RustToDust.Core
             RegisterLegacy(Catalog.Mg762, WeaponVisualClass.KineticLight, OrdnanceAudioClass.CannonLight, 0xFFE888FFu, 0.09f);
             RegisterLegacy(Catalog.Autocannon, WeaponVisualClass.Autocannon, OrdnanceAudioClass.CannonHeavy, 0xFF9933FFu, 0.10f);
             RegisterLegacy(Catalog.Flak, WeaponVisualClass.Explosive, OrdnanceAudioClass.CannonHeavy, 0xFF6622FFu, 0.12f,
-                craterRadius: 2.0f, craterDepth: 0.35f, craterFirstBurstOnly: true);
+                craterRadius: 2.0f, craterDepth: 0.35f, craterFirstBurstOnly: true, isAirburst: true,
+                splashDamage: 5.0f, splashRadius: 2.8f);
             RegisterLegacy(Catalog.PointDefenseFlak, WeaponVisualClass.KineticLight, OrdnanceAudioClass.CannonLight, 0xFF8833FFu, 0.09f,
                 isAirburst: true);
             RegisterLegacy(Catalog.Recoilless, WeaponVisualClass.Explosive, OrdnanceAudioClass.CannonHeavy, 0xFF6622FFu, 0.12f,
@@ -372,9 +373,11 @@ namespace RustToDust.Core
             float craterDepth = 0f,
             float scorchRadius = 0f,
             bool craterFirstBurstOnly = false,
-            bool isAirburst = false)
+            bool isAirburst = false,
+            float splashDamage = 0f,
+            float splashRadius = 0f)
         {
-            var root = BuildHitscanFromSpec(spec, visual, audio, colorRgba, tracerTtl, craterRadius, craterDepth, scorchRadius, craterFirstBurstOnly, isAirburst);
+            var root = BuildHitscanFromSpec(spec, visual, audio, colorRgba, tracerTtl, craterRadius, craterDepth, scorchRadius, craterFirstBurstOnly, isAirburst, splashDamage, splashRadius);
             OrdnanceGraphValidator.ValidateAndFlatten(root);
             _legacyById[spec.Id] = root;
         }
@@ -407,7 +410,9 @@ namespace RustToDust.Core
             float craterDepth = 0f,
             float scorchRadius = 0f,
             bool craterFirstBurstOnly = false,
-            bool isAirburst = false)
+            bool isAirburst = false,
+            float splashDamage = 0f,
+            float splashRadius = 0f)
         {
             return new OrdnanceNodeDef
             {
@@ -415,6 +420,8 @@ namespace RustToDust.Core
                 InitialSpeed = MathF.Max(100f, spec.ProjectileSpeed),
                 Range = MathF.Max(5f, spec.WeaponRange),
                 DirectDamage = spec.WeaponDamage,
+                SplashDamage = splashDamage,
+                SplashRadius = splashRadius,
                 HeatTransfer = spec.HeatOutput * 0.25f,
                 CraterRadius = craterRadius,
                 CraterDepth = craterDepth,
