@@ -2548,12 +2548,14 @@ namespace RustToDust.Ymir
                 else
                     rawAlpha = 0.65f + 0.35f * Math.Clamp((spdRatio - 0.80f) / 0.16f, 0f, 1f);
 
-                bool allowGallopBand = groundN.Y >= 0.985f && !ws.IsScrambling && !reversing && !brakeCmd &&
+                bool steepTerrainDropAhead = (aheadHit.Hit && !aheadHit.FromStaticBoxOrMesh && aheadHit.Normal.Y < 0.94f) ||
+                                             (midAheadHit.Hit && !midAheadHit.FromStaticBoxOrMesh && midAheadHit.Normal.Y < 0.94f);
+                bool allowGallopBand = groundN.Y >= 0.985f && !steepTerrainDropAhead && !ws.IsScrambling && !reversing && !brakeCmd &&
                                        MathF.Abs(yawRate) <= 0.85f && MathF.Abs(targetYawVel) <= 0.85f &&
                                        (curHSpeed >= maxSpd * 0.94f || (ws.QuadGaitAlpha > 0.70f && curHSpeed >= maxSpd * 0.90f));
                 float alphaCap = (groundN.Y < 0.94f || ws.IsScrambling || reversing)
                     ? 0.25f
-                    : (groundN.Y < 0.985f
+                    : ((groundN.Y < 0.985f || steepTerrainDropAhead)
                         ? 0.50f
                         : (allowGallopBand ? 1.00f : 0.65f));
                 float targetAlpha = MathF.Min(rawAlpha, alphaCap);
@@ -5251,22 +5253,6 @@ namespace RustToDust.Ymir
                 }
             }
 
-            // Enforce Hard Support Invariant when flat Canter (1-support) rolls onto a gentle 0.965..0.985 crest
-            if (n >= 4 && !ws.Geom.IsArachnidUp && ws.CurrentDuty < 0.52f &&
-                ws.GroundNormal.Y >= 0.965f && ws.GroundNormal.Y < 0.985f &&
-                ws.Grounded && !ws.IsAirborne && !ws.InGallopSuspension && ws.GallopTakeoffTimer <= 0f)
-            {
-                int curP = 0;
-                for (int j = 0; j < n; j++)
-                {
-                    if (ws.Planted[j] && !ws.IsSwinging[j]) curP++;
-                }
-                if (curP < 2)
-                {
-                    TryEmergencyLandSwingingLeg(ws, n, -1, pos, pelvisShift, qTotal, terrain, gaitWorld, postGroundRefY, soleAtStart, landedThisTick, liftedInPostStep, mass, refLoadN);
-                }
-            }
-
             for (int i = 0; i < n; i++)
             {
                 var leg = ws.Geom.Legs[i];
@@ -5326,7 +5312,7 @@ namespace RustToDust.Ymir
                         {
                             TryEmergencyLandSwingingLeg(ws, n, i, pos, pelvisShift, qTotal, terrain, gaitWorld, postGroundRefY, soleAtStart, landedThisTick, liftedInPostStep, mass, refLoadN);
                         }
-                        if (candSlipXZ >= 0.065f && ws.Grounded && CountOtherPlantedSupport(ws, i) >= Math.Min(minSupportPost, 2))
+                        if (candSlipXZ >= 0.065f && ws.Grounded && CountOtherPlantedSupport(ws, i) >= ((!ws.Geom.IsArachnidUp && candSlipXZ >= 0.072f) ? Math.Min(minSupportPost, 2) : minSupportPost))
                         {
                             // Lift cleanly into swing when reach is exceeded instead of dragging a planted foot >= 8cm
                             BeginLegSwing(ws, i, pos, qYaw, horizVel, horizVel, yawRate, yawRate, rideH, MathF.Max(0f, -ws.PelvisOffset.Y), 0.10f, GetActiveDuty(ws), terrain, gaitWorld);
@@ -5766,7 +5752,7 @@ namespace RustToDust.Ymir
                                     {
                                         TryEmergencyLandSwingingLeg(ws, n, i, pos, pelvisShift, qTotal, terrain, gaitWorld, postGroundRefY, soleAtStart, landedThisTick, liftedInPostStep, mass, refLoadN);
                                     }
-                                    if (!snappedOnGround && isExistingPlanted && CountOtherPlantedSupport(ws, i) >= Math.Min(ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot), 2))
+                                    if (!snappedOnGround && isExistingPlanted && CountOtherPlantedSupport(ws, i) >= ((!ws.Geom.IsArachnidUp && clampSlipXZ >= 0.072f) ? Math.Min(ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot), 2) : ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot)))
                                     {
                                         BeginLegSwing(ws, i, pos, qYaw, horizVel, horizVel, yawRate, yawRate, rideH, MathF.Max(0f, -ws.PelvisOffset.Y), 0.10f, GetActiveDuty(ws), terrain, gaitWorld);
                                         liftedInPostStep[i] = true;
