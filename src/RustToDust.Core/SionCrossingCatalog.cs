@@ -107,7 +107,8 @@ namespace RustToDust.Core
             var overlaps = doc.RoadBuildingOverlaps ?? Array.Empty<SionRoadBuildingOverlapRecord>();
             var rejected = doc.Rejected ?? Array.Empty<SionRejectedCrossing>();
             var brushes = BuildBrushes(ramps);
-            string assetHash = Convert.ToHexString(SHA256.HashData(raw)).Substring(0, 16).ToLowerInvariant();
+            byte[] normalized = NormalizeLineEndingsLf(raw);
+            string assetHash = Convert.ToHexString(SHA256.HashData(normalized)).Substring(0, 16).ToLowerInvariant();
             return new SionCrossingCatalog(
                 doc.Version,
                 doc.GeneratorHash ?? string.Empty,
@@ -116,6 +117,33 @@ namespace RustToDust.Core
                 rejected,
                 brushes,
                 assetHash);
+        }
+
+        private static byte[] NormalizeLineEndingsLf(byte[] raw)
+        {
+            int crCount = 0;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                if (raw[i] == (byte)'\r')
+                {
+                    crCount++;
+                }
+            }
+            if (crCount == 0)
+            {
+                return raw;
+            }
+            byte[] normalized = new byte[raw.Length - crCount];
+            int dst = 0;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                byte b = raw[i];
+                if (b != (byte)'\r')
+                {
+                    normalized[dst++] = b;
+                }
+            }
+            return normalized;
         }
 
         public static SionCrossingCatalog FromDocument(SionCrossingDocument doc)
