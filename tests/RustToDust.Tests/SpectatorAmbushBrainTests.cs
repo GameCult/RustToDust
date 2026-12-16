@@ -1539,6 +1539,16 @@ namespace RustToDust.Tests
             var ring = session.State.Spectators;
             Assert.True(ring.SafeRadius <= 86f);
 
+            // Place contenders safely inside the 85m endgame safe circle so Tourists stay Neutral
+            for (int i = 0; i < session.State.Contenders.Count; i++)
+            {
+                float ang = i * (MathF.Tau / session.State.Contenders.Count);
+                session.SetContenderPose(
+                    session.State.Contenders[i].Id,
+                    ring.SafeCenterX + MathF.Cos(ang) * 28f,
+                    ring.SafeCenterZ + MathF.Sin(ang) * 28f);
+            }
+
             var tourists = ring.Spectators.Where(s => s.Tier == SpectatorTier.Tourist).ToList();
             foreach (var t in tourists)
             {

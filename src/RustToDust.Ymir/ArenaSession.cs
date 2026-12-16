@@ -5033,6 +5033,7 @@ namespace RustToDust.Ymir
                 if (stanceChanged)
                 {
                     _specPrevStance[i] = s.Stance;
+                    _specHasCachedDecision[i] = false;
                     _specAiSleeping[i] = false;
                     _specPendingRingReplan[i] = false;
                     _specLastEvalTick[i] = 0;

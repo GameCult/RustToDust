@@ -3062,16 +3062,44 @@ namespace RustToDust.ArenaBots.Common
             float selfAng = selfR > 1e-3f ? MathF.Atan2(rsz, rsx) : MathF.Atan2(rgz, rgx);
             float goalAng = goalR > 1e-3f ? MathF.Atan2(rgz, rgx) : selfAng;
             float deltaAng = MatchRules.NormalizeAngle(goalAng - selfAng);
+            float sign = deltaAng >= 0f ? 1f : -1f;
 
-            float targetR = selfR < minR
-                ? MathF.Max(minR, goalR)
-                : MathF.Max(minR, selfR + Math.Clamp(goalR - selfR, -20f, 20f));
+            float wpX;
+            float wpZ;
+            if (selfR > minR + 12f)
+            {
+                // Far outside perimeter: step along the tangent ray from self to the minR circle
+                float tangentOffset = MathF.Acos(Math.Clamp(minR / selfR, -1f, 1f));
+                float tangentAng = selfAng + sign * tangentOffset;
+                float tanX = cx + MathF.Cos(tangentAng) * minR;
+                float tanZ = cz + MathF.Sin(tangentAng) * minR;
+                float toTanX = tanX - selfX;
+                float toTanZ = tanZ - selfZ;
+                float toTanLen = MathF.Sqrt(toTanX * toTanX + toTanZ * toTanZ);
+                float step = MathF.Min(lookaheadM, toTanLen);
+                if (toTanLen > 1e-3f)
+                {
+                    wpX = Math.Clamp(selfX + (toTanX / toTanLen) * step, -maxBound, maxBound);
+                    wpZ = Math.Clamp(selfZ + (toTanZ / toTanLen) * step, -maxBound, maxBound);
+                }
+                else
+                {
+                    wpX = Math.Clamp(tanX, -maxBound, maxBound);
+                    wpZ = Math.Clamp(tanZ, -maxBound, maxBound);
+                }
+            }
+            else
+            {
+                float targetR = selfR < minR
+                    ? MathF.Max(minR, goalR)
+                    : MathF.Max(minR, selfR + Math.Clamp(goalR - selfR, -20f, 20f));
 
-            float arcRadius = MathF.Max(minR, selfR);
-            float stepArc = MathF.Min(MathF.Abs(deltaAng), MathF.Max(0.22f, lookaheadM / MathF.Max(20f, arcRadius)));
-            float wpAng = selfAng + (deltaAng >= 0f ? stepArc : -stepArc);
-            float wpX = Math.Clamp(cx + MathF.Cos(wpAng) * targetR, -maxBound, maxBound);
-            float wpZ = Math.Clamp(cz + MathF.Sin(wpAng) * targetR, -maxBound, maxBound);
+                float arcRadius = MathF.Max(minR, selfR);
+                float stepArc = MathF.Min(MathF.Abs(deltaAng), MathF.Max(0.22f, lookaheadM / MathF.Max(20f, arcRadius)));
+                float wpAng = selfAng + sign * stepArc;
+                wpX = Math.Clamp(cx + MathF.Cos(wpAng) * targetR, -maxBound, maxBound);
+                wpZ = Math.Clamp(cz + MathF.Sin(wpAng) * targetR, -maxBound, maxBound);
+            }
 
             float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
             if (!obs.World.IsPointBlocked(wpX, wpZ, pad))
@@ -3079,11 +3107,13 @@ namespace RustToDust.ArenaBots.Common
                 return (wpX, wpZ);
             }
 
+            float fallbackAng = MathF.Atan2(wpZ - cz, wpX - cx);
+            float baseR = MathF.Max(minR, MathF.Sqrt((wpX - cx) * (wpX - cx) + (wpZ - cz) * (wpZ - cz)));
             for (int rStep = 1; rStep <= 3; rStep++)
             {
-                float altR = targetR + rStep * 14f;
-                float ax = Math.Clamp(cx + MathF.Cos(wpAng) * altR, -maxBound, maxBound);
-                float az = Math.Clamp(cz + MathF.Sin(wpAng) * altR, -maxBound, maxBound);
+                float altR = baseR + rStep * 14f;
+                float ax = Math.Clamp(cx + MathF.Cos(fallbackAng) * altR, -maxBound, maxBound);
+                float az = Math.Clamp(cz + MathF.Sin(fallbackAng) * altR, -maxBound, maxBound);
                 if (!obs.World.IsPointBlocked(ax, az, pad))
                 {
                     return (ax, az);
@@ -3156,10 +3186,14 @@ namespace RustToDust.ArenaBots.Common
             float sumZ = 0f;
             float maxStrength = 0f;
 
-            // 1. Visible contender aim / firing cones
+            // 1. Visible contender active firing cones
             for (int i = 0; i < obs.VisibleContenders.Length; i++)
             {
                 ref readonly var c = ref obs.VisibleContenders[i];
+                if (!c.IsFiring)
+                {
+                    continue;
+                }
                 float aimDx;
                 float aimDz;
                 if (c.AimPoint != Vector3.Zero)
@@ -3198,10 +3232,10 @@ namespace RustToDust.ArenaBots.Common
                 float perpBaseZ = aimDx;
                 float perpSigned = toPx * perpBaseX + toPz * perpBaseZ;
                 float perpDist = MathF.Abs(perpSigned);
-                float coneHalfW = (c.IsFiring ? 10f : 7f) + along * (c.IsFiring ? 0.22f : 0.14f);
+                float coneHalfW = 10f + along * 0.22f;
                 if (perpDist < coneHalfW)
                 {
-                    float strength = (c.IsFiring ? 1.5f : 0.85f) * (1f - perpDist / coneHalfW);
+                    float strength = 1.5f * (1f - perpDist / coneHalfW);
                     float sideSign = perpDist >= 1.0f
                         ? (perpSigned >= 0f ? 1f : -1f)
                         : ((perpBaseX * outX + perpBaseZ * outZ) >= 0f ? 1f : -1f);
@@ -3209,14 +3243,14 @@ namespace RustToDust.ArenaBots.Common
                 }
             }
 
-            // 2. Duel corridors between opposing visible contenders
+            // 2. Active duel corridors between opposing visible contenders
             for (int i = 0; i < obs.VisibleContenders.Length; i++)
             {
                 ref readonly var a = ref obs.VisibleContenders[i];
                 for (int j = i + 1; j < obs.VisibleContenders.Length; j++)
                 {
                     ref readonly var b = ref obs.VisibleContenders[j];
-                    if (a.SquadId == b.SquadId)
+                    if (a.SquadId == b.SquadId || (!a.IsFiring && !b.IsFiring))
                     {
                         continue;
                     }
