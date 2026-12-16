@@ -3489,7 +3489,7 @@ namespace RustToDust.Tests
                             prevPlanted[i] = ws.Planted[i];
                             prevFoot[i] = ws.FootSole[i];
                         }
-                        int tickMinSupport = (nLegs >= 4 && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.94f && !ws.HasPendingPivot)
+                        int tickMinSupport = (nLegs >= 4 && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.985f && !ws.HasPendingPivot)
                             ? 1
                             : minSupportWalk;
                         if (plantedNow < tickMinSupport) underSupport++;
@@ -3600,7 +3600,7 @@ namespace RustToDust.Tests
                             prevPlanted[i] = ws.Planted[i];
                             prevFoot[i] = ws.FootSole[i];
                         }
-                        int tickMinSupport = (nLegs >= 4 && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.94f && !ws.HasPendingPivot)
+                        int tickMinSupport = (nLegs >= 4 && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.985f && !ws.HasPendingPivot)
                             ? 1
                             : minSupportWalk;
                         if (plantedNow < tickMinSupport) underSupport++;
@@ -3696,7 +3696,7 @@ namespace RustToDust.Tests
                             prevPlanted[i] = ws.Planted[i];
                             prevFoot[i] = ws.FootSole[i];
                         }
-                        int tickMinSupport = (nLegs >= 4 && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.94f && !ws.HasPendingPivot)
+                        int tickMinSupport = (nLegs >= 4 && ws.CurrentDuty < 0.52f && !ws.IsScrambling && ws.GroundNormal.Y >= 0.985f && !ws.HasPendingPivot)
                             ? 1
                             : minSupportWalk;
                         if (plantedNow < tickMinSupport) underSupport++;

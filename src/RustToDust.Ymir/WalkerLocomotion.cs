@@ -1416,7 +1416,7 @@ namespace RustToDust.Ymir
                     plantedIdx[otherPlanted++] = j;
                 }
             }
-            bool highSpeedGait = ws.CurrentDuty < 0.52f && !steepSlope && !ws.IsScrambling && !ws.HasPendingPivot;
+            bool highSpeedGait = ws.CurrentDuty < 0.52f && ws.GroundNormal.Y >= 0.985f && !ws.IsScrambling && !ws.HasPendingPivot;
             if (highSpeedGait && ws.CurrentDuty < 0.44f && ws.GallopTakeoffTimer > 0f && otherPlanted == 0)
             {
                 return true;
@@ -2645,7 +2645,7 @@ namespace RustToDust.Ymir
             }
 
             float steepBlend = Math.Clamp((0.97f - groundN.Y) / 0.14f, 0f, 1f);
-            float couplingK = 4.5f;
+            float couplingK = (isQuad && ws.QuadGaitAlpha > 0.60f) ? 10.5f : 4.5f;
             Span<float> nextPhase = stackalloc float[4];
             for (int i = 0; i < n; i++)
             {
@@ -2946,7 +2946,25 @@ namespace RustToDust.Ymir
                 Vector3 swingDesHoriz = (ws.IsScrambling && desHSpeed > ContenderScramble.WalkerMaxSpeedMps)
                     ? Vector3.Normalize(desHoriz) * ContenderScramble.WalkerMaxSpeedMps
                     : desHoriz;
-                BeginLegSwing(ws, bestCandidate, pos, qYaw, horizVel, swingDesHoriz, yawRate, targetYawVel, rideH, crouchM, actualSwingDur, duty, terrain, queryWorld);
+                float candidateSwingDur = actualSwingDur;
+                if (isQuad && ws.QuadGaitAlpha > 0.60f && !ws.IsScrambling && !reversing)
+                {
+                    float phaseErr = 0f;
+                    int plantedRefs = 0;
+                    for (int j = 0; j < n; j++)
+                    {
+                        if (j == bestCandidate || !ws.Planted[j] || ws.IsSwinging[j]) continue;
+                        float deltaIJ = GetTargetPhaseOffset(ws, bestCandidate, j, steepBlend);
+                        phaseErr += ShortestPhaseDiff(ws.Phase[j] + deltaIJ, ws.Phase[bestCandidate]);
+                        plantedRefs++;
+                    }
+                    if (plantedRefs > 0)
+                    {
+                        float avgErr = phaseErr / plantedRefs;
+                        candidateSwingDur = Math.Clamp(actualSwingDur * (1f - Math.Clamp(avgErr * 0.55f, -0.18f, 0.18f)), 0.18f, 0.335f);
+                    }
+                }
+                BeginLegSwing(ws, bestCandidate, pos, qYaw, horizVel, swingDesHoriz, yawRate, targetYawVel, rideH, crouchM, candidateSwingDur, duty, terrain, queryWorld);
                 ws.LiftedInPreStep[bestCandidate] = true;
                 if (gallopCruiseEligible && curPlantedAll == 1 && ws.GallopTakeoffTimer > 0f)
                 {
@@ -4822,7 +4840,7 @@ namespace RustToDust.Ymir
                         bool flatStraightPre = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f && curHSpeed <= 15.5f;
                         bool flatStraightFast = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f;
                         float arachMinPost = arachnidTurnOrRevPre ? 0.64f : 0.52f;
-                        float minArachPre = (flatStraightFast ? legI.MinLegReach * 1.28f : MathF.Max(legI.MinLegReach * 1.32f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
+                        float minArachPre = (flatStraightFast ? legI.MinLegReach * 1.48f : MathF.Max(legI.MinLegReach * 1.48f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
                         float arachRadNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipI.X, hipI.Z));
                         float arachRadNext = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNextI.X, hipNextI.Z));
                         bool arachnidTuckedPost = ws.Geom.IsArachnidUp &&
@@ -5477,7 +5495,7 @@ namespace RustToDust.Ymir
                     if (ws.Geom.IsArachnidUp && !ws.Planted[i])
                     {
                         float minArachReach = ws.IsSwinging[i]
-                            ? MathF.Max(leg.MinLegReach * 1.56f, leg.MaxLegReach * 0.36f) * ws.GeomScale
+                            ? MathF.Max(leg.MinLegReach * 1.56f, leg.MaxLegReach * 0.28f) * ws.GeomScale
                             : MathF.Max(leg.MinLegReach * 1.38f, leg.MaxLegReach * 0.28f) * ws.GeomScale;
                         if (finalDist < minArachReach)
                         {
