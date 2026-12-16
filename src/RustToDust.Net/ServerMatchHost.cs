@@ -272,15 +272,23 @@ namespace RustToDust.Net
                 }
             }
 
-            _session = new ArenaSession(
-                seed,
-                mapKind,
-                slot0Human: hostContenderId == 0,
-                startInLobby: startInLobby,
-                squadSize: _squadSize,
-                initialScars: initialScars,
-                botBrainFactory: slot => CreateSlotBrain(seed, slot, _squadSize, _botTier),
-                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
+            _constructingSession = true;
+            try
+            {
+                _session = new ArenaSession(
+                    seed,
+                    mapKind,
+                    slot0Human: hostContenderId == 0,
+                    startInLobby: startInLobby,
+                    squadSize: _squadSize,
+                    initialScars: initialScars,
+                    botBrainFactory: slot => CreateSlotBrain(seed, slot, _squadSize, _botTier),
+                    spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
+            }
+            finally
+            {
+                _constructingSession = false;
+            }
             if (hostContenderId.HasValue)
             {
                 _session.SetHumanSlot(hostContenderId.Value, true, "Host");
@@ -375,12 +383,19 @@ namespace RustToDust.Net
             ApplyAuthoritativeWeather(next, emitEvent: emitEvent);
         }
 
+        private bool _constructingSession;
+
         public BotDifficultyTier BotTier => _botTier;
         public IReadOnlyList<string> AssignedBotIds => _assignedBotIds;
 
         private IBotBrain CreateSlotBrain(int seed, int slot, byte squadSize, BotDifficultyTier tier)
         {
-            IBotBrain brain = LiveBotRoster.CreateBrainForSlot(seed, slot, squadSize, tier);
+            string? contenderCallsign = !_constructingSession &&
+                                        _session is { } session &&
+                                        (uint)slot < (uint)session.State.Contenders.Count
+                ? session.State.Contenders[slot].Name
+                : null;
+            IBotBrain brain = LiveBotRoster.CreateBrainForSlot(seed, slot, squadSize, tier, contenderCallsign);
             if ((uint)slot < (uint)_assignedBotIds.Length)
             {
                 _assignedBotIds[slot] = brain.Id;
@@ -591,15 +606,23 @@ namespace RustToDust.Net
             }
 
             _session.Dispose();
-            _session = new ArenaSession(
-                seed,
-                mapKind,
-                slot0Human: _hostContenderId == 0,
-                startInLobby: startInLobby,
-                squadSize: _squadSize,
-                initialScars: preservedScars,
-                botBrainFactory: slot => CreateSlotBrain(seed, slot, _squadSize, _botTier),
-                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
+            _constructingSession = true;
+            try
+            {
+                _session = new ArenaSession(
+                    seed,
+                    mapKind,
+                    slot0Human: _hostContenderId == 0,
+                    startInLobby: startInLobby,
+                    squadSize: _squadSize,
+                    initialScars: preservedScars,
+                    botBrainFactory: slot => CreateSlotBrain(seed, slot, _squadSize, _botTier),
+                    spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
+            }
+            finally
+            {
+                _constructingSession = false;
+            }
             _matchGeneration++;
             _simTick = 0;
             _droneSnapshotSeq = 0;

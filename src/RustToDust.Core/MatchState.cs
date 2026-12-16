@@ -44,10 +44,11 @@ namespace RustToDust.Core
                 Slots[i] = new LobbySlotState
                 {
                     SlotId = i,
-                    Callsign = $"Contender {i + 1:00}",
+                    Callsign = string.Empty,
                     SquadId = SquadSize > 1 ? (byte)(i / SquadSize) : (byte)i
                 };
             }
+            ContenderRoster.AssignLobbyDefaults(seed, SquadSize, Slots);
         }
 
         public int? HostSlotId { get; set; }
@@ -695,6 +696,8 @@ namespace RustToDust.Core
             _pendingSkipInitialDrop = skipInitialDrop;
             Rng = new Random(seed);
             Broadcast = new BroadcastFeed();
+            Broadcast.BindContenderNameLookup(id =>
+                (uint)id < (uint)Contenders.Count ? Contenders[id].Name : $"Contender {id + 1:00}");
             OrbitalDrop = new OrbitalDropSystem(this);
             _pendingContenderTargets = new List<(int ContenderId, float X, float Z, float Yaw)>(ContenderCount);
 
@@ -2127,10 +2130,12 @@ namespace RustToDust.Core
             PlacePerimeterAnchors(anchors, Rng, anchorPad);
 
             // Equal-start: all 12 contenders (player + 11 AI) scatter randomly around the safe-zone perimeter with >= 220m separation.
+            Span<ContenderProfile> roster = new ContenderProfile[ContenderCount];
+            ContenderRoster.AssignMatchRoster(Seed, SquadSize, ReadOnlySpan<string?>.Empty, roster);
             for (int i = 0; i < ContenderCount; i++)
             {
                 var (x, z, yaw) = anchors[i];
-                string name = $"Contender {i + 1:00}";
+                string name = i < roster.Length && roster[i] is not null ? roster[i].Callsign : string.Empty;
                 var grid = i == 0 ? anchorGrid : Catalog.CreateStarterBuggy();
                 var contender = new ContenderState(i, name, isHuman: false, grid, x, z, yaw);
                 contender.Y = Terrain.SampleHeight(x, z) + contender.Grid.Spec.HalfHeight + 0.15f;

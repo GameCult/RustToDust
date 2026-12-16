@@ -14,6 +14,7 @@ namespace RustToDust.Ymir
         private readonly BotDifficultyTier _botTier;
         private readonly string[] _assignedBotIds = new string[MatchState.ContenderCount];
         private CosmeticLoadout _localCosmetics = CosmeticLoadout.Default;
+        private bool _constructingSession;
 
         public LocalArenaSession(
             int seed = 42,
@@ -26,17 +27,25 @@ namespace RustToDust.Ymir
         {
             _botTier = botTier;
             _localCosmetics = CosmeticCatalog.Sanitize(localCosmetics);
-            Inner = new ArenaSession(
-                seed,
-                mapKind,
-                slot0Human: true,
-                skipInitialDrop: skipInitialDrop,
-                squadSize: squadSize,
-                botBrainFactory: slot => CreateSlotBrain(seed, slot, squadSize, _botTier),
-                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id))
+            _constructingSession = true;
+            try
             {
-                EnableNetworkPvs = false
-            };
+                Inner = new ArenaSession(
+                    seed,
+                    mapKind,
+                    slot0Human: true,
+                    skipInitialDrop: skipInitialDrop,
+                    squadSize: squadSize,
+                    botBrainFactory: slot => CreateSlotBrain(seed, slot, squadSize, _botTier),
+                    spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id))
+                {
+                    EnableNetworkPvs = false
+                };
+            }
+            finally
+            {
+                _constructingSession = false;
+            }
             if (!string.IsNullOrWhiteSpace(callsign))
             {
                 Inner.SetHumanSlot(0, true, callsign);
@@ -58,7 +67,12 @@ namespace RustToDust.Ymir
 
         private IBotBrain CreateSlotBrain(int seed, int slot, byte squadSize, BotDifficultyTier tier)
         {
-            IBotBrain brain = LiveBotRoster.CreateBrainForSlot(seed, slot, squadSize, tier);
+            string? contenderCallsign = !_constructingSession &&
+                                        Inner is { } session &&
+                                        (uint)slot < (uint)session.State.Contenders.Count
+                ? session.State.Contenders[slot].Name
+                : null;
+            IBotBrain brain = LiveBotRoster.CreateBrainForSlot(seed, slot, squadSize, tier, contenderCallsign);
             if ((uint)slot < (uint)_assignedBotIds.Length)
             {
                 _assignedBotIds[slot] = brain.Id;
@@ -231,17 +245,25 @@ namespace RustToDust.Ymir
             _scarsByMap.TryGetValue(mapKind, out var initialScars);
             _pendingEvents.Clear();
             Inner.Dispose();
-            Inner = new ArenaSession(
-                seed,
-                mapKind,
-                slot0Human: true,
-                squadSize: squadSize,
-                initialScars: initialScars,
-                botBrainFactory: slot => CreateSlotBrain(seed, slot, squadSize, _botTier),
-                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id))
+            _constructingSession = true;
+            try
             {
-                EnableNetworkPvs = false
-            };
+                Inner = new ArenaSession(
+                    seed,
+                    mapKind,
+                    slot0Human: true,
+                    squadSize: squadSize,
+                    initialScars: initialScars,
+                    botBrainFactory: slot => CreateSlotBrain(seed, slot, squadSize, _botTier),
+                    spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id))
+                {
+                    EnableNetworkPvs = false
+                };
+            }
+            finally
+            {
+                _constructingSession = false;
+            }
             if (!string.IsNullOrWhiteSpace(name))
             {
                 Inner.SetHumanSlot(0, true, name);

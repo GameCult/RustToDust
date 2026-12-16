@@ -109,6 +109,7 @@ namespace RustToDust.Ymir
         private readonly List<DroneDestroyedNotice> _droneDestroyedScratch = new(8);
         private readonly List<OrdnanceNetEvent> _ordnanceNetScratch = new(64);
         private readonly Func<float, float, float, float, float, float, bool> _hasLineOfSightFunc;
+        private readonly Func<int, IBotBrain>? _botBrainFactory;
         private long _forwardedPodEventId;
         private bool _detectionMemoriesDirty;
         private float _lastDetectionSensorRange = -1f;
@@ -138,6 +139,7 @@ namespace RustToDust.Ymir
             _isTreeTileActivated = _tileSync.IsTreeTileActivated;
             _isFloodlightTileActivated = _tileSync.IsFloodlightTileActivated;
             _hasLineOfSightFunc = HasLineOfSight;
+            _botBrainFactory = botBrainFactory;
             _spectatorBrainFactory = spectatorBrainFactory ?? (s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
             State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize, initialScars, enableCameraDrones, cameraDroneCount);
             Ordnance = new OrdnanceRuntime(this);
@@ -210,6 +212,14 @@ namespace RustToDust.Ymir
                             break;
                         }
                     }
+                }
+            }
+            if (State.Lobby is { } initLobby)
+            {
+                for (int i = 0; i < State.Contenders.Count && i < initLobby.Slots.Length; i++)
+                {
+                    initLobby.Slots[i].IsHuman = State.Contenders[i].IsHuman;
+                    initLobby.Slots[i].Callsign = State.Contenders[i].Name;
                 }
             }
 
@@ -401,13 +411,30 @@ namespace RustToDust.Ymir
             var c = State.Contenders[contenderId];
             bool changed = c.IsHuman != isHuman || (callsign is not null && !string.Equals(c.Name, callsign, StringComparison.Ordinal));
             c.IsHuman = isHuman;
+
+            Span<string?> humanCallsigns = new string?[State.Contenders.Count];
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                if (i == contenderId)
+                {
+                    humanCallsigns[i] = isHuman ? (callsign ?? c.Name) : null;
+                }
+                else
+                {
+                    humanCallsigns[i] = State.Contenders[i].IsHuman ? State.Contenders[i].Name : null;
+                }
+            }
+
+            Span<ContenderProfile> assigned = new ContenderProfile[MatchState.ContenderCount];
+            ContenderRoster.AssignMatchRoster(State.Seed, State.SquadSize, humanCallsigns, assigned);
+
             if (callsign is not null)
             {
                 c.Name = callsign;
             }
             else if (!isHuman)
             {
-                c.Name = $"Contender {contenderId + 1:00}";
+                c.Name = assigned[contenderId].Callsign;
             }
 
             _humanInputs[contenderId] = default;
@@ -421,7 +448,9 @@ namespace RustToDust.Ymir
 
             if (!isHuman)
             {
-                _botBrains[contenderId]?.Reset(State.Seed, contenderId, c.SquadId, State.MapKind);
+                var nextBrain = _botBrainFactory is not null ? _botBrainFactory(contenderId) : _botBrains[contenderId];
+                nextBrain?.Reset(State.Seed, contenderId, c.SquadId, State.MapKind);
+                _botBrains[contenderId] = nextBrain!;
                 _botTelemetry[contenderId] = default;
             }
             else
@@ -435,6 +464,41 @@ namespace RustToDust.Ymir
                 if (!isHuman)
                 {
                     lobby.Slots[contenderId].IsReady = false;
+                }
+            }
+
+            // Ensure no AI slot keeps a name claimed by an active human slot.
+            for (int k = 0; k < State.Contenders.Count; k++)
+            {
+                if (k == contenderId) continue;
+                var other = State.Contenders[k];
+                if (other.IsHuman) continue;
+
+                bool collides = string.IsNullOrWhiteSpace(other.Name);
+                if (!collides)
+                {
+                    for (int h = 0; h < humanCallsigns.Length; h++)
+                    {
+                        if (!string.IsNullOrWhiteSpace(humanCallsigns[h]) &&
+                            string.Equals(other.Name.Trim(), humanCallsigns[h]!.Trim(), StringComparison.OrdinalIgnoreCase))
+                        {
+                            collides = true;
+                            break;
+                        }
+                    }
+                }
+                if (collides)
+                {
+                    other.Name = assigned[k].Callsign;
+                    if (State.Lobby is { } syncLobby && k < syncLobby.Slots.Length)
+                    {
+                        syncLobby.Slots[k].Callsign = other.Name;
+                    }
+                    var updatedBrain = _botBrainFactory is not null ? _botBrainFactory(k) : _botBrains[k];
+                    updatedBrain?.Reset(State.Seed, k, other.SquadId, State.MapKind);
+                    _botBrains[k] = updatedBrain!;
+                    _botTelemetry[k] = default;
+                    changed = true;
                 }
             }
             if (c.ActivePodId is { } activePodId)
