@@ -2977,8 +2977,8 @@ namespace RustToDust.Ymir
                 {
                     enteringGallopSuspension = true;
                 }
-                bool allowQuadDiagTrot = n == 4 && duty >= 0.50f && steepBlend < 0.35f &&
-                                         (curHSpeed > 13.5f || (steepBlend < 0.12f && MathF.Abs(yawRate) < 0.15f && MathF.Abs(targetYawVel) < 0.15f));
+                bool allowQuadDiagTrot = n == 4 && duty >= 0.50f && steepBlend < 0.08f &&
+                                         (curHSpeed > 13.5f || (MathF.Abs(yawRate) < 0.15f && MathF.Abs(targetYawVel) < 0.15f));
                 if (allowQuadDiagTrot)
                 {
                     int diagPartner = 3 - bestCandidate;
@@ -4861,10 +4861,10 @@ namespace RustToDust.Ymir
                                                    arachRadNext < (arachMinPost - 0.05f) * ws.GeomScale ||
                                                    (!ws.IsScrambling && (ws.CurrentDuty >= 0.60f || !flatStraightFast) && dNow < minArachPre));
                         float preNowFrac = n >= 4
-                            ? (flatStraightFast ? 0.925f : 0.890f)
+                            ? (flatStraightFast ? 0.925f : (!ws.Geom.IsArachnidUp ? 0.875f : 0.890f))
                             : (flatStraightPre ? 0.955f : (curHSpeed <= 16.5f ? 0.905f : 0.895f));
                         float preNextFrac = n >= 4
-                            ? (flatStraightFast ? 0.955f : 0.920f)
+                            ? (flatStraightFast ? 0.955f : (!ws.Geom.IsArachnidUp ? 0.905f : 0.920f))
                             : (flatStraightPre ? 0.980f : (curHSpeed <= 16.5f ? 0.935f : 0.925f));
                         bool urgentArachLift = ws.Geom.IsArachnidUp &&
                             (arachnidTurnOrRevPre
@@ -5215,7 +5215,7 @@ namespace RustToDust.Ymir
                             if (otherPlantedCount >= reqSupport && !blockSecondSteepSwing && !blockBipedTrapLift && !blockArachnidTrapLift)
                             {
                                 float duty = GetActiveDuty(ws);
-                                float maxEmgDur = (n >= 4 && duty < 0.44f && flatStraightFast) ? 0.32f : (n >= 4 ? 0.28f : 0.25f);
+                                float maxEmgDur = (n >= 4 && ws.Geom.IsArachnidUp && duty < 0.44f && flatStraightFast) ? 0.32f : (n >= 4 ? 0.28f : 0.25f);
                                 float emergencyDur = Math.Clamp(ws.SwingDuration[i], 0.055f, maxEmgDur);
                                 float minSafeEmgDur = float.PositiveInfinity;
                                 for (int j = 0; j < n; j++)
@@ -5236,7 +5236,7 @@ namespace RustToDust.Ymir
                                 }
                                 if (float.IsFinite(minSafeEmgDur))
                                 {
-                                    float minEmgBound = (n >= 4 && duty < 0.44f && flatStraightFast && ws.GroundNormal.Y >= 0.985f)
+                                    float minEmgBound = (n >= 4 && ws.Geom.IsArachnidUp && duty < 0.44f && flatStraightFast && ws.GroundNormal.Y >= 0.985f)
                                         ? Math.Clamp(ws.SwingDuration[i] * 0.92f, 0.23f, maxEmgDur)
                                         : (curHSpeed > 18f
                                             ? Math.Clamp((ComputeUsableHalfChord(ws, i, rideH, liveCrouch) * 1.15f) / curHSpeed, 0.062f, (flatStraightFast && n >= 4) ? 0.165f : 0.10f)
