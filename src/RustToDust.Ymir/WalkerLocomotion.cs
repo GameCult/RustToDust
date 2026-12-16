@@ -6009,7 +6009,9 @@ namespace RustToDust.Ymir
                                     // Before falling back to freefall, try landing an already-progressed swinging leg
                                     // onto reachable ground so Hard Support holds without leaving any planted foot in mid-air.
                                     TryEmergencyLandSwingingLeg(ws, n, i, pos, pelvisShift, qTotal, terrain, gaitWorld, postGroundRefY, soleAtStart, landedThisTick, liftedInPostStep, mass, refLoadN);
-                                    if (CountOtherPlantedSupport(ws, i) >= ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot))
+                                    int reqHoverMin = ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot);
+                                    if (!ws.Geom.IsArachnidUp && reqHoverMin > 2) reqHoverMin = 2;
+                                    if (CountOtherPlantedSupport(ws, i) >= reqHoverMin)
                                     {
                                         BeginLegSwing(ws, i, pos, qYaw, horizVel, horizVel, yawRate, yawRate, rideH, MathF.Max(0f, -ws.PelvisOffset.Y), 0.10f, GetActiveDuty(ws), terrain, gaitWorld);
                                         liftedInPostStep[i] = true;
