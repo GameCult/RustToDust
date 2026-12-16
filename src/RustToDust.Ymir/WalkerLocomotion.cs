@@ -2821,11 +2821,12 @@ namespace RustToDust.Ymir
                                           Vector3.Dot(desHoriz, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f);
                 float arachMinPre = arachnidTurnOrRev ? 0.85f : 0.54f;
                 float arachHorizNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipWorld.X, hipWorld.Z));
+                float arachWalkScale = (!ws.IsScrambling && ws.CurrentDuty >= 0.60f && groundN.Y >= 0.985f) ? 2.02f : 1.56f;
                 bool arachnidTucked = ws.Geom.IsArachnidUp &&
                                       (arachHorizNow < arachMinPre * ws.GeomScale ||
                                        Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNext.X, hipNext.Z)) < (arachMinPre - 0.05f) * ws.GeomScale ||
-                                       distNow < leg.MinLegReach * 2.20f * ws.GeomScale ||
-                                       distNext < leg.MinLegReach * 2.12f * ws.GeomScale);
+                                       (!ws.IsScrambling && (distNow < leg.MinLegReach * arachWalkScale * ws.GeomScale ||
+                                        distNext < leg.MinLegReach * (arachWalkScale - 0.06f) * ws.GeomScale)));
                 Vector3 footRelCurr = Vector3.Transform(new Vector3(ws.FootSole[i].X - pos.X, 0f, ws.FootSole[i].Z - pos.Z), qYawInv);
                 Vector3 footRelNextMid = Vector3.Transform(new Vector3(ws.FootSole[i].X - posNextMid.X, 0f, ws.FootSole[i].Z - posNextMid.Z), qNextMidInv);
                 bool latCrossed = false;
@@ -2897,11 +2898,14 @@ namespace RustToDust.Ymir
                     }
                     if (ws.Geom.IsArachnidUp)
                     {
-                        float distJ = (ankJ - hipJ).Length();
-                        if (distJ < legJ.MinLegReach * 2.25f * ws.GeomScale && distJ < distNow - 0.02f * ws.GeomScale)
+                        if (!ws.IsScrambling && ws.CurrentDuty >= 0.64f && groundN.Y >= 0.985f)
                         {
-                            trapsUrgentOther = true;
-                            break;
+                            float distJ = (ankJ - hipJ).Length();
+                            if (distJ < legJ.MinLegReach * 2.04f * ws.GeomScale && distJ < distNow - 0.04f * ws.GeomScale)
+                            {
+                                trapsUrgentOther = true;
+                                break;
+                            }
                         }
                         if (arachnidTurnOrRev)
                         {
@@ -4855,13 +4859,14 @@ namespace RustToDust.Ymir
                         bool flatStraightPre = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f && curHSpeed <= 15.5f;
                         bool flatStraightFast = ws.GroundNormal.Y > 0.99f && MathF.Abs(yawRate) < 0.08f;
                         float arachMinPost = arachnidTurnOrRevPre ? 0.64f : 0.52f;
-                        float minArachPre = (flatStraightFast ? legI.MinLegReach * 2.15f : MathF.Max(legI.MinLegReach * 2.15f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
+                        float arachWalkPreMult = (flatStraightFast && !ws.IsScrambling && ws.CurrentDuty >= 0.60f) ? 2.02f : 1.48f;
+                        float minArachPre = (flatStraightFast ? legI.MinLegReach * arachWalkPreMult : MathF.Max(legI.MinLegReach * 1.48f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
                         float arachRadNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipI.X, hipI.Z));
                         float arachRadNext = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNextI.X, hipNextI.Z));
                         bool arachnidTuckedPost = ws.Geom.IsArachnidUp &&
                                                   (arachRadNow < arachMinPost * ws.GeomScale ||
                                                    arachRadNext < (arachMinPost - 0.05f) * ws.GeomScale ||
-                                                   dNow < minArachPre);
+                                                   (!ws.IsScrambling && (ws.CurrentDuty >= 0.60f || !flatStraightFast) && dNow < minArachPre));
                         float preNowFrac = n >= 4
                             ? (flatStraightFast ? 0.925f : 0.890f)
                             : (flatStraightPre ? 0.955f : (curHSpeed <= 16.5f ? 0.905f : 0.895f));
