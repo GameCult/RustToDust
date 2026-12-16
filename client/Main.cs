@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading.Tasks;
 using Godot;
 using RustToDust.Core;
 using RustToDust.Net;
@@ -58,9 +59,33 @@ public partial class Main : Node3D
     private IClientArenaSession? _session;
     private MatchState? _boundViewState;
     private bool _wasNetConnected;
+    private enum BootStage
+    {
+        WaitingBackgroundAssets,
+        MountingRenderers,
+        PreloadingVehicles,
+        WarmingWorldBackdrop,
+        FadingSplash,
+        Ready
+    }
+
     private ClientScreenMode _screenMode = ClientScreenMode.MainMenu;
     private ClientScreenMode _settingsReturnMode = ClientScreenMode.MainMenu;
     private bool _hasWindowOverride;
+    private BootStage _bootStage = BootStage.Ready;
+    private SplashScreen? _splashScreen;
+    private Task<SionMapData>? _menuSionLoadTask;
+    private int _vehiclePreloadCursor;
+    private int _backdropWarmStep;
+    private float _splashFadeRemaining;
+    private float _bootPhaseElapsed;
+    private bool _launchCliSolo;
+    private bool _launchCliLobby;
+    private string? _launchConnectTarget;
+    private string? _launchHostTarget;
+    private bool _launchAutoBypassMenu;
+    private bool _launchPerfCombat;
+    private bool _launchSkipInitialDrop;
     private DirectoryReporter? _directoryReporter;
     private string _directoryUrl = ServerBrowser.DefaultDirectoryUrl;
     private string _publicHostOverride = "auto";
@@ -214,9 +239,95 @@ public partial class Main : Node3D
 
     public override void _Ready()
     {
+        if (!InitializeSettingsAndCli())
+        {
+            return;
+        }
+
+        bool canCompressBc = OS.HasFeature("editor");
+        GroundCoverAtlasLibrary.StartWarmInBackground(canCompressBc);
+
+        if (IsAutomatedRun)
+        {
+            MountCoreAndWorldRenderers(preloadVehicles: true);
+            MountUiAndArenaNodes();
+            LaunchInitialDestination(backdropAlreadyWarmed: false);
+            GroundCoverAtlasLibrary.WaitWarmComplete();
+            ResetPerfCounters();
+            _bootStage = BootStage.Ready;
+            return;
+        }
+
+        TerrainPbrLibrary.StartWarmInBackground(canCompressBc);
+        BuildingPbrLibrary.StartWarmInBackground(canCompressBc);
+        _menuSionLoadTask = Task.Run(() => SionMapLoader.Load());
+
+        _splashScreen = new SplashScreen { Name = "SplashScreen" };
+        AddChild(_splashScreen);
+
+        _lastRealFrameTick = Stopwatch.GetTimestamp();
+        _bootPhaseElapsed = 0f;
+        _bootStage = BootStage.WaitingBackgroundAssets;
+    }
+
+    private bool InitializeSettingsAndCli()
+    {
         ClientAssets.EnsureAssetsRootRegistered();
-        GroundCoverAtlasLibrary.StartWarmInBackground(OS.HasFeature("editor"));
         GetViewport().UseTaa = true;
+
+        string? cliConnect = GetCliArg("--connect");
+        string? cliHost = GetCliArg("--host", allowBareFlag: true);
+        string? cliName = GetCliArg("--name");
+        string? cliMap = GetCliArg("--map");
+        string? cliSeed = GetCliArg("--seed");
+        string? cliSquadSize = GetCliArg("--squad-size");
+        _launchCliSolo = GetCliArg("--solo", allowBareFlag: true) is not null
+            || System.Environment.GetEnvironmentVariable("RTD_SOLO") == "1";
+        _launchCliLobby = GetCliArg("--lobby", allowBareFlag: true) is not null
+            || System.Environment.GetEnvironmentVariable("RTD_LOBBY") == "1";
+
+        string? cliShowcase = GetCliArg("--showcase");
+        string? cliRefPose = GetCliArg("--ref-pose");
+        string? cliMapTour = GetCliArg("--map-tour", allowBareFlag: true);
+        string? cliGeotagPose = GetCliArg("--geotag-pose", allowBareFlag: true);
+        string? cliTourOut = GetCliArg("--tour-out");
+        _showcaseShot = (cliShowcase
+            ?? cliRefPose
+            ?? System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT")
+            ?? System.Environment.GetEnvironmentVariable("RTD_REF_POSE"))?.Trim().ToLowerInvariant();
+
+        if (cliMapTour is not null || cliGeotagPose is not null)
+        {
+            if (!InitializeTourConfig(cliMapTour, cliGeotagPose, cliTourOut))
+            {
+                _tourQuitCode = 1;
+                GetTree().Quit(1);
+                return false;
+            }
+        }
+
+        if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_PERF_FRAMES"), out int perfFrames) && perfFrames > 0)
+        {
+            _perfTargetFrames = perfFrames;
+            ArenaSession.PerfEnabled = true;
+            RenderingServer.ViewportSetMeasureRenderTime(GetViewport().GetViewportRid(), true);
+        }
+        else if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_AUTO_EXIT_FRAMES"), out int autoExitFrames) && autoExitFrames > 0)
+        {
+            _perfTargetFrames = autoExitFrames;
+        }
+
+        if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_MENU_EXIT_FRAMES"), out int menuExitFrames) && menuExitFrames > 0)
+        {
+            _menuPreviewTargetFrames = menuExitFrames;
+        }
+        _menuPreviewOut = System.Environment.GetEnvironmentVariable("RTD_MENU_PREVIEW_OUT");
+
+        if (!string.IsNullOrEmpty(_showcaseShot) && _perfTargetFrames == 0)
+        {
+            _showcaseTargetFrames = 20;
+        }
+
         string? gfxPath = ResolveGraphicsSettingsPath();
         _graphicsSettings = GraphicsSettings.Load(gfxPath);
         ApplyGraphicsEnvOverrides(_graphicsSettings);
@@ -229,6 +340,140 @@ public partial class Main : Node3D
         _lastSyncedGameCallsign = _gameSettings.Callsign;
         _inputBindings = InputBindings.Load(ResolveInputBindingsPath());
 
+        if (int.TryParse(cliSquadSize ?? System.Environment.GetEnvironmentVariable("RTD_SQUAD_SIZE"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSquad))
+        {
+            _squadSize = (byte)Math.Clamp(parsedSquad, 1, 4);
+        }
+
+        string? cliDirUrl = GetCliArg("--directory-url");
+        string? envDirUrl = System.Environment.GetEnvironmentVariable("RTD_DIRECTORY_URL");
+        _directoryUrl = cliDirUrl ?? envDirUrl ?? ServerBrowser.DefaultDirectoryUrl;
+        string? cliPublicHost = GetCliArg("--public-host");
+        string? envPublicHost = System.Environment.GetEnvironmentVariable("RTD_PUBLIC_HOST");
+        if ((cliPublicHost ?? envPublicHost) is { Length: > 0 } ph)
+        {
+            _publicHostOverride = ph.Trim();
+        }
+        string? cliServerName = GetCliArg("--server-name");
+        string? envServerName = System.Environment.GetEnvironmentVariable("RTD_SERVER_NAME");
+        if ((cliServerName ?? envServerName) is { Length: > 0 } sn)
+        {
+            _serverName = sn.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(cliName))
+        {
+            _callsign = GameSettings.SanitizeCallsign(cliName);
+            _hasCallsignOverride = true;
+        }
+        else if (System.Environment.GetEnvironmentVariable("RTD_NAME") is { Length: > 0 } envName && !string.IsNullOrWhiteSpace(envName))
+        {
+            _callsign = GameSettings.SanitizeCallsign(envName);
+            _hasCallsignOverride = true;
+        }
+
+        if (int.TryParse(cliSeed ?? System.Environment.GetEnvironmentVariable("RTD_SEED"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSeed))
+        {
+            _pinnedSeed = parsedSeed;
+            _seed = parsedSeed;
+        }
+
+        if (!string.IsNullOrEmpty(_showcaseShot))
+        {
+            _mapKind = _showcaseShot.StartsWith("desert", StringComparison.Ordinal)
+                ? ArenaMapKind.Desert
+                : ArenaMapKind.Sion;
+        }
+        else if (HasTourRun)
+        {
+            string? mapVal = cliMap ?? System.Environment.GetEnvironmentVariable("RTD_MAP");
+            if (!string.IsNullOrWhiteSpace(mapVal))
+            {
+                _mapKind = string.Equals(mapVal, "desert", StringComparison.OrdinalIgnoreCase)
+                    ? ArenaMapKind.Desert
+                    : ArenaMapKind.Sion;
+            }
+            else if (cliGeotagPose is not null)
+            {
+                _mapKind = ArenaMapKind.Sion;
+            }
+            else
+            {
+                _mapKind = GeotagPoseParser.IsDesertTourManifest(cliMapTour, _tourPoses)
+                    ? ArenaMapKind.Desert
+                    : ArenaMapKind.Sion;
+            }
+        }
+        else if (InitialMapKindOverride.HasValue)
+        {
+            _mapKind = InitialMapKindOverride.Value;
+        }
+        else
+        {
+            string? mapVal = cliMap ?? System.Environment.GetEnvironmentVariable("RTD_MAP");
+            _mapKind = string.Equals(mapVal, "desert", StringComparison.OrdinalIgnoreCase)
+                ? ArenaMapKind.Desert
+                : ArenaMapKind.Sion;
+        }
+
+        _launchConnectTarget = !string.IsNullOrWhiteSpace(cliConnect)
+            ? cliConnect
+            : System.Environment.GetEnvironmentVariable("RTD_CONNECT");
+
+        _launchHostTarget = cliHost is not null
+            ? cliHost
+            : (System.Environment.GetEnvironmentVariable("RTD_HOST_PORT") ?? System.Environment.GetEnvironmentVariable("RTD_HOST"));
+
+        if (!string.IsNullOrWhiteSpace(_launchConnectTarget))
+        {
+            _lastEndpoint = _launchConnectTarget.Trim();
+        }
+        else if (!string.IsNullOrWhiteSpace(_launchHostTarget))
+        {
+            _lastEndpoint = _launchHostTarget.Contains(':', StringComparison.Ordinal)
+                ? _launchHostTarget.Trim()
+                : $"127.0.0.1:{_launchHostTarget.Trim()}";
+        }
+
+        _hasWindowOverride = GetCliArg("--windowed", allowBareFlag: true) is not null
+            || GetCliArg("--resolution", allowBareFlag: true) is not null
+            || GetCliArg("-w", allowBareFlag: true) is not null;
+        if (!IsAutomatedRun && !_hasWindowOverride)
+        {
+            ApplyWindowMode(_graphicsSettings.BorderlessFullscreen);
+        }
+        else
+        {
+            if (IsAutomatedRun && DisplayServer.GetName() != "headless")
+            {
+                DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.NoFocus, true);
+            }
+            if (_hasWindowOverride && DisplayServer.GetName() != "headless")
+            {
+                var winMode = DisplayServer.WindowGetMode();
+                bool actualFullscreen = winMode == DisplayServer.WindowMode.Fullscreen
+                    || winMode == DisplayServer.WindowMode.ExclusiveFullscreen;
+                _graphicsSettings.SetBorderlessFullscreen(actualFullscreen, persist: false);
+            }
+        }
+
+        _launchPerfCombat = _perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1" && string.IsNullOrEmpty(_showcaseShot) && !HasTourRun;
+        _launchSkipInitialDrop = InitialSkipDropOverride || _launchPerfCombat || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun;
+        _launchAutoBypassMenu = InitialMapKindOverride.HasValue
+            || InitialSkipDropOverride
+            || InitialSkipMenuOverride
+            || _perfTargetFrames > 0
+            || !string.IsNullOrEmpty(_showcaseShot)
+            || HasTourRun
+            || !string.IsNullOrWhiteSpace(_launchConnectTarget)
+            || _launchHostTarget is not null
+            || _launchCliSolo;
+
+        return true;
+    }
+
+    private void MountCoreAndWorldRenderers(bool preloadVehicles)
+    {
         _atmosphere = new AtmosphereSystem { Name = "AtmosphereSystem" };
         AddChild(_atmosphere);
         _atmosphere.EnsureInitialized();
@@ -265,7 +510,10 @@ public partial class Main : Node3D
         _arena = new ArenaRenderer { Name = "Arena" };
         AddChild(_arena);
         _arena.ApplyGraphicsSettings(_graphicsSettings);
-        _arena.AssetCache.PreloadAll();
+        if (preloadVehicles)
+        {
+            _arena.AssetCache.PreloadAll();
+        }
         _arena.BindFoliageRenderer(_foliage);
         _atmosphere.BindEmitterPool(_arena.Volumetrics);
 
@@ -294,7 +542,10 @@ public partial class Main : Node3D
             Far = 42000f
         };
         AddChild(_camera);
+    }
 
+    private void MountUiAndArenaNodes()
+    {
         _thingUi = new ThingUiLayer { Name = "ThingUiLayer" };
         AddChild(_thingUi);
 
@@ -437,138 +688,12 @@ public partial class Main : Node3D
         };
         AddChild(_dropReticleMesh);
 
-        string? cliConnect = GetCliArg("--connect");
-        string? cliHost = GetCliArg("--host", allowBareFlag: true);
-        string? cliName = GetCliArg("--name");
-        string? cliMap = GetCliArg("--map");
-        string? cliSeed = GetCliArg("--seed");
-        string? cliSquadSize = GetCliArg("--squad-size");
-        if (int.TryParse(cliSquadSize ?? System.Environment.GetEnvironmentVariable("RTD_SQUAD_SIZE"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSquad))
-        {
-            _squadSize = (byte)Math.Clamp(parsedSquad, 1, 4);
-        }
-        bool cliSolo = GetCliArg("--solo", allowBareFlag: true) is not null
-            || System.Environment.GetEnvironmentVariable("RTD_SOLO") == "1";
-        bool cliLobby = GetCliArg("--lobby", allowBareFlag: true) is not null
-            || System.Environment.GetEnvironmentVariable("RTD_LOBBY") == "1";
-        string? cliDirUrl = GetCliArg("--directory-url");
-        string? envDirUrl = System.Environment.GetEnvironmentVariable("RTD_DIRECTORY_URL");
-        _directoryUrl = cliDirUrl ?? envDirUrl ?? ServerBrowser.DefaultDirectoryUrl;
-        string? cliPublicHost = GetCliArg("--public-host");
-        string? envPublicHost = System.Environment.GetEnvironmentVariable("RTD_PUBLIC_HOST");
-        if ((cliPublicHost ?? envPublicHost) is { Length: > 0 } ph)
-        {
-            _publicHostOverride = ph.Trim();
-        }
-        string? cliServerName = GetCliArg("--server-name");
-        string? envServerName = System.Environment.GetEnvironmentVariable("RTD_SERVER_NAME");
-        if ((cliServerName ?? envServerName) is { Length: > 0 } sn)
-        {
-            _serverName = sn.Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(cliName))
-        {
-            _callsign = GameSettings.SanitizeCallsign(cliName);
-            _hasCallsignOverride = true;
-        }
-        else if (System.Environment.GetEnvironmentVariable("RTD_NAME") is { Length: > 0 } envName && !string.IsNullOrWhiteSpace(envName))
-        {
-            _callsign = GameSettings.SanitizeCallsign(envName);
-            _hasCallsignOverride = true;
-        }
-
-        if (int.TryParse(cliSeed ?? System.Environment.GetEnvironmentVariable("RTD_SEED"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSeed))
-        {
-            _pinnedSeed = parsedSeed;
-            _seed = parsedSeed;
-        }
-
-        string? cliShowcase = GetCliArg("--showcase");
-        string? cliRefPose = GetCliArg("--ref-pose");
-        string? cliMapTour = GetCliArg("--map-tour", allowBareFlag: true);
-        string? cliGeotagPose = GetCliArg("--geotag-pose", allowBareFlag: true);
-        string? cliTourOut = GetCliArg("--tour-out");
-        _showcaseShot = (cliShowcase
-            ?? cliRefPose
-            ?? System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT")
-            ?? System.Environment.GetEnvironmentVariable("RTD_REF_POSE"))?.Trim().ToLowerInvariant();
-
-        if (cliMapTour is not null || cliGeotagPose is not null)
-        {
-            if (!InitializeTourConfig(cliMapTour, cliGeotagPose, cliTourOut))
-            {
-                _tourQuitCode = 1;
-                GetTree().Quit(1);
-                return;
-            }
-        }
-
-        if (!string.IsNullOrEmpty(_showcaseShot))
-        {
-            _mapKind = _showcaseShot.StartsWith("desert", StringComparison.Ordinal)
-                ? ArenaMapKind.Desert
-                : ArenaMapKind.Sion;
-        }
-        else if (HasTourRun)
-        {
-            string? mapVal = cliMap ?? System.Environment.GetEnvironmentVariable("RTD_MAP");
-            if (!string.IsNullOrWhiteSpace(mapVal))
-            {
-                _mapKind = string.Equals(mapVal, "desert", StringComparison.OrdinalIgnoreCase)
-                    ? ArenaMapKind.Desert
-                    : ArenaMapKind.Sion;
-            }
-            else if (cliGeotagPose is not null)
-            {
-                _mapKind = ArenaMapKind.Sion;
-            }
-            else
-            {
-                _mapKind = GeotagPoseParser.IsDesertTourManifest(cliMapTour, _tourPoses)
-                    ? ArenaMapKind.Desert
-                    : ArenaMapKind.Sion;
-            }
-        }
-        else if (InitialMapKindOverride.HasValue)
-        {
-            _mapKind = InitialMapKindOverride.Value;
-        }
-        else
-        {
-            string? mapVal = cliMap ?? System.Environment.GetEnvironmentVariable("RTD_MAP");
-            _mapKind = string.Equals(mapVal, "desert", StringComparison.OrdinalIgnoreCase)
-                ? ArenaMapKind.Desert
-                : ArenaMapKind.Sion;
-        }
-
-        string? connectTarget = !string.IsNullOrWhiteSpace(cliConnect)
-            ? cliConnect
-            : System.Environment.GetEnvironmentVariable("RTD_CONNECT");
-
-        string? hostTarget = cliHost is not null
-            ? cliHost
-            : (System.Environment.GetEnvironmentVariable("RTD_HOST_PORT") ?? System.Environment.GetEnvironmentVariable("RTD_HOST"));
-
-        if (!string.IsNullOrWhiteSpace(connectTarget))
-        {
-            _lastEndpoint = connectTarget.Trim();
-        }
-        else if (!string.IsNullOrWhiteSpace(hostTarget))
-        {
-            _lastEndpoint = hostTarget.Contains(':', StringComparison.Ordinal)
-                ? hostTarget.Trim()
-                : $"127.0.0.1:{hostTarget.Trim()}";
-        }
         _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
         _mainMenu.SetDefaults(_callsign, _directoryUrl, _mapKind, DefaultNetPort, _squadSize);
         _serverBrowser.Configure(_directoryUrl, _callsign, _lastEndpoint);
 
-        if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_PERF_FRAMES"), out int perfFrames) && perfFrames > 0)
+        if (_perfTargetFrames > 0 && ArenaSession.PerfEnabled)
         {
-            _perfTargetFrames = perfFrames;
-            ArenaSession.PerfEnabled = true;
-            RenderingServer.ViewportSetMeasureRenderTime(GetViewport().GetViewportRid(), true);
             if (_atmosphere.VolumetricEffect is not null)
             {
                 _atmosphere.VolumetricEffect.ProfilingEnabled = true;
@@ -582,62 +707,16 @@ public partial class Main : Node3D
                 _hud.HbCanvas.ProfilingEnabled = true;
             }
         }
-        else if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_AUTO_EXIT_FRAMES"), out int autoExitFrames) && autoExitFrames > 0)
-        {
-            _perfTargetFrames = autoExitFrames;
-        }
-
-        if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_MENU_EXIT_FRAMES"), out int menuExitFrames) && menuExitFrames > 0)
-        {
-            _menuPreviewTargetFrames = menuExitFrames;
-        }
-        _menuPreviewOut = System.Environment.GetEnvironmentVariable("RTD_MENU_PREVIEW_OUT");
-
-        if (!string.IsNullOrEmpty(_showcaseShot) && _perfTargetFrames == 0)
-        {
-            _showcaseTargetFrames = 20;
-        }
 
         // Smoke.tscn and --showcase/--ref-pose/--map-tour/--geotag-pose flush Sion tiles synchronously for deterministic captures;
         // live play and RTD_PERF_FRAMES without --showcase exercise budgeted async streaming.
         bool useSyncStreaming = IsAutomatedRun && (_perfTargetFrames == 0 || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun);
         _worldCity.SynchronousStreaming = useSyncStreaming;
         _streets.SynchronousStreaming = useSyncStreaming;
+    }
 
-        _hasWindowOverride = GetCliArg("--windowed", allowBareFlag: true) is not null
-            || GetCliArg("--resolution", allowBareFlag: true) is not null
-            || GetCliArg("-w", allowBareFlag: true) is not null;
-        if (!IsAutomatedRun && !_hasWindowOverride)
-        {
-            ApplyWindowMode(_graphicsSettings.BorderlessFullscreen);
-        }
-        else
-        {
-            if (IsAutomatedRun && DisplayServer.GetName() != "headless")
-            {
-                DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.NoFocus, true);
-            }
-            if (_hasWindowOverride && DisplayServer.GetName() != "headless")
-            {
-                var winMode = DisplayServer.WindowGetMode();
-                bool actualFullscreen = winMode == DisplayServer.WindowMode.Fullscreen
-                    || winMode == DisplayServer.WindowMode.ExclusiveFullscreen;
-                _graphicsSettings.SetBorderlessFullscreen(actualFullscreen, persist: false);
-            }
-        }
-
-        bool perfCombat = _perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1" && string.IsNullOrEmpty(_showcaseShot) && !HasTourRun;
-        bool skipInitialDrop = InitialSkipDropOverride || perfCombat || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun;
-        bool autoBypassMenu = InitialMapKindOverride.HasValue
-            || InitialSkipDropOverride
-            || InitialSkipMenuOverride
-            || _perfTargetFrames > 0
-            || !string.IsNullOrEmpty(_showcaseShot)
-            || HasTourRun
-            || !string.IsNullOrWhiteSpace(connectTarget)
-            || hostTarget is not null
-            || cliSolo;
-
+    private void LaunchInitialDestination(bool backdropAlreadyWarmed)
+    {
         bool hasLiveWeatherEnv = TryParseWeatherEnv(out WeatherMode envWeatherMode) && envWeatherMode == WeatherMode.LiveSion;
         if ((!IsAutomatedRun || hasLiveWeatherEnv) &&
             DisplayServer.GetName() != "headless" &&
@@ -650,33 +729,33 @@ public partial class Main : Node3D
             _lobbyScreen.SetWeatherTelemetrySummary(summary);
         }
 
-        if (!string.IsNullOrWhiteSpace(connectTarget))
+        if (!string.IsNullOrWhiteSpace(_launchConnectTarget))
         {
-            StartRemoteSession(connectTarget, _callsign, fromBrowser: false);
+            StartRemoteSession(_launchConnectTarget, _callsign, fromBrowser: false);
         }
-        else if (hostTarget is not null)
+        else if (_launchHostTarget is not null)
         {
             _seed = ResolveSeedForSessionLaunch();
             StartListenHostSession(
-                hostTarget,
+                _launchHostTarget,
                 _callsign,
                 _mapKind,
                 _serverName,
-                startInLobby: cliLobby,
+                startInLobby: _launchCliLobby,
                 listOnPublicDirectory: false,
                 fallbackToLocalOnFailure: true);
         }
-        else if (autoBypassMenu)
+        else if (_launchAutoBypassMenu)
         {
             _seed = ResolveSeedForSessionLaunch();
-            Reset(_seed, _mapKind, skipInitialDrop);
+            Reset(_seed, _mapKind, _launchSkipInitialDrop);
         }
         else
         {
-            EnterMainMenuBackdrop();
+            EnterMainMenuBackdrop(backdropAlreadyWarmed);
         }
 
-        if (perfCombat && _session is not null)
+        if (_launchPerfCombat && _session is not null)
         {
             SetupPerfCombatScenario(_session);
         }
@@ -688,8 +767,10 @@ public partial class Main : Node3D
         {
             SetupTourRun(_session);
         }
-        // Join background botanical atlas warm before Frame 1 so GroundCoverCompositorEffect hits CPU cache.
-        GroundCoverAtlasLibrary.WaitWarmComplete();
+    }
+
+    private void ResetPerfCounters()
+    {
         _lastRealFrameTick = Stopwatch.GetTimestamp();
         _perfLastFrameTick = _lastRealFrameTick;
         _perfLastDirtyRebakes = _terrain.DirtyRebakes;
@@ -697,6 +778,118 @@ public partial class Main : Node3D
         TerrainRenderer.PerfBakeTileCalls = 0;
         VehicleVisualInstance.PerfDamageHeatMs = 0;
         VehicleVisualInstance.PerfMaterialDupCount = 0;
+    }
+
+    private void StepStartupBoot(float realDt)
+    {
+        switch (_bootStage)
+        {
+            case BootStage.WaitingBackgroundAssets:
+            {
+                _bootPhaseElapsed += realDt;
+                int readyCount = 0;
+                if (GroundCoverAtlasLibrary.IsWarmed) readyCount++;
+                if (TerrainPbrLibrary.IsWarmed) readyCount++;
+                if (BuildingPbrLibrary.IsWarmed) readyCount++;
+                if (_menuSionLoadTask is null || _menuSionLoadTask.IsCompleted) readyCount++;
+
+                float smoothFrac = MathF.Min(0.24f, _bootPhaseElapsed * 0.14f);
+                float stageFrac = MathF.Max(smoothFrac, 0.04f + 0.24f * (readyCount / 4f));
+                _splashScreen?.SetState(stageFrac, "DECODING TERRAIN & CITY TEXTURES...", realDt);
+
+                if (readyCount == 4)
+                {
+                    if (_menuSionLoadTask is not null)
+                    {
+                        _menuSionData = _menuSionLoadTask.GetAwaiter().GetResult();
+                        _menuSionLoadTask = null;
+                    }
+                    _bootStage = BootStage.MountingRenderers;
+                }
+                break;
+            }
+
+            case BootStage.MountingRenderers:
+            {
+                MountCoreAndWorldRenderers(preloadVehicles: false);
+                MountUiAndArenaNodes();
+                _vehiclePreloadCursor = 0;
+                _splashScreen?.SetState(0.34f, "MOUNTING RENDER PIPELINES...", realDt);
+                _bootStage = BootStage.PreloadingVehicles;
+                break;
+            }
+
+            case BootStage.PreloadingVehicles:
+            {
+                bool finished = _arena.AssetCache.PreloadNextStep(ref _vehiclePreloadCursor, budgetMs: 12.0, out int done, out int total);
+                float frac = 0.35f + 0.35f * (done / (float)Math.Max(1, total));
+                _splashScreen?.SetState(frac, $"LOADING CHASSIS & ORDNANCE ({done}/{total})...", realDt);
+                if (finished)
+                {
+                    _backdropWarmStep = 0;
+                    _bootStage = BootStage.WarmingWorldBackdrop;
+                }
+                break;
+            }
+
+            case BootStage.WarmingWorldBackdrop:
+            {
+                if (_launchAutoBypassMenu)
+                {
+                    GroundCoverAtlasLibrary.WaitWarmComplete();
+                    LaunchInitialDestination(backdropAlreadyWarmed: false);
+                    ResetPerfCounters();
+                    _splashFadeRemaining = 0.25f;
+                    _splashScreen?.SetState(1.0f, "DEPLOYING...", realDt);
+                    _bootStage = BootStage.FadingSplash;
+                    break;
+                }
+
+                if (_backdropWarmStep == 0)
+                {
+                    EnsureMenuSionBackdropTerrainAndAtmo();
+                    _splashScreen?.SetState(0.78f, "WARMING SION TERRAIN & SKY...", realDt);
+                    _backdropWarmStep = 1;
+                }
+                else if (_backdropWarmStep == 1)
+                {
+                    EnsureMenuSionBackdropCityAndStreets();
+                    _splashScreen?.SetState(0.88f, "STREAMING SION CITY & STREETS...", realDt);
+                    _backdropWarmStep = 2;
+                }
+                else
+                {
+                    EnsureMenuSionBackdropFoliageAndCover();
+                    GroundCoverAtlasLibrary.WaitWarmComplete();
+                    LaunchInitialDestination(backdropAlreadyWarmed: true);
+                    ResetPerfCounters();
+                    _splashFadeRemaining = 0.25f;
+                    _splashScreen?.SetState(1.0f, "READY FOR DROP", realDt);
+                    _bootStage = BootStage.FadingSplash;
+                }
+                break;
+            }
+
+            case BootStage.FadingSplash:
+            {
+                _splashFadeRemaining -= realDt;
+                float fadeAlpha = Math.Clamp(_splashFadeRemaining / 0.25f, 0f, 1f);
+                if (_splashFadeRemaining <= 0f)
+                {
+                    if (_splashScreen is not null && GodotObject.IsInstanceValid(_splashScreen))
+                    {
+                        _splashScreen.QueueFree();
+                    }
+                    _splashScreen = null;
+                    _bootStage = BootStage.Ready;
+                }
+                else
+                {
+                    _splashScreen?.SetState(1.0f, "READY FOR DROP", realDt, fadeAlpha);
+                }
+                break;
+            }
+        }
     }
 
     private void SetupPerfCombatScenario(IClientArenaSession session)
@@ -1648,14 +1841,17 @@ public partial class Main : Node3D
         }
     }
 
-    private void EnterMainMenuBackdrop()
+    private void EnterMainMenuBackdrop(bool backdropAlreadyWarmed = false)
     {
         DisposeSessionAndDirectory();
         _audio?.ResetForSession(null);
         Failure = null;
         _hud.SetNetworkError(null);
-        _menuBackdropAtmoApplied = false;
-        EnsureMenuSionBackdrop();
+        if (!backdropAlreadyWarmed)
+        {
+            _menuBackdropAtmoApplied = false;
+            EnsureMenuSionBackdrop();
+        }
         if (_menuSionData is not null)
         {
             _ = RustToDust.Core.Navigation.StaticOccupancy.PrewarmSionPristineAsync(_menuSionData);
@@ -1698,7 +1894,7 @@ public partial class Main : Node3D
         _wasNetConnected = false;
     }
 
-    private void EnsureMenuSionBackdrop()
+    private void EnsureMenuSionBackdropTerrainAndAtmo()
     {
         _menuSionData ??= SionMapLoader.Load();
         if (_menuSionTerrain is null)
@@ -1743,11 +1939,34 @@ public partial class Main : Node3D
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(_menuSionTerrain, _menuSionData);
         _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
+    }
+
+    private void EnsureMenuSionBackdropCityAndStreets()
+    {
+        if (_menuSionData is null)
+        {
+            return;
+        }
         _worldCity.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
         _streets.SyncBackdrop(_menuSionData, _terrain, _camera.GlobalPosition);
+    }
+
+    private void EnsureMenuSionBackdropFoliageAndCover()
+    {
+        if (_menuSionData is null)
+        {
+            return;
+        }
         _foliage.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
         _props.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
         _groundCover.Sync(_terrain, _menuSionData, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
+    }
+
+    private void EnsureMenuSionBackdrop()
+    {
+        EnsureMenuSionBackdropTerrainAndAtmo();
+        EnsureMenuSionBackdropCityAndStreets();
+        EnsureMenuSionBackdropFoliageAndCover();
     }
 
     private void UpdateLobbyOrMenuOrbitCamera(ArenaMapKind mapKind, TerrainField terrain)
@@ -2501,7 +2720,7 @@ public partial class Main : Node3D
 
     private void OnGraphicsSettingsChanged(GraphicsSettings settings)
     {
-        _atmosphere.ApplyGraphicsSettings(settings);
+        _atmosphere?.ApplyGraphicsSettings(settings);
         _terrain?.ApplyGraphicsSettings(settings);
         _worldCity?.ApplyGraphicsSettings(settings);
         _foliage?.ApplyGraphicsSettings(settings);
@@ -2904,6 +3123,10 @@ public partial class Main : Node3D
 
     public override void _Input(InputEvent @event)
     {
+        if (_bootStage < BootStage.Ready)
+        {
+            return;
+        }
         if (_gamepadDriver is not null && !_gamepadDriver.IsSyntheticOrWarpEvent(@event))
         {
             bool realKbmActivity = @event is InputEventKey { Pressed: true, Echo: false }
@@ -2940,6 +3163,10 @@ public partial class Main : Node3D
 
     public override void _UnhandledInput(InputEvent @event)
     {
+        if (_bootStage < BootStage.Ready)
+        {
+            return;
+        }
         bool isKeyPress = @event is InputEventKey key && key.Pressed && !key.Echo;
         bool isMousePress = @event is InputEventMouseButton mbPress && mbPress.Pressed;
         bool isDiscretePress = isKeyPress || isMousePress;
@@ -3234,6 +3461,15 @@ public partial class Main : Node3D
         _lastRealFrameTick = nowRealTick;
         realDt = float.IsFinite(realDt) ? Math.Clamp(realDt, 0f, 0.25f) : 0f;
         _realElapsedSeconds += realDt;
+
+        if (_bootStage != BootStage.Ready)
+        {
+            StepStartupBoot(realDt);
+            if (_bootStage < BootStage.FadingSplash)
+            {
+                return;
+            }
+        }
 
         StepGamepad(realDt);
 
