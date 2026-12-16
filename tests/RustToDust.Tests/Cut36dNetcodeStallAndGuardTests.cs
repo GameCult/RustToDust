@@ -102,7 +102,7 @@ namespace RustToDust.Tests
             }
 
             Assert.True(droppedCorePvs > 0, "Expected CorePvs packets to be dropped by filter");
-            Assert.True(client.IsJoined, "Session must stay joined during transient >350ms CorePvs stall (<6000ms timeout)");
+            Assert.True(client.IsJoined, "Session must stay joined during transient >350ms CorePvs stall (<15000ms timeout)");
             Assert.True(client.IsCorePvsStale, "IsCorePvsStale must become true once CorePvs stalls >350ms");
 
             var frozenPos = new Vector3(client.LocalContender.X, client.LocalContender.Y, client.LocalContender.Z);

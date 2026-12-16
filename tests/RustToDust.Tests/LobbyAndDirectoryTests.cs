@@ -522,8 +522,8 @@ namespace RustToDust.Tests
             }
             Assert.True(client.IsJoined);
 
-            // Advance 8.5 seconds (> IdleTimeoutMs 5000ms and > ClientDisconnectTimeoutMs 6000ms) with ZERO SubmitLocalInput
-            for (int step = 0; step < 170; step++)
+            // Advance 17 seconds (> IdleTimeoutMs 15000ms and > ClientDisconnectTimeoutMs 15000ms) with ZERO SubmitLocalInput
+            for (int step = 0; step < 340; step++)
             {
                 simNowMs += 50;
                 host.StepOnce(simNowMs);
