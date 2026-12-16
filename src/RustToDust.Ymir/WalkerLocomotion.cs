@@ -5216,7 +5216,7 @@ namespace RustToDust.Ymir
                             if (otherPlantedCount >= reqSupport && !blockSecondSteepSwing && !blockBipedTrapLift && !blockArachnidTrapLift)
                             {
                                 float duty = GetActiveDuty(ws);
-                                float maxEmgDur = (n >= 4 && duty < 0.52f && flatStraightFast) ? 0.32f : (n >= 4 ? 0.28f : 0.25f);
+                                float maxEmgDur = (n >= 4 && duty < 0.44f && flatStraightFast) ? 0.32f : (n >= 4 ? 0.28f : 0.25f);
                                 float emergencyDur = Math.Clamp(ws.SwingDuration[i], 0.055f, maxEmgDur);
                                 float minSafeEmgDur = float.PositiveInfinity;
                                 for (int j = 0; j < n; j++)
@@ -5237,7 +5237,7 @@ namespace RustToDust.Ymir
                                 }
                                 if (float.IsFinite(minSafeEmgDur))
                                 {
-                                    float minEmgBound = (n >= 4 && duty < 0.52f && flatStraightFast && ws.GroundNormal.Y >= 0.985f)
+                                    float minEmgBound = (n >= 4 && duty < 0.44f && flatStraightFast && ws.GroundNormal.Y >= 0.985f)
                                         ? Math.Clamp(ws.SwingDuration[i] * 0.92f, 0.23f, maxEmgDur)
                                         : (curHSpeed > 18f
                                             ? Math.Clamp((ComputeUsableHalfChord(ws, i, rideH, liveCrouch) * 1.15f) / curHSpeed, 0.062f, (flatStraightFast && n >= 4) ? 0.165f : 0.10f)
@@ -5338,7 +5338,8 @@ namespace RustToDust.Ymir
                         }
                     }
                 }
-                else if (ClampSoleToReach(hipWorld, ankleH, maxReach, pos, terrain, gaitWorld, clampRefY, ref sole, out Vector3 clampedN))
+                else if (!(ws.IsSwinging[i] && ws.SwingElapsed[i] <= 1.5f * safeDt) &&
+                         ClampSoleToReach(hipWorld, ankleH, maxReach, pos, terrain, gaitWorld, clampRefY, ref sole, out Vector3 clampedN))
                 {
                     // Guard against cliff/wall discontinuity jumps > 0.90m in a single tick
                     float maxClampJump = ws.IsSwinging[i]
