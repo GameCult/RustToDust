@@ -1192,8 +1192,8 @@ namespace RustToDust.Tests
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 4, autoRestartSec: 0);
             using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), host.LocalPeerId, "ClockTester");
 
-            // Synthetic clock intentionally lags wall clock by 12,000 ms (> 6,000 ms ClientDisconnectTimeoutMs)
-            long syntheticMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 12_000L;
+            // Synthetic clock intentionally lags wall clock by 25,000 ms (> 15,000 ms ClientDisconnectTimeoutMs)
+            long syntheticMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 25_000L;
             for (int i = 0; i < 120 && !client.IsJoined; i++)
             {
                 syntheticMs += 16;
@@ -1218,10 +1218,10 @@ namespace RustToDust.Tests
                 $"BeginRenderFrame falsely disconnected against wall-clock offset (LastError={client.ConnectionStatus.LastError})");
             Assert.Null(client.ConnectionStatus.LastError);
 
-            // Genuine > 6000 ms silence on the active synthetic clock MUST still disconnect cleanly
-            syntheticMs += 6500;
+            // Genuine > 15000 ms silence on the active synthetic clock MUST still disconnect cleanly
+            syntheticMs += RemoteArenaSession.ClientDisconnectTimeoutMs + 500;
             client.PumpNetwork(syntheticMs);
-            Assert.False(client.IsJoined, "Expected genuine >6000ms silence on active synthetic clock to disconnect.");
+            Assert.False(client.IsJoined, "Expected genuine >15000ms silence on active synthetic clock to disconnect.");
             Assert.Equal("Connection timed out", client.ConnectionStatus.LastError);
         }
 

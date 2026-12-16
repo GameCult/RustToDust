@@ -5,6 +5,7 @@ using GameCult.Thing.Contract;
 using Godot;
 using RustToDust.Core;
 using RustToDust.HbGpu;
+using RustToDust.Net;
 using RustToDust.ThingBridge;
 using ThingNode = GameCult.Thing.Contract.Node;
 using static RustToDust.ThingBridge.ThingUiBuilder;
@@ -762,9 +763,12 @@ public partial class Hud : CanvasLayer
         }
     }
 
+    private bool IsAwaitingInitialRemoteJoin =>
+        _latestSession is RemoteArenaSession { HasEverJoined: false };
+
     public override void _Input(InputEvent @event)
     {
-        if (!Visible || _inputBlocked || NetworkPanelOpen || _killCamActive)
+        if (!Visible || _inputBlocked || NetworkPanelOpen || _killCamActive || IsAwaitingInitialRemoteJoin)
         {
             CancelDrag();
             _suppressFireUntilRmbRelease = false;
@@ -1395,6 +1399,10 @@ public partial class Hud : CanvasLayer
 
     public bool IsPointerOverInteractiveHud(Vector2 screenPos)
     {
+        if (IsAwaitingInitialRemoteJoin)
+        {
+            return NetworkPanelOpen && GetNetPanelBounds(GetViewportSizeSafe()).HasPoint(screenPos);
+        }
         return (Visible && _topLeftRect.HasPoint(screenPos))
             || (Visible && _topRightRect.HasPoint(screenPos))
             || (Visible && _targetPanelVisible && _targetPanelRect.HasPoint(screenPos))
@@ -1461,6 +1469,35 @@ public partial class Hud : CanvasLayer
 
         var player = session.LocalContender;
         var net = session.ConnectionStatus;
+
+        if (session is RemoteArenaSession { HasEverJoined: false })
+        {
+            if (_bottomLeftBg is not null && _bottomLeftBg.Visible)
+            {
+                _bottomLeftBg.Visible = false;
+            }
+            if (_schematic is not null && _schematic.Visible)
+            {
+                _schematic.Visible = false;
+            }
+            if (NetworkPanelOpen)
+            {
+                SyncNetworkPanelState(net, forcePush: false);
+            }
+            EmitHudFrame(session);
+            _emittedThisFrame = true;
+            _dirtyEmit = false;
+            return;
+        }
+
+        if (_bottomLeftBg.Visible != !_killCamActive)
+        {
+            _bottomLeftBg.Visible = !_killCamActive;
+        }
+        if (_schematic.Visible != !_killCamActive)
+        {
+            _schematic.Visible = !_killCamActive;
+        }
 
         OrbitalPod? localPod = FindLocalContenderPod(session, player);
 
@@ -1697,6 +1734,16 @@ public partial class Hud : CanvasLayer
 
         _hbCanvas.BeginFrame();
 
+        if (session is RemoteArenaSession { HasEverJoined: false })
+        {
+            if (!_inputBlocked)
+            {
+                EmitConnectingBanner(vpSize, net);
+            }
+            _hbCanvas.EndFrameAndSubmit();
+            return;
+        }
+
         if (_killCamActive)
         {
             EmitKillCamBanner(vpSize);
@@ -1764,6 +1811,30 @@ public partial class Hud : CanvasLayer
         ReadOnlySpan<char> hint = "ANY INPUT TO CANCEL";
         float hintW = _hbCanvas.MeasureTextWidth(hint, 10.5f, wght: 450f);
         _hbCanvas.DrawText(hint, cx - hintW * 0.5f, rect.Position.Y + 35f, 10.5f, TextMuted, wght: 450f);
+    }
+
+    private void EmitConnectingBanner(Vector2 vpSize, NetworkStatusSnapshot net)
+    {
+        bool hasError = !string.IsNullOrWhiteSpace(net.LastError);
+        Color accent = hasError ? RedCol : CyanCol;
+        ReadOnlySpan<char> title = hasError ? "CONNECTION FAILED" : "CONNECTING TO SERVER...";
+        string subText = hasError ? net.LastError! : "F9: NETWORK  •  ESC: MENU";
+        ReadOnlySpan<char> sub = subText.AsSpan();
+
+        float tw1 = _hbCanvas.MeasureTextWidth(title, 20f, wght: 700f);
+        float tw2 = _hbCanvas.MeasureTextWidth(sub, 13f, wght: 500f);
+        float boxW = MathF.Max(440f, MathF.Min(MathF.Max(440f, vpSize.X - 48f), MathF.Max(tw1, tw2) + 48f));
+        const float boxH = 80f;
+        var rect = new Rect2(
+            MathF.Round((vpSize.X - boxW) * 0.5f),
+            MathF.Round(vpSize.Y * 0.28f - boxH * 0.5f),
+            boxW,
+            boxH);
+        _hbCanvas.DrawPanelFrame(rect, BgDark, BorderCol, accent, cornerLen: 16f, borderPx: 2.0f);
+
+        float cx = rect.Position.X + rect.Size.X * 0.5f;
+        _hbCanvas.DrawText(title, cx - tw1 * 0.5f, rect.Position.Y + 34f, 20f, accent, wght: 700f);
+        _hbCanvas.DrawText(sub, cx - tw2 * 0.5f, rect.Position.Y + 58f, 13f, hasError ? TextLight : TextMuted, wght: 500f);
     }
 
     // -------------------------------------------------------------------------

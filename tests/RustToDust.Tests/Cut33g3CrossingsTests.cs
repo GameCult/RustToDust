@@ -212,6 +212,30 @@ namespace RustToDust.Tests
         }
 
         [Fact]
+        public void Crossings_CrlfAndLfBytes_ProduceIdenticalAssetHashAndFingerprint_AndGitattributesPinsJsonLf()
+        {
+            string sionDir = SionMapLoader.LocateSionDirectory();
+            string crossingsPath = Path.Combine(sionDir, "crossings_sion.json");
+            byte[] raw = File.ReadAllBytes(crossingsPath);
+            string text = System.Text.Encoding.UTF8.GetString(raw);
+            string lfText = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\r", "\n", StringComparison.Ordinal);
+            string crlfText = lfText.Replace("\n", "\r\n", StringComparison.Ordinal);
+
+            var catLf = SionCrossingCatalog.ParseBytes(System.Text.Encoding.UTF8.GetBytes(lfText), "lf");
+            var catCrlf = SionCrossingCatalog.ParseBytes(System.Text.Encoding.UTF8.GetBytes(crlfText), "crlf");
+            Assert.Equal(catLf.AssetHash, catCrlf.AssetHash);
+
+            var sionBase = SionMapLoader.Load();
+            Assert.Equal(
+                sionBase.WithCrossings(catLf).AssetFingerprint,
+                sionBase.WithCrossings(catCrlf).AssetFingerprint);
+
+            string repoRoot = Path.GetFullPath(Path.Combine(sionDir, "..", "..", ".."));
+            string gitattributes = File.ReadAllText(Path.Combine(repoRoot, ".gitattributes"));
+            Assert.Contains("*.json text eol=lf", gitattributes, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void Crossings_NeverEnterBuildingInteriors()
         {
             var state = new MatchState(seed: 42, ArenaMapKind.Sion, skipInitialDrop: true, enableCameraDrones: false);

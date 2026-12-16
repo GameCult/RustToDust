@@ -428,10 +428,11 @@ public partial class AtmosphereSystem : Node
         }
         AtmosphereLutBaker.AtmospherePreset preset = baked.Preset;
 
-        bool useDynamicSolar = _currentMapKind == ArenaMapKind.Sion &&
-            (_visualWeather.Mode == WeatherMode.LiveSion ||
-             _visualWeather.Mode == WeatherMode.NightClear ||
-             MathF.Abs(_visualWeather.SolarElevationDeg - 36f) > 0.5f);
+        bool useDynamicSolar = _visualWeather.Mode == WeatherMode.GoldenHour ||
+            (_currentMapKind == ArenaMapKind.Sion &&
+             (_visualWeather.Mode == WeatherMode.LiveSion ||
+              _visualWeather.Mode == WeatherMode.NightClear ||
+              MathF.Abs(_visualWeather.SolarElevationDeg - 36f) > 0.5f));
 
         float solarElevDeg = useDynamicSolar ? _visualWeather.SolarElevationDeg : -preset.SunPitchDeg;
         float solarAzDeg = _visualWeather.SolarAzimuthDeg;
@@ -457,13 +458,18 @@ public partial class AtmosphereSystem : Node
         _liveSunDir = activeLightDir;
 
         Color moonLightColor = new(0.58f, 0.74f, 1.0f);
+        float goldenWarmth = (useDynamicSolar && solarElevDeg < 22f && nightFactor < 0.5f)
+            ? SmoothStep(22.0f, 10.0f, solarElevDeg) * (1.0f - nightFactor * 2.0f)
+            : 0f;
+        Color goldenSunColor = new(1.0f, 0.74f, 0.42f);
+        Color daySunColor = baked.SunLightColor.Lerp(goldenSunColor, goldenWarmth);
         float dayEnergy = baked.SunLightEnergy * overcastDim * twilightDip * dayElevAtten;
         float moonEnergy = 0.21f * (1.0f - 0.35f * _visualWeather.PrecipitationIntensity);
         float sunCrossoverFade = useDynamicSolar ? SmoothStep(0.5f, 0.18f, nightFactor) : 1.0f;
         float moonCrossoverFade = useDynamicSolar ? SmoothStep(0.5f, 0.82f, nightFactor) : 0.0f;
 
         _sun.RotationDegrees = new Vector3(activePitch, activeYaw, 0f);
-        _sun.LightColor = baked.SunLightColor.Lerp(moonLightColor, nightFactor);
+        _sun.LightColor = daySunColor.Lerp(moonLightColor, nightFactor);
         _sun.LightEnergy = nightFactor >= 0.5f
             ? moonEnergy * moonCrossoverFade
             : dayEnergy * sunCrossoverFade;
@@ -485,6 +491,10 @@ public partial class AtmosphereSystem : Node
         float fogMix = Math.Clamp((_visualWeather.ValleyFogDensity - 0.12f) / 0.88f, 0f, 1f);
         Color stormHaze = new(0.36f, 0.42f, 0.49f);
         Color haze = baked.HazeColor.Lerp(stormHaze, fogMix * 0.75f);
+        if (goldenWarmth > 0.01f)
+        {
+            haze = haze.Lerp(new Color(0.95f, 0.68f, 0.42f), goldenWarmth * (1.0f - fogMix * 0.7f) * 0.55f);
+        }
         if (nightFactor > 0.01f)
         {
             haze = haze.Lerp(new Color(0.035f, 0.055f, 0.095f), nightFactor * 0.90f);

@@ -329,11 +329,11 @@ namespace RustToDust.Tests
             Assert.Equal(originalSlot, clientAReconnect.LocalContenderId);
             Assert.True(host.Session.State.Contenders[originalSlot].IsHuman);
 
-            // 3. Simulate > 5000ms silence (timeout) -> server releases slot back to AI cleanly!
+            // 3. Simulate > 15000ms silence (IdleTimeoutMs) -> server releases slot back to AI cleanly!
             nowMs += ServerMatchHost.IdleTimeoutMs + 250;
             host.StepOnce(nowMs);
 
-            Assert.False(host.Session.State.Contenders[originalSlot].IsHuman, "5s silence timeout must hand slot back to AI");
+            Assert.False(host.Session.State.Contenders[originalSlot].IsHuman, "15s IdleTimeoutMs silence timeout must hand slot back to AI");
             Assert.Equal(0, host.ConnectedHumanCount);
         }
 
@@ -710,8 +710,8 @@ namespace RustToDust.Tests
             Guid token = client.ReconnectToken;
             Assert.True(client.ConnectionStatus.Connected);
 
-            // a) Simulate > 6000ms server silence -> client MUST transition to Disconnected (not stuck Connected)!
-            client.PumpNetwork(nowMs + 7000);
+            // a) Simulate > 15000ms server silence -> client MUST transition to Disconnected (not stuck Connected)!
+            client.PumpNetwork(nowMs + RemoteArenaSession.ClientDisconnectTimeoutMs + 1000);
             Assert.False(client.ConnectionStatus.Connected);
             Assert.False(client.IsJoined);
             Assert.Contains("DISCONNECTED", client.ConnectionStatus.StateLabel, StringComparison.OrdinalIgnoreCase);

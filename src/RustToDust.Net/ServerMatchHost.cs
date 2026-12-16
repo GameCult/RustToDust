@@ -19,7 +19,7 @@ namespace RustToDust.Net
     public sealed class ServerMatchHost : IDisposable
     {
         public const ushort ProtocolVersion = 10;
-        public const long IdleTimeoutMs = 5000;
+        public const long IdleTimeoutMs = 15000;
         private const long RejectOrLeaveLingerMs = 150;
         public const int DroneNearLiveCount = 36;
         public const int DroneFarMinChunkCount = 4;

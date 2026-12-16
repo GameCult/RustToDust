@@ -21,7 +21,7 @@ namespace RustToDust.Net
         private const float HardSnapThresholdM = 4.0f;
         private const float ErrorDecayTauSec = 0.10f;
         private const float HalfRttEmaTauSec = 0.50f;
-        private const long ClientDisconnectTimeoutMs = 6000;
+        public const long ClientDisconnectTimeoutMs = 15000;
         private const long CorePvsStaleFreezeMs = 350;
 
         private readonly record struct BufferedInput(
@@ -177,7 +177,7 @@ namespace RustToDust.Net
             for (int i = 0; i < _contenderTimeline.Length; i++) _contenderTimeline[i] = new List<PoseSample>(16);
             for (int i = 0; i < _spectatorTimeline.Length; i++) _spectatorTimeline[i] = new List<PoseSample>(16);
 
-            _viewState = new MatchState(42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false);
+            _viewState = new MatchState(42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false, buildNavigation: false);
             for (int i = 0; i < _contenderVisible.Length; i++) _contenderVisible[i] = i == 0;
 
             QuicTrustPolicy trustPolicy;
@@ -1199,6 +1199,11 @@ namespace RustToDust.Net
                 FlushPendingPredictionTiles(maxTilesPerTick: 2);
             }
 
+            if (_manualClockUtcMs < 0)
+            {
+                nowUtcMs = CurrentClockUtcMs();
+            }
+
             if (_joined && IsConnectionLive && _viewState.Phase == MatchPhase.Lobby && (nowUtcMs - _lastKeepaliveUtcMs) >= 1000)
             {
                 _lastKeepaliveUtcMs = nowUtcMs;
@@ -1283,12 +1288,14 @@ namespace RustToDust.Net
                     _localContenderId = accepted.AssignedContenderId;
                     _matchGeneration = accepted.MatchGeneration;
                     ApplyInitialMatchState(accepted.InitialState, accepted.AssignedContenderId);
-                    _lastServerPacketUtcMs = nowUtcMs;
-                    _lastCorePvsUtcMs = nowUtcMs;
-                    _lastKeepaliveUtcMs = nowUtcMs;
+                    long postApplyUtcMs = CurrentClockUtcMs();
+                    _lastServerPacketUtcMs = postApplyUtcMs;
+                    _lastCorePvsUtcMs = postApplyUtcMs;
+                    _lastKeepaliveUtcMs = postApplyUtcMs;
                     _lastError = null;
                     _joined = true;
                     _everJoined = true;
+                    SendSchemaMessage(new ClientKeepaliveMsg { ClientSendMs = unchecked((uint)postApplyUtcMs) });
                     break;
                 case JoinRejectedMsg rejected:
                     _joined = false;
@@ -1440,7 +1447,7 @@ namespace RustToDust.Net
             Array.Clear(_lastCombatSpecSeenSeq);
 
             byte initSquadSize = (byte)Math.Clamp((int)dto.SquadSize, 1, 4);
-            _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind, skipInitialDrop: true, squadSize: initSquadSize, enableCameraDrones: false)
+            _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind, skipInitialDrop: true, squadSize: initSquadSize, enableCameraDrones: false, buildNavigation: false)
             {
                 Time = dto.SimTime,
                 Phase = dto.Phase switch
@@ -1476,6 +1483,7 @@ namespace RustToDust.Net
                 }
             }
             long initClockMs = CurrentClockUtcMs();
+            _lastServerPacketUtcMs = initClockMs;
             _lastKeepaliveUtcMs = initClockMs;
             _lastCorePvsUtcMs = initClockMs;
             _hasPendingDirtyPredTiles = false;
@@ -1641,14 +1649,17 @@ namespace RustToDust.Net
             _predTileSync.Reset();
             ArenaSession.BuildStaticArena(_predWorld, _viewState, _predTileSync, warmAllActors: false);
             var local = LocalContender;
-            SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: true);
             _predBody = null;
             _predWalker = null;
             _predChassisId = string.Empty;
 
-            local.TargetHoverAltY = local.Grid.Spec.IsVtol ? (local.Y - local.Grid.Spec.HalfHeight) : 0f;
-            var q = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
-            SpawnLocalPredictionBody(new Vector3(local.X, local.Y, local.Z), q, Vector3.Zero, Vector3.Zero);
+            if (_viewState.Phase != MatchPhase.Lobby)
+            {
+                SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: true);
+                local.TargetHoverAltY = local.Grid.Spec.IsVtol ? (local.Y - local.Grid.Spec.HalfHeight) : 0f;
+                var q = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
+                SpawnLocalPredictionBody(new Vector3(local.X, local.Y, local.Z), q, Vector3.Zero, Vector3.Zero);
+            }
             if (EnableBackgroundCollisionWarm && _viewState.MapKind == ArenaMapKind.Sion)
             {
                 Span<(float X, float Z)> focusPoints = stackalloc (float X, float Z)[1];
@@ -2103,8 +2114,11 @@ namespace RustToDust.Net
             local.VelZ = pkt.LocalVel.Z;
             local.TargetHoverAltY = pkt.LocalTargetHoverAltY;
             local.IsScrambling = pkt.LocalIsScrambling;
-            SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
-            SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
+            if (pkt.Phase != MatchPhase.Lobby)
+            {
+                SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
+                SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
+            }
 
             bool isLocalDeploying = local.Lifecycle == ContenderLifecycle.Deploying;
             if (isLocalDeploying)
@@ -2940,12 +2954,23 @@ namespace RustToDust.Net
                             return;
                         }
                         ApplyInitialMatchState(reset.FullInitialState, reset.AssignedContenderId);
+                        long postResetUtcMs = CurrentClockUtcMs();
+                        if (_joined && IsConnectionLive)
+                        {
+                            SendSchemaMessage(new ClientKeepaliveMsg { ClientSendMs = unchecked((uint)postResetUtcMs) });
+                        }
                         break;
                     case MatchStartedEvent started:
                         if (started.MatchGeneration == _matchGeneration || started.MatchGeneration == 0)
                         {
+                            bool wasLobby = _viewState.Phase == MatchPhase.Lobby;
                             _viewState.Phase = MatchPhase.Active;
                             _lobbyState = null;
+                            if (wasLobby && _predWorld is not null)
+                            {
+                                var local = LocalContender;
+                                SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
+                            }
                         }
                         break;
                     case LockedTargetTelemetryEvent tel:

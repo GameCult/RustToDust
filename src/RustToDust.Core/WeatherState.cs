@@ -14,7 +14,8 @@ namespace RustToDust.Core
         RainStorm = 3,
         SnowSquall = 4,
         StormBreak = 5,
-        NightClear = 6
+        NightClear = 6,
+        GoldenHour = 7
     }
 
     public enum WeatherSourceKind : byte
@@ -148,6 +149,7 @@ namespace RustToDust.Core
             {
                 case WeatherMode.Clear:
                 case WeatherMode.NightClear:
+                case WeatherMode.GoldenHour:
                     return 1.00f;
                 case WeatherMode.StormBreak:
                     return 0.88f;
@@ -385,6 +387,27 @@ namespace RustToDust.Core
             SolarAzimuthDeg = 15f
         };
 
+        public static WeatherState GoldenHour => new()
+        {
+            Mode = WeatherMode.GoldenHour,
+            Source = WeatherSourceKind.Preset,
+            CloudCover = 0.16f,
+            LowCloudCover = 0.08f,
+            HighCloudCover = 0.28f,
+            CloudType = 0.42f,
+            PrecipitationIntensity = 0f,
+            RainMix = 0f,
+            ValleyFogDensity = 0.10f,
+            SurfaceWetness = 0f,
+            SnowCover = 0f,
+            WindSpeedMps = 2.8f,
+            WindDirectionDeg = 245f,
+            TemperatureC = 14f,
+            WmoCode = 0,
+            SolarElevationDeg = 12f,
+            SolarAzimuthDeg = 240f
+        };
+
         public static WeatherState ForMode(WeatherMode mode, ArenaMapKind mapKind)
         {
             if (mapKind == ArenaMapKind.Desert && mode == WeatherMode.LiveSion)
@@ -420,6 +443,7 @@ namespace RustToDust.Core
                 WeatherMode.SnowSquall => SnowSquall,
                 WeatherMode.StormBreak => StormBreak,
                 WeatherMode.NightClear => NightClear,
+                WeatherMode.GoldenHour => GoldenHour,
                 _ => mapKind == ArenaMapKind.Desert ? ClearDesert : ClearAlpine
             };
         }

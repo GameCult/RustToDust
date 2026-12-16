@@ -41,6 +41,13 @@ namespace RustToDust.Core.Navigation
                 return false;
             }
 
+            if (state.Occupancy is null)
+            {
+                return state.MapKind == ArenaMapKind.Sion
+                    ? !state.IsSolidBuildingAtXz(x, z, ObstaclePadMeters)
+                    : !state.IsNearCoverBox(x, z, ObstaclePadMeters);
+            }
+
             return !state.Occupancy.IsBlocked(x, z, ObstaclePadMeters);
         }
 
