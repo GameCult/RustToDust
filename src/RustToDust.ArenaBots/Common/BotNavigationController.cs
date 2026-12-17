@@ -25,6 +25,9 @@ namespace RustToDust.ArenaBots.Common
         private float _avoidTurnSign = 1f;
         private float _unstuckTurnSign = 1f;
         private float _unstuckTimer;
+        private float _vtolDetourTimer;
+        private float _vtolDetourYaw;
+        private bool _hasVtolDetourYaw;
         private float _stuckTimer;
         private float _progressTimer;
         private float _turnGraceTimer;
@@ -53,6 +56,7 @@ namespace RustToDust.ArenaBots.Common
         public float AvoidTurnSign => _avoidTurnSign;
         public bool IsRecovering => _unstuckTimer > 0f;
         public float ScavengeCooldown => _scavengeCooldown;
+        public int ConsecutiveStucks => _consecutiveStucks;
 
         public void Reset(int slotId)
         {
@@ -65,6 +69,9 @@ namespace RustToDust.ArenaBots.Common
             _avoidTurnSign = sign;
             _unstuckTurnSign = sign;
             _unstuckTimer = 0f;
+            _vtolDetourTimer = 0f;
+            _vtolDetourYaw = 0f;
+            _hasVtolDetourYaw = false;
             _stuckTimer = 0f;
             _progressTimer = 0f;
             _turnGraceTimer = 0f;
@@ -124,6 +131,9 @@ namespace RustToDust.ArenaBots.Common
                 _unstuckSustainedClimb = false;
                 _scrambleElapsedSec = 0f;
                 _unstuckTimer = 0f;
+                _vtolDetourTimer = 0f;
+                _vtolDetourYaw = 0f;
+                _hasVtolDetourYaw = false;
                 _kTurnCooldown = 0f;
                 _proactiveKTurnActive = false;
                 _recoveryStartedAngled = false;
@@ -132,6 +142,15 @@ namespace RustToDust.ArenaBots.Common
             {
                 _lastChassisId = obs.Self.Chassis.Id;
                 _scavengeCooldown = 2.6f;
+                _stuckTimer = 0f;
+                _consecutiveStucks = 0;
+                _unstuckScramble = false;
+                _unstuckSustainedClimb = false;
+                _scrambleElapsedSec = 0f;
+                _unstuckTimer = 0f;
+                _vtolDetourTimer = 0f;
+                _vtolDetourYaw = 0f;
+                _hasVtolDetourYaw = false;
                 _kTurnCooldown = 0f;
                 _proactiveKTurnActive = false;
                 _recoveryStartedAngled = false;
@@ -240,27 +259,97 @@ namespace RustToDust.ArenaBots.Common
 
             float steer;
             float throttle;
+            bool vtolDetouring = false;
             if (obs.Self.Chassis.IsVtol)
             {
+                _vtolDetourTimer = MathF.Max(0f, _vtolDetourTimer - dt);
                 float goalDist = MathF.Sqrt(goalDistSq);
                 if (goalDist <= 1.5f)
                 {
                     throttle = 0f;
                     steer = 0f;
+                    _vtolDetourTimer = 0f;
+                    _hasVtolDetourYaw = false;
+                    _stuckTimer = 0f;
+                    _consecutiveStucks = 0;
                 }
                 else
                 {
+                    float enginePerf = ComputeVtolEnginePerformance(in obs);
+                    float minProbe = _consecutiveStucks >= 1 ? 28.0f : 22.0f;
+                    float probeDist = MathF.Min(goalDist - 1.0f, MathF.Max(minProbe, MathF.Min(32.0f, pad * 3.5f + obs.Self.Speed * 0.65f)));
+                    bool directClear = probeDist <= 2.0f || IsVtolHeadingClear(in obs, desiredYaw, probeDist, pad, enginePerf);
+                    bool forceDetour = false;
+
+                    if (obs.Self.Speed < 2.2f && goalDist > 8.0f)
+                    {
+                        _stuckTimer += dt;
+                        if (_stuckTimer >= 0.85f)
+                        {
+                            _stuckTimer = 0f;
+                            _consecutiveStucks++;
+                            _vtolDetourTimer = 0f;
+                            _hasVtolDetourYaw = false;
+                            forceDetour = true;
+                            if (_consecutiveStucks >= 5)
+                            {
+                                _avoidTurnSign = -_avoidTurnSign;
+                                _consecutiveStucks = 0;
+                            }
+                        }
+                    }
+                    else if (obs.Self.Speed >= 3.0f)
+                    {
+                        _stuckTimer = MathF.Max(0f, _stuckTimer - dt * 1.5f);
+                        if (directClear && _vtolDetourTimer <= 0f)
+                        {
+                            _consecutiveStucks = 0;
+                        }
+                    }
+
+                    float moveYaw = desiredYaw;
+                    if (!directClear || forceDetour || _vtolDetourTimer > 0f)
+                    {
+                        if (_hasVtolDetourYaw &&
+                            _vtolDetourTimer > 0f &&
+                            IsVtolHeadingClear(in obs, _vtolDetourYaw, probeDist, pad, enginePerf))
+                        {
+                            moveYaw = _vtolDetourYaw;
+                            vtolDetouring = true;
+                        }
+                        else if (!directClear || forceDetour)
+                        {
+                            int minOffsetIdx = _consecutiveStucks >= 2 ? 3 : _consecutiveStucks == 1 ? 2 : 0;
+                            moveYaw = SteerVtolAroundObstacles(in obs, desiredYaw, probeDist, pad, enginePerf, minOffsetIdx, ref _avoidTurnSign);
+                            _vtolDetourYaw = moveYaw;
+                            _hasVtolDetourYaw = true;
+                            _vtolDetourTimer = _consecutiveStucks >= 1 ? 1.85f : 1.15f;
+                            vtolDetouring = true;
+                        }
+                        else
+                        {
+                            _vtolDetourTimer = 0f;
+                            _hasVtolDetourYaw = false;
+                        }
+                    }
+                    else
+                    {
+                        _hasVtolDetourYaw = false;
+                    }
+
                     float fwdX = MathF.Sin(obs.Self.Yaw);
                     float fwdZ = MathF.Cos(obs.Self.Yaw);
                     float rightX = -fwdZ;
                     float rightZ = fwdX;
-                    float dirX = toGoalX / goalDist;
-                    float dirZ = toGoalZ / goalDist;
+                    float dirX = MathF.Sin(moveYaw);
+                    float dirZ = MathF.Cos(moveYaw);
                     float localFwd = dirX * fwdX + dirZ * fwdZ;
                     float localRight = dirX * rightX + dirZ * rightZ;
-                    float speedMag = (slowApproach || chasedDropId.HasValue || !hasCombatTarget) && goalDist < 20f
-                        ? Math.Clamp((goalDist - 1.5f) / 18.5f, 0.20f, 0.85f)
-                        : 0.95f;
+                    float speedMag = vtolDetouring
+                        ? 0.95f
+                        : ((slowApproach || chasedDropId.HasValue || !hasCombatTarget) && goalDist < 20f
+                            ? Math.Clamp((goalDist - 1.5f) / 18.5f, 0.20f, 0.85f)
+                            : 0.95f);
                     throttle = localFwd * speedMag;
                     steer = localRight * speedMag;
                 }
@@ -435,7 +524,7 @@ namespace RustToDust.ArenaBots.Common
             {
                 verticalThrottle = 1.0f;
             }
-            return new SteeringOutput(throttle, steer, verticalThrottle, _unstuckTimer > 0f);
+            return new SteeringOutput(throttle, steer, verticalThrottle, vtolDetouring || _unstuckTimer > 0f);
         }
 
         private void FlushPendingPenalty(IBotWorldQuery world)
@@ -676,14 +765,223 @@ namespace RustToDust.ArenaBots.Common
                 return 0f;
             }
 
-            float groundH = obs.World.SampleTerrainHeight(obs.Self.Position.X, obs.Self.Position.Z);
-            float currentAgl = obs.Self.Position.Y - obs.Self.Chassis.HalfHeight - groundH;
-            float predictedAgl = currentAgl + obs.Self.Velocity.Y * 0.20f;
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float groundH = obs.World.SampleTerrainHeight(selfX, selfZ);
+            float maxAlt = MathF.Max(MatchRules.VtolMinClearanceAgl, obs.Self.Chassis.HoverMaxAltitudeM);
             float maxDesiredAgl = obs.Self.Chassis.HoverMaxAltitudeM * 0.82f;
             float desiredAgl = hasCombatTarget
                 ? MathF.Min(maxDesiredAgl, combatBaseAgl + 4.0f * MathF.Sin(obs.Match.MatchTime * 1.25f + obs.Self.SlotId))
                 : MathF.Min(maxDesiredAgl, MathF.Max(20f, combatBaseAgl));
+
+            float probeTopHere = MathF.Max(obs.Self.Position.Y + 4.0f, groundH + maxAlt + 2.0f);
+            float surfaceHere = groundH;
+            if (obs.World.RaycastStatic(new Vector3(selfX, probeTopHere, selfZ), -Vector3.UnitY, probeTopHere - groundH, out float hitHere))
+            {
+                float hitY = probeTopHere - hitHere;
+                if (hitY > surfaceHere)
+                {
+                    surfaceHere = hitY;
+                }
+            }
+
+            float roofMargin = hasCombatTarget ? 8.0f : 10.0f;
+            if (surfaceHere > groundH + 0.5f)
+            {
+                desiredAgl = MathF.Max(desiredAgl, (surfaceHere - groundH) + roofMargin);
+            }
+
+            float enginePerf = ComputeVtolEnginePerformance(in obs);
+            float hSpeed = MathF.Sqrt(obs.Self.Velocity.X * obs.Self.Velocity.X + obs.Self.Velocity.Z * obs.Self.Velocity.Z);
+            if (enginePerf >= 0.45f && hSpeed > 1.5f)
+            {
+                float dirX = obs.Self.Velocity.X / hSpeed;
+                float dirZ = obs.Self.Velocity.Z / hSpeed;
+                float look1 = Math.Clamp(hSpeed * 0.65f, 6.0f, 16.0f);
+                float look2 = Math.Clamp(hSpeed * 1.35f, 12.0f, 28.0f);
+                Span<float> lookDists = stackalloc float[] { look1, look2 };
+                for (int i = 0; i < lookDists.Length; i++)
+                {
+                    float lx = selfX + dirX * lookDists[i];
+                    float lz = selfZ + dirZ * lookDists[i];
+                    float aheadGround = obs.World.SampleTerrainHeight(lx, lz);
+                    float aheadTop = MathF.Max(obs.Self.Position.Y + 4.0f, aheadGround + maxAlt + 2.0f);
+                    if (obs.World.RaycastStatic(new Vector3(lx, aheadTop, lz), -Vector3.UnitY, aheadTop - aheadGround, out float hitAhead))
+                    {
+                        float roofAhead = aheadTop - hitAhead;
+                        float roofAglAhead = roofAhead - aheadGround;
+                        if (roofAglAhead > 0.5f && roofAglAhead <= maxAlt)
+                        {
+                            float neededAgl = (roofAhead - groundH) + roofMargin;
+                            if (neededAgl > desiredAgl)
+                            {
+                                desiredAgl = neededAgl;
+                            }
+                        }
+                    }
+                }
+            }
+
+            float currentAgl = obs.Self.Position.Y - obs.Self.Chassis.HalfHeight - groundH;
+            float predictedAgl = currentAgl + obs.Self.Velocity.Y * 0.20f;
             return Math.Clamp((desiredAgl - predictedAgl) * 0.28f, -1f, 1f);
+        }
+
+        private static float ComputeVtolEnginePerformance(in BotObservation obs)
+        {
+            float sum = 0f;
+            int count = 0;
+            for (int i = 0; i < obs.Mounted.Length; i++)
+            {
+                ref readonly var m = ref obs.Mounted[i];
+                if (m.Spec.Kind == HardpointKind.Engine)
+                {
+                    sum += m.CurrentPerformance;
+                    count++;
+                }
+            }
+            return count > 0 ? Math.Clamp(sum / count, 0f, 1f) : 0.4f;
+        }
+
+        private static bool IsVtolHeadingClear(
+            in BotObservation obs,
+            float yaw,
+            float probeDist,
+            float pad,
+            float enginePerf)
+        {
+            if (probeDist <= 0.5f)
+            {
+                return true;
+            }
+
+            float selfX = obs.Self.Position.X;
+            float selfY = obs.Self.Position.Y;
+            float selfZ = obs.Self.Position.Z;
+            float bottomY = selfY - obs.Self.Chassis.HalfHeight;
+            float maxAlt = MathF.Max(MatchRules.VtolMinClearanceAgl, obs.Self.Chassis.HoverMaxAltitudeM);
+            float sinY = MathF.Sin(yaw);
+            float cosY = MathF.Cos(yaw);
+            var fwd = new Vector3(sinY, 0f, cosY);
+            var right = new Vector3(-cosY, 0f, sinY);
+            float shoulder = MathF.Max(pad + 0.75f, MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 2.0f);
+
+            Span<float> centerFracs = stackalloc float[] { 0.35f, 0.70f, 1.0f };
+            for (int i = 0; i < centerFracs.Length; i++)
+            {
+                float d = probeDist * centerFracs[i];
+                float px = selfX + sinY * d;
+                float pz = selfZ + cosY * d;
+                if (!IsVtolRoofFootprintClear(in obs, px, pz, selfY, bottomY, maxAlt, enginePerf))
+                {
+                    return false;
+                }
+            }
+
+            Span<float> shoulderFracs = stackalloc float[] { 0.50f, 1.0f };
+            for (int i = 0; i < shoulderFracs.Length; i++)
+            {
+                float d = probeDist * shoulderFracs[i];
+                float cx = selfX + sinY * d;
+                float cz = selfZ + cosY * d;
+                if (!IsVtolRoofFootprintClear(in obs, cx - right.X * shoulder, cz - right.Z * shoulder, selfY, bottomY, maxAlt, enginePerf) ||
+                    !IsVtolRoofFootprintClear(in obs, cx + right.X * shoulder, cz + right.Z * shoulder, selfY, bottomY, maxAlt, enginePerf))
+                {
+                    return false;
+                }
+            }
+
+            for (int lane = 0; lane < 3; lane++)
+            {
+                float lat = lane == 0 ? 0f : (lane == 1 ? -shoulder : shoulder);
+                var orig = new Vector3(selfX + right.X * lat, selfY, selfZ + right.Z * lat);
+                if (obs.World.RaycastStatic(orig, fwd, probeDist, out float hitDist))
+                {
+                    if (enginePerf < 0.45f)
+                    {
+                        return false;
+                    }
+
+                    float hitX = orig.X + fwd.X * MathF.Min(probeDist, hitDist + 1.5f);
+                    float hitZ = orig.Z + fwd.Z * MathF.Min(probeDist, hitDist + 1.5f);
+                    float hitGround = obs.World.SampleTerrainHeight(hitX, hitZ);
+                    float climbProbeY = hitGround + maxAlt * 0.90f;
+                    if (climbProbeY <= selfY + 2.0f)
+                    {
+                        return false;
+                    }
+
+                    var highOrig = new Vector3(orig.X, climbProbeY, orig.Z);
+                    if (obs.World.RaycastStatic(highOrig, fwd, probeDist, out _))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsVtolRoofFootprintClear(
+            in BotObservation obs,
+            float px,
+            float pz,
+            float selfY,
+            float bottomY,
+            float maxAlt,
+            float enginePerf)
+        {
+            float gH = obs.World.SampleTerrainHeight(px, pz);
+            float topY = MathF.Max(selfY + 12.0f, gH + MathF.Max(maxAlt + 42.0f, 82.0f));
+            if (obs.World.RaycastStatic(new Vector3(px, topY, pz), -Vector3.UnitY, topY - gH, out float downHit))
+            {
+                float surfY = topY - downHit;
+                float roofHeight = surfY - gH;
+                if (roofHeight > 0.5f)
+                {
+                    if (roofHeight > obs.Self.Chassis.HoverMaxAltitudeM)
+                    {
+                        return false;
+                    }
+                    if (enginePerf < 0.45f && surfY + MatchRules.VtolMinClearanceAgl > bottomY + 1.5f)
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        private static float SteerVtolAroundObstacles(
+            in BotObservation obs,
+            float desiredYaw,
+            float probeDist,
+            float pad,
+            float enginePerf,
+            int minOffsetIdx,
+            ref float avoidTurnSign)
+        {
+            ReadOnlySpan<float> offsets = stackalloc float[] { 0.45f, 0.90f, 1.35f, 1.85f, 2.35f };
+            int startIdx = Math.Clamp(minOffsetIdx, 0, offsets.Length - 1);
+            float preferred = avoidTurnSign >= 0f ? 1f : -1f;
+            for (int i = startIdx; i < offsets.Length; i++)
+            {
+                float candA = MatchRules.NormalizeAngle(desiredYaw + preferred * offsets[i]);
+                if (IsVtolHeadingClear(in obs, candA, probeDist, pad, enginePerf))
+                {
+                    return candA;
+                }
+            }
+            for (int i = startIdx; i < offsets.Length; i++)
+            {
+                float candB = MatchRules.NormalizeAngle(desiredYaw - preferred * offsets[i]);
+                if (IsVtolHeadingClear(in obs, candB, probeDist, pad, enginePerf))
+                {
+                    avoidTurnSign = -preferred;
+                    return candB;
+                }
+            }
+            return MatchRules.NormalizeAngle(desiredYaw + preferred * offsets[^1]);
         }
 
         public static bool IsHeadingPassable(
