@@ -3096,7 +3096,7 @@ namespace RustToDust.ArenaBots.Common
                     : MathF.Max(minR, selfR + Math.Clamp(goalR - selfR, -20f, 20f));
 
                 float arcRadius = MathF.Max(minR, selfR);
-                float maxArc = MathF.Clamp(lookaheadM / MathF.Max(20f, arcRadius), 0.08f, 0.30f);
+                float maxArc = Math.Clamp(lookaheadM / MathF.Max(20f, arcRadius), 0.08f, 0.30f);
                 float stepArc = MathF.Min(MathF.Abs(deltaAng), maxArc);
                 if (selfR < minR - 2f)
                 {
