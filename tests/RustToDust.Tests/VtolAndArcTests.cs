@@ -2,6 +2,8 @@ using System;
 using System.Linq;
 using System.Numerics;
 using RustToDust.ArenaBots.Brains;
+using RustToDust.ArenaBots.Common;
+using RustToDust.Client;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
 using RustToDust.Ymir;
@@ -1190,6 +1192,433 @@ namespace RustToDust.Tests
             Assert.True(botLateralTicks >= 20, $"Hornet contender bot stalled or failed to circle-strafe via Steer (lateralTicks={botLateralTicks})");
             Assert.True(specMinAlignDot > 0.70f, $"Condor spectator spun away from target while strafing (minAlignDot={specMinAlignDot:F3})");
             Assert.True(specLateralTicks >= 20, $"Condor spectator stalled or failed to circle-strafe via Steer (lateralTicks={specLateralTicks})");
+        }
+
+        private sealed class DirectNavVtolBrain : IBotBrain
+        {
+            private readonly BotNavigationController _nav = new();
+            private readonly float _goalX;
+            private readonly float _goalZ;
+
+            public DirectNavVtolBrain(float goalX, float goalZ)
+            {
+                _goalX = goalX;
+                _goalZ = goalZ;
+            }
+
+            public string Id => "direct_nav_vtol_test";
+
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) => _nav.Reset(slotId);
+
+            public BotDecision Decide(in BotObservation obs)
+            {
+                _nav.BeginTick(in obs);
+                var steering = _nav.SteerTowardGoal(
+                    in obs,
+                    _goalX,
+                    _goalZ,
+                    hasCombatTarget: false,
+                    aimX: _goalX,
+                    aimZ: _goalZ,
+                    slowApproach: false);
+                return new BotDecision(
+                    Throttle: steering.Throttle,
+                    Steer: steering.Steer,
+                    AimWorldX: _goalX,
+                    AimWorldZ: _goalZ,
+                    Fire: false,
+                    Brake: false,
+                    VerticalThrottle: steering.VerticalThrottle);
+            }
+        }
+
+        [Fact]
+        public void Vtol_CenteredFollowCamera_EliminatesCloseDownwardDriftAndPreservesMouseYaw()
+        {
+            // 1. Drop pod, blend, and active follow-camera hold zero horizontal CamRight offset across Hornet, Condor, Bastion, Jackal
+            var chassisSpecs = new[] { Catalog.Hornet, Catalog.Condor, Catalog.Bastion, Catalog.Jackal };
+            var yaws = new[] { 0f, 0.72f, -1.15f };
+            foreach (var spec in chassisSpecs)
+            {
+                foreach (float yaw in yaws)
+                {
+                    Vector3 contenderPos = new(12f, 25f, -18f);
+                    foreach (var (inPod, initBlend) in new[] { (true, 1f), (false, 0.5f), (false, 0f) })
+                    {
+                        FollowCameraRigState rig = default;
+                        rig.Reset(0.35f, initBlend);
+                        var input = new FollowCameraInput(
+                            ContenderPos: contenderPos,
+                            IsInDropPod: inPod,
+                            ChassisId: spec.Id,
+                            HalfWidth: spec.HalfWidth,
+                            HalfHeight: spec.HalfHeight,
+                            HalfLength: spec.HalfLength,
+                            CameraYawRad: yaw,
+                            CameraZoom: 1f,
+                            TargetActivePitchRad: 0.2f,
+                            FovDeg: ClientCameraRigMath.DefaultFovDeg,
+                            Dt: 1f / 60f);
+                        var pose = ClientCameraRigMath.ComputeFollowCameraPose(in input, ref rig);
+                        float rightOff = MathF.Abs(Vector3.Dot(pose.Position - contenderPos, pose.CamRight));
+                        Assert.True(rightOff < 1e-4f,
+                            $"{spec.Id} (inPod={inPod}, blend={initBlend}, yaw={yaw:F2}) horizontal CamRight offset={rightOff:F6}m >= 1e-4m");
+                    }
+                }
+            }
+
+            // 2. VTOL 2.5-10m AGL at +45/+62 deg downward pitch holding W has <= 0.5 deg yaw drift,
+            //    and +45 deg mouse yaw at 2.5m AGL / +62 deg tracks cleanly
+            static (float AimX, float AimY, float AimZ) ComputeAimPoint(
+                ArenaSession session,
+                ContenderState player,
+                float camYaw,
+                float camPitchRad,
+                ref FollowCameraRigState rig)
+            {
+                var spec = player.Grid.Spec;
+                rig.CameraPitchRad = camPitchRad;
+                var input = new FollowCameraInput(
+                    ContenderPos: new Vector3(player.X, player.Y, player.Z),
+                    IsInDropPod: false,
+                    ChassisId: spec.Id,
+                    HalfWidth: spec.HalfWidth,
+                    HalfHeight: spec.HalfHeight,
+                    HalfLength: spec.HalfLength,
+                    CameraYawRad: camYaw,
+                    CameraZoom: 1f,
+                    TargetActivePitchRad: camPitchRad,
+                    FovDeg: ClientCameraRigMath.DefaultFovDeg,
+                    Dt: ArenaSession.FixedDt);
+                var pose = ClientCameraRigMath.ComputeFollowCameraPose(
+                    in input,
+                    ref rig,
+                    sampleTerrainHeight: session.State.Terrain.SampleHeight);
+
+                Vector3 rayOrigin = pose.Position + pose.LookDir * ClientCameraRigMath.NearPlane;
+                Vector3 rayDir = pose.LookDir;
+                Vector3 pCenter = new(player.X, player.Y, player.Z);
+                float camToCenterProj = Vector3.Dot(pCenter - rayOrigin, rayDir);
+                float minForwardDot = MathF.Max(0.25f, spec.HalfLength * 0.25f);
+
+                if (session.State.Terrain.Raycast(
+                        rayOrigin.X, rayOrigin.Y, rayOrigin.Z,
+                        rayDir.X, rayDir.Y, rayDir.Z,
+                        450f,
+                        out float hx, out float hy, out float hz, out _))
+                {
+                    Vector3 hit = new(hx, hy, hz);
+                    float dist = Vector3.Distance(rayOrigin, hit);
+                    if (Vector3.Dot(hit - pCenter, rayDir) >= minForwardDot && dist >= camToCenterProj - 0.5f)
+                    {
+                        return (hit.X, hit.Y, hit.Z);
+                    }
+                }
+                Vector3 fallback = pCenter + Vector3.Normalize(new Vector3(MathF.Sin(camYaw), 0f, MathF.Cos(camYaw))) * 40f;
+                return (fallback.X, fallback.Y, fallback.Z);
+            }
+
+            foreach (var vtolSpec in new[] { Catalog.Hornet, Catalog.Condor })
+            {
+                foreach (var (agl, pitchDeg) in new[] { (2.5f, 45f), (2.5f, 62f), (10f, 45f), (10f, 62f) })
+                {
+                    using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+                    var player = session.State.Contenders[0];
+                    IsolateContenders(session, player.Id);
+                    session.SetContenderPose(player.Id, 0f, 0f, 0f);
+                    session.State.SpawnChassisDrop(0f, 0f, vtolSpec);
+                    Assert.True(session.TrySwapNearbyChassis(0));
+                    session.SetContenderPose(player.Id, 0f, 0f, 0f, vtolHoverAgl: agl);
+
+                    FollowCameraRigState rig = default;
+                    float pitchRad = pitchDeg * (MathF.PI / 180f);
+                    rig.Reset(pitchRad, 0f);
+                    float maxYawDriftDeg = 0f;
+
+                    for (int t = 0; t < 180; t++)
+                    {
+                        var (ax, ay, az) = ComputeAimPoint(session, player, 0f, pitchRad, ref rig);
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: 1f,
+                            Steer: 0f,
+                            AimWorldX: ax,
+                            AimWorldZ: az,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false,
+                            AimWorldY: ay));
+                        session.Step();
+                        float driftDeg = MathF.Abs(MatchRules.NormalizeAngle(player.Yaw)) * (180f / MathF.PI);
+                        if (driftDeg > maxYawDriftDeg) maxYawDriftDeg = driftDeg;
+                    }
+
+                    Assert.True(maxYawDriftDeg <= 0.5f,
+                        $"{vtolSpec.Id} agl={agl:F1}m pitch=+{pitchDeg:F0}deg hold-W yaw drift {maxYawDriftDeg:F3}deg > 0.5deg");
+                }
+
+                // +45 deg mouse yaw tracking at 2.5m AGL, +62 deg downward pitch
+                using (var yawSession = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true))
+                {
+                    var player = yawSession.State.Contenders[0];
+                    IsolateContenders(yawSession, player.Id);
+                    yawSession.SetContenderPose(player.Id, 0f, 0f, 0f);
+                    yawSession.State.SpawnChassisDrop(0f, 0f, vtolSpec);
+                    Assert.True(yawSession.TrySwapNearbyChassis(0));
+                    yawSession.SetContenderPose(player.Id, 0f, 0f, 0f, vtolHoverAgl: 2.5f);
+
+                    FollowCameraRigState rig = default;
+                    float pitchRad = 62f * (MathF.PI / 180f);
+                    rig.Reset(pitchRad, 0f);
+                    const float targetCamYaw = MathF.PI / 4f;
+
+                    for (int t = 0; t < 120; t++)
+                    {
+                        var (ax, ay, az) = ComputeAimPoint(yawSession, player, targetCamYaw, pitchRad, ref rig);
+                        yawSession.SetHumanInput(0, new PlayerInput(
+                            Throttle: 0f,
+                            Steer: 0f,
+                            AimWorldX: ax,
+                            AimWorldZ: az,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false,
+                            AimWorldY: ay));
+                        yawSession.Step();
+                    }
+
+                    float yawErrDeg = MathF.Abs(MatchRules.NormalizeAngle(player.Yaw - targetCamYaw)) * (180f / MathF.PI);
+                    Assert.True(yawErrDeg < 3.0f,
+                        $"{vtolSpec.Id} at 2.5m AGL/+62deg failed to track +45deg mouse yaw (err={yawErrDeg:F2}deg)");
+                }
+            }
+
+            // 3. Close 1.5-4m wall standoff holds ~0 deg aim yaw
+            foreach (float standoff in new[] { 1.5f, 2.5f, 4.0f })
+            {
+                Vector3 contenderPos = new(0f, 2.5f, 0f);
+                FollowCameraRigState rig = default;
+                rig.Reset(0.15f, 0f);
+                var input = new FollowCameraInput(
+                    ContenderPos: contenderPos,
+                    IsInDropPod: false,
+                    ChassisId: Catalog.Hornet.Id,
+                    HalfWidth: Catalog.Hornet.HalfWidth,
+                    HalfHeight: Catalog.Hornet.HalfHeight,
+                    HalfLength: Catalog.Hornet.HalfLength,
+                    CameraYawRad: 0f,
+                    CameraZoom: 1f,
+                    TargetActivePitchRad: 0.15f,
+                    FovDeg: ClientCameraRigMath.DefaultFovDeg,
+                    Dt: 1f / 60f);
+                var pose = ClientCameraRigMath.ComputeFollowCameraPose(in input, ref rig);
+                float tWall = (standoff - pose.Position.Z) / pose.LookDir.Z;
+                Assert.True(tWall > ClientCameraRigMath.NearPlane);
+                Vector3 wallHit = pose.Position + pose.LookDir * tWall;
+                float aimYawDeg = MathF.Abs(MathF.Atan2(wallHit.X - contenderPos.X, wallHit.Z - contenderPos.Z)) * (180f / MathF.PI);
+                Assert.True(aimYawDeg < 0.05f, $"Wall standoff {standoff:F1}m aim yaw {aimYawDeg:F4}deg >= 0.05deg");
+            }
+
+            // 4. Left/right cover corner peeking is symmetric
+            static (bool Hit, float HitDist) RaycastAabb(Vector3 orig, Vector3 dir, float maxDist, Vector3 bMin, Vector3 bMax)
+            {
+                float tMin = 0f;
+                float tMax = maxDist;
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    float o = axis == 0 ? orig.X : axis == 1 ? orig.Y : orig.Z;
+                    float d = axis == 0 ? dir.X : axis == 1 ? dir.Y : dir.Z;
+                    float mn = axis == 0 ? bMin.X : axis == 1 ? bMin.Y : bMin.Z;
+                    float mx = axis == 0 ? bMax.X : axis == 1 ? bMax.Y : bMax.Z;
+                    if (MathF.Abs(d) < 1e-6f)
+                    {
+                        if (o < mn || o > mx) return (false, 0f);
+                    }
+                    else
+                    {
+                        float inv = 1f / d;
+                        float t1 = (mn - o) * inv;
+                        float t2 = (mx - o) * inv;
+                        if (t1 > t2) (t1, t2) = (t2, t1);
+                        tMin = MathF.Max(tMin, t1);
+                        tMax = MathF.Min(tMax, t2);
+                        if (tMin > tMax) return (false, 0f);
+                    }
+                }
+                return tMin >= 0f && tMin <= maxDist ? (true, tMin) : (false, 0f);
+            }
+
+            Vector3 leftCoverMin = new(-20f, 0f, -12f);
+            Vector3 leftCoverMax = new(0f, 12f, 2f);
+            Vector3 rightCoverMin = new(0f, 0f, -12f);
+            Vector3 rightCoverMax = new(20f, 12f, 2f);
+
+            FollowCameraRigState leftRig = default;
+            leftRig.Reset(0.18f, 0f);
+            var leftInput = new FollowCameraInput(
+                ContenderPos: new Vector3(1.5f, 3.0f, 0f),
+                IsInDropPod: false,
+                ChassisId: Catalog.Jackal.Id,
+                HalfWidth: Catalog.Jackal.HalfWidth,
+                HalfHeight: Catalog.Jackal.HalfHeight,
+                HalfLength: Catalog.Jackal.HalfLength,
+                CameraYawRad: 0.25f,
+                CameraZoom: 1f,
+                TargetActivePitchRad: 0.18f,
+                FovDeg: ClientCameraRigMath.DefaultFovDeg,
+                Dt: 1f / 60f);
+            var leftPose = ClientCameraRigMath.ComputeFollowCameraPose(
+                in leftInput,
+                ref leftRig,
+                castStaticRay: (o, d, m) => RaycastAabb(o, d, m, leftCoverMin, leftCoverMax));
+
+            FollowCameraRigState rightRig = default;
+            rightRig.Reset(0.18f, 0f);
+            var rightInput = leftInput with
+            {
+                ContenderPos = new Vector3(-1.5f, 3.0f, 0f),
+                CameraYawRad = -0.25f
+            };
+            var rightPose = ClientCameraRigMath.ComputeFollowCameraPose(
+                in rightInput,
+                ref rightRig,
+                castStaticRay: (o, d, m) => RaycastAabb(o, d, m, rightCoverMin, rightCoverMax));
+
+            Assert.True(MathF.Abs(leftPose.Position.X + rightPose.Position.X) < 1e-4f,
+                $"Asymmetric corner camera X: left={leftPose.Position.X:F4}, right={rightPose.Position.X:F4}");
+            Assert.True(MathF.Abs(leftPose.Position.Y - rightPose.Position.Y) < 1e-4f);
+            Assert.True(MathF.Abs(leftPose.Position.Z - rightPose.Position.Z) < 1e-4f);
+        }
+
+        [Fact]
+        public void Vtol_ArenaBots_Detour69mSionBuildingWhenEngineDegraded_AndFlyOver22mBuildingWhenHealthy()
+        {
+            static void PinHornetEnginePerformance(ChassisGrid grid, float targetPerf)
+            {
+                for (int i = 0; i < grid.Mounted.Count; i++)
+                {
+                    var mod = grid.Mounted[i];
+                    if (mod.Spec.Kind != HardpointKind.Engine) continue;
+                    var hp = grid.FindHardpoint(mod.HardpointId);
+                    if (hp is null) continue;
+                    float highPlateau = mod.Spec.OptimalTemp + mod.Spec.PlateauWidth * 0.5f;
+                    float temp = targetPerf >= 0.99f
+                        ? mod.Spec.OptimalTemp
+                        : mod.Spec.MaxTemp - Math.Clamp(targetPerf, 0.01f, 0.99f) * (mod.Spec.MaxTemp - highPlateau);
+                    for (int dy = 0; dy < hp.Height; dy++)
+                    {
+                        for (int dx = 0; dx < hp.Width; dx++)
+                        {
+                            if (grid.Spec.IsActive(hp.X + dx, hp.Y + dy))
+                            {
+                                grid.Temperature[hp.X + dx, hp.Y + dy] = temp;
+                            }
+                        }
+                    }
+                    mod.CurrentTemp = temp;
+                    mod.CurrentPerformance = mod.Spec.Performance(temp);
+                }
+            }
+
+            // Part A: Degraded Hornet (enginePerf ~ 0.125) detours laterally around 69m sion_1365 without wall stall
+            using (var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: false,
+                skipInitialDrop: true,
+                startInLobby: false,
+                squadSize: 1,
+                enableBackgroundCollisionWarm: false,
+                enableCameraDrones: false))
+            {
+                var b1365 = session.State.SionMap!.Buildings.First(b => b.Id == "sion_1365");
+                Assert.True((b1365.RoofY - b1365.GroundY) > 60f, $"Expected 69m sion_1365, got {b1365.RoofY - b1365.GroundY:F1}m");
+
+                var c0 = session.State.Contenders[0];
+                IsolateContenders(session, c0.Id);
+                session.SetContenderPose(c0.Id, b1365.CenterX, b1365.CenterZ - b1365.HalfZ - 34f, yaw: 0f);
+                session.State.SpawnChassisDrop(c0.X, c0.Z, Catalog.Hornet);
+                Assert.True(session.State.TrySwapNearbyChassis(c0.Id));
+
+                float startZ = b1365.CenterZ - b1365.HalfZ - 34f;
+                float goalX = b1365.CenterX;
+                float goalZ = b1365.CenterZ + b1365.HalfZ + 38f;
+                session.SetContenderPose(c0.Id, b1365.CenterX, startZ, yaw: 0f, vtolHoverAgl: 20f);
+                session.SetBotBrain(c0.Id, new DirectNavVtolBrain(goalX, goalZ));
+
+                float maxLateralOffset = 0f;
+                float maxProgressZ = startZ;
+                for (int t = 0; t < 1500; t++)
+                {
+                    PinHornetEnginePerformance(c0.Grid, 0.125f);
+                    session.Step();
+                    float latOff = MathF.Abs(c0.X - b1365.CenterX);
+                    if (latOff > maxLateralOffset) maxLateralOffset = latOff;
+                    if (c0.Z > maxProgressZ) maxProgressZ = c0.Z;
+                    if (c0.Z > b1365.CenterZ + b1365.HalfZ + 10f)
+                    {
+                        break;
+                    }
+                }
+
+                _output.WriteLine($"Degraded Hornet vs sion_1365: final=({c0.X:F1},{c0.Z:F1}), maxLatOff={maxLateralOffset:F1}m, maxZ={maxProgressZ:F1}m (farEdge={b1365.CenterZ + b1365.HalfZ:F1}m)");
+                Assert.True(maxLateralOffset >= b1365.HalfX * 0.45f,
+                    $"Degraded Hornet failed to detour laterally around 69m sion_1365 (maxLatOff={maxLateralOffset:F1}m, halfX={b1365.HalfX:F1}m)");
+                Assert.True(maxProgressZ > b1365.CenterZ + 10f,
+                    $"Degraded Hornet stalled on 69m sion_1365 wall (maxZ={maxProgressZ:F1}m, startZ={startZ:F1}m, centerZ={b1365.CenterZ:F1}m)");
+            }
+
+            // Part B: Healthy Hornet (enginePerf 1.0) flies straight over 21.8m sion_2068
+            using (var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: false,
+                skipInitialDrop: true,
+                startInLobby: false,
+                squadSize: 1,
+                enableBackgroundCollisionWarm: false,
+                enableCameraDrones: false))
+            {
+                var b2068 = session.State.SionMap!.Buildings.First(b => b.Id == "sion_2068");
+                float h2068 = b2068.RoofY - b2068.GroundY;
+                Assert.InRange(h2068, 18f, 26f);
+
+                var c0 = session.State.Contenders[0];
+                IsolateContenders(session, c0.Id);
+                float startZ = b2068.CenterZ - b2068.HalfZ - 34f;
+                float goalX = b2068.CenterX;
+                float goalZ = b2068.CenterZ + b2068.HalfZ + 34f;
+                session.SetContenderPose(c0.Id, b2068.CenterX, startZ, yaw: 0f);
+                session.State.SpawnChassisDrop(c0.X, c0.Z, Catalog.Hornet);
+                Assert.True(session.State.TrySwapNearbyChassis(c0.Id));
+                session.SetContenderPose(c0.Id, b2068.CenterX, startZ, yaw: 0f, vtolHoverAgl: 18f);
+                session.SetBotBrain(c0.Id, new DirectNavVtolBrain(goalX, goalZ));
+
+                bool overflewRoof = false;
+                float maxLateralOffset = 0f;
+                for (int t = 0; t < 1200; t++)
+                {
+                    PinHornetEnginePerformance(c0.Grid, 1.0f);
+                    session.Step();
+                    float latOff = MathF.Abs(c0.X - b2068.CenterX);
+                    if (latOff > maxLateralOffset) maxLateralOffset = latOff;
+                    if (MathF.Abs(c0.Z - b2068.CenterZ) < b2068.HalfZ * 0.5f &&
+                        latOff < 20f &&
+                        c0.Y - Catalog.Hornet.HalfHeight > b2068.RoofY + 1.0f)
+                    {
+                        overflewRoof = true;
+                    }
+                    if (c0.Z > b2068.CenterZ + b2068.HalfZ + 10f)
+                    {
+                        break;
+                    }
+                }
+
+                _output.WriteLine($"Healthy Hornet vs sion_2068 (h={h2068:F1}m): final=({c0.X:F1},{c0.Z:F1}), overflew={overflewRoof}, maxLatOff={maxLateralOffset:F1}m");
+                Assert.True(overflewRoof, "Expected healthy Hornet to overfly 21.8m sion_2068 cleanly");
+                Assert.True(maxLateralOffset < 25f, $"Expected healthy Hornet to fly straight over sion_2068 without wide lateral detour (maxLatOff={maxLateralOffset:F1}m)");
+                Assert.True(c0.Z > b2068.CenterZ + b2068.HalfZ,
+                    $"Healthy Hornet failed to clear far edge of sion_2068 (finalZ={c0.Z:F1}m <= farEdge={b2068.CenterZ + b2068.HalfZ:F1}m)");
+            }
         }
     }
 }
