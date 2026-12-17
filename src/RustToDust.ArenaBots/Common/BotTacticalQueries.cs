@@ -3050,7 +3050,7 @@ namespace RustToDust.ArenaBots.Common
             float closestZ = selfZ + segZ * t;
             float closestDistSq = (closestX - cx) * (closestX - cx) + (closestZ - cz) * (closestZ - cz);
 
-            if (selfR >= minR - 2f && (closestDistSq >= minR * minR || selfR > minR + 65f))
+            if (selfR >= minR - 2f && closestDistSq >= minR * minR)
             {
                 return (clampedGoalX, clampedGoalZ);
             }
@@ -3068,11 +3068,12 @@ namespace RustToDust.ArenaBots.Common
             float wpZ;
             if (selfR > minR + 12f)
             {
-                // Far outside perimeter: step along the tangent ray from self to the minR circle
-                float tangentOffset = MathF.Acos(Math.Clamp(minR / selfR, -1f, 1f));
+                // Far outside perimeter: step along the tangent ray from self to the minR + 0.5m circle
+                float tanCircleR = minR + 0.5f;
+                float tangentOffset = MathF.Acos(Math.Clamp(tanCircleR / selfR, -1f, 1f));
                 float tangentAng = selfAng + sign * tangentOffset;
-                float tanX = cx + MathF.Cos(tangentAng) * minR;
-                float tanZ = cz + MathF.Sin(tangentAng) * minR;
+                float tanX = cx + MathF.Cos(tangentAng) * tanCircleR;
+                float tanZ = cz + MathF.Sin(tangentAng) * tanCircleR;
                 float toTanX = tanX - selfX;
                 float toTanZ = tanZ - selfZ;
                 float toTanLen = MathF.Sqrt(toTanX * toTanX + toTanZ * toTanZ);
@@ -3095,7 +3096,22 @@ namespace RustToDust.ArenaBots.Common
                     : MathF.Max(minR, selfR + Math.Clamp(goalR - selfR, -20f, 20f));
 
                 float arcRadius = MathF.Max(minR, selfR);
-                float stepArc = MathF.Min(MathF.Abs(deltaAng), MathF.Max(0.22f, lookaheadM / MathF.Max(20f, arcRadius)));
+                float maxArc = MathF.Clamp(lookaheadM / MathF.Max(20f, arcRadius), 0.08f, 0.30f);
+                float stepArc = MathF.Min(MathF.Abs(deltaAng), maxArc);
+                if (selfR < minR - 2f)
+                {
+                    stepArc = MathF.Min(stepArc, 0.08f);
+                }
+                else if (stepArc > 1e-4f)
+                {
+                    float alpha = MathF.Acos(Math.Clamp(minR / selfR, -1f, 1f));
+                    float excessArc = MathF.Max(0f, stepArc - alpha);
+                    if (excessArc > 0f && excessArc < MathF.PI * 0.45f)
+                    {
+                        targetR = MathF.Max(targetR, minR / MathF.Cos(excessArc) + 0.5f);
+                    }
+                }
+
                 float wpAng = selfAng + sign * stepArc;
                 wpX = Math.Clamp(cx + MathF.Cos(wpAng) * targetR, -maxBound, maxBound);
                 wpZ = Math.Clamp(cz + MathF.Sin(wpAng) * targetR, -maxBound, maxBound);

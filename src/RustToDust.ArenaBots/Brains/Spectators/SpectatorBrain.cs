@@ -152,7 +152,8 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             float grandstandFloor = obs.Match.MapKind == ArenaMapKind.Sion
                 ? SpectatorRing.SionLateGrandstandFloorM
                 : SpectatorRing.DesertLateGrandstandFloorM;
-            float minOuterMargin = MathF.Max(24f, grandstandFloor - obs.Match.SafeRingRadius);
+            const float GrandstandSteeringMarginM = 10f;
+            float minOuterMargin = MathF.Max(24f, grandstandFloor + GrandstandSteeringMarginM - obs.Match.SafeRingRadius);
 
             (float gx, float gz) = BotTacticalQueries.EnsureOutsideSafeRing(
                 in obs,
@@ -260,7 +261,36 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 in obs,
                 gx,
                 gz,
-                minOuterMarginM: minOuterMargin);
+                minOuterMarginM: minOuterMargin,
+                lookaheadM: 28f);
+
+            float selfDx = obs.Self.Position.X - centerX;
+            float selfDz = obs.Self.Position.Z - centerZ;
+            float selfR = MathF.Sqrt(selfDx * selfDx + selfDz * selfDz);
+            float hardFloor = MathF.Max(obs.Match.SafeRingRadius + 24f, grandstandFloor);
+            if (selfR < hardFloor + 3f)
+            {
+                float outX = selfR > 1e-3f ? selfDx / selfR : MathF.Sin(obs.Self.Yaw);
+                float outZ = selfR > 1e-3f ? selfDz / selfR : MathF.Cos(obs.Self.Yaw);
+                (wpX, wpZ) = BotTacticalQueries.EnsureOutsideSafeRing(
+                    in obs,
+                    obs.Self.Position.X + outX * 20f,
+                    obs.Self.Position.Z + outZ * 20f,
+                    minOuterMarginM: minOuterMargin + 4f);
+            }
+            else if (obs.World.TryGetRouteWaypoint(wpX, wpZ, out float navWpX, out float navWpZ))
+            {
+                float nDx = navWpX - centerX;
+                float nDz = navWpZ - centerZ;
+                if (nDx * nDx + nDz * nDz < (hardFloor + 2f) * (hardFloor + 2f))
+                {
+                    (wpX, wpZ) = BotTacticalQueries.EnsureOutsideSafeRing(
+                        in obs,
+                        navWpX,
+                        navWpZ,
+                        minOuterMarginM: minOuterMargin + 6f);
+                }
+            }
 
             var steering = _nav.SteerTowardGoal(
                 in obs,

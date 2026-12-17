@@ -1474,10 +1474,24 @@ namespace RustToDust.Tests
                 GraceRemainingSec: 35f,
                 DropWave: default);
 
+        private static float ComputeSegmentMinR(float cx, float cz, float x0, float z0, float x1, float z1)
+        {
+            float dx = x1 - x0;
+            float dz = z1 - z0;
+            float lenSq = dx * dx + dz * dz;
+            float t = lenSq > 1e-6f
+                ? Math.Clamp(((cx - x0) * dx + (cz - z0) * dz) / lenSq, 0f, 1f)
+                : 0f;
+            float px = x0 + dx * t - cx;
+            float pz = z0 + dz * t - cz;
+            return MathF.Sqrt(px * px + pz * pz);
+        }
+
         [Fact]
         public void Tourist_DesertLateGrandstand_ClampsRepulsionOutsideSafeRing_AndRoutesTangentiallyWithoutChords()
         {
-            // Part A: Tangential anti-chord routing & outer grandstand floor (SafeRadius=85m -> >=195m)
+            // Part A: Tangential anti-chord routing & outer grandstand floor (SafeRadius=85m -> >=195m),
+            // including selfR > minR + 65m cases (selfR = minR + 100m and selfR = 655m)
             var world = new SyntheticWorldQuery
             {
                 HeightFunc = (_, _) => 0f,
@@ -1486,11 +1500,36 @@ namespace RustToDust.Tests
                 LosFunc = (_, _, _, _, _, _) => true
             };
 
-            float curX = 195f;
+            // Verify chord prevention when selfR = minR + 100f (Desert 295m, Sion Patron 244m) and selfR = 655f (Desert start 560m)
+            var over65Cases = new (ArenaMapKind Map, float SafeR, float Margin, float SelfR)[]
+            {
+                (ArenaMapKind.Desert, 85f, 110f, 295f),
+                (ArenaMapKind.Sion, 120f, 24f, 244f),
+                (ArenaMapKind.Desert, 560f, 24f, 655f)
+            };
+            foreach (var c in over65Cases)
+            {
+                float minR = c.SafeR + c.Margin;
+                var self = CreateSpectatorSelf(1001, new Vector3(c.SelfR, 2f, 0f), MathF.PI, Catalog.Paladin);
+                var obs = new BotObservation
+                {
+                    Self = self,
+                    Match = CreateMatchContext(c.Map, c.SafeR),
+                    World = world,
+                    Spectator = new BotSpectatorContext(
+                        SpectatorTier.Tourist, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, -minR, 0f, 30f, true)
+                };
+                var (wx, wz) = BotTacticalQueries.ComputeTangentialPerimeterWaypoint(in obs, -minR, 0f, minOuterMarginM: c.Margin);
+                float segMinR = ComputeSegmentMinR(0f, 0f, c.SelfR, 0f, wx, wz);
+                Assert.True(segMinR >= minR - 0.01f,
+                    $"Chord cut inside minR={minR:F1}m from selfR={c.SelfR:F1}m (segmentMinR={segMinR:F1}m, wp=({wx:F1},{wz:F1}))");
+            }
+
+            float curX = 295f;
             float curZ = 0f;
             const float goalX = -195f;
             const float goalZ = 0f;
-            for (int step = 0; step < 25; step++)
+            for (int step = 0; step < 30; step++)
             {
                 var self = CreateSpectatorSelf(1001, new Vector3(curX, 2f, curZ), MathF.PI, Catalog.Paladin);
                 var obs = new BotObservation
@@ -1506,11 +1545,8 @@ namespace RustToDust.Tests
                 float wpR = MathF.Sqrt(wx * wx + wz * wz);
                 Assert.True(wpR >= 195f - 0.1f, $"Tangential waypoint cut inside 195m grandstand (r={wpR:F1}m)");
 
-                // Verify segment from cur -> wp never crosses inside SafeRadius=85m
-                float midX = (curX + wx) * 0.5f;
-                float midZ = (curZ + wz) * 0.5f;
-                float midR = MathF.Sqrt(midX * midX + midZ * midZ);
-                Assert.True(midR >= 85f + 24f, $"Chord midpoint entered safe ring margin (midR={midR:F1}m)");
+                float segMinR = ComputeSegmentMinR(0f, 0f, curX, curZ, wx, wz);
+                Assert.True(segMinR >= 195f - 0.01f, $"Segment chord cut inside 195m grandstand (segMinR={segMinR:F1}m)");
 
                 float dx = wx - curX;
                 float dz = wz - curZ;
@@ -1524,54 +1560,196 @@ namespace RustToDust.Tests
                 curZ += (dz / len) * move;
             }
 
+            // Part A2: Neighbor repulsion clamping (kills M3_UnclampedNeighborRepulsion).
+            // An outer ally at (209, 0) pushes self at (205, 0) inward toward x=191m, where a contender
+            // fires along x=174m (cone covers x <= 195m). Clamping repulsion >=205m stays clear so Tourist
+            // keeps moving (Throttle > 0) instead of dipping into the inner firing corridor and stalling.
+            var innerCorridorWorld = new SyntheticWorldQuery
+            {
+                HeightFunc = (_, _) => 0f,
+                NormalFunc = (_, _) => (0f, 1f, 0f),
+                BlockedFunc = (x, z, _) => x * x + z * z < 194f * 194f,
+                LosFunc = (_, _, _, _, _, _) => true
+            };
+            var repulseBrain = new SpectatorBrain(SpectatorTier.Tourist, seed: 11);
+            repulseBrain.Reset(11, 1001, 250, ArenaMapKind.Desert);
+            var repulseObs = new BotObservation
+            {
+                Self = CreateSpectatorSelf(1001, new Vector3(205f, 2f, 0f), 0f, Catalog.Paladin),
+                Allies = new[]
+                {
+                    new BotVisibleAlly(1002, 250, new Vector3(209f, 2f, 0f), Vector3.Zero, 0f, 1f, 1f)
+                },
+                VisibleContenders = new[]
+                {
+                    new BotVisibleContender(0, 0, new Vector3(174f, 1.5f, -50f), new Vector3(174f, 2.5f, -50f), Vector3.Zero, 0f, Catalog.Jackal, 1f, 1f, 0.1f, AimPoint: new Vector3(174f, 2.5f, 50f), IsFiring: true)
+                },
+                Match = CreateMatchContext(ArenaMapKind.Desert, 85f),
+                World = innerCorridorWorld,
+                Spectator = new BotSpectatorContext(
+                    SpectatorTier.Tourist, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, 205f, 4f, 30f, true)
+            };
+            var repulseDec = repulseBrain.Decide(in repulseObs);
+            Assert.True(repulseDec.Throttle > 0f,
+                $"Expected neighbor repulsion to stay clamped outside inner firing corridor (Throttle={repulseDec.Throttle:F2})");
+            Assert.False(repulseDec.Fire);
+
             // Part B: Live Desert late-game ArenaSession (SafeRadius=85m) holds Tourists on outer grandstand >=195m
-            using var session = new ArenaSession(
+            using (var desertSession = new ArenaSession(
                 seed: 42,
                 mapKind: ArenaMapKind.Desert,
                 slot0Human: false,
                 skipInitialDrop: true,
                 botBrainFactory: _ => new PassiveBotBrain(),
                 recordStepEvents: false,
-                enableBackgroundCollisionWarm: false);
-
-            session.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration;
-            session.State.Spectators.UpdateSafeRadius(session.State.Time);
-            var ring = session.State.Spectators;
-            Assert.True(ring.SafeRadius <= 86f);
-
-            // Place contenders safely inside the 85m endgame safe circle so Tourists stay Neutral
-            for (int i = 0; i < session.State.Contenders.Count; i++)
+                enableBackgroundCollisionWarm: false))
             {
-                float ang = i * (MathF.Tau / session.State.Contenders.Count);
-                session.SetContenderPose(
-                    session.State.Contenders[i].Id,
-                    ring.SafeCenterX + MathF.Cos(ang) * 28f,
-                    ring.SafeCenterZ + MathF.Sin(ang) * 28f);
-            }
+                desertSession.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration;
+                desertSession.State.Spectators.UpdateSafeRadius(desertSession.State.Time);
+                var ring = desertSession.State.Spectators;
+                Assert.True(ring.SafeRadius <= 86f);
 
-            var tourists = ring.Spectators.Where(s => s.Tier == SpectatorTier.Tourist).ToList();
-            foreach (var t in tourists)
-            {
-                var (sx, sz) = ring.GetPerimeterSlot(t);
-                float syaw = MathF.Atan2(ring.SafeCenterX - sx, ring.SafeCenterZ - sz);
-                session.SetSpectatorPose(t.Id, sx, sz, syaw);
-            }
-
-            for (int tick = 0; tick < 120; tick++)
-            {
-                session.Step();
-                for (int i = 0; i < tourists.Count; i++)
+                for (int i = 0; i < desertSession.State.Contenders.Count; i++)
                 {
-                    var t = tourists[i];
-                    if (!t.Alive || t.Stance != SpectatorStance.Neutral)
+                    float ang = i * (MathF.Tau / desertSession.State.Contenders.Count);
+                    desertSession.SetContenderPose(
+                        desertSession.State.Contenders[i].Id,
+                        ring.SafeCenterX + MathF.Cos(ang) * 28f,
+                        ring.SafeCenterZ + MathF.Sin(ang) * 28f);
+                }
+
+                var tourists = ring.Spectators.Where(s => s.Tier == SpectatorTier.Tourist).ToList();
+                foreach (var t in tourists)
+                {
+                    var (sx, sz) = ring.GetPerimeterSlot(t);
+                    float syaw = MathF.Atan2(ring.SafeCenterX - sx, ring.SafeCenterZ - sz);
+                    desertSession.SetSpectatorPose(t.Id, sx, sz, syaw);
+                }
+
+                for (int tick = 0; tick < 150; tick++)
+                {
+                    desertSession.Step();
+                    for (int i = 0; i < tourists.Count; i++)
                     {
-                        continue;
+                        var t = tourists[i];
+                        if (!t.Alive || t.Stance != SpectatorStance.Neutral)
+                        {
+                            continue;
+                        }
+                        float dist = MathF.Sqrt((t.X - ring.SafeCenterX) * (t.X - ring.SafeCenterX) + (t.Z - ring.SafeCenterZ) * (t.Z - ring.SafeCenterZ));
+                        Assert.True(dist >= ring.SafeRadius + 24f && dist >= SpectatorRing.DesertLateGrandstandFloorM,
+                            $"Desert endgame Neutral Tourist {t.Id} drifted inward to {dist:F1}m (SafeRadius={ring.SafeRadius:F1}m) at tick {tick}");
+                        Assert.False(t.FireCmd);
+                        Assert.False(t.BrakeCmd);
                     }
-                    float dist = MathF.Sqrt((t.X - ring.SafeCenterX) * (t.X - ring.SafeCenterX) + (t.Z - ring.SafeCenterZ) * (t.Z - ring.SafeCenterZ));
-                    Assert.True(dist >= ring.SafeRadius + 24f && dist >= SpectatorRing.DesertLateGrandstandFloorM - 4f,
-                        $"Desert endgame Neutral Tourist {t.Id} drifted inward to {dist:F1}m (SafeRadius={ring.SafeRadius:F1}m) at tick {tick}");
-                    Assert.False(t.FireCmd);
-                    Assert.False(t.BrakeCmd);
+                }
+            }
+
+            // Part C: Live Sion late-game ArenaSession (SafeRadius=120m) holds Tourists on outer grandstand >=230m
+            using (var sionSession = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: false,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false))
+            {
+                sionSession.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration;
+                sionSession.State.Spectators.UpdateSafeRadius(sionSession.State.Time);
+                var ring = sionSession.State.Spectators;
+                Assert.True(ring.SafeRadius <= 121f);
+
+                for (int i = 0; i < sionSession.State.Contenders.Count; i++)
+                {
+                    float ang = i * (MathF.Tau / sionSession.State.Contenders.Count);
+                    sionSession.SetContenderPose(
+                        sionSession.State.Contenders[i].Id,
+                        ring.SafeCenterX + MathF.Cos(ang) * 32f,
+                        ring.SafeCenterZ + MathF.Sin(ang) * 32f);
+                }
+
+                var tourists = ring.Spectators.Where(s => s.Tier == SpectatorTier.Tourist).ToList();
+                foreach (var t in tourists)
+                {
+                    var (sx, sz) = ring.GetPerimeterSlot(t);
+                    float syaw = MathF.Atan2(ring.SafeCenterX - sx, ring.SafeCenterZ - sz);
+                    sionSession.SetSpectatorPose(t.Id, sx, sz, syaw);
+                }
+
+                for (int tick = 0; tick < 150; tick++)
+                {
+                    sionSession.Step();
+                    for (int i = 0; i < tourists.Count; i++)
+                    {
+                        var t = tourists[i];
+                        if (!t.Alive || t.Stance != SpectatorStance.Neutral)
+                        {
+                            continue;
+                        }
+                        float dist = MathF.Sqrt((t.X - ring.SafeCenterX) * (t.X - ring.SafeCenterX) + (t.Z - ring.SafeCenterZ) * (t.Z - ring.SafeCenterZ));
+                        Assert.True(dist >= ring.SafeRadius + 24f && dist >= SpectatorRing.SionLateGrandstandFloorM,
+                            $"Sion endgame Neutral Tourist {t.Id} drifted inward to {dist:F1}m (SafeRadius={ring.SafeRadius:F1}m) at tick {tick}");
+                        Assert.False(t.FireCmd);
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void Live8BotEndgame_DesertAndSion_NeutralTouristsHoldGrandstandFloorsAndStayNeutral()
+        {
+            foreach (var (map, floorM) in new[]
+            {
+                (ArenaMapKind.Desert, SpectatorRing.DesertLateGrandstandFloorM),
+                (ArenaMapKind.Sion, SpectatorRing.SionLateGrandstandFloorM)
+            })
+            {
+                using var session = new ArenaSession(
+                    seed: 77,
+                    mapKind: map,
+                    slot0Human: false,
+                    skipInitialDrop: true,
+                    botBrainFactory: slot => LiveBotRoster.CreateBrainForSlot(77, slot, 1, BotDifficultyTier.Mixed),
+                    recordStepEvents: false,
+                    enableBackgroundCollisionWarm: false);
+
+                session.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration - 45f;
+                session.State.Spectators.UpdateSafeRadius(session.State.Time);
+                var ring = session.State.Spectators;
+
+                for (int i = 0; i < session.State.Contenders.Count; i++)
+                {
+                    float ang = i * (MathF.Tau / session.State.Contenders.Count);
+                    session.SetContenderPose(
+                        session.State.Contenders[i].Id,
+                        ring.SafeCenterX + MathF.Cos(ang) * 45f,
+                        ring.SafeCenterZ + MathF.Sin(ang) * 45f);
+                }
+
+                foreach (var s in ring.Spectators)
+                {
+                    var (sx, sz) = ring.GetPerimeterSlot(s);
+                    float syaw = MathF.Atan2(ring.SafeCenterX - sx, ring.SafeCenterZ - sz);
+                    session.SetSpectatorPose(s.Id, sx, sz, syaw);
+                }
+
+                var tourists = ring.Spectators.Where(s => s.Tier == SpectatorTier.Tourist).ToList();
+                for (int tick = 0; tick < 240; tick++)
+                {
+                    session.Step();
+                    for (int i = 0; i < tourists.Count; i++)
+                    {
+                        var t = tourists[i];
+                        if (!t.Alive || t.Stance != SpectatorStance.Neutral)
+                        {
+                            continue;
+                        }
+                        float dist = MathF.Sqrt((t.X - ring.SafeCenterX) * (t.X - ring.SafeCenterX) + (t.Z - ring.SafeCenterZ) * (t.Z - ring.SafeCenterZ));
+                        Assert.True(dist >= ring.SafeRadius + 24f && dist >= floorM,
+                            $"{map} live 8-bot endgame Neutral Tourist {t.Id} dipped to {dist:F1}m (< floor {floorM:F1}m, SafeR={ring.SafeRadius:F1}m) at tick {tick}");
+                        Assert.False(t.FireCmd);
+                    }
                 }
             }
         }
@@ -1675,8 +1853,9 @@ namespace RustToDust.Tests
             Vector3 shotDir = Vector3.UnitZ;
             Vector3 shooterPos = new(shooter.X, shooter.Y + 2f, shooter.Z);
 
-            // 2 stray MG hits + 1 stray splash graze while locked onto rival -> MUST remain Neutral
-            for (int i = 0; i < 2; i++)
+            // 3 stray MG hits (36 dmg < 75) + 1 stray splash graze while locked onto rival -> MUST remain Neutral
+            // (kills M4_IntentionalAimAlwaysTrueOnDirect, which would provoke at 3 direct hits)
+            for (int i = 0; i < 3; i++)
             {
                 sink.ApplyDirectHit(
                     touristStableId,
@@ -1736,6 +1915,114 @@ namespace RustToDust.Tests
             Assert.Equal(SpectatorStance.Provoked, tourist.Stance);
             Assert.Equal(shooter.Id, tourist.TargetContenderId);
             Assert.True(tourist.BroadcastWakeupEmitted);
+        }
+
+        [Fact]
+        public void LiveArenaSession_BotShooterAiTargetContenderId_StrayMgDoesNotProvokeAtThreeHits()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false);
+
+            var shooter = session.State.Contenders[0];
+            var rival = session.State.Contenders[1];
+            var tourists = session.State.Spectators.Spectators.Where(s => s.Tier == SpectatorTier.Tourist).Take(2).ToArray();
+            var tourist1 = tourists[0];
+            var tourist2 = tourists[1];
+
+            session.SetContenderPose(shooter.Id, 0f, 0f, 0f);
+            session.SetContenderPose(rival.Id, 0f, 65f, MathF.PI);
+            session.SetSpectatorPose(tourist1.Id, 2.5f, 80f, MathF.PI);
+            session.SetSpectatorPose(tourist2.Id, 45f, 0f, -MathF.PI * 0.5f);
+
+            foreach (var other in session.State.Spectators.Spectators)
+            {
+                if (other.Id != tourist1.Id && other.Id != tourist2.Id)
+                {
+                    session.SetSpectatorPose(other.Id, -720f + (other.Id % 8) * 14f, -720f + ((other.Id - 1000) / 8) * 14f);
+                }
+            }
+
+            // AI bot contender has TargetLock=0 and AiTargetContenderId=rival.Id aimed along +Z at rival
+            shooter.TargetLock.LockedStableId = 0UL;
+            shooter.AiTargetContenderId = rival.Id;
+            shooter.AimX = rival.X;
+            shooter.AimY = rival.Y + 2f;
+            shooter.AimZ = rival.Z;
+
+            var sink = (IOrdnanceTargetSink)session;
+            ulong tourist1StableId = ArenaSession.SpectatorStableIdBase + (ulong)tourist1.Id;
+            Vector3 shooterPos = new(shooter.X, shooter.Y + 2f, shooter.Z);
+
+            // 3 stray MG hits (36 dmg) along shared line -> MUST stay Neutral (kills M4 & bot blindspot)
+            for (int i = 0; i < 3; i++)
+            {
+                sink.ApplyDirectHit(
+                    tourist1StableId,
+                    (tourist1.X, tourist1.Y + 2f, tourist1.Z),
+                    Vector3.UnitZ,
+                    shooterPos,
+                    WeaponVisualClass.KineticLight,
+                    Catalog.Mg762.Id,
+                    isAirburst: false,
+                    damage: Catalog.Mg762.WeaponDamage,
+                    heatTransfer: 1f,
+                    shooterContender: shooter,
+                    shooterLabel: shooter.Name,
+                    isSpectatorShooter: false,
+                    shooterEntityId: shooter.Id);
+            }
+
+            Assert.Equal(SpectatorStance.Neutral, tourist1.Stance);
+
+            // 4th stray MG hit reaches ProvocationStrayHitsThreshold (4) -> provokes
+            sink.ApplyDirectHit(
+                tourist1StableId,
+                (tourist1.X, tourist1.Y + 2f, tourist1.Z),
+                Vector3.UnitZ,
+                shooterPos,
+                WeaponVisualClass.KineticLight,
+                Catalog.Mg762.Id,
+                isAirburst: false,
+                damage: Catalog.Mg762.WeaponDamage,
+                heatTransfer: 1f,
+                shooterContender: shooter,
+                shooterLabel: shooter.Name,
+                isSpectatorShooter: false,
+                shooterEntityId: shooter.Id);
+
+            Assert.Equal(SpectatorStance.Provoked, tourist1.Stance);
+
+            // Turning away from rival to aim directly at tourist2 (rival is NOT along firing ray):
+            // 3 direct MG hits (36 dmg) provoke at the deliberate 3-hit threshold.
+            shooter.AimX = tourist2.X;
+            shooter.AimY = tourist2.Y + 2f;
+            shooter.AimZ = tourist2.Z;
+            ulong tourist2StableId = ArenaSession.SpectatorStableIdBase + (ulong)tourist2.Id;
+            for (int i = 0; i < 3; i++)
+            {
+                sink.ApplyDirectHit(
+                    tourist2StableId,
+                    (tourist2.X, tourist2.Y + 2f, tourist2.Z),
+                    Vector3.UnitX,
+                    shooterPos,
+                    WeaponVisualClass.KineticLight,
+                    Catalog.Mg762.Id,
+                    isAirburst: false,
+                    damage: Catalog.Mg762.WeaponDamage,
+                    heatTransfer: 1f,
+                    shooterContender: shooter,
+                    shooterLabel: shooter.Name,
+                    isSpectatorShooter: false,
+                    shooterEntityId: shooter.Id);
+            }
+
+            Assert.Equal(SpectatorStance.Provoked, tourist2.Stance);
         }
     }
 }

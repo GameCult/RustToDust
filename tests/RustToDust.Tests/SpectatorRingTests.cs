@@ -287,5 +287,56 @@ namespace RustToDust.Tests
                 Assert.True(r >= SpectatorRing.SionLateGrandstandFloorM - 0.1f, $"Sion endgame Tourist slot radius {r:F1}m < 230m");
             }
         }
+
+        [Fact]
+        public void Provocation_DirectHitCountDecaysAlongsideDamageAfterHold()
+        {
+            var ring = new SpectatorRing(seed: 909);
+            var specA = ring.Spectators[0];
+            var specB = ring.Spectators[1];
+            var specC = ring.Spectators[2];
+            var contenders = new[]
+            {
+                new RingContact(0, ring.SafeCenterX, ring.SafeCenterZ, true)
+            };
+
+            // 1. 3 stray 12 dmg MG hits (36 dmg) followed by 3.45s (1.5s hold + 1.95s decay -> ~0.9 dmg left)
+            //    + 1 isolated stray 12 dmg hit (12.9 dmg total) must NOT provoke.
+            for (int i = 0; i < 3; i++)
+            {
+                Assert.False(ring.OnSpectatorDamaged(specA, 0, damage: 12f, isSplash: false, isIntentionalAim: false));
+            }
+            Assert.Equal(SpectatorStance.Neutral, specA.Stance);
+
+            for (int t = 0; t < 207; t++)
+            {
+                ring.UpdateClearance(contenders, 1f / 60f, static (_, _) => true);
+            }
+
+            Assert.False(ring.OnSpectatorDamaged(specA, 0, damage: 12f, isSplash: false, isIntentionalAim: false));
+            Assert.Equal(SpectatorStance.Neutral, specA.Stance);
+
+            // 2. Low-damage stray hits (3x5 = 15 dmg) + 2.30s (1.5s hold + 0.8s decay -> ~0.6 dmg left)
+            //    + 1 stray 5 dmg hit must also remain Neutral.
+            for (int i = 0; i < 3; i++)
+            {
+                Assert.False(ring.OnSpectatorDamaged(specB, 0, damage: 5f, isSplash: false, isIntentionalAim: false));
+            }
+            for (int t = 0; t < 138; t++)
+            {
+                ring.UpdateClearance(contenders, 1f / 60f, static (_, _) => true);
+            }
+            Assert.False(ring.OnSpectatorDamaged(specB, 0, damage: 5f, isSplash: false, isIntentionalAim: false));
+            Assert.Equal(SpectatorStance.Neutral, specB.Stance);
+
+            // 3. 4 stray 12 dmg hits within the 1.5s hold window (no decay yet) still provoke on the 4th hit.
+            for (int i = 0; i < 3; i++)
+            {
+                Assert.False(ring.OnSpectatorDamaged(specC, 0, damage: 12f, isSplash: false, isIntentionalAim: false));
+            }
+            ring.UpdateClearance(contenders, 1f / 60f, static (_, _) => true);
+            Assert.True(ring.OnSpectatorDamaged(specC, 0, damage: 12f, isSplash: false, isIntentionalAim: false));
+            Assert.Equal(SpectatorStance.Provoked, specC.Stance);
+        }
     }
 }

@@ -198,6 +198,7 @@ namespace RustToDust.Core
         {
             public float AccumulatedDamage;
             public float HoldTimer;
+            public float DirectHitCharge;
             public int DirectHitCount;
         }
 
@@ -1087,7 +1088,8 @@ namespace RustToDust.Core
                     entry.AccumulatedDamage += scaledDmg;
                     if (!isSplash)
                     {
-                        entry.DirectHitCount++;
+                        entry.DirectHitCharge += 1f;
+                        entry.DirectHitCount = (int)MathF.Ceiling(entry.DirectHitCharge - 1e-3f);
                     }
                     entry.HoldTimer = ProvocationGraceHoldSec;
 
@@ -1236,12 +1238,25 @@ namespace RustToDust.Core
                 {
                     entry.HoldTimer = MathF.Max(0f, entry.HoldTimer - dt);
                 }
-                else if (entry.AccumulatedDamage > 0f || entry.DirectHitCount > 0)
+                else if (entry.AccumulatedDamage > 0f || entry.DirectHitCount > 0 || entry.DirectHitCharge > 0f)
                 {
-                    entry.AccumulatedDamage = MathF.Max(0f, entry.AccumulatedDamage - ProvocationDecayPerSec * dt);
-                    if (entry.AccumulatedDamage <= 0f)
+                    float prevDmg = entry.AccumulatedDamage;
+                    float newDmg = MathF.Max(0f, prevDmg - ProvocationDecayPerSec * dt);
+                    entry.AccumulatedDamage = newDmg;
+                    if (newDmg <= 0f)
                     {
+                        entry.DirectHitCharge = 0f;
                         entry.DirectHitCount = 0;
+                    }
+                    else if (entry.DirectHitCharge > 0f)
+                    {
+                        float scaledCharge = prevDmg > 1e-4f
+                            ? entry.DirectHitCharge * (newDmg / prevDmg)
+                            : 0f;
+                        entry.DirectHitCharge = MathF.Max(0f, MathF.Min(scaledCharge, entry.DirectHitCharge - dt));
+                        entry.DirectHitCount = entry.DirectHitCharge > 1e-3f
+                            ? (int)MathF.Ceiling(entry.DirectHitCharge - 1e-3f)
+                            : 0;
                     }
                 }
             }
