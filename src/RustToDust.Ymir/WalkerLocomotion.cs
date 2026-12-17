@@ -2945,7 +2945,9 @@ namespace RustToDust.Ymir
                                            (MathF.Abs(yawRate) > 0.48f || MathF.Abs(targetYawVel) > 0.48f);
                     bool arachCanterPre = ws.Geom.IsArachnidUp && !ws.IsScrambling && ws.QuadGaitAlpha >= 0.70f && curHSpeed > 14.0f;
                     float steepRampPreNy = ws.Geom.IsArachnidUp ? 0.948f : 0.958f;
-                    if (n >= 4 && ((ws.Geom.IsArachnidUp ? groundN.Y < 0.90f : groundN.Y < 0.945f) || (groundN.Y < steepRampPreNy && steepRampAhead) || isSpinPivotOrScramble || arachTurningPre || arachCanterPre))
+                    bool quadSteepOrTurn3D = n >= 4 && ((ws.Geom.IsArachnidUp ? groundN.Y < 0.90f : groundN.Y < 0.945f) || (groundN.Y < steepRampPreNy && steepRampAhead) || isSpinPivotOrScramble || arachTurningPre || arachCanterPre);
+                    bool bipedSteep3D = n == 2 && groundN.Y < 0.90f;
+                    if (quadSteepOrTurn3D || bipedSteep3D)
                     {
                         float maxRSafe = legRem.MaxLegReach * ws.GeomScale *
                                          ((arachTurningPre || arachCanterPre) && groundN.Y >= 0.945f && !isSpinPivotOrScramble
@@ -3170,7 +3172,8 @@ namespace RustToDust.Ymir
                                            (!ws.IsScrambling && distNow < leg.MinLegReach * 1.42f * ws.GeomScale));
                 float hardReachFrac = isQuad ? (ws.QuadGaitAlpha < 0.30f ? 0.930f : 0.945f) : (isFlatStraightPre ? 0.965f : 0.945f);
                 bool minStanceElapsed = n == 2 || ws.Phase[i] >= (ws.CurrentDuty < 0.44f ? 0.26f : 0.30f) || (stretching && rPred >= reachTrig) || arachnidTucked || latCrossed || latCrossingSoon || sagCrossing;
-                bool reachUrgent = minStanceElapsed && ((stretching && (rPred >= reachTrig || footDrift >= driftTrig)) || distNow >= maxLegR * hardReachFrac || arachnidTucked || latCrossed || latCrossingSoon || sagCrossing);
+                bool bipedSteep3DUrg = n == 2 && groundN.Y < 0.90f && remStanceSec[i] <= 0.045f;
+                bool reachUrgent = minStanceElapsed && ((stretching && (rPred >= reachTrig || footDrift >= driftTrig)) || distNow >= maxLegR * hardReachFrac || bipedSteep3DUrg || arachnidTucked || latCrossed || latCrossingSoon || sagCrossing);
                 bool quadPhasesSynchronized = isQuad;
                 if (isQuad)
                 {
@@ -5347,9 +5350,9 @@ namespace RustToDust.Ymir
                                 {
                                     sole = onTerr;
                                 }
-                                else if (sole.Y < soleTerrY - 0.05f)
+                                else if (sole.Y < soleTerrY - 0.05f || (!ws.Geom.IsArachnidUp && sole.Y > soleTerrY + 0.055f))
                                 {
-                                    for (int s = 1; s <= 32; s++)
+                                    for (int s = 1; s <= 48; s++)
                                     {
                                         float f = s * 0.02f;
                                         float tx = sole.X + (hipWorld.X - sole.X) * f;
