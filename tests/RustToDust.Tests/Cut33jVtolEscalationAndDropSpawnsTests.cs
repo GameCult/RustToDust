@@ -5,6 +5,7 @@ using System.Net;
 using System.Numerics;
 using System.Threading;
 using RustToDust.ArenaBots.Brains;
+using RustToDust.ArenaBots.Common;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
 using RustToDust.Core.Navigation;
@@ -280,7 +281,7 @@ namespace RustToDust.Tests
                         {
                             baseGround = MathF.Max(baseGround, roofY);
                         }
-                        Assert.True(spec.TargetHoverAltY >= baseGround + MatchRules.VtolMinClearanceAgl - 0.1f);
+                        Assert.True(spec.TargetHoverAltY >= baseGround + BotNavigationController.VtolMinSafeAgl - 0.1f);
                         Assert.True(spec.Y > baseGround + Catalog.Condor.HalfHeight);
 
                         if (!parityVerified)
@@ -325,7 +326,7 @@ namespace RustToDust.Tests
                     float terrainY = session.State.Terrain.SampleHeight(sp.X, sp.Z);
                     if (session.State.SionCity is not null &&
                         session.State.SionCity.TryGetActiveRoofAt(sp.X, sp.Z, 2f, out _, out float roofY) &&
-                        sp.Y - sp.Grid.Spec.HalfHeight >= roofY + MatchRules.VtolMinClearanceAgl - 0.5f)
+                        sp.Y - sp.Grid.Spec.HalfHeight >= roofY + BotNavigationController.VtolMinSafeAgl - 0.5f)
                     {
                         condorAirborneAboveRoofOrGround = true;
                     }
@@ -424,7 +425,7 @@ namespace RustToDust.Tests
             float groundY = host.Session.State.Terrain.SampleHeight(serverCondor.X, serverCondor.Z);
             Assert.True(clientCondor.Y > groundY + Catalog.Condor.HalfHeight + 2f,
                 $"Expected airborne Y on client, got {clientCondor.Y:F2} (ground={groundY:F2})");
-            Assert.True(float.IsFinite(clientCondor.TargetHoverAltY) && clientCondor.TargetHoverAltY >= groundY + MatchRules.VtolMinClearanceAgl - 0.5f,
+            Assert.True(float.IsFinite(clientCondor.TargetHoverAltY) && clientCondor.TargetHoverAltY >= groundY + BotNavigationController.VtolMinSafeAgl - 0.5f,
                 $"Expected valid TargetHoverAltY on client, got {clientCondor.TargetHoverAltY:F2}");
 
             // Late-joiner receives InitialMatchStateDto with Condor chassis/weapons/airborne pose intact.
@@ -436,7 +437,7 @@ namespace RustToDust.Tests
             Assert.Equal(serverCondor.Grid.Mounted.Count, lateCondor.Grid.Mounted.Count);
             if (lateCondor.Y > 0f)
             {
-                Assert.True(float.IsFinite(lateCondor.TargetHoverAltY) && lateCondor.TargetHoverAltY >= groundY + MatchRules.VtolMinClearanceAgl - 1.5f);
+                Assert.True(float.IsFinite(lateCondor.TargetHoverAltY) && lateCondor.TargetHoverAltY >= groundY + BotNavigationController.VtolMinSafeAgl - 1.5f);
             }
         }
 
@@ -513,11 +514,13 @@ namespace RustToDust.Tests
 
                 float startX = b40.CenterX;
                 float startZ = b40.CenterZ - b40.HalfZ - 24f;
-                session.SetContenderPose(0, startX, startZ, yaw: 0f, vtolHoverAgl: 18f);
+                float startTerrainY = session.State.Terrain.SampleHeight(startX, startZ);
+                float wallApproachAgl = MathF.Max(4f, 18f - startTerrainY);
+                session.SetContenderPose(0, startX, startZ, yaw: 0f, vtolHoverAgl: wallApproachAgl);
+                float startY = c0.Y;
 
                 float maxVelY = float.NegativeInfinity;
                 float maxY = float.NegativeInfinity;
-                float maxCeiling = b40.RoofY + Catalog.Condor.HoverMaxAltitudeM + 10f;
 
                 for (int t = 0; t < 360; t++)
                 {
@@ -535,11 +538,13 @@ namespace RustToDust.Tests
                     if (c0.VelY > maxVelY) maxVelY = c0.VelY;
                     if (c0.Y > maxY) maxY = c0.Y;
                     Assert.True(c0.VelY <= 18f, $"Contender Condor VelY spiked at t={t}: VelY={c0.VelY:F2} m/s (Y={c0.Y:F2}m)");
-                    Assert.True(c0.Y <= maxCeiling, $"Contender Condor catapulted at t={t}: Y={c0.Y:F2}m > {maxCeiling:F2}m");
+                    Assert.True(c0.Y <= startY + 2.0f && c0.Y < b40.RoofY,
+                        $"Contender Condor exhibited roof-cushion lift at t={t}: Y={c0.Y:F2}m (startY={startY:F2}m, roofY={b40.RoofY:F2}m)");
                 }
 
-                _output.WriteLine($"Contender Condor vs sion_0040 (roof={b40.RoofY:F1}m): finalZ={c0.Z:F1}m (start={startZ:F1}m), maxVelY={maxVelY:F2} m/s, maxY={maxY:F2}m");
-                Assert.True(c0.Z > startZ + 15f, $"Expected contender Condor to fly laterally across sion_0040, stayed at Z={c0.Z:F1} (start={startZ:F1})");
+                _output.WriteLine($"Contender Condor vs sion_0040 (roof={b40.RoofY:F1}m): finalZ={c0.Z:F1}m (start={startZ:F1}m, southWall={b40.CenterZ - b40.HalfZ:F1}m), maxVelY={maxVelY:F2} m/s, maxY={maxY:F2}m");
+                Assert.True(c0.Z > startZ + 10f && c0.Z <= b40.CenterZ - b40.HalfZ + 2.0f,
+                    $"Expected contender Condor to stop cleanly at sion_0040 wall with zero roof-cushion lift, got Z={c0.Z:F1} (southWall={b40.CenterZ - b40.HalfZ:F1})");
             }
 
             // Part B: Escalated Spectator Condor flying laterally at 20m AGL toward sion_1181 (roof ~46.3m)

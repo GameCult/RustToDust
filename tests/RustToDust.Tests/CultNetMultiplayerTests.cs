@@ -1289,8 +1289,8 @@ namespace RustToDust.Tests
                 () => string.Equals(client.LocalContender.Grid.Spec.Id, Catalog.Hornet.Id, StringComparison.Ordinal) &&
                       client.LocalContender.IsGroundedActive &&
                       client.UnackedInputCount == 0 &&
-                      MathF.Abs(client.LocalContender.X - startX) < 0.5f &&
-                      MathF.Abs(client.LocalContender.Z - startZ) < 0.5f &&
+                      MathF.Abs(client.LocalContender.X - hostContender.X) < 0.5f &&
+                      MathF.Abs(client.LocalContender.Z - hostContender.Z) < 0.5f &&
                       MathF.Abs(client.LocalContender.TargetHoverAltY - hostContender.TargetHoverAltY) < 0.25f,
                 ref nowMs,
                 4000),
@@ -1299,11 +1299,19 @@ namespace RustToDust.Tests
             float maxTargetAltDelta = 0f;
             float maxPosYDelta = 0f;
             float maxPredErr = 0f;
-            for (int t = 0; t < 120; t++)
+            float minAgl = float.PositiveInfinity;
+            float maxAgl = float.NegativeInfinity;
+            for (int t = 0; t < 360; t++)
             {
-                float vert = t < 30 ? 1f : 0f;
-                client.SubmitLocalInput(new PlayerInput(1f, 0f, startX, startZ + 120f, false, false, false, VerticalThrottle: vert), isPhysicsTick: true);
+                float vert = t < 90 ? -1f : (t < 110 ? 0f : (t < 330 ? 1f : 0f));
+                float thr = t < 110 ? 0.2f : 0.6f;
+                client.SubmitLocalInput(new PlayerInput(thr, 0f, startX, startZ + 120f, false, false, false, VerticalThrottle: vert), isPhysicsTick: true);
                 StepLockstepTick(host, client, ref nowMs, hasInput: true);
+
+                float gh = host.Session.State.Terrain.SampleHeight(hostContender.X, hostContender.Z);
+                float agl = (hostContender.Y - Catalog.Hornet.HalfHeight) - gh;
+                if (agl < minAgl) minAgl = agl;
+                if (agl > maxAgl) maxAgl = agl;
 
                 float dAlt = MathF.Abs(client.LocalContender.TargetHoverAltY - hostContender.TargetHoverAltY);
                 maxTargetAltDelta = MathF.Max(maxTargetAltDelta, dAlt);
@@ -1311,7 +1319,9 @@ namespace RustToDust.Tests
                 maxPredErr = MathF.Max(maxPredErr, client.CurrentPredictionError.Length());
             }
 
-            _output.WriteLine($"Sion Hornet loopback: maxTargetAltDelta={maxTargetAltDelta:F4}m, maxPosYDelta={maxPosYDelta:F4}m, maxPredErr={maxPredErr:F4}m, hostTargetY={hostContender.TargetHoverAltY:F2}m");
+            _output.WriteLine($"Sion Hornet loopback: minAgl={minAgl:F2}m, maxAgl={maxAgl:F2}m, maxTargetAltDelta={maxTargetAltDelta:F4}m, maxPosYDelta={maxPosYDelta:F4}m, maxPredErr={maxPredErr:F4}m, hostTargetY={hostContender.TargetHoverAltY:F2}m");
+            Assert.True(minAgl <= 0.35f, $"Expected Hornet to descend to 0m deck (minAgl={minAgl:F2}m)");
+            Assert.True(maxAgl > 50f, $"Expected Hornet to climb past HoverMaxAltitudeM (>50m AGL, got maxAgl={maxAgl:F2}m)");
             Assert.True(maxTargetAltDelta <= 0.10f, $"TargetHoverAltY prediction delta exceeded 0.10m (got {maxTargetAltDelta:F4}m)");
             Assert.True(maxPosYDelta <= 0.25f, $"World Y prediction delta exceeded 0.25m (got {maxPosYDelta:F4}m)");
             Assert.True(maxPredErr < 4.0f, $"Hard-snap threshold breached (maxPredErr={maxPredErr:F3}m >= 4.0m)");

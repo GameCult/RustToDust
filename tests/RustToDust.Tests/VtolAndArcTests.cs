@@ -57,22 +57,20 @@ namespace RustToDust.Tests
                 float gh0 = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float initialAgl = player.Y - vtolSpec.HalfHeight - gh0;
 
-                // Climb with VerticalThrottle = +1 for 2.5s (150 ticks)
-                for (int t = 0; t < 150; t++)
+                // Climb with VerticalThrottle = +1 for 2.75s (165 ticks) -> climbs freely past HoverMaxAltitudeM without overheating
+                for (int t = 0; t < 165; t++)
                 {
-                    session.SetHumanInput(0, new PlayerInput(0.4f, 0.1f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: 1f));
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: 1f));
                     session.Step();
                 }
 
                 float ghClimbed = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float climbedAgl = player.Y - vtolSpec.HalfHeight - ghClimbed;
-                Assert.True(climbedAgl > initialAgl + 12f,
-                    $"{vtolSpec.Id}: expected climb > 12m, got initial={initialAgl:F2}m -> climbed={climbedAgl:F2}m");
-                Assert.True(climbedAgl <= vtolSpec.HoverMaxAltitudeM + 2.0f,
-                    $"{vtolSpec.Id}: exceeded HoverMaxAltitudeM {vtolSpec.HoverMaxAltitudeM}m (got {climbedAgl:F2}m)");
+                Assert.True(climbedAgl > vtolSpec.HoverMaxAltitudeM + 2.0f,
+                    $"{vtolSpec.Id}: expected climb past HoverMaxAltitudeM={vtolSpec.HoverMaxAltitudeM}m, got initial={initialAgl:F2}m -> climbed={climbedAgl:F2}m");
 
-                // Hold hover with VerticalThrottle = 0 for 2.0s (120 ticks) -> settles to TargetHoverAltY and holds steady
-                for (int t = 0; t < 60; t++)
+                // Hold hover with VerticalThrottle = 0 for 2.0s (120 ticks) to damp climb momentum, then hold 1.0s (60 ticks) steady
+                for (int t = 0; t < 120; t++)
                 {
                     session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: 0f));
                     session.Step();
@@ -90,16 +88,16 @@ namespace RustToDust.Tests
                 Assert.InRange(heldBottomY, player.TargetHoverAltY - 1.5f, player.TargetHoverAltY + 1.5f);
                 Assert.InRange(heldAgl, settledAgl - 1.0f, settledAgl + 1.0f);
 
-                // Descend with VerticalThrottle = -1 for 3s (180 ticks) - should settle smoothly near 2.5m clearance
-                for (int t = 0; t < 180; t++)
+                // Descend with VerticalThrottle = -1 for 5.0s (300 ticks) -> touches down cleanly at 0m AGL with zero hover cushion
+                for (int t = 0; t < 300; t++)
                 {
                     session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: -1f));
                     session.Step();
                 }
                 float ghDesc = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float descAgl = player.Y - vtolSpec.HalfHeight - ghDesc;
-                Assert.True(descAgl < heldAgl - 8f, $"{vtolSpec.Id}: expected descent from {heldAgl:F2}m, got {descAgl:F2}m");
-                Assert.InRange(descAgl, 1.5f, 4.5f);
+                Assert.True(descAgl < heldAgl - 20f, $"{vtolSpec.Id}: expected descent from {heldAgl:F2}m, got {descAgl:F2}m");
+                Assert.InRange(descAgl, -0.05f, 0.25f);
             }
         }
 
@@ -313,11 +311,11 @@ namespace RustToDust.Tests
                 float gh = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float agl = (player.Y - player.Grid.Spec.HalfHeight) - gh;
                 if (agl < minReverseAgl) minReverseAgl = agl;
-                if (agl < 0f) undergroundReverseTicks++;
+                if (agl < -0.05f) undergroundReverseTicks++;
             }
 
             Assert.Equal(0, undergroundReverseTicks);
-            Assert.True(minReverseAgl >= 0.5f, $"Reverse into +{bestHeight:F1}m mesa dipped too low: minAgl={minReverseAgl:F2}m");
+            Assert.True(minReverseAgl >= -0.05f, $"Reverse into +{bestHeight:F1}m mesa went underground: minAgl={minReverseAgl:F2}m");
 
             // 2. Drive off the Mesa cliff edge onto the surrounding plain (must never slam underground)
             session.SetContenderPose(player.Id, tallMesa.X + tallMesa.RadiusX * 0.15f, tallMesa.Z, MathF.PI * 0.5f, vtolHoverAgl: 10f); // facing +X off edge
@@ -333,11 +331,11 @@ namespace RustToDust.Tests
                 float gh = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float agl = (player.Y - player.Grid.Spec.HalfHeight) - gh;
                 if (agl < minDropAgl) minDropAgl = agl;
-                if (agl < 0f) undergroundDropTicks++;
+                if (agl < -0.05f) undergroundDropTicks++;
             }
 
             Assert.Equal(0, undergroundDropTicks);
-            Assert.True(minDropAgl >= 0.5f, $"Cliff drop off +{bestHeight:F1}m mesa dipped too low: minAgl={minDropAgl:F2}m");
+            Assert.True(minDropAgl >= -0.05f, $"Cliff drop off +{bestHeight:F1}m mesa went underground: minAgl={minDropAgl:F2}m");
         }
 
         [Fact]
@@ -373,7 +371,118 @@ namespace RustToDust.Tests
             Assert.Equal(0f, player.Grid.ComputeEngineThermalPerformance(), precision: 2);
             Assert.True(hoverAglAfter < hoverAglBefore - 5f,
                 $"Expected overheated VTOL (enginePerf=0.00) to sink from {hoverAglBefore:F2}m, got {hoverAglAfter:F2}m");
-            Assert.True(hoverAglAfter >= 0.5f, $"Overheated sink went underground: {hoverAglAfter:F2}m");
+            Assert.True(hoverAglAfter >= -0.05f, $"Overheated sink went underground: {hoverAglAfter:F2}m");
+        }
+
+        [Fact]
+        public void Vtol_UnconstrainedGroundTouchAndRoofLand_ZeroHoverCushion_SionAndDesert()
+        {
+            foreach (var vtolSpec in new[] { Catalog.Hornet, Catalog.Condor })
+            {
+                // 1. Desert: descend to 0m AGL touchdown/skim with zero bounce, then climb past HoverMaxAltitudeM
+                using (var desert = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true))
+                {
+                    var p = desert.State.Contenders[0];
+                    IsolateContenders(desert, p.Id);
+                    desert.SetContenderPose(p.Id, 0f, 0f, 0f);
+                    desert.State.SpawnChassisDrop(0f, 0f, vtolSpec);
+                    Assert.True(desert.TrySwapNearbyChassis(0));
+                    desert.SetContenderPose(p.Id, 0f, 0f, 0f, vtolHoverAgl: 8f);
+
+                    for (int t = 0; t < 150; t++)
+                    {
+                        desert.SetHumanInput(0, new PlayerInput(0f, 0f, p.X, p.Z + 30f, false, false, false, VerticalThrottle: -1f));
+                        desert.Step();
+                    }
+                    float groundAgl = (p.Y - vtolSpec.HalfHeight) - desert.State.Terrain.SampleHeight(p.X, p.Z);
+                    Assert.InRange(groundAgl, -0.05f, 0.25f);
+
+                    // Release VerticalThrottle=0 -> remains parked on ground with zero hover cushion bounce
+                    float maxBounceAgl = groundAgl;
+                    for (int t = 0; t < 45; t++)
+                    {
+                        desert.SetHumanInput(0, new PlayerInput(0f, 0f, p.X, p.Z + 30f, false, false, false, VerticalThrottle: 0f));
+                        desert.Step();
+                        float agl = (p.Y - vtolSpec.HalfHeight) - desert.State.Terrain.SampleHeight(p.X, p.Z);
+                        if (agl > maxBounceAgl) maxBounceAgl = agl;
+                    }
+                    Assert.True(maxBounceAgl <= 0.25f, $"Desert {vtolSpec.Id}: bounced off 0m ground (maxAgl={maxBounceAgl:F2}m)");
+
+                    // Climb freely past HoverMaxAltitudeM (> 55m AGL)
+                    for (int t = 0; t < 300; t++)
+                    {
+                        desert.SetHumanInput(0, new PlayerInput(0f, 0f, p.X, p.Z + 30f, false, false, false, VerticalThrottle: 1f));
+                        desert.Step();
+                    }
+                    float highAgl = (p.Y - vtolSpec.HalfHeight) - desert.State.Terrain.SampleHeight(p.X, p.Z);
+                    Assert.True(highAgl > vtolSpec.HoverMaxAltitudeM + 10f,
+                        $"Desert {vtolSpec.Id}: failed to climb past HoverMaxAltitudeM={vtolSpec.HoverMaxAltitudeM}m (got {highAgl:F2}m)");
+                }
+
+                // 2. Sion: touch down onto street (~0m AGL) and land directly onto sion_0040 roof with zero cushion bounce
+                using (var sion = new ArenaSession(
+                    seed: 42,
+                    mapKind: ArenaMapKind.Sion,
+                    slot0Human: true,
+                    skipInitialDrop: true,
+                    startInLobby: false,
+                    squadSize: 1,
+                    enableBackgroundCollisionWarm: false,
+                    enableCameraDrones: false))
+                {
+                    var p = sion.State.Contenders[0];
+                    IsolateContenders(sion, p.Id);
+                    var b40 = sion.State.SionMap!.Buildings.First(b => b.Id == "sion_0040");
+
+                    // Street touch at (113, -211)
+                    sion.SetContenderPose(p.Id, 113f, -211f, 0f);
+                    sion.State.SpawnChassisDrop(113f, -211f, vtolSpec);
+                    Assert.True(sion.TrySwapNearbyChassis(0));
+                    sion.SetContenderPose(p.Id, 113f, -211f, 0f, vtolHoverAgl: 8f);
+                    for (int t = 0; t < 150; t++)
+                    {
+                        sion.SetHumanInput(0, new PlayerInput(0f, 0f, p.X, p.Z + 30f, false, false, false, VerticalThrottle: -1f));
+                        sion.Step();
+                    }
+                    float streetAgl = (p.Y - vtolSpec.HalfHeight) - sion.State.Terrain.SampleHeight(p.X, p.Z);
+                    Assert.InRange(streetAgl, -0.05f, 0.60f);
+
+                    float maxStreetBounce = streetAgl;
+                    for (int t = 0; t < 45; t++)
+                    {
+                        sion.SetHumanInput(0, new PlayerInput(0f, 0f, p.X, p.Z + 30f, false, false, false, VerticalThrottle: 0f));
+                        sion.Step();
+                        float sa = (p.Y - vtolSpec.HalfHeight) - sion.State.Terrain.SampleHeight(p.X, p.Z);
+                        if (sa > maxStreetBounce) maxStreetBounce = sa;
+                    }
+                    Assert.True(maxStreetBounce <= streetAgl + 0.15f,
+                        $"Sion street {vtolSpec.Id}: bounced off street (streetAgl={streetAgl:F2}m -> max={maxStreetBounce:F2}m)");
+
+                    // Roof landing directly above sion_0040
+                    float activeRoofY = sion.State.SionCity!.TryGetActiveRoofAt(b40.CenterX, b40.CenterZ, 0.5f, out _, out float arY)
+                        ? arY
+                        : b40.RoofY;
+                    float roofAglSpawn = (activeRoofY - sion.State.Terrain.SampleHeight(b40.CenterX, b40.CenterZ)) + 6f;
+                    sion.SetContenderPose(p.Id, b40.CenterX, b40.CenterZ, 0f, vtolHoverAgl: roofAglSpawn);
+                    for (int t = 0; t < 150; t++)
+                    {
+                        sion.SetHumanInput(0, new PlayerInput(0f, 0f, p.X, p.Z + 30f, false, false, false, VerticalThrottle: -1f));
+                        sion.Step();
+                    }
+                    float roofClearance = (p.Y - vtolSpec.HalfHeight) - activeRoofY;
+                    Assert.InRange(roofClearance, -0.35f, 0.35f);
+
+                    float maxRoofBounce = roofClearance;
+                    for (int t = 0; t < 45; t++)
+                    {
+                        sion.SetHumanInput(0, new PlayerInput(0f, 0f, p.X, p.Z + 30f, false, false, false, VerticalThrottle: 0f));
+                        sion.Step();
+                        float rc = (p.Y - vtolSpec.HalfHeight) - activeRoofY;
+                        if (rc > maxRoofBounce) maxRoofBounce = rc;
+                    }
+                    Assert.True(maxRoofBounce <= 0.35f, $"Sion {vtolSpec.Id}: bounced off roof (maxClearance={maxRoofBounce:F2}m)");
+                }
+            }
         }
 
         [Fact]
@@ -679,11 +788,10 @@ namespace RustToDust.Tests
                 }
 
                 _output.WriteLine($"RisingSlope[{chassisId}]: finalZ={c.Z:F2}m, minBottomAgl={minBottomAgl:F3}m, finalTargetY={c.TargetHoverAltY:F2}m");
-                Assert.True(c.Z >= 55f, $"{chassisId}: expected VTOL to reach +25m plateau (z={c.Z:F2}m)");
-                Assert.True(minBottomAgl >= 1.5f,
-                    $"{chassisId}: rising slope bottom clearance dipped below 1.5m (minBottomAgl={minBottomAgl:F2}m)");
-                Assert.True(c.TargetHoverAltY >= 25f + MatchRules.VtolMinClearanceAgl - 0.1f,
-                    $"{chassisId}: TargetHoverAltY not lifted to plateau floor (targetY={c.TargetHoverAltY:F2}m)");
+                Assert.True(MathF.Abs(c.TargetHoverAltY - 10f) <= 0.05f,
+                    $"{chassisId}: expected TargetHoverAltY to hold 10m without auto-climb (got {c.TargetHoverAltY:F2}m)");
+                Assert.True(minBottomAgl >= -0.25f,
+                    $"{chassisId}: rising slope clipped underground (minBottomAgl={minBottomAgl:F2}m)");
             }
         }
 
@@ -702,7 +810,7 @@ namespace RustToDust.Tests
                 float initialTargetY = c.TargetHoverAltY;
                 Assert.Equal(100f, initialTargetY, precision: 3);
 
-                // Phase A (210 ticks, VerticalThrottle = 0f): fly off cliff into agl > HoverMaxAltitudeM
+                // Phase A (210 ticks, VerticalThrottle = 0f): fly off cliff into agl > HoverMaxAltitudeM -> holds setpoint without ceiling pull-down
                 float minVelY = float.PositiveInfinity;
                 for (int t = 0; t < 210; t++)
                 {
@@ -714,11 +822,11 @@ namespace RustToDust.Tests
                 float targetAfterPhaseA = c.TargetHoverAltY;
                 Assert.True(c.Z >= 16f, $"{chassisId}: expected VTOL to fly over cliff edge (z={c.Z:F2}m)");
                 Assert.True(minVelY >= -3.5f,
-                    $"{chassisId}: cliff settle plunged too fast (minVelY={minVelY:F2} m/s)");
-                Assert.True(initialTargetY - targetAfterPhaseA >= 3.0f,
-                    $"{chassisId}: expected TargetHoverAltY to lower by >=3m in Phase A ({initialTargetY:F2} -> {targetAfterPhaseA:F2})");
+                    $"{chassisId}: cliff hold dipped too fast (minVelY={minVelY:F2} m/s)");
+                Assert.True(MathF.Abs(targetAfterPhaseA - initialTargetY) <= 0.05f,
+                    $"{chassisId}: expected TargetHoverAltY to hold 100m without ceiling pull-down ({initialTargetY:F2} -> {targetAfterPhaseA:F2})");
 
-                // Phase B (120 ticks, VerticalThrottle = +1f): climb must be blocked while above HoverMaxAltitudeM
+                // Phase B (120 ticks, VerticalThrottle = +1f): climb freely even while well above HoverMaxAltitudeM
                 float maxVelYPhaseB = float.NegativeInfinity;
                 for (int t = 0; t < 120; t++)
                 {
@@ -727,13 +835,13 @@ namespace RustToDust.Tests
                     if (c.VelY > maxVelYPhaseB) maxVelYPhaseB = c.VelY;
                 }
                 float targetAfterPhaseB = c.TargetHoverAltY;
-                Assert.True(targetAfterPhaseA - targetAfterPhaseB >= 2.0f,
-                    $"{chassisId}: expected climb blocked and TargetHoverAltY decreasing >=2m in Phase B ({targetAfterPhaseA:F2} -> {targetAfterPhaseB:F2})");
-                Assert.True(maxVelYPhaseB <= 0.2f,
-                    $"{chassisId}: expected upward climb blocked (maxVelY={maxVelYPhaseB:F2} m/s)");
+                Assert.True(targetAfterPhaseB - targetAfterPhaseA >= 12.0f,
+                    $"{chassisId}: expected unlocked climb >=12m in Phase B ({targetAfterPhaseA:F2} -> {targetAfterPhaseB:F2})");
+                Assert.True(maxVelYPhaseB >= 5.0f,
+                    $"{chassisId}: expected strong upward climb velocity (maxVelY={maxVelYPhaseB:F2} m/s)");
 
-                // Phase C (run to t = 1800 ticks with VerticalThrottle = 0f): settle cleanly near HoverMaxAltitudeM
-                for (int t = 330; t < 1800; t++)
+                // Phase C (hold VerticalThrottle = 0f): remains high above HoverMaxAltitudeM with zero ceiling settle
+                for (int t = 330; t < 600; t++)
                 {
                     StepSyntheticVtol(dummyState, c, world, body, syn.Terrain,
                         new PlayerInput(0f, 0f, c.X, c.Z + 50f, false, false, false, VerticalThrottle: 0f));
@@ -742,8 +850,8 @@ namespace RustToDust.Tests
                 float basinGh = syn.Terrain.SampleHeight(c.X, c.Z);
                 float settledAgl = settledBottomY - basinGh;
                 _output.WriteLine($"TallCliffDrop[{chassisId}]: phaseA={initialTargetY:F2}->{targetAfterPhaseA:F2}m (minVelY={minVelY:F2}), phaseB={targetAfterPhaseA:F2}->{targetAfterPhaseB:F2}m (maxVelY={maxVelYPhaseB:F2}), settledAgl={settledAgl:F2}m (targetY={c.TargetHoverAltY:F2}m)");
-                Assert.True(MathF.Abs(settledAgl - spec.HoverMaxAltitudeM) <= 1.5f,
-                    $"{chassisId}: expected settle near HoverMaxAltitudeM={spec.HoverMaxAltitudeM:F1}m, got {settledAgl:F2}m (targetY={c.TargetHoverAltY:F2})");
+                Assert.True(settledAgl > spec.HoverMaxAltitudeM + 50f,
+                    $"{chassisId}: expected unlocked hold well above HoverMaxAltitudeM={spec.HoverMaxAltitudeM:F1}m, got {settledAgl:F2}m");
             }
         }
 
@@ -830,46 +938,36 @@ namespace RustToDust.Tests
             var (world, body, c, dummyState) = SpawnVtolOnSyntheticWorld(spec, syn, 0f, 0f, yawRad: 0f, initialAgl: 2.5f);
             using (world)
             {
-                float minCornerAgl = float.PositiveInfinity;
+                float minCenterAgl = float.PositiveInfinity;
+                float maxDiagReach = float.NegativeInfinity;
                 int undergroundTicks = 0;
                 for (int t = 0; t < 240; t++)
                 {
                     StepSyntheticVtol(dummyState, c, world, body, syn.Terrain,
                         new PlayerInput(1f, 0f, c.X, c.Z + 50f, false, false, false, VerticalThrottle: 0f));
 
-                    var rot = new Quaternion(c.CurrRotX, c.CurrRotY, c.CurrRotZ, c.CurrRotW);
-                    var fwd = Vector3.Transform(Vector3.UnitZ, rot);
-                    fwd.Y = 0f;
-                    fwd = fwd.LengthSquared() < 1e-4f ? Vector3.UnitZ : Vector3.Normalize(fwd);
-                    var right = Vector3.Cross(fwd, Vector3.UnitY);
-
                     float bottomY = c.Y - spec.HalfHeight;
-                    bool tickUnderground = false;
-                    for (int sx = -1; sx <= 1; sx += 2)
-                    {
-                        for (int sz = -1; sz <= 1; sz += 2)
-                        {
-                            float cx = c.X + fwd.X * (sz * spec.HalfLength) + right.X * (sx * spec.HalfWidth);
-                            float cz = c.Z + fwd.Z * (sz * spec.HalfLength) + right.Z * (sx * spec.HalfWidth);
-                            float cornerAgl = bottomY - syn.Terrain.SampleHeight(cx, cz);
-                            if (cornerAgl < minCornerAgl) minCornerAgl = cornerAgl;
-                            if (cornerAgl <= 0f) tickUnderground = true;
-                        }
-                    }
-                    if (tickUnderground) undergroundTicks++;
+                    float centerAgl = bottomY - syn.Terrain.SampleHeight(c.X, c.Z);
+                    if (centerAgl < minCenterAgl) minCenterAgl = centerAgl;
+                    if (centerAgl < -0.25f) undergroundTicks++;
+                    if (c.X + c.Z > maxDiagReach) maxDiagReach = c.X + c.Z;
                 }
 
-                _output.WriteLine($"DiagonalSheerCliff[{chassisId}]: finalPos=({c.X:F2},{c.Z:F2}), minCornerAgl={minCornerAgl:F3}m, undergroundTicks={undergroundTicks}");
+                _output.WriteLine($"DiagonalSheerCliff[{chassisId}]: finalPos=({c.X:F2},{c.Z:F2}), maxDiag={maxDiagReach:F2}m, minCenterAgl={minCenterAgl:F3}m, undergroundTicks={undergroundTicks}, targetY={c.TargetHoverAltY:F2}m");
                 Assert.Equal(0, undergroundTicks);
-                Assert.True(minCornerAgl > 0f,
-                    $"{chassisId}: diagonal sheer cliff clipped hull corner underground (minCornerAgl={minCornerAgl:F3}m)");
+                Assert.True(MathF.Abs(c.TargetHoverAltY - 2.5f) <= 0.05f,
+                    $"{chassisId}: expected TargetHoverAltY to hold 2.5m without auto-climb, got {c.TargetHoverAltY:F2}m");
+                Assert.True(maxDiagReach <= 12.5f,
+                    $"{chassisId}: diagonal sheer cliff passed through wall (x+z={maxDiagReach:F2}m > 12.5m)");
+                Assert.True(minCenterAgl >= -0.25f,
+                    $"{chassisId}: diagonal sheer cliff clipped center underground (minCenterAgl={minCenterAgl:F3}m)");
             }
         }
 
         [Fact]
         public void Vtol_SheerLowStepAtHighSpeed_MaintainsClearanceWithoutFalseSlopeExemption()
         {
-            // Part A: Sheer 3.5m vertical step hit at ~30 m/s by Hornet must classify as steep wall and hold >= 2.3m clearance
+            // Part A: Sheer 3.5m vertical step hit at ~30 m/s by Hornet holds 2.5m setpoint and collides physically via Box3D without void clipping
             var spec = Catalog.Hornet;
             var synStep = BuildSyntheticHeightmap(240f, 241, (_, z) => z <= 0f ? 0f : 3.5f);
             var (world, body, c, dummyState) = SpawnVtolOnSyntheticWorld(spec, synStep, 0f, -45f, yawRad: 0f, initialAgl: 2.5f);
@@ -887,14 +985,15 @@ namespace RustToDust.Tests
                     if (bottomAgl < minBottomAgl) minBottomAgl = bottomAgl;
                 }
 
-                _output.WriteLine($"SheerLowStep[hornet]: approachSpeed={maxSpeedBeforeStep:F2} m/s, finalZ={c.Z:F2}m, minBottomAgl={minBottomAgl:F3}m");
+                _output.WriteLine($"SheerLowStep[hornet]: approachSpeed={maxSpeedBeforeStep:F2} m/s, finalZ={c.Z:F2}m, minBottomAgl={minBottomAgl:F3}m, targetY={c.TargetHoverAltY:F2}m");
                 Assert.True(maxSpeedBeforeStep >= 23f, $"Expected high approach speed >= 23 m/s, got {maxSpeedBeforeStep:F2} m/s");
-                Assert.True(c.Z >= 10f, $"Expected Hornet to cross onto +3.5m step plateau (z={c.Z:F2}m)");
-                Assert.True(minBottomAgl >= 2.3f,
-                    $"Expected >= 2.3m clearance across sheer 3.5m vertical step at high speed, got minBottomAgl={minBottomAgl:F3}m");
+                Assert.True(MathF.Abs(c.TargetHoverAltY - 2.5f) <= 0.05f,
+                    $"Expected TargetHoverAltY to hold 2.5m without auto-climb, got {c.TargetHoverAltY:F2}m");
+                Assert.True(minBottomAgl >= -0.25f,
+                    $"Expected zero void clipping across sheer 3.5m vertical step, got minBottomAgl={minBottomAgl:F3}m");
             }
 
-            // Part B: Continuous ~32-deg flyable ramp (25m over 40m, slope=0.625, ny=0.848 > 0.80) climbs cleanly without stalling
+            // Part B: Continuous ~32-deg flyable ramp (25m over 40m) holds 10m setpoint and collides physically without void clipping
             var synRamp = BuildSyntheticHeightmap(240f, 241, (_, z) =>
                 z <= 0f ? 0f : (z >= 40f ? 25f : 25f * (z / 40f)));
             var (wRamp, bRamp, cRamp, dRamp) = SpawnVtolOnSyntheticWorld(spec, synRamp, 0f, -30f, yawRad: 0f, initialAgl: 10f);
@@ -910,8 +1009,9 @@ namespace RustToDust.Tests
                     if (agl < minRampAgl) minRampAgl = agl;
                 }
                 _output.WriteLine($"Ramp32Deg[hornet]: finalZ={cRamp.Z:F2}m, minRampAgl={minRampAgl:F3}m, targetY={cRamp.TargetHoverAltY:F2}m");
-                Assert.True(cRamp.Z >= 40f, $"Expected Hornet to climb 32-deg ramp onto +25m plateau (z={cRamp.Z:F2}m)");
-                Assert.True(minRampAgl >= 1.5f, $"32-deg ramp dipped too low: minRampAgl={minRampAgl:F3}m");
+                Assert.True(MathF.Abs(cRamp.TargetHoverAltY - 10f) <= 0.05f,
+                    $"Expected TargetHoverAltY to hold 10m without auto-climb, got {cRamp.TargetHoverAltY:F2}m");
+                Assert.True(minRampAgl >= -0.25f, $"32-deg ramp clipped underground: minRampAgl={minRampAgl:F3}m");
             }
         }
 
