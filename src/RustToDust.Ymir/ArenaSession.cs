@@ -3930,6 +3930,37 @@ namespace RustToDust.Ymir
                 }
             }
 
+            if (spec.IsVtol)
+            {
+                float bodyMargin = MathF.Max(spec.HalfWidth, spec.HalfLength);
+                float horizBound = MathF.Max(16f, terrain.MapHalfExtent - bodyMargin);
+                if (px < -horizBound)
+                {
+                    px = -horizBound;
+                    if (vx < 0f) vx = 0f;
+                    modified = true;
+                }
+                else if (px > horizBound)
+                {
+                    px = horizBound;
+                    if (vx > 0f) vx = 0f;
+                    modified = true;
+                }
+
+                if (pz < -horizBound)
+                {
+                    pz = -horizBound;
+                    if (vz < 0f) vz = 0f;
+                    modified = true;
+                }
+                else if (pz > horizBound)
+                {
+                    pz = horizBound;
+                    if (vz > 0f) vz = 0f;
+                    modified = true;
+                }
+            }
+
             if (modified)
             {
                 world.SetBodyMotion(

@@ -1847,5 +1847,83 @@ namespace RustToDust.Tests
             Assert.Equal(0, recoveryTicksAfterSwap);
             Assert.True(c0.Z > 40f, $"Expected swapped Hornet to cruise toward 200m goal, got Z={c0.Z:F1}m");
         }
+
+        [Fact]
+        public void Vtol_SionHighAltitudeClimbAbove460m_StaysInsideMapHalfExtentWithZeroAltitudeClamp()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                startInLobby: false,
+                squadSize: 1,
+                enableBackgroundCollisionWarm: false,
+                enableCameraDrones: false);
+
+            var player = session.State.Contenders[0];
+            IsolateContenders(session, player.Id);
+
+            float halfExtent = session.State.Terrain.MapHalfExtent;
+            float startZ = halfExtent - 40f;
+            session.SetContenderPose(player.Id, 0f, startZ, yaw: 0f);
+            session.State.SpawnChassisDrop(0f, startZ, Catalog.Hornet);
+            Assert.True(session.TrySwapNearbyChassis(0));
+            session.SetContenderPose(player.Id, 0f, startZ, yaw: 0f, vtolHoverAgl: 425f);
+
+            // Climb above 460m (above Sion's 445m ArenaBoundaryBoxes ceiling) with no altitude clamp.
+            for (int t = 0; t < 180; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(
+                    Throttle: 0f,
+                    Steer: 0f,
+                    AimWorldX: 0f,
+                    AimWorldZ: halfExtent + 500f,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: false,
+                    VerticalThrottle: 1f));
+                session.Step();
+            }
+
+            float climbedBottomY = player.Y - player.Grid.Spec.HalfHeight;
+            Assert.True(climbedBottomY > 460f,
+                $"Expected Hornet to climb freely above 460m on Sion without altitude clamp, got bottomY={climbedBottomY:F2}m");
+
+            // Fly full throttle toward Z > MapHalfExtent while remaining above 460m.
+            float maxZSeen = player.Z;
+            float minBottomYDuringRun = climbedBottomY;
+            for (int t = 0; t < 240; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(
+                    Throttle: 1f,
+                    Steer: 0f,
+                    AimWorldX: 0f,
+                    AimWorldZ: halfExtent + 500f,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: false,
+                    VerticalThrottle: 0f));
+                session.Step();
+
+                if (player.Z > maxZSeen) maxZSeen = player.Z;
+                float bottomY = player.Y - player.Grid.Spec.HalfHeight;
+                if (bottomY < minBottomYDuringRun) minBottomYDuringRun = bottomY;
+            }
+
+            float expectedBound = halfExtent - MathF.Max(player.Grid.Spec.HalfWidth, player.Grid.Spec.HalfLength);
+            _output.WriteLine(
+                $"SionHighAltPerimeter: halfExtent={halfExtent:F1}, expectedBound={expectedBound:F2}, " +
+                $"climbedBottomY={climbedBottomY:F2}, minBottomY={minBottomYDuringRun:F2}, " +
+                $"finalPos=({player.X:F2},{player.Y:F2},{player.Z:F2}), velZ={player.VelZ:F3}, maxZSeen={maxZSeen:F2}");
+
+            Assert.True(minBottomYDuringRun > 460f,
+                $"Expected Hornet to hold above 460m without altitude clamp, got minBottomY={minBottomYDuringRun:F2}m");
+            Assert.True(maxZSeen <= halfExtent,
+                $"Hornet escaped MapHalfExtent={halfExtent:F1}m above 445m wall (maxZSeen={maxZSeen:F2}m)");
+            Assert.InRange(player.Z, expectedBound - 0.5f, expectedBound + 0.05f);
+            Assert.True(player.VelZ <= 0.05f,
+                $"Expected outward VelZ zeroed against perimeter, got VelZ={player.VelZ:F3} m/s");
+        }
     }
 }
