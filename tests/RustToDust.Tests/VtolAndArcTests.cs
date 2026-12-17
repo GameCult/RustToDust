@@ -1208,6 +1208,10 @@ namespace RustToDust.Tests
 
             public string Id => "direct_nav_vtol_test";
 
+            public SteeringOutput LastSteering { get; private set; }
+            public bool IsRecovering => _nav.IsRecovering;
+            public int ConsecutiveStucks => _nav.ConsecutiveStucks;
+
             public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) => _nav.Reset(slotId);
 
             public BotDecision Decide(in BotObservation obs)
@@ -1221,6 +1225,7 @@ namespace RustToDust.Tests
                     aimX: _goalX,
                     aimZ: _goalZ,
                     slowApproach: false);
+                LastSteering = steering;
                 return new BotDecision(
                     Throttle: steering.Throttle,
                     Steer: steering.Steer,
@@ -1619,6 +1624,128 @@ namespace RustToDust.Tests
                 Assert.True(c0.Z > b2068.CenterZ + b2068.HalfZ,
                     $"Healthy Hornet failed to clear far edge of sion_2068 (finalZ={c0.Z:F1}m <= farEdge={b2068.CenterZ + b2068.HalfZ:F1}m)");
             }
+        }
+
+        [Fact]
+        public void Vtol_ConsecutiveStucksDetour_ExitsInOpenDesertAndReaches200mGoal()
+        {
+            foreach (int stallTicks in new[] { 60, 115 })
+            {
+                using var session = new ArenaSession(
+                    seed: 42,
+                    mapKind: ArenaMapKind.Desert,
+                    slot0Human: false,
+                    skipInitialDrop: true,
+                    startInLobby: false,
+                    squadSize: 1,
+                    enableBackgroundCollisionWarm: false,
+                    enableCameraDrones: false);
+
+                var c0 = session.State.Contenders[0];
+                IsolateContenders(session, c0.Id);
+                session.SetContenderPose(c0.Id, 0f, 0f, yaw: 0f);
+                session.State.SpawnChassisDrop(0f, 0f, Catalog.Hornet);
+                Assert.True(session.State.TrySwapNearbyChassis(c0.Id));
+
+                var brain = new DirectNavVtolBrain(0f, 200f);
+                session.SetBotBrain(c0.Id, brain);
+
+                // Stall VTOL >= 0.85s (60 ticks = 1.0s => 1 stuck; 115 ticks = 1.92s => 2 consecutive stucks)
+                for (int t = 0; t < stallTicks; t++)
+                {
+                    session.SetContenderPose(c0.Id, 0f, 0f, yaw: 0f, vtolHoverAgl: 18f);
+                    session.Step();
+                }
+
+                Assert.True(brain.ConsecutiveStucks >= 1,
+                    $"stallTicks={stallTicks}: expected _consecutiveStucks >= 1 after >=0.85s stall, got {brain.ConsecutiveStucks}");
+                Assert.True(brain.LastSteering.InUnstuckRecovery,
+                    $"stallTicks={stallTicks}: expected VTOL to enter detour recovery right after stall");
+
+                // Release in open Desert and verify it clears _consecutiveStucks, exits InUnstuckRecovery, and reaches (0, 200)
+                bool exitedRecovery = false;
+                bool reachedGoal = false;
+                float minGoalDist = float.MaxValue;
+                for (int t = 0; t < 720; t++)
+                {
+                    session.Step();
+                    float dist = MathF.Sqrt(c0.X * c0.X + (200f - c0.Z) * (200f - c0.Z));
+                    if (dist < minGoalDist) minGoalDist = dist;
+                    if (!brain.LastSteering.InUnstuckRecovery && brain.ConsecutiveStucks == 0)
+                    {
+                        exitedRecovery = true;
+                    }
+                    if (dist <= 5.0f)
+                    {
+                        reachedGoal = true;
+                        break;
+                    }
+                }
+
+                _output.WriteLine($"VtolDetourRelease stallTicks={stallTicks}: final=({c0.X:F1},{c0.Z:F1}), minGoalDist={minGoalDist:F1}m, consecutiveStucks={brain.ConsecutiveStucks}, inRecovery={brain.LastSteering.InUnstuckRecovery}");
+                Assert.True(exitedRecovery, $"stallTicks={stallTicks}: VTOL remained locked in detour recovery in open Desert");
+                Assert.Equal(0, brain.ConsecutiveStucks);
+                Assert.False(brain.LastSteering.InUnstuckRecovery);
+                Assert.True(reachedGoal, $"stallTicks={stallTicks}: VTOL failed to reach 200m open-Desert goal (minGoalDist={minGoalDist:F1}m)");
+            }
+        }
+
+        [Fact]
+        public void Vtol_ChassisSwapFromUnstuckGroundRig_ClearsUnstuckStateImmediately()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                startInLobby: false,
+                squadSize: 1,
+                enableBackgroundCollisionWarm: false,
+                enableCameraDrones: false);
+
+            var c0 = session.State.Contenders[0];
+            Assert.Equal(Catalog.Jackal.Id, c0.Grid.Spec.Id);
+            IsolateContenders(session, c0.Id);
+            session.SetContenderPose(c0.Id, 0f, 0f, yaw: 0f);
+
+            var brain = new DirectNavVtolBrain(0f, 200f);
+            session.SetBotBrain(c0.Id, brain);
+
+            // Pin Jackal at origin until ground unstuck recovery triggers (> 0.70s)
+            for (int t = 0; t < 55; t++)
+            {
+                session.SetContenderPose(c0.Id, 0f, 0f, yaw: 0f);
+                session.Step();
+            }
+
+            Assert.True(brain.IsRecovering, "Expected Jackal to enter ground unstuck recovery (_unstuckTimer > 0f)");
+            Assert.True(brain.LastSteering.InUnstuckRecovery, "Expected Jackal InUnstuckRecovery == true before swap");
+            Assert.True(brain.ConsecutiveStucks >= 1, "Expected Jackal _consecutiveStucks >= 1 before swap");
+
+            // Swap to Hornet at the exact same position (no >3m pose jump)
+            session.State.SpawnChassisDrop(c0.X, c0.Z, Catalog.Hornet);
+            Assert.True(session.State.TrySwapNearbyChassis(c0.Id));
+            Assert.Equal(Catalog.Hornet.Id, c0.Grid.Spec.Id);
+
+            session.Step();
+
+            Assert.False(brain.IsRecovering, "Expected chassis swap to clear _unstuckTimer immediately");
+            Assert.Equal(0, brain.ConsecutiveStucks);
+            Assert.False(brain.LastSteering.InUnstuckRecovery,
+                "Expected Hornet InUnstuckRecovery to become false immediately on first tick after same-position swap from unstuck Jackal");
+
+            // Verify clean forward flight in open Desert without re-entering recovery
+            int recoveryTicksAfterSwap = 0;
+            for (int t = 0; t < 240; t++)
+            {
+                session.Step();
+                if (brain.LastSteering.InUnstuckRecovery)
+                {
+                    recoveryTicksAfterSwap++;
+                }
+            }
+            Assert.Equal(0, recoveryTicksAfterSwap);
+            Assert.True(c0.Z > 40f, $"Expected swapped Hornet to cruise toward 200m goal, got Z={c0.Z:F1}m");
         }
     }
 }

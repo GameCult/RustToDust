@@ -56,6 +56,7 @@ namespace RustToDust.ArenaBots.Common
         public float AvoidTurnSign => _avoidTurnSign;
         public bool IsRecovering => _unstuckTimer > 0f;
         public float ScavengeCooldown => _scavengeCooldown;
+        public int ConsecutiveStucks => _consecutiveStucks;
 
         public void Reset(int slotId)
         {
@@ -141,6 +142,12 @@ namespace RustToDust.ArenaBots.Common
             {
                 _lastChassisId = obs.Self.Chassis.Id;
                 _scavengeCooldown = 2.6f;
+                _stuckTimer = 0f;
+                _consecutiveStucks = 0;
+                _unstuckScramble = false;
+                _unstuckSustainedClimb = false;
+                _scrambleElapsedSec = 0f;
+                _unstuckTimer = 0f;
                 _vtolDetourTimer = 0f;
                 _vtolDetourYaw = 0f;
                 _hasVtolDetourYaw = false;
@@ -271,6 +278,7 @@ namespace RustToDust.ArenaBots.Common
                     float enginePerf = ComputeVtolEnginePerformance(in obs);
                     float probeDist = MathF.Min(goalDist - 1.0f, MathF.Max(18.0f, MathF.Min(32.0f, pad * 3.5f + obs.Self.Speed * 0.65f)));
                     bool directClear = probeDist <= 2.0f || IsVtolHeadingClear(in obs, desiredYaw, probeDist, pad, enginePerf);
+                    bool forceDetour = false;
 
                     if (obs.Self.Speed < 2.2f && goalDist > 8.0f)
                     {
@@ -281,6 +289,7 @@ namespace RustToDust.ArenaBots.Common
                             _consecutiveStucks++;
                             _vtolDetourTimer = 0f;
                             _hasVtolDetourYaw = false;
+                            forceDetour = true;
                             if (_consecutiveStucks >= 5)
                             {
                                 _avoidTurnSign = -_avoidTurnSign;
@@ -291,24 +300,30 @@ namespace RustToDust.ArenaBots.Common
                     else if (obs.Self.Speed >= 3.0f)
                     {
                         _stuckTimer = MathF.Max(0f, _stuckTimer - dt * 1.5f);
-                        if (directClear && _vtolDetourTimer <= 0f)
+                        if (directClear)
                         {
-                            _consecutiveStucks = 0;
+                            if (_vtolDetourTimer > 0f)
+                            {
+                                _vtolDetourTimer = MathF.Max(0f, _vtolDetourTimer - dt * 2.0f);
+                            }
+                            if (_vtolDetourTimer <= 0f)
+                            {
+                                _consecutiveStucks = 0;
+                            }
                         }
                     }
 
                     float moveYaw = desiredYaw;
-                    if (!directClear || _vtolDetourTimer > 0f)
+                    if (!directClear || forceDetour || _vtolDetourTimer > 0f)
                     {
                         if (_hasVtolDetourYaw &&
                             _vtolDetourTimer > 0f &&
-                            _consecutiveStucks == 0 &&
                             IsVtolHeadingClear(in obs, _vtolDetourYaw, probeDist, pad, enginePerf))
                         {
                             moveYaw = _vtolDetourYaw;
                             vtolDetouring = true;
                         }
-                        else if (!directClear || _consecutiveStucks > 0)
+                        else if (!directClear || forceDetour)
                         {
                             int minOffsetIdx = _consecutiveStucks >= 2 ? 3 : _consecutiveStucks == 1 ? 2 : 0;
                             moveYaw = SteerVtolAroundObstacles(in obs, desiredYaw, probeDist, pad, enginePerf, minOffsetIdx, ref _avoidTurnSign);
