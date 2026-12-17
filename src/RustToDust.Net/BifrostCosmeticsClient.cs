@@ -998,6 +998,11 @@ namespace RustToDust.Net
 
             lock (_gate)
             {
+                if (_disposed)
+                {
+                    return;
+                }
+
                 if (!creds.HasToken)
                 {
                     _isLinked = false;
@@ -1042,19 +1047,16 @@ namespace RustToDust.Net
 
         public void StartStartupSyncIfLinked()
         {
-            if (!_enableNetwork)
-            {
-                return;
-            }
-
             long startEpoch;
+            CancellationToken lifetimeToken;
             lock (_gate)
             {
-                if (_disposed)
+                if (!_enableNetwork || _disposed || _claimCts is not null || _activeClaim is not null)
                 {
                     return;
                 }
                 startEpoch = _authEpoch;
+                lifetimeToken = _lifetimeCts.Token;
             }
 
             CosmeticAuthCredentials creds = _store.LoadCredentials(createIfMissing: false);
@@ -1065,37 +1067,37 @@ namespace RustToDust.Net
 
             _ = RunBackgroundSafeAsync(async ct =>
             {
-                await RefreshWellKnownKeysAsync(ct).ConfigureAwait(false);
-                await RefreshCatalogAsync(ct).ConfigureAwait(false);
                 lock (_gate)
                 {
-                    if (_disposed || startEpoch != _authEpoch)
+                    if (_disposed || startEpoch != _authEpoch || _claimCts is not null || _activeClaim is not null)
                     {
                         return;
                     }
                 }
-                await RefreshEntitlementAsync(ct).ConfigureAwait(false);
-            });
+                await RefreshWellKnownKeysAsync(ct).ConfigureAwait(false);
+                await RefreshCatalogAsync(ct).ConfigureAwait(false);
+                await RefreshEntitlementCoreAsync(ct, expectedAuthEpoch: startEpoch, skipIfClaimActive: true).ConfigureAwait(false);
+            }, lifetimeToken);
         }
 
         public void EnsureCatalogLoaded()
         {
-            if (!_enableNetwork || _disposed)
-            {
-                return;
-            }
-
             bool needsCatalog;
             bool needsKeys;
+            CancellationToken lifetimeToken;
             lock (_gate)
             {
+                if (!_enableNetwork || _disposed)
+                {
+                    return;
+                }
                 needsCatalog = _catalog is null;
                 needsKeys = !_keysRefreshedOnce;
-            }
-
-            if (!needsCatalog && !needsKeys)
-            {
-                return;
+                if (!needsCatalog && !needsKeys)
+                {
+                    return;
+                }
+                lifetimeToken = _lifetimeCts.Token;
             }
 
             _ = RunBackgroundSafeAsync(async ct =>
@@ -1108,33 +1110,27 @@ namespace RustToDust.Net
                 {
                     await RefreshCatalogAsync(ct).ConfigureAwait(false);
                 }
-            });
+            }, lifetimeToken);
         }
 
         public void StartDeviceClaim()
         {
-            if (!_enableNetwork || _disposed)
-            {
-                return;
-            }
-
-            _ = RunBackgroundSafeAsync(ct => BeginDeviceClaimAsync(ct));
+            StartBackgroundWork(ct => BeginDeviceClaimAsync(ct));
         }
 
         public void StartRefreshEntitlement()
         {
-            if (!_enableNetwork || _disposed)
-            {
-                return;
-            }
-
-            _ = RunBackgroundSafeAsync(ct => RefreshEntitlementAsync(ct));
+            StartBackgroundWork(ct => RefreshEntitlementAsync(ct));
         }
 
         public void CancelDeviceClaim()
         {
             lock (_gate)
             {
+                if (_disposed)
+                {
+                    return;
+                }
                 bool hadClaim = _claimCts is not null || _activeClaim is not null;
                 CancelCtsLocked(ref _claimCts);
                 _activeClaimTask = null;
@@ -1175,9 +1171,17 @@ namespace RustToDust.Net
 
         public async Task<bool> RefreshWellKnownKeysAsync(CancellationToken ct = default)
         {
-            if (!_enableNetwork || _client is null || _disposed)
+            if (!_enableNetwork || _client is null)
             {
                 return false;
+            }
+
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    return false;
+                }
             }
 
             var res = await _client.GetWellKnownKeysAsync(ct).ConfigureAwait(false);
@@ -1193,6 +1197,10 @@ namespace RustToDust.Net
 
             lock (_gate)
             {
+                if (_disposed)
+                {
+                    return false;
+                }
                 _trustedIssuerKeys = merged;
                 _keysRefreshedOnce = true;
                 _version++;
@@ -1202,9 +1210,17 @@ namespace RustToDust.Net
 
         public async Task<bool> RefreshCatalogAsync(CancellationToken ct = default)
         {
-            if (!_enableNetwork || _client is null || _disposed)
+            if (!_enableNetwork || _client is null)
             {
                 return false;
+            }
+
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    return false;
+                }
             }
 
             var res = await _client.GetCatalogAsync(ct).ConfigureAwait(false);
@@ -1215,6 +1231,10 @@ namespace RustToDust.Net
 
             lock (_gate)
             {
+                if (_disposed)
+                {
+                    return false;
+                }
                 _catalog = res.Value;
                 _version++;
             }
@@ -1239,10 +1259,10 @@ namespace RustToDust.Net
             {
                 if (_disposed)
                 {
-                    SetStatusLocked("Bifrost network sync is disabled.", isError: true);
                     return null;
                 }
 
+                _authEpoch++;
                 CancelCtsLocked(ref _claimCts);
                 CancelCtsLocked(ref _refreshCts);
 
@@ -1490,7 +1510,13 @@ namespace RustToDust.Net
             }
         }
 
-        public async Task<bool> RefreshEntitlementAsync(CancellationToken ct = default)
+        public Task<bool> RefreshEntitlementAsync(CancellationToken ct = default) =>
+            RefreshEntitlementCoreAsync(ct);
+
+        private async Task<bool> RefreshEntitlementCoreAsync(
+            CancellationToken ct,
+            long? expectedAuthEpoch = null,
+            bool skipIfClaimActive = false)
         {
             if (!_enableNetwork || _client is null)
             {
@@ -1506,7 +1532,14 @@ namespace RustToDust.Net
             {
                 if (_disposed)
                 {
-                    SetStatusLocked("Bifrost network sync is disabled.", isError: true);
+                    return false;
+                }
+                if (expectedAuthEpoch.HasValue && expectedAuthEpoch.Value != _authEpoch)
+                {
+                    return false;
+                }
+                if (skipIfClaimActive && (_claimCts is not null || _activeClaim is not null))
+                {
                     return false;
                 }
 
@@ -1688,8 +1721,12 @@ namespace RustToDust.Net
                 if (!expectedClaimId.HasValue || (_activeClaim is not null && _activeClaim.ClaimId == expectedClaimId.Value))
                 {
                     _activeClaim = null;
-                    _claimCts = null;
+                    CancelCtsLocked(ref _claimCts);
                     _activeClaimTask = null;
+                }
+                if (expectedClaimId.HasValue)
+                {
+                    CancelCtsLocked(ref _refreshCts);
                 }
                 _isBusy = false;
                 string balText = balanceCultCoin.HasValue ? $" ({balanceCultCoin.Value} CC)" : string.Empty;
@@ -1792,7 +1829,7 @@ namespace RustToDust.Net
                     return;
                 }
                 _activeClaim = null;
-                _claimCts = null;
+                CancelCtsLocked(ref _claimCts);
                 _activeClaimTask = null;
                 _isBusy = false;
                 _statusMessage = message;
@@ -1811,6 +1848,10 @@ namespace RustToDust.Net
 
         private void SetStatusLocked(string message, bool isError, bool clearBusy = false)
         {
+            if (_disposed)
+            {
+                return;
+            }
             if (clearBusy)
             {
                 _isBusy = false;
@@ -1820,11 +1861,26 @@ namespace RustToDust.Net
             _version++;
         }
 
-        private async Task RunBackgroundSafeAsync(Func<CancellationToken, Task> work)
+        private void StartBackgroundWork(Func<CancellationToken, Task> work)
+        {
+            CancellationToken lifetimeToken;
+            lock (_gate)
+            {
+                if (!_enableNetwork || _disposed)
+                {
+                    return;
+                }
+                lifetimeToken = _lifetimeCts.Token;
+            }
+
+            _ = RunBackgroundSafeAsync(work, lifetimeToken);
+        }
+
+        private async Task RunBackgroundSafeAsync(Func<CancellationToken, Task> work, CancellationToken lifetimeToken)
         {
             try
             {
-                await work(_lifetimeCts.Token).ConfigureAwait(false);
+                await work(lifetimeToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
