@@ -3050,7 +3050,7 @@ namespace RustToDust.ArenaBots.Common
             float closestZ = selfZ + segZ * t;
             float closestDistSq = (closestX - cx) * (closestX - cx) + (closestZ - cz) * (closestZ - cz);
 
-            if (selfR >= minR - 2f && closestDistSq >= minR * minR)
+            if (selfR >= minR - 2f && (closestDistSq >= minR * minR || selfR > minR + 65f))
             {
                 return (clampedGoalX, clampedGoalZ);
             }

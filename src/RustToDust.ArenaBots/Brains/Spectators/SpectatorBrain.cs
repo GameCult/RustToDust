@@ -137,7 +137,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 return _tier switch
                 {
                     SpectatorTier.Tourist => DecideNeutralTourist(in obs, in ctx),
-                    SpectatorTier.Patron => DecideNeutralPatron(in obs, in ctx),
+                    SpectatorTier.Patron => DecideNeutralPatron(in obs, in ctx, dt),
                     _ => DecideNeutralExemplar(in obs, in ctx)
                 };
             }
@@ -284,7 +284,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 FireGroupMask: 0);
         }
 
-        private BotDecision DecideNeutralPatron(in BotObservation obs, in BotSpectatorContext ctx)
+        private BotDecision DecideNeutralPatron(in BotObservation obs, in BotSpectatorContext ctx, float dt)
         {
             bool needsPerch = !_hasPerch || MathF.Abs(obs.Match.SafeRingRadius - _perchSafeRadius) >= 10f;
             if (needsPerch && (ctx.AllowHeavyReplan || !_hasPerch))
@@ -397,7 +397,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 _perchZ,
                 minOuterMarginM: 24f);
 
-            _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
+            _perchTransitTime += dt;
             var steering = _nav.SteerTowardGoal(
                 in obs,
                 wpX,
@@ -637,7 +637,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     minOuterMarginM: 24f);
             }
 
-            _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
+            _perchTransitTime += dt;
 
             var steering = _nav.SteerTowardGoal(
                 in obs,
