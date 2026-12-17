@@ -290,14 +290,21 @@ namespace RustToDust.ArenaBots.Brains.Spectators
 
             float throttle = steering.Throttle;
             float steer = steering.Steer;
-            if (selfR < hardFloor + 6f && obs.Self.Chassis.Mobility != MobilityKind.Wheeled)
+            if (selfR < hardFloor + 12f)
             {
-                float wpYaw = MathF.Atan2(wpX - obs.Self.Position.X, wpZ - obs.Self.Position.Z);
-                float yawErr = MatchRules.NormalizeAngle(wpYaw - obs.Self.Yaw);
-                if (MathF.Abs(yawErr) > 0.65f)
+                float outX = selfR > 1e-3f ? selfDx / selfR : MathF.Sin(obs.Self.Yaw);
+                float outZ = selfR > 1e-3f ? selfDz / selfR : MathF.Cos(obs.Self.Yaw);
+                float fwdDotOut = MathF.Sin(obs.Self.Yaw) * outX + MathF.Cos(obs.Self.Yaw) * outZ;
+                float moveDotOut = throttle * fwdDotOut;
+                if (moveDotOut < -0.05f)
                 {
                     throttle = 0f;
-                    steer = -Math.Clamp(yawErr * 1.95f, -1f, 1f);
+                    if (selfR < hardFloor + 6f && obs.Self.Chassis.Mobility != MobilityKind.Wheeled)
+                    {
+                        float wpYaw = MathF.Atan2(wpX - obs.Self.Position.X, wpZ - obs.Self.Position.Z);
+                        float yawErr = MatchRules.NormalizeAngle(wpYaw - obs.Self.Yaw);
+                        steer = -Math.Clamp(yawErr * 1.95f, -1f, 1f);
+                    }
                 }
             }
 
