@@ -10,6 +10,24 @@ namespace RustToDust.Net
         byte[] DevicePublicKey,
         byte[]? RawTokenBytes)
     {
+        public string? AccountName { get; init; }
+        public long? BalanceCultCoin { get; init; }
+        public long? LastRefreshedUnix { get; init; }
+
+        public CosmeticAuthCredentials(
+            byte[] devicePrivateKeySeed,
+            byte[] devicePublicKey,
+            byte[]? rawTokenBytes,
+            string? accountName,
+            long? balanceCultCoin,
+            long? lastRefreshedUnix = null)
+            : this(devicePrivateKeySeed, devicePublicKey, rawTokenBytes)
+        {
+            AccountName = accountName;
+            BalanceCultCoin = balanceCultCoin;
+            LastRefreshedUnix = lastRefreshedUnix;
+        }
+
         public bool HasToken =>
             RawTokenBytes is { Length: > 0 } &&
             DevicePrivateKeySeed is { Length: CosmeticEntitlementVerifier.PrivateKeySeedLength } &&
@@ -26,6 +44,15 @@ namespace RustToDust.Net
 
         [JsonPropertyName("tokenBase64")]
         public string? TokenBase64 { get; init; }
+
+        [JsonPropertyName("accountName")]
+        public string? AccountName { get; init; }
+
+        [JsonPropertyName("balanceCultCoin")]
+        public long? BalanceCultCoin { get; init; }
+
+        [JsonPropertyName("lastRefreshedUnix")]
+        public long? LastRefreshedUnix { get; init; }
     }
 
     /// <summary>
@@ -42,6 +69,7 @@ namespace RustToDust.Net
             PropertyNameCaseInsensitive = true
         };
 
+        private readonly object _gate = new();
         private readonly string? _storagePath;
         private CosmeticAuthCredentials? _cached;
 
@@ -54,9 +82,17 @@ namespace RustToDust.Net
 
         public CosmeticAuthCredentials LoadCredentials(bool createIfMissing = true)
         {
+            lock (_gate)
+            {
+                return CloneCredentials(LoadCredentialsLocked(createIfMissing));
+            }
+        }
+
+        private CosmeticAuthCredentials LoadCredentialsLocked(bool createIfMissing)
+        {
             if (_cached is not null)
             {
-                return CloneCredentials(_cached);
+                return _cached;
             }
 
             if (_storagePath is not null && File.Exists(_storagePath))
@@ -72,8 +108,13 @@ namespace RustToDust.Net
                         {
                             byte[] pub = CosmeticEntitlementVerifier.DeriveEd25519PublicKey(seed);
                             byte[]? tokenBytes = TryDecodeOptionalBase64(data.TokenBase64);
-                            _cached = new CosmeticAuthCredentials(seed, pub, tokenBytes);
-                            return CloneCredentials(_cached);
+                            string? accountName = tokenBytes is { Length: > 0 } && !string.IsNullOrWhiteSpace(data.AccountName)
+                                ? data.AccountName.Trim()
+                                : null;
+                            long? balance = tokenBytes is { Length: > 0 } ? data.BalanceCultCoin : null;
+                            long? refreshed = tokenBytes is { Length: > 0 } ? data.LastRefreshedUnix : null;
+                            _cached = new CosmeticAuthCredentials(seed, pub, tokenBytes, accountName, balance, refreshed);
+                            return _cached;
                         }
                     }
                 }
@@ -87,28 +128,47 @@ namespace RustToDust.Net
             _cached = new CosmeticAuthCredentials(freshSeed, freshPub, null);
             if (createIfMissing && _storagePath is not null)
             {
-                Persist(_cached);
+                PersistLocked(_cached);
             }
-            return CloneCredentials(_cached);
+            return _cached;
         }
 
-        public void SaveToken(byte[]? rawTokenBytes)
+        public void SaveToken(byte[]? rawTokenBytes) =>
+            SaveEntitlementSession(rawTokenBytes, accountName: null, balanceCultCoin: null, lastRefreshedUnix: null);
+
+        public void SaveEntitlementSession(
+            byte[]? rawTokenBytes,
+            string? accountName,
+            long? balanceCultCoin,
+            long? lastRefreshedUnix = null)
         {
-            CosmeticAuthCredentials current = LoadCredentials(createIfMissing: false);
-            byte[]? tokenCopy = rawTokenBytes is { Length: > 0 } ? (byte[])rawTokenBytes.Clone() : null;
-            _cached = new CosmeticAuthCredentials(
-                (byte[])current.DevicePrivateKeySeed.Clone(),
-                (byte[])current.DevicePublicKey.Clone(),
-                tokenCopy);
-            if (_storagePath is not null)
+            lock (_gate)
             {
-                Persist(_cached);
+                CosmeticAuthCredentials current = LoadCredentialsLocked(createIfMissing: false);
+                byte[]? tokenCopy = rawTokenBytes is { Length: > 0 } ? (byte[])rawTokenBytes.Clone() : null;
+                string? safeAccount = tokenCopy is not null && !string.IsNullOrWhiteSpace(accountName)
+                    ? accountName.Trim()
+                    : null;
+                long? safeBalance = tokenCopy is not null ? balanceCultCoin : null;
+                long? safeRefreshed = tokenCopy is not null ? lastRefreshedUnix : null;
+
+                _cached = new CosmeticAuthCredentials(
+                    (byte[])current.DevicePrivateKeySeed.Clone(),
+                    (byte[])current.DevicePublicKey.Clone(),
+                    tokenCopy,
+                    safeAccount,
+                    safeBalance,
+                    safeRefreshed);
+                if (_storagePath is not null)
+                {
+                    PersistLocked(_cached);
+                }
             }
         }
 
-        public void ClearToken() => SaveToken(null);
+        public void ClearToken() => SaveEntitlementSession(null, null, null, null);
 
-        private void Persist(CosmeticAuthCredentials creds)
+        private void PersistLocked(CosmeticAuthCredentials creds)
         {
             if (_storagePath is null) return;
             try
@@ -125,7 +185,10 @@ namespace RustToDust.Net
                     DevicePrivateKeySeedBase64 = Convert.ToBase64String(creds.DevicePrivateKeySeed),
                     TokenBase64 = creds.RawTokenBytes is { Length: > 0 }
                         ? Convert.ToBase64String(creds.RawTokenBytes)
-                        : null
+                        : null,
+                    AccountName = creds.AccountName,
+                    BalanceCultCoin = creds.BalanceCultCoin,
+                    LastRefreshedUnix = creds.LastRefreshedUnix
                 };
 
                 string json = JsonSerializer.Serialize(data, JsonOptions);
@@ -160,6 +223,9 @@ namespace RustToDust.Net
             new(
                 (byte[])src.DevicePrivateKeySeed.Clone(),
                 (byte[])src.DevicePublicKey.Clone(),
-                src.RawTokenBytes is { Length: > 0 } ? (byte[])src.RawTokenBytes.Clone() : null);
+                src.RawTokenBytes is { Length: > 0 } ? (byte[])src.RawTokenBytes.Clone() : null,
+                src.AccountName,
+                src.BalanceCultCoin,
+                src.LastRefreshedUnix);
     }
 }
