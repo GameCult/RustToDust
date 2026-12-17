@@ -1578,7 +1578,26 @@ namespace RustToDust.Tests
                 Self = CreateSpectatorSelf(1001, new Vector3(205f, 2f, 0f), 0f, Catalog.Paladin),
                 Allies = new[]
                 {
-                    new BotVisibleAlly(1002, 250, new Vector3(209f, 2f, 0f), Vector3.Zero, 0f, 1f, 1f)
+                    new BotAllyState(
+                        SlotId: 1002,
+                        IsSquadLeader: false,
+                        SquadRank: 1,
+                        Lifecycle: ContenderLifecycle.Active,
+                        Position: new Vector3(209f, 2f, 0f),
+                        Velocity: Vector3.Zero,
+                        Yaw: 0f,
+                        ChassisId: Catalog.Paladin.Id,
+                        CoreHpRatio: 1f,
+                        TotalArmorRatio: 1f,
+                        MaxThermalRatio: 0.1f,
+                        TargetContenderId: null,
+                        InDropPod: false,
+                        PodPhase: OrbitalPodPhase.None,
+                        PodPosition: Vector3.Zero,
+                        PodVelocity: Vector3.Zero,
+                        PodYaw: 0f,
+                        PodLookForward: Vector2.UnitY,
+                        PodLastAgl: 0f)
                 },
                 VisibleContenders = new[]
                 {
