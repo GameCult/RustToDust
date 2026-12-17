@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using Godot;
 using RustToDust.Core;
 
@@ -31,8 +33,82 @@ public sealed class BuildingPbrAssets
 /// </summary>
 public static class BuildingPbrLibrary
 {
+    private sealed class BuildingPbrCpuData
+    {
+        public required int Resolution { get; init; }
+        public required Image[] AlbedoImages { get; init; }
+        public required Image[] NormalImages { get; init; }
+        public required Image[] OrmhImages { get; init; }
+        public required Vector3[] LayerMeanLinearRgb { get; init; }
+        public required float[] LayerWorldScales { get; init; }
+        public required double DecodeTimeMs { get; init; }
+    }
+
     private static readonly object Gate = new();
     private static BuildingPbrAssets? _cached;
+    private static BuildingPbrCpuData? _cpuCached;
+    private static Task<BuildingPbrCpuData>? _warmTask;
+
+    public static bool IsWarmed =>
+        Volatile.Read(ref _cached) is not null
+        || Volatile.Read(ref _cpuCached) is not null
+        || (Volatile.Read(ref _warmTask) is { IsCompleted: true });
+
+    /// <summary>
+    /// Decodes and mipmaps the 30 building PBR PNGs on a background thread so the main thread
+    /// only runs <c>Texture2DArray.CreateFromImages</c>. Caller MUST capture
+    /// <paramref name="canCompressBc"/> from <c>OS.HasFeature("editor")</c> on the main thread.
+    /// </summary>
+    public static void StartWarmInBackground(bool canCompressBc)
+    {
+        if (Volatile.Read(ref _cached) is not null || Volatile.Read(ref _cpuCached) is not null)
+        {
+            return;
+        }
+
+        if (RenderingServer.GetRenderingDevice() is null)
+        {
+            var fb = CreateFallbackAssets();
+            lock (Gate)
+            {
+                _cached ??= fb;
+            }
+            return;
+        }
+
+        string dir;
+        try
+        {
+            dir = LocatePbrDirectory();
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"BuildingPbrLibrary: PBR directory not located ({ex.Message}); using 4x4 fallback arrays.");
+            var fb = CreateFallbackAssets();
+            lock (Gate)
+            {
+                _cached ??= fb;
+            }
+            return;
+        }
+
+        lock (Gate)
+        {
+            if (_cached is not null || _cpuCached is not null || _warmTask is not null)
+            {
+                return;
+            }
+            _warmTask = Task.Run(() =>
+            {
+                BuildingPbrCpuData cpu = DecodeCpuFromDirectory(dir, canCompressBc);
+                lock (Gate)
+                {
+                    _cpuCached ??= cpu;
+                }
+                return cpu;
+            });
+        }
+    }
 
     private static readonly Vector3[] DefaultLayerMeans =
     {
@@ -62,10 +138,36 @@ public static class BuildingPbrLibrary
 
     public static BuildingPbrAssets LoadOrFallback()
     {
+        BuildingPbrAssets? existing = Volatile.Read(ref _cached);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        BuildingPbrCpuData? cpuReady;
+        Task<BuildingPbrCpuData>? warmTask;
         lock (Gate)
         {
             if (_cached is not null)
             {
+                return _cached;
+            }
+            cpuReady = _cpuCached;
+            warmTask = _warmTask;
+        }
+
+        if (cpuReady is null && warmTask is not null)
+        {
+            cpuReady = warmTask.GetAwaiter().GetResult();
+        }
+
+        if (cpuReady is not null)
+        {
+            BuildingPbrAssets uploaded = FinalizeGpuAssets(cpuReady, Stopwatch.GetTimestamp());
+            lock (Gate)
+            {
+                _cached ??= uploaded;
+                _cpuCached = null;
                 return _cached;
             }
         }
@@ -107,6 +209,13 @@ public static class BuildingPbrLibrary
     public static BuildingPbrAssets LoadFromDirectory(string dir)
     {
         long t0 = Stopwatch.GetTimestamp();
+        BuildingPbrCpuData cpu = DecodeCpuFromDirectory(dir, OS.HasFeature("editor"));
+        return FinalizeGpuAssets(cpu, t0);
+    }
+
+    private static BuildingPbrCpuData DecodeCpuFromDirectory(string dir, bool canCompressBc)
+    {
+        long t0 = Stopwatch.GetTimestamp();
         if (!Directory.Exists(dir))
         {
             throw new DirectoryNotFoundException($"Missing building PBR directory '{dir}'.");
@@ -127,10 +236,6 @@ public static class BuildingPbrLibrary
         var norPaths = new string[layerCount];
         var ormhPaths = new string[layerCount];
 
-        // Runtime S3TC/BC5 compression (cvtt) is editor-only in Godot export templates;
-        // capture on main thread before dispatching worker group tasks.
-        bool canCompressBc = OS.HasFeature("editor");
-
         for (int i = 0; i < layerCount; i++)
         {
             BuildingPbrLayerManifest layer = manifest.Layers[i];
@@ -143,12 +248,12 @@ public static class BuildingPbrLibrary
             ormhPaths[i] = Path.Combine(dir, layer.Files.Ormh);
         }
 
-        var albDecoded = new Image?[layerCount];
-        var norDecoded = new Image?[layerCount];
-        var ormhDecoded = new Image?[layerCount];
+        var albDecoded = new Image[layerCount];
+        var norDecoded = new Image[layerCount];
+        var ormhDecoded = new Image[layerCount];
         var errors = new Exception?[layerCount];
 
-        void ProcessLayer(int i)
+        Parallel.For(0, layerCount, i =>
         {
             Image? alb = null;
             Image? nor = null;
@@ -202,10 +307,7 @@ public static class BuildingPbrLibrary
                 ormh?.Dispose();
                 errors[i] = ex;
             }
-        }
-
-        long groupTaskId = WorkerThreadPool.AddGroupTask(Callable.From<int>(ProcessLayer), layerCount);
-        WorkerThreadPool.WaitForGroupTaskCompletion(groupTaskId);
+        });
 
         for (int i = 0; i < layerCount; i++)
         {
@@ -221,18 +323,34 @@ public static class BuildingPbrLibrary
             }
         }
 
+        double decodeMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+        return new BuildingPbrCpuData
+        {
+            Resolution = res,
+            AlbedoImages = albDecoded,
+            NormalImages = norDecoded,
+            OrmhImages = ormhDecoded,
+            LayerMeanLinearRgb = means,
+            LayerWorldScales = scales,
+            DecodeTimeMs = decodeMs
+        };
+    }
+
+    private static BuildingPbrAssets FinalizeGpuAssets(BuildingPbrCpuData cpu, long t0)
+    {
+        int layerCount = BuildingPbrAssets.ExpectedLayerCount;
         var albedoImgs = new Godot.Collections.Array<Image>();
         var normalImgs = new Godot.Collections.Array<Image>();
         var ormhImgs = new Godot.Collections.Array<Image>();
         for (int i = 0; i < layerCount; i++)
         {
-            albedoImgs.Add(albDecoded[i]!);
-            normalImgs.Add(norDecoded[i]!);
-            ormhImgs.Add(ormhDecoded[i]!);
+            albedoImgs.Add(cpu.AlbedoImages[i]);
+            normalImgs.Add(cpu.NormalImages[i]);
+            ormhImgs.Add(cpu.OrmhImages[i]);
         }
-        Image.Format albFmt = albDecoded[layerCount - 1]!.GetFormat();
-        Image.Format norFmt = norDecoded[layerCount - 1]!.GetFormat();
-        Image.Format ormhFmt = ormhDecoded[layerCount - 1]!.GetFormat();
+        Image.Format albFmt = cpu.AlbedoImages[layerCount - 1].GetFormat();
+        Image.Format norFmt = cpu.NormalImages[layerCount - 1].GetFormat();
+        Image.Format ormhFmt = cpu.OrmhImages[layerCount - 1].GetFormat();
 
         var albedoArr = new Texture2DArray();
         Error errA = albedoArr.CreateFromImages(albedoImgs);
@@ -251,16 +369,16 @@ public static class BuildingPbrLibrary
                 $"BuildingPbrLibrary: Texture2DArray.CreateFromImages failed (albedo={errA}, normal={errN}, ormh={errO}).");
         }
 
-        double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
-        GD.Print($"BuildingPbrLibrary: loaded {BuildingPbrAssets.ExpectedLayerCount}x{res}x{res} PBR arrays in {ms:F1} ms (albedo={albFmt}, normal={norFmt}, ormh={ormhFmt})");
+        double ms = cpu.DecodeTimeMs + (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+        GD.Print($"BuildingPbrLibrary: loaded {BuildingPbrAssets.ExpectedLayerCount}x{cpu.Resolution}x{cpu.Resolution} PBR arrays in {ms:F1} ms (albedo={albFmt}, normal={norFmt}, ormh={ormhFmt})");
 
         return new BuildingPbrAssets
         {
             AlbedoArray = albedoArr,
             NormalArray = normalArr,
             OrmhArray = ormhArr,
-            LayerMeanLinearRgb = means,
-            LayerWorldScales = scales,
+            LayerMeanLinearRgb = cpu.LayerMeanLinearRgb,
+            LayerWorldScales = cpu.LayerWorldScales,
             IsFallback = false,
             LoadTimeMs = ms
         };

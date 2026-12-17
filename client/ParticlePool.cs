@@ -429,7 +429,7 @@ public partial class ParticlePool : Node3D
         }
     }
 
-    public void EmitPodReentryRibbon(int podId, Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender, Vector3 camPos, bool hasCam, bool emitSparks)
+    public void EmitPodReentryRibbon(int podId, Vector3 podPos, Vector3 podVel, Vector3 podUp, float heatGlow, bool isContender, Vector3 camPos, bool hasCam, bool emitSparks)
     {
         EnsureInitialized();
         if (hasCam && podPos.DistanceSquaredTo(camPos) > 650f * 650f)
@@ -437,32 +437,24 @@ public partial class ParticlePool : Node3D
             return;
         }
 
-        _volumetrics?.UpdatePodReentryRibbon(podId, podPos, podVel, heatGlow, isContender);
+        Vector3 upTrail = podUp.LengthSquared() > 1e-4f ? podUp.Normalized() : Vector3.Up;
+        _volumetrics?.UpdatePodReentryRibbon(podId, podPos, podVel, upTrail, heatGlow, isContender);
         if (emitSparks)
         {
-            _gpuSparks?.EmitEmberBurst(podPos, isContender ? 20 : 12, new Color(4.4f, 2.2f, 0.55f, 0.95f), 2.8f, 0.030f);
+            float podScale = isContender ? 1.0f : 0.72f;
+            Vector3 shoulderPos = podPos + upTrail * (0.45f * podScale);
+            _gpuSparks?.EmitPodAblationEmbers(shoulderPos, upTrail, podScale, isContender ? 20 : 12, new Color(4.4f, 2.2f, 0.55f, 0.95f));
         }
     }
 
     public void RetirePodReentryRibbon(int podId) =>
         _volumetrics?.RetirePodReentryRibbon(podId);
 
-    public void EmitPodReentryStreak(Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender, Vector3 camPos, bool hasCam)
-    {
-        EnsureInitialized();
-        if (hasCam && podPos.DistanceSquaredTo(camPos) > 650f * 650f)
-        {
-            return;
-        }
-
-        _volumetrics?.EmitPodReentryPlume(podPos, podVel, heatGlow, isContender);
-        _gpuSparks?.EmitEmberBurst(podPos, isContender ? 20 : 12, new Color(4.4f, 2.2f, 0.55f, 0.95f), 2.8f, 0.030f);
-    }
-
     public void EmitPodRetroBurn(
         Vector3 podBasePos,
         float agl,
         Color groundTint,
+        Vector3 podUp,
         bool isContender,
         bool isLocal,
         Vector3 camPos,
@@ -475,12 +467,13 @@ public partial class ParticlePool : Node3D
             return;
         }
 
-        _volumetrics?.EmitPodRetroPlume(podBasePos, agl, groundTint, isContender);
-        _gpuSparks?.EmitPodRetroSparksAndDust(podBasePos, agl, groundTint, isContender);
+        Vector3 upDir = podUp.LengthSquared() > 1e-4f ? podUp.Normalized() : Vector3.Up;
+        _volumetrics?.EmitPodRetroPlume(podBasePos, agl, groundTint, upDir, isContender);
+        _gpuSparks?.EmitPodRetroSparksAndDust(podBasePos, agl, groundTint, upDir, isContender);
 
         if (isLocal || !hasCam || distSq <= 95f * 95f)
         {
-            SpawnFlashLight(podBasePos - new Vector3(0f, 0.6f, 0f), new Color(1.0f, 0.60f, 0.18f), 3.8f, 14f, 0.09f, priority: isLocal ? 8 : 3);
+            SpawnFlashLight(podBasePos - upDir * 0.6f, new Color(1.0f, 0.60f, 0.18f), 3.8f, 14f, 0.09f, priority: isLocal ? 8 : 3);
         }
     }
 

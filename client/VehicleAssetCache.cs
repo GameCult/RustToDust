@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using Godot;
@@ -148,21 +149,90 @@ public sealed class VehicleAssetCache : IDisposable
     public IReadOnlyDictionary<string, GearTemplate> Gear => _gear;
     public IReadOnlyDictionary<string, WeaponPartTemplate> WeaponParts => _weaponParts;
 
-    public void PreloadAll()
+    private enum PreloadItemKind : byte
     {
+        Vehicle,
+        Gear,
+        WeaponPart,
+        DropPod
+    }
+
+    private readonly record struct PreloadItem(PreloadItemKind Kind, string Id);
+
+    private static readonly PreloadItem[] OrderedPreloadItems = BuildOrderedPreloadItems();
+
+    private static PreloadItem[] BuildOrderedPreloadItems()
+    {
+        var items = new List<PreloadItem>(Catalog.PackagesById.Count + ExpectedGearIds.Length + ExpectedWeaponPartIds.Length + 1);
         foreach (var pkg in Catalog.PackagesById.Values)
         {
-            GetOrLoadVehicle(pkg.Id);
+            items.Add(new PreloadItem(PreloadItemKind.Vehicle, pkg.Id));
         }
         foreach (string gearId in ExpectedGearIds)
         {
-            GetOrLoadGear(gearId);
+            items.Add(new PreloadItem(PreloadItemKind.Gear, gearId));
         }
         foreach (string partId in ExpectedWeaponPartIds)
         {
-            GetOrLoadWeaponPart(partId);
+            items.Add(new PreloadItem(PreloadItemKind.WeaponPart, partId));
         }
-        GetOrLoadDropPod();
+        items.Add(new PreloadItem(PreloadItemKind.DropPod, "drop_pod"));
+        return items.ToArray();
+    }
+
+    private void LoadPreloadItem(PreloadItem item)
+    {
+        switch (item.Kind)
+        {
+            case PreloadItemKind.Vehicle:
+                GetOrLoadVehicle(item.Id);
+                break;
+            case PreloadItemKind.Gear:
+                GetOrLoadGear(item.Id);
+                break;
+            case PreloadItemKind.WeaponPart:
+                GetOrLoadWeaponPart(item.Id);
+                break;
+            case PreloadItemKind.DropPod:
+                GetOrLoadDropPod();
+                break;
+        }
+    }
+
+    public int PreloadTotalCount => OrderedPreloadItems.Length;
+
+    public void PreloadAll()
+    {
+        for (int i = 0; i < OrderedPreloadItems.Length; i++)
+        {
+            LoadPreloadItem(OrderedPreloadItems[i]);
+        }
+    }
+
+    public bool PreloadNextStep(ref int cursor, double budgetMs, out int done, out int total)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        total = OrderedPreloadItems.Length;
+        if (cursor >= total)
+        {
+            done = total;
+            return true;
+        }
+
+        long t0 = Stopwatch.GetTimestamp();
+        double toMs = 1000.0 / Stopwatch.Frequency;
+        while (cursor < total)
+        {
+            LoadPreloadItem(OrderedPreloadItems[cursor]);
+            cursor++;
+            if (cursor >= total || (Stopwatch.GetTimestamp() - t0) * toMs >= budgetMs)
+            {
+                break;
+            }
+        }
+
+        done = Math.Clamp(cursor, 0, total);
+        return cursor >= total;
     }
 
     public WeaponPartTemplate GetOrLoadWeaponPart(string partId)

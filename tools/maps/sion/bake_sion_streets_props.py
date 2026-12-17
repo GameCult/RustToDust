@@ -645,13 +645,33 @@ def _emit_outer_skirt_seg(
     overpass0: bool = False, overpass1: bool = False,
     ref_pt: tuple[float, float] | None = None,
     ref_pt2: tuple[float, float] | None = None,
+    water_excl_polys: list[Polygon] | None = None,
+    water_excl_tree: STRtree | None = None,
 ) -> None:
-    """Emit outer skirt quad dropping outward along segment normal so bot never crosses or tilts inward."""
+    """Emit outer skirt quad dropping outward along segment normal with hillside bevel flare & water exclusion."""
     if math.hypot(float(top1[0] - top0[0]), float(top1[2] - top0[2])) < 0.05:
         return
     _, _, nx, nz = _seg_outward_normal(top0, top1, approx_out_x, approx_out_z, ref_pt=ref_pt, ref_pt2=ref_pt2)
-    bx0, bz0 = float(top0[0]) + nx * bevel, float(top0[2]) + nz * bevel
-    bx1, bz1 = float(top1[0]) + nx * bevel, float(top1[2]) + nz * bevel
+    bevel_use = bevel
+    if hm is not None and not overpass0 and not overpass1:
+        px0, pz0 = float(top0[0]) + nx * bevel, float(top0[2]) + nz * bevel
+        px1, pz1 = float(top1[0]) + nx * bevel, float(top1[2]) + nz * bevel
+        drop_est = max(
+            0.0,
+            float(top0[1]) - _sample_hm_scalar(hm, px0, pz0),
+            float(top1[1]) - _sample_hm_scalar(hm, px1, pz1),
+        )
+        if drop_est > 0.28:
+            bevel_use = min(0.85, max(bevel, 0.55 + 0.30 * min(1.0, (drop_est - 0.28) / 1.20)))
+    bx0, bz0 = float(top0[0]) + nx * bevel_use, float(top0[2]) + nz * bevel_use
+    bx1, bz1 = float(top1[0]) + nx * bevel_use, float(top1[2]) + nz * bevel_use
+    if (not overpass0 and not overpass1) and water_excl_tree is not None and water_excl_polys:
+        sk_line = LineString([(bx0, bz0), (bx1, bz1)])
+        sk_top = LineString([(float(top0[0]), float(top0[2])), (float(top1[0]), float(top1[2]))])
+        for wi in water_excl_tree.query(sk_line):
+            wp = water_excl_polys[int(wi)]
+            if wp.intersects(sk_line) or wp.intersects(sk_top):
+                return
     if hm is not None and not overpass0:
         by0 = min(float(top0[1]) - SKIRT_DROP_M, _sample_hm_scalar(hm, bx0, bz0) - 0.14)
     else:
@@ -1256,6 +1276,8 @@ def _emit_curved_curb_sw(
     owner_poly_prep=None,
     emitted_sw_polys: list[tuple[Polygon, float, float]] | None = None,
     pending_sw_outer_edges: list[tuple] | None = None,
+    water_excl_polys: list[Polygon] | None = None,
+    water_excl_tree: STRtree | None = None,
 ) -> None:
     """Emit curved granite curb face, wrap-around sidewalk, outer skirt, and collision bevel."""
     m = len(pts_xz)
@@ -1293,6 +1315,35 @@ def _emit_curved_curb_sw(
                     else:
                         lo = mid
                 sw_eff[k] = lo if lo > 0.08 else 0.0
+
+    # Clip outward sidewalk on non-island curved curbs against open stream corridors (water_excl_polys)
+    water_clipped_k = np.zeros(m, dtype=bool)
+    if (not is_island) and water_excl_tree is not None and water_excl_polys:
+        for k in range(m):
+            if sw_eff[k] <= 0.05:
+                continue
+            px_w, pz_w = float(pts_xz[k, 0]), float(pts_xz[k, 1])
+            cx_w = px_w + float(out_n[k, 0]) * 0.04
+            cz_w = pz_w + float(out_n[k, 1]) * 0.04
+            ox_w = px_w + float(out_n[k, 0]) * (0.04 + float(sw_eff[k]))
+            oz_w = pz_w + float(out_n[k, 1]) * (0.04 + float(sw_eff[k]))
+            sw_seg_w = LineString([(cx_w, cz_w), (ox_w, oz_w)])
+            for wi in water_excl_tree.query(sw_seg_w):
+                wp = water_excl_polys[int(wi)]
+                if wp.intersects(sw_seg_w):
+                    water_clipped_k[k] = True
+                    diff_w = sw_seg_w.difference(wp)
+                    if diff_w.is_empty:
+                        sw_eff[k] = 0.0
+                    else:
+                        d_rem_w = float(Point(cx_w, cz_w).distance(diff_w.boundary)) if not isinstance(diff_w, LineString) else float(diff_w.length)
+                        if d_rem_w < 0.35 or wp.contains(Point(cx_w, cz_w)):
+                            sw_eff[k] = 0.0
+                        else:
+                            sw_eff[k] = min(float(sw_eff[k]), d_rem_w)
+                    if sw_eff[k] <= 0.05:
+                        sw_eff[k] = 0.0
+                        break
 
     ref_hw = hw_dm * 0.1
     bu_pad = blocker_union
@@ -1344,7 +1395,11 @@ def _emit_curved_curb_sw(
             g0 = np.array([p0[0], yg0, p0[1]], dtype=np.float64)
             g1 = np.array([p1[0], yg1, p1[1]], dtype=np.float64)
 
-            has_curb = (sw0 > 0.05 or sw1 > 0.05) or (is_island and (r0 > 0.02 or r1 > 0.02))
+            has_curb = ((sw0 > 0.05 or sw1 > 0.05) and not (water_clipped_k[k] and water_clipped_k[k + 1] and (sw0 <= 0.05 or sw1 <= 0.05))) or (is_island and (r0 > 0.02 or r1 > 0.02))
+            if has_curb and (not is_island) and water_excl_tree is not None and water_excl_polys:
+                c_mid_w = Point(0.5 * float(p0[0] + p1[0]), 0.5 * float(p0[1] + p1[1]))
+                if any(water_excl_polys[int(wi)].contains(c_mid_w) for wi in water_excl_tree.query(c_mid_w)):
+                    has_curb = False
             if has_curb:
                 ys0 = yg0 + r0
                 ys1 = yg1 + r1
@@ -1460,7 +1515,7 @@ def _emit_curved_curb_sw(
 
                 if emit_collision and not skip_sw:
                     if sw_bu is not None:
-                        tb.add_col_quad_up(g0, c0, c1, g1)
+                        pass
                     elif eff_sw0 >= 0.80 and eff_sw1 >= 0.80:
                         ramp0 = min(0.42, 0.04 + eff_sw0 * 0.55)
                         ramp1 = min(0.42, 0.04 + eff_sw1 * 0.55)
@@ -1533,6 +1588,7 @@ def _emit_curved_curb_sw(
                     0.32, u0, u1, ref_hw, ref_hw + 0.32, road_surf, hw_dm,
                     ao_top=218, ao_bot=205,
                     ref_pt=ref_no_sw,
+                    water_excl_polys=water_excl_polys, water_excl_tree=water_excl_tree,
                 )
 
 
@@ -1560,6 +1616,8 @@ def _emit_culdesac_cap(
     all_deck_tree: STRtree | None = None,
     committed_grid: dict | None = None,
     committed_insert_fn=None,
+    water_excl_polys: list[Polygon] | None = None,
+    water_excl_tree: STRtree | None = None,
 ) -> None:
     """Emit 6-segment semicircular end-cap fan + curved curb/sidewalk/skirt at interior deg==1 dead ends."""
     tb = _assign_tile(tiles, float(center_xz[0]), float(center_xz[1]))
@@ -1665,6 +1723,8 @@ def _emit_culdesac_cap(
         all_deck_polys=all_deck_polys, all_deck_tree=all_deck_tree,
         blocker_union=blocker_union,
         owner_poly_prep=prep(fan_poly) if not fan_poly.is_empty else None,
+        water_excl_polys=water_excl_polys,
+        water_excl_tree=water_excl_tree,
     )
 
 
@@ -1710,7 +1770,7 @@ def build_road_graph(edges: list[dict]) -> dict:
         grid[(int(math.floor(x / 0.25)), int(math.floor(z / 0.25)))].append(idx)
 
     for idx, (_, _, x, z, z3d, kun) in enumerate(endpoints):
-        if (200 <= kun <= 600) or kun == 1000:
+        if kun == 1000:
             continue
         cx, cz = int(math.floor(x / 0.25)), int(math.floor(z / 0.25))
         for dx in (-1, 0, 1):
@@ -1719,9 +1779,10 @@ def build_road_graph(edges: list[dict]) -> dict:
                     if jdx <= idx:
                         continue
                     _, _, x2, z2, z3d_2, kun2 = endpoints[jdx]
-                    if (200 <= kun2 <= 600) or kun2 == 1000:
+                    if kun2 == 1000:
                         continue
-                    if math.hypot(x - x2, z - z2) <= 0.15 and abs(z3d - z3d_2) < 2.0:
+                    dz_lim = 1.5 if ((200 <= kun <= 600) or (200 <= kun2 <= 600)) else 2.0
+                    if math.hypot(x - x2, z - z2) <= 0.15 and abs(z3d - z3d_2) < dz_lim:
                         union(idx, jdx)
 
     comp: dict[int, list[int]] = defaultdict(list)
@@ -1829,6 +1890,25 @@ def build_road_graph(edges: list[dict]) -> dict:
                 if a != b:
                     cpar[b] = a
 
+    # Merge nearly coincident parallel-carriageway junction nodes whose half-widths would overlap
+    junc_meta = {}
+    for nid in junc_nodes:
+        mx, mz = node_pos[nid]
+        max_hw_n = max((edges[uid]["hw"] for uid, _ in node_spokes[nid]), default=2.0)
+        zs_n = [edges[uid]["z0" if ei == 0 else "z1"] for uid, ei in node_spokes[nid]]
+        mz3 = sum(zs_n) / max(1, len(zs_n))
+        junc_meta[nid] = (mx, mz, max_hw_n, mz3)
+    for ia in range(len(junc_nodes)):
+        na = junc_nodes[ia]
+        xa, za, hwa, z3a = junc_meta[na]
+        for ib in range(ia + 1, len(junc_nodes)):
+            nb = junc_nodes[ib]
+            xb, zb, hwb, z3b = junc_meta[nb]
+            if abs(z3a - z3b) < 1.5 and math.hypot(xa - xb, za - zb) < 0.45 * (hwa + hwb):
+                ca, cb = cfind(na), cfind(nb)
+                if ca != cb:
+                    cpar[cb] = ca
+
     junc_clusters: dict[int, set[int]] = defaultdict(set)
     for n in junc_nodes:
         junc_clusters[cfind(n)].add(n)
@@ -1900,6 +1980,8 @@ def _build_chains_and_emit_topology(
     emit_collision: bool = True,
     bldg_footprints: list[Polygon] | None = None,
     rail_lines: list[np.ndarray] | None = None,
+    water_excl_polys: list[Polygon] | None = None,
+    water_excl_tree: STRtree | None = None,
 ) -> dict:
     """
     Execute Steps B (Degree-2 Chain Merge & Miter Strips), C (Junction Polygons & Fillets),
@@ -2399,7 +2481,15 @@ def _build_chains_and_emit_topology(
         dc = _sample_hm_scalar(hm, float(mc[0]), float(mc[1]))
         dl = _sample_hm_scalar(hm, float(ml[0]), float(ml[1]))
         dr = _sample_hm_scalar(hm, float(mr[0]), float(mr[1]))
-        yg = max(dc, 0.5 * (dl + dr)) + GUTTER_CLEAR_M + tb_shared
+        yg_base = max(dc, 0.5 * (dl + dr))
+        for _, _, end_sp in ch["edge_spans"]:
+            bp_e = end_sp.get("bridge_pts") or end_sp.get("overpass_pts")
+            if bp_e is not None and len(bp_e[1]) > 0:
+                d2_b = (bp_e[0][:, 0] - float(mc[0])) ** 2 + (bp_e[0][:, 1] - float(mc[1])) ** 2
+                bi_b = int(np.argmin(d2_b))
+                if float(d2_b[bi_b]) <= 36.0:
+                    yg_base = max(yg_base, float(bp_e[1][bi_b]))
+        yg = yg_base + GUTTER_CLEAR_M + tb_shared
         return MouthAnchor(
             x=float(mc[0]), z=float(mc[1]),
             td_x=float(td[0]), td_z=float(td[1]),
@@ -2779,6 +2869,7 @@ def _build_chains_and_emit_topology(
                     np.full(m_hc, CURB_RISE_M, dtype=np.float64),
                     hw_dm_rb, rb_surf, poly_inner_prep=poly_inner_prep,
                     emit_collision=emit_collision, is_island=True,
+                    water_excl_polys=water_excl_polys, water_excl_tree=water_excl_tree,
                 )
                 # Cap the central island inside the 0.45m granite apron so there is no hollow hole
                 apron_ring = [
@@ -2980,9 +3071,10 @@ def _build_chains_and_emit_topology(
         ys_ch_m = _sample_hm(hm, ch["pts"][:, 0], ch["pts"][:, 1])
         z_ov_max = float(ys_ch_m.max())
         for _, _, sp_e in ch["edge_spans"]:
-            ov_p = sp_e.get("overpass_pts")
-            if ov_p is not None and len(ov_p[1]) > 0:
-                z_ov_max = max(z_ov_max, float(np.max(ov_p[1])))
+            for k_ov in ("overpass_pts", "bridge_pts"):
+                ov_p = sp_e.get(k_ov)
+                if ov_p is not None and len(ov_p[1]) > 0:
+                    z_ov_max = max(z_ov_max, float(np.max(ov_p[1])))
         aa_n = mouth_anchors.get((cid_n, 0))
         ab_n = mouth_anchors.get((cid_n, 1))
         fix_a = bool(aa_n is not None and aa_n.is_junc_or_rb)
@@ -3017,6 +3109,7 @@ def _build_chains_and_emit_topology(
             all_poly_inners=all_poly_inners, poly_inner_tree=poly_inner_tree,
             chain_nbrs=chain_nbrs, chain_nbr_tree=chain_nbr_tree,
             jr_polys_info=jr_polys_info, jr_poly_tree=jr_poly_tree,
+            water_excl_polys=water_excl_polys, water_excl_tree=water_excl_tree,
         )
         if geom is None:
             continue
@@ -3099,6 +3192,8 @@ def _build_chains_and_emit_topology(
             all_deck_polys=all_deck_polys, all_deck_tree=all_deck_tree,
             emitted_sw_polys=emitted_sw_polys,
             pending_sw_outer_edges=pending_sw_outer_edges,
+            water_excl_polys=water_excl_polys,
+            water_excl_tree=water_excl_tree,
         )
     for ext_c, m_segs, tb_p, hw_dm_c, surf_c, pi_prep, def_sw, ext_bmap in pending_ext_curbs:
         _emit_polygon_exterior_curbs(
@@ -3111,6 +3206,8 @@ def _build_chains_and_emit_topology(
             all_deck_polys=all_deck_polys, all_deck_tree=all_deck_tree,
             emitted_sw_polys=emitted_sw_polys,
             pending_sw_outer_edges=pending_sw_outer_edges,
+            water_excl_polys=water_excl_polys,
+            water_excl_tree=water_excl_tree,
         )
 
     # Snap bus stops to trimmed chains (Step B.3) with per-side zigzag attribution & >= 3.5m junction clearance
@@ -3254,6 +3351,8 @@ def _build_chains_and_emit_topology(
             committed_insert_fn=_committed_insert,
             emitted_sw_polys=emitted_sw_polys,
             pending_sw_outer_edges=pending_sw_outer_edges,
+            water_excl_polys=water_excl_polys,
+            water_excl_tree=water_excl_tree,
         )
         if chain_mouth_pts is not None:
             for ma_ref, gl_p, c_p, gr_p in chain_mouth_pts:
@@ -3291,6 +3390,7 @@ def _build_chains_and_emit_topology(
                     chain_cw_deep=chain_cw_audit, chain_cw_deep_tree=chain_cw_deep_tree,
                     all_deck_polys=all_deck_polys, all_deck_tree=all_deck_tree,
                     committed_grid=committed_grid, committed_insert_fn=_committed_insert,
+                    water_excl_polys=water_excl_polys, water_excl_tree=water_excl_tree,
                 )
 
         # Lanterns & mailboxes along trimmed chain (never inside intersections)
@@ -3337,6 +3437,8 @@ def _build_chains_and_emit_topology(
         emitted_sw_polys,
         bldg_footprints=bldg_footprints,
         rail_lines=rail_lines,
+        water_excl_polys=water_excl_polys,
+        water_excl_tree=water_excl_tree,
         emit_collision=emit_collision,
     )
     if bldg_footprints:
@@ -3447,6 +3549,8 @@ def _emit_polygon_exterior_curbs(
     all_deck_tree: STRtree | None = None,
     emitted_sw_polys: list[tuple[Polygon, float, float]] | None = None,
     pending_sw_outer_edges: list[tuple] | None = None,
+    water_excl_polys: list[Polygon] | None = None,
+    water_excl_tree: STRtree | None = None,
 ) -> None:
     """Walk polygon exterior segments, omit mouth chords and arena borders, and emit curved curb/sidewalk arcs."""
     n_seg = len(ext_closed) - 1
@@ -3526,7 +3630,13 @@ def _emit_polygon_exterior_curbs(
             elif k == m_a - 1:
                 t_v = arc_pts[-1] - arc_pts[-2]
             else:
-                t_v = arc_pts[k + 1] - arc_pts[k - 1]
+                t_prev = arc_pts[k] - arc_pts[k - 1]
+                t_next = arc_pts[k + 1] - arc_pts[k]
+                lp = max(1e-9, float(np.hypot(t_prev[0], t_prev[1])))
+                ln = max(1e-9, float(np.hypot(t_next[0], t_next[1])))
+                t_v = (t_prev / lp) + (t_next / ln)
+                if float(np.hypot(t_v[0], t_v[1])) < 1e-6:
+                    t_v = t_next if ln >= lp else t_prev
             tl = max(1e-9, float(np.hypot(t_v[0], t_v[1])))
             cand_n = np.array([t_v[1] / tl, -t_v[0] / tl], dtype=np.float64)
             if poly_inner_prep is not None and poly_inner_prep.contains(Point(float(arc_pts[k, 0] + cand_n[0] * 0.12), float(arc_pts[k, 1] + cand_n[1] * 0.12))):
@@ -3549,6 +3659,8 @@ def _emit_polygon_exterior_curbs(
             all_deck_polys=all_deck_polys, all_deck_tree=all_deck_tree,
             emitted_sw_polys=emitted_sw_polys,
             pending_sw_outer_edges=pending_sw_outer_edges,
+            water_excl_polys=water_excl_polys,
+            water_excl_tree=water_excl_tree,
         )
 
 
@@ -3566,6 +3678,8 @@ def _compute_chain_strip_geom(
     chain_nbr_tree: STRtree | None = None,
     jr_polys_info: list[tuple[Polygon, float, float, set[tuple[int, int]]]] | None = None,
     jr_poly_tree: STRtree | None = None,
+    water_excl_polys: list[Polygon] | None = None,
+    water_excl_tree: STRtree | None = None,
 ):
     """Compute mitered normals, Voronoi-clamped half-widths, sidewalk widths, and DEM-smoothed gutter/crown elevations for a chain."""
     pts = ch["pts"]
@@ -3647,15 +3761,21 @@ def _compute_chain_strip_geom(
             vert_nr[-1] = [sgn * anchor_b.nr_x, sgn * anchor_b.nr_z]
         hw_v[-1], sw_v[-1], rise_v[-1] = anchor_b.hw, anchor_b.sw, anchor_b.curb_rise
 
-    # Detect overpass spans (surface Autobahn bridging over stufe<0 underpass cut in DEM)
+    # Detect overpass & water/canyon bridge spans so decks follow 3D chord heights without sagging or drop skirts
     overpass_mask = np.zeros(n_pts, dtype=bool)
     overpass_z = np.zeros(n_pts, dtype=np.float64)
-    ov_items = [sp[2]["overpass_pts"] for sp in ch["edge_spans"] if sp[2].get("overpass_pts") is not None]
+    ov_items: list[tuple[np.ndarray, np.ndarray]] = []
+    for sp in ch["edge_spans"]:
+        if sp[2].get("overpass_pts") is not None:
+            ov_items.append(sp[2]["overpass_pts"])
+        if sp[2].get("bridge_pts") is not None:
+            ov_items.append(sp[2]["bridge_pts"])
+    is_bridge_chain = any(200 <= int(sp[2]["kun"]) <= 600 for sp in ch["edge_spans"])
     if ov_items:
         ov_pts_all = np.vstack([op[0] for op in ov_items])
         ov_z_all = np.concatenate([op[1] for op in ov_items])
         for i in range(n_pts):
-            if (i == 0 and anchor_a is not None) or (i == n_pts - 1 and anchor_b is not None):
+            if (i == 0 and anchor_a is not None and not is_bridge_chain) or (i == n_pts - 1 and anchor_b is not None and not is_bridge_chain):
                 continue
             d2 = (ov_pts_all[:, 0] - pts[i, 0]) ** 2 + (ov_pts_all[:, 1] - pts[i, 1]) ** 2
             bi = int(np.argmin(d2))
@@ -3878,6 +3998,39 @@ def _compute_chain_strip_geom(
             if not (i + 1 == n_pts - 1 and anchor_b is not None and anchor_b.is_junc_or_rb) and p1_i < 0.0:
                 sw_r[i + 1] = 0.0
 
+    # Clip outer sidewalk widths on non-deck bank stations against open stream corridors (water_excl_polys),
+    # including is_bridge_chain approach edges and junc/rb mouths. Only true over-water bridge deck spans are exempt.
+    if water_excl_tree is not None and water_excl_polys:
+        for i in range(n_pts):
+            px, pz = float(pts[i, 0]), float(pts[i, 1])
+            if overpass_mask[i]:
+                pt_c = Point(px, pz)
+                if any(water_excl_polys[int(wi)].contains(pt_c) for wi in water_excl_tree.query(pt_c)):
+                    continue
+            nx_i, nz_i = float(vert_nr[i, 0]), float(vert_nr[i, 1])
+            for sw_arr, hw_arr, sgn in ((sw_l, hw_l, -1.0), (sw_r, hw_r, +1.0)):
+                if sw_arr[i] <= 0.05:
+                    continue
+                curb_x = px + sgn * nx_i * (float(hw_arr[i]) + 0.04)
+                curb_z = pz + sgn * nz_i * (float(hw_arr[i]) + 0.04)
+                out_x = px + sgn * nx_i * (float(hw_arr[i]) + 0.04 + float(sw_arr[i]))
+                out_z = pz + sgn * nz_i * (float(hw_arr[i]) + 0.04 + float(sw_arr[i]))
+                sw_seg = LineString([(curb_x, curb_z), (out_x, out_z)])
+                for wi in water_excl_tree.query(sw_seg):
+                    wp = water_excl_polys[int(wi)]
+                    if wp.intersects(sw_seg):
+                        diff = sw_seg.difference(wp)
+                        if diff.is_empty:
+                            sw_arr[i] = 0.0
+                        else:
+                            d_rem = float(Point(curb_x, curb_z).distance(diff.boundary)) if not isinstance(diff, LineString) else float(diff.length)
+                            if d_rem < 0.35 or wp.contains(Point(curb_x, curb_z)):
+                                sw_arr[i] = 0.0
+                            else:
+                                sw_arr[i] = min(float(sw_arr[i]), d_rem)
+                        if sw_arr[i] <= 0.05:
+                            break
+
     dem_c = _sample_hm(hm, pts[:, 0], pts[:, 1])
     dem_l = _sample_hm(hm, pts[:, 0] - vert_nr[:, 0] * hw_l, pts[:, 1] - vert_nr[:, 1] * hw_l)
     dem_r = _sample_hm(hm, pts[:, 0] + vert_nr[:, 0] * hw_r, pts[:, 1] + vert_nr[:, 1] * hw_r)
@@ -3894,21 +4047,46 @@ def _compute_chain_strip_geom(
                 y_smooth[i] = max(float(dem_c[i]), float(overpass_z[i]) if overpass_mask[i] else -1e9, 0.25 * yl + 0.50 * float(y_raw[i]) + 0.25 * yr)
 
     y_gut = y_smooth + GUTTER_CLEAR_M + tb_v
-    for _ in range(2):
+    # Reconcile MouthAnchor elevations smoothly across up to 16m BEFORE longitudinal slope clamping
+    da = (anchor_a.y_gut - float(y_gut[0])) if anchor_a is not None else 0.0
+    db = (anchor_b.y_gut - float(y_gut[-1])) if anchor_b is not None else 0.0
+    for i in range(n_pts):
+        if i == 0 and anchor_a is not None:
+            y_gut[0] = anchor_a.y_gut
+        elif i == n_pts - 1 and anchor_b is not None:
+            y_gut[-1] = anchor_b.y_gut
+        else:
+            adj = 0.0
+            if anchor_a is not None and abs(da) > 1e-6 and float(s_cum[i]) < 16.0:
+                adj += da * (1.0 - float(s_cum[i]) / 16.0)
+            if anchor_b is not None and abs(db) > 1e-6 and float(total_len - s_cum[i]) < 16.0:
+                adj += db * (1.0 - float(total_len - s_cum[i]) / 16.0)
+            y_gut[i] += adj
+    if np.any(overpass_mask):
+        ov_floor = overpass_z + GUTTER_CLEAR_M + tb_v
+        ov_interior = overpass_mask.copy()
+        if anchor_a is not None:
+            ov_interior[0] = False
+        if anchor_b is not None:
+            ov_interior[-1] = False
+        y_gut = np.where(ov_interior, np.maximum(y_gut, ov_floor), y_gut)
+
+    pin_a = anchor_a is not None
+    pin_b = anchor_b is not None
+    for _ in range(4):
         for i in range(n_pts - 1):
             ds = float(seg_lens[i])
             if ds > 0.05:
-                if y_gut[i + 1] < y_gut[i] - 0.40 * ds:
+                if y_gut[i + 1] < y_gut[i] - 0.40 * ds and not (i + 1 == n_pts - 1 and pin_b):
                     y_gut[i + 1] = y_gut[i] - 0.40 * ds
-                elif y_gut[i] < y_gut[i + 1] - 0.40 * ds:
+                elif y_gut[i] < y_gut[i + 1] - 0.40 * ds and not (i == 0 and pin_a):
                     y_gut[i] = y_gut[i + 1] - 0.40 * ds
     y_crn = y_gut + CROWN_M
     y_sw = y_gut + rise_v
-
     if anchor_a is not None:
-        y_gut[0], y_crn[0], y_sw[0] = anchor_a.y_gut, anchor_a.y_crn, anchor_a.y_sw
+        y_crn[0], y_sw[0] = max(anchor_a.y_crn, float(y_gut[0]) + CROWN_M), max(anchor_a.y_sw, float(y_gut[0]) + float(rise_v[0]))
     if anchor_b is not None:
-        y_gut[-1], y_crn[-1], y_sw[-1] = anchor_b.y_gut, anchor_b.y_crn, anchor_b.y_sw
+        y_crn[-1], y_sw[-1] = max(anchor_b.y_crn, float(y_gut[-1]) + CROWN_M), max(anchor_b.y_sw, float(y_gut[-1]) + float(rise_v[-1]))
 
     return (pts, s_o, s_cum, total_len, segs, seg_lens, seg_nr, vert_nr, hw_l, hw_r, hw_v, sw_l, sw_r, rise_v, tb_v, y_gut, y_crn, y_sw, overpass_mask)
 
@@ -3940,8 +4118,28 @@ def _emit_variable_miter_strip(
     committed_insert_fn=None,
     emitted_sw_polys: list[tuple[Polygon, float, float]] | None = None,
     pending_sw_outer_edges: list[tuple] | None = None,
+    water_excl_polys: list[Polygon] | None = None,
+    water_excl_tree: STRtree | None = None,
 ) -> tuple[list[tuple[MouthAnchor, np.ndarray, np.ndarray, np.ndarray]] | None, tuple[tuple[float, float], tuple[float, float]], tuple[tuple[float, float], tuple[float, float]]]:
     """Emit variable-width mitered chain strip welded to MouthAnchors with unified collision deck + curb bevels."""
+    def _curb_col_in_water(pa: np.ndarray, pb: np.ndarray, pc: np.ndarray, pd: np.ndarray) -> bool:
+        if water_excl_tree is None or not water_excl_polys:
+            return False
+        chk = (
+            (float(pa[0]), float(pa[2])),
+            (float(pb[0]), float(pb[2])),
+            (float(pc[0]), float(pc[2])),
+            (float(pd[0]), float(pd[2])),
+            (0.25 * float(pa[0] + pb[0] + pc[0] + pd[0]), 0.25 * float(pa[2] + pb[2] + pc[2] + pd[2])),
+            ((float(pa[0] + pb[0] + pc[0])) / 3.0, (float(pa[2] + pb[2] + pc[2])) / 3.0),
+            ((float(pa[0] + pc[0] + pd[0])) / 3.0, (float(pa[2] + pc[2] + pd[2])) / 3.0),
+        )
+        for px_c, pz_c in chk:
+            pt_c = Point(px_c, pz_c)
+            for wi in water_excl_tree.query(pt_c):
+                if water_excl_polys[int(wi)].contains(pt_c):
+                    return True
+        return False
     self_cid = int(ch["cid"])
     geom = precomputed_geom if precomputed_geom is not None else _compute_chain_strip_geom(
         hm, ch, eval_props_fn, sc_a, sc_b, anchor_a, anchor_b,
@@ -4365,24 +4563,25 @@ def _emit_variable_miter_strip(
                         skip_s_arr[i] = True
                         if emit_collision:
                             if sw_bu is not None:
-                                if not skip_curb:
-                                    if is_right:
-                                        tb_s.add_col_quad_up(sg0, sc0, sc1, sg1)
-                                    else:
-                                        tb_s.add_col_quad_up(sc0, sg0, sg1, sc1)
+                                pass
                             elif not skip_curb or not skip_sw:
                                 rmp0_off = min(0.42, 0.04 + ssw0 * 0.55)
                                 rmp1_off = min(0.42, 0.04 + ssw1 * 0.55)
                                 rmp0 = np.array([sg0[0] + sgn * snr0[0] * rmp0_off, sys0, sg0[2] + sgn * snr0[1] * rmp0_off], dtype=np.float64)
                                 rmp1 = np.array([sg1[0] + sgn * snr1[0] * rmp1_off, sys1, sg1[2] + sgn * snr1[1] * rmp1_off], dtype=np.float64)
-                                if not skip_curb and not skip_sw:
+                                emit_curb_col = (
+                                    (not skip_curb)
+                                    and (ssw0 > 0.05 and ssw1 > 0.05)
+                                    and (bool(overpass_mask[i]) or bool(overpass_mask[i + 1]) or not _curb_col_in_water(sg0, rmp0, rmp1, sg1))
+                                )
+                                if emit_curb_col and not skip_sw:
                                     if is_right:
                                         tb_s.add_col_quad_up(sg0, rmp0, rmp1, sg1)
                                         tb_s.add_col_quad_up(rmp0, so0, so1, rmp1)
                                     else:
                                         tb_s.add_col_quad_up(rmp0, sg0, sg1, rmp1)
                                         tb_s.add_col_quad_up(so0, rmp0, rmp1, so1)
-                                elif not skip_curb:
+                                elif emit_curb_col:
                                     if is_right:
                                         tb_s.add_col_quad_up(sg0, rmp0, rmp1, sg1)
                                     else:
@@ -4393,20 +4592,84 @@ def _emit_variable_miter_strip(
                                     else:
                                         tb_s.add_col_quad_up(so0, sc0, sc1, so1)
                 else:
-                    v_sk_top = sgn * (0.5 * (sw0_s + sw1_s))
-                    v_sk_bot = sgn * (0.5 * (sw0_s + sw1_s) + 0.32)
-                    sp0_sk = p0 + (p1 - p0) * t0
-                    sp1_sk = p0 + (p1 - p0) * t1
-                    ref0_rd = sp0_sk if is_right else sp1_sk
-                    ref1_rd = sp1_sk if is_right else sp0_sk
-                    _emit_outer_skirt_seg(
-                        tb_s, hm, sg0, sg1, is_right,
-                        sgn * snr_m_x, sgn * snr_m_z,
-                        0.32, su0, su1, v_sk_top, v_sk_bot, road_surf, hw_dm_s,
-                        ao_top=218, ao_bot=205, overpass0=bool(overpass_mask[i]), overpass1=bool(overpass_mask[i + 1]),
-                        ref_pt=(float(ref0_rd[0]), float(ref0_rd[1])),
-                        ref_pt2=(float(ref1_rd[0]), float(ref1_rd[1])),
-                    )
+                    is_bridge_seg = any(200 <= int(sp[2]["kun"]) <= 600 for sp in ch["edge_spans"]) and bool(overpass_mask[i] or overpass_mask[i + 1])
+                    if is_bridge_seg:
+                        # Skip parapet on Voronoi-clamped shared medians or wherever outward parapet touches another deck/junction
+                        par_in0 = np.array([sg0[0] + sgn * snr0[0] * 0.04, syg0 + 0.24, sg0[2] + sgn * snr0[1] * 0.04], dtype=np.float64)
+                        par_in1 = np.array([sg1[0] + sgn * snr1[0] * 0.04, syg1 + 0.24, sg1[2] + sgn * snr1[1] * 0.04], dtype=np.float64)
+                        par_out0 = np.array([sg0[0] + sgn * snr0[0] * 0.18, syg0 + 0.24, sg0[2] + sgn * snr0[1] * 0.18], dtype=np.float64)
+                        par_out1 = np.array([sg1[0] + sgn * snr1[0] * 0.18, syg1 + 0.24, sg1[2] + sgn * snr1[1] * 0.18], dtype=np.float64)
+                        par_clr0 = np.array([sg0[0] + sgn * snr0[0] * 0.34, syg0 + 0.24, sg0[2] + sgn * snr0[1] * 0.34], dtype=np.float64)
+                        par_clr1 = np.array([sg1[0] + sgn * snr1[0] * 0.34, syg1 + 0.24, sg1[2] + sgn * snr1[1] * 0.34], dtype=np.float64)
+                        par_chk = (
+                            par_in0, par_in1, par_out0, par_out1,
+                            0.5 * (par_out0 + par_out1),
+                            0.5 * (par_in0 + par_out1),
+                            par_clr0, par_clr1, 0.5 * (par_clr0 + par_clr1),
+                        )
+                        is_median_clamped = (
+                            (w_e0 < float(hw_v[i]) - 0.05)
+                            or (w_e1 < float(hw_v[i + 1]) - 0.05)
+                            or (edge_bu is not None)
+                        )
+                        par_blocked = is_median_clamped
+                        if not par_blocked and len(in_inner_cands) > 0:
+                            par_blocked = any(
+                                all_poly_inners[int(ci)].distance(Point(float(px), float(pz))) < 0.05
+                                for ci in in_inner_cands for px, _, pz in par_chk
+                            )
+                        if not par_blocked and (chain_cw_tree is not None or chain_cw_deep_tree is not None):
+                            par_blocked = any(
+                                _pt_in_other_cw(float(px), float(pz), float(py), chain_cw_polys, chain_cw_tree, self_cid, chain_cw_deep, chain_cw_deep_tree, self_s_mid=s_seg_mid)
+                                for px, py, pz in par_chk
+                            )
+                        if not par_blocked and all_deck_tree is not None:
+                            par_out_only = (par_out0, par_out1, 0.5 * (par_out0 + par_out1), par_clr0, par_clr1, 0.5 * (par_clr0 + par_clr1))
+                            par_blocked = any(
+                                _pt_in_deck_union(float(px), float(pz), float(py), all_deck_polys, all_deck_tree, margin=0.02)
+                                for px, py, pz in par_out_only
+                            )
+                    else:
+                        par_blocked = True
+
+                    if is_bridge_seg and not par_blocked:
+                        # Low collision-free granite bridge parapet curbs (visual only, StaticOccupancy deck stays open)
+                        par_in_dir = np.array([-sgn * snr_m_x, 0.25, -sgn * snr_m_z], dtype=np.float64)
+                        if is_right:
+                            _emit_quad_oriented(tb_s, sg0, par_in0, par_in1, sg1, par_in_dir, su0, su1, sgn * sw0_s, sgn * (sw0_s + 0.04), SURF_GRANITE_CURB, 0, hw_dm_s, ao0=210, ao1=235, add_collision=False)
+                            _emit_quad_up(tb_s, par_in0, par_out0, par_out1, par_in1, su0, su1, sgn * (sw0_s + 0.04), sgn * (sw0_s + 0.18), SURF_GRANITE_CURB, 0, hw_dm_s, ao_a=238, ao_b=225, add_collision=False)
+                        else:
+                            _emit_quad_oriented(tb_s, par_in0, sg0, sg1, par_in1, par_in_dir, su0, su1, sgn * (sw0_s + 0.04), sgn * sw0_s, SURF_GRANITE_CURB, 0, hw_dm_s, ao0=235, ao1=210, add_collision=False)
+                            _emit_quad_up(tb_s, par_out0, par_in0, par_in1, par_out1, su0, su1, sgn * (sw0_s + 0.18), sgn * (sw0_s + 0.04), SURF_GRANITE_CURB, 0, hw_dm_s, ao_a=225, ao_b=238, add_collision=False)
+                        v_sk_top = sgn * (0.5 * (sw0_s + sw1_s) + 0.18)
+                        v_sk_bot = sgn * (0.5 * (sw0_s + sw1_s) + 0.34)
+                        sp0_sk = p0 + (p1 - p0) * t0
+                        sp1_sk = p0 + (p1 - p0) * t1
+                        ref0_rd = sp0_sk if is_right else sp1_sk
+                        ref1_rd = sp1_sk if is_right else sp0_sk
+                        _emit_outer_skirt_seg(
+                            tb_s, hm, par_out0, par_out1, is_right,
+                            sgn * snr_m_x, sgn * snr_m_z,
+                            0.18, su0, su1, v_sk_top, v_sk_bot, SURF_GRANITE_CURB, hw_dm_s,
+                            ao_top=222, ao_bot=200, overpass0=True, overpass1=True,
+                            ref_pt=(float(ref0_rd[0]), float(ref0_rd[1])),
+                            ref_pt2=(float(ref1_rd[0]), float(ref1_rd[1])),
+                        )
+                    else:
+                        v_sk_top = sgn * (0.5 * (sw0_s + sw1_s))
+                        v_sk_bot = sgn * (0.5 * (sw0_s + sw1_s) + 0.32)
+                        sp0_sk = p0 + (p1 - p0) * t0
+                        sp1_sk = p0 + (p1 - p0) * t1
+                        ref0_rd = sp0_sk if is_right else sp1_sk
+                        ref1_rd = sp1_sk if is_right else sp0_sk
+                        _emit_outer_skirt_seg(
+                            tb_s, hm, sg0, sg1, is_right,
+                            sgn * snr_m_x, sgn * snr_m_z,
+                            0.32, su0, su1, v_sk_top, v_sk_bot, road_surf, hw_dm_s,
+                            ao_top=218, ao_bot=205, overpass0=bool(overpass_mask[i]), overpass1=bool(overpass_mask[i + 1]),
+                            ref_pt=(float(ref0_rd[0]), float(ref0_rd[1])),
+                            ref_pt2=(float(ref1_rd[0]), float(ref1_rd[1])),
+                        )
 
     # Emit unified collision deck + curb bevel over exact chord-deviation subsampled stations (vertical <=0.06m, XY <=0.12m)
     if emit_collision:
@@ -4431,6 +4694,10 @@ def _emit_variable_miter_strip(
                 or seg_skip_l_sw[k] != seg_skip_l_sw[last_k]
                 or seg_skip_r_curb[k] != seg_skip_r_curb[last_k]
                 or seg_skip_r_sw[k] != seg_skip_r_sw[last_k]
+                or (sw_l[k] > 0.05) != (sw_l[last_k] > 0.05)
+                or (sw_l[k + 1] > 0.05) != (sw_l[last_k] > 0.05)
+                or (sw_r[k] > 0.05) != (sw_r[last_k] > 0.05)
+                or (sw_r[k + 1] > 0.05) != (sw_r[last_k] > 0.05)
             )
             if not must_split:
                 ds_span = max(1e-6, float(s_cum[k + 1] - s_cum[last_k]))
@@ -4495,12 +4762,18 @@ def _emit_variable_miter_strip(
                 rmp1 = min(wl1 + 0.42, cwl1 + swl1 * 0.55)
                 cl_r0 = pt3(p0, nr0, -rmp0, float(y_sw[i0]))
                 cl_r1 = pt3(p1, nr1, -rmp1, float(y_sw[i1]))
-                if not skip_l_c and not skip_l_s:
+                seg_has_ov = any(bool(overpass_mask[k]) for k in range(i0, i1 + 1))
+                emit_l_c = (
+                    (not skip_l_c)
+                    and (swl0 > 0.05 and swl1 > 0.05)
+                    and (seg_has_ov or not _curb_col_in_water(cl_r0, gl0, gl1, cl_r1))
+                )
+                if emit_l_c and not skip_l_s:
                     tb_c.add_col_quad_up(cl_r0, gl0, gl1, cl_r1)
                     sl_out0 = pt3(p0, nr0, -(cwl0 + swl0), float(y_sw[i0]))
                     sl_out1 = pt3(p1, nr1, -(cwl1 + swl1), float(y_sw[i1]))
                     tb_c.add_col_quad_up(sl_out0, cl_r0, cl_r1, sl_out1)
-                elif not skip_l_c:
+                elif emit_l_c:
                     tb_c.add_col_quad_up(cl_r0, gl0, gl1, cl_r1)
                 elif not skip_l_s:
                     cl_top0 = pt3(p0, nr0, -cwl0, float(y_sw[i0]))
@@ -4517,12 +4790,18 @@ def _emit_variable_miter_strip(
                 rmp1 = min(wr1 + 0.42, cwr1 + swr1 * 0.55)
                 cr_r0 = pt3(p0, nr0, +rmp0, float(y_sw[i0]))
                 cr_r1 = pt3(p1, nr1, +rmp1, float(y_sw[i1]))
-                if not skip_r_c and not skip_r_s:
+                seg_has_ov = any(bool(overpass_mask[k]) for k in range(i0, i1 + 1))
+                emit_r_c = (
+                    (not skip_r_c)
+                    and (swr0 > 0.05 and swr1 > 0.05)
+                    and (seg_has_ov or not _curb_col_in_water(gr0, cr_r0, cr_r1, gr1))
+                )
+                if emit_r_c and not skip_r_s:
                     tb_c.add_col_quad_up(gr0, cr_r0, cr_r1, gr1)
                     sr_out0 = pt3(p0, nr0, +(cwr0 + swr0), float(y_sw[i0]))
                     sr_out1 = pt3(p1, nr1, +(cwr1 + swr1), float(y_sw[i1]))
                     tb_c.add_col_quad_up(cr_r0, sr_out0, sr_out1, cr_r1)
-                elif not skip_r_c:
+                elif emit_r_c:
                     tb_c.add_col_quad_up(gr0, cr_r0, cr_r1, gr1)
                 elif not skip_r_s:
                     cr_top0 = pt3(p0, nr0, +cwr0, float(y_sw[i0]))
@@ -4559,6 +4838,8 @@ def _emit_urban_sidewalk_aprons_and_skirts(
     emitted_sw_polys: list[tuple[Polygon, float, float]],
     bldg_footprints: list[Polygon] | None = None,
     rail_lines: list[np.ndarray] | None = None,
+    water_excl_polys: list[Polygon] | None = None,
+    water_excl_tree: STRtree | None = None,
     emit_collision: bool = True,
 ) -> tuple[int, list[tuple[int, int, np.ndarray, np.ndarray, np.ndarray]]]:
     """
@@ -4601,6 +4882,11 @@ def _emit_urban_sidewalk_aprons_and_skirts(
                 if len(rpts) >= 2:
                     excl_polys.append(LineString(rpts).buffer(2.8, quad_segs=2))
                     excl_bufs.append(0.0)
+    if water_excl_polys:
+        for wp_ex in water_excl_polys:
+            if not wp_ex.is_empty and wp_ex.area > 0.01:
+                excl_polys.append(wp_ex)
+                excl_bufs.append(0.35)
     excl_tree = STRtree(excl_polys) if excl_polys else None
 
     apron_grid: dict[tuple[int, int], list[tuple[int, Polygon]]] = defaultdict(list)
@@ -4965,6 +5251,7 @@ def _emit_urban_sidewalk_aprons_and_skirts(
                 0.30, u0, u1, v_top, v_bot, SURF_SIDEWALK_GRANITE, hw_dm_s,
                 ao_top=230, ao_bot=215, overpass0=ov0, overpass1=ov1,
                 ref_pt=ref_pt, ref_pt2=ref_pt2,
+                water_excl_polys=water_excl_polys, water_excl_tree=water_excl_tree,
             )
 
     return total_apron_tris, apron_audit_tris
@@ -6157,6 +6444,38 @@ def main() -> None:
                 if isinstance(seg, LineString) and seg.length >= 2.0:
                     rail_lines.append(np.asarray(seg.coords, dtype=np.float64))
 
+    # 4b. Read TLM_FLIESSGEWAESSER VERLAUF==100 & TLM_BODENBEDECKUNG water polygons for stream bridges & bank clipping
+    m_fg, _, wkb_fg, tbl_fg = pyogrio.raw.read(str(tlm_gdb), layer="TLM_FLIESSGEWAESSER", bbox=bbox, columns=["OBJEKTART", "VERLAUF"])
+    f_fg = list(m_fg["fields"])
+    io_fg, iv_fg = f_fg.index("OBJEKTART"), f_fg.index("VERLAUF")
+    stream_lines_all: list[LineString] = []
+    water_excl_polys: list[Polygon] = []
+    for i in range(len(wkb_fg)):
+        if int(tbl_fg[iv_fg][i]) != 100:
+            continue
+        obj_fg = int(tbl_fg[io_fg][i])
+        g = shp_wkb.loads(wkb_fg[i])
+        for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
+            ls = shapely.force_2d(shapely.affinity.affine_transform(sub, [1.0, 0.0, 0.0, -1.0, -cE, cN])).intersection(arena_box)
+            for seg in (list(ls.geoms) if hasattr(ls, "geoms") else [ls]):
+                if isinstance(seg, LineString) and seg.length >= 1.0:
+                    stream_lines_all.append(seg)
+                    if obj_fg != 0:
+                        water_excl_polys.append(seg.buffer(2.6, quad_segs=2))
+    m_bb, _, wkb_bb, tbl_bb = pyogrio.raw.read(str(tlm_gdb), layer="TLM_BODENBEDECKUNG", bbox=bbox, columns=["OBJEKTART"])
+    io_bb = list(m_bb["fields"]).index("OBJEKTART")
+    for i in range(len(wkb_bb)):
+        if int(tbl_bb[io_bb][i]) in (5, 10):
+            g = shp_wkb.loads(wkb_bb[i])
+            for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
+                p = shapely.force_2d(shapely.affinity.affine_transform(sub, [1.0, 0.0, 0.0, -1.0, -cE, cN])).buffer(0).intersection(arena_box)
+                if not p.is_empty and p.area > 1.0:
+                    for gg in (list(p.geoms) if hasattr(p, "geoms") else [p]):
+                        if isinstance(gg, Polygon) and gg.area > 1.0:
+                            water_excl_polys.append(gg)
+    stream_bridge_tree = STRtree(stream_lines_all) if stream_lines_all else None
+    water_excl_tree = STRtree(water_excl_polys) if water_excl_polys else None
+
     # 5. Read TLM_STRASSE with 3D Z extraction and partition into Urban Built Streets vs Hillside Track Brushes
     m_st, _, wkb_st, tbl_st = pyogrio.raw.read(
         str(tlm_gdb), layer="TLM_STRASSE", bbox=bbox,
@@ -6186,9 +6505,10 @@ def main() -> None:
         kreisel = int(tbl_st[ikr_st][i])
         name = str(tbl_st[isn_st][i] or tbl_st[in_st][i] or "")
 
-        # Exclude tunnels (kun == 1000) and bridges (kun in 200..600)
-        if kun == 1000 or (200 <= kun <= 600):
+        # Exclude tunnels (kun == 1000) and steep stairs (kun == 900)
+        if kun == 1000 or kun == 900:
             continue
+        is_bridge = 200 <= kun <= 600
 
         g = shp_wkb.loads(wkb_st[i])
         for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
@@ -6196,17 +6516,30 @@ def main() -> None:
                 sub, [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, -cE, cN, -base_elev]
             )
             raw3d = np.asarray(sub_t.coords, dtype=np.float64)
+            # Keep Pont de Chandoline A9 lanes exclusive to CGA buildings_cga.bin
+            if obj == 2 and kun == 200:
+                mx_c = float(raw3d[:, 0].mean())
+                mz_c = float(raw3d[:, 1].mean())
+                if "chandoline" in name.lower() or (0.0 <= mx_c <= 400.0 and 700.0 <= mz_c <= 950.0):
+                    continue
             ls = shapely.force_2d(sub_t).intersection(arena_box)
             for seg in (list(ls.geoms) if hasattr(ls, "geoms") else [ls]):
                 if not isinstance(seg, LineString) or seg.length < 1.5:
                     continue
 
-                if bel == 200:
+                crosses_stream = bool(
+                    is_bridge
+                    and stream_bridge_tree is not None
+                    and any(stream_lines_all[int(si)].intersects(seg.buffer(2.0)) for si in stream_bridge_tree.query(seg.buffer(2.0)))
+                )
+                is_urban_bridge = is_bridge and ((obj in ROAD_SPECS and (bel == 100 or obj == 4)) or crosses_stream)
+
+                if not is_bridge and bel == 200:
                     road_track_geoms.append(seg)
                     hw_seg = ROAD_SPECS[obj][0] if obj in ROAD_SPECS else 1.5
                     road_carriageway_geoms.append((seg, hw_seg))
                     track_records.append((obj, bel, np.asarray(seg.coords, dtype=np.float64)))
-                elif obj in (15, 16):
+                elif not is_bridge and obj in (15, 16):
                     road_track_geoms.append(seg)
                     hw_seg = ROAD_SPECS[obj][0] if obj in ROAD_SPECS else 1.5
                     road_carriageway_geoms.append((seg, hw_seg))
@@ -6215,7 +6548,7 @@ def main() -> None:
                     in_reben = bool(reben_tree is not None and any(reben_polys[idx].contains(mid_pt) for idx in reben_tree.query(mid_pt)))
                     if in_reben or my > 14.0:
                         track_records.append((obj, bel, np.asarray(seg.coords, dtype=np.float64)))
-                elif obj in ROAD_SPECS and (bel == 100 or obj == 4):
+                elif is_urban_bridge or (obj in ROAD_SPECS and (bel == 100 or obj == 4)):
                     # Interpolate 3D Z along raw3d and filter buried underpasses & elevated footbridges
                     ns = max(3, int(math.ceil(seg.length / 3.0)) + 1)
                     raw_ls2d = LineString(raw3d[:, :2])
@@ -6225,29 +6558,36 @@ def main() -> None:
                     s_raw = np.array([raw_ls2d.project(Point(px, pz)) for px, pz in pts2d], dtype=np.float64)
                     z3d = np.interp(s_raw, raw_cum, raw3d[:, 2])
                     dem_s = _sample_hm(hm, pts2d[:, 0], pts2d[:, 1])
-                    if (stufe < 0 and float(np.max(dem_s - z3d)) > 2.0) or (stufe > 0 and float(np.min(dem_s - z3d)) < -2.0):
+                    if not is_urban_bridge and ((stufe < 0 and float(np.max(dem_s - z3d)) > 2.0) or (stufe > 0 and float(np.min(dem_s - z3d)) < -2.0)):
                         dropped_phantoms += 1
                         if stufe < 0:
                             dropped_sunken_ends.append((float(pts2d[0, 0]), float(pts2d[0, 1]), float(z3d[0])))
                             dropped_sunken_ends.append((float(pts2d[-1, 0]), float(pts2d[-1, 1]), float(z3d[-1])))
                         continue
 
+                    if obj in ROAD_SPECS:
+                        hw, sw, tier_bias, has_cl, has_el = ROAD_SPECS[obj]
+                    else:
+                        hw, sw, tier_bias, has_cl, has_el = (1.6, 0.0, 0.004, False, False)
+                    if is_urban_bridge:
+                        hw = max(1.6, hw)
+
                     road_track_geoms.append(seg)
-                    hw_seg = ROAD_SPECS[obj][0]
-                    road_carriageway_geoms.append((seg, hw_seg))
+                    road_carriageway_geoms.append((seg, hw))
 
                     tol = 0.08 if kreisel == 2 else 0.35
                     simp = seg.simplify(tol, preserve_topology=True)
                     sc = np.asarray(simp.coords, dtype=np.float64)
                     if len(sc) >= 2:
-                        hw, sw, tier_bias, has_cl, has_el = ROAD_SPECS[obj]
                         mid_x = float(sc[:, 0].mean())
                         mid_z = float(sc[:, 1].mean())
                         old_town = _is_old_town_xz(mid_x, mid_z, name)
                         if obj in (12, 4):
                             road_surf = SURF_PLAZA_PAVES
-                        elif old_town and obj in (9, 10, 11):
+                        elif old_town and obj in (9, 10, 11, 15, 16):
                             road_surf = SURF_OLD_TOWN_PAVES
+                        elif obj in (15, 16):
+                            road_surf = SURF_PLAZA_PAVES
                         else:
                             road_surf = SURF_ASPHALT
                         base_feat = 0
@@ -6256,7 +6596,7 @@ def main() -> None:
                         if has_el and road_surf == SURF_ASPHALT:
                             base_feat |= FEAT_CONTINUOUS_EDGE_LINE
 
-                        urban_edges.append({
+                        edge_rec = {
                             "uid": len(urban_edges),
                             "obj": obj,
                             "kun": kun,
@@ -6276,7 +6616,16 @@ def main() -> None:
                             "_pts3d_xy": pts2d,
                             "_pts3d_z": z3d,
                             "_pts3d_dem": dem_s,
-                        })
+                        }
+                        if is_urban_bridge:
+                            ya = max(float(z3d[0]), float(dem_s[0]) + 0.16)
+                            yb = max(float(z3d[-1]), float(dem_s[-1]) + 0.16)
+                            y_chord = ya + (s_pts / max(1e-6, seg.length)) * (yb - ya)
+                            bridge_z = np.maximum(y_chord, np.where(z3d > dem_s + 0.45, z3d, dem_s + 0.15))
+                            edge_rec["bridge_pts"] = (pts2d.copy(), bridge_z)
+                            edge_rec["z0"] = float(bridge_z[0])
+                            edge_rec["z1"] = float(bridge_z[-1])
+                        urban_edges.append(edge_rec)
 
     # Drop sunken portal approach ramps directly touching dropped stufe<0 phantoms where 3D z drops > 1.8m below DEM
     # or dives beneath an adjacent upper road/plaza (e.g. Gare SBB underpass portal ramp).
@@ -6350,6 +6699,8 @@ def main() -> None:
         tiles, hm, graph, bus_stops, bldg_boxes, bldg_tree, emit_collision=True,
         bldg_footprints=bldg_footprints,
         rail_lines=rail_lines,
+        water_excl_polys=water_excl_polys,
+        water_excl_tree=water_excl_tree,
     )
     total_urban_len = topo_res["total_urban_len"]
     shelter_placements = topo_res["shelter_placements"]

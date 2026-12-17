@@ -88,6 +88,7 @@ public partial class ArenaRenderer : Node3D
     private const int MaxVfxBeams = 512;
     private const int MaxVfxSpheres = 64;
     private const int MaxVfxRings = 128;
+    private const int MaxPodBowShocks = 64;
 
     private VehicleAssetCache _assetCache = null!;
     private Node3D _staticGroup = null!;
@@ -120,6 +121,11 @@ public partial class ArenaRenderer : Node3D
     private int _activeBeamCount;
     private int _vfxBeamWarmupFrames;
     private int _vfxTransientWarmupFrames;
+    private int _podBowShockWarmupFrames;
+    private ShaderMaterial _podBowShockMat = null!;
+    private MultiMesh _podBowShockMm = null!;
+    private MultiMeshInstance3D _podBowShockMmi = null!;
+    private readonly List<(Transform3D Xf, Color Custom)> _pendingPodBowShocks = new(MaxPodBowShocks);
     private Vector3 _vfxWarmupPos;
     private bool _hasPrewarmedVfx;
 
@@ -181,6 +187,7 @@ public partial class ArenaRenderer : Node3D
     public FloodlightRenderer Floodlights => _floodlights;
     public CameraDroneRenderer CameraDrones => _cameraDrones;
     internal MultiMeshPartPool PartPool => _partPool;
+    internal MultiMesh? PodBowShockMultimesh => _podBowShockMm;
     internal (ArrayMesh CoreMesh, ArrayMesh PetalMesh) GetDropPodMeshesForTest()
     {
         var tpl = _assetCache.GetOrLoadDropPod();
@@ -414,6 +421,93 @@ public partial class ArenaRenderer : Node3D
             Visible = false
         };
         AddChild(_vfxRingMmi);
+
+        Shader bowShockShader = GD.Load<Shader>("res://pod_bow_shock.gdshader")
+            ?? throw new InvalidOperationException("Failed to load res://pod_bow_shock.gdshader");
+        _podBowShockMat = new ShaderMaterial { Shader = bowShockShader };
+        _podBowShockMm = new MultiMesh
+        {
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseCustomData = true,
+            Mesh = BuildPodBowShockMesh(),
+            InstanceCount = MaxPodBowShocks,
+            VisibleInstanceCount = 0
+        };
+        _podBowShockMmi = new MultiMeshInstance3D
+        {
+            Name = "PodBowShocks",
+            Multimesh = _podBowShockMm,
+            MaterialOverride = _podBowShockMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            CustomAabb = new Aabb(new Vector3(-1600f, -60f, -1600f), new Vector3(3200f, 1600f, 3200f)),
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            Visible = false
+        };
+        AddChild(_podBowShockMmi);
+    }
+
+    private static ArrayMesh BuildPodBowShockMesh()
+    {
+        const int radialSegments = 28;
+        const int axialRings = 20;
+        int stride = radialSegments + 1;
+        int vertCount = (axialRings + 1) * stride;
+        var verts = new Vector3[vertCount];
+        var norms = new Vector3[vertCount];
+        var uvs = new Vector2[vertCount];
+
+        int idxWrite = 0;
+        for (int iy = 0; iy <= axialRings; iy++)
+        {
+            float v = iy / (float)axialRings;
+            float y = -0.22f + 3.42f * MathF.Pow(v, 1.85f);
+            float r = 2.85f * (1f - MathF.Pow(1f - v, 2.25f));
+            float drdv = 2.85f * 2.25f * MathF.Pow(MathF.Max(0f, 1f - v), 1.25f);
+            float dydv = v > 1e-4f ? 3.42f * 1.85f * MathF.Pow(v, 0.85f) : 0f;
+
+            for (int ix = 0; ix <= radialSegments; ix++)
+            {
+                float u = ix / (float)radialSegments;
+                float theta = u * MathF.Tau;
+                float cosT = MathF.Cos(theta);
+                float sinT = MathF.Sin(theta);
+                verts[idxWrite] = new Vector3(r * cosT, y, r * sinT);
+                Vector3 n = new(dydv * cosT, -drdv, dydv * sinT);
+                norms[idxWrite] = n.LengthSquared() > 1e-8f ? n.Normalized() : Vector3.Down;
+                uvs[idxWrite] = new Vector2(u, v);
+                idxWrite++;
+            }
+        }
+
+        var indices = new int[axialRings * radialSegments * 6];
+        int t = 0;
+        for (int iy = 0; iy < axialRings; iy++)
+        {
+            for (int ix = 0; ix < radialSegments; ix++)
+            {
+                int a = iy * stride + ix;
+                int b = a + 1;
+                int c = a + stride;
+                int d = c + 1;
+                indices[t++] = a;
+                indices[t++] = c;
+                indices[t++] = b;
+                indices[t++] = b;
+                indices[t++] = c;
+                indices[t++] = d;
+            }
+        }
+
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = verts;
+        arrays[(int)Mesh.ArrayType.Normal] = norms;
+        arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        arrays[(int)Mesh.ArrayType.Index] = indices;
+
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        return mesh;
     }
 
     public override void _ExitTree()
@@ -1121,6 +1215,13 @@ public partial class ArenaRenderer : Node3D
         _activeBeamCount = 0;
         _vfxBeamWarmupFrames = 0;
         _vfxTransientWarmupFrames = 0;
+        _podBowShockWarmupFrames = 0;
+        _pendingPodBowShocks.Clear();
+        if (_podBowShockMm is not null)
+        {
+            _podBowShockMm.VisibleInstanceCount = 0;
+            _podBowShockMmi.Visible = false;
+        }
         if (_vfxBeamMm is not null)
         {
             _vfxBeamMm.VisibleInstanceCount = 0;
@@ -1924,60 +2025,105 @@ public partial class ArenaRenderer : Node3D
     private void SyncOrbitalPods(IClientArenaSession session, float alpha, bool hasCam, Vector3 camPos)
     {
         _lastSyncAlpha = Math.Clamp(alpha, 0f, 1f);
+        _pendingPodBowShocks.Clear();
         var pods = session.ActivePods;
-        if (pods.Count == 0)
+
+        if (pods.Count > 0)
         {
-            return;
+            var podTpl = _assetCache.GetOrLoadDropPod();
+            int localId = session.LocalContenderId;
+
+            for (int i = 0; i < pods.Count; i++)
+            {
+                var pod = pods[i];
+                if (pod.Phase == OrbitalPodPhase.Popped)
+                {
+                    continue;
+                }
+
+                if (!session.TryGetInterpolatedPodPose(pod.PodId, alpha, out var sysPos, out var sysRot, out var sysVel))
+                {
+                    continue;
+                }
+
+                Vector3 pos = new(sysPos.X, sysPos.Y, sysPos.Z);
+                Quaternion q = new(sysRot.X, sysRot.Y, sysRot.Z, sysRot.W);
+                Vector3 podVel = new(sysVel.X, sysVel.Y, sysVel.Z);
+                Vector3 podUp = ResolvePodVisualUp(pod.Phase, pod.BurnElapsed, pod.LastAgl, podVel);
+                Quaternion visualRot = ComputePodVisualRotation(q, pod.Yaw, podUp);
+
+                Transform3D podXf = BuildPodTransform(pos, visualRot, pod.PodKind);
+                CosmeticLoadout? podCosmetics = pod.PodKind == OrbitalPodKind.Contender &&
+                                                pod.ContenderId >= 0 &&
+                                                pod.ContenderId < session.ViewState.Contenders.Count
+                    ? session.ViewState.Contenders[pod.ContenderId].Cosmetics
+                    : null;
+                float roleIdx = ResolvePodRoleIndex(pod.PodKind, pod.ContenderId, localId, pod.WaveIndex, pod.Module?.IsImperial == true, podCosmetics);
+
+                float speed = MathF.Sqrt(sysVel.X * sysVel.X + sysVel.Y * sysVel.Y + sysVel.Z * sysVel.Z);
+                float speedFrac = Math.Clamp((speed - 12f) / 76f, 0f, 1f);
+                float reentryHeat01;
+                float bowIntensity;
+                if (pod.Phase == OrbitalPodPhase.RetroBurn)
+                {
+                    float burnCool = MathF.Exp(-MathF.Max(0f, pod.BurnElapsed) * 1.55f);
+                    reentryHeat01 = Math.Clamp(burnCool * (0.55f + 0.45f * speedFrac), 0.04f, 0.95f);
+                    bowIntensity = Math.Clamp(MathF.Exp(-MathF.Max(0f, pod.BurnElapsed) * 9.0f) * speedFrac, 0f, 1f);
+                }
+                else
+                {
+                    reentryHeat01 = Math.Clamp(MathF.Max(pod.HeatGlow * 1.15f, speedFrac), 0f, 1f);
+                    bowIntensity = Math.Clamp(speedFrac * 1.05f * Math.Clamp(pod.HeatGlow * 1.4f + 0.25f, 0f, 1f), 0f, 1f);
+                }
+
+                float scorch = Math.Clamp(pod.Scorch * 0.7f, 0f, 0.55f);
+                Color custom = new(scorch, 2.0f + reentryHeat01, roleIdx, 1f);
+
+                bool wantsShadow = !hasCam || pos.DistanceSquaredTo(camPos) <= 160f * 160f;
+                _partPool.Submit(podTpl.CoreMesh, in podXf, in custom, wantsShadow);
+
+                for (int p = 0; p < 4; p++)
+                {
+                    Transform3D petalXf = podXf * podTpl.PetalLocalTransforms[p];
+                    _partPool.Submit(podTpl.PetalMesh, in petalXf, in custom, wantsShadow: false);
+                }
+
+                if (bowIntensity > 0.01f && _pendingPodBowShocks.Count < MaxPodBowShocks)
+                {
+                    float phaseSeed = (pod.PodId % 97) * 0.618f;
+                    _pendingPodBowShocks.Add((podXf, new Color(bowIntensity, phaseSeed, speedFrac, 1f)));
+                }
+
+                if (pod.PodKind != OrbitalPodKind.Contender)
+                {
+                    float podRole = (pod.WaveIndex > 0 || pod.Module?.IsImperial == true) ? 11f : 10f;
+                    float pulse = 0.5f + 0.5f * MathF.Sin(_lastSyncElapsed * 5.2f + pod.PodId);
+                    Transform3D podBeaconXf = podXf * new Transform3D(Basis.FromScale(Vector3.One * (0.85f + 0.25f * pulse)), new Vector3(0f, 1.45f, 0f));
+                    _partPool.Submit(GetOrBuildDropBeaconCapMesh(), in podBeaconXf, new Color(0f, 0.25f + 0.35f * pulse, podRole, 1f), wantsShadow: false);
+                }
+            }
         }
 
-        var podTpl = _assetCache.GetOrLoadDropPod();
-        int localId = session.LocalContenderId;
-
-        for (int i = 0; i < pods.Count; i++)
+        if (_podBowShockMm is not null)
         {
-            var pod = pods[i];
-            if (pod.Phase == OrbitalPodPhase.Popped)
+            if (_podBowShockWarmupFrames > 0)
             {
-                continue;
+                if (_pendingPodBowShocks.Count == 0)
+                {
+                    Transform3D warmupXf = new(Basis.FromScale(new Vector3(0.001f, 0.001f, 0.001f)), _vfxWarmupPos);
+                    _pendingPodBowShocks.Add((warmupXf, new Color(0f, 0f, 0f, 0f)));
+                }
+                _podBowShockWarmupFrames--;
             }
 
-            if (!session.TryGetInterpolatedPodPose(pod.PodId, alpha, out var sysPos, out var sysRot, out _))
+            int bowCount = Math.Min(_pendingPodBowShocks.Count, MaxPodBowShocks);
+            for (int i = 0; i < bowCount; i++)
             {
-                continue;
+                _podBowShockMm.SetInstanceTransform(i, _pendingPodBowShocks[i].Xf);
+                _podBowShockMm.SetInstanceCustomData(i, _pendingPodBowShocks[i].Custom);
             }
-
-            Vector3 pos = new(sysPos.X, sysPos.Y, sysPos.Z);
-            Quaternion q = new(sysRot.X, sysRot.Y, sysRot.Z, sysRot.W);
-
-            Transform3D podXf = BuildPodTransform(pos, q, pod.PodKind);
-            CosmeticLoadout? podCosmetics = pod.PodKind == OrbitalPodKind.Contender &&
-                                            pod.ContenderId >= 0 &&
-                                            pod.ContenderId < session.ViewState.Contenders.Count
-                ? session.ViewState.Contenders[pod.ContenderId].Cosmetics
-                : null;
-            float roleIdx = ResolvePodRoleIndex(pod.PodKind, pod.ContenderId, localId, pod.WaveIndex, pod.Module?.IsImperial == true, podCosmetics);
-            float heat = pod.Phase == OrbitalPodPhase.RetroBurn
-                ? 0.28f
-                : Math.Clamp(pod.HeatGlow * 0.16f, 0f, 0.18f);
-            float scorch = Math.Clamp(pod.Scorch * 0.7f, 0f, 0.55f);
-            Color custom = new(scorch, heat, roleIdx, 1f);
-
-            bool wantsShadow = !hasCam || pos.DistanceSquaredTo(camPos) <= 160f * 160f;
-            _partPool.Submit(podTpl.CoreMesh, in podXf, in custom, wantsShadow);
-
-            for (int p = 0; p < 4; p++)
-            {
-                Transform3D petalXf = podXf * podTpl.PetalLocalTransforms[p];
-                _partPool.Submit(podTpl.PetalMesh, in petalXf, in custom, wantsShadow: false);
-            }
-
-            if (pod.PodKind != OrbitalPodKind.Contender)
-            {
-                float podRole = (pod.WaveIndex > 0 || pod.Module?.IsImperial == true) ? 11f : 10f;
-                float pulse = 0.5f + 0.5f * MathF.Sin(_lastSyncElapsed * 5.2f + pod.PodId);
-                Transform3D podBeaconXf = podXf * new Transform3D(Basis.FromScale(Vector3.One * (0.85f + 0.25f * pulse)), new Vector3(0f, 1.45f, 0f));
-                _partPool.Submit(GetOrBuildDropBeaconCapMesh(), in podBeaconXf, new Color(0f, 0.25f + 0.35f * pulse, podRole, 1f), wantsShadow: false);
-            }
+            _podBowShockMm.VisibleInstanceCount = bowCount;
+            _podBowShockMmi.Visible = bowCount > 0;
         }
     }
 
@@ -1993,6 +2139,104 @@ public partial class ArenaRenderer : Node3D
             basis *= Basis.FromScale(Vector3.One * scale);
         }
         return new Transform3D(basis, pos);
+    }
+
+    private static float SmoothStep(float edge0, float edge1, float x)
+    {
+        float denom = edge1 - edge0;
+        if (MathF.Abs(denom) < 1e-6f)
+        {
+            return x >= edge1 ? 1f : 0f;
+        }
+        float t = Math.Clamp((x - edge0) / denom, 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    internal static Vector3 ResolvePodVisualUp(
+        OrbitalPodPhase phase,
+        float burnElapsed,
+        float lastAgl,
+        Vector3 podVel)
+    {
+        float speed = podVel.Length();
+        Vector3 upTrail = (float.IsFinite(speed) && speed > 1f && podVel.Y < -0.5f)
+            ? -podVel / speed
+            : Vector3.Up;
+
+        if (phase == OrbitalPodPhase.Freefall)
+        {
+            return upTrail;
+        }
+        if (phase == OrbitalPodPhase.RetroBurn)
+        {
+            float rightT = MathF.Max(
+                SmoothStep(0f, 0.42f, burnElapsed),
+                SmoothStep(6f, 1.5f, lastAgl) * Math.Clamp(burnElapsed / 0.12f, 0f, 1f));
+            return SlerpDirection(upTrail, Vector3.Up, rightT);
+        }
+        return Vector3.Up;
+    }
+
+    internal static Quaternion ComputePodVisualRotation(
+        Quaternion simRot,
+        float fallbackYaw,
+        Vector3 podUp)
+    {
+        Vector3 up = podUp.LengthSquared() > 1e-6f ? podUp.Normalized() : Vector3.Up;
+        Quaternion normSim = simRot.LengthSquared() > 1e-6f ? simRot.Normalized() : Quaternion.Identity;
+        Vector3 fwd = new Basis(normSim).Z;
+        float xzLenSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
+        float yaw = xzLenSq > 1e-6f ? MathF.Atan2(fwd.X, fwd.Z) : fallbackYaw;
+        Quaternion yawQ = new(Vector3.Up, yaw);
+        return (ShortestArcQuat(Vector3.Up, up) * yawQ).Normalized();
+    }
+
+    internal static Vector3 SlerpDirection(Vector3 from, Vector3 to, float t)
+    {
+        float clampedT = Math.Clamp(t, 0f, 1f);
+        Vector3 a = from.LengthSquared() > 1e-6f ? from.Normalized() : Vector3.Up;
+        Vector3 b = to.LengthSquared() > 1e-6f ? to.Normalized() : Vector3.Up;
+        if (clampedT <= 0f) return a;
+        if (clampedT >= 1f) return b;
+
+        float dot = Math.Clamp(a.Dot(b), -1f, 1f);
+        if (dot > 0.9999f)
+        {
+            Vector3 lerp = a.Lerp(b, clampedT);
+            return lerp.LengthSquared() > 1e-6f ? lerp.Normalized() : b;
+        }
+        if (dot < -0.9999f)
+        {
+            Vector3 ortho = MathF.Abs(a.X) < 0.9f ? Vector3.Right : Vector3.Forward;
+            Vector3 perp = a.Cross(ortho).Normalized();
+            float ang = clampedT * MathF.PI;
+            return (a * MathF.Cos(ang) + perp * MathF.Sin(ang)).Normalized();
+        }
+
+        float theta = MathF.Acos(dot);
+        float sinTheta = MathF.Sin(theta);
+        float wA = MathF.Sin((1f - clampedT) * theta) / sinTheta;
+        float wB = MathF.Sin(clampedT * theta) / sinTheta;
+        return (a * wA + b * wB).Normalized();
+    }
+
+    internal static Quaternion ShortestArcQuat(Vector3 from, Vector3 to)
+    {
+        Vector3 a = from.LengthSquared() > 1e-6f ? from.Normalized() : Vector3.Up;
+        Vector3 b = to.LengthSquared() > 1e-6f ? to.Normalized() : Vector3.Up;
+        float dot = Math.Clamp(a.Dot(b), -1f, 1f);
+        if (dot > 0.999999f)
+        {
+            return Quaternion.Identity;
+        }
+        if (dot < -0.999999f)
+        {
+            Vector3 ortho = MathF.Abs(a.X) < 0.9f ? Vector3.Right : Vector3.Forward;
+            Vector3 axis = a.Cross(ortho).Normalized();
+            return new Quaternion(axis, MathF.PI);
+        }
+        Vector3 cross = a.Cross(b);
+        return new Quaternion(cross.X, cross.Y, cross.Z, 1f + dot).Normalized();
     }
 
     internal static float ResolvePodRoleIndex(
@@ -2470,8 +2714,16 @@ public partial class ArenaRenderer : Node3D
         _vfxWarmupPos = nearPos + fwd * 4f + new Vector3(0f, 1.5f, 0f);
         _vfxBeamWarmupFrames = 2;
         _vfxTransientWarmupFrames = 2;
+        _podBowShockWarmupFrames = 2;
 
         Transform3D warmupXf = new(Basis.FromScale(new Vector3(0.001f, 0.001f, 0.001f)), _vfxWarmupPos);
+        if (_podBowShockMm is not null && _podBowShockMm.VisibleInstanceCount == 0)
+        {
+            _podBowShockMm.SetInstanceTransform(0, warmupXf);
+            _podBowShockMm.SetInstanceCustomData(0, new Color(0f, 0f, 0f, 0f));
+            _podBowShockMm.VisibleInstanceCount = 1;
+            _podBowShockMmi.Visible = true;
+        }
         if (_vfxBeamMm is not null && _vfxBeamMm.VisibleInstanceCount == 0)
         {
             _vfxBeamMm.SetInstanceTransform(0, warmupXf);
@@ -2632,6 +2884,9 @@ public partial class ArenaRenderer : Node3D
             bool isContender = pod.PodKind == OrbitalPodKind.Contender;
             bool isLocal = isContender && pod.ContenderId == localId;
             Vector3 podPos = new(sysPos.X, sysPos.Y, sysPos.Z);
+            Vector3 podVel = new(sysVel.X, sysVel.Y, sysVel.Z);
+            Vector3 podUp = ResolvePodVisualUp(pod.Phase, pod.BurnElapsed, pod.LastAgl, podVel);
+            float speed = podVel.Length();
             if (pod.Phase == OrbitalPodPhase.RetroBurn)
             {
                 _particles.RetirePodReentryRibbon(pod.PodId);
@@ -2643,13 +2898,14 @@ public partial class ArenaRenderer : Node3D
                         podPos,
                         pod.LastAgl,
                         sampleGroundTint(podPos.X, podPos.Z),
+                        podUp,
                         isContender,
                         isLocal,
                         camPos,
                         hasCam);
                 }
             }
-            else if (pod.HeatGlow > 0.08f)
+            else if (pod.HeatGlow > 0.08f && speed > 18f)
             {
                 float nextStreak = _podStreakNextTime.GetValueOrDefault(pod.PodId);
                 bool emitSparks = _vfxClock >= nextStreak;
@@ -2657,8 +2913,7 @@ public partial class ArenaRenderer : Node3D
                 {
                     _podStreakNextTime[pod.PodId] = _vfxClock + 0.085f;
                 }
-                Vector3 podVel = new(sysVel.X, sysVel.Y, sysVel.Z);
-                _particles.EmitPodReentryRibbon(pod.PodId, podPos, podVel, pod.HeatGlow, isContender, camPos, hasCam, emitSparks);
+                _particles.EmitPodReentryRibbon(pod.PodId, podPos, podVel, podUp, pod.HeatGlow, isContender, camPos, hasCam, emitSparks);
             }
             else
             {
