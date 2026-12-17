@@ -1184,11 +1184,10 @@ public sealed class VolumetricEmitterPool
             priority: 4);
     }
 
-    public void UpdatePodReentryRibbon(int podId, Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender)
+    public void UpdatePodReentryRibbon(int podId, Vector3 podPos, Vector3 podVel, Vector3 podUp, float heatGlow, bool isContender)
     {
         float podScale = isContender ? 1.0f : 0.72f;
-        float speed = podVel.Length();
-        Vector3 upTrail = speed > 1f ? (-podVel / speed) : Vector3.Up;
+        Vector3 upTrail = podUp.LengthSquared() > 1e-4f ? podUp.Normalized() : Vector3.Up;
         // Anchor wake behind the heatshield shoulder so the front-most capsule bound stays strictly behind y=0 nose.
         Vector3 headTip = podPos + upTrail * (2.25f * podScale);
         Vector3 driftVel = upTrail * 2.4f;
@@ -1234,16 +1233,21 @@ public sealed class VolumetricEmitterPool
     public void RetirePodReentryRibbon(int podId) =>
         RetireRibbonByKey((1UL << 32) | (uint)podId);
 
-    public void EmitPodRetroPlume(Vector3 podBasePos, float agl, Color groundTint, bool isContender)
+    public void EmitPodRetroPlume(Vector3 podBasePos, float agl, Color groundTint, Vector3 podUp, bool isContender)
     {
         float scale = isContender ? 1.25f : 0.88f;
         float jetLen = MathF.Min(12f * scale, MathF.Max(3.5f, agl * 0.6f));
+        Vector3 upDir = podUp.LengthSquared() > 1e-4f ? podUp.Normalized() : Vector3.Up;
+        Vector3 refVec = MathF.Abs(upDir.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
+        Vector3 tangentA = refVec.Cross(upDir).Normalized();
+        Vector3 tangentB = upDir.Cross(tangentA).Normalized();
+        Vector3 retroEnd = podBasePos - upDir * jetLen;
         SpawnEmitter(
             EmitterRetroPlume,
-            startPos: podBasePos + Vector3.Up * (0.35f * scale),
-            endPos: podBasePos - new Vector3(0f, jetLen, 0f),
-            velStart: new Vector3(0f, -8f, 0f),
-            velEnd: new Vector3(NextSigned() * 2.5f, -4f, NextSigned() * 2.5f),
+            startPos: podBasePos + upDir * (0.35f * scale),
+            endPos: retroEnd,
+            velStart: -upDir * 8f,
+            velEnd: -upDir * 4f + tangentA * (NextSigned() * 2.5f) + tangentB * (NextSigned() * 2.5f),
             radiusA0: 1.55f * scale,
             radiusA1: 2.25f * scale,
             radiusB0: 1.65f * scale,
@@ -1261,7 +1265,6 @@ public sealed class VolumetricEmitterPool
             buoyancy: 0.2f,
             priority: isContender ? 9 : 6);
 
-        Vector3 retroEnd = podBasePos - new Vector3(0f, jetLen, 0f);
         if (ActiveVortexCount < 44 &&
             !_vortices.HasRecentTubeNear(new System.Numerics.Vector3(podBasePos.X, podBasePos.Y, podBasePos.Z), maxDistance: 3.0f, maxAgeSec: 0.08f))
         {

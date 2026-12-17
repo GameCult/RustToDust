@@ -1333,13 +1333,16 @@ namespace RustToDust.Core
             };
 
             int repairCount = 0;
+            float basePhase = (float)_state.Rng.NextDouble() * MathF.Tau;
+            float slotArc = MathF.Tau / Math.Max(1, gearSpecs.Count);
             for (int i = 0; i < gearSpecs.Count; i++)
             {
                 if (gearSpecs[i].RepairKind != FieldRepairKind.None)
                 {
                     repairCount++;
                 }
-                float ang = (i / (float)Math.Max(1, gearSpecs.Count)) * MathF.Tau + waveIndex * 0.55f + (float)_state.Rng.NextDouble() * 0.25f;
+                float jitter = ((float)_state.Rng.NextDouble() - 0.5f) * slotArc * 0.85f;
+                float ang = basePhase + i * slotArc + jitter;
                 float r = (minFrac + (maxFrac - minFrac) * (float)_state.Rng.NextDouble()) * ringRadius;
                 float rawX = ringCenterX + MathF.Cos(ang) * r;
                 float rawZ = ringCenterZ + MathF.Sin(ang) * r;
@@ -1458,6 +1461,7 @@ namespace RustToDust.Core
                     list.Add((null, null, FieldRepairKind.InstantCoreKit));
                     break;
             }
+            MatchState.ShuffleInPlace(list, MatchState.CreateLootRng(matchSeed, 0x57415600L | (uint)waveIndex));
             return list;
         }
 

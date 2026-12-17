@@ -199,16 +199,21 @@ public partial class GpuSparksSystem : Node3D
         EmitRaw(p, vel, hdr, 0.028f, 0.55f + NextFloat() * 0.30f, TypeBuoyantEmber, 1.6f);
     }
 
-    public void EmitPodRetroSparksAndDust(Vector3 podBasePos, float agl, Color groundTint, bool isContender)
+    public void EmitPodRetroSparksAndDust(Vector3 podBasePos, float agl, Color groundTint, Vector3 podUp, bool isContender)
     {
         EnsureInitialized();
         float scale = isContender ? 1.2f : 0.85f;
+        Vector3 upDir = podUp.LengthSquared() > 1e-4f ? podUp.Normalized() : Vector3.Up;
+        Vector3 refVec = MathF.Abs(upDir.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
+        Vector3 tangentA = refVec.Cross(upDir).Normalized();
+        Vector3 tangentB = upDir.Cross(tangentA).Normalized();
         Color sparkHdr = new(4.8f, 2.6f, 0.65f, 0.98f);
         int sparkCount = isContender ? 14 : 8;
         for (int i = 0; i < sparkCount; i++)
         {
-            Vector3 vel = new(NextSigned() * 7.5f, -(11f + NextFloat() * 7f), NextSigned() * 7.5f);
-            EmitRaw(podBasePos + new Vector3(NextSigned() * 0.7f, 0.1f, NextSigned() * 0.7f), vel, sparkHdr, 0.028f * scale, 0.24f + NextFloat() * 0.16f, TypeVelocitySpark, 1.2f);
+            Vector3 vel = -upDir * (11f + NextFloat() * 7f) + tangentA * (NextSigned() * 7.5f) + tangentB * (NextSigned() * 7.5f);
+            Vector3 spawnPos = podBasePos + upDir * 0.1f + tangentA * (NextSigned() * 0.7f) + tangentB * (NextSigned() * 0.7f);
+            EmitRaw(spawnPos, vel, sparkHdr, 0.028f * scale, 0.24f + NextFloat() * 0.16f, TypeVelocitySpark, 1.2f);
         }
 
         if (agl < 60f)
