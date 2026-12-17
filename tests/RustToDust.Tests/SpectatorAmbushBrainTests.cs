@@ -1592,7 +1592,7 @@ namespace RustToDust.Tests
                         MaxThermalRatio: 0.1f,
                         TargetContenderId: null,
                         InDropPod: false,
-                        PodPhase: OrbitalPodPhase.None,
+                        PodPhase: OrbitalPodPhase.Popped,
                         PodPosition: Vector3.Zero,
                         PodVelocity: Vector3.Zero,
                         PodYaw: 0f,
