@@ -138,7 +138,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 {
                     SpectatorTier.Tourist => DecideNeutralTourist(in obs, in ctx),
                     SpectatorTier.Patron => DecideNeutralPatron(in obs, in ctx, dt),
-                    _ => DecideNeutralExemplar(in obs, in ctx)
+                    _ => DecideNeutralExemplar(in obs, in ctx, dt)
                 };
             }
 
@@ -420,7 +420,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 FireGroupMask: 0);
         }
 
-        private BotDecision DecideNeutralExemplar(in BotObservation obs, in BotSpectatorContext ctx)
+        private BotDecision DecideNeutralExemplar(in BotObservation obs, in BotSpectatorContext ctx, float dt)
         {
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
