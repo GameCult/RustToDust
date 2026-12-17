@@ -276,7 +276,8 @@ namespace RustToDust.ArenaBots.Common
                 else
                 {
                     float enginePerf = ComputeVtolEnginePerformance(in obs);
-                    float probeDist = MathF.Min(goalDist - 1.0f, MathF.Max(18.0f, MathF.Min(32.0f, pad * 3.5f + obs.Self.Speed * 0.65f)));
+                    float minProbe = _consecutiveStucks >= 1 ? 28.0f : 22.0f;
+                    float probeDist = MathF.Min(goalDist - 1.0f, MathF.Max(minProbe, MathF.Min(32.0f, pad * 3.5f + obs.Self.Speed * 0.65f)));
                     bool directClear = probeDist <= 2.0f || IsVtolHeadingClear(in obs, desiredYaw, probeDist, pad, enginePerf);
                     bool forceDetour = false;
 
@@ -300,16 +301,9 @@ namespace RustToDust.ArenaBots.Common
                     else if (obs.Self.Speed >= 3.0f)
                     {
                         _stuckTimer = MathF.Max(0f, _stuckTimer - dt * 1.5f);
-                        if (directClear)
+                        if (directClear && _vtolDetourTimer <= 0f)
                         {
-                            if (_vtolDetourTimer > 0f)
-                            {
-                                _vtolDetourTimer = MathF.Max(0f, _vtolDetourTimer - dt * 2.0f);
-                            }
-                            if (_vtolDetourTimer <= 0f)
-                            {
-                                _consecutiveStucks = 0;
-                            }
+                            _consecutiveStucks = 0;
                         }
                     }
 
@@ -972,13 +966,15 @@ namespace RustToDust.ArenaBots.Common
             float preferred = avoidTurnSign >= 0f ? 1f : -1f;
             for (int i = startIdx; i < offsets.Length; i++)
             {
-                float off = offsets[i];
-                float candA = MatchRules.NormalizeAngle(desiredYaw + preferred * off);
+                float candA = MatchRules.NormalizeAngle(desiredYaw + preferred * offsets[i]);
                 if (IsVtolHeadingClear(in obs, candA, probeDist, pad, enginePerf))
                 {
                     return candA;
                 }
-                float candB = MatchRules.NormalizeAngle(desiredYaw - preferred * off);
+            }
+            for (int i = startIdx; i < offsets.Length; i++)
+            {
+                float candB = MatchRules.NormalizeAngle(desiredYaw - preferred * offsets[i]);
                 if (IsVtolHeadingClear(in obs, candB, probeDist, pad, enginePerf))
                 {
                     avoidTurnSign = -preferred;
