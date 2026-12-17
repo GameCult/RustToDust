@@ -4730,6 +4730,131 @@ namespace RustToDust.Tests
                     Assert.True(meanCanterErr <= 0.18f, $"{spec.Id} Canter steer={steerCmd:+0.00;-0.00}: meanErr={meanCanterErr:F3} > 0.18");
                     Assert.True(settledCanterErr <= 0.14f, $"{spec.Id} Canter steer={steerCmd:+0.00;-0.00}: settledManifoldErr={settledCanterErr:F3} > 0.14");
                 }
+
+                // 3. Cut37b2.h4 regression pins:
+                //    - Straight Manticore & Bastion Desert Canter (thr=0.72, steer=0.00)
+                //    - Tight-turn Canter (thr=0.68..0.70, steer=+/-0.85, including Manticore @(0,0) thr=0.68 st=-0.85)
+                //    - Turning Trot (0.40..0.50) and Trot->Canter transition (0.55..0.67) across +/-0.55 & +/-0.85
+                var h4PinCases = new (float zStart, float thr, float steer, bool expectCanter)[]
+                {
+                    (-140f, 0.72f,  0.00f, true),
+                    (   0f, 0.68f, -0.85f, true),
+                    (-140f, 0.68f, +0.85f, true),
+                    (-140f, 0.70f, -0.85f, true),
+                    (-140f, 0.70f, +0.85f, true),
+                    (-140f, 0.67f, -0.85f, false),
+                    (-140f, 0.67f, +0.85f, false),
+                    (-140f, 0.62f, +0.55f, false),
+                    (-140f, 0.55f, -0.85f, false),
+                    (-140f, 0.55f, +0.55f, false),
+                    (-140f, 0.50f, +0.55f, false),
+                    (-140f, 0.50f, -0.85f, false),
+                    (-140f, 0.40f, -0.85f, false),
+                    (-140f, 0.40f, +0.85f, false),
+                };
+                foreach (var h4 in h4PinCases)
+                {
+                    using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+                    for (int i = 1; i < session.State.Contenders.Count; i++) session.SetContenderPose(i, 900f + i * 16f, 900f);
+                    session.SetContenderPose(0, 0f, h4.zStart, 0f);
+                    session.State.SpawnChassisDrop(0f, h4.zStart, spec);
+                    Assert.True(session.TrySwapNearbyChassis(0));
+                    session.SetContenderPose(0, 0f, h4.zStart, 0f);
+
+                    var cPin = session.State.Contenders[0];
+                    var wsPin = session.GetWalkerState(true, cPin.Id)!;
+                    var prevPlantedPin = new[] { true, true, true, true };
+                    var prevFootPin = new Vector3[4];
+                    int td3Pin = 0;
+                    float maxSlipPin = 0f;
+                    float settledErrSum = 0f;
+                    int settledSamples = 0;
+
+                    for (int t = 0; t < 320; t++)
+                    {
+                        float steer = t >= 45 ? h4.steer : 0f;
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: h4.thr,
+                            Steer: steer,
+                            AimWorldX: cPin.X + 40f * MathF.Sin(cPin.Yaw),
+                            AimWorldZ: cPin.Z + 40f * MathF.Cos(cPin.Yaw),
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+                        if (t >= 140)
+                        {
+                            int td = 0;
+                            for (int k = 0; k < 4; k++)
+                            {
+                                if (!prevPlantedPin[k] && wsPin.Planted[k]) td++;
+                                if (prevPlantedPin[k] && wsPin.Planted[k] && wsPin.Grounded)
+                                {
+                                    float slip = Vector3.Distance(wsPin.FootSole[k], prevFootPin[k]);
+                                    if (slip > maxSlipPin) maxSlipPin = slip;
+                                }
+                            }
+                            if (td >= 3) td3Pin++;
+                        }
+                        for (int k = 0; k < 4; k++)
+                        {
+                            prevPlantedPin[k] = wsPin.Planted[k];
+                            prevFootPin[k] = wsPin.FootSole[k];
+                        }
+                        if (t >= 200)
+                        {
+                            bool canterGait = wsPin.CurrentDuty < 0.52f;
+                            float errTick = 0f;
+                            if (canterGait)
+                            {
+                                bool rightLead = wsPin.QuadLeadSign >= 0f;
+                                float[] targetCanter = rightLead
+                                    ? new[] { 0.00f, 0.72f, 0.28f, 0.00f }
+                                    : new[] { 0.22f, 0.50f, 0.50f, 0.78f };
+                                float[] targetTrot = new[] { 0.00f, 0.50f, 0.50f, 0.00f };
+                                float canterBlend = Math.Clamp((wsPin.QuadGaitAlpha - 0.30f) / 0.35f, 0f, 1f);
+                                float d0 = targetCanter[0] - targetTrot[0];
+                                d0 -= MathF.Floor(d0 + 0.5f);
+                                float m0 = targetTrot[0] + d0 * canterBlend;
+                                for (int k = 1; k < 4; k++)
+                                {
+                                    float got = wsPin.Phase[k] - wsPin.Phase[0];
+                                    got -= MathF.Floor(got + 0.5f);
+                                    float dk = targetCanter[k] - targetTrot[k];
+                                    dk -= MathF.Floor(dk + 0.5f);
+                                    float mk = targetTrot[k] + dk * canterBlend;
+                                    float exp = mk - m0;
+                                    exp -= MathF.Floor(exp + 0.5f);
+                                    float df = MathF.Abs(got - exp);
+                                    if (df > 0.5f) df = 1f - df;
+                                    if (df > errTick) errTick = df;
+                                }
+                            }
+                            else
+                            {
+                                float d03 = wsPin.Phase[3] - wsPin.Phase[0];
+                                d03 -= MathF.Floor(d03 + 0.5f);
+                                float d12 = wsPin.Phase[2] - wsPin.Phase[1];
+                                d12 -= MathF.Floor(d12 + 0.5f);
+                                errTick = MathF.Max(MathF.Abs(d03), MathF.Abs(d12));
+                            }
+                            settledErrSum += errTick;
+                            settledSamples++;
+                        }
+                    }
+
+                    float meanSettled = settledErrSum / Math.Max(1, settledSamples);
+                    _output.WriteLine($"[Cut37b2.h4Pin] {spec.Id,-10} z={h4.zStart:F0} thr={h4.thr:F2} st={h4.steer:+0.00;-0.00} duty={wsPin.CurrentDuty:F3} lead={wsPin.QuadLeadSign:+0;-0} err={meanSettled:F3} td3={td3Pin} slip={maxSlipPin:F4}");
+                    Assert.Equal(0, td3Pin);
+                    Assert.True(maxSlipPin <= 0.02f, $"{spec.Id} z={h4.zStart:F0} thr={h4.thr:F2} st={h4.steer:+0.00;-0.00}: slip={maxSlipPin:F4} > 0.02");
+                    Assert.True(meanSettled <= 0.14f, $"{spec.Id} z={h4.zStart:F0} thr={h4.thr:F2} st={h4.steer:+0.00;-0.00}: settledErr={meanSettled:F3} > 0.14");
+                    if (h4.expectCanter)
+                    {
+                        Assert.True(wsPin.CurrentDuty < 0.52f, $"{spec.Id} z={h4.zStart:F0} thr={h4.thr:F2} st={h4.steer:+0.00;-0.00}: expected Canter duty < 0.52, got {wsPin.CurrentDuty:F3}");
+                        if (h4.steer < -0.1f) Assert.True(wsPin.QuadLeadSign < 0f);
+                        else if (h4.steer > 0.1f) Assert.True(wsPin.QuadLeadSign > 0f);
+                    }
+                }
             }
         }
 

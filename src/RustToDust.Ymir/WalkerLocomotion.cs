@@ -1059,9 +1059,20 @@ namespace RustToDust.Ymir
         private static float GetActiveDuty(WalkerState ws) =>
             ws.CurrentDuty > 0.25f ? ws.CurrentDuty : (ws.Geom.LegCount >= 4 ? 0.72f : 0.54f);
 
+        /// <summary>
+        /// Single authority for the quadruped Trot-vs-Canter/Gallop boundary.
+        /// Both the Kuramoto phase manifold and stance/swing support gating use this exact predicate
+        /// so the manifold never drives Canter offsets while swing-gating rejects non-diagonal lifts as Trot.
+        /// </summary>
+        private static bool IsQuadCanterOrGallopGait(WalkerState ws, float slopeNy, bool reversingOrPivot) =>
+            ws.Geom.LegCount >= 4 &&
+            ws.CurrentDuty < 0.52f &&
+            slopeNy >= 0.985f &&
+            !ws.IsScrambling &&
+            !reversingOrPivot;
+
         private static int ComputeMinSupport(WalkerState ws, float slopeNy = 1f, bool reversing = false) =>
-            ws.Geom.LegCount == 2 ||
-            (ws.CurrentDuty < 0.52f && slopeNy >= 0.985f && !ws.IsScrambling && !reversing)
+            ws.Geom.LegCount == 2 || IsQuadCanterOrGallopGait(ws, slopeNy, reversing)
                 ? 1
                 : (slopeNy < 0.94f ? 3 : 2);
 
@@ -1158,7 +1169,7 @@ namespace RustToDust.Ymir
             for (int j = 0; j < n; j++)
             {
                 if (j != excludeLegIdx && ws.IsSwinging[j] && !ws.LiftedInPreStep[j] && !liftedInPostStep[j] &&
-                    ws.SwingTicks[j] >= 2 && ws.SwingElapsed[j] >= 0.032f)
+                    ws.SwingTicks[j] >= 2 && ws.SwingElapsed[j] >= (!ws.IsScrambling && n >= 4 ? 0.045f : 0.032f))
                 {
                     float uJ = ws.SwingElapsed[j] / MathF.Max(0.050f, ws.SwingDuration[j]);
                     if (uJ > bestSwU) { bestSwU = uJ; bestSw = j; }
@@ -1417,7 +1428,7 @@ namespace RustToDust.Ymir
                     plantedIdx[otherPlanted++] = j;
                 }
             }
-            bool highSpeedGait = ws.CurrentDuty < 0.52f && ws.GroundNormal.Y >= 0.985f && !ws.IsScrambling && !ws.HasPendingPivot;
+            bool highSpeedGait = IsQuadCanterOrGallopGait(ws, ws.GroundNormal.Y, ws.HasPendingPivot);
             if (allowGallopTakeoff && highSpeedGait && ws.CurrentDuty < 0.44f && ws.GallopTakeoffTimer > 0f && otherPlanted == 0)
             {
                 return true;
@@ -1473,13 +1484,17 @@ namespace RustToDust.Ymir
         private static float SlerpPhase01(float a, float b, float t) =>
             WrapPhase01(a + ShortestPhaseDiff(b, a) * t);
 
-        private static float GetQuadManifoldPhase(WalkerState ws, int legIdx, float alpha)
+        private static float GetQuadManifoldPhase(WalkerState ws, int legIdx, float alpha, bool allowCanterOrGallop)
         {
             float walk = legIdx switch { 0 => 0.00f, 1 => 0.50f, 2 => 0.25f, _ => 0.75f };
             float trot = (legIdx == 0 || legIdx == 3) ? 0.00f : 0.50f;
             if (alpha <= 0.30f)
             {
                 return SlerpPhase01(walk, trot, Math.Clamp(alpha / 0.30f, 0f, 1f));
+            }
+            if (!allowCanterOrGallop)
+            {
+                return trot;
             }
             bool rightLead = ws.QuadLeadSign >= 0f;
             float canter = rightLead
@@ -1506,8 +1521,9 @@ namespace RustToDust.Ymir
                 return i == j ? 0f : 0.5f;
             }
             float effAlpha = Math.Clamp(ws.QuadGaitAlpha, 0f, 1f) * (1f - Math.Clamp(steepBlend, 0f, 1f));
-            float phiI = GetQuadManifoldPhase(ws, i, effAlpha);
-            float phiJ = GetQuadManifoldPhase(ws, j, effAlpha);
+            bool allowCanterOrGallop = IsQuadCanterOrGallopGait(ws, ws.GroundNormal.Y, ws.HasPendingPivot);
+            float phiI = GetQuadManifoldPhase(ws, i, effAlpha, allowCanterOrGallop);
+            float phiJ = GetQuadManifoldPhase(ws, j, effAlpha, allowCanterOrGallop);
             return ShortestPhaseDiff(phiI, phiJ);
         }
 
@@ -1628,6 +1644,22 @@ namespace RustToDust.Ymir
                         tx = shifted.X;
                         tz = shifted.Z;
                     }
+                    if (!IsQuadCanterOrGallopGait(ws, ws.GroundNormal.Y, ws.HasPendingPivot) && ws.GroundNormal.Y >= 0.985f)
+                    {
+                        float endDt = MathF.Min(0.32f, 0.92f * nextStanceDur);
+                        Quaternion qEndStance = Quaternion.Normalize(qPred * Quaternion.CreateFromAxisAngle(Vector3.UnitY, effYawAvg * endDt));
+                        Vector3 endArcVel = Vector3.Transform(effVel, Quaternion.CreateFromAxisAngle(Vector3.UnitY, effYawAvg * (effSwingDur + 0.5f * endDt)));
+                        Vector3 endHipXZ = predCom + endArcVel * endDt + Vector3.Transform(leg.HipInCom * ws.GeomScale, qEndStance);
+                        Vector3 relEndHip = Vector3.Transform(new Vector3(tx - endHipXZ.X, 0f, tz - endHipXZ.Z), Quaternion.Conjugate(qEndStance));
+                        float minEndLatFromHip = 0.85f * ws.GeomScale;
+                        if (relEndHip.X * sideS < minEndLatFromHip)
+                        {
+                            relEndHip.X = sideS * minEndLatFromHip;
+                            Vector3 shiftedEnd = endHipXZ + Vector3.Transform(relEndHip, qEndStance);
+                            tx = shiftedEnd.X;
+                            tz = shiftedEnd.Z;
+                        }
+                    }
                 }
                 float minArachnidRad = 0.86f * ws.GeomScale;
                 float rx = tx - predHipXZ.X;
@@ -1650,10 +1682,11 @@ namespace RustToDust.Ymir
 
             // <= 3 tight touchdown ground samples (primary + 1-2 pull-back samples only if primary is steep/unreachable/tall wall)
             float effCrouch = MathF.Max(crouchM, -ws.PelvisOffset.Y);
-            Quaternion qPredChk = ws.Geom.IsArachnidUp
+            Quaternion qPredChk = (ws.Geom.IsArachnidUp || (ws.Geom.LegCount >= 4 && ws.GroundNormal.Y >= 0.985f))
                 ? Quaternion.Normalize(qPred * Quaternion.CreateFromYawPitchRoll(0f, ws.LeanPitch, ws.LeanRoll))
                 : qPred;
             Vector3 predHipChk = predCom + new Vector3(0f, -effCrouch, 0f) + Vector3.Transform(leg.HipInCom * ws.GeomScale, qPredChk);
+            bool isCanterTarget = IsQuadCanterOrGallopGait(ws, ws.GroundNormal.Y, ws.HasPendingPivot);
             float maxRPrim = leg.MaxLegReach * ws.GeomScale * 0.94f;
             float maxRChk = leg.MaxLegReach * ws.GeomScale * 0.90f;
             float ankleHChk = leg.AnkleH * ws.GeomScale;
@@ -1661,6 +1694,26 @@ namespace RustToDust.Ymir
             float minWalkNy = ws.IsScrambling ? ContenderScramble.WalkerHardWallNormalY : WalkerState.MaxCliffGuardNormalY;
             float baseFootY = predCom.Y - rideH;
             Vector3 primSoleChk = new(tx, hit.SurfaceY, tz);
+            if (!ws.IsScrambling && ws.Geom.LegCount >= 4 && !ws.Geom.IsArachnidUp && !isCanterTarget && ws.GroundNormal.Y >= 0.985f && MathF.Abs(effYawSwing) > 0.25f && hit.Hit && hit.Normal.Y >= 0.985f)
+            {
+                float turnMaxRPrim = leg.MaxLegReach * ws.GeomScale * (duty >= 0.61f ? 0.90f : 0.94f);
+                Vector3 deltaPrim = primSoleChk + hit.Normal * ankleHChk - predHipChk;
+                if (deltaPrim.LengthSquared() > turnMaxRPrim * turnMaxRPrim)
+                {
+                    float dyPrim = deltaPrim.Y;
+                    float remHorizSq = turnMaxRPrim * turnMaxRPrim - dyPrim * dyPrim;
+                    float hDist = MathF.Sqrt(deltaPrim.X * deltaPrim.X + deltaPrim.Z * deltaPrim.Z);
+                    if (remHorizSq > 0.04f && hDist > 1e-4f)
+                    {
+                        float maxH = MathF.Sqrt(remHorizSq);
+                        float scaleH = maxH / hDist;
+                        tx = predHipChk.X + (tx - predHipChk.X) * scaleH;
+                        tz = predHipChk.Z + (tz - predHipChk.Z) * scaleH;
+                        hit = SampleGroundAt(terrain, world, tx, tz, predCom.Y + 0.65f, 0.14f);
+                        primSoleChk = new(tx, hit.SurfaceY, tz);
+                    }
+                }
+            }
             bool slopedOrUneven = hit.Normal.Y < 0.96f || ws.GroundNormal.Y < 0.96f || MathF.Abs(hit.SurfaceY - baseFootY) > 0.25f;
             bool primaryBad = !hit.Hit || hit.Normal.Y < minWalkNy ||
                               (hit.FromStaticBoxOrMesh && (hit.SurfaceY - baseFootY) > WalkerState.MaxStepUpM + 0.10f) ||
@@ -2286,7 +2339,7 @@ namespace RustToDust.Ymir
                 Span<bool> willPlant = stackalloc bool[4];
                 Span<bool> keepExistingSwing = stackalloc bool[4];
                 int plantedOnLand = 0;
-                bool sequentialGallopLand = n == 4 && ws.CurrentDuty < 0.52f && !ws.IsScrambling;
+                bool sequentialGallopLand = IsQuadCanterOrGallopGait(ws, groundN.Y, reversing || ws.HasPendingPivot);
 
                 for (int i = 0; i < n; i++)
                 {
@@ -2702,6 +2755,13 @@ namespace RustToDust.Ymir
             }
             ws.CurrentDuty = duty;
 
+            float maxHipR = MathF.Max(0.8f, ws.Geom.MeanHipSpan * ws.GeomScale);
+            for (int k = 0; k < n; k++)
+            {
+                var hk = ws.Geom.Legs[k].HipInCom;
+                float rK = MathF.Sqrt(hk.X * hk.X + hk.Z * hk.Z) * ws.GeomScale;
+                if (rK > maxHipR) maxHipR = rK;
+            }
             float turnLinearSpeed = MathF.Abs(yawRate) * MathF.Max(0.8f, ws.Geom.MeanHipSpan * ws.GeomScale);
             float cmdTurnLinearSpeed = MathF.Abs(targetYawVel) * MathF.Max(0.8f, ws.Geom.MeanHipSpan * ws.GeomScale);
             float effMotionSpeed = MathF.Max(curHSpeed + 0.65f * turnLinearSpeed, 0.45f * (desHSpeed + 0.65f * cmdTurnLinearSpeed));
@@ -2723,7 +2783,7 @@ namespace RustToDust.Ymir
                 float minDutyFreq = ((1f - duty) / 0.32f) * canterGallopBlend;
                 rawFreq = MathF.Max(rawFreq, minDutyFreq);
             }
-            float sprintFreqBlend = MathF.Max(
+            float sprintFreqBlend = Math.Max(
                 Math.Clamp((curHSpeed - 16.5f) / 9.5f, 0f, 1f),
                 isQuad ? Math.Clamp((ws.QuadGaitAlpha - 0.35f) / 0.45f, 0f, 1f) : 0f);
             float walkMaxFreq = 1.82f;
@@ -2735,9 +2795,12 @@ namespace RustToDust.Ymir
                 : Math.Clamp(physicalSprintFreq, 2.25f, 3.05f);
             float maxActiveFreq = walkMaxFreq + (sprintMaxFreq - walkMaxFreq) * sprintFreqBlend;
             if (flatOpenQuadPre && ws.QuadGaitAlpha <= 0.65f && curHSpeed > 0.4f && duty > 0.44f &&
-                (meanHalfChord < 2.2f * ws.GeomScale || (ws.CurrentDuty < 0.55f && MathF.Abs(yawRate) > 0.20f)))
+                (meanHalfChord < 2.2f * ws.GeomScale || MathF.Abs(yawRate) > 0.20f))
             {
-                float shortChordFreq = (effMotionSpeed * duty) / MathF.Max(0.8f, meanHalfChord * 1.15f);
+                float turnSweepSpd = MathF.Abs(yawRate) > 0.20f
+                    ? MathF.Max(effMotionSpeed, curHSpeed + MathF.Abs(yawRate) * maxHipR * 0.85f)
+                    : effMotionSpeed;
+                float shortChordFreq = (turnSweepSpd * duty) / MathF.Max(0.8f, meanHalfChord * 1.15f);
                 rawFreq = MathF.Max(rawFreq, shortChordFreq);
                 maxActiveFreq = MathF.Max(maxActiveFreq, MathF.Min(meanHalfChord < 2.2f * ws.GeomScale ? 2.75f : 2.35f, shortChordFreq));
             }
@@ -2778,6 +2841,7 @@ namespace RustToDust.Ymir
                 }
             }
 
+            bool isCanterOrGallopPre = IsQuadCanterOrGallopGait(ws, groundN.Y, reversing || ws.HasPendingPivot);
             float steepBlend = Math.Clamp((0.97f - groundN.Y) / 0.14f, 0f, 1f);
             float couplingK = isQuad
                 ? MathF.Max(5.2f, baseFreq * (ws.QuadGaitAlpha > 0.65f ? 11.0f : 6.4f))
@@ -2801,11 +2865,11 @@ namespace RustToDust.Ymir
                 else
                 {
                     // Kuramoto phase coupling across all legs via Delta_ij
-                    // In quadruped Canter/Gallop (> 0.48), replace sin(tau*err) near the 0.50-cycle antipodal saddle
+                    // In quadruped Canter/Gallop, replace sin(tau*err) near the 0.50-cycle antipodal saddle
                     // so near-antipodal offsets (+0.44 Canter / -0.24 Rotary) resolve cleanly instead of locking at sin(pi)=0.
                     // Bound negative slowdown in Canter/Gallop so stance legs never stretch past MaxLegReach before duty.
                     float couplingTerm = 0f;
-                    bool strongQuadSync = isQuad && ws.QuadGaitAlpha > 0.48f && !ws.IsScrambling && !reversing;
+                    bool strongQuadSync = isCanterOrGallopPre;
                     for (int j = 0; j < n; j++)
                     {
                         if (j == i) continue;
@@ -2818,8 +2882,8 @@ namespace RustToDust.Ymir
                     float kDeltaRate = (couplingK / MathF.Max(1, n - 1)) * couplingTerm / MathF.Tau;
                     if (isQuad && baseFreq > 0.1f && ws.PhaseAmplitude[i] > 0.12f)
                     {
-                        float minModRate = (ws.QuadGaitAlpha > 0.65f ? -0.18f : (ws.QuadGaitAlpha > 0.48f ? -0.24f : -0.52f)) * baseFreq * ws.PhaseAmplitude[i];
-                        float maxModRate = (ws.QuadGaitAlpha > 0.65f ? 0.90f : (ws.QuadGaitAlpha > 0.48f ? 0.65f : 0.52f)) * baseFreq * ws.PhaseAmplitude[i];
+                        float minModRate = (ws.QuadGaitAlpha > 0.65f ? -0.18f : (isCanterOrGallopPre ? -0.24f : -0.52f)) * baseFreq * ws.PhaseAmplitude[i];
+                        float maxModRate = (ws.QuadGaitAlpha > 0.65f ? 0.90f : (isCanterOrGallopPre ? 0.65f : 0.52f)) * baseFreq * ws.PhaseAmplitude[i];
                         kDeltaRate = Math.Clamp(kDeltaRate, minModRate, maxModRate);
                     }
                     float dPhi = (baseFreq * ws.PhaseAmplitude[i] + kDeltaRate) * dt;
@@ -2960,11 +3024,11 @@ namespace RustToDust.Ymir
                 float reachFrac = MathF.Max(distNow, distNext) / maxLegR;
 
                 bool isFlatStraightPre = groundN.Y > 0.99f && MathF.Abs(yawRate) < 0.08f;
-                bool isFlatQuadWalkOrTrot = flatOpenQuadPre && ws.CurrentDuty >= 0.52f && MathF.Abs(yawRate) <= 0.85f;
-                bool isFlatQuadCanterTurn = flatOpenQuadPre && !reversing &&
-                                            Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) >= 0.5f &&
-                                            Vector3.Dot(desHoriz, Vector3.Transform(Vector3.UnitZ, qYaw)) >= 0.5f &&
-                                            ws.CurrentDuty < 0.52f && MathF.Abs(yawRate) <= 0.95f;
+                bool forwardQuadPre = flatOpenQuadPre && !reversing &&
+                                      Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) >= 0.5f &&
+                                      Vector3.Dot(desHoriz, Vector3.Transform(Vector3.UnitZ, qYaw)) >= 0.5f;
+                bool isFlatQuadWalkOrTrot = flatOpenQuadPre && !isCanterOrGallopPre && MathF.Abs(yawRate) <= 1.85f;
+                bool isFlatQuadCanterTurn = isCanterOrGallopPre && forwardQuadPre && MathF.Abs(yawRate) <= 1.15f;
                 float driftFrac = isFlatStraightPre
                     ? (curHSpeed <= 16.5f ? 0.96f : (n >= 4 ? 0.88f : 0.86f))
                     : (curHSpeed <= 16.5f ? 0.94f : 0.85f);
@@ -2980,9 +3044,10 @@ namespace RustToDust.Ymir
                                          (MathF.Abs(yawRate) > 0.12f ||
                                           Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f ||
                                           Vector3.Dot(desHoriz, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f);
-                float arachMinPre = isFlatQuadCanterTurn ? 0.22f : ((arachnidTurnOrRev && !isFlatQuadCanterTurn) ? 0.85f : 0.54f);
+                bool isFlatQuadTrotFwdTurn = !isCanterOrGallopPre && forwardQuadPre && MathF.Abs(yawRate) <= 1.85f;
+                float arachMinPre = isFlatQuadCanterTurn ? 0.22f : (isFlatQuadTrotFwdTurn ? 0.48f : ((arachnidTurnOrRev && !isFlatQuadCanterTurn) ? 0.85f : 0.54f));
                 float arachHorizNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipWorld.X, hipWorld.Z));
-                float arachWalkScale = isFlatQuadCanterTurn ? 1.15f : 1.56f;
+                float arachWalkScale = isFlatQuadCanterTurn ? 1.15f : (isFlatQuadTrotFwdTurn ? 1.42f : 1.56f);
                 bool arachnidTucked = ws.Geom.IsArachnidUp &&
                                       (arachHorizNow < arachMinPre * ws.GeomScale ||
                                        (!isFlatQuadCanterTurn && Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNext.X, hipNext.Z)) < (arachMinPre - 0.05f) * ws.GeomScale) ||
@@ -3009,11 +3074,18 @@ namespace RustToDust.Ymir
                 if (n == 4 && MathF.Abs(leg.RestFootXZ.Y) > 0.10f)
                 {
                     int partnerIdx = i ^ 2;
-                    bool isFront = leg.RestFootXZ.Y >= 0f;
-                    float partnerZ = Vector3.Transform(new Vector3(ws.FootSole[partnerIdx].X - pos.X, 0f, ws.FootSole[partnerIdx].Z - pos.Z), qYawInv).Z;
-                    sagCrossing = isFront
-                        ? footRelCurr.Z < partnerZ + 0.30f * ws.GeomScale
-                        : footRelCurr.Z > partnerZ - 0.30f * ws.GeomScale;
+                    float fwdSagPre = Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw));
+                    bool checkSagPartner = ws.IsScrambling ||
+                                           fwdSagPre <= ((ws.Geom.IsArachnidUp && isCanterOrGallopPre) ? 4.5f : 1.5f) ||
+                                           (!(ws.Geom.IsArachnidUp && isCanterOrGallopPre) && ws.Planted[partnerIdx] && !ws.IsSwinging[partnerIdx]);
+                    if (checkSagPartner)
+                    {
+                        bool isFront = leg.RestFootXZ.Y >= 0f;
+                        float partnerZ = Vector3.Transform(new Vector3(ws.FootSole[partnerIdx].X - pos.X, 0f, ws.FootSole[partnerIdx].Z - pos.Z), qYawInv).Z;
+                        sagCrossing = isFront
+                            ? footRelCurr.Z < partnerZ + 0.30f * ws.GeomScale
+                            : footRelCurr.Z > partnerZ - 0.30f * ws.GeomScale;
+                    }
                 }
 
                 float distNowFrac = distNow / maxLegR;
@@ -3043,7 +3115,13 @@ namespace RustToDust.Ymir
                 bool idleRecenter = effMotionSpeed <= 0.18f && footDrift > 0.55f * ws.GeomScale;
 
                 // Never lift leg i if another planted leg j is closer to over-extending or crossing midline (prevents trapping j)
+                // when lifting i would consume the last available swing slot (curPlantedAll <= minRequired + 1).
                 bool trapsUrgentOther = false;
+                int minReqForTrap = ComputeMinSupport(ws, groundN.Y, reversing || ws.HasPendingPivot);
+                bool completingTrotPair = isQuad && flatOpenQuadPre && !isCanterOrGallopPre && ws.QuadGaitAlpha >= 0.25f &&
+                                          !reversing && ws.IsSwinging[3 - i];
+                if ((groundN.Y < 0.985f || curPlantedAll <= minReqForTrap + 1) && !completingTrotPair)
+                {
                 for (int j = 0; j < n; j++)
                 {
                     if (j == i || !ws.Planted[j] || ws.IsSwinging[j]) continue;
@@ -3075,7 +3153,7 @@ namespace RustToDust.Ymir
                             break;
                         }
                     }
-                    if (ws.Geom.IsArachnidUp && arachnidTurnOrRev && !isFlatQuadCanterTurn)
+                    if (ws.Geom.IsArachnidUp && arachnidTurnOrRev && !isFlatQuadCanterTurn && !isFlatQuadTrotFwdTurn)
                     {
                         float arachHorizJ = Vector2.Distance(new Vector2(ws.FootSole[j].X, ws.FootSole[j].Z), new Vector2(hipJ.X, hipJ.Z));
                         if (arachHorizJ < 0.72f * ws.GeomScale && arachHorizJ < arachHorizNow - 0.04f * ws.GeomScale)
@@ -3084,6 +3162,7 @@ namespace RustToDust.Ymir
                             break;
                         }
                     }
+                }
                 }
                 if (trapsUrgentOther) continue;
 
@@ -3135,15 +3214,18 @@ namespace RustToDust.Ymir
                     float physFastBound = curHSpeed > 18f
                         ? Math.Clamp((meanHalfChord * 1.15f) / curHSpeed, 0.062f, flatStraightAny && n >= 4 ? 0.165f : 0.10f)
                         : (flatStraightAny && n >= 4 ? 0.165f : 0.10f);
-                    float walkCycleSwing = isQuad && ws.CurrentDuty >= 0.52f && baseFreq > 0.1f ? (1f - duty) / baseFreq : 0.23f;
+                    float walkCycleSwing = isQuad && !isCanterOrGallopPre && baseFreq > 0.1f ? (1f - duty) / baseFreq : 0.23f;
                     float minSwingBound = flatStraightWalk
                         ? (isQuad ? Math.Clamp(walkCycleSwing * 0.92f, 0.22f, 0.335f) : Math.Clamp((meanHalfChord * 1.62f) / MathF.Max(6.0f, curHSpeed), 0.14f, 0.23f))
                         : physFastBound;
-                    if (isQuad && ws.CurrentDuty < 0.52f && groundN.Y >= 0.985f && !ws.IsScrambling && !reversing &&
-                        MathF.Abs(yawRate) <= 1.05f && MathF.Abs(targetYawVel) <= 1.05f)
+                    if (isQuad && flatOpenQuadPre && !reversing &&
+                        ((isCanterOrGallopPre && MathF.Abs(yawRate) <= 1.15f && MathF.Abs(targetYawVel) <= 1.15f) ||
+                         (!isCanterOrGallopPre && MathF.Abs(yawRate) <= 1.85f && MathF.Abs(targetYawVel) <= 1.85f)))
                     {
                         float targetCycleSwing = (1f - duty) / MathF.Max(1.45f, baseFreq);
-                        minSwingBound = Math.Clamp(targetCycleSwing * 0.95f, 0.22f, 0.335f);
+                        minSwingBound = isCanterOrGallopPre
+                            ? Math.Clamp(targetCycleSwing * 0.95f, 0.22f, 0.335f)
+                            : Math.Clamp(targetCycleSwing * 0.92f, 0.16f, 0.335f);
                     }
                     float maxSafeSwing = Math.Clamp(minSafeDur, minSwingBound, 0.34f);
                     actualSwingDur = MathF.Min(actualSwingDur, maxSafeSwing);
@@ -3152,7 +3234,7 @@ namespace RustToDust.Ymir
                         actualSwingDur = MathF.Max(actualSwingDur, minSwingBound);
                     }
                 }
-                if (isQuad && ws.QuadGaitAlpha > 0.48f && !ws.IsScrambling && !reversing && groundN.Y >= 0.985f)
+                if (isCanterOrGallopPre)
                 {
                     float phaseErr = 0f;
                     int refs = 0;
@@ -3184,8 +3266,9 @@ namespace RustToDust.Ymir
                 {
                     enteringGallopSuspension = true;
                 }
-                bool allowQuadDiagTrot = n == 4 && ws.QuadGaitAlpha >= 0.20f && ws.QuadGaitAlpha <= 0.48f && steepBlend < 0.35f &&
-                                         (curHSpeed > 13.5f || (steepBlend < 0.12f && MathF.Abs(yawRate) < 0.15f && MathF.Abs(targetYawVel) < 0.15f));
+                bool allowQuadDiagTrot = n == 4 && !isCanterOrGallopPre && ws.QuadGaitAlpha >= 0.25f && steepBlend < 0.35f &&
+                                         !ws.IsScrambling && !reversing && !ws.HasPendingPivot &&
+                                         (curHSpeed > 13.5f || steepBlend < 0.12f || flatOpenQuadPre);
                 if (allowQuadDiagTrot)
                 {
                     int diagPartner = 3 - bestCandidate;
@@ -3194,8 +3277,8 @@ namespace RustToDust.Ymir
                     float lookAheadSec = flatStraightQuadTrot ? MathF.Max(3f * dt, actualSwingDur * 0.85f) : MathF.Max(4.5f * dt, actualSwingDur);
                     Quaternion qPredEnd = Quaternion.Normalize(qYaw * Quaternion.CreateFromAxisAngle(Vector3.UnitY, predYawPre * lookAheadSec));
                     Vector3 posPredEnd = pos + predHorizPre * lookAheadSec;
-                    float nowMarginFrac = flatStraightQuadTrot ? 0.90f : 0.82f;
-                    float endMarginFrac = flatStraightQuadTrot ? 0.94f : 0.88f;
+                    float nowMarginFrac = flatStraightQuadTrot ? 0.90f : 0.89f;
+                    float endMarginFrac = flatStraightQuadTrot ? 0.94f : 0.92f;
                     for (int k = 0; k < n; k++)
                     {
                         if (k == bestCandidate || k == diagPartner) continue;
@@ -3204,7 +3287,9 @@ namespace RustToDust.Ymir
                         Vector3 hipKEnd = posPredEnd + Vector3.Transform(ws.PelvisOffset, qPredEnd) + Vector3.Transform(legK.HipInCom * ws.GeomScale, qPredEnd);
                         Vector3 ankK = ws.FootSole[k] + ws.FootNormal[k] * (legK.AnkleH * ws.GeomScale);
                         float maxRK = MathF.Max(0.25f, legK.MaxLegReach * ws.GeomScale);
-                        if ((ankK - hipK).Length() > maxRK * nowMarginFrac || (ankK - hipKEnd).Length() > maxRK * endMarginFrac)
+                        float dKNow = (ankK - hipK).Length();
+                        float dKEnd = (ankK - hipKEnd).Length();
+                        if (dKEnd >= dKNow - 0.01f && (dKNow > maxRK * nowMarginFrac || dKEnd > maxRK * endMarginFrac))
                         {
                             otherStanceHasMargin = false;
                             break;
@@ -4211,6 +4296,15 @@ namespace RustToDust.Ymir
             bool stanceImminentSlip = false;
             Quaternion qApprox = n >= 4 ? Quaternion.Normalize(qYaw * Quaternion.CreateFromYawPitchRoll(0f, ws.LeanPitch, ws.LeanRoll)) : qYaw;
             Vector3 pelvisApprox = Vector3.Transform(ws.PelvisOffset, qApprox);
+            bool isCanterOrGallopPost = IsQuadCanterOrGallopGait(ws, ws.GroundNormal.Y, ws.HasPendingPivot);
+            bool postFlatOpenForUrg = ws.GroundNormal.Y >= 0.985f && !ws.IsScrambling &&
+                                      (!ws.Geom.IsArachnidUp ||
+                                       (MathF.Abs((pos.Y - rideH) - terrain.SampleHeight(pos.X, pos.Z)) <= 0.18f &&
+                                        terrain.SampleNormal(pos.X, pos.Z).Ny >= 0.985f &&
+                                        terrain.SampleNormal(
+                                            pos.X + (curHSpeed > 0.25f ? (horizVel.X / curHSpeed) * MathF.Max(0.45f, curHSpeed * 0.25f) : 0f),
+                                            pos.Z + (curHSpeed > 0.25f ? (horizVel.Z / curHSpeed) * MathF.Max(0.45f, curHSpeed * 0.25f) : 0f)).Ny >= 0.985f));
+            bool fwdPostOpen = postFlatOpenForUrg && Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) >= 0.5f;
             for (int i = 0; i < n; i++)
             {
                 soleAtStart[i] = ws.FootSole[i];
@@ -4219,8 +4313,9 @@ namespace RustToDust.Ymir
                 {
                     var legI = ws.Geom.Legs[i];
                     Quaternion qNextApprox = Quaternion.Normalize(qYaw * Quaternion.CreateFromAxisAngle(Vector3.UnitY, yawRate * safeDt));
+                    Quaternion qNextApproxTotal = (n >= 4 && ws.GroundNormal.Y >= 0.985f) ? Quaternion.Normalize(qNextApprox * Quaternion.CreateFromYawPitchRoll(0f, ws.LeanPitch, ws.LeanRoll)) : qNextApprox;
                     Vector3 hipI = pos + pelvisApprox + Vector3.Transform(legI.HipInCom * ws.GeomScale, qApprox);
-                    Vector3 hipNextI = pos + horizVel * safeDt + Vector3.Transform(ws.PelvisOffset, qNextApprox) + Vector3.Transform(legI.HipInCom * ws.GeomScale, qNextApprox);
+                    Vector3 hipNextI = pos + horizVel * safeDt + Vector3.Transform(ws.PelvisOffset, qNextApproxTotal) + Vector3.Transform(legI.HipInCom * ws.GeomScale, qNextApproxTotal);
                     Vector3 ankI = ws.FootSole[i] + ws.FootNormal[i] * (legI.AnkleH * ws.GeomScale);
                     float maxRI = legI.MaxLegReach * ws.GeomScale;
                     float dNow = (ankI - hipI).Length();
@@ -4228,7 +4323,9 @@ namespace RustToDust.Ymir
                     bool isStretching = (curHSpeed < 0.4f && MathF.Abs(yawRate) < 0.2f) || dNext >= dNow - 0.005f;
                     bool arachnidTurnOrRevPost = ws.Geom.IsArachnidUp &&
                                                  (MathF.Abs(yawRate) > 0.12f || Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f);
-                    float arachMinUrg = arachnidTurnOrRevPost ? 0.72f : 0.42f;
+                    float arachMinUrg = (n >= 4 && fwdPostOpen && MathF.Abs(yawRate) <= 1.85f)
+                        ? (isCanterOrGallopPost ? 0.36f : 0.46f)
+                        : (arachnidTurnOrRevPost ? 0.72f : 0.42f);
                     bool arachnidTuckedUrg = ws.Geom.IsArachnidUp &&
                                              (Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipI.X, hipI.Z)) < arachMinUrg * ws.GeomScale ||
                                               Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNextI.X, hipNextI.Z)) < (arachMinUrg - 0.05f) * ws.GeomScale);
@@ -4318,10 +4415,9 @@ namespace RustToDust.Ymir
                             ? (stanceCritical ? (flatStraightSwing ? 0.45f : 0.18f) : (flatStraightSwing ? 0.72f : 0.56f))
                             : (stanceCritical ? (flatStraightSwing ? 0.25f : 0.16f) : (flatStraightSwing ? 0.55f : 0.44f)));
                     float minEarlySwingSec = curHSpeed > 20f ? 0.042f : 0.06f;
-                    bool blockGallopEarlyPlant = n == 4 && ws.CurrentDuty < 0.52f && ws.GroundNormal.Y >= 0.985f &&
+                    bool blockGallopEarlyPlant = isCanterOrGallopPost &&
                                                  terrain.SampleNormal(pos.X, pos.Z).Ny >= 0.985f &&
-                                                 !ws.IsScrambling && MathF.Abs(yawRate) <= 0.95f &&
-                                                 !(ws.CurrentDuty >= 0.44f && stanceImminentSlip) &&
+                                                 MathF.Abs(yawRate) <= 1.25f &&
                                                  !(CountOtherPlantedSupport(ws, i) == 0 && stanceImminentSlip && uSwing >= 0.85f);
                     bool earlyPlantHere = !firstSwingTick && !blockGallopEarlyPlant && ws.SwingElapsed[i] >= minEarlySwingSec &&
                                           (stanceUrgent || stanceCritical || stanceImminentSlip) && uSwing >= earlyMinU && uSwing < 1f;
@@ -5035,8 +5131,8 @@ namespace RustToDust.Ymir
                         Vector3 ankI = ws.FootSole[i] + ws.FootNormal[i] * (legI.AnkleH * ws.GeomScale);
                         float maxRI = legI.MaxLegReach * ws.GeomScale;
                         float dNow = (ankI - hipI).Length();
-                        float dNext = (ankI - hipNextI).Length();
                         float dNextTotal = (ankI - hipNextTotalI).Length();
+                        float dNext = (n >= 4 && ws.GroundNormal.Y >= 0.985f) ? dNextTotal : (ankI - hipNextI).Length();
                         bool isStretching = (curHSpeed < 0.4f && MathF.Abs(yawRate) < 0.2f) || dNext >= dNow - 0.005f;
                         bool arachnidTurnOrRevPre = ws.Geom.IsArachnidUp &&
                                                     (MathF.Abs(yawRate) > 0.12f || Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) < -0.5f);
@@ -5049,13 +5145,14 @@ namespace RustToDust.Ymir
                                               terrain.SampleNormal(
                                                   pos.X + (curHSpeed > 0.25f ? (horizVel.X / curHSpeed) * MathF.Max(0.45f, curHSpeed * 0.25f) : 0f),
                                                   pos.Z + (curHSpeed > 0.25f ? (horizVel.Z / curHSpeed) * MathF.Max(0.45f, curHSpeed * 0.25f) : 0f)).Ny >= 0.985f));
-                        bool flatQuadCanterTurn = n >= 4 && postFlatOpen &&
+                        bool flatQuadCanterTurn = isCanterOrGallopPost && postFlatOpen &&
                                                   Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) >= 0.5f &&
-                                                  ws.CurrentDuty < 0.52f && MathF.Abs(yawRate) <= 1.05f;
-                        bool flatQuadWalkOrTrotPost = n >= 4 && postFlatOpen && ws.CurrentDuty >= 0.52f && MathF.Abs(yawRate) <= 0.85f;
-                        float arachMinPost = flatQuadCanterTurn ? 0.22f : ((arachnidTurnOrRevPre && !flatQuadCanterTurn) ? 0.64f : 0.52f);
-                        float arachWalkPreMult = flatQuadCanterTurn ? 1.15f : 1.48f;
-                        float minArachPre = ((flatStraightFast || flatQuadCanterTurn) ? legI.MinLegReach * arachWalkPreMult : MathF.Max(legI.MinLegReach * 1.48f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
+                                                  MathF.Abs(yawRate) <= 1.15f;
+                        bool flatQuadWalkOrTrotPost = n >= 4 && postFlatOpen && !isCanterOrGallopPost && MathF.Abs(yawRate) <= 1.85f;
+                        bool flatQuadTrotFwdPost = flatQuadWalkOrTrotPost && Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) >= 0.5f;
+                        float arachMinPost = flatQuadCanterTurn ? 0.22f : (flatQuadTrotFwdPost ? 0.46f : ((arachnidTurnOrRevPre && !flatQuadCanterTurn) ? 0.64f : 0.52f));
+                        float arachWalkPreMult = flatQuadCanterTurn ? 1.15f : (flatQuadTrotFwdPost ? 1.38f : 1.48f);
+                        float minArachPre = ((flatStraightFast || flatQuadCanterTurn || flatQuadTrotFwdPost) ? legI.MinLegReach * arachWalkPreMult : MathF.Max(legI.MinLegReach * 1.48f, legI.MaxLegReach * 0.25f)) * ws.GeomScale;
                         float arachRadNow = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipI.X, hipI.Z));
                         float arachRadNext = Vector2.Distance(new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z), new Vector2(hipNextI.X, hipNextI.Z));
                         bool arachnidTuckedPost = ws.Geom.IsArachnidUp &&
@@ -5069,9 +5166,9 @@ namespace RustToDust.Ymir
                             ? (flatQuadWalkOrTrotPost ? 0.980f : (flatStraightFast ? 0.975f : (flatQuadCanterTurn ? 0.958f : 0.920f)))
                             : (flatStraightPre ? 0.980f : (curHSpeed <= 16.5f ? 0.935f : 0.925f));
                         bool urgentArachLift = ws.Geom.IsArachnidUp &&
-                            ((arachnidTurnOrRevPre && !flatQuadCanterTurn)
+                            ((arachnidTurnOrRevPre && !flatQuadCanterTurn && !flatQuadTrotFwdPost)
                                 ? (arachRadNow < 0.56f * ws.GeomScale || arachRadNext < 0.50f * ws.GeomScale || dNow < minArachPre)
-                                : (arachRadNow < (flatQuadCanterTurn ? 0.22f : 0.48f) * ws.GeomScale || dNow < minArachPre));
+                                : (arachRadNow < (flatQuadCanterTurn ? 0.22f : (flatQuadTrotFwdPost ? 0.44f : 0.48f)) * ws.GeomScale || dNow < minArachPre));
                         Quaternion qNext4YawPost = Quaternion.Normalize(qYaw * Quaternion.CreateFromAxisAngle(Vector3.UnitY, yawRate * (4f * safeDt)));
                         Vector3 soleRelCurr = Vector3.Transform(new Vector3(ws.FootSole[i].X - pos.X, 0f, ws.FootSole[i].Z - pos.Z), qYawInvPost);
                         Vector3 soleRelNext = Vector3.Transform(new Vector3(ws.FootSole[i].X - (pos.X + horizVel.X * safeDt), 0f, ws.FootSole[i].Z - (pos.Z + horizVel.Z * safeDt)), Quaternion.Conjugate(qNextYaw));
@@ -5096,9 +5193,10 @@ namespace RustToDust.Ymir
                         if (n == 4 && MathF.Abs(legI.RestFootXZ.Y) > 0.10f)
                         {
                             int partnerIdx = i ^ 2;
+                            float fwdSagPost = Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw));
                             bool checkSagPartner = ws.IsScrambling ||
-                                                   Vector3.Dot(horizVel, Vector3.Transform(Vector3.UnitZ, qYaw)) <= 1.5f ||
-                                                   (ws.Planted[partnerIdx] && !ws.IsSwinging[partnerIdx]);
+                                                   fwdSagPost <= ((ws.Geom.IsArachnidUp && isCanterOrGallopPost) ? 4.5f : 1.5f) ||
+                                                   (!(ws.Geom.IsArachnidUp && isCanterOrGallopPost) && ws.Planted[partnerIdx] && !ws.IsSwinging[partnerIdx]);
                             if (checkSagPartner)
                             {
                                 bool isFront = legI.RestFootXZ.Y >= 0f;
@@ -5136,8 +5234,8 @@ namespace RustToDust.Ymir
                                 }
                             }
                             int minSupport = ComputeMinSupport(ws, ws.GroundNormal.Y, ws.HasPendingPivot);
-                            bool flatTrotDiagGuardPost = n == 4 && pass == 1 && ws.GroundNormal.Y >= 0.985f &&
-                                                         ws.CurrentDuty >= 0.52f && ws.QuadGaitAlpha >= 0.25f &&
+                            bool flatTrotDiagGuardPost = pass == 1 && n == 4 && ws.GroundNormal.Y >= 0.985f &&
+                                                         !isCanterOrGallopPost && ws.QuadGaitAlpha >= 0.25f &&
                                                          !ws.IsScrambling && !ws.HasPendingPivot;
                             bool nonDiagTrotSupport = flatTrotDiagGuardPost && otherPlantedCount == 2 &&
                                                       !((otherPlantedA == 0 && otherPlantedB == 3) || (otherPlantedA == 3 && otherPlantedB == 0) ||
@@ -5161,7 +5259,7 @@ namespace RustToDust.Ymir
                                         {
                                             if (j != i && (triedMask & (1 << j)) == 0 && ws.IsSwinging[j] &&
                                                 !ws.LiftedInPreStep[j] && !liftedInPostStep[j] && ws.SwingTicks[j] >= 2 &&
-                                                (emgTier == 0 ? ws.SwingElapsed[j] >= 0.06f : (ws.Geom.IsArachnidUp || midlineUrgent || sagUrgentLift || ws.SwingElapsed[j] >= (((n == 2 && curHSpeed > 24f) || (n >= 4 && ws.GroundNormal.Y < 0.94f)) ? 0.032f : 0.049f))))
+                                                (emgTier == 0 ? ws.SwingElapsed[j] >= 0.06f : (ws.SwingElapsed[j] >= (!ws.IsScrambling && n >= 4 ? 0.045f : 0.032f) && (ws.Geom.IsArachnidUp || midlineUrgent || sagUrgentLift || ws.SwingElapsed[j] >= (((n == 2 && curHSpeed > 24f) || (n >= 4 && ws.GroundNormal.Y < 0.94f)) ? 0.032f : 0.049f)))))
                                             {
                                                 float uJ = ws.SwingElapsed[j] / MathF.Max(0.050f, ws.SwingDuration[j]);
                                                 if (uJ > bestSwU) { bestSwU = uJ; bestSw = j; }
@@ -5436,7 +5534,10 @@ namespace RustToDust.Ymir
                             {
                                 float duty = GetActiveDuty(ws);
                                 float maxEmgDur = (n >= 4 && ws.Geom.IsArachnidUp && duty < 0.44f && flatStraightFast) ? 0.32f : (n >= 4 ? 0.28f : 0.25f);
-                                float emergencyDur = Math.Clamp(ws.SwingDuration[i], 0.055f, maxEmgDur);
+                                float seedEmgDur = (flatQuadTrotFwdPost && MathF.Abs(yawRate) <= 1.85f && dNow <= maxRI * 0.985f)
+                                    ? MathF.Max(ws.SwingDuration[i], 0.165f)
+                                    : ws.SwingDuration[i];
+                                float emergencyDur = Math.Clamp(seedEmgDur, 0.055f, maxEmgDur);
                                 float minSafeEmgDur = float.PositiveInfinity;
                                 for (int j = 0; j < n; j++)
                                 {
@@ -5460,9 +5561,11 @@ namespace RustToDust.Ymir
                                         ? Math.Clamp(ws.SwingDuration[i] * 0.92f, 0.23f, maxEmgDur)
                                         : ((flatQuadCanterTurn && !urgentSlipLift)
                                             ? Math.Clamp(ws.SwingDuration[i] * 0.92f, 0.19f, maxEmgDur)
-                                            : (curHSpeed > 18f
-                                                ? Math.Clamp((ComputeUsableHalfChord(ws, i, rideH, liveCrouch) * 1.15f) / curHSpeed, 0.062f, (flatStraightFast && n >= 4) ? 0.165f : 0.10f)
-                                                : ((flatStraightFast && n >= 4) ? 0.165f : 0.10f)));
+                                            : ((flatQuadTrotFwdPost && MathF.Abs(yawRate) <= 1.85f && dNow <= maxRI * 0.985f)
+                                                ? MathF.Min(Math.Clamp(ws.SwingDuration[i] * 0.94f, 0.155f, maxEmgDur), MathF.Max(0.10f, minSafeEmgDur))
+                                                : (curHSpeed > 18f
+                                                    ? Math.Clamp((ComputeUsableHalfChord(ws, i, rideH, liveCrouch) * 1.15f) / curHSpeed, 0.062f, (flatStraightFast && n >= 4) ? 0.165f : 0.10f)
+                                                    : ((flatStraightFast && n >= 4) ? 0.165f : 0.10f))));
                                     emergencyDur = MathF.Min(emergencyDur, Math.Clamp(minSafeEmgDur, minEmgBound, maxEmgDur));
                                 }
                                 BeginLegSwing(ws, i, pos, qYaw, horizVel, horizVel, yawRate, yawRate, rideH, liveCrouch, emergencyDur, duty, terrain, gaitWorld);
