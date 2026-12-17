@@ -1561,21 +1561,21 @@ namespace RustToDust.Tests
             }
 
             // Part A2: Neighbor repulsion clamping (kills M3_UnclampedNeighborRepulsion).
-            // An outer ally at (209, 0) pushes self at (205, 0) inward toward x=191m, where a contender
-            // fires along x=174m (cone covers x <= 195m). Clamping repulsion >=205m stays clear so Tourist
-            // keeps moving (Throttle > 0) instead of dipping into the inner firing corridor and stalling.
+            // An outer ally at (213, 0) pushes self at (211, 0) inward toward x=195m, where a contender
+            // fires along x=180m (cone covers x <= 201m). Clamping repulsion >=211m stays clear so Tourist
+            // keeps moving (Throttle > 0) instead of dipping into the inner firing corridor and yielding.
             var innerCorridorWorld = new SyntheticWorldQuery
             {
                 HeightFunc = (_, _) => 0f,
                 NormalFunc = (_, _) => (0f, 1f, 0f),
-                BlockedFunc = (x, z, _) => x * x + z * z < 194f * 194f,
+                BlockedFunc = (_, _, _) => false,
                 LosFunc = (_, _, _, _, _, _) => true
             };
             var repulseBrain = new SpectatorBrain(SpectatorTier.Tourist, seed: 11);
             repulseBrain.Reset(11, 1001, 250, ArenaMapKind.Desert);
             var repulseObs = new BotObservation
             {
-                Self = CreateSpectatorSelf(1001, new Vector3(205f, 2f, 0f), 0f, Catalog.Paladin),
+                Self = CreateSpectatorSelf(1001, new Vector3(211f, 2f, 0f), 0f, Catalog.Paladin),
                 Allies = new[]
                 {
                     new BotAllyState(
@@ -1583,7 +1583,7 @@ namespace RustToDust.Tests
                         IsSquadLeader: false,
                         SquadRank: 1,
                         Lifecycle: ContenderLifecycle.Active,
-                        Position: new Vector3(209f, 2f, 0f),
+                        Position: new Vector3(213f, 2f, 0f),
                         Velocity: Vector3.Zero,
                         Yaw: 0f,
                         ChassisId: Catalog.Paladin.Id,
@@ -1601,12 +1601,12 @@ namespace RustToDust.Tests
                 },
                 VisibleContenders = new[]
                 {
-                    new BotVisibleContender(0, 0, new Vector3(174f, 1.5f, -50f), new Vector3(174f, 2.5f, -50f), Vector3.Zero, 0f, Catalog.Jackal, 1f, 1f, 0.1f, AimPoint: new Vector3(174f, 2.5f, 50f), IsFiring: true)
+                    new BotVisibleContender(0, 0, new Vector3(180f, 1.5f, -50f), new Vector3(180f, 2.5f, -50f), Vector3.Zero, 0f, Catalog.Jackal, 1f, 1f, 0.1f, AimPoint: new Vector3(180f, 2.5f, 50f), IsFiring: true)
                 },
                 Match = CreateMatchContext(ArenaMapKind.Desert, 85f),
                 World = innerCorridorWorld,
                 Spectator = new BotSpectatorContext(
-                    SpectatorTier.Tourist, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, 205f, 4f, 30f, true)
+                    SpectatorTier.Tourist, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, 211f, 4f, 30f, true)
             };
             var repulseDec = repulseBrain.Decide(in repulseObs);
             Assert.True(repulseDec.Throttle > 0f,
