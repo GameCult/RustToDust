@@ -1140,7 +1140,8 @@ namespace RustToDust.Tests
             in (TerrainField Terrain, float[] Heights, int GridRes, float CellSize, float MinY, float MaxY) syn,
             float startX,
             float startZ,
-            bool armedDefaultLoadout = false)
+            bool armedDefaultLoadout = false,
+            float initYaw = 0f)
         {
             var world = new Box3DSoaWorld(capacity: 8, gravityX: 0f, gravityY: -20f, gravityZ: 0f);
             float half = syn.Terrain.MapHalfExtent;
@@ -1158,7 +1159,7 @@ namespace RustToDust.Tests
 
             WalkerLocomotion.GetWalkerCapsuleParams(spec, out float capR, out float capHalfL);
             float density = WalkerLocomotion.GetWalkerCapsuleDensity(spec, capR, capHalfL);
-            Quaternion q0 = Quaternion.Identity;
+            Quaternion q0 = Quaternion.CreateFromAxisAngle(Vector3.UnitY, initYaw);
             float spawnY = syn.Terrain.SampleHeight(startX, startZ) + capR + capHalfL + 0.02f;
             var body = world.AddCapsule(
                 1000UL,
@@ -4680,7 +4681,7 @@ namespace RustToDust.Tests
                                 ? new[] { 0.00f, 0.72f, 0.28f, 0.00f }
                                 : new[] { 0.22f, 0.50f, 0.50f, 0.78f };
                             float[] targetTrot = new[] { 0.00f, 0.50f, 0.50f, 0.00f };
-                            float canterBlend = Math.Clamp((wsTurn.QuadGaitAlpha - 0.30f) / 0.35f, 0f, 1f);
+                            float canterBlend = Math.Clamp((wsTurn.QuadGaitAlpha - 0.50f) / 0.25f, 0f, 1f);
                             float maxCErr = 0f;
                             float maxManifoldErr = 0f;
                             for (int k = 1; k < 4; k++)
@@ -4707,7 +4708,7 @@ namespace RustToDust.Tests
                             }
                             if (t < 240)
                             {
-                                canterErrSum += maxCErr;
+                                canterErrSum += maxManifoldErr;
                                 canterSamples++;
                             }
                             if (t >= 200)
@@ -4812,7 +4813,7 @@ namespace RustToDust.Tests
                                     ? new[] { 0.00f, 0.72f, 0.28f, 0.00f }
                                     : new[] { 0.22f, 0.50f, 0.50f, 0.78f };
                                 float[] targetTrot = new[] { 0.00f, 0.50f, 0.50f, 0.00f };
-                                float canterBlend = Math.Clamp((wsPin.QuadGaitAlpha - 0.30f) / 0.35f, 0f, 1f);
+                                float canterBlend = Math.Clamp((wsPin.QuadGaitAlpha - 0.50f) / 0.25f, 0f, 1f);
                                 float d0 = targetCanter[0] - targetTrot[0];
                                 d0 -= MathF.Floor(d0 + 0.5f);
                                 float m0 = targetTrot[0] + d0 * canterBlend;
@@ -4836,7 +4837,9 @@ namespace RustToDust.Tests
                                 d03 -= MathF.Floor(d03 + 0.5f);
                                 float d12 = wsPin.Phase[2] - wsPin.Phase[1];
                                 d12 -= MathF.Floor(d12 + 0.5f);
-                                errTick = MathF.Max(MathF.Abs(d03), MathF.Abs(d12));
+                                float d01 = (wsPin.Phase[1] - wsPin.Phase[0]) - 0.5f;
+                                d01 -= MathF.Floor(d01 + 0.5f);
+                                errTick = MathF.Max(MathF.Abs(d03), MathF.Max(MathF.Abs(d12), MathF.Abs(d01)));
                             }
                             settledErrSum += errTick;
                             settledSamples++;
@@ -5009,6 +5012,303 @@ namespace RustToDust.Tests
                 _output.WriteLine($"[Cut37b2 3TickLag] {spec.Id,-10} suspTicks={suspTicks} err>5cm={errOver5cmTicks} maxPredErr={maxPredErr:F4}m (@t={maxErrTick})");
                 Assert.True(suspTicks >= 2, $"{spec.Id}: expected gallop suspension in 3-tick lag test");
                 Assert.True(maxPredErr <= 0.05f, $"{spec.Id}: 3-tick lag maxPredErr={maxPredErr:F4}m (@t={maxErrTick}) > 0.05m");
+            }
+        }
+
+        [Fact]
+        public void Cut37b2_QuadTurningAndSteepSlope_ZeroPostStepSlams_AndMinSupportInvariant()
+        {
+            static void SetEngineTemp(ChassisGrid g, bool warm)
+            {
+                for (int m = 0; m < g.Mounted.Count; m++)
+                {
+                    if (g.Mounted[m].Spec.Kind == HardpointKind.Engine)
+                    {
+                        float t = warm ? g.Mounted[m].Spec.OptimalTemp : 20f;
+                        g.Mounted[m].CurrentTemp = t;
+                        g.Mounted[m].CurrentPerformance = g.Mounted[m].Spec.Performance(t);
+                    }
+                }
+            }
+
+            static float PhaseDistAbs(float a, float b)
+            {
+                float d = a - b;
+                d -= MathF.Floor(d + 0.5f);
+                return MathF.Abs(d);
+            }
+
+            static bool HasLateralPaceOrFrontBoundCollapse(WalkerState ws) =>
+                (PhaseDistAbs(ws.Phase[2], ws.Phase[0]) < 0.08f && PhaseDistAbs(ws.Phase[3], ws.Phase[1]) < 0.08f) ||
+                (PhaseDistAbs(ws.Phase[1], ws.Phase[0]) < 0.08f && PhaseDistAbs(ws.Phase[3], ws.Phase[2]) < 0.08f);
+
+            var flat = MakeSyntheticSlope(0f);
+            var slope22 = MakeSyntheticSlope(22f);
+            var slope26 = MakeSyntheticSlope(26f);
+
+            foreach (var spec in new[] { Catalog.Bastion, Catalog.Manticore })
+            {
+                // 1. FlatSyn turning & speed sweep (cold & warm, thr=0.25..1.00, steer=0,+/-0.55,+/-0.85)
+                foreach (bool warm in new[] { false, true })
+                {
+                    foreach (float thr in new[] { 0.25f, 0.50f, 0.72f, 1.00f })
+                    {
+                        foreach (float steer in new[] { 0f, -0.55f, +0.55f, -0.85f, +0.85f })
+                        {
+                            var (world, body, ws, grid) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f, armedDefaultLoadout: true);
+                            using (world)
+                            {
+                                SetEngineTemp(grid, warm);
+                                int lane = body.Lane;
+                                var view = world.View;
+                                int postStepSlams = 0;
+                                int collapseRun = 0;
+                                int maxCollapseRun = 0;
+                                var swBefore = new bool[4];
+                                var swElapsedBefore = new float[4];
+                                var swDurBefore = new float[4];
+
+                                for (int t = 0; t < 240; t++)
+                                {
+                                    float maxSpd = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity * grid.ComputeEngineSpeedFactor();
+                                    float yaw = MathF.Atan2(
+                                        2f * (view.RotationW[lane] * view.RotationY[lane] + view.RotationX[lane] * view.RotationZ[lane]),
+                                        1f - 2f * (view.RotationY[lane] * view.RotationY[lane] + view.RotationZ[lane] * view.RotationZ[lane]));
+                                    Vector3 fwd = new(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
+                                    float hSpd = MathF.Sqrt(view.VelocityX[lane] * view.VelocityX[lane] + view.VelocityZ[lane] * view.VelocityZ[lane]);
+                                    float steerNow = t >= 30 ? steer : 0f;
+                                    float targetYawVel = MatchRules.ComputeWalkerTargetYawRate(grid.Spec, hSpd, steerNow, grid.ComputeTurnRate(), 1f, ws.IsScrambling);
+
+                                    WalkerLocomotion.PreStepWalker(
+                                        ws, grid, flat.Terrain, world, body, view.Mass[lane],
+                                        fwd * (thr * maxSpd), targetYawVel, false, ArenaSession.FixedDt);
+
+                                    for (int i = 0; i < 4; i++)
+                                    {
+                                        swBefore[i] = ws.IsSwinging[i];
+                                        swElapsedBefore[i] = ws.SwingElapsed[i];
+                                        swDurBefore[i] = ws.SwingDuration[i];
+                                    }
+
+                                    world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                                    WalkerLocomotion.PostStepWalker(
+                                        ws, grid, flat.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+
+                                    for (int i = 0; i < 4; i++)
+                                    {
+                                        float uNext = (swElapsedBefore[i] + ArenaSession.FixedDt) / MathF.Max(0.050f, swDurBefore[i]);
+                                        if (swBefore[i] && ws.Planted[i] && uNext < 0.99f && (swElapsedBefore[i] + ArenaSession.FixedDt) < 0.32f)
+                                        {
+                                            postStepSlams++;
+                                        }
+                                    }
+
+                                    if (t >= 170)
+                                    {
+                                        collapseRun = HasLateralPaceOrFrontBoundCollapse(ws) ? collapseRun + 1 : 0;
+                                        if (collapseRun > maxCollapseRun) maxCollapseRun = collapseRun;
+                                    }
+                                }
+
+                                Assert.Equal(0, postStepSlams);
+                                Assert.True(maxCollapseRun < 20, $"{spec.Id} FlatSyn {(warm ? "W" : "C")} thr={thr:F2} st={steer:+0.00;-0.00}: collapseRun={maxCollapseRun}");
+                                Assert.True(ws.MaxFootSlipM < 0.03f, $"{spec.Id} FlatSyn {(warm ? "W" : "C")} thr={thr:F2} st={steer:+0.00;-0.00}: MaxFootSlipM={ws.MaxFootSlipM:F4} >= 0.03m");
+                            }
+                        }
+                    }
+                }
+
+                // 2. Canter boundary chatter test at thr=0.672
+                foreach (float steer in new[] { 0f, +0.55f, -0.85f })
+                {
+                    using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+                    for (int i = 1; i < session.State.Contenders.Count; i++) session.SetContenderPose(i, 900f + i * 16f, 900f);
+                    session.SetContenderPose(0, 0f, -140f, 0f);
+                    session.State.SpawnChassisDrop(0f, -140f, spec);
+                    Assert.True(session.TrySwapNearbyChassis(0));
+                    session.SetContenderPose(0, 0f, -140f, 0f);
+
+                    var c = session.State.Contenders[0];
+                    var wsC = session.GetWalkerState(true, c.Id)!;
+                    int canterToggles = 0;
+                    bool prevCanter = false;
+                    for (int t = 0; t < 300; t++)
+                    {
+                        float st = t >= 45 ? steer : 0f;
+                        session.SetHumanInput(0, new PlayerInput(
+                            Throttle: 0.672f,
+                            Steer: st,
+                            AimWorldX: c.X + 40f * MathF.Sin(c.Yaw),
+                            AimWorldZ: c.Z + 40f * MathF.Cos(c.Yaw),
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                        session.Step();
+                        bool curCanter = wsC.QuadGaitAlpha > 0.50f;
+                        if (t >= 120 && curCanter != prevCanter)
+                        {
+                            canterToggles++;
+                        }
+                        prevCanter = curCanter;
+                    }
+                    Assert.Equal(0, canterToggles);
+                }
+
+                // 3. Steep slope sweep (22..26 deg uphill/downhill/oblique): 0 slams and 100% minPlanted >= 3 when slopeNy < 0.94f
+                foreach (var (deg, syn) in new[] { (22f, slope22), (26f, slope26) })
+                {
+                    foreach (var (label, initYaw, steer, startZ) in new[]
+                    {
+                        ("uphill", 0f, 0f, -140f),
+                        ("downhill", MathF.PI, 0f, 100f),
+                        ("oblique", 0.65f, +0.55f, -80f),
+                    })
+                    {
+                        var (world, body, ws, grid) = SpawnWalkerOnSyntheticTerrain(spec, syn, 0f, startZ, armedDefaultLoadout: true, initYaw: initYaw);
+                        using (world)
+                        {
+                            int lane = body.Lane;
+                            var view = world.View;
+
+                            int postStepSlams = 0;
+                            int steepTicks = 0;
+                            int steepMinSupportViolations = 0;
+                            var swBefore = new bool[4];
+                            var swElapsedBefore = new float[4];
+                            var swDurBefore = new float[4];
+
+                            for (int t = 0; t < 240; t++)
+                            {
+                                float maxSpd = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity * grid.ComputeEngineSpeedFactor();
+                                float yaw = MathF.Atan2(
+                                    2f * (view.RotationW[lane] * view.RotationY[lane] + view.RotationX[lane] * view.RotationZ[lane]),
+                                    1f - 2f * (view.RotationY[lane] * view.RotationY[lane] + view.RotationZ[lane] * view.RotationZ[lane]));
+                                Vector3 fwd = new(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
+                                float hSpd = MathF.Sqrt(view.VelocityX[lane] * view.VelocityX[lane] + view.VelocityZ[lane] * view.VelocityZ[lane]);
+                                float targetYawVel = MatchRules.ComputeWalkerTargetYawRate(grid.Spec, hSpd, steer, grid.ComputeTurnRate(), 1f, ws.IsScrambling);
+
+                                WalkerLocomotion.PreStepWalker(
+                                    ws, grid, syn.Terrain, world, body, view.Mass[lane],
+                                    fwd * maxSpd, targetYawVel, false, ArenaSession.FixedDt);
+
+                                for (int i = 0; i < 4; i++)
+                                {
+                                    swBefore[i] = ws.IsSwinging[i];
+                                    swElapsedBefore[i] = ws.SwingElapsed[i];
+                                    swDurBefore[i] = ws.SwingDuration[i];
+                                }
+
+                                world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                                WalkerLocomotion.PostStepWalker(
+                                    ws, grid, syn.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+
+                                for (int i = 0; i < 4; i++)
+                                {
+                                    float uNext = (swElapsedBefore[i] + ArenaSession.FixedDt) / MathF.Max(0.050f, swDurBefore[i]);
+                                    if (swBefore[i] && ws.Planted[i] && uNext < 0.99f && (swElapsedBefore[i] + ArenaSession.FixedDt) < 0.32f)
+                                    {
+                                        postStepSlams++;
+                                    }
+                                }
+
+                                if (ws.Grounded && ws.GroundNormal.Y < 0.94f)
+                                {
+                                    steepTicks++;
+                                    int plantedNow = 0;
+                                    for (int i = 0; i < 4; i++)
+                                    {
+                                        if (ws.Planted[i] && !ws.IsSwinging[i]) plantedNow++;
+                                    }
+                                    if (plantedNow < 3) steepMinSupportViolations++;
+                                }
+                            }
+
+                            _output.WriteLine($"[Cut37b2 Steep] {spec.Id,-10} {deg:F0}deg {label,-8} slams={postStepSlams} steepTicks={steepTicks} violations={steepMinSupportViolations}");
+                            Assert.Equal(0, postStepSlams);
+                            Assert.True(steepTicks >= 100, $"{spec.Id} {deg}deg {label}: expected steep ticks >= 100, got {steepTicks}");
+                            Assert.Equal(0, steepMinSupportViolations);
+                        }
+                    }
+                }
+
+                // 4. Desert turning sweep (cold & warm, thr=0.40..1.00, steer=0,-0.55,+0.85)
+                foreach (bool warm in new[] { false, true })
+                {
+                    foreach (float thr in new[] { 0.40f, 0.72f, 1.00f })
+                    {
+                        foreach (float steer in new[] { 0f, -0.55f, +0.85f })
+                        {
+                            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+                            for (int i = 1; i < session.State.Contenders.Count; i++) session.SetContenderPose(i, 900f + i * 16f, 900f);
+                            session.SetContenderPose(0, 0f, -140f, 0f);
+                            session.State.SpawnChassisDrop(0f, -140f, spec);
+                            Assert.True(session.TrySwapNearbyChassis(0));
+                            session.SetContenderPose(0, 0f, -140f, 0f);
+
+                            var c = session.State.Contenders[0];
+                            SetEngineTemp(c.Grid, warm);
+                            var wsD = session.GetWalkerState(true, c.Id)!;
+                            int postStepSlams = 0;
+                            int steepViolations = 0;
+                            int collapseRun = 0;
+                            int maxCollapseRun = 0;
+                            var swBefore = new bool[4];
+                            var swElapsedBefore = new float[4];
+                            var swDurBefore = new float[4];
+
+                            for (int t = 0; t < 260; t++)
+                            {
+                                if (warm) SetEngineTemp(c.Grid, true);
+                                for (int i = 0; i < 4; i++)
+                                {
+                                    swBefore[i] = wsD.IsSwinging[i];
+                                    swElapsedBefore[i] = wsD.SwingElapsed[i];
+                                    swDurBefore[i] = wsD.SwingDuration[i];
+                                }
+
+                                bool groundedBefore = wsD.Grounded;
+                                float st = t >= 40 ? steer : 0f;
+                                session.SetHumanInput(0, new PlayerInput(
+                                    Throttle: thr,
+                                    Steer: st,
+                                    AimWorldX: c.X + 40f * MathF.Sin(c.Yaw),
+                                    AimWorldZ: c.Z + 40f * MathF.Cos(c.Yaw),
+                                    Fire: false,
+                                    InteractPickup: false,
+                                    Brake: false));
+                                session.Step();
+
+                                for (int i = 0; i < 4; i++)
+                                {
+                                    float uNext = (swElapsedBefore[i] + ArenaSession.FixedDt) / MathF.Max(0.050f, swDurBefore[i]);
+                                    if (groundedBefore && wsD.Grounded && wsD.WasGrounded &&
+                                        swBefore[i] && wsD.Planted[i] && uNext < 0.99f && (swElapsedBefore[i] + ArenaSession.FixedDt) < 0.32f)
+                                    {
+                                        postStepSlams++;
+                                    }
+                                }
+                                if (wsD.Grounded && wsD.GroundNormal.Y < 0.94f)
+                                {
+                                    int plantedNow = 0;
+                                    for (int i = 0; i < 4; i++)
+                                    {
+                                        if (wsD.Planted[i] && !wsD.IsSwinging[i]) plantedNow++;
+                                    }
+                                    if (plantedNow < 3) steepViolations++;
+                                }
+                                if (t >= 170)
+                                {
+                                    collapseRun = HasLateralPaceOrFrontBoundCollapse(wsD) ? collapseRun + 1 : 0;
+                                    if (collapseRun > maxCollapseRun) maxCollapseRun = collapseRun;
+                                }
+                            }
+
+                            Assert.Equal(0, postStepSlams);
+                            Assert.Equal(0, steepViolations);
+                            Assert.True(maxCollapseRun < 20, $"{spec.Id} Desert {(warm ? "W" : "C")} thr={thr:F2} st={steer:+0.00;-0.00}: collapseRun={maxCollapseRun}");
+                        }
+                    }
+                }
             }
         }
     }
