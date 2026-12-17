@@ -51,7 +51,6 @@ public static class ClientCameraRigMath
 {
     public const float DropCameraBackDist = 28.0f;
     public const float DropPivotHeightOffset = 4.0f;
-    public const float DropRightOffset = 1.6f;
     public const float DefaultFovDeg = 58.0f;
     public const float MinFovDeg = 12.0f;
     public const float MaxFovDeg = 95.0f;
@@ -90,28 +89,17 @@ public static class ClientCameraRigMath
                 camFwdHoriz * MathF.Cos(state.CameraPitchRad) - Vector3.UnitY * MathF.Sin(state.CameraPitchRad),
                 camFwdHoriz);
 
-            float effectiveRight = DropRightOffset;
-            if (castStaticRay is not null)
-            {
-                var rightHit = castStaticRay(pivot, camRight, effectiveRight);
-                if (rightHit.Hit)
-                {
-                    effectiveRight = MathF.Min(effectiveRight, SafeCameraPullbackDist(rightHit.HitDist));
-                }
-            }
-            Vector3 shoulderPos = pivot + camRight * effectiveRight;
-
             float effectiveBack = backDist;
             if (castStaticRay is not null)
             {
-                var backHit = castStaticRay(shoulderPos, -lookDir, backDist);
+                var backHit = castStaticRay(pivot, -lookDir, backDist);
                 if (backHit.Hit)
                 {
                     effectiveBack = MathF.Min(effectiveBack, SafeCameraPullbackDist(backHit.HitDist));
                 }
             }
 
-            camPos = shoulderPos - lookDir * effectiveBack;
+            camPos = pivot - lookDir * effectiveBack;
             if (sampleTerrainHeight is not null)
             {
                 float minTerrainY = sampleTerrainHeight(camPos.X, camPos.Z) + 2.2f;
@@ -134,14 +122,12 @@ public static class ClientCameraRigMath
             }
 
             float blend = Math.Clamp(state.OrbitalPodCamBlend, 0f, 1f);
-            float chassisRight = MathF.Max(DropRightOffset, input.HalfWidth * 1.15f + 0.8f);
             float chassisHeightOffset = input.HalfHeight * 1.45f + 1.4f;
             float boundingR = MathF.Max(input.HalfWidth, MathF.Max(input.HalfHeight * 0.72f, input.HalfLength * 0.90f));
             float chassisBackDist = Math.Clamp(boundingR * 2.15f + 4.2f, 7.2f, 19.5f) * input.CameraZoom;
             float chassisShoulderY = (input.ContenderPos.Y - input.HalfHeight) + chassisHeightOffset;
 
-            // Continuous touchdown handoff: at blend == 1.0 matches drop camera distance, right offset, and pivotY identically
-            float rightOffset = blend > 0f ? Lerp(chassisRight, DropRightOffset, blend) : chassisRight;
+            // Continuous touchdown handoff: at blend == 1.0 matches drop camera distance and pivotY identically
             float backDist = blend > 0f ? Lerp(chassisBackDist, DropCameraBackDist * input.CameraZoom, blend) : chassisBackDist;
             float dropPivotY = input.ContenderPos.Y + DropPivotHeightOffset;
             float targetShoulderY = blend > 0f ? Lerp(chassisShoulderY, dropPivotY, blend) : chassisShoulderY;
@@ -166,27 +152,16 @@ public static class ClientCameraRigMath
                 camFwdHoriz * MathF.Cos(state.CameraPitchRad) - Vector3.UnitY * MathF.Sin(state.CameraPitchRad),
                 camFwdHoriz);
 
-            float effectiveRight = rightOffset;
-            if (castStaticRay is not null)
-            {
-                var rightHit = castStaticRay(pivot, camRight, rightOffset);
-                if (rightHit.Hit)
-                {
-                    effectiveRight = MathF.Min(effectiveRight, SafeCameraPullbackDist(rightHit.HitDist));
-                }
-            }
-            Vector3 shoulderPos = pivot + camRight * effectiveRight;
-
             float effectiveBack = backDist;
             if (castStaticRay is not null)
             {
-                var backHit = castStaticRay(shoulderPos, -lookDir, backDist);
+                var backHit = castStaticRay(pivot, -lookDir, backDist);
                 if (backHit.Hit)
                 {
                     effectiveBack = MathF.Min(effectiveBack, SafeCameraPullbackDist(backHit.HitDist));
                 }
             }
-            camPos = shoulderPos - lookDir * effectiveBack;
+            camPos = pivot - lookDir * effectiveBack;
 
             if (sampleTerrainHeight is not null)
             {

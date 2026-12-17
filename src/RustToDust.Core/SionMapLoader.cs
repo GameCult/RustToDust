@@ -88,6 +88,7 @@ namespace RustToDust.Core
 
         private readonly ushort[] _baseDem;
         private readonly ushort[]? _outerDem;
+        private readonly byte[]? _waterAlphaMask;
         private readonly SionBuildingAabb[] _buildings;
         private readonly List<int>[] _cellBuildings;
         private readonly float[] _cellMinGroundY;
@@ -111,7 +112,9 @@ namespace RustToDust.Core
             float outerDemMinY = 0f,
             float outerDemScale = 1f,
             string? outerMaskPath = null,
-            SionCrossingCatalog? crossings = null)
+            SionCrossingCatalog? crossings = null,
+            byte[]? waterAlphaMask = null,
+            int surfaceMaskRes = 0)
         {
             DirectoryPath = directoryPath;
             Metadata = metadata;
@@ -122,6 +125,8 @@ namespace RustToDust.Core
             OuterDemMinY = outerDemMinY;
             OuterDemScale = outerDemScale;
             OuterMaskPath = outerMaskPath;
+            _waterAlphaMask = waterAlphaMask;
+            SurfaceMaskRes = surfaceMaskRes;
             _buildings = buildings;
             CityCatalog = cityCatalog;
             cityCatalog?.AttachSharedBaseDem(baseDem, metadata.GridRes, metadata.SizeMeters, baseDemMinY, baseDemScale);
@@ -234,11 +239,58 @@ namespace RustToDust.Core
         public SionTrackCatalog Tracks { get; }
         public SionPropCatalog Props { get; }
         public SionCrossingCatalog Crossings { get; }
+        public int SurfaceMaskRes { get; }
+
+        public bool IsWaterAt(float worldX, float worldZ, float padMeters = 0f, byte alphaThreshold = 96)
+        {
+            if (_waterAlphaMask is null || SurfaceMaskRes <= 1 || Metadata.SizeMeters <= 1f)
+            {
+                return false;
+            }
+
+            bool SampleCell(float wx, float wz)
+            {
+                float fx = Math.Clamp((wx + _halfExtent) / Metadata.SizeMeters * (SurfaceMaskRes - 1), 0f, SurfaceMaskRes - 1);
+                float fz = Math.Clamp((wz + _halfExtent) / Metadata.SizeMeters * (SurfaceMaskRes - 1), 0f, SurfaceMaskRes - 1);
+                int ix = Math.Clamp((int)MathF.Round(fx), 0, SurfaceMaskRes - 1);
+                int iz = Math.Clamp((int)MathF.Round(fz), 0, SurfaceMaskRes - 1);
+                return _waterAlphaMask[iz * SurfaceMaskRes + ix] >= alphaThreshold;
+            }
+
+            if (SampleCell(worldX, worldZ))
+            {
+                return true;
+            }
+
+            if (padMeters > 0f)
+            {
+                if (SampleCell(worldX + padMeters, worldZ) ||
+                    SampleCell(worldX - padMeters, worldZ) ||
+                    SampleCell(worldX, worldZ + padMeters) ||
+                    SampleCell(worldX, worldZ - padMeters))
+                {
+                    return true;
+                }
+                if (padMeters > 1.5f)
+                {
+                    float halfPad = padMeters * 0.5f;
+                    if (SampleCell(worldX + halfPad, worldZ) ||
+                        SampleCell(worldX - halfPad, worldZ) ||
+                        SampleCell(worldX, worldZ + halfPad) ||
+                        SampleCell(worldX, worldZ - halfPad))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
 
         public SionMapData WithCrossings(SionCrossingCatalog? crossings) =>
             new(DirectoryPath, Metadata, _baseDem, BaseDemMinY, BaseDemScale, _buildings,
                 CityCatalog, Trees, Streets, Tracks, Props,
-                _outerDem, OuterDemMinY, OuterDemScale, OuterMaskPath, crossings);
+                _outerDem, OuterDemMinY, OuterDemScale, OuterMaskPath, crossings,
+                _waterAlphaMask, SurfaceMaskRes);
 
         public bool IsInsideAnyBuildingXz(float x, float z, float padding = 0f)
         {
@@ -473,6 +525,10 @@ namespace RustToDust.Core
                 string? outerHmPath = (!string.IsNullOrWhiteSpace(meta.OuterHeightmapFile) && meta.OuterGridRes > 1)
                     ? Path.Combine(root, meta.OuterHeightmapFile)
                     : null;
+                string surfaceMaskName = string.IsNullOrWhiteSpace(meta.SurfaceMaskTexture)
+                    ? "terrain_surface_mask.png"
+                    : meta.SurfaceMaskTexture;
+                string surfaceMaskPath = Path.Combine(root, surfaceMaskName);
 
                 ushort[] baseDem = Array.Empty<ushort>();
                 float demMinY = 0f;
@@ -487,6 +543,8 @@ namespace RustToDust.Core
                 ushort[]? outerDem = null;
                 float outerDemMinY = 0f;
                 float outerDemScale = 1f;
+                byte[]? waterAlphaMask = null;
+                int surfaceMaskRes = 0;
 
                 Parallel.Invoke(
                     () => baseDem = LoadHeightmapU16z(hmPath, meta.GridRes, out demMinY, out demScale),
@@ -539,6 +597,13 @@ namespace RustToDust.Core
                         {
                             outerDem = LoadHeightmapU16z(outerHmPath, meta.OuterGridRes, out outerDemMinY, out outerDemScale);
                         }
+                    },
+                    () =>
+                    {
+                        if (File.Exists(surfaceMaskPath))
+                        {
+                            waterAlphaMask = LoadSurfaceMaskAlpha(surfaceMaskPath, out surfaceMaskRes);
+                        }
                     });
 
                 string outerMaskName = string.IsNullOrWhiteSpace(meta.OuterMaskTexture)
@@ -550,7 +615,8 @@ namespace RustToDust.Core
                 var data = new SionMapData(
                     root, meta, baseDem, demMinY, demScale, buildings,
                     cityCatalog, trees, streets, tracks, props,
-                    outerDem, outerDemMinY, outerDemScale, outerMaskPath, crossings);
+                    outerDem, outerDemMinY, outerDemScale, outerMaskPath, crossings,
+                    waterAlphaMask, surfaceMaskRes);
                 lock (CacheLock)
                 {
                     Cache[root] = data;
@@ -632,6 +698,151 @@ namespace RustToDust.Core
                 CenterE: r.TryGetProperty("centerE", out var ce) && ce.ValueKind == JsonValueKind.Number ? ce.GetDouble() : SionLv95Transform.DefaultCenterE,
                 CenterN: r.TryGetProperty("centerN", out var cn) && cn.ValueKind == JsonValueKind.Number ? cn.GetDouble() : SionLv95Transform.DefaultCenterN,
                 BaseElevationM: r.TryGetProperty("baseElevationM", out var be) && be.ValueKind == JsonValueKind.Number ? be.GetDouble() : SionLv95Transform.DefaultBaseElevationM);
+        }
+
+        private static byte[] LoadSurfaceMaskAlpha(string path, out int res)
+        {
+            byte[] png = File.ReadAllBytes(path);
+            if (png.Length < 33 ||
+                png[0] != 0x89 || png[1] != (byte)'P' || png[2] != (byte)'N' || png[3] != (byte)'G' ||
+                png[4] != 0x0D || png[5] != 0x0A || png[6] != 0x1A || png[7] != 0x0A)
+            {
+                throw new InvalidDataException($"Invalid PNG signature in '{path}'.");
+            }
+
+            int width = 0;
+            int height = 0;
+            byte bitDepth = 0;
+            byte colorType = 0;
+            using var idatStream = new MemoryStream();
+            int pos = 8;
+            while (pos + 12 <= png.Length)
+            {
+                int chunkLen = checked((int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(pos, 4)));
+                ReadOnlySpan<byte> chunkType = png.AsSpan(pos + 4, 4);
+                int dataStart = pos + 8;
+                if (chunkLen < 0 || dataStart + chunkLen + 4 > png.Length)
+                {
+                    throw new InvalidDataException($"Truncated PNG chunk in '{path}'.");
+                }
+
+                if (chunkType[0] == (byte)'I' && chunkType[1] == (byte)'H' && chunkType[2] == (byte)'D' && chunkType[3] == (byte)'R')
+                {
+                    if (chunkLen < 13)
+                    {
+                        throw new InvalidDataException($"Invalid IHDR chunk in '{path}'.");
+                    }
+                    width = checked((int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(dataStart, 4)));
+                    height = checked((int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(dataStart + 4, 4)));
+                    bitDepth = png[dataStart + 8];
+                    colorType = png[dataStart + 9];
+                    byte compression = png[dataStart + 10];
+                    byte filter = png[dataStart + 11];
+                    byte interlace = png[dataStart + 12];
+                    if (bitDepth != 8 || colorType != 6 || compression != 0 || filter != 0 || interlace != 0)
+                    {
+                        throw new InvalidDataException(
+                            $"Unsupported PNG format in '{path}' (bitDepth={bitDepth}, colorType={colorType}, interlace={interlace}); expected 8-bit non-interlaced RGBA.");
+                    }
+                }
+                else if (chunkType[0] == (byte)'I' && chunkType[1] == (byte)'D' && chunkType[2] == (byte)'A' && chunkType[3] == (byte)'T')
+                {
+                    idatStream.Write(png, dataStart, chunkLen);
+                }
+                else if (chunkType[0] == (byte)'I' && chunkType[1] == (byte)'E' && chunkType[2] == (byte)'N' && chunkType[3] == (byte)'D')
+                {
+                    break;
+                }
+
+                pos = dataStart + chunkLen + 4;
+            }
+
+            if (width <= 0 || width != height)
+            {
+                throw new InvalidDataException($"Expected square surface mask PNG in '{path}', got {width}x{height}.");
+            }
+
+            res = width;
+            int stride = width * 4;
+            int expectedScanBytes = height * (1 + stride);
+            byte[] scanlines = new byte[expectedScanBytes];
+            idatStream.Position = 0;
+            using (var zlib = new ZLibStream(idatStream, CompressionMode.Decompress))
+            {
+                int totalRead = 0;
+                while (totalRead < expectedScanBytes)
+                {
+                    int read = zlib.Read(scanlines, totalRead, expectedScanBytes - totalRead);
+                    if (read <= 0)
+                    {
+                        throw new InvalidDataException($"Unexpected EOF decompressing PNG IDAT in '{path}' at {totalRead}/{expectedScanBytes}.");
+                    }
+                    totalRead += read;
+                }
+            }
+
+            byte[] curRow = new byte[stride];
+            byte[] prevRow = new byte[stride];
+            byte[] alpha = new byte[width * height];
+
+            for (int y = 0; y < height; y++)
+            {
+                int rowOff = y * (1 + stride);
+                byte filterType = scanlines[rowOff];
+                ReadOnlySpan<byte> src = scanlines.AsSpan(rowOff + 1, stride);
+
+                switch (filterType)
+                {
+                    case 0:
+                        src.CopyTo(curRow);
+                        break;
+                    case 1:
+                        for (int i = 0; i < stride; i++)
+                        {
+                            byte left = i >= 4 ? curRow[i - 4] : (byte)0;
+                            curRow[i] = unchecked((byte)(src[i] + left));
+                        }
+                        break;
+                    case 2:
+                        for (int i = 0; i < stride; i++)
+                        {
+                            curRow[i] = unchecked((byte)(src[i] + prevRow[i]));
+                        }
+                        break;
+                    case 3:
+                        for (int i = 0; i < stride; i++)
+                        {
+                            byte left = i >= 4 ? curRow[i - 4] : (byte)0;
+                            curRow[i] = unchecked((byte)(src[i] + ((left + prevRow[i]) >> 1)));
+                        }
+                        break;
+                    case 4:
+                        for (int i = 0; i < stride; i++)
+                        {
+                            byte a = i >= 4 ? curRow[i - 4] : (byte)0;
+                            byte b = prevRow[i];
+                            byte c = i >= 4 ? prevRow[i - 4] : (byte)0;
+                            int p = a + b - c;
+                            int pa = Math.Abs(p - a);
+                            int pb = Math.Abs(p - b);
+                            int pc = Math.Abs(p - c);
+                            byte pr = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+                            curRow[i] = unchecked((byte)(src[i] + pr));
+                        }
+                        break;
+                    default:
+                        throw new InvalidDataException($"Unsupported PNG filter type {filterType} at row {y} in '{path}'.");
+                }
+
+                int alphaBase = y * width;
+                for (int x = 0; x < width; x++)
+                {
+                    alpha[alphaBase + x] = curRow[x * 4 + 3];
+                }
+                (prevRow, curRow) = (curRow, prevRow);
+            }
+
+            return alpha;
         }
 
         private static ushort[] LoadHeightmapU16z(string path, int expectedGridRes, out float minY, out float scale)

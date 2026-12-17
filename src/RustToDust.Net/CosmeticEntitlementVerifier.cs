@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text;
 using Org.BouncyCastle.Math.EC.Rfc8032;
@@ -13,8 +14,99 @@ namespace RustToDust.Net
     /// </summary>
     public static class CosmeticTrustedKeys
     {
-        public static readonly IReadOnlyDictionary<string, byte[]> DefaultKeys =
-            new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        public const string DefaultBifrostKeyId = "bifrost_rtd_2026_12";
+        public const string DefaultBifrostPublicKeyBase64 = "L4uu1cZhrlBeZ5fk2bJvZab+fIqJFAkgyPgUKxvOS+g=";
+        public const string DefaultBifrostKeySpec = DefaultBifrostKeyId + ":" + DefaultBifrostPublicKeyBase64;
+
+        public static readonly IReadOnlyDictionary<string, byte[]> DefaultKeys = BuildDefaultKeys();
+
+        private static IReadOnlyDictionary<string, byte[]> BuildDefaultKeys()
+        {
+            if (!IsValidKeyId(DefaultBifrostKeyId))
+            {
+                throw new InvalidOperationException($"Invalid pinned Bifrost KeyId '{DefaultBifrostKeyId}'.");
+            }
+
+            byte[] decoded = Convert.FromBase64String(DefaultBifrostPublicKeyBase64);
+            if (decoded.Length != CosmeticEntitlementVerifier.PublicKeyLength)
+            {
+                throw new InvalidOperationException(
+                    $"Pinned Bifrost issuer key '{DefaultBifrostKeyId}' must decode to {CosmeticEntitlementVerifier.PublicKeyLength} bytes (got {decoded.Length}).");
+            }
+
+            var dict = new Dictionary<string, byte[]>(1, StringComparer.Ordinal)
+            {
+                [DefaultBifrostKeyId] = decoded
+            };
+            return new ReadOnlyDictionary<string, byte[]>(dict);
+        }
+
+        /// <summary>
+        /// Validates an issuer KeyId: 1..32 printable ASCII characters (0x21..0x7E),
+        /// forbidding whitespace and <c>CosmeticTrustedKeys</c> delimiters (<c>:</c>, <c>=</c>, <c>,</c>, <c>;</c>).
+        /// </summary>
+        public static bool IsValidKeyId(string? keyId)
+        {
+            if (string.IsNullOrEmpty(keyId) ||
+                keyId.Length < CosmeticEntitlementTokenCodec.MinKeyIdUtf8Bytes ||
+                keyId.Length > CosmeticEntitlementTokenCodec.MaxKeyIdUtf8Bytes)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < keyId.Length; i++)
+            {
+                char c = keyId[i];
+                if (c < 0x21 || c > 0x7E || c is ':' or '=' or ',' or ';')
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Merges <paramref name="baseKeys"/>, <paramref name="fetchedKeys"/>, and authoritative <paramref name="explicitKeys"/>
+        /// in increasing precedence, cloning 32-byte key buffers and skipping any invalid key entries.
+        /// </summary>
+        public static IReadOnlyDictionary<string, byte[]> TryMergeKeys(
+            IReadOnlyDictionary<string, byte[]>? baseKeys,
+            IReadOnlyDictionary<string, byte[]>? fetchedKeys,
+            IReadOnlyDictionary<string, byte[]>? explicitKeys)
+        {
+            var dict = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            AddValidKeys(dict, baseKeys);
+            AddValidKeys(dict, fetchedKeys);
+            AddValidKeys(dict, explicitKeys);
+            return new ReadOnlyDictionary<string, byte[]>(dict);
+        }
+
+        private static void AddValidKeys(Dictionary<string, byte[]> target, IReadOnlyDictionary<string, byte[]>? source)
+        {
+            if (source is null)
+            {
+                return;
+            }
+
+            foreach (var kv in source)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key))
+                {
+                    continue;
+                }
+
+                string kid = kv.Key.Trim();
+                if (!IsValidKeyId(kid) || kv.Value is not { Length: CosmeticEntitlementVerifier.PublicKeyLength })
+                {
+                    continue;
+                }
+
+                byte[] copy = new byte[CosmeticEntitlementVerifier.PublicKeyLength];
+                Buffer.BlockCopy(kv.Value, 0, copy, 0, CosmeticEntitlementVerifier.PublicKeyLength);
+                target[kid] = copy;
+            }
+        }
 
         /// <summary>
         /// Parses issuer key overrides from an environment string (<c>kid=b64,kid2=b64</c> or <c>kid:b64,...</c>)
@@ -29,18 +121,7 @@ namespace RustToDust.Net
         {
             error = null;
             var dict = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-            if (baseKeys is not null)
-            {
-                foreach (var kv in baseKeys)
-                {
-                    if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value is { Length: CosmeticEntitlementVerifier.PublicKeyLength })
-                    {
-                        byte[] copy = new byte[CosmeticEntitlementVerifier.PublicKeyLength];
-                        Buffer.BlockCopy(kv.Value, 0, copy, 0, CosmeticEntitlementVerifier.PublicKeyLength);
-                        dict[kv.Key.Trim()] = copy;
-                    }
-                }
-            }
+            AddValidKeys(dict, baseKeys);
 
             if (!string.IsNullOrWhiteSpace(envSpec))
             {
@@ -97,11 +178,9 @@ namespace RustToDust.Net
 
             kid = trimmed.Substring(0, splitIdx).Trim();
             string b64 = trimmed.Substring(splitIdx + 1).Trim();
-            int kidUtf8Len = Encoding.UTF8.GetByteCount(kid);
-            if (kidUtf8Len < CosmeticEntitlementTokenCodec.MinKeyIdUtf8Bytes ||
-                kidUtf8Len > CosmeticEntitlementTokenCodec.MaxKeyIdUtf8Bytes)
+            if (!IsValidKeyId(kid))
             {
-                error = $"Issuer KeyId '{kid}' UTF-8 length must be 1..{CosmeticEntitlementTokenCodec.MaxKeyIdUtf8Bytes} bytes.";
+                error = $"Issuer KeyId '{kid}' must be 1..{CosmeticEntitlementTokenCodec.MaxKeyIdUtf8Bytes} printable ASCII chars without ':', '=', ',', or ';'.";
                 return false;
             }
 

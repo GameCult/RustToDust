@@ -182,12 +182,26 @@ public sealed class CosmeticEntitlementNetTests
         dupSkuBlob[lastSkuOffset + 1] = dupSkuBlob[prevSkuOffset + 1];
         Assert.False(CosmeticEntitlementTokenCodec.TryDecode(dupSkuBlob, out _));
 
-        // 10. CLI/env key parser merges & validates key length
+        // 10. Pinned live Bifrost issuer key & CLI/env key parser merges & validates key length
+        Assert.True(CosmeticTrustedKeys.DefaultKeys.TryGetValue(
+            CosmeticTrustedKeys.DefaultBifrostKeyId, out byte[]? pinnedDefaultKey));
+        Assert.Equal(
+            Convert.FromBase64String(CosmeticTrustedKeys.DefaultBifrostPublicKeyBase64),
+            pinnedDefaultKey);
+
         string envSpec = $"k1={Convert.ToBase64String(issuer1Pub)}";
         string[] cliSpecs = { $"k2:{Convert.ToBase64String(issuer2Pub)}" };
+        var emptyBase = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        Assert.True(CosmeticTrustedKeys.TryParseAndMerge(
+            emptyBase, envSpec, cliSpecs, out var parsedEmptyBase, out string? parseErrEmpty), parseErrEmpty);
+        Assert.Equal(2, parsedEmptyBase.Count);
+        Assert.Equal(issuer1Pub, parsedEmptyBase["k1"]);
+        Assert.Equal(issuer2Pub, parsedEmptyBase["k2"]);
+
         Assert.True(CosmeticTrustedKeys.TryParseAndMerge(
             CosmeticTrustedKeys.DefaultKeys, envSpec, cliSpecs, out var parsedKeys, out string? parseErr), parseErr);
-        Assert.Equal(2, parsedKeys.Count);
+        Assert.Equal(CosmeticTrustedKeys.DefaultKeys.Count + 2, parsedKeys.Count);
+        Assert.Equal(pinnedDefaultKey, parsedKeys[CosmeticTrustedKeys.DefaultBifrostKeyId]);
         Assert.Equal(issuer1Pub, parsedKeys["k1"]);
         Assert.Equal(issuer2Pub, parsedKeys["k2"]);
         Assert.False(CosmeticTrustedKeys.TryParseAndMerge(

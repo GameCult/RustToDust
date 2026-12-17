@@ -3,6 +3,7 @@ using System.Globalization;
 using GameCult.Thing.Contract;
 using Godot;
 using RustToDust.Core;
+using RustToDust.Net;
 using RustToDust.ThingBridge;
 using ThingNode = GameCult.Thing.Contract.Node;
 using static RustToDust.ThingBridge.ThingUiBuilder;
@@ -93,6 +94,7 @@ public sealed partial class MainMenu : Godot.Node
     private bool _customizePanelOpen;
     private string _previewChassisId = Catalog.Paladin.Id;
     private CosmeticLoadout _cosmetics = CosmeticLoadout.Default;
+    private CosmeticEntitlementSnapshot _entitlementSnapshot = CosmeticEntitlementSnapshot.Empty;
     private string _serverName = "Rust to Dust";
     private string _portText = "3076";
     private ArenaMapKind _hostMap = ArenaMapKind.Sion;
@@ -113,6 +115,14 @@ public sealed partial class MainMenu : Godot.Node
     public event Action? ResumeRequested;
     public event Action? ReturnToMainMenuRequested;
     public event Action? SettingsRequested;
+    public event Action? CustomizePanelOpened;
+    public event Action? LinkBifrostRequested;
+    public event Action? CancelBifrostLinkRequested;
+    public event Action? RefreshBifrostRequested;
+    public event Action? UnlinkBifrostRequested;
+    public event Action? OpenBifrostShopRequested;
+    public event Action? OpenClaimVerificationUrlRequested;
+    public event Action? CopyClaimCodeRequested;
 
     public bool IsHostPanelOpen => _hostPanelOpen;
     public bool IsCustomizePanelOpen => _customizePanelOpen;
@@ -144,8 +154,9 @@ public sealed partial class MainMenu : Godot.Node
     {
         _thingUi = thingUi ?? throw new ArgumentNullException(nameof(thingUi));
 
-        _thingUi.RegisterSchema(
-            MainMenuStateSchema,
+        var schemaMembers = new string[20 + MainMenuCosmeticsState.SchemaMembers.Length];
+        string[] baseMembers =
+        {
             "callsign",
             "solo_squad",
             "status_text",
@@ -165,7 +176,11 @@ public sealed partial class MainMenu : Godot.Node
             "cos_livery",
             "cos_dorsal",
             "cos_shoulder",
-            "cos_pod");
+            "cos_pod"
+        };
+        Array.Copy(baseMembers, schemaMembers, baseMembers.Length);
+        Array.Copy(MainMenuCosmeticsState.SchemaMembers, 0, schemaMembers, baseMembers.Length, MainMenuCosmeticsState.SchemaMembers.Length);
+        _thingUi.RegisterSchema(MainMenuStateSchema, schemaMembers);
 
         _thingUi.RegisterSchema(
             PauseStateSchema,
@@ -233,6 +248,20 @@ public sealed partial class MainMenu : Godot.Node
             _hostPanelOpen = false;
         }
         PushMainMenuState();
+        if (open)
+        {
+            CustomizePanelOpened?.Invoke();
+        }
+    }
+
+    public void SetEntitlementSnapshot(CosmeticEntitlementSnapshot? snapshot)
+    {
+        CosmeticEntitlementSnapshot safe = snapshot ?? CosmeticEntitlementSnapshot.Empty;
+        if (!Equals(_entitlementSnapshot, safe))
+        {
+            _entitlementSnapshot = safe;
+            PushMainMenuState();
+        }
     }
 
     public void SetCosmetics(CosmeticLoadout? cosmetics)
@@ -325,9 +354,11 @@ public sealed partial class MainMenu : Godot.Node
         string hostSquadStr = _hostSquadSize.ToString(CultureInfo.InvariantCulture);
         string hostMapStr = _hostMap == ArenaMapKind.Desert ? "desert" : "sion";
 
+        MainMenuCosmeticsState cosState = MainMenuCosmeticsState.Build(_entitlementSnapshot, _cosmetics);
+
         _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, MainMenuStateSchema, MainMenuStateKey, (ref MessagePack.MessagePackWriter w) =>
         {
-            w.WriteArrayHeader(20);
+            w.WriteArrayHeader(20 + MainMenuCosmeticsState.SchemaMembers.Length);
             w.Write(_callsign);
             w.Write(soloSquadStr);
             w.Write(_statusText);
@@ -348,6 +379,7 @@ public sealed partial class MainMenu : Godot.Node
             w.Write(ToOptionValue(_cosmetics.DorsalBoltOnId));
             w.Write(ToOptionValue(_cosmetics.ShoulderBoltOnId));
             w.Write(ToOptionValue(_cosmetics.PodAccentId));
+            MainMenuCosmeticsState.WriteMembers(ref w, cosState);
         });
     }
 
@@ -524,6 +556,37 @@ public sealed partial class MainMenu : Godot.Node
                     CosmeticsChanged?.Invoke(_cosmetics);
                 }
                 return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            case "mm_cos_link_or_refresh":
+                if (_entitlementSnapshot.IsLinked)
+                {
+                    RefreshBifrostRequested?.Invoke();
+                }
+                else
+                {
+                    LinkBifrostRequested?.Invoke();
+                }
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+
+            case "mm_cos_shop":
+                OpenBifrostShopRequested?.Invoke();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+
+            case "mm_cos_unlink":
+                UnlinkBifrostRequested?.Invoke();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+
+            case "mm_cos_claim_open":
+                OpenClaimVerificationUrlRequested?.Invoke();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+
+            case "mm_cos_claim_copy":
+                CopyClaimCodeRequested?.Invoke();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+
+            case "mm_cos_claim_cancel":
+                CancelBifrostLinkRequested?.Invoke();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
 
             case "mm_cos_close":
                 SetCustomizePanelOpen(false);
@@ -841,7 +904,7 @@ public sealed partial class MainMenu : Godot.Node
             new ThingNode[]
             {
                 Label("mm_cos_hdr", "CUSTOMIZE RIG  •  HANGAR PREVIEW", "heading_cyan_md"),
-                Label("mm_cos_pledge", "Visual only — zero armor, weapon, mass, or radar stats. Solo unlocked; future shop items priced transparently.", "caption_olive", wrap: true),
+                Label("mm_cos_pledge", "Visual only — zero armor, weapon, mass, or radar stats. Solo unlocked; online matches verify Bifrost ownership.", "caption_olive", wrap: true),
                 Divider("mm_cos_div1"),
 
                 Row("mm_cos_ch_row", new ThingNode[]
@@ -874,23 +937,50 @@ public sealed partial class MainMenu : Godot.Node
                     SelectField("mm_cos_pod", PodAccentOptions, st, "cos_pod", "mm_select_cos_pod")
                 }, gap: 8.0),
 
+                BoundLabel("mm_cos_sel_owned", st, "cos_selection_summary", "caption_olive", wrap: true, maxLines: 2, visible: StateBindBool(st, "show_cos_sel_owned")),
+                BoundLabel("mm_cos_sel_unowned", st, "cos_selection_summary", "caption_orange", wrap: true, maxLines: 2, visible: StateBindBool(st, "show_cos_sel_unowned")),
+
                 Divider("mm_cos_div2"),
+                BoundLabel("mm_cos_acct_summary", st, "cos_account_summary", "caption_light", wrap: true, maxLines: 2),
+
+                Row("mm_cos_bifrost_btns", new ThingNode[]
+                {
+                    ImperialBoundButton("mm_cos_link_or_refresh", st, "cos_link_btn_text", "mm_cos_link_or_refresh", ImperialThingPalette.CyanCol, minHeight: 30.0, textStyle: "button_xs", grow: 1.0, enabled: StateBindBool(st, "cos_can_network_action")),
+                    ImperialButton("mm_cos_shop", "BIFROST SHOP", "mm_cos_shop", ImperialThingPalette.GoldCol, minHeight: 30.0, textStyle: "button_xs", grow: 1.0),
+                    ImperialButton("mm_cos_unlink", "UNLINK", "mm_cos_unlink", ImperialThingPalette.RedCol, minHeight: 30.0, textStyle: "button_xs", visible: StateBindBool(st, "cos_is_linked"))
+                }, gap: 6.0, visible: StateBindBool(st, "show_cos_idle_actions")),
+
+                Col("mm_cos_claim_box", new ThingNode[]
+                {
+                    BoundLabel("mm_cos_claim_code", st, "cos_claim_code_text", "heading_gold", wrap: true),
+                    BoundLabel("mm_cos_claim_url", st, "cos_claim_url_text", "caption_muted", wrap: true, maxLines: 2),
+                    Row("mm_cos_claim_btns", new ThingNode[]
+                    {
+                        ImperialButton("mm_cos_claim_open", "OPEN LINK", "mm_cos_claim_open", ImperialThingPalette.CyanCol, minHeight: 30.0, textStyle: "button_xs", grow: 1.0),
+                        ImperialButton("mm_cos_claim_copy", "COPY CODE", "mm_cos_claim_copy", ImperialThingPalette.OliveCol, minHeight: 30.0, textStyle: "button_xs", grow: 1.0),
+                        ImperialButton("mm_cos_claim_cancel", "CANCEL", "mm_cos_claim_cancel", ImperialThingPalette.RedCol, minHeight: 30.0, textStyle: "button_xs")
+                    }, gap: 6.0)
+                }, gap: 5.0, visible: StateBindBool(st, "show_cos_claim_panel")),
+
+                BoundLabel("mm_cos_auth_info", st, "cos_auth_status", "caption_cyan", wrap: true, maxLines: 2, visible: StateBindBool(st, "show_cos_auth_info")),
+                BoundLabel("mm_cos_auth_err", st, "cos_auth_status", "caption_red", wrap: true, maxLines: 2, visible: StateBindBool(st, "show_cos_auth_error")),
+
                 Label("mm_cos_note", "Livery & bolt-ons carry across chassis swaps in-match. Discarded wrecks revert to stripped salvage.", "caption_muted", wrap: true),
 
                 Row("mm_cos_btns", new ThingNode[]
                 {
-                    ImperialButton("mm_cos_reset", "RESET TO STOCK", "mm_cos_reset", ImperialThingPalette.OrangeCol, minHeight: 34.0, textStyle: "button_sm", grow: 1.0),
-                    ImperialButton("mm_cos_close", "DONE", "mm_cos_close", ImperialThingPalette.OliveCol, minHeight: 34.0, textStyle: "button_sm")
+                    ImperialButton("mm_cos_reset", "RESET TO STOCK", "mm_cos_reset", ImperialThingPalette.OrangeCol, minHeight: 32.0, textStyle: "button_sm", grow: 1.0),
+                    ImperialButton("mm_cos_close", "DONE", "mm_cos_close", ImperialThingPalette.OliveCol, minHeight: 32.0, textStyle: "button_sm")
                 }, gap: 8.0)
             },
-            gap: 10.0,
+            gap: 7.0,
             padH: 18.0,
-            padV: 16.0,
+            padV: 12.0,
             bgAlpha: 237,
             borderWidth: 1.5,
             cornerLen: 16.0,
             width: Px(420.0),
-            margin: Pad(top: 32.0, right: 0.0, bottom: 0.0, left: 0.0),
+            margin: Pad(top: 12.0, right: 0.0, bottom: 0.0, left: 0.0),
             visible: StateBindBool(st, "show_customize_panel"));
 
         var root = Row(
@@ -923,6 +1013,12 @@ public sealed partial class MainMenu : Godot.Node
                 Cmd("mm_select_cos_shoulder", "mm_cos_shoulder"),
                 Cmd("mm_select_cos_pod", "mm_cos_pod"),
                 Cmd("mm_cos_reset"),
+                Cmd("mm_cos_link_or_refresh"),
+                Cmd("mm_cos_shop"),
+                Cmd("mm_cos_unlink"),
+                Cmd("mm_cos_claim_open"),
+                Cmd("mm_cos_claim_copy"),
+                Cmd("mm_cos_claim_cancel"),
                 Cmd("mm_cos_close"),
                 Cmd("mm_settings", "mm_callsign"),
                 Cmd("mm_quit"),

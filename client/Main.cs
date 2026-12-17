@@ -54,6 +54,9 @@ public partial class Main : Node3D
     private GraphicsSettings _graphicsSettings = new();
     private GameSettings _gameSettings = new();
     private CosmeticEntitlementStore _cosmeticEntitlementStore = new();
+    private CosmeticEntitlementService? _cosmeticEntitlementService;
+    private string _bifrostUrl = BifrostCosmeticsClient.DefaultBaseUrl;
+    private int _lastCosmeticUiVersion = -1;
     private KnownHostsStore _knownHostsStore = new();
     private InputBindings _inputBindings = new();
     private IClientArenaSession? _session;
@@ -335,6 +338,19 @@ public partial class Main : Node3D
         _gameSettings = GameSettings.Load(ResolveGameSettingsPath(), gfxPath, persistMigrated: !IsAutomatedRun);
         _gameSettings.Changed += OnGameSettingsChanged;
         _cosmeticEntitlementStore = new CosmeticEntitlementStore(IsAutomatedRun ? null : ResolveCosmeticAuthPath());
+        string? cliBifrostUrl = GetCliArg("--bifrost-url");
+        string? envBifrostUrl = System.Environment.GetEnvironmentVariable("RTD_BIFROST_URL");
+        string rawBifrostUrl = cliBifrostUrl ?? envBifrostUrl ?? BifrostCosmeticsClient.DefaultBaseUrl;
+        _bifrostUrl = BifrostCosmeticsClient.NormalizeBaseUrl(rawBifrostUrl);
+        bool bifrostOffline = string.Equals(System.Environment.GetEnvironmentVariable("RTD_BIFROST_OFFLINE"), "1", StringComparison.Ordinal);
+        bool enableCosmeticNetwork = !IsAutomatedRun &&
+            DisplayServer.GetName() != "headless" &&
+            !bifrostOffline &&
+            !string.IsNullOrEmpty(_bifrostUrl);
+        _cosmeticEntitlementService = new CosmeticEntitlementService(
+            _cosmeticEntitlementStore,
+            _bifrostUrl,
+            enableNetwork: enableCosmeticNetwork);
         _knownHostsStore = new KnownHostsStore(IsAutomatedRun ? null : ResolveKnownHostsPath());
         _callsign = _gameSettings.Callsign;
         _lastSyncedGameCallsign = _gameSettings.Callsign;
@@ -577,6 +593,14 @@ public partial class Main : Node3D
         _mainMenu.HostLobbyRequested += OnMainMenuHostLobby;
         _mainMenu.CallsignChanged += OnInteractiveCallsignChanged;
         _mainMenu.CosmeticsChanged += OnInteractiveCosmeticsChanged;
+        _mainMenu.CustomizePanelOpened += () => _cosmeticEntitlementService?.EnsureCatalogLoaded();
+        _mainMenu.LinkBifrostRequested += () => _cosmeticEntitlementService?.StartDeviceClaim();
+        _mainMenu.CancelBifrostLinkRequested += () => _cosmeticEntitlementService?.CancelDeviceClaim();
+        _mainMenu.RefreshBifrostRequested += () => _cosmeticEntitlementService?.StartRefreshEntitlement();
+        _mainMenu.UnlinkBifrostRequested += () => _cosmeticEntitlementService?.Unlink();
+        _mainMenu.OpenBifrostShopRequested += OpenBifrostShop;
+        _mainMenu.OpenClaimVerificationUrlRequested += OpenClaimVerificationUrl;
+        _mainMenu.CopyClaimCodeRequested += CopyClaimCodeToClipboard;
         _mainMenu.QuitRequested += () => GetTree().Quit(0);
         _mainMenu.ResumeRequested += () =>
         {
@@ -590,6 +614,12 @@ public partial class Main : Node3D
         AddChild(_mainMenu);
         _mainMenu.BindThingUi(_thingUi);
         _mainMenu.SetCosmetics(_gameSettings.Cosmetics);
+        if (_cosmeticEntitlementService is not null)
+        {
+            CosmeticEntitlementSnapshot initialCosSnap = _cosmeticEntitlementService.GetSnapshot();
+            _lastCosmeticUiVersion = initialCosSnap.Version;
+            _mainMenu.SetEntitlementSnapshot(initialCosSnap);
+        }
 
         _cosmeticPreview = new CosmeticPreviewRig { Name = "CosmeticPreviewRig" };
         AddChild(_cosmeticPreview);
@@ -728,6 +758,7 @@ public partial class Main : Node3D
             _settingsOverlay.SetWeatherTelemetrySummary(summary);
             _lobbyScreen.SetWeatherTelemetrySummary(summary);
         }
+        _cosmeticEntitlementService?.StartStartupSyncIfLinked();
 
         if (!string.IsNullOrWhiteSpace(_launchConnectTarget))
         {
@@ -1799,6 +1830,8 @@ public partial class Main : Node3D
         _killShotCam.Reset();
         Engine.TimeScale = 1.0;
         DisposeSessionAndDirectory();
+        _cosmeticEntitlementService?.Dispose();
+        _cosmeticEntitlementService = null;
         _liveWeatherProvider?.Dispose();
         _liveWeatherProvider = null;
     }
@@ -2628,6 +2661,63 @@ public partial class Main : Node3D
     private void OnInteractiveCosmeticsChanged(CosmeticLoadout loadout)
     {
         _gameSettings.SetCosmetics(loadout, persist: !IsAutomatedRun);
+    }
+
+    private void OpenBifrostShop()
+    {
+        if (IsAutomatedRun || string.IsNullOrEmpty(_bifrostUrl))
+        {
+            return;
+        }
+
+        string shopUrl = _bifrostUrl + BifrostCosmeticsClient.ShopPagePath;
+        if (BifrostCosmeticsClient.IsSameOriginHttpUrl(shopUrl, _bifrostUrl))
+        {
+            OS.ShellOpen(shopUrl);
+        }
+    }
+
+    private void OpenClaimVerificationUrl()
+    {
+        if (IsAutomatedRun || _cosmeticEntitlementService is null)
+        {
+            return;
+        }
+
+        string? url = _cosmeticEntitlementService.GetSnapshot().ActiveClaim?.VerificationUrl;
+        if (BifrostCosmeticsClient.IsSameOriginHttpUrl(url, _bifrostUrl))
+        {
+            OS.ShellOpen(url!);
+        }
+    }
+
+    private void CopyClaimCodeToClipboard()
+    {
+        if (IsAutomatedRun || _cosmeticEntitlementService is null)
+        {
+            return;
+        }
+
+        string? code = _cosmeticEntitlementService.GetSnapshot().ActiveClaim?.UserCode;
+        if (!string.IsNullOrWhiteSpace(code))
+        {
+            DisplayServer.ClipboardSet(code);
+        }
+    }
+
+    private void PollCosmeticEntitlementState()
+    {
+        if (_cosmeticEntitlementService is null || _mainMenu is null)
+        {
+            return;
+        }
+
+        int ver = _cosmeticEntitlementService.Version;
+        if (ver != _lastCosmeticUiVersion)
+        {
+            _lastCosmeticUiVersion = ver;
+            _mainMenu.SetEntitlementSnapshot(_cosmeticEntitlementService.GetSnapshot());
+        }
     }
 
     private string CommitCallsignForSessionLaunch(string callsign, string fallback)
@@ -3485,6 +3575,7 @@ public partial class Main : Node3D
                 Engine.TimeScale = 1.0;
             }
             _elapsedSeconds += (float)delta;
+            PollCosmeticEntitlementState();
             EnsureMenuSionBackdrop();
             if (_screenMode == ClientScreenMode.MainMenu && _mainMenu.IsCustomizePanelOpen)
             {

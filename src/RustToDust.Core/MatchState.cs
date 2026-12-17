@@ -2146,50 +2146,92 @@ namespace RustToDust.Core
             }
         }
 
-        private ModuleSpec[] BuildWave0ModulePool() => new[]
+        internal static Random CreateLootRng(int seed, long salt)
         {
-            Catalog.Autocannon, Catalog.Flak,
-            Catalog.PointDefenseFlak, Catalog.TurboCore,
-            Catalog.CopperRad, Catalog.WeldedPlate,
-            ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 0).Module,
-            ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 1).Module,
-            Catalog.Autocannon, Catalog.Flak,
-            Catalog.PointDefenseFlak, Catalog.DieselCore,
-            Catalog.CopperRad, Catalog.WeldedPlate,
-            ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 2).Module,
-            ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 3).Module,
-            Catalog.Mg762, Catalog.Mg762,
-            Catalog.DieselCore, Catalog.CopperRad
-        };
+            unchecked
+            {
+                ulong h = (ulong)(uint)seed ^ ((ulong)salt * 0x9E3779B97F4A7C15UL);
+                h ^= h >> 30;
+                h *= 0xBF58476D1CE4E5B9UL;
+                h ^= h >> 27;
+                h *= 0x94D049BB133111EBUL;
+                h ^= h >> 31;
+                return new Random((int)(uint)(h ^ (h >> 32)));
+            }
+        }
+
+        internal static void ShuffleInPlace<T>(IList<T> items, Random rng)
+        {
+            for (int i = items.Count - 1; i > 0; i--)
+            {
+                int j = rng.Next(i + 1);
+                (items[i], items[j]) = (items[j], items[i]);
+            }
+        }
+
+        private ModuleSpec[] BuildWave0ModulePool()
+        {
+            ulong seed = (ulong)(uint)Seed;
+            return new[]
+            {
+                Catalog.Autocannon, Catalog.Flak,
+                Catalog.PointDefenseFlak, Catalog.TurboCore,
+                Catalog.CopperRad, Catalog.WeldedPlate,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 0).Module,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 1).Module,
+                Catalog.Autocannon, Catalog.Flak,
+                Catalog.PointDefenseFlak, Catalog.DieselCore,
+                Catalog.CopperRad, Catalog.WeldedPlate,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 2).Module,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 3).Module,
+                Catalog.Mg762, Catalog.Mg762,
+                Catalog.DieselCore, Catalog.CopperRad
+            };
+        }
 
         private List<GearDropTarget> BuildInitialLootTargetsDesert()
         {
+            var lootRng = CreateLootRng(Seed, 0x44455352L);
+            var chassisPool = (ChassisSpec[])Wave0ChassisPool.Clone();
+            ShuffleInPlace(chassisPool, lootRng);
+
+            ModuleSpec[] salvagePool = BuildWave0ModulePool();
+            ShuffleInPlace(salvagePool, lootRng);
+
             var targets = new List<GearDropTarget>(34);
             // 6 Light/Medium early-skirmish chassis (0 Heavy/Assault at t = 0)
-            for (int i = 0; i < Wave0ChassisPool.Length; i++)
+            float chassisPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            float chassisStep = MathF.Tau / chassisPool.Length;
+            int chassisBandOffset = lootRng.Next(3);
+            for (int i = 0; i < chassisPool.Length; i++)
             {
-                float angle = (i / (float)Wave0ChassisPool.Length) * MathF.Tau + 0.35f;
-                float r = 115f + (i % 3) * 110f;
+                float angle = chassisPhase + i * chassisStep + ((float)lootRng.NextDouble() - 0.5f) * (chassisStep * 0.65f);
+                float r = 115f + ((i + chassisBandOffset) % 3) * 110f + ((float)lootRng.NextDouble() - 0.5f) * 64f;
                 var (dx, dz) = FindClearDropPoint(MathF.Cos(angle) * r, MathF.Sin(angle) * r, 3.5f);
-                targets.Add(new GearDropTarget(dx, dz, Wave0ChassisPool[i], null));
+                targets.Add(new GearDropTarget(dx, dz, chassisPool[i], null));
             }
 
             // 20 Tier-0 modules & Scrap-Frontier Mk-I weapons (0 Recoilless, 0 Mk-II+, 0 Imperial)
-            ModuleSpec[] salvagePool = BuildWave0ModulePool();
+            float modulePhase = (float)lootRng.NextDouble() * MathF.Tau;
+            float moduleStep = MathF.Tau / salvagePool.Length;
+            int moduleBandOffset = lootRng.Next(5);
             for (int i = 0; i < salvagePool.Length; i++)
             {
-                float angle = (i / (float)salvagePool.Length) * MathF.Tau + 0.19f;
-                float r = 75f + (i % 5) * 85f;
+                float angle = modulePhase + i * moduleStep + ((float)lootRng.NextDouble() - 0.5f) * (moduleStep * 0.85f);
+                float r = 75f + ((i + moduleBandOffset) % 5) * 85f + ((float)lootRng.NextDouble() - 0.5f) * 56f;
                 var (mx, mz) = FindClearDropPoint(MathF.Cos(angle) * r, MathF.Sin(angle) * r, 2.5f);
                 targets.Add(new GearDropTarget(mx, mz, null, salvagePool[i]));
             }
 
             // 8 Common Field Repair Patches (SlowPatch only — 0 InstantCoreKit at t = 0)
             const int repairCount = 8;
+            float repairPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            float repairStep = MathF.Tau / repairCount;
+            int repairBandOffset = lootRng.Next(4);
             for (int i = 0; i < repairCount; i++)
             {
-                float angle = (i / (float)repairCount) * MathF.Tau + 0.62f;
-                float r = 95f + (i % 4) * 95f;
+                float angle = repairPhase + i * repairStep + ((float)lootRng.NextDouble() - 0.5f) * (repairStep * 0.70f);
+                float r = 95f + ((i + repairBandOffset) % 4) * 95f + ((float)lootRng.NextDouble() - 0.5f) * 60f;
                 var (rx, rz) = FindClearDropPoint(MathF.Cos(angle) * r, MathF.Sin(angle) * r, 2.5f);
                 targets.Add(new GearDropTarget(rx, rz, null, null, FieldRepairKind.SlowPatch));
             }
@@ -2459,36 +2501,48 @@ namespace RustToDust.Core
 
         private List<GearDropTarget> BuildInitialLootTargetsSion()
         {
+            var lootRng = CreateLootRng(Seed, 0x53494F4EL);
+            var chassisPool = (ChassisSpec[])Wave0ChassisPool.Clone();
+            ShuffleInPlace(chassisPool, lootRng);
+
+            ModuleSpec[] salvagePool = BuildWave0ModulePool();
+            ShuffleInPlace(salvagePool, lootRng);
+
             var targets = new List<GearDropTarget>(34);
             var p = Contenders[0];
             float pYaw = p.Yaw;
 
             // 6 Light/Medium early-skirmish chassis (2 near P0, 2 in 110-190m ring sector, 2 outer)
-            for (int i = 0; i < Wave0ChassisPool.Length; i++)
+            float chassisSideSign = lootRng.Next(2) == 0 ? -1f : 1f;
+            float midChassisPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            float outerChassisPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            for (int i = 0; i < chassisPool.Length; i++)
             {
-                var spec = Wave0ChassisPool[i];
+                var spec = chassisPool[i];
                 float pad = MathF.Max(spec.HalfWidth, spec.HalfLength) + 3.5f;
                 float candX;
                 float candZ;
                 if (i < 2)
                 {
-                    float localAng = pYaw + (i == 0 ? -0.55f : 0.55f);
-                    float localR = 32f + i * 14f;
+                    float side = (i == 0 ? 1f : -1f) * chassisSideSign;
+                    float localAng = pYaw + side * (0.38f + (float)lootRng.NextDouble() * 0.44f);
+                    float localR = 30f + (float)lootRng.NextDouble() * 18f;
                     candX = p.X + MathF.Sin(localAng) * localR;
                     candZ = p.Z + MathF.Cos(localAng) * localR;
                 }
                 else if (i < 4)
                 {
-                    float angle = ((i - 2) / 2f) * MathF.Tau + 0.45f;
-                    float r = 126f + (i - 2) * 38f;
+                    int midIdx = i - 2;
+                    float angle = midChassisPhase + midIdx * (MathF.Tau * 0.5f) + ((float)lootRng.NextDouble() - 0.5f) * 1.4f;
+                    float r = 124f + midIdx * 24f + (float)lootRng.NextDouble() * 24f;
                     candX = MathF.Cos(angle) * r;
                     candZ = MathF.Sin(angle) * r;
                 }
                 else
                 {
                     int outerIdx = i - 4;
-                    float angle = (outerIdx / 2f) * MathF.Tau + 1.05f;
-                    float r = 285f + outerIdx * 155f;
+                    float angle = outerChassisPhase + outerIdx * (MathF.Tau * 0.5f) + ((float)lootRng.NextDouble() - 0.5f) * 1.4f;
+                    float r = 270f + outerIdx * 130f + (float)lootRng.NextDouble() * 90f;
                     candX = MathF.Cos(angle) * r;
                     candZ = MathF.Sin(angle) * r;
                 }
@@ -2497,30 +2551,38 @@ namespace RustToDust.Core
             }
 
             // 20 Tier-0 modules (2 near P0, 4 in 110-190m ring sector, 14 outer)
-            ModuleSpec[] salvagePool = BuildWave0ModulePool();
+            float modSideSign = lootRng.Next(2) == 0 ? -1f : 1f;
+            float midModPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            float outerModPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            int outerModCount = salvagePool.Length - 6;
+            float outerModStep = MathF.Tau / Math.Max(1, outerModCount);
+            int outerModBandOffset = lootRng.Next(4);
             for (int i = 0; i < salvagePool.Length; i++)
             {
                 float candX;
                 float candZ;
                 if (i < 2)
                 {
-                    float ang = pYaw + (i == 0 ? -0.4f : 0.4f);
-                    candX = p.X + MathF.Sin(ang) * 24f;
-                    candZ = p.Z + MathF.Cos(ang) * 24f;
+                    float side = (i == 0 ? 1f : -1f) * modSideSign;
+                    float ang = pYaw + side * (0.28f + (float)lootRng.NextDouble() * 0.44f);
+                    float localR = 20f + (float)lootRng.NextDouble() * 8f;
+                    candX = p.X + MathF.Sin(ang) * localR;
+                    candZ = p.Z + MathF.Cos(ang) * localR;
                 }
                 else if (i < 6)
                 {
-                    float angle = ((i - 2) / 4f) * MathF.Tau + 0.25f;
-                    float r = 118f + (i - 2) * 20f;
+                    int midIdx = i - 2;
+                    float midStep = MathF.Tau * 0.25f;
+                    float angle = midModPhase + midIdx * midStep + ((float)lootRng.NextDouble() - 0.5f) * (midStep * 0.70f);
+                    float r = 120f + midIdx * 15f + (float)lootRng.NextDouble() * 15f;
                     candX = MathF.Cos(angle) * r;
                     candZ = MathF.Sin(angle) * r;
                 }
                 else
                 {
                     int outerIdx = i - 6;
-                    int outerCount = salvagePool.Length - 6;
-                    float angle = (outerIdx / (float)Math.Max(1, outerCount)) * MathF.Tau + 0.19f;
-                    float r = 260f + (outerIdx % 4) * 185f;
+                    float angle = outerModPhase + outerIdx * outerModStep + ((float)lootRng.NextDouble() - 0.5f) * (outerModStep * 0.85f);
+                    float r = 250f + ((outerIdx + outerModBandOffset) % 4) * 165f + (float)lootRng.NextDouble() * 80f;
                     candX = MathF.Cos(angle) * r;
                     candZ = MathF.Sin(angle) * r;
                 }
@@ -2530,22 +2592,26 @@ namespace RustToDust.Core
 
             // 8 Common Field Repair Patches (2 in 110-190m ring sector, 6 outer)
             const int repairCount = 8;
+            float midRepairPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            float outerRepairPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            float outerRepairStep = MathF.Tau / (repairCount - 2);
+            int outerRepairBandOffset = lootRng.Next(3);
             for (int i = 0; i < repairCount; i++)
             {
                 float candX;
                 float candZ;
                 if (i < 2)
                 {
-                    float angle = (i / 2f) * MathF.Tau + 1.05f;
-                    float r = 132f + i * 38f;
+                    float angle = midRepairPhase + i * (MathF.Tau * 0.5f) + ((float)lootRng.NextDouble() - 0.5f) * 1.4f;
+                    float r = 124f + i * 25f + (float)lootRng.NextDouble() * 25f;
                     candX = MathF.Cos(angle) * r;
                     candZ = MathF.Sin(angle) * r;
                 }
                 else
                 {
                     int outerIdx = i - 2;
-                    float angle = (outerIdx / (float)(repairCount - 2)) * MathF.Tau + 0.62f;
-                    float r = 270f + (outerIdx % 3) * 190f;
+                    float angle = outerRepairPhase + outerIdx * outerRepairStep + ((float)lootRng.NextDouble() - 0.5f) * (outerRepairStep * 0.75f);
+                    float r = 260f + ((outerIdx + outerRepairBandOffset) % 3) * 180f + (float)lootRng.NextDouble() * 80f;
                     candX = MathF.Cos(angle) * r;
                     candZ = MathF.Sin(angle) * r;
                 }
@@ -2731,6 +2797,14 @@ namespace RustToDust.Core
                 if (IsSolidBuildingAtXz(cx, cz, pad))
                 {
                     return false;
+                }
+                if (SionMap is not null && SionMap.IsWaterAt(cx, cz, padMeters: pad))
+                {
+                    float streetY = SionMap.Streets.SampleStreetMaxY(cx, cz);
+                    if (!(float.IsFinite(streetY) && streetY > Terrain.SampleHeight(cx, cz) + 0.25f))
+                    {
+                        return false;
+                    }
                 }
                 if (minNy > 0f && Terrain.SampleNormal(cx, cz).Ny < minNy)
                 {

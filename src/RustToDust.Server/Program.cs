@@ -44,6 +44,7 @@ namespace RustToDust.Server
             string? botTierStr = Environment.GetEnvironmentVariable("RTD_BOT_TIER");
             bool allowAllCosmetics = TryParseBool(Environment.GetEnvironmentVariable("RTD_ALLOW_ALL_COSMETICS"), false);
             string? cosmeticIssuerKeysEnv = Environment.GetEnvironmentVariable("RTD_COSMETIC_ISSUER_KEYS");
+            string? bifrostUrlRaw = Environment.GetEnvironmentVariable("RTD_BIFROST_URL") ?? BifrostCosmeticsClient.DefaultBaseUrl;
             string? rpkKeyFilePath = Environment.GetEnvironmentVariable("RTD_RPK_KEY_FILE");
             int? pingPort = TryParseOptionalInt(Environment.GetEnvironmentVariable("RTD_PING_PORT"));
             var cosmeticIssuerKeyArgs = new List<string>();
@@ -108,6 +109,8 @@ namespace RustToDust.Server
                 else if (a.StartsWith("--allow-all-cosmetics=", StringComparison.Ordinal)) allowAllCosmetics = TryParseBool(a.Substring("--allow-all-cosmetics=".Length), true);
                 else if (a == "--cosmetic-issuer-key" && i + 1 < args.Length) cosmeticIssuerKeyArgs.Add(args[++i]);
                 else if (a.StartsWith("--cosmetic-issuer-key=", StringComparison.Ordinal)) cosmeticIssuerKeyArgs.Add(a.Substring("--cosmetic-issuer-key=".Length));
+                else if (a == "--bifrost-url" && i + 1 < args.Length) bifrostUrlRaw = args[++i];
+                else if (a.StartsWith("--bifrost-url=", StringComparison.Ordinal)) bifrostUrlRaw = a.Substring("--bifrost-url=".Length);
                 else if (a == "--rpk-key-file" && i + 1 < args.Length) rpkKeyFilePath = args[++i];
                 else if (a.StartsWith("--rpk-key-file=", StringComparison.Ordinal)) rpkKeyFilePath = a.Substring("--rpk-key-file=".Length);
                 else if (a == "--ping-port" && i + 1 < args.Length) pingPort = TryParseOptionalInt(args[++i]) ?? pingPort;
@@ -115,15 +118,20 @@ namespace RustToDust.Server
             }
 
             if (!CosmeticTrustedKeys.TryParseAndMerge(
-                    CosmeticTrustedKeys.DefaultKeys,
+                    null,
                     cosmeticIssuerKeysEnv,
                     cosmeticIssuerKeyArgs,
-                    out IReadOnlyDictionary<string, byte[]> trustedIssuerKeys,
+                    out IReadOnlyDictionary<string, byte[]> explicitIssuerKeys,
                     out string? issuerKeyError))
             {
                 Console.Error.WriteLine($"Invalid cosmetic issuer key configuration: {issuerKeyError}");
                 return 2;
             }
+            IReadOnlyDictionary<string, byte[]> trustedIssuerKeys = CosmeticTrustedKeys.TryMergeKeys(
+                CosmeticTrustedKeys.DefaultKeys,
+                fetchedKeys: null,
+                explicitKeys: explicitIssuerKeys);
+            string normalizedBifrostUrl = BifrostCosmeticsClient.NormalizeBaseUrl(bifrostUrlRaw);
 
             WeatherMode weatherMode = ParseWeatherMode(weatherStr, liveWeather);
             BotDifficultyTier botTier = LiveBotRoster.TryParseTier(botTierStr, out var parsedTier)
@@ -159,6 +167,7 @@ namespace RustToDust.Server
             byte[] rpkSeed = ServerRpkKeyStore.LoadOrCreateSeed(resolvedRpkKeyPath);
 
             DirectoryReporter? reporter = null;
+            BifrostTrustedKeysRefresher? keyRefresher = null;
             try
             {
                 using var host = new ServerMatchHost(
@@ -185,6 +194,14 @@ namespace RustToDust.Server
                     rpkSeed: rpkSeed,
                     pingPort: pingPort);
                 host.LogMessage += msg => Console.WriteLine(msg);
+                if (!allowAllCosmetics && !string.IsNullOrEmpty(normalizedBifrostUrl))
+                {
+                    keyRefresher = new BifrostTrustedKeysRefresher(
+                        normalizedBifrostUrl,
+                        explicitIssuerKeys,
+                        keys => host.UpdateTrustedIssuerKeys(keys),
+                        msg => Console.WriteLine(msg));
+                }
                 if (weatherMode == WeatherMode.LiveSion)
                 {
                     var provider = new SionLiveWeatherProvider(enableNetwork: true);
@@ -303,6 +320,7 @@ namespace RustToDust.Server
             }
             finally
             {
+                keyRefresher?.Dispose();
                 reporter?.Dispose();
                 Console.CancelKeyPress -= cancelHandler;
                 AppDomain.CurrentDomain.ProcessExit -= exitHandler;

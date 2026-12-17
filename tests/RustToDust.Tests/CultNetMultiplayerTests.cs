@@ -1287,12 +1287,14 @@ namespace RustToDust.Tests
                 host,
                 new[] { client },
                 () => string.Equals(client.LocalContender.Grid.Spec.Id, Catalog.Hornet.Id, StringComparison.Ordinal) &&
+                      client.LocalContender.IsGroundedActive &&
+                      client.UnackedInputCount == 0 &&
                       MathF.Abs(client.LocalContender.X - startX) < 0.5f &&
                       MathF.Abs(client.LocalContender.Z - startZ) < 0.5f &&
                       MathF.Abs(client.LocalContender.TargetHoverAltY - hostContender.TargetHoverAltY) < 0.25f,
                 ref nowMs,
                 4000),
-                $"Client failed to sync Hornet swap on Sion (spec={client.LocalContender.Grid.Spec.Id}, clientTgt={client.LocalContender.TargetHoverAltY:F2}, hostTgt={hostContender.TargetHoverAltY:F2})");
+                $"Client failed to sync Hornet swap on Sion (spec={client.LocalContender.Grid.Spec.Id}, grounded={client.LocalContender.IsGroundedActive}, unacked={client.UnackedInputCount}, clientTgt={client.LocalContender.TargetHoverAltY:F2}, hostTgt={hostContender.TargetHoverAltY:F2})");
 
             float maxTargetAltDelta = 0f;
             float maxPosYDelta = 0f;
@@ -1301,11 +1303,7 @@ namespace RustToDust.Tests
             {
                 float vert = t < 30 ? 1f : 0f;
                 client.SubmitLocalInput(new PlayerInput(1f, 0f, startX, startZ + 120f, false, false, false, VerticalThrottle: vert), isPhysicsTick: true);
-                Thread.Sleep(6);
-                nowMs += 16;
-                host.StepOnce(nowMs);
-                Thread.Sleep(4);
-                client.BeginRenderFrame(1.0 / 60.0, 1f);
+                StepLockstepTick(host, client, ref nowMs, hasInput: true);
 
                 float dAlt = MathF.Abs(client.LocalContender.TargetHoverAltY - hostContender.TargetHoverAltY);
                 maxTargetAltDelta = MathF.Max(maxTargetAltDelta, dAlt);
@@ -1319,55 +1317,55 @@ namespace RustToDust.Tests
             Assert.True(maxPredErr < 4.0f, $"Hard-snap threshold breached (maxPredErr={maxPredErr:F3}m >= 4.0m)");
         }
 
+        private static void StepLockstepTick(
+            ServerMatchHost host,
+            RemoteArenaSession client,
+            ref long nowMs,
+            bool hasInput,
+            Func<uint>? getInterceptedCoreSimTick = null)
+        {
+            long nextNowMs = nowMs + 16;
+            if (hasInput)
+            {
+                uint expectedInputSeq = client.LastSubmittedInputSeq;
+                int contenderId = client.LocalContenderId;
+                long inputDeadline = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 100L) / 1000L;
+                while (!host.PollIncomingAndHasInputSeq(nextNowMs, contenderId, expectedInputSeq) &&
+                       Stopwatch.GetTimestamp() < inputDeadline)
+                {
+                    Thread.Sleep(1);
+                }
+            }
+
+            uint prevSnapshotSeq = client.LastSnapshotSeq;
+            nowMs = nextNowMs;
+            host.StepOnce(nowMs);
+
+            if ((host.SimTick & 1u) == 0u)
+            {
+                uint expectedSimTick = host.SimTick;
+                long deadlineTicks = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 100L) / 1000L;
+                while (true)
+                {
+                    client.PumpNetwork();
+                    bool arrived = getInterceptedCoreSimTick is not null
+                        ? getInterceptedCoreSimTick() >= expectedSimTick
+                        : client.LastSnapshotSeq != prevSnapshotSeq;
+                    if (arrived || Stopwatch.GetTimestamp() >= deadlineTicks)
+                    {
+                        break;
+                    }
+                    Thread.Sleep(1);
+                }
+            }
+
+            client.BeginRenderFrame(1.0 / 60.0, 1f);
+        }
+
         [Fact]
         public void Vtol_MouseYawAndDiagonalStrafe_NetPredictionParity_Under5cm_AndProtocolV10()
         {
             Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
-
-            static void StepLockstepTick(
-                ServerMatchHost host,
-                RemoteArenaSession client,
-                ref long nowMs,
-                bool hasInput,
-                Func<uint>? getInterceptedCoreSimTick = null)
-            {
-                long nextNowMs = nowMs + 16;
-                if (hasInput)
-                {
-                    uint expectedInputSeq = client.LastSubmittedInputSeq;
-                    int contenderId = client.LocalContenderId;
-                    long inputDeadline = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 100L) / 1000L;
-                    while (!host.PollIncomingAndHasInputSeq(nextNowMs, contenderId, expectedInputSeq) &&
-                           Stopwatch.GetTimestamp() < inputDeadline)
-                    {
-                        Thread.Sleep(1);
-                    }
-                }
-
-                uint prevSnapshotSeq = client.LastSnapshotSeq;
-                nowMs = nextNowMs;
-                host.StepOnce(nowMs);
-
-                if ((host.SimTick & 1u) == 0u)
-                {
-                    uint expectedSimTick = host.SimTick;
-                    long deadlineTicks = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 100L) / 1000L;
-                    while (true)
-                    {
-                        client.PumpNetwork();
-                        bool arrived = getInterceptedCoreSimTick is not null
-                            ? getInterceptedCoreSimTick() >= expectedSimTick
-                            : client.LastSnapshotSeq != prevSnapshotSeq;
-                        if (arrived || Stopwatch.GetTimestamp() >= deadlineTicks)
-                        {
-                            break;
-                        }
-                        Thread.Sleep(1);
-                    }
-                }
-
-                client.BeginRenderFrame(1.0 / 60.0, 1f);
-            }
 
             static void PinEngineWarm(ChassisGrid grid)
             {

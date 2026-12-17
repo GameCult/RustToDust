@@ -132,7 +132,7 @@ namespace RustToDust.Net
         private readonly BotDifficultyTier _botTier;
         private readonly string[] _assignedBotIds = new string[MatchState.ContenderCount];
         private readonly bool _allowAllCosmetics;
-        private readonly IReadOnlyDictionary<string, byte[]> _trustedIssuerPublicKeys;
+        private IReadOnlyDictionary<string, byte[]> _trustedIssuerPublicKeys;
         private readonly byte[] _challengeHmacKey = RandomNumberGenerator.GetBytes(CosmeticEntitlementVerifier.ChallengeHmacKeyLength);
 
         private ArenaSession _session;
@@ -427,7 +427,14 @@ namespace RustToDust.Net
             return false;
         }
         public bool AllowAllCosmetics => _allowAllCosmetics;
-        public int TrustedIssuerKeyCount => _trustedIssuerPublicKeys.Count;
+        public int TrustedIssuerKeyCount => Volatile.Read(ref _trustedIssuerPublicKeys).Count;
+
+        public void UpdateTrustedIssuerKeys(IReadOnlyDictionary<string, byte[]>? keys)
+        {
+            IReadOnlyDictionary<string, byte[]> snapshot = CopyTrustedIssuerKeys(keys ?? CosmeticTrustedKeys.DefaultKeys);
+            Volatile.Write(ref _trustedIssuerPublicKeys, snapshot);
+            LogMessage?.Invoke($"[tick {_simTick}] Updated cosmetic trusted issuer keys (count={snapshot.Count}).");
+        }
         public CosmeticLoadout HostApprovedCosmetics => _hostApprovedCosmetics;
         public bool AcceptingJoin => ConnectedHumanCount < _maxHumans && (_session.State.Phase == MatchPhase.Lobby || _session.State.Phase == MatchPhase.Active);
         public long TransportPacketsDropped => Interlocked.Read(ref _packetsDropped);
@@ -1569,7 +1576,7 @@ namespace RustToDust.Net
                     epKey,
                     _matchGeneration,
                     nowUtcSec,
-                    _trustedIssuerPublicKeys,
+                    Volatile.Read(ref _trustedIssuerPublicKeys),
                     join.ChallengeEcho,
                     join.EntitlementTokenBytes,
                     join.ChallengePopSignature);
