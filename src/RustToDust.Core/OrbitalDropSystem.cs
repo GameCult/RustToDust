@@ -1568,8 +1568,7 @@ namespace RustToDust.Core
                 float spawnY = maxReqCenterY + 0.04f;
                 if (spec.IsVtol)
                 {
-                    float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, MatchRules.VtolMinClearanceAgl, MathF.Max(MatchRules.VtolMinClearanceAgl, spec.HoverMaxAltitudeM));
-                    c.TargetHoverAltY = (spawnY - spec.HalfHeight) + defaultAgl;
+                    c.TargetHoverAltY = (spawnY - spec.HalfHeight) + MatchRules.VtolDefaultHoverAgl;
                     spawnY = c.TargetHoverAltY + spec.HalfHeight;
                 }
                 else
@@ -1985,8 +1984,7 @@ namespace RustToDust.Core
                         c.ActivePodId = null;
                         if (c.Grid.Spec.IsVtol)
                         {
-                            float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, MatchRules.VtolMinClearanceAgl, MathF.Max(MatchRules.VtolMinClearanceAgl, c.Grid.Spec.HoverMaxAltitudeM));
-                            c.TargetHoverAltY = ev.Y + defaultAgl;
+                            c.TargetHoverAltY = ev.Y + MatchRules.VtolDefaultHoverAgl;
                         }
                         else
                         {

@@ -755,6 +755,8 @@ namespace RustToDust.ArenaBots.Common
             }
         }
 
+        public const float VtolMinSafeAgl = 3.0f;
+
         public static float ComputeVtolVerticalThrottle(
             in BotObservation obs,
             bool hasCombatTarget,
@@ -768,7 +770,7 @@ namespace RustToDust.ArenaBots.Common
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
             float groundH = obs.World.SampleTerrainHeight(selfX, selfZ);
-            float maxAlt = MathF.Max(MatchRules.VtolMinClearanceAgl, obs.Self.Chassis.HoverMaxAltitudeM);
+            float maxAlt = MathF.Max(VtolMinSafeAgl, obs.Self.Chassis.HoverMaxAltitudeM);
             float maxDesiredAgl = obs.Self.Chassis.HoverMaxAltitudeM * 0.82f;
             float desiredAgl = hasCombatTarget
                 ? MathF.Min(maxDesiredAgl, combatBaseAgl + 4.0f * MathF.Sin(obs.Match.MatchTime * 1.25f + obs.Self.SlotId))
@@ -805,6 +807,11 @@ namespace RustToDust.ArenaBots.Common
                     float lx = selfX + dirX * lookDists[i];
                     float lz = selfZ + dirZ * lookDists[i];
                     float aheadGround = obs.World.SampleTerrainHeight(lx, lz);
+                    float terrainLookAgl = (aheadGround - groundH) + 6.0f;
+                    if (terrainLookAgl > desiredAgl)
+                    {
+                        desiredAgl = terrainLookAgl;
+                    }
                     float aheadTop = MathF.Max(obs.Self.Position.Y + 4.0f, aheadGround + maxAlt + 2.0f);
                     if (obs.World.RaycastStatic(new Vector3(lx, aheadTop, lz), -Vector3.UnitY, aheadTop - aheadGround, out float hitAhead))
                     {
@@ -859,7 +866,7 @@ namespace RustToDust.ArenaBots.Common
             float selfY = obs.Self.Position.Y;
             float selfZ = obs.Self.Position.Z;
             float bottomY = selfY - obs.Self.Chassis.HalfHeight;
-            float maxAlt = MathF.Max(MatchRules.VtolMinClearanceAgl, obs.Self.Chassis.HoverMaxAltitudeM);
+            float maxAlt = MathF.Max(VtolMinSafeAgl, obs.Self.Chassis.HoverMaxAltitudeM);
             float sinY = MathF.Sin(yaw);
             float cosY = MathF.Cos(yaw);
             var fwd = new Vector3(sinY, 0f, cosY);
@@ -943,7 +950,7 @@ namespace RustToDust.ArenaBots.Common
                     {
                         return false;
                     }
-                    if (enginePerf < 0.45f && surfY + MatchRules.VtolMinClearanceAgl > bottomY + 1.5f)
+                    if (enginePerf < 0.45f && surfY + VtolMinSafeAgl > bottomY + 1.5f)
                     {
                         return false;
                     }

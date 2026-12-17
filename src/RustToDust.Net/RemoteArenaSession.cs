@@ -1962,7 +1962,7 @@ namespace RustToDust.Net
                 _viewState.SionCity,
                 _predWalker,
                 hasPredHf,
-                allowStaticFloorClamp: false);
+                allowStaticFloorClamp: local.Grid.Spec.IsVtol);
             if (local.Grid.Spec.IsWalker && _predWalker is not null)
             {
                 float predMass = _predWorld.View.Mass[_predBody.Value.Lane];
@@ -2828,10 +2828,7 @@ namespace RustToDust.Net
                                         float groundY = _viewState.Terrain.SampleHeight(l.X, l.Z);
                                         if (l.Grid.Spec.IsVtol)
                                         {
-                                            float minAlt = MatchRules.VtolMinClearanceAgl;
-                                            float maxAlt = MathF.Max(minAlt, l.Grid.Spec.HoverMaxAltitudeM);
-                                            float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, minAlt, maxAlt);
-                                            l.TargetHoverAltY = groundY + defaultAgl;
+                                            l.TargetHoverAltY = groundY + MatchRules.VtolDefaultHoverAgl;
                                             l.Y = l.TargetHoverAltY + MatchRules.GetRideHeight(l.Grid.Spec);
                                         }
                                         else

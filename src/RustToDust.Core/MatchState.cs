@@ -567,8 +567,7 @@ namespace RustToDust.Core
             ThrottleCmd = 0f;
             SteerCmd = 0f;
             VerticalThrottleCmd = 0f;
-            float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, MatchRules.VtolMinClearanceAgl, MathF.Max(MatchRules.VtolMinClearanceAgl, grid.Spec.HoverMaxAltitudeM));
-            TargetHoverAltY = grid.Spec.IsVtol ? (y - grid.Spec.HalfHeight + defaultAgl) : 0f;
+            TargetHoverAltY = grid.Spec.IsVtol ? (y - grid.Spec.HalfHeight + MatchRules.VtolDefaultHoverAgl) : 0f;
             FireCmd = false;
             FireGroupMaskCmd = 0;
             ChainFireGroupMask = 0;
@@ -805,7 +804,7 @@ namespace RustToDust.Core
                 {
                     Nav.InitializeRingField(this);
                 }
-                ArenaBoundaryBoxes = BuildBoundaryBoxes(ArenaHalfExtent, -48f, 72f);
+                ArenaBoundaryBoxes = BuildBoundaryBoxes(ArenaHalfExtent, -48f, 400f);
                 SpawnContenders();
                 AssignDefaultSquadIds();
                 ApplySquadFormationTargets();
@@ -1799,8 +1798,7 @@ namespace RustToDust.Core
             Array.Clear(contender.ChainFireCooldowns, 0, contender.ChainFireCooldowns.Length);
             if (contender.Grid.Spec.IsVtol)
             {
-                float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, MatchRules.VtolMinClearanceAgl, MathF.Max(MatchRules.VtolMinClearanceAgl, contender.Grid.Spec.HoverMaxAltitudeM));
-                contender.TargetHoverAltY = groundY + defaultAgl;
+                contender.TargetHoverAltY = groundY + MatchRules.VtolDefaultHoverAgl;
                 contender.Y = contender.TargetHoverAltY + MatchRules.GetRideHeight(contender.Grid.Spec);
             }
             else

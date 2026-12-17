@@ -849,9 +849,7 @@ namespace RustToDust.Ymir
             if (yaw.HasValue) c.Yaw = yaw.Value;
             if (vtolHoverAgl.HasValue && c.Grid.Spec.IsVtol)
             {
-                float minAlt = MatchRules.VtolMinClearanceAgl;
-                float maxAlt = MathF.Max(minAlt, c.Grid.Spec.HoverMaxAltitudeM);
-                c.TargetHoverAltY = State.Terrain.SampleHeight(x, z) + Math.Clamp(vtolHoverAgl.Value, minAlt, maxAlt);
+                c.TargetHoverAltY = State.Terrain.SampleHeight(x, z) + MathF.Max(0f, vtolHoverAgl.Value);
             }
             c.DriveGearSign = 0;
             c.DriveReversalHoldTimer = 0f;
@@ -2150,12 +2148,9 @@ namespace RustToDust.Ymir
                     float groundY = State.Terrain.SampleHeight(c.X, c.Z);
                     if (spec.IsVtol)
                     {
-                        float minAlt = MatchRules.VtolMinClearanceAgl;
-                        float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
-                        float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, minAlt, maxAlt);
                         float bottomY = float.IsFinite(c.TargetHoverAltY)
-                            ? Math.Clamp(c.TargetHoverAltY, groundY + minAlt, groundY + maxAlt)
-                            : groundY + defaultAgl;
+                            ? MathF.Max(c.TargetHoverAltY, groundY)
+                            : groundY + MatchRules.VtolDefaultHoverAgl;
                         c.TargetHoverAltY = bottomY;
                         spawnY = bottomY + spec.HalfHeight;
                     }
@@ -2317,12 +2312,9 @@ namespace RustToDust.Ymir
                     {
                         groundY = MathF.Max(groundY, roofY);
                     }
-                    float minAlt = MatchRules.VtolMinClearanceAgl;
-                    float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
-                    float defaultAgl = Math.Clamp(MatchRules.VtolDefaultHoverAgl, minAlt, maxAlt);
                     s.TargetHoverAltY = float.IsFinite(s.TargetHoverAltY)
-                        ? Math.Clamp(s.TargetHoverAltY, groundY + minAlt, groundY + maxAlt)
-                        : groundY + defaultAgl;
+                        ? MathF.Max(s.TargetHoverAltY, groundY)
+                        : groundY + MatchRules.VtolDefaultHoverAgl;
                     spawnY = s.TargetHoverAltY + spec.HalfHeight;
                 }
                 else
@@ -2662,10 +2654,8 @@ namespace RustToDust.Ymir
                     vel,
                     angVel,
                     view,
-                    terrain,
                     dt,
-                    injectEngineHeat,
-                    sionCity);
+                    injectEngineHeat);
                 c.TargetHoverAltY = targetHoverAltY;
                 return;
             }
@@ -3681,10 +3671,8 @@ namespace RustToDust.Ymir
                         vel,
                         angVel,
                         view,
-                        State.Terrain,
                         FixedDt,
-                        injectHeat,
-                        State.SionCity);
+                        injectHeat);
                     s.TargetHoverAltY = targetHoverAltY;
                     continue;
                 }
@@ -3735,11 +3723,6 @@ namespace RustToDust.Ymir
             bool hasResidentHeightfield,
             bool allowStaticFloorClamp)
         {
-            if (spec.IsVtol)
-            {
-                return;
-            }
-
             var view = world.View;
             int lane = handle.Lane;
             float px = view.PositionX[lane];
@@ -3754,33 +3737,151 @@ namespace RustToDust.Ymir
             bool isHeightmap = terrain.IsHeightmapMode;
             if (!isHeightmap)
             {
-                float terrY = terrain.SampleHeight(px, pz);
-                if (py - physHalfH < terrY - 0.04f)
+                if (spec.IsVtol)
                 {
-                    py = terrY + physHalfH;
-                    var (nx, ny, nz) = terrain.SampleNormal(px, pz);
-                    Vector3 tNorm = new(nx, ny, nz);
-                    tNorm = tNorm.LengthSquared() > 1e-6f ? Vector3.Normalize(tNorm) : Vector3.UnitY;
-                    float vn = vx * tNorm.X + vy * tNorm.Y + vz * tNorm.Z;
-                    if (vn < 0f)
+                    var q = new Quaternion(
+                        view.RotationX[lane],
+                        view.RotationY[lane],
+                        view.RotationZ[lane],
+                        view.RotationW[lane]);
+                    var fwd = Vector3.Transform(Vector3.UnitZ, q);
+                    fwd.Y = 0f;
+                    fwd = fwd.LengthSquared() > 1e-4f ? Vector3.Normalize(fwd) : Vector3.UnitZ;
+                    var right = Vector3.Cross(fwd, Vector3.UnitY);
+
+                    float bottomY = py - physHalfH;
+                    for (int iter = 0; iter < 3; iter++)
                     {
-                        vx -= tNorm.X * vn;
-                        vy -= tNorm.Y * vn;
-                        vz -= tNorm.Z * vn;
+                        Vector2 pushSum = Vector2.Zero;
+                        int wallHits = 0;
+                        for (int sx = -1; sx <= 1; sx += 2)
+                        {
+                            for (int sz = -1; sz <= 1; sz += 2)
+                            {
+                                float cx = px + fwd.X * (sz * spec.HalfLength) + right.X * (sx * spec.HalfWidth);
+                                float cz = pz + fwd.Z * (sz * spec.HalfLength) + right.Z * (sx * spec.HalfWidth);
+                                float cornerTerrY = terrain.SampleHeight(cx, cz);
+                                if (cornerTerrY > bottomY + 0.85f)
+                                {
+                                    var (cnx, _, cnz) = terrain.SampleNormal(cx, cz);
+                                    Vector2 outDir = new(cnx, cnz);
+                                    if (outDir.LengthSquared() < 1e-4f)
+                                    {
+                                        outDir = new Vector2(px - cx, pz - cz);
+                                    }
+                                    if (outDir.LengthSquared() > 1e-6f)
+                                    {
+                                        pushSum += Vector2.Normalize(outDir);
+                                        wallHits++;
+                                    }
+                                }
+                            }
+                        }
+                        if (wallHits == 0 || pushSum.LengthSquared() < 1e-6f)
+                        {
+                            break;
+                        }
+                        Vector2 pushN = Vector2.Normalize(pushSum);
+                        float pushDist = 0.50f;
+                        for (float d = 0.10f; d <= 1.50f; d += 0.10f)
+                        {
+                            bool clear = true;
+                            float tx = px + pushN.X * d;
+                            float tz = pz + pushN.Y * d;
+                            for (int sx = -1; sx <= 1 && clear; sx += 2)
+                            {
+                                for (int sz = -1; sz <= 1; sz += 2)
+                                {
+                                    float cx = tx + fwd.X * (sz * spec.HalfLength) + right.X * (sx * spec.HalfWidth);
+                                    float cz = tz + fwd.Z * (sz * spec.HalfLength) + right.Z * (sx * spec.HalfWidth);
+                                    if (terrain.SampleHeight(cx, cz) > bottomY + 0.85f)
+                                    {
+                                        clear = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (clear)
+                            {
+                                pushDist = d;
+                                break;
+                            }
+                        }
+                        px += pushN.X * pushDist;
+                        pz += pushN.Y * pushDist;
+                        float vnHoriz = vx * pushN.X + vz * pushN.Y;
+                        if (vnHoriz < 0f)
+                        {
+                            vx -= pushN.X * vnHoriz;
+                            vz -= pushN.Y * vnHoriz;
+                        }
+                        modified = true;
                     }
-                    if (vy < 0f)
+
+                    float maxFloorY = terrain.SampleHeight(px, pz);
+                    for (int sx = -1; sx <= 1; sx += 2)
                     {
-                        vy = 0f;
+                        for (int sz = -1; sz <= 1; sz += 2)
+                        {
+                            float cx = px + fwd.X * (sz * spec.HalfLength) + right.X * (sx * spec.HalfWidth);
+                            float cz = pz + fwd.Z * (sz * spec.HalfLength) + right.Z * (sx * spec.HalfWidth);
+                            float cornerTerrY = terrain.SampleHeight(cx, cz);
+                            if (cornerTerrY <= bottomY + 0.85f && cornerTerrY > maxFloorY)
+                            {
+                                maxFloorY = cornerTerrY;
+                            }
+                        }
                     }
-                    if (walker is not null)
+                    if (py - physHalfH < maxFloorY)
                     {
-                        walker.Grounded = true;
-                        walker.IsAirborne = false;
+                        py = maxFloorY + physHalfH;
+                        var (nx, ny, nz) = terrain.SampleNormal(px, pz);
+                        Vector3 tNorm = new(nx, ny, nz);
+                        tNorm = tNorm.LengthSquared() > 1e-6f ? Vector3.Normalize(tNorm) : Vector3.UnitY;
+                        float vn = vx * tNorm.X + vy * tNorm.Y + vz * tNorm.Z;
+                        if (vn < 0f)
+                        {
+                            vx -= tNorm.X * vn;
+                            vy -= tNorm.Y * vn;
+                            vz -= tNorm.Z * vn;
+                        }
+                        if (vy < 0f)
+                        {
+                            vy = 0f;
+                        }
+                        modified = true;
                     }
-                    modified = true;
+                }
+                else
+                {
+                    float terrY = terrain.SampleHeight(px, pz);
+                    if (py - physHalfH < terrY - 0.04f)
+                    {
+                        py = terrY + physHalfH;
+                        var (nx, ny, nz) = terrain.SampleNormal(px, pz);
+                        Vector3 tNorm = new(nx, ny, nz);
+                        tNorm = tNorm.LengthSquared() > 1e-6f ? Vector3.Normalize(tNorm) : Vector3.UnitY;
+                        float vn = vx * tNorm.X + vy * tNorm.Y + vz * tNorm.Z;
+                        if (vn < 0f)
+                        {
+                            vx -= tNorm.X * vn;
+                            vy -= tNorm.Y * vn;
+                            vz -= tNorm.Z * vn;
+                        }
+                        if (vy < 0f)
+                        {
+                            vy = 0f;
+                        }
+                        if (walker is not null)
+                        {
+                            walker.Grounded = true;
+                            walker.IsAirborne = false;
+                        }
+                        modified = true;
+                    }
                 }
             }
-            else if (!hasResidentHeightfield && allowStaticFloorClamp)
+            else if (!hasResidentHeightfield && (allowStaticFloorClamp || spec.IsVtol))
             {
                 float minY = terrain.SampleHeight(px, pz) + spec.HalfHeight;
                 if (py < minY)
@@ -3846,7 +3947,7 @@ namespace RustToDust.Ymir
             for (int i = 0; i < State.Contenders.Count; i++)
             {
                 var c = State.Contenders[i];
-                if (!c.IsGroundedActive || c.Grid.Spec.IsVtol || !_contenderBodies.TryGetValue(c.Id, out var handle))
+                if (!c.IsGroundedActive || !_contenderBodies.TryGetValue(c.Id, out var handle))
                 {
                     continue;
                 }
@@ -3862,7 +3963,7 @@ namespace RustToDust.Ymir
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
                 var s = State.Spectators.Spectators[i];
-                if (!s.Alive || s.Grid.Spec.IsVtol || _sleepingSpectatorWalkers.Contains(s.Id) ||
+                if (!s.Alive || _sleepingSpectatorWalkers.Contains(s.Id) ||
                     !_spectatorBodies.TryGetValue(s.Id, out var handle))
                 {
                     continue;
@@ -3988,10 +4089,8 @@ namespace RustToDust.Ymir
             Vector3 vel,
             Vector3 angVel,
             Box3DSoaView view,
-            TerrainField terrain,
             float dt,
-            bool injectEngineHeat,
-            SionCityDestructionState? sionCity = null)
+            bool injectEngineHeat)
         {
             var spec = grid.Spec;
             var forward = Vector3.Transform(Vector3.UnitZ, q);
@@ -4002,147 +4101,34 @@ namespace RustToDust.Ymir
             var up = Vector3.Transform(Vector3.UnitY, q);
 
             Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
-            float perimDist = MathF.Max(spec.HalfWidth, spec.HalfLength) + 2.5f;
-            const float invSqrt2 = 0.70710678f;
-            Vector3 diagFR = (forward + right) * invSqrt2;
-            Vector3 diagFL = (forward - right) * invSqrt2;
-
-            // Sample terrain at center, 8-point perimeter (4 cardinal + 4 diagonal at HalfLength + 2.5m), and horizontal velocity lookahead (0.20s, 0.35s)
-            float ghCenter = terrain.SampleHeight(pos.X, pos.Z);
-            float pFrontX = pos.X + forward.X * perimDist, pFrontZ = pos.Z + forward.Z * perimDist;
-            float pBackX  = pos.X - forward.X * perimDist, pBackZ  = pos.Z - forward.Z * perimDist;
-            float pRightX = pos.X + right.X * perimDist,   pRightZ = pos.Z + right.Z * perimDist;
-            float pLeftX  = pos.X - right.X * perimDist,   pLeftZ  = pos.Z - right.Z * perimDist;
-            float pDiagFRX = pos.X + diagFR.X * perimDist, pDiagFRZ = pos.Z + diagFR.Z * perimDist;
-            float pDiagFLX = pos.X + diagFL.X * perimDist, pDiagFLZ = pos.Z + diagFL.Z * perimDist;
-            float pDiagBRX = pos.X - diagFL.X * perimDist, pDiagBRZ = pos.Z - diagFL.Z * perimDist;
-            float pDiagBLX = pos.X - diagFR.X * perimDist, pDiagBLZ = pos.Z - diagFR.Z * perimDist;
-
-            float ghFront  = terrain.SampleHeight(pFrontX, pFrontZ);
-            float ghBack   = terrain.SampleHeight(pBackX, pBackZ);
-            float ghRight  = terrain.SampleHeight(pRightX, pRightZ);
-            float ghLeft   = terrain.SampleHeight(pLeftX, pLeftZ);
-            float ghDiagFR = terrain.SampleHeight(pDiagFRX, pDiagFRZ);
-            float ghDiagFL = terrain.SampleHeight(pDiagFLX, pDiagFLZ);
-            float ghDiagBR = terrain.SampleHeight(pDiagBRX, pDiagBRZ);
-            float ghDiagBL = terrain.SampleHeight(pDiagBLX, pDiagBLZ);
-
-            float look1X = pos.X + horizVel.X * 0.20f, look1Z = pos.Z + horizVel.Z * 0.20f;
-            float look2X = pos.X + horizVel.X * 0.35f, look2Z = pos.Z + horizVel.Z * 0.35f;
-            float ghLook1 = terrain.SampleHeight(look1X, look1Z);
-            float ghLook2 = terrain.SampleHeight(look2X, look2Z);
-            float ghSafe = MathF.Max(
-                MathF.Max(ghCenter, MathF.Max(ghLook1, ghLook2)),
-                MathF.Max(
-                    MathF.Max(MathF.Max(ghFront, ghBack), MathF.Max(ghRight, ghLeft)),
-                    MathF.Max(MathF.Max(ghDiagFR, ghDiagFL), MathF.Max(ghDiagBR, ghDiagBL))));
-
-            Vector3 fwdLen = forward * spec.HalfLength;
-            Vector3 rightWid = right * spec.HalfWidth;
-            float ghHullMax = MathF.Max(
-                ghCenter,
-                MathF.Max(
-                    MathF.Max(
-                        MathF.Max(
-                            terrain.SampleHeight(pos.X + fwdLen.X, pos.Z + fwdLen.Z),
-                            terrain.SampleHeight(pos.X - fwdLen.X, pos.Z - fwdLen.Z)),
-                        MathF.Max(
-                            terrain.SampleHeight(pos.X + rightWid.X, pos.Z + rightWid.Z),
-                            terrain.SampleHeight(pos.X - rightWid.X, pos.Z - rightWid.Z))),
-                    MathF.Max(
-                        MathF.Max(
-                            terrain.SampleHeight(pos.X + fwdLen.X + rightWid.X, pos.Z + fwdLen.Z + rightWid.Z),
-                            terrain.SampleHeight(pos.X + fwdLen.X - rightWid.X, pos.Z + fwdLen.Z - rightWid.Z)),
-                        MathF.Max(
-                            terrain.SampleHeight(pos.X - fwdLen.X + rightWid.X, pos.Z - fwdLen.Z + rightWid.Z),
-                            terrain.SampleHeight(pos.X - fwdLen.X - rightWid.X, pos.Z - fwdLen.Z - rightWid.Z)))));
-
-            var (tnx, tny, tnz) = terrain.SampleNormal(pos.X, pos.Z);
-            var terrainNormal = new Vector3(tnx, tny, tnz);
 
             const float verticalSpeed = 14f;
-            const float ceilingSettleSpeed = 2.5f;
-            float minAlt = MatchRules.VtolMinClearanceAgl;
-            float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
             float enginePerf = grid.ComputeEngineThermalPerformance();
             float bottomY = pos.Y - spec.HalfHeight;
 
-            if (sionCity is not null)
-            {
-                if (sionCity.TryGetActiveRoofAt(pos.X, pos.Z, perimDist, out _, out float roofHere))
-                {
-                    ghSafe = MathF.Max(ghSafe, roofHere);
-                    // Only include roofs the hull is already over/near in ghHullMax so taller roofs
-                    // outside/above the hull never trigger the unbounded ground-proximity spring.
-                    if (roofHere <= bottomY + minAlt)
-                    {
-                        float hullPad = MathF.Max(spec.HalfWidth, spec.HalfLength);
-                        if (sionCity.TryGetActiveRoofAt(pos.X, pos.Z, hullPad, out _, out float hullRoof) &&
-                            hullRoof <= bottomY + minAlt)
-                        {
-                            ghHullMax = MathF.Max(ghHullMax, hullRoof);
-                        }
-                    }
-                }
-                float lookRoofPad = MathF.Max(spec.HalfWidth, spec.HalfLength) + 1.5f;
-                if (sionCity.TryGetActiveRoofAt(look1X, look1Z, lookRoofPad, out _, out float roofLook1))
-                {
-                    ghLook1 = MathF.Max(ghLook1, roofLook1);
-                    ghSafe = MathF.Max(ghSafe, roofLook1);
-                }
-                if (sionCity.TryGetActiveRoofAt(look2X, look2Z, lookRoofPad, out _, out float roofLook2))
-                {
-                    ghLook2 = MathF.Max(ghLook2, roofLook2);
-                    ghSafe = MathF.Max(ghSafe, roofLook2);
-                }
-            }
-
-            float ghRef = MathF.Max(ghSafe, ghHullMax);
-            float floorY = ghRef + minAlt;
-            float ceilY = ghRef + maxAlt;
-            float bottomAgl = bottomY - ghHullMax;
-
             if (!float.IsFinite(targetHoverAltY))
             {
-                targetHoverAltY = MathF.Max(bottomY, floorY);
+                targetHoverAltY = bottomY;
             }
 
-            float prevTargetY = targetHoverAltY;
-            float floorLiftRate = 0f;
-            if (targetHoverAltY < floorY)
+            if (verticalThrottleCmd > 0f)
             {
-                floorLiftRate = MathF.Min((floorY - prevTargetY) / dt, verticalSpeed * enginePerf);
-                targetHoverAltY = floorY;
-            }
-
-            if (targetHoverAltY > ceilY)
-            {
-                // Above HoverMaxAltitudeM (e.g., flew off a tall cliff): block upward climb and settle gently.
-                // If pilot actively commands descent, allow TargetHoverAltY to pass through ceilY toward floorY.
-                if (verticalThrottleCmd < 0f)
-                {
-                    float downSpeed = MathF.Max(ceilingSettleSpeed, -verticalThrottleCmd * verticalSpeed);
-                    targetHoverAltY = MathF.Max(floorY, targetHoverAltY - downSpeed * dt);
-                }
-                else
-                {
-                    targetHoverAltY = MathF.Max(floorY, MathF.Max(ceilY, targetHoverAltY - ceilingSettleSpeed * dt));
-                }
-            }
-            else if (verticalThrottleCmd > 0f)
-            {
-                targetHoverAltY = MathF.Min(ceilY, targetHoverAltY + verticalThrottleCmd * verticalSpeed * enginePerf * dt);
+                targetHoverAltY += verticalThrottleCmd * verticalSpeed * enginePerf * dt;
             }
             else if (verticalThrottleCmd < 0f)
             {
-                targetHoverAltY = MathF.Max(floorY, targetHoverAltY + verticalThrottleCmd * verticalSpeed * dt);
+                targetHoverAltY += verticalThrottleCmd * verticalSpeed * dt;
+                if (vel.Y > -1.0f && targetHoverAltY < bottomY - 0.5f)
+                {
+                    targetHoverAltY = bottomY - 0.5f;
+                }
             }
 
             // When overheated / thermally degraded lift causes the craft to sink below its setpoint,
             // pull TargetHoverAltY down to track actual bottomY so cooling back down never catapults upward.
             if (enginePerf < 0.5f && bottomY < targetHoverAltY && vel.Y < 0f && verticalThrottleCmd <= 0f)
             {
-                targetHoverAltY = MathF.Max(floorY, bottomY);
+                targetHoverAltY = bottomY;
             }
 
             float targetCenterY = targetHoverAltY + spec.HalfHeight;
@@ -4153,53 +4139,18 @@ namespace RustToDust.Ymir
             float baseHoverAccel = 20f * (0.85f + 0.15f * hoverSupportFrac);
             float altGain = 32f * enginePerf;
             float maxEngineLift = mass * (17.5f + 30.5f * enginePerf);
-            float headroom = MathF.Max(0f, ceilY - bottomY);
-            float maxSafeClimbVel = MathF.Sqrt(2f * 16f * headroom);
             float desiredVelY = 0f;
-            if (verticalThrottleCmd > 0f && targetHoverAltY < ceilY - 0.05f)
+            if (verticalThrottleCmd > 0f)
             {
-                desiredVelY = MathF.Min(verticalThrottleCmd * verticalSpeed * enginePerf, maxSafeClimbVel);
+                desiredVelY = verticalThrottleCmd * verticalSpeed * enginePerf;
             }
-            else if (verticalThrottleCmd < 0f && targetHoverAltY > floorY + 0.05f)
+            else if (verticalThrottleCmd < 0f)
             {
                 desiredVelY = verticalThrottleCmd * verticalSpeed;
             }
-            if (floorLiftRate > 0f && (verticalThrottleCmd >= 0f || targetHoverAltY <= floorY + 0.05f))
-            {
-                desiredVelY = MathF.Max(desiredVelY, MathF.Min(floorLiftRate, maxSafeClimbVel));
-            }
-            if (bottomY < floorY && verticalThrottleCmd >= 0f)
-            {
-                float floorCatchupVel = Math.Clamp((floorY - bottomY) * 4f, 0f, verticalSpeed * enginePerf);
-                desiredVelY = MathF.Max(desiredVelY, MathF.Min(floorCatchupVel, maxSafeClimbVel));
-            }
             // Clamp downward hover thrust >= 0 (gravity-only descent — never slam down when flying off a cliff)
             float rawHover = mass * (baseHoverAccel + altErr * altGain - (vel.Y - desiredVelY) * 14f);
-            float maxClimbCap = MathF.Min(verticalSpeed, maxSafeClimbVel);
-            if (vel.Y > maxClimbCap && bottomAgl > minAlt)
-            {
-                rawHover = MathF.Min(rawHover, mass * 16f);
-            }
             float hoverForceY = Math.Clamp(rawHover, 0f, maxEngineLift);
-
-            // Ground-proximity cushion + hard arrest whenever bottom clearance drops below VtolMinClearanceAgl (2.5m).
-            // Bounded by penetration clamps and climb-speed ceiling so no step can spike VelY or catapult upward.
-            if (bottomAgl < minAlt)
-            {
-                float pen = Math.Clamp(minAlt - bottomAgl, 0f, minAlt);
-                float hardPen = Math.Clamp(1.2f - bottomAgl, 0f, 1.2f);
-                float cushionForce = mass * (pen * 35f + hardPen * 140f);
-                if (vel.Y < 0f)
-                {
-                    float availDist = MathF.Max(0.15f, bottomAgl - 0.65f);
-                    float reqDecel = (vel.Y * vel.Y) / (2f * availDist) + 20f;
-                    float arrestAccel = MathF.Min(reqDecel, (-vel.Y / dt) + 20f);
-                    cushionForce += mass * arrestAccel;
-                }
-                hoverForceY += cushionForce;
-                float maxHoverForClimbCap = mass * MathF.Max(0f, (verticalSpeed - vel.Y) / dt + 20f);
-                hoverForceY = MathF.Min(hoverForceY, maxHoverForClimbCap);
-            }
 
             float thrust = grid.ComputeDriveThrust();
             float maxSpeed = MathF.Max(6f, spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
@@ -4214,106 +4165,7 @@ namespace RustToDust.Ymir
             float lateralSpeed = Vector3.Dot(horizVel, right);
 
             Vector3 force = Vector3.UnitY * hoverForceY;
-
-            // Steep-cliff deflection: never fly through solid terrain walls
-            float vDotN = Vector3.Dot(vel, terrainNormal);
-            if (bottomAgl < minAlt && vDotN < 0f)
-            {
-                float deflectMag = MathF.Min(-vDotN * mass * 28f, -vDotN * mass / dt);
-                force += terrainNormal * deflectMag;
-            }
-
-            // Direction-agnostic cliff-approach braking (protects forward, reverse, and strafing into steep mesas/steps)
-            static bool IsSteepRisingWall(TerrainField t, float x0, float z0, float h0, float x1, float z1)
-            {
-                float dx = x1 - x0;
-                float dz = z1 - z0;
-                float dist = MathF.Sqrt(dx * dx + dz * dz);
-                if (dist < 1e-3f) return false;
-                int steps = Math.Clamp((int)MathF.Ceiling(dist / 2.0f), 1, 6);
-                float segLen = dist / steps;
-                float prevH = h0;
-                for (int s = 1; s <= steps; s++)
-                {
-                    float frac = s / (float)steps;
-                    float px = x0 + dx * frac;
-                    float pz = z0 + dz * frac;
-                    float h = t.SampleHeight(px, pz);
-                    if ((h - prevH) / segLen > 0.75f)
-                    {
-                        return true;
-                    }
-                    if (h > h0 + 0.3f && t.SampleNormal(px, pz).Ny < 0.80f)
-                    {
-                        return true;
-                    }
-                    prevH = h;
-                }
-                return false;
-            }
-
-            float ghLookMax = MathF.Max(ghLook1, ghLook2);
-            float lookClearance = bottomY - ghLookMax;
-            bool steepLook = ghLook1 >= ghLook2
-                ? IsSteepRisingWall(terrain, pos.X, pos.Z, ghCenter, look1X, look1Z)
-                : IsSteepRisingWall(terrain, pos.X, pos.Z, ghCenter, look2X, look2Z);
             Vector3 driveForce = (wishHorizVel - horizVel) * (thrust / maxSpeed);
-
-            float brakeLimit = steepLook ? MathF.Max(1.5f, minAlt - 0.15f) : 1.5f;
-            if (ghLookMax > ghCenter + 0.8f && lookClearance < brakeLimit)
-            {
-                float brakeFrac = Math.Clamp((brakeLimit - lookClearance) / 3.0f, 0f, 1f);
-                float horizSpeed = horizVel.Length();
-                if (horizSpeed > 0.1f)
-                {
-                    Vector3 horizDir = horizVel / horizSpeed;
-                    float intoLook = Vector3.Dot(driveForce, horizDir);
-                    if (intoLook > 0f)
-                    {
-                        driveForce -= horizDir * (intoLook * brakeFrac * 0.95f);
-                    }
-                    float maxBrake = (horizSpeed * mass) / dt;
-                    float desiredBrake = horizSpeed * mass * 16f * brakeFrac;
-                    force -= horizDir * MathF.Min(desiredBrake, maxBrake);
-                }
-            }
-
-            Vector3 cliffPush = Vector3.Zero;
-            float steepMargin = MathF.Max(1.2f, minAlt - 0.15f);
-            void AccumulateCliffPush(Vector3 dir, float ghProbe, float probeX, float probeZ)
-            {
-                float margin = IsSteepRisingWall(terrain, pos.X, pos.Z, ghCenter, probeX, probeZ) ? steepMargin : 1.2f;
-                if (ghProbe > bottomY - margin)
-                {
-                    cliffPush -= dir * Math.Clamp((ghProbe - (bottomY - margin)) / 2f, 0f, 1f);
-                }
-            }
-            AccumulateCliffPush( forward, ghFront,  pFrontX,  pFrontZ);
-            AccumulateCliffPush(-forward, ghBack,   pBackX,   pBackZ);
-            AccumulateCliffPush( right,   ghRight,  pRightX,  pRightZ);
-            AccumulateCliffPush(-right,   ghLeft,   pLeftX,   pLeftZ);
-            AccumulateCliffPush( diagFR,  ghDiagFR, pDiagFRX, pDiagFRZ);
-            AccumulateCliffPush( diagFL,  ghDiagFL, pDiagFLX, pDiagFLZ);
-            AccumulateCliffPush(-diagFL,  ghDiagBR, pDiagBRX, pDiagBRZ);
-            AccumulateCliffPush(-diagFR,  ghDiagBL, pDiagBLX, pDiagBLZ);
-
-            if (cliffPush.LengthSquared() > 1e-4f)
-            {
-                Vector3 cliffDir = Vector3.Normalize(cliffPush);
-                float driveIntoCliff = Vector3.Dot(driveForce, cliffDir);
-                if (driveIntoCliff < 0f)
-                {
-                    driveForce -= cliffDir * driveIntoCliff;
-                }
-                float velIntoCliff = Vector3.Dot(horizVel, cliffDir);
-                if (velIntoCliff < 0f)
-                {
-                    float stopMag = MathF.Min(-velIntoCliff * mass * 24f, -velIntoCliff * mass / dt);
-                    force += cliffDir * stopMag;
-                }
-                force += cliffDir * (mass * 12f * Math.Clamp(cliffPush.Length(), 0f, 1f));
-            }
-
             force += driveForce;
             float wishSpeedSq = wishHorizVel.LengthSquared();
             if (wishSpeedSq > 1e-4f)
