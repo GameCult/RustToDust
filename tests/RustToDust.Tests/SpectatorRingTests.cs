@@ -338,5 +338,55 @@ namespace RustToDust.Tests
             Assert.True(ring.OnSpectatorDamaged(specC, 0, damage: 12f, isSplash: false, isIntentionalAim: false));
             Assert.Equal(SpectatorStance.Provoked, specC.Stance);
         }
+
+        [Fact]
+        public void MultiSeed_EndgameShrinkAndFinalSlots_HoldOuterMarginsForAllTiers_AndNonStrayProvokesOnThreeHits()
+        {
+            foreach (int seed in new[] { 42, 77, 101 })
+            {
+                foreach (var (isSion, initR, minR, halfExt, floorM) in new[]
+                {
+                    (false, SpectatorRing.InitialRadius, SpectatorRing.MinRadius, TerrainField.HalfExtent, SpectatorRing.DesertLateGrandstandFloorM),
+                    (true, MatchState.SionInitialSafeRadius, MatchState.SionMinSafeRadius, 1500f, SpectatorRing.SionLateGrandstandFloorM)
+                })
+                {
+                    foreach (float beforeEndSec in new[] { 25f, 0f })
+                    {
+                        var ring = new SpectatorRing(
+                            seed: seed,
+                            initialRadius: initR,
+                            minRadius: minR,
+                            arenaHalfExtent: halfExt);
+                        ring.UpdateSafeRadius(SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration - beforeEndSec);
+                        float safeR = ring.SafeRadius;
+                        float expectedTouristFloor = MathF.Max(safeR + 24f, floorM);
+
+                        foreach (var s in ring.Spectators)
+                        {
+                            var (sx, sz) = ring.GetPerimeterSlot(s);
+                            float r = MathF.Sqrt((sx - ring.SafeCenterX) * (sx - ring.SafeCenterX) + (sz - ring.SafeCenterZ) * (sz - ring.SafeCenterZ));
+                            if (s.Tier == SpectatorTier.Tourist)
+                            {
+                                Assert.True(r >= expectedTouristFloor - 0.01f,
+                                    $"Seed={seed} sion={isSion} beforeEnd={beforeEndSec}s Tourist {s.Id} slot r={r:F2}m < {expectedTouristFloor:F2}m");
+                            }
+                            else
+                            {
+                                Assert.True(r >= safeR + 24f - 0.01f,
+                                    $"Seed={seed} sion={isSion} beforeEnd={beforeEndSec}s {s.Tier} {s.Id} slot r={r:F2}m < {safeR + 24f:F2}m");
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Non-stray (intentional) 3x12 MG hits provoke immediately on 3rd hit regardless of tier
+            var pRing = new SpectatorRing(seed: 313);
+            var patron = pRing.Spectators.First(s => s.Tier == SpectatorTier.Patron);
+            Assert.False(pRing.OnSpectatorDamaged(patron, 0, damage: 12f, isSplash: false, isIntentionalAim: true));
+            Assert.False(pRing.OnSpectatorDamaged(patron, 0, damage: 12f, isSplash: false, isIntentionalAim: true));
+            Assert.True(pRing.OnSpectatorDamaged(patron, 0, damage: 12f, isSplash: false, isIntentionalAim: true));
+            Assert.Equal(SpectatorStance.Provoked, patron.Stance);
+        }
     }
 }

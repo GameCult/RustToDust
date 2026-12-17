@@ -152,7 +152,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             float grandstandFloor = obs.Match.MapKind == ArenaMapKind.Sion
                 ? SpectatorRing.SionLateGrandstandFloorM
                 : SpectatorRing.DesertLateGrandstandFloorM;
-            const float GrandstandSteeringMarginM = 16f;
+            const float GrandstandSteeringMarginM = 20f;
             float minOuterMargin = MathF.Max(24f, grandstandFloor + GrandstandSteeringMarginM - obs.Match.SafeRingRadius);
 
             (float gx, float gz) = BotTacticalQueries.EnsureOutsideSafeRing(
@@ -230,6 +230,11 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             float centerY = obs.World.SampleTerrainHeight(centerX, centerZ) + 2.5f;
 
             var lof = BotTacticalQueries.ComputeLineOfFireAvoidance(in obs, gx, gz);
+            float selfDx = obs.Self.Position.X - centerX;
+            float selfDz = obs.Self.Position.Z - centerZ;
+            float selfR = MathF.Sqrt(selfDx * selfDx + selfDz * selfDz);
+            float hardFloor = MathF.Max(obs.Match.SafeRingRadius + 24f, grandstandFloor);
+
             if (lof.HasHazard)
             {
                 (float ex, float ez) = BotTacticalQueries.EnsureOutsideSafeRing(
@@ -245,9 +250,13 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             }
             else if (lof.ShouldYield)
             {
+                float yieldThrottle = 0f;
+                float yieldSteer = 0f;
+                bool yieldBrake = false;
+                ApplyNeutralFloorGuard(in obs, hardFloor, gx, gz, allowBrake: false, ref yieldThrottle, ref yieldSteer, ref yieldBrake);
                 return new BotDecision(
-                    Throttle: 0f,
-                    Steer: 0f,
+                    Throttle: yieldThrottle,
+                    Steer: yieldSteer,
                     AimWorldX: centerX,
                     AimWorldZ: centerZ,
                     Fire: false,
@@ -264,19 +273,9 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 minOuterMarginM: minOuterMargin,
                 lookaheadM: 28f);
 
-            float selfDx = obs.Self.Position.X - centerX;
-            float selfDz = obs.Self.Position.Z - centerZ;
-            float selfR = MathF.Sqrt(selfDx * selfDx + selfDz * selfDz);
-            float hardFloor = MathF.Max(obs.Match.SafeRingRadius + 24f, grandstandFloor);
-            if (selfR < hardFloor + 6f)
+            if ((!lof.HasHazard && selfR < hardFloor + 12f) || selfR < hardFloor + 4f)
             {
-                float outX = selfR > 1e-3f ? selfDx / selfR : MathF.Sin(obs.Self.Yaw);
-                float outZ = selfR > 1e-3f ? selfDz / selfR : MathF.Cos(obs.Self.Yaw);
-                (wpX, wpZ) = BotTacticalQueries.EnsureOutsideSafeRing(
-                    in obs,
-                    obs.Self.Position.X + outX * 20f,
-                    obs.Self.Position.Z + outZ * 20f,
-                    minOuterMarginM: minOuterMargin + 4f);
+                (wpX, wpZ) = ComputeUnblockedOutwardWaypoint(in obs, selfDx, selfDz, selfR, minOuterMargin + 4f);
             }
 
             var steering = _nav.SteerTowardGoal(
@@ -290,23 +289,8 @@ namespace RustToDust.ArenaBots.Brains.Spectators
 
             float throttle = steering.Throttle;
             float steer = steering.Steer;
-            if (selfR < hardFloor + 12f)
-            {
-                float outX = selfR > 1e-3f ? selfDx / selfR : MathF.Sin(obs.Self.Yaw);
-                float outZ = selfR > 1e-3f ? selfDz / selfR : MathF.Cos(obs.Self.Yaw);
-                float fwdDotOut = MathF.Sin(obs.Self.Yaw) * outX + MathF.Cos(obs.Self.Yaw) * outZ;
-                float moveDotOut = throttle * fwdDotOut;
-                if (moveDotOut < -0.05f)
-                {
-                    throttle = 0f;
-                    if (selfR < hardFloor + 6f && obs.Self.Chassis.Mobility != MobilityKind.Wheeled)
-                    {
-                        float wpYaw = MathF.Atan2(wpX - obs.Self.Position.X, wpZ - obs.Self.Position.Z);
-                        float yawErr = MatchRules.NormalizeAngle(wpYaw - obs.Self.Yaw);
-                        steer = -Math.Clamp(yawErr * 1.95f, -1f, 1f);
-                    }
-                }
-            }
+            bool brake = false;
+            ApplyNeutralFloorGuard(in obs, hardFloor, wpX, wpZ, allowBrake: false, ref throttle, ref steer, ref brake);
 
             return new BotDecision(
                 Throttle: throttle,
@@ -323,12 +307,20 @@ namespace RustToDust.ArenaBots.Brains.Spectators
 
         private BotDecision DecideNeutralPatron(in BotObservation obs, in BotSpectatorContext ctx)
         {
+            float centerX = obs.Match.SafeRingCenterX;
+            float centerZ = obs.Match.SafeRingCenterZ;
+            float centerY = obs.World.SampleTerrainHeight(centerX, centerZ) + 2.5f;
+            float hardFloor = obs.Match.SafeRingRadius + 24f;
+            float selfDx = obs.Self.Position.X - centerX;
+            float selfDz = obs.Self.Position.Z - centerZ;
+            float selfR = MathF.Sqrt(selfDx * selfDx + selfDz * selfDz);
+
             bool needsPerch = !_hasPerch || MathF.Abs(obs.Match.SafeRingRadius - _perchSafeRadius) >= 10f;
             if (needsPerch && (ctx.AllowHeavyReplan || !_hasPerch))
             {
                 float sectorAngle = MathF.Atan2(
-                    ctx.PerimeterSlotZ - obs.Match.SafeRingCenterZ,
-                    ctx.PerimeterSlotX - obs.Match.SafeRingCenterX);
+                    ctx.PerimeterSlotZ - centerZ,
+                    ctx.PerimeterSlotX - centerX);
                 if (BotTacticalQueries.TryFindOverwatchPerch(in obs, sectorAngle, out float px, out float pz))
                 {
                     _perchX = px;
@@ -340,7 +332,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                         in obs,
                         ctx.PerimeterSlotX,
                         ctx.PerimeterSlotZ,
-                        minOuterMarginM: 24f);
+                        minOuterMarginM: 28f);
                 }
                 _perchSafeRadius = obs.Match.SafeRingRadius;
                 _hasPerch = true;
@@ -351,11 +343,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 in obs,
                 _perchX,
                 _perchZ,
-                minOuterMarginM: 24f);
-
-            float centerX = obs.Match.SafeRingCenterX;
-            float centerZ = obs.Match.SafeRingCenterZ;
-            float centerY = obs.World.SampleTerrainHeight(centerX, centerZ) + 2.5f;
+                minOuterMarginM: 25f);
 
             var lof = BotTacticalQueries.ComputeLineOfFireAvoidance(in obs, _perchX, _perchZ);
             if (lof.HasHazard)
@@ -365,7 +353,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     in obs,
                     obs.Self.Position.X + lof.EscapeDirX * 24f,
                     obs.Self.Position.Z + lof.EscapeDirZ * 24f,
-                    minOuterMarginM: 24f);
+                    minOuterMarginM: 28f);
                 if (!obs.World.IsPointBlocked(ex, ez, pad))
                 {
                     _perchX = ex;
@@ -376,39 +364,46 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             float dx = _perchX - obs.Self.Position.X;
             float dz = _perchZ - obs.Self.Position.Z;
             float distSq = dx * dx + dz * dz;
+            bool atPerch = distSq <= 2.4f * 2.4f;
+            bool timedOut = _perchTransitTime >= 9.5f || (_perchTransitTime >= 6.5f && _nav.IsRecovering);
 
-            if (!lof.HasHazard && (distSq <= 2.4f * 2.4f || _perchTransitTime >= 9.5f || (_perchTransitTime >= 6.5f && _nav.IsRecovering)))
+            if (selfR < hardFloor && timedOut)
             {
-                if (distSq > 2.4f * 2.4f)
+                float outX = selfR > 1e-3f ? selfDx / selfR : MathF.Sin(obs.Self.Yaw);
+                float outZ = selfR > 1e-3f ? selfDz / selfR : MathF.Cos(obs.Self.Yaw);
+                (_perchX, _perchZ) = BotTacticalQueries.EnsureOutsideSafeRing(
+                    in obs,
+                    obs.Self.Position.X + outX * 28f,
+                    obs.Self.Position.Z + outZ * 28f,
+                    minOuterMarginM: 28f);
+                _perchTransitTime = 0f;
+            }
+            else if (selfR >= hardFloor && !lof.HasHazard && (atPerch || timedOut))
+            {
+                if (!atPerch)
                 {
-                    // Settle cleanly if the ideal perch is physically blocked by a sheer cliff/obstacle
-                    _perchX = obs.Self.Position.X;
-                    _perchZ = obs.Self.Position.Z;
+                    // Never freeze _perch inside hardFloor; clamp radially outward if needed
+                    (_perchX, _perchZ) = BotTacticalQueries.EnsureOutsideSafeRing(
+                        in obs,
+                        obs.Self.Position.X,
+                        obs.Self.Position.Z,
+                        minOuterMarginM: 25f);
                 }
                 _perchTransitTime = 0f;
                 float desiredYaw = MathF.Atan2(centerX - obs.Self.Position.X, centerZ - obs.Self.Position.Z);
                 float yawErr = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
-                if (MathF.Abs(yawErr) <= 0.22f || obs.Self.Chassis.Mobility == MobilityKind.Wheeled || obs.Self.Chassis.IsVtol)
-                {
-                    return new BotDecision(
-                        Throttle: 0f,
-                        Steer: 0f,
-                        AimWorldX: centerX,
-                        AimWorldZ: centerZ,
-                        Fire: false,
-                        Brake: true,
-                        AimWorldY: centerY,
-                        ExtraSpreadRad: 0.015f,
-                        FireGroupMask: 0);
-                }
-
+                bool snapAim = MathF.Abs(yawErr) <= 0.22f || obs.Self.Chassis.Mobility == MobilityKind.Wheeled || obs.Self.Chassis.IsVtol;
+                float settleThrottle = 0f;
+                float settleSteer = snapAim ? 0f : -Math.Clamp(yawErr * 1.1f, -0.55f, 0.55f);
+                bool settleBrake = snapAim;
+                ApplyNeutralFloorGuard(in obs, hardFloor, _perchX, _perchZ, allowBrake: true, ref settleThrottle, ref settleSteer, ref settleBrake);
                 return new BotDecision(
-                    Throttle: 0f,
-                    Steer: -Math.Clamp(yawErr * 1.1f, -0.55f, 0.55f),
+                    Throttle: settleThrottle,
+                    Steer: settleSteer,
                     AimWorldX: centerX,
                     AimWorldZ: centerZ,
                     Fire: false,
-                    Brake: false,
+                    Brake: settleBrake,
                     AimWorldY: centerY,
                     ExtraSpreadRad: 0.015f,
                     FireGroupMask: 0);
@@ -416,23 +411,36 @@ namespace RustToDust.ArenaBots.Brains.Spectators
 
             if (lof.ShouldYield && !lof.HasHazard)
             {
+                float yieldThrottle = 0f;
+                float yieldSteer = 0f;
+                bool yieldBrake = false;
+                ApplyNeutralFloorGuard(in obs, hardFloor, _perchX, _perchZ, allowBrake: true, ref yieldThrottle, ref yieldSteer, ref yieldBrake);
                 return new BotDecision(
-                    Throttle: 0f,
-                    Steer: 0f,
+                    Throttle: yieldThrottle,
+                    Steer: yieldSteer,
                     AimWorldX: centerX,
                     AimWorldZ: centerZ,
                     Fire: false,
-                    Brake: false,
+                    Brake: yieldBrake,
                     AimWorldY: centerY,
                     ExtraSpreadRad: 0.015f,
                     FireGroupMask: 0);
             }
 
-            (float wpX, float wpZ) = BotTacticalQueries.ComputeTangentialPerimeterWaypoint(
-                in obs,
-                _perchX,
-                _perchZ,
-                minOuterMarginM: 24f);
+            float wpX;
+            float wpZ;
+            if (selfR < hardFloor + 6f && !lof.HasHazard)
+            {
+                (wpX, wpZ) = ComputeUnblockedOutwardWaypoint(in obs, selfDx, selfDz, selfR, 28f);
+            }
+            else
+            {
+                (wpX, wpZ) = BotTacticalQueries.ComputeTangentialPerimeterWaypoint(
+                    in obs,
+                    _perchX,
+                    _perchZ,
+                    minOuterMarginM: 28f);
+            }
 
             _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
             var steering = _nav.SteerTowardGoal(
@@ -442,15 +450,20 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 hasCombatTarget: false,
                 aimX: centerX,
                 aimZ: centerZ,
-                slowApproach: distSq < 18f * 18f);
+                slowApproach: selfR >= hardFloor && distSq < 18f * 18f);
+
+            float throttle = steering.Throttle;
+            float steer = steering.Steer;
+            bool brake = false;
+            ApplyNeutralFloorGuard(in obs, hardFloor, wpX, wpZ, allowBrake: true, ref throttle, ref steer, ref brake);
 
             return new BotDecision(
-                Throttle: steering.Throttle,
-                Steer: steering.Steer,
+                Throttle: throttle,
+                Steer: steer,
                 AimWorldX: centerX,
                 AimWorldZ: centerZ,
                 Fire: false,
-                Brake: false,
+                Brake: brake,
                 AimWorldY: centerY,
                 VerticalThrottle: steering.VerticalThrottle,
                 ExtraSpreadRad: 0.015f,
@@ -463,9 +476,20 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             float selfZ = obs.Self.Position.Z;
             float centerX = obs.Match.SafeRingCenterX;
             float centerZ = obs.Match.SafeRingCenterZ;
+            bool endgameOuterHold = obs.Match.SafeRingRadius < 180f;
+            float hardFloor = obs.Match.SafeRingRadius + 24f;
+            float selfDx = selfX - centerX;
+            float selfDz = selfZ - centerZ;
+            float selfR = MathF.Sqrt(selfDx * selfDx + selfDz * selfDz);
 
             // Ruling #17 Fork 1 Option A: proactive occluded stalking toward contested drops/pods & recent gunfire
             bool ringShifted = MathF.Abs(obs.Match.SafeRingRadius - _perchSafeRadius) >= 10f;
+            if (endgameOuterHold && _hasAmbushSpot && !IsOutsideRadius(_perchX, _perchZ, centerX, centerZ, hardFloor))
+            {
+                (_perchX, _perchZ) = BotTacticalQueries.EnsureOutsideSafeRing(in obs, _perchX, _perchZ, minOuterMarginM: 26f);
+                _ambushSpot = _ambushSpot with { HoldX = _perchX, HoldZ = _perchZ };
+                _ambushSpotVerified = false;
+            }
             if (ctx.AllowHeavyReplan && (!_hasAmbushSpot || ringShifted || _ambushReplanTimer <= 0f))
             {
                 bool foundHotInterest = TrySelectExemplarAmbushInterest(in obs, in ctx, out Vector3 interestPos);
@@ -476,7 +500,8 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 // verified TryFindStealthAmbushSpot plan, is close to the new interest, remains
                 // genuinely concealed at Hold, and preserves a clear firing lane from Peek.
                 bool alreadyWellPositioned = false;
-                if (_hasAmbushSpot && _ambushSpotVerified && !ringShifted && foundHotInterest && interestMoved)
+                if (_hasAmbushSpot && _ambushSpotVerified && !ringShifted && foundHotInterest && interestMoved &&
+                    (!endgameOuterHold || IsOutsideRadius(_ambushSpot.HoldX, _ambushSpot.HoldZ, centerX, centerZ, hardFloor)))
                 {
                     float hdx = _ambushSpot.HoldX - interestPos.X;
                     float hdz = _ambushSpot.HoldZ - interestPos.Z;
@@ -515,7 +540,8 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                         in obs,
                         interestPos,
                         preferredAmbushRange: 68f,
-                        out StealthAmbushSpot spot))
+                        out StealthAmbushSpot spot) &&
+                        (!endgameOuterHold || IsOutsideRadius(spot.HoldX, spot.HoldZ, centerX, centerZ, hardFloor)))
                     {
                         _ambushSpot = spot;
                         _hasAmbushSpot = true;
@@ -527,9 +553,14 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                         _hasAmbushInterest = true;
                         _perchTransitTime = 0f;
                     }
-                    else if (!_hasAmbushSpot || ringShifted)
+                    else if (!_hasAmbushSpot || ringShifted || (endgameOuterHold && !IsOutsideRadius(_perchX, _perchZ, centerX, centerZ, hardFloor)))
                     {
                         SelectExemplarFallbackCoverHold(in obs, in ctx, out _perchX, out _perchZ);
+                        if (endgameOuterHold)
+                        {
+                            (_perchX, _perchZ) = BotTacticalQueries.EnsureOutsideSafeRing(
+                                in obs, _perchX, _perchZ, minOuterMarginM: 26f);
+                        }
                         _ambushSpot = new StealthAmbushSpot(
                             _perchX, _perchZ, _perchX, _perchZ, interestPos.X, interestPos.Z, 0f);
                         _hasAmbushSpot = true;
@@ -545,42 +576,36 @@ namespace RustToDust.ArenaBots.Brains.Spectators
 
             float goalX = _hasAmbushSpot ? _perchX : ctx.PerimeterSlotX;
             float goalZ = _hasAmbushSpot ? _perchZ : ctx.PerimeterSlotZ;
-            bool endgameOuterHold = obs.Match.SafeRingRadius < 180f;
             if (endgameOuterHold)
             {
-                (goalX, goalZ) = BotTacticalQueries.EnsureOutsideSafeRing(in obs, goalX, goalZ, minOuterMarginM: 24f);
+                (goalX, goalZ) = BotTacticalQueries.EnsureOutsideSafeRing(in obs, goalX, goalZ, minOuterMarginM: 26f);
             }
             float laneAimX = _hasAmbushSpot ? _ambushSpot.LaneAimX : centerX;
             float laneAimZ = _hasAmbushSpot ? _ambushSpot.LaneAimZ : centerZ;
             float laneAimY = obs.World.SampleTerrainHeight(laneAimX, laneAimZ) + 2.2f;
 
             var lof = BotTacticalQueries.ComputeLineOfFireAvoidance(in obs, goalX, goalZ);
-            if (!lof.HasHazard && (goalX - selfX) * (goalX - selfX) + (goalZ - selfZ) * (goalZ - selfZ) <= 2.4f * 2.4f)
+            bool canSettleAtOuterFloor = !endgameOuterHold || selfR >= hardFloor;
+            if (canSettleAtOuterFloor && !lof.HasHazard && (goalX - selfX) * (goalX - selfX) + (goalZ - selfZ) * (goalZ - selfZ) <= 2.4f * 2.4f)
             {
                 _perchTransitTime = 0f;
                 float desiredYaw = MathF.Atan2(laneAimX - selfX, laneAimZ - selfZ);
                 float yawErr = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
-                if (MathF.Abs(yawErr) <= 0.22f || obs.Self.Chassis.Mobility == MobilityKind.Wheeled || obs.Self.Chassis.IsVtol)
+                bool snapAim = MathF.Abs(yawErr) <= 0.22f || obs.Self.Chassis.Mobility == MobilityKind.Wheeled || obs.Self.Chassis.IsVtol;
+                float settleThrottle = 0f;
+                float settleSteer = snapAim ? 0f : -Math.Clamp(yawErr * 1.1f, -0.55f, 0.55f);
+                bool settleBrake = snapAim;
+                if (endgameOuterHold)
                 {
-                    return new BotDecision(
-                        Throttle: 0f,
-                        Steer: 0f,
-                        AimWorldX: laneAimX,
-                        AimWorldZ: laneAimZ,
-                        Fire: false,
-                        Brake: true,
-                        AimWorldY: laneAimY,
-                        ExtraSpreadRad: 0.002f,
-                        FireGroupMask: 0);
+                    ApplyNeutralFloorGuard(in obs, hardFloor, goalX, goalZ, allowBrake: true, ref settleThrottle, ref settleSteer, ref settleBrake);
                 }
-
                 return new BotDecision(
-                    Throttle: 0f,
-                    Steer: -Math.Clamp(yawErr * 1.1f, -0.55f, 0.55f),
+                    Throttle: settleThrottle,
+                    Steer: settleSteer,
                     AimWorldX: laneAimX,
                     AimWorldZ: laneAimZ,
                     Fire: false,
-                    Brake: false,
+                    Brake: settleBrake,
                     AimWorldY: laneAimY,
                     ExtraSpreadRad: 0.002f,
                     FireGroupMask: 0);
@@ -589,40 +614,57 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             float dx = goalX - selfX;
             float dz = goalZ - selfZ;
             float distSq = dx * dx + dz * dz;
+            bool timedOut = _perchTransitTime >= 9.5f || (_perchTransitTime >= 6.5f && _nav.IsRecovering);
 
-            if (!lof.HasHazard && (_perchTransitTime >= 9.5f || (_perchTransitTime >= 6.5f && _nav.IsRecovering)))
+            if (endgameOuterHold && selfR < hardFloor && timedOut)
+            {
+                float outX = selfR > 1e-3f ? selfDx / selfR : MathF.Sin(obs.Self.Yaw);
+                float outZ = selfR > 1e-3f ? selfDz / selfR : MathF.Cos(obs.Self.Yaw);
+                (_perchX, _perchZ) = BotTacticalQueries.EnsureOutsideSafeRing(
+                    in obs, selfX + outX * 28f, selfZ + outZ * 28f, minOuterMarginM: 28f);
+                _ambushSpot = _ambushSpot with { HoldX = _perchX, HoldZ = _perchZ };
+                _ambushSpotVerified = false;
+                _perchTransitTime = 0f;
+                goalX = _perchX;
+                goalZ = _perchZ;
+                dx = goalX - selfX;
+                dz = goalZ - selfZ;
+                distSq = dx * dx + dz * dz;
+            }
+            else if (canSettleAtOuterFloor && !lof.HasHazard && timedOut)
             {
                 if (distSq > 2.4f * 2.4f)
                 {
-                    _perchX = selfX;
-                    _perchZ = selfZ;
-                    _ambushSpot = _ambushSpot with { HoldX = selfX, HoldZ = selfZ };
+                    if (endgameOuterHold)
+                    {
+                        (_perchX, _perchZ) = BotTacticalQueries.EnsureOutsideSafeRing(in obs, selfX, selfZ, minOuterMarginM: 25f);
+                    }
+                    else
+                    {
+                        _perchX = selfX;
+                        _perchZ = selfZ;
+                    }
+                    _ambushSpot = _ambushSpot with { HoldX = _perchX, HoldZ = _perchZ };
                     _ambushSpotVerified = false;
                 }
                 _perchTransitTime = 0f;
                 float desiredYaw = MathF.Atan2(laneAimX - selfX, laneAimZ - selfZ);
                 float yawErr = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
-                if (MathF.Abs(yawErr) <= 0.22f || obs.Self.Chassis.Mobility == MobilityKind.Wheeled || obs.Self.Chassis.IsVtol)
+                bool snapAim = MathF.Abs(yawErr) <= 0.22f || obs.Self.Chassis.Mobility == MobilityKind.Wheeled || obs.Self.Chassis.IsVtol;
+                float settleThrottle = 0f;
+                float settleSteer = snapAim ? 0f : -Math.Clamp(yawErr * 1.1f, -0.55f, 0.55f);
+                bool settleBrake = snapAim;
+                if (endgameOuterHold)
                 {
-                    return new BotDecision(
-                        Throttle: 0f,
-                        Steer: 0f,
-                        AimWorldX: laneAimX,
-                        AimWorldZ: laneAimZ,
-                        Fire: false,
-                        Brake: true,
-                        AimWorldY: laneAimY,
-                        ExtraSpreadRad: 0.002f,
-                        FireGroupMask: 0);
+                    ApplyNeutralFloorGuard(in obs, hardFloor, goalX, goalZ, allowBrake: true, ref settleThrottle, ref settleSteer, ref settleBrake);
                 }
-
                 return new BotDecision(
-                    Throttle: 0f,
-                    Steer: -Math.Clamp(yawErr * 1.1f, -0.55f, 0.55f),
+                    Throttle: settleThrottle,
+                    Steer: settleSteer,
                     AimWorldX: laneAimX,
                     AimWorldZ: laneAimZ,
                     Fire: false,
-                    Brake: false,
+                    Brake: settleBrake,
                     AimWorldY: laneAimY,
                     ExtraSpreadRad: 0.002f,
                     FireGroupMask: 0);
@@ -630,13 +672,20 @@ namespace RustToDust.ArenaBots.Brains.Spectators
 
             if (lof.ShouldYield && !lof.HasHazard)
             {
+                float yieldThrottle = 0f;
+                float yieldSteer = 0f;
+                bool yieldBrake = false;
+                if (endgameOuterHold)
+                {
+                    ApplyNeutralFloorGuard(in obs, hardFloor, goalX, goalZ, allowBrake: true, ref yieldThrottle, ref yieldSteer, ref yieldBrake);
+                }
                 return new BotDecision(
-                    Throttle: 0f,
-                    Steer: 0f,
+                    Throttle: yieldThrottle,
+                    Steer: yieldSteer,
                     AimWorldX: laneAimX,
                     AimWorldZ: laneAimZ,
                     Fire: false,
-                    Brake: false,
+                    Brake: yieldBrake,
                     AimWorldY: laneAimY,
                     ExtraSpreadRad: 0.002f,
                     FireGroupMask: 0);
@@ -651,7 +700,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 float ez = selfZ + lof.EscapeDirZ * 24f;
                 if (endgameOuterHold)
                 {
-                    (ex, ez) = BotTacticalQueries.EnsureOutsideSafeRing(in obs, ex, ez, minOuterMarginM: 24f);
+                    (ex, ez) = BotTacticalQueries.EnsureOutsideSafeRing(in obs, ex, ez, minOuterMarginM: 28f);
                 }
                 if (!obs.World.IsPointBlocked(ex, ez, pad))
                 {
@@ -660,18 +709,27 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 }
             }
 
-            (float wpX, float wpZ, _) = BotTacticalQueries.SelectOccludedApproachWaypoint(
-                in obs,
-                transitX,
-                transitZ,
-                lookaheadM: 30f);
-            if (endgameOuterHold)
+            float wpX;
+            float wpZ;
+            if (endgameOuterHold && selfR < hardFloor + 6f && !lof.HasHazard)
             {
-                (wpX, wpZ) = BotTacticalQueries.ComputeTangentialPerimeterWaypoint(
+                (wpX, wpZ) = ComputeUnblockedOutwardWaypoint(in obs, selfDx, selfDz, selfR, 28f);
+            }
+            else
+            {
+                (wpX, wpZ, _) = BotTacticalQueries.SelectOccludedApproachWaypoint(
                     in obs,
-                    wpX,
-                    wpZ,
-                    minOuterMarginM: 24f);
+                    transitX,
+                    transitZ,
+                    lookaheadM: 30f);
+                if (endgameOuterHold)
+                {
+                    (wpX, wpZ) = BotTacticalQueries.ComputeTangentialPerimeterWaypoint(
+                        in obs,
+                        wpX,
+                        wpZ,
+                        minOuterMarginM: 28f);
+                }
             }
 
             _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
@@ -683,21 +741,251 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 hasCombatTarget: false,
                 aimX: laneAimX,
                 aimZ: laneAimZ,
-                slowApproach: distSq < 18f * 18f);
+                slowApproach: (!endgameOuterHold || selfR >= hardFloor) && distSq < 18f * 18f);
 
-            float vert = MaybeAssistSteepDitchScramble(in obs, steering.Throttle, steering.VerticalThrottle);
+            float throttle = steering.Throttle;
+            float steer = steering.Steer;
+            bool brake = false;
+            if (endgameOuterHold)
+            {
+                ApplyNeutralFloorGuard(in obs, hardFloor, wpX, wpZ, allowBrake: true, ref throttle, ref steer, ref brake);
+            }
+
+            float vert = brake ? steering.VerticalThrottle : MaybeAssistSteepDitchScramble(in obs, throttle, steering.VerticalThrottle);
 
             return new BotDecision(
-                Throttle: steering.Throttle,
-                Steer: steering.Steer,
+                Throttle: throttle,
+                Steer: steer,
                 AimWorldX: laneAimX,
                 AimWorldZ: laneAimZ,
                 Fire: false,
-                Brake: false,
+                Brake: brake,
                 AimWorldY: laneAimY,
                 VerticalThrottle: vert,
                 ExtraSpreadRad: 0.002f,
                 FireGroupMask: 0);
+        }
+
+        private static (float X, float Z) ComputeUnblockedOutwardWaypoint(
+            in BotObservation obs,
+            float selfDx,
+            float selfDz,
+            float selfR,
+            float minOuterMarginM)
+        {
+            float outX = selfR > 1e-3f ? selfDx / selfR : MathF.Sin(obs.Self.Yaw);
+            float outZ = selfR > 1e-3f ? selfDz / selfR : MathF.Cos(obs.Self.Yaw);
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            (float wx, float wz) = BotTacticalQueries.EnsureOutsideSafeRing(
+                in obs, selfX + outX * 26f, selfZ + outZ * 26f, minOuterMarginM);
+            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
+            if (!obs.World.IsPointBlocked(wx, wz, pad))
+            {
+                return (wx, wz);
+            }
+
+            float maxBound = MathF.Max(40f, obs.Match.ArenaHalfExtent - 18f);
+            float cx = obs.Match.SafeRingCenterX;
+            float cz = obs.Match.SafeRingCenterZ;
+            float baseAng = MathF.Atan2(outZ, outX);
+            float targetR = MathF.Max(selfR + 18f, obs.Match.SafeRingRadius + minOuterMarginM);
+            ReadOnlySpan<float> azSteps = stackalloc float[] { 0.16f, -0.16f, 0.34f, -0.34f, 0.56f, -0.56f, 0.85f, -0.85f };
+            for (int rStep = 0; rStep <= 2; rStep++)
+            {
+                float r = targetR + rStep * 14f;
+                for (int a = 0; a < azSteps.Length; a++)
+                {
+                    float ang = baseAng + azSteps[a];
+                    float tx = Math.Clamp(cx + MathF.Cos(ang) * r, -maxBound, maxBound);
+                    float tz = Math.Clamp(cz + MathF.Sin(ang) * r, -maxBound, maxBound);
+                    if (!obs.World.IsPointBlocked(tx, tz, pad))
+                    {
+                        return (tx, tz);
+                    }
+                }
+            }
+            return (wx, wz);
+        }
+
+        private static bool IsOutsideRadius(float x, float z, float centerX, float centerZ, float minRadius)
+        {
+            float dx = x - centerX;
+            float dz = z - centerZ;
+            return dx * dx + dz * dz >= minRadius * minRadius;
+        }
+
+        private static void ApplyNeutralFloorGuard(
+            in BotObservation obs,
+            float hardFloor,
+            float wpX,
+            float wpZ,
+            bool allowBrake,
+            ref float throttle,
+            ref float steer,
+            ref bool brake)
+        {
+            float centerX = obs.Match.SafeRingCenterX;
+            float centerZ = obs.Match.SafeRingCenterZ;
+            float selfX = obs.Self.Position.X;
+            float selfZ = obs.Self.Position.Z;
+            float selfDx = selfX - centerX;
+            float selfDz = selfZ - centerZ;
+            float selfR = MathF.Sqrt(selfDx * selfDx + selfDz * selfDz);
+            float outX = selfR > 1e-3f ? selfDx / selfR : MathF.Sin(obs.Self.Yaw);
+            float outZ = selfR > 1e-3f ? selfDz / selfR : MathF.Cos(obs.Self.Yaw);
+
+            float inwardVel = -(obs.Self.Velocity.X * outX + obs.Self.Velocity.Z * outZ);
+            float inwardSpeed = MathF.Max(0f, inwardVel);
+            float lookaheadTime = 0.55f;
+            float accelDenom = 9f;
+            float stopMargin = 16f;
+            float throttleBand = allowBrake ? 8f : 18f;
+            float stopDistance = inwardSpeed * lookaheadTime + (inwardSpeed * inwardSpeed) / accelDenom;
+            bool momentumThreatensFloor = inwardVel > 1.2f && (selfR - stopDistance) < hardFloor + stopMargin;
+            bool insideFloorDriftingIn = selfR < hardFloor + 4f && inwardVel > 0.35f;
+            bool effectiveBrake = allowBrake && obs.Self.Chassis.Mobility != MobilityKind.Walker;
+
+            if (obs.Self.Chassis.IsVtol)
+            {
+                float fwdX = MathF.Sin(obs.Self.Yaw);
+                float fwdZ = MathF.Cos(obs.Self.Yaw);
+                float rightX = -fwdZ;
+                float rightZ = fwdX;
+                if (momentumThreatensFloor || insideFloorDriftingIn || selfR < hardFloor)
+                {
+                    throttle = Math.Clamp(outX * fwdX + outZ * fwdZ, -1f, 1f);
+                    steer = Math.Clamp(outX * rightX + outZ * rightZ, -1f, 1f);
+                    brake = false;
+                    return;
+                }
+                if (selfR < hardFloor + 12f)
+                {
+                    float cmdWorldX = fwdX * throttle + rightX * steer;
+                    float cmdWorldZ = fwdZ * throttle + rightZ * steer;
+                    float cmdOut = cmdWorldX * outX + cmdWorldZ * outZ;
+                    if (cmdOut < -0.05f)
+                    {
+                        cmdWorldX -= outX * cmdOut;
+                        cmdWorldZ -= outZ * cmdOut;
+                        throttle = Math.Clamp(cmdWorldX * fwdX + cmdWorldZ * fwdZ, -1f, 1f);
+                        steer = Math.Clamp(cmdWorldX * rightX + cmdWorldZ * rightZ, -1f, 1f);
+                    }
+                }
+                return;
+            }
+
+            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
+            float wpOutDot = (wpX - selfX) * outX + (wpZ - selfZ) * outZ;
+            float wpR2 = (wpX - centerX) * (wpX - centerX) + (wpZ - centerZ) * (wpZ - centerZ);
+            bool wpIsOutward = wpR2 >= (selfR + 2f) * (selfR + 2f) && wpOutDot > 0.25f;
+            float recYaw = wpIsOutward
+                ? MathF.Atan2(wpX - selfX, wpZ - selfZ)
+                : MathF.Atan2(outX, outZ);
+            bool outBlockedAhead = selfR < hardFloor + 8f && obs.World.IsPointBlocked(selfX + outX * 8f, selfZ + outZ * 8f, pad);
+            float routeWpX = wpX;
+            float routeWpZ = wpZ;
+            bool hasRouteDetour = selfR < hardFloor + 6f && obs.World.TryGetRouteWaypoint(wpX, wpZ, out routeWpX, out routeWpZ);
+            if (hasRouteDetour && ((routeWpX - selfX) * (routeWpX - selfX) + (routeWpZ - selfZ) * (routeWpZ - selfZ) > 1f))
+            {
+                float routeOutDot = (routeWpX - selfX) * outX + (routeWpZ - selfZ) * outZ;
+                if (outBlockedAhead || routeOutDot > -0.10f)
+                {
+                    recYaw = MathF.Atan2(routeWpX - selfX, routeWpZ - selfZ);
+                }
+            }
+            else if (outBlockedAhead && (wpX - selfX) * (wpX - selfX) + (wpZ - selfZ) * (wpZ - selfZ) > 1f)
+            {
+                recYaw = MathF.Atan2(wpX - selfX, wpZ - selfZ);
+            }
+
+            float fwdDotOut = MathF.Sin(obs.Self.Yaw) * outX + MathF.Cos(obs.Self.Yaw) * outZ;
+
+            if (momentumThreatensFloor || insideFloorDriftingIn)
+            {
+                float yawErr = MatchRules.NormalizeAngle(recYaw - obs.Self.Yaw);
+                steer = -Math.Clamp(yawErr * 1.95f, -1f, 1f);
+                if (fwdDotOut >= 0.55f || ((outBlockedAhead || hasRouteDetour) && fwdDotOut >= 0.10f && MathF.Abs(yawErr) < 0.75f))
+                {
+                    throttle = 1.0f;
+                    brake = false;
+                }
+                else if (fwdDotOut <= -0.45f && !outBlockedAhead && obs.Self.Chassis.Mobility != MobilityKind.Wheeled)
+                {
+                    throttle = -1.0f;
+                    brake = false;
+                }
+                else
+                {
+                    throttle = 0f;
+                    brake = effectiveBrake;
+                }
+                return;
+            }
+
+            if (selfR < hardFloor + 3f)
+            {
+                // When deeply inside hardFloor and blocked/routed around a Sion building, let _nav's
+                // forward street detour run as long as inward velocity stays bounded.
+                if (selfR < hardFloor - 3f && inwardVel <= 0.8f && (outBlockedAhead || hasRouteDetour) && throttle > 0.05f)
+                {
+                    brake = false;
+                    return;
+                }
+                float moveDotOut = throttle * fwdDotOut;
+                bool edgeGuard = selfR < hardFloor + 1.5f && (inwardVel > 0.05f || moveDotOut < 0.05f);
+                if (!edgeGuard && moveDotOut >= -0.02f)
+                {
+                    // Allow _nav detours around buildings/cliffs as long as throttle does not push inward;
+                    // boost outward recovery when facing mostly outward.
+                    if (fwdDotOut >= 0.45f)
+                    {
+                        throttle = MathF.Max(throttle, 0.85f);
+                        brake = false;
+                    }
+                    else if (throttle > 0.05f && fwdDotOut >= 0.05f)
+                    {
+                        throttle = MathF.Max(throttle, 0.45f);
+                        brake = false;
+                    }
+                }
+                else
+                {
+                    float yawErr = MatchRules.NormalizeAngle(recYaw - obs.Self.Yaw);
+                    steer = -Math.Clamp(yawErr * 1.95f, -1f, 1f);
+                    if (fwdDotOut >= 0.45f || ((outBlockedAhead || hasRouteDetour) && fwdDotOut >= 0.10f && MathF.Abs(yawErr) < 0.75f))
+                    {
+                        throttle = MathF.Max(throttle, 0.85f);
+                        brake = false;
+                    }
+                    else if (fwdDotOut <= -0.45f && !outBlockedAhead && obs.Self.Chassis.Mobility != MobilityKind.Wheeled)
+                    {
+                        throttle = -1.0f;
+                        brake = false;
+                    }
+                    else
+                    {
+                        throttle = 0f;
+                        brake = effectiveBrake && inwardVel > 0.15f;
+                    }
+                }
+                return;
+            }
+
+            if (selfR < hardFloor + throttleBand)
+            {
+                float moveDotOut = throttle * fwdDotOut;
+                if (moveDotOut < -0.05f)
+                {
+                    throttle = 0f;
+                    if (selfR < hardFloor + 8f && obs.Self.Chassis.Mobility != MobilityKind.Wheeled)
+                    {
+                        float wpYaw = MathF.Atan2(wpX - selfX, wpZ - selfZ);
+                        float yawErr = MatchRules.NormalizeAngle(wpYaw - obs.Self.Yaw);
+                        steer = -Math.Clamp(yawErr * 1.95f, -1f, 1f);
+                    }
+                }
+            }
         }
 
         private static bool TrySelectExemplarAmbushInterest(

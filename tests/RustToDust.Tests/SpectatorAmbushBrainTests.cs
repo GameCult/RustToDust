@@ -2043,5 +2043,334 @@ namespace RustToDust.Tests
 
             Assert.Equal(SpectatorStance.Provoked, tourist2.Stance);
         }
+
+        [Fact]
+        public void NeutralTiers_InwardMomentumAndTimeoutInsideFloor_BrakeAndRecoverOutwardWithoutFreezing()
+        {
+            var world = new SyntheticWorldQuery
+            {
+                HeightFunc = (_, _) => 0f,
+                NormalFunc = (_, _) => (0f, 1f, 0f),
+                BlockedFunc = (_, _, _) => false,
+                LosFunc = (_, _, _, _, _, _) => true
+            };
+
+            foreach (var (tier, map, safeR, floorM, chassis) in new[]
+            {
+                (SpectatorTier.Tourist, ArenaMapKind.Sion, 120f, SpectatorRing.SionLateGrandstandFloorM, Catalog.Paladin),
+                (SpectatorTier.Patron, ArenaMapKind.Desert, 120f, 144f, Catalog.Anvil),
+                (SpectatorTier.Patron, ArenaMapKind.Desert, 120f, 144f, Catalog.Raptor),
+                (SpectatorTier.Exemplar, ArenaMapKind.Sion, 120f, 144f, Catalog.Raptor)
+            })
+            {
+                // 1. High inward velocity while facing tangentially (Yaw=0 -> +Z) near floor must actively halt inward momentum
+                var brain = new SpectatorBrain(tier, seed: 17);
+                brain.Reset(17, 1005, 250, map);
+                var inwardSelf = CreateSpectatorSelf(1005, new Vector3(floorM + 8f, 2f, 0f), yaw: 0f, chassis) with
+                {
+                    Velocity = new Vector3(-22f, 0f, 0f),
+                    Speed = 22f
+                };
+                var obsBrake = new BotObservation
+                {
+                    Self = inwardSelf,
+                    Match = CreateMatchContext(map, safeR),
+                    World = world,
+                    Spectator = new BotSpectatorContext(
+                        tier, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, floorM + 30f, 0f, 30f, true)
+                };
+                var decBrake = brain.Decide(in obsBrake);
+                if (tier == SpectatorTier.Tourist || chassis.Mobility == MobilityKind.Walker)
+                {
+                    Assert.False(decBrake.Brake, $"{tier} {chassis.Id} Walker must use fast idle-stop brake and steer outward without crouch-brake");
+                    Assert.True(MathF.Abs(decBrake.Steer) > 0.5f, $"{tier} moving inward at 22m/s must steer outward (Steer={decBrake.Steer:F2})");
+                }
+                else
+                {
+                    Assert.True(decBrake.Brake, $"{tier} {chassis.Id} moving inward at 22m/s near floor {floorM}m must engage Brake");
+                    Assert.True(MathF.Abs(decBrake.Steer) > 0.5f, $"{tier} {chassis.Id} moving inward at 22m/s must steer outward (Steer={decBrake.Steer:F2})");
+                }
+                Assert.Equal(0f, decBrake.Throttle);
+                Assert.False(decBrake.Fire);
+
+                // 2. Facing outward (Yaw=PI/2 -> +X) inside floor drives outward instead of freezing
+                var outSelf = CreateSpectatorSelf(1005, new Vector3(floorM - 10f, 2f, 0f), yaw: MathF.PI * 0.5f, chassis);
+                var obsRecover = new BotObservation
+                {
+                    Self = outSelf,
+                    Match = CreateMatchContext(map, safeR),
+                    World = world,
+                    Spectator = new BotSpectatorContext(
+                        tier, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, floorM + 30f, 0f, 30f, true)
+                };
+                var decRecover = brain.Decide(in obsRecover);
+                Assert.False(decRecover.Brake);
+                Assert.True(decRecover.Throttle >= 0.85f, $"{tier} facing outward inside floor must recover outward (Throttle={decRecover.Throttle:F2})");
+
+                // 3. Repeated ticks stuck inside floor past 9.5s timeout must never freeze (Throttle=0, Brake=true)
+                if (tier != SpectatorTier.Tourist)
+                {
+                    var timeoutBrain = new SpectatorBrain(tier, seed: 23);
+                    timeoutBrain.Reset(23, 1006, 250, map);
+                    var stuckSelf = CreateSpectatorSelf(1006, new Vector3(floorM - 12f, 2f, 0f), yaw: -MathF.PI * 0.5f, chassis);
+                    BotDecision lastDec = default;
+                    for (int t = 0; t < 660; t++)
+                    {
+                        var obsStuck = new BotObservation
+                        {
+                            Self = stuckSelf,
+                            Match = CreateMatchContext(map, safeR) with { MatchTime = 10f + t * ArenaSession.FixedDt },
+                            World = world,
+                            Spectator = new BotSpectatorContext(
+                                tier, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, floorM + 35f, 0f, 30f, t == 0)
+                        };
+                        lastDec = timeoutBrain.Decide(in obsStuck);
+                        Assert.False(lastDec.Brake && MathF.Abs(lastDec.Throttle) < 0.05f,
+                            $"{tier} must never freeze/sleep inside hardFloor {floorM}m at tick {t}");
+                    }
+                    Assert.True(MathF.Abs(lastDec.Steer) > 0.1f, $"{tier} inside floor facing inward must steer outward");
+                }
+            }
+        }
+
+        [Fact]
+        public void Live8BotEndgame_MultiSeedDesertAndSion_AllTiersHoldGrandstandAndOuterMargins()
+        {
+            foreach (int seed in new[] { 42, 77, 101 })
+            {
+                foreach (var (map, floorM) in new[]
+                {
+                    (ArenaMapKind.Desert, SpectatorRing.DesertLateGrandstandFloorM),
+                    (ArenaMapKind.Sion, SpectatorRing.SionLateGrandstandFloorM)
+                })
+                {
+                    foreach (float beforeEndSec in new[] { 25f, 0f })
+                    {
+                        using var session = new ArenaSession(
+                            seed: seed,
+                            mapKind: map,
+                            slot0Human: false,
+                            skipInitialDrop: true,
+                            botBrainFactory: slot => LiveBotRoster.CreateBrainForSlot(seed, slot, 1, BotDifficultyTier.Mixed),
+                            recordStepEvents: false,
+                            enableBackgroundCollisionWarm: false);
+
+                        session.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration - beforeEndSec;
+                        session.State.Spectators.UpdateSafeRadius(session.State.Time);
+                        var ring = session.State.Spectators;
+
+                        for (int i = 0; i < session.State.Contenders.Count; i++)
+                        {
+                            float ang = i * (MathF.Tau / session.State.Contenders.Count);
+                            session.SetContenderPose(
+                                session.State.Contenders[i].Id,
+                                ring.SafeCenterX + MathF.Cos(ang) * 40f,
+                                ring.SafeCenterZ + MathF.Sin(ang) * 40f);
+                        }
+
+                        foreach (var s in ring.Spectators)
+                        {
+                            var (sx, sz) = ring.GetPerimeterSlot(s);
+                            if (map == ArenaMapKind.Sion)
+                            {
+                                float baseR = MathF.Max(
+                                    ring.SafeRadius + 25f,
+                                    MathF.Sqrt((sx - ring.SafeCenterX) * (sx - ring.SafeCenterX) + (sz - ring.SafeCenterZ) * (sz - ring.SafeCenterZ)));
+                                if (s.Tier == SpectatorTier.Tourist)
+                                {
+                                    baseR = MathF.Max(baseR, floorM + 4f);
+                                }
+                                float baseAng = MathF.Atan2(sz - ring.SafeCenterZ, sx - ring.SafeCenterX);
+                                float pad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 1.5f;
+                                bool validStart = !session.State.IsSolidBuildingAtXz(sx, sz, pad) &&
+                                                  session.State.Terrain.SampleNormal(sx, sz).Ny >= 0.82f;
+                                for (int step = 0; step <= 16 && !validStart; step++)
+                                {
+                                    float candR = baseR + step * 8f;
+                                    for (int aSign = 0; aSign <= 2 && !validStart; aSign++)
+                                    {
+                                        float ang = baseAng + (aSign == 0 ? 0f : (aSign == 1 ? 1f : -1f) * (step + 1) * 0.04f);
+                                        float cx = ring.SafeCenterX + MathF.Cos(ang) * candR;
+                                        float cz = ring.SafeCenterZ + MathF.Sin(ang) * candR;
+                                        if (!session.State.IsSolidBuildingAtXz(cx, cz, pad) &&
+                                            session.State.Terrain.SampleNormal(cx, cz).Ny >= 0.82f)
+                                        {
+                                            sx = cx;
+                                            sz = cz;
+                                            validStart = true;
+                                        }
+                                    }
+                                }
+                            }
+                            float syaw = MathF.Atan2(ring.SafeCenterX - sx, ring.SafeCenterZ - sz);
+                            session.SetSpectatorPose(s.Id, sx, sz, syaw);
+                        }
+
+                        bool startedBelow180 = ring.SafeRadius < 180f;
+                        int below180StartTick = startedBelow180 ? 0 : -1;
+                        int tickCount = beforeEndSec > 0f ? 780 : 480;
+
+                        for (int tick = 0; tick < tickCount; tick++)
+                        {
+                            session.Step();
+                            if (below180StartTick < 0 && ring.SafeRadius < 180f)
+                            {
+                                below180StartTick = tick;
+                            }
+
+                            float outerMarginFloor = ring.SafeRadius + 24f;
+                            float touristFloor = MathF.Max(outerMarginFloor, floorM);
+
+                            for (int i = 0; i < ring.Spectators.Count; i++)
+                            {
+                                var s = ring.Spectators[i];
+                                if (!s.Alive || s.Stance != SpectatorStance.Neutral)
+                                {
+                                    continue;
+                                }
+
+                                Assert.False(s.FireCmd, $"{map} seed={seed} beforeEnd={beforeEndSec}s tick={tick} Neutral {s.Tier} {s.Id} fired");
+
+                                float dist = MathF.Sqrt(
+                                    (s.X - ring.SafeCenterX) * (s.X - ring.SafeCenterX) +
+                                    (s.Z - ring.SafeCenterZ) * (s.Z - ring.SafeCenterZ));
+
+                                if (s.Tier == SpectatorTier.Tourist)
+                                {
+                                    Assert.True(dist >= touristFloor - 0.1f,
+                                        $"{map} seed={seed} beforeEnd={beforeEndSec}s tick={tick} Tourist {s.Id} bled to {dist:F2}m < {touristFloor:F2}m (SafeR={ring.SafeRadius:F2}m)");
+                                }
+                                else if (s.Tier == SpectatorTier.Patron)
+                                {
+                                    Assert.True(dist >= outerMarginFloor - 0.1f,
+                                        $"{map} seed={seed} beforeEnd={beforeEndSec}s tick={tick} Patron {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m)");
+                                }
+                                else if (ring.SafeRadius < 180f &&
+                                         (startedBelow180 || (below180StartTick >= 0 && tick >= below180StartTick + 450)))
+                                {
+                                    Assert.True(dist >= outerMarginFloor - 0.1f,
+                                        $"{map} seed={seed} beforeEnd={beforeEndSec}s tick={tick} Exemplar {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m)");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void LiveArenaSession_TargetLockOpposite_AndDivergentShotDir_ProvokeImmediatelyOnThreeHits()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: true,
+                skipInitialDrop: true,
+                squadSize: 2,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false);
+
+            var shooter = session.State.Contenders[0];
+            var rival = session.State.Contenders.First(c => !session.State.AreAllies(shooter.Id, c.Id));
+            var ally = session.State.Contenders.First(c => c.Id != shooter.Id && session.State.AreAllies(shooter.Id, c.Id));
+            var deadRival = session.State.Contenders.First(c => c.Id != rival.Id && !session.State.AreAllies(shooter.Id, c.Id));
+
+            var tourists = session.State.Spectators.Spectators.Where(s => s.Tier == SpectatorTier.Tourist).Take(5).ToArray();
+            var t180 = tourists[0];
+            var t90 = tourists[1];
+            var t13Deg = tourists[2];
+            var tAlly = tourists[3];
+            var tDead = tourists[4];
+
+            session.SetContenderPose(shooter.Id, 0f, 0f, 0f);
+            session.SetContenderPose(rival.Id, 0f, 65f, MathF.PI);
+            session.SetContenderPose(ally.Id, -65f, 0f, MathF.PI * 0.5f);
+            session.SetContenderPose(deadRival.Id, 0f, -65f, 0f);
+
+            session.SetSpectatorPose(t180.Id, 0f, -45f, 0f);
+            session.SetSpectatorPose(t90.Id, 45f, 0f, -MathF.PI * 0.5f);
+            float rad13 = 13f * (MathF.PI / 180f);
+            Vector3 dir13 = Vector3.Normalize(new Vector3(MathF.Sin(rad13), 0f, MathF.Cos(rad13)));
+            session.SetSpectatorPose(t13Deg.Id, dir13.X * 65f, dir13.Z * 65f, MathF.PI);
+            session.SetSpectatorPose(tAlly.Id, -80f, 0f, MathF.PI * 0.5f);
+            session.SetSpectatorPose(tDead.Id, 0f, -80f, 0f);
+
+            foreach (var other in session.State.Spectators.Spectators)
+            {
+                if (!tourists.Contains(other))
+                {
+                    session.SetSpectatorPose(other.Id, -720f + (other.Id % 8) * 14f, -720f + ((other.Id - 1000) / 8) * 14f);
+                }
+            }
+
+            var sink = (IOrdnanceTargetSink)session;
+            Vector3 shooterPos = new(shooter.X, shooter.Y + 2f, shooter.Z);
+
+            void FireThreeMgHits(SpectatorState spec, Vector3 shotDir)
+            {
+                ulong stableId = ArenaSession.SpectatorStableIdBase + (ulong)spec.Id;
+                for (int i = 0; i < 3; i++)
+                {
+                    sink.ApplyDirectHit(
+                        stableId,
+                        (spec.X, spec.Y + 2f, spec.Z),
+                        shotDir,
+                        shooterPos,
+                        WeaponVisualClass.KineticLight,
+                        Catalog.Mg762.Id,
+                        isAirburst: false,
+                        damage: Catalog.Mg762.WeaponDamage,
+                        heatTransfer: 1f,
+                        shooterContender: shooter,
+                        shooterLabel: shooter.Name,
+                        isSpectatorShooter: false,
+                        shooterEntityId: shooter.Id);
+                }
+            }
+
+            // 1. 180-deg TargetLock opposite: locked onto rival at +65Z, turns around and hits t180 at -45Z -> MUST provoke on 3 hits
+            shooter.TargetLock.LockedStableId = ArenaSession.ContenderStableIdBase + (ulong)rival.Id;
+            shooter.TargetLock.Kind = TargetKind.Contender;
+            shooter.TargetLock.EntityId = rival.Id;
+            shooter.TargetLock.LockProgress = 1f;
+            shooter.AimX = t180.X;
+            shooter.AimY = t180.Y + 2f;
+            shooter.AimZ = t180.Z;
+            FireThreeMgHits(t180, -Vector3.UnitZ);
+            Assert.Equal(SpectatorStance.Provoked, t180.Stance);
+
+            // 2. 90-deg shotDir divergence: AI Aim still points at rival (0, +65), shotDir=UnitX hits t90 at (45, 0) -> MUST provoke on 3 hits
+            shooter.TargetLock.LockedStableId = 0UL;
+            shooter.AiTargetContenderId = rival.Id;
+            shooter.AimX = rival.X;
+            shooter.AimY = rival.Y + 2f;
+            shooter.AimZ = rival.Z;
+            FireThreeMgHits(t90, Vector3.UnitX);
+            Assert.Equal(SpectatorStance.Provoked, t90.Stance);
+
+            // 3. 13-deg off-axis shotDir (outside tight cone) -> MUST provoke on 3 hits
+            FireThreeMgHits(t13Deg, dir13);
+            Assert.Equal(SpectatorStance.Provoked, t13Deg.Stance);
+
+            // 4. Ally AiTargetContenderId -> MUST provoke on 3 hits (no ally stray grace)
+            shooter.AiTargetContenderId = ally.Id;
+            shooter.AimX = ally.X;
+            shooter.AimY = ally.Y + 2f;
+            shooter.AimZ = ally.Z;
+            FireThreeMgHits(tAlly, -Vector3.UnitX);
+            Assert.Equal(SpectatorStance.Provoked, tAlly.Stance);
+
+            // 5. Dead rival AiTargetContenderId -> MUST provoke on 3 hits
+            deadRival.RespawnsRemaining = 0;
+            deadRival.Grid.ApplyReplicatedDamage(0, 0, 0f, 5000f, 0f, deadRival.Grid.HitSequence + 1);
+            deadRival.Lifecycle = ContenderLifecycle.Eliminated;
+            shooter.AiTargetContenderId = deadRival.Id;
+            shooter.AimX = deadRival.X;
+            shooter.AimY = deadRival.Y + 2f;
+            shooter.AimZ = deadRival.Z;
+            FireThreeMgHits(tDead, -Vector3.UnitZ);
+            Assert.Equal(SpectatorStance.Provoked, tDead.Stance);
+        }
     }
 }

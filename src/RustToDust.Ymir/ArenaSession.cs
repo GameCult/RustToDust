@@ -7914,74 +7914,96 @@ namespace RustToDust.Ymir
                     ulong specStableId = SpectatorStableIdBase + (ulong)spec.Id;
                     ulong lockedId = shooterContender.TargetLock.LockedStableId;
                     bool lockedOnThisSpec = lockedId == specStableId;
-                    bool lockedOnOtherContender =
-                        TargetStableIds.TryDecode(lockedId, out var lockKind, out _) &&
-                        lockKind == TargetKind.Contender;
 
                     Vector3 shooterOrigin = new(
                         shooterContender.X,
                         MatchRules.GetObserverEyeY(shooterContender.Y, shooterContender.Grid.Spec),
                         shooterContender.Z);
+                    Vector3 rayOrigin = (float.IsFinite(shooterPos.X) && float.IsFinite(shooterPos.Y) && float.IsFinite(shooterPos.Z))
+                        ? shooterPos
+                        : shooterOrigin;
                     Vector3 aimPt = new(
                         shooterContender.AimX,
                         float.IsFinite(shooterContender.AimY) ? shooterContender.AimY : shooterContender.Y,
                         shooterContender.AimZ);
                     Vector3 aimVec = aimPt - shooterOrigin;
                     float aimLenSq = aimVec.LengthSquared();
+                    float shotLenSq = shotDir.LengthSquared();
 
-                    bool aiTargetingOtherAlongRay = false;
-                    if (!lockedOnThisSpec &&
-                        !lockedOnOtherContender &&
-                        shooterContender.AiTargetContenderId is int aiTargetId &&
-                        aiTargetId != shooterContender.Id)
+                    const float EnemyRayAlignmentCos = 0.990f; // ~8.1 deg tight cone along actual projectile shotDir
+
+                    bool IsAlignedWithEnemyContender(int candidateContenderId)
                     {
-                        ContenderState? aiTarget = null;
+                        if (candidateContenderId == shooterContender.Id || shotLenSq <= 1e-4f)
+                        {
+                            return false;
+                        }
+
+                        ContenderState? other = null;
                         for (int ci = 0; ci < State.Contenders.Count; ci++)
                         {
-                            if (State.Contenders[ci].Id == aiTargetId)
+                            if (State.Contenders[ci].Id == candidateContenderId)
                             {
-                                aiTarget = State.Contenders[ci];
+                                other = State.Contenders[ci];
                                 break;
                             }
                         }
 
-                        if (aiTarget is { Alive: true })
+                        if (other is not { Alive: true } || State.AreAllies(shooterContender.Id, other.Id))
                         {
-                            Vector3 toTarget = new Vector3(
-                                aiTarget.X,
-                                MatchRules.GetTargetAimY(aiTarget.Y, aiTarget.Grid.Spec),
-                                aiTarget.Z) - shooterOrigin;
-                            float toTargetLenSq = toTarget.LengthSquared();
-                            if (toTargetLenSq > 1e-4f)
-                            {
-                                float toTargetLen = MathF.Sqrt(toTargetLenSq);
-                                if (aimLenSq > 1e-4f)
-                                {
-                                    float cosAim = Vector3.Dot(aimVec, toTarget) / (MathF.Sqrt(aimLenSq) * toTargetLen);
-                                    aiTargetingOtherAlongRay = cosAim >= 0.96f;
-                                }
-                                if (!aiTargetingOtherAlongRay && shotDir.LengthSquared() > 1e-4f)
-                                {
-                                    float cosShot = Vector3.Dot(shotDir, toTarget) / (shotDir.Length() * toTargetLen);
-                                    aiTargetingOtherAlongRay = cosShot >= 0.96f;
-                                }
-                            }
+                            return false;
                         }
+
+                        Vector3 toTarget = new Vector3(
+                            other.X,
+                            MatchRules.GetTargetAimY(other.Y, other.Grid.Spec),
+                            other.Z) - rayOrigin;
+                        float toTargetLenSq = toTarget.LengthSquared();
+                        if (toTargetLenSq <= 1e-4f)
+                        {
+                            return false;
+                        }
+
+                        float cosShot = Vector3.Dot(shotDir, toTarget) / MathF.Sqrt(shotLenSq * toTargetLenSq);
+                        return cosShot >= EnemyRayAlignmentCos;
                     }
+
+                    bool lockedOnOtherContender =
+                        TargetStableIds.TryDecode(lockedId, out var lockKind, out int lockedContenderId) &&
+                        lockKind == TargetKind.Contender &&
+                        IsAlignedWithEnemyContender(lockedContenderId);
+
+                    bool aiTargetingOtherAlongRay =
+                        !lockedOnThisSpec &&
+                        !lockedOnOtherContender &&
+                        shooterContender.AiTargetContenderId is int aiTargetId &&
+                        IsAlignedWithEnemyContender(aiTargetId);
 
                     bool targetingOtherContender = lockedOnOtherContender || aiTargetingOtherAlongRay;
                     bool isIntentionalAim = lockedOnThisSpec;
                     if (!isIntentionalAim && !isSplash && !targetingOtherContender)
                     {
-                        Vector3 toSpec = new Vector3(
+                        Vector3 specTarget = new(
                             spec.X,
                             MatchRules.GetTargetAimY(spec.Y, spec.Grid.Spec),
-                            spec.Z) - shooterOrigin;
-                        float toSpecLenSq = toSpec.LengthSquared();
-                        if (aimLenSq > 1e-4f && toSpecLenSq > 1e-4f)
+                            spec.Z);
+                        Vector3 toSpecAim = specTarget - shooterOrigin;
+                        float toSpecAimLenSq = toSpecAim.LengthSquared();
+                        if (aimLenSq > 1e-4f && toSpecAimLenSq > 1e-4f)
                         {
-                            float cos = Vector3.Dot(aimVec, toSpec) / MathF.Sqrt(aimLenSq * toSpecLenSq);
-                            isIntentionalAim = cos >= 0.992f;
+                            float cosAimSpec = Vector3.Dot(aimVec, toSpecAim) / MathF.Sqrt(aimLenSq * toSpecAimLenSq);
+                            isIntentionalAim = cosAimSpec >= 0.992f;
+                        }
+
+                        if (!isIntentionalAim && shotLenSq > 1e-4f)
+                        {
+                            Vector3 toSpecShot = specTarget - rayOrigin;
+                            float toSpecShotLenSq = toSpecShot.LengthSquared();
+                            if (toSpecShotLenSq > 1e-4f)
+                            {
+                                float cosShotSpec = Vector3.Dot(shotDir, toSpecShot) / MathF.Sqrt(shotLenSq * toSpecShotLenSq);
+                                isIntentionalAim = cosShotSpec >= 0.975f;
+                            }
                         }
                     }
 
