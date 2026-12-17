@@ -1394,7 +1394,7 @@ namespace RustToDust.Core
                 if (SafeRadius < rampStart)
                 {
                     float floor = isSion ? SionLateGrandstandFloorM : DesertLateGrandstandFloorM;
-                    float staggeredFloor = floor + MathF.Max(0f, spec.RingOffset - 25f) * 0.4f;
+                    float staggeredFloor = floor + 4f + MathF.Max(0f, spec.RingOffset - 25f) * 0.4f;
                     r = MathF.Max(r, staggeredFloor);
                 }
             }
