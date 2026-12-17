@@ -743,6 +743,303 @@ public sealed class Cut28dBifrostCosmeticsTests
         Assert.Contains("https://bifrost.gamecult.org/Cosmetics/Claim?code=RTD-7788-99AA", claimUi.ClaimUrlText, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Unlink_WhileRefreshInFlight_DoesNotRelinkOrPersistToken()
+    {
+        var (issuerPriv, issuerPub) = CosmeticEntitlementVerifier.GenerateEd25519KeyPair();
+        long nowSec = 1_780_000_000L;
+
+        string dir = Path.Combine(Path.GetTempPath(), "rtd-cut28d-unlink-race-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string storePath = Path.Combine(dir, CosmeticEntitlementStore.DefaultFileName);
+            var store = new CosmeticEntitlementStore(storePath);
+            CosmeticAuthCredentials creds = store.LoadCredentials(createIfMissing: true);
+
+            byte[] initialToken = CosmeticEntitlementVerifier.MintSignedToken(
+                "acct-race", "k_race", nowSec - 60, nowSec + 3600,
+                creds.DevicePublicKey, new ushort[] { 102 }, issuerPriv);
+            store.SaveEntitlementSession(initialToken, "PilotRace", 250, nowSec - 60);
+
+            byte[] refreshedToken = CosmeticEntitlementVerifier.MintSignedToken(
+                "acct-race", "k_race", nowSec - 5, nowSec + 7200,
+                creds.DevicePublicKey, new ushort[] { 102, 201 }, issuerPriv);
+
+            var refreshArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var claimExchangeArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseClaimExchange = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Guid claimId = Guid.NewGuid();
+
+            using var handler = new MockHttpHandler(async (req, _) =>
+            {
+                string path = req.RequestUri!.AbsolutePath;
+                if (path == "/.well-known/rtd-cosmetic-keys")
+                {
+                    return JsonResp(HttpStatusCode.OK, new
+                    {
+                        activeKeyId = "k_race",
+                        keys = new[] { new { keyId = "k_race", algorithm = "Ed25519", publicKeyBase64 = Convert.ToBase64String(issuerPub) } }
+                    });
+                }
+                if (path == "/api/cosmetics/catalog")
+                {
+                    return JsonResp(HttpStatusCode.OK, BuildLaunchCatalogPayload());
+                }
+                if (path == "/api/cosmetics/token/challenge")
+                {
+                    return JsonResp(HttpStatusCode.OK, new { challenge = "chal-race-1", expiresAtUnix = nowSec + 30 });
+                }
+                if (path == "/api/cosmetics/token/refresh")
+                {
+                    refreshArrived.TrySetResult();
+                    await releaseRefresh.Task.ConfigureAwait(false);
+                    return JsonResp(HttpStatusCode.OK, new
+                    {
+                        tokenBase64 = Convert.ToBase64String(refreshedToken),
+                        expiresAtUnix = nowSec + 7200,
+                        balanceCultCoin = 999L,
+                        accountName = "PilotRace"
+                    });
+                }
+                if (path == "/api/cosmetics/device-claims")
+                {
+                    return JsonResp(HttpStatusCode.OK, new
+                    {
+                        claimId,
+                        userCode = "RTD-RACE-0001",
+                        verificationUrl = "https://bifrost.test/Cosmetics/Claim?code=RTD-RACE-0001",
+                        expiresAtUnix = nowSec + 600,
+                        pollIntervalSeconds = 5
+                    });
+                }
+                if (path == $"/api/cosmetics/device-claims/{claimId:D}/token")
+                {
+                    claimExchangeArrived.TrySetResult();
+                    await releaseClaimExchange.Task.ConfigureAwait(false);
+                    return JsonResp(HttpStatusCode.OK, new
+                    {
+                        tokenBase64 = Convert.ToBase64String(refreshedToken),
+                        expiresAtUnix = nowSec + 7200,
+                        balanceCultCoin = 999L,
+                        accountName = "PilotRace"
+                    });
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var explicitKeys = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+            {
+                ["k_race"] = issuerPub
+            };
+            using var service = new CosmeticEntitlementService(
+                store,
+                "https://bifrost.test",
+                enableNetwork: true,
+                explicitTrustedIssuerKeys: explicitKeys,
+                httpHandler: handler,
+                utcNowProvider: () => DateTimeOffset.FromUnixTimeSeconds(nowSec),
+                delayAsync: (_, _) => Task.CompletedTask);
+
+            Assert.True(service.GetSnapshot().IsLinked);
+
+            // 1. Soul Probe3 reproduction: Unlink() while RefreshEntitlementAsync is in flight at POST /token/refresh
+            Task<bool> refreshTask = service.RefreshEntitlementAsync();
+            await refreshArrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            service.Unlink();
+            releaseRefresh.TrySetResult();
+
+            bool refreshOk = await refreshTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(refreshOk);
+
+            CosmeticEntitlementSnapshot afterRefreshRace = service.GetSnapshot();
+            Assert.False(afterRefreshRace.IsLinked);
+            Assert.Empty(afterRefreshRace.VerifiedSkuIds);
+            Assert.False(afterRefreshRace.IsBusy);
+            Assert.Equal("Bifrost device unlinked.", afterRefreshRace.StatusMessage);
+
+            CosmeticAuthCredentials storedAfterRefreshRace = new CosmeticEntitlementStore(storePath).LoadCredentials(createIfMissing: false);
+            Assert.False(storedAfterRefreshRace.HasToken);
+            Assert.Equal(creds.DevicePublicKey, storedAfterRefreshRace.DevicePublicKey);
+
+            // 1b. Even if a pre-Unlink HTTP 200 completed before cancellation took effect, stale epoch 0 must be discarded by VerifyAndPersistIssuedToken
+            (bool stalePersisted, string? staleErr) = service.VerifyAndPersistIssuedToken(
+                refreshedToken, "PilotRace", 999L, nowSec, expectedAuthEpoch: 0);
+            Assert.False(stalePersisted);
+            Assert.Null(staleErr);
+            Assert.False(service.GetSnapshot().IsLinked);
+            Assert.False(new CosmeticEntitlementStore(storePath).LoadCredentials(createIfMissing: false).HasToken);
+
+            // 2. Also verify Unlink() while a claim-poll HTTP token exchange is in flight cannot relink or persist
+            var activeClaim = await service.BeginDeviceClaimAsync();
+            Assert.NotNull(activeClaim);
+            Task? pollTask = service.ActiveClaimPollTask;
+            Assert.NotNull(pollTask);
+            await claimExchangeArrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            service.Unlink();
+            releaseClaimExchange.TrySetResult();
+            await pollTask!.WaitAsync(TimeSpan.FromSeconds(5));
+
+            CosmeticEntitlementSnapshot afterClaimRace = service.GetSnapshot();
+            Assert.False(afterClaimRace.IsLinked);
+            Assert.Null(afterClaimRace.ActiveClaim);
+            Assert.Equal("Bifrost device unlinked.", afterClaimRace.StatusMessage);
+            Assert.False(new CosmeticEntitlementStore(storePath).LoadCredentials(createIfMissing: false).HasToken);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task BeginDeviceClaim_OnCreateFailure_ClearsStaleActiveClaim()
+    {
+        var (_, issuerPub) = CosmeticEntitlementVerifier.GenerateEd25519KeyPair();
+        long nowSec = 1_780_000_000L;
+
+        string dir = Path.Combine(Path.GetTempPath(), "rtd-cut28d-claim-stale-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string storePath = Path.Combine(dir, CosmeticEntitlementStore.DefaultFileName);
+            var store = new CosmeticEntitlementStore(storePath);
+            store.LoadCredentials(createIfMissing: true);
+
+            string createMode = "ok_first";
+            int createCount = 0;
+            Guid firstClaimId = Guid.NewGuid();
+            Guid thirdClaimId = Guid.NewGuid();
+            var overlappingCreateArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseOverlappingCreate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pollStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pollGate = new SemaphoreSlim(0, 10);
+
+            using var handler = new MockHttpHandler(async (req, _) =>
+            {
+                string path = req.RequestUri!.AbsolutePath;
+                if (path == "/.well-known/rtd-cosmetic-keys")
+                {
+                    return JsonResp(HttpStatusCode.OK, new
+                    {
+                        activeKeyId = "k_stale",
+                        keys = new[] { new { keyId = "k_stale", algorithm = "Ed25519", publicKeyBase64 = Convert.ToBase64String(issuerPub) } }
+                    });
+                }
+                if (path == "/api/cosmetics/catalog")
+                {
+                    return JsonResp(HttpStatusCode.OK, BuildLaunchCatalogPayload());
+                }
+                if (path == "/api/cosmetics/device-claims")
+                {
+                    createCount++;
+                    if (createMode == "ok_first")
+                    {
+                        return JsonResp(HttpStatusCode.OK, new
+                        {
+                            claimId = firstClaimId,
+                            userCode = "RTD-FIRST-1111",
+                            verificationUrl = "https://bifrost.test/Cosmetics/Claim?code=RTD-FIRST-1111",
+                            expiresAtUnix = nowSec + 600,
+                            pollIntervalSeconds = 5
+                        });
+                    }
+                    if (createMode == "fail_503")
+                    {
+                        return JsonResp(HttpStatusCode.ServiceUnavailable, new { error = "unavailable", message = "Upstream busy." });
+                    }
+                    if (createMode == "overlap_block_then_ok")
+                    {
+                        if (createCount == 3)
+                        {
+                            overlappingCreateArrived.TrySetResult();
+                            await releaseOverlappingCreate.Task.ConfigureAwait(false);
+                            return JsonResp(HttpStatusCode.OK, new
+                            {
+                                claimId = Guid.NewGuid(),
+                                userCode = "RTD-SUPERSEDED-2222",
+                                verificationUrl = "https://bifrost.test/Cosmetics/Claim?code=RTD-SUPERSEDED-2222",
+                                expiresAtUnix = nowSec + 600,
+                                pollIntervalSeconds = 5
+                            });
+                        }
+                        return JsonResp(HttpStatusCode.OK, new
+                        {
+                            claimId = thirdClaimId,
+                            userCode = "RTD-WINNER-3333",
+                            verificationUrl = "https://bifrost.test/Cosmetics/Claim?code=RTD-WINNER-3333",
+                            expiresAtUnix = nowSec + 600,
+                            pollIntervalSeconds = 5
+                        });
+                    }
+                }
+                if (path.EndsWith("/token", StringComparison.Ordinal))
+                {
+                    return JsonResp(HttpStatusCode.BadRequest, new { error = "authorization_pending" });
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            using var service = new CosmeticEntitlementService(
+                store,
+                "https://bifrost.test",
+                enableNetwork: true,
+                httpHandler: handler,
+                utcNowProvider: () => DateTimeOffset.FromUnixTimeSeconds(nowSec),
+                delayAsync: async (_, ct) =>
+                {
+                    pollStarted.TrySetResult();
+                    await pollGate.WaitAsync(ct).ConfigureAwait(false);
+                });
+
+            // 1. Establish an active polling claim
+            BifrostActiveClaim? firstClaim = await service.BeginDeviceClaimAsync();
+            Assert.NotNull(firstClaim);
+            Assert.Equal("RTD-FIRST-1111", service.GetSnapshot().ActiveClaim?.UserCode);
+            Task? firstPollTask = service.ActiveClaimPollTask;
+            Assert.NotNull(firstPollTask);
+            await pollStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // 2. Subsequent BeginDeviceClaimAsync fails with 503 -> stale ActiveClaim must be cleared before CreateDeviceClaimAsync
+            createMode = "fail_503";
+            BifrostActiveClaim? failedClaim = await service.BeginDeviceClaimAsync();
+            Assert.Null(failedClaim);
+            await firstPollTask!.WaitAsync(TimeSpan.FromSeconds(5));
+
+            CosmeticEntitlementSnapshot afterFail = service.GetSnapshot();
+            Assert.Null(afterFail.ActiveClaim);
+            Assert.Null(service.ActiveClaimPollTask);
+            Assert.False(afterFail.IsBusy);
+            Assert.True(afterFail.StatusIsError);
+
+            // 3. Overlapping BeginDeviceClaimAsync calls cleanly cancel the superseded sibling and only the newest survives
+            createMode = "overlap_block_then_ok";
+            Task<BifrostActiveClaim?> slowCall = service.BeginDeviceClaimAsync();
+            await overlappingCreateArrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            BifrostActiveClaim? winningCall = await service.BeginDeviceClaimAsync();
+            releaseOverlappingCreate.TrySetResult();
+            BifrostActiveClaim? supersededResult = await slowCall.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Null(supersededResult);
+            Assert.NotNull(winningCall);
+            Assert.Equal(thirdClaimId, winningCall!.ClaimId);
+            Assert.Equal(thirdClaimId, service.GetSnapshot().ActiveClaim?.ClaimId);
+            Assert.Equal("RTD-WINNER-3333", service.GetSnapshot().ActiveClaim?.UserCode);
+
+            service.CancelDeviceClaim();
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private static bool PumpUntil(
         ServerMatchHost host,
         RemoteArenaSession[] clients,

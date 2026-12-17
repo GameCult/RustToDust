@@ -906,7 +906,9 @@ namespace RustToDust.Net
 
         private IReadOnlyDictionary<string, byte[]> _trustedIssuerKeys;
         private CancellationTokenSource? _claimCts;
+        private CancellationTokenSource? _refreshCts;
         private Task? _activeClaimTask;
+        private long _authEpoch;
 
         private bool _isLinked;
         private IReadOnlySet<ushort> _verifiedSkuIds = CosmeticEntitlementVerifier.EmptySkuSet;
@@ -1040,9 +1042,19 @@ namespace RustToDust.Net
 
         public void StartStartupSyncIfLinked()
         {
-            if (!_enableNetwork || _disposed)
+            if (!_enableNetwork)
             {
                 return;
+            }
+
+            long startEpoch;
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                startEpoch = _authEpoch;
             }
 
             CosmeticAuthCredentials creds = _store.LoadCredentials(createIfMissing: false);
@@ -1055,6 +1067,13 @@ namespace RustToDust.Net
             {
                 await RefreshWellKnownKeysAsync(ct).ConfigureAwait(false);
                 await RefreshCatalogAsync(ct).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    if (_disposed || startEpoch != _authEpoch)
+                    {
+                        return;
+                    }
+                }
                 await RefreshEntitlementAsync(ct).ConfigureAwait(false);
             });
         }
@@ -1114,13 +1133,12 @@ namespace RustToDust.Net
 
         public void CancelDeviceClaim()
         {
-            CancellationTokenSource? oldCts;
             lock (_gate)
             {
-                oldCts = _claimCts;
-                _claimCts = null;
+                bool hadClaim = _claimCts is not null || _activeClaim is not null;
+                CancelCtsLocked(ref _claimCts);
                 _activeClaimTask = null;
-                if (_activeClaim is not null)
+                if (hadClaim)
                 {
                     _activeClaim = null;
                     _isBusy = false;
@@ -1129,34 +1147,19 @@ namespace RustToDust.Net
                     _version++;
                 }
             }
-
-            if (oldCts is not null)
-            {
-                try { oldCts.Cancel(); } catch { }
-                oldCts.Dispose();
-            }
         }
 
         public void Unlink()
         {
-            CancellationTokenSource? oldCts;
             lock (_gate)
             {
-                oldCts = _claimCts;
-                _claimCts = null;
+                _authEpoch++;
+                CancelCtsLocked(ref _claimCts);
+                CancelCtsLocked(ref _refreshCts);
                 _activeClaimTask = null;
-            }
 
-            if (oldCts is not null)
-            {
-                try { oldCts.Cancel(); } catch { }
-                oldCts.Dispose();
-            }
+                _store.ClearToken();
 
-            _store.ClearToken();
-
-            lock (_gate)
-            {
                 _isLinked = false;
                 _verifiedSkuIds = CosmeticEntitlementVerifier.EmptySkuSet;
                 _accountName = null;
@@ -1220,63 +1223,158 @@ namespace RustToDust.Net
 
         public async Task<BifrostActiveClaim?> BeginDeviceClaimAsync(CancellationToken ct = default)
         {
-            if (!_enableNetwork || _client is null || _disposed)
+            if (!_enableNetwork || _client is null)
             {
                 SetStatus("Bifrost network sync is disabled.", isError: true);
                 return null;
             }
 
-            CancelActiveClaimCtsOnly();
+            CancellationTokenSource claimCts;
+            CancellationToken claimToken;
+            long authEpoch;
+            bool needsKeys;
+            bool needsCatalog;
 
             lock (_gate)
             {
+                if (_disposed)
+                {
+                    SetStatusLocked("Bifrost network sync is disabled.", isError: true);
+                    return null;
+                }
+
+                CancelCtsLocked(ref _claimCts);
+                CancelCtsLocked(ref _refreshCts);
+
+                _activeClaim = null;
+                _activeClaimTask = null;
+
+                claimCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
+                claimToken = claimCts.Token;
+                _claimCts = claimCts;
+                authEpoch = _authEpoch;
+
                 _isBusy = true;
                 _statusMessage = "Requesting Bifrost device link code...";
                 _statusIsError = false;
                 _version++;
+
+                needsKeys = !_keysRefreshedOnce;
+                needsCatalog = _catalog is null;
             }
 
-            if (!_keysRefreshedOnce)
+            bool handedToPollLoop = false;
+            try
             {
-                await RefreshWellKnownKeysAsync(ct).ConfigureAwait(false);
-            }
-            if (_catalog is null)
-            {
-                await RefreshCatalogAsync(ct).ConfigureAwait(false);
-            }
+                if (needsKeys)
+                {
+                    await RefreshWellKnownKeysAsync(claimToken).ConfigureAwait(false);
+                }
+                if (needsCatalog)
+                {
+                    await RefreshCatalogAsync(claimToken).ConfigureAwait(false);
+                }
 
-            CosmeticAuthCredentials creds = _store.LoadCredentials(createIfMissing: true);
-            var createRes = await _client.CreateDeviceClaimAsync(creds.DevicePublicKey, ct).ConfigureAwait(false);
-            if (!createRes.IsSuccess || createRes.Value is null)
+                CosmeticAuthCredentials creds = _store.LoadCredentials(createIfMissing: true);
+                var createRes = await _client.CreateDeviceClaimAsync(creds.DevicePublicKey, claimToken).ConfigureAwait(false);
+                if (!createRes.IsSuccess || createRes.Value is null)
+                {
+                    lock (_gate)
+                    {
+                        if (!_disposed && authEpoch == _authEpoch && ReferenceEquals(_claimCts, claimCts))
+                        {
+                            _claimCts = null;
+                            _isBusy = false;
+                            _statusMessage = $"Failed to start Bifrost link: {createRes.DisplayError}";
+                            _statusIsError = true;
+                            _version++;
+                        }
+                    }
+                    return null;
+                }
+
+                var claimResp = createRes.Value;
+                int pollSec = Math.Max(MinPollIntervalSeconds, claimResp.PollIntervalSeconds);
+                var activeClaim = new BifrostActiveClaim(
+                    claimResp.ClaimId,
+                    claimResp.UserCode,
+                    claimResp.VerificationUrl,
+                    claimResp.ExpiresAtUnix,
+                    pollSec);
+
+                lock (_gate)
+                {
+                    if (_disposed ||
+                        authEpoch != _authEpoch ||
+                        !ReferenceEquals(_claimCts, claimCts) ||
+                        claimToken.IsCancellationRequested)
+                    {
+                        return null;
+                    }
+
+                    _activeClaim = activeClaim;
+                    _isBusy = false;
+                    _statusMessage = $"Enter code {activeClaim.UserCode} on Bifrost to approve this device.";
+                    _statusIsError = false;
+                    _version++;
+                    _activeClaimTask = PollClaimLoopAsync(
+                        activeClaim,
+                        authEpoch,
+                        claimCts,
+                        creds.DevicePublicKey,
+                        creds.DevicePrivateKeySeed,
+                        claimToken);
+                    handedToPollLoop = true;
+                }
+
+                return activeClaim;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                SetStatus($"Failed to start Bifrost link: {createRes.DisplayError}", isError: true, clearBusy: true);
                 return null;
             }
-
-            var claimResp = createRes.Value;
-            int pollSec = Math.Max(MinPollIntervalSeconds, claimResp.PollIntervalSeconds);
-            var activeClaim = new BifrostActiveClaim(
-                claimResp.ClaimId,
-                claimResp.UserCode,
-                claimResp.VerificationUrl,
-                claimResp.ExpiresAtUnix,
-                pollSec);
-
-            var claimCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
-            Task pollTask;
-            lock (_gate)
+            catch (OperationCanceledException)
             {
-                _claimCts = claimCts;
-                _activeClaim = activeClaim;
-                _isBusy = false;
-                _statusMessage = $"Enter code {activeClaim.UserCode} on Bifrost to approve this device.";
-                _statusIsError = false;
-                _version++;
-                pollTask = PollClaimLoopAsync(activeClaim, creds.DevicePublicKey, creds.DevicePrivateKeySeed, claimCts.Token);
-                _activeClaimTask = pollTask;
+                lock (_gate)
+                {
+                    if (!_disposed && authEpoch == _authEpoch && ReferenceEquals(_claimCts, claimCts))
+                    {
+                        _claimCts = null;
+                        _isBusy = false;
+                        _statusMessage = "Bifrost link cancelled.";
+                        _statusIsError = false;
+                        _version++;
+                    }
+                }
+                throw;
             }
-
-            return activeClaim;
+            catch
+            {
+                lock (_gate)
+                {
+                    if (!_disposed && authEpoch == _authEpoch && ReferenceEquals(_claimCts, claimCts))
+                    {
+                        _claimCts = null;
+                        _isBusy = false;
+                        _version++;
+                    }
+                }
+                throw;
+            }
+            finally
+            {
+                if (!handedToPollLoop)
+                {
+                    lock (_gate)
+                    {
+                        if (ReferenceEquals(_claimCts, claimCts))
+                        {
+                            _claimCts = null;
+                        }
+                    }
+                    claimCts.Dispose();
+                }
+            }
         }
 
         public Task? ActiveClaimPollTask
@@ -1292,6 +1390,8 @@ namespace RustToDust.Net
 
         private async Task PollClaimLoopAsync(
             BifrostActiveClaim claim,
+            long authEpoch,
+            CancellationTokenSource claimCts,
             byte[] devicePublicKey32,
             byte[] devicePrivateKeySeed32,
             CancellationToken ct)
@@ -1304,7 +1404,7 @@ namespace RustToDust.Net
                 while (!ct.IsCancellationRequested)
                 {
                     await _delayAsync(nextDelay, ct).ConfigureAwait(false);
-                    if (ct.IsCancellationRequested || !IsCurrentActiveClaim(claim.ClaimId))
+                    if (ct.IsCancellationRequested || !IsCurrentActiveClaim(claim.ClaimId, authEpoch))
                     {
                         return;
                     }
@@ -1312,7 +1412,7 @@ namespace RustToDust.Net
                     long nowSec = _utcNow().ToUnixTimeSeconds();
                     if (nowSec > claim.ExpiresAtUnix)
                     {
-                        FinishClaimWithError(claim.ClaimId, "Device link code expired.");
+                        FinishClaimWithError(claim.ClaimId, authEpoch, "Device link code expired.");
                         return;
                     }
 
@@ -1322,7 +1422,7 @@ namespace RustToDust.Net
                         devicePrivateKeySeed32,
                         ct).ConfigureAwait(false);
 
-                    if (ct.IsCancellationRequested || !IsCurrentActiveClaim(claim.ClaimId))
+                    if (ct.IsCancellationRequested || !IsCurrentActiveClaim(claim.ClaimId, authEpoch))
                     {
                         return;
                     }
@@ -1334,11 +1434,12 @@ namespace RustToDust.Net
                             res.Value.AccountName,
                             res.Value.BalanceCultCoin,
                             _utcNow().ToUnixTimeSeconds(),
-                            expectedClaimId: claim.ClaimId);
+                            expectedClaimId: claim.ClaimId,
+                            expectedAuthEpoch: authEpoch);
 
-                        if (!verified)
+                        if (!verified && verifyError is not null)
                         {
-                            FinishClaimWithError(claim.ClaimId, $"Issued token rejected: {verifyError}");
+                            FinishClaimWithError(claim.ClaimId, authEpoch, $"Issued token rejected: {verifyError}");
                         }
                         return;
                     }
@@ -1367,7 +1468,7 @@ namespace RustToDust.Net
 
                     // Terminal failure (expired_token, access_denied, account_suspended, invalid_pop, already_consumed, 404).
                     // Never overwrite any existing valid token in CosmeticEntitlementStore.
-                    FinishClaimWithError(claim.ClaimId, $"Bifrost link ended: {res.DisplayError}");
+                    FinishClaimWithError(claim.ClaimId, authEpoch, $"Bifrost link ended: {res.DisplayError}");
                     return;
                 }
             }
@@ -1375,67 +1476,163 @@ namespace RustToDust.Net
             {
                 // Cancelled cleanly.
             }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_claimCts, claimCts))
+                    {
+                        _claimCts = null;
+                        _activeClaimTask = null;
+                    }
+                }
+                claimCts.Dispose();
+            }
         }
 
         public async Task<bool> RefreshEntitlementAsync(CancellationToken ct = default)
         {
-            if (!_enableNetwork || _client is null || _disposed)
+            if (!_enableNetwork || _client is null)
             {
                 SetStatus("Bifrost network sync is disabled.", isError: true);
                 return false;
             }
 
+            CancellationTokenSource refreshCts;
+            CancellationToken refreshToken;
+            long authEpoch;
+
             lock (_gate)
             {
+                if (_disposed)
+                {
+                    SetStatusLocked("Bifrost network sync is disabled.", isError: true);
+                    return false;
+                }
+
+                CancelCtsLocked(ref _refreshCts);
+
+                refreshCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
+                refreshToken = refreshCts.Token;
+                _refreshCts = refreshCts;
+                authEpoch = _authEpoch;
+
                 _isBusy = true;
                 _statusMessage = "Syncing Bifrost entitlements...";
                 _statusIsError = false;
                 _version++;
             }
 
-            await RefreshWellKnownKeysAsync(ct).ConfigureAwait(false);
-            await RefreshCatalogAsync(ct).ConfigureAwait(false);
-
-            CosmeticAuthCredentials creds = _store.LoadCredentials(createIfMissing: false);
-            var res = await _client.RefreshTokenAsync(creds.DevicePublicKey, creds.DevicePrivateKeySeed, ct).ConfigureAwait(false);
-
-            if (res.IsSuccess && res.Value is not null)
+            try
             {
-                (bool ok, string? err) = VerifyAndPersistIssuedToken(
-                    res.Value.TokenBytes,
-                    res.Value.AccountName,
-                    res.Value.BalanceCultCoin,
-                    _utcNow().ToUnixTimeSeconds());
-                if (!ok)
+                await RefreshWellKnownKeysAsync(refreshToken).ConfigureAwait(false);
+                await RefreshCatalogAsync(refreshToken).ConfigureAwait(false);
+
+                CosmeticAuthCredentials creds = _store.LoadCredentials(createIfMissing: false);
+                var res = await _client.RefreshTokenAsync(creds.DevicePublicKey, creds.DevicePrivateKeySeed, refreshToken).ConfigureAwait(false);
+
+                if (res.IsSuccess && res.Value is not null)
                 {
-                    SetStatus($"Refreshed token rejected: {err}", isError: true, clearBusy: true);
+                    (bool ok, string? err) = VerifyAndPersistIssuedToken(
+                        res.Value.TokenBytes,
+                        res.Value.AccountName,
+                        res.Value.BalanceCultCoin,
+                        _utcNow().ToUnixTimeSeconds(),
+                        expectedAuthEpoch: authEpoch,
+                        expectedRefreshCts: refreshCts);
+                    if (!ok && err is not null)
+                    {
+                        lock (_gate)
+                        {
+                            if (!_disposed && authEpoch == _authEpoch && ReferenceEquals(_refreshCts, refreshCts))
+                            {
+                                _isBusy = false;
+                                _statusMessage = $"Refreshed token rejected: {err}";
+                                _statusIsError = true;
+                                _version++;
+                            }
+                        }
+                    }
+                    return ok;
                 }
-                return ok;
-            }
 
-            if (res.StatusCode == (int)HttpStatusCode.NotFound ||
-                string.Equals(res.ErrorCode, "device_not_bound", StringComparison.OrdinalIgnoreCase))
-            {
-                // Server revoked / unbound this device: clear stale token while retaining the device Ed25519 keypair.
-                _store.ClearToken();
+                if (res.StatusCode == (int)HttpStatusCode.NotFound ||
+                    string.Equals(res.ErrorCode, "device_not_bound", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Server revoked / unbound this device: clear stale token while retaining the device Ed25519 keypair.
+                    lock (_gate)
+                    {
+                        if (_disposed || authEpoch != _authEpoch || !ReferenceEquals(_refreshCts, refreshCts))
+                        {
+                            return false;
+                        }
+
+                        _store.ClearToken();
+                        _isLinked = false;
+                        _verifiedSkuIds = CosmeticEntitlementVerifier.EmptySkuSet;
+                        _accountName = null;
+                        _balanceCultCoin = null;
+                        _tokenExpiresAtUnix = 0;
+                        _isBusy = false;
+                        _statusMessage = "Device is not bound on Bifrost. Click LINK BIFROST to bind.";
+                        _statusIsError = true;
+                        _version++;
+                    }
+                    return false;
+                }
+
+                // Preserve any cached valid token on 503 / 429 / network errors.
                 lock (_gate)
                 {
-                    _isLinked = false;
-                    _verifiedSkuIds = CosmeticEntitlementVerifier.EmptySkuSet;
-                    _accountName = null;
-                    _balanceCultCoin = null;
-                    _tokenExpiresAtUnix = 0;
-                    _isBusy = false;
-                    _statusMessage = "Device is not bound on Bifrost. Click LINK BIFROST to bind.";
-                    _statusIsError = true;
-                    _version++;
+                    if (!_disposed && authEpoch == _authEpoch && ReferenceEquals(_refreshCts, refreshCts))
+                    {
+                        _isBusy = false;
+                        _statusMessage = $"Bifrost sync failed: {res.DisplayError}";
+                        _statusIsError = true;
+                        _version++;
+                    }
                 }
                 return false;
             }
-
-            // Preserve any cached valid token on 503 / 429 / network errors.
-            SetStatus($"Bifrost sync failed: {res.DisplayError}", isError: true, clearBusy: true);
-            return false;
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (OperationCanceledException)
+            {
+                lock (_gate)
+                {
+                    if (!_disposed && authEpoch == _authEpoch && ReferenceEquals(_refreshCts, refreshCts))
+                    {
+                        _isBusy = false;
+                        _version++;
+                    }
+                }
+                throw;
+            }
+            catch
+            {
+                lock (_gate)
+                {
+                    if (!_disposed && authEpoch == _authEpoch && ReferenceEquals(_refreshCts, refreshCts))
+                    {
+                        _isBusy = false;
+                        _version++;
+                    }
+                }
+                throw;
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_refreshCts, refreshCts))
+                    {
+                        _refreshCts = null;
+                    }
+                }
+                refreshCts.Dispose();
+            }
         }
 
         internal (bool IsValid, string? Error) VerifyAndPersistIssuedToken(
@@ -1443,12 +1640,21 @@ namespace RustToDust.Net
             string? accountName,
             long? balanceCultCoin,
             long nowUtcSec,
-            Guid? expectedClaimId = null)
+            Guid? expectedClaimId = null,
+            long? expectedAuthEpoch = null,
+            CancellationTokenSource? expectedRefreshCts = null)
         {
             CosmeticAuthCredentials creds = _store.LoadCredentials(createIfMissing: false);
             IReadOnlyDictionary<string, byte[]> keys;
             lock (_gate)
             {
+                if (_disposed ||
+                    (expectedAuthEpoch.HasValue && expectedAuthEpoch.Value != _authEpoch) ||
+                    (expectedRefreshCts is not null && !ReferenceEquals(_refreshCts, expectedRefreshCts)) ||
+                    (expectedClaimId.HasValue && (_activeClaim is null || _activeClaim.ClaimId != expectedClaimId.Value)))
+                {
+                    return (false, null);
+                }
                 keys = _trustedIssuerKeys;
             }
 
@@ -1463,10 +1669,17 @@ namespace RustToDust.Net
                 return (false, error ?? "Invalid token.");
             }
 
-            _store.SaveEntitlementSession(tokenBytes, accountName, balanceCultCoin, nowUtcSec);
-
             lock (_gate)
             {
+                if (_disposed ||
+                    (expectedAuthEpoch.HasValue && expectedAuthEpoch.Value != _authEpoch) ||
+                    (expectedRefreshCts is not null && !ReferenceEquals(_refreshCts, expectedRefreshCts)) ||
+                    (expectedClaimId.HasValue && (_activeClaim is null || _activeClaim.ClaimId != expectedClaimId.Value)))
+                {
+                    return (false, null);
+                }
+
+                _store.SaveEntitlementSession(tokenBytes, accountName, balanceCultCoin, nowUtcSec);
                 _isLinked = true;
                 _verifiedSkuIds = new HashSet<ushort>(decoded.GrantedSkuIds);
                 _accountName = string.IsNullOrWhiteSpace(accountName) ? decoded.AccountId : accountName.Trim();
@@ -1556,19 +1769,25 @@ namespace RustToDust.Net
             return true;
         }
 
-        private bool IsCurrentActiveClaim(Guid claimId)
+        private bool IsCurrentActiveClaim(Guid claimId, long authEpoch)
         {
             lock (_gate)
             {
-                return _activeClaim is not null && _activeClaim.ClaimId == claimId;
+                return !_disposed &&
+                    authEpoch == _authEpoch &&
+                    _activeClaim is not null &&
+                    _activeClaim.ClaimId == claimId;
             }
         }
 
-        private void FinishClaimWithError(Guid claimId, string message)
+        private void FinishClaimWithError(Guid claimId, long authEpoch, string message)
         {
             lock (_gate)
             {
-                if (_activeClaim is null || _activeClaim.ClaimId != claimId)
+                if (_disposed ||
+                    authEpoch != _authEpoch ||
+                    _activeClaim is null ||
+                    _activeClaim.ClaimId != claimId)
                 {
                     return;
                 }
@@ -1586,31 +1805,19 @@ namespace RustToDust.Net
         {
             lock (_gate)
             {
-                if (clearBusy)
-                {
-                    _isBusy = false;
-                }
-                _statusMessage = message;
-                _statusIsError = isError;
-                _version++;
+                SetStatusLocked(message, isError, clearBusy);
             }
         }
 
-        private void CancelActiveClaimCtsOnly()
+        private void SetStatusLocked(string message, bool isError, bool clearBusy = false)
         {
-            CancellationTokenSource? oldCts;
-            lock (_gate)
+            if (clearBusy)
             {
-                oldCts = _claimCts;
-                _claimCts = null;
-                _activeClaimTask = null;
+                _isBusy = false;
             }
-
-            if (oldCts is not null)
-            {
-                try { oldCts.Cancel(); } catch { }
-                oldCts.Dispose();
-            }
+            _statusMessage = message;
+            _statusIsError = isError;
+            _version++;
         }
 
         private async Task RunBackgroundSafeAsync(Func<CancellationToken, Task> work)
@@ -1629,11 +1836,27 @@ namespace RustToDust.Net
             }
         }
 
+        private static void CancelCtsLocked(ref CancellationTokenSource? cts)
+        {
+            if (cts is not null)
+            {
+                try { cts.Cancel(); } catch { }
+                cts = null;
+            }
+        }
+
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
-            CancelActiveClaimCtsOnly();
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _authEpoch++;
+                CancelCtsLocked(ref _claimCts);
+                CancelCtsLocked(ref _refreshCts);
+                _activeClaimTask = null;
+            }
+
             try { _lifetimeCts.Cancel(); } catch { }
             _lifetimeCts.Dispose();
             _client?.Dispose();
