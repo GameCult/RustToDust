@@ -926,7 +926,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             float wpDistSq = wpDx * wpDx + wpDz * wpDz;
             float wpOutDot = wpDistSq > 1e-4f ? (wpDx * outX + wpDz * outZ) / MathF.Sqrt(wpDistSq) : 0f;
             float wpR2 = (wpX - centerX) * (wpX - centerX) + (wpZ - centerZ) * (wpZ - centerZ);
-            bool wpIsOutward = wpR2 >= (selfR + 2f) * (selfR + 2f) && wpOutDot > 0.15f;
+            bool wpIsOutward = wpR2 >= (selfR + 2f) * (selfR + 2f) && wpOutDot >= (selfR < hardFloor ? 0.48f : 0.15f);
             float recYaw = wpIsOutward
                 ? MathF.Atan2(wpDx, wpDz)
                 : MathF.Atan2(outX, outZ);
@@ -1008,7 +1008,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     bool alignedDetour = (outBlockedAhead || hasRouteDetour) &&
                                          MathF.Abs(yawErr) < 0.70f &&
                                          (fwdDotOut >= 0.08f || (inwardVel <= 0.20f && fwdDotOut >= 0.0f));
-                    if ((!outBlockedAhead && fwdDotOut >= 0.45f) || alignedDetour)
+                    if ((!outBlockedAhead && fwdDotOut >= 0.35f) || alignedDetour)
                     {
                         throttle = MathF.Max(throttle, 0.85f);
                         brake = false;

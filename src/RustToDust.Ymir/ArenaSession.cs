@@ -6914,8 +6914,11 @@ namespace RustToDust.Ymir
             Quaternion shooterQuat,
             Box3DSoaView view)
         {
-            // Strict safety invariant: Neutral spectators may never fire point-defense weapons.
-            if (shooterSpectator is not null && shooterSpectator.Stance == SpectatorStance.Neutral)
+            // Strict safety invariant: Neutral spectators (and Cleared outward-hold spectators with no target)
+            // may never fire point-defense weapons.
+            if (shooterSpectator is not null &&
+                (shooterSpectator.Stance == SpectatorStance.Neutral ||
+                 (shooterSpectator.Stance == SpectatorStance.Cleared && !shooterSpectator.TargetContenderId.HasValue)))
             {
                 return;
             }

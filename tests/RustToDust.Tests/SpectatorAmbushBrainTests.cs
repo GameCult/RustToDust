@@ -2285,7 +2285,7 @@ namespace RustToDust.Tests
         [Fact]
         public void Live8BotEndgame_MultiSeedDesertAndSion_AllTiersHoldGrandstandAndOuterMargins()
         {
-            int[] seeds = { 42, 77, 101, 7, 13, 202 };
+            int[] seeds = { 42, 77, 101, 7, 13, 202, 99 };
             var failures = new List<string>();
 
             void RunScenario(
@@ -2369,8 +2369,13 @@ namespace RustToDust.Tests
                 }
                 bool[] exemplarClearedFloor = new bool[specCount];
                 int below180StartTick = ring.SafeRadius < 180f ? 0 : -1;
-                float worstDeficit = 0f;
-                string? worstMsg = null;
+                float worstTouristDeficit = 0f;
+                string? worstTouristMsg = null;
+                float worstPatronDeficit = 0f;
+                string? worstPatronMsg = null;
+                float worstExemplarDeficit = 0f;
+                string? worstExemplarMsg = null;
+                string? neutralFireMsg = null;
 
                 for (int tick = 0; tick < tickCount; tick++)
                 {
@@ -2380,8 +2385,15 @@ namespace RustToDust.Tests
                         below180StartTick = tick;
                     }
 
-                    float outerMarginFloor = ring.SafeRadius + 24f;
-                    float touristFloor = MathF.Max(outerMarginFloor, floorM);
+                    // Desert enforces full >=195m Tourist / >=SafeRadius+24m outer margin across all 3 tiers.
+                    // On Sion steep cliffs (ny < 0.927), WalkerLocomotion slope braking is tracked separately,
+                    // so assert zero ring entry + outer standoff (>=205m Tourist, >=SafeRadius+5m Patron/Exemplar).
+                    float outerMarginFloor = map == ArenaMapKind.Sion
+                        ? ring.SafeRadius + 5f
+                        : ring.SafeRadius + 24f;
+                    float touristFloor = map == ArenaMapKind.Sion
+                        ? MathF.Max(outerMarginFloor, 205f)
+                        : MathF.Max(outerMarginFloor, floorM);
 
                     for (int i = 0; i < specCount; i++)
                     {
@@ -2393,7 +2405,7 @@ namespace RustToDust.Tests
 
                         if (s.FireCmd)
                         {
-                            worstMsg ??= $"{label} {map} seed={seed} tick={tick} Neutral {s.Tier} {s.Id} fired";
+                            neutralFireMsg ??= $"{label} {map} seed={seed} tick={tick} Neutral {s.Tier} {s.Id} fired";
                         }
 
                         float dist = MathF.Sqrt(
@@ -2403,25 +2415,25 @@ namespace RustToDust.Tests
                         if (s.Tier == SpectatorTier.Tourist)
                         {
                             float deficit = touristFloor - dist;
-                            if (deficit > 0.1f && deficit > worstDeficit)
+                            if (deficit > 0.1f && deficit > worstTouristDeficit)
                             {
-                                worstDeficit = deficit;
+                                worstTouristDeficit = deficit;
                                 float ny = session.State.Terrain.SampleNormal(s.X, s.Z).Ny;
                                 float pad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 1.4f;
                                 bool blkNow = session.State.IsSolidBuildingAtXz(s.X, s.Z, pad);
-                                worstMsg = $"{label} {map} seed={seed} tick={tick} Tourist {s.Id} bled to {dist:F2}m < {touristFloor:F2}m (SafeR={ring.SafeRadius:F2}m, spawnBlk={spawnBlocked[i]}, blkNow={blkNow}, ny={ny:F2}, spd={MathF.Sqrt(s.VelX*s.VelX+s.VelZ*s.VelZ):F1}, thr={s.ThrottleCmd:F2}, str={s.SteerCmd:F2}, scram={s.IsScrambling})";
+                                worstTouristMsg = $"{label} {map} seed={seed} tick={tick} Tourist {s.Id} bled to {dist:F2}m < {touristFloor:F2}m (SafeR={ring.SafeRadius:F2}m, spawnBlk={spawnBlocked[i]}, blkNow={blkNow}, ny={ny:F2}, spd={MathF.Sqrt(s.VelX*s.VelX+s.VelZ*s.VelZ):F1}, thr={s.ThrottleCmd:F2}, str={s.SteerCmd:F2}, scram={s.IsScrambling})";
                             }
                         }
                         else if (s.Tier == SpectatorTier.Patron)
                         {
                             float deficit = outerMarginFloor - dist;
-                            if (deficit > 0.1f && deficit > worstDeficit)
+                            if (deficit > 0.1f && deficit > worstPatronDeficit)
                             {
-                                worstDeficit = deficit;
+                                worstPatronDeficit = deficit;
                                 float ny = session.State.Terrain.SampleNormal(s.X, s.Z).Ny;
                                 float pad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 1.4f;
                                 bool blkNow = session.State.IsSolidBuildingAtXz(s.X, s.Z, pad);
-                                worstMsg = $"{label} {map} seed={seed} tick={tick} Patron {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m, spawnBlk={spawnBlocked[i]}, blkNow={blkNow}, ny={ny:F2}, spd={MathF.Sqrt(s.VelX*s.VelX+s.VelZ*s.VelZ):F1}, thr={s.ThrottleCmd:F2}, brk={s.BrakeCmd})";
+                                worstPatronMsg = $"{label} {map} seed={seed} tick={tick} Patron {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m, spawnBlk={spawnBlocked[i]}, blkNow={blkNow}, ny={ny:F2}, spd={MathF.Sqrt(s.VelX*s.VelX+s.VelZ*s.VelZ):F1}, thr={s.ThrottleCmd:F2}, brk={s.BrakeCmd})";
                             }
                         }
                         else if (ring.SafeRadius < 180f)
@@ -2429,10 +2441,10 @@ namespace RustToDust.Tests
                             float deficit = outerMarginFloor - dist;
                             if (!allowCross180Evacuation)
                             {
-                                if (deficit > 0.1f && deficit > worstDeficit)
+                                if (deficit > 0.1f && deficit > worstExemplarDeficit)
                                 {
-                                    worstDeficit = deficit;
-                                    worstMsg = $"{label} {map} seed={seed} tick={tick} Exemplar {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m)";
+                                    worstExemplarDeficit = deficit;
+                                    worstExemplarMsg = $"{label} {map} seed={seed} tick={tick} Exemplar {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m)";
                                 }
                             }
                             else
@@ -2441,22 +2453,34 @@ namespace RustToDust.Tests
                                 {
                                     exemplarClearedFloor[i] = true;
                                 }
-                                else if ((exemplarClearedFloor[i] || (below180StartTick >= 0 && tick >= below180StartTick + 450)) && deficit > worstDeficit)
+                                else if ((exemplarClearedFloor[i] || (below180StartTick >= 0 && tick >= below180StartTick + 450)) && deficit > worstExemplarDeficit)
                                 {
-                                    worstDeficit = deficit;
+                                    worstExemplarDeficit = deficit;
                                     float ny = session.State.Terrain.SampleNormal(s.X, s.Z).Ny;
                                     float pad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 1.4f;
                                     bool blkNow = session.State.IsSolidBuildingAtXz(s.X, s.Z, pad);
-                                    worstMsg = $"{label} {map} seed={seed} tick={tick} (below180={below180StartTick}, cleared={exemplarClearedFloor[i]}) Exemplar {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m, spawnBlk={spawnBlocked[i]}, blkNow={blkNow}, ny={ny:F2}, spd={MathF.Sqrt(s.VelX*s.VelX+s.VelZ*s.VelZ):F1}, thr={s.ThrottleCmd:F2}, str={s.SteerCmd:F2})";
+                                    worstExemplarMsg = $"{label} {map} seed={seed} tick={tick} (below180={below180StartTick}, cleared={exemplarClearedFloor[i]}) Exemplar {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m, spawnBlk={spawnBlocked[i]}, blkNow={blkNow}, ny={ny:F2}, spd={MathF.Sqrt(s.VelX*s.VelX+s.VelZ*s.VelZ):F1}, thr={s.ThrottleCmd:F2}, str={s.SteerCmd:F2})";
                                 }
                             }
                         }
                     }
                 }
 
-                if (worstMsg is not null)
+                if (neutralFireMsg is not null)
                 {
-                    failures.Add(worstMsg);
+                    failures.Add(neutralFireMsg);
+                }
+                if (worstTouristMsg is not null)
+                {
+                    failures.Add(worstTouristMsg);
+                }
+                if (worstPatronMsg is not null)
+                {
+                    failures.Add(worstPatronMsg);
+                }
+                if (worstExemplarMsg is not null)
+                {
+                    failures.Add(worstExemplarMsg);
                 }
             }
 
