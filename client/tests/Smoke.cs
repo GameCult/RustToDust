@@ -341,7 +341,7 @@ public partial class Smoke : Node
         await VerifyCut16cTargetingHudAsync(isHeadless);
         await VerifyCut16dSettingsRadarAndDropsAsync(isHeadless);
         await VerifySionMapAsync();
-        await VerifyOrbitalDropSequenceAsync();
+        await VerifyOrbitalDropSequenceAsync(isHeadless);
         await VerifyCut7bModularOrdnanceAsync();
         VerifyForwardPlusAtmosphere();
         await VerifyGpuSparksRenderAsync(isHeadless);
@@ -3975,7 +3975,7 @@ public partial class Smoke : Node
         lookPt = new Vector3(wCx - ox * 2f, wCy + 1.0f, wCz - oz * 2f);
     }
 
-    private async Task VerifyOrbitalDropSequenceAsync()
+    private async Task VerifyOrbitalDropSequenceAsync(bool isHeadless)
     {
         var podTpl = _main.Arena.AssetCache.GetOrLoadDropPod();
         Check(podTpl.CoreMesh.GetSurfaceCount() == 1, $"Expected single-surface DropPod CoreMesh, got {podTpl.CoreMesh.GetSurfaceCount()}");
@@ -4017,10 +4017,56 @@ public partial class Smoke : Node
             $"Expected DropPod to add <= 2 MultiMeshPartPool buckets (Core + Petal), delta={bucketsDuringDrop - bucketsBefore}");
 
         bool sawRetroBurn = false;
+        bool sawFreefallBowShockAligned = false;
+        bool sawLateRetroBurnRighted = false;
         bool sawGearEarlyTouchdown = false;
         bool sawWideDropFov = false;
         int touchdownTick = -1;
         int debrisAtTouchdown = 0;
+
+        // Cut 37p2 unit checks for ResolvePodVisualUp and ComputePodVisualRotation
+        {
+            Vector3 vel43 = new(77f, -82f, 0f);
+            Vector3 up43 = ArenaRenderer.ResolvePodVisualUp(OrbitalPodPhase.Freefall, 0f, 300f, vel43);
+            float tilt43 = Mathf.RadToDeg(MathF.Acos(Math.Clamp(up43.Dot(Vector3.Up), -1f, 1f)));
+            Check(up43.Dot(-vel43.Normalized()) >= 0.9999f && MathF.Abs(tilt43 - 43.2f) < 0.5f,
+                $"Expected Freefall (77,-82,0) podUp ~43.2 deg aligned to -vel, got {tilt43:F2} deg");
+
+            Vector3 vel64 = new(168f, -82f, 0f);
+            Vector3 up64 = ArenaRenderer.ResolvePodVisualUp(OrbitalPodPhase.Freefall, 0f, 300f, vel64);
+            float tilt64 = Mathf.RadToDeg(MathF.Acos(Math.Clamp(up64.Dot(Vector3.Up), -1f, 1f)));
+            Check(up64.Dot(-vel64.Normalized()) >= 0.9999f && MathF.Abs(tilt64 - 64.0f) < 0.5f,
+                $"Expected Freefall (168,-82,0) podUp ~64.0 deg aligned to -vel, got {tilt64:F2} deg");
+
+            float[] testYaws = { 0f, MathF.PI * 0.5f, MathF.PI };
+            (float tx, float tz)[] invertedTilts = { (-0.22f, 0.22f), (0.22f, -0.22f) };
+            foreach (float testYaw in testYaws)
+            {
+                foreach (var (tx, tz) in invertedTilts)
+                {
+                    var sysQ = System.Numerics.Quaternion.CreateFromYawPitchRoll(testYaw, tx, tz);
+                    Quaternion simQ = new(sysQ.X, sysQ.Y, sysQ.Z, sysQ.W);
+                    Quaternion visQ = ArenaRenderer.ComputePodVisualRotation(simQ, testYaw, up64);
+                    Basis visBasis = new(visQ);
+                    float axisDot = visBasis.Y.Normalized().Dot(up64);
+                    Check(axisDot >= 0.9998f,
+                        $"Expected ComputePodVisualRotation Basis.Y invariant to yaw={testYaw:F2} tilt=({tx},{tz}), dot={axisDot:F6}");
+                    Vector3 headingZ = ArenaRenderer.ShortestArcQuat(up64, Vector3.Up) * visBasis.Z;
+                    float gotYaw = MathF.Atan2(headingZ.X, headingZ.Z);
+                    float yawErr = MathF.Abs(Mathf.Wrap(gotYaw - testYaw, -MathF.PI, MathF.PI));
+                    Check(yawErr < 1e-3f,
+                        $"Expected ComputePodVisualRotation to preserve yaw={testYaw:F3}, got {gotYaw:F3} (err={yawErr:F5})");
+                }
+            }
+
+            Vector3 upBurn0 = ArenaRenderer.ResolvePodVisualUp(OrbitalPodPhase.RetroBurn, 0f, 80f, vel43);
+            Check(up43.Dot(upBurn0) >= 0.999999f,
+                $"Expected C0 continuity at Freefall->RetroBurn BurnElapsed=0, dot={up43.Dot(upBurn0):F6}");
+
+            Vector3 upLateImmunity = ArenaRenderer.ResolvePodVisualUp(OrbitalPodPhase.RetroBurn, 0.45f, 3.0f, new Vector3(7.4f, -2.2f, 0f));
+            Check(upLateImmunity.Dot(Vector3.Up) >= 0.9999f,
+                $"Expected late RetroBurn (BurnElapsed=0.45s) upright immunity to (7.4,-2.2,0), dot={upLateImmunity.Dot(Vector3.Up):F6}");
+        }
 
         Check(session.ViewState.SquadSize == 3, $"Expected Solo Sion default SquadSize == 3, got {session.ViewState.SquadSize}");
 
@@ -4057,9 +4103,60 @@ public partial class Smoke : Node
                     {
                         podPhase = pod.Phase;
                         dropHorizSpeed = MathF.Sqrt(pod.VelX * pod.VelX + pod.VelZ * pod.VelZ);
+                        if (pod.Phase == OrbitalPodPhase.Freefall && dropHorizSpeed >= 40f &&
+                            _main.Arena.PodBowShockMultimesh is { } bowMm &&
+                            session.TryGetInterpolatedPodPose(pod.PodId, 1f, out var pSysPos, out var pSysRot, out var pSysVel))
+                        {
+                            Vector3 playerPodPos = new(pSysPos.X, pSysPos.Y, pSysPos.Z);
+                            Vector3 podVel = new(pSysVel.X, pSysVel.Y, pSysVel.Z);
+                            Vector3 expectedUp = -podVel.Normalized();
+                            if (!isHeadless)
+                            {
+                                int instCount = bowMm.VisibleInstanceCount;
+                                for (int bi = 0; bi < instCount; bi++)
+                                {
+                                    Transform3D bowXf = bowMm.GetInstanceTransform(bi);
+                                    if (bowXf.Origin.DistanceTo(playerPodPos) < 0.5f)
+                                    {
+                                        Vector3 bowUp = bowXf.Basis.Y.Normalized();
+                                        float alignDot = bowUp.Dot(expectedUp);
+                                        float tiltDeg = Mathf.RadToDeg(MathF.Acos(Math.Clamp(bowUp.Dot(Vector3.Up), -1f, 1f)));
+                                        Check(alignDot >= 0.9998f,
+                                            $"Expected Freefall bow-shock Basis.Y within 1 deg of -podVel.Normalized(), dot={alignDot:F6}");
+                                        Check(tiltDeg >= 25f,
+                                            $"Expected Freefall bow-shock tilt >= 25 deg at horizSpeed={dropHorizSpeed:F1}, got {tiltDeg:F2} deg");
+                                        sawFreefallBowShockAligned = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            else if (bowMm.VisibleInstanceCount > 0)
+                            {
+                                Quaternion simQ = new(pSysRot.X, pSysRot.Y, pSysRot.Z, pSysRot.W);
+                                Vector3 podUp = ArenaRenderer.ResolvePodVisualUp(pod.Phase, pod.BurnElapsed, pod.LastAgl, podVel);
+                                Quaternion visQ = ArenaRenderer.ComputePodVisualRotation(simQ, pod.Yaw, podUp);
+                                Vector3 bowUp = new Basis(visQ).Y.Normalized();
+                                float alignDot = bowUp.Dot(expectedUp);
+                                float tiltDeg = Mathf.RadToDeg(MathF.Acos(Math.Clamp(bowUp.Dot(Vector3.Up), -1f, 1f)));
+                                Check(alignDot >= 0.9998f,
+                                    $"Expected Freefall pod visual Basis.Y within 1 deg of -podVel.Normalized(), dot={alignDot:F6}");
+                                Check(tiltDeg >= 25f,
+                                    $"Expected Freefall pod visual tilt >= 25 deg at horizSpeed={dropHorizSpeed:F1}, got {tiltDeg:F2} deg");
+                                sawFreefallBowShockAligned = true;
+                            }
+                        }
                         if (pod.Phase == OrbitalPodPhase.RetroBurn)
                         {
                             sawRetroBurn = true;
+                            if (pod.BurnElapsed >= 0.42f)
+                            {
+                                Vector3 podVel = new(pod.VelX, pod.VelY, pod.VelZ);
+                                Vector3 rightedUp = ArenaRenderer.ResolvePodVisualUp(pod.Phase, pod.BurnElapsed, pod.LastAgl, podVel);
+                                float upDot = rightedUp.Dot(Vector3.Up);
+                                Check(upDot >= 0.9998f,
+                                    $"Expected late RetroBurn (BurnElapsed={pod.BurnElapsed:F3}s) podUp righted to Vector3.Up, dot={upDot:F6}");
+                                sawLateRetroBurnRighted = true;
+                            }
                         }
                         break;
                     }
@@ -4089,6 +4186,8 @@ public partial class Smoke : Node
 
         Check(sawGearEarlyTouchdown, $"Expected >= 30 Wave 0 gear drops on ground while player still in pod (drops={session.ViewState.GroundDrops.Count}, inPod={player.IsInDropPod})");
         Check(sawRetroBurn, "Expected local player pod to enter RetroBurn phase");
+        Check(sawFreefallBowShockAligned, "Expected Freefall bow-shock instance matching playerPodPos aligned with -podVel at horizSpeed >= 40 m/s");
+        Check(sawLateRetroBurnRighted, "Expected late RetroBurn (BurnElapsed >= 0.42s) podUp righted to Vector3.Up");
         Check(sawWideDropFov, $"Expected wide drop-camera FOV >= 80 deg during Freefall, peak offset={_main.CameraJuice.FovOffsetDeg:F2}");
         Check(touchdownTick > 720 && touchdownTick < 1140, $"Expected Sion 1080m player pod touchdown in (720, 1140) ticks, got {touchdownTick}");
         Check(debrisAtTouchdown >= 4, $"Expected >= 4 blown-off petals in DebrisSystem on touchdown, got {debrisAtTouchdown}");
@@ -4111,7 +4210,7 @@ public partial class Smoke : Node
         _main.SetScriptedInput(null);
         _main.SetPhysicsProcess(true);
 
-        GD.Print($"SMOKE INFO: Cut 6b OrbitalDrop verified (touchdownTick={touchdownTick}, debris={debrisAtTouchdown}, postDisp={postDisp:F2}m, bucketsDelta={bucketsDuringDrop - bucketsBefore}, matDups={VehicleVisualInstance.PerfMaterialDupCount})");
+        GD.Print($"SMOKE INFO: Cut 6b OrbitalDrop verified (touchdownTick={touchdownTick}, debris={debrisAtTouchdown}, postDisp={postDisp:F2}m, bucketsDelta={bucketsDuringDrop - bucketsBefore}, matDups={VehicleVisualInstance.PerfMaterialDupCount}, bowAligned={sawFreefallBowShockAligned}, lateRetroRighted={sawLateRetroBurnRighted})");
     }
 
     private async Task VerifyCut7bModularOrdnanceAsync()
