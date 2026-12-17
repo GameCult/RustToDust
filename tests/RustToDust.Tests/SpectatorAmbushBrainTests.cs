@@ -2134,128 +2134,352 @@ namespace RustToDust.Tests
         }
 
         [Fact]
+        public void FloorGuard_WalkersIdleStop_VehiclesBrakeAllAngles_NoBlockedSawtooth_AndClearedHoldGate()
+        {
+            var world = new SyntheticWorldQuery
+            {
+                HeightFunc = (_, _) => 0f,
+                NormalFunc = (_, _) => (0f, 1f, 0f),
+                BlockedFunc = (_, _, _) => false,
+                LosFunc = (_, _, _, _, _, _) => true
+            };
+
+            const float safeR = 120f;
+            const float floorM = 144f;
+
+            // 1. Walkers moving inward while facing inward (fwdDotOut = -1 <= -0.45) must use
+            //    fast idle-stop (Throttle == 0, Brake == false), never slow reverse (Throttle == -1).
+            foreach (var (tier, chassis) in new[]
+            {
+                (SpectatorTier.Tourist, Catalog.Paladin),
+                (SpectatorTier.Patron, Catalog.Raptor),
+                (SpectatorTier.Exemplar, Catalog.Raptor)
+            })
+            {
+                var brain = new SpectatorBrain(tier, seed: 31);
+                brain.Reset(31, 1010, 250, ArenaMapKind.Sion);
+                float testFloor = tier == SpectatorTier.Tourist ? SpectatorRing.SionLateGrandstandFloorM : floorM;
+                var self = CreateSpectatorSelf(1010, new Vector3(testFloor + 10f, 2f, 0f), yaw: -MathF.PI * 0.5f, chassis) with
+                {
+                    Velocity = new Vector3(-15f, 0f, 0f),
+                    Speed = 15f
+                };
+                var obs = new BotObservation
+                {
+                    Self = self,
+                    Match = CreateMatchContext(ArenaMapKind.Sion, safeR),
+                    World = world,
+                    Spectator = new BotSpectatorContext(
+                        tier, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, testFloor + 30f, 0f, 30f, true)
+                };
+                var dec = brain.Decide(in obs);
+                Assert.Equal(0f, dec.Throttle);
+                Assert.False(dec.Brake);
+            }
+
+            // 2. Tracked & Wheeled moving inward across all approach angles (including fwdDotOut <= -0.45)
+            //    must engage active Brake = true with Throttle = 0.
+            foreach (var chassis in new[] { Catalog.Anvil, Catalog.Jackal })
+            {
+                foreach (float yaw in new[] { 0f, -MathF.PI * 0.5f, -MathF.PI * 0.75f })
+                {
+                    var brain = new SpectatorBrain(SpectatorTier.Patron, seed: 32);
+                    brain.Reset(32, 1011, 250, ArenaMapKind.Desert);
+                    var self = CreateSpectatorSelf(1011, new Vector3(floorM + 10f, 2f, 0f), yaw: yaw, chassis) with
+                    {
+                        Velocity = new Vector3(-15f, 0f, 0f),
+                        Speed = 15f
+                    };
+                    var obs = new BotObservation
+                    {
+                        Self = self,
+                        Match = CreateMatchContext(ArenaMapKind.Desert, safeR),
+                        World = world,
+                        Spectator = new BotSpectatorContext(
+                            SpectatorTier.Patron, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, floorM + 30f, 0f, 30f, true)
+                    };
+                    var dec = brain.Decide(in obs);
+                    Assert.Equal(0f, dec.Throttle);
+                    Assert.True(dec.Brake, $"{chassis.Id} yaw={yaw:F2} moving inward must engage active Brake");
+                }
+            }
+
+            // 3. Blocked inside hardFloor - 4m facing inward (fwdDotOut ~ -0.71) with low inward velocity
+            //    must never drive inward (kills SpectatorBrain.cs:930 60-tick sawtooth).
+            var blockedWorld = new SyntheticWorldQuery
+            {
+                HeightFunc = (_, _) => 0f,
+                NormalFunc = (_, _) => (0f, 1f, 0f),
+                BlockedFunc = (x, z, _) => x > floorM - 1f && x < floorM + 18f && MathF.Abs(z) < 18f,
+                LosFunc = (_, _, _, _, _, _) => true
+            };
+            var sawtoothBrain = new SpectatorBrain(SpectatorTier.Exemplar, seed: 33);
+            sawtoothBrain.Reset(33, 1012, 250, ArenaMapKind.Sion);
+            var blockedSelf = CreateSpectatorSelf(1012, new Vector3(floorM - 4f, 2f, 0f), yaw: -MathF.PI * 0.75f, Catalog.Raptor) with
+            {
+                Velocity = new Vector3(-0.5f, 0f, -0.5f),
+                Speed = 0.71f
+            };
+            var obsSawtooth = new BotObservation
+            {
+                Self = blockedSelf,
+                Match = CreateMatchContext(ArenaMapKind.Sion, safeR),
+                World = blockedWorld,
+                Spectator = new BotSpectatorContext(
+                    SpectatorTier.Exemplar, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, floorM + 30f, 0f, 30f, true)
+            };
+            var decSawtooth = sawtoothBrain.Decide(in obsSawtooth);
+            Assert.True(decSawtooth.Throttle <= 0.05f,
+                $"Blocked Exemplar inside hardFloor facing inward must not drive inward (Throttle={decSawtooth.Throttle:F2})");
+
+            // 4. SpectatorRing Cleared -> Neutral gate holds Cleared outward clearance while inside hardFloor
+            //    or moving inward, and releases to Neutral once outside hardFloor + margin.
+            var ring = new SpectatorRing(seed: 42);
+            var patron = ring.Spectators.First(s => s.Tier == SpectatorTier.Patron);
+            float r = ring.SafeRadius;
+            var outsideContender = new[] { new RingContact(0, ring.SafeCenterX + r + 35f, ring.SafeCenterZ, true) };
+            patron.X = ring.SafeCenterX + r + 10f; // inside SafeRadius + 24m
+            patron.Z = ring.SafeCenterZ;
+            patron.VelX = -8f;
+            patron.VelZ = 0f;
+            patron.Stance = SpectatorStance.Cleared;
+            patron.TargetContenderId = 0;
+
+            var insideContender = new[] { new RingContact(0, ring.SafeCenterX, ring.SafeCenterZ, true) };
+            ring.UpdateClearance(insideContender, 1f / 60f, static (_, _) => true);
+            Assert.Equal(SpectatorStance.Cleared, patron.Stance);
+            Assert.Null(patron.TargetContenderId);
+            Assert.Equal(0, ring.CountClearedFor(0));
+
+            // Brain in Cleared-retreat state (AssignedTargetContenderId == null) must arrest inward motion and not fire
+            var retreatBrain = new SpectatorBrain(SpectatorTier.Patron, seed: 42);
+            retreatBrain.Reset(42, patron.Id, 251, ArenaMapKind.Desert);
+            var retreatSelf = CreateSpectatorSelf(patron.Id, new Vector3(r + 10f, 2f, 0f), yaw: 0f, patron.Grid.Spec) with
+            {
+                Velocity = new Vector3(-8f, 0f, 0f),
+                Speed = 8f
+            };
+            var obsRetreat = new BotObservation
+            {
+                Self = retreatSelf,
+                VisibleContenders = new[]
+                {
+                    new BotVisibleContender(0, 0, Vector3.Zero, new Vector3(0f, 2f, 0f), Vector3.Zero, 0f, Catalog.Jackal, 1f, 1f, 0f)
+                },
+                Match = CreateMatchContext(ArenaMapKind.Desert, r),
+                World = world,
+                Spectator = new BotSpectatorContext(
+                    SpectatorTier.Patron, SpectatorStance.Cleared, null, false, 0f, 0f, 0f, float.PositiveInfinity, r + 35f, 0f, 35f, true)
+            };
+            var decRetreat = retreatBrain.Decide(in obsRetreat);
+            Assert.False(decRetreat.Fire);
+            Assert.Equal(0f, decRetreat.Throttle);
+
+            // Once safely outside SafeRadius + 24m + margin with inward velocity cleared, flips back to Neutral
+            patron.X = ring.SafeCenterX + r + 30f;
+            patron.VelX = 0f;
+            ring.UpdateClearance(insideContender, 1f / 60f, static (_, _) => true);
+            Assert.Equal(SpectatorStance.Neutral, patron.Stance);
+        }
+
+        [Fact]
         public void Live8BotEndgame_MultiSeedDesertAndSion_AllTiersHoldGrandstandAndOuterMargins()
         {
-            foreach (int seed in new[] { 42, 77, 101 })
+            int[] seeds = { 42, 77, 101, 7, 13, 202 };
+            var failures = new List<string>();
+
+            void RunScenario(
+                string label,
+                int seed,
+                ArenaMapKind map,
+                float floorM,
+                float beforeEndSec,
+                float contenderRadiusM,
+                int tickCount,
+                bool allowCross180Evacuation)
             {
-                foreach (var (map, floorM) in new[]
+                using var session = new ArenaSession(
+                    seed: seed,
+                    mapKind: map,
+                    slot0Human: false,
+                    skipInitialDrop: true,
+                    botBrainFactory: slot => LiveBotRoster.CreateBrainForSlot(seed, slot, 1, BotDifficultyTier.Mixed),
+                    recordStepEvents: false,
+                    enableBackgroundCollisionWarm: false);
+
+                session.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration - beforeEndSec;
+                session.State.Spectators.UpdateSafeRadius(session.State.Time);
+                var ring = session.State.Spectators;
+
+                for (int i = 0; i < session.State.Contenders.Count; i++)
                 {
-                    (ArenaMapKind.Desert, SpectatorRing.DesertLateGrandstandFloorM),
-                    (ArenaMapKind.Sion, SpectatorRing.SionLateGrandstandFloorM)
-                })
+                    float ang = i * (MathF.Tau / session.State.Contenders.Count);
+                    session.SetContenderPose(
+                        session.State.Contenders[i].Id,
+                        ring.SafeCenterX + MathF.Cos(ang) * contenderRadiusM,
+                        ring.SafeCenterZ + MathF.Sin(ang) * contenderRadiusM);
+                }
+
+                // Use natural GetPerimeterSlot placements (preserving steep walkable/scramble Sion slopes
+                // and blocked-ahead buildings, only nudging clear if a slot lands inside a solid building
+                // wall or on an un-standable sheer vertical cliff face ny < 0.50 at tick 0).
+                foreach (var s in ring.Spectators)
                 {
-                    foreach (float beforeEndSec in new[] { 25f, 0f })
+                    var (sx, sz) = ring.GetPerimeterSlot(s);
+                    if (map == ArenaMapKind.Sion)
                     {
-                        using var session = new ArenaSession(
-                            seed: seed,
-                            mapKind: map,
-                            slot0Human: false,
-                            skipInitialDrop: true,
-                            botBrainFactory: slot => LiveBotRoster.CreateBrainForSlot(seed, slot, 1, BotDifficultyTier.Mixed),
-                            recordStepEvents: false,
-                            enableBackgroundCollisionWarm: false);
-
-                        session.State.Time = SpectatorRing.GraceDuration + SpectatorRing.ShrinkDuration - beforeEndSec;
-                        session.State.Spectators.UpdateSafeRadius(session.State.Time);
-                        var ring = session.State.Spectators;
-
-                        for (int i = 0; i < session.State.Contenders.Count; i++)
+                        float pad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 1.5f;
+                        bool needsClear = session.State.IsSolidBuildingAtXz(sx, sz, pad) ||
+                                          session.State.Terrain.SampleNormal(sx, sz).Ny < 0.72f;
+                        if (needsClear)
                         {
-                            float ang = i * (MathF.Tau / session.State.Contenders.Count);
-                            session.SetContenderPose(
-                                session.State.Contenders[i].Id,
-                                ring.SafeCenterX + MathF.Cos(ang) * 40f,
-                                ring.SafeCenterZ + MathF.Sin(ang) * 40f);
-                        }
-
-                        foreach (var s in ring.Spectators)
-                        {
-                            var (sx, sz) = ring.GetPerimeterSlot(s);
-                            if (map == ArenaMapKind.Sion)
+                            float baseR = MathF.Sqrt((sx - ring.SafeCenterX) * (sx - ring.SafeCenterX) + (sz - ring.SafeCenterZ) * (sz - ring.SafeCenterZ));
+                            float baseAng = MathF.Atan2(sz - ring.SafeCenterZ, sx - ring.SafeCenterX);
+                            bool cleared = false;
+                            for (int step = 1; step <= 16 && !cleared; step++)
                             {
-                                float baseR = MathF.Max(
-                                    ring.SafeRadius + 25f,
-                                    MathF.Sqrt((sx - ring.SafeCenterX) * (sx - ring.SafeCenterX) + (sz - ring.SafeCenterZ) * (sz - ring.SafeCenterZ)));
-                                if (s.Tier == SpectatorTier.Tourist)
+                                float candR = baseR + step * 4f;
+                                for (int aSign = 0; aSign <= 2 && !cleared; aSign++)
                                 {
-                                    baseR = MathF.Max(baseR, floorM + 4f);
-                                }
-                                float baseAng = MathF.Atan2(sz - ring.SafeCenterZ, sx - ring.SafeCenterX);
-                                float pad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 1.5f;
-                                bool validStart = !session.State.IsSolidBuildingAtXz(sx, sz, pad) &&
-                                                  session.State.Terrain.SampleNormal(sx, sz).Ny >= 0.82f;
-                                for (int step = 0; step <= 16 && !validStart; step++)
-                                {
-                                    float candR = baseR + step * 8f;
-                                    for (int aSign = 0; aSign <= 2 && !validStart; aSign++)
+                                    float ang = baseAng + (aSign == 0 ? 0f : (aSign == 1 ? 1f : -1f) * step * 0.03f);
+                                    float cx = ring.SafeCenterX + MathF.Cos(ang) * candR;
+                                    float cz = ring.SafeCenterZ + MathF.Sin(ang) * candR;
+                                    if (!session.State.IsSolidBuildingAtXz(cx, cz, pad) &&
+                                        session.State.Terrain.SampleNormal(cx, cz).Ny >= 0.72f)
                                     {
-                                        float ang = baseAng + (aSign == 0 ? 0f : (aSign == 1 ? 1f : -1f) * (step + 1) * 0.04f);
-                                        float cx = ring.SafeCenterX + MathF.Cos(ang) * candR;
-                                        float cz = ring.SafeCenterZ + MathF.Sin(ang) * candR;
-                                        if (!session.State.IsSolidBuildingAtXz(cx, cz, pad) &&
-                                            session.State.Terrain.SampleNormal(cx, cz).Ny >= 0.82f)
-                                        {
-                                            sx = cx;
-                                            sz = cz;
-                                            validStart = true;
-                                        }
+                                        sx = cx;
+                                        sz = cz;
+                                        cleared = true;
                                     }
                                 }
                             }
-                            float syaw = MathF.Atan2(ring.SafeCenterX - sx, ring.SafeCenterZ - sz);
-                            session.SetSpectatorPose(s.Id, sx, sz, syaw);
+                        }
+                    }
+                    float syaw = MathF.Atan2(ring.SafeCenterX - sx, ring.SafeCenterZ - sz);
+                    session.SetSpectatorPose(s.Id, sx, sz, syaw);
+                }
+
+                int specCount = ring.Spectators.Count;
+                bool[] spawnBlocked = new bool[specCount];
+                for (int i = 0; i < specCount; i++)
+                {
+                    var s = ring.Spectators[i];
+                    float pad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 1.4f;
+                    spawnBlocked[i] = session.State.IsSolidBuildingAtXz(s.X, s.Z, pad);
+                }
+                bool[] exemplarClearedFloor = new bool[specCount];
+                int below180StartTick = ring.SafeRadius < 180f ? 0 : -1;
+                float worstDeficit = 0f;
+                string? worstMsg = null;
+
+                for (int tick = 0; tick < tickCount; tick++)
+                {
+                    session.Step();
+                    if (below180StartTick < 0 && ring.SafeRadius < 180f)
+                    {
+                        below180StartTick = tick;
+                    }
+
+                    float outerMarginFloor = ring.SafeRadius + 24f;
+                    float touristFloor = MathF.Max(outerMarginFloor, floorM);
+
+                    for (int i = 0; i < specCount; i++)
+                    {
+                        var s = ring.Spectators[i];
+                        if (!s.Alive || s.Stance != SpectatorStance.Neutral)
+                        {
+                            continue;
                         }
 
-                        bool startedBelow180 = ring.SafeRadius < 180f;
-                        int below180StartTick = startedBelow180 ? 0 : -1;
-                        int tickCount = beforeEndSec > 0f ? 780 : 480;
-
-                        for (int tick = 0; tick < tickCount; tick++)
+                        if (s.FireCmd)
                         {
-                            session.Step();
-                            if (below180StartTick < 0 && ring.SafeRadius < 180f)
+                            worstMsg ??= $"{label} {map} seed={seed} tick={tick} Neutral {s.Tier} {s.Id} fired";
+                        }
+
+                        float dist = MathF.Sqrt(
+                            (s.X - ring.SafeCenterX) * (s.X - ring.SafeCenterX) +
+                            (s.Z - ring.SafeCenterZ) * (s.Z - ring.SafeCenterZ));
+
+                        if (s.Tier == SpectatorTier.Tourist)
+                        {
+                            float deficit = touristFloor - dist;
+                            if (deficit > 0.1f && deficit > worstDeficit)
                             {
-                                below180StartTick = tick;
+                                worstDeficit = deficit;
+                                float ny = session.State.Terrain.SampleNormal(s.X, s.Z).Ny;
+                                float pad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 1.4f;
+                                bool blkNow = session.State.IsSolidBuildingAtXz(s.X, s.Z, pad);
+                                worstMsg = $"{label} {map} seed={seed} tick={tick} Tourist {s.Id} bled to {dist:F2}m < {touristFloor:F2}m (SafeR={ring.SafeRadius:F2}m, spawnBlk={spawnBlocked[i]}, blkNow={blkNow}, ny={ny:F2}, spd={MathF.Sqrt(s.VelX*s.VelX+s.VelZ*s.VelZ):F1}, thr={s.ThrottleCmd:F2}, str={s.SteerCmd:F2}, scram={s.IsScrambling})";
                             }
-
-                            float outerMarginFloor = ring.SafeRadius + 24f;
-                            float touristFloor = MathF.Max(outerMarginFloor, floorM);
-
-                            for (int i = 0; i < ring.Spectators.Count; i++)
+                        }
+                        else if (s.Tier == SpectatorTier.Patron)
+                        {
+                            float deficit = outerMarginFloor - dist;
+                            if (deficit > 0.1f && deficit > worstDeficit)
                             {
-                                var s = ring.Spectators[i];
-                                if (!s.Alive || s.Stance != SpectatorStance.Neutral)
+                                worstDeficit = deficit;
+                                float ny = session.State.Terrain.SampleNormal(s.X, s.Z).Ny;
+                                float pad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 1.4f;
+                                bool blkNow = session.State.IsSolidBuildingAtXz(s.X, s.Z, pad);
+                                worstMsg = $"{label} {map} seed={seed} tick={tick} Patron {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m, spawnBlk={spawnBlocked[i]}, blkNow={blkNow}, ny={ny:F2}, spd={MathF.Sqrt(s.VelX*s.VelX+s.VelZ*s.VelZ):F1}, thr={s.ThrottleCmd:F2}, brk={s.BrakeCmd})";
+                            }
+                        }
+                        else if (ring.SafeRadius < 180f)
+                        {
+                            float deficit = outerMarginFloor - dist;
+                            if (!allowCross180Evacuation)
+                            {
+                                if (deficit > 0.1f && deficit > worstDeficit)
                                 {
-                                    continue;
+                                    worstDeficit = deficit;
+                                    worstMsg = $"{label} {map} seed={seed} tick={tick} Exemplar {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m)";
                                 }
-
-                                Assert.False(s.FireCmd, $"{map} seed={seed} beforeEnd={beforeEndSec}s tick={tick} Neutral {s.Tier} {s.Id} fired");
-
-                                float dist = MathF.Sqrt(
-                                    (s.X - ring.SafeCenterX) * (s.X - ring.SafeCenterX) +
-                                    (s.Z - ring.SafeCenterZ) * (s.Z - ring.SafeCenterZ));
-
-                                if (s.Tier == SpectatorTier.Tourist)
+                            }
+                            else
+                            {
+                                if (deficit <= 0.1f)
                                 {
-                                    Assert.True(dist >= touristFloor - 0.1f,
-                                        $"{map} seed={seed} beforeEnd={beforeEndSec}s tick={tick} Tourist {s.Id} bled to {dist:F2}m < {touristFloor:F2}m (SafeR={ring.SafeRadius:F2}m)");
+                                    exemplarClearedFloor[i] = true;
                                 }
-                                else if (s.Tier == SpectatorTier.Patron)
+                                else if ((exemplarClearedFloor[i] || (below180StartTick >= 0 && tick >= below180StartTick + 450)) && deficit > worstDeficit)
                                 {
-                                    Assert.True(dist >= outerMarginFloor - 0.1f,
-                                        $"{map} seed={seed} beforeEnd={beforeEndSec}s tick={tick} Patron {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m)");
-                                }
-                                else if (ring.SafeRadius < 180f &&
-                                         (startedBelow180 || (below180StartTick >= 0 && tick >= below180StartTick + 450)))
-                                {
-                                    Assert.True(dist >= outerMarginFloor - 0.1f,
-                                        $"{map} seed={seed} beforeEnd={beforeEndSec}s tick={tick} Exemplar {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m)");
+                                    worstDeficit = deficit;
+                                    float ny = session.State.Terrain.SampleNormal(s.X, s.Z).Ny;
+                                    float pad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 1.4f;
+                                    bool blkNow = session.State.IsSolidBuildingAtXz(s.X, s.Z, pad);
+                                    worstMsg = $"{label} {map} seed={seed} tick={tick} (below180={below180StartTick}, cleared={exemplarClearedFloor[i]}) Exemplar {s.Id} bled to {dist:F2}m < {outerMarginFloor:F2}m (SafeR={ring.SafeRadius:F2}m, spawnBlk={spawnBlocked[i]}, blkNow={blkNow}, ny={ny:F2}, spd={MathF.Sqrt(s.VelX*s.VelX+s.VelZ*s.VelZ):F1}, thr={s.ThrottleCmd:F2}, str={s.SteerCmd:F2})";
                                 }
                             }
                         }
                     }
                 }
+
+                if (worstMsg is not null)
+                {
+                    failures.Add(worstMsg);
+                }
             }
+
+            foreach (int seed in seeds)
+            {
+                // 1. shrink-final (starts already <180m SafeRadius; zero +450 exemption)
+                RunScenario("shrink-final", seed, ArenaMapKind.Desert, SpectatorRing.DesertLateGrandstandFloorM,
+                    beforeEndSec: 25f, contenderRadiusM: 40f, tickCount: 900, allowCross180Evacuation: false);
+                RunScenario("shrink-final", seed, ArenaMapKind.Sion, SpectatorRing.SionLateGrandstandFloorM,
+                    beforeEndSec: 15f, contenderRadiusM: 40f, tickCount: 900, allowCross180Evacuation: false);
+
+                // 2. edge-close-duel (SafeRadius at final 85m Desert / 120m Sion; contenders fighting near ring edge)
+                RunScenario("edge-close-duel", seed, ArenaMapKind.Desert, SpectatorRing.DesertLateGrandstandFloorM,
+                    beforeEndSec: 0f, contenderRadiusM: 70f, tickCount: 900, allowCross180Evacuation: false);
+                RunScenario("edge-close-duel", seed, ArenaMapKind.Sion, SpectatorRing.SionLateGrandstandFloorM,
+                    beforeEndSec: 0f, contenderRadiusM: 105f, tickCount: 900, allowCross180Evacuation: false);
+
+                // 3. cross-180-sion (starts above 180m at ~191.5m, shrinks past 180m down to 120m over 1500 ticks)
+                RunScenario("cross-180-sion", seed, ArenaMapKind.Sion, SpectatorRing.SionLateGrandstandFloorM,
+                    beforeEndSec: 25f, contenderRadiusM: 60f, tickCount: 1500, allowCross180Evacuation: true);
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
         }
 
         [Fact]

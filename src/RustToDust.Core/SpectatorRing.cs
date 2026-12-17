@@ -549,7 +549,20 @@ namespace RustToDust.Core
                     if (!spec.TargetContenderId.HasValue ||
                         !TryFindAliveContact(contenders, spec.TargetContenderId.Value, out var contact, out int cIdx))
                     {
-                        ResetToNeutral(spec);
+                        if (IsClearedReadyForNeutral(spec))
+                        {
+                            ResetToNeutral(spec);
+                        }
+                        else
+                        {
+                            spec.Stance = SpectatorStance.Cleared;
+                            int slotIdx = FindSlotIndex(spec);
+                            if (slotIdx >= 0)
+                            {
+                                ClearSlotProvocation(slotIdx);
+                            }
+                            ReleaseClearedToNeutralOrOutwardHold(spec);
+                        }
                     }
                     else
                     {
@@ -562,7 +575,7 @@ namespace RustToDust.Core
                         !TryFindAliveContact(contenders, spec.TargetContenderId.Value, out var contact, out int cIdx) ||
                         ComputeClearancePressure(contact) <= 0f)
                     {
-                        ResetToNeutral(spec);
+                        ReleaseClearedToNeutralOrOutwardHold(spec);
                     }
                     else
                     {
@@ -670,7 +683,7 @@ namespace RustToDust.Core
                     {
                         break;
                     }
-                    ResetToNeutral(_spectators[dropIdx]);
+                    ReleaseClearedToNeutralOrOutwardHold(_spectators[dropIdx]);
                     clearedCounts[c]--;
                 }
             }
@@ -704,7 +717,7 @@ namespace RustToDust.Core
                         int staleIdx = FindStaleNoLosCleared(contender.Id);
                         if (staleIdx >= 0)
                         {
-                            ResetToNeutral(_spectators[staleIdx]);
+                            ReleaseClearedToNeutralOrOutwardHold(_spectators[staleIdx]);
                             currentCleared--;
                         }
                     }
@@ -1176,6 +1189,47 @@ namespace RustToDust.Core
                 }
             }
             return outsideDist + aggroExcess;
+        }
+
+        private bool IsClearedReadyForNeutral(SpectatorState spec)
+        {
+            if (spec.Grid.Spec.IsVtol)
+            {
+                return true;
+            }
+
+            float dx = spec.X - SafeCenterX;
+            float dz = spec.Z - SafeCenterZ;
+            float selfR = MathF.Sqrt(dx * dx + dz * dz);
+            float hardFloor = SafeRadius + 24f;
+            if (spec.Tier == SpectatorTier.Tourist)
+            {
+                float grandstandFloor = StartRadius > 800f ? SionLateGrandstandFloorM : DesertLateGrandstandFloorM;
+                hardFloor = MathF.Max(hardFloor, grandstandFloor);
+            }
+
+            float outX = selfR > 1e-3f ? dx / selfR : 0f;
+            float outZ = selfR > 1e-3f ? dz / selfR : 0f;
+            float inwardVel = -(spec.VelX * outX + spec.VelZ * outZ);
+            float margin = inwardVel > 0.15f
+                ? MathF.Max(6f, 6f + inwardVel * 0.7f + (inwardVel * inwardVel) / 7.5f)
+                : 0.5f;
+            return selfR >= hardFloor + margin;
+        }
+
+        private void ReleaseClearedToNeutralOrOutwardHold(SpectatorState spec)
+        {
+            if (IsClearedReadyForNeutral(spec))
+            {
+                ResetToNeutral(spec);
+                return;
+            }
+
+            // Hold Cleared stance (with target cleared) until safely outside hardFloor + margin
+            // so returning Patrons/Exemplars/Tourists never drop back to Neutral while still inside floor moving inward.
+            spec.TargetContenderId = null;
+            spec.HasTargetLos = false;
+            spec.TimeSinceLastSeen = TargetMemoryDuration + 1f;
         }
 
         private void ResetToNeutral(SpectatorState spec)
