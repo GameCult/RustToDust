@@ -137,8 +137,8 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 return _tier switch
                 {
                     SpectatorTier.Tourist => DecideNeutralTourist(in obs, in ctx),
-                    SpectatorTier.Patron => DecideNeutralPatron(in obs, in ctx, dt),
-                    _ => DecideNeutralExemplar(in obs, in ctx, dt)
+                    SpectatorTier.Patron => DecideNeutralPatron(in obs, in ctx),
+                    _ => DecideNeutralExemplar(in obs, in ctx)
                 };
             }
 
@@ -284,7 +284,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 FireGroupMask: 0);
         }
 
-        private BotDecision DecideNeutralPatron(in BotObservation obs, in BotSpectatorContext ctx, float dt)
+        private BotDecision DecideNeutralPatron(in BotObservation obs, in BotSpectatorContext ctx)
         {
             bool needsPerch = !_hasPerch || MathF.Abs(obs.Match.SafeRingRadius - _perchSafeRadius) >= 10f;
             if (needsPerch && (ctx.AllowHeavyReplan || !_hasPerch))
@@ -397,7 +397,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 _perchZ,
                 minOuterMarginM: 24f);
 
-            _perchTransitTime += dt;
+            _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
             var steering = _nav.SteerTowardGoal(
                 in obs,
                 wpX,
@@ -420,7 +420,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 FireGroupMask: 0);
         }
 
-        private BotDecision DecideNeutralExemplar(in BotObservation obs, in BotSpectatorContext ctx, float dt)
+        private BotDecision DecideNeutralExemplar(in BotObservation obs, in BotSpectatorContext ctx)
         {
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
@@ -637,7 +637,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     minOuterMarginM: 24f);
             }
 
-            _perchTransitTime += dt;
+            _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
 
             var steering = _nav.SteerTowardGoal(
                 in obs,
