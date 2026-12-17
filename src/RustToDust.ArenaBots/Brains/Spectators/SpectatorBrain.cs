@@ -405,7 +405,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 hasCombatTarget: false,
                 aimX: centerX,
                 aimZ: centerZ,
-                slowApproach: true);
+                slowApproach: distSq < 18f * 18f);
 
             return new BotDecision(
                 Throttle: steering.Throttle,
