@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading.Tasks;
 using Godot;
 using RustToDust.Core;
+using RustToDust.Ymir;
 
 namespace RustToDust.Client.Tests;
 
@@ -41,6 +42,13 @@ public partial class VisualProbe : Node3D
 
     private async Task RunAsync()
     {
+        if (Main.HasCmdlineFlag("--sion-water") ||
+            string.Equals(System.Environment.GetEnvironmentVariable("RTD_WATER_PROBE"), "1", StringComparison.Ordinal))
+        {
+            await RunSionWaterProbeAsync();
+            return;
+        }
+
         int exitCode = 0;
         try
         {
@@ -246,6 +254,203 @@ public partial class VisualProbe : Node3D
     private void Finish(int code)
     {
         GetTree().Quit(code);
+    }
+
+    private async Task RunSionWaterProbeAsync()
+    {
+        int exitCode = 0;
+        try
+        {
+            int masterBus = AudioServer.GetBusIndex("Master");
+            if (masterBus >= 0)
+            {
+                AudioServer.SetBusMute(masterBus, true);
+            }
+
+            var main = GD.Load<PackedScene>("res://Main.tscn").Instantiate<Main>();
+            main.InitialMapKindOverride = ArenaMapKind.Desert;
+            main.InitialSkipDropOverride = true;
+            main.InitialSkipMenuOverride = true;
+            AddChild(main);
+
+            for (int f = 0; f < 3; f++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            Check(main.Failure is null, $"Main Desert init failed: {main.Failure}");
+            Check(!main.SionWater.Visible && main.SionWater.ChunkCount == 0 && main.SionWater.TriangleCount == 0,
+                $"Expected 0 water chunks/tris and Visible=false on Desert, got vis={main.SionWater.Visible} chunks={main.SionWater.ChunkCount} tris={main.SionWater.TriangleCount}");
+
+            main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+            Check(main.Failure is null, $"Main Sion Reset failed: {main.Failure}");
+
+            main.SetPhysicsProcess(false);
+            main.SetProcess(false);
+            main.Hud.Visible = false;
+            main.Atmosphere.SnapWeather(WeatherPresets.ClearAlpine);
+
+            for (int f = 0; f < 2; f++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            Check(main.SionWater.Visible, "Expected SionWater.Visible == true on Sion");
+            Check(main.SionWater.ChunkCount is >= 1 and <= 64, $"Expected 1..64 water chunks, got {main.SionWater.ChunkCount}");
+            Check(main.SionWater.TriangleCount > 10_000, $"Expected >10000 water tris, got {main.SionWater.TriangleCount}");
+            Check(main.SionWater.WaterMaterial?.Shader is not null, "Expected valid SionWater ShaderMaterial");
+
+            var localSession = (LocalArenaSession)main.Session;
+            MatchState sionState = localSession.ViewState;
+            TerrainField terr = sionState.Terrain;
+            SionMapData sionMap = sionState.SionMap!;
+
+            // Place 6+ contenders wading in Rhone + La Sionne for analytic Kelvin V-wake load test
+            var wakeSpots = new List<(float X, float Z, float Yaw)>();
+            for (float z = 945f; z >= 830f && wakeSpots.Count < 6; z -= 18f)
+            {
+                for (float dx = -30f; dx <= 30f; dx += 4f)
+                {
+                    float x = 52f + (958f - z) * 0.95f + dx;
+                    if (sionMap.IsWaterAt(x, z))
+                    {
+                        float by = terr.SampleHeight(x, z);
+                        float sy = sionMap.Streets.SampleStreetMaxY(x, z);
+                        if (!float.IsFinite(sy) || sy <= by + 0.25f)
+                        {
+                            wakeSpots.Add((x, z, Mathf.DegToRad(-145f)));
+                            break;
+                        }
+                    }
+                }
+            }
+            if (sionMap.IsWaterAt(94.1f, 39.4f))
+            {
+                wakeSpots.Add((94.1f, 39.4f, MathF.Atan2(113.5f - 94.1f, 54.8f - 39.4f)));
+            }
+
+            int placedWakes = 0;
+            for (int i = 0; i < sionState.Contenders.Count && placedWakes < wakeSpots.Count; i++)
+            {
+                var c = sionState.Contenders[i];
+                if (c.Grid.Spec.IsVtol)
+                {
+                    continue;
+                }
+                var sp = wakeSpots[placedWakes++];
+                c.Lifecycle = ContenderLifecycle.Active;
+                localSession.Inner.SetContenderPose(c.Id, sp.X, sp.Z, sp.Yaw);
+                c.Speed = 5.5f;
+            }
+
+            Vector3 rhoneCam = new(52f, terr.SampleHeight(52f, 958f) + 15.0f, 958f);
+            Vector3 rhoneLook = new(178f, terr.SampleHeight(178f, 822f) + 4.0f, 822f);
+            void SyncPose(Vector3 camPos, Vector3 lookPt)
+            {
+                main.Camera.GlobalPosition = camPos;
+                main.Camera.LookAt(lookPt, Vector3.Up);
+                main.Terrain.UpdateTileLod(camPos);
+                main.Terrain.Sync(terr, sionMap);
+                main.WorldCity.SetDemContext(main.Terrain.SionDemTex, main.Terrain.SionDemMinY, main.Terrain.SionDemScaleSpan, main.Terrain.SionDemGridRes, main.Terrain.MapSizeMeters);
+                main.WorldCity.FlushPendingTilesSync(sionState, camPos);
+                main.Streets.FlushVisibleTilesSync(sionState, main.Terrain, camPos);
+                main.Foliage.Sync(sionState, camPos);
+                main.Props.Sync(sionState, camPos);
+                main.GroundCover.Sync(main.Terrain, sionMap, main.Atmosphere, camPos, 1.0f);
+                main.Arena.Sync(localSession, 1.0f, 1f / 60f, 1.0f);
+                main.SionWater.Sync(sionState, camPos);
+            }
+
+            SyncPose(rhoneCam, rhoneLook);
+            Check(main.SionWater.ActiveWakeCount >= 6,
+                $"Expected >= 6 active wading wakes for Forward+ GPU gate, got {main.SionWater.ActiveWakeCount}");
+
+            Rid vpRid = GetViewport().GetViewportRid();
+            RenderingServer.ViewportSetMeasureRenderTime(vpRid, true);
+
+            for (int f = 0; f < 14; f++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            // Paired interleaved A/B GPU frame-time gate (ABBAABBA)
+            var samplesOn = new List<double>(48);
+            var samplesOff = new List<double>(48);
+            bool[] pattern = { true, false, false, true, true, false, false, true };
+            foreach (bool showWater in pattern)
+            {
+                main.SionWater.Visible = showWater;
+                for (int f = 0; f < 10; f++)
+                {
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    if (f >= 2)
+                    {
+                        double gpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(vpRid);
+                        if (showWater) samplesOn.Add(gpuMs);
+                        else samplesOff.Add(gpuMs);
+                    }
+                }
+            }
+            main.SionWater.Visible = true;
+
+            samplesOn.Sort();
+            samplesOff.Sort();
+            double medianOn = samplesOn[samplesOn.Count / 2];
+            double medianOff = samplesOff[samplesOff.Count / 2];
+            double deltaMs = medianOn - medianOff;
+            GD.Print($"SION_WATER_AB: renderer={RenderingServer.GetVideoAdapterName()} medianOn={medianOn:F3}ms medianOff={medianOff:F3}ms delta={deltaMs:F3}ms chunks={main.SionWater.ChunkCount} tris={main.SionWater.TriangleCount} wakes={main.SionWater.ActiveWakeCount}");
+            Check(deltaMs < 1.0, $"SionWater Forward+ GPU delta {deltaMs:F3}ms exceeded hard 1.0ms gate");
+
+            if (DisplayServer.GetName() != "headless")
+            {
+                string repoRoot = Path.GetFullPath(Path.Combine(ProjectSettings.GlobalizePath("res://"), ".."));
+                string outDir = Path.Combine(repoRoot, "artifacts", "water_previews");
+                Directory.CreateDirectory(outDir);
+
+                async Task CaptureAsync(string name, Vector3 camPos, Vector3 lookPt, WeatherState weather)
+                {
+                    localSession.ApplyAuthoritativeWeather(weather);
+                    main.Atmosphere.SnapWeather(weather);
+                    main.Arena.SetAtmosphereLighting(main.Atmosphere.NightFactor, main.Atmosphere.CurrentVisualWeather);
+                    SyncPose(camPos, lookPt);
+                    for (int f = 0; f < 4; f++)
+                    {
+                        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    }
+                    Image? cap = GetViewport().GetTexture()?.GetImage();
+                    if (cap is not null)
+                    {
+                        string p = Path.Combine(outDir, name);
+                        cap.SavePng(p);
+                        GD.Print($"SION_WATER_CAPTURE: {p}");
+                    }
+                }
+
+                await CaptureAsync("sion_water_rhone_bridge.png", rhoneCam, rhoneLook, WeatherPresets.ClearAlpine);
+
+                Vector3 canalCam = new(78f, terr.SampleHeight(78f, 18f) + 7.5f, 18f);
+                Vector3 canalLook = new(114f, terr.SampleHeight(114f, 55f) + 1.5f, 55f);
+                await CaptureAsync("sion_water_la_sionne_canal.png", canalCam, canalLook, WeatherPresets.ClearAlpine);
+
+                WeatherState golden = WeatherPresets.Resolve(WeatherMode.Clear, TimeOfDayMode.GoldenHour, ArenaMapKind.Sion);
+                await CaptureAsync("sion_water_rhone_golden_hour.png", rhoneCam, rhoneLook, golden);
+
+                WeatherState rain = WeatherPresets.Resolve(WeatherMode.RainStorm, TimeOfDayMode.Day, ArenaMapKind.Sion);
+                await CaptureAsync("sion_water_rhone_rain.png", rhoneCam, rhoneLook, rain);
+
+                await CaptureAsync("sion_water_rhone_night.png", rhoneCam, rhoneLook, WeatherPresets.NightClear);
+            }
+
+            Check(_failures.Count == 0, $"Encountered {_failures.Count} failures");
+        }
+        catch (Exception ex)
+        {
+            Check(false, ex.ToString());
+        }
+
+        exitCode = _failures.Count == 0 ? 0 : 1;
+        GD.Print(exitCode == 0 ? "SION_WATER_PROBE RESULT: PASS" : $"SION_WATER_PROBE RESULT: FAIL ({_failures.Count})");
+        Finish(exitCode);
     }
 
     private void SetupEnvironment()

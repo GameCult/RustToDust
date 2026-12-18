@@ -795,7 +795,7 @@ void fragment() {
 				1.0
 			);
 			float w_rubble = clamp(delta_mask * (1.0 - crater_w * 0.35), 0.0, 1.0);
-			float w_shingle = clamp(smoothstep(0.05, 0.42, cls.a) * (1.0 - water_w), 0.0, 1.0);
+			float w_shingle = clamp(smoothstep(0.05, 0.42, cls.a), 0.0, 1.0);
 			float w_urban = clamp(max(is_asphalt, is_paver), 0.0, 1.0);
 			float w_slot3 = max(w_urban, w_shingle);
 			int layer3 = (w_urban >= w_shingle) ? ((is_asphalt >= is_paver) ? 4 : 3) : 5;
@@ -914,7 +914,7 @@ void fragment() {
 
 				// Fade high-frequency PBR normal cleanly into LEADR beyond 140m to prevent distant aliasing
 				float pbr_n_fade = 1.0 - smoothstep(95.0, 240.0, cam_dist);
-				inner_wn = normalize(mix(inner_wn, pbr_wn, clamp(pbr_n_fade * (1.0 - water_w), 0.18, 1.0)));
+				inner_wn = normalize(mix(inner_wn, pbr_wn, clamp(pbr_n_fade, 0.18, 1.0)));
 
 				// Macro aerial base_surface_tex preservation using luminance-anchored detail ratio
 				// (prevents magenta/blue channel blow-up when dividing by dark turf blue channel 0.036)
@@ -968,29 +968,14 @@ void fragment() {
 
 			view_normal = (VIEW_MATRIX * vec4(inner_wn, 0.0)).xyz;
 
-			// Animated downstream SSR Rhone river water inside playable arena
+			// Wet river-shingle PBR bed underneath SionWaterRenderer (no opaque inner-arena water paint)
 			if (water_w > 0.01) {
-				vec3 water_wn = vec3(0.0, 1.0, 0.0);
-				float crest = 0.5;
-				if (dist2 < 25600.0) {
-					float water_fade = 1.0 - smoothstep(70.0, 160.0, cam_dist);
-					vec2 flow_p = wp.xz * 0.42 - vec2(-0.59, 0.81) * (TIME * 0.48);
-					float w0 = value_noise(flow_p);
-					float wx = value_noise(flow_p + vec2(0.18, 0.0)) - w0;
-					float wz = value_noise(flow_p + vec2(0.0, 0.18)) - w0;
-					vec2 w_grad = vec2(wx, wz) * (0.12 * water_w * water_fade);
-					water_wn = normalize(vec3(-w_grad.x, 1.0, -w_grad.y));
-					crest = w0;
-				}
-				vec3 water_vn = normalize((VIEW_MATRIX * vec4(water_wn, 0.0)).xyz);
-				view_normal = normalize(mix(view_normal, water_vn, water_w * 0.96 * (1.0 - smoothstep(0.0, 140.0, border_dist))));
-				vec3 deep_rhone = vec3(0.020, 0.060, 0.074) * mix(0.88, 1.14, crest);
-				inner_alb = mix(inner_alb, deep_rhone, water_w * 0.92);
+				inner_alb *= mix(1.0, 0.42, water_w);
 			}
 
-			inner_rough = mix(land_rgh, 0.06, water_w);
-			inner_spec = mix(pbr_ormh.b, 0.88, water_w);
-			inner_metal = mix(0.02, 0.04, water_w);
+			inner_rough = mix(land_rgh, 0.35, water_w);
+			inner_spec = mix(pbr_ormh.b, 0.52, water_w);
+			inner_metal = 0.02;
 			inner_water = water_w;
 		} else {
 			view_normal = (VIEW_MATRIX * vec4(world_normal, 0.0)).xyz;

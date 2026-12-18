@@ -36,6 +36,7 @@ public partial class Main : Node3D
     private WorldCityRenderer _worldCity = null!;
     private FortressBreachRenderer _fortressBreach = null!;
     private StreetRenderer _streets = null!;
+    private SionWaterRenderer _sionWater = null!;
     private FoliageRenderer _foliage = null!;
     private WorldPropRenderer _props = null!;
     private GroundCoverRenderer _groundCover = null!;
@@ -204,6 +205,7 @@ public partial class Main : Node3D
     public WorldCityRenderer WorldCity => _worldCity;
     public FortressBreachRenderer FortressBreach => _fortressBreach;
     public StreetRenderer Streets => _streets;
+    public SionWaterRenderer SionWater => _sionWater;
     public FoliageRenderer Foliage => _foliage;
     public WorldPropRenderer Props => _props;
     public GroundCoverRenderer GroundCover => _groundCover;
@@ -510,6 +512,9 @@ public partial class Main : Node3D
 
         _streets = new StreetRenderer { Name = "Streets" };
         AddChild(_streets);
+
+        _sionWater = new SionWaterRenderer { Name = "SionWater" };
+        AddChild(_sionWater);
 
         _foliage = new FoliageRenderer { Name = "Foliage" };
         AddChild(_foliage);
@@ -1067,8 +1072,13 @@ public partial class Main : Node3D
                 _worldCity.Sync(session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(session.ViewState, 0f);
                 _streets.Sync(session.ViewState, _terrain, _camera.GlobalPosition);
+                _sionWater.Sync(session.ViewState, _camera.GlobalPosition);
                 _foliage.Sync(session.ViewState, _camera.GlobalPosition);
                 _props.Sync(session.ViewState, _camera.GlobalPosition);
+            }
+            else
+            {
+                _sionWater.HideWater();
             }
             _hud.Sync(session);
             return;
@@ -1529,12 +1539,14 @@ public partial class Main : Node3D
             _worldCity.FlushPendingTilesSync(state, _camera.GlobalPosition);
             _fortressBreach.Sync(state, 0f);
             _streets.FlushVisibleTilesSync(state, _terrain, _camera.GlobalPosition);
+            _sionWater.Sync(state, _camera.GlobalPosition);
             _foliage.Sync(state, _camera.GlobalPosition);
             _props.Sync(state, _camera.GlobalPosition);
             _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
         else
         {
+            _sionWater.HideWater();
             _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
     }
@@ -1995,6 +2007,7 @@ public partial class Main : Node3D
         }
         _worldCity.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
         _streets.SyncBackdrop(_menuSionData, _terrain, _camera.GlobalPosition);
+        _sionWater.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
     }
 
     private void EnsureMenuSionBackdropFoliageAndCover()
@@ -2688,6 +2701,7 @@ public partial class Main : Node3D
             }
             _foliage.Sync(state, _camera.GlobalPosition);
             _props.Sync(state, _camera.GlobalPosition);
+            _sionWater.Sync(state, _camera.GlobalPosition);
             _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
         else
@@ -2695,6 +2709,7 @@ public partial class Main : Node3D
             _worldCity.Visible = false;
             _fortressBreach.ClearVisuals(force: true);
             _streets.Visible = false;
+            _sionWater.HideWater();
             _foliage.Visible = false;
             _props.Visible = false;
             if (!inLobby)
@@ -3959,6 +3974,7 @@ public partial class Main : Node3D
                     _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                     _fortressBreach.Sync(_session.ViewState, 0f);
                     _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
+                    _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
                     _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                     _props.Sync(_session.ViewState, _camera.GlobalPosition);
                     _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
@@ -3966,6 +3982,7 @@ public partial class Main : Node3D
                 else
                 {
                     _fortressBreach.ClearVisuals();
+                    _sionWater.HideWater();
                     _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
                 }
                 _lobbyScreen.Sync(_session);
@@ -4024,6 +4041,7 @@ public partial class Main : Node3D
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(_session.ViewState, (float)delta);
                 _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
+                _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                 _props.Sync(_session.ViewState, _camera.GlobalPosition);
                 _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
@@ -4031,6 +4049,7 @@ public partial class Main : Node3D
             else
             {
                 _fortressBreach.ClearVisuals();
+                _sionWater.HideWater();
                 _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             long th0 = Stopwatch.GetTimestamp();
@@ -4134,6 +4153,7 @@ public partial class Main : Node3D
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(_session.ViewState, (float)simDelta);
                 _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
+                _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                 _props.Sync(_session.ViewState, _camera.GlobalPosition);
                 _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
@@ -4141,6 +4161,7 @@ public partial class Main : Node3D
             else
             {
                 _fortressBreach.ClearVisuals();
+                _sionWater.HideWater();
                 _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             if (!_showcaseConfigured)
@@ -4466,7 +4487,7 @@ public partial class Main : Node3D
         }
         if (_mapKind == ArenaMapKind.Sion)
         {
-            GD.Print($"SionMap: terrainTiles={_terrain.BakedTileCount} gpuScarSlots={_terrain.ActiveGpuScarSlots} ({_terrain.DebugBatchSummary}) bldgTiles={_worldCity.BuildingTileCount} lod1={_worldCity.ActiveLod1TileCount} lod2={_worldCity.ActiveLod2TileCount} culled={_worldCity.CulledTileCount} cityRebuilds={_worldCity.TileRebuilds} cityUploads={_worldCity.StagedUploadCount} cityMaxUploadMs={_worldCity.MaxSingleUploadMs:F2} streetUploads={_streets.StagedUploadCount}");
+            GD.Print($"SionMap: terrainTiles={_terrain.BakedTileCount} gpuScarSlots={_terrain.ActiveGpuScarSlots} ({_terrain.DebugBatchSummary}) bldgTiles={_worldCity.BuildingTileCount} lod1={_worldCity.ActiveLod1TileCount} lod2={_worldCity.ActiveLod2TileCount} culled={_worldCity.CulledTileCount} cityRebuilds={_worldCity.TileRebuilds} cityUploads={_worldCity.StagedUploadCount} cityMaxUploadMs={_worldCity.MaxSingleUploadMs:F2} streetUploads={_streets.StagedUploadCount} waterChunks={_sionWater.ChunkCount} waterTris={_sionWater.TriangleCount} waterWakes={_sionWater.ActiveWakeCount}");
         }
         foreach (var kv in _arena.AssetCache.Vehicles)
         {

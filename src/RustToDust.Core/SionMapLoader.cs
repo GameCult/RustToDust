@@ -209,6 +209,29 @@ namespace RustToDust.Core
         public string AssetFingerprint { get; }
         public float SampleBaseDemAtIndex(int index) => BaseDemMinY + _baseDem[index] * BaseDemScale;
 
+        public float SampleBaseDemBilinear(float wx, float wz)
+        {
+            int res = Metadata.GridRes;
+            if (_baseDem.Length == 0 || res <= 1 || Metadata.SizeMeters <= 1f)
+            {
+                return BaseDemMinY;
+            }
+            float step = Metadata.SizeMeters / (res - 1);
+            float fx = Math.Clamp((wx + _halfExtent) / step, 0f, res - 1.0001f);
+            float fz = Math.Clamp((wz + _halfExtent) / step, 0f, res - 1.0001f);
+            int x0 = (int)MathF.Floor(fx);
+            int z0 = (int)MathF.Floor(fz);
+            int x1 = Math.Min(x0 + 1, res - 1);
+            int z1 = Math.Min(z0 + 1, res - 1);
+            float tx = fx - x0;
+            float tz = fz - z0;
+            float h00 = BaseDemMinY + _baseDem[z0 * res + x0] * BaseDemScale;
+            float h10 = BaseDemMinY + _baseDem[z0 * res + x1] * BaseDemScale;
+            float h01 = BaseDemMinY + _baseDem[z1 * res + x0] * BaseDemScale;
+            float h11 = BaseDemMinY + _baseDem[z1 * res + x1] * BaseDemScale;
+            return (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
+        }
+
         public float SampleOuterHeight(float wx, float wz)
         {
             if (_outerDem is null || Metadata.OuterGridRes <= 1 || Metadata.OuterSizeMeters <= 1f)
@@ -240,6 +263,7 @@ namespace RustToDust.Core
         public SionPropCatalog Props { get; }
         public SionCrossingCatalog Crossings { get; }
         public int SurfaceMaskRes { get; }
+        public byte[]? WaterAlphaMask => _waterAlphaMask;
 
         public bool IsWaterAt(float worldX, float worldZ, float padMeters = 0f, byte alphaThreshold = 96)
         {
@@ -291,6 +315,12 @@ namespace RustToDust.Core
                 CityCatalog, Trees, Streets, Tracks, Props,
                 _outerDem, OuterDemMinY, OuterDemScale, OuterMaskPath, crossings,
                 _waterAlphaMask, SurfaceMaskRes);
+
+        public SionMapData WithWaterAlphaMask(byte[]? waterAlphaMask, int surfaceMaskRes) =>
+            new(DirectoryPath, Metadata, _baseDem, BaseDemMinY, BaseDemScale, _buildings,
+                CityCatalog, Trees, Streets, Tracks, Props,
+                _outerDem, OuterDemMinY, OuterDemScale, OuterMaskPath, Crossings,
+                waterAlphaMask, surfaceMaskRes);
 
         public bool IsInsideAnyBuildingXz(float x, float z, float padding = 0f)
         {
