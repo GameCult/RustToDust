@@ -12,7 +12,7 @@ namespace RustToDust.Client;
 /// <summary>
 /// Single-authority GPU compute baker &amp; global shader uniform owner for 2.5D heightfield
 /// 4-cardinal sky-visibility (<c>rtd_sky_vis_map</c>) and max-height pyramid (<c>rtd_h_occ_map</c>).
-/// Active strictly when <c>!SdfgiEnabled</c>.
+/// Always active (SDFGI permanently disabled).
 /// </summary>
 public sealed class SkyVisibilitySystem
 {
@@ -177,7 +177,7 @@ public sealed class SkyVisibilitySystem
         PublishParamsGlobal();
     }
 
-    public void UpdateSunBounce(Vector3 liveSunDir, float sunEnergy, Color sunColor, float nightFactor, float overcastDim, ArenaMapKind mapKind, bool sdfgiEnabled)
+    public void UpdateSunBounce(Vector3 liveSunDir, float sunEnergy, Color sunColor, float nightFactor, float overcastDim, ArenaMapKind mapKind)
     {
         if (!_globalsRegistered || RenderingServer.Singleton is null)
         {
@@ -185,12 +185,8 @@ public sealed class SkyVisibilitySystem
         }
         float nf = Math.Clamp(nightFactor, 0f, 1f);
         float oc = Math.Clamp(overcastDim, 0f, 1f);
-        float dayBounce = sdfgiEnabled
-            ? 0f
-            : Math.Clamp(sunEnergy / 2.85f, 0f, 1f) * (1f - nf) * oc;
-        float moonBounce = sdfgiEnabled
-            ? 0f
-            : nf * 0.42f * Math.Clamp(sunEnergy / 0.58f, 0f, 1f);
+        float dayBounce = Math.Clamp(sunEnergy / 2.85f, 0f, 1f) * (1f - nf) * oc;
+        float moonBounce = nf * 0.42f * Math.Clamp(sunEnergy / 0.58f, 0f, 1f);
         float sunBounceStrength = dayBounce + moonBounce;
         Vector3 dayTint = mapKind == ArenaMapKind.Desert
             ? new Vector3(1.0f, 0.74f, 0.48f)

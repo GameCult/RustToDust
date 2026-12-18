@@ -665,14 +665,13 @@ public partial class Main : Node3D
         _settingsOverlay.SetGraphicsValues(
             _graphicsSettings.VfxResolution,
             _graphicsSettings.VolumetricSamples,
-            _graphicsSettings.SdfgiQuality,
             _graphicsSettings.BorderlessFullscreen,
             _graphicsSettings.VolumetricCloudsEnabled,
             _graphicsSettings.TerrainQuality);
         _settingsOverlay.GameChanged += (callsign, radarMode, showDropBrackets, killCam, weatherMode) =>
             _gameSettings.Apply(callsign, killCam, radarMode, showDropBrackets, weatherMode, persist: !IsAutomatedRun);
-        _settingsOverlay.GraphicsChanged += (res, samples, sdfgi, fullscreen, cloudsEnabled, terrainQuality) =>
-            _graphicsSettings.Apply(res, samples, sdfgi, fullscreen, cloudsEnabled, terrainQuality, persist: !IsAutomatedRun);
+        _settingsOverlay.GraphicsChanged += (res, samples, fullscreen, cloudsEnabled, terrainQuality) =>
+            _graphicsSettings.Apply(res, samples, fullscreen, cloudsEnabled, terrainQuality, persist: !IsAutomatedRun);
         _settingsOverlay.ResetDefaultsRequested += category =>
         {
             if (category == SettingsOverlay.SettingsCategory.Game)
@@ -2181,7 +2180,6 @@ public partial class Main : Node3D
                 _settingsOverlay.SetGraphicsValues(
                     _graphicsSettings.VfxResolution,
                     _graphicsSettings.VolumetricSamples,
-                    _graphicsSettings.SdfgiQuality,
                     _graphicsSettings.BorderlessFullscreen,
                     _graphicsSettings.VolumetricCloudsEnabled,
                     _graphicsSettings.TerrainQuality);
@@ -3077,7 +3075,6 @@ public partial class Main : Node3D
         _settingsOverlay?.SetGraphicsValues(
             settings.VfxResolution,
             settings.VolumetricSamples,
-            settings.SdfgiQuality,
             settings.BorderlessFullscreen,
             settings.VolumetricCloudsEnabled,
             settings.TerrainQuality);
@@ -3350,22 +3347,6 @@ public partial class Main : Node3D
             if (parsed.HasValue)
             {
                 settings.SetVolumetricSamples(parsed.Value, persist: false);
-            }
-        }
-
-        string? sdfgiEnv = System.Environment.GetEnvironmentVariable("RTD_SDFGI_QUALITY");
-        if (!string.IsNullOrWhiteSpace(sdfgiEnv))
-        {
-            SdfgiQuality? parsed = sdfgiEnv.Trim().ToLowerInvariant() switch
-            {
-                "off" => SdfgiQuality.Off,
-                "balanced" => SdfgiQuality.Balanced,
-                "high" => SdfgiQuality.High,
-                _ => null
-            };
-            if (parsed.HasValue)
-            {
-                settings.SetSdfgiQuality(parsed.Value, persist: false);
             }
         }
 
@@ -4632,7 +4613,7 @@ public partial class Main : Node3D
             Rid vpRid = PerfViewportRid;
             double vpGpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(vpRid);
             double vpCpuMs = RenderingServer.ViewportGetMeasuredRenderTimeCpu(vpRid);
-            GD.Print($"Cut10bGpuMs: total={volFx.LastTotalGpuMs:F3} flow={volFx.LastFlowGpuMs:F3} mboit={volFx.LastMboitGpuMs:F3} cull={volFx.LastCullGpuMs:F3} march={volFx.LastMarchGpuMs:F3} clouds={volFx.LastCloudGpuMs:F3} godrays={volFx.LastGodrayGpuMs:F3} comp={volFx.LastCompGpuMs:F3} marchSize={volFx.LastMarchSize.X}x{volFx.LastMarchSize.Y} cloudSize={volFx.LastCloudSize.X}x{volFx.LastCloudSize.Y} maxSteps={volFx.CurrentMaxSteps} maxIter={volFx.CurrentMaxIter} vfxRes={_graphicsSettings.VfxResolution} volSamples={_graphicsSettings.VolumetricSamples} sdfgi={_graphicsSettings.SdfgiQuality} viewportGpuMs={vpGpuMs:F2} viewportCpuMs={vpCpuMs:F2}");
+            GD.Print($"Cut10bGpuMs: total={volFx.LastTotalGpuMs:F3} flow={volFx.LastFlowGpuMs:F3} mboit={volFx.LastMboitGpuMs:F3} cull={volFx.LastCullGpuMs:F3} march={volFx.LastMarchGpuMs:F3} clouds={volFx.LastCloudGpuMs:F3} godrays={volFx.LastGodrayGpuMs:F3} comp={volFx.LastCompGpuMs:F3} marchSize={volFx.LastMarchSize.X}x{volFx.LastMarchSize.Y} cloudSize={volFx.LastCloudSize.X}x{volFx.LastCloudSize.Y} maxSteps={volFx.CurrentMaxSteps} maxIter={volFx.CurrentMaxIter} vfxRes={_graphicsSettings.VfxResolution} volSamples={_graphicsSettings.VolumetricSamples} viewportGpuMs={vpGpuMs:F2} viewportCpuMs={vpCpuMs:F2}");
             if (_perfViewportGpuMs.Count > 10)
             {
                 var steadyGpu = new List<double>(_perfViewportGpuMs.Count - 10);

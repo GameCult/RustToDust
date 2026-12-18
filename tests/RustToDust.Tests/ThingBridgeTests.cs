@@ -1078,9 +1078,9 @@ public sealed class ThingBridgeTests
     }
 
     [Fact]
-    public void ThingHostSettingsReal93MemberSchemaBoundsAndEmbedRoundTrip()
+    public void ThingHostSettingsReal87MemberSchemaBoundsAndEmbedRoundTrip()
     {
-        Assert.Equal(93, SettingsSurfaceBuilder.StateMembers.Length);
+        Assert.Equal(87, SettingsSurfaceBuilder.StateMembers.Length);
 
         string kryptonPath = ResolveKryptonFontPath();
         byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
@@ -1106,7 +1106,6 @@ public sealed class ThingBridgeTests
             WeatherSummary = "SION (SIO): 12°C",
             VfxRes = VfxResolutionScale.Half,
             VolSamples = VolumetricSamples.Medium,
-            Sdfgi = SdfgiQuality.Balanced,
             TerrainQuality = TerrainQuality.High,
             VolumetricCloudsEnabled = true,
             BorderlessFullscreen = true,
@@ -1261,7 +1260,7 @@ public sealed class ThingBridgeTests
     [Fact]
     public void LobbySurfaceBuilder_1280x720_SoloHostedClient_ZeroDiagnosticsAndCommands()
     {
-        Assert.Equal(93, SettingsSurfaceBuilder.StateMembers.Length);
+        Assert.Equal(87, SettingsSurfaceBuilder.StateMembers.Length);
         Assert.DoesNotContain(LobbySurfaceBuilder.WeatherOptions, o =>
             o.Label.Contains("NIGHT", StringComparison.OrdinalIgnoreCase) ||
             o.Label.Contains("GOLDEN", StringComparison.OrdinalIgnoreCase));

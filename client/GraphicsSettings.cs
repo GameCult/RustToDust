@@ -20,13 +20,6 @@ public enum VolumetricSamples
     Ultra = 3
 }
 
-public enum SdfgiQuality
-{
-    Off = 0,
-    Balanced = 1,
-    High = 2
-}
-
 public enum TerrainQuality
 {
     Medium = 0,
@@ -94,13 +87,6 @@ public readonly record struct WorldLodBudget(
     };
 }
 
-public readonly record struct SdfgiSettingsConfig(
-    bool Enabled,
-    float MinCellSize,
-    int Cascades,
-    bool HalfResolution,
-    int RayCount);
-
 public readonly record struct TerrainQualityConfig(
     bool VertexDisplacementEnabled,
     float VertexDispScale,
@@ -119,9 +105,6 @@ public sealed record GraphicsSettingsData
 
     [JsonPropertyName("volumetricSamples")]
     public VolumetricSamples VolumetricSamples { get; init; } = VolumetricSamples.Medium;
-
-    [JsonPropertyName("sdfgiQuality")]
-    public SdfgiQuality SdfgiQuality { get; init; } = SdfgiQuality.Off;
 
     [JsonPropertyName("borderlessFullscreen")]
     public bool BorderlessFullscreen { get; init; } = true;
@@ -158,7 +141,6 @@ public sealed class GraphicsSettings
 
     public VfxResolutionScale VfxResolution { get; private set; }
     public VolumetricSamples VolumetricSamples { get; private set; }
-    public SdfgiQuality SdfgiQuality { get; private set; }
     public bool BorderlessFullscreen { get; private set; }
     public bool VolumetricCloudsEnabled { get; private set; } = true;
     public TerrainQuality TerrainQuality { get; private set; } = TerrainQuality.High;
@@ -171,7 +153,6 @@ public sealed class GraphicsSettings
     {
         VfxResolution = VfxResolution,
         VolumetricSamples = VolumetricSamples,
-        SdfgiQuality = SdfgiQuality,
         BorderlessFullscreen = BorderlessFullscreen,
         VolumetricCloudsEnabled = VolumetricCloudsEnabled,
         TerrainQuality = TerrainQuality
@@ -223,9 +204,6 @@ public sealed class GraphicsSettings
             VolumetricSamples = Enum.IsDefined(parsed.VolumetricSamples)
                 ? parsed.VolumetricSamples
                 : VolumetricSamples.Medium;
-            SdfgiQuality = Enum.IsDefined(parsed.SdfgiQuality)
-                ? parsed.SdfgiQuality
-                : SdfgiQuality.Off;
             BorderlessFullscreen = parsed.BorderlessFullscreen;
             VolumetricCloudsEnabled = parsed.VolumetricCloudsEnabled;
             TerrainQuality = Enum.IsDefined(parsed.TerrainQuality)
@@ -271,14 +249,12 @@ public sealed class GraphicsSettings
     public void Apply(
         VfxResolutionScale vfxResolution,
         VolumetricSamples volumetricSamples,
-        SdfgiQuality sdfgiQuality,
         bool borderlessFullscreen,
         bool persist = true,
         bool forcePersist = false) =>
         Apply(
             vfxResolution,
             volumetricSamples,
-            sdfgiQuality,
             borderlessFullscreen,
             VolumetricCloudsEnabled,
             TerrainQuality,
@@ -288,7 +264,6 @@ public sealed class GraphicsSettings
     public void Apply(
         VfxResolutionScale vfxResolution,
         VolumetricSamples volumetricSamples,
-        SdfgiQuality sdfgiQuality,
         bool borderlessFullscreen,
         bool volumetricCloudsEnabled,
         bool persist = true,
@@ -296,7 +271,6 @@ public sealed class GraphicsSettings
         Apply(
             vfxResolution,
             volumetricSamples,
-            sdfgiQuality,
             borderlessFullscreen,
             volumetricCloudsEnabled,
             TerrainQuality,
@@ -306,7 +280,6 @@ public sealed class GraphicsSettings
     public void Apply(
         VfxResolutionScale vfxResolution,
         VolumetricSamples volumetricSamples,
-        SdfgiQuality sdfgiQuality,
         bool borderlessFullscreen,
         bool volumetricCloudsEnabled,
         TerrainQuality terrainQuality,
@@ -315,12 +288,10 @@ public sealed class GraphicsSettings
     {
         VfxResolutionScale safeRes = Enum.IsDefined(vfxResolution) ? vfxResolution : VfxResolutionScale.Half;
         VolumetricSamples safeSamples = Enum.IsDefined(volumetricSamples) ? volumetricSamples : VolumetricSamples.Medium;
-        SdfgiQuality safeSdfgi = Enum.IsDefined(sdfgiQuality) ? sdfgiQuality : SdfgiQuality.Off;
         TerrainQuality safeTerrain = Enum.IsDefined(terrainQuality) ? terrainQuality : TerrainQuality.High;
 
         bool changed = VfxResolution != safeRes
             || VolumetricSamples != safeSamples
-            || SdfgiQuality != safeSdfgi
             || BorderlessFullscreen != borderlessFullscreen
             || VolumetricCloudsEnabled != volumetricCloudsEnabled
             || TerrainQuality != safeTerrain;
@@ -336,7 +307,6 @@ public sealed class GraphicsSettings
 
         VfxResolution = safeRes;
         VolumetricSamples = safeSamples;
-        SdfgiQuality = safeSdfgi;
         BorderlessFullscreen = borderlessFullscreen;
         VolumetricCloudsEnabled = volumetricCloudsEnabled;
         TerrainQuality = safeTerrain;
@@ -349,28 +319,24 @@ public sealed class GraphicsSettings
     }
 
     public void SetVfxResolution(VfxResolutionScale value, bool persist = true) =>
-        Apply(value, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
+        Apply(value, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
 
     public void SetVolumetricSamples(VolumetricSamples value, bool persist = true) =>
-        Apply(VfxResolution, value, SdfgiQuality, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
-
-    public void SetSdfgiQuality(SdfgiQuality value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, value, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
+        Apply(VfxResolution, value, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
 
     public void SetBorderlessFullscreen(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, value, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, value, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
 
     public void SetVolumetricCloudsEnabled(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, value, TerrainQuality, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, value, TerrainQuality, persist: persist);
 
     public void SetTerrainQuality(TerrainQuality value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, VolumetricCloudsEnabled, value, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, value, persist: persist);
 
     public void ResetToDefaults(bool persist = true) =>
         Apply(
             VfxResolutionScale.Half,
             VolumetricSamples.Medium,
-            SdfgiQuality.Off,
             borderlessFullscreen: true,
             volumetricCloudsEnabled: true,
             terrainQuality: TerrainQuality.High,
@@ -392,14 +358,6 @@ public sealed class GraphicsSettings
         VolumetricSamples.High => (16, 24),
         VolumetricSamples.Ultra => (24, 36),
         _ => (10, 15)
-    };
-
-    public static SdfgiSettingsConfig GetSdfgiConfig(SdfgiQuality quality) => quality switch
-    {
-        SdfgiQuality.Off => new SdfgiSettingsConfig(false, 0.8f, 3, true, 4),
-        SdfgiQuality.Balanced => new SdfgiSettingsConfig(true, 0.8f, 3, true, 4),
-        SdfgiQuality.High => new SdfgiSettingsConfig(true, 0.4f, 4, false, 8),
-        _ => new SdfgiSettingsConfig(false, 0.8f, 3, true, 4)
     };
 
     public static AtmosphereQualityConfig GetAtmosphereQualityConfig(TerrainQuality quality) => quality switch
@@ -529,7 +487,6 @@ public sealed class GraphicsSettings
     {
         VfxResolution = VfxResolutionScale.Half;
         VolumetricSamples = VolumetricSamples.Medium;
-        SdfgiQuality = SdfgiQuality.Off;
         BorderlessFullscreen = true;
         VolumetricCloudsEnabled = true;
         TerrainQuality = TerrainQuality.High;

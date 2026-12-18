@@ -13,19 +13,12 @@ public sealed class GraphicsSettingsTests
         var settings = new GraphicsSettings();
         Assert.Equal(VfxResolutionScale.Half, settings.VfxResolution);
         Assert.Equal(VolumetricSamples.Medium, settings.VolumetricSamples);
-        Assert.Equal(SdfgiQuality.Off, settings.SdfgiQuality);
         Assert.True(settings.BorderlessFullscreen);
         Assert.True(settings.VolumetricCloudsEnabled);
         Assert.Equal(TerrainQuality.High, settings.TerrainQuality);
 
         Assert.Equal(0.50f, GraphicsSettings.GetResolutionScaleFactor(settings.VfxResolution));
         Assert.Equal((10, 15), GraphicsSettings.GetVolumetricStepBudget(settings.VolumetricSamples));
-        var sdfgi = GraphicsSettings.GetSdfgiConfig(settings.SdfgiQuality);
-        Assert.False(sdfgi.Enabled);
-        Assert.Equal(0.8f, sdfgi.MinCellSize);
-        Assert.Equal(3, sdfgi.Cascades);
-        Assert.True(sdfgi.HalfResolution);
-        Assert.Equal(4, sdfgi.RayCount);
 
         var terrainHigh = GraphicsSettings.GetTerrainQualityConfig(settings.TerrainQuality);
         Assert.True(terrainHigh.VertexDisplacementEnabled);
@@ -50,7 +43,6 @@ public sealed class GraphicsSettingsTests
             var missingLoaded = GraphicsSettings.Load(missingPath);
             Assert.Equal(VfxResolutionScale.Half, missingLoaded.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, missingLoaded.VolumetricSamples);
-            Assert.Equal(SdfgiQuality.Off, missingLoaded.SdfgiQuality);
             Assert.True(missingLoaded.BorderlessFullscreen);
 
             string corruptPath = Path.Combine(tempDir, "corrupt.json");
@@ -58,7 +50,6 @@ public sealed class GraphicsSettingsTests
             var corruptLoaded = GraphicsSettings.Load(corruptPath);
             Assert.Equal(VfxResolutionScale.Half, corruptLoaded.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, corruptLoaded.VolumetricSamples);
-            Assert.Equal(SdfgiQuality.Off, corruptLoaded.SdfgiQuality);
             Assert.True(corruptLoaded.BorderlessFullscreen);
 
             // ResetToDefaults(persist: true) must unconditionally rewrite a corrupt file even when memory equals defaults
@@ -69,21 +60,22 @@ public sealed class GraphicsSettingsTests
             Assert.True(repaired.LoadFromJson(repairedJson));
             Assert.Equal(VfxResolutionScale.Half, repaired.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, repaired.VolumetricSamples);
-            Assert.Equal(SdfgiQuality.Off, repaired.SdfgiQuality);
             Assert.True(repaired.BorderlessFullscreen);
 
             var outOfRange = new GraphicsSettings();
-            Assert.True(outOfRange.LoadFromJson("""{"vfxResolutionScale":99,"volumetricSamples":42,"sdfgiQuality":77,"terrainQuality":99,"borderlessFullscreen":false}"""));
+            Assert.True(outOfRange.LoadFromJson("""{"vfxResolutionScale":99,"volumetricSamples":42,"terrainQuality":99,"borderlessFullscreen":false}"""));
             Assert.Equal(VfxResolutionScale.Half, outOfRange.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, outOfRange.VolumetricSamples);
-            Assert.Equal(SdfgiQuality.Off, outOfRange.SdfgiQuality);
             Assert.Equal(TerrainQuality.High, outOfRange.TerrainQuality);
             Assert.False(outOfRange.BorderlessFullscreen);
 
-            // Legacy JSON missing terrainQuality migrates cleanly to TerrainQuality.High
+            // Legacy JSON containing removed "sdfgiQuality" key and missing terrainQuality loads cleanly
             var legacy = new GraphicsSettings();
             Assert.True(legacy.LoadFromJson("""{"vfxResolutionScale":"Half","volumetricSamples":"Medium","sdfgiQuality":"Balanced","borderlessFullscreen":true}"""));
+            Assert.Equal(VfxResolutionScale.Half, legacy.VfxResolution);
+            Assert.Equal(VolumetricSamples.Medium, legacy.VolumetricSamples);
             Assert.Equal(TerrainQuality.High, legacy.TerrainQuality);
+            Assert.True(legacy.BorderlessFullscreen);
         }
         finally
         {
@@ -109,7 +101,6 @@ public sealed class GraphicsSettingsTests
             settings.Apply(
                 VfxResolutionScale.Full,
                 VolumetricSamples.Ultra,
-                SdfgiQuality.High,
                 borderlessFullscreen: false,
                 volumetricCloudsEnabled: false,
                 terrainQuality: TerrainQuality.Ultra,
@@ -121,7 +112,6 @@ public sealed class GraphicsSettingsTests
             settings.Apply(
                 VfxResolutionScale.Full,
                 VolumetricSamples.Ultra,
-                SdfgiQuality.High,
                 borderlessFullscreen: false,
                 volumetricCloudsEnabled: false,
                 terrainQuality: TerrainQuality.Ultra,
@@ -131,7 +121,6 @@ public sealed class GraphicsSettingsTests
             var reloaded = GraphicsSettings.Load(path);
             Assert.Equal(VfxResolutionScale.Full, reloaded.VfxResolution);
             Assert.Equal(VolumetricSamples.Ultra, reloaded.VolumetricSamples);
-            Assert.Equal(SdfgiQuality.High, reloaded.SdfgiQuality);
             Assert.False(reloaded.BorderlessFullscreen);
             Assert.False(reloaded.VolumetricCloudsEnabled);
             Assert.Equal(TerrainQuality.Ultra, reloaded.TerrainQuality);
@@ -140,7 +129,6 @@ public sealed class GraphicsSettingsTests
             var afterReset = GraphicsSettings.Load(path);
             Assert.Equal(VfxResolutionScale.Half, afterReset.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, afterReset.VolumetricSamples);
-            Assert.Equal(SdfgiQuality.Off, afterReset.SdfgiQuality);
             Assert.True(afterReset.BorderlessFullscreen);
             Assert.True(afterReset.VolumetricCloudsEnabled);
             Assert.Equal(TerrainQuality.High, afterReset.TerrainQuality);
@@ -165,22 +153,6 @@ public sealed class GraphicsSettingsTests
         Assert.Equal((10, 15), GraphicsSettings.GetVolumetricStepBudget(VolumetricSamples.Medium));
         Assert.Equal((16, 24), GraphicsSettings.GetVolumetricStepBudget(VolumetricSamples.High));
         Assert.Equal((24, 36), GraphicsSettings.GetVolumetricStepBudget(VolumetricSamples.Ultra));
-
-        Assert.False(GraphicsSettings.GetSdfgiConfig(SdfgiQuality.Off).Enabled);
-
-        var balanced = GraphicsSettings.GetSdfgiConfig(SdfgiQuality.Balanced);
-        Assert.True(balanced.Enabled);
-        Assert.Equal(0.8f, balanced.MinCellSize);
-        Assert.Equal(3, balanced.Cascades);
-        Assert.True(balanced.HalfResolution);
-        Assert.Equal(4, balanced.RayCount);
-
-        var high = GraphicsSettings.GetSdfgiConfig(SdfgiQuality.High);
-        Assert.True(high.Enabled);
-        Assert.Equal(0.4f, high.MinCellSize);
-        Assert.Equal(4, high.Cascades);
-        Assert.False(high.HalfResolution);
-        Assert.Equal(8, high.RayCount);
 
         var tMed = GraphicsSettings.GetTerrainQualityConfig(TerrainQuality.Medium);
         Assert.False(tMed.VertexDisplacementEnabled);

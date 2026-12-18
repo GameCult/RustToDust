@@ -99,15 +99,8 @@ public partial class AtmosphereSystem : Node
             AmbientLightSkyContribution = 1.0f,
             AmbientLightEnergy = 0.45f,
 
-            // Option 1 (Low-Gamma): SDFGI multi-bounce + occlusion with zero flat ambient when enabled (default Off for GTX 1070 1080p)
+            // SDFGI permanently disabled; SkyVisibilitySystem + clamped sky cubemap is the single GI/ambient authority
             SdfgiEnabled = false,
-            SdfgiUseOcclusion = true,
-            SdfgiReadSkyLight = true,
-            SdfgiBounceFeedback = 0.60f,
-            SdfgiCascades = 3,
-            SdfgiMinCellSize = 0.8f,
-            SdfgiYScale = Godot.Environment.SdfgiyScale.Scale75Percent,
-            SdfgiEnergy = 0.85f,
 
             // AgX tonemapping preserves orange/amber combat hues while rolling off HDR emitters smoothly
             TonemapMode = Godot.Environment.ToneMapper.Agx,
@@ -184,10 +177,6 @@ public partial class AtmosphereSystem : Node
 
         if (RenderingServer.GetRenderingDevice() is not null)
         {
-            RenderingServer.GISetUseHalfResolution(true);
-            RenderingServer.EnvironmentSetSdfgiRayCount(RenderingServer.EnvironmentSdfgiRayCount.Count4);
-            RenderingServer.EnvironmentSetSdfgiFramesToConverge(RenderingServer.EnvironmentSdfgiFramesToConverge.In10Frames);
-            RenderingServer.EnvironmentSetSdfgiFramesToUpdateLight(RenderingServer.EnvironmentSdfgiFramesToUpdateLight.In8Frames);
             _flowTexRd = new Texture3Drd();
             RegisterGlobalParamIfMissing("rtd_flow_field", RenderingServer.GlobalShaderParameterType.Sampler3D, _flowTexRd);
             _volumetricEffect = new VolumetricCompositorEffect(_flowTexRd, _emitterPool);
@@ -489,7 +478,7 @@ public partial class AtmosphereSystem : Node
         _lastNightFactor = nightFactor;
         _lastOvercastDim = overcastDim;
         UpdateAmbientLight();
-        _skyVis.UpdateSunBounce(_liveSunDir, _sun.LightEnergy, _sun.LightColor, nightFactor, overcastDim, _currentMapKind, _env.SdfgiEnabled);
+        _skyVis.UpdateSunBounce(_liveSunDir, _sun.LightEnergy, _sun.LightColor, nightFactor, overcastDim, _currentMapKind);
 
         float fogMix = Math.Clamp((_visualWeather.ValleyFogDensity - 0.12f) / 0.88f, 0f, 1f);
         Color stormHaze = new(0.36f, 0.42f, 0.49f);
@@ -599,24 +588,8 @@ public partial class AtmosphereSystem : Node
         _volumetricEffect?.ApplyGraphicsSettings(settings);
         ApplyAtmosphereConfig(GraphicsSettings.GetAtmosphereQualityConfig(settings.TerrainQuality));
 
-        SdfgiSettingsConfig sdfgi = GraphicsSettings.GetSdfgiConfig(settings.SdfgiQuality);
-        _env.SdfgiEnabled = sdfgi.Enabled;
-        if (sdfgi.Enabled)
-        {
-            _env.SdfgiMinCellSize = sdfgi.MinCellSize;
-            _env.SdfgiCascades = sdfgi.Cascades;
-        }
-
-        if (RenderingServer.GetRenderingDevice() is not null)
-        {
-            RenderingServer.GISetUseHalfResolution(sdfgi.HalfResolution);
-            RenderingServer.EnvironmentSetSdfgiRayCount(
-                sdfgi.RayCount >= 8
-                    ? RenderingServer.EnvironmentSdfgiRayCount.Count8
-                    : RenderingServer.EnvironmentSdfgiRayCount.Count4);
-        }
         UpdateAmbientLight();
-        _skyVis.UpdateSunBounce(_liveSunDir, _sun.LightEnergy, _sun.LightColor, _lastNightFactor, _lastOvercastDim, _currentMapKind, _env.SdfgiEnabled);
+        _skyVis.UpdateSunBounce(_liveSunDir, _sun.LightEnergy, _sun.LightColor, _lastNightFactor, _lastOvercastDim, _currentMapKind);
     }
 
     private void UpdateAmbientLight()
@@ -626,26 +599,7 @@ public partial class AtmosphereSystem : Node
             return;
         }
 
-        if (_env.SdfgiEnabled)
-        {
-            float sdfgiBaseEnergy = CurrentBaked?.Preset.AmbientLightEnergy ?? 0.0f;
-            if (_lastNightFactor > 0.05f)
-            {
-                _env.AmbientLightSource = Godot.Environment.AmbientSource.Color;
-                _env.AmbientLightColor = new Color(0.22f, 0.30f, 0.46f);
-                _env.AmbientLightEnergy = Mathf.Lerp(sdfgiBaseEnergy, 0.38f, _lastNightFactor);
-            }
-            else
-            {
-                _env.AmbientLightSource = Godot.Environment.AmbientSource.Disabled;
-                _env.AmbientLightEnergy = sdfgiBaseEnergy;
-            }
-            _skyMat.SetShaderParameter("cubemap_horizon_clamp", 0.0f);
-            _skyVis.SetStrength(0.0f);
-            return;
-        }
-
-        // With SDFGI Off, supply clamped sky-hemisphere + mineral/moonlit ground-bounce fill so shadowed
+        // Supply clamped sky-hemisphere + mineral/moonlit ground-bounce fill so shadowed
         // canyon facades, streets, and rain banks do not invert or crush to #000000.
         float overcastT = Math.Clamp((1.0f - _lastOvercastDim) / 0.66f, 0f, 1f);
         float skyContrib = Mathf.Lerp(0.48f, 0.55f, overcastT);

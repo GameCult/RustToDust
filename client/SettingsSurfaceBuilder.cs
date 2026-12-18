@@ -20,7 +20,6 @@ public readonly struct SettingsStateSnapshot
     public required string WeatherSummary { get; init; }
     public required VfxResolutionScale VfxRes { get; init; }
     public required VolumetricSamples VolSamples { get; init; }
-    public required SdfgiQuality Sdfgi { get; init; }
     public required TerrainQuality TerrainQuality { get; init; }
     public required bool VolumetricCloudsEnabled { get; init; }
     public required bool BorderlessFullscreen { get; init; }
@@ -67,7 +66,7 @@ public static class SettingsSurfaceBuilder
         "w_rain", "w_rain_off",
         "w_snow", "w_snow_off",
         "weather_summary",
-        // Graphics pane (30)
+        // Graphics pane (24)
         "vfx_half", "vfx_half_off",
         "vfx_high", "vfx_high_off",
         "vfx_full", "vfx_full_off",
@@ -75,9 +74,6 @@ public static class SettingsSurfaceBuilder
         "vol_med", "vol_med_off",
         "vol_high", "vol_high_off",
         "vol_ultra", "vol_ultra_off",
-        "sdfgi_off_on", "sdfgi_off_off",
-        "sdfgi_bal", "sdfgi_bal_off",
-        "sdfgi_high", "sdfgi_high_off",
         "ter_med", "ter_med_off",
         "ter_high", "ter_high_off",
         "ter_ultra", "ter_ultra_off",
@@ -143,7 +139,7 @@ public static class SettingsSurfaceBuilder
         WriteBool(ref w, s.WeatherMode != WeatherMode.SnowSquall);
         WriteStr(ref w, s.WeatherSummary);
 
-        // Graphics pane (30)
+        // Graphics pane (24)
         WriteBool(ref w, s.VfxRes == VfxResolutionScale.Half);
         WriteBool(ref w, s.VfxRes != VfxResolutionScale.Half);
         WriteBool(ref w, s.VfxRes == VfxResolutionScale.ThreeQuarter);
@@ -158,12 +154,6 @@ public static class SettingsSurfaceBuilder
         WriteBool(ref w, s.VolSamples != VolumetricSamples.High);
         WriteBool(ref w, s.VolSamples == VolumetricSamples.Ultra);
         WriteBool(ref w, s.VolSamples != VolumetricSamples.Ultra);
-        WriteBool(ref w, s.Sdfgi == SdfgiQuality.Off);
-        WriteBool(ref w, s.Sdfgi != SdfgiQuality.Off);
-        WriteBool(ref w, s.Sdfgi == SdfgiQuality.Balanced);
-        WriteBool(ref w, s.Sdfgi != SdfgiQuality.Balanced);
-        WriteBool(ref w, s.Sdfgi == SdfgiQuality.High);
-        WriteBool(ref w, s.Sdfgi != SdfgiQuality.High);
         WriteBool(ref w, s.TerrainQuality == TerrainQuality.Medium);
         WriteBool(ref w, s.TerrainQuality != TerrainQuality.Medium);
         WriteBool(ref w, s.TerrainQuality == TerrainQuality.High);
@@ -324,13 +314,6 @@ public static class SettingsSurfaceBuilder
                 SegmentedButton("st_btn_vol_u", "Ultra (24)", "st_vol_ultra", ImperialThingPalette.CyanCol, StateBindBool(st, "vol_ultra"), StateBindBool(st, "vol_ultra_off"))
             }),
 
-            SettingRow("st_sdfgi", "GLOBAL ILLUMINATION (SDFGI)", "Multi-bounce sky and terrain indirect lighting", new[]
-            {
-                SegmentedButton("st_btn_gi_o", "Off", "st_sdfgi_off", ImperialThingPalette.OliveCol, StateBindBool(st, "sdfgi_off_on"), StateBindBool(st, "sdfgi_off_off")),
-                SegmentedButton("st_btn_gi_b", "Balanced", "st_sdfgi_bal", ImperialThingPalette.OliveCol, StateBindBool(st, "sdfgi_bal"), StateBindBool(st, "sdfgi_bal_off")),
-                SegmentedButton("st_btn_gi_h", "High", "st_sdfgi_high", ImperialThingPalette.OliveCol, StateBindBool(st, "sdfgi_high"), StateBindBool(st, "sdfgi_high_off"))
-            }),
-
             SettingRow("st_terrain", "TERRAIN & FOLIAGE", "Terrain surface detail, grass, and Alpine foliage density", new[]
             {
                 SegmentedButton("st_btn_ter_m", "Medium", "st_ter_med", ImperialThingPalette.CyanCol, StateBindBool(st, "ter_med"), StateBindBool(st, "ter_med_off")),
@@ -472,7 +455,6 @@ public static class SettingsSurfaceBuilder
                 Cmd("st_weather_fog"), Cmd("st_weather_rain"), Cmd("st_weather_snow"),
                 Cmd("st_vfx_half"), Cmd("st_vfx_high"), Cmd("st_vfx_full"),
                 Cmd("st_vol_low"), Cmd("st_vol_med"), Cmd("st_vol_high"), Cmd("st_vol_ultra"),
-                Cmd("st_sdfgi_off"), Cmd("st_sdfgi_bal"), Cmd("st_sdfgi_high"),
                 Cmd("st_ter_med"), Cmd("st_ter_high"), Cmd("st_ter_ultra"),
                 Cmd("st_clouds_on"), Cmd("st_clouds_off"),
                 Cmd("st_disp_fs"), Cmd("st_disp_win"),

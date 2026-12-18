@@ -42,13 +42,12 @@ public sealed partial class SettingsOverlay : Godot.Node
 
     private VfxResolutionScale _vfxRes = VfxResolutionScale.Half;
     private VolumetricSamples _volSamples = VolumetricSamples.Medium;
-    private SdfgiQuality _sdfgi = SdfgiQuality.Off;
     private bool _borderlessFullscreen = true;
     private bool _volumetricCloudsEnabled = true;
     private TerrainQuality _terrainQuality = TerrainQuality.High;
 
     public event Action<string, TacticalRadarMode, bool, bool, WeatherMode>? GameChanged;
-    public event Action<VfxResolutionScale, VolumetricSamples, SdfgiQuality, bool, bool, TerrainQuality>? GraphicsChanged;
+    public event Action<VfxResolutionScale, VolumetricSamples, bool, bool, TerrainQuality>? GraphicsChanged;
     public event Action<SettingsCategory>? ResetDefaultsRequested;
     public event Action? BackRequested;
 
@@ -224,14 +223,12 @@ public sealed partial class SettingsOverlay : Godot.Node
     public void SetGraphicsValues(
         VfxResolutionScale vfxRes,
         VolumetricSamples volSamples,
-        SdfgiQuality sdfgi,
         bool borderlessFullscreen,
         bool volumetricCloudsEnabled = true,
         TerrainQuality terrainQuality = TerrainQuality.High)
     {
         _vfxRes = vfxRes;
         _volSamples = volSamples;
-        _sdfgi = sdfgi;
         _borderlessFullscreen = borderlessFullscreen;
         _volumetricCloudsEnabled = volumetricCloudsEnabled;
         _terrainQuality = Enum.IsDefined(terrainQuality) ? terrainQuality : TerrainQuality.High;
@@ -301,7 +298,6 @@ public sealed partial class SettingsOverlay : Godot.Node
             WeatherSummary = _weatherSummary,
             VfxRes = _vfxRes,
             VolSamples = _volSamples,
-            Sdfgi = _sdfgi,
             TerrainQuality = _terrainQuality,
             VolumetricCloudsEnabled = _volumetricCloudsEnabled,
             BorderlessFullscreen = _borderlessFullscreen,
@@ -461,9 +457,6 @@ public sealed partial class SettingsOverlay : Godot.Node
             case "st_vol_med": OnGraphicsOptionSelected(volSamples: VolumetricSamples.Medium); break;
             case "st_vol_high": OnGraphicsOptionSelected(volSamples: VolumetricSamples.High); break;
             case "st_vol_ultra": OnGraphicsOptionSelected(volSamples: VolumetricSamples.Ultra); break;
-            case "st_sdfgi_off": OnGraphicsOptionSelected(sdfgi: SdfgiQuality.Off); break;
-            case "st_sdfgi_bal": OnGraphicsOptionSelected(sdfgi: SdfgiQuality.Balanced); break;
-            case "st_sdfgi_high": OnGraphicsOptionSelected(sdfgi: SdfgiQuality.High); break;
             case "st_ter_med": OnGraphicsOptionSelected(terrainQuality: TerrainQuality.Medium); break;
             case "st_ter_high": OnGraphicsOptionSelected(terrainQuality: TerrainQuality.High); break;
             case "st_ter_ultra": OnGraphicsOptionSelected(terrainQuality: TerrainQuality.Ultra); break;
@@ -534,21 +527,18 @@ public sealed partial class SettingsOverlay : Godot.Node
     private void OnGraphicsOptionSelected(
         VfxResolutionScale? vfxRes = null,
         VolumetricSamples? volSamples = null,
-        SdfgiQuality? sdfgi = null,
         bool? borderlessFullscreen = null,
         bool? volumetricCloudsEnabled = null,
         TerrainQuality? terrainQuality = null)
     {
         VfxResolutionScale nextRes = vfxRes ?? _vfxRes;
         VolumetricSamples nextSamples = volSamples ?? _volSamples;
-        SdfgiQuality nextSdfgi = sdfgi ?? _sdfgi;
         bool nextFullscreen = borderlessFullscreen ?? _borderlessFullscreen;
         bool nextClouds = volumetricCloudsEnabled ?? _volumetricCloudsEnabled;
         TerrainQuality nextTerrain = terrainQuality ?? _terrainQuality;
 
         if (nextRes == _vfxRes
             && nextSamples == _volSamples
-            && nextSdfgi == _sdfgi
             && nextFullscreen == _borderlessFullscreen
             && nextClouds == _volumetricCloudsEnabled
             && nextTerrain == _terrainQuality)
@@ -558,12 +548,11 @@ public sealed partial class SettingsOverlay : Godot.Node
 
         _vfxRes = nextRes;
         _volSamples = nextSamples;
-        _sdfgi = nextSdfgi;
         _borderlessFullscreen = nextFullscreen;
         _volumetricCloudsEnabled = nextClouds;
         _terrainQuality = nextTerrain;
         PushSettingsState();
-        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _sdfgi, _borderlessFullscreen, _volumetricCloudsEnabled, _terrainQuality);
+        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _borderlessFullscreen, _volumetricCloudsEnabled, _terrainQuality);
     }
 
     private static bool TryGetCapturedText(CommandInvocation inv, string nodeId, out string? value)
