@@ -457,6 +457,11 @@ public partial class Smoke : Node
             await VerifyCut38bDeathRecapHudAsync();
             return;
         }
+        if (string.Equals(System.Environment.GetEnvironmentVariable("RTD_SMOKE_ONLY"), "cut38c", StringComparison.OrdinalIgnoreCase))
+        {
+            await VerifyCut38cHnFrontDoorAsync();
+            return;
+        }
 
         await VerifyHudAndShadersAsync(isHeadless);
         await VerifyCut16aInputAndControlsOverlayAsync(isHeadless);
@@ -482,6 +487,7 @@ public partial class Smoke : Node
         await VerifyCut17bCloudsPrecipAudioAsync(isHeadless);
         await VerifyCut12b3aLootEconomyAndRepairHudAsync(isHeadless);
         await VerifyCut38bDeathRecapHudAsync();
+        await VerifyCut38cHnFrontDoorAsync();
         await VerifyCut12b3bThermalHudAndLockoutAsync(isHeadless);
         await VerifyCut24b2MultiMeshBulkUploadAsync(isHeadless);
         await VerifyCut28aCosmeticsAsync(isHeadless);
@@ -6779,13 +6785,13 @@ public partial class Smoke : Node
         Check(VolumetricCompositorEffect.NativeFrameUboSizeBytes == 512,
             $"Expected VolumetricFrameUbo Marshal.SizeOf == 512 B, got {VolumetricCompositorEffect.NativeFrameUboSizeBytes}");
 
-        // Ruling 3A: GameSettings defaults to LiveSion + Live TimeOfDay; GraphicsSettings defaults to VolumetricCloudsEnabled=true
+        // Cut 38c: GameSettings defaults to Clear + Day TimeOfDay; GraphicsSettings defaults to VolumetricCloudsEnabled=true
         var defGame = new GameSettings();
         var defGfx = new GraphicsSettings();
-        Check(defGame.DefaultWeatherMode == WeatherMode.LiveSion,
-            $"Expected GameSettings default weather LiveSion, got {defGame.DefaultWeatherMode}");
-        Check(defGame.DefaultTimeOfDayMode == TimeOfDayMode.Live,
-            $"Expected GameSettings default time-of-day Live, got {defGame.DefaultTimeOfDayMode}");
+        Check(defGame.DefaultWeatherMode == WeatherMode.Clear,
+            $"Expected GameSettings default weather Clear, got {defGame.DefaultWeatherMode}");
+        Check(defGame.DefaultTimeOfDayMode == TimeOfDayMode.Day,
+            $"Expected GameSettings default time-of-day Day, got {defGame.DefaultTimeOfDayMode}");
         Check(defGfx.VolumetricCloudsEnabled,
             "Expected GraphicsSettings.VolumetricCloudsEnabled default true");
 
@@ -8263,6 +8269,70 @@ public partial class Smoke : Node
             string promptAfterHot = _main.Hud.CachedPromptTextForTest;
             Check(promptDuringHot != promptAfterHot && promptAfterHot.Contains("apply Field Repair Patch", StringComparison.OrdinalIgnoreCase),
                 $"Cut 38a promptKey failed to invalidate when HoT expired: during='{promptDuringHot}' after='{promptAfterHot}'");
+        }
+        finally
+        {
+            _main.SetPhysicsProcess(prevPhysics);
+        }
+    }
+
+    private async Task VerifyCut38cHnFrontDoorAsync()
+    {
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        _main.SetPhysicsProcess(false);
+        try
+        {
+            // 1. GameSettings & InputBindings Show-HN cold-start defaults
+            var defGame = new GameSettings();
+            Check(defGame.DefaultWeatherMode == WeatherMode.Clear && defGame.DefaultTimeOfDayMode == TimeOfDayMode.Day,
+                $"Cut 38c expected Clear + Day defaults, got {defGame.DefaultWeatherMode}/{defGame.DefaultTimeOfDayMode}");
+            var defBindings = new InputBindings();
+            Check(defBindings.GetPrimary(InputActionId.ToggleMap).IsEmpty,
+                "Cut 38c expected InputActionId.ToggleMap unbound by default");
+
+            // 2. MainMenu & PauseOverlay Field Briefing toggle + zero ThingUi diagnostics + no BIFROST SHOP
+            _main.MainMenuOverlay.SetOverlayKind(MainMenu.OverlayKind.MainMenu);
+            _main.MainMenuOverlay.SetBriefingPanelOpen(true);
+            _main.ThingUi.PumpNow();
+            Check(_main.MainMenuOverlay.IsBriefingPanelOpen && !_main.MainMenuOverlay.IsCustomizePanelOpen && !_main.MainMenuOverlay.IsHostPanelOpen,
+                "Cut 38c expected Field Briefing panel mutually exclusive on MainMenu");
+            Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+                $"Cut 38c expected 0 ThingUi diagnostics on MainMenu Field Briefing, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+            _main.MainMenuOverlay.SetBriefingPanelOpen(false);
+            _main.MainMenuOverlay.SetOverlayKind(MainMenu.OverlayKind.Hidden);
+
+            // 3. Victory outcome card with clickable PLAY AGAIN button + thermal sweet-spot arc -> 0 overlap, 0 B steady-state GC
+            _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            var state = _main.Session.ViewState;
+            var player = _main.Session.LocalContender;
+            var vpSize = _main.GetViewport().GetVisibleRect().Size;
+
+            for (int i = 0; i < player.Grid.Mounted.Count; i++)
+            {
+                if (player.Grid.Mounted[i].Spec.Kind == HardpointKind.Weapon)
+                {
+                    player.Grid.Mounted[i].CurrentTemp = player.Grid.Mounted[i].Spec.OptimalTemp;
+                    break;
+                }
+            }
+            state.Phase = MatchPhase.Completed;
+            state.WinnerContenderId = player.Id;
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+
+            Check(_main.Hud.OutcomeVisible && _main.Hud.OutcomePlayAgainRect.Size.X > 100f && _main.Hud.OutcomePlayAgainRect.Size.Y > 18f,
+                $"Cut 38c expected clickable OutcomePlayAgainRect in Solo Victory, got {_main.Hud.OutcomePlayAgainRect}");
+            Check(!_main.Hud.HasPanelOverlapOrClip(vpSize),
+                $"Cut 38c HUD with PLAY AGAIN button & sweet-spot band overlapped or clipped at {vpSize}");
+            long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 16; i++)
+            {
+                _main.Hud.Sync(_main.Session);
+            }
+            long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
+            Check(gcDelta == 0, $"Cut 38c expected 0 B steady-state GC in Hud.Sync, got {gcDelta} B");
+            GD.Print($"SMOKE INFO: Cut 38c HN front-door UX verified (gcDelta={gcDelta}B, playAgainRect={_main.Hud.OutcomePlayAgainRect})");
         }
         finally
         {

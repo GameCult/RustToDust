@@ -32,14 +32,21 @@ public sealed class InputBindingsTests
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.E), bindings.GetPrimary(InputActionId.Interact));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Q), bindings.GetPrimary(InputActionId.UseRepairKit));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.H), bindings.GetSecondary(InputActionId.UseRepairKit));
-        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.M), bindings.GetPrimary(InputActionId.ToggleMap));
+        Assert.Equal(InputBindingCode.None, bindings.GetPrimary(InputActionId.ToggleMap));
+        Assert.Equal(InputBindingCode.None, bindings.GetSecondary(InputActionId.ToggleMap));
+        Assert.Null(bindings.FindConflict(InputBindingCode.FromKey(CanonicalKey.M), excludeAction: null, scope: InputConflictScope.Global));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.F9), bindings.GetPrimary(InputActionId.NetworkOverlay));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Escape), bindings.GetPrimary(InputActionId.ToggleSettings));
 
-        // Every action has at least a primary binding and zero conflicts exist in overlapping scopes
+        // Every active action (except intentionally unbound ToggleMap) has a primary binding and zero conflicts
         foreach (var desc in InputActionCatalog.All)
         {
             var p = bindings.GetPrimary(desc.Id);
+            if (desc.Id == InputActionId.ToggleMap)
+            {
+                Assert.True(p.IsEmpty, "ToggleMap must stay unbound by default");
+                continue;
+            }
             Assert.False(p.IsEmpty, $"Action {desc.Id} missing primary default");
             Assert.Null(bindings.FindConflict(p, excludeAction: desc.Id, scope: desc.ConflictScope));
 
@@ -245,8 +252,9 @@ public sealed class InputBindingsTests
         var bindings = new InputBindings();
         var layout = InputLabelPlacer.ComputeLayout(bindings);
 
-        Assert.Empty(layout.UnassignedActions);
-        Assert.Equal(InputActionCatalog.All.Count, layout.PlacedLabels.Count);
+        var unassigned = Assert.Single(layout.UnassignedActions);
+        Assert.Equal(InputActionId.ToggleMap, unassigned.ActionId);
+        Assert.Equal(InputActionCatalog.All.Count - 1, layout.PlacedLabels.Count);
 
         // No two placed labels may overlap, and leader lines must not cross placed badges
         var crossings = new List<string>();
@@ -276,9 +284,10 @@ public sealed class InputBindingsTests
         // Unbinding an action must move it cleanly into UnassignedActions
         Assert.True(bindings.UnbindAllSlots(InputActionId.AlphaStrike, persist: false));
         var afterUnbind = InputLabelPlacer.ComputeLayout(bindings);
-        Assert.Single(afterUnbind.UnassignedActions);
-        Assert.Equal(InputActionId.AlphaStrike, afterUnbind.UnassignedActions[0].ActionId);
-        Assert.Equal(InputActionCatalog.All.Count - 1, afterUnbind.PlacedLabels.Count);
+        Assert.Equal(2, afterUnbind.UnassignedActions.Count);
+        Assert.Contains(afterUnbind.UnassignedActions, u => u.ActionId == InputActionId.AlphaStrike);
+        Assert.Contains(afterUnbind.UnassignedActions, u => u.ActionId == InputActionId.ToggleMap);
+        Assert.Equal(InputActionCatalog.All.Count - 2, afterUnbind.PlacedLabels.Count);
     }
 
     [Fact]

@@ -16,8 +16,8 @@ public sealed class GameSettingsTests
         Assert.True(settings.KillShotCamEnabled);
         Assert.Equal(TacticalRadarMode.PlayerRelative, settings.RadarMode);
         Assert.True(settings.ShowDropBrackets);
-        Assert.Equal(WeatherMode.LiveSion, settings.DefaultWeatherMode);
-        Assert.Equal(TimeOfDayMode.Live, settings.DefaultTimeOfDayMode);
+        Assert.Equal(WeatherMode.Clear, settings.DefaultWeatherMode);
+        Assert.Equal(TimeOfDayMode.Day, settings.DefaultTimeOfDayMode);
         Assert.Equal(CosmeticLoadout.Default, settings.Cosmetics);
     }
 
@@ -112,8 +112,8 @@ public sealed class GameSettingsTests
             Assert.True(afterReset.KillShotCamEnabled);
             Assert.Equal(TacticalRadarMode.PlayerRelative, afterReset.RadarMode);
             Assert.True(afterReset.ShowDropBrackets);
-            Assert.Equal(WeatherMode.LiveSion, afterReset.DefaultWeatherMode);
-            Assert.Equal(TimeOfDayMode.Live, afterReset.DefaultTimeOfDayMode);
+            Assert.Equal(WeatherMode.Clear, afterReset.DefaultWeatherMode);
+            Assert.Equal(TimeOfDayMode.Day, afterReset.DefaultTimeOfDayMode);
             Assert.Equal(CosmeticLoadout.Default, afterReset.Cosmetics);
         }
         finally
