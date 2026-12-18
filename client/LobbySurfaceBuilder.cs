@@ -406,7 +406,7 @@ public static class LobbySurfaceBuilder
                 dossierPanel
             });
 
-        const double cfgLabelW = 86.0;
+        const double cfgLabelW = 106.0;
         var rightCol = new BoxNode(
             Common("lobby_right_col"),
             MakeStyle(

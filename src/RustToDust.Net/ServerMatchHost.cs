@@ -347,6 +347,7 @@ namespace RustToDust.Net
                 return false;
             }
             _configuredWeatherMode = mode;
+            _lastSolarClockRefreshUtcMs = 0;
             if (mode == WeatherMode.NightClear)
             {
                 _configuredTimeOfDayMode = TimeOfDayMode.Night;
@@ -373,6 +374,7 @@ namespace RustToDust.Net
                 return false;
             }
             (_configuredWeatherMode, _configuredTimeOfDayMode) = WeatherPresets.NormalizeEnvironment(weatherMode, timeOfDayMode);
+            _lastSolarClockRefreshUtcMs = 0;
             if (explicitWeather is not null)
             {
                 ApplyAuthoritativeWeather(explicitWeather, emitEvent: true);
@@ -1083,7 +1085,7 @@ namespace RustToDust.Net
                 {
                     _lastSolarClockRefreshUtcMs = nowUtcMs;
                 }
-                else if (nowUtcMs - _lastSolarClockRefreshUtcMs >= 10_000)
+                else if (Math.Abs(nowUtcMs - _lastSolarClockRefreshUtcMs) >= 10_000)
                 {
                     _lastSolarClockRefreshUtcMs = nowUtcMs;
                     WeatherState resolvedClock = WeatherPresets.Resolve(
