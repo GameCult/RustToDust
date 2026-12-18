@@ -3598,6 +3598,21 @@ public partial class Main : Node3D
             !_thingUi.IsTextInputFocused &&
             !_hud.IsUiTextInputFocused &&
             !_settingsOverlay.IsTextInputFocused &&
+            _hud.OutcomeVisible &&
+            @event is InputEventKey hKey &&
+            hKey.Pressed &&
+            !hKey.Echo &&
+            hKey.Keycode == Key.H)
+        {
+            _hud.ToggleDeathRecapCollapsed();
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (isDiscretePress &&
+            !_thingUi.IsTextInputFocused &&
+            !_hud.IsUiTextInputFocused &&
+            !_settingsOverlay.IsTextInputFocused &&
             GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.NetworkOverlay, @event))
         {
             if (_killShotCam.NotifyPlayerInput(KillCamInputKind.KeyOrButton, 0f, _realElapsedSeconds))

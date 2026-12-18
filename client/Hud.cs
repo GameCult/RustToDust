@@ -121,8 +121,24 @@ public partial class Hud : CanvasLayer
     private Rect2 _chyronRect;
     private Rect2 _weaponGroupsRect;
     private Rect2 _outcomeRect;
+    private Rect2 _deathRecapToggleRect;
     private bool _outcomeVisible;
+    private bool _deathRecapCollapsed;
+    private int _lastDeathRecapVersion = -1;
+    private MatchState? _lastOutcomeState;
     private Vector2 _lastViewportSize = new(1280f, 720f);
+
+    public bool OutcomeVisible => _outcomeVisible;
+    public bool DeathRecapCollapsed => _deathRecapCollapsed;
+    public Rect2 OutcomeRect => _outcomeRect;
+    public Rect2 DeathRecapToggleRect => _deathRecapToggleRect;
+    internal string CachedPromptTextForTest => _cachedPromptText;
+
+    public void ToggleDeathRecapCollapsed()
+    {
+        _deathRecapCollapsed = !_deathRecapCollapsed;
+        _dirtyEmit = true;
+    }
 
     // Ballistic lead pip scratch (zero GC allocs)
     private readonly Vector2[] _leadPipScreenScratch = new Vector2[WeaponGroupRules.GroupCount];
@@ -878,6 +894,13 @@ public partial class Hud : CanvasLayer
 
         if (@event is InputEventMouseButton mb)
         {
+            if (mb.Pressed && mb.ButtonIndex == MouseButton.Left && Input.MouseMode == Input.MouseModeEnum.Visible &&
+                _outcomeVisible && _deathRecapToggleRect.HasPoint(mb.Position))
+            {
+                ToggleDeathRecapCollapsed();
+                GetViewport()?.SetInputAsHandled();
+                return;
+            }
             if (mb.Pressed && mb.ButtonIndex == MouseButton.Left && Input.MouseMode == Input.MouseModeEnum.Visible && _garageExpanded)
             {
                 if (TryHandleWeaponGroupsClick(mb.Position))
@@ -1520,7 +1543,7 @@ public partial class Hud : CanvasLayer
     public bool HasPanelOverlapOrClip(Vector2 viewportSize)
     {
         RecomputeLayoutRects(viewportSize, _latestSession);
-        Span<Rect2> rects = stackalloc Rect2[7];
+        Span<Rect2> rects = stackalloc Rect2[8];
         int count = 0;
         rects[count++] = _topLeftRect;
         rects[count++] = _topRightRect;
@@ -1534,6 +1557,10 @@ public partial class Hud : CanvasLayer
             rects[count++] = _chyronRect;
         }
         rects[count++] = _weaponGroupsRect;
+        if (_outcomeVisible)
+        {
+            rects[count++] = _outcomeRect;
+        }
         if (NetworkPanelOpen)
         {
             _thingUi?.PumpNow();
@@ -1860,15 +1887,88 @@ public partial class Hud : CanvasLayer
         float wgY = _chyronVisible ? (_chyronRect.Position.Y - 10f - wgH) : (vh - 14f - wgH);
         _weaponGroupsRect = new Rect2(wgX, wgY, wgW, wgH);
 
-        // Outcome banner
-        _outcomeRect = new Rect2(vw * 0.5f - 210f, vh * 0.28f - 40f, 420f, 80f);
+        // After-Action / Death Recap Card (zero live combat footprint while alive)
         _outcomeVisible = false;
         if (session is not null)
         {
+            var state = session.ViewState;
             var outcome = session.LocalOutcome;
+            var lp = session.LocalContender;
             _outcomeVisible = outcome == ClientMatchOutcome.Victory
                 || outcome == ClientMatchOutcome.Defeat
-                || session.LocalContender.WaitingForRespawn;
+                || lp.WaitingForRespawn;
+
+            if (!ReferenceEquals(_lastOutcomeState, state))
+            {
+                _lastOutcomeState = state;
+                _lastDeathRecapVersion = lp.DeathRecapVersion;
+                _deathRecapCollapsed = false;
+            }
+            else if (lp.DeathRecapVersion != _lastDeathRecapVersion)
+            {
+                _lastDeathRecapVersion = lp.DeathRecapVersion;
+                _deathRecapCollapsed = false;
+            }
+
+            if (_outcomeVisible)
+            {
+                float cardW = MathF.Min(560f, vw - 28f);
+                float cardH;
+                if (_deathRecapCollapsed)
+                {
+                    cardH = 42f;
+                }
+                else if (outcome == ClientMatchOutcome.Victory)
+                {
+                    cardH = 152f;
+                }
+                else
+                {
+                    var recap = session.LocalDeathRecap;
+                    float rowsH = 0f;
+                    if (recap is not null)
+                    {
+                        if (recap.Rows.Count > 0)
+                        {
+                            int shownRows = Math.Min(IncomingDamageLedger.MaxReportRows, recap.Rows.Count);
+                            rowsH = 20f + shownRows * 20f + (recap.OverflowHitCount > 0 ? 18f : 0f) + 6f;
+                        }
+                        else
+                        {
+                            rowsH = 22f;
+                        }
+                    }
+                    // Header (34) + Killer Header (48) + Rows + Stats Strip (84) + Footer (24) + Pad (8)
+                    cardH = 34f + 48f + rowsH + 84f + 24f + 8f;
+                }
+
+                float cardX = MathF.Round((vw - cardW) * 0.5f);
+                float minTopY = MathF.Max(_topLeftRect.End.Y + 8f, _targetPanelVisible ? _targetPanelRect.End.Y + 8f : 14f);
+                float maxBottomY = _chyronVisible ? (_chyronRect.Position.Y - 8f) : (vh - 14f);
+                float cardY = MathF.Round((vh - cardH) * 0.42f);
+                if (cardY + cardH > maxBottomY)
+                {
+                    cardY = maxBottomY - cardH;
+                }
+                if (cardY < minTopY)
+                {
+                    cardY = minTopY;
+                }
+                cardY = Math.Clamp(cardY, 14f, MathF.Max(14f, vh - 14f - cardH));
+                _outcomeRect = new Rect2(cardX, cardY, cardW, cardH);
+                float toggleY = _deathRecapCollapsed ? (cardY + 11f) : (cardY + 7f);
+                _deathRecapToggleRect = new Rect2(cardX + cardW - 92f, toggleY, 80f, 20f);
+            }
+            else
+            {
+                _outcomeRect = new Rect2(vw * 0.5f - 280f, vh * 0.28f - 40f, 560f, 80f);
+                _deathRecapToggleRect = default;
+            }
+        }
+        else
+        {
+            _outcomeRect = new Rect2(vw * 0.5f - 280f, vh * 0.28f - 40f, 560f, 80f);
+            _deathRecapToggleRect = default;
         }
     }
 
@@ -4081,54 +4181,371 @@ public partial class Hud : CanvasLayer
         NetworkStatusSnapshot net)
     {
         var outcome = session.LocalOutcome;
-        Color accent;
-        ReadOnlySpan<char> title;
-        ReadOnlySpan<char> sub;
+        var recap = session.LocalDeathRecap;
+        var stats = session.LocalMatchStats;
 
+        Color accent;
         if (outcome == ClientMatchOutcome.Victory)
         {
             accent = OliveCol;
-            title = "VICTORY — LAST RIG STANDING";
-            sub = net.Mode == NetworkMode.RemoteClient ? "Next round starting soon..." : _cachedOutcomeNewDrop;
         }
         else if (outcome == ClientMatchOutcome.Defeat)
         {
             accent = RedCol;
-            title = !player.Alive ? "CHASSIS DESTROYED" : "MATCH COMPLETED — DEFEAT";
-            sub = net.Mode == NetworkMode.RemoteClient
+        }
+        else
+        {
+            accent = CyanCol;
+        }
+
+        float x = _outcomeRect.Position.X;
+        float y = _outcomeRect.Position.Y;
+        float w = _outcomeRect.Size.X;
+        float h = _outcomeRect.Size.Y;
+        float innerX = x + 14f;
+        float innerW = w - 28f;
+
+        _hbCanvas.DrawPanelFrame(_outcomeRect, BgDark, BorderCol, accent, cornerLen: 14f, borderPx: 2.0f);
+
+        // Header status + [H] HIDE / SHOW chip
+        {
+            SpanWriter hdr = new(_scratch);
+            if (outcome == ClientMatchOutcome.Victory)
+            {
+                hdr.Append("VICTORY — LAST RIG STANDING");
+            }
+            else if (outcome == ClientMatchOutcome.Defeat)
+            {
+                hdr.Append(!player.Alive ? "CHASSIS DESTROYED — AFTER-ACTION REPORT" : "MATCH COMPLETED — DEFEAT");
+            }
+            else
+            {
+                var wave = session.DropWaveState;
+                float eta = wave.NextWaveAtSec is float nxt ? MathF.Max(0f, nxt - state.Time) : 0f;
+                hdr.Append("AWAITING PATRON WAVE ");
+                hdr.AppendInt(wave.NextWaveIndex);
+                hdr.Append("  ·  ");
+                hdr.AppendFloat(eta, "F1");
+                hdr.Append("s (");
+                hdr.AppendInt(player.RespawnsRemaining);
+                hdr.Append(" LEFT)");
+            }
+
+            float maxHdrW = MathF.Max(80f, _deathRecapToggleRect.Position.X - innerX - 8f);
+            float hdrY = _deathRecapCollapsed ? (y + 25f) : (y + 22f);
+            float hdrSize = _deathRecapCollapsed ? 13f : 14f;
+            float measuredHdrW = _hbCanvas.MeasureTextWidth(hdr.Span, hdrSize, wght: 700f);
+            if (measuredHdrW <= maxHdrW)
+            {
+                _hbCanvas.DrawText(hdr.Span, innerX, hdrY, hdrSize, accent, wght: 700f);
+            }
+            else
+            {
+                _hbCanvas.DrawText(hdr.Span, innerX, hdrY, 12f, accent, wght: 700f);
+            }
+        }
+
+        // Toggle chip ([H] HIDE / [H] SHOW)
+        {
+            _hbCanvas.DrawRectFilled(_deathRecapToggleRect.Position.X, _deathRecapToggleRect.Position.Y, _deathRecapToggleRect.Size.X, _deathRecapToggleRect.Size.Y, BgInner);
+            _hbCanvas.DrawRectOutline(_deathRecapToggleRect.Position.X, _deathRecapToggleRect.Position.Y, _deathRecapToggleRect.Size.X, _deathRecapToggleRect.Size.Y, 1.0f, accent);
+            ReadOnlySpan<char> chipLabel = _deathRecapCollapsed ? "[H] SHOW" : "[H] HIDE";
+            float cw = _hbCanvas.MeasureTextWidth(chipLabel, 10f, wght: 650f);
+            _hbCanvas.DrawText(chipLabel,
+                _deathRecapToggleRect.Position.X + (_deathRecapToggleRect.Size.X - cw) * 0.5f,
+                _deathRecapToggleRect.Position.Y + 13.5f,
+                10f,
+                TextLight,
+                wght: 650f);
+        }
+
+        if (_deathRecapCollapsed)
+        {
+            return;
+        }
+
+        float curY = y + 34f;
+        _hbCanvas.DrawLineSegment(x + 8f, curY, x + w - 8f, curY, 1.0f, BorderCol);
+
+        // Killer Header + Cause Badge + Combat Log (Defeat or Respawn-Wait)
+        if (outcome != ClientMatchOutcome.Victory)
+        {
+            float killerBlockTop = curY;
+            if (recap is not null)
+            {
+                (ReadOnlySpan<char> badgeText, Color badgeCol) = recap.Cause switch
+                {
+                    DeathCauseKind.CoreBreach => ("CORE BREACH", RedCol),
+                    DeathCauseKind.RingEnforcement => ("RING ENFORCEMENT", GoldCol),
+                    DeathCauseKind.PatronExecution => ("PATRON EXECUTION", PatronColor),
+                    DeathCauseKind.SelfDestruct => ("SELF-DESTRUCT", OrangeCol),
+                    DeathCauseKind.ThermalMeltdown => ("MELTDOWN", OrangeCol),
+                    DeathCauseKind.TerrainImpact => ("IMPACT", TextMuted),
+                    _ => ("SYSTEM", TextMuted)
+                };
+
+                float badgeW = _hbCanvas.MeasureTextWidth(badgeText, 9.5f, wght: 700f) + 14f;
+                float badgeX = innerX + innerW - badgeW;
+                float badgeY = killerBlockTop + 6f;
+                _hbCanvas.DrawRectFilled(badgeX, badgeY, badgeW, 18f, new Color(badgeCol.R, badgeCol.G, badgeCol.B, 0.16f));
+                _hbCanvas.DrawRectOutline(badgeX, badgeY, badgeW, 18f, 1.0f, badgeCol);
+                _hbCanvas.DrawText(badgeText, badgeX + 7f, badgeY + 12.5f, 9.5f, badgeCol, wght: 700f);
+
+                float killerLineMaxW = MathF.Max(80f, badgeX - innerX - 10f);
+                SpanWriter ksw = new(_scratch);
+                ksw.Append("BY ");
+                ksw.Append(string.IsNullOrEmpty(recap.KillerName) ? "Unknown" : recap.KillerName);
+                if (!string.IsNullOrEmpty(recap.KillerChassisName))
+                {
+                    ksw.Append(" (");
+                    ksw.Append(recap.KillerChassisName);
+                    ksw.Append(")");
+                }
+                _hbCanvas.DrawText(ksw.Span, innerX, killerBlockTop + 19f, 12.5f, TextLight, wght: 650f);
+
+                SpanWriter wsw = new(_scratch);
+                wsw.Append(string.IsNullOrEmpty(recap.KillingWeaponName) ? "Unknown" : recap.KillingWeaponName);
+                if (recap.KillingDistanceMeters > 0.5f)
+                {
+                    wsw.Append("  ·  ");
+                    wsw.AppendInt((int)MathF.Round(recap.KillingDistanceMeters));
+                    wsw.Append(" m");
+                }
+                if (recap.Rows.Count > 0)
+                {
+                    wsw.Append("  ·  LAST ");
+                    wsw.AppendInt((int)MathF.Round(recap.LookbackWindowSec));
+                    wsw.Append("s");
+                }
+                _hbCanvas.DrawText(wsw.Span, innerX, killerBlockTop + 36f, 10.5f, OrangeCol, wght: 500f);
+                _ = killerLineMaxW;
+            }
+            else
+            {
+                _hbCanvas.DrawText(
+                    outcome == ClientMatchOutcome.Defeat && player.Alive ? "MATCH CONCLUDED" : "ELIMINATED IN ACTION",
+                    innerX, killerBlockTop + 21f, 12f, TextLight, wght: 600f);
+                _hbCanvas.DrawText("Combat log telemetry unavailable for this termination", innerX, killerBlockTop + 37f, 10f, TextMuted, wght: 400f);
+            }
+
+            curY = killerBlockTop + 48f;
+            _hbCanvas.DrawLineSegment(x + 8f, curY, x + w - 8f, curY, 1.0f, BorderCol);
+
+            // Tabular Combat Log Breakdown
+            if (recap is not null)
+            {
+                if (recap.Rows.Count > 0)
+                {
+                    float colSource = innerX + 6f;
+                    float colWeapon = innerX + 178f;
+                    float colHits = innerX + 344f;
+                    float colDmg = innerX + 394f;
+
+                    _hbCanvas.DrawText("SOURCE", colSource, curY + 13.5f, 9.5f, TextMuted, wght: 600f);
+                    _hbCanvas.DrawText("WEAPON", colWeapon, curY + 13.5f, 9.5f, TextMuted, wght: 600f);
+                    _hbCanvas.DrawText("HITS", colHits, curY + 13.5f, 9.5f, TextMuted, wght: 600f);
+                    _hbCanvas.DrawText("ARM / CORE DMG", colDmg, curY + 13.5f, 9.5f, TextMuted, wght: 600f);
+                    curY += 20f;
+
+                    int shown = Math.Min(IncomingDamageLedger.MaxReportRows, recap.Rows.Count);
+                    for (int i = 0; i < shown; i++)
+                    {
+                        var row = recap.Rows[i];
+                        bool lethal = row.IsKillingBlow;
+                        if (lethal)
+                        {
+                            _hbCanvas.DrawRectFilled(innerX, curY, innerW, 19f, new Color(0.32f, 0.09f, 0.08f, 0.72f));
+                            _hbCanvas.DrawRectFilled(innerX, curY, 2.5f, 19f, RedCol);
+                        }
+                        else if ((i & 1) == 1)
+                        {
+                            _hbCanvas.DrawRectFilled(innerX, curY, innerW, 19f, new Color(1f, 1f, 1f, 0.03f));
+                        }
+
+                        Color srcCol = row.SourceKind switch
+                        {
+                            DamageSourceKind.PatronSpectator => PatronColor,
+                            DamageSourceKind.RingEnforcement => GoldCol,
+                            DamageSourceKind.SelfSplash => OrangeCol,
+                            _ => lethal ? Colors.White : TextLight
+                        };
+
+                        float textY = curY + 13f;
+                        ReadOnlySpan<char> srcSpan = TruncateWithEllipsis(
+                            string.IsNullOrEmpty(row.SourceName) ? "System" : row.SourceName,
+                            164f, 10.5f, lethal ? 650f : 480f, _scratch);
+                        _hbCanvas.DrawText(srcSpan, colSource, textY, 10.5f, srcCol, wght: lethal ? 650f : 480f);
+
+                        ReadOnlySpan<char> weapSpan = TruncateWithEllipsis(
+                            string.IsNullOrEmpty(row.WeaponName) ? "Unknown" : row.WeaponName,
+                            158f, 10.5f, 450f, _scratch);
+                        _hbCanvas.DrawText(weapSpan, colWeapon, textY, 10.5f, lethal ? TextLight : TextMuted, wght: 450f);
+
+                        SpanWriter hsw = new(_scratch);
+                        hsw.Append("x");
+                        hsw.AppendInt(row.HitCount);
+                        _hbCanvas.DrawText(hsw.Span, colHits, textY, 10.5f, lethal ? GoldCol : TextLight, wght: 550f);
+
+                        SpanWriter dsw = new(_scratch);
+                        dsw.AppendInt((int)MathF.Round(row.ArmorDamage));
+                        dsw.Append(" / ");
+                        dsw.AppendInt((int)MathF.Round(row.CoreDamage));
+                        if (lethal)
+                        {
+                            dsw.Append("  LETHAL");
+                        }
+                        _hbCanvas.DrawText(dsw.Span, colDmg, textY, 10.5f, lethal ? GoldCol : TextLight, wght: lethal ? 700f : 500f);
+
+                        curY += 20f;
+                    }
+
+                    if (recap.OverflowHitCount > 0)
+                    {
+                        SpanWriter ovw = new(_scratch);
+                        ovw.Append("+");
+                        ovw.AppendInt(recap.OverflowHitCount);
+                        ovw.Append(" earlier hits in last ");
+                        ovw.AppendInt((int)MathF.Round(recap.LookbackWindowSec));
+                        ovw.Append("s");
+                        _hbCanvas.DrawText(ovw.Span, colSource, curY + 12.5f, 9.5f, TextMuted, wght: 450f);
+                        curY += 18f;
+                    }
+                    curY += 6f;
+                }
+                else
+                {
+                    _hbCanvas.DrawText("No prior incoming hits recorded in lookback window", innerX + 6f, curY + 14.5f, 10f, TextMuted, wght: 450f);
+                    curY += 22f;
+                }
+            }
+        }
+
+        // 2-Row Match Summary & Player Stats Strip
+        float statsTop = curY + 4f;
+        const float row1H = 42f;
+        const float row2H = 34f;
+        float statsH = row1H + row2H;
+        _hbCanvas.DrawRectFilled(innerX, statsTop, innerW, statsH, BgInner);
+        _hbCanvas.DrawRectOutline(innerX, statsTop, innerW, statsH, 1.0f, BorderCol);
+        _hbCanvas.DrawLineSegment(innerX, statsTop + row1H, innerX + innerW, statsTop + row1H, 1.0f, BorderCol);
+
+        // Row 1: PLACE | KILLS | SURVIVED | DAMAGE (ARM / CORE)
+        float colW4 = innerW * 0.25f;
+        for (int c = 1; c < 4; c++)
+        {
+            float dx = innerX + colW4 * c;
+            _hbCanvas.DrawLineSegment(dx, statsTop + 4f, dx, statsTop + row1H - 4f, 1.0f, BorderCol);
+        }
+
+        // Place
+        _hbCanvas.DrawText("PLACE", innerX + 8f, statsTop + 12f, 9f, TextMuted, wght: 600f);
+        {
+            SpanWriter psw = new(_scratch);
+            psw.Append("#");
+            psw.AppendInt(stats.Placement);
+            psw.Append(" / ");
+            psw.AppendInt(Math.Max(1, stats.TotalContenders));
+            _hbCanvas.DrawText(psw.Span, innerX + 8f, statsTop + 29f, 13.5f, stats.Placement == 1 ? GoldCol : TextLight, wght: 700f);
+        }
+
+        // Kills
+        float kColX = innerX + colW4 + 8f;
+        _hbCanvas.DrawText("KILLS", kColX, statsTop + 12f, 9f, TextMuted, wght: 600f);
+        {
+            SpanWriter ksw = new(_scratch);
+            ksw.AppendInt(stats.Kills);
+            if (stats.SpectatorKills > 0)
+            {
+                ksw.Append(" (");
+                ksw.AppendInt(stats.ContenderKills);
+                ksw.Append("C/");
+                ksw.AppendInt(stats.SpectatorKills);
+                ksw.Append("P)");
+            }
+            _hbCanvas.DrawText(ksw.Span, kColX, statsTop + 29f, 13.5f, stats.Kills > 0 ? OliveCol : TextLight, wght: 700f);
+        }
+
+        // Survived
+        float sColX = innerX + colW4 * 2f + 8f;
+        _hbCanvas.DrawText("SURVIVED", sColX, statsTop + 12f, 9f, TextMuted, wght: 600f);
+        {
+            int totalSec = Math.Max(0, (int)MathF.Floor(stats.SurvivalTimeSec));
+            int mins = totalSec / 60;
+            int secs = totalSec % 60;
+            SpanWriter ssw = new(_scratch);
+            ssw.AppendInt(mins);
+            ssw.Append(":");
+            if (secs < 10) ssw.Append("0");
+            ssw.AppendInt(secs);
+            _hbCanvas.DrawText(ssw.Span, sColX, statsTop + 29f, 13.5f, TextLight, wght: 700f);
+        }
+
+        // Damage Dealt (with ARM / CORE sub-line)
+        float dColX = innerX + colW4 * 3f + 8f;
+        _hbCanvas.DrawText("DAMAGE", dColX, statsTop + 12f, 9f, TextMuted, wght: 600f);
+        {
+            SpanWriter dsw = new(_scratch);
+            dsw.AppendInt((int)MathF.Round(stats.DamageDealt));
+            _hbCanvas.DrawText(dsw.Span, dColX, statsTop + 26.5f, 12.5f, OrangeCol, wght: 700f);
+
+            SpanWriter subDmg = new(_scratch);
+            subDmg.Append("A ");
+            subDmg.AppendInt((int)MathF.Round(stats.ArmorDamageDealt));
+            subDmg.Append(" · C ");
+            subDmg.AppendInt((int)MathF.Round(stats.CoreDamageDealt));
+            _hbCanvas.DrawText(subDmg.Span, dColX, statsTop + 38.5f, 8.8f, TextMuted, wght: 500f);
+        }
+
+        // Row 2: COMPONENTS | CORE HITS | CORE BREACHES
+        float row2Top = statsTop + row1H;
+        float colW3 = innerW / 3f;
+        for (int c = 1; c < 3; c++)
+        {
+            float dx = innerX + colW3 * c;
+            _hbCanvas.DrawLineSegment(dx, row2Top + 4f, dx, row2Top + row2H - 4f, 1.0f, BorderCol);
+        }
+
+        _hbCanvas.DrawText("COMPONENTS", innerX + 8f, row2Top + 12f, 9f, TextMuted, wght: 600f);
+        {
+            SpanWriter csw = new(_scratch);
+            csw.AppendInt(stats.ComponentsDestroyed);
+            _hbCanvas.DrawText(csw.Span, innerX + 8f, row2Top + 27f, 12f, stats.ComponentsDestroyed > 0 ? CyanCol : TextLight, wght: 650f);
+        }
+
+        float chColX = innerX + colW3 + 8f;
+        _hbCanvas.DrawText("CORE HITS", chColX, row2Top + 12f, 9f, TextMuted, wght: 600f);
+        {
+            SpanWriter chsw = new(_scratch);
+            chsw.AppendInt(stats.CoreHits);
+            _hbCanvas.DrawText(chsw.Span, chColX, row2Top + 27f, 12f, TextLight, wght: 650f);
+        }
+
+        float cbColX = innerX + colW3 * 2f + 8f;
+        _hbCanvas.DrawText("CORE BREACHES", cbColX, row2Top + 12f, 9f, TextMuted, wght: 600f);
+        {
+            SpanWriter cbsw = new(_scratch);
+            cbsw.AppendInt(stats.CoreBreaches);
+            _hbCanvas.DrawText(cbsw.Span, cbColX, row2Top + 27f, 12f, stats.CoreBreaches > 0 ? OliveCol : TextLight, wght: 650f);
+        }
+
+        // Action Footer
+        ReadOnlySpan<char> footer;
+        if (outcome == ClientMatchOutcome.Victory)
+        {
+            footer = net.Mode == NetworkMode.RemoteClient ? "Next round starting soon..." : _cachedOutcomeNewDrop;
+        }
+        else if (outcome == ClientMatchOutcome.Defeat)
+        {
+            footer = net.Mode == NetworkMode.RemoteClient
                 ? (state.Phase == MatchPhase.Completed ? "Waiting for server next round..." : "Spectating live match...")
                 : _cachedOutcomeRedeploy;
         }
         else
         {
-            accent = CyanCol;
-            var wave = session.DropWaveState;
-            float eta = wave.NextWaveAtSec is float nxt ? MathF.Max(0f, nxt - state.Time) : 0f;
-            SpanWriter sw = new(_scratch);
-            sw.Append("AWAITING PATRON WAVE ");
-            sw.AppendInt(wave.NextWaveIndex);
-            _hbCanvas.DrawPanelFrame(_outcomeRect, BgDark, BorderCol, accent, cornerLen: 16f, borderPx: 2.0f);
-            float cx = _outcomeRect.Position.X + _outcomeRect.Size.X * 0.5f;
-            float w1 = _hbCanvas.MeasureTextWidth(sw.Span, 20f, wght: 700f);
-            _hbCanvas.DrawText(sw.Span, cx - w1 * 0.5f, _outcomeRect.Position.Y + 36f, 20f, accent, wght: 700f);
-
-            sw = new SpanWriter(_scratch);
-            sw.Append("RESPAWN IN ");
-            sw.AppendFloat(eta, "F1");
-            sw.Append("s  (RESP: ");
-            sw.AppendInt(player.RespawnsRemaining);
-            sw.Append(" LEFT)");
-            float w2 = _hbCanvas.MeasureTextWidth(sw.Span, 14f, wght: 500f);
-            _hbCanvas.DrawText(sw.Span, cx - w2 * 0.5f, _outcomeRect.Position.Y + 60f, 14f, accent, wght: 500f);
-            return;
+            footer = "Waiting for next Patron Drop Wave...";
         }
-
-        _hbCanvas.DrawPanelFrame(_outcomeRect, BgDark, BorderCol, accent, cornerLen: 16f, borderPx: 2.0f);
-        float centerX = _outcomeRect.Position.X + _outcomeRect.Size.X * 0.5f;
-        float tw1 = _hbCanvas.MeasureTextWidth(title, 20f, wght: 700f);
-        float tw2 = _hbCanvas.MeasureTextWidth(sub, 14f, wght: 500f);
-        _hbCanvas.DrawText(title, centerX - tw1 * 0.5f, _outcomeRect.Position.Y + 36f, 20f, accent, wght: 700f);
-        _hbCanvas.DrawText(sub, centerX - tw2 * 0.5f, _outcomeRect.Position.Y + 60f, 14f, accent, wght: 500f);
+        float fw = _hbCanvas.MeasureTextWidth(footer, 11.5f, wght: 550f);
+        _hbCanvas.DrawText(footer, x + (w - fw) * 0.5f, y + h - 10f, 11.5f, accent, wght: 550f);
     }
 
     // -------------------------------------------------------------------------
@@ -5445,14 +5862,18 @@ public partial class Hud : CanvasLayer
             }
         }
         nearest ??= state.FindNearestInteractableDrop(player.Id, includeBlockedRepair: true);
+        int repairFlags = nearest is null
+            ? 0
+            : (byte)nearest.RepairKind
+              | (nearest.RepairKind != FieldRepairKind.None && MatchState.CanConsumeFieldRepair(player.Grid) ? 0x10 : 0)
+              | (player.ActiveHoTRemainingSec > 0f ? 0x20 : 0);
         int promptKey = nearest is null
             ? -1
             : HashCode.Combine(
                 nearest.Id,
                 nearest.Module?.Id ?? string.Empty,
                 nearest.Chassis?.Id ?? string.Empty,
-                (byte)nearest.RepairKind,
-                nearest.RepairKind != FieldRepairKind.None && MatchState.CanConsumeFieldRepair(player.Grid),
+                repairFlags,
                 player.StoredNanokits,
                 player.StoredRepairPatches,
                 nearest.Module is { } m ? (player.Grid.FindFirstEmptyCompatibleHardpoint(m)?.Id ?? string.Empty) : string.Empty);

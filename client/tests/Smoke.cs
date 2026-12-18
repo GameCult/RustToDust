@@ -452,6 +452,11 @@ public partial class Smoke : Node
             await VerifyCut36cRespawnDropAndOfflinePauseAsync(isHeadless);
             return;
         }
+        if (string.Equals(System.Environment.GetEnvironmentVariable("RTD_SMOKE_ONLY"), "cut38b", StringComparison.OrdinalIgnoreCase))
+        {
+            await VerifyCut38bDeathRecapHudAsync();
+            return;
+        }
 
         await VerifyHudAndShadersAsync(isHeadless);
         await VerifyCut16aInputAndControlsOverlayAsync(isHeadless);
@@ -476,6 +481,7 @@ public partial class Smoke : Node
         await VerifyCut27CameraDroneSwarmAsync(isHeadless);
         await VerifyCut17bCloudsPrecipAudioAsync(isHeadless);
         await VerifyCut12b3aLootEconomyAndRepairHudAsync(isHeadless);
+        await VerifyCut38bDeathRecapHudAsync();
         await VerifyCut12b3bThermalHudAndLockoutAsync(isHeadless);
         await VerifyCut24b2MultiMeshBulkUploadAsync(isHeadless);
         await VerifyCut28aCosmeticsAsync(isHeadless);
@@ -8104,6 +8110,147 @@ public partial class Smoke : Node
             player.RepairChannelKind = FieldRepairKind.None;
             player.RepairChannelElapsedSec = 0f;
             player.ChassisSwapChannelSec = 0f;
+        }
+        finally
+        {
+            _main.SetPhysicsProcess(prevPhysics);
+        }
+    }
+
+    private async Task VerifyCut38bDeathRecapHudAsync()
+    {
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        _main.SetPhysicsProcess(false);
+        try
+        {
+            _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            var state = _main.Session.ViewState;
+            var player = _main.Session.LocalContender;
+            var vpSize = _main.GetViewport().GetVisibleRect().Size;
+
+            // 1. Alive steady-state HUD: OutcomeVisible == false, zero overlap, 0 B steady-state GC
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            Check(!_main.Hud.OutcomeVisible, "Cut 38b expected OutcomeVisible == false while alive");
+            Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Cut 38b alive HUD overlapped or clipped at {vpSize}");
+            long gcAliveBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 16; i++)
+            {
+                _main.Hud.Sync(_main.Session);
+            }
+            long gcAliveDelta = GC.GetAllocatedBytesForCurrentThread() - gcAliveBefore;
+            Check(gcAliveDelta == 0, $"Cut 38b expected 0 B steady-state GC while alive, got {gcAliveDelta} B");
+
+            // 2. Respawn-wait Death Recap + Player Stats card (populated combat log, 0 B GC, zero overlap)
+            player.DamageDealt = 450f;
+            player.ArmorDamageDealt = 320f;
+            player.CoreDamageDealt = 130f;
+            player.ComponentsDestroyed = 2;
+            player.CoreHits = 5;
+            player.CoreBreaches = 1;
+            player.Kills = 1;
+            player.ContenderKills = 1;
+            player.RespawnsRemaining = 1;
+
+            var killer = state.Contenders[1];
+            var spec = state.Spectators.Spectators[0];
+            if (_main.Session is LocalArenaSession localSession)
+            {
+                var sink = (IOrdnanceTargetSink)localSession.Inner;
+                ulong pStable = ArenaSession.ContenderStableIdBase + (ulong)player.Id;
+                sink.ApplyDirectHit(
+                    pStable,
+                    (player.X, player.Y, player.Z),
+                    new System.Numerics.Vector3(0f, 0f, 1f),
+                    new System.Numerics.Vector3(spec.X, spec.Y, spec.Z),
+                    WeaponVisualClass.Explosive,
+                    "flak",
+                    isAirburst: false,
+                    damage: 20f,
+                    heatTransfer: 0f,
+                    shooterContender: null,
+                    shooterLabel: "Tourist Spectator",
+                    isSpectatorShooter: true,
+                    shooterEntityId: spec.Id);
+                localSession.Inner.ForceEliminateContender(player.Id, killer);
+            }
+
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.OutcomeVisible, "Cut 38b expected OutcomeVisible == true in respawn-wait");
+            Check(!_main.Hud.DeathRecapCollapsed, "Cut 38b expected Death Recap card initially expanded");
+            Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Cut 38b respawn-wait Death Recap card overlapped or clipped at {vpSize}");
+            long gcRecapBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 16; i++)
+            {
+                _main.Hud.Sync(_main.Session);
+            }
+            long gcRecapDelta = GC.GetAllocatedBytesForCurrentThread() - gcRecapBefore;
+            Check(gcRecapDelta == 0, $"Cut 38b expected 0 B steady-state GC with Death Recap card visible, got {gcRecapDelta} B");
+
+            // 3. Collapsed state ([H]/click toggle) -> zero overlap, 0 B GC
+            _main.Hud.ToggleDeathRecapCollapsed();
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.DeathRecapCollapsed, "Cut 38b expected ToggleDeathRecapCollapsed to collapse card");
+            Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Cut 38b collapsed Death Recap bar overlapped or clipped at {vpSize}");
+            long gcColBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 8; i++)
+            {
+                _main.Hud.Sync(_main.Session);
+            }
+            long gcColDelta = GC.GetAllocatedBytesForCurrentThread() - gcColBefore;
+            Check(gcColDelta == 0, $"Cut 38b expected 0 B steady-state GC while Death Recap collapsed, got {gcColDelta} B");
+
+            // 4. Final elimination -> auto-expands collapsed card on DeathRecapVersion bump, zero overlap
+            Check(_main.Hud.DeathRecapCollapsed, "Cut 38b expected card collapsed prior to eviction bump");
+            player.Lifecycle = ContenderLifecycle.Eliminated;
+            state.RecordContenderEliminated(player);
+            state.PromoteDeathRecapToFinalElimination(player);
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            Check(!_main.Hud.DeathRecapCollapsed, "Cut 38b expected DeathRecapVersion bump to auto-expand");
+            Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Cut 38b final-defeat Death Recap card overlapped or clipped at {vpSize}");
+
+            // 5. Victory state -> zero overlap, 0 B GC
+            _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            state = _main.Session.ViewState;
+            player = _main.Session.LocalContender;
+            state.Phase = MatchPhase.Completed;
+            state.WinnerContenderId = player.Id;
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.OutcomeVisible, "Cut 38b expected OutcomeVisible == true in Victory state");
+            Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Cut 38b Victory After-Action card overlapped or clipped at {vpSize}");
+            long gcVicBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 16; i++)
+            {
+                _main.Hud.Sync(_main.Session);
+            }
+            long gcVicDelta = GC.GetAllocatedBytesForCurrentThread() - gcVicBefore;
+            Check(gcVicDelta == 0, $"Cut 38b expected 0 B steady-state GC in Victory state, got {gcVicDelta} B");
+
+            GD.Print($"SMOKE INFO: Cut 38b HUD DeathRecap verified (gcAlive={gcAliveDelta}B, gcRecap={gcRecapDelta}B, gcCollapsed={gcColDelta}B, gcVictory={gcVicDelta}B)");
+
+            // 6. Cut-38a folded finding: BuildInteractionPrompt promptKey must invalidate when ActiveHoTRemainingSec transitions >0 -> 0
+            _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            state = _main.Session.ViewState;
+            player = _main.Session.LocalContender;
+            player.Grid.ApplyReplicatedCoreHp(player.Grid.MaxCoreHp * 0.5f);
+            player.StoredRepairPatches = MatchState.MaxStoredRepairPatches;
+            player.ActiveHoTRemainingSec = 4.0f;
+            state.SpawnRepairDrop(player.X + 1.5f, player.Z, FieldRepairKind.SlowPatch, isContested: false);
+            _main.Hud.Sync(_main.Session);
+            string promptDuringHot = _main.Hud.CachedPromptTextForTest;
+            player.ActiveHoTRemainingSec = 0f;
+            _main.Hud.Sync(_main.Session);
+            string promptAfterHot = _main.Hud.CachedPromptTextForTest;
+            Check(promptDuringHot != promptAfterHot && promptAfterHot.Contains("apply Field Repair Patch", StringComparison.OrdinalIgnoreCase),
+                $"Cut 38a promptKey failed to invalidate when HoT expired: during='{promptDuringHot}' after='{promptAfterHot}'");
         }
         finally
         {
