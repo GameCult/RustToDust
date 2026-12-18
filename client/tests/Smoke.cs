@@ -2269,9 +2269,9 @@ public partial class Smoke : Node
         GD.Print($"SMOKE INFO: Max-load Paladin Garage rect={blRect}, chyron gap={chyronGap:F1}px at {vpSize}");
 
         Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Max-load Paladin Garage panels overlapped or clipped at {vpSize}");
-        Check(blRect.End.X <= 610f, $"Expected max-load Paladin Garage End.X <= 610px, got {blRect.End.X:F1}");
+        Check(blRect.End.X <= 632f, $"Expected max-load Paladin Garage End.X <= 632px, got {blRect.End.X:F1}");
         Check(!blRect.HasPoint(vpSize * 0.5f), $"Expected max-load Paladin Garage not to cover viewport center {vpSize * 0.5f}, rect={blRect}");
-        Check(chyronGap > 80f, $"Expected > 80px breathing room between Garage and Chyron, got {chyronGap:F1}px");
+        Check(chyronGap >= 64f, $"Expected >= 64px breathing room between Garage and Chyron, got {chyronGap:F1}px");
 
         _main.Hud.ToggleGarage();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -4423,7 +4423,14 @@ public partial class Smoke : Node
             pGrid.Cargo.Clear();
             Check(pGrid.TryAddCargo(mirvDream.Module), "Expected MIRV Mine Blanket added to cargo #0 for hover-preview test");
             if (!_main.Hud.GarageExpanded) _main.Hud.ToggleGarage();
+            _main.Hud._Input(new InputEventMouseMotion { Position = new Vector2(1200f, 360f) });
             _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.GarageDetailsText.Contains("CHASSIS OVERVIEW")
+                && _main.Hud.GarageDetailsText.Contains("COND:")
+                && _main.Hud.GarageDetailsText.Contains("THRUST:")
+                && _main.Hud.GarageDetailsText.Contains("MOUNTED:"),
+                $"Expected Garage details to show Chassis Overview when unfocused, got: {_main.Hud.GarageDetailsText}");
+
             _main.Hud.SimulateCellHover(new Vector2I(pWeaponHpSpec.X, pWeaponHpSpec.Y), pWeaponHpSpec);
             _main.Hud.Sync(_main.Session);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -4431,9 +4438,10 @@ public partial class Smoke : Node
             Check(_main.Hud.HbCanvas.LastQuadCount > 50,
                 $"Expected Hud.HbCanvas.LastQuadCount > 50 in Garage mode, got {_main.Hud.HbCanvas.LastQuadCount}");
             Check(_main.Hud.GarageDetailsText.Contains(sabotDream.ManufacturerLabel)
-                && _main.Hud.GarageDetailsText.Contains(sabotDream.SummaryLine1)
+                && _main.Hud.GarageDetailsText.Contains("DAMAGE:")
+                && _main.Hud.GarageDetailsText.Contains("RANGE:")
                 && _main.Hud.GarageDetailsText.Contains(sabotDream.SummaryLine2),
-                $"Expected Garage details to preview hovered hardpoint (manufacturer + SummaryLine1 & SummaryLine2), got: {_main.Hud.GarageDetailsText}");
+                $"Expected Garage Inspector Card to preview hovered hardpoint (manufacturer + DAMAGE/RANGE + SummaryLine2), got: {_main.Hud.GarageDetailsText}");
 
             // Hover-stability check: hovering a long-description procedural cargo item updates GarageDetailsText
             // and unhovering falls back to selected item, with 0.0f Y/height shift across consecutive Hud.Sync frames
@@ -4446,9 +4454,11 @@ public partial class Smoke : Node
             _main.Hud._Input(new InputEventMouseMotion { Position = c0Base.GetCenter() });
             _main.Hud.Sync(_main.Session);
             _main.Hud.Sync(_main.Session);
-            Check(_main.Hud.GarageDetailsText.Contains(mirvDream.SummaryLine1)
+            Check(_main.Hud.GarageDetailsText.Contains(mirvDream.ManufacturerLabel)
+                && _main.Hud.GarageDetailsText.Contains("DAMAGE:")
+                && _main.Hud.GarageDetailsText.Contains("RANGE:")
                 && _main.Hud.GarageDetailsText.Contains(mirvDream.SummaryLine2),
-                $"Expected Garage details to preview hovered procedural cargo item, got: {_main.Hud.GarageDetailsText}");
+                $"Expected Garage Inspector Card to preview hovered procedural cargo item, got: {_main.Hud.GarageDetailsText}");
             Check(_main.Hud.BottomLeftPanelRect == blBase
                 && _main.Hud.Schematic.GetGlobalRect() == schBase
                 && _main.Hud.GetCargoRowRectForTest(0) == c0Base,
@@ -4460,13 +4470,30 @@ public partial class Smoke : Node
             _main.Hud._Input(new InputEventMouseMotion { Position = new Vector2(blBase.End.X + 80f, blBase.Position.Y) });
             _main.Hud.Sync(_main.Session);
             _main.Hud.Sync(_main.Session);
-            Check(_main.Hud.GarageDetailsText.Contains(mirvDream.SummaryLine1)
+            Check(_main.Hud.GarageDetailsText.Contains(mirvDream.ManufacturerLabel)
+                && _main.Hud.GarageDetailsText.Contains("DAMAGE:")
+                && _main.Hud.GarageDetailsText.Contains("RANGE:")
                 && _main.Hud.GarageDetailsText.Contains(mirvDream.SummaryLine2),
-                $"Expected Garage details to fall back to selected cargo item on unhover, got: {_main.Hud.GarageDetailsText}");
+                $"Expected Garage Inspector Card to fall back to selected cargo item on unhover, got: {_main.Hud.GarageDetailsText}");
             Check(_main.Hud.BottomLeftPanelRect == blBase
                 && _main.Hud.Schematic.GetGlobalRect() == schBase
                 && _main.Hud.GetCargoRowRectForTest(0) == c0Base,
                 $"Expected byte-identical Garage layout on unhover fallback: bl={_main.Hud.BottomLeftPanelRect} vs {blBase}, sch={_main.Hud.Schematic.GetGlobalRect()} vs {schBase}, c0={_main.Hud.GetCargoRowRectForTest(0)} vs {c0Base}");
+
+            long garageGcBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int f = 0; f < 16; f++)
+            {
+                _main.Hud.Sync(_main.Session);
+            }
+            long garageGcDelta = GC.GetAllocatedBytesForCurrentThread() - garageGcBefore;
+            Check(garageGcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 in Garage mode, got {garageGcDelta} B");
+            if (DisplayServer.GetName() != "headless")
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                Check(_main.Hud.HbCanvas.LastDrawCallCount == 1,
+                    $"Expected 1 HbGpuCanvas draw call in Garage Inspector mode, got {_main.Hud.HbCanvas.LastDrawCallCount}");
+            }
+
             pGrid.Cargo.Clear();
             Input.MouseMode = prevMouse;
 

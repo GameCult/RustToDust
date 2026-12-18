@@ -246,8 +246,49 @@ public partial class Hud : CanvasLayer
     private int _lastPromptKey = int.MinValue;
     private bool _lastPromptPod;
 
-    private readonly List<string> _garageLines = new(24);
-    private readonly List<Color> _garageLineColors = new(24);
+    private enum InspectorCardMode : byte
+    {
+        ChassisOverview = 0,
+        FocusedModule = 1,
+        EmptyHardpoint = 2
+    }
+
+    private struct InspectorStatRow
+    {
+        public string Label;
+        public string Value;
+        public Color ValueColor;
+    }
+
+    private struct InspectorOverviewRow
+    {
+        public string SlotText;
+        public string NameText;
+        public string StateText;
+        public Color SlotColor;
+        public Color NameColor;
+        public Color StateColor;
+    }
+
+    private const int MaxInspectorStatRows = 8;
+    private const int MaxInspectorAffixLines = 2;
+    private const int MaxInspectorOverviewRows = 12;
+
+    private InspectorCardMode _cardMode = InspectorCardMode.ChassisOverview;
+    private string _cardTitle = string.Empty;
+    private Color _cardTitleColor = TextLight;
+    private string _cardBadge = string.Empty;
+    private Color _cardBadgeColor = OliveCol;
+    private string _cardSubtitle = string.Empty;
+    private Color _cardSubtitleColor = TextMuted;
+    private readonly InspectorStatRow[] _cardStatRows = new InspectorStatRow[MaxInspectorStatRows];
+    private int _cardStatRowCount;
+    private readonly string[] _cardAffixLines = new string[MaxInspectorAffixLines];
+    private int _cardAffixCount;
+    private readonly InspectorOverviewRow[] _cardOverviewRows = new InspectorOverviewRow[MaxInspectorOverviewRows];
+    private int _cardOverviewCount;
+    private readonly List<string> _cardAffixScratch = new(4);
+    private readonly System.Text.StringBuilder _garageDetailsSb = new(512);
     private string _cachedGarageDetails = string.Empty;
     private string? _hoveredHardpointId;
     private int _lastGarageHash = int.MinValue;
@@ -576,6 +617,7 @@ public partial class Hud : CanvasLayer
         {
             Name = "SchematicGrid",
             ExternalHbGpuOwner = true,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
             CustomMinimumSize = new Vector2(140f, 148f)
         };
         _schematic.HardpointClicked += OnHardpointClicked;
@@ -721,9 +763,11 @@ public partial class Hud : CanvasLayer
         {
             _hoveredHardpointId = null;
             _hoveredCargoIndex = -1;
+            _selectedCargoIndex = -1;
             _lastViewportMousePos = new(-9999f, -9999f);
         }
         _lastGarageHash = int.MinValue;
+        _schematic.MouseFilter = _garageExpanded ? Control.MouseFilterEnum.Stop : Control.MouseFilterEnum.Ignore;
         _schematic.CustomMinimumSize = _garageExpanded ? new Vector2(198f, 208f) : new Vector2(140f, 148f);
         RecomputeLayoutRects(GetViewportSizeSafe(), _latestSession);
         _dirtyEmit = true;
@@ -1738,7 +1782,7 @@ public partial class Hud : CanvasLayer
             const float gridW = 198f;
             const float gridH = 208f;
             const float cargoW = CargoColumnWidth;
-            const float garageW = 186f;
+            const float garageW = 208f;
             float blW = 10f + gridW + 8f + cargoW + 8f + garageW + 10f;
 
             float leftColH = 18f + gridH;
@@ -3041,29 +3085,121 @@ public partial class Hud : CanvasLayer
             }
         }
 
-        // Fixed-height right-hand Garage Details column (single owner of hover-preview & selection descriptions, clipped strictly to _bottomLeftRect)
+        // Fixed-height right-hand Garage Inspector Card column (single owner of hover-preview & selection cards, clipped strictly to _bottomLeftRect)
         float garageX = cargoX + cargoW + 8f;
-        const float garageW = 186f;
-        HbGpuCommandWriter.PackClipRect(
-            garageX - 2f,
-            _bottomLeftRect.Position.Y + 6f,
-            garageW + 4f,
-            _bottomLeftRect.Size.Y - 12f,
-            out uint gdClipMin,
-            out uint gdClipMax);
+        const float garageW = 208f;
+        UpdateGarageDetailsCache(grid);
+        EmitGarageInspectorCard(garageX, topY, garageW, _bottomLeftRect.Size.Y - 16f);
+    }
 
-        float gy = topY + 11f;
-        float gyMax = _bottomLeftRect.End.Y - 6f;
-        for (int i = 0; i < _garageLines.Count; i++)
+    private void EmitGarageInspectorCard(float x, float topY, float w, float h)
+    {
+        HbGpuCommandWriter.PackClipRect(
+            x - 1f,
+            _bottomLeftRect.Position.Y + 6f,
+            w + 2f,
+            _bottomLeftRect.Size.Y - 12f,
+            out uint clipMin,
+            out uint clipMax);
+
+        float cardH = MathF.Min(h, _bottomLeftRect.End.Y - 6f - topY);
+        if (cardH > 8f)
         {
-            if (gy > gyMax)
+            _hbCanvas.DrawRectFilled(x, topY, w, cardH, new Color(BgInner.R, BgInner.G, BgInner.B, 0.84f), clipMin, clipMax);
+            _hbCanvas.DrawRectOutline(x, topY, w, cardH, 1.0f, new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.85f), clipMin, clipMax);
+        }
+
+        const float padX = 7f;
+        float innerX = x + padX;
+        float innerW = w - padX * 2f;
+        float rightEdgeX = x + w - padX;
+        float maxY = _bottomLeftRect.End.Y - 8f;
+        float curY = topY + 5f;
+
+        float pillW = 0f;
+        if (!string.IsNullOrEmpty(_cardBadge))
+        {
+            float badgeTextW = _hbCanvas.MeasureTextWidth(_cardBadge, 8.8f, wght: 650f);
+            pillW = badgeTextW + 10f;
+            float pillX = rightEdgeX - pillW;
+            _hbCanvas.DrawRectFilled(pillX, curY, pillW, 14f, new Color(_cardBadgeColor.R, _cardBadgeColor.G, _cardBadgeColor.B, 0.16f), clipMin, clipMax);
+            _hbCanvas.DrawRectOutline(pillX, curY, pillW, 14f, 1.0f, new Color(_cardBadgeColor.R, _cardBadgeColor.G, _cardBadgeColor.B, 0.72f), clipMin, clipMax);
+            _hbCanvas.DrawText(_cardBadge, pillX + 5f, curY + 10.5f, 8.8f, _cardBadgeColor, wght: 650f, clipMinPacked: clipMin, clipMaxPacked: clipMax);
+        }
+
+        float maxTitleW = MathF.Max(24f, innerW - (pillW > 0f ? pillW + 6f : 0f));
+        ReadOnlySpan<char> titleSpan = TruncateWithEllipsis(_cardTitle, maxTitleW, 11f, 700f, _scratch);
+        _hbCanvas.DrawText(titleSpan, innerX, curY + 11f, 11f, _cardTitleColor, wght: 700f, clipMinPacked: clipMin, clipMaxPacked: clipMax);
+        curY += 16f;
+
+        if (!string.IsNullOrEmpty(_cardSubtitle))
+        {
+            ReadOnlySpan<char> subSpan = TruncateWithEllipsis(_cardSubtitle, innerW, 9.2f, 500f, _scratch);
+            _hbCanvas.DrawText(subSpan, innerX, curY + 9f, 9.2f, _cardSubtitleColor, wght: 500f, clipMinPacked: clipMin, clipMaxPacked: clipMax);
+        }
+        curY += 13f;
+
+        _hbCanvas.DrawLineSegment(innerX, curY, rightEdgeX, curY, 1.0f, new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.85f), clipMin, clipMax);
+        curY += 5f;
+
+        float statRowStep = _cardMode == InspectorCardMode.ChassisOverview ? 15f : 17f;
+        for (int i = 0; i < _cardStatRowCount; i++)
+        {
+            if (curY + 12f > maxY)
             {
                 break;
             }
-            Color lineCol = i < _garageLineColors.Count ? _garageLineColors[i] : TextMuted;
-            float wght = lineCol != TextMuted ? 550f : 380f;
-            _hbCanvas.DrawText(_garageLines[i], garageX, gy, 10f, lineCol, wght: wght, clipMinPacked: gdClipMin, clipMaxPacked: gdClipMax);
-            gy += 13.5f;
+            ref readonly var row = ref _cardStatRows[i];
+            float labelW = _hbCanvas.DrawText(row.Label, innerX, curY + 10.5f, 9.5f, TextMuted, wght: 500f, clipMinPacked: clipMin, clipMaxPacked: clipMax);
+            float maxValW = MathF.Max(24f, innerW - labelW - 6f);
+            ReadOnlySpan<char> valSpan = TruncateWithEllipsis(row.Value, maxValW, 10f, 600f, _scratch);
+            float valW = _hbCanvas.MeasureTextWidth(valSpan, 10f, wght: 600f);
+            _hbCanvas.DrawText(valSpan, rightEdgeX - valW, curY + 10.5f, 10f, row.ValueColor, wght: 600f, clipMinPacked: clipMin, clipMaxPacked: clipMax);
+            curY += statRowStep;
+        }
+
+        if (_cardMode == InspectorCardMode.FocusedModule && _cardAffixCount > 0)
+        {
+            curY += 2f;
+            if (curY + 14f <= maxY)
+            {
+                _hbCanvas.DrawLineSegment(innerX, curY, rightEdgeX, curY, 1.0f, new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.70f), clipMin, clipMax);
+                curY += 5f;
+                for (int i = 0; i < _cardAffixCount; i++)
+                {
+                    if (curY + 11f > maxY)
+                    {
+                        break;
+                    }
+                    _hbCanvas.DrawText(_cardAffixLines[i], innerX, curY + 9.5f, 9.2f, TextLight, wght: 400f, clipMinPacked: clipMin, clipMaxPacked: clipMax);
+                    curY += 13f;
+                }
+            }
+        }
+        else if (_cardMode == InspectorCardMode.ChassisOverview && _cardOverviewCount > 0)
+        {
+            curY += 2f;
+            if (curY + 14f <= maxY)
+            {
+                _hbCanvas.DrawLineSegment(innerX, curY, rightEdgeX, curY, 1.0f, new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.70f), clipMin, clipMax);
+                curY += 5f;
+                for (int i = 0; i < _cardOverviewCount; i++)
+                {
+                    if (curY + 12f > maxY)
+                    {
+                        break;
+                    }
+                    ref readonly var ov = ref _cardOverviewRows[i];
+                    float slotW = _hbCanvas.DrawText(ov.SlotText, innerX, curY + 9.5f, 8.8f, ov.SlotColor, wght: 650f, clipMinPacked: clipMin, clipMaxPacked: clipMax);
+                    float stateW = _hbCanvas.MeasureTextWidth(ov.StateText, 8.8f, wght: 600f);
+                    _hbCanvas.DrawText(ov.StateText, rightEdgeX - stateW, curY + 9.5f, 8.8f, ov.StateColor, wght: 600f, clipMinPacked: clipMin, clipMaxPacked: clipMax);
+                    float nameX = innerX + slotW + 5f;
+                    float maxNameW = MathF.Max(16f, rightEdgeX - stateW - 5f - nameX);
+                    ReadOnlySpan<char> nameSpan = TruncateWithEllipsis(ov.NameText, maxNameW, 9f, 450f, _scratch);
+                    _hbCanvas.DrawText(nameSpan, nameX, curY + 9.5f, 9f, ov.NameColor, wght: 450f, clipMinPacked: clipMin, clipMaxPacked: clipMax);
+                    curY += 15f;
+                }
+            }
         }
     }
 
@@ -5375,6 +5511,7 @@ public partial class Hud : CanvasLayer
 
     private void OnHardpointClicked(string hardpointId)
     {
+        if (!_garageExpanded) return;
         var session = _getSession();
         if (session is null) return;
         var cargo = session.LocalContender.Grid.Cargo;
@@ -5719,15 +5856,192 @@ public partial class Hud : CanvasLayer
         }
     }
 
-    private void AddWrappedGarageBlock(List<string> rawLines, string text, Color color)
+    private static string ResolveKindBadgePrefix(HardpointKind kind) => kind switch
     {
-        rawLines.Add(text);
-        int before = _garageLines.Count;
-        WrapTextInto(text, 184f, 10f, 400f, _garageLines, clearDest: false);
-        for (int i = before; i < _garageLines.Count; i++)
+        HardpointKind.Weapon => "WPN",
+        HardpointKind.Engine => "ENG",
+        HardpointKind.Radiator => "RAD",
+        HardpointKind.Armor => "ARM",
+        HardpointKind.Utility => "UTL",
+        _ => "MOD"
+    };
+
+    private static string FormatSlotShort(string hardpointId)
+    {
+        int dot = hardpointId.LastIndexOf('.');
+        string tail = (dot >= 0 && dot + 1 < hardpointId.Length) ? hardpointId[(dot + 1)..] : hardpointId;
+        return tail.ToUpperInvariant();
+    }
+
+    private static string FormatPitchArc(float minDeg, float maxDeg, bool isWideArc)
+    {
+        string range = string.Create(CultureInfo.InvariantCulture, $"{minDeg:+0;-0;0}°..{maxDeg:+0;-0;0}°");
+        return isWideArc ? $"WIDE {range}" : range;
+    }
+
+    private void AddInspectorStatRow(string label, string value, Color valueColor)
+    {
+        if (_cardStatRowCount >= MaxInspectorStatRows)
         {
-            _garageLineColors.Add(color);
+            return;
         }
+        _cardStatRows[_cardStatRowCount++] = new InspectorStatRow
+        {
+            Label = label,
+            Value = value,
+            ValueColor = valueColor
+        };
+    }
+
+    private void PopulateFocusedModuleCard(ModuleSpec mod, MountedModule? mounted, bool isOperational, string contextLabel)
+    {
+        _cardMode = InspectorCardMode.FocusedModule;
+        _cardStatRowCount = 0;
+        _cardAffixCount = 0;
+        _cardOverviewCount = 0;
+
+        Color kindCol = InventoryGridControl.GetKindColor(mod.Kind);
+        _cardBadge = $"{ResolveKindBadgePrefix(mod.Kind)}•{mod.Width}x{mod.Height}";
+        _cardBadgeColor = kindCol;
+        _cardTitle = mod.Name;
+
+        if (mounted is not null && !isOperational)
+        {
+            _cardTitleColor = RedCol;
+        }
+        else if (mod.Procedural is { } procTitle)
+        {
+            _cardTitleColor = ResolveManufacturerHudColor(procTitle.Manufacturer);
+        }
+        else if (mod.IsImperial)
+        {
+            _cardTitleColor = GoldCol;
+        }
+        else
+        {
+            _cardTitleColor = kindCol;
+        }
+
+        if (mod.Procedural is { } proc)
+        {
+            _cardSubtitle = proc.ManufacturerLabel;
+            _cardSubtitleColor = (mounted is not null && !isOperational)
+                ? RedCol
+                : ResolveManufacturerHudColor(proc.Manufacturer);
+        }
+        else if (mod.IsImperial)
+        {
+            _cardSubtitle = $"IMPERIAL • {contextLabel}";
+            _cardSubtitleColor = GoldCol;
+        }
+        else
+        {
+            _cardSubtitle = $"{mod.Kind.ToString().ToUpperInvariant()} • {contextLabel}";
+            _cardSubtitleColor = TextMuted;
+        }
+
+        switch (mod.Kind)
+        {
+            case HardpointKind.Weapon:
+            {
+                string dmgVal = mod.BurstCount > 1
+                    ? string.Create(CultureInfo.InvariantCulture, $"{mod.WeaponDamage:F0}x{mod.BurstCount}")
+                    : string.Create(CultureInfo.InvariantCulture, $"{mod.WeaponDamage:F0}");
+                AddInspectorStatRow("DAMAGE", dmgVal, TextLight);
+
+                string rateVal = mod.FireCooldown > 0.001f
+                    ? string.Create(CultureInfo.InvariantCulture, $"{1f / mod.FireCooldown:F1} /s")
+                    : "CONT";
+                AddInspectorStatRow("FIRE RATE", rateVal, TextLight);
+                AddInspectorStatRow("RANGE", string.Create(CultureInfo.InvariantCulture, $"{mod.WeaponRange:F0} m"), TextLight);
+                AddInspectorStatRow("HEAT/OPT", string.Create(CultureInfo.InvariantCulture, $"{mod.HeatOutput:F0} / {mod.OptimalTemp:F0}°C"), OrangeCol);
+                AddInspectorStatRow("ARC", FormatPitchArc(mod.MinPitchDeg, mod.MaxPitchDeg, mod.IsWideArc), mod.IsWideArc ? CyanCol : TextLight);
+                break;
+            }
+            case HardpointKind.Engine:
+                AddInspectorStatRow("THRUST", string.Create(CultureInfo.InvariantCulture, $"{mod.ThrustBonus:F0} N"), OliveCol);
+                AddInspectorStatRow("TURN", string.Create(CultureInfo.InvariantCulture, $"{mod.TurnBonus:F2} rad/s"), TextLight);
+                AddInspectorStatRow("HEAT/OPT", string.Create(CultureInfo.InvariantCulture, $"{mod.HeatOutput:F0} / {mod.OptimalTemp:F0}°C"), OrangeCol);
+                AddInspectorStatRow("MAX TEMP", string.Create(CultureInfo.InvariantCulture, $"{mod.MaxTemp:F0}°C"), TextLight);
+                break;
+            case HardpointKind.Radiator:
+                AddInspectorStatRow("COOLING", string.Create(CultureInfo.InvariantCulture, $"{mod.CoolingPower:F0} W"), CyanCol);
+                AddInspectorStatRow("CONDUCT", string.Create(CultureInfo.InvariantCulture, $"{mod.Conductivity:F1}"), TextLight);
+                AddInspectorStatRow("OPT TEMP", string.Create(CultureInfo.InvariantCulture, $"{mod.OptimalTemp:F0}°C"), OliveCol);
+                AddInspectorStatRow("MAX TEMP", string.Create(CultureInfo.InvariantCulture, $"{mod.MaxTemp:F0}°C"), TextLight);
+                break;
+            case HardpointKind.Armor:
+                AddInspectorStatRow("ARMOR", string.Create(CultureInfo.InvariantCulture, $"+{mod.ArmorBonus:F0}"), OliveCol);
+                AddInspectorStatRow("THERM MASS", string.Create(CultureInfo.InvariantCulture, $"{mod.ThermalMass:F1}"), TextLight);
+                AddInspectorStatRow("CONDUCT", string.Create(CultureInfo.InvariantCulture, $"{mod.Conductivity:F1}"), TextLight);
+                break;
+            default:
+                if (mod.CoolingPower > 0.01f)
+                    AddInspectorStatRow("COOLING", string.Create(CultureInfo.InvariantCulture, $"{mod.CoolingPower:F0} W"), CyanCol);
+                if (mod.ThrustBonus > 0.01f)
+                    AddInspectorStatRow("THRUST", string.Create(CultureInfo.InvariantCulture, $"{mod.ThrustBonus:F0} N"), OliveCol);
+                if (mod.ArmorBonus > 0.01f)
+                    AddInspectorStatRow("ARMOR", string.Create(CultureInfo.InvariantCulture, $"+{mod.ArmorBonus:F0}"), OliveCol);
+                if (mod.WeaponDamage > 0.01f)
+                    AddInspectorStatRow("DAMAGE", string.Create(CultureInfo.InvariantCulture, $"{mod.WeaponDamage:F0}"), TextLight);
+                if (mod.Conductivity > 0.01f)
+                    AddInspectorStatRow("CONDUCT", string.Create(CultureInfo.InvariantCulture, $"{mod.Conductivity:F1}"), TextLight);
+                AddInspectorStatRow("HEAT/OPT", string.Create(CultureInfo.InvariantCulture, $"{mod.HeatOutput:F0} / {mod.OptimalTemp:F0}°C"), OrangeCol);
+                AddInspectorStatRow("MAX TEMP", string.Create(CultureInfo.InvariantCulture, $"{mod.MaxTemp:F0}°C"), TextLight);
+                break;
+        }
+
+        if (mounted is not null)
+        {
+            string statusVal;
+            Color statusCol;
+            if (!isOperational)
+            {
+                statusVal = "STRIPPED";
+                statusCol = RedCol;
+            }
+            else if (mounted.ThermalLocked)
+            {
+                statusVal = string.Create(CultureInfo.InvariantCulture, $"{mounted.CurrentTemp:F0}°C LOCKED");
+                statusCol = RedCol;
+            }
+            else
+            {
+                statusVal = string.Create(CultureInfo.InvariantCulture, $"{mounted.CurrentTemp:F0}°C ({mounted.CurrentPerformance * 100f:F0}%)");
+                statusCol = mounted.CurrentPerformance >= 0.85f ? OliveCol : (mounted.CurrentPerformance >= 0.45f ? OrangeCol : RedCol);
+            }
+            AddInspectorStatRow("STATUS", statusVal, statusCol);
+        }
+
+        string? affix = mod.Procedural?.SummaryLine2;
+        if (!string.IsNullOrWhiteSpace(affix))
+        {
+            WrapTextInto(affix, 194f, 9.2f, 400f, _cardAffixScratch);
+            int lines = Math.Min(_cardAffixScratch.Count, MaxInspectorAffixLines);
+            for (int i = 0; i < lines; i++)
+            {
+                string line = _cardAffixScratch[i];
+                if (i == MaxInspectorAffixLines - 1 && _cardAffixScratch.Count > MaxInspectorAffixLines)
+                {
+                    ReadOnlySpan<char> trunc = TruncateWithEllipsis(line, 194f, 9.2f, 400f, _scratch);
+                    line = new string(trunc);
+                }
+                _cardAffixLines[_cardAffixCount++] = line;
+            }
+        }
+
+        _garageDetailsSb.Clear();
+        _garageDetailsSb.Append(_cardTitle).Append(" [").Append(_cardBadge).Append(']').Append('\n');
+        _garageDetailsSb.Append(_cardSubtitle).Append('\n');
+        for (int i = 0; i < _cardStatRowCount; i++)
+        {
+            _garageDetailsSb.Append(_cardStatRows[i].Label).Append(": ").Append(_cardStatRows[i].Value).Append('\n');
+        }
+        if (!string.IsNullOrWhiteSpace(affix))
+        {
+            _garageDetailsSb.Append(affix).Append('\n');
+        }
+        _cachedGarageDetails = _garageDetailsSb.ToString();
     }
 
     private void UpdateGarageDetailsCache(ChassisGrid grid)
@@ -5738,6 +6052,8 @@ public partial class Hud : CanvasLayer
 
         var hc = new HashCode();
         hc.Add(grid.Spec.Id);
+        hc.Add(grid.Spec.HullConductivity);
+        hc.Add(Mathf.RoundToInt(grid.ComputeDriveThrust()));
         hc.Add(grid.Mounted.Count);
         hc.Add(effHoveredCargo);
         if (effHoveredCargo >= 0)
@@ -5754,12 +6070,18 @@ public partial class Hud : CanvasLayer
         {
             hc.Add(grid.Cargo[effSelectedCargo].Id);
         }
+        for (int i = 0; i < grid.Spec.Hardpoints.Length; i++)
+        {
+            hc.Add(grid.IsHardpointOperational(grid.Spec.Hardpoints[i]));
+        }
         for (int i = 0; i < grid.Mounted.Count; i++)
         {
             var m = grid.Mounted[i];
             hc.Add(m.HardpointId);
             hc.Add(m.Spec.Id);
             hc.Add(Mathf.RoundToInt(m.CurrentTemp));
+            hc.Add(Mathf.RoundToInt(m.CurrentPerformance * 100f));
+            hc.Add(m.ThermalLocked);
             hc.Add(grid.IsHardpointOperational(m.HardpointId));
         }
         int sig = hc.ToHashCode();
@@ -5769,87 +6091,142 @@ public partial class Hud : CanvasLayer
         }
         _lastGarageHash = sig;
 
-        _garageLines.Clear();
-        _garageLineColors.Clear();
-        var rawLines = new List<string>(20);
-
-        // Single owner of hover-preview & selection description at top of fixed-height right column:
-        // hovered cargo -> hovered hardpoint -> selected cargo fallback
+        // Single owner of hover-preview & selection cards in the fixed-height right column:
+        // hovered cargo -> hovered hardpoint -> selected cargo -> Chassis Overview fallback
         if (effHoveredCargo >= 0)
         {
-            var mod = grid.Cargo[effHoveredCargo];
-            if (mod.Procedural is { } proc)
-            {
-                Color mfgCol = ResolveManufacturerHudColor(proc.Manufacturer);
-                AddWrappedGarageBlock(rawLines, $"PREVIEW [{proc.ManufacturerLabel}] {mod.Name}", mfgCol);
-                AddWrappedGarageBlock(rawLines, $"  {proc.SummaryLine1}", TextLight);
-                AddWrappedGarageBlock(rawLines, $"  {proc.SummaryLine2}", TextMuted);
-            }
-            else
-            {
-                Color modCol = mod.IsImperial ? GoldCol : TextLight;
-                AddWrappedGarageBlock(rawLines, $"PREVIEW CARGO: {mod.Name} [{mod.Width}x{mod.Height}]", modCol);
-                AddWrappedGarageBlock(rawLines, $"  {mod.Kind.ToString().ToUpperInvariant()} MODULE", TextMuted);
-            }
-        }
-        else if (!string.IsNullOrEmpty(effHoveredHp) && grid.FindHardpoint(effHoveredHp) is { } hp)
-        {
-            var mounted = grid.GetMountedOn(hp.Id);
-            bool strippedHp = !grid.IsHardpointOperational(hp);
-            string hpStatus = strippedHp ? " [STRIPPED]" : "";
-            if (mounted is not null && mounted.Spec.Procedural is { } proc)
-            {
-                Color col = strippedHp ? RedCol : ResolveManufacturerHudColor(proc.Manufacturer);
-                AddWrappedGarageBlock(rawLines, $"PREVIEW [{proc.ManufacturerLabel}] {mounted.Spec.Name}{hpStatus}", col);
-                AddWrappedGarageBlock(rawLines, $"  {proc.SummaryLine1}", TextLight);
-                AddWrappedGarageBlock(rawLines, $"  {proc.SummaryLine2}", TextMuted);
-            }
-            else if (mounted is not null)
-            {
-                Color col = strippedHp ? RedCol : TextLight;
-                AddWrappedGarageBlock(rawLines, $"PREVIEW {hp.Kind.ToString().ToUpperInvariant()}: {mounted.Spec.Name}{hpStatus}", col);
-                AddWrappedGarageBlock(rawLines, $"  {mounted.CurrentTemp:F0}°C ({mounted.CurrentPerformance * 100f:F0}%)", TextMuted);
-            }
-            else
-            {
-                Color col = strippedHp ? RedCol : TextMuted;
-                AddWrappedGarageBlock(rawLines, $"PREVIEW {hp.Kind.ToString().ToUpperInvariant()} [{hp.Width}x{hp.Height}] EMPTY{hpStatus}", col);
-            }
-        }
-        else if (effSelectedCargo >= 0)
-        {
-            var mod = grid.Cargo[effSelectedCargo];
-            if (mod.Procedural is { } proc)
-            {
-                Color mfgCol = ResolveManufacturerHudColor(proc.Manufacturer);
-                AddWrappedGarageBlock(rawLines, $"SEL [{proc.ManufacturerLabel}] {mod.Name}", mfgCol);
-                AddWrappedGarageBlock(rawLines, $"  {proc.SummaryLine1}", TextLight);
-                AddWrappedGarageBlock(rawLines, $"  {proc.SummaryLine2}", TextMuted);
-            }
-            else
-            {
-                AddWrappedGarageBlock(rawLines, $"SEL CARGO: {mod.Name} [{mod.Width}x{mod.Height}]", mod.IsImperial ? GoldCol : OrangeCol);
-            }
+            PopulateFocusedModuleCard(grid.Cargo[effHoveredCargo], mounted: null, isOperational: true, "CARGO PREVIEW");
+            return;
         }
 
-        AddWrappedGarageBlock(rawLines, $"COND {grid.Spec.HullConductivity:F1} | THRUST {grid.ComputeDriveThrust():F0} N", OliveCol);
-        AddWrappedGarageBlock(rawLines, "MOUNTED:", OliveCol);
-        for (int i = 0; i < grid.Mounted.Count; i++)
+        if (!string.IsNullOrEmpty(effHoveredHp) && grid.FindHardpoint(effHoveredHp) is { } hp)
         {
-            var m = grid.Mounted[i];
-            string stateTag = grid.IsHardpointOperational(m.HardpointId) ? "" : " [STRIPPED]";
-            if (m.Spec.Procedural is { } proc)
+            var mounted = grid.GetMountedOn(hp.Id);
+            bool isOp = grid.IsHardpointOperational(hp);
+            if (mounted is not null)
             {
-                AddWrappedGarageBlock(rawLines, $"• [{proc.ManufacturerLabel}] {m.Spec.Name} {m.CurrentTemp:F0}°C{stateTag}", TextMuted);
-                AddWrappedGarageBlock(rawLines, $"  {proc.SummaryLine1}", TextMuted);
-                AddWrappedGarageBlock(rawLines, $"  {proc.SummaryLine2}", TextMuted);
+                PopulateFocusedModuleCard(mounted.Spec, mounted, isOp, FormatSlotShort(hp.Id));
+                return;
+            }
+
+            _cardMode = InspectorCardMode.EmptyHardpoint;
+            _cardStatRowCount = 0;
+            _cardAffixCount = 0;
+            _cardOverviewCount = 0;
+            Color kindCol = InventoryGridControl.GetKindColor(hp.Kind);
+            _cardTitle = isOp ? $"EMPTY {hp.Kind.ToString().ToUpperInvariant()}" : $"STRIPPED {hp.Kind.ToString().ToUpperInvariant()}";
+            _cardTitleColor = isOp ? kindCol : RedCol;
+            _cardBadge = $"{ResolveKindBadgePrefix(hp.Kind)}•{hp.Width}x{hp.Height}";
+            _cardBadgeColor = isOp ? kindCol : RedCol;
+            _cardSubtitle = isOp ? "EMPTY HARDPOINT" : "HARDPOINT STRIPPED";
+            _cardSubtitleColor = isOp ? TextMuted : RedCol;
+
+            AddInspectorStatRow("SLOT ID", hp.Id, TextLight);
+            AddInspectorStatRow("FIT SIZE", string.Create(CultureInfo.InvariantCulture, $"{hp.Width}x{hp.Height}"), TextLight);
+            AddInspectorStatRow("ARMOR BONUS", string.Create(CultureInfo.InvariantCulture, $"+{hp.ArmorBonus:F0}"), OliveCol);
+            AddInspectorStatRow("ARC", FormatPitchArc(hp.MinPitchDeg, hp.MaxPitchDeg, hp.IsWideArc), hp.IsWideArc ? CyanCol : TextLight);
+            if (!isOp)
+            {
+                AddInspectorStatRow("STATUS", "STRIPPED", RedCol);
+            }
+
+            _garageDetailsSb.Clear();
+            _garageDetailsSb.Append(_cardTitle).Append(" [").Append(_cardBadge).Append(']').Append('\n');
+            _garageDetailsSb.Append(_cardSubtitle).Append('\n');
+            for (int i = 0; i < _cardStatRowCount; i++)
+            {
+                _garageDetailsSb.Append(_cardStatRows[i].Label).Append(": ").Append(_cardStatRows[i].Value).Append('\n');
+            }
+            _cachedGarageDetails = _garageDetailsSb.ToString();
+            return;
+        }
+
+        if (effSelectedCargo >= 0)
+        {
+            PopulateFocusedModuleCard(grid.Cargo[effSelectedCargo], mounted: null, isOperational: true, "SELECTED CARGO");
+            return;
+        }
+
+        // Chassis Overview Card
+        _cardMode = InspectorCardMode.ChassisOverview;
+        _cardStatRowCount = 0;
+        _cardAffixCount = 0;
+        _cardOverviewCount = 0;
+
+        _cardTitle = grid.Spec.Name.ToUpperInvariant();
+        _cardTitleColor = TextLight;
+        _cardBadge = grid.Spec.Mobility.ToString().ToUpperInvariant();
+        _cardBadgeColor = OliveCol;
+        _cardSubtitle = "CHASSIS OVERVIEW";
+        _cardSubtitleColor = TextMuted;
+
+        AddInspectorStatRow("COND", string.Create(CultureInfo.InvariantCulture, $"{grid.Spec.HullConductivity:F1}"), TextLight);
+        AddInspectorStatRow("THRUST", string.Create(CultureInfo.InvariantCulture, $"{grid.ComputeDriveThrust():F0} N"), OliveCol);
+        AddInspectorStatRow("MOUNTED", string.Create(CultureInfo.InvariantCulture, $"{grid.Mounted.Count}/{grid.Spec.Hardpoints.Length}"), TextLight);
+
+        _garageDetailsSb.Clear();
+        _garageDetailsSb.Append(_cardTitle).Append(" [").Append(_cardBadge).Append(']').Append('\n');
+        _garageDetailsSb.Append(_cardSubtitle).Append('\n');
+        for (int i = 0; i < _cardStatRowCount; i++)
+        {
+            _garageDetailsSb.Append(_cardStatRows[i].Label).Append(": ").Append(_cardStatRows[i].Value).Append('\n');
+        }
+
+        var hps = grid.Spec.Hardpoints;
+        int ovLimit = Math.Min(hps.Length, MaxInspectorOverviewRows);
+        for (int i = 0; i < ovLimit; i++)
+        {
+            var slotHp = hps[i];
+            var m = grid.GetMountedOn(slotHp.Id);
+            bool op = grid.IsHardpointOperational(slotHp);
+            string slotTag = FormatSlotShort(slotHp.Id);
+            Color slotCol = op ? InventoryGridControl.GetKindColor(slotHp.Kind) : RedCol;
+
+            string nameText;
+            string stateText;
+            Color nameCol;
+            Color stateCol;
+
+            if (m is not null)
+            {
+                nameText = m.Spec.Name;
+                nameCol = !op ? RedCol : (m.Spec.IsImperial ? GoldCol : TextLight);
+                if (!op)
+                {
+                    stateText = "OFF";
+                    stateCol = RedCol;
+                }
+                else if (m.ThermalLocked)
+                {
+                    stateText = string.Create(CultureInfo.InvariantCulture, $"{m.CurrentTemp:F0}°C!");
+                    stateCol = RedCol;
+                }
+                else
+                {
+                    stateText = string.Create(CultureInfo.InvariantCulture, $"{m.CurrentTemp:F0}°C");
+                    stateCol = m.CurrentPerformance >= 0.85f ? OliveCol : (m.CurrentPerformance >= 0.45f ? OrangeCol : RedCol);
+                }
             }
             else
             {
-                AddWrappedGarageBlock(rawLines, $"• {m.HardpointId}: {m.Spec.Name} {m.CurrentTemp:F0}°C ({m.CurrentPerformance * 100f:F0}%){stateTag}", TextMuted);
+                nameText = op ? "[EMPTY]" : "[STRIPPED]";
+                nameCol = op ? TextMuted : RedCol;
+                stateText = op ? $"{slotHp.Width}x{slotHp.Height}" : "OFF";
+                stateCol = op ? TextMuted : RedCol;
             }
+
+            _cardOverviewRows[_cardOverviewCount++] = new InspectorOverviewRow
+            {
+                SlotText = slotTag,
+                NameText = nameText,
+                StateText = stateText,
+                SlotColor = slotCol,
+                NameColor = nameCol,
+                StateColor = stateCol
+            };
+            _garageDetailsSb.Append(slotTag).Append(" • ").Append(nameText).Append(" • ").Append(stateText).Append('\n');
         }
-        _cachedGarageDetails = string.Join("\n", rawLines);
+        _cachedGarageDetails = _garageDetailsSb.ToString();
     }
 
     private void WrapTextInto(string text, float maxWidthPx, float fontSizePx, float wght, List<string> dest, bool clearDest = true)
