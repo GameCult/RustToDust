@@ -2103,7 +2103,12 @@ public partial class Main : Node3D
                 _arena.Visible = true;
                 _hud.SetMatchHudActive(true);
                 _hud.SetInputBlocked(true);
-                _mainMenu.SetPauseContext(BuildPauseContextLine());
+                _mainMenu.SetPauseOverlayData(
+                    BuildPauseContextLine(),
+                    BuildPauseTelemetryLine(),
+                    BuildPauseControlsSummary(),
+                    BuildPauseRecentBroadcast(),
+                    BuildPauseAttribution());
                 _mainMenu.SetOverlayKind(MainMenu.OverlayKind.PauseOverlay);
                 break;
 
@@ -2167,6 +2172,89 @@ public partial class Main : Node3D
             _ => $"SOLO  •  {mapLabel}  •  SEED {_seed}"
         };
     }
+
+    internal string BuildPauseTelemetryLine()
+    {
+        if (_session is null)
+        {
+            return string.Empty;
+        }
+        var state = _session.ViewState;
+        var player = _session.LocalContender;
+        var net = _session.ConnectionStatus;
+        string hullStr = player.IsInDropPod
+            ? "ORBITAL DROP POD"
+            : $"{player.Grid.Spec.Name.ToUpperInvariant()} ({player.Grid.Spec.Plane.ToString().ToUpperInvariant()})";
+        float outside = state.Spectators.SignedOutsideDistance(player.X, player.Z);
+        string ringStr = outside <= 0f ? $"RING +{-outside:F0}m" : $"OUTSIDE {outside:F0}m";
+        int sensorPct = (int)MathF.Round(state.Weather.GetSensorRangeMultiplier() * 100f);
+        var wave = _session.DropWaveState;
+        string waveStr = wave.RespawnCutoffReached
+            ? "FINAL RING"
+            : (wave.NextWaveAtSec is float nw
+                ? $"WAVE {wave.NextWaveIndex} ({MathF.Max(0f, nw - state.Time):F0}s)  •  RESP {player.RespawnsRemaining}"
+                : $"WAVE {wave.CurrentWaveIndex}  •  RESP {player.RespawnsRemaining}");
+        string netKey = _inputBindings.FormatShortLabel(InputActionId.NetworkOverlay);
+        if (net.Mode != NetworkMode.Solo)
+        {
+            string mpStr = net.Connected
+                ? $"PING {net.PingMs}ms  •  HUMANS {net.ConnectedHumans}/{net.MaxHumans}  •  [{netKey}] NET"
+                : $"{net.StateLabel}  •  [{netKey}] NET";
+            return $"{hullStr}  •  {ringStr}  •  SENSOR {sensorPct}%\n{waveStr}  •  {mpStr}";
+        }
+        return $"{hullStr}  •  {ringStr}  •  SENSOR {sensorPct}%\n{waveStr}  •  [{netKey}] NET";
+    }
+
+    internal string BuildPauseControlsSummary()
+    {
+        var b = _inputBindings;
+        string f = b.FormatShortLabel(InputActionId.MoveForward);
+        string l = b.FormatShortLabel(InputActionId.SteerLeft);
+        string bk = b.FormatShortLabel(InputActionId.MoveBack);
+        string r = b.FormatShortLabel(InputActionId.SteerRight);
+        string move = (f == "W" && l == "A" && bk == "S" && r == "D") ? "WASD" : $"{f}/{l}/{bk}/{r}";
+        string up = b.FormatShortLabel(InputActionId.VtolAscend);
+        string dn = b.FormatShortLabel(InputActionId.VtolDescend);
+        string fire = b.FormatShortLabel(InputActionId.FireGroup1);
+        string interact = b.FormatShortLabel(InputActionId.Interact);
+        string optic = b.FormatShortLabel(InputActionId.OpticalZoom);
+        string garage = b.FormatShortLabel(InputActionId.ToggleGarage);
+        string map = b.FormatShortLabel(InputActionId.ToggleMap);
+        string net = b.FormatShortLabel(InputActionId.NetworkOverlay);
+        var zi = b.GetPrimary(InputActionId.CameraZoomIn);
+        var zo = b.GetPrimary(InputActionId.CameraZoomOut);
+        string zoom = (zi.Kind == InputDeviceKind.MouseWheel && zo.Kind == InputDeviceKind.MouseWheel)
+            ? "Wheel"
+            : $"{b.FormatShortLabel(InputActionId.CameraZoomIn)}/{b.FormatShortLabel(InputActionId.CameraZoomOut)}";
+
+        return $"{move} Move  •  {up}/{dn} Alt/Scramble  •  {fire} Fire  •  {interact} Bolt  •  {optic} Optic\n" +
+               $"{garage} Garage  •  {map} Switch Map  •  {net} Net  •  {zoom} Zoom";
+    }
+
+    internal string BuildPauseRecentBroadcast()
+    {
+        if (_session is null)
+        {
+            return string.Empty;
+        }
+        var lines = _session.ViewState.Broadcast.Lines;
+        if (lines.Count == 0)
+        {
+            return string.Empty;
+        }
+        int start = Math.Max(0, lines.Count - 2);
+        if (lines.Count - start == 1)
+        {
+            var l = lines[start];
+            return $"[{l.Timestamp:00.0}s] {l.Text}";
+        }
+        var l0 = lines[start];
+        var l1 = lines[start + 1];
+        return $"[{l0.Timestamp:00.0}s] {l0.Text}\n[{l1.Timestamp:00.0}s] {l1.Text}";
+    }
+
+    internal string BuildPauseAttribution() =>
+        _mapKind == ArenaMapKind.Sion ? "Data: swisstopo" : string.Empty;
 
     internal void StartListenHostSession(
         string hostArg,

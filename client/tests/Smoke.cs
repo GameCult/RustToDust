@@ -331,6 +331,19 @@ public partial class Smoke : Node
             await VerifyCut24a2DestructionBudgetAndShelterFilterAsync(_main.Session.ViewState);
             return;
         }
+        if (string.Equals(System.Environment.GetEnvironmentVariable("RTD_SMOKE_ONLY"), "cut37z", StringComparison.OrdinalIgnoreCase))
+        {
+            await VerifyHudAndShadersAsync(isHeadless);
+            await VerifyCut16aInputAndControlsOverlayAsync(isHeadless);
+            await VerifyMaxLoadPaladinGarageAsync();
+            await VerifyCut16bWeaponGroupsHudAsync(isHeadless);
+            await VerifyCut16cTargetingHudAsync(isHeadless);
+            await VerifyCut7bModularOrdnanceAsync();
+            await VerifyCut12b3bThermalHudAndLockoutAsync(isHeadless);
+            await VerifyCut30DragDropAndJettisonAsync(isHeadless);
+            await VerifyCut36cRespawnDropAndOfflinePauseAsync(isHeadless);
+            return;
+        }
 
         await VerifyHudAndShadersAsync(isHeadless);
         await VerifyCut16aInputAndControlsOverlayAsync(isHeadless);
@@ -761,9 +774,9 @@ public partial class Smoke : Node
         Check(rebound, "Expected programmatic rebind of Interact -> F to succeed");
 
         _main.Hud.Sync(_main.Session);
-        string joinedAfter = string.Join(" ", _main.Hud.HintLines);
+        string joinedAfter = _main.BuildPauseControlsSummary();
         Check(joinedAfter.Contains("F Bolt", StringComparison.Ordinal),
-            $"Expected Hud hint lines to update to 'F Bolt' after rebind, got '{joinedAfter}'");
+            $"Expected Pause controls summary to update to 'F Bolt' after rebind, got '{joinedAfter}'");
 
         // Warm up once, then verify 16x Sync allocates 0 B
         _main.Hud.Sync(_main.Session);
@@ -775,12 +788,12 @@ public partial class Smoke : Node
         long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
         Check(gcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 after rebind, got {gcDelta} B");
 
-        // Reset defaults and confirm hint restores E Bolt
+        // Reset defaults and confirm controls summary restores E Bolt
         pane?.ResetDefaultsWithStatus();
         _main.Hud.Sync(_main.Session);
-        string joinedReset = string.Join(" ", _main.Hud.HintLines);
+        string joinedReset = _main.BuildPauseControlsSummary();
         Check(joinedReset.Contains("E Bolt", StringComparison.Ordinal),
-            $"Expected Hud hint lines to restore 'E Bolt' after reset, got '{joinedReset}'");
+            $"Expected Pause controls summary to restore 'E Bolt' after reset, got '{joinedReset}'");
 
         overlay.SelectCategory(SettingsOverlay.SettingsCategory.Game);
         overlay.SetSettingsVisible(false);
@@ -2277,9 +2290,29 @@ public partial class Smoke : Node
         Rect2 wgRect = _main.Hud.WeaponGroupsPanelRect;
         Check(_main.Hud.WeaponGroupRowCount == 4, $"Expected 4 weapon rows on Paladin in Weapon Groups panel, got {_main.Hud.WeaponGroupRowCount}");
         Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Weapon Groups HUD panel overlapped or clipped in Compact mode at {vpSize}");
+        Check(!_main.Hud.SimulateWeaponGroupCellClick(0, 2), "Expected SimulateWeaponGroupCellClick ignored in combat mode");
+        Check(!_main.Hud.SimulateChainFireHeaderClick(1), "Expected SimulateChainFireHeaderClick ignored in combat mode");
+        Check(!_main.Hud.SimulateAutoAssignClick(), "Expected SimulateAutoAssignClick ignored in combat mode");
+
+        // Verify transient broadcast toast appears on emit and renders 0 quads when idle after >6.8s
+        _main.Session.ViewState.Broadcast.Emit(1.0f, BroadcastKind.MatchStart, "Cut 37z toast probe.");
+        _main.Hud.Sync(_main.Session);
+        Check(_main.Hud.IsChyronVisible && _main.Hud.ChyronPanelRect.Size.X > 10f, "Expected broadcast toast visible immediately after emit");
+        int toastQuads = _main.Hud.HbCanvas!.LastQuadCount;
+        for (int t = 0; t < 10; t++)
+        {
+            _main.Hud._Process(0.75);
+        }
+        _main.Hud.Sync(_main.Session);
+        Check(!_main.Hud.IsChyronVisible && _main.Hud.ChyronPanelRect.Size == Vector2.Zero,
+            $"Expected idle broadcast toast hidden (0x0), got visible={_main.Hud.IsChyronVisible} rect={_main.Hud.ChyronPanelRect}");
+        Check(_main.Hud.HbCanvas!.LastQuadCount < toastQuads,
+            $"Expected idle broadcast toast to render 0 quads (toast={toastQuads}, idle={_main.Hud.HbCanvas!.LastQuadCount})");
+        Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Compact HUD with idle toast overlapped or clipped at {vpSize}");
+
         _main.Hud.ToggleGarage();
+        _main.Hud.Sync(_main.Session);
         Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Weapon Groups HUD panel overlapped or clipped in Garage mode at {vpSize}");
-        _main.Hud.ToggleGarage();
         _main.Hud.SetNetworkPanelOpen(true);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Weapon Groups HUD panel overlapped or clipped in Network-Open mode at {vpSize}");
@@ -2293,23 +2326,26 @@ public partial class Smoke : Node
         Check(shL is not null && shL.FireGroupMask == 0x01, $"Expected Paladin TouringPlasma in G1 (0x01), got 0x{shL?.FireGroupMask ?? 0:X2}");
         Check(armL is not null && armL.FireGroupMask == 0x02, $"Expected Paladin GildedLance in G2 (0x02), got 0x{armL?.FireGroupMask ?? 0:X2}");
 
-        // Simulate clicking cell (row 0, G3) -> toggles bit 2 (0x04)
+        // Simulate clicking cell (row 0, G3) -> toggles bit 2 (0x04) in TAB Garage
         byte row0Before = player.Grid.Mounted.First(m => m.Spec.Kind == HardpointKind.Weapon).FireGroupMask;
-        Check(_main.Hud.SimulateWeaponGroupCellClick(0, 2), "Expected SimulateWeaponGroupCellClick(0, 2) to handle click");
+        Check(_main.Hud.SimulateWeaponGroupCellClick(0, 2), "Expected SimulateWeaponGroupCellClick(0, 2) to handle click in Garage");
         byte row0After = player.Grid.Mounted.First(m => m.Spec.Kind == HardpointKind.Weapon).FireGroupMask;
         Check(row0After == (byte)(row0Before ^ 0x04),
             $"Expected row 0 FireGroupMask to toggle bit 2 ({row0Before:X2} -> {row0Before ^ 0x04:X2}), got {row0After:X2}");
 
         // Simulate clicking G2 Chain Fire header
         byte chainBefore = player.ChainFireGroupMask;
-        Check(_main.Hud.SimulateChainFireHeaderClick(1), "Expected SimulateChainFireHeaderClick(1) to handle click");
+        Check(_main.Hud.SimulateChainFireHeaderClick(1), "Expected SimulateChainFireHeaderClick(1) to handle click in Garage");
         Check(player.ChainFireGroupMask == (byte)(chainBefore ^ 0x02),
             $"Expected ChainFireGroupMask to toggle G2, got 0x{player.ChainFireGroupMask:X2}");
 
         // Simulate clicking [AUTO]
-        Check(_main.Hud.SimulateAutoAssignClick(), "Expected SimulateAutoAssignClick to handle click");
+        Check(_main.Hud.SimulateAutoAssignClick(), "Expected SimulateAutoAssignClick to handle click in Garage");
         byte row0Auto = player.Grid.Mounted.First(m => m.Spec.Kind == HardpointKind.Weapon).FireGroupMask;
         Check(row0Auto == row0Before, $"Expected [AUTO] to restore row 0 FireGroupMask 0x{row0Before:X2}, got 0x{row0Auto:X2}");
+
+        _main.Hud.ToggleGarage();
+        _main.Hud.Sync(_main.Session);
 
         // Verify steady-state 0 B GC allocs & 1 HbGpuCanvas draw call with Weapon Groups panel active
         _main.Hud.Sync(_main.Session);
@@ -4382,17 +4418,57 @@ public partial class Smoke : Node
         {
             pGrid.Mounted.RemoveAll(m => m.HardpointId == pWeaponHp);
             Check(pGrid.TryMount(sabotDream.Module, pWeaponHp), "Expected Dream Sabot Sled to mount on player");
+            var prevMouse = Input.MouseMode;
+            Input.MouseMode = Input.MouseModeEnum.Visible;
+            pGrid.Cargo.Clear();
+            Check(pGrid.TryAddCargo(mirvDream.Module), "Expected MIRV Mine Blanket added to cargo #0 for hover-preview test");
             if (!_main.Hud.GarageExpanded) _main.Hud.ToggleGarage();
             _main.Hud.Sync(_main.Session);
             _main.Hud.SimulateCellHover(new Vector2I(pWeaponHpSpec.X, pWeaponHpSpec.Y), pWeaponHpSpec);
+            _main.Hud.Sync(_main.Session);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
             Check(_main.Hud.HbCanvas.LastQuadCount > 50,
                 $"Expected Hud.HbCanvas.LastQuadCount > 50 in Garage mode, got {_main.Hud.HbCanvas.LastQuadCount}");
-            Check(_main.Hud.HoverLabelText.Contains(sabotDream.ManufacturerLabel) && _main.Hud.HoverLabelText.Contains('\n'),
-                $"Expected 2-line Borderlands hover tooltip with manufacturer badge, got: {_main.Hud.HoverLabelText}");
-            Check(_main.Hud.GarageDetailsText.Contains(sabotDream.SummaryLine1) && _main.Hud.GarageDetailsText.Contains(sabotDream.SummaryLine2),
-                $"Expected Garage details to contain SummaryLine1 & SummaryLine2, got: {_main.Hud.GarageDetailsText}");
+            Check(_main.Hud.GarageDetailsText.Contains(sabotDream.ManufacturerLabel)
+                && _main.Hud.GarageDetailsText.Contains(sabotDream.SummaryLine1)
+                && _main.Hud.GarageDetailsText.Contains(sabotDream.SummaryLine2),
+                $"Expected Garage details to preview hovered hardpoint (manufacturer + SummaryLine1 & SummaryLine2), got: {_main.Hud.GarageDetailsText}");
+
+            // Hover-stability check: hovering a long-description procedural cargo item updates GarageDetailsText
+            // and unhovering falls back to selected item, with 0.0f Y/height shift across consecutive Hud.Sync frames
+            Rect2 blBase = _main.Hud.BottomLeftPanelRect;
+            Rect2 schBase = _main.Hud.Schematic.GetGlobalRect();
+            Rect2 c0Base = _main.Hud.GetCargoRowRectForTest(0);
+            Check(c0Base.Size.Y > 10f, $"Expected valid cargo row #0 rect in TAB Garage, got {c0Base}");
+
+            _main.Hud.SimulateCellHover(null, null);
+            _main.Hud._Input(new InputEventMouseMotion { Position = c0Base.GetCenter() });
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.GarageDetailsText.Contains(mirvDream.SummaryLine1)
+                && _main.Hud.GarageDetailsText.Contains(mirvDream.SummaryLine2),
+                $"Expected Garage details to preview hovered procedural cargo item, got: {_main.Hud.GarageDetailsText}");
+            Check(_main.Hud.BottomLeftPanelRect == blBase
+                && _main.Hud.Schematic.GetGlobalRect() == schBase
+                && _main.Hud.GetCargoRowRectForTest(0) == c0Base,
+                $"Expected byte-identical Garage layout on cargo hover: bl={_main.Hud.BottomLeftPanelRect} vs {blBase}, sch={_main.Hud.Schematic.GetGlobalRect()} vs {schBase}, c0={_main.Hud.GetCargoRowRectForTest(0)} vs {c0Base}");
+
+            // Select cargo #0 then unhover -> GarageDetailsText must fall back to selected item with 0.0f layout shift
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = c0Base.GetCenter() });
+            _main.Hud._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = c0Base.GetCenter() });
+            _main.Hud._Input(new InputEventMouseMotion { Position = new Vector2(blBase.End.X + 80f, blBase.Position.Y) });
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.GarageDetailsText.Contains(mirvDream.SummaryLine1)
+                && _main.Hud.GarageDetailsText.Contains(mirvDream.SummaryLine2),
+                $"Expected Garage details to fall back to selected cargo item on unhover, got: {_main.Hud.GarageDetailsText}");
+            Check(_main.Hud.BottomLeftPanelRect == blBase
+                && _main.Hud.Schematic.GetGlobalRect() == schBase
+                && _main.Hud.GetCargoRowRectForTest(0) == c0Base,
+                $"Expected byte-identical Garage layout on unhover fallback: bl={_main.Hud.BottomLeftPanelRect} vs {blBase}, sch={_main.Hud.Schematic.GetGlobalRect()} vs {schBase}, c0={_main.Hud.GetCargoRowRectForTest(0)} vs {c0Base}");
+            pGrid.Cargo.Clear();
+            Input.MouseMode = prevMouse;
 
             // Check nearby pickup prompt 2-line display
             var nearbyDrop = new GroundDrop(95999, player.X + 1.0f, player.Z + 1.0f, null, droneDream.Module);
@@ -6344,6 +6420,8 @@ public partial class Smoke : Node
         // 2. Match-2 Reset parity (fresh drop on Reset)
         _main.Reset(43, ArenaMapKind.Sion, skipInitialDrop: false);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(_main.BuildPauseAttribution() == "Data: swisstopo",
+            $"Cut36c: expected Sion Pause attribution 'Data: swisstopo', got '{_main.BuildPauseAttribution()}'");
         int m2CoreVis = _main.Arena.PartPool.GetVisibleInstanceCount(coreMesh);
         int m2PetalVis = _main.Arena.PartPool.GetVisibleInstanceCount(petalMesh);
         Check(_main.OrbitalPodCamBlend >= 0.99f && m2CoreVis >= 1 && m2PetalVis >= 4 && _main.IsDropReticleVisible,
@@ -6356,11 +6434,18 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
         _main.SetScreenMode(ClientScreenMode.PauseOverlay);
+        _main.ThingUi.PumpNow();
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Cut36c: expected 0 ThingUi diagnostics in PauseOverlay, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Check(_main.IsSoloSimulationPaused, "Cut36c: expected IsSoloSimulationPaused=true in Solo PauseOverlay");
         Check(_main.Hud.IsSimulationPaused, "Cut36c: expected Hud.IsSimulationPaused=true in Solo PauseOverlay");
         Check(_main.Audio.IsWorldPaused, "Cut36c: expected Audio.IsWorldPaused=true in Solo PauseOverlay");
         Check(_main.BuildPauseContextLine().Contains("SOLO  •", StringComparison.Ordinal),
             $"Cut36c: expected SOLO in pause context, got '{_main.BuildPauseContextLine()}'");
+        Check(_main.BuildPauseTelemetryLine().Contains("RING ", StringComparison.Ordinal)
+            && _main.BuildPauseControlsSummary().Contains("Bolt", StringComparison.Ordinal)
+            && _main.BuildPauseAttribution().Length == 0,
+            "Cut36c: expected Pause telemetry, controls cheatsheet, and empty Desert attribution");
         Check(_main.Precipitation.ParticlesNode.SpeedScale == 0.0,
             $"Cut36c: expected Precipitation SpeedScale==0 while Solo paused, got {_main.Precipitation.ParticlesNode.SpeedScale}");
         Check(_main.Arena.GpuSparks.ParticlesNode.SpeedScale == 0.0,

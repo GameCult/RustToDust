@@ -101,6 +101,12 @@ public sealed partial class MainMenu : Godot.Node
     private bool _listPublic;
     private string _hostError = string.Empty;
     private string _pauseContext = "IN MATCH";
+    private string _pauseTelemetry = string.Empty;
+    private string _pauseControls = string.Empty;
+    private string _pauseBroadcast = string.Empty;
+    private bool _pauseShowBroadcast;
+    private string _pauseAttribution = string.Empty;
+    private bool _pauseShowAttrib;
 
     public event Action<string>? SoloMenuRequested;
     public event Action<string>? ServerBrowserRequested;
@@ -178,7 +184,13 @@ public sealed partial class MainMenu : Godot.Node
 
         _thingUi.RegisterSchema(
             PauseStateSchema,
-            "context");
+            "context",
+            "telemetry",
+            "controls",
+            "broadcast",
+            "show_broadcast",
+            "attribution",
+            "show_attrib");
 
         _thingUi.RegisterSurface(BuildMainMenuSurface(), HandleMainMenuCommand, OnMainMenuTextBlurred);
         _thingUi.RegisterSurface(BuildPauseSurface(), HandlePauseCommand);
@@ -330,6 +342,23 @@ public sealed partial class MainMenu : Godot.Node
         PushPauseState();
     }
 
+    public void SetPauseOverlayData(
+        string contextLine,
+        string telemetryLine,
+        string controlsSummary,
+        string recentBroadcast,
+        string attributionLine)
+    {
+        _pauseContext = string.IsNullOrWhiteSpace(contextLine) ? "IN MATCH" : contextLine;
+        _pauseTelemetry = telemetryLine ?? string.Empty;
+        _pauseControls = controlsSummary ?? string.Empty;
+        _pauseBroadcast = string.IsNullOrWhiteSpace(recentBroadcast) ? string.Empty : recentBroadcast.Trim();
+        _pauseShowBroadcast = !string.IsNullOrEmpty(_pauseBroadcast);
+        _pauseAttribution = string.IsNullOrWhiteSpace(attributionLine) ? string.Empty : attributionLine.Trim();
+        _pauseShowAttrib = !string.IsNullOrEmpty(_pauseAttribution);
+        PushPauseState();
+    }
+
     private void PushMainMenuState()
     {
         if (_thingUi is null)
@@ -378,8 +407,14 @@ public sealed partial class MainMenu : Godot.Node
 
         _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, PauseStateSchema, PauseStateKey, (ref MessagePack.MessagePackWriter w) =>
         {
-            w.WriteArrayHeader(1);
+            w.WriteArrayHeader(7);
             w.Write(_pauseContext);
+            w.Write(_pauseTelemetry);
+            w.Write(_pauseControls);
+            w.Write(_pauseBroadcast);
+            w.Write(_pauseShowBroadcast);
+            w.Write(_pauseAttribution);
+            w.Write(_pauseShowAttrib);
         });
     }
 
@@ -1000,19 +1035,30 @@ public sealed partial class MainMenu : Godot.Node
             {
                 CenteredLabel("pause_title", LiteralText("PAUSED"), "heading_orange"),
                 CenteredLabel("pause_ctx", StateBindText(st, "context"), "caption"),
+                BoundLabel("pause_telemetry", st, "telemetry", "caption_cyan_sm", wrap: true, maxLines: 2),
                 Divider("pause_div"),
+                Label("pause_ctrl_hdr", "CONTROLS", "caption_gold"),
+                BoundLabel("pause_controls", st, "controls", "caption_muted", wrap: true, maxLines: 4),
+                Col("pause_bcast_box", new ThingNode[]
+                {
+                    Divider("pause_div_bc"),
+                    Label("pause_bc_hdr", "RECENT BROADCAST", "caption_gold"),
+                    BoundLabel("pause_broadcast", st, "broadcast", "caption_light", wrap: true, maxLines: 4)
+                }, gap: 4.0, visible: StateBindBool(st, "show_broadcast")),
+                Divider("pause_div_actions"),
                 ImperialButton("pause_btn_resume", "RESUME", "pause_resume", ImperialThingPalette.OliveCol, minHeight: 36.0),
                 ImperialButton("pause_btn_settings", "SETTINGS", "pause_settings", ImperialThingPalette.CyanCol, minHeight: 36.0),
                 ImperialButton("pause_btn_menu", "RETURN TO MAIN MENU", "pause_main_menu", ImperialThingPalette.OrangeCol, minHeight: 36.0),
-                ImperialButton("pause_btn_quit", "QUIT", "pause_quit", ImperialThingPalette.RedCol, minHeight: 34.0, textStyle: "button_sm")
+                ImperialButton("pause_btn_quit", "QUIT", "pause_quit", ImperialThingPalette.RedCol, minHeight: 34.0, textStyle: "button_sm"),
+                BoundLabel("pause_attrib", st, "attribution", "caption_muted", visible: StateBindBool(st, "show_attrib"))
             },
-            gap: 10.0,
+            gap: 8.0,
             padH: 20.0,
-            padV: 18.0,
+            padV: 16.0,
             bgAlpha: 240,
             borderWidth: 2.0,
             cornerLen: 16.0,
-            width: Px(380.0));
+            width: Px(460.0));
 
         var scrim = Col(
             "pause_scrim",
