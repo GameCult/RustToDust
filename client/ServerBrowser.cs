@@ -32,14 +32,12 @@ public sealed partial class ServerBrowser : Godot.Node
 
     private static readonly string[] BrowserStateMembers =
     {
-        "dir_url_label",
         "dir_status",
         "dir_status_warn",
         "dir_status_ok",
         "callsign",
         "probe_localhost",
         "direct_endpoint",
-        "can_join",
         "footer_error",
         "show_footer_error",
         "can_replace_key"
@@ -67,7 +65,8 @@ public sealed partial class ServerBrowser : Godot.Node
         "ping_gold",
         "ping_orange",
         "ping_red",
-        "ping_muted"
+        "ping_muted",
+        "can_join_row"
     };
 
     private sealed class ServerRowModel
@@ -103,8 +102,7 @@ public sealed partial class ServerBrowser : Godot.Node
     private int _rowOrderSeq;
 
     private string _directoryUrl = DefaultDirectoryUrl;
-    private string _dirUrlLabel = $"DIRECTORY: {DefaultDirectoryUrl}";
-    private string _dirStatus = "Ready.";
+    private string _dirStatus = string.Empty;
     private bool _dirStatusIsWarning;
     private string _callsign = GameSettings.DefaultCallsign;
     private bool _probeLocalhost = true;
@@ -171,9 +169,6 @@ public sealed partial class ServerBrowser : Godot.Node
     {
         _directoryUrl = directoryUrl ?? string.Empty;
         _callsign = GameSettings.SanitizeCallsign(callsign);
-        _dirUrlLabel = string.IsNullOrWhiteSpace(_directoryUrl)
-            ? "DIRECTORY: DISABLED"
-            : $"DIRECTORY: {_directoryUrl}";
         if (!string.IsNullOrWhiteSpace(defaultDirectEndpoint))
         {
             _directEndpoint = defaultDirectEndpoint.Trim();
@@ -261,11 +256,11 @@ public sealed partial class ServerBrowser : Godot.Node
         string dirUrl = DirectoryBrowserClient.NormalizeBaseUrl(_directoryUrl);
         if (string.IsNullOrEmpty(dirUrl))
         {
-            SetDirectoryStatus("Directory URL not configured — local/direct connect ready.", isWarning: true);
+            SetDirectoryStatus("Server directory disabled.", isWarning: true);
             return;
         }
 
-        SetDirectoryStatus("Querying public Yggdrasil directory...", isWarning: false);
+        SetDirectoryStatus("Fetching server list...", isWarning: false);
 
         _ = Task.Run(async () =>
         {
@@ -286,7 +281,7 @@ public sealed partial class ServerBrowser : Godot.Node
                 _mainThreadQueue.Enqueue(() =>
                 {
                     if (!IsInsideTree() || seq != _refreshSeq) return;
-                    SetDirectoryStatus($"Directory offline ({ShortError(ex.Message)}) — direct IP:Port connect available.", isWarning: true);
+                    SetDirectoryStatus($"Directory unavailable ({ShortError(ex.Message)}).", isWarning: true);
                 });
             }
         }, ct);
@@ -296,11 +291,11 @@ public sealed partial class ServerBrowser : Godot.Node
     {
         if (servers.Count == 0)
         {
-            SetDirectoryStatus("Directory online — 0 public servers listed.", isWarning: false);
+            SetDirectoryStatus("0 servers online.", isWarning: false);
             return;
         }
 
-        SetDirectoryStatus($"Directory online — {servers.Count} {(servers.Count == 1 ? "server" : "servers")} listed. Pinging...", isWarning: false);
+        SetDirectoryStatus($"{servers.Count} {(servers.Count == 1 ? "server" : "servers")} found — pinging...", isWarning: false);
 
         for (int i = 0; i < servers.Count; i++)
         {
@@ -492,9 +487,12 @@ public sealed partial class ServerBrowser : Godot.Node
 
         if (doubleClick)
         {
-            JoinSelected();
+            JoinRowByKey(clicked.Key);
         }
     }
+
+    private static bool CanJoinRow(ServerRowModel row) =>
+        !row.Probing && !row.TimedOut && row.IsProtocolCompatible;
 
     private void PushRowState(ServerRowModel row)
     {
@@ -507,7 +505,7 @@ public sealed partial class ServerBrowser : Godot.Node
         bool incompatible = (!row.Probing && !row.TimedOut && row.ProtocolVersion != ServerMatchHost.ProtocolVersion) || !row.HasValidPeerId;
         bool mutedName = incompatible || (row.TimedOut && row.IsLocalProbe);
         string displayPhase = !row.HasValidPeerId
-            ? "NO RPK PIN"
+            ? "UNVERIFIED"
             : ((!row.Probing && !row.TimedOut && row.ProtocolVersion != ServerMatchHost.ProtocolVersion) ? $"v{row.ProtocolVersion} (INCOMPATIBLE)" : row.Phase);
 
         int phaseKind = incompatible ? 3 : row.Phase switch
@@ -564,6 +562,7 @@ public sealed partial class ServerBrowser : Godot.Node
             WB(ref w, pingKind == 2);
             WB(ref w, pingKind == 3);
             WB(ref w, pingKind == 4);
+            WB(ref w, CanJoinRow(row));
             if (written != BrowserRowMembers.Length)
             {
                 throw new InvalidOperationException($"BrowserRow state mismatch: wrote {written}, schema {BrowserRowMembers.Length}.");
@@ -578,7 +577,6 @@ public sealed partial class ServerBrowser : Godot.Node
             return;
         }
 
-        bool canJoin = ComputeCanJoinSelected();
         bool hasErr = !string.IsNullOrEmpty(_footerError);
         bool canReplaceKey = !string.IsNullOrEmpty(_rpkMismatchHostKey);
 
@@ -589,14 +587,12 @@ public sealed partial class ServerBrowser : Godot.Node
             void WS(ref MessagePackWriter wr, string v) { wr.Write(v); written++; }
 
             w.WriteArrayHeader(BrowserStateMembers.Length);
-            WS(ref w, _dirUrlLabel);
             WS(ref w, _dirStatus);
             WB(ref w, _dirStatusIsWarning);
             WB(ref w, !_dirStatusIsWarning);
             WS(ref w, _callsign);
             WB(ref w, _probeLocalhost);
             WS(ref w, _directEndpoint);
-            WB(ref w, canJoin);
             WS(ref w, _footerError);
             WB(ref w, hasErr);
             WB(ref w, canReplaceKey);
@@ -605,24 +601,6 @@ public sealed partial class ServerBrowser : Godot.Node
                 throw new InvalidOperationException($"BrowserState mismatch: wrote {written}, schema {BrowserStateMembers.Length}.");
             }
         });
-    }
-
-    private bool ComputeCanJoinSelected()
-    {
-        if (string.IsNullOrEmpty(_selectedKey))
-        {
-            return false;
-        }
-        for (int i = 0; i < _rows.Count; i++)
-        {
-            var r = _rows[i];
-            if (string.Equals(r.Key, _selectedKey, StringComparison.Ordinal))
-            {
-                bool incompatible = !r.Probing && !r.TimedOut && !r.IsProtocolCompatible;
-                return !incompatible;
-            }
-        }
-        return false;
     }
 
     private void OnBrowserTextBlurred(string nodeId, string text)
@@ -713,8 +691,11 @@ public sealed partial class ServerBrowser : Godot.Node
                 JoinDirect();
                 return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
-            case "sb_join_selected":
-                JoinSelected();
+            case "sb_join_row":
+                if (inv.Items.Length > 0)
+                {
+                    JoinRowByKey(inv.Items[0]);
+                }
                 return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
             case "sb_replace_key":
@@ -751,12 +732,12 @@ public sealed partial class ServerBrowser : Godot.Node
         }
     }
 
-    private void JoinSelected()
+    private void JoinRowByKey(string key)
     {
         for (int i = 0; i < _rows.Count; i++)
         {
             var row = _rows[i];
-            if (string.Equals(row.Key, _selectedKey, StringComparison.Ordinal))
+            if (string.Equals(row.Key, key, StringComparison.Ordinal))
             {
                 if (!row.Probing && !row.TimedOut && row.ProtocolVersion != ServerMatchHost.ProtocolVersion)
                 {
@@ -767,7 +748,7 @@ public sealed partial class ServerBrowser : Godot.Node
                 {
                     if (row.ExpectedPeerId is not { IsValid: true } pin)
                     {
-                        SetError("Directory row is missing a valid ServerPeerId; cannot verify server identity.");
+                        SetError("Server identity missing; cannot verify server.");
                         return;
                     }
                     SetRpkMismatch(null, null);
@@ -786,12 +767,12 @@ public sealed partial class ServerBrowser : Godot.Node
         string ep = _directEndpoint.Trim();
         if (string.IsNullOrEmpty(ep))
         {
-            SetError("Enter host:port or host:port@<peerId> to connect directly.");
+            SetError("Enter host:port to connect directly.");
             return;
         }
         if (!EndpointPinParser.TryParse(ep, Main.DefaultNetPort, out _, out string? parseErr))
         {
-            SetError(parseErr ?? "Invalid endpoint. Use host:port or host:port@<64-hex-peerId>.");
+            SetError(parseErr ?? "Invalid endpoint. Use host:port.");
             return;
         }
         SetRpkMismatch(null, null);
@@ -858,8 +839,7 @@ public sealed partial class ServerBrowser : Godot.Node
 
         var titleCol = Col("sb_title_col", new ThingNode[]
         {
-            Label("sb_title", "PUBLIC YGGDRASIL SERVER BROWSER", "heading_lg_cyan"),
-            BoundLabel("sb_dir_url", st, "dir_url_label", "caption")
+            Label("sb_title", "SERVER BROWSER", "heading_lg_cyan")
         }, gap: 2.0, grow: 1.0, shrink: 1.0, basis: Px(0.0));
 
         var headerRow = Row("sb_hdr_row", new ThingNode[]
@@ -886,7 +866,7 @@ public sealed partial class ServerBrowser : Godot.Node
             statusBox,
             Label("sb_call_lbl", "CALLSIGN", "caption"),
             TextInputField("sb_callsign", GameSettings.DefaultCallsign, StateBindText(st, "callsign"), "sb_submit_callsign", minHeight: 24.0, width: 150.0),
-            ToggleRow("sb_probe_local", "Probe Localhost (127.0.0.1:3076)", st, "probe_localhost", "sb_toggle_probe_local", "body_sm")
+            ToggleRow("sb_probe_local", "Show Local Server (127.0.0.1:3076)", st, "probe_localhost", "sb_toggle_probe_local", "body_sm")
         }, gap: 12.0);
 
         var colHeader = Row("sb_col_hdr", new ThingNode[]
@@ -896,7 +876,8 @@ public sealed partial class ServerBrowser : Godot.Node
             FixedLabel("sb_ch_players", "PLAYERS", 90.0, "caption"),
             FixedLabel("sb_ch_phase", "PHASE", 112.0, "caption"),
             FixedLabel("sb_ch_ping", "PING", 100.0, "caption"),
-            FixedLabel("sb_ch_ep", "ENDPOINT", 175.0, "caption")
+            FixedLabel("sb_ch_ep", "ENDPOINT", 175.0, "caption"),
+            FixedLabel("sb_ch_action", string.Empty, 76.0, "caption")
         }, gap: 8.0, padding: Pad(16.0, 0.0));
 
         var rowContent = new BoxNode(
@@ -967,11 +948,39 @@ public sealed partial class ServerBrowser : Godot.Node
                 FixedBoundLabel("sb_row_ep", ItemState, "endpoint", 175.0, "caption")
             });
 
-        var rowTemplate = new ButtonNode(
+        var rowSelectBtn = new ButtonNode(
             Common("sb_row_btn"),
             new ThingNode[] { rowContent },
             CmdRef("sb_select_row"),
             AlwaysEnabled);
+
+        var rowSelectSlot = new BoxNode(
+            Common("sb_row_btn_slot"),
+            MakeStyle(
+                direction: new DirectionColumn(),
+                alignItems: new ItemAlignStretch(),
+                grow: 1.0,
+                shrink: 1.0,
+                basis: Px(0.0)),
+            EmptyPaint,
+            new RoleGroup(),
+            new ThingNode[] { rowSelectBtn });
+
+        var rowJoinBtn = ImperialButton(
+            "sb_row_join",
+            "JOIN",
+            "sb_join_row",
+            ImperialThingPalette.OliveCol,
+            minHeight: 34.0,
+            textStyle: "button_sm",
+            width: 76.0,
+            enabled: StateBindBool(ItemState, "can_join_row"));
+
+        var rowTemplate = Row(
+            "sb_row_item",
+            new ThingNode[] { rowSelectSlot, rowJoinBtn },
+            gap: 8.0,
+            alignItems: new ItemAlignCenter());
 
         var scrollList = ScrollCol(
             "sb_list_scroll",
@@ -994,11 +1003,22 @@ public sealed partial class ServerBrowser : Godot.Node
         {
             Label("sb_ep_lbl", "DIRECT HOST:PORT", "body_muted"),
             TextInputField("sb_direct_endpoint", "127.0.0.1:3076", StateBindText(st, "direct_endpoint"), "sb_submit_direct", minHeight: 24.0, width: 240.0),
-            ImperialButton("sb_btn_direct", "DIRECT CONNECT", "sb_direct_connect", ImperialThingPalette.OrangeCol, minHeight: 34.0, textStyle: "button_sm", width: 150.0),
-            ImperialButton("sb_btn_replace_key", "REPLACE SAVED KEY", "sb_replace_key", ImperialThingPalette.RedCol, minHeight: 34.0, textStyle: "button_sm", width: 175.0, visible: StateBindBool(st, "can_replace_key")),
-            new BoxNode(Common("sb_footer_spacer"), MakeStyle(grow: 1.0), EmptyPaint, new RoleGroup(), Array.Empty<ThingNode>()),
-            ImperialButton("sb_btn_join", "JOIN SELECTED", "sb_join_selected", ImperialThingPalette.OliveCol, minHeight: 34.0, textStyle: "button", width: 170.0, enabled: StateBindBool(st, "can_join"))
+            ImperialButton("sb_btn_direct", "DIRECT CONNECT", "sb_direct_connect", ImperialThingPalette.OrangeCol, minHeight: 34.0, textStyle: "button_sm", width: 150.0)
         }, gap: 10.0);
+
+        var errorRow = Row("sb_err_row", new ThingNode[]
+        {
+            new BoxNode(
+                Common("sb_err_box"),
+                MakeStyle(direction: new DirectionRow(), grow: 1.0, shrink: 1.0, basis: Px(0.0), alignItems: new ItemAlignCenter()),
+                EmptyPaint,
+                new RoleGroup(),
+                new ThingNode[]
+                {
+                    BoundLabel("sb_footer_err", st, "footer_error", "body_red", wrap: true)
+                }),
+            ImperialButton("sb_btn_replace_key", "REPLACE SAVED KEY", "sb_replace_key", ImperialThingPalette.RedCol, minHeight: 30.0, textStyle: "button_sm", width: 175.0, visible: StateBindBool(st, "can_replace_key"))
+        }, gap: 10.0, visible: StateBindBool(st, "show_footer_error"));
 
         var panel = ImperialPanel(
             "sb_panel",
@@ -1012,7 +1032,7 @@ public sealed partial class ServerBrowser : Godot.Node
                 scrollList,
                 Divider("sb_div2"),
                 footerRow,
-                BoundLabel("sb_footer_err", st, "footer_error", "body_red", wrap: true, visible: StateBindBool(st, "show_footer_error"))
+                errorRow
             },
             gap: 10.0,
             padH: 18.0,
@@ -1037,7 +1057,7 @@ public sealed partial class ServerBrowser : Godot.Node
             ThingUiLayer.DefaultProviderId,
             "server_browser",
             version: 1,
-            title: "Public Yggdrasil Server Browser",
+            title: "Server Browser",
             root: scrim,
             commands: new[]
             {
@@ -1047,10 +1067,10 @@ public sealed partial class ServerBrowser : Godot.Node
                 Cmd("sb_host", "sb_callsign"),
                 Cmd("sb_back", "sb_callsign"),
                 Cmd("sb_select_row"),
+                Cmd("sb_join_row", "sb_callsign"),
                 Cmd("sb_submit_direct", "sb_callsign", "sb_direct_endpoint"),
                 Cmd("sb_direct_connect", "sb_callsign", "sb_direct_endpoint"),
-                Cmd("sb_replace_key", "sb_callsign", "sb_direct_endpoint"),
-                Cmd("sb_join_selected", "sb_callsign")
+                Cmd("sb_replace_key", "sb_callsign", "sb_direct_endpoint")
             });
     }
 }

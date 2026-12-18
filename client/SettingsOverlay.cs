@@ -3,6 +3,7 @@ using GameCult.Thing.Contract;
 using Godot;
 using MessagePack;
 using RustToDust.Core;
+using RustToDust.Net;
 using RustToDust.ThingBridge;
 
 namespace RustToDust.Client;
@@ -36,7 +37,7 @@ public sealed partial class SettingsOverlay : Godot.Node
     private bool _showDropBrackets = true;
     private bool _killShotCamEnabled = true;
     private WeatherMode _weatherMode = WeatherMode.LiveSion;
-    private string _weatherSummary = "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss";
+    private string _weatherSummary = SionLiveWeatherProvider.DefaultSummaryText;
     private bool _suppressCallsignCommit;
 
     private VfxResolutionScale _vfxRes = VfxResolutionScale.Half;
@@ -215,7 +216,7 @@ public sealed partial class SettingsOverlay : Godot.Node
     public void SetWeatherTelemetrySummary(string summary)
     {
         _weatherSummary = string.IsNullOrWhiteSpace(summary)
-            ? "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss"
+            ? SionLiveWeatherProvider.DefaultSummaryText
             : summary;
         PushSettingsState();
     }
@@ -310,7 +311,7 @@ public sealed partial class SettingsOverlay : Godot.Node
             ControlsStatusColorKind = _controlsPane?.StatusColorKind ?? 0,
             ControlsListening = _controlsPane?.IsListeningForCapture ?? false,
             UnassignedCount = _controlsPane?.UnassignedActionCount ?? 0,
-            UnassignedTitle = _controlsPane?.GetUnassignedSummaryText() ?? "STATUS:",
+            UnassignedTitle = _controlsPane?.GetUnassignedSummaryText() ?? string.Empty,
             UnassignedSummary = _controlsPane?.GetUnassignedSummaryText() ?? string.Empty,
             OverflowText = _controlsPane?.GetOverflowUnassignedText() ?? string.Empty,
             GetChip = idx =>

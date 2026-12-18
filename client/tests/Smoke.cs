@@ -6359,8 +6359,8 @@ public partial class Smoke : Node
         Check(_main.IsSoloSimulationPaused, "Cut36c: expected IsSoloSimulationPaused=true in Solo PauseOverlay");
         Check(_main.Hud.IsSimulationPaused, "Cut36c: expected Hud.IsSimulationPaused=true in Solo PauseOverlay");
         Check(_main.Audio.IsWorldPaused, "Cut36c: expected Audio.IsWorldPaused=true in Solo PauseOverlay");
-        Check(_main.BuildPauseContextLine().Contains("SOLO (SIM PAUSED)", StringComparison.Ordinal),
-            $"Cut36c: expected SOLO (SIM PAUSED) in pause context, got '{_main.BuildPauseContextLine()}'");
+        Check(_main.BuildPauseContextLine().Contains("SOLO  •", StringComparison.Ordinal),
+            $"Cut36c: expected SOLO in pause context, got '{_main.BuildPauseContextLine()}'");
         Check(_main.Precipitation.ParticlesNode.SpeedScale == 0.0,
             $"Cut36c: expected Precipitation SpeedScale==0 while Solo paused, got {_main.Precipitation.ParticlesNode.SpeedScale}");
         Check(_main.Arena.GpuSparks.ParticlesNode.SpeedScale == 0.0,

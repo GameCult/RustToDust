@@ -99,10 +99,8 @@ public sealed partial class MainMenu : Godot.Node
     private ArenaMapKind _hostMap = ArenaMapKind.Sion;
     private byte _hostSquadSize = 3;
     private bool _listPublic;
-    private string _directoryUrl = string.Empty;
-    private string _directoryHint = "Directory: https://eureka.gamecult.org/rtd-directory";
     private string _hostError = string.Empty;
-    private string _pauseContext = "COMBAT ACTIVE";
+    private string _pauseContext = "IN MATCH";
 
     public event Action<string>? SoloMenuRequested;
     public event Action<string>? ServerBrowserRequested;
@@ -152,7 +150,7 @@ public sealed partial class MainMenu : Godot.Node
     {
         _thingUi = thingUi ?? throw new ArgumentNullException(nameof(thingUi));
 
-        var schemaMembers = new string[19 + MainMenuCosmeticsState.SchemaMembers.Length];
+        var schemaMembers = new string[18 + MainMenuCosmeticsState.SchemaMembers.Length];
         string[] baseMembers =
         {
             "callsign",
@@ -165,7 +163,6 @@ public sealed partial class MainMenu : Godot.Node
             "host_map",
             "host_squad",
             "list_public",
-            "directory_hint",
             "host_error",
             "show_host_error",
             "show_customize_panel",
@@ -298,15 +295,11 @@ public sealed partial class MainMenu : Godot.Node
 
     public void SetDefaults(string callsign, string directoryUrl, ArenaMapKind defaultMap = ArenaMapKind.Sion, int defaultPort = 3076, byte defaultSquadSize = 3)
     {
-        _directoryUrl = directoryUrl ?? string.Empty;
         _callsign = GameSettings.SanitizeCallsign(callsign);
         byte clampedSquad = (byte)Math.Clamp((int)defaultSquadSize, 1, 4);
         _hostSquadSize = clampedSquad;
         _portText = defaultPort.ToString(CultureInfo.InvariantCulture);
         _hostMap = defaultMap;
-        _directoryHint = string.IsNullOrWhiteSpace(_directoryUrl)
-            ? "Public directory disabled (empty URL)"
-            : $"Directory: {_directoryUrl}";
         PushMainMenuState();
     }
 
@@ -333,7 +326,7 @@ public sealed partial class MainMenu : Godot.Node
 
     public void SetPauseContext(string contextLine)
     {
-        _pauseContext = string.IsNullOrWhiteSpace(contextLine) ? "COMBAT ACTIVE" : contextLine;
+        _pauseContext = string.IsNullOrWhiteSpace(contextLine) ? "IN MATCH" : contextLine;
         PushPauseState();
     }
 
@@ -353,7 +346,7 @@ public sealed partial class MainMenu : Godot.Node
 
         _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, MainMenuStateSchema, MainMenuStateKey, (ref MessagePack.MessagePackWriter w) =>
         {
-            w.WriteArrayHeader(19 + MainMenuCosmeticsState.SchemaMembers.Length);
+            w.WriteArrayHeader(18 + MainMenuCosmeticsState.SchemaMembers.Length);
             w.Write(_callsign);
             w.Write(_statusText);
             w.Write(hasStatus && !_statusIsError);
@@ -364,7 +357,6 @@ public sealed partial class MainMenu : Godot.Node
             w.Write(hostMapStr);
             w.Write(hostSquadStr);
             w.Write(_listPublic);
-            w.Write(_directoryHint);
             w.Write(_hostError);
             w.Write(hasHostErr);
             w.Write(_customizePanelOpen);
@@ -779,9 +771,8 @@ public sealed partial class MainMenu : Godot.Node
             ImperialThingPalette.OrangeCol,
             new ThingNode[]
             {
-                Label("mm_sector", "IMPERIAL ORBITAL INSERTION  •  SECTOR 01", "caption_gold"),
                 Label("mm_title", "RUST TO DUST", "title"),
-                Label("mm_sub", "SION 3KM ALPINE ARENA  •  BROKKR COMBAT CHASSIS", "subtitle"),
+                Label("mm_version", GameVersion.DisplayText, "caption_muted"),
                 Divider("mm_div1"),
 
                 Row("mm_call_row", new ThingNode[]
@@ -805,7 +796,7 @@ public sealed partial class MainMenu : Godot.Node
                 BoundLabel("mm_status_info", st, "status_text", "caption_cyan", wrap: true, visible: StateBindBool(st, "show_status_info")),
                 BoundLabel("mm_status_err", st, "status_text", "caption_red", wrap: true, visible: StateBindBool(st, "show_status_error")),
 
-                Label("mm_footer", "Data: swisstopo 3km Sion  |  CultNet QUIC 3076", "caption_muted")
+                Label("mm_footer", "Map data: swisstopo", "caption_muted")
             },
             gap: 8.0,
             padH: 20.0,
@@ -820,7 +811,7 @@ public sealed partial class MainMenu : Godot.Node
             ImperialThingPalette.GoldCol,
             new ThingNode[]
             {
-                Label("mm_host_hdr", "HOST PRE-MATCH LOBBY", "heading_gold"),
+                Label("mm_host_hdr", "HOST MATCH", "heading_gold"),
                 Divider("mm_host_div"),
 
                 Row("mm_srv_row", new ThingNode[]
@@ -849,7 +840,6 @@ public sealed partial class MainMenu : Godot.Node
 
                 ToggleRow("mm_list_public", "List on Public Directory", st, "list_public", "mm_toggle_list_public", "body"),
 
-                BoundLabel("mm_dir_hint", st, "directory_hint", "caption_muted", wrap: true),
                 BoundLabel("mm_host_err", st, "host_error", "caption_red", wrap: true, visible: StateBindBool(st, "show_host_error")),
 
                 Row("mm_host_btns", new ThingNode[]
@@ -873,8 +863,8 @@ public sealed partial class MainMenu : Godot.Node
             ImperialThingPalette.CyanCol,
             new ThingNode[]
             {
-                Label("mm_cos_hdr", "CUSTOMIZE RIG  •  HANGAR PREVIEW", "heading_cyan_md"),
-                Label("mm_cos_pledge", "Visual only — zero armor, weapon, mass, or radar stats. Solo unlocked; online matches verify Bifrost ownership.", "caption_olive", wrap: true),
+                Label("mm_cos_hdr", "CUSTOMIZE RIG", "heading_cyan_md"),
+                Label("mm_cos_pledge", "Cosmetic only — no combat stats. Free in Solo; Bifrost verified online.", "caption_olive", wrap: true),
                 Divider("mm_cos_div1"),
 
                 Row("mm_cos_ch_row", new ThingNode[]
@@ -1008,7 +998,7 @@ public sealed partial class MainMenu : Godot.Node
             ImperialThingPalette.OrangeCol,
             new ThingNode[]
             {
-                CenteredLabel("pause_title", LiteralText("TACTICAL PAUSE  •  [ESC]"), "heading_orange"),
+                CenteredLabel("pause_title", LiteralText("PAUSED"), "heading_orange"),
                 CenteredLabel("pause_ctx", StateBindText(st, "context"), "caption"),
                 Divider("pause_div"),
                 ImperialButton("pause_btn_resume", "RESUME", "pause_resume", ImperialThingPalette.OliveCol, minHeight: 36.0),

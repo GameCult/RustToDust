@@ -50,7 +50,7 @@ public sealed class ControlsInputPane : IDisposable
     private float _unitScale = 24f;
     private Vector2 _originPx = Vector2.Zero;
 
-    private string _statusText = "Click any key or callout badge to rebind (Right-click for Secondary)  •  Drag badge or key to assign";
+    private string _statusText = "Click any key or badge to rebind (right-click for Secondary), or drag to assign.";
     private int _statusColorKind; // 0=muted, 1=cyan, 2=gold, 3=red
     private bool _disposed;
 
@@ -78,7 +78,7 @@ public sealed class ControlsInputPane : IDisposable
         if (_layout.UnassignedActions.Count == 0)
         {
             return _activeCategoryFilter < 0 && string.IsNullOrEmpty(_searchQuery)
-                ? $"All {InputActionCatalog.All.Count} actions bound  •  Click key/badge or drag-and-drop to rebind"
+                ? $"All {InputActionCatalog.All.Count} actions bound."
                 : $"Showing {_layout.PlacedLabels.Count} filtered bound actions";
         }
         return $"UNASSIGNED ({_layout.UnassignedActions.Count}):";
@@ -274,7 +274,7 @@ public sealed class ControlsInputPane : IDisposable
         _listeningAction = null;
         _suppressNextReleaseButton = null;
         _bindings.ResetAllToDefaults(persist: _persistChanges);
-        SetStatus("All controls reset to Option A defaults.", colorKind: 1);
+        SetStatus("Controls reset to defaults.", colorKind: 1);
         RecomputeLayout();
     }
 
@@ -342,7 +342,7 @@ public sealed class ControlsInputPane : IDisposable
         _listeningAction = actionId;
         _listeningSlot = slot;
         SetStatus(
-            $"LISTENING FOR {desc.DisplayName.ToUpperInvariant()} ({SlotLabel(slot)})  •  PRESS ANY KEY / MOUSE BUTTON  •  DEL UNBIND  •  ESC CANCEL",
+            $"Press a key or mouse button for {desc.DisplayName} ({SlotLabel(slot)}) — Del to unbind, Esc to cancel.",
             colorKind: 2);
     }
 

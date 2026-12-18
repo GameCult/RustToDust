@@ -238,6 +238,11 @@ if (-not (Test-Path $TemplateDir)) {
 $env:YMIR_ROOT = $YmirRoot
 $env:CULTLIB_ROOT = $CultLibRoot
 $env:THING_ROOT = $ThingRoot
+if ($Tag -match '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+    $env:RTD_RELEASE_VERSION = $Matches[1]
+} else {
+    Remove-Item Env:RTD_RELEASE_VERSION -ErrorAction SilentlyContinue
+}
 $env:MSBUILDDISABLENODEREUSE = "1"
 $env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = "1"
 $env:UseSharedCompilation = "false"

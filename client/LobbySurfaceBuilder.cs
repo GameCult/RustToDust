@@ -396,7 +396,7 @@ public static class LobbySurfaceBuilder
             new RoleGroup(),
             new ThingNode[]
             {
-                Label("lobby_roster_hdr", "CONTENDER ROSTER (SLOTS 01 – 12)  •  CLICK BOT TO INSPECT", "caption_orange"),
+                Label("lobby_roster_hdr", "CONTENDERS", "caption_orange"),
                 Repeat(
                     "lobby_slots_repeat",
                     new RecordsSource(DefaultProviderId, LobbySlotSchema, LobbySlotKeyPrefix),
@@ -420,7 +420,7 @@ public static class LobbySurfaceBuilder
             new RoleGroup(),
             new ThingNode[]
             {
-                Label("lobby_cfg_hdr", "DROP ZONE CONFIGURATION", "caption_gold"),
+                Label("lobby_cfg_hdr", "MATCH SETTINGS", "caption_gold"),
                 Divider("lobby_cfg_div1"),
 
                 Row("lobby_map_row", new ThingNode[]
@@ -486,9 +486,8 @@ public static class LobbySurfaceBuilder
 
                 BoundLabel("lobby_weather_telem", st, "weather_summary", "caption_cyan_sm", wrap: true),
 
-                ImperialButton("lobby_btn_apply", "APPLY MAP, SEED & SQUAD", "lobby_apply", ImperialThingPalette.GoldCol, minHeight: 30.0, textStyle: "button_sm", enabled: StateBindBool(st, "is_host"), visible: StateBindBool(st, "is_host")),
+                ImperialButton("lobby_btn_apply", "APPLY SEED", "lobby_apply", ImperialThingPalette.GoldCol, minHeight: 30.0, textStyle: "button_sm", enabled: StateBindBool(st, "is_host"), visible: StateBindBool(st, "is_host")),
 
-                BoundLabel("lobby_auth_host", st, "authority_note", "caption_gold", wrap: true, visible: StateBindBool(st, "is_host")),
                 BoundLabel("lobby_auth_client", st, "authority_note", "caption", wrap: true, visible: StateBindBool(st, "is_not_host")),
 
                 Divider("lobby_cfg_div2"),
@@ -536,7 +535,7 @@ public static class LobbySurfaceBuilder
             DefaultProviderId,
             "lobby",
             version: 1,
-            title: "Pre-Match Orbital Lobby",
+            title: "Match Lobby",
             root: scrim,
             commands: new[]
             {

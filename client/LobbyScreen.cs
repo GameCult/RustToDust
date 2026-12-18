@@ -4,6 +4,7 @@ using GameCult.Thing.Contract;
 using Godot;
 using MessagePack;
 using RustToDust.Core;
+using RustToDust.Net;
 using RustToDust.ThingBridge;
 
 namespace RustToDust.Client;
@@ -95,10 +96,10 @@ public sealed partial class LobbyScreen : Godot.Node
     private byte? _lastSyncedWeather;
     private byte? _lastSyncedTimeOfDay;
 
-    private string _panelTitle = "PRE-MATCH ORBITAL LOBBY";
+    private string _panelTitle = "MATCH LOBBY";
     private string _modeBadge = "SOLO";
     private int _modeColor; // 0=cyan, 1=orange, 2=red
-    private string _countdownText = "PRE-MATCH STANDBY";
+    private string _countdownText = "WAITING FOR PLAYERS";
     private int _countdownColor; // 0=cyan, 1=gold, 2=orange, 3=red
     private string _rosterSummary = "HUMANS: 1/12  •  READY: 0/1  •  AI BACKFILL: 11";
     private string _mapVal = "sion";
@@ -110,12 +111,12 @@ public sealed partial class LobbyScreen : Godot.Node
     private string _weatherLabel = "LIVE SION (SIO)";
     private string _todVal = "0";
     private string _todLabel = "LIVE (SION CLOCK)";
-    private string _weatherSummary = "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss";
-    private string _authorityNote = "HOST AUTHORITY: You control drop zone, seed, squad mode, and forced launch.";
+    private string _weatherSummary = SionLiveWeatherProvider.DefaultSummaryText;
+    private string _authorityNote = "Only the match host can change settings.";
     private bool _isHost;
-    private string _switchSquadText = "SWITCH SQUAD  [SQ 1]";
+    private string _switchSquadText = "SWITCH SQUAD  SQ 1";
     private bool _canSwitchSquad = true;
-    private string _readyText = "READY UP";
+    private string _readyText = "READY";
     private bool _showReady = true;
     private bool _canReady = true;
     private bool _localReady;
@@ -184,7 +185,7 @@ public sealed partial class LobbyScreen : Godot.Node
     public void SetWeatherTelemetrySummary(string summary)
     {
         string next = string.IsNullOrWhiteSpace(summary)
-            ? "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss"
+            ? SionLiveWeatherProvider.DefaultSummaryText
             : summary;
         if (!string.Equals(_weatherSummary, next, StringComparison.Ordinal))
         {
@@ -201,7 +202,7 @@ public sealed partial class LobbyScreen : Godot.Node
         var lobby = session.LobbyState;
         bool isSolo = net.Mode == NetworkMode.Solo;
 
-        SetField(ref _panelTitle, isSolo ? "SOLO DEPLOYMENT BRIEFING" : "PRE-MATCH ORBITAL LOBBY");
+        SetField(ref _panelTitle, isSolo ? "SOLO LOBBY" : "MATCH LOBBY");
 
         string nextModeBadge = net.Mode switch
         {
@@ -219,9 +220,9 @@ public sealed partial class LobbyScreen : Godot.Node
         {
             SetField(ref _countdownText, net.LastError is not null
                 ? $"CONNECTION LOST — {net.LastError}"
-                : "ESTABLISHING QUIC UPLINK TO SERVER LOBBY...");
+                : "CONNECTING TO SERVER...");
             SetField(ref _countdownColor, net.LastError is not null ? 3 : 2);
-            SetField(ref _rosterSummary, "Awaiting authoritative lobby roster...");
+            SetField(ref _rosterSummary, "Loading roster...");
             SetField(ref _showReady, false);
             SetField(ref _canReady, false);
             SetField(ref _canSwitchSquad, false);
@@ -254,7 +255,7 @@ public sealed partial class LobbyScreen : Godot.Node
                 if (isLocalSlot) localSquadId = slot.SquadId;
 
                 string slotLabel = $"SLOT {slot.SlotId + 1:00}";
-                string sqBadge = squadSize > 1 ? $"[SQ {slot.SquadId + 1}]" : "[FFA]";
+                string sqBadge = squadSize > 1 ? $"SQ {slot.SquadId + 1}" : "FFA";
                 int sqColIdx = squadSize > 1 ? (slot.SquadId % LobbySurfaceBuilder.SquadPalette.Length) : -1;
 
                 if (slot.IsHuman)
@@ -265,9 +266,9 @@ public sealed partial class LobbyScreen : Godot.Node
 
                     string name = string.IsNullOrWhiteSpace(slot.Callsign) ? $"Pilot {slot.SlotId + 1}" : slot.Callsign;
                     string role = isSolo
-                        ? "[SOLO / YOU]"
-                        : (isHostSlot ? (isLocalSlot ? "[HOST / YOU]" : "[HOST]") : (isLocalSlot ? "[YOU]" : "[PILOT]"));
-                    string ready = isSolo ? "[DROP]" : (slot.IsReady ? "[READY]" : "[WAIT]");
+                        ? "YOU"
+                        : (isHostSlot ? (isLocalSlot ? "HOST / YOU" : "HOST") : (isLocalSlot ? "YOU" : "PILOT"));
+                    string ready = isSolo ? string.Empty : (slot.IsReady ? "READY" : "WAITING");
 
                     UpdateSlot(i, new SlotSnapshot(
                         key: $"{i:00}",
@@ -291,7 +292,7 @@ public sealed partial class LobbyScreen : Godot.Node
                     string aiName = string.IsNullOrWhiteSpace(slot.Callsign) ? "AI BACKFILL" : slot.Callsign;
                     bool hasProfile = ContenderRoster.TryGetByCallsign(aiName, out var profile);
                     string roleShort = hasProfile ? profile.RoleShortTag : string.Empty;
-                    string roleBadge = hasProfile ? $"[BOT {profile.RoleShortTag}]" : "[BOT]";
+                    string roleBadge = hasProfile ? profile.RoleShortTag : "BOT";
                     if (hasProfile && firstBotDossierSlot < 0)
                     {
                         firstBotDossierSlot = i;
@@ -306,7 +307,7 @@ public sealed partial class LobbyScreen : Godot.Node
                         nameStyle: hasProfile ? 0 : 2,
                         roleBadge: roleBadge,
                         roleStyle: hasProfile ? 1 : 2,
-                        readyBadge: "[ARMED]",
+                        readyBadge: string.Empty,
                         readyStyle: 2,
                         frameKind: 2,
                         roleShortTag: roleShort,
@@ -348,7 +349,7 @@ public sealed partial class LobbyScreen : Godot.Node
 
         if (isSolo)
         {
-            SetField(ref _countdownText, "SOLO BRIEFING  •  CONFIGURE DROP ZONE & PRESS LAUNCH DROP");
+            SetField(ref _countdownText, "SOLO MATCH");
             SetField(ref _countdownColor, 0);
         }
         else if (lobby.CountdownSeconds is float cd)
@@ -361,10 +362,8 @@ public sealed partial class LobbyScreen : Godot.Node
         {
             string readyHint = humanCount < lobby.MinHumansToAutoStart
                 ? $"NEED {lobby.MinHumansToAutoStart} HUMANS FOR AUTO-LAUNCH"
-                : "ALL PILOTS READY UP TO BEGIN DROP";
-            SetField(ref _countdownText, isHost
-                ? $"PRE-MATCH STANDBY  •  {readyHint}  (OR LAUNCH DROP)"
-                : $"PRE-MATCH STANDBY  •  {readyHint}");
+                : "ALL PILOTS READY TO START";
+            SetField(ref _countdownText, $"WAITING FOR PLAYERS  •  {readyHint}");
             SetField(ref _countdownColor, 0);
         }
 
@@ -410,25 +409,21 @@ public sealed partial class LobbyScreen : Godot.Node
         }
 
         SetField(ref _isHost, isHost);
-        SetField(ref _authorityNote, isSolo
-            ? "SOLO DEPLOYMENT: Configure map, seed, squad mode, Sion weather, and time of day."
-            : (isHost
-                ? "HOST AUTHORITY: You control drop zone, seed, squad mode, weather, time of day, and forced launch."
-                : "READ-ONLY: Only the match host can edit map, seed, squad mode, weather, or force launch."));
+        SetField(ref _authorityNote, isHost ? string.Empty : "Only the match host can change settings.");
 
         SetField(ref _canSwitchSquad, squadSize > 1);
         SetField(ref _switchSquadText, squadSize > 1
-            ? $"SWITCH SQUAD  [SQ {localSquadId + 1}]"
+            ? $"SWITCH SQUAD  SQ {localSquadId + 1}"
             : "SWITCH SQUAD (FFA)");
 
         SetField(ref _showReady, !isSolo);
         SetField(ref _canReady, !isSolo);
         SetField(ref _localReady, !isSolo && localReady);
-        SetField(ref _readyText, localReady ? "READY [ON] — CLICK TO UNREADY" : "READY UP");
+        SetField(ref _readyText, localReady ? "READY" : "READY UP");
 
         SetField(ref _showLaunch, isHost);
         SetField(ref _launchText, lobby.ForceLaunched ? "LAUNCHING NOW..." : "LAUNCH DROP");
-        SetField(ref _netStatus, $"{net.StateLabel}  •  MAP: {((ArenaMapKind)lobby.SelectedMap == ArenaMapKind.Sion ? "SION 3KM" : "DESERT RING")}  •  SEED {lobby.SelectedSeed}");
+        SetField(ref _netStatus, net.StateLabel);
 
         PushLobbyState();
     }
@@ -472,13 +467,13 @@ public sealed partial class LobbyScreen : Godot.Node
             UpdateSlot(i, new SlotSnapshot(
                 key: $"{i:00}",
                 slotLabel: $"SLOT {i + 1:00}",
-                squadBadge: "[SQ 1]",
+                squadBadge: "SQ 1",
                 squadColorIdx: 0,
                 name: "AI BACKFILL",
                 nameStyle: 2,
-                roleBadge: "[BOT]",
+                roleBadge: "BOT",
                 roleStyle: 2,
-                readyBadge: "[ARMED]",
+                readyBadge: string.Empty,
                 readyStyle: 2,
                 frameKind: 2), force: true);
         }

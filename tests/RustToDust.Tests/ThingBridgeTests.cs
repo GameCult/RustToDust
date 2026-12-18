@@ -1392,4 +1392,124 @@ public sealed class ThingBridgeTests
         Assert.Equal("1", Assert.IsType<ChoiceValue>(todInv.Captured[0].Value).Value);
         host.AdmitCommandResult(LobbySurfaceBuilder.DefaultProviderId, CommandResult.Completed(todInv, 1, null, clearDrafts: true, null));
     }
+
+    [Fact]
+    public void GameVersionDisplayTextFormatsDevAndReleaseVersions()
+    {
+        Assert.Equal("v0.7.8 (effc08e)", GameVersion.FormatInformationalVersion("0.7.8+effc08ed6a158ba9b198fd5e1b2ca50cd7b7db99"));
+        Assert.Equal("v0.7.9", GameVersion.FormatInformationalVersion("0.7.9"));
+        Assert.Equal("v0.7.9-rc1", GameVersion.FormatInformationalVersion("v0.7.9-rc1"));
+        Assert.StartsWith("v0.7.8", GameVersion.DisplayText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ThingHostServerBrowserInlineRowJoinButtonEmitsRowKeyWithZeroDiagnostics()
+    {
+        string kryptonPath = ResolveKryptonFontPath();
+        byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
+
+        using var host = new ThingHostSession("rtd.test", 15_000u);
+        uint f0 = host.RegisterFont(ttfBytes, 450f, 100f, 0f);
+        uint f1 = host.RegisterFont(ttfBytes, 600f, 100f, 0f);
+        uint f2 = host.RegisterFont(ttfBytes, 700f, 100f, 0f);
+        ImperialThingPalette.ApplyImperialTheme(host, f0, f1, f2);
+
+        const string provider = "rtd.ui";
+        const string stateSchema = "rtd.browser.inline.v1";
+        const string stateKey = "rtd:state:browser_inline";
+        const string rowSchema = "rtd.browser_row.inline.v1";
+        const string rowPrefix = "rtd:state:browser_row_inline:";
+
+        host.RegisterSchema(stateSchema, "callsign");
+        host.RegisterSchema(rowSchema, "key", "name", "ping", "can_join_row");
+
+        var st = new StateRef(provider, stateSchema, stateKey);
+        var rowSelectBtn = new ButtonNode(
+            Common("sb_row_btn"),
+            new Node[]
+            {
+                Row("sb_row_inner", new Node[]
+                {
+                    BoundLabel("sb_row_name", ItemState, "name", "body"),
+                    BoundLabel("sb_row_ping", ItemState, "ping", "body_olive")
+                }, gap: 8.0, padding: Pad(8.0, 4.0), minHeight: Px(34.0))
+            },
+            CmdRef("sb_select_row"),
+            AlwaysEnabled);
+
+        var rowSelectSlot = new BoxNode(
+            Common("sb_row_btn_slot"),
+            MakeStyle(direction: new DirectionColumn(), alignItems: new ItemAlignStretch(), grow: 1.0, shrink: 1.0, basis: Px(0.0)),
+            EmptyPaint,
+            new RoleGroup(),
+            new Node[] { rowSelectBtn });
+
+        var rowJoinBtn = ImperialButton(
+            "sb_row_join",
+            "JOIN",
+            "sb_join_row",
+            ImperialThingPalette.OliveCol,
+            minHeight: 34.0,
+            textStyle: "button_sm",
+            width: 76.0,
+            enabled: StateBindBool(ItemState, "can_join_row"));
+
+        var rowTemplate = Row(
+            "sb_row_item",
+            new Node[] { rowSelectSlot, rowJoinBtn },
+            gap: 8.0,
+            alignItems: new ItemAlignCenter());
+
+        var doc = new SurfaceDocument(
+            provider,
+            "browser_inline_test",
+            version: 1,
+            title: "Server Browser",
+            root: Col("sb_root", new Node[]
+            {
+                TextInputField("sb_callsign", "Pilot", StateBindText(st, "callsign"), "sb_submit_callsign", width: 150.0),
+                ScrollCol("sb_scroll", new Node[]
+                {
+                    Repeat("sb_rows_repeat", new RecordsSource(provider, rowSchema, rowPrefix), "key", rowTemplate)
+                }, minHeight: Px(200.0))
+            }, gap: 10.0, width: Px(900.0), height: Px(400.0)),
+            commands: new[]
+            {
+                Cmd("sb_submit_callsign", "sb_callsign"),
+                Cmd("sb_select_row"),
+                Cmd("sb_join_row", "sb_callsign")
+            });
+
+        host.AdmitSurface(doc);
+        host.AdmitStateArray(provider, stateSchema, stateKey, (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(1);
+            w.Write("Pilot");
+        });
+        host.AdmitStateArray(provider, rowSchema, $"{rowPrefix}0000", (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(4);
+            w.Write("dir:server1:1.2.3.4:3076");
+            w.Write("Alpine Server");
+            w.Write("18 ms");
+            w.Write(true);
+        });
+
+        host.ShowSurface(provider, doc.RecordKey);
+        host.PushFocus(true);
+        ThingFrameResult f0Res = host.Frame(0, 1280f, 720f, 1f);
+        Assert.Empty(f0Res.Diagnostics);
+
+        host.PushKey(ThingNative.KeyTab); // sb_callsign
+        host.PushKey(ThingNative.KeyTab); // sb_row_btn
+        host.PushKey(ThingNative.KeyTab); // sb_row_join
+        host.PushKey(ThingNative.KeyEnter);
+
+        ThingFrameResult joinRes = host.Frame(16, 1280f, 720f, 1f);
+        Assert.Empty(joinRes.Diagnostics);
+        CommandInvocation joinInv = Assert.Single(joinRes.Outbound);
+        Assert.Equal("sb_join_row", joinInv.Command);
+        Assert.Equal("sb_row_join", joinInv.Source);
+        Assert.Equal("dir:server1:1.2.3.4:3076", Assert.Single(joinInv.Items));
+    }
 }

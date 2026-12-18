@@ -2553,7 +2553,7 @@ public partial class Hud : CanvasLayer
         _hbCanvas.DrawText("N", nx - nw * 0.5f, ny + 3.2f, 9f, CyanCol, wght: 700f);
 
         ReadOnlySpan<char> attrib = state.MapKind == ArenaMapKind.Sion
-            ? "Data: swisstopo  |  [M] Switch Map"
+            ? "swisstopo  |  [M] Switch Map"
             : "[M] Switch to Sion 3 km";
         float attribW = _hbCanvas.MeasureTextWidth(attrib, 10f, wght: 350f);
         _hbCanvas.DrawText(attrib, panelCenterX - attribW * 0.5f, _topRightRect.End.Y - 9f, 10f, TextMuted, wght: 350f);
@@ -3557,7 +3557,7 @@ public partial class Hud : CanvasLayer
         }
         else if (!tl.HasLiveLos)
         {
-            _hbCanvas.DrawText("LOS LOST  •  TELEMETRY FROZEN", rx, ry + 10f, 9.5f, OrangeCol, wght: 600f);
+            _hbCanvas.DrawText("LOS LOST", rx, ry + 10f, 9.5f, OrangeCol, wght: 600f);
         }
         else if (tl.IsHardLocked)
         {
@@ -3565,7 +3565,7 @@ public partial class Hud : CanvasLayer
         }
         else
         {
-            _hbCanvas.DrawText("TRACKING  •  HOLD CONE TO LOCK", rx, ry + 10f, 9.5f, GoldCol, wght: 500f);
+            _hbCanvas.DrawText("TRACKING", rx, ry + 10f, 9.5f, GoldCol, wght: 500f);
         }
     }
 
@@ -6086,7 +6086,7 @@ public partial class Hud : CanvasLayer
         }
         else if (net.Mode == NetworkMode.Solo)
         {
-            nextStatus = "OFFLINE SOLO — ZERO NETWORK LATENCY";
+            nextStatus = "Solo (offline)";
             nextKind = 0; // muted
         }
         else if (net.Mode == NetworkMode.ListenHost)
@@ -6101,7 +6101,7 @@ public partial class Hud : CanvasLayer
         }
         else
         {
-            nextStatus = $"STATE: {net.StateLabel}...";
+            nextStatus = $"{net.StateLabel}...";
             nextKind = 3; // orange
         }
 

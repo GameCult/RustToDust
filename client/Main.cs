@@ -2164,7 +2164,7 @@ public partial class Main : Node3D
         {
             NetworkMode.ListenHost => $"{mapLabel}  •  {net.StateLabel}  •  MATCH LIVE",
             NetworkMode.RemoteClient => $"{mapLabel}  •  {net.StateLabel}  •  MATCH LIVE",
-            _ => $"SOLO (SIM PAUSED)  •  {mapLabel}  •  SEED {_seed}"
+            _ => $"SOLO  •  {mapLabel}  •  SEED {_seed}"
         };
     }
 

@@ -247,21 +247,14 @@ public static class SettingsSurfaceBuilder
 
         var headerRow = Row("st_hdr_row", new ThingNode[]
         {
-            Col("st_title_col", new ThingNode[]
-            {
-                Label("st_sub", "SYSTEM CONFIGURATION  •  SUBMENU", "caption_gold"),
-                Label("st_title", "SETTINGS", "heading_xl")
-            }, gap: 2.0, grow: 1.0, shrink: 1.0, basis: Px(0.0)),
-            Label("st_live_badge", "LIVE APPLY  •  NO RESTART", "caption_cyan")
+            Label("st_title", "SETTINGS", "heading_xl")
         }, gap: 12.0, alignItems: new ItemAlignEnd());
 
         var navCol = Col("st_nav_col", new ThingNode[]
         {
-            Label("st_cat_hdr", "CATEGORIES", "caption_muted"),
             SegmentedButton("st_btn_game", "GAME", "st_tab_game", ImperialThingPalette.CyanCol, StateBindBool(st, "show_game"), StateBindBool(st, "not_game"), minHeight: 38.0, activeTextStyle: "button_active", inactiveTextStyle: "button_muted", grow: 0.0),
             SegmentedButton("st_btn_gfx", "GRAPHICS", "st_tab_graphics", ImperialThingPalette.CyanCol, StateBindBool(st, "show_graphics"), StateBindBool(st, "not_graphics"), minHeight: 38.0, activeTextStyle: "button_active", inactiveTextStyle: "button_muted", grow: 0.0),
-            SegmentedButton("st_btn_ctrl", "CONTROLS", "st_tab_controls", ImperialThingPalette.CyanCol, StateBindBool(st, "show_controls"), StateBindBool(st, "not_controls"), minHeight: 38.0, activeTextStyle: "button_active", inactiveTextStyle: "button_muted", grow: 0.0),
-            ImperialButton("st_btn_audio", "AUDIO  [SOON]", "st_tab_audio", ImperialThingPalette.BorderCol, minHeight: 34.0, textStyle: "button_muted", enabled: AlwaysHidden)
+            SegmentedButton("st_btn_ctrl", "CONTROLS", "st_tab_controls", ImperialThingPalette.CyanCol, StateBindBool(st, "show_controls"), StateBindBool(st, "not_controls"), minHeight: 38.0, activeTextStyle: "button_active", inactiveTextStyle: "button_muted", grow: 0.0)
         }, gap: 8.0, width: Px(168.0), minWidth: Px(168.0), shrink: 0.0);
 
         var vSep = new BoxNode(
@@ -273,7 +266,6 @@ public static class SettingsSurfaceBuilder
 
         var gamePane = Col("st_game_pane", new ThingNode[]
         {
-            Label("st_game_hdr", "GAME  •  PILOT IDENTITY, HUD & CAMERA", "heading_cyan_md"),
             Col("st_call_block", new ThingNode[]
             {
                 Row("st_call_row", new ThingNode[]
@@ -281,28 +273,28 @@ public static class SettingsSurfaceBuilder
                     FixedLabel("st_call_lbl", "PILOT CALLSIGN", 228.0, "body_sm"),
                     TextInputField("settings_callsign", GameSettings.DefaultCallsign, StateBindText(st, "callsign"), "st_submit_callsign")
                 }, gap: 12.0),
-                Label("st_call_hint", "Pilot identity persisted across Solo, Server Browser & Multiplayer (max 24 chars)", "caption_muted")
+                Label("st_call_hint", "Shown in Solo, Server Browser, and Multiplayer (max 24 chars)", "caption_muted")
             }, gap: 4.0),
 
-            SettingRow("st_radar", "TACTICAL RADAR", "Player-Relative centers on your rig (heading-up, 400m); North-Up fixes arena orientation", new[]
+            SettingRow("st_radar", "TACTICAL RADAR", "Player-Relative rotates with your rig (400m); North-Up keeps north at the top", new[]
             {
                 SegmentedButton("st_btn_radar_rel", "Player-Relative", "st_radar_rel", ImperialThingPalette.CyanCol, StateBindBool(st, "radar_rel"), StateBindBool(st, "radar_north")),
                 SegmentedButton("st_btn_radar_n", "North-Up", "st_radar_north", ImperialThingPalette.OrangeCol, StateBindBool(st, "radar_north"), StateBindBool(st, "radar_rel"))
             }),
 
-            SettingRow("st_drops", "DROP / SALVAGE BRACKETS", "On-screen 3D salvage brackets & reticle-hover inspect tags within 160m", new[]
+            SettingRow("st_drops", "DROP / SALVAGE BRACKETS", "Show 3D salvage brackets and hover tags within 160m", new[]
             {
                 SegmentedButton("st_btn_drops_on", "On", "st_drops_on", ImperialThingPalette.CyanCol, StateBindBool(st, "drops_on"), StateBindBool(st, "drops_off")),
                 SegmentedButton("st_btn_drops_off", "Off", "st_drops_off", ImperialThingPalette.OrangeCol, StateBindBool(st, "drops_off"), StateBindBool(st, "drops_on"))
             }),
 
-            SettingRow("st_killcam", "KILL-SHOT CAM (SOLO)", "Slow-motion cinematic orbit on safe kills (cancels instantly on input or danger)", new[]
+            SettingRow("st_killcam", "KILL-SHOT CAM (SOLO)", "Slow-motion camera on safe kills (cancels on input or danger)", new[]
             {
                 SegmentedButton("st_btn_kc_on", "On", "st_killcam_on", ImperialThingPalette.CyanCol, StateBindBool(st, "killcam_on"), StateBindBool(st, "killcam_off")),
                 SegmentedButton("st_btn_kc_off", "Off", "st_killcam_off", ImperialThingPalette.OrangeCol, StateBindBool(st, "killcam_off"), StateBindBool(st, "killcam_on"))
             }),
 
-            SettingRow("st_weather", "SION WEATHER", "Live mirrors real Sion (Valais) weather & UTC sun/moon clock; presets force fixed tactical weather", new[]
+            SettingRow("st_weather", "SION WEATHER", "Live mirrors real Sion weather and sun/moon time; presets force fixed weather", new[]
             {
                 SegmentedButton("st_btn_w_live", "Live", "st_weather_live", ImperialThingPalette.CyanCol, StateBindBool(st, "w_live"), StateBindBool(st, "w_live_off")),
                 SegmentedButton("st_btn_w_clear", "Clear", "st_weather_clear", ImperialThingPalette.GoldCol, StateBindBool(st, "w_clear"), StateBindBool(st, "w_clear_off")),
@@ -317,16 +309,14 @@ public static class SettingsSurfaceBuilder
 
         var graphicsPane = Col("st_graphics_pane", new ThingNode[]
         {
-            Label("st_gfx_hdr", "GRAPHICS  •  VOLUMETRICS, TERRAIN, GI & DISPLAY", "heading_cyan_md"),
-
-            SettingRow("st_vfx", "VFX / FOG RESOLUTION", "Compute resolution for raymarched smoke, fireballs & plumes (Full = 1:1 native)", new[]
+            SettingRow("st_vfx", "VFX / FOG RESOLUTION", "Resolution for smoke, fireballs & exhaust plumes (Full = native)", new[]
             {
                 SegmentedButton("st_btn_vfx_h", "Half (0.5x)", "st_vfx_half", ImperialThingPalette.CyanCol, StateBindBool(st, "vfx_half"), StateBindBool(st, "vfx_half_off")),
                 SegmentedButton("st_btn_vfx_m", "High (0.75x)", "st_vfx_high", ImperialThingPalette.CyanCol, StateBindBool(st, "vfx_high"), StateBindBool(st, "vfx_high_off")),
                 SegmentedButton("st_btn_vfx_f", "Full (1.0x)", "st_vfx_full", ImperialThingPalette.CyanCol, StateBindBool(st, "vfx_full"), StateBindBool(st, "vfx_full_off"))
             }),
 
-            SettingRow("st_vol", "VOLUMETRIC SAMPLE COUNT", "Raymarch step budget per pixel (higher = smoother volume density & gradients)", new[]
+            SettingRow("st_vol", "VOLUMETRIC SAMPLE COUNT", "Smoke and fog detail quality (higher = smoother gradients)", new[]
             {
                 SegmentedButton("st_btn_vol_l", "Low (8)", "st_vol_low", ImperialThingPalette.CyanCol, StateBindBool(st, "vol_low"), StateBindBool(st, "vol_low_off")),
                 SegmentedButton("st_btn_vol_m", "Medium (10)", "st_vol_med", ImperialThingPalette.CyanCol, StateBindBool(st, "vol_med"), StateBindBool(st, "vol_med_off")),
@@ -334,27 +324,27 @@ public static class SettingsSurfaceBuilder
                 SegmentedButton("st_btn_vol_u", "Ultra (24)", "st_vol_ultra", ImperialThingPalette.CyanCol, StateBindBool(st, "vol_ultra"), StateBindBool(st, "vol_ultra_off"))
             }),
 
-            SettingRow("st_sdfgi", "GLOBAL ILLUMINATION (SDFGI)", "Signed-distance multi-bounce sky & terrain indirect lighting", new[]
+            SettingRow("st_sdfgi", "GLOBAL ILLUMINATION (SDFGI)", "Multi-bounce sky and terrain indirect lighting", new[]
             {
                 SegmentedButton("st_btn_gi_o", "Off", "st_sdfgi_off", ImperialThingPalette.OliveCol, StateBindBool(st, "sdfgi_off_on"), StateBindBool(st, "sdfgi_off_off")),
                 SegmentedButton("st_btn_gi_b", "Balanced", "st_sdfgi_bal", ImperialThingPalette.OliveCol, StateBindBool(st, "sdfgi_bal"), StateBindBool(st, "sdfgi_bal_off")),
                 SegmentedButton("st_btn_gi_h", "High", "st_sdfgi_high", ImperialThingPalette.OliveCol, StateBindBool(st, "sdfgi_high"), StateBindBool(st, "sdfgi_high_off"))
             }),
 
-            SettingRow("st_terrain", "TERRAIN & FOLIAGE", "PBR displacement, parallax crevices, LEADR/SGGX Alps & Valais ground cover density", new[]
+            SettingRow("st_terrain", "TERRAIN & FOLIAGE", "Terrain surface detail, grass, and Alpine foliage density", new[]
             {
                 SegmentedButton("st_btn_ter_m", "Medium", "st_ter_med", ImperialThingPalette.CyanCol, StateBindBool(st, "ter_med"), StateBindBool(st, "ter_med_off")),
                 SegmentedButton("st_btn_ter_h", "High", "st_ter_high", ImperialThingPalette.CyanCol, StateBindBool(st, "ter_high"), StateBindBool(st, "ter_high_off")),
                 SegmentedButton("st_btn_ter_u", "Ultra", "st_ter_ultra", ImperialThingPalette.CyanCol, StateBindBool(st, "ter_ultra"), StateBindBool(st, "ter_ultra_off"))
             }),
 
-            SettingRow("st_clouds", "3D CLOUDS", "Planet-curved Nubis volumetric Alpine cloudscape & crepuscular godrays", new[]
+            SettingRow("st_clouds", "3D CLOUDS", "Volumetric Alpine clouds and sun shafts", new[]
             {
                 SegmentedButton("st_btn_cl_on", "On", "st_clouds_on", ImperialThingPalette.CyanCol, StateBindBool(st, "clouds_on"), StateBindBool(st, "clouds_off")),
                 SegmentedButton("st_btn_cl_off", "Off", "st_clouds_off", ImperialThingPalette.OrangeCol, StateBindBool(st, "clouds_off"), StateBindBool(st, "clouds_on"))
             }),
 
-            SettingRow("st_disp", "DISPLAY MODE", "Window presentation mode (also toggleable anytime via Alt+Enter or F11)", new[]
+            SettingRow("st_disp", "DISPLAY MODE", "Window mode (toggle anytime with Alt+Enter or F11)", new[]
             {
                 SegmentedButton("st_btn_disp_fs", "Borderless Fullscreen", "st_disp_fs", ImperialThingPalette.OrangeCol, StateBindBool(st, "disp_fs"), StateBindBool(st, "disp_win")),
                 SegmentedButton("st_btn_disp_w", "Windowed", "st_disp_win", ImperialThingPalette.OrangeCol, StateBindBool(st, "disp_win"), StateBindBool(st, "disp_fs"))
@@ -392,7 +382,6 @@ public static class SettingsSurfaceBuilder
 
         var unassignedChildren = new List<ThingNode>
         {
-            Label("ctrl_un_ok_lbl", "STATUS:", "caption_olive", visible: StateBindBool(st, "ctrl_no_unassigned")),
             BoundLabel("ctrl_un_ok_sum", st, "ctrl_unassigned_summary", "caption", visible: StateBindBool(st, "ctrl_no_unassigned")),
             BoundLabel("ctrl_un_hdr", st, "ctrl_unassigned_title", "caption_gold", visible: StateBindBool(st, "ctrl_has_unassigned"))
         };
@@ -475,7 +464,6 @@ public static class SettingsSurfaceBuilder
                 Cmd("st_tab_game", "settings_callsign", "ctrl_search"),
                 Cmd("st_tab_graphics", "settings_callsign", "ctrl_search"),
                 Cmd("st_tab_controls", "settings_callsign", "ctrl_search"),
-                Cmd("st_tab_audio"),
                 Cmd("st_submit_callsign", "settings_callsign"),
                 Cmd("st_radar_rel"), Cmd("st_radar_north"),
                 Cmd("st_drops_on"), Cmd("st_drops_off"),

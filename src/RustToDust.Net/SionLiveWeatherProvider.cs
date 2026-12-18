@@ -21,7 +21,7 @@ namespace RustToDust.Net
         public const string MeteoSwissCsvUrl =
             "https://data.geo.admin.ch/ch.meteoschweiz.messwerte-aktuell/VQHA80.csv";
         public const string DefaultSummaryText =
-            "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss";
+            "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s";
 
         public const double RefreshIntervalSeconds = 900.0;
         public const double StaleFallbackSeconds = 2700.0;
@@ -238,7 +238,7 @@ namespace RustToDust.Net
             string tempStr = MathF.Round(w.TemperatureC).ToString("F0", CultureInfo.InvariantCulture);
             string cloudStr = MathF.Round(Math.Clamp(w.CloudCover, 0f, 1f) * 100f).ToString("F0", CultureInfo.InvariantCulture);
             string windStr = w.WindSpeedMps.ToString("F1", CultureInfo.InvariantCulture);
-            return $"SION (SIO): {tempStr}\u00b0C \u2022 {cloudStr}% CLOUD \u2022 {windStr} m/s \u2022 Data: Open-Meteo / MeteoSwiss";
+            return $"SION (SIO): {tempStr}\u00b0C \u2022 {cloudStr}% CLOUD \u2022 {windStr} m/s";
         }
 
         public static bool TryEvaluateCacheJson(
