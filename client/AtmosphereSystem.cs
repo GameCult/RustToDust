@@ -450,7 +450,7 @@ public partial class AtmosphereSystem : Node
         float dayPitchDeg = useDynamicSolar ? -Math.Clamp(solarElevDeg, 3.0f, 82.0f) : preset.SunPitchDeg;
         float dayYawDeg = useDynamicSolar ? AzimuthToLightYawDeg(solarAzDeg) : preset.SunYawDeg;
 
-        float moonElevDeg = Math.Clamp(-solarElevDeg + 14f, 18f, 34f);
+        float moonElevDeg = Math.Clamp(-solarElevDeg + 18f, 28f, 38f);
         float moonAzDeg = (solarAzDeg + 165f) % 360f;
         float moonPitchDeg = -moonElevDeg;
         float moonYawDeg = AzimuthToLightYawDeg(moonAzDeg);
@@ -460,14 +460,14 @@ public partial class AtmosphereSystem : Node
         Vector3 activeLightDir = AtmosphereLutBaker.ComputeSunDirection(activePitch, activeYaw);
         _liveSunDir = activeLightDir;
 
-        Color moonLightColor = new(0.58f, 0.74f, 1.0f);
+        Color moonLightColor = new(0.70f, 0.82f, 1.0f);
         float goldenWarmth = (useDynamicSolar && solarElevDeg < 22f && nightFactor < 0.5f)
             ? SmoothStep(22.0f, 10.0f, solarElevDeg) * (1.0f - nightFactor * 2.0f)
             : 0f;
         Color goldenSunColor = new(1.0f, 0.74f, 0.42f);
         Color daySunColor = baked.SunLightColor.Lerp(goldenSunColor, goldenWarmth);
         float dayEnergy = baked.SunLightEnergy * overcastDim * twilightDip * dayElevAtten;
-        float moonEnergy = 0.21f * (1.0f - 0.35f * _visualWeather.PrecipitationIntensity);
+        float moonEnergy = 0.58f * (1.0f - 0.30f * _visualWeather.PrecipitationIntensity);
         float sunCrossoverFade = useDynamicSolar ? SmoothStep(0.5f, 0.18f, nightFactor) : 1.0f;
         float moonCrossoverFade = useDynamicSolar ? SmoothStep(0.5f, 0.82f, nightFactor) : 0.0f;
 
@@ -479,7 +479,7 @@ public partial class AtmosphereSystem : Node
         _sun.ShadowBlur = Mathf.Lerp(1.25f, 2.6f, cloudSoft);
 
         float skyExp = Mathf.Lerp(1.0f, 0.62f, _visualWeather.LowCloudCover * (0.40f + 0.60f * _visualWeather.PrecipitationIntensity));
-        skyExp *= Mathf.Lerp(1.0f, 0.14f, nightFactor);
+        skyExp *= Mathf.Lerp(1.0f, 0.30f, nightFactor);
         _liveSkyExposure = skyExp;
         _skyMat.SetShaderParameter("sun_dir", activeLightDir);
         _skyMat.SetShaderParameter("sky_exposure", skyExp);
@@ -500,7 +500,7 @@ public partial class AtmosphereSystem : Node
         }
         if (nightFactor > 0.01f)
         {
-            haze = haze.Lerp(new Color(0.035f, 0.055f, 0.095f), nightFactor * 0.90f);
+            haze = haze.Lerp(new Color(0.085f, 0.125f, 0.195f), nightFactor * 0.90f);
         }
 
         _env.VolumetricFogDensity = Mathf.Lerp(preset.VolumetricFogDensity, 0.0055f, fogMix);
@@ -632,8 +632,8 @@ public partial class AtmosphereSystem : Node
             if (_lastNightFactor > 0.05f)
             {
                 _env.AmbientLightSource = Godot.Environment.AmbientSource.Color;
-                _env.AmbientLightColor = new Color(0.14f, 0.20f, 0.34f);
-                _env.AmbientLightEnergy = Mathf.Lerp(sdfgiBaseEnergy, 0.22f, _lastNightFactor);
+                _env.AmbientLightColor = new Color(0.22f, 0.30f, 0.46f);
+                _env.AmbientLightEnergy = Mathf.Lerp(sdfgiBaseEnergy, 0.38f, _lastNightFactor);
             }
             else
             {
@@ -645,35 +645,24 @@ public partial class AtmosphereSystem : Node
             return;
         }
 
-        // With SDFGI Off, supply clamped sky-hemisphere + warm mineral ground-bounce fill so shadowed
+        // With SDFGI Off, supply clamped sky-hemisphere + mineral/moonlit ground-bounce fill so shadowed
         // canyon facades, streets, and rain banks do not invert or crush to #000000.
-        if (_lastNightFactor > 0.85f)
-        {
-            _env.AmbientLightSource = Godot.Environment.AmbientSource.Color;
-            _env.AmbientLightColor = new Color(0.14f, 0.20f, 0.34f);
-            _env.AmbientLightEnergy = 0.22f;
-            _skyMat.SetShaderParameter("cubemap_horizon_clamp", 1.0f);
-            _skyVis.SetStrength(0.65f);
-        }
-        else
-        {
-            float overcastT = Math.Clamp((1.0f - _lastOvercastDim) / 0.66f, 0f, 1f);
-            float skyContrib = Mathf.Lerp(0.48f, 0.55f, overcastT);
-            float daySkyEnergy = Mathf.Lerp(0.42f, 0.52f, overcastT);
-            Color clearGroundBounce = _currentMapKind == ArenaMapKind.Desert
-                ? new Color(0.64f, 0.47f, 0.32f)
-                : new Color(0.54f, 0.50f, 0.44f);
-            Color overcastGroundBounce = new(0.42f, 0.44f, 0.47f);
-            Color nightFill = new(0.14f, 0.20f, 0.34f);
-            Color groundBounce = clearGroundBounce.Lerp(overcastGroundBounce, overcastT).Lerp(nightFill, _lastNightFactor);
+        float overcastT = Math.Clamp((1.0f - _lastOvercastDim) / 0.66f, 0f, 1f);
+        float skyContrib = Mathf.Lerp(0.48f, 0.55f, overcastT);
+        float daySkyEnergy = Mathf.Lerp(0.42f, 0.52f, overcastT);
+        Color clearGroundBounce = _currentMapKind == ArenaMapKind.Desert
+            ? new Color(0.64f, 0.47f, 0.32f)
+            : new Color(0.54f, 0.50f, 0.44f);
+        Color overcastGroundBounce = new(0.42f, 0.44f, 0.47f);
+        Color nightFill = new(0.24f, 0.32f, 0.48f);
+        Color groundBounce = clearGroundBounce.Lerp(overcastGroundBounce, overcastT).Lerp(nightFill, _lastNightFactor);
 
-            _skyMat.SetShaderParameter("cubemap_horizon_clamp", 1.0f);
-            _env.AmbientLightSource = Godot.Environment.AmbientSource.Sky;
-            _env.AmbientLightColor = groundBounce;
-            _env.AmbientLightSkyContribution = skyContrib;
-            _env.AmbientLightEnergy = Mathf.Lerp(daySkyEnergy, 0.20f, _lastNightFactor);
-            _skyVis.SetStrength(1.0f);
-        }
+        _skyMat.SetShaderParameter("cubemap_horizon_clamp", 1.0f);
+        _env.AmbientLightSource = Godot.Environment.AmbientSource.Sky;
+        _env.AmbientLightColor = groundBounce;
+        _env.AmbientLightSkyContribution = Mathf.Lerp(skyContrib, 0.58f, _lastNightFactor);
+        _env.AmbientLightEnergy = Mathf.Lerp(daySkyEnergy, 0.46f, _lastNightFactor);
+        _skyVis.SetStrength(Mathf.Lerp(1.0f, 0.55f, _lastNightFactor));
     }
 
     private void ApplyAtmosphereConfig(AtmosphereQualityConfig atmoCfg)

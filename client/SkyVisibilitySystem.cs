@@ -183,12 +183,21 @@ public sealed class SkyVisibilitySystem
         {
             return;
         }
-        float sunBounceStrength = sdfgiEnabled
+        float nf = Math.Clamp(nightFactor, 0f, 1f);
+        float oc = Math.Clamp(overcastDim, 0f, 1f);
+        float dayBounce = sdfgiEnabled
             ? 0f
-            : Math.Clamp(sunEnergy / 2.85f, 0f, 1f) * Math.Clamp(1f - nightFactor, 0f, 1f) * Math.Clamp(overcastDim, 0f, 1f);
-        Vector3 tint = mapKind == ArenaMapKind.Desert
+            : Math.Clamp(sunEnergy / 2.85f, 0f, 1f) * (1f - nf) * oc;
+        float moonBounce = sdfgiEnabled
+            ? 0f
+            : nf * 0.42f * Math.Clamp(sunEnergy / 0.58f, 0f, 1f);
+        float sunBounceStrength = dayBounce + moonBounce;
+        Vector3 dayTint = mapKind == ArenaMapKind.Desert
             ? new Vector3(1.0f, 0.74f, 0.48f)
             : new Vector3(1.0f, 0.88f, 0.72f);
+        Vector3 nightTint = new(0.68f, 0.80f, 1.0f);
+        float tintBlend = sunBounceStrength > 1e-5f ? moonBounce / sunBounceStrength : nf;
+        Vector3 tint = dayTint.Lerp(nightTint, tintBlend);
         Vector3 bounceCol = new(tint.X * sunColor.R, tint.Y * sunColor.G, tint.Z * sunColor.B);
         RenderingServer.GlobalShaderParameterSet("rtd_sun_bounce_dir", new Vector4(liveSunDir.X, liveSunDir.Y, liveSunDir.Z, sunBounceStrength));
         RenderingServer.GlobalShaderParameterSet("rtd_sun_bounce_color", bounceCol);

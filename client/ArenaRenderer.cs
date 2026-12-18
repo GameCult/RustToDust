@@ -171,6 +171,11 @@ public partial class ArenaRenderer : Node3D
     private float _lastSafeRingCenterX;
     private float _lastSafeRingCenterZ;
     private SpotLight3D _playerHeadlight = null!;
+    private OmniLight3D _playerHeadlightBounce = null!;
+    private OmniLight3D _playerHeadlightSpill = null!;
+    private System.Numerics.Vector3 _bouncePos;
+    private float _bounceEnergy;
+    private bool _bouncePrimed;
     private float _nightFactor;
 
     public ArenaRenderer()
@@ -195,13 +200,15 @@ public partial class ArenaRenderer : Node3D
     internal PomDecalPool PomDecals => _pomDecals;
     internal ClientOrdnanceMirror OrdnanceMirror => _ordnanceMirror;
     internal SpotLight3D PlayerHeadlight => _playerHeadlight;
+    internal OmniLight3D PlayerHeadlightBounce => _playerHeadlightBounce;
+    internal OmniLight3D PlayerHeadlightSpill => _playerHeadlightSpill;
 
     public void SetNightFactor(float nightFactor)
     {
         _nightFactor = Math.Clamp(nightFactor, 0f, 1f);
-        if (_nightFactor <= 0.5f && _playerHeadlight is not null)
+        if (HeadlampBounceMath.ComputeNightStrength(_nightFactor) <= 0.001f)
         {
-            _playerHeadlight.Visible = false;
+            HideHeadlightRig();
         }
         _floodlights?.SetAtmosphereLighting(_nightFactor, weather: null);
         _cameraDrones?.SetAtmosphereLighting(_nightFactor, weather: null);
@@ -210,12 +217,30 @@ public partial class ArenaRenderer : Node3D
     public void SetAtmosphereLighting(float nightFactor, WeatherState? weather)
     {
         _nightFactor = Math.Clamp(nightFactor, 0f, 1f);
-        if (_nightFactor <= 0.5f && _playerHeadlight is not null)
+        if (HeadlampBounceMath.ComputeNightStrength(_nightFactor) <= 0.001f)
         {
-            _playerHeadlight.Visible = false;
+            HideHeadlightRig();
         }
         _floodlights?.SetAtmosphereLighting(_nightFactor, weather);
         _cameraDrones?.SetAtmosphereLighting(_nightFactor, weather);
+    }
+
+    private void HideHeadlightRig()
+    {
+        if (_playerHeadlight is not null)
+        {
+            _playerHeadlight.Visible = false;
+        }
+        if (_playerHeadlightBounce is not null)
+        {
+            _playerHeadlightBounce.Visible = false;
+        }
+        if (_playerHeadlightSpill is not null)
+        {
+            _playerHeadlightSpill.Visible = false;
+        }
+        _bounceEnergy = 0f;
+        _bouncePrimed = false;
     }
 
     private WorldLodBudget _lodBudget = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
@@ -323,16 +348,46 @@ public partial class ArenaRenderer : Node3D
         {
             Name = "PlayerMechHeadlight",
             PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
-            LightColor = new Color(0.88f, 0.94f, 1.0f),
+            LightColor = new Color(0.96f, 0.95f, 0.90f),
             LightEnergy = 0f,
-            SpotRange = 85f,
-            SpotAngle = 36f,
-            SpotAttenuation = 1.15f,
+            SpotRange = 88f,
+            SpotAngle = 44f,
+            SpotAttenuation = 1.35f,
             ShadowEnabled = false,
             LightVolumetricFogEnergy = 0f,
             Visible = false
         };
         AddChild(_playerHeadlight);
+
+        _playerHeadlightBounce = new OmniLight3D
+        {
+            Name = "PlayerMechHeadlightBounce",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            LightColor = new Color(0.95f, 0.86f, 0.72f),
+            LightEnergy = 0f,
+            OmniRange = HeadlampBounceMath.MinBounceRangeM,
+            OmniAttenuation = 1.65f,
+            LightSpecular = 0.25f,
+            ShadowEnabled = false,
+            LightVolumetricFogEnergy = 0f,
+            Visible = false
+        };
+        AddChild(_playerHeadlightBounce);
+
+        _playerHeadlightSpill = new OmniLight3D
+        {
+            Name = "PlayerMechHeadlightSpill",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            LightColor = new Color(0.96f, 0.94f, 0.88f),
+            LightEnergy = 0f,
+            OmniRange = 13f,
+            OmniAttenuation = 1.8f,
+            LightSpecular = 0.15f,
+            ShadowEnabled = false,
+            LightVolumetricFogEnergy = 0f,
+            Visible = false
+        };
+        AddChild(_playerHeadlightSpill);
 
         InitPooledVfxAndBeacons();
     }
@@ -1399,21 +1454,54 @@ public partial class ArenaRenderer : Node3D
             vis.Visual.SyncDamageAndHeat(c.Grid, _debris, vel);
             vis.Visual.SubmitToPool(_partPool);
 
-            if (c.Id == localId && _nightFactor > 0.5f && Visible)
+            float nightStrength = HeadlampBounceMath.ComputeNightStrength(_nightFactor);
+            if (c.Id == localId && nightStrength > 0.001f && Visible)
             {
                 float headH = MathF.Max(1.2f, c.Grid.Spec.HalfHeight * 0.78f);
                 Vector3 fwd = new Basis(q).Z;
                 Vector3 origin = pos + new Vector3(0f, headH, 0f) + fwd * 0.9f;
+                Vector3 aimTarget = origin + fwd * 28f + new Vector3(0f, -2.2f, 0f);
+                Vector3 beamDir = (aimTarget - origin).Normalized();
+
                 _playerHeadlight.GlobalPosition = origin;
-                _playerHeadlight.LookAt(origin + fwd * 28f + new Vector3(0f, -2.2f, 0f), Vector3.Up);
-                _playerHeadlight.LightEnergy = 14.0f * Math.Clamp((_nightFactor - 0.5f) * 2f, 0f, 1f);
+                _playerHeadlight.LookAt(aimTarget, Vector3.Up);
+                _playerHeadlight.LightEnergy = 16.0f * nightStrength;
                 _playerHeadlight.Visible = true;
+
+                MatchState viewState = session.ViewState;
+                HeadlampBounceTarget bounceTarget = HeadlampBounceMath.ComputeTarget(
+                    new System.Numerics.Vector3(origin.X, origin.Y, origin.Z),
+                    new System.Numerics.Vector3(beamDir.X, beamDir.Y, beamDir.Z),
+                    _nightFactor,
+                    viewState.Terrain,
+                    viewState.SionCity,
+                    viewState.ArenaCoverBoxes);
+                HeadlampBounceMath.StepDamped(ref _bouncePos, ref _bounceEnergy, ref _bouncePrimed, in bounceTarget, dt);
+
+                if (_bounceEnergy > 0.005f)
+                {
+                    _playerHeadlightBounce.GlobalPosition = new Vector3(_bouncePos.X, _bouncePos.Y, _bouncePos.Z);
+                    _playerHeadlightBounce.LightEnergy = _bounceEnergy;
+                    if (bounceTarget.HasHit)
+                    {
+                        _playerHeadlightBounce.OmniRange = bounceTarget.TargetRange;
+                    }
+                    _playerHeadlightBounce.Visible = true;
+                }
+                else
+                {
+                    _playerHeadlightBounce.Visible = false;
+                }
+
+                _playerHeadlightSpill.GlobalPosition = origin + beamDir * HeadlampBounceMath.SpillAheadMeters;
+                _playerHeadlightSpill.LightEnergy = HeadlampBounceMath.SpillEnergy * nightStrength;
+                _playerHeadlightSpill.Visible = true;
                 updatedLocalHeadlight = true;
             }
         }
-        if (!updatedLocalHeadlight && _playerHeadlight is not null)
+        if (!updatedLocalHeadlight)
         {
-            _playerHeadlight.Visible = false;
+            HideHeadlightRig();
         }
     }
 

@@ -48,6 +48,12 @@ public partial class VisualProbe : Node3D
             await RunSionWaterProbeAsync();
             return;
         }
+        if (Main.HasCmdlineFlag("--sion-night") ||
+            string.Equals(System.Environment.GetEnvironmentVariable("RTD_NIGHT_PROBE"), "1", StringComparison.Ordinal))
+        {
+            await RunSionNightProbeAsync();
+            return;
+        }
 
         int exitCode = 0;
         try
@@ -450,6 +456,163 @@ public partial class VisualProbe : Node3D
 
         exitCode = _failures.Count == 0 ? 0 : 1;
         GD.Print(exitCode == 0 ? "SION_WATER_PROBE RESULT: PASS" : $"SION_WATER_PROBE RESULT: FAIL ({_failures.Count})");
+        Finish(exitCode);
+    }
+
+    private async Task RunSionNightProbeAsync()
+    {
+        int exitCode = 0;
+        try
+        {
+            int masterBus = AudioServer.GetBusIndex("Master");
+            if (masterBus >= 0)
+            {
+                AudioServer.SetBusMute(masterBus, true);
+            }
+
+            var main = GD.Load<PackedScene>("res://Main.tscn").Instantiate<Main>();
+            main.InitialMapKindOverride = ArenaMapKind.Sion;
+            main.InitialSkipDropOverride = true;
+            main.InitialSkipMenuOverride = true;
+            AddChild(main);
+
+            for (int f = 0; f < 3; f++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            Check(main.Failure is null, $"Main Sion init failed: {main.Failure}");
+            main.SetPhysicsProcess(false);
+            main.SetProcess(false);
+            main.Hud.Visible = false;
+
+            var localSession = (LocalArenaSession)main.Session;
+            MatchState sionState = localSession.ViewState;
+            TerrainField terr = sionState.Terrain;
+            SionMapData sionMap = sionState.SionMap!;
+            ContenderState player = sionState.Contenders[0];
+            player.Lifecycle = ContenderLifecycle.Active;
+
+            string prefix = System.Environment.GetEnvironmentVariable("RTD_NIGHT_PROBE_PREFIX") ?? "";
+            string repoRoot = Path.GetFullPath(Path.Combine(ProjectSettings.GlobalizePath("res://"), ".."));
+            string outDir = Path.Combine(repoRoot, "artifacts", "night_previews");
+            Directory.CreateDirectory(outDir);
+
+            async Task SyncAndCaptureAsync(string filename, Vector3 camPos, Vector3 lookPt, WeatherState weather, int syncSteps = 6)
+            {
+                localSession.ApplyAuthoritativeWeather(weather);
+                main.Atmosphere.SnapWeather(weather);
+                main.Arena.SetAtmosphereLighting(main.Atmosphere.NightFactor, main.Atmosphere.CurrentVisualWeather);
+                main.Camera.GlobalPosition = camPos;
+                main.Camera.LookAt(lookPt, Vector3.Up);
+                main.Terrain.UpdateTileLod(camPos);
+                main.Terrain.Sync(terr, sionMap);
+                main.WorldCity.SetDemContext(main.Terrain.SionDemTex, main.Terrain.SionDemMinY, main.Terrain.SionDemScaleSpan, main.Terrain.SionDemGridRes, main.Terrain.MapSizeMeters);
+                main.WorldCity.FlushPendingTilesSync(sionState, camPos);
+                main.Streets.FlushVisibleTilesSync(sionState, main.Terrain, camPos);
+                main.Foliage.Sync(sionState, camPos);
+                main.Props.Sync(sionState, camPos);
+                main.GroundCover.Sync(main.Terrain, sionMap, main.Atmosphere, camPos, 1.0f);
+                main.SionWater.Sync(sionState, camPos);
+
+                for (int s = 0; s < syncSteps; s++)
+                {
+                    main.Arena.Sync(localSession, 1.0f + s * 0.05f, 0.05f, 1.0f);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
+
+                if (DisplayServer.GetName() != "headless")
+                {
+                    Image? cap = GetViewport().GetTexture()?.GetImage();
+                    if (cap is not null)
+                    {
+                        string p = Path.Combine(outDir, prefix + filename);
+                        cap.SavePng(p);
+                        GD.Print($"SION_NIGHT_CAPTURE: {p}");
+                    }
+                }
+            }
+
+            // (a1) Open Rhone / bridge moonlight readability (park local mech behind camera so no headlamp in view)
+            localSession.Inner.SetContenderPose(player.Id, -420f, -420f, 0f);
+            Vector3 rhoneCam = new(52f, terr.SampleHeight(52f, 958f) + 15.0f, 958f);
+            Vector3 rhoneLook = new(178f, terr.SampleHeight(178f, 822f) + 4.0f, 822f);
+            await SyncAndCaptureAsync("sion_night_rhone_moonlight.png", rhoneCam, rhoneLook, WeatherPresets.NightClear, 4);
+
+            // (a2) Open Old Town street (Rue de Lausanne corridor) under moonlight without headlamp
+            float openCamX = -230.5f;
+            float openCamZ = -108.5f;
+            if (sionState.IsSolidBuildingAtXz(openCamX, openCamZ, 2.0f))
+            {
+                openCamX = -224.5f;
+                openCamZ = -109.5f;
+            }
+            float openY = terr.SampleHeight(openCamX, openCamZ);
+            Vector3 streetCam = new(openCamX, openY + 6.5f, openCamZ);
+            Vector3 streetLook = new(-188.0f, terr.SampleHeight(-188.0f, -111.5f) + 5.0f, -111.5f);
+            await SyncAndCaptureAsync("sion_night_street_moonlight.png", streetCam, streetLook, WeatherPresets.NightClear, 4);
+
+            // (b) Rue de Lausanne alley / building facade swept by mech headlamp + bounce
+            float px = -215.0f;
+            float pz = -112.5f;
+            if (sionState.IsSolidBuildingAtXz(px, pz, 2.5f))
+            {
+                px = -224.5f;
+                pz = -109.5f;
+            }
+            float pGroundY = terr.SampleHeight(px, pz);
+            float headH = MathF.Max(1.2f, player.Grid.Spec.HalfHeight * 0.78f);
+
+            // Sweep yaw to pick a solid building facade 12..28m away for crisp bounce readability
+            float bestYaw = MathF.Atan2(27f, 1f);
+            float bestHitDist = float.PositiveInfinity;
+            for (int deg = 0; deg < 360; deg += 10)
+            {
+                float yaw = Mathf.DegToRad(deg);
+                float dx = MathF.Sin(yaw);
+                float dz = MathF.Cos(yaw);
+                float bLen = MathF.Sqrt(28f * 28f + 2.2f * 2.2f);
+                if (sionState.SionCity is not null &&
+                    sionState.SionCity.TryRaycastBuildings(
+                        px + dx * 0.9f, pGroundY + headH, pz + dz * 0.9f,
+                        dx * 28f / bLen, -2.2f / bLen, dz * 28f / bLen,
+                        45f, out float hitDist, decodeColdTiles: false) &&
+                    hitDist is >= 11f and <= 26f &&
+                    hitDist < bestHitDist)
+                {
+                    bestHitDist = hitDist;
+                    bestYaw = yaw;
+                }
+            }
+
+            float aimFwdX = MathF.Sin(bestYaw);
+            float aimFwdZ = MathF.Cos(bestYaw);
+            localSession.Inner.SetContenderPose(player.Id, px, pz, bestYaw);
+            Vector3 alleyCam = new(px - aimFwdX * 10.5f + aimFwdZ * 6.5f, pGroundY + 5.6f, pz - aimFwdZ * 10.5f - aimFwdX * 6.5f);
+            Vector3 alleyLook = new(px + aimFwdX * 12f, pGroundY + 4.4f, pz + aimFwdZ * 12f);
+            await SyncAndCaptureAsync("sion_night_alley_headlamp.png", alleyCam, alleyLook, WeatherPresets.NightClear, 18);
+            Check(main.Arena.PlayerHeadlight.Visible, "Expected PlayerHeadlight visible in Sion Night alley");
+            Check(main.Arena.PlayerHeadlightBounce.Visible && main.Arena.PlayerHeadlightBounce.LightEnergy > 0.2f,
+                $"Expected PlayerHeadlightBounce visible on alley facade, vis={main.Arena.PlayerHeadlightBounce.Visible} energy={main.Arena.PlayerHeadlightBounce.LightEnergy:F2}");
+            Check(main.Arena.PlayerHeadlightSpill.Visible && main.Arena.PlayerHeadlightSpill.LightEnergy > 0.5f,
+                $"Expected PlayerHeadlightSpill visible near mech, vis={main.Arena.PlayerHeadlightSpill.Visible} energy={main.Arena.PlayerHeadlightSpill.LightEnergy:F2}");
+            GD.Print($"SION_NIGHT_INFO: alleyPose=({px:F1},{pz:F1}) yawDeg={Mathf.RadToDeg(bestYaw):F0} wallDist={bestHitDist:F1}m moonEnergy={main.Atmosphere.Sun.LightEnergy:F3} headEnergy={main.Arena.PlayerHeadlight.LightEnergy:F2} bounceEnergy={main.Arena.PlayerHeadlightBounce.LightEnergy:F2} spillEnergy={main.Arena.PlayerHeadlightSpill.LightEnergy:F2}");
+
+            // (c) ClearAlpine daylight parity check at same alley pose
+            await SyncAndCaptureAsync("sion_day_clear_alpine.png", alleyCam, alleyLook, WeatherPresets.ClearAlpine, 6);
+            Check(!main.Arena.PlayerHeadlight.Visible, "Expected PlayerHeadlight off in ClearAlpine daylight");
+            Check(!main.Arena.PlayerHeadlightBounce.Visible, "Expected PlayerHeadlightBounce off in ClearAlpine daylight");
+            Check(!main.Arena.PlayerHeadlightSpill.Visible, "Expected PlayerHeadlightSpill off in ClearAlpine daylight");
+
+            Check(_failures.Count == 0, $"Encountered {_failures.Count} failures");
+        }
+        catch (Exception ex)
+        {
+            Check(false, ex.ToString());
+        }
+
+        exitCode = _failures.Count == 0 ? 0 : 1;
+        GD.Print(exitCode == 0 ? "SION_NIGHT_PROBE RESULT: PASS" : $"SION_NIGHT_PROBE RESULT: FAIL ({_failures.Count})");
         Finish(exitCode);
     }
 

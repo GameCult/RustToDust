@@ -6884,7 +6884,7 @@ public partial class Smoke : Node
         long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
         Check(gcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 under OvercastFog sensor badge, got {gcDelta} B");
 
-        // Ruling 1B: NightClear drives moon directional light + single local player SpotLight3D headlight
+        // Ruling 1B: NightClear drives moon directional light + widened headlamp + unshadowed bounce & local spill
         localSession.ApplyAuthoritativeWeather(WeatherPresets.NightClear);
         _main.Atmosphere.SnapWeather(WeatherPresets.NightClear);
         _main.Arena.SetNightFactor(_main.Atmosphere.NightFactor);
@@ -6893,20 +6893,58 @@ public partial class Smoke : Node
 
         Check(_main.Atmosphere.NightFactor > 0.9f,
             $"Expected NightClear NightFactor > 0.9, got {_main.Atmosphere.NightFactor:F3}");
-        Check(_main.Atmosphere.Sun.LightEnergy >= 0.15f && _main.Atmosphere.Sun.LightEnergy <= 0.25f,
-            $"Expected moonlight LightEnergy in [0.15, 0.25], got {_main.Atmosphere.Sun.LightEnergy:F3}");
+        Check(_main.Atmosphere.Sun.LightEnergy >= 0.45f && _main.Atmosphere.Sun.LightEnergy <= 0.70f,
+            $"Expected moonlight LightEnergy in [0.45, 0.70], got {_main.Atmosphere.Sun.LightEnergy:F3}");
         Check(_main.Atmosphere.Sun.LightColor.B > _main.Atmosphere.Sun.LightColor.R,
             $"Expected cool silver-blue moonlight tint B > R, got {_main.Atmosphere.Sun.LightColor}");
+        if (!_main.Atmosphere.Environment.SdfgiEnabled)
+        {
+            Check(_main.Atmosphere.Environment.AmbientLightSource == Godot.Environment.AmbientSource.Sky,
+                $"Expected continuous Sky ambient at night without SDFGI, got {_main.Atmosphere.Environment.AmbientLightSource}");
+            Check(_main.Atmosphere.Environment.AmbientLightEnergy >= 0.35f,
+                $"Expected lifted moonlit AmbientLightEnergy >= 0.35, got {_main.Atmosphere.Environment.AmbientLightEnergy:F3}");
+        }
+        Check(!_main.Arena.PlayerHeadlight.ShadowEnabled && _main.Arena.PlayerHeadlight.LightVolumetricFogEnergy == 0f,
+            "Expected PlayerHeadlight unshadowed with zero volumetric fog energy");
+        Check(!_main.Arena.PlayerHeadlightBounce.ShadowEnabled && _main.Arena.PlayerHeadlightBounce.LightVolumetricFogEnergy == 0f,
+            "Expected PlayerHeadlightBounce unshadowed with zero volumetric fog energy");
+        Check(!_main.Arena.PlayerHeadlightSpill.ShadowEnabled && _main.Arena.PlayerHeadlightSpill.LightVolumetricFogEnergy == 0f,
+            "Expected PlayerHeadlightSpill unshadowed with zero volumetric fog energy");
         Check(_main.Arena.PlayerHeadlight.Visible,
             "Expected local player mech SpotLight3D headlight visible at night (NightFactor > 0.5)");
+        Check(_main.Arena.PlayerHeadlightSpill.Visible && _main.Arena.PlayerHeadlightSpill.LightEnergy > 0.5f,
+            $"Expected local-rig spill OmniLight3D active at night, vis={_main.Arena.PlayerHeadlightSpill.Visible} energy={_main.Arena.PlayerHeadlightSpill.LightEnergy:F3}");
 
-        // Restore clear daylight and verify headlight turns off cleanly
+        // Guarantee bounce activates when aiming at nearby geometry at night
+        if (!_main.Arena.PlayerHeadlightBounce.Visible)
+        {
+            var localPlayer = localSession.ViewState.Contenders[_main.Session.LocalContenderId];
+            float savedPx = localPlayer.X;
+            float savedPz = localPlayer.Z;
+            float savedPyaw = localPlayer.Yaw;
+            localSession.Inner.SetContenderPose(localPlayer.Id, -215.0f, -112.5f, MathF.Atan2(27f, 1f));
+            _main.Arena.Sync(_main.Session, 3.05f, 0.05f, 1f);
+            Check(_main.Arena.PlayerHeadlightBounce.Visible && _main.Arena.PlayerHeadlightBounce.LightEnergy > 0f,
+                $"Expected PlayerHeadlightBounce active when aiming at Sion geometry, vis={_main.Arena.PlayerHeadlightBounce.Visible} energy={_main.Arena.PlayerHeadlightBounce.LightEnergy:F3}");
+            localSession.Inner.SetContenderPose(localPlayer.Id, savedPx, savedPz, savedPyaw);
+        }
+        else
+        {
+            Check(_main.Arena.PlayerHeadlightBounce.LightEnergy > 0f,
+                $"Expected positive PlayerHeadlightBounce LightEnergy, got {_main.Arena.PlayerHeadlightBounce.LightEnergy:F3}");
+        }
+
+        // Restore clear daylight and verify headlamp, bounce, and spill all turn off cleanly
         localSession.ApplyAuthoritativeWeather(WeatherPresets.ClearAlpine);
         _main.Atmosphere.SnapWeather(WeatherPresets.ClearAlpine);
         _main.Arena.SetNightFactor(_main.Atmosphere.NightFactor);
         _main.Arena.Sync(_main.Session, 3.1f, 1f / 60f, 1f);
         Check(!_main.Arena.PlayerHeadlight.Visible,
             "Expected player mech headlight to turn off in daylight");
+        Check(!_main.Arena.PlayerHeadlightBounce.Visible,
+            "Expected player mech headlight bounce to turn off in daylight");
+        Check(!_main.Arena.PlayerHeadlightSpill.Visible,
+            "Expected player mech headlight spill to turn off in daylight");
         _main.SetPhysicsProcess(true);
         GD.Print($"SMOKE INFO: Cut 17a verified (headless={isHeadless}, uboBytes={VolumetricCompositorEffect.NativeFrameUboSizeBytes}, fogHudGc16={gcDelta} B, nightFactor={_main.Atmosphere.NightFactor:F2})");
     }
