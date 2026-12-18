@@ -247,13 +247,24 @@ namespace RustToDust.Tests
                 session.SetBotBrain(i, new BaselineBotBrain(disableScavenging: true));
             }
 
-            // 1. Full-HP pickup guard must reject both SlowPatch and InstantCoreKit without consuming them
+            // 1. Full-HP pickup guard must store up to cap (3 Nanokits / 6 Patches), and reject only once stack is full
             var patchDrop = state.SpawnRepairDrop(p.X + 1.0f, p.Z, FieldRepairKind.SlowPatch);
             var nanoDrop = state.SpawnRepairDrop(p.X - 1.0f, p.Z, FieldRepairKind.InstantCoreKit);
-            Assert.False(state.TryInteractDropById(p.Id, patchDrop.Id));
-            Assert.False(state.TryInteractDropById(p.Id, nanoDrop.Id));
-            Assert.False(patchDrop.PickedUp);
-            Assert.False(nanoDrop.PickedUp);
+            Assert.True(state.TryInteractDropById(p.Id, patchDrop.Id));
+            Assert.True(state.TryInteractDropById(p.Id, nanoDrop.Id));
+            Assert.True(patchDrop.PickedUp);
+            Assert.True(nanoDrop.PickedUp);
+            Assert.Equal((byte)1, p.StoredRepairPatches);
+            Assert.Equal((byte)1, p.StoredNanokits);
+
+            p.StoredRepairPatches = MatchState.MaxStoredRepairPatches;
+            p.StoredNanokits = MatchState.MaxStoredNanokits;
+            var fullPatchDrop = state.SpawnRepairDrop(p.X + 1.2f, p.Z, FieldRepairKind.SlowPatch);
+            var fullNanoDrop = state.SpawnRepairDrop(p.X - 1.2f, p.Z, FieldRepairKind.InstantCoreKit);
+            Assert.False(state.TryInteractDropById(p.Id, fullPatchDrop.Id));
+            Assert.False(state.TryInteractDropById(p.Id, fullNanoDrop.Id));
+            Assert.False(fullPatchDrop.PickedUp);
+            Assert.False(fullNanoDrop.PickedUp);
 
             // 2. Injure contender to 20% CoreHp, 10% Armor across all active cells, and heat cells to 120C
             p.Grid.ApplyReplicatedCoreHp(p.Grid.MaxCoreHp * 0.20f);
@@ -267,9 +278,10 @@ namespace RustToDust.Tests
                 }
             }
 
-            // Pick up SlowPatch: applies +30% Core / +40% Armor over 10s
-            Assert.True(state.TryInteractDropById(p.Id, patchDrop.Id));
-            Assert.True(patchDrop.PickedUp);
+            // Pick up SlowPatch when stack is full + damaged: applies +30% Core / +40% Armor over 10s
+            p.StoredRepairPatches = MatchState.MaxStoredRepairPatches;
+            Assert.True(state.TryInteractDropById(p.Id, fullPatchDrop.Id));
+            Assert.True(fullPatchDrop.PickedUp);
             Assert.InRange(p.ActiveHoTRemainingSec, 9.9f, 10.1f);
 
             // Step 10 seconds (600 ticks @ 60Hz)
@@ -293,8 +305,9 @@ namespace RustToDust.Tests
                 }
             }
 
-            Assert.True(state.TryInteractDropById(p.Id, nanoDrop.Id));
-            Assert.True(nanoDrop.PickedUp);
+            p.StoredNanokits = MatchState.MaxStoredNanokits;
+            Assert.True(state.TryInteractDropById(p.Id, fullNanoDrop.Id));
+            Assert.True(fullNanoDrop.PickedUp);
             Assert.InRange(p.Grid.CoreHp / p.Grid.MaxCoreHp, 0.74f, 0.76f); // 0.30 + 0.45 = 0.75
             Assert.InRange(p.Grid.TotalArmorRatio(), 0.79f, 0.81f); // 0.20 + 0.60 = 0.80
             for (int y = 0; y < p.Grid.Spec.Height; y++)
@@ -305,7 +318,7 @@ namespace RustToDust.Tests
                     Assert.InRange(p.Grid.Temperature[x, y], 94.9f, 95.1f); // 120 - 25 = 95C
                 }
             }
-            Assert.Equal(2, p.RepairPickups);
+            Assert.Equal(4, p.RepairPickups);
             Assert.True(p.HealingDone > 0f);
         }
 
@@ -347,14 +360,14 @@ namespace RustToDust.Tests
                     }
 
                     var kit = session.State.SpawnRepairDrop(0f, 22f, FieldRepairKind.InstantCoreKit, isContested: false);
-                    for (int t = 0; t < 240 && !kit.PickedUp; t++)
+                    for (int t = 0; t < 540 && bot.Grid.CoreHp / bot.Grid.MaxCoreHp <= 0.75f; t++)
                     {
                         session.Step();
                     }
 
                     Assert.True(kit.PickedUp, $"Brain '{brain.Id}' failed to seek and pick up InstantCoreKit when damaged at 22m.");
                     Assert.True(bot.Grid.CoreHp / bot.Grid.MaxCoreHp > 0.75f,
-                        $"Brain '{brain.Id}' CoreHp should have jumped after picking up InstantCoreKit.");
+                        $"Brain '{brain.Id}' CoreHp should have jumped after driving over and channeling InstantCoreKit (stored={bot.StoredNanokits}, ch={bot.RepairChannelKind}, elapsed={bot.RepairChannelElapsedSec:F2}).");
                 }
 
                 // B. Healthy bot moves inward to contest a far IsContested heavy chassis drop (beyond normal 340m cap)
@@ -388,7 +401,7 @@ namespace RustToDust.Tests
         [Fact]
         public void WireRoundTrip_ReplicatesFieldRepairKind_IsContested_ContenderRepairEvent_AndCorePvsHoT()
         {
-            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
             Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
             // 1. SnapshotCodec CorePvs HoT round-trip + <= 1152B guarantee
@@ -430,17 +443,18 @@ namespace RustToDust.Tests
                 host.Session.SetBotBrain(i, new BaselineBotBrain(disableScavenging: true));
             }
 
-            // Spawn a far contested InstantCoreKit (beyond PVS!) and a nearby SlowPatch
+            // Spawn a far contested InstantCoreKit (beyond PVS!) and a nearby SlowPatch beyond drive-over radius (5.5m)
             var farContested = host.Session.State.SpawnRepairDrop(
                 hostLocal.X + 460f,
                 hostLocal.Z,
                 FieldRepairKind.InstantCoreKit,
                 isContested: true);
             var nearPatch = host.Session.State.SpawnRepairDrop(
-                hostLocal.X + 1.5f,
+                hostLocal.X + 5.5f,
                 hostLocal.Z,
                 FieldRepairKind.SlowPatch,
                 isContested: false);
+            hostLocal.StoredRepairPatches = MatchState.MaxStoredRepairPatches;
 
             // Injure host local player so repair can trigger
             hostLocal.Grid.ApplyReplicatedCoreHp(hostLocal.Grid.MaxCoreHp * 0.45f);

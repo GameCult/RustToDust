@@ -850,7 +850,7 @@ namespace RustToDust.Tests
             Assert.DoesNotContain(coreRefs, r => string.Equals(r.Name, "RustToDust.ArenaBots", StringComparison.OrdinalIgnoreCase));
 
             // 3. Wire ProtocolVersion lock
-            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
 
             // 4. Every source file in RustToDust.ArenaBots must pass BotSourceAuditor with 0 violations
             string repoRoot = FindRepoRoot();

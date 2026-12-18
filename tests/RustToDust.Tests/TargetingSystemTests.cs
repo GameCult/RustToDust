@@ -492,7 +492,7 @@ namespace RustToDust.Tests
                 ExplicitTargetStableId: 1007);
 
             byte[] enc = SnapshotCodec.EncodeClientInput(new ClientInputPacket(4, 123, 888, input, InteractSeq: 5));
-            Assert.Equal(38, enc.Length);
+            Assert.Equal(41, enc.Length);
 
             Assert.True(SnapshotCodec.TryDecodeClientInput(enc, out var dec));
             Assert.Equal(TargetSelectionOp.SelectExplicit, dec.Input.TargetOp);

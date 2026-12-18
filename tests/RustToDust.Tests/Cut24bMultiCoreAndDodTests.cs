@@ -678,7 +678,7 @@ namespace RustToDust.Tests
         [Fact]
         public void WireProtocolGuard_RemainsProtocolVersion6()
         {
-            Assert.Equal(10, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(11, ServerMatchHost.ProtocolVersion);
             Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
         }
 

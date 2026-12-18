@@ -30,6 +30,8 @@ public sealed class InputBindingsTests
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.F5), bindings.GetPrimary(InputActionId.NewMatch));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Tab), bindings.GetPrimary(InputActionId.ToggleGarage));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.E), bindings.GetPrimary(InputActionId.Interact));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Q), bindings.GetPrimary(InputActionId.UseRepairKit));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.H), bindings.GetSecondary(InputActionId.UseRepairKit));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.M), bindings.GetPrimary(InputActionId.ToggleMap));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.F9), bindings.GetPrimary(InputActionId.NetworkOverlay));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Escape), bindings.GetPrimary(InputActionId.ToggleSettings));
@@ -125,6 +127,8 @@ public sealed class InputBindingsTests
         Assert.False(res2.Applied);
         Assert.True(res2.RejectedReserved);
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.E), bindings.GetPrimary(InputActionId.Interact));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Q), bindings.GetPrimary(InputActionId.UseRepairKit));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.H), bindings.GetSecondary(InputActionId.UseRepairKit));
 
         Assert.False(bindings.Unbind(InputActionId.ToggleSettings, InputBindings.SlotPrimary, persist: false));
         Assert.Equal(0, changedCount);

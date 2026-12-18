@@ -251,7 +251,7 @@ namespace RustToDust.Tests
         [Fact]
         public void ServerMatchHost_Refuses33aClientAtJoin_AndReplicatesFinalCentreToV10Client()
         {
-            Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
 
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 2001, ArenaMapKind.Desert, maxHumans: 4, autoRestartSec: 60.0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);

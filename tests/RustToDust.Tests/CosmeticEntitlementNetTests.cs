@@ -576,16 +576,16 @@ public sealed class CosmeticEntitlementNetTests
     [Fact]
     public void WireGuards_ProtocolVersion6_CorePvsZeroByteDelta_ClientInput38Bytes()
     {
-        Assert.Equal((ushort)10, ServerMatchHost.ProtocolVersion);
+        Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
         Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
-        // ClientInputPacket remains strictly 38 B
+        // ClientInputPacket v11 is 41 B
         byte[] inputBytes = SnapshotCodec.EncodeClientInput(new ClientInputPacket(
             MatchGeneration: 1,
             InputSeq: 7,
             ClientSendMs: 1234,
             Input: new PlayerInput(1f, -0.5f, 10f, 20f, true, false, false, 2f, 0.5f)));
-        Assert.Equal(38, inputBytes.Length);
+        Assert.Equal(41, inputBytes.Length);
 
         // CorePvs has strictly 0 B delta between stock cosmetics and full 4-slot cosmetics
         var stateStock = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true);
