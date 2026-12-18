@@ -1114,5 +1114,39 @@ namespace RustToDust.Tests
             Assert.True(railShotsWhileAllyOrdnanceAirborne >= 10, $"Expected Ally 1 to aim RailPlasmaBeam + PD at airborne ally ordnance, got {railShotsWhileAllyOrdnanceAirborne}");
             Assert.Equal(0, allyOrdnanceIntercepted);
         }
+
+        [Fact]
+        public void LoiteringLaserDrone_FireCooldown_HasUnclampedDowntimeGapAboveLoiterDuration()
+        {
+            var dream = ProceduralWeaponGenerator.CreateDreamLoiteringDrone();
+            var dreamLoiter = Assert.Single(dream.FlattenedNodes, n => n.Motion == OrdnanceMotion.LoiterOrbit);
+            Assert.Equal(4.5f, dreamLoiter.MaxLifetime);
+            Assert.Equal(dreamLoiter.MaxLifetime, Assert.Single(dreamLoiter.Triggers, t => t.Kind == OrdnanceTriggerKind.Timeout).Threshold);
+            Assert.Equal(6.75f, dream.Module.FireCooldown);
+
+            var distinctCooldowns = new HashSet<float>();
+            for (byte tier = 0; tier <= 3; tier++)
+            {
+                for (ulong i = 0; i < 64; i++)
+                {
+                    ulong seed = 0x5000_0001UL + i * 0x9E3779B97F4A7C15UL;
+                    var proc = ProceduralWeaponGenerator.Generate(new ProceduralWeaponKey(
+                        seed,
+                        (byte)ManufacturerId.AuralianOptics,
+                        (byte)WeaponArchetypeKind.LoiteringLaserDrone,
+                        tier,
+                        Flags: 0));
+                    var loiterStage = Assert.Single(proc.FlattenedNodes, n => n.Motion == OrdnanceMotion.LoiterOrbit);
+                    Assert.True(proc.Module.FireCooldown > loiterStage.MaxLifetime,
+                        $"Tier {tier} seed 0x{seed:X} produced FireCooldown {proc.Module.FireCooldown:F3}s <= loiterDuration {loiterStage.MaxLifetime:F2}s");
+                    Assert.True(proc.Module.FireCooldown > 5.0f,
+                        $"Tier {tier} seed 0x{seed:X} produced FireCooldown {proc.Module.FireCooldown:F3}s <= 5.0s");
+                    distinctCooldowns.Add(proc.Module.FireCooldown);
+                }
+            }
+
+            Assert.True(distinctCooldowns.Count >= 8,
+                $"Expected unclamped downtime gap variance across procedural rolls, got only {distinctCooldowns.Count} distinct values");
+        }
     }
 }

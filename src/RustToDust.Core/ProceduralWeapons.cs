@@ -1085,6 +1085,7 @@ namespace RustToDust.Core
                 // ---- AURALIAN OPTICS (8..11) ----
                 case WeaponArchetypeKind.LoiteringLaserDrone:
                 {
+                    const float loiterDuration = 4.5f;
                     float beamDmg = c.IsCanonicalDream ? 18f : 16f * energyDmgScale;
                     float diveDmg = c.IsCanonicalDream ? 65f : 58f * baseDmgScale;
                     float diveSplash = c.IsCanonicalDream ? 45f : 40f * baseDmgScale;
@@ -1140,7 +1141,7 @@ namespace RustToDust.Core
                         LoiterAltitudeAgl = 35f,
                         LoiterOrbitRadius = 15f,
                         LoiterOrbitSpeedRad = 1.45f,
-                        MaxLifetime = 4.5f,
+                        MaxLifetime = loiterDuration,
                         InterceptHp = 35f,
                         VisualClass = WeaponVisualClass.ThermalBeam,
                         AudioClass = OrdnanceAudioClass.LaserHeavy,
@@ -1160,7 +1161,7 @@ namespace RustToDust.Core
                             new OrdnanceTriggerRule
                             {
                                 Kind = OrdnanceTriggerKind.Timeout,
-                                Threshold = 4.5f,
+                                Threshold = loiterDuration,
                                 Action = OrdnanceTriggerAction.Transition,
                                 ChildNode = diveBomb
                             }
@@ -1212,7 +1213,7 @@ namespace RustToDust.Core
                         HeatOutput = (c.IsCanonicalDream ? 95f : 95f * heatScale),
                         DirectSummaryDmg = beamDmg * 5f + diveDmg,
                         Range = range,
-                        Cooldown = (c.IsCanonicalDream ? 2.20f : 2.15f * cdScale),
+                        Cooldown = c.IsCanonicalDream ? loiterDuration * 1.5f : loiterDuration + (loiterDuration * 0.5f * cdScale),
                         DisplaySpeed = 95f,
                         SpreadRad = (c.IsCanonicalDream ? 0.005f : (0.008f + c.FdSpreadAdd) * spreadScale),
                         BurstCount = 1
