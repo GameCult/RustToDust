@@ -58,6 +58,10 @@ public partial class Smoke : Node
             {
                 Check(false, "Main failed to initialize IClientArenaSession: " + failure);
             }
+            else if (Main.IsCleanFeedRequested())
+            {
+                await VerifyCleanFeedMirrorAsync();
+            }
             else
             {
                 await RunScenarioAsync();
@@ -71,8 +75,112 @@ public partial class Smoke : Node
         Finish();
     }
 
+    private async Task VerifyCleanFeedMirrorAsync()
+    {
+        Check(_main.CleanFeed is not null, "Expected Main.CleanFeed != null when --clean-feed is active");
+        if (_main.CleanFeed is not { } cf)
+        {
+            return;
+        }
+
+        Window rootWin = _main.GetWindow();
+        Check(rootWin.Disable3D, "Expected root Window.Disable3D == true in --clean-feed mode");
+        Check(!rootWin.GuiEmbedSubwindows, "Expected root Window.GuiEmbedSubwindows == false in --clean-feed mode");
+        Check(cf.WorldViewport.OwnWorld3D, "Expected CleanFeedWorldViewport.OwnWorld3D == true");
+        Check(cf.WorldViewport.UseTaa, "Expected CleanFeedWorldViewport.UseTaa == true");
+        Check(cf.WorldViewport.AudioListenerEnable3D, "Expected CleanFeedWorldViewport.AudioListenerEnable3D == true");
+        Check(!cf.WorldViewport.AudioListenerEnable2D, "Expected CleanFeedWorldViewport.AudioListenerEnable2D == false");
+        Check(_main.Camera.GetViewport() == cf.WorldViewport,
+            "Expected Camera3D.GetViewport() to be CleanFeedWorldViewport");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(!(_main.Camera.GetWorld3D()?.Space.IsValid ?? false), "Godot should have no active 3D physics space");
+        Check(cf.MirrorWindow.Disable3D, "Expected CleanFeedWindow.Disable3D == true");
+        Check(cf.MirrorWindow.Title == CleanFeedMirror.MirrorWindowTitle,
+            $"Expected CleanFeedWindow title '{CleanFeedMirror.MirrorWindowTitle}', got '{cf.MirrorWindow.Title}'");
+        Check(cf.BackdropLayer.Layer == -100,
+            $"Expected CleanFeedBackdropLayer.Layer == -100, got {cf.BackdropLayer.Layer}");
+
+        Texture2D? vpTex = cf.WorldViewport.GetTexture();
+        Texture2D? backdropTex = cf.BackdropTextureRect.Texture;
+        Texture2D? mirrorTex = cf.MirrorTextureRect.Texture;
+        Check(vpTex is not null && backdropTex is not null && mirrorTex is not null,
+            "Expected non-null ViewportTexture on WorldViewport, BackdropTextureRect, and MirrorTextureRect");
+        if (vpTex is not null && backdropTex is not null && mirrorTex is not null)
+        {
+            Check(backdropTex.GetRid() == vpTex.GetRid() && mirrorTex.GetRid() == vpTex.GetRid(),
+                "Expected BackdropTextureRect and MirrorTextureRect to share exact ViewportTexture RID");
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+
+        if (DisplayServer.GetName() != "headless")
+        {
+            Image? img = cf.WorldViewport.GetTexture().GetImage();
+            Check(img is not null && img.GetWidth() > 0 && img.GetHeight() > 0,
+                "Expected non-empty CleanFeedWorldViewport texture image on Forward+");
+            if (img is not null && img.GetWidth() > 0 && img.GetHeight() > 0)
+            {
+                int w = img.GetWidth();
+                int h = img.GetHeight();
+                int total = w * h;
+                int nonBlack = 0;
+                for (int y = 0; y < h; y++)
+                {
+                    for (int x = 0; x < w; x++)
+                    {
+                        Color c = img.GetPixel(x, y);
+                        if (c.R > 0.01f || c.G > 0.01f || c.B > 0.01f)
+                        {
+                            nonBlack++;
+                        }
+                    }
+                }
+                float ratio = total > 0 ? (float)nonBlack / total : 0f;
+                GD.Print($"SMOKE INFO: CleanFeed SubViewport {w}x{h} nonBlack={ratio:P1} ({nonBlack}/{total})");
+                Check(ratio > 0.50f, $"Expected CleanFeed SubViewport non-black pixel ratio > 50%, got {ratio:P1}");
+            }
+        }
+
+        var aim = _main.ProbeCenterScreenAim();
+        Check(float.IsFinite(aim.AimX) && float.IsFinite(aim.AimY) && float.IsFinite(aim.AimZ),
+            $"Expected finite ProbeCenterScreenAim, got ({aim.AimX}, {aim.AimY}, {aim.AimZ})");
+
+        Vector3 fwd = -_main.Camera.GlobalTransform.Basis.Z;
+        Vector3 probeWorld = _main.Camera.GlobalPosition + fwd * 30f;
+        var proj = _main.ProbeProjectWorldToHud(new System.Numerics.Vector3(probeWorld.X, probeWorld.Y, probeWorld.Z));
+        Vector2 mainCanvasSize = _main.GetViewport().GetVisibleRect().Size;
+        Check(proj.Valid && proj.InFront && float.IsFinite(proj.ScreenPos.X) && float.IsFinite(proj.ScreenPos.Y),
+            $"Expected valid in-front ProjectWorldToHud, got valid={proj.Valid} inFront={proj.InFront} pos={proj.ScreenPos}");
+        Check(proj.ScreenPos.X >= 0f && proj.ScreenPos.X <= mainCanvasSize.X &&
+              proj.ScreenPos.Y >= 0f && proj.ScreenPos.Y <= mainCanvasSize.Y,
+            $"Expected ProjectWorldToHud {proj.ScreenPos} within logical canvas {mainCanvasSize}");
+
+        Check(_main.ScreenMode == ClientScreenMode.InMatch && !_main.IsHudHiddenForCapture && _main.Hud.Visible,
+            $"Expected InMatch visible HUD before toggle, mode={_main.ScreenMode} hidden={_main.IsHudHiddenForCapture} visible={_main.Hud.Visible}");
+        _main._UnhandledInput(new InputEventKey { Keycode = Key.F10, Pressed = true });
+        Check(_main.IsHudHiddenForCapture && !_main.Hud.Visible,
+            "Expected F10 to hide HUD during InMatch");
+        _main._UnhandledInput(new InputEventKey { Keycode = Key.F10, Pressed = true });
+        Check(!_main.IsHudHiddenForCapture && _main.Hud.Visible,
+            "Expected second F10 to restore HUD during InMatch");
+        _main._UnhandledInput(new InputEventKey { Keycode = Key.H, AltPressed = true, Pressed = true });
+        Check(_main.IsHudHiddenForCapture && !_main.Hud.Visible,
+            "Expected Alt+H to hide HUD during InMatch");
+        _main.SetScreenMode(ClientScreenMode.PauseOverlay);
+        Check(!_main.IsHudHiddenForCapture && _main.Hud.Visible,
+            "Expected leaving InMatch (PauseOverlay) to reset capture-hide flag and restore HUD/menu visibility");
+        _main.SetScreenMode(ClientScreenMode.InMatch);
+    }
+
     private async Task RunScenarioAsync()
     {
+        Check(_main.CleanFeed is null, "Expected Main.CleanFeed == null when --clean-feed is absent");
+        Check(!_main.GetWindow().Disable3D, "Expected root Window.Disable3D == false when --clean-feed is absent");
+        Check(_main.Camera.GetViewport() == _main.GetViewport(),
+            "Expected Camera3D.GetViewport() == root viewport when --clean-feed is absent");
         Check(Engine.PhysicsTicksPerSecond == 60, $"Expected 60 physics ticks/sec, got {Engine.PhysicsTicksPerSecond}");
         Check(Engine.MaxPhysicsStepsPerFrame == 2, $"Expected Engine.MaxPhysicsStepsPerFrame == 2, got {Engine.MaxPhysicsStepsPerFrame}");
         {

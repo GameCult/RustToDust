@@ -193,6 +193,8 @@ public partial class Main : Node3D
     private readonly List<double> _perfTimeProcess = new();
     private readonly List<double> _perfTimePhysicsProcess = new();
     private readonly List<double> _perfViewportGpuMs = new();
+    private CleanFeedMirror? _cleanFeed;
+    private bool _hudHiddenForCapture;
     private double _perfPendingStepMs;
     private double _perfPendingTerrainMs;
     private double _perfPendingArenaMs;
@@ -243,6 +245,11 @@ public partial class Main : Node3D
     internal Vector3 BaseCameraPosition => _baseCamPos;
     internal Vector3 BaseCameraLookDir => _baseLookDir;
     internal (float AimX, float AimY, float AimZ) ProbeCenterScreenAim() => ComputeCenterScreenAim();
+    internal (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal) ProbeProjectWorldToHud(System.Numerics.Vector3 worldPos) => ProjectWorldToHud(worldPos);
+    internal CleanFeedMirror? CleanFeed => _cleanFeed;
+    internal bool IsHudHiddenForCapture => _hudHiddenForCapture;
+    private Node WorldParent => (Node?)_cleanFeed?.WorldViewport ?? this;
+    private Rid PerfViewportRid => _cleanFeed?.WorldViewport.GetViewportRid() ?? GetViewport().GetViewportRid();
 
     public override void _Ready()
     {
@@ -282,6 +289,12 @@ public partial class Main : Node3D
         ClientAssets.EnsureAssetsRootRegistered();
         GetViewport().UseTaa = true;
 
+        if (!TryInitializeCleanFeed())
+        {
+            GetTree().Quit(1);
+            return false;
+        }
+
         string? cliConnect = GetCliArg("--connect");
         string? cliHost = GetCliArg("--host", allowBareFlag: true);
         string? cliName = GetCliArg("--name");
@@ -317,7 +330,7 @@ public partial class Main : Node3D
         {
             _perfTargetFrames = perfFrames;
             ArenaSession.PerfEnabled = true;
-            RenderingServer.ViewportSetMeasureRenderTime(GetViewport().GetViewportRid(), true);
+            RenderingServer.ViewportSetMeasureRenderTime(PerfViewportRid, true);
         }
         else if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_AUTO_EXIT_FRAMES"), out int autoExitFrames) && autoExitFrames > 0)
         {
@@ -494,44 +507,46 @@ public partial class Main : Node3D
 
     private void MountCoreAndWorldRenderers(bool preloadVehicles)
     {
+        Node worldParent = WorldParent;
+
         _atmosphere = new AtmosphereSystem { Name = "AtmosphereSystem" };
-        AddChild(_atmosphere);
+        worldParent.AddChild(_atmosphere);
         _atmosphere.EnsureInitialized();
         _atmosphere.ApplyGraphicsSettings(_graphicsSettings);
 
         _terrain = new TerrainRenderer { Name = "Terrain" };
-        AddChild(_terrain);
+        worldParent.AddChild(_terrain);
         _terrain.ApplyGraphicsSettings(_graphicsSettings);
 
         _worldCity = new WorldCityRenderer { Name = "WorldCity" };
-        AddChild(_worldCity);
+        worldParent.AddChild(_worldCity);
         _worldCity.ApplyGraphicsSettings(_graphicsSettings);
 
         _fortressBreach = new FortressBreachRenderer { Name = "FortressBreach" };
-        AddChild(_fortressBreach);
+        worldParent.AddChild(_fortressBreach);
 
         _streets = new StreetRenderer { Name = "Streets" };
-        AddChild(_streets);
+        worldParent.AddChild(_streets);
 
         _sionWater = new SionWaterRenderer { Name = "SionWater" };
         AddChild(_sionWater);
 
         _foliage = new FoliageRenderer { Name = "Foliage" };
-        AddChild(_foliage);
+        worldParent.AddChild(_foliage);
         _foliage.ApplyGraphicsSettings(_graphicsSettings);
         _atmosphere.BindFoliageRenderer(_foliage);
 
         _props = new WorldPropRenderer { Name = "WorldProps" };
-        AddChild(_props);
+        worldParent.AddChild(_props);
         _props.ApplyGraphicsSettings(_graphicsSettings);
 
         _groundCover = new GroundCoverRenderer { Name = "GroundCover" };
         _groundCover.BindEffect(_atmosphere.GroundCoverEffect);
         _groundCover.ApplyQualityTier((int)_graphicsSettings.TerrainQuality);
-        AddChild(_groundCover);
+        worldParent.AddChild(_groundCover);
 
         _arena = new ArenaRenderer { Name = "Arena" };
-        AddChild(_arena);
+        worldParent.AddChild(_arena);
         _arena.ApplyGraphicsSettings(_graphicsSettings);
         if (preloadVehicles)
         {
@@ -549,10 +564,10 @@ public partial class Main : Node3D
                 AudioServer.SetBusMute(masterBus, true);
             }
         }
-        AddChild(_audio);
+        worldParent.AddChild(_audio);
 
         _precip = new GpuWeatherPrecipitation { Name = "GpuWeatherPrecipitation" };
-        AddChild(_precip);
+        worldParent.AddChild(_precip);
         _precip.ApplyGraphicsSettings(_graphicsSettings);
 
         _camera = new Camera3D
@@ -564,7 +579,7 @@ public partial class Main : Node3D
             Near = 0.55f,
             Far = 42000f
         };
-        AddChild(_camera);
+        worldParent.AddChild(_camera);
     }
 
     private void MountUiAndArenaNodes()
@@ -629,7 +644,7 @@ public partial class Main : Node3D
         }
 
         _cosmeticPreview = new CosmeticPreviewRig { Name = "CosmeticPreviewRig" };
-        AddChild(_cosmeticPreview);
+        WorldParent.AddChild(_cosmeticPreview);
         _cosmeticPreview.BindAssetCache(_arena.AssetCache);
 
         _settingsOverlay = new SettingsOverlay { Name = "SettingsOverlay" };
@@ -723,7 +738,7 @@ public partial class Main : Node3D
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             Visible = false
         };
-        AddChild(_dropReticleMesh);
+        WorldParent.AddChild(_dropReticleMesh);
 
         _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
         _mainMenu.SetDefaults(_callsign, _directoryUrl, _mapKind, DefaultNetPort, _squadSize);
@@ -2051,6 +2066,7 @@ public partial class Main : Node3D
         _screenMode = mode;
         if (mode != ClientScreenMode.InMatch)
         {
+            _hudHiddenForCapture = false;
             _killShotCam.Cancel(KillShotCamCancelReason.MenuOrPause, _realElapsedSeconds);
             Engine.TimeScale = 1.0;
             _audio.SetTimeScale(1.0f);
@@ -2107,7 +2123,7 @@ public partial class Main : Node3D
                 _serverBrowser.SetBrowserVisible(false);
                 _lobbyScreen.SetLobbyVisible(false);
                 _arena.Visible = true;
-                _hud.SetMatchHudActive(true);
+                _hud.SetMatchHudActive(!_hudHiddenForCapture);
                 _hud.SetInputBlocked(false);
                 break;
 
@@ -2764,6 +2780,46 @@ public partial class Main : Node3D
         || GetCliArg("--geotag-pose", allowBareFlag: true) is not null
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_REF_POSE"));
+
+    internal static bool IsCleanFeedRequested()
+    {
+        var args = CollectCliArgs();
+        string? envVal = System.Environment.GetEnvironmentVariable("RTD_CLEAN_FEED");
+        return CleanFeedMirrorMath.TryParseCli(args, envVal, out CleanFeedConfig cfg) && cfg.Enabled;
+    }
+
+    private static List<string> CollectCliArgs()
+    {
+        var combined = new List<string>();
+        combined.AddRange(OS.GetCmdlineUserArgs());
+        combined.AddRange(OS.GetCmdlineArgs());
+        string[] procArgs = System.Environment.GetCommandLineArgs();
+        for (int i = 1; i < procArgs.Length; i++)
+        {
+            combined.Add(procArgs[i]);
+        }
+        return combined;
+    }
+
+    private bool TryInitializeCleanFeed()
+    {
+        var args = CollectCliArgs();
+        string? envVal = System.Environment.GetEnvironmentVariable("RTD_CLEAN_FEED");
+        if (!CleanFeedMirrorMath.TryParseCli(args, envVal, out CleanFeedConfig cfg))
+        {
+            GD.PrintErr("[CleanFeed] Invalid --clean-feed / RTD_CLEAN_FEED dimensions (expected WxH in 320x240..7680x4320).");
+            return false;
+        }
+        if (!cfg.Enabled)
+        {
+            return true;
+        }
+
+        _cleanFeed = new CleanFeedMirror { Name = "CleanFeedMirror" };
+        _cleanFeed.Attach(GetWindow(), cfg);
+        AddChild(_cleanFeed);
+        return true;
+    }
 
     internal static bool HasCmdlineFlag(string flag)
     {
@@ -3575,6 +3631,22 @@ public partial class Main : Node3D
             return;
         }
 
+        if (isDiscretePress &&
+            _screenMode == ClientScreenMode.InMatch &&
+            !_thingUi.IsTextInputFocused &&
+            !_hud.IsUiTextInputFocused &&
+            !_settingsOverlay.IsTextInputFocused &&
+            @event is InputEventKey hudToggleKey &&
+            hudToggleKey.Pressed &&
+            !hudToggleKey.Echo &&
+            (hudToggleKey.Keycode == Key.F10 || (hudToggleKey.Keycode == Key.H && hudToggleKey.AltPressed)))
+        {
+            _hudHiddenForCapture = !_hudHiddenForCapture;
+            _hud.SetMatchHudActive(!_hudHiddenForCapture);
+            SyncMouseMode();
+            return;
+        }
+
         if (@event is InputEventKey escKey && escKey.Pressed && !escKey.Echo && escKey.Keycode == Key.Escape)
         {
             if (_killShotCam.NotifyPlayerInput(KillCamInputKind.KeyOrButton, 0f, _realElapsedSeconds))
@@ -4090,7 +4162,7 @@ public partial class Main : Node3D
             _perfTimePhysicsProcess.Add(Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000.0);
             if (ArenaSession.PerfEnabled)
             {
-                _perfViewportGpuMs.Add(RenderingServer.ViewportGetMeasuredRenderTimeGpu(GetViewport().GetViewportRid()));
+                _perfViewportGpuMs.Add(RenderingServer.ViewportGetMeasuredRenderTimeGpu(PerfViewportRid));
             }
 
             _perfFrameCount++;
@@ -4460,7 +4532,7 @@ public partial class Main : Node3D
         }
         if (_atmosphere.VolumetricEffect is { } volFx)
         {
-            Rid vpRid = GetViewport().GetViewportRid();
+            Rid vpRid = PerfViewportRid;
             double vpGpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(vpRid);
             double vpCpuMs = RenderingServer.ViewportGetMeasuredRenderTimeCpu(vpRid);
             GD.Print($"Cut10bGpuMs: total={volFx.LastTotalGpuMs:F3} flow={volFx.LastFlowGpuMs:F3} mboit={volFx.LastMboitGpuMs:F3} cull={volFx.LastCullGpuMs:F3} march={volFx.LastMarchGpuMs:F3} clouds={volFx.LastCloudGpuMs:F3} godrays={volFx.LastGodrayGpuMs:F3} comp={volFx.LastCompGpuMs:F3} marchSize={volFx.LastMarchSize.X}x{volFx.LastMarchSize.Y} cloudSize={volFx.LastCloudSize.X}x{volFx.LastCloudSize.Y} maxSteps={volFx.CurrentMaxSteps} maxIter={volFx.CurrentMaxIter} vfxRes={_graphicsSettings.VfxResolution} volSamples={_graphicsSettings.VolumetricSamples} sdfgi={_graphicsSettings.SdfgiQuality} viewportGpuMs={vpGpuMs:F2} viewportCpuMs={vpCpuMs:F2}");
@@ -4954,7 +5026,7 @@ public partial class Main : Node3D
         }
 
         var spec = player.Grid.Spec;
-        Vector2 screenSize = GetViewport().GetVisibleRect().Size;
+        Vector2 screenSize = (_camera.GetViewport() ?? GetViewport()).GetVisibleRect().Size;
         if (screenSize.X < 2f || screenSize.Y < 2f)
         {
             var fallback = (
@@ -5438,6 +5510,10 @@ public partial class Main : Node3D
         if (!float.IsFinite(sp.X) || !float.IsFinite(sp.Y))
         {
             return (true, false, Vector2.Zero, camLocal);
+        }
+        if (_cleanFeed is not null)
+        {
+            sp = _cleanFeed.MapWorldViewportToMainCanvas(sp, GetViewport().GetVisibleRect().Size);
         }
         return (true, true, sp, camLocal);
     }

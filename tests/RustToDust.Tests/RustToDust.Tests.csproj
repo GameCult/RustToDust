@@ -39,6 +39,7 @@
     <Compile Include="..\..\client\BuildingPbrCodec.cs" Link="Client\BuildingPbrCodec.cs" />
     <Compile Include="..\..\client\SionAsyncTileStageQueue.cs" Link="Client\SionAsyncTileStageQueue.cs" />
     <Compile Include="..\..\client\SkyVisibilityGrid.cs" Link="Client\SkyVisibilityGrid.cs" />
+    <Compile Include="..\..\client\CleanFeedMirrorMath.cs" Link="Client\CleanFeedMirrorMath.cs" />
   </ItemGroup>
 
   <ItemGroup>
