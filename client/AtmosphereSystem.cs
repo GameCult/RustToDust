@@ -350,6 +350,7 @@ public partial class AtmosphereSystem : Node
         _targetWeather = sanitized;
         _visualWeather.Mode = sanitized.Mode;
         _visualWeather.Source = sanitized.Source;
+        _visualWeather.TimeOfDay = sanitized.TimeOfDay;
         _visualWeather.WmoCode = sanitized.WmoCode;
         _visualWeather.ObservedAtUnixSeconds = sanitized.ObservedAtUnixSeconds;
         _visualWeather.SolarElevationDeg = sanitized.SolarElevationDeg;
@@ -385,6 +386,7 @@ public partial class AtmosphereSystem : Node
 
         _visualWeather.Mode = _targetWeather.Mode;
         _visualWeather.Source = _targetWeather.Source;
+        _visualWeather.TimeOfDay = _targetWeather.TimeOfDay;
         _visualWeather.WmoCode = _targetWeather.WmoCode;
         _visualWeather.ObservedAtUnixSeconds = _targetWeather.ObservedAtUnixSeconds;
         _visualWeather.SolarElevationDeg = Mathf.Lerp(_visualWeather.SolarElevationDeg, _targetWeather.SolarElevationDeg, alpha);
@@ -428,10 +430,11 @@ public partial class AtmosphereSystem : Node
         }
         AtmosphereLutBaker.AtmospherePreset preset = baked.Preset;
 
-        bool useDynamicSolar = _visualWeather.Mode == WeatherMode.GoldenHour ||
+        bool useDynamicSolar = _visualWeather.TimeOfDay != TimeOfDayMode.Day ||
+            _visualWeather.Mode == WeatherMode.GoldenHour ||
+            _visualWeather.Mode == WeatherMode.NightClear ||
             (_currentMapKind == ArenaMapKind.Sion &&
              (_visualWeather.Mode == WeatherMode.LiveSion ||
-              _visualWeather.Mode == WeatherMode.NightClear ||
               MathF.Abs(_visualWeather.SolarElevationDeg - 36f) > 0.5f));
 
         float solarElevDeg = useDynamicSolar ? _visualWeather.SolarElevationDeg : -preset.SunPitchDeg;

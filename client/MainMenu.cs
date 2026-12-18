@@ -87,7 +87,6 @@ public sealed partial class MainMenu : Godot.Node
     private OverlayKind _overlayKind = OverlayKind.Hidden;
 
     private string _callsign = GameSettings.DefaultCallsign;
-    private byte _soloSquadSize = 3;
     private string _statusText = string.Empty;
     private bool _statusIsError;
     private bool _hostPanelOpen;
@@ -105,7 +104,7 @@ public sealed partial class MainMenu : Godot.Node
     private string _hostError = string.Empty;
     private string _pauseContext = "COMBAT ACTIVE";
 
-    public event Action<ArenaMapKind, string, byte>? PlaySoloRequested;
+    public event Action<string>? SoloMenuRequested;
     public event Action<string>? ServerBrowserRequested;
     public event Action<int, string, ArenaMapKind, bool, string, byte>? HostLobbyRequested;
     public event Action<string>? CallsignChanged;
@@ -147,18 +146,16 @@ public sealed partial class MainMenu : Godot.Node
         }
     }
 
-    public byte SelectedSoloSquadSize => _soloSquadSize;
     public byte SelectedHostSquadSize => _hostSquadSize;
 
     public void BindThingUi(ThingUiLayer thingUi)
     {
         _thingUi = thingUi ?? throw new ArgumentNullException(nameof(thingUi));
 
-        var schemaMembers = new string[20 + MainMenuCosmeticsState.SchemaMembers.Length];
+        var schemaMembers = new string[19 + MainMenuCosmeticsState.SchemaMembers.Length];
         string[] baseMembers =
         {
             "callsign",
-            "solo_squad",
             "status_text",
             "show_status_info",
             "show_status_error",
@@ -304,7 +301,6 @@ public sealed partial class MainMenu : Godot.Node
         _directoryUrl = directoryUrl ?? string.Empty;
         _callsign = GameSettings.SanitizeCallsign(callsign);
         byte clampedSquad = (byte)Math.Clamp((int)defaultSquadSize, 1, 4);
-        _soloSquadSize = clampedSquad;
         _hostSquadSize = clampedSquad;
         _portText = defaultPort.ToString(CultureInfo.InvariantCulture);
         _hostMap = defaultMap;
@@ -350,7 +346,6 @@ public sealed partial class MainMenu : Godot.Node
 
         bool hasStatus = !string.IsNullOrEmpty(_statusText);
         bool hasHostErr = !string.IsNullOrEmpty(_hostError);
-        string soloSquadStr = _soloSquadSize.ToString(CultureInfo.InvariantCulture);
         string hostSquadStr = _hostSquadSize.ToString(CultureInfo.InvariantCulture);
         string hostMapStr = _hostMap == ArenaMapKind.Desert ? "desert" : "sion";
 
@@ -358,9 +353,8 @@ public sealed partial class MainMenu : Godot.Node
 
         _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, MainMenuStateSchema, MainMenuStateKey, (ref MessagePack.MessagePackWriter w) =>
         {
-            w.WriteArrayHeader(20 + MainMenuCosmeticsState.SchemaMembers.Length);
+            w.WriteArrayHeader(19 + MainMenuCosmeticsState.SchemaMembers.Length);
             w.Write(_callsign);
-            w.Write(soloSquadStr);
             w.Write(_statusText);
             w.Write(hasStatus && !_statusIsError);
             w.Write(hasStatus && _statusIsError);
@@ -466,25 +460,8 @@ public sealed partial class MainMenu : Godot.Node
                 PushMainMenuState();
                 return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
-            case "mm_select_solo_squad":
-            {
-                if (TryGetCapturedChoice(inv, "mm_solo_squad", out string? choice) &&
-                    byte.TryParse(choice, NumberStyles.Integer, CultureInfo.InvariantCulture, out byte sq))
-                {
-                    byte clamped = (byte)Math.Clamp((int)sq, 1, 4);
-                    _soloSquadSize = clamped;
-                    _hostSquadSize = clamped;
-                    PushMainMenuState();
-                }
-                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
-            }
-
-            case "mm_play_sion":
-                PlaySoloRequested?.Invoke(ArenaMapKind.Sion, _callsign, _soloSquadSize);
-                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
-
-            case "mm_play_desert":
-                PlaySoloRequested?.Invoke(ArenaMapKind.Desert, _callsign, _soloSquadSize);
+            case "mm_play_solo":
+                SoloMenuRequested?.Invoke(_callsign);
                 return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
             case "mm_browser":
@@ -813,16 +790,9 @@ public sealed partial class MainMenu : Godot.Node
                     TextInputField("mm_callsign", GameSettings.DefaultCallsign, StateBindText(st, "callsign"), "mm_submit_callsign")
                 }, gap: 10.0),
 
-                Row("mm_sq_row", new ThingNode[]
-                {
-                    FixedLabel("mm_sq_lbl", "SQUAD MODE", 82.0, "body_muted"),
-                    SelectField("mm_solo_squad", SquadOptions, st, "solo_squad", "mm_select_solo_squad")
-                }, gap: 10.0),
-
                 Divider("mm_div2"),
 
-                ImperialButton("mm_btn_sion", "PLAY SOLO — SION", "mm_play_sion", ImperialThingPalette.OliveCol, minHeight: 35.0),
-                ImperialButton("mm_btn_desert", "PLAY SOLO — DESERT", "mm_play_desert", ImperialThingPalette.OrangeCol, minHeight: 35.0),
+                ImperialButton("mm_btn_solo", "PLAY SOLO", "mm_play_solo", ImperialThingPalette.OliveCol, minHeight: 36.0),
                 ImperialButton("mm_btn_browser", "SERVER BROWSER", "mm_browser", ImperialThingPalette.CyanCol, minHeight: 35.0),
                 ImperialButton("mm_btn_host", "HOST MATCH", "mm_toggle_host", ImperialThingPalette.GoldCol, minHeight: 35.0),
                 ImperialButton("mm_customize", "CUSTOMIZE RIG", "mm_toggle_customize", ImperialThingPalette.GoldCol, minHeight: 35.0),
@@ -1001,9 +971,7 @@ public sealed partial class MainMenu : Godot.Node
             commands: new[]
             {
                 Cmd("mm_submit_callsign", "mm_callsign"),
-                Cmd("mm_select_solo_squad", "mm_solo_squad"),
-                Cmd("mm_play_sion", "mm_callsign"),
-                Cmd("mm_play_desert", "mm_callsign"),
+                Cmd("mm_play_solo", "mm_callsign"),
                 Cmd("mm_browser", "mm_callsign"),
                 Cmd("mm_toggle_host", "mm_callsign"),
                 Cmd("mm_toggle_customize", "mm_callsign"),

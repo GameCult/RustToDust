@@ -588,7 +588,7 @@ public partial class Main : Node3D
         _hud.BindThingUi(_thingUi);
 
         _mainMenu = new MainMenu { Name = "MainMenu" };
-        _mainMenu.PlaySoloRequested += OnMainMenuPlaySolo;
+        _mainMenu.SoloMenuRequested += OnMainMenuSoloMenu;
         _mainMenu.ServerBrowserRequested += OnMainMenuServerBrowser;
         _mainMenu.HostLobbyRequested += OnMainMenuHostLobby;
         _mainMenu.CallsignChanged += OnInteractiveCallsignChanged;
@@ -747,7 +747,9 @@ public partial class Main : Node3D
 
     private void LaunchInitialDestination(bool backdropAlreadyWarmed)
     {
-        bool hasLiveWeatherEnv = TryParseWeatherEnv(out WeatherMode envWeatherMode) && envWeatherMode == WeatherMode.LiveSion;
+        bool hasLiveWeatherEnv =
+            (TryParseWeatherEnv(out WeatherMode envWeatherMode) && envWeatherMode == WeatherMode.LiveSion) ||
+            (TryParseTimeOfDayEnv(out TimeOfDayMode envTodMode) && envTodMode == TimeOfDayMode.Live);
         if ((!IsAutomatedRun || hasLiveWeatherEnv) &&
             DisplayServer.GetName() != "headless" &&
             !string.Equals(System.Environment.GetEnvironmentVariable("RTD_WEATHER_OFFLINE"), "1", StringComparison.Ordinal))
@@ -1854,15 +1856,23 @@ public partial class Main : Node3D
 
         try
         {
+            WeatherMode initMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
+            TimeOfDayMode initTod = ResolveStartupTimeOfDayMode(initMode, out bool hasEnvTod);
             var localSession = new LocalArenaSession(
                 seed,
                 _mapKind,
                 _callsign,
                 skipInitialDrop,
                 squadSize: _squadSize,
-                localCosmetics: _gameSettings.Cosmetics);
-            WeatherMode initMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
-            localSession.ApplyAuthoritativeWeather(ResolveEffectiveWeather(initMode, _mapKind, hasEnvWeather));
+                localCosmetics: _gameSettings.Cosmetics,
+                startInLobby: false,
+                weatherMode: initMode,
+                timeOfDayMode: initTod);
+            if (_liveWeatherProvider?.LatestWeather is { } latestLive)
+            {
+                localSession.SeedLiveWeatherObservation(latestLive);
+            }
+            localSession.ApplyAuthoritativeWeather(ResolveEffectiveWeather(initMode, initTod, _mapKind, hasEnvWeather, hasEnvTod));
             _session = localSession;
             SetScreenMode(ClientScreenMode.InMatch);
             BindSessionPresentation(resetCamera: true);
@@ -1964,7 +1974,8 @@ public partial class Main : Node3D
         {
             _atmosphere.ApplyMap(ArenaMapKind.Sion);
             WeatherMode menuMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
-            _atmosphere.SnapWeather(ResolveEffectiveWeather(menuMode, ArenaMapKind.Sion, hasEnvWeather));
+            TimeOfDayMode menuTod = ResolveStartupTimeOfDayMode(menuMode, out bool hasEnvTod);
+            _atmosphere.SnapWeather(ResolveEffectiveWeather(menuMode, menuTod, ArenaMapKind.Sion, hasEnvWeather, hasEnvTod));
             _atmosphere.RebuildSkyVisibility(ArenaMapKind.Sion, _menuSionTerrain, _menuSionData.CityCatalog, null, null);
             _menuBackdropAtmoApplied = true;
         }
@@ -2200,7 +2211,11 @@ public partial class Main : Node3D
                 hostSession.Host.AttachLiveWeatherProvider(_liveWeatherProvider, takeOwnership: false);
             }
             WeatherMode hostWeatherMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
-            hostSession.Host.SetWeatherMode(hostWeatherMode, ResolveEffectiveWeather(hostWeatherMode, mapKind, hasEnvWeather));
+            TimeOfDayMode hostTodMode = ResolveStartupTimeOfDayMode(hostWeatherMode, out bool hasEnvTod);
+            hostSession.Host.SetEnvironment(
+                hostWeatherMode,
+                hostTodMode,
+                ResolveEffectiveWeather(hostWeatherMode, hostTodMode, mapKind, hasEnvWeather, hasEnvTod));
 
             DisposeSessionAndDirectory();
             _session = hostSession;
@@ -2364,14 +2379,55 @@ public partial class Main : Node3D
     internal int ResolveSeedForRematch() =>
         _pinnedSeed ?? MatchRules.RollFreshRandomSeed();
 
-    private void OnMainMenuPlaySolo(ArenaMapKind mapKind, string callsign, byte squadSize)
+    private void OnMainMenuSoloMenu(string callsign)
     {
         _mainMenu.SetCustomizePanelOpen(false);
+        _mainMenu.SetHostPanelOpen(false);
         string nextCallsign = CommitCallsignForSessionLaunch(callsign, GameSettings.DefaultCallsign);
-        _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
         SyncCallsignState(nextCallsign);
         _seed = ResolveSeedForSessionLaunch();
-        Reset(_seed, mapKind, skipInitialDrop: false, squadSize: _squadSize);
+        StartSoloLobby(_seed, _mapKind, _squadSize);
+    }
+
+    internal void StartSoloLobby(int seed, ArenaMapKind mapKind, byte squadSize)
+    {
+        _seed = seed;
+        _mapKind = mapKind;
+        _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
+        DisposeSessionAndDirectory();
+        Failure = null;
+        _hud.SetNetworkError(null);
+
+        try
+        {
+            WeatherMode initWeather = ResolveStartupWeatherMode(out bool hasEnvWeather);
+            TimeOfDayMode initTod = ResolveStartupTimeOfDayMode(initWeather, out bool hasEnvTod);
+            (WeatherMode normWeather, TimeOfDayMode normTod) = WeatherPresets.NormalizeEnvironment(initWeather, initTod);
+
+            var localSession = new LocalArenaSession(
+                seed,
+                mapKind,
+                _callsign,
+                skipInitialDrop: false,
+                squadSize: _squadSize,
+                localCosmetics: _gameSettings.Cosmetics,
+                startInLobby: true,
+                weatherMode: normWeather,
+                timeOfDayMode: normTod);
+            if (_liveWeatherProvider?.LatestWeather is { } latestLive)
+            {
+                localSession.SeedLiveWeatherObservation(latestLive);
+            }
+            localSession.ApplyAuthoritativeWeather(ResolveEffectiveWeather(normWeather, normTod, mapKind, hasEnvWeather, hasEnvTod));
+            _session = localSession;
+            SetScreenMode(ClientScreenMode.Lobby);
+            BindSessionPresentation(resetCamera: true);
+        }
+        catch (Exception ex)
+        {
+            Failure = ex.Message;
+            GD.PushError("Solo lobby startup failed: " + ex);
+        }
     }
 
     private void OnMainMenuServerBrowser(string callsign)
@@ -2784,18 +2840,25 @@ public partial class Main : Node3D
 
         if (!IsAutomatedRun)
         {
-            WeatherState nextW = ResolveEffectiveWeather(settings.DefaultWeatherMode, _mapKind);
+            WeatherState nextW = ResolveEffectiveWeather(settings.DefaultWeatherMode, settings.DefaultTimeOfDayMode, _mapKind);
             if (_session is LocalArenaSession local)
             {
-                local.ApplyAuthoritativeWeather(nextW);
+                if (local.ViewState.Phase == MatchPhase.Lobby)
+                {
+                    local.RequestSetEnvironment(settings.DefaultWeatherMode, settings.DefaultTimeOfDayMode);
+                }
+                else
+                {
+                    local.ApplyAuthoritativeWeather(nextW);
+                }
             }
             else if (_session is ListenHostArenaSession host)
             {
-                host.Host.SetWeatherMode(settings.DefaultWeatherMode, nextW);
+                host.Host.SetEnvironment(settings.DefaultWeatherMode, settings.DefaultTimeOfDayMode, nextW);
             }
             else if (_session is null)
             {
-                _atmosphere.SetTargetWeather(ResolveEffectiveWeather(settings.DefaultWeatherMode, ArenaMapKind.Sion));
+                _atmosphere.SetTargetWeather(ResolveEffectiveWeather(settings.DefaultWeatherMode, settings.DefaultTimeOfDayMode, ArenaMapKind.Sion));
             }
         }
 
@@ -2883,6 +2946,45 @@ public partial class Main : Node3D
         }
     }
 
+    internal static bool TryParseTimeOfDayEnv(out TimeOfDayMode mode)
+    {
+        string? raw = System.Environment.GetEnvironmentVariable("RTD_TIME_OF_DAY");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            mode = default;
+            return false;
+        }
+        switch (raw.Trim().ToLowerInvariant())
+        {
+            case "live":
+                mode = TimeOfDayMode.Live;
+                return true;
+            case "dawn":
+            case "sunrise":
+                mode = TimeOfDayMode.Dawn;
+                return true;
+            case "day":
+            case "daylight":
+                mode = TimeOfDayMode.Day;
+                return true;
+            case "golden":
+            case "golden_hour":
+            case "goldenhour":
+                mode = TimeOfDayMode.GoldenHour;
+                return true;
+            case "dusk":
+            case "sunset":
+                mode = TimeOfDayMode.Dusk;
+                return true;
+            case "night":
+                mode = TimeOfDayMode.Night;
+                return true;
+            default:
+                mode = default;
+                return false;
+        }
+    }
+
     internal WeatherMode ResolveStartupWeatherMode(out bool hasEnvOverride)
     {
         if (TryParseWeatherEnv(out WeatherMode envMode))
@@ -2894,30 +2996,49 @@ public partial class Main : Node3D
         return IsAutomatedRun ? WeatherMode.Clear : _gameSettings.DefaultWeatherMode;
     }
 
+    internal TimeOfDayMode ResolveStartupTimeOfDayMode(WeatherMode weatherMode, out bool hasEnvOverride)
+    {
+        if (TryParseTimeOfDayEnv(out TimeOfDayMode envTod))
+        {
+            hasEnvOverride = true;
+            return envTod;
+        }
+        hasEnvOverride = false;
+        if (weatherMode == WeatherMode.NightClear)
+        {
+            return TimeOfDayMode.Night;
+        }
+        if (weatherMode == WeatherMode.GoldenHour)
+        {
+            return TimeOfDayMode.GoldenHour;
+        }
+        return IsAutomatedRun ? TimeOfDayMode.Day : _gameSettings.DefaultTimeOfDayMode;
+    }
+
     internal WeatherState ResolveEffectiveWeather(WeatherMode mode, ArenaMapKind mapKind, bool hasEnvOverride = false)
     {
-        if (mapKind == ArenaMapKind.Desert && mode == WeatherMode.LiveSion)
-        {
-            return WeatherPresets.ClearDesert;
-        }
-        if (mode == WeatherMode.LiveSion)
-        {
-            if (IsAutomatedRun && !hasEnvOverride)
-            {
-                return WeatherPresets.ClearAlpine;
-            }
-            DateTimeOffset now = DateTimeOffset.UtcNow;
-            WeatherState.ComputeSionSolarAnglesUtc(now, out float el, out float az);
-            WeatherState baseState = _liveWeatherProvider?.LatestWeather is { } live
-                ? live
-                : WeatherPresets.ForMode(WeatherMode.LiveSion, mapKind);
-            baseState.Mode = WeatherMode.LiveSion;
-            baseState.ObservedAtUtc = now;
-            baseState.SolarElevationDeg = el;
-            baseState.SolarAzimuthDeg = az;
-            return baseState;
-        }
-        return WeatherPresets.ForMode(mode, mapKind);
+        TimeOfDayMode tod = ResolveStartupTimeOfDayMode(mode, out bool hasTodOverride);
+        return ResolveEffectiveWeather(mode, tod, mapKind, hasEnvOverride, hasTodOverride);
+    }
+
+    internal WeatherState ResolveEffectiveWeather(
+        WeatherMode mode,
+        TimeOfDayMode timeOfDayMode,
+        ArenaMapKind mapKind,
+        bool hasEnvWeatherOverride = false,
+        bool hasEnvTodOverride = false)
+    {
+        WeatherMode effWeather = (IsAutomatedRun && mode == WeatherMode.LiveSion && !hasEnvWeatherOverride)
+            ? WeatherMode.Clear
+            : mode;
+        TimeOfDayMode effTod = (IsAutomatedRun && timeOfDayMode == TimeOfDayMode.Live && !hasEnvTodOverride)
+            ? TimeOfDayMode.Day
+            : timeOfDayMode;
+        return WeatherPresets.Resolve(
+            effWeather,
+            effTod,
+            mapKind,
+            _liveWeatherProvider?.LatestWeather);
     }
 
     private static string? ResolveLiveWeatherCachePath()
@@ -3968,51 +4089,64 @@ public partial class Main : Node3D
             _settingsOverlay.SetWeatherTelemetrySummary(summary);
             _lobbyScreen.SetWeatherTelemetrySummary(summary);
 
-            if (_gameSettings.DefaultWeatherMode == WeatherMode.LiveSion)
+            if (_session is LocalArenaSession local)
             {
-                if (_session is LocalArenaSession local && _mapKind == ArenaMapKind.Sion)
+                local.SeedLiveWeatherObservation(liveUpdated);
+                WeatherMode activeMode = local.LobbyState is { } soloLobby
+                    ? (WeatherMode)soloLobby.SelectedWeatherMode
+                    : local.ViewState.Weather.Mode;
+                TimeOfDayMode activeTod = local.LobbyState is { } soloLobby2
+                    ? (TimeOfDayMode)soloLobby2.SelectedTimeOfDayMode
+                    : local.ViewState.Weather.TimeOfDay;
+                if (_mapKind == ArenaMapKind.Sion && activeMode == WeatherMode.LiveSion)
                 {
-                    local.ApplyAuthoritativeWeather(liveUpdated);
+                    local.ApplyAuthoritativeWeather(WeatherPresets.Resolve(
+                        WeatherMode.LiveSion,
+                        activeTod,
+                        ArenaMapKind.Sion,
+                        liveUpdated));
                 }
-                else if (_session is null)
-                {
-                    _atmosphere.SetTargetWeather(liveUpdated);
-                }
+            }
+            else if (_session is null && _gameSettings.DefaultWeatherMode == WeatherMode.LiveSion)
+            {
+                _atmosphere.SetTargetWeather(WeatherPresets.Resolve(
+                    WeatherMode.LiveSion,
+                    _gameSettings.DefaultTimeOfDayMode,
+                    ArenaMapKind.Sion,
+                    liveUpdated));
             }
         }
 
-        // Ruling 1B: keep live Sion solar clock synced while LiveSion is active interactively
+        // Keep live Sion solar clock synced whenever TimeOfDayMode == Live (even under preset weather)
         if (_realElapsedSeconds - _lastSolarClockSyncRealSec >= 10.0)
         {
             _lastSolarClockSyncRealSec = _realElapsedSeconds;
             if (_session is LocalArenaSession local &&
                 _mapKind == ArenaMapKind.Sion &&
-                local.ViewState.Weather.Mode == WeatherMode.LiveSion &&
                 !_showcaseConfigured)
             {
-                var updated = local.ViewState.Weather.Clone();
-                DateTimeOffset now = DateTimeOffset.UtcNow;
-                WeatherState.ComputeSionSolarAnglesUtc(now, out float el, out float az);
-                updated.ObservedAtUtc = now;
-                updated.SolarElevationDeg = el;
-                updated.SolarAzimuthDeg = az;
-                local.ApplyAuthoritativeWeather(updated);
+                WeatherMode activeMode = local.LobbyState is { } soloLobby
+                    ? (WeatherMode)soloLobby.SelectedWeatherMode
+                    : local.ViewState.Weather.Mode;
+                TimeOfDayMode activeTod = local.LobbyState is { } soloLobby2
+                    ? (TimeOfDayMode)soloLobby2.SelectedTimeOfDayMode
+                    : local.ViewState.Weather.TimeOfDay;
+                if (activeTod == TimeOfDayMode.Live)
+                {
+                    local.ApplyAuthoritativeWeather(WeatherPresets.Resolve(
+                        activeMode,
+                        TimeOfDayMode.Live,
+                        ArenaMapKind.Sion,
+                        _liveWeatherProvider.LatestWeather ?? local.ViewState.Weather,
+                        DateTimeOffset.UtcNow));
+                }
             }
-            else if (_session is ListenHostArenaSession host &&
-                     host.ViewState.Weather.Mode == WeatherMode.LiveSion &&
-                     host.ViewState.MapKind == ArenaMapKind.Sion)
+            else if (_session is null && _gameSettings.DefaultTimeOfDayMode == TimeOfDayMode.Live)
             {
-                var updated = host.ViewState.Weather.Clone();
-                DateTimeOffset now = DateTimeOffset.UtcNow;
-                WeatherState.ComputeSionSolarAnglesUtc(now, out float el, out float az);
-                updated.ObservedAtUtc = now;
-                updated.SolarElevationDeg = el;
-                updated.SolarAzimuthDeg = az;
-                host.ApplyAuthoritativeWeather(updated);
-            }
-            else if (_session is null && _gameSettings.DefaultWeatherMode == WeatherMode.LiveSion)
-            {
-                _atmosphere.SetTargetWeather(ResolveEffectiveWeather(WeatherMode.LiveSion, ArenaMapKind.Sion));
+                _atmosphere.SetTargetWeather(ResolveEffectiveWeather(
+                    _gameSettings.DefaultWeatherMode,
+                    TimeOfDayMode.Live,
+                    ArenaMapKind.Sion));
             }
         }
     }
