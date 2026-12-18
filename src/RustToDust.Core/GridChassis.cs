@@ -550,12 +550,14 @@ namespace RustToDust.Core
             InjectHardpointHeat(hp, heat);
         }
 
-        public void StepHeat(float dt)
+        public void StepHeat(float dt, float ambientCoolingMultiplier = 1f)
         {
             if (dt <= 0f)
             {
                 return;
             }
+
+            float coolMult = MathF.Max(0.1f, ambientCoolingMultiplier);
 
             int w = Spec.Width;
             int h = Spec.Height;
@@ -616,7 +618,7 @@ namespace RustToDust.Core
                     }
 
                     float t = MathF.Max(0f, temp[idx]);
-                    float radLoss = MathF.Pow(t, RadiationExponent) * RadiationMultiplier * subDt;
+                    float radLoss = MathF.Pow(t, RadiationExponent) * RadiationMultiplier * coolMult * subDt;
                     netHeat[idx] -= radLoss;
                 }
 
@@ -647,7 +649,7 @@ namespace RustToDust.Core
                         continue;
                     }
 
-                    float coolPerCell = (mod.Spec.CoolingPower * perf * subDt) / activeCells;
+                    float coolPerCell = (mod.Spec.CoolingPower * perf * coolMult * subDt) / activeCells;
                     for (int dy = 0; dy < hp.Height; dy++)
                     {
                         int cy = hp.Y + dy;

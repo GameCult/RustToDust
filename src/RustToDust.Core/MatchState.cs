@@ -673,6 +673,55 @@ namespace RustToDust.Core
             Catalog.Spectre
         };
 
+        public static readonly ChassisSpec[] Wave0SionChassisPool =
+        {
+            Catalog.Hornet,
+            Catalog.Ferret,
+            Catalog.Kestrel,
+            Catalog.Mule,
+            Catalog.Raptor,
+            Catalog.Spectre,
+            Catalog.Hornet,
+            Catalog.Ferret,
+            Catalog.Mule,
+            Catalog.Raptor
+        };
+
+        public static bool IsPointWadingInWater(
+            SionMapData? sionMap,
+            TerrainField terrain,
+            ChassisSpec spec,
+            float x,
+            float y,
+            float z,
+            bool isGroundedActive)
+        {
+            if (!isGroundedActive || sionMap is null || spec.IsVtol || !sionMap.IsWaterAt(x, z))
+            {
+                return false;
+            }
+
+            float terrainY = terrain.SampleHeight(x, z);
+            float footY = y - MatchRules.GetRideHeight(spec);
+            if (footY - terrainY > MatchRules.WaterWadingMaxAglMeters)
+            {
+                return false;
+            }
+
+            float streetY = sionMap.Streets.SampleStreetMaxY(x, z);
+            if (float.IsFinite(streetY) &&
+                streetY > terrainY + 0.25f &&
+                footY >= streetY - MatchRules.WaterBridgeDeckClearanceMeters)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public bool IsContenderWadingInWater(ContenderState c) =>
+            IsPointWadingInWater(SionMap, Terrain, c.Grid.Spec, c.X, c.Y, c.Z, c.IsGroundedActive);
+
         private readonly bool _pendingSkipInitialDrop;
         private readonly List<GearDropTarget> _pendingLootTargets;
         private readonly List<(int ContenderId, float X, float Z, float Yaw)> _pendingContenderTargets;
@@ -2206,6 +2255,36 @@ namespace RustToDust.Core
             };
         }
 
+        private ModuleSpec[] BuildWave0SionModulePool()
+        {
+            ulong seed = (ulong)(uint)Seed;
+            return new[]
+            {
+                Catalog.Autocannon, Catalog.Flak,
+                Catalog.PointDefenseFlak, Catalog.TurboCore,
+                Catalog.CopperRad, Catalog.WeldedPlate,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 0).Module,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 1).Module,
+                Catalog.Autocannon, Catalog.Flak,
+                Catalog.PointDefenseFlak, Catalog.DieselCore,
+                Catalog.CopperRad, Catalog.WeldedPlate,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 2).Module,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 3).Module,
+                Catalog.Mg762, Catalog.Mg762,
+                Catalog.DieselCore, Catalog.CopperRad,
+                Catalog.Autocannon, Catalog.Flak,
+                Catalog.PointDefenseFlak, Catalog.TurboCore,
+                Catalog.CopperRad, Catalog.WeldedPlate,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 4).Module,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 5).Module,
+                Catalog.Autocannon, Catalog.Flak,
+                Catalog.PointDefenseFlak, Catalog.DieselCore,
+                Catalog.CopperRad, Catalog.WeldedPlate,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 6).Module,
+                ProceduralWeaponGenerator.RollForWave(0, seed, 7).Module
+            };
+        }
+
         private List<GearDropTarget> BuildInitialLootTargetsDesert()
         {
             var lootRng = CreateLootRng(Seed, 0x44455352L);
@@ -2519,119 +2598,120 @@ namespace RustToDust.Core
         private List<GearDropTarget> BuildInitialLootTargetsSion()
         {
             var lootRng = CreateLootRng(Seed, 0x53494F4EL);
-            var chassisPool = (ChassisSpec[])Wave0ChassisPool.Clone();
+            var chassisPool = (ChassisSpec[])Wave0SionChassisPool.Clone();
             ShuffleInPlace(chassisPool, lootRng);
 
-            ModuleSpec[] salvagePool = BuildWave0ModulePool();
+            ModuleSpec[] salvagePool = BuildWave0SionModulePool();
             ShuffleInPlace(salvagePool, lootRng);
 
-            var targets = new List<GearDropTarget>(34);
-            var p = Contenders[0];
-            float pYaw = p.Yaw;
+            var targets = new List<GearDropTarget>(60);
 
-            // 6 Light/Medium early-skirmish chassis (2 near P0, 2 in 110-190m ring sector, 2 outer)
-            float chassisSideSign = lootRng.Next(2) == 0 ? -1f : 1f;
+            static float SampleSectorAngle(Random rng, float phase, int idx, int count)
+            {
+                float step = MathF.Tau / Math.Max(1, count);
+                return phase + idx * step + ((float)rng.NextDouble() - 0.5f) * (step * 0.65f);
+            }
+
+            static float SampleBandRadius(Random rng, float minR, float maxR, int idx, int bandCount)
+            {
+                float span = maxR - minR;
+                float subMin = minR + (idx % Math.Max(1, bandCount)) * (span / Math.Max(1, bandCount));
+                float subSpan = span / Math.Max(1, bandCount);
+                return subMin + (float)rng.NextDouble() * subSpan;
+            }
+
+            // 10 Light/Medium chassis (2 mid-ring [115, 185]m, 4 mid-outer [240, 600]m, 4 perimeter [640, 940]m)
             float midChassisPhase = (float)lootRng.NextDouble() * MathF.Tau;
-            float outerChassisPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            float midOuterChassisPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            float perimChassisPhase = (float)lootRng.NextDouble() * MathF.Tau;
             for (int i = 0; i < chassisPool.Length; i++)
             {
                 var spec = chassisPool[i];
                 float pad = MathF.Max(spec.HalfWidth, spec.HalfLength) + 3.5f;
-                float candX;
-                float candZ;
+                float angle;
+                float r;
                 if (i < 2)
                 {
-                    float side = (i == 0 ? 1f : -1f) * chassisSideSign;
-                    float localAng = pYaw + side * (0.38f + (float)lootRng.NextDouble() * 0.44f);
-                    float localR = 30f + (float)lootRng.NextDouble() * 18f;
-                    candX = p.X + MathF.Sin(localAng) * localR;
-                    candZ = p.Z + MathF.Cos(localAng) * localR;
+                    angle = SampleSectorAngle(lootRng, midChassisPhase, i, 2);
+                    r = SampleBandRadius(lootRng, 122f, 178f, i, 2);
                 }
-                else if (i < 4)
+                else if (i < 6)
                 {
-                    int midIdx = i - 2;
-                    float angle = midChassisPhase + midIdx * (MathF.Tau * 0.5f) + ((float)lootRng.NextDouble() - 0.5f) * 1.4f;
-                    float r = 124f + midIdx * 24f + (float)lootRng.NextDouble() * 24f;
-                    candX = MathF.Cos(angle) * r;
-                    candZ = MathF.Sin(angle) * r;
+                    int idx = i - 2;
+                    angle = SampleSectorAngle(lootRng, midOuterChassisPhase, idx, 4);
+                    r = SampleBandRadius(lootRng, 240f, 600f, idx, 2);
                 }
                 else
                 {
-                    int outerIdx = i - 4;
-                    float angle = outerChassisPhase + outerIdx * (MathF.Tau * 0.5f) + ((float)lootRng.NextDouble() - 0.5f) * 1.4f;
-                    float r = 270f + outerIdx * 130f + (float)lootRng.NextDouble() * 90f;
-                    candX = MathF.Cos(angle) * r;
-                    candZ = MathF.Sin(angle) * r;
+                    int idx = i - 6;
+                    angle = SampleSectorAngle(lootRng, perimChassisPhase, idx, 4);
+                    r = SampleBandRadius(lootRng, 640f, 940f, idx, 2);
                 }
+                float candX = MathF.Cos(angle) * r;
+                float candZ = MathF.Sin(angle) * r;
                 (float dx, float dz) = FindClearSionPoint(candX, candZ, pad, minNy: 0.84f, maxSearchRadius: 240f);
                 targets.Add(new GearDropTarget(dx, dz, spec, null));
             }
 
-            // 20 Tier-0 modules (2 near P0, 4 in 110-190m ring sector, 14 outer)
-            float modSideSign = lootRng.Next(2) == 0 ? -1f : 1f;
+            // 36 Tier-0 modules (6 mid-ring [115, 185]m, 12 mid-outer [240, 600]m, 18 perimeter [640, 940]m)
             float midModPhase = (float)lootRng.NextDouble() * MathF.Tau;
-            float outerModPhase = (float)lootRng.NextDouble() * MathF.Tau;
-            int outerModCount = salvagePool.Length - 6;
-            float outerModStep = MathF.Tau / Math.Max(1, outerModCount);
-            int outerModBandOffset = lootRng.Next(4);
+            float midOuterModPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            float perimModPhase = (float)lootRng.NextDouble() * MathF.Tau;
             for (int i = 0; i < salvagePool.Length; i++)
             {
-                float candX;
-                float candZ;
-                if (i < 2)
+                float angle;
+                float r;
+                if (i < 6)
                 {
-                    float side = (i == 0 ? 1f : -1f) * modSideSign;
-                    float ang = pYaw + side * (0.28f + (float)lootRng.NextDouble() * 0.44f);
-                    float localR = 20f + (float)lootRng.NextDouble() * 8f;
-                    candX = p.X + MathF.Sin(ang) * localR;
-                    candZ = p.Z + MathF.Cos(ang) * localR;
+                    angle = SampleSectorAngle(lootRng, midModPhase, i, 6);
+                    r = SampleBandRadius(lootRng, 118f, 182f, i, 2);
                 }
-                else if (i < 6)
+                else if (i < 18)
                 {
-                    int midIdx = i - 2;
-                    float midStep = MathF.Tau * 0.25f;
-                    float angle = midModPhase + midIdx * midStep + ((float)lootRng.NextDouble() - 0.5f) * (midStep * 0.70f);
-                    float r = 120f + midIdx * 15f + (float)lootRng.NextDouble() * 15f;
-                    candX = MathF.Cos(angle) * r;
-                    candZ = MathF.Sin(angle) * r;
+                    int idx = i - 6;
+                    angle = SampleSectorAngle(lootRng, midOuterModPhase, idx, 12);
+                    r = SampleBandRadius(lootRng, 240f, 600f, idx, 3);
                 }
                 else
                 {
-                    int outerIdx = i - 6;
-                    float angle = outerModPhase + outerIdx * outerModStep + ((float)lootRng.NextDouble() - 0.5f) * (outerModStep * 0.85f);
-                    float r = 250f + ((outerIdx + outerModBandOffset) % 4) * 165f + (float)lootRng.NextDouble() * 80f;
-                    candX = MathF.Cos(angle) * r;
-                    candZ = MathF.Sin(angle) * r;
+                    int idx = i - 18;
+                    angle = SampleSectorAngle(lootRng, perimModPhase, idx, 18);
+                    r = SampleBandRadius(lootRng, 640f, 940f, idx, 3);
                 }
+                float candX = MathF.Cos(angle) * r;
+                float candZ = MathF.Sin(angle) * r;
                 (float mx, float mz) = FindClearSionPoint(candX, candZ, pad: 2.5f, minNy: 0.84f, maxSearchRadius: 220f);
                 targets.Add(new GearDropTarget(mx, mz, null, salvagePool[i]));
             }
 
-            // 8 Common Field Repair Patches (2 in 110-190m ring sector, 6 outer)
-            const int repairCount = 8;
+            // 14 Common Field Repair Patches (2 mid-ring [115, 185]m, 6 mid-outer [240, 600]m, 6 perimeter [640, 940]m)
+            const int repairCount = 14;
             float midRepairPhase = (float)lootRng.NextDouble() * MathF.Tau;
-            float outerRepairPhase = (float)lootRng.NextDouble() * MathF.Tau;
-            float outerRepairStep = MathF.Tau / (repairCount - 2);
-            int outerRepairBandOffset = lootRng.Next(3);
+            float midOuterRepairPhase = (float)lootRng.NextDouble() * MathF.Tau;
+            float perimRepairPhase = (float)lootRng.NextDouble() * MathF.Tau;
             for (int i = 0; i < repairCount; i++)
             {
-                float candX;
-                float candZ;
+                float angle;
+                float r;
                 if (i < 2)
                 {
-                    float angle = midRepairPhase + i * (MathF.Tau * 0.5f) + ((float)lootRng.NextDouble() - 0.5f) * 1.4f;
-                    float r = 124f + i * 25f + (float)lootRng.NextDouble() * 25f;
-                    candX = MathF.Cos(angle) * r;
-                    candZ = MathF.Sin(angle) * r;
+                    angle = SampleSectorAngle(lootRng, midRepairPhase, i, 2);
+                    r = SampleBandRadius(lootRng, 122f, 178f, i, 2);
+                }
+                else if (i < 8)
+                {
+                    int idx = i - 2;
+                    angle = SampleSectorAngle(lootRng, midOuterRepairPhase, idx, 6);
+                    r = SampleBandRadius(lootRng, 240f, 600f, idx, 3);
                 }
                 else
                 {
-                    int outerIdx = i - 2;
-                    float angle = outerRepairPhase + outerIdx * outerRepairStep + ((float)lootRng.NextDouble() - 0.5f) * (outerRepairStep * 0.75f);
-                    float r = 260f + ((outerIdx + outerRepairBandOffset) % 3) * 180f + (float)lootRng.NextDouble() * 80f;
-                    candX = MathF.Cos(angle) * r;
-                    candZ = MathF.Sin(angle) * r;
+                    int idx = i - 8;
+                    angle = SampleSectorAngle(lootRng, perimRepairPhase, idx, 6);
+                    r = SampleBandRadius(lootRng, 640f, 940f, idx, 3);
                 }
+                float candX = MathF.Cos(angle) * r;
+                float candZ = MathF.Sin(angle) * r;
                 (float rx, float rz) = FindClearSionPoint(candX, candZ, pad: 2.5f, minNy: 0.84f, maxSearchRadius: 220f);
                 targets.Add(new GearDropTarget(rx, rz, null, null, FieldRepairKind.SlowPatch));
             }

@@ -2622,7 +2622,8 @@ namespace RustToDust.Ymir
             float dt,
             bool injectEngineHeat,
             SionStreetCatalog? streets = null,
-            SionCityDestructionState? sionCity = null)
+            SionCityDestructionState? sionCity = null,
+            SionMapData? sionMap = null)
         {
             var view = world.View;
             int lane = body.Lane;
@@ -2692,7 +2693,8 @@ namespace RustToDust.Ymir
                 dt,
                 injectEngineHeat,
                 allowWalkerStaticSweep: true,
-                streets);
+                streets,
+                sionMap);
 
             c.IsScrambling = isScrambling;
             c.DriveGearSign = gearSign;
@@ -2721,7 +2723,8 @@ namespace RustToDust.Ymir
             float dt,
             bool injectEngineHeat,
             bool allowWalkerStaticSweep,
-            SionStreetCatalog? streets = null)
+            SionStreetCatalog? streets = null,
+            SionMapData? sionMap = null)
         {
             var view = world.View;
             int lane = body.Lane;
@@ -2736,6 +2739,9 @@ namespace RustToDust.Ymir
             var vel = new Vector3(view.VelocityX[lane], view.VelocityY[lane], view.VelocityZ[lane]);
             var angVel = new Vector3(view.AngularVelocityX[lane], view.AngularVelocityY[lane], view.AngularVelocityZ[lane]);
 
+            bool isWadingWater = MatchState.IsPointWadingInWater(
+                sionMap, terrain, grid.Spec, pos.X, pos.Y, pos.Z, isGroundedActive);
+
             bool scrambleCmd = ContenderScramble.IsScrambleCommanded(
                 grid.Spec, verticalThrottleCmd, throttleCmd, steerCmd);
 
@@ -2744,7 +2750,8 @@ namespace RustToDust.Ymir
                 var wFwd = Vector3.Transform(Vector3.UnitZ, q);
                 wFwd.Y = 0f;
                 wFwd = wFwd.LengthSquared() < 1e-4f ? Vector3.UnitZ : Vector3.Normalize(wFwd);
-                float wMaxSpeed = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity * grid.ComputeEngineSpeedFactor();
+                float wMaxSpeed = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity * grid.ComputeEngineSpeedFactor() *
+                    (isWadingWater ? MatchRules.WaterWadingWalkerSpeedScale : 1f);
                 Vector3 desiredHorizVel = wFwd * (throttleCmd * wMaxSpeed);
                 float horizSpeed = MathF.Sqrt(vel.X * vel.X + vel.Z * vel.Z);
                 float wTargetYawVel = MatchRules.ComputeWalkerTargetYawRate(
@@ -2835,7 +2842,10 @@ namespace RustToDust.Ymir
 
             bool isTracked = grid.Spec.Mobility == MobilityKind.Tracked;
             float thrust = grid.ComputeDriveThrust();
-            float maxSpeed = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
+            float wadingSpeedScale = isWadingWater
+                ? (isTracked ? MatchRules.WaterWadingTrackedSpeedScale : MatchRules.WaterWadingWheeledSpeedScale)
+                : 1f;
+            float maxSpeed = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.ComputeEngineSpeedFactor() * wadingSpeedScale;
             float forwardSpeed = Vector3.Dot(vel, driveForward);
             float lateralSpeed = Vector3.Dot(vel, driveRight);
             float gripScale = ContenderScramble.ComputeGroundDriveGripScale(grid.Spec.Mobility, groundedCorners, bellyContact);
@@ -3209,6 +3219,12 @@ namespace RustToDust.Ymir
                 }
             }
 
+            if (isWadingWater && (groundedCorners > 0 || bellyContact))
+            {
+                force.X -= vel.X * (mass * MatchRules.WaterWadingLinearDragRate);
+                force.Z -= vel.Z * (mass * MatchRules.WaterWadingLinearDragRate);
+            }
+
             bool climbDriveActive = ContenderScramble.IsClimbDriveActive(grid.Spec, scrambleActive, throttleCmd, blockedBySteepCliff);
             if (injectEngineHeat && (MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold || climbDriveActive))
             {
@@ -3555,7 +3571,7 @@ namespace RustToDust.Ymir
                     _contenderWalkers[c.Id] = ws;
                 }
 
-                StepContenderPhysicsDrive(c, _world, handle, State.Terrain, State.MapKind, ws, FixedDt, injectEngineHeat: true, State.SionMap?.Streets, State.SionCity);
+                StepContenderPhysicsDrive(c, _world, handle, State.Terrain, State.MapKind, ws, FixedDt, injectEngineHeat: true, State.SionMap?.Streets, State.SionCity, State.SionMap);
             }
 
             // Spectators (unified Cut 25 StepChassisPhysicsDrive + zero-cost settled Neutral sleep)
@@ -3709,7 +3725,8 @@ namespace RustToDust.Ymir
                     FixedDt,
                     injectEngineHeat: injectHeat,
                     allowWalkerStaticSweep: allowSpecStaticSweep,
-                    State.SionMap?.Streets);
+                    State.SionMap?.Streets,
+                    State.SionMap);
 
                 s.IsScrambling = isScrambling;
                 s.DriveGearSign = gearSign;
@@ -6523,7 +6540,9 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
-                c.Grid.StepHeat(FixedDt);
+                c.Grid.StepHeat(
+                    FixedDt,
+                    State.IsContenderWadingInWater(c) ? MatchRules.WaterWadingCoolingMultiplier : 1f);
                 bool anyOverheat = false;
                 for (int m = 0; m < c.Grid.Mounted.Count; m++)
                 {
@@ -6601,7 +6620,11 @@ namespace RustToDust.Ymir
                     }
                 }
 
-                s.Grid.StepHeat(FixedDt);
+                bool specWading = MatchState.IsPointWadingInWater(
+                    State.SionMap, State.Terrain, s.Grid.Spec, s.X, s.Y, s.Z, isGroundedActive: true);
+                s.Grid.StepHeat(
+                    FixedDt,
+                    specWading ? MatchRules.WaterWadingCoolingMultiplier : 1f);
                 specHeatSteps++;
                 for (int m = 0; m < s.Grid.Mounted.Count; m++)
                 {

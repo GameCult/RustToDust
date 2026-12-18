@@ -131,6 +131,7 @@ public partial class ArenaRenderer : Node3D
 
     // Continuous emitter rate limiters (keyed by (IsContender, EntityId))
     private readonly Dictionary<(bool IsContender, int Id), float> _tireDustNextTime = new();
+    private readonly Dictionary<(bool IsContender, int Id), float> _waterSplashNextTime = new();
     private readonly Dictionary<(bool IsContender, int Id), float> _thermalVentNextTime = new();
     private readonly Dictionary<(bool IsContender, int Id), float> _damageSmokeNextTime = new();
     private readonly Dictionary<int, float> _podStreakNextTime = new();
@@ -1202,6 +1203,7 @@ public partial class ArenaRenderer : Node3D
         _mirrorRings.Clear();
         _mirrorBeams.Clear();
         _tireDustNextTime.Clear();
+        _waterSplashNextTime.Clear();
         _thermalVentNextTime.Clear();
         _damageSmokeNextTime.Clear();
         _podStreakNextTime.Clear();
@@ -2777,8 +2779,25 @@ public partial class ArenaRenderer : Node3D
             float coreHpRatio = c.Grid.MaxCoreHp > 0f ? c.Grid.CoreHp / c.Grid.MaxCoreHp : 1f;
             float thermalRatio = c.MaxThermalRatio > 0f ? c.MaxThermalRatio : c.Grid.ComputeMaxThermalRatio();
 
-            if ((c.Grid.Spec.Mobility == MobilityKind.Wheeled || c.Grid.Spec.Mobility == MobilityKind.Tracked) &&
-                c.Speed > 8.5f)
+            if (state.IsContenderWadingInWater(c) && c.Speed > 2.0f)
+            {
+                float nextSplash = _waterSplashNextTime.GetValueOrDefault(key);
+                if (_vfxClock >= nextSplash)
+                {
+                    _waterSplashNextTime[key] = _vfxClock + 0.08f; // ~12.5 Hz
+                    Vector3 splashPos = pos;
+                    splashPos.Y = state.Terrain.SampleHeight(pos.X, pos.Z) + 0.14f;
+                    Vector3 vel = new(c.VelX, 0f, c.VelZ);
+                    _particles.EmitWaterSplash(
+                        splashPos,
+                        vel,
+                        Math.Clamp(c.Speed / 12f, 0.6f, 1.5f),
+                        camPos,
+                        hasCam);
+                }
+            }
+            else if ((c.Grid.Spec.Mobility == MobilityKind.Wheeled || c.Grid.Spec.Mobility == MobilityKind.Tracked) &&
+                     c.Speed > 8.5f)
             {
                 float nextDust = _tireDustNextTime.GetValueOrDefault(key);
                 if (_vfxClock >= nextDust)

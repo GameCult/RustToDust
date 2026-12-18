@@ -250,6 +250,28 @@ public partial class ParticlePool : Node3D
         _volumetrics?.EmitFootstepOrTirePuff(worldPos, groundTint, scale * 0.9f);
     }
 
+    public void EmitWaterSplash(Vector3 worldPos, Vector3 vehicleVel, float intensity, Vector3 camPos, bool hasCam)
+    {
+        EnsureInitialized();
+        if (hasCam && worldPos.DistanceSquaredTo(camPos) > 105f * 105f)
+        {
+            return;
+        }
+
+        float scale = Math.Clamp(intensity, 0.5f, 1.6f);
+        Color foamTint = new(0.76f, 0.89f, 0.97f, 1f);
+        Vector3 wakeNormal = Vector3.Up;
+        float speedSq = vehicleVel.LengthSquared();
+        if (speedSq > 1f)
+        {
+            Vector3 horizDir = new Vector3(vehicleVel.X, 0f, vehicleVel.Z).Normalized();
+            wakeNormal = (Vector3.Up * 0.85f - horizDir * 0.35f).Normalized();
+        }
+        int moteCount = Math.Clamp((int)MathF.Round(22f * scale), 14, 36);
+        _gpuSparks?.EmitDustMotes(worldPos, wakeNormal, moteCount, foamTint with { A = 0.82f }, 3.8f * scale, 0.042f * scale);
+        _volumetrics?.EmitFootstepOrTirePuff(worldPos, foamTint, scale * 0.85f);
+    }
+
     public void EmitThermalVent(Vector3 worldPos, float thermalRatio, Vector3 camPos, bool hasCam)
     {
         EnsureInitialized();

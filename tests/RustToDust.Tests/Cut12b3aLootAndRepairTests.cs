@@ -57,8 +57,13 @@ namespace RustToDust.Tests
         public void Wave0_NeverSpawnsHeavyOrAssaultChassisOrWave1ProcWeaponsOrInstantKits(ArenaMapKind mapKind, int seed)
         {
             var state = new MatchState(seed: seed, mapKind: mapKind, skipInitialDrop: true);
+            bool isSion = mapKind == ArenaMapKind.Sion;
+            int expectedTotal = isSion ? 60 : 34;
+            int expectedChassis = isSion ? 10 : 6;
+            int expectedModules = isSion ? 36 : 20;
+            int expectedRepairs = isSion ? 14 : 8;
 
-            Assert.Equal(34, state.GroundDrops.Count);
+            Assert.Equal(expectedTotal, state.GroundDrops.Count);
             Assert.All(state.GroundDrops, d => Assert.True(d.HasPayload));
             Assert.All(state.GroundDrops, d => Assert.False(d.IsContested));
 
@@ -67,7 +72,7 @@ namespace RustToDust.Tests
                 .Select(d => d.Chassis!.Id)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            Assert.Equal(6, state.GroundDrops.Count(d => d.Chassis is not null));
+            Assert.Equal(expectedChassis, state.GroundDrops.Count(d => d.Chassis is not null));
             foreach (string lightMed in Wave0LightMediumChassisIds)
             {
                 Assert.Contains(lightMed, chassisIds);
@@ -78,7 +83,7 @@ namespace RustToDust.Tests
             }
 
             var modules = state.GroundDrops.Where(d => d.Module is not null).Select(d => d.Module!).ToList();
-            Assert.Equal(20, modules.Count);
+            Assert.Equal(expectedModules, modules.Count);
             Assert.DoesNotContain(modules, m => string.Equals(m.Id, Catalog.Recoilless.Id, StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(modules, m => m.IsImperial);
             foreach (var mod in modules)
@@ -90,7 +95,7 @@ namespace RustToDust.Tests
                 }
             }
 
-            Assert.Equal(8, state.GroundDrops.Count(d => d.RepairKind == FieldRepairKind.SlowPatch));
+            Assert.Equal(expectedRepairs, state.GroundDrops.Count(d => d.RepairKind == FieldRepairKind.SlowPatch));
             Assert.Equal(0, state.GroundDrops.Count(d => d.RepairKind == FieldRepairKind.InstantCoreKit));
         }
 

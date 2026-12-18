@@ -26,15 +26,16 @@ namespace RustToDust.Tests
             foreach (int seed in seeds)
             {
                 var state = new MatchState(seed: seed, mapKind: mapKind, skipInitialDrop: true);
-                Assert.Equal(34, state.GroundDrops.Count);
+                bool isSion = mapKind == ArenaMapKind.Sion;
+                Assert.Equal(isSion ? 60 : 34, state.GroundDrops.Count);
 
                 var chassisDrops = state.GroundDrops.Where(d => d.Chassis is not null).ToList();
                 var moduleDrops = state.GroundDrops.Where(d => d.Module is not null).ToList();
                 var repairDrops = state.GroundDrops.Where(d => d.RepairKind == FieldRepairKind.SlowPatch).ToList();
 
-                Assert.Equal(6, chassisDrops.Count);
-                Assert.Equal(20, moduleDrops.Count);
-                Assert.Equal(8, repairDrops.Count);
+                Assert.Equal(isSion ? 10 : 6, chassisDrops.Count);
+                Assert.Equal(isSion ? 36 : 20, moduleDrops.Count);
+                Assert.Equal(isSion ? 14 : 8, repairDrops.Count);
 
                 var kestrel = Assert.Single(chassisDrops, d => string.Equals(d.Chassis!.Id, Catalog.Kestrel.Id, StringComparison.Ordinal));
                 kestrelPositions.Add((kestrel.X, kestrel.Z));

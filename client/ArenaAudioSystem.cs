@@ -113,6 +113,8 @@ public partial class ArenaAudioSystem : Node3D
     private readonly Dictionary<(byte Kind, int ShooterId, byte NodeIdx), float> _ordnanceDedupeExpiry = new();
     private readonly Dictionary<int, string> _lastContenderChassis = new();
     private readonly Dictionary<int, int> _lastContenderLoadoutVer = new();
+    private readonly Dictionary<int, bool> _wasContenderWading = new();
+    private readonly Dictionary<int, float> _waterSplashNextTime = new();
     private readonly List<(float X, float Z, float Expiry)> _recentExplosionPoints = new(16);
     private readonly List<TerrainStampEvent> _pendingCraterStamps = new(8);
     private readonly List<LoopCandidate> _loopCandidates = new(32);
@@ -358,6 +360,8 @@ public partial class ArenaAudioSystem : Node3D
         _ordnanceDedupeExpiry.Clear();
         _lastContenderChassis.Clear();
         _lastContenderLoadoutVer.Clear();
+        _wasContenderWading.Clear();
+        _waterSplashNextTime.Clear();
         _recentExplosionPoints.Clear();
         _pendingCraterStamps.Clear();
         _overheatAlarmCooldown = 0f;
@@ -625,6 +629,7 @@ public partial class ArenaAudioSystem : Node3D
         UpdateLoopSlots(session, listenerPos, alpha);
         ConsumeSimEvents(session, events, listenerPos);
         ConsumeFootsteps(footsteps, localId, listenerPos);
+        UpdateWaterSplashAudio(session, localId, listenerPos);
 
         bool anyLocalLocked = false;
         if (local.Alive)
@@ -655,6 +660,58 @@ public partial class ArenaAudioSystem : Node3D
                 volumeDb: anyLocalLocked ? -3.0f : -4.5f,
                 pitchScale: anyLocalLocked ? 1.12f : 1.0f);
             _overheatAlarmCooldown = OverheatAlarmPeriodSec;
+        }
+    }
+
+    private void UpdateWaterSplashAudio(IClientArenaSession session, int localId, Vector3 listenerPos)
+    {
+        var state = session.ViewState;
+        var contenders = state.Contenders;
+        for (int i = 0; i < contenders.Count; i++)
+        {
+            var c = contenders[i];
+            if (!c.IsGroundedActive || !session.IsContenderVisible(c.Id))
+            {
+                _wasContenderWading[c.Id] = false;
+                continue;
+            }
+
+            bool isWading = state.IsContenderWadingInWater(c);
+            bool wasWading = _wasContenderWading.GetValueOrDefault(c.Id);
+            _wasContenderWading[c.Id] = isWading;
+            if (!isWading)
+            {
+                continue;
+            }
+
+            bool enteredWater = !wasWading;
+            bool movingInWater = c.Speed > 2.0f;
+            if (!enteredWater && !movingInWater)
+            {
+                continue;
+            }
+
+            float nextSplash = _waterSplashNextTime.GetValueOrDefault(c.Id);
+            if (!enteredWater && _audioTime < nextSplash)
+            {
+                continue;
+            }
+
+            _waterSplashNextTime[c.Id] = _audioTime + 0.45f;
+            bool isLocal = c.Id == localId;
+            int priority = isLocal ? PriorityLocalAction : PriorityNearCombat;
+            float volDb = enteredWater
+                ? (isLocal ? -4.0f : -7.0f)
+                : (isLocal ? -6.5f : -9.5f);
+            PlayOneShot3D(
+                "water_splash",
+                new Vector3(c.X, c.Y, c.Z),
+                listenerPos,
+                priority,
+                volDb,
+                NextPitchJitter(0.90f, 1.12f),
+                isLocal,
+                c.Id);
         }
     }
 

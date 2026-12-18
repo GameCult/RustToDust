@@ -32,7 +32,8 @@ namespace RustToDust.Core.Audio
         PodPetalBlow,
         UiDropWaveKlaxon,
         LoopWeatherWind,
-        LoopWeatherRain
+        LoopWeatherRain,
+        WaterSplash
     }
 
     public sealed record PcmClipData(
@@ -170,7 +171,8 @@ namespace RustToDust.Core.Audio
             (ProceduralCueId.PodPetalBlow, "pod_petal_pop"),
             (ProceduralCueId.UiDropWaveKlaxon, "ui_drop_wave"),
             (ProceduralCueId.LoopWeatherWind, "loop_weather_wind"),
-            (ProceduralCueId.LoopWeatherRain, "loop_weather_rain")
+            (ProceduralCueId.LoopWeatherRain, "loop_weather_rain"),
+            (ProceduralCueId.WaterSplash, "water_splash")
         };
 
         public static IReadOnlyList<(ProceduralCueId Cue, string Key)> CueRegistry => AllCues;
@@ -461,9 +463,49 @@ namespace RustToDust.Core.Audio
                     isLoop = true;
                     buf = GenLoopWeatherRain();
                     break;
+                case ProceduralCueId.WaterSplash:
+                    key = "water_splash";
+                    isLoop = false;
+                    buf = GenWaterSplash();
+                    break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(cue), cue, null);
             }
+        }
+
+        private static float[] GenWaterSplash()
+        {
+            const float durSec = 0.34f;
+            int n = (int)(durSec * SampleRate);
+            var s = new float[n];
+            uint rng = 0x57A7E5u;
+            float lp = 0f;
+            float hpPrev = 0f;
+            float hpOut = 0f;
+            float bubblePhase = 0f;
+
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)n;
+                float env = MathF.Min(1f, t / 0.012f) * MathF.Exp(-t * 7.5f);
+                float white = NextSignedNoise(ref rng);
+
+                // Band-shaped spray hiss: sweep cutoff downward as droplets settle
+                float lpAlpha = 0.38f - 0.24f * u;
+                lp = lp * (1f - lpAlpha) + white * lpAlpha;
+                hpOut = 0.92f * (hpOut + lp - hpPrev);
+                hpPrev = lp;
+
+                float bubbleFreq = 320f + 220f * MathF.Sin(t * 42f);
+                bubblePhase += MathF.Tau * bubbleFreq / SampleRate;
+                float bubble = MathF.Sin(bubblePhase) * MathF.Exp(-t * 14f) * 0.28f;
+
+                float fadeOut = u > 0.85f ? (1f - (u - 0.85f) / 0.15f) : 1f;
+                s[i] = (hpOut * 0.88f + bubble) * env * fadeOut;
+            }
+            NormalizePeak(s, 0.78f);
+            return s;
         }
 
         private static float[] GenFootstep(

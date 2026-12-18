@@ -394,6 +394,13 @@ namespace RustToDust.Core
     public static class MatchRules
     {
         public const float VtolDefaultHoverAgl = 10.0f;
+        public const float WaterWadingMaxAglMeters = 0.75f;
+        public const float WaterBridgeDeckClearanceMeters = 0.55f;
+        public const float WaterWadingWheeledSpeedScale = 0.65f;
+        public const float WaterWadingTrackedSpeedScale = 0.72f;
+        public const float WaterWadingWalkerSpeedScale = 0.70f;
+        public const float WaterWadingLinearDragRate = 1.4f;
+        public const float WaterWadingCoolingMultiplier = 1.85f;
 
         public static float GetRideHeight(ChassisSpec spec)
         {

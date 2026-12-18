@@ -1810,7 +1810,7 @@ namespace RustToDust.Net
         }
 
         private DropSurfaceSample QueryLocalDropSurface(float x, float z, float footRadius, float referenceMaxY) =>
-            ArenaSession.QueryDropSurface(_viewState, _predWorld, x, z, footRadius, referenceMaxY, _predTileSync);
+            ArenaSession.QueryDropSurface(_viewState, _predWorld, x, z, footRadius, referenceMaxY, tileSync: null);
 
         private OrbitalPod? FindActivePodForContender(int contenderId)
         {
@@ -1966,7 +1966,8 @@ namespace RustToDust.Net
                 ArenaSession.FixedDt,
                 injectEngineHeat: false,
                 _viewState.SionMap?.Streets,
-                _viewState.SionCity);
+                _viewState.SionCity,
+                _viewState.SionMap);
             SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
             _predWorld.Step(ArenaSession.FixedDt, subSteps);
             bool hasPredHf = _predTileSync.HasResidentHeightfieldAt(
