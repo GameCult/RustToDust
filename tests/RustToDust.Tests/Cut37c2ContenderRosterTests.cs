@@ -350,7 +350,7 @@ public sealed class Cut37c2ContenderRosterTests
     [Fact]
     public void BroadcastAndSync_UseCharacterNamesWithoutBreakingProtocolVersion10()
     {
-        Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
+        Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
 
         var state = new MatchState(seed: 3702, ArenaMapKind.Desert, skipInitialDrop: true, startInLobby: true, squadSize: 3);
         Assert.NotNull(state.Lobby);

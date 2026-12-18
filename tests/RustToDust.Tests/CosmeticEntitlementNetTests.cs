@@ -576,7 +576,7 @@ public sealed class CosmeticEntitlementNetTests
     [Fact]
     public void WireGuards_ProtocolVersion6_CorePvsZeroByteDelta_ClientInput38Bytes()
     {
-        Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
+        Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
         Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
         // ClientInputPacket v11 is 41 B

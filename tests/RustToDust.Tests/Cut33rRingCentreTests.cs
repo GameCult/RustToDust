@@ -251,7 +251,7 @@ namespace RustToDust.Tests
         [Fact]
         public void ServerMatchHost_Refuses33aClientAtJoin_AndReplicatesFinalCentreToV10Client()
         {
-            Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
 
             using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 2001, ArenaMapKind.Desert, maxHumans: 4, autoRestartSec: 60.0);
             var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
@@ -298,7 +298,7 @@ namespace RustToDust.Tests
                 Assert.NotNull(rejected);
                 Assert.False(sawAccepted);
                 Assert.Contains("rtd-12a", rejected!.Reason, StringComparison.Ordinal);
-                Assert.Contains("protocol v10", rejected.Reason, StringComparison.Ordinal);
+                Assert.Contains($"protocol v{ServerMatchHost.ProtocolVersion}", rejected.Reason, StringComparison.Ordinal);
             }
 
             // 2. Current v10 client receives server FinalCenter and tracks SafeCenter as radius shrinks.

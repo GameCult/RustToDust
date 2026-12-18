@@ -498,10 +498,10 @@ namespace RustToDust.Tests
         public void WireProtocolV6_ZeroCorePvsBloat_14ByteRecordDeadReckoningAndBandwidthBudget()
         {
             // 1. ProtocolVersion = 11 / "rtd-14a" across Net & Directory
-            Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
             Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
-            Assert.Equal(11, new DirectoryHeartbeatRequest().ProtocolVersion);
-            Assert.Equal(11, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 12, "Active", 0).ProtocolVersion);
+            Assert.Equal(12, new DirectoryHeartbeatRequest().ProtocolVersion);
+            Assert.Equal(12, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 12, "Active", 0).ProtocolVersion);
 
             // 2. CorePvs 0-byte invariance (enableCameraDrones true vs false produces byte-identical CorePvs payload)
             var stateWith = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: true, cameraDroneCount: 240);

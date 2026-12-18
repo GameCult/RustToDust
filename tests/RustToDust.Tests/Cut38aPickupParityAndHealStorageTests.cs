@@ -345,7 +345,7 @@ namespace RustToDust.Tests
         [Fact]
         public void SnapshotCodecV11_RoundTripsNewInputAndCorePvsHealChannelFields()
         {
-            Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
 
             var pkt = new ClientInputPacket(
                 MatchGeneration: 9,

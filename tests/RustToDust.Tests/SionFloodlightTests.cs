@@ -328,10 +328,10 @@ namespace RustToDust.Tests
         [Fact]
         public void CultNet_ProtocolV4FloodlightReplicationLateJoinPersistenceAndRepair()
         {
-            Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
             Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
-            Assert.Equal(11, new DirectoryHeartbeatRequest().ProtocolVersion);
-            Assert.Equal(11, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "sion", 42, 0, 12, "Active", 0).ProtocolVersion);
+            Assert.Equal(12, new DirectoryHeartbeatRequest().ProtocolVersion);
+            Assert.Equal(12, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "sion", 42, 0, 12, "Active", 0).ProtocolVersion);
 
             string tempDir = Path.Combine(Path.GetTempPath(), "rtd-cut19b2-floodlight-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);

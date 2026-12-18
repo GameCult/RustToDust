@@ -1143,7 +1143,7 @@ namespace RustToDust.Tests
         [Fact]
         public void NetPredictionParity_ReversalAndTurn_StaysUnder5cm_AndProtocolV5()
         {
-            Assert.Equal(11, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(12, ServerMatchHost.ProtocolVersion);
 
             // 1. Verify CorePvs localFlags bits 6..7 pack/unpack all 4 LocalDriveGearState values with zero collision against bit 5 (LocalIsScrambling)
             using (var probeSession = CreateIsolatedSession(Catalog.Anvil))
@@ -1331,7 +1331,7 @@ namespace RustToDust.Tests
         [Fact]
         public void NetPredictionParity_HandbrakeDriftRelease_StaysUnder5cm()
         {
-            Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
 
             var modes = new[] { "Lockstep_0Queue", "Constant_3TickLag", "Intermittent_DrainMidSnap" };
             var specs = new[] { Catalog.Jackal, Catalog.Mule, Catalog.Mammoth };
@@ -1549,7 +1549,7 @@ namespace RustToDust.Tests
         [Fact]
         public void NetPredictionParity_HandbrakeDriftBrakeHitch_StaysUnder5cm()
         {
-            Assert.Equal((ushort)11, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
 
             var scenarios = new (int DriftTicks, int HitchTicks, int LagTicks, bool RealFrameHitch)[]
             {
