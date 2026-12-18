@@ -124,6 +124,7 @@ public partial class Hud : CanvasLayer
     private Rect2 _deathRecapToggleRect;
     private bool _outcomeVisible;
     private bool _deathRecapCollapsed;
+    private bool _wasVictoryOutcome;
     private int _lastDeathRecapVersion = -1;
     private MatchState? _lastOutcomeState;
     private Vector2 _lastViewportSize = new(1280f, 720f);
@@ -1898,16 +1899,25 @@ public partial class Hud : CanvasLayer
                 || outcome == ClientMatchOutcome.Defeat
                 || lp.WaitingForRespawn;
 
+            bool isVictory = outcome == ClientMatchOutcome.Victory;
             if (!ReferenceEquals(_lastOutcomeState, state))
             {
                 _lastOutcomeState = state;
                 _lastDeathRecapVersion = lp.DeathRecapVersion;
+                _wasVictoryOutcome = isVictory;
                 _deathRecapCollapsed = false;
             }
-            else if (lp.DeathRecapVersion != _lastDeathRecapVersion)
+            else if (lp.DeathRecapVersion != _lastDeathRecapVersion
+                || (isVictory && !_wasVictoryOutcome)
+                || !_outcomeVisible)
             {
                 _lastDeathRecapVersion = lp.DeathRecapVersion;
+                _wasVictoryOutcome = isVictory;
                 _deathRecapCollapsed = false;
+            }
+            else
+            {
+                _wasVictoryOutcome = isVictory;
             }
 
             if (_outcomeVisible)
@@ -1967,6 +1977,8 @@ public partial class Hud : CanvasLayer
         }
         else
         {
+            _wasVictoryOutcome = false;
+            _deathRecapCollapsed = false;
             _outcomeRect = new Rect2(vw * 0.5f - 280f, vh * 0.28f - 40f, 560f, 80f);
             _deathRecapToggleRect = default;
         }

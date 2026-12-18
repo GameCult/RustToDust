@@ -229,6 +229,87 @@ namespace RustToDust.Tests
         }
 
         [Fact]
+        public void ApplySplashDamage_RecordsTrueLiveShooterDistance_NotBlastOffset()
+        {
+            using var session = new ArenaSession(seed: 3825, ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+            var state = session.State;
+            var shooter = state.Contenders[0];
+            var victim = state.Contenders[1];
+            session.SetContenderPose(0, 0f, 0f, 0f);
+            session.SetContenderPose(1, 0f, 95f, MathF.PI);
+            for (int y = 0; y < victim.Grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < victim.Grid.Spec.Width; x++)
+                {
+                    if (victim.Grid.Spec.IsActive(x, y))
+                    {
+                        victim.Grid.Armor[x, y] = 10f;
+                    }
+                }
+            }
+            victim.Grid.ApplyReplicatedCoreHp(20f);
+            victim.RespawnsRemaining = 0;
+
+            var sink = (IOrdnanceTargetSink)session;
+            // Blast center is ~1.5 m from victim while shooter is ~95 m away
+            Vector3 blastCenter = new(victim.X + 1.5f, victim.Y, victim.Z);
+            sink.ApplySplashDamage(
+                blastCenter,
+                radius: 8f,
+                splashDamage: 120f,
+                heatTransfer: 0f,
+                WeaponVisualClass.Explosive,
+                Catalog.Recoilless.Id,
+                shooterContender: shooter,
+                shooterLabel: shooter.Name,
+                isSpectatorShooter: false,
+                shooterEntityId: shooter.Id,
+                ignoreStableId: 0);
+
+            Assert.NotNull(victim.LastDeathRecap);
+            Assert.InRange(victim.LastDeathRecap!.KillingDistanceMeters, 85f, 105f);
+            Assert.Single(victim.LastDeathRecap.Rows);
+            Assert.InRange(victim.LastDeathRecap.Rows[0].DistanceMeters, 85f, 105f);
+
+            // Also verify Patron Spectator splash records spectator distance (~75 m), not blast offset
+            var victim2 = state.Contenders[2];
+            var spec = state.Spectators.Spectators[0];
+            session.SetContenderPose(2, 120f, 0f, 0f);
+            spec.X = 120f;
+            spec.Z = 75f;
+            for (int y = 0; y < victim2.Grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < victim2.Grid.Spec.Width; x++)
+                {
+                    if (victim2.Grid.Spec.IsActive(x, y))
+                    {
+                        victim2.Grid.Armor[x, y] = 10f;
+                    }
+                }
+            }
+            victim2.Grid.ApplyReplicatedCoreHp(20f);
+            victim2.RespawnsRemaining = 0;
+
+            sink.ApplySplashDamage(
+                new Vector3(victim2.X, victim2.Y, victim2.Z + 1.8f),
+                radius: 8f,
+                splashDamage: 120f,
+                heatTransfer: 0f,
+                WeaponVisualClass.Explosive,
+                "flak",
+                shooterContender: null,
+                shooterLabel: "Tourist Spectator",
+                isSpectatorShooter: true,
+                shooterEntityId: spec.Id,
+                ignoreStableId: 0);
+
+            Assert.NotNull(victim2.LastDeathRecap);
+            Assert.InRange(victim2.LastDeathRecap!.KillingDistanceMeters, 70f, 90f);
+            Assert.Single(victim2.LastDeathRecap.Rows);
+            Assert.InRange(victim2.LastDeathRecap.Rows[0].DistanceMeters, 70f, 90f);
+        }
+
+        [Fact]
         public void ResetForRedrop_ClearsIncomingDamageAndRecap_WhilePreservingMatchStatsAcrossRespawns()
         {
             using var session = new ArenaSession(seed: 3821, ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);

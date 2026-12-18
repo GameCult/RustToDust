@@ -8544,6 +8544,24 @@ namespace RustToDust.Ymir
                 }
             }
 
+            Vector3 shooterPos = center;
+            if (!isSpectatorShooter && shooterContender is not null)
+            {
+                shooterPos = new Vector3(shooterContender.X, shooterContender.Y, shooterContender.Z);
+            }
+            else if (isSpectatorShooter)
+            {
+                var specs = State.Spectators.Spectators;
+                for (int i = 0; i < specs.Count; i++)
+                {
+                    if (specs[i].Id == shooterEntityId)
+                    {
+                        shooterPos = new Vector3(specs[i].X, specs[i].Y, specs[i].Z);
+                        break;
+                    }
+                }
+            }
+
             var view = _world.View;
             for (int i = 0; i < State.Contenders.Count; i++)
             {
@@ -8578,7 +8596,7 @@ namespace RustToDust.Ymir
                     (true, i),
                     (hitPt.X, hitPt.Y, hitPt.Z),
                     shotDir,
-                    center,
+                    shooterPos,
                     weaponClass,
                     weaponId,
                     isPdFlak: false,
@@ -8627,7 +8645,7 @@ namespace RustToDust.Ymir
                     (false, i),
                     (hitPt.X, hitPt.Y, hitPt.Z),
                     shotDir,
-                    center,
+                    shooterPos,
                     weaponClass,
                     weaponId,
                     isPdFlak: false,

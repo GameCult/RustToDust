@@ -8214,16 +8214,28 @@ public partial class Smoke : Node
             Check(!_main.Hud.DeathRecapCollapsed, "Cut 38b expected DeathRecapVersion bump to auto-expand");
             Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Cut 38b final-defeat Death Recap card overlapped or clipped at {vpSize}");
 
-            // 5. Victory state -> zero overlap, 0 B GC
+            // 5. Victory state -> zero overlap, 0 B GC, and collapsing respawn-wait card does NOT carry over collapsed into Victory
             _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             state = _main.Session.ViewState;
             player = _main.Session.LocalContender;
+            player.RespawnsRemaining = 1;
+            if (_main.Session is LocalArenaSession localVicSession)
+            {
+                localVicSession.Inner.ForceEliminateContender(player.Id, state.Contenders[1]);
+            }
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.ToggleDeathRecapCollapsed();
+            _main.Hud.Sync(_main.Session);
+            Check(_main.Hud.DeathRecapCollapsed, "Cut 38b expected collapsed respawn-wait recap before Victory transition");
+            player.ResetForRedrop(Catalog.CreateStarterBuggy(), 0f, 0f, 0f, 0f, state.Time);
+            _main.Hud.Sync(_main.Session);
             state.Phase = MatchPhase.Completed;
             state.WinnerContenderId = player.Id;
             _main.Hud.Sync(_main.Session);
             _main.Hud.Sync(_main.Session);
             Check(_main.Hud.OutcomeVisible, "Cut 38b expected OutcomeVisible == true in Victory state");
+            Check(!_main.Hud.DeathRecapCollapsed, "Cut 38b expected Victory After-Action card to open expanded even after earlier collapsed respawn-wait recap");
             Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Cut 38b Victory After-Action card overlapped or clipped at {vpSize}");
             long gcVicBefore = GC.GetAllocatedBytesForCurrentThread();
             for (int i = 0; i < 16; i++)
