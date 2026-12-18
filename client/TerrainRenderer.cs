@@ -8,8 +8,8 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Unified Power-of-2 CDLOD Quadtree terrain renderer for both Desert (24.576 km root,
-/// +-768 m playable) and Sion (49.152 km root, +-1536 m playable).
+/// Unified Power-of-2 CDLOD Quadtree terrain renderer for both Desert (49.152 km root,
+/// +-1536 m playable) and Sion (49.152 km root, +-1536 m playable).
 /// Owns both playable arena tiles (with 256-slot 388x388 GPU scar LRU pool) and outer
 /// horizon relief through one unified <c>terrain_surface.gdshader</c> and 5 shared
 /// power-of-2-divisible <see cref="PlaneMesh"/> grids (192, 96, 48, 24, 12) with 2:1
@@ -23,12 +23,12 @@ public partial class TerrainRenderer : Node3D
     public const float GutterCenterOffset = 2.5f;
     public const int MaxGpuScarTiles = TerrainField.RequiredSionGpuScarTiles;
     public const int MaxDirtyRebakesPerSync = 4;
-    public const float DesertRootSizeMeters = 24_576f;
+    public const float DesertRootSizeMeters = 49_152f;
     private const int BrushStrideBytes = 48;
     private const int PushConstantBytes = 64;
     private const int MaxSsboBrushes = 8192;
     private const int GroundTintGridSize = 128;
-    private const int DesertEdgeDemRes = 257;
+    private const int DesertEdgeDemRes = 513;
     private const int LeadrPushConstantBytes = 48;
     private const int SionFallbackLeadrRes = 1024;
     private const int SionOuterLeadrRes = 1024;
@@ -147,7 +147,9 @@ public partial class TerrainRenderer : Node3D
     private float _mapSize = TerrainField.ArenaSize;
     private float _arenaHalfExtent = TerrainField.ArenaSize * 0.5f;
     private float _rootSizeMeters = DesertRootSizeMeters;
-    private int _maxDepth = 8;
+    private int _maxDepth = 9;
+    private float _desertSeedOffsetX;
+    private float _desertSeedOffsetZ;
 
     private readonly LruSlot[] _lruPool = new LruSlot[MaxGpuScarTiles];
     private ulong _lruClock;
@@ -1701,6 +1703,7 @@ public partial class TerrainRenderer : Node3D
         mat.SetShaderParameter("dem_min_y", isSion ? _sionDemMinY : 0f);
         mat.SetShaderParameter("dem_scale_span", isSion ? _sionDemScaleSpan : 0f);
         mat.SetShaderParameter("dem_grid_res", isSion ? _sionDemGridRes : 1f);
+        mat.SetShaderParameter("desert_seed_offset", isSion ? Vector2.Zero : new Vector2(_desertSeedOffsetX, _desertSeedOffsetZ));
         mat.SetShaderParameter("height_min", minY);
         mat.SetShaderParameter("height_max", maxY);
         mat.SetShaderParameter("map_size", _mapSize);
@@ -1720,6 +1723,8 @@ public partial class TerrainRenderer : Node3D
             return;
         }
         _desertEdgeForTerrain = terrain;
+        _desertSeedOffsetX = terrain.DesertSeedOffsetX;
+        _desertSeedOffsetZ = terrain.DesertSeedOffsetZ;
         float size = terrain.MapSize;
         float half = terrain.MapHalfExtent;
         float step = size / (DesertEdgeDemRes - 1);
@@ -2882,7 +2887,9 @@ public partial class TerrainRenderer : Node3D
                 BaseColorAndGutter = job.IsSion
                     ? new Vector4(0f, 0f, 0f, GutterStartIndex)
                     : new Vector4(DesertAlbedoClear.R, DesertAlbedoClear.G, DesertAlbedoClear.B, GutterStartIndex),
-                DemInfo = new Vector4(_sionDemMinY, _sionDemScaleSpan, _mapSize, _sionDemGridRes),
+                DemInfo = job.IsSion
+                    ? new Vector4(_sionDemMinY, _sionDemScaleSpan, _mapSize, _sionDemGridRes)
+                    : new Vector4(_desertSeedOffsetX, _desertSeedOffsetZ, _mapSize, 0f),
                 BrushStart = brushStarts[j],
                 BrushCount = bCount,
                 TexSize = DeltaTexSize,

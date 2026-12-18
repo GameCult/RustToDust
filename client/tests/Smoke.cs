@@ -205,9 +205,9 @@ public partial class Smoke : Node
         Check(!GroundCoverAtlasLibrary.LoadOrFallback().IsFallback, "Expected pre-warmed GroundCoverAtlasLibrary to load real botanical atlas");
         Check((string)ProjectSettings.GetSetting("physics/3d/physics_engine") == "Dummy", "Godot 3D physics_engine is not Dummy");
         Check(!_main.GetWorld3D().Space.IsValid, "Godot should have no active 3D physics space");
-        Check(_main.Terrain.BakedTileCount == 64, $"Expected 64 baked terrain tiles, got {_main.Terrain.BakedTileCount}");
-        Check(_main.Terrain.OuterLoaded && _main.Terrain.RootSizeMeters >= 24576f && _main.Terrain.ActiveLeafCount > 64,
-            $"Expected 24.576km Desert outer quadtree loaded, got outer={_main.Terrain.OuterLoaded} root={_main.Terrain.RootSizeMeters} leaves={_main.Terrain.ActiveLeafCount}");
+        Check(_main.Terrain.BakedTileCount == 256, $"Expected 256 baked terrain tiles, got {_main.Terrain.BakedTileCount}");
+        Check(_main.Terrain.OuterLoaded && _main.Terrain.RootSizeMeters >= 49152f && _main.Terrain.ActiveLeafCount > 256,
+            $"Expected 49.152km Desert outer quadtree loaded, got outer={_main.Terrain.OuterLoaded} root={_main.Terrain.RootSizeMeters} leaves={_main.Terrain.ActiveLeafCount}");
         Check(_main.Terrain.OuterGpuScarSlots == 0, $"Expected 0 outer GPU scar slots on Desert, got {_main.Terrain.OuterGpuScarSlots}");
 
         var player = _main.Session.ViewState.Contenders[0];
@@ -3032,7 +3032,7 @@ public partial class Smoke : Node
         {
             _main.Terrain.Sync(desertTerrainForRoundTrip, null);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            Check(!_main.Terrain.HasSionOuterDem && !_main.Terrain.HasActiveSionOuterDem && _main.Terrain.RootSizeMeters <= 24576.1f,
+            Check(!_main.Terrain.HasSionOuterDem && !_main.Terrain.HasActiveSionOuterDem && _main.Terrain.RootSizeMeters <= 49152.1f,
                 $"Expected Desert transition to deactivate Sion outer DEM (hasSionOuter={_main.Terrain.HasSionOuterDem}, root={_main.Terrain.RootSizeMeters})");
 
             _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);

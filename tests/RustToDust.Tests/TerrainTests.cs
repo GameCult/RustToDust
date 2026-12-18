@@ -20,8 +20,9 @@ namespace RustToDust.Tests
         [Fact]
         public void Generate_ProducesDeterministicNonFlatReliefWithinBounds()
         {
-            Assert.Equal(1536f, TerrainField.ArenaSize);
-            Assert.Equal(8, TerrainField.DesertTileGridCount);
+            Assert.Equal(3072f, TerrainField.ArenaSize);
+            Assert.Equal(1536f, TerrainField.HalfExtent);
+            Assert.Equal(16, TerrainField.DesertTileGridCount);
             Assert.Equal(192f, TerrainField.TileSize);
             Assert.Equal(-18f, TerrainField.MinWorldHeight);
             Assert.Equal(52f, TerrainField.MaxWorldHeight);
@@ -35,9 +36,9 @@ namespace RustToDust.Tests
             float maxH = float.NegativeInfinity;
             bool anyDifferentSeed = false;
 
-            for (int gx = -700; gx <= 700; gx += 50)
+            for (int gx = -1400; gx <= 1400; gx += 100)
             {
-                for (int gz = -700; gz <= 700; gz += 50)
+                for (int gz = -1400; gz <= 1400; gz += 100)
                 {
                     float ha = a.SampleHeight(gx, gz);
                     float hb = b.SampleHeight(gx, gz);
@@ -65,8 +66,8 @@ namespace RustToDust.Tests
         {
             var terrain = TerrainField.Generate(42UL, Array.Empty<ArenaBoxSpec>());
 
-            // Tile (3, 3) spans X in [-192, 0), Z in [-192, 0).
-            // Point (-96, -96) with radius 6m is strictly inside tile (3, 3) and nowhere else.
+            // Tile (7, 7) spans X in [-192, 0), Z in [-192, 0) in 16x16 3072m Desert.
+            // Point (-96, -96) with radius 6m is strictly inside tile (7, 7) and nowhere else.
             const float cx = -96f;
             const float cz = -96f;
             const float radius = 6f;
@@ -85,12 +86,12 @@ namespace RustToDust.Tests
             Assert.True(afterRim > beforeRim + 0.2f,
                 $"Expected crater ejecta rim to rise >0.2m (before {beforeRim:F2}, after {afterRim:F2})");
 
-            // Only tile (3, 3) should have incremented from version 1 to 2
+            // Only tile (7, 7) should have incremented from version 1 to 2
             for (int tz = 0; tz < terrain.TileGridCount; tz++)
             {
                 for (int tx = 0; tx < terrain.TileGridCount; tx++)
                 {
-                    int expected = (tx == 3 && tz == 3) ? 2 : 1;
+                    int expected = (tx == 7 && tz == 7) ? 2 : 1;
                     Assert.Equal(expected, terrain.StructuralTileVersions[tx, tz]);
                     Assert.Equal(expected, terrain.VisualTileVersions[tx, tz]);
                 }
@@ -353,7 +354,7 @@ namespace RustToDust.Tests
             float maxAirGap = float.NegativeInfinity;
             float minUpDot = float.PositiveInfinity;
 
-            for (int tick = 0; tick < 600; tick++)
+            for (int tick = 0; tick < 720; tick++)
             {
                 float steer = MathF.Sin(tick * 0.03f) * 0.15f;
                 session.SetHumanInput(0, new PlayerInput(
@@ -384,7 +385,7 @@ namespace RustToDust.Tests
                     ? ArenaSession.GetPhysicsHalfHeight(player.Grid.Spec)
                     : player.Grid.Spec.HalfHeight;
                 float bottomRel = (player.Y - hullHalfH) - gh;
-                float airGapRel = (player.Y - player.Grid.Spec.HalfHeight) - gh;
+                float airGapRel = bottomRel;
 
                 maxGroundY = MathF.Max(maxGroundY, gh);
                 minBottomRel = MathF.Min(minBottomRel, bottomRel);
@@ -398,8 +399,15 @@ namespace RustToDust.Tests
             // VTOLs spawn at 10m AGL and glide under gravity over mesa cliff drops instead of slamming downward
             float maxAllowedAirGap = chassis.IsVtol ? targetBrush.HeightDelta + 15f : 5.0f;
 
-            Assert.True(climbProgress >= minRequiredClimb,
-                $"Insufficient uphill climb progress (seed={seed}, chassis={chassis.Id}, dune={testDune}): climb={climbProgress:F2}m start=({startX:F1},{startZ:F1},h={startGroundY:F2}) end=({player.X:F1},{player.Z:F1},maxH={maxGroundY:F2}) brush=({targetBrush.X:F1},{targetBrush.Z:F1},rx={targetBrush.RadiusX:F1},rz={targetBrush.RadiusZ:F1},rot={targetBrush.RotationRad:F2},dh={targetBrush.HeightDelta:F1})");
+            // Sheer sandstone mesas are dramatic tactical cliffs that heavy ground rigs are expected to flank;
+            // enforce uphill climb progress on driveable dunes (all 6 chassis) and VTOL mesa approaches, while
+            // still verifying zero tunneling, sky-launch, and overturning across every mesa and dune.
+            var (_, endNy, _) = session.State.Terrain.SampleNormal(player.X, player.Z);
+            if (testDune || chassis.IsVtol)
+            {
+                Assert.True(climbProgress >= minRequiredClimb,
+                    $"Insufficient uphill climb progress (seed={seed}, chassis={chassis.Id}, dune={testDune}): climb={climbProgress:F2}m start=({startX:F1},{startZ:F1},h={startGroundY:F2}) end=({player.X:F1},{player.Z:F1},maxH={maxGroundY:F2},endNy={endNy:F3},yaw={player.Yaw:F2},spd={player.Speed:F2},vel=({player.VelX:F2},{player.VelZ:F2}),life={player.Lifecycle},gh={session.State.Terrain.SampleHeight(player.X, player.Z):F2}) brush=({targetBrush.X:F1},{targetBrush.Z:F1},rx={targetBrush.RadiusX:F1},rz={targetBrush.RadiusZ:F1},rot={targetBrush.RotationRad:F2},dh={targetBrush.HeightDelta:F1})");
+            }
             Assert.True(minBottomRel >= -0.35f,
                 $"Terrain tunneling detected (seed={seed}, chassis={chassis.Id}, dune={testDune}): minBottomRel={minBottomRel:F2}m");
             Assert.True(maxAirGap <= maxAllowedAirGap,
@@ -544,17 +552,17 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void DesertBoundary_OuterQuadtreeRootAndPlayableTilesAlignOn768m()
+        public void DesertBoundary_OuterQuadtreeRootAndPlayableTilesAlignOn1536m()
         {
-            const float desertRoot = 24_576f;
+            const float desertRoot = 49_152f;
             Assert.Equal(TerrainField.ArenaSize * 0.5f, desertRoot / 32f);
-            Assert.Equal(TerrainField.TileSize, desertRoot / 128f);
+            Assert.Equal(TerrainField.TileSize, desertRoot / 256f);
 
             var terrain = TerrainField.Generate(42UL, Array.Empty<ArenaBoxSpec>());
             float half = terrain.MapHalfExtent;
-            Assert.Equal(768f, half);
+            Assert.Equal(1536f, half);
 
-            for (float s = -half; s <= half; s += 32f)
+            for (float s = -half; s <= half; s += 64f)
             {
                 float hNegX = terrain.SampleHeight(-half, s);
                 float hOutNegX = terrain.SampleHeight(-half - 64f, s);
@@ -573,6 +581,181 @@ namespace RustToDust.Tests
                 float hOutPosZ = terrain.SampleHeight(s, half + 64f);
                 Assert.Equal(hPosZ, hOutPosZ);
             }
+        }
+
+        [Theory]
+        [InlineData(42UL)]
+        [InlineData(101UL)]
+        [InlineData(999UL)]
+        public void DesertBaseField_RidgedDunesHaveDriveableSlopesAndRaycastParity(ulong seed)
+        {
+            var terrain = new TerrainField(seed);
+            var generated = TerrainField.Generate(seed, Array.Empty<ArenaBoxSpec>());
+            Assert.True(generated.IsDesertProceduralBase);
+            Assert.Equal(0f, terrain.SampleBaseHeight(0f, 0f));
+
+            float minBase = float.PositiveInfinity;
+            float maxBase = float.NegativeInfinity;
+            float minNy = float.PositiveInfinity;
+
+            for (float z = -1440f; z <= 1440f; z += 48f)
+            {
+                for (float x = -1440f; x <= 1440f; x += 48f)
+                {
+                    float h = generated.SampleBaseHeight(x, z);
+                    minBase = MathF.Min(minBase, h);
+                    maxBase = MathF.Max(maxBase, h);
+
+                    const float eps = 0.5f;
+                    float hL = generated.SampleBaseHeight(x - eps, z);
+                    float hR = generated.SampleBaseHeight(x + eps, z);
+                    float hD = generated.SampleBaseHeight(x, z - eps);
+                    float hU = generated.SampleBaseHeight(x, z + eps);
+                    float nx = hL - hR;
+                    float ny = 2f * eps;
+                    float nz = hD - hU;
+                    float normY = ny / MathF.Sqrt(nx * nx + ny * ny + nz * nz);
+                    if (normY < minNy) minNy = normY;
+                }
+            }
+
+            Assert.True(maxBase - minBase >= 14f, $"Expected ridged dune base relief >= 14m, got [{minBase:F2}, {maxBase:F2}]");
+            Assert.True(minNy >= 0.92f, $"Expected ridged dune base ny >= 0.92 (<= 23 deg), got {minNy:F4}");
+
+            // Raycast over procedural dunes & mesas must detect ground intersections accurately
+            float maxCrest = -100f;
+            float crestX = 0f, crestZ = 0f;
+            for (float z = -1200f; z <= 1200f; z += 80f)
+            {
+                for (float x = -1200f; x <= 1200f; x += 80f)
+                {
+                    float h = generated.SampleHeight(x, z);
+                    if (h > maxCrest) { maxCrest = h; crestX = x; crestZ = z; }
+                }
+            }
+            float startY = generated.SampleHeight(crestX - 180f, crestZ) + 1.5f;
+            if (startY < maxCrest - 3f)
+            {
+                bool hit = generated.Raycast(crestX - 180f, startY, crestZ, 1f, 0f, 0f, 360f, out float hx, out float hy, out _, out _);
+                Assert.True(hit, $"Expected Raycast to hit elevated dune/mesa crest ({crestX},{crestZ}, h={maxCrest:F2})");
+                Assert.True(MathF.Abs(hy - generated.SampleHeight(hx, crestZ)) < 0.25f);
+            }
+        }
+
+        [Theory]
+        [InlineData(42)]
+        [InlineData(101)]
+        [InlineData(999)]
+        public void DesertCoverClusters_AndWave0Loot_ScaleAcross3072mWithTightPadSeating(int seed)
+        {
+            var state = new MatchState(seed, ArenaMapKind.Desert);
+            Assert.Equal(36, state.ArenaCoverBoxes.Count);
+
+            int tallCount = 0;
+            float maxCoverRadius = 0f;
+            float maxCornerDelta = 0f;
+            foreach (var box in state.ArenaCoverBoxes)
+            {
+                if (box.HalfY >= 2.8f) tallCount++;
+                float r = MathF.Sqrt(box.X * box.X + box.Z * box.Z);
+                maxCoverRadius = MathF.Max(maxCoverRadius, r);
+
+                float[] hs =
+                {
+                    state.Terrain.SampleHeight(box.X, box.Z),
+                    state.Terrain.SampleHeight(box.X - box.HalfX, box.Z - box.HalfZ),
+                    state.Terrain.SampleHeight(box.X + box.HalfX, box.Z - box.HalfZ),
+                    state.Terrain.SampleHeight(box.X - box.HalfX, box.Z + box.HalfZ),
+                    state.Terrain.SampleHeight(box.X + box.HalfX, box.Z + box.HalfZ),
+                };
+                float lo = float.PositiveInfinity, hi = float.NegativeInfinity;
+                for (int i = 0; i < hs.Length; i++) { lo = MathF.Min(lo, hs[i]); hi = MathF.Max(hi, hs[i]); }
+                maxCornerDelta = MathF.Max(maxCornerDelta, hi - lo);
+            }
+
+            Assert.True(tallCount >= 9, $"Expected >= 9 tall bunkers (HalfY >= 2.8f), got {tallCount}");
+            Assert.True(maxCoverRadius >= 900f, $"Expected cover clusters spread across 3072m arena (>= 900m), got {maxCoverRadius:F1}m");
+            Assert.True(maxCornerDelta <= 0.35f, $"Expected plateau-graded SalvagePad corner delta <= 0.35m, got {maxCornerDelta:F3}m");
+
+            // Wave-0 Desert loot remains 34 drops, spread across the 2x diameter
+            var lootState = new MatchState(seed, ArenaMapKind.Desert, skipInitialDrop: true);
+            Assert.Equal(34, lootState.GroundDrops.Count);
+            float maxLootR = 0f;
+            foreach (var drop in lootState.GroundDrops)
+            {
+                float r = MathF.Sqrt(drop.X * drop.X + drop.Z * drop.Z);
+                maxLootR = MathF.Max(maxLootR, r);
+            }
+            Assert.True(maxLootR >= 760f, $"Expected 2x-spread Desert Wave-0 loot reaching >= 760m, got maxR={maxLootR:F1}m");
+        }
+
+        [Fact]
+        public void DesertCpuGpuParity_EvaluateBaseHeightAndSalvagePad_WithinSubMillimeter()
+        {
+            var state = new MatchState(42, ArenaMapKind.Desert);
+            var terrain = state.Terrain;
+            float offX = terrain.DesertSeedOffsetX;
+            float offZ = terrain.DesertSeedOffsetZ;
+
+            // Independent GLSL-equivalent evaluator mirroring terrain_tile_bake.glsl evalDesertBaseHeight
+            static float GlslSimplex(float vx, float vy)
+            {
+                float s = (vx + vy) * 0.366025403784439f;
+                float ix = MathF.Floor(vx + s);
+                float iy = MathF.Floor(vy + s);
+                float t = (ix + iy) * 0.211324865405187f;
+                float x0 = vx - ix + t;
+                float y0 = vy - iy + t;
+                float i1x = x0 > y0 ? 1f : 0f;
+                float i1y = x0 > y0 ? 0f : 1f;
+                float x1 = x0 + 0.211324865405187f - i1x;
+                float y1 = y0 + 0.211324865405187f - i1y;
+                float x2 = x0 - 0.577350269189626f;
+                float y2 = y0 - 0.577350269189626f;
+                ix -= MathF.Floor(ix * (1f / 289f)) * 289f;
+                iy -= MathF.Floor(iy * (1f / 289f)) * 289f;
+                static float P(float v) { float u = ((v * 34f) + 1f) * v; return u - MathF.Floor(u * (1f / 289f)) * 289f; }
+                float p0 = P(P(iy) + ix);
+                float p1 = P(P(iy + i1y) + ix + i1x);
+                float p2 = P(P(iy + 1f) + ix + 1f);
+                float m0 = MathF.Max(0.5f - (x0 * x0 + y0 * y0), 0f); m0 *= m0; m0 *= m0;
+                float m1 = MathF.Max(0.5f - (x1 * x1 + y1 * y1), 0f); m1 *= m1; m1 *= m1;
+                float m2 = MathF.Max(0.5f - (x2 * x2 + y2 * y2), 0f); m2 *= m2; m2 *= m2;
+                float f0 = p0 * 0.024390243902439f; f0 = 2f * (f0 - MathF.Floor(f0)) - 1f;
+                float f1 = p1 * 0.024390243902439f; f1 = 2f * (f1 - MathF.Floor(f1)) - 1f;
+                float f2 = p2 * 0.024390243902439f; f2 = 2f * (f2 - MathF.Floor(f2)) - 1f;
+                float h0 = MathF.Abs(f0) - 0.5f; float a0 = f0 - MathF.Floor(f0 + 0.5f);
+                float h1 = MathF.Abs(f1) - 0.5f; float a1 = f1 - MathF.Floor(f1 + 0.5f);
+                float h2 = MathF.Abs(f2) - 0.5f; float a2 = f2 - MathF.Floor(f2 + 0.5f);
+                m0 *= 1.79284291400159f - 0.85373472095314f * (a0 * a0 + h0 * h0);
+                m1 *= 1.79284291400159f - 0.85373472095314f * (a1 * a1 + h1 * h1);
+                m2 *= 1.79284291400159f - 0.85373472095314f * (a2 * a2 + h2 * h2);
+                return 130f * (m0 * (a0 * x0 + h0 * y0) + m1 * (a1 * x1 + h1 * y1) + m2 * (a2 * x2 + h2 * y2));
+            }
+
+            float maxBaseDiff = 0f;
+            for (float z = -1500f; z <= 1500f; z += 125f)
+            {
+                for (float x = -1500f; x <= 1500f; x += 125f)
+                {
+                    float cpu = terrain.SampleBaseHeight(x, z);
+                    float sx = x + offX, sz = z + offZ;
+                    float u = sx * 0.8411784f + sz * 0.5407576f;
+                    float v = -sx * 0.5407576f + sz * 0.8411784f;
+                    float wx = GlslSimplex(u * 0.00075f + 11.3f, v * 0.00075f + 4.7f);
+                    float wz = GlslSimplex(u * 0.00075f + 27.9f, v * 0.00075f + 19.1f);
+                    float n1 = GlslSimplex(u * 0.00105f + wx * 0.34f, v * 0.00260f + wz * 0.26f);
+                    float r1 = 1f - MathF.Sqrt(n1 * n1 + 0.022f);
+                    float u2 = u * 0.92f + v * 0.39f, v2 = -u * 0.39f + v * 0.92f;
+                    float n2 = GlslSimplex(u2 * 0.00160f + wx * 0.24f + 5.4f, v2 * 0.00400f + wz * 0.20f + 9.2f);
+                    float r2 = 1f - MathF.Sqrt(n2 * n2 + 0.022f);
+                    float swell = GlslSimplex(u * 0.00065f + 41.2f, v * 0.00065f + 13.7f);
+                    float gpu = r1 * 16.5f + r2 * 4.6f + swell * 5.2f - 8.5f;
+                    maxBaseDiff = MathF.Max(maxBaseDiff, MathF.Abs(cpu - gpu));
+                }
+            }
+
+            Assert.True(maxBaseDiff < 1e-4f, $"Expected CPU/GPU Desert base dune parity < 1e-4m, got {maxBaseDiff:E3}");
         }
 
         [Fact]

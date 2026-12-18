@@ -2662,7 +2662,7 @@ public partial class Main : Node3D
         SyncPausePresentationState();
 
         _camera.Near = 0.55f;
-        _camera.Far = _mapKind == ArenaMapKind.Sion ? 42000f : 22000f;
+        _camera.Far = 42000f;
         _atmosphere.ApplyMap(_mapKind);
         _atmosphere.SnapWeather(state.Weather);
         _atmosphere.RebuildSkyVisibility(_mapKind, state.Terrain, state.SionMap?.CityCatalog, state.SionCity, state.ArenaCoverBoxes);

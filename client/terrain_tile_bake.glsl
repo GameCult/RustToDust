@@ -41,6 +41,65 @@ float valueNoise(vec2 p) {
     );
 }
 
+vec3 mod289_3(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+vec2 mod289_2(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+vec3 permute_3(vec3 x) { return mod289_3(((x * 34.0) + 1.0) * x); }
+
+float snoise2d(vec2 v) {
+    const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+    vec2 i = floor(v + dot(v, C.yy));
+    vec2 x0 = v - i + dot(i, C.xx);
+    vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+    vec4 x12 = x0.xyxy + C.xxzz;
+    x12.xy -= i1;
+    i = mod289_2(i);
+    vec3 p = permute_3(permute_3(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+    vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+    m = m * m;
+    m = m * m;
+    vec3 x = 2.0 * fract(p * C.www) - 1.0;
+    vec3 h = abs(x) - 0.5;
+    vec3 ox = floor(x + 0.5);
+    vec3 a0 = x - ox;
+    m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+    vec3 g;
+    g.x = a0.x * x0.x + h.x * x0.y;
+    g.y = a0.y * x12.x + h.y * x12.y;
+    g.z = a0.z * x12.z + h.z * x12.w;
+    return 130.0 * dot(m, g);
+}
+
+float snoise01(vec2 v) {
+    return 0.5 + 0.5 * snoise2d(v);
+}
+
+float evalDesertBaseHeight(float x, float z, vec2 seedOff) {
+    const float WIND_X = 0.8411784;
+    const float WIND_Z = 0.5407576;
+    float sx = x + seedOff.x;
+    float sz = z + seedOff.y;
+    float u = sx * WIND_X + sz * WIND_Z;
+    float v = -sx * WIND_Z + sz * WIND_X;
+
+    float warpX = snoise2d(vec2(u * 0.00075 + 11.3, v * 0.00075 + 4.7));
+    float warpZ = snoise2d(vec2(u * 0.00075 + 27.9, v * 0.00075 + 19.1));
+
+    float p1x = u * 0.00105 + warpX * 0.34;
+    float p1y = v * 0.00260 + warpZ * 0.26;
+    float n1 = snoise2d(vec2(p1x, p1y));
+    float r1 = 1.0 - sqrt(n1 * n1 + 0.022);
+
+    float u2 = u * 0.92 + v * 0.39;
+    float v2 = -u * 0.39 + v * 0.92;
+    float p2x = u2 * 0.00160 + warpX * 0.24 + 5.4;
+    float p2y = v2 * 0.00400 + warpZ * 0.20 + 9.2;
+    float n2 = snoise2d(vec2(p2x, p2y));
+    float r2 = 1.0 - sqrt(n2 * n2 + 0.022);
+
+    float swell = snoise2d(vec2(u * 0.00065 + 41.2, v * 0.00065 + 13.7));
+    return r1 * 16.5 + r2 * 4.6 + swell * 5.2 - 8.5;
+}
+
 float sampleBaseDem(float wx, float wz) {
     if (u_params.counts.w == 0u || u_params.demInfo.w <= 1.5) {
         return 0.0;
@@ -73,15 +132,19 @@ void main() {
     uint brushStart = u_params.counts.x;
     uint brushEnd = brushStart + u_params.counts.y;
 
-    float totalDh = 0.0;
+    float baseH = isSion ? sampleBaseDem(wx, wz) : evalDesertBaseHeight(wx, wz, u_params.demInfo.xy);
+    float totalDh = isSion ? 0.0 : baseH;
     float rubbleDh = 0.0;
     float totalDg = 0.0;
     float totalScorch = 0.0;
     float rubbleMask = 0.0;
+    float outcropRockW = 0.0;
     float trackDhAccum = 0.0;
     float trackGeomWAccum = 0.0;
     float trackMaxGeomW = 0.0;
-    float baseH = isSion ? sampleBaseDem(wx, wz) : 0.0;
+    float padDhAccum = 0.0;
+    float padGeomWAccum = 0.0;
+    float padMaxGeomW = 0.0;
     vec3 albedoAcc = isSion ? vec3(0.45, 0.43, 0.39) : u_params.baseColorAndGutter.rgb;
     float albedoWAcc = isSion ? 0.0 : 1.0;
     float deltaBlendAcc = isSion ? 0.0 : 1.0;
@@ -168,7 +231,7 @@ void main() {
         float alpha = 0.0;
 
         if (kind == 0) {
-            // DuneRidge
+            // DuneRidge (positive = hero wind-aligned dune; negative = carved dry wadi/arroyo wash)
             float env = 1.0 - r2;
             env *= env;
             float ridge = max(0.0, 1.0 - u * u);
@@ -176,37 +239,71 @@ void main() {
             dh = heightDelta * env * (0.35 + 0.65 * ridge) * asym;
             if (heightDelta > 0.0) {
                 dg = 0.02 * env;
+                col = mix(bCol * 0.92, bCol * 1.12, ridge);
+                alpha = env * 0.68;
+            } else {
+                dg = 0.06 * env;
+                float washBed = clamp(env * (0.45 + 0.55 * ridge), 0.0, 1.0);
+                col = mix(bCol * 1.05, vec3(0.46, 0.34, 0.23), washBed);
+                alpha = clamp(env * 0.82, 0.0, 0.86);
+                outcropRockW = max(outcropRockW, washBed * 0.62);
             }
-            col = mix(bCol * 0.90, bCol * 1.12, ridge);
-            alpha = env * 0.72;
         } else if (kind == 1) {
-            // Mesa
+            // Mesa (organic world-space rock buttresses, stepped sandstone strata + outcrop mask)
             float r = sqrt(r2);
-            float t = clamp((1.0 - r) / 0.45, 0.0, 1.0);
+            float w1 = sin(wx * 0.068 + wz * 0.041 + b.posRot.x * 0.11);
+            float w2 = cos(wx * -0.052 + wz * 0.089 + w1 * 1.15);
+            float w3 = sin(wx * 0.135 - wz * 0.112 + b.posRot.y * 0.07);
+            float rockRib = (0.068 * w1 + 0.042 * w2 + 0.025 * w3) * clamp(r * (1.0 - r) * 4.0, 0.0, 1.0);
+            float rEff = clamp(r + rockRib, 0.0, 1.0);
+            float t = clamp((1.0 - rEff) / 0.48, 0.0, 1.0);
             float plateau = t * t * (3.0 - 2.0 * t);
-            dh = heightDelta * plateau;
-            float cliffBand = clamp(1.0 - abs(r - 0.74) * 5.0, 0.0, 1.0);
-            col = mix(bCol, bCol * 0.68, cliffBand);
-            alpha = clamp(plateau + cliffBand * 0.5, 0.0, 0.94);
+            float ledge = clamp(plateau - 0.026 * sin(plateau * 14.5 + w1 * 1.4) * plateau * (1.0 - plateau) * 4.0, 0.0, 1.0);
+            dh = heightDelta * ledge;
+            float nStrata = valueNoise(vec2(wx, wz) * 0.055 + vec2(3.1, 7.9));
+            float strata = 0.5 + 0.5 * sin((baseH + dh) * 1.35 + nStrata * 2.8);
+            float cliffBand = clamp(1.0 - abs(rEff - 0.76) * 4.0, 0.0, 1.0);
+            vec3 ironstone = vec3(0.54, 0.30, 0.17);
+            vec3 warmOchre = vec3(0.76, 0.50, 0.29);
+            vec3 capDust = mix(bCol * 1.15, vec3(0.70, 0.48, 0.30), 0.45);
+            col = mix(mix(ironstone, warmOchre, strata), capDust, ledge * 0.45);
+            col = mix(col, ironstone * 0.88, cliffBand * 0.48);
+            alpha = clamp(ledge * 0.90 + cliffBand * 0.65, 0.0, 0.95);
+            outcropRockW = max(outcropRockW, clamp(ledge * 0.85 + cliffBand * 0.95, 0.0, 1.0));
         } else if (kind == 2) {
-            // SalvagePad
-            float env = 1.0 - r2;
-            env *= env;
-            dh = heightDelta * env;
-            if (heightDelta > 0.0) {
-                dg = 0.03 * env;
+            // SalvagePad (plateau-graded on Desert inside r <= 0.55)
+            float r = sqrt(r2);
+            if (!isSion) {
+                float t = clamp((r - 0.55) / 0.45, 0.0, 1.0);
+                float w = 1.0 - t * t * (3.0 - 2.0 * t);
+                float baseCenter = evalDesertBaseHeight(b.posRot.x, b.posRot.y, u_params.demInfo.xy);
+                padDhAccum += (baseCenter + heightDelta - baseH) * w;
+                padGeomWAccum += w;
+                padMaxGeomW = max(padMaxGeomW, w);
+                dg = 0.03 * w;
+                float border = smoothstep(0.75, 0.92, r);
+                col = mix(bCol, vec3(0.32, 0.28, 0.24), border * 0.45);
+                alpha = clamp(w * 0.92, 0.0, 0.88);
+                dh = 0.0;
+            } else {
+                float env = 1.0 - r2;
+                env *= env;
+                dh = heightDelta * env;
+                if (heightDelta > 0.0) {
+                    dg = 0.03 * env;
+                }
+                float border = smoothstep(0.75, 0.92, r);
+                col = mix(bCol, vec3(0.32, 0.28, 0.24), border * 0.45);
+                alpha = clamp(env * 1.15, 0.0, 0.88);
             }
-            float border = smoothstep(0.75, 0.92, sqrt(r2));
-            col = mix(bCol, vec3(0.32, 0.28, 0.24), border * 0.45);
-            alpha = clamp(env * 1.15, 0.0, 0.88);
         } else if (kind == 3) {
             // Road
             float env = 1.0 - r2;
             env *= env;
             dh = heightDelta * env;
-            float rut = smoothstep(0.15, 0.45, abs(v)) * (1.0 - smoothstep(0.60, 0.92, abs(v)));
-            col = mix(bCol, bCol * 0.76, rut);
-            alpha = env * (0.45 + 0.35 * rut);
+            float rut = smoothstep(0.18, 0.46, abs(v)) * (1.0 - smoothstep(0.58, 0.88, abs(v)));
+            col = mix(bCol, bCol * 0.89, rut * 0.45);
+            alpha = env * (0.22 + 0.14 * rut);
         } else if (kind == 4) {
             // Crater
             float r = sqrt(r2);
@@ -270,6 +367,7 @@ void main() {
             }
             alpha = clamp(env * 1.2, 0.0, 0.96);
             rubbleMask = max(rubbleMask, alpha);
+            outcropRockW = max(outcropRockW, alpha * 0.85);
             totalScorch *= (1.0 - 0.85 * alpha);
             dScorch = 0.0;
         }
@@ -294,15 +392,21 @@ void main() {
         deltaBlendAcc = max(deltaBlendAcc, alpha);
     }
 
+    if (padGeomWAccum > 1e-5) {
+        totalDh += (padDhAccum / padGeomWAccum) * padMaxGeomW;
+    }
     if (trackGeomWAccum > 1e-5) {
         totalDh += (trackDhAccum / trackGeomWAccum) * trackMaxGeomW;
     }
     if (rubbleDh > 0.0) {
         totalDh += min(1.10, rubbleDh);
     }
+    if (!isSion) {
+        totalDh = clamp(totalDh, -18.0, 52.0);
+    }
 
     float roughness = clamp(0.88 + totalDg, 0.35, 1.0);
     float scorch = clamp(totalScorch, 0.0, 1.0);
     imageStore(u_delta_height, gid, vec4(totalDh, roughness, scorch, clamp(deltaBlendAcc, 0.0, 1.0)));
-    imageStore(u_delta_albedo, gid, vec4(clamp(albedoAcc, 0.0, 1.0), 1.0));
+    imageStore(u_delta_albedo, gid, vec4(clamp(albedoAcc, 0.0, 1.0), 1.0 - clamp(outcropRockW, 0.0, 1.0)));
 }

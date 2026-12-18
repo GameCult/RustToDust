@@ -38,10 +38,12 @@ namespace RustToDust.Core
 
     public sealed class TerrainField
     {
-        public const float ArenaSize = 1536f;
-        public const float HalfExtent = 768f;
-        public const int DesertTileGridCount = 8;
+        public const float ArenaSize = 3072f;
+        public const float HalfExtent = 1536f;
+        public const int DesertTileGridCount = 16;
         public const float TileSize = ArenaSize / DesertTileGridCount; // 192m
+        public const float DesertWindDirX = 0.8411784f; // normalize(0.84, 0.54)
+        public const float DesertWindDirZ = 0.5407576f;
         private const int AccelGridCount = 64;
         private const int AccelCellCount = AccelGridCount * AccelGridCount;
         public const float MinWorldHeight = -18f;
@@ -87,6 +89,9 @@ namespace RustToDust.Core
         private ushort[]? _sharedU16Heights;
         private float _baseMinY;
         private float _baseScale;
+        private bool _desertProceduralBase;
+        private float _desertSeedOffsetX;
+        private float _desertSeedOffsetZ;
         private readonly float[]?[,] _staticTileHeights;
         private readonly float[]?[,] _staticTileRubble;
         private TerrainBrush[]? _frozenStaticBrushes;
@@ -139,6 +144,9 @@ namespace RustToDust.Core
         public ushort[]? SharedU16Heights => _sharedU16Heights;
         public float BaseMinY => _baseMinY;
         public float BaseScale => _baseScale;
+        public bool IsDesertProceduralBase => _desertProceduralBase;
+        public float DesertSeedOffsetX => _desertSeedOffsetX;
+        public float DesertSeedOffsetZ => _desertSeedOffsetZ;
         private float AccelCellSize => MapSize / AccelGridCount;
         public IReadOnlyList<TerrainBrush> Brushes => _brushes;
         public int CombatScarCount { get; private set; }
@@ -288,17 +296,21 @@ namespace RustToDust.Core
         {
             var field = new TerrainField(seed);
             var rng = new Random((int)(seed ^ (seed >> 32)));
+            field._desertProceduralBase = true;
+            field._desertSeedOffsetX = (float)(rng.NextDouble() * 1024.0 - 512.0);
+            field._desertSeedOffsetZ = (float)(rng.NextDouble() * 1024.0 - 512.0);
+            field.InitializeDesertBaseAccelGrid();
 
-            // 1. Flat compacted salvage pads around cover ruins & center plaza (keeps cover seated cleanly near ~0m)
+            // 1. Plateau-graded compacted salvage pads around cover ruins & center plaza
             field.AddBrush(new TerrainBrush(
                 Id: 0,
                 Kind: TerrainBrushKind.SalvagePad,
                 X: 0f,
                 Z: 0f,
                 RotationRad: 0f,
-                RadiusX: 28f,
-                RadiusZ: 28f,
-                HeightDelta: 0.20f,
+                RadiusX: 36f,
+                RadiusZ: 36f,
+                HeightDelta: 0.25f,
                 Roughness: 0.90f,
                 Metallic: 0.05f,
                 AlbedoR: 0.44f,
@@ -309,7 +321,7 @@ namespace RustToDust.Core
             for (int i = 0; i < coverBoxes.Count; i++)
             {
                 var box = coverBoxes[i];
-                float padR = MathF.Max(box.HalfX, box.HalfZ) + 12f;
+                float padR = MathF.Max(box.HalfX, box.HalfZ) + 14f;
                 field.AddBrush(new TerrainBrush(
                     Id: 0,
                     Kind: TerrainBrushKind.SalvagePad,
@@ -318,7 +330,7 @@ namespace RustToDust.Core
                     RotationRad: 0f,
                     RadiusX: padR,
                     RadiusZ: padR,
-                    HeightDelta: 0.10f + (float)rng.NextDouble() * 0.25f,
+                    HeightDelta: 0.25f + (float)rng.NextDouble() * 0.20f,
                     Roughness: 0.92f,
                     Metallic: 0.04f,
                     AlbedoR: 0.42f,
@@ -327,12 +339,12 @@ namespace RustToDust.Core
                     Dynamic: false));
             }
 
-            // 2. Dirt track ring segments around the mid-valley loop (r ~ 260..290m)
+            // 2. Tangential dirt track ring segments around the 3072m mid-valley loop (r ~ 540m)
             const int roadCount = 16;
             for (int i = 0; i < roadCount; i++)
             {
                 float angle = (i / (float)roadCount) * MathF.Tau + 0.14f;
-                float r = 275f + (float)(rng.NextDouble() * 20.0 - 10.0);
+                float r = 540f + (float)(rng.NextDouble() * 36.0 - 18.0);
                 float rx = MathF.Cos(angle) * r;
                 float rz = MathF.Sin(angle) * r;
                 float tangentRot = angle + MathF.PI * 0.5f;
@@ -342,78 +354,150 @@ namespace RustToDust.Core
                     X: rx,
                     Z: rz,
                     RotationRad: tangentRot,
-                    RadiusX: 64f,
-                    RadiusZ: 11f,
-                    HeightDelta: -0.22f,
+                    RadiusX: 112f,
+                    RadiusZ: 12f,
+                    HeightDelta: -0.14f,
                     Roughness: 0.94f,
                     Metallic: 0.02f,
-                    AlbedoR: 0.56f,
-                    AlbedoG: 0.40f,
-                    AlbedoB: 0.25f,
+                    AlbedoR: 0.68f,
+                    AlbedoG: 0.46f,
+                    AlbedoB: 0.27f,
                     Dynamic: false));
             }
 
-            // 3. Tall flat-topped rust mesas & buttes (+22m..+44m, radius 45..110m) for huge landmarks and full hull-down cover
+            // 3. Multi-lobe sandstone mesa & outcrop formations (7 formations -> 14..18 Mesa lobes + flanking Rubble talus skirts)
+            int formationCount = 0;
             int mesaCount = 0;
             int attempts = 0;
-            while (mesaCount < 14 && attempts < 500)
+            float windAngle = MathF.Atan2(DesertWindDirZ, DesertWindDirX);
+            while (formationCount < 7 && mesaCount < 18 && attempts < 500)
             {
                 attempts++;
-                float angle = (float)(rng.NextDouble() * MathF.Tau);
-                float dist = 125f + (float)rng.NextDouble() * 520f;
-                float x = MathF.Cos(angle) * dist;
-                float z = MathF.Sin(angle) * dist;
-                float rx = 45f + (float)rng.NextDouble() * 65f;
-                float rz = 45f + (float)rng.NextDouble() * 65f;
-
-                if (MathF.Abs(field.SampleHeight(x, z)) > 4.0f)
+                float angle = (formationCount / 7f) * MathF.Tau + (float)(rng.NextDouble() * 0.55 - 0.275);
+                // Place at least 3 formations inside ~860m so traversal tests and core engagements enjoy dramatic mesas
+                float dist = formationCount < 3
+                    ? 260f + (float)rng.NextDouble() * 540f
+                    : 640f + (float)rng.NextDouble() * 640f;
+                float cx = MathF.Cos(angle) * dist;
+                float cz = MathF.Sin(angle) * dist;
+                if (field.SampleHeight(cx, cz) > 16.0f)
                 {
                     continue;
                 }
 
-                var candidate = new TerrainBrush(
+                float baseDelta = 26.5f + (float)rng.NextDouble() * 7.5f;
+                float mainRx = 48f + (float)rng.NextDouble() * 24f;
+                float mainRz = 44f + (float)rng.NextDouble() * 22f;
+                float mainRot = windAngle + (float)(rng.NextDouble() * 0.9 - 0.45);
+
+                var mainMesa = new TerrainBrush(
                     Id: 0,
                     Kind: TerrainBrushKind.Mesa,
-                    X: x,
-                    Z: z,
-                    RotationRad: (float)(rng.NextDouble() * MathF.PI),
-                    RadiusX: rx,
-                    RadiusZ: rz,
-                    HeightDelta: 22f + (float)rng.NextDouble() * 22f,
-                    Roughness: 0.86f,
-                    Metallic: 0.08f,
-                    AlbedoR: 0.48f,
-                    AlbedoG: 0.25f,
+                    X: cx,
+                    Z: cz,
+                    RotationRad: mainRot,
+                    RadiusX: mainRx,
+                    RadiusZ: mainRz,
+                    HeightDelta: baseDelta,
+                    Roughness: 0.88f,
+                    Metallic: 0.06f,
+                    AlbedoR: 0.50f,
+                    AlbedoG: 0.26f,
                     AlbedoB: 0.17f,
                     Dynamic: false);
 
-                if (!IsBrushClearOfCover(in candidate, coverBoxes))
+                if (!IsBrushClearOfCover(in mainMesa, coverBoxes))
                 {
                     continue;
                 }
 
-                field.AddBrush(candidate);
+                field.AddBrush(mainMesa);
                 mesaCount++;
+                formationCount++;
+
+                int extraLobes = (mesaCount <= 14 && rng.NextDouble() < 0.70) ? 2 : 1;
+                for (int l = 0; l < extraLobes && mesaCount < 18; l++)
+                {
+                    float lAng = mainRot + (l == 0 ? 0.55f : -0.65f) + (float)(rng.NextDouble() * 0.5 - 0.25);
+                    float lOff = 0.52f * MathF.Max(mainRx, mainRz) + (float)rng.NextDouble() * 26f;
+                    float lx = cx + MathF.Cos(lAng) * lOff;
+                    float lz = cz + MathF.Sin(lAng) * lOff;
+                    if (MathF.Abs(lx) > HalfExtent - 130f || MathF.Abs(lz) > HalfExtent - 130f)
+                    {
+                        continue;
+                    }
+                    float lDelta = MathF.Max(22.0f, baseDelta - 1.5f - (float)rng.NextDouble() * 2.5f);
+                    var lobeMesa = new TerrainBrush(
+                        Id: 0,
+                        Kind: TerrainBrushKind.Mesa,
+                        X: lx,
+                        Z: lz,
+                        RotationRad: lAng + (float)(rng.NextDouble() * 0.6 - 0.3),
+                        RadiusX: 46f + (float)rng.NextDouble() * 28f,
+                        RadiusZ: 44f + (float)rng.NextDouble() * 24f,
+                        HeightDelta: lDelta,
+                        Roughness: 0.89f,
+                        Metallic: 0.06f,
+                        AlbedoR: 0.47f,
+                        AlbedoG: 0.25f,
+                        AlbedoB: 0.16f,
+                        Dynamic: false);
+                    if (IsBrushClearOfCover(in lobeMesa, coverBoxes))
+                    {
+                        field.AddBrush(lobeMesa);
+                        mesaCount++;
+                    }
+                }
+
+                // Flanking talus rubble skirts around mesa toe
+                for (int t = 0; t < 3; t++)
+                {
+                    float tAng = mainRot + (t / 3f) * MathF.Tau + (float)(rng.NextDouble() * 0.6);
+                    float tDist = 0.65f * MathF.Sqrt(mainRx * mainRz) + (float)rng.NextDouble() * 6f;
+                    float tx = cx + MathF.Cos(tAng) * tDist;
+                    float tz = cz + MathF.Sin(tAng) * tDist;
+                    var talus = new TerrainBrush(
+                        Id: 0,
+                        Kind: TerrainBrushKind.Rubble,
+                        X: tx,
+                        Z: tz,
+                        RotationRad: tAng,
+                        RadiusX: 12f + (float)rng.NextDouble() * 6f,
+                        RadiusZ: 11f + (float)rng.NextDouble() * 5f,
+                        HeightDelta: 0.25f + (float)rng.NextDouble() * 0.20f,
+                        Roughness: 0.96f,
+                        Metallic: 0.03f,
+                        AlbedoR: 0.56f,
+                        AlbedoG: 0.36f,
+                        AlbedoB: 0.24f,
+                        Dynamic: false);
+                    if (IsBrushClearOfCover(in talus, coverBoxes))
+                    {
+                        field.AddBrush(talus);
+                    }
+                }
             }
 
-            // 4. Sweeping high sand dune ridges (+10m..+26m, RadiusX 90..180m, RadiusZ 30..65m) forming blind crests
+            // 4. Wind-aligned hero DuneRidge crests (20 ridges within +-25 deg of prevailing wind)
             int duneCount = 0;
             attempts = 0;
-            while (duneCount < 30 && attempts < 700)
+            const float maxYawOffsetRad = 25f * MathF.PI / 180f;
+            while (duneCount < 20 && attempts < 700)
             {
                 attempts++;
-                float x = (float)(rng.NextDouble() * 1280.0 - 640.0);
-                float z = (float)(rng.NextDouble() * 1280.0 - 640.0);
-                float radiusX = 90f + (float)rng.NextDouble() * 90f;
-                float radiusZ = 30f + (float)rng.NextDouble() * 35f;
+                float range = duneCount < 8 ? 880f : 1320f;
+                float x = (float)(rng.NextDouble() * (2.0 * range) - range);
+                float z = (float)(rng.NextDouble() * (2.0 * range) - range);
+                float radiusX = 115f + (float)rng.NextDouble() * 95f;
+                float radiusZ = 42f + (float)rng.NextDouble() * 32f;
 
-                if (field.SampleHeight(x, z) > 15f)
+                if (field.SampleHeight(x, z) > 18f)
                 {
                     continue;
                 }
 
-                float heightDelta = 10f + (float)rng.NextDouble() * 16f;
-                float rot = (float)(rng.NextDouble() * MathF.PI);
+                float heightDelta = 14f + (float)rng.NextDouble() * 8f;
+                float rot = windAngle + (float)(rng.NextDouble() * 2.0 - 1.0) * maxYawOffsetRad;
                 var candidate = new TerrainBrush(
                     Id: 0,
                     Kind: TerrainBrushKind.DuneRidge,
@@ -439,48 +523,55 @@ namespace RustToDust.Core
                 duneCount++;
             }
 
-            // 5. Deep dry canyons / arroyos (-8m..-16m carved washes) letting buggies run concealed below the skyline
-            int canyonCount = 0;
+            // 5. Coherent winding dry wadi / arroyo washes (3..4 chained channels -> 12 carved wash segments)
+            int wadiCount = 0;
             attempts = 0;
-            while (canyonCount < 12 && attempts < 450)
+            while (wadiCount < 12 && attempts < 120)
             {
                 attempts++;
-                float x = (float)(rng.NextDouble() * 1160.0 - 580.0);
-                float z = (float)(rng.NextDouble() * 1160.0 - 580.0);
-                float radiusX = 42f + (float)rng.NextDouble() * 34f;
-                float radiusZ = 115f + (float)rng.NextDouble() * 85f;
-
-                float curH = field.SampleHeight(x, z);
-                if (curH < -2.5f || curH > 12f)
+                float startAng = (float)(rng.NextDouble() * MathF.Tau);
+                float startR = 320f + (float)rng.NextDouble() * 760f;
+                float wx = MathF.Cos(startAng) * startR;
+                float wz = MathF.Sin(startAng) * startR;
+                float heading = windAngle + (float)(rng.NextDouble() * 1.4 - 0.7);
+                int chainLen = Math.Min(4, 12 - wadiCount);
+                for (int s = 0; s < chainLen; s++)
                 {
-                    continue;
+                    if (MathF.Abs(wx) > HalfExtent - 150f || MathF.Abs(wz) > HalfExtent - 150f)
+                    {
+                        break;
+                    }
+                    float curH = field.SampleHeight(wx, wz);
+                    float segRx = 118f + (float)rng.NextDouble() * 44f;
+                    float segRz = 34f + (float)rng.NextDouble() * 16f;
+                    if (curH >= -2.0f && curH <= 16.0f)
+                    {
+                        var washSeg = new TerrainBrush(
+                            Id: 0,
+                            Kind: TerrainBrushKind.DuneRidge,
+                            X: wx,
+                            Z: wz,
+                            RotationRad: heading,
+                            RadiusX: segRx,
+                            RadiusZ: segRz,
+                            HeightDelta: -(8.5f + (float)rng.NextDouble() * 4.5f),
+                            Roughness: 0.96f,
+                            Metallic: 0.02f,
+                            AlbedoR: 0.54f,
+                            AlbedoG: 0.38f,
+                            AlbedoB: 0.25f,
+                            Dynamic: false);
+                        if (IsBrushClearOfCover(in washSeg, coverBoxes) && IsBrushClearOfMesas(in washSeg, field._brushes))
+                        {
+                            field.AddBrush(washSeg);
+                            wadiCount++;
+                        }
+                    }
+                    heading += (float)(rng.NextDouble() * 0.65 - 0.325);
+                    float stepLen = segRx * 1.15f;
+                    wx += MathF.Cos(heading) * stepLen;
+                    wz += MathF.Sin(heading) * stepLen;
                 }
-
-                float heightDelta = -(8f + (float)rng.NextDouble() * 7.5f);
-                float rot = (float)(rng.NextDouble() * MathF.PI);
-                var candidate = new TerrainBrush(
-                    Id: 0,
-                    Kind: TerrainBrushKind.DuneRidge,
-                    X: x,
-                    Z: z,
-                    RotationRad: rot,
-                    RadiusX: radiusX,
-                    RadiusZ: radiusZ,
-                    HeightDelta: heightDelta,
-                    Roughness: 0.96f,
-                    Metallic: 0.02f,
-                    AlbedoR: 0.54f,
-                    AlbedoG: 0.38f,
-                    AlbedoB: 0.25f,
-                    Dynamic: false);
-
-                if (!IsBrushClearOfCover(in candidate, coverBoxes))
-                {
-                    continue;
-                }
-
-                field.AddBrush(candidate);
-                canyonCount++;
             }
 
             // Bump all initial tile versions to 1 so clients detect initial bake needed
@@ -494,6 +585,135 @@ namespace RustToDust.Core
             }
 
             return field;
+        }
+
+        private void InitializeDesertBaseAccelGrid()
+        {
+            float half = MapHalfExtent;
+            float cellSize = AccelCellSize;
+            for (int cz = 0; cz < AccelGridCount; cz++)
+            {
+                float minZ = -half + cz * cellSize;
+                for (int cx = 0; cx < AccelGridCount; cx++)
+                {
+                    float minX = -half + cx * cellSize;
+                    float cellMax = float.NegativeInfinity;
+                    for (int sz = 0; sz <= 4; sz++)
+                    {
+                        float wz = minZ + sz * (cellSize * 0.25f);
+                        for (int sx = 0; sx <= 4; sx++)
+                        {
+                            float wx = minX + sx * (cellSize * 0.25f);
+                            float h = EvaluateDesertBaseHeight(wx, wz, _desertSeedOffsetX, _desertSeedOffsetZ);
+                            if (h > cellMax) cellMax = h;
+                        }
+                    }
+                    int cellIdx = cz * AccelGridCount + cx;
+                    float boundedMax = (float.IsNegativeInfinity(cellMax) ? 0f : cellMax) + 3.5f;
+                    _cellBaseMaxHeight[cellIdx] = boundedMax;
+                    _cellMaxHeight[cellIdx] = boundedMax;
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static float EvaluateDesertBaseHeight(float x, float z, float seedOffX, float seedOffZ)
+        {
+            float sx = x + seedOffX;
+            float sz = z + seedOffZ;
+            float u = sx * DesertWindDirX + sz * DesertWindDirZ;
+            float v = -sx * DesertWindDirZ + sz * DesertWindDirX;
+
+            float warpX = Snoise2D(u * 0.00075f + 11.3f, v * 0.00075f + 4.7f);
+            float warpZ = Snoise2D(u * 0.00075f + 27.9f, v * 0.00075f + 19.1f);
+
+            float p1x = u * 0.00105f + warpX * 0.34f;
+            float p1y = v * 0.00260f + warpZ * 0.26f;
+            float n1 = Snoise2D(p1x, p1y);
+            float r1 = 1.0f - MathF.Sqrt(n1 * n1 + 0.022f);
+
+            float u2 = u * 0.92f + v * 0.39f;
+            float v2 = -u * 0.39f + v * 0.92f;
+            float p2x = u2 * 0.00160f + warpX * 0.24f + 5.4f;
+            float p2y = v2 * 0.00400f + warpZ * 0.20f + 9.2f;
+            float n2 = Snoise2D(p2x, p2y);
+            float r2 = 1.0f - MathF.Sqrt(n2 * n2 + 0.022f);
+
+            float swell = Snoise2D(u * 0.00065f + 41.2f, v * 0.00065f + 13.7f);
+            return r1 * 16.5f + r2 * 4.6f + swell * 5.2f - 8.5f;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float Snoise01(float x, float y) => 0.5f + 0.5f * Snoise2D(x, y);
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static float Snoise2D(float vx, float vy)
+        {
+            const float c0 = 0.211324865405187f;
+            const float c1 = 0.366025403784439f;
+            const float c2 = -0.577350269189626f;
+            const float c3 = 0.024390243902439f;
+
+            float s = (vx + vy) * c1;
+            float ix = MathF.Floor(vx + s);
+            float iy = MathF.Floor(vy + s);
+            float t = (ix + iy) * c0;
+            float x0 = vx - ix + t;
+            float y0 = vy - iy + t;
+
+            float i1x = x0 > y0 ? 1.0f : 0.0f;
+            float i1y = x0 > y0 ? 0.0f : 1.0f;
+
+            float x1 = x0 + c0 - i1x;
+            float y1 = y0 + c0 - i1y;
+            float x2 = x0 + c2;
+            float y2 = y0 + c2;
+
+            ix -= MathF.Floor(ix * (1.0f / 289.0f)) * 289.0f;
+            iy -= MathF.Floor(iy * (1.0f / 289.0f)) * 289.0f;
+
+            float py0 = Permute(iy);
+            float py1 = Permute(iy + i1y);
+            float py2 = Permute(iy + 1.0f);
+
+            float p0 = Permute(py0 + ix);
+            float p1 = Permute(py1 + ix + i1x);
+            float p2 = Permute(py2 + ix + 1.0f);
+
+            float m0 = MathF.Max(0.5f - (x0 * x0 + y0 * y0), 0.0f);
+            float m1 = MathF.Max(0.5f - (x1 * x1 + y1 * y1), 0.0f);
+            float m2 = MathF.Max(0.5f - (x2 * x2 + y2 * y2), 0.0f);
+            m0 = m0 * m0; m0 = m0 * m0;
+            m1 = m1 * m1; m1 = m1 * m1;
+            m2 = m2 * m2; m2 = m2 * m2;
+
+            float f0 = p0 * c3; f0 = 2.0f * (f0 - MathF.Floor(f0)) - 1.0f;
+            float f1 = p1 * c3; f1 = 2.0f * (f1 - MathF.Floor(f1)) - 1.0f;
+            float f2 = p2 * c3; f2 = 2.0f * (f2 - MathF.Floor(f2)) - 1.0f;
+
+            float h0 = MathF.Abs(f0) - 0.5f;
+            float h1 = MathF.Abs(f1) - 0.5f;
+            float h2 = MathF.Abs(f2) - 0.5f;
+
+            float a0 = f0 - MathF.Floor(f0 + 0.5f);
+            float a1 = f1 - MathF.Floor(f1 + 0.5f);
+            float a2 = f2 - MathF.Floor(f2 + 0.5f);
+
+            m0 *= 1.79284291400159f - 0.85373472095314f * (a0 * a0 + h0 * h0);
+            m1 *= 1.79284291400159f - 0.85373472095314f * (a1 * a1 + h1 * h1);
+            m2 *= 1.79284291400159f - 0.85373472095314f * (a2 * a2 + h2 * h2);
+
+            float g0 = a0 * x0 + h0 * y0;
+            float g1 = a1 * x1 + h1 * y1;
+            float g2 = a2 * x2 + h2 * y2;
+            return 130.0f * (m0 * g0 + m1 * g1 + m2 * g2);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float Permute(float x)
+        {
+            float v = ((x * 34.0f) + 1.0f) * x;
+            return v - MathF.Floor(v * (1.0f / 289.0f)) * 289.0f;
         }
 
         public void InitializeStaticBrushes(IReadOnlyList<TerrainBrush> staticBrushes)
@@ -688,6 +908,11 @@ namespace RustToDust.Core
                 return (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
             }
 
+            if (_desertProceduralBase)
+            {
+                return EvaluateDesertBaseHeight(cx, cz, _desertSeedOffsetX, _desertSeedOffsetZ);
+            }
+
             return 0f;
         }
 
@@ -739,7 +964,8 @@ namespace RustToDust.Core
             float cx = Math.Clamp(x, -half, half);
             float cz = Math.Clamp(z, -half, half);
 
-            float h = SampleBaseHeight(cx, cz);
+            float baseHere = SampleBaseHeight(cx, cz);
+            float h = baseHere;
 
             if (_brushes.Count > 0 || hasExtra)
             {
@@ -749,12 +975,23 @@ namespace RustToDust.Core
                 float trackDhAccum = 0f;
                 float trackGeomWAccum = 0f;
                 float trackMaxGeomW = 0f;
+                float padDhAccum = 0f;
+                float padGeomWAccum = 0f;
+                float padMaxGeomW = 0f;
                 for (int i = 0; i < indices.Count; i++)
                 {
                     int idx = indices[i];
                     var b = _brushes[idx];
                     if (b.Kind == TerrainBrushKind.Track || b.Kind == TerrainBrushKind.Scorch)
                     {
+                        continue;
+                    }
+                    if (b.Kind == TerrainBrushKind.SalvagePad && _desertProceduralBase)
+                    {
+                        EvaluateDesertSalvagePadFast(in b, _brushPrecomps[idx], cx, cz, baseHere, out float pdh, out float pw);
+                        padDhAccum += pdh;
+                        padGeomWAccum += pw;
+                        if (pw > padMaxGeomW) padMaxGeomW = pw;
                         continue;
                     }
                     if (b.Kind == TerrainBrushKind.GradedTrack || b.Kind == TerrainBrushKind.Ramp)
@@ -789,6 +1026,10 @@ namespace RustToDust.Core
                     trackDhAccum += etdh;
                     trackGeomWAccum += etw;
                     if (etw > trackMaxGeomW) trackMaxGeomW = etw;
+                }
+                if (padGeomWAccum > 1e-5f)
+                {
+                    h += (padDhAccum / padGeomWAccum) * padMaxGeomW;
                 }
                 if (trackGeomWAccum > 1e-5f)
                 {
@@ -941,7 +1182,8 @@ namespace RustToDust.Core
             float half = MapHalfExtent;
             float cx = Math.Clamp(x, -half, half);
             float cz = Math.Clamp(z, -half, half);
-            float h = SampleBaseHeight(cx, cz);
+            float baseHere = SampleBaseHeight(cx, cz);
+            float h = baseHere;
 
             var cellIndices = Volatile.Read(ref _frozenStaticCellIndices);
             if (cellIndices is null)
@@ -962,12 +1204,23 @@ namespace RustToDust.Core
             float trackDhAccum = 0f;
             float trackGeomWAccum = 0f;
             float trackMaxGeomW = 0f;
+            float padDhAccum = 0f;
+            float padGeomWAccum = 0f;
+            float padMaxGeomW = 0f;
             for (int i = 0; i < indices.Length; i++)
             {
                 int idx = indices[i];
                 ref readonly var b = ref brushes[idx];
                 if (b.Kind == TerrainBrushKind.Track || b.Kind == TerrainBrushKind.Scorch)
                 {
+                    continue;
+                }
+                if (b.Kind == TerrainBrushKind.SalvagePad && _desertProceduralBase)
+                {
+                    EvaluateDesertSalvagePadFast(in b, in precomps[idx], cx, cz, baseHere, out float pdh, out float pw);
+                    padDhAccum += pdh;
+                    padGeomWAccum += pw;
+                    if (pw > padMaxGeomW) padMaxGeomW = pw;
                     continue;
                 }
                 if (b.Kind == TerrainBrushKind.GradedTrack || b.Kind == TerrainBrushKind.Ramp)
@@ -997,6 +1250,10 @@ namespace RustToDust.Core
                 }
             }
 
+            if (padGeomWAccum > 1e-5f)
+            {
+                h += (padDhAccum / padGeomWAccum) * padMaxGeomW;
+            }
             if (trackGeomWAccum > 1e-5f)
             {
                 h += (trackDhAccum / trackGeomWAccum) * trackMaxGeomW;
@@ -1713,6 +1970,44 @@ namespace RustToDust.Core
             return false;
         }
 
+        private void EvaluateDesertSalvagePadFast(
+            in TerrainBrush b,
+            in BrushPrecomp p,
+            float worldX,
+            float worldZ,
+            float baseHere,
+            out float dh,
+            out float geomWeight)
+        {
+            float dx = worldX - b.X;
+            float dz = worldZ - b.Z;
+            if (dx * dx + dz * dz >= p.MaxRadiusSq)
+            {
+                dh = 0f;
+                geomWeight = 0f;
+                return;
+            }
+
+            float lx = dx * p.CosR + dz * p.SinR;
+            float lz = -dx * p.SinR + dz * p.CosR;
+            float u = lx * p.InvRx;
+            float v = lz * p.InvRz;
+            float r2 = u * u + v * v;
+            if (r2 >= 1f)
+            {
+                dh = 0f;
+                geomWeight = 0f;
+                return;
+            }
+
+            float r = MathF.Sqrt(r2);
+            float t = Math.Clamp((r - 0.55f) / 0.45f, 0f, 1f);
+            float w = 1f - t * t * (3f - 2f * t);
+            float baseCenter = EvaluateDesertBaseHeight(b.X, b.Z, _desertSeedOffsetX, _desertSeedOffsetZ);
+            dh = (baseCenter + b.HeightDelta - baseHere) * w;
+            geomWeight = w;
+        }
+
         private void EvaluateGradedTrackFast(
             in TerrainBrush b,
             in BrushPrecomp p,
@@ -1867,9 +2162,15 @@ namespace RustToDust.Core
                 case TerrainBrushKind.Mesa:
                 {
                     float r = MathF.Sqrt(r2);
-                    float t = Math.Clamp((1f - r) / 0.45f, 0f, 1f);
+                    float w1 = MathF.Sin(worldX * 0.068f + worldZ * 0.041f + b.X * 0.11f);
+                    float w2 = MathF.Cos(worldX * -0.052f + worldZ * 0.089f + w1 * 1.15f);
+                    float w3 = MathF.Sin(worldX * 0.135f - worldZ * 0.112f + b.Z * 0.07f);
+                    float rockRib = (0.068f * w1 + 0.042f * w2 + 0.025f * w3) * Math.Clamp(r * (1f - r) * 4f, 0f, 1f);
+                    float rEff = Math.Clamp(r + rockRib, 0f, 1f);
+                    float t = Math.Clamp((1f - rEff) / 0.48f, 0f, 1f);
                     float plateau = t * t * (3f - 2f * t);
-                    return b.HeightDelta * plateau;
+                    float ledge = Math.Clamp(plateau - 0.026f * MathF.Sin(plateau * 14.5f + w1 * 1.4f) * plateau * (1f - plateau) * 4f, 0f, 1f);
+                    return b.HeightDelta * ledge;
                 }
                 case TerrainBrushKind.SalvagePad:
                 case TerrainBrushKind.Road:
@@ -2042,12 +2343,32 @@ namespace RustToDust.Core
                     else
                     {
                         float r = MathF.Sqrt(minR2);
-                        float t = Math.Clamp((1f - r) / 0.45f, 0f, 1f);
+                        float rMinEff = MathF.Max(0f, r - 0.15f);
+                        float t = Math.Clamp((1f - rMinEff) / 0.48f, 0f, 1f);
                         cellMaxPositiveHeight = b.HeightDelta * t * t * (3f - 2f * t);
                     }
                     break;
                 }
                 case TerrainBrushKind.SalvagePad:
+                {
+                    if (_desertProceduralBase)
+                    {
+                        float r = MathF.Sqrt(minR2);
+                        float t = Math.Clamp((r - 0.55f) / 0.45f, 0f, 1f);
+                        float w = 1f - t * t * (3f - 2f * t);
+                        cellMaxPositiveHeight = (MathF.Max(0f, b.HeightDelta) + MathF.Max(b.RadiusX, b.RadiusZ) * 0.42f) * w;
+                    }
+                    else if (b.HeightDelta <= 0f)
+                    {
+                        cellMaxPositiveHeight = 0f;
+                    }
+                    else
+                    {
+                        float env = 1f - minR2;
+                        cellMaxPositiveHeight = b.HeightDelta * env * env;
+                    }
+                    break;
+                }
                 case TerrainBrushKind.Road:
                 case TerrainBrushKind.Track:
                 {
@@ -2286,6 +2607,27 @@ namespace RustToDust.Core
                 }
             }
             return rawVertexY;
+        }
+
+        private static bool IsBrushClearOfMesas(in TerrainBrush candidate, IReadOnlyList<TerrainBrush> existing)
+        {
+            float candR = MathF.Max(candidate.RadiusX, candidate.RadiusZ);
+            for (int i = 0; i < existing.Count; i++)
+            {
+                var m = existing[i];
+                if (m.Kind != TerrainBrushKind.Mesa)
+                {
+                    continue;
+                }
+                float minDist = candR + MathF.Max(m.RadiusX, m.RadiusZ) + 24f;
+                float dx = candidate.X - m.X;
+                float dz = candidate.Z - m.Z;
+                if (dx * dx + dz * dz < minDist * minDist)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private static bool IsBrushClearOfCover(in TerrainBrush candidate, IReadOnlyList<ArenaBoxSpec> coverBoxes)

@@ -711,7 +711,7 @@ namespace RustToDust.Core
     public sealed class MatchState
     {
         public const int ContenderCount = 12;
-        public const float ArenaHalfExtent = 772f;
+        public const float ArenaHalfExtent = 1540f;
         public const float PickupRadius = 7.0f;
         public const float DriveOverRepairRadius = 4.5f;
         public const byte MaxStoredNanokits = 3;
@@ -2479,8 +2479,8 @@ namespace RustToDust.Core
 
             const float minSepSq = 220f * 220f;
             bool isSion = MapKind == ArenaMapKind.Sion && SionMap is not null;
-            float minR = isSion ? 750f : 440f;
-            float maxR = isSion ? 960f : 525f;
+            float minR = isSion ? 750f : 760f;
+            float maxR = isSion ? 960f : 980f;
             float ringSpan = maxR - minR;
 
             static float MinDistSq(ReadOnlySpan<(float X, float Z, float Yaw)> placed, int placedCount, float x, float z)
@@ -2515,9 +2515,9 @@ namespace RustToDust.Core
             for (int retry = 0; retry < 4 && !allSatisfied; retry++)
             {
                 allSatisfied = true;
-                float innerBiasR = isSion ? (retry == 0 ? 770f : 830f) : (retry == 0 ? 450f : 475f);
+                float innerBiasR = isSion ? (retry == 0 ? 770f : 830f) : (retry == 0 ? 785f : 845f);
                 float innerSpan = maxR - innerBiasR;
-                float minCenterNy = retry < 2 ? 0.94f : 0.88f;
+                float minCenterNy = retry < 2 ? 0.91f : 0.86f;
 
                 for (int i = 0; i < count; i++)
                 {
@@ -2610,9 +2610,9 @@ namespace RustToDust.Core
 
             if (!allSatisfied)
             {
-                float rStart = isSion ? 960f : 520f;
-                float rEnd = isSion ? 750f : 455f;
-                float rStep = isSion ? 50f : 12f;
+                float rStart = isSion ? 960f : 970f;
+                float rEnd = isSion ? 750f : 780f;
+                float rStep = isSion ? 50f : 25f;
 
                 for (int i = 0; i < count; i++)
                 {
@@ -2759,31 +2759,31 @@ namespace RustToDust.Core
             ShuffleInPlace(salvagePool, lootRng);
 
             var targets = new List<GearDropTarget>(34);
-            // 6 Light/Medium early-skirmish chassis (0 Heavy/Assault at t = 0)
+            // 6 Light/Medium early-skirmish chassis (0 Heavy/Assault at t = 0) across ~130..750m
             float chassisPhase = (float)lootRng.NextDouble() * MathF.Tau;
             float chassisStep = MathF.Tau / chassisPool.Length;
             int chassisBandOffset = lootRng.Next(3);
             for (int i = 0; i < chassisPool.Length; i++)
             {
                 float angle = chassisPhase + i * chassisStep + ((float)lootRng.NextDouble() - 0.5f) * (chassisStep * 0.65f);
-                float r = 115f + ((i + chassisBandOffset) % 3) * 110f + ((float)lootRng.NextDouble() - 0.5f) * 64f;
+                float r = 195f + ((i + chassisBandOffset) % 3) * 240f + ((float)lootRng.NextDouble() - 0.5f) * 130f;
                 var (dx, dz) = FindClearDropPoint(MathF.Cos(angle) * r, MathF.Sin(angle) * r, 3.5f);
                 targets.Add(new GearDropTarget(dx, dz, chassisPool[i], null));
             }
 
-            // 20 Tier-0 modules & Scrap-Frontier Mk-I weapons (0 Recoilless, 0 Mk-II+, 0 Imperial)
+            // 20 Tier-0 modules & Scrap-Frontier Mk-I weapons across ~60..920m
             float modulePhase = (float)lootRng.NextDouble() * MathF.Tau;
             float moduleStep = MathF.Tau / salvagePool.Length;
             int moduleBandOffset = lootRng.Next(5);
             for (int i = 0; i < salvagePool.Length; i++)
             {
                 float angle = modulePhase + i * moduleStep + ((float)lootRng.NextDouble() - 0.5f) * (moduleStep * 0.85f);
-                float r = 75f + ((i + moduleBandOffset) % 5) * 85f + ((float)lootRng.NextDouble() - 0.5f) * 56f;
+                float r = 125f + ((i + moduleBandOffset) % 5) * 180f + ((float)lootRng.NextDouble() - 0.5f) * 130f;
                 var (mx, mz) = FindClearDropPoint(MathF.Cos(angle) * r, MathF.Sin(angle) * r, 2.5f);
                 targets.Add(new GearDropTarget(mx, mz, null, salvagePool[i]));
             }
 
-            // 8 Common Field Repair Patches (SlowPatch only — 0 InstantCoreKit at t = 0)
+            // 8 Common Field Repair Patches (SlowPatch only — 0 InstantCoreKit at t = 0) across ~95..855m
             const int repairCount = 8;
             float repairPhase = (float)lootRng.NextDouble() * MathF.Tau;
             float repairStep = MathF.Tau / repairCount;
@@ -2791,7 +2791,7 @@ namespace RustToDust.Core
             for (int i = 0; i < repairCount; i++)
             {
                 float angle = repairPhase + i * repairStep + ((float)lootRng.NextDouble() - 0.5f) * (repairStep * 0.70f);
-                float r = 95f + ((i + repairBandOffset) % 4) * 95f + ((float)lootRng.NextDouble() - 0.5f) * 60f;
+                float r = 160f + ((i + repairBandOffset) % 4) * 208f + ((float)lootRng.NextDouble() - 0.5f) * 130f;
                 var (rx, rz) = FindClearDropPoint(MathF.Cos(angle) * r, MathF.Sin(angle) * r, 2.5f);
                 targets.Add(new GearDropTarget(rx, rz, null, null, FieldRepairKind.SlowPatch));
             }
@@ -2801,50 +2801,45 @@ namespace RustToDust.Core
 
         private static IReadOnlyList<ArenaBoxSpec> BuildCoverBoxes()
         {
-            // 36 deterministic ruin walls / cover blocks spaced >= 90m apart across the 1.5km valley
+            // 9 natural sandstone/ruin outcrop clusters (4 blocks each = 36 total) across r = 140..1020m
             var boxes = new List<ArenaBoxSpec>(36);
-
-            // Inner plaza ring (4 blocks at r = 68m)
-            for (int i = 0; i < 4; i++)
+            ReadOnlySpan<(float Cx, float Cz, float Rot, float Scale)> clusters = stackalloc (float, float, float, float)[]
             {
-                float a = (i / 4f) * MathF.Tau + 0.35f;
-                bool rot = i % 2 == 0;
-                boxes.Add(new ArenaBoxSpec(
-                    MathF.Cos(a) * 68f, 2.0f, MathF.Sin(a) * 68f,
-                    rot ? 5.2f : 1.6f, 2.0f, rot ? 1.6f : 5.2f, false));
-            }
+                ( 148f,   56f, 0.28f, 1.00f), // r ~ 158m inner-east outcrop bastion (ArenaCoverBoxes[0] tall bunker)
+                (-192f, -144f, 1.12f, 1.05f), // r ~ 240m inner-northwest ruin gate
+                ( 295f, -210f, 2.35f, 1.00f), // r ~ 362m northeast saddle outpost
+                (-365f,  230f, 0.74f, 1.08f), // r ~ 431m southwest rockfold camp
+                ( 125f,  660f, 1.85f, 1.04f), // r ~ 672m south arroyo crossing ruins
+                (-745f, -185f, 0.42f, 1.12f), // r ~ 768m west flank monoliths
+                ( 720f,  465f, 2.75f, 1.06f), // r ~ 857m southeast ridge bunker cluster
+                (-490f,  795f, 1.48f, 1.10f), // r ~ 934m south-southwest rim ruins
+                ( 585f, -825f, 0.92f, 1.12f), // r ~ 1011m northeast outer watchpost
+            };
 
-            // Inner-mid ruins (8 blocks at r = 175m)
-            for (int i = 0; i < 8; i++)
+            ReadOnlySpan<(float Ox, float Oz, float Hx, float Hy, float Hz)> offsets = stackalloc (float, float, float, float, float)[]
             {
-                float a = (i / 8f) * MathF.Tau + 0.15f;
-                bool bunker = i % 3 == 0;
-                boxes.Add(new ArenaBoxSpec(
-                    MathF.Cos(a) * 175f, 2.3f, MathF.Sin(a) * 175f,
-                    bunker ? 3.8f : (i % 2 == 0 ? 5.8f : 1.8f),
-                    2.3f,
-                    bunker ? 3.8f : (i % 2 == 0 ? 1.8f : 5.8f),
-                    false));
-            }
+                (  0.0f,   0.0f, 5.6f, 2.8f, 1.8f), // primary tall bastion / wall (HalfY >= 2.8f)
+                ( 32.0f,  26.0f, 3.8f, 3.0f, 3.6f), // flanking tall sandstone bunker
+                (-34.0f,  22.0f, 5.4f, 2.2f, 1.8f), // wing cover wall
+                ( 10.0f, -34.0f, 2.0f, 2.3f, 5.6f), // transverse wing cover wall
+            };
 
-            // Mid-valley pass ruins (12 blocks at r = 335m)
-            for (int i = 0; i < 12; i++)
+            for (int c = 0; c < clusters.Length; c++)
             {
-                float a = (i / 12f) * MathF.Tau + 0.22f;
-                bool bunker = i % 2 == 0;
-                boxes.Add(new ArenaBoxSpec(
-                    MathF.Cos(a) * 335f, 2.4f, MathF.Sin(a) * 335f,
-                    bunker ? 4.0f : 6.0f, 2.4f, bunker ? 4.0f : 1.8f, false));
-            }
-
-            // Outer rim ruins (12 blocks at r = 515m)
-            for (int i = 0; i < 12; i++)
-            {
-                float a = (i / 12f) * MathF.Tau + 0.08f;
-                bool tall = i % 3 == 0;
-                boxes.Add(new ArenaBoxSpec(
-                    MathF.Cos(a) * 515f, tall ? 2.8f : 2.2f, MathF.Sin(a) * 515f,
-                    tall ? 3.6f : 5.6f, tall ? 2.8f : 2.2f, tall ? 3.6f : 1.8f, false));
+                var (cx, cz, rot, sc) = clusters[c];
+                float cosR = MathF.Cos(rot);
+                float sinR = MathF.Sin(rot);
+                for (int k = 0; k < offsets.Length; k++)
+                {
+                    var (ox, oz, hx, hy, hz) = offsets[k];
+                    // Preserve cluster 0 block 0 axis-aligned for deterministic LOS/cover unit tests
+                    float px = (c == 0 && k == 0) ? cx : cx + (ox * cosR - oz * sinR);
+                    float pz = (c == 0 && k == 0) ? cz : cz + (ox * sinR + oz * cosR);
+                    bool swapAxes = (c > 0) && MathF.Abs(sinR) > 0.707f;
+                    float bhx = (swapAxes ? hz : hx) * (k == 0 ? 1.0f : sc);
+                    float bhz = (swapAxes ? hx : hz) * (k == 0 ? 1.0f : sc);
+                    boxes.Add(new ArenaBoxSpec(px, hy, pz, bhx, hy, bhz, false));
+                }
             }
 
             return boxes;

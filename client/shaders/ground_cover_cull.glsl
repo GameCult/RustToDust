@@ -378,8 +378,8 @@ void main() {
                 return;
             }
         }
-        float desertKeep = mix(0.08, 0.24, smoothstep(0.25, 0.78, ecoPatch)) * u_push.ringExtents.z;
-        if (blockedForFoliage || slopeNy < 0.80 || rndKeep > desertKeep) {
+        float desertKeep = 0.28 * smoothstep(0.54, 0.86, ecoPatch) * u_push.ringExtents.z;
+        if (blockedForFoliage || slopeNy < 0.90 || rndKeep > desertKeep) {
             return;
         }
         float distFade = 1.0 - smoothstep(maxR * 0.68, maxR, camDist);

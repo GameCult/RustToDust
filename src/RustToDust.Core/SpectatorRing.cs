@@ -155,7 +155,7 @@ namespace RustToDust.Core
 
     public sealed class SpectatorRing
     {
-        public const float InitialRadius = 560f;
+        public const float InitialRadius = 1120f;
         public const float MinRadius = 85f;
         public const float GraceDuration = 45f;
         public const float ShrinkDuration = 360f;

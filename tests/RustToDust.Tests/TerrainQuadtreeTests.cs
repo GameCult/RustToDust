@@ -12,8 +12,8 @@ namespace RustToDust.Tests
         {
             // Sion: 49.152 km root, +-1536 m playable, 192 m tile (96 m sub-leaf floor -> maxDepth 9)
             yield return new object[] { "Sion", 49_152f, 1536f, 192f, 9 };
-            // Desert: 24.576 km root, +-768 m playable, 192 m tile (96 m sub-leaf floor -> maxDepth 8)
-            yield return new object[] { "Desert", 24_576f, 768f, 192f, 8 };
+            // Desert: 49.152 km root, +-1536 m playable, 192 m tile (96 m sub-leaf floor -> maxDepth 9)
+            yield return new object[] { "Desert", 49_152f, 1536f, 192f, 9 };
         }
 
         [Theory]

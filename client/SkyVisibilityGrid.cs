@@ -16,9 +16,9 @@ public sealed class SkyVisibilityGrid
     public const int SionGridRes = 1536;
     public const int SionTileGrid = SionCityCatalog.TileGrid; // 16
     public const int SionTileTexels = 96; // 192m / 2m
-    public const float DesertMapSizeMeters = TerrainField.ArenaSize; // 1536m
-    public const int DesertGridRes = 768;
-    public const int DesertTileGrid = TerrainField.DesertTileGridCount; // 8
+    public const float DesertMapSizeMeters = TerrainField.ArenaSize; // 3072m
+    public const int DesertGridRes = 1536;
+    public const int DesertTileGrid = TerrainField.DesertTileGridCount; // 16
     public const int MipCount = 6;
     public const float HorizonRadiusMeters = 80.0f;
     public const int HorizonHaloTexels = 40; // 80m / 2m
