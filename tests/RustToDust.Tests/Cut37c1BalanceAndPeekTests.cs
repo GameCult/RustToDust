@@ -218,9 +218,10 @@ namespace RustToDust.Tests
                 $"HomingSwarmPod Tier0 salvo direct+splash ({swarmTier0DirectPlusSplashSalvo:F1}) must be <= 105.");
             Assert.True(swarmTier2SummarySalvo <= 105f,
                 $"HomingSwarmPod Tier2 summary salvo ({swarmTier2SummarySalvo:F1}) must be <= 105.");
+            var swarmTier2Terminal = Assert.Single(swarmTier2.FlattenedNodes, n => n.Motion == OrdnanceMotion.HomingMissile);
             Assert.Equal(3.2f, swarmTier2.RootNode.SplashRadius);
-            Assert.Equal(3.6f, swarmTier2.RootNode.TurnRateRad);
-            Assert.Equal(90f, swarmTier2.RootNode.SeekerConeDeg);
+            Assert.Equal(2.3f, swarmTier2Terminal.TurnRateRad);
+            Assert.Equal(50f, swarmTier2Terminal.SeekerConeDeg);
             Assert.Equal(10f, swarmTier2.RootNode.InterceptHp);
 
             // 3. Catalog.Flak DPS >= 120 with airburst splash > 0 and range 135 < 165

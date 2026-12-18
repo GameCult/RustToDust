@@ -1373,19 +1373,18 @@ namespace RustToDust.Core
                     float splash = 10f * baseDmgScale;
                     int burst = Math.Clamp(3 + c.RxBurstAdd, 2, 5);
                     float range = 270f * c.RxRangeMult;
-                    var root = new OrdnanceNodeDef
+                    var terminalHoming = new OrdnanceNodeDef
                     {
                         Motion = OrdnanceMotion.HomingMissile,
-                        LaunchPitchBiasDeg = 12f,
-                        InitialSpeed = 62f * velScale,
-                        ThrustAccel = 125f,
+                        InitialSpeed = 48f * velScale,
+                        ThrustAccel = 140f,
                         BurnTime = 2.0f,
                         MaxSpeed = 165f * velScale,
-                        TurnRateRad = 3.6f,
-                        SeekerConeDeg = 90f,
-                        SeekerRange = range,
+                        TurnRateRad = 2.3f,
+                        SeekerConeDeg = 50f,
+                        SeekerRange = MathF.Min(165f, range),
                         InterceptHp = 10f,
-                        MaxLifetime = 3.2f,
+                        MaxLifetime = 2.6f,
                         Range = range,
                         DirectDamage = dmg,
                         SplashDamage = splash,
@@ -1400,14 +1399,39 @@ namespace RustToDust.Core
                         Triggers = new[]
                         {
                             new OrdnanceTriggerRule { Kind = OrdnanceTriggerKind.Impact, Action = OrdnanceTriggerAction.Detonate },
-                            new OrdnanceTriggerRule { Kind = OrdnanceTriggerKind.Timeout, Threshold = 3.2f, Action = OrdnanceTriggerAction.Detonate }
+                            new OrdnanceTriggerRule { Kind = OrdnanceTriggerKind.Timeout, Threshold = 2.6f, Action = OrdnanceTriggerAction.Detonate }
+                        }
+                    };
+                    var root = new OrdnanceNodeDef
+                    {
+                        Motion = OrdnanceMotion.RocketBoosted,
+                        LaunchPitchBiasDeg = 20f,
+                        InitialSpeed = 52f * velScale,
+                        ThrustAccel = 45f,
+                        BurnTime = 0.35f,
+                        GravityScale = 0.65f,
+                        MaxSpeed = 72f * velScale,
+                        InterceptHp = 10f,
+                        MaxLifetime = 0.85f,
+                        Range = range,
+                        DirectDamage = dmg,
+                        SplashDamage = splash,
+                        SplashRadius = 3.2f,
+                        VisualClass = WeaponVisualClass.SwarmSmart,
+                        AudioClass = OrdnanceAudioClass.RocketSalvo,
+                        ColorRgba = c.ColorRgba,
+                        VisualShape = OrdnanceVisualShape.Rocket,
+                        Triggers = new[]
+                        {
+                            new OrdnanceTriggerRule { Kind = OrdnanceTriggerKind.Impact, Action = OrdnanceTriggerAction.Detonate },
+                            new OrdnanceTriggerRule { Kind = OrdnanceTriggerKind.Timeout, Threshold = 0.85f, Action = OrdnanceTriggerAction.Transition, ChildNode = terminalHoming }
                         }
                     };
                     return new BuiltArchetype
                     {
                         DisplayName = $"{c.Prefix} Homing Swarm Pod {c.TierTag}",
                         SummaryLine1 = $"VEX SWARM | {dmg + splash:F0}x{burst} SEEKER | 165m/s | 1x2",
-                        SummaryLine2 = "Micro-seeker volley curves around ridge cover into locked hulls",
+                        SummaryLine2 = "Boosts above cover, pauses to acquire, then dives into visible hulls",
                         VisualClass = WeaponVisualClass.SwarmSmart,
                         AudioClass = OrdnanceAudioClass.RocketSalvo,
                         Root = root,
@@ -1420,7 +1444,7 @@ namespace RustToDust.Core
                         HeatOutput = 96f * heatScale,
                         DirectSummaryDmg = dmg + splash * 0.5f,
                         Range = range,
-                        Cooldown = 1.55f * cdScale,
+                        Cooldown = 2.45f * cdScale,
                         DisplaySpeed = 165f * velScale,
                         SpreadRad = (0.065f + c.FdSpreadAdd) * spreadScale,
                         BurstCount = burst

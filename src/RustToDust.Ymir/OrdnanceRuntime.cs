@@ -423,7 +423,7 @@ namespace RustToDust.Ymir
                     {
                         continue;
                     }
-                    if (inst.Def.Motion is not (OrdnanceMotion.LoiterOrbit or OrdnanceMotion.HomingMissile))
+                    if (inst.Def.Motion is not (OrdnanceMotion.LoiterOrbit or OrdnanceMotion.HomingMissile or OrdnanceMotion.RocketBoosted))
                     {
                         continue;
                     }
@@ -1218,6 +1218,7 @@ namespace RustToDust.Ymir
                     Vector3 childPos = pos;
                     Vector3 childVel = shotDir * childDef.InitialSpeed;
 
+                    bool keepTarget = true;
                     if (childDef.Motion == OrdnanceMotion.StationaryMine)
                     {
                         float gh = _sink.State.Terrain.SampleHeight(pos.X, pos.Z);
@@ -1236,10 +1237,19 @@ namespace RustToDust.Ymir
                         if (_sink.TryResolveActor(inst.TargetStableId, out bool ic, out int idx))
                         {
                             Vector3 tPos = _sink.GetActorAimPosition(ic, idx);
-                            if ((tPos - pos).LengthSquared() > 1e-3f)
+                            if ((tPos - pos).LengthSquared() > 1e-3f &&
+                                _sink.HasLineOfSight(pos.X, pos.Y, pos.Z, tPos.X, tPos.Y, tPos.Z))
                             {
                                 childVel = Vector3.Normalize(tPos - pos) * childDef.InitialSpeed;
                             }
+                            else
+                            {
+                                keepTarget = false;
+                            }
+                        }
+                        else
+                        {
+                            keepTarget = false;
                         }
                     }
 
@@ -1253,7 +1263,7 @@ namespace RustToDust.Ymir
                     string weaponId = inst.WeaponId;
                     ProceduralWeaponKey? key = inst.WeaponKey;
                     Vector3 originPos = inst.ShooterOriginPos;
-                    ulong tgt = inst.TargetStableId;
+                    ulong tgt = keepTarget ? inst.TargetStableId : 0UL;
                     float scale = inst.DamageScale;
 
                     FreeSlot(slotIndex);
@@ -2092,6 +2102,13 @@ namespace RustToDust.Ymir
 
             SetActiveBit(slot);
             ActiveCount++;
+            if (emitKind == OrdnanceEventKind.StageTransition &&
+                def.Motion == OrdnanceMotion.HomingMissile &&
+                _pool[slot].TargetStableId == 0UL)
+            {
+                Vector3 seekDir = vel.LengthSquared() > 1e-4f ? Vector3.Normalize(vel) : Vector3.UnitZ;
+                TryResolveHomingTarget(ref _pool[slot], seekDir, out _);
+            }
             EmitNetEvent(in _pool[slot], emitKind);
             return slot;
         }

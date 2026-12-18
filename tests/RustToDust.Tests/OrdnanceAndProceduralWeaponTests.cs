@@ -1148,5 +1148,132 @@ namespace RustToDust.Tests
             Assert.True(distinctCooldowns.Count >= 8,
                 $"Expected unclamped downtime gap variance across procedural rolls, got only {distinctCooldowns.Count} distinct values");
         }
+
+        [Fact]
+        public void HomingSwarmPod_TwoStageBoostThenTerminalLoalAcquisition_TransitionsAt085sWithLockedTarget()
+        {
+            var spec = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.HomingSwarmPod);
+            Assert.Equal(2, spec.FlattenedNodes.Length);
+
+            var stage0 = spec.RootNode;
+            Assert.Equal(OrdnanceMotion.RocketBoosted, stage0.Motion);
+            Assert.True(stage0.InterceptHp > 0f);
+            var timeoutRule = Assert.Single(stage0.Triggers, t => t.Kind == OrdnanceTriggerKind.Timeout);
+            Assert.Equal(0.85f, timeoutRule.Threshold);
+            Assert.Equal(OrdnanceTriggerAction.Transition, timeoutRule.Action);
+
+            var stage1 = spec.FlattenedNodes[1];
+            Assert.Equal((byte)1, stage1.DefIndex);
+            Assert.Equal((byte)1, stage1.Depth);
+            Assert.Equal(OrdnanceMotion.HomingMissile, stage1.Motion);
+            Assert.True(stage1.SeekerConeDeg <= 55f, $"Expected SeekerConeDeg <= 55, got {stage1.SeekerConeDeg}");
+            Assert.True(stage1.SeekerRange <= 170f, $"Expected SeekerRange <= 170, got {stage1.SeekerRange}");
+            Assert.True(stage1.TurnRateRad <= 2.5f, $"Expected TurnRateRad <= 2.5, got {stage1.TurnRateRad}");
+            Assert.True(stage1.InterceptHp > 0f);
+            Assert.True(spec.Module.FireCooldown >= 1.4f, $"Expected Dream Cooldown >= 1.4, got {spec.Module.FireCooldown}");
+
+            var procSpec = ProceduralWeaponGenerator.Generate(new ProceduralWeaponKey(
+                Seed: 0x1234_5678UL,
+                Manufacturer: (byte)ManufacturerId.VexNineCollective,
+                Archetype: (byte)WeaponArchetypeKind.HomingSwarmPod,
+                Tier: 0,
+                Flags: 0));
+            Assert.True(procSpec.Module.FireCooldown >= 2.0f, $"Expected procedural Cooldown >= 2.0, got {procSpec.Module.FireCooldown}");
+
+            using var session = new ArenaSession(seed: 395, slot0Human: true, skipInitialDrop: true);
+            var shooter = session.State.Contenders[0];
+            var enemy = session.State.Contenders[1];
+            IsolateContenders(session, shooter.Id, enemy.Id);
+            session.SetBotBrain(enemy.Id, new BaselineBotBrain(disableScavenging: true));
+
+            session.SetContenderPose(shooter.Id, 0f, 0f, 0f);
+            session.SetContenderPose(enemy.Id, 0f, 165f, MathF.PI);
+            session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, 165f, Fire: false, InteractPickup: false, Brake: true));
+            session.Step();
+
+            var events = new List<ISimEvent>();
+            session.DrainStepEvents(events);
+
+            Assert.True(shooter.Grid.TryMount(spec.Module, "hp.weapon.siege_l") ||
+                        shooter.Grid.Mounted.Any());
+            var mounted = shooter.Grid.Mounted.FirstOrDefault(m => m.Spec.Id == spec.Module.Id)
+                          ?? new MountedModule(spec.Module, "hp.weapon.siege_l", 0, 0);
+
+            Vector3 muzzle = new(shooter.X, shooter.Y + 3f, shooter.Z + 2f);
+            Vector3 enemyAim = new(enemy.X, MatchRules.GetTargetAimY(enemy.Y, enemy.Grid.Spec), enemy.Z);
+            Assert.True(session.HasLineOfSight(muzzle.X, muzzle.Y, muzzle.Z, enemyAim.X, enemyAim.Y, enemyAim.Z),
+                "Expected clear LOS between shooter and enemy on test range");
+
+            float spawnTime = session.State.Time;
+            session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                Module: mounted,
+                ShooterStableId: TargetStableIds.ForContender(shooter.Id),
+                ShooterContender: shooter,
+                ShooterLabel: shooter.Name,
+                IsSpectatorShooter: false,
+                ShooterEntityId: shooter.Id,
+                ShooterPos: new Vector3(shooter.X, shooter.Y, shooter.Z),
+                MuzzlePos: muzzle,
+                AimDir: Vector3.Normalize(new Vector3(0f, -0.15f, 1f)),
+                AimDist: 165f,
+                SpreadRad: 0f,
+                TargetEntityStableId: 0UL,
+                RootDef: spec.RootNode,
+                WeaponKey: spec.Key));
+
+            bool sawStage0Spawn = false;
+            bool sawPdDetectedStage0 = false;
+            bool sawStageTransition = false;
+            float transitionElapsed = -1f;
+            int lockedTargetId = -1;
+            byte transitionNodeDefIndex = 255;
+
+            for (int tick = 0; tick < 90; tick++)
+            {
+                session.Step();
+
+                if (!sawPdDetectedStage0 &&
+                    session.Ordnance.TryFindBestHostileAirborneOrdnance(
+                        new Vector3(enemy.X, enemy.Y + 2f, enemy.Z),
+                        TargetStableIds.ForContender(enemy.Id),
+                        Quaternion.Identity,
+                        -15f,
+                        85f,
+                        250f,
+                        out _,
+                        out _))
+                {
+                    sawPdDetectedStage0 = true;
+                }
+
+                events.Clear();
+                session.DrainStepEvents(events);
+                foreach (var ev in events)
+                {
+                    if (ev is OrdnanceNodeEvent one && !one.IsSpectatorShooter && one.ShooterId == shooter.Id)
+                    {
+                        if ((OrdnanceEventKind)one.Kind == OrdnanceEventKind.Spawned && one.NodeDefIndex == 0)
+                        {
+                            sawStage0Spawn = true;
+                            Assert.Equal(-1, one.TargetEntityId);
+                        }
+                        else if ((OrdnanceEventKind)one.Kind == OrdnanceEventKind.StageTransition)
+                        {
+                            sawStageTransition = true;
+                            transitionElapsed = one.SimTime - spawnTime;
+                            lockedTargetId = one.TargetEntityId;
+                            transitionNodeDefIndex = one.NodeDefIndex;
+                        }
+                    }
+                }
+            }
+
+            Assert.True(sawStage0Spawn, "Expected Stage 0 RocketBoosted Spawned event");
+            Assert.True(sawPdDetectedStage0, "Expected PD targeter to detect Stage 0 RocketBoosted ordnance with InterceptHp > 0");
+            Assert.True(sawStageTransition, "Expected Stage 0 -> Stage 1 StageTransition event");
+            Assert.InRange(transitionElapsed, 0.80f, 0.95f);
+            Assert.Equal((byte)1, transitionNodeDefIndex);
+            Assert.Equal(enemy.Id, lockedTargetId);
+        }
     }
 }

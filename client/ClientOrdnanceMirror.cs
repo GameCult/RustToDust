@@ -53,6 +53,8 @@ public sealed class ClientOrdnanceMirror
         public Vector3 AnchorPos;
         public int TargetEntityId;
         public bool TargetIsSpectator;
+        public int ShooterEntityId;
+        public bool ShooterIsSpectator;
         public float Age;
         public float StageAge;
         public float OrbitAngle;
@@ -174,6 +176,19 @@ public sealed class ClientOrdnanceMirror
                             ColorStart: (col * 2.4f) with { A = 0.85f },
                             ColorEnd: col with { A = 0f },
                             Lifetime: 0.30f));
+                    }
+                    else if (def?.Motion == OrdnanceMotion.HomingMissile)
+                    {
+                        emitTransient(new TransientVfxSpec(
+                            IsSphere: false,
+                            Position: pos,
+                            Velocity: Vector3.Zero,
+                            Rotation: Basis.Identity,
+                            StartScale: new Vector3(0.45f, 1.0f, 0.45f),
+                            EndScale: new Vector3(2.6f, 0.5f, 2.6f),
+                            ColorStart: (col * 2.8f) with { A = 0.90f },
+                            ColorEnd: col with { A = 0f },
+                            Lifetime: 0.28f));
                     }
                     break;
                 }
@@ -451,6 +466,50 @@ public sealed class ClientOrdnanceMirror
 
             case OrdnanceMotion.HomingMissile:
             {
+                float spd = s.Vel.Length();
+                Vector3 curDir = spd > 1e-4f ? s.Vel / spd : Vector3.Forward;
+
+                if (s.TargetEntityId < 0)
+                {
+                    float range = def is not null && def.SeekerRange > 0f ? def.SeekerRange : 180f;
+                    float coneDeg = def is not null ? def.SeekerConeDeg : 60f;
+                    float minCos = MathF.Cos(Math.Clamp(coneDeg * 0.5f, 10f, 179f) * MathF.PI / 180f);
+                    float bestDistSq = range * range;
+                    int bestId = -1;
+
+                    for (int k = 0; k < state.Contenders.Count; k++)
+                    {
+                        var tc = state.Contenders[k];
+                        if (!tc.IsGroundedActive)
+                        {
+                            continue;
+                        }
+                        if (!s.ShooterIsSpectator && s.ShooterEntityId >= 0 &&
+                            (tc.Id == s.ShooterEntityId || state.AreAllies(s.ShooterEntityId, tc.Id)))
+                        {
+                            continue;
+                        }
+                        Vector3 pt = new(tc.X, tc.Y + tc.Grid.Spec.HalfHeight * 0.35f, tc.Z);
+                        Vector3 delta = pt - s.Pos;
+                        float d2 = delta.LengthSquared();
+                        if (d2 > bestDistSq || d2 < 1e-4f)
+                        {
+                            continue;
+                        }
+                        if (curDir.Dot(delta / MathF.Sqrt(d2)) >= minCos)
+                        {
+                            bestDistSq = d2;
+                            bestId = tc.Id;
+                        }
+                    }
+
+                    if (bestId >= 0)
+                    {
+                        s.TargetEntityId = bestId;
+                        s.TargetIsSpectator = false;
+                    }
+                }
+
                 if (s.TargetEntityId >= 0)
                 {
                     Vector3 targetPt = Vector3.Zero;
@@ -481,19 +540,22 @@ public sealed class ClientOrdnanceMirror
                     if (hasTarget && (targetPt - s.Pos).LengthSquared() > 1e-3f)
                     {
                         Vector3 desiredDir = (targetPt - s.Pos).Normalized();
-                        Vector3 curDir = s.Vel.LengthSquared() > 1e-4f ? s.Vel.Normalized() : desiredDir;
-                        float maxTurn = (def?.TurnRateRad ?? 4.5f) * dt;
+                        float maxTurn = MathF.Max(0.5f, def?.TurnRateRad ?? 4.5f) * dt;
                         float dot = Math.Clamp(curDir.Dot(desiredDir), -1f, 1f);
                         float angle = MathF.Acos(dot);
-                        Vector3 newDir = angle <= maxTurn || angle < 1e-4f
+                        curDir = angle <= maxTurn || angle < 1e-4f
                             ? desiredDir
                             : curDir.Lerp(desiredDir, maxTurn / angle).Normalized();
-                        float spd = s.Vel.Length();
-                        float maxSpd = def is not null && def.MaxSpeed > 0f ? def.MaxSpeed : MathF.Max(spd, 115f);
-                        spd = MathF.Min(maxSpd, spd + (def?.ThrustAccel ?? 90f) * dt);
-                        s.Vel = newDir * spd;
                     }
                 }
+
+                float burnTime = def?.BurnTime ?? 0f;
+                if (s.StageAge <= burnTime || burnTime <= 0f)
+                {
+                    float maxSpd = def is not null && def.MaxSpeed > 0f ? def.MaxSpeed : MathF.Max(spd, 180f);
+                    spd = MathF.Min(maxSpd, spd + (def?.ThrustAccel ?? 90f) * dt);
+                }
+                s.Vel = curDir * spd;
                 s.Pos += s.Vel * dt;
                 break;
             }
@@ -534,6 +596,8 @@ public sealed class ClientOrdnanceMirror
             slot.AnchorPos = pos;
             slot.TargetEntityId = ev.TargetEntityId;
             slot.TargetIsSpectator = ev.TargetIsSpectator;
+            slot.ShooterEntityId = ev.ShooterId;
+            slot.ShooterIsSpectator = ev.IsSpectatorShooter;
             slot.Def = def;
             slot.VisualShape = shape;
             slot.Color = col;
@@ -584,6 +648,8 @@ public sealed class ClientOrdnanceMirror
             AnchorPos = pos,
             TargetEntityId = ev.TargetEntityId,
             TargetIsSpectator = ev.TargetIsSpectator,
+            ShooterEntityId = ev.ShooterId,
+            ShooterIsSpectator = ev.IsSpectatorShooter,
             Age = 0f,
             StageAge = 0f,
             OrbitAngle = 0f,
