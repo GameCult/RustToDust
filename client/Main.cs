@@ -529,7 +529,7 @@ public partial class Main : Node3D
         worldParent.AddChild(_streets);
 
         _sionWater = new SionWaterRenderer { Name = "SionWater" };
-        AddChild(_sionWater);
+        worldParent.AddChild(_sionWater);
 
         _foliage = new FoliageRenderer { Name = "Foliage" };
         worldParent.AddChild(_foliage);
