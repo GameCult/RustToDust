@@ -750,7 +750,8 @@ void fragment() {
 			vec4 cls = texture(base_mask_tex, world_uv);
 			vec4 veg_d = texture(veg_density_tex, world_uv);
 
-			water_w = smoothstep(0.28, 0.68, cls.a);
+			float bed_flat = smoothstep(0.84, 0.94, world_normal.y);
+			water_w = smoothstep(0.28, 0.68, cls.a) * bed_flat;
 			float is_paver = 0.0;
 			float is_asphalt = 0.0;
 			if (cls.b >= 0.30) {
@@ -795,7 +796,7 @@ void fragment() {
 				1.0
 			);
 			float w_rubble = clamp(delta_mask * (1.0 - crater_w * 0.35), 0.0, 1.0);
-			float w_shingle = clamp(smoothstep(0.05, 0.42, cls.a), 0.0, 1.0);
+			float w_shingle = clamp(smoothstep(0.05, 0.42, cls.a), 0.0, 1.0) * bed_flat;
 			float w_urban = clamp(max(is_asphalt, is_paver), 0.0, 1.0);
 			float w_slot3 = max(w_urban, w_shingle);
 			int layer3 = (w_urban >= w_shingle) ? ((is_asphalt >= is_paver) ? 4 : 3) : 5;
@@ -926,6 +927,9 @@ void fragment() {
 				float urban_direct = (layer3 == 5) ? 0.42 : 0.22;
 				float far_ortho_keep = mix(1.0, 0.32, smoothstep(75.0, 280.0, cam_dist));
 				float direct_pbr_w = clamp((hb.x * 0.68 + hb.y * 0.34 + hb.z * 0.68 + hb.w * urban_direct) * far_ortho_keep, 0.0, 0.78);
+				// Prevent water-mask bleed in aerial orthophoto from painting steep canal retaining walls blue
+				float wall_bleed = (1.0 - bed_flat) * smoothstep(0.08, 0.35, cls.a) * hb.x;
+				direct_pbr_w = mix(direct_pbr_w, 0.94, wall_bleed);
 				inner_alb = mix(base_col * detail_ratio, pbr_alb, direct_pbr_w);
 
 				// Root-mat humic soil tinting in turf height lows + LiDAR woodland duff

@@ -91,7 +91,6 @@ void fragment() {
 	vec2 flow_dir = v_flow_dir;
 	float flen = length(flow_dir);
 	flow_dir = (flen > 1e-4) ? (flow_dir / flen) : vec2(-0.59, 0.81);
-	vec2 flow_perp = vec2(-flow_dir.y, flow_dir.x);
 	float flow_rate = mix(0.45, 1.35, v_flow_speed) * u_flow_speed;
 
 	float cycle = 2.2;
@@ -100,10 +99,11 @@ void fragment() {
 	float phase1 = fract(t_norm + 0.5);
 	float blend_w = abs(phase0 * 2.0 - 1.0);
 
-	// Flow-aligned anisotropic coordinate frame (elongated slightly along downstream axis)
-	vec2 flow_coord = vec2(dot(v_world_pos.xz, flow_perp) * 0.48, dot(v_world_pos.xz, flow_dir) * 0.28);
-	vec2 adv0 = flow_coord - vec2(0.0, phase0 * cycle * flow_rate * 0.34);
-	vec2 adv1 = flow_coord - vec2(0.0, phase1 * cycle * flow_rate * 0.34) + vec2(3.7, 7.1);
+	// World-XZ Vlachos 2-tap flow advection (avoids |world_pos|*d(flow_dir) concentric phase bands far from origin)
+	vec2 base_uv = v_world_pos.xz * 0.38;
+	vec2 flow_step = flow_dir * (cycle * flow_rate * 0.34);
+	vec2 adv0 = base_uv - flow_step * phase0;
+	vec2 adv1 = base_uv - flow_step * phase1 + vec2(3.7, 7.1);
 
 	vec3 n_grad_world = vec3(0.0);
 	float crest_val = 0.5;
@@ -119,8 +119,7 @@ void fragment() {
 		vec2 chop_p = v_world_pos.xz * 0.95 - (flow_dir * flow_rate * 0.55 + wind_dir * wind_spd * 0.08) * TIME;
 		vec3 ng_chop = value_noise_grad(chop_p);
 
-		vec2 local_slope = ng_flow.yz * 0.72 + ng_chop.yz * (0.45 * chop_amp);
-		vec2 world_slope = flow_perp * local_slope.x + flow_dir * local_slope.y;
+		vec2 world_slope = ng_flow.yz * 0.72 + ng_chop.yz * (0.45 * chop_amp);
 		n_grad_world.xz = world_slope * (u_normal_strength * detail_fade * mix(1.0, 0.55, v_bank_mask));
 		crest_val = ng_flow.x * 0.65 + ng_chop.x * 0.35;
 
@@ -172,13 +171,13 @@ void fragment() {
 			float hull_r = max(1.1, wd.w);
 			float d_hull = sqrt(d2);
 
-			// Hull collar + radial wading ripples
-			float collar = exp(-pow((d_hull - hull_r) / 0.62, 2.0)) * 0.72;
-			float rad_env = exp(-d_hull * 0.24) * smoothstep(hull_r * 0.5, hull_r * 1.15, d_hull);
+			// Hull collar + tightly damped radial wading ripples
+			float collar = exp(-pow((d_hull - hull_r) / 0.62, 2.0)) * 0.65;
+			float rad_env = exp(-d_hull * 0.48) * smoothstep(hull_r * 0.5, hull_r * 1.15, d_hull) * (1.0 - smoothstep(hull_r + 3.0, hull_r + 8.5, d_hull));
 			float rad_phase = d_hull * 5.0 - TIME * 4.6 + wd.z;
 			vec2 rad_dir = rel / d_hull;
-			wake_slope += rad_dir * (cos(rad_phase) * rad_env * 0.22);
-			wake_foam = max(wake_foam, collar * 0.70 + max(0.0, sin(rad_phase)) * rad_env * 0.22);
+			wake_slope += rad_dir * (cos(rad_phase) * rad_env * 0.09);
+			wake_foam = max(wake_foam, collar * 0.68 + max(0.0, sin(rad_phase)) * rad_env * 0.09);
 
 			// Kelvin ~19.5 deg trailing V-wake when wading with velocity
 			float along = dot(rel, fwd);

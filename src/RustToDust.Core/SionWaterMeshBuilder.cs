@@ -122,11 +122,11 @@ namespace RustToDust.Core
                 bufA[idx] = y;
             }
 
-            // Iteratively clamp steep retaining-wall / bank-edge ramp cells where WaterAlphaMask
-            // climbs a vertical canal wall (>0.38m per 1.5m cell above lowest neighbor) so the
-            // water surface stays flat inside the canal instead of draping curtains down walls.
+            // Reject/clamp steep retaining-wall / bank-edge ramp cells where WaterAlphaMask
+            // climbs a vertical canal wall (>0.32m per 1.5m cell above lowest neighbor) so high
+            // wall-edge terrain never seeds Jacobi smoothing or pulls water curtains up walls.
             var isWallOutlier = new bool[totalCells];
-            for (int pass = 0; pass < 4; pass++)
+            for (int pass = 0; pass < 8; pass++)
             {
                 for (int i = 0; i < coreIndices.Length; i++)
                 {
@@ -151,10 +151,10 @@ namespace RustToDust.Core
                             }
                         }
                     }
-                    if (myY - minNbY > 0.38f)
+                    if (myY - minNbY > 0.32f)
                     {
                         isWallOutlier[idx] = true;
-                        bufB[idx] = minNbY + 0.08f;
+                        bufB[idx] = minNbY;
                     }
                     else
                     {
@@ -168,21 +168,68 @@ namespace RustToDust.Core
                 }
             }
 
-            // 12-pass masked Jacobi channel smoothing over core water cells
+            // 12-pass masked Jacobi channel smoothing over non-outlier channel-floor core cells
+            // (wall-outlier cells are excluded so high bank heights never pull channel water upward).
             for (int pass = 0; pass < ElevationJacobiPasses; pass++)
             {
                 for (int i = 0; i < coreIndices.Length; i++)
                 {
                     int idx = coreIndices[i];
+                    if (isWallOutlier[idx])
+                    {
+                        bufB[idx] = bufA[idx];
+                        continue;
+                    }
                     int ix = idx % res;
                     int iz = idx / res;
                     float sum = bufA[idx] * 2f;
                     float w = 2f;
-                    if (ix > 0 && coreWater[idx - 1]) { sum += bufA[idx - 1]; w += 1f; }
-                    if (ix + 1 < res && coreWater[idx + 1]) { sum += bufA[idx + 1]; w += 1f; }
-                    if (iz > 0 && coreWater[idx - res]) { sum += bufA[idx - res]; w += 1f; }
-                    if (iz + 1 < res && coreWater[idx + res]) { sum += bufA[idx + res]; w += 1f; }
+                    if (ix > 0 && coreWater[idx - 1] && !isWallOutlier[idx - 1]) { sum += bufA[idx - 1]; w += 1f; }
+                    if (ix + 1 < res && coreWater[idx + 1] && !isWallOutlier[idx + 1]) { sum += bufA[idx + 1]; w += 1f; }
+                    if (iz > 0 && coreWater[idx - res] && !isWallOutlier[idx - res]) { sum += bufA[idx - res]; w += 1f; }
+                    if (iz + 1 < res && coreWater[idx + res] && !isWallOutlier[idx + res]) { sum += bufA[idx + res]; w += 1f; }
                     bufB[idx] = sum / w;
+                }
+                (bufA, bufB) = (bufB, bufA);
+            }
+
+            // Snap wall-outlier core cells horizontally to the minimum adjacent channel-floor elevation
+            for (int pass = 0; pass < 6; pass++)
+            {
+                for (int i = 0; i < coreIndices.Length; i++)
+                {
+                    int idx = coreIndices[i];
+                    if (!isWallOutlier[idx])
+                    {
+                        bufB[idx] = bufA[idx];
+                        continue;
+                    }
+                    int ix = idx % res;
+                    int iz = idx / res;
+                    float minNonOutlier = float.PositiveInfinity;
+                    float minAnyCore = bufA[idx];
+                    int x0 = Math.Max(0, ix - 1);
+                    int x1 = Math.Min(res - 1, ix + 1);
+                    int z0 = Math.Max(0, iz - 1);
+                    int z1 = Math.Min(res - 1, iz + 1);
+                    for (int nz = z0; nz <= z1; nz++)
+                    {
+                        int nRow = nz * res;
+                        for (int nx = x0; nx <= x1; nx++)
+                        {
+                            int nIdx = nRow + nx;
+                            if (!coreWater[nIdx]) continue;
+                            if (!isWallOutlier[nIdx] && bufA[nIdx] < minNonOutlier)
+                            {
+                                minNonOutlier = bufA[nIdx];
+                            }
+                            if (bufA[nIdx] < minAnyCore)
+                            {
+                                minAnyCore = bufA[nIdx];
+                            }
+                        }
+                    }
+                    bufB[idx] = float.IsFinite(minNonOutlier) ? minNonOutlier : minAnyCore;
                 }
                 (bufA, bufB) = (bufB, bufA);
             }
@@ -218,8 +265,9 @@ namespace RustToDust.Core
                 surfaceY[idx] = y;
             }
 
-            // Horizontal 1-cell bank apron tuck: apron cells inherit average surfaceY of adjacent core cells
-            // (never lifted by rising bank bedY), still clamped under any overlapping bridge deck.
+            // Horizontal 1-cell bank apron tuck: set every apron vertex to the minimum adjacent
+            // core-channel water elevation (preferring non-outlier channel cells, never averaging
+            // in high wall cells) so water slices cleanly into vertical retaining walls.
             for (int i = 0; i < dilatedList.Count; i++)
             {
                 int idx = dilatedList[i];
@@ -230,8 +278,8 @@ namespace RustToDust.Core
 
                 int ix = idx % res;
                 int iz = idx / res;
-                float sum = 0f;
-                int count = 0;
+                float minNonOutlier = float.PositiveInfinity;
+                float minAnyCore = float.PositiveInfinity;
                 int x0 = Math.Max(0, ix - 1);
                 int x1 = Math.Min(res - 1, ix + 1);
                 int z0 = Math.Max(0, iz - 1);
@@ -244,13 +292,22 @@ namespace RustToDust.Core
                         int nIdx = nRow + nx;
                         if (coreWater[nIdx])
                         {
-                            sum += surfaceY[nIdx];
-                            count++;
+                            float sy = surfaceY[nIdx];
+                            if (!isWallOutlier[nIdx] && sy < minNonOutlier)
+                            {
+                                minNonOutlier = sy;
+                            }
+                            if (sy < minAnyCore)
+                            {
+                                minAnyCore = sy;
+                            }
                         }
                     }
                 }
 
-                float y = count > 0 ? sum / count : bedY[idx] + WaterSurfaceLiftMeters;
+                float y = float.IsFinite(minNonOutlier)
+                    ? minNonOutlier
+                    : (float.IsFinite(minAnyCore) ? minAnyCore : bedY[idx] + WaterSurfaceLiftMeters);
                 float wx = -halfExtent + ix * step;
                 float wz = -halfExtent + iz * step;
                 float streetY = sionMap.Streets.SampleStreetMaxY(wx, wz);
