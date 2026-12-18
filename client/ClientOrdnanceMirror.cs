@@ -299,7 +299,7 @@ public sealed class ClientOrdnanceMirror
                     s.Armed = true;
                 }
 
-                AdvanceSlotKinematics(ref s, def, state, terrain, stepDt);
+                AdvanceSlotKinematics(ref s, def, session, state, terrain, stepDt);
                 float tailLerp = 1f - MathF.Exp(-stepDt * 18f);
                 s.TailPos = s.TailPos.Lerp(s.Pos, tailLerp);
             }
@@ -433,6 +433,7 @@ public sealed class ClientOrdnanceMirror
     private static void AdvanceSlotKinematics(
         ref MirroredSlot s,
         OrdnanceNodeDef? def,
+        IClientArenaSession session,
         MatchState state,
         TerrainField terrain,
         float dt)
@@ -456,9 +457,9 @@ public sealed class ClientOrdnanceMirror
                     float nextSpd = MathF.Min(maxSpd, speed + def.ThrustAccel * dt);
                     s.Vel = dir * nextSpd;
                 }
-                else
+                else if ((def?.GravityScale ?? 0f) > 0f)
                 {
-                    s.Vel.Y -= 19.6f * (def?.GravityScale ?? 0.25f) * dt;
+                    s.Vel.Y -= 20f * def!.GravityScale * 0.25f * dt;
                 }
                 s.Pos += s.Vel * dt;
                 break;
@@ -480,7 +481,7 @@ public sealed class ClientOrdnanceMirror
                     for (int k = 0; k < state.Contenders.Count; k++)
                     {
                         var tc = state.Contenders[k];
-                        if (!tc.IsGroundedActive)
+                        if (!tc.IsGroundedActive || !session.IsContenderVisible(tc.Id))
                         {
                             continue;
                         }
