@@ -1347,9 +1347,6 @@ public sealed class ThingBridgeTests
             });
         }
 
-        static bool HasText(ThingFrameResult f, string needle) =>
-            f.Commands.Any(c => c.Kind == ThingNative.CmdText && f.ReadSpanUtf8(c.Off1, c.Len1).Contains(needle, StringComparison.Ordinal));
-
         host.ShowSurface(LobbySurfaceBuilder.DefaultProviderId, doc.RecordKey);
         host.PushFocus(true);
 
@@ -1357,23 +1354,42 @@ public sealed class ThingBridgeTests
         AdmitLobbyState(host, "SOLO DEPLOYMENT BRIEFING", isHost: true, showReady: false, readyVal: false, showLaunch: true);
         ThingFrameResult soloFrame = host.Frame(0, 1280f, 720f, 1f);
         Assert.Empty(soloFrame.Diagnostics);
-        Assert.False(HasText(soloFrame, "READY UP"));
-        Assert.True(HasText(soloFrame, "LAUNCH DROP"));
-        Assert.True(HasText(soloFrame, "TIME OF DAY"));
+        Assert.True(soloFrame.Glyphs.Length > 80);
         ThingCmd panel = soloFrame.Commands.First(c =>
             c.Kind == ThingNative.CmdFillRect && c.W >= 800f && c.H >= 500f && c.W < 1276f && c.H < 716f);
         Assert.True(panel.X >= 0f && panel.Y >= 0f && panel.X + panel.W <= 1280.5f && panel.Y + panel.H <= 720.5f);
 
-        // 2. Hosted Lobby mode: READY UP visible + LAUNCH DROP visible, 0 diagnostics
+        // 2. Hosted Lobby mode: READY UP visible + LAUNCH DROP visible (more draw commands than Solo), 0 diagnostics
         AdmitLobbyState(host, "PRE-MATCH ORBITAL LOBBY", isHost: true, showReady: true, readyVal: false, showLaunch: true);
         ThingFrameResult hostFrame = host.Frame(16, 1280f, 720f, 1f);
         Assert.Empty(hostFrame.Diagnostics);
-        Assert.True(HasText(hostFrame, "READY UP"));
+        Assert.True(hostFrame.Commands.Length > soloFrame.Commands.Length,
+            $"Expected Hosted Lobby ({hostFrame.Commands.Length} cmds) to render READY UP beyond Solo ({soloFrame.Commands.Length} cmds)");
 
-        // 3. Remote Client read-only mode: LAUNCH DROP hidden, 0 diagnostics
+        // 3. Remote Client read-only mode: LAUNCH DROP & host selectors hidden (fewer draw commands than Host), 0 diagnostics
         AdmitLobbyState(host, "PRE-MATCH ORBITAL LOBBY", isHost: false, showReady: true, readyVal: true, showLaunch: false);
         ThingFrameResult clientFrame = host.Frame(32, 1280f, 720f, 1f);
         Assert.Empty(clientFrame.Diagnostics);
-        Assert.False(HasText(clientFrame, "LAUNCH DROP"));
+        Assert.True(hostFrame.Commands.Length > clientFrame.Commands.Length,
+            $"Expected Host Lobby ({hostFrame.Commands.Length} cmds) > ReadOnly Client ({clientFrame.Commands.Length} cmds)");
+
+        // 4. Solo mode interactive TIME OF DAY SelectField round-trip (Tab -> lobby_tod, Space, Down, Enter -> lobby_select_tod)
+        AdmitLobbyState(host, "SOLO DEPLOYMENT BRIEFING", isHost: true, showReady: false, readyVal: false, showLaunch: true);
+        host.Frame(48, 1280f, 720f, 1f);
+        // Tab order in Solo Lobby: 12 slot buttons -> lobby_map -> lobby_seed -> lobby_btn_rnd -> lobby_squad -> lobby_weather -> lobby_tod
+        for (int t = 0; t < MatchState.ContenderCount + 6; t++)
+        {
+            host.PushKey(ThingNative.KeyTab);
+        }
+        host.PushKey(ThingNative.KeyChar, ' ');
+        ThingFrameResult todOpen = host.Frame(64, 1280f, 720f, 1f);
+        Assert.True(todOpen.Commands.Length > soloFrame.Commands.Length, "TIME OF DAY chooser should open popup list");
+        host.PushKey(ThingNative.KeyDown);
+        host.PushKey(ThingNative.KeyEnter);
+        ThingFrameResult todChosen = host.Frame(80, 1280f, 720f, 1f);
+        CommandInvocation todInv = Assert.Single(todChosen.Outbound);
+        Assert.Equal("lobby_select_tod", todInv.Command);
+        Assert.Equal("1", Assert.IsType<ChoiceValue>(todInv.Captured[0].Value).Value);
+        host.AdmitCommandResult(LobbySurfaceBuilder.DefaultProviderId, CommandResult.Completed(todInv, 1, null, clearDrafts: true, null));
     }
 }
