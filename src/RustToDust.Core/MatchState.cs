@@ -59,6 +59,7 @@ namespace RustToDust.Core
         public int SelectedSeed { get; set; }
         public byte SquadSize { get; set; } = 3;
         public WeatherMode SelectedWeatherMode { get; set; } = WeatherMode.Clear;
+        public TimeOfDayMode SelectedTimeOfDayMode { get; set; } = TimeOfDayMode.Day;
         public LobbySlotState[] Slots { get; }
     }
 
@@ -865,6 +866,11 @@ namespace RustToDust.Core
                 return false;
             }
 
+            if (!HasNavigation)
+            {
+                EnsureNavigationBuilt();
+            }
+
             Phase = MatchPhase.Active;
             Time = 0f;
             WinnerContenderId = null;
@@ -1105,9 +1111,22 @@ namespace RustToDust.Core
             SionCity is not null
                 ? SionCity.IsSolidBuildingAtXz(x, z, padding)
                 : (SionMap is not null && SionMap.IsInsideAnyBuildingXz(x, z, padding));
-        public StaticOccupancy Occupancy { get; }
-        public NavField Nav { get; }
+        public StaticOccupancy Occupancy { get; private set; }
+        public NavField Nav { get; private set; }
         public bool HasNavigation => Nav is not null && Occupancy is not null;
+
+        public void EnsureNavigationBuilt()
+        {
+            if (HasNavigation)
+            {
+                return;
+            }
+            Occupancy = StaticOccupancy.BuildOrSharePristine(this);
+            Nav = new NavField(this, buildRingField: false);
+            (float finalCenterX, float finalCenterZ) = RingCentrePicker.Pick(this, Seed, Nav);
+            Spectators.SetReplicatedFinalCenter(finalCenterX, finalCenterZ);
+            Nav.InitializeRingField(this);
+        }
         public SpectatorRing Spectators { get; }
         public CameraDroneSwarm? CameraDrones { get; }
         public List<GroundDrop> GroundDrops { get; } = new();

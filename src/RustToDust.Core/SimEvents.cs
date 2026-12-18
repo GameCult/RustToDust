@@ -398,6 +398,7 @@ namespace RustToDust.Core
         [Key(7)] public byte SquadSize { get; set; } = 3;
         [Key(8)] public byte SelectedWeatherMode { get; set; }
         [Key(9)] public WeatherState? Weather { get; set; }
+        [Key(10)] public byte SelectedTimeOfDayMode { get; set; }
     }
 
     [MessagePackObject]
@@ -669,6 +670,7 @@ namespace RustToDust.Core
     {
         [Key(0)] public uint ReqSeq { get; set; }
         [Key(1)] public byte WeatherMode { get; set; }
+        [Key(2)] public byte? TimeOfDayMode { get; set; }
     }
 
     [MessagePackObject]

@@ -18,6 +18,16 @@ namespace RustToDust.Core
         GoldenHour = 7
     }
 
+    public enum TimeOfDayMode : byte
+    {
+        Day = 0,
+        Live = 1,
+        Dawn = 2,
+        GoldenHour = 3,
+        Dusk = 4,
+        Night = 5
+    }
+
     public enum WeatherSourceKind : byte
     {
         Preset = 0,
@@ -51,6 +61,7 @@ namespace RustToDust.Core
         [Key(15)] public long ObservedAtUnixSeconds { get; set; }
         [Key(16)] public float SolarElevationDeg { get; set; } = 36f;
         [Key(17)] public float SolarAzimuthDeg { get; set; } = 152f;
+        [Key(18)] public TimeOfDayMode TimeOfDay { get; set; } = TimeOfDayMode.Day;
 
         [IgnoreMember]
         public DateTimeOffset ObservedAtUtc
@@ -65,6 +76,7 @@ namespace RustToDust.Core
         {
             if (!Enum.IsDefined(Mode)) Mode = WeatherMode.Clear;
             if (!Enum.IsDefined(Source)) Source = WeatherSourceKind.Preset;
+            if (!Enum.IsDefined(TimeOfDay)) TimeOfDay = TimeOfDayMode.Day;
             CloudCover = ClampFinite(CloudCover, 0f, 1f, 0.14f);
             LowCloudCover = ClampFinite(LowCloudCover, 0f, 1f, 0.10f);
             HighCloudCover = ClampFinite(HighCloudCover, 0f, 1f, 0.22f);
@@ -101,7 +113,8 @@ namespace RustToDust.Core
             WmoCode = WmoCode,
             ObservedAtUnixSeconds = ObservedAtUnixSeconds,
             SolarElevationDeg = SolarElevationDeg,
-            SolarAzimuthDeg = SolarAzimuthDeg
+            SolarAzimuthDeg = SolarAzimuthDeg,
+            TimeOfDay = TimeOfDay
         };
 
         /// <summary>
@@ -370,6 +383,7 @@ namespace RustToDust.Core
         {
             Mode = WeatherMode.NightClear,
             Source = WeatherSourceKind.Preset,
+            TimeOfDay = TimeOfDayMode.Night,
             CloudCover = 0.18f,
             LowCloudCover = 0.12f,
             HighCloudCover = 0.25f,
@@ -391,6 +405,7 @@ namespace RustToDust.Core
         {
             Mode = WeatherMode.GoldenHour,
             Source = WeatherSourceKind.Preset,
+            TimeOfDay = TimeOfDayMode.GoldenHour,
             CloudCover = 0.16f,
             LowCloudCover = 0.08f,
             HighCloudCover = 0.28f,
@@ -407,6 +422,117 @@ namespace RustToDust.Core
             SolarElevationDeg = 12f,
             SolarAzimuthDeg = 240f
         };
+
+        public static (WeatherMode Weather, TimeOfDayMode TimeOfDay) NormalizeEnvironment(
+            WeatherMode weatherMode,
+            TimeOfDayMode timeOfDayMode)
+        {
+            TimeOfDayMode safeTod = Enum.IsDefined(timeOfDayMode) ? timeOfDayMode : TimeOfDayMode.Day;
+            return weatherMode switch
+            {
+                WeatherMode.NightClear => (WeatherMode.Clear, TimeOfDayMode.Night),
+                WeatherMode.GoldenHour => (WeatherMode.Clear, TimeOfDayMode.GoldenHour),
+                _ => (Enum.IsDefined(weatherMode) ? weatherMode : WeatherMode.Clear, safeTod)
+            };
+        }
+
+        public static void GetSolarAnglesForTimeOfDay(
+            TimeOfDayMode timeOfDayMode,
+            ArenaMapKind mapKind,
+            DateTimeOffset? utcNow,
+            out float elevationDeg,
+            out float azimuthDeg)
+        {
+            switch (timeOfDayMode)
+            {
+                case TimeOfDayMode.Live:
+                    WeatherState.ComputeSionSolarAnglesUtc(utcNow ?? DateTimeOffset.UtcNow, out elevationDeg, out azimuthDeg);
+                    break;
+                case TimeOfDayMode.Dawn:
+                    elevationDeg = 7f;
+                    azimuthDeg = 80f;
+                    break;
+                case TimeOfDayMode.GoldenHour:
+                    elevationDeg = GoldenHour.SolarElevationDeg;
+                    azimuthDeg = GoldenHour.SolarAzimuthDeg;
+                    break;
+                case TimeOfDayMode.Dusk:
+                    elevationDeg = 1.5f;
+                    azimuthDeg = 282f;
+                    break;
+                case TimeOfDayMode.Night:
+                    elevationDeg = NightClear.SolarElevationDeg;
+                    azimuthDeg = NightClear.SolarAzimuthDeg;
+                    break;
+                default:
+                    if (mapKind == ArenaMapKind.Desert)
+                    {
+                        elevationDeg = ClearDesert.SolarElevationDeg;
+                        azimuthDeg = ClearDesert.SolarAzimuthDeg;
+                    }
+                    else
+                    {
+                        elevationDeg = ClearAlpine.SolarElevationDeg;
+                        azimuthDeg = ClearAlpine.SolarAzimuthDeg;
+                    }
+                    break;
+            }
+        }
+
+        public static WeatherState Resolve(
+            WeatherMode weatherMode,
+            TimeOfDayMode timeOfDayMode,
+            ArenaMapKind mapKind,
+            WeatherState? liveObservation = null,
+            DateTimeOffset? utcNow = null)
+        {
+            WeatherMode safeWeather = Enum.IsDefined(weatherMode) ? weatherMode : WeatherMode.Clear;
+            TimeOfDayMode effectiveTod = Enum.IsDefined(timeOfDayMode) ? timeOfDayMode : TimeOfDayMode.Day;
+            if (safeWeather == WeatherMode.NightClear)
+            {
+                effectiveTod = TimeOfDayMode.Night;
+            }
+            else if (safeWeather == WeatherMode.GoldenHour)
+            {
+                effectiveTod = TimeOfDayMode.GoldenHour;
+            }
+
+            WeatherState resolved;
+            if (mapKind == ArenaMapKind.Desert && safeWeather == WeatherMode.LiveSion)
+            {
+                resolved = ClearDesert.Clone();
+            }
+            else if (safeWeather == WeatherMode.LiveSion)
+            {
+                resolved = liveObservation is not null
+                    ? liveObservation.Clone()
+                    : ForMode(WeatherMode.LiveSion, mapKind).Clone();
+                resolved.Mode = WeatherMode.LiveSion;
+            }
+            else
+            {
+                resolved = ForMode(safeWeather, mapKind).Clone();
+            }
+
+            resolved.TimeOfDay = effectiveTod;
+            if (effectiveTod == TimeOfDayMode.Day)
+            {
+                if (safeWeather == WeatherMode.LiveSion && mapKind == ArenaMapKind.Sion)
+                {
+                    resolved.SolarElevationDeg = ClearAlpine.SolarElevationDeg;
+                    resolved.SolarAzimuthDeg = ClearAlpine.SolarAzimuthDeg;
+                }
+            }
+            else
+            {
+                GetSolarAnglesForTimeOfDay(effectiveTod, mapKind, utcNow, out float elevDeg, out float azDeg);
+                resolved.SolarElevationDeg = elevDeg;
+                resolved.SolarAzimuthDeg = azDeg;
+            }
+
+            resolved.Sanitize();
+            return resolved;
+        }
 
         public static WeatherState ForMode(WeatherMode mode, ArenaMapKind mapKind)
         {

@@ -79,6 +79,7 @@ namespace RustToDust.Core
         bool RequestLobbySquad(byte targetSquadId) => false;
         bool RequestLobbyStart() => false;
         bool RequestSetWeatherMode(WeatherMode mode) => false;
+        bool RequestSetEnvironment(WeatherMode weatherMode, TimeOfDayMode timeOfDayMode) => RequestSetWeatherMode(weatherMode);
 
         (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha);
         (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha);
