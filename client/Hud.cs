@@ -203,6 +203,7 @@ public partial class Hud : CanvasLayer
     private const float DragThresholdPx = 6f;
     private const string CueBoltToSlot = "BOLT TO SLOT";
     private const string CueIncompatible = "INCOMPATIBLE";
+    private const string CueHardpointDestroyed = "SLOT DESTROYED — REPAIR ARMOR";
     private const string CueDropToJettison = "DROP TO JETTISON";
     private const string CueLastEngineLocked = "LAST ENGINE LOCKED";
     private const string CueKeepInRack = "KEEP IN RACK";
@@ -359,6 +360,10 @@ public partial class Hud : CanvasLayer
     private float _repairShimmerRemaining;
     private string _repairToastText = string.Empty;
     private Color _repairToastColor = RepairPatchCol;
+    private readonly HardpointLossTracker _hardpointLossTracker = new();
+    private readonly char[] _hardpointLostToastBuf = new char[96];
+    private int _hardpointLostToastLen;
+    private float _hardpointLostToastRemaining;
 
     public event Action<string, string>? JoinRequested;
     public event Action<string>? ReplaceSavedKeyRequested;
@@ -596,6 +601,9 @@ public partial class Hud : CanvasLayer
         _repairToastRemaining = 0f;
         _repairShimmerRemaining = 0f;
         _repairToastText = string.Empty;
+        _hardpointLostToastRemaining = 0f;
+        _hardpointLostToastLen = 0;
+        _hardpointLossTracker.Reset();
         _chyronToastRemaining = 0f;
         _chyronVisible = false;
         _hoveredCargoIndex = -1;
@@ -1062,6 +1070,7 @@ public partial class Hud : CanvasLayer
                                     _lastCargoGrid.Spec.IsActive(cell.X, cell.Y) &&
                                     _schematic.GetHardpointAt(cell.X, cell.Y) is { } hp &&
                                     _dragModule is not null &&
+                                    _lastCargoGrid.IsHardpointOperational(hp) &&
                                     ChassisGrid.CanFit(hp, _dragModule) &&
                                     relSession.LocalContender.IsGroundedActive)
                                 {
@@ -1445,6 +1454,12 @@ public partial class Hud : CanvasLayer
             dirty = true;
         }
 
+        if (_hardpointLostToastRemaining > 0f && dt > 0f)
+        {
+            _hardpointLostToastRemaining = MathF.Max(0f, _hardpointLostToastRemaining - dt);
+            dirty = true;
+        }
+
         if (_repairShimmerRemaining > 0f && dt > 0f)
         {
             _repairShimmerRemaining = MathF.Max(0f, _repairShimmerRemaining - dt);
@@ -1649,10 +1664,22 @@ public partial class Hud : CanvasLayer
             _hitMarkerKind = HitMarkerKind.None;
             _hitMarkerRemaining = 0f;
             _hitMarkerDuration = 0f;
+            _hardpointLossTracker.Reset();
         }
 
         var player = session.LocalContender;
         var net = session.ConnectionStatus;
+
+        if (_hardpointLossTracker.Poll(player, out string? lostModName, out _) && lostModName is not null)
+        {
+            SpanWriter toastSw = new(_hardpointLostToastBuf);
+            toastSw.Append("HARDPOINT LOST — ");
+            toastSw.Append(lostModName);
+            toastSw.Append(" DESTROYED");
+            _hardpointLostToastLen = toastSw.Span.Length;
+            _hardpointLostToastRemaining = 2.5f;
+            _dirtyEmit = true;
+        }
 
         if (session is RemoteArenaSession { HasEverJoined: false })
         {
@@ -2052,6 +2079,17 @@ public partial class Hud : CanvasLayer
         var state = session.ViewState;
         var player = session.LocalContender;
         var net = session.ConnectionStatus;
+
+        if (_hardpointLossTracker.Poll(player, out string? lostModName, out _) && lostModName is not null)
+        {
+            SpanWriter toastSw = new(_hardpointLostToastBuf);
+            toastSw.Append("HARDPOINT LOST — ");
+            toastSw.Append(lostModName);
+            toastSw.Append(" DESTROYED");
+            _hardpointLostToastLen = toastSw.Span.Length;
+            _hardpointLostToastRemaining = 2.5f;
+            _dirtyEmit = true;
+        }
         OrbitalPod? localPod = FindLocalContenderPod(session, player);
 
         _hbCanvas.BeginFrame();
@@ -3010,6 +3048,27 @@ public partial class Hud : CanvasLayer
             float ty = center.Y + 62f;
             _hbCanvas.DrawText(toastSpan, center.X - tw * 0.5f + 1f, ty + 1f, 11.5f, tShadow, wght: 700f);
             _hbCanvas.DrawText(toastSpan, center.X - tw * 0.5f, ty, 11.5f, tCol, wght: 700f);
+        }
+
+        if (_hardpointLostToastRemaining > 0.01f && _hardpointLostToastLen > 0)
+        {
+            float lostAlpha = Math.Clamp(_hardpointLostToastRemaining / 0.45f, 0f, 1f);
+            ReadOnlySpan<char> lostSpan = _hardpointLostToastBuf.AsSpan(0, _hardpointLostToastLen);
+            float lw = _hbCanvas.MeasureTextWidth(lostSpan, 12.0f, wght: 750f);
+            float lx = center.X - lw * 0.5f;
+            float ly = center.Y - 96f;
+            Color bgCol = new(BgDark.R, BgDark.G, BgDark.B, 0.84f * lostAlpha);
+            Color borderCol = new(RedCol.R, RedCol.G, RedCol.B, 0.86f * lostAlpha);
+            Color lostCol = new(
+                MathF.Min(1f, RedCol.R * 0.55f + OrangeCol.R * 0.45f),
+                MathF.Min(1f, RedCol.G * 0.55f + OrangeCol.G * 0.45f),
+                MathF.Min(1f, RedCol.B * 0.55f + OrangeCol.B * 0.45f),
+                lostAlpha);
+            Color lShadow = new(ShadowCol.R, ShadowCol.G, ShadowCol.B, ShadowCol.A * lostAlpha);
+            _hbCanvas.DrawRectFilled(lx - 10f, ly - 15f, lw + 20f, 22f, bgCol);
+            _hbCanvas.DrawRectOutline(lx - 10f, ly - 15f, lw + 20f, 22f, 1.4f, borderCol);
+            _hbCanvas.DrawText(lostSpan, lx + 1f, ly + 1f, 12.0f, lShadow, wght: 750f);
+            _hbCanvas.DrawText(lostSpan, lx, ly, 12.0f, lostCol, wght: 750f);
         }
 
         if (!player.Alive)
@@ -6228,6 +6287,7 @@ public partial class Hud : CanvasLayer
         if (!_garageExpanded) return;
         var session = _getSession();
         if (session is null) return;
+        if (!session.LocalContender.Grid.IsHardpointOperational(hardpointId)) return;
         var cargo = session.LocalContender.Grid.Cargo;
         if (_selectedCargoIndex >= 0 && _selectedCargoIndex < cargo.Count)
         {
@@ -6245,7 +6305,7 @@ public partial class Hud : CanvasLayer
         for (int i = 0; i < grid.Spec.Hardpoints.Length; i++)
         {
             var hp = grid.Spec.Hardpoints[i];
-            if (ChassisGrid.CanFit(hp, mod))
+            if (grid.IsHardpointOperational(hp) && ChassisGrid.CanFit(hp, mod))
             {
                 _onEquipCargo(cargoIndex, hp.Id);
                 _selectedCargoIndex = -1;
@@ -6272,7 +6332,7 @@ public partial class Hud : CanvasLayer
         var hardpoints = grid.Spec.Hardpoints;
         for (int i = 0; i < hardpoints.Length; i++)
         {
-            if (ChassisGrid.CanFit(hardpoints[i], mod))
+            if (grid.IsHardpointOperational(hardpoints[i]) && ChassisGrid.CanFit(hardpoints[i], mod))
             {
                 return true;
             }
@@ -6413,7 +6473,12 @@ public partial class Hud : CanvasLayer
                     grid.Spec.IsActive(cell.X, cell.Y) &&
                     _schematic.GetHardpointAt(cell.X, cell.Y) is { } hp)
                 {
-                    if (ChassisGrid.CanFit(hp, _dragModule))
+                    if (!grid.IsHardpointOperational(hp))
+                    {
+                        cueText = CueHardpointDestroyed;
+                        cueCol = RedCol;
+                    }
+                    else if (ChassisGrid.CanFit(hp, _dragModule))
                     {
                         cueText = CueBoltToSlot;
                         cueCol = GoldCol;
@@ -6433,7 +6498,7 @@ public partial class Hud : CanvasLayer
                             MathF.Max(2f, hpScreen.Size.Y - 2f),
                             2.2f,
                             cueCol);
-                        if (cueText == CueIncompatible && hpScreen.Size.X > 10f && hpScreen.Size.Y > 10f)
+                        if ((cueText == CueIncompatible || cueText == CueHardpointDestroyed) && hpScreen.Size.X > 10f && hpScreen.Size.Y > 10f)
                         {
                             _hbCanvas.DrawLineSegment(
                                 hpScreen.Position.X + 3f,
@@ -6500,9 +6565,10 @@ public partial class Hud : CanvasLayer
 
         _lastDragCue = cueText;
 
-        const float ghostW = 164f;
         const float ghostH = 36f;
         const float badgeColW = 30f;
+        float cueW = _hbCanvas!.MeasureTextWidth(cueText, 9f, wght: 700f);
+        float ghostW = MathF.Max(164f, badgeColW + 10f + cueW + 6f);
         float gx = Math.Clamp(_dragCurrentPos.X + 12f, 8f, MathF.Max(8f, vpSize.X - ghostW - 8f));
         float gy = Math.Clamp(_dragCurrentPos.Y - ghostH * 0.5f, 8f, MathF.Max(8f, vpSize.Y - ghostH - 8f));
 
@@ -6711,7 +6777,7 @@ public partial class Hud : CanvasLayer
             Color statusCol;
             if (!isOperational)
             {
-                statusVal = "STRIPPED";
+                statusVal = "DESTROYED";
                 statusCol = RedCol;
             }
             else if (mounted.ThermalLocked)
@@ -6828,11 +6894,11 @@ public partial class Hud : CanvasLayer
             _cardAffixCount = 0;
             _cardOverviewCount = 0;
             Color kindCol = InventoryGridControl.GetKindColor(hp.Kind);
-            _cardTitle = isOp ? $"EMPTY {hp.Kind.ToString().ToUpperInvariant()}" : $"STRIPPED {hp.Kind.ToString().ToUpperInvariant()}";
+            _cardTitle = isOp ? $"EMPTY {hp.Kind.ToString().ToUpperInvariant()}" : $"DESTROYED {hp.Kind.ToString().ToUpperInvariant()}";
             _cardTitleColor = isOp ? kindCol : RedCol;
             _cardBadge = $"{ResolveKindBadgePrefix(hp.Kind)}•{hp.Width}x{hp.Height}";
             _cardBadgeColor = isOp ? kindCol : RedCol;
-            _cardSubtitle = isOp ? "EMPTY HARDPOINT" : "HARDPOINT STRIPPED";
+            _cardSubtitle = isOp ? "EMPTY HARDPOINT" : "DESTROYED — REPAIR ARMOR TO RESTORE";
             _cardSubtitleColor = isOp ? TextMuted : RedCol;
 
             AddInspectorStatRow("SLOT ID", hp.Id, TextLight);
@@ -6841,7 +6907,7 @@ public partial class Hud : CanvasLayer
             AddInspectorStatRow("ARC", FormatPitchArc(hp.MinPitchDeg, hp.MaxPitchDeg, hp.IsWideArc), hp.IsWideArc ? CyanCol : TextLight);
             if (!isOp)
             {
-                AddInspectorStatRow("STATUS", "STRIPPED", RedCol);
+                AddInspectorStatRow("STATUS", "DESTROYED", RedCol);
             }
 
             _garageDetailsSb.Clear();
@@ -6907,7 +6973,7 @@ public partial class Hud : CanvasLayer
                 nameCol = !op ? RedCol : (m.Spec.IsImperial ? GoldCol : TextLight);
                 if (!op)
                 {
-                    stateText = "OFF";
+                    stateText = "DESTROYED";
                     stateCol = RedCol;
                 }
                 else if (m.ThermalLocked)
@@ -6923,7 +6989,7 @@ public partial class Hud : CanvasLayer
             }
             else
             {
-                nameText = op ? "[EMPTY]" : "[STRIPPED]";
+                nameText = op ? "[EMPTY]" : "DESTROYED";
                 nameCol = op ? TextMuted : RedCol;
                 stateText = op ? $"{slotHp.Width}x{slotHp.Height}" : "OFF";
                 stateCol = op ? TextMuted : RedCol;

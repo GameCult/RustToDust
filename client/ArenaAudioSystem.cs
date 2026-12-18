@@ -113,6 +113,7 @@ public partial class ArenaAudioSystem : Node3D
     private readonly Dictionary<(byte Kind, int ShooterId, byte NodeIdx), float> _ordnanceDedupeExpiry = new();
     private readonly Dictionary<int, string> _lastContenderChassis = new();
     private readonly Dictionary<int, int> _lastContenderLoadoutVer = new();
+    private readonly Dictionary<int, int> _lastContenderMountedCount = new();
     private readonly Dictionary<int, bool> _wasContenderWading = new();
     private readonly Dictionary<int, float> _waterSplashNextTime = new();
     private readonly List<(float X, float Z, float Expiry)> _recentExplosionPoints = new(16);
@@ -127,6 +128,7 @@ public partial class ArenaAudioSystem : Node3D
     private float _overheatAlarmCooldown;
     private float _droneSwatAlertCooldown;
     private bool _wasAnyLocalWeaponLocked;
+    private readonly HardpointLossTracker _hardpointLossTracker = new();
     private long _voiceSeq = 1;
     private uint _variantCounter;
     private uint _rng = 0x9E3779B9u;
@@ -360,6 +362,7 @@ public partial class ArenaAudioSystem : Node3D
         _ordnanceDedupeExpiry.Clear();
         _lastContenderChassis.Clear();
         _lastContenderLoadoutVer.Clear();
+        _lastContenderMountedCount.Clear();
         _wasContenderWading.Clear();
         _waterSplashNextTime.Clear();
         _recentExplosionPoints.Clear();
@@ -367,6 +370,7 @@ public partial class ArenaAudioSystem : Node3D
         _overheatAlarmCooldown = 0f;
         _droneSwatAlertCooldown = 0f;
         _wasAnyLocalWeaponLocked = false;
+        _hardpointLossTracker.Reset();
         SetTimeScale(1.0f);
     }
 
@@ -530,6 +534,10 @@ public partial class ArenaAudioSystem : Node3D
             {
                 _lastContenderLoadoutVer[c.Id] = c.LoadoutVersion;
             }
+            if (!_lastContenderMountedCount.ContainsKey(c.Id))
+            {
+                _lastContenderMountedCount[c.Id] = c.Grid.Mounted.Count;
+            }
         }
     }
 
@@ -647,6 +655,11 @@ public partial class ArenaAudioSystem : Node3D
 
         bool lockoutRisingEdge = anyLocalLocked && !_wasAnyLocalWeaponLocked;
         _wasAnyLocalWeaponLocked = anyLocalLocked;
+
+        if (_hardpointLossTracker.Poll(local, out _, out _) && local.Alive)
+        {
+            PlayUi("component_destroyed", volumeDb: -1.5f, pitchScale: 1f);
+        }
 
         if (local.Alive && lockoutRisingEdge)
         {
@@ -1031,9 +1044,11 @@ public partial class ArenaAudioSystem : Node3D
         int id = loadout.ContenderId;
         bool hadPrevChassis = _lastContenderChassis.TryGetValue(id, out string? prevChassis);
         bool hadPrevVer = _lastContenderLoadoutVer.TryGetValue(id, out int prevVer);
+        bool hadPrevMounted = _lastContenderMountedCount.TryGetValue(id, out int prevMountedCount);
 
         _lastContenderChassis[id] = loadout.ChassisId;
         _lastContenderLoadoutVer[id] = loadout.LoadoutVersion;
+        _lastContenderMountedCount[id] = loadout.Mounted.Count;
 
         if (!hadPrevChassis || !hadPrevVer || loadout.LoadoutVersion <= prevVer)
         {
@@ -1041,6 +1056,10 @@ public partial class ArenaAudioSystem : Node3D
         }
 
         bool chassisChanged = !string.Equals(prevChassis, loadout.ChassisId, StringComparison.OrdinalIgnoreCase);
+        if (!chassisChanged && hadPrevMounted && loadout.Mounted.Count < prevMountedCount)
+        {
+            return;
+        }
         string clipKey = chassisChanged ? "mech_reload_bolt" : "mech_quick_bolt";
 
         if (id == localId)

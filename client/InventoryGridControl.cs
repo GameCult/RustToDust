@@ -923,7 +923,7 @@ public partial class InventoryGridControl : Control
 
             bool strippedHp = !grid.IsHardpointOperational(hp);
             bool lockedHp = mounted is { ThermalLocked: true };
-            bool isCompatible = selectedCargo is not null && ChassisGrid.CanFit(hp, selectedCargo);
+            bool isCompatible = !strippedHp && selectedCargo is not null && ChassisGrid.CanFit(hp, selectedCargo);
             bool isHovered = hoveredHp is not null && ReferenceEquals(hp, hoveredHp);
 
             float maxPulse = 0f;
@@ -958,7 +958,7 @@ public partial class InventoryGridControl : Control
                 }
             }
 
-            if (strippedHp) accent = accent.Lerp(redAccent, 0.70f);
+            if (strippedHp) accent = accent.Lerp(redAccent, 0.85f);
             float lockPulse = lockedHp ? (0.55f + 0.45f * MathF.Sin(timeSec * 12f)) : 0f;
             if (lockedHp) accent = accent.Lerp(redAccent, 0.65f + 0.35f * lockPulse);
             if (isCompatible) accent = accent.Lerp(new Color(0.96f, 0.82f, 0.30f, 1f), compatPulse);
@@ -971,9 +971,15 @@ public partial class InventoryGridControl : Control
             float rw = MathF.Max(2f, hw - inset * 2f);
             float rh = MathF.Max(2f, hh - inset * 2f);
 
-            float ruleAlpha = lockedHp ? (0.65f + 0.35f * lockPulse) : (isCompatible ? 0.68f : (isHovered ? 0.60f : 0.34f));
-            canvas.DrawRectOutline(rx, ry, rw, rh, (lockedHp || isCompatible) ? 1.8f : 1.0f, new Color(accent.R, accent.G, accent.B, ruleAlpha));
-            if (lockedHp && rw > 10f && rh > 10f)
+            float ruleAlpha = strippedHp ? 0.88f : (lockedHp ? (0.65f + 0.35f * lockPulse) : (isCompatible ? 0.68f : (isHovered ? 0.60f : 0.34f)));
+            canvas.DrawRectOutline(rx, ry, rw, rh, (strippedHp || lockedHp || isCompatible) ? 1.8f : 1.0f, new Color(accent.R, accent.G, accent.B, ruleAlpha));
+            if (strippedHp && rw > 6f && rh > 6f)
+            {
+                Color destroyX = new(redAccent.R, redAccent.G, redAccent.B, 0.88f);
+                canvas.DrawLineSegment(rx + 2.5f, ry + 2.5f, rx + rw - 2.5f, ry + rh - 2.5f, 1.8f, destroyX);
+                canvas.DrawLineSegment(rx + 2.5f, ry + rh - 2.5f, rx + rw - 2.5f, ry + 2.5f, 1.8f, destroyX);
+            }
+            else if (lockedHp && rw > 10f && rh > 10f)
             {
                 Color lockSlash = new(redAccent.R, redAccent.G, redAccent.B, 0.42f + 0.32f * lockPulse);
                 canvas.DrawLineSegment(rx + 3f, ry + rh - 3f, rx + rw - 3f, ry + 3f, 1.3f, lockSlash);
@@ -989,13 +995,13 @@ public partial class InventoryGridControl : Control
 
             if (cellSize >= 14f)
             {
-                ReadOnlySpan<char> tagSpan = FormatHardpointTag(hp, mounted, _tagScratch);
+                ReadOnlySpan<char> tagSpan = FormatHardpointTag(hp, mounted, strippedHp, _tagScratch);
                 if (!_lastEmittedTags.TryGetValue(hp.Id, out string? existingTag) || !tagSpan.SequenceEqual(existingTag))
                 {
                     _lastEmittedTags[hp.Id] = new string(tagSpan);
                 }
 
-                Color col = mounted is { Spec.IsImperial: true } ? ColGold : ColTextLight;
+                Color col = strippedHp ? redAccent : (mounted is { Spec.IsImperial: true } ? ColGold : ColTextLight);
                 col.A = 0.95f;
                 HbGpuCommandWriter.PackClipRect(hx + 2f, hy + 2f, hw - 4f, hh - 4f, out uint clipMin, out uint clipMax);
 
@@ -1009,8 +1015,13 @@ public partial class InventoryGridControl : Control
         }
     }
 
-    private static ReadOnlySpan<char> FormatHardpointTag(HardpointSpec hp, MountedModule? mounted, char[] buf)
+    private static ReadOnlySpan<char> FormatHardpointTag(HardpointSpec hp, MountedModule? mounted, bool strippedHp, char[] buf)
     {
+        if (strippedHp)
+        {
+            "DESTROYED".AsSpan().CopyTo(buf);
+            return buf.AsSpan(0, 9);
+        }
         if (mounted is null)
         {
             return FormatCompactKindSizeBadge(hp.Kind, hp.Width, hp.Height, buf);
