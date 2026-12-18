@@ -267,6 +267,64 @@ namespace RustToDust.ArenaBots.Common
             return (bestSwapCargo, bestSwapHp);
         }
 
+        public static (bool HoldStationary, bool TriggerUseRepairKit) EvaluateStoredRepairIntent(
+            in BotObservation obs,
+            bool emergencyThreat)
+        {
+            if (obs.Self.InDropPod || emergencyThreat)
+            {
+                return (false, false);
+            }
+
+            bool isChanneling = obs.Self.RepairChannelKind != FieldRepairKind.None;
+            bool damaged = obs.Self.CoreHp < obs.Self.MaxCoreHp - 0.5f || obs.Self.TotalArmorRatio < 0.995f;
+            if (!isChanneling && (!damaged || (obs.Self.StoredNanokits == 0 && obs.Self.StoredRepairPatches == 0)))
+            {
+                return (false, false);
+            }
+
+            float coreRatio = obs.Self.MaxCoreHp > 0f ? obs.Self.CoreHp / obs.Self.MaxCoreHp : 1f;
+            float armorRatio = obs.Self.TotalArmorRatio;
+            bool isCritical = coreRatio < 0.55f || armorRatio < 0.40f;
+
+            if (!isChanneling)
+            {
+                bool hasRelevantStock =
+                    (isCritical && obs.Self.StoredNanokits > 0) ||
+                    (obs.Self.StoredRepairPatches > 0 && obs.Self.ActiveHoTRemainingSec <= 0f) ||
+                    obs.Self.StoredNanokits > 0;
+                if (!hasRelevantStock || (coreRatio >= 0.85f && armorRatio >= 0.80f))
+                {
+                    return (false, false);
+                }
+            }
+
+            float threatDist = isChanneling ? 20f : (isCritical && obs.Self.StoredNanokits > 0 ? 28f : 55f);
+            float threatDistSq = threatDist * threatDist;
+            for (int i = 0; i < obs.VisibleContenders.Length; i++)
+            {
+                ref readonly var foe = ref obs.VisibleContenders[i];
+                if (foe.SquadId == obs.Self.SquadId)
+                {
+                    continue;
+                }
+                float dx = foe.Position.X - obs.Self.Position.X;
+                float dz = foe.Position.Z - obs.Self.Position.Z;
+                if (dx * dx + dz * dz <= threatDistSq)
+                {
+                    return (false, false);
+                }
+            }
+
+            if (isChanneling)
+            {
+                return (true, false);
+            }
+
+            bool canTrigger = obs.Self.Speed <= MatchRules.RepairChannelMaxHorizSpeedMps;
+            return (true, canTrigger);
+        }
+
         public static float EvaluateDropUtility(
             in BotObservation obs,
             in BotVisibleDrop drop,
@@ -320,13 +378,32 @@ namespace RustToDust.ArenaBots.Common
                 float missing = 1f - selfDurability;
                 if (missing < 0.06f)
                 {
+                    if (obs.Self.InDropPod)
+                    {
+                        return 0f;
+                    }
+                    if (drop.RepairKind == FieldRepairKind.InstantCoreKit &&
+                        obs.Self.StoredNanokits < MatchRules.MaxStoredNanokits)
+                    {
+                        return 0.22f * contestedMult;
+                    }
+                    if (drop.RepairKind == FieldRepairKind.SlowPatch &&
+                        obs.Self.StoredRepairPatches < MatchRules.MaxStoredRepairPatches)
+                    {
+                        return 0.14f * contestedMult;
+                    }
                     return 0f;
                 }
                 if (drop.RepairKind == FieldRepairKind.SlowPatch)
                 {
-                    if (obs.Self.ActiveHoTRemainingSec > 2.5f && missing < 0.35f)
+                    bool stackFull = obs.Self.StoredRepairPatches >= MatchRules.MaxStoredRepairPatches;
+                    if (stackFull && obs.Self.ActiveHoTRemainingSec > 0f)
                     {
                         return 0f;
+                    }
+                    if (!stackFull && obs.Self.ActiveHoTRemainingSec > 2.5f && missing < 0.35f)
+                    {
+                        return 0.25f * contestedMult;
                     }
                     rawUtility = Math.Clamp(missing * 2.3f, 0.25f, 1.90f) * contestedMult;
                 }

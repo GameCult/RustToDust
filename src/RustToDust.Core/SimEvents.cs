@@ -520,6 +520,7 @@ namespace RustToDust.Core
     public sealed class InteractCmdMsg : ISchemaWireMessage
     {
         [Key(0)] public ushort ReqSeq { get; set; }
+        [Key(1)] public ushort ExplicitDropId { get; set; }
     }
 
     [MessagePackObject]

@@ -38,6 +38,9 @@ namespace RustToDust.Ymir
         private readonly float[] _trackDistAccum = new float[MatchState.ContenderCount];
         private readonly PlayerInput[] _humanInputs = new PlayerInput[MatchState.ContenderCount];
         private readonly bool[] _pendingInteract = new bool[MatchState.ContenderCount];
+        private readonly ushort[] _pendingExplicitDropId = new ushort[MatchState.ContenderCount];
+        private readonly bool[] _pendingUseRepairKit = new bool[MatchState.ContenderCount];
+        private readonly byte[] _pendingUseRepairSeq = new byte[MatchState.ContenderCount];
         private readonly bool[,] _contenderPvs = new bool[MatchState.ContenderCount, MatchState.ContenderCount];
         private bool[,] _spectatorPvs;
         private readonly bool[,] _directContenderLos = new bool[MatchState.ContenderCount, MatchState.ContenderCount];
@@ -489,6 +492,9 @@ namespace RustToDust.Ymir
 
             _humanInputs[contenderId] = default;
             _pendingInteract[contenderId] = false;
+            _pendingExplicitDropId[contenderId] = 0;
+            _pendingUseRepairKit[contenderId] = false;
+            _pendingUseRepairSeq[contenderId] = 0;
             c.ThrottleCmd = 0f;
             c.SteerCmd = 0f;
             c.VerticalThrottleCmd = 0f;
@@ -642,14 +648,30 @@ namespace RustToDust.Ymir
             if (input.InteractPickup)
             {
                 _pendingInteract[contenderId] = true;
+                if (input.ExplicitDropId != 0)
+                {
+                    _pendingExplicitDropId[contenderId] = input.ExplicitDropId;
+                }
+            }
+            if (input.UseRepairKit)
+            {
+                _pendingUseRepairKit[contenderId] = true;
+                if (input.UseRepairSeq != 0)
+                {
+                    _pendingUseRepairSeq[contenderId] = input.UseRepairSeq;
+                }
             }
         }
 
-        public void TriggerHumanInteract(int contenderId)
+        public void TriggerHumanInteract(int contenderId, ushort explicitDropId = 0)
         {
             if (contenderId >= 0 && contenderId < _pendingInteract.Length)
             {
                 _pendingInteract[contenderId] = true;
+                if (explicitDropId != 0)
+                {
+                    _pendingExplicitDropId[contenderId] = explicitDropId;
+                }
             }
         }
 
@@ -1395,11 +1417,29 @@ namespace RustToDust.Ymir
                     }
                     var inp = _humanInputs[i];
                     bool interact = _pendingInteract[i];
+                    ushort explicitDropId = _pendingExplicitDropId[i];
                     _pendingInteract[i] = false;
-                    MatchRules.ApplyHumanInput(State, i, inp with { InteractPickup = interact });
-                    if (inp.TargetOp != TargetSelectionOp.None || inp.ExplicitTargetStableId != 0)
+                    _pendingExplicitDropId[i] = 0;
+                    bool useRepair = _pendingUseRepairKit[i] || inp.UseRepairKit;
+                    byte useRepairSeq = _pendingUseRepairSeq[i] != 0 ? _pendingUseRepairSeq[i] : inp.UseRepairSeq;
+                    _pendingUseRepairKit[i] = false;
+                    _pendingUseRepairSeq[i] = 0;
+                    MatchRules.ApplyHumanInput(State, i, inp with
                     {
-                        _humanInputs[i] = inp with { TargetOp = TargetSelectionOp.None, ExplicitTargetStableId = 0 };
+                        InteractPickup = interact,
+                        ExplicitDropId = interact && explicitDropId != 0 ? explicitDropId : inp.ExplicitDropId,
+                        UseRepairKit = useRepair,
+                        UseRepairSeq = useRepairSeq
+                    });
+                    if (inp.TargetOp != TargetSelectionOp.None || inp.ExplicitTargetStableId != 0 || inp.UseRepairKit || inp.UseRepairSeq != 0)
+                    {
+                        _humanInputs[i] = inp with
+                        {
+                            TargetOp = TargetSelectionOp.None,
+                            ExplicitTargetStableId = 0,
+                            UseRepairKit = false,
+                            UseRepairSeq = 0
+                        };
                     }
                 }
             }
@@ -1427,6 +1467,9 @@ namespace RustToDust.Ymir
                 UpdateObserverDetectionMemories(advanceAge: true);
                 _detectionMemoriesDirty = false;
                 StepTargetLocks(FixedDt);
+                State.StepDriveOverRepairs();
+                State.StepRepairChannels(FixedDt);
+                State.StepChassisSwapChannels(FixedDt);
                 State.StepFieldRepairs(FixedDt);
                 StepThermalAndCooldowns();
                 ProcessWeapons();
@@ -1463,6 +1506,9 @@ namespace RustToDust.Ymir
             _detectionMemoriesDirty = false;
             StepTargetLocks(FixedDt);
             long t6 = Stopwatch.GetTimestamp();
+            State.StepDriveOverRepairs();
+            State.StepRepairChannels(FixedDt);
+            State.StepChassisSwapChannels(FixedDt);
             State.StepFieldRepairs(FixedDt);
             StepThermalAndCooldowns();
             ProcessWeapons();
@@ -5778,7 +5824,16 @@ namespace RustToDust.Ymir
                 AllowFlatRoofLanding: selfPod?.AllowFlatRoofLanding ?? false,
                 ActiveHoTRemainingSec: self.ActiveHoTRemainingSec,
                 RingClearanceAggro: State.Spectators.GetContenderClearanceAggro(self.Id),
-                IsScrambling: self.IsScrambling);
+                IsScrambling: self.IsScrambling,
+                StoredNanokits: self.StoredNanokits,
+                StoredRepairPatches: self.StoredRepairPatches,
+                RepairChannelKind: self.RepairChannelKind,
+                RepairChannelProgress: self.RepairChannelKind != FieldRepairKind.None && MatchState.GetRepairChannelDurationSec(self.RepairChannelKind) > 0f
+                    ? Math.Clamp(self.RepairChannelElapsedSec / MatchState.GetRepairChannelDurationSec(self.RepairChannelKind), 0f, 1f)
+                    : 0f,
+                ChassisSwapChannelProgress: self.ChassisSwapChannelSec > 0f
+                    ? Math.Clamp(self.ChassisSwapChannelSec / MatchState.ChassisSwapChannelDurationSec, 0f, 1f)
+                    : 0f);
 
             int mountedCount = 0;
             for (int m = 0; m < self.Grid.Mounted.Count && mountedCount < scratch.Mounted.Length; m++)
@@ -8047,6 +8102,12 @@ namespace RustToDust.Ymir
             victim.HoTSyncAccumulatorSec = 0f;
             victim.HoTPendingCoreDelta = 0f;
             victim.HoTPendingArmorDelta = 0f;
+            victim.RepairChannelKind = FieldRepairKind.None;
+            victim.RepairChannelElapsedSec = 0f;
+            victim.ChassisSwapChannelDropId = 0;
+            victim.ChassisSwapChannelSec = 0f;
+            victim.HoldChassisSwapCmd = false;
+            victim.PreferredChassisSwapDropId = null;
 
             if (shooterContender is not null)
             {
@@ -8068,6 +8129,24 @@ namespace RustToDust.Ymir
             else
             {
                 State.SpawnRepairDrop(victim.X - 1.8f, victim.Z - 1.4f, FieldRepairKind.SlowPatch, isContested: false);
+            }
+
+            int storedNano = victim.StoredNanokits;
+            int storedPatch = victim.StoredRepairPatches;
+            victim.StoredNanokits = 0;
+            victim.StoredRepairPatches = 0;
+            int totalStored = storedNano + storedPatch;
+            if (totalStored > 0)
+            {
+                for (int sIdx = 0; sIdx < totalStored; sIdx++)
+                {
+                    float angle = (MathF.Tau * sIdx) / totalStored;
+                    float radius = 2.6f + ((sIdx & 1) == 0 ? 0.0f : 0.6f);
+                    float dx = victim.X + MathF.Cos(angle) * radius;
+                    float dz = victim.Z + MathF.Sin(angle) * radius;
+                    var kind = sIdx < storedNano ? FieldRepairKind.InstantCoreKit : FieldRepairKind.SlowPatch;
+                    State.SpawnRepairDrop(dx, dz, kind, isContested: false);
+                }
             }
 
             var craterEv = new TerrainStampEvent { Kind = (byte)TerrainStampKind.Crater, X = victim.X, Z = victim.Z, Radius = 5.2f, Depth = 1.3f };

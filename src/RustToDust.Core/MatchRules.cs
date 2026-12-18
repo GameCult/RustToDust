@@ -464,6 +464,9 @@ namespace RustToDust.Core
         }
 
         public const float MaxAimWorldCoord = 10_000f;
+        public const byte MaxStoredNanokits = MatchState.MaxStoredNanokits;
+        public const byte MaxStoredRepairPatches = MatchState.MaxStoredRepairPatches;
+        public const float RepairChannelMaxHorizSpeedMps = MatchState.RepairChannelMaxHorizSpeedMps;
 
         public static float SanitizeFiniteClamp(float value, float min, float max, float fallback = 0f) =>
             float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
@@ -551,6 +554,8 @@ namespace RustToDust.Core
                 human.DriveReversalHoldTimer = 0f;
                 human.DriveIdleSettleTimer = 0f;
                 human.DriveDriftSnapTimer = 0f;
+                human.HoldChassisSwapCmd = false;
+                human.PreferredChassisSwapDropId = null;
                 return;
             }
 
@@ -566,9 +571,30 @@ namespace RustToDust.Core
                 input.EffectiveFireGroupMask,
                 input.Brake);
 
-            if (!human.IsInDropPod && input.InteractPickup)
+            if (!human.IsInDropPod)
             {
-                state.TryInteractNearestDrop(contenderId);
+                human.HoldChassisSwapCmd = input.InteractHold;
+                human.PreferredChassisSwapDropId = input.ExplicitDropId != 0 ? input.ExplicitDropId : null;
+                if (input.InteractPickup)
+                {
+                    state.TryInteractModuleDrop(contenderId, input.ExplicitDropId != 0 ? input.ExplicitDropId : null);
+                }
+                if (input.UseRepairKit)
+                {
+                    if (input.UseRepairSeq == 0 || input.UseRepairSeq != human.LastAppliedUseRepairSeq)
+                    {
+                        if (input.UseRepairSeq != 0)
+                        {
+                            human.LastAppliedUseRepairSeq = input.UseRepairSeq;
+                        }
+                        state.TryStartStoredRepairChannel(contenderId);
+                    }
+                }
+            }
+            else
+            {
+                human.HoldChassisSwapCmd = false;
+                human.PreferredChassisSwapDropId = null;
             }
 
             if (input.TargetOp != TargetSelectionOp.None)
@@ -606,11 +632,15 @@ namespace RustToDust.Core
                 bot.DriveReversalHoldTimer = 0f;
                 bot.DriveIdleSettleTimer = 0f;
                 bot.DriveDriftSnapTimer = 0f;
+                bot.HoldChassisSwapCmd = false;
+                bot.PreferredChassisSwapDropId = null;
                 return;
             }
 
             if (bot.IsInDropPod)
             {
+                bot.HoldChassisSwapCmd = false;
+                bot.PreferredChassisSwapDropId = null;
                 ApplyContenderMotionAndFire(
                     state,
                     bot,
@@ -653,16 +683,17 @@ namespace RustToDust.Core
                 fireMask,
                 decision.Brake);
 
+            bot.HoldChassisSwapCmd = decision.HoldChassisSwap;
+            bot.PreferredChassisSwapDropId = decision.PreferredSwapDropId;
+
             if (decision.InteractPickup)
             {
-                if (decision.PreferredSwapDropId is { } preferredDropId)
-                {
-                    state.TryInteractDropById(contenderId, preferredDropId);
-                }
-                else
-                {
-                    state.TryInteractNearestDrop(contenderId);
-                }
+                state.TryInteractModuleDrop(contenderId, decision.PreferredSwapDropId);
+            }
+
+            if (decision.UseRepairKit)
+            {
+                state.TryStartStoredRepairChannel(contenderId);
             }
         }
 

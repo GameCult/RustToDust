@@ -76,7 +76,11 @@ namespace RustToDust.Core
         byte FireGroupMask = 0,
         TargetSelectionOp TargetOp = TargetSelectionOp.None,
         byte TargetOpSeq = 0,
-        ushort ExplicitTargetStableId = 0)
+        ushort ExplicitTargetStableId = 0,
+        bool InteractHold = false,
+        bool UseRepairKit = false,
+        ushort ExplicitDropId = 0,
+        byte UseRepairSeq = 0)
     {
         public byte EffectiveFireGroupMask =>
             FireGroupMask != 0
@@ -532,6 +536,17 @@ namespace RustToDust.Core
         public float HoTSyncAccumulatorSec { get; set; }
         public float HoTPendingCoreDelta { get; set; }
         public float HoTPendingArmorDelta { get; set; }
+        public byte StoredNanokits { get; set; }
+        public byte StoredRepairPatches { get; set; }
+        public FieldRepairKind RepairChannelKind { get; set; }
+        public float RepairChannelElapsedSec { get; set; }
+        public float RepairChannelStartX { get; set; }
+        public float RepairChannelStartZ { get; set; }
+        public int ChassisSwapChannelDropId { get; set; }
+        public float ChassisSwapChannelSec { get; set; }
+        public bool HoldChassisSwapCmd { get; set; }
+        public int? PreferredChassisSwapDropId { get; set; }
+        public byte LastAppliedUseRepairSeq { get; set; }
         public float HealingDone { get; set; }
         public int RepairPickups { get; set; }
         public int ContestedPickups { get; set; }
@@ -587,6 +602,17 @@ namespace RustToDust.Core
             HoTSyncAccumulatorSec = 0f;
             HoTPendingCoreDelta = 0f;
             HoTPendingArmorDelta = 0f;
+            StoredNanokits = 0;
+            StoredRepairPatches = 0;
+            RepairChannelKind = FieldRepairKind.None;
+            RepairChannelElapsedSec = 0f;
+            RepairChannelStartX = 0f;
+            RepairChannelStartZ = 0f;
+            ChassisSwapChannelDropId = 0;
+            ChassisSwapChannelSec = 0f;
+            HoldChassisSwapCmd = false;
+            PreferredChassisSwapDropId = null;
+            LastAppliedUseRepairSeq = 0;
             AllWeaponsOutOfArc = false;
             OutOfArcWeaponCount = 0;
             InArcWeaponCount = 0;
@@ -638,6 +664,14 @@ namespace RustToDust.Core
         public const int ContenderCount = 12;
         public const float ArenaHalfExtent = 772f;
         public const float PickupRadius = 7.0f;
+        public const float DriveOverRepairRadius = 4.5f;
+        public const byte MaxStoredNanokits = 3;
+        public const byte MaxStoredRepairPatches = 6;
+        public const float InstantCoreKitChannelSec = 4.0f;
+        public const float SlowPatchChannelSec = 2.0f;
+        public const float RepairChannelMaxDriftM = 0.65f;
+        public const float RepairChannelMaxHorizSpeedMps = 1.2f;
+        public const float ChassisSwapChannelDurationSec = 0.35f;
         public const float ContactGhostDuration = 5.0f;
         public const float TouristHorizonMaxRange = 420f;
         public const int MaxGunfireHistory = 16;
@@ -1307,6 +1341,13 @@ namespace RustToDust.Core
         public static bool CanConsumeFieldRepair(ChassisGrid grid) =>
             grid.CoreHp < grid.MaxCoreHp - 0.5f || grid.TotalArmorRatio() < 0.995f;
 
+        public static float GetRepairChannelDurationSec(FieldRepairKind kind) => kind switch
+        {
+            FieldRepairKind.InstantCoreKit => InstantCoreKitChannelSec,
+            FieldRepairKind.SlowPatch => SlowPatchChannelSec,
+            _ => 0f
+        };
+
         public GroundDrop SpawnModuleDrop(float x, float z, ModuleSpec module, bool isContested = false, bool isSalvagedWreck = false)
         {
             var drop = new GroundDrop(_nextDropId++, x, z, null, module, FieldRepairKind.None, isContested, isSalvagedWreck);
@@ -1684,7 +1725,7 @@ namespace RustToDust.Core
                 }
                 if (d.RepairKind != FieldRepairKind.None)
                 {
-                    return ExecuteRepairDropPickup(contenderId, contender, d);
+                    return TryStoreOrAutoConsumeRepairDrop(contenderId, contender, d);
                 }
                 return false;
             }
@@ -1692,27 +1733,355 @@ namespace RustToDust.Core
             return false;
         }
 
-        public bool TryInteractNearestDrop(int contenderId)
+        public bool TryInteractNearestDrop(int contenderId) =>
+            TryInteractModuleDrop(contenderId, explicitDropId: null);
+
+        public bool TryInteractModuleDrop(int contenderId, int? explicitDropId = null)
         {
-            var nearest = FindNearestInteractableDrop(contenderId);
-            if (nearest is null)
+            if (contenderId < 0 || contenderId >= Contenders.Count)
             {
                 return false;
             }
 
             var contender = Contenders[contenderId];
-            if (nearest.Module is not null)
+            if (!contender.IsGroundedActive)
             {
-                return ExecuteModuleDropPickup(contenderId, contender, nearest);
+                return false;
             }
-            if (nearest.Chassis is not null)
+
+            float maxDistSq = PickupRadius * PickupRadius;
+            if (explicitDropId is { } targetId && targetId > 0)
             {
-                return ExecuteChassisDropSwap(contender, nearest);
+                for (int i = 0; i < GroundDrops.Count; i++)
+                {
+                    var d = GroundDrops[i];
+                    if (d.Id != targetId || d.PickedUp || d.Module is null)
+                    {
+                        continue;
+                    }
+                    float dx = d.X - contender.X;
+                    float dz = d.Z - contender.Z;
+                    if (dx * dx + dz * dz <= maxDistSq)
+                    {
+                        return ExecuteModuleDropPickup(contenderId, contender, d);
+                    }
+                    break;
+                }
             }
-            if (nearest.RepairKind != FieldRepairKind.None)
+
+            GroundDrop? best = null;
+            int bestPriority = -1;
+            float bestDistSq = maxDistSq;
+            for (int i = 0; i < GroundDrops.Count; i++)
             {
-                return ExecuteRepairDropPickup(contenderId, contender, nearest);
+                var d = GroundDrops[i];
+                if (d.PickedUp || d.Module is null)
+                {
+                    continue;
+                }
+                float dx = d.X - contender.X;
+                float dz = d.Z - contender.Z;
+                float d2 = dx * dx + dz * dz;
+                if (d2 > maxDistSq)
+                {
+                    continue;
+                }
+
+                int priority = d.Module.IsImperial
+                    ? 3
+                    : (contender.Grid.FindFirstEmptyCompatibleHardpoint(d.Module) is not null || d.Module.Procedural is not null ? 2 : 1);
+                if (priority > bestPriority || (priority == bestPriority && d2 < bestDistSq))
+                {
+                    bestPriority = priority;
+                    bestDistSq = d2;
+                    best = d;
+                }
             }
+
+            return best is not null && ExecuteModuleDropPickup(contenderId, contender, best);
+        }
+
+        public bool TryStoreOrAutoConsumeRepairDrop(int contenderId, ContenderState contender, GroundDrop drop)
+        {
+            if (drop.PickedUp || drop.RepairKind == FieldRepairKind.None || !contender.IsGroundedActive)
+            {
+                return false;
+            }
+
+            if (drop.RepairKind == FieldRepairKind.InstantCoreKit)
+            {
+                if (contender.StoredNanokits < MaxStoredNanokits)
+                {
+                    contender.StoredNanokits++;
+                    drop.PickedUp = true;
+                    contender.RepairPickups++;
+                    if (drop.IsContested) contender.ContestedPickups++;
+                    DropPickedUp?.Invoke(drop.Id, contenderId);
+                    return true;
+                }
+                if (!CanConsumeFieldRepair(contender.Grid))
+                {
+                    return false;
+                }
+                return ExecuteRepairDropPickup(contenderId, contender, drop);
+            }
+
+            if (drop.RepairKind == FieldRepairKind.SlowPatch)
+            {
+                if (contender.StoredRepairPatches < MaxStoredRepairPatches)
+                {
+                    contender.StoredRepairPatches++;
+                    drop.PickedUp = true;
+                    contender.RepairPickups++;
+                    if (drop.IsContested) contender.ContestedPickups++;
+                    DropPickedUp?.Invoke(drop.Id, contenderId);
+                    return true;
+                }
+                if (!CanConsumeFieldRepair(contender.Grid) || contender.ActiveHoTRemainingSec > 0f)
+                {
+                    return false;
+                }
+                return ExecuteRepairDropPickup(contenderId, contender, drop);
+            }
+
+            return false;
+        }
+
+        public void StepDriveOverRepairs()
+        {
+            const float radiusSq = DriveOverRepairRadius * DriveOverRepairRadius;
+            for (int cIdx = 0; cIdx < Contenders.Count; cIdx++)
+            {
+                var c = Contenders[cIdx];
+                if (!c.IsGroundedActive)
+                {
+                    continue;
+                }
+
+                for (int dIdx = 0; dIdx < GroundDrops.Count; dIdx++)
+                {
+                    var d = GroundDrops[dIdx];
+                    if (d.PickedUp || d.RepairKind == FieldRepairKind.None)
+                    {
+                        continue;
+                    }
+                    float dx = d.X - c.X;
+                    float dz = d.Z - c.Z;
+                    if (dx * dx + dz * dz <= radiusSq)
+                    {
+                        TryStoreOrAutoConsumeRepairDrop(c.Id, c, d);
+                    }
+                }
+            }
+        }
+
+        public bool TryStartStoredRepairChannel(int contenderId)
+        {
+            if (contenderId < 0 || contenderId >= Contenders.Count)
+            {
+                return false;
+            }
+
+            var c = Contenders[contenderId];
+            if (!c.IsGroundedActive || c.RepairChannelKind != FieldRepairKind.None || !CanConsumeFieldRepair(c.Grid))
+            {
+                return false;
+            }
+
+            float horizSpeedSq = c.VelX * c.VelX + c.VelZ * c.VelZ;
+            if (MathF.Abs(c.ThrottleCmd) > 0.1f ||
+                MathF.Abs(c.VerticalThrottleCmd) > 0.1f ||
+                horizSpeedSq > RepairChannelMaxHorizSpeedMps * RepairChannelMaxHorizSpeedMps)
+            {
+                return false;
+            }
+
+            float coreRatio = c.Grid.MaxCoreHp > 0f ? c.Grid.CoreHp / c.Grid.MaxCoreHp : 1f;
+            float armorRatio = c.Grid.TotalArmorRatio();
+            bool isCritical = coreRatio < 0.55f || armorRatio < 0.40f;
+
+            FieldRepairKind chosen;
+            if (isCritical && c.StoredNanokits > 0)
+            {
+                chosen = FieldRepairKind.InstantCoreKit;
+            }
+            else if (c.StoredRepairPatches > 0 && c.ActiveHoTRemainingSec <= 0f)
+            {
+                chosen = FieldRepairKind.SlowPatch;
+            }
+            else if (c.StoredNanokits > 0)
+            {
+                chosen = FieldRepairKind.InstantCoreKit;
+            }
+            else if (c.StoredRepairPatches > 0)
+            {
+                chosen = FieldRepairKind.SlowPatch;
+            }
+            else
+            {
+                return false;
+            }
+
+            c.RepairChannelKind = chosen;
+            c.RepairChannelElapsedSec = 0f;
+            c.RepairChannelStartX = c.X;
+            c.RepairChannelStartZ = c.Z;
+            return true;
+        }
+
+        public void StepRepairChannels(float dt)
+        {
+            if (dt <= 0f)
+            {
+                return;
+            }
+
+            const float maxDriftSq = RepairChannelMaxDriftM * RepairChannelMaxDriftM;
+            const float maxSpeedSq = RepairChannelMaxHorizSpeedMps * RepairChannelMaxHorizSpeedMps;
+
+            for (int i = 0; i < Contenders.Count; i++)
+            {
+                var c = Contenders[i];
+                if (c.RepairChannelKind == FieldRepairKind.None)
+                {
+                    continue;
+                }
+
+                if (!c.IsGroundedActive)
+                {
+                    c.RepairChannelKind = FieldRepairKind.None;
+                    c.RepairChannelElapsedSec = 0f;
+                    continue;
+                }
+
+                bool hasCharge = c.RepairChannelKind == FieldRepairKind.InstantCoreKit
+                    ? c.StoredNanokits > 0
+                    : c.StoredRepairPatches > 0;
+                float dx = c.X - c.RepairChannelStartX;
+                float dz = c.Z - c.RepairChannelStartZ;
+                float horizSpeedSq = c.VelX * c.VelX + c.VelZ * c.VelZ;
+                if (!hasCharge ||
+                    dx * dx + dz * dz > maxDriftSq ||
+                    horizSpeedSq > maxSpeedSq ||
+                    MathF.Abs(c.ThrottleCmd) > 0.1f ||
+                    MathF.Abs(c.VerticalThrottleCmd) > 0.1f)
+                {
+                    c.RepairChannelKind = FieldRepairKind.None;
+                    c.RepairChannelElapsedSec = 0f;
+                    continue;
+                }
+
+                c.RepairChannelElapsedSec += dt;
+                float duration = GetRepairChannelDurationSec(c.RepairChannelKind);
+                if (c.RepairChannelElapsedSec >= duration - 1e-4f)
+                {
+                    FieldRepairKind completedKind = c.RepairChannelKind;
+                    c.RepairChannelKind = FieldRepairKind.None;
+                    c.RepairChannelElapsedSec = 0f;
+                    if (completedKind == FieldRepairKind.InstantCoreKit && c.StoredNanokits > 0)
+                    {
+                        c.StoredNanokits--;
+                        ApplyFieldRepair(c, FieldRepairKind.InstantCoreKit);
+                    }
+                    else if (completedKind == FieldRepairKind.SlowPatch && c.StoredRepairPatches > 0)
+                    {
+                        c.StoredRepairPatches--;
+                        ApplyFieldRepair(c, FieldRepairKind.SlowPatch);
+                    }
+                }
+            }
+        }
+
+        public void StepChassisSwapChannels(float dt)
+        {
+            for (int i = 0; i < Contenders.Count; i++)
+            {
+                var c = Contenders[i];
+                StepChassisSwapChannel(c.Id, c.HoldChassisSwapCmd, c.PreferredChassisSwapDropId, dt);
+            }
+        }
+
+        public bool StepChassisSwapChannel(int contenderId, bool holdSwap, int? preferredDropId, float dt)
+        {
+            if (contenderId < 0 || contenderId >= Contenders.Count)
+            {
+                return false;
+            }
+
+            var contender = Contenders[contenderId];
+            if (!contender.IsGroundedActive || !holdSwap || dt <= 0f)
+            {
+                contender.ChassisSwapChannelDropId = 0;
+                contender.ChassisSwapChannelSec = 0f;
+                return false;
+            }
+
+            float maxDistSq = PickupRadius * PickupRadius;
+            GroundDrop? target = null;
+            if (preferredDropId is { } prefId && prefId > 0)
+            {
+                for (int i = 0; i < GroundDrops.Count; i++)
+                {
+                    var d = GroundDrops[i];
+                    if (d.Id != prefId || d.PickedUp || d.Chassis is null)
+                    {
+                        continue;
+                    }
+                    float dx = d.X - contender.X;
+                    float dz = d.Z - contender.Z;
+                    if (dx * dx + dz * dz <= maxDistSq)
+                    {
+                        target = d;
+                    }
+                    break;
+                }
+            }
+
+            if (target is null)
+            {
+                float bestDistSq = maxDistSq;
+                for (int i = 0; i < GroundDrops.Count; i++)
+                {
+                    var d = GroundDrops[i];
+                    if (d.PickedUp || d.Chassis is null)
+                    {
+                        continue;
+                    }
+                    float dx = d.X - contender.X;
+                    float dz = d.Z - contender.Z;
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 <= bestDistSq)
+                    {
+                        bestDistSq = d2;
+                        target = d;
+                    }
+                }
+            }
+
+            if (target is null)
+            {
+                contender.ChassisSwapChannelDropId = 0;
+                contender.ChassisSwapChannelSec = 0f;
+                return false;
+            }
+
+            if (contender.ChassisSwapChannelDropId != target.Id)
+            {
+                contender.ChassisSwapChannelDropId = target.Id;
+                contender.ChassisSwapChannelSec = dt;
+            }
+            else
+            {
+                contender.ChassisSwapChannelSec += dt;
+            }
+
+            if (contender.ChassisSwapChannelSec >= ChassisSwapChannelDurationSec - 1e-4f)
+            {
+                contender.ChassisSwapChannelDropId = 0;
+                contender.ChassisSwapChannelSec = 0f;
+                return ExecuteChassisDropSwap(contender, target);
+            }
+
             return false;
         }
 

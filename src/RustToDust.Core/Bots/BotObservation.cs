@@ -46,7 +46,12 @@ namespace RustToDust.Core.Bots
         bool AllowFlatRoofLanding,
         float ActiveHoTRemainingSec = 0f,
         float RingClearanceAggro = 0f,
-        bool IsScrambling = false);
+        bool IsScrambling = false,
+        byte StoredNanokits = 0,
+        byte StoredRepairPatches = 0,
+        FieldRepairKind RepairChannelKind = FieldRepairKind.None,
+        float RepairChannelProgress = 0f,
+        float ChassisSwapChannelProgress = 0f);
 
     public readonly record struct BotMountedSlot(
         string HardpointId,

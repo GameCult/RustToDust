@@ -126,6 +126,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public bool AllowReverseStep;
         public int? ChasedDropId;
         public bool InteractPickup;
+        public bool HoldChassisSwap;
         public int? PreferredSwapDropId;
     }
 
@@ -385,16 +386,15 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             PopulateBlackboard(in obs);
             _root.Tick(_bb);
 
-            // Opportunistic instant pickup when right on top of a useful drop
-            if (!_bb.InteractPickup && _nav.ScavengeCooldown <= 0f)
+            // Opportunistic module tap or chassis hold when right on top of a useful drop
+            if (!_bb.InteractPickup && !_bb.HoldChassisSwap && _nav.ScavengeCooldown <= 0f && _bb.HasDrop && _bb.DropDist <= 6.8f)
             {
-                if (_bb.HasRepairDrop && _bb.RepairDropDist <= 6.8f)
+                if (_bb.HasChassisDrop)
                 {
-                    _bb.InteractPickup = true;
-                    _bb.PreferredSwapDropId = _bb.RepairDrop.DropId;
-                    _nav.SetScavengeCooldown(1.2f);
+                    _bb.HoldChassisSwap = true;
+                    _bb.PreferredSwapDropId = _bb.Drop.DropId;
                 }
-                else if (_bb.HasDrop && _bb.DropDist <= 6.8f)
+                else
                 {
                     _bb.InteractPickup = true;
                     _bb.PreferredSwapDropId = _bb.Drop.DropId;
@@ -472,22 +472,30 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 allowReverseStep: _bb.AllowReverseStep);
             _lastSteer = steerOut.Steer;
 
+            bool emergencyThreat = _bb.GoalIsRing || _bb.HasDodge;
+            var (holdForRepair, useRepairKit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat);
+            float throttleOut = holdForRepair ? 0f : steerOut.Throttle;
+            float steerCmdOut = holdForRepair ? 0f : steerOut.Steer;
+            bool brakeOut = holdForRepair || (_bb.HoldChassisSwap && _bb.HasChassisDrop && _bb.DropDist <= 5.5f);
+
             return new BotDecision(
-                Throttle: steerOut.Throttle,
-                Steer: steerOut.Steer,
+                Throttle: throttleOut,
+                Steer: steerCmdOut,
                 AimWorldX: aimX,
                 AimWorldZ: aimZ,
                 Fire: _bb.WantFire,
-                Brake: false,
+                Brake: brakeOut,
                 AimWorldY: aimY,
-                VerticalThrottle: steerOut.VerticalThrottle,
+                VerticalThrottle: holdForRepair ? 0f : steerOut.VerticalThrottle,
                 InteractPickup: _bb.InteractPickup,
                 PreferredSwapDropId: _bb.PreferredSwapDropId,
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
                 ExtraSpreadRad: _bb.DynamicSpreadRad,
                 DiagnosticTargetContenderId: diagTargetId,
-                FireGroupMask: _bb.WantFire ? _bb.FireGroupMask : (byte)0);
+                FireGroupMask: _bb.WantFire ? _bb.FireGroupMask : (byte)0,
+                HoldChassisSwap: _bb.HoldChassisSwap,
+                UseRepairKit: useRepairKit);
         }
 
         private void PopulateBlackboard(in BotObservation obs)
@@ -543,6 +551,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             _bb.AllowReverseStep = false;
             _bb.ChasedDropId = null;
             _bb.InteractPickup = false;
+            _bb.HoldChassisSwap = false;
             _bb.PreferredSwapDropId = null;
             _bb.AllyInLineOfFire = false;
 
@@ -942,12 +951,6 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     bb.GoalX = bb.RepairDrop.X;
                     bb.GoalZ = bb.RepairDrop.Z;
                     bb.ChasedDropId = bb.RepairDrop.DropId;
-                    bb.SlowApproach = true;
-                    if (bb.RepairDropDist <= 7.0f)
-                    {
-                        bb.InteractPickup = true;
-                        bb.PreferredSwapDropId = bb.RepairDrop.DropId;
-                    }
                     bb.WantFire = CanSnapFire(bb, cfg);
                     return BtStatus.Success;
                 }));
@@ -990,12 +993,6 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     bb.GoalX = bb.RepairDrop.X;
                     bb.GoalZ = bb.RepairDrop.Z;
                     bb.ChasedDropId = bb.RepairDrop.DropId;
-                    bb.SlowApproach = true;
-                    if (bb.RepairDropDist <= 7.0f)
-                    {
-                        bb.InteractPickup = true;
-                        bb.PreferredSwapDropId = bb.RepairDrop.DropId;
-                    }
                     bb.WantFire = CanSnapFire(bb, cfg);
                     return BtStatus.Success;
                 }));
@@ -1010,8 +1007,16 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     bb.SlowApproach = true;
                     if (bb.DropDist <= 7.0f)
                     {
-                        bb.InteractPickup = true;
-                        bb.PreferredSwapDropId = bb.Drop.DropId;
+                        if (bb.Drop.Chassis is not null)
+                        {
+                            bb.HoldChassisSwap = true;
+                            bb.PreferredSwapDropId = bb.Drop.DropId;
+                        }
+                        else if (bb.Drop.Module is not null)
+                        {
+                            bb.InteractPickup = true;
+                            bb.PreferredSwapDropId = bb.Drop.DropId;
+                        }
                     }
                     bb.WantFire = CanSnapFire(bb, cfg);
                     return BtStatus.Success;

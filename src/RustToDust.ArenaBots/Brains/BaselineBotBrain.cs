@@ -95,6 +95,7 @@ namespace RustToDust.ArenaBots.Brains
             }
 
             bool interactPickup = false;
+            bool holdChassisSwap = false;
             int? preferredSwapDropId = null;
             int? chasedDropId = null;
             bool inStarter = string.Equals(obs.Self.Chassis.Id, "jackal", StringComparison.OrdinalIgnoreCase);
@@ -237,9 +238,17 @@ namespace RustToDust.ArenaBots.Brains
 
                     if (bestDropDistSq <= 7.0f * 7.0f)
                     {
-                        interactPickup = true;
-                        preferredSwapDropId = dropVal.DropId;
-                        _nav.SetScavengeCooldown(2.5f);
+                        if (dropVal.Chassis is not null)
+                        {
+                            holdChassisSwap = true;
+                            preferredSwapDropId = dropVal.DropId;
+                        }
+                        else if (dropVal.Module is not null)
+                        {
+                            interactPickup = true;
+                            preferredSwapDropId = dropVal.DropId;
+                            _nav.SetScavengeCooldown(2.5f);
+                        }
                     }
                 }
             }
@@ -437,22 +446,30 @@ namespace RustToDust.ArenaBots.Brains
                     out aimZ);
             }
 
+            var (holdForRepair, useRepairKit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat: urgentRingEscape);
+            float throttleOut = holdForRepair ? 0f : throttle;
+            float steerOut = holdForRepair ? 0f : steer;
+            float vertOut = holdForRepair ? 0f : verticalThrottle;
+            bool brakeOut = holdForRepair || holdChassisSwap;
+
             return new BotDecision(
-                Throttle: throttle,
-                Steer: steer,
+                Throttle: throttleOut,
+                Steer: steerOut,
                 AimWorldX: aimX,
                 AimWorldZ: aimZ,
                 Fire: wantFire,
-                Brake: false,
+                Brake: brakeOut,
                 AimWorldY: aimY,
-                VerticalThrottle: verticalThrottle,
+                VerticalThrottle: vertOut,
                 InteractPickup: interactPickup,
                 PreferredSwapDropId: preferredSwapDropId,
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
                 ExtraSpreadRad: _gunnery.DynamicSpreadRad,
                 DiagnosticTargetContenderId: target?.SlotId,
-                FireGroupMask: fireGroupMask);
+                FireGroupMask: fireGroupMask,
+                HoldChassisSwap: holdChassisSwap,
+                UseRepairKit: useRepairKit);
         }
 
         private byte SelectCoolFireGroupMask(ReadOnlySpan<BotMountedSlot> mounted, float targetDist, bool killPush)

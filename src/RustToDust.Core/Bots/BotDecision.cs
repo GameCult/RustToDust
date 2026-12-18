@@ -15,5 +15,7 @@ namespace RustToDust.Core.Bots
         string? EquipHardpointId = null,
         float ExtraSpreadRad = 0f,
         int? DiagnosticTargetContenderId = null,
-        byte FireGroupMask = 0);
+        byte FireGroupMask = 0,
+        bool HoldChassisSwap = false,
+        bool UseRepairKit = false);
 }

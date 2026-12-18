@@ -346,6 +346,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float goalZ = obs.Match.SafeRingCenterZ;
             int? chasedDropId = null;
             bool interactPickup = false;
+            bool holdChassisSwap = false;
             int? preferredSwapDropId = null;
             bool slowApproach = false;
             bool ringGoal = false;
@@ -408,9 +409,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     slowApproach = true;
                     if (chassisDropDist <= 7.0f)
                     {
-                        interactPickup = true;
+                        holdChassisSwap = true;
                         preferredSwapDropId = d.DropId;
-                        _nav.SetScavengeCooldown(2.0f);
                     }
                     break;
                 }
@@ -437,13 +437,6 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     goalX = d.X;
                     goalZ = d.Z;
                     chasedDropId = d.DropId;
-                    slowApproach = true;
-                    if (repairDropDist <= 7.0f)
-                    {
-                        interactPickup = true;
-                        preferredSwapDropId = d.DropId;
-                        _nav.SetScavengeCooldown(1.2f);
-                    }
                     break;
                 }
 
@@ -543,20 +536,13 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     break;
             }
 
-            // Opportunistic instant pickup if passing right over a valuable drop
-            if (!interactPickup && _nav.ScavengeCooldown <= 0f)
+            // Opportunistic module tap or chassis hold when passing right over a valuable drop
+            if (!interactPickup && !holdChassisSwap && _nav.ScavengeCooldown <= 0f)
             {
-                if (bestRepairDrop.HasValue && repairDropDist <= 6.8f)
+                if (bestChassisDrop.HasValue && chassisDropDist <= 6.8f)
                 {
-                    interactPickup = true;
-                    preferredSwapDropId = bestRepairDrop.Value.DropId;
-                    _nav.SetScavengeCooldown(1.2f);
-                }
-                else if (bestChassisDrop.HasValue && chassisDropDist <= 6.8f)
-                {
-                    interactPickup = true;
+                    holdChassisSwap = true;
                     preferredSwapDropId = bestChassisDrop.Value.DropId;
-                    _nav.SetScavengeCooldown(2.0f);
                 }
                 else if (bestModuleDrop.HasValue && moduleDropDist <= 6.5f)
                 {
@@ -694,22 +680,30 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     out aimZ);
             }
 
+            bool emergencyThreat = chosen == UtilityAction.EscapeRing || chosen == UtilityAction.DodgeOrdnance;
+            var (holdForRepair, useRepairKit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat);
+            float throttleOut = holdForRepair ? 0f : steerOut.Throttle;
+            float steerCmdOut = holdForRepair ? 0f : steerOut.Steer;
+            bool brakeOut = holdForRepair || (holdChassisSwap && chassisDropDist <= 5.5f);
+
             return new BotDecision(
-                Throttle: steerOut.Throttle,
-                Steer: steerOut.Steer,
+                Throttle: throttleOut,
+                Steer: steerCmdOut,
                 AimWorldX: aimX,
                 AimWorldZ: aimZ,
                 Fire: wantFire,
-                Brake: false,
+                Brake: brakeOut,
                 AimWorldY: aimY,
-                VerticalThrottle: steerOut.VerticalThrottle,
+                VerticalThrottle: holdForRepair ? 0f : steerOut.VerticalThrottle,
                 InteractPickup: interactPickup,
                 PreferredSwapDropId: preferredSwapDropId,
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
                 ExtraSpreadRad: _gunnery.DynamicSpreadRad,
                 DiagnosticTargetContenderId: diagTargetId,
-                FireGroupMask: emitFireMask);
+                FireGroupMask: emitFireMask,
+                HoldChassisSwap: holdChassisSwap,
+                UseRepairKit: useRepairKit);
         }
 
         private float ScoreEscapeRing(in BotObservation obs, float ringMargin) =>

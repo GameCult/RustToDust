@@ -555,6 +555,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             float goalZ = obs.Match.SafeRingCenterZ;
             int? chasedDropId = null;
             bool interactPickup = false;
+            bool holdChassisSwap = false;
             int? preferredSwapDropId = null;
             bool slowApproach = false;
             bool suppressFireForVent = false;
@@ -616,9 +617,8 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     slowApproach = true;
                     if (chassisDist <= 7.0f)
                     {
-                        interactPickup = true;
+                        holdChassisSwap = true;
                         preferredSwapDropId = bestChassisDrop.Value.DropId;
-                        _nav.SetScavengeCooldown(2.0f);
                     }
                     break;
 
@@ -639,13 +639,6 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     goalX = bestRepairDrop.Value.X;
                     goalZ = bestRepairDrop.Value.Z;
                     chasedDropId = bestRepairDrop.Value.DropId;
-                    slowApproach = true;
-                    if (repairDist <= 7.0f)
-                    {
-                        interactPickup = true;
-                        preferredSwapDropId = bestRepairDrop.Value.DropId;
-                        _nav.SetScavengeCooldown(1.2f);
-                    }
                     break;
 
                 case GoapActionKind.PeekForLos when targetRes.HasTarget:
@@ -749,19 +742,12 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     break;
             }
 
-            if (!interactPickup && _nav.ScavengeCooldown <= 0f)
+            if (!interactPickup && !holdChassisSwap && _nav.ScavengeCooldown <= 0f)
             {
-                if (bestRepairDrop.HasValue && repairDist <= 6.8f)
+                if (bestChassisDrop.HasValue && chassisDist <= 6.8f)
                 {
-                    interactPickup = true;
-                    preferredSwapDropId = bestRepairDrop.Value.DropId;
-                    _nav.SetScavengeCooldown(1.2f);
-                }
-                else if (bestChassisDrop.HasValue && chassisDist <= 6.8f)
-                {
-                    interactPickup = true;
+                    holdChassisSwap = true;
                     preferredSwapDropId = bestChassisDrop.Value.DropId;
-                    _nav.SetScavengeCooldown(2.0f);
                 }
                 else if (bestModuleDrop.HasValue && moduleDist <= 6.5f)
                 {
@@ -894,22 +880,30 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     out aimZ);
             }
 
+            bool emergencyThreat = activeAction == GoapActionKind.EscapeRing || activeAction == GoapActionKind.EvadeOrdnance;
+            var (holdForRepair, useRepairKit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat);
+            float throttleOut = holdForRepair ? 0f : steerOut.Throttle;
+            float steerCmdOut = holdForRepair ? 0f : steerOut.Steer;
+            bool brakeOut = holdForRepair || (holdChassisSwap && chassisDist <= 5.5f);
+
             return new BotDecision(
-                Throttle: steerOut.Throttle,
-                Steer: steerOut.Steer,
+                Throttle: throttleOut,
+                Steer: steerCmdOut,
                 AimWorldX: aimX,
                 AimWorldZ: aimZ,
                 Fire: wantFire,
-                Brake: false,
+                Brake: brakeOut,
                 AimWorldY: aimY,
-                VerticalThrottle: steerOut.VerticalThrottle,
+                VerticalThrottle: holdForRepair ? 0f : steerOut.VerticalThrottle,
                 InteractPickup: interactPickup,
                 PreferredSwapDropId: preferredSwapDropId,
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
                 ExtraSpreadRad: _gunnery.DynamicSpreadRad,
                 DiagnosticTargetContenderId: diagTargetId,
-                FireGroupMask: emitFireMask);
+                FireGroupMask: emitFireMask,
+                HoldChassisSwap: holdChassisSwap,
+                UseRepairKit: useRepairKit);
         }
 
         private GoapFact BuildWorldState(
