@@ -231,7 +231,10 @@ namespace RustToDust.Tests
                     $"Cover box at ({box.X}, {box.Z}) bottom {boxBottom:F2}m floats above corner height {minH:F2}m");
             }
 
-            Assert.Equal(36, state.ArenaCoverBoxes.Count);
+            Assert.True(state.ArenaCoverBoxes.Count >= 36,
+                $"Expected >= 36 Desert outpost cover boxes, got {state.ArenaCoverBoxes.Count}");
+            Assert.True(state.ArenaCoverBoxes[0].HalfY >= 2.8f,
+                $"Expected ArenaCoverBoxes[0] tall CommsBunker HalfY >= 2.8f, got {state.ArenaCoverBoxes[0].HalfY:F2}");
             Assert.True(maxCoverCornerDelta <= 0.6f,
                 $"Expected MaxCoverCornerDelta <= 0.6m for seed {seed}, got {maxCoverCornerDelta:F3}m");
         }
@@ -649,7 +652,13 @@ namespace RustToDust.Tests
         public void DesertCoverClusters_AndWave0Loot_ScaleAcross3072mWithTightPadSeating(int seed)
         {
             var state = new MatchState(seed, ArenaMapKind.Desert);
-            Assert.Equal(36, state.ArenaCoverBoxes.Count);
+            Assert.Equal(9, state.DesertOutposts.Count);
+            Assert.True(state.ArenaCoverBoxes.Count >= 36,
+                $"Expected >= 36 outpost cover boxes, got {state.ArenaCoverBoxes.Count}");
+            Assert.Equal(81, state.ArenaCoverBoxes.Count);
+            Assert.Equal(90, state.DesertOutpostPieces.Count);
+            Assert.True(state.ArenaCoverBoxes[0].HalfY >= 2.8f,
+                $"Expected ArenaCoverBoxes[0] tall CommsBunker HalfY >= 2.8f, got {state.ArenaCoverBoxes[0].HalfY:F2}");
 
             int tallCount = 0;
             float maxCoverRadius = 0f;
@@ -739,18 +748,25 @@ namespace RustToDust.Tests
                 for (float x = -1500f; x <= 1500f; x += 125f)
                 {
                     float cpu = terrain.SampleBaseHeight(x, z);
+                    static float SharpRidgeGlsl(float n01, float curve)
+                    {
+                        float t = Math.Clamp(1.0f - MathF.Abs(0.5f - n01) * 2.0f, 0.0f, 1.0f);
+                        return t > 1e-6f ? MathF.Pow(t, curve) : 0.0f;
+                    }
                     float sx = x + offX, sz = z + offZ;
                     float u = sx * 0.8411784f + sz * 0.5407576f;
                     float v = -sx * 0.5407576f + sz * 0.8411784f;
                     float wx = GlslSimplex(u * 0.00075f + 11.3f, v * 0.00075f + 4.7f);
                     float wz = GlslSimplex(u * 0.00075f + 27.9f, v * 0.00075f + 19.1f);
-                    float n1 = GlslSimplex(u * 0.00105f + wx * 0.34f, v * 0.00260f + wz * 0.26f);
-                    float r1 = 1f - MathF.Sqrt(n1 * n1 + 0.022f);
+                    float n1 = 0.5f + 0.5f * GlslSimplex(u * 0.00115f + wx * 0.36f, v * 0.00310f + wz * 0.28f);
+                    float r1 = SharpRidgeGlsl(n1, 1.65f);
                     float u2 = u * 0.92f + v * 0.39f, v2 = -u * 0.39f + v * 0.92f;
-                    float n2 = GlslSimplex(u2 * 0.00160f + wx * 0.24f + 5.4f, v2 * 0.00400f + wz * 0.20f + 9.2f);
-                    float r2 = 1f - MathF.Sqrt(n2 * n2 + 0.022f);
+                    float n2 = 0.5f + 0.5f * GlslSimplex(u2 * 0.00210f + wx * 0.24f + 5.4f, v2 * 0.00520f + wz * 0.20f + 9.2f);
+                    float r2 = SharpRidgeGlsl(n2, 1.85f) * (0.45f + 0.55f * r1);
+                    float n3 = 0.5f + 0.5f * GlslSimplex(u * 0.00420f + wx * 0.16f + 17.1f, v * 0.00850f + wz * 0.14f + 31.6f);
+                    float r3 = SharpRidgeGlsl(n3, 2.10f) * (0.30f + 0.70f * r1);
                     float swell = GlslSimplex(u * 0.00065f + 41.2f, v * 0.00065f + 13.7f);
-                    float gpu = r1 * 16.5f + r2 * 4.6f + swell * 5.2f - 8.5f;
+                    float gpu = r1 * 9.6f + r2 * 2.2f + r3 * 0.7f + swell * 4.2f - 6.0f;
                     maxBaseDiff = MathF.Max(maxBaseDiff, MathF.Abs(cpu - gpu));
                 }
             }

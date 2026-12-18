@@ -867,6 +867,8 @@ namespace RustToDust.Core
                     SionFloodlightCatalog.CreateSionDefault(Terrain, SionMap.Streets));
                 ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
                 ArenaCoverBoxes = Array.Empty<ArenaBoxSpec>();
+                DesertOutposts = Array.Empty<DesertOutpostSpec>();
+                DesertOutpostPieces = Array.Empty<DesertOutpostPiece>();
                 float finalCenterX = 0f;
                 float finalCenterZ = 0f;
                 if (buildNavigation)
@@ -908,10 +910,12 @@ namespace RustToDust.Core
             }
             else
             {
-                var rawCover = BuildCoverBoxes();
-                Terrain = TerrainField.Generate((ulong)seed, rawCover);
+                var (outposts, rawPieces, rawCover) = DesertOutpostLayout.BuildOutposts();
+                DesertOutposts = outposts;
+                Terrain = TerrainField.Generate((ulong)seed, rawCover, outposts);
                 ScarLedger = new ArenaScarLedger($"desert:{seed}");
                 ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
+                DesertOutpostPieces = DesertOutpostLayout.SeatPiecesOnTerrain(rawPieces, Terrain, ArenaCoverBoxes);
                 float finalCenterX = 0f;
                 float finalCenterZ = 0f;
                 if (buildNavigation)
@@ -1268,6 +1272,8 @@ namespace RustToDust.Core
         public OrbitalDropSystem OrbitalDrop { get; }
         public List<DropPodLifecycleEvent> PodEvents { get; } = new();
         public IReadOnlyList<ArenaBoxSpec> ArenaCoverBoxes { get; }
+        public IReadOnlyList<DesertOutpostSpec> DesertOutposts { get; }
+        public IReadOnlyList<DesertOutpostPiece> DesertOutpostPieces { get; }
         public IReadOnlyList<ArenaBoxSpec> ArenaBoundaryBoxes { get; }
 
         private readonly ObserverDetectionState[] _observerStates = new ObserverDetectionState[ContenderCount];
@@ -2798,52 +2804,6 @@ namespace RustToDust.Core
             }
 
             return targets;
-        }
-
-        private static IReadOnlyList<ArenaBoxSpec> BuildCoverBoxes()
-        {
-            // 9 natural sandstone/ruin outcrop clusters (4 blocks each = 36 total) across r = 140..1020m
-            var boxes = new List<ArenaBoxSpec>(36);
-            ReadOnlySpan<(float Cx, float Cz, float Rot, float Scale)> clusters = stackalloc (float, float, float, float)[]
-            {
-                ( 148f,   56f, 0.28f, 1.00f), // r ~ 158m inner-east outcrop bastion (ArenaCoverBoxes[0] tall bunker)
-                (-192f, -144f, 1.12f, 1.05f), // r ~ 240m inner-northwest ruin gate
-                ( 295f, -210f, 2.35f, 1.00f), // r ~ 362m northeast saddle outpost
-                (-365f,  230f, 0.74f, 1.08f), // r ~ 431m southwest rockfold camp
-                ( 125f,  660f, 1.85f, 1.04f), // r ~ 672m south arroyo crossing ruins
-                (-745f, -185f, 0.42f, 1.12f), // r ~ 768m west flank monoliths
-                ( 720f,  465f, 2.75f, 1.06f), // r ~ 857m southeast ridge bunker cluster
-                (-490f,  795f, 1.48f, 1.10f), // r ~ 934m south-southwest rim ruins
-                ( 585f, -825f, 0.92f, 1.12f), // r ~ 1011m northeast outer watchpost
-            };
-
-            ReadOnlySpan<(float Ox, float Oz, float Hx, float Hy, float Hz)> offsets = stackalloc (float, float, float, float, float)[]
-            {
-                (  0.0f,   0.0f, 5.6f, 2.8f, 1.8f), // primary tall bastion / wall (HalfY >= 2.8f)
-                ( 32.0f,  26.0f, 3.8f, 3.0f, 3.6f), // flanking tall sandstone bunker
-                (-34.0f,  22.0f, 5.4f, 2.2f, 1.8f), // wing cover wall
-                ( 10.0f, -34.0f, 2.0f, 2.3f, 5.6f), // transverse wing cover wall
-            };
-
-            for (int c = 0; c < clusters.Length; c++)
-            {
-                var (cx, cz, rot, sc) = clusters[c];
-                float cosR = MathF.Cos(rot);
-                float sinR = MathF.Sin(rot);
-                for (int k = 0; k < offsets.Length; k++)
-                {
-                    var (ox, oz, hx, hy, hz) = offsets[k];
-                    // Preserve cluster 0 block 0 axis-aligned for deterministic LOS/cover unit tests
-                    float px = (c == 0 && k == 0) ? cx : cx + (ox * cosR - oz * sinR);
-                    float pz = (c == 0 && k == 0) ? cz : cz + (ox * sinR + oz * cosR);
-                    bool swapAxes = (c > 0) && MathF.Abs(sinR) > 0.707f;
-                    float bhx = (swapAxes ? hz : hx) * (k == 0 ? 1.0f : sc);
-                    float bhz = (swapAxes ? hx : hz) * (k == 0 ? 1.0f : sc);
-                    boxes.Add(new ArenaBoxSpec(px, hy, pz, bhx, hy, bhz, false));
-                }
-            }
-
-            return boxes;
         }
 
         private static IReadOnlyList<ArenaBoxSpec> SeatBoxesOnTerrain(IReadOnlyList<ArenaBoxSpec> raw, TerrainField terrain)

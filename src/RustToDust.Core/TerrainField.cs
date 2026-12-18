@@ -292,7 +292,10 @@ namespace RustToDust.Core
 
         public IReadOnlyList<int> GetTileBrushIndices(int tx, int tz) => _tileBrushIndices[tx, tz];
 
-        public static TerrainField Generate(ulong seed, IReadOnlyList<ArenaBoxSpec> coverBoxes)
+        public static TerrainField Generate(
+            ulong seed,
+            IReadOnlyList<ArenaBoxSpec> coverBoxes,
+            IReadOnlyList<DesertOutpostSpec>? outposts = null)
         {
             var field = new TerrainField(seed);
             var rng = new Random((int)(seed ^ (seed >> 32)));
@@ -301,7 +304,7 @@ namespace RustToDust.Core
             field._desertSeedOffsetZ = (float)(rng.NextDouble() * 1024.0 - 512.0);
             field.InitializeDesertBaseAccelGrid();
 
-            // 1. Plateau-graded compacted salvage pads around cover ruins & center plaza
+            // 1. Plateau-graded compacted hardpan pads: center plaza + one cohesive pad per Desert Recon Outpost
             field.AddBrush(new TerrainBrush(
                 Id: 0,
                 Kind: TerrainBrushKind.SalvagePad,
@@ -318,25 +321,50 @@ namespace RustToDust.Core
                 AlbedoB: 0.35f,
                 Dynamic: false));
 
-            for (int i = 0; i < coverBoxes.Count; i++)
+            if (outposts is not null && outposts.Count > 0)
             {
-                var box = coverBoxes[i];
-                float padR = MathF.Max(box.HalfX, box.HalfZ) + 14f;
-                field.AddBrush(new TerrainBrush(
-                    Id: 0,
-                    Kind: TerrainBrushKind.SalvagePad,
-                    X: box.X,
-                    Z: box.Z,
-                    RotationRad: 0f,
-                    RadiusX: padR,
-                    RadiusZ: padR,
-                    HeightDelta: 0.25f + (float)rng.NextDouble() * 0.20f,
-                    Roughness: 0.92f,
-                    Metallic: 0.04f,
-                    AlbedoR: 0.42f,
-                    AlbedoG: 0.38f,
-                    AlbedoB: 0.34f,
-                    Dynamic: false));
+                for (int i = 0; i < outposts.Count; i++)
+                {
+                    var outpost = outposts[i];
+                    field.AddBrush(new TerrainBrush(
+                        Id: 0,
+                        Kind: TerrainBrushKind.SalvagePad,
+                        X: outpost.CenterX,
+                        Z: outpost.CenterZ,
+                        RotationRad: 0f,
+                        RadiusX: outpost.PadRadius,
+                        RadiusZ: outpost.PadRadius,
+                        HeightDelta: DesertOutpostLayout.DefaultPadHeightDelta,
+                        Roughness: 0.92f,
+                        Metallic: 0.04f,
+                        AlbedoR: 0.56f,
+                        AlbedoG: 0.42f,
+                        AlbedoB: 0.28f,
+                        Dynamic: false));
+                }
+            }
+            else
+            {
+                for (int i = 0; i < coverBoxes.Count; i++)
+                {
+                    var box = coverBoxes[i];
+                    float padR = MathF.Max(box.HalfX, box.HalfZ) + 14f;
+                    field.AddBrush(new TerrainBrush(
+                        Id: 0,
+                        Kind: TerrainBrushKind.SalvagePad,
+                        X: box.X,
+                        Z: box.Z,
+                        RotationRad: 0f,
+                        RadiusX: padR,
+                        RadiusZ: padR,
+                        HeightDelta: DesertOutpostLayout.DefaultPadHeightDelta,
+                        Roughness: 0.92f,
+                        Metallic: 0.04f,
+                        AlbedoR: 0.56f,
+                        AlbedoG: 0.42f,
+                        AlbedoB: 0.28f,
+                        Dynamic: false));
+                }
             }
 
             // 2. Tangential dirt track ring segments around the 3072m mid-valley loop (r ~ 540m)
@@ -616,6 +644,13 @@ namespace RustToDust.Core
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float SharpRidge(float n01, float curve)
+        {
+            float t = Math.Clamp(1.0f - MathF.Abs(0.5f - n01) * 2.0f, 0.0f, 1.0f);
+            return t > 1e-6f ? MathF.Pow(t, curve) : 0.0f;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static float EvaluateDesertBaseHeight(float x, float z, float seedOffX, float seedOffZ)
         {
@@ -627,20 +662,25 @@ namespace RustToDust.Core
             float warpX = Snoise2D(u * 0.00075f + 11.3f, v * 0.00075f + 4.7f);
             float warpZ = Snoise2D(u * 0.00075f + 27.9f, v * 0.00075f + 19.1f);
 
-            float p1x = u * 0.00105f + warpX * 0.34f;
-            float p1y = v * 0.00260f + warpZ * 0.26f;
-            float n1 = Snoise2D(p1x, p1y);
-            float r1 = 1.0f - MathF.Sqrt(n1 * n1 + 0.022f);
+            float p1x = u * 0.00115f + warpX * 0.36f;
+            float p1y = v * 0.00310f + warpZ * 0.28f;
+            float n1 = Snoise01(p1x, p1y);
+            float r1 = SharpRidge(n1, 1.65f);
 
             float u2 = u * 0.92f + v * 0.39f;
             float v2 = -u * 0.39f + v * 0.92f;
-            float p2x = u2 * 0.00160f + warpX * 0.24f + 5.4f;
-            float p2y = v2 * 0.00400f + warpZ * 0.20f + 9.2f;
-            float n2 = Snoise2D(p2x, p2y);
-            float r2 = 1.0f - MathF.Sqrt(n2 * n2 + 0.022f);
+            float p2x = u2 * 0.00210f + warpX * 0.24f + 5.4f;
+            float p2y = v2 * 0.00520f + warpZ * 0.20f + 9.2f;
+            float n2 = Snoise01(p2x, p2y);
+            float r2 = SharpRidge(n2, 1.85f) * (0.45f + 0.55f * r1);
+
+            float p3x = u * 0.00420f + warpX * 0.16f + 17.1f;
+            float p3y = v * 0.00850f + warpZ * 0.14f + 31.6f;
+            float n3 = Snoise01(p3x, p3y);
+            float r3 = SharpRidge(n3, 2.10f) * (0.30f + 0.70f * r1);
 
             float swell = Snoise2D(u * 0.00065f + 41.2f, v * 0.00065f + 13.7f);
-            return r1 * 16.5f + r2 * 4.6f + swell * 5.2f - 8.5f;
+            return r1 * 9.6f + r2 * 2.2f + r3 * 0.7f + swell * 4.2f - 6.0f;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2155,7 +2195,8 @@ namespace RustToDust.Core
                 {
                     float env = 1f - r2;
                     env *= env;
-                    float ridge = MathF.Max(0f, 1f - u * u);
+                    float ridgeBase = MathF.Max(0f, 1f - MathF.Abs(u));
+                    float ridge = ridgeBase > 1e-6f ? MathF.Pow(ridgeBase, 1.45f) : 0f;
                     float asym = 1f + 0.32f * u;
                     return b.HeightDelta * env * (0.35f + 0.65f * ridge) * asym;
                 }
@@ -2328,7 +2369,8 @@ namespace RustToDust.Core
                     {
                         float env = 1f - minR2;
                         env *= env;
-                        float ridge = MathF.Max(0f, 1f - minU * minU);
+                        float ridgeBase = MathF.Max(0f, 1f - minU);
+                        float ridge = ridgeBase > 1e-6f ? MathF.Pow(ridgeBase, 1.45f) : 0f;
                         float maxAsym = MathF.Max(0f, 1f + 0.32f * (maxLx * p.InvRx));
                         cellMaxPositiveHeight = b.HeightDelta * env * (0.35f + 0.65f * ridge) * maxAsym;
                     }

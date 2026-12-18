@@ -13,8 +13,6 @@ namespace RustToDust.Client;
 /// </summary>
 public partial class ArenaRenderer : Node3D
 {
-    private static readonly Color CoverRust = Color.FromHtml("#4d433b");
-
     private sealed class ActorVisual
     {
         public required VehicleVisualInstance Visual;
@@ -155,7 +153,7 @@ public partial class ArenaRenderer : Node3D
     private readonly List<int> _staleSpectatorIds = new();
 
     private ShaderMaterial _safeRingMat = null!;
-    private StandardMaterial3D _coverMat = null!;
+    private DesertOutpostRenderer _desertOutposts = null!;
     private FoliageRenderer? _foliage;
     private Node3D _fallingTreesGroup = null!;
     private readonly FallingTreeEntry[] _fallingTrees = new FallingTreeEntry[MaxFallingTrees];
@@ -281,6 +279,7 @@ public partial class ArenaRenderer : Node3D
         _gpuSparks = new GpuSparksSystem { Name = "GpuSparks" };
         _floodlights = new FloodlightRenderer { Name = "Floodlights" };
         _cameraDrones = new CameraDroneRenderer { Name = "CameraDrones" };
+        _desertOutposts = new DesertOutpostRenderer { Name = "DesertOutposts" };
         _particles.BindTargets(_volumetrics, _gpuSparks);
         AddChild(_staticGroup);
         AddChild(_actorsGroup);
@@ -292,6 +291,7 @@ public partial class ArenaRenderer : Node3D
         AddChild(_gpuSparks);
         AddChild(_floodlights);
         AddChild(_cameraDrones);
+        AddChild(_desertOutposts);
 
         for (int i = 0; i < _fallingTrees.Length; i++)
         {
@@ -305,8 +305,6 @@ public partial class ArenaRenderer : Node3D
             _fallingTreesGroup.AddChild(mi);
             _fallingTrees[i].MeshInstance = mi;
         }
-
-        _coverMat = new StandardMaterial3D { AlbedoColor = CoverRust, Roughness = 0.88f, Metallic = 0.25f };
 
         Shader safeRingShader = GD.Load<Shader>("res://safe_ring_veil.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://safe_ring_veil.gdshader");
@@ -1132,59 +1130,14 @@ public partial class ArenaRenderer : Node3D
     private void RebuildStaticArena(MatchState state)
     {
         ClearChildren(_staticGroup);
-
-        var quadArrays = new SurfaceTool[4];
-        for (int i = 0; i < state.ArenaCoverBoxes.Count; i++)
+        if (state.MapKind == ArenaMapKind.Desert && state.DesertOutpostPieces.Count > 0)
         {
-            var b = state.ArenaCoverBoxes[i];
-            int qIdx = (b.X >= 0f ? 1 : 0) | (b.Z >= 0f ? 2 : 0);
-            var st = quadArrays[qIdx];
-            if (st is null)
-            {
-                st = new SurfaceTool();
-                st.Begin(Mesh.PrimitiveType.Triangles);
-                quadArrays[qIdx] = st;
-            }
-            AppendBoxToSurfaceTool(st, new Vector3(b.X, b.Y, b.Z), new Vector3(b.HalfX * 2f, b.HalfY * 2f, b.HalfZ * 2f));
+            _desertOutposts.Rebuild(state);
         }
-
-        for (int q = 0; q < 4; q++)
+        else
         {
-            if (quadArrays[q] is null) continue;
-            quadArrays[q].GenerateNormals();
-            _staticGroup.AddChild(new MeshInstance3D
-            {
-                Name = $"CoverQuad_{q}",
-                Mesh = quadArrays[q].Commit(),
-                MaterialOverride = _coverMat
-            });
+            _desertOutposts.Clear();
         }
-    }
-
-    private static void AppendBoxToSurfaceTool(SurfaceTool st, Vector3 center, Vector3 size)
-    {
-        Vector3 h = size * 0.5f;
-        Vector3 p000 = center + new Vector3(-h.X, -h.Y, -h.Z);
-        Vector3 p100 = center + new Vector3( h.X, -h.Y, -h.Z);
-        Vector3 p110 = center + new Vector3( h.X,  h.Y, -h.Z);
-        Vector3 p010 = center + new Vector3(-h.X,  h.Y, -h.Z);
-        Vector3 p001 = center + new Vector3(-h.X, -h.Y,  h.Z);
-        Vector3 p101 = center + new Vector3( h.X, -h.Y,  h.Z);
-        Vector3 p111 = center + new Vector3( h.X,  h.Y,  h.Z);
-        Vector3 p011 = center + new Vector3(-h.X,  h.Y,  h.Z);
-
-        AddQuad(st, p001, p101, p111, p011);
-        AddQuad(st, p100, p000, p010, p110);
-        AddQuad(st, p101, p100, p110, p111);
-        AddQuad(st, p000, p001, p011, p010);
-        AddQuad(st, p011, p111, p110, p010);
-        AddQuad(st, p000, p100, p101, p001);
-    }
-
-    private static void AddQuad(SurfaceTool st, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
-    {
-        st.AddVertex(a); st.AddVertex(b); st.AddVertex(c);
-        st.AddVertex(a); st.AddVertex(c); st.AddVertex(d);
     }
 
     private void ClearDynamicVisuals()

@@ -67,16 +67,16 @@ namespace RustToDust.Tests
 
             // Start occluded across the mesa
             session.SetContenderPose(player.Id, mesa.X - mesa.RadiusX - 18f, mesa.Z);
-            session.SetSpectatorPose(spec.Id, mesa.X + mesa.RadiusX + 18f, mesa.Z);
+            session.SetSpectatorPose(spec.Id, mesa.X + mesa.RadiusX + 50f, mesa.Z);
             session.State.Spectators.OnSpectatorDamaged(spec, player.Id);
 
             session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
             session.Step();
             Assert.False(spec.HasTargetLos);
 
-            // Now player crests onto the high mesa plateau overlooking the spectator
-            session.SetContenderPose(player.Id, mesa.X + mesa.RadiusX * 0.25f, mesa.Z);
-            session.SetSpectatorPose(spec.Id, mesa.X + mesa.RadiusX + 18f, mesa.Z);
+            // Now player crests onto the high mesa rim overlooking the spectator
+            session.SetContenderPose(player.Id, mesa.X + mesa.RadiusX * 0.56f, mesa.Z);
+            session.SetSpectatorPose(spec.Id, mesa.X + mesa.RadiusX + 50f, mesa.Z);
 
             bool sawTracer = false;
             bool sawFireCmd = false;
@@ -173,9 +173,9 @@ namespace RustToDust.Tests
             var state = session.State;
             var ring = state.Spectators;
 
-            // Step 12s (720 ticks) so Neutral Patrons & Exemplars reach and settle on their chosen vantage / ambush perches
-            // while still well inside the 45s safe-ring grace period.
-            for (int tick = 0; tick < 720; tick++)
+            // Step 30s (1800 ticks) so Neutral Patrons & Exemplars reach and settle on their chosen vantage / ambush perches
+            // while still inside the 45s safe-ring grace period.
+            for (int tick = 0; tick < 1800; tick++)
             {
                 session.Step();
             }
@@ -208,9 +208,9 @@ namespace RustToDust.Tests
             Assert.True(avgPatronH > avgExemplarH + 1.0f,
                 $"Expected Patrons ({avgPatronH:F2}m) to claim higher ground than Exemplars ({avgExemplarH:F2}m)");
 
-            // Step another 15s (900 ticks) while SafeRadius stays within grace period:
+            // Step another 10s (600 ticks, ending at 40s within 45s grace period):
             // Tourists keep orbiting perimeter, while settled Patrons & quiet Exemplars hold their perches!
-            for (int tick = 0; tick < 900; tick++)
+            for (int tick = 0; tick < 600; tick++)
             {
                 session.Step();
             }

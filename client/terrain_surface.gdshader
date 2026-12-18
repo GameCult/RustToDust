@@ -160,6 +160,11 @@ float snoise01(vec2 v) {
 	return 0.5 + 0.5 * snoise2d(v);
 }
 
+float sharp_ridge(float n01, float curve) {
+	float t = clamp(1.0 - abs(0.5 - n01) * 2.0, 0.0, 1.0);
+	return (t > 1e-6) ? pow(t, curve) : 0.0;
+}
+
 float eval_desert_base_height(vec2 world_xz, vec2 seed_off) {
 	const float WIND_X = 0.8411784;
 	const float WIND_Z = 0.5407576;
@@ -171,20 +176,25 @@ float eval_desert_base_height(vec2 world_xz, vec2 seed_off) {
 	float warp_x = snoise2d(vec2(u * 0.00075 + 11.3, v * 0.00075 + 4.7));
 	float warp_z = snoise2d(vec2(u * 0.00075 + 27.9, v * 0.00075 + 19.1));
 
-	float p1x = u * 0.00105 + warp_x * 0.34;
-	float p1y = v * 0.00260 + warp_z * 0.26;
-	float n1 = snoise2d(vec2(p1x, p1y));
-	float r1 = 1.0 - sqrt(n1 * n1 + 0.022);
+	float p1x = u * 0.00115 + warp_x * 0.36;
+	float p1y = v * 0.00310 + warp_z * 0.28;
+	float n1 = snoise01(vec2(p1x, p1y));
+	float r1 = sharp_ridge(n1, 1.65);
 
 	float u2 = u * 0.92 + v * 0.39;
 	float v2 = -u * 0.39 + v * 0.92;
-	float p2x = u2 * 0.00160 + warp_x * 0.24 + 5.4;
-	float p2y = v2 * 0.00400 + warp_z * 0.20 + 9.2;
-	float n2 = snoise2d(vec2(p2x, p2y));
-	float r2 = 1.0 - sqrt(n2 * n2 + 0.022);
+	float p2x = u2 * 0.00210 + warp_x * 0.24 + 5.4;
+	float p2y = v2 * 0.00520 + warp_z * 0.20 + 9.2;
+	float n2 = snoise01(vec2(p2x, p2y));
+	float r2 = sharp_ridge(n2, 1.85) * (0.45 + 0.55 * r1);
+
+	float p3x = u * 0.00420 + warp_x * 0.16 + 17.1;
+	float p3y = v * 0.00850 + warp_z * 0.14 + 31.6;
+	float n3 = snoise01(vec2(p3x, p3y));
+	float r3 = sharp_ridge(n3, 2.10) * (0.30 + 0.70 * r1);
 
 	float swell = snoise2d(vec2(u * 0.00065 + 41.2, v * 0.00065 + 13.7));
-	return r1 * 16.5 + r2 * 4.6 + swell * 5.2 - 8.5;
+	return r1 * 9.6 + r2 * 2.2 + r3 * 0.7 + swell * 4.2 - 6.0;
 }
 
 // Tricard et al. (2019) Phacelle / Gabor-phasor anisotropic wind-deflected sand ripples
@@ -809,6 +819,9 @@ void fragment() {
 		? mat.r
 		: (has_delta > 0.5 ? (mat.r - eval_desert_base_height(wp.xz, desert_seed_offset)) : 0.0);
 	float crater_w = 1.0 - smoothstep(-0.40, -0.10, crater_rel_dh);
+	if (is_sion <= 0.5) {
+		crater_w *= smoothstep(0.08, 0.30, scorch);
+	}
 	vec4 delta_alb_rgba = (has_delta > 0.5 && (delta_mask > 0.002 || is_sion <= 0.5))
 		? textureLod(delta_albedo_tex, baked_uv, 0.0)
 		: vec4(0.434, 0.214, 0.078, 1.0);
@@ -1338,7 +1351,7 @@ void fragment() {
 			emissive_add = alpine_blue * (ray_w * 0.62);
 		}
 	} else {
-		// Desert: unified PBR Layer 7 Sand + Layer 0 Sandstone Cliff + Layer 2 Scree/Wadi + Phacelle Ripples + LEADR
+		// Desert: Sion-grade MaskyMix height-contrast blend across Layer 0 Sandstone Cliff, Layer 7 Sand + Phacelle Ripples, Layer 2 Warm Scree/Wadi + LEADR
 		vec3 inner_alb = clamp(delta_alb, 0.0, 1.0) * (1.0 - 0.30 * scorch);
 		float d_slope_var = 0.0;
 		if (has_leadr > 0.5 && border_dist <= 0.001) {
@@ -1357,98 +1370,91 @@ void fragment() {
 		float rock_w = clamp(max(cliff_w, talus_w), 0.0, 1.0);
 		float sand_w = clamp(1.0 - rock_w, 0.0, 1.0);
 
-		float d_pbr_max_dist = (terrain_quality_tier >= 1.5) ? 680.0 : ((terrain_quality_tier >= 0.5) ? 320.0 : 180.0);
-		bool d_dual_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 85.0);
+		const vec3 SANDSTONE_TINT = vec3(1.85, 1.15, 0.62);
+		const vec3 SCREE_OCHRE_TINT = vec3(1.62, 1.04, 0.56);
+		vec4 d_w4 = vec4(cliff_w, sand_w, talus_w, 0.0);
+		d_w4.xyz /= max(1e-5, d_w4.x + d_w4.y + d_w4.z);
+		vec4 d_active = vec4(step(0.01, d_w4.x), step(0.01, d_w4.y), step(0.01, d_w4.z), 0.0);
+
+		float d_pbr_max_dist = (terrain_quality_tier >= 1.5) ? 720.0 : ((terrain_quality_tier >= 0.5) ? 450.0 : 280.0);
+		bool d_dual_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 110.0);
 		vec4 d_ormh = vec4(1.0, 0.84, 0.40, 0.5);
 		vec3 d_ratio = vec3(1.0);
+		vec4 d_hb = d_w4;
 		if (cam_dist <= d_pbr_max_dist) {
-			float sand_sc = max(0.5, pbr_layer_scales[7]) * 1.65;
 			float cliff_sc = max(0.5, pbr_layer_scales[0] * 0.55);
+			float sand_sc = max(0.5, pbr_layer_scales[7]) * 1.65;
 			float scree_sc = max(0.5, pbr_layer_scales[2] * 0.75);
-			bool d_det = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && (cam_dist < 140.0 || (cliff_w > 0.12 && cam_dist < 240.0)));
-			vec3 s_alb; vec2 s_n; vec4 s_ormh;
-			sample_pbr_layer_planar(7, wp.xz / sand_sc, dpx_xz / sand_sc, dpy_xz / sand_sc, cam_dist, true, d_dual_eligible, d_det, s_alb, s_n, s_ormh);
-			vec3 wn_sand = d_det ? apply_xz_tangent_normal(world_normal, s_n, 0.80) : world_normal;
+			bool d_sand_det = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 140.0) || (cam_dist < 90.0);
+			bool d_cliff_det = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 420.0) || (cam_dist < 280.0);
 
-			vec3 d_pbr_alb = s_alb;
-			vec3 d_pbr_mean = pbr_layer_means[7];
-			d_ormh = s_ormh;
-			vec3 d_wn = wn_sand;
-			if (rock_w > 0.10) {
-				bool use_zy_side = abs(world_normal.x) > abs(world_normal.z);
-				vec2 side_pos = use_zy_side ? wp_side_zy : wp_side_xy;
-				vec2 dpx_s = use_zy_side ? dpx_zy : dpx_xy;
-				vec2 dpy_s = use_zy_side ? dpy_zy : dpy_xy;
-				float side_w = (tier_high && world_normal.y < 0.86) ? smoothstep(0.86, 0.50, world_normal.y) : 0.0;
+			vec3 alb0 = pbr_layer_means[0] * SANDSTONE_TINT; vec3 wn0 = world_normal; vec4 ormh0 = vec4(1.0, 0.86, 0.42, 0.5);
+			vec3 alb1 = pbr_layer_means[7]; vec3 wn1 = world_normal; vec4 ormh1 = vec4(1.0, 0.88, 0.36, 0.4);
+			vec3 alb2 = pbr_layer_means[2] * SCREE_OCHRE_TINT; vec3 wn2 = world_normal; vec4 ormh2 = vec4(1.0, 0.86, 0.40, 0.5);
 
-				vec3 r_alb = s_alb;
-				vec3 r_mean = pbr_layer_means[2];
-				vec4 r_ormh = s_ormh;
-				vec3 r_wn = wn_sand;
-				if (cliff_w > 0.12) {
-					vec3 c_alb; vec3 c_wn; vec4 c_ormh;
-					sample_pbr_layer_biplanar(0, wp.xz / cliff_sc, dpx_xz / cliff_sc, dpy_xz / cliff_sc, side_pos / cliff_sc, dpx_s / cliff_sc, dpy_s / cliff_sc, side_w, cam_dist, true, d_dual_eligible && cliff_w >= 0.45, d_det, world_normal, c_alb, c_wn, c_ormh);
-					r_alb = c_alb;
-					r_mean = pbr_layer_means[0];
-					r_ormh = c_ormh;
-					r_wn = c_wn;
-				}
-				if (talus_w > 0.12) {
-					vec3 t_alb; vec3 t_wn; vec4 t_ormh;
-					sample_pbr_layer_biplanar(2, wp.xz / scree_sc, dpx_xz / scree_sc, dpy_xz / scree_sc, side_pos / scree_sc, dpx_s / scree_sc, dpy_s / scree_sc, side_w * 0.7, cam_dist, true, d_dual_eligible && talus_w >= 0.50, d_det, world_normal, t_alb, t_wn, t_ormh);
-					float talus_mix = cliff_w > 0.12 ? clamp(talus_w / max(0.01, cliff_w + talus_w), 0.0, 1.0) : 1.0;
-					r_alb = mix(r_alb, t_alb, talus_mix);
-					r_mean = mix(r_mean, pbr_layer_means[2], talus_mix);
-					r_ormh = mix(r_ormh, t_ormh, talus_mix);
-					r_wn = normalize(mix(r_wn, t_wn, talus_mix));
-				}
+			bool use_zy_side = abs(world_normal.x) > abs(world_normal.z);
+			vec2 side_pos = use_zy_side ? wp_side_zy : wp_side_xy;
+			vec2 dpx_s = use_zy_side ? dpx_zy : dpx_xy;
+			vec2 dpy_s = use_zy_side ? dpy_zy : dpy_xy;
+			float side_w = (world_normal.y < 0.88) ? smoothstep(0.88, 0.45, world_normal.y) : 0.0;
 
-				// Wind-carved sandstone sedimentary stratification & yardang fluting
-				float strata_n = fbm3(wp.xz * 0.032);
-				float strata_phase = wp.y * 1.45 + strata_n * 3.0;
-				float strata_band = 0.5 + 0.5 * sin(strata_phase);
-				float strata_fine = 0.5 + 0.5 * sin(wp.y * 4.8 + strata_n * 4.5);
-				float strata_ledge = cos(strata_phase) + 0.45 * cos(wp.y * 4.8 + strata_n * 4.5);
-				const vec2 YARD_PERP = vec2(-0.5407576, 0.8411784);
-				float yard_v = dot(wp.xz, YARD_PERP);
-				float yardang = 0.5 + 0.5 * sin(yard_v * 0.52 + strata_n * 2.4);
-				vec3 strata_tint = mix(vec3(0.78, 0.66, 0.56), vec3(1.18, 1.02, 0.84), strata_band * 0.56 + strata_fine * 0.24 + yardang * 0.20);
-				r_alb *= mix(vec3(1.0), strata_tint, cliff_w * 0.82);
-				if (d_det && cliff_w > 0.14) {
-					vec3 strata_bump = vec3(0.0, strata_ledge * 0.16 * cliff_w * smoothstep(0.08, 0.45, 1.0 - world_normal.y), 0.0);
-					r_wn = normalize(r_wn + strata_bump);
-				}
-
-				float rw_hb = clamp((rock_w + r_ormh.a * 0.45 - (1.0 - rock_w + s_ormh.a * 0.45) + 0.22) / 0.44, 0.0, 1.0);
-				rw_hb = mix(rock_w, rw_hb, 0.65);
-				d_pbr_alb = mix(s_alb, r_alb, rw_hb);
-				d_pbr_mean = mix(pbr_layer_means[7], r_mean, rw_hb);
-				d_ormh = mix(s_ormh, r_ormh, rw_hb);
-				d_wn = normalize(mix(wn_sand, r_wn, rw_hb));
+			if (d_w4.x > 0.02) {
+				sample_pbr_layer_biplanar(0, wp.xz / cliff_sc, dpx_xz / cliff_sc, dpy_xz / cliff_sc, side_pos / cliff_sc, dpx_s / cliff_sc, dpy_s / cliff_sc, side_w, cam_dist, true, d_dual_eligible && d_w4.x >= 0.40, d_cliff_det, world_normal, alb0, wn0, ormh0);
+				float rock_var = fbm3(wp.xz * 0.065 + vec2(wp.y * 0.08, 1.7));
+				alb0 = clamp(alb0 * SANDSTONE_TINT * mix(0.86, 1.14, rock_var), 0.0, 1.0);
+			}
+			if (d_w4.y > 0.02) {
+				vec2 s_n;
+				sample_pbr_layer_planar(7, wp.xz / sand_sc, dpx_xz / sand_sc, dpy_xz / sand_sc, cam_dist, true, d_dual_eligible, d_sand_det, alb1, s_n, ormh1);
+				wn1 = d_sand_det ? apply_xz_tangent_normal(world_normal, s_n, 0.80) : world_normal;
+			}
+			if (d_w4.z > 0.02) {
+				sample_pbr_layer_biplanar(2, wp.xz / scree_sc, dpx_xz / scree_sc, dpy_xz / scree_sc, side_pos / scree_sc, dpx_s / scree_sc, dpy_s / scree_sc, side_w * 0.72, cam_dist, true, d_dual_eligible && d_w4.z >= 0.45, d_cliff_det, world_normal, alb2, wn2, ormh2);
+				alb2 = clamp(alb2 * SCREE_OCHRE_TINT, 0.0, 1.0);
 			}
 
+			// Exact Sion MaskyMix height-contrast blend (HB_DEPTH = 0.22)
+			const float HB_DEPTH = 0.22;
+			vec4 d_h4 = vec4(ormh0.a, ormh1.a, ormh2.a, 0.0);
+			vec4 d_h_score = d_w4 + d_h4 * d_active * 0.65;
+			float d_h_max = max(max(d_h_score.x, d_h_score.y), d_h_score.z) - HB_DEPTH;
+			d_hb = max(d_h_score - vec4(d_h_max), vec4(0.0)) * d_w4 * d_active;
+			d_hb /= max(1e-5, d_hb.x + d_hb.y + d_hb.z);
+
+			vec3 d_pbr_alb = alb0 * d_hb.x + alb1 * d_hb.y + alb2 * d_hb.z;
+			vec3 d_pbr_mean = (pbr_layer_means[0] * SANDSTONE_TINT) * d_hb.x + pbr_layer_means[7] * d_hb.y + (pbr_layer_means[2] * SCREE_OCHRE_TINT) * d_hb.z;
+			d_ormh = ormh0 * d_hb.x + ormh1 * d_hb.y + ormh2 * d_hb.z;
+			vec3 d_wn = normalize(wn0 * d_hb.x + wn1 * d_hb.y + wn2 * d_hb.z);
+
 			// Phacelle / Gabor-phasor wind ripples on sand, fading smoothly into LEADR before 95m
-			if (cam_dist < 95.0 && sand_w > 0.02) {
+			if (cam_dist < 95.0 && d_hb.y > 0.02) {
 				vec2 ph_slope;
 				float ph_crest;
 				eval_phacelle_ripples(wp.xz, world_normal, ph_slope, ph_crest);
-				float ph_fade = (1.0 - smoothstep(32.0, 92.0, cam_dist)) * sand_w;
+				float ph_fade = (1.0 - smoothstep(32.0, 92.0, cam_dist)) * d_hb.y;
 				d_wn = normalize(d_wn + vec3(-ph_slope.x, 0.0, -ph_slope.y) * (0.052 * ph_fade));
 				d_pbr_alb *= mix(1.0, mix(0.91, 1.09, ph_crest), ph_fade * 0.85);
 				d_ormh.g = mix(d_ormh.g, mix(0.91, 0.75, ph_crest), ph_fade * 0.65);
 			}
 
-			float d_n_fade = mix(1.0 - smoothstep(32.0, 130.0, cam_dist), 1.0 - smoothstep(60.0, 260.0, cam_dist), cliff_w);
-			world_normal = normalize(mix(world_normal, d_wn, clamp(d_n_fade, 0.12, 1.0)));
-			float d_alb_fade = 1.0 - smoothstep(45.0, 170.0, cam_dist);
-			d_ratio = mix(vec3(1.0), clamp(d_pbr_alb / max(d_pbr_mean, vec3(0.04)), vec3(0.60), vec3(1.50)), clamp(d_alb_fade, 0.22, 1.0));
-			inner_alb = clamp(inner_alb * d_ratio, 0.0, 1.0);
+			float cliff_presence = clamp(d_hb.x + d_hb.z * 0.85, 0.0, 1.0);
+			float d_n_fade = mix(1.0 - smoothstep(36.0, 140.0, cam_dist), 1.0 - smoothstep(140.0, 420.0, cam_dist), cliff_presence);
+			world_normal = normalize(mix(world_normal, d_wn, clamp(d_n_fade, 0.14, 1.0)));
+
+			float d_lum = dot(d_pbr_alb, vec3(0.2126, 0.7152, 0.0722));
+			float d_mean_lum = max(0.035, dot(d_pbr_mean, vec3(0.2126, 0.7152, 0.0722)));
+			float d_lum_ratio = clamp(d_lum / d_mean_lum, 0.45, 1.80);
+			vec3 d_rgb_ratio = clamp(d_pbr_alb / max(d_pbr_mean, vec3(0.055)), vec3(0.68), vec3(1.42));
+			float d_alb_fade = 1.0 - smoothstep(120.0, d_pbr_max_dist, cam_dist);
+			d_ratio = mix(vec3(1.0), mix(vec3(d_lum_ratio), d_rgb_ratio, 0.35), clamp(d_alb_fade, 0.25, 1.0));
+			float direct_pbr_w = clamp(d_hb.x * 0.74 + d_hb.z * 0.62 + d_hb.y * 0.24, 0.0, 0.76) * clamp(d_alb_fade, 0.30, 1.0);
+			inner_alb = mix(clamp(inner_alb * d_ratio, 0.0, 1.0), d_pbr_alb, direct_pbr_w);
 		}
 		rough = sqrt(clamp(d_ormh.g * d_ormh.g + 0.40 * d_slope_var, 0.04, 0.96));
 		spec = d_ormh.b;
 		pbr_ao = clamp(min(d_ormh.r, leadr_ao), 0.25, 1.0);
 		pbr_h_out = d_ormh.a;
-		rock_ao_boost = rock_w;
+		rock_ao_boost = clamp(d_hb.x + d_hb.z, 0.0, 1.0);
 
 		view_normal = normalize((VIEW_MATRIX * vec4(world_normal, 0.0)).xyz);
 
@@ -1460,9 +1466,26 @@ void fragment() {
 			float sand_n = (cam_dist < sand_max_d) ? fbm3(wp.xz * 0.025) : 0.5;
 			float ripple = (cam_dist < ripple_max_d) ? value_noise(wp.xz * 0.32) : 0.5;
 			vec3 sand_lin = mix(vec3(0.395, 0.190, 0.068), vec3(0.475, 0.238, 0.090), sand_n * 0.7 + ripple * 0.3) * d_ratio;
-			vec3 mesa_lin = mix(vec3(0.185, 0.048, 0.023), vec3(0.245, 0.072, 0.036), ripple) * d_ratio;
+			vec3 mesa_lin = mix(vec3(0.240, 0.125, 0.065), vec3(0.320, 0.180, 0.092), sand_n * 0.6 + ripple * 0.4);
 			float cliff_band = smoothstep(0.15, 0.42, 1.0 - world_normal.y) * mesa_w;
-			vec3 outer_alb = mix(sand_lin, mesa_lin, clamp(mesa_w * 0.65 + cliff_band * 0.75, 0.0, 1.0));
+			float outer_rock_w = clamp(mesa_w * 0.68 + cliff_band * 0.80, 0.0, 1.0);
+			if (outer_rock_w > 0.05 && cam_dist < 2200.0) {
+				bool o_zy = abs(world_normal.x) > abs(world_normal.z);
+				vec2 o_side = o_zy ? wp_side_zy : wp_side_xy;
+				vec2 o_dpx = o_zy ? dpx_zy : dpx_xy;
+				vec2 o_dpy = o_zy ? dpy_zy : dpy_xy;
+				float o_sw = smoothstep(0.88, 0.45, world_normal.y);
+				float o_sc = max(0.5, pbr_layer_scales[0] * 0.75);
+				vec3 om_alb; vec3 om_wn; vec4 om_ormh;
+				sample_pbr_layer_biplanar(0, wp.xz / o_sc, dpx_xz / o_sc, dpy_xz / o_sc, o_side / o_sc, o_dpx / o_sc, o_dpy / o_sc, o_sw, cam_dist, true, false, cam_dist < 1400.0, world_normal, om_alb, om_wn, om_ormh);
+				om_alb = clamp(om_alb * SANDSTONE_TINT, 0.0, 1.0);
+				mesa_lin = mix(mesa_lin, om_alb, 0.70 * (1.0 - smoothstep(1400.0, 2200.0, cam_dist)));
+				if (cam_dist < 1400.0) {
+					vec3 blended_wn = normalize(mix(world_normal, om_wn, outer_rock_w * (1.0 - smoothstep(420.0, 1400.0, cam_dist))));
+					view_normal = normalize((VIEW_MATRIX * vec4(blended_wn, 0.0)).xyz);
+				}
+			}
+			vec3 outer_alb = mix(sand_lin, mesa_lin, outer_rock_w);
 			alb = mix(inner_alb, outer_alb, outer_w);
 			rough = mix(rough, mix(0.89, 0.85, mesa_w), outer_w);
 		} else {

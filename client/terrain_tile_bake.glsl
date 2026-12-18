@@ -73,6 +73,11 @@ float snoise01(vec2 v) {
     return 0.5 + 0.5 * snoise2d(v);
 }
 
+float sharpRidge(float n01, float curve) {
+    float t = clamp(1.0 - abs(0.5 - n01) * 2.0, 0.0, 1.0);
+    return (t > 1e-6) ? pow(t, curve) : 0.0;
+}
+
 float evalDesertBaseHeight(float x, float z, vec2 seedOff) {
     const float WIND_X = 0.8411784;
     const float WIND_Z = 0.5407576;
@@ -84,20 +89,25 @@ float evalDesertBaseHeight(float x, float z, vec2 seedOff) {
     float warpX = snoise2d(vec2(u * 0.00075 + 11.3, v * 0.00075 + 4.7));
     float warpZ = snoise2d(vec2(u * 0.00075 + 27.9, v * 0.00075 + 19.1));
 
-    float p1x = u * 0.00105 + warpX * 0.34;
-    float p1y = v * 0.00260 + warpZ * 0.26;
-    float n1 = snoise2d(vec2(p1x, p1y));
-    float r1 = 1.0 - sqrt(n1 * n1 + 0.022);
+    float p1x = u * 0.00115 + warpX * 0.36;
+    float p1y = v * 0.00310 + warpZ * 0.28;
+    float n1 = snoise01(vec2(p1x, p1y));
+    float r1 = sharpRidge(n1, 1.65);
 
     float u2 = u * 0.92 + v * 0.39;
     float v2 = -u * 0.39 + v * 0.92;
-    float p2x = u2 * 0.00160 + warpX * 0.24 + 5.4;
-    float p2y = v2 * 0.00400 + warpZ * 0.20 + 9.2;
-    float n2 = snoise2d(vec2(p2x, p2y));
-    float r2 = 1.0 - sqrt(n2 * n2 + 0.022);
+    float p2x = u2 * 0.00210 + warpX * 0.24 + 5.4;
+    float p2y = v2 * 0.00520 + warpZ * 0.20 + 9.2;
+    float n2 = snoise01(vec2(p2x, p2y));
+    float r2 = sharpRidge(n2, 1.85) * (0.45 + 0.55 * r1);
+
+    float p3x = u * 0.00420 + warpX * 0.16 + 17.1;
+    float p3y = v * 0.00850 + warpZ * 0.14 + 31.6;
+    float n3 = snoise01(vec2(p3x, p3y));
+    float r3 = sharpRidge(n3, 2.10) * (0.30 + 0.70 * r1);
 
     float swell = snoise2d(vec2(u * 0.00065 + 41.2, v * 0.00065 + 13.7));
-    return r1 * 16.5 + r2 * 4.6 + swell * 5.2 - 8.5;
+    return r1 * 9.6 + r2 * 2.2 + r3 * 0.7 + swell * 4.2 - 6.0;
 }
 
 float sampleBaseDem(float wx, float wz) {
@@ -234,7 +244,8 @@ void main() {
             // DuneRidge (positive = hero wind-aligned dune; negative = carved dry wadi/arroyo wash)
             float env = 1.0 - r2;
             env *= env;
-            float ridge = max(0.0, 1.0 - u * u);
+            float ridgeBase = max(0.0, 1.0 - abs(u));
+            float ridge = (ridgeBase > 1e-6) ? pow(ridgeBase, 1.45) : 0.0;
             float asym = 1.0 + 0.32 * u;
             dh = heightDelta * env * (0.35 + 0.65 * ridge) * asym;
             if (heightDelta > 0.0) {
@@ -260,14 +271,16 @@ void main() {
             float plateau = t * t * (3.0 - 2.0 * t);
             float ledge = clamp(plateau - 0.026 * sin(plateau * 14.5 + w1 * 1.4) * plateau * (1.0 - plateau) * 4.0, 0.0, 1.0);
             dh = heightDelta * ledge;
-            float nStrata = valueNoise(vec2(wx, wz) * 0.055 + vec2(3.1, 7.9));
-            float strata = 0.5 + 0.5 * sin((baseH + dh) * 1.35 + nStrata * 2.8);
+            float nMineral = valueNoise(vec2(wx, wz) * 0.045 + vec2(3.1, 7.9));
+            float nFine = valueNoise(vec2(wx, wz) * 0.16 + vec2(12.4, 5.2));
+            float strataHint = 0.5 + 0.5 * sin((baseH + dh) * 0.65 + nMineral * 3.2);
+            float mineral = clamp(nMineral * 0.52 + nFine * 0.30 + strataHint * 0.18, 0.0, 1.0);
             float cliffBand = clamp(1.0 - abs(rEff - 0.76) * 4.0, 0.0, 1.0);
-            vec3 ironstone = vec3(0.54, 0.30, 0.17);
-            vec3 warmOchre = vec3(0.76, 0.50, 0.29);
-            vec3 capDust = mix(bCol * 1.15, vec3(0.70, 0.48, 0.30), 0.45);
-            col = mix(mix(ironstone, warmOchre, strata), capDust, ledge * 0.45);
-            col = mix(col, ironstone * 0.88, cliffBand * 0.48);
+            vec3 ironstone = vec3(0.56, 0.35, 0.21);
+            vec3 warmOchre = vec3(0.70, 0.48, 0.30);
+            vec3 capDust = mix(bCol * 1.12, vec3(0.72, 0.51, 0.33), 0.50);
+            col = mix(mix(ironstone, warmOchre, mineral), capDust, ledge * 0.55);
+            col = mix(col, ironstone * 0.90, cliffBand * 0.32);
             alpha = clamp(ledge * 0.90 + cliffBand * 0.65, 0.0, 0.95);
             outcropRockW = max(outcropRockW, clamp(ledge * 0.85 + cliffBand * 0.95, 0.0, 1.0));
         } else if (kind == 2) {
