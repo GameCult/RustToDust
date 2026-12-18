@@ -1254,4 +1254,120 @@ public sealed class ThingBridgeTests
         CommandInvocation inv = Assert.Single(clicked.Outbound);
         Assert.Equal("act_a", inv.Command);
     }
+
+    [Fact]
+    public void LobbySurfaceBuilder_1280x720_SoloHostedClient_ZeroDiagnosticsAndCommands()
+    {
+        Assert.Equal(93, SettingsSurfaceBuilder.StateMembers.Length);
+        Assert.DoesNotContain(LobbySurfaceBuilder.WeatherOptions, o =>
+            o.Label.Contains("NIGHT", StringComparison.OrdinalIgnoreCase) ||
+            o.Label.Contains("GOLDEN", StringComparison.OrdinalIgnoreCase));
+
+        string kryptonPath = ResolveKryptonFontPath();
+        byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
+
+        using var host = new ThingHostSession("rtd.test", 15_000u);
+        uint f0 = host.RegisterFont(ttfBytes, 450f, 100f, 0f);
+        uint f1 = host.RegisterFont(ttfBytes, 600f, 100f, 0f);
+        uint f2 = host.RegisterFont(ttfBytes, 700f, 100f, 0f);
+        ImperialThingPalette.ApplyImperialTheme(host, f0, f1, f2);
+
+        host.RegisterSchema(LobbySurfaceBuilder.LobbyStateSchema, LobbySurfaceBuilder.LobbyStateMembers);
+        host.RegisterSchema(LobbySurfaceBuilder.LobbySlotSchema, LobbySurfaceBuilder.LobbySlotMembers);
+        SurfaceDocument doc = LobbySurfaceBuilder.BuildLobbySurface();
+        host.AdmitSurface(doc);
+
+        for (int i = 0; i < MatchState.ContenderCount; i++)
+        {
+            string key = $"{i:00}";
+            host.AdmitStateArray(ThingUiLayer.DefaultProviderId, LobbySurfaceBuilder.LobbySlotSchema, $"{LobbySurfaceBuilder.LobbySlotKeyPrefix}{key}", (ref MessagePackWriter w) =>
+            {
+                w.WriteArrayHeader(LobbySurfaceBuilder.LobbySlotMembers.Length);
+                w.Write(key);
+                w.Write($"SLOT {i + 1:00}");
+                w.Write("[SQ 1]");
+                w.Write(true); w.Write(false); w.Write(false); w.Write(false); w.Write(false); w.Write(false); w.Write(false);
+                w.Write(i == 0 ? "Pilot" : $"Bot{i:00}");
+                w.Write(i == 0); w.Write(false); w.Write(i != 0);
+                w.Write(i == 0 ? "[SOLO / YOU]" : "[BOT]");
+                w.Write(i == 0); w.Write(false); w.Write(i != 0);
+                w.Write(i == 0 ? "[DROP]" : "[ARMED]");
+                w.Write(i == 0); w.Write(false); w.Write(i != 0);
+                w.Write(i == 0); w.Write(false); w.Write(i != 0);
+                w.Write(false);
+                w.Write("");
+            });
+        }
+
+        static void AdmitLobbyState(ThingHostSession h, string title, bool isHost, bool showReady, bool readyVal, bool showLaunch)
+        {
+            h.AdmitStateArray(ThingUiLayer.DefaultProviderId, LobbySurfaceBuilder.LobbyStateSchema, LobbySurfaceBuilder.LobbyStateKey, (ref MessagePackWriter w) =>
+            {
+                w.WriteArrayHeader(LobbySurfaceBuilder.LobbyStateMembers.Length);
+                w.Write(title);
+                w.Write(showReady ? "HOST :3076 (1/12)" : "SOLO");
+                w.Write(true); w.Write(false); w.Write(false);
+                w.Write("SOLO BRIEFING  •  CONFIGURE DROP ZONE & PRESS LAUNCH DROP");
+                w.Write(true); w.Write(false); w.Write(false); w.Write(false);
+                w.Write("PILOT: 1/1   •   AI CONTENDERS: 11   •   SQUAD: 3-PILOT");
+                w.Write("sion");
+                w.Write("SION (3KM ALPINE)");
+                w.Write("42");
+                w.Write("3");
+                w.Write("TRIO (3)");
+                w.Write("0");
+                w.Write("LIVE SION (SIO)");
+                w.Write("0");
+                w.Write("LIVE (SION CLOCK)");
+                w.Write("SION (SIO): 14.0°C • 20% CLOUD • 3.2 m/s");
+                w.Write("SOLO DEPLOYMENT: Configure map, seed, squad mode, Sion weather, and time of day.");
+                w.Write(isHost);
+                w.Write(!isHost);
+                w.Write("SWITCH SQUAD  [SQ 1]");
+                w.Write(true);
+                w.Write(readyVal ? "READY [ON]" : "READY UP");
+                w.Write(showReady);
+                w.Write(showReady);
+                w.Write(showReady && readyVal);
+                w.Write(showReady && !readyVal);
+                w.Write("LAUNCH DROP");
+                w.Write(showLaunch);
+                w.Write("SOLO  •  MAP: SION 3KM  •  SEED 42");
+                w.Write("VEX");
+                w.Write("[RUSHER]");
+                w.Write("AUTOCANNON");
+                w.Write("FLANK");
+                w.Write("\"Full throttle.\"");
+                w.Write(true);
+                w.Write("72"); w.Write("84"); w.Write("60"); w.Write("45"); w.Write("55");
+                for (int p = 0; p < 40; p++)
+                {
+                    w.Write(p % 2 == 0);
+                }
+            });
+        }
+
+        host.ShowSurface(ThingUiLayer.DefaultProviderId, doc.RecordKey);
+        host.PushFocus(true);
+
+        // 1. Solo mode: READY UP hidden, LAUNCH DROP visible, 0 diagnostics in 1280x720
+        AdmitLobbyState(host, "SOLO DEPLOYMENT BRIEFING", isHost: true, showReady: false, readyVal: false, showLaunch: true);
+        ThingFrameResult soloFrame = host.Frame(0, 1280f, 720f, 1f);
+        Assert.Empty(soloFrame.Diagnostics);
+        Assert.DoesNotContain(soloFrame.Commands, c => c.Kind == ThingNative.CmdDrawText && (c.Text ?? "").Contains("READY UP", StringComparison.Ordinal));
+        Assert.Contains(soloFrame.Commands, c => c.Kind == ThingNative.CmdDrawText && (c.Text ?? "").Contains("LAUNCH DROP", StringComparison.Ordinal));
+        Assert.Contains(soloFrame.Commands, c => c.Kind == ThingNative.CmdDrawText && (c.Text ?? "").Contains("TIME OF DAY", StringComparison.Ordinal));
+
+        // 2. Hosted Lobby mode: READY UP visible + LAUNCH DROP visible, 0 diagnostics
+        AdmitLobbyState(host, "PRE-MATCH ORBITAL LOBBY", isHost: true, showReady: true, readyVal: false, showLaunch: true);
+        ThingFrameResult hostFrame = host.Frame(16, 1280f, 720f, 1f);
+        Assert.Empty(hostFrame.Diagnostics);
+        Assert.Contains(hostFrame.Commands, c => c.Kind == ThingNative.CmdDrawText && (c.Text ?? "").Contains("READY UP", StringComparison.Ordinal));
+
+        // 3. Remote Client read-only mode: LAUNCH DROP hidden, 0 diagnostics
+        AdmitLobbyState(host, "PRE-MATCH ORBITAL LOBBY", isHost: false, showReady: true, readyVal: true, showLaunch: false);
+        ThingFrameResult clientFrame = host.Frame(32, 1280f, 720f, 1f);
+        Assert.Empty(clientFrame.Diagnostics);
+        Assert.DoesNotContain(clientFrame.Commands, c => c.Kind == ThingNative.CmdDrawText && (c.Text ?? "").Contains("LAUNCH DROP", StringComparison.Ordinal));
+    }
 }

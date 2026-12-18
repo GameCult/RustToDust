@@ -30,6 +30,7 @@
     <Compile Include="..\..\client\Ansi104KeyboardLayout.cs" Link="Client\Ansi104KeyboardLayout.cs" />
     <Compile Include="..\..\client\InputLabelPlacer.cs" Link="Client\InputLabelPlacer.cs" />
     <Compile Include="..\..\client\SettingsSurfaceBuilder.cs" Link="Client\SettingsSurfaceBuilder.cs" />
+    <Compile Include="..\..\client\LobbySurfaceBuilder.cs" Link="Client\LobbySurfaceBuilder.cs" />
     <Compile Include="..\..\client\MainMenuCosmeticsState.cs" Link="Client\MainMenuCosmeticsState.cs" />
     <Compile Include="..\..\client\TerrainQuadtree.cs" Link="Client\TerrainQuadtree.cs" />
     <Compile Include="..\..\client\GroundCoverLayout.cs" Link="Client\GroundCoverLayout.cs" />

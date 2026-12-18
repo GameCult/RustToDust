@@ -2666,12 +2666,32 @@ public partial class Smoke : Node
         Check(!_main.ThingUi.IsSurfaceActive(LobbyScreen.LobbySurfaceKey),
             "Expected Lobby surface to clear on close");
 
-        // Verify MainMenu surface diagnostics == 0
+        // Verify MainMenu surface diagnostics == 0 & single PLAY SOLO selector
         _main.MainMenuOverlay.SetOverlayKind(MainMenu.OverlayKind.MainMenu);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
             $"Expected 0 ThingUi diagnostics on MainMenu, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         _main.MainMenuOverlay.SetOverlayKind(MainMenu.OverlayKind.Hidden);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        // Cut 37x: Entering Solo Lobby configures Weather/ToD on MatchState & AtmosphereSystem with 0 diagnostics
+        _main.StartSoloLobby(42, ArenaMapKind.Sion, squadSize: 3);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(_main.Session is LocalArenaSession soloLobbySession && soloLobbySession.ViewState.Phase == MatchPhase.Lobby,
+            "Cut 37x: expected StartSoloLobby to enter LocalArenaSession MatchPhase.Lobby");
+        if (_main.Session is LocalArenaSession sls)
+        {
+            Check(sls.RequestSetEnvironment(WeatherMode.RainStorm, TimeOfDayMode.Dusk),
+                "Cut 37x: expected Solo Lobby RequestSetEnvironment(RainStorm, Dusk) to succeed");
+            _main.LobbyOverlay.Sync(sls);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+                $"Cut 37x: expected 0 ThingUi diagnostics on Solo Lobby, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+            Check(sls.ViewState.Weather.Mode == WeatherMode.RainStorm &&
+                  sls.ViewState.Weather.TimeOfDay == TimeOfDayMode.Dusk,
+                $"Cut 37x: expected Solo Lobby Weather=(RainStorm, Dusk), got ({sls.ViewState.Weather.Mode}, {sls.ViewState.Weather.TimeOfDay})");
+        }
+        _main.LobbyOverlay.SetLobbyVisible(false);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
         _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
@@ -6533,11 +6553,13 @@ public partial class Smoke : Node
         Check(VolumetricCompositorEffect.NativeFrameUboSizeBytes == 512,
             $"Expected VolumetricFrameUbo Marshal.SizeOf == 512 B, got {VolumetricCompositorEffect.NativeFrameUboSizeBytes}");
 
-        // Ruling 3A: GameSettings defaults to LiveSion; GraphicsSettings defaults to VolumetricCloudsEnabled=true
+        // Ruling 3A: GameSettings defaults to LiveSion + Live TimeOfDay; GraphicsSettings defaults to VolumetricCloudsEnabled=true
         var defGame = new GameSettings();
         var defGfx = new GraphicsSettings();
         Check(defGame.DefaultWeatherMode == WeatherMode.LiveSion,
             $"Expected GameSettings default weather LiveSion, got {defGame.DefaultWeatherMode}");
+        Check(defGame.DefaultTimeOfDayMode == TimeOfDayMode.Live,
+            $"Expected GameSettings default time-of-day Live, got {defGame.DefaultTimeOfDayMode}");
         Check(defGfx.VolumetricCloudsEnabled,
             "Expected GraphicsSettings.VolumetricCloudsEnabled default true");
 
@@ -6596,6 +6618,20 @@ public partial class Smoke : Node
                 WeatherState liveState = _main.ResolveEffectiveWeather(liveMode, ArenaMapKind.Sion, liveOverride);
                 Check(liveOverride && liveMode == WeatherMode.LiveSion && liveState.Mode == WeatherMode.LiveSion,
                     $"Cut 32b: expected RTD_WEATHER=live to resolve LiveSion without Clear clamp, got mode={liveMode} state={liveState.Mode} override={liveOverride}");
+
+                string? savedTodEnv = System.Environment.GetEnvironmentVariable("RTD_TIME_OF_DAY");
+                try
+                {
+                    System.Environment.SetEnvironmentVariable("RTD_TIME_OF_DAY", "dawn");
+                    TimeOfDayMode dawnTod = _main.ResolveStartupTimeOfDayMode(WeatherMode.RainStorm, out bool dawnOverride);
+                    WeatherState dawnRain = _main.ResolveEffectiveWeather(WeatherMode.RainStorm, dawnTod, ArenaMapKind.Sion, true, dawnOverride);
+                    Check(dawnOverride && dawnTod == TimeOfDayMode.Dawn && dawnRain.TimeOfDay == TimeOfDayMode.Dawn && dawnRain.SolarElevationDeg == 7f,
+                        $"Cut 37x: expected RTD_TIME_OF_DAY=dawn with RainStorm to resolve Dawn (7 deg), got tod={dawnTod} el={dawnRain.SolarElevationDeg}");
+                }
+                finally
+                {
+                    System.Environment.SetEnvironmentVariable("RTD_TIME_OF_DAY", savedTodEnv);
+                }
             }
             finally
             {

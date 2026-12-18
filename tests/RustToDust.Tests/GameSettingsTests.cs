@@ -17,6 +17,7 @@ public sealed class GameSettingsTests
         Assert.Equal(TacticalRadarMode.PlayerRelative, settings.RadarMode);
         Assert.True(settings.ShowDropBrackets);
         Assert.Equal(WeatherMode.LiveSion, settings.DefaultWeatherMode);
+        Assert.Equal(TimeOfDayMode.Live, settings.DefaultTimeOfDayMode);
         Assert.Equal(CosmeticLoadout.Default, settings.Cosmetics);
     }
 
@@ -92,6 +93,9 @@ public sealed class GameSettingsTests
             reloaded.SetDefaultWeatherMode(WeatherMode.StormBreak, persist: true);
             Assert.Equal(WeatherMode.StormBreak, GameSettings.Load(path).DefaultWeatherMode);
 
+            reloaded.SetDefaultTimeOfDayMode(TimeOfDayMode.Dusk, persist: true);
+            Assert.Equal(TimeOfDayMode.Dusk, GameSettings.Load(path).DefaultTimeOfDayMode);
+
             var equippedCosmetics = new CosmeticLoadout
             {
                 LiveryId = "livery.valere_brass",
@@ -109,6 +113,7 @@ public sealed class GameSettingsTests
             Assert.Equal(TacticalRadarMode.PlayerRelative, afterReset.RadarMode);
             Assert.True(afterReset.ShowDropBrackets);
             Assert.Equal(WeatherMode.LiveSion, afterReset.DefaultWeatherMode);
+            Assert.Equal(TimeOfDayMode.Live, afterReset.DefaultTimeOfDayMode);
             Assert.Equal(CosmeticLoadout.Default, afterReset.Cosmetics);
         }
         finally

@@ -452,13 +452,229 @@ namespace RustToDust.Tests
             string repoRoot = System.IO.Path.GetFullPath(System.IO.Path.Combine(SionMapLoader.LocateSionDirectory(), "..", "..", ".."));
             string serverProgram = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot, "src", "RustToDust.Server", "Program.cs"));
             string mainCs = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot, "client", "Main.cs"));
-            string lobbyCs = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot, "client", "LobbyScreen.cs"));
+            string lobbyBuilderCs = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot, "client", "LobbySurfaceBuilder.cs"));
             Assert.Contains("\"golden\"", serverProgram, StringComparison.Ordinal);
             Assert.Contains("WeatherMode.GoldenHour", serverProgram, StringComparison.Ordinal);
             Assert.Contains("\"golden\"", mainCs, StringComparison.Ordinal);
             Assert.Contains("WeatherMode.GoldenHour", mainCs, StringComparison.Ordinal);
-            Assert.Contains("GOLDEN HOUR", lobbyCs, StringComparison.Ordinal);
-            Assert.Contains("WeatherMode.GoldenHour", lobbyCs, StringComparison.Ordinal);
+            Assert.Contains("GOLDEN HOUR", lobbyBuilderCs, StringComparison.Ordinal);
+            Assert.Contains("TimeOfDayMode.GoldenHour", lobbyBuilderCs, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void WeatherPresets_Resolve_All6x6Combinations_AndDesertIsolation()
+        {
+            WeatherMode[] weathers =
+            {
+                WeatherMode.LiveSion,
+                WeatherMode.Clear,
+                WeatherMode.StormBreak,
+                WeatherMode.OvercastFog,
+                WeatherMode.RainStorm,
+                WeatherMode.SnowSquall
+            };
+            TimeOfDayMode[] tods =
+            {
+                TimeOfDayMode.Day,
+                TimeOfDayMode.Live,
+                TimeOfDayMode.Dawn,
+                TimeOfDayMode.GoldenHour,
+                TimeOfDayMode.Dusk,
+                TimeOfDayMode.Night
+            };
+
+            DateTimeOffset summerNoonUtc = new(2026, 7, 15, 11, 30, 0, TimeSpan.Zero);
+            WeatherState liveObs = WeatherPresets.RainStorm.Clone();
+            liveObs.Mode = WeatherMode.LiveSion;
+            liveObs.Source = WeatherSourceKind.OpenMeteo;
+
+            foreach (WeatherMode w in weathers)
+            {
+                foreach (TimeOfDayMode tod in tods)
+                {
+                    WeatherState sion = WeatherPresets.Resolve(w, tod, ArenaMapKind.Sion, liveObs, summerNoonUtc);
+                    Assert.Equal(w, sion.Mode);
+                    Assert.Equal(tod, sion.TimeOfDay);
+                    switch (tod)
+                    {
+                        case TimeOfDayMode.Day:
+                            Assert.True(sion.SolarElevationDeg >= 25f);
+                            break;
+                        case TimeOfDayMode.Live:
+                            Assert.True(sion.SolarElevationDeg > 55f);
+                            break;
+                        case TimeOfDayMode.Dawn:
+                            Assert.Equal(7f, sion.SolarElevationDeg);
+                            Assert.Equal(80f, sion.SolarAzimuthDeg);
+                            break;
+                        case TimeOfDayMode.GoldenHour:
+                            Assert.Equal(12f, sion.SolarElevationDeg);
+                            Assert.Equal(240f, sion.SolarAzimuthDeg);
+                            break;
+                        case TimeOfDayMode.Dusk:
+                            Assert.Equal(1.5f, sion.SolarElevationDeg);
+                            Assert.Equal(282f, sion.SolarAzimuthDeg);
+                            break;
+                        case TimeOfDayMode.Night:
+                            Assert.Equal(-28f, sion.SolarElevationDeg);
+                            Assert.Equal(15f, sion.SolarAzimuthDeg);
+                            break;
+                    }
+
+                    WeatherState desert = WeatherPresets.Resolve(w, tod, ArenaMapKind.Desert, liveObs, summerNoonUtc);
+                    Assert.Equal(tod, desert.TimeOfDay);
+                    if (w == WeatherMode.LiveSion)
+                    {
+                        Assert.Equal(WeatherMode.Clear, desert.Mode);
+                        Assert.Equal(0f, desert.PrecipitationIntensity, 3);
+                        Assert.Equal(0f, desert.SnowCover, 3);
+                    }
+                    else
+                    {
+                        Assert.Equal(w, desert.Mode);
+                    }
+                }
+            }
+
+            Assert.Equal((WeatherMode.Clear, TimeOfDayMode.Night), WeatherPresets.NormalizeEnvironment(WeatherMode.NightClear, TimeOfDayMode.Day));
+            Assert.Equal((WeatherMode.Clear, TimeOfDayMode.GoldenHour), WeatherPresets.NormalizeEnvironment(WeatherMode.GoldenHour, TimeOfDayMode.Day));
+        }
+
+        [Fact]
+        public void ServerMatchHost_SetEnvironment_SyncsTimeOfDayAndPreservesAcrossLiveUpdates()
+        {
+            Assert.Equal(10, ServerMatchHost.ProtocolVersion);
+            Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
+
+            using var provider = new SionLiveWeatherProvider(enableNetwork: false);
+            using var host = new ServerMatchHost(
+                IPAddress.Loopback,
+                0,
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                allowClientReset: true,
+                startInLobby: true);
+            host.AttachLiveWeatherProvider(provider, takeOwnership: false);
+
+            using var client = new RemoteArenaSession(
+                new IPEndPoint(IPAddress.Loopback, host.BoundPort),
+                host.LocalPeerId,
+                "ClockPilot");
+
+            long nowMs = new DateTimeOffset(2026, 7, 15, 11, 30, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+            for (int i = 0; i < 120 && !client.IsJoined; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.PumpNetwork(nowMs);
+                System.Threading.Thread.Sleep(2);
+            }
+            Assert.True(client.IsJoined);
+
+            // Client requests LiveSion + Night (non-Live clock)
+            Assert.True(client.RequestSetEnvironment(WeatherMode.LiveSion, TimeOfDayMode.Night));
+            for (int i = 0; i < 80 && (host.ConfiguredTimeOfDayMode != TimeOfDayMode.Night || client.LobbyState?.SelectedTimeOfDayMode != (byte)TimeOfDayMode.Night); i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.PumpNetwork(nowMs);
+                System.Threading.Thread.Sleep(2);
+            }
+            Assert.Equal(WeatherMode.LiveSion, host.ConfiguredWeatherMode);
+            Assert.Equal(TimeOfDayMode.Night, host.ConfiguredTimeOfDayMode);
+            Assert.Equal(TimeOfDayMode.Night, client.ViewState.Weather.TimeOfDay);
+            Assert.Equal(-28f, client.ViewState.Weather.SolarElevationDeg);
+
+            // Live Sion observation arrives with daytime UTC solar angles -> must NOT overwrite Night!
+            WeatherState noonLiveObs = WeatherPresets.RainStorm.Clone();
+            noonLiveObs.Mode = WeatherMode.LiveSion;
+            noonLiveObs.Source = WeatherSourceKind.OpenMeteo;
+            noonLiveObs.SolarElevationDeg = 63f;
+            noonLiveObs.SolarAzimuthDeg = 180f;
+            provider.SeedUpdatedWeatherForTests(noonLiveObs);
+
+            for (int i = 0; i < 60 && client.ViewState.Weather.PrecipitationIntensity < 0.5f; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.PumpNetwork(nowMs);
+                System.Threading.Thread.Sleep(2);
+            }
+            Assert.True(client.ViewState.Weather.PrecipitationIntensity >= 0.5f);
+            Assert.Equal(TimeOfDayMode.Night, client.ViewState.Weather.TimeOfDay);
+            Assert.Equal(-28f, client.ViewState.Weather.SolarElevationDeg);
+
+            // Preset weather (RainStorm) + Live TimeOfDay refreshes solar angles on 10s cadence
+            Assert.True(client.RequestSetEnvironment(WeatherMode.RainStorm, TimeOfDayMode.Live));
+            for (int i = 0; i < 80 && host.ConfiguredTimeOfDayMode != TimeOfDayMode.Live; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.PumpNetwork(nowMs);
+                System.Threading.Thread.Sleep(2);
+            }
+            Assert.Equal(WeatherMode.RainStorm, host.ConfiguredWeatherMode);
+            Assert.Equal(TimeOfDayMode.Live, host.ConfiguredTimeOfDayMode);
+
+            // Advance 11s into winter 01:00 UTC night and verify 10s solar clock tick updates RainStorm solar angles
+            long winterNightMs = new DateTimeOffset(2026, 1, 15, 1, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+            host.StepOnce(winterNightMs);
+            for (int i = 0; i < 40; i++)
+            {
+                winterNightMs += 16;
+                host.StepOnce(winterNightMs);
+                client.PumpNetwork(winterNightMs);
+                System.Threading.Thread.Sleep(2);
+            }
+            Assert.Equal(WeatherMode.RainStorm, client.ViewState.Weather.Mode);
+            Assert.Equal(TimeOfDayMode.Live, client.ViewState.Weather.TimeOfDay);
+            Assert.True(client.ViewState.Weather.SolarElevationDeg < -40f, $"Expected winter 01:00 UTC solar elevation < -40, got {client.ViewState.Weather.SolarElevationDeg}");
+        }
+
+        [Fact]
+        public void LocalArenaSession_SoloLobby_DefersNavSwitchesConfigAndLaunches()
+        {
+            using var local = new LocalArenaSession(
+                seed: 101,
+                mapKind: ArenaMapKind.Sion,
+                callsign: "SoloVanguard",
+                squadSize: 3,
+                startInLobby: true,
+                weatherMode: WeatherMode.LiveSion,
+                timeOfDayMode: TimeOfDayMode.Live);
+
+            Assert.Equal(MatchPhase.Lobby, local.ViewState.Phase);
+            Assert.False(local.Inner.State.HasNavigation);
+            Assert.NotNull(local.LobbyState);
+            Assert.Equal(0, local.LobbyState!.HostSlotId);
+            Assert.Equal((byte)WeatherMode.LiveSion, local.LobbyState.SelectedWeatherMode);
+            Assert.Equal((byte)TimeOfDayMode.Live, local.LobbyState.SelectedTimeOfDayMode);
+
+            // Switch environment orthogonally
+            Assert.True(local.RequestSetEnvironment(WeatherMode.StormBreak, TimeOfDayMode.Dusk));
+            Assert.Equal(WeatherMode.StormBreak, local.ViewState.Weather.Mode);
+            Assert.Equal(TimeOfDayMode.Dusk, local.ViewState.Weather.TimeOfDay);
+            Assert.Equal(1.5f, local.ViewState.Weather.SolarElevationDeg);
+
+            // Switch map/seed/squad -> deferred navigation still false, environment & callsign preserved
+            Assert.True(local.RequestLobbyConfig(777, ArenaMapKind.Desert, squadSize: 2));
+            Assert.False(local.Inner.State.HasNavigation);
+            Assert.Equal(ArenaMapKind.Desert, local.ViewState.MapKind);
+            Assert.Equal(777, local.ViewState.Seed);
+            Assert.Equal(2, local.ViewState.SquadSize);
+            Assert.Equal("SoloVanguard", local.LocalContender.Name);
+            Assert.Equal(WeatherMode.StormBreak, local.ViewState.Weather.Mode);
+            Assert.Equal(TimeOfDayMode.Dusk, local.ViewState.Weather.TimeOfDay);
+
+            // Switch squad slot
+            Assert.True(local.RequestLobbySquad(3));
+            Assert.Equal(3, local.LobbyState!.Slots[0].SquadId);
+
+            // Launch drop -> builds navigation once and enters Active phase
+            Assert.True(local.RequestLobbyStart());
+            Assert.True(local.Inner.State.HasNavigation);
+            Assert.Equal(MatchPhase.Active, local.ViewState.Phase);
+            Assert.Null(local.LobbyState);
         }
     }
 }
