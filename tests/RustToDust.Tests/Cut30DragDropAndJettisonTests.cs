@@ -204,7 +204,7 @@ namespace RustToDust.Tests
             Assert.True(grid.TryMount(Catalog.WeldedPlate, "hp.armor.legs"));
             // Leave hp.armor.torso empty and at 100% hull armor
 
-            // Damage hp.armor.legs to 0% and partial 50% on torso cell (partially damaged slot check)
+            // Damage hp.armor.legs to low operational 5% and partial 50% on torso cell (partially damaged slot check)
             var legsHp = grid.FindHardpoint("hp.armor.legs")!;
             for (int dy = 0; dy < legsHp.Height; dy++)
             {
@@ -214,7 +214,7 @@ namespace RustToDust.Tests
                     int y = legsHp.Y + dy;
                     if (grid.Spec.IsActive(x, y))
                     {
-                        grid.Armor[x, y] = 0f;
+                        grid.Armor[x, y] = grid.MaxArmor[x, y] * 0.05f;
                     }
                 }
             }

@@ -33,7 +33,8 @@ namespace RustToDust.Core.Audio
         UiDropWaveKlaxon,
         LoopWeatherWind,
         LoopWeatherRain,
-        WaterSplash
+        WaterSplash,
+        ComponentDestroyed
     }
 
     public sealed record PcmClipData(
@@ -172,7 +173,8 @@ namespace RustToDust.Core.Audio
             (ProceduralCueId.UiDropWaveKlaxon, "ui_drop_wave"),
             (ProceduralCueId.LoopWeatherWind, "loop_weather_wind"),
             (ProceduralCueId.LoopWeatherRain, "loop_weather_rain"),
-            (ProceduralCueId.WaterSplash, "water_splash")
+            (ProceduralCueId.WaterSplash, "water_splash"),
+            (ProceduralCueId.ComponentDestroyed, "component_destroyed")
         };
 
         public static IReadOnlyList<(ProceduralCueId Cue, string Key)> CueRegistry => AllCues;
@@ -468,9 +470,61 @@ namespace RustToDust.Core.Audio
                     isLoop = false;
                     buf = GenWaterSplash();
                     break;
+                case ProceduralCueId.ComponentDestroyed:
+                    key = "component_destroyed";
+                    isLoop = false;
+                    buf = GenComponentDestroyed();
+                    break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(cue), cue, null);
             }
+        }
+
+        private static float[] GenComponentDestroyed()
+        {
+            const float durSec = 0.46f;
+            int n = (int)(durSec * SampleRate);
+            var s = new float[n];
+            uint rng = 0xC047D357u;
+            float lp = 0f;
+            float hpPrev = 0f;
+            float hpOut = 0f;
+            float shearPhase = 0f;
+            float servoPhase = 0f;
+            float subPhase = 0f;
+
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)n;
+
+                // Sharp metallic shear/crunch transient over first ~120ms
+                float crunchEnv = MathF.Min(1f, t / 0.002f) * MathF.Exp(-t * 16.5f);
+                float white = NextSignedNoise(ref rng);
+                lp = lp * 0.62f + white * 0.38f;
+                hpOut = 0.88f * (hpOut + lp - hpPrev);
+                hpPrev = lp;
+
+                float shearFreq = 860f - 480f * MathF.Min(1f, t / 0.14f);
+                shearPhase += MathF.Tau * shearFreq / SampleRate;
+                float shearMetal = (MathF.Sin(shearPhase) + 0.5f * MathF.Sin(shearPhase * 2.41f)) * crunchEnv * 0.46f;
+
+                float subFreq = 140f * MathF.Exp(-t * 8f) + 42f;
+                subPhase += MathF.Tau * subFreq / SampleRate;
+                float thud = MathF.Sin(subPhase) * MathF.Exp(-t * 13f) * 0.42f;
+
+                // Descending capacitor/servo power-down sweep across the full 0.46s
+                float powerDownEnv = MathF.Min(1f, t / 0.015f) * MathF.Exp(-t * 4.4f);
+                float servoFreq = 540f * MathF.Pow(0.18f, u);
+                servoPhase += MathF.Tau * servoFreq / SampleRate;
+                float powerDown = (MathF.Sin(servoPhase) * 0.65f + MathF.Sin(servoPhase * 2.0f) * 0.25f) * powerDownEnv * 0.48f;
+
+                float fadeOut = u > 0.88f ? (1f - (u - 0.88f) / 0.12f) : 1f;
+                s[i] = (hpOut * crunchEnv * 0.72f + shearMetal + thud + powerDown) * fadeOut;
+            }
+
+            NormalizePeak(s, 0.86f);
+            return s;
         }
 
         private static float[] GenWaterSplash()

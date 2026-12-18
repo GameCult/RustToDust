@@ -334,7 +334,7 @@ namespace RustToDust.Core
                 return false;
             }
             var hp = Spec.Hardpoints[hpIdx];
-            if (!CanFit(hp, mod))
+            if (!CanFit(hp, mod) || !IsHardpointOperational(hp))
             {
                 return false;
             }
@@ -372,7 +372,7 @@ namespace RustToDust.Core
 
             var mod = Cargo[cargoIndex];
             var hp = FindHardpoint(hardpointId);
-            if (hp is null || !CanFit(hp, mod))
+            if (hp is null || !CanFit(hp, mod) || !IsHardpointOperational(hp))
             {
                 return false;
             }
@@ -467,7 +467,7 @@ namespace RustToDust.Core
             for (int i = 0; i < Spec.Hardpoints.Length; i++)
             {
                 var hp = Spec.Hardpoints[i];
-                if (GetMountedOn(hp.Id) is null && CanFit(hp, mod))
+                if (GetMountedOn(hp.Id) is null && CanFit(hp, mod) && IsHardpointOperational(hp))
                 {
                     return hp;
                 }
@@ -707,12 +707,10 @@ namespace RustToDust.Core
             {
                 float prevArmor = Armor[cx, cy];
                 float nextArmor = prevArmor - absorbed;
+                Armor[cx, cy] = nextArmor;
                 if (prevArmor > 0.01f && nextArmor <= 0.01f && Mounted.Count > 0)
                 {
-                    int w = Spec.Width;
-                    int h = Spec.Height;
-                    var mask = Spec.Mask;
-                    for (int i = 0; i < Mounted.Count; i++)
+                    for (int i = Mounted.Count - 1; i >= 0; i--)
                     {
                         var hp = ResolveHardpoint(Mounted[i]);
                         if (hp is null ||
@@ -721,30 +719,18 @@ namespace RustToDust.Core
                         {
                             continue;
                         }
-                        bool hasOtherOperationalCell = false;
-                        for (int dy = 0; dy < hp.Height && !hasOtherOperationalCell; dy++)
-                        {
-                            int hy = hp.Y + dy;
-                            if ((uint)hy >= (uint)h) continue;
-                            int row = hy * w;
-                            for (int dx = 0; dx < hp.Width; dx++)
-                            {
-                                int hx = hp.X + dx;
-                                if ((uint)hx >= (uint)w || (hx == cx && hy == cy)) continue;
-                                if (mask[row + hx] && _armor[row + hx] > 0.01f)
-                                {
-                                    hasOtherOperationalCell = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (!hasOtherOperationalCell)
+                        if (!IsHardpointOperational(hp))
                         {
                             componentsDestroyed++;
+                            Mounted.RemoveAt(i);
                         }
                     }
+                    if (componentsDestroyed > 0)
+                    {
+                        RecalculateArmorAndThermal(grantNewArmorDelta: false);
+                        UpdateMountedTelemetry();
+                    }
                 }
-                Armor[cx, cy] = nextArmor;
             }
             float spill = MathF.Max(0f, damage - absorbed);
 
@@ -1641,6 +1627,85 @@ namespace RustToDust.Core
                     mod.ThermalLocked = false;
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Zero-GC fixed-slot snapshot detector for combat hardpoint-strip module losses across Solo and MP.
+    /// </summary>
+    public sealed class HardpointLossTracker
+    {
+        public const int MaxSlots = 16;
+
+        private readonly string?[] _prevMountedNames = new string?[MaxSlots];
+        private string? _prevChassisId;
+        private int _prevContenderId = -1;
+        private bool _prevAlive;
+        private bool _prevInPod;
+        private bool _seeded;
+
+        public void Reset()
+        {
+            Array.Clear(_prevMountedNames, 0, MaxSlots);
+            _prevChassisId = null;
+            _prevContenderId = -1;
+            _prevAlive = false;
+            _prevInPod = false;
+            _seeded = false;
+        }
+
+        public bool Poll(ContenderState? contender, out string? moduleName, out string? hardpointId)
+        {
+            moduleName = null;
+            hardpointId = null;
+
+            if (contender is null || !contender.Alive || contender.IsInDropPod)
+            {
+                Reset();
+                return false;
+            }
+
+            var grid = contender.Grid;
+            var hardpoints = grid.Spec.Hardpoints;
+            int count = Math.Min(hardpoints.Length, MaxSlots);
+
+            bool resetNeeded = !_seeded
+                || contender.Id != _prevContenderId
+                || !_prevAlive
+                || _prevInPod
+                || !string.Equals(_prevChassisId, grid.Spec.Id, StringComparison.Ordinal);
+
+            if (resetNeeded)
+            {
+                Array.Clear(_prevMountedNames, 0, MaxSlots);
+                for (int i = 0; i < count; i++)
+                {
+                    _prevMountedNames[i] = grid.GetMountedOn(hardpoints[i].Id)?.Spec.Name;
+                }
+                _prevChassisId = grid.Spec.Id;
+                _prevContenderId = contender.Id;
+                _prevAlive = contender.Alive;
+                _prevInPod = contender.IsInDropPod;
+                _seeded = true;
+                return false;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                var hp = hardpoints[i];
+                var cur = grid.GetMountedOn(hp.Id);
+                string? prevName = _prevMountedNames[i];
+                if (cur is null && prevName is not null && !grid.IsHardpointOperational(hp))
+                {
+                    _prevMountedNames[i] = null;
+                    moduleName = prevName;
+                    hardpointId = hp.Id;
+                    return true;
+                }
+                _prevMountedNames[i] = cur?.Spec.Name;
+            }
+
+            return false;
         }
     }
 }

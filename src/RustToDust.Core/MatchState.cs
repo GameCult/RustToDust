@@ -1382,6 +1382,7 @@ namespace RustToDust.Core
 
         internal void NotifyContenderPodTouchedDown(ContenderState c) => ContenderPodTouchedDown?.Invoke(c);
         internal void NotifyContenderRespawned(ContenderState c) => ContenderRespawned?.Invoke(c);
+        public void NotifyLoadoutChanged(ContenderState c) => LoadoutChanged?.Invoke(c);
 
         public long AllocateHitEventId() => _nextHitEventId++;
         public int AllocateTracerId() => _nextTracerId++;

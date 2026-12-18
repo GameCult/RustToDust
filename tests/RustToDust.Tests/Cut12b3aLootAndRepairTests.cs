@@ -822,7 +822,7 @@ namespace RustToDust.Tests
                 Assert.True(c.Grid.TryAddCargo(Catalog.GildedPlate));
                 plateCargoIdx = 0;
             }
-            Assert.True(c.Grid.TryEquipFromCargo(plateCargoIdx, armorHp.Id));
+            Assert.False(c.Grid.TryEquipFromCargo(plateCargoIdx, armorHp.Id));
             Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
 
             // Swap A -> B and B -> A again: armor on A MUST remain strictly 0.0f
@@ -845,12 +845,15 @@ namespace RustToDust.Tests
             var jackal = Catalog.ChassisById["jackal"];
             c.Grid.SwapChassis(Catalog.Paladin, initialArmorRatio: 1.0f);
 
-            // Strip Paladin to 0% armor and put WeldedPlate in cargo
+            // Damage Paladin to a low operational ratio (5% armor) and put WeldedPlate in cargo
             for (int y = 0; y < c.Grid.Spec.Height; y++)
             {
                 for (int x = 0; x < c.Grid.Spec.Width; x++)
                 {
-                    c.Grid.Armor[x, y] = 0f;
+                    if (c.Grid.Spec.IsActive(x, y))
+                    {
+                        c.Grid.Armor[x, y] = c.Grid.MaxArmor[x, y] * 0.05f;
+                    }
                 }
             }
             c.Grid.Cargo.Clear();
@@ -874,16 +877,18 @@ namespace RustToDust.Tests
                         $"Cell ({x},{y}) Armor={c.Grid.Armor[x, y]:F2} exceeded MaxArmor={c.Grid.MaxArmor[x, y]:F2}");
                 }
             }
+            float preSwapRatio = c.Grid.TotalArmorRatio();
+            Assert.InRange(preSwapRatio, 0f, 0.051f);
 
-            // Swap Paladin -> 0% Jackal -> Paladin: final Paladin armor MUST be 0f
+            // Swap Paladin -> 0% Jackal -> Paladin: final Paladin armor MUST NOT exceed pre-swap ratio
             var jackalDrop = state.SpawnChassisDrop(c.X + 1.1f, c.Z, jackal, isContested: false, isSalvagedWreck: true, armorRatio: 0f);
             Assert.True(state.TryInteractDropById(0, jackalDrop.Id));
             var droppedPaladin = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "paladin");
-            Assert.Equal(0f, droppedPaladin.ArmorRatio, precision: 4);
+            Assert.InRange(droppedPaladin.ArmorRatio, 0f, preSwapRatio + 1e-4f);
 
             Assert.True(state.TryInteractDropById(0, droppedPaladin.Id));
             Assert.Equal("paladin", c.Grid.Spec.Id);
-            Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
+            Assert.InRange(c.Grid.TotalArmorRatio(), 0f, preSwapRatio + 1e-4f);
         }
 
         [Fact]

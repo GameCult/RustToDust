@@ -7810,6 +7810,11 @@ namespace RustToDust.Ymir
                 Vector3 hitNormal = ComputeBoxFaceNormal(hitPoint, body.Lane, target.Grid.Spec, view, -shotDir);
                 var result = target.Grid.ApplyHit(localRight, localForward, localHeightNorm, damage, heatTransfer);
                 target.DamageVersion++;
+                if (result.ComponentsDestroyed > 0)
+                {
+                    target.LoadoutVersion++;
+                    State.NotifyLoadoutChanged(target);
+                }
                 bool isSelfHit = !isSpectatorShooter && shooterContender is not null && shooterContender.Id == target.Id;
                 if (!isSpectatorShooter &&
                     shooterContender is not null &&
