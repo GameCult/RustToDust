@@ -622,8 +622,8 @@ namespace RustToDust.Tests
                 }
             }
 
-            Assert.True(maxBase - minBase >= 14f, $"Expected ridged dune base relief >= 14m, got [{minBase:F2}, {maxBase:F2}]");
-            Assert.True(minNy >= 0.92f, $"Expected ridged dune base ny >= 0.92 (<= 23 deg), got {minNy:F4}");
+            Assert.True(maxBase - minBase >= 20f, $"Expected tactical Erg+Reg dune base relief >= 20m, got [{minBase:F2}, {maxBase:F2}]");
+            Assert.True(minNy >= 0.81f, $"Expected ridged dune base ny >= 0.81 (driveable slip-faces), got {minNy:F4}");
 
             // Raycast over procedural dunes & mesas must detect ground intersections accurately
             float maxCrest = -100f;
@@ -707,39 +707,64 @@ namespace RustToDust.Tests
             float offZ = terrain.DesertSeedOffsetZ;
 
             // Independent GLSL-equivalent evaluator mirroring terrain_tile_bake.glsl evalDesertBaseHeight
-            static float GlslSimplex(float vx, float vy)
+            static float GlslMod289(float v) => v - MathF.Floor(v * (1f / 289f)) * 289f;
+            static float GlslPermute(float v) => GlslMod289(((v * 34f) + 1f) * v);
+            static (float N, float Dny, float W0, float W1, float W2, float D0, float D1, float D2, float G01, float G12, float G20) GlslSimplexCell(float px, float py, float windBias)
             {
-                float s = (vx + vy) * 0.366025403784439f;
-                float ix = MathF.Floor(vx + s);
-                float iy = MathF.Floor(vy + s);
-                float t = (ix + iy) * 0.211324865405187f;
-                float x0 = vx - ix + t;
-                float y0 = vy - iy + t;
-                float i1x = x0 > y0 ? 1f : 0f;
-                float i1y = x0 > y0 ? 0f : 1f;
-                float x1 = x0 + 0.211324865405187f - i1x;
-                float y1 = y0 + 0.211324865405187f - i1y;
-                float x2 = x0 - 0.577350269189626f;
-                float y2 = y0 - 0.577350269189626f;
-                ix -= MathF.Floor(ix * (1f / 289f)) * 289f;
-                iy -= MathF.Floor(iy * (1f / 289f)) * 289f;
-                static float P(float v) { float u = ((v * 34f) + 1f) * v; return u - MathF.Floor(u * (1f / 289f)) * 289f; }
-                float p0 = P(P(iy) + ix);
-                float p1 = P(P(iy + i1y) + ix + i1x);
-                float p2 = P(P(iy + 1f) + ix + 1f);
-                float m0 = MathF.Max(0.5f - (x0 * x0 + y0 * y0), 0f); m0 *= m0; m0 *= m0;
-                float m1 = MathF.Max(0.5f - (x1 * x1 + y1 * y1), 0f); m1 *= m1; m1 *= m1;
-                float m2 = MathF.Max(0.5f - (x2 * x2 + y2 * y2), 0f); m2 *= m2; m2 *= m2;
-                float f0 = p0 * 0.024390243902439f; f0 = 2f * (f0 - MathF.Floor(f0)) - 1f;
-                float f1 = p1 * 0.024390243902439f; f1 = 2f * (f1 - MathF.Floor(f1)) - 1f;
-                float f2 = p2 * 0.024390243902439f; f2 = 2f * (f2 - MathF.Floor(f2)) - 1f;
-                float h0 = MathF.Abs(f0) - 0.5f; float a0 = f0 - MathF.Floor(f0 + 0.5f);
-                float h1 = MathF.Abs(f1) - 0.5f; float a1 = f1 - MathF.Floor(f1 + 0.5f);
-                float h2 = MathF.Abs(f2) - 0.5f; float a2 = f2 - MathF.Floor(f2 + 0.5f);
-                m0 *= 1.79284291400159f - 0.85373472095314f * (a0 * a0 + h0 * h0);
-                m1 *= 1.79284291400159f - 0.85373472095314f * (a1 * a1 + h1 * h1);
-                m2 *= 1.79284291400159f - 0.85373472095314f * (a2 * a2 + h2 * h2);
-                return 130f * (m0 * (a0 * x0 + h0 * y0) + m1 * (a1 * x1 + h1 * y1) + m2 * (a2 * x2 + h2 * y2));
+                const float F2 = 0.366025403784439f;
+                const float G2 = 0.211324865405187f;
+                float s = (px + py) * F2;
+                float ix = MathF.Floor(px + s);
+                float iy = MathF.Floor(py + s);
+                float t = (ix + iy) * G2;
+                float x0 = px - (ix - t);
+                float y0 = py - (iy - t);
+                float off1x = x0 > y0 ? 1f : 0f;
+                float off1y = x0 > y0 ? 0f : 1f;
+                float x1 = x0 - off1x + G2;
+                float y1 = y0 - off1y + G2;
+                float x2 = x0 - 1f + 2f * G2;
+                float y2 = y0 - 1f + 2f * G2;
+                float h0 = GlslPermute(GlslPermute(GlslMod289(iy)) + GlslMod289(ix));
+                float h1 = GlslPermute(GlslPermute(GlslMod289(iy + off1y)) + GlslMod289(ix + off1x));
+                float h2 = GlslPermute(GlslPermute(GlslMod289(iy + 1f)) + GlslMod289(ix + 1f));
+                static (float gx, float gy) Grad(float h, float wb)
+                {
+                    float ang = (h / 289f) * 6.28318530f;
+                    if (wb > 0.001f)
+                    {
+                        float halfH = MathF.Floor(h * 0.5f);
+                        float signVal = (h - 2f * halfH) < 0.5f ? 1f : -1f;
+                        float jitter = (halfH / 144f - 0.5f) * 2f * (1.57079633f * (1f - wb));
+                        ang = signVal * 1.57079633f + jitter;
+                    }
+                    return (MathF.Cos(ang), MathF.Sin(ang));
+                }
+                var (gx0, gy0) = Grad(h0, windBias);
+                var (gx1, gy1) = Grad(h1, windBias);
+                var (gx2, gy2) = Grad(h2, windBias);
+                float t0 = MathF.Max(0f, 0.5f - (x0 * x0 + y0 * y0));
+                float t1 = MathF.Max(0f, 0.5f - (x1 * x1 + y1 * y1));
+                float t2 = MathF.Max(0f, 0.5f - (x2 * x2 + y2 * y2));
+                float t0_2 = t0 * t0, t1_2 = t1 * t1, t2_2 = t2 * t2;
+                float w0 = t0_2 * t0_2, w1 = t1_2 * t1_2, w2 = t2_2 * t2_2;
+                float d0 = gx0 * x0 + gy0 * y0;
+                float d1 = gx1 * x1 + gy1 * y1;
+                float d2 = gx2 * x2 + gy2 * y2;
+                float n = 70f * (w0 * d0 + w1 * d1 + w2 * d2);
+                float dny = 70f * (-8f * t0_2 * t0 * y0 * d0 + w0 * gy0 - 8f * t1_2 * t1 * y1 * d1 + w1 * gy1 - 8f * t2_2 * t2 * y2 * d2 + w2 * gy2);
+                return (n, dny, w0, w1, w2, d0, d1, d2, gx0 * gx1 + gy0 * gy1, gx1 * gx2 + gy1 * gy2, gx2 * gx0 + gy2 * gy0);
+            }
+            static float GlslCellCollision(float pwx, float pwy, float windBias)
+            {
+                var c = GlslSimplexCell(pwx, pwy, windBias);
+                float opp01 = Math.Clamp(0.5f * (1f - c.G01), 0f, 1f);
+                float opp12 = Math.Clamp(0.5f * (1f - c.G12), 0f, 1f);
+                float opp20 = Math.Clamp(0.5f * (1f - c.G20), 0f, 1f);
+                float r01 = MathF.Max(0f, MathF.Min(0.45f + c.D0, 0.45f + c.D1)) * opp01 * MathF.Sqrt(c.W0 * c.W1 + 1e-9f);
+                float r12 = MathF.Max(0f, MathF.Min(0.45f + c.D1, 0.45f + c.D2)) * opp12 * MathF.Sqrt(c.W1 * c.W2 + 1e-9f);
+                float r20 = MathF.Max(0f, MathF.Min(0.45f + c.D2, 0.45f + c.D0)) * opp20 * MathF.Sqrt(c.W2 * c.W0 + 1e-9f);
+                return r01 + r12 + r20;
             }
 
             float maxBaseDiff = 0f;
@@ -748,25 +773,22 @@ namespace RustToDust.Tests
                 for (float x = -1500f; x <= 1500f; x += 125f)
                 {
                     float cpu = terrain.SampleBaseHeight(x, z);
-                    static float SharpRidgeGlsl(float n01, float curve)
-                    {
-                        float t = Math.Clamp(1.0f - MathF.Abs(0.5f - n01) * 2.0f, 0.0f, 1.0f);
-                        return t > 1e-6f ? MathF.Pow(t, curve) : 0.0f;
-                    }
                     float sx = x + offX, sz = z + offZ;
                     float u = sx * 0.8411784f + sz * 0.5407576f;
                     float v = -sx * 0.5407576f + sz * 0.8411784f;
-                    float wx = GlslSimplex(u * 0.00075f + 11.3f, v * 0.00075f + 4.7f);
-                    float wz = GlslSimplex(u * 0.00075f + 27.9f, v * 0.00075f + 19.1f);
-                    float n1 = 0.5f + 0.5f * GlslSimplex(u * 0.00115f + wx * 0.36f, v * 0.00310f + wz * 0.28f);
-                    float r1 = SharpRidgeGlsl(n1, 1.65f);
-                    float u2 = u * 0.92f + v * 0.39f, v2 = -u * 0.39f + v * 0.92f;
-                    float n2 = 0.5f + 0.5f * GlslSimplex(u2 * 0.00210f + wx * 0.24f + 5.4f, v2 * 0.00520f + wz * 0.20f + 9.2f);
-                    float r2 = SharpRidgeGlsl(n2, 1.85f) * (0.45f + 0.55f * r1);
-                    float n3 = 0.5f + 0.5f * GlslSimplex(u * 0.00420f + wx * 0.16f + 17.1f, v * 0.00850f + wz * 0.14f + 31.6f);
-                    float r3 = SharpRidgeGlsl(n3, 2.10f) * (0.30f + 0.70f * r1);
-                    float swell = GlslSimplex(u * 0.00065f + 41.2f, v * 0.00065f + 13.7f);
-                    float gpu = r1 * 9.6f + r2 * 2.2f + r3 * 0.7f + swell * 4.2f - 6.0f;
+                    float px = u * 0.0019f, py = v * 0.0029f;
+                    var tw = GlslSimplexCell(px * 0.35f + 11.3f, py * 0.35f + 7.1f, 0f);
+                    float pwx = px + 0.16f * tw.N, pwy = py + 0.14f * tw.N;
+                    var dm = GlslSimplexCell(pwx * 0.22f + 3.7f, pwy * 0.16f + 9.2f, 0f);
+                    float maskT = Math.Clamp((Math.Clamp(0.55f + 0.55f * dm.N, 0f, 1f) - 0.18f) / (0.82f - 0.18f), 0f, 1f);
+                    float mask = maskT * maskT * (3f - 2f * maskT);
+                    var ce = GlslSimplexCell(pwx, pwy, 0.72f);
+                    float gradMod = Math.Clamp(MathF.Abs(ce.Dny) / (3.2f + (4.2f - 3.2f) * 0.72f), 0f, 1f);
+                    float erg01 = Math.Clamp((MathF.Pow(MathF.Max(1f - MathF.Abs(ce.N), 1e-5f), 1.65f) * (0.15f + 0.85f * gradMod) - 0.02f) / 0.98f, 0f, 1f);
+                    float erg = (0.08f + 0.92f * erg01) * 25.0f;
+                    float reg01 = Math.Clamp((GlslCellCollision(pwx * 1.25f, pwy * 1.25f, 0.72f) + 0.28f * GlslCellCollision(pwx * 1.25f * 1.9f + 5.1f, pwy * 1.25f * 2.1f + 3.7f, 0.67f)) * 88f, 0f, 1f);
+                    float reg = reg01 * 14.5f;
+                    float gpu = reg + (erg - reg) * mask - 8.5f;
                     maxBaseDiff = MathF.Max(maxBaseDiff, MathF.Abs(cpu - gpu));
                 }
             }

@@ -517,14 +517,14 @@ namespace RustToDust.Core
                 float x = (float)(rng.NextDouble() * (2.0 * range) - range);
                 float z = (float)(rng.NextDouble() * (2.0 * range) - range);
                 float radiusX = 115f + (float)rng.NextDouble() * 95f;
-                float radiusZ = 42f + (float)rng.NextDouble() * 32f;
+                float radiusZ = 66f + (float)rng.NextDouble() * 30f;
 
-                if (field.SampleHeight(x, z) > 18f)
+                if (field.SampleHeight(x, z) > 0f)
                 {
                     continue;
                 }
 
-                float heightDelta = 14f + (float)rng.NextDouble() * 8f;
+                float heightDelta = 14f + (float)rng.NextDouble() * 2.5f;
                 float rot = windAngle + (float)(rng.NextDouble() * 2.0 - 1.0) * maxYawOffsetRad;
                 var candidate = new TerrainBrush(
                     Id: 0,
@@ -637,18 +637,152 @@ namespace RustToDust.Core
                         }
                     }
                     int cellIdx = cz * AccelGridCount + cx;
-                    float boundedMax = (float.IsNegativeInfinity(cellMax) ? 0f : cellMax) + 3.5f;
+                    float boundedMax = (float.IsNegativeInfinity(cellMax) ? 0f : cellMax) + 5.0f;
                     _cellBaseMaxHeight[cellIdx] = boundedMax;
                     _cellMaxHeight[cellIdx] = boundedMax;
                 }
             }
         }
 
+        private readonly record struct DesertSimplexCell(
+            float N,
+            float Dny,
+            float W0,
+            float W1,
+            float W2,
+            float D0,
+            float D1,
+            float D2,
+            float G01,
+            float G12,
+            float G20);
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static float SharpRidge(float n01, float curve)
+        private static float DesertMod289(float x) => x - MathF.Floor(x * (1.0f / 289.0f)) * 289.0f;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float DesertPermute(float x) => DesertMod289(((x * 34.0f) + 1.0f) * x);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void DesertGradFromHash(float h, float windBias, out float gx, out float gy)
         {
-            float t = Math.Clamp(1.0f - MathF.Abs(0.5f - n01) * 2.0f, 0.0f, 1.0f);
-            return t > 1e-6f ? MathF.Pow(t, curve) : 0.0f;
+            const float TwoPi = 6.28318530f;
+            const float HalfPi = 1.57079633f;
+            float ang = (h / 289.0f) * TwoPi;
+            if (windBias > 0.001f)
+            {
+                float halfH = MathF.Floor(h * 0.5f);
+                float signVal = (h - 2.0f * halfH) < 0.5f ? 1.0f : -1.0f;
+                float jitter = (halfH / 144.0f - 0.5f) * 2.0f * (HalfPi * (1.0f - windBias));
+                ang = signVal * HalfPi + jitter;
+            }
+            gx = MathF.Cos(ang);
+            gy = MathF.Sin(ang);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static DesertSimplexCell EvalDesertSimplexCell(float px, float py, float windBias)
+        {
+            const float F2 = 0.366025403784439f;
+            const float G2 = 0.211324865405187f;
+
+            float s = (px + py) * F2;
+            float ix = MathF.Floor(px + s);
+            float iy = MathF.Floor(py + s);
+            float t = (ix + iy) * G2;
+            float x0 = px - (ix - t);
+            float y0 = py - (iy - t);
+
+            float off1x = x0 > y0 ? 1.0f : 0.0f;
+            float off1y = x0 > y0 ? 0.0f : 1.0f;
+            float x1 = x0 - off1x + G2;
+            float y1 = y0 - off1y + G2;
+            float x2 = x0 - 1.0f + 2.0f * G2;
+            float y2 = y0 - 1.0f + 2.0f * G2;
+
+            float ixM = DesertMod289(ix);
+            float iyM = DesertMod289(iy);
+            float ix1M = DesertMod289(ix + off1x);
+            float iy1M = DesertMod289(iy + off1y);
+            float ix2M = DesertMod289(ix + 1.0f);
+            float iy2M = DesertMod289(iy + 1.0f);
+
+            float h0 = DesertPermute(DesertPermute(iyM) + ixM);
+            float h1 = DesertPermute(DesertPermute(iy1M) + ix1M);
+            float h2 = DesertPermute(DesertPermute(iy2M) + ix2M);
+
+            DesertGradFromHash(h0, windBias, out float gx0, out float gy0);
+            DesertGradFromHash(h1, windBias, out float gx1, out float gy1);
+            DesertGradFromHash(h2, windBias, out float gx2, out float gy2);
+
+            float t0 = MathF.Max(0.0f, 0.5f - (x0 * x0 + y0 * y0));
+            float t1 = MathF.Max(0.0f, 0.5f - (x1 * x1 + y1 * y1));
+            float t2 = MathF.Max(0.0f, 0.5f - (x2 * x2 + y2 * y2));
+
+            float t0_2 = t0 * t0;
+            float t1_2 = t1 * t1;
+            float t2_2 = t2 * t2;
+
+            float w0 = t0_2 * t0_2;
+            float w1 = t1_2 * t1_2;
+            float w2 = t2_2 * t2_2;
+
+            float d0 = gx0 * x0 + gy0 * y0;
+            float d1 = gx1 * x1 + gy1 * y1;
+            float d2 = gx2 * x2 + gy2 * y2;
+
+            float n = 70.0f * (w0 * d0 + w1 * d1 + w2 * d2);
+            float dny = 70.0f * (
+                -8.0f * t0_2 * t0 * y0 * d0 + w0 * gy0 +
+                -8.0f * t1_2 * t1 * y1 * d1 + w1 * gy1 +
+                -8.0f * t2_2 * t2 * y2 * d2 + w2 * gy2);
+
+            return new DesertSimplexCell(
+                N: n,
+                Dny: dny,
+                W0: w0,
+                W1: w1,
+                W2: w2,
+                D0: d0,
+                D1: d1,
+                D2: d2,
+                G01: gx0 * gx1 + gy0 * gy1,
+                G12: gx1 * gx2 + gy1 * gy2,
+                G20: gx2 * gx0 + gy2 * gy0);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float EvalDesertCellCollision(float pwx, float pwy, float windBias)
+        {
+            var c = EvalDesertSimplexCell(pwx, pwy, windBias);
+            float opp01 = Math.Clamp(0.5f * (1.0f - c.G01), 0.0f, 1.0f);
+            float opp12 = Math.Clamp(0.5f * (1.0f - c.G12), 0.0f, 1.0f);
+            float opp20 = Math.Clamp(0.5f * (1.0f - c.G20), 0.0f, 1.0f);
+
+            float r01 = MathF.Max(0.0f, MathF.Min(0.45f + c.D0, 0.45f + c.D1)) * opp01 * MathF.Sqrt(c.W0 * c.W1 + 1e-9f);
+            float r12 = MathF.Max(0.0f, MathF.Min(0.45f + c.D1, 0.45f + c.D2)) * opp12 * MathF.Sqrt(c.W1 * c.W2 + 1e-9f);
+            float r20 = MathF.Max(0.0f, MathF.Min(0.45f + c.D2, 0.45f + c.D0)) * opp20 * MathF.Sqrt(c.W2 * c.W0 + 1e-9f);
+            return r01 + r12 + r20;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float EvalDesertErg(float pwx, float pwy, float windBias)
+        {
+            var c = EvalDesertSimplexCell(pwx, pwy, windBias);
+            float normDenom = 3.2f + (4.2f - 3.2f) * windBias;
+            float gradMod = Math.Clamp(MathF.Abs(c.Dny) / normDenom, 0.0f, 1.0f);
+            float ridge = MathF.Pow(MathF.Max(1.0f - MathF.Abs(c.N), 1e-5f), 1.65f);
+            float h = ridge * (0.15f + 0.85f * gradMod);
+            return Math.Clamp((h - 0.02f) / 0.98f, 0.0f, 1.0f);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float EvalDesertReg2(float pwx, float pwy, float windBias)
+        {
+            float bias2 = MathF.Max(0.0f, windBias - 0.05f);
+            float raw = EvalDesertCellCollision(pwx, pwy, windBias) +
+                0.28f * EvalDesertCellCollision(pwx * 1.9f + 5.1f, pwy * 2.1f + 3.7f, bias2);
+            return Math.Clamp(raw * 88.0f, 0.0f, 1.0f);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -659,101 +793,20 @@ namespace RustToDust.Core
             float u = sx * DesertWindDirX + sz * DesertWindDirZ;
             float v = -sx * DesertWindDirZ + sz * DesertWindDirX;
 
-            float warpX = Snoise2D(u * 0.00075f + 11.3f, v * 0.00075f + 4.7f);
-            float warpZ = Snoise2D(u * 0.00075f + 27.9f, v * 0.00075f + 19.1f);
+            float px = u * 0.0019f;
+            float py = v * 0.0029f;
 
-            float p1x = u * 0.00115f + warpX * 0.36f;
-            float p1y = v * 0.00310f + warpZ * 0.28f;
-            float n1 = Snoise01(p1x, p1y);
-            float r1 = SharpRidge(n1, 1.65f);
+            var tw = EvalDesertSimplexCell(px * 0.35f + 11.3f, py * 0.35f + 7.1f, 0.0f);
+            float pwx = px + 0.16f * tw.N;
+            float pwy = py + 0.14f * tw.N;
 
-            float u2 = u * 0.92f + v * 0.39f;
-            float v2 = -u * 0.39f + v * 0.92f;
-            float p2x = u2 * 0.00210f + warpX * 0.24f + 5.4f;
-            float p2y = v2 * 0.00520f + warpZ * 0.20f + 9.2f;
-            float n2 = Snoise01(p2x, p2y);
-            float r2 = SharpRidge(n2, 1.85f) * (0.45f + 0.55f * r1);
+            var dm = EvalDesertSimplexCell(pwx * 0.22f + 3.7f, pwy * 0.16f + 9.2f, 0.0f);
+            float maskT = Math.Clamp((Math.Clamp(0.55f + 0.55f * dm.N, 0.0f, 1.0f) - 0.18f) / (0.82f - 0.18f), 0.0f, 1.0f);
+            float mask = maskT * maskT * (3.0f - 2.0f * maskT);
 
-            float p3x = u * 0.00420f + warpX * 0.16f + 17.1f;
-            float p3y = v * 0.00850f + warpZ * 0.14f + 31.6f;
-            float n3 = Snoise01(p3x, p3y);
-            float r3 = SharpRidge(n3, 2.10f) * (0.30f + 0.70f * r1);
-
-            float swell = Snoise2D(u * 0.00065f + 41.2f, v * 0.00065f + 13.7f);
-            return r1 * 9.6f + r2 * 2.2f + r3 * 0.7f + swell * 4.2f - 6.0f;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static float Snoise01(float x, float y) => 0.5f + 0.5f * Snoise2D(x, y);
-
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static float Snoise2D(float vx, float vy)
-        {
-            const float c0 = 0.211324865405187f;
-            const float c1 = 0.366025403784439f;
-            const float c2 = -0.577350269189626f;
-            const float c3 = 0.024390243902439f;
-
-            float s = (vx + vy) * c1;
-            float ix = MathF.Floor(vx + s);
-            float iy = MathF.Floor(vy + s);
-            float t = (ix + iy) * c0;
-            float x0 = vx - ix + t;
-            float y0 = vy - iy + t;
-
-            float i1x = x0 > y0 ? 1.0f : 0.0f;
-            float i1y = x0 > y0 ? 0.0f : 1.0f;
-
-            float x1 = x0 + c0 - i1x;
-            float y1 = y0 + c0 - i1y;
-            float x2 = x0 + c2;
-            float y2 = y0 + c2;
-
-            ix -= MathF.Floor(ix * (1.0f / 289.0f)) * 289.0f;
-            iy -= MathF.Floor(iy * (1.0f / 289.0f)) * 289.0f;
-
-            float py0 = Permute(iy);
-            float py1 = Permute(iy + i1y);
-            float py2 = Permute(iy + 1.0f);
-
-            float p0 = Permute(py0 + ix);
-            float p1 = Permute(py1 + ix + i1x);
-            float p2 = Permute(py2 + ix + 1.0f);
-
-            float m0 = MathF.Max(0.5f - (x0 * x0 + y0 * y0), 0.0f);
-            float m1 = MathF.Max(0.5f - (x1 * x1 + y1 * y1), 0.0f);
-            float m2 = MathF.Max(0.5f - (x2 * x2 + y2 * y2), 0.0f);
-            m0 = m0 * m0; m0 = m0 * m0;
-            m1 = m1 * m1; m1 = m1 * m1;
-            m2 = m2 * m2; m2 = m2 * m2;
-
-            float f0 = p0 * c3; f0 = 2.0f * (f0 - MathF.Floor(f0)) - 1.0f;
-            float f1 = p1 * c3; f1 = 2.0f * (f1 - MathF.Floor(f1)) - 1.0f;
-            float f2 = p2 * c3; f2 = 2.0f * (f2 - MathF.Floor(f2)) - 1.0f;
-
-            float h0 = MathF.Abs(f0) - 0.5f;
-            float h1 = MathF.Abs(f1) - 0.5f;
-            float h2 = MathF.Abs(f2) - 0.5f;
-
-            float a0 = f0 - MathF.Floor(f0 + 0.5f);
-            float a1 = f1 - MathF.Floor(f1 + 0.5f);
-            float a2 = f2 - MathF.Floor(f2 + 0.5f);
-
-            m0 *= 1.79284291400159f - 0.85373472095314f * (a0 * a0 + h0 * h0);
-            m1 *= 1.79284291400159f - 0.85373472095314f * (a1 * a1 + h1 * h1);
-            m2 *= 1.79284291400159f - 0.85373472095314f * (a2 * a2 + h2 * h2);
-
-            float g0 = a0 * x0 + h0 * y0;
-            float g1 = a1 * x1 + h1 * y1;
-            float g2 = a2 * x2 + h2 * y2;
-            return 130.0f * (m0 * g0 + m1 * g1 + m2 * g2);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static float Permute(float x)
-        {
-            float v = ((x * 34.0f) + 1.0f) * x;
-            return v - MathF.Floor(v * (1.0f / 289.0f)) * 289.0f;
+            float erg = (0.08f + 0.92f * EvalDesertErg(pwx, pwy, 0.72f)) * 25.0f;
+            float reg = EvalDesertReg2(pwx * 1.25f, pwy * 1.25f, 0.72f) * 14.5f;
+            return reg + (erg - reg) * mask - 8.5f;
         }
 
         public void InitializeStaticBrushes(IReadOnlyList<TerrainBrush> staticBrushes)

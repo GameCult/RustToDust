@@ -65,9 +65,15 @@ namespace RustToDust.Tests
             var player = session.State.Contenders[0];
             var spec = session.State.Spectators.Spectators.First(s => s.Tier == SpectatorTier.Patron);
 
+            // Align test along the mesa's local X axis, placing the spectator on the lobe-free -localX side
+            float cosR = MathF.Cos(mesa.RotationRad);
+            float sinR = MathF.Sin(mesa.RotationRad);
+            float specX = mesa.X - cosR * (mesa.RadiusX + 28f);
+            float specZ = mesa.Z - sinR * (mesa.RadiusX + 28f);
+
             // Start occluded across the mesa
-            session.SetContenderPose(player.Id, mesa.X - mesa.RadiusX - 18f, mesa.Z);
-            session.SetSpectatorPose(spec.Id, mesa.X + mesa.RadiusX + 50f, mesa.Z);
+            session.SetContenderPose(player.Id, mesa.X + cosR * (mesa.RadiusX + 18f), mesa.Z + sinR * (mesa.RadiusX + 18f));
+            session.SetSpectatorPose(spec.Id, specX, specZ);
             session.State.Spectators.OnSpectatorDamaged(spec, player.Id);
 
             session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
@@ -75,8 +81,8 @@ namespace RustToDust.Tests
             Assert.False(spec.HasTargetLos);
 
             // Now player crests onto the high mesa rim overlooking the spectator
-            session.SetContenderPose(player.Id, mesa.X + mesa.RadiusX * 0.56f, mesa.Z);
-            session.SetSpectatorPose(spec.Id, mesa.X + mesa.RadiusX + 50f, mesa.Z);
+            session.SetContenderPose(player.Id, mesa.X - cosR * (mesa.RadiusX * 0.50f), mesa.Z - sinR * (mesa.RadiusX * 0.50f));
+            session.SetSpectatorPose(spec.Id, specX, specZ);
 
             bool sawTracer = false;
             bool sawFireCmd = false;

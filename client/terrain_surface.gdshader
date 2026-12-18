@@ -128,41 +128,126 @@ float sample_desert_edge_dem(vec2 world_xz) {
 	return textureLod(outer_dem_tex, dem_uv, 0.0).r;
 }
 
-vec3 mod289_3(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-vec2 mod289_2(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-vec3 permute_3(vec3 x) { return mod289_3(((x * 34.0) + 1.0) * x); }
+struct DesertSimplexCell {
+	float n;
+	float dny;
+	float w0;
+	float w1;
+	float w2;
+	float d0;
+	float d1;
+	float d2;
+	float g01;
+	float g12;
+	float g20;
+};
 
-float snoise2d(vec2 v) {
-	const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
-	vec2 i = floor(v + dot(v, C.yy));
-	vec2 x0 = v - i + dot(i, C.xx);
-	vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-	vec4 x12 = x0.xyxy + C.xxzz;
-	x12.xy -= i1;
-	i = mod289_2(i);
-	vec3 p = permute_3(permute_3(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
-	vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
-	m = m * m;
-	m = m * m;
-	vec3 x = 2.0 * fract(p * C.www) - 1.0;
-	vec3 h = abs(x) - 0.5;
-	vec3 ox = floor(x + 0.5);
-	vec3 a0 = x - ox;
-	m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
-	vec3 g;
-	g.x = a0.x * x0.x + h.x * x0.y;
-	g.y = a0.y * x12.x + h.y * x12.y;
-	g.z = a0.z * x12.z + h.z * x12.w;
-	return 130.0 * dot(m, g);
+float desert_mod289(float x) {
+	return x - floor(x * (1.0 / 289.0)) * 289.0;
 }
 
-float snoise01(vec2 v) {
-	return 0.5 + 0.5 * snoise2d(v);
+float desert_permute(float x) {
+	return desert_mod289(((x * 34.0) + 1.0) * x);
 }
 
-float sharp_ridge(float n01, float curve) {
-	float t = clamp(1.0 - abs(0.5 - n01) * 2.0, 0.0, 1.0);
-	return (t > 1e-6) ? pow(t, curve) : 0.0;
+vec2 desert_grad_from_hash(float h, float wind_bias) {
+	const float TWO_PI = 6.28318530;
+	const float HALF_PI = 1.57079633;
+	float ang = (h / 289.0) * TWO_PI;
+	if (wind_bias > 0.001) {
+		float half_h = floor(h * 0.5);
+		float sign_val = ((h - 2.0 * half_h) < 0.5) ? 1.0 : -1.0;
+		float jitter = (half_h / 144.0 - 0.5) * 2.0 * (HALF_PI * (1.0 - wind_bias));
+		ang = sign_val * HALF_PI + jitter;
+	}
+	return vec2(cos(ang), sin(ang));
+}
+
+DesertSimplexCell eval_desert_simplex_cell(vec2 p, float wind_bias) {
+	const float F2 = 0.366025403784439;
+	const float G2 = 0.211324865405187;
+
+	float s = (p.x + p.y) * F2;
+	vec2 ij = floor(p + s);
+	float t = (ij.x + ij.y) * G2;
+	vec2 x0y0 = p - (ij - t);
+
+	vec2 off1 = (x0y0.x > x0y0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+	vec2 x1y1 = x0y0 - off1 + G2;
+	vec2 x2y2 = x0y0 - 1.0 + 2.0 * G2;
+
+	float h0 = desert_permute(desert_permute(desert_mod289(ij.y)) + desert_mod289(ij.x));
+	float h1 = desert_permute(desert_permute(desert_mod289(ij.y + off1.y)) + desert_mod289(ij.x + off1.x));
+	float h2 = desert_permute(desert_permute(desert_mod289(ij.y + 1.0)) + desert_mod289(ij.x + 1.0));
+
+	vec2 g0 = desert_grad_from_hash(h0, wind_bias);
+	vec2 g1 = desert_grad_from_hash(h1, wind_bias);
+	vec2 g2 = desert_grad_from_hash(h2, wind_bias);
+
+	float t0 = max(0.0, 0.5 - dot(x0y0, x0y0));
+	float t1 = max(0.0, 0.5 - dot(x1y1, x1y1));
+	float t2 = max(0.0, 0.5 - dot(x2y2, x2y2));
+
+	float t0_2 = t0 * t0;
+	float t1_2 = t1 * t1;
+	float t2_2 = t2 * t2;
+
+	float w0 = t0_2 * t0_2;
+	float w1 = t1_2 * t1_2;
+	float w2 = t2_2 * t2_2;
+
+	float d0 = dot(g0, x0y0);
+	float d1 = dot(g1, x1y1);
+	float d2 = dot(g2, x2y2);
+
+	float n = 70.0 * (w0 * d0 + w1 * d1 + w2 * d2);
+	float dny = 70.0 * (
+		-8.0 * t0_2 * t0 * x0y0.y * d0 + w0 * g0.y +
+		-8.0 * t1_2 * t1 * x1y1.y * d1 + w1 * g1.y +
+		-8.0 * t2_2 * t2 * x2y2.y * d2 + w2 * g2.y
+	);
+
+	DesertSimplexCell cell;
+	cell.n = n;
+	cell.dny = dny;
+	cell.w0 = w0;
+	cell.w1 = w1;
+	cell.w2 = w2;
+	cell.d0 = d0;
+	cell.d1 = d1;
+	cell.d2 = d2;
+	cell.g01 = dot(g0, g1);
+	cell.g12 = dot(g1, g2);
+	cell.g20 = dot(g2, g0);
+	return cell;
+}
+
+float eval_desert_cell_collision(vec2 pw, float wind_bias) {
+	DesertSimplexCell c = eval_desert_simplex_cell(pw, wind_bias);
+	float opp01 = clamp(0.5 * (1.0 - c.g01), 0.0, 1.0);
+	float opp12 = clamp(0.5 * (1.0 - c.g12), 0.0, 1.0);
+	float opp20 = clamp(0.5 * (1.0 - c.g20), 0.0, 1.0);
+
+	float r01 = max(0.0, min(0.45 + c.d0, 0.45 + c.d1)) * opp01 * sqrt(c.w0 * c.w1 + 1e-9);
+	float r12 = max(0.0, min(0.45 + c.d1, 0.45 + c.d2)) * opp12 * sqrt(c.w1 * c.w2 + 1e-9);
+	float r20 = max(0.0, min(0.45 + c.d2, 0.45 + c.d0)) * opp20 * sqrt(c.w2 * c.w0 + 1e-9);
+	return r01 + r12 + r20;
+}
+
+float eval_desert_erg(vec2 pw, float wind_bias) {
+	DesertSimplexCell c = eval_desert_simplex_cell(pw, wind_bias);
+	float norm_denom = 3.2 + (4.2 - 3.2) * wind_bias;
+	float grad_mod = clamp(abs(c.dny) / norm_denom, 0.0, 1.0);
+	float ridge = pow(max(1.0 - abs(c.n), 1e-5), 1.65);
+	float h = ridge * (0.15 + 0.85 * grad_mod);
+	return clamp((h - 0.02) / 0.98, 0.0, 1.0);
+}
+
+float eval_desert_reg2(vec2 pw, float wind_bias) {
+	float bias2 = max(0.0, wind_bias - 0.05);
+	float raw = eval_desert_cell_collision(pw, wind_bias) +
+		0.28 * eval_desert_cell_collision(pw * vec2(1.9, 2.1) + vec2(5.1, 3.7), bias2);
+	return clamp(raw * 88.0, 0.0, 1.0);
 }
 
 float eval_desert_base_height(vec2 world_xz, vec2 seed_off) {
@@ -173,28 +258,17 @@ float eval_desert_base_height(vec2 world_xz, vec2 seed_off) {
 	float u = sx * WIND_X + sz * WIND_Z;
 	float v = -sx * WIND_Z + sz * WIND_X;
 
-	float warp_x = snoise2d(vec2(u * 0.00075 + 11.3, v * 0.00075 + 4.7));
-	float warp_z = snoise2d(vec2(u * 0.00075 + 27.9, v * 0.00075 + 19.1));
+	vec2 p = vec2(u * 0.0019, v * 0.0029);
+	DesertSimplexCell tw = eval_desert_simplex_cell(p * 0.35 + vec2(11.3, 7.1), 0.0);
+	vec2 pw = p + vec2(0.16, 0.14) * tw.n;
 
-	float p1x = u * 0.00115 + warp_x * 0.36;
-	float p1y = v * 0.00310 + warp_z * 0.28;
-	float n1 = snoise01(vec2(p1x, p1y));
-	float r1 = sharp_ridge(n1, 1.65);
+	DesertSimplexCell dm = eval_desert_simplex_cell(pw * vec2(0.22, 0.16) + vec2(3.7, 9.2), 0.0);
+	float mask_t = clamp((clamp(0.55 + 0.55 * dm.n, 0.0, 1.0) - 0.18) / (0.82 - 0.18), 0.0, 1.0);
+	float mask = mask_t * mask_t * (3.0 - 2.0 * mask_t);
 
-	float u2 = u * 0.92 + v * 0.39;
-	float v2 = -u * 0.39 + v * 0.92;
-	float p2x = u2 * 0.00210 + warp_x * 0.24 + 5.4;
-	float p2y = v2 * 0.00520 + warp_z * 0.20 + 9.2;
-	float n2 = snoise01(vec2(p2x, p2y));
-	float r2 = sharp_ridge(n2, 1.85) * (0.45 + 0.55 * r1);
-
-	float p3x = u * 0.00420 + warp_x * 0.16 + 17.1;
-	float p3y = v * 0.00850 + warp_z * 0.14 + 31.6;
-	float n3 = snoise01(vec2(p3x, p3y));
-	float r3 = sharp_ridge(n3, 2.10) * (0.30 + 0.70 * r1);
-
-	float swell = snoise2d(vec2(u * 0.00065 + 41.2, v * 0.00065 + 13.7));
-	return r1 * 9.6 + r2 * 2.2 + r3 * 0.7 + swell * 4.2 - 6.0;
+	float erg = (0.08 + 0.92 * eval_desert_erg(pw, 0.72)) * 25.0;
+	float reg = eval_desert_reg2(pw * 1.25, 0.72) * 14.5;
+	return reg + (erg - reg) * mask - 8.5;
 }
 
 // Tricard et al. (2019) Phacelle / Gabor-phasor anisotropic wind-deflected sand ripples
