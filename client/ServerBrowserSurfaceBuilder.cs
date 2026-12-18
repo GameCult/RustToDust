@@ -55,6 +55,7 @@ public static class ServerBrowserSurfaceBuilder
     public const string BrowserStateKey = "rtd:state:browser";
     public const string BrowserRowSchema = "rtd.browser_row.state.v1";
     public const string BrowserRowKeyPrefix = "rtd:state:browser_row:";
+    public const string BackfillHintText = "AI backfill active — drop in solo or with friends";
 
     public static readonly string[] BrowserStateMembers =
     {
@@ -66,7 +67,11 @@ public static class ServerBrowserSurfaceBuilder
         "direct_endpoint",
         "footer_error",
         "show_footer_error",
-        "can_replace_key"
+        "can_replace_key",
+        "show_backfill_hint",
+        "backfill_hint",
+        "can_reconnect",
+        "reconnect_label"
     };
 
     public static readonly string[] BrowserRowMembers =
@@ -173,7 +178,11 @@ public static class ServerBrowserSurfaceBuilder
         bool probeLocalhost,
         string directEndpoint,
         string footerError,
-        string? rpkMismatchHostKey)
+        string? rpkMismatchHostKey,
+        bool showBackfillHint = false,
+        string backfillHint = BackfillHintText,
+        bool canReconnect = false,
+        string reconnectLabel = "RECONNECT")
     {
         bool hasErr = !string.IsNullOrEmpty(footerError);
         bool canReplaceKey = !string.IsNullOrEmpty(rpkMismatchHostKey);
@@ -192,6 +201,10 @@ public static class ServerBrowserSurfaceBuilder
         WS(ref w, footerError);
         WB(ref w, hasErr);
         WB(ref w, canReplaceKey);
+        WB(ref w, showBackfillHint);
+        WS(ref w, backfillHint);
+        WB(ref w, canReconnect);
+        WS(ref w, reconnectLabel);
         if (written != BrowserStateMembers.Length)
         {
             throw new InvalidOperationException($"BrowserState mismatch: wrote {written}, schema {BrowserStateMembers.Length}.");
@@ -364,11 +377,17 @@ public static class ServerBrowserSurfaceBuilder
                 new Border(ImperialThingPalette.BorderCol, 1.0),
                 0.0));
 
+        var backfillRow = Row("sb_backfill_row", new ThingNode[]
+        {
+            BoundLabel("sb_backfill_hint", st, "backfill_hint", "caption_olive")
+        }, gap: 8.0, padding: Pad(10.0, 2.0), visible: StateBindBool(st, "show_backfill_hint"));
+
         var footerRow = Row("sb_footer_row", new ThingNode[]
         {
             Label("sb_ep_lbl", "DIRECT HOST:PORT", "body_muted"),
             TextInputField("sb_direct_endpoint", "127.0.0.1:3076", StateBindText(st, "direct_endpoint"), "sb_submit_direct", minHeight: 24.0, width: 240.0),
-            ImperialButton("sb_btn_direct", "DIRECT CONNECT", "sb_direct_connect", ImperialThingPalette.OrangeCol, minHeight: 34.0, textStyle: "button_sm", width: 150.0)
+            ImperialButton("sb_btn_direct", "DIRECT CONNECT", "sb_direct_connect", ImperialThingPalette.OrangeCol, minHeight: 34.0, textStyle: "button_sm", width: 150.0),
+            ImperialBoundButton("sb_btn_reconnect", st, "reconnect_label", "sb_reconnect", ImperialThingPalette.OliveCol, minHeight: 34.0, textStyle: "button_sm", width: 132.0, visible: StateBindBool(st, "can_reconnect"))
         }, gap: 10.0);
 
         var errorRow = Row("sb_err_row", new ThingNode[]
@@ -392,6 +411,7 @@ public static class ServerBrowserSurfaceBuilder
             {
                 headerRow,
                 subRow,
+                backfillRow,
                 Divider("sb_div1"),
                 colHeader,
                 scrollList,
@@ -435,6 +455,7 @@ public static class ServerBrowserSurfaceBuilder
                 Cmd("sb_join_row", "sb_callsign"),
                 Cmd("sb_submit_direct", "sb_callsign", "sb_direct_endpoint"),
                 Cmd("sb_direct_connect", "sb_callsign", "sb_direct_endpoint"),
+                Cmd("sb_reconnect", "sb_callsign"),
                 Cmd("sb_replace_key", "sb_callsign", "sb_direct_endpoint")
             });
     }
@@ -504,6 +525,8 @@ public sealed class ServerBrowserController
     private string? _selectedKey;
     private string? _lastClickedKey;
     private long _lastClickMs;
+    private string? _reconnectEndpoint;
+    private Guid _reconnectToken;
 
     public ServerBrowserController(int defaultPort = 3076)
     {
@@ -512,6 +535,7 @@ public sealed class ServerBrowserController
     }
 
     public event Action<string, string>? JoinRequested;
+    public event Action<string, string, Guid>? ReconnectRequested;
     public event Action<string>? ReplaceSavedKeyRequested;
     public event Action<string>? CallsignChanged;
     public event Action? HostRequested;
@@ -523,6 +547,40 @@ public sealed class ServerBrowserController
     public string? SelectedKey => _selectedKey;
     public string DirectEndpoint => _directEndpoint;
     public string FooterError => _footerError;
+    public bool CanReconnect => _reconnectToken != Guid.Empty && !string.IsNullOrWhiteSpace(_reconnectEndpoint);
+    public bool ShowBackfillHint => ComputeShowBackfillHint();
+
+    public void SetReconnectAvailable(string? endpoint, Guid token)
+    {
+        string? cleanEp = string.IsNullOrWhiteSpace(endpoint) ? null : endpoint.Trim();
+        Guid cleanToken = cleanEp is null ? Guid.Empty : token;
+        if (string.Equals(_reconnectEndpoint, cleanEp, StringComparison.Ordinal) && _reconnectToken == cleanToken)
+        {
+            return;
+        }
+        _reconnectEndpoint = cleanEp;
+        _reconnectToken = cleanToken;
+        PushBrowserState();
+    }
+
+    private bool ComputeShowBackfillHint()
+    {
+        bool anyReachable = false;
+        for (int i = 0; i < _rows.Count; i++)
+        {
+            var r = _rows[i];
+            if (r.Disposed || r.Probing || r.TimedOut)
+            {
+                continue;
+            }
+            anyReachable = true;
+            if (r.Humans <= 2)
+            {
+                return true;
+            }
+        }
+        return !anyReachable;
+    }
 
     public void AttachUi(IServerBrowserUi ui)
     {
@@ -652,6 +710,8 @@ public sealed class ServerBrowserController
             return;
         }
 
+        bool showBackfillHint = ComputeShowBackfillHint();
+        bool canReconnect = CanReconnect;
         _ui.AdmitStateArray(
             ServerBrowserSurfaceBuilder.DefaultProviderId,
             ServerBrowserSurfaceBuilder.BrowserStateSchema,
@@ -664,7 +724,11 @@ public sealed class ServerBrowserController
                 _probeLocalhost,
                 _directEndpoint,
                 _footerError,
-                _rpkMismatchHostKey));
+                _rpkMismatchHostKey,
+                showBackfillHint,
+                ServerBrowserSurfaceBuilder.BackfillHintText,
+                canReconnect,
+                "RECONNECT"));
     }
 
     public void SelectRowByKey(string key)
@@ -852,6 +916,14 @@ public sealed class ServerBrowserController
             case "sb_submit_direct":
             case "sb_direct_connect":
                 JoinDirect();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            case "sb_reconnect":
+                if (CanReconnect && _reconnectEndpoint is not null)
+                {
+                    SetRpkMismatch(null, null);
+                    ReconnectRequested?.Invoke(_reconnectEndpoint, _callsign, _reconnectToken);
+                }
                 return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
             case "sb_join_row":

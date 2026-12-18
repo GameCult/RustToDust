@@ -432,7 +432,7 @@ public static class InputActionCatalog
         new(InputActionId.ToggleGarage, "Garage / Inventory", "GARAGE", InputActionCategory.System, InputConflictScope.Global, true,
             InputBindingCode.FromKey(CanonicalKey.Tab), InputBindingCode.None),
         new(InputActionId.ToggleMap, "Switch Map", "MAP", InputActionCategory.System, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.M), InputBindingCode.None),
+            InputBindingCode.None, InputBindingCode.None),
         new(InputActionId.NetworkOverlay, "Network Overlay", "NET", InputActionCategory.System, InputConflictScope.Global, true,
             InputBindingCode.FromKey(CanonicalKey.F9), InputBindingCode.None),
         new(InputActionId.CameraZoomIn, "Zoom In", "ZOOM IN", InputActionCategory.System, InputConflictScope.Global, true,

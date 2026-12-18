@@ -34,6 +34,7 @@ public sealed partial class ServerBrowser : Godot.Node, IServerBrowserUi
     public ServerBrowser()
     {
         _controller.JoinRequested += (ep, cs) => JoinRequested?.Invoke(ep, cs);
+        _controller.ReconnectRequested += (ep, cs, tok) => ReconnectRequested?.Invoke(ep, cs, tok);
         _controller.ReplaceSavedKeyRequested += key => ReplaceSavedKeyRequested?.Invoke(key);
         _controller.CallsignChanged += cs => CallsignChanged?.Invoke(cs);
         _controller.HostRequested += () => HostRequested?.Invoke();
@@ -42,6 +43,7 @@ public sealed partial class ServerBrowser : Godot.Node, IServerBrowserUi
     }
 
     public event Action<string, string>? JoinRequested;
+    public event Action<string, string, Guid>? ReconnectRequested;
     public event Action<string>? ReplaceSavedKeyRequested;
     public event Action<string>? CallsignChanged;
     public event Action? HostRequested;
@@ -112,6 +114,8 @@ public sealed partial class ServerBrowser : Godot.Node, IServerBrowserUi
     public void SetError(string? message) => _controller.SetError(message);
 
     public void SetRpkMismatch(string? hostKey, string? message) => _controller.SetRpkMismatch(hostKey, message);
+
+    public void SetReconnectAvailable(string? endpoint, Guid token) => _controller.SetReconnectAvailable(endpoint, token);
 
     public void Refresh()
     {

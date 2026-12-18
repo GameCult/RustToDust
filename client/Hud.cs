@@ -122,6 +122,10 @@ public partial class Hud : CanvasLayer
     private Rect2 _weaponGroupsRect;
     private Rect2 _outcomeRect;
     private Rect2 _deathRecapToggleRect;
+    private Rect2 _outcomePlayAgainRect;
+    private Rect2 _reconnectBtnRect;
+    private bool _reconnectBtnVisible;
+    private bool _reconnectAvailable;
     private bool _outcomeVisible;
     private bool _deathRecapCollapsed;
     private bool _wasVictoryOutcome;
@@ -133,6 +137,9 @@ public partial class Hud : CanvasLayer
     public bool DeathRecapCollapsed => _deathRecapCollapsed;
     public Rect2 OutcomeRect => _outcomeRect;
     public Rect2 DeathRecapToggleRect => _deathRecapToggleRect;
+    public Rect2 OutcomePlayAgainRect => _outcomePlayAgainRect;
+    public Rect2 ReconnectBtnRect => _reconnectBtnRect;
+    public bool ReconnectButtonVisible => _reconnectBtnVisible;
     internal string CachedPromptTextForTest => _cachedPromptText;
 
     public void ToggleDeathRecapCollapsed()
@@ -331,6 +338,7 @@ public partial class Hud : CanvasLayer
     private float _scrambleStallSec;
     private string _cachedOutcomeNewDrop = "[F5] New Drop";
     private string _cachedOutcomeRedeploy = "[F5] Redeploy";
+    private string _cachedPlayAgainLabel = "PLAY AGAIN [F5]";
 
     private const string GamepadMoveLabel = "LS";
     private const string GamepadInteractLabel = "X";
@@ -358,6 +366,17 @@ public partial class Hud : CanvasLayer
     public event Action? SoloRequested;
     public event Action<bool>? NetworkPanelToggled;
     public event Action<string>? CallsignChanged;
+    public event Action? PlayAgainRequested;
+    public event Action? ReconnectRequested;
+
+    public void SetReconnectAvailable(bool available)
+    {
+        if (_reconnectAvailable != available)
+        {
+            _reconnectAvailable = available;
+            _dirtyEmit = true;
+        }
+    }
 
     public Hud(
         Func<IClientArenaSession?> getSession,
@@ -440,6 +459,7 @@ public partial class Hud : CanvasLayer
             _cachedWgFooter = GamepadWgFooter;
             _cachedOutcomeNewDrop = GamepadOutcomeNewDrop;
             _cachedOutcomeRedeploy = GamepadOutcomeRedeploy;
+            _cachedPlayAgainLabel = "PLAY AGAIN [X]";
             _cachedScramblePrompt = GamepadScramblePrompt;
         }
         else if (_inputBindings is { } bindings)
@@ -460,6 +480,7 @@ public partial class Hud : CanvasLayer
             string newMatchKey = bindings.FormatShortLabel(InputActionId.NewMatch);
             _cachedOutcomeNewDrop = $"[{newMatchKey}] New Drop";
             _cachedOutcomeRedeploy = $"[{newMatchKey}] Redeploy";
+            _cachedPlayAgainLabel = $"PLAY AGAIN [{newMatchKey}]";
             string scrambleKey = bindings.FormatShortLabel(InputActionId.VtolAscend);
             string fwdKey = bindings.FormatShortLabel(InputActionId.MoveForward);
             _cachedScramblePrompt = $"WEDGED? HOLD [{scrambleKey}] + {fwdKey} TO SCRAMBLE";
@@ -473,6 +494,7 @@ public partial class Hud : CanvasLayer
             _cachedWgFooter = "LMB/RMB/MMB  4-6  G:ALPHA  •  HDR:CHAIN";
             _cachedOutcomeNewDrop = "[F5] New Drop";
             _cachedOutcomeRedeploy = "[F5] Redeploy";
+            _cachedPlayAgainLabel = "PLAY AGAIN [F5]";
             _cachedScramblePrompt = "WEDGED? HOLD [SPC] + W TO SCRAMBLE";
         }
 
@@ -871,7 +893,26 @@ public partial class Hud : CanvasLayer
 
     public override void _Input(InputEvent @event)
     {
-        if (!Visible || _inputBlocked || NetworkPanelOpen || _scoreboardOpen || _killCamActive || IsAwaitingInitialRemoteJoin)
+        if (!Visible || _inputBlocked || NetworkPanelOpen || _scoreboardOpen || _killCamActive)
+        {
+            CancelDrag();
+            _suppressFireUntilRmbRelease = false;
+            return;
+        }
+
+        if (@event is InputEventMouseButton mbReconnect &&
+            mbReconnect.Pressed &&
+            mbReconnect.ButtonIndex == MouseButton.Left &&
+            Input.MouseMode == Input.MouseModeEnum.Visible &&
+            _reconnectBtnVisible &&
+            _reconnectBtnRect.HasPoint(mbReconnect.Position))
+        {
+            ReconnectRequested?.Invoke();
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (IsAwaitingInitialRemoteJoin)
         {
             CancelDrag();
             _suppressFireUntilRmbRelease = false;
@@ -899,6 +940,13 @@ public partial class Hud : CanvasLayer
                 _outcomeVisible && _deathRecapToggleRect.HasPoint(mb.Position))
             {
                 ToggleDeathRecapCollapsed();
+                GetViewport()?.SetInputAsHandled();
+                return;
+            }
+            if (mb.Pressed && mb.ButtonIndex == MouseButton.Left && Input.MouseMode == Input.MouseModeEnum.Visible &&
+                _outcomeVisible && !_deathRecapCollapsed && _outcomePlayAgainRect.Size.X > 0f && _outcomePlayAgainRect.HasPoint(mb.Position))
+            {
+                PlayAgainRequested?.Invoke();
                 GetViewport()?.SetInputAsHandled();
                 return;
             }
@@ -1538,6 +1586,7 @@ public partial class Hud : CanvasLayer
             || (Visible && _chyronVisible && _chyronRect.HasPoint(screenPos))
             || (Visible && _weaponGroupsRect.HasPoint(screenPos))
             || (Visible && _outcomeVisible && _outcomeRect.HasPoint(screenPos))
+            || (Visible && _reconnectBtnVisible && _reconnectBtnRect.HasPoint(screenPos))
             || (NetworkPanelOpen && GetNetPanelBounds(GetViewportSizeSafe()).HasPoint(screenPos));
     }
 
@@ -1922,6 +1971,9 @@ public partial class Hud : CanvasLayer
 
             if (_outcomeVisible)
             {
+                bool canPlayAgain = !_deathRecapCollapsed &&
+                    (outcome == ClientMatchOutcome.Victory || outcome == ClientMatchOutcome.Defeat) &&
+                    session.ConnectionStatus.Mode != NetworkMode.RemoteClient;
                 float cardW = MathF.Min(560f, vw - 28f);
                 float cardH;
                 if (_deathRecapCollapsed)
@@ -1930,7 +1982,7 @@ public partial class Hud : CanvasLayer
                 }
                 else if (outcome == ClientMatchOutcome.Victory)
                 {
-                    cardH = 152f;
+                    cardH = canPlayAgain ? 162f : 152f;
                 }
                 else
                 {
@@ -1948,8 +2000,8 @@ public partial class Hud : CanvasLayer
                             rowsH = 22f;
                         }
                     }
-                    // Header (34) + Killer Header (48) + Rows + Stats Strip (84) + Footer (24) + Pad (8)
-                    cardH = 34f + 48f + rowsH + 84f + 24f + 8f;
+                    // Header (34) + Killer Header (48) + Rows + Stats Strip (84) + Footer (34 button or 24 text) + Pad (8)
+                    cardH = 34f + 48f + rowsH + 84f + (canPlayAgain ? 34f : 24f) + 8f;
                 }
 
                 float cardX = MathF.Round((vw - cardW) * 0.5f);
@@ -1968,11 +2020,15 @@ public partial class Hud : CanvasLayer
                 _outcomeRect = new Rect2(cardX, cardY, cardW, cardH);
                 float toggleY = _deathRecapCollapsed ? (cardY + 11f) : (cardY + 7f);
                 _deathRecapToggleRect = new Rect2(cardX + cardW - 92f, toggleY, 80f, 20f);
+                _outcomePlayAgainRect = canPlayAgain
+                    ? new Rect2(MathF.Round(cardX + (cardW - 220f) * 0.5f), MathF.Round(cardY + cardH - 36f), 220f, 26f)
+                    : default;
             }
             else
             {
                 _outcomeRect = new Rect2(vw * 0.5f - 280f, vh * 0.28f - 40f, 560f, 80f);
                 _deathRecapToggleRect = default;
+                _outcomePlayAgainRect = default;
             }
         }
         else
@@ -1981,6 +2037,7 @@ public partial class Hud : CanvasLayer
             _deathRecapCollapsed = false;
             _outcomeRect = new Rect2(vw * 0.5f - 280f, vh * 0.28f - 40f, 560f, 80f);
             _deathRecapToggleRect = default;
+            _outcomePlayAgainRect = default;
         }
     }
 
@@ -2003,11 +2060,20 @@ public partial class Hud : CanvasLayer
         {
             if (!_inputBlocked)
             {
-                EmitConnectingBanner(vpSize, net);
+                bool showReconn = _reconnectAvailable && !net.Connected && !string.IsNullOrWhiteSpace(net.LastError);
+                EmitConnectingBanner(vpSize, net, showReconn);
+            }
+            else
+            {
+                _reconnectBtnVisible = false;
+                _reconnectBtnRect = default;
             }
             _hbCanvas.EndFrameAndSubmit();
             return;
         }
+
+        _reconnectBtnVisible = false;
+        _reconnectBtnRect = default;
 
         if (_killCamActive)
         {
@@ -2049,6 +2115,12 @@ public partial class Hud : CanvasLayer
             EmitOutcomeBanner(session, state, player, net);
         }
 
+        // 8b. Mid-match remote disconnect banner with one-click RECONNECT
+        if (session is RemoteArenaSession { HasEverJoined: true } && !net.Connected && !_inputBlocked)
+        {
+            EmitConnectingBanner(vpSize, net, _reconnectAvailable);
+        }
+
         // 9. [F8] Contender Roster & RPG Dossier Scoreboard Overlay
         if (_scoreboardOpen)
         {
@@ -2084,18 +2156,18 @@ public partial class Hud : CanvasLayer
         _hbCanvas.DrawText(hint, cx - hintW * 0.5f, rect.Position.Y + 35f, 10.5f, TextMuted, wght: 450f);
     }
 
-    private void EmitConnectingBanner(Vector2 vpSize, NetworkStatusSnapshot net)
+    private void EmitConnectingBanner(Vector2 vpSize, NetworkStatusSnapshot net, bool showReconnect)
     {
         bool hasError = !string.IsNullOrWhiteSpace(net.LastError);
         Color accent = hasError ? RedCol : CyanCol;
-        ReadOnlySpan<char> title = hasError ? "CONNECTION FAILED" : "CONNECTING TO SERVER...";
+        ReadOnlySpan<char> title = hasError ? "CONNECTION FAILED" : (showReconnect ? "CONNECTION LOST" : "CONNECTING TO SERVER...");
         string subText = hasError ? net.LastError! : "F9: NETWORK  •  ESC: MENU";
         ReadOnlySpan<char> sub = subText.AsSpan();
 
         float tw1 = _hbCanvas.MeasureTextWidth(title, 20f, wght: 700f);
         float tw2 = _hbCanvas.MeasureTextWidth(sub, 13f, wght: 500f);
         float boxW = MathF.Max(440f, MathF.Min(MathF.Max(440f, vpSize.X - 48f), MathF.Max(tw1, tw2) + 48f));
-        const float boxH = 80f;
+        float boxH = showReconnect ? 114f : 80f;
         var rect = new Rect2(
             MathF.Round((vpSize.X - boxW) * 0.5f),
             MathF.Round(vpSize.Y * 0.28f - boxH * 0.5f),
@@ -2106,6 +2178,22 @@ public partial class Hud : CanvasLayer
         float cx = rect.Position.X + rect.Size.X * 0.5f;
         _hbCanvas.DrawText(title, cx - tw1 * 0.5f, rect.Position.Y + 34f, 20f, accent, wght: 700f);
         _hbCanvas.DrawText(sub, cx - tw2 * 0.5f, rect.Position.Y + 58f, 13f, hasError ? TextLight : TextMuted, wght: 500f);
+
+        if (showReconnect)
+        {
+            _reconnectBtnVisible = true;
+            _reconnectBtnRect = new Rect2(MathF.Round(cx - 88f), MathF.Round(rect.Position.Y + 72f), 176f, 28f);
+            _hbCanvas.DrawRectFilled(_reconnectBtnRect.Position.X, _reconnectBtnRect.Position.Y, _reconnectBtnRect.Size.X, _reconnectBtnRect.Size.Y, BgInner);
+            _hbCanvas.DrawRectOutline(_reconnectBtnRect.Position.X, _reconnectBtnRect.Position.Y, _reconnectBtnRect.Size.X, _reconnectBtnRect.Size.Y, 1.5f, OliveCol);
+            ReadOnlySpan<char> btnLbl = "RECONNECT";
+            float bw = _hbCanvas.MeasureTextWidth(btnLbl, 12.5f, wght: 700f);
+            _hbCanvas.DrawText(btnLbl, _reconnectBtnRect.Position.X + (_reconnectBtnRect.Size.X - bw) * 0.5f, _reconnectBtnRect.Position.Y + 18.5f, 12.5f, OliveCol, wght: 700f);
+        }
+        else
+        {
+            _reconnectBtnVisible = false;
+            _reconnectBtnRect = default;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -2973,6 +3061,10 @@ public partial class Hud : CanvasLayer
 
         // Thermal heat-arc indicator around crosshair
         float heatRatio = 0f;
+        float bestWeaponRatio = -1f;
+        float plateauLowR = 0f;
+        float plateauHighR = 0f;
+        bool hasWeaponPlateau = false;
         bool overPlateau = false;
         bool anyWeaponLocked = false;
         bool anyModuleOverheat = false;
@@ -2991,10 +3083,19 @@ public partial class Hud : CanvasLayer
             }
             if (m.Spec.Kind == HardpointKind.Weapon)
             {
+                float denom = MathF.Max(1f, m.Spec.MaxTemp - ChassisGrid.AmbientTemp);
                 float r = Math.Clamp(
-                    (m.CurrentTemp - ChassisGrid.AmbientTemp) / MathF.Max(1f, m.Spec.MaxTemp - ChassisGrid.AmbientTemp),
+                    (m.CurrentTemp - ChassisGrid.AmbientTemp) / denom,
                     0f, 1f);
                 if (r > heatRatio) heatRatio = r;
+                if (r > bestWeaponRatio)
+                {
+                    bestWeaponRatio = r;
+                    float halfP = m.Spec.PlateauWidth * 0.5f;
+                    plateauLowR = Math.Clamp((m.Spec.OptimalTemp - halfP - ChassisGrid.AmbientTemp) / denom, 0f, 1f);
+                    plateauHighR = Math.Clamp((m.Spec.OptimalTemp + halfP - ChassisGrid.AmbientTemp) / denom, 0f, 1f);
+                    hasWeaponPlateau = plateauHighR > plateauLowR + 0.01f;
+                }
                 if (m.CurrentTemp > m.Spec.OptimalTemp + m.Spec.PlateauWidth * 0.5f)
                 {
                     overPlateau = true;
@@ -3005,6 +3106,7 @@ public partial class Hud : CanvasLayer
         const float arcRadius = 21f;
         const float startAngle = -MathF.PI * 0.75f;
         const float maxSweep = MathF.PI * 1.5f;
+        const int heatSteps = 135; // 2-degree increments across 270 deg
         _hbCanvas.DrawArcStrokeStatic(
             center.X, center.Y, arcRadius, 2.0f,
             startAngle, startAngle + maxSweep,
@@ -3012,9 +3114,23 @@ public partial class Hud : CanvasLayer
             new VectorBlobKey(VectorShapeKind.ThermalHeatArc, 0, 0),
             new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.40f));
 
+        if (hasWeaponPlateau)
+        {
+            int lowStep = Math.Clamp((int)MathF.Floor(plateauLowR * heatSteps), 0, heatSteps - 1);
+            int highStep = Math.Clamp((int)MathF.Ceiling(plateauHighR * heatSteps), lowStep + 1, heatSteps);
+            int spanStep = highStep - lowStep;
+            float lowAngle = startAngle + maxSweep * (lowStep / (float)heatSteps);
+            float spanSweep = maxSweep * (spanStep / (float)heatSteps);
+            _hbCanvas.DrawArcStrokeStatic(
+                center.X, center.Y, arcRadius, 4.6f,
+                0f, spanSweep,
+                rotationRadScreen: lowAngle,
+                new VectorBlobKey(VectorShapeKind.ThermalHeatArc, (ushort)spanStep, 2),
+                new Color(OliveCol.R, OliveCol.G, OliveCol.B, 0.34f));
+        }
+
         if (heatRatio > 0.01f)
         {
-            const int heatSteps = 135; // 2-degree increments across 270 deg
             int step = Math.Clamp((int)MathF.Round(heatRatio * heatSteps), 1, heatSteps);
             float sweep = maxSweep * (step / (float)heatSteps);
             Color heatCol;
@@ -3025,9 +3141,19 @@ public partial class Hud : CanvasLayer
                 heatCol = new Color(1.0f, 0.14f + 0.14f * lockFlash, 0.12f, 0.68f + 0.32f * lockFlash);
                 strokeW = 3.2f;
             }
+            else if (overPlateau)
+            {
+                heatCol = heatRatio > 0.85f ? RedCol : OrangeCol;
+            }
+            else if (hasWeaponPlateau && heatRatio >= plateauLowR && heatRatio <= plateauHighR)
+            {
+                heatCol = OliveCol;
+            }
             else
             {
-                heatCol = overPlateau ? RedCol : (heatRatio > 0.65f ? OrangeCol : OliveCol);
+                heatCol = (hasWeaponPlateau && heatRatio < plateauLowR)
+                    ? CyanCol
+                    : (heatRatio > 0.65f ? OrangeCol : OliveCol);
             }
             _hbCanvas.DrawArcStrokeStatic(
                 center.X, center.Y, arcRadius, strokeW,
@@ -4540,24 +4666,43 @@ public partial class Hud : CanvasLayer
             _hbCanvas.DrawText(cbsw.Span, cbColX, row2Top + 27f, 12f, stats.CoreBreaches > 0 ? OliveCol : TextLight, wght: 650f);
         }
 
-        // Action Footer
-        ReadOnlySpan<char> footer;
-        if (outcome == ClientMatchOutcome.Victory)
+        // Action Footer (clickable PLAY AGAIN button on final Solo/ListenHost Victory/Defeat)
+        if (_outcomePlayAgainRect.Size.X > 0f &&
+            (outcome == ClientMatchOutcome.Victory || outcome == ClientMatchOutcome.Defeat) &&
+            net.Mode != NetworkMode.RemoteClient)
         {
-            footer = net.Mode == NetworkMode.RemoteClient ? "Next round starting soon..." : _cachedOutcomeNewDrop;
-        }
-        else if (outcome == ClientMatchOutcome.Defeat)
-        {
-            footer = net.Mode == NetworkMode.RemoteClient
-                ? (state.Phase == MatchPhase.Completed ? "Waiting for server next round..." : "Spectating live match...")
-                : _cachedOutcomeRedeploy;
+            _hbCanvas.DrawRectFilled(_outcomePlayAgainRect.Position.X, _outcomePlayAgainRect.Position.Y, _outcomePlayAgainRect.Size.X, _outcomePlayAgainRect.Size.Y, BgInner);
+            _hbCanvas.DrawRectOutline(_outcomePlayAgainRect.Position.X, _outcomePlayAgainRect.Position.Y, _outcomePlayAgainRect.Size.X, _outcomePlayAgainRect.Size.Y, 1.5f, accent);
+            ReadOnlySpan<char> btnText = _cachedPlayAgainLabel.AsSpan();
+            float bw = _hbCanvas.MeasureTextWidth(btnText, 12f, wght: 700f);
+            _hbCanvas.DrawText(
+                btnText,
+                _outcomePlayAgainRect.Position.X + (_outcomePlayAgainRect.Size.X - bw) * 0.5f,
+                _outcomePlayAgainRect.Position.Y + 17.5f,
+                12f,
+                accent,
+                wght: 700f);
         }
         else
         {
-            footer = "Waiting for next Patron Drop Wave...";
+            ReadOnlySpan<char> footer;
+            if (outcome == ClientMatchOutcome.Victory)
+            {
+                footer = net.Mode == NetworkMode.RemoteClient ? "Next round starting soon..." : _cachedOutcomeNewDrop;
+            }
+            else if (outcome == ClientMatchOutcome.Defeat)
+            {
+                footer = net.Mode == NetworkMode.RemoteClient
+                    ? (state.Phase == MatchPhase.Completed ? "Waiting for server next round..." : "Spectating live match...")
+                    : _cachedOutcomeRedeploy;
+            }
+            else
+            {
+                footer = "Waiting for next Patron Drop Wave...";
+            }
+            float fw = _hbCanvas.MeasureTextWidth(footer, 11.5f, wght: 550f);
+            _hbCanvas.DrawText(footer, x + (w - fw) * 0.5f, y + h - 10f, 11.5f, accent, wght: 550f);
         }
-        float fw = _hbCanvas.MeasureTextWidth(footer, 11.5f, wght: 550f);
-        _hbCanvas.DrawText(footer, x + (w - fw) * 0.5f, y + h - 10f, 11.5f, accent, wght: 550f);
     }
 
     // -------------------------------------------------------------------------

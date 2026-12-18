@@ -114,7 +114,7 @@ public partial class Main : Node3D
     private readonly List<ISimEvent> _frameEvents = new(128);
     private readonly List<FootstepPulse> _frameFootsteps = new(32);
     private ArenaMapKind _mapKind = ArenaMapKind.Sion;
-    private byte _squadSize = 3;
+    private byte _squadSize = 1;
     private string _callsign = GameSettings.DefaultCallsign;
     private bool _hasCallsignOverride;
     private string _lastSyncedGameCallsign = GameSettings.DefaultCallsign;
@@ -122,6 +122,12 @@ public partial class Main : Node3D
     private string? _pendingRemoteEndpoint;
     private string _pendingRemoteCallsign = GameSettings.DefaultCallsign;
     private bool _pendingRemoteFromBrowser;
+    private string? _lastRemoteEndpoint;
+    private string _lastRemoteCallsign = GameSettings.DefaultCallsign;
+    private Guid _lastReconnectToken;
+    private bool _lastOutcomeVisibleForMouse;
+    private bool _lastOutcomeCollapsedForMouse;
+    private bool _lastReconnectBtnVisibleForMouse;
     private bool _reportedRpkMismatchForSession;
 
     private PlayerInput? _scriptedInput;
@@ -606,6 +612,8 @@ public partial class Main : Node3D
         _hud.SoloRequested += OnSoloRequested;
         _hud.CallsignChanged += OnInteractiveCallsignChanged;
         _hud.NetworkPanelToggled += _ => SyncMouseMode();
+        _hud.PlayAgainRequested += () => _session?.RequestNewMatch(ResolveSeedForRematch(), _mapKind);
+        _hud.ReconnectRequested += OnHudReconnectRequested;
         AddChild(_hud);
         _hud.BindThingUi(_thingUi);
 
@@ -620,7 +628,6 @@ public partial class Main : Node3D
         _mainMenu.CancelBifrostLinkRequested += () => _cosmeticEntitlementService?.CancelDeviceClaim();
         _mainMenu.RefreshBifrostRequested += () => _cosmeticEntitlementService?.StartRefreshEntitlement();
         _mainMenu.UnlinkBifrostRequested += () => _cosmeticEntitlementService?.Unlink();
-        _mainMenu.OpenBifrostShopRequested += OpenBifrostShop;
         _mainMenu.OpenClaimVerificationUrlRequested += OpenClaimVerificationUrl;
         _mainMenu.CopyClaimCodeRequested += CopyClaimCodeToClipboard;
         _mainMenu.QuitRequested += () => GetTree().Quit(0);
@@ -683,6 +690,7 @@ public partial class Main : Node3D
 
         _serverBrowser = new ServerBrowser { Name = "ServerBrowser" };
         _serverBrowser.JoinRequested += OnBrowserJoinRequested;
+        _serverBrowser.ReconnectRequested += OnBrowserReconnectRequested;
         _serverBrowser.ReplaceSavedKeyRequested += OnReplaceSavedKeyRequested;
         _serverBrowser.CallsignChanged += OnInteractiveCallsignChanged;
         _serverBrowser.HostRequested += () =>
@@ -1880,6 +1888,7 @@ public partial class Main : Node3D
         }
 
         DisposeSessionAndDirectory();
+        ClearRetainedReconnect();
         Failure = null;
         _hud.SetNetworkError(null);
 
@@ -1939,7 +1948,16 @@ public partial class Main : Node3D
     private void ReturnToMainMenu()
     {
         _mainMenu.SetStatus(null);
+        ClearRetainedReconnect();
         EnterMainMenuBackdrop();
+    }
+
+    private void ClearRetainedReconnect()
+    {
+        _lastRemoteEndpoint = null;
+        _lastReconnectToken = Guid.Empty;
+        _hud?.SetReconnectAvailable(false);
+        _serverBrowser?.SetReconnectAvailable(null, Guid.Empty);
     }
 
     private void DisposeSessionAndDirectory()
@@ -2250,7 +2268,6 @@ public partial class Main : Node3D
         string interact = b.FormatShortLabel(InputActionId.Interact);
         string optic = b.FormatShortLabel(InputActionId.OpticalZoom);
         string garage = b.FormatShortLabel(InputActionId.ToggleGarage);
-        string map = b.FormatShortLabel(InputActionId.ToggleMap);
         string net = b.FormatShortLabel(InputActionId.NetworkOverlay);
         var zi = b.GetPrimary(InputActionId.CameraZoomIn);
         var zo = b.GetPrimary(InputActionId.CameraZoomOut);
@@ -2259,7 +2276,7 @@ public partial class Main : Node3D
             : $"{b.FormatShortLabel(InputActionId.CameraZoomIn)}/{b.FormatShortLabel(InputActionId.CameraZoomOut)}";
 
         return $"{move} Move  •  {up}/{dn} Alt/Scramble  •  {fire} Fire  •  {interact} Bolt  •  {optic} Optic\n" +
-               $"{garage} Garage  •  {map} Switch Map  •  {net} Net  •  {zoom} Zoom";
+               $"{garage} Garage  •  {net} Net  •  {zoom} Zoom";
     }
 
     internal string BuildPauseRecentBroadcast()
@@ -2301,6 +2318,7 @@ public partial class Main : Node3D
         string cleanServerName = string.IsNullOrWhiteSpace(serverName) ? "Rust to Dust" : serverName.Trim();
         byte activeSquadSize = (byte)Math.Clamp((int)(squadSize ?? _squadSize), 1, 4);
         _squadSize = activeSquadSize;
+        ClearRetainedReconnect();
         Failure = null;
         _hud.SetNetworkError(null);
         _mainMenu.SetHostError(null);
@@ -2372,9 +2390,13 @@ public partial class Main : Node3D
         }
     }
 
-    private void StartRemoteSession(string endpointText, string callsign, bool fromBrowser)
+    private void StartRemoteSession(string endpointText, string callsign, bool fromBrowser, Guid reconnectToken = default)
     {
         string nextCallsign = CommitCallsignForSessionLaunch(callsign, GameSettings.DefaultCallsign);
+        if (reconnectToken == Guid.Empty)
+        {
+            ClearRetainedReconnect();
+        }
         Failure = null;
         _hud.SetRpkMismatch(null, null);
         _hud.SetNetworkError(null);
@@ -2392,6 +2414,7 @@ public partial class Main : Node3D
                 ep,
                 expectedServerPeerId: pin.PinnedPeerId,
                 callsign: nextCallsign,
+                reconnectToken: reconnectToken,
                 requestedCosmetics: _gameSettings.Cosmetics,
                 authCredentials: _cosmeticEntitlementStore.LoadCredentials(createIfMissing: !IsAutomatedRun),
                 knownHostsStore: tofuStore,
@@ -2514,6 +2537,7 @@ public partial class Main : Node3D
         _mapKind = mapKind;
         _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
         DisposeSessionAndDirectory();
+        ClearRetainedReconnect();
         Failure = null;
         _hud.SetNetworkError(null);
 
@@ -2576,6 +2600,22 @@ public partial class Main : Node3D
     private void OnBrowserJoinRequested(string endpointText, string callsign)
     {
         StartRemoteSession(endpointText, callsign, fromBrowser: true);
+    }
+
+    private void OnHudReconnectRequested()
+    {
+        if (!string.IsNullOrWhiteSpace(_lastRemoteEndpoint) && _lastReconnectToken != Guid.Empty)
+        {
+            StartRemoteSession(_lastRemoteEndpoint, _lastRemoteCallsign, fromBrowser: false, reconnectToken: _lastReconnectToken);
+        }
+    }
+
+    private void OnBrowserReconnectRequested(string endpointText, string callsign, Guid reconnectToken)
+    {
+        if (!string.IsNullOrWhiteSpace(endpointText) && reconnectToken != Guid.Empty)
+        {
+            StartRemoteSession(endpointText, callsign, fromBrowser: true, reconnectToken: reconnectToken);
+        }
     }
 
     private void OnSoloRequested()
@@ -2878,20 +2918,6 @@ public partial class Main : Node3D
     private void OnInteractiveCosmeticsChanged(CosmeticLoadout loadout)
     {
         _gameSettings.SetCosmetics(loadout, persist: !IsAutomatedRun);
-    }
-
-    private void OpenBifrostShop()
-    {
-        if (IsAutomatedRun || string.IsNullOrEmpty(_bifrostUrl))
-        {
-            return;
-        }
-
-        string shopUrl = _bifrostUrl + BifrostCosmeticsClient.ShopPagePath;
-        if (BifrostCosmeticsClient.IsSameOriginHttpUrl(shopUrl, _bifrostUrl))
-        {
-            OS.ShellOpen(shopUrl);
-        }
     }
 
     private void OpenClaimVerificationUrl()
@@ -3397,8 +3423,31 @@ public partial class Main : Node3D
             Input.MouseMode = Input.MouseModeEnum.Visible;
             return;
         }
-        bool uiOpen = _hud.GarageExpanded || _hud.NetworkPanelOpen || _hud.ScoreboardOpen;
+        bool outcomeCardInteractive = _hud.OutcomeVisible &&
+            !_hud.DeathRecapCollapsed &&
+            (_session?.LocalOutcome is ClientMatchOutcome.Victory or ClientMatchOutcome.Defeat);
+        bool uiOpen = _hud.GarageExpanded ||
+            _hud.NetworkPanelOpen ||
+            _hud.ScoreboardOpen ||
+            outcomeCardInteractive ||
+            _hud.ReconnectButtonVisible;
         Input.MouseMode = uiOpen ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Captured;
+    }
+
+    private void SyncOutcomeAndReconnectMouseMode()
+    {
+        bool ov = _hud.OutcomeVisible;
+        bool col = _hud.DeathRecapCollapsed;
+        bool rec = _hud.ReconnectButtonVisible;
+        if (ov != _lastOutcomeVisibleForMouse ||
+            col != _lastOutcomeCollapsedForMouse ||
+            rec != _lastReconnectBtnVisibleForMouse)
+        {
+            _lastOutcomeVisibleForMouse = ov;
+            _lastOutcomeCollapsedForMouse = col;
+            _lastReconnectBtnVisibleForMouse = rec;
+            SyncMouseMode();
+        }
     }
 
     internal static string? GetCliArg(string flag, bool allowBareFlag = false)
@@ -3555,6 +3604,10 @@ public partial class Main : Node3D
                 {
                     _mainMenu.SetCustomizePanelOpen(false);
                 }
+                else if (_mainMenu.IsBriefingPanelOpen)
+                {
+                    _mainMenu.SetBriefingPanelOpen(false);
+                }
             }
             return;
         }
@@ -3574,7 +3627,14 @@ public partial class Main : Node3D
         {
             if (@event is InputEventKey pk && pk.Pressed && !pk.Echo && pk.Keycode == Key.Escape)
             {
-                SetScreenMode(ClientScreenMode.InMatch);
+                if (_mainMenu.IsPauseBriefingOpen)
+                {
+                    _mainMenu.SetPauseBriefingOpen(false);
+                }
+                else
+                {
+                    SetScreenMode(ClientScreenMode.InMatch);
+                }
             }
             return;
         }
@@ -3605,6 +3665,7 @@ public partial class Main : Node3D
             hKey.Keycode == Key.H)
         {
             _hud.ToggleDeathRecapCollapsed();
+            SyncMouseMode();
             GetViewport()?.SetInputAsHandled();
             return;
         }
@@ -3747,10 +3808,6 @@ public partial class Main : Node3D
             {
                 int nextSeed = ResolveSeedForRematch();
                 _session?.RequestNewMatch(nextSeed, _mapKind);
-            }
-            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.ToggleMap, @event))
-            {
-                _session?.RequestNewMatch(_pinnedSeed ?? _seed, _mapKind == ArenaMapKind.Sion ? ArenaMapKind.Desert : ArenaMapKind.Sion);
             }
             else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.CameraZoomIn, @event))
             {
@@ -3944,6 +4001,22 @@ public partial class Main : Node3D
         }
 
         bool nowConnected = _session.ConnectionStatus.Connected;
+        if (_session is RemoteArenaSession remoteActive &&
+            remoteActive.HasEverJoined &&
+            remoteActive.ReconnectToken != Guid.Empty)
+        {
+            string ep = _pendingRemoteEndpoint ?? _lastEndpoint;
+            if (!string.IsNullOrWhiteSpace(ep) &&
+                (_lastReconnectToken != remoteActive.ReconnectToken ||
+                 !string.Equals(_lastRemoteEndpoint, ep, StringComparison.Ordinal)))
+            {
+                _lastRemoteEndpoint = ep;
+                _lastRemoteCallsign = _pendingRemoteCallsign;
+                _lastReconnectToken = remoteActive.ReconnectToken;
+                _hud.SetReconnectAvailable(true);
+                _serverBrowser.SetReconnectAvailable(_lastRemoteEndpoint, _lastReconnectToken);
+            }
+        }
         if (_session is RemoteArenaSession { IsRpkPinMismatch: true } rpkMismatchSession && !_reportedRpkMismatchForSession)
         {
             _reportedRpkMismatchForSession = true;
@@ -4147,6 +4220,7 @@ public partial class Main : Node3D
                 _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
                 _hud.SetKillCamActive(_killShotCam.IsActive);
                 _hud.Sync(_session, alpha);
+                SyncOutcomeAndReconnectMouseMode();
             }
             long th1 = Stopwatch.GetTimestamp();
             _perfCamMsSum += ((tt0 - tc0) + (th0 - tc1)) * toMs;
@@ -4198,6 +4272,7 @@ public partial class Main : Node3D
             if (!_showcaseConfigured)
             {
                 _hud.Sync(_session, alpha);
+                SyncOutcomeAndReconnectMouseMode();
             }
         }
         else
@@ -4258,6 +4333,7 @@ public partial class Main : Node3D
                 _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
                 _hud.SetKillCamActive(_killShotCam.IsActive);
                 _hud.Sync(_session, alpha);
+                SyncOutcomeAndReconnectMouseMode();
             }
             if (_showcaseTargetFrames > 0)
             {
@@ -4303,7 +4379,7 @@ public partial class Main : Node3D
                 TimeOfDayMode activeTod = local.LobbyState is { } soloLobby2
                     ? (TimeOfDayMode)soloLobby2.SelectedTimeOfDayMode
                     : local.ViewState.Weather.TimeOfDay;
-                if (_mapKind == ArenaMapKind.Sion && activeMode == WeatherMode.LiveSion)
+                if (local.ViewState.MapKind == ArenaMapKind.Sion && activeMode == WeatherMode.LiveSion)
                 {
                     local.ApplyAuthoritativeWeather(WeatherPresets.Resolve(
                         WeatherMode.LiveSion,
@@ -4327,7 +4403,7 @@ public partial class Main : Node3D
         {
             _lastSolarClockSyncRealSec = _realElapsedSeconds;
             if (_session is LocalArenaSession local &&
-                _mapKind == ArenaMapKind.Sion &&
+                local.ViewState.MapKind == ArenaMapKind.Sion &&
                 !_showcaseConfigured)
             {
                 WeatherMode activeMode = local.LobbyState is { } soloLobby

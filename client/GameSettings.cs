@@ -27,10 +27,10 @@ public sealed record GameSettingsData
     public bool ShowDropBrackets { get; init; } = true;
 
     [JsonPropertyName("defaultWeatherMode")]
-    public WeatherMode DefaultWeatherMode { get; init; } = WeatherMode.LiveSion;
+    public WeatherMode DefaultWeatherMode { get; init; } = WeatherMode.Clear;
 
     [JsonPropertyName("defaultTimeOfDayMode")]
-    public TimeOfDayMode DefaultTimeOfDayMode { get; init; } = TimeOfDayMode.Live;
+    public TimeOfDayMode DefaultTimeOfDayMode { get; init; } = TimeOfDayMode.Day;
 
     [JsonPropertyName("cosmetics")]
     public CosmeticLoadout? Cosmetics { get; init; }
@@ -65,8 +65,8 @@ public sealed class GameSettings
     public bool KillShotCamEnabled { get; private set; }
     public TacticalRadarMode RadarMode { get; private set; }
     public bool ShowDropBrackets { get; private set; }
-    public WeatherMode DefaultWeatherMode { get; private set; } = WeatherMode.LiveSion;
-    public TimeOfDayMode DefaultTimeOfDayMode { get; private set; } = TimeOfDayMode.Live;
+    public WeatherMode DefaultWeatherMode { get; private set; } = WeatherMode.Clear;
+    public TimeOfDayMode DefaultTimeOfDayMode { get; private set; } = TimeOfDayMode.Day;
     public CosmeticLoadout Cosmetics { get; private set; } = CosmeticLoadout.Default;
 
     public string? StoragePath => _storagePath;
@@ -221,10 +221,10 @@ public sealed class GameSettings
             ShowDropBrackets = parsed.ShowDropBrackets;
             DefaultWeatherMode = Enum.IsDefined(parsed.DefaultWeatherMode)
                 ? parsed.DefaultWeatherMode
-                : WeatherMode.LiveSion;
+                : WeatherMode.Clear;
             DefaultTimeOfDayMode = Enum.IsDefined(parsed.DefaultTimeOfDayMode)
                 ? parsed.DefaultTimeOfDayMode
-                : TimeOfDayMode.Live;
+                : TimeOfDayMode.Day;
             (DefaultWeatherMode, DefaultTimeOfDayMode) = WeatherPresets.NormalizeEnvironment(DefaultWeatherMode, DefaultTimeOfDayMode);
             Cosmetics = CosmeticCatalog.Sanitize(parsed.Cosmetics);
             return true;
@@ -314,7 +314,7 @@ public sealed class GameSettings
             : TacticalRadarMode.PlayerRelative;
         (WeatherMode safeWeather, TimeOfDayMode safeTod) = WeatherPresets.NormalizeEnvironment(
             defaultWeatherMode,
-            Enum.IsDefined(defaultTimeOfDayMode) ? defaultTimeOfDayMode : TimeOfDayMode.Live);
+            Enum.IsDefined(defaultTimeOfDayMode) ? defaultTimeOfDayMode : TimeOfDayMode.Day);
 
         bool changed = !string.Equals(Callsign, safeCallsign, StringComparison.Ordinal)
             || KillShotCamEnabled != killShotCamEnabled
@@ -391,8 +391,8 @@ public sealed class GameSettings
             || !KillShotCamEnabled
             || RadarMode != TacticalRadarMode.PlayerRelative
             || !ShowDropBrackets
-            || DefaultWeatherMode != WeatherMode.LiveSion
-            || DefaultTimeOfDayMode != TimeOfDayMode.Live;
+            || DefaultWeatherMode != WeatherMode.Clear
+            || DefaultTimeOfDayMode != TimeOfDayMode.Day;
 
         if (!cosmeticsChanged && !otherChanged)
         {
@@ -417,8 +417,8 @@ public sealed class GameSettings
         KillShotCamEnabled = true;
         RadarMode = TacticalRadarMode.PlayerRelative;
         ShowDropBrackets = true;
-        DefaultWeatherMode = WeatherMode.LiveSion;
-        DefaultTimeOfDayMode = TimeOfDayMode.Live;
+        DefaultWeatherMode = WeatherMode.Clear;
+        DefaultTimeOfDayMode = TimeOfDayMode.Day;
         Cosmetics = CosmeticLoadout.Default;
     }
 }
