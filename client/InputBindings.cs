@@ -137,7 +137,8 @@ public enum InputActionId
     FullscreenToggle = 25,
     NewMatch = 26,
     ToggleSettings = 27,
-    OpticalZoom = 28
+    OpticalZoom = 28,
+    UseRepairKit = 29
 }
 
 public readonly record struct InputBindingCode(
@@ -445,7 +446,9 @@ public static class InputActionCatalog
         new(InputActionId.ToggleSettings, "Menu / Back", "MENU", InputActionCategory.System, InputConflictScope.Global, false,
             InputBindingCode.FromKey(CanonicalKey.Escape), InputBindingCode.None),
         new(InputActionId.OpticalZoom, "Optical Zoom", "OPT ZOOM", InputActionCategory.System, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.V), InputBindingCode.None)
+            InputBindingCode.FromKey(CanonicalKey.V), InputBindingCode.None),
+        new(InputActionId.UseRepairKit, "Use Repair Kit", "HEAL", InputActionCategory.Weapons, InputConflictScope.Global, true,
+            InputBindingCode.FromKey(CanonicalKey.Q), InputBindingCode.FromKey(CanonicalKey.H))
     };
 
     private static readonly Dictionary<InputActionId, InputActionDescriptor> ById = BuildLookup();

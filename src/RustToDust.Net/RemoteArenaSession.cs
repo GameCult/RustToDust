@@ -120,6 +120,8 @@ namespace RustToDust.Net
         private TargetSelectionOp _latchedTargetOp;
         private ushort _latchedExplicitTargetId;
         private int _targetOpRepeatTicks;
+        private byte _useRepairSeq;
+        private int _useRepairRepeatTicks;
         private QuicConnection? _conn;
         private QuicStream? _schemaStream;
         private bool _connectHandled;
@@ -524,7 +526,7 @@ namespace RustToDust.Net
             if (input.InteractPickup && !_prevInteractPressed)
             {
                 _interactSeq = _interactSeq == ushort.MaxValue ? (ushort)1 : (ushort)(_interactSeq + 1);
-                SendSchemaMessage(new InteractCmdMsg { ReqSeq = _interactSeq });
+                SendSchemaMessage(new InteractCmdMsg { ReqSeq = _interactSeq, ExplicitDropId = input.ExplicitDropId });
             }
             _prevInteractPressed = input.InteractPickup;
 
@@ -554,6 +556,22 @@ namespace RustToDust.Net
                     _latchedTargetOp = TargetSelectionOp.None;
                     _latchedExplicitTargetId = 0;
                 }
+            }
+            if (input.UseRepairKit)
+            {
+                _useRepairSeq = input.UseRepairSeq != 0
+                    ? input.UseRepairSeq
+                    : (_useRepairSeq == byte.MaxValue ? (byte)1 : (byte)(_useRepairSeq + 1));
+                _useRepairRepeatTicks = 6;
+            }
+            if (_useRepairRepeatTicks > 0)
+            {
+                wireInput = wireInput with
+                {
+                    UseRepairKit = true,
+                    UseRepairSeq = _useRepairSeq
+                };
+                _useRepairRepeatTicks--;
             }
             var pkt = new ClientInputPacket(_matchGeneration, seq, nowMs, wireInput, _interactSeq);
             byte[] payload = SnapshotCodec.EncodeClientInput(pkt);
@@ -1458,6 +1476,8 @@ namespace RustToDust.Net
             _latchedTargetOp = TargetSelectionOp.None;
             _latchedExplicitTargetId = 0;
             _targetOpRepeatTicks = 0;
+            _useRepairSeq = 0;
+            _useRepairRepeatTicks = 0;
             _pendingChassisSwapSnap = false;
             _unackedInputs.Clear();
             _pendingClientEvents.Clear();
@@ -2048,6 +2068,17 @@ namespace RustToDust.Net
             local.AllWeaponsOutOfArc = pkt.AllWeaponsOutOfArc;
             local.MaxThermalRatio = pkt.LocalMaxThermalRatio;
             local.ActiveHoTRemainingSec = pkt.LocalHoTRemainingSec;
+            local.StoredNanokits = (byte)Math.Clamp((pkt.LocalStoredRepairPacked >> 4) & 0x0F, 0, MatchState.MaxStoredNanokits);
+            local.StoredRepairPatches = (byte)Math.Clamp(pkt.LocalStoredRepairPacked & 0x0F, 0, MatchState.MaxStoredRepairPatches);
+            local.ChassisSwapChannelSec = (pkt.LocalChassisSwapProgressByte / 255f) * MatchState.ChassisSwapChannelDurationSec;
+            var repChannelKind = (FieldRepairKind)((pkt.LocalRepairChannelPacked >> 6) & 0x03);
+            local.RepairChannelKind = repChannelKind is FieldRepairKind.SlowPatch or FieldRepairKind.InstantCoreKit
+                ? repChannelKind
+                : FieldRepairKind.None;
+            float repChannelDur = MatchState.GetRepairChannelDurationSec(local.RepairChannelKind);
+            local.RepairChannelElapsedSec = (local.RepairChannelKind != FieldRepairKind.None && repChannelDur > 0f)
+                ? ((pkt.LocalRepairChannelPacked & 0x3F) / 63f) * repChannelDur
+                : 0f;
             uint prevCorePvsSimTick = _lastCorePvsSimTick;
             ApplyReplicatedTargetLockFromCorePvs(local, pkt);
             if (!pkt.LocalAlive && local.Grid.CoreHp > 0f)

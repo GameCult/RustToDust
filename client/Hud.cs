@@ -307,7 +307,9 @@ public partial class Hud : CanvasLayer
     private GameSettings? _gameSettings;
     private string _cachedMoveLabel = "WASD";
     private string _cachedInteractLabel = "E";
+    private string _cachedHealLabel = "Q";
     private string _cachedGarageKeyLabel = "TAB";
+    public int HoveredInteractableDropId { get; private set; }
     private string _cachedScramblePrompt = "WEDGED? HOLD [SPC] + W TO SCRAMBLE";
     private float _scrambleStallSec;
     private string _cachedOutcomeNewDrop = "[F5] New Drop";
@@ -416,6 +418,7 @@ public partial class Hud : CanvasLayer
         {
             _cachedMoveLabel = GamepadMoveLabel;
             _cachedInteractLabel = GamepadInteractLabel;
+            _cachedHealLabel = "Q";
             _cachedGarageKeyLabel = GamepadGarageKeyLabel;
             _cachedWgFooter = GamepadWgFooter;
             _cachedOutcomeNewDrop = GamepadOutcomeNewDrop;
@@ -426,6 +429,7 @@ public partial class Hud : CanvasLayer
         {
             _cachedMoveLabel = FormatMoveCluster(bindings);
             _cachedInteractLabel = bindings.FormatShortLabel(InputActionId.Interact);
+            _cachedHealLabel = bindings.FormatShortLabel(InputActionId.UseRepairKit);
             _cachedGarageKeyLabel = bindings.FormatShortLabel(InputActionId.ToggleGarage);
             string g1 = bindings.FormatShortLabel(InputActionId.FireGroup1);
             string g2 = bindings.FormatShortLabel(InputActionId.FireGroup2);
@@ -447,6 +451,7 @@ public partial class Hud : CanvasLayer
         {
             _cachedMoveLabel = "WASD";
             _cachedInteractLabel = "E";
+            _cachedHealLabel = "Q";
             _cachedGarageKeyLabel = "TAB";
             _cachedWgFooter = "LMB/RMB/MMB  4-6  G:ALPHA  •  HDR:CHAIN";
             _cachedOutcomeNewDrop = "[F5] New Drop";
@@ -1757,6 +1762,14 @@ public partial class Hud : CanvasLayer
             {
                 tlH += 17f;
             }
+            if (!lp.IsInDropPod && lp.RepairChannelKind != FieldRepairKind.None)
+            {
+                tlH += 20f;
+            }
+            if (!lp.IsInDropPod && lp.ChassisSwapChannelSec > 0f)
+            {
+                tlH += 20f;
+            }
         }
         if (_promptLines.Count > 0)
         {
@@ -2044,6 +2057,15 @@ public partial class Hud : CanvasLayer
             sw.AppendFloat(hotRem, "F1");
             sw.Append("s");
         }
+        if (!player.IsInDropPod && (player.StoredNanokits > 0 || player.StoredRepairPatches > 0))
+        {
+            sw.Append("  [");
+            sw.Append(_cachedHealLabel);
+            sw.Append("] +");
+            sw.AppendInt(player.StoredNanokits);
+            sw.Append("/+");
+            sw.AppendInt(player.StoredRepairPatches);
+        }
         ReadOnlySpan<char> hpSpan = sw.Span;
         float hpLabelW = _hbCanvas.MeasureTextWidth(hpSpan, 12.5f, wght: 550f);
         float barW = MathF.Max(80f, rightX - x - hpLabelW - 10f);
@@ -2263,6 +2285,54 @@ public partial class Hud : CanvasLayer
                 _hbCanvas.DrawText(sw.Span, x, y + 11f, 11.5f, OrangeCol, wght: 550f);
             }
             y += 17f;
+        }
+
+        // Active stationary repair channel progress bar (only while channeling)
+        if (!player.IsInDropPod && player.RepairChannelKind != FieldRepairKind.None)
+        {
+            float chDur = MathF.Max(0.1f, MatchState.GetRepairChannelDurationSec(player.RepairChannelKind));
+            float chFrac = Math.Clamp(player.RepairChannelElapsedSec / chDur, 0f, 1f);
+            float remSec = MathF.Max(0f, chDur - player.RepairChannelElapsedSec);
+            Color chCol = player.RepairChannelKind == FieldRepairKind.InstantCoreKit ? RepairNanokitCol : RepairPatchCol;
+
+            sw = new SpanWriter(_scratch);
+            sw.Append(player.RepairChannelKind == FieldRepairKind.InstantCoreKit ? "NANOKIT " : "PATCH ");
+            sw.AppendFloat(remSec, "F1");
+            sw.Append("s");
+            ReadOnlySpan<char> chSpan = sw.Span;
+            float chLabelW = _hbCanvas.MeasureTextWidth(chSpan, 11.5f, wght: 650f);
+            float chBarW = MathF.Max(80f, rightX - x - chLabelW - 10f);
+            _hbCanvas.DrawRectFilled(x, y + 2f, chBarW, 13f, BgInner);
+            _hbCanvas.DrawRectOutline(x, y + 2f, chBarW, 13f, 1.0f, chCol);
+            if (chFrac > 0.001f)
+            {
+                _hbCanvas.DrawRectFilled(x + 1f, y + 3f, MathF.Max(1f, (chBarW - 2f) * chFrac), 11f, chCol);
+            }
+            _hbCanvas.DrawText(chSpan, x + chBarW + 8f, y + 13f, 11.5f, chCol, wght: 650f);
+            y += 20f;
+        }
+
+        // Active Hold [E] chassis-swap channel progress bar (only while holding)
+        if (!player.IsInDropPod && player.ChassisSwapChannelSec > 0f)
+        {
+            float swFrac = Math.Clamp(player.ChassisSwapChannelSec / MatchState.ChassisSwapChannelDurationSec, 0f, 1f);
+            sw = new SpanWriter(_scratch);
+            sw.Append("[HOLD ");
+            sw.Append(_cachedInteractLabel);
+            sw.Append("] SWAP ");
+            sw.AppendInt(Math.Clamp((int)MathF.Round(swFrac * 100f), 0, 100));
+            sw.Append("%");
+            ReadOnlySpan<char> swSpan = sw.Span;
+            float swLabelW = _hbCanvas.MeasureTextWidth(swSpan, 11.5f, wght: 650f);
+            float swBarW = MathF.Max(80f, rightX - x - swLabelW - 10f);
+            _hbCanvas.DrawRectFilled(x, y + 2f, swBarW, 13f, BgInner);
+            _hbCanvas.DrawRectOutline(x, y + 2f, swBarW, 13f, 1.0f, CyanCol);
+            if (swFrac > 0.001f)
+            {
+                _hbCanvas.DrawRectFilled(x + 1f, y + 3f, MathF.Max(1f, (swBarW - 2f) * swFrac), 11f, CyanCol);
+            }
+            _hbCanvas.DrawText(swSpan, x + swBarW + 8f, y + 13f, 11.5f, CyanCol, wght: 650f);
+            y += 20f;
         }
 
         // Active interaction or Drop Pod steer prompt
@@ -4369,6 +4439,7 @@ public partial class Hud : CanvasLayer
         {
             LastDropBracketCount = 0;
             LastHoveredDropInspectVisible = false;
+            HoveredInteractableDropId = 0;
             return;
         }
 
@@ -4444,6 +4515,7 @@ public partial class Hud : CanvasLayer
         {
             LastDropBracketCount = 0;
             LastHoveredDropInspectVisible = false;
+            HoveredInteractableDropId = 0;
             return;
         }
 
@@ -4464,6 +4536,17 @@ public partial class Hud : CanvasLayer
             }
         }
         LastHoveredDropInspectVisible = hoveredIdx >= 0;
+        if (hoveredIdx >= 0)
+        {
+            var hoveredDrop = drops[_dropBracketIndices[hoveredIdx]];
+            float hdx = hoveredDrop.X - localPlayer.X;
+            float hdz = hoveredDrop.Z - localPlayer.Z;
+            HoveredInteractableDropId = hdx * hdx + hdz * hdz <= pickupDistSq ? hoveredDrop.Id : 0;
+        }
+        else
+        {
+            HoveredInteractableDropId = 0;
+        }
 
         int drawnCount = 0;
         for (int k = 0; k < count; k++)
@@ -4591,31 +4674,54 @@ public partial class Hud : CanvasLayer
                 {
                     SpanWriter cueSw = new(_dropLabelScratch);
                     Color cueCol = Colors.White;
-                    if (d.RepairKind != FieldRepairKind.None && !MatchState.CanConsumeFieldRepair(localPlayer.Grid))
+                    if (d.RepairKind == FieldRepairKind.InstantCoreKit)
                     {
-                        cueSw.Append("HULL AT 100% — SAVE REPAIR KIT");
-                        cueCol = TextMuted;
+                        if (localPlayer.StoredNanokits < MatchState.MaxStoredNanokits)
+                        {
+                            cueSw.Append("DRIVE OVER: STORE NANOKIT");
+                            cueCol = RepairNanokitCol;
+                        }
+                        else if (MatchState.CanConsumeFieldRepair(localPlayer.Grid))
+                        {
+                            cueSw.Append("DRIVE OVER: INJECT NANOKIT");
+                            cueCol = RepairNanokitCol;
+                        }
+                        else
+                        {
+                            cueSw.Append("NANOKITS FULL (3/3)");
+                            cueCol = TextMuted;
+                        }
+                    }
+                    else if (d.RepairKind == FieldRepairKind.SlowPatch)
+                    {
+                        if (localPlayer.StoredRepairPatches < MatchState.MaxStoredRepairPatches)
+                        {
+                            cueSw.Append("DRIVE OVER: STORE PATCH");
+                            cueCol = RepairPatchCol;
+                        }
+                        else if (MatchState.CanConsumeFieldRepair(localPlayer.Grid) && localPlayer.ActiveHoTRemainingSec <= 0f)
+                        {
+                            cueSw.Append("DRIVE OVER: APPLY PATCH");
+                            cueCol = RepairPatchCol;
+                        }
+                        else
+                        {
+                            cueSw.Append("PATCHES FULL (6/6)");
+                            cueCol = TextMuted;
+                        }
+                    }
+                    else if (d.Chassis is not null)
+                    {
+                        cueSw.Append("[HOLD ");
+                        cueSw.Append(_cachedInteractLabel);
+                        cueSw.Append("] SWAP CHASSIS");
                     }
                     else
                     {
                         cueSw.Append("[");
                         cueSw.Append(_cachedInteractLabel);
                         cueSw.Append("] ");
-                        if (d.Chassis is not null)
-                        {
-                            cueSw.Append("SWAP CHASSIS");
-                        }
-                        else if (d.RepairKind == FieldRepairKind.InstantCoreKit)
-                        {
-                            cueSw.Append("INJECT NANOKIT");
-                            cueCol = RepairNanokitCol;
-                        }
-                        else if (d.RepairKind == FieldRepairKind.SlowPatch)
-                        {
-                            cueSw.Append("APPLY REPAIR PATCH");
-                            cueCol = RepairPatchCol;
-                        }
-                        else if (d.Module is { } mod && localPlayer.Grid.FindFirstEmptyCompatibleHardpoint(mod) is { } hp)
+                        if (d.Module is { } mod && localPlayer.Grid.FindFirstEmptyCompatibleHardpoint(mod) is { } hp)
                         {
                             cueSw.Append("BOLT -> ");
                             cueSw.Append(hp.Id);
@@ -5324,7 +5430,21 @@ public partial class Hud : CanvasLayer
         }
 
         _lastPromptPod = false;
-        GroundDrop? nearest = state.FindNearestInteractableDrop(player.Id, includeBlockedRepair: true);
+        GroundDrop? nearest = null;
+        if (HoveredInteractableDropId > 0)
+        {
+            var hovered = state.FindDropById(HoveredInteractableDropId);
+            if (hovered is not null && !hovered.PickedUp && hovered.HasPayload)
+            {
+                float dx = hovered.X - player.X;
+                float dz = hovered.Z - player.Z;
+                if (dx * dx + dz * dz <= MatchState.PickupRadius * MatchState.PickupRadius)
+                {
+                    nearest = hovered;
+                }
+            }
+        }
+        nearest ??= state.FindNearestInteractableDrop(player.Id, includeBlockedRepair: true);
         int promptKey = nearest is null
             ? -1
             : HashCode.Combine(
@@ -5333,6 +5453,8 @@ public partial class Hud : CanvasLayer
                 nearest.Chassis?.Id ?? string.Empty,
                 (byte)nearest.RepairKind,
                 nearest.RepairKind != FieldRepairKind.None && MatchState.CanConsumeFieldRepair(player.Grid),
+                player.StoredNanokits,
+                player.StoredRepairPatches,
                 nearest.Module is { } m ? (player.Grid.FindFirstEmptyCompatibleHardpoint(m)?.Id ?? string.Empty) : string.Empty);
 
         if (promptKey == _lastPromptKey)
@@ -5371,17 +5493,31 @@ public partial class Hud : CanvasLayer
         }
         if (nearest.Chassis is { } ch)
         {
-            return $"[{interactKey}] Swap to {ch.Name} ({ch.Plane})";
+            return $"[Hold {interactKey}] Swap to {ch.Name} ({ch.Plane})";
         }
-        if (nearest.RepairKind != FieldRepairKind.None)
+        if (nearest.RepairKind == FieldRepairKind.InstantCoreKit)
         {
-            if (!MatchState.CanConsumeFieldRepair(player.Grid))
+            if (player.StoredNanokits < MatchState.MaxStoredNanokits)
             {
-                return "HULL AT 100% — SAVE REPAIR KIT";
+                return $"Drive over to store Apex Nanokit ({player.StoredNanokits}/{MatchState.MaxStoredNanokits})";
             }
-            return nearest.RepairKind == FieldRepairKind.InstantCoreKit
-                ? $"[{interactKey}] Inject Apex Nanokit (+45% Core / +60% Armor NOW)"
-                : $"[{interactKey}] Apply Field Repair Patch (+30% Core / +40% Armor over 10s)";
+            if (MatchState.CanConsumeFieldRepair(player.Grid))
+            {
+                return "Drive over to inject Apex Nanokit (+45% Core / +60% Armor NOW)";
+            }
+            return $"NANOKITS FULL ({MatchState.MaxStoredNanokits}/{MatchState.MaxStoredNanokits}) — HULL AT 100%";
+        }
+        if (nearest.RepairKind == FieldRepairKind.SlowPatch)
+        {
+            if (player.StoredRepairPatches < MatchState.MaxStoredRepairPatches)
+            {
+                return $"Drive over to store Field Repair Patch ({player.StoredRepairPatches}/{MatchState.MaxStoredRepairPatches})";
+            }
+            if (MatchState.CanConsumeFieldRepair(player.Grid) && player.ActiveHoTRemainingSec <= 0f)
+            {
+                return "Drive over to apply Field Repair Patch (+30% Core / +40% Armor over 10s)";
+            }
+            return $"PATCHES FULL ({MatchState.MaxStoredRepairPatches}/{MatchState.MaxStoredRepairPatches}) — SAVE KIT";
         }
         return string.Empty;
     }

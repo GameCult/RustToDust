@@ -507,6 +507,10 @@ public sealed class GamepadControllerState
                 Fire = false,
                 FireGroupMask = 0,
                 InteractPickup = false,
+                InteractHold = false,
+                UseRepairKit = false,
+                ExplicitDropId = 0,
+                UseRepairSeq = 0,
                 TargetOp = TargetSelectionOp.None,
                 TargetOpSeq = 0,
                 ExplicitTargetStableId = 0

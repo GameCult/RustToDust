@@ -112,6 +112,9 @@ namespace RustToDust.Net
         public ushort AuthoritativeLockedTargetStableId;
         public byte LockProgressByte;
         public byte TargetLockFlags;
+        public byte LocalStoredRepairPacked;
+        public byte LocalChassisSwapProgressByte;
+        public byte LocalRepairChannelPacked;
         public byte[] LocalCellTempsQuantized = Array.Empty<byte>();
         public float[] LocalMountedTemps = Array.Empty<float>();
         public float[] LocalMountedCooldowns = Array.Empty<float>();
@@ -196,7 +199,7 @@ namespace RustToDust.Net
 
         public static byte[] EncodeClientInput(in ClientInputPacket pkt)
         {
-            byte[] buf = new byte[38];
+            byte[] buf = new byte[41];
             var span = buf.AsSpan();
             span[0] = (byte)LatestPacketKind.ClientInput;
             BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(1), pkt.MatchGeneration);
@@ -212,12 +215,16 @@ namespace RustToDust.Net
             if (pkt.Input.Fire) flags |= 1;
             if (pkt.Input.Brake) flags |= 2;
             if (pkt.Input.InteractPickup) flags |= 4;
+            if (pkt.Input.InteractHold) flags |= 8;
+            if (pkt.Input.UseRepairKit) flags |= 16;
             span[31] = flags;
             BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(32), pkt.InteractSeq);
             span[34] = WeaponGroupRules.SanitizeCommandMask(pkt.Input.FireGroupMask);
             span[35] = (byte)(((byte)pkt.Input.TargetOp & 0x07) | ((pkt.Input.TargetOpSeq & 0x1F) << 3));
             BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(36), pkt.Input.ExplicitTargetStableId);
-            return buf; // 38 B
+            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(38), pkt.Input.ExplicitDropId);
+            span[40] = pkt.Input.UseRepairSeq;
+            return buf; // 41 B
         }
 
         public static bool TryDecodeClientInput(ReadOnlySpan<byte> span, out ClientInputPacket pkt)
@@ -254,6 +261,12 @@ namespace RustToDust.Net
             ushort explicitTargetId = span.Length >= 38
                 ? BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(36))
                 : (ushort)0;
+            ushort explicitDropId = span.Length >= 40
+                ? BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(38))
+                : (ushort)0;
+            byte useRepairSeq = span.Length >= 41
+                ? span[40]
+                : (byte)0;
             pkt = new ClientInputPacket(
                 gen,
                 seq,
@@ -271,7 +284,11 @@ namespace RustToDust.Net
                     fireGroupMask,
                     targetOp,
                     targetOpSeq,
-                    explicitTargetId),
+                    explicitTargetId,
+                    InteractHold: (flags & 8) != 0,
+                    UseRepairKit: (flags & 16) != 0,
+                    ExplicitDropId: explicitDropId,
+                    UseRepairSeq: useRepairSeq),
                 interactSeq);
             return true;
         }
@@ -418,6 +435,17 @@ namespace RustToDust.Net
             BinaryPrimitives.WriteUInt16LittleEndian(buf.Slice(offset), lockedTargetId); offset += 2;
             buf[offset++] = lockProgressByte;
             buf[offset++] = targetLockFlags;
+            buf[offset++] = (byte)(((localContender.StoredNanokits & 0x0F) << 4) | (localContender.StoredRepairPatches & 0x0F));
+            float swapFrac = localContender.ChassisSwapChannelSec > 0f
+                ? Math.Clamp(localContender.ChassisSwapChannelSec / MatchState.ChassisSwapChannelDurationSec, 0f, 1f)
+                : 0f;
+            buf[offset++] = (byte)Math.Clamp((int)MathF.Round(swapFrac * 255f), 0, 255);
+            FieldRepairKind chKind = localContender.RepairChannelKind;
+            float chDur = MatchState.GetRepairChannelDurationSec(chKind);
+            int qChProg = (chKind != FieldRepairKind.None && chDur > 0f)
+                ? Math.Clamp((int)MathF.Round(Math.Clamp(localContender.RepairChannelElapsedSec / chDur, 0f, 1f) * 63f), 0, 63)
+                : 0;
+            buf[offset++] = (byte)((((byte)chKind & 0x03) << 6) | (qChProg & 0x3F));
 
             int cellCountPos = offset++;
             int cellCount = 0;
@@ -536,7 +564,7 @@ namespace RustToDust.Net
         public static bool TryDecodeCorePvs(ReadOnlySpan<byte> span, out DecodedCorePvsSnapshot res)
         {
             res = null!;
-            if (span.Length < 97 || span[0] != (byte)LatestPacketKind.CorePvs)
+            if (span.Length < 100 || span[0] != (byte)LatestPacketKind.CorePvs)
             {
                 return false;
             }
@@ -604,6 +632,9 @@ namespace RustToDust.Net
             decoded.AuthoritativeLockedTargetStableId = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)); offset += 2;
             decoded.LockProgressByte = span[offset++];
             decoded.TargetLockFlags = span[offset++];
+            decoded.LocalStoredRepairPacked = span[offset++];
+            decoded.LocalChassisSwapProgressByte = span[offset++];
+            decoded.LocalRepairChannelPacked = span[offset++];
 
             if (offset >= span.Length) return false;
             int cellCount = span[offset++];

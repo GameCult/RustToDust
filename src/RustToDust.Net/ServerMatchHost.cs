@@ -18,7 +18,7 @@ namespace RustToDust.Net
 {
     public sealed class ServerMatchHost : IDisposable
     {
-        public const ushort ProtocolVersion = 10;
+        public const ushort ProtocolVersion = 11;
         public const long IdleTimeoutMs = 15000;
         private const long RejectOrLeaveLingerMs = 150;
         public const int DroneNearLiveCount = 36;
@@ -60,6 +60,7 @@ namespace RustToDust.Net
             public uint LastEchoSendMs;
             public ushort LastInteractSeq;
             public byte LastTargetOpSeq;
+            public byte LastUseRepairSeq;
             public uint LastJettisonCmdSeq;
             public long JettisonWindowStartUtcMs;
             public int JettisonWindowCount;
@@ -696,6 +697,7 @@ namespace RustToDust.Net
                 peer.LastAcceptedInputSeq = 0;
                 peer.LastInteractSeq = 0;
                 peer.LastTargetOpSeq = 0;
+                peer.LastUseRepairSeq = 0;
                 peer.LastJettisonCmdSeq = 0;
                 peer.JettisonWindowStartUtcMs = 0;
                 peer.JettisonWindowCount = 0;
@@ -1451,7 +1453,7 @@ namespace RustToDust.Net
                         if (interactCmd.ReqSeq != 0 && interactCmd.ReqSeq != intPeer.LastInteractSeq)
                         {
                             intPeer.LastInteractSeq = interactCmd.ReqSeq;
-                            _session.TriggerHumanInteract(intPeer.AssignedContenderId);
+                            _session.TriggerHumanInteract(intPeer.AssignedContenderId, interactCmd.ExplicitDropId);
                         }
                     }
                     break;
@@ -1761,6 +1763,17 @@ namespace RustToDust.Net
                 else
                 {
                     appliedInput = appliedInput with { TargetOp = TargetSelectionOp.None, ExplicitTargetStableId = 0 };
+                }
+            }
+            if (appliedInput.UseRepairKit && appliedInput.UseRepairSeq != 0)
+            {
+                if (appliedInput.UseRepairSeq != peer.LastUseRepairSeq)
+                {
+                    peer.LastUseRepairSeq = appliedInput.UseRepairSeq;
+                }
+                else
+                {
+                    appliedInput = appliedInput with { UseRepairKit = false, UseRepairSeq = 0 };
                 }
             }
             _session.SetHumanInput(peer.AssignedContenderId, appliedInput);

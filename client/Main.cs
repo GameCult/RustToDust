@@ -145,6 +145,8 @@ public partial class Main : Node3D
     private float _realElapsedSeconds;
     private long _lastRealFrameTick;
     private bool _interactQueued;
+    private bool _useRepairQueued;
+    private byte _clientUseRepairSeq;
     private TargetSelectionOp _pendingTargetOp;
     private ushort _pendingExplicitTargetStableId;
     private byte _clientTargetOpSeq;
@@ -3629,6 +3631,11 @@ public partial class Main : Node3D
             {
                 _interactQueued = true;
             }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.UseRepairKit, @event))
+            {
+                _useRepairQueued = true;
+                _clientUseRepairSeq = _clientUseRepairSeq == byte.MaxValue ? (byte)1 : (byte)(_clientUseRepairSeq + 1);
+            }
             else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.ToggleGarage, @event))
             {
                 _hud.ToggleGarage();
@@ -3712,6 +3719,7 @@ public partial class Main : Node3D
         if (IsSoloSimulationPaused)
         {
             _interactQueued = false;
+            _useRepairQueued = false;
             _pendingTargetOp = TargetSelectionOp.None;
             _pendingExplicitTargetStableId = 0;
             return;
@@ -3728,6 +3736,7 @@ public partial class Main : Node3D
             input = new PlayerInput(0f, 0f, 0f, 0f, false, false, false);
         }
         _interactQueued = false;
+        _useRepairQueued = false;
         _pendingTargetOp = TargetSelectionOp.None;
         _pendingExplicitTargetStableId = 0;
 
@@ -4595,6 +4604,12 @@ public partial class Main : Node3D
         }
         bool fire = fireGroupMask != 0;
 
+        bool interactHold = !inPod && !pointerOnHud && GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.Interact);
+        int hoveredDropId = !inPod ? _hud.HoveredInteractableDropId : 0;
+        ushort explicitDropId = hoveredDropId > 0 && hoveredDropId <= ushort.MaxValue
+            ? (ushort)hoveredDropId
+            : (ushort)0;
+
         var kbInput = new PlayerInput(
             Throttle: throttle,
             Steer: steer,
@@ -4608,7 +4623,11 @@ public partial class Main : Node3D
             FireGroupMask: fireGroupMask,
             TargetOp: !inPod ? _pendingTargetOp : TargetSelectionOp.None,
             TargetOpSeq: (!inPod && _pendingTargetOp != TargetSelectionOp.None) ? _clientTargetOpSeq : (byte)0,
-            ExplicitTargetStableId: !inPod ? _pendingExplicitTargetStableId : (ushort)0);
+            ExplicitTargetStableId: !inPod ? _pendingExplicitTargetStableId : (ushort)0,
+            InteractHold: interactHold,
+            UseRepairKit: !inPod && _useRepairQueued,
+            ExplicitDropId: explicitDropId,
+            UseRepairSeq: (!inPod && _useRepairQueued) ? _clientUseRepairSeq : (byte)0);
 
         return GamepadControllerState.ComputeMergedCombatInput(in kbInput, in _latestPadCombat, local.Grid.Spec, inPod);
     }

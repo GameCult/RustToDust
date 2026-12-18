@@ -7970,6 +7970,32 @@ public partial class Smoke : Node
             long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
             GD.Print($"SMOKE INFO: Cut 12b-3a HUD HoT bar quads={hotQuads} (base={baseQuads}) steady-state x16 allocs={gcDelta} B");
             Check(gcDelta == 0, $"Cut 12b-3a expected 0 B managed allocs during active HoT HUD Sync x16, got {gcDelta} B");
+
+            // 4. Cut 38a stored-heal badge, stationary repair channel bar, Hold [E] chassis-swap bar & prompt (0 B GC, zero overlap)
+            player.StoredNanokits = 2;
+            player.StoredRepairPatches = 4;
+            player.RepairChannelKind = FieldRepairKind.InstantCoreKit;
+            player.RepairChannelElapsedSec = 1.8f;
+            player.ChassisSwapChannelSec = 0.20f;
+            state.SpawnChassisDrop(player.X + 2.0f, player.Z, Catalog.Paladin);
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            var vpSize = _main.GetViewport().GetVisibleRect().Size;
+            Check(!_main.Hud.HasPanelOverlapOrClip(vpSize),
+                $"Cut 38a expected zero HUD overlap/clip with heal storage + channel + Hold [E] bars at {vpSize}");
+            long gc38aBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 16; i++)
+            {
+                _main.Hud.Sync(_main.Session);
+            }
+            long gc38aDelta = GC.GetAllocatedBytesForCurrentThread() - gc38aBefore;
+            GD.Print($"SMOKE INFO: Cut 38a HUD heal-storage+channels steady-state x16 allocs={gc38aDelta} B");
+            Check(gc38aDelta == 0, $"Cut 38a expected 0 B managed allocs during active heal-storage/channel HUD Sync x16, got {gc38aDelta} B");
+            player.StoredNanokits = 0;
+            player.StoredRepairPatches = 0;
+            player.RepairChannelKind = FieldRepairKind.None;
+            player.RepairChannelElapsedSec = 0f;
+            player.ChassisSwapChannelSec = 0f;
         }
         finally
         {
