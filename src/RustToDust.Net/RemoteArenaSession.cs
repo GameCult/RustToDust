@@ -157,6 +157,8 @@ namespace RustToDust.Net
         private bool _joinSent;
         private bool _joined;
         private bool _everJoined;
+        private bool _awaitingLoadBarrier;
+        private uint _loadedMatchGeneration;
         private string? _lastError;
         private bool _disposed;
 
@@ -356,6 +358,24 @@ namespace RustToDust.Net
         public DropWaveState DropWaveState => _viewState.OrbitalDrop.WaveState;
         public IReadOnlyList<DropPodLifecycleEvent> PodEvents => _viewState.PodEvents;
         public LobbySnapshotDto? LobbyState => _viewState.Phase == MatchPhase.Lobby ? _lobbyState : null;
+        public bool DeferMapLoadedAck { get; set; }
+        public bool IsAwaitingLoadBarrier => _awaitingLoadBarrier;
+
+        public void NotifyClientMapLoaded()
+        {
+            if (_disposed || _matchGeneration == 0) return;
+            _loadedMatchGeneration = _matchGeneration;
+            if (_joined && IsConnectionLive)
+            {
+                long nowMs = CurrentClockUtcMs();
+                _lastKeepaliveUtcMs = nowMs;
+                SendSchemaMessage(new ClientKeepaliveMsg
+                {
+                    ClientSendMs = unchecked((uint)nowMs),
+                    LoadedMatchGeneration = _loadedMatchGeneration
+                });
+            }
+        }
 
         public bool IsContenderVisible(int contenderId) =>
             contenderId >= 0 && contenderId < _contenderVisible.Length && _contenderVisible[contenderId];
@@ -412,15 +432,26 @@ namespace RustToDust.Net
             MatchRules.AdvanceHitEvents(_viewState, fdt);
 
             bool corePvsStale = IsCorePvsStale;
-            if (corePvsStale)
+            if (corePvsStale || _awaitingLoadBarrier)
             {
                 _podStepAccum = 0f;
-                LocalContender.SnapPreviousPose();
-                if (_predWalker is { Initialized: true })
+                if (corePvsStale)
                 {
-                    _predWalker.SnapshotPrev();
+                    LocalContender.SnapPreviousPose();
+                    if (_predWalker is { Initialized: true })
+                    {
+                        _predWalker.SnapshotPrev();
+                    }
+                    FindActivePodForContender(_localContenderId)?.SnapPreviousPose();
                 }
-                FindActivePodForContender(_localContenderId)?.SnapPreviousPose();
+                else
+                {
+                    var pods = _viewState.OrbitalDrop.ActivePods;
+                    for (int i = 0; i < pods.Count; i++)
+                    {
+                        pods[i].SnapPreviousPose();
+                    }
+                }
             }
             else if (_joined && fdt > 0f)
             {
@@ -588,7 +619,7 @@ namespace RustToDust.Net
             {
             }
 
-            if (IsCorePvsStale)
+            if (IsCorePvsStale || _awaitingLoadBarrier)
             {
                 var staleLocal = LocalContender;
                 staleLocal.SnapPreviousPose();
@@ -1236,10 +1267,14 @@ namespace RustToDust.Net
                 nowUtcMs = CurrentClockUtcMs();
             }
 
-            if (_joined && IsConnectionLive && _viewState.Phase == MatchPhase.Lobby && (nowUtcMs - _lastKeepaliveUtcMs) >= 1000)
+            if (_joined && IsConnectionLive && (_viewState.Phase == MatchPhase.Lobby || _awaitingLoadBarrier) && (nowUtcMs - _lastKeepaliveUtcMs) >= 1000)
             {
                 _lastKeepaliveUtcMs = nowUtcMs;
-                SendSchemaMessage(new ClientKeepaliveMsg { ClientSendMs = unchecked((uint)nowUtcMs) });
+                SendSchemaMessage(new ClientKeepaliveMsg
+                {
+                    ClientSendMs = unchecked((uint)nowUtcMs),
+                    LoadedMatchGeneration = _loadedMatchGeneration
+                });
             }
 
             if (_joined && (!IsConnectionLive || (nowUtcMs - _lastServerPacketUtcMs) > ClientDisconnectTimeoutMs))
@@ -1849,6 +1884,7 @@ namespace RustToDust.Net
 
         private void StepAllReplicatedPods(float dt)
         {
+            if (_awaitingLoadBarrier) return;
             var local = LocalContender;
             if (local.IsInDropPod)
             {
@@ -2031,6 +2067,7 @@ namespace RustToDust.Net
                 _lobbyState = null;
             }
             _viewState.Phase = pkt.Phase;
+            _awaitingLoadBarrier = pkt.AwaitingLoadBarrier;
             _viewState.WinnerContenderId = pkt.WinnerContenderId;
             _viewState.Spectators.SetReplicatedSafeRadius(pkt.SafeRadius);
             _localDetectedByCount = pkt.DetectedByCount;
@@ -2249,7 +2286,7 @@ namespace RustToDust.Net
                 float savedScorch = localPod.Scorch;
                 float savedHeatGlow = localPod.HeatGlow;
 
-                float projSec = Math.Clamp(_smoothedHalfRttSec, 0f, 0.15f);
+                float projSec = _awaitingLoadBarrier ? 0f : Math.Clamp(_smoothedHalfRttSec, 0f, 0.15f);
                 localPod.AllowFlatRoofLanding = local.IsHuman && _viewState.MapKind == ArenaMapKind.Sion;
                 int wholeTicks = (int)(projSec / ArenaSession.FixedDt);
                 float remSec = projSec - wholeTicks * ArenaSession.FixedDt;
@@ -3066,11 +3103,25 @@ namespace RustToDust.Net
                             DisconnectGracefully(resetMismatchReason ?? "Sion map asset hash mismatch");
                             return;
                         }
+                        _loadedMatchGeneration = 0;
+                        _awaitingLoadBarrier = false;
                         ApplyInitialMatchState(reset.FullInitialState, reset.AssignedContenderId);
-                        long postResetUtcMs = CurrentClockUtcMs();
-                        if (_joined && IsConnectionLive)
+                        if (_viewState.Phase == MatchPhase.Active)
                         {
-                            SendSchemaMessage(new ClientKeepaliveMsg { ClientSendMs = unchecked((uint)postResetUtcMs) });
+                            _awaitingLoadBarrier = true;
+                            if (!DeferMapLoadedAck)
+                            {
+                                NotifyClientMapLoaded();
+                            }
+                        }
+                        else if (_joined && IsConnectionLive)
+                        {
+                            long postResetUtcMs = CurrentClockUtcMs();
+                            SendSchemaMessage(new ClientKeepaliveMsg
+                            {
+                                ClientSendMs = unchecked((uint)postResetUtcMs),
+                                LoadedMatchGeneration = _loadedMatchGeneration
+                            });
                         }
                         break;
                     case MatchStartedEvent started:
@@ -3079,10 +3130,15 @@ namespace RustToDust.Net
                             bool wasLobby = _viewState.Phase == MatchPhase.Lobby;
                             _viewState.Phase = MatchPhase.Active;
                             _lobbyState = null;
+                            _awaitingLoadBarrier = true;
                             if (wasLobby && _predWorld is not null)
                             {
                                 var local = LocalContender;
                                 SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
+                            }
+                            if (!DeferMapLoadedAck)
+                            {
+                                NotifyClientMapLoaded();
                             }
                         }
                         break;

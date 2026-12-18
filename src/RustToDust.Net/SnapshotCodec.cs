@@ -85,6 +85,7 @@ namespace RustToDust.Net
         public uint EchoSendMs;
         public float SafeRadius;
         public MatchPhase Phase;
+        public bool AwaitingLoadBarrier;
         public int? WinnerContenderId;
         public byte DetectedByCount;
         public int InArcWeapons;
@@ -318,7 +319,8 @@ namespace RustToDust.Net
             Vector3 localAngVel,
             IReadOnlyList<NetContenderState> pvsContenders,
             IReadOnlyList<NetWalkerEntry> pvsWalkers,
-            IReadOnlyList<NetSpectatorState> combatSpectators) =>
+            IReadOnlyList<NetSpectatorState> combatSpectators,
+            bool awaitingLoadBarrier = false) =>
             EncodeCorePvs(
                 matchGeneration,
                 snapshotSeq,
@@ -336,7 +338,8 @@ namespace RustToDust.Net
                 pvsContenders,
                 pvsWalkers,
                 combatSpectators,
-                out _);
+                out _,
+                awaitingLoadBarrier: awaitingLoadBarrier);
 
         public static byte[] EncodeCorePvs(
             uint matchGeneration,
@@ -359,7 +362,8 @@ namespace RustToDust.Net
             byte currentWaveIndex = 0,
             ushort nextWaveAtTick = ushort.MaxValue,
             bool respawnCutoffReached = false,
-            OrbitalPodPhase localPodPhase = OrbitalPodPhase.Freefall)
+            OrbitalPodPhase localPodPhase = OrbitalPodPhase.Freefall,
+            bool awaitingLoadBarrier = false)
         {
             Span<byte> buf = stackalloc byte[MaxLatestPayloadBytes];
             int offset = 0;
@@ -380,6 +384,7 @@ namespace RustToDust.Net
                 _ => 0
             };
             if (winnerContenderId.HasValue) phaseByte |= 0x04;
+            if (awaitingLoadBarrier) phaseByte |= 0x08;
             buf[offset++] = phaseByte;
             buf[offset++] = (byte)(sbyte)(winnerContenderId ?? -1);
             buf[offset++] = detectedByCount;
@@ -588,6 +593,7 @@ namespace RustToDust.Net
                 2 => MatchPhase.Lobby,
                 _ => MatchPhase.Active
             };
+            decoded.AwaitingLoadBarrier = (phaseByte & 0x08) != 0;
             sbyte winnerRaw = (sbyte)span[offset++];
             decoded.WinnerContenderId = (phaseByte & 0x04) != 0 ? winnerRaw : null;
             decoded.DetectedByCount = span[offset++];

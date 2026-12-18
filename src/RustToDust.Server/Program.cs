@@ -27,6 +27,7 @@ namespace RustToDust.Server
             }
             int maxHumans = MatchState.ContenderCount;
             double autoRestartSec = 8.0;
+            bool autoRestartSecSpecified = false;
             double durationSec = 0.0;
             bool allowClientReset = false;
             string? directoryUrl = Environment.GetEnvironmentVariable("RTD_DIRECTORY_URL");
@@ -34,7 +35,7 @@ namespace RustToDust.Server
             string publicHost = Environment.GetEnvironmentVariable("RTD_PUBLIC_HOST") ?? "auto";
             bool startInLobby = TryParseBool(Environment.GetEnvironmentVariable("RTD_LOBBY"), false);
             int minHumansToStart = TryParseInt(Environment.GetEnvironmentVariable("RTD_MIN_HUMANS"), 1);
-            bool restartToLobby = TryParseBool(Environment.GetEnvironmentVariable("RTD_RESTART_TO_LOBBY"), false);
+            bool? restartToLobbyOverride = TryParseNullableBool(Environment.GetEnvironmentVariable("RTD_RESTART_TO_LOBBY"));
             int squadSize = Math.Clamp(TryParseInt(Environment.GetEnvironmentVariable("RTD_SQUAD_SIZE"), 3), 1, 4);
             string? scarFilePath = Environment.GetEnvironmentVariable("RTD_SCAR_FILE");
             bool persistScars = TryParseBool(Environment.GetEnvironmentVariable("RTD_PERSIST_SCARS"), true);
@@ -77,8 +78,8 @@ namespace RustToDust.Server
                 }
                 else if (a == "--max-humans" && i + 1 < args.Length) maxHumans = TryParseInt(args[++i], maxHumans);
                 else if (a.StartsWith("--max-humans=", StringComparison.Ordinal)) maxHumans = TryParseInt(a.Substring("--max-humans=".Length), maxHumans);
-                else if (a == "--auto-restart-sec" && i + 1 < args.Length) autoRestartSec = TryParseDouble(args[++i], autoRestartSec);
-                else if (a.StartsWith("--auto-restart-sec=", StringComparison.Ordinal)) autoRestartSec = TryParseDouble(a.Substring("--auto-restart-sec=".Length), autoRestartSec);
+                else if (a == "--auto-restart-sec" && i + 1 < args.Length) { autoRestartSec = TryParseDouble(args[++i], autoRestartSec); autoRestartSecSpecified = true; }
+                else if (a.StartsWith("--auto-restart-sec=", StringComparison.Ordinal)) { autoRestartSec = TryParseDouble(a.Substring("--auto-restart-sec=".Length), autoRestartSec); autoRestartSecSpecified = true; }
                 else if (a == "--duration-sec" && i + 1 < args.Length) durationSec = TryParseDouble(args[++i], durationSec);
                 else if (a.StartsWith("--duration-sec=", StringComparison.Ordinal)) durationSec = TryParseDouble(a.Substring("--duration-sec=".Length), durationSec);
                 else if (a == "--allow-client-reset") allowClientReset = true;
@@ -93,7 +94,8 @@ namespace RustToDust.Server
                 else if (a == "--lobby") startInLobby = true;
                 else if (a == "--min-humans" && i + 1 < args.Length) minHumansToStart = TryParseInt(args[++i], minHumansToStart);
                 else if (a.StartsWith("--min-humans=", StringComparison.Ordinal)) minHumansToStart = TryParseInt(a.Substring("--min-humans=".Length), minHumansToStart);
-                else if (a == "--restart-to-lobby") restartToLobby = true;
+                else if (a == "--restart-to-lobby") restartToLobbyOverride = true;
+                else if (a == "--no-restart-to-lobby") restartToLobbyOverride = false;
                 else if (a == "--squad-size" && i + 1 < args.Length) squadSize = Math.Clamp(TryParseInt(args[++i], squadSize), 1, 4);
                 else if (a.StartsWith("--squad-size=", StringComparison.Ordinal)) squadSize = Math.Clamp(TryParseInt(a.Substring("--squad-size=".Length), squadSize), 1, 4);
                 else if (a == "--scar-file" && i + 1 < args.Length) scarFilePath = args[++i];
@@ -118,6 +120,12 @@ namespace RustToDust.Server
                 else if (a.StartsWith("--rpk-key-file=", StringComparison.Ordinal)) rpkKeyFilePath = a.Substring("--rpk-key-file=".Length);
                 else if (a == "--ping-port" && i + 1 < args.Length) pingPort = TryParseOptionalInt(args[++i]) ?? pingPort;
                 else if (a.StartsWith("--ping-port=", StringComparison.Ordinal)) pingPort = TryParseOptionalInt(a.Substring("--ping-port=".Length)) ?? pingPort;
+            }
+
+            bool restartToLobby = restartToLobbyOverride ?? startInLobby;
+            if (restartToLobby && !autoRestartSecSpecified)
+            {
+                autoRestartSec = 12.0;
             }
 
             if (!CosmeticTrustedKeys.TryParseAndMerge(

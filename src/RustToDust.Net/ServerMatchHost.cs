@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -20,6 +21,7 @@ namespace RustToDust.Net
     {
         public const ushort ProtocolVersion = 12;
         public const long IdleTimeoutMs = 15000;
+        public const int DefaultLoadBarrierTimeoutMs = 18_000;
         private const long RejectOrLeaveLingerMs = 150;
         public const int DroneNearLiveCount = 36;
         public const int DroneFarMinChunkCount = 4;
@@ -84,6 +86,7 @@ namespace RustToDust.Net
             public int LastSentDeathRecapVersion;
             public int LastSentCombatStatsVersion;
             public float LastSentCombatStatsTime = -10f;
+            public uint LoadedMatchGeneration;
         }
 
         private struct EntityPvsTracker
@@ -147,6 +150,7 @@ namespace RustToDust.Net
         private IReadOnlySet<ushort> _hostVerifiedSkuIds = CosmeticEntitlementVerifier.EmptySkuSet;
         private uint _matchGeneration = 1;
         private uint _simTick;
+        private uint _barrierStepTick;
         private uint _snapshotSeq;
         private uint _droneSnapshotSeq;
         private ulong _eventBatchSeq = 1;
@@ -172,6 +176,11 @@ namespace RustToDust.Net
         private SionLiveWeatherProvider? _liveWeatherProvider;
         private bool _ownsLiveWeatherProvider;
         private readonly bool _randomizeRestartSeed;
+        private readonly int _loadBarrierTimeoutMs;
+        private bool _loadBarrierActive;
+        private long _loadBarrierStartUtcMs;
+        private uint _hostLoadedMatchGeneration;
+        private bool _forceCoreSnapshot;
         private bool _disposed;
 
         public ServerMatchHost(
@@ -198,9 +207,13 @@ namespace RustToDust.Net
             bool randomizeRestartSeed = false,
             byte[]? rpkSeed = null,
             int? pingPort = null,
-            QuicTrustPolicy? clientTrust = null)
+            QuicTrustPolicy? clientTrust = null,
+            int loadBarrierTimeoutMs = DefaultLoadBarrierTimeoutMs,
+            bool deferHostLoadedAck = false)
         {
             _randomizeRestartSeed = randomizeRestartSeed;
+            _loadBarrierTimeoutMs = Math.Max(0, loadBarrierTimeoutMs);
+            DeferHostLoadedAck = deferHostLoadedAck;
             _botTier = botTier;
             _allowAllCosmetics = allowAllCosmetics;
             _trustedIssuerPublicKeys = CopyTrustedIssuerKeys(trustedIssuerPublicKeys ?? CosmeticTrustedKeys.DefaultKeys);
@@ -445,6 +458,20 @@ namespace RustToDust.Net
         public int MaxHumans => _maxHumans;
         public int ConnectedHumanCount => _peersByEndpoint.Count + (_hostContenderId.HasValue ? 1 : 0);
         internal int RemotePeerCount => _peersByEndpoint.Count;
+        public bool DeferHostLoadedAck { get; set; }
+        public bool IsAwaitingLoadBarrier => _loadBarrierActive;
+
+        public void NotifyHostClientLoaded() => NotifyHostClientLoaded(_matchGeneration);
+
+        public void NotifyHostClientLoaded(uint matchGeneration)
+        {
+            if (!_hostContenderId.HasValue) return;
+            if (matchGeneration == _matchGeneration || matchGeneration == 0)
+            {
+                _hostLoadedMatchGeneration = _matchGeneration;
+                TryReleaseLoadBarrier(0, allowTimeout: false);
+            }
+        }
 
         internal bool PollIncomingAndHasInputSeq(long nowUtcMs, int contenderId, uint minInputSeq)
         {
@@ -645,6 +672,26 @@ namespace RustToDust.Net
                 }
             }
 
+            byte prevSquadSize = _session.State.SquadSize;
+            byte? preservedHostSquadId = (_hostContenderId.HasValue && _hostContenderId.Value >= 0 && _hostContenderId.Value < _session.State.Contenders.Count)
+                ? _session.State.Contenders[_hostContenderId.Value].SquadId
+                : null;
+            Dictionary<string, byte>? preservedPeerSquadIds = null;
+            if (_squadSize == prevSquadSize)
+            {
+                foreach (var peer in _peersByEndpoint.Values)
+                {
+                    if (!peer.Active) continue;
+                    int oldSlot = peer.AssignedContenderId;
+                    if (oldSlot >= 0 && oldSlot < _session.State.Contenders.Count)
+                    {
+                        preservedPeerSquadIds ??= new Dictionary<string, byte>(StringComparer.Ordinal);
+                        preservedPeerSquadIds[peer.EndpointKey] = _session.State.Contenders[oldSlot].SquadId;
+                    }
+                }
+            }
+
+            var resetSw = Stopwatch.StartNew();
             _session.Dispose();
             _constructingSession = true;
             try
@@ -663,8 +710,14 @@ namespace RustToDust.Net
             {
                 _constructingSession = false;
             }
+            resetSw.Stop();
             _matchGeneration++;
             _simTick = 0;
+            _barrierStepTick = 0;
+            _loadBarrierActive = false;
+            _loadBarrierStartUtcMs = 0;
+            _hostLoadedMatchGeneration = 0;
+            _forceCoreSnapshot = false;
             _droneSnapshotSeq = 0;
             _roundCompletedElapsed = 0f;
             _lastBroadcastCountdownSec = -1;
@@ -688,10 +741,13 @@ namespace RustToDust.Net
                 if (_hostContenderId.Value >= 0 && _hostContenderId.Value < _session.State.Contenders.Count)
                 {
                     _session.State.Contenders[_hostContenderId.Value].Cosmetics = _hostApprovedCosmetics;
+                    if (_squadSize == prevSquadSize && preservedHostSquadId.HasValue)
+                    {
+                        RestorePreservedSquadId(_hostContenderId.Value, preservedHostSquadId.Value);
+                    }
                 }
             }
             ApplyConfiguredWeatherToSession(emitEvent: false);
-            InitLobbyMetadata(_session);
 
             foreach (var peer in _peersByEndpoint.Values)
             {
@@ -707,13 +763,22 @@ namespace RustToDust.Net
                 peer.LastSentDeathRecapVersion = 0;
                 peer.LastSentCombatStatsVersion = 0;
                 peer.LastSentCombatStatsTime = -10f;
+                peer.LoadedMatchGeneration = 0;
+                peer.LastHeardUtcMs += resetSw.ElapsedMilliseconds;
                 _session.SetHumanSlot(slot, true, peer.Callsign);
                 if (slot >= 0 && slot < _session.State.Contenders.Count)
                 {
                     _session.State.Contenders[slot].Cosmetics = peer.ApprovedCosmetics;
+                    if (preservedPeerSquadIds is not null &&
+                        preservedPeerSquadIds.TryGetValue(peer.EndpointKey, out byte savedSquadId))
+                    {
+                        RestorePreservedSquadId(slot, savedSquadId);
+                    }
                 }
                 _reconnectTokens[peer.ReconnectToken] = (slot, peer.Callsign);
             }
+
+            InitLobbyMetadata(_session);
 
             foreach (var peer in _peersByEndpoint.Values)
             {
@@ -736,6 +801,81 @@ namespace RustToDust.Net
                     MatchGeneration = _matchGeneration,
                     Events = new List<ISimEvent> { reset }
                 });
+            }
+
+            if (startInLobby)
+            {
+                BroadcastLobbySnapshot();
+            }
+            else if (ConnectedHumanCount > 0)
+            {
+                BeginLoadBarrier(nowUtcMs: null);
+            }
+        }
+
+        private void RestorePreservedSquadId(int slot, byte savedSquadId)
+        {
+            if (slot < 0 || slot >= _session.State.Contenders.Count) return;
+            int maxSquads = (MatchState.ContenderCount + _squadSize - 1) / _squadSize;
+            if (savedSquadId >= maxSquads || _session.State.Contenders[slot].SquadId == savedSquadId) return;
+
+            byte curSq = _session.State.Contenders[slot].SquadId;
+            for (int i = 0; i < _session.State.Contenders.Count; i++)
+            {
+                if (i != slot && !_session.State.Contenders[i].IsHuman && _session.State.Contenders[i].SquadId == savedSquadId)
+                {
+                    _session.State.Contenders[i].SquadId = curSq;
+                    break;
+                }
+            }
+            _session.State.Contenders[slot].SquadId = savedSquadId;
+        }
+
+        private void BeginLoadBarrier(long? nowUtcMs)
+        {
+            if (_session.State.Phase != MatchPhase.Active)
+            {
+                _loadBarrierActive = false;
+                _loadBarrierStartUtcMs = 0;
+                return;
+            }
+            _loadBarrierActive = true;
+            _loadBarrierStartUtcMs = nowUtcMs ?? long.MinValue;
+            _forceCoreSnapshot = true;
+            TryReleaseLoadBarrier(nowUtcMs ?? 0, allowTimeout: nowUtcMs.HasValue);
+        }
+
+        private void TryReleaseLoadBarrier(long nowUtcMs, bool allowTimeout = true)
+        {
+            if (!_loadBarrierActive) return;
+            if (_session.State.Phase != MatchPhase.Active)
+            {
+                _loadBarrierActive = false;
+                _loadBarrierStartUtcMs = 0;
+                return;
+            }
+
+            bool hostReady = !_hostContenderId.HasValue || !DeferHostLoadedAck || _hostLoadedMatchGeneration == _matchGeneration;
+            bool allRemotePeersReady = true;
+            foreach (var peer in _peersByEndpoint.Values)
+            {
+                if (!peer.Active) continue;
+                if (peer.LoadedMatchGeneration != _matchGeneration)
+                {
+                    allRemotePeersReady = false;
+                    break;
+                }
+            }
+
+            bool timedOut = allowTimeout &&
+                            _loadBarrierStartUtcMs != long.MinValue &&
+                            (nowUtcMs - _loadBarrierStartUtcMs) >= _loadBarrierTimeoutMs;
+            if ((hostReady && allRemotePeersReady) || timedOut)
+            {
+                _loadBarrierActive = false;
+                _loadBarrierStartUtcMs = 0;
+                _forceCoreSnapshot = true;
+                LogMessage?.Invoke($"[tick {_simTick}] Load barrier released for match gen {_matchGeneration} (timedOut={timedOut}, humans={ConnectedHumanCount})");
             }
         }
 
@@ -1056,7 +1196,10 @@ namespace RustToDust.Net
                 if (lobby.CountdownSeconds.Value <= 0f)
                 {
                     _lastBroadcastCountdownSec = -1;
-                    _session.StartFromLobby(_matchGeneration);
+                    if (_session.StartFromLobby(_matchGeneration))
+                    {
+                        BeginLoadBarrier(nowUtcMs);
+                    }
                 }
                 else
                 {
@@ -1069,8 +1212,21 @@ namespace RustToDust.Net
                 }
             }
 
-            _session.Step();
-            _simTick++;
+            if (_loadBarrierActive && _loadBarrierStartUtcMs == long.MinValue)
+            {
+                _loadBarrierStartUtcMs = nowUtcMs;
+            }
+            TryReleaseLoadBarrier(nowUtcMs, allowTimeout: true);
+
+            if (!_loadBarrierActive)
+            {
+                _session.Step();
+                _simTick++;
+            }
+            else
+            {
+                _barrierStepTick++;
+            }
 
             if (_configuredWeatherMode == WeatherMode.LiveSion &&
                 _session.State.MapKind == ArenaMapKind.Sion &&
@@ -1512,10 +1668,15 @@ namespace RustToDust.Net
                         }
                     }
                     break;
-                case ClientKeepaliveMsg:
+                case ClientKeepaliveMsg keepalive:
                     if (_peersByEndpoint.TryGetValue(epKey, out var keepPeer) && keepPeer.Active && ReferenceEquals(keepPeer.Session, session))
                     {
                         keepPeer.LastHeardUtcMs = nowUtcMs;
+                        if (keepalive.LoadedMatchGeneration == _matchGeneration && _matchGeneration != 0)
+                        {
+                            keepPeer.LoadedMatchGeneration = keepalive.LoadedMatchGeneration;
+                            TryReleaseLoadBarrier(nowUtcMs, allowTimeout: false);
+                        }
                     }
                     break;
             }
@@ -1840,6 +2001,7 @@ namespace RustToDust.Net
                 ReevaluateLobbyCountdown(lobby);
                 BroadcastLobbySnapshot();
             }
+            TryReleaseLoadBarrier(0, allowTimeout: false);
             LogMessage?.Invoke($"[tick {_simTick}] Peer #{peer.PeerId} '{peer.Callsign}' disconnected from slot {slot} ({reason}), humans={ConnectedHumanCount}/{_maxHumans}");
         }
 
@@ -2618,11 +2780,13 @@ namespace RustToDust.Net
         {
             if (_peersByEndpoint.Count == 0) return;
 
-            bool sendCore = (_simTick % 2) == 0;   // 30 Hz
-            bool sendRadar = (_simTick % 6) == 0;  // 10 Hz
+            uint cadenceTick = _simTick + _barrierStepTick;
+            bool sendCore = (cadenceTick % 2) == 0 || _forceCoreSnapshot;   // 30 Hz
+            _forceCoreSnapshot = false;
+            bool sendRadar = (cadenceTick % 6) == 0;  // 10 Hz
             bool hasDrones = _session.State.CameraDrones is { Count: > 0 };
-            bool sendDroneNear = hasDrones && (_simTick % 12) == 0; // 5 Hz (36 closest + active Reentry)
-            bool sendDroneFar = hasDrones && (_simTick % 20) == 6;  // 3 Hz (4 chunks of 51 far drones = 1.33 s full refresh)
+            bool sendDroneNear = hasDrones && (cadenceTick % 12) == 0; // 5 Hz (36 closest + active Reentry)
+            bool sendDroneFar = hasDrones && (cadenceTick % 20) == 6;  // 3 Hz (4 chunks of 51 far drones = 1.33 s full refresh)
             if (!sendCore && !sendRadar && !sendDroneNear && !sendDroneFar) return;
 
             if (sendCore) _snapshotSeq++;
@@ -2918,7 +3082,8 @@ namespace RustToDust.Net
                 (byte)wave.CurrentWaveIndex,
                 nextWaveAtTick,
                 wave.RespawnCutoffReached,
-                localPodPhase);
+                localPodPhase,
+                awaitingLoadBarrier: _loadBarrierActive);
 
             SendLatestToPeer(peer, corePayload);
 

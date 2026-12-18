@@ -627,6 +627,7 @@ namespace RustToDust.Core
     public sealed class ClientKeepaliveMsg : ISchemaWireMessage
     {
         [Key(0)] public uint ClientSendMs { get; set; }
+        [Key(1)] public uint LoadedMatchGeneration { get; set; }
     }
 
     public enum WeaponGroupCmdAction : byte

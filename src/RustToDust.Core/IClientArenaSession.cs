@@ -50,6 +50,8 @@ namespace RustToDust.Core
         DropWaveState DropWaveState { get; }
         IReadOnlyList<DropPodLifecycleEvent> PodEvents { get; }
         LobbySnapshotDto? LobbyState => null;
+        bool IsAwaitingLoadBarrier => false;
+        void NotifyClientMapLoaded() { }
 
         bool IsContenderVisible(int contenderId);
         bool IsSpectatorVisible(int spectatorId);

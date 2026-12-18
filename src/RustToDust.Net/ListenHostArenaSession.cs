@@ -9,6 +9,7 @@ namespace RustToDust.Net
     public sealed class ListenHostArenaSession : IClientArenaSession
     {
         private readonly ServerMatchHost _host;
+        private readonly bool _usesLobby;
 
         public ListenHostArenaSession(
             IPAddress bindAddress,
@@ -26,6 +27,7 @@ namespace RustToDust.Net
             byte[]? rpkSeed = null,
             int? pingPort = null)
         {
+            _usesLobby = startInLobby;
             _host = new ServerMatchHost(
                 bindAddress,
                 port,
@@ -38,6 +40,7 @@ namespace RustToDust.Net
                 startInLobby: startInLobby,
                 serverName: serverName,
                 minHumansToStart: minHumansToStart,
+                restartToLobby: startInLobby,
                 squadSize: squadSize,
                 allowAllCosmetics: allowAllCosmetics,
                 trustedIssuerPublicKeys: trustedIssuerPublicKeys,
@@ -47,6 +50,12 @@ namespace RustToDust.Net
         }
 
         public ServerMatchHost Host => _host;
+        public bool DeferHostLoadedAck
+        {
+            get => _host.DeferHostLoadedAck;
+            set => _host.DeferHostLoadedAck = value;
+        }
+        public bool IsAwaitingLoadBarrier => _host.IsAwaitingLoadBarrier;
         public MatchState ViewState => _host.Session.State;
         public int LocalContenderId => 0;
         public ContenderState LocalContender => _host.Session.State.Contenders[0];
@@ -137,7 +146,9 @@ namespace RustToDust.Net
         public void RepairArenaScars() => _host.RepairArenaScars();
 
         public void RequestNewMatch(int seed, ArenaMapKind mapKind) =>
-            _host.ResetMatch(seed, mapKind);
+            _host.ResetMatch(seed, mapKind, startInLobby: _usesLobby);
+
+        public void NotifyClientMapLoaded() => _host.NotifyHostClientLoaded();
 
         public bool SetLobbyReady(bool ready) => _host.SetLobbyReady(0, ready);
         public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) => _host.ConfigureLobby(0, seed, mapKind);
