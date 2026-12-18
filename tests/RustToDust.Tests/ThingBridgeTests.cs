@@ -1280,7 +1280,7 @@ public sealed class ThingBridgeTests
         for (int i = 0; i < MatchState.ContenderCount; i++)
         {
             string key = $"{i:00}";
-            host.AdmitStateArray(ThingUiLayer.DefaultProviderId, LobbySurfaceBuilder.LobbySlotSchema, $"{LobbySurfaceBuilder.LobbySlotKeyPrefix}{key}", (ref MessagePackWriter w) =>
+            host.AdmitStateArray(LobbySurfaceBuilder.DefaultProviderId, LobbySurfaceBuilder.LobbySlotSchema, $"{LobbySurfaceBuilder.LobbySlotKeyPrefix}{key}", (ref MessagePackWriter w) =>
             {
                 w.WriteArrayHeader(LobbySurfaceBuilder.LobbySlotMembers.Length);
                 w.Write(key);
@@ -1301,7 +1301,7 @@ public sealed class ThingBridgeTests
 
         static void AdmitLobbyState(ThingHostSession h, string title, bool isHost, bool showReady, bool readyVal, bool showLaunch)
         {
-            h.AdmitStateArray(ThingUiLayer.DefaultProviderId, LobbySurfaceBuilder.LobbyStateSchema, LobbySurfaceBuilder.LobbyStateKey, (ref MessagePackWriter w) =>
+            h.AdmitStateArray(LobbySurfaceBuilder.DefaultProviderId, LobbySurfaceBuilder.LobbyStateSchema, LobbySurfaceBuilder.LobbyStateKey, (ref MessagePackWriter w) =>
             {
                 w.WriteArrayHeader(LobbySurfaceBuilder.LobbyStateMembers.Length);
                 w.Write(title);
@@ -1347,27 +1347,33 @@ public sealed class ThingBridgeTests
             });
         }
 
-        host.ShowSurface(ThingUiLayer.DefaultProviderId, doc.RecordKey);
+        static bool HasText(ThingFrameResult f, string needle) =>
+            f.Commands.Any(c => c.Kind == ThingNative.CmdText && f.ReadSpanUtf8(c.Off1, c.Len1).Contains(needle, StringComparison.Ordinal));
+
+        host.ShowSurface(LobbySurfaceBuilder.DefaultProviderId, doc.RecordKey);
         host.PushFocus(true);
 
         // 1. Solo mode: READY UP hidden, LAUNCH DROP visible, 0 diagnostics in 1280x720
         AdmitLobbyState(host, "SOLO DEPLOYMENT BRIEFING", isHost: true, showReady: false, readyVal: false, showLaunch: true);
         ThingFrameResult soloFrame = host.Frame(0, 1280f, 720f, 1f);
         Assert.Empty(soloFrame.Diagnostics);
-        Assert.DoesNotContain(soloFrame.Commands, c => c.Kind == ThingNative.CmdDrawText && (c.Text ?? "").Contains("READY UP", StringComparison.Ordinal));
-        Assert.Contains(soloFrame.Commands, c => c.Kind == ThingNative.CmdDrawText && (c.Text ?? "").Contains("LAUNCH DROP", StringComparison.Ordinal));
-        Assert.Contains(soloFrame.Commands, c => c.Kind == ThingNative.CmdDrawText && (c.Text ?? "").Contains("TIME OF DAY", StringComparison.Ordinal));
+        Assert.False(HasText(soloFrame, "READY UP"));
+        Assert.True(HasText(soloFrame, "LAUNCH DROP"));
+        Assert.True(HasText(soloFrame, "TIME OF DAY"));
+        ThingCmd panel = soloFrame.Commands.First(c =>
+            c.Kind == ThingNative.CmdFillRect && c.W >= 800f && c.H >= 500f && c.W < 1276f && c.H < 716f);
+        Assert.True(panel.X >= 0f && panel.Y >= 0f && panel.X + panel.W <= 1280.5f && panel.Y + panel.H <= 720.5f);
 
         // 2. Hosted Lobby mode: READY UP visible + LAUNCH DROP visible, 0 diagnostics
         AdmitLobbyState(host, "PRE-MATCH ORBITAL LOBBY", isHost: true, showReady: true, readyVal: false, showLaunch: true);
         ThingFrameResult hostFrame = host.Frame(16, 1280f, 720f, 1f);
         Assert.Empty(hostFrame.Diagnostics);
-        Assert.Contains(hostFrame.Commands, c => c.Kind == ThingNative.CmdDrawText && (c.Text ?? "").Contains("READY UP", StringComparison.Ordinal));
+        Assert.True(HasText(hostFrame, "READY UP"));
 
         // 3. Remote Client read-only mode: LAUNCH DROP hidden, 0 diagnostics
         AdmitLobbyState(host, "PRE-MATCH ORBITAL LOBBY", isHost: false, showReady: true, readyVal: true, showLaunch: false);
         ThingFrameResult clientFrame = host.Frame(32, 1280f, 720f, 1f);
         Assert.Empty(clientFrame.Diagnostics);
-        Assert.DoesNotContain(clientFrame.Commands, c => c.Kind == ThingNative.CmdDrawText && (c.Text ?? "").Contains("LAUNCH DROP", StringComparison.Ordinal));
+        Assert.False(HasText(clientFrame, "LAUNCH DROP"));
     }
 }

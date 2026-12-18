@@ -9,7 +9,8 @@ namespace RustToDust.Client;
 
 public static class LobbySurfaceBuilder
 {
-    public static readonly string LobbySurfaceKey = ThingKeys.SurfaceKey(ThingUiLayer.DefaultProviderId, "lobby");
+    public const string DefaultProviderId = "rtd.ui";
+    public static readonly string LobbySurfaceKey = ThingKeys.SurfaceKey(DefaultProviderId, "lobby");
 
     public const string LobbyStateSchema = "rtd.lobby.state.v1";
     public const string LobbyStateKey = "rtd:state:lobby";
@@ -191,7 +192,7 @@ public static class LobbySurfaceBuilder
 
     public static SurfaceDocument BuildLobbySurface()
     {
-        var st = new StateRef(ThingUiLayer.DefaultProviderId, LobbyStateSchema, LobbyStateKey);
+        var st = new StateRef(DefaultProviderId, LobbyStateSchema, LobbyStateKey);
 
         var headerRow = Row("lobby_hdr_row", new ThingNode[]
         {
@@ -398,7 +399,7 @@ public static class LobbySurfaceBuilder
                 Label("lobby_roster_hdr", "CONTENDER ROSTER (SLOTS 01 – 12)  •  CLICK BOT TO INSPECT", "caption_orange"),
                 Repeat(
                     "lobby_slots_repeat",
-                    new RecordsSource(ThingUiLayer.DefaultProviderId, LobbySlotSchema, LobbySlotKeyPrefix),
+                    new RecordsSource(DefaultProviderId, LobbySlotSchema, LobbySlotKeyPrefix),
                     "key",
                     slotTemplate),
                 BoundLabel("lobby_roster_summary", st, "roster_summary", "caption_olive"),
@@ -532,7 +533,7 @@ public static class LobbySurfaceBuilder
             role: new RoleDialog());
 
         return new SurfaceDocument(
-            ThingUiLayer.DefaultProviderId,
+            DefaultProviderId,
             "lobby",
             version: 1,
             title: "Pre-Match Orbital Lobby",
