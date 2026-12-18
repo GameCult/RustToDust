@@ -795,7 +795,9 @@ namespace RustToDust.Tests
                 nowMs += 16;
                 host.StepOnce(nowMs);
                 clientA.PumpNetwork(nowMs);
-                if (host.Session.State.Phase == MatchPhase.Active && clientA.ViewState.Phase == MatchPhase.Active)
+                if (host.Session.State.Phase == MatchPhase.Active &&
+                    clientA.ViewState.Phase == MatchPhase.Active &&
+                    !host.IsAwaitingLoadBarrier)
                 {
                     break;
                 }

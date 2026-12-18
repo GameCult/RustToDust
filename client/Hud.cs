@@ -270,6 +270,7 @@ public partial class Hud : CanvasLayer
     private string _cachedPromptText = string.Empty;
     private int _lastPromptKey = int.MinValue;
     private bool _lastPromptPod;
+    private bool _lastPromptAwaitingBarrier;
 
     private enum InspectorCardMode : byte
     {
@@ -511,6 +512,7 @@ public partial class Hud : CanvasLayer
         }
         _lastPromptKey = int.MinValue;
         _lastPromptPod = false;
+        _lastPromptAwaitingBarrier = false;
         _dirtyEmit = true;
     }
 
@@ -1717,7 +1719,7 @@ public partial class Hud : CanvasLayer
             SyncNetworkPanelState(net, forcePush: false);
         }
 
-        UpdatePromptCache(state, player, localPod);
+        UpdatePromptCache(state, player, localPod, session.IsAwaitingLoadBarrier);
         SyncContenderCaches(state);
 
         if (_selectedCargoIndex >= player.Grid.Cargo.Count)
@@ -2259,10 +2261,13 @@ public partial class Hud : CanvasLayer
         // Header (Chassis Name or Orbital Drop Pod + burn badge)
         if (player.IsInDropPod)
         {
-            bool burning = localPod?.Phase == OrbitalPodPhase.RetroBurn;
+            bool awaitingBarrier = session.IsAwaitingLoadBarrier;
+            bool burning = !awaitingBarrier && localPod?.Phase == OrbitalPodPhase.RetroBurn;
             _hbCanvas.DrawText("ORBITAL DROP POD", x, y + 14f, 16f, TextLight, wght: 700f);
-            ReadOnlySpan<char> badge = burning ? "RETRO BURN" : "FREEFALL";
-            Color bCol = burning ? OrangeCol : CyanCol;
+            ReadOnlySpan<char> badge = awaitingBarrier
+                ? "ORBITAL STAGING"
+                : (burning ? "RETRO BURN" : "FREEFALL");
+            Color bCol = awaitingBarrier ? GoldCol : (burning ? OrangeCol : CyanCol);
             float bw = _hbCanvas.MeasureTextWidth(badge, 12.5f, wght: 600f);
             _hbCanvas.DrawText(badge, rightX - bw, y + 13f, 12.5f, bCol, wght: 600f);
         }
@@ -4732,7 +4737,9 @@ public partial class Hud : CanvasLayer
         {
             _hbCanvas.DrawRectFilled(_outcomePlayAgainRect.Position.X, _outcomePlayAgainRect.Position.Y, _outcomePlayAgainRect.Size.X, _outcomePlayAgainRect.Size.Y, BgInner);
             _hbCanvas.DrawRectOutline(_outcomePlayAgainRect.Position.X, _outcomePlayAgainRect.Position.Y, _outcomePlayAgainRect.Size.X, _outcomePlayAgainRect.Size.Y, 1.5f, accent);
-            ReadOnlySpan<char> btnText = _cachedPlayAgainLabel.AsSpan();
+            ReadOnlySpan<char> btnText = net.Mode == NetworkMode.ListenHost
+                ? "RETURN TO LOBBY"
+                : _cachedPlayAgainLabel.AsSpan();
             float bw = _hbCanvas.MeasureTextWidth(btnText, 12f, wght: 700f);
             _hbCanvas.DrawText(
                 btnText,
@@ -4747,12 +4754,12 @@ public partial class Hud : CanvasLayer
             ReadOnlySpan<char> footer;
             if (outcome == ClientMatchOutcome.Victory)
             {
-                footer = net.Mode == NetworkMode.RemoteClient ? "Next round starting soon..." : _cachedOutcomeNewDrop;
+                footer = net.Mode == NetworkMode.RemoteClient ? "Returning to lobby soon..." : _cachedOutcomeNewDrop;
             }
             else if (outcome == ClientMatchOutcome.Defeat)
             {
                 footer = net.Mode == NetworkMode.RemoteClient
-                    ? (state.Phase == MatchPhase.Completed ? "Waiting for server next round..." : "Spectating live match...")
+                    ? (state.Phase == MatchPhase.Completed ? "Returning to lobby soon..." : "Spectating live match...")
                     : _cachedOutcomeRedeploy;
             }
             else
@@ -6047,22 +6054,26 @@ public partial class Hud : CanvasLayer
     // -------------------------------------------------------------------------
     // Cached Text Helpers (Rebuild ONLY on state delta -> 0 B/frame steady state)
     // -------------------------------------------------------------------------
-    private void UpdatePromptCache(MatchState state, ContenderState player, OrbitalPod? localPod)
+    private void UpdatePromptCache(MatchState state, ContenderState player, OrbitalPod? localPod, bool awaitingLoadBarrier)
     {
         if (player.IsInDropPod)
         {
-            if (_lastPromptPod)
+            if (_lastPromptPod && _lastPromptAwaitingBarrier == awaitingLoadBarrier)
             {
                 return;
             }
             _lastPromptPod = true;
+            _lastPromptAwaitingBarrier = awaitingLoadBarrier;
             _lastPromptKey = int.MinValue;
-            _cachedPromptText = $"[{_cachedMoveLabel}] STEER POD";
+            _cachedPromptText = awaitingLoadBarrier
+                ? "WAITING FOR PLAYERS TO LOAD..."
+                : $"[{_cachedMoveLabel}] STEER POD";
             WrapTextInto(_cachedPromptText, 336f, 12f, 550f, _promptLines);
             return;
         }
 
         _lastPromptPod = false;
+        _lastPromptAwaitingBarrier = false;
         GroundDrop? nearest = null;
         if (HoveredInteractableDropId > 0)
         {

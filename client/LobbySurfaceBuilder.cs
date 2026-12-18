@@ -208,15 +208,22 @@ public static class LobbySurfaceBuilder
             {
                 new BoxNode(
                     Common("lobby_cd_box"),
-                    MakeStyle(direction: new DirectionColumn(), padding: Pad(12.0, 8.0), alignItems: new ItemAlignCenter(), justifyContent: new ContentAlignCenter()),
+                    MakeStyle(
+                        direction: new DirectionColumn(),
+                        width: Pct(100.0),
+                        maxWidth: Px(994.0),
+                        overflow: new OverflowClip(),
+                        padding: Pad(12.0, 8.0),
+                        alignItems: new ItemAlignStretch(),
+                        justifyContent: new ContentAlignCenter()),
                     new Paint(ImperialThingPalette.BgInner, new Border(ImperialThingPalette.GoldCol, 1.0), 0.0),
                     new RoleGroup(),
                     new ThingNode[]
                     {
-                        BoundLabel("lobby_cd_lbl_c", st, "countdown_text", "heading_cyan", visible: StateBindBool(st, "cd_cyan")),
-                        BoundLabel("lobby_cd_lbl_g", st, "countdown_text", "heading_gold", visible: StateBindBool(st, "cd_gold")),
-                        BoundLabel("lobby_cd_lbl_o", st, "countdown_text", "heading_orange", visible: StateBindBool(st, "cd_orange")),
-                        BoundLabel("lobby_cd_lbl_r", st, "countdown_text", "body_red", visible: StateBindBool(st, "cd_red"))
+                        BoundLabel("lobby_cd_lbl_c", st, "countdown_text", "heading_cyan", wrap: true, maxLines: 2, visible: StateBindBool(st, "cd_cyan")),
+                        BoundLabel("lobby_cd_lbl_g", st, "countdown_text", "heading_gold", wrap: true, maxLines: 2, visible: StateBindBool(st, "cd_gold")),
+                        BoundLabel("lobby_cd_lbl_o", st, "countdown_text", "heading_orange", wrap: true, maxLines: 2, visible: StateBindBool(st, "cd_orange")),
+                        BoundLabel("lobby_cd_lbl_r", st, "countdown_text", "body_red", wrap: true, maxLines: 2, visible: StateBindBool(st, "cd_red"))
                     })
             });
 

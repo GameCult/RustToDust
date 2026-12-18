@@ -2342,6 +2342,7 @@ public partial class Main : Node3D
                 squadSize: activeSquadSize,
                 hostCosmetics: _gameSettings.Cosmetics,
                 rpkSeed: hostRpkSeed);
+            hostSession.DeferHostLoadedAck = true;
             hostSession.Host.Session.SetHumanSlot(0, true, nextCallsign);
             if (_liveWeatherProvider is not null)
             {
@@ -2419,6 +2420,7 @@ public partial class Main : Node3D
                 authCredentials: _cosmeticEntitlementStore.LoadCredentials(createIfMissing: !IsAutomatedRun),
                 knownHostsStore: tofuStore,
                 knownHostKey: tofuHostKey);
+            remote.DeferMapLoadedAck = true;
             remote.PumpNetwork();
 
             DisposeSessionAndDirectory();
@@ -2795,6 +2797,10 @@ public partial class Main : Node3D
         else
         {
             _lobbyScreen.Sync(_session);
+        }
+        if (!inLobby && (_session is RemoteArenaSession || _session is ListenHostArenaSession))
+        {
+            _session.NotifyClientMapLoaded();
         }
         SyncMouseMode();
     }
