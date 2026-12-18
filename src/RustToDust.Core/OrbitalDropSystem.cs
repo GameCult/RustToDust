@@ -1314,6 +1314,7 @@ namespace RustToDust.Core
                 var c = waiting[i];
                 c.Lifecycle = ContenderLifecycle.Eliminated;
                 _state.RecordContenderEliminated(c);
+                _state.PromoteDeathRecapToFinalElimination(c);
             }
         }
 
@@ -1411,7 +1412,7 @@ namespace RustToDust.Core
                 float r = MathF.Min(safeR * 0.72f, MathF.Max(80f, safeR * 0.48f));
                 var (rx, rz) = _state.FindClearDropPoint(ringCenterX + MathF.Cos(ang) * r, ringCenterZ + MathF.Sin(ang) * r, 4.0f);
                 float yaw = MathF.Atan2(ringCenterX - rx, ringCenterZ - rz);
-                c.ResetForRedrop(Catalog.CreateStarterBuggy(), rx, 0f, rz, yaw);
+                c.ResetForRedrop(Catalog.CreateStarterBuggy(), rx, 0f, rz, yaw, _state.Time);
                 LaunchContenderPod(c, waveIndex, rx, rz, yaw, surfaceQuery, isRespawn: true);
                 _state.NotifyContenderRespawned(c);
             }

@@ -46,6 +46,8 @@ namespace RustToDust.Core
     [Union(22, typeof(ContenderRepairEvent))]
     [Union(23, typeof(DroneDestroyedEvent))]
     [Union(24, typeof(SpectatorReinforcedEvent))]
+    [Union(25, typeof(DeathRecapEvent))]
+    [Union(26, typeof(PlayerCombatStatsEvent))]
     public interface ISimEvent
     {
     }
@@ -736,5 +738,174 @@ namespace RustToDust.Core
         [Key(13)] public float VelZ { get; set; }
         [Key(14)] public byte Stance { get; set; }
         [Key(15)] public bool InPvs { get; set; } = true;
+    }
+
+    [MessagePackObject]
+    public sealed class DeathRecapRowDto
+    {
+        [Key(0)] public byte SourceKind { get; set; }
+        [Key(1)] public int SourceEntityId { get; set; }
+        [Key(2)] public string SourceName { get; set; } = string.Empty;
+        [Key(3)] public string SourceChassisName { get; set; } = string.Empty;
+        [Key(4)] public string WeaponId { get; set; } = string.Empty;
+        [Key(5)] public string WeaponName { get; set; } = string.Empty;
+        [Key(6)] public int HitCount { get; set; }
+        [Key(7)] public float ArmorDamage { get; set; }
+        [Key(8)] public float CoreDamage { get; set; }
+        [Key(9)] public float DistanceMeters { get; set; }
+        [Key(10)] public bool IsKillingBlow { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class DeathRecapEvent : ISimEvent
+    {
+        [Key(0)] public int VictimContenderId { get; set; }
+        [Key(1)] public int RecapVersion { get; set; }
+        [Key(2)] public float DeathTime { get; set; }
+        [Key(3)] public byte Cause { get; set; }
+        [Key(4)] public int KillerEntityId { get; set; } = -1;
+        [Key(5)] public bool IsSpectatorKiller { get; set; }
+        [Key(6)] public string KillerName { get; set; } = string.Empty;
+        [Key(7)] public string KillerChassisName { get; set; } = string.Empty;
+        [Key(8)] public string KillingWeaponName { get; set; } = string.Empty;
+        [Key(9)] public float KillingDistanceMeters { get; set; }
+        [Key(10)] public bool IsFinalElimination { get; set; }
+        [Key(11)] public List<DeathRecapRowDto> Rows { get; set; } = new();
+        [Key(12)] public int OverflowHitCount { get; set; }
+        [Key(13)] public float DamageDealt { get; set; }
+        [Key(14)] public float ArmorDamageDealt { get; set; }
+        [Key(15)] public float CoreDamageDealt { get; set; }
+        [Key(16)] public int ComponentsDestroyed { get; set; }
+        [Key(17)] public int CoreHits { get; set; }
+        [Key(18)] public int CoreBreaches { get; set; }
+        [Key(19)] public int Kills { get; set; }
+        [Key(20)] public int ContenderKills { get; set; }
+        [Key(21)] public int SpectatorKills { get; set; }
+        [Key(22)] public int Placement { get; set; }
+        [Key(23)] public int TotalContenders { get; set; }
+        [Key(24)] public float SurvivalTimeSec { get; set; }
+        [Key(25)] public float LookbackWindowSec { get; set; } = IncomingDamageLedger.LookbackWindowSec;
+
+        public static DeathRecapEvent FromReport(int victimId, int recapVersion, DeathRecapReport report)
+        {
+            var rows = new List<DeathRecapRowDto>(report.Rows.Count);
+            for (int i = 0; i < report.Rows.Count; i++)
+            {
+                var r = report.Rows[i];
+                rows.Add(new DeathRecapRowDto
+                {
+                    SourceKind = (byte)r.SourceKind,
+                    SourceEntityId = r.SourceEntityId,
+                    SourceName = r.SourceName,
+                    SourceChassisName = r.SourceChassisName,
+                    WeaponId = r.WeaponId,
+                    WeaponName = r.WeaponName,
+                    HitCount = r.HitCount,
+                    ArmorDamage = r.ArmorDamage,
+                    CoreDamage = r.CoreDamage,
+                    DistanceMeters = r.DistanceMeters,
+                    IsKillingBlow = r.IsKillingBlow
+                });
+            }
+
+            var s = report.MatchStats;
+            return new DeathRecapEvent
+            {
+                VictimContenderId = victimId,
+                RecapVersion = recapVersion,
+                DeathTime = report.DeathTime,
+                Cause = (byte)report.Cause,
+                KillerEntityId = report.KillerEntityId,
+                IsSpectatorKiller = report.IsSpectatorKiller,
+                KillerName = report.KillerName,
+                KillerChassisName = report.KillerChassisName,
+                KillingWeaponName = report.KillingWeaponName,
+                KillingDistanceMeters = report.KillingDistanceMeters,
+                IsFinalElimination = report.IsFinalElimination,
+                Rows = rows,
+                OverflowHitCount = report.OverflowHitCount,
+                DamageDealt = s.DamageDealt,
+                ArmorDamageDealt = s.ArmorDamageDealt,
+                CoreDamageDealt = s.CoreDamageDealt,
+                ComponentsDestroyed = s.ComponentsDestroyed,
+                CoreHits = s.CoreHits,
+                CoreBreaches = s.CoreBreaches,
+                Kills = s.Kills,
+                ContenderKills = s.ContenderKills,
+                SpectatorKills = s.SpectatorKills,
+                Placement = s.Placement,
+                TotalContenders = s.TotalContenders,
+                SurvivalTimeSec = s.SurvivalTimeSec,
+                LookbackWindowSec = report.LookbackWindowSec
+            };
+        }
+
+        public DeathRecapReport ToReport()
+        {
+            var rows = new DeathRecapRow[Rows.Count];
+            for (int i = 0; i < Rows.Count; i++)
+            {
+                var d = Rows[i];
+                rows[i] = new DeathRecapRow
+                {
+                    SourceKind = (DamageSourceKind)d.SourceKind,
+                    SourceEntityId = d.SourceEntityId,
+                    SourceName = d.SourceName,
+                    SourceChassisName = d.SourceChassisName,
+                    WeaponId = d.WeaponId,
+                    WeaponName = d.WeaponName,
+                    HitCount = d.HitCount,
+                    ArmorDamage = d.ArmorDamage,
+                    CoreDamage = d.CoreDamage,
+                    DistanceMeters = d.DistanceMeters,
+                    IsKillingBlow = d.IsKillingBlow
+                };
+            }
+
+            return new DeathRecapReport
+            {
+                DeathTime = DeathTime,
+                Cause = (DeathCauseKind)Cause,
+                KillerEntityId = KillerEntityId,
+                IsSpectatorKiller = IsSpectatorKiller,
+                KillerName = KillerName,
+                KillerChassisName = KillerChassisName,
+                KillingWeaponName = KillingWeaponName,
+                KillingDistanceMeters = KillingDistanceMeters,
+                IsFinalElimination = IsFinalElimination,
+                Rows = rows,
+                OverflowHitCount = OverflowHitCount,
+                MatchStats = new PlayerMatchStats(
+                    DamageDealt: DamageDealt,
+                    ArmorDamageDealt: ArmorDamageDealt,
+                    CoreDamageDealt: CoreDamageDealt,
+                    ComponentsDestroyed: ComponentsDestroyed,
+                    CoreHits: CoreHits,
+                    CoreBreaches: CoreBreaches,
+                    Kills: Kills,
+                    ContenderKills: ContenderKills,
+                    SpectatorKills: SpectatorKills,
+                    Placement: Placement,
+                    TotalContenders: TotalContenders,
+                    SurvivalTimeSec: SurvivalTimeSec),
+                LookbackWindowSec = LookbackWindowSec > 0f ? LookbackWindowSec : IncomingDamageLedger.LookbackWindowSec
+            };
+        }
+    }
+
+    [MessagePackObject]
+    public sealed class PlayerCombatStatsEvent : ISimEvent
+    {
+        [Key(0)] public int ContenderId { get; set; }
+        [Key(1)] public int StatsVersion { get; set; }
+        [Key(2)] public float DamageDealt { get; set; }
+        [Key(3)] public float ArmorDamageDealt { get; set; }
+        [Key(4)] public float CoreDamageDealt { get; set; }
+        [Key(5)] public int ComponentsDestroyed { get; set; }
+        [Key(6)] public int CoreHits { get; set; }
+        [Key(7)] public int CoreBreaches { get; set; }
+        [Key(8)] public int Kills { get; set; }
+        [Key(9)] public int ContenderKills { get; set; }
+        [Key(10)] public int SpectatorKills { get; set; }
     }
 }

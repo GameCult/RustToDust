@@ -167,7 +167,8 @@ namespace RustToDust.Core
         int CellY,
         float ArmorDamage,
         float CoreDamage,
-        bool CoreDestroyed);
+        bool CoreDestroyed,
+        int ComponentsDestroyed = 0);
 
     public readonly struct GridCellView<T>
     {
@@ -701,7 +702,50 @@ namespace RustToDust.Core
             }
 
             float absorbed = MathF.Min(Armor[cx, cy], MathF.Max(0f, damage));
-            Armor[cx, cy] -= absorbed;
+            int componentsDestroyed = 0;
+            if (absorbed > 0f)
+            {
+                float prevArmor = Armor[cx, cy];
+                float nextArmor = prevArmor - absorbed;
+                if (prevArmor > 0.01f && nextArmor <= 0.01f && Mounted.Count > 0)
+                {
+                    int w = Spec.Width;
+                    int h = Spec.Height;
+                    var mask = Spec.Mask;
+                    for (int i = 0; i < Mounted.Count; i++)
+                    {
+                        var hp = ResolveHardpoint(Mounted[i]);
+                        if (hp is null ||
+                            cx < hp.X || cx >= hp.X + hp.Width ||
+                            cy < hp.Y || cy >= hp.Y + hp.Height)
+                        {
+                            continue;
+                        }
+                        bool hasOtherOperationalCell = false;
+                        for (int dy = 0; dy < hp.Height && !hasOtherOperationalCell; dy++)
+                        {
+                            int hy = hp.Y + dy;
+                            if ((uint)hy >= (uint)h) continue;
+                            int row = hy * w;
+                            for (int dx = 0; dx < hp.Width; dx++)
+                            {
+                                int hx = hp.X + dx;
+                                if ((uint)hx >= (uint)w || (hx == cx && hy == cy)) continue;
+                                if (mask[row + hx] && _armor[row + hx] > 0.01f)
+                                {
+                                    hasOtherOperationalCell = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!hasOtherOperationalCell)
+                        {
+                            componentsDestroyed++;
+                        }
+                    }
+                }
+                Armor[cx, cy] = nextArmor;
+            }
             float spill = MathF.Max(0f, damage - absorbed);
 
             if (spill > 0f && CoreHp > 0f)
@@ -713,7 +757,7 @@ namespace RustToDust.Core
             LastHitX = cx;
             LastHitY = cy;
 
-            return new HitResult(cx, cy, absorbed, spill, IsDestroyed);
+            return new HitResult(cx, cy, absorbed, spill, IsDestroyed, componentsDestroyed);
         }
 
         public const float SalvagedWreckArmorRatio = 0.45f;

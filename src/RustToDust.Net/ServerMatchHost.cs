@@ -18,7 +18,7 @@ namespace RustToDust.Net
 {
     public sealed class ServerMatchHost : IDisposable
     {
-        public const ushort ProtocolVersion = 11;
+        public const ushort ProtocolVersion = 12;
         public const long IdleTimeoutMs = 15000;
         private const long RejectOrLeaveLingerMs = 150;
         public const int DroneNearLiveCount = 36;
@@ -81,6 +81,9 @@ namespace RustToDust.Net
             public readonly ushort[] DroneFarIds = new ushort[CameraDroneSwarm.MaxCapacity];
             public readonly bool[] DroneInNearSet = new bool[CameraDroneSwarm.MaxCapacity];
             public byte DroneFarChunkCursor;
+            public int LastSentDeathRecapVersion;
+            public int LastSentCombatStatsVersion;
+            public float LastSentCombatStatsTime = -10f;
         }
 
         private struct EntityPvsTracker
@@ -701,6 +704,9 @@ namespace RustToDust.Net
                 peer.LastJettisonCmdSeq = 0;
                 peer.JettisonWindowStartUtcMs = 0;
                 peer.JettisonWindowCount = 0;
+                peer.LastSentDeathRecapVersion = 0;
+                peer.LastSentCombatStatsVersion = 0;
+                peer.LastSentCombatStatsTime = -10f;
                 _session.SetHumanSlot(slot, true, peer.Callsign);
                 if (slot >= 0 && slot < _session.State.Contenders.Count)
                 {
@@ -2533,6 +2539,33 @@ namespace RustToDust.Net
                     else if (tl.LockedStableId == 0)
                     {
                         tl.ResetTelemetryDelta();
+                    }
+
+                    if (obs.DeathRecapVersion != peer.LastSentDeathRecapVersion && obs.LastDeathRecap is { } recap)
+                    {
+                        peer.LastSentDeathRecapVersion = obs.DeathRecapVersion;
+                        filtered.Add(DeathRecapEvent.FromReport(obs.Id, obs.DeathRecapVersion, recap));
+                    }
+
+                    if (obs.CombatStatsVersion != peer.LastSentCombatStatsVersion &&
+                        (_session.State.Time - peer.LastSentCombatStatsTime >= 0.5f || !obs.Alive))
+                    {
+                        peer.LastSentCombatStatsVersion = obs.CombatStatsVersion;
+                        peer.LastSentCombatStatsTime = _session.State.Time;
+                        filtered.Add(new PlayerCombatStatsEvent
+                        {
+                            ContenderId = obs.Id,
+                            StatsVersion = obs.CombatStatsVersion,
+                            DamageDealt = obs.DamageDealt,
+                            ArmorDamageDealt = obs.ArmorDamageDealt,
+                            CoreDamageDealt = obs.CoreDamageDealt,
+                            ComponentsDestroyed = obs.ComponentsDestroyed,
+                            CoreHits = obs.CoreHits,
+                            CoreBreaches = obs.CoreBreaches,
+                            Kills = obs.Kills,
+                            ContenderKills = obs.ContenderKills,
+                            SpectatorKills = obs.SpectatorKills
+                        });
                     }
                 }
 

@@ -40,6 +40,8 @@ namespace RustToDust.Core
         int LocalContenderId { get; }
         ContenderState LocalContender { get; }
         ClientMatchOutcome LocalOutcome { get; }
+        DeathRecapReport? LocalDeathRecap => LocalContender.LastDeathRecap;
+        PlayerMatchStats LocalMatchStats => LocalContender.GetMatchStats(ViewState);
         int LocalDetectedByCount { get; }
         bool TryGetLocalContenderContact(int contenderId, out PlayerContactMemory mem);
         bool TryGetLocalSpectatorContact(int spectatorId, out PlayerContactMemory mem);

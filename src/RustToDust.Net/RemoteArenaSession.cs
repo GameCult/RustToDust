@@ -317,6 +317,8 @@ namespace RustToDust.Net
                         : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount => _localDetectedByCount;
+        public DeathRecapReport? LocalDeathRecap => LocalContender.LastDeathRecap;
+        public PlayerMatchStats LocalMatchStats => LocalContender.GetMatchStats(_viewState);
 
         public bool TryGetLocalContenderContact(int contenderId, out PlayerContactMemory mem)
         {
@@ -2088,14 +2090,20 @@ namespace RustToDust.Net
             else if (!wasLocalAlive && pkt.LocalAlive && pkt.LocalLifecycle == ContenderLifecycle.Deploying && local.Grid.IsDestroyed)
             {
                 EnsureStarterBuggyFallbackForRespawn(local, pkt.LocalCoreHp);
+                local.LastDeathRecap = null;
             }
             else if (pkt.LocalAlive && local.Grid.CoreHp <= 0f)
             {
                 local.Grid.ApplyReplicatedDamage(0, 0, local.Grid.Armor[0, 0], local.Grid.Temperature[0, 0], pkt.LocalCoreHp, local.Grid.HitSequence);
+                local.LastDeathRecap = null;
             }
             else if (pkt.LocalAlive && local.Grid.CoreHp > 0f && pkt.LocalCoreHp > local.Grid.CoreHp + 0.05f)
             {
                 local.Grid.ApplyReplicatedCoreHp(pkt.LocalCoreHp);
+            }
+            if (pkt.LocalAlive && local.LastDeathRecap is not null)
+            {
+                local.LastDeathRecap = null;
             }
             local.Grid.ApplyReplicatedThermal(
                 pkt.LocalCellTempsQuantized,
@@ -2923,11 +2931,55 @@ namespace RustToDust.Net
                         {
                             var v = _viewState.Contenders[elim.VictimId];
                             v.Lifecycle = (ContenderLifecycle)elim.VictimLifecycleByte;
+                            if (v.Lifecycle == ContenderLifecycle.Eliminated)
+                            {
+                                _viewState.RecordContenderEliminated(v);
+                            }
                             v.Grid.ApplyReplicatedDamage(0, 0, 0f, v.Grid.Temperature[0, 0], 0f, v.Grid.HitSequence + 1);
                         }
                         if (!elim.IsSpectatorKiller && elim.KillerId >= 0 && elim.KillerId < _viewState.Contenders.Count)
                         {
                             _viewState.Contenders[elim.KillerId].Kills = elim.KillerKills;
+                        }
+                        break;
+                    case DeathRecapEvent recap:
+                        if (recap.VictimContenderId == _localContenderId)
+                        {
+                            var local = LocalContender;
+                            local.LastDeathRecap = recap.ToReport();
+                            local.DeathRecapVersion = recap.RecapVersion;
+                            local.DamageDealt = recap.DamageDealt;
+                            local.ArmorDamageDealt = recap.ArmorDamageDealt;
+                            local.CoreDamageDealt = recap.CoreDamageDealt;
+                            local.ComponentsDestroyed = recap.ComponentsDestroyed;
+                            local.CoreHits = recap.CoreHits;
+                            local.CoreBreaches = recap.CoreBreaches;
+                            local.Kills = recap.Kills;
+                            local.ContenderKills = recap.ContenderKills;
+                            local.SpectatorKills = recap.SpectatorKills;
+                            if (recap.IsFinalElimination)
+                            {
+                                _viewState.RecordContenderEliminated(local);
+                            }
+                        }
+                        break;
+                    case PlayerCombatStatsEvent stats:
+                        if (stats.ContenderId == _localContenderId)
+                        {
+                            var local = LocalContender;
+                            if (stats.StatsVersion >= local.CombatStatsVersion)
+                            {
+                                local.CombatStatsVersion = stats.StatsVersion;
+                                local.DamageDealt = stats.DamageDealt;
+                                local.ArmorDamageDealt = stats.ArmorDamageDealt;
+                                local.CoreDamageDealt = stats.CoreDamageDealt;
+                                local.ComponentsDestroyed = stats.ComponentsDestroyed;
+                                local.CoreHits = stats.CoreHits;
+                                local.CoreBreaches = stats.CoreBreaches;
+                                local.Kills = stats.Kills;
+                                local.ContenderKills = stats.ContenderKills;
+                                local.SpectatorKills = stats.SpectatorKills;
+                            }
                         }
                         break;
                     case DropPodEvent dpe:

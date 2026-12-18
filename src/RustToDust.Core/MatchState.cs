@@ -528,6 +528,16 @@ namespace RustToDust.Core
         public int ContenderKills { get; set; }
         public int SpectatorKills { get; set; }
         public float DamageDealt { get; set; }
+        public float ArmorDamageDealt { get; set; }
+        public float CoreDamageDealt { get; set; }
+        public int ComponentsDestroyed { get; set; }
+        public int CoreHits { get; set; }
+        public int CoreBreaches { get; set; }
+        public int CombatStatsVersion { get; set; }
+        public IncomingDamageLedger IncomingDamage { get; } = new();
+        public DeathRecapReport? LastDeathRecap { get; set; }
+        public int DeathRecapVersion { get; set; }
+        public float SpawnedAtTime { get; set; }
         public float BroadcastAttention { get; set; }
         public float LastDroneSwatBroadcastTime { get; set; } = -1000f;
         public int DroneSwatsThisMatch { get; set; }
@@ -569,7 +579,43 @@ namespace RustToDust.Core
         public bool WaitingForRespawn => Lifecycle == ContenderLifecycle.WaitingForRespawnWave;
         public bool Alive => !Grid.IsDestroyed && (Lifecycle == ContenderLifecycle.Active || Lifecycle == ContenderLifecycle.Deploying);
 
-        public void ResetForRedrop(ChassisGrid grid, float x, float y, float z, float yaw)
+        public PlayerMatchStats GetMatchStats(MatchState state)
+        {
+            if (LastDeathRecap is { } recap && !Alive)
+            {
+                return new PlayerMatchStats(
+                    DamageDealt: DamageDealt,
+                    ArmorDamageDealt: ArmorDamageDealt,
+                    CoreDamageDealt: CoreDamageDealt,
+                    ComponentsDestroyed: ComponentsDestroyed,
+                    CoreHits: CoreHits,
+                    CoreBreaches: CoreBreaches,
+                    Kills: Kills,
+                    ContenderKills: ContenderKills,
+                    SpectatorKills: SpectatorKills,
+                    Placement: recap.MatchStats.Placement > 0 ? recap.MatchStats.Placement : state.ComputePlacement(this),
+                    TotalContenders: recap.MatchStats.TotalContenders > 0 ? recap.MatchStats.TotalContenders : state.Contenders.Count,
+                    SurvivalTimeSec: recap.MatchStats.SurvivalTimeSec);
+            }
+
+            float survival = EliminatedAtTime
+                ?? (WaitingForRespawn && LastDownedAtTime > 0f ? LastDownedAtTime : state.Time);
+            return new PlayerMatchStats(
+                DamageDealt: DamageDealt,
+                ArmorDamageDealt: ArmorDamageDealt,
+                CoreDamageDealt: CoreDamageDealt,
+                ComponentsDestroyed: ComponentsDestroyed,
+                CoreHits: CoreHits,
+                CoreBreaches: CoreBreaches,
+                Kills: Kills,
+                ContenderKills: ContenderKills,
+                SpectatorKills: SpectatorKills,
+                Placement: state.ComputePlacement(this),
+                TotalContenders: state.Contenders.Count,
+                SurvivalTimeSec: MathF.Max(0f, survival));
+        }
+
+        public void ResetForRedrop(ChassisGrid grid, float x, float y, float z, float yaw, float currentTime = 0f)
         {
             Grid = grid;
             X = x;
@@ -625,6 +671,9 @@ namespace RustToDust.Core
             HasTouchdownPose = false;
             TouchdownOnRoof = false;
             Lifecycle = ContenderLifecycle.Deploying;
+            IncomingDamage.Clear();
+            LastDeathRecap = null;
+            SpawnedAtTime = currentTime;
             LoadoutVersion++;
             DamageVersion++;
             var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
@@ -1275,6 +1324,52 @@ namespace RustToDust.Core
             {
                 contender.EliminationOrder = ++_nextEliminationOrder;
             }
+        }
+
+        public int ComputePlacement(ContenderState contender)
+        {
+            int total = Math.Max(1, Contenders.Count);
+            if (WinnerContenderId == contender.Id)
+            {
+                return 1;
+            }
+            if (contender.EliminationOrder > 0)
+            {
+                return Math.Clamp(total - contender.EliminationOrder + 1, 1, total);
+            }
+            int remaining = 0;
+            for (int i = 0; i < Contenders.Count; i++)
+            {
+                if (Contenders[i].EliminationOrder == 0)
+                {
+                    remaining++;
+                }
+            }
+            return Math.Clamp(remaining, 1, total);
+        }
+
+        public void PromoteDeathRecapToFinalElimination(ContenderState contender)
+        {
+            if (contender.LastDeathRecap is null)
+            {
+                return;
+            }
+            contender.LastDeathRecap.IsFinalElimination = true;
+            float survival = contender.EliminatedAtTime ?? Time;
+            contender.LastDeathRecap.MatchStats = new PlayerMatchStats(
+                DamageDealt: contender.DamageDealt,
+                ArmorDamageDealt: contender.ArmorDamageDealt,
+                CoreDamageDealt: contender.CoreDamageDealt,
+                ComponentsDestroyed: contender.ComponentsDestroyed,
+                CoreHits: contender.CoreHits,
+                CoreBreaches: contender.CoreBreaches,
+                Kills: contender.Kills,
+                ContenderKills: contender.ContenderKills,
+                SpectatorKills: contender.SpectatorKills,
+                Placement: ComputePlacement(contender),
+                TotalContenders: Contenders.Count,
+                SurvivalTimeSec: MathF.Max(0f, survival));
+            contender.DeathRecapVersion++;
         }
 
         public event Action<ContenderState>? ChassisSwapped;

@@ -7810,13 +7810,37 @@ namespace RustToDust.Ymir
                 Vector3 hitNormal = ComputeBoxFaceNormal(hitPoint, body.Lane, target.Grid.Spec, view, -shotDir);
                 var result = target.Grid.ApplyHit(localRight, localForward, localHeightNorm, damage, heatTransfer);
                 target.DamageVersion++;
+                bool isSelfHit = !isSpectatorShooter && shooterContender is not null && shooterContender.Id == target.Id;
                 if (!isSpectatorShooter &&
                     shooterContender is not null &&
-                    target.Id != shooterContender.Id &&
+                    !isSelfHit &&
                     !State.AreAllies(shooterContender.Id, target.Id))
                 {
+                    shooterContender.ArmorDamageDealt += result.ArmorDamage;
+                    shooterContender.CoreDamageDealt += result.CoreDamage;
                     shooterContender.DamageDealt += result.ArmorDamage + result.CoreDamage;
+                    shooterContender.ComponentsDestroyed += result.ComponentsDestroyed;
+                    if (result.CoreDamage > 0f)
+                    {
+                        shooterContender.CoreHits++;
+                    }
+                    if (result.CoreDestroyed)
+                    {
+                        shooterContender.CoreBreaches++;
+                    }
+                    shooterContender.CombatStatsVersion++;
                 }
+
+                RecordContenderIncomingHit(
+                    target,
+                    result,
+                    shooterPos,
+                    weaponId,
+                    shooterContender,
+                    shooterLabel,
+                    isSpectatorShooter,
+                    shooterEntityId,
+                    isSelfHit);
                 long hitId = State.AllocateHitEventId();
                 State.HitEvents.Add(new HitFeedbackEvent(
                     EventId: hitId,
@@ -8008,6 +8032,19 @@ namespace RustToDust.Ymir
                 var (localRight, localForward, localHeightNorm) = ComputeLocalHitCoords(hitPoint, body.Lane, spec.Grid.Spec, view);
                 Vector3 hitNormal = ComputeBoxFaceNormal(hitPoint, body.Lane, spec.Grid.Spec, view, -shotDir);
                 var result = spec.Grid.ApplyHit(localRight, localForward, localHeightNorm, damage, heatTransfer);
+                if (!isSpectatorShooter && shooterContender is not null)
+                {
+                    shooterContender.ComponentsDestroyed += result.ComponentsDestroyed;
+                    if (result.CoreDamage > 0f)
+                    {
+                        shooterContender.CoreHits++;
+                    }
+                    if (result.CoreDestroyed)
+                    {
+                        shooterContender.CoreBreaches++;
+                    }
+                    shooterContender.CombatStatsVersion++;
+                }
                 long hitId = State.AllocateHitEventId();
                 State.HitEvents.Add(new HitFeedbackEvent(
                     EventId: hitId,
@@ -8075,13 +8112,112 @@ namespace RustToDust.Ymir
             {
                 return;
             }
-            victim.Grid.ApplyHit(0f, 0f, 0.5f, 50000f, 0f);
+            var killHit = victim.Grid.ApplyHit(0f, 0f, 0.5f, 50000f, 0f);
+            float dist = killer is not null
+                ? Vector3.Distance(new Vector3(killer.X, killer.Y, killer.Z), new Vector3(victim.X, victim.Y, victim.Z))
+                : 0f;
+            DamageSourceKind synthKind = killer is not null
+                ? (killer.Id == victim.Id ? DamageSourceKind.SelfSplash : DamageSourceKind.Contender)
+                : DamageSourceKind.System;
+            victim.IncomingDamage.Record(
+                State.Time,
+                synthKind,
+                killer?.Id ?? -1,
+                killer?.Name ?? "System",
+                killer?.Grid.Spec.Id ?? string.Empty,
+                killer?.Grid.Spec.Name ?? string.Empty,
+                killer is not null ? "system_kill" : "system",
+                killer is not null ? "Direct Elimination" : "System Elimination",
+                killHit.ArmorDamage,
+                killHit.CoreDamage,
+                dist,
+                wasKillingBlow: true);
             HandleContenderEliminated(
                 victim,
                 killer,
                 killer?.Id ?? -1,
                 killer?.Name ?? "System",
                 isSpectatorShooter: false);
+        }
+
+        private void RecordContenderIncomingHit(
+            ContenderState target,
+            HitResult result,
+            Vector3 shooterPos,
+            string weaponId,
+            ContenderState? shooterContender,
+            string shooterLabel,
+            bool isSpectatorShooter,
+            int shooterEntityId,
+            bool isSelfHit)
+        {
+            string weaponName = Catalog.TryGetModule(weaponId, out var modSpec)
+                ? modSpec.Name
+                : (string.IsNullOrEmpty(weaponId) ? "Unknown" : weaponId);
+            float distMeters = (float.IsFinite(shooterPos.X) && float.IsFinite(shooterPos.Y) && float.IsFinite(shooterPos.Z))
+                ? Vector3.Distance(shooterPos, new Vector3(target.X, target.Y, target.Z))
+                : 0f;
+
+            DamageSourceKind sourceKind;
+            string sourceName;
+            string sourceChassisId;
+            string sourceChassisName;
+
+            if (isSpectatorShooter)
+            {
+                bool outsideSafeRing = State.Spectators.SignedOutsideDistance(target.X, target.Z) > 0f;
+                sourceKind = outsideSafeRing ? DamageSourceKind.RingEnforcement : DamageSourceKind.PatronSpectator;
+                SpectatorState? spec = null;
+                var specs = State.Spectators.Spectators;
+                for (int i = 0; i < specs.Count; i++)
+                {
+                    if (specs[i].Id == shooterEntityId)
+                    {
+                        spec = specs[i];
+                        break;
+                    }
+                }
+                sourceName = !string.IsNullOrEmpty(shooterLabel)
+                    ? shooterLabel
+                    : (spec is not null ? $"{spec.Tier} Spectator" : "Patron Spectator");
+                sourceChassisId = spec?.Grid.Spec.Id ?? string.Empty;
+                sourceChassisName = spec?.Grid.Spec.Name ?? "Patron Rig";
+            }
+            else if (isSelfHit)
+            {
+                sourceKind = DamageSourceKind.SelfSplash;
+                sourceName = target.Name;
+                sourceChassisId = target.Grid.Spec.Id;
+                sourceChassisName = target.Grid.Spec.Name;
+            }
+            else if (shooterContender is not null)
+            {
+                sourceKind = DamageSourceKind.Contender;
+                sourceName = shooterContender.Name;
+                sourceChassisId = shooterContender.Grid.Spec.Id;
+                sourceChassisName = shooterContender.Grid.Spec.Name;
+            }
+            else
+            {
+                sourceKind = DamageSourceKind.System;
+                sourceName = !string.IsNullOrEmpty(shooterLabel) ? shooterLabel : "System";
+                sourceChassisId = string.Empty;
+                sourceChassisName = string.Empty;
+            }
+
+            target.IncomingDamage.Record(
+                State.Time,
+                sourceKind,
+                shooterEntityId,
+                sourceName,
+                sourceChassisId,
+                sourceChassisName,
+                weaponId,
+                weaponName,
+                result.ArmorDamage,
+                result.CoreDamage,
+                distMeters,
+                wasKillingBlow: result.CoreDestroyed);
         }
 
         private void HandleContenderEliminated(
@@ -8113,6 +8249,7 @@ namespace RustToDust.Ymir
             {
                 shooterContender.Kills++;
                 shooterContender.ContenderKills++;
+                shooterContender.CombatStatsVersion++;
             }
 
             float wreckArmorRatio = MathF.Min(victim.Grid.TotalArmorRatio(), ChassisGrid.SalvagedWreckArmorRatio);
@@ -8154,6 +8291,7 @@ namespace RustToDust.Ymir
             State.ApplyTerrainStamp(craterEv, recordInLedger: true);
             State.ApplyTerrainStamp(scorchEv, recordInLedger: true);
             State.OrbitalDrop.OnContenderEliminated(victim);
+            BuildAndAssignVictimDeathRecap(victim, shooterContender, shooterEntityId, shooterLabel, isSpectatorShooter);
             _detectionMemoriesDirty = true;
             if (RecordStepEvents)
             {
@@ -8171,6 +8309,69 @@ namespace RustToDust.Ymir
             State.Broadcast.EmitElimination(State.Time, shooterLabel, victim.Name, isSpectatorShooter);
         }
 
+        private void BuildAndAssignVictimDeathRecap(
+            ContenderState victim,
+            ContenderState? shooterContender,
+            int shooterEntityId,
+            string shooterLabel,
+            bool isSpectatorShooter)
+        {
+            bool hasLethal = victim.IncomingDamage.TryGetLatestKillingBlow(out var lethal);
+            DeathCauseKind cause;
+            if (isSpectatorShooter)
+            {
+                cause = (hasLethal && lethal.SourceKind == DamageSourceKind.RingEnforcement) ||
+                        State.Spectators.SignedOutsideDistance(victim.X, victim.Z) > 0f
+                    ? DeathCauseKind.RingEnforcement
+                    : DeathCauseKind.PatronExecution;
+            }
+            else if (hasLethal && lethal.SourceKind == DamageSourceKind.ThermalMeltdown)
+            {
+                cause = DeathCauseKind.ThermalMeltdown;
+            }
+            else if (hasLethal && lethal.SourceKind == DamageSourceKind.TerrainImpact)
+            {
+                cause = DeathCauseKind.TerrainImpact;
+            }
+            else if ((hasLethal && lethal.SourceKind == DamageSourceKind.SelfSplash) ||
+                     (shooterContender is not null && shooterContender.Id == victim.Id))
+            {
+                cause = DeathCauseKind.SelfDestruct;
+            }
+            else if (shooterContender is null && (!hasLethal || lethal.SourceKind == DamageSourceKind.System))
+            {
+                cause = DeathCauseKind.SystemElimination;
+            }
+            else
+            {
+                cause = DeathCauseKind.CoreBreach;
+            }
+
+            string killerName = hasLethal && !string.IsNullOrEmpty(lethal.SourceName)
+                ? lethal.SourceName
+                : (shooterContender?.Name ?? (!string.IsNullOrEmpty(shooterLabel) ? shooterLabel : "System"));
+            string killerChassis = hasLethal && !string.IsNullOrEmpty(lethal.SourceChassisName)
+                ? lethal.SourceChassisName
+                : (shooterContender?.Grid.Spec.Name ?? string.Empty);
+            string killingWeapon = hasLethal && !string.IsNullOrEmpty(lethal.WeaponName)
+                ? lethal.WeaponName
+                : "Unknown";
+            float killingDist = hasLethal ? lethal.DistanceMeters : 0f;
+
+            victim.LastDeathRecap = victim.IncomingDamage.BuildReport(
+                currentTime: State.Time,
+                cause: cause,
+                killerName: killerName,
+                killerChassisName: killerChassis,
+                killingWeaponName: killingWeapon,
+                killingDistanceMeters: killingDist,
+                killerEntityId: shooterEntityId,
+                isSpectatorKiller: isSpectatorShooter,
+                matchStats: victim.GetMatchStats(State),
+                isFinalElimination: victim.Lifecycle == ContenderLifecycle.Eliminated);
+            victim.DeathRecapVersion++;
+        }
+
         private void HandleSpectatorDestroyed(SpectatorState spec, ContenderState? shooterContender, string shooterLabel)
         {
             if (_spectatorBodies.TryGetValue(spec.Id, out var handle))
@@ -8184,6 +8385,7 @@ namespace RustToDust.Ymir
             {
                 shooterContender.Kills++;
                 shooterContender.SpectatorKills++;
+                shooterContender.CombatStatsVersion++;
             }
 
             var drops = SpectatorRing.RollSalvageDrops(spec, State.Rng);
