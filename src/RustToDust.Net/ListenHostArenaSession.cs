@@ -146,6 +146,8 @@ namespace RustToDust.Net
         public bool RequestLobbyStart() => _host.LaunchFromLobby(0);
         public void ApplyAuthoritativeWeather(WeatherState weather) => _host.ApplyAuthoritativeWeather(weather, emitEvent: true);
         public bool RequestSetWeatherMode(WeatherMode mode) => _host.SetWeatherMode(mode);
+        public bool RequestSetEnvironment(WeatherMode weatherMode, TimeOfDayMode timeOfDayMode) =>
+            _host.SetEnvironment(weatherMode, timeOfDayMode);
 
         public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha) =>
             _host.Session.GetInterpolatedContenderPose(contenderId, alpha);

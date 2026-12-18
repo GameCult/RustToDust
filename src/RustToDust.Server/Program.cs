@@ -39,8 +39,9 @@ namespace RustToDust.Server
             string? scarFilePath = Environment.GetEnvironmentVariable("RTD_SCAR_FILE");
             bool persistScars = TryParseBool(Environment.GetEnvironmentVariable("RTD_PERSIST_SCARS"), true);
             bool repairScars = false;
-            bool liveWeather = TryParseBool(Environment.GetEnvironmentVariable("RTD_LIVE_WEATHER"), false);
+            bool? liveWeatherOverride = TryParseNullableBool(Environment.GetEnvironmentVariable("RTD_LIVE_WEATHER"));
             string? weatherStr = Environment.GetEnvironmentVariable("RTD_WEATHER");
+            string? timeOfDayStr = Environment.GetEnvironmentVariable("RTD_TIME_OF_DAY");
             string? botTierStr = Environment.GetEnvironmentVariable("RTD_BOT_TIER");
             bool allowAllCosmetics = TryParseBool(Environment.GetEnvironmentVariable("RTD_ALLOW_ALL_COSMETICS"), false);
             string? cosmeticIssuerKeysEnv = Environment.GetEnvironmentVariable("RTD_COSMETIC_ISSUER_KEYS");
@@ -99,10 +100,12 @@ namespace RustToDust.Server
                 else if (a.StartsWith("--scar-file=", StringComparison.Ordinal)) scarFilePath = a.Substring("--scar-file=".Length);
                 else if (a == "--no-persist-scars") persistScars = false;
                 else if (a == "--repair-scars") repairScars = true;
-                else if (a == "--live-weather") liveWeather = true;
-                else if (a.StartsWith("--live-weather=", StringComparison.Ordinal)) liveWeather = TryParseBool(a.Substring("--live-weather=".Length), true);
+                else if (a == "--live-weather") liveWeatherOverride = true;
+                else if (a.StartsWith("--live-weather=", StringComparison.Ordinal)) liveWeatherOverride = TryParseNullableBool(a.Substring("--live-weather=".Length)) ?? true;
                 else if (a == "--weather" && i + 1 < args.Length) weatherStr = args[++i];
                 else if (a.StartsWith("--weather=", StringComparison.Ordinal)) weatherStr = a.Substring("--weather=".Length);
+                else if (a == "--time-of-day" && i + 1 < args.Length) timeOfDayStr = args[++i];
+                else if (a.StartsWith("--time-of-day=", StringComparison.Ordinal)) timeOfDayStr = a.Substring("--time-of-day=".Length);
                 else if (a == "--bot-tier" && i + 1 < args.Length) botTierStr = args[++i];
                 else if (a.StartsWith("--bot-tier=", StringComparison.Ordinal)) botTierStr = a.Substring("--bot-tier=".Length);
                 else if (a == "--allow-all-cosmetics") allowAllCosmetics = true;
@@ -133,7 +136,6 @@ namespace RustToDust.Server
                 explicitKeys: explicitIssuerKeys);
             string normalizedBifrostUrl = BifrostCosmeticsClient.NormalizeBaseUrl(bifrostUrlRaw);
 
-            WeatherMode weatherMode = ParseWeatherMode(weatherStr, liveWeather);
             BotDifficultyTier botTier = LiveBotRoster.TryParseTier(botTierStr, out var parsedTier)
                 ? parsedTier
                 : BotDifficultyTier.Mixed;
@@ -147,6 +149,13 @@ namespace RustToDust.Server
             ArenaMapKind mapKind = string.Equals(mapStr, "sion", StringComparison.OrdinalIgnoreCase)
                 ? ArenaMapKind.Sion
                 : ArenaMapKind.Desert;
+
+            (WeatherMode weatherMode, TimeOfDayMode timeOfDayMode) = ResolveStartupEnvironment(
+                mapKind,
+                startInLobby,
+                weatherStr,
+                timeOfDayStr,
+                liveWeatherOverride);
 
             using var cts = new CancellationTokenSource();
             ConsoleCancelEventHandler cancelHandler = (_, e) =>
@@ -202,13 +211,14 @@ namespace RustToDust.Server
                         keys => host.UpdateTrustedIssuerKeys(keys),
                         msg => Console.WriteLine(msg));
                 }
-                if (weatherMode == WeatherMode.LiveSion)
+                if (weatherMode == WeatherMode.LiveSion ||
+                    (startInLobby && mapKind == ArenaMapKind.Sion && liveWeatherOverride != false))
                 {
                     var provider = new SionLiveWeatherProvider(enableNetwork: true);
                     provider.Start();
                     host.AttachLiveWeatherProvider(provider, takeOwnership: true);
                 }
-                host.SetWeatherMode(weatherMode);
+                host.SetEnvironment(weatherMode, timeOfDayMode);
 
                 static DirectoryHeartbeatSnapshot BuildSnapshot(ServerMatchHost h, string hostAddr) =>
                     new(
@@ -245,7 +255,7 @@ namespace RustToDust.Server
                 string displayHost = !string.IsNullOrWhiteSpace(publicHost) && !string.Equals(publicHost, "auto", StringComparison.OrdinalIgnoreCase)
                     ? publicHost.Trim()
                     : bindIp.ToString();
-                Console.WriteLine($"RustToDust.Server listening on {bindIp}:{host.BoundPort} (ping={host.PingPort}/udp, name=\"{host.ServerName}\", map={mapKind}, seed={seed}, maxHumans={maxHumans}, lobby={startInLobby}, cosmetics={(allowAllCosmetics ? "allow-all" : $"strict(keys={trustedIssuerKeys.Count})")})");
+                Console.WriteLine($"RustToDust.Server listening on {bindIp}:{host.BoundPort} (ping={host.PingPort}/udp, name=\"{host.ServerName}\", map={mapKind}, seed={seed}, maxHumans={maxHumans}, lobby={startInLobby}, weather={weatherMode}, tod={timeOfDayMode}, cosmetics={(allowAllCosmetics ? "allow-all" : $"strict(keys={trustedIssuerKeys.Count})")})");
                 Console.WriteLine($"RustToDust.Server QUIC PeerId={host.LocalPeerId.ToHex()} ConnectUri={displayHost}:{host.BoundPort}@{host.LocalPeerId.ToHex()} (keyFile={resolvedRpkKeyPath})");
 
                 double tickSec = ArenaSession.FixedDt;
@@ -372,6 +382,100 @@ namespace RustToDust.Server
             if (s == "1") return true;
             if (s == "0") return false;
             return bool.TryParse(s, out bool v) ? v : fallback;
+        }
+
+        private static bool? TryParseNullableBool(string? s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return null;
+            string trimmed = s.Trim();
+            if (trimmed == "1") return true;
+            if (trimmed == "0") return false;
+            return bool.TryParse(trimmed, out bool v) ? v : null;
+        }
+
+        internal static (WeatherMode Weather, TimeOfDayMode TimeOfDay) ResolveStartupEnvironment(
+            ArenaMapKind mapKind,
+            bool startInLobby,
+            string? weatherRaw,
+            string? timeOfDayRaw,
+            bool? liveWeatherOverride)
+        {
+            bool defaultLobbyLive = startInLobby && mapKind == ArenaMapKind.Sion && liveWeatherOverride != false;
+            WeatherMode weatherMode;
+            if (!string.IsNullOrWhiteSpace(weatherRaw))
+            {
+                weatherMode = ParseWeatherMode(weatherRaw, liveWeatherOverride == true);
+            }
+            else if (liveWeatherOverride == true || defaultLobbyLive)
+            {
+                weatherMode = WeatherMode.LiveSion;
+            }
+            else
+            {
+                weatherMode = WeatherMode.Clear;
+            }
+
+            TimeOfDayMode todMode;
+            if (TryParseTimeOfDayMode(timeOfDayRaw, out var parsedTod))
+            {
+                todMode = parsedTod;
+            }
+            else if (weatherMode == WeatherMode.NightClear)
+            {
+                todMode = TimeOfDayMode.Night;
+            }
+            else if (weatherMode == WeatherMode.GoldenHour)
+            {
+                todMode = TimeOfDayMode.GoldenHour;
+            }
+            else if (liveWeatherOverride == true || (defaultLobbyLive && string.IsNullOrWhiteSpace(weatherRaw)))
+            {
+                todMode = TimeOfDayMode.Live;
+            }
+            else
+            {
+                todMode = TimeOfDayMode.Day;
+            }
+
+            return WeatherPresets.NormalizeEnvironment(weatherMode, todMode);
+        }
+
+        internal static bool TryParseTimeOfDayMode(string? raw, out TimeOfDayMode mode)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                mode = TimeOfDayMode.Day;
+                return false;
+            }
+            switch (raw.Trim().ToLowerInvariant())
+            {
+                case "live":
+                    mode = TimeOfDayMode.Live;
+                    return true;
+                case "dawn":
+                case "sunrise":
+                    mode = TimeOfDayMode.Dawn;
+                    return true;
+                case "day":
+                case "daylight":
+                    mode = TimeOfDayMode.Day;
+                    return true;
+                case "golden":
+                case "golden_hour":
+                case "goldenhour":
+                    mode = TimeOfDayMode.GoldenHour;
+                    return true;
+                case "dusk":
+                case "sunset":
+                    mode = TimeOfDayMode.Dusk;
+                    return true;
+                case "night":
+                    mode = TimeOfDayMode.Night;
+                    return true;
+                default:
+                    mode = TimeOfDayMode.Day;
+                    return false;
+            }
         }
 
         private static WeatherMode ParseWeatherMode(string? raw, bool liveWeatherFlag)

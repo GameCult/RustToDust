@@ -129,7 +129,8 @@ namespace RustToDust.Ymir
             bool enableParallelAi = true,
             Func<SpectatorState, IBotBrain>? spectatorBrainFactory = null,
             bool enableCameraDrones = true,
-            int cameraDroneCount = -1)
+            int cameraDroneCount = -1,
+            bool buildNavigation = true)
         {
             RecordStepEvents = recordStepEvents;
             _enableParallelAi = enableParallelAi;
@@ -141,7 +142,7 @@ namespace RustToDust.Ymir
             _hasLineOfSightFunc = HasLineOfSight;
             _botBrainFactory = botBrainFactory;
             _spectatorBrainFactory = spectatorBrainFactory ?? (s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
-            State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize, initialScars, enableCameraDrones, cameraDroneCount);
+            State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize, initialScars, enableCameraDrones, cameraDroneCount, buildNavigation: buildNavigation);
             Ordnance = new OrdnanceRuntime(this);
             int initialSpecCount = State.Spectators.Spectators.Count;
             _spectatorPvs = new bool[MatchState.ContenderCount, initialSpecCount];
@@ -1489,6 +1490,11 @@ namespace RustToDust.Ymir
             if (State.Phase != MatchPhase.Lobby)
             {
                 return false;
+            }
+
+            if (!State.HasNavigation)
+            {
+                State.EnsureNavigationBuilt();
             }
 
             foreach (var kv in _contenderBodies)

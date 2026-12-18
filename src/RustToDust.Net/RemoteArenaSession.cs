@@ -714,6 +714,18 @@ namespace RustToDust.Net
             return true;
         }
 
+        public bool RequestSetEnvironment(WeatherMode weatherMode, TimeOfDayMode timeOfDayMode)
+        {
+            if (!_joined || !Enum.IsDefined(weatherMode) || !Enum.IsDefined(timeOfDayMode)) return false;
+            SendSchemaMessage(new SetWeatherModeCmdMsg
+            {
+                ReqSeq = _nextCmdSeq++,
+                WeatherMode = (byte)weatherMode,
+                TimeOfDayMode = (byte)timeOfDayMode
+            });
+            return true;
+        }
+
         public bool SetLobbyReady(bool ready)
         {
             if (!_joined || _viewState.Phase != MatchPhase.Lobby) return false;
@@ -1337,9 +1349,16 @@ namespace RustToDust.Net
         {
             _lobbyState = snapshot;
             if (snapshot is null) return;
-            if (_viewState.Lobby is not null && Enum.IsDefined((WeatherMode)snapshot.SelectedWeatherMode))
+            if (_viewState.Lobby is not null)
             {
-                _viewState.Lobby.SelectedWeatherMode = (WeatherMode)snapshot.SelectedWeatherMode;
+                if (Enum.IsDefined((WeatherMode)snapshot.SelectedWeatherMode))
+                {
+                    _viewState.Lobby.SelectedWeatherMode = (WeatherMode)snapshot.SelectedWeatherMode;
+                }
+                if (Enum.IsDefined((TimeOfDayMode)snapshot.SelectedTimeOfDayMode))
+                {
+                    _viewState.Lobby.SelectedTimeOfDayMode = (TimeOfDayMode)snapshot.SelectedTimeOfDayMode;
+                }
             }
             if (snapshot.Weather is not null)
             {

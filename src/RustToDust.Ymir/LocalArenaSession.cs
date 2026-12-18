@@ -14,6 +14,9 @@ namespace RustToDust.Ymir
         private readonly BotDifficultyTier _botTier;
         private readonly string[] _assignedBotIds = new string[MatchState.ContenderCount];
         private CosmeticLoadout _localCosmetics = CosmeticLoadout.Default;
+        private WeatherMode _configuredWeatherMode = WeatherMode.Clear;
+        private TimeOfDayMode _configuredTimeOfDayMode = TimeOfDayMode.Day;
+        private WeatherState? _latestLiveWeather;
         private bool _constructingSession;
 
         public LocalArenaSession(
@@ -23,10 +26,14 @@ namespace RustToDust.Ymir
             bool skipInitialDrop = false,
             byte squadSize = 1,
             BotDifficultyTier botTier = BotDifficultyTier.Mixed,
-            CosmeticLoadout? localCosmetics = null)
+            CosmeticLoadout? localCosmetics = null,
+            bool startInLobby = false,
+            WeatherMode weatherMode = WeatherMode.Clear,
+            TimeOfDayMode timeOfDayMode = TimeOfDayMode.Day)
         {
             _botTier = botTier;
             _localCosmetics = CosmeticCatalog.Sanitize(localCosmetics);
+            (_configuredWeatherMode, _configuredTimeOfDayMode) = WeatherPresets.NormalizeEnvironment(weatherMode, timeOfDayMode);
             _constructingSession = true;
             try
             {
@@ -35,9 +42,11 @@ namespace RustToDust.Ymir
                     mapKind,
                     slot0Human: true,
                     skipInitialDrop: skipInitialDrop,
+                    startInLobby: startInLobby,
                     squadSize: squadSize,
                     botBrainFactory: slot => CreateSlotBrain(seed, slot, squadSize, _botTier),
-                    spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id))
+                    spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id),
+                    buildNavigation: !startInLobby)
                 {
                     EnableNetworkPvs = false
                 };
@@ -51,6 +60,35 @@ namespace RustToDust.Ymir
                 Inner.SetHumanSlot(0, true, callsign);
             }
             Inner.State.Contenders[0].Cosmetics = _localCosmetics;
+            InitializeLobbyAndWeather();
+        }
+
+        private void InitializeLobbyAndWeather()
+        {
+            if (Inner.State.Lobby is { } lobby)
+            {
+                lobby.HostSlotId = 0;
+                lobby.MinHumansToAutoStart = 1;
+                lobby.SelectedMap = Inner.State.MapKind;
+                lobby.SelectedSeed = Inner.State.Seed;
+                lobby.SquadSize = Inner.State.SquadSize;
+                lobby.SelectedWeatherMode = _configuredWeatherMode;
+                lobby.SelectedTimeOfDayMode = _configuredTimeOfDayMode;
+                for (int i = 0; i < Inner.State.Contenders.Count && i < lobby.Slots.Length; i++)
+                {
+                    var c = Inner.State.Contenders[i];
+                    lobby.Slots[i].IsHuman = c.IsHuman;
+                    lobby.Slots[i].Callsign = c.Name;
+                    lobby.Slots[i].IsReady = false;
+                    lobby.Slots[i].SquadId = c.SquadId;
+                }
+            }
+            WeatherState resolved = WeatherPresets.Resolve(
+                _configuredWeatherMode,
+                _configuredTimeOfDayMode,
+                Inner.State.MapKind,
+                _latestLiveWeather);
+            Inner.State.SetWeather(resolved);
         }
 
         public void SetLocalCosmetics(CosmeticLoadout? cosmetics)
@@ -125,7 +163,49 @@ namespace RustToDust.Ymir
         public IReadOnlyList<OrbitalPod> ActivePods => Inner.State.OrbitalDrop.ActivePods;
         public DropWaveState DropWaveState => Inner.State.OrbitalDrop.WaveState;
         public IReadOnlyList<DropPodLifecycleEvent> PodEvents => Inner.State.PodEvents;
-        public LobbySnapshotDto? LobbyState => null;
+
+        public LobbySnapshotDto? LobbyState
+        {
+            get
+            {
+                if (Inner.State.Phase != MatchPhase.Lobby || Inner.State.Lobby is not { } lobby)
+                {
+                    return null;
+                }
+
+                var dto = new LobbySnapshotDto
+                {
+                    HostSlotId = lobby.HostSlotId ?? 0,
+                    MinHumansToAutoStart = lobby.MinHumansToAutoStart,
+                    CountdownSeconds = lobby.CountdownSeconds,
+                    ForceLaunched = lobby.ForceLaunched,
+                    SelectedMap = (byte)lobby.SelectedMap,
+                    SelectedSeed = lobby.SelectedSeed,
+                    SquadSize = lobby.SquadSize,
+                    SelectedWeatherMode = (byte)_configuredWeatherMode,
+                    SelectedTimeOfDayMode = (byte)_configuredTimeOfDayMode,
+                    Weather = Inner.State.Weather.Clone(),
+                    Slots = new List<LobbySlotDto>(lobby.Slots.Length)
+                };
+                for (int i = 0; i < lobby.Slots.Length; i++)
+                {
+                    var s = lobby.Slots[i];
+                    ulong packedCosmetics = s.IsHuman && s.SlotId >= 0 && s.SlotId < Inner.State.Contenders.Count
+                        ? CosmeticCatalog.PackWire(Inner.State.Contenders[s.SlotId].Cosmetics)
+                        : 0UL;
+                    dto.Slots.Add(new LobbySlotDto
+                    {
+                        SlotId = s.SlotId,
+                        Callsign = s.Callsign,
+                        IsHuman = s.IsHuman,
+                        IsReady = s.IsReady,
+                        SquadId = s.SquadId,
+                        PackedCosmetics = packedCosmetics
+                    });
+                }
+                return dto;
+            }
+        }
 
         public bool IsContenderVisible(int contenderId) => true;
         public bool IsSpectatorVisible(int spectatorId) => true;
@@ -225,15 +305,49 @@ namespace RustToDust.Ymir
             _scarsByMap.Remove(Inner.State.MapKind);
         }
 
+        public void SeedLiveWeatherObservation(WeatherState liveWeather)
+        {
+            ArgumentNullException.ThrowIfNull(liveWeather);
+            WeatherState copy = liveWeather.Clone();
+            copy.Sanitize();
+            if (copy.Mode == WeatherMode.LiveSion && copy.Source != WeatherSourceKind.FallbackClear)
+            {
+                _latestLiveWeather = copy;
+            }
+        }
+
         public void ApplyAuthoritativeWeather(WeatherState weather)
         {
             ArgumentNullException.ThrowIfNull(weather);
+            SeedLiveWeatherObservation(weather);
             Inner.State.SetWeather(weather);
         }
 
         public bool RequestSetWeatherMode(WeatherMode mode)
         {
-            Inner.State.SetWeather(WeatherPresets.ForMode(mode, Inner.State.MapKind));
+            if (!Enum.IsDefined(mode)) return false;
+            return RequestSetEnvironment(mode, _configuredTimeOfDayMode);
+        }
+
+        public bool RequestSetEnvironment(WeatherMode weatherMode, TimeOfDayMode timeOfDayMode)
+        {
+            if (!Enum.IsDefined(weatherMode) || !Enum.IsDefined(timeOfDayMode))
+            {
+                return false;
+            }
+            (_configuredWeatherMode, _configuredTimeOfDayMode) = WeatherPresets.NormalizeEnvironment(weatherMode, timeOfDayMode);
+            WeatherState resolved = WeatherPresets.Resolve(
+                _configuredWeatherMode,
+                _configuredTimeOfDayMode,
+                Inner.State.MapKind,
+                _latestLiveWeather);
+            Inner.State.SetWeather(resolved);
+            if (Inner.State.Lobby is { } lobby)
+            {
+                lobby.SelectedWeatherMode = _configuredWeatherMode;
+                lobby.SelectedTimeOfDayMode = _configuredTimeOfDayMode;
+            }
+            _pendingEvents.Add(new WeatherUpdatedEvent { Weather = Inner.State.Weather.Clone() });
             return true;
         }
 
@@ -269,11 +383,95 @@ namespace RustToDust.Ymir
                 Inner.SetHumanSlot(0, true, name);
             }
             Inner.State.Contenders[0].Cosmetics = _localCosmetics;
+            InitializeLobbyAndWeather();
         }
 
         public bool SetLobbyReady(bool ready) => false;
-        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) => false;
-        public bool RequestLobbyStart() => false;
+
+        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) =>
+            RequestLobbyConfig(seed, mapKind, Inner.State.SquadSize);
+
+        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind, byte squadSize)
+        {
+            if (Inner.State.Phase != MatchPhase.Lobby)
+            {
+                return false;
+            }
+            byte clampedSquad = (byte)Math.Clamp((int)squadSize, 1, 4);
+            if (seed == Inner.State.Seed && mapKind == Inner.State.MapKind && clampedSquad == Inner.State.SquadSize)
+            {
+                return true;
+            }
+
+            string? name = LocalContender.Name;
+            _scarsByMap[Inner.State.MapKind] = Inner.State.ScarLedger.ToSnapshot();
+            _scarsByMap.TryGetValue(mapKind, out var initialScars);
+            _pendingEvents.Clear();
+            Inner.Dispose();
+            _constructingSession = true;
+            try
+            {
+                Inner = new ArenaSession(
+                    seed,
+                    mapKind,
+                    slot0Human: true,
+                    startInLobby: true,
+                    squadSize: clampedSquad,
+                    initialScars: initialScars,
+                    botBrainFactory: slot => CreateSlotBrain(seed, slot, clampedSquad, _botTier),
+                    spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id),
+                    buildNavigation: false)
+                {
+                    EnableNetworkPvs = false
+                };
+            }
+            finally
+            {
+                _constructingSession = false;
+            }
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                Inner.SetHumanSlot(0, true, name);
+            }
+            Inner.State.Contenders[0].Cosmetics = _localCosmetics;
+            InitializeLobbyAndWeather();
+            return true;
+        }
+
+        public bool RequestLobbySquad(byte targetSquadId)
+        {
+            if (Inner.State.Phase != MatchPhase.Lobby || Inner.State.Lobby is not { } lobby)
+            {
+                return false;
+            }
+            byte squadSize = (byte)Math.Clamp((int)Inner.State.SquadSize, 1, 4);
+            if (squadSize <= 1)
+            {
+                return false;
+            }
+            int maxSquads = Math.Max(1, (MatchState.ContenderCount + squadSize - 1) / squadSize);
+            byte nextSq = (byte)(targetSquadId % maxSquads);
+            lobby.Slots[0].SquadId = nextSq;
+            if (Inner.State.Contenders.Count > 0)
+            {
+                Inner.State.Contenders[0].SquadId = nextSq;
+            }
+            return true;
+        }
+
+        public bool RequestLobbyStart()
+        {
+            if (Inner.State.Phase != MatchPhase.Lobby)
+            {
+                return false;
+            }
+            bool started = Inner.StartFromLobby();
+            if (started)
+            {
+                Inner.DrainStepEvents(_pendingEvents);
+            }
+            return started;
+        }
 
         public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha) =>
             Inner.GetInterpolatedContenderPose(contenderId, alpha);

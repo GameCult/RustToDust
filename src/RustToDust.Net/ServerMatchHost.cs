@@ -163,6 +163,8 @@ namespace RustToDust.Net
         internal Func<string>? DebugSionAssetFingerprintOverride { get; set; }
         internal int DebugLastScarSaveThreadId => Volatile.Read(ref _debugLastScarSaveThreadId);
         private WeatherMode _configuredWeatherMode = WeatherMode.Clear;
+        private TimeOfDayMode _configuredTimeOfDayMode = TimeOfDayMode.Day;
+        private long _lastSolarClockRefreshUtcMs;
         private SionLiveWeatherProvider? _liveWeatherProvider;
         private bool _ownsLiveWeatherProvider;
         private readonly bool _randomizeRestartSeed;
@@ -314,6 +316,7 @@ namespace RustToDust.Net
         }
 
         public WeatherMode ConfiguredWeatherMode => _configuredWeatherMode;
+        public TimeOfDayMode ConfiguredTimeOfDayMode => _configuredTimeOfDayMode;
 
         public void AttachLiveWeatherProvider(SionLiveWeatherProvider provider, bool takeOwnership = false)
         {
@@ -328,7 +331,12 @@ namespace RustToDust.Net
                 _session.State.MapKind == ArenaMapKind.Sion &&
                 provider.LatestWeather is { } latest)
             {
-                ApplyAuthoritativeWeather(latest, emitEvent: true);
+                WeatherState resolved = WeatherPresets.Resolve(
+                    _configuredWeatherMode,
+                    _configuredTimeOfDayMode,
+                    _session.State.MapKind,
+                    latest);
+                ApplyAuthoritativeWeather(resolved, emitEvent: true);
             }
         }
 
@@ -339,6 +347,32 @@ namespace RustToDust.Net
                 return false;
             }
             _configuredWeatherMode = mode;
+            if (mode == WeatherMode.NightClear)
+            {
+                _configuredTimeOfDayMode = TimeOfDayMode.Night;
+            }
+            else if (mode == WeatherMode.GoldenHour)
+            {
+                _configuredTimeOfDayMode = TimeOfDayMode.GoldenHour;
+            }
+            if (explicitWeather is not null)
+            {
+                ApplyAuthoritativeWeather(explicitWeather, emitEvent: true);
+            }
+            else
+            {
+                ApplyConfiguredWeatherToSession(emitEvent: true);
+            }
+            return true;
+        }
+
+        public bool SetEnvironment(WeatherMode weatherMode, TimeOfDayMode timeOfDayMode, WeatherState? explicitWeather = null)
+        {
+            if (!Enum.IsDefined(weatherMode) || !Enum.IsDefined(timeOfDayMode))
+            {
+                return false;
+            }
+            (_configuredWeatherMode, _configuredTimeOfDayMode) = WeatherPresets.NormalizeEnvironment(weatherMode, timeOfDayMode);
             if (explicitWeather is not null)
             {
                 ApplyAuthoritativeWeather(explicitWeather, emitEvent: true);
@@ -357,6 +391,7 @@ namespace RustToDust.Net
             if (_session.State.Lobby is { } lobby)
             {
                 lobby.SelectedWeatherMode = _configuredWeatherMode;
+                lobby.SelectedTimeOfDayMode = _configuredTimeOfDayMode;
                 BroadcastLobbySnapshot();
             }
             if (emitEvent)
@@ -367,19 +402,11 @@ namespace RustToDust.Net
 
         private void ApplyConfiguredWeatherToSession(bool emitEvent)
         {
-            WeatherState next;
-            if (_session.State.MapKind == ArenaMapKind.Desert && _configuredWeatherMode == WeatherMode.LiveSion)
-            {
-                next = WeatherPresets.ClearDesert;
-            }
-            else if (_configuredWeatherMode == WeatherMode.LiveSion && _liveWeatherProvider?.LatestWeather is { } liveW)
-            {
-                next = liveW;
-            }
-            else
-            {
-                next = WeatherPresets.ForMode(_configuredWeatherMode, _session.State.MapKind);
-            }
+            WeatherState next = WeatherPresets.Resolve(
+                _configuredWeatherMode,
+                _configuredTimeOfDayMode,
+                _session.State.MapKind,
+                _liveWeatherProvider?.LatestWeather);
             ApplyAuthoritativeWeather(next, emitEvent: emitEvent);
         }
 
@@ -845,6 +872,7 @@ namespace RustToDust.Net
             lobby.SelectedSeed = session.State.Seed;
             lobby.SquadSize = session.State.SquadSize;
             lobby.SelectedWeatherMode = _configuredWeatherMode;
+            lobby.SelectedTimeOfDayMode = _configuredTimeOfDayMode;
             lobby.CountdownSeconds = null;
             lobby.ForceLaunched = false;
             for (int i = 0; i < session.State.Contenders.Count && i < lobby.Slots.Length; i++)
@@ -909,6 +937,7 @@ namespace RustToDust.Net
                 SelectedSeed = lobby.SelectedSeed,
                 SquadSize = lobby.SquadSize,
                 SelectedWeatherMode = (byte)_configuredWeatherMode,
+                SelectedTimeOfDayMode = (byte)_configuredTimeOfDayMode,
                 Weather = _session.State.Weather.Clone(),
                 Slots = new List<LobbySlotDto>(lobby.Slots.Length)
             };
@@ -1038,7 +1067,33 @@ namespace RustToDust.Net
                 _liveWeatherProvider is not null &&
                 _liveWeatherProvider.TryTakeUpdatedWeather(out WeatherState liveUpdated))
             {
-                ApplyAuthoritativeWeather(liveUpdated, emitEvent: true);
+                WeatherState resolvedLive = WeatherPresets.Resolve(
+                    _configuredWeatherMode,
+                    _configuredTimeOfDayMode,
+                    _session.State.MapKind,
+                    liveUpdated,
+                    DateTimeOffset.FromUnixTimeMilliseconds(nowUtcMs));
+                ApplyAuthoritativeWeather(resolvedLive, emitEvent: true);
+            }
+
+            if (_configuredTimeOfDayMode == TimeOfDayMode.Live &&
+                _session.State.MapKind == ArenaMapKind.Sion)
+            {
+                if (_lastSolarClockRefreshUtcMs == 0)
+                {
+                    _lastSolarClockRefreshUtcMs = nowUtcMs;
+                }
+                else if (nowUtcMs - _lastSolarClockRefreshUtcMs >= 10_000)
+                {
+                    _lastSolarClockRefreshUtcMs = nowUtcMs;
+                    WeatherState resolvedClock = WeatherPresets.Resolve(
+                        _configuredWeatherMode,
+                        _configuredTimeOfDayMode,
+                        _session.State.MapKind,
+                        _liveWeatherProvider?.LatestWeather ?? _session.State.Weather,
+                        DateTimeOffset.FromUnixTimeMilliseconds(nowUtcMs));
+                    ApplyAuthoritativeWeather(resolvedClock, emitEvent: true);
+                }
             }
 
             _session.DrainStepEvents(_stepEvents);
@@ -1436,7 +1491,14 @@ namespace RustToDust.Net
                             : (_allowClientReset || (_hostContenderId.HasValue && _hostContenderId.Value == weatherPeer.AssignedContenderId));
                         if (canSet && Enum.IsDefined((WeatherMode)weatherCmd.WeatherMode))
                         {
-                            SetWeatherMode((WeatherMode)weatherCmd.WeatherMode);
+                            if (weatherCmd.TimeOfDayMode is byte todByte && Enum.IsDefined((TimeOfDayMode)todByte))
+                            {
+                                SetEnvironment((WeatherMode)weatherCmd.WeatherMode, (TimeOfDayMode)todByte);
+                            }
+                            else
+                            {
+                                SetWeatherMode((WeatherMode)weatherCmd.WeatherMode);
+                            }
                         }
                     }
                     break;
