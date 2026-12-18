@@ -9,7 +9,7 @@
     <ThingRoot Condition="'$(ThingRoot)' == ''">F:\Projects\Thing</ThingRoot>
     <YmirNativeConfiguration Condition="'$(YmirNativeConfiguration)' == ''">Release</YmirNativeConfiguration>
     <VersionPrefix Condition="'$(VersionPrefix)' == ''">0.7.8</VersionPrefix>
-    <RtdReleaseVersionNormalized Condition="'$(RTD_RELEASE_VERSION)' != ''">$([System.String]::Copy('$(RTD_RELEASE_VERSION)').Trim().TrimStart('v', 'V'))</RtdReleaseVersionNormalized>
+    <RtdReleaseVersionNormalized Condition="'$(RTD_RELEASE_VERSION)' != ''">$([System.Text.RegularExpressions.Regex]::Replace('$(RTD_RELEASE_VERSION)', '^\s*[vV]+|\s+$', ''))</RtdReleaseVersionNormalized>
     <Version Condition="'$(RtdReleaseVersionNormalized)' != ''">$(RtdReleaseVersionNormalized)</Version>
     <IncludeSourceRevisionInInformationalVersion Condition="'$(RtdReleaseVersionNormalized)' != ''">false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>

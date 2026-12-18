@@ -1,12 +1,15 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using GameCult.Networking.Quic;
 using GameCult.Thing.Contract;
 using MessagePack;
 using RustToDust.Client;
 using RustToDust.Core;
 using RustToDust.HbGpu;
+using RustToDust.Net;
 using RustToDust.ThingBridge;
 using Xunit;
 using static RustToDust.ThingBridge.ThingUiBuilder;
@@ -1402,8 +1405,20 @@ public sealed class ThingBridgeTests
         Assert.StartsWith("v0.7.8", GameVersion.DisplayText, StringComparison.Ordinal);
     }
 
+    private sealed class TestServerBrowserUi : IServerBrowserUi
+    {
+        private readonly ThingHostSession _host;
+        public TestServerBrowserUi(ThingHostSession host) => _host = host;
+        public void AdmitStateArray(string providerId, string schemaId, string key, MessagePackStateWriter writeArray) =>
+            _host.AdmitStateArray(providerId, schemaId, key, writeArray);
+        public void PurgeRecords(string providerId, string schemaId) =>
+            _host.PurgeRecords(providerId, schemaId);
+        public bool IsNodeTextInputFocused(string surfaceKey, string nodeId) => false;
+        public void ResetActiveSurfaceDrafts() { }
+    }
+
     [Fact]
-    public void ThingHostServerBrowserInlineRowJoinButtonEmitsRowKeyWithZeroDiagnostics()
+    public void ThingHostServerBrowserRealSurfaceSelectionInlineJoinAndUnjoinableRejection()
     {
         string kryptonPath = ResolveKryptonFontPath();
         byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
@@ -1414,102 +1429,194 @@ public sealed class ThingBridgeTests
         uint f2 = host.RegisterFont(ttfBytes, 700f, 100f, 0f);
         ImperialThingPalette.ApplyImperialTheme(host, f0, f1, f2);
 
-        const string provider = "rtd.ui";
-        const string stateSchema = "rtd.browser.inline.v1";
-        const string stateKey = "rtd:state:browser_inline";
-        const string rowSchema = "rtd.browser_row.inline.v1";
-        const string rowPrefix = "rtd:state:browser_row_inline:";
+        host.RegisterSchema(ServerBrowserSurfaceBuilder.BrowserStateSchema, ServerBrowserSurfaceBuilder.BrowserStateMembers);
+        host.RegisterSchema(ServerBrowserSurfaceBuilder.BrowserRowSchema, ServerBrowserSurfaceBuilder.BrowserRowMembers);
 
-        host.RegisterSchema(stateSchema, "callsign");
-        host.RegisterSchema(rowSchema, "key", "name", "ping", "can_join_row");
-
-        var st = new StateRef(provider, stateSchema, stateKey);
-        var rowSelectBtn = new ButtonNode(
-            Common("sb_row_btn"),
-            new Node[]
-            {
-                Row("sb_row_inner", new Node[]
-                {
-                    BoundLabel("sb_row_name", ItemState, "name", "body"),
-                    BoundLabel("sb_row_ping", ItemState, "ping", "body_olive")
-                }, gap: 8.0, padding: Pad(8.0, 4.0), minHeight: Px(34.0))
-            },
-            CmdRef("sb_select_row"),
-            AlwaysEnabled);
-
-        var rowSelectSlot = new BoxNode(
-            Common("sb_row_btn_slot"),
-            MakeStyle(direction: new DirectionColumn(), alignItems: new ItemAlignStretch(), grow: 1.0, shrink: 1.0, basis: Px(0.0)),
-            EmptyPaint,
-            new RoleGroup(),
-            new Node[] { rowSelectBtn });
-
-        var rowJoinBtn = ImperialButton(
-            "sb_row_join",
-            "JOIN",
-            "sb_join_row",
-            ImperialThingPalette.OliveCol,
-            minHeight: 34.0,
-            textStyle: "button_sm",
-            width: 76.0,
-            enabled: StateBindBool(ItemState, "can_join_row"));
-
-        var rowTemplate = Row(
-            "sb_row_item",
-            new Node[] { rowSelectSlot, rowJoinBtn },
-            gap: 8.0,
-            alignItems: new ItemAlignCenter());
-
-        var doc = new SurfaceDocument(
-            provider,
-            "browser_inline_test",
-            version: 1,
-            title: "Server Browser",
-            root: Col("sb_root", new Node[]
-            {
-                TextInputField("sb_callsign", "Pilot", StateBindText(st, "callsign"), "sb_submit_callsign", width: 150.0),
-                ScrollCol("sb_scroll", new Node[]
-                {
-                    Repeat("sb_rows_repeat", new RecordsSource(provider, rowSchema, rowPrefix), "key", rowTemplate)
-                }, minHeight: Px(200.0))
-            }, gap: 10.0, width: Px(900.0), height: Px(400.0)),
-            commands: new[]
-            {
-                Cmd("sb_submit_callsign", "sb_callsign"),
-                Cmd("sb_select_row"),
-                Cmd("sb_join_row", "sb_callsign")
-            });
-
+        SurfaceDocument doc = ServerBrowserSurfaceBuilder.BuildBrowserSurface();
         host.AdmitSurface(doc);
-        host.AdmitStateArray(provider, stateSchema, stateKey, (ref MessagePackWriter w) =>
-        {
-            w.WriteArrayHeader(1);
-            w.Write("Pilot");
-        });
-        host.AdmitStateArray(provider, rowSchema, $"{rowPrefix}0000", (ref MessagePackWriter w) =>
-        {
-            w.WriteArrayHeader(4);
-            w.Write("dir:server1:1.2.3.4:3076");
-            w.Write("Alpine Server");
-            w.Write("18 ms");
-            w.Write(true);
-        });
 
-        host.ShowSurface(provider, doc.RecordKey);
+        var controller = new ServerBrowserController();
+        controller.AttachUi(new TestServerBrowserUi(host));
+
+        var joinCalls = new List<(string Endpoint, string Callsign)>();
+        controller.JoinRequested += (ep, cs) => joinCalls.Add((ep, cs));
+
+        QuicPeerId peer1 = QuicPeerId.Parse(new string('a', 64));
+        QuicPeerId peer2 = QuicPeerId.Parse(new string('b', 64));
+        QuicPeerId peer3 = QuicPeerId.Parse(new string('c', 64));
+
+        var row0 = new ServerBrowserRowModel
+        {
+            Key = "dir:srv1:1.2.3.4:3076",
+            RecordKey = controller.NextRowRecordKey("srv1"),
+            Host = "1.2.3.4",
+            Port = 3076,
+            PingPort = 3077,
+            ExpectedPeerId = peer1,
+            Name = "Alpine Server",
+            Map = "SION",
+            Humans = 3,
+            MaxHumans = 12,
+            Phase = "LOBBY",
+            IsLocalProbe = false,
+            Probing = false,
+            TimedOut = false,
+            PingMs = 18
+        };
+        var row1 = new ServerBrowserRowModel
+        {
+            Key = "dir:srv2:5.6.7.8:3076",
+            RecordKey = controller.NextRowRecordKey("srv2"),
+            Host = "5.6.7.8",
+            Port = 3076,
+            PingPort = 3077,
+            ExpectedPeerId = peer2,
+            Name = "Desert Outpost",
+            Map = "DESERT",
+            Humans = 6,
+            MaxHumans = 12,
+            Phase = "IN-MATCH",
+            IsLocalProbe = false,
+            Probing = false,
+            TimedOut = false,
+            PingMs = 42
+        };
+        var probingRow = new ServerBrowserRowModel
+        {
+            Key = "dir:srv3:9.10.11.12:3076",
+            RecordKey = controller.NextRowRecordKey("srv3"),
+            Host = "9.10.11.12",
+            Port = 3076,
+            PingPort = 3077,
+            ExpectedPeerId = peer3,
+            Name = "Probing Relay",
+            Map = "SION",
+            Humans = 0,
+            MaxHumans = 12,
+            Phase = "LOBBY",
+            IsLocalProbe = false,
+            Probing = true,
+            TimedOut = false
+        };
+        var timedOutRow = new ServerBrowserRowModel
+        {
+            Key = "local:127.0.0.1:3076",
+            RecordKey = controller.NextRowRecordKey("local"),
+            Host = "127.0.0.1",
+            Port = 3076,
+            PingPort = 3077,
+            Name = "LOCALHOST (127.0.0.1:3076)",
+            Map = "-",
+            Humans = 0,
+            MaxHumans = 12,
+            Phase = "OFFLINE",
+            IsLocalProbe = true,
+            Probing = false,
+            TimedOut = true
+        };
+
+        Assert.True(ServerBrowserSurfaceBuilder.CanJoinRow(row0));
+        Assert.True(ServerBrowserSurfaceBuilder.CanJoinRow(row1));
+        Assert.False(ServerBrowserSurfaceBuilder.CanJoinRow(probingRow));
+        Assert.False(ServerBrowserSurfaceBuilder.CanJoinRow(timedOutRow));
+
+        controller.AddRow(row0);
+        controller.AddRow(row1);
+        controller.AddRow(probingRow);
+        controller.AddRow(timedOutRow);
+        controller.PushBrowserState();
+
+        host.ShowSurface(ServerBrowserSurfaceBuilder.DefaultProviderId, doc.RecordKey);
         host.PushFocus(true);
         ThingFrameResult f0Res = host.Frame(0, 1280f, 720f, 1f);
         Assert.Empty(f0Res.Diagnostics);
 
-        host.PushKey(ThingNative.KeyTab); // sb_callsign
-        host.PushKey(ThingNative.KeyTab); // sb_row_btn
-        host.PushKey(ThingNative.KeyTab); // sb_row_join
+        // Tab order: sb_btn_refresh -> sb_btn_host -> sb_btn_back -> sb_callsign -> sb_probe_local -> row0 sb_row_btn
+        for (int i = 0; i < 6; i++)
+        {
+            host.PushKey(ThingNative.KeyTab);
+        }
         host.PushKey(ThingNative.KeyEnter);
 
-        ThingFrameResult joinRes = host.Frame(16, 1280f, 720f, 1f);
-        Assert.Empty(joinRes.Diagnostics);
-        CommandInvocation joinInv = Assert.Single(joinRes.Outbound);
+        ThingFrameResult selectRes = host.Frame(16, 1280f, 720f, 1f);
+        Assert.Empty(selectRes.Diagnostics);
+        CommandInvocation selectInv = Assert.Single(selectRes.Outbound);
+        Assert.Equal("sb_select_row", selectInv.Command);
+        Assert.Equal(row0.Key, Assert.Single(selectInv.Items));
+        host.AdmitCommandResult(ServerBrowserSurfaceBuilder.DefaultProviderId, controller.HandleBrowserCommand(selectInv));
+        Assert.Equal(row0.Key, controller.SelectedKey);
+        Assert.Empty(joinCalls);
+
+        // Keep row0 selected; Tab across row0 sb_row_join -> row1 sb_row_btn -> row1 sb_row_join (non-selected row!)
+        host.PushKey(ThingNative.KeyTab);
+        host.PushKey(ThingNative.KeyTab);
+        host.PushKey(ThingNative.KeyTab);
+        host.PushKey(ThingNative.KeyEnter);
+
+        ThingFrameResult inlineJoinRes = host.Frame(32, 1280f, 720f, 1f);
+        Assert.Empty(inlineJoinRes.Diagnostics);
+        CommandInvocation joinInv = Assert.Single(inlineJoinRes.Outbound);
         Assert.Equal("sb_join_row", joinInv.Command);
         Assert.Equal("sb_row_join", joinInv.Source);
-        Assert.Equal("dir:server1:1.2.3.4:3076", Assert.Single(joinInv.Items));
+        Assert.Equal(row1.Key, Assert.Single(joinInv.Items));
+        host.AdmitCommandResult(ServerBrowserSurfaceBuilder.DefaultProviderId, controller.HandleBrowserCommand(joinInv));
+        Assert.Equal(row0.Key, controller.SelectedKey);
+        var joined = Assert.Single(joinCalls);
+        Assert.Equal($"5.6.7.8:3076@{peer2.ToHex()}", joined.Endpoint);
+        joinCalls.Clear();
+
+        // Tab from row1 sb_row_join must skip disabled row2/row3 sb_row_join buttons (can_join_row == false)
+        // Next focus stop is probingRow sb_row_btn, then timedOutRow sb_row_btn, then sb_direct_endpoint
+        host.PushKey(ThingNative.KeyTab);
+        host.PushKey(ThingNative.KeyEnter);
+        ThingFrameResult probingBtnRes = host.Frame(48, 1280f, 720f, 1f);
+        Assert.Empty(probingBtnRes.Diagnostics);
+        CommandInvocation probingSel = Assert.Single(probingBtnRes.Outbound);
+        Assert.Equal("sb_select_row", probingSel.Command);
+        Assert.Equal(probingRow.Key, Assert.Single(probingSel.Items));
+        host.AdmitCommandResult(ServerBrowserSurfaceBuilder.DefaultProviderId, controller.HandleBrowserCommand(probingSel));
+
+        host.PushKey(ThingNative.KeyTab);
+        host.PushKey(ThingNative.KeyEnter);
+        ThingFrameResult timedOutBtnRes = host.Frame(64, 1280f, 720f, 1f);
+        Assert.Empty(timedOutBtnRes.Diagnostics);
+        CommandInvocation timedOutSel = Assert.Single(timedOutBtnRes.Outbound);
+        Assert.Equal("sb_select_row", timedOutSel.Command);
+        Assert.Equal(timedOutRow.Key, Assert.Single(timedOutSel.Items));
+        host.AdmitCommandResult(ServerBrowserSurfaceBuilder.DefaultProviderId, controller.HandleBrowserCommand(timedOutSel));
+
+        // Double-click and direct JoinRowByKey on probing & timed-out rows must be rejected with zero JoinRequested
+        controller.SelectRowByKey(probingRow.Key);
+        controller.SelectRowByKey(probingRow.Key);
+        Assert.False(controller.JoinRowByKey(probingRow.Key));
+
+        controller.SelectRowByKey(timedOutRow.Key);
+        controller.SelectRowByKey(timedOutRow.Key);
+        Assert.False(controller.JoinRowByKey(timedOutRow.Key));
+
+        var incompatibleRow = new ServerBrowserRowModel
+        {
+            Key = "dir:old:4.4.4.4:3076",
+            RecordKey = controller.NextRowRecordKey("old"),
+            Host = "4.4.4.4",
+            Port = 3076,
+            ExpectedPeerId = peer3,
+            Name = "Legacy",
+            Map = "DESERT",
+            Humans = 1,
+            MaxHumans = 12,
+            Phase = "LOBBY",
+            IsLocalProbe = false,
+            ProtocolVersion = ServerMatchHost.ProtocolVersion + 1,
+            Probing = false,
+            TimedOut = false,
+            PingMs = 20
+        };
+        Assert.False(ServerBrowserSurfaceBuilder.CanJoinRow(incompatibleRow));
+        controller.AddRow(incompatibleRow);
+        Assert.False(controller.JoinRowByKey(incompatibleRow.Key));
+        Assert.Contains("protocol", controller.FooterError, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Empty(joinCalls);
     }
 }
