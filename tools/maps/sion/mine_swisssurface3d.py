@@ -169,10 +169,13 @@ def acquire_swisssurface3d_tiles(
     center_n: float,
     ring_half_m: float = HALF_EXTENT_M,
     max_download_workers: int = 4,
+    keep_raw: bool = True,
 ) -> list[tuple[str, Path]]:
-    """Query swisstopo STAC for ch.swisstopo.swisssurface3d and cache `.las.zip` tiles outside git."""
+    """Query swisstopo STAC for ch.swisstopo.swisssurface3d and persist `.las.zip` tiles in `raw_laz/` outside git."""
+    del keep_raw  # Raw tiles are always persisted in raw_laz/ and never purged.
     lidar_dir = cache_dir / "swisssurface3d"
-    lidar_dir.mkdir(parents=True, exist_ok=True)
+    raw_dir = lidar_dir / "raw_laz"
+    raw_dir.mkdir(parents=True, exist_ok=True)
 
     tr = pyproj.Transformer.from_crs("EPSG:2056", "EPSG:4326", always_xy=True)
     lon0, lat0 = tr.transform(center_e - ring_half_m, center_n - ring_half_m)
@@ -195,7 +198,7 @@ def acquire_swisssurface3d_tiles(
             url = next_url
         stac_cache.write_text(json.dumps(features, indent=2), encoding="utf-8")
 
-    # Resolve tile download list, reusing any tile already in cache_dir root
+    # Resolve tile download list into raw_laz/, reusing any existing copy in legacy cache locations.
     tasks: list[tuple[str, str, Path]] = []
     for feat in sorted(features, key=lambda x: x["id"]):
         tid = feat["id"]
@@ -205,16 +208,18 @@ def acquire_swisssurface3d_tiles(
             continue
         fname = las_keys[0]
         href = assets[fname]["href"]
-        dst = lidar_dir / fname
-        alt = cache_dir / fname
-        if not dst.exists() and alt.exists() and alt.stat().st_size > 1024:
-            print(f"  [LiDAR Cache] Reusing existing {alt.name}", flush=True)
-            dst = alt
+        dst = raw_dir / fname
+        if not (dst.exists() and dst.stat().st_size > 1024):
+            for alt in (lidar_dir / fname, cache_dir / fname):
+                if alt.exists() and alt.stat().st_size > 1024:
+                    print(f"  [LiDAR Cache] Reusing existing {alt} -> {dst}", flush=True)
+                    shutil.move(str(alt), str(dst))
+                    break
         tasks.append((tid, href, dst))
 
     missing = [(i + 1, tid, href, dst) for i, (tid, href, dst) in enumerate(tasks) if not (dst.exists() and dst.stat().st_size > 1024)]
     if missing:
-        print(f"[LiDAR] Downloading {len(missing)}/{len(tasks)} missing .las.zip tiles into {lidar_dir}...", flush=True)
+        print(f"[LiDAR] Downloading {len(missing)}/{len(tasks)} missing .las.zip tiles into {raw_dir}...", flush=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_download_workers) as pool:
             futs = [
                 pool.submit(_download_file, href, dst, idx, len(tasks))
@@ -223,7 +228,7 @@ def acquire_swisssurface3d_tiles(
             for fut in concurrent.futures.as_completed(futs):
                 fut.result()
     else:
-        print(f"[LiDAR] All {len(tasks)} .las.zip tiles already cached.", flush=True)
+        print(f"[LiDAR] All {len(tasks)} .las.zip tiles already cached in {raw_dir}.", flush=True)
 
     return [(tid, dst) for tid, _href, dst in tasks]
 
@@ -1360,3 +1365,374 @@ def ensure_landmark_constraints(cache_dir: Path | None) -> dict:
         if p.exists():
             return json.loads(p.read_text(encoding="utf-8"))
     return json.loads(json.dumps(DEFAULT_LANDMARK_CONSTRAINTS))
+
+
+# ---------------------------------------------------------------------------
+# Cut 1: Raw persistence, LAS class histogram, vertical wall probe & indexed store
+# ---------------------------------------------------------------------------
+def _extract_vertical_wall_returns(
+    px: np.ndarray,
+    py: np.ndarray,
+    pz: np.ndarray,
+    cls: np.ndarray,
+    voxel_m: float = 1.0,
+    min_pts_per_voxel: int = 6,
+    max_abs_ny: float = 0.35,
+    max_planarity_ratio: float = 0.25,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+    """
+    Estimate local plane normals via batched 3D voxel-grid PCA (pure NumPy) on Class 1 & Class 6 points
+    (combined per tile so walls split across classes still fit cleanly).
+    Returns `(wall_xyz float32 (M,3), wall_normal float32 (M,3), wall_cls uint8 (M,), stats dict)`.
+    Note: RTD world coords are Y-up, so `|ny| < 0.35` == LAS Z-up `|nz| < 0.35`.
+    """
+    mask16 = (cls == 1) | (cls == 6)
+    wx = px[mask16].astype(np.float64)
+    wy = py[mask16].astype(np.float64)
+    wz = pz[mask16].astype(np.float64)
+    wc = cls[mask16]
+
+    empty_xyz = np.empty((0, 3), dtype=np.float32)
+    empty_c = np.empty(0, dtype=np.uint8)
+    stats = {
+        "input_c1": int(np.count_nonzero(wc == 1)),
+        "input_c6": int(np.count_nonzero(wc == 6)),
+        "voxel_m": voxel_m,
+        "min_pts_per_voxel": min_pts_per_voxel,
+        "max_abs_ny": max_abs_ny,
+        "max_planarity_ratio": max_planarity_ratio,
+        "occupied_voxels": 0,
+        "eligible_voxels": 0,
+        "raw_vertical_voxels": 0,
+        "planar_vertical_voxels": 0,
+        "raw_vertical_pts_c1": 0,
+        "raw_vertical_pts_c6": 0,
+        "planar_vertical_pts_c1": 0,
+        "planar_vertical_pts_c6": 0,
+    }
+    if len(wx) < min_pts_per_voxel:
+        return empty_xyz, empty_xyz, empty_c, stats
+
+    # Quantize to 3D voxel grid and pack to uint64 key
+    ix = np.floor((wx - wx.min()) / voxel_m).astype(np.int64)
+    iy = np.floor((wy - wy.min()) / voxel_m).astype(np.int64)
+    iz = np.floor((wz - wz.min()) / voxel_m).astype(np.int64)
+    key = (ix << 40) | (iy << 20) | iz
+
+    order = np.argsort(key, kind="mergesort")
+    key_s = key[order]
+    wx_s, wy_s, wz_s, wc_s = wx[order], wy[order], wz[order], wc[order]
+
+    change = np.empty(len(key_s), dtype=bool)
+    change[0] = True
+    change[1:] = key_s[1:] != key_s[:-1]
+    starts = np.nonzero(change)[0]
+    counts = np.diff(np.append(starts, len(key_s)))
+    stats["occupied_voxels"] = int(len(starts))
+
+    elig = counts >= min_pts_per_voxel
+    stats["eligible_voxels"] = int(np.count_nonzero(elig))
+    if not np.any(elig):
+        return empty_xyz, empty_xyz, empty_c, stats
+
+    # Filter points belonging to eligible voxels (sorted contiguous runs)
+    v_id = np.cumsum(change) - 1
+    pt_elig = elig[v_id]
+    ex, ey, ez, ec = wx_s[pt_elig], wy_s[pt_elig], wz_s[pt_elig], wc_s[pt_elig]
+    elig_counts = counts[elig]
+    n_ev = len(elig_counts)
+    ev = np.repeat(np.arange(n_ev, dtype=np.int32), elig_counts)
+
+    inv_cnt = 1.0 / elig_counts.astype(np.float64)
+    mx = np.bincount(ev, weights=ex, minlength=n_ev) * inv_cnt
+    my = np.bincount(ev, weights=ey, minlength=n_ev) * inv_cnt
+    mz = np.bincount(ev, weights=ez, minlength=n_ev) * inv_cnt
+
+    dx = ex - mx[ev]
+    dy = ey - my[ev]
+    dz = ez - mz[ev]
+
+    cov = np.empty((n_ev, 3, 3), dtype=np.float64)
+    cov[:, 0, 0] = np.bincount(ev, weights=dx * dx, minlength=n_ev) * inv_cnt
+    cov[:, 0, 1] = np.bincount(ev, weights=dx * dy, minlength=n_ev) * inv_cnt
+    cov[:, 0, 2] = np.bincount(ev, weights=dx * dz, minlength=n_ev) * inv_cnt
+    cov[:, 1, 1] = np.bincount(ev, weights=dy * dy, minlength=n_ev) * inv_cnt
+    cov[:, 1, 2] = np.bincount(ev, weights=dy * dz, minlength=n_ev) * inv_cnt
+    cov[:, 2, 2] = np.bincount(ev, weights=dz * dz, minlength=n_ev) * inv_cnt
+    cov[:, 1, 0] = cov[:, 0, 1]
+    cov[:, 2, 0] = cov[:, 0, 2]
+    cov[:, 2, 1] = cov[:, 1, 2]
+
+    # Batched symmetric eigendecomposition (ascending eigenvalues: evals[:, 0] smallest)
+    evals, evecs = np.linalg.eigh(cov)
+    normals = evecs[:, :, 0]  # (n_ev, 3)
+    abs_ny = np.abs(normals[:, 1])
+
+    is_raw_vert = abs_ny < max_abs_ny
+    # Planarity: thin sheet (lambda0 / lambda1 small) and meaningful extent (lambda2 > 0.02 m^2, lambda1 > 0.005 m^2)
+    lam0 = np.maximum(evals[:, 0], 0.0)
+    lam1 = np.maximum(evals[:, 1], 1e-9)
+    lam2 = np.maximum(evals[:, 2], 1e-9)
+    is_planar = (lam0 / lam1 < max_planarity_ratio) & (lam1 > 0.005) & (lam2 > 0.02)
+    is_planar_vert = is_raw_vert & is_planar
+
+    stats["raw_vertical_voxels"] = int(np.count_nonzero(is_raw_vert))
+    stats["planar_vertical_voxels"] = int(np.count_nonzero(is_planar_vert))
+
+    pt_raw_vert = is_raw_vert[ev]
+    pt_planar_vert = is_planar_vert[ev]
+    stats["raw_vertical_pts_c1"] = int(np.count_nonzero(pt_raw_vert & (ec == 1)))
+    stats["raw_vertical_pts_c6"] = int(np.count_nonzero(pt_raw_vert & (ec == 6)))
+    stats["planar_vertical_pts_c1"] = int(np.count_nonzero(pt_planar_vert & (ec == 1)))
+    stats["planar_vertical_pts_c6"] = int(np.count_nonzero(pt_planar_vert & (ec == 6)))
+
+    if not np.any(pt_planar_vert):
+        return empty_xyz, empty_xyz, empty_c, stats
+
+    w_xyz = np.column_stack([ex[pt_planar_vert], ey[pt_planar_vert], ez[pt_planar_vert]]).astype(np.float32)
+    w_n = normals[ev[pt_planar_vert]].astype(np.float32)
+    w_c = ec[pt_planar_vert].astype(np.uint8)
+    return w_xyz, w_n, w_c, stats
+
+
+def build_indexed_point_store(
+    cache_dir: Path,
+    meta_path: Path,
+    keep_raw: bool = True,
+    force_reindex: bool = False,
+    max_download_workers: int = 4,
+    only_tiles: set[str] | None = None,
+) -> dict:
+    """
+    Acquire & persist all 16 raw `.las.zip` tiles in `$CACHE/swisssurface3d/raw_laz/`,
+    print exact per-tile LAS classification histograms & vertical facade/retaining-wall density,
+    and write a tile-sharded binary `.npz` indexed point store in `$CACHE/swisssurface3d/indexed_pts_v1/`.
+    """
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    center_e = float(meta["centerE"])
+    center_n = float(meta["centerN"])
+    base_elev = float(meta["baseElevationM"])
+
+    tiles = acquire_swisssurface3d_tiles(
+        cache_dir,
+        center_e,
+        center_n,
+        ring_half_m=HALF_EXTENT_M,
+        max_download_workers=max_download_workers,
+        keep_raw=keep_raw,
+    )
+
+    lidar_dir = cache_dir / "swisssurface3d"
+    idx_dir = lidar_dir / "indexed_pts_v1"
+    idx_dir.mkdir(parents=True, exist_ok=True)
+
+    # Load DEM heightmap if present for retaining-wall / slope diagnostics
+    hm = None
+    hm_path = meta_path.parent / str(meta.get("heightmapFile", "heightmap_05m.u16z"))
+    if hm_path.exists():
+        raw_hm = hm_path.read_bytes()
+        magic, ver, grid_res, min_y, scale, _ = struct.unpack_from("<4sIIffI", raw_hm, 0)
+        if magic == b"RDHM" and ver == 2:
+            payload = zlib.decompress(raw_hm[24:])
+            zz = np.frombuffer(payload, dtype="<u2").reshape(grid_res, grid_res)
+            diff = ((zz.astype(np.int32) >> 1) ^ -(zz.astype(np.int32) & 1)).astype(np.int64)
+            col0 = np.cumsum(diff[:, 0]) & 0xFFFF
+            q = np.empty((grid_res, grid_res), dtype=np.int64)
+            q[:, 0] = col0
+            q[:, 1:] = (col0[:, None] + np.cumsum(diff[:, 1:], axis=1)) & 0xFFFF
+            hm = (min_y + q.astype(np.float32) * scale).astype(np.float32)
+
+    agg_hist = np.zeros(256, dtype=np.int64)
+    tile_summaries: list[dict] = []
+    agg_wall = {
+        "input_c1": 0,
+        "input_c6": 0,
+        "occupied_voxels": 0,
+        "eligible_voxels": 0,
+        "raw_vertical_voxels": 0,
+        "planar_vertical_voxels": 0,
+        "raw_vertical_pts_c1": 0,
+        "raw_vertical_pts_c6": 0,
+        "planar_vertical_pts_c1": 0,
+        "planar_vertical_pts_c6": 0,
+        "retaining_slope_wall_pts": 0,
+    }
+    total_raw_bytes = 0
+    total_idx_bytes = 0
+    total_raw_pts = 0
+    total_clipped_pts = 0
+
+    for t_idx, (tid, zpath) in enumerate(tiles, start=1):
+        if only_tiles is not None and not any(tok in tid for tok in only_tiles):
+            continue
+        raw_sz = int(zpath.stat().st_size)
+        total_raw_bytes += raw_sz
+        out_npz = idx_dir / f"{tid}.npz"
+        out_meta = idx_dir / f"{tid}.meta.json"
+        t0 = time.perf_counter()
+
+        if out_npz.exists() and out_meta.exists() and not force_reindex:
+            ts = json.loads(out_meta.read_text(encoding="utf-8"))
+            h_arr = np.zeros(256, dtype=np.int64)
+            for k, v in ts["class_hist"].items():
+                h_arr[int(k)] = int(v)
+            agg_hist += h_arr
+            total_raw_pts += int(ts["raw_total_pts"])
+            total_clipped_pts += int(ts["clipped_pts"])
+            idx_sz = int(out_npz.stat().st_size)
+            total_idx_bytes += idx_sz
+            ws = ts["wall_stats"]
+            for k in agg_wall:
+                agg_wall[k] += int(ws.get(k, 0))
+            tile_summaries.append(ts)
+            print(f"  [Index {t_idx:2d}/{len(tiles)}] {tid}: cached ({idx_sz/1048576:.1f} MiB)", flush=True)
+            continue
+
+        px, py, pz, cls, raw_n = decode_las_zip(zpath, center_e, center_n, base_elev)
+        hist = np.bincount(cls, minlength=256).astype(np.int64)
+        agg_hist += hist
+        total_raw_pts += int(raw_n)
+        total_clipped_pts += int(len(cls))
+
+        m_c2 = cls == 2
+        m_c6 = cls == 6
+        c2_xyz = np.column_stack([px[m_c2], py[m_c2], pz[m_c2]]).astype(np.float32)
+        c6_xyz = np.column_stack([px[m_c6], py[m_c6], pz[m_c6]]).astype(np.float32)
+
+        wall_xyz, wall_n, wall_cls, wall_stats = _extract_vertical_wall_returns(px, py, pz, cls)
+
+        # Quantify retaining-wall / hillside slope wall candidates (planar vertical wall pts near steep DEM slope)
+        ret_pts = 0
+        if hm is not None and len(wall_xyz) > 0:
+            wx = wall_xyz[:, 0].astype(np.float64)
+            wy = wall_xyz[:, 1].astype(np.float64)
+            wz = wall_xyz[:, 2].astype(np.float64)
+            h0 = sample_heightmap(hm, wx, wz)
+            hx = sample_heightmap(hm, wx + 1.0, wz) - sample_heightmap(hm, wx - 1.0, wz)
+            hz = sample_heightmap(hm, wx, wz + 1.0) - sample_heightmap(hm, wx, wz - 1.0)
+            slope = np.hypot(hx * 0.5, hz * 0.5)
+            h_agl = wy - h0
+            ret_pts = int(np.count_nonzero((slope >= 0.40) & (h_agl >= -0.5) & (h_agl <= 12.0)))
+        wall_stats["retaining_slope_wall_pts"] = ret_pts
+
+        # Keep exact float32 tile-sharded arrays (uncompressed npz for instant mmap-friendly reads)
+        np.savez(
+            out_npz,
+            c2_xyz=c2_xyz,
+            c6_xyz=c6_xyz,
+            wall_xyz=wall_xyz,
+            wall_normal=wall_n,
+            wall_cls=wall_cls,
+            class_hist=hist,
+        )
+        idx_sz = int(out_npz.stat().st_size)
+        total_idx_bytes += idx_sz
+
+        nonzero_hist = {str(i): int(hist[i]) for i in range(256) if hist[i] > 0}
+        ts = {
+            "tile_id": tid,
+            "raw_file": zpath.name,
+            "raw_bytes": raw_sz,
+            "indexed_file": out_npz.name,
+            "indexed_bytes": idx_sz,
+            "raw_total_pts": int(raw_n),
+            "clipped_pts": int(len(cls)),
+            "c2_pts": int(len(c2_xyz)),
+            "c6_pts": int(len(c6_xyz)),
+            "wall_pts": int(len(wall_xyz)),
+            "bbox_min": [round(float(px.min()), 2), round(float(py.min()), 2), round(float(pz.min()), 2)] if len(px) else None,
+            "bbox_max": [round(float(px.max()), 2), round(float(py.max()), 2), round(float(pz.max()), 2)] if len(px) else None,
+            "class_hist": nonzero_hist,
+            "wall_stats": wall_stats,
+        }
+        out_meta.write_text(json.dumps(ts, indent=2), encoding="utf-8")
+        tile_summaries.append(ts)
+        for k in agg_wall:
+            agg_wall[k] += int(wall_stats.get(k, 0))
+
+        dt = time.perf_counter() - t0
+        hist_str = ", ".join(f"C{k}={v:,}" for k, v in nonzero_hist.items())
+        print(
+            f"  [Index {t_idx:2d}/{len(tiles)}] {tid}: raw={raw_n:,} clip={len(cls):,} | "
+            f"{hist_str} | wall_planar={len(wall_xyz):,} "
+            f"(C1={wall_stats['planar_vertical_pts_c1']:,}, C6={wall_stats['planar_vertical_pts_c6']:,}, "
+            f"ret={ret_pts:,}) | {idx_sz/1048576:.1f} MiB in {dt:.1f}s",
+            flush=True,
+        )
+
+    agg_nonzero = {str(i): int(agg_hist[i]) for i in range(256) if agg_hist[i] > 0}
+    manifest = {
+        "source": "ch.swisstopo.swisssurface3d",
+        "centerE": center_e,
+        "centerN": center_n,
+        "baseElevationM": base_elev,
+        "raw_dir": str(lidar_dir / "raw_laz"),
+        "indexed_dir": str(idx_dir),
+        "tile_count": len(tile_summaries),
+        "total_raw_bytes": total_raw_bytes,
+        "total_indexed_bytes": total_idx_bytes,
+        "total_raw_pts": total_raw_pts,
+        "total_clipped_pts": total_clipped_pts,
+        "aggregate_class_hist": agg_nonzero,
+        "aggregate_wall_stats": agg_wall,
+        "tiles": tile_summaries,
+    }
+    (idx_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    print("\n=== AGGREGATE LAS CLASS HISTOGRAM (CLIPPED TO SION ARENA) ===")
+    for k, v in agg_nonzero.items():
+        pct = 100.0 * v / max(1, total_clipped_pts)
+        print(f"  Class {int(k):2d}: {v:12,} ({pct:5.2f}%)")
+    print(
+        f"\nAggregate raw={total_raw_bytes/1048576:.1f} MiB | indexed={total_idx_bytes/1048576:.1f} MiB | "
+        f"wall_raw_vert(C1={agg_wall['raw_vertical_pts_c1']:,}, C6={agg_wall['raw_vertical_pts_c6']:,}) | "
+        f"wall_planar_vert(C1={agg_wall['planar_vertical_pts_c1']:,}, C6={agg_wall['planar_vertical_pts_c6']:,}) | "
+        f"retaining_slope_wall_pts={agg_wall['retaining_slope_wall_pts']:,}",
+        flush=True,
+    )
+    return manifest
+
+
+def _cli_main() -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Acquire, inspect, and index swissSURFACE3D LiDAR tiles for Sion.")
+    ap.add_argument("--cache-dir", type=Path, required=True, help="External sion-cache directory (outside git).")
+    ap.add_argument(
+        "--metadata",
+        type=Path,
+        default=Path(__file__).resolve().parents[3] / "assets" / "maps" / "sion" / "metadata.json",
+        help="Path to assets/maps/sion/metadata.json.",
+    )
+    ap.add_argument("--keep-raw", action="store_true", default=True, help="Persist raw .las.zip tiles in raw_laz/ (default: True).")
+    ap.add_argument("--index-pts", action="store_true", help="Build tile-sharded indexed_pts_v1/ store and print class/wall stats.")
+    ap.add_argument("--force-reindex", action="store_true", help="Re-decode raw tiles even if indexed_pts_v1/*.npz exists.")
+    ap.add_argument("--download-workers", type=int, default=4, help="Parallel STAC tile download workers.")
+    ap.add_argument("--only-tiles", type=str, default="", help="Comma-separated substring filter for tile IDs.")
+    args = ap.parse_args()
+
+    only = {s.strip() for s in args.only_tiles.split(",") if s.strip()} if args.only_tiles else None
+    if args.index_pts:
+        build_indexed_point_store(
+            args.cache_dir,
+            args.metadata,
+            keep_raw=args.keep_raw,
+            force_reindex=args.force_reindex,
+            max_download_workers=args.download_workers,
+            only_tiles=only,
+        )
+    else:
+        meta = json.loads(args.metadata.read_text(encoding="utf-8"))
+        acquire_swisssurface3d_tiles(
+            args.cache_dir,
+            float(meta["centerE"]),
+            float(meta["centerN"]),
+            ring_half_m=HALF_EXTENT_M,
+            max_download_workers=args.download_workers,
+            keep_raw=args.keep_raw,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())
