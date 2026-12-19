@@ -113,4 +113,79 @@ public sealed class SionKitRuntimeTests
         Assert.NotEmpty(fortressBldgs);
         Assert.False(SionKitCatalog.TryMapMicroZoneToKit(CgaMicroZone.Fortress, out _));
     }
+
+    [Fact]
+    public void NamedHeroLandmarksAndSpecialStructures_EmitZeroKitInstances_AndBuildRcgaTileMasksKitCoveredWallBays()
+    {
+        SionMapData sion = SionMapLoader.Load();
+        SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+
+        // 1. Named hero landmarks & special structures (bridges, stadiums, churches, floodlights, catenaries)
+        // must NEVER be kit-eligible and must emit 0 kit instances.
+        var namedBuildings = catalog.Buildings.Where(b => !string.IsNullOrWhiteSpace(b.Name)).ToArray();
+        Assert.NotEmpty(namedBuildings);
+        int genericCount = catalog.Buildings.Count - namedBuildings.Length;
+        Assert.True(genericCount > 2000, $"Expected >2000 generic unnamed Sion buildings, got {genericCount}");
+
+        foreach (var nb in namedBuildings)
+        {
+            Assert.False(
+                SionTileMeshStaging.IsBuildingKitEligible(in nb, out _),
+                $"Named hero/special structure '{nb.Name}' (id={nb.BuildingId}) must not be kit-eligible.");
+            Assert.Equal(0UL, SionTileMeshStaging.GetKitCoveredZoneMask(catalog, nb.BuildingId));
+        }
+
+        // Spot-check specific named structures reported by Soul s1
+        Assert.Contains(namedBuildings, b => b.Name.Contains("Stade", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(namedBuildings, b => b.Name.Contains("Chandoline", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(namedBuildings, b => b.Name.Contains("Catenary", StringComparison.OrdinalIgnoreCase));
+
+        // 2. BuildRcgaTile must mask out kit-covered WallBay zones (zeroed degenerate indices)
+        // so flat pre-rebake RCGA wall quads never plug recessed 3D kit windows, while keeping
+        // structural Plinth/RoofSegment zones intact.
+        var oldTownBldg = catalog.Buildings.First(b =>
+            SionTileMeshStaging.IsBuildingKitEligible(in b, out _) &&
+            b.MicroZone == CgaMicroZone.OldTown &&
+            SionTileMeshStaging.GetKitCoveredZoneMask(catalog, b.BuildingId) != 0UL);
+
+        Assert.True(catalog.TryGetTileGeometry(oldTownBldg.Tx, oldTownBldg.Tz, out var tile) && tile is not null);
+        var stagedRcga = SionTileMeshStaging.BuildRcgaTile(catalog, oldTownBldg.Tx, oldTownBldg.Tz);
+        var unpacked = tile!.GetOrBuildUnpackedRenderTile();
+
+        int maskedKitZoneTris = 0;
+        int keptStructuralZoneTris = 0;
+        for (int bi = 0; bi < tile.Buildings.Length; bi++)
+        {
+            ref readonly var bh = ref tile.Buildings[bi];
+            if (bh.BuildingId != oldTownBldg.BuildingId) continue;
+
+            ulong kitMask = SionTileMeshStaging.GetKitCoveredZoneMask(catalog, bh.BuildingId);
+            int cursor = unpacked.BldgIdxOffsets[bi];
+            for (int z = 0; z < bh.ZoneCount; z++)
+            {
+                ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
+                bool isKitCovered = (kitMask & (1UL << z)) != 0UL;
+                for (int k = 0; k < sl.RenderIndexCount; k += 3)
+                {
+                    int i0 = stagedRcga.BaseIndices[cursor + k];
+                    int i1 = stagedRcga.BaseIndices[cursor + k + 1];
+                    int i2 = stagedRcga.BaseIndices[cursor + k + 2];
+                    if (isKitCovered)
+                    {
+                        Assert.True(i0 == 0 && i1 == 0 && i2 == 0,
+                            $"Kit-covered WallBay zone {z} on building {bh.BuildingId} must be masked in BuildRcgaTile BaseIndices.");
+                        maskedKitZoneTris++;
+                    }
+                    else if (i0 != i1 || i1 != i2)
+                    {
+                        keptStructuralZoneTris++;
+                    }
+                }
+                cursor += sl.RenderIndexCount;
+            }
+        }
+
+        Assert.True(maskedKitZoneTris > 0, "Expected >0 masked kit-covered WallBay triangles in BuildRcgaTile.");
+        Assert.True(keptStructuralZoneTris > 0, "Expected >0 kept structural (Plinth/Roof/FloorSlab) triangles in BuildRcgaTile.");
+    }
 }

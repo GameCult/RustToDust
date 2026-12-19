@@ -816,74 +816,6 @@ void eval_sion_building_fragment(
 				if (near_detail) {
 					bump_v += girt_m * 0.38;
 				}
-
-				// High frosted clerestory ribbon band on tall halls (dead-level world wp.y, guaranteed in >=5m halls!)
-				float cl_period = fract(wp.y / 4.8);
-				if (edge_ao > 0.72 && h_local >= 3.80 && h_local <= 8.60 && cl_period >= 0.74 && cl_period <= 0.90) {
-					float cl_v = (cl_period - 0.74) / 0.16;
-					float cl_u = fract(wall_u / 1.20);
-					float mul_u = step(min(cl_u, 1.0 - cl_u), 0.045);
-					float mul_v = step(min(cl_v, 1.0 - cl_v), 0.065);
-					float cl_frame = clamp(mul_u + mul_v, 0.0, 1.0);
-					float frost_n = value_noise(vec2(wall_u * 4.5, wp.y * 4.5));
-					vec3 frost_day = mix(vec3(0.14, 0.17, 0.20), vec3(0.24, 0.28, 0.32), frost_n) * mix(0.55, 1.0, overcast_dim);
-					vec3 frost_col = mix(frost_day, vec3(0.025, 0.032, 0.042), night_f);
-					vec3 frame_col = vec3(0.075, 0.082, 0.090);
-					albedo = mix(frost_col, frame_col, cl_frame);
-					rough = mix(0.36, 0.50, cl_frame);
-					metal = mix(0.08, 0.52, cl_frame);
-					spec = mix(0.66, 0.45, cl_frame);
-					surf_world_normal = base_wn;
-					custom_normal = false;
-				}
-			}
-
-			// Weathered steel roller loading doors on ground-level exterior bays (dead-level lintel anchored to bay-center DEM!)
-			if (edge_ao > 0.72 && h_local < 4.40) {
-				float bay_id = floor(wall_u / 14.0);
-				float bay_u = fract(wall_u / 14.0);
-				float bay_r = hash21(vec2(bay_id + float(bldg_slot) * 7.3, float(zone_idx) * 3.1 + 19.0));
-				if (bay_r < 0.42 && bay_u > 0.33 && bay_u < 0.67) {
-					float door_h = h_local;
-					if (has_dem_tex > 0.5) {
-						vec2 door_center_xz = wp.xz + t_u.xz * ((0.5 - bay_u) * 14.0);
-						float max_idx_d = dem_grid_res - 1.0;
-						vec2 door_dem_uv = ((door_center_xz + map_size * 0.5) / map_size * max_idx_d + 0.5) / dem_grid_res;
-						float door_base_y = dem_min_y + textureLod(base_dem_tex, clamp(door_dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
-						door_h = wp.y - door_base_y;
-					}
-					if (door_h >= -0.25 && door_h <= 3.40) {
-						float du = (bay_u - 0.33) / 0.34;
-						float dv = clamp(door_h / 3.40, 0.0, 1.0);
-						bool in_portal = (du < 0.045 || du > 0.955 || dv > 0.94);
-						if (in_portal) {
-							albedo = vec3(0.075, 0.080, 0.086);
-							rough = 0.56;
-							metal = 0.52;
-							// Subtle worn yellow/black safety bumper markings at lower jambs
-							if (door_h < 0.85 && (du < 0.045 || du > 0.955)) {
-								float stripe = step(0.5, fract((wp.y + du * 0.4) * 5.0));
-								albedo = mix(vec3(0.05, 0.05, 0.05), vec3(0.46, 0.34, 0.04), stripe * 0.75);
-								metal = 0.15;
-								rough = 0.70;
-							}
-						} else {
-							float slat_nyq = 1.0 - smoothstep(25.0, 75.0, cam_dist);
-							float slat = 0.5 + 0.5 * sin(wp.y * 52.0);
-							float edge_ao_d = mix(0.52, 1.0, smoothstep(0.045, 0.11, min(du, 1.0 - du)) * smoothstep(0.94, 0.84, dv));
-							vec3 door_col = mix(vec3(0.14, 0.15, 0.16), vec3(0.21, 0.22, 0.23), slat * slat_nyq + 0.5 * (1.0 - slat_nyq));
-							// Bottom dust splash
-							door_col = mix(door_col * 0.68, door_col, smoothstep(0.0, 0.55, max(0.0, h_local)));
-							albedo = door_col * edge_ao_d;
-							rough = mix(0.48, 0.72, 1.0 - smoothstep(0.0, 0.8, max(0.0, h_local)));
-							metal = 0.48;
-							spec = 0.50;
-							if (near_detail && slat_nyq > 0.05) {
-								bump_v += cos(wp.y * 52.0) * 0.42 * slat_nyq;
-							}
-						}
-					}
-				}
 			}
 		} else if (!is_flat_roof && !is_solar_panel && is_proc_window_palette) {
 			// Base wall detailing by facade_style BEFORE window evaluation
@@ -1094,17 +1026,9 @@ void eval_sion_building_fragment(
 			custom_normal = true;
 		}
 	} else {
-		// Distant LOD1/LOD2 (> win_max_dist): world-metric LOD2 silhouettes (LOD1 facades are real 3D Brokkr kits)
+		// Distant LOD2 (> win_max_dist): world-metric LOD2 silhouettes (LOD1 facades are real 3D Brokkr kits)
 		vec3 far_glass = mix(vec3(0.028, 0.044, 0.068) * mix(0.55, 1.0, overcast_dim), vec3(0.006, 0.009, 0.015), night_f);
-		if (!is_lod2 && is_wall && facade_style == 3 && pal_id != 11 && pal_id != 24 && pal_id != 28) {
-			// Distant LOD1 Ronquoz/SBB IndustrialSteel clerestory hint
-			float cl_y = fract(wp.y / 6.0);
-			float aa_cl = clamp(fwidth(wp.y / 6.0) * 1.1, 0.015, 0.22);
-			float cl_nyq = 1.0 - smoothstep(0.35, 0.72, fwidth(wp.y / 6.0));
-			float cl_win = smoothstep(0.72 - aa_cl, 0.72 + aa_cl, cl_y) * (1.0 - smoothstep(0.86 - aa_cl, 0.86 + aa_cl, cl_y)) * cl_nyq * 0.65;
-			albedo = mix(albedo, far_glass, cl_win);
-			rough = mix(rough, 0.34, cl_win);
-		} else if (is_lod2 && is_wall) {
+		if (is_lod2 && is_wall) {
 			vec2 wall_t = normalize(vec2(-base_wn.z, base_wn.x));
 			float u_m = dot(wp.xz, wall_t);
 			float y_m = wp.y;

@@ -235,6 +235,7 @@ namespace RustToDust.Tests
                 var refUvs = (Vector2[])unpacked.Uvs.Clone();
                 var refCols = (Vector4[])unpacked.ColorsRgba.Clone();
                 ConstructiveGeometryKernel.PackTileProceduralWindowChannels(catalog, tile, unpacked, refIdx, refUvs, refCols);
+                SionTileMeshStaging.MaskKitCoveredZonesInPlace(catalog, tile, unpacked, refIdx);
 
                 Assert.Equal(unpacked.Positions, staged.Positions);
                 Assert.Equal(unpacked.Normals, staged.Normals);
@@ -519,6 +520,9 @@ namespace RustToDust.Tests
                 Assert.Equal(syncKit.SlotInstances[s], snapKit.SlotInstances[s]);
             }
 
+            var expectedWithTerrain = SionTileMeshStaging.BuildKitTile(
+                catalog, target.Tx, target.Tz, city, state.Terrain, renderVer: renderVer);
+
             using var queue = new SionAsyncTileStageQueue(maxWorkers: 1);
             Assert.True(queue.EnqueueDamagedKit(
                 catalog, state.Terrain, snapshot, target.Tx, target.Tz, tileIdx,
@@ -537,10 +541,10 @@ namespace RustToDust.Tests
             Assert.Equal(SionTileStageKind.DamagedKit, res.Kind);
             Assert.Equal(renderVer, res.RenderVer);
             var staged = Assert.IsType<StagedKitTile>(res.Payload);
-            Assert.Equal(syncKit.TotalInstanceCount, staged.TotalInstanceCount);
+            Assert.Equal(expectedWithTerrain.TotalInstanceCount, staged.TotalInstanceCount);
             for (int s = 0; s < SionKitCatalog.TotalSlotCount; s++)
             {
-                Assert.Equal(syncKit.SlotInstances[s], staged.SlotInstances[s]);
+                Assert.Equal(expectedWithTerrain.SlotInstances[s], staged.SlotInstances[s]);
             }
         }
 

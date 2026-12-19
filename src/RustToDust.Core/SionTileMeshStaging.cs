@@ -103,6 +103,75 @@ namespace RustToDust.Core
         public const float MinKitSegmentSpanUM = 1.6f;
         public const float MinKitSegmentSpanYM = 1.8f;
 
+        public static bool IsBuildingKitEligible(in CgaBuildingMeta bm, out SionKitId kitId)
+        {
+            if (!SionKitCatalog.TryMapMicroZoneToKit(bm.MicroZone, out kitId))
+            {
+                return false;
+            }
+            if (bm.ArchStyle == CgaArchStyle.Fortress ||
+                SionCityCatalog.ShouldDeferPlinthToWalls(in bm) ||
+                !string.IsNullOrWhiteSpace(bm.Name))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        public static bool IsZoneKitCovered(SionCityCatalog catalog, in CgaBuildingMeta bm, int zoneIndex)
+        {
+            if (!IsBuildingKitEligible(in bm, out _))
+            {
+                return false;
+            }
+            var zones = catalog.GetZonesForBuilding(bm.BuildingId);
+            if ((uint)zoneIndex >= (uint)zones.Length || !IsKitEligibleWallZone(in zones[zoneIndex]))
+            {
+                return false;
+            }
+            if (!catalog.TryGetConstructiveZoneData(bm.BuildingId, zoneIndex, out var zData) || zData.Segments.Length == 0)
+            {
+                return false;
+            }
+            for (int si = 0; si < zData.Segments.Length; si++)
+            {
+                ref readonly var seg = ref zData.Segments[si];
+                if (seg.UMax - seg.UMin >= MinKitSegmentSpanUM)
+                {
+                    float baseY = Math.Clamp(catalog.GetSegmentVisYBot(in seg, terrain: null), seg.YBot, seg.YTop);
+                    if (seg.YTop - baseY >= MinKitSegmentSpanYM)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        public static ulong GetKitCoveredZoneMask(SionCityCatalog catalog, ushort buildingId)
+        {
+            if (buildingId >= catalog.Buildings.Count)
+            {
+                return 0UL;
+            }
+            var bm = catalog.Buildings[buildingId];
+            if (!IsBuildingKitEligible(in bm, out _))
+            {
+                return 0UL;
+            }
+            var zones = catalog.GetZonesForBuilding(buildingId);
+            int count = Math.Min((int)bm.ZoneCount, zones.Length);
+            ulong mask = 0UL;
+            for (int z = 0; z < count; z++)
+            {
+                if (IsZoneKitCovered(catalog, in bm, z))
+                {
+                    mask |= 1UL << z;
+                }
+            }
+            return mask;
+        }
+
         public static StagedRcgaTile BuildRcgaTile(SionCityCatalog catalog, int tx, int tz)
         {
             ArgumentNullException.ThrowIfNull(catalog);
@@ -130,11 +199,42 @@ namespace RustToDust.Core
             ConstructiveGeometryKernel.PackTileProceduralWindowChannels(
                 catalog, tile, unpacked, baseIndices, uvs, colors);
 
+            // Mask out kit-covered WallBay zones in-place (degenerate 0,0,0 triangles) while preserving
+            // exact BldgIdxOffsets / RenderIndexCount layout for WorldCityRenderer index-region updates.
+            MaskKitCoveredZonesInPlace(catalog, tile, unpacked, baseIndices);
+
             return new StagedRcgaTile(
                 tx, tz,
                 positions, normals, uvs, colors,
                 baseIndices,
                 tile.Buildings.Length);
+        }
+
+        public static void MaskKitCoveredZonesInPlace(
+            SionCityCatalog catalog,
+            RcgaTileGeometry tile,
+            UnpackedRcgaRenderTile unpacked,
+            int[] baseIndices)
+        {
+            for (int bi = 0; bi < tile.Buildings.Length; bi++)
+            {
+                ref readonly var bh = ref tile.Buildings[bi];
+                ulong kitMask = GetKitCoveredZoneMask(catalog, bh.BuildingId);
+                if (kitMask == 0UL)
+                {
+                    continue;
+                }
+                int cursor = unpacked.BldgIdxOffsets[bi];
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    int iCnt = tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
+                    if (iCnt > 0 && (kitMask & (1UL << z)) != 0UL)
+                    {
+                        Array.Clear(baseIndices, cursor, iCnt);
+                    }
+                    cursor += iCnt;
+                }
+            }
         }
 
         public static StagedStreetTile BuildStreetTile(SionStreetCatalog streets, int tx, int tz)
@@ -205,9 +305,6 @@ namespace RustToDust.Core
                 return new StagedKitTile(tx, tz, renderVer, StagedKitTile.CreateEmptySlots(), 0);
             }
 
-            // Use base DEM only when staging from an immutable background snapshot.
-            TerrainField? effectiveTerrain = snapshot is not null ? null : terrain;
-
             var slotLists = new List<StagedKitInstance>?[SionKitCatalog.TotalSlotCount];
             int totalCount = 0;
 
@@ -230,11 +327,7 @@ namespace RustToDust.Core
                 ushort buildingId = bh.BuildingId;
                 var bm = catalog.Buildings[buildingId];
 
-                if (!SionKitCatalog.TryMapMicroZoneToKit(bm.MicroZone, out var kitId))
-                {
-                    continue;
-                }
-                if (bm.ArchStyle == CgaArchStyle.Fortress || SionCityCatalog.ShouldDeferPlinthToWalls(in bm))
+                if (!IsBuildingKitEligible(in bm, out var kitId))
                 {
                     continue;
                 }
@@ -321,7 +414,7 @@ namespace RustToDust.Core
                             continue;
                         }
 
-                        float segVisYBot = catalog.GetSegmentVisYBot(in seg, effectiveTerrain);
+                        float segVisYBot = catalog.GetSegmentVisYBot(in seg, terrain);
                         float baseY = Math.Clamp(segVisYBot, seg.YBot, seg.YTop);
                         float spanY = seg.YTop - baseY;
                         if (spanY < MinKitSegmentSpanYM)
