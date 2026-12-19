@@ -136,6 +136,9 @@ public partial class Main : Node3D
     private float _cameraZoom = 1.0f;
     private OpticalZoomState _opticalZoom;
     private FollowCameraRigState _camRigState;
+    private float _cachedCamGearTopOffsetY;
+    private float _cachedCamGearTopRefreshTimer;
+    private string? _cachedCamGearChassisId;
     private ContenderLifecycle _prevLocalLifecycle = ContenderLifecycle.Active;
     private float _pausedRenderAlpha = 1f;
     internal bool IsSoloSimulationPaused =>
@@ -5413,6 +5416,37 @@ public partial class Main : Node3D
             float zoomedBaseFovDeg = _opticalZoom.ComputeFovDeg(CameraJuiceState.BaseFovDeg);
             float fovDeg = zoomedBaseFovDeg + (_camJuice.FovOffsetDeg / _opticalZoom.CurrentMagnification) + _killShotCam.FovOffsetDeg;
             _camRigState.CameraPitchRad = _cameraPitch;
+            float gearTopOffsetY = 0f;
+            if (!p.IsInDropPod)
+            {
+                _cachedCamGearTopRefreshTimer -= MathF.Max(0f, dt);
+                if (!string.Equals(_cachedCamGearChassisId, spec.Id, StringComparison.Ordinal) ||
+                    _cachedCamGearTopRefreshTimer <= 0f)
+                {
+                    var localVis = _arena.GetContenderVisual(p.Id);
+                    if (localVis is not null &&
+                        string.Equals(localVis.Package.Id, spec.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        float mountedMaxY = localVis.ComputeMountedMaxY();
+                        if (float.IsFinite(mountedMaxY))
+                        {
+                            _cachedCamGearTopOffsetY = Math.Clamp(
+                                mountedMaxY - spec.HalfHeight,
+                                0f,
+                                MathF.Max(2.5f, spec.HalfHeight));
+                        }
+                        _cachedCamGearChassisId = spec.Id;
+                        _cachedCamGearTopRefreshTimer = 0.25f;
+                    }
+                    else
+                    {
+                        _cachedCamGearTopOffsetY = 0f;
+                        _cachedCamGearChassisId = null;
+                        _cachedCamGearTopRefreshTimer = 0f;
+                    }
+                }
+                gearTopOffsetY = _cachedCamGearTopOffsetY;
+            }
             var rigInput = new FollowCameraInput(
                 ContenderPos: posInterp,
                 IsInDropPod: p.IsInDropPod,
@@ -5424,7 +5458,10 @@ public partial class Main : Node3D
                 CameraZoom: _cameraZoom,
                 TargetActivePitchRad: targetActivePitch,
                 FovDeg: fovDeg,
-                Dt: dt);
+                Dt: dt,
+                GearTopOffsetY: gearTopOffsetY,
+                IsVtol: spec.IsVtol,
+                IsWalker: spec.IsWalker);
 
             var rigPose = ClientCameraRigMath.ComputeFollowCameraPose(
                 in rigInput,

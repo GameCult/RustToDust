@@ -14,11 +14,16 @@ public readonly record struct FollowCameraInput(
     float CameraZoom,
     float TargetActivePitchRad,
     float FovDeg,
-    float Dt);
+    float Dt,
+    float GearTopOffsetY = 0f,
+    bool IsVtol = false,
+    bool IsWalker = false);
 
 public struct FollowCameraRigState
 {
     public float SmoothedShoulderY;
+    public float SmoothedRightOffset;
+    public float SmoothedOverheadLift;
     public float OrbitalPodCamBlend;
     public float CameraPitchRad;
     public string? LastChassisId;
@@ -27,6 +32,8 @@ public struct FollowCameraRigState
     public void Reset(float initialPitchRad, float initialPodBlend = 0f)
     {
         SmoothedShoulderY = 0f;
+        SmoothedRightOffset = 0f;
+        SmoothedOverheadLift = 0f;
         OrbitalPodCamBlend = initialPodBlend;
         CameraPitchRad = initialPitchRad;
         LastChassisId = null;
@@ -82,6 +89,8 @@ public static class ClientCameraRigMath
                 input.ContenderPos.Y + DropPivotHeightOffset,
                 input.ContenderPos.Z);
             state.SmoothedShoulderY = pivot.Y;
+            state.SmoothedRightOffset = 0f;
+            state.SmoothedOverheadLift = 0f;
             state.LastChassisId = input.ChassisId;
             state.Initialized = true;
 
@@ -122,20 +131,84 @@ public static class ClientCameraRigMath
             }
 
             float blend = Math.Clamp(state.OrbitalPodCamBlend, 0f, 1f);
-            float chassisHeightOffset = input.HalfHeight * 1.45f + 1.4f;
-            float boundingR = MathF.Max(input.HalfWidth, MathF.Max(input.HalfHeight * 0.72f, input.HalfLength * 0.90f));
-            float chassisBackDist = Math.Clamp(boundingR * 2.15f + 4.2f, 7.2f, 19.5f) * input.CameraZoom;
-            float chassisShoulderY = (input.ContenderPos.Y - input.HalfHeight) + chassisHeightOffset;
+            float clampedHalfWidth = MathF.Max(0.5f, input.HalfWidth);
+            float clampedHalfHeight = MathF.Max(0.5f, input.HalfHeight);
+            float clampedHalfLength = MathF.Max(0.5f, input.HalfLength);
+            float gearTopOffset = MathF.Max(0f, input.GearTopOffsetY);
 
-            // Continuous touchdown handoff: at blend == 1.0 matches drop camera distance and pivotY identically
+            // Clear the actual chassis roof (ContenderPos.Y + HalfHeight == 2 * HalfHeight above feet)
+            // plus live dorsal gear headroom and smooth upward-aim lift so the rear roof edge stays clear
+            // of the center reticle ray at level (0 deg) and elevated (-10 deg pitch / +10 deg up) aim.
+            float chassisTopY = input.ContenderPos.Y + clampedHalfHeight + gearTopOffset;
+            float baseHeadroom = Math.Clamp(clampedHalfHeight * 0.22f + 0.90f, 1.10f, 2.40f);
+            float upPitchRad = MathF.Max(0f, -state.CameraPitchRad);
+            float upPitchClearance = Math.Clamp(clampedHalfLength * MathF.Sin(upPitchRad), 0f, 1.80f);
+            float chassisShoulderY = chassisTopY + baseHeadroom + upPitchClearance;
+
+            float boundingR = MathF.Max(clampedHalfWidth, MathF.Max(clampedHalfHeight * 0.85f, clampedHalfLength * 0.90f));
+            float chassisBackDist = Math.Clamp(boundingR * 2.30f + 4.6f, 7.2f, 21.5f) * input.CameraZoom;
+
+            // Over-the-shoulder right offset for walkers and ground chassis (zero for VTOLs to prevent
+            // downward-pitch yaw drift and keep corner-peek flight symmetric).
+            float desiredChassisRight = input.IsVtol
+                ? 0f
+                : Math.Clamp(clampedHalfWidth * 0.65f + 0.35f, 0.85f, 2.60f);
+
+            // Continuous touchdown handoff: at blend == 1.0 matches drop camera distance, pivotY, and centered offset identically
             float backDist = blend > 0f ? Lerp(chassisBackDist, DropCameraBackDist * input.CameraZoom, blend) : chassisBackDist;
             float dropPivotY = input.ContenderPos.Y + DropPivotHeightOffset;
             float targetShoulderY = blend > 0f ? Lerp(chassisShoulderY, dropPivotY, blend) : chassisShoulderY;
+            float desiredRight = blend > 0f ? Lerp(desiredChassisRight, 0f, blend) : desiredChassisRight;
+
+            float targetRight = desiredRight;
+            float targetOverheadLift = 0f;
+            Vector3 probePivot = new(input.ContenderPos.X, targetShoulderY, input.ContenderPos.Z);
+            if (castStaticRay is not null && desiredRight > 0.01f)
+            {
+                var rightHit = castStaticRay(probePivot, camRight, desiredRight);
+                float safeRightWall = rightHit.Hit ? SafeCameraPullbackDist(rightHit.HitDist) : desiredRight;
+                if (rightHit.Hit)
+                {
+                    if (safeRightWall >= desiredRight * 0.45f)
+                    {
+                        // Grazing right wall: pull cleanly inward along the right shoulder
+                        targetRight = MathF.Min(desiredRight, safeRightWall);
+                    }
+                    else
+                    {
+                        // Right shoulder blocked: probe left shoulder for open peek, else lift overhead in tight alley
+                        var leftHit = castStaticRay(probePivot, -camRight, desiredRight);
+                        float safeLeftWall = leftHit.Hit ? SafeCameraPullbackDist(leftHit.HitDist) : desiredRight;
+                        if (safeLeftWall >= desiredRight * 0.55f)
+                        {
+                            targetRight = -MathF.Min(desiredRight, safeLeftWall);
+                        }
+                        else
+                        {
+                            targetRight = 0f;
+                            float bestSideClearance = MathF.Max(safeRightWall, safeLeftWall);
+                            float alleyTightness = 1f - Math.Clamp(bestSideClearance / MathF.Max(0.01f, desiredRight), 0f, 1f);
+                            targetOverheadLift = MathF.Max(0.85f, clampedHalfHeight * 0.28f) * alleyTightness * (1f - blend);
+                        }
+                    }
+                }
+            }
+
+            if (castStaticRay is not null && targetOverheadLift > 0.01f)
+            {
+                var upHit = castStaticRay(probePivot, Vector3.UnitY, targetOverheadLift);
+                if (upHit.Hit)
+                {
+                    targetOverheadLift = MathF.Min(targetOverheadLift, SafeCameraPullbackDist(upHit.HitDist));
+                }
+            }
 
             bool chassisSwapped = !string.Equals(state.LastChassisId, input.ChassisId, StringComparison.Ordinal);
             if (!state.Initialized || (chassisSwapped && blend <= 0f) || input.Dt >= 1f)
             {
                 state.SmoothedShoulderY = targetShoulderY;
+                state.SmoothedRightOffset = targetRight;
+                state.SmoothedOverheadLift = targetOverheadLift;
                 state.LastChassisId = input.ChassisId;
                 state.Initialized = true;
             }
@@ -143,11 +216,40 @@ public static class ClientCameraRigMath
             {
                 float dampRate = blend > 0f ? 12f : 24f;
                 float yBlend = 1f - MathF.Exp(-MathF.Max(0f, input.Dt) * dampRate);
+                float latBlend = 1f - MathF.Exp(-MathF.Max(0f, input.Dt) * 14f);
                 state.SmoothedShoulderY = Lerp(state.SmoothedShoulderY, targetShoulderY, yBlend);
+                state.SmoothedRightOffset = Lerp(state.SmoothedRightOffset, targetRight, latBlend);
+                state.SmoothedOverheadLift = Lerp(state.SmoothedOverheadLift, targetOverheadLift, latBlend);
                 state.LastChassisId = input.ChassisId;
             }
 
-            pivot = new Vector3(input.ContenderPos.X, state.SmoothedShoulderY, input.ContenderPos.Z);
+            float effectiveOverheadLift = state.SmoothedOverheadLift;
+            if (castStaticRay is not null && effectiveOverheadLift > 0.01f)
+            {
+                Vector3 basePivot = new(input.ContenderPos.X, state.SmoothedShoulderY, input.ContenderPos.Z);
+                var upHit = castStaticRay(basePivot, Vector3.UnitY, effectiveOverheadLift);
+                if (upHit.Hit)
+                {
+                    effectiveOverheadLift = MathF.Min(effectiveOverheadLift, SafeCameraPullbackDist(upHit.HitDist));
+                }
+            }
+
+            float pivotY = state.SmoothedShoulderY + effectiveOverheadLift;
+            float effectiveRight = state.SmoothedRightOffset;
+            Vector3 centerPivot = new(input.ContenderPos.X, pivotY, input.ContenderPos.Z);
+            if (castStaticRay is not null && MathF.Abs(effectiveRight) > 0.01f)
+            {
+                Vector3 latDir = effectiveRight > 0f ? camRight : -camRight;
+                float latDist = MathF.Abs(effectiveRight);
+                var latHit = castStaticRay(centerPivot, latDir, latDist);
+                if (latHit.Hit)
+                {
+                    float safeLat = SafeCameraPullbackDist(latHit.HitDist);
+                    effectiveRight = effectiveRight > 0f ? MathF.Min(effectiveRight, safeLat) : -MathF.Min(latDist, safeLat);
+                }
+            }
+
+            pivot = centerPivot + camRight * effectiveRight;
             lookDir = NormalizeOrFallback(
                 camFwdHoriz * MathF.Cos(state.CameraPitchRad) - Vector3.UnitY * MathF.Sin(state.CameraPitchRad),
                 camFwdHoriz);

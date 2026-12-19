@@ -1340,7 +1340,8 @@ namespace RustToDust.Tests
         [Fact]
         public void Vtol_CenteredFollowCamera_EliminatesCloseDownwardDriftAndPreservesMouseYaw()
         {
-            // 1. Drop pod, blend, and active follow-camera hold zero horizontal CamRight offset across Hornet, Condor, Bastion, Jackal
+            // 1. Drop pod stays centered across all chassis; active VTOL follow-camera holds zero horizontal
+            //    CamRight offset (Hornet, Condor), while ground/walker chassis apply bounded right OTS offset.
             var chassisSpecs = new[] { Catalog.Hornet, Catalog.Condor, Catalog.Bastion, Catalog.Jackal };
             var yaws = new[] { 0f, 0.72f, -1.15f };
             foreach (var spec in chassisSpecs)
@@ -1363,11 +1364,26 @@ namespace RustToDust.Tests
                             CameraZoom: 1f,
                             TargetActivePitchRad: 0.2f,
                             FovDeg: ClientCameraRigMath.DefaultFovDeg,
-                            Dt: 1f / 60f);
+                            Dt: 1f / 60f,
+                            IsVtol: spec.IsVtol,
+                            IsWalker: spec.IsWalker);
                         var pose = ClientCameraRigMath.ComputeFollowCameraPose(in input, ref rig);
-                        float rightOff = MathF.Abs(Vector3.Dot(pose.Position - contenderPos, pose.CamRight));
-                        Assert.True(rightOff < 1e-4f,
-                            $"{spec.Id} (inPod={inPod}, blend={initBlend}, yaw={yaw:F2}) horizontal CamRight offset={rightOff:F6}m >= 1e-4m");
+                        float signedRight = Vector3.Dot(pose.Position - contenderPos, pose.CamRight);
+                        if (spec.IsVtol || inPod)
+                        {
+                            Assert.True(MathF.Abs(signedRight) < 1e-4f,
+                                $"{spec.Id} (inPod={inPod}, blend={initBlend}, yaw={yaw:F2}) horizontal CamRight offset={signedRight:F6}m >= 1e-4m");
+                        }
+                        else if (initBlend <= 0f)
+                        {
+                            Assert.True(signedRight > 0.5f && signedRight <= 2.65f,
+                                $"{spec.Id} (active ground, yaw={yaw:F2}) expected bounded right OTS offset in (0.5, 2.65], got {signedRight:F4}m");
+                        }
+                        else
+                        {
+                            Assert.True(signedRight > 0.0f && signedRight <= 2.65f,
+                                $"{spec.Id} (blend={initBlend}, yaw={yaw:F2}) expected blended right OTS offset in (0, 2.65], got {signedRight:F4}m");
+                        }
                     }
                 }
             }
@@ -1394,7 +1410,9 @@ namespace RustToDust.Tests
                     CameraZoom: 1f,
                     TargetActivePitchRad: camPitchRad,
                     FovDeg: ClientCameraRigMath.DefaultFovDeg,
-                    Dt: ArenaSession.FixedDt);
+                    Dt: ArenaSession.FixedDt,
+                    IsVtol: spec.IsVtol,
+                    IsWalker: spec.IsWalker);
                 var pose = ClientCameraRigMath.ComputeFollowCameraPose(
                     in input,
                     ref rig,
@@ -1514,7 +1532,9 @@ namespace RustToDust.Tests
                     CameraZoom: 1f,
                     TargetActivePitchRad: 0.15f,
                     FovDeg: ClientCameraRigMath.DefaultFovDeg,
-                    Dt: 1f / 60f);
+                    Dt: 1f / 60f,
+                    IsVtol: Catalog.Hornet.IsVtol,
+                    IsWalker: Catalog.Hornet.IsWalker);
                 var pose = ClientCameraRigMath.ComputeFollowCameraPose(in input, ref rig);
                 float tWall = (standoff - pose.Position.Z) / pose.LookDir.Z;
                 Assert.True(tWall > ClientCameraRigMath.NearPlane);
@@ -1562,15 +1582,17 @@ namespace RustToDust.Tests
             var leftInput = new FollowCameraInput(
                 ContenderPos: new Vector3(1.5f, 3.0f, 0f),
                 IsInDropPod: false,
-                ChassisId: Catalog.Jackal.Id,
-                HalfWidth: Catalog.Jackal.HalfWidth,
-                HalfHeight: Catalog.Jackal.HalfHeight,
-                HalfLength: Catalog.Jackal.HalfLength,
+                ChassisId: Catalog.Hornet.Id,
+                HalfWidth: Catalog.Hornet.HalfWidth,
+                HalfHeight: Catalog.Hornet.HalfHeight,
+                HalfLength: Catalog.Hornet.HalfLength,
                 CameraYawRad: 0.25f,
                 CameraZoom: 1f,
                 TargetActivePitchRad: 0.18f,
                 FovDeg: ClientCameraRigMath.DefaultFovDeg,
-                Dt: 1f / 60f);
+                Dt: 1f / 60f,
+                IsVtol: Catalog.Hornet.IsVtol,
+                IsWalker: Catalog.Hornet.IsWalker);
             var leftPose = ClientCameraRigMath.ComputeFollowCameraPose(
                 in leftInput,
                 ref leftRig,
@@ -1589,7 +1611,7 @@ namespace RustToDust.Tests
                 castStaticRay: (o, d, m) => RaycastAabb(o, d, m, rightCoverMin, rightCoverMax));
 
             Assert.True(MathF.Abs(leftPose.Position.X + rightPose.Position.X) < 1e-4f,
-                $"Asymmetric corner camera X: left={leftPose.Position.X:F4}, right={rightPose.Position.X:F4}");
+                $"Asymmetric VTOL corner camera X: left={leftPose.Position.X:F4}, right={rightPose.Position.X:F4}");
             Assert.True(MathF.Abs(leftPose.Position.Y - rightPose.Position.Y) < 1e-4f);
             Assert.True(MathF.Abs(leftPose.Position.Z - rightPose.Position.Z) < 1e-4f);
         }
