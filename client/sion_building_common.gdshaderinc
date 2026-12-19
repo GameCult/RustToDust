@@ -999,7 +999,7 @@ void eval_sion_building_fragment(
 					float col_u = fract(uv.x);
 					float col_idx = floor(uv.x);
 					float story_v = fract(uv.y / 3.1);
-					bool is_oldtown_shop = (facade_style == 0 && h_local < 3.35 && uv.y < 3.35);
+					bool is_oldtown_shop = (facade_style == 0 && uv.y < 3.1);
 					float u0 = is_oldtown_shop ? 0.12 : 0.24;
 					float u1 = is_oldtown_shop ? 0.88 : 0.76;
 					float v0 = is_oldtown_shop ? 0.08 : 0.26;
