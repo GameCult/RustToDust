@@ -48,6 +48,8 @@ public partial class Hud : CanvasLayer
     private static readonly Color DropModuleSageCol = Color.FromHtml("#7de0b6");
     private static readonly Color RepairPatchCol = new(0.24f, 0.88f, 0.56f);
     private static readonly Color RepairNanokitCol = new(0.32f, 1.00f, 0.82f);
+    private static readonly Color DropModuleSteelCol = new(0.68f, 0.78f, 0.86f, 1.0f);
+    private const float OrbitalDropHoverRadiusPx = 42f;
 
     private const float HitArcDuration = 0.65f;
     private const float BorderPad = 36f;
@@ -257,6 +259,8 @@ public partial class Hud : CanvasLayer
     private readonly char[] _scratch = new char[512];
     private readonly char[] _badgeScratch = new char[16];
     private readonly char[] _dropLabelScratch = new char[128];
+    private readonly char[] _podTooltipLine1Scratch = new char[128];
+    private readonly char[] _podTooltipLine2Scratch = new char[64];
     private readonly int[] _dropBracketIndices = new int[TacticalRadarMath.MaxDropBrackets];
     private readonly float[] _dropBracketDistSq = new float[TacticalRadarMath.MaxDropBrackets];
     private readonly List<OffscreenMarker> _offscreenHostiles = new(16);
@@ -544,6 +548,7 @@ public partial class Hud : CanvasLayer
     internal int LastDropBracketCount { get; private set; }
     internal int LastDropRadarCount { get; private set; }
     internal bool LastHoveredDropInspectVisible { get; private set; }
+    internal bool LastOrbitalHoverTooltipVisible { get; private set; }
     internal TacticalRadarMode ActiveRadarMode => _gameSettings?.RadarMode ?? TacticalRadarMode.PlayerRelative;
     internal bool ShowDropBrackets => _gameSettings?.ShowDropBrackets ?? true;
     internal bool IsChyronVisible => _chyronVisible;
@@ -4802,6 +4807,9 @@ public partial class Hud : CanvasLayer
         // 0. Drop / Salvage brackets (inspection-only <= 12m or reticle hover <= 160m with static LOS, 0 B GC)
         EmitDropBrackets(session, state, localPlayer, localPos, viewSize, center);
 
+        // 0b. Mid-air & landed orbital-drop mouseover/reticle hover tooltip pill (0 B GC)
+        EmitDropAndPodHoverTooltip(session, state, localPlayer, localPos, viewSize, center);
+
         // 1. Allied squad chevrons (only when SquadSize > 1: Solo vs Trio mutual exclusion)
         if (state.SquadSize > 1)
         {
@@ -5385,6 +5393,263 @@ public partial class Hud : CanvasLayer
             }
         }
         LastDropBracketCount = drawnCount;
+    }
+
+    private void EmitDropAndPodHoverTooltip(
+        IClientArenaSession session,
+        MatchState state,
+        ContenderState localPlayer,
+        System.Numerics.Vector3 localPos,
+        Vector2 viewSize,
+        Vector2 screenCenter)
+    {
+        LastOrbitalHoverTooltipVisible = false;
+        if (_projectWorld is null || !localPlayer.Alive)
+        {
+            return;
+        }
+
+        bool inDropPod = localPlayer.IsInDropPod;
+        Viewport? vp = GetViewport();
+        Vector2 hoverPos = (vp is not null && Input.MouseMode == Input.MouseModeEnum.Visible)
+            ? vp.GetMousePosition()
+            : screenCenter;
+
+        const float hoverRadiusSq = OrbitalDropHoverRadiusPx * OrbitalDropHoverRadiusPx;
+        System.Numerics.Vector3 rayOrigin = _getCameraWorldPos is not null
+            ? _getCameraWorldPos()
+            : localPos + new System.Numerics.Vector3(0f, 2.0f, 0f);
+
+        float bestHoverSq = hoverRadiusSq;
+        bool foundPod = false;
+        OrbitalPod? bestPod = null;
+        GroundDrop? bestDrop = null;
+        Vector2 bestSp = default;
+        float bestDistM = 0f;
+
+        // 1. Active falling gear pods (both while descending in our pod and in-world for Wave 1+ drops)
+        var pods = session.ActivePods;
+        for (int i = 0; i < pods.Count; i++)
+        {
+            var pod = pods[i];
+            if (pod.PodKind == OrbitalPodKind.Contender || pod.Phase == OrbitalPodPhase.Popped)
+            {
+                continue;
+            }
+            if (pod.Chassis is null && pod.Module is null && pod.RepairKind == FieldRepairKind.None)
+            {
+                continue;
+            }
+
+            System.Numerics.Vector3 podPos = session.TryGetInterpolatedPodPose(pod.PodId, _syncAlpha, out var ipos, out _, out _)
+                ? ipos
+                : new System.Numerics.Vector3(pod.X, pod.Y, pod.Z);
+            var anchor = new System.Numerics.Vector3(podPos.X, podPos.Y + 1.4f, podPos.Z);
+            var (valid, inFront, sp, _) = _projectWorld(anchor);
+            if (!valid || !inFront ||
+                sp.X < 8f || sp.X > viewSize.X - 8f ||
+                sp.Y < 8f || sp.Y > viewSize.Y - 8f)
+            {
+                continue;
+            }
+
+            float hSq = (sp - hoverPos).LengthSquared();
+            if (hSq > bestHoverSq)
+            {
+                continue;
+            }
+
+            if (IntersectsStaticHudPanel(new Rect2(sp.X - 4f, sp.Y - 4f, 8f, 8f)))
+            {
+                continue;
+            }
+
+            if (IsDropOccludedByStaticWorld(session, state.Terrain, rayOrigin, anchor))
+            {
+                continue;
+            }
+
+            bestHoverSq = hSq;
+            foundPod = true;
+            bestPod = pod;
+            bestDrop = null;
+            bestSp = sp;
+            bestDistM = (anchor - localPos).Length();
+        }
+
+        // 2. Landed ground drops while the local player is descending in an orbital drop pod
+        if (inDropPod)
+        {
+            var drops = state.GroundDrops;
+            for (int i = 0; i < drops.Count; i++)
+            {
+                var d = drops[i];
+                if (d.PickedUp || !d.HasPayload)
+                {
+                    continue;
+                }
+
+                float groundY = state.Terrain.SampleHeight(d.X, d.Z);
+                float anchorY = d.Chassis is { } ch
+                    ? groundY + ch.HalfHeight * 0.72f
+                    : groundY + 0.85f;
+                var anchor = new System.Numerics.Vector3(d.X, anchorY, d.Z);
+                var (valid, inFront, sp, _) = _projectWorld(anchor);
+                if (!valid || !inFront ||
+                    sp.X < 8f || sp.X > viewSize.X - 8f ||
+                    sp.Y < 8f || sp.Y > viewSize.Y - 8f)
+                {
+                    continue;
+                }
+
+                float hSq = (sp - hoverPos).LengthSquared();
+                if (hSq > bestHoverSq)
+                {
+                    continue;
+                }
+
+                if (IntersectsStaticHudPanel(new Rect2(sp.X - 4f, sp.Y - 4f, 8f, 8f)))
+                {
+                    continue;
+                }
+
+                if (IsDropOccludedByStaticWorld(session, state.Terrain, rayOrigin, anchor))
+                {
+                    continue;
+                }
+
+                bestHoverSq = hSq;
+                foundPod = false;
+                bestPod = null;
+                bestDrop = d;
+                bestSp = sp;
+                bestDistM = (anchor - localPos).Length();
+            }
+        }
+
+        if (bestPod is null && bestDrop is null)
+        {
+            return;
+        }
+
+        ChassisSpec? itemChassis = foundPod ? bestPod!.Chassis : bestDrop!.Chassis;
+        ModuleSpec? itemModule = foundPod ? bestPod!.Module : bestDrop!.Module;
+        FieldRepairKind itemRepair = foundPod ? bestPod!.RepairKind : bestDrop!.RepairKind;
+        bool isContested = foundPod ? bestPod!.IsContested : bestDrop!.IsContested;
+
+        Color categoryCol;
+        SpanWriter sw1 = new(_podTooltipLine1Scratch);
+        if (itemChassis is { } chSpec)
+        {
+            categoryCol = GoldCol;
+            sw1.AppendUpper(chSpec.Name);
+            sw1.Append(" [CHASSIS]");
+        }
+        else if (itemRepair == FieldRepairKind.InstantCoreKit)
+        {
+            categoryCol = RepairNanokitCol;
+            sw1.Append("INSTANT CORE KIT [REPAIR]");
+        }
+        else if (itemRepair == FieldRepairKind.SlowPatch)
+        {
+            categoryCol = RepairPatchCol;
+            sw1.Append("FIELD REPAIR PATCH [REPAIR]");
+        }
+        else if (itemModule is { } modSpec)
+        {
+            sw1.AppendUpper(modSpec.Name);
+            switch (modSpec.Kind)
+            {
+                case HardpointKind.Weapon:
+                    categoryCol = CyanCol;
+                    sw1.Append(" [WEAPON]");
+                    break;
+                case HardpointKind.Engine:
+                    categoryCol = DropModuleSteelCol;
+                    sw1.Append(" [ENGINE]");
+                    break;
+                case HardpointKind.Radiator:
+                    categoryCol = DropModuleSteelCol;
+                    sw1.Append(" [RADIATOR]");
+                    break;
+                case HardpointKind.Armor:
+                    categoryCol = DropModuleSteelCol;
+                    sw1.Append(" [ARMOR]");
+                    break;
+                default:
+                    categoryCol = DropModuleSteelCol;
+                    sw1.Append(" [UTILITY]");
+                    break;
+            }
+        }
+        else
+        {
+            return;
+        }
+
+        SpanWriter sw2 = new(_podTooltipLine2Scratch);
+        sw2.Append(foundPod ? "IN AIR · " : "GROUND · ");
+        sw2.AppendInt(Mathf.RoundToInt(bestDistM));
+        sw2.Append("m");
+
+        ReadOnlySpan<char> line1 = sw1.Span;
+        ReadOnlySpan<char> line2 = sw2.Span;
+        const float font1 = 11.5f;
+        const float font2 = 10.0f;
+        float w1 = _hbCanvas.MeasureTextWidth(line1, font1, wght: 700f);
+        float w2 = _hbCanvas.MeasureTextWidth(line2, font2, wght: 550f);
+
+        const float padX = 9f;
+        const float accentW = 3f;
+        const float pillH = 34f;
+        float pillW = MathF.Max(w1, w2) + padX * 2f + accentW + 2f;
+
+        float pillX = bestSp.X + 14f;
+        if (pillX + pillW > viewSize.X - 10f)
+        {
+            pillX = bestSp.X - 14f - pillW;
+        }
+        pillX = Math.Clamp(pillX, 10f, MathF.Max(10f, viewSize.X - pillW - 10f));
+        float pillY = Math.Clamp(bestSp.Y - pillH * 0.5f, 10f, MathF.Max(10f, viewSize.Y - pillH - 10f));
+
+        // Flip horizontally if the pill would collide with a corner HUD panel (e.g., Top-Right radar)
+        var pillRect = new Rect2(pillX, pillY, pillW, pillH);
+        if (IntersectsStaticHudPanel(pillRect))
+        {
+            float altX = bestSp.X > viewSize.X * 0.5f
+                ? Math.Clamp(bestSp.X - 14f - pillW, 10f, MathF.Max(10f, viewSize.X - pillW - 10f))
+                : Math.Clamp(bestSp.X + 14f, 10f, MathF.Max(10f, viewSize.X - pillW - 10f));
+            var altRect = new Rect2(altX, pillY, pillW, pillH);
+            if (!IntersectsStaticHudPanel(altRect))
+            {
+                pillX = altX;
+                pillRect = altRect;
+            }
+        }
+
+        // Subtle focus reticle ring on the hovered pod / drop
+        Color ringCol = new(categoryCol.R, categoryCol.G, categoryCol.B, 0.94f);
+        _hbCanvas.DrawCircleRing(bestSp.X, bestSp.Y, 9.5f, 2.6f, ShadowCol);
+        _hbCanvas.DrawCircleRing(bestSp.X, bestSp.Y, 9.5f, 1.7f, ringCol);
+        _hbCanvas.DrawDiamond(bestSp.X, bestSp.Y, 2.8f, ringCol);
+
+        // High-contrast tooltip pill
+        Color pillBg = new(0.055f, 0.065f, 0.055f, 0.94f);
+        Color pillBorder = isContested
+            ? new Color(GoldCol.R, GoldCol.G, GoldCol.B, 0.92f)
+            : new Color(categoryCol.R, categoryCol.G, categoryCol.B, 0.80f);
+        _hbCanvas.DrawRectFilled(pillRect.Position.X, pillRect.Position.Y, pillW, pillH, pillBg);
+        _hbCanvas.DrawRectFilled(pillRect.Position.X, pillRect.Position.Y, accentW, pillH, categoryCol);
+        _hbCanvas.DrawRectOutline(pillRect.Position.X, pillRect.Position.Y, pillW, pillH, 1.25f, pillBorder);
+
+        float textX = pillRect.Position.X + accentW + padX;
+        float y1 = pillRect.Position.Y + 14.5f;
+        float y2 = pillRect.Position.Y + 28.0f;
+        _hbCanvas.DrawText(line1, textX + 1f, y1 + 1f, font1, ShadowCol, wght: 700f);
+        _hbCanvas.DrawText(line1, textX, y1, font1, categoryCol, wght: 700f);
+        _hbCanvas.DrawText(line2, textX + 1f, y2 + 1f, font2, ShadowCol, wght: 550f);
+        _hbCanvas.DrawText(line2, textX, y2, font2, TextLight, wght: 550f);
+        LastOrbitalHoverTooltipVisible = true;
     }
 
     private void ProcessHostileTarget(
@@ -7438,6 +7703,19 @@ public partial class Hud : CanvasLayer
             {
                 s[..copy].CopyTo(_buf.AsSpan(_pos));
                 _pos += copy;
+            }
+        }
+
+        public void AppendUpper(ReadOnlySpan<char> s)
+        {
+            int copy = Math.Min(s.Length, _buf.Length - _pos);
+            if (copy > 0)
+            {
+                int written = s[..copy].ToUpperInvariant(_buf.AsSpan(_pos));
+                if (written > 0)
+                {
+                    _pos += written;
+                }
             }
         }
 

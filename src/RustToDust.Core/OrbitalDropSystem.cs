@@ -852,7 +852,20 @@ namespace RustToDust.Core
         {
             var preset = OrbitalPodPreset.GetGear(_state.MapKind);
             float groundY = ResolveGroundSurfaceY(targetX, targetZ, preset.PodFootRadius, surfaceQuery);
-            float startY = groundY + preset.StartAltAgl;
+            float startAltAgl = preset.StartAltAgl;
+            if (waveIndex == 0)
+            {
+                var contenderPreset = OrbitalPodPreset.GetContender(_state.MapKind);
+                float baseGap = MathF.Max(60f, contenderPreset.StartAltAgl - preset.StartAltAgl);
+                float minAltAgl = MathF.Max(160f, preset.StartAltAgl - baseGap);
+                float maxAltAgl = MathF.Max(minAltAgl, preset.StartAltAgl);
+                // Deterministic golden-ratio Weyl stratification across [minAltAgl, maxAltAgl]
+                // so hulls, weapons, and repairs each span the full [1x..2x] gap band evenly.
+                double rawPhase = ((uint)_state.Seed * 0.3819660112501051) + (_nextPodId * 0.6180339887498949);
+                float t = (float)(rawPhase - Math.Floor(rawPhase));
+                startAltAgl = minAltAgl + (maxAltAgl - minAltAgl) * t;
+            }
+            float startY = groundY + startAltAgl;
             float yaw = (float)((_nextPodId * 1.17f) % MathF.Tau);
             var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
 
@@ -1918,6 +1931,15 @@ namespace RustToDust.Core
                         {
                             existing.Chassis = csExisting;
                         }
+                        if (Catalog.TryGetModule(ev.ModuleId, out var msExisting))
+                        {
+                            existing.Module = msExisting;
+                        }
+                        if ((FieldRepairKind)ev.RepairKind != FieldRepairKind.None)
+                        {
+                            existing.RepairKind = (FieldRepairKind)ev.RepairKind;
+                        }
+                        existing.IsContested = ev.IsContested;
                         existing.X = ev.X;
                         existing.Y = ev.Y;
                         existing.Z = ev.Z;
@@ -1950,12 +1972,65 @@ namespace RustToDust.Core
                             pod.Chassis = csBurn;
                         }
                     }
-                    if (pod is not null)
+                    if (pod is null && podKind != OrbitalPodKind.Contender)
+                    {
+                        var preset = OrbitalDropKinematics.GetPreset(podKind, _state.MapKind);
+                        float surfY = ResolveSurfaceUnderPod(ev.X, ev.Y, ev.Z, preset.PodFootRadius, surfaceQuery);
+                        float yaw = (float)((ev.PodId * 1.17f) % MathF.Tau);
+                        var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
+                        pod = new OrbitalPod
+                        {
+                            PodId = ev.PodId,
+                            PodKind = podKind,
+                            MapKind = _state.MapKind,
+                            Phase = OrbitalPodPhase.RetroBurn,
+                            WaveIndex = ev.WaveIndex,
+                            ContenderId = ev.ContenderId,
+                            Chassis = ev.ChassisId is not null && Catalog.ChassisById.TryGetValue(ev.ChassisId, out var csLate) ? csLate : null,
+                            Module = Catalog.TryGetModule(ev.ModuleId, out var msLate) ? msLate : null,
+                            RepairKind = (FieldRepairKind)ev.RepairKind,
+                            IsContested = ev.IsContested,
+                            AllowFlatRoofLanding = false,
+                            TargetX = ev.X,
+                            TargetZ = ev.Z,
+                            X = ev.X,
+                            Y = ev.Y,
+                            Z = ev.Z,
+                            VelX = ev.VelX,
+                            VelY = ev.VelY,
+                            VelZ = ev.VelZ,
+                            Yaw = yaw,
+                            CurrRotX = q.X,
+                            CurrRotY = q.Y,
+                            CurrRotZ = q.Z,
+                            CurrRotW = q.W,
+                            LookForwardX = MathF.Sin(yaw),
+                            LookForwardZ = MathF.Cos(yaw),
+                            LastAgl = MathF.Max(0f, ev.Y - surfY)
+                        };
+                        pod.SnapPreviousPose();
+                        _activePods.Add(pod);
+                        if (ev.PodId >= _nextPodId) _nextPodId = ev.PodId + 1;
+                    }
+                    else if (pod is not null)
                     {
                         pod.MapKind = _state.MapKind;
                         var preset = OrbitalDropKinematics.GetPreset(pod.PodKind, pod.MapKind);
                         float surfY = ResolveSurfaceUnderPod(ev.X, ev.Y, ev.Z, preset.PodFootRadius, surfaceQuery);
                         pod.Phase = OrbitalPodPhase.RetroBurn;
+                        if (ev.ChassisId is not null && Catalog.ChassisById.TryGetValue(ev.ChassisId, out var csPodBurn))
+                        {
+                            pod.Chassis = csPodBurn;
+                        }
+                        if (Catalog.TryGetModule(ev.ModuleId, out var msPodBurn))
+                        {
+                            pod.Module = msPodBurn;
+                        }
+                        if ((FieldRepairKind)ev.RepairKind != FieldRepairKind.None)
+                        {
+                            pod.RepairKind = (FieldRepairKind)ev.RepairKind;
+                        }
+                        pod.IsContested = ev.IsContested;
                         pod.X = ev.X;
                         pod.Y = ev.Y;
                         pod.Z = ev.Z;

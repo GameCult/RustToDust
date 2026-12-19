@@ -2445,5 +2445,142 @@ namespace RustToDust.Tests
             Assert.Equal(Catalog.Jackal.Id, c3.Grid.Spec.Id);
             Assert.InRange(MathF.Abs(c3.Y - (1100f + Catalog.Jackal.HalfHeight)), 0f, 0.01f);
         }
+
+        [Fact]
+        public void Wave0GearDropStagger_SpansOneToTwoBaseGapAndTouchdownsCleanly_AndWave1PlusUnchanged()
+        {
+            foreach (var map in new[] { ArenaMapKind.Desert, ArenaMapKind.Sion })
+            {
+                var contenderPreset = OrbitalPodPreset.GetContender(map);
+                var gearPreset = OrbitalPodPreset.GetGear(map);
+                float baseGap = MathF.Max(60f, contenderPreset.StartAltAgl - gearPreset.StartAltAgl);
+                float expectedMinAgl = MathF.Max(160f, gearPreset.StartAltAgl - baseGap);
+                float expectedMaxAgl = gearPreset.StartAltAgl;
+
+                var state = new MatchState(seed: 42, map);
+                var gearPods = state.OrbitalDrop.ActivePods
+                    .Where(p => p.PodKind != OrbitalPodKind.Contender && p.WaveIndex == 0)
+                    .ToList();
+                Assert.True(gearPods.Count >= 34, $"Expected >= 34 Wave 0 gear pods on {map}, got {gearPods.Count}");
+
+                float minAgl = float.PositiveInfinity;
+                float maxAgl = float.NegativeInfinity;
+                float chassisMinAgl = float.PositiveInfinity;
+                float chassisMaxAgl = float.NegativeInfinity;
+                float nonChassisMinAgl = float.PositiveInfinity;
+                float nonChassisMaxAgl = float.NegativeInfinity;
+
+                foreach (var pod in gearPods)
+                {
+                    float agl = pod.LastAgl;
+                    Assert.True(float.IsFinite(agl) && float.IsFinite(pod.Y), $"Non-finite Wave-0 pod altitude on {map}");
+                    Assert.InRange(agl, expectedMinAgl - 0.05f, expectedMaxAgl + 0.05f);
+                    Assert.True(agl >= 160f - 0.05f, $"Expected pod AGL >= 160m on {map}, got {agl:F2}m");
+
+                    if (agl < minAgl) minAgl = agl;
+                    if (agl > maxAgl) maxAgl = agl;
+                    if (pod.Chassis is not null)
+                    {
+                        if (agl < chassisMinAgl) chassisMinAgl = agl;
+                        if (agl > chassisMaxAgl) chassisMaxAgl = agl;
+                    }
+                    else
+                    {
+                        if (agl < nonChassisMinAgl) nonChassisMinAgl = agl;
+                        if (agl > nonChassisMaxAgl) nonChassisMaxAgl = agl;
+                    }
+                }
+
+                float fullSpan = expectedMaxAgl - expectedMinAgl;
+                Assert.True((maxAgl - minAgl) >= fullSpan * 0.85f,
+                    $"{map} Wave-0 gear stagger span too narrow: [{minAgl:F1}, {maxAgl:F1}] vs [{expectedMinAgl:F1}, {expectedMaxAgl:F1}]");
+                Assert.True((chassisMaxAgl - chassisMinAgl) >= fullSpan * 0.50f,
+                    $"{map} Wave-0 chassis stagger span too narrow: [{chassisMinAgl:F1}, {chassisMaxAgl:F1}]");
+                Assert.True((nonChassisMaxAgl - nonChassisMinAgl) >= fullSpan * 0.80f,
+                    $"{map} Wave-0 module/repair stagger span too narrow: [{nonChassisMinAgl:F1}, {nonChassisMaxAgl:F1}]");
+
+                // Verify DropPodEvent & RemoteArenaSession replicate the exact staggered Y and item metadata
+                using var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, 1), callsign: $"Stagger_{map}");
+                var launchedGearEvents = state.PodEvents
+                    .Where(e => e.Kind == DropPodEventKind.PodLaunched && e.PodKind != OrbitalPodKind.Contender)
+                    .ToList();
+                Assert.Equal(gearPods.Count, launchedGearEvents.Count);
+                foreach (var ev in launchedGearEvents)
+                {
+                    remote.ApplyReplicatedDropPodEventSmoothed(new DropPodEvent
+                    {
+                        EventId = ev.EventId,
+                        Kind = (byte)ev.Kind,
+                        WaveIndex = ev.WaveIndex,
+                        PodId = ev.PodId,
+                        PodKind = (byte)ev.PodKind,
+                        ContenderId = ev.ContenderId,
+                        X = ev.X,
+                        Y = ev.Y,
+                        Z = ev.Z,
+                        VelX = ev.VelX,
+                        VelY = ev.VelY,
+                        VelZ = ev.VelZ,
+                        NormalX = ev.SurfaceNormal.X,
+                        NormalY = ev.SurfaceNormal.Y,
+                        NormalZ = ev.SurfaceNormal.Z,
+                        ChassisId = ev.ChassisId,
+                        ModuleId = ev.ModuleId,
+                        DropId = ev.DropId,
+                        RespawnsClosed = ev.RespawnsClosed,
+                        GearCount = ev.GearCount,
+                        RespawnCount = ev.RespawnCount,
+                        RepairKind = (byte)ev.RepairKind,
+                        IsContested = ev.IsContested
+                    });
+                }
+
+                foreach (var srcPod in gearPods)
+                {
+                    var repPod = remote.ActivePods.Single(p => p.PodId == srcPod.PodId);
+                    Assert.InRange(MathF.Abs(repPod.Y - srcPod.Y), 0f, 0.01f);
+                    Assert.Equal(srcPod.Chassis?.Id, repPod.Chassis?.Id);
+                    Assert.Equal(srcPod.Module?.Id, repPod.Module?.Id);
+                    Assert.Equal(srcPod.RepairKind, repPod.RepairKind);
+                }
+
+                // Step all Wave-0 pods to touchdown: zero NaNs, clean deceleration
+                int landedGearCount = 0;
+                float maxGearTouchdownSpeed = 0f;
+                for (int t = 0; t < 2000 && state.OrbitalDrop.ActivePods.Count > 0; t++)
+                {
+                    state.Time += ArenaSession.FixedDt;
+                    state.OrbitalDrop.Step(ArenaSession.FixedDt, state.DefaultDropSurfaceQuery, (pod, _) =>
+                    {
+                        Assert.True(float.IsFinite(pod.X) && float.IsFinite(pod.Y) && float.IsFinite(pod.Z),
+                            $"Non-finite touchdown pose on {map} pod {pod.PodId}");
+                        Assert.True(float.IsFinite(pod.TouchdownSpeed),
+                            $"Non-finite touchdown speed on {map} pod {pod.PodId}");
+                        if (pod.PodKind != OrbitalPodKind.Contender)
+                        {
+                            landedGearCount++;
+                            if (pod.TouchdownSpeed > maxGearTouchdownSpeed)
+                            {
+                                maxGearTouchdownSpeed = pod.TouchdownSpeed;
+                            }
+                        }
+                    });
+                }
+
+                Assert.Empty(state.OrbitalDrop.ActivePods);
+                Assert.Equal(gearPods.Count, landedGearCount);
+                Assert.InRange(maxGearTouchdownSpeed, 0.5f, 3.5f);
+
+                // Wave 1+ gear pods remain unchanged at exact gearPreset.StartAltAgl
+                var w1Chassis = state.OrbitalDrop.LaunchGearPod(1, 0f, 0f, Catalog.Condor, null, state.DefaultDropSurfaceQuery, isContested: true);
+                var w1Module = state.OrbitalDrop.LaunchGearPod(1, 20f, 20f, null, Catalog.Recoilless, state.DefaultDropSurfaceQuery, isContested: true);
+                var w2Repair = state.OrbitalDrop.LaunchGearPod(2, -20f, 20f, null, null, state.DefaultDropSurfaceQuery, FieldRepairKind.InstantCoreKit, isContested: true);
+                Assert.InRange(MathF.Abs(w1Chassis.LastAgl - gearPreset.StartAltAgl), 0f, 0.05f);
+                Assert.InRange(MathF.Abs(w1Module.LastAgl - gearPreset.StartAltAgl), 0f, 0.05f);
+                Assert.InRange(MathF.Abs(w2Repair.LastAgl - gearPreset.StartAltAgl), 0f, 0.05f);
+
+                _output.WriteLine($"{map}: Wave-0 gear AGL [{minAgl:F1}, {maxAgl:F1}]m (band [{expectedMinAgl:F1}, {expectedMaxAgl:F1}]m), maxTdSpeed={maxGearTouchdownSpeed:F2} m/s");
+            }
+        }
     }
 }
