@@ -223,6 +223,23 @@ HERO_LANDMARK_UUIDS = (
     | UUID_STADE_STANDS
 )
 
+# Canonical fallback names so buildings_cga.bin is the single source of truth
+# for SionTileMeshStaging.IsBuildingKitEligible (!string.IsNullOrWhiteSpace(bm.Name)).
+HERO_LANDMARK_NAMES: dict[str, str] = {
+    UUID_TOURBILLON_KEEP: "Château de Tourbillon",
+    UUID_TOURBILLON_DONJON: "Donjon de Tourbillon",
+    **{u: "Rempart de Tourbillon" for u in UUID_TOURBILLON_RAMPARTS},
+    UUID_VALERE: "Basilique de Valère",
+    UUID_CATHEDRALE: "Cathédrale Notre-Dame de Sion",
+    UUID_ST_THEODULE: "Église Saint-Théodule",
+    UUID_JESUIT: "Église des Jésuites",
+    UUID_TOUR_DES_SORCIERS: "Tour des Sorciers",
+    **{u: "Arcades du Grand-Pont" for u in UUID_GRAND_PONT_ARCADES},
+    UUID_HOTEL_DE_VILLE: "Hôtel de Ville de Sion",
+    **{u: "Stade de Tourbillon Stand" for u in UUID_STADE_STANDS},
+    UUID_GARE_SBB: "Gare CFF de Sion",
+}
+
 MAX_ZONES_PER_BUILDING = 64
 UV_QUANT_SCALE = 1024.0
 TILE_GRID = 16
@@ -1919,27 +1936,60 @@ def _build_narrow_sliver_render_parts(
     slivers: list[tuple[float, float, float, float, float, float, float]],
     pal: dict[str, int],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build watertight render box prisms for non-kit narrow/short WallBay sliver edges."""
-    parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
-    v_axis = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-    multi = len(slivers) > 1
+    """Build watertight 2-manifold render prisms for non-kit narrow/short WallBay sliver edges."""
+    by_y: dict[tuple[float, float], list[Polygon]] = {}
     for ax, az, bx, bz, yb, yt, wt in slivers:
         dx = float(bx - ax)
         dz = float(bz - az)
         span_u = math.hypot(dx, dz)
         span_h = float(yt - yb)
+        w = max(0.08, float(wt))
         if span_u < 0.05 or span_h < 0.05:
             continue
         tux, tuz = dx / span_u, dz / span_u
-        u_axis = np.array([tux, 0.0, tuz], dtype=np.float64)
-        n_axis = np.array([-tuz, 0.0, tux], dtype=np.float64)
-        pad_u = min(0.01, span_u * 0.1) if multi else 0.0
-        origin = np.array([ax, yb, az], dtype=np.float64)
-        parts.append(make_box_prism(
-            origin, u_axis, v_axis, n_axis,
-            pad_u, span_u - pad_u, 0.0, span_h, -float(wt), 0.0,
-            pal["wall"], pal["interior"], pal["wall"],
-        ))
+        # Inward offset along -n_axis = (+tuz, -tux)
+        ix, iz = tuz * w, -tux * w
+        poly = _clean_polygon_2d(
+            Polygon([(ax, az), (bx, bz), (bx + ix, bz + iz), (ax + ix, az + iz)]),
+            min_area=0.005,
+        )
+        if poly is not None:
+            by_y.setdefault((float(yb), float(yt)), []).append(poly)
+
+    if not by_y:
+        return _empty_mesh_parts()
+
+    u_xz = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    v_xz = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    n_up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    for (yb, yt), polys in by_y.items():
+        merged = unary_union(polys) if len(polys) > 1 else polys[0]
+        if isinstance(merged, MultiPolygon):
+            merged = merged.buffer(0.03, join_style="bevel").buffer(-0.03, join_style="bevel")
+        raw_list = [merged] if isinstance(merged, Polygon) else [
+            g for g in getattr(merged, "geoms", []) if isinstance(g, Polygon)
+        ]
+        kept: list[Polygon] = []
+        for rp in sorted(raw_list, key=lambda p: p.area, reverse=True):
+            cp = _clean_polygon_2d(rp, min_area=0.01)
+            if cp is None:
+                continue
+            if all(cp.distance(k) > 0.04 for k in kept):
+                kept.append(cp)
+        origin = np.array([0.0, yb, 0.0], dtype=np.float64)
+        span_h = yt - yb
+        for kp in kept:
+            ext = [(x, -z) for x, z in kp.exterior.coords]
+            holes = [[(x, -z) for x, z in hole.coords] for hole in kp.interiors]
+            uv_poly = Polygon(ext, holes)
+            parts.append(extrude_2d_poly_prism(
+                origin, u_xz, v_xz, n_up, uv_poly,
+                0.0, span_h,
+                mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
+                ao_top=225, ao_bot=185, ao_side=215,
+            ))
+
     if not parts:
         return _empty_mesh_parts()
     return _concat_parts(parts) if len(parts) > 1 else parts[0]
@@ -3645,6 +3695,8 @@ def build_cga_building(
     is_tourbillon_keep = (u_up == UUID_TOURBILLON_KEEP)
     is_tourbillon_crenellated = is_tourbillon_keep or (u_up == UUID_TOURBILLON_DONJON) or (u_up in UUID_TOURBILLON_RAMPARTS)
     is_mauer = (objektart == "Mauer gross")
+    if (u_up in HERO_LANDMARK_UUIDS or is_mauer) and not name.strip():
+        name = HERO_LANDMARK_NAMES.get(u_up) or f"hero:{u_up}"
 
     simplify_tol = 0.12 if is_mauer else (0.30 if (micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC) or u_up in HERO_LANDMARK_UUIDS) else 0.75)
     if is_tourbillon_keep:

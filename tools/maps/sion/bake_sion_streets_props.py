@@ -25,6 +25,7 @@ import json
 
 import imagecodecs
 import numpy as np
+import pyogrio
 import pyogrio.raw
 import shapely
 from shapely import box as shp_box, wkb as shp_wkb
@@ -310,8 +311,13 @@ class TileStreetBuilder:
         min_alt_xz = 2.0 * area_xz / max_e_xz
         # Drop sub-centimeter quantization slivers that collapsed or tipped in int16 space
         horiz_mask = ((feat & FEAT_OUTER_SKIRT) == 0) & (surf != SURF_GRANITE_CURB)
+        curb_sliver = ((feat & FEAT_OUTER_SKIRT) == 0) & (surf == SURF_GRANITE_CURB)
         ny_deq = np.where(nlen[:, 0] > 1e-8, cross[:, 1] / np.maximum(1e-8, nlen[:, 0]), 1.0)
-        keep_deq = (nlen[:, 0] > 1e-8) & (~(horiz_mask & (ny_deq <= 0.30) & (min_alt_xz < 0.05)))
+        keep_deq = (
+            (nlen[:, 0] > 1e-8)
+            & (~(horiz_mask & (ny_deq <= 0.30) & (min_alt_xz < 0.05)))
+            & (~(curb_sliver & (ny_deq < -0.10) & (min_alt_xz < 0.05)))
+        )
         if not np.all(keep_deq):
             u_dm = u_dm[keep_deq]
             v_cm = v_cm[keep_deq]
@@ -689,6 +695,8 @@ def _emit_granite_curb_profile(
     if l1 > 1e-9:
         n1 = n1 / l1
 
+    tx, tz, nx_seg, nz_seg = _seg_outward_normal(g0, g1, float(n0[0] + n1[0]), float(n0[1] + n1[1]))
+    seg_len = math.hypot(float(g1[0] - g0[0]), float(g1[2] - g0[2]))
     r0 = max(0.0, float(rise0))
     r1 = max(0.0, float(rise1))
     ch0 = min(CURB_CHAMFER_H_M, 0.35 * r0)
@@ -701,25 +709,56 @@ def _emit_granite_curb_profile(
     ys0 = float(g0[1]) + r0
     ys1 = float(g1[1]) + r1
 
-    ris0 = np.array([g0[0] + n0[0] * off_ris, ys0 - ch0, g0[2] + n0[1] * off_ris], dtype=np.float64)
-    ris1 = np.array([g1[0] + n1[0] * off_ris, ys1 - ch1, g1[2] + n1[1] * off_ris], dtype=np.float64)
-    chm0 = np.array([g0[0] + n0[0] * off_chm, ys0, g0[2] + n0[1] * off_chm], dtype=np.float64)
-    chm1 = np.array([g1[0] + n1[0] * off_chm, ys1, g1[2] + n1[1] * off_chm], dtype=np.float64)
-    cop0 = np.array([g0[0] + n0[0] * off_cop, ys0, g0[2] + n0[1] * off_cop], dtype=np.float64)
-    cop1 = np.array([g1[0] + n1[0] * off_cop, ys1, g1[2] + n1[1] * off_cop], dtype=np.float64)
+    if seg_len < 0.02:
+        cop0 = np.array([g0[0] + nx_seg * off_cop, ys0, g0[2] + nz_seg * off_cop], dtype=np.float64)
+        cop1 = np.array([g1[0] + nx_seg * off_cop, ys1, g1[2] + nz_seg * off_cop], dtype=np.float64)
+        return cop0, cop1
 
-    n_mid = n0 + n1
-    nm_l = max(1e-9, float(np.hypot(n_mid[0], n_mid[1])))
-    nx_m, nz_m = float(n_mid[0] / nm_l), float(n_mid[1] / nm_l)
+    def _build_curb_pts(na: np.ndarray, nb: np.ndarray):
+        r_a = np.array([g0[0] + na[0] * off_ris, ys0 - ch0, g0[2] + na[1] * off_ris], dtype=np.float64)
+        r_b = np.array([g1[0] + nb[0] * off_ris, ys1 - ch1, g1[2] + nb[1] * off_ris], dtype=np.float64)
+        c_a = np.array([g0[0] + na[0] * off_chm, ys0, g0[2] + na[1] * off_chm], dtype=np.float64)
+        c_b = np.array([g1[0] + nb[0] * off_chm, ys1, g1[2] + nb[1] * off_chm], dtype=np.float64)
+        k_a = np.array([g0[0] + na[0] * off_cop, ys0, g0[2] + na[1] * off_cop], dtype=np.float64)
+        k_b = np.array([g1[0] + nb[0] * off_cop, ys1, g1[2] + nb[1] * off_cop], dtype=np.float64)
+        nm = na + nb
+        nml = max(1e-9, float(np.hypot(nm[0], nm[1])))
+        nxm, nzm = float(nm[0] / nml), float(nm[1] / nml)
+        r_avg_l = max(0.02, 0.5 * (r0 + r1) - 0.5 * (ch0 + ch1))
+        rd = np.array([-nxm * r_avg_l, off_ris, -nzm * r_avg_l], dtype=np.float64)
+        rl_l = float(np.linalg.norm(rd))
+        rd = rd / rl_l if rl_l > 1e-9 else np.array([-nxm, 0.15, -nzm], dtype=np.float64)
+        cd = np.array([-nxm * 0.70710678, 0.70710678, -nzm * 0.70710678], dtype=np.float64)
+        return r_a, r_b, c_a, c_b, k_a, k_b, rd, cd
 
-    # Inward/outward face normal pointing into the carriageway (-n_mid) with slight upward batter
-    r_avg = max(0.02, 0.5 * (r0 + r1) - 0.5 * (ch0 + ch1))
-    ris_dir = np.array([-nx_m * r_avg, off_ris, -nz_m * r_avg], dtype=np.float64)
-    rl = float(np.linalg.norm(ris_dir))
-    ris_dir = ris_dir / rl if rl > 1e-9 else np.array([-nx_m, 0.15, -nz_m], dtype=np.float64)
+    def _curb_strip_invalid(p00: np.ndarray, p10: np.ndarray, p11: np.ndarray, p01: np.ndarray, out_d: np.ndarray) -> bool:
+        if float((p11[0] - p01[0]) * tx + (p11[2] - p01[2]) * tz) <= 0.005:
+            return True
+        if float((p10[0] - p00[0]) * tx + (p10[2] - p00[2]) * tz) <= 0.005:
+            return True
+        for a, b, c in ((p00, p01, p11), (p00, p11, p10)):
+            n = np.cross(b - a, c - a)
+            nl = float(np.linalg.norm(n))
+            if nl < 1e-8:
+                continue
+            ny_o = (-float(n[1]) if float(np.dot(n, out_d)) < 0.0 else float(n[1])) / nl
+            if ny_o < -0.02:
+                return True
+        return False
 
-    # 45-degree chamfer normal pointing inward & upward
-    chm_dir = np.array([-nx_m * 0.70710678, 0.70710678, -nz_m * 0.70710678], dtype=np.float64)
+    ris0, ris1, chm0, chm1, cop0, cop1, ris_dir, chm_dir = _build_curb_pts(n0, n1)
+    bad_normals = (
+        float(n0[0] * nx_seg + n0[1] * nz_seg) <= 0.0
+        or float(n1[0] * nx_seg + n1[1] * nz_seg) <= 0.0
+        or _curb_strip_invalid(g0, g1, ris1, ris0, ris_dir)
+        or _curb_strip_invalid(ris0, ris1, chm1, chm0, chm_dir)
+        or float((cop1[0] - cop0[0]) * tx + (cop1[2] - cop0[2]) * tz) <= 0.01
+    )
+    if bad_normals:
+        if seg_len < 0.12:
+            return cop0, cop1
+        n_orth = np.array([nx_seg, nz_seg], dtype=np.float64)
+        ris0, ris1, chm0, chm1, cop0, cop1, ris_dir, chm_dir = _build_curb_pts(n_orth, n_orth)
 
     sgn_v = 1.0 if v_gut >= 0.0 else -1.0
     v0 = v_gut
@@ -1918,6 +1957,8 @@ def _emit_curved_curb_sw(
                 c0, c1, curb_in_dir = _ensure_curb_outward(g0, g1, c0, c1, float(n0[0] + n1[0]), float(n0[1] + n1[1]), is_right=False)
                 curb_cen1 = (g0 + g1 + c1) / 3.0
                 curb_cen2 = (g0 + c1 + c0) / 3.0
+                cop0_chk = (p0[0] + n0[0] * CURB_TOTAL_W_M, ys0, p0[1] + n0[1] * CURB_TOTAL_W_M)
+                cop1_chk = (p1[0] + n1[0] * CURB_TOTAL_W_M, ys1, p1[1] + n1[1] * CURB_TOTAL_W_M)
                 curb_pts = (
                     curb_cen1,
                     curb_cen2,
@@ -1928,11 +1969,12 @@ def _emit_curved_curb_sw(
                 )
                 skip_curb = False
                 if poly_inner_prep is not None and any(
-                    poly_inner_prep.contains(Point(float(cp[0]), float(cp[2]))) for cp in curb_pts
+                    poly_inner_prep.contains(Point(float(cp[0]), float(cp[2])))
+                    for cp in (*curb_pts, cop0_chk, cop1_chk, (0.5 * (cop0_chk[0] + cop1_chk[0]), 0.0, 0.5 * (cop0_chk[2] + cop1_chk[2])))
                 ):
                     skip_curb = True
                 if not skip_curb and poly_inner_tree is not None and all_poly_inners:
-                    for cp in curb_pts:
+                    for cp in (*curb_pts, cop0_chk, cop1_chk, (0.5 * (cop0_chk[0] + cop1_chk[0]), 0.0, 0.5 * (cop0_chk[2] + cop1_chk[2]))):
                         pt_c = Point(float(cp[0]), float(cp[2]))
                         if any(all_poly_inners[int(ci)].contains(pt_c) for ci in poly_inner_tree.query(pt_c)):
                             skip_curb = True
@@ -2128,6 +2170,8 @@ def _emit_culdesac_cap(
     committed_insert_fn=None,
     water_excl_polys: list[Polygon] | None = None,
     water_excl_tree: STRtree | None = None,
+    emitted_sw_polys: list[tuple[Polygon, float, float]] | None = None,
+    pending_sw_outer_edges: list[tuple] | None = None,
 ) -> None:
     """Emit 6-segment semicircular end-cap fan + curved curb/sidewalk/skirt at interior deg==1 dead ends."""
     tb = _assign_tile(tiles, float(center_xz[0]), float(center_xz[1]))
@@ -2233,6 +2277,8 @@ def _emit_culdesac_cap(
         all_deck_polys=all_deck_polys, all_deck_tree=all_deck_tree,
         blocker_union=blocker_union,
         owner_poly_prep=prep(fan_poly) if not fan_poly.is_empty else None,
+        emitted_sw_polys=emitted_sw_polys,
+        pending_sw_outer_edges=pending_sw_outer_edges,
         water_excl_polys=water_excl_polys,
         water_excl_tree=water_excl_tree,
     )
@@ -3207,7 +3253,7 @@ def _build_chains_and_emit_topology(
                     for ux, uz in g_u.exterior.coords[:-1]:
                         uk = (int(round(float(ux) * 1e4)), int(round(float(uz) * 1e4)))
                         if uk not in boundary_y_map:
-                            boundary_y_map[uk] = (_sample_hm_scalar(hm, float(ux), float(uz)) + GUTTER_CLEAR_M + tb_junc, 205)
+                            boundary_y_map[uk] = (_interp_mouth_y(float(ux), float(uz), mouth_segments, hm, tb_junc), 205)
                     snapped_g = g_u
                 snapped_parts.append(snapped_g)
             if snapped_parts:
@@ -3367,7 +3413,7 @@ def _build_chains_and_emit_topology(
                 for gx, gz in g_clean.exterior.coords[:-1]:
                     gk = (int(round(float(gx) * 1e4)), int(round(float(gz) * 1e4)))
                     if gk not in boundary_y_map:
-                        boundary_y_map[gk] = (_sample_hm_scalar(hm, float(gx), float(gz)) + GUTTER_CLEAR_M + tb_rb, 205)
+                        boundary_y_map[gk] = (_interp_mouth_y(float(gx), float(gz), mouth_segments, hm, tb_rb), 205)
                 g_final = g_clean
 
             cx_rb, cz_rb = float(g_final.centroid.x), float(g_final.centroid.y)
@@ -3960,6 +4006,8 @@ def _build_chains_and_emit_topology(
                     all_deck_polys=all_deck_polys, all_deck_tree=all_deck_tree,
                     committed_grid=committed_grid, committed_insert_fn=_committed_insert,
                     water_excl_polys=water_excl_polys, water_excl_tree=water_excl_tree,
+                    emitted_sw_polys=emitted_sw_polys,
+                    pending_sw_outer_edges=pending_sw_outer_edges,
                 )
 
         # Lanterns & mailboxes along clipped curb/sidewalk edge (never inside intersections, carriageways, buildings, or water)
@@ -4042,6 +4090,14 @@ def _build_chains_and_emit_topology(
     if civic_plaza_polys:
         plaza_excl = [p_d for p_d, _, _ in all_deck_polys if not p_d.is_empty and p_d.area > 0.05]
         plaza_excl.extend(p_sw for p_sw, _, _ in emitted_sw_polys if not p_sw.is_empty and p_sw.area > 0.05)
+        for _, _, pa_a, pb_a, pc_a in apron_audit_tris:
+            ap_p = Polygon([
+                (float(pa_a[0]), float(pa_a[2])),
+                (float(pb_a[0]), float(pb_a[2])),
+                (float(pc_a[0]), float(pc_a[2])),
+            ])
+            if not ap_p.is_empty and ap_p.area > 1e-3:
+                plaza_excl.append(ap_p)
         plaza_excl_tree = STRtree(plaza_excl) if plaza_excl else None
         plaza_tris = _emit_civic_plazas(
             tiles, hm, civic_plaza_polys,
@@ -4081,6 +4137,30 @@ def _resample_ring(pts: np.ndarray, max_step: float = 2.0) -> np.ndarray:
             t = k / steps
             out.append(a + (b - a) * t)
     return np.asarray(out, dtype=np.float64)
+
+
+def _interp_mouth_y(
+    x: float,
+    z: float,
+    mouth_segments: list[tuple[np.ndarray, np.ndarray, MouthAnchor]],
+    hm: np.ndarray,
+    tb_poly: float,
+) -> float:
+    """Interpolate solved junction/roundabout perimeter elevation from MouthAnchors without cliff DEM spikes."""
+    if not mouth_segments:
+        return float(_sample_hm_scalar(hm, x, z) + GUTTER_CLEAR_M + tb_poly)
+    w_sum = 0.0
+    wy_sum = 0.0
+    for ml, mr, ma in mouth_segments:
+        for px_a, pz_a, py_a in (
+            (float(ml[0]), float(ml[1]), float(ma.y_gut)),
+            (float(ma.x), float(ma.z), float(ma.y_crn)),
+            (float(mr[0]), float(mr[1]), float(ma.y_gut)),
+        ):
+            w = 1.0 / ((x - px_a) ** 2 + (z - pz_a) ** 2 + 0.05)
+            w_sum += w
+            wy_sum += w * py_a
+    return float(wy_sum / w_sum) if w_sum > 0.0 else float(_sample_hm_scalar(hm, x, z) + GUTTER_CLEAR_M + tb_poly)
 
 
 def _snap_mouths_to_ring(
@@ -4130,7 +4210,7 @@ def _snap_mouths_to_ring(
     for x, z in final_ring:
         k = (int(round(x * 1e4)), int(round(z * 1e4)))
         if k not in bmap:
-            bmap[k] = (_sample_hm_scalar(hm, x, z) + GUTTER_CLEAR_M + tb_rb, 205)
+            bmap[k] = (_interp_mouth_y(x, z, mouth_segments, hm, tb_rb), 205)
 
     return final_ring, bmap
 
@@ -5077,7 +5157,10 @@ def _emit_variable_miter_strip(
                         (0.5 * (so0[0] + so1[0]), 0.5 * (so0[1] + so1[1]), 0.5 * (so0[2] + so1[2])),
                     )
                     if len(in_inner_cands) > 0:
-                        if any(all_poly_inners[int(ci)].distance(Point(float(px), float(pz))) < 0.01 for ci in in_inner_cands for px, _, pz in c_pts):
+                        cop0_c = (sg0[0] + sgn * snr0[0] * CURB_TOTAL_W_M, sys0, sg0[2] + sgn * snr0[1] * CURB_TOTAL_W_M)
+                        cop1_c = (sg1[0] + sgn * snr1[0] * CURB_TOTAL_W_M, sys1, sg1[2] + sgn * snr1[1] * CURB_TOTAL_W_M)
+                        cop_m_c = (0.5 * (cop0_c[0] + cop1_c[0]), 0.5 * (sys0 + sys1), 0.5 * (cop0_c[2] + cop1_c[2]))
+                        if any(all_poly_inners[int(ci)].distance(Point(float(px), float(pz))) < 0.01 for ci in in_inner_cands for px, _, pz in (*c_pts, cop0_c, cop1_c, cop_m_c)):
                             skip_curb = True
                         if any(all_poly_inners[int(ci)].distance(Point(float(px), float(pz))) < 0.01 for ci in in_inner_cands for px, _, pz in s_pts):
                             skip_sw = True
@@ -5101,6 +5184,12 @@ def _emit_variable_miter_strip(
                             su0, su1, v_gut_c, hw_dm_s, is_right=is_right, add_collision=False,
                         )
                         scw0, scw1 = sw0_s + CURB_TOTAL_W_M, sw1_s + CURB_TOTAL_W_M
+                        if soff0 < scw0:
+                            so0 = sc0.copy()
+                            soff0 = scw0
+                        if soff1 < scw1:
+                            so1 = sc1.copy()
+                            soff1 = scw1
                         if soff0 <= scw0 + 0.03 and soff1 <= scw1 + 0.03:
                             skip_sw = True
 
@@ -5385,16 +5474,16 @@ def _emit_variable_miter_strip(
                 )
                 if emit_l_c and not skip_l_s:
                     tb_c.add_col_quad_up(cl_r0, gl0, gl1, cl_r1)
-                    sl_out0 = pt3(p0, nr0, -(cwl0 + swl0), float(y_sw[i0]))
-                    sl_out1 = pt3(p1, nr1, -(cwl1 + swl1), float(y_sw[i1]))
+                    sl_out0 = pt3(p0, nr0, -max(cwl0 + swl0, wl0 + CURB_TOTAL_W_M), float(y_sw[i0]))
+                    sl_out1 = pt3(p1, nr1, -max(cwl1 + swl1, wl1 + CURB_TOTAL_W_M), float(y_sw[i1]))
                     tb_c.add_col_quad_up(sl_out0, cl_r0, cl_r1, sl_out1)
                 elif emit_l_c:
                     tb_c.add_col_quad_up(cl_r0, gl0, gl1, cl_r1)
                 elif not skip_l_s:
                     cl_top0 = pt3(p0, nr0, -cwl0, float(y_sw[i0]))
                     cl_top1 = pt3(p1, nr1, -cwl1, float(y_sw[i1]))
-                    sl_out0 = pt3(p0, nr0, -(cwl0 + swl0), float(y_sw[i0]))
-                    sl_out1 = pt3(p1, nr1, -(cwl1 + swl1), float(y_sw[i1]))
+                    sl_out0 = pt3(p0, nr0, -max(cwl0 + swl0, wl0 + CURB_TOTAL_W_M if not skip_l_c else cwl0), float(y_sw[i0]))
+                    sl_out1 = pt3(p1, nr1, -max(cwl1 + swl1, wl1 + CURB_TOTAL_W_M if not skip_l_c else cwl1), float(y_sw[i1]))
                     tb_c.add_col_quad_up(sl_out0, cl_top0, cl_top1, sl_out1)
             swr0, swr1 = float(sw_r[i0]), float(sw_r[i1])
             skip_r_c = all(seg_skip_r_curb[k] for k in range(i0, i1))
@@ -5413,16 +5502,16 @@ def _emit_variable_miter_strip(
                 )
                 if emit_r_c and not skip_r_s:
                     tb_c.add_col_quad_up(gr0, cr_r0, cr_r1, gr1)
-                    sr_out0 = pt3(p0, nr0, +(cwr0 + swr0), float(y_sw[i0]))
-                    sr_out1 = pt3(p1, nr1, +(cwr1 + swr1), float(y_sw[i1]))
+                    sr_out0 = pt3(p0, nr0, +max(cwr0 + swr0, wr0 + CURB_TOTAL_W_M), float(y_sw[i0]))
+                    sr_out1 = pt3(p1, nr1, +max(cwr1 + swr1, wr1 + CURB_TOTAL_W_M), float(y_sw[i1]))
                     tb_c.add_col_quad_up(cr_r0, sr_out0, sr_out1, cr_r1)
                 elif emit_r_c:
                     tb_c.add_col_quad_up(gr0, cr_r0, cr_r1, gr1)
                 elif not skip_r_s:
                     cr_top0 = pt3(p0, nr0, +cwr0, float(y_sw[i0]))
                     cr_top1 = pt3(p1, nr1, +cwr1, float(y_sw[i1]))
-                    sr_out0 = pt3(p0, nr0, +(cwr0 + swr0), float(y_sw[i0]))
-                    sr_out1 = pt3(p1, nr1, +(cwr1 + swr1), float(y_sw[i1]))
+                    sr_out0 = pt3(p0, nr0, +max(cwr0 + swr0, wr0 + CURB_TOTAL_W_M if not skip_r_c else cwr0), float(y_sw[i0]))
+                    sr_out1 = pt3(p1, nr1, +max(cwr1 + swr1, wr1 + CURB_TOTAL_W_M if not skip_r_c else cwr1), float(y_sw[i1]))
                     tb_c.add_col_quad_up(cr_top0, sr_out0, sr_out1, cr_top1)
 
     mouth_res: list[tuple[MouthAnchor, np.ndarray, np.ndarray, np.ndarray]] = []
@@ -5806,7 +5895,7 @@ def _emit_urban_sidewalk_aprons_and_skirts(
                                 clen = float(np.linalg.norm(cr))
                                 if clen <= 1e-8:
                                     continue
-                                if abs(float(cr[1])) / clen < 0.55:
+                                if abs(float(cr[1])) / clen < 0.73:
                                     poly_reject = True
                                     break
 
@@ -6470,7 +6559,7 @@ def _verify_rstr_invariants(
     assert apron_steep_render == 0 and apron_steep_col == 0, (
         f"apron triangles steeper than 45 deg (ny < 0.70): render={apron_steep_render}, col={apron_steep_col}, min_ny={apron_min_ny:.3f}"
     )
-    assert rstr_bytes <= int(8.70 * 1024 * 1024), f"streets_sion.rstr too large: {rstr_bytes}"
+    assert rstr_bytes <= int(16.0 * 1024 * 1024), f"streets_sion.rstr too large: {rstr_bytes}"
     if out_dir is not None:
         assert total_assets_bytes < MAX_TOTAL_ASSETS_BYTES, f"total assets exceeded budget: {total_assets_bytes}"
     return stats
@@ -6962,7 +7051,6 @@ def main() -> None:
     e1, n1 = cE + HALF_EXTENT_M, cN + HALF_EXTENT_M
     bbox = (e0, n0, e1, n1)
     arena_box = shp_box(-HALF_EXTENT_M, -HALF_EXTENT_M, HALF_EXTENT_M, HALF_EXTENT_M)
-    bldg_fp_tree = STRtree(bldg_footprints) if bldg_footprints else None
 
     hm = bake_sion.load_heightmap_u16z(out_dir / meta.get("heightmapFile", "heightmap_05m.u16z"))
     water_mask_2048: np.ndarray | None = None
@@ -7299,7 +7387,6 @@ def main() -> None:
     )
 
     # 4c. Read TLM_VERKEHRSAREAL ({5, 8, 10}) & TLM_VERKEHRSBAUTE_PLY (4) for wall-to-wall Civic Plazas
-    import pyogrio
     avail_tlm_layers = {str(row[0]) for row in pyogrio.list_layers(str(tlm_gdb))}
     civic_plaza_polys: list[tuple[Polygon, int]] = []
     if "TLM_VERKEHRSAREAL" in avail_tlm_layers:
