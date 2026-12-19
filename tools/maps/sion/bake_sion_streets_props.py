@@ -779,7 +779,7 @@ def _clip_station_widths_to_buildings(
             hit_any = False
             for bi in cands:
                 bp = bldg_footprints[int(bi)]
-                if not bp.intersects(ray):
+                if bp is None or bp.is_empty or not bp.intersects(ray):
                     continue
                 hit_any = True
                 if bp.contains(pt_c):
@@ -797,7 +797,7 @@ def _clip_station_widths_to_buildings(
                 hw_arr[i] = max_reach
                 sw_arr[i] = 0.0
             elif sw_cur > 0.05:
-                rem_sw = max_reach - hw_cur - 0.04
+                rem_sw = max_reach - hw_cur - CURB_TOTAL_W_M
                 if rem_sw < sw_cur:
                     sw_arr[i] = rem_sw if rem_sw > 0.08 else 0.0
 
@@ -998,24 +998,24 @@ def _emit_civic_plazas(
         return 0
     total_tris = 0
     for poly_raw, surf_cls in civic_plaza_polys:
-        if poly_raw.is_empty or poly_raw.area < 60.0:
+        if poly_raw is None or poly_raw.is_empty or poly_raw.area < 60.0:
             continue
         p = poly_raw.buffer(0) if not poly_raw.is_valid else poly_raw
         sub_list: list[Polygon] = []
         if bldg_fp_tree is not None and bldg_footprints:
             for bi in bldg_fp_tree.query(p):
                 bp = bldg_footprints[int(bi)]
-                if bp.intersects(p):
+                if bp is not None and not bp.is_empty and bp.intersects(p):
                     sub_list.append(bp)
         if excl_tree is not None and excl_polys:
             for ei in excl_tree.query(p):
                 ep = excl_polys[int(ei)]
-                if ep.intersects(p):
+                if ep is not None and not ep.is_empty and ep.intersects(p):
                     sub_list.append(ep.buffer(0.05, quad_segs=1))
         if water_excl_tree is not None and water_excl_polys:
             for wi in water_excl_tree.query(p):
                 wp = water_excl_polys[int(wi)]
-                if wp.intersects(p):
+                if wp is not None and not wp.is_empty and wp.intersects(p):
                     sub_list.append(wp.buffer(0.25, quad_segs=1))
         rem = p.difference(unary_union(sub_list)) if sub_list else p
         if rem.is_empty or rem.area < 25.0:
@@ -3428,6 +3428,24 @@ def _build_chains_and_emit_topology(
                     )
 
     # --- Step B.2b: Trim cliff-edge dead ends (e.g. Gare SBB retaining wall / Borgne abutment) & overlapping deg==1 stubs ---
+    def _slice_chain_with_solved_y(ch_s: dict, a_s: float, b_s: float) -> bool:
+        pts_old = ch_s["pts"]
+        new_pts, new_so = _slice_polyline_with_s(pts_old, ch_s["s_orig"], a_s, b_s)
+        if len(new_pts) < 2:
+            return False
+        cid_s = int(ch_s["cid"])
+        old_sy = solved_chain_y.get(cid_s)
+        if old_sy is not None and len(old_sy) == len(pts_old):
+            _, new_sy = _slice_polyline_with_s(pts_old, old_sy, a_s, b_s)
+            if len(new_sy) == len(new_pts):
+                solved_chain_y[cid_s] = new_sy
+            else:
+                solved_chain_y.pop(cid_s, None)
+        ch_s["pts"] = new_pts
+        ch_s["s_orig"] = new_so
+        ch_s["trimmed_len"] = float(np.sum(np.hypot(np.diff(new_pts[:, 0]), np.diff(new_pts[:, 1]))))
+        return True
+
     for ch in chains:
         pts_c = ch["pts"]
         if len(pts_c) < 2:
@@ -3469,11 +3487,7 @@ def _build_chains_and_emit_topology(
                 if trim_cliff is not None and (tlen - trim_cliff) >= 2.5:
                     a_tr = trim_cliff if end_i == 0 else 0.0
                     b_tr = tlen if end_i == 0 else (tlen - trim_cliff)
-                    new_pts, new_so = _slice_polyline_with_s(pts_cur, ch["s_orig"], a_tr, b_tr)
-                    if len(new_pts) >= 2:
-                        ch["pts"] = new_pts
-                        ch["s_orig"] = new_so
-                        ch["trimmed_len"] = float(np.sum(np.hypot(np.diff(new_pts[:, 0]), np.diff(new_pts[:, 1]))))
+                    _slice_chain_with_solved_y(ch, a_tr, b_tr)
 
     pre_poly_tree = STRtree(junc_polys + rb_polys) if (junc_polys or rb_polys) else None
     pre_chain_geoms: list[tuple[int, LineString, float, float, float]] = []
@@ -3545,6 +3559,7 @@ def _build_chains_and_emit_topology(
                 if buried:
                     ch["pts"] = np.empty((0, 2), dtype=np.float64)
                     ch["trimmed_len"] = 0.0
+                    solved_chain_y.pop(cid_c, None)
                     break
 
             found_trim: float | None = None
@@ -3578,19 +3593,16 @@ def _build_chains_and_emit_topology(
                 if tlen <= hw_e + 8.5:
                     ch["pts"] = np.empty((0, 2), dtype=np.float64)
                     ch["trimmed_len"] = 0.0
+                    solved_chain_y.pop(cid_c, None)
                     break
                 ch[f"suppress_cap_{end_i}"] = True
             else:
                 a_trim = found_trim if end_i == 0 else 0.0
                 b_trim = tlen if end_i == 0 else (tlen - found_trim)
-                new_pts, new_so = _slice_polyline_with_s(pts_cur, ch["s_orig"], a_trim, b_trim)
-                if len(new_pts) >= 2:
-                    ch["pts"] = new_pts
-                    ch["s_orig"] = new_so
-                    ch["trimmed_len"] = float(np.sum(np.hypot(np.diff(new_pts[:, 0]), np.diff(new_pts[:, 1]))))
-                else:
+                if not _slice_chain_with_solved_y(ch, a_trim, b_trim):
                     ch["pts"] = np.empty((0, 2), dtype=np.float64)
                     ch["trimmed_len"] = 0.0
+                    solved_chain_y.pop(cid_c, None)
                     break
 
     # Spatial tree of all junction & roundabout inner/deep buffers (for acute spoke & parallel-lane guards)
@@ -7287,31 +7299,49 @@ def main() -> None:
     )
 
     # 4c. Read TLM_VERKEHRSAREAL ({5, 8, 10}) & TLM_VERKEHRSBAUTE_PLY (4) for wall-to-wall Civic Plazas
+    import pyogrio
+    avail_tlm_layers = {str(row[0]) for row in pyogrio.list_layers(str(tlm_gdb))}
     civic_plaza_polys: list[tuple[Polygon, int]] = []
-    m_vk, _, wkb_vk, tbl_vk = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSAREAL", bbox=bbox, columns=["OBJEKTART"])
-    io_vk = list(m_vk["fields"]).index("OBJEKTART")
-    for i in range(len(wkb_vk)):
-        if int(tbl_vk[io_vk][i]) in (5, 8, 10):
-            g = shp_wkb.loads(wkb_vk[i])
-            for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
-                p = shapely.force_2d(shapely.affinity.affine_transform(sub, [1.0, 0.0, 0.0, -1.0, -cE, cN])).buffer(0).intersection(arena_box)
-                for gg in (list(p.geoms) if hasattr(p, "geoms") else [p]):
-                    if isinstance(gg, Polygon) and gg.area >= 120.0:
-                        pc = gg.centroid
-                        is_ot_plaza = (-230.0 <= float(pc.x) <= 60.0 and -360.0 <= float(pc.y) <= -80.0)
-                        civic_plaza_polys.append((gg, SURF_OLD_TOWN_PAVES if is_ot_plaza else SURF_PLAZA_PAVES))
-    m_vkb, _, wkb_vkb, tbl_vkb = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSBAUTE_PLY", bbox=bbox, columns=["OBJEKTART"])
-    io_vkb = list(m_vkb["fields"]).index("OBJEKTART")
-    for i in range(len(wkb_vkb)):
-        if int(tbl_vkb[io_vkb][i]) == 4:
-            g = shp_wkb.loads(wkb_vkb[i])
-            for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
-                p = shapely.force_2d(shapely.affinity.affine_transform(sub, [1.0, 0.0, 0.0, -1.0, -cE, cN])).buffer(0).intersection(arena_box)
-                for gg in (list(p.geoms) if hasattr(p, "geoms") else [p]):
-                    if isinstance(gg, Polygon) and gg.area >= 120.0:
-                        pc = gg.centroid
-                        is_ot_plaza = (-230.0 <= float(pc.x) <= 60.0 and -360.0 <= float(pc.y) <= -80.0)
-                        civic_plaza_polys.append((gg, SURF_OLD_TOWN_PAVES if is_ot_plaza else SURF_PLAZA_PAVES))
+    if "TLM_VERKEHRSAREAL" in avail_tlm_layers:
+        m_vk, _, wkb_vk, tbl_vk = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSAREAL", bbox=bbox, columns=["OBJEKTART"])
+        io_vk = list(m_vk["fields"]).index("OBJEKTART")
+        for i in range(len(wkb_vk)):
+            raw_o = tbl_vk[io_vk][i]
+            if wkb_vk[i] is None or raw_o is None:
+                continue
+            if int(raw_o) in (5, 8, 10):
+                g = shp_wkb.loads(wkb_vk[i])
+                if g is None or g.is_empty:
+                    continue
+                for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
+                    if sub is None or sub.is_empty:
+                        continue
+                    p = shapely.force_2d(shapely.affinity.affine_transform(sub, [1.0, 0.0, 0.0, -1.0, -cE, cN])).buffer(0).intersection(arena_box)
+                    for gg in (list(p.geoms) if hasattr(p, "geoms") else [p]):
+                        if isinstance(gg, Polygon) and not gg.is_empty and gg.area >= 120.0:
+                            pc = gg.centroid
+                            is_ot_plaza = (-230.0 <= float(pc.x) <= 60.0 and -360.0 <= float(pc.y) <= -80.0)
+                            civic_plaza_polys.append((gg, SURF_OLD_TOWN_PAVES if is_ot_plaza else SURF_PLAZA_PAVES))
+    if "TLM_VERKEHRSBAUTE_PLY" in avail_tlm_layers:
+        m_vkb, _, wkb_vkb, tbl_vkb = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSBAUTE_PLY", bbox=bbox, columns=["OBJEKTART"])
+        io_vkb = list(m_vkb["fields"]).index("OBJEKTART")
+        for i in range(len(wkb_vkb)):
+            raw_o = tbl_vkb[io_vkb][i]
+            if wkb_vkb[i] is None or raw_o is None:
+                continue
+            if int(raw_o) == 4:
+                g = shp_wkb.loads(wkb_vkb[i])
+                if g is None or g.is_empty:
+                    continue
+                for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
+                    if sub is None or sub.is_empty:
+                        continue
+                    p = shapely.force_2d(shapely.affinity.affine_transform(sub, [1.0, 0.0, 0.0, -1.0, -cE, cN])).buffer(0).intersection(arena_box)
+                    for gg in (list(p.geoms) if hasattr(p, "geoms") else [p]):
+                        if isinstance(gg, Polygon) and not gg.is_empty and gg.area >= 120.0:
+                            pc = gg.centroid
+                            is_ot_plaza = (-230.0 <= float(pc.x) <= 60.0 and -360.0 <= float(pc.y) <= -80.0)
+                            civic_plaza_polys.append((gg, SURF_OLD_TOWN_PAVES if is_ot_plaza else SURF_PLAZA_PAVES))
 
     # Build RSTR 16x16 street/rail/pitch tiles
     tiles: dict[tuple[int, int], TileStreetBuilder] = {(tx, tz): TileStreetBuilder(tx, tz) for tz in range(TILE_GRID) for tx in range(TILE_GRID)}
@@ -7437,13 +7467,17 @@ def main() -> None:
 
     # 7a. Clavau Vine Trellis Rows inside Reben (contour-aligned, cleared from buildings & roads)
     road_tree = STRtree(road_track_geoms) if road_track_geoms else None
-    union_reben = shapely.unary_union(reben_polys)
+    union_reben = shapely.unary_union(reben_polys) if reben_polys else Polygon()
     # ~9.0m x 10.0m spacing across ~1.36M m^2 cleared area yields ~11,000 trellis rows
-    minx, minz, maxx, maxz = union_reben.bounds
     step_row = 9.0
     step_col = 10.0
     trellis_count = 0
     trellis_clearances: list[float] = []
+    if not union_reben.is_empty:
+        minx, minz, maxx, maxz = union_reben.bounds
+    else:
+        minx = minz = 0.0
+        maxx = maxz = -10.0
     gz = minz + 3.0
     row_i = 0
     while gz <= maxz - 3.0:

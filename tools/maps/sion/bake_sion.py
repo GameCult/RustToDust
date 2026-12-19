@@ -929,24 +929,35 @@ def condition_urban_plazas_and_roads(
     # ------------------------------------------------------------------
     # Pass A: Urban Plazas & Parking Aprons (6-step IRLS tilted planes)
     # ------------------------------------------------------------------
-    m_vk, _, vk_g, vk_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSAREAL", bbox=bbox, columns=["OBJEKTART"])
-    vk_obj = vk_f[list(m_vk["fields"]).index("OBJEKTART")]
-    m_vkb, _, vkb_g, vkb_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSBAUTE_PLY", bbox=bbox, columns=["OBJEKTART"])
-    vkb_obj = vkb_f[list(m_vkb["fields"]).index("OBJEKTART")]
-
+    import pyogrio
+    avail_layers = {str(row[0]) for row in pyogrio.list_layers(str(tlm_gdb))}
     plaza_polys = []
-    for g_bytes, raw_obj in zip(vk_g, vk_obj):
-        if int(raw_obj) in {5, 8, 10}:
-            geom = shapely.force_2d(shapely.wkb.loads(g_bytes))
-            for p in (list(geom.geoms) if hasattr(geom, "geoms") else [geom]):
-                if not p.is_empty and p.area >= 250.0:
-                    plaza_polys.append(p)
-    for g_bytes, raw_obj in zip(vkb_g, vkb_obj):
-        if int(raw_obj) == 4:
-            geom = shapely.force_2d(shapely.wkb.loads(g_bytes))
-            for p in (list(geom.geoms) if hasattr(geom, "geoms") else [geom]):
-                if not p.is_empty and p.area >= 250.0:
-                    plaza_polys.append(p)
+    if "TLM_VERKEHRSAREAL" in avail_layers:
+        m_vk, _, vk_g, vk_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSAREAL", bbox=bbox, columns=["OBJEKTART"])
+        vk_obj = vk_f[list(m_vk["fields"]).index("OBJEKTART")]
+        for g_bytes, raw_obj in zip(vk_g, vk_obj):
+            if g_bytes is None or raw_obj is None:
+                continue
+            if int(raw_obj) in {5, 8, 10}:
+                geom = shapely.force_2d(shapely.wkb.loads(g_bytes))
+                if geom is None or geom.is_empty:
+                    continue
+                for p in (list(geom.geoms) if hasattr(geom, "geoms") else [geom]):
+                    if p is not None and not p.is_empty and p.area >= 250.0:
+                        plaza_polys.append(p)
+    if "TLM_VERKEHRSBAUTE_PLY" in avail_layers:
+        m_vkb, _, vkb_g, vkb_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSBAUTE_PLY", bbox=bbox, columns=["OBJEKTART"])
+        vkb_obj = vkb_f[list(m_vkb["fields"]).index("OBJEKTART")]
+        for g_bytes, raw_obj in zip(vkb_g, vkb_obj):
+            if g_bytes is None or raw_obj is None:
+                continue
+            if int(raw_obj) == 4:
+                geom = shapely.force_2d(shapely.wkb.loads(g_bytes))
+                if geom is None or geom.is_empty:
+                    continue
+                for p in (list(geom.geoms) if hasattr(geom, "geoms") else [geom]):
+                    if p is not None and not p.is_empty and p.area >= 250.0:
+                        plaza_polys.append(p)
 
     plaza_core_05 = np.zeros((GRID_RES, GRID_RES), dtype=bool)
     n_plaza_fit = 0

@@ -216,6 +216,18 @@ class TestSionRoadsCut41a(unittest.TestCase):
             if i in (2, 3):
                 self.assertFalse(quad.intersects(bldg), f"Carriageway quad {i} penetrated building footprint")
 
+        # Curb width clearance: building at hw_cur + 0.13 m + clearance (0.05 m) = 5.18 m ->
+        # max_reach = 5.13 m < hw_cur + CURB_TOTAL_W_M (5.19 m), so sw_r MUST clamp to 0.0 (no curb overhang into wall)
+        tight_bldg = Polygon([(-6.0, 5.18), (6.0, 5.18), (6.0, 12.0), (-6.0, 12.0)])
+        hw_l2 = np.full(len(pts), 5.0, dtype=np.float64)
+        hw_r2 = np.full(len(pts), 5.0, dtype=np.float64)
+        sw_l2 = np.full(len(pts), 1.65, dtype=np.float64)
+        sw_r2 = np.full(len(pts), 1.65, dtype=np.float64)
+        bsp._clip_station_widths_to_buildings(pts, vert_nr, hw_l2, hw_r2, sw_l2, sw_r2, [tight_bldg], STRtree([tight_bldg]), clearance=0.05)
+        for idx in (2, 3, 4):
+            self.assertAlmostEqual(float(hw_r2[idx]), 5.0, places=4)
+            self.assertEqual(float(sw_r2[idx]), 0.0, "19 cm granite curb must not overhang into building wall")
+
     def test_rstr_v1_roundabout_constants(self) -> None:
         self.assertEqual(bsp.SURF_ROUNDABOUT_ISLAND, 8)
         self.assertEqual(bsp.FEAT_ROUNDABOUT_MARKING, 1 << 7)
