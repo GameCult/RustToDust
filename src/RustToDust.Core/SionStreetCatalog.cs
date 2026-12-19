@@ -18,6 +18,7 @@ namespace RustToDust.Core
         RailBallast = 5,
         SteelRailTimber = 6,
         StadiumPitchMarkings = 7,
+        RoundaboutIsland = 8,
     }
 
     [Flags]
@@ -31,6 +32,7 @@ namespace RustToDust.Core
         DashedCenterline = 1 << 4,
         ContinuousEdgeLine = 1 << 5,
         OuterSkirt = 1 << 6,
+        RoundaboutMarking = 1 << 7,
     }
 
     public sealed class UnpackedStreetTile

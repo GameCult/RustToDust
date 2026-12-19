@@ -706,9 +706,10 @@ def fill_bare_earth_trenches(
         raise RuntimeError(f"swissTLM3D GDB missing at {tlm_gdb}; run cache setup first.")
 
     # 1. Unified flowing water mask (wms_tlm_color cyan + TLM_BODENBEDECKUNG + TLM_FLIESSGEWAESSER VERLAUF==100)
-    water_05, _, open_stream_dist_05 = _compute_water_masks(
+    water_05, open_stream_bed_05, open_stream_dist_05 = _compute_water_masks(
         hm_orig, base_elev, wms_masks, tlm_gdb, out_dir, center_e, center_n, GRID_RES
     )
+    wide_water_05 = water_05 & (~open_stream_bed_05)
     water_1m = water_05[::2, ::2]
 
     # 2. Read swissTLM3D layers
@@ -748,8 +749,10 @@ def fill_bare_earth_trenches(
     n_rail = _fill_polyline_sags(hm_filled, rail_merged, water_05, sag_thresh=1.1, half_w_core=7.5, feather=5.0, win=105, ext_m=30.0)
 
     road_k200 = []
+    road_k200_urban_canal = []
     stf_neg = []
     a9_lines = []
+    urban_canal_objs = {8, 20, 9, 10, 11, 12}
     for g, obj, kun, stf in zip(st_g, st_f[0], st_f[1], st_f[2]):
         gm = _to_xz(g)
         for p in (list(gm.geoms) if hasattr(gm, "geoms") else [gm]):
@@ -761,11 +764,17 @@ def fill_bare_earth_trenches(
                 max_rel_h = float(np.max(_sample_hm_asl(hm_filled, c[:, 0], c[:, 1]) - base_elev))
                 if is_dry_culvert and max_rel_h < 120.0:
                     road_k200.append(p)
+                elif (not is_dry_culvert) and int(obj) in urban_canal_objs and max_rel_h < 60.0:
+                    road_k200_urban_canal.append(p)
             if int(stf) < 0 and int(kun) != 1000:
                 stf_neg.append(p)
             if int(obj) == 2 and int(stf) >= 0:
                 a9_lines.append(p)
     n_k200 = _fill_polyline_sags(hm_filled, road_k200, water_05, sag_thresh=1.2, half_w_core=5.0, feather=3.5, win=95, ext_m=25.0)
+    if road_k200_urban_canal:
+        n_k200 += _fill_polyline_sags(
+            hm_filled, road_k200_urban_canal, wide_water_05, sag_thresh=0.45, half_w_core=4.5, feather=2.5, win=65, ext_m=18.0
+        )
 
     def _solve_laplace_mask(m1: np.ndarray) -> int:
         s_u = np.arange(GRID_RES, dtype=np.float64) * 0.5
@@ -892,9 +901,10 @@ def condition_urban_plazas_and_roads(
 
     # 1. Flowing water mask (shared _compute_water_masks authority)
     base_elev_est = round(float(np.percentile(hm_orig, 5.0)), 2)
-    water_05, _, _ = _compute_water_masks(
+    water_05, open_stream_bed_05, _ = _compute_water_masks(
         hm_orig.astype(np.float32), base_elev_est, wms_masks, tlm_gdb, out_dir, center_e, center_n, GRID_RES
     )
+    wide_water_05 = water_05 & (~open_stream_bed_05)
 
     # 2. Building footprint mask & 1m threshold distance field
     bbox = (e_min - 30.0, center_n - HALF_EXTENT_M - 30.0, center_e + HALF_EXTENT_M + 30.0, n_max + 30.0)
@@ -1013,12 +1023,12 @@ def condition_urban_plazas_and_roads(
         w[bldg_05[iz0 : iz1 + 1, ix0 : ix1 + 1]] = 0.0
 
         delta = w * (z_plane - hm_sub)
-        # 1m building threshold guard: attenuate |delta| > 0.20m within 0..1m of footprints
-        near_b = (bd_sub <= 1.0) & (~bldg_05[iz0 : iz1 + 1, ix0 : ix1 + 1])
+        # Soft building-threshold guard: preserve building plinths without creating a 0.20m step-trench
+        near_b = (bd_sub <= 0.65) & (~bldg_05[iz0 : iz1 + 1, ix0 : ix1 + 1])
         if np.any(near_b):
             hm_orig_sub = hm_orig[iz0 : iz1 + 1, ix0 : ix1 + 1]
             tot_d = (hm_sub + delta) - hm_orig_sub
-            clamped_d = np.clip(tot_d, -0.20, 0.20)
+            clamped_d = np.clip(tot_d, -0.45, 0.45)
             delta = np.where(near_b, (hm_orig_sub + clamped_d) - hm_sub, delta)
 
         hm[iz0 : iz1 + 1, ix0 : ix1 + 1] = hm_sub + delta
@@ -1079,7 +1089,8 @@ def condition_urban_plazas_and_roads(
         return (int(round(x_m * 4.0)), int(round(z_m * 4.0)))
 
     excl_anchor_keys: set[tuple[int, int]] = set()
-    raw_road_segs: list[tuple[np.ndarray, float, float, int]] = []
+    raw_road_segs: list[tuple[np.ndarray, float, float, int, bool]] = []
+    urban_canal_bridge_objs = {8, 20, 9, 10, 11, 12}
 
     for g_bytes, o_raw, k_raw, b_raw, s_raw in zip(st_g, st_obj, st_kun, st_bel, st_stf):
         obj = int(o_raw)
@@ -1096,6 +1107,15 @@ def condition_urban_plazas_and_roads(
             if len(coords) < 2:
                 continue
             xz = np.column_stack([coords[:, 0] - center_e, center_n - coords[:, 1]])
+            # Allow short urban culverted canal crossings (kun==200 over narrow open_stream_bed, NOT wide rivers)
+            # to participate in the roadbed grade solve so streets bridge continuously over La Sionne.
+            is_urban_canal_bridge = False
+            if kun == 200 and stf == 0 and obj in urban_canal_bridge_objs and ls.length <= 28.0:
+                ix_chk = np.clip(np.round((xz[:, 0] + HALF_EXTENT_M) / CELL_SIZE_M).astype(np.int32), 0, GRID_RES - 1)
+                iz_chk = np.clip(np.round((xz[:, 1] + HALF_EXTENT_M) / CELL_SIZE_M).astype(np.int32), 0, GRID_RES - 1)
+                if not np.any(wide_water_05[iz_chk, ix_chk]):
+                    is_urban_canal_bridge = True
+                    is_excl = False
             if is_excl:
                 excl_anchor_keys.add(_snap_key(float(xz[0, 0]), float(xz[0, 1])))
                 excl_anchor_keys.add(_snap_key(float(xz[-1, 0]), float(xz[-1, 1])))
@@ -1108,13 +1128,13 @@ def condition_urban_plazas_and_roads(
                 in_reben = bool(reben_tree is not None and any(reben_polys[int(ri)].contains(mid_lv) for ri in reben_tree.query(mid_lv)))
                 if not in_sied or in_reben:
                     continue
-            elif not (bel == 100 or obj == 4):
+            elif not (bel == 100 or obj == 4 or is_urban_canal_bridge):
                 continue
             spec = road_specs.get(obj)
             if spec is None:
                 continue
             hw_m, sw_m = spec
-            raw_road_segs.append((xz, hw_m, sw_m, obj))
+            raw_road_segs.append((xz, hw_m, sw_m, obj, is_urban_canal_bridge))
 
     # Build 0.25m-snapped, 1.5m-resampled graph
     node_key_to_id: dict[tuple[int, int], int] = {}
@@ -1122,7 +1142,7 @@ def condition_urban_plazas_and_roads(
     node_z: list[float] = []
     node_samples: list[list[float]] = []
     node_pinned: list[bool] = []
-    seg_chains: list[tuple[list[int], float, float]] = []
+    seg_chains: list[tuple[list[int], float, float, int, bool]] = []
 
     def _get_or_add_node(x_m: float, z_m: float, snap: bool) -> int:
         if snap:
@@ -1147,7 +1167,7 @@ def condition_urban_plazas_and_roads(
     hm_f32_post_a = hm.astype(np.float32)
     cross_offsets = np.linspace(-1.0, 1.0, 7, dtype=np.float64)
 
-    for xz, hw_m, sw_m, _obj in raw_road_segs:
+    for xz, hw_m, sw_m, _obj, is_canal_br in raw_road_segs:
         diffs = np.diff(xz, axis=0)
         lens = np.hypot(diffs[:, 0], diffs[:, 1])
         keep = np.concatenate([[True], lens > 1e-4])
@@ -1165,29 +1185,35 @@ def condition_urban_plazas_and_roads(
         pz = np.interp(s_vals, cum, xz[:, 1])
 
         span = min(2.2, 0.45 * hw_m)
+        h_end_a = float(_sample_hm_asl(hm_f32_post_a, np.array([px[0]]), np.array([pz[0]]))[0])
+        h_end_b = float(_sample_hm_asl(hm_f32_post_a, np.array([px[-1]]), np.array([pz[-1]]))[0])
         chain: list[int] = []
         for k in range(n_pts):
-            k0 = max(0, k - 1)
-            k1 = min(n_pts - 1, k + 1)
-            tx = px[k1] - px[k0]
-            tz = pz[k1] - pz[k0]
-            tlen = math.hypot(tx, tz)
-            if tlen > 1e-6:
-                nx, nz = -tz / tlen, tx / tlen
+            if is_canal_br and 0 < k < n_pts - 1:
+                t_br = float(s_vals[k]) / max(1e-6, tot)
+                h_rob = h_end_a + t_br * (h_end_b - h_end_a)
             else:
-                nx, nz = 0.0, 1.0
-            sx = px[k] + cross_offsets * span * nx
-            sz = pz[k] + cross_offsets * span * nz
-            hs = _sample_hm_asl(hm_f32_post_a, sx, sz)
-            cross_slope = abs(float(hs[-1] - hs[0])) / max(0.5, 2.0 * span)
-            pct = 35.0 + 15.0 * float(np.clip((cross_slope - 0.06) / 0.10, 0.0, 1.0))
-            h_rob = float(np.percentile(hs, pct))
+                k0 = max(0, k - 1)
+                k1 = min(n_pts - 1, k + 1)
+                tx = px[k1] - px[k0]
+                tz = pz[k1] - pz[k0]
+                tlen = math.hypot(tx, tz)
+                if tlen > 1e-6:
+                    nx, nz = -tz / tlen, tx / tlen
+                else:
+                    nx, nz = 0.0, 1.0
+                sx = px[k] + cross_offsets * span * nx
+                sz = pz[k] + cross_offsets * span * nz
+                hs = _sample_hm_asl(hm_f32_post_a, sx, sz)
+                cross_slope = abs(float(hs[-1] - hs[0])) / max(0.5, 2.0 * span)
+                pct = 35.0 + 15.0 * float(np.clip((cross_slope - 0.06) / 0.10, 0.0, 1.0))
+                h_rob = float(np.percentile(hs, pct))
             nid = _get_or_add_node(float(px[k]), float(pz[k]), snap=(k == 0 or k == n_pts - 1))
             node_samples[nid].append(h_rob)
             if not chain or chain[-1] != nid:
                 chain.append(nid)
         if len(chain) >= 2:
-            seg_chains.append((chain, hw_m, sw_m, _obj))
+            seg_chains.append((chain, hw_m, sw_m, _obj, is_canal_br))
 
     n_nodes = len(node_x)
     n_road_edges = 0
@@ -1197,16 +1223,16 @@ def condition_urban_plazas_and_roads(
         h0 = np.array([float(np.median(s)) for s in node_samples], dtype=np.float64)
         pinned = np.asarray(node_pinned, dtype=bool)
 
-        # Pin arena borders, plaza cores, and water
+        # Pin arena borders, plaza cores, and wide rivers (allow urban culverted canal crossings to solve smoothly)
         pinned |= (np.abs(nx_arr) >= HALF_EXTENT_M - 6.0) | (np.abs(nz_arr) >= HALF_EXTENT_M - 6.0)
         ix_n = np.clip(np.round((nx_arr + HALF_EXTENT_M) / CELL_SIZE_M).astype(np.int32), 0, GRID_RES - 1)
         iz_n = np.clip(np.round((nz_arr + HALF_EXTENT_M) / CELL_SIZE_M).astype(np.int32), 0, GRID_RES - 1)
-        pinned |= plaza_core_05[iz_n, ix_n] | water_05[iz_n, ix_n]
+        pinned |= plaza_core_05[iz_n, ix_n] | wide_water_05[iz_n, ix_n]
 
         # Build undirected adjacency edge lists
         edge_u_list: list[int] = []
         edge_v_list: list[int] = []
-        for chain, _, _, _ in seg_chains:
+        for chain, _, _, _, _ in seg_chains:
             for k in range(len(chain) - 1):
                 u_id, v_id = chain[k], chain[k + 1]
                 if u_id != v_id:
@@ -1247,11 +1273,14 @@ def condition_urban_plazas_and_roads(
         best_core = np.zeros((GRID_RES, GRID_RES), dtype=np.float32)
         best_h = np.zeros((GRID_RES, GRID_RES), dtype=np.float32)
         best_climb = np.zeros((GRID_RES, GRID_RES), dtype=bool)
+        best_canal_br = np.zeros((GRID_RES, GRID_RES), dtype=bool)
+        best_urban_deck = np.zeros((GRID_RES, GRID_RES), dtype=bool)
 
         # Sort by core width ascending so higher-class roads overwrite lower-class ones cleanly
         seg_chains.sort(key=lambda item: item[1] + item[2] * 0.5)
-        for chain, hw_m, sw_m, seg_obj in seg_chains:
+        for chain, hw_m, sw_m, seg_obj, is_canal_br in seg_chains:
             is_climb_obj = seg_obj in {15, 16}
+            is_urban_obj = seg_obj in {8, 20, 9, 10, 11, 12}
             core_hw = hw_m + sw_m * 0.5
             tot_w = core_hw + road_feather_m
             pri = float(core_hw)
@@ -1284,6 +1313,8 @@ def condition_urban_plazas_and_roads(
                 sub_core = best_core[iz0 : iz1 + 1, ix0 : ix1 + 1]
                 sub_h = best_h[iz0 : iz1 + 1, ix0 : ix1 + 1]
                 sub_climb = best_climb[iz0 : iz1 + 1, ix0 : ix1 + 1]
+                sub_cbr = best_canal_br[iz0 : iz1 + 1, ix0 : ix1 + 1]
+                sub_ud = best_urban_deck[iz0 : iz1 + 1, ix0 : ix1 + 1]
 
                 in_core = dist <= core_hw
                 prev_in_core = (sub_pri >= 0.0) & (sub_dist <= sub_core)
@@ -1301,11 +1332,16 @@ def condition_urban_plazas_and_roads(
                     sub_core[win] = core_hw
                     sub_h[win] = h_edge[win]
                     sub_climb[win] = is_climb_obj
+                    sub_cbr[win] = is_canal_br
+                    sub_ud[win] = is_urban_obj & in_core[win]
 
-        active = (best_pri >= 0.0) & (~plaza_core_05) & (~water_05) & (~bldg_05)
+        # Allow urban roads & culverted canal crossings to condition across narrow open_stream_bed (La Sionne culvert),
+        # while always keeping wide rivers (Rhone / La Borgne) untouched.
+        eff_water_05 = np.where(best_canal_br | best_urban_deck, wide_water_05, water_05)
+        active = (best_pri >= 0.0) & (~plaza_core_05) & (~eff_water_05) & (~bldg_05)
         if np.any(active):
             hm_before_b = hm.copy()
-            water_dist_05 = distance_transform_edt(~water_05) * CELL_SIZE_M
+            water_dist_05 = distance_transform_edt(~eff_water_05) * CELL_SIZE_M
             u = np.clip((best_dist[active] - best_core[active]) / road_feather_m, 0.0, 1.0)
             w = 1.0 - u * u * (3.0 - 2.0 * u)
             outer = best_dist[active] > best_core[active]
@@ -1317,15 +1353,20 @@ def condition_urban_plazas_and_roads(
             gz_act = -HALF_EXTENT_M + iz_act.astype(np.float64) * CELL_SIZE_M
             in_old_town_climb = (gx_act >= -120.0) & (gx_act <= 150.0) & (gz_act >= -345.0) & (gz_act <= -150.0)
             is_climb_bench = best_climb[active] | in_old_town_climb | (gz_act <= -380.0)
-            # Full longitudinal grade leveling inside northern climbing road cores + wider feathers;
-            # preserve valley/plaza retaining steps and buried steep DEM under elevated decks outside climbing zones.
-            water_guard = np.clip(water_dist_05[active] / 2.0, 0.0, 1.0)
+            is_urban_core = best_urban_deck[active] | best_canal_br[active]
+            # Full longitudinal grade leveling inside urban road cores & culverted canal crossings
+            # so zero LiDAR cross-slope noise or canal trench steps survive across roads/junctions.
+            water_guard = np.where(best_canal_br[active], 1.0, np.clip(water_dist_05[active] / 2.0, 0.0, 1.0))
             outer_dh_guard = np.clip((2.60 - np.abs(dh_a)) / 0.80, 0.0, 1.0)
             outer_slope_guard = np.clip((0.85 - s0_a) / 0.30, 0.0, 1.0)
             valley_dh_guard = np.clip((0.90 - np.abs(dh_a)) / 0.45, 0.0, 1.0)
             valley_slope_guard = np.clip((0.32 - s0_a) / 0.14, 0.0, 1.0)
             valley_outer_slope = np.clip((0.40 - s0_a) / 0.22, 0.0, 1.0)
-            core_w = np.where(is_climb_bench, w * water_guard, w * valley_dh_guard * valley_slope_guard * water_guard)
+            core_w = np.where(
+                is_urban_core | is_climb_bench,
+                w * water_guard,
+                w * valley_dh_guard * valley_slope_guard * water_guard,
+            )
             outer_w = np.where(
                 is_climb_bench,
                 w * outer_dh_guard * outer_slope_guard * water_guard,
@@ -1334,19 +1375,28 @@ def condition_urban_plazas_and_roads(
             w = np.where(outer, outer_w, core_w)
             delta_b = np.zeros_like(hm)
             delta_b[active] = w * dh_a
-            # Enforce 1m building perimeter guard before smoothing so no sharp step forms at 1.0m
-            near_b = (bldg_dist_05 <= 1.0) & (~bldg_05)
+            # Soft building-edge guard (0..0.65m): avoid 0.20m shelf trenches inside narrow canyons
+            near_b = (bldg_dist_05 <= 0.65) & (~bldg_05)
             if np.any(near_b):
                 tot_pre = (hm_before_b[near_b] + delta_b[near_b]) - hm_orig[near_b]
-                delta_b[near_b] = (hm_orig[near_b] + np.clip(tot_pre, -0.20, 0.20)) - hm_before_b[near_b]
+                delta_b[near_b] = (hm_orig[near_b] + np.clip(tot_pre, -0.45, 0.45)) - hm_before_b[near_b]
             # Mild 0.6m Gaussian smoothing on Pass B delta prevents sharp 1-cell steps at mask/guard edges
             delta_b = gaussian_filter(delta_b, sigma=1.2)
-            delta_b[plaza_core_05 | water_05 | bldg_05] = 0.0
+            delta_b[plaza_core_05 | eff_water_05 | bldg_05] = 0.0
             hm = hm_before_b + delta_b
-            # Re-verify cumulative 1m building perimeter guard (|delta from hm_orig| <= 0.20m)
             if np.any(near_b):
-                tot_d = np.clip(hm[near_b] - hm_orig[near_b], -0.20, 0.20)
+                tot_d = np.clip(hm[near_b] - hm_orig[near_b], -0.45, 0.45)
                 hm[near_b] = hm_orig[near_b] + tot_d
+
+        # Physics DEM parity recess: lower bare-earth DEM cleanly by 5 cm beneath urban road & plaza decks
+        # (feathered over 1.5 m outside deck cores, never touching buildings or wide rivers) so bare terrain
+        # never pokes through smooth RSTR decks while TerrainField stays step-free (<= 5 cm delta).
+        deck_recess_core = (plaza_core_05 | best_urban_deck | best_canal_br) & (~bldg_05) & (~wide_water_05)
+        if np.any(deck_recess_core):
+            dist_recess = distance_transform_edt(~deck_recess_core) * CELL_SIZE_M
+            u_rec = np.clip(dist_recess / 1.5, 0.0, 1.0)
+            w_rec = (1.0 - u_rec * u_rec * (3.0 - 2.0 * u_rec)) * (~bldg_05) * (~wide_water_05)
+            hm -= 0.05 * w_rec
 
     # Keep arena border untouched
     hm[0, :] = hm_orig[0, :]
