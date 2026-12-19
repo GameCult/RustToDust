@@ -587,11 +587,12 @@ namespace RustToDust.Core
                         {
                             human.LastAppliedUseRepairSeq = input.UseRepairSeq;
                         }
+                        bool started = false;
                         if (input.UseNanokit)
                         {
-                            state.TryStartStoredRepairChannel(contenderId, FieldRepairKind.InstantCoreKit);
+                            started = state.TryStartStoredRepairChannel(contenderId, FieldRepairKind.InstantCoreKit);
                         }
-                        else if (input.UseRepairPatch)
+                        if (!started && input.UseRepairPatch)
                         {
                             state.TryStartStoredRepairChannel(contenderId, FieldRepairKind.SlowPatch);
                         }

@@ -457,5 +457,85 @@ namespace RustToDust.Tests
             Assert.InRange(decodedPause, 1.60f, 1.70f);
             Assert.InRange(decodedPvs.LocalHoTRemainingSec, 10.4f, 10.6f);
         }
+
+        [Fact]
+        public void SplitDualHoT_NegativeChecks_ZeroDamageAndOverheatNoPause_SameTickFallback_AndSeqOverwrite()
+        {
+            using var session = new ArenaSession(seed: 3807, ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
+            var state = session.State;
+            var p = state.Contenders[0];
+            for (int i = 1; i < state.Contenders.Count; i++)
+            {
+                session.SetContenderPose(i, -620f + i * 8f, -620f);
+                session.SetBotBrain(i, new BaselineBotBrain(disableScavenging: true));
+            }
+
+            // 1. Zero-damage hit and overheat do NOT pause an active Nanokit HoT
+            p.Grid.ApplyReplicatedCoreHp(p.Grid.MaxCoreHp * 0.50f);
+            state.ApplyFieldRepair(p, FieldRepairKind.InstantCoreKit);
+            Assert.Equal(FieldRepairKind.InstantCoreKit, p.ActiveHoTKind);
+            Assert.Equal(0f, p.ActiveHoTPauseSec);
+
+            var zeroHit = p.Grid.ApplyHit(0f, 0f, 0.5f, damage: 0f, heatTransfer: 10f);
+            p.NotifyRepairDamage(zeroHit.ArmorDamage, zeroHit.CoreDamage);
+            Assert.Equal(0f, p.ActiveHoTPauseSec);
+
+            for (int y = 0; y < p.Grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < p.Grid.Spec.Width; x++)
+                {
+                    if (p.Grid.Spec.IsActive(x, y))
+                    {
+                        p.Grid.Temperature[x, y] = 160f;
+                    }
+                }
+            }
+            p.Grid.StepHeat(0.1f);
+            Assert.Equal(0f, p.ActiveHoTPauseSec);
+            p.ActiveHoTKind = FieldRepairKind.None;
+            p.ActiveHoTRemainingSec = 0f;
+
+            // 2. H (failing precondition on moving) + Q on same tick still fires Q
+            p.StoredNanokits = 1;
+            p.StoredRepairPatches = 1;
+            p.ThrottleCmd = 1.0f;
+            p.VelX = 8.0f;
+            MatchRules.ApplyHumanInput(state, 0, new PlayerInput(
+                Throttle: 1.0f, Steer: 0f, AimWorldX: p.X, AimWorldZ: p.Z + 10f,
+                Fire: false, InteractPickup: false, Brake: false,
+                UseRepairPatch: true, UseNanokit: true, UseRepairSeq: 1));
+            Assert.Equal(FieldRepairKind.SlowPatch, p.RepairChannelKind);
+
+            // Reset & test H (0 Nanokits) + Q on same tick while stationary still fires Q
+            p.RepairChannelKind = FieldRepairKind.None;
+            p.RepairChannelElapsedSec = 0f;
+            p.StoredNanokits = 0;
+            p.StoredRepairPatches = 1;
+            p.ThrottleCmd = 0f;
+            p.VelX = 0f;
+            MatchRules.ApplyHumanInput(state, 0, new PlayerInput(
+                Throttle: 0f, Steer: 0f, AimWorldX: p.X, AimWorldZ: p.Z + 10f,
+                Fire: false, InteractPickup: false, Brake: true,
+                UseRepairPatch: true, UseNanokit: true, UseRepairSeq: 2));
+            Assert.Equal(FieldRepairKind.SlowPatch, p.RepairChannelKind);
+
+            // 3. SetHumanInput with H seq=1 then Q seq=2 before Step() fires Q (never leaks H)
+            p.RepairChannelKind = FieldRepairKind.None;
+            p.RepairChannelElapsedSec = 0f;
+            p.LastAppliedUseRepairSeq = 0;
+            p.StoredNanokits = 1;
+            p.StoredRepairPatches = 1;
+            session.SetContenderPose(0, 0f, 0f, 0f);
+            session.SetHumanInput(0, new PlayerInput(
+                Throttle: 0f, Steer: 0f, AimWorldX: 0f, AimWorldZ: 10f,
+                Fire: false, InteractPickup: false, Brake: true,
+                UseRepairPatch: false, UseNanokit: true, UseRepairSeq: 1));
+            session.SetHumanInput(0, new PlayerInput(
+                Throttle: 0f, Steer: 0f, AimWorldX: 0f, AimWorldZ: 10f,
+                Fire: false, InteractPickup: false, Brake: true,
+                UseRepairPatch: true, UseNanokit: false, UseRepairSeq: 2));
+            session.Step();
+            Assert.Equal(FieldRepairKind.SlowPatch, p.RepairChannelKind);
+        }
     }
 }

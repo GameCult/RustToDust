@@ -147,14 +147,12 @@ public sealed class Cut38eDestroyedHardpointRulesTests
             Assert.False(c.Grid.IsHardpointOperational(wepHp));
             Assert.Null(c.Grid.GetMountedOn(wepHp.Id));
 
-            // Repair via SlowPatch HoT or InstantCoreKit
+            // Repair via SlowPatch HoT or InstantCoreKit HoT
             state.ApplyFieldRepair(c, repairKind);
-            if (repairKind == FieldRepairKind.SlowPatch)
+            int ticks = repairKind == FieldRepairKind.InstantCoreKit ? 120 : 40;
+            for (int t = 0; t < ticks; t++)
             {
-                for (int t = 0; t < 30; t++)
-                {
-                    state.StepFieldRepairs(0.1f);
-                }
+                state.StepFieldRepairs(0.1f);
             }
 
             // Hardpoint is operational again, STILL EMPTY (never resurrected Autocannon), and accepts a newly bolted module

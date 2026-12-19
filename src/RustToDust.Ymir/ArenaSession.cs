@@ -657,11 +657,20 @@ namespace RustToDust.Ymir
             }
             if (input.UseRepairPatch || input.UseNanokit)
             {
-                if (input.UseRepairPatch) _pendingUseRepairPatch[contenderId] = true;
-                if (input.UseNanokit) _pendingUseNanokit[contenderId] = true;
-                if (input.UseRepairSeq != 0)
+                if (input.UseRepairSeq != 0 && input.UseRepairSeq != _pendingUseRepairSeq[contenderId])
                 {
+                    _pendingUseRepairPatch[contenderId] = input.UseRepairPatch;
+                    _pendingUseNanokit[contenderId] = input.UseNanokit;
                     _pendingUseRepairSeq[contenderId] = input.UseRepairSeq;
+                }
+                else
+                {
+                    if (input.UseRepairPatch) _pendingUseRepairPatch[contenderId] = true;
+                    if (input.UseNanokit) _pendingUseNanokit[contenderId] = true;
+                    if (input.UseRepairSeq != 0)
+                    {
+                        _pendingUseRepairSeq[contenderId] = input.UseRepairSeq;
+                    }
                 }
             }
         }

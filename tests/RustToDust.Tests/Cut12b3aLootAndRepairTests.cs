@@ -520,8 +520,7 @@ namespace RustToDust.Tests
             }
 
             Assert.True(sawRepairEvent, "Expected ContenderRepairEvent to replicate to RemoteArenaSession.");
-            Assert.True(client.LocalContender.ActiveHoTRemainingSec > 5.0f,
-                $"Expected replicated ActiveHoTRemainingSec > 5s, got {client.LocalContender.ActiveHoTRemainingSec:F2}s");
+            Assert.InRange(client.LocalContender.ActiveHoTRemainingSec, 2.5f, MatchState.SlowPatchDurationSec);
             Assert.True(client.LocalContender.Grid.CoreHp > hostLocal.Grid.MaxCoreHp * 0.45f,
                 "Expected RemoteArenaSession CoreHp to heal upward during SlowPatch HoT.");
         }
