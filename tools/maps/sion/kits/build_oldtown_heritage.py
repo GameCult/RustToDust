@@ -1,10 +1,11 @@
 """Reproducible Blender Python generator for Sion Kit 1: oldtown_heritage.
 
-Authors the 7 modular glTF 2.0 (.glb) facade kits for Sion Old Town
-(Rue du Grand-Pont & Place de la Planta) with strict closed 2-manifold
-geometry, exact metric seams, semantic material slots, metric UVs (1 UV = 1 m,
-zero mirroring), normalized [0, 1] x [0, 1] UVs per individual window_glass
-pane, and crevice AO in COLOR_0.
+Authors the 8 modular glTF 2.0 (.glb) facade kits for Sion Old Town
+(Rue du Grand-Pont & Place de la Planta), including the awning-less
+ground-floor arched shopfront variant for mid-width streets, with strict closed
+2-manifold geometry, exact metric seams, semantic material slots, metric UVs
+(1 UV = 1 m, zero mirroring), normalized [0, 1] x [0, 1] UVs per individual
+window_glass pane, and crevice AO in COLOR_0.
 
 Usage:
   blender --background --factory-startup --python tools/maps/sion/kits/build_oldtown_heritage.py -- \
@@ -63,13 +64,14 @@ SEMANTIC_MATERIALS: dict[str, tuple[tuple[float, float, float, float], float, fl
 }
 
 TRI_BUDGETS: dict[str, tuple[int, int]] = {
-    "oldtown_heritage_ground_shop":     (450, 750),
-    "oldtown_heritage_wall_window_a":   (350, 600),
-    "oldtown_heritage_wall_window_b":   (350, 600),
-    "oldtown_heritage_wall_balcony":    (550, 850),
-    "oldtown_heritage_wall_solid":      (80, 180),
-    "oldtown_heritage_corner_pilaster": (120, 260),
-    "oldtown_heritage_cornice_eave":    (140, 300),
+    "oldtown_heritage_ground_shop":           (450, 750),
+    "oldtown_heritage_ground_arch_no_awning": (450, 750),
+    "oldtown_heritage_wall_window_a":         (350, 600),
+    "oldtown_heritage_wall_window_b":         (350, 600),
+    "oldtown_heritage_wall_balcony":          (550, 850),
+    "oldtown_heritage_wall_solid":            (80, 180),
+    "oldtown_heritage_corner_pilaster":       (120, 260),
+    "oldtown_heritage_cornice_eave":          (140, 300),
 }
 
 
@@ -827,14 +829,13 @@ def add_stone_surround(
 
 
 # ---------------------------------------------------------------------------
-# The 7 Kit Modules
+# The 8 Kit Modules (7 base + awning-less ground arch variant)
 # ---------------------------------------------------------------------------
 
-def build_ground_shop(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    """2.5 x 3.1 m + 1.20 m sub-sill masonry skirt (Y in [-1.20, 3.10]).
-    Broad segmental-arched stone shopfront/arcade, recessed display glass,
-    sleek burgundy fabric awning (450-750 tris)."""
-    kb = KitBuilder("oldtown_heritage_ground_shop", mats)
+def _populate_ground_arch_base(kb: KitBuilder):
+    """Shared 2.5 x 3.1 m + 1.20 m sub-sill masonry skirt (Y in [-1.20, 3.10]):
+    broad segmental-arched stone shopfront/arcade, plinth, limestone voussoirs,
+    and recessed display glass (Z_max <= +0.075 m)."""
     hw = WALL_W * 0.5  # 1.25
     arch_hw = 0.96     # 1.92 m broad clear arcade opening (Rue du Grand-Pont proportion)
     spring_y = 1.90
@@ -909,6 +910,14 @@ def build_ground_shop(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
     kb.add_glass_pane(0.02, spring_y + 0.05, 0.62, 2.28, z_front=z_shop + 0.022, thickness=0.014, ao=0.58)
     kb.add_box(-0.02, spring_y + 0.05, z_shop, 0.02, 2.40, z_shop + 0.054, "frame_light", ao=0.68)
 
+
+def build_ground_shop(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
+    """2.5 x 3.1 m + 1.20 m sub-sill masonry skirt (Y in [-1.20, 3.10]).
+    Broad segmental-arched stone shopfront/arcade, recessed display glass,
+    sleek burgundy fabric awning (450-750 tris)."""
+    kb = KitBuilder("oldtown_heritage_ground_shop", mats)
+    _populate_ground_arch_base(kb)
+
     # 6. Sleek shallow-angled Rue du Grand-Pont fabric awning (leaves stone arch crown visible above)
     aw_hw = 1.00
     aw_y_back = 2.22
@@ -936,6 +945,16 @@ def build_ground_shop(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         bx = sx * (aw_hw - 0.04)
         kb.add_cylinder_bar((bx, 1.66, 0.030), (bx, aw_y_front - 0.01, aw_z_front - 0.05), 0.012, 4, "metal_dark", ao=0.84)
 
+    return kb.finish()
+
+
+def build_ground_arch_no_awning(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
+    """2.5 x 3.1 m + 1.20 m sub-sill masonry skirt (Y in [-1.20, 3.10]).
+    Awning-less variant of ground_shop for mid-width (5.5-7.0 m) Old Town streets:
+    identical limestone arch surround, plinth, recessed shopfront glass, and
+    material slots 0..7 without the +0.84 m fabric awning (Z_max = +0.075 m)."""
+    kb = KitBuilder("oldtown_heritage_ground_arch_no_awning", mats)
+    _populate_ground_arch_base(kb)
     return kb.finish()
 
 
@@ -1271,6 +1290,7 @@ def export_module(obj: bpy.types.Object, out_path: Path) -> dict:
 def build_all_glbs(out_dir: Path) -> tuple[list[dict], dict[str, Path]]:
     builders = [
         build_ground_shop,
+        build_ground_arch_no_awning,
         build_wall_window_a,
         build_wall_window_b,
         build_wall_balcony,
