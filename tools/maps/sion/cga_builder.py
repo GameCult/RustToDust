@@ -1876,34 +1876,127 @@ def is_kit_covered_wall_bay(
     return span_u >= KIT_MIN_SPAN_U_M and span_h >= KIT_MIN_SPAN_H_M
 
 
+def _pt_to_seg_dist_2d(px: float, pz: float, ax: float, az: float, bx: float, bz: float) -> float:
+    dx, dz = bx - ax, bz - az
+    d2 = dx * dx + dz * dz
+    if d2 <= 1e-12:
+        return math.hypot(px - ax, pz - az)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (pz - az) * dz) / d2))
+    return math.hypot(px - (ax + t * dx), pz - (az + t * dz))
+
+
+def _edge_represented_in_segs(
+    sa: np.ndarray,
+    sb: np.ndarray,
+    segs: list[ConstructiveSegmentRecord],
+) -> bool:
+    """True when chain edge sa->sb was captured (or merged) into any extracted segment."""
+    dx = float(sb[0] - sa[0])
+    dz = float(sb[1] - sa[1])
+    elen = math.hypot(dx, dz)
+    if elen < 1e-6:
+        return True
+    tx, tz = dx / elen, dz / elen
+    mx, mz = 0.5 * float(sa[0] + sb[0]), 0.5 * float(sa[1] + sb[1])
+    for sm in segs:
+        sdx = float(sm.out_bx - sm.out_ax)
+        sdz = float(sm.out_bz - sm.out_az)
+        slen = math.hypot(sdx, sdz)
+        if slen < 1e-6:
+            continue
+        dot = abs((tx * sdx + tz * sdz) / slen)
+        if dot > 0.85 and _pt_to_seg_dist_2d(mx, mz, sm.out_ax, sm.out_az, sm.out_bx, sm.out_bz) <= 0.35:
+            return True
+        if (
+            _pt_to_seg_dist_2d(float(sa[0]), float(sa[1]), sm.out_ax, sm.out_az, sm.out_bx, sm.out_bz) <= 0.30
+            and _pt_to_seg_dist_2d(float(sb[0]), float(sb[1]), sm.out_ax, sm.out_az, sm.out_bx, sm.out_bz) <= 0.30
+        ):
+            return True
+    return False
+
+
 def _build_narrow_sliver_render_parts(
-    sliver_segs: list[ConstructiveSegmentRecord],
+    slivers: list[tuple[float, float, float, float, float, float, float]],
     pal: dict[str, int],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build watertight render box prisms for non-kit narrow/short WallBay sliver segments."""
+    """Build watertight render box prisms for non-kit narrow/short WallBay sliver edges."""
     parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     v_axis = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-    multi = len(sliver_segs) > 1
-    for sm in sliver_segs:
-        dx = float(sm.out_bx - sm.out_ax)
-        dz = float(sm.out_bz - sm.out_az)
+    multi = len(slivers) > 1
+    for ax, az, bx, bz, yb, yt, wt in slivers:
+        dx = float(bx - ax)
+        dz = float(bz - az)
         span_u = math.hypot(dx, dz)
-        span_h = float(sm.y_top - sm.y_bot)
+        span_h = float(yt - yb)
         if span_u < 0.05 or span_h < 0.05:
             continue
         tux, tuz = dx / span_u, dz / span_u
         u_axis = np.array([tux, 0.0, tuz], dtype=np.float64)
         n_axis = np.array([-tuz, 0.0, tux], dtype=np.float64)
-        pad_u = 0.01 if (multi and span_u > 0.25) else 0.0
-        origin = np.array([sm.out_ax, sm.y_bot, sm.out_az], dtype=np.float64)
+        pad_u = min(0.01, span_u * 0.1) if multi else 0.0
+        origin = np.array([ax, yb, az], dtype=np.float64)
         parts.append(make_box_prism(
             origin, u_axis, v_axis, n_axis,
-            pad_u, span_u - pad_u, 0.0, span_h, -float(sm.wall_thick_m), 0.0,
+            pad_u, span_u - pad_u, 0.0, span_h, -float(wt), 0.0,
             pal["wall"], pal["interior"], pal["wall"],
         ))
     if not parts:
         return _empty_mesh_parts()
     return _concat_parts(parts) if len(parts) > 1 else parts[0]
+
+
+def _build_multi_edge_render_parts(
+    chain_pts: list[tuple[float, float]],
+    segs: list[ConstructiveSegmentRecord],
+    c_parts: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    y_bot: float,
+    y_top: float,
+    wall_thick: float,
+    pal: dict[str, int],
+    micro_zone: int,
+    uuid: str,
+    is_hero: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    For a multi-edge WallBay, omit flat render triangles on kit-covered (>= 1.6m x >= 1.8m)
+    segments while preserving watertight render geometry for every non-kit sliver edge
+    (including < 1.0m edges skipped by _extract_segments_from_2d_polys).
+    """
+    if not segs:
+        return c_parts
+    kit_segs = [
+        sm for sm in segs
+        if is_kit_covered_wall_bay(
+            micro_zone, uuid,
+            math.hypot(sm.out_bx - sm.out_ax, sm.out_bz - sm.out_az),
+            sm.y_top - sm.y_bot,
+            is_exterior=bool(sm.structural_flags & CONSTRUCTIVE_FLAG_IS_EXTERIOR),
+            is_hero=is_hero,
+        )
+    ]
+    if not kit_segs:
+        return c_parts
+
+    kit_set = set(map(id, kit_segs))
+    slivers: list[tuple[float, float, float, float, float, float, float]] = [
+        (sm.out_ax, sm.out_az, sm.out_bx, sm.out_bz, sm.y_bot, sm.y_top, sm.wall_thick_m)
+        for sm in segs
+        if id(sm) not in kit_set
+    ]
+    h = float(y_top - y_bot)
+    for idx in range(len(chain_pts) - 1):
+        sa = np.array(chain_pts[idx], dtype=np.float64)
+        sb = np.array(chain_pts[idx + 1], dtype=np.float64)
+        elen = float(np.linalg.norm(sb - sa))
+        if elen < 0.05 or h < 0.05:
+            continue
+        if is_kit_covered_wall_bay(micro_zone, uuid, elen, h, is_exterior=True, is_hero=is_hero):
+            continue
+        if _edge_represented_in_segs(sa, sb, segs):
+            continue
+        slivers.append((float(sb[0]), float(sb[1]), float(sa[0]), float(sa[1]), float(y_bot), float(y_top), float(wall_thick)))
+
+    return _build_narrow_sliver_render_parts(slivers, pal) if slivers else _empty_mesh_parts()
 
 
 def _build_wall_bay_geometry(
@@ -4179,21 +4272,10 @@ def build_cga_building(
                         micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
                         total_wall_h=wall_h,
                     )
-                    kit_segs_m = [
-                        sm for sm in segs_m
-                        if is_kit_covered_wall_bay(
-                            micro_zone, u_up,
-                            math.hypot(sm.out_bx - sm.out_ax, sm.out_bz - sm.out_az),
-                            sm.y_top - sm.y_bot,
-                            is_exterior=bool(sm.structural_flags & CONSTRUCTIVE_FLAG_IS_EXTERIOR),
-                            is_hero=is_mauer,
-                        )
-                    ]
-                    if kit_segs_m:
-                        sliver_segs_m = [sm for sm in segs_m if sm not in kit_segs_m]
-                        r_parts = _build_narrow_sliver_render_parts(sliver_segs_m, pal) if sliver_segs_m else _empty_mesh_parts()
-                    else:
-                        r_parts = c_parts
+                    r_parts = _build_multi_edge_render_parts(
+                        chain_pts, segs_m, c_parts, y0, bay_y_top, wall_thick,
+                        pal, micro_zone, u_up, is_mauer,
+                    )
                     has_win = False
                     mp = LineString(chain_pts).interpolate(0.5, normalized=True)
                     bay_mid = np.array([mp.x, mp.y], dtype=np.float64)
@@ -4514,21 +4596,10 @@ def build_cga_building(
                                     micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
                                     total_wall_h=hi_eave - wing_base_y,
                                 )
-                                kit_segs_w = [
-                                    sm for sm in segs_w
-                                    if is_kit_covered_wall_bay(
-                                        micro_zone, u_up,
-                                        math.hypot(sm.out_bx - sm.out_ax, sm.out_bz - sm.out_az),
-                                        sm.y_top - sm.y_bot,
-                                        is_exterior=bool(sm.structural_flags & CONSTRUCTIVE_FLAG_IS_EXTERIOR),
-                                        is_hero=is_mauer,
-                                    )
-                                ]
-                                if kit_segs_w:
-                                    sliver_segs_w = [sm for sm in segs_w if sm not in kit_segs_w]
-                                    rp = _build_narrow_sliver_render_parts(sliver_segs_w, pal) if sliver_segs_w else _empty_mesh_parts()
-                                else:
-                                    rp = cp
+                                rp = _build_multi_edge_render_parts(
+                                    ch, segs_w, cp, wing_base_y, hi_eave, 0.55,
+                                    pal, micro_zone, u_up, is_mauer,
+                                )
                                 hw = False
                                 mp = LineString(ch).interpolate(0.5, normalized=True)
                                 bmid = np.array([mp.x, mp.y], dtype=np.float64)

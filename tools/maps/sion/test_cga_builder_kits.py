@@ -118,6 +118,63 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         self.assertEqual(len(r_keep[0]), 12)
         self.assertEqual(len(c_keep[0]), 12)
 
+    def test_mixed_multi_edge_slivers_include_sub_1m_edges(self) -> None:
+        from shapely.geometry import Polygon
+
+        pal = {
+            "wall": cga_builder.PAL_CREPIS_OCHRE,
+            "interior": cga_builder.PAL_INTERIOR_PLASTER,
+            "trim": cga_builder.PAL_STONE_TRIM,
+            "shutter": cga_builder.PAL_SHUTTER_GREEN,
+            "wall_class": cga_builder.MAT_CLASS_MASONRY,
+        }
+        std_uuid = "{44444444-4444-4444-4444-444444444444}"
+        # Polygon with an orthogonal 0.75m (< 1.0m) end face and a 1.25m (1.0..1.59m) step
+        fp = Polygon([
+            (0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (6.0, 6.0),
+            (6.0, 3.0), (5.25, 3.0), (5.25, 6.0), (1.25, 6.0), (1.25, 4.0), (0.0, 4.0),
+        ])
+        # Multi-edge chain covering a 6.0m kit wall + 3.0m kit wall + 0.75m (< 1.0m) sliver + 3.0m kit wall
+        chain_sub1m = [(10.0, 0.0), (10.0, 6.0), (6.0, 6.0), (6.0, 3.0), (5.25, 3.0), (5.25, 6.0)]
+        kept: list[Polygon] = []
+        c_parts = cga_builder._build_multi_edge_wall_bay_geometry(
+            chain_sub1m, fp, 0.0, 3.1, 0.45, pal, out_kept_polys=kept,
+        )
+        segs = cga_builder._extract_segments_from_2d_polys(
+            kept, fp, 0.0, 3.1, cga_builder.MICRO_OLD_TOWN, cga_builder.ARCH_RESIDENTIAL,
+            cga_builder.MAT_CLASS_MASONRY, pal["wall"], is_multi_edge=True, total_wall_h=3.1,
+        )
+        # Verify _extract_segments_from_2d_polys keeps kit segments (>= 1.6m) and skips < 1.0m
+        self.assertTrue(any(math.hypot(s.out_bx - s.out_ax, s.out_bz - s.out_az) >= 1.6 for s in segs))
+        self.assertFalse(any(math.hypot(s.out_bx - s.out_ax, s.out_bz - s.out_az) < 0.99 for s in segs))
+
+        r_parts = cga_builder._build_multi_edge_render_parts(
+            chain_sub1m, segs, c_parts, 0.0, 3.1, 0.45, pal,
+            cga_builder.MICRO_OLD_TOWN, std_uuid, is_hero=False,
+        )
+        # Sub-1m (0.75m) edge MUST still emit watertight render tris while kit walls are omitted
+        self.assertGreater(len(r_parts[0]), 0)
+        self.assertLess(len(r_parts[0]), len(c_parts[0]))
+        qpos = np.round(r_parts[0].reshape(-1, 3) * 1000.0).astype(np.int64)
+        idx = np.arange(len(qpos), dtype=np.int64)
+        self.assertEqual(cga_builder.check_mesh_watertight(qpos, idx), (0, 0, 0))
+
+        # Pure >= 1.6m multi-edge chain emits 0 render tris
+        chain_all_kit = [(0.0, 4.0), (0.0, 0.0), (10.0, 0.0)]
+        kept_k: list[Polygon] = []
+        c_kit = cga_builder._build_multi_edge_wall_bay_geometry(
+            chain_all_kit, fp, 0.0, 3.1, 0.45, pal, out_kept_polys=kept_k,
+        )
+        segs_k = cga_builder._extract_segments_from_2d_polys(
+            kept_k, fp, 0.0, 3.1, cga_builder.MICRO_OLD_TOWN, cga_builder.ARCH_RESIDENTIAL,
+            cga_builder.MAT_CLASS_MASONRY, pal["wall"], is_multi_edge=True, total_wall_h=3.1,
+        )
+        r_kit = cga_builder._build_multi_edge_render_parts(
+            chain_all_kit, segs_k, c_kit, 0.0, 3.1, 0.45, pal,
+            cga_builder.MICRO_OLD_TOWN, std_uuid, is_hero=False,
+        )
+        self.assertEqual(len(r_kit[0]), 0)
+
     def test_synthetic_building_and_verify_rcga_roundtrip(self) -> None:
         flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
 
@@ -173,9 +230,13 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         self.assertGreater(std_r_tris, 0)
         self.assertGreater(std_c_tris, std_r_tris)
 
-        # 4. Narrow-sliver building: L-shaped footprint with a 1.3m step (< 1.6m) keeps sliver render_tris
-        # while omitting the >= 1.6m kit-covered walls
-        l_pts = [(40.0, -24.0), (50.0, -24.0), (50.0, -16.0), (41.3, -16.0), (41.3, -17.3), (40.0, -17.3)]
+        # 4. Narrow-sliver building: crisp orthogonal 1.2m projecting pier (4.0m deep > plinth_tol,
+        # 1.2m wide > 0.76m spur prune) so build_cga_building exercises _build_narrow_sliver_render_parts
+        # and emits BOTH 0-tri kit-covered WallBays AND >0-tri narrow sliver WallBays.
+        l_pts = [
+            (40.0, -24.0), (50.0, -24.0), (50.0, -16.0),
+            (44.0, -16.0), (44.0, -20.0), (41.2, -20.0), (41.2, -16.0), (40.0, -16.0),
+        ]
         fl_l = [np.array([[x, 0.0, z] for x, z in l_pts], dtype=np.float64)]
         w_l = [
             np.array([
@@ -198,8 +259,8 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         sliver_walls = [z for z in sliver_bldg.zones if z.zone_kind == cga_builder.ZONE_WALL_BAY]
         self.assertGreater(len(sliver_walls), 0)
         self.assertTrue(all(len(wz.col_tris) > 0 for wz in sliver_walls))
-        # At least one WallBay has a narrow 1.3m segment -> keeps sliver render tris, while long bays have 0
-        self.assertTrue(any(len(wz.render_tris) == 0 for wz in sliver_walls))
+        self.assertTrue(any(len(wz.render_tris) == 0 for wz in sliver_walls), "expected kit-covered WallBays with 0 render tris")
+        self.assertTrue(any(len(wz.render_tris) > 0 for wz in sliver_walls), "expected narrow 1.2m sliver WallBay to keep render tris")
 
         # 5. Export RCGA + LOD2 + RCGB v2 and run full verify_rcga_outputs + per-tile 2 MiB guard
         with tempfile.TemporaryDirectory() as tmp:
