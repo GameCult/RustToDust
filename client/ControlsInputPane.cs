@@ -231,6 +231,16 @@ public sealed class ControlsInputPane : IDisposable
 
         bool capturingGamepad = _listeningSlot == InputBindings.SlotGamepad;
 
+        // GP START cancels any active capture (KB+M or Gamepad) cleanly without leaking into Pause
+        if (@event is InputEventJoypadButton jbStart && jbStart.ButtonIndex == JoyButton.Start)
+        {
+            if (jbStart.Pressed)
+            {
+                CancelCapture("Rebind cancelled.");
+            }
+            return true;
+        }
+
         if (@event is InputEventKey key)
         {
             if (!key.Pressed || key.Echo)

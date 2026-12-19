@@ -1214,24 +1214,30 @@ public sealed class MainMenuController
         {
             case "pause_resume":
                 _pauseBriefingOpen = false;
+                if (_pauseControlsListening) PauseControlsCancelCaptureRequested?.Invoke();
                 ResumeRequested?.Invoke();
                 break;
             case "pause_toggle_briefing":
+                if (_pauseControlsListening) PauseControlsCancelCaptureRequested?.Invoke();
                 SetPauseBriefingOpen(!_pauseBriefingOpen);
                 break;
             case "pause_briefing_close":
+                if (_pauseControlsListening) PauseControlsCancelCaptureRequested?.Invoke();
                 SetPauseBriefingOpen(false);
                 break;
             case "pause_settings":
                 _pauseBriefingOpen = false;
+                if (_pauseControlsListening) PauseControlsCancelCaptureRequested?.Invoke();
                 PushPauseState();
                 SettingsRequested?.Invoke();
                 break;
             case "pause_main_menu":
                 _pauseBriefingOpen = false;
+                if (_pauseControlsListening) PauseControlsCancelCaptureRequested?.Invoke();
                 ReturnToMainMenuRequested?.Invoke();
                 break;
             case "pause_quit":
+                if (_pauseControlsListening) PauseControlsCancelCaptureRequested?.Invoke();
                 QuitRequested?.Invoke();
                 break;
             case "pause_ctrl_mode_kbm":

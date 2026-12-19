@@ -273,10 +273,14 @@ public static class GodotInputMapper
             || MatchesSlot(bindings.GetGamepad(action), evCode);
     }
 
+    /// <summary>
+    /// Polls live Keyboard + Mouse bindings only (slots 0 &amp; 1).
+    /// Gamepad combat polling is owned exclusively by <see cref="GamepadControllerState.StepCombat"/>
+    /// so UI-to-combat suppression and trigger hysteresis remain single-owner.
+    /// </summary>
     public static bool IsActionPressed(InputBindings bindings, InputActionId action) =>
         IsCodePressed(bindings.GetPrimary(action))
-        || IsCodePressed(bindings.GetSecondary(action))
-        || IsCodePressed(bindings.GetGamepad(action));
+        || IsCodePressed(bindings.GetSecondary(action));
 
     public static bool IsCodePressed(InputBindingCode code)
     {

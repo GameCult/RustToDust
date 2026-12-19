@@ -462,4 +462,42 @@ public sealed class GamepadInputTests
         Assert.True(snap.Edges.Interact);
         Assert.False(snap.Edges.ToggleGarage);
     }
+
+    [Fact]
+    public void StepUiCursor_HonorsReboundToggleGarage_AndSyncRawButtonsPreventsCaptureLeak()
+    {
+        var bindings = new InputBindings();
+        var pad = new GamepadControllerState();
+
+        // Enter UI mode cleanly
+        _ = pad.StepUiCursor(MakePad(), 0.016f, 1280f, 720f, 640f, 360f, bindings);
+
+        // Default ToggleGarage is GP Y (not hardcoded Back)
+        var backStep = pad.StepUiCursor(MakePad(buttons: GamepadButton.Back), 0.016f, 1280f, 720f, 640f, 360f, bindings);
+        Assert.False(backStep.ToggleGaragePressed);
+
+        var yStep = pad.StepUiCursor(MakePad(buttons: GamepadButton.Y), 0.016f, 1280f, 720f, 640f, 360f, bindings);
+        Assert.True(yStep.ToggleGaragePressed);
+
+        // Rebind ToggleGarage -> LeftBumper, verify LB toggles garage in UI mode
+        Assert.True(bindings.TryRebind(InputActionId.ToggleGarage, InputBindings.SlotGamepad, InputBindingCode.FromGamepadButton(CanonicalGamepadButton.LeftBumper), out _, persist: false));
+        _ = pad.StepUiCursor(MakePad(), 0.016f, 1280f, 720f, 640f, 360f, bindings);
+        var lbStep = pad.StepUiCursor(MakePad(buttons: GamepadButton.LeftBumper), 0.016f, 1280f, 720f, 640f, 360f, bindings);
+        Assert.True(lbStep.ToggleGaragePressed);
+
+        // Simulate capture ending on GP START / GP B / GP A -> SyncRawButtonsWithoutEdges prevents leaked UI edges
+        _ = pad.StepUiCursor(MakePad(), 0.016f, 1280f, 720f, 640f, 360f, bindings);
+        var captureFinishRaw = MakePad(buttons: GamepadButton.Start | GamepadButton.B | GamepadButton.A);
+        pad.SyncRawButtonsWithoutEdges(in captureFinishRaw);
+
+        var afterCapture = pad.StepUiCursor(in captureFinishRaw, 0.016f, 1280f, 720f, 640f, 360f, bindings);
+        Assert.False(afterCapture.PausePressed);
+        Assert.False(afterCapture.EscapeOrBlurPressed);
+        Assert.False(afterCapture.LeftButtonPressed);
+
+        // Release all, then pressing START works normally again
+        _ = pad.StepUiCursor(MakePad(), 0.016f, 1280f, 720f, 640f, 360f, bindings);
+        var nextStart = pad.StepUiCursor(MakePad(buttons: GamepadButton.Start), 0.016f, 1280f, 720f, 640f, 360f, bindings);
+        Assert.True(nextStart.PausePressed);
+    }
 }

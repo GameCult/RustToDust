@@ -81,6 +81,7 @@ public sealed partial class MainMenu : Godot.Node, IMainMenuUi
     public bool IsPauseBriefingOpen => _controller.IsPauseBriefingOpen;
     public bool IsCapturingInput =>
         _controller.CurrentOverlayKind == MainMenuController.OverlayKind.PauseOverlay &&
+        !_controller.IsPauseBriefingOpen &&
         _pauseControlsPane is { IsListeningForCapture: true };
     public ControlsInputPane? PauseControlsPane => _pauseControlsPane;
     public string PreviewChassisId => _controller.PreviewChassisId;
@@ -258,13 +259,26 @@ public sealed partial class MainMenu : Godot.Node, IMainMenuUi
         }
     }
 
-    public void SetOverlayKind(OverlayKind kind) =>
+    public void SetOverlayKind(OverlayKind kind)
+    {
+        if (kind != OverlayKind.PauseOverlay && _pauseControlsPane is { IsListeningForCapture: true })
+        {
+            _pauseControlsPane.CancelCapture("Rebind cancelled.");
+        }
         _controller.SetOverlayKind((MainMenuController.OverlayKind)kind);
+    }
 
     public void SetHostPanelOpen(bool open) => _controller.SetHostPanelOpen(open);
     public void SetCustomizePanelOpen(bool open) => _controller.SetCustomizePanelOpen(open);
     public void SetBriefingPanelOpen(bool open) => _controller.SetBriefingPanelOpen(open);
-    public void SetPauseBriefingOpen(bool open) => _controller.SetPauseBriefingOpen(open);
+    public void SetPauseBriefingOpen(bool open)
+    {
+        if (_pauseControlsPane is { IsListeningForCapture: true })
+        {
+            _pauseControlsPane.CancelCapture("Rebind cancelled.");
+        }
+        _controller.SetPauseBriefingOpen(open);
+    }
     public void SetEntitlementSnapshot(CosmeticEntitlementSnapshot? snapshot) => _controller.SetEntitlementSnapshot(snapshot);
     public void SetCosmetics(CosmeticLoadout? cosmetics) => _controller.SetCosmetics(cosmetics);
     public void SetPreviewChassis(string chassisId) => _controller.SetPreviewChassis(chassisId);

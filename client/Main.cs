@@ -160,6 +160,7 @@ public partial class Main : Node3D
     private readonly ObserverDetectionState _reticleDetectionScratch = new();
     private readonly GamepadControllerState _gamepadState = new();
     private GamepadGodotDriver _gamepadDriver = null!;
+    private bool _wasCapturingControls;
     private GamepadRawSnapshot _latestPadRaw;
     private GamepadCombatSnapshot _latestPadCombat;
     private int _seed = 42;
@@ -3552,11 +3553,19 @@ public partial class Main : Node3D
 
         if (_screenMode == ClientScreenMode.Settings && _settingsOverlay.TryHandleOverlayInput(@event))
         {
+            if (@event is InputEventJoypadButton or InputEventJoypadMotion)
+            {
+                _gamepadState.SyncRawButtonsWithoutEdges(in _latestPadRaw);
+            }
             GetViewport().SetInputAsHandled();
             return;
         }
         if (_screenMode == ClientScreenMode.PauseOverlay && _mainMenu.TryHandlePauseControlsInput(@event))
         {
+            if (@event is InputEventJoypadButton or InputEventJoypadMotion)
+            {
+                _gamepadState.SyncRawButtonsWithoutEdges(in _latestPadRaw);
+            }
             GetViewport().SetInputAsHandled();
             return;
         }
@@ -4843,14 +4852,21 @@ public partial class Main : Node3D
                 (_screenMode == ClientScreenMode.PauseOverlay && _mainMenu.IsCapturingInput);
             if (isCapturingControls)
             {
+                _wasCapturingControls = true;
+                _gamepadState.SyncRawButtonsWithoutEdges(in _latestPadRaw);
                 _gamepadDriver.UpdateReticleVisual(false, 0f, 0f, false);
                 return;
+            }
+            if (_wasCapturingControls)
+            {
+                _wasCapturingControls = false;
+                _gamepadState.SyncRawButtonsWithoutEdges(in _latestPadRaw);
             }
             Viewport? vp = GetViewport();
             Vector2 vpSize = vp is not null ? vp.GetVisibleRect().Size : new Vector2(1280f, 720f);
             Vector2 curMouse = vp is not null ? vp.GetMousePosition() : vpSize * 0.5f;
             GamepadUiCursorStep uiStep = _gamepadState.StepUiCursor(
-                in _latestPadRaw, realDt, vpSize.X, vpSize.Y, curMouse.X, curMouse.Y);
+                in _latestPadRaw, realDt, vpSize.X, vpSize.Y, curMouse.X, curMouse.Y, _inputBindings);
 
             _hud.SetUsingGamepadPrompts(_gamepadState.UsingGamepadPrompts);
             if (vp is not null)

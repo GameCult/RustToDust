@@ -745,13 +745,40 @@ public sealed class GamepadControllerState
         };
     }
 
+    /// <summary>
+    /// Synchronizes raw button/trigger state and suppresses any currently held UI buttons until release,
+    /// preventing buttons used to complete or cancel keybinding capture (e.g. A, B, START) from leaking
+    /// into <see cref="StepUiCursor"/> on the following frame.
+    /// </summary>
+    public void SyncRawButtonsWithoutEdges(in GamepadRawSnapshot raw)
+    {
+        if (!raw.Connected)
+        {
+            _prevRawButtons = GamepadButton.None;
+            _suppressedUiButtons = GamepadButton.None;
+            _rtRawPressed = false;
+            _ltRawPressed = false;
+            _prevRtEffective = false;
+            _prevLtEffective = false;
+            return;
+        }
+
+        UpdateTriggerHysteresis(SanitizeFinite(raw.RightTrigger), ref _rtRawPressed);
+        UpdateTriggerHysteresis(SanitizeFinite(raw.LeftTrigger), ref _ltRawPressed);
+        _prevRtEffective = _rtRawPressed;
+        _prevLtEffective = _ltRawPressed;
+        _prevRawButtons = raw.Buttons;
+        _suppressedUiButtons |= raw.Buttons;
+    }
+
     public GamepadUiCursorStep StepUiCursor(
         in GamepadRawSnapshot raw,
         float dt,
         float viewportWidth,
         float viewportHeight,
         float currentMouseX,
-        float currentMouseY)
+        float currentMouseY,
+        InputBindings? bindings = null)
     {
         bool transitioningFromCombat = !_wasInUiMode;
         if (transitioningFromCombat)
@@ -809,6 +836,10 @@ public sealed class GamepadControllerState
 
         UpdateTriggerHysteresis(SanitizeFinite(raw.RightTrigger), ref _rtRawPressed);
         UpdateTriggerHysteresis(SanitizeFinite(raw.LeftTrigger), ref _ltRawPressed);
+        bool rtJustPressed = _rtRawPressed && !_prevRtEffective;
+        bool ltJustPressed = _ltRawPressed && !_prevLtEffective;
+        _prevRtEffective = _rtRawPressed;
+        _prevLtEffective = _ltRawPressed;
         _suppressedUiButtons &= raw.Buttons;
 
         GamepadButton effectiveButtons = raw.Buttons & ~_suppressedUiButtons;
@@ -851,8 +882,12 @@ public sealed class GamepadControllerState
         if (rmbRelease) _syntheticRmbDown = false;
 
         bool escOrBlur = (justPressed & GamepadButton.B) != 0;
-        bool toggleGarage = (justPressed & GamepadButton.Back) != 0;
-        bool pause = (justPressed & GamepadButton.Start) != 0;
+        bool toggleGarage = bindings is not null
+            ? IsGamepadActionJustPressed(bindings, InputActionId.ToggleGarage, justPressed, rtJustPressed, ltJustPressed)
+            : (justPressed & GamepadButton.Back) != 0;
+        bool pause = bindings is not null
+            ? IsGamepadActionJustPressed(bindings, InputActionId.ToggleSettings, justPressed, rtJustPressed, ltJustPressed)
+            : (justPressed & GamepadButton.Start) != 0;
 
         bool hasUiActivity =
             dx != 0f || dy != 0f ||
