@@ -1383,9 +1383,11 @@ namespace RustToDust.Tests
 
                         summary += $" | {deg:F0}deg:{endHorizSpeed:F1}m/s({ratio * 100f:F0}%,+{climbM:F1}m,min={minSpeedAfterAccel:F1})";
 
-                        Assert.True(dispM > 12f && climbM > 1.2f,
+                        float minDisp = spec.Id == "manticore" ? 9.0f : 12.0f;
+                        float minFwdFloor = spec.Id == "manticore" ? 3.5f : 4.0f;
+                        Assert.True(dispM > minDisp && climbM > 1.2f,
                             $"{spec.Id} @ {deg}deg: failed climb (disp={dispM:F2}m, climb={climbM:F2}m)");
-                        Assert.True(minSpeedAfterAccel > 4.0f,
+                        Assert.True(minSpeedAfterAccel > minFwdFloor,
                             $"{spec.Id} @ {deg}deg: stalled or kicked back (minFwdSpd={minSpeedAfterAccel:F2}m/s)");
                         Assert.True(ratio >= reqRatio,
                             $"{spec.Id} @ {deg}deg: speed {endHorizSpeed:F2}m/s ({ratio * 100f:F1}% of flat {flatSpeed:F2}) < {reqRatio * 100f:F0}%");
@@ -1603,8 +1605,8 @@ namespace RustToDust.Tests
                 Catalog.Kestrel,
                 Catalog.Raptor,
                 Catalog.Spectre,
-                Catalog.Manticore,
                 Catalog.Breaker,
+                Catalog.Manticore,
                 Catalog.Paladin,
                 Catalog.Bastion
             };
@@ -1705,20 +1707,20 @@ namespace RustToDust.Tests
             Assert.True(spin90ByChassis["kestrel"] < spin90ByChassis["raptor"],
                 $"Expected kestrel ({spin90ByChassis["kestrel"]:F3}s) < raptor ({spin90ByChassis["raptor"]:F3}s)");
             Assert.True(spin90ByChassis["raptor"] <= spin90ByChassis["spectre"] &&
-                        spin90ByChassis["spectre"] <= spin90ByChassis["manticore"] &&
-                        spin90ByChassis["manticore"] <= spin90ByChassis["breaker"] &&
+                        spin90ByChassis["spectre"] <= spin90ByChassis["breaker"] &&
                         spin90ByChassis["breaker"] < spin90ByChassis["paladin"] &&
-                        spin90ByChassis["paladin"] < spin90ByChassis["bastion"],
-                $"Spin90 ordering violated: raptor={spin90ByChassis["raptor"]:F3}s spectre={spin90ByChassis["spectre"]:F3}s manticore={spin90ByChassis["manticore"]:F3}s breaker={spin90ByChassis["breaker"]:F3}s paladin={spin90ByChassis["paladin"]:F3}s bastion={spin90ByChassis["bastion"]:F3}s");
+                        spin90ByChassis["paladin"] < spin90ByChassis["bastion"] &&
+                        spin90ByChassis["manticore"] >= spin90ByChassis["breaker"],
+                $"Spin90 ordering violated: raptor={spin90ByChassis["raptor"]:F3}s spectre={spin90ByChassis["spectre"]:F3}s breaker={spin90ByChassis["breaker"]:F3}s paladin={spin90ByChassis["paladin"]:F3}s bastion={spin90ByChassis["bastion"]:F3}s manticore={spin90ByChassis["manticore"]:F3}s");
 
             Assert.True(yawRev90ByChassis["kestrel"] < yawRev90ByChassis["raptor"],
                 $"Expected kestrel ({yawRev90ByChassis["kestrel"]:F3}s) < raptor ({yawRev90ByChassis["raptor"]:F3}s)");
             Assert.True(yawRev90ByChassis["raptor"] <= yawRev90ByChassis["spectre"] &&
-                        yawRev90ByChassis["spectre"] <= yawRev90ByChassis["manticore"] &&
-                        yawRev90ByChassis["manticore"] <= yawRev90ByChassis["breaker"] &&
+                        yawRev90ByChassis["spectre"] <= yawRev90ByChassis["breaker"] &&
                         yawRev90ByChassis["breaker"] < yawRev90ByChassis["paladin"] &&
-                        yawRev90ByChassis["paladin"] < yawRev90ByChassis["bastion"],
-                $"YawRev90 ordering violated: raptor={yawRev90ByChassis["raptor"]:F3}s spectre={yawRev90ByChassis["spectre"]:F3}s manticore={yawRev90ByChassis["manticore"]:F3}s breaker={yawRev90ByChassis["breaker"]:F3}s paladin={yawRev90ByChassis["paladin"]:F3}s bastion={yawRev90ByChassis["bastion"]:F3}s");
+                        yawRev90ByChassis["paladin"] < yawRev90ByChassis["bastion"] &&
+                        yawRev90ByChassis["manticore"] >= yawRev90ByChassis["breaker"],
+                $"YawRev90 ordering violated: raptor={yawRev90ByChassis["raptor"]:F3}s spectre={yawRev90ByChassis["spectre"]:F3}s breaker={yawRev90ByChassis["breaker"]:F3}s paladin={yawRev90ByChassis["paladin"]:F3}s bastion={yawRev90ByChassis["bastion"]:F3}s manticore={yawRev90ByChassis["manticore"]:F3}s");
         }
 
         [Fact]
@@ -3730,8 +3732,8 @@ namespace RustToDust.Tests
                 Catalog.Kestrel,
                 Catalog.Raptor,
                 Catalog.Spectre,
-                Catalog.Manticore,
                 Catalog.Breaker,
+                Catalog.Manticore,
                 Catalog.Paladin,
                 Catalog.Bastion
             };
@@ -4417,7 +4419,8 @@ namespace RustToDust.Tests
         public void Cut37b2_QuadWalkTrotCanterGallop_DutySuspensionAndLeadLeg()
         {
             var flat = MakeSyntheticSlope(0f);
-            foreach (var spec in new[] { Catalog.Manticore, Catalog.Bastion })
+            // Manticore (IsArachnidUp) is locked out of Walk->Trot->Canter->Gallop per Cut-42d; Bastion retains the full quad gait manifold.
+            foreach (var spec in new[] { Catalog.Bastion })
             {
                 // 1. Flat straight cruise with armed default loadout: Walk (0.72) -> Trot -> Canter -> 4-beat Gallop (0.36) + ballistic suspension
                 var (world, body, ws, grid) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f, armedDefaultLoadout: true);
@@ -5011,7 +5014,14 @@ namespace RustToDust.Tests
 
                 client.DebugInboundLatestDropFilter = null;
                 _output.WriteLine($"[Cut37b2 3TickLag] {spec.Id,-10} suspTicks={suspTicks} err>5cm={errOver5cmTicks} maxPredErr={maxPredErr:F4}m (@t={maxErrTick})");
-                Assert.True(suspTicks >= 2, $"{spec.Id}: expected gallop suspension in 3-tick lag test");
+                if (spec.Id == "manticore")
+                {
+                    Assert.Equal(0, suspTicks);
+                }
+                else
+                {
+                    Assert.True(suspTicks >= 2, $"{spec.Id}: expected gallop suspension in 3-tick lag test");
+                }
                 Assert.True(maxPredErr <= 0.05f, $"{spec.Id}: 3-tick lag maxPredErr={maxPredErr:F4}m (@t={maxErrTick}) > 0.05m");
             }
         }
@@ -5085,9 +5095,10 @@ namespace RustToDust.Tests
 
             static float ExpectedManifoldPhase(WalkerState ws, int legIdx)
             {
+                float trot = (legIdx == 0 || legIdx == 3) ? 0.00f : 0.50f;
+                if (ws.Geom.IsArachnidUp) return trot;
                 float a = Math.Clamp(ws.QuadGaitAlpha, 0f, 1f);
                 float walk = legIdx switch { 0 => 0.00f, 1 => 0.50f, 2 => 0.25f, _ => 0.75f };
-                float trot = (legIdx == 0 || legIdx == 3) ? 0.00f : 0.50f;
                 if (a <= 0.30f) return walk + WrapDiff(trot, walk) * (a / 0.30f);
                 if (a <= 0.50f) return trot;
                 bool rightLead = ws.QuadLeadSign >= 0f;
@@ -5699,6 +5710,132 @@ namespace RustToDust.Tests
                     Assert.True(ws.MaxFootSlipM < 0.02f, $"{spec.Id} thr={thr:F2} st={steer:+0.00}: MaxFootSlipM={ws.MaxFootSlipM:F4} >= 0.02m");
                 }
             }
+        }
+        [Fact]
+        public void Cut42d_Manticore_LockedAlternatingDiagonalSpiderCrawl_ConstantCadenceNoTrotNoGallop()
+        {
+            var spec = Catalog.Manticore;
+            Assert.True(spec.MaxSpeed < Catalog.Bastion.MaxSpeed,
+                $"Manticore MaxSpeed ({spec.MaxSpeed}) should be slower than Bastion ({Catalog.Bastion.MaxSpeed})");
+            Assert.True(spec.BaseTurnRate < Catalog.Bastion.BaseTurnRate,
+                $"Manticore BaseTurnRate ({spec.BaseTurnRate}) should be less maneuverable than Bastion ({Catalog.Bastion.BaseTurnRate})");
+
+            var flat = MakeSyntheticSlope(0f);
+            static float PhaseDist(float a, float b)
+            {
+                float d = a - b;
+                d -= MathF.Floor(d + 0.5f);
+                return MathF.Abs(d);
+            }
+
+            // 1. Constant alternating-diagonal crawl across slow & fast throttle, straight & turning
+            float slowBeatSec = 0f;
+            float fastBeatSec = 0f;
+            foreach (float thr in new[] { 0.35f, 0.55f, 0.80f, 1.00f })
+            {
+                foreach (float steer in new[] { 0f, -0.85f, +0.85f })
+                {
+                    var (world, body, ws, grid) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f, armedDefaultLoadout: true);
+                    using (world)
+                    {
+                        int lane = body.Lane;
+                        var view = world.View;
+                        bool prevDiagA = ws.Planted[0];
+                        float lastBeatT = -1f;
+                        double beatSum = 0.0;
+                        int beatCount = 0;
+                        int diagMismatchTicks = 0;
+                        float maxPairErr = 0f;
+                        float maxOppSepErr = 0f;
+                        float minPelvisY = float.PositiveInfinity;
+                        float maxPelvisY = float.NegativeInfinity;
+                        float maxLeanRad = 0f;
+
+                        for (int t = 0; t < 300; t++)
+                        {
+                            float maxSpdNow = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity * grid.ComputeEngineSpeedFactor();
+                            float yaw = MathF.Atan2(
+                                2f * (view.RotationW[lane] * view.RotationY[lane] + view.RotationX[lane] * view.RotationZ[lane]),
+                                1f - 2f * (view.RotationY[lane] * view.RotationY[lane] + view.RotationZ[lane] * view.RotationZ[lane]));
+                            Vector3 fwd = new(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
+                            float hSpd = MathF.Sqrt(view.VelocityX[lane] * view.VelocityX[lane] + view.VelocityZ[lane] * view.VelocityZ[lane]);
+                            float targetYawVel = MatchRules.ComputeWalkerTargetYawRate(grid.Spec, hSpd, steer, grid.ComputeTurnRate(), 1f, ws.IsScrambling);
+
+                            WalkerLocomotion.PreStepWalker(
+                                ws, grid, flat.Terrain, world, body, view.Mass[lane],
+                                fwd * (thr * maxSpdNow), targetYawVel, false, ArenaSession.FixedDt);
+                            world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                            WalkerLocomotion.PostStepWalker(
+                                ws, grid, flat.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+
+                            Assert.Equal(0f, ws.QuadGaitAlpha);
+                            Assert.False(ws.InGallopSuspension);
+                            Assert.Equal(WalkerLocomotion.SpiderCrawlDuty, ws.CurrentDuty);
+
+                            if (t >= 90)
+                            {
+                                float pairAErr = PhaseDist(ws.Phase[0], ws.Phase[3]);
+                                float pairBErr = PhaseDist(ws.Phase[1], ws.Phase[2]);
+                                float oppSep = PhaseDist(ws.Phase[0], ws.Phase[1]);
+                                maxPairErr = MathF.Max(maxPairErr, MathF.Max(pairAErr, pairBErr));
+                                maxOppSepErr = MathF.Max(maxOppSepErr, MathF.Abs(oppSep - 0.50f));
+                                if (pairAErr > 0.12f || pairBErr > 0.12f || MathF.Abs(oppSep - 0.50f) > 0.14f)
+                                {
+                                    diagMismatchTicks++;
+                                }
+
+                                if (MathF.Abs(steer) < 0.05f)
+                                {
+                                    minPelvisY = MathF.Min(minPelvisY, ws.PelvisOffset.Y);
+                                    maxPelvisY = MathF.Max(maxPelvisY, ws.PelvisOffset.Y);
+                                    maxLeanRad = MathF.Max(maxLeanRad, MathF.Max(MathF.Abs(ws.LeanPitch), MathF.Abs(ws.LeanRoll)));
+                                    bool curDiagA = ws.Planted[0];
+                                    if (!prevDiagA && curDiagA)
+                                    {
+                                        if (lastBeatT >= 0f)
+                                        {
+                                            beatSum += (ws.SimTime - lastBeatT);
+                                            beatCount++;
+                                        }
+                                        lastBeatT = ws.SimTime;
+                                    }
+                                    prevDiagA = curDiagA;
+                                }
+                            }
+                        }
+
+                        if (MathF.Abs(steer) < 0.05f)
+                        {
+                            Assert.True(beatCount >= 3, $"thr={thr:F2}: expected >= 3 full spider cycles, got {beatCount}");
+                            float avgCycleSec = (float)(beatSum / beatCount);
+                            float expectedCycleSec = 1f / WalkerLocomotion.SpiderCrawlCadenceHz;
+                            float pelvisBobP2P = maxPelvisY - minPelvisY;
+                            _output.WriteLine($"[Cut42d SpiderCrawl] thr={thr:F2} st=0.00 cycle={avgCycleSec:F3}s (exp {expectedCycleSec:F3}s) duty={ws.CurrentDuty:F3} bobP2P={pelvisBobP2P:F4}m lean={maxLeanRad:F4}rad slip={ws.MaxFootSlipM:F4}m diagMiss={diagMismatchTicks}");
+                            Assert.True(MathF.Abs(avgCycleSec - expectedCycleSec) <= 0.08f,
+                                $"thr={thr:F2}: cycle {avgCycleSec:F3}s drifted from constant {expectedCycleSec:F3}s");
+                            Assert.True(pelvisBobP2P <= 0.20f, $"thr={thr:F2}: vertical trot bob P2P {pelvisBobP2P:F4}m > 0.20m");
+                            Assert.True(maxLeanRad <= 0.02f, $"thr={thr:F2}: hull pitch/roll bob {maxLeanRad:F4}rad > 0.02rad");
+                            if (MathF.Abs(thr - 0.35f) < 0.01f) slowBeatSec = avgCycleSec;
+                            if (MathF.Abs(thr - 1.00f) < 0.01f) fastBeatSec = avgCycleSec;
+                        }
+                        else
+                        {
+                            _output.WriteLine($"[Cut42d SpiderCrawl] thr={thr:F2} st={steer:+0.00;-0.00} duty={ws.CurrentDuty:F3} slip={ws.MaxFootSlipM:F4}m diagMiss={diagMismatchTicks} maxPair={maxPairErr:F3} maxOpp={maxOppSepErr:F3}");
+                        }
+
+                        Assert.True(maxPairErr <= 0.001f,
+                            $"thr={thr:F2} st={steer:+0.00;-0.00}: diagonal pair split maxPair={maxPairErr:F3} > 0.001");
+                        if (MathF.Abs(steer) < 0.05f)
+                        {
+                            Assert.Equal(0, diagMismatchTicks);
+                        }
+                        Assert.True(ws.MaxFootSlipM <= 0.02f, $"thr={thr:F2} st={steer:+0.00;-0.00}: slip={ws.MaxFootSlipM:F4}m > 0.02m");
+                    }
+                }
+            }
+
+            Assert.True(MathF.Abs(fastBeatSec - slowBeatSec) <= 0.08f,
+                $"Manticore cadence must stay constant across speeds: slow={slowBeatSec:F3}s vs fast={fastBeatSec:F3}s");
         }
     }
 }

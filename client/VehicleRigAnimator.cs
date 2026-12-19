@@ -549,17 +549,33 @@ public static class VehicleRigAnimator
         float targetBlend = motionDrive > 0.25f ? Math.Clamp(motionDrive / 6.0f, 0.28f, 1.0f) : 0f;
         st.WalkBlend += (targetBlend - st.WalkBlend) * blend;
 
+        bool isSpiderCrawl = geom.IsArachnidUp;
         if (motionDrive > 0.25f)
         {
-            float strideSpan = MathF.Max(1.8f, geom.MaxStepRadius * 1.9f);
-            float freqHz = Math.Clamp(motionDrive / strideSpan, 0.75f, 2.65f);
+            float freqHz;
+            if (isSpiderCrawl)
+            {
+                // Single-owner constant alternating-diagonal spider cadence (no speed-gaiting or trot speedup).
+                freqHz = WalkerLocomotion.SpiderCrawlCadenceHz;
+            }
+            else
+            {
+                float strideSpan = MathF.Max(1.8f, geom.MaxStepRadius * 1.9f);
+                freqHz = Math.Clamp(motionDrive / strideSpan, 0.75f, 2.65f);
+            }
             st.WalkCyclePhase = MathF.IEEERemainder(st.WalkCyclePhase + MathF.Tau * freqHz * dt, MathF.Tau);
         }
 
         float walkBlend = st.WalkBlend;
-        float bob = walkBlend * 0.08f * geom.ModelRideHeight * (0.5f - 0.5f * MathF.Cos(2f * st.WalkCyclePhase));
-        float leanPitch = walkBlend * Math.Clamp(forwardSpeed / 22f, -0.07f, 0.09f) + (isScrambling ? 0.045f : 0f);
-        float leanRoll = walkBlend * Math.Clamp(-lateralSpeed / 26f - steerCmd * 0.04f, -0.06f, 0.06f);
+        float bob = isSpiderCrawl
+            ? 0f
+            : walkBlend * 0.08f * geom.ModelRideHeight * (0.5f - 0.5f * MathF.Cos(2f * st.WalkCyclePhase));
+        float leanPitch = isSpiderCrawl
+            ? (isScrambling ? 0.045f : 0f)
+            : walkBlend * Math.Clamp(forwardSpeed / 22f, -0.07f, 0.09f) + (isScrambling ? 0.045f : 0f);
+        float leanRoll = isSpiderCrawl
+            ? 0f
+            : walkBlend * Math.Clamp(-lateralSpeed / 26f - steerCmd * 0.04f, -0.06f, 0.06f);
         var pelvisOffset = new System.Numerics.Vector3(0f, -bob - (isScrambling ? 0.08f : 0f), 0f);
 
         var qLean = System.Numerics.Quaternion.CreateFromYawPitchRoll(0f, leanPitch, leanRoll);
@@ -582,15 +598,41 @@ public static class VehicleRigAnimator
                 ? (i == 0 ? 0f : MathF.PI)
                 : ((i == 0 || i == 3) ? 0f : MathF.PI);
             float phi = st.WalkCyclePhase + legPhaseOff;
-            float sinPhi = MathF.Sin(phi);
-            float cosPhi = MathF.Cos(phi);
-            float stride = stepAmp * sinPhi;
-            float lift = cosPhi > 0f ? liftAmp * MathF.Pow(cosPhi, 0.85f) : 0f;
+            float stride;
+            float lift;
+            if (isSpiderCrawl)
+            {
+                // Match WalkerLocomotion alternating-diagonal stance/swing duty split exactly.
+                float u01 = (phi / MathF.Tau) % 1f;
+                if (u01 < 0f) u01 += 1f;
+                float duty = WalkerLocomotion.SpiderCrawlDuty;
+                if (u01 < duty)
+                {
+                    float uStance = u01 / duty;
+                    stride = stepAmp * (1f - 2f * uStance);
+                    lift = 0f;
+                }
+                else
+                {
+                    float uSwing = (u01 - duty) / MathF.Max(0.05f, 1f - duty);
+                    float sCurve = uSwing * uSwing * (3f - 2f * uSwing);
+                    stride = stepAmp * (-1f + 2f * sCurve);
+                    lift = liftAmp * WalkerLocomotion.ComputeSwingEnvelope(uSwing);
+                }
+            }
+            else
+            {
+                float sinPhi = MathF.Sin(phi);
+                float cosPhi = MathF.Cos(phi);
+                stride = stepAmp * sinPhi;
+                lift = cosPhi > 0f ? liftAmp * MathF.Pow(cosPhi, 0.85f) : 0f;
+            }
+            float turnSin = isSpiderCrawl ? (stepAmp > 1e-4f ? stride / stepAmp : 0f) : MathF.Sin(phi);
             float tangX = -legSpec.RestFootXZ.Y;
             float tangZ = legSpec.RestFootXZ.X;
             float tangLen = MathF.Sqrt(tangX * tangX + tangZ * tangZ);
-            float turnOffX = tangLen > 1e-4f ? (tangX / tangLen) * turnAmp * sinPhi : 0f;
-            float turnOffZ = tangLen > 1e-4f ? (tangZ / tangLen) * turnAmp * sinPhi : 0f;
+            float turnOffX = tangLen > 1e-4f ? (tangX / tangLen) * turnAmp * turnSin : 0f;
+            float turnOffZ = tangLen > 1e-4f ? (tangZ / tangLen) * turnAmp * turnSin : 0f;
 
             var hipModel = new System.Numerics.Vector3(0f, geom.ModelRideHeight, 0f) +
                 pelvisOffset +

@@ -167,7 +167,7 @@ namespace RustToDust.Ymir
             Geom = WalkerGeometrySpec.GetForChassis(spec.Id);
             GeomScale = Geom.ModelHalfHeight > 1e-4f ? spec.HalfHeight / Geom.ModelHalfHeight : 1f;
             PivotLegIdx = -1;
-            CurrentDuty = Geom.LegCount >= 4 ? 0.72f : 0.54f;
+            CurrentDuty = Geom.IsArachnidUp ? WalkerLocomotion.SpiderCrawlDuty : (Geom.LegCount >= 4 ? 0.72f : 0.54f);
         }
 
         public void TranslateHoriz(float dx, float dz)
@@ -218,7 +218,7 @@ namespace RustToDust.Ymir
             PrevUphillSpeed = 0f;
             PivotLegIdx = -1;
             HasPendingPivot = false;
-            CurrentDuty = n == 2 ? 0.54f : 0.72f;
+            CurrentDuty = Geom.IsArachnidUp ? WalkerLocomotion.SpiderCrawlDuty : (n == 2 ? 0.54f : 0.72f);
             QuadGaitAlpha = 0f;
             QuadLeadSign = 1f;
             InGallopSuspension = false;
@@ -1056,10 +1056,25 @@ namespace RustToDust.Ymir
             return false;
         }
 
+        /// <summary>
+        /// Single-owner cadence (Hz) and duty factor for arachnid quadrupeds (Manticore).
+        /// Locked into a constant, consistent, alternating-diagonal one-step spider crawl
+        /// (FL+BR vs FR+BL) with no trot/canter/gallop transitions or ballistic suspension.
+        /// </summary>
+        public const float SpiderCrawlCadenceHz = 1.40f;
+        public const float SpiderCrawlDuty = 0.60f;
+        public const float SpiderCrawlSwingDurationSec = (1f - SpiderCrawlDuty) / SpiderCrawlCadenceHz;
+
         private const float CanterEntryAlpha = 0.50f;
 
         private static float GetActiveDuty(WalkerState ws)
         {
+            if (ws.Geom.IsArachnidUp)
+            {
+                return ws.GroundNormal.Y < 0.94f
+                    ? MathF.Max(0.78f, SpiderCrawlDuty)
+                    : SpiderCrawlDuty;
+            }
             float baseDuty = ws.CurrentDuty > 0.25f ? ws.CurrentDuty : (ws.Geom.LegCount >= 4 ? 0.72f : 0.54f);
             return ws.Geom.LegCount >= 4 && ws.GroundNormal.Y < 0.94f
                 ? MathF.Max(0.78f, baseDuty)
@@ -1070,9 +1085,11 @@ namespace RustToDust.Ymir
         /// Single authority for the quadruped Trot-vs-Canter/Gallop boundary.
         /// Both the Kuramoto phase manifold and stance/swing support gating use this exact predicate
         /// so the manifold never drives Canter offsets while swing-gating rejects non-diagonal lifts as Trot.
+        /// Arachnid quadrupeds (Manticore) are structurally excluded and locked to alternating-diagonal crawl.
         /// </summary>
         private static bool IsQuadCanterOrGallopGait(WalkerState ws, float slopeNy, bool reversingOrPivot) =>
             ws.Geom.LegCount >= 4 &&
+            !ws.Geom.IsArachnidUp &&
             ws.QuadGaitAlpha > CanterEntryAlpha &&
             slopeNy >= 0.985f &&
             !ws.IsScrambling &&
@@ -1334,7 +1351,7 @@ namespace RustToDust.Ymir
             int b = plantedIdx[1];
             bool isDiagonal = (a == 0 && b == 3) || (a == 3 && b == 0) ||
                               (a == 1 && b == 2) || (a == 2 && b == 1);
-            if (!highSpeedGait && !allowNonDiagUrgent && ws.QuadGaitAlpha >= 0.30f && !ws.HasPendingPivot && !ws.IsScrambling && !isDiagonal)
+            if (!highSpeedGait && !allowNonDiagUrgent && (ws.QuadGaitAlpha >= 0.30f || ws.Geom.IsArachnidUp) && !ws.HasPendingPivot && !ws.IsScrambling && !isDiagonal)
             {
                 return false;
             }
@@ -1358,8 +1375,12 @@ namespace RustToDust.Ymir
 
         private static float GetQuadManifoldPhase(WalkerState ws, int legIdx, float alpha)
         {
-            float walk = legIdx switch { 0 => 0.00f, 1 => 0.50f, 2 => 0.25f, _ => 0.75f };
             float trot = (legIdx == 0 || legIdx == 3) ? 0.00f : 0.50f;
+            if (ws.Geom.IsArachnidUp)
+            {
+                return trot; // Locked alternating-diagonal pairs (FL+BR vs FR+BL)
+            }
+            float walk = legIdx switch { 0 => 0.00f, 1 => 0.50f, 2 => 0.25f, _ => 0.75f };
             if (alpha <= 0.30f)
             {
                 return SlerpPhase01(walk, trot, Math.Clamp(alpha / 0.30f, 0f, 1f));
@@ -1417,6 +1438,10 @@ namespace RustToDust.Ymir
             bool reversing,
             bool brakeCmd)
         {
+            if (ws.Geom.IsArachnidUp)
+            {
+                return 0f;
+            }
             float spdRatio = curHSpeed / MathF.Max(1f, maxSpd);
             float rawAlpha;
             if (spdRatio <= 0.12f)
@@ -2697,7 +2722,7 @@ namespace RustToDust.Ymir
             float minSlopeNyForGait = groundN.Y;
             if (groundN.Y >= 0.985f && nearAheadHit.Hit && nearAheadHit.Normal.Y >= minGroundNy && nearAheadHit.Normal.Y < minSlopeNyForGait)
                 minSlopeNyForGait = nearAheadHit.Normal.Y;
-            if (isQuad)
+            if (isQuad && !ws.Geom.IsArachnidUp)
             {
                 float maxTurnRateQuad = MathF.Max(0.25f, maxCentripetalYaw);
                 float steerApproxQuad = -targetYawVel / maxTurnRateQuad;
@@ -2743,7 +2768,9 @@ namespace RustToDust.Ymir
                                      (!midAheadHit.Hit || (!midAheadHit.FromStaticBoxOrMesh && midAheadHit.Normal.Y >= 0.985f)) &&
                                      (!nearAheadHit.Hit || (!nearAheadHit.FromStaticBoxOrMesh && nearAheadHit.Normal.Y >= 0.985f))));
 
-            float duty = isQuad ? ComputeQuadDuty(ws.QuadGaitAlpha, minSlopeNyForGait) : 0.54f;
+            float duty = ws.Geom.IsArachnidUp
+                ? (minSlopeNyForGait < 0.94f ? MathF.Max(0.78f, SpiderCrawlDuty) : SpiderCrawlDuty)
+                : (isQuad ? ComputeQuadDuty(ws.QuadGaitAlpha, minSlopeNyForGait) : 0.54f);
             ws.CurrentDuty = duty;
 
             float turnLinearSpeed = MathF.Abs(yawRate) * MathF.Max(0.8f, ws.Geom.MeanHipSpan * ws.GeomScale);
@@ -2753,7 +2780,12 @@ namespace RustToDust.Ymir
             // Compute per-hip physical stride chord & single-owner cycle frequency
             float meanHalfChord = ComputeUsableHalfChord(ws, 0, rideH, crouchM, groundN.Y);
             float baseFreq;
-            if (isQuad)
+            if (ws.Geom.IsArachnidUp)
+            {
+                // Constant, consistent, inhuman alternating-diagonal spider rhythm (no speed-gaiting or trot speedup).
+                baseFreq = effMotionSpeed > 0.20f ? SpiderCrawlCadenceHz : 0f;
+            }
+            else if (isQuad)
             {
                 float maxHipChordFreq = 0f;
                 float halfChordSum = 0f;
@@ -2868,7 +2900,7 @@ namespace RustToDust.Ymir
                 {
                     // Kuramoto phase coupling across all legs via Delta_ij
                     float couplingTerm = 0f;
-                    bool strongQuadSync = isCanterOrGallopPre || ws.QuadGaitAlpha >= 0.30f;
+                    bool strongQuadSync = isCanterOrGallopPre || ws.Geom.IsArachnidUp || ws.QuadGaitAlpha >= 0.30f;
                     for (int j = 0; j < n; j++)
                     {
                         if (j == i) continue;
@@ -2900,6 +2932,24 @@ namespace RustToDust.Ymir
             for (int i = 0; i < n; i++)
             {
                 ws.Phase[i] = nextPhase[i];
+            }
+            if (ws.Geom.IsArachnidUp && n == 4 && groundN.Y >= 0.94f && !ws.IsScrambling && !ws.HasPendingPivot)
+            {
+                // Keep alternating-diagonal pairs phase-locked (FL==BR, FR==BL) and 0.50 apart
+                // so Manticore never splits into a pace/bound even during sharp turns.
+                float pA = (ws.IsSwinging[0] || ws.IsSwinging[3])
+                    ? MathF.Max(ws.IsSwinging[0] ? ws.Phase[0] : 0f, ws.IsSwinging[3] ? ws.Phase[3] : 0f)
+                    : ws.Phase[0];
+                float pB = (ws.IsSwinging[1] || ws.IsSwinging[2])
+                    ? MathF.Max(ws.IsSwinging[1] ? ws.Phase[1] : 0f, ws.IsSwinging[2] ? ws.Phase[2] : 0f)
+                    : ws.Phase[1];
+                ws.Phase[0] = pA;
+                ws.Phase[3] = pA;
+                ws.Phase[1] = pB;
+                ws.Phase[2] = pB;
+            }
+            for (int i = 0; i < n; i++)
+            {
                 float ang = MathF.Tau * ws.Phase[i];
                 ws.PhaseVec[i] = new Vector2(MathF.Sin(ang), MathF.Cos(ang)) * ws.PhaseAmplitude[i];
             }
@@ -3099,7 +3149,7 @@ namespace RustToDust.Ymir
             }
 
             ws.GallopTakeoffTimer = MathF.Max(0f, ws.GallopTakeoffTimer - dt);
-            bool gallopCruiseEligible = n == 4 && ws.WasGrounded && ws.CurrentDuty < 0.44f &&
+            bool gallopCruiseEligible = n == 4 && !ws.Geom.IsArachnidUp && ws.WasGrounded && ws.CurrentDuty < 0.44f &&
                                         curHSpeed >= maxSpd * 0.94f && groundN.Y >= 0.985f &&
                                         !curbAhead && !slopeBelow985Ahead &&
                                         !ws.IsScrambling && !reversing && !brakeCmd &&
@@ -3289,14 +3339,15 @@ namespace RustToDust.Ymir
                     }
                 }
                 bool earlyStartStep = allFeetPlanted && effMotionSpeed > 0.50f && footDrift >= 0.14f * ws.GeomScale &&
-                                      (n == 2 ? (ws.Phase[i] >= ws.Phase[i ^ 1]) : (quadPhasesSynchronized && (ws.QuadGaitAlpha < 0.30f ? i == 1 : (i == 0 || i == 3))));
+                                      (n == 2 ? (ws.Phase[i] >= ws.Phase[i ^ 1]) : (quadPhasesSynchronized && ((ws.Geom.IsArachnidUp || ws.QuadGaitAlpha >= 0.30f) ? (i == 0 || i == 3) : i == 1)));
                 bool idleRecenter = effMotionSpeed <= 0.18f && footDrift > 0.55f * ws.GeomScale;
 
                 // Never lift leg i if another eligible planted leg j is closer to over-extending or crossing midline (prevents trapping j)
                 // when lifting i would consume the last available swing slot (curPlantedAll <= minRequired + 1).
                 bool trapsUrgentOther = false;
                 int minReqForTrap = ComputeMinSupport(ws, groundN.Y, reversing || ws.HasPendingPivot);
-                bool completingTrotPair = isQuad && flatOpenQuadPre && !isCanterOrGallopPre && ws.QuadGaitAlpha >= 0.285f &&
+                bool quadDiagLocked = ws.Geom.IsArachnidUp || ws.QuadGaitAlpha >= 0.285f;
+                bool completingTrotPair = isQuad && flatOpenQuadPre && !isCanterOrGallopPre && quadDiagLocked &&
                                           !reversing && ws.IsSwinging[3 - i];
                 if (completingTrotPair)
                 {
@@ -3474,7 +3525,7 @@ namespace RustToDust.Ymir
                 // Cap swing duration by the physical remaining horizontal reach of the REMAINING planted stance leg(s)
                 // accounting for BOTH linear translation and yaw rotation (hip velocity = horizVel + omega x r_hip)
                 // so the swinging foot always lands before any stance leg reaches maxReach (zero stance-foot slip).
-                bool allowQuadDiagTrot = n == 4 && !isCanterOrGallopPre && ws.QuadGaitAlpha >= 0.285f &&
+                bool allowQuadDiagTrot = n == 4 && !isCanterOrGallopPre && (ws.Geom.IsArachnidUp || ws.QuadGaitAlpha >= 0.285f) &&
                                          groundN.Y >= 0.94f && !(groundN.Y < (ws.Geom.IsArachnidUp ? 0.948f : 0.958f) && steepRampAhead) && !steepSlopeAhead &&
                                          !ws.IsScrambling && !reversing && !ws.HasPendingPivot &&
                                          (curHSpeed > 13.5f || steepBlend < 0.12f || flatOpenQuadPre);
@@ -3635,9 +3686,10 @@ namespace RustToDust.Ymir
                             }
                         }
                     }
-                    bool liftDiagTogether = otherStanceHasMargin &&
+                    bool liftDiagTogether = (ws.Geom.IsArachnidUp || otherStanceHasMargin) &&
                         ws.Planted[diagPartner] && !ws.IsSwinging[diagPartner] &&
-                        (ws.Phase[diagPartner] >= duty - 0.10f ||
+                        (ws.Geom.IsArachnidUp ||
+                         ws.Phase[diagPartner] >= duty - 0.10f ||
                          MathF.Abs(ShortestPhaseDiff(ws.Phase[diagPartner], ws.Phase[bestCandidate])) <= 0.20f);
                     if (liftDiagTogether)
                     {
@@ -6466,9 +6518,11 @@ namespace RustToDust.Ymir
                         {
                             float detachDur = (!postCenter.FromStaticBoxOrMesh && ws.GroundNormal.Y < 0.94f)
                                 ? 0.055f
-                                : ((n >= 4 && ws.QuadGaitAlpha >= 0.30f)
-                                    ? Math.Clamp((1f - GetActiveDuty(ws)) / 1.80f, 0.14f, 0.22f)
-                                    : 0.10f);
+                                : (ws.Geom.IsArachnidUp
+                                    ? SpiderCrawlSwingDurationSec
+                                    : ((n >= 4 && ws.QuadGaitAlpha >= 0.30f)
+                                        ? Math.Clamp((1f - GetActiveDuty(ws)) / 1.80f, 0.14f, 0.22f)
+                                        : 0.10f));
                             DetachLegToSwingInPostStep(ws, i, pos, qYaw, horizVel, yawRate, rideH, detachDur, terrain, gaitWorld);
                             liftedInPostStep[i] = true;
                         }
@@ -6605,7 +6659,7 @@ namespace RustToDust.Ymir
 
             // Target pelvis offset: vertical support plane + speed crouch (opens leg reach without pushing capsule underground) + biped ZMP shift
             float speedFrac = Math.Clamp(horizVel.Length() / MathF.Max(1f, grid.Spec.MaxSpeed * 0.55f), 0f, 1f);
-            float visualCrouch = ws.Grounded ? 0.18f * rideH * speedFrac : 0f;
+            float visualCrouch = (ws.Grounded && !ws.Geom.IsArachnidUp) ? 0.18f * rideH * speedFrac : 0f;
             float targetPelvisY = ws.CompressionY - visualCrouch;
             float targetPelvisX = 0f;
             float maxPelvisY = MathF.Min(0.80f * ws.GeomScale, 0.176f * rideH);
@@ -6732,8 +6786,12 @@ namespace RustToDust.Ymir
             Vector3 accelLocal = Vector3.Transform(accelWorld, qInv);
             Vector3 velLocal = Vector3.Transform(horizVel, qInv);
 
-            float targetPitch = Math.Clamp(accelLocal.Z * 0.0055f + velLocal.Z * 0.0018f, -0.09f, 0.09f);
-            float targetRoll = Math.Clamp(-accelLocal.X * 0.0055f - yawRate * velLocal.Z * 0.0045f, -0.09f, 0.09f);
+            float targetPitch = ws.Geom.IsArachnidUp
+                ? 0f
+                : Math.Clamp(accelLocal.Z * 0.0055f + velLocal.Z * 0.0018f, -0.09f, 0.09f);
+            float targetRoll = ws.Geom.IsArachnidUp
+                ? 0f
+                : Math.Clamp(-accelLocal.X * 0.0055f - yawRate * velLocal.Z * 0.0045f, -0.09f, 0.09f);
 
             Span<float> legInteg = stackalloc float[4];
             grid.GetLegIntegrities(legInteg);
