@@ -1583,7 +1583,9 @@ namespace RustToDust.Ymir
             float halfChord = ComputeUsableHalfChord(ws, legIdx, rideH, crouchM, activeSlopeNy);
             float effSpd = effHipVel.Length();
             float sprintLeadTime = effSpd > 3.0f ? (halfChord * 0.92f) / effSpd : 0f;
-            float cpLeadTime = MathF.Min(1f / omega0, MathF.Max(0.75f * nextStanceDur, sprintLeadTime));
+            float cpLeadTime = UsesMasterSpiderPhase(ws, ws.GroundNormal.Y)
+                ? 0.55f * nextStanceDur
+                : MathF.Min(1f / omega0, MathF.Max(0.75f * nextStanceDur, sprintLeadTime));
             Vector3 leadOffset = effHipVel * cpLeadTime;
 
             // Clamp lead within usable horizontal reach chord relative to touchdown CoM
@@ -1720,6 +1722,28 @@ namespace RustToDust.Ymir
                 {
                     float dyPrim = deltaPrim.Y;
                     float remHorizSq = turnMaxRPrim * turnMaxRPrim - dyPrim * dyPrim;
+                    float hDist = MathF.Sqrt(deltaPrim.X * deltaPrim.X + deltaPrim.Z * deltaPrim.Z);
+                    if (remHorizSq > 0.04f && hDist > 1e-4f)
+                    {
+                        float maxH = MathF.Sqrt(remHorizSq);
+                        float scaleH = maxH / hDist;
+                        tx = predHipChk.X + (tx - predHipChk.X) * scaleH;
+                        tz = predHipChk.Z + (tz - predHipChk.Z) * scaleH;
+                        hit = SampleGroundAt(terrain, world, tx, tz, predCom.Y + 0.65f, 0.14f);
+                        primSoleChk = new(tx, hit.SurfaceY, tz);
+                    }
+                }
+            }
+            else if (UsesMasterSpiderPhase(ws, ws.GroundNormal.Y) && hit.Hit && hit.Normal.Y >= 0.94f)
+            {
+                // Keep spider-crawl touchdowns centered inside the usable stride chord (<= 0.84 * MaxLegReach)
+                // so a freshly planted leg never triggers immediate back-to-back reachUrgent re-lifts.
+                float spiderMaxRPrim = leg.MaxLegReach * ws.GeomScale * 0.82f;
+                Vector3 deltaPrim = primSoleChk + hit.Normal * ankleHChk - predHipChk;
+                if (deltaPrim.LengthSquared() > spiderMaxRPrim * spiderMaxRPrim)
+                {
+                    float dyPrim = deltaPrim.Y;
+                    float remHorizSq = spiderMaxRPrim * spiderMaxRPrim - dyPrim * dyPrim;
                     float hDist = MathF.Sqrt(deltaPrim.X * deltaPrim.X + deltaPrim.Z * deltaPrim.Z);
                     if (remHorizSq > 0.04f && hDist > 1e-4f)
                     {
@@ -3225,7 +3249,7 @@ namespace RustToDust.Ymir
                     ? (curHSpeed <= 16.5f ? 0.96f : (n >= 4 ? 0.88f : 0.86f))
                     : (curHSpeed <= 16.5f ? 0.94f : 0.85f);
                 float reachTrig = isQuad
-                    ? (ws.QuadGaitAlpha < 0.30f ? 0.895f : 0.915f)
+                    ? ((masterSpiderPhase && MathF.Abs(yawRate) < 0.12f) ? 0.925f : (ws.QuadGaitAlpha < 0.30f ? 0.895f : 0.915f))
                     : (isFlatStraightPre
                         ? (curHSpeed <= 16.5f ? 0.935f : 0.89f)
                         : (curHSpeed <= 16.5f ? 0.920f : 0.880f));
@@ -3318,7 +3342,9 @@ namespace RustToDust.Ymir
                 bool criticalArachTuck = ws.Geom.IsArachnidUp &&
                                           (arachHorizNow < 0.54f * ws.GeomScale ||
                                            (!ws.IsScrambling && distNow < leg.MinLegReach * 1.42f * ws.GeomScale));
-                float hardReachFrac = isQuad ? (ws.QuadGaitAlpha < 0.30f ? 0.930f : 0.945f) : (isFlatStraightPre ? 0.965f : 0.945f);
+                float hardReachFrac = (masterSpiderPhase && MathF.Abs(yawRate) < 0.12f)
+                    ? 0.960f
+                    : (isQuad ? (ws.QuadGaitAlpha < 0.30f ? 0.930f : 0.945f) : (isFlatStraightPre ? 0.965f : 0.945f));
                 bool minStanceElapsed = n == 2 || ws.Phase[i] >= (ws.CurrentDuty < 0.44f ? 0.26f : 0.30f) || (stretching && rPred >= reachTrig) || arachnidTucked || latCrossed || latCrossingSoon || sagCrossing;
                 bool bipedSteep3DUrg = n == 2 && groundN.Y < 0.90f && remStanceSec[i] <= 0.045f;
                 bool quadFwdSteep3DUrg = isQuad && !ws.IsScrambling && !reversing && !centerHit.FromStaticBoxOrMesh && !curbAhead &&
@@ -3340,7 +3366,9 @@ namespace RustToDust.Ymir
                 }
                 bool reachUrgent = minStanceElapsed && (suppressSoftCanterPreempt
                     ? (distNow >= maxLegR * hardReachFrac || latCrossed)
-                    : ((stretching && (rPred >= reachTrig || footDrift >= driftTrig)) || distNow >= maxLegR * hardReachFrac || bipedSteep3DUrg || quadFwdSteep3DUrg || quadRevSlope3DUrg || arachnidTucked || latCrossed || latCrossingSoon || sagCrossing));
+                    : ((stretching && (rPred >= reachTrig || footDrift >= driftTrig)) ||
+                       ((!masterSpiderPhase || MathF.Abs(yawRate) >= 0.12f || stretching) && distNow >= maxLegR * hardReachFrac) ||
+                       bipedSteep3DUrg || quadFwdSteep3DUrg || quadRevSlope3DUrg || arachnidTucked || latCrossed || latCrossingSoon || sagCrossing));
                 bool quadPhasesSynchronized = isQuad;
                 if (isQuad)
                 {
@@ -5564,7 +5592,7 @@ namespace RustToDust.Ymir
                 float maxTerrDelta = MathF.Max(
                     MathF.Abs(terrComY - terrain.SampleHeight(pos.X + 1.0f, pos.Z)),
                     MathF.Abs(terrComY - terrain.SampleHeight(pos.X, pos.Z + 1.0f)));
-                float reachFracCrouch = n == 2 ? 0.90f : 0.92f;
+                float reachFracCrouch = UsesMasterSpiderPhase(ws, ws.GroundNormal.Y) ? 0.96f : (n == 2 ? 0.90f : 0.92f);
                 float maxVertDrop = 0f;
                 for (int i = 0; i < n; i++)
                 {
@@ -6746,7 +6774,7 @@ namespace RustToDust.Ymir
                 float maxTerrDelta = MathF.Max(
                     MathF.Abs(terrComY - terrain.SampleHeight(pos.X + 1.0f, pos.Z)),
                     MathF.Abs(terrComY - terrain.SampleHeight(pos.X, pos.Z + 1.0f)));
-                float reachFracCrouch = n == 2 ? 0.90f : 0.92f;
+                float reachFracCrouch = UsesMasterSpiderPhase(ws, ws.GroundNormal.Y) ? 0.96f : (n == 2 ? 0.90f : 0.92f);
                 float reqDrop = 0f;
                 for (int i = 0; i < n; i++)
                 {
