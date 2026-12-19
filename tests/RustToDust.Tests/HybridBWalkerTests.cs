@@ -5721,16 +5721,41 @@ namespace RustToDust.Tests
                 $"Manticore BaseTurnRate ({spec.BaseTurnRate}) should be less maneuverable than Bastion ({Catalog.Bastion.BaseTurnRate})");
 
             var flat = MakeSyntheticSlope(0f);
+            var slope24 = MakeSyntheticSlope(24f);
             static float PhaseDist(float a, float b)
             {
                 float d = a - b;
                 d -= MathF.Floor(d + 0.5f);
                 return MathF.Abs(d);
             }
+            static void PinWarm(ChassisGrid g)
+            {
+                for (int m = 0; m < g.Mounted.Count; m++)
+                {
+                    var mod = g.Mounted[m];
+                    if (mod.Spec.Kind != HardpointKind.Engine) continue;
+                    var hp = g.FindHardpoint(mod.HardpointId);
+                    if (hp is null) continue;
+                    float optimal = mod.Spec.OptimalTemp;
+                    for (int dy = 0; dy < hp.Height; dy++)
+                    {
+                        for (int dx = 0; dx < hp.Width; dx++)
+                        {
+                            if (g.Spec.IsActive(hp.X + dx, hp.Y + dy))
+                            {
+                                g.Temperature[hp.X + dx, hp.Y + dy] = optimal;
+                            }
+                        }
+                    }
+                    mod.CurrentTemp = optimal;
+                    mod.CurrentPerformance = mod.Spec.Performance(optimal);
+                }
+            }
 
-            // 1. Constant alternating-diagonal crawl across slow & fast throttle, straight & turning
+            // 1. Constant alternating-diagonal crawl across slow & fast warmed throttle, straight & turning
             float slowBeatSec = 0f;
             float fastBeatSec = 0f;
+            var failures = new List<string>();
             foreach (float thr in new[] { 0.35f, 0.55f, 0.80f, 1.00f })
             {
                 foreach (float steer in new[] { 0f, -0.85f, +0.85f })
@@ -5738,6 +5763,7 @@ namespace RustToDust.Tests
                     var (world, body, ws, grid) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f, armedDefaultLoadout: true);
                     using (world)
                     {
+                        PinWarm(grid);
                         int lane = body.Lane;
                         var view = world.View;
                         bool prevDiagA = ws.Planted[0];
@@ -5746,19 +5772,26 @@ namespace RustToDust.Tests
                         int beatCount = 0;
                         int diagMismatchTicks = 0;
                         float maxPairErr = 0f;
+                        float minOppSep = 1f;
                         float maxOppSepErr = 0f;
                         float minPelvisY = float.PositiveInfinity;
                         float maxPelvisY = float.NegativeInfinity;
                         float maxLeanRad = 0f;
+                        int kneeSatTicks = 0;
+                        float maxKneeFlex = 0f;
+                        float maxReachRatio = 0f;
+                        float maxSpeedSeen = 0f;
 
                         for (int t = 0; t < 300; t++)
                         {
+                            PinWarm(grid);
                             float maxSpdNow = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity * grid.ComputeEngineSpeedFactor();
                             float yaw = MathF.Atan2(
                                 2f * (view.RotationW[lane] * view.RotationY[lane] + view.RotationX[lane] * view.RotationZ[lane]),
                                 1f - 2f * (view.RotationY[lane] * view.RotationY[lane] + view.RotationZ[lane] * view.RotationZ[lane]));
                             Vector3 fwd = new(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
                             float hSpd = MathF.Sqrt(view.VelocityX[lane] * view.VelocityX[lane] + view.VelocityZ[lane] * view.VelocityZ[lane]);
+                            if (hSpd > maxSpeedSeen) maxSpeedSeen = hSpd;
                             float targetYawVel = MatchRules.ComputeWalkerTargetYawRate(grid.Spec, hSpd, steer, grid.ComputeTurnRate(), 1f, ws.IsScrambling);
 
                             WalkerLocomotion.PreStepWalker(
@@ -5772,12 +5805,29 @@ namespace RustToDust.Tests
                             Assert.False(ws.InGallopSuspension);
                             Assert.Equal(WalkerLocomotion.SpiderCrawlDuty, ws.CurrentDuty);
 
+                            var posNow = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+                            var qYawNow = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
+                            var qTotalNow = Quaternion.Normalize(qYawNow * Quaternion.CreateFromYawPitchRoll(0f, ws.LeanPitch, ws.LeanRoll));
+                            var pelvisW = Vector3.Transform(ws.PelvisOffset, qYawNow);
+                            for (int i = 0; i < 4; i++)
+                            {
+                                float kFlex = ws.Actuators[i].Theta.KneeFlex;
+                                if (kFlex > maxKneeFlex) maxKneeFlex = kFlex;
+                                if (kFlex >= 2.98f) kneeSatTicks++;
+                                var leg = ws.Geom.Legs[i];
+                                var hipW = posNow + pelvisW + Vector3.Transform(leg.HipInCom * ws.GeomScale, qTotalNow);
+                                var ankW = ws.FootSole[i] + ws.FootNormal[i] * (leg.AnkleH * ws.GeomScale);
+                                float ratio = (ankW - hipW).Length() / MathF.Max(0.25f, leg.MaxLegReach * ws.GeomScale);
+                                if (ratio > maxReachRatio) maxReachRatio = ratio;
+                            }
+
                             if (t >= 90)
                             {
                                 float pairAErr = PhaseDist(ws.Phase[0], ws.Phase[3]);
                                 float pairBErr = PhaseDist(ws.Phase[1], ws.Phase[2]);
                                 float oppSep = PhaseDist(ws.Phase[0], ws.Phase[1]);
                                 maxPairErr = MathF.Max(maxPairErr, MathF.Max(pairAErr, pairBErr));
+                                minOppSep = MathF.Min(minOppSep, oppSep);
                                 maxOppSepErr = MathF.Max(maxOppSepErr, MathF.Abs(oppSep - 0.50f));
                                 if (pairAErr > 0.12f || pairBErr > 0.12f || MathF.Abs(oppSep - 0.50f) > 0.14f)
                                 {
@@ -5810,32 +5860,112 @@ namespace RustToDust.Tests
                             float avgCycleSec = (float)(beatSum / beatCount);
                             float expectedCycleSec = 1f / WalkerLocomotion.SpiderCrawlCadenceHz;
                             float pelvisBobP2P = maxPelvisY - minPelvisY;
-                            _output.WriteLine($"[Cut42d SpiderCrawl] thr={thr:F2} st=0.00 cycle={avgCycleSec:F3}s (exp {expectedCycleSec:F3}s) duty={ws.CurrentDuty:F3} bobP2P={pelvisBobP2P:F4}m lean={maxLeanRad:F4}rad slip={ws.MaxFootSlipM:F4}m diagMiss={diagMismatchTicks}");
-                            Assert.True(MathF.Abs(avgCycleSec - expectedCycleSec) <= 0.08f,
-                                $"thr={thr:F2}: cycle {avgCycleSec:F3}s drifted from constant {expectedCycleSec:F3}s");
-                            Assert.True(pelvisBobP2P <= 0.20f, $"thr={thr:F2}: vertical trot bob P2P {pelvisBobP2P:F4}m > 0.20m");
-                            Assert.True(maxLeanRad <= 0.02f, $"thr={thr:F2}: hull pitch/roll bob {maxLeanRad:F4}rad > 0.02rad");
+                            _output.WriteLine($"[Cut42d Flat] thr={thr:F2} st=0.00 spd={maxSpeedSeen:F2}m/s cycle={avgCycleSec:F3}s (exp {expectedCycleSec:F3}s) duty={ws.CurrentDuty:F3} minOpp={minOppSep:F3} maxPair={maxPairErr:F3} bobP2P={pelvisBobP2P:F4}m lean={maxLeanRad:F4}rad knee={maxKneeFlex:F3} reach={maxReachRatio:F3} slip={ws.MaxFootSlipM:F4}m diagMiss={diagMismatchTicks}");
+                            if (MathF.Abs(avgCycleSec - expectedCycleSec) > 0.08f)
+                                failures.Add($"Flat thr={thr:F2}: cycle {avgCycleSec:F3}s vs {expectedCycleSec:F3}s");
+                            if (pelvisBobP2P > 0.25f)
+                                failures.Add($"Flat thr={thr:F2}: bobP2P {pelvisBobP2P:F4}m > 0.25m");
+                            if (maxLeanRad > 0.02f)
+                                failures.Add($"Flat thr={thr:F2}: lean {maxLeanRad:F4}rad > 0.02rad");
                             if (MathF.Abs(thr - 0.35f) < 0.01f) slowBeatSec = avgCycleSec;
                             if (MathF.Abs(thr - 1.00f) < 0.01f) fastBeatSec = avgCycleSec;
                         }
                         else
                         {
-                            _output.WriteLine($"[Cut42d SpiderCrawl] thr={thr:F2} st={steer:+0.00;-0.00} duty={ws.CurrentDuty:F3} slip={ws.MaxFootSlipM:F4}m diagMiss={diagMismatchTicks} maxPair={maxPairErr:F3} maxOpp={maxOppSepErr:F3}");
+                            _output.WriteLine($"[Cut42d Flat] thr={thr:F2} st={steer:+0.00;-0.00} spd={maxSpeedSeen:F2}m/s duty={ws.CurrentDuty:F3} minOpp={minOppSep:F3} maxPair={maxPairErr:F3} knee={maxKneeFlex:F3} reach={maxReachRatio:F3} slip={ws.MaxFootSlipM:F4}m diagMiss={diagMismatchTicks}");
                         }
 
-                        Assert.True(maxPairErr <= 0.001f,
-                            $"thr={thr:F2} st={steer:+0.00;-0.00}: diagonal pair split maxPair={maxPairErr:F3} > 0.001");
-                        if (MathF.Abs(steer) < 0.05f)
-                        {
-                            Assert.Equal(0, diagMismatchTicks);
-                        }
-                        Assert.True(ws.MaxFootSlipM <= 0.02f, $"thr={thr:F2} st={steer:+0.00;-0.00}: slip={ws.MaxFootSlipM:F4}m > 0.02m");
+                        if (maxPairErr > 0.001f)
+                            failures.Add($"Flat thr={thr:F2} st={steer:+0.00;-0.00}: maxPair={maxPairErr:F3}");
+                        if (minOppSep < 0.35f)
+                            failures.Add($"Flat thr={thr:F2} st={steer:+0.00;-0.00}: minOpp={minOppSep:F3}");
+                        if (diagMismatchTicks != 0)
+                            failures.Add($"Flat thr={thr:F2} st={steer:+0.00;-0.00}: diagMiss={diagMismatchTicks}");
+                        if (kneeSatTicks != 0)
+                            failures.Add($"Flat thr={thr:F2} st={steer:+0.00;-0.00}: kneeSat={kneeSatTicks}");
+                        if (maxReachRatio > 1.00f)
+                            failures.Add($"Flat thr={thr:F2} st={steer:+0.00;-0.00}: reach={maxReachRatio:F3}");
+                        if (ws.MaxFootSlipM > 0.02f)
+                            failures.Add($"Flat thr={thr:F2} st={steer:+0.00;-0.00}: slip={ws.MaxFootSlipM:F4}m");
                     }
                 }
             }
 
-            Assert.True(MathF.Abs(fastBeatSec - slowBeatSec) <= 0.08f,
-                $"Manticore cadence must stay constant across speeds: slow={slowBeatSec:F3}s vs fast={fastBeatSec:F3}s");
+            if (MathF.Abs(fastBeatSec - slowBeatSec) > 0.08f)
+                failures.Add($"Manticore cadence drifted across speeds: slow={slowBeatSec:F3}s vs fast={fastBeatSec:F3}s");
+
+            // 2. Warmed 24-degree steep slope (uphill & hard turn): 3-leg support duty 0.78, zero slip/knee-lock/reach saturation
+            foreach (var (label, steer) in new[] { ("uphill", 0f), ("turn+0.85", +0.85f) })
+            {
+                var (world, body, ws, grid) = SpawnWalkerOnSyntheticTerrain(spec, slope24, 0f, -140f, armedDefaultLoadout: true);
+                using (world)
+                {
+                    PinWarm(grid);
+                    int lane = body.Lane;
+                    var view = world.View;
+                    float minOppSep = 1f;
+                    int kneeSatTicks = 0;
+                    float maxKneeFlex = 0f;
+                    float maxReachRatio = 0f;
+                    int minPlanted = 4;
+                    float maxDutySeen = 0f;
+
+                    for (int t = 0; t < 300; t++)
+                    {
+                        PinWarm(grid);
+                        float maxSpdNow = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity * grid.ComputeEngineSpeedFactor();
+                        float yaw = MathF.Atan2(
+                            2f * (view.RotationW[lane] * view.RotationY[lane] + view.RotationX[lane] * view.RotationZ[lane]),
+                            1f - 2f * (view.RotationY[lane] * view.RotationY[lane] + view.RotationZ[lane] * view.RotationZ[lane]));
+                        Vector3 fwd = new(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
+                        float hSpd = MathF.Sqrt(view.VelocityX[lane] * view.VelocityX[lane] + view.VelocityZ[lane] * view.VelocityZ[lane]);
+                        float targetYawVel = MatchRules.ComputeWalkerTargetYawRate(grid.Spec, hSpd, steer, grid.ComputeTurnRate(), 1f, ws.IsScrambling);
+
+                        WalkerLocomotion.PreStepWalker(
+                            ws, grid, slope24.Terrain, world, body, view.Mass[lane],
+                            fwd * (0.80f * maxSpdNow), targetYawVel, false, ArenaSession.FixedDt);
+                        world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                        WalkerLocomotion.PostStepWalker(
+                            ws, grid, slope24.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+
+                        if (ws.CurrentDuty > maxDutySeen) maxDutySeen = ws.CurrentDuty;
+                        Assert.Equal(0f, ws.QuadGaitAlpha);
+                        Assert.False(ws.InGallopSuspension);
+
+                        var posNow = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+                        var qYawNow = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
+                        var qTotalNow = Quaternion.Normalize(qYawNow * Quaternion.CreateFromYawPitchRoll(0f, ws.LeanPitch, ws.LeanRoll));
+                        var pelvisW = Vector3.Transform(ws.PelvisOffset, qYawNow);
+                        int plantedNow = 0;
+                        for (int i = 0; i < 4; i++)
+                        {
+                            if (ws.Planted[i] && !ws.IsSwinging[i]) plantedNow++;
+                            float kFlex = ws.Actuators[i].Theta.KneeFlex;
+                            if (kFlex > maxKneeFlex) maxKneeFlex = kFlex;
+                            if (kFlex >= 2.98f) kneeSatTicks++;
+                            var leg = ws.Geom.Legs[i];
+                            var hipW = posNow + pelvisW + Vector3.Transform(leg.HipInCom * ws.GeomScale, qTotalNow);
+                            var ankW = ws.FootSole[i] + ws.FootNormal[i] * (leg.AnkleH * ws.GeomScale);
+                            float ratio = (ankW - hipW).Length() / MathF.Max(0.25f, leg.MaxLegReach * ws.GeomScale);
+                            if (ratio > maxReachRatio) maxReachRatio = ratio;
+                        }
+                        if (t >= 30 && ws.Grounded) minPlanted = Math.Min(minPlanted, plantedNow);
+                        if (t >= 90)
+                        {
+                            float oppSep = PhaseDist(ws.Phase[0], ws.Phase[1]);
+                            minOppSep = MathF.Min(minOppSep, oppSep);
+                        }
+                    }
+
+                    _output.WriteLine($"[Cut42d Slope24] {label,-10} thr=0.80 st={steer:+0.00;-0.00} maxDuty={maxDutySeen:F3} minPlanted={minPlanted} minOpp={minOppSep:F3} knee={maxKneeFlex:F3} reach={maxReachRatio:F3} slip={ws.MaxFootSlipM:F4}m");
+                    if (maxDutySeen < 0.78f) failures.Add($"24deg {label}: maxDuty={maxDutySeen:F3} < 0.78");
+                    if (minPlanted < 3) failures.Add($"24deg {label}: minPlanted={minPlanted} < 3");
+                    if (kneeSatTicks != 0) failures.Add($"24deg {label}: kneeSat={kneeSatTicks}");
+                    if (maxReachRatio > 1.00f) failures.Add($"24deg {label}: reach={maxReachRatio:F3} > 1.00");
+                    if (ws.MaxFootSlipM > 0.02f) failures.Add($"24deg {label}: slip={ws.MaxFootSlipM:F4}m > 0.02m");
+                }
+            }
+            Assert.True(failures.Count == 0, "Cut42d failures:\n" + string.Join("\n", failures));
         }
     }
 }

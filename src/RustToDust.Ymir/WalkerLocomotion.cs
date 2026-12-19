@@ -1373,14 +1373,23 @@ namespace RustToDust.Ymir
         private static float SlerpPhase01(float a, float b, float t) =>
             WrapPhase01(a + ShortestPhaseDiff(b, a) * t);
 
+        private static bool UsesMasterSpiderPhase(WalkerState ws, float slopeNy) =>
+            ws.Geom.IsArachnidUp &&
+            ws.Geom.LegCount == 4 &&
+            slopeNy >= 0.94f &&
+            !ws.IsScrambling &&
+            !ws.HasPendingPivot;
+
         private static float GetQuadManifoldPhase(WalkerState ws, int legIdx, float alpha)
         {
+            float walk = legIdx switch { 0 => 0.00f, 1 => 0.50f, 2 => 0.25f, _ => 0.75f };
             float trot = (legIdx == 0 || legIdx == 3) ? 0.00f : 0.50f;
             if (ws.Geom.IsArachnidUp)
             {
-                return trot; // Locked alternating-diagonal pairs (FL+BR vs FR+BL)
+                // Flat/gentle ground: locked alternating-diagonal pairs (FL+BR vs FR+BL).
+                // Steep slopes (ny < 0.94, 3-leg support duty=0.78): ordered 4-beat creep so pairs never collapse.
+                return ws.GroundNormal.Y < 0.94f ? walk : trot;
             }
-            float walk = legIdx switch { 0 => 0.00f, 1 => 0.50f, 2 => 0.25f, _ => 0.75f };
             if (alpha <= 0.30f)
             {
                 return SlerpPhase01(walk, trot, Math.Clamp(alpha / 0.30f, 0f, 1f));
@@ -2618,7 +2627,7 @@ namespace RustToDust.Ymir
                             ws.Planted[i] = true;
                             ws.IsSwinging[i] = false;
                             ws.SwingElapsed[i] = 0f;
-                            if (wasSwingingLand || ws.Phase[i] >= GetActiveDuty(ws))
+                            if (!UsesMasterSpiderPhase(ws, groundN.Y) && (wasSwingingLand || ws.Phase[i] >= GetActiveDuty(ws)))
                             {
                                 ws.Phase[i] = 0f;
                             }
@@ -2880,6 +2889,7 @@ namespace RustToDust.Ymir
             float couplingK = isQuad
                 ? MathF.Max(5.2f, baseFreq * (6.4f + (11.0f - 6.4f) * gallopBandT))
                 : 4.5f;
+            bool masterSpiderPhase = UsesMasterSpiderPhase(ws, groundN.Y);
             Span<float> nextPhase = stackalloc float[4];
             for (int i = 0; i < n; i++)
             {
@@ -2890,6 +2900,10 @@ namespace RustToDust.Ymir
                 float ampRate = targetAmp > ws.PhaseAmplitude[i] ? 10f : 6f;
                 ws.PhaseAmplitude[i] = ws.PhaseAmplitude[i] + (targetAmp - ws.PhaseAmplitude[i]) * MathF.Min(1f, ampRate * dt);
 
+                if (masterSpiderPhase)
+                {
+                    continue;
+                }
                 if (ws.IsSwinging[i])
                 {
                     // Swinging leg phase tracks SwingElapsed / SwingDuration across [duty, 1)
@@ -2929,24 +2943,22 @@ namespace RustToDust.Ymir
                     nextPhase[i] = WrapPhase01(candPhi);
                 }
             }
-            for (int i = 0; i < n; i++)
+            if (masterSpiderPhase)
             {
-                ws.Phase[i] = nextPhase[i];
+                // Single master spider-crawl oscillator: FL+BR = master, FR+BL = master + 0.50 (strict anti-phase).
+                float master = WrapPhase01(ws.Phase[0] + baseFreq * ws.PhaseAmplitude[0] * dt);
+                float opposite = WrapPhase01(master + 0.50f);
+                ws.Phase[0] = master;
+                ws.Phase[3] = master;
+                ws.Phase[1] = opposite;
+                ws.Phase[2] = opposite;
             }
-            if (ws.Geom.IsArachnidUp && n == 4 && groundN.Y >= 0.94f && !ws.IsScrambling && !ws.HasPendingPivot)
+            else
             {
-                // Keep alternating-diagonal pairs phase-locked (FL==BR, FR==BL) and 0.50 apart
-                // so Manticore never splits into a pace/bound even during sharp turns.
-                float pA = (ws.IsSwinging[0] || ws.IsSwinging[3])
-                    ? MathF.Max(ws.IsSwinging[0] ? ws.Phase[0] : 0f, ws.IsSwinging[3] ? ws.Phase[3] : 0f)
-                    : ws.Phase[0];
-                float pB = (ws.IsSwinging[1] || ws.IsSwinging[2])
-                    ? MathF.Max(ws.IsSwinging[1] ? ws.Phase[1] : 0f, ws.IsSwinging[2] ? ws.Phase[2] : 0f)
-                    : ws.Phase[1];
-                ws.Phase[0] = pA;
-                ws.Phase[3] = pA;
-                ws.Phase[1] = pB;
-                ws.Phase[2] = pB;
+                for (int i = 0; i < n; i++)
+                {
+                    ws.Phase[i] = nextPhase[i];
+                }
             }
             for (int i = 0; i < n; i++)
             {
@@ -3299,7 +3311,10 @@ namespace RustToDust.Ymir
                         }
                     }
                 }
-                bool phaseReady = !holdCanterTrailing && ws.PhaseAmplitude[i] > 0.12f && ws.Phase[i] >= duty - 0.015f;
+                bool phaseReady = !holdCanterTrailing && ws.PhaseAmplitude[i] > 0.12f &&
+                                  (masterSpiderPhase
+                                      ? (ws.Phase[i] >= duty - 0.015f && ws.Phase[i] < duty + 0.10f)
+                                      : ws.Phase[i] >= duty - 0.015f);
                 bool criticalArachTuck = ws.Geom.IsArachnidUp &&
                                           (arachHorizNow < 0.54f * ws.GeomScale ||
                                            (!ws.IsScrambling && distNow < leg.MinLegReach * 1.42f * ws.GeomScale));
@@ -3686,10 +3701,9 @@ namespace RustToDust.Ymir
                             }
                         }
                     }
-                    bool liftDiagTogether = (ws.Geom.IsArachnidUp || otherStanceHasMargin) &&
+                    bool liftDiagTogether = otherStanceHasMargin &&
                         ws.Planted[diagPartner] && !ws.IsSwinging[diagPartner] &&
-                        (ws.Geom.IsArachnidUp ||
-                         ws.Phase[diagPartner] >= duty - 0.10f ||
+                        (ws.Phase[diagPartner] >= duty - 0.10f ||
                          MathF.Abs(ShortestPhaseDiff(ws.Phase[diagPartner], ws.Phase[bestCandidate])) <= 0.20f);
                     if (liftDiagTogether)
                     {
@@ -4545,7 +4559,7 @@ namespace RustToDust.Ymir
             ws.SwingDuration[legIdx] = Math.Clamp(swingDur, 0.055f, 0.34f);
             ws.SwingStartSole[legIdx] = ws.FootSole[legIdx];
             ws.SwingStartNormal[legIdx] = ws.FootNormal[legIdx];
-            if (resetPhaseToDuty)
+            if (resetPhaseToDuty && !UsesMasterSpiderPhase(ws, ws.GroundNormal.Y))
             {
                 ws.Phase[legIdx] = duty;
             }
@@ -4937,14 +4951,20 @@ namespace RustToDust.Ymir
                         : (n >= 4
                             ? (stanceCritical ? (flatStraightSwing ? 0.45f : 0.18f) : (flatStraightSwing ? 0.72f : 0.56f))
                             : (stanceCritical ? (flatStraightSwing ? 0.25f : 0.16f) : (flatStraightSwing ? 0.55f : 0.44f)));
-                    float minEarlySwingSec = (curHSpeed > 20f || (n == 2 && MathF.Abs(yawRate) > 1.8f)) ? 0.042f : 0.06f;
+                    float minEarlySwingSec = (ws.Geom.IsArachnidUp && (stanceCritical || stanceImminentSlip))
+                        ? 0.025f
+                        : ((curHSpeed > 20f || (n == 2 && MathF.Abs(yawRate) > 1.8f)) ? 0.042f : 0.06f);
                     bool blockGallopEarlyPlant = isCanterOrGallopPost &&
                                                  terrain.SampleNormal(pos.X, pos.Z).Ny >= 0.985f &&
                                                  MathF.Abs(yawRate) <= 1.25f &&
                                                  !(CountOtherPlantedSupport(ws, i) == 0 && stanceImminentSlip && uSwing >= 0.85f);
                     bool quadBastionSteepEarly = !ws.Geom.IsArachnidUp && n >= 4 && !postCenter.FromStaticBoxOrMesh && ws.GroundNormal.Y < 0.89f && stanceImminentSlip && uSwing >= 0.45f;
-                    bool earlyPlantHere = (n == 2 || quadBastionSteepEarly) && !firstSwingTick && !blockGallopEarlyPlant && ws.SwingElapsed[i] >= minEarlySwingSec &&
-                                          (stanceUrgent || stanceCritical || stanceImminentSlip) && uSwing >= earlyMinU && uSwing < 1f;
+                    bool arachnidTurnEarlyPlant = ws.Geom.IsArachnidUp && !postCenter.FromStaticBoxOrMesh &&
+                                                  (MathF.Abs(yawRate) > 0.12f || ws.GroundNormal.Y < 0.94f) &&
+                                                  (stanceCritical || stanceImminentSlip);
+                    float effEarlyMinU = (arachnidTurnEarlyPlant && stanceImminentSlip) ? 0.10f : earlyMinU;
+                    bool earlyPlantHere = (n == 2 || quadBastionSteepEarly || arachnidTurnEarlyPlant) && !firstSwingTick && !blockGallopEarlyPlant && ws.SwingElapsed[i] >= minEarlySwingSec &&
+                                          (stanceUrgent || stanceCritical || stanceImminentSlip) && uSwing >= effEarlyMinU && uSwing < 1f;
                     bool earlyPlantCustom = false;
                     Vector3 earlyLandPos = default;
                     if (earlyPlantHere)
@@ -4956,7 +4976,7 @@ namespace RustToDust.Ymir
                         Vector3 eHip = pos + pelvisApprox + Vector3.Transform(leg.HipInCom * ws.GeomScale, qApprox);
                         if (!eHit.Hit || (new Vector3(ex, eHit.SurfaceY, ez) + eHit.Normal * (leg.AnkleH * ws.GeomScale) - eHip).Length() > leg.MaxLegReach * ws.GeomScale * 0.98f)
                         {
-                            if (stanceImminentSlip && uSwing >= 0.35f)
+                            if ((stanceImminentSlip || (ws.Geom.IsArachnidUp && stanceCritical)) && uSwing >= 0.25f)
                             {
                                 Vector3 candE = new(ex, eHit.Hit ? eHit.SurfaceY : pos.Y - rideH, ez);
                                 if (ClampSoleToReach(eHip, leg.AnkleH * ws.GeomScale, leg.MaxLegReach * ws.GeomScale * 0.96f, pos, terrain, gaitWorld, pos.Y + 0.75f, ref candE, out Vector3 candENorm) &&
@@ -5482,7 +5502,10 @@ namespace RustToDust.Ymir
                         ws.IsSwinging[i] = false;
                         prevSwingElapsed[i] = ws.SwingElapsed[i];
                         ws.SwingElapsed[i] = 0f;
-                        ws.Phase[i] = 0f;
+                        if (!UsesMasterSpiderPhase(ws, ws.GroundNormal.Y))
+                        {
+                            ws.Phase[i] = 0f;
+                        }
                         landedThisTick[i] = true;
                         float tdForce = mass * WalkerState.ArenaGravity / MathF.Max(1, n);
                         ws.LastFootForceY[i] = tdForce;
