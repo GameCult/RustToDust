@@ -400,7 +400,7 @@ public sealed class GraphicsSettings
     public static WorldLodBudget GetWorldLodBudget(TerrainQuality quality) => quality switch
     {
         TerrainQuality.Medium => new WorldLodBudget(
-            CityLod1M: 280f,
+            CityLod1M: 180f,
             CityCullM: 1200f,
             CityShadowM: 100f,
             CityArticulationM: 0f,
@@ -416,7 +416,7 @@ public sealed class GraphicsSettings
             VehicleFarHysteresisM: 42f,
             VehicleShadowM: 75f),
         TerrainQuality.Ultra => new WorldLodBudget(
-            CityLod1M: 450f,
+            CityLod1M: 320f,
             CityCullM: 1550f,
             CityShadowM: 180f,
             CityArticulationM: 240f,
@@ -432,7 +432,7 @@ public sealed class GraphicsSettings
             VehicleFarHysteresisM: 64f,
             VehicleShadowM: 120f),
         _ => new WorldLodBudget(
-            CityLod1M: 340f,
+            CityLod1M: 220f,
             CityCullM: 1350f,
             CityShadowM: 140f,
             CityArticulationM: 85f,

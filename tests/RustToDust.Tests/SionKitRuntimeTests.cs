@@ -51,6 +51,44 @@ public sealed class SionKitRuntimeTests
     }
 
     [Fact]
+    public void All28BrokkrKitLod1Proxies_DecodeValidAndDrasticallyReduceTriangles()
+    {
+        string root = LocateRepoRoot();
+        int totalBaseTris = 0;
+        int totalLod1Tris = 0;
+        for (int slot = 0; slot < SionKitCatalog.TotalSlotCount; slot++)
+        {
+            SionKitCatalog.DecodeSlotIndex(slot, out var kit, out var role);
+            string baseRel = SionKitCatalog.GetRelativeGlbPath(kit, role).Replace('/', Path.DirectorySeparatorChar);
+            string baseFull = Path.Combine(root, baseRel);
+            string lod1Full = baseFull[..^4] + "_lod1.glb";
+            Assert.True(File.Exists(lod1Full), $"Missing Brokkr kit LOD1 proxy GLB: {lod1Full}");
+
+            DecodedKitMesh baseMesh = SionKitGlbDecoder.DecodeFile(baseFull, SionKitCatalog.GetFacadeStyle(kit));
+            DecodedKitMesh lod1Mesh = SionKitGlbDecoder.DecodeFile(lod1Full, SionKitCatalog.GetFacadeStyle(kit));
+            Assert.False(lod1Mesh.IsEmpty, $"Decoded LOD1 proxy is empty: {lod1Full}");
+            Assert.True(lod1Mesh.CwIndices.Length >= 36 && lod1Mesh.CwIndices.Length % 3 == 0, $"Invalid LOD1 indices in {lod1Full}");
+            Assert.Equal(lod1Mesh.Positions.Length, lod1Mesh.Normals.Length);
+            Assert.Equal(lod1Mesh.Positions.Length, lod1Mesh.Uvs.Length);
+            Assert.Equal(lod1Mesh.Positions.Length, lod1Mesh.ColorsRgba.Length);
+
+            int baseTris = baseMesh.CwIndices.Length / 3;
+            int lod1Tris = lod1Mesh.CwIndices.Length / 3;
+            Assert.True(lod1Tris < baseTris, $"LOD1 ({lod1Tris}) must have fewer tris than base ({baseTris}) for {lod1Full}");
+            totalBaseTris += baseTris;
+            totalLod1Tris += lod1Tris;
+
+            for (int i = 0; i < lod1Mesh.Positions.Length; i++)
+            {
+                var p = lod1Mesh.Positions[i];
+                Assert.True(float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z));
+                Assert.InRange(lod1Mesh.ColorsRgba[i].Z, 0.25f, 1.0f);
+            }
+        }
+        Assert.True(totalLod1Tris * 8 <= totalBaseTris, $"Expected >=8x total triangle reduction across 28 LOD1 proxies (got {totalBaseTris} -> {totalLod1Tris}).");
+    }
+
+    [Fact]
     public void BuildKitTile_GeneratesInstancesForAllFourVernacularKitsSkipsFortressAndSkipsCollapsedZones()
     {
         SionMapData sion = SionMapLoader.Load();

@@ -184,6 +184,12 @@ public partial class Main : Node3D
     private int _tourPoseFrameCount;
     private string _tourOutDir = string.Empty;
     private const int TourSettleFramesPerPose = 6;
+    private const int TourPerfSettleFramesPerPose = 36;
+    private bool _tourPerfEnabled;
+    private long _tourLastTick;
+    private readonly List<double> _tourFrameMs = new();
+    private readonly List<double> _tourGpuMs = new();
+    private readonly List<double> _tourCpuMs = new();
     private int? _tourQuitCode;
     private bool HasTourRun => _tourPoses.Count > 0;
     private int _perfWaitConnectFrames;
@@ -333,6 +339,11 @@ public partial class Main : Node3D
                 _tourQuitCode = 1;
                 GetTree().Quit(1);
                 return false;
+            }
+            if (string.Equals(System.Environment.GetEnvironmentVariable("RTD_TOUR_PERF"), "1", StringComparison.Ordinal))
+            {
+                _tourPerfEnabled = true;
+                RenderingServer.ViewportSetMeasureRenderTime(PerfViewportRid, true);
             }
         }
 
@@ -756,7 +767,7 @@ public partial class Main : Node3D
         _mainMenu.SetDefaults(_callsign, _directoryUrl, _mapKind, DefaultNetPort, _squadSize);
         _serverBrowser.Configure(_directoryUrl, _callsign, _lastEndpoint);
 
-        if (_perfTargetFrames > 0 && ArenaSession.PerfEnabled)
+        if ((_perfTargetFrames > 0 && ArenaSession.PerfEnabled) || _tourPerfEnabled)
         {
             if (_atmosphere.VolumetricEffect is not null)
             {
@@ -1674,6 +1685,10 @@ public partial class Main : Node3D
         _showcaseConfigured = true;
         _tourPoseIndex = 0;
         _tourPoseFrameCount = 0;
+        _tourFrameMs.Clear();
+        _tourGpuMs.Clear();
+        _tourCpuMs.Clear();
+        _tourLastTick = Stopwatch.GetTimestamp();
         ApplyTourPose(local, _tourPoses[0]);
     }
 
@@ -1696,12 +1711,67 @@ public partial class Main : Node3D
             return;
         }
         _tourPoseFrameCount++;
-        if (_tourPoseFrameCount < TourSettleFramesPerPose)
+        int settleFrames = _tourPerfEnabled ? TourPerfSettleFramesPerPose : TourSettleFramesPerPose;
+        if (_tourPerfEnabled)
+        {
+            long now = Stopwatch.GetTimestamp();
+            double fms = (now - _tourLastTick) * 1000.0 / Stopwatch.Frequency;
+            _tourLastTick = now;
+            if (_tourPoseFrameCount > 12)
+            {
+                _tourFrameMs.Add(fms);
+                _tourGpuMs.Add(RenderingServer.ViewportGetMeasuredRenderTimeGpu(PerfViewportRid));
+                _tourCpuMs.Add(RenderingServer.ViewportGetMeasuredRenderTimeCpu(PerfViewportRid));
+            }
+        }
+        if (_tourPoseFrameCount < settleFrames)
         {
             return;
         }
 
         var pose = _tourPoses[_tourPoseIndex];
+        if (_tourPerfEnabled)
+        {
+            static double AvgList(List<double> xs)
+            {
+                if (xs.Count == 0) return 0;
+                double s = 0;
+                for (int i = 0; i < xs.Count; i++) s += xs[i];
+                return s / xs.Count;
+            }
+            double dc = Performance.GetMonitor(Performance.Monitor.RenderTotalDrawCallsInFrame);
+            double prims = Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame);
+            double objs = Performance.GetMonitor(Performance.Monitor.RenderTotalObjectsInFrame);
+            var volFx = _atmosphere.VolumetricEffect;
+            var gcFx = _atmosphere.GroundCoverEffect;
+            GD.Print(string.Format(
+                CultureInfo.InvariantCulture,
+                "TOUR_PERF id={0} q={1} pitch={2:F1} frameMs={3:F2} vpGpuMs={4:F2} vpCpuMs={5:F2} dc={6:F0} prims={7:F0} objs={8:F0} lod1={9} lod2={10} kit={11} culled={12} volTot={13:F3} clouds={14:F3} godrays={15:F3} volMarch={16:F3} volComp={17:F3} gcTot={18:F3} cloudSize={19}x{20}",
+                pose.Id,
+                _graphicsSettings.TerrainQuality,
+                pose.PitchDeg,
+                AvgList(_tourFrameMs),
+                AvgList(_tourGpuMs),
+                AvgList(_tourCpuMs),
+                dc,
+                prims,
+                objs,
+                _worldCity.ActiveLod1TileCount,
+                _worldCity.ActiveLod2TileCount,
+                _worldCity.ActiveKitTileCount,
+                _worldCity.CulledTileCount,
+                volFx?.LastTotalGpuMs ?? 0.0,
+                volFx?.LastCloudGpuMs ?? 0.0,
+                volFx?.LastGodrayGpuMs ?? 0.0,
+                volFx?.LastMarchGpuMs ?? 0.0,
+                volFx?.LastCompGpuMs ?? 0.0,
+                gcFx?.LastTotalGpuMs ?? 0.0,
+                volFx?.LastCloudSize.X ?? 0,
+                volFx?.LastCloudSize.Y ?? 0));
+            _tourFrameMs.Clear();
+            _tourGpuMs.Clear();
+            _tourCpuMs.Clear();
+        }
         System.IO.Directory.CreateDirectory(_tourOutDir);
         string fileName = $"{pose.Id}.png";
         string outPngPath = System.IO.Path.Combine(_tourOutDir, fileName);
@@ -1747,6 +1817,10 @@ public partial class Main : Node3D
         if (_tourPoseIndex < _tourPoses.Count && _session is LocalArenaSession localNext)
         {
             _tourPoseFrameCount = 0;
+            _tourFrameMs.Clear();
+            _tourGpuMs.Clear();
+            _tourCpuMs.Clear();
+            _tourLastTick = Stopwatch.GetTimestamp();
             ApplyTourPose(localNext, _tourPoses[_tourPoseIndex]);
             return;
         }

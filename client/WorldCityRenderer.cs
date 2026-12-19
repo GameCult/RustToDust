@@ -23,6 +23,8 @@ public partial class WorldCityRenderer : Node3D
     private const float FrustumCullMinDistSq = 135f * 135f;
     private const float FrustumShadowMinDistSq = 64f * 64f;
     private const float FrustumRearConeCosSq = 0.22f * 0.22f;
+    private const float Lod1HysteresisM = 16f;
+    private const float ArtHysteresisM = 10f;
 
     internal static int ComputeRcgaIndexStrideBytes(int vertexCount) => vertexCount <= 65536 ? 2 : 4;
 
@@ -47,6 +49,8 @@ public partial class WorldCityRenderer : Node3D
         public int SyncedDamageVer = -1;
         public int KitRenderVer = -1;
         public bool HasKitBuilt;
+        public bool KitUsingLod1;
+        public bool WasNearLod;
         public bool HasCollapsedZones;
         public bool AllCollapsed;
         public bool UsingNearMaterial;
@@ -494,9 +498,15 @@ public partial class WorldCityRenderer : Node3D
         }
 
         float lod1Dist = Lod1DistanceM;
+        float lod1ExitDist = lod1Dist + Lod1HysteresisM;
+        float artDist = _lodBudget.CityArticulationM;
+        float artExitDist = artDist > 0f ? artDist + ArtHysteresisM : 0f;
         float cullDist = CullDistanceM;
         float shadowDist = ShadowDistanceM;
         float lod1Sq = lod1Dist * lod1Dist;
+        float lod1ExitSq = lod1ExitDist * lod1ExitDist;
+        float artSq = artDist * artDist;
+        float artExitSq = artExitDist * artExitDist;
         float cullSq = cullDist * cullDist;
         float shadowSq = shadowDist * shadowDist;
         float lod1PreloadSq = Lod1PreloadDistanceM * Lod1PreloadDistanceM;
@@ -565,7 +575,7 @@ public partial class WorldCityRenderer : Node3D
         if (cam is not null)
         {
             Vector3 fwd = -cam.GlobalTransform.Basis.Z;
-            if (MathF.Abs(fwd.Y) <= 0.50f)
+            if (MathF.Abs(fwd.Y) <= 0.85f)
             {
                 float lenSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
                 if (lenSq > 1e-4f)
@@ -673,7 +683,9 @@ public partial class WorldCityRenderer : Node3D
             bool tileHasCollapse = destruction is not null &&
                 (destruction.HasCollapsedBuildingsInTile(t.Tx, t.Tz) || destruction.HasDecomposedCellsInTile(t.Tx, t.Tz));
             bool needsRcgaRebuild = t.RcgaMesh is not null && t.BuiltRenderVer != curRenderVer;
-            bool nearLod = d2 <= lod1Sq || t.HasCollapsedZones || tileHasCollapse || needsRcgaRebuild;
+            float effLod1Sq = t.WasNearLod ? lod1ExitSq : lod1Sq;
+            bool nearLod = d2 <= effLod1Sq || t.HasCollapsedZones || tileHasCollapse || needsRcgaRebuild;
+            t.WasNearLod = nearLod;
 
             if (nearLod)
             {
@@ -827,6 +839,12 @@ public partial class WorldCityRenderer : Node3D
                     SetTileKitVisibility(t, showKit);
                     if (showKit)
                     {
+                        bool wantLod1 = artDist <= 0f || (t.KitUsingLod1 ? d2 > artSq : d2 > artExitSq);
+                        if (wantLod1 != t.KitUsingLod1)
+                        {
+                            SetTileKitLod(t, wantLod1);
+                            t.KitUsingLod1 = wantLod1;
+                        }
                         ShaderMaterial? desiredKitMat = (t.UsingNearMaterial && t.KitDamageMaterial is not null)
                             ? t.KitDamageMaterial
                             : _kitIntactMaterial;
@@ -898,7 +916,10 @@ public partial class WorldCityRenderer : Node3D
             {
                 t.PatchInstance.CastShadow = desiredShadow;
             }
-            SetTileKitShadow(t, desiredShadow);
+            var desiredKitShadow = (desiredShadow == GeometryInstance3D.ShadowCastingSetting.On && _lodBudget.CityArticulationShadow)
+                ? GeometryInstance3D.ShadowCastingSetting.On
+                : GeometryInstance3D.ShadowCastingSetting.Off;
+            SetTileKitShadow(t, desiredKitShadow);
         }
 
         ActiveLod1TileCount = lod1Count;
@@ -1284,7 +1305,11 @@ public partial class WorldCityRenderer : Node3D
         ShaderMaterial? mat = (entry.UsingNearMaterial && entry.KitDamageMaterial is not null)
             ? entry.KitDamageMaterial
             : _kitIntactMaterial;
-        var shadowSetting = entry.Instance.CastShadow;
+        var shadowSetting = (entry.Instance.CastShadow == GeometryInstance3D.ShadowCastingSetting.On && _lodBudget.CityArticulationShadow)
+            ? GeometryInstance3D.ShadowCastingSetting.On
+            : GeometryInstance3D.ShadowCastingSetting.Off;
+        bool useLod1 = _lodBudget.CityArticulationM <= 0f || entry.KitUsingLod1;
+        entry.KitUsingLod1 = useLod1;
 
         for (int slot = 0; slot < SionKitCatalog.TotalSlotCount; slot++)
         {
@@ -1302,7 +1327,7 @@ public partial class WorldCityRenderer : Node3D
                 continue;
             }
 
-            ArrayMesh? templateMesh = _kitAssets.GetMesh(slot);
+            ArrayMesh? templateMesh = useLod1 ? _kitAssets.GetLod1Mesh(slot) : _kitAssets.GetMesh(slot);
             if (templateMesh is null)
             {
                 continue;
@@ -1352,6 +1377,10 @@ public partial class WorldCityRenderer : Node3D
                 targetMm.SetInstanceCustomData(k, new Color(inst.CustomData.X, inst.CustomData.Y, inst.CustomData.Z, inst.CustomData.W));
             }
 
+            if (targetMm.Mesh != templateMesh)
+            {
+                targetMm.Mesh = templateMesh;
+            }
             mmi.MaterialOverride = mat;
             mmi.CastShadow = shadowSetting;
         }
@@ -1386,6 +1415,27 @@ public partial class WorldCityRenderer : Node3D
             if (!ReferenceEquals(mmi.MaterialOverride, mat))
             {
                 mmi.MaterialOverride = mat;
+            }
+        }
+    }
+
+    private void SetTileKitLod(CityTileEntry entry, bool useLod1)
+    {
+        if (entry.KitBySlot is null || _kitAssets is null)
+        {
+            return;
+        }
+        foreach (var kv in entry.KitBySlot)
+        {
+            var mmi = kv.Value;
+            if (mmi.Multimesh is not { } mm)
+            {
+                continue;
+            }
+            ArrayMesh? target = useLod1 ? _kitAssets.GetLod1Mesh(kv.Key) : _kitAssets.GetMesh(kv.Key);
+            if (target is not null && !ReferenceEquals(mm.Mesh, target))
+            {
+                mm.Mesh = target;
             }
         }
     }
