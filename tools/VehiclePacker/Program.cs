@@ -810,7 +810,7 @@ namespace VehiclePacker
 
                 ["manticore"] = new(
                     Mobility: MobilityKind.Walker,
-                    MassKg: 2800f, MaxSpeed: 12.0f, TurnRate: 2.2f, ThrustNewtons: 34500f, HoverMaxAltitudeM: 0f,
+                    MassKg: 2800f, MaxSpeed: 9.0f, TurnRate: 2.0f, ThrustNewtons: 34500f, HoverMaxAltitudeM: 0f,
                     ArmorPerCell: 42f, Conductivity: 11.0f, BaseCellThermalMass: 15f, CargoCapacity: 7,
                     DefaultLoadout: new() { ["hp.weapon.tail"] = "recoilless", ["hp.weapon.l"] = "mg_762", ["hp.weapon.r"] = "mg_762", ["hp.engine.core"] = "turbo_core", ["hp.radiator.flank_l"] = "copper_rad" },
                     HardpointTuning: new()

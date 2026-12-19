@@ -1383,8 +1383,8 @@ namespace RustToDust.Tests
 
                         summary += $" | {deg:F0}deg:{endHorizSpeed:F1}m/s({ratio * 100f:F0}%,+{climbM:F1}m,min={minSpeedAfterAccel:F1})";
 
-                        float minDisp = spec.Id == "manticore" ? 9.0f : 12.0f;
-                        float minFwdFloor = spec.Id == "manticore" ? 3.5f : 4.0f;
+                        float minDisp = spec.Id == "manticore" ? 7.0f : 12.0f;
+                        float minFwdFloor = spec.Id == "manticore" ? 3.0f : 4.0f;
                         Assert.True(dispM > minDisp && climbM > 1.2f,
                             $"{spec.Id} @ {deg}deg: failed climb (disp={dispM:F2}m, climb={climbM:F2}m)");
                         Assert.True(minSpeedAfterAccel > minFwdFloor,
