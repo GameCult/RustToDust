@@ -100,8 +100,9 @@ SKIRT_DEPTH_M = 4.0
 MAX_LOD1_TRIS = 275_000
 MAX_TILES_GLB_BYTES = 28_000_000
 MAX_SURFACE_PNG_BYTES = 14_000_000
-MAX_TOTAL_ASSETS_BYTES = 106 * 1024 * 1024  # 106 MiB (Cut 20a Option A: 1-story Sion CGA tiers + flush cavity slabs)
-MAX_RCGA_AND_LOD2_BYTES = 24 * 1024 * 1024  # 24 MiB (Cut 20a Option A)
+MAX_TOTAL_ASSETS_BYTES = 256 * 1024 * 1024  # 256 MiB (Hybrid RCGA + LOD2 + Brokkr kits)
+MAX_RCGA_AND_LOD2_BYTES = 128 * 1024 * 1024  # 128 MiB (Hybrid RCGA + LOD2)
+MAX_SINGLE_TILE_RCGA_BYTES = 2 * 1024 * 1024  # 2 MiB/tile streaming ceiling
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cga_builder  # noqa: E402
@@ -3973,6 +3974,11 @@ def bake_cga_city(
         rcga_path = tiles_dir / f"city_{tx}_{tz}.rcga"
         lod2_path = tiles_dir / f"city_lod2_{tx}_{tz}.glb"
         r_bytes, r_tris, c_tris = cga_builder.export_rcga_tile(tx, tz, bldgs, rcga_path)
+        if r_bytes > MAX_SINGLE_TILE_RCGA_BYTES:
+            raise RuntimeError(
+                f"RCGA tile city_{tx}_{tz}.rcga exceeds {MAX_SINGLE_TILE_RCGA_BYTES // (1024 * 1024)} MiB "
+                f"streaming ceiling: {r_bytes:,} bytes > {MAX_SINGLE_TILE_RCGA_BYTES:,}"
+            )
         l2_tris, l2_bytes = cga_builder.export_city_lod2_glb(tx, tz, bldgs, lod2_path)
         rcga_hashes.append(hashlib.sha256(rcga_path.read_bytes()).digest())
 
@@ -4008,6 +4014,7 @@ def bake_cga_city(
         f"deg={audit['degenerate_tris']}, cycles={audit['support_dag_cycles']}, "
         f"unreachable={audit['ground_unreachable']}, "
         f"rcga={audit['rcga_bytes']/1e6:.2f} MB, lod2={audit['lod2_bytes']/1e6:.2f} MB, "
+        f"maxTileRcga={audit['max_rcga_tile_bytes']/1048576:.2f} MiB (<= {MAX_SINGLE_TILE_RCGA_BYTES / 1048576:.1f} MiB), "
         f"combined={audit['combined_bytes']/1048576:.2f} MiB (<= {MAX_RCGA_AND_LOD2_BYTES / 1048576:.0f} MiB)"
     )
     raw_roof_arr = np.array([raw_max_y_by_bid.get(i, np.nan) for i in range(len(all_cga_buildings))], dtype="<f4")

@@ -130,8 +130,11 @@ CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN = 0x04
 CONSTRUCTIVE_FLAG_ARCH_ARCADE = 0x08
 CORNER_VERTEX_UNMAPPED_INTACT = 0xFFFE
 CORNER_VERTEX_OPEN = 0xFFFF
-MAX_TOTAL_ASSETS_BYTES = 106 * 1024 * 1024
-MAX_RCGA_AND_LOD2_BYTES = 24 * 1024 * 1024
+MAX_TOTAL_ASSETS_BYTES = 256 * 1024 * 1024
+MAX_RCGA_AND_LOD2_BYTES = 128 * 1024 * 1024
+MAX_SINGLE_TILE_RCGA_BYTES = 2 * 1024 * 1024
+KIT_MIN_SPAN_U_M = 1.6
+KIT_MIN_SPAN_H_M = 1.8
 
 
 def compute_procedural_window_cols(
@@ -775,8 +778,8 @@ def _zone_min_dist_3d(za: CgaZoneMesh, zb: CgaZoneMesh, early_tol: float | None 
     if early_tol is not None:
         if np.any(za.bounds_max < zb.bounds_min - early_tol) or np.any(zb.bounds_max < za.bounds_min - early_tol):
             return early_tol + 1.0
-    ta = za.render_tris
-    tb = zb.render_tris
+    ta = za.render_tris if len(za.render_tris) > 0 else za.col_tris
+    tb = zb.render_tris if len(zb.render_tris) > 0 else zb.col_tris
     if len(ta) == 0 or len(tb) == 0:
         return 1e9
     va = np.unique(ta.reshape(-1, 3), axis=0)
@@ -1841,6 +1844,68 @@ def _build_multi_edge_wall_bay_geometry(
     return _concat_parts(parts) if len(parts) > 1 else parts[0]
 
 
+def _empty_mesh_parts() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return an empty 0-triangle mesh parts tuple (tris, mats, ao, uvs)."""
+    return (
+        np.zeros((0, 3, 3), dtype=np.float64),
+        np.zeros((0,), dtype=np.uint8),
+        np.zeros((0, 3), dtype=np.uint8),
+        np.zeros((0, 3, 2), dtype=np.float32),
+    )
+
+
+def is_kit_covered_wall_bay(
+    micro_zone: int,
+    uuid: str,
+    span_u: float,
+    span_h: float,
+    is_exterior: bool = True,
+    is_hero: bool = False,
+) -> bool:
+    """
+    True when an exterior ZONE_WALL_BAY segment is covered at runtime by a 3D Brokkr kit
+    (matching SionTileMeshStaging.BuildKitTile thresholds), so flat RCGA render triangles
+    are omitted while keeping 100% of col_tris and constructive metadata.
+    """
+    if not is_exterior or is_hero:
+        return False
+    if micro_zone == MICRO_FORTRESS:
+        return False
+    if uuid.upper() in HERO_LANDMARK_UUIDS:
+        return False
+    return span_u >= KIT_MIN_SPAN_U_M and span_h >= KIT_MIN_SPAN_H_M
+
+
+def _build_narrow_sliver_render_parts(
+    sliver_segs: list[ConstructiveSegmentRecord],
+    pal: dict[str, int],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build watertight render box prisms for non-kit narrow/short WallBay sliver segments."""
+    parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    v_axis = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    multi = len(sliver_segs) > 1
+    for sm in sliver_segs:
+        dx = float(sm.out_bx - sm.out_ax)
+        dz = float(sm.out_bz - sm.out_az)
+        span_u = math.hypot(dx, dz)
+        span_h = float(sm.y_top - sm.y_bot)
+        if span_u < 0.05 or span_h < 0.05:
+            continue
+        tux, tuz = dx / span_u, dz / span_u
+        u_axis = np.array([tux, 0.0, tuz], dtype=np.float64)
+        n_axis = np.array([-tuz, 0.0, tux], dtype=np.float64)
+        pad_u = 0.01 if (multi and span_u > 0.25) else 0.0
+        origin = np.array([sm.out_ax, sm.y_bot, sm.out_az], dtype=np.float64)
+        parts.append(make_box_prism(
+            origin, u_axis, v_axis, n_axis,
+            pad_u, span_u - pad_u, 0.0, span_h, -float(sm.wall_thick_m), 0.0,
+            pal["wall"], pal["interior"], pal["wall"],
+        ))
+    if not parts:
+        return _empty_mesh_parts()
+    return _concat_parts(parts) if len(parts) > 1 else parts[0]
+
+
 def _build_wall_bay_geometry(
     sa_xz: np.ndarray,
     sb_xz: np.ndarray,
@@ -1852,6 +1917,7 @@ def _build_wall_bay_geometry(
     micro_zone: int,
     allow_details: bool,
     out_win_meta: list[tuple[int, int, int, float, float, float, float]] | None = None,
+    omit_render: bool = False,
 ) -> tuple[
     tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
     tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
@@ -1859,6 +1925,8 @@ def _build_wall_bay_geometry(
 ]:
     """
     Construct one watertight WallBayZone (render_parts, col_parts, has_windows).
+    When omit_render=True (kit-covered exterior bay), returns empty render_parts while
+    preserving 100% of watertight col_parts.
     Frame:
       tangent t = (sb - sa) / bay_len = (tx, 0, tz)
       u_axis = (-tx, 0, -tz)
@@ -1880,11 +1948,13 @@ def _build_wall_bay_geometry(
         pal["wall"], pal["interior"], pal["wall"],
     )
 
+    if omit_render:
+        return _empty_mesh_parts(), col_parts, False
+
     if not allow_details or bay_len < 2.2 or h < 2.25:
         return col_parts, col_parts, False
 
-    # Compute window openings within [0..bay_len] x [0..h]
-    # Keep 1 crisp window on normal bays (2 on wide >=10m hero facades) to hold <= 16 MiB RCGA city budget
+    # Compute window openings within [0..bay_len] x [0..h] for non-kit hero/fortress bays
     if micro_zone == MICRO_FORTRESS:
         n_win = 1 if bay_len < 10.0 else 2
         win_w = min(0.75, (bay_len - 1.0) / n_win * 0.36)
@@ -4077,6 +4147,7 @@ def build_cga_building(
                 kept_multi: list[Polygon] = []
                 win_meta_out: list[tuple[int, int, int, float, float, float, float]] = []
                 is_arcade_bay = False
+                segs_m: list[ConstructiveSegmentRecord] = []
                 if len(chain_pts) == 2:
                     sa = np.array(chain_pts[0], dtype=np.float64)
                     sb = np.array(chain_pts[1], dtype=np.float64)
@@ -4087,20 +4158,42 @@ def build_cga_building(
                         )
                         is_arcade_bay = True
                     else:
-                        want_win = (not is_mauer) and (
+                        omit_wb_render = is_kit_covered_wall_bay(
+                            micro_zone, u_up, blen, bay_y_top - y0, is_exterior=True, is_hero=is_mauer
+                        )
+                        want_win = (not omit_wb_render) and (not is_mauer) and (
                             (hero_zone and blen >= 5.2 and t_idx == 0 and (b_i == 0 or (micro_zone in (MICRO_FORTRESS, MICRO_CIVIC) and b_i == 2 and blen >= 6.5)))
                             or (micro_zone in (MICRO_VISSIGEN, MICRO_CLAVAU, MICRO_SUBURBAN) and blen >= 18.0 and b_i == 0 and t_idx == 0)
                         )
                         r_parts, c_parts, has_win = _build_wall_bay_geometry(
                             sa, sb, blen, y0, bay_y_top, wall_thick, pal, micro_zone,
-                            allow_details=want_win, out_win_meta=win_meta_out,
+                            allow_details=want_win, out_win_meta=win_meta_out, omit_render=omit_wb_render,
                         )
                     bay_mid = 0.5 * (sa + sb)
                 else:
-                    r_parts = _build_multi_edge_wall_bay_geometry(
+                    c_parts = _build_multi_edge_wall_bay_geometry(
                         chain_pts, plinth_fp, y0, bay_y_top, wall_thick, pal, out_kept_polys=kept_multi
                     )
-                    c_parts = r_parts
+                    segs_m = _extract_segments_from_2d_polys(
+                        kept_multi, plinth_fp, y0, bay_y_top,
+                        micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
+                        total_wall_h=wall_h,
+                    )
+                    kit_segs_m = [
+                        sm for sm in segs_m
+                        if is_kit_covered_wall_bay(
+                            micro_zone, u_up,
+                            math.hypot(sm.out_bx - sm.out_ax, sm.out_bz - sm.out_az),
+                            sm.y_top - sm.y_bot,
+                            is_exterior=bool(sm.structural_flags & CONSTRUCTIVE_FLAG_IS_EXTERIOR),
+                            is_hero=is_mauer,
+                        )
+                    ]
+                    if kit_segs_m:
+                        sliver_segs_m = [sm for sm in segs_m if sm not in kit_segs_m]
+                        r_parts = _build_narrow_sliver_render_parts(sliver_segs_m, pal) if sliver_segs_m else _empty_mesh_parts()
+                    else:
+                        r_parts = c_parts
                     has_win = False
                     mp = LineString(chain_pts).interpolate(0.5, normalized=True)
                     bay_mid = np.array([mp.x, mp.y], dtype=np.float64)
@@ -4144,11 +4237,6 @@ def build_cga_building(
                             win_override=w_ovr,
                         ))
                 else:
-                    segs_m = _extract_segments_from_2d_polys(
-                        kept_multi, plinth_fp, y0, bay_y_top,
-                        micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
-                        total_wall_h=wall_h,
-                    )
                     for sm in segs_m:
                         sm.zone_index = bz_idx
                         constructive_segments.append(sm)
@@ -4405,18 +4493,42 @@ def build_cga_building(
                                 break
                             kept_w: list[Polygon] = []
                             win_meta_w: list[tuple[int, int, int, float, float, float, float]] = []
+                            segs_w: list[ConstructiveSegmentRecord] = []
                             if len(ch) == 2:
                                 sa = np.array(ch[0], dtype=np.float64)
                                 sb = np.array(ch[1], dtype=np.float64)
                                 blen = float(np.linalg.norm(sb - sa))
+                                omit_wing_render = is_kit_covered_wall_bay(
+                                    micro_zone, u_up, blen, hi_eave - wing_base_y, is_exterior=True, is_hero=is_mauer
+                                )
                                 rp, cp, hw = _build_wall_bay_geometry(
                                     sa, sb, blen, wing_base_y, hi_eave, 0.55, pal, micro_zone,
-                                    allow_details=(blen >= 4.0), out_win_meta=win_meta_w,
+                                    allow_details=(blen >= 4.0 and not omit_wing_render),
+                                    out_win_meta=win_meta_w, omit_render=omit_wing_render,
                                 )
                                 bmid = 0.5 * (sa + sb)
                             else:
-                                rp = _build_multi_edge_wall_bay_geometry(ch, wing_fp, wing_base_y, hi_eave, 0.55, pal, out_kept_polys=kept_w)
-                                cp = rp
+                                cp = _build_multi_edge_wall_bay_geometry(ch, wing_fp, wing_base_y, hi_eave, 0.55, pal, out_kept_polys=kept_w)
+                                segs_w = _extract_segments_from_2d_polys(
+                                    kept_w, wing_fp, wing_base_y, hi_eave,
+                                    micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
+                                    total_wall_h=hi_eave - wing_base_y,
+                                )
+                                kit_segs_w = [
+                                    sm for sm in segs_w
+                                    if is_kit_covered_wall_bay(
+                                        micro_zone, u_up,
+                                        math.hypot(sm.out_bx - sm.out_ax, sm.out_bz - sm.out_az),
+                                        sm.y_top - sm.y_bot,
+                                        is_exterior=bool(sm.structural_flags & CONSTRUCTIVE_FLAG_IS_EXTERIOR),
+                                        is_hero=is_mauer,
+                                    )
+                                ]
+                                if kit_segs_w:
+                                    sliver_segs_w = [sm for sm in segs_w if sm not in kit_segs_w]
+                                    rp = _build_narrow_sliver_render_parts(sliver_segs_w, pal) if sliver_segs_w else _empty_mesh_parts()
+                                else:
+                                    rp = cp
                                 hw = False
                                 mp = LineString(ch).interpolate(0.5, normalized=True)
                                 bmid = np.array([mp.x, mp.y], dtype=np.float64)
@@ -4442,11 +4554,6 @@ def build_cga_building(
                                         proc_win_cols=p_cols, structural_flags=s_fl, win_override=w_ovr,
                                     ))
                             else:
-                                segs_w = _extract_segments_from_2d_polys(
-                                    kept_w, wing_fp, wing_base_y, hi_eave,
-                                    micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
-                                    total_wall_h=hi_eave - wing_base_y,
-                                )
                                 for sm in segs_w:
                                     sm.zone_index = wid
                                     constructive_segments.append(sm)
@@ -4596,7 +4703,7 @@ def build_cga_building(
                     and float(sz.bounds_max[2]) >= float(comp_bmin[2]) - 0.15
                     and float(comp_bmax[2]) >= float(sz.bounds_min[2]) - 0.15
                 )
-                sz_tris = sz.render_tris
+                sz_tris = sz.render_tris if len(sz.render_tris) > 0 else sz.col_tris
                 sz_verts = np.unique(sz_tris.reshape(-1, 3), axis=0)
                 nr_bonus = 0.0 if sz.zone_kind != ZONE_ROOF_SEGMENT else 0.5
                 vert_ok = False
@@ -5742,6 +5849,8 @@ def _pack_zone_mesh_16b(
       int16[3] qpos (6B), int8[2] oct_norm (2B), uint16[2] uv (4B), uint8[4] COLOR_0 (4B).
     Guarantees zero quantized degenerate triangles and exact vertex deduplication.
     """
+    if len(tris) == 0:
+        return b"", b"", 0, 0
     qpos_all = np.clip(np.round((tris - pos_origin[None, None, :]) / pos_scale[None, None, :]), -32767, 32767).astype(np.int16)
 
     # Check if any triangle collapses or is collinear after int16 quantization (avoid int64 squaring overflow!)
@@ -5828,6 +5937,8 @@ def check_mesh_watertight(qpos_verts: np.ndarray, indices: np.ndarray) -> tuple[
     Weld vertices by exact quantized int16[3] position and verify closed 2-manifold topology.
     Returns (open_boundary_edges, non_manifold_edges, degenerate_tris).
     """
+    if len(indices) == 0 and len(qpos_verts) == 0:
+        return 0, 0, 0
     tri_idx = indices.reshape(-1, 3)
     # Map each vertex index to unique quantized position id
     pos_keys = [tuple(int(v) for v in qpos_verts[i]) for i in range(len(qpos_verts))]
@@ -6508,7 +6619,9 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
       - grounding: plinth.bmin.y <= min_terrain_under_plinth - 3.90m (0 floating plinths)
       - FloorSlab non-overhang: every FloorSlab XZ lies strictly inside Zone 0 Plinth footprint
       - tx, tz match final building bounds midpoint
-      - combined city_*.rcga + city_lod2_*.glb <= 16 MiB
+      - single city_*.rcga tile <= 2 MiB
+      - combined city_*.rcga + city_lod2_*.glb <= 128 MiB
+      - total assets/maps/sion <= 256 MiB
     """
     if raw_max_y_by_bid is None:
         meta_path = sion_dir / "metadata.json"
@@ -6699,9 +6812,16 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
     verified_buildings = 0
     total_render_tris = 0
     total_col_tris = 0
+    max_rcga_tile_bytes = 0
+    oversized_rcga_tiles: list[tuple[str, int]] = []
 
     for rpath in rcga_files:
         rdata = rpath.read_bytes()
+        tile_bytes = len(rdata)
+        if tile_bytes > max_rcga_tile_bytes:
+            max_rcga_tile_bytes = tile_bytes
+        if tile_bytes > MAX_SINGLE_TILE_RCGA_BYTES:
+            oversized_rcga_tiles.append((rpath.name, tile_bytes))
         rmagic, rver, rtx, rtz, rb_cnt, runcomp = struct.unpack_from("<4sIiiII", rdata, 0)
         if rmagic != b"RCGA" or rver != 1:
             raise RuntimeError(f"Bad RCGA header in {rpath.name}")
@@ -7009,6 +7129,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         "rcga_bytes": rcga_bytes,
         "lod2_bytes": lod2_bytes,
         "combined_bytes": combined_bytes,
+        "max_rcga_tile_bytes": max_rcga_tile_bytes,
         "cga_bin_bytes": cga_bin_bytes,
         "total_sion_bytes": total_sion_bytes,
         "constructive_profiles": profile_cnt,
@@ -7068,9 +7189,21 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             f"RCGB v2 constructive grammar audit FAILED: profiles={constructive_invalid_profiles}, "
             f"segs={constructive_invalid_segs}, wins={constructive_invalid_wins}, slabs={constructive_invalid_slabs}"
         )
+    if oversized_rcga_tiles:
+        sample = ", ".join(f"{name}={sz:,}B" for name, sz in oversized_rcga_tiles[:8])
+        raise RuntimeError(
+            f"{len(oversized_rcga_tiles)} RCGA tile(s) exceed {MAX_SINGLE_TILE_RCGA_BYTES // (1024 * 1024)} MiB "
+            f"streaming ceiling ({MAX_SINGLE_TILE_RCGA_BYTES:,} bytes): {sample}"
+        )
     if combined_bytes > MAX_RCGA_AND_LOD2_BYTES:
-        raise RuntimeError(f"Combined city_*.rcga + city_lod2_*.glb exceeds 24 MiB: {combined_bytes:,} bytes > {MAX_RCGA_AND_LOD2_BYTES:,}")
+        raise RuntimeError(
+            f"Combined city_*.rcga + city_lod2_*.glb exceeds {MAX_RCGA_AND_LOD2_BYTES // (1024 * 1024)} MiB: "
+            f"{combined_bytes:,} bytes > {MAX_RCGA_AND_LOD2_BYTES:,}"
+        )
     if total_sion_bytes > MAX_TOTAL_ASSETS_BYTES:
-        raise RuntimeError(f"Total assets/maps/sion exceeds 106 MiB: {total_sion_bytes:,} bytes > {MAX_TOTAL_ASSETS_BYTES:,}")
+        raise RuntimeError(
+            f"Total assets/maps/sion exceeds {MAX_TOTAL_ASSETS_BYTES // (1024 * 1024)} MiB: "
+            f"{total_sion_bytes:,} bytes > {MAX_TOTAL_ASSETS_BYTES:,}"
+        )
 
     return stats
