@@ -96,6 +96,108 @@ public static class GodotInputMapper
         }
     }
 
+    public const float JoyAxisCaptureDeadzone = 0.55f;
+    public const float JoyStickPollDeadzone = 0.18f;
+    public const float JoyTriggerPollDeadzone = 0.30f;
+
+    public static bool TryToGodotJoyButton(CanonicalGamepadButton btn, out JoyButton godotBtn)
+    {
+        switch (btn)
+        {
+            case CanonicalGamepadButton.A: godotBtn = JoyButton.A; return true;
+            case CanonicalGamepadButton.B: godotBtn = JoyButton.B; return true;
+            case CanonicalGamepadButton.X: godotBtn = JoyButton.X; return true;
+            case CanonicalGamepadButton.Y: godotBtn = JoyButton.Y; return true;
+            case CanonicalGamepadButton.LeftBumper: godotBtn = JoyButton.LeftShoulder; return true;
+            case CanonicalGamepadButton.RightBumper: godotBtn = JoyButton.RightShoulder; return true;
+            case CanonicalGamepadButton.Back: godotBtn = JoyButton.Back; return true;
+            case CanonicalGamepadButton.Start: godotBtn = JoyButton.Start; return true;
+            case CanonicalGamepadButton.LeftStick: godotBtn = JoyButton.LeftStick; return true;
+            case CanonicalGamepadButton.RightStick: godotBtn = JoyButton.RightStick; return true;
+            case CanonicalGamepadButton.DpadUp: godotBtn = JoyButton.DpadUp; return true;
+            case CanonicalGamepadButton.DpadDown: godotBtn = JoyButton.DpadDown; return true;
+            case CanonicalGamepadButton.DpadLeft: godotBtn = JoyButton.DpadLeft; return true;
+            case CanonicalGamepadButton.DpadRight: godotBtn = JoyButton.DpadRight; return true;
+            default: godotBtn = JoyButton.Invalid; return false;
+        }
+    }
+
+    public static bool TryToCanonicalJoyButton(JoyButton godotBtn, out CanonicalGamepadButton canonical)
+    {
+        switch (godotBtn)
+        {
+            case JoyButton.A: canonical = CanonicalGamepadButton.A; return true;
+            case JoyButton.B: canonical = CanonicalGamepadButton.B; return true;
+            case JoyButton.X: canonical = CanonicalGamepadButton.X; return true;
+            case JoyButton.Y: canonical = CanonicalGamepadButton.Y; return true;
+            case JoyButton.LeftShoulder: canonical = CanonicalGamepadButton.LeftBumper; return true;
+            case JoyButton.RightShoulder: canonical = CanonicalGamepadButton.RightBumper; return true;
+            case JoyButton.Back: canonical = CanonicalGamepadButton.Back; return true;
+            case JoyButton.Start: canonical = CanonicalGamepadButton.Start; return true;
+            case JoyButton.LeftStick: canonical = CanonicalGamepadButton.LeftStick; return true;
+            case JoyButton.RightStick: canonical = CanonicalGamepadButton.RightStick; return true;
+            case JoyButton.DpadUp: canonical = CanonicalGamepadButton.DpadUp; return true;
+            case JoyButton.DpadDown: canonical = CanonicalGamepadButton.DpadDown; return true;
+            case JoyButton.DpadLeft: canonical = CanonicalGamepadButton.DpadLeft; return true;
+            case JoyButton.DpadRight: canonical = CanonicalGamepadButton.DpadRight; return true;
+            default: canonical = CanonicalGamepadButton.None; return false;
+        }
+    }
+
+    public static bool TryToGodotJoyAxis(CanonicalGamepadAxis axis, out JoyAxis godotAxis, out float sign, out bool isTrigger)
+    {
+        isTrigger = false;
+        switch (axis)
+        {
+            case CanonicalGamepadAxis.TriggerLeft: godotAxis = JoyAxis.TriggerLeft; sign = 1f; isTrigger = true; return true;
+            case CanonicalGamepadAxis.TriggerRight: godotAxis = JoyAxis.TriggerRight; sign = 1f; isTrigger = true; return true;
+            case CanonicalGamepadAxis.LeftStickUp: godotAxis = JoyAxis.LeftY; sign = -1f; return true;
+            case CanonicalGamepadAxis.LeftStickDown: godotAxis = JoyAxis.LeftY; sign = 1f; return true;
+            case CanonicalGamepadAxis.LeftStickLeft: godotAxis = JoyAxis.LeftX; sign = -1f; return true;
+            case CanonicalGamepadAxis.LeftStickRight: godotAxis = JoyAxis.LeftX; sign = 1f; return true;
+            case CanonicalGamepadAxis.RightStickUp: godotAxis = JoyAxis.RightY; sign = -1f; return true;
+            case CanonicalGamepadAxis.RightStickDown: godotAxis = JoyAxis.RightY; sign = 1f; return true;
+            case CanonicalGamepadAxis.RightStickLeft: godotAxis = JoyAxis.RightX; sign = -1f; return true;
+            case CanonicalGamepadAxis.RightStickRight: godotAxis = JoyAxis.RightX; sign = 1f; return true;
+            default: godotAxis = JoyAxis.Invalid; sign = 0f; return false;
+        }
+    }
+
+    public static bool TryToCanonicalJoyAxis(JoyAxis godotAxis, float axisValue, out CanonicalGamepadAxis canonical, float deadzone = JoyAxisCaptureDeadzone)
+    {
+        canonical = CanonicalGamepadAxis.None;
+        if (!float.IsFinite(axisValue))
+        {
+            return false;
+        }
+
+        switch (godotAxis)
+        {
+            case JoyAxis.TriggerLeft when axisValue >= deadzone:
+                canonical = CanonicalGamepadAxis.TriggerLeft; return true;
+            case JoyAxis.TriggerRight when axisValue >= deadzone:
+                canonical = CanonicalGamepadAxis.TriggerRight; return true;
+            case JoyAxis.LeftY when axisValue <= -deadzone:
+                canonical = CanonicalGamepadAxis.LeftStickUp; return true;
+            case JoyAxis.LeftY when axisValue >= deadzone:
+                canonical = CanonicalGamepadAxis.LeftStickDown; return true;
+            case JoyAxis.LeftX when axisValue <= -deadzone:
+                canonical = CanonicalGamepadAxis.LeftStickLeft; return true;
+            case JoyAxis.LeftX when axisValue >= deadzone:
+                canonical = CanonicalGamepadAxis.LeftStickRight; return true;
+            case JoyAxis.RightY when axisValue <= -deadzone:
+                canonical = CanonicalGamepadAxis.RightStickUp; return true;
+            case JoyAxis.RightY when axisValue >= deadzone:
+                canonical = CanonicalGamepadAxis.RightStickDown; return true;
+            case JoyAxis.RightX when axisValue <= -deadzone:
+                canonical = CanonicalGamepadAxis.RightStickLeft; return true;
+            case JoyAxis.RightX when axisValue >= deadzone:
+                canonical = CanonicalGamepadAxis.RightStickRight; return true;
+            default:
+                return false;
+        }
+    }
+
     public static InputBindingCode ToBindingCode(InputEvent @event)
     {
         if (@event is InputEventKey key)
@@ -141,6 +243,20 @@ public static class GodotInputMapper
             };
         }
 
+        if (@event is InputEventJoypadButton jb)
+        {
+            return TryToCanonicalJoyButton(jb.ButtonIndex, out var gbtn)
+                ? InputBindingCode.FromGamepadButton(gbtn)
+                : InputBindingCode.None;
+        }
+
+        if (@event is InputEventJoypadMotion jm)
+        {
+            return TryToCanonicalJoyAxis(jm.Axis, jm.AxisValue, out var gaxis, JoyAxisCaptureDeadzone)
+                ? InputBindingCode.FromGamepadAxis(gaxis)
+                : InputBindingCode.None;
+        }
+
         return InputBindingCode.None;
     }
 
@@ -153,11 +269,14 @@ public static class GodotInputMapper
         }
 
         return MatchesSlot(bindings.GetPrimary(action), evCode)
-            || MatchesSlot(bindings.GetSecondary(action), evCode);
+            || MatchesSlot(bindings.GetSecondary(action), evCode)
+            || MatchesSlot(bindings.GetGamepad(action), evCode);
     }
 
     public static bool IsActionPressed(InputBindings bindings, InputActionId action) =>
-        IsCodePressed(bindings.GetPrimary(action)) || IsCodePressed(bindings.GetSecondary(action));
+        IsCodePressed(bindings.GetPrimary(action))
+        || IsCodePressed(bindings.GetSecondary(action))
+        || IsCodePressed(bindings.GetGamepad(action));
 
     public static bool IsCodePressed(InputBindingCode code)
     {
@@ -166,16 +285,51 @@ public static class GodotInputMapper
             return false;
         }
 
-        if ((code.Modifiers & InputModifiers.Shift) != 0 && !Input.IsKeyPressed(Key.Shift)) return false;
-        if ((code.Modifiers & InputModifiers.Ctrl) != 0 && !Input.IsKeyPressed(Key.Ctrl)) return false;
-        if ((code.Modifiers & InputModifiers.Alt) != 0 && !Input.IsKeyPressed(Key.Alt)) return false;
+        if (!code.IsGamepad)
+        {
+            if ((code.Modifiers & InputModifiers.Shift) != 0 && !Input.IsKeyPressed(Key.Shift)) return false;
+            if ((code.Modifiers & InputModifiers.Ctrl) != 0 && !Input.IsKeyPressed(Key.Ctrl)) return false;
+            if ((code.Modifiers & InputModifiers.Alt) != 0 && !Input.IsKeyPressed(Key.Alt)) return false;
+        }
 
         return code.Kind switch
         {
             InputDeviceKind.Key when TryToGodotKey((CanonicalKey)code.Code, out var gk) => Input.IsKeyPressed(gk),
             InputDeviceKind.MouseButton when TryToGodotMouseButton((CanonicalMouseButton)code.Code, out var mb) => Input.IsMouseButtonPressed(mb),
+            InputDeviceKind.GamepadButton when TryToGodotJoyButton((CanonicalGamepadButton)code.Code, out var jb) => IsAnyKnownJoyButtonPressed(jb),
+            InputDeviceKind.GamepadAxis when TryToGodotJoyAxis((CanonicalGamepadAxis)code.Code, out var ja, out float sign, out bool isTrig) => IsAnyKnownJoyAxisPressed(ja, sign, isTrig ? JoyTriggerPollDeadzone : JoyStickPollDeadzone),
             _ => false
         };
+    }
+
+    private static bool IsAnyKnownJoyButtonPressed(JoyButton button)
+    {
+        var pads = Input.GetConnectedJoypads();
+        for (int i = 0; i < pads.Count; i++)
+        {
+            int id = pads[i];
+            if (Input.IsJoyKnown(id) && Input.IsJoyButtonPressed(id, button))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsAnyKnownJoyAxisPressed(JoyAxis axis, float sign, float deadzone)
+    {
+        var pads = Input.GetConnectedJoypads();
+        for (int i = 0; i < pads.Count; i++)
+        {
+            int id = pads[i];
+            if (!Input.IsJoyKnown(id)) continue;
+            float val = Input.GetJoyAxis(id, axis);
+            if (float.IsFinite(val) && val * sign >= deadzone)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static bool MatchesSlot(InputBindingCode slotCode, InputBindingCode evCode)

@@ -24,6 +24,7 @@ public readonly struct SettingsStateSnapshot
     public required bool VolumetricCloudsEnabled { get; init; }
     public required bool BorderlessFullscreen { get; init; }
     public required int ControlsCategoryFilter { get; init; }
+    public int ControlsInputMode { get; init; }
     public required string ControlsSearchQuery { get; init; }
     public required string ControlsStatusText { get; init; }
     public required int ControlsStatusColorKind { get; init; }
@@ -79,7 +80,8 @@ public static class SettingsSurfaceBuilder
         "ter_ultra", "ter_ultra_off",
         "clouds_on", "clouds_off",
         "disp_fs", "disp_win",
-        // Controls pane (37)
+        // Controls pane (39)
+        "ctrl_mode_kbm", "ctrl_mode_pad",
         "ctrl_cat_all", "ctrl_cat_all_off",
         "ctrl_cat_move", "ctrl_cat_move_off",
         "ctrl_cat_weap", "ctrl_cat_weap_off",
@@ -165,7 +167,9 @@ public static class SettingsSurfaceBuilder
         WriteBool(ref w, s.BorderlessFullscreen);
         WriteBool(ref w, !s.BorderlessFullscreen);
 
-        // Controls pane (37)
+        // Controls pane (39)
+        WriteBool(ref w, s.ControlsInputMode == 0);
+        WriteBool(ref w, s.ControlsInputMode != 0);
         WriteBool(ref w, s.ControlsCategoryFilter == -1);
         WriteBool(ref w, s.ControlsCategoryFilter != -1);
         WriteBool(ref w, s.ControlsCategoryFilter == (int)InputActionCategory.Movement);
@@ -336,13 +340,15 @@ public static class SettingsSurfaceBuilder
 
         var ctrlFilterRow = Row("ctrl_top_row", new ThingNode[]
         {
-            SegmentedButton("ctrl_btn_all", "ALL", "ctrl_cat_all", ImperialThingPalette.CyanCol, StateBindBool(st, "ctrl_cat_all"), StateBindBool(st, "ctrl_cat_all_off"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 74.0),
-            SegmentedButton("ctrl_btn_move", "MOVE", "ctrl_cat_move", ImperialThingPalette.CyanCol, StateBindBool(st, "ctrl_cat_move"), StateBindBool(st, "ctrl_cat_move_off"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 74.0),
-            SegmentedButton("ctrl_btn_weap", "WEAPONS", "ctrl_cat_weap", ImperialThingPalette.CyanCol, StateBindBool(st, "ctrl_cat_weap"), StateBindBool(st, "ctrl_cat_weap_off"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 78.0),
-            SegmentedButton("ctrl_btn_targ", "TARGET", "ctrl_cat_targ", ImperialThingPalette.CyanCol, StateBindBool(st, "ctrl_cat_targ"), StateBindBool(st, "ctrl_cat_targ_off"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 74.0),
-            SegmentedButton("ctrl_btn_sys", "SYSTEM", "ctrl_cat_sys", ImperialThingPalette.CyanCol, StateBindBool(st, "ctrl_cat_sys"), StateBindBool(st, "ctrl_cat_sys_off"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 74.0),
+            SegmentedButton("ctrl_btn_kbm", "KB + MOUSE", "ctrl_mode_kbm", ImperialThingPalette.GoldCol, StateBindBool(st, "ctrl_mode_kbm"), StateBindBool(st, "ctrl_mode_pad"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 96.0),
+            SegmentedButton("ctrl_btn_pad", "GAMEPAD", "ctrl_mode_pad", ImperialThingPalette.GoldCol, StateBindBool(st, "ctrl_mode_pad"), StateBindBool(st, "ctrl_mode_kbm"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 86.0),
+            SegmentedButton("ctrl_btn_all", "ALL", "ctrl_cat_all", ImperialThingPalette.CyanCol, StateBindBool(st, "ctrl_cat_all"), StateBindBool(st, "ctrl_cat_all_off"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 64.0),
+            SegmentedButton("ctrl_btn_move", "MOVE", "ctrl_cat_move", ImperialThingPalette.CyanCol, StateBindBool(st, "ctrl_cat_move"), StateBindBool(st, "ctrl_cat_move_off"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 68.0),
+            SegmentedButton("ctrl_btn_weap", "WEAPONS", "ctrl_cat_weap", ImperialThingPalette.CyanCol, StateBindBool(st, "ctrl_cat_weap"), StateBindBool(st, "ctrl_cat_weap_off"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 76.0),
+            SegmentedButton("ctrl_btn_targ", "TARGET", "ctrl_cat_targ", ImperialThingPalette.CyanCol, StateBindBool(st, "ctrl_cat_targ"), StateBindBool(st, "ctrl_cat_targ_off"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 70.0),
+            SegmentedButton("ctrl_btn_sys", "SYSTEM", "ctrl_cat_sys", ImperialThingPalette.CyanCol, StateBindBool(st, "ctrl_cat_sys"), StateBindBool(st, "ctrl_cat_sys_off"), minHeight: 28.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 70.0),
             new BoxNode(Common("ctrl_top_spacer"), MakeStyle(grow: 1.0), EmptyPaint, new RoleGroup(), Array.Empty<ThingNode>()),
-            TextInputField("ctrl_search", "Search action or key...", StateBindText(st, "ctrl_search"), "ctrl_submit_search", minHeight: 24.0, width: 210.0)
+            TextInputField("ctrl_search", "Search action or key...", StateBindText(st, "ctrl_search"), "ctrl_submit_search", minHeight: 24.0, width: 196.0)
         }, gap: 6.0);
 
         var ctrlStatusRow = Row("ctrl_status_row", new ThingNode[]
@@ -458,6 +464,8 @@ public static class SettingsSurfaceBuilder
                 Cmd("st_ter_med"), Cmd("st_ter_high"), Cmd("st_ter_ultra"),
                 Cmd("st_clouds_on"), Cmd("st_clouds_off"),
                 Cmd("st_disp_fs"), Cmd("st_disp_win"),
+                Cmd("ctrl_mode_kbm", "ctrl_search"),
+                Cmd("ctrl_mode_pad", "ctrl_search"),
                 Cmd("ctrl_cat_all", "ctrl_search"),
                 Cmd("ctrl_cat_move", "ctrl_search"),
                 Cmd("ctrl_cat_weap", "ctrl_search"),

@@ -370,12 +370,117 @@ public sealed class InputBindingsTests
         AssertZeroConflictsAndDuplicates(b2);
     }
 
+    [Fact]
+    public void GamepadBindings_DefaultsAndSerializationRoundTrip_AndLegacyJsonBackwardCompat()
+    {
+        var bindings = new InputBindings();
+
+        Assert.Equal(InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.TriggerRight), bindings.GetGamepad(InputActionId.FireGroup1));
+        Assert.Equal(InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.TriggerLeft), bindings.GetGamepad(InputActionId.FireGroup2));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.RightBumper), bindings.GetGamepad(InputActionId.FireGroup3));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.LeftBumper), bindings.GetGamepad(InputActionId.Brake));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.A), bindings.GetGamepad(InputActionId.VtolAscend));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.B), bindings.GetGamepad(InputActionId.VtolDescend));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.X), bindings.GetGamepad(InputActionId.Interact));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Y), bindings.GetGamepad(InputActionId.ToggleGarage));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.DpadUp), bindings.GetGamepad(InputActionId.UseRepairKit));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Start), bindings.GetGamepad(InputActionId.ToggleSettings));
+        Assert.Equal(InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.LeftStickUp), bindings.GetGamepad(InputActionId.MoveForward));
+
+        Assert.Equal("GP RT", bindings.FormatGamepadLabel(InputActionId.FireGroup1));
+        Assert.Equal("GP LT", bindings.FormatGamepadLabel(InputActionId.FireGroup2));
+        Assert.Equal("GP RB", bindings.FormatGamepadLabel(InputActionId.FireGroup3));
+        Assert.Equal("GP LB", bindings.FormatGamepadLabel(InputActionId.Brake));
+        Assert.Equal("GP A", bindings.FormatGamepadLabel(InputActionId.VtolAscend));
+        Assert.Equal("GP D-UP", bindings.FormatGamepadLabel(InputActionId.UseRepairKit));
+        Assert.Equal("GP START", bindings.FormatGamepadLabel(InputActionId.ToggleSettings));
+
+        AssertZeroConflictsAndDuplicates(bindings);
+
+        // Rebind gamepad button & axis and round-trip through JSON
+        Assert.True(bindings.TryRebind(
+            InputActionId.UseRepairKit,
+            InputBindings.SlotGamepad,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Back),
+            out _,
+            persist: false));
+        Assert.True(bindings.TryRebind(
+            InputActionId.FireGroup3,
+            InputBindings.SlotGamepad,
+            InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.RightStickUp),
+            out _,
+            persist: false));
+
+        string json = bindings.ToJson();
+        var reloaded = new InputBindings();
+        Assert.True(reloaded.LoadFromJson(json));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Back), reloaded.GetGamepad(InputActionId.UseRepairKit));
+        Assert.Equal(InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.RightStickUp), reloaded.GetGamepad(InputActionId.FireGroup3));
+        AssertZeroConflictsAndDuplicates(reloaded);
+
+        // Legacy 2-slot keyboard-only JSON must preserve default gamepad bindings
+        var legacy = new InputBindings();
+        Assert.True(legacy.LoadFromJson("""
+        {
+          "schemaVersion": 1,
+          "actions": {
+            "Interact": ["Key:F", ""],
+            "FireGroup1": ["Mouse:Left", ""]
+          }
+        }
+        """));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.F), legacy.GetPrimary(InputActionId.Interact));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.X), legacy.GetGamepad(InputActionId.Interact));
+        Assert.Equal(InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.TriggerRight), legacy.GetGamepad(InputActionId.FireGroup1));
+        AssertZeroConflictsAndDuplicates(legacy);
+    }
+
+    [Fact]
+    public void GamepadRebind_ConflictDisplacement_Swap_ReservedStart_AndResetDefaults()
+    {
+        var bindings = new InputBindings();
+
+        // Rebind Interact gamepad slot to Y -> displaces ToggleGarage's Y
+        bool ok = bindings.TryRebind(
+            InputActionId.Interact,
+            InputBindings.SlotGamepad,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Y),
+            out var res,
+            swapOnConflict: false,
+            persist: false);
+        Assert.True(ok);
+        Assert.True(res.Applied);
+        Assert.NotNull(res.Displaced);
+        Assert.Equal(InputActionId.ToggleGarage, res.Displaced!.Value.DisplacedAction);
+        Assert.Equal(InputBindings.SlotGamepad, res.Displaced.Value.DisplacedSlot);
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Y), bindings.GetGamepad(InputActionId.Interact));
+        Assert.True(bindings.GetGamepad(InputActionId.ToggleGarage).IsEmpty);
+
+        // Reserved GP START cannot be stolen by another action
+        bool stealStart = bindings.TryRebind(
+            InputActionId.Interact,
+            InputBindings.SlotGamepad,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Start),
+            out var startRes,
+            persist: false);
+        Assert.False(stealStart);
+        Assert.True(startRes.RejectedReserved);
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Start), bindings.GetGamepad(InputActionId.ToggleSettings));
+
+        // ResetAllToDefaults restores gamepad defaults cleanly
+        bindings.ResetAllToDefaults(persist: false);
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.X), bindings.GetGamepad(InputActionId.Interact));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Y), bindings.GetGamepad(InputActionId.ToggleGarage));
+        AssertZeroConflictsAndDuplicates(bindings);
+    }
+
     private static void AssertZeroConflictsAndDuplicates(InputBindings bindings)
     {
         foreach (var desc in InputActionCatalog.All)
         {
             var p = bindings.GetPrimary(desc.Id);
             var s = bindings.GetSecondary(desc.Id);
+            var g = bindings.GetGamepad(desc.Id);
             if (!p.IsEmpty && !s.IsEmpty)
             {
                 Assert.NotEqual(p, s);
@@ -387,6 +492,10 @@ public sealed class InputBindingsTests
             if (!s.IsEmpty)
             {
                 Assert.Null(bindings.FindConflict(s, excludeAction: desc.Id, scope: desc.ConflictScope));
+            }
+            if (!g.IsEmpty)
+            {
+                Assert.Null(bindings.FindConflict(g, excludeAction: desc.Id, scope: desc.ConflictScope));
             }
         }
     }

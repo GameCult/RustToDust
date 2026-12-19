@@ -463,14 +463,36 @@ public partial class Hud : CanvasLayer
         if (_usingGamepadPrompts)
         {
             _cachedMoveLabel = GamepadMoveLabel;
-            _cachedInteractLabel = GamepadInteractLabel;
-            _cachedHealLabel = "Q";
-            _cachedGarageKeyLabel = GamepadGarageKeyLabel;
-            _cachedWgFooter = GamepadWgFooter;
-            _cachedOutcomeNewDrop = GamepadOutcomeNewDrop;
-            _cachedOutcomeRedeploy = GamepadOutcomeRedeploy;
-            _cachedPlayAgainLabel = "PLAY AGAIN [X]";
-            _cachedScramblePrompt = GamepadScramblePrompt;
+            if (_inputBindings is { } gpBindings)
+            {
+                string gpInteract = gpBindings.FormatGamepadLabel(InputActionId.Interact);
+                string gpHeal = gpBindings.FormatGamepadLabel(InputActionId.UseRepairKit);
+                string gpGarage = gpBindings.FormatGamepadLabel(InputActionId.ToggleGarage);
+                string gpG1 = gpBindings.FormatGamepadLabel(InputActionId.FireGroup1);
+                string gpG2 = gpBindings.FormatGamepadLabel(InputActionId.FireGroup2);
+                string gpG3 = gpBindings.FormatGamepadLabel(InputActionId.FireGroup3);
+                string gpAlpha = gpBindings.FormatGamepadLabel(InputActionId.AlphaStrike);
+                string gpAscend = gpBindings.FormatGamepadLabel(InputActionId.VtolAscend);
+                _cachedInteractLabel = gpInteract;
+                _cachedHealLabel = gpHeal;
+                _cachedGarageKeyLabel = gpGarage;
+                _cachedWgFooter = $"{gpG1}/{gpG2}/{gpG3}  ALPHA:{gpAlpha}  •  {gpInteract}:CHAIN";
+                _cachedOutcomeNewDrop = $"[{gpInteract}] New Drop";
+                _cachedOutcomeRedeploy = $"[{gpInteract}] Redeploy";
+                _cachedPlayAgainLabel = $"PLAY AGAIN [{gpInteract}]";
+                _cachedScramblePrompt = $"WEDGED? HOLD [{gpAscend}] + LS TO SCRAMBLE";
+            }
+            else
+            {
+                _cachedInteractLabel = GamepadInteractLabel;
+                _cachedHealLabel = "GP D-UP";
+                _cachedGarageKeyLabel = GamepadGarageKeyLabel;
+                _cachedWgFooter = GamepadWgFooter;
+                _cachedOutcomeNewDrop = GamepadOutcomeNewDrop;
+                _cachedOutcomeRedeploy = GamepadOutcomeRedeploy;
+                _cachedPlayAgainLabel = "PLAY AGAIN [X]";
+                _cachedScramblePrompt = GamepadScramblePrompt;
+            }
         }
         else if (_inputBindings is { } bindings)
         {

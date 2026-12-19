@@ -1078,9 +1078,9 @@ public sealed class ThingBridgeTests
     }
 
     [Fact]
-    public void ThingHostSettingsReal87MemberSchemaBoundsAndEmbedRoundTrip()
+    public void ThingHostSettingsRealSchemaBoundsAndEmbedRoundTrip()
     {
-        Assert.Equal(87, SettingsSurfaceBuilder.StateMembers.Length);
+        Assert.Equal(89, SettingsSurfaceBuilder.StateMembers.Length);
 
         string kryptonPath = ResolveKryptonFontPath();
         byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
@@ -1156,6 +1156,91 @@ public sealed class ThingBridgeTests
         Assert.Equal(SettingsSurfaceBuilder.ControlsDiagramSlotKind, ctrlFrame.ReadSpanUtf8(embed.Off1, embed.Len1));
         Assert.Equal(SettingsSurfaceBuilder.ControlsDiagramSlotId, ctrlFrame.ReadSpanUtf8(embed.Off2, embed.Len2));
         Assert.True(embed.W >= 899f && embed.H >= 309f);
+    }
+
+    [Fact]
+    public void ThingHostPauseSurface_1280x720_TopHalfControlsEmbedAndBottomActionsFitZeroDiagnostics()
+    {
+        string kryptonPath = ResolveKryptonFontPath();
+        byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
+
+        using var host = new ThingHostSession("rtd.test", 15_000u);
+        uint f0 = host.RegisterFont(ttfBytes, 450f, 100f, 0f);
+        uint f1 = host.RegisterFont(ttfBytes, 600f, 100f, 0f);
+        uint f2 = host.RegisterFont(ttfBytes, 700f, 100f, 0f);
+        ImperialThingPalette.ApplyImperialTheme(host, f0, f1, f2);
+
+        host.RegisterSchema(MainMenuSurfaceBuilder.PauseStateSchema, MainMenuSurfaceBuilder.PauseStateMembers);
+        SurfaceDocument doc = MainMenuSurfaceBuilder.BuildPauseSurface();
+        host.AdmitSurface(doc);
+        host.ShowSurface(MainMenuSurfaceBuilder.DefaultProviderId, doc.RecordKey);
+        host.PushFocus(true);
+
+        void PushState(bool gamepadMode, bool listening, bool showBriefing, bool showBroadcast)
+        {
+            host.AdmitStateArray(
+                MainMenuSurfaceBuilder.DefaultProviderId,
+                MainMenuSurfaceBuilder.PauseStateSchema,
+                MainMenuSurfaceBuilder.PauseStateKey,
+                (ref MessagePackWriter w) =>
+                {
+                    w.WriteArrayHeader(MainMenuSurfaceBuilder.PauseStateMembers.Length);
+                    w.Write("SOLO — SION");
+                    w.Write("ALIVE: 8/12  ·  RING: PHASE 2");
+                    w.Write(string.Empty);
+                    w.Write(showBroadcast ? "PATRON DRONE: Strong opening engagement in sector 4." : string.Empty);
+                    w.Write(showBroadcast);
+                    w.Write("Map data: swisstopo");
+                    w.Write(true);
+                    w.Write(showBriefing);
+                    w.Write(!showBriefing);
+                    w.Write(!gamepadMode);
+                    w.Write(gamepadMode);
+                    w.Write(true); w.Write(false);
+                    w.Write(false); w.Write(true);
+                    w.Write(false); w.Write(true);
+                    w.Write(false); w.Write(true);
+                    w.Write(false); w.Write(true);
+                    w.Write(listening ? "PRESS BUTTON for Fire Group 1 (GAMEPAD)" : "Click any key or badge to rebind.");
+                    w.Write(!listening);
+                    w.Write(false);
+                    w.Write(listening);
+                    w.Write(false);
+                    w.Write(listening);
+                    w.Write(gamepadMode ? "LS: DRIVE  ·  RS: AIM  ·  START: PAUSE" : "All 30 actions bound.");
+                });
+        }
+
+        void AssertPauseFits(ThingFrameResult f, string label)
+        {
+            Assert.Empty(f.Diagnostics);
+            ThingCmd panel = f.Commands.First(c =>
+                c.Kind == ThingNative.CmdFillRect && c.W >= 400f && c.H >= 200f && (c.W < 1276f || c.H < 716f));
+            Assert.True(panel.X >= 0f && panel.Y >= 0f && panel.X + panel.W <= 1280.5f && panel.Y + panel.H <= 720.5f,
+                $"Expected {label} pause panel ({panel.X},{panel.Y},{panel.W},{panel.H}) to fit within 1280x720");
+        }
+
+        // 1. KB+M mode with broadcast & attribution visible -> fits 1280x720, emits top-half controls embed
+        PushState(gamepadMode: false, listening: false, showBriefing: false, showBroadcast: true);
+        ThingFrameResult kbmFrame = host.Frame(0, 1280f, 720f, 1f);
+        AssertPauseFits(kbmFrame, "PAUSE_KBM");
+        ThingCmd embed = Assert.Single(kbmFrame.Commands, c => c.Kind == ThingNative.CmdEmbed);
+        Assert.Equal(MainMenuSurfaceBuilder.PauseControlsSlotKind, kbmFrame.ReadSpanUtf8(embed.Off1, embed.Len1));
+        Assert.Equal(MainMenuSurfaceBuilder.PauseControlsSlotId, kbmFrame.ReadSpanUtf8(embed.Off2, embed.Len2));
+        Assert.True(embed.W >= 875f && embed.H >= 265f, $"Expected pause embed >= 875x265, got {embed.W}x{embed.H}");
+        Assert.True(embed.Y < 260f, $"Expected controls embed in top half of pause menu, got Y={embed.Y}");
+
+        // 2. Gamepad listening mode -> fits 1280x720 with 0 diagnostics
+        PushState(gamepadMode: true, listening: true, showBriefing: false, showBroadcast: true);
+        ThingFrameResult padFrame = host.Frame(16, 1280f, 720f, 1f);
+        AssertPauseFits(padFrame, "PAUSE_GAMEPAD_LISTENING");
+        Assert.Single(padFrame.Commands, c => c.Kind == ThingNative.CmdEmbed);
+
+        // 3. Field Briefing open -> hides embed, fits 1280x720 with 0 diagnostics
+        PushState(gamepadMode: false, listening: false, showBriefing: true, showBroadcast: false);
+        ThingFrameResult briefFrame = host.Frame(32, 1280f, 720f, 1f);
+        AssertPauseFits(briefFrame, "PAUSE_BRIEFING");
+        Assert.DoesNotContain(briefFrame.Commands, c => c.Kind == ThingNative.CmdEmbed);
     }
 
     [Fact]
@@ -1260,7 +1345,7 @@ public sealed class ThingBridgeTests
     [Fact]
     public void LobbySurfaceBuilder_1280x720_SoloHostedClient_ZeroDiagnosticsAndCommands()
     {
-        Assert.Equal(87, SettingsSurfaceBuilder.StateMembers.Length);
+        Assert.Equal(89, SettingsSurfaceBuilder.StateMembers.Length);
         Assert.DoesNotContain(LobbySurfaceBuilder.WeatherOptions, o =>
             o.Label.Contains("NIGHT", StringComparison.OrdinalIgnoreCase) ||
             o.Label.Contains("GOLDEN", StringComparison.OrdinalIgnoreCase));

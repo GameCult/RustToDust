@@ -640,6 +640,7 @@ public partial class Main : Node3D
         };
         _mainMenu.ReturnToMainMenuRequested += ReturnToMainMenu;
         _mainMenu.SettingsRequested += OpenSettingsFromCurrentScreen;
+        _mainMenu.BindInputBindings(_inputBindings, persistChanges: !IsAutomatedRun);
         AddChild(_mainMenu);
         _mainMenu.BindThingUi(_thingUi);
         _mainMenu.SetCosmetics(_gameSettings.Cosmetics);
@@ -2157,6 +2158,7 @@ public partial class Main : Node3D
                     BuildPauseControlsSummary(),
                     BuildPauseRecentBroadcast(),
                     BuildPauseAttribution());
+                _mainMenu.SyncPauseControlsMode(_gamepadState.UsingGamepadPrompts);
                 _mainMenu.SetOverlayKind(MainMenu.OverlayKind.PauseOverlay);
                 break;
 
@@ -3553,6 +3555,11 @@ public partial class Main : Node3D
             GetViewport().SetInputAsHandled();
             return;
         }
+        if (_screenMode == ClientScreenMode.PauseOverlay && _mainMenu.TryHandlePauseControlsInput(@event))
+        {
+            GetViewport().SetInputAsHandled();
+            return;
+        }
 
         bool isTextEditing = _thingUi.IsTextInputFocused
             || _hud.IsUiTextInputFocused
@@ -3612,7 +3619,7 @@ public partial class Main : Node3D
         }
         if (_screenMode == ClientScreenMode.PauseOverlay)
         {
-            if (@event is InputEventKey pk && pk.Pressed && !pk.Echo && pk.Keycode == Key.Escape)
+            if (@event is InputEventKey pk && pk.Pressed && !pk.Echo && pk.Keycode == Key.Escape && !_mainMenu.IsCapturingInput)
             {
                 if (_mainMenu.IsPauseBriefingOpen)
                 {
@@ -4831,6 +4838,14 @@ public partial class Main : Node3D
         if (isUiCursorMode)
         {
             _latestPadCombat = default;
+            bool isCapturingControls =
+                (_screenMode == ClientScreenMode.Settings && _settingsOverlay.IsCapturingInput) ||
+                (_screenMode == ClientScreenMode.PauseOverlay && _mainMenu.IsCapturingInput);
+            if (isCapturingControls)
+            {
+                _gamepadDriver.UpdateReticleVisual(false, 0f, 0f, false);
+                return;
+            }
             Viewport? vp = GetViewport();
             Vector2 vpSize = vp is not null ? vp.GetVisibleRect().Size : new Vector2(1280f, 720f);
             Vector2 curMouse = vp is not null ? vp.GetMousePosition() : vpSize * 0.5f;
@@ -4919,7 +4934,7 @@ public partial class Main : Node3D
 
         ReleaseGamepadSyntheticMouseButtonsSafe();
 
-        _latestPadCombat = _gamepadState.StepCombat(in _latestPadRaw, realDt, _opticalZoom.SensitivityScale);
+        _latestPadCombat = _gamepadState.StepCombat(in _latestPadRaw, realDt, _opticalZoom.SensitivityScale, _inputBindings);
         _gamepadDriver.UpdateReticleVisual(false, 0f, 0f, false);
         _hud.SetUsingGamepadPrompts(_gamepadState.UsingGamepadPrompts);
 
@@ -4962,6 +4977,12 @@ public partial class Main : Node3D
                 {
                     _interactQueued = true;
                 }
+            }
+
+            if (_latestPadCombat.Edges.UseRepairKit && !inPod)
+            {
+                _useRepairQueued = true;
+                _clientUseRepairSeq = _clientUseRepairSeq == byte.MaxValue ? (byte)1 : (byte)(_clientUseRepairSeq + 1);
             }
 
             if (_latestPadCombat.Edges.OpticalZoom &&

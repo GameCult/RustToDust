@@ -7,6 +7,12 @@ using System.Text.Json.Serialization;
 
 namespace RustToDust.Client;
 
+public enum ControlsInputMode
+{
+    KeyboardMouse = 0,
+    Gamepad = 1
+}
+
 public enum InputActionCategory
 {
     Movement = 0,
@@ -29,7 +35,9 @@ public enum InputDeviceKind
     None = 0,
     Key = 1,
     MouseButton = 2,
-    MouseWheel = 3
+    MouseWheel = 3,
+    GamepadButton = 4,
+    GamepadAxis = 5
 }
 
 [Flags]
@@ -104,6 +112,40 @@ public enum CanonicalMouseWheel
     Down = 2
 }
 
+public enum CanonicalGamepadButton
+{
+    None = 0,
+    A = 1,
+    B = 2,
+    X = 3,
+    Y = 4,
+    LeftBumper = 5,
+    RightBumper = 6,
+    Back = 7,
+    Start = 8,
+    LeftStick = 9,
+    RightStick = 10,
+    DpadUp = 11,
+    DpadDown = 12,
+    DpadLeft = 13,
+    DpadRight = 14
+}
+
+public enum CanonicalGamepadAxis
+{
+    None = 0,
+    TriggerLeft = 1,
+    TriggerRight = 2,
+    LeftStickUp = 3,
+    LeftStickDown = 4,
+    LeftStickLeft = 5,
+    LeftStickRight = 6,
+    RightStickUp = 7,
+    RightStickDown = 8,
+    RightStickLeft = 9,
+    RightStickRight = 10
+}
+
 public enum InputActionId
 {
     MoveForward = 0,
@@ -149,6 +191,7 @@ public readonly record struct InputBindingCode(
     public static readonly InputBindingCode None = default;
 
     public bool IsEmpty => Kind == InputDeviceKind.None || Code == 0;
+    public bool IsGamepad => Kind is InputDeviceKind.GamepadButton or InputDeviceKind.GamepadAxis;
 
     public static InputBindingCode FromKey(CanonicalKey key, InputModifiers modifiers = InputModifiers.None) =>
         key == CanonicalKey.None ? None : new InputBindingCode(InputDeviceKind.Key, (int)key, modifiers);
@@ -158,6 +201,12 @@ public readonly record struct InputBindingCode(
 
     public static InputBindingCode FromWheel(CanonicalMouseWheel wheel, InputModifiers modifiers = InputModifiers.None) =>
         wheel == CanonicalMouseWheel.None ? None : new InputBindingCode(InputDeviceKind.MouseWheel, (int)wheel, modifiers);
+
+    public static InputBindingCode FromGamepadButton(CanonicalGamepadButton button) =>
+        button == CanonicalGamepadButton.None ? None : new InputBindingCode(InputDeviceKind.GamepadButton, (int)button, InputModifiers.None);
+
+    public static InputBindingCode FromGamepadAxis(CanonicalGamepadAxis axis) =>
+        axis == CanonicalGamepadAxis.None ? None : new InputBindingCode(InputDeviceKind.GamepadAxis, (int)axis, InputModifiers.None);
 
     /// <summary>
     /// Base binding ignoring modifier chords, used to highlight physical keys on the ANSI-104 diagram.
@@ -176,6 +225,8 @@ public readonly record struct InputBindingCode(
             InputDeviceKind.Key when Enum.IsDefined((CanonicalKey)Code) => $"Key:{FormatSerializedKey((CanonicalKey)Code)}",
             InputDeviceKind.MouseButton when Enum.IsDefined((CanonicalMouseButton)Code) => $"Mouse:{(CanonicalMouseButton)Code}",
             InputDeviceKind.MouseWheel when Enum.IsDefined((CanonicalMouseWheel)Code) => $"Mouse:Wheel{(CanonicalMouseWheel)Code}",
+            InputDeviceKind.GamepadButton when Enum.IsDefined((CanonicalGamepadButton)Code) => $"Gamepad:{(CanonicalGamepadButton)Code}",
+            InputDeviceKind.GamepadAxis when Enum.IsDefined((CanonicalGamepadAxis)Code) => $"GamepadAxis:{(CanonicalGamepadAxis)Code}",
             _ => string.Empty
         };
 
@@ -271,6 +322,28 @@ public readonly record struct InputBindingCode(
             return false;
         }
 
+        if (kindToken.Equals("Gamepad", StringComparison.OrdinalIgnoreCase) ||
+            kindToken.Equals("JoyButton", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Enum.TryParse<CanonicalGamepadButton>(valToken, ignoreCase: true, out var gbtn) && gbtn != CanonicalGamepadButton.None)
+            {
+                result = FromGamepadButton(gbtn);
+                return true;
+            }
+            return false;
+        }
+
+        if (kindToken.Equals("GamepadAxis", StringComparison.OrdinalIgnoreCase) ||
+            kindToken.Equals("JoyAxis", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Enum.TryParse<CanonicalGamepadAxis>(valToken, ignoreCase: true, out var gaxis) && gaxis != CanonicalGamepadAxis.None)
+            {
+                result = FromGamepadAxis(gaxis);
+                return true;
+            }
+            return false;
+        }
+
         return false;
     }
 
@@ -299,6 +372,8 @@ public readonly record struct InputBindingCode(
                 _ => "WHL"
             },
             InputDeviceKind.Key => FormatShortKey((CanonicalKey)Code),
+            InputDeviceKind.GamepadButton => FormatShortGamepadButton((CanonicalGamepadButton)Code),
+            InputDeviceKind.GamepadAxis => FormatShortGamepadAxis((CanonicalGamepadAxis)Code),
             _ => "---"
         };
 
@@ -365,6 +440,40 @@ public readonly record struct InputBindingCode(
         _ => "?"
     };
 
+    private static string FormatShortGamepadButton(CanonicalGamepadButton btn) => btn switch
+    {
+        CanonicalGamepadButton.A => "GP A",
+        CanonicalGamepadButton.B => "GP B",
+        CanonicalGamepadButton.X => "GP X",
+        CanonicalGamepadButton.Y => "GP Y",
+        CanonicalGamepadButton.LeftBumper => "GP LB",
+        CanonicalGamepadButton.RightBumper => "GP RB",
+        CanonicalGamepadButton.Back => "GP BACK",
+        CanonicalGamepadButton.Start => "GP START",
+        CanonicalGamepadButton.LeftStick => "GP L3",
+        CanonicalGamepadButton.RightStick => "GP R3",
+        CanonicalGamepadButton.DpadUp => "GP D-UP",
+        CanonicalGamepadButton.DpadDown => "GP D-DN",
+        CanonicalGamepadButton.DpadLeft => "GP D-LT",
+        CanonicalGamepadButton.DpadRight => "GP D-RT",
+        _ => "GP ?"
+    };
+
+    private static string FormatShortGamepadAxis(CanonicalGamepadAxis axis) => axis switch
+    {
+        CanonicalGamepadAxis.TriggerLeft => "GP LT",
+        CanonicalGamepadAxis.TriggerRight => "GP RT",
+        CanonicalGamepadAxis.LeftStickUp => "GP LS-U",
+        CanonicalGamepadAxis.LeftStickDown => "GP LS-D",
+        CanonicalGamepadAxis.LeftStickLeft => "GP LS-L",
+        CanonicalGamepadAxis.LeftStickRight => "GP LS-R",
+        CanonicalGamepadAxis.RightStickUp => "GP RS-U",
+        CanonicalGamepadAxis.RightStickDown => "GP RS-D",
+        CanonicalGamepadAxis.RightStickLeft => "GP RS-L",
+        CanonicalGamepadAxis.RightStickRight => "GP RS-R",
+        _ => "GP AX"
+    };
+
     public override string ToString() => ToShortDisplayString();
 }
 
@@ -376,7 +485,8 @@ public sealed record InputActionDescriptor(
     InputConflictScope ConflictScope,
     bool IsRebindable,
     InputBindingCode DefaultPrimary,
-    InputBindingCode DefaultSecondary);
+    InputBindingCode DefaultSecondary,
+    InputBindingCode DefaultGamepad = default);
 
 public static class InputActionCatalog
 {
@@ -384,71 +494,101 @@ public static class InputActionCatalog
     {
         // Movement
         new(InputActionId.MoveForward, "Move Forward", "FORWARD", InputActionCategory.Movement, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.W), InputBindingCode.FromKey(CanonicalKey.Up)),
+            InputBindingCode.FromKey(CanonicalKey.W), InputBindingCode.FromKey(CanonicalKey.Up),
+            InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.LeftStickUp)),
         new(InputActionId.MoveBack, "Move Back", "BACK", InputActionCategory.Movement, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.S), InputBindingCode.FromKey(CanonicalKey.Down)),
+            InputBindingCode.FromKey(CanonicalKey.S), InputBindingCode.FromKey(CanonicalKey.Down),
+            InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.LeftStickDown)),
         new(InputActionId.SteerLeft, "Steer Left", "LEFT", InputActionCategory.Movement, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.A), InputBindingCode.FromKey(CanonicalKey.Left)),
+            InputBindingCode.FromKey(CanonicalKey.A), InputBindingCode.FromKey(CanonicalKey.Left),
+            InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.LeftStickLeft)),
         new(InputActionId.SteerRight, "Steer Right", "RIGHT", InputActionCategory.Movement, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.D), InputBindingCode.FromKey(CanonicalKey.Right)),
+            InputBindingCode.FromKey(CanonicalKey.D), InputBindingCode.FromKey(CanonicalKey.Right),
+            InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.LeftStickRight)),
         new(InputActionId.VtolAscend, "Climb / VTOL Ascend", "SCRAMBLE / UP", InputActionCategory.Movement, InputConflictScope.VtolAirborne, true,
-            InputBindingCode.FromKey(CanonicalKey.Space), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.Space), InputBindingCode.None,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.A)),
         new(InputActionId.VtolDescend, "VTOL Descend", "VTOL DN", InputActionCategory.Movement, InputConflictScope.VtolAirborne, true,
-            InputBindingCode.FromKey(CanonicalKey.C), InputBindingCode.FromKey(CanonicalKey.Ctrl)),
+            InputBindingCode.FromKey(CanonicalKey.C), InputBindingCode.FromKey(CanonicalKey.Ctrl),
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.B)),
         new(InputActionId.Brake, "Brake", "BRAKE", InputActionCategory.Movement, InputConflictScope.GroundBrake, true,
-            InputBindingCode.FromKey(CanonicalKey.Space), InputBindingCode.FromKey(CanonicalKey.Shift)),
+            InputBindingCode.FromKey(CanonicalKey.Space), InputBindingCode.FromKey(CanonicalKey.Shift),
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.LeftBumper)),
 
         // Weapons (Fork #1 Option A: Aetheria / MWO multi-trigger)
         new(InputActionId.FireGroup1, "Fire Group 1", "FIRE G1", InputActionCategory.Weapons, InputConflictScope.Global, true,
-            InputBindingCode.FromMouse(CanonicalMouseButton.Left), InputBindingCode.None),
+            InputBindingCode.FromMouse(CanonicalMouseButton.Left), InputBindingCode.None,
+            InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.TriggerRight)),
         new(InputActionId.FireGroup2, "Fire Group 2", "FIRE G2", InputActionCategory.Weapons, InputConflictScope.Global, true,
-            InputBindingCode.FromMouse(CanonicalMouseButton.Right), InputBindingCode.None),
+            InputBindingCode.FromMouse(CanonicalMouseButton.Right), InputBindingCode.None,
+            InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.TriggerLeft)),
         new(InputActionId.FireGroup3, "Fire Group 3", "FIRE G3", InputActionCategory.Weapons, InputConflictScope.Global, true,
-            InputBindingCode.FromMouse(CanonicalMouseButton.Middle), InputBindingCode.None),
+            InputBindingCode.FromMouse(CanonicalMouseButton.Middle), InputBindingCode.None,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.RightBumper)),
         new(InputActionId.FireGroup4, "Fire Group 4", "FIRE G4", InputActionCategory.Weapons, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.D4), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.D4), InputBindingCode.None,
+            InputBindingCode.None),
         new(InputActionId.FireGroup5, "Fire Group 5", "FIRE G5", InputActionCategory.Weapons, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.D5), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.D5), InputBindingCode.None,
+            InputBindingCode.None),
         new(InputActionId.FireGroup6, "Fire Group 6", "FIRE G6", InputActionCategory.Weapons, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.D6), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.D6), InputBindingCode.None,
+            InputBindingCode.None),
         new(InputActionId.AlphaStrike, "Alpha Fire", "ALPHA", InputActionCategory.Weapons, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.G), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.G), InputBindingCode.None,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Back)),
         new(InputActionId.Interact, "Bolt / Loot / Swap", "INTERACT", InputActionCategory.Weapons, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.E), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.E), InputBindingCode.None,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.X)),
 
         // Targeting
         new(InputActionId.TargetReticle, "Target Reticle", "TGT AIM", InputActionCategory.Targeting, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.T), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.T), InputBindingCode.None,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.RightStick)),
         new(InputActionId.TargetNearest, "Target Nearest", "TGT NEAR", InputActionCategory.Targeting, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.R), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.R), InputBindingCode.None,
+            InputBindingCode.None),
         new(InputActionId.TargetNext, "Target Next", "TGT NEXT", InputActionCategory.Targeting, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.X), InputBindingCode.FromMouse(CanonicalMouseButton.Forward)),
+            InputBindingCode.FromKey(CanonicalKey.X), InputBindingCode.FromMouse(CanonicalMouseButton.Forward),
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.DpadRight)),
         new(InputActionId.TargetPrev, "Target Previous", "TGT PREV", InputActionCategory.Targeting, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.Z), InputBindingCode.FromMouse(CanonicalMouseButton.Back)),
+            InputBindingCode.FromKey(CanonicalKey.Z), InputBindingCode.FromMouse(CanonicalMouseButton.Back),
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.DpadLeft)),
         new(InputActionId.ClearTarget, "Clear Target", "CLR TGT", InputActionCategory.Targeting, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.Backspace), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.Backspace), InputBindingCode.None,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.DpadDown)),
 
         // System
         new(InputActionId.ToggleGarage, "Garage / Inventory", "GARAGE", InputActionCategory.System, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.Tab), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.Tab), InputBindingCode.None,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Y)),
         new(InputActionId.ToggleMap, "Switch Map", "MAP", InputActionCategory.System, InputConflictScope.Global, true,
-            InputBindingCode.None, InputBindingCode.None),
+            InputBindingCode.None, InputBindingCode.None,
+            InputBindingCode.None),
         new(InputActionId.NetworkOverlay, "Network Overlay", "NET", InputActionCategory.System, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.F9), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.F9), InputBindingCode.None,
+            InputBindingCode.None),
         new(InputActionId.CameraZoomIn, "Zoom In", "ZOOM IN", InputActionCategory.System, InputConflictScope.Global, true,
-            InputBindingCode.FromWheel(CanonicalMouseWheel.Up), InputBindingCode.None),
+            InputBindingCode.FromWheel(CanonicalMouseWheel.Up), InputBindingCode.None,
+            InputBindingCode.None),
         new(InputActionId.CameraZoomOut, "Zoom Out", "ZOOM OUT", InputActionCategory.System, InputConflictScope.Global, true,
-            InputBindingCode.FromWheel(CanonicalMouseWheel.Down), InputBindingCode.None),
+            InputBindingCode.FromWheel(CanonicalMouseWheel.Down), InputBindingCode.None,
+            InputBindingCode.None),
         new(InputActionId.FullscreenToggle, "Fullscreen", "FULLSCR", InputActionCategory.System, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.F11), InputBindingCode.FromKey(CanonicalKey.Enter, InputModifiers.Alt)),
+            InputBindingCode.FromKey(CanonicalKey.F11), InputBindingCode.FromKey(CanonicalKey.Enter, InputModifiers.Alt),
+            InputBindingCode.None),
         new(InputActionId.NewMatch, "New Match", "NEW MATCH", InputActionCategory.System, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.F5), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.F5), InputBindingCode.None,
+            InputBindingCode.None),
         new(InputActionId.ToggleSettings, "Menu / Back", "MENU", InputActionCategory.System, InputConflictScope.Global, false,
-            InputBindingCode.FromKey(CanonicalKey.Escape), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.Escape), InputBindingCode.None,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Start)),
         new(InputActionId.OpticalZoom, "Optical Zoom", "OPT ZOOM", InputActionCategory.System, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.V), InputBindingCode.None),
+            InputBindingCode.FromKey(CanonicalKey.V), InputBindingCode.None,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.LeftStick)),
         new(InputActionId.UseRepairKit, "Use Repair Kit", "HEAL", InputActionCategory.Weapons, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.Q), InputBindingCode.FromKey(CanonicalKey.H))
+            InputBindingCode.FromKey(CanonicalKey.Q), InputBindingCode.FromKey(CanonicalKey.H),
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.DpadUp))
     };
 
     private static readonly Dictionary<InputActionId, InputActionDescriptor> ById = BuildLookup();
@@ -508,6 +648,8 @@ public sealed class InputBindings
     public const int CurrentSchemaVersion = 1;
     public const int SlotPrimary = 0;
     public const int SlotSecondary = 1;
+    public const int SlotGamepad = 2;
+    public const int SlotCount = 3;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -521,7 +663,7 @@ public sealed class InputBindings
     public InputBindings(string? storagePath = null)
     {
         _storagePath = string.IsNullOrWhiteSpace(storagePath) ? null : storagePath;
-        _slots = new InputBindingCode[InputActionCatalog.All.Count, 2];
+        _slots = new InputBindingCode[InputActionCatalog.All.Count, SlotCount];
         ResetFieldsToDefaults();
     }
 
@@ -531,18 +673,28 @@ public sealed class InputBindings
 
     public InputBindingCode GetSlot(InputActionId action, int slot)
     {
-        if (slot is < 0 or > 1)
+        if (slot is < 0 or >= SlotCount)
         {
-            throw new ArgumentOutOfRangeException(nameof(slot), slot, "Slot must be 0 (Primary) or 1 (Secondary).");
+            throw new ArgumentOutOfRangeException(nameof(slot), slot, "Slot must be 0 (Primary), 1 (Secondary), or 2 (Gamepad).");
         }
         return _slots[(int)action, slot];
     }
 
     public InputBindingCode GetPrimary(InputActionId action) => GetSlot(action, SlotPrimary);
     public InputBindingCode GetSecondary(InputActionId action) => GetSlot(action, SlotSecondary);
+    public InputBindingCode GetGamepad(InputActionId action) => GetSlot(action, SlotGamepad);
 
     public bool HasAnyBinding(InputActionId action) =>
         !GetPrimary(action).IsEmpty || !GetSecondary(action).IsEmpty;
+
+    public bool HasGamepadBinding(InputActionId action) =>
+        !GetGamepad(action).IsEmpty;
+
+    public string FormatGamepadLabel(InputActionId action)
+    {
+        var g = GetGamepad(action);
+        return g.IsEmpty ? "---" : g.ToShortDisplayString();
+    }
 
     public string FormatShortLabel(InputActionId action)
     {
@@ -565,7 +717,8 @@ public sealed class InputBindings
     }
 
     public static bool IsReservedSystemCode(InputBindingCode code) =>
-        code.Kind == InputDeviceKind.Key && (CanonicalKey)code.Code == CanonicalKey.Escape;
+        (code.Kind == InputDeviceKind.Key && (CanonicalKey)code.Code == CanonicalKey.Escape) ||
+        (code.Kind == InputDeviceKind.GamepadButton && (CanonicalGamepadButton)code.Code == CanonicalGamepadButton.Start);
 
     public void FindAllConflicts(
         InputBindingCode code,
@@ -591,7 +744,7 @@ public sealed class InputBindings
             {
                 continue;
             }
-            for (int slot = 0; slot < 2; slot++)
+            for (int slot = 0; slot < SlotCount; slot++)
             {
                 if (_slots[i, slot] == code)
                 {
@@ -625,7 +778,7 @@ public sealed class InputBindings
             {
                 continue;
             }
-            for (int slot = 0; slot < 2; slot++)
+            for (int slot = 0; slot < SlotCount; slot++)
             {
                 if (_slots[i, slot] == code)
                 {
@@ -667,9 +820,9 @@ public sealed class InputBindings
         bool swapOnConflict = false,
         bool persist = true)
     {
-        if (slot is < 0 or > 1)
+        if (slot is < 0 or >= SlotCount)
         {
-            throw new ArgumentOutOfRangeException(nameof(slot), slot, "Slot must be 0 (Primary) or 1 (Secondary).");
+            throw new ArgumentOutOfRangeException(nameof(slot), slot, "Slot must be 0 (Primary), 1 (Secondary), or 2 (Gamepad).");
         }
 
         var desc = InputActionCatalog.Get(action);
@@ -764,7 +917,7 @@ public sealed class InputBindings
         }
 
         // Deduplicate within the same action (moving between Primary/Secondary)
-        if (_slots[actionIdx, otherSlot] == code)
+        if (slot is SlotPrimary or SlotSecondary && _slots[actionIdx, otherSlot] == code)
         {
             _slots[actionIdx, otherSlot] = InputBindingCode.None;
         }
@@ -800,9 +953,9 @@ public sealed class InputBindings
 
     public bool Unbind(InputActionId action, int slot, bool persist = true)
     {
-        if (slot is < 0 or > 1)
+        if (slot is < 0 or >= SlotCount)
         {
-            throw new ArgumentOutOfRangeException(nameof(slot), slot, "Slot must be 0 or 1.");
+            throw new ArgumentOutOfRangeException(nameof(slot), slot, "Slot must be 0, 1, or 2.");
         }
 
         var desc = InputActionCatalog.Get(action);
@@ -835,13 +988,14 @@ public sealed class InputBindings
         }
 
         int idx = (int)action;
-        if (_slots[idx, 0].IsEmpty && _slots[idx, 1].IsEmpty)
+        if (_slots[idx, 0].IsEmpty && _slots[idx, 1].IsEmpty && _slots[idx, SlotGamepad].IsEmpty)
         {
             return false;
         }
 
         _slots[idx, 0] = InputBindingCode.None;
         _slots[idx, 1] = InputBindingCode.None;
+        _slots[idx, SlotGamepad] = InputBindingCode.None;
         if (persist)
         {
             Save();
@@ -859,14 +1013,18 @@ public sealed class InputBindings
         }
 
         int idx = (int)action;
-        bool anyChange = _slots[idx, 0] != desc.DefaultPrimary || _slots[idx, 1] != desc.DefaultSecondary;
+        bool anyChange = _slots[idx, 0] != desc.DefaultPrimary
+            || _slots[idx, 1] != desc.DefaultSecondary
+            || _slots[idx, SlotGamepad] != desc.DefaultGamepad;
 
         // Displace any conflicting holders of the default codes
         ClearConflictingHolders(action, desc.ConflictScope, desc.DefaultPrimary);
         ClearConflictingHolders(action, desc.ConflictScope, desc.DefaultSecondary);
+        ClearConflictingHolders(action, desc.ConflictScope, desc.DefaultGamepad);
 
         _slots[idx, 0] = desc.DefaultPrimary;
         _slots[idx, 1] = desc.DefaultSecondary;
+        _slots[idx, SlotGamepad] = desc.DefaultGamepad;
 
         if (persist)
         {
@@ -902,7 +1060,8 @@ public sealed class InputBindings
             map[id.ToString()] = new[]
             {
                 _slots[i, 0].Serialize(),
-                _slots[i, 1].Serialize()
+                _slots[i, 1].Serialize(),
+                _slots[i, SlotGamepad].Serialize()
             };
         }
 
@@ -959,7 +1118,7 @@ public sealed class InputBindings
             ResetFieldsToDefaults();
 
             var all = InputActionCatalog.All;
-            var needsFallback = new bool[all.Count, 2];
+            var needsFallback = new bool[all.Count, SlotCount];
 
             // Pass 1: apply all valid, non-reserved JSON bindings and clear conflicts
             for (int i = 0; i < all.Count; i++)
@@ -975,11 +1134,15 @@ public sealed class InputBindings
                     continue;
                 }
 
-                for (int slot = 0; slot < 2; slot++)
+                for (int slot = 0; slot < SlotCount; slot++)
                 {
                     if (slot >= rawSlots.Length)
                     {
-                        _slots[i, slot] = InputBindingCode.None;
+                        // Backward compatibility: legacy 2-slot keyboard-only JSON keeps default gamepad bindings.
+                        if (slot != SlotGamepad)
+                        {
+                            _slots[i, slot] = InputBindingCode.None;
+                        }
                         continue;
                     }
 
@@ -1007,13 +1170,18 @@ public sealed class InputBindings
             for (int i = 0; i < all.Count; i++)
             {
                 var desc = all[i];
-                for (int slot = 0; slot < 2; slot++)
+                for (int slot = 0; slot < SlotCount; slot++)
                 {
                     if (!needsFallback[i, slot])
                     {
                         continue;
                     }
-                    var fallback = slot == 0 ? desc.DefaultPrimary : desc.DefaultSecondary;
+                    var fallback = slot switch
+                    {
+                        SlotPrimary => desc.DefaultPrimary,
+                        SlotSecondary => desc.DefaultSecondary,
+                        _ => desc.DefaultGamepad
+                    };
                     if (!fallback.IsEmpty &&
                         !IsReservedSystemCode(fallback) &&
                         FindConflict(fallback, excludeAction: desc.Id, scope: desc.ConflictScope) is null)
@@ -1070,18 +1238,20 @@ public sealed class InputBindings
             {
                 _slots[i, 0] = desc.DefaultPrimary;
                 _slots[i, 1] = desc.DefaultSecondary;
+                _slots[i, SlotGamepad] = desc.DefaultGamepad;
                 continue;
             }
 
             if (IsReservedSystemCode(_slots[i, 0])) _slots[i, 0] = InputBindingCode.None;
             if (IsReservedSystemCode(_slots[i, 1])) _slots[i, 1] = InputBindingCode.None;
+            if (IsReservedSystemCode(_slots[i, SlotGamepad])) _slots[i, SlotGamepad] = InputBindingCode.None;
 
             if (!_slots[i, 0].IsEmpty && _slots[i, 0] == _slots[i, 1])
             {
                 _slots[i, 1] = InputBindingCode.None;
             }
 
-            for (int slot = 0; slot < 2; slot++)
+            for (int slot = 0; slot < SlotCount; slot++)
             {
                 var cur = _slots[i, slot];
                 if (cur.IsEmpty) continue;
@@ -1109,7 +1279,7 @@ public sealed class InputBindings
             {
                 continue;
             }
-            for (int slot = 0; slot < 2; slot++)
+            for (int slot = 0; slot < SlotCount; slot++)
             {
                 if (_slots[i, slot] == code)
                 {
@@ -1126,6 +1296,7 @@ public sealed class InputBindings
         {
             _slots[i, 0] = all[i].DefaultPrimary;
             _slots[i, 1] = all[i].DefaultSecondary;
+            _slots[i, SlotGamepad] = all[i].DefaultGamepad;
         }
     }
 
@@ -1134,7 +1305,9 @@ public sealed class InputBindings
         var all = InputActionCatalog.All;
         for (int i = 0; i < all.Count; i++)
         {
-            if (_slots[i, 0] != all[i].DefaultPrimary || _slots[i, 1] != all[i].DefaultSecondary)
+            if (_slots[i, 0] != all[i].DefaultPrimary ||
+                _slots[i, 1] != all[i].DefaultSecondary ||
+                _slots[i, SlotGamepad] != all[i].DefaultGamepad)
             {
                 return false;
             }
@@ -1142,5 +1315,11 @@ public sealed class InputBindings
         return true;
     }
 
-    private static string SlotName(int slot) => slot == SlotPrimary ? "Primary" : "Secondary";
+    private static string SlotName(int slot) => slot switch
+    {
+        SlotPrimary => "Primary",
+        SlotSecondary => "Secondary",
+        SlotGamepad => "Gamepad",
+        _ => "Slot"
+    };
 }

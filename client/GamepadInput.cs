@@ -103,11 +103,12 @@ public readonly record struct GamepadCombatEdgeActions(
     bool CameraZoomCycle,
     bool ToggleGarage,
     bool Pause,
-    bool CancelKillCam)
+    bool CancelKillCam,
+    bool UseRepairKit = false)
 {
     public bool HasAny =>
         Interact || OpticalZoom || TargetOp != TargetSelectionOp.None ||
-        CameraZoomCycle || ToggleGarage || Pause || CancelKillCam;
+        CameraZoomCycle || ToggleGarage || Pause || CancelKillCam || UseRepairKit;
 }
 
 public readonly record struct GamepadCombatSnapshot(
@@ -168,6 +169,8 @@ public sealed class GamepadControllerState
     private float _uiScrollAccum;
     private bool _rtRawPressed;
     private bool _ltRawPressed;
+    private bool _prevRtEffective;
+    private bool _prevLtEffective;
     private GamepadButton _prevRawButtons;
     private GamepadButton _suppressedCombatButtons;
     private bool _suppressCombatRtUntilRelease;
@@ -343,7 +346,8 @@ public sealed class GamepadControllerState
     public GamepadCombatSnapshot StepCombat(
         in GamepadRawSnapshot raw,
         float dt,
-        float opticalZoomSensitivityScale)
+        float opticalZoomSensitivityScale,
+        InputBindings? bindings = null)
     {
         bool transitioningFromUi = _wasInUiMode;
         if (transitioningFromUi)
@@ -360,6 +364,8 @@ public sealed class GamepadControllerState
         {
             _rtRawPressed = false;
             _ltRawPressed = false;
+            _prevRtEffective = false;
+            _prevLtEffective = false;
             _prevRawButtons = GamepadButton.None;
             _suppressedCombatButtons = GamepadButton.None;
             _suppressCombatRtUntilRelease = false;
@@ -376,6 +382,8 @@ public sealed class GamepadControllerState
             _suppressCombatRtUntilRelease = _rtRawPressed;
             _suppressCombatLtUntilRelease = _ltRawPressed;
             _prevRawButtons = raw.Buttons;
+            _prevRtEffective = false;
+            _prevLtEffective = false;
         }
         else
         {
@@ -391,6 +399,10 @@ public sealed class GamepadControllerState
 
         bool rtActive = _rtRawPressed && !_suppressCombatRtUntilRelease;
         bool ltActive = _ltRawPressed && !_suppressCombatLtUntilRelease;
+        bool rtJustPressed = rtActive && !_prevRtEffective;
+        bool ltJustPressed = ltActive && !_prevLtEffective;
+        _prevRtEffective = rtActive;
+        _prevLtEffective = ltActive;
 
         ShapeRadialStick(raw.LeftX, raw.LeftY, MoveDeadzone, MoveExponent, out float lsX, out float lsY);
         float moveThrottle = -lsY;
@@ -405,48 +417,116 @@ public sealed class GamepadControllerState
         float aimDeltaPitch = rsY * AimPitchRateRadPerSec * sensScale * clampedDt;
 
         byte fireMask = 0;
-        if (rtActive) fireMask |= 1 << 0;
-        if (ltActive) fireMask |= 1 << 1;
-        if ((effectiveButtons & GamepadButton.RightBumper) != 0) fireMask |= 1 << 2;
-        if ((effectiveButtons & GamepadButton.DpadUp) != 0) fireMask |= 1 << 3;
-        if ((effectiveButtons & GamepadButton.LeftBumper) != 0) fireMask |= WeaponGroupRules.AlphaStrikeBit;
-
-        bool ascendHeld = (effectiveButtons & GamepadButton.A) != 0;
-        bool descendHeld = (effectiveButtons & GamepadButton.B) != 0;
-        bool brakeHeld = (effectiveButtons & GamepadButton.B) != 0;
-
-        bool interact = (justPressed & GamepadButton.X) != 0;
-        bool opticalZoom = (justPressed & GamepadButton.Y) != 0;
-        bool cameraZoomCycle = (justPressed & GamepadButton.LeftStick) != 0;
-        bool toggleGarage = (justPressed & GamepadButton.Back) != 0;
-        bool pause = (justPressed & GamepadButton.Start) != 0;
-
+        bool ascendHeld;
+        bool descendHeld;
+        bool brakeHeld;
+        bool interact;
+        bool useRepairKit = false;
+        bool opticalZoom;
+        bool cameraZoomCycle;
+        bool toggleGarage;
+        bool pause;
         TargetSelectionOp targetOp = TargetSelectionOp.None;
         bool preferReticle = false;
-        if ((justPressed & GamepadButton.RightStick) != 0)
+
+        if (bindings is not null)
         {
-            targetOp = TargetSelectionOp.SelectUnderReticle;
-            preferReticle = true;
+            // Allow digital button/axis overrides for movement in addition to analog Left Stick
+            float fwdVal = EvaluateGamepadAxisOrButton(bindings.GetGamepad(InputActionId.MoveForward), effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY, out bool fwdIsLs);
+            float backVal = EvaluateGamepadAxisOrButton(bindings.GetGamepad(InputActionId.MoveBack), effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY, out bool backIsLs);
+            float leftVal = EvaluateGamepadAxisOrButton(bindings.GetGamepad(InputActionId.SteerLeft), effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY, out bool leftIsLs);
+            float rightVal = EvaluateGamepadAxisOrButton(bindings.GetGamepad(InputActionId.SteerRight), effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY, out bool rightIsLs);
+            if (!fwdIsLs && fwdVal > 0f) moveThrottle = Math.Clamp(moveThrottle + fwdVal, -1f, 1f);
+            if (!backIsLs && backVal > 0f) moveThrottle = Math.Clamp(moveThrottle - backVal, -1f, 1f);
+            if (!leftIsLs && leftVal > 0f) moveSteer = Math.Clamp(moveSteer - leftVal, -1f, 1f);
+            if (!rightIsLs && rightVal > 0f) moveSteer = Math.Clamp(moveSteer + rightVal, -1f, 1f);
+
+            if (IsGamepadActionHeld(bindings, InputActionId.FireGroup1, effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY)) fireMask |= 1 << 0;
+            if (IsGamepadActionHeld(bindings, InputActionId.FireGroup2, effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY)) fireMask |= 1 << 1;
+            if (IsGamepadActionHeld(bindings, InputActionId.FireGroup3, effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY)) fireMask |= 1 << 2;
+            if (IsGamepadActionHeld(bindings, InputActionId.FireGroup4, effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY)) fireMask |= 1 << 3;
+            if (IsGamepadActionHeld(bindings, InputActionId.FireGroup5, effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY)) fireMask |= 1 << 4;
+            if (IsGamepadActionHeld(bindings, InputActionId.FireGroup6, effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY)) fireMask |= 1 << 5;
+            if (IsGamepadActionHeld(bindings, InputActionId.AlphaStrike, effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY)) fireMask |= WeaponGroupRules.AlphaStrikeBit;
+
+            ascendHeld = IsGamepadActionHeld(bindings, InputActionId.VtolAscend, effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY);
+            descendHeld = IsGamepadActionHeld(bindings, InputActionId.VtolDescend, effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY);
+            brakeHeld = IsGamepadActionHeld(bindings, InputActionId.Brake, effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY);
+
+            interact = IsGamepadActionJustPressed(bindings, InputActionId.Interact, justPressed, rtJustPressed, ltJustPressed);
+            useRepairKit = IsGamepadActionJustPressed(bindings, InputActionId.UseRepairKit, justPressed, rtJustPressed, ltJustPressed);
+            opticalZoom = IsGamepadActionJustPressed(bindings, InputActionId.OpticalZoom, justPressed, rtJustPressed, ltJustPressed);
+            cameraZoomCycle = IsGamepadActionJustPressed(bindings, InputActionId.CameraZoomIn, justPressed, rtJustPressed, ltJustPressed)
+                || IsGamepadActionJustPressed(bindings, InputActionId.CameraZoomOut, justPressed, rtJustPressed, ltJustPressed);
+            toggleGarage = IsGamepadActionJustPressed(bindings, InputActionId.ToggleGarage, justPressed, rtJustPressed, ltJustPressed);
+            pause = IsGamepadActionJustPressed(bindings, InputActionId.ToggleSettings, justPressed, rtJustPressed, ltJustPressed);
+
+            if (IsGamepadActionJustPressed(bindings, InputActionId.TargetReticle, justPressed, rtJustPressed, ltJustPressed))
+            {
+                targetOp = TargetSelectionOp.SelectUnderReticle;
+                preferReticle = true;
+            }
+            else if (IsGamepadActionJustPressed(bindings, InputActionId.TargetNearest, justPressed, rtJustPressed, ltJustPressed))
+            {
+                targetOp = TargetSelectionOp.SelectNearest;
+            }
+            else if (IsGamepadActionJustPressed(bindings, InputActionId.ClearTarget, justPressed, rtJustPressed, ltJustPressed))
+            {
+                targetOp = TargetSelectionOp.Clear;
+            }
+            else if (IsGamepadActionJustPressed(bindings, InputActionId.TargetNext, justPressed, rtJustPressed, ltJustPressed))
+            {
+                targetOp = TargetSelectionOp.CycleNext;
+            }
+            else if (IsGamepadActionJustPressed(bindings, InputActionId.TargetPrev, justPressed, rtJustPressed, ltJustPressed))
+            {
+                targetOp = TargetSelectionOp.CyclePrev;
+            }
         }
-        else if ((justPressed & GamepadButton.DpadDown) != 0)
+        else
         {
-            targetOp = TargetSelectionOp.Clear;
-        }
-        else if ((justPressed & GamepadButton.DpadRight) != 0)
-        {
-            targetOp = TargetSelectionOp.CycleNext;
-        }
-        else if ((justPressed & GamepadButton.DpadLeft) != 0)
-        {
-            targetOp = TargetSelectionOp.CyclePrev;
+            if (rtActive) fireMask |= 1 << 0;
+            if (ltActive) fireMask |= 1 << 1;
+            if ((effectiveButtons & GamepadButton.RightBumper) != 0) fireMask |= 1 << 2;
+            if ((effectiveButtons & GamepadButton.DpadUp) != 0) fireMask |= 1 << 3;
+            if ((effectiveButtons & GamepadButton.LeftBumper) != 0) fireMask |= WeaponGroupRules.AlphaStrikeBit;
+
+            ascendHeld = (effectiveButtons & GamepadButton.A) != 0;
+            descendHeld = (effectiveButtons & GamepadButton.B) != 0;
+            brakeHeld = (effectiveButtons & GamepadButton.B) != 0;
+
+            interact = (justPressed & GamepadButton.X) != 0;
+            opticalZoom = (justPressed & GamepadButton.Y) != 0;
+            cameraZoomCycle = (justPressed & GamepadButton.LeftStick) != 0;
+            toggleGarage = (justPressed & GamepadButton.Back) != 0;
+            pause = (justPressed & GamepadButton.Start) != 0;
+
+            if ((justPressed & GamepadButton.RightStick) != 0)
+            {
+                targetOp = TargetSelectionOp.SelectUnderReticle;
+                preferReticle = true;
+            }
+            else if ((justPressed & GamepadButton.DpadDown) != 0)
+            {
+                targetOp = TargetSelectionOp.Clear;
+            }
+            else if ((justPressed & GamepadButton.DpadRight) != 0)
+            {
+                targetOp = TargetSelectionOp.CycleNext;
+            }
+            else if ((justPressed & GamepadButton.DpadLeft) != 0)
+            {
+                targetOp = TargetSelectionOp.CyclePrev;
+            }
         }
 
         bool hasActive =
             lsX != 0f || lsY != 0f ||
             rsX != 0f || rsY != 0f ||
             fireMask != 0 ||
-            ascendHeld || descendHeld ||
-            justPressed != GamepadButton.None;
+            ascendHeld || descendHeld || brakeHeld ||
+            justPressed != GamepadButton.None ||
+            rtJustPressed || ltJustPressed;
 
         if (hasActive)
         {
@@ -473,7 +553,121 @@ public sealed class GamepadControllerState
                 CameraZoomCycle: cameraZoomCycle,
                 ToggleGarage: toggleGarage,
                 Pause: pause,
-                CancelKillCam: hasActive));
+                CancelKillCam: hasActive,
+                UseRepairKit: useRepairKit));
+    }
+
+    private static GamepadButton ToButtonFlag(CanonicalGamepadButton btn) => btn switch
+    {
+        CanonicalGamepadButton.A => GamepadButton.A,
+        CanonicalGamepadButton.B => GamepadButton.B,
+        CanonicalGamepadButton.X => GamepadButton.X,
+        CanonicalGamepadButton.Y => GamepadButton.Y,
+        CanonicalGamepadButton.LeftBumper => GamepadButton.LeftBumper,
+        CanonicalGamepadButton.RightBumper => GamepadButton.RightBumper,
+        CanonicalGamepadButton.Back => GamepadButton.Back,
+        CanonicalGamepadButton.Start => GamepadButton.Start,
+        CanonicalGamepadButton.LeftStick => GamepadButton.LeftStick,
+        CanonicalGamepadButton.RightStick => GamepadButton.RightStick,
+        CanonicalGamepadButton.DpadUp => GamepadButton.DpadUp,
+        CanonicalGamepadButton.DpadDown => GamepadButton.DpadDown,
+        CanonicalGamepadButton.DpadLeft => GamepadButton.DpadLeft,
+        CanonicalGamepadButton.DpadRight => GamepadButton.DpadRight,
+        _ => GamepadButton.None
+    };
+
+    private static float EvaluateGamepadAxisOrButton(
+        InputBindingCode code,
+        GamepadButton effectiveButtons,
+        bool rtActive,
+        bool ltActive,
+        float lsX,
+        float lsY,
+        float rsX,
+        float rsY,
+        out bool isLeftStickAxis)
+    {
+        isLeftStickAxis = false;
+        if (code.IsEmpty) return 0f;
+
+        if (code.Kind == InputDeviceKind.GamepadButton)
+        {
+            return (effectiveButtons & ToButtonFlag((CanonicalGamepadButton)code.Code)) != 0 ? 1f : 0f;
+        }
+
+        if (code.Kind == InputDeviceKind.GamepadAxis)
+        {
+            switch ((CanonicalGamepadAxis)code.Code)
+            {
+                case CanonicalGamepadAxis.TriggerRight: return rtActive ? 1f : 0f;
+                case CanonicalGamepadAxis.TriggerLeft: return ltActive ? 1f : 0f;
+                case CanonicalGamepadAxis.LeftStickUp: isLeftStickAxis = true; return MathF.Max(0f, -lsY);
+                case CanonicalGamepadAxis.LeftStickDown: isLeftStickAxis = true; return MathF.Max(0f, lsY);
+                case CanonicalGamepadAxis.LeftStickLeft: isLeftStickAxis = true; return MathF.Max(0f, -lsX);
+                case CanonicalGamepadAxis.LeftStickRight: isLeftStickAxis = true; return MathF.Max(0f, lsX);
+                case CanonicalGamepadAxis.RightStickUp: return MathF.Max(0f, -rsY);
+                case CanonicalGamepadAxis.RightStickDown: return MathF.Max(0f, rsY);
+                case CanonicalGamepadAxis.RightStickLeft: return MathF.Max(0f, -rsX);
+                case CanonicalGamepadAxis.RightStickRight: return MathF.Max(0f, rsX);
+            }
+        }
+        return 0f;
+    }
+
+    private static bool IsGamepadActionHeld(
+        InputBindings bindings,
+        InputActionId action,
+        GamepadButton effectiveButtons,
+        bool rtActive,
+        bool ltActive,
+        float lsX,
+        float lsY,
+        float rsX,
+        float rsY)
+    {
+        var code = bindings.GetGamepad(action);
+        if (code.IsEmpty) return false;
+        return code.Kind switch
+        {
+            InputDeviceKind.GamepadButton => (effectiveButtons & ToButtonFlag((CanonicalGamepadButton)code.Code)) != 0,
+            InputDeviceKind.GamepadAxis => (CanonicalGamepadAxis)code.Code switch
+            {
+                CanonicalGamepadAxis.TriggerRight => rtActive,
+                CanonicalGamepadAxis.TriggerLeft => ltActive,
+                CanonicalGamepadAxis.LeftStickUp => -lsY > 0.25f,
+                CanonicalGamepadAxis.LeftStickDown => lsY > 0.25f,
+                CanonicalGamepadAxis.LeftStickLeft => -lsX > 0.25f,
+                CanonicalGamepadAxis.LeftStickRight => lsX > 0.25f,
+                CanonicalGamepadAxis.RightStickUp => -rsY > 0.25f,
+                CanonicalGamepadAxis.RightStickDown => rsY > 0.25f,
+                CanonicalGamepadAxis.RightStickLeft => -rsX > 0.25f,
+                CanonicalGamepadAxis.RightStickRight => rsX > 0.25f,
+                _ => false
+            },
+            _ => false
+        };
+    }
+
+    private static bool IsGamepadActionJustPressed(
+        InputBindings bindings,
+        InputActionId action,
+        GamepadButton justPressed,
+        bool rtJustPressed,
+        bool ltJustPressed)
+    {
+        var code = bindings.GetGamepad(action);
+        if (code.IsEmpty) return false;
+        return code.Kind switch
+        {
+            InputDeviceKind.GamepadButton => (justPressed & ToButtonFlag((CanonicalGamepadButton)code.Code)) != 0,
+            InputDeviceKind.GamepadAxis => (CanonicalGamepadAxis)code.Code switch
+            {
+                CanonicalGamepadAxis.TriggerRight => rtJustPressed,
+                CanonicalGamepadAxis.TriggerLeft => ltJustPressed,
+                _ => false
+            },
+            _ => false
+        };
     }
 
     public static PlayerInput ComputeMergedCombatInput(

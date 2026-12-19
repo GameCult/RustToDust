@@ -34,6 +34,8 @@ public static class MainMenuSurfaceBuilder
     public const string MainMenuStateKey = "rtd:state:main_menu";
     public const string PauseStateSchema = "rtd.pause.state.v1";
     public const string PauseStateKey = "rtd:state:pause";
+    public const string PauseControlsSlotKind = SettingsSurfaceBuilder.ControlsDiagramSlotKind;
+    public const string PauseControlsSlotId = "pause_controls";
     public const string StockOptionValue = "stock";
 
     public static readonly string[] BaseMainMenuStateMembers =
@@ -68,7 +70,19 @@ public static class MainMenuSurfaceBuilder
         "show_broadcast",
         "attribution",
         "show_attrib",
-        "show_briefing"
+        "show_briefing",
+        "not_briefing",
+        "pctrl_mode_kbm",
+        "pctrl_mode_pad",
+        "pctrl_cat_all", "pctrl_cat_all_off",
+        "pctrl_cat_move", "pctrl_cat_move_off",
+        "pctrl_cat_weap", "pctrl_cat_weap_off",
+        "pctrl_cat_targ", "pctrl_cat_targ_off",
+        "pctrl_cat_sys", "pctrl_cat_sys_off",
+        "pctrl_status",
+        "pctrl_st_muted", "pctrl_st_cyan", "pctrl_st_gold", "pctrl_st_red",
+        "pctrl_listening",
+        "pctrl_summary"
     };
 
     public static string[] BuildMainMenuSchemaMembers()
@@ -423,50 +437,103 @@ public static class MainMenuSurfaceBuilder
     {
         var st = new StateRef(DefaultProviderId, PauseStateSchema, PauseStateKey);
 
+        var headerRow = Row("pause_hdr_row", new ThingNode[]
+        {
+            Label("pause_title", "PAUSED", "heading_orange"),
+            BoundLabel("pause_ctx", st, "context", "caption"),
+            new BoxNode(Common("pause_hdr_spacer"), MakeStyle(grow: 1.0), EmptyPaint, new RoleGroup(), Array.Empty<ThingNode>()),
+            BoundLabel("pause_telemetry", st, "telemetry", "caption_cyan_sm")
+        }, gap: 12.0, alignItems: new ItemAlignCenter());
+
+        var ctrlToolbar = Row("pause_ctrl_bar", new ThingNode[]
+        {
+            Label("pause_ctrl_hdr", "CONTROLS", "caption_gold"),
+            SegmentedButton("pctrl_btn_kbm", "KB + MOUSE", "pause_ctrl_mode_kbm", ImperialThingPalette.GoldCol, StateBindBool(st, "pctrl_mode_kbm"), StateBindBool(st, "pctrl_mode_pad"), minHeight: 26.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 92.0),
+            SegmentedButton("pctrl_btn_pad", "GAMEPAD", "pause_ctrl_mode_pad", ImperialThingPalette.GoldCol, StateBindBool(st, "pctrl_mode_pad"), StateBindBool(st, "pctrl_mode_kbm"), minHeight: 26.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 82.0),
+            SegmentedButton("pctrl_btn_all", "ALL", "pause_ctrl_cat_all", ImperialThingPalette.CyanCol, StateBindBool(st, "pctrl_cat_all"), StateBindBool(st, "pctrl_cat_all_off"), minHeight: 26.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 58.0),
+            SegmentedButton("pctrl_btn_move", "MOVE", "pause_ctrl_cat_move", ImperialThingPalette.CyanCol, StateBindBool(st, "pctrl_cat_move"), StateBindBool(st, "pctrl_cat_move_off"), minHeight: 26.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 64.0),
+            SegmentedButton("pctrl_btn_weap", "WEAPONS", "pause_ctrl_cat_weap", ImperialThingPalette.CyanCol, StateBindBool(st, "pctrl_cat_weap"), StateBindBool(st, "pctrl_cat_weap_off"), minHeight: 26.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 74.0),
+            SegmentedButton("pctrl_btn_targ", "TARGET", "pause_ctrl_cat_targ", ImperialThingPalette.CyanCol, StateBindBool(st, "pctrl_cat_targ"), StateBindBool(st, "pctrl_cat_targ_off"), minHeight: 26.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 68.0),
+            SegmentedButton("pctrl_btn_sys", "SYS", "pause_ctrl_cat_sys", ImperialThingPalette.CyanCol, StateBindBool(st, "pctrl_cat_sys"), StateBindBool(st, "pctrl_cat_sys_off"), minHeight: 26.0, activeTextStyle: "button_xs_active", inactiveTextStyle: "button_xs_muted", grow: 0.0, width: 54.0),
+            new BoxNode(Common("pctrl_bar_spacer"), MakeStyle(grow: 1.0), EmptyPaint, new RoleGroup(), Array.Empty<ThingNode>()),
+            ImperialButton("pctrl_btn_reset", "RESET DEFAULTS", "pause_ctrl_reset", ImperialThingPalette.GoldCol, minHeight: 26.0, textStyle: "button_xs", width: 122.0)
+        }, gap: 5.0, alignItems: new ItemAlignCenter());
+
+        var ctrlStatusRow = Row("pause_ctrl_status_row", new ThingNode[]
+        {
+            new BoxNode(
+                Common("pctrl_status_box"),
+                MakeStyle(direction: new DirectionRow(), grow: 1.0, shrink: 1.0, basis: Px(0.0), alignItems: new ItemAlignCenter()),
+                EmptyPaint,
+                new RoleGroup(),
+                new ThingNode[]
+                {
+                    BoundLabel("pctrl_st_m", st, "pctrl_status", "caption", visible: StateBindBool(st, "pctrl_st_muted")),
+                    BoundLabel("pctrl_st_c", st, "pctrl_status", "caption_cyan", visible: StateBindBool(st, "pctrl_st_cyan")),
+                    BoundLabel("pctrl_st_g", st, "pctrl_status", "caption_gold", visible: StateBindBool(st, "pctrl_st_gold")),
+                    BoundLabel("pctrl_st_r", st, "pctrl_status", "caption_red", visible: StateBindBool(st, "pctrl_st_red"))
+                }),
+            ImperialButton("pctrl_btn_unbind", "UNBIND", "pause_ctrl_unbind", ImperialThingPalette.RedCol, minHeight: 22.0, textStyle: "button_xs", width: 72.0, visible: StateBindBool(st, "pctrl_listening")),
+            ImperialButton("pctrl_btn_cancel", "CANCEL [ESC]", "pause_ctrl_cancel", ImperialThingPalette.OrangeCol, minHeight: 22.0, textStyle: "button_xs", width: 102.0, visible: StateBindBool(st, "pctrl_listening"))
+        }, gap: 6.0);
+
+        var topControlsSection = Col("pause_controls_section", new ThingNode[]
+        {
+            ctrlToolbar,
+            ctrlStatusRow,
+            Embed("pause_ctrl_embed", PauseControlsSlotKind, PauseControlsSlotId, width: 880.0, height: 270.0),
+            BoundLabel("pause_ctrl_summary", st, "pctrl_summary", "caption_muted")
+        }, gap: 5.0, visible: StateBindBool(st, "not_briefing"));
+
+        var pauseBriefing = BuildFieldBriefingPanel("pause_briefing", StateBindBool(st, "show_briefing"), "pause_briefing_close", topMargin: 0.0);
+
+        var primaryActionsRow = Row("pause_actions_primary", new ThingNode[]
+        {
+            ImperialButton("pause_btn_resume", "RESUME", "pause_resume", ImperialThingPalette.OliveCol, minHeight: 34.0, grow: 1.5),
+            ImperialButton("pause_btn_briefing", "FIELD BRIEFING", "pause_toggle_briefing", ImperialThingPalette.CyanCol, minHeight: 34.0, textStyle: "button_sm", grow: 1.0),
+            ImperialButton("pause_btn_settings", "SETTINGS", "pause_settings", ImperialThingPalette.CyanCol, minHeight: 34.0, grow: 1.0)
+        }, gap: 8.0);
+
+        var secondaryActionsRow = Row("pause_actions_secondary", new ThingNode[]
+        {
+            ImperialButton("pause_btn_menu", "RETURN TO MAIN MENU", "pause_main_menu", ImperialThingPalette.OrangeCol, minHeight: 30.0, textStyle: "button_sm", grow: 1.2),
+            ImperialButton("pause_btn_quit", "QUIT", "pause_quit", ImperialThingPalette.RedCol, minHeight: 30.0, textStyle: "button_sm", grow: 0.8)
+        }, gap: 8.0);
+
         var panel = ImperialPanel(
             "pause_panel",
             ImperialThingPalette.OrangeCol,
             new ThingNode[]
             {
-                CenteredLabel("pause_title", LiteralText("PAUSED"), "heading_orange"),
-                CenteredLabel("pause_ctx", StateBindText(st, "context"), "caption"),
-                BoundLabel("pause_telemetry", st, "telemetry", "caption_cyan_sm", wrap: true, maxLines: 2),
-                Divider("pause_div"),
-                Label("pause_ctrl_hdr", "CONTROLS", "caption_gold"),
-                BoundLabel("pause_controls", st, "controls", "caption_muted", wrap: true, maxLines: 4),
+                headerRow,
+                Divider("pause_div_top"),
+                topControlsSection,
+                pauseBriefing,
                 Col("pause_bcast_box", new ThingNode[]
                 {
                     Divider("pause_div_bc"),
-                    Label("pause_bc_hdr", "RECENT BROADCAST", "caption_gold"),
-                    BoundLabel("pause_broadcast", st, "broadcast", "caption_light", wrap: true, maxLines: 4)
+                    Row("pause_bc_row", new ThingNode[]
+                    {
+                        FixedLabel("pause_bc_hdr", "BROADCAST:", 92.0, "caption_gold"),
+                        BoundLabel("pause_broadcast", st, "broadcast", "caption_light", wrap: true, maxLines: 2)
+                    }, gap: 6.0, alignItems: new ItemAlignCenter())
                 }, gap: 4.0, visible: StateBindBool(st, "show_broadcast")),
                 Divider("pause_div_actions"),
-                ImperialButton("pause_btn_resume", "RESUME", "pause_resume", ImperialThingPalette.OliveCol, minHeight: 36.0),
-                ImperialButton("pause_btn_briefing", "FIELD BRIEFING", "pause_toggle_briefing", ImperialThingPalette.CyanCol, minHeight: 34.0, textStyle: "button_sm"),
-                ImperialButton("pause_btn_settings", "SETTINGS", "pause_settings", ImperialThingPalette.CyanCol, minHeight: 36.0),
-                ImperialButton("pause_btn_menu", "RETURN TO MAIN MENU", "pause_main_menu", ImperialThingPalette.OrangeCol, minHeight: 36.0),
-                ImperialButton("pause_btn_quit", "QUIT", "pause_quit", ImperialThingPalette.RedCol, minHeight: 34.0, textStyle: "button_sm"),
+                primaryActionsRow,
+                secondaryActionsRow,
                 BoundLabel("pause_attrib", st, "attribution", "caption_muted", visible: StateBindBool(st, "show_attrib"))
             },
-            gap: 8.0,
-            padH: 20.0,
-            padV: 16.0,
-            bgAlpha: 240,
+            gap: 6.0,
+            padH: 18.0,
+            padV: 12.0,
+            bgAlpha: 242,
             borderWidth: 2.0,
             cornerLen: 16.0,
-            width: Px(460.0));
-
-        var pauseBriefing = BuildFieldBriefingPanel("pause_briefing", StateBindBool(st, "show_briefing"), "pause_briefing_close", topMargin: 0.0);
-
-        var row = Row(
-            "pause_root",
-            new ThingNode[] { panel, pauseBriefing },
-            gap: 22.0,
-            alignItems: new ItemAlignCenter());
+            width: Px(920.0));
 
         var scrim = Col(
             "pause_scrim",
-            new ThingNode[] { row },
+            new ThingNode[] { panel },
             width: Pct(100.0),
             height: Pct(100.0),
             alignItems: new ItemAlignCenter(),
@@ -487,7 +554,17 @@ public static class MainMenuSurfaceBuilder
                 Cmd("pause_briefing_close"),
                 Cmd("pause_settings"),
                 Cmd("pause_main_menu"),
-                Cmd("pause_quit")
+                Cmd("pause_quit"),
+                Cmd("pause_ctrl_mode_kbm"),
+                Cmd("pause_ctrl_mode_pad"),
+                Cmd("pause_ctrl_cat_all"),
+                Cmd("pause_ctrl_cat_move"),
+                Cmd("pause_ctrl_cat_weap"),
+                Cmd("pause_ctrl_cat_targ"),
+                Cmd("pause_ctrl_cat_sys"),
+                Cmd("pause_ctrl_unbind"),
+                Cmd("pause_ctrl_cancel"),
+                Cmd("pause_ctrl_reset")
             });
     }
 }
@@ -527,6 +604,12 @@ public sealed class MainMenuController
     private string _pauseAttribution = string.Empty;
     private bool _pauseShowAttrib;
     private bool _pauseBriefingOpen;
+    private int _pauseControlsInputMode;
+    private int _pauseControlsCategoryFilter = -1;
+    private string _pauseControlsStatus = "Click any key or badge to rebind (right-click for Secondary), or drag to assign.";
+    private int _pauseControlsStatusColorKind;
+    private bool _pauseControlsListening;
+    private string _pauseControlsSummary = string.Empty;
 
     public event Action<string>? SoloMenuRequested;
     public event Action<string>? ServerBrowserRequested;
@@ -545,6 +628,11 @@ public sealed class MainMenuController
     public event Action? UnlinkBifrostRequested;
     public event Action? OpenClaimVerificationUrlRequested;
     public event Action? CopyClaimCodeRequested;
+    public event Action<int>? PauseControlsModeRequested;
+    public event Action<int>? PauseControlsCategoryRequested;
+    public event Action? PauseControlsUnbindRequested;
+    public event Action? PauseControlsCancelCaptureRequested;
+    public event Action? PauseControlsResetDefaultsRequested;
 
     public OverlayKind CurrentOverlayKind => _overlayKind;
     public bool IsHostPanelOpen => _hostPanelOpen;
@@ -799,6 +887,23 @@ public sealed class MainMenuController
             });
     }
 
+    public void SetPauseControlsState(
+        int inputMode,
+        int categoryFilter,
+        string statusText,
+        int statusColorKind,
+        bool listening,
+        string summaryText)
+    {
+        _pauseControlsInputMode = inputMode;
+        _pauseControlsCategoryFilter = categoryFilter;
+        _pauseControlsStatus = statusText ?? string.Empty;
+        _pauseControlsStatusColorKind = statusColorKind;
+        _pauseControlsListening = listening;
+        _pauseControlsSummary = summaryText ?? string.Empty;
+        PushPauseState();
+    }
+
     public void PushPauseState()
     {
         if (_ui is null)
@@ -821,6 +926,26 @@ public sealed class MainMenuController
                 w.Write(_pauseAttribution);
                 w.Write(_pauseShowAttrib);
                 w.Write(_pauseBriefingOpen);
+                w.Write(!_pauseBriefingOpen);
+                w.Write(_pauseControlsInputMode == 0);
+                w.Write(_pauseControlsInputMode != 0);
+                w.Write(_pauseControlsCategoryFilter == -1);
+                w.Write(_pauseControlsCategoryFilter != -1);
+                w.Write(_pauseControlsCategoryFilter == (int)InputActionCategory.Movement);
+                w.Write(_pauseControlsCategoryFilter != (int)InputActionCategory.Movement);
+                w.Write(_pauseControlsCategoryFilter == (int)InputActionCategory.Weapons);
+                w.Write(_pauseControlsCategoryFilter != (int)InputActionCategory.Weapons);
+                w.Write(_pauseControlsCategoryFilter == (int)InputActionCategory.Targeting);
+                w.Write(_pauseControlsCategoryFilter != (int)InputActionCategory.Targeting);
+                w.Write(_pauseControlsCategoryFilter == (int)InputActionCategory.System);
+                w.Write(_pauseControlsCategoryFilter != (int)InputActionCategory.System);
+                w.Write(_pauseControlsStatus);
+                w.Write(_pauseControlsStatusColorKind == 0);
+                w.Write(_pauseControlsStatusColorKind == 1);
+                w.Write(_pauseControlsStatusColorKind == 2);
+                w.Write(_pauseControlsStatusColorKind == 3);
+                w.Write(_pauseControlsListening);
+                w.Write(_pauseControlsSummary);
             });
     }
 
@@ -1108,6 +1233,36 @@ public sealed class MainMenuController
                 break;
             case "pause_quit":
                 QuitRequested?.Invoke();
+                break;
+            case "pause_ctrl_mode_kbm":
+                PauseControlsModeRequested?.Invoke((int)ControlsInputMode.KeyboardMouse);
+                break;
+            case "pause_ctrl_mode_pad":
+                PauseControlsModeRequested?.Invoke((int)ControlsInputMode.Gamepad);
+                break;
+            case "pause_ctrl_cat_all":
+                PauseControlsCategoryRequested?.Invoke(-1);
+                break;
+            case "pause_ctrl_cat_move":
+                PauseControlsCategoryRequested?.Invoke((int)InputActionCategory.Movement);
+                break;
+            case "pause_ctrl_cat_weap":
+                PauseControlsCategoryRequested?.Invoke((int)InputActionCategory.Weapons);
+                break;
+            case "pause_ctrl_cat_targ":
+                PauseControlsCategoryRequested?.Invoke((int)InputActionCategory.Targeting);
+                break;
+            case "pause_ctrl_cat_sys":
+                PauseControlsCategoryRequested?.Invoke((int)InputActionCategory.System);
+                break;
+            case "pause_ctrl_unbind":
+                PauseControlsUnbindRequested?.Invoke();
+                break;
+            case "pause_ctrl_cancel":
+                PauseControlsCancelCaptureRequested?.Invoke();
+                break;
+            case "pause_ctrl_reset":
+                PauseControlsResetDefaultsRequested?.Invoke();
                 break;
         }
         return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);

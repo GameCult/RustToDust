@@ -302,6 +302,7 @@ public sealed partial class SettingsOverlay : Godot.Node
             VolumetricCloudsEnabled = _volumetricCloudsEnabled,
             BorderlessFullscreen = _borderlessFullscreen,
             ControlsCategoryFilter = _controlsPane?.ActiveCategoryFilter ?? -1,
+            ControlsInputMode = (int)(_controlsPane?.InputMode ?? ControlsInputMode.KeyboardMouse),
             ControlsSearchQuery = _controlsPane?.SearchQuery ?? string.Empty,
             ControlsStatusText = _controlsPane?.StatusText ?? string.Empty,
             ControlsStatusColorKind = _controlsPane?.StatusColorKind ?? 0,
@@ -465,6 +466,8 @@ public sealed partial class SettingsOverlay : Godot.Node
             case "st_disp_fs": OnGraphicsOptionSelected(borderlessFullscreen: true); break;
             case "st_disp_win": OnGraphicsOptionSelected(borderlessFullscreen: false); break;
 
+            case "ctrl_mode_kbm": _controlsPane?.SetInputMode(ControlsInputMode.KeyboardMouse); break;
+            case "ctrl_mode_pad": _controlsPane?.SetInputMode(ControlsInputMode.Gamepad); break;
             case "ctrl_cat_all": _controlsPane?.SelectCategoryFilter(-1); break;
             case "ctrl_cat_move": _controlsPane?.SelectCategoryFilter((int)InputActionCategory.Movement); break;
             case "ctrl_cat_weap": _controlsPane?.SelectCategoryFilter((int)InputActionCategory.Weapons); break;
