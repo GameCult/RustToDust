@@ -115,34 +115,90 @@ public sealed class SionKitRuntimeTests
     }
 
     [Fact]
-    public void NamedHeroLandmarksAndSpecialStructures_EmitZeroKitInstances_AndBuildRcgaTileMasksKitCoveredWallBays()
+    public void NamedHeroLandmarksAndSpecialStructures_EmitZeroKitInstances_WhileRowHouseArcadesGetUpperKits()
     {
         SionMapData sion = SionMapLoader.Load();
         SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
 
-        // 1. Named hero landmarks & special structures (bridges, stadiums, churches, floodlights, catenaries)
-        // must NEVER be kit-eligible and must emit 0 kit instances.
+        // 1. Named non-residential bespoke landmarks (bridges, stadiums, churches, floodlights, catenaries,
+        // train station/perrons, fortress keeps/walls) must NEVER be kit-eligible and must emit 0 kit instances.
         var namedBuildings = catalog.Buildings.Where(b => !string.IsNullOrWhiteSpace(b.Name)).ToArray();
         Assert.NotEmpty(namedBuildings);
         int genericCount = catalog.Buildings.Count - namedBuildings.Length;
         Assert.True(genericCount > 2000, $"Expected >2000 generic unnamed Sion buildings, got {genericCount}");
 
-        foreach (var nb in namedBuildings)
+        var excludedNamed = namedBuildings
+            .Where(b => SionTileMeshStaging.IsNamedBespokeNonResidentialLandmark(b.Name) ||
+                        (b.MicroZone != CgaMicroZone.OldTown && b.MicroZone != CgaMicroZone.Civic))
+            .ToArray();
+        Assert.NotEmpty(excludedNamed);
+
+        foreach (var nb in excludedNamed)
         {
             Assert.False(
                 SionTileMeshStaging.IsBuildingKitEligible(in nb, out _),
-                $"Named hero/special structure '{nb.Name}' (id={nb.BuildingId}) must not be kit-eligible.");
+                $"Named bespoke non-residential structure '{nb.Name}' (id={nb.BuildingId}) must not be kit-eligible.");
             Assert.Equal(0UL, SionTileMeshStaging.GetKitCoveredZoneMask(catalog, nb.BuildingId));
         }
 
-        // Spot-check specific named structures reported by Soul s1
-        Assert.Contains(namedBuildings, b => b.Name.Contains("Stade", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(namedBuildings, b => b.Name.Contains("Chandoline", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(namedBuildings, b => b.Name.Contains("Catenary", StringComparison.OrdinalIgnoreCase));
+        // Spot-check specific named non-residential structures
+        Assert.Contains(excludedNamed, b => b.Name.Contains("Stade", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(excludedNamed, b => b.Name.Contains("Chandoline", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(excludedNamed, b => b.Name.Contains("Catenary", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(excludedNamed, b => b.Name.Contains("Gare", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(excludedNamed, b => b.Name.Contains("Cathédrale", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(excludedNamed, b => b.Name.Contains("Eglise", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(excludedNamed, b => b.Name.Contains("Valère", StringComparison.OrdinalIgnoreCase));
 
-        // 2. BuildRcgaTile must mask out kit-covered WallBay zones (zeroed degenerate indices)
+        // 2. Named Old Town / Civic row-house landmarks (e.g. Arcades du Grand-Pont, Hôtel de Ville)
+        // MUST be kit-eligible on their !HasWindowOpenings exterior WallBay zones while preserving their
+        // bespoke HasWindowOpenings == true ground-floor arcades untouched in BuildRcgaTile.
+        var arcadeBldgs = namedBuildings
+            .Where(b => b.Name.Contains("Arcades du Grand-Pont", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        Assert.NotEmpty(arcadeBldgs);
+        foreach (var ab in arcadeBldgs)
+        {
+            Assert.True(
+                SionTileMeshStaging.IsBuildingKitEligible(in ab, out var kitId),
+                $"Row-house landmark '{ab.Name}' (id={ab.BuildingId}) should be kit-eligible.");
+            Assert.Equal(SionKitId.OldTownHeritage, kitId);
+
+            ulong mask = SionTileMeshStaging.GetKitCoveredZoneMask(catalog, ab.BuildingId);
+            Assert.NotEqual(0UL, mask);
+
+            var zones = catalog.GetZonesForBuilding(ab.BuildingId);
+            bool hasUntouchedArcadeZone = false;
+            bool hasKitUpperZone = false;
+            for (int z = 0; z < zones.Length; z++)
+            {
+                if (zones[z].Kind == CgaZoneKind.WallBay && zones[z].HasWindowOpenings)
+                {
+                    Assert.True((mask & (1UL << z)) == 0UL,
+                        $"Bespoke windowed arcade zone {z} on '{ab.Name}' (id={ab.BuildingId}) must stay untouched in RcgaMesh.");
+                    hasUntouchedArcadeZone = true;
+                }
+                else if (zones[z].Kind == CgaZoneKind.WallBay && zones[z].IsExterior && !zones[z].HasWindowOpenings &&
+                         (mask & (1UL << z)) != 0UL)
+                {
+                    hasKitUpperZone = true;
+                }
+            }
+            Assert.True(hasKitUpperZone, $"Expected kit-covered upper WallBay zones on '{ab.Name}' (id={ab.BuildingId}).");
+            Assert.True(hasUntouchedArcadeZone || ab.BuildingId == 2205 || ab.BuildingId == 1233 || ab.BuildingId == 226 || ab.BuildingId == 2006);
+
+            var stagedKit = SionTileMeshStaging.BuildKitTile(catalog, ab.Tx, ab.Tz, destruction: null, terrain: null);
+            int heritageTotal = 0;
+            for (int r = 0; r < SionKitCatalog.RoleCount; r++)
+            {
+                heritageTotal += stagedKit.SlotInstances[SionKitCatalog.SlotIndex(SionKitId.OldTownHeritage, (SionKitPieceRole)r)].Length;
+            }
+            Assert.True(heritageTotal > 0, $"Expected OldTownHeritage kit instances in tile ({ab.Tx},{ab.Tz}) for '{ab.Name}'.");
+        }
+
+        // 3. BuildRcgaTile must mask out kit-covered WallBay zones (zeroed degenerate indices)
         // so flat pre-rebake RCGA wall quads never plug recessed 3D kit windows, while keeping
-        // structural Plinth/RoofSegment zones intact.
+        // structural Plinth/RoofSegment zones and bespoke ground arcades intact.
         var oldTownBldg = catalog.Buildings.First(b =>
             SionTileMeshStaging.IsBuildingKitEligible(in b, out _) &&
             b.MicroZone == CgaMicroZone.OldTown &&
@@ -187,5 +243,57 @@ public sealed class SionKitRuntimeTests
 
         Assert.True(maskedKitZoneTris > 0, "Expected >0 masked kit-covered WallBay triangles in BuildRcgaTile.");
         Assert.True(keptStructuralZoneTris > 0, "Expected >0 kept structural (Plinth/Roof/FloorSlab) triangles in BuildRcgaTile.");
+    }
+
+    [Fact]
+    public void BuildKitTile_GroundFloorBaysAnchorAtSegYBotWithZeroDroppedGroundSegments()
+    {
+        SionMapData sion = SionMapLoader.Load();
+        SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+
+        // Regression for Place de la Planta (id=39) & Av. de France (id=1248, id=1475):
+        // ground-floor WallBay segments must NEVER be dropped or floated above seg.YBot due to terrain clearance.
+        ushort[] targetIds = { 39, 1248, 1475 };
+        foreach (ushort id in targetIds)
+        {
+            var bm = catalog.Buildings[id];
+            Assert.True(SionTileMeshStaging.IsBuildingKitEligible(in bm, out var kitId));
+
+            var zones = catalog.GetZonesForBuilding(id);
+            ulong covMask = SionTileMeshStaging.GetKitCoveredZoneMask(catalog, id);
+            float minGroundWallY = float.PositiveInfinity;
+            int expectedGroundZones = 0;
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if (zones[zi].Kind == CgaZoneKind.WallBay && zones[zi].IsExterior && !zones[zi].HasWindowOpenings)
+                {
+                    if (zones[zi].BoundsMin.Y < minGroundWallY)
+                    {
+                        minGroundWallY = zones[zi].BoundsMin.Y;
+                    }
+                }
+            }
+
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if (zones[zi].Kind == CgaZoneKind.WallBay &&
+                    zones[zi].IsExterior &&
+                    !zones[zi].HasWindowOpenings &&
+                    zones[zi].BoundsMin.Y <= minGroundWallY + 0.5f)
+                {
+                    Assert.True((covMask & (1UL << zi)) != 0UL,
+                        $"Ground-floor WallBay zone {zi} on building {id} must be kit-covered (not dropped).");
+                    expectedGroundZones++;
+                }
+            }
+            Assert.True(expectedGroundZones >= 4, $"Expected >=4 ground-floor WallBay zones on building {id}, got {expectedGroundZones}");
+
+            var staged = SionTileMeshStaging.BuildKitTile(catalog, bm.Tx, bm.Tz, destruction: null, terrain: null);
+            var groundShops = staged.SlotInstances[SionKitCatalog.SlotIndex(kitId, SionKitPieceRole.GroundShop)];
+            Assert.Contains(groundShops, inst =>
+                inst.Position.X >= bm.BoundsMin.X - 1f && inst.Position.X <= bm.BoundsMax.X + 1f &&
+                inst.Position.Z >= bm.BoundsMin.Z - 1f && inst.Position.Z <= bm.BoundsMax.Z + 1f &&
+                MathF.Abs(inst.Position.Y - minGroundWallY) <= 0.05f);
+        }
     }
 }

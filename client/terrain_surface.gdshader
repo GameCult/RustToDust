@@ -448,8 +448,38 @@ float sample_vertex_disp(vec2 world_xz, vec2 cam_xz, float has_delta) {
 	return (h_sand - 0.5) * 0.09 * terrain_disp_scale * desert_allow * fade;
 }
 
+// Recess bare Sion terrain cleanly by 0.32m beneath urban street/plaza/building footprints
+// (cls.b >= 0.34..0.94, feathered over [0.28, 0.42]) so unflattened DEM triangles never poke through
+// roundabouts, avenues, or cobblestone plazas while keeping combat craters and outer edges untouched.
+float sample_sion_urban_recess(vec2 world_xz, float has_delta) {
+	if (is_sion <= 0.5) {
+		return 0.0;
+	}
+	float half_arena = map_size * 0.5;
+	float edge_dist = half_arena - max(abs(world_xz.x), abs(world_xz.y));
+	if (edge_dist <= 0.0) {
+		return 0.0;
+	}
+	vec2 world_uv = (clamp(world_xz, vec2(-half_arena), vec2(half_arena)) + half_arena) / map_size;
+	vec4 cls = textureLod(base_mask_tex, world_uv, 0.0);
+	float urban_w = smoothstep(0.28, 0.42, cls.b) *
+		(1.0 - smoothstep(0.10, 0.25, cls.g)) *
+		(1.0 - smoothstep(0.08, 0.20, cls.a)) *
+		smoothstep(0.0, 8.0, edge_dist);
+	if (urban_w <= 0.001) {
+		return 0.0;
+	}
+	if (has_delta > 0.5) {
+		float d_mask = textureLod(delta_height_tex, to_baked_uv_world(world_xz), 0.0).a;
+		urban_w *= (1.0 - smoothstep(0.04, 0.14, d_mask));
+	}
+	return -0.32 * urban_w;
+}
+
 float sample_world_height_plus_disp(vec2 world_xz, vec2 cam_xz, float has_delta) {
-	return sample_world_height(world_xz, has_delta) + sample_vertex_disp(world_xz, cam_xz, has_delta);
+	return sample_world_height(world_xz, has_delta)
+		+ sample_vertex_disp(world_xz, cam_xz, has_delta)
+		+ sample_sion_urban_recess(world_xz, has_delta);
 }
 
 float resolve_edge_nq(float self_quads, int k) {

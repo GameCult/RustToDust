@@ -103,6 +103,51 @@ namespace RustToDust.Core
         public const float MinKitSegmentSpanUM = 1.6f;
         public const float MinKitSegmentSpanYM = 1.8f;
 
+        private static readonly string[] ExcludedNamedLandmarkTokens =
+        {
+            "Valère",
+            "Tourbillon",
+            "Cathédrale",
+            "Cathedrale",
+            "Église",
+            "Eglise",
+            "Stade",
+            "Patinoire",
+            "Floodlight",
+            "Catenary",
+            "Gare",
+            "Perron",
+            "Mur en pierres",
+            "Mauer",
+            "Tour",
+            "Guérite",
+        };
+
+        public static bool IsNamedBespokeNonResidentialLandmark(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return false;
+            }
+            if (name.StartsWith("hero:", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (name.Contains("Pont", StringComparison.OrdinalIgnoreCase) &&
+                !name.Contains("Grand-Pont", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            for (int i = 0; i < ExcludedNamedLandmarkTokens.Length; i++)
+            {
+                if (name.Contains(ExcludedNamedLandmarkTokens[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public static bool IsBuildingKitEligible(in CgaBuildingMeta bm, out SionKitId kitId)
         {
             if (!SionKitCatalog.TryMapMicroZoneToKit(bm.MicroZone, out kitId))
@@ -110,10 +155,20 @@ namespace RustToDust.Core
                 return false;
             }
             if (bm.ArchStyle == CgaArchStyle.Fortress ||
-                SionCityCatalog.ShouldDeferPlinthToWalls(in bm) ||
-                !string.IsNullOrWhiteSpace(bm.Name))
+                SionCityCatalog.ShouldDeferPlinthToWalls(in bm))
             {
                 return false;
+            }
+            if (!string.IsNullOrWhiteSpace(bm.Name))
+            {
+                if (bm.MicroZone != CgaMicroZone.OldTown && bm.MicroZone != CgaMicroZone.Civic)
+                {
+                    return false;
+                }
+                if (IsNamedBespokeNonResidentialLandmark(bm.Name))
+                {
+                    return false;
+                }
             }
             return true;
         }
@@ -136,13 +191,10 @@ namespace RustToDust.Core
             for (int si = 0; si < zData.Segments.Length; si++)
             {
                 ref readonly var seg = ref zData.Segments[si];
-                if (seg.UMax - seg.UMin >= MinKitSegmentSpanUM)
+                if (seg.UMax - seg.UMin >= MinKitSegmentSpanUM &&
+                    seg.YTop - seg.YBot >= MinKitSegmentSpanYM)
                 {
-                    float baseY = Math.Clamp(catalog.GetSegmentVisYBot(in seg, terrain: null), seg.YBot, seg.YTop);
-                    if (seg.YTop - baseY >= MinKitSegmentSpanYM)
-                    {
-                        return true;
-                    }
+                    return true;
                 }
             }
             return false;
@@ -339,20 +391,28 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                // Identify lowest & highest kit-eligible exterior wall zones on this building
-                // so sloped Old Town plinth buildings still assign GroundShop to their lowest wall story.
+                // Identify lowest exterior WallBay (across ALL exterior walls, including bespoke arcades)
+                // and highest kit-eligible exterior wall zone so ground-floor bays get GroundShop without
+                // floating above ZONE_PLINTH or pushing GroundShop awnings onto upper floors above arcades.
                 float minExteriorWallY = float.PositiveInfinity;
                 float maxExteriorWallY = float.NegativeInfinity;
                 ulong eligibleZoneMask = 0UL;
                 for (int zi = 0; zi < zoneCount; zi++)
                 {
                     ref readonly var zc = ref zones[zi];
+                    if (zc.Kind == CgaZoneKind.WallBay &&
+                        zc.IsExterior &&
+                        !zc.IsOverpassDeck &&
+                        !zc.IsElevatedSpan &&
+                        zc.BoundsMin.Y < minExteriorWallY)
+                    {
+                        minExteriorWallY = zc.BoundsMin.Y;
+                    }
                     if (!IsKitEligibleWallZone(in zc))
                     {
                         continue;
                     }
                     eligibleZoneMask |= 1UL << zi;
-                    if (zc.BoundsMin.Y < minExteriorWallY) minExteriorWallY = zc.BoundsMin.Y;
                     if (zc.BoundsMax.Y > maxExteriorWallY) maxExteriorWallY = zc.BoundsMax.Y;
                 }
                 if (eligibleZoneMask == 0UL || !float.IsFinite(minExteriorWallY))
@@ -414,8 +474,9 @@ namespace RustToDust.Core
                             continue;
                         }
 
-                        float segVisYBot = catalog.GetSegmentVisYBot(in seg, terrain);
-                        float baseY = Math.Clamp(segVisYBot, seg.YBot, seg.YTop);
+                        // Ground kit bays directly at seg.YBot (matching cga_builder omit_render & ZONE_PLINTH top)
+                        // so ground-floor walls never drop segments or float above the street/plaza plinth.
+                        float baseY = seg.YBot;
                         float spanY = seg.YTop - baseY;
                         if (spanY < MinKitSegmentSpanYM)
                         {
@@ -430,7 +491,7 @@ namespace RustToDust.Core
                             ? snapshot.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si)
                             : destruction!.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si));
                         SegmentCellGrid grid = segDecomp
-                            ? SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, baseY, allowProceduralWindows: kitId != SionKitId.RonquozIndustrial)
+                            ? SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, catalog.GetSegmentVisYBot(in seg, terrain), allowProceduralWindows: kitId != SionKitId.RonquozIndustrial)
                             : default;
 
                         int nCols = Math.Max(1, (int)MathF.Round(spanU / bayW));
