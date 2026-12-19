@@ -105,6 +105,7 @@ public partial class WorldCityRenderer : Node3D
     private float _mapSize = 3072f;
     private string? _builtForDir;
     private SionCityDestructionState? _boundDestruction;
+    private Vector3 _lastCamPos;
 
     public bool SynchronousStreaming { get; set; }
     public bool IsBuilt { get; private set; }
@@ -513,6 +514,7 @@ public partial class WorldCityRenderer : Node3D
         float lod2PreloadSq = Lod2PreloadDistanceM * Lod2PreloadDistanceM;
 
         var catalog = sionMap.CityCatalog!;
+        _lastCamPos = camPos;
         _stageQueue.NotifyCameraPosition(
             camPos.X,
             camPos.Z,
@@ -575,7 +577,10 @@ public partial class WorldCityRenderer : Node3D
         if (cam is not null)
         {
             Vector3 fwd = -cam.GlobalTransform.Basis.Z;
-            if (MathF.Abs(fwd.Y) <= 0.85f)
+            // Derive pitch guard from active camera vertical FOV so high-FOV drop-pod freefall
+            // (e.g. 82 deg FOV at -58 deg pitch) never rear-culls tiles visible at the bottom edge.
+            float maxConeSin = MathF.Max(0.45f, MathF.Cos(cam.Fov * (MathF.PI / 360f)) - 0.08f);
+            if (MathF.Abs(fwd.Y) <= maxConeSin)
             {
                 float lenSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
                 if (lenSq > 1e-4f)
@@ -1308,7 +1313,9 @@ public partial class WorldCityRenderer : Node3D
         var shadowSetting = (entry.Instance.CastShadow == GeometryInstance3D.ShadowCastingSetting.On && _lodBudget.CityArticulationShadow)
             ? GeometryInstance3D.ShadowCastingSetting.On
             : GeometryInstance3D.ShadowCastingSetting.Off;
-        bool useLod1 = _lodBudget.CityArticulationM <= 0f || entry.KitUsingLod1;
+        float artDist = _lodBudget.CityArticulationM;
+        float d2ToCam = DistanceSqXzToAabb(_lastCamPos.X, _lastCamPos.Z, entry.BoundsMin, entry.BoundsMax);
+        bool useLod1 = artDist <= 0f || (entry.KitUsingLod1 ? d2ToCam > artDist * artDist : d2ToCam > (artDist + ArtHysteresisM) * (artDist + ArtHysteresisM));
         entry.KitUsingLod1 = useLod1;
 
         for (int slot = 0; slot < SionKitCatalog.TotalSlotCount; slot++)

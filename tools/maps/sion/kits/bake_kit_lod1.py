@@ -205,10 +205,12 @@ class Lod1Builder:
         return obj
 
 
-def _mat_bounds(objects: list[bpy.types.Object]) -> tuple[dict[str, tuple[Vector, Vector]], dict[str, list[tuple[Vector, Vector]]], dict[str, bpy.types.Material], int]:
-    """Extract per-material glTF AABBs, X-split connected clusters (for paired shutters), and material refs."""
+def _mat_bounds(objects: list[bpy.types.Object]) -> tuple[dict[str, tuple[Vector, Vector]], dict[str, tuple[Vector, Vector]], dict[str, list[tuple[Vector, Vector]]], dict[str, bpy.types.Material], int]:
+    """Extract per-material glTF AABBs, projecting-subset AABBs (max_z > 0.03),
+    X-split connected clusters (for paired shutters), and material refs."""
     mat_map: dict[str, bpy.types.Material] = {}
     mat_pts: dict[str, list[Vector]] = {}
+    mat_proj_pts: dict[str, list[Vector]] = {}
     total_tris = 0
 
     for obj in objects:
@@ -225,16 +227,26 @@ def _mat_bounds(objects: list[bpy.types.Object]) -> tuple[dict[str, tuple[Vector
             mname = mat.name.split(".")[0]
             mat_map.setdefault(mname, mat)
             pts = mat_pts.setdefault(mname, [])
-            for vi in poly.vertices:
-                pts.append(b2g(mw @ mesh.vertices[vi].co))
+            fps = [b2g(mw @ mesh.vertices[vi].co) for vi in poly.vertices]
+            pts.extend(fps)
+            if max(p.z for p in fps) > 0.03:
+                mat_proj_pts.setdefault(mname, []).extend(fps)
 
     bounds: dict[str, tuple[Vector, Vector]] = {}
+    proj_bounds: dict[str, tuple[Vector, Vector]] = {}
     clusters: dict[str, list[tuple[Vector, Vector]]] = {}
 
     for mname, pts in mat_pts.items():
         mn = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
         mx = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
         bounds[mname] = (mn, mx)
+
+        if mname in mat_proj_pts:
+            ppts = mat_proj_pts[mname]
+            proj_bounds[mname] = (
+                Vector((min(p.x for p in ppts), min(p.y for p in ppts), min(p.z for p in ppts))),
+                Vector((max(p.x for p in ppts), max(p.y for p in ppts), max(p.z for p in ppts))),
+            )
 
         if mname == "shutter_primary":
             # Split left/right shutters if there's an opening gap across X=0
@@ -251,7 +263,7 @@ def _mat_bounds(objects: list[bpy.types.Object]) -> tuple[dict[str, tuple[Vector
         else:
             clusters[mname] = [(mn, mx)]
 
-    return bounds, clusters, mat_map, total_tris
+    return bounds, proj_bounds, clusters, mat_map, total_tris
 
 
 def _overall_bounds(bounds: dict[str, tuple[Vector, Vector]]) -> tuple[Vector, Vector]:
@@ -275,7 +287,7 @@ def bake_lod1_for_glb(glb_path: Path, out_path: Path) -> tuple[int, int]:
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(glb_path))
     imported = list(bpy.context.scene.objects)
-    bounds, clusters, mat_map, src_tris = _mat_bounds(imported)
+    bounds, proj_bounds, clusters, mat_map, src_tris = _mat_bounds(imported)
 
     stem = glb_path.stem
     ovr_mn, ovr_mx = _overall_bounds(bounds)
@@ -312,10 +324,19 @@ def bake_lod1_for_glb(glb_path: Path, out_path: Path) -> tuple[int, int]:
     if stem.endswith("_wall_solid") or stem.endswith("_corner_pilaster"):
         # Clean watertight shell block (12 tris) — zero holes at seams
         b.add_box(Vector((x0, y0, back_z)), Vector((x1, y1, front_z)), wall_mat, back_mat=back_mat, ao=0.94)
-        # Keep slight raised stone quoin/pilaster silhouette ONLY on corner_pilaster (keeps 2-face trim)
-        if stem.endswith("_corner_pilaster") and "stone_trim" in bounds:
-            s_mn, s_mx = bounds["stone_trim"]
-            b.add_front_quad(s_mn.x, s_mn.y, s_mx.x, s_mx.y, max(front_z + 0.015, s_mx.z), "stone_trim", ao=0.90)
+        # On corner_pilaster, only extrude a projecting stone quoin/pilaster when stone_trim
+        # actually projects proud of the main wall face (e.g. oldtown_heritage rusticated quoins).
+        # Anchor it back into wall_primary as a closed watertight box (never a floating quad).
+        if stem.endswith("_corner_pilaster") and "stone_trim" in proj_bounds:
+            s_mn, s_mx = proj_bounds["stone_trim"]
+            if s_mx.z > front_z + 0.015 and (s_mx.y - s_mn.y) > 0.25 * (y1 - y0):
+                b.add_box(
+                    Vector((max(x0, s_mn.x), max(y0, s_mn.y), front_z - 0.005)),
+                    Vector((min(x1, s_mx.x), min(y1, s_mx.y), s_mx.z)),
+                    "stone_trim",
+                    ao=0.90,
+                    omit_faces={"-z"},
+                )
 
     elif stem.endswith("_cornice_eave"):
         # Wall frieze backing + projecting soffit slab (24 tris total vs 156-276)
@@ -405,27 +426,41 @@ def bake_lod1_for_glb(glb_path: Path, out_path: Path) -> tuple[int, int]:
             for s_mn, s_mx in clusters["shutter_primary"]:
                 if "window_glass" in bounds:
                     g_mn, g_mx = bounds["window_glass"]
-                    # If shutter cluster spans across the window (tilted/closed shutter_b),
-                    # represent it as a crisp pair of open shutters flanking the glass so
+                    # Top transom / roller box sitting ABOVE the window glass (e.g. vissigen_concrete_wall_window_a):
+                    # keep it as a single horizontal transom box instead of fabricating fake side shutters.
+                    if s_mn.y >= g_mx.y - 0.05:
+                        b.add_box(
+                            Vector((max(x0, s_mn.x), max(y0, s_mn.y), front_z)),
+                            Vector((min(x1, s_mx.x), min(y1, s_mx.y), front_z + 0.045)),
+                            "shutter_primary",
+                            ao=0.84,
+                            omit_faces={"-z"},
+                        )
+                        continue
+                    # Vertical tilted/half-closed shutters spanning across the window opening
+                    # (e.g. oldtown_heritage_wall_window_b): represent as flanking open shutters so
                     # windows stay readable at 60-200 m instead of getting painted over.
                     if s_mx.x > g_mn.x + 0.05 and s_mn.x < g_mx.x - 0.05:
-                        sh_w = min(0.38, max(0.22, (g_mn.x - x0) - 0.02))
-                        if g_mn.x - sh_w >= x0:
-                            b.add_box(
-                                Vector((g_mn.x - sh_w, max(y0, s_mn.y), front_z)),
-                                Vector((g_mn.x - 0.01, min(y1, s_mx.y), front_z + 0.045)),
-                                "shutter_primary",
-                                ao=0.84,
-                                omit_faces={"-z"},
-                            )
-                        if g_mx.x + sh_w <= x1:
-                            b.add_box(
-                                Vector((g_mx.x + 0.01, max(y0, s_mn.y), front_z)),
-                                Vector((g_mx.x + sh_w, min(y1, s_mx.y), front_z + 0.045)),
-                                "shutter_primary",
-                                ao=0.84,
-                                omit_faces={"-z"},
-                            )
+                        sh_span_y = s_mx.y - s_mn.y
+                        g_span_y = max(0.1, g_mx.y - g_mn.y)
+                        if sh_span_y >= 0.55 * g_span_y:
+                            sh_w = min(0.38, max(0.22, (g_mn.x - x0) - 0.02))
+                            if g_mn.x - sh_w >= x0:
+                                b.add_box(
+                                    Vector((g_mn.x - sh_w, max(y0, s_mn.y), front_z)),
+                                    Vector((g_mn.x - 0.01, min(y1, s_mx.y), front_z + 0.045)),
+                                    "shutter_primary",
+                                    ao=0.84,
+                                    omit_faces={"-z"},
+                                )
+                            if g_mx.x + sh_w <= x1:
+                                b.add_box(
+                                    Vector((g_mx.x + 0.01, max(y0, s_mn.y), front_z)),
+                                    Vector((g_mx.x + sh_w, min(y1, s_mx.y), front_z + 0.045)),
+                                    "shutter_primary",
+                                    ao=0.84,
+                                    omit_faces={"-z"},
+                                )
                         continue
                 b.add_box(
                     Vector((max(x0, s_mn.x), max(y0, s_mn.y), front_z)),
@@ -436,12 +471,14 @@ def bake_lod1_for_glb(glb_path: Path, out_path: Path) -> tuple[int, int]:
                 )
 
         # Balcony slab + connected 3-sided U-rail returning to wall (zero floating wires!)
-        if stem.endswith("_wall_balcony") and "concrete_slab" in bounds:
-            c_mn, c_mx = bounds["concrete_slab"]
+        # Strictly use PROJECTING subset (max_z > 0.03) so recessed wall concrete (vissigen_concrete)
+        # and upper door/window frames (swiss_crepis, vissigen_concrete) never contaminate slab/rail bounds.
+        if stem.endswith("_wall_balcony") and "concrete_slab" in proj_bounds:
+            c_mn, c_mx = proj_bounds["concrete_slab"]
             bx0 = max(x0, c_mn.x)
             bx1 = min(x1, c_mx.x)
             by0 = max(y0, c_mn.y)
-            by1 = max(by0 + 0.10, c_mx.y)
+            by1 = min(y0 + 0.35, max(by0 + 0.10, c_mx.y))
             slab_z1 = max(front_z + 0.16, c_mx.z)
             b.add_box(
                 Vector((bx0, by0, front_z)),
@@ -450,20 +487,19 @@ def bake_lod1_for_glb(glb_path: Path, out_path: Path) -> tuple[int, int]:
                 ao=0.84,
                 omit_faces={"-z"},
             )
-            # Connected U-rail: front bar + left/right side returns meeting the wall at front_z
-            if "metal_dark" in bounds:
-                m_mn, m_mx = bounds["metal_dark"]
-                rail_y1 = min(y1, m_mx.y)
-                rail_y0 = max(by1 + 0.02, rail_y1 - 0.09)
+            # Connected U-rail: front handrail + left/right side return bars anchored at front_z
+            # plus slim corner posts resting squarely on the deck slab.
+            if "metal_dark" in proj_bounds:
+                m_mn, m_mx = proj_bounds["metal_dark"]
+                rail_y1 = min(by1 + 1.20, max(by1 + 0.80, m_mx.y))
+                rail_y0 = max(by1 + 0.02, rail_y1 - 0.08)
                 t_bar = 0.06
-                # Front handrail bar
                 b.add_box(
                     Vector((bx0, rail_y0, slab_z1 - t_bar)),
                     Vector((bx1, rail_y1, slab_z1)),
                     "metal_dark",
                     ao=0.65,
                 )
-                # Left and right vertical posts + side return bars to wall
                 b.add_box(
                     Vector((bx0, by1, slab_z1 - t_bar)),
                     Vector((bx0 + t_bar, rail_y0, slab_z1)),
