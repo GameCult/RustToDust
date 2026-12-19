@@ -121,6 +121,8 @@ namespace RustToDust.Net
         private ushort _latchedExplicitTargetId;
         private int _targetOpRepeatTicks;
         private byte _useRepairSeq;
+        private bool _latchedUseRepairPatch;
+        private bool _latchedUseNanokit;
         private int _useRepairRepeatTicks;
         private QuicConnection? _conn;
         private QuicStream? _schemaStream;
@@ -590,21 +592,29 @@ namespace RustToDust.Net
                     _latchedExplicitTargetId = 0;
                 }
             }
-            if (input.UseRepairKit)
+            if (input.UseRepairPatch || input.UseNanokit)
             {
                 _useRepairSeq = input.UseRepairSeq != 0
                     ? input.UseRepairSeq
                     : (_useRepairSeq == byte.MaxValue ? (byte)1 : (byte)(_useRepairSeq + 1));
+                _latchedUseRepairPatch = input.UseRepairPatch;
+                _latchedUseNanokit = input.UseNanokit;
                 _useRepairRepeatTicks = 6;
             }
             if (_useRepairRepeatTicks > 0)
             {
                 wireInput = wireInput with
                 {
-                    UseRepairKit = true,
+                    UseRepairPatch = _latchedUseRepairPatch,
+                    UseNanokit = _latchedUseNanokit,
                     UseRepairSeq = _useRepairSeq
                 };
                 _useRepairRepeatTicks--;
+                if (_useRepairRepeatTicks == 0)
+                {
+                    _latchedUseRepairPatch = false;
+                    _latchedUseNanokit = false;
+                }
             }
             var pkt = new ClientInputPacket(_matchGeneration, seq, nowMs, wireInput, _interactSeq);
             byte[] payload = SnapshotCodec.EncodeClientInput(pkt);
@@ -1514,6 +1524,8 @@ namespace RustToDust.Net
             _latchedExplicitTargetId = 0;
             _targetOpRepeatTicks = 0;
             _useRepairSeq = 0;
+            _latchedUseRepairPatch = false;
+            _latchedUseNanokit = false;
             _useRepairRepeatTicks = 0;
             _pendingChassisSwapSnap = false;
             _unackedInputs.Clear();
@@ -2107,6 +2119,13 @@ namespace RustToDust.Net
             local.AllWeaponsOutOfArc = pkt.AllWeaponsOutOfArc;
             local.MaxThermalRatio = pkt.LocalMaxThermalRatio;
             local.ActiveHoTRemainingSec = pkt.LocalHoTRemainingSec;
+            var repHoTKind = (FieldRepairKind)((pkt.LocalHoTStatePacked >> 6) & 0x03);
+            local.ActiveHoTKind = repHoTKind is FieldRepairKind.SlowPatch or FieldRepairKind.InstantCoreKit && pkt.LocalHoTRemainingSec > 0f
+                ? repHoTKind
+                : FieldRepairKind.None;
+            local.ActiveHoTPauseSec = local.ActiveHoTKind == FieldRepairKind.InstantCoreKit
+                ? (pkt.LocalHoTStatePacked & 0x3F) * 0.05f
+                : 0f;
             local.StoredNanokits = (byte)Math.Clamp((pkt.LocalStoredRepairPacked >> 4) & 0x0F, 0, MatchState.MaxStoredNanokits);
             local.StoredRepairPatches = (byte)Math.Clamp(pkt.LocalStoredRepairPacked & 0x0F, 0, MatchState.MaxStoredRepairPatches);
             local.ChassisSwapChannelSec = (pkt.LocalChassisSwapProgressByte / 255f) * MatchState.ChassisSwapChannelDurationSec;
@@ -2892,6 +2911,13 @@ namespace RustToDust.Net
                             var repaired = _viewState.Contenders[rep.ContenderId];
                             repaired.Grid.ApplyReplicatedRepair(rep.NewCoreHp, rep.ArmorBytes);
                             repaired.ActiveHoTRemainingSec = rep.HoTRemainingSec;
+                            var evHoTKind = (FieldRepairKind)rep.HoTKind;
+                            repaired.ActiveHoTKind = evHoTKind is FieldRepairKind.SlowPatch or FieldRepairKind.InstantCoreKit && rep.HoTRemainingSec > 0f
+                                ? evHoTKind
+                                : FieldRepairKind.None;
+                            repaired.ActiveHoTPauseSec = repaired.ActiveHoTKind == FieldRepairKind.InstantCoreKit
+                                ? MathF.Max(0f, rep.HoTPauseSec)
+                                : 0f;
                             repaired.DamageVersion++;
                         }
                         break;

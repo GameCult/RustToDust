@@ -48,12 +48,21 @@ namespace RustToDust.Tests
                 Assert.Equal(injuredCoreBefore, p.Grid.CoreHp);
             }
 
-            // 4th Nanokit when full (3/3) AND damaged auto-consumes!
+            // 4th Nanokit when full (3/3) AND damaged auto-consumes into 12s Nanokit HoT
             var overflowNano = state.SpawnRepairDrop(p.X + 1.5f, p.Z, FieldRepairKind.InstantCoreKit);
             state.StepDriveOverRepairs();
             Assert.True(overflowNano.PickedUp);
             Assert.Equal(MatchState.MaxStoredNanokits, p.StoredNanokits);
+            Assert.Equal(FieldRepairKind.InstantCoreKit, p.ActiveHoTKind);
+            Assert.InRange(p.ActiveHoTRemainingSec, 11.9f, 12.1f);
+            for (int t = 0; t < 120; t++)
+            {
+                state.StepFieldRepairs(ArenaSession.FixedDt);
+            }
             Assert.True(p.Grid.CoreHp > injuredCoreBefore + 10f);
+            p.ActiveHoTKind = FieldRepairKind.None;
+            p.ActiveHoTRemainingSec = 0f;
+            p.ActiveHoTPauseSec = 0f;
 
             // 6 SlowPatches within 4.5m store into stack
             for (int k = 0; k < MatchState.MaxStoredRepairPatches; k++)
@@ -65,11 +74,12 @@ namespace RustToDust.Tests
                 Assert.Equal(0f, p.ActiveHoTRemainingSec);
             }
 
-            // 7th SlowPatch when full (6/6) AND damaged auto-consumes HoT
+            // 7th SlowPatch when full (6/6) AND damaged auto-consumes HoT (4s)
             var overflowPatch1 = state.SpawnRepairDrop(p.X - 1.5f, p.Z, FieldRepairKind.SlowPatch);
             state.StepDriveOverRepairs();
             Assert.True(overflowPatch1.PickedUp);
-            Assert.True(p.ActiveHoTRemainingSec > 9.5f);
+            Assert.InRange(p.ActiveHoTRemainingSec, 3.9f, 4.1f);
+            Assert.Equal(FieldRepairKind.SlowPatch, p.ActiveHoTKind);
 
             // 8th SlowPatch while HoT is ALREADY active does NOT overwrite active HoT
             var overflowPatch2 = state.SpawnRepairDrop(p.X - 1.5f, p.Z, FieldRepairKind.SlowPatch);
@@ -88,69 +98,104 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void StationaryRepairChannel_4sNanokitAnd2sPatch_CancelOnMoveWithoutConsumingCharge()
+        public void SplitDualHoT_PatchMobile4sNeverPauses_NanokitStationary2s12sPausesOnDamage_AndInteractionRules()
         {
             using var session = new ArenaSession(seed: 3802, ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true);
             var state = session.State;
             var p = state.Contenders[0];
             p.StoredNanokits = 1;
-            p.StoredRepairPatches = 1;
+            p.StoredRepairPatches = 2;
 
-            // Damage moderately (65% Core) so SlowPatch (2.0s) is prioritized when HoT == 0
-            p.Grid.ApplyReplicatedCoreHp(p.Grid.MaxCoreHp * 0.65f);
-            Assert.True(state.TryStartStoredRepairChannel(p.Id));
+            // 1. Q (SlowPatch) starts while MOVING (throttle + speed > 1.2 m/s), completes in 0.5s, NOT cancelled by move or damage
+            p.Grid.ApplyReplicatedCoreHp(p.Grid.MaxCoreHp * 0.50f);
+            p.ThrottleCmd = 1.0f;
+            p.VelX = 8.0f;
+            Assert.True(state.TryStartStoredRepairChannel(p.Id, FieldRepairKind.SlowPatch));
             Assert.Equal(FieldRepairKind.SlowPatch, p.RepairChannelKind);
 
-            // Channel 1.0s stationary, then move (ThrottleCmd > 0.1) -> cancels cleanly, keeps charge!
+            for (int t = 0; t < 31; t++)
+            {
+                p.X += 0.2f;
+                state.StepRepairChannels(ArenaSession.FixedDt);
+            }
+            Assert.Equal(FieldRepairKind.None, p.RepairChannelKind);
+            Assert.Equal((byte)1, p.StoredRepairPatches);
+            Assert.Equal(FieldRepairKind.SlowPatch, p.ActiveHoTKind);
+            Assert.InRange(p.ActiveHoTRemainingSec, 3.9f, 4.1f);
+
+            // Damage during Patch HoT does NOT pause or cancel it
+            float coreAfterPatchStart = p.Grid.CoreHp;
+            p.NotifyRepairDamage(armorDamage: 5f, coreDamage: 1f);
+            Assert.Equal(0f, p.ActiveHoTPauseSec);
+            for (int t = 0; t < 60; t++)
+            {
+                state.StepFieldRepairs(ArenaSession.FixedDt);
+            }
+            Assert.InRange(p.ActiveHoTRemainingSec, 2.9f, 3.1f);
+            Assert.True(p.Grid.CoreHp > coreAfterPatchStart);
+
+            // 2. H (Nanokit) requires stationary apply (rejects moving, cancels on move without consuming charge)
+            Assert.False(state.TryStartStoredRepairChannel(p.Id, FieldRepairKind.InstantCoreKit));
+            p.ThrottleCmd = 0f;
+            p.VelX = 0f;
+            p.Grid.Temperature[0, 0] = 120f;
+            // H upgrades active Q HoT!
+            Assert.True(state.TryStartStoredRepairChannel(p.Id, FieldRepairKind.InstantCoreKit));
+            Assert.Equal(FieldRepairKind.InstantCoreKit, p.RepairChannelKind);
+
+            // Move at 1.0s -> cancels cleanly, keeps Nanokit charge
             for (int t = 0; t < 60; t++)
             {
                 state.StepRepairChannels(ArenaSession.FixedDt);
             }
-            Assert.Equal(FieldRepairKind.SlowPatch, p.RepairChannelKind);
             Assert.InRange(p.RepairChannelElapsedSec, 0.99f, 1.01f);
-
             p.ThrottleCmd = 1.0f;
             state.StepRepairChannels(ArenaSession.FixedDt);
             Assert.Equal(FieldRepairKind.None, p.RepairChannelKind);
-            Assert.Equal(0f, p.RepairChannelElapsedSec);
-            Assert.Equal((byte)1, p.StoredRepairPatches);
-            Assert.Equal(0f, p.ActiveHoTRemainingSec);
+            Assert.Equal((byte)1, p.StoredNanokits);
+            Assert.Equal(FieldRepairKind.SlowPatch, p.ActiveHoTKind);
 
-            // Restart stationary SlowPatch channel and complete full 2.0s
+            // Restart stationary H and complete 2.0s -> upgrades active Q to 12s Nanokit + -25C cooling
             p.ThrottleCmd = 0f;
-            Assert.True(state.TryStartStoredRepairChannel(p.Id));
+            Assert.True(state.TryStartStoredRepairChannel(p.Id, FieldRepairKind.InstantCoreKit));
             for (int t = 0; t < 120; t++)
             {
                 state.StepRepairChannels(ArenaSession.FixedDt);
             }
             Assert.Equal(FieldRepairKind.None, p.RepairChannelKind);
-            Assert.Equal((byte)0, p.StoredRepairPatches);
-            Assert.True(p.ActiveHoTRemainingSec > 9.5f);
-
-            // Critical damage (< 55% Core) selects InstantCoreKit (4.0s channel)
-            p.ActiveHoTRemainingSec = 0f;
-            p.Grid.ApplyReplicatedCoreHp(p.Grid.MaxCoreHp * 0.30f);
-            float coreBeforeNano = p.Grid.CoreHp;
-            Assert.True(state.TryStartStoredRepairChannel(p.Id));
-            Assert.Equal(FieldRepairKind.InstantCoreKit, p.RepairChannelKind);
-
-            // Still channeling at 3.8s (228 ticks)
-            for (int t = 0; t < 228; t++)
-            {
-                state.StepRepairChannels(ArenaSession.FixedDt);
-            }
-            Assert.Equal(FieldRepairKind.InstantCoreKit, p.RepairChannelKind);
-            Assert.Equal((byte)1, p.StoredNanokits);
-            Assert.Equal(coreBeforeNano, p.Grid.CoreHp);
-
-            // Complete remaining 0.2s (12 ticks) -> consumes 1 Nanokit and heals +45% Core
-            for (int t = 0; t < 13; t++)
-            {
-                state.StepRepairChannels(ArenaSession.FixedDt);
-            }
-            Assert.Equal(FieldRepairKind.None, p.RepairChannelKind);
             Assert.Equal((byte)0, p.StoredNanokits);
-            Assert.True(p.Grid.CoreHp > coreBeforeNano + p.Grid.MaxCoreHp * 0.40f);
+            Assert.Equal(FieldRepairKind.InstantCoreKit, p.ActiveHoTKind);
+            Assert.InRange(p.ActiveHoTRemainingSec, 11.9f, 12.1f);
+            Assert.InRange(p.Grid.Temperature[0, 0], 94.9f, 95.1f);
+
+            // 3. Q does NOT downgrade active H (and keeps Patch charge)
+            Assert.False(state.TryStartStoredRepairChannel(p.Id, FieldRepairKind.SlowPatch));
+            Assert.Equal((byte)1, p.StoredRepairPatches);
+            Assert.Equal(FieldRepairKind.InstantCoreKit, p.ActiveHoTKind);
+            state.ApplyFieldRepair(p, FieldRepairKind.SlowPatch);
+            Assert.Equal(FieldRepairKind.InstantCoreKit, p.ActiveHoTKind);
+            Assert.InRange(p.ActiveHoTRemainingSec, 11.9f, 12.1f);
+
+            // 4. Damage during Nanokit HoT pauses it for 2.0s, then resumes after
+            p.NotifyRepairDamage(armorDamage: 2f, coreDamage: 0f);
+            Assert.InRange(p.ActiveHoTPauseSec, 1.99f, 2.01f);
+            float coreWhilePaused = p.Grid.CoreHp;
+            float remWhilePaused = p.ActiveHoTRemainingSec;
+            for (int t = 0; t < 60; t++) // 1.0s paused
+            {
+                state.StepFieldRepairs(ArenaSession.FixedDt);
+            }
+            Assert.InRange(p.ActiveHoTPauseSec, 0.99f, 1.01f);
+            Assert.Equal(coreWhilePaused, p.Grid.CoreHp);
+            Assert.Equal(remWhilePaused, p.ActiveHoTRemainingSec);
+
+            for (int t = 0; t < 90; t++) // 1.5s more (1.0s left of pause + 0.5s resumed healing)
+            {
+                state.StepFieldRepairs(ArenaSession.FixedDt);
+            }
+            Assert.Equal(0f, p.ActiveHoTPauseSec);
+            Assert.True(p.ActiveHoTRemainingSec < remWhilePaused - 0.45f);
+            Assert.True(p.Grid.CoreHp > coreWhilePaused);
         }
 
         [Fact]
@@ -343,9 +388,9 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void SnapshotCodecV11_RoundTripsNewInputAndCorePvsHealChannelFields()
+        public void SnapshotCodecV13_RoundTripsSplitHealInputFlagsAndCorePvsHoTState()
         {
-            Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)13, ServerMatchHost.ProtocolVersion);
 
             var pkt = new ClientInputPacket(
                 MatchGeneration: 9,
@@ -366,16 +411,20 @@ namespace RustToDust.Tests
                     TargetOpSeq: 7,
                     ExplicitTargetStableId: 123,
                     InteractHold: true,
-                    UseRepairKit: true,
+                    UseRepairPatch: true,
                     ExplicitDropId: 777,
-                    UseRepairSeq: 19),
+                    UseRepairSeq: 19,
+                    UseNanokit: true),
                 InteractSeq: 33);
 
             byte[] encodedInput = SnapshotCodec.EncodeClientInput(pkt);
             Assert.Equal(41, encodedInput.Length);
+            Assert.Equal((byte)16, (byte)(encodedInput[31] & 16));
+            Assert.Equal((byte)32, (byte)(encodedInput[31] & 32));
             Assert.True(SnapshotCodec.TryDecodeClientInput(encodedInput, out var decodedInput));
             Assert.True(decodedInput.Input.InteractHold);
-            Assert.True(decodedInput.Input.UseRepairKit);
+            Assert.True(decodedInput.Input.UseRepairPatch);
+            Assert.True(decodedInput.Input.UseNanokit);
             Assert.Equal((ushort)777, decodedInput.Input.ExplicitDropId);
             Assert.Equal((byte)19, decodedInput.Input.UseRepairSeq);
 
@@ -385,7 +434,10 @@ namespace RustToDust.Tests
             c.StoredRepairPatches = 5;
             c.ChassisSwapChannelSec = 0.21f;
             c.RepairChannelKind = FieldRepairKind.InstantCoreKit;
-            c.RepairChannelElapsedSec = 2.0f;
+            c.RepairChannelElapsedSec = 1.0f;
+            c.ActiveHoTKind = FieldRepairKind.InstantCoreKit;
+            c.ActiveHoTRemainingSec = 10.5f;
+            c.ActiveHoTPauseSec = 1.65f;
 
             byte[] encodedPvs = SnapshotCodec.EncodeCorePvs(
                 1, 10, 20, 1.5f, 5, 50, 450f, MatchPhase.Active, null, 0, 0xFFF,
@@ -399,7 +451,11 @@ namespace RustToDust.Tests
             Assert.InRange(decodedSwapFrac, 0.58f, 0.62f); // 0.21 / 0.35 = 0.60
             Assert.Equal(FieldRepairKind.InstantCoreKit, (FieldRepairKind)((decodedPvs.LocalRepairChannelPacked >> 6) & 0x03));
             float decodedRepFrac = (decodedPvs.LocalRepairChannelPacked & 0x3F) / 63f;
-            Assert.InRange(decodedRepFrac, 0.48f, 0.52f); // 2.0 / 4.0 = 0.50
+            Assert.InRange(decodedRepFrac, 0.48f, 0.52f); // 1.0 / 2.0 = 0.50
+            Assert.Equal(FieldRepairKind.InstantCoreKit, (FieldRepairKind)((decodedPvs.LocalHoTStatePacked >> 6) & 0x03));
+            float decodedPause = (decodedPvs.LocalHoTStatePacked & 0x3F) * 0.05f;
+            Assert.InRange(decodedPause, 1.60f, 1.70f);
+            Assert.InRange(decodedPvs.LocalHoTRemainingSec, 10.4f, 10.6f);
         }
     }
 }

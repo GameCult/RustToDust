@@ -78,9 +78,10 @@ namespace RustToDust.Core
         byte TargetOpSeq = 0,
         ushort ExplicitTargetStableId = 0,
         bool InteractHold = false,
-        bool UseRepairKit = false,
+        bool UseRepairPatch = false,
         ushort ExplicitDropId = 0,
-        byte UseRepairSeq = 0)
+        byte UseRepairSeq = 0,
+        bool UseNanokit = false)
     {
         public byte EffectiveFireGroupMask =>
             FireGroupMask != 0
@@ -542,10 +543,22 @@ namespace RustToDust.Core
         public float LastDroneSwatBroadcastTime { get; set; } = -1000f;
         public int DroneSwatsThisMatch { get; set; }
         public int UpgradesCompleted { get; set; }
+        public FieldRepairKind ActiveHoTKind { get; set; }
         public float ActiveHoTRemainingSec { get; set; }
+        public float ActiveHoTPauseSec { get; set; }
         public float HoTSyncAccumulatorSec { get; set; }
         public float HoTPendingCoreDelta { get; set; }
         public float HoTPendingArmorDelta { get; set; }
+
+        public void NotifyRepairDamage(float armorDamage, float coreDamage)
+        {
+            if (ActiveHoTKind == FieldRepairKind.InstantCoreKit &&
+                ActiveHoTRemainingSec > 0f &&
+                (armorDamage > 0f || coreDamage > 0f))
+            {
+                ActiveHoTPauseSec = MatchState.InstantCoreKitHoTPauseOnDamageSec;
+            }
+        }
         public byte StoredNanokits { get; set; }
         public byte StoredRepairPatches { get; set; }
         public FieldRepairKind RepairChannelKind { get; set; }
@@ -644,7 +657,9 @@ namespace RustToDust.Core
             OverheatWarned = false;
             MaxThermalRatio = 0f;
             BroadcastAttention = 0f;
+            ActiveHoTKind = FieldRepairKind.None;
             ActiveHoTRemainingSec = 0f;
+            ActiveHoTPauseSec = 0f;
             HoTSyncAccumulatorSec = 0f;
             HoTPendingCoreDelta = 0f;
             HoTPendingArmorDelta = 0f;
@@ -716,8 +731,8 @@ namespace RustToDust.Core
         public const float DriveOverRepairRadius = 4.5f;
         public const byte MaxStoredNanokits = 3;
         public const byte MaxStoredRepairPatches = 6;
-        public const float InstantCoreKitChannelSec = 4.0f;
-        public const float SlowPatchChannelSec = 2.0f;
+        public const float InstantCoreKitChannelSec = 2.0f;
+        public const float SlowPatchChannelSec = 0.5f;
         public const float RepairChannelMaxDriftM = 0.65f;
         public const float RepairChannelMaxHorizSpeedMps = 1.2f;
         public const float ChassisSwapChannelDurationSec = 0.35f;
@@ -739,12 +754,14 @@ namespace RustToDust.Core
         private readonly GunfireRecord[] _gunfireRing = new GunfireRecord[MaxGunfireHistory];
         private int _gunfireWriteIndex;
         private int _gunfireCount;
-        public const float SlowPatchDurationSec = 10.0f;
+        public const float SlowPatchDurationSec = 4.0f;
         public const float SlowPatchCoreFraction = 0.30f;
         public const float SlowPatchArmorFraction = 0.40f;
-        public const float InstantCoreKitCoreFraction = 0.45f;
-        public const float InstantCoreKitArmorFraction = 0.60f;
+        public const float InstantCoreKitDurationSec = 12.0f;
+        public const float InstantCoreKitCoreFraction = 1.00f;
+        public const float InstantCoreKitArmorFraction = 1.00f;
         public const float InstantCoreKitCooldownCelsius = 25.0f;
+        public const float InstantCoreKitHoTPauseOnDamageSec = 2.0f;
 
         public static readonly ChassisSpec[] Wave0ChassisPool =
         {
@@ -1977,9 +1994,30 @@ namespace RustToDust.Core
             }
         }
 
-        public bool TryStartStoredRepairChannel(int contenderId)
+        public static float GetHoTDurationSec(FieldRepairKind kind) => kind switch
         {
-            if (contenderId < 0 || contenderId >= Contenders.Count)
+            FieldRepairKind.InstantCoreKit => InstantCoreKitDurationSec,
+            FieldRepairKind.SlowPatch => SlowPatchDurationSec,
+            _ => 0f
+        };
+
+        public static float GetHoTCoreRatePerSec(FieldRepairKind kind) => kind switch
+        {
+            FieldRepairKind.InstantCoreKit => InstantCoreKitCoreFraction / InstantCoreKitDurationSec,
+            FieldRepairKind.SlowPatch => SlowPatchCoreFraction / SlowPatchDurationSec,
+            _ => 0f
+        };
+
+        public static float GetHoTArmorRatePerSec(FieldRepairKind kind) => kind switch
+        {
+            FieldRepairKind.InstantCoreKit => InstantCoreKitArmorFraction / InstantCoreKitDurationSec,
+            FieldRepairKind.SlowPatch => SlowPatchArmorFraction / SlowPatchDurationSec,
+            _ => 0f
+        };
+
+        public bool TryStartStoredRepairChannel(int contenderId, FieldRepairKind kind)
+        {
+            if (contenderId < 0 || contenderId >= Contenders.Count || kind == FieldRepairKind.None)
             {
                 return false;
             }
@@ -1990,45 +2028,47 @@ namespace RustToDust.Core
                 return false;
             }
 
-            float horizSpeedSq = c.VelX * c.VelX + c.VelZ * c.VelZ;
-            if (MathF.Abs(c.ThrottleCmd) > 0.1f ||
-                MathF.Abs(c.VerticalThrottleCmd) > 0.1f ||
-                horizSpeedSq > RepairChannelMaxHorizSpeedMps * RepairChannelMaxHorizSpeedMps)
+            if (kind == FieldRepairKind.SlowPatch)
             {
-                return false;
+                if (c.StoredRepairPatches == 0)
+                {
+                    return false;
+                }
+                // Never downgrade or clobber an active Nanokit HoT with a Patch
+                if (c.ActiveHoTKind == FieldRepairKind.InstantCoreKit && c.ActiveHoTRemainingSec > 0f)
+                {
+                    return false;
+                }
+                // Patch is mobile-friendly (0.5s): no stationary/speed/throttle guard.
+                c.RepairChannelKind = FieldRepairKind.SlowPatch;
+                c.RepairChannelElapsedSec = 0f;
+                c.RepairChannelStartX = c.X;
+                c.RepairChannelStartZ = c.Z;
+                return true;
             }
 
-            float coreRatio = c.Grid.MaxCoreHp > 0f ? c.Grid.CoreHp / c.Grid.MaxCoreHp : 1f;
-            float armorRatio = c.Grid.TotalArmorRatio();
-            bool isCritical = coreRatio < 0.55f || armorRatio < 0.40f;
-
-            FieldRepairKind chosen;
-            if (isCritical && c.StoredNanokits > 0)
+            if (kind == FieldRepairKind.InstantCoreKit)
             {
-                chosen = FieldRepairKind.InstantCoreKit;
-            }
-            else if (c.StoredRepairPatches > 0 && c.ActiveHoTRemainingSec <= 0f)
-            {
-                chosen = FieldRepairKind.SlowPatch;
-            }
-            else if (c.StoredNanokits > 0)
-            {
-                chosen = FieldRepairKind.InstantCoreKit;
-            }
-            else if (c.StoredRepairPatches > 0)
-            {
-                chosen = FieldRepairKind.SlowPatch;
-            }
-            else
-            {
-                return false;
+                if (c.StoredNanokits == 0)
+                {
+                    return false;
+                }
+                // Nanokit requires stationary 2.0s apply
+                float horizSpeedSq = c.VelX * c.VelX + c.VelZ * c.VelZ;
+                if (MathF.Abs(c.ThrottleCmd) > 0.1f ||
+                    MathF.Abs(c.VerticalThrottleCmd) > 0.1f ||
+                    horizSpeedSq > RepairChannelMaxHorizSpeedMps * RepairChannelMaxHorizSpeedMps)
+                {
+                    return false;
+                }
+                c.RepairChannelKind = FieldRepairKind.InstantCoreKit;
+                c.RepairChannelElapsedSec = 0f;
+                c.RepairChannelStartX = c.X;
+                c.RepairChannelStartZ = c.Z;
+                return true;
             }
 
-            c.RepairChannelKind = chosen;
-            c.RepairChannelElapsedSec = 0f;
-            c.RepairChannelStartX = c.X;
-            c.RepairChannelStartZ = c.Z;
-            return true;
+            return false;
         }
 
         public void StepRepairChannels(float dt)
@@ -2056,21 +2096,30 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                bool hasCharge = c.RepairChannelKind == FieldRepairKind.InstantCoreKit
-                    ? c.StoredNanokits > 0
-                    : c.StoredRepairPatches > 0;
-                float dx = c.X - c.RepairChannelStartX;
-                float dz = c.Z - c.RepairChannelStartZ;
-                float horizSpeedSq = c.VelX * c.VelX + c.VelZ * c.VelZ;
-                if (!hasCharge ||
-                    dx * dx + dz * dz > maxDriftSq ||
-                    horizSpeedSq > maxSpeedSq ||
-                    MathF.Abs(c.ThrottleCmd) > 0.1f ||
-                    MathF.Abs(c.VerticalThrottleCmd) > 0.1f)
+                bool isNanokit = c.RepairChannelKind == FieldRepairKind.InstantCoreKit;
+                bool hasCharge = isNanokit ? c.StoredNanokits > 0 : c.StoredRepairPatches > 0;
+                if (!hasCharge)
                 {
                     c.RepairChannelKind = FieldRepairKind.None;
                     c.RepairChannelElapsedSec = 0f;
                     continue;
+                }
+
+                // Nanokit apply requires staying stationary; Patch is mobile-friendly and never cancels on move or damage.
+                if (isNanokit)
+                {
+                    float dx = c.X - c.RepairChannelStartX;
+                    float dz = c.Z - c.RepairChannelStartZ;
+                    float horizSpeedSq = c.VelX * c.VelX + c.VelZ * c.VelZ;
+                    if (dx * dx + dz * dz > maxDriftSq ||
+                        horizSpeedSq > maxSpeedSq ||
+                        MathF.Abs(c.ThrottleCmd) > 0.1f ||
+                        MathF.Abs(c.VerticalThrottleCmd) > 0.1f)
+                    {
+                        c.RepairChannelKind = FieldRepairKind.None;
+                        c.RepairChannelElapsedSec = 0f;
+                        continue;
+                    }
                 }
 
                 c.RepairChannelElapsedSec += dt;
@@ -2087,8 +2136,11 @@ namespace RustToDust.Core
                     }
                     else if (completedKind == FieldRepairKind.SlowPatch && c.StoredRepairPatches > 0)
                     {
-                        c.StoredRepairPatches--;
-                        ApplyFieldRepair(c, FieldRepairKind.SlowPatch);
+                        if (!(c.ActiveHoTKind == FieldRepairKind.InstantCoreKit && c.ActiveHoTRemainingSec > 0f))
+                        {
+                            c.StoredRepairPatches--;
+                            ApplyFieldRepair(c, FieldRepairKind.SlowPatch);
+                        }
                     }
                 }
             }
@@ -2386,9 +2438,16 @@ namespace RustToDust.Core
 
             if (kind == FieldRepairKind.SlowPatch)
             {
+                // Cannot downgrade an active Nanokit HoT with a Patch
+                if (contender.ActiveHoTKind == FieldRepairKind.InstantCoreKit && contender.ActiveHoTRemainingSec > 0f)
+                {
+                    return;
+                }
                 float flushedCore = contender.HoTPendingCoreDelta;
                 float flushedArmor = contender.HoTPendingArmorDelta;
+                contender.ActiveHoTKind = FieldRepairKind.SlowPatch;
                 contender.ActiveHoTRemainingSec = SlowPatchDurationSec;
+                contender.ActiveHoTPauseSec = 0f;
                 contender.HoTSyncAccumulatorSec = 0f;
                 contender.HoTPendingCoreDelta = 0f;
                 contender.HoTPendingArmorDelta = 0f;
@@ -2398,14 +2457,19 @@ namespace RustToDust.Core
             }
             else if (kind == FieldRepairKind.InstantCoreKit)
             {
-                var (coreDelta, armorDelta) = contender.Grid.ApplyProportionalRepair(
-                    InstantCoreKitCoreFraction,
-                    InstantCoreKitArmorFraction,
-                    InstantCoreKitCooldownCelsius);
-                contender.HealingDone += coreDelta + armorDelta;
+                // Upgrades any active Patch; flush pending telemetry from prior HoT
+                float flushedCore = contender.HoTPendingCoreDelta;
+                float flushedArmor = contender.HoTPendingArmorDelta;
+                contender.Grid.ApplyProportionalRepair(0f, 0f, InstantCoreKitCooldownCelsius);
+                contender.ActiveHoTKind = FieldRepairKind.InstantCoreKit;
+                contender.ActiveHoTRemainingSec = InstantCoreKitDurationSec;
+                contender.ActiveHoTPauseSec = 0f;
+                contender.HoTSyncAccumulatorSec = 0f;
+                contender.HoTPendingCoreDelta = 0f;
+                contender.HoTPendingArmorDelta = 0f;
                 contender.DamageVersion++;
                 Broadcast.EmitFieldRepair(Time, contender.Id, FieldRepairKind.InstantCoreKit);
-                RepairApplied?.Invoke(contender, FieldRepairKind.InstantCoreKit, contender.ActiveHoTRemainingSec, coreDelta, armorDelta);
+                RepairApplied?.Invoke(contender, FieldRepairKind.InstantCoreKit, contender.ActiveHoTRemainingSec, flushedCore, flushedArmor);
             }
         }
 
@@ -2416,17 +2480,16 @@ namespace RustToDust.Core
                 return;
             }
 
-            const float coreRatePerSec = SlowPatchCoreFraction / SlowPatchDurationSec;
-            const float armorRatePerSec = SlowPatchArmorFraction / SlowPatchDurationSec;
-
             for (int i = 0; i < Contenders.Count; i++)
             {
                 var c = Contenders[i];
                 if (!c.IsGroundedActive)
                 {
-                    if (c.ActiveHoTRemainingSec > 0f && (!c.Alive || c.WaitingForRespawn))
+                    if ((c.ActiveHoTRemainingSec > 0f || c.ActiveHoTKind != FieldRepairKind.None) && (!c.Alive || c.WaitingForRespawn))
                     {
+                        c.ActiveHoTKind = FieldRepairKind.None;
                         c.ActiveHoTRemainingSec = 0f;
+                        c.ActiveHoTPauseSec = 0f;
                         c.HoTSyncAccumulatorSec = 0f;
                         c.HoTPendingCoreDelta = 0f;
                         c.HoTPendingArmorDelta = 0f;
@@ -2436,11 +2499,34 @@ namespace RustToDust.Core
 
                 if (c.ActiveHoTRemainingSec <= 0f)
                 {
+                    if (c.ActiveHoTKind != FieldRepairKind.None)
+                    {
+                        c.ActiveHoTKind = FieldRepairKind.None;
+                        c.ActiveHoTPauseSec = 0f;
+                    }
                     continue;
                 }
 
+                FieldRepairKind hotKind = c.ActiveHoTKind == FieldRepairKind.None
+                    ? FieldRepairKind.SlowPatch
+                    : c.ActiveHoTKind;
+                c.ActiveHoTKind = hotKind;
+
+                // Nanokit HoT pauses on taking damage; Patch HoT keeps ticking under fire.
+                if (c.ActiveHoTPauseSec > 0f)
+                {
+                    c.ActiveHoTPauseSec = MathF.Max(0f, c.ActiveHoTPauseSec - dt);
+                    continue;
+                }
+
+                float coreRatePerSec = GetHoTCoreRatePerSec(hotKind);
+                float armorRatePerSec = GetHoTArmorRatePerSec(hotKind);
                 float stepSec = MathF.Min(dt, c.ActiveHoTRemainingSec);
                 c.ActiveHoTRemainingSec = MathF.Max(0f, c.ActiveHoTRemainingSec - dt);
+                if (c.ActiveHoTRemainingSec <= 1e-4f)
+                {
+                    c.ActiveHoTRemainingSec = 0f;
+                }
 
                 var (coreDelta, armorDelta) = c.Grid.ApplyProportionalRepair(
                     coreRatePerSec * stepSec,
@@ -2450,15 +2536,21 @@ namespace RustToDust.Core
                 c.HoTPendingCoreDelta += coreDelta;
                 c.HoTPendingArmorDelta += armorDelta;
 
-                if (c.HoTSyncAccumulatorSec >= 0.50f || c.ActiveHoTRemainingSec <= 0f)
+                bool finished = c.ActiveHoTRemainingSec <= 0f;
+                if (c.HoTSyncAccumulatorSec >= 0.50f || finished)
                 {
                     float emittedCore = c.HoTPendingCoreDelta;
                     float emittedArmor = c.HoTPendingArmorDelta;
                     c.HoTSyncAccumulatorSec = 0f;
                     c.HoTPendingCoreDelta = 0f;
                     c.HoTPendingArmorDelta = 0f;
+                    if (finished)
+                    {
+                        c.ActiveHoTKind = FieldRepairKind.None;
+                        c.ActiveHoTPauseSec = 0f;
+                    }
                     c.DamageVersion++;
-                    RepairApplied?.Invoke(c, FieldRepairKind.SlowPatch, c.ActiveHoTRemainingSec, emittedCore, emittedArmor);
+                    RepairApplied?.Invoke(c, hotKind, c.ActiveHoTRemainingSec, emittedCore, emittedArmor);
                 }
             }
         }

@@ -109,6 +109,7 @@ namespace RustToDust.Net
         public float LocalCoreHp;
         public float LocalMaxThermalRatio;
         public float LocalHoTRemainingSec;
+        public byte LocalHoTStatePacked;
         public float LocalTargetHoverAltY;
         public ushort AuthoritativeLockedTargetStableId;
         public byte LockProgressByte;
@@ -217,7 +218,8 @@ namespace RustToDust.Net
             if (pkt.Input.Brake) flags |= 2;
             if (pkt.Input.InteractPickup) flags |= 4;
             if (pkt.Input.InteractHold) flags |= 8;
-            if (pkt.Input.UseRepairKit) flags |= 16;
+            if (pkt.Input.UseRepairPatch) flags |= 16;
+            if (pkt.Input.UseNanokit) flags |= 32;
             span[31] = flags;
             BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(32), pkt.InteractSeq);
             span[34] = WeaponGroupRules.SanitizeCommandMask(pkt.Input.FireGroupMask);
@@ -287,9 +289,10 @@ namespace RustToDust.Net
                     targetOpSeq,
                     explicitTargetId,
                     InteractHold: (flags & 8) != 0,
-                    UseRepairKit: (flags & 16) != 0,
+                    UseRepairPatch: (flags & 16) != 0,
                     ExplicitDropId: explicitDropId,
-                    UseRepairSeq: useRepairSeq),
+                    UseRepairSeq: useRepairSeq,
+                    UseNanokit: (flags & 32) != 0),
                 interactSeq);
             return true;
         }
@@ -426,6 +429,8 @@ namespace RustToDust.Net
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localContender.Grid.CoreHp); offset += 4;
             buf[offset++] = EncodeRatioByte(localContender.MaxThermalRatio, maxVal: 1.5f);
             buf[offset++] = (byte)Math.Clamp((int)MathF.Round(MathF.Max(0f, localContender.ActiveHoTRemainingSec) * 10f), 0, 255);
+            int hotPauseSteps = Math.Clamp((int)MathF.Round(MathF.Max(0f, localContender.ActiveHoTPauseSec) / 0.05f), 0, 63);
+            buf[offset++] = (byte)((((byte)localContender.ActiveHoTKind & 0x03) << 6) | (hotPauseSteps & 0x3F));
             float targetHoverAltY = float.IsFinite(localContender.TargetHoverAltY) ? localContender.TargetHoverAltY : 0f;
             short qHoverAltY = (short)Math.Clamp((int)MathF.Round(targetHoverAltY * 32f), short.MinValue, short.MaxValue);
             BinaryPrimitives.WriteInt16LittleEndian(buf.Slice(offset), qHoverAltY); offset += 2;
@@ -634,6 +639,7 @@ namespace RustToDust.Net
             decoded.LocalCoreHp = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)); offset += 4;
             decoded.LocalMaxThermalRatio = span[offset++] / 255f * 1.5f;
             decoded.LocalHoTRemainingSec = span[offset++] * 0.1f;
+            decoded.LocalHoTStatePacked = span[offset++];
             decoded.LocalTargetHoverAltY = BinaryPrimitives.ReadInt16LittleEndian(span.Slice(offset)) / 32f; offset += 2;
             decoded.AuthoritativeLockedTargetStableId = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)); offset += 2;
             decoded.LockProgressByte = span[offset++];

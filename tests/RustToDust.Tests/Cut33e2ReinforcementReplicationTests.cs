@@ -106,7 +106,7 @@ namespace RustToDust.Tests
         [Fact]
         public void Cut33e2_ProtocolVersionIs10Rtd14a_RoundTripsNewFields()
         {
-            Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)13, ServerMatchHost.ProtocolVersion);
             Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
             var procKey = new ProceduralWeaponKey(0xCAFEBABE12345678UL, 1, (byte)WeaponArchetypeKind.FlakBurstCannon, 2, 0);

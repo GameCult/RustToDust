@@ -39,7 +39,8 @@ namespace RustToDust.Ymir
         private readonly PlayerInput[] _humanInputs = new PlayerInput[MatchState.ContenderCount];
         private readonly bool[] _pendingInteract = new bool[MatchState.ContenderCount];
         private readonly ushort[] _pendingExplicitDropId = new ushort[MatchState.ContenderCount];
-        private readonly bool[] _pendingUseRepairKit = new bool[MatchState.ContenderCount];
+        private readonly bool[] _pendingUseRepairPatch = new bool[MatchState.ContenderCount];
+        private readonly bool[] _pendingUseNanokit = new bool[MatchState.ContenderCount];
         private readonly byte[] _pendingUseRepairSeq = new byte[MatchState.ContenderCount];
         private readonly bool[,] _contenderPvs = new bool[MatchState.ContenderCount, MatchState.ContenderCount];
         private bool[,] _spectatorPvs;
@@ -493,7 +494,8 @@ namespace RustToDust.Ymir
             _humanInputs[contenderId] = default;
             _pendingInteract[contenderId] = false;
             _pendingExplicitDropId[contenderId] = 0;
-            _pendingUseRepairKit[contenderId] = false;
+            _pendingUseRepairPatch[contenderId] = false;
+            _pendingUseNanokit[contenderId] = false;
             _pendingUseRepairSeq[contenderId] = 0;
             c.ThrottleCmd = 0f;
             c.SteerCmd = 0f;
@@ -653,9 +655,10 @@ namespace RustToDust.Ymir
                     _pendingExplicitDropId[contenderId] = input.ExplicitDropId;
                 }
             }
-            if (input.UseRepairKit)
+            if (input.UseRepairPatch || input.UseNanokit)
             {
-                _pendingUseRepairKit[contenderId] = true;
+                if (input.UseRepairPatch) _pendingUseRepairPatch[contenderId] = true;
+                if (input.UseNanokit) _pendingUseNanokit[contenderId] = true;
                 if (input.UseRepairSeq != 0)
                 {
                     _pendingUseRepairSeq[contenderId] = input.UseRepairSeq;
@@ -785,7 +788,9 @@ namespace RustToDust.Ymir
                 ArmorBytes = c.Grid.QuantizeArmorBytes(),
                 HoTRemainingSec = hotRemainingSec,
                 CoreDelta = coreDelta,
-                ArmorDelta = armorDelta
+                ArmorDelta = armorDelta,
+                HoTKind = (byte)c.ActiveHoTKind,
+                HoTPauseSec = c.ActiveHoTPauseSec
             });
         }
 
@@ -1420,24 +1425,28 @@ namespace RustToDust.Ymir
                     ushort explicitDropId = _pendingExplicitDropId[i];
                     _pendingInteract[i] = false;
                     _pendingExplicitDropId[i] = 0;
-                    bool useRepair = _pendingUseRepairKit[i] || inp.UseRepairKit;
+                    bool useRepairPatch = _pendingUseRepairPatch[i] || inp.UseRepairPatch;
+                    bool useNanokit = _pendingUseNanokit[i] || inp.UseNanokit;
                     byte useRepairSeq = _pendingUseRepairSeq[i] != 0 ? _pendingUseRepairSeq[i] : inp.UseRepairSeq;
-                    _pendingUseRepairKit[i] = false;
+                    _pendingUseRepairPatch[i] = false;
+                    _pendingUseNanokit[i] = false;
                     _pendingUseRepairSeq[i] = 0;
                     MatchRules.ApplyHumanInput(State, i, inp with
                     {
                         InteractPickup = interact,
                         ExplicitDropId = interact && explicitDropId != 0 ? explicitDropId : inp.ExplicitDropId,
-                        UseRepairKit = useRepair,
+                        UseRepairPatch = useRepairPatch,
+                        UseNanokit = useNanokit,
                         UseRepairSeq = useRepairSeq
                     });
-                    if (inp.TargetOp != TargetSelectionOp.None || inp.ExplicitTargetStableId != 0 || inp.UseRepairKit || inp.UseRepairSeq != 0)
+                    if (inp.TargetOp != TargetSelectionOp.None || inp.ExplicitTargetStableId != 0 || inp.UseRepairPatch || inp.UseNanokit || inp.UseRepairSeq != 0)
                     {
                         _humanInputs[i] = inp with
                         {
                             TargetOp = TargetSelectionOp.None,
                             ExplicitTargetStableId = 0,
-                            UseRepairKit = false,
+                            UseRepairPatch = false,
+                            UseNanokit = false,
                             UseRepairSeq = 0
                         };
                     }
@@ -5833,7 +5842,9 @@ namespace RustToDust.Ymir
                     : 0f,
                 ChassisSwapChannelProgress: self.ChassisSwapChannelSec > 0f
                     ? Math.Clamp(self.ChassisSwapChannelSec / MatchState.ChassisSwapChannelDurationSec, 0f, 1f)
-                    : 0f);
+                    : 0f,
+                ActiveHoTKind: self.ActiveHoTKind,
+                ActiveHoTPauseSec: self.ActiveHoTPauseSec);
 
             int mountedCount = 0;
             for (int m = 0; m < self.Grid.Mounted.Count && mountedCount < scratch.Mounted.Length; m++)
@@ -7809,6 +7820,7 @@ namespace RustToDust.Ymir
                 var (localRight, localForward, localHeightNorm) = ComputeLocalHitCoords(hitPoint, body.Lane, target.Grid.Spec, view);
                 Vector3 hitNormal = ComputeBoxFaceNormal(hitPoint, body.Lane, target.Grid.Spec, view, -shotDir);
                 var result = target.Grid.ApplyHit(localRight, localForward, localHeightNorm, damage, heatTransfer);
+                target.NotifyRepairDamage(result.ArmorDamage, result.CoreDamage);
                 target.DamageVersion++;
                 if (result.ComponentsDestroyed > 0)
                 {
@@ -8239,7 +8251,9 @@ namespace RustToDust.Ymir
             }
             _contenderWalkers.Remove(victim.Id);
 
+            victim.ActiveHoTKind = FieldRepairKind.None;
             victim.ActiveHoTRemainingSec = 0f;
+            victim.ActiveHoTPauseSec = 0f;
             victim.HoTSyncAccumulatorSec = 0f;
             victim.HoTPendingCoreDelta = 0f;
             victim.HoTPendingArmorDelta = 0f;

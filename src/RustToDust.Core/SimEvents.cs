@@ -208,6 +208,8 @@ namespace RustToDust.Core
         [Key(4)] public float HoTRemainingSec { get; set; }
         [Key(5)] public float CoreDelta { get; set; }
         [Key(6)] public float ArmorDelta { get; set; }
+        [Key(7)] public byte HoTKind { get; set; }
+        [Key(8)] public float HoTPauseSec { get; set; }
     }
 
     [MessagePackObject]

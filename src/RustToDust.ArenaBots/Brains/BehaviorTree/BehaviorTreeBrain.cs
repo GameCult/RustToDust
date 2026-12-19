@@ -473,7 +473,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             _lastSteer = steerOut.Steer;
 
             bool emergencyThreat = _bb.GoalIsRing || _bb.HasDodge;
-            var (holdForRepair, useRepairKit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat);
+            var (holdForRepair, useRepairPatch, useNanokit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat);
             float throttleOut = holdForRepair ? 0f : steerOut.Throttle;
             float steerCmdOut = holdForRepair ? 0f : steerOut.Steer;
             bool brakeOut = holdForRepair || (_bb.HoldChassisSwap && _bb.HasChassisDrop && _bb.DropDist <= 5.5f);
@@ -495,7 +495,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 DiagnosticTargetContenderId: diagTargetId,
                 FireGroupMask: _bb.WantFire ? _bb.FireGroupMask : (byte)0,
                 HoldChassisSwap: _bb.HoldChassisSwap,
-                UseRepairKit: useRepairKit);
+                UseRepairPatch: useRepairPatch,
+                UseNanokit: useNanokit);
         }
 
         private void PopulateBlackboard(in BotObservation obs)

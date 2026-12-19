@@ -543,7 +543,7 @@ namespace RustToDust.Tests
         [Fact]
         public void ServerMatchHost_SetEnvironment_SyncsTimeOfDayAndPreservesAcrossLiveUpdates()
         {
-            Assert.Equal(12, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(13, ServerMatchHost.ProtocolVersion);
             Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
             using var provider = new SionLiveWeatherProvider(enableNetwork: false);

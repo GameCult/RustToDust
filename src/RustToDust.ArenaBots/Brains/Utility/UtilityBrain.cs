@@ -681,7 +681,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
             }
 
             bool emergencyThreat = chosen == UtilityAction.EscapeRing || chosen == UtilityAction.DodgeOrdnance;
-            var (holdForRepair, useRepairKit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat);
+            var (holdForRepair, useRepairPatch, useNanokit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat);
             float throttleOut = holdForRepair ? 0f : steerOut.Throttle;
             float steerCmdOut = holdForRepair ? 0f : steerOut.Steer;
             bool brakeOut = holdForRepair || (holdChassisSwap && chassisDropDist <= 5.5f);
@@ -703,7 +703,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 DiagnosticTargetContenderId: diagTargetId,
                 FireGroupMask: emitFireMask,
                 HoldChassisSwap: holdChassisSwap,
-                UseRepairKit: useRepairKit);
+                UseRepairPatch: useRepairPatch,
+                UseNanokit: useNanokit);
         }
 
         private float ScoreEscapeRing(in BotObservation obs, float ringMargin) =>

@@ -267,39 +267,49 @@ namespace RustToDust.ArenaBots.Common
             return (bestSwapCargo, bestSwapHp);
         }
 
-        public static (bool HoldStationary, bool TriggerUseRepairKit) EvaluateStoredRepairIntent(
+        public static (bool HoldStationary, bool TriggerRepairPatch, bool TriggerNanokit) EvaluateStoredRepairIntent(
             in BotObservation obs,
             bool emergencyThreat)
         {
             if (obs.Self.InDropPod || emergencyThreat)
             {
-                return (false, false);
+                return (false, false, false);
             }
 
-            bool isChanneling = obs.Self.RepairChannelKind != FieldRepairKind.None;
+            bool isChannelingNano = obs.Self.RepairChannelKind == FieldRepairKind.InstantCoreKit;
+            bool isChannelingPatch = obs.Self.RepairChannelKind == FieldRepairKind.SlowPatch;
             bool damaged = obs.Self.CoreHp < obs.Self.MaxCoreHp - 0.5f || obs.Self.TotalArmorRatio < 0.995f;
-            if (!isChanneling && (!damaged || (obs.Self.StoredNanokits == 0 && obs.Self.StoredRepairPatches == 0)))
+            if (isChannelingPatch)
             {
-                return (false, false);
+                return (false, false, false);
+            }
+            if (!isChannelingNano && (!damaged || (obs.Self.StoredNanokits == 0 && obs.Self.StoredRepairPatches == 0)))
+            {
+                return (false, false, false);
             }
 
             float coreRatio = obs.Self.MaxCoreHp > 0f ? obs.Self.CoreHp / obs.Self.MaxCoreHp : 1f;
             float armorRatio = obs.Self.TotalArmorRatio;
             bool isCritical = coreRatio < 0.55f || armorRatio < 0.40f;
+            bool hasActiveNano = obs.Self.ActiveHoTKind == FieldRepairKind.InstantCoreKit && obs.Self.ActiveHoTRemainingSec > 0f;
+            bool hasActiveHoT = obs.Self.ActiveHoTRemainingSec > 0f;
 
-            if (!isChanneling)
+            // Quick Patch is mobile-friendly (0.5s, never cancels on move or damage): pop it under fire if damaged and no HoT active.
+            if (!isChannelingNano && !hasActiveHoT && obs.Self.StoredRepairPatches > 0 && (coreRatio < 0.85f || armorRatio < 0.80f))
             {
-                bool hasRelevantStock =
-                    (isCritical && obs.Self.StoredNanokits > 0) ||
-                    (obs.Self.StoredRepairPatches > 0 && obs.Self.ActiveHoTRemainingSec <= 0f) ||
-                    obs.Self.StoredNanokits > 0;
-                if (!hasRelevantStock || (coreRatio >= 0.85f && armorRatio >= 0.80f))
+                return (false, true, false);
+            }
+
+            if (!isChannelingNano)
+            {
+                bool wantsNano = !hasActiveNano && obs.Self.StoredNanokits > 0 && (coreRatio < 0.85f || armorRatio < 0.80f);
+                if (!wantsNano)
                 {
-                    return (false, false);
+                    return (false, false, false);
                 }
             }
 
-            float threatDist = isChanneling ? 20f : (isCritical && obs.Self.StoredNanokits > 0 ? 28f : 55f);
+            float threatDist = isChannelingNano ? 20f : (isCritical ? 28f : 55f);
             float threatDistSq = threatDist * threatDist;
             for (int i = 0; i < obs.VisibleContenders.Length; i++)
             {
@@ -312,17 +322,17 @@ namespace RustToDust.ArenaBots.Common
                 float dz = foe.Position.Z - obs.Self.Position.Z;
                 if (dx * dx + dz * dz <= threatDistSq)
                 {
-                    return (false, false);
+                    return (false, false, false);
                 }
             }
 
-            if (isChanneling)
+            if (isChannelingNano)
             {
-                return (true, false);
+                return (true, false, false);
             }
 
-            bool canTrigger = obs.Self.Speed <= MatchRules.RepairChannelMaxHorizSpeedMps;
-            return (true, canTrigger);
+            bool canTriggerNano = obs.Self.Speed <= MatchRules.RepairChannelMaxHorizSpeedMps;
+            return (true, false, canTriggerNano);
         }
 
         public static float EvaluateDropUtility(

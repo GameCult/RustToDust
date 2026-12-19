@@ -446,7 +446,7 @@ namespace RustToDust.ArenaBots.Brains
                     out aimZ);
             }
 
-            var (holdForRepair, useRepairKit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat: urgentRingEscape);
+            var (holdForRepair, useRepairPatch, useNanokit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat: urgentRingEscape);
             float throttleOut = holdForRepair ? 0f : throttle;
             float steerOut = holdForRepair ? 0f : steer;
             float vertOut = holdForRepair ? 0f : verticalThrottle;
@@ -469,7 +469,8 @@ namespace RustToDust.ArenaBots.Brains
                 DiagnosticTargetContenderId: target?.SlotId,
                 FireGroupMask: fireGroupMask,
                 HoldChassisSwap: holdChassisSwap,
-                UseRepairKit: useRepairKit);
+                UseRepairPatch: useRepairPatch,
+                UseNanokit: useNanokit);
         }
 
         private byte SelectCoolFireGroupMask(ReadOnlySpan<BotMountedSlot> mounted, float targetDist, bool killPush)

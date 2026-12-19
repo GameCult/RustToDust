@@ -98,8 +98,8 @@ namespace RustToDust.Tests
         [Fact]
         public void WireCompat_ProtocolVersion12_And_AwaitingLoadBarrierBit_RoundTrips()
         {
-            Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
-            Assert.Equal(12, new DirectoryHeartbeatRequest().ProtocolVersion);
+            Assert.Equal((ushort)13, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(13, new DirectoryHeartbeatRequest().ProtocolVersion);
 
             var state = new MatchState(seed: 42, ArenaMapKind.Desert, startInLobby: true);
             var c = state.Contenders[0];

@@ -51,7 +51,9 @@ namespace RustToDust.Core.Bots
         byte StoredRepairPatches = 0,
         FieldRepairKind RepairChannelKind = FieldRepairKind.None,
         float RepairChannelProgress = 0f,
-        float ChassisSwapChannelProgress = 0f);
+        float ChassisSwapChannelProgress = 0f,
+        FieldRepairKind ActiveHoTKind = FieldRepairKind.None,
+        float ActiveHoTPauseSec = 0f);
 
     public readonly record struct BotMountedSlot(
         string HardpointId,

@@ -8102,8 +8102,8 @@ public partial class Smoke : Node
 
             player.Grid.ApplyReplicatedCoreHp(player.Grid.MaxCoreHp * 0.55f);
             state.ApplyFieldRepair(player, FieldRepairKind.SlowPatch);
-            Check(player.ActiveHoTRemainingSec > 9.5f,
-                $"Cut 12b-3a expected ActiveHoTRemainingSec > 9.5s after SlowPatch, got {player.ActiveHoTRemainingSec:F2}s");
+            Check(player.ActiveHoTRemainingSec > 3.5f,
+                $"Cut 12b-3a expected ActiveHoTRemainingSec > 3.5s after SlowPatch, got {player.ActiveHoTRemainingSec:F2}s");
 
             _main.Hud.Sync(_main.Session);
             _main.Hud.Sync(_main.Session);

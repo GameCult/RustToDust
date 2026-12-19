@@ -257,6 +257,8 @@ public partial class Hud : CanvasLayer
 
     // Zero-GC scratch & change-detected text caches
     private readonly char[] _scratch = new char[512];
+    private readonly char[] _patchChipScratch = new char[32];
+    private readonly char[] _nanoChipScratch = new char[32];
     private readonly char[] _badgeScratch = new char[16];
     private readonly char[] _dropLabelScratch = new char[128];
     private readonly char[] _podTooltipLine1Scratch = new char[128];
@@ -337,7 +339,8 @@ public partial class Hud : CanvasLayer
     private GameSettings? _gameSettings;
     private string _cachedMoveLabel = "WASD";
     private string _cachedInteractLabel = "E";
-    private string _cachedHealLabel = "Q";
+    private string _cachedPatchLabel = "Q";
+    private string _cachedNanokitLabel = "H";
     private string _cachedGarageKeyLabel = "TAB";
     public int HoveredInteractableDropId { get; private set; }
     private string _cachedScramblePrompt = "WEDGED? HOLD [SPC] + W TO SCRAMBLE";
@@ -466,7 +469,8 @@ public partial class Hud : CanvasLayer
             if (_inputBindings is { } gpBindings)
             {
                 string gpInteract = gpBindings.FormatGamepadLabel(InputActionId.Interact);
-                string gpHeal = gpBindings.FormatGamepadLabel(InputActionId.UseRepairKit);
+                string gpPatch = gpBindings.FormatGamepadLabel(InputActionId.UseRepairPatch);
+                string gpNano = gpBindings.FormatGamepadLabel(InputActionId.UseNanokit);
                 string gpGarage = gpBindings.FormatGamepadLabel(InputActionId.ToggleGarage);
                 string gpG1 = gpBindings.FormatGamepadLabel(InputActionId.FireGroup1);
                 string gpG2 = gpBindings.FormatGamepadLabel(InputActionId.FireGroup2);
@@ -474,7 +478,8 @@ public partial class Hud : CanvasLayer
                 string gpAlpha = gpBindings.FormatGamepadLabel(InputActionId.AlphaStrike);
                 string gpAscend = gpBindings.FormatGamepadLabel(InputActionId.VtolAscend);
                 _cachedInteractLabel = gpInteract;
-                _cachedHealLabel = gpHeal;
+                _cachedPatchLabel = gpPatch;
+                _cachedNanokitLabel = gpNano;
                 _cachedGarageKeyLabel = gpGarage;
                 _cachedWgFooter = $"{gpG1}/{gpG2}/{gpG3}  ALPHA:{gpAlpha}  •  {gpInteract}:CHAIN";
                 _cachedOutcomeNewDrop = $"[{gpInteract}] New Drop";
@@ -485,7 +490,8 @@ public partial class Hud : CanvasLayer
             else
             {
                 _cachedInteractLabel = GamepadInteractLabel;
-                _cachedHealLabel = "GP D-UP";
+                _cachedPatchLabel = "GP D-UP";
+                _cachedNanokitLabel = "---";
                 _cachedGarageKeyLabel = GamepadGarageKeyLabel;
                 _cachedWgFooter = GamepadWgFooter;
                 _cachedOutcomeNewDrop = GamepadOutcomeNewDrop;
@@ -498,7 +504,8 @@ public partial class Hud : CanvasLayer
         {
             _cachedMoveLabel = FormatMoveCluster(bindings);
             _cachedInteractLabel = bindings.FormatShortLabel(InputActionId.Interact);
-            _cachedHealLabel = bindings.FormatShortLabel(InputActionId.UseRepairKit);
+            _cachedPatchLabel = bindings.FormatShortLabel(InputActionId.UseRepairPatch);
+            _cachedNanokitLabel = bindings.FormatShortLabel(InputActionId.UseNanokit);
             _cachedGarageKeyLabel = bindings.FormatShortLabel(InputActionId.ToggleGarage);
             string g1 = bindings.FormatShortLabel(InputActionId.FireGroup1);
             string g2 = bindings.FormatShortLabel(InputActionId.FireGroup2);
@@ -521,7 +528,8 @@ public partial class Hud : CanvasLayer
         {
             _cachedMoveLabel = "WASD";
             _cachedInteractLabel = "E";
-            _cachedHealLabel = "Q";
+            _cachedPatchLabel = "Q";
+            _cachedNanokitLabel = "H";
             _cachedGarageKeyLabel = "TAB";
             _cachedWgFooter = "LMB/RMB/MMB  4-6  G:ALPHA  •  HDR:CHAIN";
             _cachedOutcomeNewDrop = "[F5] New Drop";
@@ -1555,9 +1563,9 @@ public partial class Hud : CanvasLayer
                     if (rep.ContenderId == localContenderId)
                     {
                         var kind = (FieldRepairKind)rep.RepairKind;
-                        if (kind == FieldRepairKind.InstantCoreKit)
+                        if (kind == FieldRepairKind.InstantCoreKit && rep.HoTRemainingSec >= MatchState.InstantCoreKitDurationSec - 0.05f)
                         {
-                            _repairToastText = "APEX NANOKIT APPLIED • +45% CORE / +60% ARMOR";
+                            _repairToastText = "APEX NANOKIT ACTIVE • 12s FULL RESTORE / -25C FLUSH";
                             _repairToastColor = RepairNanokitCol;
                             _repairToastRemaining = 2.0f;
                             _repairShimmerRemaining = 0.40f;
@@ -1565,7 +1573,7 @@ public partial class Hud : CanvasLayer
                         }
                         else if (kind == FieldRepairKind.SlowPatch && rep.HoTRemainingSec >= MatchState.SlowPatchDurationSec - 0.05f)
                         {
-                            _repairToastText = "FIELD REPAIR PATCH ACTIVE • 10s RESTORE";
+                            _repairToastText = "FIELD REPAIR PATCH ACTIVE • 4s RESTORE";
                             _repairToastColor = RepairPatchCol;
                             _repairToastRemaining = 1.8f;
                             _repairShimmerRemaining = 0.35f;
@@ -2315,50 +2323,100 @@ public partial class Hud : CanvasLayer
         float coreHp = MathF.Max(0f, player.Grid.CoreHp);
         float hpFrac = Math.Clamp(coreHp / maxCore, 0f, 1f);
         float hotRem = MathF.Max(0f, player.ActiveHoTRemainingSec);
+        float hotPause = MathF.Max(0f, player.ActiveHoTPauseSec);
+        bool hotActive = hotRem > 0.05f;
+        FieldRepairKind hotKind = !hotActive
+            ? FieldRepairKind.None
+            : (player.ActiveHoTKind == FieldRepairKind.None ? FieldRepairKind.SlowPatch : player.ActiveHoTKind);
+        bool hotIsNano = hotKind == FieldRepairKind.InstantCoreKit;
+        bool hotPaused = hotIsNano && hotPause > 0.05f;
+        Color hotCol = hotPaused
+            ? GoldCol
+            : (hotIsNano ? RepairNanokitCol : RepairPatchCol);
 
         SpanWriter sw = new(_scratch);
         sw.Append("CORE ");
         sw.AppendFloat(coreHp, "F0");
         sw.Append(" / ");
         sw.AppendFloat(maxCore, "F0");
-        if (hotRem > 0.05f)
+        if (hotPaused)
+        {
+            sw.Append("  PAUSED ");
+            sw.AppendFloat(hotPause, "F1");
+            sw.Append("s");
+        }
+        else if (hotActive)
         {
             sw.Append("  +");
             sw.AppendFloat(hotRem, "F1");
             sw.Append("s");
         }
-        if (!player.IsInDropPod && (player.StoredNanokits > 0 || player.StoredRepairPatches > 0))
-        {
-            sw.Append("  [");
-            sw.Append(_cachedHealLabel);
-            sw.Append("] +");
-            sw.AppendInt(player.StoredNanokits);
-            sw.Append("/+");
-            sw.AppendInt(player.StoredRepairPatches);
-        }
         ReadOnlySpan<char> hpSpan = sw.Span;
         float hpLabelW = _hbCanvas.MeasureTextWidth(hpSpan, 12.5f, wght: 550f);
-        float barW = MathF.Max(80f, rightX - x - hpLabelW - 10f);
+
+        bool showPatchChip = !player.IsInDropPod && player.StoredRepairPatches > 0;
+        bool showNanoChip = !player.IsInDropPod && player.StoredNanokits > 0;
+        ReadOnlySpan<char> patchChipSpan = ReadOnlySpan<char>.Empty;
+        ReadOnlySpan<char> nanoChipSpan = ReadOnlySpan<char>.Empty;
+        float patchChipW = 0f;
+        float nanoChipW = 0f;
+        if (showPatchChip)
+        {
+            var psw = new SpanWriter(_patchChipScratch);
+            psw.Append("[");
+            psw.Append(_cachedPatchLabel);
+            psw.Append("] ");
+            psw.AppendInt(player.StoredRepairPatches);
+            patchChipSpan = psw.Span;
+            patchChipW = _hbCanvas.MeasureTextWidth(patchChipSpan, 12.0f, wght: 650f) + 8f;
+        }
+        if (showNanoChip)
+        {
+            var nsw = new SpanWriter(_nanoChipScratch);
+            nsw.Append("[");
+            nsw.Append(_cachedNanokitLabel);
+            nsw.Append("] ");
+            nsw.AppendInt(player.StoredNanokits);
+            nanoChipSpan = nsw.Span;
+            nanoChipW = _hbCanvas.MeasureTextWidth(nanoChipSpan, 12.0f, wght: 650f) + 8f;
+        }
+        float chipsTotalW = patchChipW + nanoChipW;
+        float barW = MathF.Max(80f, rightX - x - hpLabelW - chipsTotalW - 10f);
 
         _hbCanvas.DrawRectFilled(x, y, barW, 15f, BgInner);
-        _hbCanvas.DrawRectOutline(x, y, barW, 15f, 1.0f, hotRem > 0.05f ? RepairPatchCol : BorderCol);
-        if (hotRem > 0.05f && hpFrac < 0.999f)
+        _hbCanvas.DrawRectOutline(x, y, barW, 15f, 1.0f, hotActive ? hotCol : BorderCol);
+        if (hotActive && hpFrac < 0.999f)
         {
-            float projectedFrac = Math.Clamp(hpFrac + (MatchState.SlowPatchCoreFraction / MatchState.SlowPatchDurationSec) * hotRem, 0f, 1f);
-            float hotPulse = 0.35f + 0.25f * MathF.Sin(_vignetteTime * 6.5f);
+            float coreRate = MatchState.GetHoTCoreRatePerSec(hotKind);
+            float projectedFrac = Math.Clamp(hpFrac + coreRate * hotRem, 0f, 1f);
+            float hotPulse = hotPaused
+                ? (0.20f + 0.14f * MathF.Sin(_vignetteTime * 10.0f))
+                : (0.35f + 0.25f * MathF.Sin(_vignetteTime * 6.5f));
             _hbCanvas.DrawRectFilled(
                 x + 1f,
                 y + 1f,
                 MathF.Max(1f, (barW - 2f) * projectedFrac),
                 13f,
-                new Color(RepairPatchCol.R, RepairPatchCol.G, RepairPatchCol.B, hotPulse));
+                new Color(hotCol.R, hotCol.G, hotCol.B, hotPulse));
         }
         if (hpFrac > 0.001f)
         {
-            Color fillCol = hpFrac < 0.35f ? RedCol : (hotRem > 0.05f ? RepairPatchCol : OliveCol);
+            Color fillCol = hpFrac < 0.35f ? RedCol : (hotActive ? hotCol : OliveCol);
             _hbCanvas.DrawRectFilled(x + 1f, y + 1f, MathF.Max(1f, (barW - 2f) * hpFrac), 13f, fillCol);
         }
-        _hbCanvas.DrawText(hpSpan, x + barW + 8f, y + 12f, 12.5f, hotRem > 0.05f ? RepairNanokitCol : TextLight, wght: 550f);
+        float labelX = x + barW + 8f;
+        _hbCanvas.DrawText(hpSpan, labelX, y + 12f, 12.5f, hotActive ? hotCol : TextLight, wght: 550f);
+        labelX += hpLabelW;
+        if (showPatchChip)
+        {
+            Color patchChipCol = hotIsNano ? new Color(RepairPatchCol.R, RepairPatchCol.G, RepairPatchCol.B, 0.45f) : RepairPatchCol;
+            _hbCanvas.DrawText(patchChipSpan, labelX + 8f, y + 12f, 12.0f, patchChipCol, wght: 650f);
+            labelX += patchChipW;
+        }
+        if (showNanoChip)
+        {
+            _hbCanvas.DrawText(nanoChipSpan, labelX + 8f, y + 12f, 12.0f, RepairNanokitCol, wght: 650f);
+        }
         y += 21f;
 
         // Stats line
@@ -5290,11 +5348,11 @@ public partial class Hud : CanvasLayer
             }
             else if (d.RepairKind == FieldRepairKind.SlowPatch)
             {
-                sw.Append(isHovered ? "PATCH • FIELD REPAIR (10s HoT)" : "PATCH");
+                sw.Append(isHovered ? "PATCH • QUICK HEAL (4s HoT)" : "PATCH");
             }
             else if (d.RepairKind == FieldRepairKind.InstantCoreKit)
             {
-                sw.Append(isHovered ? "NANOKIT • INSTANT REPAIR" : "NANOKIT");
+                sw.Append(isHovered ? "NANOKIT • LONG HEAL (12s FULL)" : "NANOKIT");
             }
             else if (d.Module is { } modSpec)
             {
@@ -5353,7 +5411,7 @@ public partial class Hud : CanvasLayer
                         }
                         else if (MatchState.CanConsumeFieldRepair(localPlayer.Grid))
                         {
-                            cueSw.Append("DRIVE OVER: INJECT NANOKIT");
+                            cueSw.Append("DRIVE OVER: ACTIVATE NANOKIT");
                             cueCol = RepairNanokitCol;
                         }
                         else
@@ -5570,12 +5628,12 @@ public partial class Hud : CanvasLayer
         else if (itemRepair == FieldRepairKind.InstantCoreKit)
         {
             categoryCol = RepairNanokitCol;
-            sw1.Append("INSTANT CORE KIT [REPAIR]");
+            sw1.Append("APEX NANOKIT [LONG HEAL]");
         }
         else if (itemRepair == FieldRepairKind.SlowPatch)
         {
             categoryCol = RepairPatchCol;
-            sw1.Append("FIELD REPAIR PATCH [REPAIR]");
+            sw1.Append("FIELD REPAIR PATCH [QUICK HEAL]");
         }
         else if (itemModule is { } modSpec)
         {
@@ -6380,7 +6438,9 @@ public partial class Hud : CanvasLayer
             ? 0
             : (byte)nearest.RepairKind
               | (nearest.RepairKind != FieldRepairKind.None && MatchState.CanConsumeFieldRepair(player.Grid) ? 0x10 : 0)
-              | (player.ActiveHoTRemainingSec > 0f ? 0x20 : 0);
+              | (player.ActiveHoTRemainingSec > 0f ? 0x20 : 0)
+              | (((int)player.ActiveHoTKind & 0x03) << 6)
+              | (player.ActiveHoTPauseSec > 0.05f ? 0x100 : 0);
         int promptKey = nearest is null
             ? -1
             : HashCode.Combine(
@@ -6438,9 +6498,9 @@ public partial class Hud : CanvasLayer
             }
             if (MatchState.CanConsumeFieldRepair(player.Grid))
             {
-                return "Drive over to inject Apex Nanokit (+45% Core / +60% Armor NOW)";
+                return "Drive over to activate Apex Nanokit (full Core/Armor over 12s, -25C cooling)";
             }
-            return $"NANOKITS FULL ({MatchState.MaxStoredNanokits}/{MatchState.MaxStoredNanokits}) — HULL AT 100%";
+            return $"NANOKITS FULL ({MatchState.MaxStoredNanokits}/{MatchState.MaxStoredNanokits}) - HULL AT 100%";
         }
         if (nearest.RepairKind == FieldRepairKind.SlowPatch)
         {
@@ -6450,9 +6510,9 @@ public partial class Hud : CanvasLayer
             }
             if (MatchState.CanConsumeFieldRepair(player.Grid) && player.ActiveHoTRemainingSec <= 0f)
             {
-                return "Drive over to apply Field Repair Patch (+30% Core / +40% Armor over 10s)";
+                return "Drive over to apply Field Repair Patch (+30% Core / +40% Armor over 4s)";
             }
-            return $"PATCHES FULL ({MatchState.MaxStoredRepairPatches}/{MatchState.MaxStoredRepairPatches}) — SAVE KIT";
+            return $"PATCHES FULL ({MatchState.MaxStoredRepairPatches}/{MatchState.MaxStoredRepairPatches}) - SAVE KIT";
         }
         return string.Empty;
     }

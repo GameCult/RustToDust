@@ -435,9 +435,9 @@ public sealed class GamepadInputTests
     public void StepCombat_WithInputBindings_HonorsReboundButtonsTriggersAndHeal()
     {
         var bindings = new InputBindings();
-        // Rebind FireGroup1 -> RightBumper, UseRepairKit -> X, Interact -> Y
+        // Rebind FireGroup1 -> RightBumper, UseRepairPatch -> X, Interact -> Y
         Assert.True(bindings.TryRebind(InputActionId.FireGroup1, InputBindings.SlotGamepad, InputBindingCode.FromGamepadButton(CanonicalGamepadButton.RightBumper), out _, persist: false));
-        Assert.True(bindings.TryRebind(InputActionId.UseRepairKit, InputBindings.SlotGamepad, InputBindingCode.FromGamepadButton(CanonicalGamepadButton.X), out _, persist: false));
+        Assert.True(bindings.TryRebind(InputActionId.UseRepairPatch, InputBindings.SlotGamepad, InputBindingCode.FromGamepadButton(CanonicalGamepadButton.X), out _, persist: false));
         Assert.True(bindings.TryRebind(InputActionId.Interact, InputBindings.SlotGamepad, InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Y), out _, persist: false));
 
         var pad = new GamepadControllerState();
@@ -458,7 +458,8 @@ public sealed class GamepadInputTests
         // FireGroup1 (rebound to RB) + FireGroup2 (default LT) both fire
         Assert.Equal((1 << 0) | (1 << 1), snap.FireGroupMask);
         Assert.True(snap.AscendHeld);
-        Assert.True(snap.Edges.UseRepairKit);
+        Assert.True(snap.Edges.UseRepairPatch);
+        Assert.False(snap.Edges.UseNanokit);
         Assert.True(snap.Edges.Interact);
         Assert.False(snap.Edges.ToggleGarage);
     }

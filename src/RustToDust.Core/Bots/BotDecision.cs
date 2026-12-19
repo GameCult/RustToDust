@@ -17,5 +17,6 @@ namespace RustToDust.Core.Bots
         int? DiagnosticTargetContenderId = null,
         byte FireGroupMask = 0,
         bool HoldChassisSwap = false,
-        bool UseRepairKit = false);
+        bool UseRepairPatch = false,
+        bool UseNanokit = false);
 }

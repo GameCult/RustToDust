@@ -881,7 +881,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             }
 
             bool emergencyThreat = activeAction == GoapActionKind.EscapeRing || activeAction == GoapActionKind.EvadeOrdnance;
-            var (holdForRepair, useRepairKit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat);
+            var (holdForRepair, useRepairPatch, useNanokit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat);
             float throttleOut = holdForRepair ? 0f : steerOut.Throttle;
             float steerCmdOut = holdForRepair ? 0f : steerOut.Steer;
             bool brakeOut = holdForRepair || (holdChassisSwap && chassisDist <= 5.5f);
@@ -903,7 +903,8 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 DiagnosticTargetContenderId: diagTargetId,
                 FireGroupMask: emitFireMask,
                 HoldChassisSwap: holdChassisSwap,
-                UseRepairKit: useRepairKit);
+                UseRepairPatch: useRepairPatch,
+                UseNanokit: useNanokit);
         }
 
         private GoapFact BuildWorldState(

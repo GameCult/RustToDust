@@ -155,7 +155,8 @@ public partial class Main : Node3D
     private float _realElapsedSeconds;
     private long _lastRealFrameTick;
     private bool _interactQueued;
-    private bool _useRepairQueued;
+    private bool _useRepairPatchQueued;
+    private bool _useNanokitQueued;
     private byte _clientUseRepairSeq;
     private TargetSelectionOp _pendingTargetOp;
     private ushort _pendingExplicitTargetStableId;
@@ -3874,9 +3875,14 @@ public partial class Main : Node3D
             {
                 _interactQueued = true;
             }
-            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.UseRepairKit, @event))
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.UseRepairPatch, @event))
             {
-                _useRepairQueued = true;
+                _useRepairPatchQueued = true;
+                _clientUseRepairSeq = _clientUseRepairSeq == byte.MaxValue ? (byte)1 : (byte)(_clientUseRepairSeq + 1);
+            }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.UseNanokit, @event))
+            {
+                _useNanokitQueued = true;
                 _clientUseRepairSeq = _clientUseRepairSeq == byte.MaxValue ? (byte)1 : (byte)(_clientUseRepairSeq + 1);
             }
             else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.ToggleGarage, @event))
@@ -3958,7 +3964,8 @@ public partial class Main : Node3D
         if (IsSoloSimulationPaused)
         {
             _interactQueued = false;
-            _useRepairQueued = false;
+            _useRepairPatchQueued = false;
+            _useNanokitQueued = false;
             _pendingTargetOp = TargetSelectionOp.None;
             _pendingExplicitTargetStableId = 0;
             return;
@@ -3975,7 +3982,8 @@ public partial class Main : Node3D
             input = new PlayerInput(0f, 0f, 0f, 0f, false, false, false);
         }
         _interactQueued = false;
-        _useRepairQueued = false;
+        _useRepairPatchQueued = false;
+        _useNanokitQueued = false;
         _pendingTargetOp = TargetSelectionOp.None;
         _pendingExplicitTargetStableId = 0;
 
@@ -4889,9 +4897,10 @@ public partial class Main : Node3D
             TargetOpSeq: (!inPod && _pendingTargetOp != TargetSelectionOp.None) ? _clientTargetOpSeq : (byte)0,
             ExplicitTargetStableId: !inPod ? _pendingExplicitTargetStableId : (ushort)0,
             InteractHold: interactHold,
-            UseRepairKit: !inPod && _useRepairQueued,
+            UseRepairPatch: !inPod && _useRepairPatchQueued,
             ExplicitDropId: explicitDropId,
-            UseRepairSeq: (!inPod && _useRepairQueued) ? _clientUseRepairSeq : (byte)0);
+            UseRepairSeq: (!inPod && (_useRepairPatchQueued || _useNanokitQueued)) ? _clientUseRepairSeq : (byte)0,
+            UseNanokit: !inPod && _useNanokitQueued);
 
         return GamepadControllerState.ComputeMergedCombatInput(in kbInput, in _latestPadCombat, local.Grid.Spec, inPod);
     }
@@ -5072,9 +5081,10 @@ public partial class Main : Node3D
                 }
             }
 
-            if (_latestPadCombat.Edges.UseRepairKit && !inPod)
+            if ((_latestPadCombat.Edges.UseRepairPatch || _latestPadCombat.Edges.UseNanokit) && !inPod)
             {
-                _useRepairQueued = true;
+                if (_latestPadCombat.Edges.UseRepairPatch) _useRepairPatchQueued = true;
+                if (_latestPadCombat.Edges.UseNanokit) _useNanokitQueued = true;
                 _clientUseRepairSeq = _clientUseRepairSeq == byte.MaxValue ? (byte)1 : (byte)(_clientUseRepairSeq + 1);
             }
 

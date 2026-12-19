@@ -30,8 +30,10 @@ public sealed class InputBindingsTests
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.F5), bindings.GetPrimary(InputActionId.NewMatch));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Tab), bindings.GetPrimary(InputActionId.ToggleGarage));
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.E), bindings.GetPrimary(InputActionId.Interact));
-        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Q), bindings.GetPrimary(InputActionId.UseRepairKit));
-        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.H), bindings.GetSecondary(InputActionId.UseRepairKit));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Q), bindings.GetPrimary(InputActionId.UseRepairPatch));
+        Assert.Equal(InputBindingCode.None, bindings.GetSecondary(InputActionId.UseRepairPatch));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.H), bindings.GetPrimary(InputActionId.UseNanokit));
+        Assert.Equal(InputBindingCode.None, bindings.GetSecondary(InputActionId.UseNanokit));
         Assert.Equal(InputBindingCode.None, bindings.GetPrimary(InputActionId.ToggleMap));
         Assert.Equal(InputBindingCode.None, bindings.GetSecondary(InputActionId.ToggleMap));
         Assert.Null(bindings.FindConflict(InputBindingCode.FromKey(CanonicalKey.M), excludeAction: null, scope: InputConflictScope.Global));
@@ -134,8 +136,10 @@ public sealed class InputBindingsTests
         Assert.False(res2.Applied);
         Assert.True(res2.RejectedReserved);
         Assert.Equal(InputBindingCode.FromKey(CanonicalKey.E), bindings.GetPrimary(InputActionId.Interact));
-        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Q), bindings.GetPrimary(InputActionId.UseRepairKit));
-        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.H), bindings.GetSecondary(InputActionId.UseRepairKit));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Q), bindings.GetPrimary(InputActionId.UseRepairPatch));
+        Assert.Equal(InputBindingCode.None, bindings.GetSecondary(InputActionId.UseRepairPatch));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.H), bindings.GetPrimary(InputActionId.UseNanokit));
+        Assert.Equal(InputBindingCode.None, bindings.GetSecondary(InputActionId.UseNanokit));
 
         Assert.False(bindings.Unbind(InputActionId.ToggleSettings, InputBindings.SlotPrimary, persist: false));
         Assert.Equal(0, changedCount);
@@ -383,7 +387,8 @@ public sealed class InputBindingsTests
         Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.B), bindings.GetGamepad(InputActionId.VtolDescend));
         Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.X), bindings.GetGamepad(InputActionId.Interact));
         Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Y), bindings.GetGamepad(InputActionId.ToggleGarage));
-        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.DpadUp), bindings.GetGamepad(InputActionId.UseRepairKit));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.DpadUp), bindings.GetGamepad(InputActionId.UseRepairPatch));
+        Assert.Equal(InputBindingCode.None, bindings.GetGamepad(InputActionId.UseNanokit));
         Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Start), bindings.GetGamepad(InputActionId.ToggleSettings));
         Assert.Equal(InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.LeftStickUp), bindings.GetGamepad(InputActionId.MoveForward));
 
@@ -392,14 +397,15 @@ public sealed class InputBindingsTests
         Assert.Equal("GP RB", bindings.FormatGamepadLabel(InputActionId.FireGroup3));
         Assert.Equal("GP LB", bindings.FormatGamepadLabel(InputActionId.Brake));
         Assert.Equal("GP A", bindings.FormatGamepadLabel(InputActionId.VtolAscend));
-        Assert.Equal("GP D-UP", bindings.FormatGamepadLabel(InputActionId.UseRepairKit));
+        Assert.Equal("GP D-UP", bindings.FormatGamepadLabel(InputActionId.UseRepairPatch));
+        Assert.Equal("---", bindings.FormatGamepadLabel(InputActionId.UseNanokit));
         Assert.Equal("GP START", bindings.FormatGamepadLabel(InputActionId.ToggleSettings));
 
         AssertZeroConflictsAndDuplicates(bindings);
 
         // Rebind gamepad button & axis and round-trip through JSON
         Assert.True(bindings.TryRebind(
-            InputActionId.UseRepairKit,
+            InputActionId.UseRepairPatch,
             InputBindings.SlotGamepad,
             InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Back),
             out _,
@@ -414,7 +420,7 @@ public sealed class InputBindingsTests
         string json = bindings.ToJson();
         var reloaded = new InputBindings();
         Assert.True(reloaded.LoadFromJson(json));
-        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Back), reloaded.GetGamepad(InputActionId.UseRepairKit));
+        Assert.Equal(InputBindingCode.FromGamepadButton(CanonicalGamepadButton.Back), reloaded.GetGamepad(InputActionId.UseRepairPatch));
         Assert.Equal(InputBindingCode.FromGamepadAxis(CanonicalGamepadAxis.RightStickUp), reloaded.GetGamepad(InputActionId.FireGroup3));
         AssertZeroConflictsAndDuplicates(reloaded);
 

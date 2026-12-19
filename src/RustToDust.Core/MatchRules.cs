@@ -579,7 +579,7 @@ namespace RustToDust.Core
                 {
                     state.TryInteractModuleDrop(contenderId, input.ExplicitDropId != 0 ? input.ExplicitDropId : null);
                 }
-                if (input.UseRepairKit)
+                if (input.UseRepairPatch || input.UseNanokit)
                 {
                     if (input.UseRepairSeq == 0 || input.UseRepairSeq != human.LastAppliedUseRepairSeq)
                     {
@@ -587,7 +587,14 @@ namespace RustToDust.Core
                         {
                             human.LastAppliedUseRepairSeq = input.UseRepairSeq;
                         }
-                        state.TryStartStoredRepairChannel(contenderId);
+                        if (input.UseNanokit)
+                        {
+                            state.TryStartStoredRepairChannel(contenderId, FieldRepairKind.InstantCoreKit);
+                        }
+                        else if (input.UseRepairPatch)
+                        {
+                            state.TryStartStoredRepairChannel(contenderId, FieldRepairKind.SlowPatch);
+                        }
                     }
                 }
             }
@@ -691,9 +698,13 @@ namespace RustToDust.Core
                 state.TryInteractModuleDrop(contenderId, decision.PreferredSwapDropId);
             }
 
-            if (decision.UseRepairKit)
+            if (decision.UseNanokit)
             {
-                state.TryStartStoredRepairChannel(contenderId);
+                state.TryStartStoredRepairChannel(contenderId, FieldRepairKind.InstantCoreKit);
+            }
+            else if (decision.UseRepairPatch)
+            {
+                state.TryStartStoredRepairChannel(contenderId, FieldRepairKind.SlowPatch);
             }
         }
 

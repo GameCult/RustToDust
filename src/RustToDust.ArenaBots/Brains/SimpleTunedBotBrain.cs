@@ -540,7 +540,7 @@ namespace RustToDust.ArenaBots.Brains
                     out aimZ);
             }
 
-            var (holdForRepair, useRepairKit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat: urgentRingEscape || dodgeTriggered);
+            var (holdForRepair, useRepairPatch, useNanokit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat: urgentRingEscape || dodgeTriggered);
             float throttleOut = holdForRepair ? 0f : steering.Throttle;
             float steerOut = holdForRepair ? 0f : steering.Steer;
             float vertOut = holdForRepair ? 0f : steering.VerticalThrottle;
@@ -562,7 +562,8 @@ namespace RustToDust.ArenaBots.Brains
                 ExtraSpreadRad: _gunnery.DynamicSpreadRad,
                 DiagnosticTargetContenderId: diagTargetId,
                 HoldChassisSwap: holdChassisSwap,
-                UseRepairKit: useRepairKit);
+                UseRepairPatch: useRepairPatch,
+                UseNanokit: useNanokit);
         }
 
         private static (int? CargoIndex, string? HardpointId) SelectCargoEquip(in BotObservation obs)

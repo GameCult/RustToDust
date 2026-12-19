@@ -104,11 +104,12 @@ public readonly record struct GamepadCombatEdgeActions(
     bool ToggleGarage,
     bool Pause,
     bool CancelKillCam,
-    bool UseRepairKit = false)
+    bool UseRepairPatch = false,
+    bool UseNanokit = false)
 {
     public bool HasAny =>
         Interact || OpticalZoom || TargetOp != TargetSelectionOp.None ||
-        CameraZoomCycle || ToggleGarage || Pause || CancelKillCam || UseRepairKit;
+        CameraZoomCycle || ToggleGarage || Pause || CancelKillCam || UseRepairPatch || UseNanokit;
 }
 
 public readonly record struct GamepadCombatSnapshot(
@@ -421,7 +422,8 @@ public sealed class GamepadControllerState
         bool descendHeld;
         bool brakeHeld;
         bool interact;
-        bool useRepairKit = false;
+        bool useRepairPatch = false;
+        bool useNanokit = false;
         bool opticalZoom;
         bool cameraZoomCycle;
         bool toggleGarage;
@@ -454,7 +456,8 @@ public sealed class GamepadControllerState
             brakeHeld = IsGamepadActionHeld(bindings, InputActionId.Brake, effectiveButtons, rtActive, ltActive, lsX, lsY, rsX, rsY);
 
             interact = IsGamepadActionJustPressed(bindings, InputActionId.Interact, justPressed, rtJustPressed, ltJustPressed);
-            useRepairKit = IsGamepadActionJustPressed(bindings, InputActionId.UseRepairKit, justPressed, rtJustPressed, ltJustPressed);
+            useRepairPatch = IsGamepadActionJustPressed(bindings, InputActionId.UseRepairPatch, justPressed, rtJustPressed, ltJustPressed);
+            useNanokit = IsGamepadActionJustPressed(bindings, InputActionId.UseNanokit, justPressed, rtJustPressed, ltJustPressed);
             opticalZoom = IsGamepadActionJustPressed(bindings, InputActionId.OpticalZoom, justPressed, rtJustPressed, ltJustPressed);
             cameraZoomCycle = IsGamepadActionJustPressed(bindings, InputActionId.CameraZoomIn, justPressed, rtJustPressed, ltJustPressed)
                 || IsGamepadActionJustPressed(bindings, InputActionId.CameraZoomOut, justPressed, rtJustPressed, ltJustPressed);
@@ -554,7 +557,8 @@ public sealed class GamepadControllerState
                 ToggleGarage: toggleGarage,
                 Pause: pause,
                 CancelKillCam: hasActive,
-                UseRepairKit: useRepairKit));
+                UseRepairPatch: useRepairPatch,
+                UseNanokit: useNanokit));
     }
 
     private static GamepadButton ToButtonFlag(CanonicalGamepadButton btn) => btn switch
@@ -702,7 +706,8 @@ public sealed class GamepadControllerState
                 FireGroupMask = 0,
                 InteractPickup = false,
                 InteractHold = false,
-                UseRepairKit = false,
+                UseRepairPatch = false,
+                UseNanokit = false,
                 ExplicitDropId = 0,
                 UseRepairSeq = 0,
                 TargetOp = TargetSelectionOp.None,

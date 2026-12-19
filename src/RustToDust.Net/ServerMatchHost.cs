@@ -19,7 +19,7 @@ namespace RustToDust.Net
 {
     public sealed class ServerMatchHost : IDisposable
     {
-        public const ushort ProtocolVersion = 12;
+        public const ushort ProtocolVersion = 13;
         public const long IdleTimeoutMs = 15000;
         public const int DefaultLoadBarrierTimeoutMs = 18_000;
         private const long RejectOrLeaveLingerMs = 150;
@@ -1932,7 +1932,7 @@ namespace RustToDust.Net
                     appliedInput = appliedInput with { TargetOp = TargetSelectionOp.None, ExplicitTargetStableId = 0 };
                 }
             }
-            if (appliedInput.UseRepairKit && appliedInput.UseRepairSeq != 0)
+            if ((appliedInput.UseRepairPatch || appliedInput.UseNanokit) && appliedInput.UseRepairSeq != 0)
             {
                 if (appliedInput.UseRepairSeq != peer.LastUseRepairSeq)
                 {
@@ -1940,7 +1940,7 @@ namespace RustToDust.Net
                 }
                 else
                 {
-                    appliedInput = appliedInput with { UseRepairKit = false, UseRepairSeq = 0 };
+                    appliedInput = appliedInput with { UseRepairPatch = false, UseNanokit = false, UseRepairSeq = 0 };
                 }
             }
             _session.SetHumanInput(peer.AssignedContenderId, appliedInput);

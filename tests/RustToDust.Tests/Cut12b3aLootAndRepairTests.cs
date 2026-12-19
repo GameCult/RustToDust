@@ -278,22 +278,24 @@ namespace RustToDust.Tests
                 }
             }
 
-            // Pick up SlowPatch when stack is full + damaged: applies +30% Core / +40% Armor over 10s
+            // Pick up SlowPatch when stack is full + damaged: applies +30% Core / +40% Armor over 4s
             p.StoredRepairPatches = MatchState.MaxStoredRepairPatches;
             Assert.True(state.TryInteractDropById(p.Id, fullPatchDrop.Id));
             Assert.True(fullPatchDrop.PickedUp);
-            Assert.InRange(p.ActiveHoTRemainingSec, 9.9f, 10.1f);
+            Assert.InRange(p.ActiveHoTRemainingSec, 3.9f, 4.1f);
+            Assert.Equal(FieldRepairKind.SlowPatch, p.ActiveHoTKind);
 
-            // Step 10 seconds (600 ticks @ 60Hz)
-            for (int t = 0; t < 600; t++)
+            // Step 4 seconds (240 ticks @ 60Hz)
+            for (int t = 0; t < 240; t++)
             {
                 state.StepFieldRepairs(ArenaSession.FixedDt);
             }
             Assert.Equal(0f, p.ActiveHoTRemainingSec);
+            Assert.Equal(FieldRepairKind.None, p.ActiveHoTKind);
             Assert.InRange(p.Grid.CoreHp / p.Grid.MaxCoreHp, 0.49f, 0.51f); // 0.20 + 0.30 = 0.50
             Assert.InRange(p.Grid.TotalArmorRatio(), 0.49f, 0.51f); // 0.10 + 0.40 = 0.50
 
-            // 3. Pick up InstantCoreKit: immediate +45% Core / +60% Armor (clamped to 1.0) & -25C cooling
+            // 3. Pick up InstantCoreKit: -25C cooling immediately + HoT to 100% Core / 100% Armor over 12s
             p.Grid.ApplyReplicatedCoreHp(p.Grid.MaxCoreHp * 0.30f);
             for (int y = 0; y < p.Grid.Spec.Height; y++)
             {
@@ -308,8 +310,8 @@ namespace RustToDust.Tests
             p.StoredNanokits = MatchState.MaxStoredNanokits;
             Assert.True(state.TryInteractDropById(p.Id, fullNanoDrop.Id));
             Assert.True(fullNanoDrop.PickedUp);
-            Assert.InRange(p.Grid.CoreHp / p.Grid.MaxCoreHp, 0.74f, 0.76f); // 0.30 + 0.45 = 0.75
-            Assert.InRange(p.Grid.TotalArmorRatio(), 0.79f, 0.81f); // 0.20 + 0.60 = 0.80
+            Assert.Equal(FieldRepairKind.InstantCoreKit, p.ActiveHoTKind);
+            Assert.InRange(p.ActiveHoTRemainingSec, 11.9f, 12.1f);
             for (int y = 0; y < p.Grid.Spec.Height; y++)
             {
                 for (int x = 0; x < p.Grid.Spec.Width; x++)
@@ -318,6 +320,14 @@ namespace RustToDust.Tests
                     Assert.InRange(p.Grid.Temperature[x, y], 94.9f, 95.1f); // 120 - 25 = 95C
                 }
             }
+            for (int t = 0; t < 720; t++)
+            {
+                state.StepFieldRepairs(ArenaSession.FixedDt);
+            }
+            Assert.Equal(0f, p.ActiveHoTRemainingSec);
+            Assert.Equal(FieldRepairKind.None, p.ActiveHoTKind);
+            Assert.InRange(p.Grid.CoreHp / p.Grid.MaxCoreHp, 0.99f, 1.01f);
+            Assert.InRange(p.Grid.TotalArmorRatio(), 0.99f, 1.01f);
             Assert.Equal(4, p.RepairPickups);
             Assert.True(p.HealingDone > 0f);
         }
@@ -401,7 +411,7 @@ namespace RustToDust.Tests
         [Fact]
         public void WireRoundTrip_ReplicatesFieldRepairKind_IsContested_ContenderRepairEvent_AndCorePvsHoT()
         {
-            Assert.Equal((ushort)12, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)13, ServerMatchHost.ProtocolVersion);
             Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
             // 1. SnapshotCodec CorePvs HoT round-trip + <= 1152B guarantee

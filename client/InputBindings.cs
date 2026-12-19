@@ -180,7 +180,8 @@ public enum InputActionId
     NewMatch = 26,
     ToggleSettings = 27,
     OpticalZoom = 28,
-    UseRepairKit = 29
+    UseRepairPatch = 29,
+    UseNanokit = 30
 }
 
 public readonly record struct InputBindingCode(
@@ -586,9 +587,12 @@ public static class InputActionCatalog
         new(InputActionId.OpticalZoom, "Optical Zoom", "OPT ZOOM", InputActionCategory.System, InputConflictScope.Global, true,
             InputBindingCode.FromKey(CanonicalKey.V), InputBindingCode.None,
             InputBindingCode.FromGamepadButton(CanonicalGamepadButton.LeftStick)),
-        new(InputActionId.UseRepairKit, "Use Repair Kit", "HEAL", InputActionCategory.Weapons, InputConflictScope.Global, true,
-            InputBindingCode.FromKey(CanonicalKey.Q), InputBindingCode.FromKey(CanonicalKey.H),
-            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.DpadUp))
+        new(InputActionId.UseRepairPatch, "Quick Heal (Patch)", "PATCH", InputActionCategory.Weapons, InputConflictScope.Global, true,
+            InputBindingCode.FromKey(CanonicalKey.Q), InputBindingCode.None,
+            InputBindingCode.FromGamepadButton(CanonicalGamepadButton.DpadUp)),
+        new(InputActionId.UseNanokit, "Long Heal (Nanokit)", "NANOKIT", InputActionCategory.Weapons, InputConflictScope.Global, true,
+            InputBindingCode.FromKey(CanonicalKey.H), InputBindingCode.None,
+            InputBindingCode.None)
     };
 
     private static readonly Dictionary<InputActionId, InputActionDescriptor> ById = BuildLookup();

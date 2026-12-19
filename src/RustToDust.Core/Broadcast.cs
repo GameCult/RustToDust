@@ -107,8 +107,8 @@ namespace RustToDust.Core
         public void EmitFieldRepair(float timestamp, int contenderId, FieldRepairKind kind) =>
             Emit(timestamp, BroadcastKind.FieldRepair,
                 kind == FieldRepairKind.InstantCoreKit
-                    ? $"{FormatContender(contenderId)} injects an Apex Core Nanokit — armor plates seal and core surges mid-fight."
-                    : $"{FormatContender(contenderId)} applies a Field Repair Patch — steady hull restoration underway.");
+                    ? $"{FormatContender(contenderId)} activates an Apex Nanokit (12s full restore, -25C cooling flush; pauses under fire)."
+                    : $"{FormatContender(contenderId)} applies a Field Repair Patch (4s fast restore under fire).");
 
         public void EmitCameraDroneSwat(float timestamp, int contenderId, int swatCount, bool crossedClearance)
         {
