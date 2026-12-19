@@ -3313,7 +3313,7 @@ public sealed class ConstructiveGrammarTests
     }
 
     [Fact]
-    public void Cut35b_BuildArticulationTile_OldTown_HandlesNullAndNonNullTerrain()
+    public void Cut40b1_BuildKitTile_OldTown_HandlesNullAndNonNullTerrain()
     {
         using var session = new ArenaSession(seed: 1, ArenaMapKind.Sion, skipInitialDrop: true);
         var catalog = session.State.SionCity!.Catalog;
@@ -3323,31 +3323,32 @@ public sealed class ConstructiveGrammarTests
         int tx = oldTownBldg.Tx;
         int tz = oldTownBldg.Tz;
 
-        var artNull = SionTileMeshStaging.BuildArticulationTile(
-            catalog, tx, tz, destruction: null, terrain: null, includeMullions: true);
-        var artLive = SionTileMeshStaging.BuildArticulationTile(
-            catalog, tx, tz, destruction: null, terrain: terrain, includeMullions: true);
+        var kitNull = SionTileMeshStaging.BuildKitTile(catalog, tx, tz, destruction: null, terrain: null);
+        var kitLive = SionTileMeshStaging.BuildKitTile(catalog, tx, tz, destruction: null, terrain: terrain);
 
-        Assert.True(artNull.Positions.Length > 0, "Expected HeritageOldTown articulation vertices with null terrain.");
-        Assert.True(artLive.Positions.Length > 0, "Expected HeritageOldTown articulation vertices with live terrain.");
-        Assert.Equal(artNull.Positions.Length, artNull.ColorsRgba.Length);
-        Assert.Equal(artLive.Positions.Length, artLive.ColorsRgba.Length);
+        Assert.True(kitNull.TotalInstanceCount > 0, "Expected OldTownHeritage kit instances with null terrain.");
+        Assert.True(kitLive.TotalInstanceCount > 0, "Expected OldTownHeritage kit instances with live terrain.");
 
-        for (int i = 0; i < artLive.Positions.Length; i++)
+        for (int s = 0; s < SionKitCatalog.TotalSlotCount; s++)
         {
-            var p = artLive.Positions[i];
-            Assert.True(float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z),
-                $"Non-finite articulation vertex at {i}: {p}");
+            var insts = kitLive.SlotInstances[s];
+            for (int i = 0; i < insts.Length; i++)
+            {
+                var p = insts[i].Position;
+                Assert.True(float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z),
+                    $"Non-finite kit instance position at slot {s} idx {i}: {p}");
+                Assert.True(float.IsFinite(insts[i].YawRad));
+                Assert.True(insts[i].Scale.X > 0.1f && insts[i].Scale.Y > 0.1f && insts[i].Scale.Z > 0.1f);
+            }
         }
     }
 
     [Fact]
-    public void Cut35b_PackTileProceduralWindowChannels_OldTownCoplanarFallback_PreservesResolvedWallStyle()
+    public void Cut40b1_PackTileProceduralWindowChannels_NeverSetsHasWinOnFlatWalls()
     {
         using var session = new ArenaSession(seed: 1, ArenaMapKind.Sion, skipInitialDrop: true);
         var catalog = session.State.SionCity!.Catalog;
 
-        // Pick an OldTown tile and verify all OldTown crepis vertices with hasWindows=1 encode HeritageOldTown (style 0), not SwissCrepis (style 1).
         var oldTownBldg = catalog.Buildings.First(b => b.MicroZone == CgaMicroZone.OldTown);
         Assert.True(catalog.TryGetTileGeometry(oldTownBldg.Tx, oldTownBldg.Tz, out var tile) && tile is not null);
 
@@ -3358,38 +3359,17 @@ public sealed class ConstructiveGrammarTests
         var packedColors = unpacked.ColorsRgba.ToArray();
         ConstructiveGeometryKernel.PackTileProceduralWindowChannels(catalog, tile, unpacked, indices, packedUvs, packedColors);
 
-        int oldTownWindowVerts = 0;
-        for (int bi = 0; bi < tile.Buildings.Length; bi++)
+        int flatWallHasWinVerts = 0;
+        for (int vi = 0; vi < packedColors.Length; vi++)
         {
-            ref readonly var bh = ref tile.Buildings[bi];
-            var bm = catalog.Buildings[bh.BuildingId];
-            if (bm.MicroZone != CgaMicroZone.OldTown) continue;
-
-            var zones = catalog.GetZonesForBuilding(bh.BuildingId);
-            int triCursor = unpacked.BldgIdxOffsets[bi];
-            for (int zi = 0; zi < bh.ZoneCount; zi++)
+            int packedG = (int)MathF.Round(packedColors[vi].Y * 255f);
+            int palId = packedG & 31;
+            bool hasWin = ((packedG >> 5) & 1) == 1;
+            if (hasWin && palId != 11)
             {
-                ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + zi];
-                if (zi < zones.Length && zones[zi].MaterialClass == CgaMaterialClass.Masonry)
-                {
-                    for (int k = 0; k < sl.RenderIndexCount; k++)
-                    {
-                        int vi = indices[triCursor + k];
-                        int packedG = (int)MathF.Round(packedColors[vi].Y * 255f);
-                        int palId = packedG & 31;
-                        bool hasWin = ((packedG >> 5) & 1) == 1;
-                        int style = (packedG >> 6) & 3;
-                        if (hasWin && palId is >= 2 and <= 6)
-                        {
-                            oldTownWindowVerts++;
-                            Assert.Equal((int)ConstructiveFacadeStyle.HeritageOldTown, style);
-                        }
-                    }
-                }
-                triCursor += sl.RenderIndexCount;
+                flatWallHasWinVerts++;
             }
         }
-
-        Assert.True(oldTownWindowVerts > 0, "Expected OldTown crepis window vertices on OldTown tile.");
+        Assert.Equal(0, flatWallHasWinVerts);
     }
 }

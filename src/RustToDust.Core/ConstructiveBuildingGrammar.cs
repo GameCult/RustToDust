@@ -3036,13 +3036,6 @@ public static class ConstructiveGeometryKernel
             {
                 ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
                 CgaMaterialClass zoneMat = z < zones.Length ? zones[z].MaterialClass : CgaMaterialClass.Masonry;
-                bool zoneEligible = z < zones.Length &&
-                    catalog.SupportsZoneProceduralWindows(bh.BuildingId, (byte)z, in zones[z]);
-                SionCityCatalog.FortressWallZoneData? zData = null;
-                if (zoneEligible && catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zd) && zd.Segments.Length > 0)
-                {
-                    zData = zd;
-                }
 
                 for (int t = 0; t + 2 < sl.RenderIndexCount; t += 3)
                 {
@@ -3099,87 +3092,11 @@ public static class ConstructiveGeometryKernel
                             triDv[v2] = MathF.Max(triDv[v2], dv);
                         }
                     }
-                    else if (zoneEligible &&
-                        zData is not null &&
-                        p1 == p0 && p2 == p0 &&
-                        SupportsProceduralWindows((byte)p0, zoneMat))
-                    {
-                        var wallStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zoneMat, p0);
-                        bool assignedWin = false;
-                        int triIdx = t / 3;
-                        if (triIdx < zData.RenderTriSegIndex.Length)
-                        {
-                            sbyte sIdx = zData.RenderTriSegIndex[triIdx];
-                            if (sIdx >= 0 && sIdx < zData.Segments.Length)
-                            {
-                                ref readonly var seg = ref zData.Segments[sIdx];
-                                var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[sIdx]];
-                                float spanU = seg.UMax - seg.UMin;
-                                float segVisYBot = catalog.GetSegmentVisYBot(in seg);
-                                float spanY = seg.YTop - segVisYBot;
-                                if (prof.ProcWinCols > 0 && spanU >= 1.6f && spanY >= SegmentCellGrid.MinProceduralWindowBayHeightM)
-                                {
-                                    float dotN = norms[v0].X * seg.N_Out.X + norms[v0].Z * seg.N_Out.Z;
-                                    if (dotN > 0.70f)
-                                    {
-                                        int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
-                                        float uvYScale = (nStories * SegmentCellGrid.ProceduralStoryHeightM) / spanY;
-                                        float encodedG = ConstructiveKitCatalog.PackPaletteColorG(p0, hasWindows: true, wallStyle);
-                                        for (int k = 0; k < 3; k++)
-                                        {
-                                            int vk = k == 0 ? v0 : (k == 1 ? v1 : v2);
-                                            var p = positions[vk];
-                                            float lu = p.X * seg.T_U.X + p.Z * seg.T_U.Z;
-                                            uvs[vk] = new Vector2(
-                                                Math.Clamp((lu - seg.UMin) / spanU, 0f, 1f) * prof.ProcWinCols,
-                                                (p.Y - segVisYBot) * uvYScale);
-                                            colorsRgba[vk].Y = encodedG;
-                                            segUvAssigned[vk] = true;
-                                        }
-                                        assignedWin = true;
-                                    }
-                                }
-                            }
-                        }
-
-                        if (!assignedWin)
-                        {
-                            float plainG = ConstructiveKitCatalog.PackPaletteColorG(p0, hasWindows: false, wallStyle);
-                            if (!segUvAssigned[v0]) colorsRgba[v0].Y = plainG;
-                            if (!segUvAssigned[v1]) colorsRgba[v1].Y = plainG;
-                            if (!segUvAssigned[v2]) colorsRgba[v2].Y = plainG;
-                        }
-                    }
                     else
                     {
-                        // Fallback for crepis residential/civic walls lacking constructive segments:
-                        // assign position-anchored procedural window UVs on flat coplanar triangles,
-                        // preserving the resolved wallStyle (e.g. HeritageOldTown vs SwissCrepis).
-                        if ((zData is null || zData.Segments.Length == 0) &&
-                            p0 is >= 2 and <= 6 && p1 == p0 && p2 == p0 &&
-                            Vector3.Dot(norms[v0], norms[v1]) > 0.96f &&
-                            Vector3.Dot(norms[v0], norms[v2]) > 0.96f)
-                        {
-                            var n0 = norms[v0];
-                            float nLen = MathF.Sqrt(n0.X * n0.X + n0.Z * n0.Z);
-                            if (nLen > 0.5f)
-                            {
-                                float tx = -n0.Z / nLen;
-                                float tz = n0.X / nLen;
-                                var fallbackStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zoneMat, p0);
-                                float encodedG = ConstructiveKitCatalog.PackPaletteColorG(
-                                    p0, hasWindows: true, fallbackStyle);
-                                for (int k = 0; k < 3; k++)
-                                {
-                                    int vk = k == 0 ? v0 : (k == 1 ? v1 : v2);
-                                    var p = positions[vk];
-                                    float lu = p.X * tx + p.Z * tz;
-                                    uvs[vk] = new Vector2(lu / 2.65f, MathF.Max(0.05f, p.Y - bm.GroundY));
-                                    colorsRgba[vk].Y = encodedG;
-                                    segUvAssigned[vk] = true;
-                                }
-                            }
-                        }
+                        // LOD1 flat walls NEVER set has_win=1 (procedural shader-wallpaper windows retired;
+                        // 3D Brokkr kit MultiMesh bays own all near/mid-range facade apertures).
+                        // Pack palette + facadeStyle cleanly with hasWindows=false.
                         if (!segUvAssigned[v0] && p0 != 11)
                         {
                             colorsRgba[v0].Y = ConstructiveKitCatalog.PackPaletteColorG(

@@ -4041,10 +4041,10 @@ public partial class Smoke : Node
                 liveCity.Sync(sionState, budgetCam);
                 Check(liveCity.LastFrameDestructionRebuilds <= WorldCityRenderer.MaxDestructionRebuildsPerFrame,
                     $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameDestructionRebuilds} destruction tiles > cap {WorldCityRenderer.MaxDestructionRebuildsPerFrame} on frame {f}");
-                Check(liveCity.LastFrameArticulationRebuilds <= WorldCityRenderer.MaxArticulationRebuildsPerFrame,
-                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameArticulationRebuilds} articulation tiles > cap {WorldCityRenderer.MaxArticulationRebuildsPerFrame} on frame {f}");
+                Check(liveCity.LastFrameKitRebuilds <= WorldCityRenderer.MaxKitRebuildsPerFrame,
+                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameKitRebuilds} kit tiles > cap {WorldCityRenderer.MaxKitRebuildsPerFrame} on frame {f}");
                 if (liveCity.LastFrameDestructionRebuilds > maxDestructPerFrame) maxDestructPerFrame = liveCity.LastFrameDestructionRebuilds;
-                if (liveCity.LastFrameArticulationRebuilds > maxArtPerFrame) maxArtPerFrame = liveCity.LastFrameArticulationRebuilds;
+                if (liveCity.LastFrameKitRebuilds > maxArtPerFrame) maxArtPerFrame = liveCity.LastFrameKitRebuilds;
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             }
             int totalRebuilt = liveCity.TileRebuilds - rebuildsBefore;
@@ -4081,9 +4081,9 @@ public partial class Smoke : Node
             for (int f = 0; f < 60 && starveArtRebuilds == 0; f++)
             {
                 liveCity.Sync(sionState, starveCam);
-                Check(liveCity.LastFrameArticulationRebuilds <= WorldCityRenderer.MaxArticulationRebuildsPerFrame,
-                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameArticulationRebuilds} articulation tiles > cap {WorldCityRenderer.MaxArticulationRebuildsPerFrame} on starve frame {f}");
-                starveArtRebuilds += liveCity.LastFrameArticulationRebuilds;
+                Check(liveCity.LastFrameKitRebuilds <= WorldCityRenderer.MaxKitRebuildsPerFrame,
+                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameKitRebuilds} kit tiles > cap {WorldCityRenderer.MaxKitRebuildsPerFrame} on starve frame {f}");
+                starveArtRebuilds += liveCity.LastFrameKitRebuilds;
                 if (starveArtRebuilds == 0)
                 {
                     System.Threading.Thread.Sleep(5);

@@ -11,10 +11,10 @@ public enum SionTileStageKind : byte
 {
     Lod2Glb = 0,
     Lod1Rcga = 1,
-    IntactArticulation = 2,
+    IntactKit = 2,
     StreetRstr = 3,
     Custom = 4,
-    DamagedArticulation = 5,
+    DamagedKit = 5,
 }
 
 public readonly record struct SionTileStageKey(SionTileStageKind Kind, int TileIdx);
@@ -33,7 +33,7 @@ public readonly record struct SionTileStageResult(
 
 /// <summary>
 /// Pure-C# bounded background staging queue for Sion <c>.glb</c>, <c>.rcga</c>, <c>.rstr</c>,
-/// and intact articulation tile arrays. Workers NEVER touch Godot scene-tree or GPU objects;
+/// and Brokkr modular kit tile instance arrays. Workers NEVER touch Godot scene-tree or GPU objects;
 /// main-thread uploaders drain completed payloads ordered by camera distance under a per-frame
 /// count &amp; millisecond budget.
 /// </summary>
@@ -52,7 +52,7 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         public SionCityCatalog? CityCatalog;
         public SionStreetCatalog? StreetCatalog;
         public TerrainField? Terrain;
-        public SionTileArticulationSnapshot? ArticulationSnapshot;
+        public SionTileKitSnapshot? KitSnapshot;
         public string? Lod2Path;
         public Func<object?>? CustomWork;
     }
@@ -64,7 +64,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
     private readonly ConcurrentQueue<SionTileStageResult> _completed = new();
     private readonly List<SionTileStageResult> _readyList = new(64);
     private readonly int _maxWorkers;
-    private readonly Func<StagedArticulationTile, object?>? _articulationPayloadTransform;
 
     public const float CameraJumpInvalidateThresholdM = 100f;
     public const float CameraJumpInvalidateThresholdSq = CameraJumpInvalidateThresholdM * CameraJumpInvalidateThresholdM;
@@ -76,14 +75,11 @@ public sealed class SionAsyncTileStageQueue : IDisposable
     private float _lastCamX;
     private float _lastCamZ;
 
-    public SionAsyncTileStageQueue(
-        int? maxWorkers = null,
-        Func<StagedArticulationTile, object?>? articulationPayloadTransform = null)
+    public SionAsyncTileStageQueue(int? maxWorkers = null)
     {
         _maxWorkers = maxWorkers.HasValue
             ? Math.Max(1, maxWorkers.Value)
             : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
-        _articulationPayloadTransform = articulationPayloadTransform;
     }
 
     public int MaxWorkers => _maxWorkers;
@@ -136,63 +132,62 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         EnqueueInternal(
             SionTileStageKind.Lod2Glb, tx, tz, tileIdx, distanceSq,
             qualityTier: 0, renderVer: 0,
-            cityCatalog: null, streetCatalog: null, terrain: null, articulationSnapshot: null, lod2Path: lod2Path, customWork: null);
+            cityCatalog: null, streetCatalog: null, terrain: null, kitSnapshot: null, lod2Path: lod2Path, customWork: null);
 
     public bool EnqueueRcga(SionCityCatalog catalog, int tx, int tz, int tileIdx, float distanceSq) =>
         EnqueueInternal(
             SionTileStageKind.Lod1Rcga, tx, tz, tileIdx, distanceSq,
             qualityTier: 0, renderVer: 0,
-            cityCatalog: catalog, streetCatalog: null, terrain: null, articulationSnapshot: null, lod2Path: null, customWork: null);
+            cityCatalog: catalog, streetCatalog: null, terrain: null, kitSnapshot: null, lod2Path: null, customWork: null);
 
-    public bool EnqueueIntactArticulation(SionCityCatalog catalog, int tx, int tz, int tileIdx, float distanceSq, int qualityTier) =>
+    public bool EnqueueIntactKit(SionCityCatalog catalog, int tx, int tz, int tileIdx, float distanceSq) =>
         EnqueueInternal(
-            SionTileStageKind.IntactArticulation, tx, tz, tileIdx, distanceSq,
-            qualityTier: qualityTier, renderVer: 0,
-            cityCatalog: catalog, streetCatalog: null, terrain: null, articulationSnapshot: null, lod2Path: null, customWork: null);
+            SionTileStageKind.IntactKit, tx, tz, tileIdx, distanceSq,
+            qualityTier: 0, renderVer: 0,
+            cityCatalog: catalog, streetCatalog: null, terrain: null, kitSnapshot: null, lod2Path: null, customWork: null);
 
-    public bool EnqueueDamagedArticulation(
+    public bool EnqueueDamagedKit(
         SionCityCatalog catalog,
         TerrainField? terrain,
-        SionTileArticulationSnapshot snapshot,
+        SionTileKitSnapshot snapshot,
         int tx,
         int tz,
         int tileIdx,
         float distanceSq,
-        int qualityTier,
         int renderVer)
     {
         terrain?.FreezeAllStaticTileHeights();
         return EnqueueInternal(
-            SionTileStageKind.DamagedArticulation, tx, tz, tileIdx, distanceSq,
-            qualityTier: qualityTier, renderVer: renderVer,
-            cityCatalog: catalog, streetCatalog: null, terrain: terrain, articulationSnapshot: snapshot, lod2Path: null, customWork: null);
+            SionTileStageKind.DamagedKit, tx, tz, tileIdx, distanceSq,
+            qualityTier: 0, renderVer: renderVer,
+            cityCatalog: catalog, streetCatalog: null, terrain: terrain, kitSnapshot: snapshot, lod2Path: null, customWork: null);
     }
 
-    public bool IsDamagedArticulationStagedOrPending(int tileIdx, int renderVer, int qualityTier)
+    public bool IsDamagedKitStagedOrPending(int tileIdx, int renderVer)
     {
-        var key = new SionTileStageKey(SionTileStageKind.DamagedArticulation, tileIdx);
+        var key = new SionTileStageKey(SionTileStageKind.DamagedKit, tileIdx);
         lock (_gate)
         {
             AbsorbCompletedLocked();
             if (_pendingByKey.TryGetValue(key, out var pending))
             {
-                return pending.RenderVer == renderVer && pending.QualityTier == qualityTier;
+                return pending.RenderVer == renderVer;
             }
             if (_inFlight.TryGetValue((key, _generation), out var inFlightMeta))
             {
-                return inFlightMeta.RenderVer == renderVer && inFlightMeta.QualityTier == qualityTier;
+                return inFlightMeta.RenderVer == renderVer;
             }
             if (_readyKeys.TryGetValue(key, out var readyMeta))
             {
-                return readyMeta.RenderVer == renderVer && readyMeta.QualityTier == qualityTier;
+                return readyMeta.RenderVer == renderVer;
             }
             return false;
         }
     }
 
-    public bool CanEnqueueDamagedArticulation(int tileIdx, int renderVer, int qualityTier)
+    public bool CanEnqueueDamagedKit(int tileIdx, int renderVer)
     {
-        var key = new SionTileStageKey(SionTileStageKind.DamagedArticulation, tileIdx);
+        var key = new SionTileStageKey(SionTileStageKind.DamagedKit, tileIdx);
         lock (_gate)
         {
             if (_disposed)
@@ -206,7 +201,7 @@ public sealed class SionAsyncTileStageQueue : IDisposable
             }
             if (_pendingByKey.TryGetValue(key, out var pending))
             {
-                return pending.RenderVer != renderVer || pending.QualityTier != qualityTier;
+                return pending.RenderVer != renderVer;
             }
             return true;
         }
@@ -216,13 +211,13 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         EnqueueInternal(
             SionTileStageKind.StreetRstr, tx, tz, tileIdx, distanceSq,
             qualityTier: 0, renderVer: 0,
-            cityCatalog: null, streetCatalog: streets, terrain: null, articulationSnapshot: null, lod2Path: null, customWork: null);
+            cityCatalog: null, streetCatalog: streets, terrain: null, kitSnapshot: null, lod2Path: null, customWork: null);
 
     public bool EnqueueCustom(int tx, int tz, int tileIdx, float distanceSq, Func<object?> work, int qualityTier = 0, int renderVer = 0) =>
         EnqueueInternal(
             SionTileStageKind.Custom, tx, tz, tileIdx, distanceSq,
             qualityTier: qualityTier, renderVer: renderVer,
-            cityCatalog: null, streetCatalog: null, terrain: null, articulationSnapshot: null, lod2Path: null, customWork: work);
+            cityCatalog: null, streetCatalog: null, terrain: null, kitSnapshot: null, lod2Path: null, customWork: work);
 
     private bool EnqueueInternal(
         SionTileStageKind kind,
@@ -235,7 +230,7 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         SionCityCatalog? cityCatalog,
         SionStreetCatalog? streetCatalog,
         TerrainField? terrain,
-        SionTileArticulationSnapshot? articulationSnapshot,
+        SionTileKitSnapshot? kitSnapshot,
         string? lod2Path,
         Func<object?>? customWork)
     {
@@ -261,7 +256,7 @@ public sealed class SionAsyncTileStageQueue : IDisposable
                 existing.CityCatalog = cityCatalog;
                 existing.StreetCatalog = streetCatalog;
                 existing.Terrain = terrain;
-                existing.ArticulationSnapshot = articulationSnapshot;
+                existing.KitSnapshot = kitSnapshot;
                 existing.Lod2Path = lod2Path;
                 existing.CustomWork = customWork;
                 return false;
@@ -280,7 +275,7 @@ public sealed class SionAsyncTileStageQueue : IDisposable
                 CityCatalog = cityCatalog,
                 StreetCatalog = streetCatalog,
                 Terrain = terrain,
-                ArticulationSnapshot = articulationSnapshot,
+                KitSnapshot = kitSnapshot,
                 Lod2Path = lod2Path,
                 CustomWork = customWork
             };
@@ -557,9 +552,9 @@ public sealed class SionAsyncTileStageQueue : IDisposable
                     {
                         SionTileStageKind.Lod1Rcga => 0,
                         SionTileStageKind.StreetRstr => 0,
+                        SionTileStageKind.IntactKit => 0,
+                        SionTileStageKind.DamagedKit => 0,
                         SionTileStageKind.Lod2Glb => 1,
-                        SionTileStageKind.DamagedArticulation => 1,
-                        SionTileStageKind.IntactArticulation => 2,
                         _ => 1,
                     };
                     bool sameDist = (float.IsPositiveInfinity(req.DistanceSq) && float.IsPositiveInfinity(bestDist)) ||
@@ -588,21 +583,14 @@ public sealed class SionAsyncTileStageQueue : IDisposable
                 {
                     SionTileStageKind.Lod2Glb => SionLod2GlbDecoder.DecodeFile(next.Lod2Path ?? string.Empty),
                     SionTileStageKind.Lod1Rcga => SionTileMeshStaging.BuildRcgaTile(next.CityCatalog!, next.Tx, next.Tz),
-                    SionTileStageKind.IntactArticulation => BuildArticulationPayload(
-                        SionTileMeshStaging.BuildArticulationTile(
-                            next.CityCatalog!, next.Tx, next.Tz,
-                            destruction: null, terrain: null,
-                            includeMullions: next.QualityTier >= 2,
-                            renderVer: next.RenderVer,
-                            qualityTier: next.QualityTier)),
-                    SionTileStageKind.DamagedArticulation => BuildArticulationPayload(
-                        SionTileMeshStaging.BuildArticulationTile(
-                            next.CityCatalog!,
-                            next.ArticulationSnapshot!,
-                            next.Terrain,
-                            includeMullions: next.QualityTier >= 2,
-                            renderVer: next.RenderVer,
-                            qualityTier: next.QualityTier)),
+                    SionTileStageKind.IntactKit => SionTileMeshStaging.BuildKitTile(
+                        next.CityCatalog!, next.Tx, next.Tz,
+                        destruction: null, terrain: null, renderVer: next.RenderVer),
+                    SionTileStageKind.DamagedKit => SionTileMeshStaging.BuildKitTile(
+                        next.CityCatalog!,
+                        next.KitSnapshot!,
+                        next.Terrain,
+                        renderVer: next.RenderVer),
                     SionTileStageKind.StreetRstr => SionTileMeshStaging.BuildStreetTile(next.StreetCatalog!, next.Tx, next.Tz),
                     SionTileStageKind.Custom => next.CustomWork?.Invoke(),
                     _ => null
@@ -633,9 +621,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
             }
         }
     }
-
-    private object? BuildArticulationPayload(StagedArticulationTile staged) =>
-        _articulationPayloadTransform is not null ? _articulationPayloadTransform(staged) : staged;
 
     public void Dispose()
     {

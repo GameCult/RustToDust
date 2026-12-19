@@ -625,9 +625,11 @@ namespace RustToDust.Core
                 if (zoneIndex < bh.ZoneCount)
                 {
                     ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + zoneIndex];
-                    for (int vi = 0; vi < sl.RenderVertCount; vi++)
+                    int vertOff = sl.RenderVertCount > 0 ? sl.RenderVertOffset : sl.ColVertOffset;
+                    int vertCount = sl.RenderVertCount > 0 ? sl.RenderVertCount : sl.ColVertCount;
+                    for (int vi = 0; vi < vertCount; vi++)
                     {
-                        int pal = tile.Vertices[sl.RenderVertOffset + vi].MaterialPaletteId & 31;
+                        int pal = tile.Vertices[vertOff + vi].MaterialPaletteId & 31;
                         if (pal == 0 || pal == 1 || (pal >= 2 && pal <= 10) ||
                             (pal >= 12 && pal <= 14) || pal == 18 || pal == 19 ||
                             pal == 20 || pal == 23 || pal == 24 || pal == 25 || pal == 26)

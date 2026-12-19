@@ -376,26 +376,6 @@ void apply_pitched_roof_detail(
 	}
 }
 
-vec3 pick_swiss_store_color(int bldg_slot, float w_seed, int facade_style) {
-	if (facade_style == 2) {
-		// Modern Vissigen concrete lamellenstoren: matte slate/charcoal/pewter aluminum
-		float tone = hash21(vec2(float(bldg_slot), 53.1));
-		vec3 base_c = mix(vec3(0.14, 0.15, 0.165), vec3(0.24, 0.25, 0.265), tone);
-		return base_c * mix(0.92, 1.08, fract(w_seed * 11.7));
-	}
-	// 13 Rue des Rochers Valais residential stores: sage green, warm dusty beige, matte slate grey
-	float pal_r = hash21(vec2(float(bldg_slot), 41.7));
-	vec3 c;
-	if (pal_r < 0.42) {
-		c = vec3(0.21, 0.29, 0.16); // muted Valais sage green
-	} else if (pal_r < 0.74) {
-		c = vec3(0.37, 0.33, 0.25); // dusty warm beige / sand
-	} else {
-		c = vec3(0.19, 0.21, 0.22); // matte slate grey
-	}
-	return c * mix(0.90, 1.09, fract(w_seed * 13.1));
-}
-
 void apply_solar_panel_surface(
 	vec3 wp,
 	inout vec3 albedo,
@@ -759,8 +739,6 @@ void eval_sion_building_fragment(
 
 	float bump_u = 0.0;
 	float bump_v = 0.0;
-	bool is_proc_win = false;
-	bool in_under_sill = false;
 
 	float terrain_y = wp.y;
 	bool sampled_dem = false;
@@ -944,270 +922,6 @@ void eval_sion_building_fragment(
 				albedo *= mix(1.0, 0.84, band * 0.50);
 				bump_v += (story_f - 0.03) * band * 2.0;
 			}
-
-			if (is_wall && has_win == 1 && edge_ao > 0.78) {
-				if (uv.y < 0.0) {
-					// Above-plinth guard: ONLY uv.y < 0.0 renders foundation plinth (ground-floor story 0 never chopped!)
-					if (facade_style == 1) {
-						// 13 Rue des Rochers smooth warm-tan/concrete foundation plinth
-						vec3 pl_base = vec3(0.30, 0.26, 0.20);
-						if (has_pbr_array > 0.5) {
-							vec3 pl_alb;
-							vec2 pl_n;
-							vec4 pl_ormh;
-							sample_building_pbr_layer(4, uv_m, ddx_m, ddy_m, pl_alb, pl_n, pl_ormh);
-							albedo = blend_luminance_anchored_albedo(pl_base, pl_alb, 4, 0.36);
-							rough = clamp(pl_ormh.g, 0.80, 0.96);
-							surf_ao = min(surf_ao, pl_ormh.r);
-						} else {
-							albedo = pl_base;
-							rough = 0.90;
-						}
-					} else if (facade_style == 2) {
-						// Vissigen darker poured concrete foundation plinth
-						albedo *= vec3(0.68, 0.68, 0.69);
-						rough = 0.92;
-					} else {
-						// HeritageOldTown limestone ashlar plinth band
-						if (has_pbr_array > 0.5) {
-							vec3 pl_alb;
-							vec2 pl_n;
-							vec4 pl_ormh;
-							sample_building_pbr_layer(2, uv_m, ddx_m, ddy_m, pl_alb, pl_n, pl_ormh);
-							albedo = mix(albedo * vec3(0.62, 0.59, 0.55), pl_alb * 0.76, 0.68);
-							rough = clamp(pl_ormh.g, 0.76, 0.96);
-							surf_ao = min(surf_ao, pl_ormh.r);
-						} else {
-							albedo *= vec3(0.60, 0.57, 0.52);
-							rough = 0.92;
-						}
-					}
-					if (near_detail && uv.y > -0.07) {
-						bump_v += 0.42;
-					}
-				} else {
-					// Subtle 0.08m water-table AO lip where wall meets plinth
-					if (uv.y < 0.08) {
-						float wt = 1.0 - smoothstep(0.0, 0.08, uv.y);
-						albedo *= mix(1.0, 0.80, wt * 0.60);
-						if (near_detail) {
-							bump_v -= wt * 0.28;
-						}
-					}
-
-					float win_detail_fade = 1.0 - smoothstep(win_max_dist * 0.82, win_max_dist, cam_dist);
-					float col_u = fract(uv.x);
-					float col_idx = floor(uv.x);
-					float story_v = fract(uv.y / 3.1);
-					bool is_oldtown_shop = (facade_style == 0 && uv.y < 3.1);
-					float u0 = is_oldtown_shop ? 0.12 : 0.24;
-					float u1 = is_oldtown_shop ? 0.88 : 0.76;
-					float v0 = is_oldtown_shop ? 0.08 : 0.26;
-					float v1 = is_oldtown_shop ? 0.86 : 0.80;
-
-					bool in_win = (col_u > u0 && col_u < u1 && story_v > v0 && story_v < v1);
-					bool in_sill = false;
-					bool in_lintel = false;
-					bool in_reveal = false;
-
-					if (facade_style == 0) {
-						// HeritageOldTown: classic stone sill + heavy dressed ashlar lintel
-						in_sill = (win_detail_fade > 0.01 && col_u > (u0 - 0.035) && col_u < (u1 + 0.035) && story_v >= (v0 - 0.065) && story_v <= v0);
-						in_lintel = (win_detail_fade > 0.01 && col_u > (u0 - 0.035) && col_u < (u1 + 0.035) && story_v >= v1 && story_v <= (v1 + 0.055));
-						in_under_sill = (win_detail_fade > 0.01 && col_u > (u0 - 0.04) && col_u < (u1 + 0.04) && story_v >= (v0 - 0.26) && story_v < (v0 - 0.065));
-					} else {
-						// SwissCrepis (1) & VissigenConcrete (2): recessed plaster/concrete reveal shadow + slim clean sill (NO medieval stone lintel!)
-						float rev_w = (facade_style == 1) ? 0.042 : 0.036;
-						float sill_h = (facade_style == 1) ? 0.046 : 0.040;
-						in_sill = (win_detail_fade > 0.01 && col_u > (u0 - 0.028) && col_u < (u1 + 0.028) && story_v >= (v0 - sill_h) && story_v <= v0);
-						in_reveal = (!in_win && !in_sill && win_detail_fade > 0.01
-							&& col_u >= (u0 - rev_w) && col_u <= (u1 + rev_w)
-							&& story_v >= v0 && story_v <= (v1 + rev_w));
-						in_under_sill = (win_detail_fade > 0.01 && col_u > (u0 - 0.032) && col_u < (u1 + 0.032) && story_v >= (v0 - 0.20) && story_v < (v0 - sill_h));
-					}
-
-					if (in_sill || in_lintel) {
-						vec3 sill_alb;
-						if (facade_style == 1) {
-							// Slim pale Valais limestone/concrete sill (13 Rue des Rochers)
-							sill_alb = vec3(0.56, 0.54, 0.49);
-							if (has_pbr_array > 0.5) {
-								vec3 st_alb;
-								vec2 st_n;
-								vec4 st_ormh;
-								sample_building_pbr_layer(2, uv_m, ddx_m, ddy_m, st_alb, st_n, st_ormh);
-								sill_alb = blend_luminance_anchored_albedo(sill_alb, st_alb, 2, 0.28);
-								rough = mix(rough, clamp(st_ormh.g, 0.72, 0.90), win_detail_fade);
-							}
-						} else if (facade_style == 2) {
-							// Slim anodized concrete/metal sill on Vissigen blocks
-							sill_alb = vec3(0.24, 0.25, 0.27);
-							rough = mix(rough, 0.52, win_detail_fade);
-							metal = mix(metal, 0.30, win_detail_fade);
-						} else {
-							sill_alb = vec3(0.64, 0.61, 0.55);
-							if (has_pbr_array > 0.5) {
-								vec3 st_alb;
-								vec2 st_n;
-								vec4 st_ormh;
-								sample_building_pbr_layer(2, uv_m, ddx_m, ddy_m, st_alb, st_n, st_ormh);
-								sill_alb = blend_luminance_anchored_albedo(vec3(0.66, 0.63, 0.57), st_alb, 2, 0.32);
-								rough = mix(rough, st_ormh.g, win_detail_fade);
-							} else {
-								rough = mix(rough, 0.84, win_detail_fade);
-							}
-						}
-						albedo = mix(albedo, sill_alb, win_detail_fade);
-						if (near_detail) {
-							bump_v += in_sill ? 0.50 : -0.45;
-						}
-					} else if (in_reveal) {
-						// Crisp 15-20cm recessed plaster/concrete window reveal shadow (deepest next to aperture, smooth stucco bevel)
-						float rev_w_cur = (facade_style == 1) ? 0.042 : 0.036;
-						bool is_head = (story_v >= v1);
-						bool is_left = (col_u < u0);
-						float rev_d = is_head
-							? clamp((story_v - v1) / rev_w_cur, 0.0, 1.0)
-							: clamp((is_left ? (u0 - col_u) : (col_u - u1)) / rev_w_cur, 0.0, 1.0);
-						float inner_depth = 1.0 - smoothstep(0.0, 1.0, rev_d);
-						float base_shade = is_head ? 0.56 : (is_left ? 0.78 : 0.70);
-						float rev_shade = mix(1.0, base_shade, 0.42 + 0.58 * inner_depth);
-						albedo *= mix(1.0, rev_shade, win_detail_fade);
-						surf_ao *= mix(1.0, mix(1.0, is_head ? 0.66 : 0.82, inner_depth), win_detail_fade);
-						if (near_detail) {
-							if (is_head) {
-								bump_v -= 0.72 * (0.4 + 0.6 * inner_depth);
-							} else {
-								bump_u += (is_left ? -0.62 : 0.62) * (0.4 + 0.6 * inner_depth);
-							}
-						}
-					} else if (in_win) {
-						is_proc_win = true;
-						float wx = (col_u - u0) / (u1 - u0);
-						float wy = (story_v - v0) / (v1 - v0);
-						float ex = min(wx, 1.0 - wx);
-						float ey = min(wy, 1.0 - wy);
-						float reveal_ao = mix(1.0, mix(0.28, 1.0, smoothstep(0.02, 0.14, ex) * smoothstep(0.02, 0.16, ey)), win_detail_fade);
-
-						float w_seed = hash21(vec2(col_idx + float(bldg_slot) * 13.0, floor(uv.y / 3.1) + float(zone_idx) * 7.0));
-						bool blast_broken = strat_active && dmg > 0.12 && peel_field > 0.22;
-						float blast_hole = blast_broken ? smoothstep(0.22, 0.52, peel_field) : 0.0;
-
-						// External Swiss roller shutters (stores / volets roulants) on SwissCrepis (~43%) & VissigenConcrete (~36%)
-						bool in_store = false;
-						float store_drop = 0.0;
-						if (!blast_broken && (facade_style == 1 || facade_style == 2)) {
-							float store_r = hash21(vec2(col_idx * 3.17 + float(bldg_slot) * 19.3, floor(uv.y / 3.1) * 5.71 + float(zone_idx) * 11.1));
-							float store_prob = (facade_style == 1) ? 0.43 : 0.36;
-							if (store_r < store_prob) {
-								float closed_cut = (facade_style == 1) ? 0.23 : 0.18;
-								store_drop = (store_r < closed_cut)
-									? 1.0
-									: (0.38 + 0.42 * fract(store_r * 17.3));
-								in_store = (wy >= (1.0 - store_drop));
-							}
-						}
-
-						if (in_store) {
-							vec3 store_col = pick_swiss_store_color(bldg_slot, w_seed, facade_style);
-							float slat_nyq = 1.0 - smoothstep(22.0, 68.0, cam_dist);
-							float slat_freq = (facade_style == 1) ? 115.0 : 95.0;
-							float slat = 0.5 + 0.5 * sin(wy * slat_freq);
-							store_col *= mix(1.0, 0.84 + 0.26 * slat, slat_nyq);
-							// Top roller-box shadow & bottom weighted hem bar
-							float top_box = 1.0 - smoothstep(0.88, 0.96, wy);
-							float bot_bar = 1.0 - smoothstep(0.0, 0.032, abs(wy - (1.0 - store_drop)));
-							float side_rail = step(ex, 0.034);
-							store_col *= mix(0.76, 1.0, top_box);
-							store_col = mix(store_col, store_col * 0.72, bot_bar * 0.75);
-							vec3 rail_col = (facade_style == 1) ? vec3(0.32, 0.31, 0.29) : vec3(0.08, 0.09, 0.10);
-							albedo = mix(store_col, rail_col, side_rail * win_detail_fade) * mix(0.58, 1.0, reveal_ao);
-							rough = mix(0.66, 0.48, side_rail);
-							metal = mix((facade_style == 2) ? 0.34 : 0.12, 0.42, side_rail);
-							spec = 0.42;
-							surf_world_normal = base_wn;
-							custom_normal = false;
-							if (near_detail && slat_nyq > 0.05) {
-								bump_v += cos(wy * slat_freq) * 0.32 * slat_nyq;
-							}
-							surf_ao = 1.0;
-						} else {
-							// Cast a short overhang shadow beneath a half-lowered store onto the glass below
-							float store_shadow = (store_drop > 0.01)
-								? mix(0.55, 1.0, smoothstep(0.0, 0.10, (1.0 - store_drop) - wy))
-								: 1.0;
-							float outer_t = (facade_style == 0) ? 0.068 : 0.055;
-							float outer_frame = step(ex, outer_t) + step(ey, outer_t);
-							float mullion_v = step(abs(wx - 0.5), (facade_style == 0) ? 0.032 : 0.026);
-							float transom_h = (facade_style == 1)
-								? step(abs(wy - 0.72), 0.022) * step(0.45, fract(w_seed * 7.3))
-								: ((facade_style == 0)
-									? max(step(abs(wy - 0.66), 0.024), step(abs(wy - 0.33), 0.022))
-									: step(abs(wy - 0.66), 0.026));
-							float frame_mask = clamp(outer_frame + mullion_v + transom_h, 0.0, 1.0) * win_detail_fade;
-
-							vec3 glass_col;
-							float g_rgh;
-							float g_met;
-							float g_spc;
-							// Keep HeritageOldTown windows intact (negative seed disables pre-broken jagged black voids)
-							float eff_w_seed = (facade_style == 0) ? -max(0.01, w_seed) : w_seed;
-							eval_abandoned_window_pane(
-								wp, cam_world_pos, base_wn, t_u, t_v,
-								wx, wy, eff_w_seed, cam_dist, max_im_dist, win_detail_fade, reveal_ao * store_shadow,
-								blast_broken, blast_hole, night_f, overcast_dim,
-								glass_col, g_rgh, g_met, g_spc
-							);
-							if (facade_style == 0) {
-								if (is_oldtown_shop) {
-									// Warm dark boutique display interior behind ground-floor shopfront glass
-									float warm_shop = smoothstep(0.15, 0.75, wy) * (1.0 - abs(wx - 0.5) * 1.4);
-									glass_col = mix(glass_col * 0.65 + vec3(0.045, 0.032, 0.020) * max(0.0, warm_shop), vec3(0.16, 0.19, 0.22), 0.18 * (1.0 - night_f));
-								} else {
-									// Subtle bright alpine sky reflection + sheer warm curtain hint inside historic French windows
-									float curtain_m = smoothstep(0.15, 0.45, abs(wx - 0.5)) * 0.24 * win_detail_fade;
-									glass_col = mix(glass_col * 1.15 + vec3(0.035, 0.048, 0.065) * (1.0 - night_f), vec3(0.32, 0.31, 0.29) * reveal_ao, curtain_m);
-								}
-							}
-
-							vec3 frame_col;
-							float frame_rough;
-							float frame_metal;
-							if (facade_style == 1) {
-								// Dusty off-white Swiss casements (matching 13 Rue des Rochers!)
-								frame_col = vec3(0.56, 0.55, 0.51) * mix(0.55, 1.0, reveal_ao) * store_shadow;
-								frame_rough = 0.58;
-								frame_metal = 0.04;
-							} else if (facade_style == 2) {
-								// Dark anodized aluminum curtain frames (Vissigen concrete)
-								frame_col = vec3(0.08, 0.09, 0.10) * reveal_ao * store_shadow;
-								frame_rough = 0.36;
-								frame_metal = 0.55;
-							} else {
-								// Heritage Old Town: dark timber/bronze shopfront frames on story 0, crisp white French muntins above
-								frame_col = is_oldtown_shop
-									? vec3(0.16, 0.12, 0.09) * mix(0.65, 1.0, reveal_ao)
-									: vec3(0.74, 0.73, 0.69) * mix(0.65, 1.0, reveal_ao);
-								frame_rough = 0.52;
-								frame_metal = is_oldtown_shop ? 0.12 : 0.02;
-							}
-							albedo = mix(glass_col, frame_col, frame_mask);
-							rough = mix(g_rgh, frame_rough, frame_mask);
-							metal = mix(g_met, frame_metal, frame_mask);
-							spec = mix(g_spc, 0.38, frame_mask);
-							// Flat glass normal inside pane (do not inherit stucco wall bump)
-							surf_world_normal = base_wn;
-							custom_normal = false;
-							surf_ao = 1.0;
-						}
-					} else if (in_under_sill) {
-						// Crisp shadow ledge right beneath sill
-						float sill_bot = (facade_style == 0) ? (v0 - 0.065) : (v0 - 0.046);
-						float shadow_band = smoothstep(sill_bot - 0.055, sill_bot, story_v);
-						albedo *= mix(1.0, 0.74, shadow_band * win_detail_fade);
-					}
-				}
-			}
 		} else if (pal_id == 11) {
 			// Geometric recessed window glass & uncapped curtain-wall ribbons (PAL_WINDOW_DARK_GLASS)
 			float win_detail_fade = 1.0 - smoothstep(win_max_dist * 0.82, win_max_dist, cam_dist);
@@ -1267,7 +981,7 @@ void eval_sion_building_fragment(
 		}
 
 		// 3. Vertical Swiss rainwater runoff streaks & capillary ground dampness (cam_dist < 110m)
-		if (is_wall && !is_proc_win && pal_id != 11 && pal_id != 21 && pal_id != 24 && pal_id != 28 && cam_dist < 110.0) {
+		if (is_wall && pal_id != 11 && pal_id != 21 && pal_id != 24 && pal_id != 28 && cam_dist < 110.0) {
 			float weather_fade = 1.0 - smoothstep(75.0, 110.0, cam_dist);
 			float drip = smoothstep(
 				0.45,
@@ -1275,9 +989,8 @@ void eval_sion_building_fragment(
 				value_noise(vec2(wall_u * 2.1, wp.y * 0.12)) * 0.65
 					+ value_noise(vec2(wall_u * 8.4, wp.y * 0.35)) * 0.35
 			);
-			float sill_boost = in_under_sill ? 1.0 : 0.38;
 			float damp_zone = (has_dem_tex > 0.5) ? (1.0 - smoothstep(0.0, 1.25, h_local)) : 0.0;
-			float grime = clamp((drip * sill_boost * 0.68 + damp_zone * (0.50 + 0.50 * drip)) * weather_fade, 0.0, 0.88);
+			float grime = clamp((drip * 0.38 * 0.68 + damp_zone * (0.50 + 0.50 * drip)) * weather_fade, 0.0, 0.88);
 			if (grime > 0.01) {
 				albedo = mix(albedo, albedo * vec3(0.52, 0.54, 0.46) + vec3(0.015, 0.016, 0.013), grime * 0.56);
 				rough = mix(rough, 0.95, grime * 0.72);
@@ -1296,7 +1009,7 @@ void eval_sion_building_fragment(
 				rough = clamp(mix(rough, 0.97, clamp(block_scorch * 0.65 + joint_fissure * 0.80, 0.0, 1.0)), 0.55, 0.99);
 				metal *= (1.0 - block_scorch * 0.50);
 			}
-		} else if (strat_active && pal_id != 11 && !is_proc_win) {
+		} else if (strat_active && pal_id != 11) {
 			float strat_fade = 1.0 - smoothstep(80.0, 100.0, cam_dist);
 			float mid_mask = smoothstep(0.41, 0.45, peel_field) * strat_fade;
 			float deep_mask = smoothstep(0.72, 0.88, peel_field) * strat_fade;
@@ -1369,7 +1082,7 @@ void eval_sion_building_fragment(
 				bump_u += spall_du * lip_push;
 				bump_v += spall_dv * lip_push;
 			}
-		} else if (enable_damage_peel && dmg >= 0.015 && pal_id != 11 && !is_proc_win) {
+		} else if (enable_damage_peel && dmg >= 0.015 && pal_id != 11) {
 			float far_soot = smoothstep(0.15, 0.85, dmg) * 0.45;
 			albedo *= (1.0 - far_soot);
 			rough = mix(rough, 0.95, far_soot);
@@ -1381,50 +1094,9 @@ void eval_sion_building_fragment(
 			custom_normal = true;
 		}
 	} else {
-		// Distant LOD1/LOD2 (> win_max_dist): AA UV-driven CGA windows out to 450m or world-metric LOD2
+		// Distant LOD1/LOD2 (> win_max_dist): world-metric LOD2 silhouettes (LOD1 facades are real 3D Brokkr kits)
 		vec3 far_glass = mix(vec3(0.028, 0.044, 0.068) * mix(0.55, 1.0, overcast_dim), vec3(0.006, 0.009, 0.015), night_f);
-		if (!is_lod2 && has_win == 1) {
-			if (((pal_id >= 2 && pal_id <= 6) || pal_id == 7 || pal_id == 8 || pal_id == 26) && is_wall && edge_ao > 0.78) {
-				float uv_win_fade = 1.0 - smoothstep(350.0, 450.0, cam_dist);
-				if (uv_win_fade > 0.01) {
-					float u_phase = uv.x;
-					float y_phase = uv.y / 3.1;
-					float aa_u = clamp(fwidth(u_phase) * 1.1, 0.012, 0.24);
-					float aa_y = clamp(fwidth(y_phase) * 1.1, 0.012, 0.24);
-					float nyq = 1.0 - smoothstep(0.35, 0.72, max(fwidth(u_phase), fwidth(y_phase)));
-					float col_u = fract(u_phase);
-					float story_v = fract(y_phase);
-					float win_u = smoothstep(0.24 - aa_u, 0.24 + aa_u, col_u) * (1.0 - smoothstep(0.76 - aa_u, 0.76 + aa_u, col_u));
-					float win_y = smoothstep(0.26 - aa_y, 0.26 + aa_y, story_v) * (1.0 - smoothstep(0.80 - aa_y, 0.80 + aa_y, story_v));
-					float win_m = win_u * win_y * nyq * uv_win_fade * step(0.0, y_phase);
-					vec3 far_win_col = far_glass;
-					float far_win_rgh = 0.18;
-					float far_win_met = 0.08;
-					float far_win_spc = 0.82;
-					if (facade_style == 1 || facade_style == 2) {
-						float col_idx = floor(u_phase);
-						float store_r = hash21(vec2(col_idx * 3.17 + float(bldg_slot) * 19.3, floor(y_phase) * 5.71 + float(zone_idx) * 11.1));
-						float store_prob = (facade_style == 1) ? 0.43 : 0.36;
-						if (store_r < store_prob) {
-							float w_seed = hash21(vec2(col_idx + float(bldg_slot) * 13.0, floor(y_phase) + float(zone_idx) * 7.0));
-							float closed_cut = (facade_style == 1) ? 0.23 : 0.18;
-							float wy = clamp((story_v - 0.26) / 0.54, 0.0, 1.0);
-							float drop = (store_r < closed_cut) ? 1.0 : (0.38 + 0.42 * fract(store_r * 17.3));
-							if (wy >= (1.0 - drop)) {
-								far_win_col = pick_swiss_store_color(bldg_slot, w_seed, facade_style) * mix(1.0, 0.38, night_f);
-								far_win_rgh = 0.68;
-								far_win_met = (facade_style == 2) ? 0.32 : 0.10;
-								far_win_spc = 0.40;
-							}
-						}
-					}
-					albedo = mix(albedo, far_win_col, win_m);
-					rough = mix(rough, far_win_rgh, win_m);
-					metal = mix(metal, far_win_met, win_m);
-					spec = mix(spec, far_win_spc, win_m);
-				}
-			}
-		} else if (!is_lod2 && is_wall && facade_style == 3 && pal_id != 11 && pal_id != 24 && pal_id != 28) {
+		if (!is_lod2 && is_wall && facade_style == 3 && pal_id != 11 && pal_id != 24 && pal_id != 28) {
 			// Distant LOD1 Ronquoz/SBB IndustrialSteel clerestory hint
 			float cl_y = fract(wp.y / 6.0);
 			float aa_cl = clamp(fwidth(wp.y / 6.0) * 1.1, 0.015, 0.22);

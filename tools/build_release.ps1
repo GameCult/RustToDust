@@ -431,13 +431,14 @@ if (Test-Path $propsSrcDir) {
     $pCount = Copy-FilteredTree -SourceDir $propsSrcDir -DestDir (Join-Path $stagedAssetsDir "props") -IncludeExtensions @(".glb", ".json")
 }
 $mCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "maps\sion") -DestDir (Join-Path $stagedAssetsDir "maps\sion") -IncludeExtensions @(".json", ".u16z", ".png", ".bin", ".glb", ".rcga", ".rstr", ".rdtk", ".rdpr")
+$kCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "kits") -DestDir (Join-Path $stagedAssetsDir "kits") -IncludeExtensions @(".glb")
 foreach ($reqFontFile in @("Krypton.ttf", "OFL-1.1.txt", "HARFBUZZ-COPYING.txt")) {
     $reqPath = Join-Path (Join-Path $stagedAssetsDir "fonts") $reqFontFile
     if (-not (Test-Path $reqPath)) {
         throw "Required staged font/license file missing: '$reqPath'."
     }
 }
-Write-Host "Staged runtime assets: vehicles=$vCount gear=$gCount decals=$dCount audio=$aCount fonts=$fCount materials=$matCount props=$pCount sion=$mCount"
+Write-Host "Staged runtime assets: vehicles=$vCount gear=$gCount decals=$dCount audio=$aCount fonts=$fCount materials=$matCount props=$pCount sion=$mCount kits=$kCount"
 
 # Step 4: Create ZIP and SHA256SUMS.txt
 Write-Host "`n[4/5] Packaging $ZipName..."

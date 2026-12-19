@@ -258,10 +258,10 @@ namespace RustToDust.Tests
                         for (int z = 0; z < bh.ZoneCount; z++)
                         {
                             ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
-                            Assert.True(sl.RenderVertCount >= 4);
-                            Assert.True(sl.RenderIndexCount >= 12 && sl.RenderIndexCount % 3 == 0);
                             Assert.True(sl.ColVertCount >= 4);
                             Assert.True(sl.ColIndexCount >= 12 && sl.ColIndexCount % 3 == 0);
+                            Assert.True((sl.RenderVertCount == 0 && sl.RenderIndexCount == 0) ||
+                                (sl.RenderVertCount >= 4 && sl.RenderIndexCount >= 12 && sl.RenderIndexCount % 3 == 0));
 
                             totalDecodedRenderVerts += sl.RenderVertCount;
                             totalDecodedColTris += sl.ColIndexCount / 3;
