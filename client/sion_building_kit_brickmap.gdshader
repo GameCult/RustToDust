@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode cull_front, depth_draw_opaque;
+render_mode cull_back, depth_draw_opaque, depth_less;
 
 // Instanced Sion Brokkr 2-level sparse 8^3 brickmap DDA shader (Cut 51a).
 // Raycasts per-bay 12-triangle CW proxy AABBs via coarse 16 cm grid + mip-tiered 2/4/8 cm
