@@ -4,6 +4,7 @@ render_mode cull_disabled, depth_draw_opaque;
 global uniform sampler3D rtd_flow_field;
 global uniform vec3 rtd_flow_origin;
 global uniform vec3 rtd_flow_inv_extent;
+global uniform vec4 rtd_weather_wind;
 
 uniform int flag_kind = 0; // 0 = Valais 13-star, 1 = Sion 2-star
 
@@ -41,26 +42,34 @@ void vertex() {
 
 	vec3 flow_vel = flow_sample.rgb;
 	float shock_p = flow_sample.a;
-	float gust_amp = 1.0 + clamp(length(flow_vel) * 0.15 + shock_p * 1.4, 0.0, 2.5);
+	float wind_speed = max(0.0, rtd_weather_wind.w);
+	float wind_t = clamp(wind_speed / 10.0, 0.0, 1.0);
+	float flow_boost = clamp(length(flow_vel) * 0.15 + shock_p * 1.4, 0.0, 2.5);
+	float gust_amp = mix(0.28, 1.15, clamp(wind_speed / 8.0, 0.0, 1.0)) + flow_boost;
+	float wave_freq = mix(1.6, 5.2, wind_t);
 
 	float t = TIME;
-	float wave1 = sin(t * 4.4 - UV.x * 7.2 + phase) * 0.20;
-	float wave2 = sin(t * 8.6 - UV.x * 13.5 + UV.y * 3.6 + phase * 1.3) * 0.075;
+	float wave1 = sin(t * wave_freq - UV.x * 7.2 + phase) * 0.20;
+	float wave2 = sin(t * (wave_freq * 1.95) - UV.x * 13.5 + UV.y * 3.6 + phase * 1.3) * 0.075;
 	float lateral = (wave1 + wave2) * weight * gust_amp;
-	v_wave_slope = cos(t * 4.4 - UV.x * 7.2 + phase) * weight;
+	v_wave_slope = cos(t * wave_freq - UV.x * 7.2 + phase) * weight;
 
 	// Local Z displacement ripples perpendicular to flag plane; slight billow lift & flow push
 	VERTEX.z += lateral;
 	VERTEX.y -= weight * 0.08 * (1.0 - min(1.0, gust_amp * 0.5));
 
-	if (in_flow > 0.001 && length(flow_vel) > 0.05) {
+	vec3 combined_vel = rtd_weather_wind.xyz * 0.35;
+	if (in_flow > 0.001) {
+		combined_vel += flow_vel;
+	}
+	if (length(combined_vel) > 0.05) {
 		mat3 inv_model = transpose(mat3(MODEL_MATRIX));
 		vec3 inv_scale = vec3(
 			1.0 / max(0.01, length(MODEL_MATRIX[0].xyz)),
 			1.0 / max(0.01, length(MODEL_MATRIX[1].xyz)),
 			1.0 / max(0.01, length(MODEL_MATRIX[2].xyz))
 		);
-		vec3 local_flow = (inv_model * (flow_vel * 0.035)) * (inv_scale * inv_scale);
+		vec3 local_flow = (inv_model * (combined_vel * 0.035)) * (inv_scale * inv_scale);
 		VERTEX += local_flow * weight;
 	}
 }

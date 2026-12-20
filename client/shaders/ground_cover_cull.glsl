@@ -40,6 +40,7 @@ layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
     vec4 mapHeightBounds;   // innerMinY, innerMaxY, outerMinY, outerMaxY
     vec4 valleyFogParams;   // x=valleyDensity, y=bottomY, z=topY, w=heightFalloff
     vec4 liveAtmoParams;    // x=skyExposure, y=volFogLength, z=nightFactor, w=pad
+    vec4 weatherWindParams; // xyz=rtd_weather_wind vel, w=windSpeedMps
 } u_frame;
 
 layout(set = 0, binding = 1, std430) buffer IndirectCmdBuffer {

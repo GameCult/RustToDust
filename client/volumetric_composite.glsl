@@ -50,6 +50,35 @@ layout(set = 0, binding = 7) uniform sampler2D u_cloudHistTex;
 layout(set = 0, binding = 8) uniform sampler2D u_cloudHistDepthTex;
 layout(set = 0, binding = 9) uniform sampler2D u_cloudWeatherTex;
 layout(set = 0, binding = 10) uniform sampler2D u_godrayTex;
+layout(set = 0, binding = 11) uniform sampler2D u_skyViewTex;
+
+const float AP_PI = 3.14159265359;
+
+vec3 sampleAerialSkyView(vec3 dir, vec3 sunDir) {
+    vec3 rd = normalize(vec3(dir.x, max(dir.y, 0.03), dir.z));
+    vec2 dirXZ = rd.xz;
+    vec2 sunXZ = sunDir.xz;
+    float dl = length(dirXZ);
+    float sl = length(sunXZ);
+    float u = 0.0;
+    if (dl > 1e-5 && sl > 1e-5) {
+        vec2 d2 = dirXZ / dl;
+        vec2 s2 = sunXZ / sl;
+        float c = clamp(dot(d2, s2), -1.0, 1.0);
+        float s = d2.x * s2.y - d2.y * s2.x;
+        float dphi = atan(s, c);
+        if (dphi < 0.0) {
+            dphi += 2.0 * AP_PI;
+        }
+        u = dphi / (2.0 * AP_PI);
+    }
+
+    float horizonElev = -0.0124;
+    float alpha = asin(clamp(rd.y, -1.0, 1.0));
+    float l = sqrt(clamp((alpha - horizonElev) / max(1e-4, AP_PI * 0.5 - horizonElev), 0.0, 1.0));
+    float v = clamp(0.5 + 0.5 * l, 0.5 / 128.0, 127.5 / 128.0);
+    return textureLod(u_skyViewTex, vec2(u, v), 0.0).rgb;
+}
 
 float linearizeReverseZ(float rawDepth) {
     if (rawDepth <= 0.0) {
@@ -88,7 +117,7 @@ vec3 reconstructWorldPos(vec2 fullUv, float rawDepth) {
 
 // Hillaire 2020 closed-form analytical exponential height fog over ray segment [tStart, tScene]
 float evalAnalyticalHeightFog(vec3 ro, vec3 rd, float tScene, float rho0, float falloff, float baseY) {
-    float t0 = min(tScene, 320.0);
+    float t0 = min(tScene, 180.0);
     if (tScene <= t0 + 1.0 || rho0 <= 1e-5) {
         return 1.0;
     }
@@ -184,20 +213,24 @@ void main() {
     computeRayDirWorld(fullUv, invCosView);
     float dFull = (centerDepth > 0.0) ? (linearizeReverseZ(centerDepth) * invCosView) : 1e9;
 
-    // (a) Analytical Hillaire 2020 far valley height fog (0.32..24.5 km) on non-sky terrain/buildings
+    // (a) Unified chromatic aerial perspective (skyview_lut + analytical height fog, t > 180m)
+    // Shared identically by terrain, buildings, trees, water, and ground cover — zero olive mid-range wash.
     float farFogT = 1.0;
     float farFogStrength = clamp(u_frame.weatherFogParams.z, 0.0, 1.0);
     float farFogDensity = max(0.0, u_frame.weatherWindParams.w);
     vec3 worldPos = vec3(0.0);
+    vec3 viewRayDir = vec3(0.0, 0.0, -1.0);
     bool hasWorldPos = false;
 
-    if (centerDepth > 0.0 && dFull > 321.0 && farFogDensity > 1e-5 && farFogStrength > 0.002) {
+    if (centerDepth > 0.0 && dFull > 181.0 && farFogDensity > 1e-5 && farFogStrength > 0.002) {
         vec3 ro = u_frame.camPosTime.xyz;
         worldPos = reconstructWorldPos(fullUv, centerDepth);
         hasWorldPos = true;
         vec3 delta = worldPos - ro;
-        float tScene = min(length(delta), 24576.0);
-        vec3 rd = delta / max(1e-4, length(delta));
+        float deltaLen = max(1e-4, length(delta));
+        float tScene = min(deltaLen, 24576.0);
+        vec3 rd = delta / deltaLen;
+        viewRayDir = rd;
         float rawT = evalAnalyticalHeightFog(
             ro,
             rd,
@@ -462,7 +495,28 @@ void main() {
         scene.rgb *= surfaceMul;
     }
     if (hasFog) {
-        scene.rgb = mix(max(u_frame.weatherTintParams.rgb, vec3(0.0)), scene.rgb, farFogT);
+        float nightFactor = clamp(u_frame.camFwdNearFar.w, 0.0, 1.0);
+        float lowCover = clamp(u_frame.cloudParams0.y, 0.0, 1.0);
+        float precipAbs = clamp(u_frame.cloudParams1.z, 0.0, 1.0);
+        float skyExposure = mix(1.0, 0.62, lowCover * (0.40 + 0.60 * precipAbs)) * mix(1.0, 0.20, nightFactor);
+        vec3 sunDir = normalize(u_frame.sunDirIntensity.xyz);
+        vec3 skyRad = sampleAerialSkyView(viewRayDir, sunDir) * skyExposure;
+
+        // Subtle Rayleigh blue-shift away from the sun vs warm Mie tint looking toward the sun
+        float mu = clamp(dot(viewRayDir, sunDir), -1.0, 1.0);
+        float mieW = pow(max(mu, 0.0), 6.0) * (1.0 - nightFactor) * 0.45;
+        vec3 rayleighShift = vec3(0.68, 0.84, 1.18);
+        vec3 aerialCol = skyRad * mix(rayleighShift, vec3(1.12, 0.96, 0.80), mieW);
+        // Clamp extreme solar-side HDR peaks so distant mountains stay crisp instead of glowing white
+        float aerialPeak = max(aerialCol.r, max(aerialCol.g, aerialCol.b));
+        if (aerialPeak > 1.35) {
+            aerialCol *= (1.35 / aerialPeak);
+        }
+
+        // Preserve stormy/overcast neutral tint when fog is dense, pure sky-LUT chromatic perspective when clear
+        float stormTintW = clamp((farFogStrength - 0.65) / 0.35, 0.0, 1.0) * clamp(lowCover, 0.0, 1.0);
+        vec3 fogTint = mix(max(aerialCol, vec3(0.0)), max(u_frame.weatherTintParams.rgb, vec3(0.0)) * skyExposure, stormTintW * 0.65);
+        scene.rgb = mix(fogTint, scene.rgb, farFogT);
     }
     if (hasCloud) {
         scene.rgb = scene.rgb * clamp(cloud.a, 0.0, 1.0) + max(cloud.rgb, vec3(0.0));

@@ -43,6 +43,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         public Vector4 MapHeightBounds;
         public Vector4 ValleyFogParams;
         public Vector4 LiveAtmoParams;
+        public Vector4 WeatherWindParams;
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -88,6 +89,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         public float ValleyFogHeightFalloff = 1.65f;
         public float SkyExposure = 1.0f;
         public float NightFactor = 0.0f;
+        public Vector4 WeatherWind = new(3.0f, 0f, 1.0f, 3.2f);
 
         public float DemMinY;
         public float DemScaleSpan;
@@ -291,6 +293,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 ValleyFogHeightFalloff = _snapshot.ValleyFogHeightFalloff,
                 SkyExposure = _snapshot.SkyExposure,
                 NightFactor = _snapshot.NightFactor,
+                WeatherWind = _snapshot.WeatherWind,
                 DemMinY = _snapshot.DemMinY,
                 DemScaleSpan = _snapshot.DemScaleSpan,
                 DemGridRes = _snapshot.DemGridRes,
@@ -438,7 +441,8 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 ModePad = ((uint)qualityTier & 3u) | (hasVegDensity ? 4u : 0u),
                 MapHeightBounds = new Vector4(snap.InnerMinY, snap.InnerMaxY, snap.OuterMinY, snap.OuterMaxY),
                 ValleyFogParams = new Vector4(snap.ValleyFogDensity, snap.ValleyFogBottomY, snap.ValleyFogTopY, snap.ValleyFogHeightFalloff),
-                LiveAtmoParams = new Vector4(snap.SkyExposure, snap.VolFogLength, snap.NightFactor, 0f)
+                LiveAtmoParams = new Vector4(snap.SkyExposure, snap.VolFogLength, snap.NightFactor, 0f),
+                WeatherWindParams = snap.WeatherWind
             };
 
             MemoryMarshal.Write(_uboBytes, in ubo);

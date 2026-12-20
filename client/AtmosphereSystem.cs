@@ -58,14 +58,15 @@ public partial class AtmosphereSystem : Node
     public float LiveSunEnergy => _initialized ? _sun.LightEnergy : (CurrentBaked?.SunLightEnergy ?? 2.5f);
     public Color LiveSunColor => _initialized ? _sun.LightColor : (CurrentBaked?.SunLightColor ?? Colors.White);
     public Color LiveHazeColor => _initialized ? _env.FogLightColor : (CurrentBaked?.HazeColor ?? new Color(0.55f, 0.62f, 0.72f));
-    public float LiveDepthFogDensity => _initialized ? _env.FogDensity : (CurrentBaked?.Preset.DepthFogDensity ?? 0.36f);
-    public float LiveVolumetricFogDensity => _initialized ? _env.VolumetricFogDensity : (CurrentBaked?.Preset.VolumetricFogDensity ?? 0.0008f);
+    public float LiveDepthFogDensity => _initialized ? (_env.FogEnabled ? _env.FogDensity : 0f) : (CurrentBaked?.Preset.DepthFogDensity ?? 0f);
+    public float LiveVolumetricFogDensity => _initialized ? (_env.VolumetricFogEnabled ? _env.VolumetricFogDensity : 0f) : (CurrentBaked?.Preset.VolumetricFogDensity ?? 0f);
     public float LiveVolumetricFogLength => _initialized ? _env.VolumetricFogLength : (CurrentBaked?.Preset.FogMaxLengthMeters ?? 380f);
-    public float LiveValleyFogDensity => _initialized ? _valleyFogMat.Density : (CurrentBaked?.Preset.ValleyVolumeDensity ?? 0.0038f);
+    public float LiveValleyFogDensity => _initialized ? (_valleyFog.Visible ? _valleyFogMat.Density : 0f) : (CurrentBaked?.Preset.ValleyVolumeDensity ?? 0f);
     public float LiveValleyFogBottomY => _initialized ? (_valleyFog.Position.Y - _valleyFog.Size.Y * 0.5f) : -35f;
     public float LiveValleyFogTopY => _initialized ? (_valleyFog.Position.Y + _valleyFog.Size.Y * 0.5f) : 75f;
     public float LiveValleyFogHeightFalloff => _initialized ? _valleyFogMat.HeightFalloff : (CurrentBaked?.Preset.ValleyVolumeHeightFalloff ?? 1.65f);
     public float LiveSkyExposure => _liveSkyExposure;
+    public Vector4 LiveWeatherWind { get; private set; } = new(3.0f, 0f, 1.0f, 3.2f);
 
     public override void _Ready()
     {
@@ -96,8 +97,8 @@ public partial class AtmosphereSystem : Node
             BackgroundMode = Godot.Environment.BGMode.Sky,
             Sky = _sky,
             AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-            AmbientLightSkyContribution = 1.0f,
-            AmbientLightEnergy = 0.45f,
+            AmbientLightSkyContribution = 0.68f,
+            AmbientLightEnergy = 0.66f,
 
             // SDFGI permanently disabled; SkyVisibilitySystem + clamped sky cubemap is the single GI/ambient authority
             SdfgiEnabled = false,
@@ -105,7 +106,7 @@ public partial class AtmosphereSystem : Node
             // AgX tonemapping preserves orange/amber combat hues while rolling off HDR emitters smoothly
             TonemapMode = Godot.Environment.ToneMapper.Agx,
             TonemapAgxWhite = 6.0f,
-            TonemapAgxContrast = 1.50f,
+            TonemapAgxContrast = 1.24f,
             TonemapExposure = 0.84f,
 
             // Normalized additive bloom strictly above GlowHdrThreshold=1.0 (zero diffuse screen smear)
@@ -137,15 +138,15 @@ public partial class AtmosphereSystem : Node
             SsaoLightAffect = 0.12f,
             SsaoAOChannelAffect = 0.5f,
 
-            // Tier 1: Froxel volumetric fog (0..380/460m)
-            VolumetricFogEnabled = true,
+            // Tier 1: Froxel volumetric fog (enabled strictly for storm/mist presets; 0ms in clear weather)
+            VolumetricFogEnabled = false,
             VolumetricFogTemporalReprojectionEnabled = true,
             VolumetricFogTemporalReprojectionAmount = 0.88f,
             VolumetricFogAmbientInject = 0.0f,
             VolumetricFogSkyAffect = 0.10f,
 
-            // Tier 2: Far aerial perspective (340/400m .. horizon peaks)
-            FogEnabled = true,
+            // Tier 2: Far aerial perspective owned by volumetric_composite.glsl (disabled on Forward+ Vulkan)
+            FogEnabled = false,
             FogMode = Godot.Environment.FogModeEnum.Depth,
             FogSkyAffect = 0.0f
         };
@@ -220,7 +221,7 @@ public partial class AtmosphereSystem : Node
 
         _valleyFogMat = new FogMaterial
         {
-            Density = 0.0038f,
+            Density = 0.0f,
             HeightFalloff = 1.65f,
             EdgeFade = 0.12f
         };
@@ -228,7 +229,8 @@ public partial class AtmosphereSystem : Node
         {
             Name = "ValleyMistVolume",
             Shape = RenderingServer.FogVolumeShape.Box,
-            Material = _valleyFogMat
+            Material = _valleyFogMat,
+            Visible = false
         };
         AddChild(_valleyFog);
 
@@ -236,7 +238,7 @@ public partial class AtmosphereSystem : Node
             ?? throw new InvalidOperationException("Failed to load res://film_grain.gdshader");
         _filmGrainMat = new ShaderMaterial { Shader = grainShader };
         _filmGrainMat.SetShaderParameter("grain_strength", 0.018f);
-        _filmGrainMat.SetShaderParameter("post_gamma", 1.32f);
+        _filmGrainMat.SetShaderParameter("rcas_sharpness", 0.30f);
 
         _filmGrainLayer = new CanvasLayer
         {
@@ -456,7 +458,7 @@ public partial class AtmosphereSystem : Node
         Color goldenSunColor = new(1.0f, 0.74f, 0.42f);
         Color daySunColor = baked.SunLightColor.Lerp(goldenSunColor, goldenWarmth);
         float dayEnergy = baked.SunLightEnergy * overcastDim * twilightDip * dayElevAtten;
-        float moonEnergy = 0.58f * (1.0f - 0.30f * _visualWeather.PrecipitationIntensity);
+        float moonEnergy = 0.44f * (1.0f - 0.30f * _visualWeather.PrecipitationIntensity);
         float sunCrossoverFade = useDynamicSolar ? SmoothStep(0.5f, 0.18f, nightFactor) : 1.0f;
         float moonCrossoverFade = useDynamicSolar ? SmoothStep(0.5f, 0.82f, nightFactor) : 0.0f;
 
@@ -468,7 +470,7 @@ public partial class AtmosphereSystem : Node
         _sun.ShadowBlur = Mathf.Lerp(1.25f, 2.6f, cloudSoft);
 
         float skyExp = Mathf.Lerp(1.0f, 0.62f, _visualWeather.LowCloudCover * (0.40f + 0.60f * _visualWeather.PrecipitationIntensity));
-        skyExp *= Mathf.Lerp(1.0f, 0.30f, nightFactor);
+        skyExp *= Mathf.Lerp(1.0f, 0.20f, nightFactor);
         _liveSkyExposure = skyExp;
         _skyMat.SetShaderParameter("sun_dir", activeLightDir);
         _skyMat.SetShaderParameter("sky_exposure", skyExp);
@@ -492,15 +494,24 @@ public partial class AtmosphereSystem : Node
             haze = haze.Lerp(new Color(0.085f, 0.125f, 0.195f), nightFactor * 0.90f);
         }
 
-        _env.VolumetricFogDensity = Mathf.Lerp(preset.VolumetricFogDensity, 0.0055f, fogMix);
+        bool stormOrMist = fogMix > 0.01f;
+        _env.VolumetricFogEnabled = stormOrMist;
+        _env.VolumetricFogDensity = stormOrMist ? Mathf.Lerp(0.0004f, 0.0055f, fogMix) : 0f;
         _env.VolumetricFogAlbedo = haze;
-        _valleyFogMat.Density = Mathf.Lerp(preset.ValleyVolumeDensity, 0.018f, fogMix);
+        _valleyFog.Visible = stormOrMist;
+        _valleyFogMat.Density = stormOrMist ? Mathf.Lerp(0f, 0.018f, fogMix) : 0f;
         _valleyFogMat.Albedo = haze;
+        // Single chromatic aerial-perspective owner is volumetric_composite.glsl on Forward+ Vulkan.
+        _env.FogEnabled = _volumetricEffect is null;
         _env.FogLightColor = haze;
-        _env.FogDensity = Mathf.Lerp(preset.DepthFogDensity, Math.Min(0.95f, preset.DepthFogDensity + 0.48f), fogMix);
+        _env.FogDensity = _volumetricEffect is null
+            ? Mathf.Lerp(preset.DepthFogDensity, Math.Min(0.95f, preset.DepthFogDensity + 0.48f), fogMix)
+            : 0f;
 
         System.Numerics.Vector3 windVelNum = _visualWeather.ComputeWindVectorXZ();
         Vector3 windVel = new(windVelNum.X, 0f, windVelNum.Z);
+        Vector4 windVec4 = new(windVel.X, 0f, windVel.Z, _visualWeather.WindSpeedMps);
+        LiveWeatherWind = windVec4;
         if (AreWeatherGlobalsRegistered && RenderingServer.Singleton is not null)
         {
             RenderingServer.GlobalShaderParameterSet(
@@ -508,7 +519,7 @@ public partial class AtmosphereSystem : Node
                 new Vector4(_visualWeather.SurfaceWetness, _visualWeather.SnowCover, _visualWeather.GetSnowLineWorldY(), _elapsedWeatherTime));
             RenderingServer.GlobalShaderParameterSet(
                 "rtd_weather_wind",
-                new Vector4(windVel.X, 0f, windVel.Z, _visualWeather.WindSpeedMps));
+                windVec4);
             RenderingServer.GlobalShaderParameterSet(
                 "rtd_lighting_env",
                 new Vector4(nightFactor, overcastDim, fogMix, _visualWeather.PrecipitationIntensity));
@@ -532,10 +543,10 @@ public partial class AtmosphereSystem : Node
 
             float farFogDensity = _currentMapKind == ArenaMapKind.Sion
                 ? Mathf.Lerp(0.00018f, 0.0022f, fogMix)
-                : Mathf.Lerp(0f, 0.0012f, fogMix);
+                : Mathf.Lerp(0.00008f, 0.0012f, fogMix);
             float farFogStrength = _currentMapKind == ArenaMapKind.Sion
-                ? Math.Clamp(0.28f + fogMix * 0.72f, 0f, 1f)
-                : fogMix * 0.85f;
+                ? Math.Clamp(0.62f + fogMix * 0.38f, 0f, 1f)
+                : Mathf.Lerp(0.32f, 0.85f, fogMix);
             float cloudShadowStrength = 0.88f * (1.0f - 0.55f * nightFactor);
             _volumetricEffect.SetWeather(
                 windVel,
@@ -599,24 +610,24 @@ public partial class AtmosphereSystem : Node
             return;
         }
 
-        // Supply clamped sky-hemisphere + mineral/moonlit ground-bounce fill so shadowed
-        // canyon facades, streets, and rain banks do not invert or crush to #000000.
+        // Supply clamped sky-hemisphere + cool mineral ground-bounce fill so shadowed
+        // canyon facades, streets, and rain banks lift off #000000 with warm-sun vs cool-shade contrast.
         float overcastT = Math.Clamp((1.0f - _lastOvercastDim) / 0.66f, 0f, 1f);
-        float skyContrib = Mathf.Lerp(0.48f, 0.55f, overcastT);
-        float daySkyEnergy = Mathf.Lerp(0.42f, 0.52f, overcastT);
+        float skyContrib = Mathf.Lerp(0.62f, 0.68f, overcastT);
+        float daySkyEnergy = Mathf.Lerp(0.56f, 0.62f, overcastT);
         Color clearGroundBounce = _currentMapKind == ArenaMapKind.Desert
             ? new Color(0.64f, 0.47f, 0.32f)
-            : new Color(0.54f, 0.50f, 0.44f);
-        Color overcastGroundBounce = new(0.42f, 0.44f, 0.47f);
-        Color nightFill = new(0.24f, 0.32f, 0.48f);
+            : new Color(0.46f, 0.50f, 0.56f);
+        Color overcastGroundBounce = new(0.42f, 0.44f, 0.48f);
+        Color nightFill = new(0.14f, 0.22f, 0.40f);
         Color groundBounce = clearGroundBounce.Lerp(overcastGroundBounce, overcastT).Lerp(nightFill, _lastNightFactor);
 
         _skyMat.SetShaderParameter("cubemap_horizon_clamp", 1.0f);
         _env.AmbientLightSource = Godot.Environment.AmbientSource.Sky;
         _env.AmbientLightColor = groundBounce;
-        _env.AmbientLightSkyContribution = Mathf.Lerp(skyContrib, 0.58f, _lastNightFactor);
-        _env.AmbientLightEnergy = Mathf.Lerp(daySkyEnergy, 0.46f, _lastNightFactor);
-        _skyVis.SetStrength(Mathf.Lerp(1.0f, 0.55f, _lastNightFactor));
+        _env.AmbientLightSkyContribution = Mathf.Lerp(skyContrib, 0.65f, _lastNightFactor);
+        _env.AmbientLightEnergy = Mathf.Lerp(daySkyEnergy, 0.18f, _lastNightFactor);
+        _skyVis.SetStrength(Mathf.Lerp(1.0f, 0.45f, _lastNightFactor));
     }
 
     private void ApplyAtmosphereConfig(AtmosphereQualityConfig atmoCfg)

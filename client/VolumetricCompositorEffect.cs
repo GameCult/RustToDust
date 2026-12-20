@@ -1630,7 +1630,10 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         var u10 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 10 };
         u10.AddId(_linearSamplerRid);
         u10.AddId(_godrayTexRid);
-        return UniformSetCacheRD.GetCache(_compShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10 });
+        var u11 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 11 };
+        u11.AddId(_skyViewSamplerRid);
+        u11.AddId(_skyViewTexRid);
+        return UniformSetCacheRD.GetCache(_compShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11 });
     }
 
     public void DisposeRdResources()

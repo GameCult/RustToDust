@@ -1427,16 +1427,6 @@ void fragment() {
 			spec = mix(spec, 0.18, dense_forest_out * veg_canopy_w);
 		}
 		pbr_ao = clamp(min(pbr_ao, leadr_ao) * mix(1.0, sggx_ao, veg_canopy_w), 0.22, 1.0);
-
-		// Continuous Alpine Rayleigh depth layering across both inner and outer terrain beyond 1800 m
-		if (has_outer_dem > 0.5 && cam_dist > 1800.0) {
-			float ray_d = cam_dist - 1800.0;
-			float alt_att = exp(-max(0.0, v_world_pos.y) / 2200.0);
-			float ray_w = clamp(1.0 - exp(-ray_d * 0.000068 * (0.62 + 0.38 * alt_att)), 0.0, 0.80);
-			vec3 alpine_blue = mix(vec3(0.13, 0.27, 0.60), vec3(0.24, 0.45, 0.80), clamp(v_world_pos.y / 2400.0, 0.0, 1.0));
-			alb *= (1.0 - ray_w * 0.68);
-			emissive_add = alpine_blue * (ray_w * 0.62);
-		}
 	} else {
 		// Desert: Sion-grade MaskyMix height-contrast blend across Layer 0 Sandstone Cliff, Layer 7 Sand + Phacelle Ripples, Layer 2 Warm Scree/Wadi + LEADR
 		vec3 inner_alb = clamp(delta_alb, 0.0, 1.0) * (1.0 - 0.30 * scorch);

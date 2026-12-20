@@ -151,6 +151,7 @@ public partial class GroundCoverRenderer : Node3D
                 snap.ValleyFogHeightFalloff = atmosphere.LiveValleyFogHeightFalloff;
                 snap.SkyExposure = atmosphere.LiveSkyExposure;
                 snap.NightFactor = atmosphere.NightFactor;
+                snap.WeatherWind = atmosphere.LiveWeatherWind;
                 snap.SkyViewTex = baked.SkyViewTexture;
             }
 

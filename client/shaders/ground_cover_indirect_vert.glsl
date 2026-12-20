@@ -30,6 +30,7 @@ layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
     vec4 mapHeightBounds;
     vec4 valleyFogParams;
     vec4 liveAtmoParams;
+    vec4 weatherWindParams; // xyz=rtd_weather_wind vel, w=windSpeedMps
 } u_frame;
 
 layout(set = 0, binding = 1, std430) readonly buffer InstanceBuffer {
@@ -113,8 +114,14 @@ void main() {
         float windDamp = 1.0 - smoothstep(45.0, 150.0, camDist);
         float t = u_frame.camPosTime.w;
         float windPhase = yaw + cardPhase * 2.4 + dot(baseWorld.xz, vec2(0.21, 0.17));
-        float gust = sin(t * 1.9 + windPhase) * 0.055 + sin(t * 4.1 + windPhase * 1.6) * 0.025;
-        vec2 windDir = vec2(0.82, -0.57);
+        vec2 rawWind = u_frame.weatherWindParams.xz;
+        float windSpeed = max(0.0, u_frame.weatherWindParams.w);
+        float rawLen = length(rawWind);
+        vec2 windDir = rawLen > 1e-4 ? (rawWind / rawLen) : vec2(1.0, 0.0);
+        float windScale = clamp(windSpeed / 6.0, 0.0, 1.8);
+        float travelWave = sin(t * (1.2 + windSpeed * 0.14) - dot(baseWorld.xz, windDir) * 0.085);
+        float gust = (sin(t * 1.9 + windPhase) * 0.045 + sin(t * 4.1 + windPhase * 1.6) * 0.020) * (0.35 + 0.65 * windScale)
+            + travelWave * 0.030 * windScale;
         bendXz = windDir * (gust * tip * tip * min(1.5, scale) * windDamp);
 
         if (tip > 0.05 && camDist < 90.0) {
