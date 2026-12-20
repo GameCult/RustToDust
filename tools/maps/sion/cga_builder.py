@@ -2412,11 +2412,23 @@ def _refit_plane_irls_lidar(
     return cur_o, cur_n, final_mask
 
 
+def _roof_trim_mat(roof_mat: int) -> int:
+    """Authentic dark Swiss roof fascia/soffit material (avoids chunky pale stone_trim beams)."""
+    if roof_mat == PAL_ROOF_TERRACOTTA:
+        return PAL_SHUTTER_BROWN
+    if roof_mat == PAL_ROOF_LAUZES:
+        return PAL_ROOF_LAUZES
+    if roof_mat == PAL_ROOF_INDUSTRIAL:
+        return PAL_ROOF_INDUSTRIAL
+    return roof_mat
+
+
 def _fit_residual_lidar_planes(
     unexplained_pts: np.ndarray,
     eave_y: float,
     max_planes: int = 12,
     cell_m: float = 1.5,
+    fp_raw: Polygon | None = None,
 ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]]:
     """
     Fast greedy local-plane region-growing on unexplained raw Class 6 LiDAR points
@@ -2485,13 +2497,8 @@ def _fit_residual_lidar_planes(
                 if ni is not None and not used[ni]:
                     nbr.append(ni)
         if len(nbr) < 3:
-            # Small flat dormer/penthouse cap (2 coherent cells)
-            if len(nbr) == 2 and abs(float(c_arr[nbr[0], 1] - c_arr[nbr[1], 1])) <= 0.25:
-                comp = nbr
-                fit_o = c_arr[comp].mean(axis=0)
-                fit_n = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-            else:
-                continue
+            # Skip tiny 1-2 cell noise patches (prevents stray 2.34x1.14x0.30 floating slabs).
+            continue
         else:
             np_pts = c_arr[nbr]
             # Fit y = a*x + b*z + c (stable even on tiny patches)
@@ -2553,8 +2560,20 @@ def _fit_residual_lidar_planes(
         if not u_geoms:
             continue
         best_xz = max([g for g in u_geoms if isinstance(g, Polygon)], key=lambda p: p.area, default=None)
-        if best_xz is None or best_xz.area < (cell_m * cell_m * 1.2):
+        if best_xz is None or best_xz.area < (cell_m * cell_m * 2.2):
             continue
+        if fp_raw is not None and not fp_raw.is_empty:
+            if fit_n[1] >= 0.96:
+                # Keep flat residual dormers/penthouses inside the building footprint (no alley overhangs).
+                clipped = best_xz.intersection(fp_raw.buffer(0.10, join_style="bevel"))
+                c_geoms = [g for g in (clipped.geoms if hasattr(clipped, "geoms") else [clipped]) if isinstance(g, Polygon)]
+                best_xz = max(c_geoms, key=lambda p: p.area, default=None)
+                if best_xz is None or best_xz.area < (cell_m * cell_m * 2.0):
+                    continue
+            else:
+                inter_a = float(best_xz.intersection(fp_raw).area)
+                if inter_a < 0.60 * float(best_xz.area):
+                    continue
         for ci in comp:
             used[ci] = True
         u_axis, v_axis, n_axis = _make_plane_basis(fit_n)
@@ -2594,12 +2613,18 @@ def _build_roof_zones(
     allow_eave_lift: bool = False,
     lidar_c6_pts: np.ndarray | None = None,
     clip_to_footprint: bool = False,
+    auto_gable_min_eave_y: float | None = None,
+    out_auto_eave_y: list[float] | None = None,
+    out_plane_info: list[tuple[Polygon, float, float]] | None = None,
 ) -> list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray]]:
     """
-    Build closed 2-manifold roof zones (>= 0.28m thick), fitted directly to raw
+    Build closed 2-manifold roof zones (0.12m crisp Swiss fascia), fitted directly to raw
     swissSURFACE3D Class 6 LiDAR when density >= 4 pts/m^2.
       - Uses tight coplanar seed grouping (no 0.40m / 1.65m over-simplification).
       - Preserves real pitched-roof eaves (0.4-0.9m overhang) on heritage roofs.
+      - Emits footprint-clipped solid pal['wall'] gable/attic wedges beneath sloped roofs
+        when auto_gable_min_eave_y is supplied, so walls stop cleanly below the roof soffit
+        with zero diagonal slabs slicing windows and zero open ridge gaps.
       - Never drops pitched slopes after max_roof_zones or overwrites them with a flat slab:
         packs all fitted planes cleanly into <= max_roof_zones destructible RoofSegment zones.
       - Returns list of (render_parts, col_parts, centroid_xyz).
@@ -2608,7 +2633,8 @@ def _build_roof_zones(
         return []
 
     roof_mat = pal["roof"]
-    roof_thick = 0.30
+    roof_trim = _roof_trim_mat(roof_mat)
+    roof_thick = 0.12
     out: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray]] = []
     fp_raw = unary_union(footprints) if footprints else None
     fp_clip = None
@@ -2806,11 +2832,11 @@ def _build_roof_zones(
     if use_lidar and lidar_c6_pts is not None and c6_claimed is not None and fp_raw is not None:
         rem_pts = lidar_c6_pts[~c6_claimed]
         if len(rem_pts) >= 16:
-            env_fp = fp_raw.buffer(0.90)
+            env_fp = fp_raw.buffer(0.25)
             in_env = shapely.contains_xy(env_fp, rem_pts[:, 0], rem_pts[:, 2])
             rem_env = rem_pts[in_env]
             if len(rem_env) >= 12:
-                res_planes = _fit_residual_lidar_planes(rem_env, eave_y, max_planes=16, cell_m=1.2)
+                res_planes = _fit_residual_lidar_planes(rem_env, eave_y, max_planes=16, cell_m=1.2, fp_raw=fp_raw)
                 planes.extend(res_planes)
 
     if planes:
@@ -2822,24 +2848,74 @@ def _build_roof_zones(
         if len(planes) > max_total_planes:
             planes = planes[:max_total_planes]
 
+        # Single-authority eave height: pick the HIGHEST roof cluster covering >= 20% of total roof
+        # area (and >= 6.0 m^2) so lower annexes/porches never pull the main building walls down and
+        # leave upper roofs floating in mid-air.
+        eave_target_y = float(eave_y)
+        if auto_gable_min_eave_y is not None and not allow_eave_lift:
+            p_stats: list[tuple[float, float]] = []
+            for _o, _u, _v, _n, _p in planes:
+                if _p.area < 4.0:
+                    continue
+                _pp = np.array(_p.exterior.coords)
+                _ys = _o[1] + _pp[:, 0] * _u[1] + _pp[:, 1] * _v[1]
+                _sof = float(_ys.min()) - roof_thick
+                if _sof >= auto_gable_min_eave_y - 0.15:
+                    p_stats.append((_sof, float(_p.area)))
+            if p_stats:
+                total_p_area = sum(a for _, a in p_stats)
+                p_stats.sort(key=lambda x: x[0])
+                clusters: list[list[tuple[float, float]]] = [[p_stats[0]]]
+                for _sof, _ar in p_stats[1:]:
+                    if _sof - clusters[-1][-1][0] <= 1.25:
+                        clusters[-1].append((_sof, _ar))
+                    else:
+                        clusters.append([(_sof, _ar)])
+                sub_clusters = [cl for cl in clusters if sum(a for _, a in cl) >= max(6.0, 0.20 * total_p_area)]
+                best_cl = sub_clusters[-1] if sub_clusters else max(clusters, key=lambda cl: (sum(a for _, a in cl), cl[0][0]))
+                cand_eave = max(float(auto_gable_min_eave_y), float(best_cl[0][0]))
+                if cand_eave < eave_target_y:
+                    eave_target_y = cand_eave
+            if out_auto_eave_y is not None:
+                out_auto_eave_y.append(eave_target_y)
+
+        # Precompute plane XZ polygons + heights so upper cupolas/dormers can seat onto the roof
+        # directly beneath them instead of floating with empty sky underneath.
+        pre_plane_bounds: list[tuple[Polygon | None, float, float]] = []
+        for _o, _u, _v, _n, _p in planes:
+            _e2 = np.array(_p.exterior.coords)
+            _xz = _o[None, :] + _e2[:, 0:1] * _u[None, :] + _e2[:, 1:2] * _v[None, :]
+            _ys = _xz[:, 1]
+            _pxz = Polygon(_xz[:, [0, 2]])
+            if not _pxz.is_valid:
+                _pxz = _pxz.buffer(0)
+            pre_plane_bounds.append((_pxz if (not _pxz.is_empty and _pxz.area > 0.1) else None, float(_ys.min()) - roof_thick, float(_ys.max())))
+
+        wedge_fp_clip = None
+        if auto_gable_min_eave_y is not None and fp_clip is not None and not fp_clip.is_empty:
+            _wfi = fp_clip.buffer(-0.04, join_style="bevel")
+            wedge_fp_clip = _wfi if (_wfi is not None and not _wfi.is_empty and _wfi.area >= fp_clip.area * 0.65) else fp_clip
+
         plane_entries: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray]] = []
         selected_xz_polys: list[Polygon] = []
-        for origin, u_axis, v_axis, n_axis, poly in planes:
+        for p_idx_cur, (origin, u_axis, v_axis, n_axis, poly) in enumerate(planes):
             pts_p = np.array(poly.exterior.coords)
             ys_p = origin[1] + pts_p[:, 0] * u_axis[1] + pts_p[:, 1] * v_axis[1]
-            is_hero_gable = allow_eave_lift and (float(ys_p.max()) - float(ys_p.min()) > 0.35)
+            y_p_min = float(ys_p.min())
+            y_p_max = float(ys_p.max())
+            is_hero_gable = allow_eave_lift and (y_p_max - y_p_min > 0.35)
 
             if is_hero_gable:
-                y_gable_base = eave_y - 0.30
+                y_gable_base = eave_y - 0.12
                 parts = _extrude_roof_to_flat_base_prism(
                     origin, u_axis, v_axis, n_axis, poly, y_gable_base,
-                    mat_top=roof_mat, mat_bot=pal["trim"], mat_gable=pal["wall"], mat_eave=pal["trim"],
+                    mat_top=roof_mat, mat_bot=roof_trim, mat_gable=pal["wall"], mat_eave=roof_trim,
                 )
             else:
                 parts = extrude_2d_poly_prism(
                     origin, u_axis, v_axis, n_axis, poly,
                     -roof_thick, 0.0,
-                    mat_top=roof_mat, mat_bot=pal["trim"], mat_side=pal["trim"],
+                    mat_top=roof_mat, mat_bot=roof_trim, mat_side=roof_trim,
                     ao_top=245, ao_bot=165, ao_side=200,
                 )
                 # Guard against rare figure-8 pinch vertices in seed polygons collapsing under int16 quant
@@ -2858,12 +2934,11 @@ def _build_roof_zones(
                             parts = extrude_2d_poly_prism(
                                 origin, u_axis, v_axis, n_axis, poly,
                                 -roof_thick, 0.0,
-                                mat_top=roof_mat, mat_bot=pal["trim"], mat_side=pal["trim"],
+                                mat_top=roof_mat, mat_bot=roof_trim, mat_side=roof_trim,
                                 ao_top=245, ao_bot=165, ao_side=200,
                             )
             rp = poly.representative_point()
             c3 = origin + rp.x * u_axis + rp.y * v_axis
-            plane_entries.append((parts, parts, c3))
             ext2 = np.array(poly.exterior.coords)
             xz_e = origin[None, :] + ext2[:, 0:1] * u_axis[None, :] + ext2[:, 1:2] * v_axis[None, :]
             pxz = Polygon(xz_e[:, [0, 2]])
@@ -2871,6 +2946,90 @@ def _build_roof_zones(
                 pxz = pxz.buffer(0)
             if not pxz.is_empty and pxz.area > 0.1:
                 selected_xz_polys.append(pxz)
+                plane_soffit_min = y_p_min - roof_thick
+                if out_plane_info is not None:
+                    out_plane_info.append((pxz, plane_soffit_min, y_p_max))
+
+                # Footprint-clipped solid attic/gable wedge underneath pitched roofs (AND any upper
+                # dormer/penthouse roof rising > 0.35m above eave_target_y) so walls stop cleanly at
+                # plane_soffit_min with zero sliced windows, zero open ridge gaps, and zero floating roofs.
+                is_above_eave = (plane_soffit_min > eave_target_y + 0.35)
+                if (
+                    not is_hero_gable
+                    and wedge_fp_clip is not None
+                    and auto_gable_min_eave_y is not None
+                    and ((y_p_max - y_p_min) > 0.25 or is_above_eave)
+                    and abs(n_axis[1]) > 0.18
+                ):
+                    if plane_soffit_min > eave_target_y + 0.35:
+                        # Check if supported directly by a lower roof plane; otherwise ground onto eave_target_y
+                        cov_under = 0.0
+                        best_under_top: float | None = None
+                        for o_idx, (o_pxz, o_sof, o_top) in enumerate(pre_plane_bounds):
+                            if o_idx == p_idx_cur or o_pxz is None or o_sof >= plane_soffit_min - 0.15 or o_top < plane_soffit_min - 1.50:
+                                continue
+                            ia = float(pxz.intersection(o_pxz).area)
+                            if ia > 0.2:
+                                cov_under += ia
+                                if best_under_top is None or o_top > best_under_top:
+                                    best_under_top = o_top
+                        if cov_under >= 0.40 * float(pxz.area) and best_under_top is not None:
+                            wedge_y_base = max(eave_target_y - 0.04, min(plane_soffit_min - 0.04, best_under_top - 0.12))
+                        else:
+                            wedge_y_base = eave_target_y - 0.04
+                    elif plane_soffit_min >= eave_target_y - 0.35:
+                        wedge_y_base = min(eave_target_y, plane_soffit_min) - 0.04
+                    else:
+                        wedge_y_base = max(auto_gable_min_eave_y - 0.04, plane_soffit_min - 0.04)
+                    inter_w = pxz.intersection(wedge_fp_clip)
+                    w_geoms = [g for g in (inter_w.geoms if hasattr(inter_w, "geoms") else [inter_w]) if isinstance(g, Polygon)]
+                    wedge_parts_list: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+                    origin_w = origin - np.array([0.0, 0.06, 0.0], dtype=np.float64)
+                    for wg in w_geoms:
+                        wc = _clean_polygon_2d(wg, min_area=0.40)
+                        if wc is None:
+                            continue
+                        w_xz = np.asarray(wc.exterior.coords, dtype=np.float64)
+                        w_ys = origin_w[1] - (n_axis[0] * (w_xz[:, 0] - origin_w[0]) + n_axis[2] * (w_xz[:, 1] - origin_w[2])) / n_axis[1]
+                        if float(w_ys.max()) - wedge_y_base < 0.24:
+                            continue
+                        # Ensure wedge top stays strictly below outer slab top & above base
+                        if float(w_ys.min()) <= wedge_y_base + 0.08:
+                            wedge_y_base_use = float(w_ys.min()) - 0.12
+                        else:
+                            wedge_y_base_use = wedge_y_base
+                        if float(w_ys.max()) - wedge_y_base_use < 0.24:
+                            continue
+                        w_rel = np.column_stack([w_xz[:, 0] - origin_w[0], w_ys - origin_w[1], w_xz[:, 1] - origin_w[2]])
+                        w_uv = _clean_polygon_2d(Polygon([(float(r @ u_axis), float(r @ v_axis)) for r in w_rel]), min_area=0.35)
+                        if w_uv is None:
+                            continue
+                        wp = _extrude_roof_to_flat_base_prism(
+                            origin_w, u_axis, v_axis, n_axis, w_uv, wedge_y_base_use,
+                            mat_top=roof_trim, mat_bot=roof_trim, mat_gable=pal["wall"], mat_eave=roof_trim,
+                        )
+                        if len(wp[0]) > 0:
+                            qw = np.round(wp[0].reshape(-1, 3) * 250.0).astype(np.int64)
+                            _, _wi, _wn = np.unique(
+                                np.ascontiguousarray(qw).view(np.dtype((np.void, 24))).ravel(),
+                                return_index=True, return_inverse=True,
+                            )
+                            wo, wnm, wd = check_mesh_watertight(qw[_wi], _wn)
+                            if not (wo or wnm or wd):
+                                # Also verify exact float32 vertex welding matches verify_rcga_outputs LOD2 audit
+                                wf32 = np.ascontiguousarray(wp[0].reshape(-1, 3), dtype="<f4")
+                                _, _wfi, _wfn = np.unique(
+                                    wf32.view(np.dtype((np.void, 12))).ravel(),
+                                    return_index=True, return_inverse=True,
+                                )
+                                wfo, wfnm, wfd = check_mesh_watertight(
+                                    np.round(wf32[_wfi].astype(np.float64) * 10000.0).astype(np.int64), _wfn
+                                )
+                                if not (wfo or wfnm or wfd):
+                                    wedge_parts_list.append(wp)
+                    if wedge_parts_list:
+                        parts = _separate_and_concat_solid_parts([parts] + wedge_parts_list)
+            plane_entries.append((parts, parts, c3))
 
         # Pack all fitted planes into <= max_roof_zones destructible zones (zero dropped slopes!)
         if len(plane_entries) <= max_roof_zones:
@@ -2930,7 +3089,7 @@ def _build_roof_zones(
                 parts = extrude_2d_poly_prism(
                     origin_c, u_c, v_c, n_c, uv_poly,
                     0.0, roof_thick,
-                    mat_top=roof_mat, mat_bot=pal["slab"], mat_side=pal["trim"],
+                    mat_top=roof_mat, mat_bot=roof_trim, mat_side=roof_trim,
                     ao_top=240, ao_bot=175, ao_side=205,
                 )
                 rp = upoly.representative_point()
@@ -2956,7 +3115,7 @@ def _build_roof_zones(
             parts = extrude_2d_poly_prism(
                 origin, u_axis, v_axis, n_axis, uv_poly,
                 0.0, roof_thick,
-                mat_top=roof_mat, mat_bot=pal["slab"], mat_side=pal["trim"],
+                mat_top=roof_mat, mat_bot=roof_trim, mat_side=roof_trim,
                 ao_top=240, ao_bot=175, ao_side=205,
             )
             rp = fp.representative_point()
@@ -4395,6 +4554,9 @@ def build_cga_building(
     # points never push a canopy slab > 5.0m above its plinth (SionCityCatalogTests invariant).
     effective_c6_pts = None if is_canopy_only else lidar_c6_pts
 
+    roof_plane_info: list[tuple[Polygon, float, float]] = []
+    auto_eave_out: list[float] = []
+    auto_gable_min_eave_y: float | None = None
     if is_stade_stand:
         canopy_r = [rf for rf in r_rtd if float(rf[:, 1].min()) >= eave_y - 3.5] or r_rtd
         roof_items = _build_roof_zones(
@@ -4411,6 +4573,9 @@ def build_cga_building(
             allow_eave_lift=is_hero_bands,
             lidar_c6_pts=None if is_hero_bands else effective_c6_pts,
             clip_to_footprint=is_hero_bands,
+            auto_gable_min_eave_y=None if is_hero_bands else max(plinth_top_y + 1.5, eave_y - 12.0),
+            out_auto_eave_y=None if is_hero_bands else auto_eave_out,
+            out_plane_info=None if is_hero_bands else roof_plane_info,
         )
     elif sorciers_hoard_fp is not None:
         roof_items = _build_roof_zones(
@@ -4419,10 +4584,15 @@ def build_cga_building(
             clip_to_footprint=True,
         )
     else:
+        if not is_hero_preserve and not is_canopy_only and not is_mauer:
+            auto_gable_min_eave_y = plinth_top_y + 1.5
         roof_items = _build_roof_zones(
             r_rtd, [plinth_fp], eave_y, bldg_center_xz, pal, max_roofs, micro_zone, objektart,
             lidar_c6_pts=effective_c6_pts,
             clip_to_footprint=False,
+            auto_gable_min_eave_y=auto_gable_min_eave_y,
+            out_auto_eave_y=auto_eave_out if auto_gable_min_eave_y is not None else None,
+            out_plane_info=roof_plane_info if auto_gable_min_eave_y is not None else None,
         )
 
     # Cut 13f-6 / Cut 43f: Only use flat-roof macro structure when BOTH geometry AND raw Class 6 LiDAR
@@ -4462,11 +4632,17 @@ def build_cga_building(
     # matches raw Class 6 LiDAR instead of hallucinating superstructures.
     if is_flat_roof_macro and lidar_flat_median_y is not None:
         is_flat_roof_macro = False
+        roof_plane_info.clear()
+        auto_eave_out.clear()
         roof_items = _build_roof_zones(
-            r_rtd, [plinth_fp], lidar_flat_median_y - 0.30, bldg_center_xz, pal, max_roofs, micro_zone, objektart,
+            r_rtd, [plinth_fp], lidar_flat_median_y - 0.12, bldg_center_xz, pal, max_roofs, micro_zone, objektart,
             lidar_c6_pts=lidar_c6_pts,
             clip_to_footprint=True,
         )
+    elif not is_flat_roof_macro and auto_eave_out and auto_eave_out[0] < eave_y - 0.02:
+        # Commit single-authority eave height from the dominant roof cluster soffit
+        eave_y = max(plinth_top_y + 1.5, float(auto_eave_out[0]))
+        wall_h = max(0.0, eave_y - plinth_top_y)
     # For 0-WallBay open canopies (e.g. Building 393), clamp any fitted roof vertex > plinth_top_y + 4.85m
     # so outlier tree/mast points never push a canopy slab > 5.0m above its plinth.
     if is_canopy_only and roof_items:
@@ -4661,6 +4837,7 @@ def build_cga_building(
         wall_thick = 2.1 if is_tourbillon_keep else (0.85 if is_mauer else (0.68 if micro_zone == MICRO_FORTRESS else 0.45))
         slab_inset = min(wall_thick * 0.45, 0.20) if is_hero_preserve else max(wall_thick, 0.25)
         slab_polys_uv: list[Polygon] = []
+        slab_polys_xz: list[Polygon] = []
         if not is_mauer and not is_tourbillon_keep:
             for pfp in (plinth_fp,):
                 cavity = pfp.buffer(-slab_inset, join_style="bevel")
@@ -4688,8 +4865,46 @@ def build_cga_building(
                     if not kept_geoms or all(vg.distance(k) > 0.15 for k in kept_geoms):
                         kept_geoms.append(vg)
                 for vg in kept_geoms:
+                    slab_polys_xz.append(vg)
                     slab_polys_uv.append(fp_to_uv(vg))
         slab_thick = 0.28
+
+        def _edge_roof_soffit_y(sa_2d: np.ndarray, sb_2d: np.ndarray, y_top_cur: float) -> float | None:
+            if not roof_plane_info:
+                return None
+            dv = sb_2d - sa_2d
+            elen = float(np.linalg.norm(dv))
+            if elen < 0.20:
+                return None
+            t_vec = dv / elen
+            # Pick inward normal using plinth_fp containment so ring winding never flips us outside
+            n_cand = np.array([-t_vec[1], t_vec[0]], dtype=np.float64)
+            mid = 0.5 * (sa_2d + sb_2d)
+            if not plinth_fp.contains(shapely.geometry.Point(float(mid[0] + n_cand[0] * 0.25), float(mid[1] + n_cand[1] * 0.25))):
+                n_cand = -n_cand
+            in_d = min(0.65, max(0.35, wall_thick))
+            p0 = sa_2d + t_vec * min(0.15, elen * 0.15)
+            p1 = sb_2d - t_vec * min(0.15, elen * 0.15)
+            strip = Polygon([
+                (float(p0[0]), float(p0[1])),
+                (float(p1[0]), float(p1[1])),
+                (float(p1[0] + n_cand[0] * in_d), float(p1[1] + n_cand[1] * in_d)),
+                (float(p0[0] + n_cand[0] * in_d), float(p0[1] + n_cand[1] * in_d)),
+            ])
+            if not strip.is_valid or strip.area < 1e-4:
+                return None
+            min_sof: float | None = None
+            strip_area = float(strip.area)
+            mid_in = shapely.geometry.Point(float(mid[0] + n_cand[0] * min(0.45, in_d * 0.7)), float(mid[1] + n_cand[1] * min(0.45, in_d * 0.7)))
+            for r_poly, r_sof, r_top in roof_plane_info:
+                if r_poly.area < 3.5 or r_top < plinth_top_y + 0.6 or (r_top - r_sof) > 8.0:
+                    continue
+                if r_sof >= y_top_cur - 0.01:
+                    continue
+                if r_poly.contains(mid_in) or float(r_poly.intersection(strip).area) >= 0.45 * strip_area:
+                    if min_sof is None or r_sof < min_sof:
+                        min_sof = r_sof
+            return min_sof
 
         tier_h = wall_h / n_tiers
         prev_bay_indices: list[int] = []
@@ -4716,39 +4931,83 @@ def build_cga_building(
                 win_meta_out: list[tuple[int, int, int, float, float, float, float]] = []
                 is_arcade_bay = False
                 segs_m: list[ConstructiveSegmentRecord] = []
-                if len(chain_pts) == 2:
+                eff_bay_y_top = bay_y_top
+                was_single_edge = len(chain_pts) == 2
+                if was_single_edge:
                     sa = np.array(chain_pts[0], dtype=np.float64)
                     sb = np.array(chain_pts[1], dtype=np.float64)
                     blen = float(np.linalg.norm(sb - sa))
+                    if roof_plane_info:
+                        seg_sof = _edge_roof_soffit_y(sa, sb, bay_y_top)
+                        if seg_sof is not None:
+                            if t_idx == 0:
+                                eff_bay_y_top = max(y0 + 0.50, min(bay_y_top, seg_sof))
+                            else:
+                                cand_t = min(bay_y_top, seg_sof)
+                                if cand_t - y0 < 0.50:
+                                    continue
+                                eff_bay_y_top = cand_t
                     if is_arcade_hero and t_idx == 0 and blen >= 5.0 and b_i in (0, 1, 2):
                         r_parts, c_parts, has_win = _build_arcade_ground_bay_geometry(
-                            sa, sb, blen, y0, bay_y_top, wall_thick, pal
+                            sa, sb, blen, y0, eff_bay_y_top, wall_thick, pal
                         )
                         is_arcade_bay = True
                     else:
                         omit_wb_render = is_kit_covered_wall_bay(
-                            micro_zone, u_up, blen, bay_y_top - y0, is_exterior=True, is_hero=is_mauer
+                            micro_zone, u_up, blen, eff_bay_y_top - y0, is_exterior=True, is_hero=is_mauer
                         )
                         want_win = (not omit_wb_render) and (not is_mauer) and (
                             (hero_zone and blen >= 5.2 and t_idx == 0 and (b_i == 0 or (micro_zone in (MICRO_FORTRESS, MICRO_CIVIC) and b_i == 2 and blen >= 6.5)))
                             or (micro_zone in (MICRO_VISSIGEN, MICRO_CLAVAU, MICRO_SUBURBAN) and blen >= 18.0 and b_i == 0 and t_idx == 0)
                         )
                         r_parts, c_parts, has_win = _build_wall_bay_geometry(
-                            sa, sb, blen, y0, bay_y_top, wall_thick, pal, micro_zone,
+                            sa, sb, blen, y0, eff_bay_y_top, wall_thick, pal, micro_zone,
                             allow_details=want_win, out_win_meta=win_meta_out, omit_render=omit_wb_render,
                         )
                     bay_mid = 0.5 * (sa + sb)
                 else:
+                    if roof_plane_info:
+                        edge_sofs = [
+                            _edge_roof_soffit_y(np.array(chain_pts[ei], dtype=np.float64), np.array(chain_pts[ei + 1], dtype=np.float64), bay_y_top)
+                            for ei in range(len(chain_pts) - 1)
+                        ]
+                        hit_sofs = [s for s in edge_sofs if s is not None]
+                        if hit_sofs:
+                            min_ch_sof = min(hit_sofs)
+                            if t_idx == 0:
+                                eff_bay_y_top = max(y0 + 0.50, min(bay_y_top, min_ch_sof))
+                            else:
+                                cand_t = min(bay_y_top, min_ch_sof)
+                                if cand_t - y0 < 0.50:
+                                    # Keep only edges of this chain NOT beneath the lower wing roof
+                                    kept_pts_idx = [ei for ei, s in enumerate(edge_sofs) if s is None or (min(bay_y_top, s) - y0) >= 0.50]
+                                    if not kept_pts_idx:
+                                        continue
+                                    # Build single contiguous surviving run starting from longest run
+                                    runs: list[list[int]] = []
+                                    for ei in kept_pts_idx:
+                                        if runs and ei == runs[-1][-1] + 1:
+                                            runs[-1].append(ei)
+                                        else:
+                                            runs.append([ei])
+                                    best_run = max(runs, key=len)
+                                    chain_pts = [chain_pts[best_run[0]]] + [chain_pts[ei + 1] for ei in best_run]
+                                    run_sofs = [edge_sofs[ei] for ei in best_run if edge_sofs[ei] is not None]
+                                    eff_bay_y_top = min(bay_y_top, min(run_sofs)) if run_sofs else bay_y_top
+                                    if eff_bay_y_top - y0 < 0.50:
+                                        continue
+                                else:
+                                    eff_bay_y_top = cand_t
                     c_parts = _build_multi_edge_wall_bay_geometry(
-                        chain_pts, plinth_fp, y0, bay_y_top, wall_thick, pal, out_kept_polys=kept_multi
+                        chain_pts, plinth_fp, y0, eff_bay_y_top, wall_thick, pal, out_kept_polys=kept_multi
                     )
                     segs_m = _extract_segments_from_2d_polys(
-                        kept_multi, plinth_fp, y0, bay_y_top,
+                        kept_multi, plinth_fp, y0, eff_bay_y_top,
                         micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
                         total_wall_h=wall_h,
                     )
                     r_parts = _build_multi_edge_render_parts(
-                        chain_pts, segs_m, c_parts, y0, bay_y_top, wall_thick,
+                        chain_pts, segs_m, c_parts, y0, eff_bay_y_top, wall_thick,
                         pal, micro_zone, u_up, is_mauer,
                     )
                     has_win = False
@@ -4765,11 +5024,11 @@ def build_cga_building(
                 cur_bay_indices.append(bz_idx)
                 cur_bay_mids.append(bay_mid)
 
-                if len(chain_pts) == 2:
-                    if blen >= 0.45 and (bay_y_top - y0) >= 0.4:
+                if was_single_edge:
+                    if blen >= 0.45 and (eff_bay_y_top - y0) >= 0.4:
                         w_ovr = win_meta_out[0] if win_meta_out else None
                         p_cols = compute_procedural_window_cols(
-                            blen, bay_y_top - y0, micro_zone, arch_style, pal["wall_class"], pal["wall"], has_win,
+                            blen, eff_bay_y_top - y0, micro_zone, arch_style, pal["wall_class"], pal["wall"], has_win,
                             total_wall_h=wall_h,
                         )
                         s_fl = CONSTRUCTIVE_FLAG_IS_EXTERIOR
@@ -4788,7 +5047,7 @@ def build_cga_building(
                             u_max_inner_delta=0.0,
                             wall_thick_m=float(wall_thick),
                             y_bot=float(y0),
-                            y_top=float(bay_y_top),
+                            y_top=float(eff_bay_y_top),
                             proc_win_cols=p_cols,
                             structural_flags=s_fl,
                             win_override=w_ovr,
@@ -4803,28 +5062,64 @@ def build_cga_building(
             for idx_b in cur_bay_indices:
                 tier_wall_mask |= (1 << idx_b)
 
-            if not is_mauer and not is_tourbillon_keep and slab_polys_uv and len(zones) < MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve:
+            tier_slab_polys_uv = slab_polys_uv
+            if roof_plane_info and t_idx >= 1 and slab_polys_xz:
+                low_roof_polys = [rp for rp, rsof, rtop in roof_plane_info if rp.area >= 4.0 and rtop >= plinth_top_y + 0.6 and (rtop - rsof) <= 8.0 and rsof <= y1 - 0.35]
+                if low_roof_polys:
+                    lr_u = unary_union(low_roof_polys)
+                    clipped_uv: list[Polygon] = []
+                    for sxz in slab_polys_xz:
+                        diff_s = sxz.difference(lr_u)
+                        d_geoms = [g for g in (diff_s.geoms if hasattr(diff_s, "geoms") else [diff_s]) if isinstance(g, Polygon)]
+                        for dg in d_geoms:
+                            cdg = _clean_polygon_2d(dg, min_area=1.2)
+                            if cdg is not None:
+                                clipped_uv.append(fp_to_uv(cdg))
+                    tier_slab_polys_uv = clipped_uv
+
+            if not is_mauer and not is_tourbillon_keep and cur_bay_indices and tier_slab_polys_uv and len(zones) < MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve:
                 slab_y0 = max(y0 + 0.4, y1 - slab_thick)
-                slab_parts = _concat_parts([
-                    extrude_2d_poly_prism(
+                slab_part_list: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+                for suv in tier_slab_polys_uv:
+                    sp = extrude_2d_poly_prism(
                         np.array([0.0, slab_y0, 0.0]), u_xz, v_xz, n_up, suv,
                         0.0, slab_thick,
                         mat_top=pal["slab"], mat_bot=pal["interior"], mat_side=pal["trim"],
                         ao_top=205, ao_bot=165, ao_side=195,
                     )
-                    for suv in slab_polys_uv
-                ])
-                slab_sup = tier_wall_mask if tier_wall_mask else (plinth_bit | core_bit)
-                slab_flags = ZONE_FLAG_HAS_SUPERSTRUCTURE if (has_lidar_superstructure and t_idx == n_tiers - 1) else 0
-                slab_idx = add_zone(ZONE_FLOOR_SLAB, MAT_CLASS_CONCRETE, slab_flags, slab_sup, slab_parts, slab_parts)
-                q_masks = _compute_slab_quad_bay_masks(zones[slab_idx], cur_bay_indices, zones, pad=max(0.55, slab_inset + 0.12))
-                constructive_slabs.append(ConstructiveFloorSlabRecord(
-                    zone_index=slab_idx,
-                    quad_count=4,
-                    thickness_m=float(slab_thick),
-                    quad_bay_masks=q_masks,
-                ))
-                all_tier_supports_mask = tier_wall_mask | core_bit | (1 << slab_idx)
+                    if len(sp[0]) > 0:
+                        sq = np.round(sp[0].reshape(-1, 3) * 250.0).astype(np.int64)
+                        _, _si, _sn = np.unique(
+                            np.ascontiguousarray(sq).view(np.dtype((np.void, 24))).ravel(),
+                            return_index=True, return_inverse=True,
+                        )
+                        so, snm, sd = check_mesh_watertight(sq[_si], _sn)
+                        if so or snm or sd:
+                            suv_er = _clean_polygon_2d(suv.buffer(-0.04, join_style="bevel"), min_area=1.0)
+                            if suv_er is None:
+                                continue
+                            sp = extrude_2d_poly_prism(
+                                np.array([0.0, slab_y0, 0.0]), u_xz, v_xz, n_up, suv_er,
+                                0.0, slab_thick,
+                                mat_top=pal["slab"], mat_bot=pal["interior"], mat_side=pal["trim"],
+                                ao_top=205, ao_bot=165, ao_side=195,
+                            )
+                    slab_part_list.append(sp)
+                if slab_part_list:
+                    slab_parts = _separate_and_concat_solid_parts(slab_part_list) if len(slab_part_list) > 1 else slab_part_list[0]
+                    slab_sup = tier_wall_mask if tier_wall_mask else (plinth_bit | core_bit)
+                    slab_flags = ZONE_FLAG_HAS_SUPERSTRUCTURE if (has_lidar_superstructure and t_idx == n_tiers - 1) else 0
+                    slab_idx = add_zone(ZONE_FLOOR_SLAB, MAT_CLASS_CONCRETE, slab_flags, slab_sup, slab_parts, slab_parts)
+                    q_masks = _compute_slab_quad_bay_masks(zones[slab_idx], cur_bay_indices, zones, pad=max(0.55, slab_inset + 0.12))
+                    constructive_slabs.append(ConstructiveFloorSlabRecord(
+                        zone_index=slab_idx,
+                        quad_count=4,
+                        thickness_m=float(slab_thick),
+                        quad_bay_masks=q_masks,
+                    ))
+                    all_tier_supports_mask = tier_wall_mask | core_bit | (1 << slab_idx)
+                else:
+                    all_tier_supports_mask = tier_wall_mask | core_bit
             else:
                 all_tier_supports_mask = tier_wall_mask | core_bit
 
@@ -6865,7 +7160,9 @@ def export_city_lod2_glb(tx: int, tz: int, buildings: list[CgaBuildingResult], o
 
             raw_verts = tris.reshape(-1, 3)
             raw_norms = np.repeat(n_face, 3, axis=0)
-            q_pos = np.round(raw_verts * 1000.0).astype(np.int64)
+            # Deduplicate by exact float32 bit position + quantized normal so sub-millimeter
+            # vertices can never snap on one face while remaining distinct on an adjacent face.
+            q_pos = np.ascontiguousarray(raw_verts, dtype="<f4").view(np.int32).astype(np.int64)
             q_nrm = np.round(raw_norms * 120.0).astype(np.int64)
             keys = np.ascontiguousarray(np.hstack([q_pos, q_nrm])).view(np.dtype((np.void, 6 * 8))).ravel()
             _, uniq_idx, inv_idx = np.unique(keys, return_index=True, return_inverse=True)

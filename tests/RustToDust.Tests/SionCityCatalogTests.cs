@@ -699,7 +699,9 @@ namespace RustToDust.Tests
                 if (z1738[zi].Kind == CgaZoneKind.WallBay)
                 {
                     wallBays1738++;
-                    Assert.True(z1738[zi].BoundsMax.Y - z1738[zi].BoundsMin.Y >= 1.5f,
+                    // Roof-clipped knee walls beneath lower wing roofs (e.g. bid=1738 z[13] under z[28] at y=83.14m)
+                    // stop cleanly at the roof soffit (>= 0.45m verify_rcga_outputs floor).
+                    Assert.True(z1738[zi].BoundsMax.Y - z1738[zi].BoundsMin.Y >= 0.45f,
                         $"bid=1738 WallBay z[{zi}] collapsed: height={z1738[zi].BoundsMax.Y - z1738[zi].BoundsMin.Y:F2}m");
                 }
             }

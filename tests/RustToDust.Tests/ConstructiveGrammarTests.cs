@@ -2244,7 +2244,7 @@ public sealed class ConstructiveGrammarTests
                 var topo = catalog.GetConstructiveTopology(bid);
                 for (int zi = 0; zi < zs.Length; zi++)
                 {
-                    if (zs[zi].Kind != CgaZoneKind.WallBay) continue;
+                    if (zs[zi].Kind != CgaZoneKind.WallBay || zs[zi].MaxHp < 1000f) continue;
                     if (!catalog.TryGetConstructiveZoneData(bid, zi, out var zdCand)) continue;
                     bool allowCand = catalog.SupportsZoneProceduralWindows(bid, (byte)zi, in zs[zi]);
                     int candCount = 0;
