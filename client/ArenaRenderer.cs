@@ -42,8 +42,9 @@ public partial class ArenaRenderer : Node3D
     private enum VfxShape
     {
         Beam,
-        Sphere,
-        Ring
+        Dome,
+        Ring,
+        MachRing
     }
 
     private struct TransientVfx
@@ -58,6 +59,28 @@ public partial class ArenaRenderer : Node3D
         public Color ColorEnd;
         public float Age;
         public float Lifetime;
+        public float Seed;
+        public float Intensity;
+    }
+
+    private struct MuzzlePetalEntry
+    {
+        public Transform3D AnchorXf;
+        public Vector3 Scale;
+        public Color Tint;
+        public float Seed;
+        public float Intensity;
+        public float TempBias;
+        public float Age;
+        public float Lifetime;
+    }
+
+    private struct TracerFlightState
+    {
+        public float Age;
+        public float FlightDuration;
+        public float Ttl;
+        public float DistM;
     }
 
     private struct FallingTreeEntry
@@ -84,8 +107,9 @@ public partial class ArenaRenderer : Node3D
     private static readonly float TreeBounceAngleRad = Mathf.DegToRad(4.5f);
 
     private const int MaxVfxBeams = 512;
-    private const int MaxVfxSpheres = 64;
-    private const int MaxVfxRings = 128;
+    private const int MaxVfxDomes = 64;
+    private const int MaxVfxRings = 192;
+    private const int MaxMuzzlePetals = 192;
     private const int MaxPodBowShocks = 64;
 
     private VehicleAssetCache _assetCache = null!;
@@ -102,16 +126,22 @@ public partial class ArenaRenderer : Node3D
     private MeshInstance3D _safeRingMesh = null!;
     private ImmediateMesh _safeRingImm = null!;
 
-    // Pooled weapon VFX MultiMeshes (analytic volumetric capsule beams, optional spheres, shockwave rings)
-    private ShaderMaterial _vfxMat = null!;
+    // Pooled weapon VFX MultiMeshes (analytic volumetric capsule beams, 3D muzzle flash petals, shockwave domes/skirts/Mach rings)
+    private ShaderMaterial _shockwaveMat = null!;
+    private ShaderMaterial _muzzlePetalMat = null!;
     private ShaderMaterial _vfxBeamMat = null!;
     private MultiMesh _vfxBeamMm = null!;
     private MultiMeshInstance3D _vfxBeamMmi = null!;
-    private MultiMesh _vfxSphereMm = null!;
-    private MultiMeshInstance3D _vfxSphereMmi = null!;
-    private MultiMesh _vfxRingMm = null!;
-    private MultiMeshInstance3D _vfxRingMmi = null!;
-    private readonly List<TransientVfx> _transientVfx = new(128);
+    private MultiMesh _shockDomeMm = null!;
+    private MultiMeshInstance3D _shockDomeMmi = null!;
+    private MultiMesh _shockRingMm = null!;
+    private MultiMeshInstance3D _shockRingMmi = null!;
+    private MultiMesh _muzzlePetalMm = null!;
+    private MultiMeshInstance3D _muzzlePetalMmi = null!;
+    private readonly List<TransientVfx> _transientVfx = new(192);
+    private readonly List<MuzzlePetalEntry> _muzzlePetals = new(MaxMuzzlePetals);
+    private readonly Dictionary<int, TracerFlightState> _tracerFlights = new(64);
+    private readonly List<int> _staleTracerFlightIds = new();
     private readonly ClientOrdnanceMirror _ordnanceMirror = new();
     private readonly List<(Transform3D Xf, Color Col)> _mirrorSpheres = new(32);
     private readonly List<(Transform3D Xf, Color Col)> _mirrorRings = new(128);
@@ -119,6 +149,8 @@ public partial class ArenaRenderer : Node3D
     private int _activeBeamCount;
     private int _vfxBeamWarmupFrames;
     private int _vfxTransientWarmupFrames;
+    private int _vfxPetalWarmupFrames;
+    private uint _vfxSeedRng = 0x51F3A71Cu;
     private int _podBowShockWarmupFrames;
     private ShaderMaterial _podBowShockMat = null!;
     private MultiMesh _podBowShockMm = null!;
@@ -394,22 +426,13 @@ public partial class ArenaRenderer : Node3D
 
     private void InitPooledVfxAndBeacons()
     {
-        var vfxShader = new Shader
-        {
-            Code = """
-                   shader_type spatial;
-                   render_mode unshaded, cull_back, blend_mix, depth_draw_never;
-                   varying vec4 v_inst;
-                   void vertex() {
-                       v_inst = INSTANCE_CUSTOM;
-                   }
-                   void fragment() {
-                       ALBEDO = max(v_inst.rgb, vec3(0.0));
-                       ALPHA = clamp(v_inst.a, 0.0, 1.0);
-                   }
-                   """
-        };
-        _vfxMat = new ShaderMaterial { Shader = vfxShader };
+        Shader shockShader = GD.Load<Shader>("res://shockwave_cone.gdshader")
+            ?? throw new InvalidOperationException("Failed to load res://shockwave_cone.gdshader");
+        _shockwaveMat = new ShaderMaterial { Shader = shockShader };
+
+        Shader petalShader = GD.Load<Shader>("res://muzzle_flash_petal.gdshader")
+            ?? throw new InvalidOperationException("Failed to load res://muzzle_flash_petal.gdshader");
+        _muzzlePetalMat = new ShaderMaterial { Shader = petalShader };
 
         Shader beamShader = GD.Load<Shader>("res://volumetric_capsule_beam.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://volumetric_capsule_beam.gdshader");
@@ -436,45 +459,68 @@ public partial class ArenaRenderer : Node3D
         };
         AddChild(_vfxBeamMmi);
 
-        _vfxSphereMm = new MultiMesh
+        _shockDomeMm = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseColors = true,
             UseCustomData = true,
-            Mesh = new SphereMesh { Radius = 0.5f, Height = 1.0f, RadialSegments = 10, Rings = 5 },
-            InstanceCount = MaxVfxSpheres,
+            Mesh = BuildShockDomeMesh(),
+            InstanceCount = MaxVfxDomes,
             VisibleInstanceCount = 0
         };
-        _vfxSphereMmi = new MultiMeshInstance3D
+        _shockDomeMmi = new MultiMeshInstance3D
         {
-            Name = "VfxSpheres",
-            Multimesh = _vfxSphereMm,
-            MaterialOverride = _vfxMat,
+            Name = "VfxShockDomes",
+            Multimesh = _shockDomeMm,
+            MaterialOverride = _shockwaveMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             CustomAabb = new Aabb(new Vector3(-1600f, -60f, -1600f), new Vector3(3200f, 450f, 3200f)),
             PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             Visible = false
         };
-        AddChild(_vfxSphereMmi);
+        AddChild(_shockDomeMmi);
 
-        _vfxRingMm = new MultiMesh
+        _shockRingMm = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseColors = true,
             UseCustomData = true,
-            Mesh = new TorusMesh { InnerRadius = 0.38f, OuterRadius = 0.50f, Rings = 16, RingSegments = 6 },
+            Mesh = BuildShockRingMesh(),
             InstanceCount = MaxVfxRings,
             VisibleInstanceCount = 0
         };
-        _vfxRingMmi = new MultiMeshInstance3D
+        _shockRingMmi = new MultiMeshInstance3D
         {
-            Name = "VfxRings",
-            Multimesh = _vfxRingMm,
-            MaterialOverride = _vfxMat,
+            Name = "VfxShockRings",
+            Multimesh = _shockRingMm,
+            MaterialOverride = _shockwaveMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             CustomAabb = new Aabb(new Vector3(-1600f, -60f, -1600f), new Vector3(3200f, 450f, 3200f)),
             PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             Visible = false
         };
-        AddChild(_vfxRingMmi);
+        AddChild(_shockRingMmi);
+
+        _muzzlePetalMm = new MultiMesh
+        {
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseColors = true,
+            UseCustomData = true,
+            Mesh = BuildMuzzlePetalMesh(),
+            InstanceCount = MaxMuzzlePetals,
+            VisibleInstanceCount = 0
+        };
+        _muzzlePetalMmi = new MultiMeshInstance3D
+        {
+            Name = "VfxMuzzlePetals",
+            Multimesh = _muzzlePetalMm,
+            MaterialOverride = _muzzlePetalMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            CustomAabb = new Aabb(new Vector3(-1600f, -60f, -1600f), new Vector3(3200f, 450f, 3200f)),
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            Visible = false
+        };
+        AddChild(_muzzlePetalMmi);
 
         Shader bowShockShader = GD.Load<Shader>("res://pod_bow_shock.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://pod_bow_shock.gdshader");
@@ -611,7 +657,7 @@ public partial class ArenaRenderer : Node3D
         _floodlights.Sync(state, dt, camPos, hasCam);
         _cameraDrones.Sync(session, dt, alpha, cam, hasCam, camPos, _gpuSparks);
 
-        SyncTracerBeams(state);
+        SyncTracerBeams(state, dt);
     }
 
     public void ConsumeEvents(
@@ -631,6 +677,7 @@ public partial class ArenaRenderer : Node3D
         var state = session.ViewState;
         _pomDecals.ConsumeEvents(session, events, stepDt, ResolveEntityVisual);
         _activeConsumeState = state;
+        bool hadShotEvent = false;
         try
         {
             _particles.ConsumeEvents(
@@ -640,10 +687,23 @@ public partial class ArenaRenderer : Node3D
                 hasCam,
                 sampleGroundTint,
                 _resolveMuzzleDelegate);
+
+            for (int i = 0; i < events.Count; i++)
+            {
+                if (events[i] is ShotFiredEvent)
+                {
+                    hadShotEvent = true;
+                    break;
+                }
+            }
         }
         finally
         {
             _activeConsumeState = null;
+        }
+        if (hadShotEvent)
+        {
+            SyncTracerBeams(state, 0f);
         }
         _ordnanceMirror.ConsumeEvents(
             events,
@@ -655,7 +715,7 @@ public partial class ArenaRenderer : Node3D
             camPos,
             spec => AddTransient(new TransientVfx
             {
-                Shape = spec.IsSphere ? VfxShape.Sphere : VfxShape.Ring,
+                Shape = spec.IsSphere ? VfxShape.Dome : VfxShape.Ring,
                 Position = spec.Position,
                 Velocity = spec.Velocity,
                 BaseRotation = spec.Rotation,
@@ -664,7 +724,9 @@ public partial class ArenaRenderer : Node3D
                 ColorStart = spec.ColorStart,
                 ColorEnd = spec.ColorEnd,
                 Age = 0f,
-                Lifetime = spec.Lifetime
+                Lifetime = spec.Lifetime,
+                Seed = NextVfxSeed(),
+                Intensity = 1.6f
             }));
 
         for (int i = 0; i < footsteps.Count; i++)
@@ -1016,16 +1078,18 @@ public partial class ArenaRenderer : Node3D
 
             AddTransient(new TransientVfx
             {
-                Shape = VfxShape.Sphere,
+                Shape = VfxShape.Dome,
                 Position = pos,
                 Velocity = inheritedVel * 0.25f,
                 BaseRotation = Basis.Identity,
                 StartScale = new Vector3(0.45f, 0.45f, 0.45f),
-                EndScale = new Vector3(2.6f, 2.6f, 2.6f),
+                EndScale = new Vector3(2.8f, 2.2f, 2.8f),
                 ColorStart = new Color(4.5f, 2.9f, 1.4f, 0.92f),
                 ColorEnd = new Color(1.6f, 0.38f, 0.08f, 0.0f),
                 Age = 0f,
-                Lifetime = 0.22f
+                Lifetime = 0.24f,
+                Seed = NextVfxSeed(),
+                Intensity = 1.7f
             });
         }
     }
@@ -1225,6 +1289,9 @@ public partial class ArenaRenderer : Node3D
         _activeBeamCount = 0;
         _vfxBeamWarmupFrames = 0;
         _vfxTransientWarmupFrames = 0;
+        _vfxPetalWarmupFrames = 0;
+        _muzzlePetals.Clear();
+        _tracerFlights.Clear();
         _podBowShockWarmupFrames = 0;
         _pendingPodBowShocks.Clear();
         if (_podBowShockMm is not null)
@@ -1237,15 +1304,20 @@ public partial class ArenaRenderer : Node3D
             _vfxBeamMm.VisibleInstanceCount = 0;
             _vfxBeamMmi.Visible = false;
         }
-        if (_vfxSphereMm is not null)
+        if (_shockDomeMm is not null)
         {
-            _vfxSphereMm.VisibleInstanceCount = 0;
-            _vfxSphereMmi.Visible = false;
+            _shockDomeMm.VisibleInstanceCount = 0;
+            _shockDomeMmi.Visible = false;
         }
-        if (_vfxRingMm is not null)
+        if (_shockRingMm is not null)
         {
-            _vfxRingMm.VisibleInstanceCount = 0;
-            _vfxRingMmi.Visible = false;
+            _shockRingMm.VisibleInstanceCount = 0;
+            _shockRingMmi.Visible = false;
+        }
+        if (_muzzlePetalMm is not null)
+        {
+            _muzzlePetalMm.VisibleInstanceCount = 0;
+            _muzzlePetalMmi.Visible = false;
         }
         _contenderVisuals.Clear();
         _spectatorVisuals.Clear();
@@ -2388,123 +2460,815 @@ public partial class ArenaRenderer : Node3D
                 Velocity = Vector3.Zero,
                 BaseRotation = ringBasis,
                 StartScale = new Vector3(1.4f, 1.0f, 1.4f),
-                EndScale = new Vector3(isContender ? 11.5f : 6.8f, 0.5f, isContender ? 11.5f : 6.8f),
+                EndScale = new Vector3(isContender ? 11.5f : 6.8f, 0.55f, isContender ? 11.5f : 6.8f),
                 ColorStart = new Color(3.4f, 1.85f, 0.55f, 0.94f),
                 ColorEnd = new Color(1.1f, 0.45f, 0.16f, 0.0f),
                 Age = 0f,
-                Lifetime = isContender ? 0.42f : 0.30f
+                Lifetime = isContender ? 0.42f : 0.30f,
+                Seed = NextVfxSeed(),
+                Intensity = 1.65f
+            });
+            AddTransient(new TransientVfx
+            {
+                Shape = VfxShape.Dome,
+                Position = pos + normal * 0.05f,
+                Velocity = Vector3.Zero,
+                BaseRotation = ringBasis,
+                StartScale = new Vector3(1.1f, 0.85f, 1.1f),
+                EndScale = new Vector3(isContender ? 9.2f : 5.4f, isContender ? 6.2f : 3.8f, isContender ? 9.2f : 5.4f),
+                ColorStart = new Color(3.6f, 2.2f, 0.85f, 0.80f),
+                ColorEnd = new Color(1.2f, 0.52f, 0.18f, 0.0f),
+                Age = 0f,
+                Lifetime = isContender ? 0.36f : 0.26f,
+                Seed = NextVfxSeed(),
+                Intensity = 1.45f
             });
         }
+    }
+
+    private float NextVfxSeed()
+    {
+        uint x = _vfxSeedRng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        _vfxSeedRng = x;
+        return (x & 0x00FFFFFFu) / 16777216f;
+    }
+
+    private static ArrayMesh BuildMuzzlePetalMesh()
+    {
+        const int radialSegments = 14;
+        const int axialRings = 8;
+        int stride = radialSegments + 1;
+        var verts = new Vector3[(axialRings + 1) * stride];
+        var norms = new Vector3[(axialRings + 1) * stride];
+        var uvs = new Vector2[(axialRings + 1) * stride];
+
+        int w = 0;
+        for (int iy = 0; iy <= axialRings; iy++)
+        {
+            float v = iy / (float)axialRings;
+            // Tapered fluted flame spindle: narrow throat at z=0, swelling belly near v=0.28, sharp tip at z=1.0
+            float rBase = MathF.Sin(v * MathF.PI * 0.92f) * (1f - 0.35f * v);
+            if (iy == 0) rBase = 0.14f;
+            if (iy == axialRings) rBase = 0.02f;
+
+            for (int ix = 0; ix <= radialSegments; ix++)
+            {
+                float u = ix / (float)radialSegments;
+                float theta = u * MathF.Tau;
+                float flute = 1f + 0.18f * MathF.Sin(theta * 4f);
+                float r = rBase * flute;
+                float x = MathF.Cos(theta) * r;
+                float y = MathF.Sin(theta) * r;
+                verts[w] = new Vector3(x, y, v);
+                Vector3 n = new(MathF.Cos(theta), MathF.Sin(theta), 0.25f * (v - 0.35f));
+                norms[w] = n.LengthSquared() > 1e-6f ? n.Normalized() : Vector3.Up;
+                uvs[w] = new Vector2(u, v);
+                w++;
+            }
+        }
+
+        var indices = new int[axialRings * radialSegments * 6];
+        int t = 0;
+        for (int iy = 0; iy < axialRings; iy++)
+        {
+            for (int ix = 0; ix < radialSegments; ix++)
+            {
+                int a = iy * stride + ix;
+                int b = a + 1;
+                int c = a + stride;
+                int d = c + 1;
+                indices[t++] = a;
+                indices[t++] = c;
+                indices[t++] = b;
+                indices[t++] = b;
+                indices[t++] = c;
+                indices[t++] = d;
+            }
+        }
+
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = verts;
+        arrays[(int)Mesh.ArrayType.Normal] = norms;
+        arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        arrays[(int)Mesh.ArrayType.Index] = indices;
+
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        return mesh;
+    }
+
+    private static ArrayMesh BuildShockDomeMesh()
+    {
+        const int radialSegments = 24;
+        const int latRings = 12;
+        int stride = radialSegments + 1;
+        var verts = new Vector3[(latRings + 1) * stride];
+        var norms = new Vector3[(latRings + 1) * stride];
+        var uvs = new Vector2[(latRings + 1) * stride];
+
+        int w = 0;
+        for (int iy = 0; iy <= latRings; iy++)
+        {
+            float v = iy / (float)latRings;
+            float phi = v * (MathF.PI * 0.5f); // 0 = ground equator, pi/2 = top pole
+            float cosP = MathF.Cos(phi);
+            float sinP = MathF.Sin(phi);
+            for (int ix = 0; ix <= radialSegments; ix++)
+            {
+                float u = ix / (float)radialSegments;
+                float theta = u * MathF.Tau;
+                float cosT = MathF.Cos(theta);
+                float sinT = MathF.Sin(theta);
+                Vector3 n = new(cosP * cosT, sinP, cosP * sinT);
+                verts[w] = n * 0.5f;
+                norms[w] = n;
+                uvs[w] = new Vector2(u, v);
+                w++;
+            }
+        }
+
+        var indices = new int[latRings * radialSegments * 6];
+        int t = 0;
+        for (int iy = 0; iy < latRings; iy++)
+        {
+            for (int ix = 0; ix < radialSegments; ix++)
+            {
+                int a = iy * stride + ix;
+                int b = a + 1;
+                int c = a + stride;
+                int d = c + 1;
+                indices[t++] = a;
+                indices[t++] = b;
+                indices[t++] = c;
+                indices[t++] = b;
+                indices[t++] = d;
+                indices[t++] = c;
+            }
+        }
+
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = verts;
+        arrays[(int)Mesh.ArrayType.Normal] = norms;
+        arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        arrays[(int)Mesh.ArrayType.Index] = indices;
+
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        return mesh;
+    }
+
+    private static ArrayMesh BuildShockRingMesh()
+    {
+        // Slightly lifted tapered skirt annulus in XZ plane (r from 0.22 to 0.50, slight crown lift for 3D grazing legibility)
+        const int radialSegments = 28;
+        const int radRings = 4;
+        int stride = radialSegments + 1;
+        var verts = new Vector3[(radRings + 1) * stride];
+        var norms = new Vector3[(radRings + 1) * stride];
+        var uvs = new Vector2[(radRings + 1) * stride];
+
+        int w = 0;
+        for (int iy = 0; iy <= radRings; iy++)
+        {
+            float v = iy / (float)radRings;
+            float r = Mathf.Lerp(0.20f, 0.50f, v);
+            float y = MathF.Sin(v * MathF.PI) * 0.14f;
+            for (int ix = 0; ix <= radialSegments; ix++)
+            {
+                float u = ix / (float)radialSegments;
+                float theta = u * MathF.Tau;
+                float cosT = MathF.Cos(theta);
+                float sinT = MathF.Sin(theta);
+                verts[w] = new Vector3(r * cosT, y, r * sinT);
+                Vector3 n = new(cosT * 0.35f, 1.0f, sinT * 0.35f);
+                norms[w] = n.Normalized();
+                uvs[w] = new Vector2(u, v);
+                w++;
+            }
+        }
+
+        var indices = new int[radRings * radialSegments * 6];
+        int t = 0;
+        for (int iy = 0; iy < radRings; iy++)
+        {
+            for (int ix = 0; ix < radialSegments; ix++)
+            {
+                int a = iy * stride + ix;
+                int b = a + 1;
+                int c = a + stride;
+                int d = c + 1;
+                indices[t++] = a;
+                indices[t++] = b;
+                indices[t++] = c;
+                indices[t++] = b;
+                indices[t++] = d;
+                indices[t++] = c;
+            }
+        }
+
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = verts;
+        arrays[(int)Mesh.ArrayType.Normal] = norms;
+        arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        arrays[(int)Mesh.ArrayType.Index] = indices;
+
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        return mesh;
     }
 
     private Vector3? ResolveVisualMuzzleForShot(ShotFiredEvent shot)
     {
         var state = _activeConsumeState;
-        if (state is null || shot.IsSpectatorShooter)
+        if (state is null)
         {
             return null;
         }
-        return ResolveAndRecordTailMuzzle(state, shot.ShooterId, shot.WeaponId, shot.TracerId);
+
+        Vector3 startFallback = new(shot.StartX, shot.StartY, shot.StartZ);
+        Vector3 end = new(shot.EndX, shot.EndY, shot.EndZ);
+        Vector3 shotDelta = end - startFallback;
+        float dist = shotDelta.Length();
+        Vector3 shotDir = dist > 1e-3f ? shotDelta / dist : Vector3.Forward;
+
+        var wClass = (WeaponVisualClass)shot.WeaponClass;
+        bool isRecoilless = string.Equals(shot.WeaponId, "recoilless", StringComparison.Ordinal);
+        bool isLance = string.Equals(shot.WeaponId, "gilded_lance", StringComparison.Ordinal);
+        bool isPd = string.Equals(shot.WeaponId, "pd_flak", StringComparison.Ordinal);
+
+        Vector3 resolvedMuzzle = startFallback;
+        Vector3 resolvedBreech = startFallback - shotDir * 0.85f;
+        Vector3 upHint = MathF.Abs(shotDir.Y) > 0.92f ? Vector3.Right : Vector3.Up;
+        Vector3 brakeRight = upHint.Cross(shotDir);
+        brakeRight = brakeRight.LengthSquared() > 1e-5f ? brakeRight.Normalized() : Vector3.Right;
+        Vector3 shooterVel = Vector3.Zero;
+        bool anchored = false;
+
+        if (TryResolveHardpointAnchorForWeapon(
+                state,
+                shot.IsSpectatorShooter,
+                shot.ShooterId,
+                shot.WeaponId,
+                startFallback,
+                out VehicleVisualInstance? vis,
+                out string hardpointId,
+                out Transform3D muzzleXf,
+                out Transform3D breechXf,
+                out Vector3 brakeRightWorld,
+                out shooterVel))
+        {
+            resolvedMuzzle = muzzleXf.Origin;
+            resolvedBreech = breechXf.Origin;
+            brakeRight = brakeRightWorld.LengthSquared() > 1e-5f ? brakeRightWorld.Normalized() : brakeRight;
+            anchored = true;
+
+            if (shot.TracerId != 0)
+            {
+                if (_snappedTracerOrigins.Count >= 128)
+                {
+                    _snappedTracerOrigins.Clear();
+                }
+                _snappedTracerOrigins[shot.TracerId] = resolvedMuzzle;
+            }
+
+            Vector3 aimDelta = end - resolvedMuzzle;
+            if (aimDelta.LengthSquared() > 1e-3f)
+            {
+                shotDir = aimDelta.Normalized();
+            }
+
+            // Display-only barrel kickback + hull suspension rock
+            float recoilImpulse = wClass switch
+            {
+                WeaponVisualClass.Explosive => isRecoilless ? 0.52f : 0.90f,
+                WeaponVisualClass.GaussRail => 0.85f,
+                WeaponVisualClass.PlasmaPpc => 0.62f,
+                WeaponVisualClass.Autocannon => 0.48f,
+                WeaponVisualClass.ThermalBeam => isLance ? 0.42f : 0.28f,
+                WeaponVisualClass.RocketSalvo or WeaponVisualClass.SwarmSmart => 0.36f,
+                _ => isPd ? 0.26f : 0.20f
+            };
+            vis?.TriggerWeaponRecoil(hardpointId, recoilImpulse, shotDir);
+
+            // Eject spinning hot brass casings from live breech transform
+            if (wClass is WeaponVisualClass.KineticLight or WeaponVisualClass.Autocannon ||
+                (wClass == WeaponVisualClass.Explosive && !isRecoilless))
+            {
+                float casingScale = wClass switch
+                {
+                    WeaponVisualClass.Explosive => 1.45f,
+                    WeaponVisualClass.Autocannon => 1.15f,
+                    _ => isPd ? 0.85f : 0.65f
+                };
+                Vector3 ejectDir = (brakeRight * 0.85f + Vector3.Up * 0.55f).Normalized();
+                _debris.EmitBrassCasing(breechXf, ejectDir, shooterVel, scale: casingScale, lifetime: 3.2f);
+            }
+        }
+
+        // Track ballistic flight duration for head-to-tail progression
+        if (shot.TracerId != 0)
+        {
+            if (_tracerFlights.Count >= 256)
+            {
+                _tracerFlights.Clear();
+            }
+            float flightDist = MathF.Max(0.5f, resolvedMuzzle.DistanceTo(end));
+            float slugSpeed = wClass switch
+            {
+                WeaponVisualClass.KineticLight => isPd ? 300f : 340f,
+                WeaponVisualClass.Autocannon => 260f,
+                WeaponVisualClass.Explosive => isRecoilless ? 195f : 220f,
+                WeaponVisualClass.RocketSalvo => 125f,
+                WeaponVisualClass.SwarmSmart => 115f,
+                _ => 2000f
+            };
+            float maxFlight = MathF.Max(0.045f, shot.Ttl * 0.72f);
+            _tracerFlights[shot.TracerId] = new TracerFlightState
+            {
+                Age = 0f,
+                FlightDuration = Math.Clamp(flightDist / slugSpeed, 0.032f, maxFlight),
+                Ttl = MathF.Max(0.06f, shot.Ttl),
+                DistM = flightDist
+            };
+        }
+
+        // Spawn oriented 3D muzzle flash petals (axial core + side baffle-port V-jets + recoilless backblast)
+        SpawnMuzzleFlashPetals(resolvedMuzzle, resolvedBreech, shotDir, brakeRight, wClass, isRecoilless, isLance, isPd);
+
+        // Spawn supersonic toroidal Mach / Wilson vapor rings along GaussRail and gilded_lance shots
+        if (wClass == WeaponVisualClass.GaussRail || isLance)
+        {
+            SpawnGaussMachRings(resolvedMuzzle, end, wClass, isLance);
+        }
+
+        return anchored ? resolvedMuzzle : null;
     }
 
-    private Vector3? ResolveAndRecordTailMuzzle(MatchState state, int contenderId, string weaponId, int tracerId)
+    private bool TryResolveHardpointAnchorForWeapon(
+        MatchState state,
+        bool isSpectator,
+        int shooterId,
+        string weaponId,
+        Vector3 hintWorld,
+        out VehicleVisualInstance? vis,
+        out string bestHardpointId,
+        out Transform3D bestMuzzleXf,
+        out Transform3D bestBreechXf,
+        out Vector3 bestBrakeRight,
+        out Vector3 shooterVel)
     {
-        if (contenderId < 0 || contenderId >= state.Contenders.Count)
-        {
-            return null;
-        }
+        vis = null;
+        bestHardpointId = string.Empty;
+        bestMuzzleXf = Transform3D.Identity;
+        bestBreechXf = Transform3D.Identity;
+        bestBrakeRight = Vector3.Right;
+        shooterVel = Vector3.Zero;
 
-        var c = state.Contenders[contenderId];
-        if (!string.Equals(c.Grid.Spec.Id, "manticore", StringComparison.Ordinal))
+        IReadOnlyList<MountedModule> mounted;
+        if (isSpectator)
         {
-            return null;
-        }
-
-        bool mountedOnTail = false;
-        for (int i = 0; i < c.Grid.Mounted.Count; i++)
-        {
-            var m = c.Grid.Mounted[i];
-            if (string.Equals(m.HardpointId, "hp.weapon.tail", StringComparison.Ordinal) &&
-                string.Equals(m.Spec.Id, weaponId, StringComparison.Ordinal))
+            vis = GetSpectatorVisual(shooterId);
+            if (vis is null)
             {
-                mountedOnTail = true;
+                return false;
+            }
+            SpectatorState? sp = null;
+            for (int i = 0; i < state.Spectators.Spectators.Count; i++)
+            {
+                if (state.Spectators.Spectators[i].Id == shooterId)
+                {
+                    sp = state.Spectators.Spectators[i];
+                    break;
+                }
+            }
+            if (sp is null)
+            {
+                return false;
+            }
+            mounted = sp.Grid.Mounted;
+            shooterVel = new Vector3(sp.VelX, sp.VelY, sp.VelZ);
+        }
+        else
+        {
+            if (shooterId < 0 || shooterId >= state.Contenders.Count)
+            {
+                return false;
+            }
+            var c = state.Contenders[shooterId];
+            vis = GetContenderVisual(shooterId);
+            if (vis is null)
+            {
+                return false;
+            }
+            mounted = c.Grid.Mounted;
+            shooterVel = new Vector3(c.VelX, c.VelY, c.VelZ);
+        }
+
+        // Pass 1: exact weapon ID match across all hardpoints (closest muzzle wins on dual-mounts).
+        float bestExactDistSq = float.MaxValue;
+        bool foundExact = false;
+        // Pass 2: fallback to nearest live weapon hardpoint within hull envelope (handles mixed probe/secondary fires).
+        float bestFallbackDistSq = 6.5f * 6.5f;
+        bool foundFallback = false;
+        string fbHp = string.Empty;
+        Transform3D fbMuzzle = Transform3D.Identity;
+        Transform3D fbBreech = Transform3D.Identity;
+        Vector3 fbRight = Vector3.Right;
+
+        for (int i = 0; i < mounted.Count; i++)
+        {
+            var m = mounted[i];
+            if (!m.HardpointId.StartsWith("hp.weapon.", StringComparison.Ordinal))
+            {
+                continue;
+            }
+            if (!vis.TryGetMountedWeaponAnchors(m.HardpointId, out Transform3D mXf, out Transform3D bXf, out Vector3 bRight))
+            {
+                continue;
+            }
+            float dSq = mXf.Origin.DistanceSquaredTo(hintWorld);
+            if (string.Equals(m.Spec.Id, weaponId, StringComparison.Ordinal))
+            {
+                if (dSq < bestExactDistSq)
+                {
+                    bestExactDistSq = dSq;
+                    bestHardpointId = m.HardpointId;
+                    bestMuzzleXf = mXf;
+                    bestBreechXf = bXf;
+                    bestBrakeRight = bRight;
+                    foundExact = true;
+                }
+            }
+            else if (dSq < bestFallbackDistSq)
+            {
+                bestFallbackDistSq = dSq;
+                fbHp = m.HardpointId;
+                fbMuzzle = mXf;
+                fbBreech = bXf;
+                fbRight = bRight;
+                foundFallback = true;
+            }
+        }
+
+        if (foundExact)
+        {
+            return true;
+        }
+        if (foundFallback)
+        {
+            bestHardpointId = fbHp;
+            bestMuzzleXf = fbMuzzle;
+            bestBreechXf = fbBreech;
+            bestBrakeRight = fbRight;
+            return true;
+        }
+        return false;
+    }
+
+    private static Basis BuildBasisFromZ(Vector3 forwardZ, Vector3 upHint)
+    {
+        Vector3 z = forwardZ.LengthSquared() > 1e-6f ? forwardZ.Normalized() : Vector3.Forward;
+        Vector3 up = MathF.Abs(z.Dot(upHint)) > 0.94f
+            ? (MathF.Abs(z.Y) < 0.9f ? Vector3.Up : Vector3.Right)
+            : upHint;
+        Vector3 x = up.Cross(z);
+        x = x.LengthSquared() > 1e-6f ? x.Normalized() : Vector3.Right;
+        Vector3 y = z.Cross(x).Normalized();
+        return new Basis(x, y, z);
+    }
+
+    private void AddMuzzlePetal(in MuzzlePetalEntry entry)
+    {
+        if (_muzzlePetals.Count >= MaxMuzzlePetals)
+        {
+            _muzzlePetals.RemoveAt(0);
+        }
+        _muzzlePetals.Add(entry);
+    }
+
+    private void SpawnMuzzleFlashPetals(
+        Vector3 muzzlePos,
+        Vector3 breechPos,
+        Vector3 fwdDir,
+        Vector3 brakeRight,
+        WeaponVisualClass wClass,
+        bool isRecoilless,
+        bool isLance,
+        bool isPd)
+    {
+        Vector3 upHint = brakeRight.Cross(fwdDir);
+        upHint = upHint.LengthSquared() > 1e-6f ? upHint.Normalized() : Vector3.Up;
+        Basis fwdBasis = BuildBasisFromZ(fwdDir, upHint);
+
+        Color tint;
+        float tempBias;
+        float axialLen;
+        float axialRad;
+        float life;
+        float intensity;
+        bool hasBrakePorts = true;
+
+        switch (wClass)
+        {
+            case WeaponVisualClass.KineticLight:
+                tint = isPd ? new Color(3.2f, 1.85f, 0.52f, 0.95f) : new Color(3.4f, 2.25f, 0.72f, 0.94f);
+                tempBias = 0.05f;
+                axialLen = isPd ? 1.35f : 0.95f;
+                axialRad = isPd ? 0.34f : 0.24f;
+                life = isPd ? 0.055f : 0.042f;
+                intensity = 1.9f;
                 break;
-            }
-        }
-        if (!mountedOnTail)
-        {
-            return null;
+
+            case WeaponVisualClass.Autocannon:
+                tint = new Color(3.6f, 1.75f, 0.42f, 0.96f);
+                tempBias = 0.04f;
+                axialLen = 1.85f;
+                axialRad = 0.46f;
+                life = 0.064f;
+                intensity = 2.15f;
+                break;
+
+            case WeaponVisualClass.Explosive:
+                tint = new Color(4.0f, 1.65f, 0.34f, 0.98f);
+                tempBias = 0.02f;
+                axialLen = isRecoilless ? 2.45f : 2.15f;
+                axialRad = isRecoilless ? 0.68f : 0.58f;
+                life = isRecoilless ? 0.075f : 0.068f;
+                intensity = 2.35f;
+                break;
+
+            case WeaponVisualClass.GaussRail:
+                tint = new Color(0.75f, 2.9f, 4.2f, 0.98f);
+                tempBias = 0.95f;
+                axialLen = 2.65f;
+                axialRad = 0.44f;
+                life = 0.070f;
+                intensity = 2.45f;
+                break;
+
+            case WeaponVisualClass.ThermalBeam:
+                tint = isLance
+                    ? new Color(3.8f, 2.6f, 0.65f, 0.96f)
+                    : new Color(0.65f, 2.9f, 3.8f, 0.95f);
+                tempBias = isLance ? 0.42f : 0.90f;
+                axialLen = isLance ? 2.25f : 1.75f;
+                axialRad = isLance ? 0.42f : 0.32f;
+                life = 0.075f;
+                intensity = 2.2f;
+                hasBrakePorts = false;
+                break;
+
+            case WeaponVisualClass.PlasmaPpc:
+                tint = new Color(0.45f, 3.2f, 4.2f, 0.98f);
+                tempBias = 0.92f;
+                axialLen = 2.05f;
+                axialRad = 0.62f;
+                life = 0.078f;
+                intensity = 2.35f;
+                break;
+
+            case WeaponVisualClass.RocketSalvo:
+                tint = new Color(3.8f, 1.8f, 0.42f, 0.96f);
+                tempBias = 0.05f;
+                axialLen = 1.95f;
+                axialRad = 0.52f;
+                life = 0.072f;
+                intensity = 2.1f;
+                hasBrakePorts = false;
+                break;
+
+            default: // SwarmSmart
+                tint = new Color(1.9f, 3.4f, 0.78f, 0.95f);
+                tempBias = 0.45f;
+                axialLen = 1.45f;
+                axialRad = 0.40f;
+                life = 0.064f;
+                intensity = 1.95f;
+                hasBrakePorts = false;
+                break;
         }
 
-        var vis = GetContenderVisual(contenderId);
-        if (vis is null || !vis.TryGetMountedWeaponMuzzleWorld("hp.weapon.tail", out Vector3 muzzle))
+        // 1. Axial core flame cone
+        AddMuzzlePetal(new MuzzlePetalEntry
         {
-            return null;
-        }
+            AnchorXf = new Transform3D(fwdBasis, muzzlePos),
+            Scale = new Vector3(axialRad, axialRad, axialLen),
+            Tint = tint,
+            Seed = NextVfxSeed(),
+            Intensity = intensity,
+            TempBias = tempBias,
+            Age = 0f,
+            Lifetime = life
+        });
 
-        if (tracerId != 0)
+        // 2. Side baffle-port gas petals (±brakeRight with slight forward sweep)
+        if (hasBrakePorts)
         {
-            if (_snappedTracerOrigins.Count >= 128)
+            float sideLen = axialLen * 0.68f;
+            float sideRad = axialRad * 0.66f;
+            for (int side = -1; side <= 1; side += 2)
             {
-                _snappedTracerOrigins.Clear();
+                Vector3 portDir = (brakeRight * (side * 0.90f) + fwdDir * 0.42f).Normalized();
+                Basis portBasis = BuildBasisFromZ(portDir, upHint);
+                AddMuzzlePetal(new MuzzlePetalEntry
+                {
+                    AnchorXf = new Transform3D(portBasis, muzzlePos + fwdDir * 0.06f),
+                    Scale = new Vector3(sideRad, sideRad * 0.85f, sideLen),
+                    Tint = tint * 0.92f,
+                    Seed = 1.0f + NextVfxSeed(),
+                    Intensity = intensity * 0.88f,
+                    TempBias = Math.Clamp(tempBias * 0.75f, 0f, 1f),
+                    Age = 0f,
+                    Lifetime = life * 1.15f
+                });
             }
-            _snappedTracerOrigins[tracerId] = muzzle;
         }
-        return muzzle;
+
+        // 3. Signature rearward backblast flame cone on recoilless rifles
+        if (isRecoilless)
+        {
+            Vector3 backDir = -fwdDir;
+            Basis backBasis = BuildBasisFromZ(backDir, upHint);
+            AddMuzzlePetal(new MuzzlePetalEntry
+            {
+                AnchorXf = new Transform3D(backBasis, breechPos - fwdDir * 0.12f),
+                Scale = new Vector3(1.25f, 1.15f, 4.6f),
+                Tint = new Color(4.0f, 1.85f, 0.42f, 0.96f),
+                Seed = 2.0f + NextVfxSeed(),
+                Intensity = 2.55f,
+                TempBias = 0.02f,
+                Age = 0f,
+                Lifetime = 0.115f
+            });
+            // Expanding rear backblast pressure ring
+            AddTransient(new TransientVfx
+            {
+                Shape = VfxShape.Ring,
+                Position = breechPos - fwdDir * 0.45f,
+                Velocity = backDir * 9.5f,
+                BaseRotation = BuildBasisFromY(backDir),
+                StartScale = new Vector3(0.75f, 0.9f, 0.75f),
+                EndScale = new Vector3(4.8f, 0.6f, 4.8f),
+                ColorStart = new Color(3.8f, 2.0f, 0.65f, 0.90f),
+                ColorEnd = new Color(1.4f, 0.45f, 0.12f, 0.0f),
+                Age = 0f,
+                Lifetime = 0.18f,
+                Seed = NextVfxSeed(),
+                Intensity = 1.65f
+            });
+        }
     }
 
-    private Vector3? TryResolveFrame0TailTracerOrigin(MatchState state, in TracerEvent t)
+    private static Basis BuildBasisFromY(Vector3 axisY)
     {
-        if (t.Id != 0 && _snappedTracerOrigins.TryGetValue(t.Id, out Vector3 cached))
-        {
-            return cached;
-        }
-
-        int bestContenderId = -1;
-        float bestHorizDistSq = float.MaxValue;
-        for (int i = 0; i < state.Contenders.Count; i++)
-        {
-            var c = state.Contenders[i];
-            if (!c.IsGroundedActive || !string.Equals(c.Grid.Spec.Id, "manticore", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            float expectedY = c.Y + c.Grid.Spec.HalfHeight * 0.25f;
-            if (MathF.Abs(t.StartY - expectedY) > 0.75f)
-            {
-                continue;
-            }
-
-            float dx = t.StartX - c.X;
-            float dz = t.StartZ - c.Z;
-            float horizSq = dx * dx + dz * dz;
-            float maxRadius = MathF.Sqrt(c.Grid.Spec.HalfWidth * c.Grid.Spec.HalfWidth + c.Grid.Spec.HalfLength * c.Grid.Spec.HalfLength) + 1.0f;
-            if (horizSq <= maxRadius * maxRadius && horizSq < bestHorizDistSq)
-            {
-                bestHorizDistSq = horizSq;
-                bestContenderId = c.Id;
-            }
-        }
-
-        return bestContenderId >= 0
-            ? ResolveAndRecordTailMuzzle(state, bestContenderId, t.WeaponId, t.Id)
-            : null;
+        Vector3 n = axisY.LengthSquared() > 1e-6f ? axisY.Normalized() : Vector3.Up;
+        Vector3 upRef = MathF.Abs(n.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
+        Vector3 right = upRef.Cross(n).Normalized();
+        Vector3 fwd = n.Cross(right).Normalized();
+        return new Basis(right, n, fwd);
     }
 
-    private void SyncTracerBeams(MatchState state)
+    private void SpawnGaussMachRings(Vector3 start, Vector3 end, WeaponVisualClass wClass, bool isLance)
     {
+        Vector3 delta = end - start;
+        float dist = delta.Length();
+        if (dist < 3.0f)
+        {
+            return;
+        }
+        Vector3 dir = delta / dist;
+        Basis ringBasis = BuildBasisFromY(dir);
+        Color startCol = isLance
+            ? new Color(3.8f, 2.6f, 0.72f, 0.95f)
+            : new Color(0.85f, 2.95f, 4.4f, 0.96f);
+        Color endCol = isLance
+            ? new Color(1.6f, 0.85f, 0.18f, 0.0f)
+            : new Color(0.22f, 0.95f, 2.2f, 0.0f);
+
+        const int ringCount = 5;
+        for (int i = 0; i < ringCount; i++)
+        {
+            float frac = 0.12f + 0.72f * (i / (float)(ringCount - 1));
+            Vector3 p = start + dir * (dist * frac);
+            float baseScale = isLance ? 1.8f : 2.35f;
+            AddTransient(new TransientVfx
+            {
+                Shape = VfxShape.MachRing,
+                Position = p,
+                Velocity = dir * (isLance ? 2.5f : 5.5f),
+                BaseRotation = ringBasis,
+                StartScale = new Vector3(0.28f, 1.0f, 0.28f),
+                EndScale = new Vector3(baseScale + i * 0.22f, 0.85f, baseScale + i * 0.22f),
+                ColorStart = startCol,
+                ColorEnd = endCol,
+                Age = 0f,
+                Lifetime = 0.20f + i * 0.032f,
+                Seed = NextVfxSeed(),
+                Intensity = isLance ? 1.85f : 2.15f
+            });
+        }
+    }
+
+    private void SyncTracerBeams(MatchState state, float stepDt)
+    {
+        if (stepDt > 0f && _tracerFlights.Count > 0)
+        {
+            _staleTracerFlightIds.Clear();
+            foreach (var kv in _tracerFlights)
+            {
+                TracerFlightState fs = kv.Value;
+                fs.Age += stepDt;
+                if (fs.Age > fs.Ttl + 0.5f)
+                {
+                    _staleTracerFlightIds.Add(kv.Key);
+                }
+                else
+                {
+                    _tracerFlights[kv.Key] = fs;
+                }
+            }
+            for (int i = 0; i < _staleTracerFlightIds.Count; i++)
+            {
+                _tracerFlights.Remove(_staleTracerFlightIds[i]);
+            }
+        }
+
         int beamIdx = 0;
         var tracers = state.Tracers;
         for (int i = 0; i < tracers.Count; i++)
         {
             var t = tracers[i];
-            Vector3 start = TryResolveFrame0TailTracerOrigin(state, in t)
-                ?? new Vector3(t.StartX, t.StartY, t.StartZ);
+            Vector3 start = (t.Id != 0 && _snappedTracerOrigins.TryGetValue(t.Id, out Vector3 cached))
+                ? cached
+                : new Vector3(t.StartX, t.StartY, t.StartZ);
             Vector3 end = new(t.EndX, t.EndY, t.EndZ);
-            if (start.DistanceSquaredTo(end) < 0.01f)
+            float dist = start.DistanceTo(end);
+            if (dist < 0.1f)
             {
                 continue;
+            }
+
+            // Compute traveling head-to-tail segment for ballistic/rocket classes
+            Vector3 segStart = start;
+            Vector3 segEnd = end;
+            bool isBallistic = t.WeaponClass is WeaponVisualClass.KineticLight or WeaponVisualClass.Autocannon or WeaponVisualClass.Explosive or WeaponVisualClass.RocketSalvo or WeaponVisualClass.SwarmSmart;
+            if (isBallistic)
+            {
+                if (t.Id != 0 && !_tracerFlights.ContainsKey(t.Id))
+                {
+                    float speed = t.WeaponClass switch
+                    {
+                        WeaponVisualClass.KineticLight => 340f,
+                        WeaponVisualClass.Autocannon => 260f,
+                        WeaponVisualClass.Explosive => 195f,
+                        WeaponVisualClass.RocketSalvo => 125f,
+                        _ => 115f
+                    };
+                    float maxFlight = MathF.Max(0.045f, t.Ttl * 0.72f);
+                    _tracerFlights[t.Id] = new TracerFlightState
+                    {
+                        Age = 0f,
+                        FlightDuration = Math.Clamp(dist / speed, 0.032f, maxFlight),
+                        Ttl = MathF.Max(0.06f, t.Ttl),
+                        DistM = dist
+                    };
+                }
+
+                float age = 0f;
+                float flightDur = 0.06f;
+                float ttl = MathF.Max(0.08f, t.Ttl);
+                if (t.Id != 0 && _tracerFlights.TryGetValue(t.Id, out TracerFlightState fs))
+                {
+                    age = fs.Age;
+                    flightDur = MathF.Max(0.02f, fs.FlightDuration);
+                    ttl = MathF.Max(flightDur + 0.02f, fs.Ttl);
+                }
+
+                float slugLenM = t.WeaponClass switch
+                {
+                    WeaponVisualClass.KineticLight => 3.2f,
+                    WeaponVisualClass.Autocannon => 4.2f,
+                    WeaponVisualClass.Explosive => 3.8f,
+                    WeaponVisualClass.RocketSalvo => 5.6f,
+                    _ => 4.2f
+                };
+                float headFrac = Math.Clamp(age / flightDur, 0.06f, 1.0f);
+                float tailOffset = Math.Clamp(slugLenM / dist, 0.08f, 0.55f);
+                float tailFrac = headFrac - tailOffset;
+                if (age > flightDur)
+                {
+                    float settle = Math.Clamp((age - flightDur) / MathF.Max(0.02f, ttl - flightDur), 0f, 1f);
+                    tailFrac = Mathf.Lerp(1f - tailOffset, 0.96f, settle);
+                }
+                tailFrac = Math.Clamp(tailFrac, 0f, headFrac - 0.02f);
+                segStart = start.Lerp(end, tailFrac);
+                segEnd = start.Lerp(end, headFrac);
             }
 
             switch (t.WeaponClass)
@@ -2513,49 +3277,49 @@ public partial class ArenaRenderer : Node3D
                 {
                     bool isPd = string.Equals(t.WeaponId, "pd_flak", StringComparison.Ordinal);
                     Color col = isPd
-                        ? new Color(3.2f, 1.55f, 0.42f, 0.94f)
-                        : new Color(3.0f, 2.55f, 1.25f, 0.92f);
-                    SubmitCapsuleBeam(ref beamIdx, start, end, isPd ? 0.042f : 0.032f, col, coreSharpness: 3.4f, coreRadiusFrac: 0.14f, tailFade: 1.0f);
+                        ? new Color(3.4f, 1.65f, 0.44f, 0.96f)
+                        : new Color(3.2f, 2.65f, 1.25f, 0.94f);
+                    SubmitCapsuleBeam(ref beamIdx, segStart, segEnd, isPd ? 0.052f : 0.042f, col, coreSharpness: 3.0f, coreRadiusFrac: 0.16f, tailFade: 1.0f, pulsePhase: 0f);
                     break;
                 }
 
                 case WeaponVisualClass.Autocannon:
-                    SubmitCapsuleBeam(ref beamIdx, start, end, 0.042f, new Color(3.4f, 1.35f, 0.28f, 0.96f), coreSharpness: 3.4f, coreRadiusFrac: 0.14f, tailFade: 1.0f);
+                    SubmitCapsuleBeam(ref beamIdx, segStart, segEnd, 0.062f, new Color(3.6f, 1.45f, 0.30f, 0.98f), coreSharpness: 3.0f, coreRadiusFrac: 0.16f, tailFade: 1.0f, pulsePhase: 0f);
                     break;
 
                 case WeaponVisualClass.Explosive:
                 {
                     bool isRecoilless = string.Equals(t.WeaponId, "recoilless", StringComparison.Ordinal);
-                    SubmitCapsuleBeam(ref beamIdx, start, end, isRecoilless ? 0.055f : 0.038f, new Color(3.6f, 1.45f, 0.32f, 0.96f), coreSharpness: 3.2f, coreRadiusFrac: 0.16f, tailFade: 1.0f);
+                    SubmitCapsuleBeam(ref beamIdx, segStart, segEnd, isRecoilless ? 0.085f : 0.055f, new Color(3.8f, 1.55f, 0.34f, 0.98f), coreSharpness: 2.9f, coreRadiusFrac: 0.18f, tailFade: 1.0f, pulsePhase: 0f);
                     break;
                 }
 
                 case WeaponVisualClass.ThermalBeam:
                 {
                     bool isLance = string.Equals(t.WeaponId, "gilded_lance", StringComparison.Ordinal);
-                    float outerR = isLance ? 0.085f : 0.055f;
+                    float outerR = isLance ? 0.095f : 0.060f;
                     Color beamCol = isLance
-                        ? new Color(3.4f, 2.35f, 0.55f, 0.96f)
+                        ? new Color(3.6f, 2.45f, 0.58f, 0.98f)
                         : new Color(0.55f, 2.80f, 3.60f, 0.96f);
-                    SubmitCapsuleBeam(ref beamIdx, start, end, outerR, beamCol, coreSharpness: 3.6f, coreRadiusFrac: 0.16f, tailFade: 0.0f, pulsePhase: 12f);
+                    SubmitCapsuleBeam(ref beamIdx, start, end, outerR, beamCol, coreSharpness: 3.4f, coreRadiusFrac: 0.16f, tailFade: 0.0f, pulsePhase: 14f);
                     break;
                 }
 
                 case WeaponVisualClass.GaussRail:
-                    SubmitCapsuleBeam(ref beamIdx, start, end, 0.065f, new Color(0.42f, 2.45f, 3.80f, 0.98f), coreSharpness: 3.8f, coreRadiusFrac: 0.14f, tailFade: 0.0f, pulsePhase: 18f);
-                    SubmitCapsuleBeam(ref beamIdx, start, end, 0.14f, new Color(0.32f, 1.45f, 2.40f, 0.24f), coreSharpness: 4.5f, coreRadiusFrac: 0.10f, tailFade: 0.35f, pulsePhase: 24f);
+                    SubmitCapsuleBeam(ref beamIdx, start, end, 0.072f, new Color(0.42f, 2.55f, 3.95f, 0.98f), coreSharpness: 3.6f, coreRadiusFrac: 0.14f, tailFade: 0.0f, pulsePhase: 18f);
+                    SubmitCapsuleBeam(ref beamIdx, start, end, 0.18f, new Color(0.32f, 1.55f, 2.60f, 0.28f), coreSharpness: 4.2f, coreRadiusFrac: 0.10f, tailFade: 0.35f, pulsePhase: 24f);
                     break;
 
                 case WeaponVisualClass.PlasmaPpc:
-                    SubmitCapsuleBeam(ref beamIdx, start, end, 0.095f, new Color(0.28f, 2.85f, 3.40f, 0.96f), coreSharpness: 3.0f, coreRadiusFrac: 0.18f, tailFade: 0.0f, pulsePhase: 14f);
+                    SubmitCapsuleBeam(ref beamIdx, start, end, 0.115f, new Color(0.28f, 2.95f, 3.65f, 0.96f), coreSharpness: 2.9f, coreRadiusFrac: 0.18f, tailFade: 0.0f, pulsePhase: 16f);
                     break;
 
                 case WeaponVisualClass.RocketSalvo:
-                    SubmitCapsuleBeam(ref beamIdx, start, end, 0.052f, new Color(3.6f, 1.65f, 0.38f, 0.94f), coreSharpness: 3.2f, coreRadiusFrac: 0.16f, tailFade: 1.0f);
+                    SubmitCapsuleBeam(ref beamIdx, segStart, segEnd, 0.155f, new Color(3.8f, 1.75f, 0.42f, 0.96f), coreSharpness: 2.8f, coreRadiusFrac: 0.18f, tailFade: 1.0f, pulsePhase: 116f);
                     break;
 
                 case WeaponVisualClass.SwarmSmart:
-                    SubmitCapsuleBeam(ref beamIdx, start, end, 0.042f, new Color(1.65f, 3.20f, 0.58f, 0.95f), coreSharpness: 3.4f, coreRadiusFrac: 0.14f, tailFade: 1.0f);
+                    SubmitCapsuleBeam(ref beamIdx, segStart, segEnd, 0.095f, new Color(1.75f, 3.40f, 0.65f, 0.96f), coreSharpness: 3.0f, coreRadiusFrac: 0.16f, tailFade: 1.0f, pulsePhase: 114f);
                     break;
             }
         }
@@ -2563,7 +3327,7 @@ public partial class ArenaRenderer : Node3D
         for (int i = 0; i < _mirrorBeams.Count; i++)
         {
             var b = _mirrorBeams[i];
-            SubmitCapsuleBeam(ref beamIdx, b.Start, b.End, b.Radius, b.HdrTint, b.CoreSharpness, b.CoreRadiusFrac, b.TailFade);
+            SubmitCapsuleBeam(ref beamIdx, b.Start, b.End, b.Radius, b.HdrTint, b.CoreSharpness, b.CoreRadiusFrac, b.TailFade, b.PulsePhase);
         }
 
         if (_vfxBeamWarmupFrames > 0)
@@ -2630,6 +3394,18 @@ public partial class ArenaRenderer : Node3D
             _transientVfx[i] = v;
         }
 
+        for (int i = _muzzlePetals.Count - 1; i >= 0; i--)
+        {
+            MuzzlePetalEntry p = _muzzlePetals[i];
+            p.Age += stepDt;
+            if (p.Age >= p.Lifetime)
+            {
+                _muzzlePetals.RemoveAt(i);
+                continue;
+            }
+            _muzzlePetals[i] = p;
+        }
+
         for (int i = 0; i < events.Count; i++)
         {
             if (events[i] is not HitImpactEvent ev)
@@ -2648,51 +3424,72 @@ public partial class ArenaRenderer : Node3D
             normal = normal.Normalized();
 
             bool isRecoilless = string.Equals(ev.WeaponId, "recoilless", StringComparison.Ordinal);
-            float ringSize = isRecoilless || wClass == WeaponVisualClass.RocketSalvo ? 6.2f : 3.4f;
+            float ringSize = isRecoilless || wClass == WeaponVisualClass.RocketSalvo ? 7.2f : 4.2f;
             Color coreStart = wClass switch
             {
-                WeaponVisualClass.PlasmaPpc => new Color(0.35f, 3.2f, 3.6f, 0.92f),
-                WeaponVisualClass.SwarmSmart => new Color(1.9f, 3.2f, 0.6f, 0.90f),
-                _ => new Color(3.6f, 2.0f, 0.55f, 0.92f)
+                WeaponVisualClass.PlasmaPpc => new Color(0.45f, 3.3f, 4.0f, 0.94f),
+                WeaponVisualClass.SwarmSmart => new Color(1.9f, 3.4f, 0.65f, 0.92f),
+                _ => new Color(3.8f, 2.1f, 0.60f, 0.94f)
             };
             Color coreEnd = wClass switch
             {
-                WeaponVisualClass.PlasmaPpc => new Color(0.10f, 0.55f, 0.85f, 0f),
+                WeaponVisualClass.PlasmaPpc => new Color(0.10f, 0.55f, 1.05f, 0f),
                 WeaponVisualClass.SwarmSmart => new Color(0.55f, 0.25f, 0.85f, 0f),
-                _ => new Color(0.85f, 0.28f, 0.08f, 0f)
+                _ => new Color(0.95f, 0.30f, 0.08f, 0f)
             };
 
-            Vector3 upRef = MathF.Abs(normal.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
-            Vector3 right = upRef.Cross(normal).Normalized();
-            Vector3 fwd = normal.Cross(right).Normalized();
-            Basis ringBasis = new(right, normal, fwd);
+            Basis ringBasis = BuildBasisFromY(normal);
+            float life = isRecoilless ? 0.34f : 0.26f;
+
+            // Ground-skimming shock skirt ring (fast-out / slow-drag easing)
             AddTransient(new TransientVfx
             {
                 Shape = VfxShape.Ring,
-                Position = pos + normal * 0.18f,
+                Position = pos + normal * 0.16f,
                 Velocity = Vector3.Zero,
                 BaseRotation = ringBasis,
-                StartScale = new Vector3(0.7f, 1.0f, 0.7f),
-                EndScale = new Vector3(ringSize, 0.4f, ringSize),
+                StartScale = new Vector3(0.65f, 1.0f, 0.65f),
+                EndScale = new Vector3(ringSize, 0.65f, ringSize),
                 ColorStart = coreStart,
                 ColorEnd = coreEnd,
                 Age = 0f,
-                Lifetime = isRecoilless ? 0.32f : 0.24f
+                Lifetime = life,
+                Seed = NextVfxSeed(),
+                Intensity = 1.75f
+            });
+
+            // Expanding translucent hemispherical blast pressure-wave dome
+            AddTransient(new TransientVfx
+            {
+                Shape = VfxShape.Dome,
+                Position = pos + normal * 0.04f,
+                Velocity = Vector3.Zero,
+                BaseRotation = ringBasis,
+                StartScale = new Vector3(0.55f, 0.50f, 0.55f),
+                EndScale = new Vector3(ringSize * 0.82f, ringSize * 0.62f, ringSize * 0.82f),
+                ColorStart = coreStart * new Color(1.05f, 1.05f, 1.05f, 0.82f),
+                ColorEnd = coreEnd,
+                Age = 0f,
+                Lifetime = life * 0.88f,
+                Seed = NextVfxSeed(),
+                Intensity = 1.50f
             });
         }
 
-        int sphereIdx = 0;
+        int domeIdx = 0;
         int ringIdx = 0;
-        for (int i = 0; i < _mirrorSpheres.Count && sphereIdx < MaxVfxSpheres; i++)
+        for (int i = 0; i < _mirrorSpheres.Count && domeIdx < MaxVfxDomes; i++)
         {
-            _vfxSphereMm.SetInstanceTransform(sphereIdx, _mirrorSpheres[i].Xf);
-            _vfxSphereMm.SetInstanceCustomData(sphereIdx, _mirrorSpheres[i].Col);
-            sphereIdx++;
+            _shockDomeMm.SetInstanceTransform(domeIdx, _mirrorSpheres[i].Xf);
+            _shockDomeMm.SetInstanceColor(domeIdx, _mirrorSpheres[i].Col);
+            _shockDomeMm.SetInstanceCustomData(domeIdx, new Color(0.20f, 0.3f, 1.4f, 0.0f));
+            domeIdx++;
         }
         for (int i = 0; i < _mirrorRings.Count && ringIdx < MaxVfxRings; i++)
         {
-            _vfxRingMm.SetInstanceTransform(ringIdx, _mirrorRings[i].Xf);
-            _vfxRingMm.SetInstanceCustomData(ringIdx, _mirrorRings[i].Col);
+            _shockRingMm.SetInstanceTransform(ringIdx, _mirrorRings[i].Xf);
+            _shockRingMm.SetInstanceColor(ringIdx, _mirrorRings[i].Col);
+            _shockRingMm.SetInstanceCustomData(ringIdx, new Color(0.22f, (i * 0.37f) % 1.0f, 1.5f, 1.0f));
             ringIdx++;
         }
 
@@ -2700,51 +3497,87 @@ public partial class ArenaRenderer : Node3D
         {
             TransientVfx v = _transientVfx[i];
             float frac = Math.Clamp(v.Age / MathF.Max(0.01f, v.Lifetime), 0f, 1f);
-            Vector3 sc = v.StartScale.Lerp(v.EndScale, frac);
+            float ease = v.Shape == VfxShape.Ring
+                ? MathF.Pow(frac, 0.38f)
+                : (1f - MathF.Pow(1f - frac, 3f));
+            Vector3 sc = v.StartScale.Lerp(v.EndScale, ease);
             Color col = v.ColorStart.Lerp(v.ColorEnd, frac);
             Transform3D xf = new(v.BaseRotation * Basis.FromScale(sc), v.Position);
+            float intensity = v.Intensity > 0f ? v.Intensity : 1.5f;
 
-            if (v.Shape == VfxShape.Sphere && sphereIdx < MaxVfxSpheres)
+            if (v.Shape == VfxShape.Dome && domeIdx < MaxVfxDomes)
             {
-                _vfxSphereMm.SetInstanceTransform(sphereIdx, xf);
-                _vfxSphereMm.SetInstanceCustomData(sphereIdx, col);
-                sphereIdx++;
+                _shockDomeMm.SetInstanceTransform(domeIdx, xf);
+                _shockDomeMm.SetInstanceColor(domeIdx, col);
+                _shockDomeMm.SetInstanceCustomData(domeIdx, new Color(frac, v.Seed, intensity, 0.0f));
+                domeIdx++;
             }
-            else if (v.Shape == VfxShape.Ring && ringIdx < MaxVfxRings)
+            else if (v.Shape is VfxShape.Ring or VfxShape.MachRing && ringIdx < MaxVfxRings)
             {
-                _vfxRingMm.SetInstanceTransform(ringIdx, xf);
-                _vfxRingMm.SetInstanceCustomData(ringIdx, col);
+                float mode = v.Shape == VfxShape.MachRing ? 2.0f : 1.0f;
+                _shockRingMm.SetInstanceTransform(ringIdx, xf);
+                _shockRingMm.SetInstanceColor(ringIdx, col);
+                _shockRingMm.SetInstanceCustomData(ringIdx, new Color(frac, v.Seed, intensity, mode));
                 ringIdx++;
             }
+        }
+
+        int petalIdx = 0;
+        for (int i = 0; i < _muzzlePetals.Count && petalIdx < MaxMuzzlePetals; i++)
+        {
+            MuzzlePetalEntry p = _muzzlePetals[i];
+            float ageNorm = Math.Clamp(p.Age / MathF.Max(0.01f, p.Lifetime), 0f, 1f);
+            Transform3D xf = new(p.AnchorXf.Basis * Basis.FromScale(p.Scale), p.AnchorXf.Origin);
+            _muzzlePetalMm.SetInstanceTransform(petalIdx, xf);
+            _muzzlePetalMm.SetInstanceColor(petalIdx, p.Tint);
+            _muzzlePetalMm.SetInstanceCustomData(petalIdx, new Color(ageNorm, p.Seed, p.Intensity, p.TempBias));
+            petalIdx++;
         }
 
         if (_vfxTransientWarmupFrames > 0)
         {
             Transform3D warmupXf = new(Basis.FromScale(new Vector3(0.001f, 0.001f, 0.001f)), _vfxWarmupPos);
-            if (sphereIdx == 0)
+            if (domeIdx == 0)
             {
-                _vfxSphereMm.SetInstanceTransform(0, warmupXf);
-                _vfxSphereMm.SetInstanceCustomData(0, new Color(0f, 0f, 0f, 0f));
-                sphereIdx = 1;
+                _shockDomeMm.SetInstanceTransform(0, warmupXf);
+                _shockDomeMm.SetInstanceColor(0, new Color(0f, 0f, 0f, 0f));
+                _shockDomeMm.SetInstanceCustomData(0, new Color(0.5f, 0f, 0f, 0f));
+                domeIdx = 1;
             }
             if (ringIdx == 0)
             {
-                _vfxRingMm.SetInstanceTransform(0, warmupXf);
-                _vfxRingMm.SetInstanceCustomData(0, new Color(0f, 0f, 0f, 0f));
+                _shockRingMm.SetInstanceTransform(0, warmupXf);
+                _shockRingMm.SetInstanceColor(0, new Color(0f, 0f, 0f, 0f));
+                _shockRingMm.SetInstanceCustomData(0, new Color(0.5f, 0f, 0f, 1f));
                 ringIdx = 1;
             }
             _vfxTransientWarmupFrames--;
         }
 
-        _vfxSphereMm.VisibleInstanceCount = sphereIdx;
-        _vfxSphereMmi.Visible = sphereIdx > 0;
-        _vfxRingMm.VisibleInstanceCount = ringIdx;
-        _vfxRingMmi.Visible = ringIdx > 0;
+        if (_vfxPetalWarmupFrames > 0)
+        {
+            if (petalIdx == 0)
+            {
+                Transform3D warmupXf = new(Basis.FromScale(new Vector3(0.001f, 0.001f, 0.001f)), _vfxWarmupPos);
+                _muzzlePetalMm.SetInstanceTransform(0, warmupXf);
+                _muzzlePetalMm.SetInstanceColor(0, new Color(0f, 0f, 0f, 0f));
+                _muzzlePetalMm.SetInstanceCustomData(0, new Color(0.5f, 0f, 0f, 0f));
+                petalIdx = 1;
+            }
+            _vfxPetalWarmupFrames--;
+        }
+
+        _shockDomeMm.VisibleInstanceCount = domeIdx;
+        _shockDomeMmi.Visible = domeIdx > 0;
+        _shockRingMm.VisibleInstanceCount = ringIdx;
+        _shockRingMmi.Visible = ringIdx > 0;
+        _muzzlePetalMm.VisibleInstanceCount = petalIdx;
+        _muzzlePetalMmi.Visible = petalIdx > 0;
     }
 
     /// <summary>
-    /// Pre-warms <c>volumetric_capsule_beam.gdshader</c> and <see cref="_vfxMat"/> for 2 cold frames
-    /// using tiny 0.001-scale alpha-0 instances before combat begins.
+    /// Pre-warms <c>volumetric_capsule_beam.gdshader</c>, <c>shockwave_cone.gdshader</c>, and
+    /// <c>muzzle_flash_petal.gdshader</c> for 2 cold frames using tiny 0.001-scale alpha-0 instances.
     /// </summary>
     public void PrewarmVfxShaders(Vector3 nearPos, Vector3 camForward)
     {
@@ -2757,6 +3590,7 @@ public partial class ArenaRenderer : Node3D
         _vfxWarmupPos = nearPos + fwd * 4f + new Vector3(0f, 1.5f, 0f);
         _vfxBeamWarmupFrames = 2;
         _vfxTransientWarmupFrames = 2;
+        _vfxPetalWarmupFrames = 2;
         _podBowShockWarmupFrames = 2;
 
         Transform3D warmupXf = new(Basis.FromScale(new Vector3(0.001f, 0.001f, 0.001f)), _vfxWarmupPos);
@@ -2775,19 +3609,29 @@ public partial class ArenaRenderer : Node3D
             _vfxBeamMm.VisibleInstanceCount = 1;
             _vfxBeamMmi.Visible = true;
         }
-        if (_vfxSphereMm is not null && _vfxSphereMm.VisibleInstanceCount == 0)
+        if (_shockDomeMm is not null && _shockDomeMm.VisibleInstanceCount == 0)
         {
-            _vfxSphereMm.SetInstanceTransform(0, warmupXf);
-            _vfxSphereMm.SetInstanceCustomData(0, new Color(0f, 0f, 0f, 0f));
-            _vfxSphereMm.VisibleInstanceCount = 1;
-            _vfxSphereMmi.Visible = true;
+            _shockDomeMm.SetInstanceTransform(0, warmupXf);
+            _shockDomeMm.SetInstanceColor(0, new Color(0f, 0f, 0f, 0f));
+            _shockDomeMm.SetInstanceCustomData(0, new Color(0.5f, 0f, 0f, 0f));
+            _shockDomeMm.VisibleInstanceCount = 1;
+            _shockDomeMmi.Visible = true;
         }
-        if (_vfxRingMm is not null && _vfxRingMm.VisibleInstanceCount == 0)
+        if (_shockRingMm is not null && _shockRingMm.VisibleInstanceCount == 0)
         {
-            _vfxRingMm.SetInstanceTransform(0, warmupXf);
-            _vfxRingMm.SetInstanceCustomData(0, new Color(0f, 0f, 0f, 0f));
-            _vfxRingMm.VisibleInstanceCount = 1;
-            _vfxRingMmi.Visible = true;
+            _shockRingMm.SetInstanceTransform(0, warmupXf);
+            _shockRingMm.SetInstanceColor(0, new Color(0f, 0f, 0f, 0f));
+            _shockRingMm.SetInstanceCustomData(0, new Color(0.5f, 0f, 0f, 1f));
+            _shockRingMm.VisibleInstanceCount = 1;
+            _shockRingMmi.Visible = true;
+        }
+        if (_muzzlePetalMm is not null && _muzzlePetalMm.VisibleInstanceCount == 0)
+        {
+            _muzzlePetalMm.SetInstanceTransform(0, warmupXf);
+            _muzzlePetalMm.SetInstanceColor(0, new Color(0f, 0f, 0f, 0f));
+            _muzzlePetalMm.SetInstanceCustomData(0, new Color(0.5f, 0f, 0f, 0f));
+            _muzzlePetalMm.VisibleInstanceCount = 1;
+            _muzzlePetalMmi.Visible = true;
         }
     }
 

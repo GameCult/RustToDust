@@ -34,7 +34,8 @@ public sealed class ClientOrdnanceMirror
         Color HdrTint,
         float CoreSharpness,
         float CoreRadiusFrac,
-        float TailFade);
+        float TailFade,
+        float PulsePhase = 0f);
 
     private struct MirroredSlot
     {
@@ -51,6 +52,7 @@ public sealed class ClientOrdnanceMirror
         public Vector3 TailPos;
         public Vector3 Vel;
         public Vector3 AnchorPos;
+        public float StageDist;
         public int TargetEntityId;
         public bool TargetIsSpectator;
         public int ShooterEntityId;
@@ -141,28 +143,36 @@ public sealed class ClientOrdnanceMirror
 
                     if (wasSabot)
                     {
-                        float roleIdx = ev.WeaponKey is { } wk ? 10f + Math.Clamp((int)wk.Manufacturer, 0, 4) : 11f;
-                        var petalTpl = cache.GetOrLoadWeaponPart("mz_slotted_brake");
                         Vector3 dir = vel.LengthSquared() > 1e-3f ? vel.Normalized() : Vector3.Forward;
-                        Vector3 right = dir.Cross(Vector3.Up);
+                        Vector3 upRef = MathF.Abs(dir.Dot(Vector3.Up)) > 0.95f ? Vector3.Right : Vector3.Up;
+                        Basis carrierBasis = Basis.LookingAt(-dir, upRef);
+                        Vector3 right = dir.Cross(upRef);
                         if (right.LengthSquared() < 1e-4f) right = Vector3.Right;
                         right = right.Normalized();
 
                         for (int side = -1; side <= 1; side += 2)
                         {
-                            Vector3 pPos = pos + right * (side * 0.28f);
-                            Transform3D petalXf = new(Basis.FromScale(Vector3.One * 0.65f), pPos);
-                            debris.SpawnDetachedPart(
-                                petalTpl.SingleSurfaceMesh,
-                                petalXf,
-                                pos - right * (side * 0.45f),
-                                vel * 0.35f,
-                                roleIdx,
-                                impulseScale: 0.75f,
-                                applyScorch: true,
-                                lifetime: 2.2f);
+                            Vector3 radOut = right * side;
+                            Transform3D carrierXf = new(carrierBasis, pos + radOut * 0.22f);
+                            debris.EmitSabotPetal(
+                                carrierXf,
+                                radOut,
+                                vel,
+                                scale: 1.05f,
+                                lifetime: 3.4f);
                         }
-                        particles.EmitOrdnanceBurst(pos, col, sparkCount: 4, radiusScale: 0.65f, camPos, hasCam);
+                        particles.EmitOrdnanceBurst(pos, col, sparkCount: 6, radiusScale: 0.72f, camPos, hasCam);
+                        // Brief main-motor ignition ring on sabot separation / LOAL kick-in
+                        emitTransient(new TransientVfxSpec(
+                            IsSphere: false,
+                            Position: pos - dir * 0.25f,
+                            Velocity: Vector3.Zero,
+                            Rotation: new Basis(right, dir, right.Cross(dir).Normalized()),
+                            StartScale: new Vector3(0.45f, 1.0f, 0.45f),
+                            EndScale: new Vector3(3.4f, 0.55f, 3.4f),
+                            ColorStart: new Color(col.R * 3.0f, col.G * 2.8f, col.B * 2.2f, 0.94f),
+                            ColorEnd: col with { A = 0f },
+                            Lifetime: 0.26f));
                     }
                     else if (def?.Motion == OrdnanceMotion.LoiterOrbit)
                     {
@@ -299,9 +309,22 @@ public sealed class ClientOrdnanceMirror
                     s.Armed = true;
                 }
 
+                Vector3 prevPos = s.Pos;
                 AdvanceSlotKinematics(ref s, def, session, state, terrain, stepDt);
-                float tailLerp = 1f - MathF.Exp(-stepDt * 18f);
-                s.TailPos = s.TailPos.Lerp(s.Pos, tailLerp);
+                float moved = s.Pos.DistanceTo(prevPos);
+                if (float.IsFinite(moved) && moved > 0f)
+                {
+                    s.StageDist += moved;
+                }
+                bool isRocketSlot = s.VisualShape == OrdnanceVisualShape.Rocket ||
+                                    def?.Motion is OrdnanceMotion.RocketBoosted or OrdnanceMotion.HomingMissile;
+                float slotSpd = s.Vel.Length();
+                Vector3 slotDir = slotSpd > 1e-3f ? s.Vel / slotSpd : Vector3.Forward;
+                float targetTrailLen = isRocketSlot
+                    ? Math.Clamp(slotSpd * 0.085f + 2.2f, 2.4f, 6.2f)
+                    : Math.Clamp(slotSpd * 0.055f + 0.8f, 1.0f, 4.5f);
+                float actualTrailLen = MathF.Min(targetTrailLen, MathF.Max(isRocketSlot ? 1.8f : 0.45f, s.StageDist));
+                s.TailPos = s.Pos - slotDir * actualTrailLen;
             }
 
             if (hasCam && s.Pos.DistanceSquaredTo(camPos) > 480f * 480f)
@@ -408,19 +431,20 @@ public sealed class ClientOrdnanceMirror
                                 def?.Motion is OrdnanceMotion.RocketBoosted or OrdnanceMotion.HomingMissile;
                 partPool.Submit(projMesh, in projXf, new Color(0f, isRocket ? 0.65f : 0.25f, s.ManufacturerRoleIndex, 1f), wantsShadow: false);
 
-                // Connected [TailPos, Pos] volumetric capsule streak
-                Vector3 tailStart = s.Pos.DistanceSquaredTo(s.TailPos) > 0.04f ? s.TailPos : s.Pos - dir * 1.4f;
+                // Connected [TailPos, Pos] volumetric capsule streak (Mach diamonds for rocket exhaust)
+                Vector3 tailStart = s.Pos.DistanceSquaredTo(s.TailPos) > 0.04f ? s.TailPos : s.Pos - dir * (isRocket ? 2.4f : 1.4f);
                 Color beamCol = isRocket
-                    ? new Color(s.Color.R * 3.4f, s.Color.G * 2.4f, s.Color.B * 1.4f, 0.94f)
+                    ? new Color(s.Color.R * 3.4f, s.Color.G * 2.5f, s.Color.B * 1.4f, 0.96f)
                     : new Color(s.Color.R * 3.0f, s.Color.G * 3.0f, s.Color.B * 3.0f, 0.92f);
                 submitActiveBeam(new ActiveBeamSpec(
                     Start: tailStart,
                     End: s.Pos - dir * 0.16f,
-                    Radius: isRocket ? 0.085f : 0.048f,
+                    Radius: isRocket ? 0.19f : 0.055f,
                     HdrTint: beamCol,
-                    CoreSharpness: 3.4f,
-                    CoreRadiusFrac: 0.16f,
-                    TailFade: 1.0f));
+                    CoreSharpness: isRocket ? 2.8f : 3.4f,
+                    CoreRadiusFrac: isRocket ? 0.18f : 0.16f,
+                    TailFade: 1.0f,
+                    PulsePhase: isRocket ? 116.0f : 0f));
 
                 if (stepDt > 0f)
                 {
@@ -595,6 +619,7 @@ public sealed class ClientOrdnanceMirror
             slot.Pos = pos;
             slot.Vel = vel;
             slot.AnchorPos = pos;
+            slot.StageDist = MathF.Max(slot.StageDist, 0.5f);
             slot.TargetEntityId = ev.TargetEntityId;
             slot.TargetIsSpectator = ev.TargetIsSpectator;
             slot.ShooterEntityId = ev.ShooterId;
@@ -647,6 +672,7 @@ public sealed class ClientOrdnanceMirror
             TailPos = pos,
             Vel = vel,
             AnchorPos = pos,
+            StageDist = 0f,
             TargetEntityId = ev.TargetEntityId,
             TargetIsSpectator = ev.TargetIsSpectator,
             ShooterEntityId = ev.ShooterId,
