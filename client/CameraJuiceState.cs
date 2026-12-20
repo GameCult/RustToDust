@@ -23,11 +23,18 @@ public sealed class CameraJuiceState
     private const float TraumaDecayPerSec = 1.95f;
     private const float RecoilDecayRate = 14.0f;
     private const float FootstepDecayRate = 16.0f;
+    private const float KickMaxSubDt = 1f / 240f;
+    private const float KickSpringOmega = 20.0f;
+    private const float KickSpringZeta = 0.88f;
+    private const float MaxKickMeters = 0.65f;
+    private const float KickZeroVelEps = 1e-3f;
     private const float FovBlendRate = 6.0f;
     private const float DropFovBlendInRate = 5.0f;
     private const float DropFovBlendOutRate = 3.8f;
 
     private float _time;
+    private Vector3 _kickOffsetVec;
+    private Vector3 _kickVelVec;
 
     public float Trauma { get; private set; }
     public float RecoilPitchRad { get; private set; }
@@ -35,11 +42,32 @@ public sealed class CameraJuiceState
     public float FootstepBumpY { get; private set; }
     public float FovOffsetDeg { get; private set; }
 
+    /// <summary>
+    /// Normalized direction of the active directional weapon-recoil kick (camera-local space),
+    /// or <see cref="Vector3.Zero"/> when idle.
+    /// </summary>
+    public Vector3 KickDir =>
+        _kickOffsetVec.LengthSquared() > 1e-10f
+            ? Vector3.Normalize(_kickOffsetVec)
+            : (_kickVelVec.LengthSquared() > 1e-10f ? Vector3.Normalize(_kickVelVec) : Vector3.Zero);
+
+    /// <summary>
+    /// Magnitude in meters of the active directional weapon-recoil kick spring offset.
+    /// </summary>
+    public float KickOffsetMeters => _kickOffsetVec.Length();
+
+    /// <summary>
+    /// Vector displacement in meters of the active directional weapon-recoil kick spring.
+    /// </summary>
+    public Vector3 KickOffset => _kickOffsetVec;
+
     public bool IsIdle =>
         Trauma <= 0f &&
         RecoilPitchRad == 0f &&
         RecoilBackMeters == 0f &&
-        FootstepBumpY == 0f;
+        FootstepBumpY == 0f &&
+        _kickOffsetVec == Vector3.Zero &&
+        _kickVelVec == Vector3.Zero;
 
     public void Reset()
     {
@@ -48,6 +76,8 @@ public sealed class CameraJuiceState
         RecoilBackMeters = 0f;
         FootstepBumpY = 0f;
         FovOffsetDeg = 0f;
+        _kickOffsetVec = Vector3.Zero;
+        _kickVelVec = Vector3.Zero;
         _time = 0f;
     }
 
@@ -232,6 +262,37 @@ public sealed class CameraJuiceState
         }
     }
 
+    /// <summary>
+    /// Adds a directional spring-damper camera kick impulse along <paramref name="kickDir"/>
+    /// (typically camera-local <c>-shotDir</c>). Multiple off-axis shots blend smoothly as a 3D vector spring.
+    /// </summary>
+    public void ApplyDirectionalKick(Vector3 kickDir, float impulseMeters)
+    {
+        if (!float.IsFinite(impulseMeters) || impulseMeters <= 0f ||
+            !float.IsFinite(kickDir.X) || !float.IsFinite(kickDir.Y) || !float.IsFinite(kickDir.Z))
+        {
+            return;
+        }
+
+        float lenSq = kickDir.LengthSquared();
+        if (lenSq < 1e-8f)
+        {
+            return;
+        }
+
+        Vector3 dir = kickDir / MathF.Sqrt(lenSq);
+        float peak = Math.Clamp(impulseMeters, 0f, MaxKickMeters);
+        float vImpulse = peak * KickSpringOmega * MathF.E;
+        Vector3 newVel = _kickVelVec + dir * vImpulse;
+        float maxVel = MaxKickMeters * KickSpringOmega * MathF.E;
+        float newVelLenSq = newVel.LengthSquared();
+        if (newVelLenSq > maxVel * maxVel)
+        {
+            newVel *= maxVel / MathF.Sqrt(newVelLenSq);
+        }
+        _kickVelVec = newVel;
+    }
+
     public void Update(float dt, float localSpeedMps, bool isVtol, bool isInDropPod = false, OrbitalPodPhase podPhase = OrbitalPodPhase.Freefall)
     {
         float stepDt = float.IsFinite(dt) && dt > 0f ? Math.Clamp(dt, 0f, 0.1f) : 0f;
@@ -247,6 +308,40 @@ public sealed class CameraJuiceState
             RecoilBackMeters *= recoilDecay;
             if (MathF.Abs(RecoilPitchRad) < ZeroEpsilon) RecoilPitchRad = 0f;
             if (MathF.Abs(RecoilBackMeters) < ZeroEpsilon) RecoilBackMeters = 0f;
+
+            if (_kickOffsetVec != Vector3.Zero || _kickVelVec != Vector3.Zero)
+            {
+                const float k = KickSpringOmega * KickSpringOmega;
+                const float c = 2f * KickSpringZeta * KickSpringOmega;
+                int subSteps = Math.Max(1, (int)MathF.Ceiling(stepDt / KickMaxSubDt));
+                float h = stepDt / subSteps;
+                Vector3 x = _kickOffsetVec;
+                Vector3 v = _kickVelVec;
+                for (int s = 0; s < subSteps; s++)
+                {
+                    Vector3 a = -k * x - c * v;
+                    v += a * h;
+                    x += v * h;
+                    float xLenSq = x.LengthSquared();
+                    if (xLenSq > MaxKickMeters * MaxKickMeters)
+                    {
+                        Vector3 n = x / MathF.Sqrt(xLenSq);
+                        x = n * MaxKickMeters;
+                        float outward = Vector3.Dot(v, n);
+                        if (outward > 0f)
+                        {
+                            v -= n * outward;
+                        }
+                    }
+                }
+                if (x.LengthSquared() < ZeroEpsilon * ZeroEpsilon && v.LengthSquared() < KickZeroVelEps * KickZeroVelEps)
+                {
+                    x = Vector3.Zero;
+                    v = Vector3.Zero;
+                }
+                _kickOffsetVec = x;
+                _kickVelVec = v;
+            }
 
             float stepDecay = MathF.Exp(-FootstepDecayRate * stepDt);
             FootstepBumpY *= stepDecay;
@@ -305,9 +400,9 @@ public sealed class CameraJuiceState
         float sr = MathF.Sin(_time * 29.0f + 1.1f);
 
         localOffset = new Vector3(
-            sx * shake * 0.14f,
-            sy * shake * 0.11f + FootstepBumpY,
-            RecoilBackMeters);
+            sx * shake * 0.14f + _kickOffsetVec.X,
+            sy * shake * 0.11f + FootstepBumpY + _kickOffsetVec.Y,
+            RecoilBackMeters + _kickOffsetVec.Z);
 
         pitchOffsetRad = RecoilPitchRad + sy * shake * 0.015f;
         yawOffsetRad = sx * shake * 0.012f;

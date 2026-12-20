@@ -57,10 +57,14 @@ public sealed class VehicleVisualInstance
         public required Node3D AnchorNode;
         public string? MountedModuleId;
         public Node3D? GearNode;
+        public Transform3D GearRestLocal;
         public ArrayMesh? GearMesh;
         public VehicleAssetCache.GearTemplate? GearTemplate;
         public ModularWeaponPartBinding[]? ModularParts;
         public float ManufacturerRoleIndex;
+        public Vector3 LocalForwardAxis = new(0f, 0f, 1f);
+        public Vector3 MuzzleLocal;
+        public Vector3 BreechLocal;
         public Vector3 ModularMuzzleTipLocal;
         public Vector3 ModularReceiverCenterLocal;
         public float HeatGlow;
@@ -447,31 +451,145 @@ public sealed class VehicleVisualInstance
     public Node3D? GetMountedGearNode(string hardpointId) =>
         _hardpoints.TryGetValue(hardpointId, out var bh) && GodotObject.IsInstanceValid(bh.GearNode) ? bh.GearNode : null;
 
-    public bool TryGetMountedWeaponMuzzleWorld(string hardpointId, out Vector3 muzzleWorld)
+    private static readonly string[] MuzzleSocketNames =
+        { "Muzzle", "muzzle_tip", "Socket_Muzzle", "muzzle_socket", "barrel_tip" };
+    private static readonly string[] BreechSocketNames =
+        { "Breech", "breech", "Socket_Breech", "breech_socket", "Eject", "eject_port", "ejection_port" };
+
+    public void TriggerWeaponRecoil(string? hardpointId, float impulseNorm, Vector3 dirWorld) =>
+        VehicleRigAnimator.TriggerWeaponRecoil(this, hardpointId, impulseNorm, dirWorld);
+
+    /// <summary>
+    /// Returns live world-space muzzle and breech transforms plus lateral muzzle-brake right axis
+    /// for any mounted weapon hardpoint on any chassis.
+    /// Resolution order: explicit weapon-mesh Muzzle/Breech sockets -> part centroids ->
+    /// fitted weapon AABB extremes aligned along the weapon forward axis (never torso origin).
+    /// Basis convention: X = brakeRightWorld, Y = weaponUp, Z = barrelForward.
+    /// </summary>
+    public bool TryGetMountedWeaponAnchors(
+        string hardpointId,
+        out Transform3D muzzleWorld,
+        out Transform3D breechWorld,
+        out Vector3 brakeRightWorld)
     {
-        muzzleWorld = Vector3.Zero;
+        muzzleWorld = Transform3D.Identity;
+        breechWorld = Transform3D.Identity;
+        brakeRightWorld = Vector3.Right;
+
         if (_isStaticLod ||
+            string.IsNullOrEmpty(hardpointId) ||
             !_hardpoints.TryGetValue(hardpointId, out var bh) ||
+            _shearedHardpoints.Contains(hardpointId) ||
             bh.GearNode is null ||
             !GodotObject.IsInstanceValid(bh.GearNode))
         {
             return false;
         }
 
-        Transform3D xf = bh.GearNode.IsInsideTree()
+        Transform3D gearWorld = bh.GearNode.IsInsideTree()
             ? bh.GearNode.GlobalTransform
             : ComputeWorldTransformFallback(bh.GearNode);
-        if (bh.ModularParts is not null)
+
+        Vector3 muzzlePos = gearWorld * bh.MuzzleLocal;
+        Vector3 breechPos = gearWorld * bh.BreechLocal;
+        if (!IsFiniteVec(muzzlePos) || !IsFiniteVec(breechPos))
         {
-            muzzleWorld = xf * bh.ModularMuzzleTipLocal;
+            return false;
+        }
+
+        Vector3 fwdWorld = gearWorld.Basis * bh.LocalForwardAxis;
+        if (fwdWorld.LengthSquared() < 1e-6f)
+        {
+            fwdWorld = muzzlePos - breechPos;
+        }
+        if (fwdWorld.LengthSquared() < 1e-6f)
+        {
+            Transform3D modelWorld = ModelRoot.IsInsideTree()
+                ? ModelRoot.GlobalTransform
+                : ComputeWorldTransformFallback(ModelRoot);
+            fwdWorld = modelWorld.Basis.Z;
+        }
+        fwdWorld = fwdWorld.LengthSquared() > 1e-6f ? fwdWorld.Normalized() : Vector3.Back;
+
+        Vector3 upHint = gearWorld.Basis * Vector3.Up;
+        upHint = upHint.LengthSquared() > 1e-6f ? upHint.Normalized() : Vector3.Up;
+        if (MathF.Abs(upHint.Dot(fwdWorld)) > 0.96f)
+        {
+            upHint = MathF.Abs(fwdWorld.Y) < 0.9f ? Vector3.Up : Vector3.Right;
+        }
+
+        Vector3 rightWorld = upHint.Cross(fwdWorld);
+        if (rightWorld.LengthSquared() < 1e-6f)
+        {
+            rightWorld = Vector3.Right;
+        }
+        else
+        {
+            rightWorld = rightWorld.Normalized();
+        }
+        Vector3 upWorld = fwdWorld.Cross(rightWorld).Normalized();
+        var rotBasis = new Basis(rightWorld, upWorld, fwdWorld);
+
+        muzzleWorld = new Transform3D(rotBasis, muzzlePos);
+        breechWorld = new Transform3D(rotBasis, breechPos);
+        brakeRightWorld = rightWorld;
+        return true;
+    }
+
+    public bool TryGetMountedWeaponMuzzleWorld(string hardpointId, out Vector3 muzzleWorld)
+    {
+        if (TryGetMountedWeaponAnchors(hardpointId, out Transform3D muzzleXf, out _, out _))
+        {
+            muzzleWorld = muzzleXf.Origin;
             return true;
         }
-        if (bh.GearTemplate is not null)
-        {
-            muzzleWorld = xf * bh.GearTemplate.MuzzleTipLocal;
-            return true;
-        }
+        muzzleWorld = Vector3.Zero;
         return false;
+    }
+
+    internal bool TryGetHardpointRecoilInfo(string hardpointId, out Vector3 relOffsetInRoot)
+    {
+        relOffsetInRoot = Vector3.Zero;
+        if (string.IsNullOrEmpty(hardpointId) ||
+            !_hardpoints.TryGetValue(hardpointId, out var bh) ||
+            _shearedHardpoints.Contains(hardpointId) ||
+            bh.GearNode is null ||
+            !GodotObject.IsInstanceValid(bh.GearNode))
+        {
+            return false;
+        }
+        relOffsetInRoot = ComputeRelativeTransform(bh.GearNode, Root).Origin;
+        return IsFiniteVec(relOffsetInRoot);
+    }
+
+    internal bool TrySetHardpointRecoilOffset(string hardpointId, float offsetMeters)
+    {
+        if (string.IsNullOrEmpty(hardpointId) ||
+            !_hardpoints.TryGetValue(hardpointId, out var bh) ||
+            _shearedHardpoints.Contains(hardpointId) ||
+            bh.GearNode is null ||
+            !GodotObject.IsInstanceValid(bh.GearNode))
+        {
+            return false;
+        }
+
+        if (offsetMeters <= 0f || !float.IsFinite(offsetMeters))
+        {
+            bh.GearNode.Transform = bh.GearRestLocal;
+            return true;
+        }
+
+        float scaleAlongFwd = (bh.GearRestLocal.Basis * bh.LocalForwardAxis).Length();
+        float localMag = scaleAlongFwd > 1e-4f ? offsetMeters / scaleAlongFwd : offsetMeters;
+        Vector3 modelScale = ModelRoot.Scale;
+        float worldScale = (MathF.Abs(modelScale.X) + MathF.Abs(modelScale.Y) + MathF.Abs(modelScale.Z)) / 3f;
+        if (worldScale > 1e-4f)
+        {
+            localMag /= worldScale;
+        }
+        Vector3 kickLocalInAnchor = bh.GearRestLocal.Basis * (-bh.LocalForwardAxis * localMag);
+        bh.GearNode.Transform = new Transform3D(bh.GearRestLocal.Basis, bh.GearRestLocal.Origin + kickLocalInAnchor);
+        return true;
     }
 
     public int CountDetachablePartsForCell(int x, int y) =>
@@ -526,6 +644,25 @@ public sealed class VehicleVisualInstance
         out Vector3 receiverCenterLocal,
         out float minY)
     {
+        BuildModularWeaponAssemblyInternal(
+            cache,
+            assembly,
+            out parts,
+            out muzzleTipLocal,
+            out _,
+            out receiverCenterLocal,
+            out minY);
+    }
+
+    private static void BuildModularWeaponAssemblyInternal(
+        VehicleAssetCache cache,
+        ModularWeaponAssembly assembly,
+        out ModularWeaponPartBinding[] parts,
+        out Vector3 muzzleTipLocal,
+        out Vector3 breechLocal,
+        out Vector3 receiverCenterLocal,
+        out float minY)
+    {
         var rxTpl = cache.GetOrLoadWeaponPart(assembly.ReceiverPartName);
         var brlTpl = cache.GetOrLoadWeaponPart(assembly.BarrelPartName);
         var fdTpl = cache.GetOrLoadWeaponPart(assembly.FeedPartName);
@@ -544,11 +681,24 @@ public sealed class VehicleVisualInstance
         Transform3D mzXf = brlXf * brlMuzzle;
         Transform3D mzTip = mzTpl.SocketsLocal.TryGetValue("muzzle_tip", out var tx)
             ? tx
-            : new Transform3D(Basis.Identity, new Vector3(0f, 0f, 0.22f));
+            : (mzTpl.SocketsLocal.TryGetValue("muzzle", out var tx2)
+                ? tx2
+                : new Transform3D(Basis.Identity, new Vector3(0f, 0f, 0.22f)));
 
         muzzleTipLocal = (mzXf * mzTip).Origin;
         receiverCenterLocal = new Vector3(0f, rxTpl.Size.Y * 0.5f, 0f);
         minY = rxTpl.MinY;
+
+        if (rxTpl.SocketsLocal.TryGetValue("breech", out var brx) ||
+            rxTpl.SocketsLocal.TryGetValue("eject", out brx) ||
+            rxTpl.SocketsLocal.TryGetValue("feed", out brx))
+        {
+            breechLocal = brx.Origin;
+        }
+        else
+        {
+            breechLocal = receiverCenterLocal;
+        }
 
         parts = new[]
         {
@@ -557,7 +707,217 @@ public sealed class VehicleVisualInstance
             new ModularWeaponPartBinding(fdTpl.SingleSurfaceMesh, fdXf, "feed"),
             new ModularWeaponPartBinding(mzTpl.SingleSurfaceMesh, mzXf, "muzzle")
         };
+
+        EnsureOrderedAnchorsAlongForward(
+            ref muzzleTipLocal,
+            ref breechLocal,
+            new Vector3(0f, 0f, 1f),
+            parts);
     }
+
+    private static void ResolveGearWeaponAnchorsLocal(
+        VehicleAssetCache.GearTemplate gearTemplate,
+        ArrayMesh? gearMesh,
+        Vector3 fwdLocal,
+        out Vector3 muzzleLocal,
+        out Vector3 breechLocal)
+    {
+        bool foundMuzzle = TryFindNamedSocketLocal(gearTemplate.SceneTemplate, MuzzleSocketNames, out muzzleLocal);
+        bool foundBreech = TryFindNamedSocketLocal(gearTemplate.SceneTemplate, BreechSocketNames, out breechLocal);
+
+        if (!foundMuzzle)
+        {
+            if (TryFindPartCentroid(gearTemplate.PartCentroidsLocal, "muzzle", out muzzleLocal) ||
+                TryFindPartCentroid(gearTemplate.PartCentroidsLocal, "barrel_tip", out muzzleLocal))
+            {
+                foundMuzzle = true;
+            }
+            else if (IsFiniteVec(gearTemplate.MuzzleTipLocal))
+            {
+                muzzleLocal = gearTemplate.MuzzleTipLocal;
+                foundMuzzle = true;
+            }
+        }
+
+        if (!foundBreech)
+        {
+            if (TryFindPartCentroid(gearTemplate.PartCentroidsLocal, "breech", out breechLocal) ||
+                TryFindPartCentroid(gearTemplate.PartCentroidsLocal, "receiver", out breechLocal) ||
+                TryFindPartCentroid(gearTemplate.PartCentroidsLocal, "feed", out breechLocal))
+            {
+                foundBreech = true;
+            }
+        }
+
+        ComputeMeshAabb(gearMesh ?? gearTemplate.SingleSurfaceMesh, Transform3D.Identity, out Vector3 bMin, out Vector3 bMax, out bool hasBounds);
+        if (hasBounds)
+        {
+            float cx = 0.5f * (bMin.X + bMax.X);
+            float cy = bMin.Y + (bMax.Y - bMin.Y) * 0.55f;
+            bool fwdPosZ = fwdLocal.Z >= 0f;
+            Vector3 aabbMuzzle = new(cx, cy, fwdPosZ ? bMax.Z : bMin.Z);
+            Vector3 aabbBreech = new(cx, cy, fwdPosZ ? bMin.Z : bMax.Z);
+
+            if (!foundMuzzle)
+            {
+                muzzleLocal = aabbMuzzle;
+            }
+            if (!foundBreech)
+            {
+                breechLocal = aabbBreech;
+            }
+
+            if ((muzzleLocal - breechLocal).Dot(fwdLocal) < 0.05f)
+            {
+                muzzleLocal = aabbMuzzle;
+                breechLocal = aabbBreech;
+            }
+        }
+
+        if (!IsFiniteVec(muzzleLocal) || !IsFiniteVec(breechLocal) || (muzzleLocal - breechLocal).Dot(fwdLocal) < 0.05f)
+        {
+            Vector3 center = hasBounds ? 0.5f * (bMin + bMax) : Vector3.Zero;
+            muzzleLocal = center + fwdLocal * 0.25f;
+            breechLocal = center - fwdLocal * 0.15f;
+        }
+    }
+
+    private static void EnsureOrderedAnchorsAlongForward(
+        ref Vector3 muzzleLocal,
+        ref Vector3 breechLocal,
+        Vector3 fwdLocal,
+        ModularWeaponPartBinding[] parts)
+    {
+        if (IsFiniteVec(muzzleLocal) && IsFiniteVec(breechLocal) && (muzzleLocal - breechLocal).Dot(fwdLocal) >= 0.05f)
+        {
+            return;
+        }
+
+        Vector3 bMin = new(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+        Vector3 bMax = new(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+        bool hasBounds = false;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            ComputeMeshAabb(parts[i].Mesh, parts[i].LocalToGearPivot, out Vector3 pMin, out Vector3 pMax, out bool pHas);
+            if (!pHas) continue;
+            hasBounds = true;
+            bMin = bMin.Min(pMin);
+            bMax = bMax.Max(pMax);
+        }
+
+        if (hasBounds)
+        {
+            float cx = 0.5f * (bMin.X + bMax.X);
+            float cy = bMin.Y + (bMax.Y - bMin.Y) * 0.55f;
+            bool fwdPosZ = fwdLocal.Z >= 0f;
+            Vector3 aabbMuzzle = new(cx, cy, fwdPosZ ? bMax.Z : bMin.Z);
+            Vector3 aabbBreech = new(cx, cy, fwdPosZ ? bMin.Z : bMax.Z);
+            if ((aabbMuzzle - aabbBreech).Dot(fwdLocal) >= 0.05f)
+            {
+                muzzleLocal = aabbMuzzle;
+                breechLocal = aabbBreech;
+                return;
+            }
+        }
+
+        Vector3 center = hasBounds ? 0.5f * (bMin + bMax) : Vector3.Zero;
+        muzzleLocal = center + fwdLocal * 0.25f;
+        breechLocal = center - fwdLocal * 0.15f;
+    }
+
+    private static bool TryFindNamedSocketLocal(Node3D root, string[] names, out Vector3 localPos)
+    {
+        localPos = Vector3.Zero;
+        int childCount = root.GetChildCount();
+        for (int i = 0; i < childCount; i++)
+        {
+            if (TryFindNamedSocketRecursive(root.GetChild(i), Transform3D.Identity, names, out localPos))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryFindNamedSocketRecursive(Node cur, Transform3D parentXf, string[] names, out Vector3 localPos)
+    {
+        localPos = Vector3.Zero;
+        Transform3D xf = cur is Node3D n3d ? parentXf * n3d.Transform : parentXf;
+        if (cur is Node3D)
+        {
+            string nodeName = cur.Name.ToString();
+            for (int n = 0; n < names.Length; n++)
+            {
+                if (string.Equals(nodeName, names[n], StringComparison.OrdinalIgnoreCase))
+                {
+                    localPos = xf.Origin;
+                    return IsFiniteVec(localPos);
+                }
+            }
+        }
+
+        int childCount = cur.GetChildCount();
+        for (int i = 0; i < childCount; i++)
+        {
+            if (TryFindNamedSocketRecursive(cur.GetChild(i), xf, names, out localPos))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryFindPartCentroid(IReadOnlyDictionary<string, Vector3> centroids, string key, out Vector3 pos)
+    {
+        if (centroids.TryGetValue(key, out pos) && IsFiniteVec(pos))
+        {
+            return true;
+        }
+        foreach (var (name, val) in centroids)
+        {
+            if (name.Contains(key, StringComparison.OrdinalIgnoreCase) && IsFiniteVec(val))
+            {
+                pos = val;
+                return true;
+            }
+        }
+        pos = Vector3.Zero;
+        return false;
+    }
+
+    private static void ComputeMeshAabb(ArrayMesh? mesh, Transform3D xform, out Vector3 min, out Vector3 max, out bool hasBounds)
+    {
+        min = new Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+        max = new Vector3(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+        hasBounds = false;
+        if (mesh is null)
+        {
+            return;
+        }
+
+        int surfCount = mesh.GetSurfaceCount();
+        for (int s = 0; s < surfCount; s++)
+        {
+            var arrays = mesh.SurfaceGetArrays(s);
+            if (arrays.Count <= (int)Mesh.ArrayType.Vertex ||
+                arrays[(int)Mesh.ArrayType.Vertex].VariantType != Variant.Type.PackedVector3Array)
+            {
+                continue;
+            }
+            Vector3[] verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            for (int v = 0; v < verts.Length; v++)
+            {
+                Vector3 p = xform * verts[v];
+                if (!IsFiniteVec(p)) continue;
+                min = min.Min(p);
+                max = max.Max(p);
+                hasBounds = true;
+            }
+        }
+    }
+
+    private static bool IsFiniteVec(Vector3 v) =>
+        float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
     public static void ResolveDropGearVisual(
         VehicleAssetCache cache,
@@ -623,12 +983,17 @@ public sealed class VehicleVisualInstance
                 bh.GearNode.QueueFree();
             }
             bh.GearNode = null;
+            bh.GearRestLocal = Transform3D.Identity;
             bh.GearMesh = null;
             bh.GearTemplate = null;
             bh.ModularParts = null;
             bh.ManufacturerRoleIndex = 0f;
+            bh.LocalForwardAxis = new Vector3(0f, 0f, 1f);
+            bh.MuzzleLocal = Vector3.Zero;
+            bh.BreechLocal = Vector3.Zero;
             bh.HeatGlow = 0f;
             bh.MountedModuleId = desiredId;
+            _rigState.WeaponRecoil.Remove(bh.Spec.Id);
 
             if (mounted is null)
             {
@@ -637,11 +1002,12 @@ public sealed class VehicleVisualInstance
 
             if (mounted.Spec.Procedural is { } proc)
             {
-                BuildModularWeaponAssembly(
+                BuildModularWeaponAssemblyInternal(
                     _cache,
                     proc.Assembly,
                     out var modParts,
                     out Vector3 muzzleTipLocal,
+                    out Vector3 breechLocal,
                     out Vector3 receiverCenterLocal,
                     out float minY);
                 Transform3D mountXf = ComputeHardpointMountTransform(
@@ -657,8 +1023,12 @@ public sealed class VehicleVisualInstance
                 };
                 bh.AnchorNode.AddChild(gearNode);
                 bh.GearNode = gearNode;
+                bh.GearRestLocal = mountXf;
                 bh.ModularParts = modParts;
                 bh.ManufacturerRoleIndex = 10f + (float)proc.Manufacturer;
+                bh.LocalForwardAxis = new Vector3(0f, 0f, 1f);
+                bh.MuzzleLocal = muzzleTipLocal;
+                bh.BreechLocal = breechLocal;
                 bh.ModularMuzzleTipLocal = muzzleTipLocal;
                 bh.ModularReceiverCenterLocal = receiverCenterLocal;
             }
@@ -672,8 +1042,14 @@ public sealed class VehicleVisualInstance
                     out VehicleAssetCache.GearTemplate gearTemplate);
                 bh.AnchorNode.AddChild(gearNode);
                 bh.GearNode = gearNode;
+                bh.GearRestLocal = gearNode.Transform;
                 bh.GearMesh = gearMesh;
                 bh.GearTemplate = gearTemplate;
+                Vector3 fwdLocal = new(0f, 0f, gearTemplate.LocalModelForward.Z < 0f ? -1f : 1f);
+                bh.LocalForwardAxis = fwdLocal;
+                ResolveGearWeaponAnchorsLocal(gearTemplate, gearMesh, fwdLocal, out Vector3 muzzleLocal, out Vector3 breechLocal);
+                bh.MuzzleLocal = muzzleLocal;
+                bh.BreechLocal = breechLocal;
             }
         }
     }
@@ -768,12 +1144,17 @@ public sealed class VehicleVisualInstance
                 ArrayMesh? gearMesh = bh.GearMesh;
                 Node3D? sheared = bh.GearNode;
                 bh.GearNode = null;
+                bh.GearRestLocal = Transform3D.Identity;
                 bh.GearMesh = null;
                 bh.GearTemplate = null;
                 bh.ModularParts = null;
                 bh.ManufacturerRoleIndex = 0f;
+                bh.LocalForwardAxis = new Vector3(0f, 0f, 1f);
+                bh.MuzzleLocal = Vector3.Zero;
+                bh.BreechLocal = Vector3.Zero;
                 bh.MountedModuleId = null;
                 bh.HeatGlow = 0f;
+                _rigState.WeaponRecoil.Remove(bh.Spec.Id);
                 if (sheared is not null && GodotObject.IsInstanceValid(sheared))
                 {
                     Transform3D worldXf = modelInTree

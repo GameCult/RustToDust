@@ -177,4 +177,85 @@ public sealed class CameraJuiceTests
         }
         Assert.InRange(prevFov, 57.9f, 59.0f);
     }
+
+    [Fact]
+    public void CameraJuiceState_DirectionalKick_SpringRiseDecayToZero_AndVectorBlend()
+    {
+        var juice = new CameraJuiceState();
+        Assert.True(juice.IsIdle);
+        Assert.Equal(Vector3.Zero, juice.KickDir);
+        Assert.Equal(0f, juice.KickOffsetMeters);
+
+        // NaN / zero direction / non-positive impulse ignored cleanly
+        juice.ApplyDirectionalKick(Vector3.Zero, 0.3f);
+        juice.ApplyDirectionalKick(new Vector3(float.NaN, 0f, 1f), 0.3f);
+        juice.ApplyDirectionalKick(Vector3.UnitZ, 0f);
+        juice.ApplyDirectionalKick(Vector3.UnitZ, -0.5f);
+        Assert.True(juice.IsIdle);
+
+        // Off-axis weapon kick vector (e.g. firing forward-left -> camera kicks back-right)
+        var rawDir = new Vector3(0.6f, 0.2f, 0.8f);
+        var expectedDir = Vector3.Normalize(rawDir);
+        juice.ApplyDirectionalKick(rawDir, 0.28f);
+        Assert.False(juice.IsIdle);
+        Assert.True(Vector3.Distance(juice.KickDir, expectedDir) < 1e-4f);
+
+        // Spring rises smoothly (not teleporting to peak on frame 0) and peaks near target
+        const float dt = 1f / 120f;
+        float peakMag = 0f;
+        int peakFrame = -1;
+        for (int i = 0; i < 120; i++)
+        {
+            juice.Update(dt, localSpeedMps: 0f, isVtol: false);
+            float mag = juice.KickOffsetMeters;
+            if (i == 0)
+            {
+                Assert.InRange(mag, 0.005f, 0.12f);
+            }
+            if (mag > peakMag)
+            {
+                peakMag = mag;
+                peakFrame = i;
+            }
+        }
+        Assert.InRange(peakFrame, 2, 14);
+        Assert.InRange(peakMag, 0.20f, 0.36f);
+        Assert.True(juice.IsIdle, $"Expected directional kick spring to settle to exact zero after 1.0s, got offset={juice.KickOffset}");
+
+        // ComputeOffsets includes directional kick vector while preserving scalar recoil
+        juice.ApplyDirectionalKick(Vector3.UnitX, 0.25f);
+        for (int i = 0; i < 5; i++)
+        {
+            juice.Update(dt, localSpeedMps: 0f, isVtol: false);
+        }
+        juice.ComputeOffsets(out Vector3 off, out float pitch, out float yaw, out float roll);
+        Assert.True(off.X > 0.05f);
+        Assert.Equal(0f, pitch);
+        Assert.Equal(0f, yaw);
+        Assert.Equal(0f, roll);
+
+        // Reset zeroes kick vector immediately
+        juice.Reset();
+        Assert.True(juice.IsIdle);
+        Assert.Equal(Vector3.Zero, juice.KickDir);
+        Assert.Equal(0f, juice.KickOffsetMeters);
+    }
+
+    [Fact]
+    public void CameraJuiceState_DirectionalKick_ClampsRapidBursts()
+    {
+        var juice = new CameraJuiceState();
+        for (int i = 0; i < 20; i++)
+        {
+            juice.ApplyDirectionalKick(Vector3.UnitZ, 0.50f);
+        }
+        float maxSeen = 0f;
+        for (int i = 0; i < 180; i++)
+        {
+            juice.Update(1f / 120f, localSpeedMps: 0f, isVtol: false);
+            maxSeen = MathF.Max(maxSeen, juice.KickOffsetMeters);
+        }
+        Assert.InRange(maxSeen, 0.35f, 0.651f);
+        Assert.True(juice.IsIdle);
+    }
 }

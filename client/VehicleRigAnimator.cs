@@ -100,6 +100,27 @@ public static class VehicleRigAnimator
         public required Transform3D RestModelTransform;
     }
 
+    public sealed class RecoilSpringState
+    {
+        public float OffsetMeters;
+        public float VelocityMps;
+    }
+
+    private const float RecoilMaxSubDt = 1f / 240f;
+    private const float BarrelRecoilOmega = 28.0f;
+    private const float BarrelRecoilZeta = 0.98f;
+    private const float MinBarrelKickMeters = 0.08f;
+    private const float MaxBarrelKickMeters = 0.45f;
+    private const float BarrelZeroPosEps = 1e-4f;
+    private const float BarrelZeroVelEps = 1e-3f;
+
+    private const float HullRecoilOmega = 14.0f;
+    private const float HullRecoilZeta = 0.80f;
+    private const float MaxHullRecoilPitchRad = 0.085f;
+    private const float MaxHullRecoilRollRad = 0.065f;
+    private const float HullZeroPosEps = 1e-4f;
+    private const float HullZeroVelEps = 1e-3f;
+
     public sealed class RigState
     {
         public float WheelSpinRad;
@@ -116,6 +137,96 @@ public static class VehicleRigAnimator
         public float WalkBlend;
         public BreakerMechRig? BreakerRig;
         public WalkerVisualRig? WalkerRig;
+        public readonly Dictionary<string, RecoilSpringState> WeaponRecoil = new(StringComparer.Ordinal);
+        public float HullRecoilPitchRad;
+        public float HullRecoilPitchVel;
+        public float HullRecoilRollRad;
+        public float HullRecoilRollVel;
+        internal bool HullRecoilDirty;
+        internal Transform3D? FallbackRestModelTransform;
+        internal List<string>? RecoilRemoveScratch;
+
+        public bool HasActiveRecoil =>
+            WeaponRecoil.Count > 0 ||
+            HullRecoilPitchRad != 0f ||
+            HullRecoilPitchVel != 0f ||
+            HullRecoilRollRad != 0f ||
+            HullRecoilRollVel != 0f;
+    }
+
+    /// <summary>
+    /// Fires a display-only spring-damper recoil impulse on <paramref name="visual"/>:
+    /// kicks the mounted barrel smoothly back along local <c>-forward</c> and applies a subtle
+    /// chassis suspension pitch/roll torque impulse opposite <paramref name="dirWorld"/>.
+    /// Zero simulation authority; decays smoothly with real <c>dt</c> to exact zero (no idle drift).
+    /// </summary>
+    public static void TriggerWeaponRecoil(
+        VehicleVisualInstance visual,
+        string? hardpointId,
+        float impulseNorm,
+        Vector3 dirWorld)
+    {
+        if (visual is null || !float.IsFinite(impulseNorm) || impulseNorm <= 0f)
+        {
+            return;
+        }
+
+        float imp = Math.Clamp(impulseNorm, 0f, 1.0f);
+        RigState st = visual.RigState;
+
+        // 1. Per-hardpoint barrel kickback velocity impulse (critically damped hydraulic return)
+        Vector3 relPosInRoot = Vector3.Zero;
+        if (!string.IsNullOrEmpty(hardpointId))
+        {
+            if (visual.TryGetHardpointRecoilInfo(hardpointId, out Vector3 rel))
+            {
+                relPosInRoot = rel;
+            }
+            if (!st.WeaponRecoil.TryGetValue(hardpointId, out RecoilSpringState? spring))
+            {
+                spring = new RecoilSpringState();
+                st.WeaponRecoil[hardpointId] = spring;
+            }
+
+            float targetPeak = Math.Clamp(MinBarrelKickMeters * MathF.Min(1f, imp * 2f) + imp * (MaxBarrelKickMeters - MinBarrelKickMeters), 0f, MaxBarrelKickMeters);
+            float vImpulse = targetPeak * BarrelRecoilOmega * MathF.E;
+            float maxVel = MaxBarrelKickMeters * BarrelRecoilOmega * MathF.E;
+            spring.VelocityMps = Math.Clamp(spring.VelocityMps + vImpulse, -maxVel, maxVel);
+        }
+
+        // 2. Chassis suspension pitch/roll torque impulse opposite firing direction in vehicle local space
+        Basis rootBasis = visual.Root.IsInsideTree()
+            ? visual.Root.GlobalTransform.Basis.Orthonormalized()
+            : visual.Root.Transform.Basis.Orthonormalized();
+        Vector3 dirLocal;
+        if (float.IsFinite(dirWorld.X) && float.IsFinite(dirWorld.Y) && float.IsFinite(dirWorld.Z) && dirWorld.LengthSquared() > 1e-6f)
+        {
+            dirLocal = rootBasis.Inverse() * dirWorld.Normalized();
+        }
+        else
+        {
+            dirLocal = new Vector3(0f, 0f, 1f);
+        }
+        dirLocal = SanitizeVec(dirLocal);
+        float dLen = dirLocal.Length();
+        dirLocal = dLen > 1e-5f ? dirLocal / dLen : new Vector3(0f, 0f, 1f);
+
+        // Lever arm bonus for high-mounted guns (e.g. Manticore tail cannon)
+        float lever = 1f + Math.Clamp((relPosInRoot.Y - 0.5f) * 0.2f, -0.2f, 0.45f);
+        float peakHullRad = imp * 0.055f * lever;
+        float hullVScale = peakHullRad * HullRecoilOmega * MathF.E;
+
+        // Godot vehicle local (+Z fwd, +Y up, +X left):
+        //   firing +Z pushes chassis -Z -> nose UP = negative rotation around +X
+        //   firing +X pushes chassis -X -> left side UP = positive rotation around +Z
+        float pitchVelImpulse = -dirLocal.Z * hullVScale;
+        float rollVelImpulse = dirLocal.X * hullVScale * 0.85f;
+
+        float maxPitchVel = MaxHullRecoilPitchRad * HullRecoilOmega * MathF.E;
+        float maxRollVel = MaxHullRecoilRollRad * HullRecoilOmega * MathF.E;
+        st.HullRecoilPitchVel = Math.Clamp(st.HullRecoilPitchVel + pitchVelImpulse, -maxPitchVel, maxPitchVel);
+        st.HullRecoilRollVel = Math.Clamp(st.HullRecoilRollVel + rollVelImpulse, -maxRollVel, maxRollVel);
+        st.HullRecoilDirty = true;
     }
 
     public static void Update(
@@ -224,6 +335,12 @@ public static class VehicleRigAnimator
         RigState st = visual.RigState;
         st.ElapsedSeconds += dt;
 
+        // 0. Step recoil spring-dampers first so hull pitch/roll applies on the same frame
+        if (dt > 0f && st.HasActiveRecoil)
+        {
+            StepRecoilSprings(st, dt);
+        }
+
         Vector3 fwd = worldBasis.Z;
         fwd.Y = 0f;
         fwd = fwd.LengthSquared() > 1e-5f ? fwd.Normalized() : new Vector3(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
@@ -287,7 +404,136 @@ public static class VehicleRigAnimator
                 break;
         }
 
+        // 3. Apply per-hardpoint barrel recoil kickback (or snap back to exact rest when settled)
+        if (st.WeaponRecoil.Count > 0)
+        {
+            ApplyBarrelRecoilOffsets(visual, st);
+        }
+
         st.PrevForwardSpeed = forwardSpeed;
+    }
+
+    private static void StepRecoilSprings(RigState st, float dt)
+    {
+        int steps = Math.Max(1, (int)MathF.Ceiling(dt / RecoilMaxSubDt));
+        float h = dt / steps;
+
+        // Barrel springs
+        if (st.WeaponRecoil.Count > 0)
+        {
+            const float k = BarrelRecoilOmega * BarrelRecoilOmega;
+            const float c = 2f * BarrelRecoilZeta * BarrelRecoilOmega;
+            foreach (var sp in st.WeaponRecoil.Values)
+            {
+                float x = sp.OffsetMeters;
+                float v = sp.VelocityMps;
+                for (int i = 0; i < steps; i++)
+                {
+                    float a = -k * x - c * v;
+                    v += a * h;
+                    x += v * h;
+                    if (x < 0f)
+                    {
+                        x = 0f;
+                        if (v < 0f) v = 0f;
+                    }
+                    else if (x > MaxBarrelKickMeters)
+                    {
+                        x = MaxBarrelKickMeters;
+                        if (v > 0f) v = 0f;
+                    }
+                }
+                if (x < BarrelZeroPosEps && MathF.Abs(v) < BarrelZeroVelEps)
+                {
+                    x = 0f;
+                    v = 0f;
+                }
+                sp.OffsetMeters = x;
+                sp.VelocityMps = v;
+            }
+        }
+
+        // Hull suspension pitch/roll springs
+        if (st.HullRecoilPitchRad != 0f || st.HullRecoilPitchVel != 0f ||
+            st.HullRecoilRollRad != 0f || st.HullRecoilRollVel != 0f)
+        {
+            const float kh = HullRecoilOmega * HullRecoilOmega;
+            const float ch = 2f * HullRecoilZeta * HullRecoilOmega;
+            float px = st.HullRecoilPitchRad;
+            float pv = st.HullRecoilPitchVel;
+            float rx = st.HullRecoilRollRad;
+            float rv = st.HullRecoilRollVel;
+
+            for (int i = 0; i < steps; i++)
+            {
+                float pa = -kh * px - ch * pv;
+                pv += pa * h;
+                px += pv * h;
+                if (px > MaxHullRecoilPitchRad) { px = MaxHullRecoilPitchRad; if (pv > 0f) pv = 0f; }
+                else if (px < -MaxHullRecoilPitchRad) { px = -MaxHullRecoilPitchRad; if (pv < 0f) pv = 0f; }
+
+                float ra = -kh * rx - ch * rv;
+                rv += ra * h;
+                rx += rv * h;
+                if (rx > MaxHullRecoilRollRad) { rx = MaxHullRecoilRollRad; if (rv > 0f) rv = 0f; }
+                else if (rx < -MaxHullRecoilRollRad) { rx = -MaxHullRecoilRollRad; if (rv < 0f) rv = 0f; }
+            }
+
+            if (MathF.Abs(px) < HullZeroPosEps && MathF.Abs(pv) < HullZeroVelEps) { px = 0f; pv = 0f; }
+            if (MathF.Abs(rx) < HullZeroPosEps && MathF.Abs(rv) < HullZeroVelEps) { rx = 0f; rv = 0f; }
+
+            st.HullRecoilPitchRad = px;
+            st.HullRecoilPitchVel = pv;
+            st.HullRecoilRollRad = rx;
+            st.HullRecoilRollVel = rv;
+            st.HullRecoilDirty = true;
+        }
+    }
+
+    private static void ApplyBarrelRecoilOffsets(VehicleVisualInstance visual, RigState st)
+    {
+        List<string>? toRemove = null;
+        foreach (var (hpId, sp) in st.WeaponRecoil)
+        {
+            bool ok = visual.TrySetHardpointRecoilOffset(hpId, sp.OffsetMeters);
+            if (!ok || (sp.OffsetMeters == 0f && sp.VelocityMps == 0f))
+            {
+                toRemove ??= (st.RecoilRemoveScratch ??= new List<string>(4));
+                toRemove.Add(hpId);
+            }
+        }
+        if (toRemove is not null)
+        {
+            for (int i = 0; i < toRemove.Count; i++)
+            {
+                st.WeaponRecoil.Remove(toRemove[i]);
+            }
+            toRemove.Clear();
+        }
+    }
+
+    private static void ApplyFallbackHullRecoilTilt(VehicleVisualInstance visual, RigState st)
+    {
+        if (!st.HullRecoilDirty)
+        {
+            return;
+        }
+        if (visual.GetNamedNode("Chassis") is { } chassis && visual.TryGetRestLocal("Chassis", out var restChassis))
+        {
+            Basis tilt = new Basis(Vector3.Right, st.HullRecoilPitchRad) * new Basis(Vector3.Back, st.HullRecoilRollRad);
+            chassis.Transform = new Transform3D(tilt * restChassis.Basis, restChassis.Origin);
+        }
+        else
+        {
+            Transform3D restModel = st.FallbackRestModelTransform ??= visual.ModelRoot.Transform;
+            Basis tilt = new Basis(Vector3.Right, st.HullRecoilPitchRad) * new Basis(Vector3.Back, st.HullRecoilRollRad);
+            visual.ModelRoot.Transform = new Transform3D(tilt, Vector3.Zero) * restModel;
+        }
+        if (st.HullRecoilPitchRad == 0f && st.HullRecoilPitchVel == 0f &&
+            st.HullRecoilRollRad == 0f && st.HullRecoilRollVel == 0f)
+        {
+            st.HullRecoilDirty = false;
+        }
     }
 
     private static void UpdateTurretAndTorso(
@@ -392,8 +638,14 @@ public static class VehicleRigAnimator
 
         if (visual.GetNamedNode("Chassis") is { } chassis && visual.TryGetRestLocal("Chassis", out var restChassis))
         {
-            Basis tilt = new Basis(Vector3.Right, st.ChassisPitchRad) * new Basis(Vector3.Back, st.ChassisRollRad);
+            Basis tilt = new Basis(Vector3.Right, st.ChassisPitchRad + st.HullRecoilPitchRad) *
+                         new Basis(Vector3.Back, st.ChassisRollRad + st.HullRecoilRollRad);
             chassis.Transform = new Transform3D(tilt * restChassis.Basis, restChassis.Origin);
+            if (st.HullRecoilPitchRad == 0f && st.HullRecoilRollRad == 0f) st.HullRecoilDirty = false;
+        }
+        else
+        {
+            ApplyFallbackHullRecoilTilt(visual, st);
         }
     }
 
@@ -416,8 +668,14 @@ public static class VehicleRigAnimator
 
         if (visual.GetNamedNode("Chassis") is { } chassis && visual.TryGetRestLocal("Chassis", out var restChassis))
         {
-            Basis tilt = new Basis(Vector3.Right, st.ChassisPitchRad) * new Basis(Vector3.Back, st.ChassisRollRad);
+            Basis tilt = new Basis(Vector3.Right, st.ChassisPitchRad + st.HullRecoilPitchRad) *
+                         new Basis(Vector3.Back, st.ChassisRollRad + st.HullRecoilRollRad);
             chassis.Transform = new Transform3D(tilt * restChassis.Basis, restChassis.Origin);
+            if (st.HullRecoilPitchRad == 0f && st.HullRecoilRollRad == 0f) st.HullRecoilDirty = false;
+        }
+        else
+        {
+            ApplyFallbackHullRecoilTilt(visual, st);
         }
     }
 
@@ -456,6 +714,7 @@ public static class VehicleRigAnimator
                 SetJointAngle(j, clampedTilt);
             }
         }
+        ApplyFallbackHullRecoilTilt(visual, st);
     }
 
     private static void UpdateWalkerFromSnapshot(
@@ -474,8 +733,9 @@ public static class VehicleRigAnimator
             return;
         }
 
-        float leanPitch = (float.IsFinite(snap.LeanPitch) ? snap.LeanPitch : 0f) + (isScrambling ? 0.045f : 0f);
-        float leanRoll = float.IsFinite(snap.LeanRoll) ? snap.LeanRoll : 0f;
+        float leanPitch = (float.IsFinite(snap.LeanPitch) ? snap.LeanPitch : 0f) + (isScrambling ? 0.045f : 0f) + st.HullRecoilPitchRad;
+        float leanRoll = (float.IsFinite(snap.LeanRoll) ? snap.LeanRoll : 0f) + st.HullRecoilRollRad;
+        if (st.HullRecoilPitchRad == 0f && st.HullRecoilRollRad == 0f) st.HullRecoilDirty = false;
         var pelvisOffset = float.IsFinite(snap.PelvisOffset.X) && float.IsFinite(snap.PelvisOffset.Y) && float.IsFinite(snap.PelvisOffset.Z)
             ? snap.PelvisOffset
             : System.Numerics.Vector3.Zero;
@@ -540,6 +800,7 @@ public static class VehicleRigAnimator
             {
                 AnimateManticoreTail(visual, st, relYaw, aimPitchRad, blend);
             }
+            ApplyFallbackHullRecoilTilt(visual, st);
             return;
         }
 
@@ -580,12 +841,13 @@ public static class VehicleRigAnimator
         float bob = isSpiderCrawl
             ? 0f
             : walkBlend * 0.08f * geom.ModelRideHeight * (0.5f - 0.5f * MathF.Cos(2f * st.WalkCyclePhase));
-        float leanPitch = isSpiderCrawl
+        float leanPitch = (isSpiderCrawl
             ? (isScrambling ? 0.045f : 0f)
-            : walkBlend * Math.Clamp(forwardSpeed / 22f, -0.07f, 0.09f) + (isScrambling ? 0.045f : 0f);
-        float leanRoll = isSpiderCrawl
+            : walkBlend * Math.Clamp(forwardSpeed / 22f, -0.07f, 0.09f) + (isScrambling ? 0.045f : 0f)) + st.HullRecoilPitchRad;
+        float leanRoll = (isSpiderCrawl
             ? 0f
-            : walkBlend * Math.Clamp(-lateralSpeed / 26f - steerCmd * 0.04f, -0.06f, 0.06f);
+            : walkBlend * Math.Clamp(-lateralSpeed / 26f - steerCmd * 0.04f, -0.06f, 0.06f)) + st.HullRecoilRollRad;
+        if (st.HullRecoilPitchRad == 0f && st.HullRecoilRollRad == 0f) st.HullRecoilDirty = false;
         var pelvisOffset = new System.Numerics.Vector3(0f, -bob - (isScrambling ? 0.08f : 0f), 0f);
 
         var qLean = System.Numerics.Quaternion.CreateFromYawPitchRoll(0f, leanPitch, leanRoll);
