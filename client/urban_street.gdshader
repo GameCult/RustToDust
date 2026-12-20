@@ -422,7 +422,8 @@ void fragment() {
 			}
 			alb = mix(alb * porphyry_tint, warm_mortar, joint_mask * 0.56);
 
-			float lane_wear = (v_surf == 1) ? exp(-pow(v_m / max(1.6, w_road * 0.48), 2.0)) : smoothstep(0.35, 0.85, macro_h) * 0.55;
+			float lw = v_m / max(1.6, w_road * 0.48);
+			float lane_wear = (v_surf == 1) ? exp(-(lw * lw)) : smoothstep(0.35, 0.85, macro_h) * 0.55;
 			float dry_rough = clamp(p_ormh.g, 0.50, 0.92);
 			dry_rough = mix(dry_rough, clamp(dry_rough - 0.22 - 0.08 * lane_wear, 0.46, 0.82), crown);
 			rough = mix(dry_rough, 0.95, joint_mask * 0.85);
