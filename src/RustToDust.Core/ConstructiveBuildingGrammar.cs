@@ -731,7 +731,7 @@ public static class ConstructiveKitCatalog
         {
             return ConstructiveFacadeStyle.IndustrialSteel;
         }
-        if (matClass == CgaMaterialClass.Concrete || wallPaletteId is 7 or 8)
+        if (matClass == CgaMaterialClass.Concrete || microZone == CgaMicroZone.ModernCommercial || wallPaletteId is 7 or 8)
         {
             return ConstructiveFacadeStyle.VissigenConcrete;
         }

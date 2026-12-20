@@ -2599,7 +2599,8 @@ public sealed class ConstructiveGrammarTests
             $"lowBalconies={lowBalconies}, overlappingBalconies={overlappingBalconies}, " +
             $"diagonalNonSelfBlocked={diagonalNonSelfBlocked}, neighborBlockedChecked={neighborBlockedChecked}");
 
-        Assert.True(emittedBalconies >= 1500, $"Expected >= 1500 SwissCrepis balconies city-wide after exact footprint fix, got {emittedBalconies}");
+        // cut-50b reclassified urban-core ModernCommercial (162) & NW hillside Clavau buildings out of SwissCrepis (1244 balconies).
+        Assert.True(emittedBalconies >= 1150, $"Expected >= 1150 SwissCrepis balconies city-wide after exact footprint fix, got {emittedBalconies}");
         // cut-49b dropped phantom upper-tier WallBays beneath lower-wing roofs, slightly lowering total SwissCrepis eave count (1916).
         Assert.True(emittedEaves >= 1800, $"Expected >= 1800 SwissCrepis roof eaves city-wide after exact footprint fix, got {emittedEaves}");
         Assert.Equal(0, lowBalconies);
@@ -3025,7 +3026,8 @@ public sealed class ConstructiveGrammarTests
             $"denseLowBalconies={denseLowBalconies}, selfPiercingEaves={selfPiercingEaves}, " +
             $"coreCentersChecked={coreCentersChecked}, coreFalseNegatives={coreFalseNegatives}, streakOutsideChecked={streakOutsideChecked}");
 
-        Assert.True(liveBalconies >= 1500, $"Expected >= 1500 live balconies, got {liveBalconies}");
+        // cut-50b reclassified urban-core ModernCommercial (162) & NW hillside Clavau buildings out of SwissCrepis (1244 live balconies).
+        Assert.True(liveBalconies >= 1150, $"Expected >= 1150 live balconies, got {liveBalconies}");
         // cut-49b dropped phantom upper-tier WallBays beneath lower-wing roofs, slightly lowering live eaves (1916).
         Assert.True(liveEaves >= 1800, $"Expected >= 1800 live eaves, got {liveEaves}");
         Assert.Equal(0, denseLowBalconies);

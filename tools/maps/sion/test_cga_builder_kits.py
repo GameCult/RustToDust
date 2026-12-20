@@ -78,18 +78,20 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
             cga_builder.MICRO_RONQUOZ,
             cga_builder.MICRO_SUBURBAN,
             cga_builder.MICRO_CIVIC,
+            cga_builder.MICRO_MODERN_COMMERCIAL,
         ):
-            self.assertTrue(cga_builder.is_kit_covered_wall_bay(mz, std_uuid, 1.6, 1.8))
+            self.assertTrue(cga_builder.is_kit_covered_wall_bay(mz, std_uuid, 1.65, 1.85))
             self.assertTrue(cga_builder.is_kit_covered_wall_bay(mz, std_uuid, 5.0, 3.1))
 
-        # Fortress, hero landmarks, explicit hero flag, interior bays, and narrow/short slivers keep render_parts
+        # Fortress, FortressStone mat_class, hero landmarks, explicit hero flag, interior bays, and narrow/short slivers keep render_parts
         self.assertFalse(cga_builder.is_kit_covered_wall_bay(cga_builder.MICRO_FORTRESS, std_uuid, 5.0, 3.1))
+        self.assertFalse(cga_builder.is_kit_covered_wall_bay(cga_builder.MICRO_OLD_TOWN, std_uuid, 5.0, 3.1, mat_class=cga_builder.MAT_CLASS_FORTRESS_STONE))
         for hero_uuid in cga_builder.HERO_LANDMARK_UUIDS:
             self.assertFalse(cga_builder.is_kit_covered_wall_bay(cga_builder.MICRO_OLD_TOWN, hero_uuid.lower(), 5.0, 3.1))
         self.assertFalse(cga_builder.is_kit_covered_wall_bay(cga_builder.MICRO_OLD_TOWN, std_uuid, 5.0, 3.1, is_hero=True))
         self.assertFalse(cga_builder.is_kit_covered_wall_bay(cga_builder.MICRO_OLD_TOWN, std_uuid, 5.0, 3.1, is_exterior=False))
-        self.assertFalse(cga_builder.is_kit_covered_wall_bay(cga_builder.MICRO_OLD_TOWN, std_uuid, 1.59, 3.1))
-        self.assertFalse(cga_builder.is_kit_covered_wall_bay(cga_builder.MICRO_OLD_TOWN, std_uuid, 5.0, 1.79))
+        self.assertFalse(cga_builder.is_kit_covered_wall_bay(cga_builder.MICRO_OLD_TOWN, std_uuid, 1.64, 3.1))
+        self.assertFalse(cga_builder.is_kit_covered_wall_bay(cga_builder.MICRO_OLD_TOWN, std_uuid, 5.0, 1.84))
 
     def test_wall_bay_geometry_omit_render_preserves_collision(self) -> None:
         pal = {
@@ -369,6 +371,75 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
             self.assertEqual(audit["non_manifold_edges"], 0)
             self.assertEqual(audit["degenerate_tris"], 0)
             self.assertEqual(audit["open_perimeter_gaps"], 0)
+
+    def test_modern_commercial_and_stepback_wall_bays(self) -> None:
+        flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
+
+        # 1. Place du Scex large flat-roof urban-core building -> MICRO_MODERN_COMMERCIAL (NOT MICRO_RONQUOZ)
+        #    Plus a step-back upper penthouse (>= 2.2m above main eave, >= 6.0 m^2) that must emit
+        #    ZONE_WALL_BAY chains + ConstructiveSegmentRecords rather than a blank ZONE_ROOF_SEGMENT shaft.
+        #    Main box: 32m x 30m (area_box=960 > 750), eave=12.4m; upper stepback roof at 15.8m over 12m x 10m.
+        cx, cz = 15.0, -70.0  # LV95 (2594165, 1120120) -> Place du Scex
+        x0, x1, z0, z1 = cx - 16.0, cx + 16.0, cz - 15.0, cz + 15.0
+        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        fl_rtd = [np.array([[x, 0.0, z] for x, z in corners], dtype=np.float64)]
+        w_rtd = [
+            np.array([
+                [corners[i][0], 0.0, corners[i][1]],
+                [corners[(i + 1) % 4][0], 0.0, corners[(i + 1) % 4][1]],
+                [corners[(i + 1) % 4][0], 12.4, corners[(i + 1) % 4][1]],
+                [corners[i][0], 12.4, corners[i][1]],
+            ], dtype=np.float64)
+            for i in range(4)
+        ]
+        # Main flat roof (y=12.4) + step-back penthouse flat roof (y=15.8, 12m x 10m = 120 m^2)
+        sx0, sx1, sz0, sz1 = cx - 6.0, cx + 6.0, cz - 5.0, cz + 5.0
+        r_rtd = [
+            np.array([[x0, 12.4, z0], [x1, 12.4, z0], [x1, 12.4, z1], [x0, 12.4, z1]], dtype=np.float64),
+            np.array([[sx0, 15.8, sz0], [sx1, 15.8, sz0], [sx1, 15.8, sz1], [sx0, 15.8, sz1]], dtype=np.float64),
+        ]
+        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
+        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        tx = int(math.floor((cx + cga_builder.HALF_EXTENT_M) / cga_builder.TILE_SIZE_M))
+        tz = int(math.floor((cz + cga_builder.HALF_EXTENT_M) / cga_builder.TILE_SIZE_M))
+
+        bldg = cga_builder.build_cga_building(
+            building_id=0, egid=3001, uuid="{66666666-6666-6666-6666-666666666666}",
+            name="", objektart="Gebaeude Einzelhaus",
+            pts_enz=pts_enz, w_rtd=w_rtd, r_rtd=r_rtd, fl_rtd=fl_rtd, s_rtd=[],
+            sample_terrain_fn=flat_terrain, tx=tx, tz=tz, local_slot=0,
+        )
+        self.assertEqual(bldg.micro_zone, cga_builder.MICRO_MODERN_COMMERCIAL)
+        self.assertEqual(bldg.arch_style, cga_builder.ARCH_RESIDENTIAL)
+
+        # Must have WallBay segments reaching >= 15.5m for the stepback penthouse, and NO RoofSegment
+        # zone spanning >= 2.2m vertically down to 12.4m.
+        self.assertTrue(
+            any(s.y_top >= 15.5 and s.y_bot <= 12.6 for s in bldg.constructive_segments),
+            "Expected stepback penthouse to emit real ZONE_WALL_BAY ConstructiveSegmentRecords.",
+        )
+        for z in bldg.zones:
+            if z.zone_kind == cga_builder.ZONE_ROOF_SEGMENT and z.bounds_max[1] >= 15.5:
+                self.assertLess(
+                    float(z.bounds_max[1] - z.bounds_min[1]), 1.0,
+                    f"Upper RoofSegment must clamp wedge base to roof soffit instead of extruding a shaft: {z.bounds_min[1]}..{z.bounds_max[1]}",
+                )
+
+        # 2. Av. de France commercial corridor -> MICRO_MODERN_COMMERCIAL
+        mz_av_france, _ = cga_builder.classify_sion_micro_zone(
+            "Gebaeude Einzelhaus", "",
+            np.array([[2593450.0, 1119700.0, 500.0], [2593465.0, 1119715.0, 512.0]], dtype=np.float64),
+            [], 0.0, 12.0, uuid="{77777777-7777-7777-7777-777777777777}",
+        )
+        self.assertEqual(mz_av_france, cga_builder.MICRO_MODERN_COMMERCIAL)
+
+        # 3. NW hillside Chemin du Calvaire exclusion -> MICRO_CLAVAU
+        mz_calvaire, _ = cga_builder.classify_sion_micro_zone(
+            "Gebaeude Einzelhaus", "",
+            np.array([[2593820.0, 1120540.0, 538.0], [2593832.0, 1120552.0, 548.0]], dtype=np.float64),
+            [], 38.0, 48.0, uuid="{88888888-8888-8888-8888-888888888888}",
+        )
+        self.assertEqual(mz_calvaire, cga_builder.MICRO_CLAVAU)
 
 
 if __name__ == "__main__":

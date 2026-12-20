@@ -346,7 +346,7 @@ def main() -> None:
                     lx, lz = float(p.x + nx * off), float(p.y + nz * off)
                     pt_l = Point(lx, lz)
                     if not any(bldg_boxes[int(bi)].contains(pt_l) for bi in bldg_tree.query(pt_l)) and not _in_water(lx, lz):
-                        yaw = math.atan2(-nz, -nx)
+                        yaw = math.atan2(-nx, -nz)
                         lantern_candidates.append((lx, 0.0, lz, yaw))
                         if len(mailbox_candidates) < 60 and int(s_l) % 100 < 20:
                             mailbox_candidates.append((lx, 0.0, lz, yaw))

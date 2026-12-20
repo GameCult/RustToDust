@@ -171,7 +171,9 @@ public sealed class SionKitRuntimeTests
 
         var excludedNamed = namedBuildings
             .Where(b => SionTileMeshStaging.IsNamedBespokeNonResidentialLandmark(b.Name) ||
-                        (b.MicroZone != CgaMicroZone.OldTown && b.MicroZone != CgaMicroZone.Civic))
+                        (b.MicroZone != CgaMicroZone.OldTown &&
+                         b.MicroZone != CgaMicroZone.Civic &&
+                         b.MicroZone != CgaMicroZone.ModernCommercial))
             .ToArray();
         Assert.NotEmpty(excludedNamed);
 
@@ -329,8 +331,16 @@ public sealed class SionKitRuntimeTests
             Assert.True(expectedGroundZones >= 4, $"Expected >=4 ground-floor WallBay zones on building {id}, got {expectedGroundZones}");
 
             var staged = SionTileMeshStaging.BuildKitTile(catalog, bm.Tx, bm.Tz, destruction: null, terrain: null);
-            var groundShops = staged.SlotInstances[SionKitCatalog.SlotIndex(kitId, SionKitPieceRole.GroundShop)];
-            Assert.Contains(groundShops, inst =>
+            var groundCands = new System.Collections.Generic.List<StagedKitInstance>();
+            groundCands.AddRange(staged.SlotInstances[SionKitCatalog.SlotIndex(kitId, SionKitPieceRole.GroundShop)]);
+            groundCands.AddRange(staged.SlotInstances[SionKitCatalog.SlotIndex(kitId, SionKitPieceRole.WallSolid)]);
+            if (kitId == SionKitId.OldTownHeritage)
+            {
+                groundCands.AddRange(staged.GetOptionalSlotInstances("oldtown_heritage_ground_arcade_colonnade"));
+                groundCands.AddRange(staged.GetOptionalSlotInstances("oldtown_heritage_ground_rusticated_arch"));
+                groundCands.AddRange(staged.GetOptionalSlotInstances(SionKitCatalog.OldTownGroundNoAwningKey));
+            }
+            Assert.Contains(groundCands, inst =>
                 inst.Position.X >= bm.BoundsMin.X - 1f && inst.Position.X <= bm.BoundsMax.X + 1f &&
                 inst.Position.Z >= bm.BoundsMin.Z - 1f && inst.Position.Z <= bm.BoundsMax.Z + 1f &&
                 MathF.Abs(inst.Position.Y - minGroundWallY) <= 0.05f);
@@ -595,5 +605,168 @@ public sealed class SionKitRuntimeTests
                 Directory.Delete(tempSionDir, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void ReplacedLandmarkBids_MasksAllRenderZonesWhileKeepingCollision_AndRoofAccessoriesStageWithZoneCollapseChannel()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+
+        // 1. Valere (bid=451) and Tourbillon (bid=1370) must have 100% of render triangles zeroed in BuildRcgaTile
+        //    while preserving collision slice counts for physics, minimap, and wall breach tests.
+        foreach (ushort landmarkBid in new ushort[] { 451, 1370 })
+        {
+            var bm = catalog.Buildings[landmarkBid];
+            Assert.True(catalog.TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) && tile is not null);
+            var staged = SionTileMeshStaging.BuildRcgaTile(catalog, bm.Tx, bm.Tz);
+            var unpacked = tile!.GetOrBuildUnpackedRenderTile();
+
+            int bSlot = -1;
+            for (int bi = 0; bi < tile.Buildings.Length; bi++)
+            {
+                if (tile.Buildings[bi].BuildingId == landmarkBid)
+                {
+                    bSlot = bi;
+                    break;
+                }
+            }
+            Assert.True(bSlot >= 0, $"Expected building {landmarkBid} in tile ({bm.Tx},{bm.Tz}).");
+
+            ref readonly var bh = ref tile.Buildings[bSlot];
+            int cursor = unpacked.BldgIdxOffsets[bSlot];
+            int colTris = 0;
+            for (int z = 0; z < bh.ZoneCount; z++)
+            {
+                ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
+                colTris += sl.ColIndexCount / 3;
+                for (int k = 0; k < sl.RenderIndexCount; k++)
+                {
+                    Assert.Equal(0, staged.BaseIndices[cursor + k]);
+                }
+                cursor += sl.RenderIndexCount;
+            }
+            Assert.True(colTris > 0, $"Replaced landmark bid={landmarkBid} must keep collision triangles intact.");
+        }
+
+        // 2. Roof accessories (dormers, Valais chimneys, rooftop HVAC) and ModernCommercial/OldTown/Ronquoz
+        //    expansion pieces must emit with valid zone collapse CustomData.X and <=45% OldTown ground awnings.
+        int dormerCount = 0;
+        int chimneyCount = 0;
+        int hvacCount = 0;
+        int colonnadeCount = 0;
+        int rusticatedCount = 0;
+        int julietteCount = 0;
+        int timberEaveCount = 0;
+        int modernCommCount = 0;
+        int ronquozExpansionCount = 0;
+        int oldTownGroundShops = 0;
+        int oldTownGroundTotal = 0;
+
+        for (int tz = 4; tz <= 11; tz++)
+        {
+            for (int tx = 4; tx <= 11; tx++)
+            {
+                if (!catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null) continue;
+                var staged = SionTileMeshStaging.BuildKitTile(catalog, tx, tz, destruction: null, terrain: null);
+                dormerCount += staged.GetOptionalSlotInstances("oldtown_heritage_roof_dormer_lucarne").Length;
+                chimneyCount += staged.GetOptionalSlotInstances("oldtown_heritage_roof_chimney_valais").Length;
+                hvacCount += staged.GetOptionalSlotInstances("ronquoz_industrial_roof_hvac").Length;
+                colonnadeCount += staged.GetOptionalSlotInstances("oldtown_heritage_ground_arcade_colonnade").Length;
+                rusticatedCount += staged.GetOptionalSlotInstances("oldtown_heritage_ground_rusticated_arch").Length;
+                julietteCount += staged.GetOptionalSlotInstances("oldtown_heritage_wall_juliette_balcony").Length;
+                timberEaveCount += staged.GetOptionalSlotInstances("oldtown_heritage_eave_timber_bracket").Length;
+                ronquozExpansionCount += staged.GetOptionalSlotInstances("ronquoz_industrial_office_entry").Length;
+                ronquozExpansionCount += staged.GetOptionalSlotInstances("ronquoz_industrial_loading_canopy").Length;
+                ronquozExpansionCount += staged.GetOptionalSlotInstances("ronquoz_industrial_clerestory_bay").Length;
+
+                for (int r = 0; r < SionKitCatalog.RoleCount; r++)
+                {
+                    modernCommCount += staged.SlotInstances[SionKitCatalog.SlotIndex(SionKitId.ModernCommercial, (SionKitPieceRole)r)].Length;
+                }
+
+                // Verify OldTown ground awning ratio (GroundShop vs no-awning/rusticated/colonnade) in OldTown core tiles
+                if (tx is >= 6 and <= 8 && tz is >= 5 and <= 7)
+                {
+                    int gs = staged.SlotInstances[SionKitCatalog.SlotIndex(SionKitId.OldTownHeritage, SionKitPieceRole.GroundShop)].Length;
+                    int na = staged.GetOptionalSlotInstances(SionKitCatalog.OldTownGroundNoAwningKey).Length;
+                    int ru = staged.GetOptionalSlotInstances("oldtown_heritage_ground_rusticated_arch").Length;
+                    int co = staged.GetOptionalSlotInstances("oldtown_heritage_ground_arcade_colonnade").Length * 2;
+                    oldTownGroundShops += gs;
+                    oldTownGroundTotal += gs + na + ru + co;
+                }
+            }
+        }
+
+        Assert.True(dormerCount > 0, "Expected pitched-roof dormer lucarnes across Sion.");
+        Assert.True(chimneyCount > 0, "Expected Valais roof chimneys across Sion.");
+        Assert.True(hvacCount > 0, "Expected flat-roof HVAC units across Sion.");
+        Assert.True(colonnadeCount > 0, "Expected OldTown ground arcade colonnades.");
+        Assert.True(rusticatedCount > 0, "Expected OldTown ground rusticated arches.");
+        Assert.True(julietteCount > 0, "Expected OldTown Juliette balconies.");
+        Assert.True(timberEaveCount > 0, "Expected OldTown/Clavau timber bracket eaves.");
+        Assert.True(modernCommCount > 0, "Expected Kit 5 ModernCommercial instances.");
+        Assert.True(ronquozExpansionCount > 0, "Expected Ronquoz industrial expansion instances.");
+        Assert.True(oldTownGroundTotal > 0);
+        double awningRatio = (double)oldTownGroundShops / oldTownGroundTotal;
+        Assert.True(awningRatio <= 0.45, $"OldTown ground awnings must be <=45%, got {awningRatio:P1} ({oldTownGroundShops}/{oldTownGroundTotal}).");
+
+        // Verify roof accessories vanish when their RoofSegment zone collapses
+        var replacedBids = SionKitCatalog.GetReplacedLandmarkBids();
+        CgaBuildingMeta bWithDormer = default;
+        bool foundDormerBldg = false;
+        foreach (var b in catalog.Buildings)
+        {
+            if (replacedBids.Contains(b.BuildingId)) continue;
+            if (!SionTileMeshStaging.IsBuildingKitEligible(in b, out var k)) continue;
+            if (k != SionKitId.OldTownHeritage && k != SionKitId.SwissCrepis) continue;
+            bool hasKitWall = false;
+            bool hasPitchedRoof = false;
+            foreach (var z in catalog.GetZonesForBuilding(b.BuildingId))
+            {
+                if (z.Kind == CgaZoneKind.WallBay &&
+                    z.MaterialClass != CgaMaterialClass.FortressStone &&
+                    z.IsExterior && !z.IsOverpassDeck && !z.IsElevatedSpan)
+                {
+                    hasKitWall = true;
+                }
+                if (z.Kind == CgaZoneKind.RoofSegment &&
+                    (z.BoundsMax.Y - z.BoundsMin.Y) >= 1.4f &&
+                    MathF.Max(z.BoundsMax.X - z.BoundsMin.X, z.BoundsMax.Z - z.BoundsMin.Z) >= 7.0f)
+                {
+                    hasPitchedRoof = true;
+                }
+            }
+            if (hasKitWall && hasPitchedRoof)
+            {
+                bWithDormer = b;
+                foundDormerBldg = true;
+                break;
+            }
+        }
+        Assert.True(foundDormerBldg, "Expected at least one eligible OldTown/SwissCrepis pitched building.");
+        var dState = new SionCityDestructionState(catalog);
+        var bTileStaged = SionTileMeshStaging.BuildKitTile(catalog, bWithDormer.Tx, bWithDormer.Tz, dState, terrain: null);
+        var bZones = catalog.GetZonesForBuilding(bWithDormer.BuildingId);
+        ulong roofCollapseMask = 0UL;
+        for (int z = 0; z < bZones.Length; z++)
+        {
+            if (bZones[z].Kind == CgaZoneKind.RoofSegment)
+            {
+                roofCollapseMask |= 1UL << z;
+            }
+        }
+        dState.ApplyFractureState(bWithDormer.BuildingId, roofCollapseMask, roofCollapseMask);
+        var afterCollapse = SionTileMeshStaging.BuildKitTile(catalog, bWithDormer.Tx, bWithDormer.Tz, dState, terrain: null);
+        int beforeDormersAndChimneys =
+            bTileStaged.GetOptionalSlotInstances("oldtown_heritage_roof_dormer_lucarne").Length +
+            bTileStaged.GetOptionalSlotInstances("oldtown_heritage_roof_chimney_valais").Length;
+        int afterDormersAndChimneys =
+            afterCollapse.GetOptionalSlotInstances("oldtown_heritage_roof_dormer_lucarne").Length +
+            afterCollapse.GetOptionalSlotInstances("oldtown_heritage_roof_chimney_valais").Length;
+        Assert.True(beforeDormersAndChimneys > 0, "Selected pitched building tile must emit roof accessories before collapse.");
+        Assert.True(
+            afterDormersAndChimneys < beforeDormersAndChimneys,
+            $"Collapsing RoofSegment zones on building {bWithDormer.BuildingId} must drop roof accessories ({beforeDormersAndChimneys} -> {afterDormersAndChimneys}).");
     }
 }

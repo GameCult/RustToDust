@@ -4583,6 +4583,19 @@ def bake_cga_city(
         f"{len(tile_buildings)}/{TILE_GRID*TILE_GRID} 192m tiles | microZones={dict(sorted(micro_counts.items()))}"
     )
 
+    replaced_landmark_bids: set[int] = set()
+    landmarks_root = out_dir.parent.parent / "kits" / "sion" / "landmarks"
+    if landmarks_root.is_dir():
+        for manifest_path in sorted(landmarks_root.glob("*/placements.json")):
+            try:
+                m_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+                bids = m_doc.get("replaces_cga_bids") or []
+                placements = m_doc.get("placements") or []
+                if bids and placements:
+                    replaced_landmark_bids.update(int(b) for b in bids)
+            except Exception:
+                pass
+
     rcga_hashes: list[bytes] = []
     cga_tile_entries: list[dict] = []
     for (tx, tz), bldgs in sorted(tile_buildings.items()):
@@ -4594,7 +4607,9 @@ def bake_cga_city(
                 f"RCGA tile city_{tx}_{tz}.rcga exceeds {MAX_SINGLE_TILE_RCGA_BYTES // (1024 * 1024)} MiB "
                 f"streaming ceiling: {r_bytes:,} bytes > {MAX_SINGLE_TILE_RCGA_BYTES:,}"
             )
-        l2_tris, l2_bytes = cga_builder.export_city_lod2_glb(tx, tz, bldgs, lod2_path)
+        l2_tris, l2_bytes = cga_builder.export_city_lod2_glb(
+            tx, tz, bldgs, lod2_path, skip_bids=replaced_landmark_bids or None
+        )
         rcga_hashes.append(hashlib.sha256(rcga_path.read_bytes()).digest())
 
         bmins = np.vstack([b.bounds_min for b in bldgs]).min(axis=0)

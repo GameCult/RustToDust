@@ -35,7 +35,7 @@ namespace RustToDust.Tests
             int stadeFloodlights = 0;
             bool foundStadePitch = false;
             int clavauWalls = 0;
-            var microZoneCounts = new int[7];
+            var microZoneCounts = new int[8];
             int multiZoneBuildings = 0;
 
             for (int i = 0; i < catalog.Buildings.Count; i++)
@@ -157,6 +157,7 @@ namespace RustToDust.Tests
             Assert.True(microZoneCounts[(int)CgaMicroZone.Ronquoz] > 50, "Expected Ronquoz/Industrial buildings");
             Assert.True(microZoneCounts[(int)CgaMicroZone.Fortress] >= 10, "Expected Fortress buildings");
             Assert.True(microZoneCounts[(int)CgaMicroZone.Civic] > 0, "Expected Civic buildings");
+            Assert.True(microZoneCounts[(int)CgaMicroZone.ModernCommercial] > 0, "Expected ModernCommercial buildings");
         }
 
         [Fact]

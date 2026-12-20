@@ -100,8 +100,8 @@ namespace RustToDust.Core
     /// </summary>
     public static class SionTileMeshStaging
     {
-        public const float MinKitSegmentSpanUM = 1.6f;
-        public const float MinKitSegmentSpanYM = 1.8f;
+        public const float MinKitSegmentSpanUM = 1.65f;
+        public const float MinKitSegmentSpanYM = 1.85f;
         public const float NarrowAlleyNoAwningClearWidthM = 4.5f;
 
         private readonly record struct NearbyWallSeg(
@@ -315,7 +315,9 @@ namespace RustToDust.Core
             }
             if (!string.IsNullOrWhiteSpace(bm.Name))
             {
-                if (bm.MicroZone != CgaMicroZone.OldTown && bm.MicroZone != CgaMicroZone.Civic)
+                if (bm.MicroZone != CgaMicroZone.OldTown &&
+                    bm.MicroZone != CgaMicroZone.Civic &&
+                    bm.MicroZone != CgaMicroZone.ModernCommercial)
                 {
                     return false;
                 }
@@ -420,12 +422,22 @@ namespace RustToDust.Core
             SionCityCatalog catalog,
             RcgaTileGeometry tile,
             UnpackedRcgaRenderTile unpacked,
-            int[] baseIndices)
+            int[] baseIndices) =>
+            MaskKitCoveredZonesInPlace(catalog, tile, unpacked, baseIndices, replacedBids: null);
+
+        public static void MaskKitCoveredZonesInPlace(
+            SionCityCatalog catalog,
+            RcgaTileGeometry tile,
+            UnpackedRcgaRenderTile unpacked,
+            int[] baseIndices,
+            IReadOnlySet<int>? replacedBids)
         {
+            var activeReplaced = replacedBids ?? SionKitCatalog.GetReplacedLandmarkBids();
             for (int bi = 0; bi < tile.Buildings.Length; bi++)
             {
                 ref readonly var bh = ref tile.Buildings[bi];
-                ulong kitMask = GetKitCoveredZoneMask(catalog, bh.BuildingId);
+                bool isReplacedLandmark = activeReplaced.Count > 0 && activeReplaced.Contains(bh.BuildingId);
+                ulong kitMask = isReplacedLandmark ? ulong.MaxValue : GetKitCoveredZoneMask(catalog, bh.BuildingId);
                 if (kitMask == 0UL)
                 {
                     continue;
@@ -434,7 +446,7 @@ namespace RustToDust.Core
                 for (int z = 0; z < bh.ZoneCount; z++)
                 {
                     int iCnt = tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
-                    if (iCnt > 0 && (kitMask & (1UL << z)) != 0UL)
+                    if (iCnt > 0 && (isReplacedLandmark || (kitMask & (1UL << z)) != 0UL))
                     {
                         Array.Clear(baseIndices, cursor, iCnt);
                     }
@@ -618,6 +630,9 @@ namespace RustToDust.Core
 
                 byte firstResolvedWallPal = SionKitCatalog.GetDefaultWallPalette(kitId);
                 bool hasFirstWallPal = false;
+                uint bldgHash = HashU32(((uint)buildingId * 0x9E3779B9u) ^ ((uint)bm.MicroZone * 0x85EBCA6Bu));
+                uint bldgArch = bldgHash % 6u;
+                List<WallBaySegment>? topStoryWallSegs = null;
 
                 for (int z = 0; z < zoneCount; z++)
                 {
@@ -688,17 +703,29 @@ namespace RustToDust.Core
                         // WallBaySegment defines T_U x UnitY = N_Out (right-handed), so yaw = Atan2(N_Out.X, N_Out.Z)
                         // aligns kit +X -> T_U, +Y -> Up, +Z -> N_Out cleanly with zero mirroring.
                         float yawRad = MathF.Atan2(seg.N_Out.X, seg.N_Out.Z);
+                        uint segHash = HashU32(bldgHash ^ ((uint)z * 19349663u) ^ ((uint)si * 83492791u));
 
                         // CRITICAL ground-story rule: segments tagged GroundEntry (or lowest exterior wall zone when legacy
                         // unflagged) get GroundShop on story == 0 so stepped hillside facades mount doors on every street step.
                         bool isGroundEntrySeg = (prof.StructuralFlags & ConstructiveStructuralFlags.GroundEntry) != 0 ||
                             (!buildingHasAnyGroundEntryFlag && seg.YBot <= minExteriorWallY + 0.5f);
+                        bool isTopStorySeg = seg.YTop >= maxExteriorWallY - 0.6f;
+                        if (isTopStorySeg && !isSolidFlank)
+                        {
+                            topStoryWallSegs ??= new List<WallBaySegment>(8);
+                            topStoryWallSegs.Add(seg);
+                        }
+
+                        int tenantRunLen = (kitId == SionKitId.OldTownHeritage && nCols >= 4)
+                            ? (2 + (int)(bldgHash & 1u))
+                            : Math.Max(1, nCols);
 
                         for (int story = 0; story < nStories; story++)
                         {
                             float y0 = baseY + story * effStoryH;
                             float y1 = y0 + effStoryH;
                             bool isGroundStory = story == 0 && isGroundEntrySeg;
+                            bool isTopStory = isTopStorySeg && story == nStories - 1;
 
                             for (int col = 0; col < nCols; col++)
                             {
@@ -726,6 +753,106 @@ namespace RustToDust.Core
                                     isNarrowAlley = wallIndex.HasOpposingWallWithin(buildingId, pos, seg.N_Out, y0, y1, NarrowAlleyNoAwningClearWidthM);
                                 }
 
+                                if (isGroundStory && kitId == SionKitId.OldTownHeritage && !isSolidFlank)
+                                {
+                                    int tenantIdx = col / tenantRunLen;
+                                    int tenantAwning = (int)(HashU32(bldgHash ^ ((uint)tenantIdx * 0x9E3779B9u) ^ ((uint)si * 0x85EBCA6Bu)) % 8u);
+                                    var tenantCustom = nCols >= 4
+                                        ? new Vector4(zoneR, wallPalG, SionKitCatalog.PackShutterAwningChannel(bldgShutterPal, tenantAwning), slotA)
+                                        : customData;
+
+                                    uint bayHash = HashU32(
+                                        ((uint)buildingId * 73856093u) ^ ((uint)z * 19349663u) ^
+                                        ((uint)si * 83492791u) ^ ((uint)col * 2246822519u));
+
+                                    if (isNarrowAlley)
+                                    {
+                                        if ((col == 0 && nCols >= 3) || (bayHash % 100u) < 32u)
+                                        {
+                                            EmitInstance(kitId, SionKitPieceRole.WallSolid, new StagedKitInstance(pos, yawRad, new Vector3(scaleX, scaleY, 1f), tenantCustom));
+                                        }
+                                        else
+                                        {
+                                            EmitOptionalInstance(SionKitCatalog.OldTownGroundNoAwningKey, new StagedKitInstance(pos, yawRad, new Vector3(scaleX, scaleY, 1f), tenantCustom));
+                                        }
+                                        continue;
+                                    }
+
+                                    // Wide main streets (nCols >= 5, bldgArch % 3 == 0): emit 5.0m ground_arcade_colonnade spanning 2 columns
+                                    if (nCols >= 5 && (bldgArch % 3u) == 0u && col > 0 && col + 1 < nCols - 1)
+                                    {
+                                        float uNext1 = u1 + colW;
+                                        bool nextIntact = !segDecomp || IsKitBayIntact(
+                                            in seg, in grid, zData, si, buildingId, (byte)z,
+                                            u1, uNext1, y0, y1, destruction, snapshot);
+                                        if (nextIntact)
+                                        {
+                                            Vector3 colPos = seg.LocalToWorld(u0 + colW, y0, 0f);
+                                            bool nextNarrow = wallIndex is not null &&
+                                                wallIndex.HasOpposingWallWithin(buildingId, colPos, seg.N_Out, y0, y1, NarrowAlleyNoAwningClearWidthM);
+                                            if (!nextNarrow)
+                                            {
+                                                EmitOptionalInstance(
+                                                    "oldtown_heritage_ground_arcade_colonnade",
+                                                    new StagedKitInstance(colPos, yawRad, new Vector3(scaleX, scaleY, 1f), tenantCustom));
+                                                col++;
+                                                continue;
+                                            }
+                                        }
+                                    }
+
+                                    bool isCornerPier = nCols >= 6 && (col == 0 || col == nCols - 1) && (bldgHash % 5u) < 2u;
+                                    uint tenantHash = HashU32(bldgHash ^ ((uint)tenantIdx * 2246822519u) ^ ((uint)si * 3266489917u));
+                                    bool isTenantDivider = nCols >= 5 && col > 0 && (col % tenantRunLen) == 0 && (tenantHash % 3u) == 0u;
+                                    if (isCornerPier || isTenantDivider)
+                                    {
+                                        EmitInstance(kitId, SionKitPieceRole.WallSolid, new StagedKitInstance(pos, yawRad, new Vector3(scaleX, scaleY, 1f), tenantCustom));
+                                        continue;
+                                    }
+
+                                    uint tBucket = tenantHash % 10u;
+                                    var tInst = new StagedKitInstance(pos, yawRad, new Vector3(scaleX, scaleY, 1f), tenantCustom);
+                                    if (tBucket < 4u)
+                                    {
+                                        EmitInstance(kitId, SionKitPieceRole.GroundShop, in tInst);
+                                    }
+                                    else if (tBucket < 7u)
+                                    {
+                                        EmitOptionalInstance("oldtown_heritage_ground_rusticated_arch", in tInst);
+                                    }
+                                    else
+                                    {
+                                        EmitOptionalInstance(SionKitCatalog.OldTownGroundNoAwningKey, in tInst);
+                                    }
+                                    continue;
+                                }
+
+                                if (kitId == SionKitId.RonquozIndustrial && !isSolidFlank)
+                                {
+                                    var rInst = new StagedKitInstance(pos, yawRad, new Vector3(scaleX, scaleY, 1f), customData);
+                                    if (isGroundStory)
+                                    {
+                                        if (nCols >= 3 && col == 0)
+                                        {
+                                            EmitOptionalInstance("ronquoz_industrial_office_entry", in rInst);
+                                            continue;
+                                        }
+                                        if (nCols >= 3 && (col == nCols / 2 || (nCols >= 5 && col == nCols / 2 - 1)))
+                                        {
+                                            EmitOptionalInstance("ronquoz_industrial_loading_canopy", in rInst);
+                                            continue;
+                                        }
+                                        uint rMod = HashU32(((uint)buildingId * 73856093u) ^ ((uint)z * 19349663u) ^ ((uint)si * 83492791u) ^ ((uint)col * 2246822519u)) % 100u;
+                                        EmitInstance(kitId, rMod < 55u ? SionKitPieceRole.WallSolid : SionKitPieceRole.GroundShop, in rInst);
+                                        continue;
+                                    }
+                                    if (isTopStory && (segHash % 5u) < 3u)
+                                    {
+                                        EmitOptionalInstance("ronquoz_industrial_clerestory_bay", in rInst);
+                                        continue;
+                                    }
+                                }
+
                                 SionKitPieceRole role = ChooseBayRole(
                                     kitId, bm.MicroZone, buildingId, z, si, story, col,
                                     isGroundStory, isSolidFlank, isNarrowAlley, nCols, nStories, spanU);
@@ -742,14 +869,28 @@ namespace RustToDust.Core
                                     continue;
                                 }
 
+                                if (role == SionKitPieceRole.WallBalcony && kitId == SionKitId.OldTownHeritage)
+                                {
+                                    uint jHash = HashU32(
+                                        ((uint)buildingId * 73856093u) ^ ((uint)z * 19349663u) ^
+                                        ((uint)si * 83492791u) ^ ((uint)story * 2654435761u) ^ ((uint)col * 2246822519u));
+                                    if ((jHash % 100u) < 40u)
+                                    {
+                                        EmitOptionalInstance("oldtown_heritage_wall_juliette_balcony", in inst);
+                                        continue;
+                                    }
+                                }
+
                                 EmitInstance(kitId, role, in inst);
                             }
                         }
 
                         // Cornice / Eave along top story eaves
-                        if (seg.YTop >= maxExteriorWallY - 0.6f)
+                        if (isTopStorySeg)
                         {
                             float corniceY = seg.YTop - 0.10f;
+                            bool useTimberBracket = (kitId == SionKitId.OldTownHeritage || bm.MicroZone == CgaMicroZone.Clavau) &&
+                                                    ((segHash & 1u) == 0u);
                             for (int col = 0; col < nCols; col++)
                             {
                                 float u0 = seg.UMin + col * colW;
@@ -762,15 +903,28 @@ namespace RustToDust.Core
                                 }
 
                                 Vector3 pos = seg.LocalToWorld(0.5f * (u0 + u1), corniceY, 0f);
-                                EmitInstance(kitId, SionKitPieceRole.CorniceEave, new StagedKitInstance(
+                                var eaveInst = new StagedKitInstance(
                                     pos,
                                     yawRad,
                                     new Vector3(scaleX, 1f, 1f),
-                                    customData));
+                                    customData);
+                                if (useTimberBracket)
+                                {
+                                    EmitOptionalInstance("oldtown_heritage_eave_timber_bracket", in eaveInst);
+                                }
+                                else
+                                {
+                                    EmitInstance(kitId, SionKitPieceRole.CorniceEave, in eaveInst);
+                                }
                             }
                         }
                     }
                 }
+
+                StageRoofAccessories(
+                    tile, bi, in bm, kitId, buildingId, zones, zoneCount, collapsedMask,
+                    topStoryWallSegs, firstResolvedWallPal, isCivic, facadeStyle, shutterAwningB, slotA,
+                    EmitOptionalInstance);
 
                 // Corner pilasters at exterior corner vertices (CornerQuoinNode)
                 var quoins = topo.CornerQuoins;
@@ -904,9 +1058,396 @@ namespace RustToDust.Core
                     _ => (byte)24, // architectural charcoal
                 },
                 SionKitId.VissigenConcrete => (h & 1u) == 0 ? (byte)24 : (byte)8,
+                SionKitId.ModernCommercial => (h & 1u) == 0 ? (byte)24 : (byte)8,
                 SionKitId.RonquozIndustrial => (h & 1u) == 0 ? (byte)20 : (byte)9,
                 _ => (byte)14,
             };
+        }
+
+        private delegate void OptionalInstanceEmitter(string variantKey, in StagedKitInstance inst);
+
+        private static void StageRoofAccessories(
+            RcgaTileGeometry tile,
+            int bi,
+            in CgaBuildingMeta bm,
+            SionKitId kitId,
+            ushort buildingId,
+            ReadOnlySpan<CgaZoneMeta> zones,
+            int zoneCount,
+            ulong collapsedMask,
+            List<WallBaySegment>? topStoryWallSegs,
+            byte wallPal,
+            bool isCivic,
+            ConstructiveFacadeStyle facadeStyle,
+            float shutterAwningB,
+            float slotA,
+            OptionalInstanceEmitter emitOptional)
+        {
+            bool isPitchedKit = kitId is SionKitId.OldTownHeritage or SionKitId.SwissCrepis;
+            bool isFlatKit = kitId is SionKitId.RonquozIndustrial or SionKitId.ModernCommercial or SionKitId.VissigenConcrete;
+            if (!isPitchedKit && !isFlatKit)
+            {
+                return;
+            }
+
+            ref readonly var bh = ref tile.Buildings[bi];
+            int sliceBase = bh.FirstZoneSliceIndex;
+            int firstRoofIdx = -1;
+            for (int z = 0; z < zoneCount; z++)
+            {
+                if (zones[z].Kind == CgaZoneKind.RoofSegment && (collapsedMask & (1UL << z)) == 0UL)
+                {
+                    firstRoofIdx = z;
+                    break;
+                }
+            }
+            if (firstRoofIdx < 0)
+            {
+                return;
+            }
+
+            var unpacked = tile.GetOrBuildUnpackedRenderTile();
+            int bldgVBase = unpacked.BldgVertOffsets[bi];
+            int[] zoneIdxOffsets = new int[zoneCount];
+            int curIdx = unpacked.BldgIdxOffsets[bi];
+            for (int z = 0; z < zoneCount; z++)
+            {
+                zoneIdxOffsets[z] = curIdx;
+                curIdx += tile.Slices[sliceBase + z].RenderIndexCount;
+            }
+
+            uint bldgHash = HashU32(((uint)buildingId * 0x9E3779B9u) ^ ((uint)bm.MicroZone * 0x85EBCA6Bu) ^ 0x517CC1B7u);
+            float wallPalG = ConstructiveKitCatalog.PackPaletteColorG(wallPal, hasWindows: isCivic, facadeStyle);
+
+            if (isPitchedKit)
+            {
+                bool wantDormers = (bldgHash % 100u) < 65u && topStoryWallSegs is { Count: > 0 };
+                int bestChimneyZone = -1;
+                float bestChimneyScore = -1f;
+                var pitchedZones = new List<int>(4);
+
+                for (int z = firstRoofIdx; z < zoneCount; z++)
+                {
+                    if (zones[z].Kind != CgaZoneKind.RoofSegment || (collapsedMask & (1UL << z)) != 0UL)
+                    {
+                        continue;
+                    }
+                    ref readonly var zc = ref zones[z];
+                    float dx = zc.BoundsMax.X - zc.BoundsMin.X;
+                    float dy = zc.BoundsMax.Y - zc.BoundsMin.Y;
+                    float dz = zc.BoundsMax.Z - zc.BoundsMin.Z;
+                    if (dy < 1.4f || MathF.Max(dx, dz) < 7.0f)
+                    {
+                        continue;
+                    }
+                    if (tile.Slices[sliceBase + z].RenderIndexCount < 3)
+                    {
+                        continue;
+                    }
+                    pitchedZones.Add(z);
+                    float score = dx * dz + dy * 4f;
+                    if (score > bestChimneyScore)
+                    {
+                        bestChimneyScore = score;
+                        bestChimneyZone = z;
+                    }
+                }
+
+                if (pitchedZones.Count == 0)
+                {
+                    return;
+                }
+
+                if (wantDormers && topStoryWallSegs is not null)
+                {
+                    topStoryWallSegs.Sort(static (a, b) => (b.UMax - b.UMin).CompareTo(a.UMax - a.UMin));
+                    int maxFacades = topStoryWallSegs.Count >= 2 ? 2 : 1;
+                    for (int fi = 0; fi < maxFacades; fi++)
+                    {
+                        var seg = topStoryWallSegs[fi];
+                        float spanU = seg.UMax - seg.UMin;
+                        if (spanU < 7.0f)
+                        {
+                            continue;
+                        }
+                        int maxDormers = Math.Clamp((int)MathF.Floor((spanU - 2.0f) / 5.0f), 1, 4);
+                        if (maxDormers > 1 && spanU < 11.0f)
+                        {
+                            maxDormers = 1;
+                        }
+                        float stepU = (spanU - 3.0f) / Math.Max(1, maxDormers);
+                        float yawRad = MathF.Atan2(seg.N_Out.X, seg.N_Out.Z);
+
+                        for (int di = 0; di < maxDormers; di++)
+                        {
+                            float u = maxDormers == 1
+                                ? 0.5f * (seg.UMin + seg.UMax)
+                                : (seg.UMin + 1.5f + (di + 0.5f) * stepU);
+                            Vector3 probe = seg.LocalToWorld(u, 0f, -1.2f);
+                            int hitZone = -1;
+                            float hitY = float.NegativeInfinity;
+                            for (int pi = 0; pi < pitchedZones.Count; pi++)
+                            {
+                                int rz = pitchedZones[pi];
+                                ref readonly var rzm = ref zones[rz];
+                                if (probe.X < rzm.BoundsMin.X - 0.25f || probe.X > rzm.BoundsMax.X + 0.25f ||
+                                    probe.Z < rzm.BoundsMin.Z - 0.25f || probe.Z > rzm.BoundsMax.Z + 0.25f)
+                                {
+                                    continue;
+                                }
+                                int iCnt = tile.Slices[sliceBase + rz].RenderIndexCount;
+                                if (TrySampleRoofSurfaceY(unpacked, bldgVBase, zoneIdxOffsets[rz], iCnt, probe.X, probe.Z, out float sy) &&
+                                    sy > hitY)
+                                {
+                                    hitY = sy;
+                                    hitZone = rz;
+                                }
+                            }
+                            if (hitZone >= 0 && hitY >= seg.YTop - 0.25f && hitY <= zones[hitZone].BoundsMax.Y - 0.65f)
+                            {
+                                var dCustom = new Vector4(Math.Clamp(hitZone, 0, 63) / 255f, wallPalG, shutterAwningB, slotA);
+                                emitOptional("oldtown_heritage_roof_dormer_lucarne", new StagedKitInstance(
+                                    new Vector3(probe.X, hitY, probe.Z),
+                                    yawRad,
+                                    Vector3.One,
+                                    dCustom));
+                            }
+                        }
+                    }
+                }
+
+                if (bestChimneyZone >= 0)
+                {
+                    ref readonly var czm = ref zones[bestChimneyZone];
+                    int cICnt = tile.Slices[sliceBase + bestChimneyZone].RenderIndexCount;
+                    float dx = czm.BoundsMax.X - czm.BoundsMin.X;
+                    float dz = czm.BoundsMax.Z - czm.BoundsMin.Z;
+                    int nChimneys = MathF.Max(dx, dz) >= 14.0f ? 2 : 1;
+                    if (TryFindRidgeAnchor(unpacked, bldgVBase, zoneIdxOffsets[bestChimneyZone], cICnt, out Vector3 ridgePt, out float ridgeYaw))
+                    {
+                        var cCustom = new Vector4(Math.Clamp(bestChimneyZone, 0, 63) / 255f, wallPalG, shutterAwningB, slotA);
+                        float cDirX = MathF.Cos(ridgeYaw);
+                        float cDirZ = -MathF.Sin(ridgeYaw);
+                        for (int ci = 0; ci < nChimneys; ci++)
+                        {
+                            float offM = nChimneys == 1 ? 0f : (ci == 0 ? -3.0f : 3.0f);
+                            float px = ridgePt.X + cDirX * offM;
+                            float pz = ridgePt.Z + cDirZ * offM;
+                            if (TrySampleRoofSurfaceY(unpacked, bldgVBase, zoneIdxOffsets[bestChimneyZone], cICnt, px, pz, out float cy) &&
+                                cy >= czm.BoundsMin.Y + 0.5f)
+                            {
+                                emitOptional("oldtown_heritage_roof_chimney_valais", new StagedKitInstance(
+                                    new Vector3(px, cy - 0.05f, pz),
+                                    ridgeYaw,
+                                    Vector3.One,
+                                    cCustom));
+                            }
+                            else if (ci == 0)
+                            {
+                                emitOptional("oldtown_heritage_roof_chimney_valais", new StagedKitInstance(
+                                    new Vector3(ridgePt.X, ridgePt.Y - 0.05f, ridgePt.Z),
+                                    ridgeYaw,
+                                    Vector3.One,
+                                    cCustom));
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+
+            // Flat roofs (RonquozIndustrial, ModernCommercial, VissigenConcrete)
+            for (int z = firstRoofIdx; z < zoneCount; z++)
+            {
+                if (zones[z].Kind != CgaZoneKind.RoofSegment || (collapsedMask & (1UL << z)) != 0UL)
+                {
+                    continue;
+                }
+                ref readonly var zc = ref zones[z];
+                float dx = zc.BoundsMax.X - zc.BoundsMin.X;
+                float dy = zc.BoundsMax.Y - zc.BoundsMin.Y;
+                float dz = zc.BoundsMax.Z - zc.BoundsMin.Z;
+                float area = dx * dz;
+                if (dy > 1.2f || area < 60f || dx < 7.5f || dz < 6.5f)
+                {
+                    continue;
+                }
+                int iCnt = tile.Slices[sliceBase + z].RenderIndexCount;
+                if (iCnt < 3)
+                {
+                    continue;
+                }
+
+                int nHvac = area >= 600f ? 3 : (area >= 220f ? 2 : 1);
+                bool alignAlongX = dx >= dz;
+                float yawH = alignAlongX ? 0f : MathF.PI * 0.5f;
+                float halfFootX = alignAlongX ? 2.48f : 1.78f;
+                float halfFootZ = alignAlongX ? 1.78f : 2.48f;
+                float xMin = zc.BoundsMin.X + 2.5f;
+                float xMax = zc.BoundsMax.X - 2.5f;
+                float zMin = zc.BoundsMin.Z + 2.5f;
+                float zMax = zc.BoundsMax.Z - 2.5f;
+                if (xMax <= xMin + 0.1f || zMax <= zMin + 0.1f)
+                {
+                    continue;
+                }
+
+                float cx = 0.5f * (xMin + xMax);
+                float cz = 0.5f * (zMin + zMax);
+                float roofTopY = zc.BoundsMax.Y;
+                var hCustom = new Vector4(Math.Clamp(z, 0, 63) / 255f, wallPalG, shutterAwningB, slotA);
+
+                for (int hi = 0; hi < nHvac; hi++)
+                {
+                    float frac = nHvac == 1 ? 0.5f : (0.25f + 0.5f * (hi / (float)(nHvac - 1)));
+                    float px = alignAlongX ? (xMin + (xMax - xMin) * frac) : cx;
+                    float pz = alignAlongX ? cz : (zMin + (zMax - zMin) * frac);
+
+                    bool supported =
+                        TrySampleRoofSurfaceY(unpacked, bldgVBase, zoneIdxOffsets[z], iCnt, px, pz, out float yc) &&
+                        MathF.Abs(yc - roofTopY) <= 0.30f &&
+                        TrySampleRoofSurfaceY(unpacked, bldgVBase, zoneIdxOffsets[z], iCnt, px - halfFootX * 0.85f, pz - halfFootZ * 0.85f, out float y00) &&
+                        MathF.Abs(y00 - roofTopY) <= 0.30f &&
+                        TrySampleRoofSurfaceY(unpacked, bldgVBase, zoneIdxOffsets[z], iCnt, px + halfFootX * 0.85f, pz - halfFootZ * 0.85f, out float y10) &&
+                        MathF.Abs(y10 - roofTopY) <= 0.30f &&
+                        TrySampleRoofSurfaceY(unpacked, bldgVBase, zoneIdxOffsets[z], iCnt, px - halfFootX * 0.85f, pz + halfFootZ * 0.85f, out float y01) &&
+                        MathF.Abs(y01 - roofTopY) <= 0.30f &&
+                        TrySampleRoofSurfaceY(unpacked, bldgVBase, zoneIdxOffsets[z], iCnt, px + halfFootX * 0.85f, pz + halfFootZ * 0.85f, out float y11) &&
+                        MathF.Abs(y11 - roofTopY) <= 0.30f;
+
+                    if (supported)
+                    {
+                        emitOptional("ronquoz_industrial_roof_hvac", new StagedKitInstance(
+                            new Vector3(px, yc - 0.05f, pz),
+                            yawH,
+                            Vector3.One,
+                            hCustom));
+                    }
+                }
+            }
+        }
+
+        private static bool TrySampleRoofSurfaceY(
+            UnpackedRcgaRenderTile unpacked,
+            int bldgVBase,
+            int zIdxOffset,
+            int zIdxCount,
+            float px,
+            float pz,
+            out float hitY)
+        {
+            hitY = float.NegativeInfinity;
+            bool hit = false;
+            var pos = unpacked.Positions;
+            var idx = unpacked.CwBldgRelativeIndices;
+            for (int ii = 0; ii + 2 < zIdxCount; ii += 3)
+            {
+                Vector3 a = pos[bldgVBase + idx[zIdxOffset + ii]];
+                Vector3 b = pos[bldgVBase + idx[zIdxOffset + ii + 1]];
+                Vector3 c = pos[bldgVBase + idx[zIdxOffset + ii + 2]];
+
+                // Only test upward-facing roof planes (CW front-face: cross(c - a, b - a) points outward/up)
+                Vector3 cr = Vector3.Cross(c - a, b - a);
+                float lenSq = cr.LengthSquared();
+                if (lenSq < 1e-8f || cr.Y <= 0.15f * MathF.Sqrt(lenSq))
+                {
+                    continue;
+                }
+
+                float minX = MathF.Min(a.X, MathF.Min(b.X, c.X)) - 0.05f;
+                float maxX = MathF.Max(a.X, MathF.Max(b.X, c.X)) + 0.05f;
+                float minZ = MathF.Min(a.Z, MathF.Min(b.Z, c.Z)) - 0.05f;
+                float maxZ = MathF.Max(a.Z, MathF.Max(b.Z, c.Z)) + 0.05f;
+                if (px < minX || px > maxX || pz < minZ || pz > maxZ)
+                {
+                    continue;
+                }
+
+                float v0x = b.X - a.X;
+                float v0z = b.Z - a.Z;
+                float v1x = c.X - a.X;
+                float v1z = c.Z - a.Z;
+                float den = v0x * v1z - v0z * v1x;
+                if (MathF.Abs(den) < 1e-8f)
+                {
+                    continue;
+                }
+                float dx = px - a.X;
+                float dz = pz - a.Z;
+                float u = (dx * v1z - dz * v1x) / den;
+                float v = (v0x * dz - v0z * dx) / den;
+                if (u >= -0.01f && v >= -0.01f && u + v <= 1.01f)
+                {
+                    float y = a.Y + u * (b.Y - a.Y) + v * (c.Y - a.Y);
+                    if (!hit || y > hitY)
+                    {
+                        hitY = y;
+                        hit = true;
+                    }
+                }
+            }
+            return hit;
+        }
+
+        private static bool TryFindRidgeAnchor(
+            UnpackedRcgaRenderTile unpacked,
+            int bldgVBase,
+            int zIdxOffset,
+            int zIdxCount,
+            out Vector3 ridgePt,
+            out float ridgeYaw)
+        {
+            ridgePt = Vector3.Zero;
+            ridgeYaw = 0f;
+            float maxY = float.NegativeInfinity;
+            var pos = unpacked.Positions;
+            var idx = unpacked.CwBldgRelativeIndices;
+            for (int ii = 0; ii + 2 < zIdxCount; ii += 3)
+            {
+                Vector3 a = pos[bldgVBase + idx[zIdxOffset + ii]];
+                Vector3 b = pos[bldgVBase + idx[zIdxOffset + ii + 1]];
+                Vector3 c = pos[bldgVBase + idx[zIdxOffset + ii + 2]];
+                Vector3 cr = Vector3.Cross(c - a, b - a);
+                float lenSq = cr.LengthSquared();
+                if (lenSq < 1e-8f || cr.Y <= 0.15f * MathF.Sqrt(lenSq))
+                {
+                    continue;
+                }
+                float triMax = MathF.Max(a.Y, MathF.Max(b.Y, c.Y));
+                if (triMax > maxY)
+                {
+                    maxY = triMax;
+                }
+            }
+            if (!float.IsFinite(maxY))
+            {
+                return false;
+            }
+
+            Vector3 sum = Vector3.Zero;
+            int cnt = 0;
+            float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+            float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
+            for (int ii = 0; ii < zIdxCount; ii++)
+            {
+                Vector3 p = pos[bldgVBase + idx[zIdxOffset + ii]];
+                if (p.Y >= maxY - 0.35f)
+                {
+                    sum += p;
+                    cnt++;
+                    if (p.X < minX) minX = p.X;
+                    if (p.X > maxX) maxX = p.X;
+                    if (p.Z < minZ) minZ = p.Z;
+                    if (p.Z > maxZ) maxZ = p.Z;
+                }
+            }
+            if (cnt == 0)
+            {
+                return false;
+            }
+            ridgePt = sum / cnt;
+            ridgeYaw = (maxX - minX) >= (maxZ - minZ) ? 0f : MathF.PI * 0.5f;
+            return true;
         }
 
         private static SionKitPieceRole ChooseBayRole(
@@ -961,6 +1502,14 @@ namespace RustToDust.Core
                         return SionKitPieceRole.WallSolid;
                     }
                 }
+                else if (kitId == SionKitId.ModernCommercial)
+                {
+                    if (nCols >= 8 && (col == 0 || col == nCols - 1) && (bldgHash % 3u) == 0u)
+                    {
+                        return SionKitPieceRole.WallSolid;
+                    }
+                    return SionKitPieceRole.GroundShop;
+                }
                 else if (kitId == SionKitId.SwissCrepis && nCols >= 5 && (col == 0 || col == nCols - 1) && (segHash % 3u) == 0u)
                 {
                     return SionKitPieceRole.WallSolid;
@@ -970,9 +1519,8 @@ namespace RustToDust.Core
 
             if (kitId == SionKitId.RonquozIndustrial)
             {
-                if (mod < 10u) return SionKitPieceRole.WallBalcony;
-                if (mod < 55u) return SionKitPieceRole.WallWindowA;
-                if (mod < 85u) return SionKitPieceRole.WallWindowB;
+                if (mod < 48u) return SionKitPieceRole.WallWindowA;
+                if (mod < 82u) return SionKitPieceRole.WallWindowB;
                 return SionKitPieceRole.WallSolid;
             }
 
@@ -980,6 +1528,35 @@ namespace RustToDust.Core
             bool canBalcony = nCols >= 2 && (!isEdgeCol || nCols == 2);
             SionKitPieceRole primaryWin = winStyle == 0u ? SionKitPieceRole.WallWindowA : SionKitPieceRole.WallWindowB;
             SionKitPieceRole altWin = winStyle == 0u ? SionKitPieceRole.WallWindowB : SionKitPieceRole.WallWindowA;
+
+            if (kitId == SionKitId.ModernCommercial)
+            {
+                switch (bldgArch)
+                {
+                    case 0u:
+                        // Full curtain-glass tower with curved balconies on upper corner-adjacent bays
+                        if (canBalcony && story >= 1 && (col & 1) == 1 && mod < 45u)
+                            return SionKitPieceRole.WallBalcony;
+                        return SionKitPieceRole.WallWindowA;
+                    case 1u:
+                        // Precast concrete grid with alternating curtain-glass bays
+                        return (col & 1) == 0 ? SionKitPieceRole.WallWindowB : SionKitPieceRole.WallWindowA;
+                    case 2u:
+                        // Floor-banded commercial office: curtain glass lower, precast upper
+                        if (canBalcony && story == 1 && mod < 40u)
+                            return SionKitPieceRole.WallBalcony;
+                        return story <= 1 ? SionKitPieceRole.WallWindowA : SionKitPieceRole.WallWindowB;
+                    case 3u:
+                        // Executive curved-balcony apartment/hotel facade
+                        if (canBalcony && story >= 1 && (col == 1 || col == nCols - 2 || mod < 35u))
+                            return SionKitPieceRole.WallBalcony;
+                        return primaryWin;
+                    default:
+                        if (canBalcony && story >= 2 && mod < 18u)
+                            return SionKitPieceRole.WallBalcony;
+                        return mod < 58u ? primaryWin : altWin;
+                }
+            }
 
             // Civic buildings: formal symmetrical rhythm, solid corner piers on wide facades, piano-nobile balconies
             if (microZone == CgaMicroZone.Civic)

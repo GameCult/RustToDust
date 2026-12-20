@@ -1109,7 +1109,8 @@ public partial class WorldCityRenderer : Node3D
     {
         if (zm.MaterialClass == CgaMaterialClass.Concrete ||
             zm.MaterialClass == CgaMaterialClass.Steel ||
-            bm.MicroZone == CgaMicroZone.Ronquoz)
+            bm.MicroZone == CgaMicroZone.Ronquoz ||
+            bm.MicroZone == CgaMicroZone.ModernCommercial)
         {
             return 2; // Concrete / Industrial -> aggregate + rebar
         }
@@ -1129,7 +1130,7 @@ public partial class WorldCityRenderer : Node3D
 
     private static int ResolveBuildingFallbackStratigraphy(in CgaBuildingMeta bm)
     {
-        if (bm.ArchStyle == CgaArchStyle.Industrial || bm.MicroZone == CgaMicroZone.Ronquoz)
+        if (bm.ArchStyle == CgaArchStyle.Industrial || bm.MicroZone == CgaMicroZone.Ronquoz || bm.MicroZone == CgaMicroZone.ModernCommercial)
         {
             return 2;
         }

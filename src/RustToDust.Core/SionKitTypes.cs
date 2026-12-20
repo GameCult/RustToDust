@@ -258,6 +258,26 @@ namespace RustToDust.Core
             }
         }
 
+        private static readonly Lazy<HashSet<int>> CachedReplacedLandmarkBids = new(LoadDefaultReplacedLandmarkBids);
+
+        public static IReadOnlySet<int> GetReplacedLandmarkBids() => CachedReplacedLandmarkBids.Value;
+
+        private static HashSet<int> LoadDefaultReplacedLandmarkBids()
+        {
+            try
+            {
+                string kitsDir = AssetPathResolver.LocateSubdirectory(
+                    Path.Combine("kits", "sion"),
+                    dir => Directory.Exists(Path.Combine(dir, "landmarks")),
+                    "containing 'kits/sion/landmarks'");
+                return DiscoverReplacedLandmarkBids(kitsDir);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return new HashSet<int>();
+            }
+        }
+
         public static HashSet<int> DiscoverReplacedLandmarkBids(string kitsDir)
         {
             var result = new HashSet<int>();
