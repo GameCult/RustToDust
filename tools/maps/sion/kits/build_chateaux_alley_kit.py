@@ -103,6 +103,7 @@ def ensure_materials() -> dict[str, bpy.types.Material]:
         if mat is None:
             mat = bpy.data.materials.new(name=name)
         mat.use_nodes = True
+        mat.use_backface_culling = True
         mat.diffuse_color = rgba
         nt = mat.node_tree
         bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
@@ -841,13 +842,15 @@ def build_iron_balustrade(mats: dict[str, bpy.types.Material]) -> bpy.types.Obje
         bx = span_x0 + (i + 0.5) * bay_w
         # Middle vertical bar inside central tall zone
         kb.add_box(bx - 0.007, 0.254, -0.007, bx + 0.007, 0.752, 0.007, "metal_dark", ao=0.85)
-        # Upper frieze scrolled circular ring (between y=0.778 and y=0.928 -> r=0.068)
-        kb.add_torus_ring((bx, 0.853, 0.0), "z", major_r=0.066, minor_r=0.0085, major_segs=10, minor_segs=4, mat="metal_dark", ao=0.90)
-        # Lower frieze scrolled circular ring (between y=0.118 and y=0.228 -> r=0.049)
-        kb.add_torus_ring((bx, 0.173, 0.0), "z", major_r=0.047, minor_r=0.0080, major_segs=8, minor_segs=4, mat="metal_dark", ao=0.88)
-        # Alternating top diamond/rosette scroll accent inside upper ring
+        # Upper frieze scrolled circular ring (welded solidly into rails y=0.778 and y=0.928)
+        kb.add_torus_ring((bx, 0.853, 0.0), "z", major_r=0.072, minor_r=0.0095, major_segs=12, minor_segs=4, mat="metal_dark", ao=0.90)
+        # Lower frieze scrolled circular ring (welded solidly into rails y=0.118 and y=0.228)
+        kb.add_torus_ring((bx, 0.173, 0.0), "z", major_r=0.053, minor_r=0.0090, major_segs=10, minor_segs=4, mat="metal_dark", ao=0.88)
+        # Alternating top rosette scroll accent welded to upper ring via crossed wrought-iron bars
         if i % 2 == 0:
-            kb.add_box(bx - 0.014, 0.839, -0.011, bx + 0.014, 0.867, 0.011, "brass_gilt", ao=0.94)
+            kb.add_box(bx - 0.072, 0.847, -0.006, bx + 0.072, 0.859, 0.006, "metal_dark", ao=0.86)
+            kb.add_box(bx - 0.006, 0.781, -0.006, bx + 0.006, 0.925, 0.006, "metal_dark", ao=0.86)
+            kb.add_box(bx - 0.015, 0.838, -0.011, bx + 0.015, 0.868, 0.011, "brass_gilt", ao=0.94)
 
     return kb.finish()
 
@@ -929,15 +932,17 @@ def build_wall_lantern(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
     )]
     kb.add_tube_path(catmull_rom(c_ctrl, sub=2), radius=0.009, sides=5, mat="metal_dark", closed=False, ao=0.88, smooth=True)
 
-    # Ornamental scrollwork curls + gilded brass rosette medallions (signature gold flecks in #33 & #41!)
+    # Ornamental scrollwork curls + gilded brass rosette medallions welded via crossed forged spokes
     rosette_centers = [
         (0.0, 0.60, 0.22),
-        (0.0, 0.50, 0.43),
+        (0.0, 0.49, 0.43),
         (0.0, 0.72, 0.58),
         (0.0, 0.22, 0.26),
     ]
     for rx, ry, rz in rosette_centers:
-        kb.add_torus_ring((rx, ry, rz), "x", major_r=0.052, minor_r=0.0085, major_segs=10, minor_segs=4, mat="metal_dark", ao=0.90)
+        kb.add_torus_ring((rx, ry, rz), "x", major_r=0.054, minor_r=0.009, major_segs=10, minor_segs=4, mat="metal_dark", ao=0.90)
+        kb.add_cylinder_bar((rx, ry - 0.056, rz), (rx, ry + 0.056, rz), 0.0055, 4, "metal_dark", ao=0.86)
+        kb.add_cylinder_bar((rx, ry, rz - 0.056), (rx, ry, rz + 0.056), 0.0055, 4, "metal_dark", ao=0.86)
         kb.add_cylinder_bar((-0.020, ry, rz), (0.020, ry, rz), 0.024, 6, "brass_gilt", ao=0.98, smooth=False)
 
     # Drop hanging ring & vertical stem at lantern center Z = 0.78
@@ -970,13 +975,13 @@ def build_wall_lantern(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         p_b1 = Vector((math.cos(a1) * r_bot, y_bot, lz + math.sin(a1) * r_bot))
         p_t1 = Vector((math.cos(a1) * r_top, y_top, lz + math.sin(a1) * r_top))
         kb.add_cylinder_bar(p_b0, p_t0, 0.0085, 4, "metal_dark", ao=0.90)
-        # Slightly inset glass pane (CCW outward)
+        # Glass pane seated solidly inside hexagonal corner ribs & top/bottom collars
         kb.add_disc_or_quad_pane(
-            p_b1.lerp(p_b0, 0.08).lerp(p_t1.lerp(p_t0, 0.08), 0.04),
-            p_b0.lerp(p_b1, 0.08).lerp(p_t0.lerp(p_t1, 0.08), 0.04),
-            p_t0.lerp(p_t1, 0.08).lerp(p_b0.lerp(p_b1, 0.08), 0.04),
-            p_t1.lerp(p_t0, 0.08).lerp(p_b1.lerp(p_b0, 0.08), 0.04),
-            thickness=0.010,
+            p_b1.lerp(p_b0, 0.01).lerp(p_t1.lerp(p_t0, 0.01), -0.02),
+            p_b0.lerp(p_b1, 0.01).lerp(p_t0.lerp(p_t1, 0.01), -0.02),
+            p_t0.lerp(p_t1, 0.01).lerp(p_b0.lerp(p_b1, 0.01), -0.02),
+            p_t1.lerp(p_t0, 0.01).lerp(p_b1.lerp(p_b0, 0.01), -0.02),
+            thickness=0.012,
             mat="window_glass",
             ao=0.66,
         )
@@ -992,14 +997,14 @@ def build_granite_bollard(mats: dict[str, bpy.types.Material]) -> bpy.types.Obje
     """0.34 x 0.92 m stepped Valais granite bollard with chamfered shaft,
     pyramid crown, embedded root skirt, and forged iron chain-eye loops."""
     kb = KitBuilder("chateaux_alley_granite_bollard", mats)
-    # Buried root skirt (-0.30..0.00)
-    kb.add_box(-0.16, -0.30, -0.16, 0.16, 0.00, 0.16, "plinth_stone", ao=0.68)
+    # Buried root skirt (-0.30..0.005)
+    kb.add_box(-0.16, -0.30, -0.16, 0.16, 0.005, 0.16, "plinth_stone", ao=0.68)
     # Stepped wide plinth collar
-    kb.add_beveled_top_box(-0.17, 0.00, -0.17, 0.17, 0.19, 0.17, 0.024, "plinth_stone", ao=0.88)
+    kb.add_beveled_top_box(-0.17, -0.005, -0.17, 0.17, 0.19, 0.17, 0.024, "plinth_stone", ao=0.88)
     # Mid stepped square-chamfer shaft
-    kb.add_beveled_top_box(-0.14, 0.19, -0.14, 0.14, 0.48, 0.14, 0.022, "plinth_stone", ao=0.92)
+    kb.add_beveled_top_box(-0.14, 0.184, -0.14, 0.14, 0.48, 0.14, 0.022, "plinth_stone", ao=0.92)
     # Tapered octagonal upper shaft
-    kb.add_frustum_y(0.0, 0.0, 0.48, 0.78, 0.132, 0.132, 0.114, 0.114, 8, "stone_trim", ao=0.95, rot_y=math.pi / 8.0)
+    kb.add_frustum_y(0.0, 0.0, 0.474, 0.785, 0.132, 0.132, 0.114, 0.114, 8, "stone_trim", ao=0.95, rot_y=math.pi / 8.0)
     # Neck ring collar & pyramid crown cap
     kb.add_frustum_y(0.0, 0.0, 0.78, 0.825, 0.105, 0.105, 0.118, 0.118, 8, "plinth_stone", ao=0.90, rot_y=math.pi / 8.0)
     kb.add_pyramid_y(0.0, 0.0, 0.825, 0.92, 0.118, 8, "stone_trim", ao=0.98, rot_y=math.pi / 8.0)
@@ -1051,7 +1056,7 @@ def build_garage_cellar_door(mats: dict[str, bpy.types.Material]) -> bpy.types.O
     for i in range(n_slats):
         y0 = sy0 + i * slat_h
         y1 = y0 + slat_h - 0.006
-        kb.add_beveled_front_box(sx0, y0, z_reveal + 0.004, sx1, y1, z_reveal + 0.044, bevel=0.010, mat="timber_door_sage", ao=0.88 + (i % 2) * 0.03, ao_sides=0.64)
+        kb.add_beveled_front_box(sx0, y0, z_reveal - 0.004, sx1, y1, z_reveal + 0.044, bevel=0.010, mat="timber_door_sage", ao=0.88 + (i % 2) * 0.03, ao_sides=0.64)
 
     # Recessed iron center lock plate & handle
     kb.add_box(-0.045, 0.90, z_reveal + 0.042, 0.045, 1.04, z_reveal + 0.056, "metal_dark", ao=0.78)
