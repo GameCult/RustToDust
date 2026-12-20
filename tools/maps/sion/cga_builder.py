@@ -128,6 +128,7 @@ CONSTRUCTIVE_FLAG_IS_EXTERIOR = 0x01
 CONSTRUCTIVE_FLAG_IS_MULTI_EDGE = 0x02
 CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN = 0x04
 CONSTRUCTIVE_FLAG_ARCH_ARCADE = 0x08
+CONSTRUCTIVE_FLAG_GROUND_ENTRY = 0x10
 CORNER_VERTEX_UNMAPPED_INTACT = 0xFFFE
 CORNER_VERTEX_OPEN = 0xFFFF
 MAX_TOTAL_ASSETS_BYTES = 256 * 1024 * 1024
@@ -1975,7 +1976,7 @@ def _build_narrow_sliver_render_parts(
         ]
         kept: list[Polygon] = []
         for rp in sorted(raw_list, key=lambda p: p.area, reverse=True):
-            cp = _clean_polygon_2d(rp, min_area=0.01)
+            cp = _clean_polygon_2d(rp, min_area=0.045)
             if cp is None:
                 continue
             if all(cp.distance(k) > 0.04 for k in kept):
@@ -4186,6 +4187,107 @@ def _build_tourbillon_lidar_stepped_ruins(
             lod2_solids.append((l2_t, pal["wall"]))
 
 
+def _outward_normal_2d(sa_2d: np.ndarray, sb_2d: np.ndarray, poly: Polygon) -> np.ndarray:
+    """Return unit outward 2D normal (nx, nz) for exterior edge sa_2d -> sb_2d relative to poly."""
+    dv = sb_2d - sa_2d
+    elen = float(np.linalg.norm(dv))
+    if elen < 1e-8:
+        return np.array([0.0, 1.0], dtype=np.float64)
+    tx, tz = float(dv[0] / elen), float(dv[1] / elen)
+    n_cand = np.array([tz, -tx], dtype=np.float64)
+    mid = 0.5 * (sa_2d + sb_2d)
+    if poly.contains(shapely.geometry.Point(float(mid[0] + n_cand[0] * 0.25), float(mid[1] + n_cand[1] * 0.25))):
+        n_cand = -n_cand
+    return n_cand
+
+
+def _compute_seg_ground_y(g_s_min: float, g_s_max: float, g_s_med: float) -> float:
+    """Use symmetric median when spread <= 0.60 m; cap above g_s_min + 0.45 m on steeper cuts to prevent floating."""
+    if (g_s_max - g_s_min) <= 0.60:
+        return float(g_s_med)
+    return float(min(g_s_med, g_s_min + 0.45))
+
+
+def _subdivide_edge_slope(
+    sa_2d: np.ndarray,
+    sb_2d: np.ndarray,
+    fp_poly: Polygon,
+    ground_edge_fn,
+    allow_subdivide: bool = True,
+) -> list[dict]:
+    """
+    Query ground elevation along (sa_2d, sb_2d) outward normal; when slope spread > 0.35 m
+    and edge length >= 3.2 m, subdivide into k in [2..10] sub-segments (min length 1.6 m).
+    """
+    n_out = _outward_normal_2d(sa_2d, sb_2d, fp_poly)
+    blen = float(np.linalg.norm(sb_2d - sa_2d))
+    g_min, g_max, g_med, from_rstr = ground_edge_fn(sa_2d, sb_2d, n_out)
+    if allow_subdivide and (g_max - g_min) > 0.35 and blen >= 3.2:
+        max_k_len = max(1, int(blen // 1.6))
+        want_k = max(2, int(math.ceil(max(blen / 3.2, (g_max - g_min) / 0.45))))
+        k = min(10, max_k_len, want_k)
+    else:
+        k = 1
+
+    out: list[dict] = []
+    for s in range(k):
+        if k == 1:
+            sa_s = sa_2d
+            sb_s = sb_2d
+            gs_min, gs_max, gs_med, s_rstr = g_min, g_max, g_med, from_rstr
+        else:
+            t0 = s / k
+            t1 = (s + 1) / k
+            sa_s = sa_2d + (sb_2d - sa_2d) * t0
+            sb_s = sa_2d + (sb_2d - sa_2d) * t1
+            gs_min, gs_max, gs_med, s_rstr = ground_edge_fn(sa_s, sb_s, n_out)
+        seg_ground_y = _compute_seg_ground_y(gs_min, gs_max, gs_med)
+        out.append({
+            "sa": sa_s,
+            "sb": sb_s,
+            "n_out": n_out,
+            "seg_ground_y": seg_ground_y,
+            "from_rstr": bool(s_rstr),
+            "emitted_above_ground": False,
+            "carried_y_bot": None,
+        })
+    return out
+
+
+def _make_retaining_plinth_prism(
+    sa_2d: np.ndarray,
+    sb_2d: np.ndarray,
+    n_out: np.ndarray,
+    y_bot: float,
+    y_top: float,
+    wall_thick: float,
+    mat_top: int,
+    mat_bot: int,
+    mat_side: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build a closed wall_thick-deep dressed retaining plinth box prism inside the exterior edge."""
+    dv = sb_2d - sa_2d
+    seg_len = max(0.05, float(np.linalg.norm(dv)))
+    tx, tz = float(dv[0] / seg_len), float(dv[1] / seg_len)
+    n_ax = np.array([float(n_out[0]), 0.0, float(n_out[1])], dtype=np.float64)
+    v_ax = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    # Right-handed frame: cross(u_ax, v_ax) == n_ax => u_ax = cross(v_ax, n_ax) = (nz, 0, -nx)
+    u_ax = np.cross(v_ax, n_ax)
+    if float(np.dot(u_ax, np.array([-tx, 0.0, -tz]))) >= 0.0:
+        origin = np.array([float(sb_2d[0]), y_bot, float(sb_2d[1])], dtype=np.float64)
+    else:
+        origin = np.array([float(sa_2d[0]), y_bot, float(sa_2d[1])], dtype=np.float64)
+    tris, mats, ao, uvs = make_box_prism(
+        origin, u_ax, v_ax, n_ax,
+        0.0, seg_len, 0.0, y_top - y_bot, -wall_thick, 0.0,
+        mat_side, mat_side, mat_side,
+        ao_front=215, ao_back=165, ao_side=195,
+    )
+    mats[8:10] = mat_bot
+    mats[10:12] = mat_top
+    return tris, mats, ao, uvs
+
+
 # ---------------------------------------------------------------------------
 # Main Building Decomposer -> CgaBuildingResult (<= 64 zones, DAG, watertight)
 # ---------------------------------------------------------------------------
@@ -4206,6 +4308,7 @@ def build_cga_building(
     local_slot: int,
     lidar_constraints: dict | None = None,
     lidar_c6_pts: np.ndarray | None = None,
+    sample_ground_edge_fn=None,
 ) -> CgaBuildingResult:
     all_pts = np.vstack(w_rtd + r_rtd + fl_rtd + s_rtd)
     raw_min_y = float(all_pts[:, 1].min())
@@ -4275,9 +4378,15 @@ def build_cga_building(
     plinth_fps.sort(key=lambda p: p.area, reverse=True)
     plinth_fp = plinth_fps[0]
 
-    # Sample terrain height across the FINAL baked Plinth footprint polygons
+    # Sample terrain height across the FINAL baked Plinth footprint polygons & boundary vertices
     all_plinth_ground_fps = plinth_fps + ([valere_ne_spur_fp] if valere_ne_spur_fp is not None else [])
     terrain_min_y, terrain_max_y = _sample_terrain_over_polygons(all_plinth_ground_fps, sample_terrain_fn)
+    ext_xs = np.array([p[0] for pfp in all_plinth_ground_fps for p in pfp.exterior.coords], dtype=np.float64)
+    ext_zs = np.array([p[1] for pfp in all_plinth_ground_fps for p in pfp.exterior.coords], dtype=np.float64)
+    if len(ext_xs) > 0:
+        ext_vals = np.asarray(sample_terrain_fn(ext_xs, ext_zs), dtype=np.float64)
+        terrain_min_y = min(terrain_min_y, float(np.min(ext_vals)))
+        terrain_max_y = max(terrain_max_y, float(np.max(ext_vals)))
 
     # Plinth anchors strictly -4.0m below the lowest terrain under the final Plinth polygon
     plinth_bot_y = min(raw_min_y, terrain_min_y) - SKIRT_DEPTH_M
@@ -4334,6 +4443,23 @@ def build_cga_building(
     )
     active_bands = hero_bands or auto_stepped_bands
     is_hero_bands = bool(hero_bands)
+    # Compute perimeter ground elevation via sample_ground_edge_fn (RSTR deck primary, heightmap fallback)
+    def _default_ground_edge(sa_2d: np.ndarray, sb_2d: np.ndarray, n_out_2d: np.ndarray) -> tuple[float, float, float, bool]:
+        ax, az = float(sa_2d[0]), float(sa_2d[1])
+        bx, bz = float(sb_2d[0]), float(sb_2d[1])
+        nx, nz = float(n_out_2d[0]), float(n_out_2d[1])
+        nlen = math.hypot(nx, nz)
+        if nlen > 1e-8:
+            nx /= nlen
+            nz /= nlen
+        us = np.array([0.10, 0.30, 0.50, 0.70, 0.90], dtype=np.float64)
+        xs = ax + (bx - ax) * us + nx * 0.50
+        zs = az + (bz - az) * us + nz * 0.50
+        vals = np.asarray(sample_terrain_fn(xs, zs), dtype=np.float64)
+        return float(np.min(vals)), float(np.max(vals)), float(np.median(vals)), False
+
+    ground_edge_fn = sample_ground_edge_fn if sample_ground_edge_fn is not None else _default_ground_edge
+
     # Handle underground / ultra-low structures cleanly
     if is_stade_stand:
         plinth_top_y = max(terrain_max_y + 0.35, plinth_bot_y + 2.0)
@@ -4359,12 +4485,35 @@ def build_cga_building(
         else:
             max_plinth_top = eave_y - eave_margin
         plinth_top_y = min(max_plinth_top, max(raw_min_y + 0.80, uphill_plinth))
-        if micro_zone == MICRO_CLAVAU and eave_y < terrain_max_y + 1.1:
+        # Single-authority street/plaza perimeter grounding when RSTR hits exist
+        perim_coords = list(plinth_fp.exterior.coords)
+        perim_rstr_mins: list[float] = []
+        perim_all_mins: list[float] = []
+        for pei in range(len(perim_coords) - 1):
+            psa = np.array(perim_coords[pei], dtype=np.float64)
+            psb = np.array(perim_coords[pei + 1], dtype=np.float64)
+            if float(np.linalg.norm(psb - psa)) < 0.25:
+                continue
+            pn_out = _outward_normal_2d(psa, psb, plinth_fp)
+            pg_min, _pg_max, _pg_med, pg_rstr = ground_edge_fn(psa, psb, pn_out)
+            perim_all_mins.append(pg_min)
+            if pg_rstr:
+                perim_rstr_mins.append(pg_min)
+        if perim_rstr_mins:
+            # Ground base plinth at lowest perimeter ground (+0.05m) so downhill faces never float
+            # and uphill faces receive solid retaining plinth + stepped GroundEntry WallBays.
+            plinth_top_y = min(eave_y - eave_margin, min(perim_all_mins) + 0.05)
+        if name == "Guérite Brûlefer":
+            # Preserve exact cornice height for the mounted Valais flag in props_sion.rdpr
+            old_eave = eave_y
+            plinth_top_y = max(plinth_top_y, terrain_max_y + 0.25, 174.15)
+            eave_y = max(eave_y, plinth_top_y + 2.2)
+            lift_dy = eave_y - old_eave
+            if lift_dy > 0.05 and r_rtd:
+                r_rtd = [rf + np.array([0.0, lift_dy, 0.0], dtype=np.float64) for rf in r_rtd]
+        elif micro_zone == MICRO_CLAVAU and (not perim_rstr_mins) and eave_y < terrain_max_y + 1.1:
             old_eave = eave_y
             plinth_top_y = max(plinth_top_y, terrain_max_y + 0.25)
-            if name == "Guérite Brûlefer":
-                # Preserve exact cornice height for the mounted Valais flag in props_sion.rdpr
-                plinth_top_y = max(plinth_top_y, 174.15)
             eave_y = max(eave_y, plinth_top_y + 2.2)
             lift_dy = eave_y - old_eave
             if lift_dy > 0.05 and r_rtd:
@@ -4373,6 +4522,46 @@ def build_cga_building(
             plinth_top_y = plinth_bot_y + 1.5
         if eave_y < plinth_top_y + 1.2 and w_rtd:
             eave_y = plinth_top_y + 2.4
+
+    base_plinth_top_y = plinth_top_y
+    retaining_plinth_parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    _ret_placed: list[tuple[np.ndarray, np.ndarray, float, float]] = []
+
+    def _append_retaining_plinth_band(sa_2d: np.ndarray, sb_2d: np.ndarray, n_out_2d: np.ndarray, target_top_y: float, band_thick: float) -> None:
+        if target_top_y <= base_plinth_top_y + 0.08:
+            return
+        y_ret_bot = plinth_bot_y + 0.05
+        y_ret_top = target_top_y + 0.04
+        # Ensure >= 5cm Y separation from base plinth & any nearby retaining prism (prevents int16 non-manifold edges)
+        for _ in range(32):
+            clash_bot = abs(y_ret_bot - plinth_bot_y) < 0.045 or abs(y_ret_bot - base_plinth_top_y) < 0.045
+            clash_top = abs(y_ret_top - plinth_bot_y) < 0.045 or abs(y_ret_top - base_plinth_top_y) < 0.045
+            for p_sa, p_sb, p_yb, p_yt in _ret_placed:
+                near = False
+                for pt_a in (sa_2d, sb_2d):
+                    if float(np.linalg.norm(pt_a - p_sa)) < 0.85 or float(np.linalg.norm(pt_a - p_sb)) < 0.85:
+                        near = True
+                        break
+                if near:
+                    if abs(p_yb - y_ret_bot) < 0.045 or abs(p_yt - y_ret_bot) < 0.045:
+                        clash_bot = True
+                    if abs(p_yt - y_ret_top) < 0.045 or abs(p_yb - y_ret_top) < 0.045:
+                        clash_top = True
+            if not clash_bot and not clash_top:
+                break
+            if clash_bot:
+                y_ret_bot += 0.051
+            if clash_top:
+                y_ret_top += 0.051
+        if y_ret_top - y_ret_bot < 0.25:
+            y_ret_bot = plinth_bot_y + 0.04
+        _ret_placed.append((sa_2d, sb_2d, y_ret_bot, y_ret_top))
+        retaining_plinth_parts.append(
+            _make_retaining_plinth_prism(
+                sa_2d, sb_2d, n_out_2d, y_ret_bot, y_ret_top, band_thick,
+                mat_top=pal["slab"], mat_bot=pal["plinth"], mat_side=PAL_PLINTH_STONE,
+            )
+        )
 
     zones: list[CgaZoneMesh] = []
 
@@ -4909,8 +5098,167 @@ def build_cga_building(
         tier_h = wall_h / n_tiers
         prev_bay_indices: list[int] = []
         prev_bay_mids: list[np.ndarray] = []
+        prev_bay_by_bi: dict[int, int] = {}
         all_tier_supports_mask = plinth_bit | core_bit
         is_arcade_hero = (u_up in UUID_GRAND_PONT_ARCADES) or (u_up == UUID_GARE_SBB)
+        use_slope_grounding = (not is_hero_preserve) and (not is_stade_stand) and (not is_mauer) and (not is_tourbillon_keep)
+
+        bay_subsegs_by_bi: list[list[dict]] = []
+        if use_slope_grounding:
+            for b_i, chain_pts in enumerate(bay_chains):
+                subs: list[dict] = []
+                for ei in range(len(chain_pts) - 1):
+                    sa_e = np.array(chain_pts[ei], dtype=np.float64)
+                    sb_e = np.array(chain_pts[ei + 1], dtype=np.float64)
+                    is_arc_edge = is_arcade_hero and len(chain_pts) == 2 and float(np.linalg.norm(sb_e - sa_e)) >= 5.0 and b_i in (0, 1, 2)
+                    edge_subs = _subdivide_edge_slope(
+                        sa_e, sb_e, plinth_fp, ground_edge_fn, allow_subdivide=not is_arc_edge
+                    )
+                    for ss in edge_subs:
+                        if ss["seg_ground_y"] > base_plinth_top_y + 0.08 and not is_arc_edge:
+                            _append_retaining_plinth_band(ss["sa"], ss["sb"], ss["n_out"], ss["seg_ground_y"], wall_thick)
+                        subs.append(ss)
+                bay_subsegs_by_bi.append(subs)
+
+        def _assemble_stepped_zone(
+            surv_subs: list[dict],
+            fp_poly: Polygon,
+            w_thick: float,
+            tot_wall_h: float,
+            is_multi_orig: bool,
+            allow_win_fn,
+        ) -> tuple[
+            tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+            tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+            bool,
+            list[ConstructiveSegmentRecord],
+        ]:
+            # Group contiguous sub-segments with matching (seg_y_bot, eff_top, is_ground_entry)
+            runs: list[list[dict]] = []
+            for ss in surv_subs:
+                if (
+                    runs
+                    and abs(runs[-1][-1]["seg_y_bot"] - ss["seg_y_bot"]) <= 0.04
+                    and abs(runs[-1][-1]["eff_top"] - ss["eff_top"]) <= 0.04
+                    and runs[-1][-1]["is_ground_entry"] == ss["is_ground_entry"]
+                    and float(np.linalg.norm(runs[-1][-1]["sb"] - ss["sa"])) < 0.05
+                ):
+                    runs[-1].append(ss)
+                else:
+                    runs.append([ss])
+
+            r_list: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+            c_list: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+            any_hw = False
+            zone_segs: list[ConstructiveSegmentRecord] = []
+            placed_runs: list[tuple[np.ndarray, np.ndarray, float, float]] = []
+
+            for r_idx, run in enumerate(runs):
+                run_yb = float(run[0]["seg_y_bot"])
+                run_yt = float(run[0]["eff_top"])
+                run_ge = bool(run[0]["is_ground_entry"])
+                # Guarantee >= 5cm Y separation from any adjacent run in the same zone (prevents int16 non-manifold edges)
+                run_yb_mesh = run_yb
+                run_yt_mesh = run_yt
+                r_sa = run[0]["sa"]
+                r_sb = run[-1]["sb"]
+                for _ in range(16):
+                    clash_b = False
+                    clash_t = False
+                    for p_sa, p_sb, p_yb, p_yt in placed_runs:
+                        near = (
+                            float(np.linalg.norm(r_sa - p_sa)) < 0.85
+                            or float(np.linalg.norm(r_sa - p_sb)) < 0.85
+                            or float(np.linalg.norm(r_sb - p_sa)) < 0.85
+                            or float(np.linalg.norm(r_sb - p_sb)) < 0.85
+                        )
+                        if near:
+                            if abs(p_yb - run_yb_mesh) < 0.045 or abs(p_yt - run_yb_mesh) < 0.045:
+                                clash_b = True
+                            if abs(p_yt - run_yt_mesh) < 0.045 or abs(p_yb - run_yt_mesh) < 0.045:
+                                clash_t = True
+                    if not clash_b and not clash_t:
+                        break
+                    if clash_b:
+                        run_yb_mesh += 0.048
+                    if clash_t:
+                        run_yt_mesh += 0.048
+                if run_yt_mesh - run_yb_mesh < 0.35:
+                    run_yb_mesh = run_yb
+                    run_yt_mesh = max(run_yt, run_yb + 0.40)
+                placed_runs.append((r_sa, r_sb, run_yb_mesh, run_yt_mesh))
+
+                if len(run) == 1 and not is_multi_orig:
+                    ss0 = run[0]
+                    sa_s, sb_s = ss0["sa"], ss0["sb"]
+                    slen = float(np.linalg.norm(sb_s - sa_s))
+                    omit_r = is_kit_covered_wall_bay(
+                        micro_zone, u_up, slen, run_yt - run_yb, is_exterior=True, is_hero=is_mauer
+                    )
+                    want_w = allow_win_fn(slen, omit_r)
+                    w_meta: list[tuple[int, int, int, float, float, float, float]] = []
+                    rp_s, cp_s, hw_s = _build_wall_bay_geometry(
+                        sa_s, sb_s, slen, run_yb_mesh, run_yt_mesh, w_thick, pal, micro_zone,
+                        allow_details=want_w, out_win_meta=w_meta, omit_render=omit_r,
+                    )
+                    if len(rp_s[0]) > 0:
+                        r_list.append(rp_s)
+                    if len(cp_s[0]) > 0:
+                        c_list.append(cp_s)
+                    any_hw = any_hw or hw_s
+                    if slen >= 0.45 and (run_yt - run_yb) >= 0.4:
+                        w_ovr = w_meta[0] if w_meta else None
+                        p_cols = compute_procedural_window_cols(
+                            slen, run_yt - run_yb, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw_s,
+                            total_wall_h=tot_wall_h,
+                        )
+                        s_fl = CONSTRUCTIVE_FLAG_IS_EXTERIOR
+                        if w_ovr is not None:
+                            s_fl |= CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN
+                        if run_ge:
+                            s_fl |= CONSTRUCTIVE_FLAG_GROUND_ENTRY
+                        zone_segs.append(ConstructiveSegmentRecord(
+                            zone_index=-1, seg_index=0,
+                            out_ax=float(sb_s[0]), out_az=float(sb_s[1]),
+                            out_bx=float(sa_s[0]), out_bz=float(sa_s[1]),
+                            u_min_inner_delta=0.0, u_max_inner_delta=0.0,
+                            wall_thick_m=float(w_thick),
+                            y_bot=run_yb, y_top=run_yt,
+                            proc_win_cols=p_cols, structural_flags=s_fl, win_override=w_ovr,
+                        ))
+                else:
+                    run_pts = [(float(run[0]["sa"][0]), float(run[0]["sa"][1]))] + [
+                        (float(ss["sb"][0]), float(ss["sb"][1])) for ss in run
+                    ]
+                    kept_r: list[Polygon] = []
+                    cp_r = _build_multi_edge_wall_bay_geometry(
+                        run_pts, fp_poly, run_yb_mesh, run_yt_mesh, w_thick, pal, out_kept_polys=kept_r
+                    )
+                    segs_r = _extract_segments_from_2d_polys(
+                        kept_r, fp_poly, run_yb_mesh, run_yt_mesh,
+                        micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
+                        total_wall_h=tot_wall_h,
+                    )
+                    rp_r = _build_multi_edge_render_parts(
+                        run_pts, segs_r, cp_r, run_yb_mesh, run_yt_mesh, w_thick,
+                        pal, micro_zone, u_up, is_mauer,
+                    )
+                    for sm in segs_r:
+                        sm.y_bot = run_yb
+                        sm.y_top = run_yt
+                        if run_ge:
+                            sm.structural_flags |= CONSTRUCTIVE_FLAG_GROUND_ENTRY
+                    if len(rp_r[0]) > 0:
+                        r_list.append(rp_r)
+                    if len(cp_r[0]) > 0:
+                        c_list.append(cp_r)
+                    zone_segs.extend(segs_r)
+
+            for idx_s, sm in enumerate(zone_segs):
+                sm.seg_index = idx_s
+            r_merged = _concat_parts(r_list) if len(r_list) > 1 else (r_list[0] if r_list else _empty_mesh_parts())
+            c_merged = _concat_parts(c_list) if len(c_list) > 1 else (c_list[0] if c_list else _empty_mesh_parts())
+            return r_merged, c_merged, any_hw, zone_segs
 
         for t_idx in range(n_tiers):
             y0 = plinth_top_y + t_idx * tier_h
@@ -4924,6 +5272,7 @@ def build_cga_building(
 
             cur_bay_indices: list[int] = []
             cur_bay_mids: list[np.ndarray] = []
+            cur_bay_by_bi: dict[int, int] = {}
             for b_i, chain_pts in enumerate(bay_chains):
                 if len(zones) >= MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve - 1:
                     break
@@ -4933,6 +5282,79 @@ def build_cga_building(
                 segs_m: list[ConstructiveSegmentRecord] = []
                 eff_bay_y_top = bay_y_top
                 was_single_edge = len(chain_pts) == 2
+
+                if use_slope_grounding and not (is_arcade_hero and t_idx == 0 and was_single_edge and float(np.linalg.norm(np.array(chain_pts[1]) - np.array(chain_pts[0]))) >= 5.0 and b_i in (0, 1, 2)):
+                    surv_subs: list[dict] = []
+                    for ss in bay_subsegs_by_bi[b_i]:
+                        sa_s, sb_s = ss["sa"], ss["sb"]
+                        seg_gy = ss["seg_ground_y"]
+                        eff_top_s = bay_y_top
+                        if roof_plane_info:
+                            seg_sof = _edge_roof_soffit_y(sa_s, sb_s, bay_y_top)
+                            if seg_sof is not None:
+                                if t_idx == 0:
+                                    eff_top_s = max(y0 + 0.50, min(bay_y_top, seg_sof))
+                                else:
+                                    cand_t = min(bay_y_top, seg_sof)
+                                    if cand_t - y0 < 0.50 and ss["carried_y_bot"] is None:
+                                        continue
+                                    eff_top_s = cand_t
+                        if eff_top_s <= seg_gy:
+                            continue
+                        if ss["carried_y_bot"] is not None:
+                            seg_yb = float(ss["carried_y_bot"])
+                            ss["carried_y_bot"] = None
+                        else:
+                            seg_yb = max(y0, seg_gy)
+                        # Avoid thin (< 2.2m) straddling slivers below y1 when a next tier exists above:
+                        # carry seg_yb up into tier t_idx + 1 so GroundShop starts flush at seg_gy with full story height.
+                        if (not ss["emitted_above_ground"]) and (t_idx + 1 < n_tiers) and ((eff_top_s - seg_yb) < 2.2):
+                            next_sof = _edge_roof_soffit_y(sa_s, sb_s, y1 + tier_h) if roof_plane_info else None
+                            if next_sof is None or (next_sof - y1) >= 0.50:
+                                ss["carried_y_bot"] = seg_yb
+                                continue
+                        if eff_top_s <= seg_gy + 1.10:
+                            continue
+                        if (eff_top_s - seg_yb) < 0.45:
+                            continue
+                        is_ge = (not ss["emitted_above_ground"]) and (seg_yb <= seg_gy + 0.35)
+                        ss["emitted_above_ground"] = True
+                        surv_subs.append({
+                            "sa": sa_s,
+                            "sb": sb_s,
+                            "n_out": ss["n_out"],
+                            "seg_y_bot": seg_yb,
+                            "eff_top": eff_top_s,
+                            "is_ground_entry": is_ge,
+                        })
+                    if not surv_subs:
+                        continue
+                    r_parts, c_parts, has_win, segs_m = _assemble_stepped_zone(
+                        surv_subs, plinth_fp, wall_thick, wall_h, not was_single_edge,
+                        allow_win_fn=lambda slen, omit_r: (not omit_r) and (not is_mauer) and (
+                            (hero_zone and slen >= 5.2 and t_idx == 0 and (b_i == 0 or (micro_zone in (MICRO_FORTRESS, MICRO_CIVIC) and b_i == 2 and slen >= 6.5)))
+                            or (micro_zone in (MICRO_VISSIGEN, MICRO_CLAVAU, MICRO_SUBURBAN) and slen >= 18.0 and b_i == 0 and t_idx == 0)
+                        ),
+                    )
+                    if len(c_parts[0]) == 0:
+                        continue
+                    if b_i in prev_bay_by_bi:
+                        sup_mask = 1 << prev_bay_by_bi[b_i]
+                        if any(ss["is_ground_entry"] for ss in surv_subs):
+                            sup_mask |= plinth_bit
+                    else:
+                        sup_mask = plinth_bit
+                    z_flags = ZONE_FLAG_EXTERIOR | (ZONE_FLAG_HAS_WINDOWS if has_win else 0)
+                    bz_idx = add_zone(ZONE_WALL_BAY, pal["wall_class"], z_flags, sup_mask, r_parts, c_parts)
+                    cur_bay_indices.append(bz_idx)
+                    cur_bay_by_bi[b_i] = bz_idx
+                    mid_pts = [0.5 * (ss["sa"] + ss["sb"]) for ss in surv_subs]
+                    cur_bay_mids.append(np.mean(mid_pts, axis=0))
+                    for sm in segs_m:
+                        sm.zone_index = bz_idx
+                        constructive_segments.append(sm)
+                    continue
+
                 if was_single_edge:
                     sa = np.array(chain_pts[0], dtype=np.float64)
                     sb = np.array(chain_pts[1], dtype=np.float64)
@@ -5013,7 +5435,9 @@ def build_cga_building(
                     has_win = False
                     mp = LineString(chain_pts).interpolate(0.5, normalized=True)
                     bay_mid = np.array([mp.x, mp.y], dtype=np.float64)
-                if t_idx == 0:
+                if b_i in prev_bay_by_bi:
+                    sup_mask = 1 << prev_bay_by_bi[b_i]
+                elif t_idx == 0 or not prev_bay_indices:
                     sup_mask = plinth_bit
                 else:
                     sup_idx = prev_bay_indices[min(b_i, len(prev_bay_indices) - 1)]
@@ -5023,6 +5447,7 @@ def build_cga_building(
                 bz_idx = add_zone(ZONE_WALL_BAY, pal["wall_class"], z_flags, sup_mask, r_parts, c_parts)
                 cur_bay_indices.append(bz_idx)
                 cur_bay_mids.append(bay_mid)
+                cur_bay_by_bi[b_i] = bz_idx
 
                 if was_single_edge:
                     if blen >= 0.45 and (eff_bay_y_top - y0) >= 0.4:
@@ -5126,6 +5551,7 @@ def build_cga_building(
             if cur_bay_indices:
                 prev_bay_indices = cur_bay_indices
                 prev_bay_mids = cur_bay_mids
+                prev_bay_by_bi = cur_bay_by_bi
 
         # 4b. Tourbillon Keep/Donjon/Ramparts crenellated battlements (zero roofs)
         if is_tourbillon_crenellated and prev_bay_indices:
@@ -5319,75 +5745,124 @@ def build_cga_building(
                         ov = wing_fp.intersection(layer_poly).area
                         if ov >= min(wing_fp.area * 0.35, 3.0):
                             layer_under_y = max(layer_under_y, layer_top)
-                    local_tmin_y, _ = _sample_terrain_over_polygons([wing_fp], sample_terrain_fn)
-                    wing_base_y = min(layer_under_y, local_tmin_y - 0.5)
-                    if not is_hero_bands and hi_eave > wing_base_y + 0.35:
-                        wing_base_y = min(wing_base_y, hi_eave - 0.55)
-
-                    min_delta_h = 1.0 if is_hero_bands else 0.45
-                    if hi_eave > wing_base_y + min_delta_h:
+                    if is_hero_bands:
+                        local_tmin_y, _ = _sample_terrain_over_polygons([wing_fp], sample_terrain_fn)
+                        wing_base_y = min(layer_under_y, local_tmin_y - 0.5)
+                        min_delta_h = 1.0
+                        if hi_eave > wing_base_y + min_delta_h:
+                            wing_chains = _partition_ring_into_wall_chains(wing_fp, 4, 14.0, subdivide_long=False)
+                            wing_bay_ids = []
+                            wing_bay_mids = []
+                            wing_sup = all_tier_supports_mask if all_tier_supports_mask else plinth_bit
+                            for ch in wing_chains:
+                                if len(zones) >= MAX_ZONES_PER_BUILDING - 2:
+                                    break
+                                kept_w: list[Polygon] = []
+                                win_meta_w: list[tuple[int, int, int, float, float, float, float]] = []
+                                segs_w: list[ConstructiveSegmentRecord] = []
+                                if len(ch) == 2:
+                                    sa = np.array(ch[0], dtype=np.float64)
+                                    sb = np.array(ch[1], dtype=np.float64)
+                                    blen = float(np.linalg.norm(sb - sa))
+                                    omit_wing_render = is_kit_covered_wall_bay(
+                                        micro_zone, u_up, blen, hi_eave - wing_base_y, is_exterior=True, is_hero=is_mauer
+                                    )
+                                    rp, cp, hw = _build_wall_bay_geometry(
+                                        sa, sb, blen, wing_base_y, hi_eave, 0.55, pal, micro_zone,
+                                        allow_details=(blen >= 4.0 and not omit_wing_render),
+                                        out_win_meta=win_meta_w, omit_render=omit_wing_render,
+                                    )
+                                    bmid = 0.5 * (sa + sb)
+                                else:
+                                    cp = _build_multi_edge_wall_bay_geometry(ch, wing_fp, wing_base_y, hi_eave, 0.55, pal, out_kept_polys=kept_w)
+                                    segs_w = _extract_segments_from_2d_polys(
+                                        kept_w, wing_fp, wing_base_y, hi_eave,
+                                        micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
+                                        total_wall_h=hi_eave - wing_base_y,
+                                    )
+                                    rp = _build_multi_edge_render_parts(
+                                        ch, segs_w, cp, wing_base_y, hi_eave, 0.55,
+                                        pal, micro_zone, u_up, is_mauer,
+                                    )
+                                    hw = False
+                                    mp = LineString(ch).interpolate(0.5, normalized=True)
+                                    bmid = np.array([mp.x, mp.y], dtype=np.float64)
+                                zf = ZONE_FLAG_EXTERIOR | (ZONE_FLAG_HAS_WINDOWS if hw else 0)
+                                wid = add_zone(ZONE_WALL_BAY, pal["wall_class"], zf, wing_sup, rp, cp)
+                                wing_bay_ids.append(wid)
+                                wing_bay_mids.append(bmid)
+                                if len(ch) == 2:
+                                    if blen >= 0.45 and (hi_eave - wing_base_y) >= 0.4:
+                                        w_ovr = win_meta_w[0] if win_meta_w else None
+                                        p_cols = compute_procedural_window_cols(
+                                            blen, hi_eave - wing_base_y, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw,
+                                            total_wall_h=hi_eave - wing_base_y,
+                                        )
+                                        s_fl = CONSTRUCTIVE_FLAG_IS_EXTERIOR | (CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN if w_ovr is not None else 0)
+                                        constructive_segments.append(ConstructiveSegmentRecord(
+                                            zone_index=wid, seg_index=0,
+                                            out_ax=float(sb[0]), out_az=float(sb[1]),
+                                            out_bx=float(sa[0]), out_bz=float(sa[1]),
+                                            u_min_inner_delta=0.0, u_max_inner_delta=0.0,
+                                            wall_thick_m=0.55,
+                                            y_bot=float(wing_base_y), y_top=float(hi_eave),
+                                            proc_win_cols=p_cols, structural_flags=s_fl, win_override=w_ovr,
+                                        ))
+                                else:
+                                    for sm in segs_w:
+                                        sm.zone_index = wid
+                                        constructive_segments.append(sm)
+                    else:
                         wing_chains = _partition_ring_into_wall_chains(wing_fp, 4, 14.0, subdivide_long=False)
                         wing_bay_ids = []
                         wing_bay_mids = []
                         wing_sup = all_tier_supports_mask if all_tier_supports_mask else plinth_bit
+                        wing_lod2_ybots: list[float] = []
                         for ch in wing_chains:
                             if len(zones) >= MAX_ZONES_PER_BUILDING - 2:
                                 break
-                            kept_w: list[Polygon] = []
-                            win_meta_w: list[tuple[int, int, int, float, float, float, float]] = []
-                            segs_w: list[ConstructiveSegmentRecord] = []
-                            if len(ch) == 2:
-                                sa = np.array(ch[0], dtype=np.float64)
-                                sb = np.array(ch[1], dtype=np.float64)
-                                blen = float(np.linalg.norm(sb - sa))
-                                omit_wing_render = is_kit_covered_wall_bay(
-                                    micro_zone, u_up, blen, hi_eave - wing_base_y, is_exterior=True, is_hero=is_mauer
-                                )
-                                rp, cp, hw = _build_wall_bay_geometry(
-                                    sa, sb, blen, wing_base_y, hi_eave, 0.55, pal, micro_zone,
-                                    allow_details=(blen >= 4.0 and not omit_wing_render),
-                                    out_win_meta=win_meta_w, omit_render=omit_wing_render,
-                                )
-                                bmid = 0.5 * (sa + sb)
-                            else:
-                                cp = _build_multi_edge_wall_bay_geometry(ch, wing_fp, wing_base_y, hi_eave, 0.55, pal, out_kept_polys=kept_w)
-                                segs_w = _extract_segments_from_2d_polys(
-                                    kept_w, wing_fp, wing_base_y, hi_eave,
-                                    micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
-                                    total_wall_h=hi_eave - wing_base_y,
-                                )
-                                rp = _build_multi_edge_render_parts(
-                                    ch, segs_w, cp, wing_base_y, hi_eave, 0.55,
-                                    pal, micro_zone, u_up, is_mauer,
-                                )
-                                hw = False
-                                mp = LineString(ch).interpolate(0.5, normalized=True)
-                                bmid = np.array([mp.x, mp.y], dtype=np.float64)
+                            surv_w: list[dict] = []
+                            for ei in range(len(ch) - 1):
+                                sa_e = np.array(ch[ei], dtype=np.float64)
+                                sb_e = np.array(ch[ei + 1], dtype=np.float64)
+                                for ss in _subdivide_edge_slope(sa_e, sb_e, wing_fp, ground_edge_fn, allow_subdivide=True):
+                                    seg_gy = ss["seg_ground_y"]
+                                    if layer_under_y > seg_gy + 0.35:
+                                        w_yb = float(layer_under_y)
+                                        is_ge = False
+                                    else:
+                                        w_yb = float(seg_gy)
+                                        is_ge = True
+                                        if seg_gy > base_plinth_top_y + 0.08:
+                                            _append_retaining_plinth_band(ss["sa"], ss["sb"], ss["n_out"], seg_gy, 0.55)
+                                    if hi_eave <= w_yb + 0.45:
+                                        continue
+                                    wing_lod2_ybots.append(w_yb)
+                                    surv_w.append({
+                                        "sa": ss["sa"],
+                                        "sb": ss["sb"],
+                                        "n_out": ss["n_out"],
+                                        "seg_y_bot": w_yb,
+                                        "eff_top": float(hi_eave),
+                                        "is_ground_entry": is_ge,
+                                    })
+                            if not surv_w:
+                                continue
+                            rp, cp, hw, segs_w = _assemble_stepped_zone(
+                                surv_w, wing_fp, 0.55, max(0.5, hi_eave - min(ss["seg_y_bot"] for ss in surv_w)),
+                                len(ch) > 2,
+                                allow_win_fn=lambda slen, omit_r: (slen >= 4.0 and not omit_r),
+                            )
+                            if len(cp[0]) == 0:
+                                continue
                             zf = ZONE_FLAG_EXTERIOR | (ZONE_FLAG_HAS_WINDOWS if hw else 0)
-                            wid = add_zone(ZONE_WALL_BAY, pal["wall_class"], zf, wing_sup, rp, cp)
+                            wid = add_zone(ZONE_WALL_BAY, pal["wall_class"], zf, wing_sup | plinth_bit, rp, cp)
                             wing_bay_ids.append(wid)
-                            wing_bay_mids.append(bmid)
-                            if len(ch) == 2:
-                                if blen >= 0.45 and (hi_eave - wing_base_y) >= 0.4:
-                                    w_ovr = win_meta_w[0] if win_meta_w else None
-                                    p_cols = compute_procedural_window_cols(
-                                        blen, hi_eave - wing_base_y, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw,
-                                        total_wall_h=hi_eave - wing_base_y,
-                                    )
-                                    s_fl = CONSTRUCTIVE_FLAG_IS_EXTERIOR | (CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN if w_ovr is not None else 0)
-                                    constructive_segments.append(ConstructiveSegmentRecord(
-                                        zone_index=wid, seg_index=0,
-                                        out_ax=float(sb[0]), out_az=float(sb[1]),
-                                        out_bx=float(sa[0]), out_bz=float(sa[1]),
-                                        u_min_inner_delta=0.0, u_max_inner_delta=0.0,
-                                        wall_thick_m=0.55,
-                                        y_bot=float(wing_base_y), y_top=float(hi_eave),
-                                        proc_win_cols=p_cols, structural_flags=s_fl, win_override=w_ovr,
-                                    ))
-                            else:
-                                for sm in segs_w:
-                                    sm.zone_index = wid
-                                    constructive_segments.append(sm)
+                            wing_bay_mids.append(np.mean([0.5 * (ss["sa"] + ss["sb"]) for ss in surv_w], axis=0))
+                            for sm in segs_w:
+                                sm.zone_index = wid
+                                constructive_segments.append(sm)
+                        wing_base_y = min(wing_lod2_ybots) if wing_lod2_ybots else float(layer_under_y)
 
                         if wing_bay_ids:
                             built_layers.append((wing_fp, hi_eave))
@@ -5463,6 +5938,16 @@ def build_cga_building(
             r_idx = add_zone(ZONE_ROOF_SEGMENT, MAT_CLASS_MASONRY, ZONE_FLAG_EXTERIOR, 1 << lid, spire_parts, spire_parts)
             lod2_solids.append((spire_parts[0], PAL_ROOF_LAUZES))
             zone_lod2_idx[r_idx] = len(lod2_solids) - 1
+
+    # Merge any uphill dressed-stone retaining plinth bands into ZONE_PLINTH (zi == 0)
+    if retaining_plinth_parts:
+        full_plinth = _concat_parts(plinth_parts_list + retaining_plinth_parts)
+        p_zone = zones[plinth_idx]
+        p_pts = full_plinth[0].reshape(-1, 3)
+        p_zone.render_tris, p_zone.render_mats, p_zone.render_ao, p_zone.render_uvs = full_plinth
+        p_zone.col_tris, p_zone.col_mats = full_plinth[0], full_plinth[1]
+        p_zone.bounds_min = p_pts.min(axis=0)
+        p_zone.bounds_max = p_pts.max(axis=0)
 
     # Seat any remaining orphan floating roof components so exact 3D BFS finds 0 unsupported roofs
     def _shift_zone_xyz(rz: CgaZoneMesh, dx: float, dy: float, dz: float) -> None:
@@ -5648,7 +6133,7 @@ def build_cga_building(
     # slopes crossing a FloorSlab interior, such as b[341]) using a compact interior ridge/rafter
     # bearing post instead of distorting the LiDAR-fitted roof geometry upward or downward.
     _rem_bad_rz = _find_unsupported_roof_zones(zones, y_tol=0.35, xz_pad=0.05)
-    if _rem_bad_rz and len(zones) < MAX_ZONES_PER_BUILDING:
+    if _rem_bad_rz:
         _rem_set = set(_rem_bad_rz)
         _sup_vis = [
             z for z in zones
@@ -5656,7 +6141,7 @@ def build_cga_building(
         ]
         _vis_r: set[int] = set()
         for _bi in _rem_bad_rz:
-            if _bi in _vis_r or len(zones) >= MAX_ZONES_PER_BUILDING:
+            if _bi in _vis_r:
                 continue
             _comp = [_bi]
             _vis_r.add(_bi)
@@ -5712,14 +6197,30 @@ def build_cga_building(
                     -0.18, 0.18, -0.18, 0.18, 0.0, _y_hi - _y_lo,
                     PAL_SANDSTONE_CIVIC, PAL_SANDSTONE_CIVIC, PAL_SANDSTONE_CIVIC,
                 )
-                _post_idx = add_zone(
-                    ZONE_INTERIOR_CORE, MAT_CLASS_CONCRETE, 0,
-                    1 << _sz_idx, _post_parts, _post_parts,
-                )
-                _sup_vis.append(zones[_post_idx])
-                for _ci2 in _comp:
-                    if _zone_min_dist_3d(zones[_post_idx], zones[_ci2], early_tol=0.35) <= 0.35:
-                        zones[_ci2].support_mask |= (1 << _post_idx)
+                if len(zones) < MAX_ZONES_PER_BUILDING:
+                    _post_idx = add_zone(
+                        ZONE_INTERIOR_CORE, MAT_CLASS_CONCRETE, 0,
+                        1 << _sz_idx, _post_parts, _post_parts,
+                    )
+                    _sup_vis.append(zones[_post_idx])
+                    for _ci2 in _comp:
+                        if _zone_min_dist_3d(zones[_post_idx], zones[_ci2], early_tol=0.35) <= 0.35:
+                            zones[_ci2].support_mask |= (1 << _post_idx)
+                else:
+                    # Fallback when MAX_ZONES_PER_BUILDING (64) is reached: merge bearing post into existing core/plinth zone
+                    _host_z = next((z for z in zones if z.zone_kind == ZONE_INTERIOR_CORE), zones[0])
+                    _merged_p = _separate_and_concat_solid_parts([
+                        (_host_z.render_tris, _host_z.render_mats, _host_z.render_ao, _host_z.render_uvs),
+                        _post_parts,
+                    ])
+                    _host_z.render_tris, _host_z.render_mats, _host_z.render_ao, _host_z.render_uvs = _merged_p
+                    _host_z.col_tris, _host_z.col_mats = _merged_p[0], _merged_p[1]
+                    _hp_pts = _merged_p[0].reshape(-1, 3)
+                    _host_z.bounds_min = _hp_pts.min(axis=0)
+                    _host_z.bounds_max = _hp_pts.max(axis=0)
+                    for _ci2 in _comp:
+                        if _zone_min_dist_3d(_host_z, zones[_ci2], early_tol=0.35) <= 0.35:
+                            zones[_ci2].support_mask |= (1 << _host_z.zone_index)
 
     all_pts_bounds = np.vstack([z.render_tris.reshape(-1, 3) for z in zones] + [z.col_tris.reshape(-1, 3) for z in zones])
     bmin = all_pts_bounds.min(axis=0)
@@ -7794,7 +8295,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             verified_buildings += 1
             plinth_verts_xz: np.ndarray | None = None
             plinth_min_y = 0.0
-            first_wb_y: float | None = None
+            plinth_max_y = 0.0
             plinth_top_polys: list[Polygon] = []
             plinth_union_poly: Polygon | MultiPolygon | None = None
             wall_top_polys: list[Polygon] = []
@@ -7831,6 +8332,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                 if zi == 0 and z_kind == ZONE_PLINTH:
                     plinth_verts_xz = c_pos[:, [0, 2]]
                     plinth_min_y = float(c_pos[:, 1].min())
+                    plinth_max_y = float(c_pos[:, 1].max())
                     if hm is not None and len(plinth_verts_xz) > 0:
                         t_vals = _sample_hm_verify(hm, plinth_verts_xz[:, 0], plinth_verts_xz[:, 1])
                         if plinth_min_y > float(np.min(t_vals)) - 3.90:
@@ -7838,10 +8340,16 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                     tri_p = c_pos[ci_arr.reshape(-1, 3)]
                     cr = np.cross(tri_p[:, 1] - tri_p[:, 0], tri_p[:, 2] - tri_p[:, 0])
                     ny_u = cr[:, 1] / np.maximum(1e-9, np.linalg.norm(cr, axis=1))
-                    for t2 in tri_p[ny_u > 0.7][:, :, [0, 2]]:
-                        tp = Polygon(t2)
+                    up_tris = tri_p[ny_u > 0.7]
+                    plinth_base_top_y = float(up_tris[:, :, 1].min()) if len(up_tris) > 0 else plinth_max_y
+                    for t3 in up_tris:
+                        tp = Polygon(t3[:, [0, 2]])
                         if tp.is_valid and tp.area > 1e-4:
                             plinth_top_polys.append(tp)
+                            if float(t3[:, 1].min()) > plinth_base_top_y + 0.08:
+                                wall_top_polys.append(tp)
+                                b_tp = tp.bounds
+                                wall_boxes_xz.append((float(b_tp[0]), float(b_tp[1]), float(b_tp[2]), float(b_tp[3])))
                     if plinth_top_polys:
                         plinth_union_poly = unary_union(plinth_top_polys)
                         n_needles = _count_acute_wall_needles(plinth_union_poly)
@@ -7870,9 +8378,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                             float(c_pos[:, 0].min()), float(c_pos[:, 2].min()),
                             float(c_pos[:, 0].max()), float(c_pos[:, 2].max()),
                         ))
-                        if first_wb_y is None:
-                            first_wb_y = wb_min_y
-                        if abs(wb_min_y - first_wb_y) < 0.50:
+                        if wb_min_y <= plinth_max_y + 0.50:
                             tri_p = c_pos[ci_arr.reshape(-1, 3)]
                             cr = np.cross(tri_p[:, 1] - tri_p[:, 0], tri_p[:, 2] - tri_p[:, 0])
                             ny_u = cr[:, 1] / np.maximum(1e-9, np.linalg.norm(cr, axis=1))

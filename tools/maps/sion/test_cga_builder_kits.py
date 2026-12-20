@@ -296,6 +296,80 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
             finally:
                 cga_builder.MAX_SINGLE_TILE_RCGA_BYTES = orig_cap
 
+    def test_sloped_wall_segments_ground_entry_and_watertight_plinth(self) -> None:
+        # 12m x 10m building on a 0m -> 4.5m slope along +X
+        pts_enz, w_rtd, r_rtd, fl_rtd, s_rtd = _make_synthetic_box_building_inputs(
+            cx=20.0, cz=-20.0, half_x=6.0, half_z=5.0, y0=0.0, y_eave=10.0, y_ridge=12.5
+        )
+        tx = int(math.floor((20.0 + cga_builder.HALF_EXTENT_M) / cga_builder.TILE_SIZE_M))
+        tz = int(math.floor((-20.0 + cga_builder.HALF_EXTENT_M) / cga_builder.TILE_SIZE_M))
+
+        def slope_y(x: float) -> float:
+            # x in [14..26] -> [0.0 .. 4.5]
+            t = max(0.0, min(1.0, (x - 14.0) / 12.0))
+            return 4.5 * t
+
+        def sample_slope_terrain(xs, zs):
+            return np.array([slope_y(float(x)) for x in xs], dtype=np.float64)
+
+        def sample_slope_edge(sa_2d, sb_2d, _n_out):
+            ax, az = float(sa_2d[0]), float(sa_2d[1])
+            bx, bz = float(sb_2d[0]), float(sb_2d[1])
+            ys = [slope_y(ax + (bx - ax) * u) for u in (0.10, 0.30, 0.50, 0.70, 0.90)]
+            return float(min(ys)), float(max(ys)), float(np.median(ys)), True
+
+        bldg = cga_builder.build_cga_building(
+            building_id=0, egid=2001, uuid="{55555555-5555-5555-5555-555555555555}",
+            name="Sloped Test", objektart="Gebaeude Einzelhaus",
+            pts_enz=pts_enz, w_rtd=w_rtd, r_rtd=r_rtd, fl_rtd=fl_rtd, s_rtd=s_rtd,
+            sample_terrain_fn=sample_slope_terrain, tx=tx, tz=tz, local_slot=0,
+            sample_ground_edge_fn=sample_slope_edge,
+        )
+
+        # ZONE_PLINTH (zi == 0) must rise to cover the uphill retaining slope (~4.5m) and stay watertight
+        plinth = bldg.zones[0]
+        self.assertEqual(plinth.zone_kind, cga_builder.ZONE_PLINTH)
+        self.assertGreaterEqual(float(plinth.bounds_max[1]), 4.4)
+        q_plinth = np.round(plinth.col_tris.reshape(-1, 3) * 1000.0).astype(np.int64)
+        self.assertEqual(
+            cga_builder.check_mesh_watertight(q_plinth, np.arange(len(q_plinth), dtype=np.int64)),
+            (0, 0, 0),
+        )
+
+        # Stepped sloped WallBay segments must produce multiple GroundEntry steps at distinct YBot levels
+        ge_segs = [
+            s for s in bldg.constructive_segments
+            if (s.structural_flags & cga_builder.CONSTRUCTIVE_FLAG_GROUND_ENTRY) != 0
+        ]
+        self.assertGreater(len(ge_segs), 4, "Expected subdivided sloped edges to emit >4 GroundEntry segments")
+        ge_ybots = sorted({round(s.y_bot, 2) for s in ge_segs})
+        self.assertGreaterEqual(len(ge_ybots), 3, f"Expected >=3 distinct stepped GroundEntry YBot levels, got {ge_ybots}")
+        self.assertLess(ge_ybots[0], 0.5)
+        self.assertGreater(ge_ybots[-1], 3.5)
+
+        # Uphill buried tier 0 segments (~y=[0..3.3]) must be suppressed above 4.5m ground
+        for s in bldg.constructive_segments:
+            mid_x = 0.5 * (s.out_ax + s.out_bx)
+            if mid_x >= 25.5:
+                self.assertGreaterEqual(s.y_bot, 3.8, f"Uphill edge seg at x={mid_x:.2f} should not start buried at y={s.y_bot:.2f}")
+
+        # Full RCGA + LOD2 roundtrip must be 100% watertight
+        with tempfile.TemporaryDirectory() as tmp:
+            sion_dir = Path(tmp)
+            tiles_dir = sion_dir / "tiles"
+            tiles_dir.mkdir(parents=True, exist_ok=True)
+            rcga_path = tiles_dir / f"city_{tx}_{tz}.rcga"
+            lod2_path = tiles_dir / f"city_lod2_{tx}_{tz}.glb"
+            cga_builder.export_rcga_tile(tx, tz, [bldg], rcga_path)
+            cga_builder.export_city_lod2_glb(tx, tz, [bldg], lod2_path)
+            rcga_hash = hashlib.sha256(rcga_path.read_bytes()).digest()
+            cga_builder.export_buildings_cga_bin([bldg], [rcga_hash], sion_dir / "buildings_cga.bin")
+            audit = cga_builder.verify_rcga_outputs(sion_dir)
+            self.assertEqual(audit["open_boundary_edges"], 0)
+            self.assertEqual(audit["non_manifold_edges"], 0)
+            self.assertEqual(audit["degenerate_tris"], 0)
+            self.assertEqual(audit["open_perimeter_gaps"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

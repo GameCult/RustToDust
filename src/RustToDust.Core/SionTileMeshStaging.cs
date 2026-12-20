@@ -596,6 +596,17 @@ namespace RustToDust.Core
                     : (destruction is not null && destruction.HasBuildingDecomposedCells(buildingId));
 
                 var topo = catalog.GetConstructiveTopology(buildingId);
+                bool buildingHasAnyGroundEntryFlag = false;
+                var segRefs = topo.SegRefs;
+                for (int i = 0; i < segRefs.Length; i++)
+                {
+                    if ((segRefs[i].Flags & ConstructiveStructuralFlags.GroundEntry) != 0 ||
+                        (catalog.ConstructiveProfiles[segRefs[i].ProfileIdx].StructuralFlags & ConstructiveStructuralFlags.GroundEntry) != 0)
+                    {
+                        buildingHasAnyGroundEntryFlag = true;
+                        break;
+                    }
+                }
                 float slotA = Math.Clamp((int)bh.LocalSlot, 0, 63) / 255f;
                 var facadeStyle = SionKitCatalog.GetFacadeStyle(kitId);
                 float bayW = SionKitCatalog.GetBayWidthM(kitId);
@@ -678,14 +689,16 @@ namespace RustToDust.Core
                         // aligns kit +X -> T_U, +Y -> Up, +Z -> N_Out cleanly with zero mirroring.
                         float yawRad = MathF.Atan2(seg.N_Out.X, seg.N_Out.Z);
 
-                        // CRITICAL ground-story rule: lowest exterior wall zone gets GroundShop regardless of sloped plinth height.
-                        bool isLowestExteriorZone = seg.YBot <= minExteriorWallY + 0.5f;
+                        // CRITICAL ground-story rule: segments tagged GroundEntry (or lowest exterior wall zone when legacy
+                        // unflagged) get GroundShop on story == 0 so stepped hillside facades mount doors on every street step.
+                        bool isGroundEntrySeg = (prof.StructuralFlags & ConstructiveStructuralFlags.GroundEntry) != 0 ||
+                            (!buildingHasAnyGroundEntryFlag && seg.YBot <= minExteriorWallY + 0.5f);
 
                         for (int story = 0; story < nStories; story++)
                         {
                             float y0 = baseY + story * effStoryH;
                             float y1 = y0 + effStoryH;
-                            bool isGroundStory = isLowestExteriorZone && story == 0;
+                            bool isGroundStory = story == 0 && isGroundEntrySeg;
 
                             for (int col = 0; col < nCols; col++)
                             {

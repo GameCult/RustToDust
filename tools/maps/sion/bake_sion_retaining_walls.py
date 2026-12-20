@@ -146,7 +146,7 @@ def _rasterize_rcga_building_mask(sion_dir: Path) -> np.ndarray:
         for z_cnt, first_slice, ox, oy, oz, sx, sy, sz in b_meta:
             for s in range(first_slice, first_slice + z_cnt):
                 rv_cnt, ri_cnt, cv_cnt, ci_cnt = (int(x) for x in slice_hdrs[s])
-                if rv_cnt > 0 and ri_cnt >= 3:
+                if s == first_slice and rv_cnt > 0 and ri_cnt >= 3:
                     v_arr = np.frombuffer(payload, dtype=_RCGA_VERT_DTYPE, count=rv_cnt, offset=off)
                     gx = (ox + v_arr["qx"].astype(np.float64) * sx + HALF_EXTENT_M) / C2_CELL_M
                     gy = oy + v_arr["qy"].astype(np.float64) * sy

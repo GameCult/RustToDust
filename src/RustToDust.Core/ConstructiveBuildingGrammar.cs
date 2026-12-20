@@ -30,6 +30,7 @@ public enum ConstructiveStructuralFlags : byte
     IsMultiEdge = 1 << 1,
     HasCustomWindowOverride = 1 << 2,
     ArchArcade = 1 << 3,
+    GroundEntry = 1 << 4,
 }
 
 public enum ConstructivePrimRole : byte
