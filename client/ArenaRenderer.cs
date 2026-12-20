@@ -292,6 +292,16 @@ public partial class ArenaRenderer : Node3D
     public VehicleVisualInstance? GetSpectatorVisual(int spectatorId) =>
         _spectatorVisuals.TryGetValue(spectatorId, out var vis) ? vis.Visual : null;
 
+    public bool TryGetSnappedTracerOrigin(int tracerId, out Vector3 originWorld)
+    {
+        if (tracerId != 0 && _snappedTracerOrigins.TryGetValue(tracerId, out originWorld))
+        {
+            return true;
+        }
+        originWorld = default;
+        return false;
+    }
+
     internal int ActiveDropVisualCount => _dropVisuals.Count;
     internal int TransientVfxCount => _transientVfx.Count;
     internal int ActiveFallingTreeCount

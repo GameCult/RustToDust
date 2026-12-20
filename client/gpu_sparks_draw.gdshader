@@ -149,7 +149,7 @@ void fragment() {
 		ALBEDO = max(v_color.rgb, vec3(0.0)) * (1.0 + core * 0.95);
 	} else if (v_type > 3.5) {
 		// Irregular burnt-charcoal / pale-grey ash flake wafer
-		float ang = atan(v_uvCentered.y, v_uvCentered.x);
+		float ang = dot(v_uvCentered, v_uvCentered) > 1e-8 ? atan(v_uvCentered.y, v_uvCentered.x) : 0.0;
 		float edgeJagged = 0.72 + 0.16 * sin(ang * 3.0 + v_seed * 12.0) + 0.10 * sin(ang * 5.0 - v_seed * 19.0);
 		float r = length(v_uvCentered);
 		if (r > edgeJagged) {

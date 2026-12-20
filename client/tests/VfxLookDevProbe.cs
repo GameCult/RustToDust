@@ -43,6 +43,7 @@ public partial class VfxLookDevProbe : Node3D
         public required float ShooterYawRad { get; init; }
         public required Vector3 TargetPos { get; init; }
         public required float TargetYawRad { get; init; }
+        public ChassisSpec? ShooterChassis { get; init; }
         public required string ShooterHardpointId { get; init; }
         public required ModuleSpec ShooterWeapon { get; init; }
         public required bool IsNightBackdrop { get; init; }
@@ -64,6 +65,7 @@ public partial class VfxLookDevProbe : Node3D
         public Vector3 FirstShotVisualMuzzle;
         public Vector3 FirstShotVfxOrigin;
         public float FirstShotSparkSpeed;
+        public readonly List<PendingAnchorProbe> PendingAnchors = new();
         public readonly List<MuzzleAnchorSample> AnchorSamples = new();
         public readonly HashSet<string> FiredKeys = new(StringComparer.Ordinal);
         public int ShotCount;
@@ -157,47 +159,64 @@ public partial class VfxLookDevProbe : Node3D
                 colorRgba, ttl, wClass, weaponId, tid));
             ShotCount++;
 
-            // Measure live muzzle anchor error against the actual rendered weapon hardpoint tip.
-            var vis = Arena.GetContenderVisual(shooterId);
-            if (vis is not null && vis.TryGetMountedWeaponMuzzleWorld(Spec.ShooterHardpointId, out Vector3 visualMuzzle))
-            {
-                // Baseline ArenaRenderer only overrides muzzle origin for ("manticore", "hp.weapon.tail").
-                bool isManticoreTail =
-                    string.Equals(Session.ViewState.Contenders[shooterId].Grid.Spec.Id, "manticore", StringComparison.Ordinal) &&
-                    string.Equals(Spec.ShooterHardpointId, "hp.weapon.tail", StringComparison.Ordinal);
-                Vector3 usedOrigin = isManticoreTail ? visualMuzzle : start;
-                float errM = visualMuzzle.DistanceTo(usedOrigin);
-                float errPx = 0f;
-                if (!Camera.IsPositionBehind(visualMuzzle) && !Camera.IsPositionBehind(usedOrigin))
-                {
-                    errPx = Camera.UnprojectPosition(visualMuzzle).DistanceTo(Camera.UnprojectPosition(usedOrigin));
-                }
-                AnchorSamples.Add(new MuzzleAnchorSample(
-                    weaponId,
-                    Session.ViewState.Contenders[shooterId].Grid.Spec.Id,
-                    Spec.ShooterHardpointId,
-                    errM,
-                    errPx,
-                    new[] { visualMuzzle.X, visualMuzzle.Y, visualMuzzle.Z },
-                    new[] { usedOrigin.X, usedOrigin.Y, usedOrigin.Z }));
+            // Defer muzzle anchor measurement until after ArenaRenderer.ConsumeEvents resolves the actual snapped origin.
+            PendingAnchors.Add(new PendingAnchorProbe(
+                tid,
+                shooterId,
+                weaponId,
+                Session.ViewState.Contenders[shooterId].Grid.Spec.Id,
+                Spec.ShooterHardpointId,
+                start,
+                expectedSparkSpeed,
+                frameIdx));
+        }
 
-                if (!FirstShotFired)
+        public void ResolvePendingAnchors(int currentFrameIdx)
+        {
+            for (int i = 0; i < PendingAnchors.Count; i++)
+            {
+                var p = PendingAnchors[i];
+                int effectiveFrameIdx = p.FrameIdx >= 0 ? p.FrameIdx : currentFrameIdx;
+                Vector3 usedOrigin = Arena.TryGetSnappedTracerOrigin(p.TracerId, out Vector3 snappedOrigin)
+                    ? snappedOrigin
+                    : p.FallbackStart;
+                var vis = Arena.GetContenderVisual(p.ShooterId);
+                if (vis is not null && vis.TryGetMountedWeaponMuzzleWorld(p.HardpointId, out Vector3 visualMuzzle))
+                {
+                    float errM = visualMuzzle.DistanceTo(usedOrigin);
+                    float errPx = 0f;
+                    if (!Camera.IsPositionBehind(visualMuzzle) && !Camera.IsPositionBehind(usedOrigin))
+                    {
+                        errPx = Camera.UnprojectPosition(visualMuzzle).DistanceTo(Camera.UnprojectPosition(usedOrigin));
+                    }
+                    AnchorSamples.Add(new MuzzleAnchorSample(
+                        p.WeaponId,
+                        p.ChassisId,
+                        p.HardpointId,
+                        errM,
+                        errPx,
+                        new[] { visualMuzzle.X, visualMuzzle.Y, visualMuzzle.Z },
+                        new[] { usedOrigin.X, usedOrigin.Y, usedOrigin.Z }));
+
+                    if (!FirstShotFired)
+                    {
+                        FirstShotFired = true;
+                        FirstShotFrameIdx = effectiveFrameIdx;
+                        FirstShotVisualMuzzle = visualMuzzle;
+                        FirstShotVfxOrigin = usedOrigin;
+                        FirstShotSparkSpeed = p.ExpectedSparkSpeed;
+                    }
+                }
+                else if (!FirstShotFired)
                 {
                     FirstShotFired = true;
-                    FirstShotFrameIdx = frameIdx;
-                    FirstShotVisualMuzzle = visualMuzzle;
+                    FirstShotFrameIdx = effectiveFrameIdx;
+                    FirstShotVisualMuzzle = p.FallbackStart;
                     FirstShotVfxOrigin = usedOrigin;
-                    FirstShotSparkSpeed = expectedSparkSpeed;
+                    FirstShotSparkSpeed = p.ExpectedSparkSpeed;
                 }
             }
-            else if (!FirstShotFired)
-            {
-                FirstShotFired = true;
-                FirstShotFrameIdx = frameIdx;
-                FirstShotVisualMuzzle = start;
-                FirstShotVfxOrigin = start;
-                FirstShotSparkSpeed = expectedSparkSpeed;
-            }
+            PendingAnchors.Clear();
         }
 
         public void EmitImpact(
@@ -283,6 +302,16 @@ public partial class VfxLookDevProbe : Node3D
             OrdnanceEventCount++;
         }
     }
+
+    private sealed record PendingAnchorProbe(
+        int TracerId,
+        int ShooterId,
+        string WeaponId,
+        string ChassisId,
+        string HardpointId,
+        Vector3 FallbackStart,
+        float ExpectedSparkSpeed,
+        int FrameIdx);
 
     private sealed record MuzzleAnchorSample(
         string WeaponId,
@@ -523,7 +552,7 @@ public partial class VfxLookDevProbe : Node3D
         new ProbeScenarioSpec
         {
             Id = "03_recoilless_artillery",
-            Description = "Low rear-3/4 shot of recoilless rifle firing (exposes missing rear backblast) + HE ground crater.",
+            Description = "Low rear-3/4 shot of Manticore recoilless rifle firing (rear backblast + muzzle flash) + HE ground crater.",
             DefaultSlowMo = 0.10f,
             DefaultDurationSim = 0.13f,
             CamPos = new Vector3(17.5f, 5.8f, -10.5f),
@@ -536,7 +565,8 @@ public partial class VfxLookDevProbe : Node3D
             ShooterYawRad = 0f,
             TargetPos = new Vector3(0f, 0f, 18.0f),
             TargetYawRad = MathF.PI,
-            ShooterHardpointId = "hp.weapon.arm_r",
+            ShooterChassis = Catalog.Manticore,
+            ShooterHardpointId = "hp.weapon.tail",
             ShooterWeapon = Catalog.Recoilless,
             IsNightBackdrop = false,
             EmitEventsAtSimTime = (rt, t, events, tracers) =>
@@ -697,7 +727,7 @@ public partial class VfxLookDevProbe : Node3D
             TargetPos = new Vector3(0f, 0f, 0f),
             TargetYawRad = 0.48f,
             ShooterHardpointId = "hp.weapon.arm_r",
-            ShooterWeapon = Catalog.Recoilless,
+            ShooterWeapon = Catalog.Autocannon,
             IsNightBackdrop = false,
             EmitEventsAtSimTime = (rt, t, events, tracers) =>
             {
@@ -829,8 +859,12 @@ public partial class VfxLookDevProbe : Node3D
         // Reset contenders: 0 = Paladin shooter, 1 = Jackal target (or victim), others hidden.
         var state = session.ViewState;
         state.Tracers.Clear();
-        ConfigureContender(state.Contenders[0], Catalog.Paladin, spec.ShooterHardpointId, spec.ShooterWeapon);
-        ConfigureContender(state.Contenders[1], spec.Id == "07_mech_destruction" ? Catalog.Paladin : Catalog.Jackal, "hp.weapon.main", Catalog.Autocannon);
+        ConfigureContender(state.Contenders[0], spec.ShooterChassis ?? Catalog.Paladin, spec.ShooterHardpointId, spec.ShooterWeapon);
+        ConfigureContender(
+            state.Contenders[1],
+            spec.Id == "07_mech_destruction" ? Catalog.Paladin : Catalog.Jackal,
+            spec.Id == "07_mech_destruction" ? "hp.weapon.arm_r" : "hp.weapon.roof",
+            Catalog.Autocannon);
 
         for (int i = 0; i < state.Contenders.Count; i++)
         {
@@ -942,10 +976,6 @@ public partial class VfxLookDevProbe : Node3D
             }
 
             spec.EmitEventsAtSimTime(rt, simTime, frameEvents, newTracers);
-            if (rt.FirstShotFired && rt.FirstShotFrameIdx < 0)
-            {
-                rt.FirstShotFrameIdx = i;
-            }
             for (int ti = 0; ti < newTracers.Count; ti++)
             {
                 state.Tracers.Add(newTracers[ti]);
@@ -953,6 +983,7 @@ public partial class VfxLookDevProbe : Node3D
 
             arena.Sync(session, simTime, stepDt, 1f);
             arena.ConsumeEvents(session, frameEvents, emptyFootsteps, stepDt, (_, _) => GroundTint);
+            rt.ResolvePendingAnchors(i);
 
             if (arena.Volumetrics.ActiveEmitterCount > peakVolEmitters)
             {
@@ -1052,17 +1083,20 @@ public partial class VfxLookDevProbe : Node3D
     {
         c.Lifecycle = ContenderLifecycle.Active;
         c.Grid = new ChassisGrid(chassis);
-        // Try mounting the requested weapon on the requested hardpoint; fallback to first weapon hardpoint.
-        if (!c.Grid.TryMount(weapon, hardpointId, grantNewArmorDelta: false))
+        // Try mounting the requested weapon on the requested hardpoint; fail loudly if the chassis cannot fit it.
+        if (c.Grid.TryMount(weapon, hardpointId, grantNewArmorDelta: false))
         {
-            foreach (var hp in chassis.Hardpoints)
+            return;
+        }
+        foreach (var hp in chassis.Hardpoints)
+        {
+            if (hp.Kind == HardpointKind.Weapon && c.Grid.TryMount(weapon, hp.Id, grantNewArmorDelta: false))
             {
-                if (hp.Kind == HardpointKind.Weapon && c.Grid.TryMount(weapon, hp.Id, grantNewArmorDelta: false))
-                {
-                    break;
-                }
+                return;
             }
         }
+        throw new InvalidOperationException(
+            $"ConfigureContender: cannot mount weapon '{weapon.Id}' ({weapon.Width}x{weapon.Height}) on chassis '{chassis.Id}' (requested '{hardpointId}').");
     }
 
     private static void BuildFiringBayBackdrop(Node3D stage, ProbeScenarioSpec spec)
@@ -1254,16 +1288,60 @@ public partial class VfxLookDevProbe : Node3D
         try
         {
             string repoRoot = Path.GetFullPath(Path.Combine(ProjectSettings.GlobalizePath("res://"), ".."));
-            string headPath = Path.Combine(repoRoot, ".git", "HEAD");
-            if (File.Exists(headPath))
+            string dotGit = Path.Combine(repoRoot, ".git");
+            string gitDir = dotGit;
+            if (File.Exists(dotGit))
             {
-                string head = File.ReadAllText(headPath).Trim();
-                if (!head.StartsWith("ref:", StringComparison.Ordinal) && head.Length >= 7)
+                string pointer = File.ReadAllText(dotGit).Trim();
+                if (!pointer.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase))
                 {
-                    return head[..7];
+                    return "unknown";
                 }
+                string rawDir = pointer["gitdir:".Length..].Trim();
+                gitDir = Path.IsPathRooted(rawDir) ? rawDir : Path.GetFullPath(Path.Combine(repoRoot, rawDir));
             }
-            return "worktree";
+            string headPath = Path.Combine(gitDir, "HEAD");
+            if (!File.Exists(headPath))
+            {
+                return "unknown";
+            }
+            string head = File.ReadAllText(headPath).Trim();
+            if (head.StartsWith("ref:", StringComparison.Ordinal))
+            {
+                string refRel = head["ref:".Length..].Trim();
+                string commonDir = gitDir;
+                string commonDirPath = Path.Combine(gitDir, "commondir");
+                if (File.Exists(commonDirPath))
+                {
+                    string rawCommon = File.ReadAllText(commonDirPath).Trim();
+                    commonDir = Path.IsPathRooted(rawCommon) ? rawCommon : Path.GetFullPath(Path.Combine(gitDir, rawCommon));
+                }
+                string looseRef = Path.Combine(gitDir, refRel.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(looseRef))
+                {
+                    looseRef = Path.Combine(commonDir, refRel.Replace('/', Path.DirectorySeparatorChar));
+                }
+                if (File.Exists(looseRef))
+                {
+                    string sha = File.ReadAllText(looseRef).Trim();
+                    return sha.Length >= 7 ? sha[..7] : sha;
+                }
+                string packedRefs = Path.Combine(commonDir, "packed-refs");
+                if (File.Exists(packedRefs))
+                {
+                    foreach (string line in File.ReadLines(packedRefs))
+                    {
+                        if (line.Length == 0 || line[0] == '#' || line[0] == '^') continue;
+                        int sp = line.IndexOf(' ');
+                        if (sp >= 7 && string.Equals(line[(sp + 1)..].Trim(), refRel, StringComparison.Ordinal))
+                        {
+                            return line[..7];
+                        }
+                    }
+                }
+                return "unknown";
+            }
+            return head.Length >= 7 ? head[..7] : head;
         }
         catch
         {

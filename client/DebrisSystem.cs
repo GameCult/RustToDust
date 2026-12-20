@@ -84,6 +84,15 @@ public partial class DebrisSystem : Node3D
         _ejecta.Clear();
     }
 
+    public override void _ExitTree()
+    {
+        _brassCasingMesh?.Dispose();
+        _brassCasingMesh = null;
+        _sabotPetalMesh?.Dispose();
+        _sabotPetalMesh = null;
+        base._ExitTree();
+    }
+
     /// <summary>
     /// Ejects a spinning hot brass shell casing from a weapon's breech transform with ground bounce physics.
     /// Batches into a single shared <see cref="MultiMeshPartPool"/> draw call (zero Node3D allocations).

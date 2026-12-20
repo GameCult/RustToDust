@@ -1832,7 +1832,7 @@ public partial class Smoke : Node
             Check(gpuSparks.TotalEmittedCount == afterSparks && volumetrics.ActiveEmitterCount == afterVol && volumetrics.ActiveImpulseCount == afterImp,
                 $"Expected duplicate ShotFiredEvent #{tracerId} across dt=0 frames to spawn once, got sparks {afterSparks}->{gpuSparks.TotalEmittedCount}, vol {afterVol}->{volumetrics.ActiveEmitterCount}");
 
-            // OmniLight3D[2] pool strictly capped at <= 2 active lights even under 12 simultaneous flashes
+            // OmniLight3D[4] pool strictly capped at <= 4 active lights even under 12 simultaneous flashes
             particles.ClearAll();
             for (int f = 0; f < 12; f++)
             {
@@ -1845,8 +1845,8 @@ public partial class Smoke : Node
                     priority: f);
             }
             particles.AdvanceAndCommit(0f);
-            Check(particles.FlashLightPoolSize == 2 && particles.ActiveFlashLightCount <= 2 && particles.PeakFlashLightCount <= 2,
-                $"Expected OmniLight3D pool capped at <= 2, got active={particles.ActiveFlashLightCount} peak={particles.PeakFlashLightCount}");
+            Check(particles.FlashLightPoolSize == 4 && particles.ActiveFlashLightCount <= 4 && particles.PeakFlashLightCount <= 4,
+                $"Expected OmniLight3D pool capped at <= 4, got active={particles.ActiveFlashLightCount} peak={particles.PeakFlashLightCount}");
 
             // Far walker footstep pulse (>70m static LOD, <=110m) emits GPU dust motes + optional volumetric puff
             particles.ClearAll();
@@ -2971,7 +2971,7 @@ public partial class Smoke : Node
         }
         long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
         Check(gcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 with PlayerRelative radar + 8 drop brackets, got {gcDelta} B");
-        Check(_main.Arena.Particles.FlashLightPoolSize == 2,
+        Check(_main.Arena.Particles.FlashLightPoolSize == 4,
             $"Expected zero extra OmniLight3D nodes for drop beacons, FlashLightPoolSize={_main.Arena.Particles.FlashLightPoolSize}");
 
         GD.Print($"SMOKE INFO: Cut 16d verified (headless={isHeadless}, radarDrops={_main.Hud.LastDropRadarCount}, brackets={_main.Hud.LastDropBracketCount}, gc16={gcDelta} B)");
@@ -5476,14 +5476,14 @@ public partial class Smoke : Node
             $"Cut 32c: expected <=3.5m flash to coalesce into slot 0 without stealing slot 1, got active={flashProbe.ActiveFlashLightCount} peak={flashProbe.PeakFlashLightCount}");
         // Distant flash (>3.5m) allocates slot 1
         flashProbe.TriggerFlashLightForTest(new Vector3(25f, 2f, 0f), new Color(1f, 0.6f, 0.2f), 3.0f, 12f, 0.25f, priority: 5);
-        Check(flashProbe.ActiveFlashLightCount == 2 && flashProbe.PeakFlashLightCount == 2 && flashProbe.FlashLightPoolSize == 2,
-            $"Cut 32c: expected 2 active flashes within MaxFlashLights=2, got active={flashProbe.ActiveFlashLightCount} peak={flashProbe.PeakFlashLightCount}");
+        Check(flashProbe.ActiveFlashLightCount == 2 && flashProbe.PeakFlashLightCount == 2 && flashProbe.FlashLightPoolSize == 4,
+            $"Cut 32c: expected 2 active flashes within MaxFlashLights=4, got active={flashProbe.ActiveFlashLightCount} peak={flashProbe.PeakFlashLightCount}");
         flashProbe.QueueFree();
     }
 
     private async Task VerifyCut32cVfxTemporalStabilityAsync(bool isHeadless)
     {
-        // 1. CPU checks (both headless & Vulkan): priority-sorted emitter packing + flash coalescing within MaxFlashLights=2
+        // 1. CPU checks (both headless & Vulkan): priority-sorted emitter packing + flash coalescing within MaxFlashLights=4
         VerifyCut32cCpuDeterminism();
 
         if (isHeadless)
