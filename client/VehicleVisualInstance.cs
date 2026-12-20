@@ -1587,6 +1587,17 @@ public sealed class VehicleVisualInstance
                 if (gyMax > maxY) maxY = gyMax;
             }
         }
+        for (int i = 0; i < _attachedBoltOns.Count; i++)
+        {
+            var ab = _attachedBoltOns[i];
+            if (ab.Pivot is null || !GodotObject.IsInstanceValid(ab.Pivot))
+            {
+                continue;
+            }
+            Transform3D boltRel = ComputeRelativeTransform(ab.Pivot, Root) * ab.LocalTransform;
+            AccumulateMeshMinMaxY(ab.Mesh, boltRel, out _, out float byMax);
+            if (byMax > maxY) maxY = byMax;
+        }
 
         return float.IsFinite(maxY) ? maxY : ModelRoot.Position.Y + _template.MaxY * ModelRoot.Scale.Y;
     }

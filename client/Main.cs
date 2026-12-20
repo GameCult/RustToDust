@@ -5563,7 +5563,7 @@ public partial class Main : Node3D
                             _cachedCamGearTopOffsetY = Math.Clamp(
                                 mountedMaxY - spec.HalfHeight,
                                 0f,
-                                MathF.Max(2.5f, spec.HalfHeight));
+                                MathF.Max(3.5f, spec.HalfHeight));
                         }
                         _cachedCamGearChassisId = spec.Id;
                         _cachedCamGearTopRefreshTimer = 0.25f;

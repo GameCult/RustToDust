@@ -137,13 +137,14 @@ public static class ClientCameraRigMath
             float gearTopOffset = MathF.Max(0f, input.GearTopOffsetY);
 
             // Clear the actual chassis roof (ContenderPos.Y + HalfHeight == 2 * HalfHeight above feet)
-            // plus live dorsal gear headroom and smooth upward-aim lift so the rear roof edge stays clear
-            // of the center reticle ray at level (0 deg) and elevated (-10 deg pitch / +10 deg up) aim.
+            // plus live dorsal gear/bolt-on headroom and unlagged pitch clearance across [-35 deg .. +45 deg]
+            // (both upward and downward pitch, at any hull yaw) so the center reticle ray never clips the hull.
             float chassisTopY = input.ContenderPos.Y + clampedHalfHeight + gearTopOffset;
             float baseHeadroom = Math.Clamp(clampedHalfHeight * 0.22f + 0.90f, 1.10f, 2.40f);
-            float upPitchRad = MathF.Max(0f, -state.CameraPitchRad);
-            float upPitchClearance = Math.Clamp(clampedHalfLength * MathF.Sin(upPitchRad), 0f, 1.80f);
-            float chassisShoulderY = chassisTopY + baseHeadroom + upPitchClearance;
+            float absPitchRad = Math.Clamp(MathF.Abs(state.CameraPitchRad), 0f, MathF.PI * 0.44f);
+            float horizHullExtent = MathF.Sqrt(clampedHalfWidth * clampedHalfWidth + clampedHalfLength * clampedHalfLength);
+            float pitchClearance = horizHullExtent * MathF.Tan(absPitchRad);
+            float chassisShoulderY = chassisTopY + baseHeadroom;
 
             float boundingR = MathF.Max(clampedHalfWidth, MathF.Max(clampedHalfHeight * 0.85f, clampedHalfLength * 0.90f));
             float chassisBackDist = Math.Clamp(boundingR * 2.30f + 4.6f, 7.2f, 21.5f) * input.CameraZoom;
@@ -158,11 +159,12 @@ public static class ClientCameraRigMath
             float backDist = blend > 0f ? Lerp(chassisBackDist, DropCameraBackDist * input.CameraZoom, blend) : chassisBackDist;
             float dropPivotY = input.ContenderPos.Y + DropPivotHeightOffset;
             float targetShoulderY = blend > 0f ? Lerp(chassisShoulderY, dropPivotY, blend) : chassisShoulderY;
+            float livePitchClearance = (1f - blend) * pitchClearance;
             float desiredRight = blend > 0f ? Lerp(desiredChassisRight, 0f, blend) : desiredChassisRight;
 
             float targetRight = desiredRight;
             float targetOverheadLift = 0f;
-            Vector3 probePivot = new(input.ContenderPos.X, targetShoulderY, input.ContenderPos.Z);
+            Vector3 probePivot = new(input.ContenderPos.X, targetShoulderY + livePitchClearance, input.ContenderPos.Z);
             if (castStaticRay is not null && desiredRight > 0.01f)
             {
                 var rightHit = castStaticRay(probePivot, camRight, desiredRight);
@@ -226,7 +228,7 @@ public static class ClientCameraRigMath
             float effectiveOverheadLift = state.SmoothedOverheadLift;
             if (castStaticRay is not null && effectiveOverheadLift > 0.01f)
             {
-                Vector3 basePivot = new(input.ContenderPos.X, state.SmoothedShoulderY, input.ContenderPos.Z);
+                Vector3 basePivot = new(input.ContenderPos.X, state.SmoothedShoulderY + livePitchClearance, input.ContenderPos.Z);
                 var upHit = castStaticRay(basePivot, Vector3.UnitY, effectiveOverheadLift);
                 if (upHit.Hit)
                 {
@@ -234,7 +236,7 @@ public static class ClientCameraRigMath
                 }
             }
 
-            float pivotY = state.SmoothedShoulderY + effectiveOverheadLift;
+            float pivotY = state.SmoothedShoulderY + livePitchClearance + effectiveOverheadLift;
             float effectiveRight = state.SmoothedRightOffset;
             Vector3 centerPivot = new(input.ContenderPos.X, pivotY, input.ContenderPos.Z);
             if (castStaticRay is not null && MathF.Abs(effectiveRight) > 0.01f)

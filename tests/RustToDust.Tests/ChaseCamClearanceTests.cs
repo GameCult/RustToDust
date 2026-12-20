@@ -278,4 +278,156 @@ public sealed class ChaseCamClearanceTests
         float settledRight = Vector3.Dot(prev.Position - contenderPos, prev.CamRight);
         Assert.True(settledRight > 1.5f, $"Settled post-touchdown camera lost OTS offset: right={settledRight:F3}m");
     }
+
+    [Fact]
+    public void FollowCamera_AllPlayableHulls_ZeroCrosshairSelfOcclusion_AcrossCombatPitchesAndYaws()
+    {
+        Vector3 contenderPos = new(0f, 15f, 0f);
+        float[] pitchDegs = { -35f, -20f, -10f, 0f, 10f, 20f, 35f, 45f };
+        float[] hullYaws = { 0f, MathF.PI * 0.25f, MathF.PI * 0.5f, MathF.PI };
+        float[] gearOffsets = { 0f, 1.5f };
+        float[] zooms = { 0.75f, 1.0f, 1.4f };
+
+        static bool RayIntersectsOrientedHullBox(
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            Vector3 boxCenter,
+            float boxYaw,
+            Vector3 halfExtents,
+            out float tEnter,
+            out float tExit)
+        {
+            Quaternion invQ = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -boxYaw);
+            Vector3 localO = Vector3.Transform(rayOrigin - boxCenter, invQ);
+            Vector3 localD = Vector3.Transform(rayDir, invQ);
+
+            tEnter = 0f;
+            tExit = 250f;
+
+            for (int axis = 0; axis < 3; axis++)
+            {
+                float o = axis == 0 ? localO.X : (axis == 1 ? localO.Y : localO.Z);
+                float d = axis == 0 ? localD.X : (axis == 1 ? localD.Y : localD.Z);
+                float h = axis == 0 ? halfExtents.X : (axis == 1 ? halfExtents.Y : halfExtents.Z);
+                if (MathF.Abs(d) < 1e-6f)
+                {
+                    if (o < -h || o > h)
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    float invD = 1f / d;
+                    float t1 = (-h - o) * invD;
+                    float t2 = (h - o) * invD;
+                    float lo = MathF.Min(t1, t2);
+                    float hi = MathF.Max(t1, t2);
+                    tEnter = MathF.Max(tEnter, lo);
+                    tExit = MathF.Min(tExit, hi);
+                    if (tEnter > tExit)
+                    {
+                        return false;
+                    }
+                }
+            }
+            return tExit >= 0f;
+        }
+
+        foreach (ChassisSpec spec in Catalog.AllChassis)
+        {
+            float rideH = MatchRules.GetRideHeight(spec);
+            foreach (float gearOffset in gearOffsets)
+            {
+                float bottomY = contenderPos.Y - rideH;
+                float topY = contenderPos.Y + spec.HalfHeight + gearOffset;
+                Vector3 hullCenter = new(contenderPos.X, 0.5f * (bottomY + topY), contenderPos.Z);
+                Vector3 hullHalf = new(spec.HalfWidth, 0.5f * (topY - bottomY), spec.HalfLength);
+
+                foreach (float hullYaw in hullYaws)
+                {
+                    foreach (float zoom in zooms)
+                    {
+                        foreach (float pitchDeg in pitchDegs)
+                        {
+                            FollowCameraRigState rig = default;
+                            float pitchRad = pitchDeg * (MathF.PI / 180f);
+                            rig.Reset(pitchRad, initialPodBlend: 0f);
+
+                            var input = new FollowCameraInput(
+                                ContenderPos: contenderPos,
+                                IsInDropPod: false,
+                                ChassisId: spec.Id,
+                                HalfWidth: spec.HalfWidth,
+                                HalfHeight: spec.HalfHeight,
+                                HalfLength: spec.HalfLength,
+                                CameraYawRad: 0f,
+                                CameraZoom: zoom,
+                                TargetActivePitchRad: pitchRad,
+                                FovDeg: ClientCameraRigMath.DefaultFovDeg,
+                                Dt: 1f / 60f,
+                                GearTopOffsetY: gearOffset,
+                                IsVtol: spec.IsVtol,
+                                IsWalker: spec.IsWalker);
+
+                            // Test open OTS placement AND tight-alley centered fallback (both sides blocked -> rightOffset == 0)
+                            for (int alleyMode = 0; alleyMode < 2; alleyMode++)
+                            {
+                                FollowCameraRigState modeRig = rig;
+                                CameraPose pose = alleyMode == 0
+                                    ? ClientCameraRigMath.ComputeFollowCameraPose(in input, ref modeRig)
+                                    : ClientCameraRigMath.ComputeFollowCameraPose(
+                                        in input,
+                                        ref modeRig,
+                                        castStaticRay: (orig, dir, maxDist) =>
+                                            MathF.Abs(dir.X) > 0.8f ? (true, MathF.Min(maxDist, 0.45f)) : (false, 0f));
+
+                                Vector3 rayOrigin = pose.Position + pose.LookDir * ClientCameraRigMath.NearPlane;
+                                bool hit = RayIntersectsOrientedHullBox(
+                                    rayOrigin,
+                                    pose.LookDir,
+                                    hullCenter,
+                                    hullYaw,
+                                    hullHalf,
+                                    out float tEnter,
+                                    out float tExit);
+                                Assert.False(hit,
+                                    $"{spec.Id} alley={alleyMode} yaw={hullYaw:F2} zoom={zoom:F2} gear={gearOffset:F2} pitch={pitchDeg:F0}deg: " +
+                                    $"crosshair ray intersected own hull OBB (t=[{tEnter:F2}..{tExit:F2}], camY={pose.Position.Y:F2}, topY={topY:F2})");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Rapid single-frame mouse pitch flick from 0 deg -> -35 deg and 0 deg -> +45 deg on Bastion & Paladin
+        // must immediately clear the hull without lag-induced single-frame self-occlusion.
+        foreach (ChassisSpec spec in new[] { Catalog.Paladin, Catalog.Bastion, Catalog.Raptor })
+        {
+            float rideH = MatchRules.GetRideHeight(spec);
+            float topY = contenderPos.Y + spec.HalfHeight + 1.5f;
+            Vector3 hullCenter = new(contenderPos.X, 0.5f * ((contenderPos.Y - rideH) + topY), contenderPos.Z);
+            Vector3 hullHalf = new(spec.HalfWidth, 0.5f * (topY - (contenderPos.Y - rideH)), spec.HalfLength);
+
+            foreach (float flickDeg in new[] { -35f, 45f })
+            {
+                FollowCameraRigState rig = default;
+                rig.Reset(0f, initialPodBlend: 0f);
+                var levelInput = new FollowCameraInput(
+                    contenderPos, false, spec.Id, spec.HalfWidth, spec.HalfHeight, spec.HalfLength,
+                    0f, 1f, 0f, ClientCameraRigMath.DefaultFovDeg, 1f / 60f, 1.5f, spec.IsVtol, spec.IsWalker);
+                ClientCameraRigMath.ComputeFollowCameraPose(in levelInput, ref rig);
+
+                float flickRad = flickDeg * (MathF.PI / 180f);
+                rig.CameraPitchRad = flickRad;
+                var flickInput = levelInput with { TargetActivePitchRad = flickRad };
+                CameraPose flickPose = ClientCameraRigMath.ComputeFollowCameraPose(in flickInput, ref rig);
+
+                Vector3 rayOrigin = flickPose.Position + flickPose.LookDir * ClientCameraRigMath.NearPlane;
+                bool hit = RayIntersectsOrientedHullBox(rayOrigin, flickPose.LookDir, hullCenter, 0f, hullHalf, out float tEnter, out _);
+                Assert.False(hit, $"{spec.Id} single-frame pitch flick to {flickDeg:F0}deg occluded crosshair (t={tEnter:F2})");
+            }
+        }
+    }
 }

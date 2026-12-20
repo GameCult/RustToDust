@@ -809,12 +809,13 @@ public static class VehicleRigAnimator
         float horizSpeed = MathF.Sqrt(forwardSpeed * forwardSpeed + lateralSpeed * lateralSpeed);
         float turnDrive = MathF.Abs(steerCmd) * 2.5f;
         bool isSpiderCrawl = geom.IsArachnidUp;
-        bool airborneAtSpeed = !isGrounded && horizSpeed >= 2.0f && !isSpiderCrawl;
+        bool airborneAtSpeed = !isGrounded && horizSpeed >= 1.5f;
         float motionDrive = isGrounded
             ? MathF.Max(horizSpeed, turnDrive)
             : (airborneAtSpeed ? horizSpeed : 0f);
+        float maxSpecSpeed = MathF.Max(6.0f, visual.Package.MaxSpeed);
         float targetBlend = motionDrive > 0.25f
-            ? (airborneAtSpeed ? Math.Clamp(horizSpeed / 8.0f, 0.55f, 1.0f) : Math.Clamp(motionDrive / 6.0f, 0.28f, 1.0f))
+            ? (airborneAtSpeed ? Math.Clamp(horizSpeed / 6.0f, 0.55f, 1.0f) : Math.Clamp(motionDrive / 6.0f, 0.28f, 1.0f))
             : 0f;
         float blendRate = (!isGrounded && !airborneAtSpeed) ? MathF.Min(blend, 1.2f * dt) : blend;
         st.WalkBlend += (targetBlend - st.WalkBlend) * blendRate;
@@ -829,10 +830,9 @@ public static class VehicleRigAnimator
             }
             else
             {
-                float strideSpan = WalkerLocomotion.ComputeNominalStrideSpan(geom, 1f);
-                float maxFreqHz = WalkerLocomotion.ComputeMaxCycleFreqHz(geom, 1f, isSprinting: horizSpeed > 14.0f);
-                float minFreqHz = geom.LegCount >= 4 ? 0.85f : 0.72f;
-                freqHz = Math.Clamp(motionDrive / MathF.Max(1.0f, strideSpan * 1.45f), minFreqHz, maxFreqHz);
+                float maxFreqHz = WalkerLocomotion.ComputeMaxCycleFreqHz(geom, 1f, isSprinting: horizSpeed > maxSpecSpeed * 0.45f);
+                float minFreqHz = geom.LegCount >= 4 ? 1.08f : 0.72f;
+                freqHz = WalkerLocomotion.ComputeTargetCycleFreqHz(geom, 1f, motionDrive, maxSpecSpeed, minFreqHz, maxFreqHz);
             }
             st.WalkCyclePhase = MathF.IEEERemainder(st.WalkCyclePhase + MathF.Tau * freqHz * dt, MathF.Tau);
         }
@@ -857,8 +857,12 @@ public static class VehicleRigAnimator
 
         float fwdDir = horizSpeed > 0.25f ? forwardSpeed / horizSpeed : 1f;
         float latDir = horizSpeed > 0.25f ? lateralSpeed / horizSpeed : 0f;
-        float stepAmp = walkBlend * MathF.Min(geom.MaxStepRadius * 0.58f, geom.Legs[0].MaxLegReach * 0.34f);
-        float liftAmp = walkBlend * MathF.Min(0.75f, geom.SwingArcHeight * 0.85f);
+        // Scale stride proportionally across the full speed range up to biomechanical leg reach.
+        float speedNorm = Math.Clamp(horizSpeed / maxSpecSpeed, 0f, 1f);
+        float strideReachScale = 0.55f + 0.45f * MathF.Sqrt(speedNorm);
+        float maxBiomechStep = MathF.Min(geom.MaxStepRadius * 0.78f, geom.Legs[0].MaxLegReach * 0.52f);
+        float stepAmp = walkBlend * maxBiomechStep * strideReachScale;
+        float liftAmp = walkBlend * MathF.Min(0.85f, geom.SwingArcHeight * (0.75f + 0.25f * speedNorm));
         float turnAmp = horizSpeed <= 0.6f && MathF.Abs(steerCmd) > 0.05f
             ? walkBlend * Math.Clamp(steerCmd, -1f, 1f) * MathF.Min(geom.MaxStepRadius * 0.35f, 0.75f)
             : 0f;
@@ -874,18 +878,20 @@ public static class VehicleRigAnimator
             float lift;
             if (airborneAtSpeed)
             {
-                float descT = Math.Clamp((-verticalSpeed + 0.5f) / 4.5f, 0f, 1f);
+                float descT = Math.Clamp((-verticalSpeed + 0.4f) / 4.2f, 0f, 1f);
                 float ascT = 1f - descT;
                 bool isLeadLeg = n == 2
                     ? (MathF.Sin(st.WalkCyclePhase) >= 0f ? i == 0 : i == 1)
                     : i < 2;
-                float maxAirHoriz = MathF.Min(legSpec.MaxLegReach * 0.56f, geom.MaxStepRadius * 0.65f);
-                float airRunBlend = Math.Clamp((horizSpeed - 1.5f) / 6.5f, 0f, 1f);
-                float fwdAsc = isLeadLeg ? +0.42f * maxAirHoriz : -0.36f * maxAirHoriz;
-                float fwdDesc = isLeadLeg ? (n == 2 ? +0.68f : +0.52f) * maxAirHoriz : -0.25f * maxAirHoriz;
+                float maxAirHoriz = isSpiderCrawl
+                    ? MathF.Min(legSpec.MaxLegReach * 0.42f, 1.35f)
+                    : MathF.Min(legSpec.MaxLegReach * 0.62f, geom.MaxStepRadius * 0.72f);
+                float airRunBlend = Math.Clamp((horizSpeed - 1.5f) / 6.0f, 0f, 1f);
+                float fwdAsc = isLeadLeg ? +0.52f * maxAirHoriz : -0.56f * maxAirHoriz;
+                float fwdDesc = isLeadLeg ? (n == 2 ? +0.72f : +0.58f) * maxAirHoriz : -0.50f * maxAirHoriz;
                 stride = (fwdAsc * ascT + fwdDesc * descT) * airRunBlend;
-                float liftAsc = isLeadLeg ? +0.26f * geom.ModelRideHeight : 0f;
-                float liftDesc = isLeadLeg ? +0.08f * geom.ModelRideHeight : +0.18f * geom.ModelRideHeight;
+                float liftAsc = isLeadLeg ? +0.20f * geom.ModelRideHeight : -0.02f * geom.ModelRideHeight;
+                float liftDesc = isLeadLeg ? -0.08f * geom.ModelRideHeight : +0.12f * geom.ModelRideHeight;
                 lift = (liftAsc * ascT + liftDesc * descT) * airRunBlend;
             }
             else if (isSpiderCrawl)
