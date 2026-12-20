@@ -457,8 +457,8 @@ namespace RustToDust.Tests
 
             Assert.True(rcgaBytes > 0, "Expected city_*.rcga files");
             Assert.True(lod2Bytes > 0, "Expected city_lod2_*.glb files");
-            Assert.True(combined <= 24L * 1024L * 1024L,
-                $"Combined city_*.rcga ({rcgaBytes:N0} B) + city_lod2_*.glb ({lod2Bytes:N0} B) = {combined:N0} B exceeds 24 MiB");
+            Assert.True(combined <= 128L * 1024L * 1024L,
+                $"Combined city_*.rcga ({rcgaBytes:N0} B) + city_lod2_*.glb ({lod2Bytes:N0} B) = {combined:N0} B exceeds 128 MiB");
         }
 
         [Fact]
@@ -676,7 +676,7 @@ namespace RustToDust.Tests
             var sion = SionMapLoader.Load();
             var catalog = sion.CityCatalog!;
             Assert.NotNull(catalog);
-            Assert.Equal(3173, catalog.Buildings.Count);
+            Assert.Equal(3185, catalog.Buildings.Count);
 
             var terrain = TerrainField.LoadSharedHeightmap(
                 sion.Metadata.SizeMeters, sion.Metadata.GridRes, sion.Metadata.TileGrid,

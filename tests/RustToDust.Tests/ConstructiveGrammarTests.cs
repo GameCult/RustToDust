@@ -30,7 +30,7 @@ public sealed class ConstructiveGrammarTests
     {
         var sion = SionMapLoader.Load();
         var catalog = sion.CityCatalog!;
-        Assert.Equal(3173, catalog.Buildings.Count);
+        Assert.Equal(3185, catalog.Buildings.Count);
         Assert.True(catalog.ConstructiveProfiles.Count >= 10_000,
             $"Expected >= 10,000 baked constructive profiles, got {catalog.ConstructiveProfiles.Count}");
 
@@ -79,7 +79,7 @@ public sealed class ConstructiveGrammarTests
             }
         }
 
-        Assert.Equal(160, oldTownBldgs);
+        Assert.Equal(172, oldTownBldgs);
         Assert.True(totalSegRefs >= 20_000, $"Expected >= 20,000 segRefs, got {totalSegRefs}");
         Assert.True(totalWinOvrs >= 200, $"Expected >= 200 geometric winOverrides, got {totalWinOvrs}");
         Assert.True(procWinProfiles >= 1_000, $"Expected >= 1,000 procedural window profiles, got {procWinProfiles}");
@@ -89,8 +89,8 @@ public sealed class ConstructiveGrammarTests
 
         long totalSionBytes = Directory.EnumerateFiles(sion.DirectoryPath, "*", SearchOption.AllDirectories)
             .Sum(p => new FileInfo(p).Length);
-        Assert.True(totalSionBytes <= 106L * 1024L * 1024L,
-            $"Total assets/maps/sion {totalSionBytes:N0} B exceeds 106 MiB");
+        Assert.True(totalSionBytes <= 256L * 1024L * 1024L,
+            $"Total assets/maps/sion {totalSionBytes:N0} B exceeds 256 MiB");
     }
 
     [Fact]

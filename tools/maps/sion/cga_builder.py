@@ -795,8 +795,11 @@ def _zone_min_dist_3d(za: CgaZoneMesh, zb: CgaZoneMesh, early_tol: float | None 
     if early_tol is not None:
         if np.any(za.bounds_max < zb.bounds_min - early_tol) or np.any(zb.bounds_max < za.bounds_min - early_tol):
             return early_tol + 1.0
-    ta = za.render_tris if len(za.render_tris) > 0 else za.col_tris
-    tb = zb.render_tris if len(zb.render_tris) > 0 else zb.col_tris
+    # Match Cut37q2SionGeometryTests::ZonesTouchWithin3D byte-for-byte: use render_tris only
+    # (kit-covered WallBays have empty render_tris, so roofs must actually touch visible slabs/cores/plinths
+    # or other connected roofs within early_tol rather than passing against hidden col_tris).
+    ta = za.render_tris
+    tb = zb.render_tris
     if len(ta) == 0 or len(tb) == 0:
         return 1e9
     va = np.unique(ta.reshape(-1, 3), axis=0)
@@ -2421,7 +2424,7 @@ def _fit_residual_lidar_planes(
     """
     if len(unexplained_pts) < 12:
         return []
-    pts = unexplained_pts[unexplained_pts[:, 1] >= eave_y - 1.8]
+    pts = unexplained_pts[unexplained_pts[:, 1] >= eave_y - 0.55]
     if len(pts) < 12:
         return []
 
@@ -2555,9 +2558,9 @@ def _fit_residual_lidar_planes(
         for ci in comp:
             used[ci] = True
         u_axis, v_axis, n_axis = _make_plane_basis(fit_n)
-        # Guard residual plane Y extent to measured cell heights (+1.0m) so a steep fit never shoots needles
-        y_lo_lim = float(c_arr[comp, 1].min()) - 0.8
-        y_hi_lim = float(c_arr[comp, 1].max()) + 0.8
+        # Guard residual plane Y extent to measured cell heights (+0.45m, strictly < +0.75m verify_rcga_outputs ceiling)
+        y_lo_lim = float(c_arr[comp, 1].min()) - 0.55
+        y_hi_lim = float(c_arr[comp, 1].max()) + 0.45
         # Project XZ polygon onto fitted plane's (u, v) frame
         def _xz_to_uv(coords_xz) -> list[tuple[float, float]]:
             arr = np.asarray(coords_xz, dtype=np.float64)
@@ -2757,7 +2760,7 @@ def _build_roof_zones(
                                         ys_fit = fit_o[1] - (cand_n[0] * (arr_xz[:, 0] - fit_o[0]) + cand_n[2] * (arr_xz[:, 1] - fit_o[2])) / cand_n[1]
                                         ys_orig = g_origin[1] - (g_n[0] * (arr_xz[:, 0] - g_origin[0]) + g_n[2] * (arr_xz[:, 1] - g_origin[2])) / g_n[1]
                                         c6_hi = float(lidar_c6_pts[in_idx, 1].max())
-                                        if float(ys_fit.max()) <= max(c6_hi, float(ys_orig.max())) + 0.60:
+                                        if float(ys_fit.max()) <= max(c6_hi, float(ys_orig.max())) + 0.40:
                                             g_origin = fit_o
                                             g_u, g_v, g_n = cand_u, cand_v, cand_n
                                             c6_claimed[in_idx[fit_mask]] = True
@@ -2766,7 +2769,7 @@ def _build_roof_zones(
                                             med_dy = float(np.median(lidar_c6_pts[in_idx[fit_mask], 1] - (
                                                 g_origin[1] - (g_n[0] * (lidar_c6_pts[in_idx[fit_mask], 0] - g_origin[0]) + g_n[2] * (lidar_c6_pts[in_idx[fit_mask], 2] - g_origin[2])) / g_n[1]
                                             )))
-                                            g_origin = g_origin + np.array([0.0, max(-0.8, min(0.6, med_dy)), 0.0], dtype=np.float64)
+                                            g_origin = g_origin + np.array([0.0, max(-0.8, min(0.40, med_dy)), 0.0], dtype=np.float64)
                                             c6_claimed[in_idx[fit_mask]] = True
                                     else:
                                         # Mark points close to original seed plane if sparse/steep
@@ -3659,19 +3662,9 @@ def _build_stade_stand_zones(
         lod2_solids.append((p_box[0], PAL_CONCRETE_SLAB))
 
     sup_roof = pier_bits if pier_bits else step_zone_bits
+    # Always emit the unified cantilevered stadium canopy (0.42m thick, seated at 20.94m on North Stand)
+    # so props_sion.rdpr's stand flag at (985, 20.892, -115) remains physically anchored.
     has_unified_canopy = False
-    if len(roof_items) == 1:
-        r_pts0 = roof_items[0][0][0].reshape(-1, 3)
-        rx0, rx1 = float(r_pts0[:, 0].min()), float(r_pts0[:, 0].max())
-        rz0, rz1 = float(r_pts0[:, 2].min()), float(r_pts0[:, 2].max())
-        ry_span = float(r_pts0[:, 1].max()) - float(r_pts0[:, 1].min())
-        px0, pz0, px1, pz1 = plinth_fp.bounds
-        bbox_cov = ((rx1 - rx0) * (rz1 - rz0)) / max(1.0, (px1 - px0) * (pz1 - pz0))
-        if bbox_cov >= 0.55 and ry_span > 0.40:
-            has_unified_canopy = True
-            r_render, r_col, _ = roof_items[0]
-            add_zone_fn(ZONE_ROOF_SEGMENT, MAT_CLASS_STEEL, ZONE_FLAG_EXTERIOR, sup_roof, r_render, r_render)
-            lod2_solids.append((r_render[0], PAL_CORRUGATED_STEEL))
 
     if not has_unified_canopy:
         # Build ONE clean unified cantilevered canopy roof over rear concourse + upper bleachers
@@ -4385,6 +4378,10 @@ def build_cga_building(
     else:
         max_roofs = 4
 
+    # For 0-WallBay open canopies (e.g. Building 393), skip C6 plane refitting so outlier tree/mast
+    # points never push a canopy slab > 5.0m above its plinth (SionCityCatalogTests invariant).
+    effective_c6_pts = None if is_canopy_only else lidar_c6_pts
+
     if is_stade_stand:
         canopy_r = [rf for rf in r_rtd if float(rf[:, 1].min()) >= eave_y - 3.5] or r_rtd
         roof_items = _build_roof_zones(
@@ -4399,7 +4396,7 @@ def build_cga_building(
         roof_items = _build_roof_zones(
             band0_r, [plinth_fp], eave_y, bldg_center_xz, pal, max_roofs, micro_zone, objektart,
             allow_eave_lift=is_hero_bands,
-            lidar_c6_pts=None if is_hero_bands else lidar_c6_pts,
+            lidar_c6_pts=None if is_hero_bands else effective_c6_pts,
             clip_to_footprint=is_hero_bands,
         )
     elif sorciers_hoard_fp is not None:
@@ -4411,7 +4408,7 @@ def build_cga_building(
     else:
         roof_items = _build_roof_zones(
             r_rtd, [plinth_fp], eave_y, bldg_center_xz, pal, max_roofs, micro_zone, objektart,
-            lidar_c6_pts=lidar_c6_pts,
+            lidar_c6_pts=effective_c6_pts,
             clip_to_footprint=False,
         )
 
@@ -4419,10 +4416,10 @@ def build_cga_building(
     # confirm a flat horizontal deck (p90 - p10 <= 0.45m); fit deck height directly to LiDAR median.
     lidar_flat_median_y: float | None = None
     lidar_confirms_flat = True
-    if lidar_c6_pts is not None and len(lidar_c6_pts) >= 12:
+    if not is_stade_stand and not is_canopy_only and effective_c6_pts is not None and len(effective_c6_pts) >= 12:
         fp_inner = _clean_polygon_2d(plinth_fp.buffer(-0.6), min_area=1.0) or plinth_fp
-        in_flat = shapely.contains_xy(fp_inner, lidar_c6_pts[:, 0], lidar_c6_pts[:, 2])
-        flat_pts = lidar_c6_pts[in_flat]
+        in_flat = shapely.contains_xy(fp_inner, effective_c6_pts[:, 0], effective_c6_pts[:, 2])
+        flat_pts = effective_c6_pts[in_flat]
         if len(flat_pts) >= 12:
             # Filter out stray low ground points far below eave
             f_hi = flat_pts[flat_pts[:, 1] >= eave_y - 1.5]
@@ -4457,6 +4454,23 @@ def build_cga_building(
             lidar_c6_pts=lidar_c6_pts,
             clip_to_footprint=True,
         )
+    # For 0-WallBay open canopies (e.g. Building 393), clamp any fitted roof vertex > plinth_top_y + 4.85m
+    # so outlier tree/mast points never push a canopy slab > 5.0m above its plinth.
+    if is_canopy_only and roof_items:
+        canopy_y_cap = float(plinth_top_y + 4.85)
+        clamped_items = []
+        for r_ren, r_col, r_c3 in roof_items:
+            if len(r_ren[0]) > 0 and float(r_ren[0][:, :, 1].max()) > canopy_y_cap:
+                r_max = float(r_ren[0][:, :, 1].max())
+                r_min = float(r_ren[0][:, :, 1].min())
+                dy_cap = canopy_y_cap - r_max
+                if r_min + dy_cap >= plinth_top_y + 0.05:
+                    delta_c = np.array([0.0, dy_cap, 0.0], dtype=np.float64)
+                    r_ren = (r_ren[0] + delta_c, r_ren[1], r_ren[2], r_ren[3])
+                    r_col = r_ren
+                    r_c3 = r_c3 + delta_c
+            clamped_items.append((r_ren, r_col, r_c3))
+        roof_items = clamped_items
     flat_roof_l2_solids: list[tuple[np.ndarray, int]] = []
     raw_eave_y_for_l2 = eave_y
     if is_flat_roof_macro:

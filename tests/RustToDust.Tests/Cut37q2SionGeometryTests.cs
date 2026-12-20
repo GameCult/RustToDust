@@ -16,7 +16,7 @@ namespace RustToDust.Tests
             var sion = SionMapLoader.Load();
             var catalog = sion.CityCatalog!;
             Assert.NotNull(catalog);
-            Assert.Equal(3173, catalog.Buildings.Count);
+            Assert.Equal(3185, catalog.Buildings.Count);
 
             var failures = new List<string>();
             var boundsFailures = new List<string>();
