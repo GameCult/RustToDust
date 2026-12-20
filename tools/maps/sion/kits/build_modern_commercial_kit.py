@@ -18,7 +18,7 @@ Coordinate contract (glTF 2.0 Y-up exported via export_yup=True):
 Blender authoring space maps identically via R_x(-90 deg):
   X_bl = X_gltf,  Y_bl = -Z_gltf (-Y_bl outward, +Y_bl inward),  Z_bl = Y_gltf (up).
 
-Exports 6 LOD0 + 6 LOD1 strictly closed, outward-wound 2-manifold GLBs
+Exports 6 LOD0 strictly closed, outward-wound 2-manifold GLBs
 (open_edges=0, non_manifold=0, doubleSided=False) with metric right-handed UVs
 (1.0 UV = 1.0 m; normalized [0,1]x[0,1] on street-facing window_glass quads)
 and crevice AO in COLOR_0.b.
@@ -1027,13 +1027,12 @@ def build_corner_chamfer_loggia(mats: dict[str, bpy.types.Material]) -> bpy.type
 
 
 def build_roof_parapet_louver(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    """6. Flat louvered roof parapet coping + compact rooftop HVAC/elevator penthouse.
+    """6. Flat louvered roof parapet coping matching 0.75 m cornice & -0.45 m wall back.
 
-    Matches Manor Sion & Av. de France rooflines:
-      - Full 2.50 m louvered parapet crown locking to 0.75 m cornice datum
+    Matches Manor Sion & Av. de France rooflines without any protruding rear penthouse box:
+      - Full 2.50 m louvered parapet crown locking to 0.75 m cornice datum (Z in [0.0, 0.75])
+      - Inward depth slimmed to WALL_THICK = 0.45 m (Z_gltf in [-0.45, +0.148])
       - Continuous folded brushed aluminum parapet coping cap + outer drip apron
-      - Perimeter brushed stainless rooftop safety guardrail (Manor style!)
-      - Compact setback louvered HVAC/elevator penthouse seated solidly on roof slab
     """
     kb = KitBuilder("modern_commercial_roof_parapet_louver", mats)
     hw = BAY_W * 0.5  # 1.25
@@ -1057,7 +1056,7 @@ def build_roof_parapet_louver(mats: dict[str, bpy.types.Material]) -> bpy.types.
         bz = 0.312 + i * ((0.622 - 0.312) / (n_blades - 1))
         kb.add_angled_slat(-hw + 0.020, hw - 0.020, -0.024, bz, 0.078, 0.012, 26.0, "shutter_primary", ao=0.84)
 
-    # 4. Folded brushed aluminum parapet coping cap (EXACT Z max = 0.750 datum!)
+    # 4. Folded brushed aluminum parapet coping cap (EXACT Z max = 0.750 datum, Y_bl max = WALL_THICK = 0.450!)
     coping_yz = [
         (-0.145, 0.678),
         (-0.145, 0.750),
@@ -1067,36 +1066,6 @@ def build_roof_parapet_louver(mats: dict[str, bpy.types.Material]) -> bpy.types.
     ]
     kb.add_prism_yz(coping_yz, -hw, hw, "metal_galv", ao=0.94, side_ao=0.88)
     kb.add_box(-hw, hw, -0.148, -0.118, 0.648, 0.676, "metal_dark", ao=0.84)
-
-    # 5. Perimeter rooftop stainless safety guardrail (direct cue from Manor!)
-    ry = 0.34
-    kb.add_box(-hw + 0.02, hw - 0.02, ry - 0.018, ry + 0.018, 1.135, 1.170, "metal_galv", ao=0.94)
-    kb.add_box(-hw + 0.02, hw - 0.02, ry - 0.010, ry + 0.010, 0.94, 0.962, "metal_galv", ao=0.90)
-    for px in (-1.05, 0.0, 1.05):
-        kb.add_box(px - 0.016, px + 0.016, ry - 0.016, ry + 0.016, 0.725, 1.133, "metal_dark", ao=0.86)
-
-    # 6. Solid flat roof deck slab supporting compact rooftop HVAC/elevator penthouse
-    # (Anchored cleanly down to Z=0.0 so ZERO floating geometry!)
-    kb.add_box(-hw, hw, WALL_THICK + TUCK, 1.44, 0.0, 0.62, "concrete_slab", ao=0.78)
-    # Compact penthouse housing box (X in [-0.66, +0.66], Y_bl in [0.58, 1.36], Z in [0.62, 1.48])
-    px0, px1 = -0.66, 0.66
-    py0, py1 = 0.58, 1.36
-    pz0, pz1 = 0.62 + TUCK, 1.48
-    kb.add_box(px0, px1, py0, py1, pz0, pz1, "wall_primary", ao=0.92)
-    # Penthouse overhanging aluminum drip roof cap
-    kb.add_box(px0 - 0.045, px1 + 0.045, py0 - 0.045, py1 + 0.045, pz1 + TUCK, pz1 + 0.055, "metal_galv", ao=0.94)
-    kb.add_box(px0 - 0.048, px1 + 0.048, py0 - 0.048, py1 + 0.048, pz1 - 0.025, pz1, "metal_dark", ao=0.84)
-    # Recessed front louvered HVAC intake grille (5 angled slats)
-    kb.add_box(-0.48, 0.48, py0 - 0.024, py0 - 0.002, 0.80, 1.32, "metal_dark", ao=0.64)
-    for i in range(5):
-        sz = 0.855 + i * ((1.265 - 0.855) / 4.0)
-        kb.add_angled_slat(-0.45, 0.45, py0 - 0.036, sz, 0.068, 0.010, 28.0, "shutter_primary", ao=0.82)
-    # Side maintenance access panel & brushed handle
-    kb.add_box(px1 + TUCK, px1 + 0.016, py0 + 0.16, py1 - 0.16, pz0 + 0.06, pz1 - 0.12, "metal_dark", ao=0.82)
-    kb.add_box(px1 + 0.018, px1 + 0.032, py0 + 0.22, py0 + 0.26, 0.98, 1.06, "metal_galv", ao=0.90)
-    # Cylindrical rooftop exhaust hood vent sitting cleanly on top of penthouse cap
-    kb.add_cylinder_z(0.28, 0.98, pz1 + 0.056, pz1 + 0.22, 0.135, 10, "metal_galv", ao=0.90)
-    kb.add_cylinder_z(0.28, 0.98, pz1 + 0.221, pz1 + 0.265, 0.180, 10, "metal_dark", ao=0.86)
 
     return kb.finish()
 
@@ -1368,21 +1337,24 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     total_bytes = 0
-    print("=== Building Sion Kit 5: modern_commercial (6 LOD0 + 6 LOD1) ===")
-    for name, lod0_fn, lod1_fn in BUILDERS:
-        for suffix, fn in (("", lod0_fn), ("_lod1", lod1_fn)):
-            reset_scene()
-            mats = ensure_materials()
-            obj = fn(mats)
-            obj.data.calc_loop_triangles()
-            tris = len(obj.data.loop_triangles)
-            glb_path = out_dir / f"{name}{suffix}.glb"
-            export_glb(obj, glb_path)
-            sz = glb_path.stat().st_size
-            total_bytes += sz
-            print(f"  EXPORTED {glb_path.name:48s} | tris={tris:4d} | size={sz / 1024.0:6.1f} KiB")
+    print("=== Building Sion Kit 5: modern_commercial (6 LOD0, Brickmap DDA replaces *_lod1.glb) ===")
+    for name, lod0_fn, _ in BUILDERS:
+        reset_scene()
+        mats = ensure_materials()
+        obj = lod0_fn(mats)
+        obj.data.calc_loop_triangles()
+        tris = len(obj.data.loop_triangles)
+        glb_path = out_dir / f"{name}.glb"
+        export_glb(obj, glb_path)
+        sz = glb_path.stat().st_size
+        total_bytes += sz
+        print(f"  EXPORTED {glb_path.name:48s} | tris={tris:4d} | size={sz / 1024.0:6.1f} KiB")
 
-    print(f"TOTAL: 12 GLBs | {total_bytes / 1024.0:.1f} KiB ({total_bytes / (1024.0 * 1024.0):.3f} MiB)")
+    # Ensure no obsolete *_lod1.glb remains in out_dir
+    for stale_lod1 in out_dir.glob("*_lod1.glb"):
+        stale_lod1.unlink()
+
+    print(f"TOTAL: {len(BUILDERS)} GLBs | {total_bytes / 1024.0:.1f} KiB ({total_bytes / (1024.0 * 1024.0):.3f} MiB)")
 
     if args.sheet_path:
         render_contact_sheet(Path(args.sheet_path).resolve())
