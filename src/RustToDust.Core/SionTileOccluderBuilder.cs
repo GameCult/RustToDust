@@ -1,0 +1,946 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+
+namespace RustToDust.Core
+{
+    public readonly record struct TileOccluderGeometry(
+        Vector3[] Vertices,
+        int[] Indices,
+        int BuildingBoxCount)
+    {
+        public static readonly TileOccluderGeometry Empty = new(Array.Empty<Vector3>(), Array.Empty<int>(), 0);
+
+        public int TriangleCount => Indices.Length / 3;
+        public bool IsEmpty => Indices.Length == 0;
+    }
+
+    public readonly record struct ConservativeOccluderBox(
+        Vector2 CenterXz,
+        Vector2 UAxis,
+        Vector2 VAxis,
+        float HalfU,
+        float HalfV,
+        float MinY,
+        float MaxY)
+    {
+        public float FullWidthM => HalfU * 2f;
+        public float FullDepthM => HalfV * 2f;
+        public float HeightM => MaxY - MinY;
+
+        public Vector2 GetCornerXz(float signU, float signV) =>
+            CenterXz + UAxis * (signU * HalfU) + VAxis * (signV * HalfV);
+    }
+
+    /// <summary>
+    /// Builds conservative closed-box triangle soup (<c>Vector3[] vertices, int[] indices</c>)
+    /// for Godot <c>ArrayOccluder3D</c> per 192m Sion city tile.
+    /// Only completely intact, non-landmark buildings >= 25 m^2 footprint and >= 5.0 m height
+    /// emit a single oriented 12-triangle box derived from their solid <c>Plinth</c> and
+    /// <c>FloorSlab + WallBay</c> geometry, strictly inscribed inside the solid cap triangulation
+    /// with >= 0.45 m horizontal edge clearance and >= 0.35 m vertical inset so corners, alleys,
+    /// pitched roofs, stepped podiums, and damaged/breached buildings never suffer false occlusion popping.
+    /// </summary>
+    public static class SionTileOccluderBuilder
+    {
+        public const float HorizontalInsetMeters = 0.45f;
+        public const float VerticalInsetMeters = 0.35f;
+        public const float MinFootprintAreaSqM = 25.0f;
+        public const float MinHeightMeters = 5.0f;
+        public const float MinBoxSpanMeters = 0.25f;
+
+        private readonly record struct Tri2D(float X0, float Z0, float X1, float Z1, float X2, float Z2);
+        private readonly record struct Edge2D(float Ax, float Az, float Bx, float Bz);
+        private readonly record struct EdgeUv(float Au, float Av, float Bu, float Bv);
+
+        public static TileOccluderGeometry BuildTileOccluder(
+            SionCityCatalog catalog,
+            int tx,
+            int tz,
+            SionCityDestructionState? destruction = null,
+            IReadOnlySet<int>? replacedLandmarkBids = null)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+            if ((uint)tx >= SionCityCatalog.TileGrid || (uint)tz >= SionCityCatalog.TileGrid)
+            {
+                return TileOccluderGeometry.Empty;
+            }
+
+            IReadOnlyList<int> bldgIds = catalog.GetBuildingIdsForTile(tx, tz);
+            if (bldgIds.Count == 0)
+            {
+                return TileOccluderGeometry.Empty;
+            }
+
+            if (!catalog.TryGetTileGeometry(tx, tz, out RcgaTileGeometry? tile) || tile is null)
+            {
+                return TileOccluderGeometry.Empty;
+            }
+
+            IReadOnlySet<int> replaced = replacedLandmarkBids ?? SionKitCatalog.GetReplacedLandmarkBids();
+            var boxes = new List<ConservativeOccluderBox>(bldgIds.Count);
+
+            for (int i = 0; i < bldgIds.Count; i++)
+            {
+                int rawBid = bldgIds[i];
+                if ((uint)rawBid >= (uint)catalog.Buildings.Count)
+                {
+                    continue;
+                }
+
+                ushort bid = (ushort)rawBid;
+                if (replaced.Contains(bid))
+                {
+                    continue;
+                }
+
+                if (destruction is not null &&
+                    (destruction.HasAnyDamage(bid) || destruction.GetCollapsedMask(bid) != 0UL))
+                {
+                    continue;
+                }
+
+                CgaBuildingMeta b = catalog.Buildings[bid];
+                if (TryComputeConservativeBuildingBox(catalog, tile, in b, out ConservativeOccluderBox box))
+                {
+                    boxes.Add(box);
+                }
+            }
+
+            if (boxes.Count == 0)
+            {
+                return TileOccluderGeometry.Empty;
+            }
+
+            var vertices = new Vector3[boxes.Count * 8];
+            var indices = new int[boxes.Count * 36];
+
+            for (int i = 0; i < boxes.Count; i++)
+            {
+                EmitClosedOrientedBox(boxes[i], vertices, indices, i * 8, i * 36);
+            }
+
+            return new TileOccluderGeometry(vertices, indices, boxes.Count);
+        }
+
+        public static bool TryComputeConservativeBuildingBox(
+            SionCityCatalog catalog,
+            in CgaBuildingMeta b,
+            out ConservativeOccluderBox box)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+            if (!catalog.TryGetTileGeometry(b.Tx, b.Tz, out RcgaTileGeometry? tile) || tile is null)
+            {
+                box = default;
+                return false;
+            }
+            return TryComputeConservativeBuildingBox(catalog, tile, in b, out box);
+        }
+
+        public static bool IsPointStrictlyInsideSolidCap(
+            SionCityCatalog catalog,
+            ushort buildingId,
+            float worldX,
+            float worldZ,
+            float boxMaxY,
+            out float edgeClearanceMeters)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+            edgeClearanceMeters = 0f;
+            if (buildingId >= catalog.Buildings.Count)
+            {
+                return false;
+            }
+
+            CgaBuildingMeta b = catalog.Buildings[buildingId];
+            if (!catalog.TryGetTileGeometry(b.Tx, b.Tz, out RcgaTileGeometry? tile) || tile is null ||
+                b.LocalSlot >= tile.Buildings.Length)
+            {
+                return false;
+            }
+
+            ReadOnlySpan<CgaZoneMeta> zones = catalog.GetZonesForBuilding(buildingId);
+            ref readonly RcgaBuildingHeader bh = ref tile.Buildings[b.LocalSlot];
+            float plinthMaxY = float.NegativeInfinity;
+            for (int z = 0; z < bh.ZoneCount && z < zones.Length; z++)
+            {
+                if (zones[z].Kind == CgaZoneKind.Plinth && !zones[z].IsOverpassDeck && !zones[z].IsElevatedSpan)
+                {
+                    plinthMaxY = MathF.Max(plinthMaxY, zones[z].BoundsMax.Y);
+                }
+            }
+
+            bool requireFloorSlab = boxMaxY > plinthMaxY;
+            var tris = new List<Tri2D>(16);
+
+            for (int z = 0; z < bh.ZoneCount && z < zones.Length; z++)
+            {
+                ref readonly CgaZoneMeta zm = ref zones[z];
+                if (zm.IsOverpassDeck || zm.IsElevatedSpan)
+                {
+                    continue;
+                }
+                if (requireFloorSlab)
+                {
+                    if (zm.Kind != CgaZoneKind.FloorSlab) continue;
+                }
+                else
+                {
+                    if (zm.Kind != CgaZoneKind.Plinth && zm.Kind != CgaZoneKind.FloorSlab) continue;
+                }
+                tris.Clear();
+                ExtractUpwardCapTriangles2D(tile, in bh, z, tris);
+                if (tris.Count == 0 || !IsPointInTriangles2D(tris, worldX, worldZ))
+                {
+                    continue;
+                }
+                List<Edge2D> edges = ExtractBoundaryEdges(tris);
+                if (edges.Count == 0)
+                {
+                    continue;
+                }
+                float d = MathF.Sqrt(MinDistSqToEdges2D(edges, worldX, worldZ));
+                if (d > edgeClearanceMeters)
+                {
+                    edgeClearanceMeters = d;
+                }
+            }
+
+            return edgeClearanceMeters > 0f;
+        }
+
+        private static bool TryComputeConservativeBuildingBox(
+            SionCityCatalog catalog,
+            RcgaTileGeometry tile,
+            in CgaBuildingMeta b,
+            out ConservativeOccluderBox box)
+        {
+            box = default;
+
+            if (b.ZoneCount == 0 ||
+                b.LocalSlot >= tile.Buildings.Length ||
+                SionCityCatalog.ShouldDeferPlinthToWalls(in b) ||
+                b.Name.StartsWith("SBB Catenary", StringComparison.OrdinalIgnoreCase) ||
+                (b.Name.Contains("Pont", StringComparison.OrdinalIgnoreCase) &&
+                 !b.Name.Contains("Grand-Pont", StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            ReadOnlySpan<CgaZoneMeta> zones = catalog.GetZonesForBuilding(b.BuildingId);
+            if (zones.Length == 0)
+            {
+                return false;
+            }
+
+            ref readonly RcgaBuildingHeader bh = ref tile.Buildings[b.LocalSlot];
+            if (bh.ZoneCount == 0)
+            {
+                return false;
+            }
+
+            float firstRoofMinY = float.PositiveInfinity;
+            for (int z = 0; z < zones.Length; z++)
+            {
+                ref readonly CgaZoneMeta zm = ref zones[z];
+                if (zm.Kind == CgaZoneKind.RoofSegment && !zm.IsOverpassDeck && !zm.IsElevatedSpan)
+                {
+                    if (zm.BoundsMin.Y < firstRoofMinY)
+                    {
+                        firstRoofMinY = zm.BoundsMin.Y;
+                    }
+                }
+            }
+
+            bool hasPlinth = false;
+            float plinthMinY = float.PositiveInfinity;
+            float plinthMaxY = float.NegativeInfinity;
+            int plinthZoneIdx = -1;
+
+            int highestSlabZoneIdx = -1;
+            float highestSlabMaxY = float.NegativeInfinity;
+
+            float mainWallMaxY = float.NegativeInfinity;
+            bool hasMainWalls = false;
+
+            for (int z = 0; z < zones.Length && z < bh.ZoneCount; z++)
+            {
+                ref readonly CgaZoneMeta zm = ref zones[z];
+                if (zm.IsOverpassDeck || zm.IsElevatedSpan)
+                {
+                    continue;
+                }
+
+                if (zm.Kind == CgaZoneKind.Plinth)
+                {
+                    hasPlinth = true;
+                    plinthMinY = MathF.Min(plinthMinY, zm.BoundsMin.Y);
+                    if (zm.BoundsMax.Y > plinthMaxY)
+                    {
+                        plinthMaxY = zm.BoundsMax.Y;
+                        plinthZoneIdx = z;
+                    }
+                }
+                else if (zm.Kind == CgaZoneKind.FloorSlab)
+                {
+                    if (zm.BoundsMin.Y < firstRoofMinY && zm.BoundsMax.Y > highestSlabMaxY)
+                    {
+                        highestSlabMaxY = zm.BoundsMax.Y;
+                        highestSlabZoneIdx = z;
+                    }
+                }
+                else if (zm.Kind == CgaZoneKind.WallBay)
+                {
+                    if (zm.BoundsMin.Y < firstRoofMinY)
+                    {
+                        hasMainWalls = true;
+                        if (zm.BoundsMax.Y > mainWallMaxY)
+                        {
+                            mainWallMaxY = zm.BoundsMax.Y;
+                        }
+                    }
+                }
+            }
+
+            if (!hasPlinth && highestSlabZoneIdx < 0)
+            {
+                return false;
+            }
+
+            float baseMinY = hasPlinth ? plinthMinY : zones[highestSlabZoneIdx].BoundsMin.Y;
+            var plinthTris = new List<Tri2D>(16);
+            if (plinthZoneIdx >= 0)
+            {
+                ExtractUpwardCapTriangles2D(tile, in bh, plinthZoneIdx, plinthTris);
+            }
+
+            bool hasBest = false;
+            ConservativeOccluderBox bestBox = default;
+            float bestVol = 0f;
+
+            // Candidate 1: Solid Plinth volume alone (covers stepped podiums / single-zone monoliths).
+            if (plinthTris.Count > 0 && plinthMaxY - plinthMinY >= MinHeightMeters)
+            {
+                if (TryBuildBoxFromCapTriangles(
+                    plinthTris,
+                    plinthMinY,
+                    plinthMaxY,
+                    supportBaseTris: null,
+                    out ConservativeOccluderBox plinthBox,
+                    out float plinthVol))
+                {
+                    hasBest = true;
+                    bestBox = plinthBox;
+                    bestVol = plinthVol;
+                }
+            }
+
+            // Candidate 2: Full-height main building core (Plinth base up to FloorSlab/main WallBay eave).
+            float upperTopY = hasMainWalls
+                ? (highestSlabZoneIdx >= 0 ? MathF.Min(mainWallMaxY, MathF.Max(highestSlabMaxY + 0.2f, mainWallMaxY)) : mainWallMaxY)
+                : (highestSlabZoneIdx >= 0 ? highestSlabMaxY : plinthMaxY);
+            if (float.IsFinite(firstRoofMinY))
+            {
+                upperTopY = MathF.Min(upperTopY, firstRoofMinY + 0.1f);
+            }
+
+            if (highestSlabZoneIdx >= 0 && upperTopY - baseMinY >= MinHeightMeters)
+            {
+                var slabTris = new List<Tri2D>(16);
+                ExtractUpwardCapTriangles2D(tile, in bh, highestSlabZoneIdx, slabTris);
+                if (slabTris.Count > 0 &&
+                    TryBuildBoxFromCapTriangles(
+                        slabTris,
+                        baseMinY,
+                        upperTopY,
+                        supportBaseTris: plinthTris.Count > 0 ? plinthTris : null,
+                        out ConservativeOccluderBox fullBox,
+                        out float fullVol) &&
+                    (!hasBest || fullVol > bestVol))
+                {
+                    hasBest = true;
+                    bestBox = fullBox;
+                    bestVol = fullVol;
+                }
+            }
+            else if (plinthTris.Count > 0 && highestSlabZoneIdx < 0 && hasMainWalls && upperTopY - baseMinY >= MinHeightMeters)
+            {
+                // Single-story / warehouse with Plinth + WallBays (no FloorSlab).
+                if (TryBuildBoxFromCapTriangles(
+                    plinthTris,
+                    baseMinY,
+                    upperTopY,
+                    supportBaseTris: null,
+                    out ConservativeOccluderBox wallBox,
+                    out float wallVol) &&
+                    (!hasBest || wallVol > bestVol))
+                {
+                    hasBest = true;
+                    bestBox = wallBox;
+                    bestVol = wallVol;
+                }
+            }
+
+            if (!hasBest)
+            {
+                return false;
+            }
+
+            box = bestBox;
+            return true;
+        }
+
+        private static bool TryBuildBoxFromCapTriangles(
+            List<Tri2D> capTris,
+            float rawMinY,
+            float rawMaxY,
+            List<Tri2D>? supportBaseTris,
+            out ConservativeOccluderBox box,
+            out float volume)
+        {
+            box = default;
+            volume = 0f;
+
+            float rawHeight = rawMaxY - rawMinY;
+            if (!float.IsFinite(rawHeight) || rawHeight < MinHeightMeters)
+            {
+                return false;
+            }
+
+            float minY = rawMinY + VerticalInsetMeters;
+            float maxY = rawMaxY - VerticalInsetMeters;
+            if (maxY - minY < MinBoxSpanMeters)
+            {
+                return false;
+            }
+
+            List<Edge2D> edges = ExtractBoundaryEdges(capTris);
+            if (edges.Count < 3)
+            {
+                return false;
+            }
+
+            Vector2 uAxis = Vector2.UnitX;
+            float bestEdgeLenSq = 0f;
+            for (int i = 0; i < edges.Count; i++)
+            {
+                Edge2D e = edges[i];
+                float dx = e.Bx - e.Ax;
+                float dz = e.Bz - e.Az;
+                float lenSq = dx * dx + dz * dz;
+                if (lenSq > bestEdgeLenSq)
+                {
+                    bestEdgeLenSq = lenSq;
+                    float inv = 1f / MathF.Sqrt(lenSq);
+                    uAxis = new Vector2(dx * inv, dz * inv);
+                }
+            }
+            if (bestEdgeLenSq < 1e-4f)
+            {
+                return false;
+            }
+            Vector2 vAxis = new(-uAxis.Y, uAxis.X);
+
+            var edgesUv = new EdgeUv[edges.Count];
+            float uPolyMin = float.PositiveInfinity;
+            float uPolyMax = float.NegativeInfinity;
+            float vPolyMin = float.PositiveInfinity;
+            float vPolyMax = float.NegativeInfinity;
+            for (int i = 0; i < edges.Count; i++)
+            {
+                Edge2D e = edges[i];
+                float au = e.Ax * uAxis.X + e.Az * uAxis.Y;
+                float av = e.Ax * vAxis.X + e.Az * vAxis.Y;
+                float bu = e.Bx * uAxis.X + e.Bz * uAxis.Y;
+                float bv = e.Bx * vAxis.X + e.Bz * vAxis.Y;
+                edgesUv[i] = new EdgeUv(au, av, bu, bv);
+                uPolyMin = MathF.Min(uPolyMin, MathF.Min(au, bu));
+                uPolyMax = MathF.Max(uPolyMax, MathF.Max(au, bu));
+                vPolyMin = MathF.Min(vPolyMin, MathF.Min(av, bv));
+                vPolyMax = MathF.Max(vPolyMax, MathF.Max(av, bv));
+            }
+
+            float polySpanU = uPolyMax - uPolyMin;
+            float polySpanV = vPolyMax - vPolyMin;
+            if (polySpanU <= HorizontalInsetMeters * 2f || polySpanV <= HorizontalInsetMeters * 2f)
+            {
+                return false;
+            }
+
+            float padSq = HorizontalInsetMeters * HorizontalInsetMeters;
+            float bestSeedDistSq = padSq;
+            float seedU = 0f;
+            float seedV = 0f;
+            bool hasSeed = false;
+
+            void TrySeed(float wx, float wz)
+            {
+                if (!IsPointInTriangles2D(capTris, wx, wz))
+                {
+                    return;
+                }
+                if (supportBaseTris is not null && !IsPointInTriangles2D(supportBaseTris, wx, wz))
+                {
+                    return;
+                }
+                float dSq = MinDistSqToEdges2D(edges, wx, wz);
+                if (dSq > bestSeedDistSq)
+                {
+                    bestSeedDistSq = dSq;
+                    seedU = wx * uAxis.X + wz * uAxis.Y;
+                    seedV = wx * vAxis.X + wz * vAxis.Y;
+                    hasSeed = true;
+                }
+            }
+
+            // Test every triangle centroid + an interior 7x7 UV grid.
+            for (int t = 0; t < capTris.Count; t++)
+            {
+                Tri2D tr = capTris[t];
+                TrySeed((tr.X0 + tr.X1 + tr.X2) / 3f, (tr.Z0 + tr.Z1 + tr.Z2) / 3f);
+            }
+
+            const int gridSteps = 7;
+            for (int iv = 1; iv <= gridSteps; iv++)
+            {
+                float tv = iv / (float)(gridSteps + 1);
+                float candV = vPolyMin + polySpanV * tv;
+                for (int iu = 1; iu <= gridSteps; iu++)
+                {
+                    float tu = iu / (float)(gridSteps + 1);
+                    float candU = uPolyMin + polySpanU * tu;
+                    float wx = uAxis.X * candU + vAxis.X * candV;
+                    float wz = uAxis.Y * candU + vAxis.Y * candV;
+                    TrySeed(wx, wz);
+                }
+            }
+
+            if (!hasSeed)
+            {
+                return false;
+            }
+
+            List<Edge2D>? supportEdges = supportBaseTris is not null ? ExtractBoundaryEdges(supportBaseTris) : null;
+            EdgeUv[]? supportEdgesUv = null;
+            if (supportEdges is { Count: > 0 })
+            {
+                supportEdgesUv = new EdgeUv[supportEdges.Count];
+                for (int i = 0; i < supportEdges.Count; i++)
+                {
+                    Edge2D e = supportEdges[i];
+                    supportEdgesUv[i] = new EdgeUv(
+                        e.Ax * uAxis.X + e.Az * uAxis.Y,
+                        e.Ax * vAxis.X + e.Az * vAxis.Y,
+                        e.Bx * uAxis.X + e.Bz * uAxis.Y,
+                        e.Bx * vAxis.X + e.Bz * vAxis.Y);
+                }
+            }
+
+            bool IsBoxValid(float u0, float u1, float v0, float v1)
+            {
+                if (!IsRectConservativeInside(edgesUv, u0, u1, v0, v1, padSq))
+                {
+                    return false;
+                }
+                if (supportEdgesUv is not null && !IsRectConservativeInside(supportEdgesUv, u0, u1, v0, v1, padSq))
+                {
+                    return false;
+                }
+                return true;
+            }
+
+            float maxExpandU = MathF.Max(seedU - uPolyMin, uPolyMax - seedU);
+            float maxExpandV = MathF.Max(seedV - vPolyMin, vPolyMax - seedV);
+            float lo = 0f;
+            float hi = 1.0f;
+            for (int iter = 0; iter < 12; iter++)
+            {
+                float mid = 0.5f * (lo + hi);
+                if (IsBoxValid(
+                    seedU - maxExpandU * mid,
+                    seedU + maxExpandU * mid,
+                    seedV - maxExpandV * mid,
+                    seedV + maxExpandV * mid))
+                {
+                    lo = mid;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+
+            float uLo = seedU - maxExpandU * lo;
+            float uHi = seedU + maxExpandU * lo;
+            float vLo = seedV - maxExpandV * lo;
+            float vHi = seedV + maxExpandV * lo;
+
+            for (int pass = 0; pass < 2; pass++)
+            {
+                float a = uLo;
+                float r = uPolyMin;
+                for (int iter = 0; iter < 12; iter++)
+                {
+                    float m = 0.5f * (a + r);
+                    if (IsBoxValid(m, uHi, vLo, vHi)) a = m;
+                    else r = m;
+                }
+                uLo = a;
+
+                a = uHi;
+                r = uPolyMax;
+                for (int iter = 0; iter < 12; iter++)
+                {
+                    float m = 0.5f * (a + r);
+                    if (IsBoxValid(uLo, m, vLo, vHi)) a = m;
+                    else r = m;
+                }
+                uHi = a;
+
+                a = vLo;
+                r = vPolyMin;
+                for (int iter = 0; iter < 12; iter++)
+                {
+                    float m = 0.5f * (a + r);
+                    if (IsBoxValid(uLo, uHi, m, vHi)) a = m;
+                    else r = m;
+                }
+                vLo = a;
+
+                a = vHi;
+                r = vPolyMax;
+                for (int iter = 0; iter < 12; iter++)
+                {
+                    float m = 0.5f * (a + r);
+                    if (IsBoxValid(uLo, uHi, vLo, m)) a = m;
+                    else r = m;
+                }
+                vHi = a;
+            }
+
+            float spanU = uHi - uLo;
+            float spanV = vHi - vLo;
+            if (spanU < MinBoxSpanMeters || spanV < MinBoxSpanMeters)
+            {
+                return false;
+            }
+
+            float estFootprintWidth = spanU + 2f * HorizontalInsetMeters;
+            float estFootprintDepth = spanV + 2f * HorizontalInsetMeters;
+            if (estFootprintWidth * estFootprintDepth < MinFootprintAreaSqM)
+            {
+                return false;
+            }
+
+            float cu = 0.5f * (uLo + uHi);
+            float cv = 0.5f * (vLo + vHi);
+            Vector2 centerXz = uAxis * cu + vAxis * cv;
+
+            box = new ConservativeOccluderBox(
+                centerXz,
+                uAxis,
+                vAxis,
+                spanU * 0.5f,
+                spanV * 0.5f,
+                minY,
+                maxY);
+            volume = spanU * spanV * (maxY - minY);
+            return true;
+        }
+
+        private static void ExtractUpwardCapTriangles2D(
+            RcgaTileGeometry tile,
+            in RcgaBuildingHeader bh,
+            int zoneIndex,
+            List<Tri2D> outTris)
+        {
+            ref readonly RcgaZoneSlice sl = ref tile.Slices[bh.FirstZoneSliceIndex + zoneIndex];
+            int vOff = sl.ColIndexCount > 0 ? sl.ColVertOffset : sl.RenderVertOffset;
+            int iOff = sl.ColIndexCount > 0 ? sl.ColIndexOffset : sl.RenderIndexOffset;
+            int iCnt = sl.ColIndexCount > 0 ? sl.ColIndexCount : sl.RenderIndexCount;
+
+            for (int ii = 0; ii + 2 < iCnt; ii += 3)
+            {
+                Vector3 p0 = tile.DecodePosition(in bh, in tile.Vertices[vOff + tile.Indices[iOff + ii]]);
+                Vector3 p1 = tile.DecodePosition(in bh, in tile.Vertices[vOff + tile.Indices[iOff + ii + 1]]);
+                Vector3 p2 = tile.DecodePosition(in bh, in tile.Vertices[vOff + tile.Indices[iOff + ii + 2]]);
+
+                Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
+                float lenSq = cross.LengthSquared();
+                if (lenSq > 1e-8f && cross.Y > 0.7f * MathF.Sqrt(lenSq))
+                {
+                    outTris.Add(new Tri2D(p0.X, p0.Z, p1.X, p1.Z, p2.X, p2.Z));
+                }
+            }
+        }
+
+        private static List<Edge2D> ExtractBoundaryEdges(List<Tri2D> tris)
+        {
+            static long PackVertKey(float x, float z)
+            {
+                int qx = (int)MathF.Round(x * 50f); // 2cm quantization
+                int qz = (int)MathF.Round(z * 50f);
+                return ((long)qx << 32) ^ (uint)qz;
+            }
+
+            var edgeCounts = new Dictionary<(long, long), (int Count, Edge2D Edge)>(tris.Count * 3);
+
+            void AddEdge(float ax, float az, float bx, float bz)
+            {
+                long ka = PackVertKey(ax, az);
+                long kb = PackVertKey(bx, bz);
+                if (ka == kb)
+                {
+                    return;
+                }
+                (long, long) key = ka < kb ? (ka, kb) : (kb, ka);
+                if (edgeCounts.TryGetValue(key, out var existing))
+                {
+                    edgeCounts[key] = (existing.Count + 1, existing.Edge);
+                }
+                else
+                {
+                    edgeCounts[key] = (1, new Edge2D(ax, az, bx, bz));
+                }
+            }
+
+            for (int i = 0; i < tris.Count; i++)
+            {
+                Tri2D t = tris[i];
+                AddEdge(t.X0, t.Z0, t.X1, t.Z1);
+                AddEdge(t.X1, t.Z1, t.X2, t.Z2);
+                AddEdge(t.X2, t.Z2, t.X0, t.Z0);
+            }
+
+            var result = new List<Edge2D>(edgeCounts.Count);
+            foreach (var kv in edgeCounts)
+            {
+                if (kv.Value.Count == 1)
+                {
+                    result.Add(kv.Value.Edge);
+                }
+            }
+            return result;
+        }
+
+        private static bool IsPointInTriangles2D(List<Tri2D> tris, float px, float pz)
+        {
+            for (int i = 0; i < tris.Count; i++)
+            {
+                Tri2D t = tris[i];
+                float d1 = (px - t.X1) * (t.Z0 - t.Z1) - (t.X0 - t.X1) * (pz - t.Z1);
+                float d2 = (px - t.X2) * (t.Z1 - t.Z2) - (t.X1 - t.X2) * (pz - t.Z2);
+                float d3 = (px - t.X0) * (t.Z2 - t.Z0) - (t.X2 - t.X0) * (pz - t.Z0);
+                bool hasNeg = d1 < 0f || d2 < 0f || d3 < 0f;
+                bool hasPos = d1 > 0f || d2 > 0f || d3 > 0f;
+                if (!(hasNeg && hasPos))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static float MinDistSqToEdges2D(List<Edge2D> edges, float px, float pz)
+        {
+            float best = float.PositiveInfinity;
+            for (int i = 0; i < edges.Count; i++)
+            {
+                Edge2D e = edges[i];
+                float dSq = DistanceSqPointToSegment(px, pz, e.Ax, e.Az, e.Bx, e.Bz);
+                if (dSq < best)
+                {
+                    best = dSq;
+                }
+            }
+            return best;
+        }
+
+        private static bool IsRectConservativeInside(
+            ReadOnlySpan<EdgeUv> edges,
+            float u0,
+            float u1,
+            float v0,
+            float v1,
+            float minEdgeDistSq)
+        {
+            if (u0 > u1 || v0 > v1)
+            {
+                return false;
+            }
+            for (int i = 0; i < edges.Length; i++)
+            {
+                ref readonly EdgeUv e = ref edges[i];
+                if (DistanceSqSegmentToRect(e.Au, e.Av, e.Bu, e.Bv, u0, u1, v0, v1) < minEdgeDistSq)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static float DistanceSqSegmentToRect(
+            float ax,
+            float ay,
+            float bx,
+            float by,
+            float minX,
+            float maxX,
+            float minY,
+            float maxY)
+        {
+            if (SegmentIntersectsRect(ax, ay, bx, by, minX, maxX, minY, maxY))
+            {
+                return 0f;
+            }
+
+            float best = DistanceSqPointToRect(ax, ay, minX, maxX, minY, maxY);
+            best = MathF.Min(best, DistanceSqPointToRect(bx, by, minX, maxX, minY, maxY));
+            best = MathF.Min(best, DistanceSqPointToSegment(minX, minY, ax, ay, bx, by));
+            best = MathF.Min(best, DistanceSqPointToSegment(maxX, minY, ax, ay, bx, by));
+            best = MathF.Min(best, DistanceSqPointToSegment(minX, maxY, ax, ay, bx, by));
+            best = MathF.Min(best, DistanceSqPointToSegment(maxX, maxY, ax, ay, bx, by));
+            return best;
+        }
+
+        private static bool SegmentIntersectsRect(
+            float ax,
+            float ay,
+            float bx,
+            float by,
+            float minX,
+            float maxX,
+            float minY,
+            float maxY)
+        {
+            float dx = bx - ax;
+            float dy = by - ay;
+            float t0 = 0f;
+            float t1 = 1f;
+
+            if (!ClipInterval(-dx, ax - minX, ref t0, ref t1)) return false;
+            if (!ClipInterval(dx, maxX - ax, ref t0, ref t1)) return false;
+            if (!ClipInterval(-dy, ay - minY, ref t0, ref t1)) return false;
+            if (!ClipInterval(dy, maxY - ay, ref t0, ref t1)) return false;
+            return t0 <= t1;
+        }
+
+        private static bool ClipInterval(float p, float q, ref float t0, ref float t1)
+        {
+            if (MathF.Abs(p) < 1e-8f)
+            {
+                return q >= 0f;
+            }
+            float r = q / p;
+            if (p < 0f)
+            {
+                if (r > t1) return false;
+                if (r > t0) t0 = r;
+            }
+            else
+            {
+                if (r < t0) return false;
+                if (r < t1) t1 = r;
+            }
+            return true;
+        }
+
+        private static float DistanceSqPointToRect(float px, float py, float minX, float maxX, float minY, float maxY)
+        {
+            float dx = px < minX ? minX - px : (px > maxX ? px - maxX : 0f);
+            float dy = py < minY ? minY - py : (py > maxY ? py - maxY : 0f);
+            return dx * dx + dy * dy;
+        }
+
+        private static float DistanceSqPointToSegment(float px, float py, float ax, float ay, float bx, float by)
+        {
+            float dx = bx - ax;
+            float dy = by - ay;
+            float lenSq = dx * dx + dy * dy;
+            if (lenSq < 1e-8f)
+            {
+                float ex = px - ax;
+                float ey = py - ay;
+                return ex * ex + ey * ey;
+            }
+            float t = Math.Clamp(((px - ax) * dx + (py - ay) * dy) / lenSq, 0f, 1f);
+            float rx = px - (ax + t * dx);
+            float ry = py - (ay + t * dy);
+            return rx * rx + ry * ry;
+        }
+
+        private static void EmitClosedOrientedBox(
+            in ConservativeOccluderBox box,
+            Vector3[] vertices,
+            int[] indices,
+            int vBase,
+            int iBase)
+        {
+            Vector2 c00 = box.GetCornerXz(-1f, -1f);
+            Vector2 c10 = box.GetCornerXz(+1f, -1f);
+            Vector2 c11 = box.GetCornerXz(+1f, +1f);
+            Vector2 c01 = box.GetCornerXz(-1f, +1f);
+
+            float y0 = box.MinY;
+            float y1 = box.MaxY;
+
+            vertices[vBase + 0] = new Vector3(c00.X, y0, c00.Y);
+            vertices[vBase + 1] = new Vector3(c10.X, y0, c10.Y);
+            vertices[vBase + 2] = new Vector3(c10.X, y1, c10.Y);
+            vertices[vBase + 3] = new Vector3(c00.X, y1, c00.Y);
+            vertices[vBase + 4] = new Vector3(c01.X, y0, c01.Y);
+            vertices[vBase + 5] = new Vector3(c11.X, y0, c11.Y);
+            vertices[vBase + 6] = new Vector3(c11.X, y1, c11.Y);
+            vertices[vBase + 7] = new Vector3(c01.X, y1, c01.Y);
+
+            // Outward CW winding matching Godot's front-face convention.
+            // +V face
+            indices[iBase + 0] = vBase + 4;
+            indices[iBase + 1] = vBase + 7;
+            indices[iBase + 2] = vBase + 6;
+            indices[iBase + 3] = vBase + 4;
+            indices[iBase + 4] = vBase + 6;
+            indices[iBase + 5] = vBase + 5;
+
+            // -V face
+            indices[iBase + 6] = vBase + 1;
+            indices[iBase + 7] = vBase + 2;
+            indices[iBase + 8] = vBase + 3;
+            indices[iBase + 9] = vBase + 1;
+            indices[iBase + 10] = vBase + 3;
+            indices[iBase + 11] = vBase + 0;
+
+            // +U face
+            indices[iBase + 12] = vBase + 5;
+            indices[iBase + 13] = vBase + 6;
+            indices[iBase + 14] = vBase + 2;
+            indices[iBase + 15] = vBase + 5;
+            indices[iBase + 16] = vBase + 2;
+            indices[iBase + 17] = vBase + 1;
+
+            // -U face
+            indices[iBase + 18] = vBase + 0;
+            indices[iBase + 19] = vBase + 3;
+            indices[iBase + 20] = vBase + 7;
+            indices[iBase + 21] = vBase + 0;
+            indices[iBase + 22] = vBase + 7;
+            indices[iBase + 23] = vBase + 4;
+
+            // +Y face
+            indices[iBase + 24] = vBase + 7;
+            indices[iBase + 25] = vBase + 3;
+            indices[iBase + 26] = vBase + 2;
+            indices[iBase + 27] = vBase + 7;
+            indices[iBase + 28] = vBase + 2;
+            indices[iBase + 29] = vBase + 6;
+
+            // -Y face
+            indices[iBase + 30] = vBase + 0;
+            indices[iBase + 31] = vBase + 4;
+            indices[iBase + 32] = vBase + 5;
+            indices[iBase + 33] = vBase + 0;
+            indices[iBase + 34] = vBase + 5;
+            indices[iBase + 35] = vBase + 1;
+        }
+    }
+}

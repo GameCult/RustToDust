@@ -392,6 +392,9 @@ namespace RustToDust.Core
         public ulong GetDamagedMask(ushort buildingId) =>
             _buildings.TryGetValue(buildingId, out var st) ? st.DamagedMask : 0UL;
 
+        public bool HasAnyDamage(ushort buildingId) =>
+            HasAnyZoneDamage(buildingId) || HasBuildingDecomposedCells(buildingId);
+
         public bool HasAnyZoneDamage(ushort buildingId)
         {
             if (!_buildings.TryGetValue(buildingId, out var st))

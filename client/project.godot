@@ -47,3 +47,5 @@ environment/glow/upscale_mode=1
 environment/volumetric_fog/volume_size=48
 environment/volumetric_fog/volume_depth=64
 environment/screen_space_reflection/half_size=true
+occlusion_culling/use_occlusion_culling=true
+occlusion_culling/bvh_build_quality=1

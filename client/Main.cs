@@ -34,6 +34,7 @@ public partial class Main : Node3D
 
     private TerrainRenderer _terrain = null!;
     private WorldCityRenderer _worldCity = null!;
+    private SionTileOccluderRenderer _sionOccluders = null!;
     private FortressBreachRenderer _fortressBreach = null!;
     private StreetRenderer _streets = null!;
     private SionWaterRenderer _sionWater = null!;
@@ -222,6 +223,7 @@ public partial class Main : Node3D
     public ClientScreenMode ScreenMode => _screenMode;
     public TerrainRenderer Terrain => _terrain;
     public WorldCityRenderer WorldCity => _worldCity;
+    public SionTileOccluderRenderer SionOccluders => _sionOccluders;
     public FortressBreachRenderer FortressBreach => _fortressBreach;
     public StreetRenderer Streets => _streets;
     public SionWaterRenderer SionWater => _sionWater;
@@ -543,6 +545,10 @@ public partial class Main : Node3D
         _worldCity = new WorldCityRenderer { Name = "WorldCity" };
         worldParent.AddChild(_worldCity);
         _worldCity.ApplyGraphicsSettings(_graphicsSettings);
+
+        _sionOccluders = new SionTileOccluderRenderer { Name = "SionOccluders" };
+        worldParent.AddChild(_sionOccluders);
+        _sionOccluders.ApplyGraphicsSettings(_graphicsSettings);
 
         _fortressBreach = new FortressBreachRenderer { Name = "FortressBreach" };
         worldParent.AddChild(_fortressBreach);
@@ -1113,6 +1119,7 @@ public partial class Main : Node3D
             {
                 _atmosphere.SyncSkyVisibility(session.ViewState);
                 _worldCity.Sync(session.ViewState, _camera.GlobalPosition);
+                _sionOccluders.Sync(session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(session.ViewState, 0f);
                 _streets.Sync(session.ViewState, _terrain, _camera.GlobalPosition);
                 _sionWater.Sync(session.ViewState, _camera.GlobalPosition);
@@ -1121,6 +1128,7 @@ public partial class Main : Node3D
             }
             else
             {
+                _sionOccluders.Unload();
                 _sionWater.HideWater();
             }
             _hud.Sync(session);
@@ -1599,6 +1607,7 @@ public partial class Main : Node3D
         {
             _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
             _worldCity.FlushPendingTilesSync(state, _camera.GlobalPosition);
+            _sionOccluders.Sync(state, _camera.GlobalPosition);
             _fortressBreach.Sync(state, 0f);
             _streets.FlushVisibleTilesSync(state, _terrain, _camera.GlobalPosition);
             _sionWater.Sync(state, _camera.GlobalPosition);
@@ -1608,6 +1617,7 @@ public partial class Main : Node3D
         }
         else
         {
+            _sionOccluders.Unload();
             _sionWater.HideWater();
             _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
@@ -2143,6 +2153,7 @@ public partial class Main : Node3D
             return;
         }
         _worldCity.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
+        _sionOccluders.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
         _streets.SyncBackdrop(_menuSionData, _terrain, _camera.GlobalPosition);
         _sionWater.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
     }
@@ -2852,12 +2863,14 @@ public partial class Main : Node3D
             if (_showcaseConfigured)
             {
                 _worldCity.FlushPendingTilesSync(state, _camera.GlobalPosition);
+                _sionOccluders.Sync(state, _camera.GlobalPosition);
                 _fortressBreach.Sync(state, 0f);
                 _streets.FlushVisibleTilesSync(state, _terrain, _camera.GlobalPosition);
             }
             else
             {
                 _worldCity.Sync(state, _camera.GlobalPosition);
+                _sionOccluders.Sync(state, _camera.GlobalPosition);
                 _fortressBreach.Sync(state, 0f);
                 _streets.Sync(state, _terrain, _camera.GlobalPosition);
             }
@@ -2869,6 +2882,7 @@ public partial class Main : Node3D
         else
         {
             _worldCity.Visible = false;
+            _sionOccluders.Unload();
             _fortressBreach.ClearVisuals(force: true);
             _streets.Visible = false;
             _sionWater.HideWater();
@@ -3173,6 +3187,7 @@ public partial class Main : Node3D
         _atmosphere?.ApplyGraphicsSettings(settings);
         _terrain?.ApplyGraphicsSettings(settings);
         _worldCity?.ApplyGraphicsSettings(settings);
+        _sionOccluders?.ApplyGraphicsSettings(settings);
         _foliage?.ApplyGraphicsSettings(settings);
         _props?.ApplyGraphicsSettings(settings);
         _groundCover?.ApplyQualityTier((int)settings.TerrainQuality);
@@ -4245,6 +4260,7 @@ public partial class Main : Node3D
                     _atmosphere.SyncSkyVisibility(_session.ViewState);
                     _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                     _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
+                    _sionOccluders.Sync(_session.ViewState, _camera.GlobalPosition);
                     _fortressBreach.Sync(_session.ViewState, 0f);
                     _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                     _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
@@ -4254,6 +4270,7 @@ public partial class Main : Node3D
                 }
                 else
                 {
+                    _sionOccluders.Unload();
                     _fortressBreach.ClearVisuals();
                     _sionWater.HideWater();
                     _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
@@ -4312,6 +4329,7 @@ public partial class Main : Node3D
                 _atmosphere.SyncSkyVisibility(_session.ViewState);
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
+                _sionOccluders.Sync(_session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(_session.ViewState, (float)delta);
                 _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
@@ -4321,6 +4339,7 @@ public partial class Main : Node3D
             }
             else
             {
+                _sionOccluders.Unload();
                 _fortressBreach.ClearVisuals();
                 _sionWater.HideWater();
                 _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
@@ -4426,6 +4445,7 @@ public partial class Main : Node3D
                 _atmosphere.SyncSkyVisibility(_session.ViewState);
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
+                _sionOccluders.Sync(_session.ViewState, _camera.GlobalPosition);
                 _fortressBreach.Sync(_session.ViewState, (float)simDelta);
                 _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
@@ -4435,6 +4455,7 @@ public partial class Main : Node3D
             }
             else
             {
+                _sionOccluders.Unload();
                 _fortressBreach.ClearVisuals();
                 _sionWater.HideWater();
                 _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
