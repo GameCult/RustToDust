@@ -103,6 +103,7 @@ def ensure_materials() -> dict[str, bpy.types.Material]:
         bsdf.inputs["Roughness"].default_value = roughness
         if name == "window_glass" and "Specular IOR Level" in bsdf.inputs:
             bsdf.inputs["Specular IOR Level"].default_value = 0.85
+        mat.use_backface_culling = True
         mats[name] = mat
     return mats
 
@@ -914,36 +915,43 @@ def _populate_ground_arch_base(kb: KitBuilder):
 def build_ground_shop(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
     """2.5 x 3.1 m + 1.20 m sub-sill masonry skirt (Y in [-1.20, 3.10]).
     Broad segmental-arched stone shopfront/arcade, recessed display glass,
-    sleek burgundy fabric awning (450-750 tris)."""
+    and retracted-cassette Rue du Grand-Pont awning mounted cleanly ABOVE the
+    arch keystone (Y >= 2.72) with pier-mounted side brackets clearing the
+    opening and glazing completely (450-750 tris)."""
     kb = KitBuilder("oldtown_heritage_ground_shop", mats)
     _populate_ground_arch_base(kb)
 
-    # 6. Sleek shallow-angled Rue du Grand-Pont fabric awning (leaves stone arch crown visible above)
-    aw_hw = 1.00
-    aw_y_back = 2.22
-    aw_y_front = 1.94
-    aw_z_back = 0.02
-    aw_z_front = 0.84
-    val_h = 0.11
+    # 6. Classic Swiss retractable shopfront awning (store banne) mounted cleanly
+    #    ABOVE the limestone arch keystone (arch voussoirs max Y=2.67, belt course Y=2.96).
+    #    Open sides keep the dressed limestone arch & fanlight fully legible;
+    #    brackets anchor to the solid flanking piers (X=+-1.06, outside +-0.96 arch).
+    aw_hw = 1.04
+    aw_y_back = 2.74
+    aw_y_front = 2.46
+    aw_z_back = 0.085
+    aw_z_front = 0.880
+    val_h = 0.085
+
+    # Slim dark-iron rolled cassette headbox bolted above keystone
+    kb.add_box(-aw_hw - 0.02, 2.715, 0.0, aw_hw + 0.02, 2.835, 0.095, "metal_dark", ao=0.86)
+
+    # Shallow-pitched taut fabric canopy (no heavy side wedge curtains clipping the arch!)
     aw_prof = [
         (aw_y_back, aw_z_back),
-        (aw_y_back + 0.032, aw_z_back),
-        (aw_y_front + 0.032, aw_z_front),
+        (aw_y_back + 0.028, aw_z_back),
+        (aw_y_front + 0.028, aw_z_front),
         (aw_y_front, aw_z_front),
     ]
     kb.add_profile_extrude_x(aw_prof, -aw_hw, aw_hw, "awning_primary", ao=0.95)
-    kb.add_box(-aw_hw, aw_y_front - val_h, aw_z_front - 0.020, aw_hw, aw_y_front + 0.004, aw_z_front, "awning_primary", ao=0.92)
+    # Slim straight front valance hem hanging clearly in front of the facade (Z=0.86..0.88)
+    kb.add_box(-aw_hw, aw_y_front - val_h, aw_z_front - 0.018, aw_hw, aw_y_front + 0.002, aw_z_front, "awning_primary", ao=0.92)
+    # Front anodized/iron lead bar stiffening the valance lip
+    kb.add_box(-aw_hw - 0.005, aw_y_front - 0.012, aw_z_front - 0.042, aw_hw + 0.005, aw_y_front + 0.016, aw_z_front + 0.006, "metal_dark", ao=0.86)
+
+    # Pier-mounted steel arm brackets strictly OUTSIDE the arch opening (X=+-1.06 > 0.96)
     for sx in (-1, 1):
-        cx0 = (aw_hw - 0.022) if sx > 0 else -aw_hw
-        cx1 = aw_hw if sx > 0 else (-aw_hw + 0.022)
-        side_prof = [
-            (aw_y_back, aw_z_back),
-            (aw_y_front, aw_z_front),
-            (aw_y_front, aw_z_back),
-        ]
-        kb.add_profile_extrude_x(side_prof, cx0, cx1, "awning_primary", ao=0.86)
-        bx = sx * (aw_hw - 0.04)
-        kb.add_cylinder_bar((bx, 1.66, 0.030), (bx, aw_y_front - 0.01, aw_z_front - 0.05), 0.012, 4, "metal_dark", ao=0.84)
+        bx = sx * 1.06
+        kb.add_cylinder_bar((bx, 2.08, 0.032), (sx * 1.01, aw_y_front + 0.005, aw_z_front - 0.09), 0.013, 4, "metal_dark", ao=0.84)
 
     return kb.finish()
 

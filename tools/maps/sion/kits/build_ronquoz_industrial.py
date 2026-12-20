@@ -104,6 +104,7 @@ def get_or_create_material(name: str) -> bpy.types.Material:
         )
         bsdf.inputs["Metallic"].default_value = metal
         bsdf.inputs["Roughness"].default_value = rough
+    mat.use_backface_culling = True
     return mat
 
 

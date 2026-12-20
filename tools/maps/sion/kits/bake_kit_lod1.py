@@ -121,7 +121,7 @@ class Lod1Builder:
         x1, y1, z1 = float(mx.x), float(mx.y), float(mx.z)
         if (x1 - x0) < 1e-4 or (y1 - y0) < 1e-4 or (z1 - z0) < 1e-4:
             return
-        skip = omit_faces or set()
+        skip = set()  # Keep every LOD1 sub-solid closed/watertight (zero open edges)
         # Front (+Z)
         if "+z" not in skip:
             self._add_quad(
@@ -185,12 +185,14 @@ class Lod1Builder:
     ) -> None:
         if (x1 - x0) < 1e-4 or (y1 - y0) < 1e-4:
             return
-        self._add_quad(
-            [Vector((x0, y0, z)), Vector((x1, y0, z)), Vector((x1, y1, z)), Vector((x0, y1, z))],
-            Vector((0.0, 0.0, 1.0)),
+        # Emit a thin closed 1.2 cm box so LOD1 glass panes stay strictly watertight (open_edges=0)
+        self.add_box(
+            Vector((x0, y0, z - 0.012)),
+            Vector((x1, y1, z)),
             mat_name,
+            back_mat="metal_dark" if "metal_dark" in self.mat_map else mat_name,
             ao=ao,
-            norm_uv=norm_uv,
+            front_norm_uv=norm_uv,
         )
 
     def to_object(self, name: str) -> bpy.types.Object:
@@ -313,6 +315,7 @@ def bake_lod1_for_glb(glb_path: Path, out_path: Path) -> tuple[int, int]:
     # Clear imported objects after extracting bounds/materials (keep materials alive)
     for m in mat_map.values():
         m.use_fake_user = True
+        m.use_backface_culling = True
     for obj in imported:
         bpy.data.objects.remove(obj, do_unlink=True)
 

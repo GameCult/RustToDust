@@ -1,0 +1,165 @@
+{
+  "kit": "ronquoz_expansion",
+  "assets": [
+    {
+      "name": "ronquoz_industrial_loading_canopy",
+      "glb": "ronquoz_industrial_loading_canopy.glb",
+      "bytes": 130248,
+      "triangles": 1344,
+      "materials": [
+        "plinth_stone",
+        "interior_plaster",
+        "concrete_slab",
+        "metal_galv",
+        "metal_dark",
+        "hazard_yellow",
+        "wall_primary",
+        "shutter_primary",
+        "rubber_black",
+        "awning_primary",
+        "frame_light"
+      ],
+      "extent_xyz_m": [
+        5.0,
+        5.2,
+        3.155
+      ]
+    },
+    {
+      "name": "ronquoz_industrial_loading_canopy_lod1",
+      "glb": "ronquoz_industrial_loading_canopy_lod1.glb",
+      "bytes": 36196,
+      "triangles": 264,
+      "materials": [
+        "plinth_stone",
+        "interior_plaster",
+        "concrete_slab",
+        "metal_galv",
+        "wall_primary",
+        "shutter_primary",
+        "rubber_black",
+        "metal_dark",
+        "hazard_yellow"
+      ],
+      "extent_xyz_m": [
+        5.0,
+        5.2,
+        3.14
+      ]
+    },
+    {
+      "name": "ronquoz_industrial_roof_hvac",
+      "glb": "ronquoz_industrial_roof_hvac.glb",
+      "bytes": 104588,
+      "triangles": 1104,
+      "materials": [
+        "plinth_stone",
+        "metal_galv",
+        "metal_dark",
+        "wall_primary",
+        "hazard_yellow",
+        "window_glass"
+      ],
+      "extent_xyz_m": [
+        4.96,
+        1.97,
+        3.56
+      ]
+    },
+    {
+      "name": "ronquoz_industrial_roof_hvac_lod1",
+      "glb": "ronquoz_industrial_roof_hvac_lod1.glb",
+      "bytes": 19836,
+      "triangles": 152,
+      "materials": [
+        "plinth_stone",
+        "metal_galv",
+        "metal_dark",
+        "window_glass"
+      ],
+      "extent_xyz_m": [
+        4.96,
+        1.92,
+        3.56
+      ]
+    },
+    {
+      "name": "ronquoz_industrial_clerestory_bay",
+      "glb": "ronquoz_industrial_clerestory_bay.glb",
+      "bytes": 83276,
+      "triangles": 816,
+      "materials": [
+        "wall_primary",
+        "interior_plaster",
+        "metal_dark",
+        "metal_galv",
+        "window_glass"
+      ],
+      "extent_xyz_m": [
+        5.0,
+        4.0,
+        0.545
+      ]
+    },
+    {
+      "name": "ronquoz_industrial_clerestory_bay_lod1",
+      "glb": "ronquoz_industrial_clerestory_bay_lod1.glb",
+      "bytes": 17780,
+      "triangles": 120,
+      "materials": [
+        "wall_primary",
+        "interior_plaster",
+        "metal_dark",
+        "metal_galv",
+        "window_glass"
+      ],
+      "extent_xyz_m": [
+        5.0,
+        4.0,
+        0.545
+      ]
+    },
+    {
+      "name": "ronquoz_industrial_office_entry",
+      "glb": "ronquoz_industrial_office_entry.glb",
+      "bytes": 101632,
+      "triangles": 960,
+      "materials": [
+        "plinth_stone",
+        "interior_plaster",
+        "concrete_slab",
+        "stone_trim",
+        "metal_dark",
+        "metal_galv",
+        "window_glass",
+        "frame_light",
+        "awning_primary"
+      ],
+      "extent_xyz_m": [
+        5.0,
+        5.2,
+        2.13
+      ]
+    },
+    {
+      "name": "ronquoz_industrial_office_entry_lod1",
+      "glb": "ronquoz_industrial_office_entry_lod1.glb",
+      "bytes": 20328,
+      "triangles": 120,
+      "materials": [
+        "plinth_stone",
+        "interior_plaster",
+        "concrete_slab",
+        "stone_trim",
+        "window_glass",
+        "metal_dark",
+        "metal_galv"
+      ],
+      "extent_xyz_m": [
+        5.0,
+        5.2,
+        2.1
+      ]
+    }
+  ]
+}
