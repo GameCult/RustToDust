@@ -31,7 +31,7 @@ HALF_EXTENT_M = 1536.0
 TILE_GRID = 16
 TILE_SIZE_M = 192.0
 
-# Matches bake_sion_streets_props.py::_is_old_town_xz
+# Matches bake_sion_streets_planar.py::_is_old_town_xz
 OLD_TOWN_XMIN, OLD_TOWN_XMAX = -440.0, 110.0
 OLD_TOWN_ZMIN, OLD_TOWN_ZMAX = -520.0, 35.0
 
