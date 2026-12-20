@@ -462,28 +462,28 @@ void fragment() {
 	water_body = aerated_subsurface(water_body, air_level, refr_path, water_wn, sun_dir, sun_elev_lit * 0.82, vec3(waves.b, swirls.b, wind_rip.b));
 
 	// Pier / bank / boulder contact darkening meniscus (water.js:1353-1355)
-	float contact_shade = 0.36 * (1.0 - smoothstep(0.01, 0.18, optical_depth)) * (1.0 - wake_foam * 0.65);
-	water_body *= 1.0 - contact_shade * vec3(0.96, 0.86, 0.74);
+	float contact_shade = 0.24 * (1.0 - smoothstep(0.01, 0.16, optical_depth)) * (1.0 - wake_foam * 0.65);
+	water_body *= 1.0 - contact_shade * vec3(0.96, 0.88, 0.78);
 
 	// Lacy streaky Voronoi cellular foam along piers, banks, rapids, and wakes (water.js:1420-1534)
 	float weave = (swirls.b - 0.5) * 0.62 + (waves.b - 0.5) * 0.48 + (wind_rip.b - 0.5) * 0.25;
 	float voronoi_web = 1.0 - smoothstep(0.08, 0.48, bubble_edge);
-	float shore_lace = smoothstep(0.26, 0.80, voronoi_web * 0.74 + weave + shore_band * 0.52);
-	float shore_foam = shore_band * shore_lace * 0.88;
+	float shore_lace = smoothstep(0.30, 0.82, voronoi_web * 0.74 + weave + shore_band * 0.46);
+	float shore_foam = shore_band * shore_lace * 0.68;
 	float rapid_mask = smoothstep(0.45, 0.95, v_flow_speed) * detail_fade;
-	float rapid_foam = rapid_mask * smoothstep(0.48, 0.88, crest_val + voronoi_web * 0.40 - 0.14) * 0.46;
+	float rapid_foam = rapid_mask * smoothstep(0.48, 0.88, crest_val + voronoi_web * 0.40 - 0.14) * 0.44;
 	float foam = clamp(max(shore_foam + rapid_foam, wake_foam), 0.0, 1.0);
 
 	// Exact dielectric Fresnel for water (n = 1.333)
 	float ndotv = clamp(dot(water_vn, VIEW), 0.0, 1.0);
 	float fresnel = film_fresnel(ndotv, refr_path);
 
-	float shore_alpha = smoothstep(0.0, 0.032, water_depth);
-	float apron_fade = 1.0 - smoothstep(0.84, 1.0, v_bank_mask) * (1.0 - smoothstep(0.02, 0.10, water_depth));
-	// Beer-Lambert opacity lets shallow sunlit gravel bars and pier footings show cleanly underneath
-	vec3 view_trans = exp(-vec3(1.28, 0.56, 0.46) * refr_path / max(0.25, u_clarity));
+	float shore_alpha = smoothstep(0.0, 0.055, water_depth);
+	float apron_fade = 1.0 - smoothstep(0.80, 1.0, v_bank_mask) * (1.0 - smoothstep(0.04, 0.16, water_depth));
+	// Beer-Lambert opacity preserves alpine emerald-teal glacial body while letting shallow cobbles show through
+	vec3 view_trans = exp(-vec3(1.28, 0.56, 0.46) * refr_path / max(0.25, u_clarity * 1.02));
 	float body_alpha = clamp(1.0 - dot(view_trans, vec3(0.3333)), 0.0, 1.0);
-	float alpha = clamp(max(max(body_alpha, fresnel * 0.88), foam * 0.92) * shore_alpha * apron_fade, 0.0, 0.985);
+	float alpha = clamp(max(max(body_alpha, fresnel * 0.85), foam * 0.90) * shore_alpha * apron_fade, 0.0, 0.985);
 	if (alpha < 0.005) {
 		discard;
 	}

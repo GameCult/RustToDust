@@ -68,6 +68,8 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
     }
 
     private readonly Dictionary<string, StandardMaterial3D> _materialCache = new(StringComparer.Ordinal);
+    private readonly List<Texture2D> _ownedTextures = new(48);
+    private PropPbrPack? _pbrPack;
     private readonly List<AssetBatch> _batches = new(32);
     private readonly Dictionary<string, AssetBatch> _batchByKey = new(StringComparer.Ordinal);
     private string? _boundDir;
@@ -227,6 +229,17 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         }
         _materialCache.Clear();
 
+        for (int i = 0; i < _ownedTextures.Count; i++)
+        {
+            var tex = _ownedTextures[i];
+            if (tex is not null && IsInstanceValid(tex))
+            {
+                tex.Dispose();
+            }
+        }
+        _ownedTextures.Clear();
+        _pbrPack = null;
+
         TotalPropCount = 0;
         VisiblePropCount = 0;
         _boundDir = null;
@@ -279,6 +292,8 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         {
             return;
         }
+
+        _pbrPack ??= BuildPropPbrPack();
 
         // Group specs by kit/asset and load each unique GLB exactly once.
         var deckCache = new Dictionary<(int, int), UnpackedStreetTile?>();
@@ -718,7 +733,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         return names;
     }
 
-    private static StandardMaterial3D BuildWeatheredMaterial(string name, JsonElement el)
+    private StandardMaterial3D BuildWeatheredMaterial(string name, JsonElement el)
     {
         float lr = 0.5f, lg = 0.5f, lb = 0.5f, alpha = 1f;
         float metallic = 0f;
@@ -744,7 +759,8 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             AlbedoColor = albedo,
             Metallic = metallic,
             Roughness = roughness,
-            CullMode = BaseMaterial3D.CullModeEnum.Back
+            CullMode = BaseMaterial3D.CullModeEnum.Back,
+            TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic
         };
 
         // Subtle emissive passthrough if authored on the GLB material.
@@ -766,7 +782,10 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             }
         }
 
-        // Curated Sion PBR tuning: keep weathered alpine contrast natural in midday sun.
+        var pack = _pbrPack;
+
+        // Curated Sion PBR tuning: real PolyHaven maps + deterministic tileable micro-grain PBR sets
+        // with local triplanar projection so zero curated street furniture props read as flat plastic.
         switch (name)
         {
             case "window_glass":
@@ -777,69 +796,867 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                 mat.MetallicSpecular = 0.85f;
                 mat.CullMode = BaseMaterial3D.CullModeEnum.Disabled;
                 break;
+            case "display_dark":
+                mat.AlbedoColor = new Color(0.08f, 0.10f, 0.13f, 1f);
+                mat.Roughness = 0.18f;
+                mat.Metallic = 0.22f;
+                mat.MetallicSpecular = 0.75f;
+                break;
             case "water_dark":
-                mat.AlbedoColor = new Color(0.14f, 0.23f, 0.26f, 1f);
+                mat.AlbedoColor = new Color(0.11f, 0.21f, 0.24f, 1f);
                 mat.Roughness = 0.06f;
-                mat.Metallic = 0.14f;
+                mat.Metallic = 0.12f;
                 mat.MetallicSpecular = 0.90f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.WaterRipples, 1.85f, 0.72f, 0f, useAlbedo: false, useOrmh: false);
                 break;
             case "canvas_white":
-                mat.AlbedoColor = new Color(0.84f, 0.81f, 0.75f, 1f);
-                mat.Roughness = 0.88f;
+                mat.AlbedoColor = new Color(0.88f, 0.85f, 0.79f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.0f;
+                mat.MetallicSpecular = 0.18f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.WovenCanvas, 6.0f, 1.05f, 0f);
                 break;
             case "frame_light":
-                mat.AlbedoColor = new Color(0.76f, 0.74f, 0.70f, 1f);
-                mat.Roughness = 0.56f;
+                mat.AlbedoColor = new Color(0.80f, 0.78f, 0.74f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.06f;
+                mat.MetallicSpecular = 0.36f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.PowderCoat, 3.6f, 0.46f, 0f);
                 break;
             case "reflective_white":
-                mat.AlbedoColor = new Color(0.82f, 0.81f, 0.78f, 1f);
-                mat.Roughness = 0.32f;
+                mat.AlbedoColor = new Color(0.84f, 0.83f, 0.80f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.14f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.PowderCoat, 4.0f, 0.36f, 0f);
                 break;
             case "stone_trim":
-                mat.AlbedoColor = new Color(0.68f, 0.65f, 0.59f, 1f);
-                mat.Roughness = 0.88f;
+                mat.AlbedoColor = new Color(0.76f, 0.73f, 0.67f, 1f);
+                mat.Roughness = 1.0f;
                 mat.Metallic = 0.02f;
+                mat.MetallicSpecular = 0.32f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.GraniteLight, 1.55f, 1.30f, 0.72f);
                 break;
             case "concrete_slab":
-                mat.AlbedoColor = new Color(0.56f, 0.54f, 0.50f, 1f);
-                mat.Roughness = 0.90f;
+                mat.AlbedoColor = new Color(0.65f, 0.63f, 0.59f, 1f);
+                mat.Roughness = 1.0f;
                 mat.Metallic = 0.02f;
+                mat.MetallicSpecular = 0.30f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.GraniteMedium, 1.35f, 1.20f, 0.72f);
                 break;
             case "plinth_stone":
-                mat.AlbedoColor = new Color(0.49f, 0.47f, 0.44f, 1f);
-                mat.Roughness = 0.90f;
+                mat.AlbedoColor = new Color(0.58f, 0.56f, 0.52f, 1f);
+                mat.Roughness = 1.0f;
                 mat.Metallic = 0.02f;
+                mat.MetallicSpecular = 0.30f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.GraniteMedium, 1.65f, 1.35f, 0.78f);
+                break;
+            case "planter_body":
+                mat.AlbedoColor = new Color(0.46f, 0.45f, 0.44f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.05f;
+                mat.MetallicSpecular = 0.34f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.GraniteMedium, 1.90f, 1.15f, 0f);
+                break;
+            case "cobble_apron":
+                mat.AlbedoColor = new Color(0.92f, 0.90f, 0.88f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.02f;
+                mat.MetallicSpecular = 0.38f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.UrbanPaver, 0.46f, 1.20f, 0.75f);
                 break;
             case "railing_green_grey":
-                mat.AlbedoColor = new Color(0.26f, 0.34f, 0.30f, 1f);
-                mat.Roughness = 0.48f;
-                mat.Metallic = 0.52f;
+                mat.AlbedoColor = new Color(0.30f, 0.39f, 0.34f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.56f;
+                mat.MetallicSpecular = 0.50f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.CastIron, 3.2f, 0.65f, 0f);
+                break;
+            case "cast_iron":
+                mat.AlbedoColor = new Color(0.34f, 0.33f, 0.32f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.76f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.CastIron, 3.0f, 1.05f, 0.60f);
+                break;
+            case "metal_dark":
+                mat.AlbedoColor = new Color(0.28f, 0.29f, 0.31f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.72f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.CastIron, 3.4f, 0.70f, 0f);
+                break;
+            case "metal_galv":
+                mat.AlbedoColor = new Color(0.76f, 0.78f, 0.80f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.82f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.ZincSpangle, 6.0f, 0.42f, 0f);
                 break;
             case "lamp_emissive":
             case "lamp_glow":
                 // Abandoned daylight Sion lamps stay warm frosted amber without blowing out midday exposure.
                 mat.AlbedoColor = new Color(0.86f, 0.80f, 0.66f, 1f);
-                mat.Roughness = 0.28f;
+                mat.Roughness = 0.32f;
                 mat.EmissionEnabled = true;
                 mat.Emission = new Color(1.0f, 0.84f, 0.58f);
                 mat.EmissionEnergyMultiplier = 0.35f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.PowderCoat, 5.0f, 0.35f, 0f, useAlbedo: false, useOrmh: false);
+                break;
+            case "bronze_patina":
+                mat.AlbedoColor = new Color(0.36f, 0.29f, 0.23f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.80f;
+                mat.MetallicSpecular = 0.60f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.WeatheredBronze, 2.2f, 0.90f, 0.55f);
                 break;
             case "shelter_bronze":
-                mat.AlbedoColor = new Color(0.20f, 0.16f, 0.13f, 1f);
-                mat.Roughness = 0.44f;
-                mat.Metallic = 0.54f;
+                mat.AlbedoColor = new Color(0.28f, 0.23f, 0.19f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.68f;
+                mat.MetallicSpecular = 0.55f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.WeatheredBronze, 2.0f, 0.72f, 0f);
+                break;
+            case "brass_gilt":
+            case "brass_nozzle":
+                mat.AlbedoColor = new Color(0.88f, 0.74f, 0.44f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.88f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.BrushedBrass, 3.8f, 0.55f, 0f);
+                break;
+            case "timber_warm":
+                mat.AlbedoColor = new Color(0.68f, 0.52f, 0.35f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.0f;
+                mat.MetallicSpecular = 0.24f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.TimberLarch, 1.40f, 0.72f, 0.45f);
                 break;
             case "shelter_cream":
-                mat.AlbedoColor = new Color(0.75f, 0.71f, 0.58f, 1f);
-                mat.Roughness = 0.70f;
+                mat.AlbedoColor = new Color(0.84f, 0.79f, 0.66f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.0f;
+                mat.MetallicSpecular = 0.24f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.CrepisPlaster, 0.62f, 0.78f, 0f);
                 break;
             case "shelter_roof_sand":
-                mat.AlbedoColor = new Color(0.66f, 0.57f, 0.42f, 1f);
-                mat.Roughness = 0.66f;
+                mat.AlbedoColor = new Color(0.76f, 0.66f, 0.49f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.05f;
+                mat.MetallicSpecular = 0.28f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.CrepisPlaster, 0.70f, 0.85f, 0f);
+                break;
+            case "cafe_red":
+                mat.AlbedoColor = new Color(0.74f, 0.28f, 0.26f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.14f;
+                mat.MetallicSpecular = 0.40f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.PowderCoat, 4.2f, 0.50f, 0f);
+                break;
+            case "transit_yellow":
+                mat.AlbedoColor = new Color(0.95f, 0.78f, 0.22f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.10f;
+                mat.MetallicSpecular = 0.42f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.PowderCoat, 3.6f, 0.48f, 0f);
+                break;
+            case "swiss_blue":
+            case "swiss_red":
+            case "swiss_yellow":
+            case "marker_orange":
+            case "bin_bag_red":
+                mat.Roughness = 1.0f;
+                mat.MetallicSpecular = 0.36f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.PowderCoat, 4.0f, 0.48f, 0f);
+                break;
+            case "soil_dark":
+                mat.AlbedoColor = new Color(0.36f, 0.30f, 0.24f, 1f);
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.0f;
+                mat.MetallicSpecular = 0.18f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.OrganicSoil, 3.2f, 1.20f, 0f);
+                break;
+            case "foliage_deep":
+            case "foliage_shrub":
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.0f;
+                mat.MetallicSpecular = 0.22f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.FoliageStipple, 4.5f, 1.05f, 0f);
+                break;
+            default:
+                mat.Roughness = 1.0f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.PowderCoat, 3.2f, 0.42f, 0f);
                 break;
         }
         return mat;
     }
+
+    private sealed class PropPbrSet
+    {
+        public required ImageTexture Albedo;
+        public required ImageTexture Normal;
+        public required ImageTexture Ormh;
+    }
+
+    private sealed class PropPbrPack
+    {
+        public required PropPbrSet UrbanPaver;
+        public required PropPbrSet CrepisPlaster;
+        public required PropPbrSet GraniteLight;
+        public required PropPbrSet GraniteMedium;
+        public required PropPbrSet WeatheredBronze;
+        public required PropPbrSet BrushedBrass;
+        public required PropPbrSet CastIron;
+        public required PropPbrSet ZincSpangle;
+        public required PropPbrSet TimberLarch;
+        public required PropPbrSet WovenCanvas;
+        public required PropPbrSet PowderCoat;
+        public required PropPbrSet OrganicSoil;
+        public required PropPbrSet FoliageStipple;
+        public required PropPbrSet WaterRipples;
+    }
+
+    private static void ApplyMetricPbr(
+        StandardMaterial3D mat,
+        PropPbrSet set,
+        float scale,
+        float normalScale,
+        float aoLightAffect,
+        bool useAlbedo = true,
+        bool useOrmh = true)
+    {
+        // Use the GLBs' own metric TEXCOORD_0 UVs (1/3 the GPU texture fetches of triplanar!).
+        mat.Uv1Triplanar = false;
+        mat.Uv1Scale = new Godot.Vector3(scale, scale, scale);
+        if (useAlbedo)
+        {
+            mat.AlbedoTexture = set.Albedo;
+        }
+        mat.NormalEnabled = true;
+        mat.NormalTexture = set.Normal;
+        mat.NormalScale = normalScale;
+        if (useOrmh)
+        {
+            mat.Roughness = 1.0f;
+            mat.RoughnessTexture = set.Ormh;
+            mat.RoughnessTextureChannel = BaseMaterial3D.TextureChannel.Green;
+            if (aoLightAffect > 0.001f)
+            {
+                mat.AOEnabled = true;
+                mat.AOTexture = set.Ormh;
+                mat.AOTextureChannel = BaseMaterial3D.TextureChannel.Red;
+                mat.AOLightAffect = aoLightAffect;
+            }
+        }
+    }
+
+    private PropPbrPack BuildPropPbrPack()
+    {
+        var graniteLight = CreateGraniteSet(256, seed: 101, brightMean: 0.90f, speckleAmp: 0.24f, rghMin: 0.72f, rghMax: 0.93f);
+        var graniteMed = CreateGraniteSet(256, seed: 202, brightMean: 0.85f, speckleAmp: 0.28f, rghMin: 0.74f, rghMax: 0.95f);
+
+        var urbanPaver = TryLoadMaterialSet("terrain_pbr", "03_urban_paver") ?? graniteMed;
+        var crepisPlaster = TryLoadMaterialSet("building_pbr", "00_crepis_plaster") ?? graniteLight;
+
+        return new PropPbrPack
+        {
+            UrbanPaver = urbanPaver,
+            CrepisPlaster = crepisPlaster,
+            GraniteLight = graniteLight,
+            GraniteMedium = graniteMed,
+            WeatheredBronze = CreateWeatheredBronzeSet(256, seed: 303),
+            BrushedBrass = CreateBrushedBrassSet(256, seed: 404),
+            CastIron = CreateCastIronSet(256, seed: 505),
+            ZincSpangle = CreateZincSpangleSet(256, seed: 606),
+            TimberLarch = CreateTimberLarchSet(256, seed: 707),
+            WovenCanvas = CreateWovenCanvasSet(256, seed: 808),
+            PowderCoat = CreatePowderCoatSet(256, seed: 909),
+            OrganicSoil = CreateOrganicSoilSet(256, seed: 1010),
+            FoliageStipple = CreateFoliageStippleSet(256, seed: 1111),
+            WaterRipples = CreateWaterRipplesSet(256, seed: 1212)
+        };
+    }
+
+    private PropPbrSet? TryLoadMaterialSet(string librarySubdir, string slug)
+    {
+        try
+        {
+            ClientAssets.EnsureAssetsRootRegistered();
+            string rel = Path.Combine("materials", librarySubdir);
+            string dir = AssetPathResolver.LocateSubdirectory(
+                rel,
+                d => File.Exists(Path.Combine(d, $"{slug}_albedo.png")),
+                $"containing 'materials/{librarySubdir}/{slug}_albedo.png'");
+
+            var alb = LoadPngImageTexture(Path.Combine(dir, $"{slug}_albedo.png"), generateMipmaps: true);
+            var nrm = LoadPngImageTexture(Path.Combine(dir, $"{slug}_normal.png"), generateMipmaps: true);
+            var ormh = LoadPngImageTexture(Path.Combine(dir, $"{slug}_ormh.png"), generateMipmaps: true);
+            if (alb is null || nrm is null || ormh is null)
+            {
+                return null;
+            }
+            return new PropPbrSet { Albedo = alb, Normal = nrm, Ormh = ormh };
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"SionCuratedPropsRenderer: fallback for {librarySubdir}/{slug} ({ex.Message}).");
+            return null;
+        }
+    }
+
+    private ImageTexture? LoadPngImageTexture(string path, bool generateMipmaps)
+    {
+        if (!File.Exists(path)) return null;
+        using var img = Image.LoadFromFile(path);
+        if (img is null || img.IsEmpty()) return null;
+        if (img.GetWidth() > 512 || img.GetHeight() > 512)
+        {
+            img.Resize(512, 512, Image.Interpolation.Bilinear);
+        }
+        if (generateMipmaps && !img.HasMipmaps())
+        {
+            img.GenerateMipmaps();
+        }
+        var tex = ImageTexture.CreateFromImage(img);
+        _ownedTextures.Add(tex);
+        return tex;
+    }
+
+    private ImageTexture RegisterTextureFromRgba(int size, byte[] rgba, bool generateMipmaps = true)
+    {
+        using var img = Image.CreateFromData(size, size, false, Image.Format.Rgba8, rgba);
+        if (generateMipmaps)
+        {
+            img.GenerateMipmaps();
+        }
+        var tex = ImageTexture.CreateFromImage(img);
+        _ownedTextures.Add(tex);
+        return tex;
+    }
+
+    private PropPbrSet BuildSetFromHeight(int size, byte[] albRgba, float[] height, byte[] ormhRgba, float normalStrength)
+    {
+        var nrmRgba = new byte[size * size * 4];
+        for (int y = 0; y < size; y++)
+        {
+            int ym = (y + size - 1) % size;
+            int yp = (y + 1) % size;
+            for (int x = 0; x < size; x++)
+            {
+                int xm = (x + size - 1) % size;
+                int xp = (x + 1) % size;
+                // Sobel periodic tangent gradient (OpenGL +X right, +Y up)
+                float hL = height[y * size + xm] + 0.5f * (height[ym * size + xm] + height[yp * size + xm]);
+                float hR = height[y * size + xp] + 0.5f * (height[ym * size + xp] + height[yp * size + xp]);
+                float hD = height[yp * size + x] + 0.5f * (height[yp * size + xm] + height[yp * size + xp]);
+                float hU = height[ym * size + x] + 0.5f * (height[ym * size + xm] + height[ym * size + xp]);
+
+                float dx = (hL - hR) * normalStrength;
+                float dy = (hD - hU) * normalStrength;
+                float dz = 1.0f;
+                float inv = 1.0f / MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+                int idx = (y * size + x) * 4;
+                nrmRgba[idx + 0] = ToByte(0.5f + 0.5f * dx * inv);
+                nrmRgba[idx + 1] = ToByte(0.5f + 0.5f * dy * inv);
+                nrmRgba[idx + 2] = ToByte(0.5f + 0.5f * dz * inv);
+                nrmRgba[idx + 3] = 255;
+            }
+        }
+        return new PropPbrSet
+        {
+            Albedo = RegisterTextureFromRgba(size, albRgba),
+            Normal = RegisterTextureFromRgba(size, nrmRgba),
+            Ormh = RegisterTextureFromRgba(size, ormhRgba)
+        };
+    }
+
+    private PropPbrSet CreateGraniteSet(int n, int seed, float brightMean, float speckleAmp, float rghMin, float rghMax)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                float macro = TileFbm(u, v, 4, 3, seed);
+                float mid = TileFbm(u, v, 16, 3, seed + 17);
+                float fine = TileValueNoise(u, v, 64, seed + 53);
+                float grit = Hash2(x, y, seed + 97);
+
+                // Bush-hammered Valais granite: dark biotite flecks, pale quartz crystals, chisel pits
+                float fleck = grit < 0.16f ? -0.34f : (grit > 0.87f ? 0.18f : 0f);
+                float pit = (grit < 0.08f ? -0.22f : 0f) + (mid - 0.5f) * 0.25f + (fine - 0.5f) * 0.30f;
+                float hv = Math.Clamp(0.52f + pit + (macro - 0.5f) * 0.16f, 0f, 1f);
+                h[y * n + x] = hv;
+
+                float lum = Math.Clamp(brightMean + (macro - 0.5f) * 0.14f + (mid - 0.5f) * 0.10f + fleck * speckleAmp + (fine - 0.5f) * 0.09f, 0.28f, 1.0f);
+                float warm = (macro - 0.5f) * 0.045f + (grit > 0.87f ? 0.015f : 0f);
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = ToByte(lum + warm);
+                alb[idx + 1] = ToByte(lum + warm * 0.45f);
+                alb[idx + 2] = ToByte(lum - warm * 0.55f);
+                alb[idx + 3] = 255;
+
+                float ao = Math.Clamp(0.62f + 0.38f * hv, 0.55f, 1f);
+                float rgh = Math.Clamp(Lerp(rghMax, rghMin, hv) + (grit > 0.90f ? -0.10f : 0f), 0.55f, 0.98f);
+                ormh[idx + 0] = ToByte(ao);
+                ormh[idx + 1] = ToByte(rgh);
+                ormh[idx + 2] = ToByte(Lerp(0.24f, 0.46f, hv));
+                ormh[idx + 3] = ToByte(hv);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 2.35f);
+    }
+
+    private PropPbrSet CreateWeatheredBronzeSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                float dimple = 1f - TileWorley(u, v, 10, seed);
+                float patinaMask = TileFbm(u, v, 4, 3, seed + 29);
+                float micro = TileValueNoise(u, v, 40, seed + 71);
+                float hv = Math.Clamp(0.55f + (dimple - 0.5f) * 0.18f + (micro - 0.5f) * 0.10f, 0f, 1f);
+                h[y * n + x] = hv;
+
+                // Subtle dark aged bronze patina settled gently inside hammered dimples (no green speckle grid)
+                float oxid = Math.Clamp((1f - hv) * 0.72f * SmoothStep(0.45f, 0.85f, patinaMask), 0f, 0.45f);
+                float ridge = SmoothStep(0.54f, 0.88f, hv);
+
+                float r = Lerp(0.66f, 0.90f, ridge) * (1f - oxid * 0.30f) + oxid * 0.32f;
+                float g = Lerp(0.58f, 0.79f, ridge) * (1f - oxid * 0.18f) + oxid * 0.40f;
+                float b = Lerp(0.48f, 0.65f, ridge) * (1f - oxid * 0.16f) + oxid * 0.34f;
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = ToByte(r);
+                alb[idx + 1] = ToByte(g);
+                alb[idx + 2] = ToByte(b);
+                alb[idx + 3] = 255;
+
+                float ao = Math.Clamp(0.68f + 0.32f * hv, 0.62f, 1f);
+                float rgh = Math.Clamp(Lerp(0.56f, 0.30f, ridge) + oxid * 0.18f + (micro - 0.5f) * 0.06f, 0.24f, 0.78f);
+                ormh[idx + 0] = ToByte(ao);
+                ormh[idx + 1] = ToByte(rgh);
+                ormh[idx + 2] = ToByte(Lerp(0.42f, 0.70f, ridge));
+                ormh[idx + 3] = ToByte(hv);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 1.45f);
+    }
+
+    private PropPbrSet CreateBrushedBrassSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            float rowStreak = Hash2(0, y, seed);
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                float tarnish = TileFbm(u, v, 5, 3, seed + 19);
+                float fine = TileValueNoise(u, v, 64, seed + 41);
+                float brush = 0.6f * rowStreak + 0.4f * TileValueNoise(u * 0.25f, v * 4f, 16, seed + 7);
+                float hv = Math.Clamp(0.5f + (brush - 0.5f) * 0.18f + (fine - 0.5f) * 0.06f, 0f, 1f);
+                h[y * n + x] = hv;
+
+                float lum = Math.Clamp(0.84f + (brush - 0.5f) * 0.12f - tarnish * 0.14f, 0.55f, 1f);
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = ToByte(lum);
+                alb[idx + 1] = ToByte(lum * 0.96f);
+                alb[idx + 2] = ToByte(lum * 0.88f);
+                alb[idx + 3] = 255;
+
+                ormh[idx + 0] = ToByte(Math.Clamp(0.86f + 0.14f * hv, 0.8f, 1f));
+                ormh[idx + 1] = ToByte(Math.Clamp(0.24f + tarnish * 0.22f + (brush - 0.5f) * 0.08f, 0.18f, 0.56f));
+                ormh[idx + 2] = ToByte(0.76f);
+                ormh[idx + 3] = ToByte(hv);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 1.0f);
+    }
+
+    private PropPbrSet CreateCastIronSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                float macro = TileFbm(u, v, 6, 3, seed);
+                float pits = TileValueNoise(u, v, 40, seed + 31);
+                float grain = Hash2(x, y, seed + 61);
+                float hv = Math.Clamp(0.54f + (pits - 0.5f) * 0.30f + (grain - 0.5f) * 0.20f + (macro - 0.5f) * 0.14f, 0f, 1f);
+                h[y * n + x] = hv;
+
+                float lum = Math.Clamp(0.82f + (macro - 0.5f) * 0.18f + (hv - 0.5f) * 0.22f, 0.52f, 1f);
+                float rustHint = SmoothStep(0.68f, 0.92f, macro) * (1f - hv) * 0.22f;
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = ToByte(lum + rustHint * 0.45f);
+                alb[idx + 1] = ToByte(lum + rustHint * 0.10f);
+                alb[idx + 2] = ToByte(lum - rustHint * 0.18f);
+                alb[idx + 3] = 255;
+
+                ormh[idx + 0] = ToByte(Math.Clamp(0.68f + 0.32f * hv, 0.6f, 1f));
+                ormh[idx + 1] = ToByte(Math.Clamp(Lerp(0.74f, 0.44f, hv) + rustHint * 0.25f, 0.38f, 0.88f));
+                ormh[idx + 2] = ToByte(Lerp(0.35f, 0.62f, hv));
+                ormh[idx + 3] = ToByte(hv);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 1.95f);
+    }
+
+    private PropPbrSet CreateZincSpangleSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                float cellId = TileWorleyId(u, v, 28, seed);
+                float fine = TileValueNoise(u, v, 48, seed + 23);
+                float hv = Math.Clamp(0.50f + (cellId - 0.5f) * 0.08f + (fine - 0.5f) * 0.08f, 0f, 1f);
+                h[y * n + x] = hv;
+
+                float lum = Math.Clamp(0.90f + (cellId - 0.5f) * 0.10f + (fine - 0.5f) * 0.05f, 0.76f, 1f);
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = ToByte(lum * 0.98f);
+                alb[idx + 1] = ToByte(lum);
+                alb[idx + 2] = ToByte(lum * 1.02f);
+                alb[idx + 3] = 255;
+
+                ormh[idx + 0] = ToByte(Math.Clamp(0.90f + 0.10f * hv, 0.84f, 1f));
+                ormh[idx + 1] = ToByte(Math.Clamp(0.38f + (1f - cellId) * 0.14f, 0.30f, 0.58f));
+                ormh[idx + 2] = ToByte(0.68f);
+                ormh[idx + 3] = ToByte(hv);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 0.65f);
+    }
+
+    private PropPbrSet CreateTimberLarchSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                float warp = TileFbm(u, v, 4, 3, seed) * 0.07f;
+                float fiber = MathF.Sin((v * 8f + warp * 5f) * MathF.Tau) * 0.5f + 0.5f;
+                float fineGrain = TileValueNoise(u * 2f, v * 0.25f, 32, seed + 43);
+                float streak = TileValueNoise(u, v * 0.125f, 48, seed + 89);
+
+                // Subtle calm Swiss larch/oak wood grain (no high-contrast zebra banding)
+                float ring = MathF.Pow(fiber, 1.15f);
+                float hv = Math.Clamp(0.50f + (ring - 0.5f) * 0.14f + (streak - 0.5f) * 0.16f + (fineGrain - 0.5f) * 0.10f, 0f, 1f);
+                h[y * n + x] = hv;
+
+                float r = Math.Clamp(Lerp(0.84f, 0.99f, ring) * Lerp(0.90f, 1.03f, streak), 0.70f, 1f);
+                float g = Math.Clamp(Lerp(0.79f, 0.95f, ring) * Lerp(0.89f, 1.02f, streak), 0.64f, 1f);
+                float b = Math.Clamp(Lerp(0.72f, 0.89f, ring) * Lerp(0.87f, 1.01f, streak), 0.56f, 1f);
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = ToByte(r);
+                alb[idx + 1] = ToByte(g);
+                alb[idx + 2] = ToByte(b);
+                alb[idx + 3] = 255;
+
+                float ao = Math.Clamp(0.78f + 0.22f * hv, 0.72f, 1f);
+                float rgh = Math.Clamp(Lerp(0.84f, 0.68f, ring) + (fineGrain - 0.5f) * 0.06f, 0.62f, 0.90f);
+                ormh[idx + 0] = ToByte(ao);
+                ormh[idx + 1] = ToByte(rgh);
+                ormh[idx + 2] = ToByte(0.22f);
+                ormh[idx + 3] = ToByte(hv);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 0.95f);
+    }
+
+    private PropPbrSet CreateWovenCanvasSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                float threads = 32f;
+                float fx = u * threads;
+                float fy = v * threads;
+                int ix = (int)MathF.Floor(fx);
+                int iy = (int)MathF.Floor(fy);
+                float tx = fx - ix;
+                float ty = fy - iy;
+                bool over = ((ix + iy) & 1) == 0;
+                float warp = MathF.Sin(tx * MathF.PI);
+                float weft = MathF.Sin(ty * MathF.PI);
+                float weave = over ? (0.45f + 0.55f * warp) * (0.72f + 0.28f * weft)
+                                   : (0.45f + 0.55f * weft) * (0.72f + 0.28f * warp);
+                float sunWeather = TileFbm(u, v, 3, 2, seed);
+                float hv = Math.Clamp(weave * 0.85f + sunWeather * 0.15f, 0f, 1f);
+                h[y * n + x] = hv;
+
+                float lum = Math.Clamp(0.84f + (hv - 0.5f) * 0.18f + (sunWeather - 0.5f) * 0.08f, 0.68f, 1f);
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = ToByte(lum);
+                alb[idx + 1] = ToByte(lum * 0.99f);
+                alb[idx + 2] = ToByte(lum * 0.95f);
+                alb[idx + 3] = 255;
+
+                ormh[idx + 0] = ToByte(Math.Clamp(0.72f + 0.28f * hv, 0.66f, 1f));
+                ormh[idx + 1] = ToByte(Math.Clamp(0.90f + (1f - hv) * 0.07f, 0.88f, 0.98f));
+                ormh[idx + 2] = ToByte(0.16f);
+                ormh[idx + 3] = ToByte(hv);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 2.1f);
+    }
+
+    private PropPbrSet CreatePowderCoatSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                float macro = TileFbm(u, v, 4, 2, seed);
+                float peel = TileValueNoise(u, v, 48, seed + 13);
+                float grain = Hash2(x, y, seed + 37);
+                float hv = Math.Clamp(0.5f + (peel - 0.5f) * 0.22f + (grain - 0.5f) * 0.08f, 0f, 1f);
+                h[y * n + x] = hv;
+
+                float lum = Math.Clamp(0.93f + (macro - 0.5f) * 0.09f + (peel - 0.5f) * 0.04f, 0.80f, 1f);
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = ToByte(lum);
+                alb[idx + 1] = ToByte(lum);
+                alb[idx + 2] = ToByte(lum);
+                alb[idx + 3] = 255;
+
+                ormh[idx + 0] = ToByte(Math.Clamp(0.88f + 0.12f * hv, 0.84f, 1f));
+                ormh[idx + 1] = ToByte(Math.Clamp(0.46f + (macro - 0.5f) * 0.22f + (1f - hv) * 0.08f, 0.34f, 0.72f));
+                ormh[idx + 2] = ToByte(0.38f);
+                ormh[idx + 3] = ToByte(hv);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 0.90f);
+    }
+
+    private PropPbrSet CreateOrganicSoilSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                float clump = TileFbm(u, v, 8, 3, seed);
+                float grit = Hash2(x, y, seed + 51);
+                float hv = Math.Clamp(clump * 0.72f + grit * 0.28f, 0f, 1f);
+                h[y * n + x] = hv;
+
+                float lum = Math.Clamp(0.68f + hv * 0.42f, 0.42f, 1f);
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = ToByte(lum * 1.02f);
+                alb[idx + 1] = ToByte(lum * 0.90f);
+                alb[idx + 2] = ToByte(lum * 0.78f);
+                alb[idx + 3] = 255;
+
+                ormh[idx + 0] = ToByte(Math.Clamp(0.55f + 0.45f * hv, 0.50f, 1f));
+                ormh[idx + 1] = ToByte(Math.Clamp(0.91f + (1f - hv) * 0.07f, 0.88f, 0.98f));
+                ormh[idx + 2] = ToByte(0.14f);
+                ormh[idx + 3] = ToByte(hv);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 2.6f);
+    }
+
+    private PropPbrSet CreateFoliageStippleSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                float leaf = TileWorley(u, v, 18, seed);
+                float macro = TileFbm(u, v, 6, 3, seed + 17);
+                float hv = Math.Clamp(0.5f + (0.45f - leaf) * 0.75f + (macro - 0.5f) * 0.25f, 0f, 1f);
+                h[y * n + x] = hv;
+
+                float lum = Math.Clamp(0.72f + hv * 0.42f, 0.50f, 1f);
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = ToByte(lum * 0.94f);
+                alb[idx + 1] = ToByte(lum * 1.04f);
+                alb[idx + 2] = ToByte(lum * 0.86f);
+                alb[idx + 3] = 255;
+
+                ormh[idx + 0] = ToByte(Math.Clamp(0.58f + 0.42f * hv, 0.52f, 1f));
+                ormh[idx + 1] = ToByte(Math.Clamp(0.74f + (1f - hv) * 0.16f, 0.68f, 0.92f));
+                ormh[idx + 2] = ToByte(0.22f);
+                ormh[idx + 3] = ToByte(hv);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 2.3f);
+    }
+
+    private PropPbrSet CreateWaterRipplesSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                float r1 = MathF.Sin((u * 4f + v * 3f) * MathF.Tau) * 0.25f;
+                float r2 = MathF.Cos((u * -3f + v * 5f + 0.3f) * MathF.Tau) * 0.20f;
+                float r3 = TileFbm(u, v, 8, 3, seed) - 0.5f;
+                h[y * n + x] = Math.Clamp(0.5f + (r1 + r2) * 0.35f + r3 * 0.45f, 0f, 1f);
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = 255; alb[idx + 1] = 255; alb[idx + 2] = 255; alb[idx + 3] = 255;
+                ormh[idx + 0] = 255; ormh[idx + 1] = 18; ormh[idx + 2] = 230; ormh[idx + 3] = ToByte(h[y * n + x]);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 1.15f);
+    }
+
+    private static float Hash2(int x, int y, int seed)
+    {
+        unchecked
+        {
+            uint h = (uint)(x * 374761393 + y * 668265263 + seed * 1442695041);
+            h = (h ^ (h >> 13)) * 1274126177u;
+            h ^= h >> 16;
+            return (h & 0x00FFFFFFu) / 16777215f;
+        }
+    }
+
+    private static float TileValueNoise(float u, float v, int period, int seed)
+    {
+        float x = u * period;
+        float y = v * period;
+        int x0 = ((int)MathF.Floor(x)) % period;
+        int y0 = ((int)MathF.Floor(y)) % period;
+        if (x0 < 0) x0 += period;
+        if (y0 < 0) y0 += period;
+        int x1 = (x0 + 1) % period;
+        int y1 = (y0 + 1) % period;
+        float fx = x - MathF.Floor(x);
+        float fy = y - MathF.Floor(y);
+        float sx = fx * fx * (3f - 2f * fx);
+        float sy = fy * fy * (3f - 2f * fy);
+        float a = Hash2(x0, y0, seed);
+        float b = Hash2(x1, y0, seed);
+        float c = Hash2(x0, y1, seed);
+        float d = Hash2(x1, y1, seed);
+        return Lerp(Lerp(a, b, sx), Lerp(c, d, sx), sy);
+    }
+
+    private static float TileFbm(float u, float v, int basePeriod, int octaves, int seed)
+    {
+        float sum = 0f, amp = 0.5f, norm = 0f;
+        int p = basePeriod;
+        for (int i = 0; i < octaves; i++)
+        {
+            sum += amp * TileValueNoise(u, v, p, seed + i * 31);
+            norm += amp;
+            amp *= 0.5f;
+            p *= 2;
+        }
+        return norm > 0f ? sum / norm : 0.5f;
+    }
+
+    private static float TileWorley(float u, float v, int cells, int seed)
+    {
+        float x = u * cells;
+        float y = v * cells;
+        int cx = (int)MathF.Floor(x);
+        int cy = (int)MathF.Floor(y);
+        float minD = 9f;
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                int nx = ((cx + dx) % cells + cells) % cells;
+                int ny = ((cy + dy) % cells + cells) % cells;
+                float px = cx + dx + Hash2(nx, ny, seed);
+                float py = cy + dy + Hash2(nx, ny, seed + 17);
+                float ddx = px - x;
+                float ddy = py - y;
+                float d = MathF.Sqrt(ddx * ddx + ddy * ddy);
+                if (d < minD) minD = d;
+            }
+        }
+        return Math.Clamp(minD, 0f, 1f);
+    }
+
+    private static float TileWorleyId(float u, float v, int cells, int seed)
+    {
+        float x = u * cells;
+        float y = v * cells;
+        int cx = (int)MathF.Floor(x);
+        int cy = (int)MathF.Floor(y);
+        float minD = 9f;
+        float bestId = 0.5f;
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                int nx = ((cx + dx) % cells + cells) % cells;
+                int ny = ((cy + dy) % cells + cells) % cells;
+                float px = cx + dx + Hash2(nx, ny, seed);
+                float py = cy + dy + Hash2(nx, ny, seed + 17);
+                float ddx = px - x;
+                float ddy = py - y;
+                float d = ddx * ddx + ddy * ddy;
+                if (d < minD)
+                {
+                    minD = d;
+                    bestId = Hash2(nx, ny, seed + 43);
+                }
+            }
+        }
+        return bestId;
+    }
+
+    private static float Lerp(float a, float b, float t) => a + (b - a) * t;
+    private static float SmoothStep(float e0, float e1, float x)
+    {
+        float t = Math.Clamp((x - e0) / (e1 - e0), 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+    private static byte ToByte(float v) => (byte)Math.Clamp((int)(v * 255f + 0.5f), 0, 255);
 
     private static float LinearToSrgb(float c)
     {

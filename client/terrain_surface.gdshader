@@ -1059,7 +1059,9 @@ void fragment() {
 				1.0
 			);
 			float w_rubble = clamp(delta_mask * (1.0 - crater_w * 0.35), 0.0, 1.0);
-			float w_shingle = clamp(smoothstep(0.05, 0.42, cls.a), 0.0, 1.0) * bed_flat;
+			// Broaden river-shingle coverage onto damp shoreline banks (not just strictly flat bed pixels)
+			float bank_shingle_slope = smoothstep(0.60, 0.86, world_normal.y);
+			float w_shingle = clamp(smoothstep(0.05, 0.40, cls.a), 0.0, 1.0) * bank_shingle_slope;
 			float w_urban = clamp(max(is_asphalt, is_paver), 0.0, 1.0);
 			float w_slot3 = max(w_urban, w_shingle);
 			int layer3 = (w_urban >= w_shingle) ? ((is_asphalt >= is_paver) ? 4 : 3) : 5;
@@ -1160,7 +1162,8 @@ void fragment() {
 					bool is_primary = w4.w >= w_dom - 1e-4;
 					bool det = (terrain_quality_tier >= 1.5) || (detail_eligible && (is_primary || w4.w >= 0.25));
 					sample_pbr_layer_planar(layer3, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, cam_dist, layer3 == 5, dual_eligible && is_primary, det, alb3, n_rg, ormh3);
-					wn3 = det ? apply_xz_tangent_normal(inner_wn, n_rg, (layer3 == 4) ? 0.75 : 1.0) : inner_wn;
+					float n3_strength = (layer3 == 5) ? 1.42 : ((layer3 == 4) ? 0.75 : 1.0);
+					wn3 = det ? apply_xz_tangent_normal(inner_wn, n_rg, n3_strength) : inner_wn;
 				}
 
 				// MaskyMix height-contrast blend across top-4 active layers
@@ -1187,13 +1190,26 @@ void fragment() {
 				float lum_ratio = clamp(pbr_lum / mean_lum, 0.42, 1.85);
 				vec3 rgb_ratio = clamp(pbr_alb / max(pbr_mean, vec3(0.065)), vec3(0.70), vec3(1.38));
 				vec3 detail_ratio = mix(vec3(lum_ratio), rgb_ratio, 0.22);
-				float urban_direct = (layer3 == 5) ? 0.42 : 0.22;
-				float far_ortho_keep = mix(1.0, 0.32, smoothstep(75.0, 280.0, cam_dist));
-				float direct_pbr_w = clamp((hb.x * 0.68 + hb.y * 0.34 + hb.z * 0.68 + hb.w * urban_direct) * far_ortho_keep, 0.0, 0.78);
+				float urban_direct = (layer3 == 5) ? mix(0.86, 0.52, smoothstep(85.0, 260.0, cam_dist)) : 0.22;
+				float far_ortho_keep = (layer3 == 5)
+					? mix(1.0, 0.68, smoothstep(95.0, 320.0, cam_dist))
+					: mix(1.0, 0.32, smoothstep(75.0, 280.0, cam_dist));
+				float direct_pbr_w = clamp((hb.x * 0.68 + hb.y * 0.34 + hb.z * 0.68 + hb.w * urban_direct) * far_ortho_keep, 0.0, 0.90);
 				// Prevent water-mask bleed in aerial orthophoto from painting steep canal retaining walls blue
 				float wall_bleed = (1.0 - bed_flat) * smoothstep(0.08, 0.35, cls.a) * hb.x;
 				direct_pbr_w = mix(direct_pbr_w, 0.94, wall_bleed);
 				inner_alb = mix(base_col * detail_ratio, pbr_alb, direct_pbr_w);
+
+				// Multi-scale alpine river-shingle mineral breakup (cool pale granite, slate, subtle damp quartzite)
+				if (layer3 == 5 && hb.w > 0.15) {
+					float bar_n = value_noise(wp.xz * 0.085 + vec2(3.7, -5.2));
+					vec3 granite_bar = vec3(1.12, 1.15, 1.18);
+					vec3 cool_slate = vec3(0.82, 0.88, 0.96);
+					vec3 shingle_tint = mix(cool_slate, granite_bar, smoothstep(0.28, 0.72, bar_n));
+					float silt_pocket = smoothstep(0.36, 0.10, ormh3.a) * smoothstep(0.45, 0.85, bar_n) * 0.22;
+					vec3 river_tinted = mix(inner_alb * shingle_tint, vec3(0.115, 0.118, 0.120), silt_pocket);
+					inner_alb = mix(inner_alb, river_tinted, hb.w * 0.76);
+				}
 
 				// Root-mat humic soil tinting in turf height lows + LiDAR woodland duff
 				if (hb.y > 0.15 && is_paver < 0.25 && is_asphalt < 0.25) {
@@ -1235,14 +1251,18 @@ void fragment() {
 
 			view_normal = (VIEW_MATRIX * vec4(inner_wn, 0.0)).xyz;
 
-			// Wet river-shingle PBR bed underneath SionWaterRenderer (no opaque inner-arena water paint)
+			// Damp/submerged river-shingle PBR bed underneath SionWaterRenderer
+			// Keep cobbles individually rough & textured (no flat 0.35 plastic sheen or 0.42 black mud crush).
 			if (water_w > 0.01) {
-				inner_alb *= mix(1.0, 0.42, water_w);
+				inner_alb *= mix(1.0, 0.74, water_w);
 			}
 
-			inner_rough = mix(land_rgh, 0.35, water_w);
-			inner_spec = mix(pbr_ormh.b, 0.52, water_w);
-			inner_metal = 0.02;
+			float shingle_crest = smoothstep(0.32, 0.80, pbr_h_out);
+			float damp_shingle_rgh = mix(0.78, 0.56, shingle_crest);
+			float damp_shingle_spec = mix(0.26, 0.44, shingle_crest);
+			inner_rough = mix(land_rgh, damp_shingle_rgh, water_w);
+			inner_spec = mix(pbr_ormh.b, damp_shingle_spec, water_w);
+			inner_metal = 0.01;
 			inner_water = water_w;
 		} else {
 			view_normal = (VIEW_MATRIX * vec4(world_normal, 0.0)).xyz;

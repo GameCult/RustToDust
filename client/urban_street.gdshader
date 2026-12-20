@@ -61,53 +61,34 @@ vec2 to_baked_uv(vec2 world_xz) {
 	return (tile_uv * inner_span + gutter_center) / tex_size;
 }
 
-void eval_old_town_inlay(
+void eval_old_town_courses(
 	vec2 wp_xz,
 	float aa_xz,
-	out float out_inlay,
+	out float out_band,
 	out float out_mortar,
 	out float out_tint
 ) {
-	// Angled rhombic lattice (~15 deg) producing elongated diamonds and triangles
-	// matching Rue du Grand-Pont's pale dressed granite inlays in porphyry cobbles.
+	// Clean architectural Valais granite framing/drainage courses aligned ~15 deg to the
+	// Old Town street axis. Replaces the old random diamond/triangle scatter completely.
 	vec2 q = vec2(wp_xz.x * 0.9659 - wp_xz.y * 0.2588, wp_xz.x * 0.2588 + wp_xz.y * 0.9659);
-	vec2 n1 = vec2(0.8480, 0.5299);
-	vec2 n2 = vec2(0.8480, -0.5299);
-	float pitch = 2.35;
-	float u = dot(q, n1) / pitch;
-	float v = dot(q, n2) / pitch;
+	float spacing_u = 12.0;
+	float spacing_v = 12.0;
+	float off_u = (fract(q.x / spacing_u) - 0.5) * spacing_u;
+	float off_v = (fract(q.y / spacing_v) - 0.5) * spacing_v;
+	float d_u = abs(off_u) - 0.17;
+	float d_v = abs(off_v) - 0.17;
+	float d_band = min(d_u, d_v);
 
-	vec2 cell_id = floor(vec2(u, v));
-	vec2 cf = fract(vec2(u, v));
+	float aa_b = min(aa_xz, 0.06);
+	out_band = 1.0 - smoothstep(-aa_b, aa_b, d_band);
+	out_mortar = 1.0 - smoothstep(0.0, 0.016 + aa_b, abs(d_band));
 
-	float h_cell = hash21(cell_id + vec2(17.3, 41.9));
-	if (h_cell < 0.66) {
-		out_inlay = 0.0;
-		out_mortar = 0.0;
-		out_tint = 1.0;
-		return;
-	}
-
-	float du_m = (0.5 - abs(cf.x - 0.5)) * pitch;
-	float dv_m = (0.5 - abs(cf.y - 0.5)) * pitch;
-
-	float h_sub = hash21(cell_id + vec2(5.1, 83.7));
-	float inset_m = mix(0.16, 0.26, hash21(cell_id + vec2(31.7, 11.4)));
-	float d_poly;
-	if (h_sub < 0.46) {
-		d_poly = min(du_m, dv_m) - inset_m;
-	} else {
-		float d_diag_m = (1.0 - (cf.x + cf.y)) * (pitch / 1.6960);
-		if (h_sub >= 0.73) {
-			d_diag_m = -d_diag_m;
-		}
-		d_poly = min(min(du_m, dv_m), d_diag_m) - inset_m;
-	}
-
-	float aa_shape = min(aa_xz, 0.10);
-	out_inlay = smoothstep(-aa_shape, aa_shape, d_poly);
-	out_mortar = (1.0 - smoothstep(0.0, 0.018 + aa_shape, abs(d_poly))) * smoothstep(-0.025, 0.005, d_poly);
-	out_tint = mix(0.85, 1.13, hash21(cell_id + vec2(67.2, 23.8)));
+	float along = (d_u < d_v) ? q.y : q.x;
+	float j_along = abs(fract(along / 0.85) - 0.5) * 0.85;
+	float j_mask = 1.0 - smoothstep(0.008, 0.015 + aa_b, j_along);
+	out_mortar = max(out_mortar, j_mask * out_band);
+	float band_id = (d_u < d_v) ? floor(q.x / spacing_u) : (floor(q.y / spacing_v) + 53.0);
+	out_tint = mix(0.92, 1.07, hash21(vec2(floor(along / 0.85), band_id)));
 }
 
 void eval_plaza_granite_bands(
@@ -436,28 +417,29 @@ void fragment() {
 				float mortar_w = 0.0;
 				float slab_tint = 1.0;
 				if (v_surf == 1) {
-					eval_old_town_inlay(wp.xz, aa_xz, inlay_w, mortar_w, slab_tint);
+					eval_old_town_courses(wp.xz, aa_xz, inlay_w, mortar_w, slab_tint);
 				} else {
 					eval_plaza_granite_bands(wp.xz, aa_xz, inlay_w, mortar_w, slab_tint);
 				}
-				inlay_w *= inlay_fade;
-				mortar_w *= inlay_fade;
+				inlay_w *= inlay_fade * ((v_surf == 1) ? 0.62 : 0.72);
+				mortar_w *= inlay_fade * 0.72;
 				if (inlay_w > 0.005 || mortar_w > 0.005) {
 					vec3 g_alb;
 					vec2 g_n_rg;
 					vec4 g_ormh;
-					sample_street_pbr(0, wp.xz, dpx_xz, dpy_xz, 0.52, g_alb, g_n_rg, g_ormh);
-					vec3 granite_hue = mix(vec3(0.95, 0.96, 1.00), vec3(1.05, 1.00, 0.93), smoothstep(0.85, 1.13, slab_tint));
-					vec3 granite_col = anchor_pbr_albedo(vec3(0.296, 0.289, 0.276) * slab_tint * granite_hue, g_alb, 0, 0.14);
-					vec3 granite_wn = apply_xz_tangent_normal(wn, g_n_rg, 0.42 * normal_fade);
+					sample_street_pbr(0, wp.xz, dpx_xz, dpy_xz, 0.42, g_alb, g_n_rg, g_ormh);
+					vec3 granite_hue = mix(vec3(0.96, 0.96, 0.99), vec3(1.04, 1.00, 0.95), smoothstep(0.92, 1.07, slab_tint));
+					// Restraint: cohesive grey-warm dressed Valais granite aligned gently with the porphyry cobble value
+					vec3 granite_col = anchor_pbr_albedo(vec3(0.242, 0.232, 0.218) * slab_tint * granite_hue, g_alb, 0, 0.16);
+					vec3 granite_wn = apply_xz_tangent_normal(wn, g_n_rg, 0.36 * normal_fade);
 
 					alb = mix(alb, granite_col, inlay_w);
-					alb = mix(alb, mix(alb * 0.68, vec3(0.122, 0.104, 0.082), 0.55), mortar_w);
-					rough = mix(rough, clamp(g_ormh.g - 0.10 * lane_wear, 0.54, 0.86), inlay_w);
+					alb = mix(alb, mix(alb * 0.72, vec3(0.118, 0.102, 0.084), 0.50), mortar_w);
+					rough = mix(rough, clamp(g_ormh.g - 0.08 * lane_wear, 0.58, 0.88), inlay_w);
 					rough = mix(rough, 0.95, mortar_w);
-					spec_val = mix(spec_val, mix(g_ormh.b, 0.56, 0.35 + 0.25 * lane_wear), inlay_w);
+					spec_val = mix(spec_val, mix(g_ormh.b, 0.50, 0.30 + 0.20 * lane_wear), inlay_w);
 					pbr_ao = mix(pbr_ao, g_ormh.r, inlay_w);
-					pbr_ao = mix(pbr_ao, 0.58, mortar_w);
+					pbr_ao = mix(pbr_ao, 0.62, mortar_w);
 					surf_h = mix(surf_h, g_ormh.a, inlay_w);
 					world_normal = normalize(mix(world_normal, granite_wn, inlay_w));
 				}
