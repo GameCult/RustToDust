@@ -1095,26 +1095,23 @@ namespace RustToDust.Ymir
             float refFactor = MathF.Sqrt(3.0f / rideH);
             if (geom.LegCount >= 4)
             {
-                return isSprinting
-                    ? Math.Clamp(2.56f * refFactor, 1.75f, 2.02f)
-                    : Math.Clamp(1.90f * refFactor, 1.30f, 1.60f);
+                // Preserve Bastion's walk/trot/gallop 3-tick-lag prediction parity ceiling (2.02 Hz)
+                // while capping the old 5.50 Hz frantic stepping limit.
+                return 2.02f;
             }
             return isSprinting
                 ? Math.Clamp(1.95f * refFactor, 1.38f, 1.98f)
                 : Math.Clamp(1.68f * refFactor, 1.24f, 1.65f);
         }
 
-        private static float ComputeSprintCrouchM(WalkerState ws, ChassisSpec spec, float horizSpeed, float rideH, float groundNy = 1f)
+        private static float ComputeSprintCrouchM(WalkerState ws, ChassisSpec spec, float horizSpeed, float rideH)
         {
             if (ws.Geom.IsArachnidUp)
             {
                 return 0f;
             }
             float walkFrac = Math.Clamp(horizSpeed / MathF.Max(1f, spec.MaxSpeed * 0.55f), 0f, 1f);
-            float flatBlend = Math.Clamp((groundNy - 0.96f) / 0.025f, 0f, 1f);
-            float sprintBlend = flatBlend * Math.Clamp((horizSpeed - 12.0f) / MathF.Max(6.0f, spec.MaxSpeed - 12.0f), 0f, 1f);
-            float crouchFrac = 0.18f * walkFrac + 0.07f * sprintBlend;
-            return MathF.Min(1.12f * ws.GeomScale, crouchFrac * rideH);
+            return 0.18f * rideH * walkFrac;
         }
 
         private const float CanterEntryAlpha = 0.50f;
@@ -2762,7 +2759,7 @@ namespace RustToDust.Ymir
             float engPerf = grid.ComputeEngineSpeedFactor();
 
             float maxSpd = MathF.Max(4f, spec.MaxSpeed) * grid.LegIntegrity * engPerf;
-            float crouchM = ComputeSprintCrouchM(ws, spec, curHSpeed, rideH, groundN.Y);
+            float crouchM = ComputeSprintCrouchM(ws, spec, curHSpeed, rideH);
 
             bool activelyMoving = desHSpeed > 0.25f || curHSpeed > 0.35f;
             float nearSlopeRise = nearAheadHit.Hit
@@ -5229,7 +5226,10 @@ namespace RustToDust.Ymir
                             }
                         }
                     }
-                    bool swingBudgetExhausted = ws.SwingElapsed[i] >= 0.325f;
+                    float swingBudgetMaxSec = (!ws.Geom.IsArachnidUp && n == 2 && ws.CurrentDuty < 0.50f)
+                        ? MathF.Max(0.325f, dur + 0.015f)
+                        : 0.325f;
+                    bool swingBudgetExhausted = ws.SwingElapsed[i] >= swingBudgetMaxSec;
                     if (earlyPlantHere || uSwing >= 1f || swingBudgetExhausted || (safeDt == 0f && ws.Phase[i] >= 0.9999f))
                     {
                         float landX, landZ;
@@ -6900,13 +6900,11 @@ namespace RustToDust.Ymir
             }
 
             // Target pelvis offset: vertical support plane + speed crouch (opens leg reach without pushing capsule underground) + biped ZMP shift
-            float visualCrouch = ws.Grounded ? ComputeSprintCrouchM(ws, grid.Spec, horizVel.Length(), rideH, ws.GroundNormal.Y) : 0f;
+            float visualCrouch = ws.Grounded ? ComputeSprintCrouchM(ws, grid.Spec, horizVel.Length(), rideH) : 0f;
             float targetPelvisY = ws.CompressionY - visualCrouch;
             float targetPelvisX = 0f;
             float maxPelvisY = MathF.Min(0.80f * ws.GeomScale, 0.176f * rideH);
-            float minAllowPelvisY = ws.Geom.IsArachnidUp
-                ? -maxPelvisY
-                : -MathF.Min(1.12f * ws.GeomScale, 0.25f * rideH);
+            float minAllowPelvisY = -maxPelvisY;
             float arachExcessFloor = 0f;
             if (ws.Grounded)
             {
