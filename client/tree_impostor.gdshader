@@ -10,12 +10,14 @@ uniform sampler2D normal_texture : hint_normal, filter_linear_mipmap, repeat_dis
 uniform vec2 impostor_frames = vec2(6.0);
 uniform float scale = 1.0;
 uniform vec3 position_offset = vec3(0.0);
-uniform float alpha_scissor_threshold : hint_range(0.0, 1.0) = 0.45;
+uniform float alpha_scissor_threshold : hint_range(0.0, 1.0) = 0.42;
 uniform float albedo_gain : hint_range(0.5, 2.0) = 1.0;
-uniform vec3 backlight : source_color = vec3(0.42, 0.48, 0.18);
-uniform float backlight_strength = 0.0;
+uniform vec3 backlight = vec3(0.42, 0.48, 0.18);
+uniform float backlight_strength = 0.75;
+uniform vec3 inst_tint_cool = vec3(0.86, 0.96, 0.90);
+uniform vec3 inst_tint_warm = vec3(1.12, 1.02, 0.76);
 uniform float roughness : hint_range(0.0, 1.0) = 0.64;
-uniform float specular : hint_range(0.0, 1.0) = 0.22;
+uniform float specular : hint_range(0.0, 1.0) = 0.24;
 uniform vec3 ambient_wind_dir = vec3(0.85, 0.04, -0.52);
 uniform float ambient_wind_speed = 1.6;
 
@@ -32,6 +34,7 @@ varying flat vec3 weights;
 varying flat float v_charred;
 varying flat float v_inst_phase;
 varying float v_crown_y;
+varying vec3 v_world_pos;
 
 vec2 hemi_octahedron_grid(vec3 direction) {
 	direction.y = max(direction.y, 0.001);
@@ -94,6 +97,7 @@ void vertex() {
 	// Subtle top-crown sway synced to valley wind / rtd_flow_field
 	float top_w = clamp(1.0 - UV.y, 0.0, 1.0);
 	vec3 world_pos = (MODEL_MATRIX * vec4(offset + position_offset, 1.0)).xyz;
+	v_world_pos = world_pos;
 	float phase = INSTANCE_CUSTOM.g * 6.2831853 + dot(world_pos.xz, vec2(0.11, 0.17));
 	float sway = sin(TIME * ambient_wind_speed + phase) * 0.22 * top_w * top_w;
 	vec3 flow_uv = (world_pos - rtd_flow_origin) * rtd_flow_inv_extent;
@@ -148,21 +152,23 @@ void fragment() {
 		+ unpack_normal(tex_c, TANGENT, BINORMAL, normal_c) * weights.z;
 
 	float leaf_alpha = tex_a.a * weights.x + tex_b.a * weights.y + tex_c.a * weights.z;
-	// Impostor albedo already captured mix(1.0, COLOR.r, 0.65) crown AO during bake; apply matching vertical & instance curve
-	float crown_ao = mix(0.60, 1.04, v_crown_y);
-	vec3 cool_olive = vec3(0.86, 0.94, 0.88);
-	vec3 warm_olive = vec3(1.12, 0.98, 0.72);
-	vec3 inst_var = mix(cool_olive, warm_olive, fract(v_inst_phase * 7.31));
-	vec3 base_col = clamp(color.rgb * albedo_gain * crown_ao * inst_var, vec3(0.0), vec3(0.32));
+	// Impostor albedo already captured mix(1.0, COLOR.r, 0.65) crown AO during bake; do not re-darken with crown_ao.
+	// PNGs were baked with source_color double-gamma on leafTint; lift leaf texels only until Cut F3 linear re-bake.
+	float is_leaf = smoothstep(0.002, 0.014, color.g - color.r * 0.90);
+	vec3 lifted_rgb = mix(color.rgb, pow(max(color.rgb, vec3(0.0001)), vec3(0.66)), is_leaf);
+	vec3 inst_var = mix(inst_tint_cool, inst_tint_warm, fract(v_inst_phase * 7.31));
+	vec3 base_col = max(lifted_rgb * albedo_gain * inst_var, vec3(0.0));
 	vec3 char_col = vec3(dot(color.rgb, vec3(0.25)) * 0.22);
 	ALBEDO = mix(base_col, char_col, clamp(v_charred, 0.0, 1.0));
 	NORMAL = normalize(normal);
-	AO = mix(0.58, 1.0, v_crown_y);
-	AO_LIGHT_AFFECT = 0.65;
-	// Tiered ALBEDO-modulated leaf-impostor backlight (Ultra=1.0, High/Medium=0.0 for fill-rate savings)
-	BACKLIGHT = mix(ALBEDO * backlight * mix(0.55, 1.25, v_crown_y), vec3(0.0), clamp(v_charred, 0.0, 1.0)) * leaf_alpha * backlight_strength;
+	AO = mix(0.74, 1.0, v_crown_y);
+	AO_LIGHT_AFFECT = 0.38;
+	// Analytical wrap-transmission BACKLIGHT (evaluated in Forward+ light loop; zero screen-space SSS pass).
+	BACKLIGHT = mix(ALBEDO * backlight * 2.2 * mix(0.65, 1.35, v_crown_y), vec3(0.0), clamp(v_charred, 0.0, 1.0)) * leaf_alpha * backlight_strength;
 	ROUGHNESS = roughness;
 	SPECULAR = specular;
-	ALPHA = color.a;
+	float cam_dist = length(INV_VIEW_MATRIX[3].xyz - v_world_pos);
+	float mip_boost = 1.0 + smoothstep(60.0, 450.0, cam_dist) * 0.25;
+	ALPHA = clamp(color.a * mip_boost, 0.0, 1.0);
 	ALPHA_SCISSOR_THRESHOLD = alpha_scissor_threshold;
 }

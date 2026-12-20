@@ -96,12 +96,33 @@ public partial class FoliageRenderer : Node3D
     private bool _assetsLoaded;
     private bool _assetsLoadAttempted;
 
+    private static float GetBacklightStrength(TerrainQuality quality) => quality switch
+    {
+        TerrainQuality.Ultra => 1.0f,
+        TerrainQuality.High => 0.75f,
+        _ => 0.45f,
+    };
+
+    private static (Vector3 Cool, Vector3 Warm) GetSpeciesInstanceTints(int speciesId) => speciesId switch
+    {
+        // Conifers (Scots pine, Norway spruce, Giant sequoia): deep blue-green <-> sunlit olive
+        0 or 5 or 7 => (new Vector3(0.84f, 0.94f, 0.96f), new Vector3(1.10f, 1.04f, 0.84f)),
+        // Lebanon cedar: glaucous blue-sage <-> warm sage
+        8 => (new Vector3(0.82f, 0.94f, 1.08f), new Vector3(1.06f, 1.02f, 0.94f)),
+        // Silver birch: fresh lime <-> warm golden late-summer
+        4 => (new Vector3(0.94f, 1.02f, 0.86f), new Vector3(1.18f, 1.06f, 0.72f)),
+        // Downy oak: cool olive <-> warm Mediterranean gold-olive
+        1 => (new Vector3(0.88f, 0.96f, 0.86f), new Vector3(1.14f, 1.00f, 0.74f)),
+        // London plane, poplar, orchard: sunlit emerald <-> warm late-summer chartreuse
+        _ => (new Vector3(0.86f, 0.98f, 0.90f), new Vector3(1.14f, 1.04f, 0.76f)),
+    };
+
     public void ApplyGraphicsSettings(GraphicsSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         _terrainQuality = settings.TerrainQuality;
         _lodBudget = GraphicsSettings.GetWorldLodBudget(settings.TerrainQuality);
-        float backlightStrength = _terrainQuality == TerrainQuality.Ultra ? 1.0f : 0.0f;
+        float backlightStrength = GetBacklightStrength(_terrainQuality);
         var lod0Shadow = _lodBudget.TreeLod0Shadow
             ? GeometryInstance3D.ShadowCastingSetting.On
             : GeometryInstance3D.ShadowCastingSetting.Off;
@@ -530,16 +551,22 @@ public partial class FoliageRenderer : Node3D
             _windMaterials.Add(barkMat);
 
             bool isConifer = speciesId is 0 or 5 or 7 or 8;
-            Color backlightCol = isConifer
-                ? new Color(0.24f, 0.36f, 0.20f)
-                : new Color(0.42f, 0.48f, 0.18f);
+            // Pass as Vector3/Vector4 (NOT Color) so Godot does NOT apply implicit sRGB->linear gamma conversion!
+            Vector3 backlightCol = isConifer
+                ? new Vector3(0.24f, 0.36f, 0.16f)
+                : new Vector3(0.42f, 0.48f, 0.16f);
+
+            var (instCool, instWarm) = GetSpeciesInstanceTints(speciesId);
+            float backlightStrength = GetBacklightStrength(_terrainQuality);
 
             var leafMat = new ShaderMaterial { Shader = _leavesShader };
-            leafMat.SetShaderParameter("albedo", leafTint);
+            leafMat.SetShaderParameter("leaf_tint_linear", new Vector4(leafTint.R, leafTint.G, leafTint.B, 1.0f));
             leafMat.SetShaderParameter("albedo_texture", leafTex);
             leafMat.SetShaderParameter("backlight", backlightCol);
-            leafMat.SetShaderParameter("backlight_strength", _terrainQuality == TerrainQuality.Ultra ? 1.0f : 0.0f);
+            leafMat.SetShaderParameter("backlight_strength", backlightStrength);
             leafMat.SetShaderParameter("leaf_albedo_gain", 1.0f);
+            leafMat.SetShaderParameter("inst_tint_cool", instCool);
+            leafMat.SetShaderParameter("inst_tint_warm", instWarm);
             leafMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
             leafMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
             _windMaterials.Add(leafMat);
@@ -581,8 +608,10 @@ public partial class FoliageRenderer : Node3D
             impMat.SetShaderParameter("scale", impScale);
             impMat.SetShaderParameter("position_offset", new Vector3(0f, impOffsetY, 0f));
             impMat.SetShaderParameter("backlight", backlightCol);
-            impMat.SetShaderParameter("backlight_strength", _terrainQuality == TerrainQuality.Ultra ? 1.0f : 0.0f);
+            impMat.SetShaderParameter("backlight_strength", backlightStrength);
             impMat.SetShaderParameter("albedo_gain", 1.0f);
+            impMat.SetShaderParameter("inst_tint_cool", instCool);
+            impMat.SetShaderParameter("inst_tint_warm", instWarm);
             impMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
             impMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
             _windMaterials.Add(impMat);
@@ -911,11 +940,105 @@ public partial class FoliageRenderer : Node3D
                 throw new InvalidOperationException($"FoliageRenderer: failed to load texture '{absPath}'.");
             }
         }
-        img.GenerateMipmaps();
+        GenerateMipmapsPreservingCoverage(img, alphaRef: 0.42f);
         var itex = ImageTexture.CreateFromImage(img);
         img.Dispose();
         _textureCache[absPath] = itex;
         return itex;
+    }
+
+    /// <summary>
+    /// Castano alpha-coverage-preserving mipmap generation for RGBA8 cutout foliage & impostor atlases.
+    /// Prevents standard box-filtered mipmaps from shrinking fine leaflet alpha below scissor threshold
+    /// at mid/far distances.
+    /// </summary>
+    private static void GenerateMipmapsPreservingCoverage(Image img, float alphaRef)
+    {
+        bool hasAlpha = img.GetFormat() == Image.Format.Rgba8 && img.DetectAlpha() != Image.AlphaMode.None;
+        img.GenerateMipmaps();
+        if (!hasAlpha || !img.HasMipmaps())
+        {
+            return;
+        }
+
+        int baseW = img.GetWidth();
+        int baseH = img.GetHeight();
+        byte[] data = img.GetData();
+        int refByte = Math.Clamp((int)MathF.Round(alphaRef * 255f), 1, 254);
+
+        // Compute mip 0 target coverage ratio
+        int mip0Bytes = baseW * baseH * 4;
+        if (mip0Bytes <= 0 || data.Length <= mip0Bytes)
+        {
+            return;
+        }
+        int mip0Pixels = baseW * baseH;
+        int mip0Pass = 0;
+        for (int i = 3; i < mip0Bytes; i += 4)
+        {
+            if (data[i] >= refByte) mip0Pass++;
+        }
+        float targetCoverage = (float)mip0Pass / mip0Pixels;
+        if (targetCoverage <= 0.001f || targetCoverage >= 0.999f)
+        {
+            return;
+        }
+
+        // Rescale each mip level >= 4x4 so alpha >= refByte matches mip 0 coverage
+        int offset = mip0Bytes;
+        int mw = Math.Max(1, baseW >> 1);
+        int mh = Math.Max(1, baseH >> 1);
+        while (offset < data.Length && (mw > 1 || mh > 1))
+        {
+            int mipPixels = mw * mh;
+            int mipBytes = mipPixels * 4;
+            if (offset + mipBytes > data.Length)
+            {
+                break;
+            }
+            if (mw >= 4 && mh >= 4)
+            {
+                float lo = 1.0f;
+                float hi = 4.0f;
+                int targetCount = (int)MathF.Round(targetCoverage * mipPixels);
+
+                // Measure coverage at scale=1.0 first; skip if already full
+                int basePass = 0;
+                for (int p = 0; p < mipPixels; p++)
+                {
+                    if (data[offset + p * 4 + 3] >= refByte) basePass++;
+                }
+                if (basePass < targetCount)
+                {
+                    for (int iter = 0; iter < 8; iter++)
+                    {
+                        float mid = 0.5f * (lo + hi);
+                        int cutoff = Math.Clamp((int)MathF.Ceiling(refByte / mid), 1, 255);
+                        int pass = 0;
+                        for (int p = 0; p < mipPixels; p++)
+                        {
+                            if (data[offset + p * 4 + 3] >= cutoff) pass++;
+                        }
+                        if (pass < targetCount) lo = mid;
+                        else hi = mid;
+                    }
+                    float scale = 0.5f * (lo + hi);
+                    for (int p = 0; p < mipPixels; p++)
+                    {
+                        int aIdx = offset + p * 4 + 3;
+                        int scaled = (int)MathF.Round(data[aIdx] * scale);
+                        data[aIdx] = (byte)(scaled > 255 ? 255 : scaled);
+                    }
+                }
+            }
+
+            offset += mipBytes;
+            if (mw == 1 && mh == 1) break;
+            mw = Math.Max(1, mw >> 1);
+            mh = Math.Max(1, mh >> 1);
+        }
+
+        img.SetData(baseW, baseH, true, Image.Format.Rgba8, data);
     }
 
     private static Color ReadColor3(JsonElement arr) =>

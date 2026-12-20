@@ -10,7 +10,7 @@ uniform sampler2D albedo_texture : source_color, filter_linear_mipmap, repeat_en
 uniform sampler2D normal_texture : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform float normal_strength : hint_range(0.0, 2.0) = 1.05;
 uniform int species_bark_mode = 0;
-uniform float ao_light_affect : hint_range(0.0, 1.0) = 0.72;
+uniform float ao_light_affect : hint_range(0.0, 1.0) = 0.55;
 uniform vec3 ambient_wind_dir = vec3(0.85, 0.04, -0.52);
 uniform float ambient_wind_speed = 1.6;
 uniform float gust_scale = 0.045;
@@ -92,10 +92,11 @@ void fragment() {
 	vec3 base_col = albedo.rgb * tex * mix(vec3(0.92, 0.93, 0.95), vec3(1.08, 1.02, 0.95), inst_v);
 
 	if (species_bark_mode == 1) {
-		// Scots Pine (PinusSylvestris): warm peeling terracotta upper trunk bark above dark fissured lower trunk
-		float upper_t = smoothstep(0.30, 0.62, v_norm_h);
-		vec3 pine_upper = vec3(0.32, 0.13, 0.065) * mix(0.75, 1.25, furrow_h);
-		base_col = mix(base_col * vec3(0.78, 0.72, 0.68), pine_upper, upper_t * 0.68);
+		// Scots Pine (PinusSylvestris): muted grey-brown fissured lower bark -> softened Valais terracotta upper bark
+		float upper_t = smoothstep(0.32, 0.68, v_norm_h);
+		vec3 pine_lower = mix(base_col * vec3(0.55, 0.60, 0.68), vec3(0.085, 0.068, 0.056) * mix(0.75, 1.25, furrow_h), 0.55);
+		vec3 pine_upper = vec3(0.15, 0.075, 0.044) * mix(0.78, 1.22, furrow_h);
+		base_col = mix(pine_lower, pine_upper, upper_t * 0.58);
 	} else if (species_bark_mode == 2) {
 		// London Plane (Platanus): mottled exfoliating olive-grey / pale cream bark plates
 		float mottle = bark_noise(UV * vec2(1.4, 0.9) + vec2(v_inst_phase * 11.0, 3.7));
