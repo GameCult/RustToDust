@@ -778,6 +778,10 @@ public partial class Main : Node3D
             {
                 _atmosphere.GroundCoverEffect.ProfilingEnabled = true;
             }
+            if (_atmosphere.ContactShadowsEffect is not null)
+            {
+                _atmosphere.ContactShadowsEffect.ProfilingEnabled = true;
+            }
             if (_hud?.HbCanvas is not null)
             {
                 _hud.HbCanvas.ProfilingEnabled = true;
@@ -1435,6 +1439,25 @@ public partial class Main : Node3D
             _showcaseCamPos = new Vector3(camX, camY, camZ);
             _showcaseLookPt = new Vector3(162f, 127f, -234f);
         }
+        else if (shotName is "paladin_level" or "paladin_feet")
+        {
+            // Grounded Paladin close-up on Place de la Planta framing feet + legs + ground contact shadow
+            float px = -392f;
+            float pz = -86f;
+            float py = terrain.SampleHeight(px, pz);
+            var player = state.Contenders.Count > 0 ? state.Contenders[0] : null;
+            if (player is not null)
+            {
+                player.Grid.SwapChassis(Catalog.Paladin);
+                inner.SetContenderPose(player.Id, px, pz, 0.65f);
+            }
+            float camX = px + 6.4f;
+            float camZ = pz + 5.2f;
+            float camY = terrain.SampleHeight(camX, camZ) + 1.55f;
+            _showcaseCamPos = new Vector3(camX, camY, camZ);
+            _showcaseLookPt = new Vector3(px, py + 2.3f, pz);
+            _camera.Fov = 46f;
+        }
         else if (shotName is "storm_break" or "stormbreak")
         {
             // Guerite Brulefer / Mont d'Orge ridge panoramic framing across Sion + Tourbillon + Valere toward sun & broken thunderheads
@@ -1745,9 +1768,10 @@ public partial class Main : Node3D
             double objs = Performance.GetMonitor(Performance.Monitor.RenderTotalObjectsInFrame);
             var volFx = _atmosphere.VolumetricEffect;
             var gcFx = _atmosphere.GroundCoverEffect;
+            var csFx = _atmosphere.ContactShadowsEffect;
             GD.Print(string.Format(
                 CultureInfo.InvariantCulture,
-                "TOUR_PERF id={0} q={1} pitch={2:F1} frameMs={3:F2} vpGpuMs={4:F2} vpCpuMs={5:F2} dc={6:F0} prims={7:F0} objs={8:F0} lod1={9} lod2={10} kit={11} culled={12} volTot={13:F3} clouds={14:F3} godrays={15:F3} volMarch={16:F3} volComp={17:F3} gcTot={18:F3} cloudSize={19}x{20}",
+                "TOUR_PERF id={0} q={1} pitch={2:F1} frameMs={3:F2} vpGpuMs={4:F2} vpCpuMs={5:F2} dc={6:F0} prims={7:F0} objs={8:F0} lod1={9} lod2={10} kit={11} culled={12} volTot={13:F3} clouds={14:F3} godrays={15:F3} volMarch={16:F3} volComp={17:F3} gcTot={18:F3} csMs={19:F3} cloudSize={20}x{21}",
                 pose.Id,
                 _graphicsSettings.TerrainQuality,
                 pose.PitchDeg,
@@ -1767,6 +1791,7 @@ public partial class Main : Node3D
                 volFx?.LastMarchGpuMs ?? 0.0,
                 volFx?.LastCompGpuMs ?? 0.0,
                 gcFx?.LastTotalGpuMs ?? 0.0,
+                csFx?.LastGpuMs ?? 0.0,
                 volFx?.LastCloudSize.X ?? 0,
                 volFx?.LastCloudSize.Y ?? 0));
             _tourFrameMs.Clear();

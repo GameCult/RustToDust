@@ -154,20 +154,20 @@ void main() {
         tipAlbedo = mix(vec3(0.095, 0.128, 0.038), vec3(0.185, 0.168, 0.062), rndSeed);
         strawAlbedo = vec3(0.225, 0.185, 0.078);
     } else if (biomeKind < 1.5) {
-        // Biome 1: Valere / Tourbillon compact twiggy cliff scrub (calibrated olive-sage & warm woody tips)
-        baseAlbedo = vec3(0.052, 0.074, 0.030);
-        tipAlbedo = mix(vec3(0.082, 0.114, 0.042), vec3(0.132, 0.128, 0.052), rndSeed);
-        strawAlbedo = vec3(0.155, 0.132, 0.062);
+        // Biome 1: Valere / Tourbillon compact twiggy cliff scrub (lifted sunlit Valais olive-sage & russet tips)
+        baseAlbedo = vec3(0.072, 0.098, 0.038);
+        tipAlbedo = mix(vec3(0.118, 0.162, 0.058), vec3(0.192, 0.166, 0.068), rndSeed);
+        strawAlbedo = vec3(0.215, 0.174, 0.078);
     } else if (biomeKind < 2.5) {
         // Biome 2: Valais woodland understory (calibrated olive-sage fern/hazel; resists crushing to charcoal in canopy shade)
-        baseAlbedo = vec3(0.050, 0.084, 0.030);
-        tipAlbedo = mix(vec3(0.084, 0.134, 0.044), vec3(0.128, 0.160, 0.054), rndSeed);
-        strawAlbedo = vec3(0.148, 0.128, 0.054);
+        baseAlbedo = vec3(0.056, 0.094, 0.034);
+        tipAlbedo = mix(vec3(0.094, 0.148, 0.048), vec3(0.142, 0.176, 0.058), rndSeed);
+        strawAlbedo = vec3(0.162, 0.138, 0.058);
     } else if (biomeKind < 3.5) {
-        // Biome 3: Clavau terraced vineyard canopy (natural sunlit Valais olive-emerald grapevine, never neon lime)
-        baseAlbedo = vec3(0.036, 0.074, 0.018);
-        tipAlbedo = mix(vec3(0.062, 0.112, 0.026), vec3(0.094, 0.138, 0.034), rndSeed);
-        strawAlbedo = vec3(0.140, 0.136, 0.046);
+        // Biome 3: Clavau terraced vineyard canopy (lifted sunlit Valais olive-emerald & subtle late-summer russet)
+        baseAlbedo = vec3(0.068, 0.118, 0.030);
+        tipAlbedo = mix(vec3(0.115, 0.178, 0.044), vec3(0.185, 0.168, 0.052), rndSeed);
+        strawAlbedo = vec3(0.220, 0.162, 0.056);
     } else if (biomeKind < 4.5) {
         // Biome 4: Valais highway / riverbank embankment scrub (natural olive-sage & woody twigs)
         baseAlbedo = vec3(0.052, 0.090, 0.032);
@@ -304,10 +304,11 @@ void main() {
     vec3 subsurface = vec3(0.0);
     if (!isRock && atlasSss > 0.01) {
         float backDot = pow(clamp(dot(viewDir, sunDir), 0.0, 1.0), 3.0);
+        bool isVineyard = (biomeKind >= 2.5 && biomeKind < 3.5);
         vec3 sssTint = isWildScrub
-            ? vec3(0.16, 0.22, 0.06)
-            : ((biomeKind < 4.5) ? vec3(0.18, 0.34, 0.05) : vec3(0.32, 0.24, 0.10));
-        subsurface = sssTint * sunColor * sunEnergy * (backDot * 0.55 + 0.12 * wrapNdotL) * (0.35 + 0.65 * tip) * atlasSss * max(0.18, terrainSunTerm);
+            ? vec3(0.19, 0.25, 0.07)
+            : (isVineyard ? vec3(0.26, 0.36, 0.06) : ((biomeKind < 4.5) ? vec3(0.18, 0.34, 0.05) : vec3(0.32, 0.24, 0.10)));
+        subsurface = sssTint * sunColor * sunEnergy * (backDot * 0.60 + 0.14 * wrapNdotL) * (0.35 + 0.65 * tip) * atlasSss * max(0.18, terrainSunTerm);
     }
 
     // SkyView LUT hemisphere IBL scaled by live skyExposure + matching nocturnal ambient floor from AtmosphereSystem

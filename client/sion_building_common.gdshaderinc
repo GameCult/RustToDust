@@ -430,15 +430,35 @@ void eval_abandoned_window_pane(
 	float f1 = 1.0 - ndotv;
 	float f2 = f1 * f1;
 	float fresnel = 0.04 + 0.96 * f2 * f2 * f1;
-	float refl_y = 2.0 * ndotv * wn.y - view_dir_w.y;
-	float refl_t = clamp(refl_y * 0.8 + 0.38, 0.0, 1.0);
 
-	// Dynamic sky reflection coupled to rtd_lighting_env (NEVER bright noon blue at night!)
-	vec3 sky_day = mix(vec3(0.14, 0.22, 0.34), vec3(0.38, 0.56, 0.84), refl_t) * mix(0.45, 1.0, overcast_dim);
+	// Sun-azimuth / elevation-aware sky + Alpine horizon band + solar glint reflection (coupled to rtd_sun_bounce_dir & rtd_lighting_env).
+	vec3 refl_dir_w = reflect(-view_dir_w, wn);
+	vec3 sun_d_raw = rtd_sun_bounce_dir.xyz;
+	float sun_d_len = length(sun_d_raw);
+	vec3 sun_d = (sun_d_len > 1e-4) ? (sun_d_raw / sun_d_len) : vec3(0.45, 0.55, 0.70);
+	float sun_elev = clamp(sun_d.y, 0.0, 1.0);
+	float ry = refl_dir_w.y;
+	float horiz_band = exp(-abs(ry) * 5.0);
+	float sky_mu = clamp(dot(refl_dir_w, sun_d), 0.0, 1.0);
+	float warm_low_sun = 1.0 - smoothstep(0.08, 0.45, sun_elev);
+	vec3 zenith_col = mix(vec3(0.14, 0.28, 0.62), vec3(0.24, 0.36, 0.60), warm_low_sun);
+	vec3 horiz_col = mix(vec3(0.54, 0.64, 0.78), vec3(0.76, 0.52, 0.34), warm_low_sun);
+	vec3 facade_ground_refl = mix(vec3(0.10, 0.095, 0.09), vec3(0.19, 0.165, 0.135), fract(w_seed * 3.7));
+	vec3 sky_up = mix(horiz_col, zenith_col, pow(max(ry, 0.0), 0.55));
+	vec3 sky_day = (ry >= 0.0)
+		? sky_up
+		: mix(horiz_col * 0.58, facade_ground_refl, clamp(-ry * 2.5, 0.0, 1.0));
+	float mie_lobe = pow(max(sky_mu, 0.0), 6.0) * 0.32 + pow(max(sky_mu, 0.0), 48.0) * 1.40;
+	vec3 sun_tint = mix(vec3(1.0, 0.95, 0.86), vec3(1.0, 0.70, 0.40), warm_low_sun);
+	float sun_vis_w = clamp(rtd_sun_bounce_dir.w * 1.25, 0.20, 1.0);
+	sky_day = (sky_day + horiz_col * horiz_band * 0.16 + sun_tint * mie_lobe * sun_vis_w) * mix(0.45, 1.0, overcast_dim);
+	float refl_t = clamp(ry * 0.8 + 0.38, 0.0, 1.0);
 	vec3 sky_night = mix(vec3(0.012, 0.020, 0.036), vec3(0.045, 0.072, 0.120), refl_t);
 	vec3 sky_refl = mix(sky_day, sky_night, night_f);
 
-	vec3 room_col = vec3(0.012, 0.015, 0.018) * mix(0.80, 1.20, fract(w_seed * 5.3));
+	// Subtle interior room parallax tint (strictly EMISSION = 0, realistic unlit daylight bounce inside rooms)
+	vec3 room_tint = mix(vec3(0.012, 0.015, 0.018), vec3(0.026, 0.022, 0.017), smoothstep(0.25, 0.85, fract(w_seed * 11.7)) * (1.0 - night_f));
+	vec3 room_col = room_tint * mix(0.80, 1.22, fract(w_seed * 5.3));
 	float im_fade = (1.0 - smoothstep(max_im_dist * 0.72, max_im_dist, cam_dist)) * win_detail_fade;
 
 	if (im_fade > 0.01) {

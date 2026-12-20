@@ -25,6 +25,7 @@ public partial class AtmosphereSystem : Node
     private ImageTexture3D? _dummyFlowTex;
     private VolumetricCompositorEffect? _volumetricEffect;
     private GroundCoverCompositorEffect? _groundCoverEffect;
+    private ContactShadowsCompositorEffect? _contactShadowsEffect;
     private Compositor? _compositor;
     private VolumetricEmitterPool _emitterPool = new();
     private readonly SkyVisibilitySystem _skyVis = new();
@@ -48,6 +49,7 @@ public partial class AtmosphereSystem : Node
     public AtmosphereLutBaker.BakedAtmosphere? CurrentBaked { get; private set; }
     public VolumetricCompositorEffect? VolumetricEffect => _volumetricEffect;
     public GroundCoverCompositorEffect? GroundCoverEffect => _groundCoverEffect;
+    public ContactShadowsCompositorEffect? ContactShadowsEffect => _contactShadowsEffect;
     public VolumetricEmitterPool EmitterPool => _emitterPool;
     public SkyVisibilitySystem SkyVisibility => _skyVis;
     public WeatherState CurrentVisualWeather => _visualWeather;
@@ -182,9 +184,10 @@ public partial class AtmosphereSystem : Node
             RegisterGlobalParamIfMissing("rtd_flow_field", RenderingServer.GlobalShaderParameterType.Sampler3D, _flowTexRd);
             _volumetricEffect = new VolumetricCompositorEffect(_flowTexRd, _emitterPool);
             _groundCoverEffect = new GroundCoverCompositorEffect(_flowTexRd, _volumetricEffect);
+            _contactShadowsEffect = new ContactShadowsCompositorEffect();
             _compositor = new Compositor
             {
-                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _groundCoverEffect, _volumetricEffect }
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _contactShadowsEffect, _groundCoverEffect, _volumetricEffect }
             };
             _worldEnv.Compositor = _compositor;
         }
@@ -205,15 +208,15 @@ public partial class AtmosphereSystem : Node
             ShadowEnabled = true,
             DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel4Splits,
             DirectionalShadowMaxDistance = 280f,
-            DirectionalShadowSplit1 = 0.08f,
-            DirectionalShadowSplit2 = 0.25f,
-            DirectionalShadowSplit3 = 0.56f,
+            DirectionalShadowSplit1 = 0.055f,
+            DirectionalShadowSplit2 = 0.19f,
+            DirectionalShadowSplit3 = 0.48f,
             DirectionalShadowBlendSplits = false,
             DirectionalShadowFadeStart = 0.85f,
             DirectionalShadowPancakeSize = 20f,
             ShadowBlur = 1.25f,
             ShadowBias = 0.06f,
-            ShadowNormalBias = 1.6f,
+            ShadowNormalBias = 0.75f,
             LightAngularDistance = 0.53f
         };
         AddChild(_sun);
@@ -479,6 +482,7 @@ public partial class AtmosphereSystem : Node
 
         _lastNightFactor = nightFactor;
         _lastOvercastDim = overcastDim;
+        _contactShadowsEffect?.SetSunState(activeLightDir, _sun.LightEnergy, nightFactor);
         UpdateAmbientLight();
         _skyVis.UpdateSunBounce(_liveSunDir, _sun.LightEnergy, _sun.LightColor, nightFactor, overcastDim, _currentMapKind);
 
@@ -597,6 +601,7 @@ public partial class AtmosphereSystem : Node
         EnsureInitialized();
 
         _volumetricEffect?.ApplyGraphicsSettings(settings);
+        _contactShadowsEffect?.SetActive(settings.TerrainQuality != TerrainQuality.Medium);
         ApplyAtmosphereConfig(GraphicsSettings.GetAtmosphereQualityConfig(settings.TerrainQuality));
 
         UpdateAmbientLight();
@@ -679,6 +684,15 @@ public partial class AtmosphereSystem : Node
         {
             _dummyFlowTex ??= CreateDummyFlowTexture();
             RenderingServer.GlobalShaderParameterSet("rtd_flow_field", _dummyFlowTex);
+        }
+        if (_contactShadowsEffect is not null)
+        {
+            _contactShadowsEffect.Enabled = false;
+            _contactShadowsEffect.SetActive(false);
+            if (RenderingServer.GetRenderingDevice() is not null)
+            {
+                RenderingServer.CallOnRenderThread(Callable.From(_contactShadowsEffect.DisposeRdResources));
+            }
         }
         if (_groundCoverEffect is not null)
         {

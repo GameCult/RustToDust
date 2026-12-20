@@ -1,0 +1,130 @@
+#version 450
+
+// Bend-style IGN-dithered screen-space contact shadows (Cut 48b).
+// Runs at PostOpaque immediately after opaque geometry (before ground cover & volumetrics)
+// so mech feet, curbs, bollards, benches, poles, parasols, and building plinths lock tightly
+// onto the ground without darkening grass blades against terrain depth.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std140) uniform ContactShadowFrame {
+    mat4 proj;
+    mat4 invProj;
+    vec4 sunDirViewEnergy; // xyz = sun direction in view space (normalized), w = sun energy
+    vec4 params0;          // x = rayLenM, y = baseMaxThickM, z = strength, w = maxDistM
+    vec4 params1;          // x = fullW, y = fullH, z = zNear, w = zFar
+} u_frame;
+
+layout(set = 0, binding = 1) uniform sampler2D u_depthTex;
+layout(set = 0, binding = 2, rgba16f) uniform image2D u_colorImg;
+
+float linearizeReverseZ(float rawDepth) {
+    if (rawDepth <= 0.0) {
+        return u_frame.params1.w;
+    }
+    float zN = u_frame.params1.z;
+    float zF = u_frame.params1.w;
+    return (zN * zF) / max(1e-5, zN + rawDepth * (zF - zN));
+}
+
+float interleavedGradientNoise(vec2 px) {
+    return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
+}
+
+void main() {
+    ivec2 fullRes = ivec2(u_frame.params1.xy);
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, fullRes))) {
+        return;
+    }
+
+    float sunEnergy = u_frame.sunDirViewEnergy.w;
+    if (sunEnergy < 0.04) {
+        return;
+    }
+
+    float centerDepth = texelFetch(u_depthTex, px, 0).r;
+    if (centerDepth <= 0.0) {
+        return;
+    }
+
+    float maxDistM = max(1.0, u_frame.params0.w);
+    vec2 invFullRes = 1.0 / max(vec2(1.0), vec2(fullRes));
+    vec2 fullUv = (vec2(px) + 0.5) * invFullRes;
+    vec2 ndcXY = fullUv * 2.0 - 1.0;
+
+    vec4 vp = u_frame.invProj * vec4(ndcXY, centerDepth, 1.0);
+    float invW = 1.0 / (abs(vp.w) > 1e-6 ? vp.w : 1e-6);
+    vec3 viewPos = vp.xyz * invW;
+    float linearZ = -viewPos.z;
+    if (linearZ <= 0.05 || linearZ > maxDistM) {
+        return;
+    }
+
+    float distFade = 1.0 - smoothstep(maxDistM * 0.62, maxDistM, linearZ);
+    if (distFade <= 0.005) {
+        return;
+    }
+
+    vec3 sunRaw = u_frame.sunDirViewEnergy.xyz;
+    float sunLen2 = dot(sunRaw, sunRaw);
+    if (sunLen2 < 1e-6) {
+        return;
+    }
+    vec3 sunDirView = sunRaw * inversesqrt(sunLen2);
+
+    float rayLen = max(0.05, u_frame.params0.x);
+    float baseThick = max(0.05, u_frame.params0.y);
+    float strength = clamp(u_frame.params0.z, 0.0, 1.0);
+
+    float ign = interleavedGradientNoise(vec2(px));
+    float bias = max(0.012, linearZ * 0.0018);
+    float maxThick = mix(baseThick, baseThick * 2.1, clamp(linearZ / 40.0, 0.0, 1.0));
+
+    float occlusion = 0.0;
+    const int STEPS = 10;
+    const float INV_STEPS = 1.0 / float(STEPS);
+
+    for (int i = 0; i < STEPS; ++i) {
+        float fracT = (float(i) + 0.30 + ign * 0.70) * INV_STEPS;
+        vec3 sampleViewPos = viewPos + sunDirView * (fracT * rayLen);
+        vec4 clip = u_frame.proj * vec4(sampleViewPos, 1.0);
+        if (clip.w <= 1e-5) {
+            break;
+        }
+        vec2 sUv = (clip.xy / clip.w) * 0.5 + 0.5;
+        if (sUv.x < 0.0 || sUv.x > 1.0 || sUv.y < 0.0 || sUv.y > 1.0) {
+            break;
+        }
+        ivec2 sPx = clamp(ivec2(sUv * vec2(fullRes)), ivec2(0), fullRes - ivec2(1));
+        float sDepth = texelFetch(u_depthTex, sPx, 0).r;
+        if (sDepth <= 0.0) {
+            continue;
+        }
+        float sampleLinearZ = linearizeReverseZ(sDepth);
+        float rayLinearZ = -sampleViewPos.z;
+        float delta = rayLinearZ - sampleLinearZ;
+        if (delta > bias && delta < maxThick) {
+            float hitNear = smoothstep(bias, bias * 2.4, delta);
+            float hitFar = 1.0 - smoothstep(maxThick * 0.62, maxThick, delta);
+            float rayFade = 1.0 - fracT * 0.55;
+            occlusion = max(occlusion, hitNear * hitFar * rayFade);
+            if (occlusion > 0.90) {
+                break;
+            }
+        }
+    }
+
+    if (occlusion <= 0.01) {
+        return;
+    }
+
+    vec4 scene = imageLoad(u_colorImg, px);
+    float lum = dot(scene.rgb, vec3(0.2126, 0.7152, 0.0722));
+    // Protect bright HDR emissives and avoid crushing already-dark shadow pockets
+    float hdrProtect = 1.0 - smoothstep(1.8, 4.5, lum);
+    float darkProtect = smoothstep(0.01, 0.07, lum);
+    float atten = 1.0 - occlusion * strength * distFade * hdrProtect * (0.45 + 0.55 * darkProtect);
+    scene.rgb *= atten;
+    imageStore(u_colorImg, px, scene);
+}

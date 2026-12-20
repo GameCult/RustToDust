@@ -385,13 +385,13 @@ public sealed class GraphicsSettings
             SsaoQuality: SsaoQualityLevel.Medium,
             SsaoBlurPasses: 2),
         _ => new AtmosphereQualityConfig(
-            ShadowAtlasSize: 2048,
+            ShadowAtlasSize: 4096,
             ShadowFilterQuality: ShadowFilterQualityLevel.SoftLow,
             ShadowBlendSplits: false,
             UseFourSplits: true,
             MaxShadowDistM: 280f,
             SsrEnabled: false,
-            SsrMaxSteps: 16,
+            SsrMaxSteps: 20,
             SsaoEnabled: true,
             SsaoQuality: SsaoQualityLevel.Low,
             SsaoBlurPasses: 1)

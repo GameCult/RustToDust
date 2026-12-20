@@ -474,22 +474,23 @@ void main() {
             bool isWoodland = (mask.g > 0.50);
 
             if (isVineyardZone) {
-                float rowBand = fract(groundY * 0.46);
-                if (rowBand > 0.68) {
+                float rowBand = fract(groundY * 0.52);
+                if (rowBand > 0.62) {
                     return;
                 }
-                float vineCluster = hasLidarVeg ? mix(0.08, 1.35, vegDens.r) : 1.0;
-                float keepProb = (ringId == 1u ? 0.72 : 0.64) * vineCluster * ringBlend * u_push.ringExtents.z;
+                float vineCluster = hasLidarVeg ? mix(0.10, 1.38, vegDens.r) : 1.0;
+                float keepProb = (ringId == 1u ? 0.78 : 0.70) * vineCluster * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
                     return;
                 }
                 vec2 tangent = normalize(vec2(-normal.z, normal.x));
-                yawRad = atan(tangent.y, tangent.x) + (rndRot - 0.5) * 0.40;
+                yawRad = atan(tangent.y, tangent.x) + (rndRot - 0.5) * 0.22;
                 biomeKind = 3.0 + atlasVar;
-                float vineNear = mix(0.48, 1.0, smoothstep(12.0, 55.0, camDist));
+                float vineNear = mix(0.58, 1.12, smoothstep(14.0, 95.0, camDist));
+                float vineFarBoost = mix(1.0, 1.24, smoothstep(180.0, 560.0, camDist));
                 float vineScale = hasLidarVeg
-                    ? clamp(lidarHeightM / 1.35, 0.45, 1.65)
-                    : (mix(0.82, 1.18, rndScale) * vineNear);
+                    ? clamp(lidarHeightM / 1.18, 0.58, 1.75) * vineFarBoost
+                    : (mix(1.00, 1.42, rndScale) * vineNear * vineFarBoost);
                 finalScale = u_push.ringExtents.y * vineScale;
             } else if (isCliffScrub) {
                 float keepProb = (ringId == 1u ? 0.78 : 0.62) * shrubCluster * ringBlend * u_push.ringExtents.z;

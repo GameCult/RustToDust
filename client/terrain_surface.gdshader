@@ -976,6 +976,43 @@ void fragment() {
 			vec4 cls = texture(base_mask_tex, world_uv);
 			vec4 veg_d = texture(veg_density_tex, world_uv);
 
+			// Kill baked horizontal green zebra contour stripes in terrain_surface.png on Clavau north-bank vineyards
+			// without touching assets/maps/sion/* or roads/plazas/buildings/rock.
+			float inner_slope = clamp(1.0 - world_normal.y, 0.0, 1.0);
+			float inner_vine_mask = smoothstep(-180.0, -340.0, wp.z)
+				* smoothstep(0.14, 0.38, cls.g)
+				* (1.0 - smoothstep(0.30, 0.50, cls.r))
+				* (1.0 - smoothstep(0.22, 0.36, cls.b))
+				* (1.0 - smoothstep(0.08, 0.22, cls.a))
+				* smoothstep(0.03, 0.12, inner_slope)
+				* (1.0 - smoothstep(0.56, 0.76, inner_slope))
+				* (1.0 - smoothstep(0.02, 0.10, delta_mask));
+			if (inner_vine_mask > 0.01) {
+				float v_mac = value_noise(wp.xz * 0.0055 + vec2(3.1, 7.7));
+				float v_mid = value_noise(wp.xz * 0.019 + vec2(11.4, 2.9));
+				float v_mic = value_noise(wp.xz * 0.052 + vec2(5.3, 19.1));
+				vec2 v_rot = vec2(wp.x * 0.92 + wp.z * 0.39, -wp.x * 0.39 + wp.z * 0.92);
+				vec2 p_cell = floor((v_rot + vec2((v_mac - 0.5) * 44.0, (v_mid - 0.5) * 38.0)) / 88.0);
+				float p_id = hash21(p_cell);
+				float p_space = mix(6.5, 10.5, fract(p_id * 3.7));
+				float p_coord = wp.y + (v_mac - 0.5) * 7.5 + (v_mid - 0.5) * 2.5 + v_rot.x * (p_id - 0.5) * 0.10;
+				float p_phase = fract(p_coord / p_space);
+				float p_wall = smoothstep(0.78, 0.86, p_phase) * (1.0 - smoothstep(0.89, 0.95, p_phase));
+				float p_shd = smoothstep(0.70, 0.78, p_phase) * (1.0 - smoothstep(0.78, 0.84, p_phase));
+				float p_break = smoothstep(0.30, 0.72, value_noise(v_rot * 0.022 + p_id * 11.3));
+				float v_det_fade = 1.0 - smoothstep(280.0, 500.0, cam_dist);
+
+				vec3 v_olive = mix(vec3(0.088, 0.118, 0.048), vec3(0.128, 0.136, 0.056), v_mic);
+				vec3 v_emerald = mix(vec3(0.074, 0.124, 0.044), vec3(0.114, 0.148, 0.052), v_mid);
+				vec3 v_russet = mix(vec3(0.172, 0.114, 0.064), vec3(0.140, 0.118, 0.062), v_mic);
+				vec3 v_parcel = mix(mix(v_olive, v_emerald, smoothstep(0.22, 0.78, p_id)), v_russet, smoothstep(0.40, 0.84, fract(p_id * 7.3) * 0.65 + v_mac * 0.35));
+				vec3 v_coh = mix(v_olive, v_russet, smoothstep(0.34, 0.78, v_mac * 0.65 + v_mid * 0.35));
+				vec3 v_stone = vec3(0.24, 0.225, 0.20) * mix(0.88, 1.10, v_mic);
+				vec3 v_det = mix(v_parcel, v_stone, p_wall * p_break * 0.22) * (1.0 - p_shd * p_break * 0.10);
+				vec3 v_final = mix(v_coh, v_det, v_det_fade);
+				base_col = mix(base_col, v_final, inner_vine_mask);
+			}
+
 			float bed_flat = smoothstep(0.84, 0.94, world_normal.y);
 			water_w = smoothstep(0.28, 0.68, cls.a) * bed_flat;
 			float is_paver = 0.0;
@@ -1229,22 +1266,24 @@ void fragment() {
 					float ovx = max(0.0, om2.x - om1.x * om1.x);
 					float ovy = max(0.0, om2.y - om1.y * om1.y);
 					outer_slope_var = (ovx + ovy) * ov;
-					outer_wn = normalize(mix(outer_wn, n_oleadr, 0.82 * ov));
+					outer_wn = normalize(mix(outer_wn, n_oleadr, 0.40 * ov));
 					outer_leadr_ao = 1.0 / (1.0 + 0.85 * sqrt(outer_slope_var));
 				}
 			}
 
 			float o_water = 1.0 - smoothstep(0.14, 0.46, om.a);
-			float o_snow = smoothstep(0.54, 0.86, om.a);
-			float canopy_n = (cam_dist < 4000.0) ? value_noise(v_world_pos.xz * 0.048) : 0.5;
+			float o_snow = smoothstep(0.48, 0.88, om.a);
+			float macro_f = value_noise(v_world_pos.xz * 0.0011 + vec2(4.7, 13.3));
+			float mid_f = value_noise(v_world_pos.xz * 0.0062 + vec2(17.2, 5.9));
+			float canopy_n = mix(value_noise(v_world_pos.xz * 0.048), 0.5, smoothstep(3200.0, 5200.0, cam_dist));
 			float slope_steep = clamp(1.0 - outer_wn.y, 0.0, 1.0);
 
 			// Compute outer biome masks FIRST from DEM + outer LEADR normal so cliff PBR
 			// only applies to exposed rock walls (never pasture, pine forest, or snowfields).
-			float dense_forest = smoothstep(0.62, 0.85, om.g);
-			float auto_cliff = smoothstep(0.24, 0.46, slope_steep) * (1.0 - dense_forest * 0.88);
-			float rock_w = clamp(max(om.r * (1.0 - dense_forest * 0.45), auto_cliff), 0.0, 1.0);
-			float snow_hold = smoothstep(0.45, 0.74, outer_wn.y);
+			float dense_forest = smoothstep(0.58, 0.86, om.g + (mid_f - 0.5) * 0.12);
+			float auto_cliff = smoothstep(0.28, 0.54, slope_steep + (mid_f - 0.5) * 0.12) * (1.0 - dense_forest * 0.85);
+			float rock_w = clamp(max(om.r * smoothstep(0.14, 0.44, slope_steep + (mid_f - 0.5) * 0.10) * (1.0 - dense_forest * 0.42), auto_cliff), 0.0, 1.0);
+			float snow_hold = smoothstep(0.30, 0.72, outer_wn.y + (macro_f - 0.5) * 0.14 + (mid_f - 0.5) * 0.12);
 			float snow_blend = clamp(o_snow * snow_hold, 0.0, 1.0);
 			float exposed_rock_w = rock_w * (1.0 - snow_blend) * (1.0 - o_water);
 
@@ -1311,10 +1350,11 @@ void fragment() {
 				}
 
 				float o_rlum = dot(o_r_alb, vec3(0.2126, 0.7152, 0.0722)) / max(0.04, dot(pbr_layer_means[0], vec3(0.2126, 0.7152, 0.0722)));
-				rock_detail_ratio = mix(vec3(1.0), vec3(clamp(o_rlum, 0.62, 1.42)), dist_amp * exposed_rock_w);
-				o_pbr_ao = mix(1.0, o_r_ormh.r, 0.65 * dist_amp * exposed_rock_w);
+				rock_detail_ratio = mix(vec3(1.0), vec3(clamp(o_rlum, 0.84, 1.16)), dist_amp * exposed_rock_w);
+				o_pbr_ao = mix(1.0, o_r_ormh.r, 0.38 * dist_amp * exposed_rock_w);
 				o_pbr_rgh = mix(0.86, o_r_ormh.g, exposed_rock_w);
-				outer_wn = normalize(mix(outer_wn, o_r_wn, dist_amp * exposed_rock_w * 0.72));
+				float o_n_fade = 1.0 - smoothstep(1800.0, 4200.0, cam_dist);
+				outer_wn = normalize(mix(outer_wn, o_r_wn, dist_amp * exposed_rock_w * 0.24 * o_n_fade));
 			}
 
 			float outer_snow_max_dist = (terrain_quality_tier >= 1.5) ? 6500.0 : ((terrain_quality_tier >= 0.5) ? 4500.0 : 1800.0);
@@ -1330,49 +1370,112 @@ void fragment() {
 				snow_detail_ratio = mix(vec3(1.0), clamp(o_s_alb / max(pbr_layer_means[6], vec3(0.1)), vec3(0.88), vec3(1.10)), sn_amp);
 			}
 
-			// Alpine pine/spruce woodland canopy vs Rhone valley autumn vineyard terraces & rocky slopes
+			// Alpine pine/spruce woodland canopy vs Rhone valley autumn vineyard parcels & scree/rock slopes
+			// Harmonized luminance range so outer_mask_tex transitions never create stark black-vs-tan blotches.
 			float macro_patch = value_noise(v_world_pos.xz * 0.0045 + vec2(3.1, 7.7));
 			float micro_patch = value_noise(v_world_pos.xz * 0.018 + vec2(11.4, 2.9));
-			vec3 conifer_dark = vec3(0.018, 0.029, 0.016);
-			vec3 conifer_mid = vec3(0.036, 0.048, 0.024);
-			vec3 autumn_scrub = mix(vec3(0.095, 0.068, 0.032), vec3(0.055, 0.058, 0.032), micro_patch);
-			vec3 forest_col = mix(mix(conifer_dark, conifer_mid, canopy_n), autumn_scrub, smoothstep(0.35, 0.78, macro_patch) * 0.58);
-			vec3 valley_pasture = mix(vec3(0.058, 0.072, 0.032), vec3(0.092, 0.078, 0.038), canopy_n);
-			vec3 high_pasture = mix(vec3(0.048, 0.058, 0.032), vec3(0.076, 0.068, 0.042), canopy_n);
-			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(25.0, 220.0, v_world_pos.y));
-			vec3 veg_col = mix(pasture_col, forest_col, dense_forest);
+			vec3 conifer_dark = vec3(0.052, 0.068, 0.044);
+			vec3 conifer_mid = vec3(0.072, 0.090, 0.054);
+			vec3 autumn_scrub = mix(vec3(0.115, 0.098, 0.062), vec3(0.088, 0.092, 0.056), micro_patch);
+			vec3 forest_col = mix(mix(conifer_dark, conifer_mid, canopy_n), autumn_scrub, smoothstep(0.30, 0.80, macro_patch) * 0.50);
+			vec3 valley_pasture = mix(vec3(0.082, 0.104, 0.052), vec3(0.118, 0.112, 0.064), canopy_n * 0.65 + mid_f * 0.35);
+			vec3 high_pasture = mix(vec3(0.086, 0.096, 0.060), vec3(0.128, 0.116, 0.078), macro_f * 0.55 + mid_f * 0.45);
+			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(40.0, 320.0, v_world_pos.y));
+			float scree_chute = smoothstep(0.22, 0.46, slope_steep + (mid_f - 0.5) * 0.14) * smoothstep(0.42, 0.76, value_noise(vec2(v_world_pos.x * 0.012, v_world_pos.z * 0.012 + v_world_pos.y * 0.004)));
+			vec3 veg_col = mix(pasture_col, forest_col, dense_forest * 0.75);
+			veg_col = mix(veg_col, vec3(0.175, 0.172, 0.165), scree_chute * 0.32 * (1.0 - dense_forest * 0.65));
 
-			// Valais terraced vineyard slopes (Mont d'Orge / Clavau / Rhone north flank: Y=18..255m, moderate slope)
-			float vine_elev = smoothstep(12.0, 34.0, v_world_pos.y) * (1.0 - smoothstep(185.0, 275.0, v_world_pos.y));
-			float vine_slope = smoothstep(0.04, 0.16, slope_steep) * (1.0 - smoothstep(0.48, 0.68, slope_steep));
-			float vine_aspect = smoothstep(-0.45, 0.15, outer_wn.z + outer_wn.x * 0.72);
-			float vine_w = clamp(vine_elev * vine_slope * vine_aspect * (1.0 - dense_forest * 0.25), 0.0, 1.0);
-			float terr_warp = (macro_patch - 0.5) * 3.4 + (micro_patch - 0.5) * 1.0;
-			float terr_phase = fract((v_world_pos.y + terr_warp) / 5.8);
-			float terr_wall = smoothstep(0.64, 0.82, terr_phase) * (1.0 - smoothstep(0.90, 0.99, terr_phase));
-			vec3 vine_russet = mix(vec3(0.20, 0.095, 0.072), vec3(0.155, 0.105, 0.068), micro_patch);
-			vec3 vine_olive = mix(vec3(0.088, 0.082, 0.056), vec3(0.138, 0.102, 0.068), canopy_n);
-			vec3 vine_strip = mix(vine_russet, vine_olive, smoothstep(0.32, 0.72, macro_patch));
-			vec3 terr_stone = vec3(0.42, 0.39, 0.36) * mix(0.85, 1.15, micro_patch);
-			vec3 vine_col = mix(vine_strip, terr_stone, terr_wall * 0.92);
+			// Valais terraced vineyard parcels (strictly north-bank Clavau slopes: z < -320, south-facing aspect).
+			// FBM-broken parcel patches with subtle dry-stone micro-shadow lines, fading cleanly > 500 m into cohesive Valais olive/russet slopes.
+			float vine_north_bank = smoothstep(-280.0, -420.0, v_world_pos.z);
+			float vine_elev = smoothstep(12.0, 34.0, v_world_pos.y) * (1.0 - smoothstep(185.0, 270.0, v_world_pos.y));
+			float vine_slope = smoothstep(0.05, 0.16, slope_steep) * (1.0 - smoothstep(0.46, 0.66, slope_steep));
+			float vine_aspect = smoothstep(-0.08, 0.20, outer_wn.z);
+			float vine_w = clamp(vine_north_bank * vine_elev * vine_slope * vine_aspect * (1.0 - dense_forest * 0.35), 0.0, 1.0);
+			float vine_detail_fade = 1.0 - smoothstep(320.0, 520.0, cam_dist);
 
-			// Valais limestone/gneiss rock modulated by anti-tiled PBR cliff detail
-			float strata = 0.5 + 0.5 * sin(v_world_pos.y * 0.19 + canopy_n * 3.8);
-			vec3 rock_col = mix(vec3(0.12, 0.13, 0.16), vec3(0.25, 0.245, 0.26), strata * 0.65 + canopy_n * 0.35) * rock_detail_ratio;
-			vec3 town_col = mix(vec3(0.14, 0.14, 0.145), vec3(0.28, 0.27, 0.25), canopy_n);
+			vec2 vine_rot = vec2(v_world_pos.x * 0.92 + v_world_pos.z * 0.39, -v_world_pos.x * 0.39 + v_world_pos.z * 0.92);
+			vec2 parcel_cell = floor((vine_rot + vec2((macro_patch - 0.5) * 42.0, (mid_f - 0.5) * 42.0)) / 92.0);
+			float parcel_id = hash21(parcel_cell);
+			float parcel_angle = (parcel_id - 0.5) * 0.35;
+			float parcel_row_coord = (v_world_pos.y + (macro_patch - 0.5) * 6.5 + (micro_patch - 0.5) * 2.2) + vine_rot.x * (0.04 + parcel_angle * 0.12);
+			float parcel_spacing = mix(6.2, 9.8, fract(parcel_id * 3.7));
+			float terr_phase = fract(parcel_row_coord / parcel_spacing);
+			float terr_wall = smoothstep(0.76, 0.85, terr_phase) * (1.0 - smoothstep(0.89, 0.96, terr_phase));
+			float terr_shadow = smoothstep(0.68, 0.77, terr_phase) * (1.0 - smoothstep(0.77, 0.84, terr_phase));
+			float parcel_break = smoothstep(0.28, 0.72, value_noise(vine_rot * 0.022 + parcel_id * 11.3));
 
-			vec3 o_alb = mix(pasture_col, veg_col, clamp(om.g * 1.45, 0.0, 1.0));
-			o_alb = mix(o_alb, vine_col, vine_w * 0.96);
-			// Upper Mont d'Orge rocky crags: cool slate-grey rock exposure on dry hillside ridges
-			float crag_rock = clamp(rock_w + smoothstep(0.14, 0.32, slope_steep) * smoothstep(90.0, 210.0, v_world_pos.y) * 0.74, 0.0, 1.0);
-			o_alb = mix(o_alb, rock_col, crag_rock);
-			o_alb = mix(o_alb, town_col, clamp(om.b * 0.86, 0.0, 1.0) * (1.0 - rock_w * 0.72) * (1.0 - dense_forest * 0.85));
+			vec3 vine_russet = mix(vec3(0.185, 0.112, 0.068), vec3(0.145, 0.118, 0.066), micro_patch);
+			vec3 vine_olive = mix(vec3(0.088, 0.118, 0.048), vec3(0.128, 0.136, 0.058), canopy_n);
+			vec3 vine_emerald = mix(vec3(0.072, 0.122, 0.042), vec3(0.115, 0.148, 0.052), micro_patch);
+			vec3 vine_parcel_col = mix(mix(vine_olive, vine_emerald, smoothstep(0.25, 0.75, parcel_id)), vine_russet, smoothstep(0.42, 0.86, fract(parcel_id * 7.3) * 0.65 + macro_patch * 0.35));
+			vec3 vine_cohesive = mix(vine_olive, vine_russet, smoothstep(0.35, 0.78, macro_f * 0.6 + mid_f * 0.4));
+			vec3 terr_stone = vec3(0.30, 0.28, 0.25) * mix(0.82, 1.12, micro_patch);
+			vec3 vine_detailed = mix(vine_parcel_col, terr_stone, terr_wall * parcel_break * 0.36);
+			vine_detailed *= (1.0 - terr_shadow * parcel_break * 0.18);
+			vec3 vine_col = mix(vine_cohesive, vine_detailed, vine_detail_fade);
 
-			// Sharp snow/glacier contrast above ~1450m ASL (Haut de Cry crisp winter/autumn snowcap)
-			float alpine_snow_boost = smoothstep(720.0, 1180.0, v_world_pos.y) * smoothstep(0.26, 0.58, outer_wn.y);
-			float snow_eff = clamp(max(snow_blend, alpine_snow_boost * 0.95), 0.0, 1.0);
-			vec3 snow_col = mix(vec3(0.82, 0.87, 0.94), vec3(0.96, 0.97, 1.00), canopy_n) * snow_detail_ratio;
-			o_alb = mix(o_alb, snow_col, snow_eff * 0.96);
+			// Valais limestone/gneiss rock: cohesive cool-neutral alpine slate & warm scree (no mottled blotches or bands)
+			float strata_warp = (macro_f - 0.5) * 180.0 + (mid_f - 0.5) * 52.0;
+			float strata_low = 0.5 + 0.5 * sin((v_world_pos.y + v_world_pos.x * 0.06 + strata_warp) * 0.028);
+			float strata_mix = strata_low * 0.55 + mid_f * 0.45;
+			vec3 rock_base = mix(vec3(0.185, 0.192, 0.208), vec3(0.295, 0.290, 0.286), strata_mix);
+			vec3 rock_warm = mix(vec3(0.215, 0.198, 0.180), vec3(0.305, 0.284, 0.262), macro_f * 0.6 + mid_f * 0.4);
+			vec3 rock_col = mix(rock_base, rock_warm, smoothstep(0.32, 0.78, macro_f) * 0.42) * rock_detail_ratio;
+			vec3 town_col = mix(vec3(0.16, 0.158, 0.155), vec3(0.28, 0.27, 0.25), canopy_n);
+
+			// Smooth out blocky outer_mask_tex islands with FBM so distant foothills read continuously
+			float om_veg_smooth = clamp(smoothstep(0.10, 0.78, om.g + (macro_f - 0.5) * 0.18 + (mid_f - 0.5) * 0.10), 0.0, 1.0);
+			vec3 o_alb = mix(pasture_col, veg_col, om_veg_smooth);
+			o_alb = mix(o_alb, vine_col, vine_w * 0.90);
+			// Organic scree/crag exposure on genuinely steep alpine ridges (smooth noise breakup, no mottled dark blotches)
+			float crag_noise = (mid_f - 0.5) * 0.14 + (macro_f - 0.5) * 0.10;
+			float crag_rock = clamp(max(rock_w * 0.62, smoothstep(0.28, 0.56, slope_steep + crag_noise) * smoothstep(180.0, 380.0, v_world_pos.y) * 0.72), 0.0, 1.0);
+			o_alb = mix(o_alb, rock_col, crag_rock * (1.0 - dense_forest * 0.62));
+			// Gate misclassified om.b (blue) strictly to flat valley floor (<120m elevation, gentle slope) so distant slopes never get mottled grey blotches
+			float valley_urban_gate = (1.0 - smoothstep(65.0, 145.0, v_world_pos.y)) * (1.0 - smoothstep(0.08, 0.22, slope_steep));
+			o_alb = mix(o_alb, town_col, clamp(om.b * 0.80, 0.0, 1.0) * valley_urban_gate * (1.0 - rock_w * 0.72) * (1.0 - dense_forest * 0.85));
+
+			// Organic alpine snowline above ~1450m ASL (soft FBM breakup, zero stark islands inside snow)
+			float snow_elev_warp = (macro_f - 0.5) * 260.0 + (mid_f - 0.5) * 110.0;
+			float alpine_snow_boost = smoothstep(760.0, 1340.0, v_world_pos.y + snow_elev_warp) * smoothstep(0.22, 0.66, outer_wn.y + (mid_f - 0.5) * 0.14);
+			float snow_eff = clamp(max(snow_blend, alpine_snow_boost * 0.96), 0.0, 1.0);
+			vec3 snow_col = mix(vec3(0.76, 0.82, 0.91), vec3(0.95, 0.96, 0.99), canopy_n * 0.55 + mid_f * 0.45) * snow_detail_ratio;
+			o_alb = mix(o_alb, snow_col, snow_eff * 0.95);
+
+			// Very gentle multi-scale analytical bump on outer rock/pasture slopes (subtle relief, zero foil crinkling)
+			if (cam_dist < 5500.0 && o_water < 0.5) {
+				float bump_fade = 1.0 - smoothstep(2200.0, 5500.0, cam_dist);
+				float bump_amp = mix(0.05, 0.10, clamp(rock_w + crag_rock * 0.5, 0.0, 1.0)) * (1.0 - snow_eff * 0.75) * bump_fade;
+				float b_eps = 24.0;
+				float b_c = value_noise(v_world_pos.xz * 0.0085 + vec2(3.7, 9.1));
+				float b_x = value_noise((v_world_pos.xz + vec2(b_eps, 0.0)) * 0.0085 + vec2(3.7, 9.1));
+				float b_z = value_noise((v_world_pos.xz + vec2(0.0, b_eps)) * 0.0085 + vec2(3.7, 9.1));
+				vec3 b_pert = vec3((b_c - b_x) * bump_amp * 0.65, 0.0, (b_c - b_z) * bump_amp * 0.65);
+				outer_wn = normalize(outer_wn + b_pert);
+			}
+
+			// 6-step outer_dem_tex sun-angle ridge self-shadowing (Ghost of Tsushima style, outer horizon ridges)
+			if (outer_w > 0.25 && border_dist > 300.0 && rtd_sun_bounce_dir.w > 0.01) {
+				vec3 sdir = rtd_sun_bounce_dir.xyz;
+				float s_xz_len = length(sdir.xz);
+				if (s_xz_len > 0.02 && sdir.y > 0.03) {
+					vec2 s_dir_xz = sdir.xz / s_xz_len;
+					float sun_elev_slope = sdir.y / s_xz_len;
+					float h_orig = sample_sion_outer_dem(v_world_pos.xz);
+					float max_occ = 0.0;
+					const float STEP_DISTS[6] = float[6](180.0, 420.0, 820.0, 1480.0, 2500.0, 4000.0);
+					for (int si = 0; si < 6; ++si) {
+						float td = STEP_DISTS[si];
+						float h_tap = sample_sion_outer_dem(v_world_pos.xz + s_dir_xz * td);
+						float occ = (h_tap - h_orig - td * sun_elev_slope) / max(36.0, td * 0.18);
+						max_occ = max(max_occ, occ);
+					}
+					float ridge_vis = 1.0 - clamp(max_occ, 0.0, 1.0);
+					vec3 shadow_tint = mix(vec3(0.54, 0.66, 0.88), vec3(1.0), ridge_vis);
+					o_alb *= mix(vec3(1.0), shadow_tint, outer_w * 0.82);
+				}
+			}
 
 			vec3 outer_water_col = vec3(0.020, 0.060, 0.074);
 			o_alb = mix(o_alb, outer_water_col, o_water * 0.92);
