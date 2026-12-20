@@ -162,7 +162,7 @@ public sealed class SkyVisibilitySystem
         registerGlobal("rtd_sky_vis_map", RenderingServer.GlobalShaderParameterType.Sampler2D, _dummySkyVisTex);
         registerGlobal("rtd_h_occ_map", RenderingServer.GlobalShaderParameterType.Sampler2D, _dummyHOccTex);
         registerGlobal("rtd_sun_bounce_dir", RenderingServer.GlobalShaderParameterType.Vec4, new Vector4(0.45f, 0.55f, 0.70f, 0f));
-        registerGlobal("rtd_sun_bounce_color", RenderingServer.GlobalShaderParameterType.Vec3, new Vector3(1.0f, 0.88f, 0.72f));
+        registerGlobal("rtd_sun_bounce_color", RenderingServer.GlobalShaderParameterType.Vec4, new Vector4(1.0f, 0.88f, 0.72f, 0f));
 
         if (RenderingServer.GetRenderingDevice() is not null)
         {
@@ -194,7 +194,7 @@ public sealed class SkyVisibilitySystem
         Vector3 nightTint = new(0.68f, 0.80f, 1.0f);
         float tintBlend = sunBounceStrength > 1e-5f ? moonBounce / sunBounceStrength : nf;
         Vector3 tint = dayTint.Lerp(nightTint, tintBlend);
-        Vector3 bounceCol = new(tint.X * sunColor.R, tint.Y * sunColor.G, tint.Z * sunColor.B);
+        Vector4 bounceCol = new(tint.X * sunColor.R, tint.Y * sunColor.G, tint.Z * sunColor.B, dayBounce);
         RenderingServer.GlobalShaderParameterSet("rtd_sun_bounce_dir", new Vector4(liveSunDir.X, liveSunDir.Y, liveSunDir.Z, sunBounceStrength));
         RenderingServer.GlobalShaderParameterSet("rtd_sun_bounce_color", bounceCol);
     }

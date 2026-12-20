@@ -713,9 +713,15 @@ void fragment() {
 
 		NORMAL = normalize((VIEW_MATRIX * vec4(world_normal, 0.0)).xyz);
 		ALBEDO = clamp(alb * mix(0.75, 1.02, v_ao), 0.0, 1.0);
+		float street_terrain_y = wp.y;
+		if (has_base_dem > 0.5 && rtd_sky_vis_params.w > 0.001) {
+			float max_idx = dem_grid_res - 1.0;
+			vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
+			street_terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+		}
 		vec3 bounce_gi;
 		apply_sky_visibility_and_bounce(
-			wp, wn, ALBEDO, wp.y,
+			wp, wn, ALBEDO, street_terrain_y,
 			clamp(pbr_ao, 0.25, 1.0), 0.35,
 			AO, AO_LIGHT_AFFECT, bounce_gi);
 		EMISSION = bounce_gi;

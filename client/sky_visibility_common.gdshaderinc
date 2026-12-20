@@ -6,7 +6,7 @@ global uniform sampler2D rtd_sky_vis_map; // RGBA8: (sin_E, sin_W, sin_S, sin_N)
 global uniform sampler2D rtd_h_occ_map;   // R16F 6-mip max-height pyramid
 global uniform vec4 rtd_sky_vis_params;   // x=-halfMap, y=1/mapSize, z=texelSizeM, w=strength (0 when SDFGI On)
 global uniform vec4 rtd_sun_bounce_dir;   // xyz=liveSunDir, w=sunBounceStrength (0 at night / overcast / SDFGI)
-global uniform vec3 rtd_sun_bounce_color; // map-calibrated warm facade bounce tint * sunColor
+global uniform vec4 rtd_sun_bounce_color; // rgb=map-calibrated warm facade bounce tint * sunColor, w=dayBounce (0 at night)
 
 void apply_sky_visibility_and_bounce(
 	vec3 wp,
@@ -62,21 +62,35 @@ void apply_sky_visibility_and_bounce(
 	vec4 blocked = mix(s_eff * s_eff, s_eff, wall_mask * 0.75);
 	float sky_vis = clamp(1.0 - dot(w_hemi, blocked), 0.0, 1.0);
 
-	// 5. Apply macro sky_vis strictly to indirect/ambient AO while preserving exact direct-light micro-AO.
-	float macro_ao = mix(1.0, clamp(sky_vis, 0.18, 1.0), strength * edge_fade);
-	float total_ao = clamp(base_ao * macro_ao, 0.12, 1.0);
+	// 5. Apply macro sky_vis strictly to indirect/ambient AO while preserving exact direct-light micro-AO
+	//    and local SSAO/base_ao contact shadows. Floors account for residual multi-bounce in Alpine stone/stucco canyons.
+	float macro_ao = mix(1.0, clamp(sky_vis, 0.40, 1.0), strength * edge_fade);
+	float total_ao = clamp(base_ao * macro_ao, 0.28, 1.0);
 	out_ao = total_ao;
 	out_ao_light_affect = base_ao_light_affect * (1.0 - base_ao) / max(1e-4, 1.0 - total_ao);
 
-	// 6. Dynamic Sun-Facing Facade Bounce GI (0 per-frame rebaking; gated to 0 at night / overcast / SDFGI):
+	// 6. Dynamic Sun-Facing Facade Bounce + Isotropic Sunlit-Canyon Multi-Bounce GI (0 per-frame rebaking; no SDFGI):
 	//    A blocker in direction d has a facade facing -d, sunlit by max(0, dot(-d, sun_dir.xz)).
 	float bounce_gate = rtd_sun_bounce_dir.w * strength * edge_fade;
-	if (bounce_gate > 0.005) {
+	float day_bounce_gate = rtd_sun_bounce_color.w * strength * edge_fade;
+	if (bounce_gate > 0.005 || day_bounce_gate > 0.005) {
 		vec3 sdir = rtd_sun_bounce_dir.xyz;
 		float sun_elev_w = smoothstep(0.03, 0.25, sdir.y);
 		vec4 sun_lit = max(vec4(0.0), vec4(-sdir.x, sdir.x, -sdir.z, sdir.z)) * sun_elev_w;
-		// Weight by opposing wall angular height (s_eff), receiver facing (w_hemi), and sunlit facade factor.
-		float bounce_irrad = dot(w_hemi * s_eff, sun_lit) * bounce_gate * 0.14;
-		out_bounce_gi = albedo * rtd_sun_bounce_color * bounce_irrad;
+		// Directional 1-bounce from sun-lit opposing facade (also carries subtle moonlit bounce at night).
+		float dir_bounce = dot(w_hemi * s_eff, sun_lit) * bounce_gate * 0.34;
+		vec3 bounce_acc = rtd_sun_bounce_color.rgb * dir_bounce;
+
+		// Isotropic sunlit-canyon indirect multi-bounce (strictly 0 at night via day_bounce_gate, and 0 on open plazas):
+		// keeps narrow cream-walled Old Town alleys readable even when sun grazes perpendicular to the alley axis.
+		if (day_bounce_gate > 0.005) {
+			float enclosure = clamp(1.0 - sky_vis, 0.0, 1.0);
+			float canyon_w = smoothstep(0.16, 0.62, enclosure);
+			float floor_bias = mix(0.36, 1.0, smoothstep(0.30, 0.85, wn.y));
+			float multi_irrad = canyon_w * floor_bias * sun_elev_w * day_bounce_gate * 0.44;
+			vec3 canyon_tint = mix(rtd_sun_bounce_color.rgb, vec3(0.60, 0.76, 1.0), 0.32);
+			bounce_acc += canyon_tint * multi_irrad;
+		}
+		out_bounce_gi = albedo * bounce_acc;
 	}
 }
