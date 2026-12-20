@@ -48,7 +48,7 @@ void start() {
 	ACTIVE = true;
 	float pType = floor(CUSTOM.w + 0.001);
 
-	if (pType > 2.5) {
+	if (abs(pType - 3.0) < 0.5) {
 		// Type 3: MuzzleStarburst stays stationary at muzzle
 		VELOCITY = vec3(0.0);
 		TRANSFORM[0].xyz = vec3(1.0, 0.0, 0.0);
@@ -63,32 +63,38 @@ void start() {
 		float r4 = hash01(seed + 257u);
 		float r5 = hash01(seed + 509u);
 
-		// Wide log-normal speed dispersion (0.25x..2.8x) + 3D directional chaos to shatter radial shell fans
-		float gauss = (r0 + r1 - 1.0) * 1.45;
-		float speedMult = clamp(exp(gauss * 0.72), 0.25, 2.80);
-		float baseSpeed = length(VELOCITY);
-		vec3 dirJitter = vec3(r2 * 2.0 - 1.0, r4 * 2.0 - 1.0, r5 * 2.0 - 1.0);
-		VELOCITY = VELOCITY * speedMult + dirJitter * (baseSpeed * 0.30);
+		if (pType > 3.5) {
+			// Type 4: AshFlake - gentle curl-drifting wafer spawning exactly at emitter origin
+			float ashSpeedMult = mix(0.45, 1.65, r0);
+			float baseSpeed = length(VELOCITY);
+			vec3 dirJitter = vec3(r2 * 2.0 - 1.0, r4 * 2.0 - 1.0, r5 * 2.0 - 1.0);
+			VELOCITY = VELOCITY * ashSpeedMult + dirJitter * (baseSpeed * 0.22);
+			CUSTOM.y = 0.0;
 
-		// Sub-frame / burst-window birth offset (0..55ms) with immediate curl + gravity advection
-		float dt0 = r3 * 0.055;
-		vec3 curl0 = aetheriaCurl(TRANSFORM[3].xyz, 3.0, 0.90, TIME);
-		if (pType < 0.5) {
-			VELOCITY += curl0 * (18.0 * dt0);
-			VELOCITY.y -= 11.0 * dt0;
-		} else if (pType < 1.5) {
-			VELOCITY += curl0 * (14.0 * dt0);
-			VELOCITY.y += 2.6 * dt0;
+			// Pack tumble angle, tumble angular velocity (rad/s), and per-flake seed in TRANSFORM[1]
+			float tumbleAngle = r1 * 6.2831853;
+			float tumbleRate = mix(2.2, 6.8, r3) * (r4 < 0.5 ? -1.0 : 1.0);
+			TRANSFORM[0].xyz = VELOCITY;
+			TRANSFORM[1].xyz = vec3(tumbleAngle, tumbleRate, r5);
+			TRANSFORM[2].xyz = vec3(0.0, 0.0, 1.0);
 		} else {
-			VELOCITY += curl0 * (10.0 * dt0);
-			VELOCITY.y -= 1.2 * dt0;
-		}
-		TRANSFORM[3].xyz += VELOCITY * dt0;
-		CUSTOM.y = min(CUSTOM.z * 0.35, dt0 * 0.65);
+			// Log-normal speed dispersion with tight directional jitter so C# reflection cones stay sharp
+			float gauss = (r0 + r1 - 1.0) * 1.35;
+			float speedMult = pType < 0.5
+				? clamp(exp(gauss * 0.55), 0.42, 2.05)
+				: clamp(exp(gauss * 0.68), 0.30, 2.40);
+			float jitterScale = pType < 0.5 ? 0.08 : 0.24;
+			float baseSpeed = length(VELOCITY);
+			vec3 dirJitter = vec3(r2 * 2.0 - 1.0, r4 * 2.0 - 1.0, r5 * 2.0 - 1.0);
+			VELOCITY = VELOCITY * speedMult + dirJitter * (baseSpeed * jitterScale);
 
-		TRANSFORM[0].xyz = VELOCITY;
-		TRANSFORM[1].xyz = vec3(0.0, 1.0, 0.0);
-		TRANSFORM[2].xyz = vec3(0.0, 0.0, 1.0);
+			// Zero birth jump: particles spawn directly at the emitter origin for accurate slow-mo motion.
+			CUSTOM.y = 0.0;
+
+			TRANSFORM[0].xyz = VELOCITY;
+			TRANSFORM[1].xyz = vec3(0.0, 1.0, 0.0);
+			TRANSFORM[2].xyz = vec3(0.0, 0.0, 1.0);
+		}
 	}
 }
 
@@ -102,7 +108,7 @@ void process() {
 		float pType = floor(CUSTOM.w + 0.001);
 		float drag = fract(CUSTOM.w) * 20.0;
 
-		if (pType > 2.5) {
+		if (abs(pType - 3.0) < 0.5) {
 			// Type 3: MuzzleStarburst (stationary HDR flash)
 			VELOCITY = vec3(0.0);
 			TRANSFORM[0].xyz = vec3(1.0, 0.0, 0.0);
@@ -118,37 +124,65 @@ void process() {
 
 			vec3 flowVel = flowSample.rgb;
 			float shockP = flowSample.a;
-			vec3 curl = aetheriaCurl(worldPos, 3.2, 0.85, TIME);
 
-			if (pType < 0.5) {
-				// Type 0: VelocitySpark (ballistic + wispy Tri3D curl streams + flow drag + shock kick)
-				VELOCITY += (flowVel - VELOCITY) * min(1.0, drag * DELTA);
-				VELOCITY += curl * (22.0 * DELTA);
-				VELOCITY.y -= 11.0 * DELTA;
+			if (pType > 3.5) {
+				// Type 4: AshFlake (drag-entrained curl drift, gentle flutter, slow settle/thermal lift)
+				float tumbleAngle = TRANSFORM[1].x;
+				float tumbleRate = TRANSFORM[1].y;
+				float flakeSeed = TRANSFORM[1].z;
+
+				vec3 curl = aetheriaCurl(worldPos, 2.6, 0.55, TIME);
+				float ashDrag = max(drag, 2.4);
+				VELOCITY += (flowVel - VELOCITY) * min(1.0, ashDrag * DELTA);
+				VELOCITY += curl * (9.5 * DELTA);
+
+				float flutterPhase = TIME * (2.6 + flakeSeed * 2.4) + tumbleAngle;
+				VELOCITY.x += cos(flutterPhase) * (1.8 * DELTA);
+				VELOCITY.z += sin(flutterPhase * 1.17) * (1.8 * DELTA);
+				// Slight buoyant lift early while warm, then gentle ash sink
+				float ageNorm = clamp(age / maxLife, 0.0, 1.0);
+				VELOCITY.y += mix(1.35, -1.05, ageNorm) * DELTA;
 				if (shockP > 0.20) {
-					VELOCITY += flowVel * (shockP * 0.55 * DELTA);
+					VELOCITY += flowVel * (shockP * 0.75 * DELTA);
 				}
-			} else if (pType < 1.5) {
-				// Type 1: BuoyantEmber (upward buoyancy + swirling Tri3D thermal streams)
-				VELOCITY += (flowVel - VELOCITY) * min(1.0, drag * DELTA);
-				VELOCITY += curl * (15.5 * DELTA);
-				VELOCITY.y += 3.0 * DELTA;
-				if (shockP > 0.20) {
-					VELOCITY += flowVel * (shockP * 0.70 * DELTA);
-				}
+
+				TRANSFORM[3].xyz += VELOCITY * DELTA;
+				TRANSFORM[0].xyz = VELOCITY;
+				TRANSFORM[1].xyz = vec3(tumbleAngle + tumbleRate * DELTA, tumbleRate, flakeSeed);
+				TRANSFORM[2].xyz = vec3(0.0, 0.0, 1.0);
 			} else {
-				// Type 2: DustMote (heavily flow-entrained ground grit + curl wisps)
-				float dustDrag = max(drag, 3.2);
-				VELOCITY += (flowVel - VELOCITY) * min(1.0, dustDrag * DELTA);
-				VELOCITY += curl * (11.0 * DELTA);
-				VELOCITY.y -= 1.2 * DELTA;
-			}
+				vec3 curl = aetheriaCurl(worldPos, 3.2, 0.85, TIME);
 
-			TRANSFORM[3].xyz += VELOCITY * DELTA;
-			// Pass world VELOCITY to gpu_sparks_draw.gdshader cleanly via MODEL_MATRIX[0]
-			TRANSFORM[0].xyz = VELOCITY;
-			TRANSFORM[1].xyz = vec3(0.0, 1.0, 0.0);
-			TRANSFORM[2].xyz = vec3(0.0, 0.0, 1.0);
+				if (pType < 0.5) {
+					// Type 0: VelocitySpark (ballistic + wispy Tri3D curl streams + flow drag + shock kick)
+					VELOCITY += (flowVel - VELOCITY) * min(1.0, drag * DELTA);
+					VELOCITY += curl * (18.0 * DELTA);
+					VELOCITY.y -= 11.0 * DELTA;
+					if (shockP > 0.20) {
+						VELOCITY += flowVel * (shockP * 0.55 * DELTA);
+					}
+				} else if (pType < 1.5) {
+					// Type 1: BuoyantEmber (upward buoyancy + swirling Tri3D thermal streams)
+					VELOCITY += (flowVel - VELOCITY) * min(1.0, drag * DELTA);
+					VELOCITY += curl * (15.5 * DELTA);
+					VELOCITY.y += 3.0 * DELTA;
+					if (shockP > 0.20) {
+						VELOCITY += flowVel * (shockP * 0.70 * DELTA);
+					}
+				} else {
+					// Type 2: DustMote (heavily flow-entrained ground grit + curl wisps)
+					float dustDrag = max(drag, 3.2);
+					VELOCITY += (flowVel - VELOCITY) * min(1.0, dustDrag * DELTA);
+					VELOCITY += curl * (11.0 * DELTA);
+					VELOCITY.y -= 1.2 * DELTA;
+				}
+
+				TRANSFORM[3].xyz += VELOCITY * DELTA;
+				// Pass world VELOCITY to gpu_sparks_draw.gdshader cleanly via MODEL_MATRIX[0]
+				TRANSFORM[0].xyz = VELOCITY;
+				TRANSFORM[1].xyz = vec3(0.0, 1.0, 0.0);
+				TRANSFORM[2].xyz = vec3(0.0, 0.0, 1.0);
+			}
 		}
 	}
 }

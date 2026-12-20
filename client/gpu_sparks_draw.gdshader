@@ -8,6 +8,7 @@ varying float v_ageNorm;
 varying float v_type;
 varying float v_camFade;
 varying float v_pxCov;
+varying float v_seed;
 
 void vertex() {
 	vec3 worldPos = MODEL_MATRIX[3].xyz;
@@ -21,6 +22,7 @@ void vertex() {
 	v_ageNorm = ageNorm;
 	v_type = pType;
 	v_uvCentered = UV * 2.0 - vec2(1.0);
+	v_seed = 0.0;
 
 	// Kite-stretch trick: rotate quad coordinates 45 degrees so pointed ears align directly along velocity:
 	// (-1,-1) -> u=-1,v=0 (tail tip); (+1,+1) -> u=+1,v=0 (nose tip); (+1,-1)/(-1,+1) -> v=±1 (side ears)
@@ -41,12 +43,33 @@ void vertex() {
 	} else {
 		vec3 toCam = toCamLen2 > 1e-6 ? toCamVec * inversesqrt(toCamLen2) : INV_VIEW_MATRIX[2].xyz;
 
-		if (pType > 2.5) {
+		if (abs(pType - 3.0) < 0.5) {
 			// Type 3: Stationary 4-point HDR muzzle starburst
 			v_pxCov = 1.0;
 			float pulse = sin(ageNorm * 3.14159265);
 			float sz = min(widthM * (0.65 + 0.45 * pulse), distToCam * 0.032);
 			vec3 displacedWorld = worldPos + camRight * (v_uvCentered.x * sz) + camUp * (v_uvCentered.y * sz);
+			MODELVIEW_MATRIX = VIEW_MATRIX;
+			VERTEX = displacedWorld;
+		} else if (pType > 3.5) {
+			// Type 4: Tumbling flaky ash wafer (spin + foreshortened flip)
+			float tumbleAngle = MODEL_MATRIX[1].x;
+			float flakeSeed = clamp(MODEL_MATRIX[1].z, 0.0, 1.0);
+			v_seed = flakeSeed;
+
+			float ca = cos(tumbleAngle);
+			float sa = sin(tumbleAngle);
+			vec3 rotRight = camRight * ca + camUp * sa;
+			vec3 rotUp = -camRight * sa + camUp * ca;
+			float flipScale = 0.22 + 0.78 * abs(sin(tumbleAngle * 1.37 + flakeSeed * 6.2831853));
+
+			float minAshPx = distToCam * 0.0011;
+			float physSz = clamp(widthM * mix(0.80, 1.20, flakeSeed), 0.025, 0.14);
+			float sz = min(max(physSz, minAshPx), distToCam * 0.018);
+			v_pxCov = clamp(physSz / max(sz, 1e-4), 0.25, 1.0);
+
+			float aspectY = mix(0.55, 0.92, flakeSeed) * flipScale;
+			vec3 displacedWorld = worldPos + rotRight * (v_uvCentered.x * sz) + rotUp * (v_uvCentered.y * sz * aspectY);
 			MODELVIEW_MATRIX = VIEW_MATRIX;
 			VERTEX = displacedWorld;
 		} else {
@@ -69,19 +92,27 @@ void vertex() {
 				physHalfW = clamp(widthM * (0.75 + 0.30 * ageNorm), 0.020, 0.055);
 				halfWidth = max(physHalfW, minGritPx);
 				halfLen = halfWidth + clamp(speed * 0.006, 0.01, 0.09);
+			} else if (pType > 0.5) {
+				// Type 1: BuoyantEmber (warmer, rounder glowing motes)
+				float minEmberPx = dist * 0.0012;
+				physHalfW = clamp(widthM * mix(0.84, 0.42, ageNorm), 0.014, 0.034);
+				halfWidth = max(physHalfW, minEmberPx);
+				float baseLen = clamp(halfWidth * 1.6 + speed * 0.014, 0.035, 0.28);
+				halfLen = max(halfWidth * 1.4, max(baseLen, minEmberPx * 2.2));
 			} else {
-				// Type 0 (VelocitySpark) & Type 1 (BuoyantEmber): crisp short punchy streaks (halfLen capped 0.04..0.16m)
+				// Type 0: VelocitySpark — lifted velocity-scaled slow-mo streaks (up to 0.58m halfLen at distance)
 				float minSparkPx = dist * 0.0012;
-				physHalfW = clamp(widthM * mix(0.82, 0.38, ageNorm), 0.012, 0.030);
+				physHalfW = clamp(widthM * mix(0.82, 0.36, ageNorm), 0.011, 0.028);
 				halfWidth = max(physHalfW, minSparkPx);
-				float baseLen = clamp(halfWidth * 1.6 + speed * 0.008, 0.04, 0.16);
-				halfLen = max(halfWidth * 1.8, min(0.16, max(baseLen, minSparkPx * 2.6)));
+				float ageStretch = mix(1.0, 0.60, ageNorm);
+				float baseLen = clamp((halfWidth * 1.8 + speed * 0.022) * ageStretch, 0.045, 0.58);
+				halfLen = max(halfWidth * 1.8, min(0.58, max(baseLen, minSparkPx * 2.8)));
 			}
 
 			// Near-camera angular cap so sparks & dust motes at 1.8-2.5m never blow up into giant halftone spears
-			float maxAngLen = dist * 0.022;
+			float maxAngLen = dist * 0.035;
 			halfLen = min(halfLen, maxAngLen);
-			halfWidth = min(halfWidth, maxAngLen * 0.32);
+			halfWidth = min(halfWidth, maxAngLen * 0.28);
 			v_pxCov = clamp(physHalfW / max(halfWidth, 1e-4), 0.22, 1.0);
 
 			vec3 displacedWorld = worldPos + axisWorld * (uKite * halfLen) + perpWorld * (vKite * halfWidth);
@@ -100,7 +131,7 @@ void fragment() {
 		discard;
 	}
 
-	if (v_type > 2.5) {
+	if (abs(v_type - 3.0) < 0.5) {
 		// 4-point HDR muzzle starburst
 		float r = length(v_uvCentered);
 		if (r > 1.0) {
@@ -116,6 +147,26 @@ void fragment() {
 		}
 		ALPHA = alpha;
 		ALBEDO = max(v_color.rgb, vec3(0.0)) * (1.0 + core * 0.95);
+	} else if (v_type > 3.5) {
+		// Irregular burnt-charcoal / pale-grey ash flake wafer
+		float ang = atan(v_uvCentered.y, v_uvCentered.x);
+		float edgeJagged = 0.72 + 0.16 * sin(ang * 3.0 + v_seed * 12.0) + 0.10 * sin(ang * 5.0 - v_seed * 19.0);
+		float r = length(v_uvCentered);
+		if (r > edgeJagged) {
+			discard;
+		}
+		float birthFade = smoothstep(0.0, 0.06, v_ageNorm);
+		float tailFade = smoothstep(1.0, 0.58, v_ageNorm);
+		float mask = smoothstep(edgeJagged, max(0.0, edgeJagged - 0.22), r);
+		float alpha = clamp(mask * birthFade * tailFade * clamp(v_color.a, 0.0, 1.0) * v_camFade * v_pxCov, 0.0, 1.0);
+		if (alpha < 0.01) {
+			discard;
+		}
+		ALPHA = alpha;
+		vec3 ashRgb = max(v_color.rgb, vec3(0.0));
+		// Subtle dying orange rim on freshly torn ash flecks cooling quickly into matte charcoal
+		float rimHot = smoothstep(edgeJagged - 0.28, edgeJagged, r) * smoothstep(0.28, 0.0, v_ageNorm) * step(0.80, v_seed);
+		ALBEDO = ashRgb + vec3(2.2, 0.55, 0.08) * rimHot;
 	} else if (v_type > 1.5) {
 		// Flow-entrained grit / dust mote
 		float r = length(v_kite);
@@ -134,7 +185,7 @@ void fragment() {
 		if (rKite > 1.0) {
 			discard;
 		}
-		float core = pow(clamp(1.0 - rKite, 0.0, 1.0), 1.45);
+		float core = pow(max(1.0 - rKite, 0.0), 1.45);
 		float hotCenter = smoothstep(0.50, 0.0, rKite);
 		float alpha = clamp(core * fade * 1.15 * v_pxCov, 0.0, 1.0);
 		if (alpha < 0.01) {

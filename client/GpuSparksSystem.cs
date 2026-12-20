@@ -16,6 +16,7 @@ public partial class GpuSparksSystem : Node3D
     public const int TypeBuoyantEmber = 1;
     public const int TypeDustMote = 2;
     public const int TypeMuzzleStarburst = 3;
+    public const int TypeAshFlake = 4;
 
     private const uint EmitFlagsAll = (uint)(
         GpuParticles3D.EmitFlags.Position |
@@ -119,14 +120,114 @@ public partial class GpuSparksSystem : Node3D
         EnsureInitialized();
         int scaled = ScaleBurstCount(count);
         Vector3 n = normal.LengthSquared() > 1e-4f ? normal.Normalized() : Vector3.Up;
+        BuildBasis(n, out Vector3 tangentA, out Vector3 tangentB);
         for (int i = 0; i < scaled; i++)
         {
-            Vector3 rand = new(NextSigned(), MathF.Abs(NextSigned()) + 0.28f, NextSigned());
-            Vector3 dir = (n * 0.65f + rand).Normalized();
+            Vector3 dir = SampleConeDirection(n, tangentA, tangentB, maxHalfAngleRad: 0.78f, focusPow: 1.25f);
             float spd = speed * (0.55f + 0.85f * NextFloat());
             float life = 0.24f + 0.34f * NextFloat();
-            Vector3 spawnPos = pos + new Vector3(NextSigned() * 0.14f, NextFloat() * 0.12f, NextSigned() * 0.14f);
+            Vector3 spawnPos = pos + n * 0.03f + tangentA * (NextSigned() * 0.03f) + tangentB * (NextSigned() * 0.03f);
             EmitRaw(spawnPos, dir * spd, hdrColor, widthM, life, TypeVelocitySpark, 0.85f);
+        }
+    }
+
+    /// <summary>
+    /// Emits impact sparks using an optional incoming projectile direction (<paramref name="inDir"/> = normalized
+    /// vector from shooter toward hit point). When supplied, grazing hits spray a tight bright specular ricochet
+    /// cone along <c>reflect(inDir, hitNormal)</c> surrounded by a wider molten spall fan; otherwise falls back
+    /// to a symmetric normal-aligned cone.
+    /// </summary>
+    public void EmitImpact(
+        Vector3 pos,
+        Vector3 hitNormal,
+        int count,
+        Color hdrColor,
+        float speed,
+        float widthM = 0.026f,
+        Vector3? inDir = null)
+    {
+        EnsureInitialized();
+        Vector3 n = hitNormal.LengthSquared() > 1e-4f ? hitNormal.Normalized() : Vector3.Up;
+        if (inDir is not { } rawIn || rawIn.LengthSquared() <= 1e-4f)
+        {
+            EmitSparkBurst(pos, n, count, hdrColor, speed, widthM);
+            return;
+        }
+
+        Vector3 incoming = rawIn.Normalized();
+        float dotIN = incoming.Dot(n);
+        if (dotIN >= 0f)
+        {
+            // Incoming direction points away from or parallel to surface back-face; fall back to normal cone.
+            EmitSparkBurst(pos, n, count, hdrColor, speed, widthM);
+            return;
+        }
+
+        int scaled = ScaleBurstCount(count);
+        Vector3 reflDir = incoming - n * (2f * dotIN);
+        if (reflDir.LengthSquared() < 1e-4f)
+        {
+            reflDir = n;
+        }
+        else
+        {
+            reflDir = reflDir.Normalized();
+        }
+
+        // Grazing factor: 0 = head-on perpendicular impact, 1 = shallow grazing ricochet.
+        float grazing = Math.Clamp(1f - MathF.Abs(dotIN), 0f, 1f);
+        float coreFraction = Mathf.Lerp(0.45f, 0.68f, grazing);
+        int coreCount = Math.Max(1, (int)MathF.Round(scaled * coreFraction));
+        float coreHalfAngle = Mathf.Lerp(0.56f, 0.22f, grazing);
+        float spallHalfAngle = Mathf.Lerp(0.95f, 0.66f, grazing);
+
+        Vector3 spallAxis = (reflDir * Mathf.Lerp(0.35f, 0.62f, grazing) + n * Mathf.Lerp(0.65f, 0.38f, grazing)).Normalized();
+        BuildBasis(reflDir, out Vector3 reflA, out Vector3 reflB);
+        BuildBasis(spallAxis, out Vector3 spallA, out Vector3 spallB);
+        BuildBasis(n, out Vector3 surfA, out Vector3 surfB);
+
+        Color hotCoreColor = new(hdrColor.R * 1.18f, hdrColor.G * 1.12f, hdrColor.B * 1.05f, hdrColor.A);
+        for (int i = 0; i < scaled; i++)
+        {
+            bool isCore = i < coreCount;
+            Vector3 dir = isCore
+                ? SampleConeDirection(reflDir, reflA, reflB, coreHalfAngle, focusPow: 1.55f)
+                : SampleConeDirection(spallAxis, spallA, spallB, spallHalfAngle, focusPow: 1.10f);
+
+            // Keep sparks from diving back through the armor plane.
+            float nd = dir.Dot(n);
+            if (nd < 0.05f)
+            {
+                dir = (dir + n * (0.06f - nd)).Normalized();
+            }
+
+            float spd = isCore
+                ? speed * (0.95f + 0.55f * NextFloat())
+                : speed * (0.48f + 0.62f * NextFloat());
+            float life = isCore
+                ? 0.22f + 0.28f * NextFloat()
+                : 0.28f + 0.36f * NextFloat();
+            Vector3 spawnPos = pos + n * 0.03f + surfA * (NextSigned() * 0.025f) + surfB * (NextSigned() * 0.025f);
+            EmitRaw(spawnPos, dir * spd, isCore ? hotCoreColor : hdrColor, isCore ? widthM : widthM * 0.90f, life, TypeVelocitySpark, isCore ? 0.72f : 1.05f);
+        }
+    }
+
+    public void EmitAshFlakes(Vector3 pos, int count, float spreadRadius = 1.4f, float speed = 2.6f, float widthM = 0.065f, float lifeMin = 1.6f, float lifeMax = 3.6f)
+    {
+        EnsureInitialized();
+        int scaled = ScaleBurstCount(count);
+        float minL = MathF.Max(0.25f, lifeMin);
+        float maxL = MathF.Max(minL + 0.1f, lifeMax);
+        for (int i = 0; i < scaled; i++)
+        {
+            float ang = NextFloat() * MathF.Tau;
+            float r = MathF.Sqrt(NextFloat()) * MathF.Max(0.05f, spreadRadius);
+            Vector3 spawnPos = pos + new Vector3(MathF.Cos(ang) * r, NextFloat() * MathF.Max(0.2f, spreadRadius * 0.55f), MathF.Sin(ang) * r);
+            Vector3 vel = new(NextSigned() * speed, 0.8f + NextFloat() * (speed * 1.15f), NextSigned() * speed);
+            float shade = Mathf.Lerp(0.06f, 0.44f, NextFloat());
+            Color ashColor = new(shade, shade * 0.96f, shade * 0.92f, 0.90f);
+            float life = Mathf.Lerp(minL, maxL, NextFloat());
+            EmitRaw(spawnPos, vel, ashColor, widthM, life, TypeAshFlake, 2.6f);
         }
     }
 
@@ -251,6 +352,27 @@ public partial class GpuSparksSystem : Node3D
             new Color(widthM, 0f, lifetimeSec, packedTypeAndDrag),
             EmitFlagsAll);
         TotalEmittedCount++;
+    }
+
+    private static void BuildBasis(Vector3 axis, out Vector3 tangentA, out Vector3 tangentB)
+    {
+        Vector3 refVec = MathF.Abs(axis.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
+        tangentA = refVec.Cross(axis);
+        if (tangentA.LengthSquared() < 1e-6f)
+        {
+            tangentA = Vector3.Right;
+        }
+        tangentA = tangentA.Normalized();
+        tangentB = axis.Cross(tangentA).Normalized();
+    }
+
+    private Vector3 SampleConeDirection(Vector3 axis, Vector3 tangentA, Vector3 tangentB, float maxHalfAngleRad, float focusPow)
+    {
+        float u = MathF.Pow(NextFloat(), focusPow);
+        float cosTheta = Mathf.Lerp(1f, MathF.Cos(maxHalfAngleRad), u);
+        float sinTheta = MathF.Sqrt(MathF.Max(0f, 1f - cosTheta * cosTheta));
+        float phi = NextFloat() * MathF.Tau;
+        return (axis * cosTheta + (tangentA * MathF.Cos(phi) + tangentB * MathF.Sin(phi)) * sinTheta).Normalized();
     }
 
     private float NextFloat()
