@@ -284,9 +284,9 @@ public partial class SionTileOccluderRenderer : Node3D
             TileOccluderEntry entry = _tiles[i];
             if (entry.Instance is not null)
             {
-                entry.Instance.Occluder = null;
                 if (IsInstanceValid(entry.Instance))
                 {
+                    entry.Instance.Occluder = null;
                     if (entry.Instance.GetParent() == this)
                     {
                         RemoveChild(entry.Instance);

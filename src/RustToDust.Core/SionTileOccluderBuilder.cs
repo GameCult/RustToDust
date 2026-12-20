@@ -35,11 +35,12 @@ namespace RustToDust.Core
     /// <summary>
     /// Builds conservative closed-box triangle soup (<c>Vector3[] vertices, int[] indices</c>)
     /// for Godot <c>ArrayOccluder3D</c> per 192m Sion city tile.
-    /// Only completely intact, non-landmark buildings >= 25 m^2 footprint and >= 5.0 m height
-    /// emit a single oriented 12-triangle box derived from their solid <c>Plinth</c> and
-    /// <c>FloorSlab + WallBay</c> geometry, strictly inscribed inside the solid cap triangulation
-    /// with >= 0.45 m horizontal edge clearance and >= 0.35 m vertical inset so corners, alleys,
-    /// pitched roofs, stepped podiums, and damaged/breached buildings never suffer false occlusion popping.
+    /// Only completely intact, non-landmark, enclosed buildings >= 25 m^2 footprint and >= 5.0 m
+    /// height emit a single oriented 12-triangle box derived from their solid <c>Plinth</c> or
+    /// <c>FloorSlab</c> cap triangulation, strictly inscribed with >= 0.45 m horizontal edge
+    /// clearance and clamped <= <c>min(localCapY) - 0.35 m</c> over a 5x5 interior sample grid
+    /// (plus interior cap vertices) so sloped terraces, pitched roofs, open-air bleachers, and
+    /// damaged/breached buildings never suffer false occlusion popping.
     /// </summary>
     public static class SionTileOccluderBuilder
     {
@@ -49,7 +50,11 @@ namespace RustToDust.Core
         public const float MinHeightMeters = 5.0f;
         public const float MinBoxSpanMeters = 0.25f;
 
-        private readonly record struct Tri2D(float X0, float Z0, float X1, float Z1, float X2, float Z2);
+        private readonly record struct Tri3D(
+            float X0, float Y0, float Z0,
+            float X1, float Y1, float Z1,
+            float X2, float Y2, float Z2);
+
         private readonly record struct Edge2D(float Ax, float Az, float Bx, float Bz);
         private readonly record struct EdgeUv(float Au, float Av, float Bu, float Bv);
 
@@ -137,16 +142,22 @@ namespace RustToDust.Core
             return TryComputeConservativeBuildingBox(catalog, tile, in b, out box);
         }
 
-        public static bool IsPointStrictlyInsideSolidCap(
+        /// <summary>
+        /// Audits that a conservative occluder box's 5x5 horizontal sample grid is 100% covered
+        /// by at least one solid <c>Plinth</c> or <c>FloorSlab</c> cap surface whose local cap
+        /// height across all 25 points is >= <paramref name="box"/>.<see cref="ConservativeOccluderBox.MaxY"/>
+        /// and whose horizontal edge clearance at all 4 corners meets <paramref name="minCornerClearanceM"/>.
+        /// </summary>
+        public static bool ValidateBoxAgainstSolidCaps(
             SionCityCatalog catalog,
             ushort buildingId,
-            float worldX,
-            float worldZ,
-            float boxMaxY,
-            out float edgeClearanceMeters)
+            in ConservativeOccluderBox box,
+            out float minCornerClearanceM,
+            out float minLocalCapY)
         {
             ArgumentNullException.ThrowIfNull(catalog);
-            edgeClearanceMeters = 0f;
+            minCornerClearanceM = 0f;
+            minLocalCapY = float.NaN;
             if (buildingId >= catalog.Buildings.Count)
             {
                 return false;
@@ -161,17 +172,7 @@ namespace RustToDust.Core
 
             ReadOnlySpan<CgaZoneMeta> zones = catalog.GetZonesForBuilding(buildingId);
             ref readonly RcgaBuildingHeader bh = ref tile.Buildings[b.LocalSlot];
-            float plinthMaxY = float.NegativeInfinity;
-            for (int z = 0; z < bh.ZoneCount && z < zones.Length; z++)
-            {
-                if (zones[z].Kind == CgaZoneKind.Plinth && !zones[z].IsOverpassDeck && !zones[z].IsElevatedSpan)
-                {
-                    plinthMaxY = MathF.Max(plinthMaxY, zones[z].BoundsMax.Y);
-                }
-            }
-
-            bool requireFloorSlab = boxMaxY > plinthMaxY;
-            var tris = new List<Tri2D>(16);
+            var tris = new List<Tri3D>(16);
 
             for (int z = 0; z < bh.ZoneCount && z < zones.Length; z++)
             {
@@ -180,33 +181,75 @@ namespace RustToDust.Core
                 {
                     continue;
                 }
-                if (requireFloorSlab)
+                if (zm.Kind != CgaZoneKind.Plinth && zm.Kind != CgaZoneKind.FloorSlab)
                 {
-                    if (zm.Kind != CgaZoneKind.FloorSlab) continue;
-                }
-                else
-                {
-                    if (zm.Kind != CgaZoneKind.Plinth && zm.Kind != CgaZoneKind.FloorSlab) continue;
+                    continue;
                 }
                 tris.Clear();
-                ExtractUpwardCapTriangles2D(tile, in bh, z, tris);
-                if (tris.Count == 0 || !IsPointInTriangles2D(tris, worldX, worldZ))
+                ExtractUpwardCapTriangles3D(tile, in bh, z, tris);
+                if (tris.Count == 0)
                 {
                     continue;
                 }
+
+                if (!SampleBoxGridAgainstCaps(in box, tris, out float capMinY))
+                {
+                    continue;
+                }
+                if (box.MaxY > capMinY - VerticalInsetMeters + 0.05f)
+                {
+                    continue;
+                }
+
                 List<Edge2D> edges = ExtractBoundaryEdges(tris);
-                if (edges.Count == 0)
+                if (edges.Count < 3)
                 {
                     continue;
                 }
-                float d = MathF.Sqrt(MinDistSqToEdges2D(edges, worldX, worldZ));
-                if (d > edgeClearanceMeters)
+
+                float worstCornerDist = float.PositiveInfinity;
+                for (int su = -1; su <= 1; su += 2)
                 {
-                    edgeClearanceMeters = d;
+                    for (int sv = -1; sv <= 1; sv += 2)
+                    {
+                        Vector2 pt = box.GetCornerXz(su, sv);
+                        float d = MathF.Sqrt(MinDistSqToEdges2D(edges, pt.X, pt.Y));
+                        if (d < worstCornerDist)
+                        {
+                            worstCornerDist = d;
+                        }
+                    }
+                }
+
+                if (worstCornerDist > minCornerClearanceM)
+                {
+                    minCornerClearanceM = worstCornerDist;
+                    minLocalCapY = capMinY;
                 }
             }
 
-            return edgeClearanceMeters > 0f;
+            return float.IsFinite(minLocalCapY);
+        }
+
+        private static bool IsExcludedStructure(in CgaBuildingMeta b)
+        {
+            if (b.ZoneCount == 0 ||
+                SionCityCatalog.ShouldDeferPlinthToWalls(in b) ||
+                b.Name.StartsWith("SBB Catenary", StringComparison.OrdinalIgnoreCase) ||
+                b.Name.StartsWith("hero:", StringComparison.OrdinalIgnoreCase) ||
+                b.Name.Contains("Stade", StringComparison.OrdinalIgnoreCase) ||
+                b.Name.Contains("Stand", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (b.Name.Contains("Pont", StringComparison.OrdinalIgnoreCase) &&
+                !b.Name.Contains("Grand-Pont", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return false;
         }
 
         private static bool TryComputeConservativeBuildingBox(
@@ -217,12 +260,7 @@ namespace RustToDust.Core
         {
             box = default;
 
-            if (b.ZoneCount == 0 ||
-                b.LocalSlot >= tile.Buildings.Length ||
-                SionCityCatalog.ShouldDeferPlinthToWalls(in b) ||
-                b.Name.StartsWith("SBB Catenary", StringComparison.OrdinalIgnoreCase) ||
-                (b.Name.Contains("Pont", StringComparison.OrdinalIgnoreCase) &&
-                 !b.Name.Contains("Grand-Pont", StringComparison.OrdinalIgnoreCase)))
+            if (IsExcludedStructure(in b) || b.LocalSlot >= tile.Buildings.Length)
             {
                 return false;
             }
@@ -239,29 +277,9 @@ namespace RustToDust.Core
                 return false;
             }
 
-            float firstRoofMinY = float.PositiveInfinity;
-            for (int z = 0; z < zones.Length; z++)
-            {
-                ref readonly CgaZoneMeta zm = ref zones[z];
-                if (zm.Kind == CgaZoneKind.RoofSegment && !zm.IsOverpassDeck && !zm.IsElevatedSpan)
-                {
-                    if (zm.BoundsMin.Y < firstRoofMinY)
-                    {
-                        firstRoofMinY = zm.BoundsMin.Y;
-                    }
-                }
-            }
-
             bool hasPlinth = false;
             float plinthMinY = float.PositiveInfinity;
-            float plinthMaxY = float.NegativeInfinity;
-            int plinthZoneIdx = -1;
-
-            int highestSlabZoneIdx = -1;
-            float highestSlabMaxY = float.NegativeInfinity;
-
-            float mainWallMaxY = float.NegativeInfinity;
-            bool hasMainWalls = false;
+            var plinthUnionTris = new List<Tri3D>(16);
 
             for (int z = 0; z < zones.Length && z < bh.ZoneCount; z++)
             {
@@ -270,114 +288,77 @@ namespace RustToDust.Core
                 {
                     continue;
                 }
-
                 if (zm.Kind == CgaZoneKind.Plinth)
                 {
                     hasPlinth = true;
                     plinthMinY = MathF.Min(plinthMinY, zm.BoundsMin.Y);
-                    if (zm.BoundsMax.Y > plinthMaxY)
-                    {
-                        plinthMaxY = zm.BoundsMax.Y;
-                        plinthZoneIdx = z;
-                    }
+                    ExtractUpwardCapTriangles3D(tile, in bh, z, plinthUnionTris);
                 }
-                else if (zm.Kind == CgaZoneKind.FloorSlab)
-                {
-                    if (zm.BoundsMin.Y < firstRoofMinY && zm.BoundsMax.Y > highestSlabMaxY)
-                    {
-                        highestSlabMaxY = zm.BoundsMax.Y;
-                        highestSlabZoneIdx = z;
-                    }
-                }
-                else if (zm.Kind == CgaZoneKind.WallBay)
-                {
-                    if (zm.BoundsMin.Y < firstRoofMinY)
-                    {
-                        hasMainWalls = true;
-                        if (zm.BoundsMax.Y > mainWallMaxY)
-                        {
-                            mainWallMaxY = zm.BoundsMax.Y;
-                        }
-                    }
-                }
-            }
-
-            if (!hasPlinth && highestSlabZoneIdx < 0)
-            {
-                return false;
-            }
-
-            float baseMinY = hasPlinth ? plinthMinY : zones[highestSlabZoneIdx].BoundsMin.Y;
-            var plinthTris = new List<Tri2D>(16);
-            if (plinthZoneIdx >= 0)
-            {
-                ExtractUpwardCapTriangles2D(tile, in bh, plinthZoneIdx, plinthTris);
             }
 
             bool hasBest = false;
             ConservativeOccluderBox bestBox = default;
             float bestVol = 0f;
 
-            // Candidate 1: Solid Plinth volume alone (covers stepped podiums / single-zone monoliths).
-            if (plinthTris.Count > 0 && plinthMaxY - plinthMinY >= MinHeightMeters)
+            var zoneTris = new List<Tri3D>(16);
+
+            // Evaluate each solid Plinth zone (clamped strictly to <= min(localCapY) - 0.35 m).
+            for (int z = 0; z < zones.Length && z < bh.ZoneCount; z++)
             {
+                ref readonly CgaZoneMeta zm = ref zones[z];
+                if (zm.IsOverpassDeck || zm.IsElevatedSpan || zm.Kind != CgaZoneKind.Plinth)
+                {
+                    continue;
+                }
+                zoneTris.Clear();
+                ExtractUpwardCapTriangles3D(tile, in bh, z, zoneTris);
+                if (zoneTris.Count == 0)
+                {
+                    continue;
+                }
+
                 if (TryBuildBoxFromCapTriangles(
-                    plinthTris,
-                    plinthMinY,
-                    plinthMaxY,
+                    zoneTris,
+                    zm.BoundsMin.Y,
                     supportBaseTris: null,
-                    out ConservativeOccluderBox plinthBox,
-                    out float plinthVol))
+                    out ConservativeOccluderBox candBox,
+                    out float candVol) &&
+                    (!hasBest || candVol > bestVol))
                 {
                     hasBest = true;
-                    bestBox = plinthBox;
-                    bestVol = plinthVol;
+                    bestBox = candBox;
+                    bestVol = candVol;
                 }
             }
 
-            // Candidate 2: Full-height main building core (Plinth base up to FloorSlab/main WallBay eave).
-            float upperTopY = hasMainWalls
-                ? (highestSlabZoneIdx >= 0 ? MathF.Min(mainWallMaxY, MathF.Max(highestSlabMaxY + 0.2f, mainWallMaxY)) : mainWallMaxY)
-                : (highestSlabZoneIdx >= 0 ? highestSlabMaxY : plinthMaxY);
-            if (float.IsFinite(firstRoofMinY))
+            // Evaluate each solid FloorSlab zone (clamped strictly to <= min(localSlabCapY) - 0.35 m).
+            for (int z = 0; z < zones.Length && z < bh.ZoneCount; z++)
             {
-                upperTopY = MathF.Min(upperTopY, firstRoofMinY + 0.1f);
-            }
-
-            if (highestSlabZoneIdx >= 0 && upperTopY - baseMinY >= MinHeightMeters)
-            {
-                var slabTris = new List<Tri2D>(16);
-                ExtractUpwardCapTriangles2D(tile, in bh, highestSlabZoneIdx, slabTris);
-                if (slabTris.Count > 0 &&
-                    TryBuildBoxFromCapTriangles(
-                        slabTris,
-                        baseMinY,
-                        upperTopY,
-                        supportBaseTris: plinthTris.Count > 0 ? plinthTris : null,
-                        out ConservativeOccluderBox fullBox,
-                        out float fullVol) &&
-                    (!hasBest || fullVol > bestVol))
+                ref readonly CgaZoneMeta zm = ref zones[z];
+                if (zm.IsOverpassDeck || zm.IsElevatedSpan || zm.Kind != CgaZoneKind.FloorSlab)
                 {
-                    hasBest = true;
-                    bestBox = fullBox;
-                    bestVol = fullVol;
+                    continue;
                 }
-            }
-            else if (plinthTris.Count > 0 && highestSlabZoneIdx < 0 && hasMainWalls && upperTopY - baseMinY >= MinHeightMeters)
-            {
-                // Single-story / warehouse with Plinth + WallBays (no FloorSlab).
+                zoneTris.Clear();
+                ExtractUpwardCapTriangles3D(tile, in bh, z, zoneTris);
+                if (zoneTris.Count == 0)
+                {
+                    continue;
+                }
+
+                float baseMinY = hasPlinth ? plinthMinY : zm.BoundsMin.Y;
+                List<Tri3D>? supportTris = plinthUnionTris.Count > 0 ? plinthUnionTris : null;
                 if (TryBuildBoxFromCapTriangles(
-                    plinthTris,
+                    zoneTris,
                     baseMinY,
-                    upperTopY,
-                    supportBaseTris: null,
-                    out ConservativeOccluderBox wallBox,
-                    out float wallVol) &&
-                    (!hasBest || wallVol > bestVol))
+                    supportTris,
+                    out ConservativeOccluderBox candBox,
+                    out float candVol) &&
+                    (!hasBest || candVol > bestVol))
                 {
                     hasBest = true;
-                    bestBox = wallBox;
-                    bestVol = wallVol;
+                    bestBox = candBox;
+                    bestVol = candVol;
                 }
             }
 
@@ -391,25 +372,16 @@ namespace RustToDust.Core
         }
 
         private static bool TryBuildBoxFromCapTriangles(
-            List<Tri2D> capTris,
-            float rawMinY,
-            float rawMaxY,
-            List<Tri2D>? supportBaseTris,
+            List<Tri3D> capTris,
+            float baseMinY,
+            List<Tri3D>? supportBaseTris,
             out ConservativeOccluderBox box,
             out float volume)
         {
             box = default;
             volume = 0f;
 
-            float rawHeight = rawMaxY - rawMinY;
-            if (!float.IsFinite(rawHeight) || rawHeight < MinHeightMeters)
-            {
-                return false;
-            }
-
-            float minY = rawMinY + VerticalInsetMeters;
-            float maxY = rawMaxY - VerticalInsetMeters;
-            if (maxY - minY < MinBoxSpanMeters)
+            if (!float.IsFinite(baseMinY))
             {
                 return false;
             }
@@ -475,11 +447,11 @@ namespace RustToDust.Core
 
             void TrySeed(float wx, float wz)
             {
-                if (!IsPointInTriangles2D(capTris, wx, wz))
+                if (!TrySampleMinCapYAt(capTris, wx, wz, out _))
                 {
                     return;
                 }
-                if (supportBaseTris is not null && !IsPointInTriangles2D(supportBaseTris, wx, wz))
+                if (supportBaseTris is not null && !TrySampleMinCapYAt(supportBaseTris, wx, wz, out _))
                 {
                     return;
                 }
@@ -493,10 +465,9 @@ namespace RustToDust.Core
                 }
             }
 
-            // Test every triangle centroid + an interior 7x7 UV grid.
             for (int t = 0; t < capTris.Count; t++)
             {
-                Tri2D tr = capTris[t];
+                Tri3D tr = capTris[t];
                 TrySeed((tr.X0 + tr.X1 + tr.X2) / 3f, (tr.Z0 + tr.Z1 + tr.Z2) / 3f);
             }
 
@@ -636,23 +607,103 @@ namespace RustToDust.Core
             float cv = 0.5f * (vLo + vHi);
             Vector2 centerXz = uAxis * cu + vAxis * cv;
 
-            box = new ConservativeOccluderBox(
+            var candidate = new ConservativeOccluderBox(
                 centerXz,
                 uAxis,
                 vAxis,
                 spanU * 0.5f,
                 spanV * 0.5f,
-                minY,
-                maxY);
+                0f,
+                0f);
+
+            // Sample 5x5 grid (and interior cap vertices) to guarantee 100% cap coverage
+            // and clamp top strictly to <= min(localCapY) - VerticalInsetMeters.
+            if (!SampleBoxGridAgainstCaps(in candidate, capTris, out float minLocalCapY))
+            {
+                return false;
+            }
+            if (supportBaseTris is not null && !SampleBoxGridAgainstCaps(in candidate, supportBaseTris, out _))
+            {
+                return false;
+            }
+
+            float rawHeight = minLocalCapY - baseMinY;
+            if (!float.IsFinite(rawHeight) || rawHeight < MinHeightMeters)
+            {
+                return false;
+            }
+
+            float minY = baseMinY + VerticalInsetMeters;
+            float maxY = minLocalCapY - VerticalInsetMeters;
+            if (maxY - minY < MinBoxSpanMeters)
+            {
+                return false;
+            }
+
+            box = candidate with { MinY = minY, MaxY = maxY };
             volume = spanU * spanV * (maxY - minY);
             return true;
         }
 
-        private static void ExtractUpwardCapTriangles2D(
+        private static bool SampleBoxGridAgainstCaps(
+            in ConservativeOccluderBox box,
+            List<Tri3D> capTris,
+            out float minLocalCapY)
+        {
+            minLocalCapY = float.PositiveInfinity;
+            for (int iv = 0; iv <= 4; iv++)
+            {
+                float sv = -1f + iv * 0.5f;
+                for (int iu = 0; iu <= 4; iu++)
+                {
+                    float su = -1f + iu * 0.5f;
+                    Vector2 pt = box.GetCornerXz(su, sv);
+                    if (!TrySampleMinCapYAt(capTris, pt.X, pt.Y, out float capY))
+                    {
+                        return false;
+                    }
+                    if (capY < minLocalCapY)
+                    {
+                        minLocalCapY = capY;
+                    }
+                }
+            }
+
+            // Also include any cap vertex falling inside the box footprint so local terrace dips
+            // between 5x5 grid points cannot be skipped.
+            for (int i = 0; i < capTris.Count; i++)
+            {
+                Tri3D t = capTris[i];
+                CheckInteriorVertex(in box, t.X0, t.Y0, t.Z0, ref minLocalCapY);
+                CheckInteriorVertex(in box, t.X1, t.Y1, t.Z1, ref minLocalCapY);
+                CheckInteriorVertex(in box, t.X2, t.Y2, t.Z2, ref minLocalCapY);
+            }
+
+            return float.IsFinite(minLocalCapY);
+        }
+
+        private static void CheckInteriorVertex(
+            in ConservativeOccluderBox box,
+            float vx,
+            float vy,
+            float vz,
+            ref float minLocalCapY)
+        {
+            float dx = vx - box.CenterXz.X;
+            float dz = vz - box.CenterXz.Y;
+            float u = dx * box.UAxis.X + dz * box.UAxis.Y;
+            float v = dx * box.VAxis.X + dz * box.VAxis.Y;
+            if (MathF.Abs(u) <= box.HalfU && MathF.Abs(v) <= box.HalfV && vy < minLocalCapY)
+            {
+                minLocalCapY = vy;
+            }
+        }
+
+        private static void ExtractUpwardCapTriangles3D(
             RcgaTileGeometry tile,
             in RcgaBuildingHeader bh,
             int zoneIndex,
-            List<Tri2D> outTris)
+            List<Tri3D> outTris)
         {
             ref readonly RcgaZoneSlice sl = ref tile.Slices[bh.FirstZoneSliceIndex + zoneIndex];
             int vOff = sl.ColIndexCount > 0 ? sl.ColVertOffset : sl.RenderVertOffset;
@@ -669,12 +720,12 @@ namespace RustToDust.Core
                 float lenSq = cross.LengthSquared();
                 if (lenSq > 1e-8f && cross.Y > 0.7f * MathF.Sqrt(lenSq))
                 {
-                    outTris.Add(new Tri2D(p0.X, p0.Z, p1.X, p1.Z, p2.X, p2.Z));
+                    outTris.Add(new Tri3D(p0.X, p0.Y, p0.Z, p1.X, p1.Y, p1.Z, p2.X, p2.Y, p2.Z));
                 }
             }
         }
 
-        private static List<Edge2D> ExtractBoundaryEdges(List<Tri2D> tris)
+        private static List<Edge2D> ExtractBoundaryEdges(List<Tri3D> tris)
         {
             static long PackVertKey(float x, float z)
             {
@@ -706,7 +757,7 @@ namespace RustToDust.Core
 
             for (int i = 0; i < tris.Count; i++)
             {
-                Tri2D t = tris[i];
+                Tri3D t = tris[i];
                 AddEdge(t.X0, t.Z0, t.X1, t.Z1);
                 AddEdge(t.X1, t.Z1, t.X2, t.Z2);
                 AddEdge(t.X2, t.Z2, t.X0, t.Z0);
@@ -723,22 +774,46 @@ namespace RustToDust.Core
             return result;
         }
 
-        private static bool IsPointInTriangles2D(List<Tri2D> tris, float px, float pz)
+        private static bool TrySampleMinCapYAt(List<Tri3D> tris, float px, float pz, out float minY)
         {
+            bool hit = false;
+            minY = float.PositiveInfinity;
+
             for (int i = 0; i < tris.Count; i++)
             {
-                Tri2D t = tris[i];
+                Tri3D t = tris[i];
                 float d1 = (px - t.X1) * (t.Z0 - t.Z1) - (t.X0 - t.X1) * (pz - t.Z1);
                 float d2 = (px - t.X2) * (t.Z1 - t.Z2) - (t.X1 - t.X2) * (pz - t.Z2);
                 float d3 = (px - t.X0) * (t.Z2 - t.Z0) - (t.X2 - t.X0) * (pz - t.Z0);
                 bool hasNeg = d1 < 0f || d2 < 0f || d3 < 0f;
                 bool hasPos = d1 > 0f || d2 > 0f || d3 > 0f;
-                if (!(hasNeg && hasPos))
+                if (hasNeg && hasPos)
                 {
-                    return true;
+                    continue;
                 }
+
+                float denom = (t.Z1 - t.Z2) * (t.X0 - t.X2) + (t.X2 - t.X1) * (t.Z0 - t.Z2);
+                float y;
+                if (MathF.Abs(denom) > 1e-8f)
+                {
+                    float w0 = ((t.Z1 - t.Z2) * (px - t.X2) + (t.X2 - t.X1) * (pz - t.Z2)) / denom;
+                    float w1 = ((t.Z2 - t.Z0) * (px - t.X2) + (t.X0 - t.X2) * (pz - t.Z2)) / denom;
+                    float w2 = 1f - w0 - w1;
+                    y = w0 * t.Y0 + w1 * t.Y1 + w2 * t.Y2;
+                }
+                else
+                {
+                    y = MathF.Min(t.Y0, MathF.Min(t.Y1, t.Y2));
+                }
+
+                if (y < minY)
+                {
+                    minY = y;
+                }
+                hit = true;
             }
-            return false;
+
+            return hit;
         }
 
         private static float MinDistSqToEdges2D(List<Edge2D> edges, float px, float pz)

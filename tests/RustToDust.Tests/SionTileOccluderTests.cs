@@ -60,7 +60,6 @@ public sealed class SionTileOccluderTests
                     Vector3 p0 = geom.Vertices[i0];
                     Vector3 p1 = geom.Vertices[i1];
                     Vector3 p2 = geom.Vertices[i2];
-                    // CW winding when viewed from outside: (p1 - p0) x (p2 - p0) points inward toward center.
                     Vector3 inwardCross = Vector3.Cross(p1 - p0, p2 - p0);
                     Vector3 toCenter = center - p0;
                     Assert.True(Vector3.Dot(inwardCross, toCenter) > 0f,
@@ -68,8 +67,6 @@ public sealed class SionTileOccluderTests
                 }
             }
 
-            // Verify every qualifying building's conservative box is strictly inside its footprint polygon
-            // and bounds with >= 0.40 m horizontal inset from exterior walls.
             IReadOnlyList<int> bldgIds = catalog.GetBuildingIdsForTile(tx, tz);
             int checkedQualifying = 0;
             for (int i = 0; i < bldgIds.Count; i++)
@@ -92,25 +89,23 @@ public sealed class SionTileOccluderTests
                 Assert.True(box.MinY >= bldg.BoundsMin.Y + 0.30f);
                 Assert.True(box.MaxY <= bldg.BoundsMax.Y - 0.30f);
 
-                Vector2[] corners =
-                {
-                    box.GetCornerXz(-1f, -1f),
-                    box.GetCornerXz(+1f, -1f),
-                    box.GetCornerXz(+1f, +1f),
-                    box.GetCornerXz(-1f, +1f),
-                };
+                Assert.True(
+                    SionTileOccluderBuilder.ValidateBoxAgainstSolidCaps(
+                        catalog, bid, in box, out float minClearanceM, out float minLocalCapY),
+                    $"Building {bid} box failed 5x5 solid cap coverage audit.");
+                Assert.True(minClearanceM >= 0.40f,
+                    $"Building {bid} horizontal corner clearance {minClearanceM:F3}m < 0.40m.");
+                Assert.True(box.MaxY <= minLocalCapY - 0.30f,
+                    $"Building {bid} box.MaxY={box.MaxY:F2} exceeds minLocalCapY-0.30={minLocalCapY - 0.30f:F2}.");
 
-                for (int c = 0; c < corners.Length; c++)
+                for (int su = -1; su <= 1; su += 2)
                 {
-                    Vector2 pt = corners[c];
-                    Assert.True(pt.X >= bldg.BoundsMin.X + 0.40f && pt.X <= bldg.BoundsMax.X - 0.40f,
-                        $"Building {bid} corner {c} X={pt.X:F2} not inset >=0.40m in [{bldg.BoundsMin.X:F2}..{bldg.BoundsMax.X:F2}]");
-                    Assert.True(pt.Y >= bldg.BoundsMin.Z + 0.40f && pt.Y <= bldg.BoundsMax.Z - 0.40f,
-                        $"Building {bid} corner {c} Z={pt.Y:F2} not inset >=0.40m in [{bldg.BoundsMin.Z:F2}..{bldg.BoundsMax.Z:F2}]");
-                    Assert.True(SionTileOccluderBuilder.IsPointStrictlyInsideSolidCap(catalog, bid, pt.X, pt.Y, box.MaxY, out float edgeDist),
-                        $"Building {bid} corner {c} ({pt.X:F2},{pt.Y:F2}) outside solid cap polygon.");
-                    Assert.True(edgeDist >= 0.40f,
-                        $"Building {bid} corner {c} clearance {edgeDist:F3}m < 0.40m.");
+                    for (int sv = -1; sv <= 1; sv += 2)
+                    {
+                        Vector2 pt = box.GetCornerXz(su, sv);
+                        Assert.True(pt.X >= bldg.BoundsMin.X + 0.40f && pt.X <= bldg.BoundsMax.X - 0.40f);
+                        Assert.True(pt.Y >= bldg.BoundsMin.Z + 0.40f && pt.Y <= bldg.BoundsMax.Z - 0.40f);
+                    }
                 }
             }
 
@@ -131,6 +126,104 @@ public sealed class SionTileOccluderTests
             }
         }
         Assert.True(centerBoxes > 0 && centerTris > 0);
+    }
+
+    [Fact]
+    public void WholeCityAudit_All256TilesHaveZeroCapOvershootAndZeroOutsideCorners_AndSkipBleachers()
+    {
+        SionMapData sion = SionMapLoader.Load();
+        SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+        IReadOnlySet<int> replacedBids = SionKitCatalog.GetReplacedLandmarkBids();
+
+        // Open-air stadium bleachers & hero shell structures must emit 0 occluders.
+        foreach (ushort excludedBid in new ushort[] { 371, 250 })
+        {
+            CgaBuildingMeta ex = catalog.Buildings[excludedBid];
+            Assert.False(
+                SionTileOccluderBuilder.TryComputeConservativeBuildingBox(catalog, in ex, out _),
+                $"Expected 0 occluder for excluded structure bid={excludedBid} ('{ex.Name}').");
+        }
+
+        int totalBoxes = 0;
+        int totalTris = 0;
+        int activeTiles = 0;
+        int overshootViolations = 0;
+        int capMissViolations = 0;
+        int clearanceViolations = 0;
+
+        for (int tz = 0; tz < SionCityCatalog.TileGrid; tz++)
+        {
+            for (int tx = 0; tx < SionCityCatalog.TileGrid; tx++)
+            {
+                TileOccluderGeometry geom = SionTileOccluderBuilder.BuildTileOccluder(catalog, tx, tz);
+                if (geom.BuildingBoxCount > 0)
+                {
+                    activeTiles++;
+                    totalBoxes += geom.BuildingBoxCount;
+                    totalTris += geom.TriangleCount;
+                }
+
+                IReadOnlyList<int> ids = catalog.GetBuildingIdsForTile(tx, tz);
+                int tileBoxCount = 0;
+                for (int i = 0; i < ids.Count; i++)
+                {
+                    ushort bid = (ushort)ids[i];
+                    if (replacedBids.Contains(bid))
+                    {
+                        continue;
+                    }
+                    CgaBuildingMeta bldg = catalog.Buildings[bid];
+                    if (!SionTileOccluderBuilder.TryComputeConservativeBuildingBox(catalog, in bldg, out ConservativeOccluderBox box))
+                    {
+                        continue;
+                    }
+                    tileBoxCount++;
+
+                    if (!SionTileOccluderBuilder.ValidateBoxAgainstSolidCaps(
+                        catalog, bid, in box, out float minClearanceM, out float minLocalCapY))
+                    {
+                        capMissViolations++;
+                        _output.WriteLine($"CAP_MISS bid={bid} tile=({tx},{tz}) name='{bldg.Name}'");
+                        continue;
+                    }
+
+                    if (box.MaxY > minLocalCapY + 0.05f || box.MaxY > minLocalCapY - 0.30f)
+                    {
+                        overshootViolations++;
+                        _output.WriteLine($"CAP_OVERSHOOT bid={bid} tile=({tx},{tz}) boxMaxY={box.MaxY:F2} minLocalCapY={minLocalCapY:F2}");
+                    }
+
+                    if (minClearanceM < 0.40f)
+                    {
+                        clearanceViolations++;
+                        _output.WriteLine($"CLEARANCE_FAIL bid={bid} tile=({tx},{tz}) clearance={minClearanceM:F3}");
+                    }
+                }
+
+                Assert.Equal(geom.BuildingBoxCount, tileBoxCount);
+            }
+        }
+
+        // Verify sloped/stepped hillside buildings (bid=985, bid=135) stay strictly below local downhill caps.
+        foreach (ushort slopedBid in new ushort[] { 985, 135 })
+        {
+            CgaBuildingMeta sb = catalog.Buildings[slopedBid];
+            if (SionTileOccluderBuilder.TryComputeConservativeBuildingBox(catalog, in sb, out ConservativeOccluderBox sBox))
+            {
+                Assert.True(SionTileOccluderBuilder.ValidateBoxAgainstSolidCaps(
+                    catalog, slopedBid, in sBox, out float sc, out float sMinCapY));
+                Assert.True(sc >= 0.40f);
+                Assert.True(sBox.MaxY <= sMinCapY - 0.30f,
+                    $"Sloped bid={slopedBid} boxMaxY={sBox.MaxY:F2} > sMinCapY-0.30={sMinCapY - 0.30f:F2}");
+                _output.WriteLine($"Sloped bid={slopedBid}: box=[{sBox.MinY:F2}..{sBox.MaxY:F2}], minLocalCapY={sMinCapY:F2}, clearance={sc:F2}m");
+            }
+        }
+
+        _output.WriteLine($"Citywide audit: activeTiles={activeTiles}/256, totalBoxes={totalBoxes}, totalTris={totalTris}, capMiss={capMissViolations}, overshoot={overshootViolations}, clearanceFail={clearanceViolations}");
+        Assert.True(totalBoxes > 500, $"Expected >500 citywide occluder boxes, got {totalBoxes}");
+        Assert.Equal(0, capMissViolations);
+        Assert.Equal(0, overshootViolations);
+        Assert.Equal(0, clearanceViolations);
     }
 
     [Fact]
@@ -167,7 +260,6 @@ public sealed class SionTileOccluderTests
             Assert.Equal(0, onlyLandmarkDefault.BuildingBoxCount);
         }
 
-        // Tiny buildings (< 25 m^2 footprint or < 5.0 m height) must emit 0 occluders.
         int checkedTiny = 0;
         for (int i = 0; i < catalog.Buildings.Count; i++)
         {
@@ -193,7 +285,6 @@ public sealed class SionTileOccluderTests
         SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
         IReadOnlySet<int> replacedBids = SionKitCatalog.GetReplacedLandmarkBids();
 
-        // Pick a qualifying building in tile (7,6) or (6,6).
         ushort targetBid = 0;
         bool found = false;
         foreach ((int tx, int tz) in new[] { (7, 6), (6, 6) })
@@ -221,7 +312,6 @@ public sealed class SionTileOccluderTests
         CgaBuildingMeta target = catalog.Buildings[targetBid];
         var destruction = new SionCityDestructionState(catalog);
 
-        // Isolate targetBid via replacedLandmarkBids filter to prove targetBid itself drops from 12 tris -> 0 tris.
         var isolateTarget = new HashSet<int>(replacedBids);
         IReadOnlyList<int> tileBldgs = catalog.GetBuildingIdsForTile(target.Tx, target.Tz);
         for (int i = 0; i < tileBldgs.Count; i++)
