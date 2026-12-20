@@ -338,8 +338,9 @@ public sealed class SionKitRuntimeTests
     [Fact]
     public void OptionalOldTownNoAwningVariant_DecodesWithoutAwningAndGatesNarrowAlleys()
     {
+        Assert.Equal(5, SionKitCatalog.KitCount);
         Assert.Equal(7, SionKitCatalog.RoleCount);
-        Assert.Equal(28, SionKitCatalog.TotalSlotCount);
+        Assert.Equal(35, SionKitCatalog.TotalSlotCount);
 
         string root = LocateRepoRoot();
         string key = Assert.IsType<string>(SionKitCatalog.GetOptionalGroundNoAwningKey(SionKitId.OldTownHeritage));
@@ -378,5 +379,57 @@ public sealed class SionKitRuntimeTests
             }
         }
         Assert.True(noAwningTotal > 0, "Expected narrow Old Town alley ground bays (< 4.5 m) to swap in oldtown_heritage_ground_arch_no_awning.");
+    }
+
+    [Fact]
+    public void Kit5ModernCommercial_11OptionalPiecesAndReplacedLandmarkBids_VerifyOnDisk()
+    {
+        Assert.Equal(5, SionKitCatalog.KitCount);
+        Assert.Equal(35, SionKitCatalog.TotalSlotCount);
+        Assert.Equal(11, SionKitCatalog.OptionalPieces.Count);
+
+        Assert.True(SionKitCatalog.TryMapMicroZoneToKit(CgaMicroZone.ModernCommercial, out var mcKit));
+        Assert.Equal(SionKitId.ModernCommercial, mcKit);
+        Assert.Equal(2.50f, SionKitCatalog.GetBayWidthM(mcKit));
+        Assert.Equal(3.10f, SionKitCatalog.GetStoryHeightM(mcKit));
+        Assert.Equal(0.75f, SionKitCatalog.GetCorniceHeightM(mcKit));
+        Assert.Equal(ConstructiveFacadeStyle.VissigenConcrete, SionKitCatalog.GetFacadeStyle(mcKit));
+        Assert.Equal((byte)8, SionKitCatalog.GetDefaultWallPalette(mcKit));
+
+        string root = LocateRepoRoot();
+        for (int slot = 0; slot < SionKitCatalog.TotalSlotCount; slot++)
+        {
+            SionKitCatalog.DecodeSlotIndex(slot, out var kit, out var role);
+            string baseRel = SionKitCatalog.GetRelativeGlbPath(kit, role).Replace('/', Path.DirectorySeparatorChar);
+            string baseFull = Path.Combine(root, baseRel);
+            string lod1Full = baseFull[..^4] + "_lod1.glb";
+            Assert.True(File.Exists(baseFull), $"Missing core kit GLB: {baseFull}");
+            Assert.True(File.Exists(lod1Full), $"Missing core kit LOD1 GLB: {lod1Full}");
+        }
+
+        foreach (var opt in SionKitCatalog.OptionalPieces)
+        {
+            string baseFull = Path.Combine(root, opt.RelativeGlbPath.Replace('/', Path.DirectorySeparatorChar));
+            string lod1Full = Path.Combine(root, opt.RelativeLod1GlbPath.Replace('/', Path.DirectorySeparatorChar));
+            Assert.True(File.Exists(baseFull), $"Missing optional kit GLB: {baseFull}");
+            Assert.True(File.Exists(lod1Full), $"Missing optional kit LOD1 GLB: {lod1Full}");
+
+            var style = SionKitCatalog.GetFacadeStyle(opt.Kit);
+            DecodedKitMesh baseMesh = SionKitGlbDecoder.DecodeFile(baseFull, style);
+            DecodedKitMesh lod1Mesh = SionKitGlbDecoder.DecodeFile(lod1Full, style);
+            Assert.False(baseMesh.IsEmpty, $"Empty optional GLB: {opt.RelativeGlbPath}");
+            Assert.False(lod1Mesh.IsEmpty, $"Empty optional LOD1 GLB: {opt.RelativeLod1GlbPath}");
+            Assert.True(lod1Mesh.CwIndices.Length < baseMesh.CwIndices.Length,
+                $"Expected LOD1 reduction for {opt.VariantKey} ({baseMesh.CwIndices.Length / 3} -> {lod1Mesh.CwIndices.Length / 3}).");
+        }
+
+        string kitsDir = Path.Combine(root, "assets", "kits", "sion");
+        var replacedBids = SionKitCatalog.DiscoverReplacedLandmarkBids(kitsDir);
+        int[] expectedBids = { 451, 1842, 380, 171, 1236, 1370 };
+        Assert.Equal(expectedBids.Length, replacedBids.Count);
+        foreach (int bid in expectedBids)
+        {
+            Assert.Contains(bid, replacedBids);
+        }
     }
 }

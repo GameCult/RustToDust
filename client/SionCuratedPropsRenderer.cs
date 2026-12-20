@@ -12,14 +12,17 @@ namespace RustToDust.Client;
 
 /// <summary>
 /// Client-side batched <see cref="MultiMeshInstance3D"/> renderer for curated photo-matched
-/// Sion street furniture GLBs (<c>civic_plaza</c>, <c>rhone_embankment</c>, <c>chateaux_alley</c>).
-/// Driven by <c>assets/kits/sion/sion_curated_placements.json</c> with exact runtime
-/// <c>streets_sion.rstr</c> barycentric deck grounding and zero wire/physics coupling.
+/// Sion street furniture, district prop packs (<c>props/*/placements.json</c>), and hero
+/// landmarks (<c>landmarks/*/placements.json</c>). Supports both semantic PBR packs and
+/// embedded glTF 2.0 PBR textures, with <c>streets_sion.rstr</c> deck, terrain, and absolute grounding.
 /// </summary>
 public sealed partial class SionCuratedPropsRenderer : Node3D
 {
     public const float SmallFurnitureMaxDistM = 260f;
-    public const float LandmarkMaxDistM = 900f;
+    public const float LandmarkMaxDistM = 2600f;
+
+    public static HashSet<int> DiscoverReplacedLandmarkBids(string kitsDir) =>
+        SionKitCatalog.DiscoverReplacedLandmarkBids(kitsDir);
 
     private const float RebuildMoveThresholdSq = 8.0f * 8.0f;
     private const float RebuildTurnCosThreshold = 0.866f;
@@ -40,7 +43,9 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
     {
         public string Kit { get; init; } = string.Empty;
         public string Asset { get; init; } = string.Empty;
+        public string GlbRelativePath { get; init; } = string.Empty;
         public float X { get; init; }
+        public float? Y { get; init; }
         public float Z { get; init; }
         public float YOffset { get; init; }
         public float YawDeg { get; init; }
@@ -48,6 +53,8 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         public bool AlignToSlope { get; init; }
         public float CullDistM { get; init; } = SmallFurnitureMaxDistM;
         public bool Shadow { get; init; } = true;
+        public string Grounding { get; init; } = "street";
+        public bool IsLandmark { get; init; }
     }
 
     private sealed class PrecomputedInstance
@@ -270,22 +277,25 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             return;
         }
 
-        string manifestPath = Path.Combine(kitsDir, "sion_curated_placements.json");
-        if (!File.Exists(manifestPath))
+        var manifestEntries = DiscoverPlacementManifests(kitsDir);
+        if (manifestEntries.Count == 0)
         {
-            GD.PushWarning($"SionCuratedPropsRenderer: missing '{manifestPath}'.");
+            GD.PushWarning($"SionCuratedPropsRenderer: no placement manifests found under '{kitsDir}'.");
             return;
         }
 
-        List<CuratedPlacementSpec> specs;
-        try
+        var specs = new List<CuratedPlacementSpec>(256);
+        for (int m = 0; m < manifestEntries.Count; m++)
         {
-            specs = ParseManifest(manifestPath);
-        }
-        catch (Exception ex)
-        {
-            GD.PushWarning($"SionCuratedPropsRenderer: failed reading '{manifestPath}': {ex.Message}");
-            return;
+            var (manifestPath, defaultKit, isLandmarkManifest) = manifestEntries[m];
+            try
+            {
+                ParseManifest(manifestPath, defaultKit, isLandmarkManifest, specs);
+            }
+            catch (Exception ex)
+            {
+                GD.PushWarning($"SionCuratedPropsRenderer: failed reading '{manifestPath}': {ex.Message}");
+            }
         }
 
         if (specs.Count == 0)
@@ -295,7 +305,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
 
         _pbrPack ??= BuildPropPbrPack();
 
-        // Group specs by kit/asset and load each unique GLB exactly once.
+        // Group specs by relative GLB path and load each unique GLB exactly once.
         var deckCache = new Dictionary<(int, int), UnpackedStreetTile?>();
         int placed = 0;
         int ungrounded = 0;
@@ -303,10 +313,10 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         for (int i = 0; i < specs.Count; i++)
         {
             var spec = specs[i];
-            string key = $"{spec.Kit}/{spec.Asset}";
+            string key = spec.GlbRelativePath;
             if (!_batchByKey.TryGetValue(key, out var batch))
             {
-                string glbPath = Path.Combine(kitsDir, spec.Kit, $"{spec.Asset}.glb");
+                string glbPath = Path.Combine(kitsDir, spec.GlbRelativePath.Replace('/', Path.DirectorySeparatorChar));
                 if (!File.Exists(glbPath))
                 {
                     GD.PushWarning($"SionCuratedPropsRenderer: missing GLB '{glbPath}'.");
@@ -357,7 +367,19 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                 _batchByKey[key] = batch;
             }
 
-            if (!TrySampleDeckExact(sionMap.Streets, deckCache, spec.X, spec.Z, out float groundY, out Godot.Vector3 groundNormal))
+            float groundY;
+            Godot.Vector3 groundNormal;
+            if ((spec.IsLandmark || string.Equals(spec.Grounding, "absolute", StringComparison.OrdinalIgnoreCase)) && spec.Y.HasValue)
+            {
+                groundY = spec.Y.Value;
+                groundNormal = Godot.Vector3.Up;
+            }
+            else if (string.Equals(spec.Grounding, "terrain", StringComparison.OrdinalIgnoreCase))
+            {
+                groundY = sionMap.SampleBaseDemBilinear(spec.X, spec.Z);
+                groundNormal = Godot.Vector3.Up;
+            }
+            else if (!TrySampleDeckExact(sionMap.Streets, deckCache, spec.X, spec.Z, out groundY, out groundNormal))
             {
                 // Wall-mounted props sit ~3cm outside a facade edge where RSTR may stop slightly short:
                 // probe outward along the prop's facing normal before falling back.
@@ -380,8 +402,8 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                     }
                     else
                     {
-                        ungrounded++;
-                        continue;
+                        groundY = sionMap.SampleBaseDemBilinear(spec.X, spec.Z);
+                        groundNormal = Godot.Vector3.Up;
                     }
                 }
             }
@@ -413,7 +435,11 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             basis *= Basis.FromScale(new Godot.Vector3(sc, sc, sc));
 
             var pos = new Godot.Vector3(spec.X, groundY + spec.YOffset, spec.Z);
-            float cullDist = spec.CullDistM > 1f ? spec.CullDistM : SmallFurnitureMaxDistM;
+            float cullDist = spec.CullDistM > 1f ? spec.CullDistM : (spec.IsLandmark ? LandmarkMaxDistM : SmallFurnitureMaxDistM);
+            if (spec.IsLandmark)
+            {
+                cullDist = MathF.Max(cullDist, LandmarkMaxDistM);
+            }
             batch.Items.Add(new PrecomputedInstance
             {
                 Position = pos,
@@ -482,37 +508,141 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         VisiblePropCount = totalVis;
     }
 
-    private static List<CuratedPlacementSpec> ParseManifest(string path)
+    private static List<(string Path, string DefaultKit, bool IsLandmark)> DiscoverPlacementManifests(string kitsDir)
     {
-        var result = new List<CuratedPlacementSpec>(128);
-        using var doc = JsonDocument.Parse(File.ReadAllText(path));
-        if (!doc.RootElement.TryGetProperty("placements", out var arr) || arr.ValueKind != JsonValueKind.Array)
+        var manifests = new List<(string Path, string DefaultKit, bool IsLandmark)>(16);
+
+        string rootManifest = Path.Combine(kitsDir, "sion_curated_placements.json");
+        if (File.Exists(rootManifest))
         {
-            return result;
+            manifests.Add((rootManifest, string.Empty, false));
         }
+
+        string propsRoot = Path.Combine(kitsDir, "props");
+        if (Directory.Exists(propsRoot))
+        {
+            string[] dirs = Directory.GetDirectories(propsRoot);
+            Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                string manifest = Path.Combine(dirs[i], "placements.json");
+                if (File.Exists(manifest))
+                {
+                    manifests.Add((manifest, $"props/{Path.GetFileName(dirs[i])}", false));
+                }
+            }
+        }
+
+        string landmarksRoot = Path.Combine(kitsDir, "landmarks");
+        if (Directory.Exists(landmarksRoot))
+        {
+            string[] dirs = Directory.GetDirectories(landmarksRoot);
+            Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                string manifest = Path.Combine(dirs[i], "placements.json");
+                if (File.Exists(manifest))
+                {
+                    manifests.Add((manifest, $"landmarks/{Path.GetFileName(dirs[i])}", true));
+                }
+            }
+        }
+
+        return manifests;
+    }
+
+    private static void ParseManifest(string path, string defaultKit, bool isLandmarkManifest, List<CuratedPlacementSpec> result)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("placements", out var arr) || arr.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+
+        string rootKit = root.TryGetProperty("kit", out var rk) && rk.ValueKind == JsonValueKind.String
+            ? (rk.GetString() ?? defaultKit)
+            : defaultKit;
+
         foreach (var el in arr.EnumerateArray())
         {
-            string kit = el.GetProperty("kit").GetString() ?? string.Empty;
-            string asset = el.GetProperty("asset").GetString() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(kit) || string.IsNullOrWhiteSpace(asset))
+            string kit = el.TryGetProperty("kit", out var kp) && kp.ValueKind == JsonValueKind.String
+                ? (kp.GetString() ?? rootKit)
+                : rootKit;
+            kit = kit.Replace('\\', '/').Trim('/');
+
+            string? glbRaw = el.TryGetProperty("glb", out var gp) && gp.ValueKind == JsonValueKind.String
+                ? gp.GetString()
+                : null;
+            string asset = el.TryGetProperty("asset", out var ap) && ap.ValueKind == JsonValueKind.String
+                ? (ap.GetString() ?? string.Empty)
+                : string.Empty;
+
+            if (string.IsNullOrWhiteSpace(asset) && !string.IsNullOrWhiteSpace(glbRaw))
             {
-                continue;
+                asset = Path.GetFileNameWithoutExtension(glbRaw);
             }
+
+            string glbRelativePath;
+            if (!string.IsNullOrWhiteSpace(glbRaw))
+            {
+                string normGlb = glbRaw.Replace('\\', '/').TrimStart('/');
+                if (!normGlb.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
+                {
+                    normGlb += ".glb";
+                }
+                if (normGlb.Contains('/'))
+                {
+                    glbRelativePath = normGlb;
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(kit))
+                    {
+                        continue;
+                    }
+                    glbRelativePath = $"{kit}/{normGlb}";
+                }
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(kit) || string.IsNullOrWhiteSpace(asset))
+                {
+                    continue;
+                }
+                glbRelativePath = $"{kit}/{asset}.glb";
+            }
+
+            bool isLandmark = isLandmarkManifest || kit.StartsWith("landmarks/", StringComparison.OrdinalIgnoreCase);
+            float? yVal = el.TryGetProperty("y", out var yp) && yp.ValueKind == JsonValueKind.Number
+                ? yp.GetSingle()
+                : null;
+            float yawDeg = el.TryGetProperty("yawDeg", out var yd) && yd.ValueKind == JsonValueKind.Number
+                ? yd.GetSingle()
+                : (el.TryGetProperty("yaw_deg", out var ydSnake) && ydSnake.ValueKind == JsonValueKind.Number ? ydSnake.GetSingle() : 0f);
+            string grounding = el.TryGetProperty("grounding", out var grp) && grp.ValueKind == JsonValueKind.String
+                ? (grp.GetString()?.Trim().ToLowerInvariant() ?? (isLandmark ? "absolute" : "street"))
+                : (isLandmark ? "absolute" : "street");
+            float defaultCull = isLandmark ? LandmarkMaxDistM : SmallFurnitureMaxDistM;
+
             result.Add(new CuratedPlacementSpec
             {
                 Kit = kit,
                 Asset = asset,
+                GlbRelativePath = glbRelativePath,
                 X = el.GetProperty("x").GetSingle(),
+                Y = yVal,
                 Z = el.GetProperty("z").GetSingle(),
-                YOffset = el.TryGetProperty("yOffset", out var yo) ? yo.GetSingle() : 0f,
-                YawDeg = el.TryGetProperty("yawDeg", out var yd) ? yd.GetSingle() : 0f,
-                Scale = el.TryGetProperty("scale", out var sc) ? sc.GetSingle() : 1f,
+                YOffset = el.TryGetProperty("yOffset", out var yo) && yo.ValueKind == JsonValueKind.Number ? yo.GetSingle() : 0f,
+                YawDeg = yawDeg,
+                Scale = el.TryGetProperty("scale", out var sc) && sc.ValueKind == JsonValueKind.Number ? sc.GetSingle() : 1f,
                 AlignToSlope = el.TryGetProperty("alignToSlope", out var al) && al.GetBoolean(),
-                CullDistM = el.TryGetProperty("cullDistM", out var cd) ? cd.GetSingle() : SmallFurnitureMaxDistM,
-                Shadow = !el.TryGetProperty("shadow", out var sh) || sh.GetBoolean()
+                CullDistM = el.TryGetProperty("cullDistM", out var cd) && cd.ValueKind == JsonValueKind.Number ? cd.GetSingle() : defaultCull,
+                Shadow = !el.TryGetProperty("shadow", out var sh) || sh.GetBoolean(),
+                Grounding = grounding,
+                IsLandmark = isLandmark
             });
         }
-        return result;
     }
 
     // -----------------------------------------------------------------------
@@ -675,7 +805,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
 
         var bvs = ParseBufferViews(root);
         var accs = ParseAccessors(root);
-        var matNames = ParseAndRegisterMaterials(root);
+        var matNames = ParseAndRegisterMaterials(glbPath, root, bvs, bin);
         var meshes = ParseMeshes(root);
         var nodes = ParseNodes(root);
         int[] roots = ParseRootNodes(root, nodes.Length);
@@ -712,25 +842,266 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         return surfIdx > 0 ? arrayMesh : null;
     }
 
-    private string[] ParseAndRegisterMaterials(JsonElement root)
+    private string[] ParseAndRegisterMaterials(string glbPath, JsonElement root, BufferViewInfo[] bvs, ReadOnlySpan<byte> bin)
     {
         if (!root.TryGetProperty("materials", out var arr) || arr.ValueKind != JsonValueKind.Array)
         {
             return Array.Empty<string>();
         }
-        var names = new string[arr.GetArrayLength()];
+
+        JsonElement texturesArr = default;
+        bool hasTexturesArr = root.TryGetProperty("textures", out texturesArr) && texturesArr.ValueKind == JsonValueKind.Array;
+        JsonElement imagesArr = default;
+        bool hasImagesArr = root.TryGetProperty("images", out imagesArr) && imagesArr.ValueKind == JsonValueKind.Array;
+        Dictionary<int, ImageTexture?>? glbTextureCache = null;
+
+        var keys = new string[arr.GetArrayLength()];
         int i = 0;
         foreach (var el in arr.EnumerateArray())
         {
             string name = el.TryGetProperty("name", out var np) ? (np.GetString() ?? "default") : "default";
-            names[i++] = name;
-            if (_materialCache.ContainsKey(name))
+            if (HasEmbeddedTextures(el) && hasTexturesArr && hasImagesArr)
             {
-                continue;
+                string uniqueKey = $"{glbPath}#mat{i}";
+                keys[i] = uniqueKey;
+                if (!_materialCache.ContainsKey(uniqueKey))
+                {
+                    glbTextureCache ??= new Dictionary<int, ImageTexture?>(imagesArr.GetArrayLength());
+                    _materialCache[uniqueKey] = BuildEmbeddedPbrMaterial(name, el, texturesArr, imagesArr, bvs, bin, glbTextureCache);
+                }
             }
-            _materialCache[name] = BuildWeatheredMaterial(name, el);
+            else
+            {
+                keys[i] = name;
+                if (!_materialCache.ContainsKey(name))
+                {
+                    _materialCache[name] = BuildWeatheredMaterial(name, el);
+                }
+            }
+            i++;
         }
-        return names;
+        return keys;
+    }
+
+    private static bool HasEmbeddedTextures(JsonElement el)
+    {
+        if (el.TryGetProperty("normalTexture", out _) ||
+            el.TryGetProperty("occlusionTexture", out _) ||
+            el.TryGetProperty("emissiveTexture", out _))
+        {
+            return true;
+        }
+        if (el.TryGetProperty("pbrMetallicRoughness", out var pbr))
+        {
+            if (pbr.TryGetProperty("baseColorTexture", out _) ||
+                pbr.TryGetProperty("metallicRoughnessTexture", out _))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private ImageTexture? TryDecodeGltfTexture(
+        int textureIndex,
+        JsonElement texturesArr,
+        JsonElement imagesArr,
+        BufferViewInfo[] bvs,
+        ReadOnlySpan<byte> bin,
+        Dictionary<int, ImageTexture?> cache)
+    {
+        if (textureIndex < 0 || textureIndex >= texturesArr.GetArrayLength())
+        {
+            return null;
+        }
+        var texEl = texturesArr[textureIndex];
+        if (!texEl.TryGetProperty("source", out var srcEl) || srcEl.ValueKind != JsonValueKind.Number)
+        {
+            return null;
+        }
+        int imgIdx = srcEl.GetInt32();
+        if (cache.TryGetValue(imgIdx, out var cached))
+        {
+            return cached;
+        }
+        if (imgIdx < 0 || imgIdx >= imagesArr.GetArrayLength())
+        {
+            cache[imgIdx] = null;
+            return null;
+        }
+
+        var imgEl = imagesArr[imgIdx];
+        if (!imgEl.TryGetProperty("bufferView", out var bvProp) || bvProp.ValueKind != JsonValueKind.Number)
+        {
+            cache[imgIdx] = null;
+            return null;
+        }
+        int bvIdx = bvProp.GetInt32();
+        if ((uint)bvIdx >= (uint)bvs.Length)
+        {
+            cache[imgIdx] = null;
+            return null;
+        }
+        var bv = bvs[bvIdx];
+        if (bv.ByteOffset < 0 || bv.ByteLength <= 0 || (long)bv.ByteOffset + bv.ByteLength > bin.Length)
+        {
+            cache[imgIdx] = null;
+            return null;
+        }
+
+        byte[] imgBytes = bin.Slice(bv.ByteOffset, bv.ByteLength).ToArray();
+        string? mimeType = imgEl.TryGetProperty("mimeType", out var mt) && mt.ValueKind == JsonValueKind.String
+            ? mt.GetString()
+            : null;
+        bool isPng = string.Equals(mimeType, "image/png", StringComparison.OrdinalIgnoreCase) ||
+                     (imgBytes.Length >= 4 && imgBytes[0] == 0x89 && imgBytes[1] == 0x50 && imgBytes[2] == 0x4E && imgBytes[3] == 0x47);
+
+        using var img = new Image();
+        Error err = isPng ? img.LoadPngFromBuffer(imgBytes) : img.LoadJpgFromBuffer(imgBytes);
+        if (err != Error.Ok || img.IsEmpty())
+        {
+            GD.PushWarning($"SionCuratedPropsRenderer: failed decoding embedded glTF image[{imgIdx}] ({mimeType ?? "unknown"}): {err}.");
+            cache[imgIdx] = null;
+            return null;
+        }
+        if (!img.HasMipmaps())
+        {
+            img.GenerateMipmaps();
+        }
+        var tex = ImageTexture.CreateFromImage(img);
+        _ownedTextures.Add(tex);
+        cache[imgIdx] = tex;
+        return tex;
+    }
+
+    private StandardMaterial3D BuildEmbeddedPbrMaterial(
+        string name,
+        JsonElement el,
+        JsonElement texturesArr,
+        JsonElement imagesArr,
+        BufferViewInfo[] bvs,
+        ReadOnlySpan<byte> bin,
+        Dictionary<int, ImageTexture?> cache)
+    {
+        float lr = 1f, lg = 1f, lb = 1f, alpha = 1f;
+        float metallic = 1f;
+        float roughness = 1f;
+        ImageTexture? baseColorTex = null;
+        ImageTexture? mrTex = null;
+
+        if (el.TryGetProperty("pbrMetallicRoughness", out var pbr))
+        {
+            if (pbr.TryGetProperty("baseColorFactor", out var bc) && bc.ValueKind == JsonValueKind.Array && bc.GetArrayLength() >= 3)
+            {
+                lr = bc[0].GetSingle();
+                lg = bc[1].GetSingle();
+                lb = bc[2].GetSingle();
+                if (bc.GetArrayLength() >= 4) alpha = bc[3].GetSingle();
+            }
+            bool hasMrTex = pbr.TryGetProperty("metallicRoughnessTexture", out var mrEl) &&
+                            mrEl.TryGetProperty("index", out var mrIdxEl);
+            metallic = pbr.TryGetProperty("metallicFactor", out var mp) ? mp.GetSingle() : (hasMrTex ? 1f : 0f);
+            roughness = pbr.TryGetProperty("roughnessFactor", out var rp) ? rp.GetSingle() : (hasMrTex ? 1f : 0.85f);
+
+            if (pbr.TryGetProperty("baseColorTexture", out var bcEl) && bcEl.TryGetProperty("index", out var bcIdx))
+            {
+                baseColorTex = TryDecodeGltfTexture(bcIdx.GetInt32(), texturesArr, imagesArr, bvs, bin, cache);
+            }
+            if (hasMrTex && mrEl.TryGetProperty("index", out var mrIdx))
+            {
+                mrTex = TryDecodeGltfTexture(mrIdx.GetInt32(), texturesArr, imagesArr, bvs, bin, cache);
+            }
+        }
+        else
+        {
+            metallic = 0f;
+            roughness = 0.85f;
+        }
+
+        var mat = new StandardMaterial3D
+        {
+            ResourceName = name,
+            AlbedoColor = new Color(LinearToSrgb(lr), LinearToSrgb(lg), LinearToSrgb(lb), alpha),
+            Metallic = metallic,
+            Roughness = roughness,
+            CullMode = el.TryGetProperty("doubleSided", out var ds) && ds.GetBoolean()
+                ? BaseMaterial3D.CullModeEnum.Disabled
+                : BaseMaterial3D.CullModeEnum.Back,
+            TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic
+        };
+
+        if (el.TryGetProperty("alphaMode", out var am) && am.ValueKind == JsonValueKind.String)
+        {
+            string mode = am.GetString() ?? string.Empty;
+            if (string.Equals(mode, "MASK", StringComparison.OrdinalIgnoreCase))
+            {
+                mat.Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor;
+                mat.AlphaScissorThreshold = el.TryGetProperty("alphaCutoff", out var ac) ? ac.GetSingle() : 0.5f;
+            }
+            else if (string.Equals(mode, "BLEND", StringComparison.OrdinalIgnoreCase))
+            {
+                mat.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+            }
+        }
+
+        if (baseColorTex is not null)
+        {
+            mat.AlbedoTexture = baseColorTex;
+        }
+        if (mrTex is not null)
+        {
+            mat.RoughnessTexture = mrTex;
+            mat.RoughnessTextureChannel = BaseMaterial3D.TextureChannel.Green;
+            mat.MetallicTexture = mrTex;
+            mat.MetallicTextureChannel = BaseMaterial3D.TextureChannel.Blue;
+        }
+        if (el.TryGetProperty("normalTexture", out var ntEl) && ntEl.TryGetProperty("index", out var ntIdx))
+        {
+            var normTex = TryDecodeGltfTexture(ntIdx.GetInt32(), texturesArr, imagesArr, bvs, bin, cache);
+            if (normTex is not null)
+            {
+                mat.NormalEnabled = true;
+                mat.NormalTexture = normTex;
+                if (ntEl.TryGetProperty("scale", out var nsc) && nsc.ValueKind == JsonValueKind.Number)
+                {
+                    mat.NormalScale = nsc.GetSingle();
+                }
+            }
+        }
+        if (el.TryGetProperty("occlusionTexture", out var otEl) && otEl.TryGetProperty("index", out var otIdx))
+        {
+            var aoTex = TryDecodeGltfTexture(otIdx.GetInt32(), texturesArr, imagesArr, bvs, bin, cache);
+            if (aoTex is not null)
+            {
+                mat.AOEnabled = true;
+                mat.AOTexture = aoTex;
+                mat.AOTextureChannel = BaseMaterial3D.TextureChannel.Red;
+                if (otEl.TryGetProperty("strength", out var aost) && aost.ValueKind == JsonValueKind.Number)
+                {
+                    mat.AOLightAffect = aost.GetSingle();
+                }
+            }
+        }
+        if (el.TryGetProperty("emissiveTexture", out var etEl) && etEl.TryGetProperty("index", out var etIdx))
+        {
+            var emTex = TryDecodeGltfTexture(etIdx.GetInt32(), texturesArr, imagesArr, bvs, bin, cache);
+            if (emTex is not null)
+            {
+                mat.EmissionEnabled = true;
+                mat.EmissionTexture = emTex;
+            }
+        }
+        if (el.TryGetProperty("emissiveFactor", out var ef) && ef.ValueKind == JsonValueKind.Array && ef.GetArrayLength() >= 3)
+        {
+            float er = ef[0].GetSingle(), eg = ef[1].GetSingle(), eb = ef[2].GetSingle();
+            if (er > 0.001f || eg > 0.001f || eb > 0.001f)
+            {
+                mat.EmissionEnabled = true;
+                mat.Emission = new Color(LinearToSrgb(er), LinearToSrgb(eg), LinearToSrgb(eb));
+            }
+        }
+
+        return mat;
     }
 
     private StandardMaterial3D BuildWeatheredMaterial(string name, JsonElement el)

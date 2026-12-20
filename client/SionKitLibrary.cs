@@ -9,8 +9,8 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Process-wide cached <see cref="ArrayMesh"/> template library for the 28 Brokkr-authored
-/// Sion modular architectural kit pieces (<c>4 kits x 7 roles</c>).
+/// Process-wide cached <see cref="ArrayMesh"/> template library for the 35 Brokkr-authored
+/// Sion modular architectural kit pieces (<c>5 kits x 7 roles</c>) plus expansion optional pieces.
 /// Decoded directly via <see cref="SionKitGlbDecoder"/> with zero <c>GltfDocument</c> overhead.
 /// </summary>
 public sealed class SionKitAssets
@@ -131,13 +131,21 @@ public static class SionKitLibrary
             return mesh;
         }
 
+        static string ResolveKitPath(string kitsRoot, string repoRelativePath)
+        {
+            const string prefix = "assets/kits/sion/";
+            string sub = repoRelativePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                ? repoRelativePath.Substring(prefix.Length)
+                : repoRelativePath;
+            return Path.Combine(kitsRoot, sub.Replace('/', Path.DirectorySeparatorChar));
+        }
+
         for (int slot = 0; slot < SionKitCatalog.TotalSlotCount; slot++)
         {
             SionKitCatalog.DecodeSlotIndex(slot, out var kit, out var role);
-            string folder = SionKitCatalog.GetKitFolderName(kit);
-            string suffix = SionKitCatalog.GetRoleFileSuffix(role);
             var facadeStyle = SionKitCatalog.GetFacadeStyle(kit);
-            string fullPath = Path.Combine(kitsDir, folder, $"{folder}_{suffix}.glb");
+            string relPath = SionKitCatalog.GetRelativeGlbPath(kit, role);
+            string fullPath = ResolveKitPath(kitsDir, relPath);
             if (!File.Exists(fullPath))
             {
                 GD.PushWarning($"SionKitLibrary: missing kit GLB '{fullPath}'.");
@@ -159,7 +167,7 @@ public static class SionKitLibrary
                 GD.PushWarning($"SionKitLibrary: failed decoding '{fullPath}': {ex.Message}");
             }
 
-            string lod1Path = Path.Combine(kitsDir, folder, $"{folder}_{suffix}_lod1.glb");
+            string lod1Path = fullPath[..^4] + "_lod1.glb";
             if (File.Exists(lod1Path))
             {
                 try
@@ -176,26 +184,25 @@ public static class SionKitLibrary
                     GD.PushWarning($"SionKitLibrary: failed decoding LOD1 kit GLB '{lod1Path}': {ex.Message}");
                 }
             }
+            else
+            {
+                GD.PushWarning($"SionKitLibrary: missing LOD1 kit GLB '{lod1Path}'.");
+            }
         }
 
-        double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
         Dictionary<string, ArrayMesh>? optionalMeshes = null;
         Dictionary<string, ArrayMesh>? optionalLod1Meshes = null;
         int optLoaded = 0;
         int optLod1Loaded = 0;
-        for (int k = 0; k < SionKitCatalog.KitCount; k++)
+        var optionalPieces = SionKitCatalog.OptionalPieces;
+        for (int i = 0; i < optionalPieces.Count; i++)
         {
-            var kit = (SionKitId)k;
-            string? optKey = SionKitCatalog.GetOptionalGroundNoAwningKey(kit);
-            if (optKey is null)
-            {
-                continue;
-            }
-            string folder = SionKitCatalog.GetKitFolderName(kit);
-            var facadeStyle = SionKitCatalog.GetFacadeStyle(kit);
-            string optPath = Path.Combine(kitsDir, folder, $"{optKey}.glb");
+            var spec = optionalPieces[i];
+            var facadeStyle = SionKitCatalog.GetFacadeStyle(spec.Kit);
+            string optPath = ResolveKitPath(kitsDir, spec.RelativeGlbPath);
             if (!File.Exists(optPath))
             {
+                GD.PushWarning($"SionKitLibrary: missing optional kit GLB '{optPath}'.");
                 continue;
             }
             try
@@ -203,8 +210,8 @@ public static class SionKitLibrary
                 var optMesh = DecodeToArrayMesh(optPath, facadeStyle, surfaceArrays);
                 if (optMesh is not null)
                 {
-                    optionalMeshes ??= new Dictionary<string, ArrayMesh>(2, StringComparer.Ordinal);
-                    optionalMeshes[optKey] = optMesh;
+                    optionalMeshes ??= new Dictionary<string, ArrayMesh>(optionalPieces.Count, StringComparer.Ordinal);
+                    optionalMeshes[spec.VariantKey] = optMesh;
                     optLoaded++;
                 }
             }
@@ -213,7 +220,7 @@ public static class SionKitLibrary
                 GD.PushWarning($"SionKitLibrary: failed decoding optional kit GLB '{optPath}': {ex.Message}");
             }
 
-            string optLod1Path = Path.Combine(kitsDir, folder, $"{optKey}_lod1.glb");
+            string optLod1Path = ResolveKitPath(kitsDir, spec.RelativeLod1GlbPath);
             if (File.Exists(optLod1Path))
             {
                 try
@@ -221,8 +228,8 @@ public static class SionKitLibrary
                     var optLod1Mesh = DecodeToArrayMesh(optLod1Path, facadeStyle, surfaceArrays);
                     if (optLod1Mesh is not null)
                     {
-                        optionalLod1Meshes ??= new Dictionary<string, ArrayMesh>(2, StringComparer.Ordinal);
-                        optionalLod1Meshes[optKey] = optLod1Mesh;
+                        optionalLod1Meshes ??= new Dictionary<string, ArrayMesh>(optionalPieces.Count, StringComparer.Ordinal);
+                        optionalLod1Meshes[spec.VariantKey] = optLod1Mesh;
                         optLod1Loaded++;
                     }
                 }
@@ -231,9 +238,13 @@ public static class SionKitLibrary
                     GD.PushWarning($"SionKitLibrary: failed decoding optional LOD1 kit GLB '{optLod1Path}': {ex.Message}");
                 }
             }
+            else
+            {
+                GD.PushWarning($"SionKitLibrary: missing optional LOD1 kit GLB '{optLod1Path}'.");
+            }
         }
 
-        ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+        double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
         GD.Print($"SionKitLibrary: loaded {loadedCount}/{SionKitCatalog.TotalSlotCount} Brokkr kit GLBs ({lod1LoadedCount} LOD1 proxies) + {optLoaded} optional ({optLod1Loaded} LOD1) in {ms:F1} ms.");
 
         var assets = new SionKitAssets(meshes, lod1Meshes, loadedCount, lod1LoadedCount, ms, optionalMeshes, optionalLod1Meshes);

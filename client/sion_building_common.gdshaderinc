@@ -1027,7 +1027,7 @@ void eval_sion_building_fragment(
 			float g_rgh;
 			float g_met;
 			float g_spc;
-			float eff_w_seed_g = (facade_style == 0) ? -max(0.01, w_seed) : w_seed;
+			float eff_w_seed_g = (enable_damage_peel && dmg > 0.01) ? w_seed : -max(0.01, w_seed);
 			eval_abandoned_window_pane(
 				wp, cam_world_pos, base_wn, t_u, t_v,
 				wx, wy, eff_w_seed_g, cam_dist, max_im_dist, win_detail_fade, reveal_ao,

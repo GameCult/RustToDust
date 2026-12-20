@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Numerics;
+using System.Text.Json;
 
 namespace RustToDust.Core
 {
@@ -10,6 +12,17 @@ namespace RustToDust.Core
         SwissCrepis = 1,
         VissigenConcrete = 2,
         RonquozIndustrial = 3,
+        ModernCommercial = 4,
+    }
+
+    public readonly record struct OptionalKitPieceSpec(
+        SionKitId Kit,
+        string VariantKey,
+        string RelativeDir,
+        string FileStem)
+    {
+        public string RelativeGlbPath => $"assets/kits/sion/{RelativeDir}/{FileStem}.glb";
+        public string RelativeLod1GlbPath => $"assets/kits/sion/{RelativeDir}/{FileStem}_lod1.glb";
     }
 
     public enum SionKitPieceRole : byte
@@ -77,9 +90,9 @@ namespace RustToDust.Core
 
     public static class SionKitCatalog
     {
-        public const int KitCount = 4;
+        public const int KitCount = 5;
         public const int RoleCount = 7;
-        public const int TotalSlotCount = KitCount * RoleCount; // 28
+        public const int TotalSlotCount = KitCount * RoleCount; // 35
 
         public const byte PalInstanceWall = 31;
         public const byte PalInstanceShutter = 30;
@@ -98,6 +111,23 @@ namespace RustToDust.Core
             ["metal_dark"] = 24,
             ["metal_galv"] = 20,
             ["interior_plaster"] = 18,
+            ["hazard_yellow"] = 27,
+            ["rubber_black"] = 24,
+        };
+
+        public static IReadOnlyList<OptionalKitPieceSpec> OptionalPieces { get; } = new OptionalKitPieceSpec[]
+        {
+            new(SionKitId.OldTownHeritage, OldTownGroundNoAwningKey, "oldtown_heritage", "oldtown_heritage_ground_arch_no_awning"),
+            new(SionKitId.OldTownHeritage, "oldtown_heritage_eave_timber_bracket", "oldtown_expansion", "oldtown_heritage_eave_timber_bracket"),
+            new(SionKitId.OldTownHeritage, "oldtown_heritage_ground_arcade_colonnade", "oldtown_expansion", "oldtown_heritage_ground_arcade_colonnade"),
+            new(SionKitId.OldTownHeritage, "oldtown_heritage_ground_rusticated_arch", "oldtown_expansion", "oldtown_heritage_ground_rusticated_arch"),
+            new(SionKitId.OldTownHeritage, "oldtown_heritage_roof_chimney_valais", "oldtown_expansion", "oldtown_heritage_roof_chimney_valais"),
+            new(SionKitId.OldTownHeritage, "oldtown_heritage_roof_dormer_lucarne", "oldtown_expansion", "oldtown_heritage_roof_dormer_lucarne"),
+            new(SionKitId.OldTownHeritage, "oldtown_heritage_wall_juliette_balcony", "oldtown_expansion", "oldtown_heritage_wall_juliette_balcony"),
+            new(SionKitId.RonquozIndustrial, "ronquoz_industrial_clerestory_bay", "ronquoz_expansion", "ronquoz_industrial_clerestory_bay"),
+            new(SionKitId.RonquozIndustrial, "ronquoz_industrial_loading_canopy", "ronquoz_expansion", "ronquoz_industrial_loading_canopy"),
+            new(SionKitId.RonquozIndustrial, "ronquoz_industrial_office_entry", "ronquoz_expansion", "ronquoz_industrial_office_entry"),
+            new(SionKitId.RonquozIndustrial, "ronquoz_industrial_roof_hvac", "ronquoz_expansion", "ronquoz_industrial_roof_hvac"),
         };
 
         public static int SlotIndex(SionKitId kit, SionKitPieceRole role) =>
@@ -124,6 +154,7 @@ namespace RustToDust.Core
             SionKitId.SwissCrepis => ConstructiveFacadeStyle.SwissCrepis,
             SionKitId.VissigenConcrete => ConstructiveFacadeStyle.VissigenConcrete,
             SionKitId.RonquozIndustrial => ConstructiveFacadeStyle.IndustrialSteel,
+            SionKitId.ModernCommercial => ConstructiveFacadeStyle.VissigenConcrete,
             _ => ConstructiveFacadeStyle.SwissCrepis,
         };
 
@@ -133,6 +164,7 @@ namespace RustToDust.Core
             SionKitId.SwissCrepis => 6,      // crepis_sand
             SionKitId.VissigenConcrete => 7, // concrete_aggregate
             SionKitId.RonquozIndustrial => 9,// corrugated_steel
+            SionKitId.ModernCommercial => 8, // architectural precast/glass
             _ => 6,
         };
 
@@ -142,6 +174,7 @@ namespace RustToDust.Core
             SionKitId.SwissCrepis => "swiss_crepis",
             SionKitId.VissigenConcrete => "vissigen_concrete",
             SionKitId.RonquozIndustrial => "ronquoz_industrial",
+            SionKitId.ModernCommercial => "modern_commercial",
             _ => "swiss_crepis",
         };
 
@@ -162,11 +195,37 @@ namespace RustToDust.Core
         public static string? GetOptionalGroundNoAwningKey(SionKitId kit) =>
             kit == SionKitId.OldTownHeritage ? OldTownGroundNoAwningKey : null;
 
-        public static string GetOptionalRelativeGlbPath(SionKitId kit, string variantKey) =>
-            $"assets/kits/sion/{GetKitFolderName(kit)}/{variantKey}.glb";
+        public static string GetOptionalRelativeGlbPath(SionKitId kit, string variantKey)
+        {
+            for (int i = 0; i < OptionalPieces.Count; i++)
+            {
+                if (OptionalPieces[i].Kit == kit &&
+                    string.Equals(OptionalPieces[i].VariantKey, variantKey, StringComparison.Ordinal))
+                {
+                    return OptionalPieces[i].RelativeGlbPath;
+                }
+            }
+            return $"assets/kits/sion/{GetKitFolderName(kit)}/{variantKey}.glb";
+        }
 
         public static string GetRelativeGlbPath(SionKitId kit, SionKitPieceRole role)
         {
+            if (kit == SionKitId.ModernCommercial)
+            {
+                string fileStem = role switch
+                {
+                    SionKitPieceRole.GroundShop => "modern_commercial_ground_arcade_glass",
+                    SionKitPieceRole.WallWindowA => "modern_commercial_wall_curtain_glass",
+                    SionKitPieceRole.WallWindowB => "modern_commercial_wall_precast_grid",
+                    SionKitPieceRole.WallBalcony => "modern_commercial_wall_balcony_curved",
+                    SionKitPieceRole.WallSolid => "modern_commercial_wall_precast_grid",
+                    SionKitPieceRole.CornerPilaster => "modern_commercial_corner_chamfer_loggia",
+                    SionKitPieceRole.CorniceEave => "modern_commercial_roof_parapet_louver",
+                    _ => "modern_commercial_wall_precast_grid",
+                };
+                return $"assets/kits/sion/modern_commercial/{fileStem}.glb";
+            }
+
             string folder = GetKitFolderName(kit);
             string suffix = GetRoleFileSuffix(role);
             return $"assets/kits/sion/{folder}/{folder}_{suffix}.glb";
@@ -190,10 +249,109 @@ namespace RustToDust.Core
                 case CgaMicroZone.Ronquoz:
                     kit = SionKitId.RonquozIndustrial;
                     return true;
+                case CgaMicroZone.ModernCommercial:
+                    kit = SionKitId.ModernCommercial;
+                    return true;
                 default:
                     kit = SionKitId.OldTownHeritage;
                     return false;
             }
+        }
+
+        public static HashSet<int> DiscoverReplacedLandmarkBids(string kitsDir)
+        {
+            var result = new HashSet<int>();
+            if (string.IsNullOrWhiteSpace(kitsDir))
+            {
+                return result;
+            }
+
+            string landmarksRoot = Path.Combine(kitsDir, "landmarks");
+            if (!Directory.Exists(landmarksRoot))
+            {
+                return result;
+            }
+
+            string[] landmarkDirs = Directory.GetDirectories(landmarksRoot);
+            Array.Sort(landmarkDirs, StringComparer.OrdinalIgnoreCase);
+            for (int d = 0; d < landmarkDirs.Length; d++)
+            {
+                string landmarkDir = landmarkDirs[d];
+                string manifestPath = Path.Combine(landmarkDir, "placements.json");
+                if (!File.Exists(manifestPath))
+                {
+                    continue;
+                }
+
+                using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("replaces_cga_bids", out var bidsEl) || bidsEl.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+                if (!root.TryGetProperty("placements", out var placementsEl) || placementsEl.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+
+                string rootKit = root.TryGetProperty("kit", out var rk) && rk.ValueKind == JsonValueKind.String
+                    ? rk.GetString() ?? string.Empty
+                    : $"landmarks/{Path.GetFileName(landmarkDir)}";
+
+                int placementCount = 0;
+                bool allGlbsExist = true;
+                foreach (var pl in placementsEl.EnumerateArray())
+                {
+                    placementCount++;
+                    string kit = pl.TryGetProperty("kit", out var kp) && kp.ValueKind == JsonValueKind.String
+                        ? kp.GetString() ?? rootKit
+                        : rootKit;
+                    string asset = pl.TryGetProperty("asset", out var ap) && ap.ValueKind == JsonValueKind.String
+                        ? ap.GetString() ?? string.Empty
+                        : string.Empty;
+                    string? glb = pl.TryGetProperty("glb", out var gp) && gp.ValueKind == JsonValueKind.String
+                        ? gp.GetString()
+                        : null;
+
+                    string fullGlbPath;
+                    if (!string.IsNullOrWhiteSpace(glb))
+                    {
+                        string normGlb = glb.Replace('\\', '/').TrimStart('/');
+                        if (!normGlb.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
+                        {
+                            normGlb += ".glb";
+                        }
+                        fullGlbPath = normGlb.Contains('/')
+                            ? Path.Combine(kitsDir, normGlb.Replace('/', Path.DirectorySeparatorChar))
+                            : Path.Combine(kitsDir, kit.Replace('/', Path.DirectorySeparatorChar), normGlb);
+                    }
+                    else
+                    {
+                        fullGlbPath = Path.Combine(kitsDir, kit.Replace('/', Path.DirectorySeparatorChar), $"{asset}.glb");
+                    }
+
+                    if (!File.Exists(fullGlbPath))
+                    {
+                        allGlbsExist = false;
+                        break;
+                    }
+                }
+
+                if (placementCount == 0 || !allGlbsExist)
+                {
+                    continue;
+                }
+
+                foreach (var bidEl in bidsEl.EnumerateArray())
+                {
+                    if (bidEl.ValueKind == JsonValueKind.Number && bidEl.TryGetInt32(out int bid))
+                    {
+                        result.Add(bid);
+                    }
+                }
+            }
+
+            return result;
         }
 
         public static byte ResolveSemanticMaterialPaletteId(string? materialName)

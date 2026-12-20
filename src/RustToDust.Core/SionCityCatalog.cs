@@ -40,6 +40,7 @@ namespace RustToDust.Core
         Suburban = 4,
         Fortress = 5,
         Civic = 6,
+        ModernCommercial = 7,
     }
 
     public enum CgaArchStyle : byte

@@ -432,6 +432,30 @@ public partial class WorldPropRenderer : Node3D
             }
         }
 
+        public void AddBeam(Vector3 start, Vector3 end, float width, float height, Color col)
+        {
+            Vector3 dir = end - start;
+            if (dir.LengthSquared() < 1e-8f) return;
+            Vector3 fwd = dir.Normalized();
+            Vector3 right = fwd.Cross(Vector3.Up);
+            if (right.LengthSquared() < 1e-6f) right = Vector3.Right;
+            else right = right.Normalized();
+            Vector3 up = right.Cross(fwd).Normalized();
+
+            Vector3 rx = right * (width * 0.5f);
+            Vector3 uy = up * (height * 0.5f);
+
+            Vector3 sBL = start - rx - uy, sBR = start + rx - uy, sTR = start + rx + uy, sTL = start - rx + uy;
+            Vector3 eBL = end - rx - uy, eBR = end + rx - uy, eTR = end + rx + uy, eTL = end - rx + uy;
+
+            AddQuad(sTL, sTR, eTR, eTL, up, col);
+            AddQuad(sBL, eBL, eBR, sBR, -up, col);
+            AddQuad(sBR, eBR, eTR, sTR, right, col);
+            AddQuad(sBL, sTL, eTL, eBL, -right, col);
+            AddQuad(sBL, sBR, sTR, sTL, -fwd, col);
+            AddQuad(eBL, eTL, eTR, eBR, fwd, col);
+        }
+
         public ArrayMesh ToArrayMesh()
         {
             var arr = new Godot.Collections.Array();
@@ -585,17 +609,27 @@ public partial class WorldPropRenderer : Node3D
         var mb = new MeshBuilder();
         var ironDark = new Color(0.15f, 0.16f, 0.18f);
         var ironCollar = new Color(0.20f, 0.21f, 0.23f);
-        // Abandoned Sion municipal lanterns remain unpowered frosted dirty grey-blue glass (no artificial night glow)
-        var deadLamp = new Color(0.23f, 0.26f, 0.29f);
+        var anodizedAlum = new Color(0.58f, 0.60f, 0.63f);
+        // Abandoned Sion municipal lanterns remain unpowered frosted diffuser glass (clean daylight silhouette)
+        var frostedDiffuser = new Color(0.72f, 0.76f, 0.80f);
 
-        // Tapered octagonal architectural Sion streetlamp mast + base plinth collar
+        // Tapered octagonal architectural Sion streetlamp mast + base plinth collar + mast-head cap
         mb.AddTaperedPrism(new Vector3(0f, -0.15f, 0f), 0.70f, 0.105f, 0.085f, 8, ironCollar);
-        mb.AddTaperedPrism(new Vector3(0f, 0.55f, 0f), 4.20f, 0.080f, 0.048f, 8, ironDark);
+        mb.AddTaperedPrism(new Vector3(0f, 0.55f, 0f), 4.20f, 0.080f, 0.052f, 8, ironDark);
+        mb.AddTaperedPrism(new Vector3(0f, 4.72f, 0f), 0.10f, 0.064f, 0.056f, 8, ironCollar);
 
-        // Swept cantilever arm + sleek flat modern Swiss luminaire housing + unpowered lens underside
-        mb.AddBox(new Vector3(0f, 4.72f, 0.26f), new Vector3(0.065f, 0.075f, 0.56f), ironDark);
-        mb.AddBox(new Vector3(0f, 4.77f, 0.62f), new Vector3(0.26f, 0.075f, 0.52f), ironDark);
-        mb.AddBox(new Vector3(0f, 4.725f, 0.64f), new Vector3(0.20f, 0.025f, 0.40f), deadLamp);
+        // Swept curved outreach arm (z=0..1.15 m, y=4.75..5.10 m, 0.09x0.10 m cross-section)
+        mb.AddBeam(new Vector3(0f, 4.75f, 0.00f), new Vector3(0f, 4.91f, 0.38f), 0.09f, 0.10f, ironDark);
+        mb.AddBeam(new Vector3(0f, 4.91f, 0.38f), new Vector3(0f, 5.03f, 0.78f), 0.09f, 0.10f, ironDark);
+        mb.AddBeam(new Vector3(0f, 5.03f, 0.78f), new Vector3(0f, 5.10f, 1.15f), 0.09f, 0.10f, ironDark);
+
+        // Dark mounting collar + sculpted Swiss cobrahead anodized-aluminum housing (0.38x0.16x0.72 m)
+        mb.AddBox(new Vector3(0f, 5.10f, 1.12f), new Vector3(0.15f, 0.11f, 0.18f), ironCollar);
+        mb.AddBox(new Vector3(0f, 5.08f, 1.44f), new Vector3(0.38f, 0.09f, 0.72f), anodizedAlum);
+        mb.AddBox(new Vector3(0f, 5.145f, 1.45f), new Vector3(0.30f, 0.07f, 0.60f), anodizedAlum);
+
+        // Visible frosted diffuser glass underside (0.30x0.06x0.54 m)
+        mb.AddBox(new Vector3(0f, 5.025f, 1.46f), new Vector3(0.30f, 0.06f, 0.54f), frostedDiffuser);
         return mb.ToArrayMesh();
     }
 
