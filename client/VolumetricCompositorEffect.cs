@@ -152,6 +152,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private Rid _repeatLinearSamplerRid;
     private Rid _skyViewSamplerRid;
     private Rid _frameUboRid;
+    private Rid _flashLightUboRid;
     private Rid _emitterSsboRid;
     private Rid _impulseSsboRid;
     private Rid _vortexSsboRid;
@@ -173,6 +174,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private readonly byte[] _emitterUploadBytes = new byte[VolumetricEmitterPool.MaxEmitters * VolumetricEmitterPool.EmitterStrideBytes];
     private readonly byte[] _impulseUploadBytes = new byte[VolumetricEmitterPool.MaxFlowImpulses * VolumetricEmitterPool.ImpulseStrideBytes];
     private readonly byte[] _vortexUploadBytes = new byte[VolumetricEmitterPool.MaxVortexBrushes * VolumetricEmitterPool.VortexStrideBytes];
+    private readonly byte[] _flashLightUploadBytes = new byte[VolumetricEmitterPool.MaxFlashLights * VolumetricEmitterPool.FlashLightStrideBytes];
 
     // Lightweight RD timestamp telemetry (populated when ProfilingEnabled == true)
     public bool ProfilingEnabled { get; set; }
@@ -588,6 +590,9 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
 
         MemoryMarshal.Write(_uboBytes, in ubo);
         rd.BufferUpdate(_frameUboRid, 0, FrameUboBytes, _uboBytes);
+
+        _emitterPool.CopyFlashLights(_flashLightUploadBytes, out int _);
+        rd.BufferUpdate(_flashLightUboRid, 0, (uint)_flashLightUploadBytes.Length, _flashLightUploadBytes);
 
         if (emitterCount > 0)
         {
@@ -1089,6 +1094,8 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         BakeCloudNoiseTextures(rd);
 
         _frameUboRid = rd.UniformBufferCreate(FrameUboBytes, new byte[FrameUboBytes]);
+        uint flashUboBytes = (uint)(VolumetricEmitterPool.MaxFlashLights * VolumetricEmitterPool.FlashLightStrideBytes);
+        _flashLightUboRid = rd.UniformBufferCreate(flashUboBytes, new byte[flashUboBytes]);
         _emitterSsboRid = rd.StorageBufferCreate(
             (uint)(VolumetricEmitterPool.MaxEmitters * VolumetricEmitterPool.EmitterStrideBytes),
             new byte[VolumetricEmitterPool.MaxEmitters * VolumetricEmitterPool.EmitterStrideBytes]);
@@ -1474,7 +1481,9 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         u8.AddId(_smokeMomentsRid);
         var u9 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 9 };
         u9.AddId(_halfVolDepthRid);
-        return UniformSetCacheRD.GetCache(_marchShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9 });
+        var u10 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 10 };
+        u10.AddId(_flashLightUboRid);
+        return UniformSetCacheRD.GetCache(_marchShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10 });
     }
 
     private Rid GetPass2bUniformSet(
@@ -1712,7 +1721,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             _cloudHistTexRids[0], _cloudHistTexRids[1],
             _cloudHistDepthTexRids[0], _cloudHistDepthTexRids[1],
             _godrayTexRid,
-            _frameUboRid, _emitterSsboRid, _impulseSsboRid, _vortexSsboRid, _tileSsboRid,
+            _frameUboRid, _flashLightUboRid, _emitterSsboRid, _impulseSsboRid, _vortexSsboRid, _tileSsboRid,
             _nearestSamplerRid, _linearSamplerRid, _repeatLinearSamplerRid, _skyViewSamplerRid,
             _flowShaderRid, _mboitShaderRid, _cullShaderRid, _marchShaderRid, _volReprojShaderRid, _compShaderRid,
             _bakeShaderRid, _weatherShaderRid, _cloudMarchShaderRid, _cloudReprojShaderRid, _godrayShaderRid
@@ -1741,6 +1750,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         _godrayTexRid = new Rid();
         _godrayTexDirty = false;
         _frameUboRid = new Rid();
+        _flashLightUboRid = new Rid();
         _emitterSsboRid = new Rid();
         _impulseSsboRid = new Rid();
         _vortexSsboRid = new Rid();

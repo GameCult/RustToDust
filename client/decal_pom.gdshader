@@ -119,15 +119,27 @@ void fragment() {
 		discard;
 	}
 
-	// Emissive rim & molten crater mask strictly for metallic armor hits (tiles 12..14 with metallic > 0.35)
-	float is_combat = step(11.5, tile_idx) * step(tile_idx, 14.5);
+	// Emissive rim & molten crater mask: metallic armor hits (tiles 12..14) + fresh blast craters/scorch bowls (tiles 11 & 15)
+	float is_armor_combat = step(11.5, tile_idx) * step(tile_idx, 14.5);
+	float is_ground_crater = step(10.5, tile_idx) * step(tile_idx, 11.5) + step(14.5, tile_idx) * step(tile_idx, 15.5);
 	float metal_gate = smoothstep(0.35, 0.75, ormh.b);
 	// Rolled metallic lip & crater wall glow hot while keeping pitch-black bore contrast
 	float rim_band = smoothstep(0.94, 0.50, ormh.a) * smoothstep(0.08, 0.55, ormh.b);
 	float bore_inner_ring = smoothstep(0.35, 0.10, ormh.a) * smoothstep(0.01, 0.16, ormh.a);
-	float hot_mask = clamp((rim_band * 1.15 + bore_inner_ring * 0.45) * is_combat * metal_gate, 0.0, 1.0);
-	float hot_intensity = heat_glow * hot_mask;
-	vec3 hot_col = mix(vec3(0.95, 0.18, 0.02), vec3(1.0, 0.58, 0.14), smoothstep(0.25, 0.90, hot_intensity));
+	float armor_mask = clamp((rim_band * 1.15 + bore_inner_ring * 0.45) * is_armor_combat * metal_gate, 0.0, 1.0);
+	// Ground blast crater rim cools nonlinearly from molten orange rim down to dark cherry embers
+	float ground_rim = smoothstep(0.92, 0.56, ormh.a) * smoothstep(0.18, 0.52, ormh.a);
+	float ground_mask = clamp(ground_rim * 0.92 * is_ground_crater, 0.0, 1.0);
+	float hot_mask = max(armor_mask, ground_mask);
+	float hot_intensity = clamp(heat_glow * hot_mask, 0.0, 1.0);
+	// Nonlinear blackbody cooling ramp (T^4-like): deep cherry -> molten orange -> white-gold
+	float t2 = hot_intensity * hot_intensity;
+	vec3 cherry = vec3(0.75, 0.08, 0.008);
+	vec3 orange = vec3(1.0, 0.36, 0.04);
+	vec3 gold = vec3(1.0, 0.78, 0.34);
+	vec3 hot_col = hot_intensity < 0.5
+		? mix(cherry, orange, hot_intensity * 2.0)
+		: mix(orange, gold, (hot_intensity - 0.5) * 2.0);
 
 	ALBEDO = alb.rgb;
 	ALPHA = out_alpha;
@@ -137,5 +149,5 @@ void fragment() {
 	AO_LIGHT_AFFECT = 0.85;
 	ROUGHNESS = clamp(ormh.g, 0.12, 0.98);
 	METALLIC = clamp(ormh.b, 0.0, 1.0);
-	EMISSION = hot_col * (hot_intensity * heat_emission_energy);
+	EMISSION = hot_col * ((hot_intensity * 0.55 + t2 * 0.45) * heat_emission_energy);
 }

@@ -70,6 +70,9 @@ layout(set = 0, binding = 6, std430) readonly buffer VortexBrushBuffer {
 layout(set = 0, binding = 7) uniform sampler2D u_smokeShadowB0;
 layout(set = 0, binding = 8) uniform sampler2D u_smokeShadowMoments;
 layout(set = 0, binding = 9, r16f) uniform writeonly image2D u_halfVolDepth;
+layout(set = 0, binding = 10, std140) uniform FlashLightBlock {
+    vec4 lights[8]; // 4 slots: [i*2] = (pos.xyz, range), [i*2+1] = (color.rgb, energy)
+} u_flash;
 
 shared uint sTileCount;
 shared uint sTileVortexCount;
@@ -369,16 +372,16 @@ bool intersectCapsule(vec3 ro, vec3 rd, vec3 A, vec3 B, float R, out float outNe
 }
 
 vec3 blackbodyRamp(float temp) {
-    // Tuned for AgX (TonemapAgxWhite=6.0) + GlowHdrThreshold=1.0: blazing white-gold cores -> molten orange-red edges
-    vec3 c0 = vec3(0.55, 0.04, 0.003);
-    vec3 c1 = vec3(1.85, 0.28, 0.015);
-    vec3 c2 = vec3(3.60, 0.92, 0.075);
-    vec3 c3 = vec3(5.60, 2.35, 0.34);
-    vec3 c4 = vec3(7.60, 4.45, 1.35);
-    if (temp < 0.35) return mix(c0, c1, smoothstep(0.10, 0.35, temp));
+    // Tuned for AgX (TonemapAgxWhite=6.0) + GlowHdrThreshold=1.0: deep cherry soot seams -> fiery orange -> gold-white core
+    vec3 c0 = vec3(0.42, 0.025, 0.002);
+    vec3 c1 = vec3(1.55, 0.20, 0.010);
+    vec3 c2 = vec3(3.15, 0.74, 0.048);
+    vec3 c3 = vec3(4.65, 1.78, 0.20);
+    vec3 c4 = vec3(5.90, 3.30, 0.92);
+    if (temp < 0.35) return mix(c0, c1, smoothstep(0.08, 0.35, temp));
     if (temp < 0.72) return mix(c1, c2, (temp - 0.35) / 0.37);
-    if (temp < 1.10) return mix(c2, c3, (temp - 0.72) / 0.38);
-    return mix(c3, c4, clamp((temp - 1.10) / 0.50, 0.0, 1.0));
+    if (temp < 1.15) return mix(c2, c3, (temp - 0.72) / 0.43);
+    return mix(c3, c4, clamp((temp - 1.15) / 0.55, 0.0, 1.0));
 }
 
 float hgPhase(float cosTheta, float g) {
@@ -587,7 +590,7 @@ void main() {
         float rBound = max(em.posRadius.w, em.params.y) * 1.22;
         float t0, t1;
         if (intersectCapsule(ro, rd, em.posRadius.xyz, em.endRadiusTemp.xyz, rBound, t0, t1)) {
-            t0 = max(2.0, t0);
+            t0 = max(0.55, t0);
             t1 = min(tSceneMax, t1);
             if (t1 > t0 + 1e-3) {
                 uint key = (floatBitsToUint(t0) & 0xFFFFFFE0u) | (k & 0x1Fu);
@@ -700,7 +703,7 @@ void main() {
             continue;
         }
 
-        float loEff = max(cellLo, 2.0);
+        float loEff = max(cellLo, 0.55);
         float hiEff = min(cellHi, tEndMax);
         float dsStep = hiEff - loEff;
         if (dsStep <= 1e-4) {
@@ -712,10 +715,10 @@ void main() {
 
         float tEval = min(mix(loEff, hiEff, 0.5 + (jitter - 0.5) * 0.50), tEndMax - 1e-4);
 
-        // Near-camera fade (2.0..6.8m) so lens-adjacent plumes never blind the viewport or stall raymarching
-        if (tEval >= 2.0) {
-            float nearFade = smoothstep(2.0, 6.8, tEval);
-            float emitNearFade = smoothstep(2.5, 8.5, tEval);
+        // Near-camera fade (0.55..2.2m) so close-up weapon plumes and backblasts stay crisp instead of vanishing inside 2..8.5m
+        if (tEval >= 0.55) {
+            float nearFade = smoothstep(0.55, 2.2, tEval);
+            float emitNearFade = smoothstep(0.65, 2.6, tEval);
             if (nearFade > 0.001) {
                 vec3 worldPos = ro + rd * tEval;
                 bool hasFlow = false;
@@ -780,11 +783,12 @@ void main() {
                             ? textureLod(u_flowField, flowUv, 0.0)
                             : vec4(0.0);
                         shock = clamp(flowSample.a, 0.0, 1.5);
-                        float curlW = coneWidth * 0.154;
+                        float curlScale = clamp(radAvg * 2.4, 2.5, 11.0);
+                        float curlW = coneWidth * (1.7 / curlScale);
                         float curlLod = exp(-4.934802 * curlW * curlW);
                         stepCurl = (curlLod < 0.06)
                             ? vec3(0.0)
-                            : aetheriaFlow(worldPos - flowSample.rgb * 0.20, 11.0, 0.09, elapsed) * curlLod;
+                            : aetheriaFlow(worldPos - flowSample.rgb * 0.20, curlScale, 0.09, elapsed) * curlLod;
                         stepMixwell = tileVortexCount > 0u
                             ? evalMixwellVortices(worldPos - flowSample.rgb * 0.35, tileVortexCount)
                             : vec3(0.0);
@@ -860,8 +864,8 @@ void main() {
 
                             float rho_k = profile * emDens * nearFade;
 
-                            // Shock-front cavity carving + adiabatic compression rim
-                            rho_k *= clamp(1.0 - shock * 0.42, 0.32, 1.0) * (1.0 + 0.45 * smoothstep(0.2, 0.9, shock));
+                            // Gentle shock-front compression without punching a hollow donut hole at the base
+                            rho_k *= clamp(1.0 - shock * 0.20, 0.62, 1.0) * (1.0 + 0.28 * smoothstep(0.25, 0.9, shock));
 
                             if (rho_k > 1e-4) {
                                 vec3 radN = safeNorm(radialVec + vec3(0.0, 0.28 * rad, 0.0));
@@ -954,25 +958,50 @@ void main() {
                         smokeSelfT = lastSmokeSelfT;
                     }
                     float selfShadow = mix(0.30, 1.0, smokeSelfT);
+                    // Active combat flash lights internally illuminate surrounding smoke and dust puffs
+                    vec3 flashIrrad = vec3(0.0);
+                    for (int fi = 0; fi < 4; fi++) {
+                        vec4 pr = u_flash.lights[fi * 2];
+                        vec4 ce = u_flash.lights[fi * 2 + 1];
+                        if (pr.w > 0.1 && ce.w > 0.01) {
+                            vec3 toL = pr.xyz - worldPos;
+                            float d2 = dot(toL, toL);
+                            float r2 = pr.w * pr.w;
+                            if (d2 < r2) {
+                                float d = sqrt(max(d2, 0.04));
+                                vec3 lDir = toL / d;
+                                float att = max(0.0, 1.0 - d / pr.w);
+                                att = att * att;
+                                float invDist = 1.0 / (1.0 + d2 * 0.16);
+                                float nDotL = clamp(dot(localUpOrRadial, lDir) * 0.5 + 0.5, 0.0, 1.0);
+                                float fPhase = mix(hgPhase(dot(rd, lDir), 0.52), 0.25, 0.35);
+                                flashIrrad += ce.rgb * (ce.w * att * invDist * (0.48 + 0.52 * nDotL + fPhase * 1.35));
+                            }
+                        }
+                    }
                     float sigmaT = rawDens * extScale;
                     float stepTrans = exp(-sigmaT * dsStep);
                     float beerPowder = 1.0 - 0.55 * exp(-sigmaT * max(dsStep, 0.25) * 3.2);
                     float powderLift = mix(1.0, beerPowder * 1.38, 0.48);
                     vec3 scatterLum = sunlitEdgeTint * (sootContour * vaporEdgeFade * rimFactor)
-                                    * (sunRad * selfShadow * ((rimBias * 0.82 + wrapLit * 0.18) + phase * 2.55) * powderLift + skyBounce);
+                                    * (sunRad * selfShadow * ((rimBias * 0.82 + wrapLit * 0.18) + phase * 2.55) * powderLift
+                                       + skyBounce
+                                       + flashIrrad * mix(0.55, 1.0, smokeSelfT) * 1.15);
 
-                    // Layer 3: Sharp turbulent core-only combustion peeking through dark soot crevices
+                    // Layer 3: Sharp turbulent core-only combustion peeking through dark cracked soot fissures
                     vec3 plasmaEmit = vec3(0.0);
-                    float coreSignal = coreTemp * (0.85 + 0.30 * stepNoise);
-                    float coreGate = smoothstep(0.46, 1.10, coreSignal);
+                    float crackMask = smoothstep(0.28, 0.72, stepNoise);
+                    float crackBlend = mix(crackMask, 1.0, smoothstep(1.35, 1.95, coreTemp));
+                    float coreSignal = coreTemp * (0.58 + 0.58 * stepNoise) * crackBlend;
+                    float coreGate = smoothstep(0.56, 1.18, coreSignal);
                     if (coreGate > 0.001) {
-                        float coreGlow = pow(clamp(rawDens, 0.0, 1.4), 1.75) * coreGate;
-                        vec3 bb = blackbodyRamp(coreTemp);
+                        float coreGlow = pow(clamp(rawDens, 0.0, 1.35), 1.85) * coreGate;
+                        vec3 bb = blackbodyRamp(coreTemp * (0.78 + 0.30 * crackMask));
                         float plasmaMix = plasmaSum / rhoSum;
                         if (plasmaMix > 0.01) {
-                            bb = mix(bb, albedo * (1.55 + 2.05 * coreTemp), 0.75 * plasmaMix);
+                            bb = mix(bb, albedo * (1.35 + 1.85 * coreTemp), 0.78 * plasmaMix);
                         }
-                        plasmaEmit = bb * (coreGlow * 3.8) * emitNearFade;
+                        plasmaEmit = bb * (coreGlow * 2.95) * emitNearFade;
                     }
 
                     // CloudShader.shader:96-97: do NOT multiply scatterLum by sigmaT before dividing by sigmaT

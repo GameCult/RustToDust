@@ -144,18 +144,28 @@ void main() {
 
     vec4 hist = textureLod(u_volHistRead, prevUv, 0.0);
 
-    // Variance clamp clipped softly against spatial 3x3 bounds: zero ghosting on moving wakes while preserving steady convergence
-    vec4 softSlack = max(sigma * 1.90, vec4(0.04, 0.04, 0.04, 0.05));
-    vec4 boxMin = clamp(max(nMin - vec4(0.03), m1 - softSlack), vec4(0.0), vec4(24.0, 24.0, 24.0, 1.0));
-    vec4 boxMax = clamp(min(nMax + vec4(0.03), m1 + softSlack), vec4(0.0), vec4(24.0, 24.0, 24.0, 1.0));
+    // Fast shock/temperature spike rejection so expanding fireballs and cracked soot seams never freeze or smear
+    const vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
+    float curLum = dot(cur.rgb, lumaW);
+    float histLum = dot(hist.rgb, lumaW);
+    float m1Lum = dot(m1.rgb, lumaW);
+    float lumDelta = abs(curLum - histLum) / max(0.18, max(curLum, histLum));
+    float alphaDelta = abs(cur.a - hist.a);
+    float spikeReject = clamp(smoothstep(0.22, 0.70, lumDelta) * 0.72 + smoothstep(0.08, 0.32, alphaDelta) * 0.58, 0.0, 0.76);
+
+    // Variance clamp tightened dynamically during sharp radiance/opacity spikes
+    float sigmaScale = mix(1.90, 1.05, spikeReject);
+    vec4 softSlack = max(sigma * sigmaScale, vec4(0.035, 0.035, 0.035, 0.04));
+    vec4 boxMin = clamp(max(nMin - vec4(0.025), m1 - softSlack), vec4(0.0), vec4(24.0, 24.0, 24.0, 1.0));
+    vec4 boxMax = clamp(min(nMax + vec4(0.025), m1 + softSlack), vec4(0.0), vec4(24.0, 24.0, 24.0, 1.0));
     vec4 clampedHist = clamp(hist, boxMin, boxMax);
 
-    // Gate history drop strictly on genuine pre-clamp motion outside expected Monte Carlo spread
+    // Gate history drop on both neighborhood excess and direct shock/temp spike
     vec4 excess = max(vec4(0.0), abs(hist - m1) - softSlack);
-    float lumExcess = dot(excess.rgb, vec3(0.2126, 0.7152, 0.0722)) / max(0.20, dot(m1.rgb, vec3(0.2126, 0.7152, 0.0722)) + 0.15);
-    float motionFade = clamp(lumExcess * 0.65 + excess.a * 2.2, 0.0, 0.44);
-    float baseWeight = 0.88 - motionFade;
-    float finalW = clamp(baseWeight * depthAccept, 0.0, 0.88);
+    float lumExcess = dot(excess.rgb, lumaW) / max(0.20, m1Lum + 0.15);
+    float motionFade = clamp(lumExcess * 0.75 + excess.a * 2.4, 0.0, 0.55);
+    float baseWeight = max(0.12, 0.86 - max(motionFade, spikeReject));
+    float finalW = clamp(baseWeight * depthAccept, 0.0, 0.86);
 
     vec4 resolved = mix(cur, clampedHist, finalW);
     resolved.rgb = clamp(resolved.rgb, vec3(0.0), vec3(24.0));

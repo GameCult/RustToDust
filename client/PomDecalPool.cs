@@ -15,7 +15,8 @@ namespace RustToDust.Client;
 public partial class PomDecalPool : Node3D
 {
     public const int MaxDecals = 256;
-    private const float HeatCoolDuration = 1.4f;
+    private const float HeatCoolTauHeavy = 0.95f;
+    private const float HeatCoolTauLight = 0.50f;
     private const float DetachFadeDuration = 0.35f;
     private const float EndFadeDuration = 2.0f;
 
@@ -262,16 +263,16 @@ public partial class PomDecalPool : Node3D
                 size = isVehicle
                     ? (string.Equals(ev.WeaponId, "gilded_lance", StringComparison.Ordinal) ? 0.78f : 0.56f)
                     : (string.Equals(ev.WeaponId, "gilded_lance", StringComparison.Ordinal) ? 2.10f : 1.35f);
-                heat = isVehicle ? 1.0f : 0.0f;
+                heat = isVehicle ? 1.0f : (string.Equals(ev.WeaponId, "gilded_lance", StringComparison.Ordinal) ? 0.68f : 0.52f);
                 depth = 0.095f;
                 lifetime = 26f;
                 break;
 
             case WeaponVisualClass.Explosive:
                 bool isRecoilless = string.Equals(ev.WeaponId, "recoilless", StringComparison.Ordinal);
-                tile = isVehicle ? 13 : (isRecoilless ? 11 : 15); // shrapnel gouge on armor, matte crater/scorch on ground
+                tile = isVehicle ? 13 : (isRecoilless ? 11 : 15); // shrapnel gouge on armor, crater/scorch on ground
                 size = isVehicle ? (isRecoilless ? 0.88f : 0.66f) : (isRecoilless ? 3.20f : 1.75f);
-                heat = isVehicle ? (isRecoilless ? 0.98f : 0.82f) : 0.0f;
+                heat = isVehicle ? (isRecoilless ? 0.98f : 0.82f) : (isRecoilless ? 0.72f : 0.48f);
                 depth = isRecoilless ? 0.095f : 0.075f;
                 lifetime = 28f;
                 break;
@@ -463,7 +464,13 @@ public partial class PomDecalPool : Node3D
                 opacity *= Math.Clamp(remaining / EndFadeDuration, 0f, 1f);
             }
 
-            float heatGlow = s.InitialHeat * MathF.Max(0f, 1f - s.Age / HeatCoolDuration);
+            // Nonlinear blackbody exponential cooling (rapid initial white->orange drop, lingering cherry rim embers).
+            float tau = (s.TileIndex > 12.5f || s.TileIndex < 11.5f) ? HeatCoolTauHeavy : HeatCoolTauLight;
+            float heatGlow = s.InitialHeat > 0.001f ? s.InitialHeat * MathF.Exp(-s.Age / tau) : 0f;
+            if (heatGlow < 0.004f)
+            {
+                heatGlow = 0f;
+            }
             Color custom = new(s.TileIndex, heatGlow, opacity, s.DepthScale);
             MultiMeshBufferHelper.WriteInstance16(staging, visibleIdx, in xf, in custom);
             visibleIdx++;

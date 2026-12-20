@@ -6,7 +6,7 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Owns ONLY the strictly capped <see cref="OmniLight3D"/>[2] dynamic combat flash pool
+/// Owns ONLY the strictly capped <see cref="OmniLight3D"/>[4] dynamic combat flash pool
 /// plus idempotent <see cref="ISimEvent"/> deduplication and dispatch into
 /// <see cref="VolumetricEmitterPool"/> (smoke/fire/shockwaves) and <see cref="GpuSparksSystem"/>
 /// (<see cref="GpuParticles3D"/> sparks/embers/dust/muzzle bursts).
@@ -14,7 +14,7 @@ namespace RustToDust.Client;
 /// </summary>
 public partial class ParticlePool : Node3D
 {
-    public const int MaxFlashLights = 2;
+    public const int MaxFlashLights = 4;
 
     private struct FlashLightSlot
     {
@@ -38,6 +38,7 @@ public partial class ParticlePool : Node3D
 
     private VolumetricEmitterPool? _volumetrics;
     private GpuSparksSystem? _gpuSparks;
+    private readonly List<VolumetricEmitterPool.CookOffEvent> _cookOffBuffer = new(4);
     private int _warmupFramesRemaining;
     private bool _initialized;
 
@@ -395,6 +396,10 @@ public partial class ParticlePool : Node3D
 
         int gritCount = isCollapse ? Math.Clamp(32 + collapsedZoneCount * 8, 40, 120) : 24;
         _gpuSparks?.EmitDustMotes(impactPos, Vector3.Up, gritCount, gritCol, isCollapse ? 8.5f : 5.2f, isCollapse ? 0.095f : 0.06f);
+        if (isCollapse)
+        {
+            _gpuSparks?.EmitAshFlakes(impactPos + Vector3.Up * 1.4f, 52, spreadRadius: Math.Clamp(radiusM * 0.65f, 1.5f, 4.2f), speed: 2.8f, widthM: 0.08f, lifeMin: 2.0f, lifeMax: 4.0f);
+        }
         if (isCollapse || matClass == CgaMaterialClass.Steel)
         {
             _gpuSparks?.EmitSparkBurst(
@@ -536,6 +541,26 @@ public partial class ParticlePool : Node3D
         float stepDt = float.IsFinite(dt) && dt > 0f ? Math.Clamp(dt, 0f, 0.05f) : 0f;
 
         int activeLights = 0;
+        Span<VolumetricEmitterPool.GpuFlashLight> gpuLights = stackalloc VolumetricEmitterPool.GpuFlashLight[MaxFlashLights];
+        int gpuLightCount = 0;
+
+        // Dispatch sparks, embers, ash flakes, and flash light for any delayed mech cook-off pops.
+        if (_volumetrics is not null)
+        {
+            _cookOffBuffer.Clear();
+            if (_volumetrics.DrainTriggeredCookOffs(_cookOffBuffer) > 0)
+            {
+                for (int c = 0; c < _cookOffBuffer.Count; c++)
+                {
+                    var co = _cookOffBuffer[c];
+                    _gpuSparks?.EmitSparkBurst(co.Position, Vector3.Up, 95, new Color(5.2f, 2.5f, 0.55f, 0.98f), 16f, 0.026f);
+                    _gpuSparks?.EmitEmberBurst(co.Position, 54, new Color(4.4f, 1.7f, 0.30f, 0.95f), 6.0f, 0.032f);
+                    _gpuSparks?.EmitAshFlakes(co.Position + Vector3.Up * 0.8f, 36, spreadRadius: 1.6f * co.Scale, speed: 2.9f, widthM: 0.072f, lifeMin: 1.8f, lifeMax: 3.6f);
+                    SpawnFlashLight(co.Position + new Vector3(0f, 0.6f, 0f), new Color(1.0f, 0.54f, 0.14f), 5.0f, 15f, 0.16f, priority: 9);
+                }
+            }
+        }
+
         for (int i = 0; i < _flashLights.Length; i++)
         {
             ref FlashLightSlot slot = ref _flashLights[i];
@@ -557,16 +582,36 @@ public partial class ParticlePool : Node3D
             }
 
             float t = Math.Clamp(slot.Age / MathF.Max(0.01f, slot.Duration), 0f, 1f);
-            float decay = MathF.Pow(1f - t, 1.8f);
+            // Fast 1-frame rise + sharp exponential decay so flashes punch cleanly in slow-mo.
+            float rise = Math.Clamp(t / 0.045f, 0.35f, 1.0f);
+            float decay = rise * MathF.Pow(1f - t, 1.85f);
+            float energy = slot.StartEnergy * decay;
             slot.Light.LightColor = slot.Color;
             slot.Light.OmniRange = slot.Range;
-            slot.Light.LightEnergy = slot.StartEnergy * decay;
-            slot.Light.Visible = slot.Light.LightEnergy > 0.01f;
+            slot.Light.LightEnergy = energy;
+            slot.Light.Visible = energy > 0.01f;
             if (slot.Light.Visible)
             {
                 activeLights++;
+                if (gpuLightCount < MaxFlashLights)
+                {
+                    Color lin = slot.Color.SrgbToLinear();
+                    Vector3 lPos = slot.Light.Position;
+                    gpuLights[gpuLightCount++] = new VolumetricEmitterPool.GpuFlashLight
+                    {
+                        PosX = lPos.X,
+                        PosY = lPos.Y,
+                        PosZ = lPos.Z,
+                        Range = slot.Range,
+                        R = lin.R,
+                        G = lin.G,
+                        B = lin.B,
+                        Energy = energy
+                    };
+                }
             }
         }
+        _volumetrics?.SetFlashLights(gpuLights.Slice(0, gpuLightCount));
         if (_warmupFramesRemaining > 0)
         {
             _warmupFramesRemaining--;
@@ -618,18 +663,15 @@ public partial class ParticlePool : Node3D
         var wClass = (WeaponVisualClass)shot.WeaponClass;
         bool isRecoilless = string.Equals(shot.WeaponId, "recoilless", StringComparison.Ordinal);
         bool isLance = string.Equals(shot.WeaponId, "gilded_lance", StringComparison.Ordinal);
-        bool isPd = string.Equals(shot.WeaponId, "pd_flak", StringComparison.Ordinal);
         Vector3 aimDir = (end - start).LengthSquared() > 1e-4f ? (end - start).Normalized() : Vector3.Forward;
 
         switch (wClass)
         {
             case WeaponVisualClass.KineticLight:
-                _gpuSparks?.EmitMuzzleStarburst(start, new Color(4.2f, 2.8f, 1.0f, 0.96f), isPd ? 0.42f : 0.30f, 0.07f);
                 _gpuSparks?.EmitSparkBurst(start, aimDir, 18, new Color(4.5f, 2.8f, 0.8f, 0.96f), 11f, 0.024f);
                 break;
 
             case WeaponVisualClass.Autocannon:
-                _gpuSparks?.EmitMuzzleStarburst(start, new Color(4.6f, 2.6f, 0.75f, 0.98f), 0.56f, 0.08f);
                 _gpuSparks?.EmitSparkBurst(start, aimDir, 32, new Color(4.8f, 2.6f, 0.65f, 0.96f), 13f, 0.026f);
                 _volumetrics?.EmitMuzzleBreechPuff(start, end, sampleGroundTint(start.X, start.Z), wClass, isRecoilless: false);
                 if (!hasCam || start.DistanceSquaredTo(camPos) <= 45f * 45f)
@@ -639,19 +681,21 @@ public partial class ParticlePool : Node3D
                 break;
 
             case WeaponVisualClass.Explosive:
-                _gpuSparks?.EmitMuzzleStarburst(start, new Color(5.0f, 2.6f, 0.70f, 0.98f), isRecoilless ? 0.78f : 0.48f, 0.09f);
                 _gpuSparks?.EmitSparkBurst(start, aimDir, isRecoilless ? 64 : 32, new Color(5.0f, 2.5f, 0.60f, 0.98f), 15f, 0.028f);
                 _volumetrics?.EmitMuzzleBreechPuff(start, end, sampleGroundTint(start.X, start.Z), wClass, isRecoilless);
                 if (!hasCam || start.DistanceSquaredTo(camPos) <= 65f * 65f)
                 {
-                    SpawnFlashLight(start, new Color(1.0f, 0.58f, 0.18f), isRecoilless ? 4.2f : 2.6f, isRecoilless ? 14f : 10f, 0.13f, priority: 5);
+                    SpawnFlashLight(start, new Color(1.0f, 0.58f, 0.18f), isRecoilless ? 3.2f : 2.6f, isRecoilless ? 12f : 10f, 0.13f, priority: 5);
+                    if (isRecoilless)
+                    {
+                        Vector3 breechLightPos = start - aimDir * 2.5f;
+                        SpawnFlashLight(breechLightPos, new Color(1.0f, 0.52f, 0.16f), 4.6f, 15f, 0.16f, priority: 6);
+                    }
                 }
                 break;
 
             case WeaponVisualClass.ThermalBeam:
             {
-                Color beamCol = isLance ? new Color(4.8f, 3.2f, 0.95f, 0.96f) : new Color(2.8f, 3.4f, 3.8f, 0.96f);
-                _gpuSparks?.EmitMuzzleStarburst(start, beamCol, isLance ? 0.68f : 0.48f, 0.09f);
                 if (!hasCam || start.DistanceSquaredTo(camPos) <= 45f * 45f)
                 {
                     Color lCol = isLance ? new Color(1.0f, 0.78f, 0.28f) : new Color(0.32f, 0.90f, 1.0f);
@@ -663,7 +707,6 @@ public partial class ParticlePool : Node3D
             case WeaponVisualClass.GaussRail:
             {
                 Color gaussHdr = new(3.6f, 2.8f, 1.8f, 0.98f);
-                _gpuSparks?.EmitMuzzleStarburst(start, new Color(1.4f, 3.5f, 4.8f, 0.98f), 0.72f, 0.09f);
                 _gpuSparks?.EmitSparkBurst(start, aimDir, 56, gaussHdr, 19f, 0.026f);
                 if (!hasCam || start.DistanceSquaredTo(camPos) <= 65f * 65f)
                 {
@@ -675,7 +718,6 @@ public partial class ParticlePool : Node3D
             case WeaponVisualClass.PlasmaPpc:
             {
                 Color plasmaHdr = new(3.4f, 2.8f, 1.6f, 0.96f);
-                _gpuSparks?.EmitMuzzleStarburst(start, new Color(1.0f, 3.4f, 4.2f, 0.96f), 0.65f, 0.09f);
                 _gpuSparks?.EmitSparkBurst(start, aimDir, 38, plasmaHdr, 12f, 0.028f);
                 if (!hasCam || start.DistanceSquaredTo(camPos) <= 55f * 55f)
                 {
@@ -685,13 +727,17 @@ public partial class ParticlePool : Node3D
             }
 
             case WeaponVisualClass.RocketSalvo:
-                _gpuSparks?.EmitMuzzleStarburst(start, new Color(4.8f, 2.6f, 0.75f, 0.96f), 0.62f, 0.095f);
                 _gpuSparks?.EmitSparkBurst(start, aimDir, 42, new Color(4.8f, 2.4f, 0.60f, 0.96f), 13f, 0.028f);
                 _volumetrics?.EmitMuzzleBreechPuff(start, end, sampleGroundTint(start.X, start.Z), wClass, isRecoilless: false);
                 break;
 
             case WeaponVisualClass.SwarmSmart:
-                _gpuSparks?.EmitMuzzleStarburst(start, new Color(2.8f, 3.8f, 1.2f, 0.96f), 0.48f, 0.085f);
+                _gpuSparks?.EmitSparkBurst(start, aimDir, 18, new Color(3.2f, 3.6f, 1.1f, 0.94f), 9.5f, 0.024f);
+                _volumetrics?.EmitSwarmLaunchPuff(start, aimDir, sampleGroundTint(start.X, start.Z));
+                if (!hasCam || start.DistanceSquaredTo(camPos) <= 55f * 55f)
+                {
+                    SpawnFlashLight(start, new Color(0.68f, 1.0f, 0.36f), 2.4f, 10f, 0.10f, priority: 3);
+                }
                 break;
         }
     }
@@ -725,6 +771,9 @@ public partial class ParticlePool : Node3D
         if (normal.LengthSquared() < 1e-4f) normal = Vector3.Up;
         normal = normal.Normalized();
 
+        Vector3 rawIn = new(hit.HitX - hit.SourceX, hit.HitY - hit.SourceY, hit.HitZ - hit.SourceZ);
+        Vector3? inDir = rawIn.LengthSquared() > 1e-4f ? rawIn.Normalized() : null;
+
         var wClass = (WeaponVisualClass)hit.WeaponClass;
         bool isTerrain = hit.TargetKind == (byte)HitTargetKind.Terrain;
         Color groundTint = isTerrain ? sampleGroundTint(pos.X, pos.Z) : new Color(0.46f, 0.42f, 0.38f, 1f);
@@ -734,6 +783,10 @@ public partial class ParticlePool : Node3D
             _volumetrics?.EmitExplosiveHit(pos, normal, groundTint, wClass, isRecoilless: false, isAirburst: true);
             _gpuSparks?.EmitSparkBurst(pos, normal, 76, new Color(5.0f, 2.7f, 0.70f, 0.98f), 14f, 0.026f);
             _gpuSparks?.EmitEmberBurst(pos, 28, new Color(4.0f, 1.8f, 0.35f, 0.95f), 4.5f, 0.030f);
+            if (!hasCam || pos.DistanceSquaredTo(camPos) <= 85f * 85f)
+            {
+                SpawnFlashLight(pos, new Color(1.0f, 0.72f, 0.28f), 3.4f, 12f, 0.11f, priority: 6);
+            }
             return;
         }
 
@@ -746,12 +799,12 @@ public partial class ParticlePool : Node3D
                 }
                 else
                 {
-                    _gpuSparks?.EmitSparkBurst(pos, normal, 62, new Color(4.8f, 3.0f, 0.95f, 0.96f), 11f, 0.024f);
+                    _gpuSparks?.EmitImpact(pos, normal, 62, new Color(4.8f, 3.0f, 0.95f, 0.96f), 11f, 0.024f, inDir);
                 }
                 break;
 
             case WeaponVisualClass.Autocannon:
-                _gpuSparks?.EmitSparkBurst(pos, normal, 76, new Color(4.8f, 2.6f, 0.70f, 0.98f), 13.5f, 0.026f);
+                _gpuSparks?.EmitImpact(pos, normal, 76, new Color(4.8f, 2.6f, 0.70f, 0.98f), 13.5f, 0.026f, inDir);
                 _gpuSparks?.EmitDustMotes(pos, normal, 42, groundTint with { A = 0.78f }, 5.5f, 0.048f);
                 _volumetrics?.EmitFootstepOrTirePuff(pos, groundTint, 1.0f);
                 break;
@@ -760,8 +813,9 @@ public partial class ParticlePool : Node3D
             {
                 bool isRecoilless = string.Equals(hit.WeaponId, "recoilless", StringComparison.Ordinal);
                 _volumetrics?.EmitExplosiveHit(pos, normal, groundTint, wClass, isRecoilless, isAirburst: false);
-                _gpuSparks?.EmitSparkBurst(pos, normal, isRecoilless ? 140 : 88, new Color(5.2f, 2.6f, 0.65f, 0.98f), 17f, 0.028f);
+                _gpuSparks?.EmitImpact(pos, normal, isRecoilless ? 140 : 88, new Color(5.2f, 2.6f, 0.65f, 0.98f), 17f, 0.028f, inDir);
                 _gpuSparks?.EmitEmberBurst(pos, isRecoilless ? 54 : 32, new Color(4.2f, 1.7f, 0.35f, 0.95f), 5.5f, 0.032f);
+                _gpuSparks?.EmitAshFlakes(pos + normal * 0.4f, isRecoilless ? 32 : 18, spreadRadius: 1.4f, speed: 2.8f, widthM: 0.068f, lifeMin: 1.6f, lifeMax: 3.2f);
                 _gpuSparks?.EmitDustMotes(pos, normal, isRecoilless ? 68 : 44, groundTint with { A = 0.80f }, 7.5f, 0.052f);
                 if (!hasCam || pos.DistanceSquaredTo(camPos) <= 75f * 75f)
                 {
@@ -772,11 +826,11 @@ public partial class ParticlePool : Node3D
 
             case WeaponVisualClass.ThermalBeam:
                 _volumetrics?.EmitExplosiveHit(pos, normal, groundTint, wClass, isRecoilless: false, isAirburst: false);
-                _gpuSparks?.EmitSparkBurst(pos, normal, 68, new Color(4.6f, 2.8f, 1.4f, 0.98f), 13f, 0.026f);
+                _gpuSparks?.EmitImpact(pos, normal, 68, new Color(4.6f, 2.8f, 1.4f, 0.98f), 13f, 0.026f, inDir);
                 break;
 
             case WeaponVisualClass.GaussRail:
-                _gpuSparks?.EmitSparkBurst(pos, normal, 96, new Color(4.2f, 3.0f, 1.8f, 0.98f), 20f, 0.026f);
+                _gpuSparks?.EmitImpact(pos, normal, 96, new Color(4.2f, 3.0f, 1.8f, 0.98f), 20f, 0.026f, inDir);
                 _gpuSparks?.EmitDustMotes(pos, normal, 48, groundTint with { A = 0.78f }, 6.5f, 0.048f);
                 _volumetrics?.EmitFootstepOrTirePuff(pos, groundTint, 1.2f);
                 if (!hasCam || pos.DistanceSquaredTo(camPos) <= 65f * 65f)
@@ -787,14 +841,19 @@ public partial class ParticlePool : Node3D
 
             case WeaponVisualClass.PlasmaPpc:
                 _volumetrics?.EmitExplosiveHit(pos, normal, groundTint, wClass, isRecoilless: false, isAirburst: false);
-                _gpuSparks?.EmitSparkBurst(pos, normal, 84, new Color(4.0f, 2.8f, 1.6f, 0.98f), 15f, 0.028f);
+                _gpuSparks?.EmitImpact(pos, normal, 84, new Color(4.0f, 2.8f, 1.6f, 0.98f), 15f, 0.028f, inDir);
                 _gpuSparks?.EmitEmberBurst(pos, 40, new Color(3.6f, 2.0f, 0.85f, 0.92f), 4.5f, 0.032f);
+                if (!hasCam || pos.DistanceSquaredTo(camPos) <= 75f * 75f)
+                {
+                    SpawnFlashLight(pos + normal * 0.45f, new Color(0.18f, 0.88f, 1.0f), 3.8f, 13f, 0.14f, priority: 6);
+                }
                 break;
 
             case WeaponVisualClass.RocketSalvo:
                 _volumetrics?.EmitExplosiveHit(pos, normal, groundTint, wClass, isRecoilless: false, isAirburst: false);
-                _gpuSparks?.EmitSparkBurst(pos, normal, 112, new Color(5.0f, 2.7f, 0.65f, 0.98f), 16f, 0.028f);
+                _gpuSparks?.EmitImpact(pos, normal, 112, new Color(5.0f, 2.7f, 0.65f, 0.98f), 16f, 0.028f, inDir);
                 _gpuSparks?.EmitEmberBurst(pos, 38, new Color(4.0f, 1.7f, 0.35f, 0.95f), 5.0f, 0.032f);
+                _gpuSparks?.EmitAshFlakes(pos + normal * 0.4f, 28, spreadRadius: 1.4f, speed: 2.6f, widthM: 0.068f, lifeMin: 1.6f, lifeMax: 3.2f);
                 _gpuSparks?.EmitDustMotes(pos, normal, 56, groundTint with { A = 0.80f }, 7.0f, 0.052f);
                 if (!hasCam || pos.DistanceSquaredTo(camPos) <= 75f * 75f)
                 {
@@ -804,7 +863,7 @@ public partial class ParticlePool : Node3D
 
             case WeaponVisualClass.SwarmSmart:
                 _volumetrics?.EmitExplosiveHit(pos, normal, groundTint, wClass, isRecoilless: false, isAirburst: false);
-                _gpuSparks?.EmitSparkBurst(pos, normal, 68, new Color(4.2f, 2.8f, 0.85f, 0.98f), 13f, 0.026f);
+                _gpuSparks?.EmitImpact(pos, normal, 68, new Color(4.2f, 2.8f, 0.85f, 0.98f), 13f, 0.026f, inDir);
                 break;
         }
     }
@@ -822,9 +881,11 @@ public partial class ParticlePool : Node3D
         }
 
         Color gTint = sampleGroundTint(pos.X, pos.Z);
+        float scale = Math.Clamp(massKg / 2800f, 0.85f, 1.55f);
         _volumetrics?.EmitChassisExplosion(pos, massKg, gTint);
         _gpuSparks?.EmitSparkBurst(pos, Vector3.Up, 260, new Color(5.6f, 2.9f, 0.70f, 0.98f), 22f, 0.028f);
         _gpuSparks?.EmitEmberBurst(pos, 140, new Color(4.4f, 1.8f, 0.35f, 0.95f), 7.5f, 0.034f);
+        _gpuSparks?.EmitAshFlakes(pos + Vector3.Up * 1.1f, 96, spreadRadius: 2.2f * scale, speed: 3.1f, widthM: 0.075f, lifeMin: 1.8f, lifeMax: 3.8f);
         _gpuSparks?.EmitDustMotes(pos, Vector3.Up, 64, gTint with { A = 0.82f }, 9.0f, 0.056f);
 
         if (!hasCam || pos.DistanceSquaredTo(camPos) <= 95f * 95f)

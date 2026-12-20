@@ -16,6 +16,8 @@ public sealed class VolumetricEmitterPool
     public const int MaxEmitters = 128;
     public const int MaxFlowImpulses = 64;
     public const int MaxVortexBrushes = VortexBrushPool.MaxVortexBrushes;
+    public const int MaxFlashLights = 4;
+    public const int FlashLightStrideBytes = 32;
     public const int EmitterStrideBytes = 64;
     public const int ImpulseStrideBytes = 48;
     public const int VortexStrideBytes = VortexBrushPool.VortexStrideBytes;
@@ -45,6 +47,36 @@ public sealed class VolumetricEmitterPool
         public float PosX, PosY, PosZ, Radius;
         public float DirX, DirY, DirZ, Strength;
         public float ShellThickness, ShockPressure, TypeBitsFloat, FalloffExp;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    public struct GpuFlashLight
+    {
+        public float PosX, PosY, PosZ, Range;
+        public float R, G, B, Energy;
+    }
+
+    public readonly struct CookOffEvent
+    {
+        public readonly Vector3 Position;
+        public readonly float Scale;
+        public readonly Color GroundTint;
+
+        public CookOffEvent(Vector3 position, float scale, Color groundTint)
+        {
+            Position = position;
+            Scale = scale;
+            GroundTint = groundTint;
+        }
+    }
+
+    private struct PendingCookOff
+    {
+        public bool Active;
+        public float TimeRemaining;
+        public Vector3 Position;
+        public float Scale;
+        public Color GroundTint;
     }
 
     private struct EmitterSlot
@@ -111,6 +143,8 @@ public sealed class VolumetricEmitterPool
 
     private readonly EmitterSlot[] _emitters = new EmitterSlot[MaxEmitters];
     private readonly ImpulseSlot[] _impulses = new ImpulseSlot[MaxFlowImpulses];
+    private readonly PendingCookOff[] _pendingCookOffs = new PendingCookOff[8];
+    private readonly List<CookOffEvent> _triggeredCookOffs = new(4);
     private readonly VortexBrushPool _vortices = new();
     private readonly Dictionary<ulong, PinnedRibbonState> _ribbons = new(32);
     private readonly List<ulong> _staleRibbonKeys = new(16);
@@ -118,8 +152,10 @@ public sealed class VolumetricEmitterPool
     private readonly object _sync = new();
     private readonly byte[] _emitterBytes = new byte[MaxEmitters * EmitterStrideBytes];
     private readonly byte[] _impulseBytes = new byte[MaxFlowImpulses * ImpulseStrideBytes];
+    private readonly byte[] _flashLightBytes = new byte[MaxFlashLights * FlashLightStrideBytes];
     private int _packedEmitterCount;
     private int _packedImpulseCount;
+    private int _packedFlashLightCount;
     private float _elapsedTime;
     private float _lastStepDt = 1f / 60f;
     private bool _simulationPaused;
@@ -137,6 +173,8 @@ public sealed class VolumetricEmitterPool
     {
         Array.Clear(_emitters, 0, _emitters.Length);
         Array.Clear(_impulses, 0, _impulses.Length);
+        Array.Clear(_pendingCookOffs, 0, _pendingCookOffs.Length);
+        _triggeredCookOffs.Clear();
         _vortices.ClearAll();
         _ribbons.Clear();
         _staleRibbonKeys.Clear();
@@ -147,15 +185,75 @@ public sealed class VolumetricEmitterPool
         {
             _packedEmitterCount = 0;
             _packedImpulseCount = 0;
+            _packedFlashLightCount = 0;
             Array.Clear(_emitterBytes, 0, _emitterBytes.Length);
             Array.Clear(_impulseBytes, 0, _impulseBytes.Length);
+            Array.Clear(_flashLightBytes, 0, _flashLightBytes.Length);
         }
+    }
+
+    public void SetFlashLights(ReadOnlySpan<GpuFlashLight> lights)
+    {
+        int count = Math.Min(lights.Length, MaxFlashLights);
+        lock (_sync)
+        {
+            Array.Clear(_flashLightBytes, 0, _flashLightBytes.Length);
+            _packedFlashLightCount = count;
+            if (count > 0)
+            {
+                MemoryMarshal.AsBytes(lights.Slice(0, count)).CopyTo(_flashLightBytes);
+            }
+        }
+    }
+
+    public void CopyFlashLights(byte[] dstFlashLights, out int flashLightCount)
+    {
+        lock (_sync)
+        {
+            flashLightCount = _packedFlashLightCount;
+            Buffer.BlockCopy(_flashLightBytes, 0, dstFlashLights, 0, MaxFlashLights * FlashLightStrideBytes);
+        }
+    }
+
+    public int DrainTriggeredCookOffs(List<CookOffEvent> dest)
+    {
+        int count = _triggeredCookOffs.Count;
+        if (count == 0)
+        {
+            return 0;
+        }
+        dest.AddRange(_triggeredCookOffs);
+        _triggeredCookOffs.Clear();
+        return count;
     }
 
     public void Step(float dt)
     {
         float stepDt = float.IsFinite(dt) && dt > 0f ? Math.Clamp(dt, 0f, 0.05f) : 0f;
         _elapsedTime += stepDt;
+
+        // Process delayed secondary ammo cook-off pops from mech destructions.
+        if (stepDt > 0f)
+        {
+            for (int c = 0; c < _pendingCookOffs.Length; c++)
+            {
+                ref PendingCookOff co = ref _pendingCookOffs[c];
+                if (!co.Active)
+                {
+                    continue;
+                }
+                co.TimeRemaining -= stepDt;
+                if (co.TimeRemaining <= 0f)
+                {
+                    Vector3 coPos = co.Position;
+                    float coScale = co.Scale;
+                    Color coTint = co.GroundTint;
+                    co.Active = false;
+                    EmitSecondaryCookOff(coPos, coScale, coTint);
+                    _triggeredCookOffs.Add(new CookOffEvent(coPos, coScale, coTint));
+                }
+            }
+        }
 
         // Auto-retire any pinned ribbon head whose source stopped touching it (despawned/detonated without explicit retire)
         if (_ribbons.Count > 0 && stepDt > 0f)
@@ -255,8 +353,14 @@ public sealed class VolumetricEmitterPool
 
             float rA = MathF.Max(0.25f, Mathf.Lerp(s.RadiusA0, s.RadiusA1, tA));
             float rB = MathF.Max(0.25f, Mathf.Lerp(s.RadiusB0, s.RadiusB1, tB));
-            float tempA = MathF.Max(0f, Mathf.Lerp(s.Temp0, s.Temp1, MathF.Pow(tA, 1.45f)));
-            float tempB = s.RibbonId != 0 ? MathF.Max(0f, Mathf.Lerp(s.Temp0, s.Temp1, MathF.Pow(tB, 1.45f))) : tempA;
+            // Convex cooling for discrete fireballs/explosions so they flash hot briefly then crack into orange/cherry soot
+            // instead of staying blinding white-peach for >1s. Long chassis explosions cool slightly slower (2.2) so molten
+            // fissures stay visible through the dark soot mantle; short impacts cool rapidly (3.4).
+            float coolPow = (s.RibbonId != 0 || s.Type == EmitterRetroPlume || s.Type == EmitterThermalPool)
+                ? 1.0f
+                : (s.Lifetime >= 2.0f ? 2.15f : 3.2f);
+            float tempA = MathF.Max(0f, s.Temp1 + (s.Temp0 - s.Temp1) * MathF.Pow(1f - tA, coolPow));
+            float tempB = s.RibbonId != 0 ? MathF.Max(0f, s.Temp1 + (s.Temp0 - s.Temp1) * MathF.Pow(1f - tB, coolPow)) : tempA;
             Color tint = s.Tint0.Lerp(s.Tint1, 0.5f * (tA + tB));
 
             uint ageByte = (uint)Math.Clamp((int)(tA * 255f), 0, 255);
@@ -746,67 +850,155 @@ public sealed class VolumetricEmitterPool
     {
         Color gLin = groundTint.SrgbToLinear();
         float scale = Math.Clamp(massKg / 2800f, 0.85f, 1.55f);
-        // Primary fireball -> rising billowing soot capsule (3.5s)
+
+        // Stage 1 (0-35 ms peak, fades by 90 ms): compact low-profile white-hot reactor flash dome.
         SpawnEmitter(
             EmitterFireball,
-            startPos: pos + new Vector3(0f, 0.4f, 0f),
-            endPos: pos + new Vector3(NextSigned() * 0.4f, 2.2f * scale, NextSigned() * 0.4f),
-            velStart: new Vector3(NextSigned() * 0.6f, 1.4f, NextSigned() * 0.6f),
-            velEnd: new Vector3(NextSigned() * 0.9f, 3.8f * scale, NextSigned() * 0.9f),
-            radiusA0: 1.8f * scale,
-            radiusA1: 5.2f * scale,
-            radiusB0: 2.2f * scale,
-            radiusB1: 6.4f * scale,
-            density0: 2.35f,
-            density1: 0.80f,
-            temp0: 1.95f,
-            temp1: 0.10f,
-            tint0: new Color(0.10f, 0.08f, 0.07f),
-            tint1: new Color(0.05f, 0.048f, 0.048f),
-            lifetime: 3.4f,
-            flowSpeed: 0.85f,
-            softness: 0.42f,
-            drag: 0.95f,
-            buoyancy: 0.90f,
+            startPos: pos + new Vector3(0f, 0.35f * scale, 0f),
+            endPos: pos + new Vector3(NextSigned() * 0.18f, 0.62f * scale, NextSigned() * 0.18f),
+            velStart: new Vector3(0f, 0.8f, 0f),
+            velEnd: new Vector3(0f, 1.3f, 0f),
+            radiusA0: 1.35f * scale,
+            radiusA1: 2.95f * scale,
+            radiusB0: 1.45f * scale,
+            radiusB1: 3.15f * scale,
+            density0: 1.85f,
+            density1: 0.12f,
+            temp0: 2.25f,
+            temp1: 0.0f,
+            tint0: new Color(0.14f, 0.09f, 0.06f),
+            tint1: new Color(0.06f, 0.05f, 0.045f),
+            lifetime: 0.10f,
+            flowSpeed: 1.15f,
+            softness: 0.44f,
+            drag: 2.4f,
+            buoyancy: 0.55f,
             priority: 10);
 
-        // Low ground dust skirt pushed outward by blast
-        SpawnEmitter(
-            EmitterSmoke,
-            startPos: pos - new Vector3(1.5f, 0.1f, 0f),
-            endPos: pos + new Vector3(1.5f, 0.2f, 0f),
-            velStart: Vector3.Up * 0.5f,
-            velEnd: Vector3.Up * 1.1f,
-            radiusA0: 2.4f * scale,
-            radiusA1: 6.8f * scale,
-            radiusB0: 2.4f * scale,
-            radiusB1: 6.8f * scale,
-            density0: 0.80f,
-            density1: 0.10f,
-            temp0: 0.30f,
-            temp1: 0f,
-            tint0: gLin * 0.85f,
-            tint1: gLin * 0.50f,
-            lifetime: 2.2f,
-            flowSpeed: 0.65f,
-            softness: 0.48f,
-            drag: 1.4f,
-            buoyancy: 0.25f,
-            priority: 9);
+        // Stage 2-3: 5 staggered asymmetric billowing fireball lobes expanding radially (NO single tall cylinder, NO symmetric ears!).
+        ReadOnlySpan<(float ox, float oy, float oz, float r0, float r1, float temp0, float life, float radVel, float upVel)> lobes =
+        [
+            ( 0.08f,  0.35f,  0.25f, 1.55f, 3.85f, 2.25f, 2.55f, 1.1f, 1.55f),
+            ( 1.35f,  0.95f,  0.45f, 1.18f, 3.30f, 1.92f, 2.85f, 2.7f, 2.05f),
+            (-1.05f,  0.18f, -0.58f, 1.12f, 3.15f, 1.78f, 2.65f, 2.9f, 1.35f),
+            (-0.42f,  1.58f,  0.68f, 1.05f, 3.05f, 1.65f, 3.10f, 1.8f, 2.65f),
+            ( 0.72f, -0.05f, -1.12f, 1.08f, 3.20f, 1.82f, 2.75f, 2.6f, 1.75f)
+        ];
+        for (int i = 0; i < lobes.Length; i++)
+        {
+            var l = lobes[i];
+            float jx = NextSigned() * 0.28f * scale;
+            float jz = NextSigned() * 0.28f * scale;
+            Vector3 offset = new(l.ox * scale + jx, l.oy * scale, l.oz * scale + jz);
+            Vector3 horiz = new(offset.X, 0f, offset.Z);
+            Vector3 outDir = horiz.LengthSquared() > 1e-4f ? horiz.Normalized() : new Vector3(NextSigned(), 0f, NextSigned()).Normalized();
+            Vector3 capSpan = new(outDir.X * 0.35f * scale, 0.28f * scale, outDir.Z * 0.35f * scale);
+            Vector3 vBase = outDir * (l.radVel * scale) + Vector3.Up * (l.upVel * scale);
 
-        // Expanding radial ShockShell (~90 m/s) + buoyant ThermalUpdraft column
+            SpawnEmitter(
+                EmitterFireball,
+                startPos: pos + offset - capSpan * 0.45f,
+                endPos: pos + offset + capSpan * 0.55f,
+                velStart: vBase,
+                velEnd: vBase * 0.72f + Vector3.Up * (1.1f * scale),
+                radiusA0: l.r0 * scale,
+                radiusA1: l.r1 * scale,
+                radiusB0: l.r0 * 1.08f * scale,
+                radiusB1: l.r1 * 1.10f * scale,
+                density0: 2.15f,
+                density1: 0.48f,
+                temp0: l.temp0,
+                temp1: 0.04f,
+                tint0: new Color(0.065f, 0.050f, 0.045f),
+                tint1: new Color(0.040f, 0.038f, 0.038f),
+                lifetime: l.life,
+                flowSpeed: 0.85f,
+                softness: 0.42f,
+                drag: 1.15f,
+                buoyancy: 0.75f,
+                priority: i == 0 ? 10 : 9);
+        }
+
+        // Stage 4: 3 asymmetric dark charcoal outer soot mantle lobes (varied heights/angles so no symmetric silhouette).
+        ReadOnlySpan<(float ang, float dist, float y, float r0, float r1, float upVel)> sootDefs =
+        [
+            (0.45f, 1.35f, 1.55f, 1.15f, 3.85f, 2.45f),
+            (2.85f, 1.10f, 0.72f, 1.32f, 4.25f, 1.95f),
+            (4.65f, 1.48f, 1.18f, 1.22f, 3.95f, 2.15f)
+        ];
+        for (int s = 0; s < sootDefs.Length; s++)
+        {
+            var sd = sootDefs[s];
+            float ang = sd.ang + NextSigned() * 0.32f;
+            Vector3 outDir = new(MathF.Cos(ang), 0f, MathF.Sin(ang));
+            Vector3 sPos = pos + outDir * (sd.dist * scale) + Vector3.Up * (sd.y * scale);
+            SpawnEmitter(
+                EmitterSmoke,
+                startPos: sPos - outDir * (0.25f * scale),
+                endPos: sPos + outDir * (0.45f * scale) + Vector3.Up * (0.40f * scale),
+                velStart: outDir * (2.8f * scale) + Vector3.Up * (sd.upVel * scale),
+                velEnd: outDir * (1.7f * scale) + Vector3.Up * ((sd.upVel + 1.0f) * scale),
+                radiusA0: sd.r0 * scale,
+                radiusA1: sd.r1 * scale,
+                radiusB0: (sd.r0 + 0.15f) * scale,
+                radiusB1: (sd.r1 + 0.35f) * scale,
+                density0: 1.45f,
+                density1: 0.26f,
+                temp0: s == 0 ? 0.58f : 0.35f,
+                temp1: 0.0f,
+                tint0: new Color(0.055f, 0.050f, 0.048f),
+                tint1: new Color(0.038f, 0.038f, 0.040f),
+                lifetime: 3.4f,
+                flowSpeed: 0.75f,
+                softness: 0.46f,
+                drag: 1.1f,
+                buoyancy: 0.85f,
+                priority: 9);
+        }
+
+        // Stage 5: 3 asymmetric ground-hugging dust skirt lobes kept LOW so they don't occlude the chest fireball core.
+        for (int d = 0; d < 3; d++)
+        {
+            float ang = d * (MathF.Tau / 3f) + 0.55f + NextFloat() * 0.5f;
+            Vector3 outDir = new(MathF.Cos(ang), 0f, MathF.Sin(ang));
+            Vector3 dPos = pos + outDir * (1.75f * scale) + new Vector3(0f, -1.05f * scale, 0f);
+            SpawnEmitter(
+                EmitterSmoke,
+                startPos: dPos - outDir * (0.45f * scale),
+                endPos: dPos + outDir * (0.85f * scale) + new Vector3(0f, 0.12f, 0f),
+                velStart: outDir * (4.2f * scale) + Vector3.Up * 0.35f,
+                velEnd: outDir * (2.4f * scale) + Vector3.Up * 0.75f,
+                radiusA0: 1.15f * scale,
+                radiusA1: 4.10f * scale,
+                radiusB0: 1.30f * scale,
+                radiusB1: 4.55f * scale,
+                density0: 0.68f,
+                density1: 0.08f,
+                temp0: 0.12f,
+                temp1: 0f,
+                tint0: gLin * 0.68f,
+                tint1: gLin * 0.40f,
+                lifetime: 2.3f,
+                flowSpeed: 0.65f,
+                softness: 0.50f,
+                drag: 1.55f,
+                buoyancy: 0.20f,
+                priority: 8);
+        }
+
+        // Stage 6: Expanding radial ShockShell + moderate ThermalUpdraft + softer VortexRing (prevents chef's hat pinch!).
         SpawnFlowImpulse(
             FlowShockShell,
             pos,
             Vector3.Up,
-            radius0: 1.6f * scale,
+            radius0: 1.8f * scale,
             radius1: 24.0f * scale,
-            strength0: 90f,
-            strength1: 14f,
-            shellThickness: 3.4f,
-            shockPressure0: 1.4f,
+            strength0: 72f,
+            strength1: 12f,
+            shellThickness: 3.6f,
+            shockPressure0: 0.72f,
             shockPressure1: 0.0f,
-            lifetime: 0.40f,
+            lifetime: 0.38f,
             priority: 10);
 
         SpawnFlowImpulse(
@@ -814,9 +1006,9 @@ public sealed class VolumetricEmitterPool
             pos,
             Vector3.Up,
             radius0: 5.5f * scale,
-            radius1: 8.5f * scale,
-            strength0: 13.5f,
-            strength1: 3.5f,
+            radius1: 9.0f * scale,
+            strength0: 8.5f,
+            strength1: 2.8f,
             shellThickness: 0f,
             shockPressure0: 0f,
             shockPressure1: 0f,
@@ -824,16 +1016,90 @@ public sealed class VolumetricEmitterPool
             priority: 9);
 
         SpawnVortexRing(
-            center0: pos + new Vector3(0f, 0.8f, 0f),
+            center0: pos + new Vector3(0f, 0.9f, 0f),
             axis: Vector3.Up,
-            majorRadius0: 2.0f * scale,
-            radialVel: 4.2f,
-            driftVel: 2.4f,
-            gamma: 42f * scale,
-            coreEpsilon: 1.6f * scale,
-            decayRate: 0.55f,
-            lifetime: 3.6f,
+            majorRadius0: 2.4f * scale,
+            radialVel: 4.6f,
+            driftVel: 1.9f,
+            gamma: 19f * scale,
+            coreEpsilon: 2.1f * scale,
+            decayRate: 0.60f,
+            lifetime: 3.4f,
             priority: 10);
+
+        // Queue 2 staggered secondary ammo cook-off blasts.
+        QueueCookOff(pos + new Vector3(NextSigned() * 1.1f * scale, 0.4f, NextSigned() * 1.1f * scale), 0.72f * scale, groundTint, delaySec: 0.34f);
+        QueueCookOff(pos + new Vector3(NextSigned() * 1.4f * scale, 0.7f, NextSigned() * 1.4f * scale), 0.58f * scale, groundTint, delaySec: 0.78f);
+    }
+
+    private void QueueCookOff(Vector3 pos, float scale, Color groundTint, float delaySec)
+    {
+        for (int i = 0; i < _pendingCookOffs.Length; i++)
+        {
+            if (!_pendingCookOffs[i].Active)
+            {
+                _pendingCookOffs[i] = new PendingCookOff
+                {
+                    Active = true,
+                    TimeRemaining = delaySec,
+                    Position = pos,
+                    Scale = scale,
+                    GroundTint = groundTint
+                };
+                return;
+            }
+        }
+    }
+
+    private void EmitSecondaryCookOff(Vector3 pos, float scale, Color groundTint)
+    {
+        Color gLin = groundTint.SrgbToLinear();
+        Vector3 jitterDir = new Vector3(NextSigned(), 0.45f, NextSigned()).Normalized();
+        SpawnEmitter(
+            EmitterFireball,
+            startPos: pos,
+            endPos: pos + jitterDir * (0.45f * scale),
+            velStart: jitterDir * 2.8f + Vector3.Up * 1.2f,
+            velEnd: jitterDir * 1.4f + Vector3.Up * 2.6f,
+            radiusA0: 0.85f * scale,
+            radiusA1: 2.55f * scale,
+            radiusB0: 0.95f * scale,
+            radiusB1: 2.85f * scale,
+            density0: 1.95f,
+            density1: 0.32f,
+            temp0: 1.85f,
+            temp1: 0.0f,
+            tint0: new Color(0.07f, 0.055f, 0.05f),
+            tint1: gLin * 0.14f + new Color(0.045f, 0.042f, 0.040f),
+            lifetime: 1.35f,
+            flowSpeed: 0.95f,
+            softness: 0.44f,
+            drag: 1.3f,
+            buoyancy: 0.75f,
+            priority: 9);
+
+        SpawnEmitter(
+            EmitterSmoke,
+            startPos: pos + jitterDir * (0.5f * scale),
+            endPos: pos + jitterDir * (1.1f * scale) + Vector3.Up * 0.35f,
+            velStart: jitterDir * 3.4f + Vector3.Up * 1.4f,
+            velEnd: jitterDir * 1.8f + Vector3.Up * 2.2f,
+            radiusA0: 0.95f * scale,
+            radiusA1: 3.15f * scale,
+            radiusB0: 1.05f * scale,
+            radiusB1: 3.40f * scale,
+            density0: 1.40f,
+            density1: 0.18f,
+            temp0: 0.28f,
+            temp1: 0f,
+            tint0: new Color(0.06f, 0.055f, 0.052f),
+            tint1: new Color(0.04f, 0.04f, 0.04f),
+            lifetime: 2.0f,
+            flowSpeed: 0.7f,
+            softness: 0.48f,
+            drag: 1.2f,
+            buoyancy: 0.85f,
+            priority: 8);
     }
 
     public void EmitExplosiveHit(Vector3 pos, Vector3 normal, Color groundTint, WeaponVisualClass wClass, bool isRecoilless, bool isAirburst)
@@ -842,140 +1108,472 @@ public sealed class VolumetricEmitterPool
         bool isSwarm = wClass == WeaponVisualClass.SwarmSmart;
         bool isThermal = wClass == WeaponVisualClass.ThermalBeam;
         float scale = isRecoilless || wClass == WeaponVisualClass.RocketSalvo
-            ? 1.35f
-            : (isAirburst ? 1.15f : (isThermal ? 0.58f : 0.90f));
+            ? 1.28f
+            : (isAirburst ? 1.05f : (isThermal ? 0.58f : 0.90f));
 
-        uint type = (isPlasma || isSwarm || isThermal) ? EmitterPlasmaBurst : EmitterFireball;
+        Vector3 n = normal.LengthSquared() > 1e-4f ? normal.Normalized() : Vector3.Up;
+        Vector3 upRef = MathF.Abs(n.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
+        Vector3 tangentA = upRef.Cross(n).Normalized();
+        Vector3 tangentB = n.Cross(tangentA).Normalized();
         Color gLin = groundTint.SrgbToLinear();
-        Color tint0 = isPlasma
-            ? new Color(0.10f, 0.52f, 0.72f)
-            : isSwarm
-                ? new Color(0.24f, 0.62f, 0.14f)
-                : isThermal
-                    ? new Color(0.12f, 0.22f, 0.28f)
-                    : gLin * 0.30f + new Color(0.05f, 0.045f, 0.04f);
-        Color tint1 = new(0.05f, 0.048f, 0.045f);
 
-        float temp0 = (isPlasma || isThermal) ? 1.65f : (isAirburst || isRecoilless || wClass == WeaponVisualClass.RocketSalvo ? 2.10f : 1.70f);
-        float life = (isRecoilless || wClass == WeaponVisualClass.RocketSalvo) ? 1.55f : (isThermal ? 0.50f : 0.95f);
+        if (isAirburst)
+        {
+            // Proximity-fuse flak starburst: brief crisp spark core + 3 asymmetric dark cordite charcoal puffs (NO white marshmallow egg!).
+            SpawnEmitter(
+                EmitterFireball,
+                startPos: pos,
+                endPos: pos + n * 0.18f,
+                velStart: Vector3.Zero,
+                velEnd: Vector3.Up * 0.4f,
+                radiusA0: 0.55f * scale,
+                radiusA1: 1.25f * scale,
+                radiusB0: 0.55f * scale,
+                radiusB1: 1.25f * scale,
+                density0: 1.55f,
+                density1: 0.08f,
+                temp0: 1.85f,
+                temp1: 0.0f,
+                tint0: new Color(0.10f, 0.08f, 0.06f),
+                tint1: new Color(0.05f, 0.05f, 0.05f),
+                lifetime: 0.095f,
+                flowSpeed: 1.2f,
+                softness: 0.42f,
+                drag: 2.6f,
+                buoyancy: 0.35f,
+                priority: 8);
 
-        SpawnEmitter(
-            type,
-            startPos: pos + normal * 0.25f,
-            endPos: pos + normal * (1.2f * scale) + Vector3.Up * (0.9f * scale),
-            velStart: normal * 1.4f,
-            velEnd: normal * 2.4f + Vector3.Up * 1.8f,
-            radiusA0: 0.9f * scale,
-            radiusA1: 2.8f * scale,
-            radiusB0: 1.1f * scale,
-            radiusB1: 3.4f * scale,
-            density0: 1.85f,
-            density1: 0.26f,
-            temp0: temp0,
-            temp1: 0.0f,
-            tint0: tint0,
-            tint1: tint1,
-            lifetime: life,
-            flowSpeed: 0.75f,
-            softness: 0.42f,
-            drag: 1.4f,
-            buoyancy: 0.65f,
-            priority: isRecoilless ? 8 : 6);
+            for (int f = 0; f < 3; f++)
+            {
+                float ang = f * (MathF.Tau / 3f) + NextFloat() * 0.8f;
+                Vector3 radDir = (tangentA * MathF.Cos(ang) + tangentB * MathF.Sin(ang) + n * NextSigned() * 0.45f).Normalized();
+                Vector3 fPos = pos + radDir * (0.45f * scale);
+                SpawnEmitter(
+                    EmitterSmoke,
+                    startPos: fPos - radDir * 0.18f,
+                    endPos: fPos + radDir * 0.30f,
+                    velStart: radDir * (3.4f * scale) + Vector3.Up * 0.35f,
+                    velEnd: radDir * (1.2f * scale) + Vector3.Up * 0.85f,
+                    radiusA0: 0.65f * scale,
+                    radiusA1: 1.95f * scale,
+                    radiusB0: 0.72f * scale,
+                    radiusB1: 2.15f * scale,
+                    density0: 1.75f,
+                    density1: 0.28f,
+                    temp0: f == 0 ? 0.42f : 0.24f,
+                    temp1: 0.0f,
+                    tint0: new Color(0.065f, 0.065f, 0.070f),
+                    tint1: new Color(0.042f, 0.042f, 0.046f),
+                    lifetime: 0.92f + f * 0.16f,
+                    flowSpeed: 0.85f,
+                    softness: 0.45f,
+                    drag: 1.9f,
+                    buoyancy: 0.45f,
+                    priority: 7);
+            }
+
+            SpawnVortexRing(
+                center0: pos,
+                axis: n,
+                majorRadius0: 0.95f * scale,
+                radialVel: 3.0f,
+                driftVel: 0.8f,
+                gamma: 12f * scale,
+                coreEpsilon: 0.95f * scale,
+                decayRate: 0.85f,
+                lifetime: 1.3f,
+                priority: 6);
+            return;
+        }
+
+        if (isPlasma || isSwarm || isThermal)
+        {
+            Color pTint0 = isPlasma
+                ? new Color(0.08f, 0.46f, 0.68f)
+                : isSwarm
+                    ? new Color(0.22f, 0.56f, 0.14f)
+                    : new Color(0.14f, 0.24f, 0.30f);
+
+            // Compact hot flash core (short-lived, spherical — NO upright cyan popsicle!).
+            SpawnEmitter(
+                EmitterPlasmaBurst,
+                startPos: pos + n * 0.18f,
+                endPos: pos + n * (0.42f * scale),
+                velStart: n * 1.1f,
+                velEnd: n * 1.8f,
+                radiusA0: 0.62f * scale,
+                radiusA1: 1.45f * scale,
+                radiusB0: 0.66f * scale,
+                radiusB1: 1.55f * scale,
+                density0: 1.75f,
+                density1: 0.10f,
+                temp0: 1.95f,
+                temp1: 0.0f,
+                tint0: pTint0 * 1.25f,
+                tint1: new Color(0.06f, 0.10f, 0.14f),
+                lifetime: isThermal ? 0.12f : 0.16f,
+                flowSpeed: 1.1f,
+                softness: 0.44f,
+                drag: 2.2f,
+                buoyancy: 0.4f,
+                priority: 7);
+
+            // 3 low lateral plasma/ozone lobes hugging the impact plane.
+            int pLobes = isThermal ? 2 : 3;
+            for (int p = 0; p < pLobes; p++)
+            {
+                float ang = p * (MathF.Tau / pLobes) + NextFloat() * 0.7f;
+                Vector3 radDir = tangentA * MathF.Cos(ang) + tangentB * MathF.Sin(ang);
+                Vector3 lPos = pos + radDir * (0.55f * scale) + n * ((0.22f + NextFloat() * 0.25f) * scale);
+                SpawnEmitter(
+                    p == 2 ? EmitterSmoke : EmitterPlasmaBurst,
+                    startPos: lPos - radDir * 0.20f,
+                    endPos: lPos + radDir * (0.38f * scale) + n * (0.18f * scale),
+                    velStart: radDir * (2.6f * scale) + n * (0.9f * scale),
+                    velEnd: radDir * (1.2f * scale) + n * (1.5f * scale),
+                    radiusA0: 0.58f * scale,
+                    radiusA1: 1.85f * scale,
+                    radiusB0: 0.62f * scale,
+                    radiusB1: 1.95f * scale,
+                    density0: p == 2 ? 1.35f : 1.55f,
+                    density1: 0.18f,
+                    temp0: p == 2 ? 0.35f : 1.25f,
+                    temp1: 0.0f,
+                    tint0: p == 2 ? new Color(0.06f, 0.08f, 0.10f) : pTint0,
+                    tint1: new Color(0.045f, 0.055f, 0.065f),
+                    lifetime: isThermal ? 0.42f : 0.72f + p * 0.14f,
+                    flowSpeed: 0.85f,
+                    softness: 0.45f,
+                    drag: 1.6f,
+                    buoyancy: 0.55f,
+                    priority: 6);
+            }
+        }
+        else
+        {
+            // Ground HE / recoilless / rocket: cauliflower multi-lobe burst fanning OUT across the surface (NO tall vertical sausage!).
+            Color sootTint0 = gLin * 0.20f + new Color(0.055f, 0.048f, 0.044f);
+            Color sootTint1 = new(0.042f, 0.040f, 0.038f);
+
+            // Stage 1: brief low white-gold flash hemisphere.
+            SpawnEmitter(
+                EmitterFireball,
+                startPos: pos + n * (0.20f * scale),
+                endPos: pos + n * (0.48f * scale),
+                velStart: n * 1.4f,
+                velEnd: n * 2.0f,
+                radiusA0: 0.82f * scale,
+                radiusA1: 1.85f * scale,
+                radiusB0: 0.88f * scale,
+                radiusB1: 1.95f * scale,
+                density0: 1.85f,
+                density1: 0.12f,
+                temp0: 2.05f,
+                temp1: 0.0f,
+                tint0: sootTint0,
+                tint1: sootTint1,
+                lifetime: 0.10f,
+                flowSpeed: 1.15f,
+                softness: 0.42f,
+                drag: 2.4f,
+                buoyancy: 0.45f,
+                priority: isRecoilless ? 9 : 7);
+
+            // Stage 2: 3 asymmetric ground-burst fireball lobes fanning radially outward.
+            for (int l = 0; l < 3; l++)
+            {
+                float ang = l * (MathF.Tau / 3f) + NextFloat() * 0.75f;
+                Vector3 radDir = tangentA * MathF.Cos(ang) + tangentB * MathF.Sin(ang);
+                float h = (l == 0 ? 0.45f : 0.25f + NextFloat() * 0.28f) * scale;
+                Vector3 lPos = pos + radDir * (0.58f * scale) + n * h;
+                Vector3 lSpan = radDir * (0.35f * scale) + n * (0.20f * scale);
+                SpawnEmitter(
+                    EmitterFireball,
+                    startPos: lPos - lSpan * 0.45f,
+                    endPos: lPos + lSpan * 0.55f,
+                    velStart: radDir * (2.6f * scale) + n * (1.5f * scale),
+                    velEnd: radDir * (1.4f * scale) + n * (2.1f * scale) + Vector3.Up * 0.9f,
+                    radiusA0: (0.78f + l * 0.08f) * scale,
+                    radiusA1: (2.25f + l * 0.22f) * scale,
+                    radiusB0: (0.85f + l * 0.08f) * scale,
+                    radiusB1: (2.45f + l * 0.22f) * scale,
+                    density0: 1.95f,
+                    density1: 0.34f,
+                    temp0: l == 0 ? 1.58f : (1.18f + NextFloat() * 0.25f),
+                    temp1: 0.0f,
+                    tint0: sootTint0,
+                    tint1: sootTint1,
+                    lifetime: (isRecoilless || wClass == WeaponVisualClass.RocketSalvo ? 1.35f : 0.95f) + l * 0.18f,
+                    flowSpeed: 0.85f,
+                    softness: 0.44f,
+                    drag: 1.35f,
+                    buoyancy: 0.65f,
+                    priority: isRecoilless ? 8 : 6);
+            }
+
+            // Stage 3: 2 outward-rolling dark soot/dirt skirt puffs wrapping the blast base.
+            for (int d = 0; d < 2; d++)
+            {
+                float ang = d * MathF.PI + 0.6f + NextFloat() * 0.8f;
+                Vector3 radDir = tangentA * MathF.Cos(ang) + tangentB * MathF.Sin(ang);
+                Vector3 dPos = pos + radDir * (0.95f * scale) + n * (0.12f * scale);
+                SpawnEmitter(
+                    EmitterSmoke,
+                    startPos: dPos - radDir * (0.30f * scale),
+                    endPos: dPos + radDir * (0.65f * scale) + n * (0.22f * scale),
+                    velStart: radDir * (3.6f * scale) + n * (0.65f * scale),
+                    velEnd: radDir * (1.8f * scale) + n * (1.1f * scale),
+                    radiusA0: 0.95f * scale,
+                    radiusA1: 3.10f * scale,
+                    radiusB0: 1.10f * scale,
+                    radiusB1: 3.35f * scale,
+                    density0: 1.30f,
+                    density1: 0.16f,
+                    temp0: 0.18f,
+                    temp1: 0.0f,
+                    tint0: gLin * 0.62f + new Color(0.04f, 0.038f, 0.035f),
+                    tint1: gLin * 0.36f,
+                    lifetime: 1.55f,
+                    flowSpeed: 0.72f,
+                    softness: 0.48f,
+                    drag: 1.6f,
+                    buoyancy: 0.35f,
+                    priority: 6);
+            }
+        }
 
         if (isRecoilless || wClass is WeaponVisualClass.RocketSalvo or WeaponVisualClass.PlasmaPpc or WeaponVisualClass.Explosive)
         {
             SpawnFlowImpulse(
                 FlowShockShell,
                 pos,
-                normal,
-                radius0: 0.8f,
-                radius1: 11.0f * scale,
-                strength0: 54f * scale,
-                strength1: 8f,
-                shellThickness: 2.4f,
-                shockPressure0: 1.05f,
+                n,
+                radius0: 0.9f,
+                radius1: 10.5f * scale,
+                strength0: 42f * scale,
+                strength1: 7f,
+                shellThickness: 2.6f,
+                shockPressure0: 0.52f,
                 shockPressure1: 0.0f,
-                lifetime: 0.26f,
+                lifetime: 0.24f,
                 priority: 7);
         }
 
-        if (isRecoilless || isAirburst || wClass is WeaponVisualClass.RocketSalvo or WeaponVisualClass.Explosive)
+        if (isRecoilless || wClass is WeaponVisualClass.RocketSalvo or WeaponVisualClass.Explosive)
         {
-            Vector3 ringAxis = normal.LengthSquared() > 1e-4f ? normal.Normalized() : Vector3.Up;
             SpawnVortexRing(
-                center0: pos + ringAxis * 0.35f,
-                axis: ringAxis,
-                majorRadius0: 1.1f * scale,
-                radialVel: 3.2f,
-                driftVel: 1.8f,
-                gamma: 28f * scale,
-                coreEpsilon: 1.0f * scale,
-                decayRate: 0.70f,
-                lifetime: 2.1f,
+                center0: pos + n * 0.30f,
+                axis: n,
+                majorRadius0: 1.25f * scale,
+                radialVel: 3.4f,
+                driftVel: 1.2f,
+                gamma: 13f * scale,
+                coreEpsilon: 1.35f * scale,
+                decayRate: 0.75f,
+                lifetime: 1.8f,
                 priority: isRecoilless ? 8 : 6);
         }
+    }
+
+    public void EmitSwarmLaunchPuff(Vector3 start, Vector3 aimDir, Color groundTint)
+    {
+        Vector3 dir = aimDir.LengthSquared() > 1e-4f ? aimDir.Normalized() : Vector3.Forward;
+        Color gLin = groundTint.SrgbToLinear();
+        Color popTint = new(
+            Mathf.Lerp(0.46f, gLin.R, 0.20f),
+            Mathf.Lerp(0.48f, gLin.G, 0.20f),
+            Mathf.Lerp(0.44f, gLin.B, 0.20f));
+
+        SpawnEmitter(
+            EmitterSmoke,
+            startPos: start - dir * 0.35f,
+            endPos: start + dir * 0.95f,
+            velStart: -dir * 1.8f + Vector3.Up * 0.9f,
+            velEnd: -dir * 0.6f + Vector3.Up * 1.4f,
+            radiusA0: 0.42f,
+            radiusA1: 1.28f,
+            radiusB0: 0.48f,
+            radiusB1: 1.45f,
+            density0: 1.15f,
+            density1: 0.14f,
+            temp0: 0.45f,
+            temp1: 0f,
+            tint0: popTint,
+            tint1: popTint * 0.70f,
+            lifetime: 0.58f,
+            flowSpeed: 0.65f,
+            softness: 0.46f,
+            drag: 2.2f,
+            buoyancy: 0.48f,
+            priority: 6);
     }
 
     public void EmitMuzzleBreechPuff(Vector3 start, Vector3 end, Color groundTint, WeaponVisualClass wClass, bool isRecoilless)
     {
         Vector3 dir = (end - start).LengthSquared() > 1e-4f ? (end - start).Normalized() : Vector3.Forward;
-        float scale = isRecoilless ? 1.25f : 0.85f;
+        float scale = isRecoilless ? 1.15f : 0.85f;
         Color gLin = groundTint.SrgbToLinear();
         Color smokeTint = new(
             Mathf.Lerp(0.24f, gLin.R, 0.35f),
             Mathf.Lerp(0.22f, gLin.G, 0.35f),
             Mathf.Lerp(0.20f, gLin.B, 0.35f));
 
+        if (isRecoilless)
+        {
+            // Small crisp forward muzzle gas seep (NOT a giant forward plume!).
+            SpawnEmitter(
+                EmitterSmoke,
+                startPos: start,
+                endPos: start + dir * 0.95f,
+                velStart: dir * 2.2f + Vector3.Up * 0.4f,
+                velEnd: dir * 1.4f + Vector3.Up * 0.9f,
+                radiusA0: 0.42f,
+                radiusA1: 1.05f,
+                radiusB0: 0.48f,
+                radiusB1: 1.25f,
+                density0: 0.85f,
+                density1: 0.12f,
+                temp0: 0.55f,
+                temp1: 0f,
+                tint0: smokeTint,
+                tint1: smokeTint * 0.72f,
+                lifetime: 0.45f,
+                flowSpeed: 0.6f,
+                softness: 0.46f,
+                drag: 2.5f,
+                buoyancy: 0.45f,
+                priority: 6);
+
+            // True high-velocity rearward backblast cone (-dir) from the breech!
+            Vector3 backDir = -dir;
+            Vector3 breechPos = start - dir * 2.15f;
+
+            // Hot flame exhaust core shooting rearward.
+            SpawnEmitter(
+                EmitterFireball,
+                startPos: breechPos,
+                endPos: breechPos + backDir * 2.9f,
+                velStart: backDir * 10.5f,
+                velEnd: backDir * 14.0f,
+                radiusA0: 0.44f,
+                radiusA1: 1.05f,
+                radiusB0: 0.92f,
+                radiusB1: 2.15f,
+                density0: 1.75f,
+                density1: 0.15f,
+                temp0: 1.65f,
+                temp1: 0.0f,
+                tint0: new Color(0.18f, 0.13f, 0.09f),
+                tint1: smokeTint,
+                lifetime: 0.24f,
+                flowSpeed: 1.15f,
+                softness: 0.44f,
+                drag: 2.8f,
+                buoyancy: 0.25f,
+                priority: 8);
+
+            // Expanding dusty propellant backblast cone fanning rearward.
+            SpawnEmitter(
+                EmitterSmoke,
+                startPos: breechPos + backDir * 0.35f,
+                endPos: breechPos + backDir * 5.2f,
+                velStart: backDir * 7.5f + Vector3.Up * 0.5f,
+                velEnd: backDir * 10.5f + Vector3.Up * 1.4f,
+                radiusA0: 0.58f,
+                radiusA1: 1.45f,
+                radiusB0: 1.38f,
+                radiusB1: 3.35f,
+                density0: 1.45f,
+                density1: 0.18f,
+                temp0: 0.42f,
+                temp1: 0f,
+                tint0: gLin * 0.48f + new Color(0.18f, 0.16f, 0.14f),
+                tint1: gLin * 0.34f + new Color(0.10f, 0.095f, 0.09f),
+                lifetime: 0.88f,
+                flowSpeed: 0.85f,
+                softness: 0.48f,
+                drag: 2.1f,
+                buoyancy: 0.45f,
+                priority: 7);
+
+            SpawnFlowImpulse(
+                FlowShockShell,
+                breechPos + backDir * 0.4f,
+                backDir,
+                radius0: 0.65f,
+                radius1: 7.2f,
+                strength0: 34f,
+                strength1: 5f,
+                shellThickness: 1.9f,
+                shockPressure0: 0.48f,
+                shockPressure1: 0f,
+                lifetime: 0.20f,
+                priority: 6);
+
+            SpawnVortexRing(
+                center0: breechPos + backDir * 0.85f,
+                axis: backDir,
+                majorRadius0: 0.55f,
+                radialVel: 2.2f,
+                driftVel: 4.5f,
+                gamma: 12f,
+                coreEpsilon: 0.72f,
+                decayRate: 0.85f,
+                lifetime: 0.75f,
+                priority: 6);
+            return;
+        }
+
         SpawnEmitter(
             EmitterSmoke,
-            startPos: start - dir * 0.25f,
-            endPos: start + dir * (2.6f * scale),
-            velStart: dir * 2.8f + Vector3.Up * 0.8f,
-            velEnd: dir * 4.2f + Vector3.Up * 1.4f,
-            radiusA0: 0.78f * scale,
-            radiusA1: 1.75f * scale,
-            radiusB0: 0.75f * scale,
-            radiusB1: 2.15f * scale,
-            density0: 1.35f,
-            density1: 0.18f,
-            temp0: isRecoilless ? 0.65f : 0.35f,
+            startPos: start - dir * 0.20f,
+            endPos: start + dir * (2.2f * scale),
+            velStart: dir * 2.6f + Vector3.Up * 0.7f,
+            velEnd: dir * 3.8f + Vector3.Up * 1.2f,
+            radiusA0: 0.68f * scale,
+            radiusA1: 1.55f * scale,
+            radiusB0: 0.72f * scale,
+            radiusB1: 1.85f * scale,
+            density0: 1.25f,
+            density1: 0.16f,
+            temp0: 0.35f,
             temp1: 0f,
             tint0: smokeTint,
             tint1: smokeTint * 0.75f,
-            lifetime: isRecoilless ? 0.82f : 0.50f,
+            lifetime: 0.50f,
             flowSpeed: 0.6f,
             softness: 0.44f,
             drag: 2.2f,
             buoyancy: 0.55f,
             priority: 6);
 
-        if (isRecoilless || wClass == WeaponVisualClass.RocketSalvo)
+        if (wClass == WeaponVisualClass.RocketSalvo)
         {
-            // Backblast / recoil puff & impulse
+            Vector3 backDir = -dir;
             SpawnFlowImpulse(
                 FlowShockShell,
                 start,
-                dir,
+                backDir,
                 radius0: 0.6f,
-                radius1: 6.5f * scale,
-                strength0: 28f,
+                radius1: 6.0f * scale,
+                strength0: 26f,
                 strength1: 4f,
                 shellThickness: 1.8f,
-                shockPressure0: 0.55f,
+                shockPressure0: 0.45f,
                 shockPressure1: 0f,
                 lifetime: 0.18f,
                 priority: 5);
 
             SpawnVortexRing(
-                center0: start + dir * 0.4f,
-                axis: dir,
+                center0: start + backDir * 0.4f,
+                axis: backDir,
                 majorRadius0: 0.45f * scale,
                 radialVel: 1.8f,
-                driftVel: 3.2f,
-                gamma: 16f,
-                coreEpsilon: 0.55f,
+                driftVel: 3.0f,
+                gamma: 12f,
+                coreEpsilon: 0.60f,
                 decayRate: 0.85f,
-                lifetime: 0.75f,
+                lifetime: 0.72f,
                 priority: 6);
         }
     }
@@ -983,41 +1581,48 @@ public sealed class VolumetricEmitterPool
     public void EmitOrdnanceDetonation(Vector3 pos, Color accentCol, float splashRadius)
     {
         float scale = Math.Clamp(splashRadius / 4.2f, 0.75f, 1.85f);
-        SpawnEmitter(
-            EmitterFireball,
-            startPos: pos,
-            endPos: pos + Vector3.Up * (1.8f * scale),
-            velStart: Vector3.Up * 1.4f,
-            velEnd: Vector3.Up * 3.2f,
-            radiusA0: 1.2f * scale,
-            radiusA1: 3.8f * scale,
-            radiusB0: 1.4f * scale,
-            radiusB1: 4.5f * scale,
-            density0: 2.15f,
-            density1: 0.42f,
-            temp0: 2.05f,
-            temp1: 0.10f,
-            tint0: accentCol * 0.32f + new Color(0.07f, 0.06f, 0.055f),
-            tint1: new Color(0.055f, 0.05f, 0.048f),
-            lifetime: 2.1f,
-            flowSpeed: 0.8f,
-            softness: 0.40f,
-            drag: 1.1f,
-            buoyancy: 0.85f,
-            priority: 9);
+        // 3 asymmetric fireball lobes + dark soot mantle (NO single upright cylinder!).
+        for (int i = 0; i < 3; i++)
+        {
+            float ang = i * (MathF.Tau / 3f) + NextFloat() * 0.8f;
+            Vector3 outDir = new(MathF.Cos(ang), 0.18f, MathF.Sin(ang));
+            Vector3 lPos = pos + outDir * (0.65f * scale);
+            SpawnEmitter(
+                EmitterFireball,
+                startPos: lPos - outDir * (0.25f * scale),
+                endPos: lPos + outDir * (0.45f * scale),
+                velStart: outDir * (2.8f * scale) + Vector3.Up * (0.9f * scale),
+                velEnd: outDir * (1.4f * scale) + Vector3.Up * (2.0f * scale),
+                radiusA0: (0.95f + i * 0.10f) * scale,
+                radiusA1: (2.85f + i * 0.28f) * scale,
+                radiusB0: (1.05f + i * 0.10f) * scale,
+                radiusB1: (3.15f + i * 0.28f) * scale,
+                density0: 2.0f,
+                density1: 0.36f,
+                temp0: i == 0 ? 1.85f : 1.32f,
+                temp1: 0.04f,
+                tint0: accentCol * 0.22f + new Color(0.055f, 0.05f, 0.046f),
+                tint1: new Color(0.045f, 0.042f, 0.040f),
+                lifetime: 1.85f + i * 0.22f,
+                flowSpeed: 0.85f,
+                softness: 0.42f,
+                drag: 1.2f,
+                buoyancy: 0.72f,
+                priority: 9);
+        }
 
         SpawnFlowImpulse(
             FlowShockShell,
             pos,
             Vector3.Up,
             radius0: 1.0f,
-            radius1: Math.Clamp(splashRadius * 3.2f, 9f, 24f),
-            strength0: 76f,
-            strength1: 12f,
-            shellThickness: 2.8f,
-            shockPressure0: 1.25f,
+            radius1: Math.Clamp(splashRadius * 3.0f, 9f, 22f),
+            strength0: 62f,
+            strength1: 10f,
+            shellThickness: 3.0f,
+            shockPressure0: 0.65f,
             shockPressure1: 0f,
-            lifetime: 0.34f,
+            lifetime: 0.32f,
             priority: 9);
 
         SpawnFlowImpulse(
@@ -1025,9 +1630,9 @@ public sealed class VolumetricEmitterPool
             pos,
             Vector3.Up,
             radius0: 3.5f * scale,
-            radius1: 6.0f * scale,
-            strength0: 9.5f,
-            strength1: 2.5f,
+            radius1: 6.2f * scale,
+            strength0: 7.5f,
+            strength1: 2.2f,
             shellThickness: 0f,
             shockPressure0: 0f,
             shockPressure1: 0f,
@@ -1037,13 +1642,13 @@ public sealed class VolumetricEmitterPool
         SpawnVortexRing(
             center0: pos + new Vector3(0f, 0.4f, 0f),
             axis: Vector3.Up,
-            majorRadius0: 1.4f * scale,
+            majorRadius0: 1.55f * scale,
             radialVel: 3.6f,
-            driftVel: 2.0f,
-            gamma: 28f * scale,
-            coreEpsilon: 1.15f * scale,
-            decayRate: 0.65f,
-            lifetime: 2.1f,
+            driftVel: 1.6f,
+            gamma: 16f * scale,
+            coreEpsilon: 1.45f * scale,
+            decayRate: 0.68f,
+            lifetime: 2.0f,
             priority: 9);
     }
 
@@ -1412,16 +2017,46 @@ public sealed class VolumetricEmitterPool
             buoyancy: 0.45f,
             priority: isFullCollapse ? 9 : 7);
 
+        // Street-level rolling dust surge beneath rising stone column.
+        for (int s = 0; s < 3; s++)
+        {
+            float ang = s * (MathF.Tau / 3f) + NextFloat() * 0.6f;
+            Vector3 outDir = new(MathF.Cos(ang), 0f, MathF.Sin(ang));
+            Vector3 sPos = pos + outDir * (1.5f * scale) + new Vector3(0f, 0.35f, 0f);
+            SpawnEmitter(
+                EmitterSmoke,
+                startPos: sPos - outDir * (0.4f * scale),
+                endPos: sPos + outDir * (0.9f * scale),
+                velStart: outDir * (5.2f * scale) + Vector3.Up * 0.4f,
+                velEnd: outDir * (2.6f * scale) + Vector3.Up * 1.1f,
+                radiusA0: 1.35f * scale,
+                radiusA1: 4.8f * scale,
+                radiusB0: 1.55f * scale,
+                radiusB1: 5.4f * scale,
+                density0: isFullCollapse ? 1.55f : 1.15f,
+                density1: 0.14f,
+                temp0: 0.08f,
+                temp1: 0f,
+                tint0: dustTint0,
+                tint1: dustTint1,
+                lifetime: isFullCollapse ? 3.0f : 2.1f,
+                flowSpeed: 0.72f,
+                softness: 0.50f,
+                drag: 1.5f,
+                buoyancy: 0.25f,
+                priority: isFullCollapse ? 8 : 6);
+        }
+
         SpawnFlowImpulse(
             FlowShockShell,
             pos + Vector3.Up * 0.6f,
             Vector3.Up,
             radius0: 1.4f,
             radius1: Math.Clamp(radiusM * 3.0f, 10f, 26f),
-            strength0: 58f * scale,
-            strength1: 10f,
+            strength0: 52f * scale,
+            strength1: 9f,
             shellThickness: 2.8f,
-            shockPressure0: 1.05f,
+            shockPressure0: 0.65f,
             shockPressure1: 0f,
             lifetime: 0.32f,
             priority: 8);

@@ -376,9 +376,9 @@ public partial class ArenaAudioSystem : Node3D
 
     public void SetTimeScale(float scale)
     {
-        float clamped = float.IsFinite(scale) ? Math.Clamp(scale, 0.18f, 1.0f) : 1.0f;
-        float t = Math.Clamp((clamped - 0.18f) / 0.82f, 0f, 1f);
-        float pitchMul = Math.Clamp(0.42f + (1.0f - 0.42f) * t, 0.42f, 1.0f);
+        float clamped = float.IsFinite(scale) ? Math.Clamp(scale, 0.08f, 1.0f) : 1.0f;
+        // Perceptual pitch scaling down to 0.08x slow-mo so KillShotCam & look-dev booms drop smoothly without flat-clamping at 0.18x.
+        float pitchMul = Math.Clamp(MathF.Pow(clamped, 0.45f), 0.32f, 1.0f);
 
         _timeScale = clamped;
         if (MathF.Abs(_pitchMultiplier - pitchMul) < 1e-4f)
