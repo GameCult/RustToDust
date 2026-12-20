@@ -1,0 +1,431 @@
+[
+  {
+    "name": "civic_plaza_theatres_fountain",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_theatres_fountain.glb",
+    "bytes": 104960,
+    "triangles": 1040,
+    "budget": [
+      700,
+      2400
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 4.23035,
+    "materials": [
+      "stone_trim",
+      "plinth_stone",
+      "cobble_apron",
+      "metal_dark",
+      "bronze_patina",
+      "water_dark",
+      "concrete_slab",
+      "frame_light"
+    ],
+    "gltfBoundsMin": [
+      -1.9401,
+      -0.12,
+      -1.9401
+    ],
+    "gltfBoundsMax": [
+      1.9401,
+      1.358,
+      1.9401
+    ],
+    "gltfExtent": [
+      3.8803,
+      1.478,
+      3.8803
+    ]
+  },
+  {
+    "name": "civic_plaza_water_jet_basin",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_water_jet_basin.glb",
+    "bytes": 158580,
+    "triangles": 1500,
+    "budget": [
+      500,
+      1700
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 3.87672,
+    "materials": [
+      "plinth_stone",
+      "water_dark",
+      "bronze_patina",
+      "metal_dark",
+      "brass_nozzle"
+    ],
+    "gltfBoundsMin": [
+      -1.48,
+      -0.1,
+      -1.48
+    ],
+    "gltfBoundsMax": [
+      1.48,
+      0.494,
+      1.48
+    ],
+    "gltfExtent": [
+      2.96,
+      0.594,
+      2.96
+    ]
+  },
+  {
+    "name": "civic_plaza_smartshuttle_totem",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_smartshuttle_totem.glb",
+    "bytes": 58764,
+    "triangles": 576,
+    "budget": [
+      180,
+      650
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 0.29505,
+    "materials": [
+      "metal_dark",
+      "metal_galv",
+      "frame_light",
+      "transit_yellow",
+      "display_dark"
+    ],
+    "gltfBoundsMin": [
+      -0.37,
+      -0.02,
+      -0.13
+    ],
+    "gltfBoundsMax": [
+      0.37,
+      2.075,
+      0.13
+    ],
+    "gltfExtent": [
+      0.74,
+      2.095,
+      0.26
+    ]
+  },
+  {
+    "name": "civic_plaza_cafe_set",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_cafe_set.glb",
+    "bytes": 67488,
+    "triangles": 680,
+    "budget": [
+      600,
+      2400
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 0.02608,
+    "materials": [
+      "metal_dark",
+      "metal_galv",
+      "frame_light",
+      "cafe_red"
+    ],
+    "gltfBoundsMin": [
+      -0.8534,
+      -0.0062,
+      -0.365
+    ],
+    "gltfBoundsMax": [
+      0.8534,
+      0.8055,
+      0.365
+    ],
+    "gltfExtent": [
+      1.7068,
+      0.8117,
+      0.73
+    ]
+  },
+  {
+    "name": "civic_plaza_cafe_parasol",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_cafe_parasol.glb",
+    "bytes": 46344,
+    "triangles": 444,
+    "budget": [
+      280,
+      950
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 0.36744,
+    "materials": [
+      "plinth_stone",
+      "metal_dark",
+      "metal_galv",
+      "canvas_white"
+    ],
+    "gltfBoundsMin": [
+      -1.4043,
+      0.0,
+      -1.4043
+    ],
+    "gltfBoundsMax": [
+      1.4043,
+      2.75,
+      1.4043
+    ],
+    "gltfExtent": [
+      2.8086,
+      2.75,
+      2.8086
+    ]
+  },
+  {
+    "name": "civic_plaza_planter_box",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_planter_box.glb",
+    "bytes": 56128,
+    "triangles": 452,
+    "budget": [
+      300,
+      1800
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 0.24121,
+    "materials": [
+      "metal_dark",
+      "planter_body",
+      "soil_dark",
+      "foliage_deep",
+      "foliage_shrub"
+    ],
+    "gltfBoundsMin": [
+      -0.495,
+      0.0,
+      -0.255
+    ],
+    "gltfBoundsMax": [
+      0.495,
+      0.92,
+      0.255
+    ],
+    "gltfExtent": [
+      0.99,
+      0.92,
+      0.51
+    ]
+  },
+  {
+    "name": "civic_plaza_curved_bench",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_curved_bench.glb",
+    "bytes": 39336,
+    "triangles": 404,
+    "budget": [
+      200,
+      700
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 0.21175,
+    "materials": [
+      "stone_trim",
+      "plinth_stone",
+      "metal_dark"
+    ],
+    "gltfBoundsMin": [
+      -1.261,
+      -0.02,
+      -0.4031
+    ],
+    "gltfBoundsMax": [
+      1.261,
+      0.5689,
+      0.24
+    ],
+    "gltfExtent": [
+      2.5221,
+      0.5889,
+      0.6431
+    ]
+  },
+  {
+    "name": "civic_plaza_crosswalk_bollard",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_crosswalk_bollard.glb",
+    "bytes": 36420,
+    "triangles": 360,
+    "budget": [
+      120,
+      460
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 0.01046,
+    "materials": [
+      "metal_dark",
+      "reflective_white"
+    ],
+    "gltfBoundsMin": [
+      -0.088,
+      -0.03,
+      -0.088
+    ],
+    "gltfBoundsMax": [
+      0.088,
+      0.908,
+      0.088
+    ],
+    "gltfExtent": [
+      0.176,
+      0.938,
+      0.176
+    ]
+  },
+  {
+    "name": "civic_plaza_streetlamp_goblet",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_streetlamp_goblet.glb",
+    "bytes": 102408,
+    "triangles": 1056,
+    "budget": [
+      380,
+      1200
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 0.0867,
+    "materials": [
+      "metal_dark",
+      "lamp_emissive"
+    ],
+    "gltfBoundsMin": [
+      -0.184,
+      -0.04,
+      -0.184
+    ],
+    "gltfBoundsMax": [
+      0.184,
+      4.415,
+      0.184
+    ],
+    "gltfExtent": [
+      0.368,
+      4.455,
+      0.368
+    ]
+  },
+  {
+    "name": "civic_plaza_wall_lamp_bracket",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_wall_lamp_bracket.glb",
+    "bytes": 52316,
+    "triangles": 552,
+    "budget": [
+      420,
+      1400
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 0.0211,
+    "materials": [
+      "metal_dark",
+      "lamp_emissive"
+    ],
+    "gltfBoundsMin": [
+      -0.1862,
+      -0.45,
+      0.0
+    ],
+    "gltfBoundsMax": [
+      0.1862,
+      0.2678,
+      0.935
+    ],
+    "gltfExtent": [
+      0.3724,
+      0.7178,
+      0.935
+    ]
+  },
+  {
+    "name": "civic_plaza_street_bin",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_street_bin.glb",
+    "bytes": 58612,
+    "triangles": 592,
+    "budget": [
+      320,
+      1100
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 0.09412,
+    "materials": [
+      "metal_dark",
+      "bin_bag_red"
+    ],
+    "gltfBoundsMin": [
+      -0.215,
+      -0.02,
+      -0.2096
+    ],
+    "gltfBoundsMax": [
+      0.215,
+      1.03,
+      0.2096
+    ],
+    "gltfExtent": [
+      0.43,
+      1.05,
+      0.4192
+    ]
+  },
+  {
+    "name": "civic_plaza_market_canopy",
+    "glb": "F:\\aeth-wt\\cut-47b-artist-place-du-midi\\assets\\kits\\sion\\civic_plaza\\civic_plaza_market_canopy.glb",
+    "bytes": 31280,
+    "triangles": 288,
+    "budget": [
+      200,
+      700
+    ],
+    "budgetStatus": "OK",
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0,
+    "degenerateTris": 0,
+    "signedVolumeM3": 0.66552,
+    "materials": [
+      "metal_dark",
+      "metal_galv",
+      "canvas_white"
+    ],
+    "gltfBoundsMin": [
+      -1.525,
+      0.0,
+      -1.525
+    ],
+    "gltfBoundsMax": [
+      1.525,
+      3.17,
+      1.525
+    ],
+    "gltfExtent": [
+      3.05,
+      3.17,
+      3.05
+    ]
+  }
+]
