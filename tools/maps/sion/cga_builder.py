@@ -2671,6 +2671,12 @@ def _build_roof_zones(
                 if not placed:
                     sub_clusters.append([(f, fn)])
             for items in sub_clusters:
+                # Record raw un-merged facet max Y so wide merged planes never extrapolate ridges above reality
+                seed_max_y = max(float(f[:, 1].max()) for f, _ in items)
+                if lidar_c6_pts is not None and len(lidar_c6_pts) >= 8:
+                    roof_y_ceil = max(seed_max_y, float(lidar_c6_pts[:, 1].max())) + 0.45
+                else:
+                    roof_y_ceil = seed_max_y + 0.45
                 n_avg = np.mean([it[1] for it in items], axis=0)
                 u_axis, v_axis, n_axis = _make_plane_basis(n_avg)
                 if n_axis[1] < 0.18:
@@ -2781,6 +2787,13 @@ def _build_roof_zones(
                             ys_c = g_origin[1] - (g_n[0] * (arr[:, 0] - g_origin[0]) + g_n[2] * (arr[:, 1] - g_origin[2])) / g_n[1]
                             rel_c = np.column_stack([arr[:, 0] - g_origin[0], ys_c - g_origin[1], arr[:, 1] - g_origin[2]])
                             return [(float(r @ g_u), float(r @ g_v)) for r in rel_c]
+
+                        # Prevent averaged/simplified normals on wide facets (e.g. b[341], 44m wide)
+                        # from extrapolating corners above measured seed/LiDAR ridge height.
+                        ext_xz_arr = np.asarray(ixz_c.exterior.coords, dtype=np.float64)
+                        ys_ext_chk = g_origin[1] - (g_n[0] * (ext_xz_arr[:, 0] - g_origin[0]) + g_n[2] * (ext_xz_arr[:, 1] - g_origin[2])) / g_n[1]
+                        if float(ys_ext_chk.max()) > roof_y_ceil:
+                            g_origin = g_origin - np.array([0.0, float(ys_ext_chk.max()) - roof_y_ceil, 0.0], dtype=np.float64)
 
                         uv_ext = _xz_ring_to_uv(ixz_c.exterior.coords)
                         uv_holes = [_xz_ring_to_uv(r.coords) for r in ixz_c.interiors]
@@ -5174,6 +5187,14 @@ def build_cga_building(
                 if st.shape == rz.render_tris.shape and np.allclose(st[:, :, [0, 2]], old_xz, atol=0.05):
                     lod2_solids[si] = (st + delta, sm)
 
+    # Ceiling matching bake_sion.py's cgaRawRoofYB64 (kept 0.30m inside verify_rcga_outputs' +0.75m guard).
+    _auto_roof_y_cap = raw_max_y + 0.45
+    if lidar_c6_pts is not None and len(lidar_c6_pts) >= 16:
+        _auto_roof_y_cap = max(_auto_roof_y_cap, float(lidar_c6_pts[:, 1].max()) + 0.45)
+    # Track original Y bounds so repeated passes cannot cumulatively march a LiDAR roof downward > 0.45m.
+    _orig_z_bmin_y = {z.zone_index: float(z.bounds_min[1]) for z in zones}
+    _orig_z_bmax_y = {z.zone_index: float(z.bounds_max[1]) for z in zones}
+
     for _pass_r in range(6):
         bad_rz_idxs = _find_unsupported_roof_zones(zones, y_tol=0.35, xz_pad=0.05)
         if not bad_rz_idxs:
@@ -5203,6 +5224,17 @@ def build_cga_building(
             comp_tris = np.vstack([zones[ci].render_tris for ci in comp])
             comp_bmin = np.min([zones[ci].bounds_min for ci in comp], axis=0)
             comp_bmax = np.max([zones[ci].bounds_max for ci in comp], axis=0)
+            orig_comp_bmax_y = max(_orig_z_bmax_y[ci] for ci in comp)
+            max_dy_up = _auto_roof_y_cap - float(comp_bmax[1])
+            min_dy_down_ov = (orig_comp_bmax_y - 0.45) - float(comp_bmax[1])
+            # True if this roof component already vertically overlaps any supporting zone (e.g. a
+            # pitched roof whose eaves dip below the wall-plate slab) — never slam it down > 0.45m.
+            comp_y_ov = any(
+                float(comp_bmin[1]) <= float(zones[si2].bounds_max[1]) + 0.05
+                and float(comp_bmax[1]) >= float(zones[si2].bounds_min[1]) - 0.05
+                for si2 in sup_idxs
+                if zones[si2].zone_kind != ZONE_ROOF_SEGMENT
+            )
 
             def _shifted_zones(dx_s: float, dy_s: float, dz_s: float) -> list[CgaZoneMesh]:
                 dv = np.array([dx_s, dy_s, dz_s], dtype=np.float64)
@@ -5232,6 +5264,7 @@ def build_cga_building(
                 sz_tris = sz.render_tris if len(sz.render_tris) > 0 else sz.col_tris
                 sz_verts = np.unique(sz_tris.reshape(-1, 3), axis=0)
                 nr_bonus = 0.0 if sz.zone_kind != ZONE_ROOF_SEGMENT else 0.5
+                y_ov = comp_y_ov
                 vert_ok = False
                 if xz_ov:
                     sup_y_cand: list[float] = []
@@ -5251,9 +5284,12 @@ def build_cga_building(
                             if len(near_c) > 0:
                                 sup_y_cand.append(float(q[1]) - float(near_c[:, :, 1].min()) - 0.14)
                     if sup_y_cand:
-                        # Test vertical shift candidates (prefer smallest downward seat that achieves 3D contact <= 0.28m)
-                        downs = sorted([dy for dy in sup_y_cand if dy < -0.02], reverse=True)
-                        ups = sorted([dy for dy in sup_y_cand if dy >= -0.02])
+                        # Never lift a LiDAR-fitted roof past _auto_roof_y_cap, and never slam a
+                        # vertically-overlapping roof downward by > 0.45m just to kiss a wall-plate slab.
+                        min_dy_allow = min_dy_down_ov if y_ov else -1e9
+                        dy_filtered = [dy for dy in sup_y_cand if min_dy_allow <= dy <= max_dy_up + 1e-6]
+                        downs = sorted([dy for dy in dy_filtered if dy < -0.02], reverse=True)
+                        ups = sorted([dy for dy in dy_filtered if dy >= -0.02])
                         dy_trials = downs + ups
                         best_dy_ok: float | None = None
                         for dy_t in dy_trials[:8]:
@@ -5263,18 +5299,22 @@ def build_cga_building(
                                 best_dy_ok = dy_t
                                 break
                             # One refinement step if vertical gap remained
-                            tmp_z2 = _shifted_zones(0.0, dy_t - min(2.0, d_post), 0.0)
-                            if min(_zone_min_dist_3d(tz, sz, early_tol=0.28) for tz in tmp_z2) <= 0.28:
-                                best_dy_ok = dy_t - min(2.0, d_post)
-                                break
+                            dy_ref = dy_t - min(2.0, d_post)
+                            if dy_ref >= min_dy_allow:
+                                tmp_z2 = _shifted_zones(0.0, dy_ref, 0.0)
+                                if min(_zone_min_dist_3d(tz, sz, early_tol=0.28) for tz in tmp_z2) <= 0.28:
+                                    best_dy_ok = dy_ref
+                                    break
                         if best_dy_ok is not None:
                             vert_ok = True
                             score = abs(best_dy_ok) + nr_bonus
                             if best_shift is None or score < best_shift[0]:
                                 best_shift = (score, 0.0, best_dy_ok, 0.0)
 
-                if not vert_ok:
+                if not vert_ok and not comp_y_ov:
                     # 3D nearest-point shift against vertices + triangle midpoints/centroids of sz
+                    # (skipped when comp already overlaps a non-roof zone vertically so a full-span
+                    # LiDAR roof is anchored by a bearing post instead of being shoved sideways).
                     sz_samples = np.vstack([
                         sz_verts,
                         sz_tris.mean(axis=1),
@@ -5295,9 +5335,10 @@ def build_cga_building(
                     if best_vec is not None and d_min_3d > 0.20:
                         shrink = max(0.0, d_min_3d - 0.14) / max(1e-6, d_min_3d)
                         vec = best_vec * shrink
-                        score = d_min_3d + nr_bonus + 10.0
-                        if best_shift is None or score < best_shift[0]:
-                            best_shift = (score, float(vec[0]), float(vec[1]), float(vec[2]))
+                        if float(vec[1]) <= max_dy_up + 1e-6 and (not y_ov or float(vec[1]) >= min_dy_down_ov - 1e-6):
+                            score = d_min_3d + nr_bonus + 10.0
+                            if best_shift is None or score < best_shift[0]:
+                                best_shift = (score, float(vec[0]), float(vec[1]), float(vec[2]))
 
             if best_shift is not None:
                 _, dx, dy, dz = best_shift
@@ -5307,6 +5348,83 @@ def build_cga_building(
                     changed_rz = True
         if not changed_rz:
             break
+
+    # Connect any roof component still unreachable under vertex-to-triangle BFS (e.g. wide pitched
+    # slopes crossing a FloorSlab interior, such as b[341]) using a compact interior ridge/rafter
+    # bearing post instead of distorting the LiDAR-fitted roof geometry upward or downward.
+    _rem_bad_rz = _find_unsupported_roof_zones(zones, y_tol=0.35, xz_pad=0.05)
+    if _rem_bad_rz and len(zones) < MAX_ZONES_PER_BUILDING:
+        _rem_set = set(_rem_bad_rz)
+        _sup_vis = [
+            z for z in zones
+            if z.zone_index not in _rem_set and z.zone_kind != ZONE_ROOF_SEGMENT and len(z.render_tris) > 0
+        ]
+        _vis_r: set[int] = set()
+        for _bi in _rem_bad_rz:
+            if _bi in _vis_r or len(zones) >= MAX_ZONES_PER_BUILDING:
+                continue
+            _comp = [_bi]
+            _vis_r.add(_bi)
+            _qi = 0
+            while _qi < len(_comp):
+                _cur = _comp[_qi]
+                _qi += 1
+                for _nxt in _rem_bad_rz:
+                    if _nxt not in _vis_r and _zone_min_dist_3d(zones[_cur], zones[_nxt], early_tol=0.35) <= 0.35:
+                        _vis_r.add(_nxt)
+                        _comp.append(_nxt)
+            _best_anchor: tuple[float, int, int, float, float, float, float] | None = None
+            for _sz in _sup_vis:
+                _pref = 0.0 if _sz.zone_kind in (ZONE_FLOOR_SLAB, ZONE_INTERIOR_CORE) else 1.0
+                _sx0, _sz0 = float(_sz.bounds_min[0]) + 0.30, float(_sz.bounds_min[2]) + 0.30
+                _sx1, _sz1 = float(_sz.bounds_max[0]) - 0.30, float(_sz.bounds_max[2]) - 0.30
+                if _sx1 < _sx0:
+                    _sx0 = _sx1 = 0.5 * (float(_sz.bounds_min[0]) + float(_sz.bounds_max[0]))
+                if _sz1 < _sz0:
+                    _sz0 = _sz1 = 0.5 * (float(_sz.bounds_min[2]) + float(_sz.bounds_max[2]))
+                for _ci in _comp:
+                    _rz = zones[_ci]
+                    _tris = _rz.render_tris
+                    if len(_tris) == 0:
+                        continue
+                    for _ti in range(len(_tris)):
+                        _tri = _tris[_ti]
+                        # Upward-facing or broad roof triangle candidates: test centroid + vertex-inset samples
+                        _samples = [
+                            (_tri[0] + _tri[1] + _tri[2]) / 3.0,
+                            0.5 * (_tri[0] + _tri[1]),
+                            0.5 * (_tri[1] + _tri[2]),
+                            0.5 * (_tri[2] + _tri[0]),
+                        ]
+                        for _pt in _samples:
+                            _px, _py, _pz = float(_pt[0]), float(_pt[1]), float(_pt[2])
+                            if _sx0 <= _px <= _sx1 and _sz0 <= _pz <= _sz1 and _py >= float(_sz.bounds_min[1]) - 0.15:
+                                _span = abs(_py - float(_sz.bounds_max[1]))
+                                _sc = _pref * 100.0 + _span
+                                if _best_anchor is None or _sc < _best_anchor[0]:
+                                    _best_anchor = (_sc, _sz.zone_index, _ci, _px, _pz, float(_sz.bounds_max[1]), _py)
+            if _best_anchor is not None:
+                _, _sz_idx, _ci, _px, _pz, _sz_top, _roof_py = _best_anchor
+                _y_lo = min(_sz_top - 0.10, _roof_py - 0.18)
+                _y_hi = max(_sz_top + 0.05, _roof_py + 0.02)
+                if _y_hi - _y_lo < 0.25:
+                    _y_lo = _y_hi - 0.25
+                _post_parts = make_box_prism(
+                    np.array([_px, _y_lo, _pz], dtype=np.float64),
+                    np.array([1.0, 0.0, 0.0], dtype=np.float64),
+                    np.array([0.0, 0.0, 1.0], dtype=np.float64),
+                    np.array([0.0, 1.0, 0.0], dtype=np.float64),
+                    -0.18, 0.18, -0.18, 0.18, 0.0, _y_hi - _y_lo,
+                    PAL_SANDSTONE_CIVIC, PAL_SANDSTONE_CIVIC, PAL_SANDSTONE_CIVIC,
+                )
+                _post_idx = add_zone(
+                    ZONE_INTERIOR_CORE, MAT_CLASS_CONCRETE, 0,
+                    1 << _sz_idx, _post_parts, _post_parts,
+                )
+                _sup_vis.append(zones[_post_idx])
+                for _ci2 in _comp:
+                    if _zone_min_dist_3d(zones[_post_idx], zones[_ci2], early_tol=0.35) <= 0.35:
+                        zones[_ci2].support_mask |= (1 << _post_idx)
 
     all_pts_bounds = np.vstack([z.render_tris.reshape(-1, 3) for z in zones] + [z.col_tris.reshape(-1, 3) for z in zones])
     bmin = all_pts_bounds.min(axis=0)

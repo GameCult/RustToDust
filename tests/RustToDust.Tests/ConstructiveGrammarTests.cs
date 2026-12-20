@@ -2222,47 +2222,82 @@ public sealed class ConstructiveGrammarTests
         var stamps = new List<TerrainStampEvent>();
         var breaches = new List<WallBreachEvent>();
 
-        // 1. BLDG 935 z=11: contains aligned hillside segments where 0 < segVisYBot - seg.YBot < 0.02m (sub-2cm sliver at minCv = -1).
-        Assert.True(catalog.TryGetConstructiveZoneData(935, 11, out var zd935));
-        var zones935 = catalog.GetZonesForBuilding(935);
-        bool allow935 = catalog.SupportsZoneProceduralWindows(935, 11, in zones935[11]);
-        var topo935 = catalog.GetConstructiveTopology(935);
+        // 1. Find a WallBay zone (preferring BLDG 935) with an aligned hillside segment where
+        // 0 < segVisYBot - seg.YBot < 0.02m (sub-2cm sliver at minCv = -1). Scanning dynamically
+        // avoids brittle coupling to a single zone index/building after LiDAR geometry refits.
+        ushort sliverBldg = 0;
+        int sliverZone = -1;
+        bool allowSliver = false;
+        SionCityCatalog.FortressWallZoneData zdSliver = null!;
+        ConstructiveBuildingTopology topoSliver = default;
+        ReadOnlySpan<CgaZoneMeta> zonesSliver = default;
         int sliverSegCount = 0;
         int firstSliverSeg = -1;
-        for (int si = 0; si < zd935.Segments.Length; si++)
+        for (int pass = 0; pass < 2 && sliverZone < 0; pass++)
         {
-            ref readonly var seg = ref zd935.Segments[si];
-            float vis = catalog.GetSegmentVisYBot(in seg, terrain);
-            float sliver = vis - seg.YBot;
-            if (sliver > 0f && sliver < 0.02f)
+            int startBid = pass == 0 ? 935 : 0;
+            int endBid = pass == 0 ? 936 : catalog.Buildings.Count;
+            for (int bidI = startBid; bidI < endBid && sliverZone < 0; bidI++)
             {
-                var prof = catalog.ConstructiveProfiles[zd935.ProfileIndices[si]];
-                bool hasOvr = topo935.TryGetWinOverride(11, (byte)si, out _);
-                var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasOvr, vis, allow935);
-                grid.GetCellRange(in seg, out _, out _, out short minCv, out _);
-                if (grid.IsProcWindowAligned && minCv < 0)
+                ushort bid = (ushort)bidI;
+                var zs = catalog.GetZonesForBuilding(bid);
+                var topo = catalog.GetConstructiveTopology(bid);
+                for (int zi = 0; zi < zs.Length; zi++)
                 {
-                    sliverSegCount++;
-                    if (firstSliverSeg < 0) firstSliverSeg = si;
+                    if (zs[zi].Kind != CgaZoneKind.WallBay) continue;
+                    if (!catalog.TryGetConstructiveZoneData(bid, zi, out var zdCand)) continue;
+                    bool allowCand = catalog.SupportsZoneProceduralWindows(bid, (byte)zi, in zs[zi]);
+                    int candCount = 0;
+                    int candFirst = -1;
+                    for (int si = 0; si < zdCand.Segments.Length; si++)
+                    {
+                        ref readonly var seg = ref zdCand.Segments[si];
+                        float vis = catalog.GetSegmentVisYBot(in seg, terrain);
+                        float sliver = vis - seg.YBot;
+                        if (sliver > 0f && sliver < 0.02f)
+                        {
+                            var prof = catalog.ConstructiveProfiles[zdCand.ProfileIndices[si]];
+                            bool hasOvr = topo.TryGetWinOverride((byte)zi, (byte)si, out _);
+                            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasOvr, vis, allowCand);
+                            grid.GetCellRange(in seg, out _, out _, out short minCv, out _);
+                            if (grid.IsProcWindowAligned && minCv < 0)
+                            {
+                                candCount++;
+                                if (candFirst < 0) candFirst = si;
+                            }
+                        }
+                    }
+                    if (candCount > 0)
+                    {
+                        sliverBldg = bid;
+                        sliverZone = zi;
+                        zdSliver = zdCand;
+                        topoSliver = topo;
+                        zonesSliver = zs;
+                        allowSliver = allowCand;
+                        sliverSegCount = candCount;
+                        firstSliverSeg = candFirst;
+                        break;
+                    }
                 }
             }
         }
-        Assert.True(sliverSegCount > 0, "Expected BLDG 935 z=11 to have at least one aligned sub-2cm hillside sliver segment.");
-        Assert.Equal(1f, city.GetZoneWallBayBearingIntegrity(935, 11, terrain), precision: 4);
+        Assert.True(sliverSegCount > 0 && sliverZone >= 0, "Expected at least one Sion WallBay zone with an aligned sub-2cm hillside sliver segment.");
+        Assert.Equal(1f, city.GetZoneWallBayBearingIntegrity(sliverBldg, (byte)sliverZone, terrain), precision: 4);
 
-        ref readonly var slSeg = ref zd935.Segments[firstSliverSeg];
+        ref readonly var slSeg = ref zdSliver.Segments[firstSliverSeg];
         float slVis = catalog.GetSegmentVisYBot(in slSeg, terrain);
-        var slProf = catalog.ConstructiveProfiles[zd935.ProfileIndices[firstSliverSeg]];
-        var slGrid = SegmentCellGrid.ForSegment(in slSeg, in slProf, topo935.TryGetWinOverride(11, (byte)firstSliverSeg, out _), slVis, allow935);
+        var slProf = catalog.ConstructiveProfiles[zdSliver.ProfileIndices[firstSliverSeg]];
+        var slGrid = SegmentCellGrid.ForSegment(in slSeg, in slProf, topoSliver.TryGetWinOverride((byte)sliverZone, (byte)firstSliverSeg, out _), slVis, allowSliver);
         slGrid.GetCellBoundsY(in slSeg, 0, out float slY0, out float slY1);
         Vector3 hit935 = slSeg.LocalToWorld(0.5f * (slSeg.UMin + slSeg.UMax), 0.5f * (slY0 + slY1), 0.05f);
         session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, hit935.X, hit935.Z);
         city.ApplyBlastDamage(hit935, splashRadius: 3.5f, rawDamage: 180f, fracs, stamps, breaches, terrain);
-        int decomp935 = city.DecomposedWallCells.Keys.Count(k => k.BuildingId == 935 && k.ZoneIndex == 11);
-        bool col935 = (city.GetCollapsedMask(935) & (1UL << 11)) != 0UL;
-        float bearing935After = city.GetZoneWallBayBearingIntegrity(935, 11, terrain);
-        Assert.True(decomp935 > 0, $"Expected BLDG 935 z=11 decomposed cells > 0 (col={col935}, maxHp={zones935[11].MaxHp}, mat={zones935[11].MaterialClass}, seg={firstSliverSeg}, allow={allow935}, procCols={slProf.ProcWinCols}, cellH={slGrid.CellH:F2}).");
-        Assert.True(bearing935After < 0.99f, $"Expected BLDG 935 z=11 bearing to drop after breaching visible cv=0 course, got {bearing935After:F3} (decomp={decomp935}, col={col935})");
+        int decomp935 = city.DecomposedWallCells.Keys.Count(k => k.BuildingId == sliverBldg && k.ZoneIndex == sliverZone);
+        bool col935 = (city.GetCollapsedMask(sliverBldg) & (1UL << sliverZone)) != 0UL;
+        float bearing935After = city.GetZoneWallBayBearingIntegrity(sliverBldg, (byte)sliverZone, terrain);
+        Assert.True(decomp935 > 0, $"Expected BLDG {sliverBldg} z={sliverZone} decomposed cells > 0 (col={col935}, maxHp={zonesSliver[sliverZone].MaxHp}, mat={zonesSliver[sliverZone].MaterialClass}, seg={firstSliverSeg}, allow={allowSliver}, procCols={slProf.ProcWinCols}, cellH={slGrid.CellH:F2}).");
+        Assert.True(bearing935After < 0.99f, $"Expected BLDG {sliverBldg} z={sliverZone} bearing to drop after breaching visible cv=0 course, got {bearing935After:F3} (decomp={decomp935}, col={col935})");
 
         // 2. BLDG 2 z=2: hillside segments with segVisYBot > seg.YBot (previously stuck at 1.000 due to minCv = -1).
         Assert.True(catalog.TryGetConstructiveZoneData(2, 2, out var zd2));
