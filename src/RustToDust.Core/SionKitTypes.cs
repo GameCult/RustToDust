@@ -22,7 +22,6 @@ namespace RustToDust.Core
         string FileStem)
     {
         public string RelativeGlbPath => $"assets/kits/sion/{RelativeDir}/{FileStem}.glb";
-        public string RelativeLod1GlbPath => $"assets/kits/sion/{RelativeDir}/{FileStem}_lod1.glb";
     }
 
     public enum SionKitPieceRole : byte

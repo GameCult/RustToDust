@@ -41,67 +41,40 @@ public sealed class SionKitBrickmapAsset
 }
 
 /// <summary>
-/// Process-wide cached <see cref="ArrayMesh"/> template library for the 35 Brokkr-authored
-/// Sion modular architectural kit pieces (<c>5 kits x 7 roles</c>) plus expansion optional pieces.
-/// Decoded directly via <see cref="SionKitGlbDecoder"/> with zero <c>GltfDocument</c> overhead.
+/// Process-wide cached 2-level sparse brickmap library (sole intact-bay renderer) and
+/// LOD0 <see cref="ArrayMesh"/> library (for damaged/decomposed bays) across the 35 Brokkr-authored
+/// Sion modular architectural kit slots (<c>5 kits x 7 roles</c>) plus expansion optional pieces.
 /// </summary>
 public sealed class SionKitAssets
 {
     public SionKitAssets(
         ArrayMesh?[] meshes,
-        ArrayMesh?[] lod1Meshes,
         int loadedCount,
-        int lod1LoadedCount,
         double loadTimeMs,
         IReadOnlyDictionary<string, ArrayMesh>? optionalMeshes = null,
-        IReadOnlyDictionary<string, ArrayMesh>? optionalLod1Meshes = null,
         SionKitBrickmapAsset?[]? brickmaps = null,
         IReadOnlyDictionary<string, SionKitBrickmapAsset>? optionalBrickmaps = null)
     {
         Meshes = meshes;
-        Lod1Meshes = lod1Meshes;
         LoadedCount = loadedCount;
-        Lod1LoadedCount = lod1LoadedCount;
         LoadTimeMs = loadTimeMs;
         OptionalMeshes = optionalMeshes;
-        OptionalLod1Meshes = optionalLod1Meshes;
         Brickmaps = brickmaps ?? new SionKitBrickmapAsset?[SionKitCatalog.TotalSlotCount];
         OptionalBrickmaps = optionalBrickmaps;
     }
 
     public ArrayMesh?[] Meshes { get; }
-    public ArrayMesh?[] Lod1Meshes { get; }
     public IReadOnlyDictionary<string, ArrayMesh>? OptionalMeshes { get; }
-    public IReadOnlyDictionary<string, ArrayMesh>? OptionalLod1Meshes { get; }
     public SionKitBrickmapAsset?[] Brickmaps { get; }
     public IReadOnlyDictionary<string, SionKitBrickmapAsset>? OptionalBrickmaps { get; }
     public int LoadedCount { get; }
-    public int Lod1LoadedCount { get; }
     public double LoadTimeMs { get; }
 
     public ArrayMesh? GetMesh(int slotIndex) =>
         (uint)slotIndex < (uint)Meshes.Length ? Meshes[slotIndex] : null;
 
-    public ArrayMesh? GetLod1Mesh(int slotIndex)
-    {
-        if ((uint)slotIndex < (uint)Lod1Meshes.Length && Lod1Meshes[slotIndex] is { } lod1)
-        {
-            return lod1;
-        }
-        return GetMesh(slotIndex);
-    }
-
     public ArrayMesh? GetOptionalMesh(string variantKey) =>
         OptionalMeshes is not null && OptionalMeshes.TryGetValue(variantKey, out var mesh) ? mesh : null;
-
-    public ArrayMesh? GetOptionalLod1Mesh(string variantKey)
-    {
-        if (OptionalLod1Meshes is not null && OptionalLod1Meshes.TryGetValue(variantKey, out var lod1))
-        {
-            return lod1;
-        }
-        return GetOptionalMesh(variantKey);
-    }
 
     public SionKitBrickmapAsset? GetBrickmap(int slotIndex) =>
         (uint)slotIndex < (uint)Brickmaps.Length ? Brickmaps[slotIndex] : null;
@@ -148,12 +121,12 @@ public static class SionKitLibrary
 
         long t0 = Stopwatch.GetTimestamp();
         var meshes = new ArrayMesh?[SionKitCatalog.TotalSlotCount];
-        var lod1Meshes = new ArrayMesh?[SionKitCatalog.TotalSlotCount];
         var brickmaps = new SionKitBrickmapAsset?[SionKitCatalog.TotalSlotCount];
+        var meshCache = new Dictionary<string, ArrayMesh>(48, StringComparer.OrdinalIgnoreCase);
+        var brickmapCache = new Dictionary<string, SionKitBrickmapAsset>(48, StringComparer.OrdinalIgnoreCase);
         var surfaceArrays = new Godot.Collections.Array();
         surfaceArrays.Resize((int)Mesh.ArrayType.Max);
         int loadedCount = 0;
-        int lod1LoadedCount = 0;
         int brickmapLoadedCount = 0;
 
         static ArrayMesh? DecodeToArrayMesh(string path, ConstructiveFacadeStyle style, Godot.Collections.Array arrays)
@@ -264,7 +237,7 @@ public static class SionKitLibrary
                 new Vector3(bmax.X, bmax.Y, bmax.Z),
                 new Vector3(bmin.X, bmax.Y, bmax.Z),
             };
-            // 12-triangle Godot CW front-facing box (renders back faces under render_mode cull_front).
+            // 12-triangle Godot CW front-facing box (renders under render_mode cull_back, depth_less).
             var indices = new[]
             {
                 4, 6, 5, 4, 7, 6, // +Z
@@ -322,7 +295,7 @@ public static class SionKitLibrary
             SionKitCatalog.DecodeSlotIndex(slot, out var kit, out var role);
             var facadeStyle = SionKitCatalog.GetFacadeStyle(kit);
             string relPath = SionKitCatalog.GetRelativeGlbPath(kit, role);
-            string fullPath = ResolveKitPath(kitsDir, relPath);
+            string fullPath = Path.GetFullPath(ResolveKitPath(kitsDir, relPath));
             if (!File.Exists(fullPath))
             {
                 GD.PushWarning($"SionKitLibrary: missing kit GLB '{fullPath}'.");
@@ -331,7 +304,14 @@ public static class SionKitLibrary
 
             try
             {
-                var mesh = DecodeToArrayMesh(fullPath, facadeStyle, surfaceArrays);
+                if (!meshCache.TryGetValue(fullPath, out var mesh))
+                {
+                    mesh = DecodeToArrayMesh(fullPath, facadeStyle, surfaceArrays);
+                    if (mesh is not null)
+                    {
+                        meshCache[fullPath] = mesh;
+                    }
+                }
                 if (mesh is null)
                 {
                     continue;
@@ -344,34 +324,19 @@ public static class SionKitLibrary
                 GD.PushWarning($"SionKitLibrary: failed decoding '{fullPath}': {ex.Message}");
             }
 
-            string lod1Path = fullPath[..^4] + "_lod1.glb";
-            if (File.Exists(lod1Path))
-            {
-                try
-                {
-                    var lod1Mesh = DecodeToArrayMesh(lod1Path, facadeStyle, surfaceArrays);
-                    if (lod1Mesh is not null)
-                    {
-                        lod1Meshes[slot] = lod1Mesh;
-                        lod1LoadedCount++;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    GD.PushWarning($"SionKitLibrary: failed decoding LOD1 kit GLB '{lod1Path}': {ex.Message}");
-                }
-            }
-            else
-            {
-                GD.PushWarning($"SionKitLibrary: missing LOD1 kit GLB '{lod1Path}'.");
-            }
-
             string rbrkPath = Path.ChangeExtension(fullPath, ".rbrk");
             if (File.Exists(rbrkPath))
             {
                 try
                 {
-                    var bmAsset = DecodeToBrickmapAsset(rbrkPath, surfaceArrays);
+                    if (!brickmapCache.TryGetValue(rbrkPath, out var bmAsset))
+                    {
+                        bmAsset = DecodeToBrickmapAsset(rbrkPath, surfaceArrays);
+                        if (bmAsset is not null)
+                        {
+                            brickmapCache[rbrkPath] = bmAsset;
+                        }
+                    }
                     if (bmAsset is not null)
                     {
                         brickmaps[slot] = bmAsset;
@@ -383,20 +348,22 @@ public static class SionKitLibrary
                     GD.PushWarning($"SionKitLibrary: failed decoding brickmap '{rbrkPath}': {ex.Message}");
                 }
             }
+            else
+            {
+                GD.PushWarning($"SionKitLibrary: missing kit brickmap '{rbrkPath}'.");
+            }
         }
 
         Dictionary<string, ArrayMesh>? optionalMeshes = null;
-        Dictionary<string, ArrayMesh>? optionalLod1Meshes = null;
         Dictionary<string, SionKitBrickmapAsset>? optionalBrickmaps = null;
         int optLoaded = 0;
-        int optLod1Loaded = 0;
         int optBrickmapLoaded = 0;
         var optionalPieces = SionKitCatalog.OptionalPieces;
         for (int i = 0; i < optionalPieces.Count; i++)
         {
             var spec = optionalPieces[i];
             var facadeStyle = SionKitCatalog.GetFacadeStyle(spec.Kit);
-            string optPath = ResolveKitPath(kitsDir, spec.RelativeGlbPath);
+            string optPath = Path.GetFullPath(ResolveKitPath(kitsDir, spec.RelativeGlbPath));
             if (!File.Exists(optPath))
             {
                 GD.PushWarning($"SionKitLibrary: missing optional kit GLB '{optPath}'.");
@@ -404,7 +371,14 @@ public static class SionKitLibrary
             }
             try
             {
-                var optMesh = DecodeToArrayMesh(optPath, facadeStyle, surfaceArrays);
+                if (!meshCache.TryGetValue(optPath, out var optMesh))
+                {
+                    optMesh = DecodeToArrayMesh(optPath, facadeStyle, surfaceArrays);
+                    if (optMesh is not null)
+                    {
+                        meshCache[optPath] = optMesh;
+                    }
+                }
                 if (optMesh is not null)
                 {
                     optionalMeshes ??= new Dictionary<string, ArrayMesh>(optionalPieces.Count, StringComparer.Ordinal);
@@ -417,35 +391,19 @@ public static class SionKitLibrary
                 GD.PushWarning($"SionKitLibrary: failed decoding optional kit GLB '{optPath}': {ex.Message}");
             }
 
-            string optLod1Path = ResolveKitPath(kitsDir, spec.RelativeLod1GlbPath);
-            if (File.Exists(optLod1Path))
-            {
-                try
-                {
-                    var optLod1Mesh = DecodeToArrayMesh(optLod1Path, facadeStyle, surfaceArrays);
-                    if (optLod1Mesh is not null)
-                    {
-                        optionalLod1Meshes ??= new Dictionary<string, ArrayMesh>(optionalPieces.Count, StringComparer.Ordinal);
-                        optionalLod1Meshes[spec.VariantKey] = optLod1Mesh;
-                        optLod1Loaded++;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    GD.PushWarning($"SionKitLibrary: failed decoding optional LOD1 kit GLB '{optLod1Path}': {ex.Message}");
-                }
-            }
-            else
-            {
-                GD.PushWarning($"SionKitLibrary: missing optional LOD1 kit GLB '{optLod1Path}'.");
-            }
-
             string optRbrkPath = Path.ChangeExtension(optPath, ".rbrk");
             if (File.Exists(optRbrkPath))
             {
                 try
                 {
-                    var optBm = DecodeToBrickmapAsset(optRbrkPath, surfaceArrays);
+                    if (!brickmapCache.TryGetValue(optRbrkPath, out var optBm))
+                    {
+                        optBm = DecodeToBrickmapAsset(optRbrkPath, surfaceArrays);
+                        if (optBm is not null)
+                        {
+                            brickmapCache[optRbrkPath] = optBm;
+                        }
+                    }
                     if (optBm is not null)
                     {
                         optionalBrickmaps ??= new Dictionary<string, SionKitBrickmapAsset>(optionalPieces.Count, StringComparer.Ordinal);
@@ -458,14 +416,18 @@ public static class SionKitLibrary
                     GD.PushWarning($"SionKitLibrary: failed decoding optional brickmap '{optRbrkPath}': {ex.Message}");
                 }
             }
+            else
+            {
+                GD.PushWarning($"SionKitLibrary: missing optional kit brickmap '{optRbrkPath}'.");
+            }
         }
 
         double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
-        GD.Print($"SionKitLibrary: loaded {loadedCount}/{SionKitCatalog.TotalSlotCount} Brokkr kit GLBs ({lod1LoadedCount} LOD1 proxies, {brickmapLoadedCount} brickmaps) + {optLoaded} optional ({optLod1Loaded} LOD1, {optBrickmapLoaded} brickmaps) in {ms:F1} ms.");
+        GD.Print($"SionKitLibrary: loaded {brickmapLoadedCount}/{SionKitCatalog.TotalSlotCount} Brokkr brickmaps ({loadedCount} LOD0 damage GLBs) + {optBrickmapLoaded}/{optionalPieces.Count} optional brickmaps ({optLoaded} LOD0 GLBs, {brickmapCache.Count} unique .rbrk) in {ms:F1} ms.");
 
         var assets = new SionKitAssets(
-            meshes, lod1Meshes, loadedCount, lod1LoadedCount, ms,
-            optionalMeshes, optionalLod1Meshes,
+            meshes, loadedCount, ms,
+            optionalMeshes,
             brickmaps, optionalBrickmaps);
         lock (Gate)
         {

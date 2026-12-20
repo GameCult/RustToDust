@@ -23,6 +23,7 @@ public partial class AtmosphereSystem : Node
     private ShaderMaterial _filmGrainMat = null!;
     private Texture3Drd? _flowTexRd;
     private ImageTexture3D? _dummyFlowTex;
+    private bool _flowFieldPromoted;
     private VolumetricCompositorEffect? _volumetricEffect;
     private GroundCoverCompositorEffect? _groundCoverEffect;
     private ContactShadowsCompositorEffect? _contactShadowsEffect;
@@ -73,6 +74,23 @@ public partial class AtmosphereSystem : Node
     public override void _Ready()
     {
         EnsureInitialized();
+    }
+
+    public override void _Process(double delta)
+    {
+        TryPromoteFlowFieldGlobal();
+    }
+
+    private void TryPromoteFlowFieldGlobal()
+    {
+        if (!_flowFieldPromoted &&
+            _flowTexRd is not null &&
+            _flowTexRd.TextureRdRid.IsValid &&
+            RenderingServer.Singleton is not null)
+        {
+            _flowFieldPromoted = true;
+            RenderingServer.GlobalShaderParameterSet("rtd_flow_field", _flowTexRd);
+        }
     }
 
     public void EnsureInitialized()
@@ -178,10 +196,13 @@ public partial class AtmosphereSystem : Node
         RegisterGlobalParamIfMissing("rtd_lighting_env", RenderingServer.GlobalShaderParameterType.Vec4, new Vector4(0f, 1f, 0f, 0f));
         _skyVis.EnsureInitialized(RegisterGlobalParamIfMissing);
 
+        _dummyFlowTex ??= CreateDummyFlowTexture();
+        RegisterGlobalParamIfMissing("rtd_flow_field", RenderingServer.GlobalShaderParameterType.Sampler3D, _dummyFlowTex);
+        _flowFieldPromoted = false;
+
         if (RenderingServer.GetRenderingDevice() is not null)
         {
             _flowTexRd = new Texture3Drd();
-            RegisterGlobalParamIfMissing("rtd_flow_field", RenderingServer.GlobalShaderParameterType.Sampler3D, _flowTexRd);
             _volumetricEffect = new VolumetricCompositorEffect(_flowTexRd, _emitterPool);
             _groundCoverEffect = new GroundCoverCompositorEffect(_flowTexRd, _volumetricEffect);
             _contactShadowsEffect = new ContactShadowsCompositorEffect();
@@ -190,14 +211,6 @@ public partial class AtmosphereSystem : Node
                 CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _contactShadowsEffect, _groundCoverEffect, _volumetricEffect }
             };
             _worldEnv.Compositor = _compositor;
-        }
-        else
-        {
-            var dummyImg = Image.CreateEmpty(1, 1, false, Image.Format.Rgbah);
-            dummyImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 0f));
-            _dummyFlowTex = new ImageTexture3D();
-            _dummyFlowTex.Create(Image.Format.Rgbah, 1, 1, 1, false, new Godot.Collections.Array<Image> { dummyImg });
-            RegisterGlobalParamIfMissing("rtd_flow_field", RenderingServer.GlobalShaderParameterType.Sampler3D, _dummyFlowTex);
         }
 
         AddChild(_worldEnv);
@@ -373,6 +386,7 @@ public partial class AtmosphereSystem : Node
         {
             return;
         }
+        TryPromoteFlowFieldGlobal();
 
         float clampedDt = float.IsFinite(dt) ? Math.Clamp(dt, 0f, 0.25f) : 0f;
         float alpha = 1f - MathF.Exp(-clampedDt / 5.0f);
@@ -672,18 +686,19 @@ public partial class AtmosphereSystem : Node
 
     public override void _ExitTree()
     {
+        _flowFieldPromoted = false;
         if (_worldEnv is not null && GodotObject.IsInstanceValid(_worldEnv))
         {
             _worldEnv.Compositor = null;
-        }
-        if (_flowTexRd is not null)
-        {
-            _flowTexRd.TextureRdRid = new Rid();
         }
         if (AreFlowGlobalsRegistered && RenderingServer.Singleton is not null)
         {
             _dummyFlowTex ??= CreateDummyFlowTexture();
             RenderingServer.GlobalShaderParameterSet("rtd_flow_field", _dummyFlowTex);
+        }
+        if (_flowTexRd is not null)
+        {
+            _flowTexRd.TextureRdRid = new Rid();
         }
         if (_contactShadowsEffect is not null)
         {

@@ -24,10 +24,6 @@ public partial class WorldCityRenderer : Node3D
     private const float FrustumShadowMinDistSq = 64f * 64f;
     private const float FrustumRearConeCosSq = 0.22f * 0.22f;
     private const float Lod1HysteresisM = 16f;
-    private const float ArtHysteresisM = 10f;
-
-    private static readonly bool EnableBrickmapKit =
-        string.Equals(System.Environment.GetEnvironmentVariable("RTD_KIT_BRICKMAP"), "1", StringComparison.Ordinal);
 
     internal static int ComputeRcgaIndexStrideBytes(int vertexCount) => vertexCount <= 65536 ? 2 : 4;
 
@@ -57,7 +53,6 @@ public partial class WorldCityRenderer : Node3D
         public int SyncedDamageVer = -1;
         public int KitRenderVer = -1;
         public bool HasKitBuilt;
-        public bool KitUsingLod1;
         public bool WasNearLod;
         public bool HasCollapsedZones;
         public bool AllCollapsed;
@@ -419,7 +414,7 @@ public partial class WorldCityRenderer : Node3D
         ApplyBuildingPbrParams(_damagePrewarmMat);
         ApplyQualityParams(_damagePrewarmMat);
 
-        if (EnableBrickmapKit && _kitAssets is not null)
+        if (_kitAssets is not null)
         {
             _kitBrickmapShader = GD.Load<Shader>("res://sion_building_kit_brickmap.gdshader")
                 ?? throw new InvalidOperationException("Failed to load res://sion_building_kit_brickmap.gdshader");
@@ -588,14 +583,10 @@ public partial class WorldCityRenderer : Node3D
 
         float lod1Dist = Lod1DistanceM;
         float lod1ExitDist = lod1Dist + Lod1HysteresisM;
-        float artDist = _lodBudget.CityArticulationM;
-        float artExitDist = artDist > 0f ? artDist + ArtHysteresisM : 0f;
         float cullDist = CullDistanceM;
         float shadowDist = ShadowDistanceM;
         float lod1Sq = lod1Dist * lod1Dist;
         float lod1ExitSq = lod1ExitDist * lod1ExitDist;
-        float artSq = artDist * artDist;
-        float artExitSq = artExitDist * artExitDist;
         float cullSq = cullDist * cullDist;
         float shadowSq = shadowDist * shadowDist;
         float lod1PreloadSq = Lod1PreloadDistanceM * Lod1PreloadDistanceM;
@@ -933,12 +924,6 @@ public partial class WorldCityRenderer : Node3D
                     SetTileKitVisibility(t, showKit);
                     if (showKit)
                     {
-                        bool wantLod1 = artDist <= 0f || (t.KitUsingLod1 ? d2 > artSq : d2 > artExitSq);
-                        if (wantLod1 != t.KitUsingLod1)
-                        {
-                            SetTileKitLod(t, wantLod1);
-                            t.KitUsingLod1 = wantLod1;
-                        }
                         ShaderMaterial? desiredKitMat = (t.UsingNearMaterial && t.KitDamageMaterial is not null)
                             ? t.KitDamageMaterial
                             : _kitIntactMaterial;
@@ -1191,7 +1176,7 @@ public partial class WorldCityRenderer : Node3D
             t.PatchInstance.MaterialOverride = t.TileMaterial;
         }
         SetTileKitMaterial(t, t.KitDamageMaterial ?? _kitIntactMaterial);
-        if (EnableBrickmapKit && t.HasKitBuilt && t.LastStagedKit is not null)
+        if (t.HasKitBuilt && t.LastStagedKit is not null)
         {
             BuildTileDamageMasksBySlot(catalog, t.Tx, t.Tz, destruction, _scratchTileDamageMasks);
             bool masksChanged = t.BrickmapDamagedMasksBySlot is null;
@@ -1541,17 +1526,11 @@ public partial class WorldCityRenderer : Node3D
             return;
         }
 
-        if (EnableBrickmapKit)
-        {
-            entry.LastStagedKit = staged;
-        }
-        bool anyDamagedZones = EnableBrickmapKit &&
+        entry.LastStagedKit = staged;
+        bool anyDamagedZones =
             BuildTileDamageMasksBySlot(_boundCatalog, entry.Tx, entry.Tz, _boundDestruction, _scratchTileDamageMasks);
-        if (EnableBrickmapKit)
-        {
-            entry.BrickmapDamagedMasksBySlot ??= new ulong[64];
-            Array.Copy(_scratchTileDamageMasks, entry.BrickmapDamagedMasksBySlot, 64);
-        }
+        entry.BrickmapDamagedMasksBySlot ??= new ulong[64];
+        Array.Copy(_scratchTileDamageMasks, entry.BrickmapDamagedMasksBySlot, 64);
 
         ShaderMaterial? mat = (entry.UsingNearMaterial && entry.KitDamageMaterial is not null)
             ? entry.KitDamageMaterial
@@ -1559,15 +1538,11 @@ public partial class WorldCityRenderer : Node3D
         var shadowSetting = (entry.Instance.CastShadow == GeometryInstance3D.ShadowCastingSetting.On && _lodBudget.CityArticulationShadow)
             ? GeometryInstance3D.ShadowCastingSetting.On
             : GeometryInstance3D.ShadowCastingSetting.Off;
-        float artDist = _lodBudget.CityArticulationM;
-        float d2ToCam = DistanceSqXzToAabb(_lastCamPos.X, _lastCamPos.Z, entry.BoundsMin, entry.BoundsMax);
-        bool useLod1 = artDist <= 0f || (entry.KitUsingLod1 ? d2ToCam > artDist * artDist : d2ToCam > (artDist + ArtHysteresisM) * (artDist + ArtHysteresisM));
-        entry.KitUsingLod1 = useLod1;
 
         for (int slot = 0; slot < SionKitCatalog.TotalSlotCount; slot++)
         {
             var instances = staged.SlotInstances[slot];
-            SionKitBrickmapAsset? bm = EnableBrickmapKit ? _kitAssets.GetBrickmap(slot) : null;
+            SionKitBrickmapAsset? bm = _kitAssets.GetBrickmap(slot);
             ShaderMaterial? bmMat = (bm is not null && _brickmapSlotMaterials is not null) ? _brickmapSlotMaterials[slot] : null;
             bool useBrickmap = bm is not null && bmMat is not null;
 
@@ -1614,7 +1589,7 @@ public partial class WorldCityRenderer : Node3D
 
                     if (_scratchDamagedInstances.Count > 0)
                     {
-                        ArrayMesh? dmgMesh = useLod1 ? _kitAssets.GetLod1Mesh(slot) : _kitAssets.GetMesh(slot);
+                        ArrayMesh? dmgMesh = _kitAssets.GetMesh(slot);
                         if (dmgMesh is not null)
                         {
                             entry.DamagedKitBySlot ??= new Dictionary<int, MultiMeshInstance3D>(4);
@@ -1649,7 +1624,7 @@ public partial class WorldCityRenderer : Node3D
             {
                 HideMultiMeshNode(staleDmg);
             }
-            ArrayMesh? templateMesh = useLod1 ? _kitAssets.GetLod1Mesh(slot) : _kitAssets.GetMesh(slot);
+            ArrayMesh? templateMesh = _kitAssets.GetMesh(slot);
             if (templateMesh is null)
             {
                 continue;
@@ -1701,7 +1676,7 @@ public partial class WorldCityRenderer : Node3D
                     continue;
                 }
 
-                SionKitBrickmapAsset? optBm = EnableBrickmapKit ? _kitAssets.GetOptionalBrickmap(optKey) : null;
+                SionKitBrickmapAsset? optBm = _kitAssets.GetOptionalBrickmap(optKey);
                 ShaderMaterial? optBmMat = null;
                 if (optBm is not null && _brickmapOptionalMaterials is not null)
                 {
@@ -1739,9 +1714,7 @@ public partial class WorldCityRenderer : Node3D
 
                         if (_scratchDamagedInstances.Count > 0)
                         {
-                            ArrayMesh? dmgMesh = useLod1
-                                ? _kitAssets.GetOptionalLod1Mesh(optKey)
-                                : _kitAssets.GetOptionalMesh(optKey);
+                            ArrayMesh? dmgMesh = _kitAssets.GetOptionalMesh(optKey);
                             if (dmgMesh is not null)
                             {
                                 entry.DamagedKitByOptionalKey ??= new Dictionary<string, MultiMeshInstance3D>(2, StringComparer.Ordinal);
@@ -1776,9 +1749,7 @@ public partial class WorldCityRenderer : Node3D
                 {
                     HideMultiMeshNode(staleOptDmg);
                 }
-                ArrayMesh? templateMesh = useLod1
-                    ? _kitAssets.GetOptionalLod1Mesh(optKey)
-                    : _kitAssets.GetOptionalMesh(optKey);
+                ArrayMesh? templateMesh = _kitAssets.GetOptionalMesh(optKey);
                 if (templateMesh is null)
                 {
                     continue;
@@ -1811,23 +1782,6 @@ public partial class WorldCityRenderer : Node3D
 
     private void SetTileKitMaterial(CityTileEntry entry, ShaderMaterial? mat)
     {
-        if (!EnableBrickmapKit)
-        {
-            if (entry.KitInstances is null)
-            {
-                return;
-            }
-            for (int i = 0; i < entry.KitInstances.Count; i++)
-            {
-                var mmi = entry.KitInstances[i];
-                if (!ReferenceEquals(mmi.MaterialOverride, mat))
-                {
-                    mmi.MaterialOverride = mat;
-                }
-            }
-            return;
-        }
-
         if (entry.KitBySlot is not null)
         {
             foreach (var kv in entry.KitBySlot)
@@ -1871,90 +1825,6 @@ public partial class WorldCityRenderer : Node3D
                 if (!ReferenceEquals(kv.Value.MaterialOverride, mat))
                 {
                     kv.Value.MaterialOverride = mat;
-                }
-            }
-        }
-    }
-
-    private void SetTileKitLod(CityTileEntry entry, bool useLod1)
-    {
-        if (_kitAssets is null)
-        {
-            return;
-        }
-        if (entry.KitBySlot is not null)
-        {
-            foreach (var kv in entry.KitBySlot)
-            {
-                if (EnableBrickmapKit && _kitAssets.GetBrickmap(kv.Key) is not null)
-                {
-                    continue;
-                }
-                var mmi = kv.Value;
-                if (mmi.Multimesh is not { } mm)
-                {
-                    continue;
-                }
-                ArrayMesh? target = useLod1 ? _kitAssets.GetLod1Mesh(kv.Key) : _kitAssets.GetMesh(kv.Key);
-                if (target is not null && !ReferenceEquals(mm.Mesh, target))
-                {
-                    mm.Mesh = target;
-                }
-            }
-        }
-        if (entry.DamagedKitBySlot is not null)
-        {
-            foreach (var kv in entry.DamagedKitBySlot)
-            {
-                var mmi = kv.Value;
-                if (mmi.Multimesh is not { } mm)
-                {
-                    continue;
-                }
-                ArrayMesh? target = useLod1 ? _kitAssets.GetLod1Mesh(kv.Key) : _kitAssets.GetMesh(kv.Key);
-                if (target is not null && !ReferenceEquals(mm.Mesh, target))
-                {
-                    mm.Mesh = target;
-                }
-            }
-        }
-        if (entry.KitByOptionalKey is not null)
-        {
-            foreach (var kv in entry.KitByOptionalKey)
-            {
-                if (EnableBrickmapKit && _kitAssets.GetOptionalBrickmap(kv.Key) is not null)
-                {
-                    continue;
-                }
-                var mmi = kv.Value;
-                if (mmi.Multimesh is not { } mm)
-                {
-                    continue;
-                }
-                ArrayMesh? target = useLod1
-                    ? _kitAssets.GetOptionalLod1Mesh(kv.Key)
-                    : _kitAssets.GetOptionalMesh(kv.Key);
-                if (target is not null && !ReferenceEquals(mm.Mesh, target))
-                {
-                    mm.Mesh = target;
-                }
-            }
-        }
-        if (entry.DamagedKitByOptionalKey is not null)
-        {
-            foreach (var kv in entry.DamagedKitByOptionalKey)
-            {
-                var mmi = kv.Value;
-                if (mmi.Multimesh is not { } mm)
-                {
-                    continue;
-                }
-                ArrayMesh? target = useLod1
-                    ? _kitAssets.GetOptionalLod1Mesh(kv.Key)
-                    : _kitAssets.GetOptionalMesh(kv.Key);
-                if (target is not null && !ReferenceEquals(mm.Mesh, target))
-                {
-                    mm.Mesh = target;
                 }
             }
         }

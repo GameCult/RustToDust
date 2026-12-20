@@ -703,8 +703,19 @@ def bake_glb_to_rbrk(glb_path: Path, rbrk_path: Path, voxel_size: float = 0.02) 
     }
 
 
+KIT_FOLDERS = (
+    "oldtown_heritage",
+    "swiss_crepis",
+    "vissigen_concrete",
+    "ronquoz_industrial",
+    "modern_commercial",
+    "oldtown_expansion",
+    "ronquoz_expansion",
+)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Bake OldTownHeritage Brokkr kit GLBs to .rbrk brickmaps.")
+    parser = argparse.ArgumentParser(description="Bake all 5 Sion Brokkr kit GLBs + expansion pieces to .rbrk brickmaps.")
     parser.add_argument(
         "--repo-root",
         type=Path,
@@ -715,17 +726,20 @@ def main() -> int:
     args = parser.parse_args()
 
     kits_root = args.repo_root / "assets" / "kits" / "sion"
-    glbs = sorted(
-        p
-        for folder in ("oldtown_heritage", "oldtown_expansion")
-        for p in (kits_root / folder).glob("*.glb")
-        if not p.name.endswith("_lod1.glb")
-    )
+    seen_glbs: Dict[Path, Path] = {}
+    for folder in KIT_FOLDERS:
+        folder_dir = kits_root / folder
+        if not folder_dir.is_dir():
+            raise FileNotFoundError(f"Missing kit folder: {folder_dir}")
+        for p in sorted(folder_dir.glob("*.glb")):
+            if not p.name.endswith("_lod1.glb"):
+                seen_glbs.setdefault(p.resolve(), p)
+    glbs = sorted(seen_glbs.values(), key=lambda p: (p.parent.name, p.name))
 
     if not glbs:
-        raise FileNotFoundError(f"No oldtown_heritage / oldtown_expansion GLBs found under {kits_root}")
+        raise FileNotFoundError(f"No Brokkr kit GLBs found under {kits_root}")
 
-    print(f"Baking {len(glbs)} OldTownHeritage Brokkr kit GLBs at {args.voxel_size:.3f} m...")
+    print(f"Baking {len(glbs)} Sion Brokkr kit GLBs across {len(KIT_FOLDERS)} folders at {args.voxel_size:.3f} m...")
     total_vram_mb = 0.0
     total_disk_kb = 0.0
     for glb_path in glbs:
@@ -736,12 +750,13 @@ def main() -> int:
         cx, cy, cz = stats["coarse_dims"]
         px, py, pz = stats["pool_bricks"]
         print(
-            f"  {stats['name']:<46s} tris={stats['tris']:4d} "
+            f"  {stats['name']:<48s} tris={stats['tris']:4d} "
             f"coarse={cx:2d}x{cy:2d}x{cz:2d} pool={px:2d}x{py:2d}x{pz:2d} "
             f"occ={stats['occupied_bricks']:4d}/{stats['total_coarse']:5d} ({stats['occupancy_pct']:5.1f}%) "
             f"vram={stats['vram_mb']:5.2f} MB disk={stats['disk_kb']:6.1f} KB"
         )
-    print(f"Total: {len(glbs)} .rbrk files | VRAM={total_vram_mb:.2f} MB | Disk={total_disk_kb:.1f} KB")
+    total_disk_mb = total_disk_kb / 1024.0
+    print(f"Total: {len(glbs)} .rbrk files | Disk={total_disk_kb:.1f} KB ({total_disk_mb:.2f} MB) | VRAM={total_vram_mb:.2f} MB")
     return 0
 
 

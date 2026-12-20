@@ -55,44 +55,6 @@ public sealed class SionKitRuntimeTests
     }
 
     [Fact]
-    public void All28BrokkrKitLod1Proxies_DecodeValidAndDrasticallyReduceTriangles()
-    {
-        string root = LocateRepoRoot();
-        int totalBaseTris = 0;
-        int totalLod1Tris = 0;
-        for (int slot = 0; slot < SionKitCatalog.TotalSlotCount; slot++)
-        {
-            SionKitCatalog.DecodeSlotIndex(slot, out var kit, out var role);
-            string baseRel = SionKitCatalog.GetRelativeGlbPath(kit, role).Replace('/', Path.DirectorySeparatorChar);
-            string baseFull = Path.Combine(root, baseRel);
-            string lod1Full = baseFull[..^4] + "_lod1.glb";
-            Assert.True(File.Exists(lod1Full), $"Missing Brokkr kit LOD1 proxy GLB: {lod1Full}");
-
-            DecodedKitMesh baseMesh = SionKitGlbDecoder.DecodeFile(baseFull, SionKitCatalog.GetFacadeStyle(kit));
-            DecodedKitMesh lod1Mesh = SionKitGlbDecoder.DecodeFile(lod1Full, SionKitCatalog.GetFacadeStyle(kit));
-            Assert.False(lod1Mesh.IsEmpty, $"Decoded LOD1 proxy is empty: {lod1Full}");
-            Assert.True(lod1Mesh.CwIndices.Length >= 36 && lod1Mesh.CwIndices.Length % 3 == 0, $"Invalid LOD1 indices in {lod1Full}");
-            Assert.Equal(lod1Mesh.Positions.Length, lod1Mesh.Normals.Length);
-            Assert.Equal(lod1Mesh.Positions.Length, lod1Mesh.Uvs.Length);
-            Assert.Equal(lod1Mesh.Positions.Length, lod1Mesh.ColorsRgba.Length);
-
-            int baseTris = baseMesh.CwIndices.Length / 3;
-            int lod1Tris = lod1Mesh.CwIndices.Length / 3;
-            Assert.True(lod1Tris < baseTris, $"LOD1 ({lod1Tris}) must have fewer tris than base ({baseTris}) for {lod1Full}");
-            totalBaseTris += baseTris;
-            totalLod1Tris += lod1Tris;
-
-            for (int i = 0; i < lod1Mesh.Positions.Length; i++)
-            {
-                var p = lod1Mesh.Positions[i];
-                Assert.True(float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z));
-                Assert.InRange(lod1Mesh.ColorsRgba[i].Z, 0.25f, 1.0f);
-            }
-        }
-        Assert.True(totalLod1Tris * 8 <= totalBaseTris, $"Expected >=8x total triangle reduction across 28 LOD1 proxies (got {totalBaseTris} -> {totalLod1Tris}).");
-    }
-
-    [Fact]
     public void BuildKitTile_GeneratesInstancesForAllFourVernacularKitsSkipsFortressAndSkipsCollapsedZones()
     {
         SionMapData sion = SionMapLoader.Load();
@@ -357,25 +319,23 @@ public sealed class SionKitRuntimeTests
         string root = LocateRepoRoot();
         string key = Assert.IsType<string>(SionKitCatalog.GetOptionalGroundNoAwningKey(SionKitId.OldTownHeritage));
         string baseFull = Path.Combine(root, SionKitCatalog.GetOptionalRelativeGlbPath(SionKitId.OldTownHeritage, key).Replace('/', Path.DirectorySeparatorChar));
-        string lod1Full = baseFull[..^4] + "_lod1.glb";
+        string rbrkFull = Path.ChangeExtension(baseFull, ".rbrk");
         Assert.True(File.Exists(baseFull), $"Missing optional no-awning GLB: {baseFull}");
-        Assert.True(File.Exists(lod1Full), $"Missing optional no-awning LOD1 GLB: {lod1Full}");
+        Assert.True(File.Exists(rbrkFull), $"Missing optional no-awning brickmap: {rbrkFull}");
 
         var style = SionKitCatalog.GetFacadeStyle(SionKitId.OldTownHeritage);
         DecodedKitMesh baseMesh = SionKitGlbDecoder.DecodeFile(baseFull, style);
-        DecodedKitMesh lod1Mesh = SionKitGlbDecoder.DecodeFile(lod1Full, style);
         Assert.False(baseMesh.IsEmpty);
-        Assert.False(lod1Mesh.IsEmpty);
-        Assert.True(lod1Mesh.CwIndices.Length < baseMesh.CwIndices.Length / 8);
 
         float awningG = ConstructiveKitCatalog.PackPaletteColorG(SionKitCatalog.PalInstanceAwning, hasWindows: false, style);
         for (int i = 0; i < baseMesh.ColorsRgba.Length; i++)
         {
             Assert.NotEqual(awningG, baseMesh.ColorsRgba[i].Y);
         }
-        for (int i = 0; i < lod1Mesh.ColorsRgba.Length; i++)
+        var noAwningBm = Assert.IsType<DecodedKitBrickmap>(SionKitBrickmapDecoder.DecodeFile(rbrkFull));
+        for (int i = 3; i < noAwningBm.Mip0Rgba.Length; i += 4)
         {
-            Assert.NotEqual(awningG, lod1Mesh.ColorsRgba[i].Y);
+            Assert.NotEqual(SionKitCatalog.PalInstanceAwning, noAwningBm.Mip0Rgba[i]);
         }
 
         // Verify narrow Old Town alleys (e.g. tile (8,6) around Rue des Châteaux / Old Town) emit no-awning instances
@@ -415,24 +375,24 @@ public sealed class SionKitRuntimeTests
             string baseRel = SionKitCatalog.GetRelativeGlbPath(kit, role).Replace('/', Path.DirectorySeparatorChar);
             string baseFull = Path.Combine(root, baseRel);
             string lod1Full = baseFull[..^4] + "_lod1.glb";
+            string rbrkFull = Path.ChangeExtension(baseFull, ".rbrk");
             Assert.True(File.Exists(baseFull), $"Missing core kit GLB: {baseFull}");
-            Assert.True(File.Exists(lod1Full), $"Missing core kit LOD1 GLB: {lod1Full}");
+            Assert.False(File.Exists(lod1Full), $"Obsolete core kit LOD1 GLB should be deleted: {lod1Full}");
+            Assert.True(File.Exists(rbrkFull), $"Missing core kit brickmap: {rbrkFull}");
         }
 
         foreach (var opt in SionKitCatalog.OptionalPieces)
         {
             string baseFull = Path.Combine(root, opt.RelativeGlbPath.Replace('/', Path.DirectorySeparatorChar));
-            string lod1Full = Path.Combine(root, opt.RelativeLod1GlbPath.Replace('/', Path.DirectorySeparatorChar));
+            string lod1Full = baseFull[..^4] + "_lod1.glb";
+            string rbrkFull = Path.ChangeExtension(baseFull, ".rbrk");
             Assert.True(File.Exists(baseFull), $"Missing optional kit GLB: {baseFull}");
-            Assert.True(File.Exists(lod1Full), $"Missing optional kit LOD1 GLB: {lod1Full}");
+            Assert.False(File.Exists(lod1Full), $"Obsolete optional kit LOD1 GLB should be deleted: {lod1Full}");
+            Assert.True(File.Exists(rbrkFull), $"Missing optional kit brickmap: {rbrkFull}");
 
             var style = SionKitCatalog.GetFacadeStyle(opt.Kit);
             DecodedKitMesh baseMesh = SionKitGlbDecoder.DecodeFile(baseFull, style);
-            DecodedKitMesh lod1Mesh = SionKitGlbDecoder.DecodeFile(lod1Full, style);
             Assert.False(baseMesh.IsEmpty, $"Empty optional GLB: {opt.RelativeGlbPath}");
-            Assert.False(lod1Mesh.IsEmpty, $"Empty optional LOD1 GLB: {opt.RelativeLod1GlbPath}");
-            Assert.True(lod1Mesh.CwIndices.Length < baseMesh.CwIndices.Length,
-                $"Expected LOD1 reduction for {opt.VariantKey} ({baseMesh.CwIndices.Length / 3} -> {lod1Mesh.CwIndices.Length / 3}).");
         }
 
         string kitsDir = Path.Combine(root, "assets", "kits", "sion");
@@ -799,7 +759,7 @@ public sealed class SionKitRuntimeTests
     }
 
     [Fact]
-    public void All14OldTownHeritageBrickmaps_DecodeWithValidPoolAndPaletteIds()
+    public void All35CoreAnd11OptionalKitBrickmaps_DecodeWithValidPoolAndPaletteIds()
     {
         string root = LocateRepoRoot();
         int decodedCount = 0;
@@ -808,7 +768,7 @@ public sealed class SionKitRuntimeTests
         {
             string rbrkRel = Path.ChangeExtension(glbRelPath, ".rbrk").Replace('/', Path.DirectorySeparatorChar);
             string fullPath = Path.Combine(root, rbrkRel);
-            Assert.True(File.Exists(fullPath), $"Missing baked OldTownHeritage brickmap: {fullPath}");
+            Assert.True(File.Exists(fullPath), $"Missing baked kit brickmap: {fullPath}");
 
             var brickmap = SionKitBrickmapDecoder.DecodeFile(fullPath);
             Assert.NotNull(brickmap);
@@ -851,18 +811,16 @@ public sealed class SionKitRuntimeTests
             decodedCount++;
         }
 
-        for (int r = 0; r < SionKitCatalog.RoleCount; r++)
+        for (int slot = 0; slot < SionKitCatalog.TotalSlotCount; slot++)
         {
-            VerifyRbrk(SionKitCatalog.GetRelativeGlbPath(SionKitId.OldTownHeritage, (SionKitPieceRole)r));
+            SionKitCatalog.DecodeSlotIndex(slot, out var kit, out var role);
+            VerifyRbrk(SionKitCatalog.GetRelativeGlbPath(kit, role));
         }
         foreach (var opt in SionKitCatalog.OptionalPieces)
         {
-            if (opt.Kit == SionKitId.OldTownHeritage)
-            {
-                VerifyRbrk(opt.RelativeGlbPath);
-            }
+            VerifyRbrk(opt.RelativeGlbPath);
         }
-        Assert.Equal(14, decodedCount);
+        Assert.Equal(SionKitCatalog.TotalSlotCount + SionKitCatalog.OptionalPieces.Count, decodedCount);
     }
 
     [Fact]
