@@ -152,12 +152,9 @@ void fragment() {
 		+ unpack_normal(tex_c, TANGENT, BINORMAL, normal_c) * weights.z;
 
 	float leaf_alpha = tex_a.a * weights.x + tex_b.a * weights.y + tex_c.a * weights.z;
-	// Impostor albedo already captured mix(1.0, COLOR.r, 0.65) crown AO during bake; do not re-darken with crown_ao.
-	// PNGs were baked with source_color double-gamma on leafTint; lift leaf texels only until Cut F3 linear re-bake.
-	float is_leaf = smoothstep(0.002, 0.014, color.g - color.r * 0.90);
-	vec3 lifted_rgb = mix(color.rgb, pow(max(color.rgb, vec3(0.0001)), vec3(0.66)), is_leaf);
+	// Impostor albedo is baked natively linear with mix(1.0, COLOR.r, 0.38) crown AO; do not re-darken or double-gamma lift.
 	vec3 inst_var = mix(inst_tint_cool, inst_tint_warm, fract(v_inst_phase * 7.31));
-	vec3 base_col = max(lifted_rgb * albedo_gain * inst_var, vec3(0.0));
+	vec3 base_col = max(color.rgb * albedo_gain * inst_var, vec3(0.0));
 	vec3 char_col = vec3(dot(color.rgb, vec3(0.25)) * 0.22);
 	ALBEDO = mix(base_col, char_col, clamp(v_charred, 0.0, 1.0));
 	NORMAL = normalize(normal);

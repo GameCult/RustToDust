@@ -52,7 +52,7 @@ SPECIES: List[SpeciesConfig] = [
     SpeciesConfig("branchlet_oak.png", 350, 512, 202, (0.32, 0.46, 0.12), 0.96),
     SpeciesConfig("branchlet_broadleaf.png", 328, 512, 303, (0.31, 0.48, 0.12), 0.96),
     SpeciesConfig("branchlet_birch.png", 344, 512, 404, (0.35, 0.49, 0.12), 0.98),
-    SpeciesConfig("branchlet_orchard.png", 196, 512, 505, (0.31, 0.47, 0.11), 0.98),
+    SpeciesConfig("branchlet_orchard.png", 336, 512, 505, (0.31, 0.47, 0.11), 0.98),
     SpeciesConfig("branchlet_spruce.png", 512, 452, 606, (0.19, 0.37, 0.15), 0.94),
 ]
 
@@ -885,12 +885,12 @@ def build_orchard(canvas: LinearCanvas) -> None:
         (w * 0.50, h * 0.13),
     ]
     spurs = [
-        [(w * 0.47, h * 0.85), (w * 0.34, h * 0.81)],
-        [(w * 0.48, h * 0.73), (w * 0.67, h * 0.69)],
-        [(w * 0.52, h * 0.58), (w * 0.33, h * 0.52)],
-        [(w * 0.51, h * 0.45), (w * 0.68, h * 0.39)],
-        [(w * 0.48, h * 0.31), (w * 0.35, h * 0.25)],
-        [(w * 0.49, h * 0.21), (w * 0.66, h * 0.16)],
+        [(w * 0.47, h * 0.85), (w * 0.24, h * 0.78)],
+        [(w * 0.48, h * 0.73), (w * 0.78, h * 0.65)],
+        [(w * 0.52, h * 0.58), (w * 0.22, h * 0.49)],
+        [(w * 0.51, h * 0.45), (w * 0.79, h * 0.36)],
+        [(w * 0.48, h * 0.31), (w * 0.25, h * 0.22)],
+        [(w * 0.49, h * 0.21), (w * 0.75, h * 0.14)],
     ]
     main_s = sample_polyline(tw_main, 32)
     spur_s = [sample_polyline(sp, 10) for sp in spurs]
@@ -902,17 +902,17 @@ def build_orchard(canvas: LinearCanvas) -> None:
             t = 0.07 + (0.83 * r / max(1, n_rows - 1))
             pt, tang = eval_polyline(main_s, t)
             side = -1.0 if ((r + (0 if pass_kind == "back" else 1)) % 2 == 0) else 1.0
-            ang = tang + side * rng.uniform(0.32, 0.72)
+            ang = tang + side * rng.uniform(0.38, 0.82)
             if r >= n_rows - 2:
-                ang = tang + side * rng.uniform(0.10, 0.30)
-            scale = (1.10 - 0.18 * abs(t - 0.45)) * (1.10 if pass_kind == "back" else 0.96)
+                ang = tang + side * rng.uniform(0.12, 0.36)
+            scale = (1.10 - 0.16 * abs(t - 0.45)) * (1.10 if pass_kind == "back" else 0.96)
             ds = (0.72 + 0.26 * t) if pass_kind == "back" else (0.94 + 0.18 * t)
             canvas.draw_attached_leaf(
                 twig_pt=pt,
                 angle_rad=ang,
                 petiole_len=h * 0.017 * scale,
-                length=h * rng.uniform(0.142, 0.172) * scale,
-                width=w * rng.uniform(0.37, 0.44) * scale,
+                length=h * rng.uniform(0.148, 0.178) * scale,
+                width=h * rng.uniform(0.142, 0.168) * scale,
                 outline_fn=apple_outline,
                 veins_fn=apple_veins,
                 color_lin=shift_leaf_color(leaf_base, rng, hue_warm=0.14, val_spread=0.18),
@@ -921,35 +921,39 @@ def build_orchard(canvas: LinearCanvas) -> None:
                 ao_strength=0.32,
                 ao_radius=6.0,
                 petiole_color=wood_col,
-                petiole_width=w * 0.018,
+                petiole_width=h * 0.008,
                 arch_curl=rng.uniform(-0.05, 0.05),
             )
-        if pass_kind == "back":
-            for idx, ss in enumerate(spur_s):
-                pt, tang = eval_polyline(ss, 0.85)
+        for idx, ss in enumerate(spur_s):
+            t_list = (0.55, 0.92) if pass_kind == "back" else (0.82,)
+            for t_sp in t_list:
+                pt, tang = eval_polyline(ss, t_sp)
                 side = -1.0 if idx % 2 == 0 else 1.0
+                ang = tang + side * rng.uniform(-0.35, 0.38)
+                ds = (0.76 + 0.04 * idx) if pass_kind == "back" else (0.95 + 0.02 * idx)
+                sc = 1.02 if pass_kind == "back" else 0.94
                 canvas.draw_attached_leaf(
                     twig_pt=pt,
-                    angle_rad=tang + side * 0.18,
-                    petiole_len=h * 0.014,
-                    length=h * 0.120,
-                    width=w * 0.30,
+                    angle_rad=ang,
+                    petiole_len=h * 0.015 * sc,
+                    length=h * rng.uniform(0.132, 0.160) * sc,
+                    width=h * rng.uniform(0.122, 0.150) * sc,
                     outline_fn=apple_outline,
                     veins_fn=apple_veins,
                     color_lin=shift_leaf_color(leaf_base, rng, hue_warm=0.15, val_spread=0.18),
                     vein_tint=vein_tint,
-                    depth_shade=0.80 + 0.04 * idx,
+                    depth_shade=ds,
                     ao_strength=0.30,
                     ao_radius=5.5,
                     petiole_color=wood_col,
-                    petiole_width=w * 0.016,
+                    petiole_width=h * 0.007,
                     arch_curl=rng.uniform(-0.05, 0.05),
                 )
 
     attach_set("back")
-    canvas.draw_twig(tw_main, w * 0.042, w * 0.017, wood_col, lenticels=True, ao_strength=0.14)
+    canvas.draw_twig(tw_main, h * 0.017, h * 0.007, wood_col, lenticels=True, ao_strength=0.14)
     for sp in spurs:
-        canvas.draw_twig(sp, w * 0.024, w * 0.013, wood_col, lenticels=False, ao_strength=0.10)
+        canvas.draw_twig(sp, h * 0.010, h * 0.005, wood_col, lenticels=False, ao_strength=0.10)
     attach_set("front")
 
 
