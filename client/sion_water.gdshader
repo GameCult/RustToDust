@@ -17,7 +17,6 @@ uniform sampler2D u_atlas : filter_linear_mipmap, repeat_enable;
 
 uniform vec3 u_sun_dir = vec3(0.41, 0.59, 0.69);
 uniform vec3 u_sun_color : source_color = vec3(1.0, 0.96, 0.90);
-uniform float u_sun_energy = 2.5;
 uniform vec3 u_haze_color : source_color = vec3(0.55, 0.62, 0.72);
 
 uniform float u_flow_speed = 1.15;
@@ -96,6 +95,9 @@ vec2 focus_projection(vec2 n, vec2 r) {
 }
 
 float bed_focus(vec2 p, float h, float force, vec3 L, float direct, float cam_dist) {
+	// Hoist derivatives above divergent early return so Vulkan SPIR-V quad lanes stay defined
+	vec2 dpdx = dFdx(p);
+	vec2 dpdy = dFdy(p);
 	if (direct < 0.015 || force <= 0.001 || h < 0.025 || h > 3.2 || cam_dist > 68.0) {
 		return 1.0;
 	}
@@ -105,8 +107,8 @@ float bed_focus(vec2 p, float h, float force, vec3 L, float direct, float cam_di
 	vec2 r = L.xz * inv_cos;
 
 	const float inv_period = 1.0 / 5.2;
-	vec2 px = dFdx(p) * inv_period;
-	vec2 pz = dFdy(p) * inv_period;
+	vec2 px = dpdx * inv_period;
+	vec2 pz = dpdy * inv_period;
 	float pixel = max(dot(px, px), dot(pz, pz));
 	float lod = max(0.0, 0.5 * log2(max(0.001, 256.0 * 256.0 * pixel)));
 
@@ -334,7 +336,8 @@ void fragment() {
 			float d = length(dvec);
 			float age = fract(TIME * 2.1 + rh.x * 3.17 + rh.y * 5.41);
 			float radius = age * 0.48;
-			float ring = exp(-pow((d - radius) / 0.06, 2.0)) * (1.0 - age);
+			float ring_t = (d - radius) / 0.06;
+			float ring = exp(-(ring_t * ring_t)) * (1.0 - age);
 			vec2 rdir = (d > 1e-4) ? (dvec / d) : vec2(0.0);
 			slope_world += rdir * (sin((d - radius) * 42.0) * ring * 0.24 * rain_fade);
 		}
@@ -376,7 +379,8 @@ void fragment() {
 			float far_fade = 1.0 - smoothstep(9.0, 16.0, d_hull);
 
 			// Frothy hull collar + damped radial wading rings
-			float collar = exp(-pow((d_hull - hull_r) / 0.62, 2.0)) * 0.78 * far_fade;
+			float collar_t = (d_hull - hull_r) / 0.62;
+			float collar = exp(-(collar_t * collar_t)) * 0.78 * far_fade;
 			float rad_env = exp(-d_hull * 0.46)
 				* smoothstep(hull_r * 0.45, hull_r * 1.1, d_hull)
 				* far_fade;
@@ -514,7 +518,8 @@ void light() {
 			vec3 to_ray = R - LIGHT * ldotr;
 			const float sun_rad = 0.00465;
 			vec3 closest = normalize(LIGHT + to_ray * min(1.0, sun_rad * inversesqrt(max(1e-6, dot(to_ray, to_ray)))));
-			vec3 H = normalize(VIEW + closest);
+			vec3 h_sum = VIEW + closest;
+			vec3 H = h_sum * inversesqrt(max(1e-6, dot(h_sum, h_sum)));
 			float nh = max(dot(NORMAL, H), 0.0);
 			float hv = max(dot(H, VIEW), 0.0);
 			float f1 = 1.0 - hv;
@@ -546,7 +551,8 @@ void light() {
 
 			SPECULAR_LIGHT += LIGHT_COLOR * (spec + haze_arc) * water_mask;
 		} else {
-			vec3 H = normalize(VIEW + LIGHT);
+			vec3 h_sum = VIEW + LIGHT;
+			vec3 H = h_sum * inversesqrt(max(1e-6, dot(h_sum, h_sum)));
 			float nh = max(dot(NORMAL, H), 0.0);
 			float a = max(0.035, ROUGHNESS * ROUGHNESS);
 			float a2 = a * a + min(0.004, 0.05 * norm_var);

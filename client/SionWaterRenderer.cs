@@ -115,7 +115,6 @@ public partial class SionWaterRenderer : Node3D
             }
             _material.SetShaderParameter("u_sun_dir", sunDir);
             _material.SetShaderParameter("u_sun_color", _atmosphere.LiveSunColor);
-            _material.SetShaderParameter("u_sun_energy", _atmosphere.LiveSunEnergy);
             _material.SetShaderParameter("u_haze_color", _atmosphere.LiveHazeColor);
         }
     }
