@@ -4,6 +4,8 @@ render_mode cull_back, depth_draw_opaque;
 uniform sampler2D base_dem_tex : filter_linear, repeat_disable;
 uniform sampler2D base_surface_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D base_mask_tex : filter_linear_mipmap, repeat_disable;
+uniform sampler2D cutout_mask_tex : filter_nearest, repeat_disable;
+uniform float has_cutout_mask = 0.0;
 uniform sampler2D outer_dem_tex : filter_linear, repeat_disable;
 uniform sampler2D outer_mask_tex : filter_linear_mipmap, repeat_disable;
 uniform sampler2D delta_height_tex : filter_linear, repeat_disable;
@@ -448,38 +450,9 @@ float sample_vertex_disp(vec2 world_xz, vec2 cam_xz, float has_delta) {
 	return (h_sand - 0.5) * 0.09 * terrain_disp_scale * desert_allow * fade;
 }
 
-// Recess bare Sion terrain cleanly by 0.32m beneath urban street/plaza/building footprints
-// (cls.b >= 0.34..0.94, feathered over [0.28, 0.42]) so unflattened DEM triangles never poke through
-// roundabouts, avenues, or cobblestone plazas while keeping combat craters and outer edges untouched.
-float sample_sion_urban_recess(vec2 world_xz, float has_delta) {
-	if (is_sion <= 0.5) {
-		return 0.0;
-	}
-	float half_arena = map_size * 0.5;
-	float edge_dist = half_arena - max(abs(world_xz.x), abs(world_xz.y));
-	if (edge_dist <= 0.0) {
-		return 0.0;
-	}
-	vec2 world_uv = (clamp(world_xz, vec2(-half_arena), vec2(half_arena)) + half_arena) / map_size;
-	vec4 cls = textureLod(base_mask_tex, world_uv, 0.0);
-	float urban_w = smoothstep(0.28, 0.42, cls.b) *
-		(1.0 - smoothstep(0.10, 0.25, cls.g)) *
-		(1.0 - smoothstep(0.08, 0.20, cls.a)) *
-		smoothstep(0.0, 8.0, edge_dist);
-	if (urban_w <= 0.001) {
-		return 0.0;
-	}
-	if (has_delta > 0.5) {
-		float d_mask = textureLod(delta_height_tex, to_baked_uv_world(world_xz), 0.0).a;
-		urban_w *= (1.0 - smoothstep(0.04, 0.14, d_mask));
-	}
-	return -0.32 * urban_w;
-}
-
 float sample_world_height_plus_disp(vec2 world_xz, vec2 cam_xz, float has_delta) {
 	return sample_world_height(world_xz, has_delta)
-		+ sample_vertex_disp(world_xz, cam_xz, has_delta)
-		+ sample_sion_urban_recess(world_xz, has_delta);
+		+ sample_vertex_disp(world_xz, cam_xz, has_delta);
 }
 
 float resolve_edge_nq(float self_quads, int k) {
@@ -909,6 +882,16 @@ void fragment() {
 
 	float half_arena = map_size * 0.5;
 	float border_dist = length(max(abs(wp.xz) - vec2(half_arena), vec2(0.0)));
+
+	// Cut 43d (Fork 2 = A): Crisp fragment discard on baked conservative urban_cutout_eroded mask
+	// (tucked 0.5 m inside curb/plinth/retaining-wall bases so zero sky-void seams appear).
+	// Derivatives dpx_*/dpy_* are already hoisted above for GLSL 330 / Forward+ safety.
+	if (is_sion > 0.5 && has_cutout_mask > 0.5 && border_dist <= 0.001) {
+		vec2 cutout_uv = (wp.xz + half_arena) / map_size;
+		if (textureLod(cutout_mask_tex, cutout_uv, 0.0).r > 0.5) {
+			discard;
+		}
+	}
 
 	vec3 cam_d = CAMERA_POSITION_WORLD - wp;
 	float dist2 = dot(cam_d, cam_d);

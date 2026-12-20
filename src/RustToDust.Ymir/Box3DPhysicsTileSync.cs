@@ -76,6 +76,7 @@ namespace RustToDust.Ymir
         private TerrainField? _precompiledTerrain;
         private SionCityCatalog? _precompiledBuildingCatalog;
         private SionStreetCatalog? _precompiledStreetCatalog;
+        private SionStreetCatalog? _activeStreetCatalog;
         private CancellationTokenSource? _warmCts;
         private ManualResetEventSlim? _warmStopSignal;
         private Task? _warmTask;
@@ -337,6 +338,7 @@ namespace RustToDust.Ymir
                     {
                         DisposeAndClearStreetsLocked();
                         Volatile.Write(ref _precompiledStreetCatalog, streets);
+                        Volatile.Write(ref _activeStreetCatalog, streets);
                     }
                 }
 
@@ -491,6 +493,14 @@ namespace RustToDust.Ymir
                                     if (terrain.ExtractBaseOrStaticTilePhysicsHeightsThreadSafe(
                                         item.Tx, item.Tz, localHeights, out float minY, out float maxY, out int ver))
                                     {
+                                        float originX = -terrain.MapHalfExtent + item.Tx * terrain.MapTileSize;
+                                        float originZ = -terrain.MapHalfExtent + item.Tz * terrain.MapTileSize;
+                                        if (streets is not null && streets.PopulatedTileCount > 0)
+                                        {
+                                            streets.ApplyUrbanDeckPhysicsSink(
+                                                item.Tx, item.Tz, localHeights.AsSpan(0, sampleCount),
+                                                side, originX, originZ, terrain.HeightmapCellSize, ref minY, ref maxY);
+                                        }
                                         var compiledHf = Box3DSoaWorld.CompileHeightField(
                                             localHeights.AsSpan(0, sampleCount),
                                             side,
@@ -505,8 +515,6 @@ namespace RustToDust.Ymir
                                                 !ct.IsCancellationRequested &&
                                                 ReferenceEquals(_precompiledTerrain, terrain))
                                             {
-                                                float originX = -terrain.MapHalfExtent + item.Tx * terrain.MapTileSize;
-                                                float originZ = -terrain.MapHalfExtent + item.Tz * terrain.MapTileSize;
                                                 var entry = new CompiledHeightfieldEntry(
                                                     ver, (originX, 0f, originZ), minY, maxY, compiledHf);
                                                 stored = _precompiledHeightfields.TryAdd(item.Idx, entry);
@@ -735,6 +743,7 @@ namespace RustToDust.Ymir
             Volatile.Write(ref _precompiledTerrain, null);
             Volatile.Write(ref _precompiledBuildingCatalog, null);
             Volatile.Write(ref _precompiledStreetCatalog, null);
+            Volatile.Write(ref _activeStreetCatalog, null);
         }
 
         private void CancelBackgroundWarmLocked()
@@ -1002,6 +1011,8 @@ namespace RustToDust.Ymir
                 terrain.ExtractTilePhysicsHeights(tx, tz, _scratchHeights, out float minY, out float maxY);
                 float originX = -terrain.MapHalfExtent + tx * terrain.MapTileSize;
                 float originZ = -terrain.MapHalfExtent + tz * terrain.MapTileSize;
+                Volatile.Read(ref _activeStreetCatalog)?.ApplyUrbanDeckPhysicsSink(
+                    tx, tz, _scratchHeights.AsSpan(0, sampleCount), side, originX, originZ, terrain.HeightmapCellSize, ref minY, ref maxY);
                 using var compiled = Box3DSoaWorld.CompileHeightField(
                     _scratchHeights.AsSpan(0, sampleCount),
                     side,
@@ -1072,6 +1083,8 @@ namespace RustToDust.Ymir
                 terrain.ExtractTilePhysicsHeights(tx, tz, _scratchHeights, out float minY, out float maxY);
                 float originX = -terrain.MapHalfExtent + tx * terrain.MapTileSize;
                 float originZ = -terrain.MapHalfExtent + tz * terrain.MapTileSize;
+                Volatile.Read(ref _activeStreetCatalog)?.ApplyUrbanDeckPhysicsSink(
+                    tx, tz, _scratchHeights.AsSpan(0, sampleCount), side, originX, originZ, terrain.HeightmapCellSize, ref minY, ref maxY);
                 handle = world.AddStaticHeightField(
                     stableId,
                     (originX, 0f, originZ),
@@ -2782,6 +2795,10 @@ namespace RustToDust.Ymir
             {
                 return false;
             }
+            if (streets is not null && streets.PopulatedTileCount > 0)
+            {
+                Volatile.Write(ref _activeStreetCatalog, streets);
+            }
             if ((uint)tx >= (uint)SionStreetCatalog.TileGrid || (uint)tz >= (uint)SionStreetCatalog.TileGrid)
             {
                 return false;
@@ -3627,6 +3644,8 @@ namespace RustToDust.Ymir
             float originX = -terrain.MapHalfExtent + tx * terrain.MapTileSize;
             float originZ = -terrain.MapHalfExtent + tz * terrain.MapTileSize;
             float cellSize = terrain.HeightmapCellSize;
+            Volatile.Read(ref _activeStreetCatalog)?.ApplyUrbanDeckPhysicsSink(
+                tx, tz, heights.AsSpan(0, sampleCount), side, originX, originZ, cellSize, ref minY, ref maxY);
 
             var entry = new PendingDirtyHeightfieldEntry
             {

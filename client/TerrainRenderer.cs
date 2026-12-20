@@ -209,6 +209,7 @@ public partial class TerrainRenderer : Node3D
 
     private ImageTexture? _sionSurfaceTex;
     private ImageTexture? _sionMaskTex;
+    private ImageTexture? _sionCutoutMaskTex;
     private ImageTexture? _sionOuterMaskTex;
     private ImageTexture? _sionVegDensityTex;
     private ImageTexture? _desertEdgeDemTex;
@@ -336,6 +337,7 @@ public partial class TerrainRenderer : Node3D
     public Texture? SionDemTex => _sionDemTexRd;
     public Texture? SionSurfaceTex => _sionSurfaceTex;
     public Texture? SionMaskTex => _sionMaskTex;
+    public Texture? SionCutoutMaskTex => _sionCutoutMaskTex;
     public Texture? SionOuterDemTex => _sionOuterDemTexRd;
     public Texture? SionOuterMaskTex => _sionOuterMaskTex;
     public Texture? DesertEdgeDemTex => _desertEdgeDemTex;
@@ -1644,6 +1646,8 @@ public partial class TerrainRenderer : Node3D
         mat.SetShaderParameter("base_dem_tex", isSion && _sionDemTexRd is not null ? _sionDemTexRd : _zeroDem1x1Tex);
         mat.SetShaderParameter("base_surface_tex", isSion && _sionSurfaceTex is not null ? _sionSurfaceTex : _whiteSurface1x1Tex);
         mat.SetShaderParameter("base_mask_tex", isSion && _sionMaskTex is not null ? _sionMaskTex : _zeroMask1x1Tex);
+        mat.SetShaderParameter("cutout_mask_tex", isSion && _sionCutoutMaskTex is not null ? _sionCutoutMaskTex : _zeroMask1x1Tex);
+        mat.SetShaderParameter("has_cutout_mask", isSion && _sionCutoutMaskTex is not null ? 1.0f : 0.0f);
         mat.SetShaderParameter("veg_density_tex", isSion && _sionVegDensityTex is not null ? _sionVegDensityTex : _blankVegDensity1x1Tex);
 
         if (_pbrAssets is not null)
@@ -1815,6 +1819,22 @@ public partial class TerrainRenderer : Node3D
             {
                 maskImg.GenerateMipmaps();
                 _sionMaskTex = ImageTexture.CreateFromImage(maskImg);
+            }
+        }
+
+        // Crisp 0.5 m urban cutout mask (NO mipmaps, filter_nearest in terrain_surface.gdshader)
+        _sionCutoutMaskTex = null;
+        string cutoutPath = Path.Combine(sionMap.DirectoryPath, "terrain_cutout_mask.png");
+        if (File.Exists(cutoutPath))
+        {
+            var cutoutImg = Image.LoadFromFile(cutoutPath);
+            if (cutoutImg is not null && !cutoutImg.IsEmpty())
+            {
+                if (cutoutImg.GetFormat() != Image.Format.L8)
+                {
+                    cutoutImg.Convert(Image.Format.L8);
+                }
+                _sionCutoutMaskTex = ImageTexture.CreateFromImage(cutoutImg);
             }
         }
 

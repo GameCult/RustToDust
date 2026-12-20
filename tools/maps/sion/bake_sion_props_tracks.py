@@ -47,6 +47,85 @@ def _sample_hm_scalar(hm: np.ndarray, x: float, z: float) -> float:
     return float(bake_sion.sample_heightmap(hm, np.array([x]), np.array([z]))[0])
 
 
+def _load_rstr_deck_tiles(rstr_path: Path) -> dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Decode non-curb horizontal RSTR deck triangles per tile for exact prop ground snapping."""
+    out: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    if not rstr_path.exists():
+        return out
+    raw = rstr_path.read_bytes()
+    magic, ver, tgrid = struct.unpack_from("<4sII", raw, 0)
+    if magic != b"RSTR" or ver != 1 or tgrid != TILE_GRID:
+        return out
+    vdtype = np.dtype({
+        "names": ["qx", "qy", "qz", "nx", "ny", "qu", "qv", "c0", "c1", "c2", "c3"],
+        "formats": ["<i2", "<i2", "<i2", "i1", "i1", "<i2", "<i2", "u1", "u1", "u1", "u1"],
+        "itemsize": 16,
+    })
+    for tz in range(TILE_GRID):
+        for tx in range(TILE_GRID):
+            off, clen, ulen, rv, ri, cv, ci = struct.unpack_from("<7I", raw, 40 + (tz * TILE_GRID + tx) * 28)
+            if clen == 0 or ri < 3:
+                continue
+            payload = zlib.decompress(raw[off : off + clen])
+            origin = np.frombuffer(payload, dtype="<f4", count=3, offset=0).astype(np.float64)
+            scale = np.frombuffer(payload, dtype="<f4", count=3, offset=12).astype(np.float64)
+            rverts = np.frombuffer(payload, dtype=vdtype, count=rv, offset=24)
+            ridx = np.frombuffer(payload, dtype="<u2", count=ri, offset=24 + rv * 16).reshape(-1, 3)
+            # Exclude vertical curb/retaining wall faces (surf==3) and outer skirts (feat & 0x40)
+            c0 = rverts["c0"][ridx[:, 0]]
+            c1 = rverts["c1"][ridx[:, 0]]
+            keep = (c0 != 3) & ((c1 & 0x40) == 0)
+            if not np.any(keep):
+                continue
+            ridx = ridx[keep]
+            pos = origin[None, :] + np.stack([rverts["qx"], rverts["qy"], rverts["qz"]], axis=1).astype(np.float64) * scale[None, :]
+            tris = pos[ridx]
+            out[(tx, tz)] = (tris[:, 0], tris[:, 1], tris[:, 2])
+    return out
+
+
+def _sample_deck_or_ground_y(
+    x: float,
+    z: float,
+    hm: np.ndarray,
+    rstr_decks: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]],
+    deck_mask: np.ndarray | None,
+    h_urban: np.ndarray | None,
+) -> float:
+    """Sample exact RSTR deck surface height when on an urban deck, falling back to h_urban_05m then DEM."""
+    tx = max(0, min(TILE_GRID - 1, int(math.floor((x + HALF_EXTENT_M) / TILE_SIZE_M))))
+    tz = max(0, min(TILE_GRID - 1, int(math.floor((z + HALF_EXTENT_M) / TILE_SIZE_M))))
+    tile = rstr_decks.get((tx, tz))
+    if tile is not None:
+        a, b, c = tile
+        mnx = np.minimum(np.minimum(a[:, 0], b[:, 0]), c[:, 0])
+        mxx = np.maximum(np.maximum(a[:, 0], b[:, 0]), c[:, 0])
+        mnz = np.minimum(np.minimum(a[:, 2], b[:, 2]), c[:, 2])
+        mxz = np.maximum(np.maximum(a[:, 2], b[:, 2]), c[:, 2])
+        cand = (mnx <= x) & (x <= mxx) & (mnz <= z) & (z <= mxz)
+        if np.any(cand):
+            ac, bc, cc = a[cand], b[cand], c[cand]
+            v0x, v0z = bc[:, 0] - ac[:, 0], bc[:, 2] - ac[:, 2]
+            v1x, v1z = cc[:, 0] - ac[:, 0], cc[:, 2] - ac[:, 2]
+            den = v0x * v1z - v0z * v1x
+            ok = np.abs(den) > 1e-6
+            if np.any(ok):
+                dx, dz = x - ac[ok, 0], z - ac[ok, 2]
+                inv_d = 1.0 / den[ok]
+                u = (dx * v1z[ok] - dz * v1x[ok]) * inv_d
+                v = (v0x[ok] * dz - v0z[ok] * dx) * inv_d
+                ins = (u >= -1e-4) & (v >= -1e-4) & (u + v <= 1.0 + 1e-4)
+                if np.any(ins):
+                    ys = ac[ok, 1][ins] + u[ins] * (bc[ok, 1][ins] - ac[ok, 1][ins]) + v[ins] * (cc[ok, 1][ins] - ac[ok, 1][ins])
+                    return float(np.max(ys))
+    if deck_mask is not None and h_urban is not None:
+        ix = max(0, min(deck_mask.shape[1] - 1, int((x + HALF_EXTENT_M) * 2.0)))
+        iz = max(0, min(deck_mask.shape[0] - 1, int((z + HALF_EXTENT_M) * 2.0)))
+        if bool(deck_mask[iz, ix]):
+            return float(h_urban[iz, ix])
+    return _sample_hm_scalar(hm, x, z)
+
+
 def _resample_polyline(pts: np.ndarray, max_step: float) -> np.ndarray:
     if len(pts) < 2:
         return pts
@@ -165,6 +244,34 @@ def main() -> None:
     bbox = (cE - HALF_EXTENT_M, cN - HALF_EXTENT_M, cE + HALF_EXTENT_M, cN + HALF_EXTENT_M)
     arena_box = shp_box(-HALF_EXTENT_M, -HALF_EXTENT_M, HALF_EXTENT_M, HALF_EXTENT_M)
     hm = bake_sion.load_heightmap_u16z(out_dir / meta.get("heightmapFile", "heightmap_05m.u16z"))
+    rstr_decks = _load_rstr_deck_tiles(out_dir / "streets_sion.rstr")
+    cut2_npz = cache_dir / "swisssurface3d" / "cut2_urban_deck_mask.npz"
+    deck_mask = h_urban = None
+    if cut2_npz.exists():
+        _d2 = np.load(cut2_npz)
+        deck_mask = _d2["deck_mask"].astype(bool)
+        h_urban = _d2["h_urban_05m"].astype(np.float32)
+
+    # Water alpha mask (2048x2048) for water exclusion on civic props
+    water_mask = None
+    sm_path = out_dir / meta.get("surfaceMaskTexture", "terrain_surface_mask.png")
+    if sm_path.exists():
+        import imagecodecs as _ic
+        sm_img = _ic.imread(str(sm_path))
+        if sm_img.ndim == 3 and sm_img.shape[2] >= 4:
+            water_mask = sm_img[:, :, 3] >= 64
+
+    def _in_water(x: float, z: float) -> bool:
+        if water_mask is None:
+            return False
+        h_m, w_m = water_mask.shape
+        ix = max(0, min(w_m - 1, int((x + HALF_EXTENT_M) / ARENA_SIZE_M * w_m)))
+        iz = max(0, min(h_m - 1, int((z + HALF_EXTENT_M) / ARENA_SIZE_M * h_m)))
+        return bool(water_mask[iz, ix])
+
+    def _prop_y(x: float, z: float) -> float:
+        return _sample_deck_or_ground_y(x, z, hm, rstr_decks, deck_mask, h_urban)
+
     landmarks, bldg_boxes, raw_bldg_boxes = _read_cga_landmarks(out_dir / "buildings_cga.bin")
     bldg_tree = STRtree(bldg_boxes)
     raw_bldg_tree = STRtree(raw_bldg_boxes)
@@ -238,12 +345,11 @@ def main() -> None:
                     off = hw + max(0.5, 0.5 * sw)
                     lx, lz = float(p.x + nx * off), float(p.y + nz * off)
                     pt_l = Point(lx, lz)
-                    if not any(bldg_boxes[int(bi)].contains(pt_l) for bi in bldg_tree.query(pt_l)):
-                        ly = _sample_hm_scalar(hm, lx, lz)
+                    if not any(bldg_boxes[int(bi)].contains(pt_l) for bi in bldg_tree.query(pt_l)) and not _in_water(lx, lz):
                         yaw = math.atan2(-nz, -nx)
-                        lantern_candidates.append((lx, ly, lz, yaw))
+                        lantern_candidates.append((lx, 0.0, lz, yaw))
                         if len(mailbox_candidates) < 60 and int(s_l) % 100 < 20:
-                            mailbox_candidates.append((lx, ly, lz, yaw))
+                            mailbox_candidates.append((lx, 0.0, lz, yaw))
                     s_l += 28.0
 
     # Export RDTK v1
@@ -318,14 +424,36 @@ def main() -> None:
             gz += 9.0
             row_i += 1
 
+    cw_tree = STRtree([g for g, _hw in road_carriageway_geoms]) if road_carriageway_geoms else None
+
+    def _clear_of_carriageway(pt: Point, extra_pad: float = 0.35) -> bool:
+        if cw_tree is None:
+            return True
+        return not any(
+            road_carriageway_geoms[int(ri)][0].distance(pt) < road_carriageway_geoms[int(ri)][1] + extra_pad
+            for ri in cw_tree.query(pt.buffer(6.5 + extra_pad))
+        )
+
     for bx, bz in bus_stops:
-        add_prop(PROP_POSTAUTO_SHELTER, bx, _sample_hm_scalar(hm, bx, bz), bz, 0.0, 1.0)
-    for mx, my, mz, yaw in mailbox_candidates[:55]:
-        add_prop(PROP_LA_POSTE_MAILBOX, mx, my, mz, yaw, 1.0)
-    for i, (lx, ly, lz, yaw) in enumerate(lantern_candidates):
+        if _in_water(bx, bz):
+            continue
+        add_prop(PROP_POSTAUTO_SHELTER, bx, _prop_y(bx, bz), bz, 0.0, 1.0)
+    mb_kept = 0
+    for mx, _my, mz, yaw in mailbox_candidates:
+        if mb_kept >= 55:
+            break
+        pt_m = Point(mx, mz)
+        if _in_water(mx, mz) or not _clear_of_carriageway(pt_m, extra_pad=0.25):
+            continue
+        add_prop(PROP_LA_POSTE_MAILBOX, mx, _prop_y(mx, mz), mz, yaw, 1.0)
+        mb_kept += 1
+    for i, (lx, _ly, lz, yaw) in enumerate(lantern_candidates):
         if len(lantern_candidates) > 880 and (i % 5 == 4):
             continue
-        add_prop(PROP_STREET_LANTERN, lx, ly, lz, yaw, 1.0)
+        pt_l = Point(lx, lz)
+        if _in_water(lx, lz) or not _clear_of_carriageway(pt_l, extra_pad=0.20):
+            continue
+        add_prop(PROP_STREET_LANTERN, lx, _prop_y(lx, lz), lz, yaw, 1.0)
 
     def _find_open_spot(cx: float, cz: float) -> tuple[float, float, float]:
         for rad in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 15.0, 18.0):
@@ -333,12 +461,14 @@ def main() -> None:
             for ang in angs:
                 cand_x, cand_z = cx + rad * math.cos(ang), cz + rad * math.sin(ang)
                 cpt = Point(cand_x, cand_z)
+                if _in_water(cand_x, cand_z):
+                    continue
                 if any(raw_bldg_boxes[int(bi)].distance(cpt) < 1.1 for bi in raw_bldg_tree.query(cpt.buffer(1.1))):
                     continue
-                if road_tree is not None and any(road_carriageway_geoms[int(ri)][0].distance(cpt) < road_carriageway_geoms[int(ri)][1] + 0.85 for ri in road_tree.query(cpt.buffer(7.5))):
+                if cw_tree is not None and any(road_carriageway_geoms[int(ri)][0].distance(cpt) < road_carriageway_geoms[int(ri)][1] + 0.85 for ri in cw_tree.query(cpt.buffer(7.5))):
                     continue
-                return cand_x, _sample_hm_scalar(hm, cand_x, cand_z), cand_z
-        return cx, _sample_hm_scalar(hm, cx, cz), cz
+                return cand_x, _prop_y(cand_x, cand_z), cand_z
+        return cx, _prop_y(cx, cz), cz
 
     gb = landmarks["Guérite Brûlefer"]
     for fkind, fx, fy, fz, fyaw, fscale, fvflags in (
