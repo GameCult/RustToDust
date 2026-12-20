@@ -1,6 +1,10 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Numerics;
+using System.Security.Cryptography;
 using RustToDust.Core;
 using Xunit;
 
@@ -298,32 +302,30 @@ public sealed class SionKitRuntimeTests
             Assert.True(SionTileMeshStaging.IsBuildingKitEligible(in bm, out var kitId));
 
             var zones = catalog.GetZonesForBuilding(id);
+            var topo = catalog.GetConstructiveTopology(id);
             ulong covMask = SionTileMeshStaging.GetKitCoveredZoneMask(catalog, id);
             float minGroundWallY = float.PositiveInfinity;
-            int expectedGroundZones = 0;
-            for (int zi = 0; zi < zones.Length; zi++)
+            var groundZones = new System.Collections.Generic.HashSet<int>();
+            foreach (var sr in topo.SegRefs)
             {
-                if (zones[zi].Kind == CgaZoneKind.WallBay && zones[zi].IsExterior && !zones[zi].HasWindowOpenings)
+                var prof = catalog.ConstructiveProfiles[sr.ProfileIdx];
+                if ((sr.Flags & ConstructiveStructuralFlags.GroundEntry) != 0 ||
+                    (prof.StructuralFlags & ConstructiveStructuralFlags.GroundEntry) != 0)
                 {
-                    if (zones[zi].BoundsMin.Y < minGroundWallY)
+                    groundZones.Add(sr.ZoneIndex);
+                    if (sr.YBot < minGroundWallY)
                     {
-                        minGroundWallY = zones[zi].BoundsMin.Y;
+                        minGroundWallY = sr.YBot;
                     }
                 }
             }
 
-            for (int zi = 0; zi < zones.Length; zi++)
+            foreach (int zi in groundZones)
             {
-                if (zones[zi].Kind == CgaZoneKind.WallBay &&
-                    zones[zi].IsExterior &&
-                    !zones[zi].HasWindowOpenings &&
-                    zones[zi].BoundsMin.Y <= minGroundWallY + 0.5f)
-                {
-                    Assert.True((covMask & (1UL << zi)) != 0UL,
-                        $"Ground-floor WallBay zone {zi} on building {id} must be kit-covered (not dropped).");
-                    expectedGroundZones++;
-                }
+                Assert.True((covMask & (1UL << zi)) != 0UL,
+                    $"Ground-floor WallBay zone {zi} on building {id} must be kit-covered (not dropped).");
             }
+            int expectedGroundZones = groundZones.Count;
             Assert.True(expectedGroundZones >= 4, $"Expected >=4 ground-floor WallBay zones on building {id}, got {expectedGroundZones}");
 
             var staged = SionTileMeshStaging.BuildKitTile(catalog, bm.Tx, bm.Tz, destruction: null, terrain: null);
@@ -430,6 +432,168 @@ public sealed class SionKitRuntimeTests
         foreach (int bid in expectedBids)
         {
             Assert.Contains(bid, replacedBids);
+        }
+    }
+
+    [Fact]
+    public void BuildKitTile_SteppedSlopedWallBays_MountGroundShopOnAllGroundEntrySteps()
+    {
+        // Build minimal in-memory RCGB v2 catalog with 1 OldTown building on tile (8, 6)
+        // having two stepped exterior WallBay segments at YBot=48.0f and YBot=52.0f both tagged GroundEntry,
+        // plus one upper story WallBay at YBot=55.1f without GroundEntry.
+        using var bodyMs = new MemoryStream();
+        using var bw = new BinaryWriter(bodyMs);
+
+        // 1 building record (64 bytes)
+        bw.Write((ushort)0); // bid
+        bw.Write((byte)8);   // tx
+        bw.Write((byte)6);   // tz
+        bw.Write((byte)0);   // localSlot
+        bw.Write((byte)CgaMicroZone.OldTown);
+        bw.Write((byte)CgaArchStyle.Residential);
+        bw.Write((byte)4);   // zoneCount (0=Plinth, 1=WallBay step A, 2=WallBay step B, 3=Upper WallBay)
+        bw.Write((uint)0);   // firstZone
+        bw.Write((uint)1001);// egid
+        bw.Write(0f); bw.Write(44f); bw.Write(0f); // bmin
+        bw.Write(10f); bw.Write(58.5f); bw.Write(10f); // bmax
+        bw.Write(44f); // groundY
+        bw.Write(58.5f); // roofY
+        bw.Write(1UL); // groundAnchoredMask
+        bw.Write(0xFFFFFFFFu); // nameOff
+        bw.Write((ushort)0);   // nameLen
+        bw.Write((ushort)0);   // pad
+
+        void WriteZone(ulong sup, CgaZoneKind kind, byte zi, float y0, float y1)
+        {
+            bw.Write(sup);
+            bw.Write((byte)kind);
+            bw.Write((byte)CgaMaterialClass.Masonry);
+            bw.Write((byte)(CgaZoneFlags.Exterior | (kind == CgaZoneKind.Plinth ? CgaZoneFlags.GroundAnchored : 0)));
+            bw.Write(zi);
+            bw.Write(1000f); // maxHp
+            bw.Write(5000f); // massKg
+            bw.Write(0f); bw.Write(y0); bw.Write(0f);
+            bw.Write(10f); bw.Write(y1); bw.Write(10f);
+        }
+
+        WriteZone(0UL, CgaZoneKind.Plinth, 0, 44f, 52f);
+        WriteZone(1UL, CgaZoneKind.WallBay, 1, 48f, 51.1f);
+        WriteZone(1UL, CgaZoneKind.WallBay, 2, 52f, 55.1f);
+        WriteZone(4UL, CgaZoneKind.WallBay, 3, 55.1f, 58.2f);
+
+        bw.Write(0u); // string table len
+        bw.Write(0u); // tileHashCount
+
+        // 3 ConstructiveWallProfiles (34 bytes each)
+        var groundFlags = (byte)(ConstructiveStructuralFlags.IsExterior | ConstructiveStructuralFlags.GroundEntry);
+        var upperFlags = (byte)ConstructiveStructuralFlags.IsExterior;
+        void WriteProfile(float ax, float az, float bx, float bz, byte sFlags)
+        {
+            bw.Write(ax); bw.Write(az); bw.Write(bx); bw.Write(bz);
+            bw.Write(0f); bw.Write(0f); // inner deltas
+            bw.Write(0.45f); // wallThick
+            bw.Write((ushort)0xFFFF); bw.Write((ushort)0xFFFF); // corners
+            bw.Write((byte)2); // procWinCols
+            bw.Write(sFlags);
+        }
+
+        bw.Write(3u);
+        WriteProfile(10f, 0f, 0f, 0f, groundFlags);
+        WriteProfile(10f, 10f, 0f, 10f, groundFlags);
+        WriteProfile(10f, 10f, 0f, 10f, upperFlags);
+
+        // 3 ConstructiveZoneSegRefs (16 bytes each)
+        void WriteSegRef(byte zi, ushort profIdx, byte sFlags, float yb, float yt)
+        {
+            bw.Write((ushort)0); // bid
+            bw.Write(zi);
+            bw.Write((byte)0); // segIdx
+            bw.Write(profIdx);
+            bw.Write((byte)0xFF); // winOvrIdx
+            bw.Write(sFlags);
+            bw.Write(yb);
+            bw.Write(yt);
+        }
+
+        bw.Write(3u);
+        WriteSegRef(1, 0, groundFlags, 48f, 51.1f);
+        WriteSegRef(2, 1, groundFlags, 52f, 55.1f);
+        WriteSegRef(3, 2, upperFlags, 55.1f, 58.2f);
+
+        bw.Write(0u); // winOverrideCount
+        bw.Write(0u); // slabCount
+        bw.Flush();
+
+        byte[] body = bodyMs.ToArray();
+        byte[] sha = SHA256.HashData(body);
+
+        using var fileMs = new MemoryStream();
+        using var fw = new BinaryWriter(fileMs);
+        fw.Write(new byte[] { (byte)'R', (byte)'C', (byte)'G', (byte)'B' });
+        fw.Write(2u);  // version
+        fw.Write(1u);  // bldgCount
+        fw.Write(4u);  // totalZones
+        fw.Write(16u); // tileGrid
+        fw.Write(192f);// tileSizeM
+        fw.Write(sha); // 32 bytes
+        fw.Write(0u);  // uncompressed flags
+        fw.Write((uint)body.Length);
+        fw.Write(body);
+        fw.Flush();
+
+        string tempSionDir = Path.Combine(Path.GetTempPath(), "rtd-cut49c-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempSionDir, "tiles"));
+        try
+        {
+            using var rcgaPayMs = new MemoryStream();
+            using (var pw = new BinaryWriter(rcgaPayMs))
+            {
+                // 1 RcgaBuildingHeader (36 bytes)
+                pw.Write((ushort)0); // bid
+                pw.Write((byte)4);   // zCnt
+                pw.Write((byte)0);   // localSlot
+                pw.Write(0f); pw.Write(44f); pw.Write(0f); // origin
+                pw.Write(1f); pw.Write(1f); pw.Write(1f);  // scale
+                pw.Write(0u); // firstSlice
+                pw.Write(0u); // reserved/pad
+                // 4 empty RcgaZoneSliceHeaders (16 bytes each)
+                for (int s = 0; s < 4; s++)
+                {
+                    pw.Write(0u); pw.Write(0u); pw.Write(0u); pw.Write(0u);
+                }
+            }
+            byte[] rcgaPay = rcgaPayMs.ToArray();
+            using var rcgaCompMs = new MemoryStream();
+            using (var zs = new ZLibStream(rcgaCompMs, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                zs.Write(rcgaPay, 0, rcgaPay.Length);
+            }
+            byte[] rcgaComp = rcgaCompMs.ToArray();
+            using (var rw = new BinaryWriter(File.Create(Path.Combine(tempSionDir, "tiles", "city_8_6.rcga"))))
+            {
+                rw.Write(new byte[] { (byte)'R', (byte)'C', (byte)'G', (byte)'A' });
+                rw.Write(1u); // version
+                rw.Write(8);  // tx
+                rw.Write(6);  // tz
+                rw.Write(1u); // bldgCount
+                rw.Write((uint)rcgaPay.Length);
+                rw.Write(rcgaComp);
+            }
+
+            SionCityCatalog catalog = SionCityCatalog.ParseCatalogBytes(tempSionDir, fileMs.ToArray(), "synthetic_sloped.bin");
+            var staged = SionTileMeshStaging.BuildKitTile(catalog, 8, 6, destruction: null, terrain: null);
+            var groundShops = staged.SlotInstances[SionKitCatalog.SlotIndex(SionKitId.OldTownHeritage, SionKitPieceRole.GroundShop)];
+
+            Assert.Contains(groundShops, inst => MathF.Abs(inst.Position.Y - 48f) <= 0.05f);
+            Assert.Contains(groundShops, inst => MathF.Abs(inst.Position.Y - 52f) <= 0.05f);
+            Assert.DoesNotContain(groundShops, inst => MathF.Abs(inst.Position.Y - 55.1f) <= 0.05f);
+        }
+        finally
+        {
+            if (Directory.Exists(tempSionDir))
+            {
+                Directory.Delete(tempSionDir, recursive: true);
+            }
         }
     }
 }
