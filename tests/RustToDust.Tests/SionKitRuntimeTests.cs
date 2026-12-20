@@ -797,4 +797,93 @@ public sealed class SionKitRuntimeTests
             });
         }
     }
+
+    [Fact]
+    public void All14OldTownHeritageBrickmaps_DecodeWithValidPoolAndPaletteIds()
+    {
+        string root = LocateRepoRoot();
+        int decodedCount = 0;
+
+        void VerifyRbrk(string glbRelPath)
+        {
+            string rbrkRel = Path.ChangeExtension(glbRelPath, ".rbrk").Replace('/', Path.DirectorySeparatorChar);
+            string fullPath = Path.Combine(root, rbrkRel);
+            Assert.True(File.Exists(fullPath), $"Missing baked OldTownHeritage brickmap: {fullPath}");
+
+            var brickmap = SionKitBrickmapDecoder.DecodeFile(fullPath);
+            Assert.NotNull(brickmap);
+            Assert.True(brickmap!.OccupiedBrickCount > 0, $"Expected >0 occupied bricks in {rbrkRel}");
+            Assert.Equal(3, brickmap.MipCount);
+            Assert.Equal(0.02f, brickmap.VoxelSize, 4);
+            Assert.True(brickmap.BoundsMax.X > brickmap.BoundsMin.X);
+            Assert.True(brickmap.BoundsMax.Y > brickmap.BoundsMin.Y);
+            Assert.True(brickmap.BoundsMax.Z > brickmap.BoundsMin.Z);
+            Assert.True((brickmap.PoolBricksX & (brickmap.PoolBricksX - 1)) == 0);
+            Assert.True((brickmap.PoolBricksY & (brickmap.PoolBricksY - 1)) == 0);
+            Assert.True((brickmap.PoolBricksZ & (brickmap.PoolBricksZ - 1)) == 0);
+
+            int nonEmptyMip0 = 0;
+            for (int i = 3; i < brickmap.Mip0Rgba.Length; i += 4)
+            {
+                byte matId = brickmap.Mip0Rgba[i];
+                Assert.True(matId == 255 || matId <= 31, $"Invalid palette ID {matId} in {rbrkRel} mip0");
+                if (matId != 255) nonEmptyMip0++;
+            }
+            Assert.True(nonEmptyMip0 > 0, $"Expected >0 occupied voxels in {rbrkRel} mip0");
+
+            int nonEmptyMip1 = 0;
+            for (int i = 3; i < brickmap.Mip1Rgba.Length; i += 4)
+            {
+                byte matId = brickmap.Mip1Rgba[i];
+                Assert.True(matId == 255 || matId <= 31, $"Invalid palette ID {matId} in {rbrkRel} mip1");
+                if (matId != 255) nonEmptyMip1++;
+            }
+            Assert.True(nonEmptyMip1 > 0, $"Expected >0 occupied voxels in {rbrkRel} mip1");
+
+            int nonEmptyMip2 = 0;
+            for (int i = 3; i < brickmap.Mip2Rgba.Length; i += 4)
+            {
+                byte matId = brickmap.Mip2Rgba[i];
+                Assert.True(matId == 255 || matId <= 31, $"Invalid palette ID {matId} in {rbrkRel} mip2");
+                if (matId != 255) nonEmptyMip2++;
+            }
+            Assert.True(nonEmptyMip2 > 0, $"Expected >0 occupied voxels in {rbrkRel} mip2");
+            decodedCount++;
+        }
+
+        for (int r = 0; r < SionKitCatalog.RoleCount; r++)
+        {
+            VerifyRbrk(SionKitCatalog.GetRelativeGlbPath(SionKitId.OldTownHeritage, (SionKitPieceRole)r));
+        }
+        foreach (var opt in SionKitCatalog.OptionalPieces)
+        {
+            if (opt.Kit == SionKitId.OldTownHeritage)
+            {
+                VerifyRbrk(opt.RelativeGlbPath);
+            }
+        }
+        Assert.Equal(14, decodedCount);
+    }
+
+    [Fact]
+    public void SionKitBrickmapDecoder_RejectsInvalidHeaderAndTruncatedPayload()
+    {
+        string root = LocateRepoRoot();
+        string samplePath = Path.Combine(
+            root,
+            Path.ChangeExtension(SionKitCatalog.GetRelativeGlbPath(SionKitId.OldTownHeritage, SionKitPieceRole.WallSolid), ".rbrk")
+                .Replace('/', Path.DirectorySeparatorChar));
+        byte[] valid = File.ReadAllBytes(samplePath);
+
+        byte[] badMagic = (byte[])valid.Clone();
+        badMagic[0] = (byte)'X';
+        Assert.Throws<InvalidDataException>(() => SionKitBrickmapDecoder.DecodeBytes(badMagic, "badMagic"));
+
+        byte[] badVersion = (byte[])valid.Clone();
+        BinaryPrimitives.WriteUInt32LittleEndian(badVersion.AsSpan(4, 4), 99u);
+        Assert.Throws<InvalidDataException>(() => SionKitBrickmapDecoder.DecodeBytes(badVersion, "badVersion"));
+
+        byte[] truncated = valid.AsSpan(0, valid.Length - 8).ToArray();
+        Assert.Throws<InvalidDataException>(() => SionKitBrickmapDecoder.DecodeBytes(truncated, "truncated"));
+    }
 }

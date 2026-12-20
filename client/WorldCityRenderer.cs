@@ -26,6 +26,9 @@ public partial class WorldCityRenderer : Node3D
     private const float Lod1HysteresisM = 16f;
     private const float ArtHysteresisM = 10f;
 
+    private static readonly bool EnableBrickmapKit =
+        string.Equals(System.Environment.GetEnvironmentVariable("RTD_KIT_BRICKMAP"), "1", StringComparison.Ordinal);
+
     internal static int ComputeRcgaIndexStrideBytes(int vertexCount) => vertexCount <= 65536 ? 2 : 4;
 
     private sealed class CityTileEntry
@@ -41,8 +44,12 @@ public partial class WorldCityRenderer : Node3D
         public MeshInstance3D Instance = null!;
         public MeshInstance3D? PatchInstance;
         public Dictionary<int, MultiMeshInstance3D>? KitBySlot;
+        public Dictionary<int, MultiMeshInstance3D>? DamagedKitBySlot;
         public Dictionary<string, MultiMeshInstance3D>? KitByOptionalKey;
+        public Dictionary<string, MultiMeshInstance3D>? DamagedKitByOptionalKey;
         public List<MultiMeshInstance3D>? KitInstances;
+        public StagedKitTile? LastStagedKit;
+        public ulong[]? BrickmapDamagedMasksBySlot;
         public ArrayMesh? RcgaMesh;
         public ArrayMesh? PatchMesh;
         public ArrayMesh? Lod2Mesh;
@@ -74,8 +81,14 @@ public partial class WorldCityRenderer : Node3D
     private Shader? _shader;
     private Shader? _intactShader;
     private Shader? _kitShader;
+    private Shader? _kitBrickmapShader;
     private ShaderMaterial? _kitIntactMaterial;
+    private ShaderMaterial?[]? _brickmapSlotMaterials;
+    private Dictionary<string, ShaderMaterial>? _brickmapOptionalMaterials;
     private SionKitAssets? _kitAssets;
+    private readonly List<StagedKitInstance> _scratchIntactInstances = new(128);
+    private readonly List<StagedKitInstance> _scratchDamagedInstances = new(32);
+    private readonly ulong[] _scratchTileDamageMasks = new ulong[64];
     private ShaderMaterial? _damagePrewarmMat;
     private ArrayMesh? _damagePrewarmMesh;
     private MeshInstance3D? _damagePrewarmInstance;
@@ -105,6 +118,7 @@ public partial class WorldCityRenderer : Node3D
     private float _demGridRes = 1f;
     private float _mapSize = 3072f;
     private string? _builtForDir;
+    private SionCityCatalog? _boundCatalog;
     private SionCityDestructionState? _boundDestruction;
     private Vector3 _lastCamPos;
 
@@ -162,6 +176,23 @@ public partial class WorldCityRenderer : Node3D
         if (_damagePrewarmMat is not null)
         {
             ApplyQualityParams(_damagePrewarmMat);
+        }
+        if (_brickmapSlotMaterials is not null)
+        {
+            for (int s = 0; s < _brickmapSlotMaterials.Length; s++)
+            {
+                if (_brickmapSlotMaterials[s] is { } bmMat)
+                {
+                    ApplyQualityParams(bmMat);
+                }
+            }
+        }
+        if (_brickmapOptionalMaterials is not null)
+        {
+            foreach (var kv in _brickmapOptionalMaterials)
+            {
+                ApplyQualityParams(kv.Value);
+            }
         }
         if (tierChanged)
         {
@@ -272,6 +303,23 @@ public partial class WorldCityRenderer : Node3D
         {
             ApplyDemParams(_damagePrewarmMat);
         }
+        if (_brickmapSlotMaterials is not null)
+        {
+            for (int s = 0; s < _brickmapSlotMaterials.Length; s++)
+            {
+                if (_brickmapSlotMaterials[s] is { } bmMat)
+                {
+                    ApplyDemParams(bmMat);
+                }
+            }
+        }
+        if (_brickmapOptionalMaterials is not null)
+        {
+            foreach (var kv in _brickmapOptionalMaterials)
+            {
+                ApplyDemParams(kv.Value);
+            }
+        }
         for (int i = 0; i < _tiles.Count; i++)
         {
             if (_tiles[i].TileMaterial is { } mat)
@@ -371,6 +419,28 @@ public partial class WorldCityRenderer : Node3D
         ApplyBuildingPbrParams(_damagePrewarmMat);
         ApplyQualityParams(_damagePrewarmMat);
 
+        if (EnableBrickmapKit && _kitAssets is not null)
+        {
+            _kitBrickmapShader = GD.Load<Shader>("res://sion_building_kit_brickmap.gdshader")
+                ?? throw new InvalidOperationException("Failed to load res://sion_building_kit_brickmap.gdshader");
+            _brickmapSlotMaterials = new ShaderMaterial?[SionKitCatalog.TotalSlotCount];
+            for (int slot = 0; slot < SionKitCatalog.TotalSlotCount; slot++)
+            {
+                if (_kitAssets.GetBrickmap(slot) is { } bm)
+                {
+                    _brickmapSlotMaterials[slot] = CreateBrickmapMaterial(bm);
+                }
+            }
+            if (_kitAssets.OptionalBrickmaps is { Count: > 0 } optBms)
+            {
+                _brickmapOptionalMaterials = new Dictionary<string, ShaderMaterial>(optBms.Count, StringComparer.Ordinal);
+                foreach (var kv in optBms)
+                {
+                    _brickmapOptionalMaterials[kv.Key] = CreateBrickmapMaterial(kv.Value);
+                }
+            }
+        }
+
         _damagePrewarmMesh = new ArrayMesh();
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = new[]
         {
@@ -450,6 +520,23 @@ public partial class WorldCityRenderer : Node3D
         mat.SetShaderParameter("has_pbr_array", 1f);
     }
 
+    private ShaderMaterial CreateBrickmapMaterial(SionKitBrickmapAsset bm)
+    {
+        var mat = new ShaderMaterial { Shader = _kitBrickmapShader };
+        mat.SetShaderParameter("coarse_grid_tex", bm.CoarseGridTex);
+        mat.SetShaderParameter("brick_pool_tex", bm.BrickPoolTex);
+        mat.SetShaderParameter("brick_bounds_min", bm.BoundsMin);
+        mat.SetShaderParameter("brick_bounds_max", bm.BoundsMax);
+        mat.SetShaderParameter("coarse_dims", bm.CoarseDims);
+        mat.SetShaderParameter("voxel_size", bm.VoxelSize);
+        mat.SetShaderParameter("is_lod2", false);
+        ApplyDemParams(mat);
+        ApplyValereWallParams(mat);
+        ApplyBuildingPbrParams(mat);
+        ApplyQualityParams(mat);
+        return mat;
+    }
+
     private void ApplyQualityParams(ShaderMaterial mat)
     {
         mat.SetShaderParameter("building_quality_tier", (float)_qualityTier);
@@ -515,6 +602,7 @@ public partial class WorldCityRenderer : Node3D
         float lod2PreloadSq = Lod2PreloadDistanceM * Lod2PreloadDistanceM;
 
         var catalog = sionMap.CityCatalog!;
+        _boundCatalog = catalog;
         _lastCamPos = camPos;
         _stageQueue.NotifyCameraPosition(
             camPos.X,
@@ -1103,6 +1191,26 @@ public partial class WorldCityRenderer : Node3D
             t.PatchInstance.MaterialOverride = t.TileMaterial;
         }
         SetTileKitMaterial(t, t.KitDamageMaterial ?? _kitIntactMaterial);
+        if (EnableBrickmapKit && t.HasKitBuilt && t.LastStagedKit is not null)
+        {
+            BuildTileDamageMasksBySlot(catalog, t.Tx, t.Tz, destruction, _scratchTileDamageMasks);
+            bool masksChanged = t.BrickmapDamagedMasksBySlot is null;
+            if (!masksChanged)
+            {
+                for (int i = 0; i < 64; i++)
+                {
+                    if (t.BrickmapDamagedMasksBySlot![i] != _scratchTileDamageMasks[i])
+                    {
+                        masksChanged = true;
+                        break;
+                    }
+                }
+            }
+            if (masksChanged)
+            {
+                UploadStagedKitTile(t, t.LastStagedKit);
+            }
+        }
     }
 
     private static int ResolveStratigraphyClass(in CgaBuildingMeta bm, in CgaZoneMeta zm)
@@ -1301,12 +1409,148 @@ public partial class WorldCityRenderer : Node3D
         return outMesh;
     }
 
+    private static bool BuildTileDamageMasksBySlot(
+        SionCityCatalog? catalog,
+        int tx,
+        int tz,
+        SionCityDestructionState? destruction,
+        ulong[] outMasksBySlot)
+    {
+        Array.Clear(outMasksBySlot, 0, outMasksBySlot.Length);
+        if (catalog is null || destruction is null)
+        {
+            return false;
+        }
+        var bldgIds = catalog.GetBuildingIdsForTile(tx, tz);
+        bool any = false;
+        for (int i = 0; i < bldgIds.Count; i++)
+        {
+            ushort bid = (ushort)bldgIds[i];
+            bool hasDmg = destruction.HasAnyZoneDamage(bid);
+            bool hasDecomp = destruction.HasBuildingDecomposedCells(bid);
+            if (!hasDmg && !hasDecomp)
+            {
+                continue;
+            }
+            var bm = catalog.Buildings[bid];
+            int slotY = Math.Clamp((int)bm.LocalSlot, 0, 63);
+            int zoneCount = Math.Min((int)bm.ZoneCount, 64);
+            ulong mask = 0UL;
+            for (int z = 0; z < zoneCount; z++)
+            {
+                if ((hasDmg && destruction.GetZoneDamageByte(bid, z) > 0) ||
+                    (hasDecomp && destruction.HasZoneDecomposedCells(bid, (byte)z)))
+                {
+                    mask |= 1UL << z;
+                }
+            }
+            if (mask != 0UL)
+            {
+                outMasksBySlot[slotY] |= mask;
+                any = true;
+            }
+        }
+        return any;
+    }
+
+    private static bool IsKitInstanceInDamagedZone(in StagedKitInstance inst, ulong[] damagedMasksBySlot)
+    {
+        int z = Math.Clamp((int)MathF.Round(inst.CustomData.X * 255f), 0, 63);
+        int slotY = Math.Clamp((int)MathF.Round(inst.CustomData.W * 255f), 0, 63);
+        return (damagedMasksBySlot[slotY] & (1UL << z)) != 0UL;
+    }
+
+    private static void HideMultiMeshNode(MultiMeshInstance3D mmi)
+    {
+        if (mmi.Multimesh is not null)
+        {
+            mmi.Multimesh.VisibleInstanceCount = 0;
+        }
+        mmi.Visible = false;
+    }
+
+    private void PopulateSlotMultiMesh<TKey>(
+        CityTileEntry entry,
+        Dictionary<TKey, MultiMeshInstance3D> dict,
+        TKey key,
+        string nodeName,
+        IReadOnlyList<StagedKitInstance> instances,
+        ArrayMesh templateMesh,
+        ShaderMaterial? mat,
+        GeometryInstance3D.ShadowCastingSetting shadowSetting) where TKey : notnull
+    {
+        entry.KitInstances ??= new List<MultiMeshInstance3D>(8);
+        if (!dict.TryGetValue(key, out var mmi))
+        {
+            var mm = new MultiMesh
+            {
+                TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+                UseCustomData = true,
+                Mesh = templateMesh,
+            };
+            mmi = new MultiMeshInstance3D
+            {
+                Name = nodeName,
+                Multimesh = mm,
+                MaterialOverride = mat,
+                CastShadow = shadowSetting,
+                Visible = false,
+            };
+            AddChild(mmi);
+            dict[key] = mmi;
+            entry.KitInstances.Add(mmi);
+        }
+
+        var targetMm = mmi.Multimesh!;
+        if (targetMm.InstanceCount != instances.Count)
+        {
+            targetMm.InstanceCount = instances.Count;
+        }
+        targetMm.VisibleInstanceCount = instances.Count;
+
+        for (int k = 0; k < instances.Count; k++)
+        {
+            var inst = instances[k];
+            float c = MathF.Cos(inst.YawRad);
+            float s = MathF.Sin(inst.YawRad);
+            var basis = new Basis(
+                new Vector3(c * inst.Scale.X, 0f, -s * inst.Scale.X),
+                new Vector3(0f, inst.Scale.Y, 0f),
+                new Vector3(s * inst.Scale.Z, 0f, c * inst.Scale.Z));
+            targetMm.SetInstanceTransform(k, new Transform3D(basis, new Vector3(inst.Position.X, inst.Position.Y, inst.Position.Z)));
+            targetMm.SetInstanceCustomData(k, new Color(inst.CustomData.X, inst.CustomData.Y, inst.CustomData.Z, inst.CustomData.W));
+        }
+
+        if (targetMm.Mesh != templateMesh)
+        {
+            targetMm.Mesh = templateMesh;
+        }
+        if (!ReferenceEquals(mmi.MaterialOverride, mat))
+        {
+            mmi.MaterialOverride = mat;
+        }
+        mmi.CastShadow = shadowSetting;
+    }
+
     private void UploadStagedKitTile(CityTileEntry entry, StagedKitTile staged)
     {
         if (staged.IsEmpty || _kitAssets is null)
         {
+            entry.LastStagedKit = null;
             ClearTileKitInstances(entry);
             return;
+        }
+
+        if (EnableBrickmapKit)
+        {
+            entry.LastStagedKit = staged;
+        }
+        bool anyDamagedZones = EnableBrickmapKit &&
+            BuildTileDamageMasksBySlot(_boundCatalog, entry.Tx, entry.Tz, _boundDestruction, _scratchTileDamageMasks);
+        if (EnableBrickmapKit)
+        {
+            entry.BrickmapDamagedMasksBySlot ??= new ulong[64];
+            Array.Copy(_scratchTileDamageMasks, entry.BrickmapDamagedMasksBySlot, 64);
         }
 
         ShaderMaterial? mat = (entry.UsingNearMaterial && entry.KitDamageMaterial is not null)
@@ -1323,75 +1567,98 @@ public partial class WorldCityRenderer : Node3D
         for (int slot = 0; slot < SionKitCatalog.TotalSlotCount; slot++)
         {
             var instances = staged.SlotInstances[slot];
+            SionKitBrickmapAsset? bm = EnableBrickmapKit ? _kitAssets.GetBrickmap(slot) : null;
+            ShaderMaterial? bmMat = (bm is not null && _brickmapSlotMaterials is not null) ? _brickmapSlotMaterials[slot] : null;
+            bool useBrickmap = bm is not null && bmMat is not null;
+
             if (instances.Length == 0)
             {
                 if (entry.KitBySlot is not null && entry.KitBySlot.TryGetValue(slot, out var existing))
                 {
-                    if (existing.Multimesh is not null)
-                    {
-                        existing.Multimesh.VisibleInstanceCount = 0;
-                    }
-                    existing.Visible = false;
+                    HideMultiMeshNode(existing);
+                }
+                if (entry.DamagedKitBySlot is not null && entry.DamagedKitBySlot.TryGetValue(slot, out var existingDmg))
+                {
+                    HideMultiMeshNode(existingDmg);
                 }
                 continue;
             }
 
+            if (useBrickmap)
+            {
+                IReadOnlyList<StagedKitInstance> intactList;
+                if (!anyDamagedZones)
+                {
+                    intactList = instances;
+                    if (entry.DamagedKitBySlot is not null && entry.DamagedKitBySlot.TryGetValue(slot, out var existingDmg))
+                    {
+                        HideMultiMeshNode(existingDmg);
+                    }
+                }
+                else
+                {
+                    _scratchIntactInstances.Clear();
+                    _scratchDamagedInstances.Clear();
+                    for (int k = 0; k < instances.Length; k++)
+                    {
+                        if (IsKitInstanceInDamagedZone(in instances[k], _scratchTileDamageMasks))
+                        {
+                            _scratchDamagedInstances.Add(instances[k]);
+                        }
+                        else
+                        {
+                            _scratchIntactInstances.Add(instances[k]);
+                        }
+                    }
+                    intactList = _scratchIntactInstances;
+
+                    if (_scratchDamagedInstances.Count > 0)
+                    {
+                        ArrayMesh? dmgMesh = useLod1 ? _kitAssets.GetLod1Mesh(slot) : _kitAssets.GetMesh(slot);
+                        if (dmgMesh is not null)
+                        {
+                            entry.DamagedKitBySlot ??= new Dictionary<int, MultiMeshInstance3D>(4);
+                            PopulateSlotMultiMesh(
+                                entry, entry.DamagedKitBySlot, slot,
+                                $"CityTileKitDmg_{entry.Tx}_{entry.Tz}_S{slot}",
+                                _scratchDamagedInstances, dmgMesh, mat, shadowSetting);
+                        }
+                    }
+                    else if (entry.DamagedKitBySlot is not null && entry.DamagedKitBySlot.TryGetValue(slot, out var existingDmg))
+                    {
+                        HideMultiMeshNode(existingDmg);
+                    }
+                }
+
+                if (intactList.Count > 0)
+                {
+                    entry.KitBySlot ??= new Dictionary<int, MultiMeshInstance3D>(8);
+                    PopulateSlotMultiMesh(
+                        entry, entry.KitBySlot, slot,
+                        $"CityTileKit_{entry.Tx}_{entry.Tz}_S{slot}",
+                        intactList, bm!.ProxyBoxMesh, bmMat, shadowSetting);
+                }
+                else if (entry.KitBySlot is not null && entry.KitBySlot.TryGetValue(slot, out var existingIntact))
+                {
+                    HideMultiMeshNode(existingIntact);
+                }
+                continue;
+            }
+
+            if (entry.DamagedKitBySlot is not null && entry.DamagedKitBySlot.TryGetValue(slot, out var staleDmg))
+            {
+                HideMultiMeshNode(staleDmg);
+            }
             ArrayMesh? templateMesh = useLod1 ? _kitAssets.GetLod1Mesh(slot) : _kitAssets.GetMesh(slot);
             if (templateMesh is null)
             {
                 continue;
             }
-
             entry.KitBySlot ??= new Dictionary<int, MultiMeshInstance3D>(8);
-            entry.KitInstances ??= new List<MultiMeshInstance3D>(8);
-
-            if (!entry.KitBySlot.TryGetValue(slot, out var mmi))
-            {
-                var mm = new MultiMesh
-                {
-                    TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-                    UseCustomData = true,
-                    Mesh = templateMesh,
-                };
-                mmi = new MultiMeshInstance3D
-                {
-                    Name = $"CityTileKit_{entry.Tx}_{entry.Tz}_S{slot}",
-                    Multimesh = mm,
-                    MaterialOverride = mat,
-                    CastShadow = shadowSetting,
-                    Visible = false,
-                };
-                AddChild(mmi);
-                entry.KitBySlot[slot] = mmi;
-                entry.KitInstances.Add(mmi);
-            }
-
-            var targetMm = mmi.Multimesh!;
-            if (targetMm.InstanceCount != instances.Length)
-            {
-                targetMm.InstanceCount = instances.Length;
-            }
-            targetMm.VisibleInstanceCount = instances.Length;
-
-            for (int k = 0; k < instances.Length; k++)
-            {
-                ref readonly var inst = ref instances[k];
-                float c = MathF.Cos(inst.YawRad);
-                float s = MathF.Sin(inst.YawRad);
-                var basis = new Basis(
-                    new Vector3(c * inst.Scale.X, 0f, -s * inst.Scale.X),
-                    new Vector3(0f, inst.Scale.Y, 0f),
-                    new Vector3(s * inst.Scale.Z, 0f, c * inst.Scale.Z));
-                targetMm.SetInstanceTransform(k, new Transform3D(basis, new Vector3(inst.Position.X, inst.Position.Y, inst.Position.Z)));
-                targetMm.SetInstanceCustomData(k, new Color(inst.CustomData.X, inst.CustomData.Y, inst.CustomData.Z, inst.CustomData.W));
-            }
-
-            if (targetMm.Mesh != templateMesh)
-            {
-                targetMm.Mesh = templateMesh;
-            }
-            mmi.MaterialOverride = mat;
-            mmi.CastShadow = shadowSetting;
+            PopulateSlotMultiMesh(
+                entry, entry.KitBySlot, slot,
+                $"CityTileKit_{entry.Tx}_{entry.Tz}_S{slot}",
+                instances, templateMesh, mat, shadowSetting);
         }
 
         // Optional per-kit variant slots (e.g. oldtown_heritage_ground_arch_no_awning on narrow alleys)
@@ -1404,11 +1671,21 @@ public partial class WorldCityRenderer : Node3D
                                  nextArr.Length > 0;
                 if (!stillUsed)
                 {
-                    if (kv.Value.Multimesh is not null)
-                    {
-                        kv.Value.Multimesh.VisibleInstanceCount = 0;
-                    }
-                    kv.Value.Visible = false;
+                    HideMultiMeshNode(kv.Value);
+                }
+            }
+        }
+        if (entry.DamagedKitByOptionalKey is not null)
+        {
+            foreach (var kv in entry.DamagedKitByOptionalKey)
+            {
+                bool stillUsed = anyDamagedZones &&
+                                 staged.OptionalSlotInstances is not null &&
+                                 staged.OptionalSlotInstances.TryGetValue(kv.Key, out var nextArr) &&
+                                 nextArr.Length > 0;
+                if (!stillUsed)
+                {
+                    HideMultiMeshNode(kv.Value);
                 }
             }
         }
@@ -1424,6 +1701,81 @@ public partial class WorldCityRenderer : Node3D
                     continue;
                 }
 
+                SionKitBrickmapAsset? optBm = EnableBrickmapKit ? _kitAssets.GetOptionalBrickmap(optKey) : null;
+                ShaderMaterial? optBmMat = null;
+                if (optBm is not null && _brickmapOptionalMaterials is not null)
+                {
+                    _brickmapOptionalMaterials.TryGetValue(optKey, out optBmMat);
+                }
+                bool useOptBrickmap = optBm is not null && optBmMat is not null;
+
+                if (useOptBrickmap)
+                {
+                    IReadOnlyList<StagedKitInstance> intactList;
+                    if (!anyDamagedZones)
+                    {
+                        intactList = instances;
+                        if (entry.DamagedKitByOptionalKey is not null && entry.DamagedKitByOptionalKey.TryGetValue(optKey, out var existingDmg))
+                        {
+                            HideMultiMeshNode(existingDmg);
+                        }
+                    }
+                    else
+                    {
+                        _scratchIntactInstances.Clear();
+                        _scratchDamagedInstances.Clear();
+                        for (int k = 0; k < instances.Length; k++)
+                        {
+                            if (IsKitInstanceInDamagedZone(in instances[k], _scratchTileDamageMasks))
+                            {
+                                _scratchDamagedInstances.Add(instances[k]);
+                            }
+                            else
+                            {
+                                _scratchIntactInstances.Add(instances[k]);
+                            }
+                        }
+                        intactList = _scratchIntactInstances;
+
+                        if (_scratchDamagedInstances.Count > 0)
+                        {
+                            ArrayMesh? dmgMesh = useLod1
+                                ? _kitAssets.GetOptionalLod1Mesh(optKey)
+                                : _kitAssets.GetOptionalMesh(optKey);
+                            if (dmgMesh is not null)
+                            {
+                                entry.DamagedKitByOptionalKey ??= new Dictionary<string, MultiMeshInstance3D>(2, StringComparer.Ordinal);
+                                PopulateSlotMultiMesh(
+                                    entry, entry.DamagedKitByOptionalKey, optKey,
+                                    $"CityTileKitDmg_{entry.Tx}_{entry.Tz}_{optKey}",
+                                    _scratchDamagedInstances, dmgMesh, mat, shadowSetting);
+                            }
+                        }
+                        else if (entry.DamagedKitByOptionalKey is not null && entry.DamagedKitByOptionalKey.TryGetValue(optKey, out var existingDmg))
+                        {
+                            HideMultiMeshNode(existingDmg);
+                        }
+                    }
+
+                    if (intactList.Count > 0)
+                    {
+                        entry.KitByOptionalKey ??= new Dictionary<string, MultiMeshInstance3D>(2, StringComparer.Ordinal);
+                        PopulateSlotMultiMesh(
+                            entry, entry.KitByOptionalKey, optKey,
+                            $"CityTileKit_{entry.Tx}_{entry.Tz}_{optKey}",
+                            intactList, optBm!.ProxyBoxMesh, optBmMat, shadowSetting);
+                    }
+                    else if (entry.KitByOptionalKey is not null && entry.KitByOptionalKey.TryGetValue(optKey, out var existingIntact))
+                    {
+                        HideMultiMeshNode(existingIntact);
+                    }
+                    continue;
+                }
+
+                if (entry.DamagedKitByOptionalKey is not null && entry.DamagedKitByOptionalKey.TryGetValue(optKey, out var staleOptDmg))
+                {
+                    HideMultiMeshNode(staleOptDmg);
+                }
                 ArrayMesh? templateMesh = useLod1
                     ? _kitAssets.GetOptionalLod1Mesh(optKey)
                     : _kitAssets.GetOptionalMesh(optKey);
@@ -1431,57 +1783,11 @@ public partial class WorldCityRenderer : Node3D
                 {
                     continue;
                 }
-
                 entry.KitByOptionalKey ??= new Dictionary<string, MultiMeshInstance3D>(2, StringComparer.Ordinal);
-                entry.KitInstances ??= new List<MultiMeshInstance3D>(8);
-
-                if (!entry.KitByOptionalKey.TryGetValue(optKey, out var mmi))
-                {
-                    var mm = new MultiMesh
-                    {
-                        TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-                        UseCustomData = true,
-                        Mesh = templateMesh,
-                    };
-                    mmi = new MultiMeshInstance3D
-                    {
-                        Name = $"CityTileKit_{entry.Tx}_{entry.Tz}_{optKey}",
-                        Multimesh = mm,
-                        MaterialOverride = mat,
-                        CastShadow = shadowSetting,
-                        Visible = false,
-                    };
-                    AddChild(mmi);
-                    entry.KitByOptionalKey[optKey] = mmi;
-                    entry.KitInstances.Add(mmi);
-                }
-
-                var targetMm = mmi.Multimesh!;
-                if (targetMm.InstanceCount != instances.Length)
-                {
-                    targetMm.InstanceCount = instances.Length;
-                }
-                targetMm.VisibleInstanceCount = instances.Length;
-
-                for (int k = 0; k < instances.Length; k++)
-                {
-                    ref readonly var inst = ref instances[k];
-                    float c = MathF.Cos(inst.YawRad);
-                    float s = MathF.Sin(inst.YawRad);
-                    var basis = new Basis(
-                        new Vector3(c * inst.Scale.X, 0f, -s * inst.Scale.X),
-                        new Vector3(0f, inst.Scale.Y, 0f),
-                        new Vector3(s * inst.Scale.Z, 0f, c * inst.Scale.Z));
-                    targetMm.SetInstanceTransform(k, new Transform3D(basis, new Vector3(inst.Position.X, inst.Position.Y, inst.Position.Z)));
-                    targetMm.SetInstanceCustomData(k, new Color(inst.CustomData.X, inst.CustomData.Y, inst.CustomData.Z, inst.CustomData.W));
-                }
-
-                if (targetMm.Mesh != templateMesh)
-                {
-                    targetMm.Mesh = templateMesh;
-                }
-                mmi.MaterialOverride = mat;
-                mmi.CastShadow = shadowSetting;
+                PopulateSlotMultiMesh(
+                    entry, entry.KitByOptionalKey, optKey,
+                    $"CityTileKit_{entry.Tx}_{entry.Tz}_{optKey}",
+                    instances, templateMesh, mat, shadowSetting);
             }
         }
     }
@@ -1503,18 +1809,69 @@ public partial class WorldCityRenderer : Node3D
         }
     }
 
-    private static void SetTileKitMaterial(CityTileEntry entry, ShaderMaterial? mat)
+    private void SetTileKitMaterial(CityTileEntry entry, ShaderMaterial? mat)
     {
-        if (entry.KitInstances is null)
+        if (!EnableBrickmapKit)
         {
+            if (entry.KitInstances is null)
+            {
+                return;
+            }
+            for (int i = 0; i < entry.KitInstances.Count; i++)
+            {
+                var mmi = entry.KitInstances[i];
+                if (!ReferenceEquals(mmi.MaterialOverride, mat))
+                {
+                    mmi.MaterialOverride = mat;
+                }
+            }
             return;
         }
-        for (int i = 0; i < entry.KitInstances.Count; i++)
+
+        if (entry.KitBySlot is not null)
         {
-            var mmi = entry.KitInstances[i];
-            if (!ReferenceEquals(mmi.MaterialOverride, mat))
+            foreach (var kv in entry.KitBySlot)
             {
-                mmi.MaterialOverride = mat;
+                ShaderMaterial? targetMat = (_brickmapSlotMaterials is not null && _brickmapSlotMaterials[kv.Key] is { } bmMat)
+                    ? bmMat
+                    : mat;
+                if (!ReferenceEquals(kv.Value.MaterialOverride, targetMat))
+                {
+                    kv.Value.MaterialOverride = targetMat;
+                }
+            }
+        }
+        if (entry.DamagedKitBySlot is not null)
+        {
+            foreach (var kv in entry.DamagedKitBySlot)
+            {
+                if (!ReferenceEquals(kv.Value.MaterialOverride, mat))
+                {
+                    kv.Value.MaterialOverride = mat;
+                }
+            }
+        }
+        if (entry.KitByOptionalKey is not null)
+        {
+            foreach (var kv in entry.KitByOptionalKey)
+            {
+                ShaderMaterial? targetMat = (_brickmapOptionalMaterials is not null && _brickmapOptionalMaterials.TryGetValue(kv.Key, out var optBmMat))
+                    ? optBmMat
+                    : mat;
+                if (!ReferenceEquals(kv.Value.MaterialOverride, targetMat))
+                {
+                    kv.Value.MaterialOverride = targetMat;
+                }
+            }
+        }
+        if (entry.DamagedKitByOptionalKey is not null)
+        {
+            foreach (var kv in entry.DamagedKitByOptionalKey)
+            {
+                if (!ReferenceEquals(kv.Value.MaterialOverride, mat))
+                {
+                    kv.Value.MaterialOverride = mat;
+                }
             }
         }
     }
@@ -1528,6 +1885,26 @@ public partial class WorldCityRenderer : Node3D
         if (entry.KitBySlot is not null)
         {
             foreach (var kv in entry.KitBySlot)
+            {
+                if (EnableBrickmapKit && _kitAssets.GetBrickmap(kv.Key) is not null)
+                {
+                    continue;
+                }
+                var mmi = kv.Value;
+                if (mmi.Multimesh is not { } mm)
+                {
+                    continue;
+                }
+                ArrayMesh? target = useLod1 ? _kitAssets.GetLod1Mesh(kv.Key) : _kitAssets.GetMesh(kv.Key);
+                if (target is not null && !ReferenceEquals(mm.Mesh, target))
+                {
+                    mm.Mesh = target;
+                }
+            }
+        }
+        if (entry.DamagedKitBySlot is not null)
+        {
+            foreach (var kv in entry.DamagedKitBySlot)
             {
                 var mmi = kv.Value;
                 if (mmi.Multimesh is not { } mm)
@@ -1544,6 +1921,28 @@ public partial class WorldCityRenderer : Node3D
         if (entry.KitByOptionalKey is not null)
         {
             foreach (var kv in entry.KitByOptionalKey)
+            {
+                if (EnableBrickmapKit && _kitAssets.GetOptionalBrickmap(kv.Key) is not null)
+                {
+                    continue;
+                }
+                var mmi = kv.Value;
+                if (mmi.Multimesh is not { } mm)
+                {
+                    continue;
+                }
+                ArrayMesh? target = useLod1
+                    ? _kitAssets.GetOptionalLod1Mesh(kv.Key)
+                    : _kitAssets.GetOptionalMesh(kv.Key);
+                if (target is not null && !ReferenceEquals(mm.Mesh, target))
+                {
+                    mm.Mesh = target;
+                }
+            }
+        }
+        if (entry.DamagedKitByOptionalKey is not null)
+        {
+            foreach (var kv in entry.DamagedKitByOptionalKey)
             {
                 var mmi = kv.Value;
                 if (mmi.Multimesh is not { } mm)
