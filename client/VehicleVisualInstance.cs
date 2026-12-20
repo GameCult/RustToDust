@@ -1590,7 +1590,8 @@ public sealed class VehicleVisualInstance
         for (int i = 0; i < _attachedBoltOns.Count; i++)
         {
             var ab = _attachedBoltOns[i];
-            if (ab.Pivot is null || !GodotObject.IsInstanceValid(ab.Pivot))
+            if (ab.Pivot is null || !GodotObject.IsInstanceValid(ab.Pivot) ||
+                ab.Mesh is null || !GodotObject.IsInstanceValid(ab.Mesh))
             {
                 continue;
             }

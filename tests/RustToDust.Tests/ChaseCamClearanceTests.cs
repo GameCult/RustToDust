@@ -430,4 +430,63 @@ public sealed class ChaseCamClearanceTests
             }
         }
     }
+
+    [Fact]
+    public void FollowCamera_AllPlayableHulls_SteepPitchBounds_StayBoundedWithoutSkyRocket()
+    {
+        Vector3 contenderPos = new(0f, 15f, 0f);
+        float[] steepPitchDegs = { -85f, -78f, 62f, 85f };
+        float[] gearOffsets = { 0f, 1.5f };
+
+        foreach (ChassisSpec spec in Catalog.AllChassis)
+        {
+            foreach (float gearOffset in gearOffsets)
+            {
+                foreach (float pitchDeg in steepPitchDegs)
+                {
+                    FollowCameraRigState rig = default;
+                    float pitchRad = pitchDeg * (MathF.PI / 180f);
+                    rig.Reset(pitchRad, initialPodBlend: 0f);
+
+                    var input = new FollowCameraInput(
+                        ContenderPos: contenderPos,
+                        IsInDropPod: false,
+                        ChassisId: spec.Id,
+                        HalfWidth: spec.HalfWidth,
+                        HalfHeight: spec.HalfHeight,
+                        HalfLength: spec.HalfLength,
+                        CameraYawRad: 0f,
+                        CameraZoom: 1.0f,
+                        TargetActivePitchRad: pitchRad,
+                        FovDeg: ClientCameraRigMath.DefaultFovDeg,
+                        Dt: 1f / 60f,
+                        GearTopOffsetY: gearOffset,
+                        IsVtol: spec.IsVtol,
+                        IsWalker: spec.IsWalker);
+
+                    for (int alleyMode = 0; alleyMode < 2; alleyMode++)
+                    {
+                        FollowCameraRigState modeRig = rig;
+                        CameraPose pose = alleyMode == 0
+                            ? ClientCameraRigMath.ComputeFollowCameraPose(in input, ref modeRig)
+                            : ClientCameraRigMath.ComputeFollowCameraPose(
+                                in input,
+                                ref modeRig,
+                                castStaticRay: (orig, dir, maxDist) =>
+                                    MathF.Abs(dir.X) > 0.8f ? (true, MathF.Min(maxDist, 0.45f)) : (false, 0f));
+
+                        float baseHeadroom = Math.Clamp(spec.HalfHeight * 0.22f + 0.90f, 1.10f, 2.40f);
+                        float boundingR = MathF.Max(spec.HalfWidth, MathF.Max(spec.HalfHeight * 0.85f, spec.HalfLength * 0.90f));
+                        float backDist = Math.Clamp(boundingR * 2.30f + 4.6f, 7.2f, 21.5f);
+                        float maxAlleyLift = alleyMode == 1 ? MathF.Max(0.85f, spec.HalfHeight * 0.28f) : 0f;
+                        float maxPitchClr = MathF.Max(4.0f, spec.HalfHeight * 1.4f);
+                        float analyticalBound = spec.HalfHeight + gearOffset + baseHeadroom + maxAlleyLift + maxPitchClr + backDist + 0.05f;
+                        float deltaY = pose.Position.Y - contenderPos.Y;
+                        Assert.True(MathF.Abs(deltaY) <= analyticalBound && MathF.Abs(deltaY) <= 36.5f,
+                            $"{spec.Id} alley={alleyMode} gear={gearOffset:F2} pitch={pitchDeg:F0}deg: camPos.Y out of bounds (deltaY={deltaY:F2}m, cap<=min({analyticalBound:F2},36.5)m)");
+                    }
+                }
+            }
+        }
+    }
 }

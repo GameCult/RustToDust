@@ -141,9 +141,10 @@ public static class ClientCameraRigMath
             // (both upward and downward pitch, at any hull yaw) so the center reticle ray never clips the hull.
             float chassisTopY = input.ContenderPos.Y + clampedHalfHeight + gearTopOffset;
             float baseHeadroom = Math.Clamp(clampedHalfHeight * 0.22f + 0.90f, 1.10f, 2.40f);
-            float absPitchRad = Math.Clamp(MathF.Abs(state.CameraPitchRad), 0f, MathF.PI * 0.44f);
+            float absPitchRad = Math.Clamp(MathF.Abs(state.CameraPitchRad), 0f, MathF.PI * 0.25f);
             float horizHullExtent = MathF.Sqrt(clampedHalfWidth * clampedHalfWidth + clampedHalfLength * clampedHalfLength);
-            float pitchClearance = horizHullExtent * MathF.Tan(absPitchRad);
+            float maxPitchClearance = MathF.Max(4.0f, clampedHalfHeight * 1.4f);
+            float pitchClearance = MathF.Min(horizHullExtent * MathF.Tan(absPitchRad), maxPitchClearance);
             float chassisShoulderY = chassisTopY + baseHeadroom;
 
             float boundingR = MathF.Max(clampedHalfWidth, MathF.Max(clampedHalfHeight * 0.85f, clampedHalfLength * 0.90f));
