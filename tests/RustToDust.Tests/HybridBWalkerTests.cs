@@ -5976,5 +5976,274 @@ namespace RustToDust.Tests
             }
             Assert.True(failures.Count == 0, "Cut42d failures:\n" + string.Join("\n", failures));
         }
+
+        [Fact]
+        public void Cut42e_All6NonArachnidWalkers_WarmedFlatCruise_HeavyCadenceAndStride()
+        {
+            var specs = new[]
+            {
+                Catalog.Breaker,
+                Catalog.Paladin,
+                Catalog.Raptor,
+                Catalog.Spectre,
+                Catalog.Kestrel,
+                Catalog.Bastion
+            };
+            var flat = MakeSyntheticSlope(0f);
+
+            static void PinWarm(ChassisGrid g)
+            {
+                for (int m = 0; m < g.Mounted.Count; m++)
+                {
+                    var mod = g.Mounted[m];
+                    if (mod.Spec.Kind != HardpointKind.Engine) continue;
+                    var hp = g.FindHardpoint(mod.HardpointId);
+                    if (hp is null) continue;
+                    float optimal = mod.Spec.OptimalTemp;
+                    for (int dy = 0; dy < hp.Height; dy++)
+                    {
+                        for (int dx = 0; dx < hp.Width; dx++)
+                        {
+                            if (g.Spec.IsActive(hp.X + dx, hp.Y + dy))
+                            {
+                                g.Temperature[hp.X + dx, hp.Y + dy] = optimal;
+                            }
+                        }
+                    }
+                    mod.CurrentTemp = optimal;
+                    mod.CurrentPerformance = mod.Spec.Performance(optimal);
+                }
+            }
+
+            foreach (var spec in specs)
+            {
+                var (world, body, ws, grid) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f, armedDefaultLoadout: true);
+                using (world)
+                {
+                    PinWarm(grid);
+                    int lane = body.Lane;
+                    var view = world.View;
+                    int nLegs = ws.Geom.LegCount;
+                    var prevPlanted = new bool[nLegs];
+                    var lastPlantTime = new float[nLegs];
+                    var liftoffSoleXZ = new Vector2[nLegs];
+                    for (int i = 0; i < nLegs; i++)
+                    {
+                        prevPlanted[i] = ws.Planted[i];
+                        lastPlantTime[i] = -1f;
+                        liftoffSoleXZ[i] = new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z);
+                    }
+
+                    double cycleSum = 0.0;
+                    int cycleCount = 0;
+                    double footSepSum = 0.0;
+                    double swingTravelSum = 0.0;
+                    int strideCount = 0;
+                    float minKnee = float.PositiveInfinity;
+                    float maxKnee = float.NegativeInfinity;
+                    int kneeSatTicks = 0;
+                    float maxSpeedSeen = 0f;
+                    int suspTicks = 0;
+                    float minDutySeen = 1f;
+                    float maxDutySeen = 0f;
+
+                    for (int t = 0; t < 240; t++)
+                    {
+                        PinWarm(grid);
+                        float maxSpdNow = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.LegIntegrity * grid.ComputeEngineSpeedFactor();
+                        WalkerLocomotion.PreStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane],
+                            new Vector3(0f, 0f, maxSpdNow), 0f, false, ArenaSession.FixedDt);
+                        world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                        WalkerLocomotion.PostStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+
+                        float spd = MathF.Sqrt(view.VelocityX[lane] * view.VelocityX[lane] + view.VelocityZ[lane] * view.VelocityZ[lane]);
+                        if (t >= 90)
+                        {
+                            if (spd > maxSpeedSeen) maxSpeedSeen = spd;
+                            if (ws.InGallopSuspension || ws.IsAirborne) suspTicks++;
+                            if (ws.CurrentDuty < minDutySeen) minDutySeen = ws.CurrentDuty;
+                            if (ws.CurrentDuty > maxDutySeen) maxDutySeen = ws.CurrentDuty;
+
+                            for (int i = 0; i < nLegs; i++)
+                            {
+                                float k = ws.Actuators[i].Theta.KneeFlex;
+                                if (k < minKnee) minKnee = k;
+                                if (k > maxKnee) maxKnee = k;
+                                if (MathF.Abs(k) <= 0.03f || MathF.Abs(k) >= 3.00f) kneeSatTicks++;
+
+                                bool curP = ws.Planted[i];
+                                if (prevPlanted[i] && !curP)
+                                {
+                                    liftoffSoleXZ[i] = new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z);
+                                }
+                                if (!prevPlanted[i] && curP)
+                                {
+                                    if (lastPlantTime[i] >= 0f)
+                                    {
+                                        cycleSum += ws.SimTime - lastPlantTime[i];
+                                        cycleCount++;
+                                    }
+                                    lastPlantTime[i] = ws.SimTime;
+                                    int partner = i ^ 1;
+                                    footSepSum += MathF.Abs(ws.FootSole[i].Z - ws.FootSole[partner].Z);
+                                    swingTravelSum += Vector2.Distance(
+                                        new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z),
+                                        liftoffSoleXZ[i]);
+                                    strideCount++;
+                                }
+                                prevPlanted[i] = curP;
+                            }
+                        }
+                        else
+                        {
+                            for (int i = 0; i < nLegs; i++)
+                            {
+                                if (prevPlanted[i] && !ws.Planted[i])
+                                {
+                                    liftoffSoleXZ[i] = new Vector2(ws.FootSole[i].X, ws.FootSole[i].Z);
+                                }
+                                prevPlanted[i] = ws.Planted[i];
+                            }
+                        }
+                    }
+
+                    Assert.True(cycleCount >= 2, $"{spec.Id}: expected >= 2 cycles, got {cycleCount}");
+                    float avgCycle = (float)(cycleSum / cycleCount);
+                    float hz = 1f / avgCycle;
+                    float stepsPerSec = hz * 2f;
+                    float avgFootSep = (float)(footSepSum / strideCount);
+                    float avgSwing = (float)(swingTravelSum / strideCount);
+                    float engPerf = grid.ComputeEngineSpeedFactor();
+
+                    _output.WriteLine(
+                        $"[Cut42e Cruise] {spec.Id,-10} maxSpec={spec.MaxSpeed:F1} engPerf={engPerf:F3} spd={maxSpeedSeen:F2}m/s " +
+                        $"cyc={avgCycle:F3}s ({hz:F2}Hz, {stepsPerSec:F2}stp/s) duty=[{minDutySeen:F2}..{maxDutySeen:F2}] " +
+                        $"footSep={avgFootSep:F2}m swing={avgSwing:F2}m suspTicks={suspTicks} " +
+                        $"knee=[{minKnee:F2}..{maxKnee:F2}] sat={kneeSatTicks} slip={ws.MaxFootSlipM:F4}m");
+
+                    float maxAllowedHz = spec.Id == "breaker" ? 2.60f : 2.30f;
+                    Assert.True(hz <= maxAllowedHz, $"{spec.Id}: cycle frequency {hz:F2}Hz > {maxAllowedHz:F2}Hz");
+                    Assert.True(avgSwing >= 7.5f, $"{spec.Id}: expected bold running swing travel >= 7.5m, got {avgSwing:F2}m");
+                    Assert.True(ws.MaxFootSlipM <= 0.02f, $"{spec.Id}: MaxFootSlipM {ws.MaxFootSlipM:F4}m > 0.02m");
+                    if (nLegs == 2)
+                    {
+                        Assert.Equal(0, kneeSatTicks);
+                        Assert.True(suspTicks > 0, $"{spec.Id}: expected running flight phase suspension ticks > 0");
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void Cut42e_HighSpeedBumpJump_AirbornePoseRetainsMomentumAndReachesForwardBeforeLanding()
+        {
+            var flat = MakeSyntheticSlope(0f);
+            foreach (var spec in new[] { Catalog.Breaker, Catalog.Kestrel, Catalog.Bastion })
+            {
+                var (world, body, ws, grid) = SpawnWalkerOnSyntheticTerrain(spec, flat, 0f, -140f, armedDefaultLoadout: true);
+                using (world)
+                {
+                    int lane = body.Lane;
+                    var view = world.View;
+                    int nLegs = ws.Geom.LegCount;
+                    float maxSpd = spec.MaxSpeed;
+
+                    // Accelerate on flat ground so gait and PhaseAmplitude are active
+                    for (int t = 0; t < 120; t++)
+                    {
+                        WalkerLocomotion.PreStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane],
+                            new Vector3(0f, 0f, maxSpd), 0f, false, ArenaSession.FixedDt);
+                        world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                        WalkerLocomotion.PostStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+                    }
+
+                    float preJumpSpd = MathF.Sqrt(view.VelocityX[lane] * view.VelocityX[lane] + view.VelocityZ[lane] * view.VelocityZ[lane]);
+                    // Launch off a bump at speed (!Grounded && !InGallopSuspension)
+                    world.SetBodyMotion(
+                        body,
+                        position: (view.PositionX[lane], view.PositionY[lane] + 0.60f, view.PositionZ[lane]),
+                        linearVelocity: (0f, 5.5f, MathF.Max(14f, preJumpSpd)),
+                        angularVelocity: (0f, 0f, 0f));
+                    ws.InGallopSuspension = false;
+                    ws.Grounded = false;
+                    ws.WasGrounded = false;
+                    ws.IsAirborne = true;
+
+                    float minPhaseAmpAir = 1f;
+                    float maxDescendLeadZ = float.NegativeInfinity;
+                    float maxDescendKnee = 0f;
+                    int airTicks = 0;
+                    int descAirTicks = 0;
+                    bool sawLand = false;
+                    float slipBeforeJump = ws.MaxFootSlipM;
+                    int landKneeSat = 0;
+                    float maxLandSlip = 0f;
+
+                    for (int t = 0; t < 120; t++)
+                    {
+                        bool wasAir = !ws.Grounded;
+                        float vyBefore = view.VelocityY[lane];
+                        WalkerLocomotion.PreStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane],
+                            new Vector3(0f, 0f, maxSpd), 0f, false, ArenaSession.FixedDt);
+                        world.Step(ArenaSession.FixedDt, ArenaSession.SubStepCount);
+                        WalkerLocomotion.PostStepWalker(
+                            ws, grid, flat.Terrain, world, body, view.Mass[lane], ArenaSession.FixedDt);
+
+                        if (!ws.Grounded && !ws.InGallopSuspension)
+                        {
+                            airTicks++;
+                            float minAmp = 1f;
+                            for (int i = 0; i < nLegs; i++)
+                            {
+                                if (ws.PhaseAmplitude[i] < minAmp) minAmp = ws.PhaseAmplitude[i];
+                            }
+                            if (minAmp < minPhaseAmpAir) minPhaseAmpAir = minAmp;
+
+                            if (vyBefore <= 0f)
+                            {
+                                descAirTicks++;
+                                float leadRelZ = float.NegativeInfinity;
+                                for (int i = 0; i < nLegs; i++)
+                                {
+                                    float relZ = ws.FootSole[i].Z - view.PositionZ[lane] - ws.Geom.Legs[i].RestFootXZ.Y * ws.GeomScale;
+                                    if (relZ > leadRelZ) leadRelZ = relZ;
+                                    if (ws.Actuators[i].Theta.KneeFlex > maxDescendKnee) maxDescendKnee = ws.Actuators[i].Theta.KneeFlex;
+                                }
+                                if (leadRelZ > maxDescendLeadZ) maxDescendLeadZ = leadRelZ;
+                            }
+                        }
+                        else if (wasAir && ws.Grounded)
+                        {
+                            sawLand = true;
+                            maxLandSlip = ws.MaxFootSlipM - slipBeforeJump;
+                            for (int i = 0; i < nLegs; i++)
+                            {
+                                float k = ws.Actuators[i].Theta.KneeFlex;
+                                if (MathF.Abs(k) <= 0.03f || MathF.Abs(k) >= 3.00f) landKneeSat++;
+                            }
+                            break;
+                        }
+                    }
+
+                    _output.WriteLine(
+                        $"[Cut42e BumpJump] {spec.Id,-10} preSpd={preJumpSpd:F2} airTicks={airTicks} descTicks={descAirTicks} " +
+                        $"minAmp={minPhaseAmpAir:F3} maxDescLeadZ={maxDescendLeadZ:F3}m maxDescKnee={maxDescendKnee:F3} " +
+                        $"landed={sawLand} landKneeSat={landKneeSat} landSlip={ws.MaxFootSlipM:F4}m (delta={maxLandSlip:F4}m)");
+
+                    Assert.True(airTicks >= 10 && descAirTicks >= 5, $"{spec.Id}: expected substantial airborne arc, got air={airTicks}, desc={descAirTicks}");
+                    Assert.True(minPhaseAmpAir >= 0.50f, $"{spec.Id}: airborne PhaseAmplitude collapsed to {minPhaseAmpAir:F3} (< 0.50)");
+                    Assert.True(maxDescendLeadZ >= 0.50f, $"{spec.Id}: descending lead foot did not reach forward along horizVel ({maxDescendLeadZ:F3}m < 0.50m)");
+                    Assert.True(maxDescendKnee >= 0.35f && maxDescendKnee <= 2.90f, $"{spec.Id}: descending knee flex out of bent-ready envelope ({maxDescendKnee:F3})");
+                    Assert.True(sawLand, $"{spec.Id}: walker failed to land after bump jump");
+                    Assert.Equal(0, landKneeSat);
+                    Assert.True(maxLandSlip <= 0.05f, $"{spec.Id}: landing slip delta {maxLandSlip:F4}m > 0.05m");
+                }
+            }
+        }
     }
 }

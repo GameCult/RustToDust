@@ -271,6 +271,7 @@ public static class VehicleRigAnimator
                         st,
                         forwardSpeed,
                         lateralSpeed,
+                        vel.Y,
                         steerCmd,
                         relYaw,
                         aimPitchRad,
@@ -523,6 +524,7 @@ public static class VehicleRigAnimator
         RigState st,
         float forwardSpeed,
         float lateralSpeed,
+        float verticalSpeed,
         float steerCmd,
         float relYaw,
         float aimPitchRad,
@@ -545,12 +547,18 @@ public static class VehicleRigAnimator
         int n = Math.Min(rig.Legs.Length, geom.LegCount);
         float horizSpeed = MathF.Sqrt(forwardSpeed * forwardSpeed + lateralSpeed * lateralSpeed);
         float turnDrive = MathF.Abs(steerCmd) * 2.5f;
-        float motionDrive = isGrounded ? MathF.Max(horizSpeed, turnDrive) : 0f;
-        float targetBlend = motionDrive > 0.25f ? Math.Clamp(motionDrive / 6.0f, 0.28f, 1.0f) : 0f;
-        st.WalkBlend += (targetBlend - st.WalkBlend) * blend;
-
         bool isSpiderCrawl = geom.IsArachnidUp;
-        if (motionDrive > 0.25f)
+        bool airborneAtSpeed = !isGrounded && horizSpeed >= 2.0f && !isSpiderCrawl;
+        float motionDrive = isGrounded
+            ? MathF.Max(horizSpeed, turnDrive)
+            : (airborneAtSpeed ? horizSpeed : 0f);
+        float targetBlend = motionDrive > 0.25f
+            ? (airborneAtSpeed ? Math.Clamp(horizSpeed / 8.0f, 0.55f, 1.0f) : Math.Clamp(motionDrive / 6.0f, 0.28f, 1.0f))
+            : 0f;
+        float blendRate = (!isGrounded && !airborneAtSpeed) ? MathF.Min(blend, 1.2f * dt) : blend;
+        st.WalkBlend += (targetBlend - st.WalkBlend) * blendRate;
+
+        if (isGrounded && motionDrive > 0.25f)
         {
             float freqHz;
             if (isSpiderCrawl)
@@ -560,8 +568,10 @@ public static class VehicleRigAnimator
             }
             else
             {
-                float strideSpan = MathF.Max(1.8f, geom.MaxStepRadius * 1.9f);
-                freqHz = Math.Clamp(motionDrive / strideSpan, 0.75f, 2.65f);
+                float strideSpan = WalkerLocomotion.ComputeNominalStrideSpan(geom, 1f);
+                float maxFreqHz = WalkerLocomotion.ComputeMaxCycleFreqHz(geom, 1f, isSprinting: horizSpeed > 14.0f);
+                float minFreqHz = geom.LegCount >= 4 ? 0.85f : 0.72f;
+                freqHz = Math.Clamp(motionDrive / MathF.Max(1.0f, strideSpan * 1.45f), minFreqHz, maxFreqHz);
             }
             st.WalkCyclePhase = MathF.IEEERemainder(st.WalkCyclePhase + MathF.Tau * freqHz * dt, MathF.Tau);
         }
@@ -600,7 +610,23 @@ public static class VehicleRigAnimator
             float phi = st.WalkCyclePhase + legPhaseOff;
             float stride;
             float lift;
-            if (isSpiderCrawl)
+            if (airborneAtSpeed)
+            {
+                float descT = Math.Clamp((-verticalSpeed + 0.5f) / 4.5f, 0f, 1f);
+                float ascT = 1f - descT;
+                bool isLeadLeg = n == 2
+                    ? (MathF.Sin(st.WalkCyclePhase) >= 0f ? i == 0 : i == 1)
+                    : i < 2;
+                float maxAirHoriz = MathF.Min(legSpec.MaxLegReach * 0.56f, geom.MaxStepRadius * 0.65f);
+                float airRunBlend = Math.Clamp((horizSpeed - 1.5f) / 6.5f, 0f, 1f);
+                float fwdAsc = isLeadLeg ? +0.42f * maxAirHoriz : -0.36f * maxAirHoriz;
+                float fwdDesc = isLeadLeg ? (n == 2 ? +0.68f : +0.52f) * maxAirHoriz : -0.25f * maxAirHoriz;
+                stride = (fwdAsc * ascT + fwdDesc * descT) * airRunBlend;
+                float liftAsc = isLeadLeg ? +0.26f * geom.ModelRideHeight : 0f;
+                float liftDesc = isLeadLeg ? +0.08f * geom.ModelRideHeight : +0.18f * geom.ModelRideHeight;
+                lift = (liftAsc * ascT + liftDesc * descT) * airRunBlend;
+            }
+            else if (isSpiderCrawl)
             {
                 // Match WalkerLocomotion alternating-diagonal stance/swing duty split exactly.
                 float u01 = (phi / MathF.Tau) % 1f;
