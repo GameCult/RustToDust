@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "landmark": "Chateau de Tourbillon (Sion, Valais, Switzerland)",
+  "reference": "swisstopo swissalti3d 2024 0.5m DTM + swissbuildings3d_3_0 (bid=1370, bid=1236) + Sion-Tourbillon-1a.jpg",
+  "replaces_cga_bids": [
+    1236,
+    1370
+  ],
+  "replaces_manifest_ids": [
+    "sion_1250",
+    "sion_1588"
+  ],
+  "total_bytes": 3598380,
+  "total_tris": 17976,
+  "placements": [
+    {
+      "kit": "landmarks/tourbillon",
+      "asset": "tourbillon_rampart_west",
+      "glb": "tourbillon_rampart_west.glb",
+      "x": 294.0,
+      "y": 168.0,
+      "z": -512.0,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2400.0,
+      "shadow": true,
+      "note": "Pentagonal west bastion, SW curtain wall, round-arch postern, 4 Valais/Sion flagpoles, NW cliff-rim wall"
+    },
+    {
+      "kit": "landmarks/tourbillon",
+      "asset": "tourbillon_gatehouse",
+      "glb": "tourbillon_gatehouse.glb",
+      "x": 317.8,
+      "y": 168.0,
+      "z": -490.2,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2400.0,
+      "shadow": true,
+      "note": "South projecting barbican gatehouse with voussoir arch, oak double gate, portcullis, machicolations, stepped approach ramp"
+    },
+    {
+      "kit": "landmarks/tourbillon",
+      "asset": "tourbillon_keep_donjon",
+      "glb": "tourbillon_keep_donjon.glb",
+      "x": 334.0,
+      "y": 168.0,
+      "z": -509.0,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2400.0,
+      "shadow": true,
+      "note": "Hollow tall SE square donjon/keep, shoulder tower, crow-stepped ruined palace gable, north keep & sheer cliff buttress (bid=1236)"
+    },
+    {
+      "kit": "landmarks/tourbillon",
+      "asset": "tourbillon_chapel",
+      "glb": "tourbillon_chapel.glb",
+      "x": 347.5,
+      "y": 168.0,
+      "z": -514.5,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2400.0,
+      "shadow": true,
+      "note": "Castle chapel (St. George & St. Grat) single-nave stone hall, polygonal apse, lancet windows, buttresses, dark Valais lauze/slate roof"
+    },
+    {
+      "kit": "landmarks/tourbillon",
+      "asset": "tourbillon_rampart_east",
+      "glb": "tourbillon_rampart_east.glb",
+      "x": 342.5,
+      "y": 168.0,
+      "z": -504.5,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2400.0,
+      "shadow": true,
+      "note": "Stepped east/SE/NE curtain walls, cantilevered slender cylindrical corbeled tourelle, ruined courtyard cistern wellhead"
+    }
+  ]
+}
