@@ -180,21 +180,64 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         RebuildBatches(camPos, useCamCone ? camFwdXz : null);
     }
 
-    private void RebindToMap(SionMapData sionMap)
+    public override void _ExitTree()
+    {
+        ReleaseResources();
+        base._ExitTree();
+    }
+
+    private void ReleaseResources()
     {
         for (int i = 0; i < _batches.Count; i++)
         {
-            if (IsInstanceValid(_batches[i].Instance))
+            var b = _batches[i];
+            if (b.MultiMesh is not null)
             {
-                _batches[i].Instance.QueueFree();
+                var mesh = b.MultiMesh.Mesh;
+                if (IsInstanceValid(b.Instance))
+                {
+                    b.Instance.Multimesh = null;
+                }
+                b.MultiMesh.Mesh = null;
+                if (mesh is not null && IsInstanceValid(mesh))
+                {
+                    mesh.Dispose();
+                }
+                if (IsInstanceValid(b.MultiMesh))
+                {
+                    b.MultiMesh.Dispose();
+                }
             }
+            if (IsInstanceValid(b.Instance))
+            {
+                b.Instance.QueueFree();
+            }
+            b.Items.Clear();
+            b.VisibleIndices.Clear();
         }
         _batches.Clear();
         _batchByKey.Clear();
+
+        foreach (var kv in _materialCache)
+        {
+            if (kv.Value is not null && IsInstanceValid(kv.Value))
+            {
+                kv.Value.Dispose();
+            }
+        }
+        _materialCache.Clear();
+
         TotalPropCount = 0;
         VisiblePropCount = 0;
+        _boundDir = null;
         _manifestLoaded = false;
         _loadAttempted = false;
+        Invalidate();
+    }
+
+    private void RebindToMap(SionMapData sionMap)
+    {
+        ReleaseResources();
         LoadManifestAndBuild(sionMap);
     }
 
@@ -587,17 +630,25 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             throw new InvalidDataException($"Invalid GLB header in '{glbPath}'.");
         }
 
-        int totalLen = Math.Min((int)BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(8, 4)), bytes.Length);
-        int jsonOff = -1, jsonLen = 0, binOff = -1, binLen = 0;
-        int cur = 12;
-        while (cur + 8 <= totalLen)
+        ulong totalLen = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(8, 4));
+        if (totalLen < 12UL || totalLen > (ulong)bytes.Length)
         {
-            int cLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(cur, 4));
-            uint cType = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(cur + 4, 4));
-            cur += 8;
-            if (cur + cLen > totalLen) break;
-            if (cType == ChunkTypeJson && jsonOff < 0) { jsonOff = cur; jsonLen = cLen; }
-            else if (cType == ChunkTypeBin && binOff < 0) { binOff = cur; binLen = cLen; }
+            throw new InvalidDataException($"Invalid GLB length {totalLen} in '{glbPath}' ({bytes.Length} bytes).");
+        }
+        int jsonOff = -1, jsonLen = 0, binOff = -1, binLen = 0;
+        ulong cur = 12UL;
+        while (cur + 8UL <= totalLen)
+        {
+            int cOff = (int)cur;
+            ulong cLen = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(cOff, 4));
+            uint cType = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(cOff + 4, 4));
+            cur += 8UL;
+            if (cLen > totalLen - cur)
+            {
+                throw new InvalidDataException($"Truncated GLB chunk length {cLen} at offset {cur} in '{glbPath}'.");
+            }
+            if (cType == ChunkTypeJson && jsonOff < 0) { jsonOff = (int)cur; jsonLen = (int)cLen; }
+            else if (cType == ChunkTypeBin && binOff < 0) { binOff = (int)cur; binLen = (int)cLen; }
             cur += cLen;
         }
         if (jsonOff < 0 || jsonLen <= 0 || binOff < 0) return null;
@@ -955,12 +1006,13 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                     accumByMat[matName] = sa;
                 }
 
+                if ((uint)pr.Pos >= (uint)accs.Length) continue;
                 var posAcc = accs[pr.Pos];
                 if (posAcc.BufferView < 0 || posAcc.Count <= 0) continue;
                 int vBase = sa.Pos.Count;
                 ReadVec3(bin, bvs, posAcc, out var positions);
-                System.Numerics.Vector3[]? normals = pr.Norm >= 0 ? ReadVec3Array(bin, bvs, accs[pr.Norm]) : null;
-                System.Numerics.Vector2[]? uvs = pr.Uv >= 0 ? ReadVec2Array(bin, bvs, accs[pr.Uv]) : null;
+                System.Numerics.Vector3[]? normals = (uint)pr.Norm < (uint)accs.Length ? ReadVec3Array(bin, bvs, accs[pr.Norm]) : null;
+                System.Numerics.Vector2[]? uvs = (uint)pr.Uv < (uint)accs.Length ? ReadVec2Array(bin, bvs, accs[pr.Uv]) : null;
 
                 Matrix4x4 nMat = Matrix4x4.Identity;
                 if (!isIdentity && Matrix4x4.Invert(world, out var inv)) nMat = Matrix4x4.Transpose(inv);
@@ -968,9 +1020,18 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                 for (int v = 0; v < positions.Length; v++)
                 {
                     var wp = isIdentity ? positions[v] : System.Numerics.Vector3.Transform(positions[v], world);
-                    var wn = normals is not null && v < normals.Length
-                        ? (isIdentity ? normals[v] : System.Numerics.Vector3.Normalize(System.Numerics.Vector3.TransformNormal(normals[v], nMat)))
-                        : System.Numerics.Vector3.UnitY;
+                    System.Numerics.Vector3 wn;
+                    if (normals is not null && v < normals.Length)
+                    {
+                        var tn = isIdentity ? normals[v] : System.Numerics.Vector3.TransformNormal(normals[v], nMat);
+                        wn = tn.LengthSquared() > 1e-8f
+                            ? System.Numerics.Vector3.Normalize(tn)
+                            : System.Numerics.Vector3.UnitY;
+                    }
+                    else
+                    {
+                        wn = System.Numerics.Vector3.UnitY;
+                    }
                     var wt = uvs is not null && v < uvs.Length ? uvs[v] : System.Numerics.Vector2.Zero;
                     sa.Pos.Add(new Godot.Vector3(wp.X, wp.Y, wp.Z));
                     sa.Norm.Add(new Godot.Vector3(wn.X, wn.Y, wn.Z));
@@ -978,14 +1039,21 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                 }
 
                 // Flip glTF CCW winding -> Godot CW cull_back winding.
-                if (pr.Idx >= 0)
+                if ((uint)pr.Idx < (uint)accs.Length)
                 {
                     int[] idxs = ReadIndexArray(bin, bvs, accs[pr.Idx]);
                     for (int k = 0; k + 2 < idxs.Length; k += 3)
                     {
-                        sa.Idx.Add(vBase + idxs[k]);
-                        sa.Idx.Add(vBase + idxs[k + 2]);
-                        sa.Idx.Add(vBase + idxs[k + 1]);
+                        int i0 = idxs[k], i1 = idxs[k + 1], i2 = idxs[k + 2];
+                        if ((uint)i0 >= (uint)positions.Length ||
+                            (uint)i1 >= (uint)positions.Length ||
+                            (uint)i2 >= (uint)positions.Length)
+                        {
+                            throw new InvalidDataException($"GLB triangle index out of bounds ({i0}, {i1}, {i2} >= {positions.Length}).");
+                        }
+                        sa.Idx.Add(vBase + i0);
+                        sa.Idx.Add(vBase + i2);
+                        sa.Idx.Add(vBase + i1);
                     }
                 }
                 else
@@ -1007,14 +1075,54 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         visited.Remove(nodeIdx);
     }
 
+    private static void ValidateAccessorRange(
+        int binLen,
+        BufferViewInfo[] bvs,
+        AccessorInfo acc,
+        int elemSize,
+        out int stride,
+        out int off)
+    {
+        if ((uint)acc.BufferView >= (uint)bvs.Length)
+        {
+            throw new InvalidDataException($"GLB accessor bufferView {acc.BufferView} out of range ({bvs.Length}).");
+        }
+        if (acc.Count < 0 || acc.ByteOffset < 0)
+        {
+            throw new InvalidDataException($"GLB accessor has negative count ({acc.Count}) or byteOffset ({acc.ByteOffset}).");
+        }
+        var bv = bvs[acc.BufferView];
+        if (bv.ByteOffset < 0 || bv.ByteStride < 0)
+        {
+            throw new InvalidDataException($"GLB bufferView has negative byteOffset ({bv.ByteOffset}) or byteStride ({bv.ByteStride}).");
+        }
+        stride = bv.ByteStride > 0 ? bv.ByteStride : elemSize;
+        if (stride < elemSize)
+        {
+            throw new InvalidDataException($"GLB bufferView byteStride {stride} smaller than element size {elemSize}.");
+        }
+        long startL = (long)bv.ByteOffset + acc.ByteOffset;
+        if (startL < 0 || startL > binLen)
+        {
+            throw new InvalidDataException($"GLB accessor start offset {startL} out of range ({binLen}).");
+        }
+        if (acc.Count > 0)
+        {
+            long endL = startL + (long)(acc.Count - 1) * stride + elemSize;
+            if (endL > binLen)
+            {
+                throw new InvalidDataException($"GLB accessor end offset {endL} exceeds BIN chunk length {binLen}.");
+            }
+        }
+        off = (int)startL;
+    }
+
     private static void ReadVec3(ReadOnlySpan<byte> bin, BufferViewInfo[] bvs, AccessorInfo acc, out System.Numerics.Vector3[] dst)
         => dst = ReadVec3Array(bin, bvs, acc);
 
     private static System.Numerics.Vector3[] ReadVec3Array(ReadOnlySpan<byte> bin, BufferViewInfo[] bvs, AccessorInfo acc)
     {
-        var bv = bvs[acc.BufferView];
-        int stride = bv.ByteStride > 0 ? bv.ByteStride : 12;
-        int off = bv.ByteOffset + acc.ByteOffset;
+        ValidateAccessorRange(bin.Length, bvs, acc, 12, out int stride, out int off);
         var res = new System.Numerics.Vector3[acc.Count];
         for (int i = 0; i < acc.Count; i++)
         {
@@ -1029,9 +1137,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
 
     private static System.Numerics.Vector2[] ReadVec2Array(ReadOnlySpan<byte> bin, BufferViewInfo[] bvs, AccessorInfo acc)
     {
-        var bv = bvs[acc.BufferView];
-        int stride = bv.ByteStride > 0 ? bv.ByteStride : 8;
-        int off = bv.ByteOffset + acc.ByteOffset;
+        ValidateAccessorRange(bin.Length, bvs, acc, 8, out int stride, out int off);
         var res = new System.Numerics.Vector2[acc.Count];
         for (int i = 0; i < acc.Count; i++)
         {
@@ -1045,24 +1151,27 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
 
     private static int[] ReadIndexArray(ReadOnlySpan<byte> bin, BufferViewInfo[] bvs, AccessorInfo acc)
     {
-        var bv = bvs[acc.BufferView];
-        int off = bv.ByteOffset + acc.ByteOffset;
-        var res = new int[acc.Count];
-        if (acc.ComponentType == ComponentUnsignedShort)
+        int elemSize = acc.ComponentType switch
         {
-            int stride = bv.ByteStride > 0 ? bv.ByteStride : 2;
+            ComponentUnsignedShort => 2,
+            ComponentUnsignedInt => 4,
+            ComponentUnsignedByte => 1,
+            _ => throw new InvalidDataException($"Unsupported GLB index componentType {acc.ComponentType}.")
+        };
+        ValidateAccessorRange(bin.Length, bvs, acc, elemSize, out int stride, out int off);
+        var res = new int[acc.Count];
+        if (elemSize == 2)
+        {
             for (int i = 0; i < acc.Count; i++)
                 res[i] = BinaryPrimitives.ReadUInt16LittleEndian(bin.Slice(off + i * stride, 2));
         }
-        else if (acc.ComponentType == ComponentUnsignedInt)
+        else if (elemSize == 4)
         {
-            int stride = bv.ByteStride > 0 ? bv.ByteStride : 4;
             for (int i = 0; i < acc.Count; i++)
-                res[i] = (int)BinaryPrimitives.ReadUInt32LittleEndian(bin.Slice(off + i * stride, 4));
+                res[i] = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bin.Slice(off + i * stride, 4)));
         }
-        else if (acc.ComponentType == ComponentUnsignedByte)
+        else
         {
-            int stride = bv.ByteStride > 0 ? bv.ByteStride : 1;
             for (int i = 0; i < acc.Count; i++)
                 res[i] = bin[off + i * stride];
         }
