@@ -302,32 +302,30 @@ public sealed class SionKitRuntimeTests
             Assert.True(SionTileMeshStaging.IsBuildingKitEligible(in bm, out var kitId));
 
             var zones = catalog.GetZonesForBuilding(id);
+            var topo = catalog.GetConstructiveTopology(id);
             ulong covMask = SionTileMeshStaging.GetKitCoveredZoneMask(catalog, id);
             float minGroundWallY = float.PositiveInfinity;
-            int expectedGroundZones = 0;
-            for (int zi = 0; zi < zones.Length; zi++)
+            var groundZones = new System.Collections.Generic.HashSet<int>();
+            foreach (var sr in topo.SegRefs)
             {
-                if (zones[zi].Kind == CgaZoneKind.WallBay && zones[zi].IsExterior && !zones[zi].HasWindowOpenings)
+                var prof = catalog.ConstructiveProfiles[sr.ProfileIdx];
+                if ((sr.Flags & ConstructiveStructuralFlags.GroundEntry) != 0 ||
+                    (prof.StructuralFlags & ConstructiveStructuralFlags.GroundEntry) != 0)
                 {
-                    if (zones[zi].BoundsMin.Y < minGroundWallY)
+                    groundZones.Add(sr.ZoneIndex);
+                    if (sr.YBot < minGroundWallY)
                     {
-                        minGroundWallY = zones[zi].BoundsMin.Y;
+                        minGroundWallY = sr.YBot;
                     }
                 }
             }
 
-            for (int zi = 0; zi < zones.Length; zi++)
+            foreach (int zi in groundZones)
             {
-                if (zones[zi].Kind == CgaZoneKind.WallBay &&
-                    zones[zi].IsExterior &&
-                    !zones[zi].HasWindowOpenings &&
-                    zones[zi].BoundsMin.Y <= minGroundWallY + 0.5f)
-                {
-                    Assert.True((covMask & (1UL << zi)) != 0UL,
-                        $"Ground-floor WallBay zone {zi} on building {id} must be kit-covered (not dropped).");
-                    expectedGroundZones++;
-                }
+                Assert.True((covMask & (1UL << zi)) != 0UL,
+                    $"Ground-floor WallBay zone {zi} on building {id} must be kit-covered (not dropped).");
             }
+            int expectedGroundZones = groundZones.Count;
             Assert.True(expectedGroundZones >= 4, $"Expected >=4 ground-floor WallBay zones on building {id}, got {expectedGroundZones}");
 
             var staged = SionTileMeshStaging.BuildKitTile(catalog, bm.Tx, bm.Tz, destruction: null, terrain: null);

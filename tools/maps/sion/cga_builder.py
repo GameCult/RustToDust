@@ -1500,6 +1500,7 @@ def _extract_segments_from_2d_polys(
     wall_pal: int,
     is_multi_edge: bool = True,
     total_wall_h: float = -1.0,
+    source_chain: list[tuple[float, float]] | None = None,
 ) -> list[ConstructiveSegmentRecord]:
     """
     Extract exact float64 planar wall segments directly from extruded 2D wall polygons
@@ -1509,6 +1510,7 @@ def _extract_segments_from_2d_polys(
         return []
 
     plinth_cx, plinth_cz = float(plinth_fp.centroid.x), float(plinth_fp.centroid.y)
+    source_line = LineString(source_chain) if source_chain and len(source_chain) >= 2 else None
     groups: list[dict] = []
     all_edges: list[tuple[tuple[float, float], tuple[float, float], int]] = []
 
@@ -1577,11 +1579,16 @@ def _extract_segments_from_2d_polys(
             continue
         mid_x = ga["sum_x"] / ga["count"]
         mid_z = ga["sum_z"] / ga["count"]
-        out_free = not plinth_fp.contains(shapely.geometry.Point(mid_x + ga["nx"] * 0.25, mid_z + ga["nz"] * 0.25))
-        in_free = not plinth_fp.contains(shapely.geometry.Point(mid_x - ga["nx"] * 0.25, mid_z - ga["nz"] * 0.25))
-        if out_free != in_free:
-            a_is_outer = out_free
-        else:
+        if source_line is not None and float(source_line.distance(shapely.geometry.Point(mid_x, mid_z))) > 0.35:
+            continue
+        a_is_outer: bool | None = None
+        for d in (0.02, 0.06, 0.12, 0.25):
+            out_free = not plinth_fp.contains(shapely.geometry.Point(mid_x + ga["nx"] * d, mid_z + ga["nz"] * d))
+            in_free = not plinth_fp.contains(shapely.geometry.Point(mid_x - ga["nx"] * d, mid_z - ga["nz"] * d))
+            if out_free != in_free:
+                a_is_outer = out_free
+                break
+        if a_is_outer is None:
             a_is_outer = (mid_x - plinth_cx) * ga["nx"] + (mid_z - plinth_cz) * ga["nz"] >= 0.0
         if not a_is_outer:
             continue
@@ -1850,18 +1857,43 @@ def _build_multi_edge_wall_bay_geometry(
     h = y_top - y_bot
 
     parts = []
-    if out_kept_polys is not None:
-        out_kept_polys.extend(kept)
+    final_kept: list[Polygon] = []
     for kp in kept:
-        ext = [(x, -z) for x, z in kp.exterior.coords]
-        holes = [[(x, -z) for x, z in hole.coords] for hole in kp.interiors]
-        uv_poly = Polygon(ext, holes)
-        parts.append(extrude_2d_poly_prism(
-            origin, u_xz, v_xz, n_up, uv_poly,
+        kp_cur = kp
+        ext = [(x, -z) for x, z in kp_cur.exterior.coords]
+        holes = [[(x, -z) for x, z in hole.coords] for hole in kp_cur.interiors]
+        wp = extrude_2d_poly_prism(
+            origin, u_xz, v_xz, n_up, Polygon(ext, holes),
             0.0, h,
             mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
             ao_top=225, ao_bot=185, ao_side=215,
-        ))
+        )
+        if len(wp[0]) > 0:
+            wq = np.round(wp[0].reshape(-1, 3) * 250.0).astype(np.int64)
+            _, _wi, _wn = np.unique(
+                np.ascontiguousarray(wq).view(np.dtype((np.void, 24))).ravel(),
+                return_index=True, return_inverse=True,
+            )
+            wo, wnm, wd = check_mesh_watertight(wq[_wi], _wn)
+            if wo or wnm or wd:
+                kp_healed = _clean_polygon_2d(
+                    kp_cur.buffer(-0.03, join_style="bevel").buffer(0.03, join_style="bevel"),
+                    min_area=0.05,
+                )
+                if kp_healed is not None:
+                    kp_cur = kp_healed
+                    ext = [(x, -z) for x, z in kp_cur.exterior.coords]
+                    holes = [[(x, -z) for x, z in hole.coords] for hole in kp_cur.interiors]
+                    wp = extrude_2d_poly_prism(
+                        origin, u_xz, v_xz, n_up, Polygon(ext, holes),
+                        0.0, h,
+                        mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
+                        ao_top=225, ao_bot=185, ao_side=215,
+                    )
+        final_kept.append(kp_cur)
+        parts.append(wp)
+    if out_kept_polys is not None:
+        out_kept_polys.extend(final_kept)
     return _concat_parts(parts) if len(parts) > 1 else parts[0]
 
 
@@ -4196,16 +4228,20 @@ def _outward_normal_2d(sa_2d: np.ndarray, sb_2d: np.ndarray, poly: Polygon) -> n
     tx, tz = float(dv[0] / elen), float(dv[1] / elen)
     n_cand = np.array([tz, -tx], dtype=np.float64)
     mid = 0.5 * (sa_2d + sb_2d)
-    if poly.contains(shapely.geometry.Point(float(mid[0] + n_cand[0] * 0.25), float(mid[1] + n_cand[1] * 0.25))):
-        n_cand = -n_cand
+    for d in (0.02, 0.06, 0.12, 0.25):
+        in_pos = poly.contains(shapely.geometry.Point(float(mid[0] + n_cand[0] * d), float(mid[1] + n_cand[1] * d)))
+        in_neg = poly.contains(shapely.geometry.Point(float(mid[0] - n_cand[0] * d), float(mid[1] - n_cand[1] * d)))
+        if in_pos and not in_neg:
+            return -n_cand
+        if in_neg and not in_pos:
+            return n_cand
     return n_cand
 
 
 def _compute_seg_ground_y(g_s_min: float, g_s_max: float, g_s_med: float) -> float:
-    """Use symmetric median when spread <= 0.60 m; cap above g_s_min + 0.45 m on steeper cuts to prevent floating."""
-    if (g_s_max - g_s_min) <= 0.60:
-        return float(g_s_med)
-    return float(min(g_s_med, g_s_min + 0.45))
+    """Use symmetric median ground elevation along the edge segment so single-end curb/cliff drops never drag it underground."""
+    del g_s_min, g_s_max
+    return float(g_s_med)
 
 
 def _subdivide_edge_slope(
@@ -4378,12 +4414,26 @@ def build_cga_building(
     plinth_fps.sort(key=lambda p: p.area, reverse=True)
     plinth_fp = plinth_fps[0]
 
-    # Sample terrain height across the FINAL baked Plinth footprint polygons & boundary vertices
+    # Sample terrain height across the FINAL baked Plinth footprint polygons & 1.0m-sampled exterior rings
     all_plinth_ground_fps = plinth_fps + ([valere_ne_spur_fp] if valere_ne_spur_fp is not None else [])
     terrain_min_y, terrain_max_y = _sample_terrain_over_polygons(all_plinth_ground_fps, sample_terrain_fn)
-    ext_xs = np.array([p[0] for pfp in all_plinth_ground_fps for p in pfp.exterior.coords], dtype=np.float64)
-    ext_zs = np.array([p[1] for pfp in all_plinth_ground_fps for p in pfp.exterior.coords], dtype=np.float64)
-    if len(ext_xs) > 0:
+    ext_xs_list: list[float] = []
+    ext_zs_list: list[float] = []
+    for pfp in all_plinth_ground_fps:
+        for p in pfp.exterior.coords:
+            ext_xs_list.append(float(p[0]))
+            ext_zs_list.append(float(p[1]))
+        ext_line = LineString(pfp.exterior.coords)
+        elen = float(ext_line.length)
+        if elen > 1.0:
+            n_samp = max(2, int(math.ceil(elen)))
+            for si in range(1, n_samp):
+                pt_s = ext_line.interpolate(si * elen / n_samp)
+                ext_xs_list.append(float(pt_s.x))
+                ext_zs_list.append(float(pt_s.y))
+    if ext_xs_list:
+        ext_xs = np.asarray(ext_xs_list, dtype=np.float64)
+        ext_zs = np.asarray(ext_zs_list, dtype=np.float64)
         ext_vals = np.asarray(sample_terrain_fn(ext_xs, ext_zs), dtype=np.float64)
         terrain_min_y = min(terrain_min_y, float(np.min(ext_vals)))
         terrain_max_y = max(terrain_max_y, float(np.max(ext_vals)))
@@ -5151,27 +5201,25 @@ def build_cga_building(
             c_list: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
             any_hw = False
             zone_segs: list[ConstructiveSegmentRecord] = []
-            placed_runs: list[tuple[np.ndarray, np.ndarray, float, float]] = []
+            placed_runs: list[tuple[float, float, float, float, float, float]] = []
 
             for r_idx, run in enumerate(runs):
                 run_yb = float(run[0]["seg_y_bot"])
                 run_yt = float(run[0]["eff_top"])
                 run_ge = bool(run[0]["is_ground_entry"])
-                # Guarantee >= 5cm Y separation from any adjacent run in the same zone (prevents int16 non-manifold edges)
+                # Guarantee >= 5cm Y separation from any overlapping/adjacent run in the same zone (prevents int16 non-manifold edges)
                 run_yb_mesh = run_yb
                 run_yt_mesh = run_yt
-                r_sa = run[0]["sa"]
-                r_sb = run[-1]["sb"]
-                for _ in range(16):
+                r_pts_2d = [run[0]["sa"]] + [ss["sb"] for ss in run]
+                rx0 = min(float(p[0]) for p in r_pts_2d)
+                rz0 = min(float(p[1]) for p in r_pts_2d)
+                rx1 = max(float(p[0]) for p in r_pts_2d)
+                rz1 = max(float(p[1]) for p in r_pts_2d)
+                for _ in range(64):
                     clash_b = False
                     clash_t = False
-                    for p_sa, p_sb, p_yb, p_yt in placed_runs:
-                        near = (
-                            float(np.linalg.norm(r_sa - p_sa)) < 0.85
-                            or float(np.linalg.norm(r_sa - p_sb)) < 0.85
-                            or float(np.linalg.norm(r_sb - p_sa)) < 0.85
-                            or float(np.linalg.norm(r_sb - p_sb)) < 0.85
-                        )
+                    for px0, pz0, px1, pz1, p_yb, p_yt in placed_runs:
+                        near = not (rx1 + 0.85 < px0 or px1 + 0.85 < rx0 or rz1 + 0.85 < pz0 or pz1 + 0.85 < rz0)
                         if near:
                             if abs(p_yb - run_yb_mesh) < 0.045 or abs(p_yt - run_yb_mesh) < 0.045:
                                 clash_b = True
@@ -5184,9 +5232,8 @@ def build_cga_building(
                     if clash_t:
                         run_yt_mesh += 0.048
                 if run_yt_mesh - run_yb_mesh < 0.35:
-                    run_yb_mesh = run_yb
-                    run_yt_mesh = max(run_yt, run_yb + 0.40)
-                placed_runs.append((r_sa, r_sb, run_yb_mesh, run_yt_mesh))
+                    run_yt_mesh = run_yb_mesh + 0.40
+                placed_runs.append((rx0, rz0, rx1, rz1, run_yb_mesh, run_yt_mesh))
 
                 if len(run) == 1 and not is_multi_orig:
                     ss0 = run[0]
@@ -5237,7 +5284,7 @@ def build_cga_building(
                     segs_r = _extract_segments_from_2d_polys(
                         kept_r, fp_poly, run_yb_mesh, run_yt_mesh,
                         micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
-                        total_wall_h=tot_wall_h,
+                        total_wall_h=tot_wall_h, source_chain=run_pts,
                     )
                     rp_r = _build_multi_edge_render_parts(
                         run_pts, segs_r, cp_r, run_yb_mesh, run_yt_mesh, w_thick,
@@ -5826,8 +5873,21 @@ def build_cga_building(
                                 sa_e = np.array(ch[ei], dtype=np.float64)
                                 sb_e = np.array(ch[ei + 1], dtype=np.float64)
                                 for ss in _subdivide_edge_slope(sa_e, sb_e, wing_fp, ground_edge_fn, allow_subdivide=True):
+                                    seg_line = LineString([
+                                        (float(ss["sa"][0]), float(ss["sa"][1])),
+                                        (float(ss["sb"][0]), float(ss["sb"][1])),
+                                    ])
+                                    seg_mid = 0.5 * (ss["sa"] + ss["sb"])
+                                    faces_into_plinth = any(
+                                        plinth_fp.contains(shapely.geometry.Point(
+                                            float(seg_mid[0] + ss["n_out"][0] * d),
+                                            float(seg_mid[1] + ss["n_out"][1] * d),
+                                        ))
+                                        for d in (0.10, 0.25)
+                                    )
+                                    on_plinth_ext = (float(seg_line.distance(plinth_fp.exterior)) < 0.60) and (not faces_into_plinth)
                                     seg_gy = ss["seg_ground_y"]
-                                    if layer_under_y > seg_gy + 0.35:
+                                    if (not on_plinth_ext) or layer_under_y > seg_gy + 0.35:
                                         w_yb = float(layer_under_y)
                                         is_ge = False
                                     else:
@@ -8302,6 +8362,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             wall_boxes_xz: list[tuple[float, float, float, float]] = []
             slab_boxes_xz: list[tuple[float, float, float, float]] = []
             roof_bmax_ys: list[float] = []
+            has_any_wallbay = False
 
             for zi in range(z_cnt):
                 rv_cnt, ri_cnt, cv_cnt, ci_cnt = slice_hdrs[s_ptr]
@@ -8357,6 +8418,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                             acute_wall_needles += n_needles
                             acute_needle_bids.append(int(bid))
                 elif z_kind == ZONE_WALL_BAY:
+                    has_any_wallbay = True
                     wb_min_y = float(c_pos[:, 1].min())
                     wb_h = float(c_pos[:, 1].max() - wb_min_y)
                     if wb_h < min_wallbay_height:
@@ -8420,7 +8482,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             is_open_pier_struct = any(
                 k in b_name_cur for k in ("Pont de Chandoline", "Stade", "SBB Catenary", "Mur en pierres")
             ) or (bid < len(buildings_meta) and buildings_meta[bid][4] == MICRO_CIVIC and not slab_boxes_xz and len(wall_boxes_xz) >= 6)
-            if plinth_top_polys and wall_top_polys and not is_open_pier_struct:
+            if has_any_wallbay and plinth_top_polys and wall_top_polys and not is_open_pier_struct:
                 pu = plinth_union_poly if plinth_union_poly is not None else unary_union(plinth_top_polys)
                 primary_plinth = max(pu.geoms, key=lambda g: g.area) if hasattr(pu, "geoms") else pu
                 wu = unary_union(wall_top_polys).buffer(0.30)

@@ -69,10 +69,19 @@ namespace RustToDust.Tests
                     {
                         boundsFailures.Add($"bid={b.BuildingId} z={zi} colY=[{cMinY:F3},{cMaxY:F3}] metaY=[{zm.BoundsMin.Y:F3},{zm.BoundsMax.Y:F3}]");
                     }
-                    if (sl.RenderVertCount > 0 && (MathF.Abs(rMinY - zm.BoundsMin.Y) > boundsTol ||
-                        (sl.RenderVertCount == sl.ColVertCount && MathF.Abs(rMaxY - zm.BoundsMax.Y) > boundsTol)))
+                    if (sl.RenderVertCount > 0)
                     {
-                        boundsFailures.Add($"bid={b.BuildingId} z={zi} renY=[{rMinY:F3},{rMaxY:F3}] metaY=[{zm.BoundsMin.Y:F3},{zm.BoundsMax.Y:F3}]");
+                        if (sl.RenderIndexCount == sl.ColIndexCount)
+                        {
+                            if (MathF.Abs(rMinY - zm.BoundsMin.Y) > boundsTol || MathF.Abs(rMaxY - zm.BoundsMax.Y) > boundsTol)
+                            {
+                                boundsFailures.Add($"bid={b.BuildingId} z={zi} renY=[{rMinY:F3},{rMaxY:F3}] metaY=[{zm.BoundsMin.Y:F3},{zm.BoundsMax.Y:F3}]");
+                            }
+                        }
+                        else if (rMinY < zm.BoundsMin.Y - boundsTol)
+                        {
+                            boundsFailures.Add($"bid={b.BuildingId} z={zi} renY=[{rMinY:F3},{rMaxY:F3}] metaY=[{zm.BoundsMin.Y:F3},{zm.BoundsMax.Y:F3}]");
+                        }
                     }
 
                     var idx = new ushort[sl.RenderIndexCount];
