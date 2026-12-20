@@ -39,6 +39,7 @@ public partial class WorldPropRenderer : Node3D
     }
 
     private readonly PropBatch[] _batches = new PropBatch[8]; // 0..5 props + 6 flagpoles + 7 shelter glass
+    private SionCuratedPropsRenderer? _curated;
     private SionPropCatalog? _boundCatalog;
     private PrecomputedProp[] _precomputed = Array.Empty<PrecomputedProp>();
     private Shader? _flagShader;
@@ -55,6 +56,8 @@ public partial class WorldPropRenderer : Node3D
     public bool IsBuilt => _assetsBuilt && _boundCatalog is not null;
     public int TotalPropCount => _boundCatalog?.Count ?? 0;
     public int VisiblePropCount { get; private set; }
+    public int CuratedPropCount => _curated?.TotalPropCount ?? 0;
+    public int CuratedVisiblePropCount => _curated?.VisiblePropCount ?? 0;
     public bool HasTransparentShelterGlass =>
         _glassMat is not null &&
         _glassMat.Transparency == BaseMaterial3D.TransparencyEnum.Alpha &&
@@ -70,6 +73,7 @@ public partial class WorldPropRenderer : Node3D
                 ? GeometryInstance3D.ShadowCastingSetting.On
                 : GeometryInstance3D.ShadowCastingSetting.Off;
         }
+        _curated?.ApplyGraphicsSettings(settings);
     }
 
     public void Invalidate()
@@ -77,13 +81,22 @@ public partial class WorldPropRenderer : Node3D
         _lastCamPos = new Vector3(float.NaN, float.NaN, float.NaN);
         _lastCamFwdXz = new Vector2(0f, 1f);
         _lastCamConeActive = false;
+        _curated?.Invalidate();
     }
 
     public void Sync(MatchState state, Vector3 camPos)
     {
-        if (state.MapKind != ArenaMapKind.Sion || state.SionMap is null || state.SionMap.Props.Count == 0)
+        if (state.MapKind != ArenaMapKind.Sion || state.SionMap is null)
         {
+            _curated?.HideProps();
             Visible = false;
+            return;
+        }
+        Visible = true;
+        EnsureCuratedInitialized();
+        _curated!.Sync(state.SionMap, camPos);
+        if (state.SionMap.Props.Count == 0)
+        {
             return;
         }
         SyncInternal(state.SionMap.Props, camPos);
@@ -91,12 +104,25 @@ public partial class WorldPropRenderer : Node3D
 
     public void SyncBackdrop(SionMapData sionMap, Vector3 camPos)
     {
+        Visible = true;
+        EnsureCuratedInitialized();
+        _curated!.Sync(sionMap, camPos);
         if (sionMap.Props.Count == 0)
         {
-            Visible = false;
             return;
         }
         SyncInternal(sionMap.Props, camPos);
+    }
+
+    private void EnsureCuratedInitialized()
+    {
+        if (_curated is not null)
+        {
+            return;
+        }
+        _curated = new SionCuratedPropsRenderer { Name = "CuratedProps" };
+        AddChild(_curated);
+        _curated.SetShadowsEnabled(_lodBudget.ShelterShadow);
     }
 
     private void SyncInternal(SionPropCatalog catalog, Vector3 camPos)
