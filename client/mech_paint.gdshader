@@ -32,7 +32,7 @@ uniform vec4 dust_color : source_color = vec4(0.451, 0.431, 0.388, 1.0);
 uniform float wear : hint_range(0.0, 2.5) = 0.95;
 uniform vec4 chip_color : source_color = vec4(0.460, 0.470, 0.465, 1.0);
 uniform float chip_metallic : hint_range(0.0, 1.0) = 0.85;
-uniform float chip_roughness : hint_range(0.0, 1.0) = 0.28;
+uniform float chip_roughness : hint_range(0.0, 1.0) = 0.22;
 uniform vec4 primer_color : source_color = vec4(0.345, 0.325, 0.286, 1.0);
 
 uniform float mud : hint_range(0.0, 2.0) = 1.0;
@@ -57,6 +57,7 @@ varying float v_heat;
 varying float v_reentry;
 varying float v_role;
 varying float v_alpha;
+varying float v_cam_dist;
 
 // Safe remapping helper supporting inverted bounds (lo > hi) without GLSL smoothstep UB.
 float map_range(float v, float lo, float hi, float out_lo, float out_hi) {
@@ -135,6 +136,7 @@ void vertex() {
 		: clamp(max(INSTANCE_CUSTOM.y, heat_glow), 0.0, 1.0);
 	v_role = INSTANCE_CUSTOM.z;
 	v_alpha = use_vertex_material ? clamp(INSTANCE_CUSTOM.w, 0.0, 1.0) : 1.0;
+	v_cam_dist = length((MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
 }
 
 void fragment() {
@@ -152,6 +154,8 @@ void fragment() {
 	float mat_mud = mud;
 	float mat_grime = grime;
 	float mat_static_emit = 0.0;
+	float mat_coat = 0.55;
+	float mat_coat_rgh = 0.22;
 	if (use_vertex_material) {
 		int band = int(floor((v_mat_data.w + 0.5) * 0.5));
 		mat_rough = clamp(v_mat_data.w - float(band) * 2.0, 0.08, 0.95);
@@ -159,10 +163,16 @@ void fragment() {
 		int role = clamp(int(floor(v_role + 0.5)), 0, 255);
 		if (band == 0) {
 			mat_metal = 0.12;
+			mat_coat = 0.40;
+			mat_coat_rgh = 0.24;
 		} else if (band == 1) {
 			mat_metal = 0.55;
+			mat_coat = 0.22;
+			mat_coat_rgh = 0.28;
 		} else if (band == 2) {
 			mat_metal = 0.85;
+			mat_coat = 0.0;
+			mat_coat_rgh = 0.35;
 		} else if (band == 3) {
 			if (use_palette_lut) {
 				vec4 armor_rgba = texelFetch(paint_palette_lut, ivec2(0, role), 0);
@@ -175,6 +185,8 @@ void fragment() {
 				mat_metal = 0.28;
 				mat_rough = 0.58;
 			}
+			mat_coat = 0.62;
+			mat_coat_rgh = 0.20;
 		} else if (band == 4) {
 			if (use_palette_lut) {
 				vec4 accent_rgba = texelFetch(paint_palette_lut, ivec2(1, role), 0);
@@ -188,6 +200,8 @@ void fragment() {
 				mat_metal = 0.18;
 				mat_rough = 0.44;
 			}
+			mat_coat = 0.78;
+			mat_coat_rgh = 0.14;
 		} else if (band == 5) {
 			if (use_palette_lut) {
 				vec4 glow_rgba = texelFetch(paint_palette_lut, ivec2(2, role), 0);
@@ -199,18 +213,28 @@ void fragment() {
 			mat_static_emit = 1.85;
 			mat_wear = 0.0;
 			mat_mud = 0.0;
+			mat_coat = 0.45;
+			mat_coat_rgh = 0.08;
 		} else if (band == 6) {
 			mat_metal = 0.26;
+			mat_coat = 0.34;
+			mat_coat_rgh = 0.26;
 		} else if (band == 7) {
 			mat_metal = 0.02;
 			mat_wear = 0.0;
+			mat_coat = 0.0;
+			mat_coat_rgh = 0.50;
 		} else if (band == 8) {
 			mat_metal = 0.35;
 			mat_wear = 0.0;
 			mat_mud = 0.0;
 			mat_grime = 0.15;
+			mat_coat = 0.92;
+			mat_coat_rgh = 0.06;
 		} else {
 			mat_metal = 0.65;
+			mat_coat = 0.0;
+			mat_coat_rgh = 0.35;
 		}
 	}
 
@@ -223,18 +247,30 @@ void fragment() {
 	float island_rand = clamp(v_color.b, 0.0, 1.0);
 	float height_m = clamp(v_color.a, 0.0, 1.0) * 6.0;
 
-	// Shared rotated multi-scale 3D noise basis (5 lookups total vs 352 hashes across 6 layers)
-	const mat3 rot = mat3(
-		vec3(0.80, -0.48, 0.36),
-		vec3(0.60, 0.64, -0.48),
-		vec3(0.00, 0.60, 0.80)
-	);
-	vec3 rpos = rot * pos;
-	float n_macro = noise3d(pos * 0.85);
-	float n_mid = noise3d(rpos * 3.8 + vec3(17.3, 9.1, 23.7));
-	float n_fine = noise3d(pos * 10.5 + vec3(5.7, 31.4, 11.2));
-	float n_speck = noise3d(rpos * 27.0 + vec3(11.1, 3.7, 19.4));
-	float n_streak = noise3d(pos * vec3(13.0, 0.5, 13.0));
+	// Distance-gated rotated multi-scale 3D noise basis:
+	//   < 28m: 5x noise3d() | 28..65m: 2x noise3d() | >= 65m: 0x noise3d()
+	float n_macro = 0.5;
+	float n_mid = 0.5;
+	float n_fine = 0.5;
+	float n_speck = 0.5;
+	float n_streak = 0.5;
+	if (v_cam_dist < 65.0) {
+		const mat3 rot = mat3(
+			vec3(0.80, -0.48, 0.36),
+			vec3(0.60, 0.64, -0.48),
+			vec3(0.00, 0.60, 0.80)
+		);
+		vec3 rpos = rot * pos;
+		float macro_fade = 1.0 - smoothstep(42.0, 65.0, v_cam_dist);
+		n_macro = mix(0.5, noise3d(pos * 0.85), macro_fade);
+		n_mid = mix(0.5, noise3d(rpos * 3.8 + vec3(17.3, 9.1, 23.7)), macro_fade);
+		if (v_cam_dist < 28.0) {
+			float fine_fade = 1.0 - smoothstep(18.0, 28.0, v_cam_dist);
+			n_fine = mix(0.5, noise3d(pos * 10.5 + vec3(5.7, 31.4, 11.2)), fine_fade);
+			n_speck = mix(0.5, noise3d(rpos * 27.0 + vec3(11.1, 3.7, 19.4)), fine_fade);
+			n_streak = mix(0.5, noise3d(pos * vec3(13.0, 0.5, 13.0)), fine_fade);
+		}
+	}
 
 	// Layer 1: Base paint + per-island tone variation + multi-octave mottle
 	float rand2 = fract(island_rand * 7.31 + 0.37);
@@ -251,11 +287,11 @@ void fragment() {
 		+ map_range(mid_n, 0.25, 0.75, -0.09, 0.09);
 	col *= clamp(1.0 + shade * mottle, 0.55, 1.35);
 
-	// Layer 2: Cavity grime darkening + roughness boost from (1 - AO)
-	float cavity = clamp(map_range(occ, 0.90, 0.42, 0.0, 1.0) * map_range(mid_n, 0.30, 0.65, 0.45, 1.0) * mat_grime, 0.0, 1.0);
-	float film = clamp(map_range(n_macro * 0.5 + n_mid * 0.5, 0.54, 0.72, 0.0, 1.0) * 0.30 * mat_grime, 0.0, 1.0);
+	// Layer 2: Deep cavity grime pooling + matte roughness boost from (1 - AO)
+	float cavity = clamp(map_range(occ, 0.90, 0.34, 0.0, 1.0) * map_range(mid_n, 0.28, 0.65, 0.52, 1.0) * mat_grime, 0.0, 1.0);
+	float film = clamp(map_range(n_macro * 0.5 + n_mid * 0.5, 0.56, 0.74, 0.0, 1.0) * 0.28 * mat_grime, 0.0, 1.0);
 	float grime_amt = max(cavity, film);
-	col = mix(col, grime_color.rgb, min(grime_amt, 0.85));
+	col = mix(col, grime_color.rgb * 0.76, min(grime_amt, 0.88));
 
 	// Layer 3: Vertical rain/oil streaks on upright surfaces boosted by cavity
 	float upright = map_range(abs(up), 0.80, 0.35, 0.0, 1.0);
@@ -271,16 +307,18 @@ void fragment() {
 	float dust_amt = clamp(map_range(up, 0.45, 0.95, 0.0, 1.0) * map_range(mid_n, 0.25, 0.70, 0.25, 1.0) * dust * 0.55, 0.0, 1.0);
 	col = mix(col, dust_color.rgb, dust_amt);
 
-	// Layer 5: Metallic edge chipping + thin primer_color halo from edge_curvature * noise
+	// Layer 5: Crisp metallic edge-wear chipping + recessed paint lip & primer halo
 	float exposed = map_range(occ, 0.42, 0.88, 0.0, 1.0);
-	float edge_sharp = pow(edge, 1.85);
-	float chip_n = map_range(n_mid * 0.6 + n_fine * 0.4, 0.30, 0.72, 0.0, 0.44)
-		+ map_range(n_speck, 0.30, 0.70, -0.06, 0.06);
-	float wear_level = chip_n + edge_sharp * exposed * mat_wear * 0.56;
-	float scuff = map_range(mid_n, 0.68, 0.72, 0.0, 1.0) * clamp(mat_wear / 1.8, 0.0, 1.0) * 0.55;
-	float chip_metal_mask = clamp(max(map_range(wear_level, 0.76, 0.80, 0.0, 1.0), scuff * 0.85), 0.0, 1.0);
-	float primer_mask = clamp(max(map_range(wear_level, 0.71, 0.75, 0.0, 1.0), scuff), 0.0, 1.0);
-	col = mix(col, primer_color.rgb, primer_mask * 0.75);
+	float edge_sharp = pow(edge, 1.62);
+	float chip_n = map_range(n_mid * 0.55 + n_fine * 0.45, 0.34, 0.72, 0.0, 0.34)
+		+ map_range(n_speck, 0.30, 0.70, -0.05, 0.05);
+	float wear_level = chip_n + edge_sharp * exposed * mat_wear * 0.68;
+	float scuff = map_range(mid_n, 0.76, 0.80, 0.0, 1.0) * clamp(mat_wear / 2.2, 0.0, 1.0) * 0.30;
+	float chip_metal_mask = clamp(max(map_range(wear_level, 0.72, 0.77, 0.0, 1.0), scuff * 0.80), 0.0, 1.0);
+	float primer_mask = clamp(max(map_range(wear_level, 0.67, 0.72, 0.0, 1.0), scuff), 0.0, 1.0);
+	// Subtle darkened paint lip around peeled edges sells physical enamel thickness
+	col *= 1.0 - (primer_mask * (1.0 - chip_metal_mask)) * 0.14;
+	col = mix(col, primer_color.rgb, primer_mask * 0.72);
 	col = mix(col, chip_color.rgb, chip_metal_mask);
 
 	// Layer 6: Lower-hull/foot mud & wet gloss driven by rest_height (COLOR.a)
@@ -330,10 +368,18 @@ void fragment() {
 		heat_emission = heat_col * (pow(v_heat, 1.35) * heat_mod * heat_emission_energy);
 	}
 
+	// Industrial clearcoat enamel separated cleanly from matte grime, primer, mud, dust, scorch & bare steel chips
+	float clearcoat_mask = (1.0 - mud_amt) * (1.0 - grime_amt * 0.85) * (1.0 - scorch_mask) * (1.0 - chip_metal_mask) * (1.0 - primer_mask * 0.85);
+	float out_coat = clamp(mat_coat * clearcoat_mask + wet_amt * 0.22 * (1.0 - mud_amt) * (1.0 - scorch_mask), 0.0, 1.0);
+	float out_coat_rgh = clamp(mix(mat_coat_rgh, 0.52, dust_amt * 0.85) - wet_amt * 0.08, 0.05, 0.65);
+
 	ALBEDO = col;
 	METALLIC = clamp(out_metallic, 0.0, 1.0);
 	ROUGHNESS = out_rough;
-	AO = mix(1.0, occ, 0.65);
-	AO_LIGHT_AFFECT = 0.65;
+	SPECULAR = mix(0.46, 0.64, clamp(out_coat + chip_metal_mask * 0.5, 0.0, 1.0));
+	CLEARCOAT = out_coat;
+	CLEARCOAT_ROUGHNESS = out_coat_rgh;
+	AO = mix(1.0, occ, 0.76);
+	AO_LIGHT_AFFECT = 0.72;
 	EMISSION = mat_base_col * mat_static_emit + heat_emission;
 }

@@ -107,7 +107,7 @@ void eval_old_town_inlay(
 	float aa_shape = min(aa_xz, 0.10);
 	out_inlay = smoothstep(-aa_shape, aa_shape, d_poly);
 	out_mortar = (1.0 - smoothstep(0.0, 0.018 + aa_shape, abs(d_poly))) * smoothstep(-0.025, 0.005, d_poly);
-	out_tint = mix(0.94, 1.06, hash21(cell_id + vec2(67.2, 23.8)));
+	out_tint = mix(0.85, 1.13, hash21(cell_id + vec2(67.2, 23.8)));
 }
 
 void eval_plaza_granite_bands(
@@ -141,7 +141,7 @@ void eval_plaza_granite_bands(
 	float j_mask = 1.0 - smoothstep(0.008, 0.016 + aa_b, j_along);
 	out_mortar = max(out_mortar, j_mask * out_band);
 	float band_id = (d1 < d2) ? floor(p1.x / spacing) : (floor(p2.x / spacing) + 37.0);
-	out_tint = mix(0.95, 1.05, hash21(vec2(floor(along / 0.95), band_id)));
+	out_tint = mix(0.86, 1.12, hash21(vec2(floor(along / 0.95), band_id)));
 }
 
 // Reconstruct world-space normal from OpenGL tangent-space normal (nx, ny) sampled via BC5 RgtcRg
@@ -310,23 +310,25 @@ void fragment() {
 			float tr = (abs(v_m) - (lane_off + 0.72)) / 0.34;
 			float track_l = exp(-(tl * tl));
 			float track_r = exp(-(tr * tr));
-			float tire_wear = clamp(max(track_l, track_r), 0.0, 1.0) * smoothstep(2.2, 3.0, w_road);
+			float tire_wear = clamp(max(track_l, track_r), 0.0, 1.0) * smoothstep(2.2, 3.0, w_road) * mix(0.76, 1.10, macro_h);
+			tire_wear = clamp(tire_wear, 0.0, 1.0);
 
 			float tc = abs(v_m) / 0.55;
-			float crown_dust = exp(-(tc * tc)) * 0.05;
-			float gutter_dust = (1.0 - smoothstep(0.10, 0.42, curb_d)) * 0.04;
-			vec3 target_asph = vec3(0.108, 0.110, 0.116) * mix(0.92, 1.08, macro_h);
-			target_asph *= (1.0 + crown_dust + gutter_dust) * mix(1.0, 0.85, tire_wear);
+			float crown_dust = exp(-(tc * tc)) * 0.07;
+			float gutter_dust = (1.0 - smoothstep(0.10, 0.45, curb_d)) * 0.05;
+			vec3 target_asph = vec3(0.108, 0.110, 0.116) * mix(0.90, 1.10, macro_h);
+			target_asph *= mix(vec3(1.0), vec3(1.06, 1.02, 0.94), clamp(crown_dust + gutter_dust, 0.0, 1.0) * 1.35);
+			target_asph *= mix(1.0, 0.78, tire_wear);
 			alb = anchor_pbr_albedo(target_asph, p_alb, 4, 0.46);
 
 			// Crisp 0.26m gutter silt & contact AO band hugging granite curbstones
-			alb *= mix(0.80, 1.0, smoothstep(0.0, 0.26, curb_d));
+			alb *= mix(0.78, 1.0, smoothstep(0.0, 0.26, curb_d));
 
-			rough = clamp(mix(mix(p_ormh.g, 0.88, 0.30), 0.68, tire_wear), 0.58, 0.94);
+			rough = clamp(mix(mix(p_ormh.g, 0.89, 0.30), 0.56, tire_wear), 0.52, 0.95);
 			spec_val = mix(p_ormh.b, 0.54, tire_wear * 0.55);
 			pbr_ao = p_ormh.r;
 			surf_h = p_ormh.a;
-			world_normal = apply_xz_tangent_normal(wn, p_n_rg, 0.82 * normal_fade);
+			world_normal = apply_xz_tangent_normal(wn, p_n_rg, mix(0.86, 0.66, tire_wear) * normal_fade);
 
 			// Hairline tar crack-seal seams meandering subtly across weathered asphalt patches
 			if ((v_feat & 64) == 0 && cam_dist < 65.0) {
@@ -401,15 +403,31 @@ void fragment() {
 			vec3 target_pave = (v_surf == 4)
 				? vec3(0.212, 0.194, 0.180)
 				: vec3(0.170, 0.156, 0.148);
-			target_pave *= mix(0.93, 1.07, macro_h);
+			target_pave *= mix(0.83, 1.17, macro_h);
 			float direct_w = (v_surf == 4) ? 0.54 : 0.46;
 			alb = anchor_pbr_albedo(target_pave, p_alb, 3, direct_w);
 
-			rough = clamp(p_ormh.g, 0.58, 0.94);
-			spec_val = p_ormh.b;
 			pbr_ao = p_ormh.r;
 			surf_h = p_ormh.a;
-			world_normal = apply_xz_tangent_normal(wn, p_n_rg, 0.95 * normal_fade);
+			// Dry-weather porphyry variation, warm mineral mortar joints, shaded crevice moss & worn crown sheen
+			float stone_drift = vnoise2(wp.xz * 0.34 + vec2(7.3, -4.1));
+			vec3 porphyry_tint = mix(vec3(0.91, 0.93, 0.99), vec3(1.10, 0.98, 0.90), stone_drift);
+			float crown = smoothstep(0.42, 0.78, surf_h);
+			float joint_mask = (1.0 - smoothstep(0.14, 0.42, surf_h)) * (1.0 - smoothstep(0.48, 0.88, pbr_ao) * 0.50);
+			vec3 warm_mortar = vec3(0.132, 0.112, 0.088);
+			float alley_shade = 1.0 - smoothstep(0.68, 0.95, v_ao);
+			if (alley_shade > 0.02) {
+				float moss_hint = alley_shade * smoothstep(0.48, 0.82, vnoise2(wp.xz * 0.95 + vec2(-2.7, 9.4))) * 0.48;
+				warm_mortar = mix(warm_mortar, vec3(0.068, 0.086, 0.048), moss_hint);
+			}
+			alb = mix(alb * porphyry_tint, warm_mortar, joint_mask * 0.56);
+
+			float lane_wear = (v_surf == 1) ? exp(-pow(v_m / max(1.6, w_road * 0.48), 2.0)) : smoothstep(0.35, 0.85, macro_h) * 0.55;
+			float dry_rough = clamp(p_ormh.g, 0.50, 0.92);
+			dry_rough = mix(dry_rough, clamp(dry_rough - 0.22 - 0.08 * lane_wear, 0.46, 0.82), crown);
+			rough = mix(dry_rough, 0.95, joint_mask * 0.85);
+			spec_val = mix(mix(p_ormh.b, 0.58, crown * (0.45 + 0.40 * lane_wear)), 0.22, joint_mask * 0.80);
+			world_normal = apply_xz_tangent_normal(wn, p_n_rg, 1.12 * normal_fade);
 
 			float inlay_fade = 1.0 - smoothstep(105.0, 175.0, cam_dist);
 			if (inlay_fade > 0.01) {
@@ -428,14 +446,15 @@ void fragment() {
 					vec2 g_n_rg;
 					vec4 g_ormh;
 					sample_street_pbr(0, wp.xz, dpx_xz, dpy_xz, 0.52, g_alb, g_n_rg, g_ormh);
-					vec3 granite_col = anchor_pbr_albedo(vec3(0.296, 0.289, 0.276) * slab_tint, g_alb, 0, 0.14);
-					vec3 granite_wn = apply_xz_tangent_normal(wn, g_n_rg, 0.35 * normal_fade);
+					vec3 granite_hue = mix(vec3(0.95, 0.96, 1.00), vec3(1.05, 1.00, 0.93), smoothstep(0.85, 1.13, slab_tint));
+					vec3 granite_col = anchor_pbr_albedo(vec3(0.296, 0.289, 0.276) * slab_tint * granite_hue, g_alb, 0, 0.14);
+					vec3 granite_wn = apply_xz_tangent_normal(wn, g_n_rg, 0.42 * normal_fade);
 
 					alb = mix(alb, granite_col, inlay_w);
-					alb *= mix(1.0, 0.62, mortar_w);
-					rough = mix(rough, clamp(g_ormh.g, 0.68, 0.90), inlay_w);
-					rough = mix(rough, 0.94, mortar_w);
-					spec_val = mix(spec_val, g_ormh.b, inlay_w);
+					alb = mix(alb, mix(alb * 0.68, vec3(0.122, 0.104, 0.082), 0.55), mortar_w);
+					rough = mix(rough, clamp(g_ormh.g - 0.10 * lane_wear, 0.54, 0.86), inlay_w);
+					rough = mix(rough, 0.95, mortar_w);
+					spec_val = mix(spec_val, mix(g_ormh.b, 0.56, 0.35 + 0.25 * lane_wear), inlay_w);
 					pbr_ao = mix(pbr_ao, g_ormh.r, inlay_w);
 					pbr_ao = mix(pbr_ao, 0.58, mortar_w);
 					surf_h = mix(surf_h, g_ormh.a, inlay_w);
@@ -485,10 +504,11 @@ void fragment() {
 			float j_dist = min(ju, 1.0 - ju);
 			float aa_curb_u = clamp(aa_u, 0.008, 0.06);
 			float joint = smoothstep(0.009, 0.018 + aa_curb_u, j_dist);
-			float curb_tint = mix(0.94, 1.05, hash21(vec2(floor(u_m), 7.0)));
+			float curb_tint = mix(0.86, 1.12, hash21(vec2(floor(u_m), 7.0)));
 			vec3 target_granite = vec3(0.302, 0.295, 0.282) * curb_tint;
 
-			alb = anchor_pbr_albedo(target_granite, g_alb, 0, 0.14) * mix(0.62, 1.0, joint);
+			alb = anchor_pbr_albedo(target_granite, g_alb, 0, 0.14);
+			alb = mix(mix(alb * 0.66, vec3(0.122, 0.104, 0.082), 0.50), alb, joint);
 			rough = clamp(mix(0.94, g_ormh.g, joint), 0.72, 0.94);
 			spec_val = g_ormh.b;
 			pbr_ao = mix(0.58, g_ormh.r, joint);

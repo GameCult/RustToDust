@@ -697,23 +697,27 @@ void eval_sion_building_fragment(
 			metal = 0.00;
 			rough = 0.84;
 		} else if (is_wall && (pal_id >= 2 && pal_id <= 6)) {
-			// World-space per-townhouse plaster variety every 15m (synchronized with SionTileMeshStaging shutter bands)
-			float house_coord = (wp.x * 0.25 + wp.z * 0.97) / 15.0;
-			float house_id = floor(house_coord);
-			float h_pick = fract(abs(sin(house_id * 12.9898 + 4.1414) * 43758.5453));
-			if (h_pick < 0.34) {
-				albedo = vec3(0.56, 0.38, 0.30);
-			} else if (h_pick < 0.62) {
-				albedo = vec3(0.66, 0.56, 0.42);
+			// Per-building Valais plaster tint (zero mid-wall world-space slicing; preserves textured crepis relief)
+			float h_pick = hash21(vec2(float(bldg_slot) * 1.73 + 0.31, float(pal_id) * 3.11 + 0.79));
+			float h_lum = hash21(vec2(float(bldg_slot) * 5.17 + 1.9, float(pal_id) * 0.83 + 4.7));
+			vec3 target_plaster;
+			if (h_pick < 0.32) {
+				target_plaster = vec3(0.46, 0.31, 0.24);
+			} else if (h_pick < 0.60) {
+				target_plaster = vec3(0.54, 0.46, 0.35);
 			} else if (h_pick < 0.82) {
-				albedo = vec3(0.60, 0.50, 0.31);
+				target_plaster = vec3(0.49, 0.40, 0.26);
 			} else {
-				albedo = vec3(0.58, 0.44, 0.35);
+				target_plaster = vec3(0.47, 0.36, 0.29);
 			}
-			// Subtle vertical townhouse party-wall seam line every 15m
-			float seam_d = min(fract(house_coord), 1.0 - fract(house_coord)) * 15.0;
-			float party_seam = 1.0 - smoothstep(0.02, 0.09, seam_d);
-			albedo *= mix(1.0, 0.80, party_seam);
+			vec3 base_pal;
+			float _m_unused;
+			float _r_unused;
+			get_palette_pbr(pal_id, base_pal, _m_unused, _r_unused);
+			float tex_lum = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+			float base_lum = max(0.06, dot(base_pal, vec3(0.2126, 0.7152, 0.0722)));
+			float crepis_detail = clamp(tex_lum / base_lum, 0.56, 1.38);
+			albedo = target_plaster * crepis_detail * mix(0.88, 1.10, h_lum);
 		}
 		// Crisp horizontal louver slats on Old Town wooden shutters (pal 12, 13, 21)
 		if ((pal_id == 12 || pal_id == 13 || pal_id == 21) && abs(base_wn.y) < 0.5 && cam_dist < 75.0) {
@@ -912,20 +916,23 @@ void eval_sion_building_fragment(
 			rough = mix(rough, 0.65, paint);
 		}
 
-		// 3. Vertical Swiss rainwater runoff streaks & capillary ground dampness (cam_dist < 110m)
-		if (is_wall && pal_id != 11 && pal_id != 21 && pal_id != 24 && pal_id != 28 && cam_dist < 110.0) {
-			float weather_fade = 1.0 - smoothstep(75.0, 110.0, cam_dist);
-			float drip = smoothstep(
-				0.45,
-				0.85,
-				value_noise(vec2(wall_u * 2.1, wp.y * 0.12)) * 0.65
-					+ value_noise(vec2(wall_u * 8.4, wp.y * 0.35)) * 0.35
-			);
-			float damp_zone = (has_dem_tex > 0.5) ? (1.0 - smoothstep(0.0, 1.25, h_local)) : 0.0;
-			float grime = clamp((drip * 0.38 * 0.68 + damp_zone * (0.50 + 0.50 * drip)) * weather_fade, 0.0, 0.88);
+		// 3. Vertical Swiss rainwater runoff streaks, under-sill/eave AO & capillary base-plinth dampness
+		if (is_wall && pal_id != 11 && pal_id != 21 && pal_id != 24 && pal_id != 28 && cam_dist < 185.0) {
+			float weather_fade = 1.0 - smoothstep(120.0, 185.0, cam_dist);
+			float streak_lo = value_noise(vec2(wall_u * 0.68, wp.y * 0.09 + 3.1));
+			float streak_hi = (cam_dist < 90.0) ? value_noise(vec2(wall_u * 2.85, wp.y * 0.28 + 11.7)) : streak_lo;
+			float drip = smoothstep(0.36, 0.84, streak_lo * 0.56 + streak_hi * 0.44);
+			float story_phase = fract(wp.y / 3.10);
+			float under_sill = smoothstep(0.02, 0.20, story_phase) * (1.0 - smoothstep(0.20, 0.50, story_phase));
+			float sill_drip = under_sill * smoothstep(0.34, 0.78, streak_hi) * 0.40;
+			float eave_ao = (1.0 - smoothstep(0.76, 0.96, edge_ao)) * 0.32;
+			float splash_h = 1.15 + 0.58 * streak_lo;
+			float damp_zone = (has_dem_tex > 0.5) ? (1.0 - smoothstep(0.0, splash_h, h_local)) : 0.0;
+			float grime = clamp((drip * 0.42 + sill_drip + eave_ao + damp_zone * (0.58 + 0.42 * drip)) * weather_fade, 0.0, 0.90);
 			if (grime > 0.01) {
-				albedo = mix(albedo, albedo * vec3(0.52, 0.54, 0.46) + vec3(0.015, 0.016, 0.013), grime * 0.56);
-				rough = mix(rough, 0.95, grime * 0.72);
+				vec3 grime_tint = mix(vec3(0.46, 0.47, 0.42), vec3(0.36, 0.39, 0.31), damp_zone);
+				albedo = mix(albedo, albedo * grime_tint + vec3(0.012, 0.013, 0.010), grime * 0.66);
+				rough = mix(rough, mix(0.95, 0.78, damp_zone * 0.45), grime * 0.76);
 			}
 		}
 
@@ -1057,6 +1064,7 @@ void eval_sion_building_fragment(
 				}
 			} else if ((pal_id >= 2 && pal_id <= 7) || pal_id == 10 || pal_id == 26) {
 				float plinth_clear = 1.0;
+				float far_weather_fade = 1.0 - smoothstep(120.0, 185.0, cam_dist);
 				if (sampled_dem || has_dem_tex > 0.5) {
 					float far_ty = terrain_y;
 					if (!sampled_dem) {
@@ -1065,10 +1073,16 @@ void eval_sion_building_fragment(
 						far_ty = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
 					}
 					float h_local = max(0.0, wp.y - far_ty);
-					float plinth_m = 1.0 - smoothstep(0.65, 1.15, h_local);
-					albedo *= mix(1.0, 0.68, plinth_m);
-					rough = mix(rough, 0.92, plinth_m);
+					float plinth_m = 1.0 - smoothstep(0.75, 1.60, h_local);
+					albedo *= mix(1.0, 0.62, plinth_m);
+					rough = mix(rough, 0.90, plinth_m);
 					plinth_clear = smoothstep(0.85, 1.30, h_local);
+				}
+				if (far_weather_fade > 0.01) {
+					float far_streak = smoothstep(0.36, 0.84, value_noise(vec2(u_m * 0.68, y_m * 0.09 + 3.1)));
+					float far_grime = clamp((far_streak * 0.34 + (1.0 - smoothstep(0.76, 0.96, edge_ao)) * 0.24) * far_weather_fade, 0.0, 0.72);
+					albedo = mix(albedo, albedo * vec3(0.46, 0.47, 0.42) + vec3(0.012, 0.013, 0.010), far_grime * 0.58);
+					rough = mix(rough, 0.94, far_grime * 0.65);
 				}
 
 				float u_phase = u_m / 2.70 + b_seed * 1.37;
