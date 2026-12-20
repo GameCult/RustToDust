@@ -220,17 +220,49 @@ class LidarGroundField:
 
     def __init__(self, raw_grid: np.ndarray, smooth_grid: np.ndarray, valid_mask: np.ndarray) -> None:
         self.raw = raw_grid        # (G, G) float32 — exact per-cell Class 2 median (filled outside valid)
-        self.smooth = smooth_grid  # (G, G) float32 — lightly smoothed over valid Class 2 cells
+        self.smooth = smooth_grid  # (G, G) float32 — despiked & lightly smoothed over valid Class 2 cells
         self.valid = valid_mask    # (G, G) bool — cells containing >= 1 raw Class 2 point
+
+    @staticmethod
+    def _despike_and_smooth(raw_filled: np.ndarray, valid: np.ndarray) -> np.ndarray:
+        """Remove isolated Class-2 LiDAR pits/spikes (e.g. -3.4 m / +2.5 m outliers inside flat plazas)
+        while preserving real retaining-wall drops and Valere/Tourbillon cliff slopes."""
+        t0 = time.perf_counter()
+        ds = 4  # 2.0 m grid (1536x1536) for fast multi-meter median reference
+        res = raw_filled.shape[0]
+        raw_ds = raw_filled.reshape(res // ds, ds, res // ds, ds).mean(axis=(1, 3))
+        med_ds = ndimage.median_filter(raw_ds, size=7)  # 14 m wide robust deck reference
+        gy_z, gy_x = np.gradient(med_ds, 2.0, 2.0)
+        slope_ds = np.hypot(gy_x, gy_z)
+        # Upsample 2 m median & slope back to 0.5 m cleanly
+        med_ref = np.repeat(np.repeat(med_ds, ds, axis=0), ds, axis=1)
+        med_ref = ndimage.gaussian_filter(med_ref, sigma=1.5, mode="nearest")
+        slope_ref = np.repeat(np.repeat(slope_ds, ds, axis=0), ds, axis=1)
+
+        # On gentle urban/plaza ground (slope <= 0.35), clamp > 0.28 m spikes/pits to the robust median deck.
+        diff = np.abs(raw_filled - med_ref)
+        is_outlier = valid & (slope_ref <= 0.35) & (diff > 0.28)
+        n_out = int(is_outlier.sum())
+        clean = np.where(is_outlier, med_ref, raw_filled).astype(np.float32)
+
+        # Light masked smoothing (sigma = 1.4 px = 0.7 m) over valid cells removes remaining cobble/plaza triangulation bumps.
+        v_f = valid.astype(np.float32)
+        num_s = ndimage.gaussian_filter(clean * v_f, sigma=1.4, mode="nearest")
+        den_s = ndimage.gaussian_filter(v_f, sigma=1.4, mode="nearest")
+        smooth = np.where(den_s > 0.05, num_s / np.maximum(den_s, 1e-5), clean).astype(np.float32)
+        smooth = np.where(~valid, clean, smooth).astype(np.float32)
+        print(f"[LiDAR H_c2] Despiked {n_out:,} flat-zone outliers (>0.28 m vs 14 m median) in {time.perf_counter() - t0:.2f}s")
+        return smooth
 
     @classmethod
     def build_from_indexed(cls, indexed_dir: Path, fallback_hm: np.ndarray | None = None, cache_path: Path | None = None) -> "LidarGroundField":
         if cache_path is not None and cache_path.exists():
             t_c = time.perf_counter()
             with np.load(cache_path) as zc:
-                raw_c, sm_c, val_c = zc["raw"], zc["smooth"], zc["valid"]
+                raw_c, _sm_c, val_c = zc["raw"], zc["smooth"], zc["valid"]
             if raw_c.shape == (C2_GRID_RES, C2_GRID_RES):
                 print(f"[LiDAR H_c2] Loaded cached {C2_GRID_RES}x{C2_GRID_RES} from {cache_path.name} ({time.perf_counter() - t_c:.2f}s)")
+                sm_c = cls._despike_and_smooth(raw_c.astype(np.float32), val_c.astype(bool))
                 return cls(raw_c, sm_c, val_c)
         t0 = time.perf_counter()
         files = sorted(indexed_dir.glob("*.npz"))
@@ -1565,10 +1597,10 @@ def build_planar_streets(
         return lidar_field.sample_scalar(x, z) - 0.5 * CROWN_M
 
     def _y_flat_c2(x: float, z: float) -> float:
-        return lidar_field.sample_scalar(x, z, use_raw=True)
+        return lidar_field.sample_scalar(x, z, use_raw=False)
 
     def _y_island(x: float, z: float) -> float:
-        return lidar_field.sample_scalar(x, z, use_raw=True)
+        return lidar_field.sample_scalar(x, z, use_raw=False)
 
     print(f"[Planar] Built disjoint 2D layers in {time.perf_counter() - t0:.2f}s — triangulating tiles...")
 

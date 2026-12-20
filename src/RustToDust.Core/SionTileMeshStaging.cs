@@ -102,6 +102,160 @@ namespace RustToDust.Core
     {
         public const float MinKitSegmentSpanUM = 1.6f;
         public const float MinKitSegmentSpanYM = 1.8f;
+        public const float NarrowAlleyNoAwningClearWidthM = 4.5f;
+
+        private readonly record struct NearbyWallSeg(
+            ushort BuildingId,
+            float Ax,
+            float Az,
+            float Bx,
+            float Bz,
+            float YBot,
+            float YTop);
+
+        private sealed class NearbyWallIndex
+        {
+            private const float CellSizeM = 8.0f;
+            private readonly Dictionary<(int Cx, int Cz), List<NearbyWallSeg>> _cells = new();
+
+            public static NearbyWallIndex BuildForTile(SionCityCatalog catalog, int centerTx, int centerTz)
+            {
+                var idx = new NearbyWallIndex();
+                for (int tz = Math.Max(0, centerTz - 1); tz <= Math.Min(15, centerTz + 1); tz++)
+                {
+                    for (int tx = Math.Max(0, centerTx - 1); tx <= Math.Min(15, centerTx + 1); tx++)
+                    {
+                        if (!catalog.TryGetTileGeometry(tx, tz, out var t) || t is null)
+                        {
+                            continue;
+                        }
+                        for (int bi = 0; bi < t.Buildings.Length; bi++)
+                        {
+                            ushort bId = t.Buildings[bi].BuildingId;
+                            var zones = catalog.GetZonesForBuilding(bId);
+                            int zCnt = Math.Min((int)t.Buildings[bi].ZoneCount, zones.Length);
+                            for (int z = 0; z < zCnt; z++)
+                            {
+                                ref readonly var zm = ref zones[z];
+                                if (zm.Kind != CgaZoneKind.WallBay || !zm.IsExterior)
+                                {
+                                    continue;
+                                }
+                                if (!catalog.TryGetConstructiveZoneData(bId, z, out var zd) || zd.Segments.Length == 0)
+                                {
+                                    continue;
+                                }
+                                for (int si = 0; si < zd.Segments.Length; si++)
+                                {
+                                    ref readonly var s = ref zd.Segments[si];
+                                    if (s.UMax - s.UMin < 0.8f || s.YTop - s.YBot < 1.2f)
+                                    {
+                                        continue;
+                                    }
+                                    Vector3 a = s.LocalToWorld(s.UMin, s.YBot, 0f);
+                                    Vector3 b = s.LocalToWorld(s.UMax, s.YBot, 0f);
+                                    var rec = new NearbyWallSeg(bId, a.X, a.Z, b.X, b.Z, s.YBot, s.YTop);
+                                    int cx0 = (int)MathF.Floor(MathF.Min(a.X, b.X) / CellSizeM);
+                                    int cx1 = (int)MathF.Floor(MathF.Max(a.X, b.X) / CellSizeM);
+                                    int cz0 = (int)MathF.Floor(MathF.Min(a.Z, b.Z) / CellSizeM);
+                                    int cz1 = (int)MathF.Floor(MathF.Max(a.Z, b.Z) / CellSizeM);
+                                    for (int cz = cz0; cz <= cz1; cz++)
+                                    {
+                                        for (int cx = cx0; cx <= cx1; cx++)
+                                        {
+                                            var key = (cx, cz);
+                                            if (!idx._cells.TryGetValue(key, out var list))
+                                            {
+                                                list = new List<NearbyWallSeg>(8);
+                                                idx._cells[key] = list;
+                                            }
+                                            list.Add(rec);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return idx;
+            }
+
+            public bool HasOpposingWallWithin(
+                ushort selfBuildingId,
+                Vector3 bayOrigin,
+                Vector3 nOut,
+                float y0,
+                float y1,
+                float maxDistM)
+            {
+                float ox = bayOrigin.X;
+                float oz = bayOrigin.Z;
+                float nx = nOut.X;
+                float nz = nOut.Z;
+                float nLen = MathF.Sqrt(nx * nx + nz * nz);
+                if (nLen < 1e-4f)
+                {
+                    return false;
+                }
+                nx /= nLen;
+                nz /= nLen;
+
+                float maxDistSq = maxDistM * maxDistM;
+                int cx0 = (int)MathF.Floor((ox - maxDistM) / CellSizeM);
+                int cx1 = (int)MathF.Floor((ox + maxDistM) / CellSizeM);
+                int cz0 = (int)MathF.Floor((oz - maxDistM) / CellSizeM);
+                int cz1 = (int)MathF.Floor((oz + maxDistM) / CellSizeM);
+
+                for (int cz = cz0; cz <= cz1; cz++)
+                {
+                    for (int cx = cx0; cx <= cx1; cx++)
+                    {
+                        if (!_cells.TryGetValue((cx, cz), out var list))
+                        {
+                            continue;
+                        }
+                        for (int i = 0; i < list.Count; i++)
+                        {
+                            var seg = list[i];
+                            if (seg.BuildingId == selfBuildingId)
+                            {
+                                continue;
+                            }
+                            if (seg.YTop < y0 - 0.5f || seg.YBot > y1 + 1.0f)
+                            {
+                                continue;
+                            }
+                            float ex = seg.Bx - seg.Ax;
+                            float ez = seg.Bz - seg.Az;
+                            float eLenSq = ex * ex + ez * ez;
+                            float t = eLenSq > 1e-6f
+                                ? Math.Clamp(((ox - seg.Ax) * ex + (oz - seg.Az) * ez) / eLenSq, 0f, 1f)
+                                : 0f;
+                            float qx = seg.Ax + ex * t;
+                            float qz = seg.Az + ez * t;
+                            float dx = qx - ox;
+                            float dz = qz - oz;
+                            float distSq = dx * dx + dz * dz;
+                            if (distSq > maxDistSq || distSq < 0.04f)
+                            {
+                                continue;
+                            }
+                            float fwd = dx * nx + dz * nz;
+                            if (fwd <= 0.25f)
+                            {
+                                continue;
+                            }
+                            float dist = MathF.Sqrt(distSq);
+                            if (fwd / dist >= 0.55f)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+        }
 
         private static readonly string[] ExcludedNamedLandmarkTokens =
         {
@@ -358,6 +512,8 @@ namespace RustToDust.Core
             }
 
             var slotLists = new List<StagedKitInstance>?[SionKitCatalog.TotalSlotCount];
+            Dictionary<string, List<StagedKitInstance>>? optionalSlotLists = null;
+            NearbyWallIndex? wallIndex = null;
             int totalCount = 0;
 
             void EmitInstance(SionKitId kit, SionKitPieceRole role, in StagedKitInstance inst)
@@ -368,6 +524,18 @@ namespace RustToDust.Core
                 {
                     list = new List<StagedKitInstance>(64);
                     slotLists[slot] = list;
+                }
+                list.Add(inst);
+                totalCount++;
+            }
+
+            void EmitOptionalInstance(string variantKey, in StagedKitInstance inst)
+            {
+                optionalSlotLists ??= new Dictionary<string, List<StagedKitInstance>>(2, StringComparer.Ordinal);
+                if (!optionalSlotLists.TryGetValue(variantKey, out var list))
+                {
+                    list = new List<StagedKitInstance>(32);
+                    optionalSlotLists[variantKey] = list;
                 }
                 list.Add(inst);
                 totalCount++;
@@ -534,11 +702,28 @@ namespace RustToDust.Core
                                     isGroundStory, isSolidFlank, nCols);
 
                                 Vector3 pos = seg.LocalToWorld(0.5f * (u0 + u1), y0, 0f);
-                                EmitInstance(kitId, role, new StagedKitInstance(
+                                var inst = new StagedKitInstance(
                                     pos,
                                     yawRad,
                                     new Vector3(scaleX, scaleY, 1f),
-                                    customData));
+                                    customData);
+
+                                // Swap OldTownHeritage GroundShop awnings out on narrow alleys (< 4.5 m clear width)
+                                // so canopies never poke across pedestrian alleys (e.g. Rue des Châteaux).
+                                string? noAwningKey = role == SionKitPieceRole.GroundShop
+                                    ? SionKitCatalog.GetOptionalGroundNoAwningKey(kitId)
+                                    : null;
+                                if (noAwningKey is not null)
+                                {
+                                    wallIndex ??= NearbyWallIndex.BuildForTile(catalog, tx, tz);
+                                    if (wallIndex.HasOpposingWallWithin(buildingId, pos, seg.N_Out, y0, y1, NarrowAlleyNoAwningClearWidthM))
+                                    {
+                                        EmitOptionalInstance(noAwningKey, in inst);
+                                        continue;
+                                    }
+                                }
+
+                                EmitInstance(kitId, role, in inst);
                             }
                         }
 
@@ -632,7 +817,20 @@ namespace RustToDust.Core
                     : Array.Empty<StagedKitInstance>();
             }
 
-            return new StagedKitTile(tx, tz, renderVer, finalSlots, totalCount);
+            Dictionary<string, StagedKitInstance[]>? finalOptionalSlots = null;
+            if (optionalSlotLists is { Count: > 0 })
+            {
+                finalOptionalSlots = new Dictionary<string, StagedKitInstance[]>(optionalSlotLists.Count, StringComparer.Ordinal);
+                foreach (var kv in optionalSlotLists)
+                {
+                    if (kv.Value.Count > 0)
+                    {
+                        finalOptionalSlots[kv.Key] = kv.Value.ToArray();
+                    }
+                }
+            }
+
+            return new StagedKitTile(tx, tz, renderVer, finalSlots, totalCount, finalOptionalSlots);
         }
 
         private static bool IsKitEligibleWallZone(in CgaZoneMeta zm) =>

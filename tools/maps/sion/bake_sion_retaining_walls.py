@@ -291,6 +291,7 @@ def _build_urban_setback_aprons(
     rstr_deck_cov: np.ndarray,
     rstr_deck_y: np.ndarray,
     rcga_bldg_mask: np.ndarray,
+    curb_edges: np.ndarray | None = None,
 ) -> tuple[dict[tuple[int, int], dict], np.ndarray, dict]:
     """
     Constructed urban ground envelope infill (operator ruling 2026-12-20: "No DEM in the city"):
@@ -317,7 +318,10 @@ def _build_urban_setback_aprons(
     # Work on 2 m (1536x1536) grid for fast, clean morphological closing & smooth elevation solve
     ds = 4
     deck_ds = rstr_deck_cov.reshape(1536, ds, 1536, ds).any(axis=(1, 3))
+    deck_ds_full = rstr_deck_cov.reshape(1536, ds, 1536, ds).all(axis=(1, 3))
     bldg_ds = rcga_bldg_mask.reshape(1536, ds, 1536, ds).any(axis=(1, 3))
+    bldg_ds_full = rcga_bldg_mask.reshape(1536, ds, 1536, ds).all(axis=(1, 3))
+    curb_ds = curb_edges.reshape(1536, ds, 1536, ds).any(axis=(1, 3)) if curb_edges is not None else np.zeros((1536, 1536), dtype=bool)
     solid_ds = deck_ds | bldg_ds
 
     # 1. Closed constructed urban envelope (10 m radius disk closes alleys, courtyards, terraces, missing lots)
@@ -353,11 +357,17 @@ def _build_urban_setback_aprons(
     ot_z = (zc_2m >= OLD_TOWN_ZMIN) & (zc_2m <= OLD_TOWN_ZMAX)
     ot_ds = ot_z[:, None] & ot_x[None, :]
 
-    flat_forecourt_ds = near_forecourt_ds & urb_ds_2m & (np.abs(hm_ds - y_near_ds) <= 0.65) & (slope_ds <= 0.14)
-    infill_closed_ds = closed_ds & (~deck_ds) & (~bldg_ds) & (np.where(ot_ds, slope_ds <= 4.5, slope_ds <= 1.65))
+    flat_forecourt_ds = near_forecourt_ds & urb_ds_2m & (np.abs(hm_ds - y_near_ds) <= 0.85) & (slope_ds <= 0.22)
+    infill_closed_ds = closed_ds & (np.where(ot_ds, slope_ds <= 4.5, slope_ds <= 1.65))
     ot_terrace_ds = ot_ds & urb_ds_2m & (dist_deck_ds <= 14.0) & (dist_bldg_ds <= 14.0) & (slope_ds <= 4.5)
 
-    apron_ds_emit = (flat_forecourt_ds | infill_closed_ds | ot_terrace_ds) & (~deck_ds) & (~bldg_ds)
+    # Extend aprons into partial sidewalk/building boundary cells (NOT curb edges or fully covered interiors)
+    # so angled facades (Place des Theatres bid=985, Rue des Chateaux bid=1444, Av de France bid=1014) and
+    # angled sidewalks leave zero bare-earth triangular wedges or floating DEM strips.
+    pure_gap_ds = (~deck_ds) & (~bldg_ds)
+    partial_bldg_ds = bldg_ds & (~bldg_ds_full) & (~deck_ds)
+    partial_deck_ds = deck_ds & (~deck_ds_full) & (~bldg_ds_full) & (~curb_ds)
+    apron_ds_emit = (flat_forecourt_ds | infill_closed_ds | ot_terrace_ds) & (pure_gap_ds | partial_bldg_ds | partial_deck_ds)
     # Drop isolated 1-cell noise specks
     lbl, _n_lbl = ndimage.label(apron_ds_emit, structure=np.ones((3, 3), dtype=bool))
     sizes = np.bincount(lbl.ravel())
@@ -368,14 +378,21 @@ def _build_urban_setback_aprons(
         return {}, np.zeros_like(rstr_deck_cov), {"apron_cells": 0, "apron_tiles": 0}
 
     # Elevation:
-    #  - Flat forecourts & shallow humps near street grade: shave humps down to min(hm, y_near)
-    #  - Terraced Old Town courtyards (elevated > 0.65 m above nearest street): follow smooth DEM terrace
+    #  - Flat forecourts & shallow humps near street/plaza grade: shave humps down to min(hm, y_near)
+    #  - Partial building-edge cells within 6 m of a deck: anchor strictly to y_near_ds so DEM slope
+    #    inside angled buildings (e.g. Place des Theatres +0.75 m) never pops aprons upward!
+    #  - Terraced Old Town courtyards (elevated > 0.85 m above nearest street): follow smooth DEM terrace
     hm_smooth = ndimage.gaussian_filter(hm_ds, sigma=0.7)
-    is_shallow = np.abs(hm_ds - y_near_ds) <= 0.65
+    is_shallow = np.abs(hm_ds - y_near_ds) <= 0.85
+    is_near_bldg_edge = partial_bldg_ds & (dist_deck_ds <= 3.0) & (np.abs(hm_ds - y_near_ds) <= 1.6)
     apron_y_ds = np.where(
-        is_shallow & (slope_ds <= 0.25),
-        np.minimum(hm_ds, y_near_ds),
-        hm_smooth,
+        is_near_bldg_edge,
+        y_near_ds,
+        np.where(
+            is_shallow & (slope_ds <= 0.25),
+            np.minimum(hm_ds, y_near_ds),
+            hm_smooth,
+        ),
     )
 
     # Blend vertex heights smoothly across apron + touching RSTR deck boundary
@@ -388,6 +405,13 @@ def _build_urban_setback_aprons(
             vy[dz : dz + 1536, dx : dx + 1536] += np.where(valid_ref, ys_ref, 0.0)
             w_sum[dz : dz + 1536, dx : dx + 1536] += valid_ref.astype(np.float64)
     vy = np.where(w_sum > 0, vy / np.maximum(1.0, w_sum), 0.0)
+
+    # Track vertices adjacent to any RSTR deck cell and recess them slightly (-4 cm) so crisp angled
+    # sidewalks/plazas ALWAYS win depth cleanly with ZERO coplanar z-fighting or white seam triangles.
+    v_touches_deck = np.zeros((1537, 1537), dtype=bool)
+    for dz in (0, 1):
+        for dx in (0, 1):
+            v_touches_deck[dz : dz + 1536, dx : dx + 1536] |= deck_ds
 
     # Emit 2x2 m quads per tile (Old Town = porphyry cobbles SURF_OLD_TOWN_PAVES, downtown = granite SURF_SIDEWALK_GRANITE)
     per_tile: dict[tuple[int, int], dict] = {}
@@ -409,11 +433,16 @@ def _build_urban_setback_aprons(
         surf_q = SURF_OLD_TOWN_PAVES if bool(ot_ds[r, c]) else SURF_SIDEWALK_GRANITE
         if surf_q == SURF_OLD_TOWN_PAVES:
             ot_quads += 1
-        # Slight 0.05 m tuck overlap between neighboring 2 m infill quads prevents hairline cracks
-        p00 = np.array([x0 - 0.05, vy[r, c], z0 - 0.05], dtype=np.float64)
-        p10 = np.array([x1 + 0.05, vy[r, c + 1], z0 - 0.05], dtype=np.float64)
-        p11 = np.array([x1 + 0.05, vy[r + 1, c + 1], z1 + 0.05], dtype=np.float64)
-        p01 = np.array([x0 - 0.05, vy[r + 1, c], z1 + 0.05], dtype=np.float64)
+        # Slight 0.05 m tuck overlap between neighboring 2 m infill quads prevents hairline cracks;
+        # recess vertices touching an angled RSTR deck by 4 cm so sidewalks/plazas never z-fight.
+        y00 = vy[r, c] - (0.04 if bool(v_touches_deck[r, c]) else 0.0)
+        y10 = vy[r, c + 1] - (0.04 if bool(v_touches_deck[r, c + 1]) else 0.0)
+        y11 = vy[r + 1, c + 1] - (0.04 if bool(v_touches_deck[r + 1, c + 1]) else 0.0)
+        y01 = vy[r + 1, c] - (0.04 if bool(v_touches_deck[r + 1, c]) else 0.0)
+        p00 = np.array([x0 - 0.05, y00, z0 - 0.05], dtype=np.float64)
+        p10 = np.array([x1 + 0.05, y10, z0 - 0.05], dtype=np.float64)
+        p11 = np.array([x1 + 0.05, y11, z1 + 0.05], dtype=np.float64)
+        p01 = np.array([x0 - 0.05, y01, z1 + 0.05], dtype=np.float64)
         _add_tri_ccw(
             b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
             p00, p01, p11, x0, x0, x1, z0, z1, z1, up_dir, (232, 232, 232), add_col=True,
@@ -1137,7 +1166,7 @@ def main() -> None:
 
     # 2. Build flat granite urban setback aprons (fixes `av_de_france` buried ground-floor doors)
     per_tile_aprons, apron_mask_6k, _apron_stats = _build_urban_setback_aprons(
-        out_dir, hm, rstr_deck_cov, rstr_deck_y, rcga_bldg_mask
+        out_dir, hm, rstr_deck_cov, rstr_deck_y, rcga_bldg_mask, curb_edges=curb_edges
     )
 
     # 3. Extract & emit real-RCGA-clipped Valais stone retaining walls along open constructed-envelope -> hillside/cliff cuts
@@ -1220,7 +1249,10 @@ def main() -> None:
     #    Keep curb_guard strictly on road-curb edges (NOT inside building interiors) and seam_guard on tile boundaries.
     struct8 = np.ones((3, 3), dtype=bool)
     union_cov = rstr_deck_cov | apron_mask_6k | rcga_bldg_mask
-    union_safe = ndimage.binary_erosion(union_cov, structure=struct8, iterations=1)
+    # Close 1 px hairline slits between decks/aprons and real RCGA buildings before outer safety erosion
+    # so zero bare-earth DEM slivers survive along facade corners (Rue des Chateaux bid=1444, Place des Theatres bid=985).
+    union_closed = ndimage.binary_closing(union_cov, structure=struct8, iterations=1)
+    union_safe = ndimage.binary_erosion(union_closed, structure=struct8, iterations=1)
     curb_guard = ndimage.binary_dilation(curb_edges, structure=struct8, iterations=1)
 
     seam_guard = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)

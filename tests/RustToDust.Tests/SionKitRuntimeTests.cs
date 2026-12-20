@@ -334,4 +334,49 @@ public sealed class SionKitRuntimeTests
                 MathF.Abs(inst.Position.Y - minGroundWallY) <= 0.05f);
         }
     }
+
+    [Fact]
+    public void OptionalOldTownNoAwningVariant_DecodesWithoutAwningAndGatesNarrowAlleys()
+    {
+        Assert.Equal(7, SionKitCatalog.RoleCount);
+        Assert.Equal(28, SionKitCatalog.TotalSlotCount);
+
+        string root = LocateRepoRoot();
+        string key = Assert.IsType<string>(SionKitCatalog.GetOptionalGroundNoAwningKey(SionKitId.OldTownHeritage));
+        string baseFull = Path.Combine(root, SionKitCatalog.GetOptionalRelativeGlbPath(SionKitId.OldTownHeritage, key).Replace('/', Path.DirectorySeparatorChar));
+        string lod1Full = baseFull[..^4] + "_lod1.glb";
+        Assert.True(File.Exists(baseFull), $"Missing optional no-awning GLB: {baseFull}");
+        Assert.True(File.Exists(lod1Full), $"Missing optional no-awning LOD1 GLB: {lod1Full}");
+
+        var style = SionKitCatalog.GetFacadeStyle(SionKitId.OldTownHeritage);
+        DecodedKitMesh baseMesh = SionKitGlbDecoder.DecodeFile(baseFull, style);
+        DecodedKitMesh lod1Mesh = SionKitGlbDecoder.DecodeFile(lod1Full, style);
+        Assert.False(baseMesh.IsEmpty);
+        Assert.False(lod1Mesh.IsEmpty);
+        Assert.True(lod1Mesh.CwIndices.Length < baseMesh.CwIndices.Length / 8);
+
+        float awningG = ConstructiveKitCatalog.PackPaletteColorG(SionKitCatalog.PalInstanceAwning, hasWindows: false, style);
+        for (int i = 0; i < baseMesh.ColorsRgba.Length; i++)
+        {
+            Assert.NotEqual(awningG, baseMesh.ColorsRgba[i].Y);
+        }
+        for (int i = 0; i < lod1Mesh.ColorsRgba.Length; i++)
+        {
+            Assert.NotEqual(awningG, lod1Mesh.ColorsRgba[i].Y);
+        }
+
+        // Verify narrow Old Town alleys (e.g. tile (8,6) around Rue des Châteaux / Old Town) emit no-awning instances
+        SionMapData sion = SionMapLoader.Load();
+        SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+        int noAwningTotal = 0;
+        for (int tz = 5; tz <= 7; tz++)
+        {
+            for (int tx = 6; tx <= 9; tx++)
+            {
+                var staged = SionTileMeshStaging.BuildKitTile(catalog, tx, tz, destruction: null, terrain: null);
+                noAwningTotal += staged.GetOptionalSlotInstances(key).Length;
+            }
+        }
+        Assert.True(noAwningTotal > 0, "Expected narrow Old Town alley ground bays (< 4.5 m) to swap in oldtown_heritage_ground_arch_no_awning.");
+    }
 }

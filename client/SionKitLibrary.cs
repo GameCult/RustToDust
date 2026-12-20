@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -14,17 +15,28 @@ namespace RustToDust.Client;
 /// </summary>
 public sealed class SionKitAssets
 {
-    public SionKitAssets(ArrayMesh?[] meshes, ArrayMesh?[] lod1Meshes, int loadedCount, int lod1LoadedCount, double loadTimeMs)
+    public SionKitAssets(
+        ArrayMesh?[] meshes,
+        ArrayMesh?[] lod1Meshes,
+        int loadedCount,
+        int lod1LoadedCount,
+        double loadTimeMs,
+        IReadOnlyDictionary<string, ArrayMesh>? optionalMeshes = null,
+        IReadOnlyDictionary<string, ArrayMesh>? optionalLod1Meshes = null)
     {
         Meshes = meshes;
         Lod1Meshes = lod1Meshes;
         LoadedCount = loadedCount;
         Lod1LoadedCount = lod1LoadedCount;
         LoadTimeMs = loadTimeMs;
+        OptionalMeshes = optionalMeshes;
+        OptionalLod1Meshes = optionalLod1Meshes;
     }
 
     public ArrayMesh?[] Meshes { get; }
     public ArrayMesh?[] Lod1Meshes { get; }
+    public IReadOnlyDictionary<string, ArrayMesh>? OptionalMeshes { get; }
+    public IReadOnlyDictionary<string, ArrayMesh>? OptionalLod1Meshes { get; }
     public int LoadedCount { get; }
     public int Lod1LoadedCount { get; }
     public double LoadTimeMs { get; }
@@ -39,6 +51,18 @@ public sealed class SionKitAssets
             return lod1;
         }
         return GetMesh(slotIndex);
+    }
+
+    public ArrayMesh? GetOptionalMesh(string variantKey) =>
+        OptionalMeshes is not null && OptionalMeshes.TryGetValue(variantKey, out var mesh) ? mesh : null;
+
+    public ArrayMesh? GetOptionalLod1Mesh(string variantKey)
+    {
+        if (OptionalLod1Meshes is not null && OptionalLod1Meshes.TryGetValue(variantKey, out var lod1))
+        {
+            return lod1;
+        }
+        return GetOptionalMesh(variantKey);
     }
 }
 
@@ -155,9 +179,64 @@ public static class SionKitLibrary
         }
 
         double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
-        GD.Print($"SionKitLibrary: loaded {loadedCount}/{SionKitCatalog.TotalSlotCount} Brokkr kit GLBs ({lod1LoadedCount} LOD1 proxies) in {ms:F1} ms.");
+        Dictionary<string, ArrayMesh>? optionalMeshes = null;
+        Dictionary<string, ArrayMesh>? optionalLod1Meshes = null;
+        int optLoaded = 0;
+        int optLod1Loaded = 0;
+        for (int k = 0; k < SionKitCatalog.KitCount; k++)
+        {
+            var kit = (SionKitId)k;
+            string? optKey = SionKitCatalog.GetOptionalGroundNoAwningKey(kit);
+            if (optKey is null)
+            {
+                continue;
+            }
+            string folder = SionKitCatalog.GetKitFolderName(kit);
+            var facadeStyle = SionKitCatalog.GetFacadeStyle(kit);
+            string optPath = Path.Combine(kitsDir, folder, $"{optKey}.glb");
+            if (!File.Exists(optPath))
+            {
+                continue;
+            }
+            try
+            {
+                var optMesh = DecodeToArrayMesh(optPath, facadeStyle, surfaceArrays);
+                if (optMesh is not null)
+                {
+                    optionalMeshes ??= new Dictionary<string, ArrayMesh>(2, StringComparer.Ordinal);
+                    optionalMeshes[optKey] = optMesh;
+                    optLoaded++;
+                }
+            }
+            catch (Exception ex)
+            {
+                GD.PushWarning($"SionKitLibrary: failed decoding optional kit GLB '{optPath}': {ex.Message}");
+            }
 
-        var assets = new SionKitAssets(meshes, lod1Meshes, loadedCount, lod1LoadedCount, ms);
+            string optLod1Path = Path.Combine(kitsDir, folder, $"{optKey}_lod1.glb");
+            if (File.Exists(optLod1Path))
+            {
+                try
+                {
+                    var optLod1Mesh = DecodeToArrayMesh(optLod1Path, facadeStyle, surfaceArrays);
+                    if (optLod1Mesh is not null)
+                    {
+                        optionalLod1Meshes ??= new Dictionary<string, ArrayMesh>(2, StringComparer.Ordinal);
+                        optionalLod1Meshes[optKey] = optLod1Mesh;
+                        optLod1Loaded++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    GD.PushWarning($"SionKitLibrary: failed decoding optional LOD1 kit GLB '{optLod1Path}': {ex.Message}");
+                }
+            }
+        }
+
+        ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+        GD.Print($"SionKitLibrary: loaded {loadedCount}/{SionKitCatalog.TotalSlotCount} Brokkr kit GLBs ({lod1LoadedCount} LOD1 proxies) + {optLoaded} optional ({optLod1Loaded} LOD1) in {ms:F1} ms.");
+
+        var assets = new SionKitAssets(meshes, lod1Meshes, loadedCount, lod1LoadedCount, ms, optionalMeshes, optionalLod1Meshes);
         lock (Gate)
         {
             _cached ??= assets;

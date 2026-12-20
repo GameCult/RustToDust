@@ -41,6 +41,7 @@ public partial class WorldCityRenderer : Node3D
         public MeshInstance3D Instance = null!;
         public MeshInstance3D? PatchInstance;
         public Dictionary<int, MultiMeshInstance3D>? KitBySlot;
+        public Dictionary<string, MultiMeshInstance3D>? KitByOptionalKey;
         public List<MultiMeshInstance3D>? KitInstances;
         public ArrayMesh? RcgaMesh;
         public ArrayMesh? PatchMesh;
@@ -1391,6 +1392,97 @@ public partial class WorldCityRenderer : Node3D
             mmi.MaterialOverride = mat;
             mmi.CastShadow = shadowSetting;
         }
+
+        // Optional per-kit variant slots (e.g. oldtown_heritage_ground_arch_no_awning on narrow alleys)
+        if (entry.KitByOptionalKey is not null)
+        {
+            foreach (var kv in entry.KitByOptionalKey)
+            {
+                bool stillUsed = staged.OptionalSlotInstances is not null &&
+                                 staged.OptionalSlotInstances.TryGetValue(kv.Key, out var nextArr) &&
+                                 nextArr.Length > 0;
+                if (!stillUsed)
+                {
+                    if (kv.Value.Multimesh is not null)
+                    {
+                        kv.Value.Multimesh.VisibleInstanceCount = 0;
+                    }
+                    kv.Value.Visible = false;
+                }
+            }
+        }
+
+        if (staged.OptionalSlotInstances is { Count: > 0 })
+        {
+            foreach (var kv in staged.OptionalSlotInstances)
+            {
+                string optKey = kv.Key;
+                var instances = kv.Value;
+                if (instances.Length == 0)
+                {
+                    continue;
+                }
+
+                ArrayMesh? templateMesh = useLod1
+                    ? _kitAssets.GetOptionalLod1Mesh(optKey)
+                    : _kitAssets.GetOptionalMesh(optKey);
+                if (templateMesh is null)
+                {
+                    continue;
+                }
+
+                entry.KitByOptionalKey ??= new Dictionary<string, MultiMeshInstance3D>(2, StringComparer.Ordinal);
+                entry.KitInstances ??= new List<MultiMeshInstance3D>(8);
+
+                if (!entry.KitByOptionalKey.TryGetValue(optKey, out var mmi))
+                {
+                    var mm = new MultiMesh
+                    {
+                        TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+                        UseCustomData = true,
+                        Mesh = templateMesh,
+                    };
+                    mmi = new MultiMeshInstance3D
+                    {
+                        Name = $"CityTileKit_{entry.Tx}_{entry.Tz}_{optKey}",
+                        Multimesh = mm,
+                        MaterialOverride = mat,
+                        CastShadow = shadowSetting,
+                        Visible = false,
+                    };
+                    AddChild(mmi);
+                    entry.KitByOptionalKey[optKey] = mmi;
+                    entry.KitInstances.Add(mmi);
+                }
+
+                var targetMm = mmi.Multimesh!;
+                if (targetMm.InstanceCount != instances.Length)
+                {
+                    targetMm.InstanceCount = instances.Length;
+                }
+                targetMm.VisibleInstanceCount = instances.Length;
+
+                for (int k = 0; k < instances.Length; k++)
+                {
+                    ref readonly var inst = ref instances[k];
+                    float c = MathF.Cos(inst.YawRad);
+                    float s = MathF.Sin(inst.YawRad);
+                    var basis = new Basis(
+                        new Vector3(c * inst.Scale.X, 0f, -s * inst.Scale.X),
+                        new Vector3(0f, inst.Scale.Y, 0f),
+                        new Vector3(s * inst.Scale.Z, 0f, c * inst.Scale.Z));
+                    targetMm.SetInstanceTransform(k, new Transform3D(basis, new Vector3(inst.Position.X, inst.Position.Y, inst.Position.Z)));
+                    targetMm.SetInstanceCustomData(k, new Color(inst.CustomData.X, inst.CustomData.Y, inst.CustomData.Z, inst.CustomData.W));
+                }
+
+                if (targetMm.Mesh != templateMesh)
+                {
+                    targetMm.Mesh = templateMesh;
+                }
+                mmi.MaterialOverride = mat;
+                mmi.CastShadow = shadowSetting;
+            }
+        }
     }
 
     private static void SetTileKitVisibility(CityTileEntry entry, bool visible)
@@ -1428,21 +1520,42 @@ public partial class WorldCityRenderer : Node3D
 
     private void SetTileKitLod(CityTileEntry entry, bool useLod1)
     {
-        if (entry.KitBySlot is null || _kitAssets is null)
+        if (_kitAssets is null)
         {
             return;
         }
-        foreach (var kv in entry.KitBySlot)
+        if (entry.KitBySlot is not null)
         {
-            var mmi = kv.Value;
-            if (mmi.Multimesh is not { } mm)
+            foreach (var kv in entry.KitBySlot)
             {
-                continue;
+                var mmi = kv.Value;
+                if (mmi.Multimesh is not { } mm)
+                {
+                    continue;
+                }
+                ArrayMesh? target = useLod1 ? _kitAssets.GetLod1Mesh(kv.Key) : _kitAssets.GetMesh(kv.Key);
+                if (target is not null && !ReferenceEquals(mm.Mesh, target))
+                {
+                    mm.Mesh = target;
+                }
             }
-            ArrayMesh? target = useLod1 ? _kitAssets.GetLod1Mesh(kv.Key) : _kitAssets.GetMesh(kv.Key);
-            if (target is not null && !ReferenceEquals(mm.Mesh, target))
+        }
+        if (entry.KitByOptionalKey is not null)
+        {
+            foreach (var kv in entry.KitByOptionalKey)
             {
-                mm.Mesh = target;
+                var mmi = kv.Value;
+                if (mmi.Multimesh is not { } mm)
+                {
+                    continue;
+                }
+                ArrayMesh? target = useLod1
+                    ? _kitAssets.GetOptionalLod1Mesh(kv.Key)
+                    : _kitAssets.GetOptionalMesh(kv.Key);
+                if (target is not null && !ReferenceEquals(mm.Mesh, target))
+                {
+                    mm.Mesh = target;
+                }
             }
         }
     }

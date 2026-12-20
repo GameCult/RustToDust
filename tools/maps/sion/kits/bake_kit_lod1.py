@@ -298,15 +298,16 @@ def bake_lod1_for_glb(glb_path: Path, out_path: Path) -> tuple[int, int]:
 
     # Solid shell X/Y bounds from exact base GLB structural envelope
     x0, x1 = ovr_mn.x, ovr_mx.x
+    is_ground_base = stem.endswith("_ground_shop") or stem.endswith("_ground_arch_no_awning")
     if "wall_primary" in bounds:
         wx0, wx1 = bounds["wall_primary"][0].x, bounds["wall_primary"][1].x
-        # Use wall X extent unless full-bay plinth/stone extends wider (ground_shop/corner_pilaster)
-        if stem.endswith("_ground_shop") or stem.endswith("_corner_pilaster"):
+        # Use wall X extent unless full-bay plinth/stone extends wider (ground_shop/ground_arch_no_awning/corner_pilaster)
+        if is_ground_base or stem.endswith("_corner_pilaster"):
             x0, x1 = min(x0, wx0), max(x1, wx1)
         else:
             x0, x1 = wx0, wx1
     y0, y1 = ovr_mn.y, ovr_mx.y
-    if "plinth_stone" in bounds and stem.endswith("_ground_shop"):
+    if "plinth_stone" in bounds and is_ground_base:
         y0 = min(y0, bounds["plinth_stone"][0].y)
 
     # Clear imported objects after extracting bounds/materials (keep materials alive)
@@ -360,7 +361,7 @@ def bake_lod1_for_glb(glb_path: Path, out_path: Path) -> tuple[int, int]:
                 omit_faces={"-z"},
             )
 
-    elif stem.endswith("_ground_shop"):
+    elif is_ground_base:
         # Solid wall backing covering full height including sub-sill skirt (12 tris, zero holes)
         if "plinth_stone" in bounds:
             p_mn, p_mx = bounds["plinth_stone"]
@@ -557,6 +558,7 @@ def parse_args() -> argparse.Namespace:
         argv = []
     parser = argparse.ArgumentParser(description="Bake LOD1 proxy GLBs from base Sion Brokkr kits.")
     parser.add_argument("--kits-dir", type=Path, required=True)
+    parser.add_argument("--only", type=str, default="", help="Optional exact stem to bake (avoids touching prop kits).")
     return parser.parse_args(argv)
 
 
@@ -568,7 +570,12 @@ def main() -> int:
         return 1
 
     base_glbs = sorted(p for p in kits_dir.rglob("*.glb") if not p.stem.endswith("_lod1"))
-    if len(base_glbs) != 28:
+    if args.only:
+        base_glbs = [p for p in base_glbs if p.stem == args.only]
+        if not base_glbs:
+            print(f"ERROR: no GLB matching stem '{args.only}' in {kits_dir}", file=sys.stderr)
+            return 1
+    elif len(base_glbs) != 28:
         print(f"WARNING: expected 28 base GLBs, found {len(base_glbs)}", file=sys.stderr)
 
     tot_src = 0

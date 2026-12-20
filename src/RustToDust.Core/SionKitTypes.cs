@@ -40,21 +40,29 @@ namespace RustToDust.Core
             int tz,
             int renderVer,
             StagedKitInstance[][] slotInstances,
-            int totalInstanceCount)
+            int totalInstanceCount,
+            IReadOnlyDictionary<string, StagedKitInstance[]>? optionalSlotInstances = null)
         {
             Tx = tx;
             Tz = tz;
             RenderVer = renderVer;
             SlotInstances = slotInstances;
             TotalInstanceCount = totalInstanceCount;
+            OptionalSlotInstances = optionalSlotInstances;
         }
 
         public int Tx { get; }
         public int Tz { get; }
         public int RenderVer { get; }
         public StagedKitInstance[][] SlotInstances { get; }
+        public IReadOnlyDictionary<string, StagedKitInstance[]>? OptionalSlotInstances { get; }
         public int TotalInstanceCount { get; }
         public bool IsEmpty => TotalInstanceCount == 0;
+
+        public StagedKitInstance[] GetOptionalSlotInstances(string variantKey) =>
+            OptionalSlotInstances is not null && OptionalSlotInstances.TryGetValue(variantKey, out var arr)
+                ? arr
+                : Array.Empty<StagedKitInstance>();
 
         public static StagedKitInstance[][] CreateEmptySlots()
         {
@@ -148,6 +156,14 @@ namespace RustToDust.Core
             SionKitPieceRole.CorniceEave => "cornice_eave",
             _ => "wall_solid",
         };
+
+        public const string OldTownGroundNoAwningKey = "oldtown_heritage_ground_arch_no_awning";
+
+        public static string? GetOptionalGroundNoAwningKey(SionKitId kit) =>
+            kit == SionKitId.OldTownHeritage ? OldTownGroundNoAwningKey : null;
+
+        public static string GetOptionalRelativeGlbPath(SionKitId kit, string variantKey) =>
+            $"assets/kits/sion/{GetKitFolderName(kit)}/{variantKey}.glb";
 
         public static string GetRelativeGlbPath(SionKitId kit, SionKitPieceRole role)
         {
