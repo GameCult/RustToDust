@@ -222,9 +222,9 @@ def load_rstr_tiles(rstr_path: Path) -> dict[tuple[int, int], tuple[np.ndarray, 
     return tiles
 
 
-def load_rcga_tile_tris(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _load_rcga_tile_tris_stream(path: Path, use_col: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
-    Decode `city_X_Y.rcga` render triangles into `(v0, v1, v2, tri_normal)` (float32).
+    Decode `city_X_Y.rcga` render or collision triangles into `(v0, v1, v2, tri_normal)` (float32).
     Matches SionCityCatalog.cs::ParseRcgaTileBytes byte-for-byte.
     """
     raw = path.read_bytes()
@@ -256,14 +256,18 @@ def load_rcga_tile_tris(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     for z_cnt, first_slice, ox, oy, oz, sx, sy, sz in b_meta:
         for s in range(first_slice, first_slice + z_cnt):
             rv_cnt, ri_cnt, cv_cnt, ci_cnt = (int(x) for x in slice_hdrs[s])
-            if rv_cnt > 0 and ri_cnt >= 3:
-                v_arr = np.frombuffer(payload, dtype=_HM_DTYPE_VERT, count=rv_cnt, offset=off)
-                pos = np.empty((rv_cnt, 3), dtype=np.float32)
+            if use_col:
+                v_cnt, i_cnt, v_off = cv_cnt, ci_cnt, off + rv_cnt * 16 + ri_cnt * 2
+            else:
+                v_cnt, i_cnt, v_off = rv_cnt, ri_cnt, off
+            if v_cnt > 0 and i_cnt >= 3:
+                v_arr = np.frombuffer(payload, dtype=_HM_DTYPE_VERT, count=v_cnt, offset=v_off)
+                pos = np.empty((v_cnt, 3), dtype=np.float32)
                 pos[:, 0] = ox + v_arr["qx"].astype(np.float32) * sx
                 pos[:, 1] = oy + v_arr["qy"].astype(np.float32) * sy
                 pos[:, 2] = oz + v_arr["qz"].astype(np.float32) * sz
-                i_off = off + rv_cnt * 16
-                tris = np.frombuffer(payload, dtype="<u2", count=ri_cnt, offset=i_off).reshape(-1, 3)
+                i_off = v_off + v_cnt * 16
+                tris = np.frombuffer(payload, dtype="<u2", count=i_cnt, offset=i_off).reshape(-1, 3)
                 v0_parts.append(pos[tris[:, 0]])
                 v1_parts.append(pos[tris[:, 1]])
                 v2_parts.append(pos[tris[:, 2]])
@@ -282,6 +286,16 @@ def load_rcga_tile_tris(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     v0, v1, v2, n, n_len = v0[valid], v1[valid], v2[valid], n[valid], n_len[valid]
     n = (n / n_len).astype(np.float32)
     return v0, v1, v2, n
+
+
+def load_rcga_tile_tris(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Decode `city_X_Y.rcga` render triangles into `(v0, v1, v2, tri_normal)` (float32)."""
+    return _load_rcga_tile_tris_stream(path, use_col=False)
+
+
+def load_rcga_tile_col_tris(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Decode `city_X_Y.rcga` structural collision triangles into `(v0, v1, v2, tri_normal)` (float32)."""
+    return _load_rcga_tile_tris_stream(path, use_col=True)
 
 
 # ---------------------------------------------------------------------------
@@ -703,14 +717,23 @@ def run_audit(
 
     roof_all_vert = ResidualStats()
     roof_all_perp = ResidualStats()
+    roof_all_flat_perp = ResidualStats()
+    roof_all_pitched_perp = ResidualStats()
     roof_ot_vert = ResidualStats()
     roof_ot_perp = ResidualStats()
+    roof_ot_flat_perp = ResidualStats()
+    roof_ot_pitched_perp = ResidualStats()
     roof_all_miss_over_50cm = 0
     roof_all_hits = 0
 
     wall_all = ResidualStats(max_sample=1_000_000)
     wall_ot = ResidualStats(max_sample=500_000)
     wall_hillside = ResidualStats(max_sample=500_000)
+    wall_col_all = ResidualStats(max_sample=1_000_000)
+    wall_col_ot = ResidualStats(max_sample=500_000)
+    wall_col_hillside = ResidualStats(max_sample=500_000)
+    wall_col_c1 = ResidualStats(max_sample=500_000)
+    wall_col_c6 = ResidualStats(max_sample=1_000_000)
     wall_input_total = 0
     wall_input_ot = 0
 
@@ -726,6 +749,7 @@ def run_audit(
         c6 = data["c6_xyz"]
         w_xyz = data["wall_xyz"]
         w_n = data["wall_normal"]
+        w_cls = data["wall_cls"] if "wall_cls" in data else np.full(len(w_xyz), 6, dtype=np.uint8)
 
         # Clamp strictly to arena [-1536, 1536)
         def _clip_arena(arr: np.ndarray) -> np.ndarray:
@@ -740,6 +764,7 @@ def run_audit(
             mw = (w_xyz[:, 0] >= -HALF_EXTENT_M) & (w_xyz[:, 0] < HALF_EXTENT_M) & (w_xyz[:, 2] >= -HALF_EXTENT_M) & (w_xyz[:, 2] < HALF_EXTENT_M)
             w_xyz = w_xyz[mw]
             w_n = w_n[mw]
+            w_cls = w_cls[mw]
 
         # Deterministic stride subsample for huge tiles so full 16-tile audit finishes cleanly in ~60-120s
         if len(c2) > max_pts_per_tile_c2:
@@ -899,12 +924,23 @@ def run_audit(
                     d_perp = dy_h * n_h[:, 1]
                     roof_all_vert.add(dy_h)
                     roof_all_perp.add(d_perp)
+                    m_flat_r = n_h[:, 1] > 0.98
+                    if np.any(m_flat_r):
+                        roof_all_flat_perp.add(d_perp[m_flat_r])
+                    if np.any(~m_flat_r):
+                        roof_all_pitched_perp.add(d_perp[~m_flat_r])
                     roof_all_hits += int(dy_h.size)
                     roof_all_miss_over_50cm += int(np.count_nonzero(np.abs(d_perp) > 0.50))
                     ot6 = _old_town_mask(pts6[hit6])
                     if np.any(ot6):
                         roof_ot_vert.add(dy_h[ot6])
                         roof_ot_perp.add(d_perp[ot6])
+                        ot_flat = ot6 & m_flat_r
+                        ot_pitch = ot6 & (~m_flat_r)
+                        if np.any(ot_flat):
+                            roof_ot_flat_perp.add(d_perp[ot_flat])
+                        if np.any(ot_pitch):
+                            roof_ot_pitched_perp.add(d_perp[ot_pitch])
 
             # Count Old Town Class 2 points sitting directly beneath a roof polygon (building interior)
             if overlaps_ot and (key in c2_bins) and np.any(m_roof):
@@ -920,25 +956,47 @@ def run_audit(
                     else:
                         ot_c2_neither += int(np.count_nonzero(~hit_r))
 
-            if has_w and np.any(m_wall):
+            if has_w:
                 wi = w_bins[key]
                 wp = w_xyz[wi]
                 wn = w_n[wi]
+                wc = w_cls[wi]
                 wall_input_total += int(len(wp))
                 otw_all = _old_town_mask(wp)
                 wall_input_ot += int(np.count_nonzero(otw_all))
-                wv0, wv1, wv2, wn_tri = v0[m_wall], v1[m_wall], v2[m_wall], tn[m_wall]
-                hit_w, sd_w = _eval_wall_3d_distance(wp, wn, wv0, wv1, wv2, wn_tri, x0, z0, grid_res=96, cell_m=2.0, max_dist_m=2.0)
-                if np.any(hit_w):
-                    sd_h = sd_w[hit_w]
-                    wp_h = wp[hit_w]
-                    wall_all.add(sd_h)
-                    otw = _old_town_mask(wp_h)
-                    if np.any(otw):
-                        wall_ot.add(sd_h[otw])
-                    hsw = _hillside_mask(wp_h)
-                    if np.any(hsw):
-                        wall_hillside.add(sd_h[hsw])
+                if np.any(m_wall):
+                    wv0, wv1, wv2, wn_tri = v0[m_wall], v1[m_wall], v2[m_wall], tn[m_wall]
+                    hit_w, sd_w = _eval_wall_3d_distance(wp, wn, wv0, wv1, wv2, wn_tri, x0, z0, grid_res=96, cell_m=2.0, max_dist_m=2.0)
+                    if np.any(hit_w):
+                        sd_h = sd_w[hit_w]
+                        wp_h = wp[hit_w]
+                        wall_all.add(sd_h)
+                        otw = _old_town_mask(wp_h)
+                        if np.any(otw):
+                            wall_ot.add(sd_h[otw])
+                        hsw = _hillside_mask(wp_h)
+                        if np.any(hsw):
+                            wall_hillside.add(sd_h[hsw])
+                # Structural outer wall audit uses col_tris (omit_render=True strips kit-covered WallBay render_tris!)
+                cv0, cv1, cv2, cn = load_rcga_tile_col_tris(rcga_paths[key])
+                mc_wall = np.abs(cn[:, 1]) < 0.35
+                if np.any(mc_wall):
+                    hit_cw, sd_cw = _eval_wall_3d_distance(wp, wn, cv0[mc_wall], cv1[mc_wall], cv2[mc_wall], cn[mc_wall], x0, z0, grid_res=96, cell_m=2.0, max_dist_m=2.0)
+                    if np.any(hit_cw):
+                        sd_ch = sd_cw[hit_cw]
+                        wp_ch = wp[hit_cw]
+                        wc_ch = wc[hit_cw]
+                        wall_col_all.add(sd_ch)
+                        otw_c = _old_town_mask(wp_ch)
+                        if np.any(otw_c):
+                            wall_col_ot.add(sd_ch[otw_c])
+                        hsw_c = _hillside_mask(wp_ch)
+                        if np.any(hsw_c):
+                            wall_col_hillside.add(sd_ch[hsw_c])
+                        if np.any(wc_ch == 1):
+                            wall_col_c1.add(sd_ch[wc_ch == 1])
+                        if np.any(wc_ch == 6):
+                            wall_col_c6.add(sd_ch[wc_ch == 6])
 
         dt = time.perf_counter() - t0
         print(f"  [Audit Tile {ti:2d}/{len(idx_manifest['tiles'])}] {tinfo['tile_id']} (c2={len(c2_eval):,}, c6={len(c6_eval):,}, wall={len(w_xyz):,}) in {dt:.1f}s", flush=True)
@@ -977,8 +1035,12 @@ def run_audit(
         "rcga_roofs_vs_c6": {
             "all_arena_vertical_dy": roof_all_vert.to_dict(),
             "all_arena_normal_perp": roof_all_perp.to_dict(),
+            "all_arena_flat_ny98_perp": roof_all_flat_perp.to_dict(),
+            "all_arena_pitched_perp": roof_all_pitched_perp.to_dict(),
             "old_town_vertical_dy": roof_ot_vert.to_dict(),
             "old_town_normal_perp": roof_ot_perp.to_dict(),
+            "old_town_flat_ny98_perp": roof_ot_flat_perp.to_dict(),
+            "old_town_pitched_perp": roof_ot_pitched_perp.to_dict(),
             "pct_perp_over_50cm": round(100.0 * roof_all_miss_over_50cm / max(1, roof_all_hits), 2),
         },
         "rcga_walls_vs_vertical_lidar": {
@@ -987,6 +1049,11 @@ def run_audit(
             "all_arena_signed_3d": wall_all.to_dict(),
             "old_town_signed_3d": wall_ot.to_dict(),
             "hillside_signed_3d": wall_hillside.to_dict(),
+            "all_arena_col_signed_3d": wall_col_all.to_dict(),
+            "old_town_col_signed_3d": wall_col_ot.to_dict(),
+            "hillside_col_signed_3d": wall_col_hillside.to_dict(),
+            "all_arena_col_cls1_3d": wall_col_c1.to_dict(),
+            "all_arena_col_cls6_3d": wall_col_c6.to_dict(),
         },
     }
 
@@ -1015,11 +1082,17 @@ def run_audit(
     print(f"  {'RSTR Old Town non-roof cov':32s}: {ot_cov['pct_of_non_roof_covered_by_rstr']:.1f}% (hit={ot_cov['c2_hit_rstr_deck']:,}, roof={ot_cov['c2_under_rcga_roof']:,}, neither={ot_cov['c2_neither_rstr_nor_roof']:,})")
     print(_fmt("RCGA roofs all dy (C6)", report["rcga_roofs_vs_c6"]["all_arena_vertical_dy"]))
     print(_fmt("RCGA roofs all d_perp (C6)", report["rcga_roofs_vs_c6"]["all_arena_normal_perp"]))
+    print(_fmt("RCGA roofs all flat ny>0.98", report["rcga_roofs_vs_c6"]["all_arena_flat_ny98_perp"]))
+    print(_fmt("RCGA roofs all pitched", report["rcga_roofs_vs_c6"]["all_arena_pitched_perp"]))
     print(_fmt("RCGA roofs Old Town dy (C6)", report["rcga_roofs_vs_c6"]["old_town_vertical_dy"]))
     print(_fmt("RCGA roofs Old Town d_perp", report["rcga_roofs_vs_c6"]["old_town_normal_perp"]))
-    print(_fmt("RCGA walls all 3D (C1/C6)", report["rcga_walls_vs_vertical_lidar"]["all_arena_signed_3d"]))
-    print(_fmt("RCGA walls Old Town 3D", report["rcga_walls_vs_vertical_lidar"]["old_town_signed_3d"]))
-    print(_fmt("RCGA walls Hillside 3D", report["rcga_walls_vs_vertical_lidar"]["hillside_signed_3d"]))
+    print(_fmt("RCGA roofs OT flat ny>0.98", report["rcga_roofs_vs_c6"]["old_town_flat_ny98_perp"]))
+    print(_fmt("RCGA roofs OT pitched", report["rcga_roofs_vs_c6"]["old_town_pitched_perp"]))
+    print(_fmt("RCGA walls all 3D (render)", report["rcga_walls_vs_vertical_lidar"]["all_arena_signed_3d"]))
+    print(_fmt("RCGA walls all 3D (col)", report["rcga_walls_vs_vertical_lidar"]["all_arena_col_signed_3d"]))
+    print(_fmt("RCGA walls OT 3D (render)", report["rcga_walls_vs_vertical_lidar"]["old_town_signed_3d"]))
+    print(_fmt("RCGA walls OT 3D (col)", report["rcga_walls_vs_vertical_lidar"]["old_town_col_signed_3d"]))
+    print(_fmt("RCGA walls Hillside (col)", report["rcga_walls_vs_vertical_lidar"]["hillside_col_signed_3d"]))
     return report
 
 
