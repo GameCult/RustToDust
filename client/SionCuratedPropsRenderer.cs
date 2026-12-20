@@ -207,6 +207,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                 {
                     b.Instance.Multimesh = null;
                 }
+                b.MultiMesh.InstanceCount = 0;
                 b.MultiMesh.Mesh = null;
                 if (mesh is not null && IsInstanceValid(mesh))
                 {

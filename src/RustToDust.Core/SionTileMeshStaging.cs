@@ -633,6 +633,9 @@ namespace RustToDust.Core
                 uint bldgHash = HashU32(((uint)buildingId * 0x9E3779B9u) ^ ((uint)bm.MicroZone * 0x85EBCA6Bu));
                 uint bldgArch = bldgHash % 6u;
                 List<WallBaySegment>? topStoryWallSegs = null;
+                HashSet<int>? occludedSegKeys = FindOccludedInnerSegments(
+                    catalog, buildingId, topo, zoneCount, eligibleZoneMask, collapsedMask,
+                    buildingHasAnyGroundEntryFlag, minExteriorWallY);
 
                 for (int z = 0; z < zoneCount; z++)
                 {
@@ -663,6 +666,10 @@ namespace RustToDust.Core
 
                     for (int si = 0; si < zData.Segments.Length; si++)
                     {
+                        if (occludedSegKeys is not null && occludedSegKeys.Contains((z << 8) | si))
+                        {
+                            continue;
+                        }
                         ref readonly var seg = ref zData.Segments[si];
                         float spanU = seg.UMax - seg.UMin;
                         if (spanU < MinKitSegmentSpanUM)
@@ -1065,6 +1072,135 @@ namespace RustToDust.Core
         }
 
         private delegate void OptionalInstanceEmitter(string variantKey, in StagedKitInstance inst);
+
+        private readonly record struct CandSeg(
+            int Key,
+            WallBaySegment Seg,
+            bool IsGroundEntry,
+            bool HasWin);
+
+        /// <summary>
+        /// Suppress inner occluded segments when a building has overlapping parallel/coplanar WallBays
+        /// (e.g. step-back tier closure walls sitting &lt; 0.55 m behind an exterior GroundEntry arcade).
+        /// </summary>
+        private static HashSet<int>? FindOccludedInnerSegments(
+            SionCityCatalog catalog,
+            ushort buildingId,
+            in ConstructiveBuildingTopology topo,
+            int zoneCount,
+            ulong eligibleZoneMask,
+            ulong collapsedMask,
+            bool buildingHasAnyGroundEntryFlag,
+            float minExteriorWallY)
+        {
+            var cands = new List<CandSeg>(32);
+            for (int z = 0; z < zoneCount; z++)
+            {
+                if ((eligibleZoneMask & (1UL << z)) == 0UL || (collapsedMask & (1UL << z)) != 0UL)
+                {
+                    continue;
+                }
+                if (!catalog.TryGetConstructiveZoneData(buildingId, z, out var zData) || zData.Segments.Length == 0)
+                {
+                    continue;
+                }
+                for (int si = 0; si < zData.Segments.Length; si++)
+                {
+                    ref readonly var seg = ref zData.Segments[si];
+                    if ((seg.UMax - seg.UMin) < MinKitSegmentSpanUM || (seg.YTop - seg.YBot) < MinKitSegmentSpanYM)
+                    {
+                        continue;
+                    }
+                    var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
+                    bool isGroundEntry = (prof.StructuralFlags & ConstructiveStructuralFlags.GroundEntry) != 0 ||
+                        (!buildingHasAnyGroundEntryFlag && seg.YBot <= minExteriorWallY + 0.5f);
+                    bool hasWin = topo.TryGetWinOverride((byte)z, (byte)si, out _) || prof.ProcWinCols > 0;
+                    cands.Add(new CandSeg((z << 8) | si, seg, isGroundEntry, hasWin));
+                }
+            }
+
+            if (cands.Count < 2)
+            {
+                return null;
+            }
+
+            HashSet<int>? occluded = null;
+            for (int i = 0; i < cands.Count; i++)
+            {
+                var a = cands[i];
+                Vector3 midA = a.Seg.LocalToWorld(0.5f * (a.Seg.UMin + a.Seg.UMax), 0.5f * (a.Seg.YBot + a.Seg.YTop), 0f);
+                for (int j = i + 1; j < cands.Count; j++)
+                {
+                    var b = cands[j];
+                    if (Vector3.Dot(a.Seg.N_Out, b.Seg.N_Out) <= 0.85f)
+                    {
+                        continue;
+                    }
+
+                    float yOverlap = MathF.Min(a.Seg.YTop, b.Seg.YTop) - MathF.Max(a.Seg.YBot, b.Seg.YBot);
+                    if (yOverlap <= 0.50f)
+                    {
+                        continue;
+                    }
+
+                    Vector3 midB = b.Seg.LocalToWorld(0.5f * (b.Seg.UMin + b.Seg.UMax), 0.5f * (b.Seg.YBot + b.Seg.YTop), 0f);
+                    float dB_on_A = Vector3.Dot(midB, a.Seg.N_Out) - a.Seg.PlaneD;
+                    float dA_on_B = Vector3.Dot(midA, b.Seg.N_Out) - b.Seg.PlaneD;
+                    if (MathF.Abs(dB_on_A) >= 0.55f || MathF.Abs(dA_on_B) >= 0.55f)
+                    {
+                        continue;
+                    }
+
+                    Vector3 bP0 = b.Seg.LocalToWorld(b.Seg.UMin, 0f, 0f);
+                    Vector3 bP1 = b.Seg.LocalToWorld(b.Seg.UMax, 0f, 0f);
+                    float ub0 = Vector3.Dot(bP0, a.Seg.T_U);
+                    float ub1 = Vector3.Dot(bP1, a.Seg.T_U);
+                    float uOverlap = MathF.Min(a.Seg.UMax, MathF.Max(ub0, ub1)) - MathF.Max(a.Seg.UMin, MathF.Min(ub0, ub1));
+                    if (uOverlap <= 0.50f)
+                    {
+                        continue;
+                    }
+
+                    // Positive relOut => A sits outward in front of B (so B is inner/occluded).
+                    float relOut = 0.5f * (dA_on_B - dB_on_A);
+                    bool dropB;
+                    if (relOut > 0.03f)
+                    {
+                        dropB = true;
+                    }
+                    else if (relOut < -0.03f)
+                    {
+                        dropB = false;
+                    }
+                    else if (a.IsGroundEntry != b.IsGroundEntry)
+                    {
+                        dropB = a.IsGroundEntry;
+                    }
+                    else if (relOut > 0.002f)
+                    {
+                        dropB = true;
+                    }
+                    else if (relOut < -0.002f)
+                    {
+                        dropB = false;
+                    }
+                    else if (a.HasWin != b.HasWin)
+                    {
+                        dropB = a.HasWin;
+                    }
+                    else
+                    {
+                        float spanA = a.Seg.UMax - a.Seg.UMin;
+                        float spanB = b.Seg.UMax - b.Seg.UMin;
+                        dropB = spanA >= spanB;
+                    }
+
+                    occluded ??= new HashSet<int>();
+                    occluded.Add(dropB ? b.Key : a.Key);
+                }
+            }
+            return occluded;
+        }
 
         private static void StageRoofAccessories(
             RcgaTileGeometry tile,

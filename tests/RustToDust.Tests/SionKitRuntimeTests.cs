@@ -769,4 +769,32 @@ public sealed class SionKitRuntimeTests
             afterDormersAndChimneys < beforeDormersAndChimneys,
             $"Collapsing RoofSegment zones on building {bWithDormer.BuildingId} must drop roof accessories ({beforeDormersAndChimneys} -> {afterDormersAndChimneys}).");
     }
+
+    [Fact]
+    public void Bid985_SuppressesInnerOccludedWallWindowSegmentsBehindGroundShopArches()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+        var bm = catalog.Buildings[985];
+        Assert.True(SionTileMeshStaging.IsBuildingKitEligible(in bm, out var kitId));
+        Assert.Equal(SionKitId.OldTownHeritage, kitId);
+
+        var staged = SionTileMeshStaging.BuildKitTile(catalog, bm.Tx, bm.Tz, destruction: null, terrain: null);
+        // Check the camera-facing ground arcade facade of bid=985 (Place des Theatres: WNW facing, N_Out ~ (-0.89, 0, 0.46))
+        // Must have ZERO occluded WallWindowA/WallWindowB bays poking behind the GroundShop arches.
+        foreach (var role in new[] { SionKitPieceRole.WallWindowA, SionKitPieceRole.WallWindowB })
+        {
+            var insts = staged.SlotInstances[SionKitCatalog.SlotIndex(kitId, role)];
+            Assert.DoesNotContain(insts, inst =>
+            {
+                float nx = MathF.Sin(inst.YawRad);
+                float nz = MathF.Cos(inst.YawRad);
+                float dotPlaza = nx * -0.89f + nz * 0.46f;
+                return dotPlaza > 0.97f &&
+                       inst.Position.X >= -65.5f && inst.Position.X <= -54.5f &&
+                       inst.Position.Z >= -240.5f && inst.Position.Z <= -220.0f &&
+                       inst.Position.Y >= 51.5f && inst.Position.Y <= 55.0f;
+            });
+        }
+    }
 }
