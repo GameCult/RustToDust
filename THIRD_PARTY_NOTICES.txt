@@ -25,3 +25,10 @@ font assets under their respective licenses:
    - rustls / rustls-pki-types / rustls-webpki (Copyright (c) 2016 Joseph Birr-Pixton) — Apache-2.0 OR ISC OR MIT
    - ring (Copyright (c) 2015-2024 Brian Smith) — ISC / OpenSSL / BoringSSL-style permissive
    - tokio (Copyright (c) Tokio Contributors) — MIT
+
+5. Sierra Water (optical absorption, internal surface return polynomial, chord refraction,
+   receiver-space Jacobian caustics, dual-phase flow advection, procedural surface atlas,
+   aerated subsurface bubbles, and solar sky-arc glint math adapted for client/sion_water.gdshader
+   and client/SionWaterRenderer.cs)
+   Copyright (c) 2026 Rehan and Sierra Water contributors (https://git.patch.gg/rehan/sierra-water.git)
+   License: MIT License
