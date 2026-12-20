@@ -601,8 +601,9 @@ namespace RustToDust.Core
                 float bayW = SionKitCatalog.GetBayWidthM(kitId);
                 float storyH = SionKitCatalog.GetStoryHeightM(kitId);
 
-                ResolveBuildingShutterAndAwning(kitId, buildingId, out byte bldgShutterPal, out int bldgAwningChoice);
+                ResolveBuildingShutterAndAwning(kitId, bm.MicroZone, buildingId, out byte bldgShutterPal, out int bldgAwningChoice);
                 float shutterAwningB = SionKitCatalog.PackShutterAwningChannel(bldgShutterPal, bldgAwningChoice);
+                bool isCivic = bm.MicroZone == CgaMicroZone.Civic;
 
                 byte firstResolvedWallPal = SionKitCatalog.GetDefaultWallPalette(kitId);
                 bool hasFirstWallPal = false;
@@ -626,7 +627,8 @@ namespace RustToDust.Core
                     }
 
                     float zoneR = Math.Clamp(z, 0, 63) / 255f;
-                    float wallPalG = ConstructiveKitCatalog.PackPaletteColorG(zoneWallPal, hasWindows: false, facadeStyle);
+                    // On kit instances v_has_win is always 0, so bit 5 carries isCivic cleanly with zero schema change.
+                    float wallPalG = ConstructiveKitCatalog.PackPaletteColorG(zoneWallPal, hasWindows: isCivic, facadeStyle);
                     var customData = new Vector4(zoneR, wallPalG, shutterAwningB, slotA);
 
                     bool zoneDecomp = bldgHasDecomp && (snapshot is not null
@@ -697,30 +699,34 @@ namespace RustToDust.Core
                                     continue;
                                 }
 
-                                SionKitPieceRole role = ChooseBayRole(
-                                    kitId, buildingId, z, si, story, col,
-                                    isGroundStory, isSolidFlank, nCols);
-
+                                // Detect narrow opposing alleys (< 4.5 m clear width) once per ground bay on OldTownHeritage
+                                // so canopies never poke across pedestrian alleys (e.g. Rue des Châteaux) and blind
+                                // narrow back-alley sides get varied solid masonry walls instead of endless shopfronts.
+                                bool isNarrowAlley = false;
+                                string? noAwningKey = isGroundStory
+                                    ? SionKitCatalog.GetOptionalGroundNoAwningKey(kitId)
+                                    : null;
                                 Vector3 pos = seg.LocalToWorld(0.5f * (u0 + u1), y0, 0f);
+                                if (noAwningKey is not null)
+                                {
+                                    wallIndex ??= NearbyWallIndex.BuildForTile(catalog, tx, tz);
+                                    isNarrowAlley = wallIndex.HasOpposingWallWithin(buildingId, pos, seg.N_Out, y0, y1, NarrowAlleyNoAwningClearWidthM);
+                                }
+
+                                SionKitPieceRole role = ChooseBayRole(
+                                    kitId, bm.MicroZone, buildingId, z, si, story, col,
+                                    isGroundStory, isSolidFlank, isNarrowAlley, nCols, nStories, spanU);
+
                                 var inst = new StagedKitInstance(
                                     pos,
                                     yawRad,
                                     new Vector3(scaleX, scaleY, 1f),
                                     customData);
 
-                                // Swap OldTownHeritage GroundShop awnings out on narrow alleys (< 4.5 m clear width)
-                                // so canopies never poke across pedestrian alleys (e.g. Rue des Châteaux).
-                                string? noAwningKey = role == SionKitPieceRole.GroundShop
-                                    ? SionKitCatalog.GetOptionalGroundNoAwningKey(kitId)
-                                    : null;
-                                if (noAwningKey is not null)
+                                if (role == SionKitPieceRole.GroundShop && noAwningKey is not null && isNarrowAlley)
                                 {
-                                    wallIndex ??= NearbyWallIndex.BuildForTile(catalog, tx, tz);
-                                    if (wallIndex.HasOpposingWallWithin(buildingId, pos, seg.N_Out, y0, y1, NarrowAlleyNoAwningClearWidthM))
-                                    {
-                                        EmitOptionalInstance(noAwningKey, in inst);
-                                        continue;
-                                    }
+                                    EmitOptionalInstance(noAwningKey, in inst);
+                                    continue;
                                 }
 
                                 EmitInstance(kitId, role, in inst);
@@ -757,7 +763,7 @@ namespace RustToDust.Core
                 var quoins = topo.CornerQuoins;
                 if (quoins.Length > 0)
                 {
-                    float defaultWallG = ConstructiveKitCatalog.PackPaletteColorG(firstResolvedWallPal, hasWindows: false, facadeStyle);
+                    float defaultWallG = ConstructiveKitCatalog.PackPaletteColorG(firstResolvedWallPal, hasWindows: isCivic, facadeStyle);
                     for (int qi = 0; qi < quoins.Length; qi++)
                     {
                         ref readonly var qn = ref quoins[qi];
@@ -851,34 +857,48 @@ namespace RustToDust.Core
             return SionKitCatalog.GetDefaultWallPalette(kitId);
         }
 
-        private static void ResolveBuildingShutterAndAwning(SionKitId kitId, ushort buildingId, out byte shutterPal, out int awningChoice)
+        private static void ResolveBuildingShutterAndAwning(SionKitId kitId, CgaMicroZone microZone, ushort buildingId, out byte shutterPal, out int awningChoice)
         {
-            uint h = HashU32((uint)buildingId * 2654435761u ^ 0x9E3779B9u);
-            awningChoice = (int)(h & 7u);
+            uint h = HashU32(((uint)buildingId * 2654435761u) ^ ((uint)microZone * 0x85EBCA6Bu) ^ 0x9E3779B9u);
+            // Bias Old Town awnings toward authentic burgundy/green/slate/walnut/ochre/cream canvas
+            awningChoice = kitId == SionKitId.OldTownHeritage
+                ? (int)(h % 8u)
+                : (int)(h & 7u);
             shutterPal = kitId switch
             {
-                SionKitId.OldTownHeritage => (h % 4u) switch
+                SionKitId.OldTownHeritage => microZone == CgaMicroZone.Civic
+                    ? (h % 4u) switch
+                    {
+                        0 => (byte)12, // forest green (formal civic)
+                        1 => (byte)16, // Valais slate blue-grey
+                        2 => (byte)13, // historic burgundy red
+                        _ => (byte)24, // architectural charcoal
+                    }
+                    : (h % 5u) switch
+                    {
+                        0 => (byte)12, // Alpine forest green
+                        1 => (byte)13, // Sion burgundy terracotta red
+                        2 => (byte)16, // Rue du Grand-Pont slate blue-grey
+                        3 => (byte)14, // warm dark walnut
+                        _ => (byte)24, // architectural charcoal
+                    },
+                SionKitId.SwissCrepis => (h % 5u) switch
                 {
-                    0 => 12, // shutter_green
-                    1 => 13, // shutter_red
-                    2 => 16, // slate blue-grey
-                    _ => 14, // shutter_brown
-                },
-                SionKitId.SwissCrepis => (h % 4u) switch
-                {
-                    0 => 14, // warm brown store
-                    1 => 16, // matte slate store
-                    2 => 12, // sage green store
-                    _ => 8,  // neutral grey store
+                    0 => (byte)14, // warm dark walnut
+                    1 => (byte)16, // slate blue-grey
+                    2 => (byte)12, // Alpine sage/forest green
+                    3 => (byte)13, // muted burgundy accent
+                    _ => (byte)24, // architectural charcoal
                 },
                 SionKitId.VissigenConcrete => (h & 1u) == 0 ? (byte)24 : (byte)8,
                 SionKitId.RonquozIndustrial => (h & 1u) == 0 ? (byte)20 : (byte)9,
-                _ => 14,
+                _ => (byte)14,
             };
         }
 
         private static SionKitPieceRole ChooseBayRole(
             SionKitId kitId,
+            CgaMicroZone microZone,
             ushort buildingId,
             int zoneIndex,
             int segIndex,
@@ -886,16 +906,22 @@ namespace RustToDust.Core
             int col,
             bool isGroundStory,
             bool isSolidFlank,
-            int nCols)
+            bool isNarrowAlley,
+            int nCols,
+            int nStories,
+            float spanU)
         {
-            if (isGroundStory)
-            {
-                return isSolidFlank ? SionKitPieceRole.WallSolid : SionKitPieceRole.GroundShop;
-            }
             if (isSolidFlank)
             {
                 return SionKitPieceRole.WallSolid;
             }
+
+            // Per-building facade archetype hashed from (buildingId, microZone) so neighboring townhouses
+            // read as genuinely distinct historic buildings instead of identical 18/40/36/6 dice rolls.
+            uint bldgHash = HashU32(((uint)buildingId * 0x9E3779B9u) ^ ((uint)microZone * 0x85EBCA6Bu));
+            uint bldgArch = bldgHash % 6u;
+            uint winStyle = (bldgHash >> 4) & 1u; // coherent building-level window family preference
+            uint segHash = HashU32(bldgHash ^ ((uint)zoneIndex * 19349663u) ^ ((uint)segIndex * 83492791u));
 
             uint h = HashU32(
                 ((uint)buildingId * 73856093u) ^
@@ -905,6 +931,30 @@ namespace RustToDust.Core
                 ((uint)col * 2246822519u));
             uint mod = h % 100u;
 
+            if (isGroundStory)
+            {
+                if (kitId == SionKitId.OldTownHeritage)
+                {
+                    // On narrow back-alleys, alternate arched stone openings with solid masonry walls
+                    // so alleys aren't carpeted edge-to-edge with identical storefronts.
+                    if (isNarrowAlley && (col == 0 && nCols >= 3 || (h % 100u) < 32u))
+                    {
+                        return SionKitPieceRole.WallSolid;
+                    }
+                    // On very wide street/plaza facades (nCols >= 6), anchor corners with solid stone piers
+                    // on ~40% of buildings to break up monotonous storefront strips.
+                    if (nCols >= 6 && (col == 0 || col == nCols - 1) && (bldgHash % 5u) < 2u)
+                    {
+                        return SionKitPieceRole.WallSolid;
+                    }
+                }
+                else if (kitId == SionKitId.SwissCrepis && nCols >= 5 && (col == 0 || col == nCols - 1) && (segHash % 3u) == 0u)
+                {
+                    return SionKitPieceRole.WallSolid;
+                }
+                return SionKitPieceRole.GroundShop;
+            }
+
             if (kitId == SionKitId.RonquozIndustrial)
             {
                 if (mod < 10u) return SionKitPieceRole.WallBalcony;
@@ -913,21 +963,101 @@ namespace RustToDust.Core
                 return SionKitPieceRole.WallSolid;
             }
 
-            // Upper stories on residential/civic facades: balconies on interior columns when wide enough
-            bool canBalcony = nCols >= 2 && (col > 0 || nCols == 2);
-            if (canBalcony && mod < 18u)
+            bool isEdgeCol = (col == 0 || col == nCols - 1);
+            bool canBalcony = nCols >= 2 && (!isEdgeCol || nCols == 2);
+            SionKitPieceRole primaryWin = winStyle == 0u ? SionKitPieceRole.WallWindowA : SionKitPieceRole.WallWindowB;
+            SionKitPieceRole altWin = winStyle == 0u ? SionKitPieceRole.WallWindowB : SionKitPieceRole.WallWindowA;
+
+            // Civic buildings: formal symmetrical rhythm, solid corner piers on wide facades, piano-nobile balconies
+            if (microZone == CgaMicroZone.Civic)
             {
-                return SionKitPieceRole.WallBalcony;
+                if (nCols >= 5 && isEdgeCol && (bldgHash & 1u) == 0u)
+                {
+                    return SionKitPieceRole.WallSolid;
+                }
+                bool isPianoNobile = (story == 1) || (nStories >= 4 && story == 2 && (bldgHash & 2u) != 0u);
+                if (canBalcony && isPianoNobile && (nCols <= 4 || ((col % 2) == 1 && !isEdgeCol)))
+                {
+                    return SionKitPieceRole.WallBalcony;
+                }
+                return (story % 2 == 0) ? primaryWin : altWin;
             }
-            if (mod < 58u)
+
+            // Differentiate Clavau hillside houses from Suburban apartment blocks on SwissCrepis
+            if (microZone == CgaMicroZone.Clavau)
             {
-                return SionKitPieceRole.WallWindowA;
+                if (nCols >= 4 && isEdgeCol && (segHash % 3u) == 0u)
+                {
+                    return SionKitPieceRole.WallSolid;
+                }
+                if (canBalcony && story >= 1 && (bldgArch <= 1u ? (mod < 52u) : (mod < 14u)))
+                {
+                    return SionKitPieceRole.WallBalcony;
+                }
+                return mod < 74u ? primaryWin : (mod < 92u ? altWin : SionKitPieceRole.WallSolid);
             }
-            if (mod < 94u)
+
+            // Per-building facade archetypes for OldTown, Suburban, Vissigen
+            switch (bldgArch)
             {
-                return SionKitPieceRole.WallWindowB;
+                case 0u:
+                    // Townhouse with coherent horizontal balcony rows on floors 1..3
+                    if (canBalcony && story >= 1 && story <= 3 && (mod < 76u || !isEdgeCol))
+                    {
+                        return SionKitPieceRole.WallBalcony;
+                    }
+                    return (story == nStories - 1) ? altWin : primaryWin;
+
+                case 1u:
+                    // Classic shuttered Swiss facade: clean uniform windows, rare Juliet balconies
+                    if (canBalcony && story == 1 && (col == nCols / 2))
+                    {
+                        return SionKitPieceRole.WallBalcony;
+                    }
+                    return (story % 2 == 1 && (bldgHash & 2u) != 0u) ? altWin : primaryWin;
+
+                case 2u:
+                    // Alternating bay rhythm (paired balconies/windows down each column)
+                    if (canBalcony && (col & 1) == 1 && story >= 1 && (nCols >= 3))
+                    {
+                        return SionKitPieceRole.WallBalcony;
+                    }
+                    return (col & 1) == 0 ? primaryWin : altWin;
+
+                case 3u:
+                    // Framed mansion block with solid masonry corner bays on wide facades
+                    if (nCols >= 4 && isEdgeCol && (segHash & 1u) == 0u)
+                    {
+                        return SionKitPieceRole.WallSolid;
+                    }
+                    if (canBalcony && story == 2 && mod < 45u)
+                    {
+                        return SionKitPieceRole.WallBalcony;
+                    }
+                    return (mod < 65u) ? primaryWin : altWin;
+
+                case 4u:
+                    // Floor-banded residential block: consistent A on lower stories, B on upper
+                    if (canBalcony && story == (int)(1u + (bldgHash % 2u)) && mod < 62u)
+                    {
+                        return SionKitPieceRole.WallBalcony;
+                    }
+                    return (story <= 1) ? primaryWin : altWin;
+
+                default:
+                    // Minimalist / quiet Swiss side-return with more solid masonry & restrained balconies
+                    if (!isGroundStory && spanU < 5.5f && (segHash % 4u) == 0u)
+                    {
+                        return SionKitPieceRole.WallSolid;
+                    }
+                    if (canBalcony && mod < 9u)
+                    {
+                        return SionKitPieceRole.WallBalcony;
+                    }
+                    if (mod < 62u) return primaryWin;
+                    if (mod < 84u) return altWin;
+                    return SionKitPieceRole.WallSolid;
             }
-            return SionKitPieceRole.WallSolid;
         }
 
         private static uint HashU32(uint x)

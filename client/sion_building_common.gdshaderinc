@@ -443,22 +443,22 @@ void eval_abandoned_window_pane(
 	float warm_low_sun = 1.0 - smoothstep(0.08, 0.45, sun_elev);
 	vec3 zenith_col = mix(vec3(0.14, 0.28, 0.62), vec3(0.24, 0.36, 0.60), warm_low_sun);
 	vec3 horiz_col = mix(vec3(0.54, 0.64, 0.78), vec3(0.76, 0.52, 0.34), warm_low_sun);
-	vec3 facade_ground_refl = mix(vec3(0.10, 0.095, 0.09), vec3(0.19, 0.165, 0.135), fract(w_seed * 3.7));
-	vec3 sky_up = mix(horiz_col, zenith_col, pow(max(ry, 0.0), 0.55));
+	vec3 facade_ground_refl = mix(vec3(0.032, 0.030, 0.028), vec3(0.068, 0.056, 0.044), fract(w_seed * 3.7));
+	vec3 sky_up = mix(horiz_col * 0.62, zenith_col * 0.72, pow(max(ry, 0.0), 0.62));
 	vec3 sky_day = (ry >= 0.0)
 		? sky_up
-		: mix(horiz_col * 0.58, facade_ground_refl, clamp(-ry * 2.5, 0.0, 1.0));
-	float mie_lobe = pow(max(sky_mu, 0.0), 6.0) * 0.32 + pow(max(sky_mu, 0.0), 48.0) * 1.40;
+		: mix(facade_ground_refl * 1.15, facade_ground_refl * 0.65, clamp(-ry * 2.8, 0.0, 1.0));
+	float mie_lobe = pow(max(sky_mu, 0.0), 8.0) * 0.18 + pow(max(sky_mu, 0.0), 56.0) * 0.95;
 	vec3 sun_tint = mix(vec3(1.0, 0.95, 0.86), vec3(1.0, 0.70, 0.40), warm_low_sun);
 	float sun_vis_w = clamp(rtd_sun_bounce_dir.w * 1.25, 0.20, 1.0);
-	sky_day = (sky_day + horiz_col * horiz_band * 0.16 + sun_tint * mie_lobe * sun_vis_w) * mix(0.45, 1.0, overcast_dim);
+	sky_day = (sky_day + horiz_col * horiz_band * 0.06 + sun_tint * mie_lobe * sun_vis_w) * mix(0.45, 1.0, overcast_dim);
 	float refl_t = clamp(ry * 0.8 + 0.38, 0.0, 1.0);
-	vec3 sky_night = mix(vec3(0.012, 0.020, 0.036), vec3(0.045, 0.072, 0.120), refl_t);
+	vec3 sky_night = mix(vec3(0.008, 0.014, 0.026), vec3(0.028, 0.048, 0.085), refl_t);
 	vec3 sky_refl = mix(sky_day, sky_night, night_f);
 
 	// Subtle interior room parallax tint (strictly EMISSION = 0, realistic unlit daylight bounce inside rooms)
-	vec3 room_tint = mix(vec3(0.012, 0.015, 0.018), vec3(0.026, 0.022, 0.017), smoothstep(0.25, 0.85, fract(w_seed * 11.7)) * (1.0 - night_f));
-	vec3 room_col = room_tint * mix(0.80, 1.22, fract(w_seed * 5.3));
+	vec3 room_tint = mix(vec3(0.008, 0.011, 0.015), vec3(0.028, 0.020, 0.013), smoothstep(0.20, 0.88, fract(w_seed * 11.7)) * (1.0 - night_f));
+	vec3 room_col = room_tint * mix(0.75, 1.30, fract(w_seed * 5.3));
 	float im_fade = (1.0 - smoothstep(max_im_dist * 0.72, max_im_dist, cam_dist)) * win_detail_fade;
 
 	if (im_fade > 0.01) {
@@ -503,17 +503,30 @@ void eval_abandoned_window_pane(
 			surf_col = vec3(0.020, 0.020, 0.019);
 		}
 		// Subtle ambient darkening at night inside unlit interiors
-		surf_col *= mix(1.0, 0.38, night_f) * corner_ao;
+		surf_col *= mix(1.0, 0.36, night_f) * corner_ao;
+		// Subtle warm unlit interior depth (wood shelving / plaster bounce behind shop/apartment glass, EMISSION = 0)
+		float warm_room = smoothstep(0.42, 0.90, fract(w_seed * 17.3)) * (1.0 - night_f);
+		surf_col += vec3(0.016, 0.010, 0.004) * warm_room * corner_ao * (1.0 - p_hit.z * 0.55);
 
-		// Half-drawn / skewed Venetian blinds at z = 0.08 (42% of rooms)
-		if (fract(w_seed * 13.7) < 0.42 && p_hit.z >= 0.08) {
+		// Half-drawn / skewed Venetian blinds or sheer curtains at z = 0.08 (45% of rooms)
+		if (fract(w_seed * 13.7) < 0.45 && p_hit.z >= 0.08) {
 			vec2 p_blind = room_uv + dir.xy * (0.08 / dir.z);
-			float tilt = (fract(w_seed * 31.3) - 0.5) * 0.05;
-			float blind_drop = 0.30 + 0.52 * fract(w_seed * 7.9);
-			if (p_blind.x > 0.02 && p_blind.x < 0.98 && p_blind.y < 0.99 && (p_blind.y + p_blind.x * tilt) > (1.0 - blind_drop)) {
-				float slat_shade = mix(0.55, 1.0, 0.5 + 0.5 * sin(p_blind.y * 85.0));
-				vec3 blind_col = vec3(0.045, 0.046, 0.044) * slat_shade * mix(1.0, 0.42, night_f);
-				surf_col = blind_col;
+			if (fract(w_seed * 23.9) < 0.48) {
+				// Soft vertical Swiss lace/sheer curtain drapes framing window sides
+				float side_d = min(p_blind.x, 1.0 - p_blind.x);
+				float fold = 0.82 + 0.18 * sin(p_blind.x * 52.0);
+				if (side_d < 0.24 && p_blind.y > 0.04 && p_blind.y < 0.98) {
+					vec3 curt_col = mix(vec3(0.075, 0.072, 0.064), vec3(0.095, 0.088, 0.074), warm_room) * fold * mix(1.0, 0.35, night_f);
+					surf_col = mix(surf_col, curt_col, 0.72 * (1.0 - smoothstep(0.14, 0.24, side_d)));
+				}
+			} else {
+				float tilt = (fract(w_seed * 31.3) - 0.5) * 0.05;
+				float blind_drop = 0.30 + 0.52 * fract(w_seed * 7.9);
+				if (p_blind.x > 0.02 && p_blind.x < 0.98 && p_blind.y < 0.99 && (p_blind.y + p_blind.x * tilt) > (1.0 - blind_drop)) {
+					float slat_shade = mix(0.55, 1.0, 0.5 + 0.5 * sin(p_blind.y * 85.0));
+					vec3 blind_col = vec3(0.042, 0.042, 0.039) * slat_shade * mix(1.0, 0.40, night_f);
+					surf_col = blind_col;
+				}
 			}
 		}
 
@@ -522,10 +535,10 @@ void eval_abandoned_window_pane(
 
 	room_col *= reveal_ao;
 
-	// Dusty corner grime around sill & edges
-	float dust = clamp(1.0 - smoothstep(0.0, 0.22, min(wx, 1.0 - wx)) * smoothstep(0.0, 0.25, wy), 0.0, 0.65);
-	float glass_rough = mix(0.07, 0.36, dust);
-	float glass_spec = mix(0.92, 0.55, dust);
+	// Subtle corner dust near sill & edges (kept restrained so glass stays crisp & dark, never matte grey)
+	float dust = clamp(1.0 - smoothstep(0.0, 0.16, min(wx, 1.0 - wx)) * smoothstep(0.0, 0.18, wy), 0.0, 0.42);
+	float glass_rough = mix(0.055, 0.24, dust);
+	float glass_spec = mix(0.94, 0.62, dust);
 	float glass_metal = 0.08;
 
 	// Pre-broken (12%) or blast-shattered window void with jagged pale glass shards near rim (disabled when w_seed < 0)
@@ -542,11 +555,12 @@ void eval_abandoned_window_pane(
 		broken_hole = max(broken_hole, blast_hole * (1.0 - shard_rim * 0.65));
 	}
 
-	float eff_fresnel = fresnel * (1.0 - dust * 0.55) * mix(1.0, shard_rim, broken_hole);
-	vec3 glass_col = mix(room_col, sky_refl, clamp(eff_fresnel * 0.78, 0.0, 0.88));
-	// Dust film scattering near sill corners
-	vec3 dust_col = mix(vec3(0.065, 0.064, 0.058), vec3(0.012, 0.014, 0.018), night_f);
-	glass_col = mix(glass_col, dust_col, dust * 0.32 * (1.0 - broken_hole));
+	// Keep baked sky_refl restrained so Godot's real PBR specular/IBL doesn't double-count into milky grey.
+	float eff_fresnel = fresnel * (1.0 - dust * 0.40) * mix(1.0, shard_rim, broken_hole);
+	vec3 glass_col = mix(room_col, sky_refl, clamp(eff_fresnel * 0.44, 0.0, 0.54));
+	// Light dust film near sill corners
+	vec3 dust_col = mix(vec3(0.042, 0.041, 0.038), vec3(0.010, 0.012, 0.016), night_f);
+	glass_col = mix(glass_col, dust_col, dust * 0.16 * (1.0 - broken_hole));
 
 	if (broken_hole > 0.01) {
 		// Deep raw unlit void inside broken opening, crisp glass shard edge glint on rim
@@ -560,11 +574,11 @@ void eval_abandoned_window_pane(
 		glass_metal *= (1.0 - broken_hole);
 	}
 
-	vec3 far_glass = mix(vec3(0.028, 0.042, 0.064) * mix(0.55, 1.0, overcast_dim), vec3(0.006, 0.009, 0.014), night_f);
+	vec3 far_glass = mix(vec3(0.015, 0.024, 0.038) * mix(0.55, 1.0, overcast_dim), vec3(0.004, 0.007, 0.012), night_f);
 	out_col = mix(far_glass, glass_col, win_detail_fade);
-	out_rough = mix(0.16, glass_rough, win_detail_fade);
+	out_rough = mix(0.11, glass_rough, win_detail_fade);
 	out_metal = glass_metal;
-	out_spec = mix(0.82, glass_spec, win_detail_fade);
+	out_spec = mix(0.88, glass_spec, win_detail_fade);
 }
 
 void eval_sion_building_fragment(
@@ -625,6 +639,7 @@ void eval_sion_building_fragment(
 	// Compute screen-space derivatives unconditionally before any per-pixel branches
 	vec2 ddx_m = dFdx(uv_m);
 	vec2 ddy_m = dFdy(uv_m);
+	float fw_wp_y = fwidth(wp.y);
 	float wall_u = dot(wp, t_u);
 
 	// 1. Valere dressed masonry (pal 1) retains exact baked height_joint alignment (Smoke.cs:2518)
@@ -695,56 +710,104 @@ void eval_sion_building_fragment(
 	}
 
 	// HeritageOldTown shutter louver & awning palette overrides (when facade_style == 0)
+	// Per-building Swiss Valais alpine plaster palette preserving pal_id character + crepis relief!
 	if (facade_style == 0) {
-		if (pal_id == 21) {
-			// Iconic Sion Rue du Grand-Pont pale blue-grey louvered wooden shutters
-			albedo = vec3(0.24, 0.31, 0.39);
+		if (pal_id == 12) {
+			// Valais heritage forest-green wooden shutters / awnings
+			albedo = vec3(0.072, 0.185, 0.092);
 			metal = 0.02;
 			rough = 0.72;
-		} else if (pal_id == 12) {
-			// Valais heritage forest-green wooden shutters / awnings
-			albedo = vec3(0.055, 0.145, 0.068);
-			metal = 0.02;
-			rough = 0.74;
 		} else if (pal_id == 13) {
 			// Sion Old Town burgundy-red shutters / shopfront awnings
-			albedo = vec3(0.26, 0.055, 0.048);
+			albedo = vec3(0.31, 0.066, 0.058);
 			metal = 0.02;
-			rough = 0.76;
+			rough = 0.74;
 		} else if (pal_id == 18) {
 			// Crisp warm pale cream-white Valais limestone surrounds & casement trim
-			albedo = vec3(0.68, 0.65, 0.59);
+			albedo = vec3(0.70, 0.68, 0.63);
 			metal = 0.00;
-			rough = 0.84;
+			rough = 0.80;
 		} else if (is_wall && (pal_id >= 2 && pal_id <= 6)) {
-			// Per-building Valais plaster tint (zero mid-wall world-space slicing; preserves textured crepis relief)
+			// Honor each building's real Swiss plaster pal_id (2=ochre, 3=cream, 4=venetian_red, 5=sage, 6=sand)
+			// plus per-building hash diversity so neighbors never collapse into 4 muddy browns!
 			float h_pick = hash21(vec2(float(bldg_slot) * 1.73 + 0.31, float(pal_id) * 3.11 + 0.79));
+			float h_var = hash21(vec2(float(bldg_slot) * 3.91 + 2.3, float(pal_id) * 1.47 + 0.61));
 			float h_lum = hash21(vec2(float(bldg_slot) * 5.17 + 1.9, float(pal_id) * 0.83 + 4.7));
 			vec3 target_plaster;
-			if (h_pick < 0.32) {
-				target_plaster = vec3(0.46, 0.31, 0.24);
-			} else if (h_pick < 0.60) {
-				target_plaster = vec3(0.54, 0.46, 0.35);
-			} else if (h_pick < 0.82) {
-				target_plaster = vec3(0.49, 0.40, 0.26);
+			if (pal_id == 2) {
+				// Valais sunshine butter-ochre / warm honey yellow family
+				if (h_pick < 0.45) {
+					target_plaster = vec3(0.67, 0.52, 0.27); // Valais butter ochre
+				} else if (h_pick < 0.78) {
+					target_plaster = vec3(0.64, 0.56, 0.39); // sunlit straw-sand
+				} else {
+					target_plaster = vec3(0.69, 0.62, 0.48); // pale champagne cream
+				}
+			} else if (pal_id == 3) {
+				// Crisp ivory-cream / alpine whitewash / pale stone-grey family
+				if (h_pick < 0.38) {
+					target_plaster = vec3(0.68, 0.65, 0.58); // warm ivory cream
+				} else if (h_pick < 0.66) {
+					target_plaster = vec3(0.69, 0.68, 0.65); // sunlit alpine whitewash
+				} else if (h_pick < 0.84) {
+					target_plaster = vec3(0.51, 0.50, 0.47); // pale stone grey
+				} else {
+					target_plaster = vec3(0.64, 0.53, 0.34); // golden yellow-cream accent
+				}
+			} else if (pal_id == 4) {
+				// Dusty Venetian rose / warm terracotta / antique blush family
+				if (h_pick < 0.48) {
+					target_plaster = vec3(0.56, 0.35, 0.29); // Venetian terracotta rose
+				} else if (h_pick < 0.76) {
+					target_plaster = vec3(0.62, 0.48, 0.42); // soft alpine blush plaster
+				} else {
+					target_plaster = vec3(0.66, 0.58, 0.50); // warm travertine cream
+				}
+			} else if (pal_id == 5) {
+				// Muted historic Alpine sage green / celadon stone family
+				if (h_pick < 0.50) {
+					target_plaster = vec3(0.39, 0.47, 0.38); // alpine sage green
+				} else if (h_pick < 0.78) {
+					target_plaster = vec3(0.49, 0.53, 0.47); // pale celadon mineral grey-green
+				} else {
+					target_plaster = vec3(0.57, 0.56, 0.52); // pale limestone grey
+				}
 			} else {
-				target_plaster = vec3(0.47, 0.36, 0.29);
+				// pal_id == 6: Warm sandstone / Valais travertine / bright ochre-cream mix
+				if (h_pick < 0.30) {
+					target_plaster = vec3(0.62, 0.53, 0.40); // warm sandstone
+				} else if (h_pick < 0.55) {
+					target_plaster = vec3(0.69, 0.64, 0.55); // bright ivory cream
+				} else if (h_pick < 0.72) {
+					target_plaster = vec3(0.50, 0.51, 0.49); // crisp alpine stone-grey
+				} else if (h_pick < 0.86) {
+					target_plaster = vec3(0.67, 0.51, 0.28); // Valais sunshine ochre
+				} else {
+					target_plaster = vec3(0.55, 0.37, 0.30); // Venetian rose
+				}
 			}
+			// Subtle mineral hue shift between adjacent buildings
+			target_plaster *= mix(vec3(0.96, 0.99, 1.02), vec3(1.03, 0.99, 0.95), h_var);
 			vec3 base_pal;
 			float _m_unused;
 			float _r_unused;
 			get_palette_pbr(pal_id, base_pal, _m_unused, _r_unused);
 			float tex_lum = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
 			float base_lum = max(0.06, dot(base_pal, vec3(0.2126, 0.7152, 0.0722)));
-			float crepis_detail = clamp(tex_lum / base_lum, 0.56, 1.38);
-			albedo = target_plaster * crepis_detail * mix(0.88, 1.10, h_lum);
+			float crepis_detail = clamp(tex_lum / base_lum, 0.70, 1.28);
+			albedo = target_plaster * crepis_detail * mix(0.91, 1.08, h_lum);
 		}
-		// Crisp horizontal louver slats on Old Town wooden shutters (pal 12, 13, 21)
-		if ((pal_id == 12 || pal_id == 13 || pal_id == 21) && abs(base_wn.y) < 0.5 && cam_dist < 75.0) {
+		// Crisp horizontal louver slats on Old Town wooden shutters (pal 12, 13)
+		if ((pal_id == 12 || pal_id == 13) && abs(base_wn.y) < 0.5 && cam_dist < 75.0) {
 			float slat_fade = 1.0 - smoothstep(28.0, 75.0, cam_dist);
 			float slat = 0.5 + 0.5 * sin(wp.y * 105.0);
 			albedo *= mix(1.0, 0.78 + 0.32 * slat, slat_fade);
 		}
+	} else if (is_wall && facade_style == 1 && (pal_id >= 2 && pal_id <= 6)) {
+		// SwissCrepis: subtly lift & separate neighboring residential plaster blocks so towns read lively
+		float h_lum = hash21(vec2(float(bldg_slot) * 4.13 + 0.7, float(pal_id) * 2.19 + 1.3));
+		float h_warm = hash21(vec2(float(bldg_slot) * 2.71 + 3.1, float(pal_id) * 0.97 + 2.7));
+		albedo *= mix(0.92, 1.12, h_lum) * mix(vec3(0.95, 0.98, 1.03), vec3(1.04, 1.00, 0.94), h_warm);
 	}
 
 	if (is_flat_roof && !is_solar_panel && !(is_lod2 && building_quality_tier < 1.5)) {
@@ -759,6 +822,7 @@ void eval_sion_building_fragment(
 	float win_max_dist = max_im_dist;
 	bool mid_detail = cam_dist <= win_max_dist;
 	bool near_detail = cam_d2 <= 3600.0; // 60m analytical sill/drip & spall-lip detail
+	bool band_detail = cam_dist <= 155.0; // Crisp limestone plinth & horizontal stringcourse belt molding up to 155m
 	bool strat_active = enable_damage_peel && dmg >= 0.015 && cam_d2 <= 10000.0;
 
 	float bump_u = 0.0;
@@ -766,7 +830,7 @@ void eval_sion_building_fragment(
 
 	float terrain_y = wp.y;
 	bool sampled_dem = false;
-	bool need_dem_mid = mid_detail && is_wall && pal_id != 11 && pal_id != 24 && pal_id != 18;
+	bool need_dem_mid = (mid_detail || band_detail) && is_wall && pal_id != 11 && pal_id != 24 && pal_id != 18;
 	if (has_dem_tex > 0.5 && (need_dem_mid || rtd_sky_vis_params.w > 0.001)) {
 		float max_idx = dem_grid_res - 1.0;
 		vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
@@ -774,7 +838,7 @@ void eval_sion_building_fragment(
 		sampled_dem = true;
 	}
 
-	if (mid_detail) {
+	if (mid_detail || band_detail) {
 		float h_local = 10.0;
 		if (sampled_dem && need_dem_mid) {
 			h_local = max(0.0, wp.y - terrain_y);
@@ -870,13 +934,73 @@ void eval_sion_building_fragment(
 						albedo *= mix(1.0, 0.64, tie_m);
 					}
 				}
-			} else if (near_detail && is_wall && facade_style == 0) {
-				// HeritageOldTown ONLY: historic stone floor stringcourse shadow band (CUT on SwissCrepis!)
-				float story_f = fract(uv.y / 3.1);
-				float d_s = max(0.0, 1.0 - abs(story_f - 0.03) * 35.0);
-				float band = d_s * d_s;
-				albedo *= mix(1.0, 0.84, band * 0.50);
-				bump_v += (story_f - 0.03) * band * 2.0;
+			} else if (band_detail && is_wall && (facade_style == 0 || facade_style == 1) && (pal_id >= 2 && pal_id <= 6)) {
+				// Dressed limestone ground-floor base contrast + crisp horizontal belt molding / stringcourse
+				// Anchored to ground height h_local (0..3.1m ground story) rather than wrapped kit UV!
+				float band_fade = 1.0 - smoothstep(105.0, 155.0, cam_dist);
+				float aa_y = clamp(fw_wp_y * 1.15, 0.015, 0.14);
+				float base_style_h = hash21(vec2(float(bldg_slot) * 2.13 + 0.41, float(pal_id) * 1.79 + 0.23));
+
+				if (sampled_dem) {
+					// 1) Granite/limestone splash plinth band (0..0.48m)
+					float plinth_m = (1.0 - smoothstep(0.42 - aa_y, 0.50 + aa_y, h_local)) * band_fade;
+					if (plinth_m > 0.005) {
+						vec3 plinth_col = mix(vec3(0.32, 0.31, 0.29), vec3(0.42, 0.40, 0.37), step(0.5, base_style_h));
+						float ash_tex = 0.88 + 0.24 * value_noise(vec2(wall_u * 1.4, h_local * 3.8));
+						albedo = mix(albedo, plinth_col * ash_tex, plinth_m * 0.85);
+						rough = mix(rough, 0.88, plinth_m);
+					}
+
+					// 2) Contrasting ground-floor facade base (0.48..3.08m) on ~62% of OldTownHeritage buildings
+					//    (rusticated pale limestone ashlar OR warm Valais ochre-stone base band under cream/rose upper!)
+					if (facade_style == 0 && base_style_h < 0.62) {
+						float gf_mask = smoothstep(0.44 - aa_y, 0.52 + aa_y, h_local)
+							* (1.0 - smoothstep(3.00 - aa_y, 3.08 + aa_y, h_local)) * band_fade;
+						if (gf_mask > 0.005) {
+							vec3 gf_col = (base_style_h < 0.36)
+								? vec3(0.60, 0.58, 0.53) // pale dressed Valais limestone ashlar
+								: vec3(0.66, 0.52, 0.30); // warm Place du Midi ochre civic base
+							// Subtle horizontal rustication courses every 0.52m
+							float course_f = fract(h_local / 0.52);
+							float course_nyq = 1.0 - smoothstep(0.18, 0.52, fw_wp_y / 0.52);
+							float groove = (1.0 - smoothstep(0.02, 0.085, min(course_f, 1.0 - course_f))) * course_nyq;
+							float gf_noise = 0.92 + 0.16 * value_noise(vec2(wall_u * 0.75, h_local * 1.8));
+							vec3 rust_col = gf_col * gf_noise * mix(1.0, 0.84, groove * 0.45);
+							albedo = mix(albedo, rust_col, gf_mask * 0.72);
+							if (near_detail) {
+								bump_v += (course_f < 0.085 ? -0.34 : (course_f > 0.915 ? 0.34 : 0.0)) * groove * gf_mask;
+							}
+						}
+					}
+
+					// 3) Crisp main stone belt course / stringcourse molding between ground floor & upper stories (~3.10m)
+					float belt_d = h_local - 3.08;
+					float belt_m = (1.0 - smoothstep(0.10, 0.14 + aa_y, abs(belt_d))) * band_fade;
+					float belt_top_lit = (1.0 - smoothstep(0.0, 0.07 + aa_y, abs(belt_d - 0.09))) * band_fade;
+					float belt_under_ao = (1.0 - smoothstep(0.0, 0.11 + aa_y, abs(belt_d + 0.13))) * band_fade;
+					if (belt_m > 0.005 || belt_under_ao > 0.005) {
+						vec3 mold_stone = vec3(0.68, 0.66, 0.60);
+						albedo *= mix(1.0, 0.70, belt_under_ao * 0.72);
+						albedo = mix(albedo, mold_stone, belt_m * 0.84);
+						albedo = mix(albedo, vec3(0.76, 0.74, 0.68), belt_top_lit * 0.40);
+						rough = mix(rough, 0.78, belt_m);
+						if (near_detail) {
+							bump_v += clamp(-belt_d * 8.5, -1.0, 1.0) * belt_m * 0.82;
+						}
+					}
+
+					// 4) Whisper-subtle upper-story sill lines on OldTownHeritage (6.2m, 9.3m, ...) so plaster stays historic, not panelled
+					if (facade_style == 0 && h_local > 4.2) {
+						float ustory_f = fract((h_local - 3.08) / 3.10);
+						float us_dist = min(ustory_f, 1.0 - ustory_f) * 3.10;
+						float us_nyq = 1.0 - smoothstep(0.16, 0.48, fw_wp_y / 3.10);
+						float us_band = (1.0 - smoothstep(0.03, 0.065 + aa_y, us_dist)) * band_fade * us_nyq;
+						albedo = mix(albedo, vec3(0.66, 0.64, 0.59), us_band * 0.16);
+						if (near_detail && us_band > 0.02) {
+							bump_v += (ustory_f < 0.08 ? -0.18 : 0.18) * us_band;
+						}
+					}
+				}
 			}
 		} else if (pal_id == 11) {
 			// Geometric recessed window glass & uncapped curtain-wall ribbons (PAL_WINDOW_DARK_GLASS)
@@ -936,23 +1060,25 @@ void eval_sion_building_fragment(
 			rough = mix(rough, 0.65, paint);
 		}
 
-		// 3. Vertical Swiss rainwater runoff streaks, under-sill/eave AO & capillary base-plinth dampness
+		// 3. Vertical Swiss rainwater runoff streaks, under-sill/eave AO & subtle capillary base-plinth darkening
+		// Restrained on crisp Old Town / Civic plaster so bright ivory, yellow & rose facades stay lively!
 		if (is_wall && pal_id != 11 && pal_id != 21 && pal_id != 24 && pal_id != 28 && cam_dist < 185.0) {
 			float weather_fade = 1.0 - smoothstep(120.0, 185.0, cam_dist);
+			float style_grime_scale = (facade_style == 0 && (pal_id >= 2 && pal_id <= 6)) ? 0.50 : 0.82;
 			float streak_lo = value_noise(vec2(wall_u * 0.68, wp.y * 0.09 + 3.1));
 			float streak_hi = (cam_dist < 90.0) ? value_noise(vec2(wall_u * 2.85, wp.y * 0.28 + 11.7)) : streak_lo;
-			float drip = smoothstep(0.36, 0.84, streak_lo * 0.56 + streak_hi * 0.44);
+			float drip = smoothstep(0.42, 0.86, streak_lo * 0.56 + streak_hi * 0.44);
 			float story_phase = fract(wp.y / 3.10);
-			float under_sill = smoothstep(0.02, 0.20, story_phase) * (1.0 - smoothstep(0.20, 0.50, story_phase));
-			float sill_drip = under_sill * smoothstep(0.34, 0.78, streak_hi) * 0.40;
-			float eave_ao = (1.0 - smoothstep(0.76, 0.96, edge_ao)) * 0.32;
-			float splash_h = 1.15 + 0.58 * streak_lo;
+			float under_sill = smoothstep(0.02, 0.18, story_phase) * (1.0 - smoothstep(0.18, 0.46, story_phase));
+			float sill_drip = under_sill * smoothstep(0.38, 0.80, streak_hi) * 0.30;
+			float eave_ao = (1.0 - smoothstep(0.76, 0.96, edge_ao)) * 0.28;
+			float splash_h = 0.72 + 0.36 * streak_lo;
 			float damp_zone = (has_dem_tex > 0.5) ? (1.0 - smoothstep(0.0, splash_h, h_local)) : 0.0;
-			float grime = clamp((drip * 0.42 + sill_drip + eave_ao + damp_zone * (0.58 + 0.42 * drip)) * weather_fade, 0.0, 0.90);
+			float grime = clamp((drip * 0.30 + sill_drip + eave_ao + damp_zone * (0.42 + 0.32 * drip)) * weather_fade * style_grime_scale, 0.0, 0.68);
 			if (grime > 0.01) {
-				vec3 grime_tint = mix(vec3(0.46, 0.47, 0.42), vec3(0.36, 0.39, 0.31), damp_zone);
-				albedo = mix(albedo, albedo * grime_tint + vec3(0.012, 0.013, 0.010), grime * 0.66);
-				rough = mix(rough, mix(0.95, 0.78, damp_zone * 0.45), grime * 0.76);
+				vec3 grime_tint = mix(vec3(0.56, 0.56, 0.52), vec3(0.44, 0.45, 0.39), damp_zone);
+				albedo = mix(albedo, albedo * grime_tint + vec3(0.008, 0.009, 0.007), grime * 0.58);
+				rough = mix(rough, mix(0.94, 0.78, damp_zone * 0.40), grime * 0.68);
 			}
 		}
 
@@ -1054,7 +1180,7 @@ void eval_sion_building_fragment(
 		}
 	} else {
 		// Distant LOD2 (> win_max_dist): world-metric LOD2 silhouettes (LOD1 facades are real 3D Brokkr kits)
-		vec3 far_glass = mix(vec3(0.028, 0.044, 0.068) * mix(0.55, 1.0, overcast_dim), vec3(0.006, 0.009, 0.015), night_f);
+		vec3 far_glass = mix(vec3(0.015, 0.024, 0.038) * mix(0.55, 1.0, overcast_dim), vec3(0.004, 0.007, 0.012), night_f);
 		if (is_lod2 && is_wall) {
 			vec2 wall_t = normalize(vec2(-base_wn.z, base_wn.x));
 			float u_m = dot(wp.xz, wall_t);
@@ -1147,9 +1273,9 @@ void eval_sion_building_fragment(
 		}
 		if (pal_id == 11 && !is_solar_panel) {
 			albedo = far_glass;
-			rough = 0.16;
+			rough = 0.11;
 			metal = 0.08;
-			spec = 0.82;
+			spec = 0.88;
 		} else if (pal_id == 24 && base_wn.y > 0.75) {
 			float dash = step(0.45, fract(uv.x / 6.0));
 			float lane_w = step(abs(uv.y - 5.7), 0.10) + step(abs(uv.y - 15.3), 0.10);
