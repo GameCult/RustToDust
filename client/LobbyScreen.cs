@@ -138,6 +138,8 @@ public sealed partial class LobbyScreen : Godot.Node
     private bool _stateDirty = true;
 
     public event Action? LeaveRequested;
+    public event Action? LaunchRequested;
+    public event Action<int, ArenaMapKind, byte>? ConfigRequested;
 
     public bool IsTextInputFocused =>
         _visible && (_thingUi?.IsSurfaceTextInputFocused(LobbySurfaceKey) ?? false);
@@ -852,7 +854,14 @@ public sealed partial class LobbyScreen : Godot.Node
 
     private void OnLaunchPressed()
     {
-        _activeSession?.RequestLobbyStart();
+        if (LaunchRequested is not null)
+        {
+            LaunchRequested.Invoke();
+        }
+        else
+        {
+            _activeSession?.RequestLobbyStart();
+        }
     }
 
     private void ApplyConfigFromUi()
@@ -873,7 +882,14 @@ public sealed partial class LobbyScreen : Godot.Node
         _seedText = seed.ToString(CultureInfo.InvariantCulture);
         _stateDirty = true;
         PushLobbyState();
-        _activeSession.RequestLobbyConfig(seed, mapKind, squadSize);
+        if (ConfigRequested is not null)
+        {
+            ConfigRequested.Invoke(seed, mapKind, squadSize);
+        }
+        else
+        {
+            _activeSession.RequestLobbyConfig(seed, mapKind, squadSize);
+        }
     }
 
     private void ApplyWeatherFromUi(int optionIdx)

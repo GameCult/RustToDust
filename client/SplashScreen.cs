@@ -19,12 +19,21 @@ public partial class SplashScreen : CanvasLayer
     private static readonly Color Amber = new(0.922f, 0.498f, 0.141f, 1.0f);
     private static readonly Color AmberHot = new(1.000f, 0.769f, 0.439f, 1.0f);
 
+    private const float FadeOutDurationSeconds = 0.22f;
+
     private ColorRect _backdrop = null!;
     private HbGpuCanvas _canvas = null!;
     private float _progress;
+    private string _headingText = "RUST TO DUST";
+    private string _subtitleText = "IMPERIAL ORBITAL ARENA";
     private string _statusText = "INITIALIZING SUBSYSTEMS...";
+    private bool _indeterminate;
+    private bool _fadingOut;
+    private float _fadeOutRemaining;
     private float _animSeconds;
     private float _alpha = 1.0f;
+
+    public bool IsActive => Visible;
 
     public override void _Ready()
     {
@@ -50,8 +59,42 @@ public partial class SplashScreen : CanvasLayer
         RenderFrame();
     }
 
+    public void ShowTransition(string heading, string detail, float progress = -1f)
+    {
+        _headingText = string.IsNullOrWhiteSpace(heading) ? "RUST TO DUST" : heading.Trim().ToUpperInvariant();
+        _subtitleText = "ARENA TRANSITION";
+        _statusText = string.IsNullOrWhiteSpace(detail) ? "PREPARING SUBSYSTEMS..." : detail;
+        if (progress < 0f)
+        {
+            _indeterminate = true;
+            _progress = 0f;
+        }
+        else
+        {
+            _indeterminate = false;
+            _progress = Math.Clamp(progress, 0f, 1f);
+        }
+        _fadingOut = false;
+        _fadeOutRemaining = 0f;
+        _alpha = 1.0f;
+        Visible = true;
+        if (_backdrop is not null)
+        {
+            _backdrop.Color = GunmetalBg;
+            _backdrop.MouseFilter = Control.MouseFilterEnum.Stop;
+        }
+        if (_canvas is not null)
+        {
+            _canvas.Visible = true;
+        }
+        RenderFrame();
+    }
+
     public void SetState(float progress01, string statusText, float realDt, float alpha01 = 1.0f)
     {
+        _indeterminate = false;
+        _fadingOut = false;
+        _fadeOutRemaining = 0f;
         _progress = Math.Clamp(progress01, 0f, 1f);
         if (!string.IsNullOrWhiteSpace(statusText))
         {
@@ -62,7 +105,13 @@ public partial class SplashScreen : CanvasLayer
             _animSeconds += Math.Clamp(realDt, 0f, 0.25f);
         }
         _alpha = Math.Clamp(alpha01, 0f, 1f);
+        if (_alpha <= 0.002f)
+        {
+            HideImmediate();
+            return;
+        }
 
+        Visible = true;
         if (_backdrop is not null)
         {
             _backdrop.Color = new Color(GunmetalBg.R, GunmetalBg.G, GunmetalBg.B, _alpha);
@@ -70,13 +119,81 @@ public partial class SplashScreen : CanvasLayer
                 ? Control.MouseFilterEnum.Ignore
                 : Control.MouseFilterEnum.Stop;
         }
+        if (_canvas is not null)
+        {
+            _canvas.Visible = true;
+        }
 
         RenderFrame();
     }
 
+    public void StepAnimation(float realDt)
+    {
+        if (!Visible)
+        {
+            return;
+        }
+        if (float.IsFinite(realDt) && realDt > 0f)
+        {
+            _animSeconds += Math.Clamp(realDt, 0f, 0.25f);
+        }
+        if (_fadingOut)
+        {
+            _fadeOutRemaining -= Math.Clamp(realDt, 0f, 0.25f);
+            if (_fadeOutRemaining <= 0f)
+            {
+                HideImmediate();
+                return;
+            }
+            _alpha = Math.Clamp(_fadeOutRemaining / FadeOutDurationSeconds, 0f, 1f);
+            if (_backdrop is not null)
+            {
+                _backdrop.Color = new Color(GunmetalBg.R, GunmetalBg.G, GunmetalBg.B, _alpha);
+                _backdrop.MouseFilter = Control.MouseFilterEnum.Ignore;
+            }
+        }
+        RenderFrame();
+    }
+
+    public void BeginFadeOut()
+    {
+        if (!Visible)
+        {
+            return;
+        }
+        _indeterminate = false;
+        _progress = 1.0f;
+        _fadingOut = true;
+        _fadeOutRemaining = FadeOutDurationSeconds;
+        if (_backdrop is not null)
+        {
+            _backdrop.MouseFilter = Control.MouseFilterEnum.Ignore;
+        }
+        RenderFrame();
+    }
+
+    public void HideImmediate()
+    {
+        _fadingOut = false;
+        _fadeOutRemaining = 0f;
+        _alpha = 0f;
+        _headingText = "RUST TO DUST";
+        _subtitleText = "IMPERIAL ORBITAL ARENA";
+        Visible = false;
+        if (_backdrop is not null)
+        {
+            _backdrop.MouseFilter = Control.MouseFilterEnum.Ignore;
+            _backdrop.Color = new Color(GunmetalBg.R, GunmetalBg.G, GunmetalBg.B, 0f);
+        }
+        if (_canvas is not null)
+        {
+            _canvas.Visible = false;
+        }
+    }
+
     private void RenderFrame()
     {
-        if (_canvas is null || _alpha <= 0.002f)
+        if (!Visible || _canvas is null || _alpha <= 0.002f)
         {
             return;
         }
@@ -160,7 +277,7 @@ public partial class SplashScreen : CanvasLayer
         _canvas.DrawChevron(cx, crestCy + 45f * uiScale, 9f * uiScale, MathF.PI * 0.5f, shockCoreCol);
 
         // Title & subtitle
-        const string title = "RUST TO DUST";
+        string title = _headingText;
         float titleSize = 44f * uiScale;
         float titleW = _canvas.MeasureTextWidth(title, titleSize, wght: 700f, wdth: 108f);
         float titleBaselineY = vh * 0.575f;
@@ -171,7 +288,7 @@ public partial class SplashScreen : CanvasLayer
         _canvas.DrawLineSegment(cx - ruleHalf, ruleY, cx + ruleHalf, ruleY, 1.5f * uiScale, steelDim);
         _canvas.DrawLineSegment(cx - 32f * uiScale, ruleY, cx + 32f * uiScale, ruleY, 2.2f * uiScale, amber);
 
-        const string subtitle = "IMPERIAL ORBITAL ARENA";
+        string subtitle = _subtitleText;
         float subSize = 13f * uiScale;
         float subW = _canvas.MeasureTextWidth(subtitle, subSize, wght: 450f, wdth: 105f);
         _canvas.DrawText(subtitle, cx - subW * 0.5f, ruleY + 22f * uiScale, subSize, textMuted, wght: 450f, wdth: 105f);
@@ -185,20 +302,37 @@ public partial class SplashScreen : CanvasLayer
         float statusSize = 12f * uiScale;
         _canvas.DrawText(_statusText, barX, barY - 12f * uiScale, statusSize, textMuted, wght: 380f);
 
-        string pctText = $"{Math.Clamp((int)MathF.Round(_progress * 100f), 0, 100),3}%";
+        string pctText = _indeterminate
+            ? "..."
+            : $"{Math.Clamp((int)MathF.Round(_progress * 100f), 0, 100),3}%";
         float pctW = _canvas.MeasureTextWidth(pctText, statusSize, wght: 550f);
         _canvas.DrawText(pctText, barX + barW - pctW, barY - 12f * uiScale, statusSize, amberHot, wght: 550f);
 
         _canvas.DrawRectFilled(barX, barY, barW, barH, trackBg);
         _canvas.DrawRectOutline(barX, barY, barW, barH, 1.2f * uiScale, steelMid);
 
-        float fillW = MathF.Max(0f, (barW - 4f * uiScale) * _progress);
-        if (fillW > 1f)
+        float pad = 2f * uiScale;
+        float innerW = MathF.Max(0f, barW - 2f * pad);
+        float innerH = MathF.Max(2f, barH - 2f * pad);
+        if (_indeterminate && innerW > 4f)
         {
-            float pad = 2f * uiScale;
-            _canvas.DrawRectFilled(barX + pad, barY + pad, fillW, MathF.Max(2f, barH - 2f * pad), amber);
-            float pipW = MathF.Min(6f * uiScale, fillW);
-            _canvas.DrawRectFilled(barX + pad + fillW - pipW, barY + pad, pipW, MathF.Max(2f, barH - 2f * pad), amberHot);
+            float shuttleW = innerW * 0.28f;
+            float travel = MathF.Max(0f, innerW - shuttleW);
+            float t = 0.5f - 0.5f * MathF.Cos(_animSeconds * 3.1f);
+            float sx = barX + pad + travel * t;
+            _canvas.DrawRectFilled(sx, barY + pad, shuttleW, innerH, amber);
+            float pipW = MathF.Min(6f * uiScale, shuttleW);
+            _canvas.DrawRectFilled(sx + shuttleW - pipW, barY + pad, pipW, innerH, amberHot);
+        }
+        else
+        {
+            float fillW = MathF.Max(0f, innerW * _progress);
+            if (fillW > 1f)
+            {
+                _canvas.DrawRectFilled(barX + pad, barY + pad, fillW, innerH, amber);
+                float pipW = MathF.Min(6f * uiScale, fillW);
+                _canvas.DrawRectFilled(barX + pad + fillW - pipW, barY + pad, pipW, innerH, amberHot);
+            }
         }
 
         _canvas.EndFrameAndSubmit();

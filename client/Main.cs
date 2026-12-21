@@ -74,12 +74,27 @@ public partial class Main : Node3D
         Ready
     }
 
+    private enum TransitionStage
+    {
+        None,
+        WaitingFramePaint,
+        RunningBackgroundTask
+    }
+
     private ClientScreenMode _screenMode = ClientScreenMode.MainMenu;
     private ClientScreenMode _settingsReturnMode = ClientScreenMode.MainMenu;
     private bool _hasWindowOverride;
     private BootStage _bootStage = BootStage.Ready;
     private SplashScreen? _splashScreen;
-    private Task<SionMapData>? _menuSionLoadTask;
+    private Task<(SionMapData Map, TerrainField Terrain)>? _menuSionLoadTask;
+    private TransitionStage _transitionStage = TransitionStage.None;
+    private Task? _pendingTransitionTask;
+    private Func<Task>? _pendingTransitionLauncher;
+    private Action<Task?>? _pendingTransitionComplete;
+    private long _pendingTransitionStartTick;
+    private string _pendingTransitionLabel = string.Empty;
+    private bool _hasBoundMapKind;
+    private ArenaMapKind _lastBoundMapKind = ArenaMapKind.Sion;
     private int _vehiclePreloadCursor;
     private int _backdropWarmStep;
     private float _splashFadeRemaining;
@@ -295,7 +310,18 @@ public partial class Main : Node3D
 
         TerrainPbrLibrary.StartWarmInBackground(canCompressBc);
         BuildingPbrLibrary.StartWarmInBackground(canCompressBc);
-        _menuSionLoadTask = Task.Run(() => SionMapLoader.Load());
+        _menuSionLoadTask = Task.Run(() =>
+        {
+            SionMapData data = SionMapLoader.Load();
+            TerrainField terrain = BuildMenuSionTerrain(data);
+            string? kitsDir = SionCuratedPropCatalog.TryLocateKitsDirectory();
+            if (!string.IsNullOrWhiteSpace(kitsDir))
+            {
+                _ = SionCuratedPropCatalog.LoadOrCreateForSion(data, kitsDir);
+            }
+            _ = RustToDust.Core.Navigation.StaticOccupancy.PrewarmSionPristineAsync(data);
+            return (data, terrain);
+        });
 
         _splashScreen = new SplashScreen { Name = "SplashScreen" };
         AddChild(_splashScreen);
@@ -739,6 +765,8 @@ public partial class Main : Node3D
 
         _lobbyScreen = new LobbyScreen { Name = "LobbyScreen" };
         _lobbyScreen.LeaveRequested += ReturnToMainMenu;
+        _lobbyScreen.LaunchRequested += OnLobbyLaunchRequested;
+        _lobbyScreen.ConfigRequested += OnLobbyConfigRequested;
         AddChild(_lobbyScreen);
         _lobbyScreen.BindThingUi(_thingUi);
 
@@ -907,7 +935,7 @@ public partial class Main : Node3D
                 {
                     if (_menuSionLoadTask is not null)
                     {
-                        _menuSionData = _menuSionLoadTask.GetAwaiter().GetResult();
+                        (_menuSionData, _menuSionTerrain) = _menuSionLoadTask.GetAwaiter().GetResult();
                         _menuSionLoadTask = null;
                     }
                     _bootStage = BootStage.MountingRenderers;
@@ -929,11 +957,18 @@ public partial class Main : Node3D
             {
                 bool finished = _arena.AssetCache.PreloadNextStep(ref _vehiclePreloadCursor, budgetMs: 12.0, out int done, out int total);
                 float frac = 0.35f + 0.35f * (done / (float)Math.Max(1, total));
-                _splashScreen?.SetState(frac, $"LOADING CHASSIS & ORDNANCE ({done}/{total})...", realDt);
                 if (finished)
                 {
                     _backdropWarmStep = 0;
                     _bootStage = BootStage.WarmingWorldBackdrop;
+                    _splashScreen?.SetState(
+                        0.72f,
+                        _launchAutoBypassMenu ? "DEPLOYING..." : "WARMING SION TERRAIN & SKY...",
+                        realDt);
+                }
+                else
+                {
+                    _splashScreen?.SetState(frac, $"LOADING CHASSIS & ORDNANCE ({done}/{total})...", realDt);
                 }
                 break;
             }
@@ -954,13 +989,13 @@ public partial class Main : Node3D
                 if (_backdropWarmStep == 0)
                 {
                     EnsureMenuSionBackdropTerrainAndAtmo();
-                    _splashScreen?.SetState(0.78f, "WARMING SION TERRAIN & SKY...", realDt);
+                    _splashScreen?.SetState(0.84f, "STREAMING SION CITY & STREETS...", realDt);
                     _backdropWarmStep = 1;
                 }
                 else if (_backdropWarmStep == 1)
                 {
                     EnsureMenuSionBackdropCityAndStreets();
-                    _splashScreen?.SetState(0.88f, "STREAMING SION CITY & STREETS...", realDt);
+                    _splashScreen?.SetState(0.93f, "WARMING SION PROPS & FOLIAGE...", realDt);
                     _backdropWarmStep = 2;
                 }
                 else
@@ -982,11 +1017,7 @@ public partial class Main : Node3D
                 float fadeAlpha = Math.Clamp(_splashFadeRemaining / 0.25f, 0f, 1f);
                 if (_splashFadeRemaining <= 0f)
                 {
-                    if (_splashScreen is not null && GodotObject.IsInstanceValid(_splashScreen))
-                    {
-                        _splashScreen.QueueFree();
-                    }
-                    _splashScreen = null;
+                    _splashScreen?.HideImmediate();
                     _bootStage = BootStage.Ready;
                 }
                 else
@@ -2076,11 +2107,38 @@ public partial class Main : Node3D
         SetScreenMode(ClientScreenMode.MainMenu);
     }
 
-    private void ReturnToMainMenu()
+    internal void ReturnToMainMenu()
     {
+        if (_transitionStage != TransitionStage.None)
+        {
+            return;
+        }
+        bool needsVisibleRestore = !IsAutomatedRun &&
+            _splashScreen is not null &&
+            (_mapKind != ArenaMapKind.Sion ||
+             !_terrain.IsSameSionMapBound(_menuSionData) ||
+             _atmosphere.SkyVisibility.NeedsPristineRebuildForSion(_menuSionData?.CityCatalog));
+        if (needsVisibleRestore)
+        {
+            BeginNonBlockingTransition(
+                heading: "MAIN MENU",
+                detail: "RESTORING SION BACKDROP...",
+                label: $"ReturnToMainMenu({_mapKind}->Sion)",
+                backgroundLauncher: null,
+                onComplete: _ => ReturnToMainMenuImmediate());
+            return;
+        }
+        ReturnToMainMenuImmediate();
+    }
+
+    private void ReturnToMainMenuImmediate()
+    {
+        long t0 = Stopwatch.GetTimestamp();
         _mainMenu.SetStatus(null);
         ClearRetainedReconnect();
         EnterMainMenuBackdrop();
+        double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+        GD.Print($"Transition [ReturnToMainMenuImmediate] completed in {ms:F1} ms");
     }
 
     private void ClearRetainedReconnect()
@@ -2115,29 +2173,32 @@ public partial class Main : Node3D
         _wasNetConnected = false;
     }
 
+    private static TerrainField BuildMenuSionTerrain(SionMapData sionData)
+    {
+        var terrain = TerrainField.LoadSharedHeightmap(
+            sionData.Metadata.SizeMeters,
+            sionData.Metadata.GridRes,
+            sionData.Metadata.TileGrid,
+            sionData.BaseDem,
+            sionData.BaseDemMinY,
+            sionData.BaseDemScale,
+            sionData.Metadata.MinY,
+            sionData.Metadata.MaxY,
+            42UL);
+        if (sionData.Tracks.Count > 0 || sionData.Crossings.Count > 0)
+        {
+            var menuStaticBrushes = new List<TerrainBrush>(sionData.Tracks.Count + sionData.Crossings.Count);
+            menuStaticBrushes.AddRange(sionData.Tracks.Brushes);
+            menuStaticBrushes.AddRange(sionData.Crossings.Brushes);
+            terrain.InitializeStaticBrushes(menuStaticBrushes);
+        }
+        return terrain;
+    }
+
     private void EnsureMenuSionBackdropTerrainAndAtmo()
     {
         _menuSionData ??= SionMapLoader.Load();
-        if (_menuSionTerrain is null)
-        {
-            _menuSionTerrain = TerrainField.LoadSharedHeightmap(
-                _menuSionData.Metadata.SizeMeters,
-                _menuSionData.Metadata.GridRes,
-                _menuSionData.Metadata.TileGrid,
-                _menuSionData.BaseDem,
-                _menuSionData.BaseDemMinY,
-                _menuSionData.BaseDemScale,
-                _menuSionData.Metadata.MinY,
-                _menuSionData.Metadata.MaxY,
-                42UL);
-            if (_menuSionData.Tracks.Count > 0 || _menuSionData.Crossings.Count > 0)
-            {
-                var menuStaticBrushes = new List<TerrainBrush>(_menuSionData.Tracks.Count + _menuSionData.Crossings.Count);
-                menuStaticBrushes.AddRange(_menuSionData.Tracks.Brushes);
-                menuStaticBrushes.AddRange(_menuSionData.Crossings.Brushes);
-                _menuSionTerrain.InitializeStaticBrushes(menuStaticBrushes);
-            }
-        }
+        _menuSionTerrain ??= BuildMenuSionTerrain(_menuSionData);
 
         _terrain.Visible = true;
         _worldCity.Visible = true;
@@ -2150,16 +2211,25 @@ public partial class Main : Node3D
         _camera.Far = 42000f;
         if (!_menuBackdropAtmoApplied)
         {
-            _atmosphere.ApplyMap(ArenaMapKind.Sion);
+            if (!_atmosphere.HasAppliedMap || _atmosphere.CurrentMapKind != ArenaMapKind.Sion)
+            {
+                _atmosphere.ApplyMap(ArenaMapKind.Sion);
+            }
             WeatherMode menuMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
             TimeOfDayMode menuTod = ResolveStartupTimeOfDayMode(menuMode, out bool hasEnvTod);
-            _atmosphere.SnapWeather(ResolveEffectiveWeather(menuMode, menuTod, ArenaMapKind.Sion, hasEnvWeather, hasEnvTod));
+            WeatherState targetMenuWeather = ResolveEffectiveWeather(menuMode, menuTod, ArenaMapKind.Sion, hasEnvWeather, hasEnvTod);
+            if (!_atmosphere.MatchesVisualWeather(targetMenuWeather))
+            {
+                _atmosphere.SnapWeather(targetMenuWeather);
+            }
             _atmosphere.RebuildSkyVisibility(ArenaMapKind.Sion, _menuSionTerrain, _menuSionData.CityCatalog, null, null);
             _menuBackdropAtmoApplied = true;
         }
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(_menuSionTerrain, _menuSionData);
+        _lastBoundMapKind = ArenaMapKind.Sion;
+        _hasBoundMapKind = true;
         _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
     }
 
@@ -2460,67 +2530,103 @@ public partial class Main : Node3D
             IPAddress defaultBind = listOnPublicDirectory || !fallbackToLocalOnFailure ? IPAddress.Any : IPAddress.Loopback;
             ParseBindAndPort(hostArg, defaultBind, DefaultNetPort, out IPAddress bindIp, out int port);
             string? hostRpkSeedPath = IsAutomatedRun ? null : ResolveHostRpkSeedPath();
-            byte[]? hostRpkSeed = !string.IsNullOrWhiteSpace(hostRpkSeedPath)
-                ? ServerRpkKeyStore.LoadOrCreateSeed(hostRpkSeedPath)
-                : null;
-            var hostSession = new ListenHostArenaSession(
-                bindIp,
-                port,
-                _seed,
-                mapKind,
-                startInLobby: startInLobby,
-                serverName: cleanServerName,
-                minHumansToStart: 1,
-                squadSize: activeSquadSize,
-                hostCosmetics: _gameSettings.Cosmetics,
-                rpkSeed: hostRpkSeed);
-            hostSession.DeferHostLoadedAck = true;
-            hostSession.Host.Session.SetHumanSlot(0, true, nextCallsign);
-            if (_liveWeatherProvider is not null)
-            {
-                hostSession.Host.AttachLiveWeatherProvider(_liveWeatherProvider, takeOwnership: false);
-            }
-            WeatherMode hostWeatherMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
-            TimeOfDayMode hostTodMode = ResolveStartupTimeOfDayMode(hostWeatherMode, out bool hasEnvTod);
-            hostSession.Host.SetEnvironment(
-                hostWeatherMode,
-                hostTodMode,
-                ResolveEffectiveWeather(hostWeatherMode, hostTodMode, mapKind, hasEnvWeather, hasEnvTod));
-
-            DisposeSessionAndDirectory();
-            _session = hostSession;
-            _mapKind = mapKind;
-            _serverName = cleanServerName;
-            _lastEndpoint = $"{(bindIp.Equals(IPAddress.Any) ? IPAddress.Loopback : bindIp)}:{hostSession.Host.BoundPort}";
-            GD.Print($"ListenHost QUIC listening on {_lastEndpoint}@{hostSession.Host.LocalPeerId.ToHex()} (pingPort={hostSession.Host.PingPort}/udp)");
-            SyncCallsignState(nextCallsign);
-
-            if (listOnPublicDirectory)
-            {
-                string normDir = DirectoryBrowserClient.NormalizeBaseUrl(_directoryUrl);
-                if (!string.IsNullOrEmpty(normDir))
-                {
-                    UpdateCachedDirectorySnapshot(hostSession);
-                    _directoryReporter = new DirectoryReporter(normDir, ReadCachedDirectorySnapshot);
-                }
-            }
-
-            SetScreenMode(startInLobby ? ClientScreenMode.Lobby : ClientScreenMode.InMatch);
-            BindSessionPresentation(resetCamera: true);
+            var hostSession = BuildListenHostSession(
+                bindIp, port, _seed, mapKind, startInLobby, cleanServerName, activeSquadSize,
+                _gameSettings.Cosmetics, hostRpkSeedPath, nextCallsign);
+            FinalizeListenHostSession(
+                hostSession, bindIp, mapKind, cleanServerName, startInLobby, listOnPublicDirectory, nextCallsign);
         }
         catch (Exception ex)
         {
-            Failure = ex.Message;
-            if (fallbackToLocalOnFailure && _session is null)
-            {
-                _session = new LocalArenaSession(_seed, _mapKind, _callsign, squadSize: _squadSize, localCosmetics: _gameSettings.Cosmetics);
-                SetScreenMode(ClientScreenMode.InMatch);
-                BindSessionPresentation(resetCamera: false);
-            }
-            _hud.SetNetworkError(ex.Message);
-            _mainMenu.SetHostError(ex.Message);
-            GD.PushError("ListenHostArenaSession startup failed: " + ex);
+            HandleListenHostFailure(ex, fallbackToLocalOnFailure);
         }
+    }
+
+    private static ListenHostArenaSession BuildListenHostSession(
+        IPAddress bindIp,
+        int port,
+        int seed,
+        ArenaMapKind mapKind,
+        bool startInLobby,
+        string cleanServerName,
+        byte activeSquadSize,
+        CosmeticLoadout cosmetics,
+        string? hostRpkSeedPath,
+        string nextCallsign)
+    {
+        byte[]? hostRpkSeed = !string.IsNullOrWhiteSpace(hostRpkSeedPath)
+            ? ServerRpkKeyStore.LoadOrCreateSeed(hostRpkSeedPath)
+            : null;
+        var hostSession = new ListenHostArenaSession(
+            bindIp,
+            port,
+            seed,
+            mapKind,
+            startInLobby: startInLobby,
+            serverName: cleanServerName,
+            minHumansToStart: 1,
+            squadSize: activeSquadSize,
+            hostCosmetics: cosmetics,
+            rpkSeed: hostRpkSeed);
+        hostSession.DeferHostLoadedAck = true;
+        hostSession.Host.Session.SetHumanSlot(0, true, nextCallsign);
+        return hostSession;
+    }
+
+    private void FinalizeListenHostSession(
+        ListenHostArenaSession hostSession,
+        IPAddress bindIp,
+        ArenaMapKind mapKind,
+        string cleanServerName,
+        bool startInLobby,
+        bool listOnPublicDirectory,
+        string nextCallsign)
+    {
+        if (_liveWeatherProvider is not null)
+        {
+            hostSession.Host.AttachLiveWeatherProvider(_liveWeatherProvider, takeOwnership: false);
+        }
+        WeatherMode hostWeatherMode = ResolveStartupWeatherMode(out bool hasEnvWeather);
+        TimeOfDayMode hostTodMode = ResolveStartupTimeOfDayMode(hostWeatherMode, out bool hasEnvTod);
+        hostSession.Host.SetEnvironment(
+            hostWeatherMode,
+            hostTodMode,
+            ResolveEffectiveWeather(hostWeatherMode, hostTodMode, mapKind, hasEnvWeather, hasEnvTod));
+
+        DisposeSessionAndDirectory();
+        _session = hostSession;
+        _mapKind = mapKind;
+        _serverName = cleanServerName;
+        _lastEndpoint = $"{(bindIp.Equals(IPAddress.Any) ? IPAddress.Loopback : bindIp)}:{hostSession.Host.BoundPort}";
+        GD.Print($"ListenHost QUIC listening on {_lastEndpoint}@{hostSession.Host.LocalPeerId.ToHex()} (pingPort={hostSession.Host.PingPort}/udp)");
+        SyncCallsignState(nextCallsign);
+
+        if (listOnPublicDirectory)
+        {
+            string normDir = DirectoryBrowserClient.NormalizeBaseUrl(_directoryUrl);
+            if (!string.IsNullOrEmpty(normDir))
+            {
+                UpdateCachedDirectorySnapshot(hostSession);
+                _directoryReporter = new DirectoryReporter(normDir, ReadCachedDirectorySnapshot);
+            }
+        }
+
+        SetScreenMode(startInLobby ? ClientScreenMode.Lobby : ClientScreenMode.InMatch);
+        BindSessionPresentation(resetCamera: true);
+    }
+
+    private void HandleListenHostFailure(Exception ex, bool fallbackToLocalOnFailure)
+    {
+        Failure = ex.Message;
+        if (fallbackToLocalOnFailure && _session is null)
+        {
+            _session = new LocalArenaSession(_seed, _mapKind, _callsign, squadSize: _squadSize, localCosmetics: _gameSettings.Cosmetics);
+            SetScreenMode(ClientScreenMode.InMatch);
+            BindSessionPresentation(resetCamera: false);
+        }
+        _hud.SetNetworkError(ex.Message);
+        _mainMenu.SetHostError(ex.Message);
+        GD.PushError("ListenHostArenaSession startup failed: " + ex);
     }
 
     private void StartRemoteSession(string endpointText, string callsign, bool fromBrowser, Guid reconnectToken = default)
@@ -2657,12 +2763,84 @@ public partial class Main : Node3D
 
     private void OnMainMenuSoloMenu(string callsign)
     {
+        if (_transitionStage != TransitionStage.None)
+        {
+            return;
+        }
         _mainMenu.SetCustomizePanelOpen(false);
         _mainMenu.SetHostPanelOpen(false);
         string nextCallsign = CommitCallsignForSessionLaunch(callsign, GameSettings.DefaultCallsign);
         SyncCallsignState(nextCallsign);
         _seed = ResolveSeedForSessionLaunch();
-        StartSoloLobby(_seed, _mapKind, _squadSize);
+        if (IsAutomatedRun || _splashScreen is null)
+        {
+            StartSoloLobby(_seed, _mapKind, _squadSize);
+            return;
+        }
+        StartLocalArenaSessionAsync(
+            _seed,
+            _mapKind,
+            _squadSize,
+            startInLobby: true,
+            heading: "SOLO LOBBY",
+            label: $"Menu->SoloLobby({_mapKind})");
+    }
+
+    private void StartLocalArenaSessionAsync(
+        int seed,
+        ArenaMapKind mapKind,
+        byte squadSize,
+        bool startInLobby,
+        string heading,
+        string label)
+    {
+        byte clampedSquad = (byte)Math.Clamp((int)squadSize, 1, 4);
+        _seed = seed;
+        _mapKind = mapKind;
+        _squadSize = clampedSquad;
+        string activeCallsign = _callsign;
+        CosmeticLoadout cosmetics = _gameSettings.Cosmetics;
+        WeatherMode initWeather = ResolveStartupWeatherMode(out bool hasEnvWeather);
+        TimeOfDayMode initTod = ResolveStartupTimeOfDayMode(initWeather, out bool hasEnvTod);
+        (WeatherMode normWeather, TimeOfDayMode normTod) = WeatherPresets.NormalizeEnvironment(initWeather, initTod);
+        WeatherState effectiveWeather = ResolveEffectiveWeather(normWeather, normTod, mapKind, hasEnvWeather, hasEnvTod);
+
+        DisposeSessionAndDirectory();
+        ClearRetainedReconnect();
+        Failure = null;
+        _hud.SetNetworkError(null);
+
+        Task<LocalArenaSession>? buildTask = null;
+        BeginNonBlockingTransition(
+            heading: heading,
+            detail: mapKind == ArenaMapKind.Sion ? "INITIALIZING SION ARENA..." : "GENERATING DESERT ARENA...",
+            label: label,
+            backgroundLauncher: () =>
+            {
+                buildTask = Task.Run(() => new LocalArenaSession(
+                    seed,
+                    mapKind,
+                    activeCallsign,
+                    skipInitialDrop: false,
+                    squadSize: clampedSquad,
+                    localCosmetics: cosmetics,
+                    startInLobby: startInLobby,
+                    weatherMode: normWeather,
+                    timeOfDayMode: normTod));
+                return buildTask;
+            },
+            onComplete: _ =>
+            {
+                var localSession = buildTask!.GetAwaiter().GetResult();
+                if (_liveWeatherProvider?.LatestWeather is { } latestLive)
+                {
+                    localSession.SeedLiveWeatherObservation(latestLive);
+                }
+                localSession.ApplyAuthoritativeWeather(effectiveWeather);
+                _session = localSession;
+                SetScreenMode(startInLobby ? ClientScreenMode.Lobby : ClientScreenMode.InMatch);
+                BindSessionPresentation(resetCamera: true);
+            });
     }
 
     internal void StartSoloLobby(int seed, ArenaMapKind mapKind, byte squadSize)
@@ -2716,11 +2894,29 @@ public partial class Main : Node3D
 
     private void OnMainMenuHostLobby(int port, string serverName, ArenaMapKind mapKind, bool listOnPublicDirectory, string callsign, byte squadSize)
     {
+        if (_transitionStage != TransitionStage.None)
+        {
+            return;
+        }
         string? envBind = System.Environment.GetEnvironmentVariable("RTD_BIND");
         string hostArg = !string.IsNullOrWhiteSpace(envBind) ? $"{envBind.Trim()}:{port}" : port.ToString(CultureInfo.InvariantCulture);
         _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
         _seed = ResolveSeedForSessionLaunch();
-        StartListenHostSession(
+        if (IsAutomatedRun || _splashScreen is null)
+        {
+            StartListenHostSession(
+                hostArg,
+                callsign,
+                mapKind,
+                serverName,
+                startInLobby: true,
+                listOnPublicDirectory: listOnPublicDirectory,
+                fallbackToLocalOnFailure: false,
+                squadSize: _squadSize);
+            return;
+        }
+
+        StartListenHostSessionAsync(
             hostArg,
             callsign,
             mapKind,
@@ -2729,6 +2925,141 @@ public partial class Main : Node3D
             listOnPublicDirectory: listOnPublicDirectory,
             fallbackToLocalOnFailure: false,
             squadSize: _squadSize);
+    }
+
+    private void StartListenHostSessionAsync(
+        string hostArg,
+        string callsign,
+        ArenaMapKind mapKind,
+        string serverName,
+        bool startInLobby,
+        bool listOnPublicDirectory,
+        bool fallbackToLocalOnFailure,
+        byte? squadSize = null)
+    {
+        string nextCallsign = CommitCallsignForSessionLaunch(callsign, GameSettings.DefaultCallsign);
+        string cleanServerName = string.IsNullOrWhiteSpace(serverName) ? "Rust to Dust" : serverName.Trim();
+        byte activeSquadSize = (byte)Math.Clamp((int)(squadSize ?? _squadSize), 1, 4);
+        _squadSize = activeSquadSize;
+        int seed = _seed;
+        ClearRetainedReconnect();
+        Failure = null;
+        _hud.SetNetworkError(null);
+        _mainMenu.SetHostError(null);
+
+        IPAddress defaultBind = listOnPublicDirectory || !fallbackToLocalOnFailure ? IPAddress.Any : IPAddress.Loopback;
+        ParseBindAndPort(hostArg, defaultBind, DefaultNetPort, out IPAddress bindIp, out int port);
+        string? hostRpkSeedPath = IsAutomatedRun ? null : ResolveHostRpkSeedPath();
+        CosmeticLoadout cosmetics = _gameSettings.Cosmetics;
+
+        Task<ListenHostArenaSession>? buildTask = null;
+        BeginNonBlockingTransition(
+            heading: startInLobby ? "HOSTING LOBBY" : "HOSTING ARENA",
+            detail: mapKind == ArenaMapKind.Sion ? "STARTING SION HOST..." : "STARTING DESERT HOST...",
+            label: $"HostSession({mapKind},lobby={startInLobby})",
+            backgroundLauncher: () =>
+            {
+                buildTask = Task.Run(() => BuildListenHostSession(
+                    bindIp, port, seed, mapKind, startInLobby, cleanServerName, activeSquadSize,
+                    cosmetics, hostRpkSeedPath, nextCallsign));
+                return buildTask;
+            },
+            onComplete: _ =>
+            {
+                try
+                {
+                    var hostSession = buildTask!.GetAwaiter().GetResult();
+                    FinalizeListenHostSession(
+                        hostSession, bindIp, mapKind, cleanServerName, startInLobby, listOnPublicDirectory, nextCallsign);
+                }
+                catch (Exception ex)
+                {
+                    HandleListenHostFailure(ex, fallbackToLocalOnFailure);
+                }
+            });
+    }
+
+    private void OnLobbyLaunchRequested()
+    {
+        if (_transitionStage != TransitionStage.None || _session is null)
+        {
+            return;
+        }
+        if (!IsAutomatedRun && _splashScreen is not null)
+        {
+            if (_session is LocalArenaSession local && !local.ViewState.HasNavigation)
+            {
+                BeginNonBlockingTransition(
+                    heading: "LAUNCHING DROP",
+                    detail: "BUILDING SECTOR NAVIGATION...",
+                    label: $"LobbyLaunch({local.ViewState.MapKind},Nav)",
+                    backgroundLauncher: () => Task.Run(() => local.ViewState.EnsureNavigationBuilt()),
+                    onComplete: _ =>
+                    {
+                        if (ReferenceEquals(_session, local))
+                        {
+                            local.RequestLobbyStart();
+                            if (local.ViewState.Phase != MatchPhase.Lobby)
+                            {
+                                SetScreenMode(ClientScreenMode.InMatch);
+                                BindSessionPresentation(resetCamera: true);
+                            }
+                        }
+                    });
+                return;
+            }
+            if (_session is ListenHostArenaSession host && !host.ViewState.HasNavigation)
+            {
+                BeginNonBlockingTransition(
+                    heading: "LAUNCHING DROP",
+                    detail: "BUILDING SECTOR NAVIGATION...",
+                    label: $"HostLobbyLaunch({host.ViewState.MapKind},Nav)",
+                    backgroundLauncher: () => Task.Run(() => host.ViewState.EnsureNavigationBuilt()),
+                    onComplete: _ =>
+                    {
+                        if (ReferenceEquals(_session, host))
+                        {
+                            host.RequestLobbyStart();
+                        }
+                    });
+                return;
+            }
+        }
+        _session.RequestLobbyStart();
+    }
+
+    private void OnLobbyConfigRequested(int seed, ArenaMapKind mapKind, byte squadSize)
+    {
+        if (_transitionStage != TransitionStage.None || _session is null)
+        {
+            return;
+        }
+        if (!IsAutomatedRun &&
+            _splashScreen is not null &&
+            (_session is LocalArenaSession || _session is ListenHostArenaSession) &&
+            (mapKind != _mapKind || seed != _seed || squadSize != _squadSize))
+        {
+            var activeSession = _session;
+            bool switchingMap = mapKind != _mapKind;
+            string detail = switchingMap
+                ? (mapKind == ArenaMapKind.Desert ? "SWITCHING TO DESERT ARENA..." : "SWITCHING TO SION SECTOR...")
+                : "RECONFIGURING ARENA SECTOR...";
+            bool ok = false;
+            BeginNonBlockingTransition(
+                heading: switchingMap ? "LOADING SECTOR" : "UPDATING LOBBY",
+                detail: detail,
+                label: $"LobbyConfig({_mapKind}->{mapKind})",
+                backgroundLauncher: () => Task.Run(() => { ok = activeSession.RequestLobbyConfig(seed, mapKind, squadSize); }),
+                onComplete: _ =>
+                {
+                    if (ok && ReferenceEquals(_session, activeSession))
+                    {
+                        BindSessionPresentation(resetCamera: true);
+                    }
+                });
+            return;
+        }
+        _session.RequestLobbyConfig(seed, mapKind, squadSize);
     }
 
     private void OnBrowserJoinRequested(string endpointText, string callsign)
@@ -2754,16 +3085,47 @@ public partial class Main : Node3D
 
     private void OnSoloRequested()
     {
+        if (_transitionStage != TransitionStage.None)
+        {
+            return;
+        }
         _seed = ResolveSeedForSessionLaunch();
-        Reset(_seed, _mapKind);
+        if (IsAutomatedRun || _splashScreen is null)
+        {
+            Reset(_seed, _mapKind);
+            return;
+        }
+        StartLocalArenaSessionAsync(
+            _seed,
+            _mapKind,
+            _squadSize,
+            startInLobby: false,
+            heading: "SOLO ARENA",
+            label: $"SoloReset({_mapKind})");
     }
 
     private void OnHostRequested(int port, string callsign)
     {
+        if (_transitionStage != TransitionStage.None)
+        {
+            return;
+        }
         string? envBind = System.Environment.GetEnvironmentVariable("RTD_BIND");
         string hostArg = !string.IsNullOrWhiteSpace(envBind) ? $"{envBind.Trim()}:{port}" : port.ToString(CultureInfo.InvariantCulture);
         _seed = ResolveSeedForSessionLaunch();
-        StartListenHostSession(
+        if (IsAutomatedRun || _splashScreen is null)
+        {
+            StartListenHostSession(
+                hostArg,
+                callsign,
+                _mapKind,
+                _serverName,
+                startInLobby: false,
+                listOnPublicDirectory: false,
+                fallbackToLocalOnFailure: true);
+            return;
+        }
+        StartListenHostSessionAsync(
             hostArg,
             callsign,
             _mapKind,
@@ -2837,8 +3199,15 @@ public partial class Main : Node3D
 
         _camera.Near = 0.55f;
         _camera.Far = 42000f;
-        _atmosphere.ApplyMap(_mapKind);
-        _atmosphere.SnapWeather(state.Weather);
+        bool mapKindChanged = !_hasBoundMapKind || _lastBoundMapKind != _mapKind;
+        if (!_atmosphere.HasAppliedMap || _atmosphere.CurrentMapKind != _mapKind)
+        {
+            _atmosphere.ApplyMap(_mapKind);
+        }
+        if (!_atmosphere.MatchesVisualWeather(state.Weather))
+        {
+            _atmosphere.SnapWeather(state.Weather);
+        }
         _atmosphere.RebuildSkyVisibility(_mapKind, state.Terrain, state.SionMap?.CityCatalog, state.SionCity, state.ArenaCoverBoxes);
         _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
         _precip.ResetShelterMask();
@@ -2864,9 +3233,14 @@ public partial class Main : Node3D
 
         _arena.Visible = !inLobby;
         _terrain.Visible = true;
-        _terrain.InvalidateAll();
+        if (mapKindChanged || (_mapKind == ArenaMapKind.Sion && !_terrain.IsSameSionMapBound(state.SionMap)))
+        {
+            _terrain.InvalidateAll();
+        }
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(state.Terrain, state.SionMap);
+        _lastBoundMapKind = _mapKind;
+        _hasBoundMapKind = true;
 
         if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
         {
@@ -4073,7 +4447,7 @@ public partial class Main : Node3D
 
     public override void _PhysicsProcess(double delta)
     {
-        if (_tourQuitCode.HasValue || _session is null)
+        if (_tourQuitCode.HasValue || _session is null || _transitionStage != TransitionStage.None)
         {
             return;
         }
@@ -4129,6 +4503,83 @@ public partial class Main : Node3D
         _agentPlaytest?.OnAfterPhysicsStep(this, delta);
     }
 
+    private void BeginNonBlockingTransition(
+        string heading,
+        string detail,
+        string label,
+        Func<Task>? backgroundLauncher,
+        Action<Task?> onComplete)
+    {
+        if (_transitionStage != TransitionStage.None)
+        {
+            return;
+        }
+        _pendingTransitionLabel = label;
+        _pendingTransitionStartTick = Stopwatch.GetTimestamp();
+        _pendingTransitionLauncher = backgroundLauncher;
+        _pendingTransitionComplete = onComplete;
+        _pendingTransitionTask = null;
+        _transitionStage = TransitionStage.WaitingFramePaint;
+        _splashScreen?.ShowTransition(heading, detail);
+    }
+
+    private void StepActiveTransition(float realDt)
+    {
+        if (_transitionStage == TransitionStage.WaitingFramePaint)
+        {
+            if (_pendingTransitionLauncher is not null)
+            {
+                _pendingTransitionTask = _pendingTransitionLauncher();
+                _pendingTransitionLauncher = null;
+                _transitionStage = TransitionStage.RunningBackgroundTask;
+                _splashScreen?.StepAnimation(realDt);
+                return;
+            }
+
+            FinalizePendingTransition();
+            return;
+        }
+
+        if (_transitionStage == TransitionStage.RunningBackgroundTask)
+        {
+            _splashScreen?.StepAnimation(realDt);
+            if (_pendingTransitionTask is null || _pendingTransitionTask.IsCompleted)
+            {
+                FinalizePendingTransition();
+            }
+        }
+    }
+
+    private void FinalizePendingTransition()
+    {
+        Task? completedTask = _pendingTransitionTask;
+        Action<Task?>? onComplete = _pendingTransitionComplete;
+        string label = _pendingTransitionLabel;
+        long t0 = _pendingTransitionStartTick;
+
+        _pendingTransitionTask = null;
+        _pendingTransitionLauncher = null;
+        _pendingTransitionComplete = null;
+        _pendingTransitionLabel = string.Empty;
+        _transitionStage = TransitionStage.None;
+
+        try
+        {
+            onComplete?.Invoke(completedTask);
+        }
+        catch (Exception ex)
+        {
+            Failure = ex.Message;
+            GD.PushError($"Transition '{label}' failed: {ex}");
+        }
+        finally
+        {
+            _splashScreen?.BeginFadeOut();
+            double elapsedMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+            GD.Print($"Transition [{label}] completed in {elapsedMs:F1} ms");
+        }
+    }
+
     public override void _Process(double delta)
     {
         if (_tourQuitCode.HasValue)
@@ -4151,6 +4602,18 @@ public partial class Main : Node3D
             {
                 return;
             }
+        }
+
+        if (_transitionStage != TransitionStage.None)
+        {
+            StepGamepad(realDt);
+            StepActiveTransition(realDt);
+            return;
+        }
+
+        if (_splashScreen is { IsActive: true })
+        {
+            _splashScreen.StepAnimation(realDt);
         }
 
         StepGamepad(realDt);

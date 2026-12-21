@@ -48,6 +48,8 @@ public partial class AtmosphereSystem : Node
     public FogVolume ValleyFogVolume => _valleyFog;
     public CanvasLayer FilmGrainLayer => _filmGrainLayer;
     public AtmosphereLutBaker.BakedAtmosphere? CurrentBaked { get; private set; }
+    public ArenaMapKind CurrentMapKind => _currentMapKind;
+    public bool HasAppliedMap => _initialized && CurrentBaked is not null;
     public VolumetricCompositorEffect? VolumetricEffect => _volumetricEffect;
     public GroundCoverCompositorEffect? GroundCoverEffect => _groundCoverEffect;
     public ContactShadowsCompositorEffect? ContactShadowsEffect => _contactShadowsEffect;
@@ -370,6 +372,29 @@ public partial class AtmosphereSystem : Node
         _visualWeather.ObservedAtUnixSeconds = sanitized.ObservedAtUnixSeconds;
         _visualWeather.SolarElevationDeg = sanitized.SolarElevationDeg;
         _visualWeather.SolarAzimuthDeg = sanitized.SolarAzimuthDeg;
+    }
+
+    public bool MatchesVisualWeather(WeatherState next)
+    {
+        if (next is null || !_initialized || CurrentBaked is null)
+        {
+            return false;
+        }
+        return _visualWeather.Mode == next.Mode &&
+               _visualWeather.TimeOfDay == next.TimeOfDay &&
+               MathF.Abs(_visualWeather.SolarElevationDeg - next.SolarElevationDeg) <= 0.1f &&
+               MathF.Abs(_visualWeather.SolarAzimuthDeg - next.SolarAzimuthDeg) <= 0.1f &&
+               MathF.Abs(_visualWeather.CloudCover - next.CloudCover) <= 1e-3f &&
+               MathF.Abs(_visualWeather.LowCloudCover - next.LowCloudCover) <= 1e-3f &&
+               MathF.Abs(_visualWeather.HighCloudCover - next.HighCloudCover) <= 1e-3f &&
+               MathF.Abs(_visualWeather.CloudType - next.CloudType) <= 1e-3f &&
+               MathF.Abs(_visualWeather.PrecipitationIntensity - next.PrecipitationIntensity) <= 1e-3f &&
+               MathF.Abs(_visualWeather.RainMix - next.RainMix) <= 1e-3f &&
+               MathF.Abs(_visualWeather.ValleyFogDensity - next.ValleyFogDensity) <= 1e-3f &&
+               MathF.Abs(_visualWeather.SurfaceWetness - next.SurfaceWetness) <= 1e-3f &&
+               MathF.Abs(_visualWeather.SnowCover - next.SnowCover) <= 1e-3f &&
+               MathF.Abs(_visualWeather.WindSpeedMps - next.WindSpeedMps) <= 0.05f &&
+               MathF.Abs(_visualWeather.WindDirectionDeg - next.WindDirectionDeg) <= 0.25f;
     }
 
     public void SnapWeather(WeatherState next)

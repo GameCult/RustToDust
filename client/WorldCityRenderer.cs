@@ -141,6 +141,7 @@ public partial class WorldCityRenderer : Node3D
     public int LastFrameKitRebuilds { get; private set; }
     public int LastFrameDamageMaterialUpdates { get; private set; }
     public int PendingStageCount => _stageQueue.PendingCount + _stageQueue.ReadyCount;
+    public int KitResetCount { get; private set; }
 
     public bool HasTileVisibleGeometry(int tileIdx)
     {
@@ -573,27 +574,42 @@ public partial class WorldCityRenderer : Node3D
             _damagePrewarmInstance.Visible = false;
         }
 
+        bool builtEntriesNow = false;
         if (!IsBuilt || !string.Equals(_builtForDir, sionMap.DirectoryPath, StringComparison.OrdinalIgnoreCase))
         {
             BuildTileEntries(sionMap);
+            builtEntriesNow = true;
         }
 
         if (!ReferenceEquals(_boundDestruction, destruction))
         {
             _boundDestruction = destruction;
-            _stagingGeneration = _stageQueue.CancelAndBumpGeneration();
+            bool anyTileInvalidated = builtEntriesNow;
             for (int i = 0; i < _tiles.Count; i++)
             {
                 var t = _tiles[i];
                 int curVer = destruction is not null ? destruction.TileRenderVersions[t.TileIdx] : 0;
-                if (t.HasCollapsedZones || curVer != 0 || t.BuiltRenderVer != curVer)
+                if (t.HasCollapsedZones || curVer != 0 || (t.BuiltRenderVer >= 0 && t.BuiltRenderVer != curVer))
                 {
                     t.BuiltRenderVer = -1;
                     t.HasCollapsedZones = false;
+                    anyTileInvalidated = true;
+                }
+                if (t.HasKitBuilt && t.KitRenderVer == 0 && curVer == 0)
+                {
+                    // Pristine == pristine: keep built LOD1 brickmap/kit geometry intact.
+                }
+                else
+                {
+                    if (t.HasKitBuilt || t.KitRenderVer > 0 || curVer != 0)
+                    {
+                        anyTileInvalidated = true;
+                        KitResetCount++;
+                    }
+                    t.HasKitBuilt = false;
+                    t.KitRenderVer = -1;
                 }
                 t.SyncedDamageVer = -1;
-                t.HasKitBuilt = false;
-                t.KitRenderVer = -1;
                 t.UsingNearMaterial = false;
                 t.Instance.MaterialOverride = _intactMaterial;
                 if (t.PatchInstance is not null)
@@ -601,6 +617,10 @@ public partial class WorldCityRenderer : Node3D
                     t.PatchInstance.MaterialOverride = _intactMaterial;
                 }
                 SetTileKitMaterial(t, _kitIntactMaterial);
+            }
+            if (anyTileInvalidated)
+            {
+                _stagingGeneration = _stageQueue.CancelAndBumpGeneration();
             }
         }
 
