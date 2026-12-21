@@ -15,7 +15,7 @@
     "sion_2296"
   ],
   "replaces_notes": "Suppress swisstopo bid=1376 (main Gare de Sion building), bid=2328 (Platform 1 canopy), bid=2327 (Island Platform 2/3 canopy). Preserve bid=1515, 2334, 2335, 1248.",
-  "total_bytes": 1842020,
+  "total_bytes": 1841816,
   "total_tris": 17396,
   "placements": [
     {
