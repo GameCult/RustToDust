@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "landmark": "Gare de Sion (SBB CFF FFS)",
+  "kit": "landmarks/gare_cff",
+  "coordinate_space": "sion_gltf_yup_meters",
+  "reference": "swisstopo swissALTI3D 2024 0.5m DTM + swissBUILDINGS3D 3.0 (city_6_10.rcga bid=1376, 2327, 2328) + gare_de_sion_tracks_platforms.jpg",
+  "station_axis_deg": -13.375,
+  "replaces_cga_bids": [
+    1376,
+    2327,
+    2328
+  ],
+  "replaces_manifest_ids": [
+    "sion_1200",
+    "sion_2296"
+  ],
+  "replaces_notes": "Suppress swisstopo bid=1376 (main Gare de Sion building), bid=2328 (Platform 1 canopy), bid=2327 (Island Platform 2/3 canopy). Preserve bid=1515, 2334, 2335, 1248.",
+  "total_bytes": 1842020,
+  "total_tris": 17396,
+  "placements": [
+    {
+      "kit": "landmarks/gare_cff",
+      "asset": "gare_cff_station_hall",
+      "glb": "gare_cff_station_hall.glb",
+      "x": -282.85,
+      "y": 7.5,
+      "z": 488.86,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2200.0,
+      "shadow": true,
+      "note": "Main Gare de Sion civic station hall, arched portals, steep slate-hipped roof, copper dormers, SBB clocks & SION signage, west Buffet & east wings, north iron/glass marquise, 2 CarPostal forecourt shelters (bid=1376, axis -13.375 deg baked into mesh)"
+    },
+    {
+      "kit": "landmarks/gare_cff",
+      "asset": "gare_cff_platform_canopy_1",
+      "glb": "gare_cff_platform_canopy_1.glb",
+      "x": -282.85,
+      "y": 7.5,
+      "z": 488.86,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2200.0,
+      "shadow": true,
+      "note": "Platform 1 concrete deck & 214m dark corrugated steel/glass cantilevered canopy with H-beam columns, SBB clocks, SION blue signs, track 1 markers & benches (bid=2328)"
+    },
+    {
+      "kit": "landmarks/gare_cff",
+      "asset": "gare_cff_platform_canopy_island",
+      "glb": "gare_cff_platform_canopy_island.glb",
+      "x": -282.85,
+      "y": 7.5,
+      "z": 488.86,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2200.0,
+      "shadow": true,
+      "note": "Island Platform 2/3 concrete deck & 258.6m butterfly V-wing steel/glass canopy, underpass glass kiosk, Y-rafters, SBB clocks, track 2/3 markers, benches & displays (bid=2327)"
+    }
+  ]
+}
