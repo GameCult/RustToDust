@@ -290,12 +290,12 @@ public partial class ContactShadowsCompositorEffect : CompositorEffect
     private bool TryInitializeRd(RenderingDevice rd)
     {
         _rd = rd;
-        if (!FileAccess.FileExists(ShaderPath))
+        string glsl = ComputeShaderLoader.LoadGlslSource(ShaderPath);
+        if (string.IsNullOrWhiteSpace(glsl))
         {
             GD.PrintErr($"ContactShadowsCompositorEffect: missing shader {ShaderPath}");
             return false;
         }
-        string glsl = FileAccess.GetFileAsString(ShaderPath);
         using var src = new RDShaderSource
         {
             Language = RenderingDevice.ShaderLanguage.Glsl,
