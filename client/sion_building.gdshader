@@ -81,9 +81,10 @@ void fragment() {
 	vec3 emiss;
 	float terrain_y;
 
+	vec3 wn_geo = normalize(v_world_normal);
 	eval_sion_building_fragment(
 		v_world_pos,
-		normalize(v_world_normal),
+		wn_geo,
 		v_uv,
 		v_pal_id,
 		v_has_win,
@@ -95,6 +96,7 @@ void fragment() {
 		strat_id,
 		true,
 		CAMERA_POSITION_WORLD,
+		0.0,
 		albedo,
 		metal,
 		rough,
@@ -106,18 +108,20 @@ void fragment() {
 		terrain_y
 	);
 
+	vec3 final_wn = custom_normal ? surf_world_normal : wn_geo;
 	if (custom_normal) {
-		NORMAL = normalize((VIEW_MATRIX * vec4(surf_world_normal, 0.0)).xyz);
+		NORMAL = normalize((VIEW_MATRIX * vec4(final_wn, 0.0)).xyz);
 	}
 
 	ALBEDO = albedo;
 	METALLIC = metal;
 	ROUGHNESS = rough;
 	SPECULAR = spec;
+	float bldg_ao_affect = (v_pal_id == 1) ? 0.68 : mix(0.72, 0.52, smoothstep(0.20, 0.90, v_edge_ao));
 	vec3 bounce_gi;
 	apply_sky_visibility_and_bounce(
-		v_world_pos, normalize(v_world_normal), albedo, terrain_y,
-		surf_ao, (v_pal_id == 1) ? 0.55 : 0.25,
+		v_world_pos, final_wn, albedo, terrain_y,
+		surf_ao, bldg_ao_affect,
 		AO, AO_LIGHT_AFFECT, bounce_gi);
 	EMISSION = emiss + bounce_gi;
 }

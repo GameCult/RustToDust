@@ -115,9 +115,10 @@ void fragment() {
 	vec3 emiss;
 	float terrain_y;
 
+	vec3 wn_safe = (length(v_world_normal) > 1e-4) ? normalize(v_world_normal) : vec3(0.0, 1.0, 0.0);
 	eval_sion_building_fragment(
 		v_world_pos,
-		normalize(v_world_normal),
+		wn_safe,
 		v_uv,
 		v_pal_id,
 		v_has_win,
@@ -129,6 +130,7 @@ void fragment() {
 		strat_id,
 		enable_dmg,
 		CAMERA_POSITION_WORLD,
+		0.0,
 		albedo,
 		metal,
 		rough,
@@ -140,72 +142,39 @@ void fragment() {
 		terrain_y
 	);
 
-	if (custom_normal) {
-		NORMAL = normalize((VIEW_MATRIX * vec4(surf_world_normal, 0.0)).xyz);
-	}
+	apply_kit_slot_surface(
+		v_world_pos,
+		wn_safe,
+		CAMERA_POSITION_WORLD,
+		v_kit_slot,
+		v_pal_id,
+		v_facade_style,
+		v_is_civic,
+		v_edge_ao,
+		0.0,
+		albedo,
+		metal,
+		rough,
+		spec,
+		surf_ao,
+		surf_world_normal,
+		custom_normal
+	);
 
-	// Clean semantic kit slot overrides (zero collision with roof slate pal 16, timber pal 14, or floodlights pal 21!)
-	float kit_cam_dist = length(v_world_pos - CAMERA_POSITION_WORLD);
-	vec3 wn_safe = (length(v_world_normal) > 1e-4) ? normalize(v_world_normal) : vec3(0.0, 1.0, 0.0);
-	if (v_kit_slot == 30 && v_facade_style <= 1) {
-		// Historic Swiss painted wooden louvered shutters: crisp differentiated hues (never crushed black timber or roof slate)
-		vec3 sh_col;
-		if (v_pal_id == 12) {
-			sh_col = vec3(0.088, 0.220, 0.112); // Alpine forest green
-		} else if (v_pal_id == 13) {
-			sh_col = vec3(0.32, 0.068, 0.060);  // Sion burgundy terracotta red
-		} else if (v_pal_id == 16) {
-			sh_col = vec3(0.21, 0.30, 0.41);    // Iconic Rue du Grand-Pont slate blue-grey
-		} else if (v_pal_id == 14) {
-			sh_col = vec3(0.155, 0.095, 0.056); // Warm dark walnut wood
-		} else if (v_pal_id == 24) {
-			sh_col = vec3(0.095, 0.102, 0.112); // Architectural charcoal
-		} else {
-			sh_col = albedo;
-		}
-		float slat_fade = 1.0 - smoothstep(28.0, 80.0, kit_cam_dist);
-		float slat = 0.5 + 0.5 * sin(v_world_pos.y * 105.0);
-		float rail = step(0.92, abs(sin(v_world_pos.y * 2.2)));
-		sh_col *= mix(1.0, mix(0.80 + 0.28 * slat, 1.06, rail * 0.5), slat_fade);
-		albedo = sh_col * mix(0.72, 1.04, v_edge_ao);
-		metal = 0.02;
-		rough = 0.68;
-		spec = 0.44;
-	} else if (v_kit_slot == 18 && v_facade_style <= 1) {
-		// Crisp painted ivory-white window casements & mullions contrasting cleanly against colored plaster
-		albedo = vec3(0.70, 0.68, 0.63) * mix(0.76, 1.04, v_edge_ao);
-		metal = 0.00;
-		rough = 0.76;
-		spec = 0.42;
-	} else if (v_kit_slot == 29 && v_facade_style <= 1) {
-		// Historic Swiss canvas shopfront awnings with subtle 22 cm woven stripes
-		vec3 aw_col = albedo;
-		if (v_pal_id == 16) aw_col = vec3(0.16, 0.24, 0.34);
-		else if (v_pal_id == 14) aw_col = vec3(0.19, 0.11, 0.065);
-		else if (v_pal_id == 18) aw_col = vec3(0.66, 0.62, 0.54);
-		else if (v_pal_id == 27) aw_col = vec3(0.78, 0.52, 0.06);
-		float stripe_fade = 1.0 - smoothstep(25.0, 75.0, kit_cam_dist);
-		float stripe_u = dot(v_world_pos.xz, vec2(wn_safe.z, -wn_safe.x));
-		float stripe = step(0.5, fract(stripe_u / 0.22));
-		aw_col = mix(aw_col, mix(aw_col, vec3(0.74, 0.71, 0.64), 0.38), stripe * stripe_fade * 0.55);
-		albedo = aw_col * mix(0.72, 1.04, v_edge_ao);
-		metal = 0.00;
-		rough = 0.86;
-		spec = 0.28;
-	} else if (v_is_civic == 1 && (v_kit_slot == 10 || v_kit_slot == 0)) {
-		// Civic buildings: slightly crisper dressed pale Valais limestone surrounds & plinths
-		albedo = mix(albedo, vec3(0.56, 0.54, 0.49) * mix(0.74, 1.04, v_edge_ao), 0.35);
-		rough = mix(rough, 0.82, 0.30);
+	vec3 final_wn = custom_normal ? surf_world_normal : wn_safe;
+	if (custom_normal) {
+		NORMAL = normalize((VIEW_MATRIX * vec4(final_wn, 0.0)).xyz);
 	}
 
 	ALBEDO = albedo;
 	METALLIC = metal;
 	ROUGHNESS = rough;
 	SPECULAR = spec;
+	float bldg_ao_affect = (v_pal_id == 1) ? 0.68 : mix(0.72, 0.52, smoothstep(0.20, 0.90, v_edge_ao));
 	vec3 bounce_gi;
 	apply_sky_visibility_and_bounce(
-		v_world_pos, wn_safe, albedo, terrain_y,
-		surf_ao, (v_pal_id == 1) ? 0.55 : 0.25,
+		v_world_pos, final_wn, albedo, terrain_y,
+		surf_ao, bldg_ao_affect,
 		AO, AO_LIGHT_AFFECT, bounce_gi);
 	EMISSION = emiss + bounce_gi;
 }
