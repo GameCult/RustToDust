@@ -439,8 +439,23 @@ public partial class WorldCityRenderer : Node3D
 
         if (_kitAssets is not null)
         {
-            _kitBrickmapShader = GD.Load<Shader>("res://sion_building_kit_brickmap.gdshader")
-                ?? throw new InvalidOperationException("Failed to load res://sion_building_kit_brickmap.gdshader");
+            var ver = Engine.GetVersionInfo();
+            int major = ver.TryGetValue("major", out var majVar) ? majVar.AsInt32() : 0;
+            int minor = ver.TryGetValue("minor", out var minVar) ? minVar.AsInt32() : 0;
+            if (major > 4 || (major == 4 && minor >= 9))
+            {
+                _kitBrickmapShader = GD.Load<Shader>("res://sion_building_kit_brickmap.gdshader")
+                    ?? throw new InvalidOperationException("Failed to load res://sion_building_kit_brickmap.gdshader");
+            }
+            else
+            {
+                using var shaderFile = Godot.FileAccess.Open("res://sion_building_kit_brickmap.gdshader", Godot.FileAccess.ModeFlags.Read)
+                    ?? throw new InvalidOperationException("Failed to open res://sion_building_kit_brickmap.gdshader");
+                _kitBrickmapShader = new Shader
+                {
+                    Code = shaderFile.GetAsText().Replace(", depth_less", string.Empty)
+                };
+            }
             _brickmapSlotMaterials = new ShaderMaterial?[SionKitCatalog.TotalSlotCount];
             for (int slot = 0; slot < SionKitCatalog.TotalSlotCount; slot++)
             {

@@ -27,11 +27,13 @@
     <ProjectReference Include="..\RustToDust.Core\RustToDust.Core.csproj" />
     <ProjectReference Include="..\RustToDust.ArenaBots\RustToDust.ArenaBots.csproj" />
     <ProjectReference Include="..\RustToDust.Ymir\RustToDust.Ymir.csproj" />
-    <ProjectReference Include="$(YmirRoot)/src/Ymir.Box3D/Ymir.Box3D.csproj" AdditionalProperties="YmirNativeConfiguration=$(YmirNativeConfiguration)" />
-    <ProjectReference Include="$(CultLibRoot)/src/GameCult.Networking.Quic/GameCult.Networking.Quic.csproj" />
+    <ProjectReference Include="$(YmirRoot)/src/Ymir.Box3D/Ymir.Box3D.csproj" AdditionalProperties="YmirNativeConfiguration=$(YmirNativeConfiguration)" Condition="'$(UsePackagedYmir)' != 'true'" />
+    <PackageReference Include="GameCult.Ymir.Box3D" Version="$(RtdVendorPackageVersion)" Condition="'$(UsePackagedYmir)' == 'true'" />
+    <ProjectReference Include="$(CultLibRoot)/src/GameCult.Networking.Quic/GameCult.Networking.Quic.csproj" Condition="'$(UsePackagedCultLib)' != 'true'" />
+    <PackageReference Include="GameCult.Networking.Quic" Version="$(RtdVendorPackageVersion)" Condition="'$(UsePackagedCultLib)' == 'true'" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(UsePackagedCultLib)' != 'true'">
     <Content Include="$(CultNetQuicOutputPath)"
              Link="$(CultNetQuicNativeFile)"
              CopyToOutputDirectory="PreserveNewest"
@@ -39,7 +41,14 @@
              Condition="'$(OS)' == 'Windows_NT' or !$([MSBuild]::IsOSPlatform('OSX'))" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(DesignTimeBuild)' != 'true' and '$(BuildQuicNative)' != 'false'">
+  <ItemGroup Condition="'$(UsePackagedCultLib)' == 'true' and '$(OS)' == 'Windows_NT'">
+    <None Include="$(RtdVendorDir)\native\win-x64\cultnet_quic.dll"
+          Link="cultnet_quic.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(DesignTimeBuild)' != 'true' and '$(BuildQuicNative)' != 'false' and '$(UsePackagedCultLib)' != 'true'">
     <CultNetQuicNativeInput Include="$(CultLibRoot)/packages/cultnet-quic/Cargo.toml" />
     <CultNetQuicNativeInput Include="$(CultLibRoot)/packages/cultnet-quic/Cargo.lock" />
     <CultNetQuicNativeInput Include="$(CultLibRoot)/packages/cultnet-quic/src/**/*.rs" />
@@ -49,7 +58,7 @@
 
   <Target Name="BuildCultNetQuicNative"
           BeforeTargets="Build;PrepareForBuild;GetCopyToOutputDirectoryItems;GetCopyToPublishDirectoryItems"
-          Condition="'$(DesignTimeBuild)' != 'true' and '$(BuildQuicNative)' != 'false'"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(BuildQuicNative)' != 'false' and '$(UsePackagedCultLib)' != 'true'"
           Inputs="@(CultNetQuicNativeInput)"
           Outputs="$(CultNetQuicOutputPath)">
     <Exec Condition="'$(OS)' == 'Windows_NT'"

@@ -6,7 +6,19 @@
     <CultLibRoot Condition="'$(CultLibRoot)' == ''">$(MSBuildThisFileDirectory)..\CultLib</CultLibRoot>
     <ThingRoot Condition="'$(ThingRoot)' == '' and '$(THING_ROOT)' != ''">$(THING_ROOT)</ThingRoot>
     <ThingRoot Condition="'$(ThingRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\Thing\Cargo.toml')">$(MSBuildThisFileDirectory)..\Thing</ThingRoot>
-    <ThingRoot Condition="'$(ThingRoot)' == ''">F:\Projects\Thing</ThingRoot>
+    <ThingRoot Condition="'$(ThingRoot)' == ''">$(MSBuildThisFileDirectory)..\Thing</ThingRoot>
+    <RtdVendorDir>$(MSBuildThisFileDirectory)vendor</RtdVendorDir>
+    <RtdVendorPackageVersion Condition="'$(RtdVendorPackageVersion)' == ''">0.8.6-vendor</RtdVendorPackageVersion>
+    <RtdForcePackagedDeps Condition="'$(RTD_USE_PACKAGED_DEPS)' == '1' or '$(RTD_USE_PACKAGED_DEPS)' == 'true'">true</RtdForcePackagedDeps>
+    <UsePackagedYmir Condition="'$(UsePackagedYmir)' == '' and ('$(RtdForcePackagedDeps)' == 'true' or !Exists('$(YmirRoot)\src\Ymir.Box3D\Ymir.Box3D.csproj'))">true</UsePackagedYmir>
+    <UsePackagedYmir Condition="'$(UsePackagedYmir)' == ''">false</UsePackagedYmir>
+    <UsePackagedCultLib Condition="'$(UsePackagedCultLib)' == '' and ('$(RtdForcePackagedDeps)' == 'true' or !Exists('$(CultLibRoot)\src\GameCult.Caching\GameCult.Caching.csproj'))">true</UsePackagedCultLib>
+    <UsePackagedCultLib Condition="'$(UsePackagedCultLib)' == ''">false</UsePackagedCultLib>
+    <UsePackagedThing Condition="'$(UsePackagedThing)' == '' and ('$(RtdForcePackagedDeps)' == 'true' or !Exists('$(ThingRoot)\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj'))">true</UsePackagedThing>
+    <UsePackagedThing Condition="'$(UsePackagedThing)' == ''">false</UsePackagedThing>
+    <UsePrebuiltHbGpuNative Condition="'$(UsePrebuiltHbGpuNative)' == '' and '$(OS)' == 'Windows_NT' and '$(RtdForcePackagedDeps)' == 'true' and Exists('$(RtdVendorDir)\native\win-x64\rtd_hbgpu.dll')">true</UsePrebuiltHbGpuNative>
+    <UsePrebuiltHbGpuNative Condition="'$(UsePrebuiltHbGpuNative)' == '' and '$(OS)' == 'Windows_NT' and '$(RTD_BUILD_NATIVE)' != '1' and '$(RTD_BUILD_NATIVE)' != 'true' and Exists('$(RtdVendorDir)\native\win-x64\rtd_hbgpu.dll')">true</UsePrebuiltHbGpuNative>
+    <UsePrebuiltHbGpuNative Condition="'$(UsePrebuiltHbGpuNative)' == ''">false</UsePrebuiltHbGpuNative>
     <YmirNativeConfiguration Condition="'$(YmirNativeConfiguration)' == ''">Release</YmirNativeConfiguration>
     <VersionPrefix Condition="'$(VersionPrefix)' == ''">0.7.8</VersionPrefix>
     <RtdReleaseVersionNormalized Condition="'$(RTD_RELEASE_VERSION)' != ''">$([System.Text.RegularExpressions.Regex]::Replace('$(RTD_RELEASE_VERSION)', '^\s*[vV]+|\s+$', ''))</RtdReleaseVersionNormalized>

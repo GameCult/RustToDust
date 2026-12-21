@@ -19,12 +19,15 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="$(ThingRoot)\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj" GlobalPropertiesToRemove="ThingNativeConfiguration;BuildThingNative" />
-    <ProjectReference Include="$(CultLibRoot)\src\GameCult.Caching\GameCult.Caching.csproj" GlobalPropertiesToRemove="ThingNativeConfiguration;BuildThingNative" />
-    <ProjectReference Include="$(CultLibRoot)\src\GameCult.Caching.MessagePack\GameCult.Caching.MessagePack.csproj" GlobalPropertiesToRemove="ThingNativeConfiguration;BuildThingNative" />
+    <ProjectReference Include="$(ThingRoot)\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj" GlobalPropertiesToRemove="ThingNativeConfiguration;BuildThingNative" Condition="'$(UsePackagedThing)' != 'true'" />
+    <PackageReference Include="GameCult.Thing.Contract" Version="$(RtdVendorPackageVersion)" Condition="'$(UsePackagedThing)' == 'true'" />
+    <ProjectReference Include="$(CultLibRoot)\src\GameCult.Caching\GameCult.Caching.csproj" GlobalPropertiesToRemove="ThingNativeConfiguration;BuildThingNative" Condition="'$(UsePackagedCultLib)' != 'true'" />
+    <ProjectReference Include="$(CultLibRoot)\src\GameCult.Caching.MessagePack\GameCult.Caching.MessagePack.csproj" GlobalPropertiesToRemove="ThingNativeConfiguration;BuildThingNative" Condition="'$(UsePackagedCultLib)' != 'true'" />
+    <PackageReference Include="GameCult.Caching" Version="$(RtdVendorPackageVersion)" Condition="'$(UsePackagedCultLib)' == 'true'" />
+    <PackageReference Include="GameCult.Caching.MessagePack" Version="$(RtdVendorPackageVersion)" Condition="'$(UsePackagedCultLib)' == 'true'" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(UsePackagedThing)' != 'true'">
     <None Include="$(ThingRoot)\target\$(ThingCargoProfileDir)\thing_ffi.dll"
           Link="thing_ffi.dll"
           CopyToOutputDirectory="PreserveNewest"
@@ -42,9 +45,16 @@
           Condition="$([MSBuild]::IsOSPlatform('OSX'))" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(UsePackagedThing)' == 'true' and '$(OS)' == 'Windows_NT'">
+    <None Include="$(RtdVendorDir)\native\win-x64\thing_ffi.dll"
+          Link="thing_ffi.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <Target Name="BuildThingNative"
           BeforeTargets="Build;PrepareForBuild;GetCopyToOutputDirectoryItems;GetCopyToPublishDirectoryItems"
-          Condition="'$(DesignTimeBuild)' != 'true' and '$(BuildThingNative)' != 'false'">
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(BuildThingNative)' != 'false' and '$(UsePackagedThing)' != 'true'">
     <Exec Command="&quot;$(CargoExe)&quot; build --manifest-path &quot;$(ThingRoot)\Cargo.toml&quot; -p thing-ffi $(ThingCargoFlags) --locked" />
   </Target>
 

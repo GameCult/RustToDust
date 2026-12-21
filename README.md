@@ -60,26 +60,34 @@ royale, aliens, language design). This repo holds no lore.
     deterministic `PcmSynth` GRF-synced footsteps, vehicle/servo loops, impacts,
     and 2D UI cues behind a separable `WetMixMode` room stage.
 
-## Build, test, and run
+## Quickstart (Fork & Play in 2 Minutes)
 
-Requires sibling checkouts of `Ymir` (`YMIR_ROOT`), `CultLib` (`CULTLIB_ROOT`),
-and `Thing` (`THING_ROOT`) beside `RustToDust`, CMake, a C/C++ compiler,
-.NET SDK 8/10, and Godot 4.7.2 Mono (`--path client`).
+Standalone Windows builds require only **.NET SDK 8/10** and **stock Godot 4.7.2 Mono** (or our custom `4.9-dev` build). Sibling repos (`Ymir`, `CultLib`, `Thing`), CMake, Rust/Cargo, and a C/C++ compiler are **not** required—managed dependency packages (`vendor/packages/*.nupkg`) and prebuilt `win-x64` native DLLs (`vendor/native/win-x64/*.dll`) are pre-packaged in `vendor/`.
 
 ```bash
-# Run the behavioral test suite
-dotnet test tests/RustToDust.Tests/RustToDust.Tests.csproj -c Release
+# 1. Clone the repository
+git clone https://github.com/GameCult/RustToDust.git
+cd RustToDust
 
-# Build the Godot 4.7.2 Mono client assembly (also builds Ymir native Box3D and rtd_hbgpu)
-dotnet build client/RustToDust.Client.csproj -c Debug
+# 2. Build and run the behavioral test suite (uses packaged dependencies in vendor/)
+dotnet build RustToDust.slnx
+dotnet test tests/RustToDust.Tests/RustToDust.Tests.csproj --filter "FullyQualifiedName~Cut64"
 
-# Run the playable 3D client (defaults to Sion; set RTD_MAP=desert for the procedural desert ring)
-godot --path client
+# 3. Build and run the Godot 4.7.2 Mono client (defaults to Sion; set RTD_MAP=desert for desert)
+dotnet build client/RustToDust.Client.csproj
+```
 
-# Run the headless Godot smoke test
-godot --headless --path client res://tests/Smoke.tscn
+Then open `client/project.godot` in **Godot 4.7.2 Mono** and press **F5** (or run `godot --path client` / `godot --headless --path client res://tests/Smoke.tscn`).
 
-# Build (and optionally publish to Forgejo) the standalone Win64 release zip
+## Building from source with sibling GameCult repos
+
+Core engine contributors with sibling checkouts of `Ymir`, `CultLib`, and `Thing` (or `YMIR_ROOT`, `CULTLIB_ROOT`, and `THING_ROOT` set) automatically build against live `<ProjectReference>`s. Set `RTD_BUILD_NATIVE=1` to rebuild `rtd_hbgpu` via CMake locally instead of using `vendor/native/win-x64/rtd_hbgpu.dll` (or set `RTD_USE_PACKAGED_DEPS=1` to force `vendor/`).
+
+```powershell
+# Refresh vendor/packages and vendor/native/win-x64 from sibling Ymir/CultLib/Thing repos
+pwsh -File tools/pack_deps.ps1
+
+# Build (and optionally publish) the standalone Win64 release zip from source
 pwsh -File tools/build_release.ps1 [-Publish]
 ```
 

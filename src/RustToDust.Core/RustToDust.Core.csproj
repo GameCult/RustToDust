@@ -6,9 +6,14 @@
     <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(UsePackagedCultLib)' != 'true'">
     <ProjectReference Include="$(CultLibRoot)/src/GameCult.Caching/GameCult.Caching.csproj" />
     <ProjectReference Include="$(CultLibRoot)/src/GameCult.Caching.MessagePack/GameCult.Caching.MessagePack.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UsePackagedCultLib)' == 'true'">
+    <PackageReference Include="GameCult.Caching" Version="$(RtdVendorPackageVersion)" />
+    <PackageReference Include="GameCult.Caching.MessagePack" Version="$(RtdVendorPackageVersion)" />
   </ItemGroup>
 
 </Project>
