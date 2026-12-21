@@ -34,7 +34,10 @@ namespace RustToDust.Core.Audio
         LoopWeatherWind,
         LoopWeatherRain,
         WaterSplash,
-        ComponentDestroyed
+        ComponentDestroyed,
+        PropMetalCrunch,
+        PropWoodSplinter,
+        PropStoneShatter
     }
 
     public sealed record PcmClipData(
@@ -174,7 +177,10 @@ namespace RustToDust.Core.Audio
             (ProceduralCueId.LoopWeatherWind, "loop_weather_wind"),
             (ProceduralCueId.LoopWeatherRain, "loop_weather_rain"),
             (ProceduralCueId.WaterSplash, "water_splash"),
-            (ProceduralCueId.ComponentDestroyed, "component_destroyed")
+            (ProceduralCueId.ComponentDestroyed, "component_destroyed"),
+            (ProceduralCueId.PropMetalCrunch, "prop_metal_crunch"),
+            (ProceduralCueId.PropWoodSplinter, "prop_wood_splinter"),
+            (ProceduralCueId.PropStoneShatter, "prop_stone_shatter")
         };
 
         public static IReadOnlyList<(ProceduralCueId Cue, string Key)> CueRegistry => AllCues;
@@ -474,6 +480,21 @@ namespace RustToDust.Core.Audio
                     key = "component_destroyed";
                     isLoop = false;
                     buf = GenComponentDestroyed();
+                    break;
+                case ProceduralCueId.PropMetalCrunch:
+                    key = "prop_metal_crunch";
+                    isLoop = false;
+                    buf = GenPropMetalCrunch();
+                    break;
+                case ProceduralCueId.PropWoodSplinter:
+                    key = "prop_wood_splinter";
+                    isLoop = false;
+                    buf = GenPropWoodSplinter();
+                    break;
+                case ProceduralCueId.PropStoneShatter:
+                    key = "prop_stone_shatter";
+                    isLoop = false;
+                    buf = GenPropStoneShatter();
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(cue), cue, null);
@@ -1097,6 +1118,100 @@ namespace RustToDust.Core.Audio
                 s[i] = (horn1 * e1 * 0.48f + horn2 * e2 * 0.54f) * fadeOut;
             }
             NormalizePeak(s, 0.82f);
+            return s;
+        }
+
+        private static float[] GenPropMetalCrunch()
+        {
+            int n = (int)(0.36f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x64B1A301u;
+            float phase = 0f;
+            float lp = 0f;
+            float hpPrev = 0f;
+            float hpOut = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float attack = MathF.Min(1f, t / 0.002f);
+                float freq = 64f + 115f * MathF.Exp(-t * 28f);
+                phase += MathF.Tau * freq / SampleRate;
+                float thump = MathF.Sin(phase) * MathF.Exp(-t * 15f);
+                float clang = (MathF.Sin(MathF.Tau * 430f * t) * 0.55f +
+                               MathF.Sin(MathF.Tau * 795f * t) * 0.35f +
+                               MathF.Sin(MathF.Tau * 1360f * t) * 0.25f) * MathF.Exp(-t * 22f);
+                float tinkle = (MathF.Sin(MathF.Tau * 2920f * t) + 0.65f * MathF.Sin(MathF.Tau * 4180f * t)) *
+                               MathF.Exp(-MathF.Max(0f, t - 0.012f) * 34f);
+                float white = NextSignedNoise(ref rng);
+                lp = lp * 0.74f + white * 0.26f;
+                hpOut = 0.82f * (hpOut + white - hpPrev);
+                hpPrev = white;
+                float crunch = lp * MathF.Exp(-t * 14f) + hpOut * 0.38f * MathF.Exp(-t * 24f);
+                float fadeOut = u > 0.76f ? (1f - (u - 0.76f) / 0.24f) : 1f;
+                s[i] = attack * (thump * 0.58f + clang * 0.34f + tinkle * 0.16f + crunch * 0.52f) * fadeOut;
+            }
+            NormalizePeak(s, 0.86f);
+            return s;
+        }
+
+        private static float[] GenPropWoodSplinter()
+        {
+            int n = (int)(0.32f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x64B2F902u;
+            float lp = 0f;
+            float hpPrev = 0f;
+            float hpOut = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float white = NextSignedNoise(ref rng);
+                lp = lp * 0.68f + white * 0.32f;
+                hpOut = 0.78f * (hpOut + white - hpPrev);
+                hpPrev = white;
+
+                float snap0 = MathF.Sin(MathF.Tau * 245f * t) * MathF.Exp(-t * 36f) + hpOut * MathF.Exp(-t * 42f);
+                float t1 = t - 0.022f;
+                float snap1 = t1 >= 0f ? (MathF.Sin(MathF.Tau * 515f * t1) * 0.5f + hpOut) * MathF.Exp(-t1 * 48f) : 0f;
+                float t2 = t - 0.056f;
+                float snap2 = t2 >= 0f ? (MathF.Sin(MathF.Tau * 390f * t2) * 0.45f + hpOut) * MathF.Exp(-t2 * 40f) : 0f;
+                float woodyBody = (MathF.Sin(MathF.Tau * 165f * t) * 0.55f + lp * 0.75f) * MathF.Exp(-t * 18f);
+                float attack = MathF.Min(1f, t / 0.0015f);
+                float fadeOut = u > 0.75f ? (1f - (u - 0.75f) / 0.25f) : 1f;
+                s[i] = attack * (snap0 * 0.55f + snap1 * 0.42f + snap2 * 0.30f + woodyBody * 0.48f) * fadeOut;
+            }
+            NormalizePeak(s, 0.85f);
+            return s;
+        }
+
+        private static float[] GenPropStoneShatter()
+        {
+            int n = (int)(0.42f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x64B3C703u;
+            float phase = 0f;
+            float lp = 0f;
+            float lp2 = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float attack = MathF.Min(1f, t / 0.003f);
+                float freq = 36f + 62f * MathF.Exp(-t * 22f);
+                phase += MathF.Tau * freq / SampleRate;
+                float sub = MathF.Sin(phase) * MathF.Exp(-t * 11f);
+                float white = NextSignedNoise(ref rng);
+                lp = lp * 0.82f + white * 0.18f;
+                lp2 = lp2 * 0.58f + white * 0.42f;
+                float crumble = lp * MathF.Exp(-t * 10.5f) + lp2 * 0.42f * MathF.Exp(-t * 20f);
+                float tRubble = t - 0.048f;
+                float rubble2 = tRubble >= 0f ? lp2 * 0.48f * MathF.Exp(-tRubble * 16f) : 0f;
+                float fadeOut = u > 0.76f ? (1f - (u - 0.76f) / 0.24f) : 1f;
+                s[i] = attack * (sub * 0.68f + crumble * 0.58f + rubble2 * 0.36f) * fadeOut;
+            }
+            NormalizePeak(s, 0.88f);
             return s;
         }
 

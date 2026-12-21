@@ -604,6 +604,8 @@ public partial class Main : Node3D
             }
         }
         worldParent.AddChild(_audio);
+        _arena.BindWorldPropRenderer(_props);
+        _arena.BindAudioSystem(_audio);
 
         _precip = new GpuWeatherPrecipitation { Name = "GpuWeatherPrecipitation" };
         worldParent.AddChild(_precip);
