@@ -115,20 +115,30 @@ vec3 reconstructWorldPos(vec2 fullUv, float rawDepth) {
     return u_frame.camPosTime.xyz + computeRayDirWorld(fullUv, invCos) * (linearizeReverseZ(rawDepth) * invCos);
 }
 
-// Hillaire 2020 closed-form analytical exponential height fog over ray segment [tStart, tScene]
+// Hillaire 2020 closed-form analytical exponential height fog over ray segment [0, tScene]
+// Extended smoothly down to t0 = 0 m with a subtle low-elevation valley-inversion mist layer so
+// foreground buildings stay crystal clear while 0..181 m has zero seam and midground hills get Swiss alpine depth.
 float evalAnalyticalHeightFog(vec3 ro, vec3 rd, float tScene, float rho0, float falloff, float baseY) {
-    float t0 = min(tScene, 180.0);
-    if (tScene <= t0 + 1.0 || rho0 <= 1e-5) {
+    if (tScene <= 0.5 || rho0 <= 1e-5) {
         return 1.0;
     }
-    float yStart = (ro.y + rd.y * t0) - baseY;
-    float len = tScene - t0;
+    float yStart = ro.y - baseY;
+    float len = tScene;
     float k = max(1e-4, falloff);
     float dy = rd.y * len * k;
-    float integ = abs(dy) > 1e-4
+    float integMain = abs(dy) > 1e-4
         ? rho0 * exp(-clamp(yStart * k, -16.0, 24.0)) * (1.0 - exp(-clamp(dy, -16.0, 24.0))) / (rd.y * k)
         : rho0 * exp(-clamp(yStart * k, -16.0, 24.0)) * len;
-    return clamp(exp(-max(0.0, integ)), 0.0, 1.0);
+
+    // Subtle pooled Rhône valley-inversion mist hugging low valley floor (y ~ baseY..baseY+40m)
+    float invRho = rho0 * 0.45;
+    float kInv = max(k * 4.5, 0.032);
+    float dyInv = rd.y * len * kInv;
+    float integInv = abs(dyInv) > 1e-4
+        ? invRho * exp(-clamp(yStart * kInv, -16.0, 24.0)) * (1.0 - exp(-clamp(dyInv, -16.0, 24.0))) / (rd.y * kInv)
+        : invRho * exp(-clamp(yStart * kInv, -16.0, 24.0)) * len;
+
+    return clamp(exp(-max(0.0, integMain + integInv)), 0.0, 1.0);
 }
 
 float computeHamburgerCDF(vec4 bRaw, float z0) {
@@ -213,8 +223,8 @@ void main() {
     computeRayDirWorld(fullUv, invCosView);
     float dFull = (centerDepth > 0.0) ? (linearizeReverseZ(centerDepth) * invCosView) : 1e9;
 
-    // (a) Unified chromatic aerial perspective (skyview_lut + analytical height fog, t > 180m)
-    // Shared identically by terrain, buildings, trees, water, and ground cover — zero olive mid-range wash.
+    // (a) Unified chromatic aerial perspective (skyview_lut + analytical height fog, seamless 0..far)
+    // Shared identically by terrain, buildings, trees, water, and ground cover — single owner, zero 180m seam.
     float farFogT = 1.0;
     float farFogStrength = clamp(u_frame.weatherFogParams.z, 0.0, 1.0);
     float farFogDensity = max(0.0, u_frame.weatherWindParams.w);
@@ -222,7 +232,7 @@ void main() {
     vec3 viewRayDir = vec3(0.0, 0.0, -1.0);
     bool hasWorldPos = false;
 
-    if (centerDepth > 0.0 && dFull > 181.0 && farFogDensity > 1e-5 && farFogStrength > 0.002) {
+    if (centerDepth > 0.0 && dFull > 1.0 && farFogDensity > 1e-5 && farFogStrength > 0.002) {
         vec3 ro = u_frame.camPosTime.xyz;
         worldPos = reconstructWorldPos(fullUv, centerDepth);
         hasWorldPos = true;
@@ -479,7 +489,7 @@ void main() {
     }
 
     float shadowDelta = 1.0 - combinedShadowT;
-    bool hasFog = farFogT < 0.998;
+    bool hasFog = farFogT < 0.9995;
     bool hasVol = !(vol.a > 0.999 && dot(vol.rgb, vol.rgb) < 1e-7);
     if (!hasFog && shadowDelta <= 0.002 && !hasCloud && !hasGodray && !hasVol) {
         return;
