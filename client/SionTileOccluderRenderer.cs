@@ -35,6 +35,8 @@ public partial class SionTileOccluderRenderer : Node3D
     private WorldLodBudget _lodBudget = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
     private string? _builtFingerprint;
     private SionCityDestructionState? _boundDestruction;
+    private WorldCityRenderer? _boundWorldCity;
+    private WorldCityRenderer? _resolvedWorldCity;
 
     public bool IsBuilt { get; private set; }
     public int TileCount => _tiles.Count;
@@ -42,6 +44,26 @@ public partial class SionTileOccluderRenderer : Node3D
     public int ActiveOccluderCount { get; private set; }
     public int ActiveTriangleCount { get; private set; }
     public int TileRebuilds { get; private set; }
+
+    public void BindWorldCityRenderer(WorldCityRenderer? worldCity)
+    {
+        _boundWorldCity = worldCity;
+        _resolvedWorldCity = worldCity;
+    }
+
+    private WorldCityRenderer? ResolveWorldCityRenderer()
+    {
+        if (_boundWorldCity is not null && IsInstanceValid(_boundWorldCity))
+        {
+            return _boundWorldCity;
+        }
+        if (_resolvedWorldCity is not null && IsInstanceValid(_resolvedWorldCity))
+        {
+            return _resolvedWorldCity;
+        }
+        _resolvedWorldCity = GetParent()?.GetNodeOrNull<WorldCityRenderer>("WorldCity");
+        return _resolvedWorldCity;
+    }
 
     public override void _ExitTree()
     {
@@ -125,11 +147,14 @@ public partial class SionTileOccluderRenderer : Node3D
         int activeCount = 0;
         int activeTris = 0;
 
+        WorldCityRenderer? worldCity = ResolveWorldCityRenderer();
+
         for (int i = 0; i < _tiles.Count; i++)
         {
             TileOccluderEntry entry = _tiles[i];
             float d2 = DistanceSqXzToAabb(camPos.X, camPos.Z, entry.BoundsMin, entry.BoundsMax);
-            bool isActive = d2 <= (entry.WasActive ? exitSq : enterSq);
+            bool cityReady = worldCity is null || worldCity.HasTileVisibleGeometry(entry.TileIdx);
+            bool isActive = cityReady && d2 <= (entry.WasActive ? exitSq : enterSq);
             entry.WasActive = isActive;
 
             int curDestructionVer = destruction is not null ? destruction.TileRenderVersions[entry.TileIdx] : 0;

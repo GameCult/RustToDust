@@ -135,13 +135,14 @@ public sealed class SionTileOccluderTests
         SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
         IReadOnlySet<int> replacedBids = SionKitCatalog.GetReplacedLandmarkBids();
 
-        // Open-air stadium bleachers & hero shell structures must emit 0 occluders.
-        foreach (ushort excludedBid in new ushort[] { 371, 250 })
+        // Open-air stadium bleachers, hero shell structures, Perron canopies, and unenclosed Plinth/FloorSlab
+        // overhangs (e.g. bid=1317) must emit 0 occluders.
+        foreach (ushort excludedBid in new ushort[] { 371, 250, 1317, 2327, 2328 })
         {
             CgaBuildingMeta ex = catalog.Buildings[excludedBid];
             Assert.False(
                 SionTileOccluderBuilder.TryComputeConservativeBuildingBox(catalog, in ex, out _),
-                $"Expected 0 occluder for excluded structure bid={excludedBid} ('{ex.Name}').");
+                $"Expected 0 occluder for excluded/unenclosed structure bid={excludedBid} ('{ex.Name}').");
         }
 
         int totalBoxes = 0;
@@ -150,6 +151,7 @@ public sealed class SionTileOccluderTests
         int overshootViolations = 0;
         int capMissViolations = 0;
         int clearanceViolations = 0;
+        int wallEnclosureViolations = 0;
 
         for (int tz = 0; tz < SionCityCatalog.TileGrid; tz++)
         {
@@ -198,6 +200,23 @@ public sealed class SionTileOccluderTests
                         clearanceViolations++;
                         _output.WriteLine($"CLEARANCE_FAIL bid={bid} tile=({tx},{tz}) clearance={minClearanceM:F3}");
                     }
+
+                    var bZones = catalog.GetZonesForBuilding(bid);
+                    bool hasWb = false;
+                    for (int zi = 0; zi < bZones.Length; zi++)
+                    {
+                        if (bZones[zi].Kind == CgaZoneKind.WallBay && !bZones[zi].IsOverpassDeck && !bZones[zi].IsElevatedSpan)
+                        {
+                            hasWb = true;
+                            break;
+                        }
+                    }
+                    if (hasWb && !SionTileOccluderBuilder.ValidateBoxAgainstWallBayEnclosure(
+                        catalog, bid, in box, out float wallClearM, out float vGapM))
+                    {
+                        wallEnclosureViolations++;
+                        _output.WriteLine($"WALL_ENCLOSURE_FAIL bid={bid} tile=({tx},{tz}) wallClear={wallClearM:F3} vGap={vGapM:F2}");
+                    }
                 }
 
                 Assert.Equal(geom.BuildingBoxCount, tileBoxCount);
@@ -219,11 +238,12 @@ public sealed class SionTileOccluderTests
             }
         }
 
-        _output.WriteLine($"Citywide audit: activeTiles={activeTiles}/256, totalBoxes={totalBoxes}, totalTris={totalTris}, capMiss={capMissViolations}, overshoot={overshootViolations}, clearanceFail={clearanceViolations}");
+        _output.WriteLine($"Citywide audit: activeTiles={activeTiles}/256, totalBoxes={totalBoxes}, totalTris={totalTris}, capMiss={capMissViolations}, overshoot={overshootViolations}, clearanceFail={clearanceViolations}, wallEnclosureFail={wallEnclosureViolations}");
         Assert.True(totalBoxes > 500, $"Expected >500 citywide occluder boxes, got {totalBoxes}");
         Assert.Equal(0, capMissViolations);
         Assert.Equal(0, overshootViolations);
         Assert.Equal(0, clearanceViolations);
+        Assert.Equal(0, wallEnclosureViolations);
     }
 
     [Fact]

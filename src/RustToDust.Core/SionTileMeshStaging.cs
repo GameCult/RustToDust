@@ -304,6 +304,11 @@ namespace RustToDust.Core
 
         public static bool IsBuildingKitEligible(in CgaBuildingMeta bm, out SionKitId kitId)
         {
+            if (SionKitCatalog.GetReplacedLandmarkBids().Contains(bm.BuildingId))
+            {
+                kitId = default;
+                return false;
+            }
             if (!SionKitCatalog.TryMapMicroZoneToKit(bm.MicroZone, out kitId))
             {
                 return false;
@@ -329,6 +334,10 @@ namespace RustToDust.Core
             return true;
         }
 
+        public static bool IsKitWindowedSegment(in WallBaySegment seg) =>
+            (seg.UMax - seg.UMin) >= MinKitSegmentSpanUM &&
+            (seg.YTop - seg.YBot) >= MinKitSegmentSpanYM;
+
         public static bool IsZoneKitCovered(SionCityCatalog catalog, in CgaBuildingMeta bm, int zoneIndex)
         {
             if (!IsBuildingKitEligible(in bm, out _))
@@ -346,9 +355,7 @@ namespace RustToDust.Core
             }
             for (int si = 0; si < zData.Segments.Length; si++)
             {
-                ref readonly var seg = ref zData.Segments[si];
-                if (seg.UMax - seg.UMin >= MinKitSegmentSpanUM &&
-                    seg.YTop - seg.YBot >= MinKitSegmentSpanYM)
+                if (IsKitWindowedSegment(in zData.Segments[si]))
                 {
                     return true;
                 }
@@ -446,9 +453,40 @@ namespace RustToDust.Core
                 for (int z = 0; z < bh.ZoneCount; z++)
                 {
                     int iCnt = tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
-                    if (iCnt > 0 && (isReplacedLandmark || (kitMask & (1UL << z)) != 0UL))
+                    if (iCnt <= 0)
+                    {
+                        continue;
+                    }
+                    if (isReplacedLandmark)
                     {
                         Array.Clear(baseIndices, cursor, iCnt);
+                    }
+                    else if ((kitMask & (1UL << z)) != 0UL)
+                    {
+                        int rTriCount = iCnt / 3;
+                        if (catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zData) &&
+                            zData.Segments.Length > 0 &&
+                            zData.RenderTriSegIndex.Length == rTriCount)
+                        {
+                            // Preserve watertight RCGA geometry for narrow/short sliver segments (< 1.65 m x 1.85 m)
+                            // and unmapped < 1.0 m chain stubs (sIdx < 0); mask ONLY kit-rendered segments.
+                            for (int t = 0; t < rTriCount; t++)
+                            {
+                                int sIdx = zData.RenderTriSegIndex[t];
+                                if ((uint)sIdx < (uint)zData.Segments.Length &&
+                                    IsKitWindowedSegment(in zData.Segments[sIdx]))
+                                {
+                                    int triBase = cursor + t * 3;
+                                    baseIndices[triBase] = 0;
+                                    baseIndices[triBase + 1] = 0;
+                                    baseIndices[triBase + 2] = 0;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            Array.Clear(baseIndices, cursor, iCnt);
+                        }
                     }
                     cursor += iCnt;
                 }
@@ -633,9 +671,10 @@ namespace RustToDust.Core
                 uint bldgHash = HashU32(((uint)buildingId * 0x9E3779B9u) ^ ((uint)bm.MicroZone * 0x85EBCA6Bu));
                 uint bldgArch = bldgHash % 6u;
                 List<WallBaySegment>? topStoryWallSegs = null;
+                ulong kitCoveredMask = GetKitCoveredZoneMask(catalog, buildingId);
                 HashSet<int>? occludedSegKeys = FindOccludedInnerSegments(
                     catalog, buildingId, topo, zoneCount, eligibleZoneMask, collapsedMask,
-                    buildingHasAnyGroundEntryFlag, minExteriorWallY);
+                    buildingHasAnyGroundEntryFlag, minExteriorWallY, out var partialOccludedSpans);
 
                 for (int z = 0; z < zoneCount; z++)
                 {
@@ -647,6 +686,7 @@ namespace RustToDust.Core
                     {
                         continue;
                     }
+                    bool zoneIsKitCovered = (kitCoveredMask & (1UL << z)) != 0UL;
 
                     byte zoneWallPal = ResolveKitWallPalette(catalog, buildingId, (byte)z, kitId);
                     if (!hasFirstWallPal)
@@ -666,35 +706,38 @@ namespace RustToDust.Core
 
                     for (int si = 0; si < zData.Segments.Length; si++)
                     {
-                        if (occludedSegKeys is not null && occludedSegKeys.Contains((z << 8) | si))
+                        int segKey = (z << 8) | si;
+                        if (occludedSegKeys is not null && occludedSegKeys.Contains(segKey))
                         {
                             continue;
                         }
                         ref readonly var seg = ref zData.Segments[si];
                         float spanU = seg.UMax - seg.UMin;
-                        if (spanU < MinKitSegmentSpanUM)
-                        {
-                            continue;
-                        }
-
                         // Ground kit bays directly at seg.YBot (matching cga_builder omit_render & ZONE_PLINTH top)
                         // so ground-floor walls never drop segments or float above the street/plaza plinth.
                         float baseY = seg.YBot;
                         float spanY = seg.YTop - baseY;
-                        if (spanY < MinKitSegmentSpanYM)
+                        bool isWindowedThreshold = IsKitWindowedSegment(in seg);
+                        if (!isWindowedThreshold)
                         {
-                            continue;
+                            if (!zoneIsKitCovered ||
+                                spanU < 0.05f ||
+                                spanY < 0.05f ||
+                                SegmentHasPreservedRenderTris(tile, in bh, z, zData, si))
+                            {
+                                continue;
+                            }
                         }
 
                         var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
                         bool hasWinOvr = topo.TryGetWinOverride((byte)z, (byte)si, out _);
-                        bool isSolidFlank = !hasWinOvr && prof.ProcWinCols == 0 && kitId != SionKitId.RonquozIndustrial;
+                        bool isSolidFlank = !isWindowedThreshold || (!hasWinOvr && prof.ProcWinCols == 0 && kitId != SionKitId.RonquozIndustrial);
 
                         bool segDecomp = zoneDecomp && (snapshot is not null
                             ? snapshot.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si)
                             : destruction!.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si));
                         SegmentCellGrid grid = segDecomp
-                            ? SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, catalog.GetSegmentVisYBot(in seg, terrain), allowProceduralWindows: kitId != SionKitId.RonquozIndustrial)
+                            ? SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, catalog.GetSegmentVisYBot(in seg, terrain), allowProceduralWindows: isWindowedThreshold && kitId != SionKitId.RonquozIndustrial)
                             : default;
 
                         int nCols = Math.Max(1, (int)MathF.Round(spanU / bayW));
@@ -714,13 +757,19 @@ namespace RustToDust.Core
 
                         // CRITICAL ground-story rule: segments tagged GroundEntry (or lowest exterior wall zone when legacy
                         // unflagged) get GroundShop on story == 0 so stepped hillside facades mount doors on every street step.
-                        bool isGroundEntrySeg = (prof.StructuralFlags & ConstructiveStructuralFlags.GroundEntry) != 0 ||
-                            (!buildingHasAnyGroundEntryFlag && seg.YBot <= minExteriorWallY + 0.5f);
-                        bool isTopStorySeg = seg.YTop >= maxExteriorWallY - 0.6f;
+                        bool isGroundEntrySeg = isWindowedThreshold && ((prof.StructuralFlags & ConstructiveStructuralFlags.GroundEntry) != 0 ||
+                            (!buildingHasAnyGroundEntryFlag && seg.YBot <= minExteriorWallY + 0.5f));
+                        bool isTopStorySeg = isWindowedThreshold && seg.YTop >= maxExteriorWallY - 0.6f;
                         if (isTopStorySeg && !isSolidFlank)
                         {
                             topStoryWallSegs ??= new List<WallBaySegment>(8);
                             topStoryWallSegs.Add(seg);
+                        }
+
+                        List<OccludedSubSpan>? segPartialOcc = null;
+                        if (partialOccludedSpans is not null)
+                        {
+                            partialOccludedSpans.TryGetValue(segKey, out segPartialOcc);
                         }
 
                         int tenantRunLen = (kitId == SionKitId.OldTownHeritage && nCols >= 4)
@@ -738,6 +787,11 @@ namespace RustToDust.Core
                             {
                                 float u0 = seg.UMin + col * colW;
                                 float u1 = u0 + colW;
+
+                                if (segPartialOcc is not null && IsBayOccluded(segPartialOcc, u0, u1, y0, y1))
+                                {
+                                    continue;
+                                }
 
                                 if (segDecomp && !IsKitBayIntact(
                                     in seg, in grid, zData, si, buildingId, (byte)z,
@@ -1079,9 +1133,65 @@ namespace RustToDust.Core
             bool IsGroundEntry,
             bool HasWin);
 
+        private readonly record struct OccludedSubSpan(
+            float U0,
+            float U1,
+            float Y0,
+            float Y1);
+
+        public static bool SegmentHasPreservedRenderTris(
+            RcgaTileGeometry tile,
+            in RcgaBuildingHeader bh,
+            int zoneIndex,
+            SionCityCatalog.FortressWallZoneData zData,
+            int segIndex)
+        {
+            int iCnt = tile.Slices[bh.FirstZoneSliceIndex + zoneIndex].RenderIndexCount;
+            if (iCnt < 3 || zData.RenderTriSegIndex.Length != iCnt / 3)
+            {
+                return false;
+            }
+            var map = zData.RenderTriSegIndex;
+            for (int t = 0; t < map.Length; t++)
+            {
+                if (map[t] == segIndex)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsBayOccluded(List<OccludedSubSpan> spans, float u0, float u1, float y0, float y1)
+        {
+            float bayU = u1 - u0;
+            float bayY = y1 - y0;
+            if (bayU <= 1e-4f || bayY <= 1e-4f)
+            {
+                return false;
+            }
+            for (int i = 0; i < spans.Count; i++)
+            {
+                var s = spans[i];
+                float uCov = MathF.Min(u1, s.U1) - MathF.Max(u0, s.U0);
+                if (uCov < 0.85f * bayU)
+                {
+                    continue;
+                }
+                float yCov = MathF.Min(y1, s.Y1) - MathF.Max(y0, s.Y0);
+                if (yCov >= 0.80f * bayY)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /// <summary>
         /// Suppress inner occluded segments when a building has overlapping parallel/coplanar WallBays
         /// (e.g. step-back tier closure walls sitting &lt; 0.55 m behind an exterior GroundEntry arcade).
+        /// Only drops an entire segment when >= 85% of its U span and >= 80% of its Y height are covered;
+        /// partial overlaps suppress only the overlapped bays instead of deleting the entire wall.
         /// </summary>
         private static HashSet<int>? FindOccludedInnerSegments(
             SionCityCatalog catalog,
@@ -1091,8 +1201,10 @@ namespace RustToDust.Core
             ulong eligibleZoneMask,
             ulong collapsedMask,
             bool buildingHasAnyGroundEntryFlag,
-            float minExteriorWallY)
+            float minExteriorWallY,
+            out Dictionary<int, List<OccludedSubSpan>>? partialOccludedSpans)
         {
+            partialOccludedSpans = null;
             var cands = new List<CandSeg>(32);
             for (int z = 0; z < zoneCount; z++)
             {
@@ -1107,7 +1219,7 @@ namespace RustToDust.Core
                 for (int si = 0; si < zData.Segments.Length; si++)
                 {
                     ref readonly var seg = ref zData.Segments[si];
-                    if ((seg.UMax - seg.UMin) < MinKitSegmentSpanUM || (seg.YTop - seg.YBot) < MinKitSegmentSpanYM)
+                    if (!IsKitWindowedSegment(in seg))
                     {
                         continue;
                     }
@@ -1195,8 +1307,37 @@ namespace RustToDust.Core
                         dropB = spanA >= spanB;
                     }
 
-                    occluded ??= new HashSet<int>();
-                    occluded.Add(dropB ? b.Key : a.Key);
+                    var inner = dropB ? b : a;
+                    var outer = dropB ? a : b;
+                    float innerSpanU = inner.Seg.UMax - inner.Seg.UMin;
+                    float innerSpanY = inner.Seg.YTop - inner.Seg.YBot;
+
+                    if (uOverlap >= 0.85f * innerSpanU && yOverlap >= 0.80f * innerSpanY)
+                    {
+                        occluded ??= new HashSet<int>();
+                        occluded.Add(inner.Key);
+                    }
+                    else
+                    {
+                        Vector3 oP0 = outer.Seg.LocalToWorld(outer.Seg.UMin, 0f, 0f);
+                        Vector3 oP1 = outer.Seg.LocalToWorld(outer.Seg.UMax, 0f, 0f);
+                        float ou0 = Vector3.Dot(oP0, inner.Seg.T_U);
+                        float ou1 = Vector3.Dot(oP1, inner.Seg.T_U);
+                        float occU0 = MathF.Max(inner.Seg.UMin, MathF.Min(ou0, ou1));
+                        float occU1 = MathF.Min(inner.Seg.UMax, MathF.Max(ou0, ou1));
+                        float occY0 = MathF.Max(inner.Seg.YBot, outer.Seg.YBot);
+                        float occY1 = MathF.Min(inner.Seg.YTop, outer.Seg.YTop);
+                        if (occU1 > occU0 + 0.05f && occY1 > occY0 + 0.05f)
+                        {
+                            partialOccludedSpans ??= new Dictionary<int, List<OccludedSubSpan>>();
+                            if (!partialOccludedSpans.TryGetValue(inner.Key, out var list))
+                            {
+                                list = new List<OccludedSubSpan>(2);
+                                partialOccludedSpans[inner.Key] = list;
+                            }
+                            list.Add(new OccludedSubSpan(occU0, occU1, occY0, occY1));
+                        }
+                    }
                 }
             }
             return occluded;
