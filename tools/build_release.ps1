@@ -74,19 +74,18 @@ function Resolve-GodotConsoleExe {
     }
     $candidates = @(
         $env:GODOT_CONSOLE_EXE,
-        "F:\Applications\Godot_v4.7.2-stable_mono_win64\Godot_v4.7.2-stable_mono_win64_console.exe",
-        "C:\Program Files\Godot\Godot_v4.7.2-stable_mono_win64_console.exe"
+        "F:\Projects\godot\bin\godot.windows.editor.x86_64.mono.console.exe"
     )
     foreach ($c in $candidates) {
         if (-not [string]::IsNullOrWhiteSpace($c) -and (Test-Path $c)) {
             return (Resolve-Path $c).Path
         }
     }
-    $cmd = Get-Command "Godot_v4.7.2-stable_mono_win64_console.exe" -ErrorAction SilentlyContinue
+    $cmd = Get-Command "godot.windows.editor.x86_64.mono.console.exe" -ErrorAction SilentlyContinue
     if ($cmd) {
         return $cmd.Source
     }
-    throw "Could not locate Godot_v4.7.2-stable_mono_win64_console.exe. Pass -GodotExe or set GODOT_CONSOLE_EXE."
+    throw "Could not locate Godot 4.9-dev Mono console executable (F:\Projects\godot\bin\godot.windows.editor.x86_64.mono.console.exe). Pass -GodotExe or set GODOT_CONSOLE_EXE."
 }
 
 function Resolve-ForgejoToken {
@@ -230,9 +229,9 @@ $CultLibRoot = Resolve-DependencyRoot -Explicit $CultLibRoot -EnvName "CULTLIB_R
 $ThingRoot = Resolve-DependencyRoot -Explicit $ThingRoot -EnvName "THING_ROOT" -SiblingName "Thing" -FallbackPath "F:\Projects\Thing" -RepoRoot $RepoRoot
 $GodotConsole = Resolve-GodotConsoleExe -Explicit $GodotExe
 
-$TemplateDir = Join-Path $env:APPDATA "Godot\export_templates\4.7.2.stable.mono"
+$TemplateDir = Join-Path $env:APPDATA "Godot\export_templates\4.9.dev.mono"
 if (-not (Test-Path $TemplateDir)) {
-    throw "Godot 4.7.2.stable.mono export templates missing at '$TemplateDir'."
+    throw "Godot 4.9.dev.mono export templates missing at '$TemplateDir'."
 }
 
 $env:YMIR_ROOT = $YmirRoot
@@ -431,7 +430,7 @@ if (Test-Path $propsSrcDir) {
     $pCount = Copy-FilteredTree -SourceDir $propsSrcDir -DestDir (Join-Path $stagedAssetsDir "props") -IncludeExtensions @(".glb", ".json")
 }
 $mCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "maps\sion") -DestDir (Join-Path $stagedAssetsDir "maps\sion") -IncludeExtensions @(".json", ".u16z", ".png", ".bin", ".glb", ".rcga", ".rstr", ".rdtk", ".rdpr")
-$kCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "kits") -DestDir (Join-Path $stagedAssetsDir "kits") -IncludeExtensions @(".glb")
+$kCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "kits") -DestDir (Join-Path $stagedAssetsDir "kits") -IncludeExtensions @(".glb", ".rbrk", ".json")
 foreach ($reqFontFile in @("Krypton.ttf", "OFL-1.1.txt", "HARFBUZZ-COPYING.txt")) {
     $reqPath = Join-Path (Join-Path $stagedAssetsDir "fonts") $reqFontFile
     if (-not (Test-Path $reqPath)) {
