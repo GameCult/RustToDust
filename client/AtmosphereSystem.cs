@@ -207,9 +207,10 @@ public partial class AtmosphereSystem : Node
             _groundCoverEffect = new GroundCoverCompositorEffect(_flowTexRd, _volumetricEffect);
             _contactShadowsEffect = new ContactShadowsCompositorEffect
             {
-                RayLengthMeters = 0.65f,
+                RayLengthMeters = 0.50f,
                 BaseMaxThicknessMeters = 0.28f,
-                Strength = 0.58f
+                Strength = 0.58f,
+                MaxDistanceMeters = 360f
             };
             _compositor = new Compositor
             {
