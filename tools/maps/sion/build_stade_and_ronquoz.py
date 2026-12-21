@@ -229,38 +229,38 @@ def generate_textures(tex_dir: Path) -> dict[str, Path]:
     zs = np.linspace(v_max, v_min, ph, dtype=np.float32)  # row 0 = +v top
     uu, vv = np.meshgrid(xs, zs)
 
-    # 18 alternating mowed grass stripes along U (length)
-    stripe_idx = np.floor((uu + 52.5) / (105.0 / 18.0)).astype(np.int32)
-    stripe_dark = ((stripe_idx & 1) == 0).astype(np.float32)
+    # Unmistakable alternating 5.5 m mowed grass stripes along U (length: 105 m)
+    stripe_idx = np.floor((uu + 52.5) / 5.5).astype(np.int32)
+    stripe_light = ((stripe_idx & 1) == 0).astype(np.float32)
     # Subtle cross-cut mow pattern
-    cross_idx = np.floor((vv + 34.0) / (68.0 / 12.0)).astype(np.int32)
+    cross_idx = np.floor((vv + 34.0) / 5.5).astype(np.int32)
     cross_band = ((cross_idx & 1) == 0).astype(np.float32)
 
     noise_fine = _fbm(ph, pw, 16, 24, 3, 101)
     noise_macro = _fbm(ph, pw, 4, 6, 2, 202)
-    # Deeper Alpine turf green so mowed stripes pop richly under AgX sunlight
-    base_r = 0.082 + 0.032 * stripe_dark + 0.006 * cross_band + 0.024 * (noise_fine - 0.5) + 0.018 * (noise_macro - 0.5)
-    base_g = 0.295 + 0.072 * stripe_dark + 0.010 * cross_band + 0.038 * (noise_fine - 0.5) + 0.022 * (noise_macro - 0.5)
-    base_b = 0.062 + 0.018 * stripe_dark + 0.003 * cross_band + 0.016 * (noise_fine - 0.5)
+    # Rich sunlit Alpine stadium turf: lush unmistakable light-emerald / rich-green alternating stripes
+    base_r = 0.068 + 0.072 * stripe_light + 0.008 * cross_band + 0.018 * (noise_fine - 0.5) + 0.014 * (noise_macro - 0.5)
+    base_g = 0.325 + 0.150 * stripe_light + 0.014 * cross_band + 0.028 * (noise_fine - 0.5) + 0.018 * (noise_macro - 0.5)
+    base_b = 0.062 + 0.043 * stripe_light + 0.005 * cross_band + 0.012 * (noise_fine - 0.5)
 
     # Slight turf darkening/wear inside goalmouths & center spot
     wear_l = np.exp(-(((uu + 50.5) / 3.8) ** 2 + (vv / 5.5) ** 2))
     wear_r = np.exp(-(((uu - 50.5) / 3.8) ** 2 + (vv / 5.5) ** 2))
-    wear_c = np.exp(-((uu / 3.5) ** 2 + (vv / 3.5) ** 2)) * 0.35
-    wear = np.clip(wear_l + wear_r + wear_c, 0.0, 0.65)
-    # Surround apron slightly darker matte emerald
+    wear_c = np.exp(-((uu / 3.5) ** 2 + (vv / 3.5) ** 2)) * 0.22
+    wear = np.clip(wear_l + wear_r + wear_c, 0.0, 0.45)
+    # Surround apron slightly darker rich emerald so mowed pitch stands out cleanly
     outside = ((np.abs(uu) > 52.6) | (np.abs(vv) > 34.1)).astype(np.float32)
-    r = base_r * (1.0 - 0.25 * wear) + 0.12 * wear
-    g = base_g * (1.0 - 0.30 * wear) + 0.10 * wear
-    b = base_b * (1.0 - 0.20 * wear) + 0.05 * wear
-    r = r * (1.0 - outside) + (0.07 + 0.015 * noise_fine) * outside
-    g = g * (1.0 - outside) + (0.20 + 0.022 * noise_fine) * outside
-    b = b * (1.0 - outside) + (0.05 + 0.012 * noise_fine) * outside
+    r = base_r * (1.0 - 0.18 * wear) + 0.11 * wear
+    g = base_g * (1.0 - 0.20 * wear) + 0.11 * wear
+    b = base_b * (1.0 - 0.16 * wear) + 0.05 * wear
+    r = r * (1.0 - outside) + (0.058 + 0.012 * noise_fine) * outside
+    g = g * (1.0 - outside) + (0.240 + 0.020 * noise_fine) * outside
+    b = b * (1.0 - outside) + (0.052 + 0.010 * noise_fine) * outside
 
     pitch = np.stack([r, g, b], axis=-1)
 
-    # FIFA white chalk lines (0.18m wide boosted slightly so visible from aerial distance)
-    lw = 0.22
+    # Crisp bright white FIFA chalk lines (widened slightly so razor-clear from 150-250 m flight)
+    lw = 0.28
     line_mask = np.zeros((ph, pw), dtype=np.float32)
 
     def add_line(cond):
@@ -274,7 +274,7 @@ def generate_textures(tex_dir: Path) -> dict[str, Path]:
     add_line((np.abs(uu) <= lw) & (np.abs(vv) <= 34.0))
     dc = np.sqrt(uu * uu + vv * vv)
     add_line(np.abs(dc - 9.15) <= lw)
-    add_line(dc <= 0.42)
+    add_line(dc <= 0.54)
     # Penalty boxes (16.5m deep, 40.32m wide -> +-20.16)
     for sgn in (-1.0, 1.0):
         u_pen = sgn * 36.0
@@ -286,7 +286,7 @@ def generate_textures(tex_dir: Path) -> dict[str, Path]:
         add_line((np.abs(np.abs(vv) - 9.16) <= lw) & (np.abs(uu - sgn * 49.75) <= 2.75 + lw))
         # Penalty spot (11m from goal line -> +-41.5) & arc (r=9.15 outside penalty area)
         dp = np.sqrt((uu - sgn * 41.5) ** 2 + vv ** 2)
-        add_line(dp <= 0.36)
+        add_line(dp <= 0.46)
         outside_pen = (sgn * uu) < 36.0
         add_line((np.abs(dp - 9.15) <= lw) & outside_pen)
     # Corner arcs (r=1.0)
@@ -295,9 +295,9 @@ def generate_textures(tex_dir: Path) -> dict[str, Path]:
             dcor = np.sqrt((uu - su * 52.5) ** 2 + (vv - sv * 34.0) ** 2)
             add_line((np.abs(dcor - 1.0) <= lw) & (np.abs(uu) <= 52.5) & (np.abs(vv) <= 34.0))
 
-    chalk = np.array([0.93, 0.92, 0.89], dtype=np.float32)
+    chalk = np.array([0.98, 0.98, 0.96], dtype=np.float32)
     pitch = pitch * (1.0 - line_mask[..., None]) + chalk * line_mask[..., None]
-    paths["pitch"] = _save_tex(tex_dir / "stade_pitch_albedo.jpg", pitch, "JPEG", 88)
+    paths["pitch"] = _save_tex(tex_dir / "stade_pitch_albedo.jpg", pitch, "JPEG", 86)
 
     # 2. Architectural cast-in-place board-formed concrete
     cw, ch = 512, 512
@@ -315,17 +315,20 @@ def generate_textures(tex_dir: Path) -> dict[str, Path]:
     conc = np.stack([base_c * 1.01, base_c * 0.99, base_c * 0.94], axis=-1)
     paths["concrete"] = _save_tex(tex_dir / "stade_concrete_albedo.jpg", conc, "JPEG", 84)
 
-    # 3. Corrugated galvanized steel roof/soffit
+    # 3. Matte architectural coated-steel standing-seam roof/soffit (anti-moiré broad panels)
     rw, rh = 256, 256
     rx = np.arange(rw, dtype=np.float32)[None, :]
-    rib = 0.5 + 0.5 * np.sin(rx * (2.0 * math.pi * 16.0 / rw))
-    rn = _fbm(rh, rw, 8, 8, 3, 404)
-    cv = 0.58 + 0.14 * rib + 0.07 * (rn - 0.5)
-    # Subtle panel seam lines
-    pseam = ((np.arange(rw)[None, :] % 64) == 0).astype(np.float32)
-    cv -= 0.10 * pseam
-    corr = np.stack([cv * 0.98, cv * 1.00, cv * 1.03], axis=-1)
-    paths["corrugated"] = _save_tex(tex_dir / "stade_corrugated_albedo.jpg", corr, "JPEG", 82)
+    # Low-frequency 4-panel standing-seam rhythm (no sub-pixel corrugation shimmer in flight)
+    panel_phase = (rx % 64.0) / 64.0
+    broad_tone = 0.5 + 0.5 * np.sin(rx * (2.0 * math.pi * 4.0 / rw))
+    rn = _fbm(rh, rw, 4, 4, 3, 404)
+    cv = 0.41 + 0.024 * broad_tone + 0.042 * (rn - 0.5)
+    # Soft wide feathered standing-seam joints (no razor 1px aliasing lines)
+    seam_dist = np.minimum(panel_phase, 1.0 - panel_phase) * 64.0
+    pseam = np.exp(-((seam_dist / 2.2) ** 2)).astype(np.float32)
+    cv -= 0.050 * pseam
+    corr = np.stack([cv * 0.95, cv * 0.99, cv * 1.05], axis=-1)
+    paths["corrugated"] = _save_tex(tex_dir / "stade_corrugated_albedo.jpg", corr, "JPEG", 84)
 
     # 4. Perimeter LED sponsor adboards ribbon (Valais red, white, slate, amber)
     aw, ah = 1024, 96
@@ -361,21 +364,30 @@ def generate_textures(tex_dir: Path) -> dict[str, Path]:
     draw_text_centered(fascia, "STADE DE TOURBILLON", fh // 2, 5, (0.97, 0.96, 0.94))
     paths["fascia"] = _save_tex(tex_dir / "stade_fascia_albedo.jpg", fascia, "JPEG", 88)
 
-    # 6. Stadium LED Scoreboard
-    sw, sh = 512, 256
-    sb = np.full((sh, sw, 3), (0.04, 0.05, 0.07), dtype=np.float32)
-    sb[:16, :] = (0.72, 0.08, 0.09)
-    sb[-12:, :] = (0.72, 0.08, 0.09)
-    sb[16:58, :] = (0.10, 0.12, 0.16)
-    draw_text_centered(sb, "STADE DE TOURBILLON", 37, 3, (0.95, 0.94, 0.90))
-    draw_text_centered(sb, "SION", 104, 5, (0.98, 0.28, 0.26), xc=130)
-    draw_text_centered(sb, "VALAIS", 104, 4, (0.90, 0.90, 0.88), xc=382)
-    draw_text_centered(sb, "2 - 0", 162, 8, (1.00, 0.86, 0.22))
-    draw_text_centered(sb, "74:12", 218, 4, (0.45, 0.95, 0.56))
-    # Subtle LED matrix scanline texture
+    # 6. High-contrast Stadium LED Scoreboard (crisp legibility at 150 m in bright daylight)
+    sw, sh = 1024, 512
+    sb = np.full((sh, sw, 3), (0.014, 0.016, 0.022), dtype=np.float32)
+    # Bold Valais red outer frame bezel accent
+    sb[:16, :] = (0.82, 0.05, 0.07)
+    sb[-16:, :] = (0.82, 0.05, 0.07)
+    sb[:, :14] = (0.82, 0.05, 0.07)
+    sb[:, -14:] = (0.82, 0.05, 0.07)
+    # Crisp dark header bar
+    sb[16:106, 14:-14] = (0.64, 0.05, 0.07)
+    sb[106:114, 14:-14] = (0.98, 0.97, 0.94)
+    draw_text_centered(sb, "STADE DE TOURBILLON", 61, 6, (0.99, 0.99, 0.97))
+    # Subtle vertical divider line & high-contrast team names
+    sb[132:260, sw // 2 - 4:sw // 2 + 4] = (0.28, 0.30, 0.34)
+    draw_text_centered(sb, "SION", 196, 11, (1.00, 0.24, 0.18), xc=265)
+    draw_text_centered(sb, "VALAIS", 196, 10, (0.98, 0.98, 0.96), xc=758)
+    # Oversized high-contrast amber/gold LED score + crisp bright match clock
+    draw_text_centered(sb, "2 - 0", 322, 20, (1.00, 0.88, 0.12))
+    sb[404:410, 180:-180] = (0.35, 0.36, 0.40)
+    draw_text_centered(sb, "74:12", 450, 8, (0.96, 0.98, 0.86))
+    # Very subtle LED matrix scanline texture (no brightness loss)
     led_y = ((np.arange(sh) % 4) == 0).astype(np.float32)[:, None, None]
-    sb *= (1.0 - 0.18 * led_y)
-    paths["scoreboard"] = _save_tex(tex_dir / "stade_scoreboard_albedo.jpg", sb, "JPEG", 88)
+    sb *= (1.0 - 0.06 * led_y)
+    paths["scoreboard"] = _save_tex(tex_dir / "stade_scoreboard_albedo.jpg", sb, "JPEG", 82)
 
     # 7. Ronquoz container corrugated steel (Swiss blue & oxide rust; plain roof/rib texture too)
     for key, base_col, wear_col, code_txt, seed in [
@@ -475,12 +487,12 @@ def make_materials(tex_paths: dict[str, Path]) -> dict[str, bpy.types.Material]:
         mats[name] = mat
 
     # Textured materials
-    tex_mat("pitch_turf", tex_paths["pitch"], metallic=0.0, roughness=0.92)
+    tex_mat("pitch_turf", tex_paths["pitch"], metallic=0.0, roughness=0.93)
     tex_mat("concrete_tex", tex_paths["concrete"], metallic=0.02, roughness=0.88)
-    tex_mat("roof_corrugated", tex_paths["corrugated"], metallic=0.65, roughness=0.46)
+    tex_mat("roof_corrugated", tex_paths["corrugated"], metallic=0.14, roughness=0.80)
     tex_mat("adboards_tex", tex_paths["adboards"], metallic=0.05, roughness=0.42, emit_strength=0.18)
     tex_mat("fascia_tex", tex_paths["fascia"], metallic=0.08, roughness=0.44)
-    tex_mat("scoreboard_tex", tex_paths["scoreboard"], metallic=0.12, roughness=0.25, emit_strength=0.75)
+    tex_mat("scoreboard_tex", tex_paths["scoreboard"], metallic=0.0, roughness=0.88, emit_strength=1.15)
     tex_mat("cont_blue", tex_paths["cont_blue"], metallic=0.45, roughness=0.58)
     tex_mat("cont_blue_plain", tex_paths["cont_blue_plain"], metallic=0.45, roughness=0.58)
     tex_mat("cont_rust", tex_paths["cont_rust"], metallic=0.42, roughness=0.68)
@@ -489,17 +501,20 @@ def make_materials(tex_paths: dict[str, Path]) -> dict[str, bpy.types.Material]:
     tex_mat("wood_crate", tex_paths["wood_crate"], metallic=0.0, roughness=0.86)
 
     # Solid architectural & prop materials (rich saturation tuned for AgX outdoor sun)
-    solid_mat("valais_red", (0.58, 0.048, 0.052), metallic=0.08, roughness=0.46)
-    solid_mat("seat_white", (0.90, 0.89, 0.85), metallic=0.04, roughness=0.45)
+    solid_mat("valais_red", (0.58, 0.048, 0.052), metallic=0.08, roughness=0.52)
+    solid_mat("seat_white", (0.91, 0.90, 0.87), metallic=0.04, roughness=0.48)
     solid_mat("concrete_dark", (0.30, 0.29, 0.27), metallic=0.02, roughness=0.90)
     solid_mat("concrete_light", (0.60, 0.59, 0.55), metallic=0.02, roughness=0.84)
+    solid_mat("riser_shadow", (0.19, 0.20, 0.22), metallic=0.0, roughness=0.92)
+    solid_mat("aisle_concrete", (0.64, 0.65, 0.66), metallic=0.0, roughness=0.86)
     solid_mat("track_apron", (0.38, 0.14, 0.12), metallic=0.0, roughness=0.88)
-    solid_mat("steel_dark", (0.12, 0.14, 0.17), metallic=0.80, roughness=0.40)
-    solid_mat("steel_galv", (0.62, 0.65, 0.68), metallic=0.84, roughness=0.35)
+    solid_mat("steel_dark", (0.14, 0.16, 0.19), metallic=0.55, roughness=0.62)
+    solid_mat("steel_galv", (0.60, 0.63, 0.66), metallic=0.62, roughness=0.54)
+    solid_mat("scoreboard_bezel", (0.03, 0.032, 0.04), metallic=0.10, roughness=0.88)
     solid_mat("glass_vip", (0.20, 0.34, 0.45), metallic=0.18, roughness=0.10, alpha=0.84)
     solid_mat("glass_canopy", (0.48, 0.64, 0.74), metallic=0.05, roughness=0.14, alpha=0.62)
-    solid_mat("goal_white", (0.94, 0.94, 0.92), metallic=0.18, roughness=0.30)
-    solid_mat("net_cord", (0.86, 0.86, 0.84), metallic=0.0, roughness=0.72)
+    solid_mat("goal_white", (0.98, 0.98, 0.96), metallic=0.12, roughness=0.28)
+    solid_mat("net_cord", (0.94, 0.94, 0.92), metallic=0.0, roughness=0.72)
     solid_mat("safety_yellow", (0.82, 0.52, 0.025), metallic=0.10, roughness=0.36)
     solid_mat("drum_blue", (0.12, 0.30, 0.58), metallic=0.45, roughness=0.42)
     solid_mat("rubber_tire", (0.09, 0.09, 0.10), metallic=0.02, roughness=0.86)
@@ -828,30 +843,30 @@ def build_stade_pitch(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         uv_rect=(0.0, 0.0, 1.0, 1.0),
     )
 
-    # Goalposts + real 3D netted back frames at u = +-52.5
+    # Goalposts + clearly visible real 3D netted back frames at u = +-52.5
     py = 0.34
     for sgn in (-1.0, 1.0):
         ux = sgn * 52.5
-        bx = sgn * 54.6  # 2.1m deep net
-        # Posts (7.32m wide -> z in [-3.66, 3.66], height 2.44m)
+        bx = sgn * 54.7  # 2.2m deep net
+        # Posts (7.32m wide -> z in [-3.66, 3.66], height 2.44m, thickened for aerial readability)
         for sz in (-3.66, 3.66):
-            mb.add_beam((ux, py, sz), (ux, py + 2.44, sz), 0.13, 0.13, "goal_white")
-            # Back stanchions & base bar
-            mb.add_beam((ux, py + 2.44, sz), (bx, py + 2.30, sz), 0.08, 0.08, "steel_galv")
-            mb.add_beam((bx, py + 2.30, sz), (bx, py, sz), 0.08, 0.08, "steel_galv")
-            mb.add_beam((ux, py, sz), (bx, py, sz), 0.08, 0.08, "steel_galv")
+            mb.add_beam((ux, py, sz), (ux, py + 2.48, sz), 0.22, 0.22, "goal_white")
+            # Back stanchions & base bar in crisp white
+            mb.add_beam((ux, py + 2.44, sz), (bx, py + 2.34, sz), 0.12, 0.12, "goal_white")
+            mb.add_beam((bx, py + 2.34, sz), (bx, py, sz), 0.12, 0.12, "goal_white")
+            mb.add_beam((ux, py, sz), (bx, py, sz), 0.12, 0.12, "goal_white")
         # Crossbar + rear top/bottom bars
-        mb.add_beam((ux, py + 2.44, -3.72), (ux, py + 2.44, 3.72), 0.13, 0.13, "goal_white")
-        mb.add_beam((bx, py + 2.30, -3.66), (bx, py + 2.30, 3.66), 0.07, 0.07, "steel_galv")
-        mb.add_beam((bx, py, -3.66), (bx, py, 3.66), 0.07, 0.07, "steel_galv")
-        # Real 3D cord net (crisp silhouette with zero alpha sorting glitches)
-        for nz in np.linspace(-3.4, 3.4, 9):
-            mb.add_beam((bx, py + 0.02, float(nz)), (bx, py + 2.28, float(nz)), 0.028, 0.028, "net_cord")
-            mb.add_beam((ux, py + 2.42, float(nz)), (bx, py + 2.30, float(nz)), 0.025, 0.025, "net_cord")
-        for ny in (0.55, 1.10, 1.65, 2.15):
-            mb.add_beam((bx, py + ny, -3.66), (bx, py + ny, 3.66), 0.025, 0.025, "net_cord")
+        mb.add_beam((ux, py + 2.46, -3.77), (ux, py + 2.46, 3.77), 0.22, 0.22, "goal_white")
+        mb.add_beam((bx, py + 2.34, -3.66), (bx, py + 2.34, 3.66), 0.11, 0.11, "goal_white")
+        mb.add_beam((bx, py, -3.66), (bx, py, 3.66), 0.11, 0.11, "goal_white")
+        # Real 3D cord net thickened for crisp silhouette at Hornet altitude (zero alpha sorting glitches)
+        for nz in np.linspace(-3.3, 3.3, 9):
+            mb.add_beam((bx, py + 0.04, float(nz)), (bx, py + 2.32, float(nz)), 0.058, 0.058, "net_cord")
+            mb.add_beam((ux, py + 2.44, float(nz)), (bx, py + 2.34, float(nz)), 0.055, 0.055, "net_cord")
+        for ny in (0.58, 1.16, 1.74, 2.22):
+            mb.add_beam((bx, py + ny, -3.66), (bx, py + ny, 3.66), 0.052, 0.052, "net_cord")
             for sz in (-3.66, 3.66):
-                mb.add_beam((ux, py + ny, sz), (bx, py + ny, sz), 0.025, 0.025, "net_cord")
+                mb.add_beam((ux, py + ny, sz), (bx, py + ny, sz), 0.052, 0.052, "net_cord")
 
     # 4 Corner Flags
     for su in (-1.0, 1.0):
@@ -953,16 +968,17 @@ def _build_tribune_geometry(
     mb.add_box(-hl, y_front + 0.35, 0.08, hl, y_front + 0.45, 0.22, "valais_red")
     mb.add_box(-hl, y_front + 0.90, 0.08, hl, y_front + 0.98, 0.20, "steel_galv")
 
-    # 2. Stepped seating bowl (real 3D concrete risers + alternating Valais red/white seat bands)
+    # 2. Stepped seating bowl (dark riser shadow bands + recessed seat rows + contrasting grey concrete radial aisles)
     tier_d = deck_d / n_tiers
     tier_h = (y_back - y_front) / n_tiers
+    aisle_half_w = 0.95
     aisle_positions = [(-hl + (i + 1) * length / (n_aisles + 1)) for i in range(n_aisles)]
 
     # Solid concrete under-bowl massing so rear/sides are completely watertight
     mb.add_sloped_slab(
         (-hl, 0.0), (hl, 0.0), (hl, deck_d + 0.2), (-hl, deck_d + 0.2),
         0.35, y_front, 0.35, y_back,
-        "concrete_dark", "concrete_dark", "concrete_tex", uv_scale=0.14,
+        "riser_shadow", "concrete_dark", "concrete_tex", uv_scale=0.14,
     )
 
     for ti in range(n_tiers):
@@ -970,13 +986,13 @@ def _build_tribune_geometry(
         d1 = (ti + 1) * tier_d
         y0 = y_front + ti * tier_h
         y1 = y0 + tier_h
-        # Concrete step tread
-        mb.add_box(-hl, y0 - 0.05, d0, hl, y1, d1, "concrete_light", uv_scale=0.22)
+        # Dark shadowed concrete step riser/tread so every single seating row pops sharply from the air
+        mb.add_box(-hl, y0 - 0.05, d0, hl, y1, d1, "riser_shadow", uv_scale=0.22)
         # Seat row strips broken cleanly by radial aisles
         cuts = [-hl]
         for ax in aisle_positions:
-            if ax - 0.75 > -hl and ax + 0.75 < hl:
-                cuts.extend([ax - 0.75, ax + 0.75])
+            if ax - aisle_half_w > -hl and ax + aisle_half_w < hl:
+                cuts.extend([ax - aisle_half_w, ax + aisle_half_w])
         cuts.append(hl)
         # Seat colors per tier & bay
         for bi in range(0, len(cuts), 2):
@@ -1001,14 +1017,21 @@ def _build_tribune_geometry(
                 if ti in (3, 10, n_tiers - 2):
                     mat_seat = "seat_white"
             if seat_pattern == "kop" and ti < 6:
-                # Galvanized crush barrier bar for standing Kop terrace
+                # Standing terrace concrete deck band + yellow crush barrier bar
+                mb.add_box(s0 + 0.08, y1, d0 + 0.14, s1 - 0.08, y1 + 0.12, d1 - 0.12, "concrete_dark")
                 if ti in (2, 4):
-                    mb.add_box(s0 + 0.4, y1 + 0.78, d0 + 0.14, s1 - 0.4, y1 + 0.88, d0 + 0.24, "safety_yellow")
+                    mb.add_box(s0 + 0.35, y1 + 0.78, d0 + 0.14, s1 - 0.35, y1 + 0.88, d0 + 0.26, "safety_yellow")
             else:
-                mb.add_box(s0 + 0.12, y1, d0 + 0.22, s1 - 0.12, y1 + 0.38, d1 - 0.14, mat_seat)
-        # Yellow safety edge strips along concrete aisle stairs
+                # Leave exposed dark concrete legroom & riser shadow band at front & rear of each row
+                d_seat0 = d0 + tier_d * 0.26
+                d_seat1 = d0 + tier_d * 0.74
+                mb.add_box(s0 + 0.14, y1, d_seat0, s1 - 0.14, y1 + 0.42, d_seat1, mat_seat)
+        # Contrasting grey concrete radial aisle staircases (safety yellow landing nosing every 3rd step)
         for ax in aisle_positions:
-            mb.add_box(ax - 0.65, y1 + 0.01, d0 + 0.05, ax + 0.65, y1 + 0.05, d0 + 0.18, "safety_yellow")
+            if ax - aisle_half_w > -hl and ax + aisle_half_w < hl:
+                mb.add_box(ax - aisle_half_w + 0.06, y1, d0 + 0.02, ax + aisle_half_w - 0.06, y1 + 0.16, d1, "aisle_concrete")
+                if ti % 3 == 0 or ti == n_tiers - 1:
+                    mb.add_box(ax - aisle_half_w + 0.08, y1 + 0.16, d0 + 0.03, ax + aisle_half_w - 0.08, y1 + 0.20, d0 + 0.18, "safety_yellow")
 
     # 3. Rear concrete concourse wall, structural piers, red cladding ribbon, and glazed entrances
     mb.add_box(-hl, 0.35, deck_d, hl, y_back + 0.35, depth - 0.35, "concrete_tex", uv_scale=0.14)
@@ -1026,13 +1049,27 @@ def _build_tribune_geometry(
             # Red turnstile entrance canopy overhang
             mb.add_box(bx0 - 0.2, 3.15, depth - 0.1, bx1 + 0.2, 3.45, depth + 1.25, "valais_red")
 
-    # Exterior structural H-columns + rear steel roof support stanchions
+    # Roof plane helpers (strict >= 0.08 m clearance prevents any deck/truss coplanar Z-fighting or poke-through)
+    d_front = -roof_overhang
+    d_rear = depth + 0.4
+    roof_thick = 0.28
+
+    def roof_bot_at(d_pos: float) -> float:
+        t = (d_pos - d_front) / (d_rear - d_front)
+        return roof_y_front + t * (roof_y_rear - roof_y_front)
+
+    def roof_top_at(d_pos: float) -> float:
+        return roof_bot_at(d_pos) + roof_thick
+
+    # Exterior structural H-columns + rear steel roof support stanchions (seated cleanly under soffit)
     truss_xs = np.linspace(-hl + 1.0, hl - 1.0, n_trusses)
     for tx in truss_xs:
         fx = float(tx)
-        mb.add_box(fx - 0.32, 0.35, depth - 0.45, fx + 0.32, roof_y_rear, depth + 0.28, "concrete_light")
-        # Rear angled steel brace strut into roof
-        mb.add_beam((fx, y_back + 0.3, depth - 0.1), (fx, roof_y_rear + 0.55, depth - 2.6), 0.32, 0.32, "steel_dark")
+        col_top = roof_bot_at(depth - 0.08) - 0.04
+        mb.add_box(fx - 0.32, 0.35, depth - 0.45, fx + 0.32, col_top, depth + 0.28, "concrete_light")
+        # Rear angled steel brace strut terminates cleanly UNDER the soffit beam chord (zero roof poke-through)
+        brace_y_top = roof_bot_at(depth - 2.6) - 0.26
+        mb.add_beam((fx, y_back + 0.3, depth - 0.1), (fx, brace_y_top, depth - 2.6), 0.32, 0.32, "steel_dark")
 
     # Side gable walls + upper translucent windbreak screens
     for sgn in (-1.0, 1.0):
@@ -1044,7 +1081,7 @@ def _build_tribune_geometry(
             "concrete_tex", "concrete_dark", "concrete_tex", uv_scale=0.14,
         )
         # Upper glass windbreak panel tucked cleanly inside roof envelope (zero protrusion!)
-        mb.add_box(sx0 + 0.10, y_back - 0.15, deck_d * 0.55, sx1 - 0.10, roof_y_rear - 0.20, depth - 0.35, "glass_canopy")
+        mb.add_box(sx0 + 0.10, y_back - 0.15, deck_d * 0.55, sx1 - 0.10, roof_bot_at(depth - 0.35) - 0.16, depth - 0.35, "glass_canopy")
 
     # 4. Optional Suspended Press Box & Glazed VIP Skybox Gallery (Tribune Nord Main Stand)
     if has_press_box:
@@ -1054,44 +1091,53 @@ def _build_tribune_geometry(
         # Aluminum mullions every 3m
         for mx in np.linspace(-pb_l * 0.5, pb_l * 0.5, 17):
             mb.add_box(float(mx) - 0.08, y_back + 0.12, deck_d - 3.3, float(mx) + 0.08, y_back + 2.75, deck_d - 3.05, "steel_dark")
-        # Roof cap + glowing press studio strip
-        mb.add_box(-pb_l * 0.5 - 0.3, y_back + 2.65, deck_d - 3.8, pb_l * 0.5 + 0.3, y_back + 3.00, depth - 0.2, "steel_dark")
+        # Roof cap + glowing press studio strip (seated cleanly underneath roof_bot_at)
+        pb_cap_top = min(y_back + 3.00, roof_bot_at(depth - 0.2) - 0.22)
+        mb.add_box(-pb_l * 0.5 - 0.3, y_back + 2.65, deck_d - 3.8, pb_l * 0.5 + 0.3, pb_cap_top, depth - 0.2, "steel_dark")
         mb.add_box(-pb_l * 0.5 + 1.5, y_back + 2.42, deck_d - 3.15, pb_l * 0.5 - 1.5, y_back + 2.55, deck_d - 3.02, "lamp_white")
 
-    # 5. Cantilevered Steel-Truss Canopy Roof with corrugated soffit
-    d_front = -roof_overhang
-    d_rear = depth + 0.4
-    # Main roof deck (corrugated steel top & soffit)
+    # 5. Cantilevered Steel-Truss Canopy Roof (matte coated steel, zero coplanar overlaps)
     mb.add_sloped_slab(
         (-hl - 0.6, d_front), (hl + 0.6, d_front), (hl + 0.6, d_rear), (-hl - 0.6, d_rear),
-        roof_y_front, roof_y_front + 0.28, roof_y_rear, roof_y_rear + 0.28,
-        "roof_corrugated", "roof_corrugated", "steel_dark", uv_scale=0.18,
+        roof_y_front, roof_y_front + roof_thick, roof_y_rear, roof_y_rear + roof_thick,
+        "roof_corrugated", "roof_corrugated", "steel_dark", uv_scale=0.08,
     )
-    # Bold steel cantilevered truss rafters above & below roof deck
+    # Bold steel cantilevered truss rafters strictly offset >= 0.09 m clear of top & bottom roof planes
     for tx in truss_xs:
         fx = float(tx)
-        # Lower soffit beam chord
-        mb.add_beam((fx, roof_y_rear - 0.45, d_rear - 0.5), (fx, roof_y_front - 0.18, d_front + 0.2), 0.26, 0.32, "steel_dark")
+        d_tr_rear = d_rear - 1.0
+        d_tr_front = d_front + 0.4
+        # Lower soffit beam chord strictly below roof bottom (>= 0.09 m gap)
+        mb.add_beam(
+            (fx, roof_bot_at(d_rear - 0.5) - 0.28, d_rear - 0.5),
+            (fx, roof_bot_at(d_front + 0.2) - 0.28, d_front + 0.2),
+            0.26, 0.32, "steel_dark",
+        )
+        # Upper ridge chord base rail strictly above roof top (bottom face at roof_top + 0.09 m, zero Z-fighting!)
+        mb.add_beam(
+            (fx, roof_top_at(d_tr_rear) + 0.18, d_tr_rear),
+            (fx, roof_top_at(d_tr_front) + 0.18, d_tr_front),
+            0.24, 0.18, "steel_galv",
+        )
         # Upper spine truss chord tapering toward cantilever tip
-        mb.add_beam((fx, roof_y_rear + 1.85, d_rear - 1.0), (fx, roof_y_front + 0.55, d_front + 0.4), 0.24, 0.26, "steel_dark")
-        # Diagonal Warren truss web struts
+        mb.add_beam((fx, roof_top_at(d_tr_rear) + 1.75, d_tr_rear), (fx, roof_top_at(d_tr_front) + 0.65, d_tr_front), 0.24, 0.26, "steel_dark")
+        # Diagonal Warren truss web struts connecting upper spine cleanly to ridge base rail
         n_web = 6
         for wi in range(n_web):
             t0, t1 = wi / n_web, (wi + 1) / n_web
-            da = d_rear - 1.0 + t0 * (d_front + 0.4 - (d_rear - 1.0))
-            db = d_rear - 1.0 + t1 * (d_front + 0.4 - (d_rear - 1.0))
-            ya_top = roof_y_rear + 1.85 + t0 * (roof_y_front + 0.55 - (roof_y_rear + 1.85))
-            yb_top = roof_y_rear + 1.85 + t1 * (roof_y_front + 0.55 - (roof_y_rear + 1.85))
-            ya_bot = roof_y_rear + 0.15 + t0 * (roof_y_front + 0.15 - (roof_y_rear + 0.15))
-            yb_bot = roof_y_rear + 0.15 + t1 * (roof_y_front + 0.15 - (roof_y_rear + 0.15))
+            da = d_tr_rear + t0 * (d_tr_front - d_tr_rear)
+            db = d_tr_rear + t1 * (d_tr_front - d_tr_rear)
+            ya_top = roof_top_at(d_tr_rear) + 1.75 + t0 * ((roof_top_at(d_tr_front) + 0.65) - (roof_top_at(d_tr_rear) + 1.75))
+            ya_bot = roof_top_at(da) + 0.18
+            yb_bot = roof_top_at(db) + 0.18
             mb.add_beam((fx, ya_bot, da), (fx, ya_top, da), 0.14, 0.14, "steel_dark")
             mb.add_beam((fx, ya_top, da), (fx, yb_bot, db), 0.12, 0.12, "steel_galv")
 
-    # Longitudinal purlins under canopy + fascia trim
+    # Longitudinal purlins strictly under soffit (>= 0.10 m clear of roof bottom)
     for pf in (0.15, 0.45, 0.75):
         pd = d_front + pf * (d_rear - d_front)
-        py_p = roof_y_front + pf * (roof_y_rear - roof_y_front) - 0.10
-        mb.add_box(-hl - 0.4, py_p - 0.12, pd - 0.12, hl + 0.4, py_p + 0.12, pd + 0.12, "steel_galv")
+        py_p = roof_bot_at(pd) - 0.22
+        mb.add_box(-hl - 0.4, py_p - 0.10, pd - 0.12, hl + 0.4, py_p + 0.10, pd + 0.12, "steel_galv")
 
     # Front fascia banner facing the pitch (local -d face!)
     if fascia_text:
@@ -1110,19 +1156,20 @@ def _build_tribune_geometry(
 
     # 6. Optional Elevated Stadium LED Scoreboard (Tribune Est facing west down pitch)
     if has_scoreboard:
-        sb_w, sb_h = 15.0, 6.2
-        sb_y0 = roof_y_front + 0.85
+        sb_w, sb_h = 16.8, 7.0
         sb_d = d_front + 3.2
-        # Twin braced steel gantry masts cleanly anchored on TOP of roof deck (no soffit poke-through!)
-        for sx in (-5.2, 5.2):
-            mb.add_box(sx - 0.52, roof_y_front + 0.10, sb_d + 0.08, sx + 0.52, roof_y_front + 0.38, sb_d + 1.12, "steel_galv")
-            mb.add_box(sx - 0.34, roof_y_front + 0.25, sb_d + 0.25, sx + 0.34, sb_y0 + sb_h + 0.15, sb_d + 0.90, "steel_dark")
-            mb.add_beam((sx, roof_y_front + 0.32, sb_d + 3.4), (sx, sb_y0 + sb_h * 0.58, sb_d + 0.86), 0.24, 0.24, "steel_dark")
-        # Dark steel housing + crisp LED matrix screen facing pitch (-d)
-        mb.add_box(-sb_w * 0.5 - 0.35, sb_y0 - 0.3, sb_d - 0.35, sb_w * 0.5 + 0.35, sb_y0 + sb_h + 0.35, sb_d + 0.45, "steel_dark")
+        sb_deck_top = roof_top_at(sb_d + 0.08)
+        sb_y0 = sb_deck_top + 0.75
+        # Twin braced steel gantry masts strictly >= 0.08 m clear above roof deck top
+        for sx in (-5.8, 5.8):
+            mb.add_box(sx - 0.52, sb_deck_top + 0.08, sb_d + 0.08, sx + 0.52, sb_deck_top + 0.34, sb_d + 1.12, "steel_galv")
+            mb.add_box(sx - 0.34, sb_deck_top + 0.34, sb_d + 0.25, sx + 0.34, sb_y0 + sb_h + 0.20, sb_d + 0.90, "scoreboard_bezel")
+            mb.add_beam((sx, roof_top_at(sb_d + 3.4) + 0.18, sb_d + 3.4), (sx, sb_y0 + sb_h * 0.58, sb_d + 0.86), 0.24, 0.24, "steel_dark")
+        # Deep matte dark bezel housing + crisp high-contrast LED matrix screen facing pitch (-d)
+        mb.add_box(-sb_w * 0.5 - 0.50, sb_y0 - 0.42, sb_d - 0.38, sb_w * 0.5 + 0.50, sb_y0 + sb_h + 0.42, sb_d + 0.48, "scoreboard_bezel")
         mb.add_textured_quad_box(
-            -sb_w * 0.5, sb_y0, sb_d - 0.48, sb_w * 0.5, sb_y0 + sb_h, sb_d - 0.32,
-            face_mat="scoreboard_tex", body_mat="steel_dark", face="-Z",
+            -sb_w * 0.5, sb_y0, sb_d - 0.52, sb_w * 0.5, sb_y0 + sb_h, sb_d - 0.38,
+            face_mat="scoreboard_tex", body_mat="scoreboard_bezel", face="-Z",
             uv_rect=(0.0, 0.0, 1.0, 1.0),
         )
 
@@ -1145,9 +1192,9 @@ def build_all_stade(mats: dict[str, bpy.types.Material]) -> list[dict]:
     specs = [
         {
             "name": "stade_tribune_nord",
-            "note": "Tribune Nord Main Stand (bid=371): red/white tiers, glazed press/VIP skybox, cantilevered trusses, STADE DE TOURBILLON fascia",
+            "note": "Tribune Nord Main Stand (bid=371): red/white tiers, glazed press/VIP skybox cleanly under raised roof, cantilevered trusses, STADE DE TOURBILLON fascia",
             "length": 114.0, "depth": 19.0, "n_tiers": 18,
-            "y_front": 1.35, "y_back": 9.85, "roof_y_rear": 11.4, "roof_y_front": 12.8,
+            "y_front": 1.35, "y_back": 9.85, "roof_y_rear": 13.2, "roof_y_front": 14.6,
             "roof_overhang": 2.2, "n_trusses": 10, "n_aisles": 6,
             "mapper": lambda s, y, d: (-s, y, 41.7 + d),
             "seat_pattern": "stripes", "has_press_box": True, "has_scoreboard": False, "fascia_text": True,
@@ -1767,13 +1814,13 @@ def _clear_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
-def render_verifications(render_dir: Path):
+def render_verifications(render_dir: Path, stade_only: bool = False):
     render_dir.mkdir(parents=True, exist_ok=True)
     rendered: list[Path] = []
 
     # 1-3: Stade de Tourbillon assembled views
     _clear_scene()
-    _setup_render_scene(1280, 720, samples=18)
+    _setup_render_scene(1280, 720, samples=20)
     for fn in ["stade_pitch_and_field.glb", "stade_tribune_nord.glb", "stade_tribune_sud.glb",
                "stade_tribune_ouest.glb", "stade_tribune_est.glb"]:
         _import_glb(STADE_OUT / fn)
@@ -1797,26 +1844,29 @@ def render_verifications(render_dir: Path):
         bv = g2b((wx, wy, wz))
         return (bv.x, bv.y, bv.z)
 
-    # View 1: Aerial 3/4 matching Smoke.cs angle (SW looking diagonally into Nord + Est + scoreboard!)
+    # View 1: Aerial 3/4 matching Hornet flight angle (SW looking diagonally across pitch, all 4 stands & east scoreboard)
     p1 = render_dir / "stade_aerial_34.png"
-    _aim_camera(cam, s2b(-92.0, 62.0, -76.0), s2b(10.0, 6.0, 8.0), lens=32.0)
+    _aim_camera(cam, s2b(-96.0, 68.0, -78.0), s2b(8.0, 6.0, 6.0), lens=32.0)
     bpy.context.scene.render.filepath = str(p1)
     bpy.ops.render.render(write_still=True)
     rendered.append(p1)
 
-    # View 2: Tribune Nord + pitch + dugouts + press box close-up from inside SW corner
-    p2 = render_dir / "stade_tribune_closeup.png"
-    _aim_camera(cam, s2b(-38.0, 7.5, -18.0), s2b(6.0, 9.5, 48.0), lens=26.0)
+    # View 2: NW stand roof close-up (verify matte anti-moiré steel & ZERO dark square ridge holes / Z-fighting on Nord + Ouest)
+    p2 = render_dir / "stade_nw_roof_closeup.png"
+    _aim_camera(cam, s2b(-102.0, 31.0, 74.0), s2b(-32.0, 13.0, 44.0), lens=32.0)
     bpy.context.scene.render.filepath = str(p2)
     bpy.ops.render.render(write_still=True)
     rendered.append(p2)
 
-    # View 3: Tribune Est scoreboard + goalpost + corner flag + red/white tiers
-    p3 = render_dir / "stade_east_scoreboard_goal.png"
-    _aim_camera(cam, s2b(22.0, 4.2, -10.0), s2b(64.0, 10.5, 0.0), lens=28.0)
+    # View 3: Pitch + bleachers + scoreboard close-up (5.5m mowed stripes, white goals/nets, aisle stairs, crisp LED scoreboard)
+    p3 = render_dir / "stade_pitch_scoreboard_closeup.png"
+    _aim_camera(cam, s2b(-8.0, 14.5, -24.0), s2b(60.0, 10.5, 2.0), lens=30.0)
     bpy.context.scene.render.filepath = str(p3)
     bpy.ops.render.render(write_still=True)
     rendered.append(p3)
+
+    if stade_only:
+        return rendered
 
     # View 4: Ronquoz Industrial Yard Prop Contact Sheet (all 6 props arranged on studio apron)
     _clear_scene()
@@ -1860,6 +1910,7 @@ def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     ap = argparse.ArgumentParser()
     ap.add_argument("--render-dir", default="")
+    ap.add_argument("--stade-only", action="store_true")
     args = ap.parse_args(argv)
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -1867,28 +1918,31 @@ def main():
         tex_paths = generate_textures(Path(tmp))
         mats = make_materials(tex_paths)
         stade_res = build_all_stade(mats)
-        rq_res, rq_placed = build_all_ronquoz(mats)
+        rq_res, rq_placed = ([], []) if args.stade_only else build_all_ronquoz(mats)
 
     stade_bytes = sum(r["bytes"] for r in stade_res)
     rq_bytes = sum(r["bytes"] for r in rq_res)
     total_bytes = stade_bytes + rq_bytes
 
     print("\n=== BUILD SUMMARY ===")
-    print(f"Stade de Tourbillon ({len(stade_res)} GLBs): {stade_bytes / 1024:.1f} KiB, {sum(r['tris'] for r in stade_res)} tris")
+    print(f"Stade de Tourbillon ({len(stade_res)} GLBs): {stade_bytes / 1024:.1f} KiB ({stade_bytes / (1024*1024):.3f} MiB), {sum(r['tris'] for r in stade_res)} tris  [budget <= 2.2 MiB]")
     for r in stade_res:
         print(f"  {r['asset']:28s} {r['bytes']/1024:7.1f} KiB  {r['tris']:6d} tris")
-    print(f"Ronquoz Yard ({len(rq_res)} GLBs): {rq_bytes / 1024:.1f} KiB, {sum(r['tris'] for r in rq_res)} tris, {len(rq_placed)} placements")
-    for r in rq_res:
-        cnt = sum(1 for p in rq_placed if p["asset"] == r["asset"])
-        print(f"  {r['asset']:28s} {r['bytes']/1024:7.1f} KiB  {r['tris']:6d} tris  placed={cnt}")
-    print(f"TOTAL PACK SIZE: {total_bytes / 1024:.1f} KiB ({total_bytes / (1024*1024):.3f} MiB)  [budget <= 3.5 MiB]")
-    if rq_bytes > MAX_RONQUOZ_BYTES:
-        raise RuntimeError(f"Ronquoz exceeded 1.5 MiB budget: {rq_bytes}")
-    if total_bytes > MAX_TOTAL_BYTES:
-        raise RuntimeError(f"Total pack exceeded 3.5 MiB budget: {total_bytes}")
+    if stade_bytes > MAX_STADE_BYTES:
+        raise RuntimeError(f"Stade exceeded 2.2 MiB budget: {stade_bytes}")
+    if not args.stade_only:
+        print(f"Ronquoz Yard ({len(rq_res)} GLBs): {rq_bytes / 1024:.1f} KiB, {sum(r['tris'] for r in rq_res)} tris, {len(rq_placed)} placements")
+        for r in rq_res:
+            cnt = sum(1 for p in rq_placed if p["asset"] == r["asset"])
+            print(f"  {r['asset']:28s} {r['bytes']/1024:7.1f} KiB  {r['tris']:6d} tris  placed={cnt}")
+        print(f"TOTAL PACK SIZE: {total_bytes / 1024:.1f} KiB ({total_bytes / (1024*1024):.3f} MiB)  [budget <= 3.5 MiB]")
+        if rq_bytes > MAX_RONQUOZ_BYTES:
+            raise RuntimeError(f"Ronquoz exceeded 1.5 MiB budget: {rq_bytes}")
+        if total_bytes > MAX_TOTAL_BYTES:
+            raise RuntimeError(f"Total pack exceeded 3.5 MiB budget: {total_bytes}")
 
     if args.render_dir:
-        rendered = render_verifications(Path(args.render_dir))
+        rendered = render_verifications(Path(args.render_dir), stade_only=args.stade_only)
         print("\n=== RENDERS ===")
         for p in rendered:
             print(f"  {p}")

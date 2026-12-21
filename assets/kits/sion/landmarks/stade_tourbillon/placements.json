@@ -12,8 +12,8 @@
     2326
   ],
   "replaces_notes": "Replaces stands bid=371 (Nord), bid=708 (Sud), bid=912 (Ouest), bid=924 (Est), and elevated 8.62m pitch slab bid=2326. Floodlight pylons [2322, 2323, 2324, 2325] remain untouched.",
-  "total_bytes": 1867660,
-  "total_tris": 21968,
+  "total_bytes": 2085092,
+  "total_tris": 24608,
   "placements": [
     {
       "kit": "landmarks/stade_tourbillon",
@@ -45,7 +45,7 @@
       "alignToSlope": false,
       "cullDistM": 2400.0,
       "shadow": true,
-      "note": "Tribune Nord Main Stand (bid=371): red/white tiers, glazed press/VIP skybox, cantilevered trusses, STADE DE TOURBILLON fascia"
+      "note": "Tribune Nord Main Stand (bid=371): red/white tiers, glazed press/VIP skybox cleanly under raised roof, cantilevered trusses, STADE DE TOURBILLON fascia"
     },
     {
       "kit": "landmarks/stade_tourbillon",
