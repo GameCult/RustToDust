@@ -37,6 +37,7 @@ namespace RustToDust.Ymir
         public const ulong TreeTileStableIdBase = 12_000;
         public const ulong StreetTileStableIdBase = 13_000;
         public const ulong FloodlightTileStableIdBase = 14_000;
+        public const ulong CuratedPropTileStableIdBase = 15_000;
         public const int MaxTiles = 256;
         public const int RayTileGraceTicks = 600;
         public const int DirtyBuildingSwapLagTicks = 4;
@@ -169,6 +170,9 @@ namespace RustToDust.Ymir
             stableId >= FloodlightTileStableIdBase && stableId < FloodlightTileStableIdBase + MaxTiles;
 
         public static bool IsFloodlightTileStableId(ulong stableId) => IsFloodlightStableId(stableId);
+
+        public static bool IsCuratedPropTileStableId(ulong stableId) =>
+            stableId >= CuratedPropTileStableIdBase && stableId < CuratedPropTileStableIdBase + MaxTiles;
 
         public int ResidentTileCount { get; private set; }
         public int ResidentBuildingTileCount { get; private set; }

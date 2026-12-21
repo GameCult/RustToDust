@@ -411,7 +411,7 @@ namespace RustToDust.Tests
         [Fact]
         public void WireRoundTrip_ReplicatesFieldRepairKind_IsContested_ContenderRepairEvent_AndCorePvsHoT()
         {
-            Assert.Equal((ushort)13, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)14, ServerMatchHost.ProtocolVersion);
             Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
             // 1. SnapshotCodec CorePvs HoT round-trip + <= 1152B guarantee

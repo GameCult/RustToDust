@@ -2885,6 +2885,12 @@ namespace RustToDust.Net
                             _hasPendingDirtyPredTiles = true;
                         }
                         break;
+                    case CuratedPropStateEvent propEv:
+                        if (!propEv.IsCrackOnly)
+                        {
+                            _viewState.ApplyCuratedPropState(propEv.PropId, (CuratedPropState)propEv.State, recordInLedger: true);
+                        }
+                        break;
                     case ArenaRepairEvent:
                         _viewState.RepairArenaScars();
                         if (_predWorld is not null)

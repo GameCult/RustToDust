@@ -62,6 +62,14 @@ namespace RustToDust.Core
         [Key(3), CultElementId(nameof(TowerId))] public string ElementId { get; set; } = string.Empty;
     }
 
+    [MessagePackObject]
+    public sealed class CuratedPropScarEntry
+    {
+        [Key(0)] public ushort PropId { get; set; }
+        [Key(1)] public byte State { get; set; }
+        [Key(2), CultElementId(nameof(PropId))] public string ElementId { get; set; } = string.Empty;
+    }
+
     [CultDocument("rtd.arena_scar_ledger", "1"), MessagePackObject]
     public sealed class ArenaScarLedgerSnapshot
     {
@@ -71,6 +79,7 @@ namespace RustToDust.Core
         [Key(3)] public List<TreeScarEntry> Trees { get; set; } = new();
         [Key(4)] public uint LedgerRevision { get; set; }
         [Key(5)] public List<FloodlightScarEntry>? Floodlights { get; set; }
+        [Key(6)] public List<CuratedPropScarEntry>? CuratedProps { get; set; }
     }
 
     public sealed class ArenaScarLedger
@@ -82,6 +91,7 @@ namespace RustToDust.Core
         private readonly Dictionary<ushort, BuildingScarEntry> _buildings = new();
         private readonly Dictionary<ushort, TreeScarEntry> _trees = new();
         private readonly Dictionary<ushort, FloodlightScarEntry> _floodlights = new();
+        private readonly Dictionary<ushort, CuratedPropScarEntry> _curatedProps = new();
 
         public ArenaScarLedger(string assetFingerprint = "")
         {
@@ -95,6 +105,7 @@ namespace RustToDust.Core
         public IReadOnlyDictionary<ushort, BuildingScarEntry> Buildings => _buildings;
         public IReadOnlyDictionary<ushort, TreeScarEntry> Trees => _trees;
         public IReadOnlyDictionary<ushort, FloodlightScarEntry> Floodlights => _floodlights;
+        public IReadOnlyDictionary<ushort, CuratedPropScarEntry> CuratedProps => _curatedProps;
 
         public void RecordTerrainStamp(TerrainStampEvent stamp) =>
             RecordTerrainStamp(stamp.Kind, stamp.X, stamp.Z, stamp.Radius, stamp.Depth, stamp.Yaw);
@@ -277,12 +288,28 @@ namespace RustToDust.Core
             IsDirty = true;
         }
 
+        public void RecordCuratedPropState(ushort propId, byte state)
+        {
+            if (_curatedProps.TryGetValue(propId, out var existing) && existing.State == state)
+            {
+                return;
+            }
+            _curatedProps[propId] = new CuratedPropScarEntry
+            {
+                PropId = propId,
+                State = state
+            };
+            LedgerRevision++;
+            IsDirty = true;
+        }
+
         public void Clear()
         {
             _terrain.Clear();
             _buildings.Clear();
             _trees.Clear();
             _floodlights.Clear();
+            _curatedProps.Clear();
             LedgerRevision++;
             IsDirty = true;
         }
@@ -296,7 +323,8 @@ namespace RustToDust.Core
                 Terrain = new List<TerrainScarEntry>(_terrain.Count),
                 Buildings = new List<BuildingScarEntry>(_buildings.Count),
                 Trees = new List<TreeScarEntry>(_trees.Count),
-                Floodlights = _floodlights.Count > 0 ? new List<FloodlightScarEntry>(_floodlights.Count) : null
+                Floodlights = _floodlights.Count > 0 ? new List<FloodlightScarEntry>(_floodlights.Count) : null,
+                CuratedProps = _curatedProps.Count > 0 ? new List<CuratedPropScarEntry>(_curatedProps.Count) : null
             };
             for (int i = 0; i < _terrain.Count; i++)
             {
@@ -342,6 +370,17 @@ namespace RustToDust.Core
                     });
                 }
             }
+            if (snap.CuratedProps is not null)
+            {
+                foreach (var cp in _curatedProps.Values)
+                {
+                    snap.CuratedProps.Add(new CuratedPropScarEntry
+                    {
+                        PropId = cp.PropId,
+                        State = cp.State
+                    });
+                }
+            }
             return snap;
         }
 
@@ -351,6 +390,7 @@ namespace RustToDust.Core
             _buildings.Clear();
             _trees.Clear();
             _floodlights.Clear();
+            _curatedProps.Clear();
 
             if (!string.IsNullOrEmpty(AssetFingerprint) &&
                 !string.Equals(snapshot.AssetFingerprint, AssetFingerprint, StringComparison.Ordinal))
@@ -402,6 +442,18 @@ namespace RustToDust.Core
                         TowerId = fl.TowerId,
                         State = fl.State,
                         CollapseYaw = fl.CollapseYaw
+                    };
+                }
+            }
+            if (snapshot.CuratedProps is not null)
+            {
+                for (int i = 0; i < snapshot.CuratedProps.Count; i++)
+                {
+                    var cp = snapshot.CuratedProps[i];
+                    _curatedProps[cp.PropId] = new CuratedPropScarEntry
+                    {
+                        PropId = cp.PropId,
+                        State = cp.State
                     };
                 }
             }

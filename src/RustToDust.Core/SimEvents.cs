@@ -48,6 +48,7 @@ namespace RustToDust.Core
     [Union(24, typeof(SpectatorReinforcedEvent))]
     [Union(25, typeof(DeathRecapEvent))]
     [Union(26, typeof(PlayerCombatStatsEvent))]
+    [Union(27, typeof(CuratedPropStateEvent))]
     public interface ISimEvent
     {
     }
@@ -705,6 +706,20 @@ namespace RustToDust.Core
         [Key(3)] public float HitX { get; set; }
         [Key(4)] public float HitY { get; set; }
         [Key(5)] public float HitZ { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class CuratedPropStateEvent : ISimEvent
+    {
+        [Key(0)] public ushort PropId { get; set; }
+        [Key(1)] public byte State { get; set; }
+        [Key(2)] public float ImpactX { get; set; }
+        [Key(3)] public float ImpactY { get; set; }
+        [Key(4)] public float ImpactZ { get; set; }
+        [Key(5)] public byte Material { get; set; }
+        [Key(6)] public bool IsCrackOnly { get; set; }
+        [Key(7)] public bool IsTrample { get; set; }
+        [Key(8)] public bool IsExplosive { get; set; }
     }
 
     [MessagePackObject]

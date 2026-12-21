@@ -117,6 +117,7 @@ namespace RustToDust.Ymir
         void ApplyTreeImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage);
         void PrewarmFloodlightRayTiles(Vector3 origin, Vector3 dir, float distance);
         void ApplyFloodlightImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage);
+        void ApplyCuratedPropImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage);
         bool TryHitAirborneTarget(
             Vector3 origin,
             Vector3 dir,
@@ -1433,6 +1434,10 @@ namespace RustToDust.Ymir
                     {
                         _sink.ApplyFloodlightImpact(targetStableId, hitPoint, MathF.Max(2.2f, def.SplashRadius), def.DirectDamage * inst.DamageScale);
                     }
+                    else if (Box3DPhysicsTileSync.IsCuratedPropTileStableId(targetStableId))
+                    {
+                        _sink.ApplyCuratedPropImpact(targetStableId, hitPoint, MathF.Max(1.8f, def.SplashRadius), def.DirectDamage * inst.DamageScale);
+                    }
                 }
                 _sink.EmitNonActorHit(
                     HitTargetKind.StaticCover,
@@ -1835,6 +1840,10 @@ namespace RustToDust.Ymir
                     else if (Box3DPhysicsTileSync.IsFloodlightStableId(hitStableId))
                     {
                         _sink.ApplyFloodlightImpact(hitStableId, endPt, MathF.Max(2.2f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * currDmgScale);
+                    }
+                    else if (Box3DPhysicsTileSync.IsCuratedPropTileStableId(hitStableId))
+                    {
+                        _sink.ApplyCuratedPropImpact(hitStableId, endPt, MathF.Max(1.8f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * currDmgScale);
                     }
                     _sink.EmitNonActorHit(
                         HitTargetKind.StaticCover,

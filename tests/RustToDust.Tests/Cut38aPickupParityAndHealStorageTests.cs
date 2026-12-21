@@ -390,7 +390,7 @@ namespace RustToDust.Tests
         [Fact]
         public void SnapshotCodecV13_RoundTripsSplitHealInputFlagsAndCorePvsHoTState()
         {
-            Assert.Equal((ushort)13, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)14, ServerMatchHost.ProtocolVersion);
 
             var pkt = new ClientInputPacket(
                 MatchGeneration: 9,
