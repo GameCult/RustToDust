@@ -2,7 +2,7 @@
   "version": 1,
   "zone": "sion_airfield_aviation",
   "notes": "Wave 13-A: A\u00e9roport de Sion (LSGS) / Air-Glaciers Alpine Aviation Apron & Southwest Corridor. Verified with exact SionMapLoader.SampleBaseDemBilinear (zigzag un-mapped heightmap_05m.u16z), dense 0.5 m interior DEM grid, zero RSTR hits, wide aircraft building clearances, and zero prior-manifest overlap.",
-  "total_bytes": 710984,
+  "total_bytes": 717772,
   "count": 65,
   "y_offset_range": [
     0.0,

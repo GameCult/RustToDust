@@ -325,7 +325,8 @@ def audit_glb(glb_path: pathlib.Path) -> dict[str, Any]:
 # PART 1: BLENDER 5.3.1 ASSET & PBR TEXTURE GENERATOR
 # ===========================================================================
 
-def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> None:
+def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None,
+                      only: set[str] | None = None) -> None:
     import bpy
     import bmesh
     import numpy as np
@@ -676,8 +677,9 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             self.add_cyl((cx, cy, cz), radius * 0.22, radius * 0.22, width + 0.055, segs=10, rot_deg=(0.0, 90.0, 0.0), mat="dark_steel")
 
         def add_loft_y(self, sections: list[tuple[float, float, float, float]], segs: int = 14,
-                       mat: str = "aero_white", cap_front: bool = True, cap_rear: bool = True):
-            """Loft elliptical cross-sections along Blender Y axis: (y, z_center, rx, rz)."""
+                       mat: str = "aero_white", cap_front: bool = True, cap_rear: bool = True,
+                       ox: float = 0.0):
+            """Loft elliptical cross-sections along Blender Y axis: (y, z_center, rx, rz), offset by ox."""
             mi = self._mi(mat)
             rings = []
             for y, zc, rx, rz in sections:
@@ -685,7 +687,7 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
                 for si in range(segs):
                     th = (si / segs) * 2.0 * math.pi
                     # Counter-clockwise viewed from +Y looking -Y so outward normals point away from centerline
-                    rv.append(self.bm.verts.new((rx * math.cos(th), y, zc + rz * math.sin(th))))
+                    rv.append(self.bm.verts.new((ox + rx * math.cos(th), y, zc + rz * math.sin(th))))
                 rings.append(rv)
             for ri in range(len(rings) - 1):
                 r0, r1 = rings[ri], rings[ri + 1]
@@ -698,7 +700,7 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             # Check orientation of first ring face relative to radial outward vector
             y0, z0, _, _ = sections[0]
             y1, z1, _, _ = sections[1]
-            c_mid = Vector((0.0, 0.5 * (y0 + y1), 0.5 * (z0 + z1)))
+            c_mid = Vector((ox, 0.5 * (y0 + y1), 0.5 * (z0 + z1)))
             if cap_front:
                 fc = self.bm.faces.new(rings[0][::-1])
                 fc.normal_update()
@@ -718,7 +720,7 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
                 if f.material_index == mi and len(f.verts) == 4:
                     f_mid = f.calc_center_median()
                     if abs(f.normal.x) + abs(f.normal.z) > 0.2:
-                        radial = Vector((f_mid.x, 0.0, f_mid.z - c_mid.z))
+                        radial = Vector((f_mid.x - ox, 0.0, f_mid.z - c_mid.z))
                         if f.normal.dot(radial) < 0:
                             f.normal_flip()
 
@@ -1107,15 +1109,19 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         mb.add_cyl((1.16, -0.35, 1.38), 0.26, 0.26, 0.18, segs=12, rot_deg=(0, 90, 0), mat="dark_steel")
         mb.add_cyl((1.16, -0.35, 1.38), 0.12, 0.12, 0.22, segs=10, rot_deg=(0, 90, 0), mat="airfield_yellow")
 
-        # Red wheeled fire extinguisher cart parked cleanly flush on tarmac on +X side (clear of truck tires!)
+        # Red wheeled fire extinguisher cart parked cleanly flush on tarmac on +X side
+        # Axle widened to fx +- 0.22 (inner tire face fx +- 0.185) and cylinder lifted onto cradle (z_bot=0.22)
+        # so there is >= 0.035 m lateral AND >= 0.08 m vertical clearance between cylinder and both cart wheels!
         fx, fy = 1.68, 1.45
-        mb.add_wheel_x((fx - 0.16, fy + 0.14, 0.14), 0.14, 0.07, segs=12)
-        mb.add_wheel_x((fx + 0.16, fy + 0.14, 0.14), 0.14, 0.07, segs=12)
-        mb.add_cyl((fx, fy, 0.62), 0.15, 0.15, 0.92, segs=12, mat="ag_red")
-        mb.add_cyl((fx, fy, 1.12), 0.08, 0.06, 0.14, segs=10, mat="galv_steel")
-        mb.add_beam_between((fx - 0.14, fy + 0.16, 0.16), (fx - 0.14, fy + 0.34, 1.06), 0.025, 0.025, mat="dark_steel")
-        mb.add_beam_between((fx + 0.14, fy + 0.16, 0.16), (fx + 0.14, fy + 0.34, 1.06), 0.025, 0.025, mat="dark_steel")
-        mb.add_beam_between((fx - 0.14, fy + 0.34, 1.06), (fx + 0.14, fy + 0.34, 1.06), 0.028, 0.028, mat="dark_steel")
+        mb.add_wheel_x((fx - 0.22, fy + 0.14, 0.14), 0.14, 0.07, segs=12)
+        mb.add_wheel_x((fx + 0.22, fy + 0.14, 0.14), 0.14, 0.07, segs=12)
+        mb.add_cyl_between((fx - 0.185, fy + 0.14, 0.14), (fx + 0.185, fy + 0.14, 0.14), 0.018, 0.018, segs=8, mat="dark_steel")
+        mb.add_box((fx, fy + 0.02, 0.20), (0.30, 0.30, 0.04), mat="dark_steel")
+        mb.add_cyl((fx, fy, 0.68), 0.15, 0.15, 0.92, segs=12, mat="ag_red")
+        mb.add_cyl((fx, fy, 1.18), 0.08, 0.06, 0.14, segs=10, mat="galv_steel")
+        mb.add_beam_between((fx - 0.18, fy + 0.20, 0.20), (fx - 0.18, fy + 0.36, 1.12), 0.025, 0.025, mat="dark_steel")
+        mb.add_beam_between((fx + 0.18, fy + 0.20, 0.20), (fx + 0.18, fy + 0.36, 1.12), 0.025, 0.025, mat="dark_steel")
+        mb.add_beam_between((fx - 0.18, fy + 0.36, 1.12), (fx + 0.18, fy + 0.36, 1.12), 0.028, 0.028, mat="dark_steel")
 
         # Crisp non-mirrored JET A-1 · LSGS side placards on BOTH flanks of tank
         for sx, fn, mk in ((1.06, mb.add_side_livery_quad_px, "livery_px_jeta1"), (-1.06, mb.add_side_livery_quad_nx, "livery_nx_jeta1")):
@@ -1180,19 +1186,23 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
 
         # Trailer main steel deck strictly ABOVE tire tops (z_bot = 0.82 m > 0.72 m!)
         mb.add_box((tx, 0.35, 0.88), (1.38, 6.20, 0.12), mat="dark_steel")
-        # Tow A-frame tongue & jockey wheel at front (-Y) resting cleanly on pad_top
+        # Tow A-frame tongue & jockey wheel fork straddling tire cleanly (zero tread intrusion!)
         mb.add_beam_between((tx - 0.56, -2.72, 0.78), (tx, -3.72, 0.62), 0.07, 0.08, mat="galv_steel")
         mb.add_beam_between((tx + 0.56, -2.72, 0.78), (tx, -3.72, 0.62), 0.07, 0.08, mat="galv_steel")
-        mb.add_cyl((tx, -3.55, 0.42), 0.032, 0.032, 0.48, segs=8, mat="galv_steel")
+        mb.add_cyl((tx, -3.55, 0.51), 0.032, 0.032, 0.30, segs=8, mat="galv_steel")  # z=[0.36, 0.66], strictly above tire top 0.34
+        mb.add_box((tx, -3.55, 0.365), (0.14, 0.065, 0.025), mat="galv_steel")
+        for sx_f in (-0.055, 0.055):  # strictly outside w=0.07 tire (+-0.035)
+            mb.add_box((tx + sx_f, -3.55, 0.295), (0.016, 0.055, 0.15), mat="galv_steel")
+        mb.add_cyl_between((tx - 0.065, -3.55, pad_top + 0.11), (tx + 0.065, -3.55, pad_top + 0.11), 0.014, 0.014, segs=8, mat="dark_steel")
         mb.add_wheel_x((tx, -3.55, pad_top + 0.11), 0.11, 0.07, segs=10)
 
-        # Sleek white aerodynamic fiberglass sailplane clamshell box
+        # Sleek white aerodynamic fiberglass sailplane clamshell box aligned at ox=tx (X=[-1.060, +0.300])
         mb.add_loft_y([
             (-2.85, 1.48, 0.42, 0.42),
             (-2.20, 1.62, 0.68, 0.68),
             (3.15, 1.62, 0.68, 0.68),
             (3.62, 1.56, 0.60, 0.60),
-        ], segs=14, mat="aero_white")
+        ], segs=14, mat="aero_white", ox=tx)
         # Rear clamshell seam band & red reflector markers
         mb.add_box((tx, 3.63, 1.56), (0.98, 0.03, 0.08), mat="ag_red")
         for sx in (tx - 0.48, tx + 0.48):
@@ -1222,12 +1232,17 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
     with tempfile.TemporaryDirectory(prefix="w13a_lsgs_tex_") as td:
         tex = generate_textures(pathlib.Path(td))
         mats = make_shared_mats(tex)
-        build_air_glaciers_heli(mats, out_dir / "air_glaciers_rescue_heli.glb")
-        build_swiss_turboprop(mats, out_dir / "swiss_alpine_turboprop.glb")
-        build_windsock_mast(mats, out_dir / "lsgs_atc_radar_windsock.glb")
-        build_fuel_bowser(mats, out_dir / "airfield_jet_fuel_bowser.glb")
-        build_floodlight_sign(mats, out_dir / "lsgs_apron_floodlight_sign.glb")
-        build_glider_trailer(mats, out_dir / "alpine_glider_trailer_stand.glb")
+        builders = {
+            "air_glaciers_rescue_heli": build_air_glaciers_heli,
+            "swiss_alpine_turboprop": build_swiss_turboprop,
+            "lsgs_atc_radar_windsock": build_windsock_mast,
+            "airfield_jet_fuel_bowser": build_fuel_bowser,
+            "lsgs_apron_floodlight_sign": build_floodlight_sign,
+            "alpine_glider_trailer_stand": build_glider_trailer,
+        }
+        for name, fn in builders.items():
+            if only is None or name in only:
+                fn(mats, out_dir / f"{name}.glb")
 
     total_bytes = 0
     print(f"[W13-A BUILD] Exported {len(PROP_NAMES)} GLBs:")
@@ -1782,12 +1797,14 @@ def main() -> None:
     parser.add_argument("--out-dir", type=pathlib.Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--preview-dir", type=pathlib.Path, default=None)
     parser.add_argument("--place-only", action="store_true")
+    parser.add_argument("--only", type=str, default=None, help="Comma-separated subset of PROP_NAMES to rebuild")
     args = parser.parse_args(argv)
+    only_set = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else None
 
     if args.place_only:
         _place_in_venv(args.out_dir, args.preview_dir)
     else:
-        _build_in_blender(args.out_dir, args.preview_dir)
+        _build_in_blender(args.out_dir, args.preview_dir, only=only_set)
 
 
 if __name__ == "__main__":
