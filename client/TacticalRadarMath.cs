@@ -90,6 +90,74 @@ public static class TacticalRadarMath
     }
 
     /// <summary>
+    /// Exact inverse of <see cref="WorldOffsetToRadarScreen"/>.
+    /// Given a screen offset <paramref name="screenOffsetPx"/> from the radar disc center
+    /// (<c>+X = right</c>, <c>+Y = down</c>), returns the corresponding world XZ offset in meters.
+    /// Used identically by <c>tactical_minimap.gdshader</c> and unit tests so terrain cartography
+    /// and blips maintain zero drift across all yaws and radar modes.
+    /// </summary>
+    public static Vector2 RadarScreenOffsetToWorldOffset(
+        float screenOffsetX,
+        float screenOffsetY,
+        float scale,
+        float camYaw,
+        TacticalRadarMode mode)
+    {
+        float invScale = scale > 1e-6f ? (1f / scale) : 0f;
+        float sx = screenOffsetX * invScale;
+        float sy = screenOffsetY * invScale;
+        if (mode == TacticalRadarMode.NorthUp)
+        {
+            return new Vector2(sx, sy);
+        }
+
+        float sinY = MathF.Sin(camYaw);
+        float cosY = MathF.Cos(camYaw);
+        // Transpose of orthogonal matrix [[-cosY, sinY], [-sinY, -cosY]] (det = +1).
+        float dx = -sx * cosY - sy * sinY;
+        float dz = sx * sinY - sy * cosY;
+        return new Vector2(dx, dz);
+    }
+
+    /// <summary>
+    /// Exact inverse of <see cref="WorldPointToRadar"/> returning world <c>(wx, wz)</c>.
+    /// </summary>
+    public static Vector2 RadarScreenToWorldPoint(
+        Vector2 radarCenter,
+        float scale,
+        float screenX,
+        float screenY,
+        float camYaw,
+        float playerX,
+        float playerZ,
+        TacticalRadarMode mode)
+    {
+        Vector2 delta = RadarScreenOffsetToWorldOffset(
+            screenX - radarCenter.X,
+            screenY - radarCenter.Y,
+            scale,
+            camYaw,
+            mode);
+        if (mode == TacticalRadarMode.NorthUp)
+        {
+            return delta;
+        }
+        return new Vector2(playerX + delta.X, playerZ + delta.Y);
+    }
+
+    /// <summary>
+    /// Maps world <c>(wx, wz)</c> to normalized top-down map texture UV in <c>[0, 1]^2</c>
+    /// matching Sion <c>metadata.json</c> (<c>row 0 = -Z North</c>, <c>col 0 = -X West</c>).
+    /// </summary>
+    public static Vector2 WorldPointToMapUv(float wx, float wz, float mapHalfExtent)
+    {
+        float invSpan = mapHalfExtent > 1e-3f ? (0.5f / mapHalfExtent) : 0f;
+        return new Vector2(
+            (wx + mapHalfExtent) * invSpan,
+            (wz + mapHalfExtent) * invSpan);
+    }
+
+    /// <summary>
     /// Unit screen-space direction from radar center toward world North (<c>-Z</c>).
     /// Screen space uses <c>+X = right</c>, <c>-Y = up</c>.
     /// </summary>

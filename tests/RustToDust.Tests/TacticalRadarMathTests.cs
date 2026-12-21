@@ -209,4 +209,65 @@ public sealed class TacticalRadarMathTests
         // Beyond 160m always fails even when centered on reticle
         Assert.False(TacticalRadarMath.IsDropInspectEligible(161f * 161f, 0f));
     }
+
+    [Theory]
+    [InlineData(0f, TacticalRadarMode.PlayerRelative)]
+    [InlineData(47f, TacticalRadarMode.PlayerRelative)]
+    [InlineData(90f, TacticalRadarMode.PlayerRelative)]
+    [InlineData(180f, TacticalRadarMode.PlayerRelative)]
+    [InlineData(270f, TacticalRadarMode.PlayerRelative)]
+    [InlineData(313f, TacticalRadarMode.PlayerRelative)]
+    [InlineData(0f, TacticalRadarMode.NorthUp)]
+    [InlineData(123f, TacticalRadarMode.NorthUp)]
+    public void MapUvRoundTrip_MatchesWorldPointToRadarWithZeroDrift(float yawDeg, TacticalRadarMode mode)
+    {
+        float yawRad = yawDeg * MathF.PI / 180f;
+        Vector2 center = new(1154f, 126f);
+        const float discRadiusPx = 100f;
+        const float mapHalfExtent = 1536f;
+        float scale = mode == TacticalRadarMode.PlayerRelative
+            ? (discRadiusPx / TacticalRadarMath.TacticalRadiusMeters)
+            : (discRadiusPx / mapHalfExtent);
+
+        const float playerX = -162.6f; // Arcades du Grand-Pont
+        const float playerZ = -213.4f;
+
+        // Player, North offset, and iconic Sion hero landmarks
+        (float wx, float wz)[] landmarks =
+        {
+            (playerX, playerZ),
+            (playerX, playerZ - 200f), // North (-Z)
+            (113.9f, -210.3f),         // Basilique de Valère
+            (313.9f, -508.6f),         // Château de Tourbillon
+            (-273.6f, -243.3f),        // Cathédrale Notre-Dame de Sion
+            (983.7f, -114.9f),         // Stade de Tourbillon
+        };
+
+        foreach (var (wx, wz) in landmarks)
+        {
+            Vector2 screen = TacticalRadarMath.WorldPointToRadar(
+                center, scale, wx, wz, yawRad, playerX, playerZ, mode);
+            Vector2 recoveredWorld = TacticalRadarMath.RadarScreenToWorldPoint(
+                center, scale, screen.X, screen.Y, yawRad, playerX, playerZ, mode);
+
+            Assert.InRange(recoveredWorld.X - wx, -1e-2f, 1e-2f);
+            Assert.InRange(recoveredWorld.Y - wz, -1e-2f, 1e-2f);
+
+            Vector2 uvExpected = TacticalRadarMath.WorldPointToMapUv(wx, wz, mapHalfExtent);
+            Vector2 uvRecovered = TacticalRadarMath.WorldPointToMapUv(recoveredWorld.X, recoveredWorld.Y, mapHalfExtent);
+            Assert.InRange(uvRecovered.X - uvExpected.X, -1e-5f, 1e-5f);
+            Assert.InRange(uvRecovered.Y - uvExpected.Y, -1e-5f, 1e-5f);
+
+            // Re-project recovered world back to screen pixel: strictly 0 px drift
+            Vector2 screenCheck = TacticalRadarMath.WorldPointToRadar(
+                center, scale, recoveredWorld.X, recoveredWorld.Y, yawRad, playerX, playerZ, mode);
+            Assert.InRange(screenCheck.X - screen.X, -1e-3f, 1e-3f);
+            Assert.InRange(screenCheck.Y - screen.Y, -1e-3f, 1e-3f);
+        }
+
+        // Verify metadata.json cardinal corners: NW (-1536,-1536) -> (0,0), SE (+1536,+1536) -> (1,1)
+        Assert.Equal(new Vector2(0f, 0f), TacticalRadarMath.WorldPointToMapUv(-mapHalfExtent, -mapHalfExtent, mapHalfExtent));
+        Assert.Equal(new Vector2(1f, 1f), TacticalRadarMath.WorldPointToMapUv(mapHalfExtent, mapHalfExtent, mapHalfExtent));
+        Assert.Equal(new Vector2(0.5f, 0.5f), TacticalRadarMath.WorldPointToMapUv(0f, 0f, mapHalfExtent));
+    }
 }
