@@ -120,6 +120,7 @@ FONT_5X7: dict[str, tuple[str, ...]] = {
     " ": (".....", ".....", ".....", ".....", ".....", ".....", "....."),
     "Ô": ("..#..", ".#.#.", ".....", ".###.", "#...#", "#...#", ".###."),
     "É": ("...#.", "..#..", "#####", "#....", "####.", "#....", "#####"),
+    "È": (".#...", "..#..", "#####", "#....", "####.", "#....", "#####"),
     "Î": ("..#..", ".#.#.", ".###.", "..#..", "..#..", "..#..", ".###."),
 }
 
@@ -753,6 +754,15 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
                     raise RuntimeError(f"{self.name}: quad is CW instead of CCW (geom_sign={geom_sign:.4f})")
                 if uv_det == 0.0:
                     raise RuntimeError(f"{self.name}: degenerate UV on outward quad")
+                # Verify left-to-right readability: du along viewer-right (world Z-up x normal) must be > 0
+                world_up = Vector((0.0, 0.0, 1.0))
+                if abs(en.z) < 0.95:
+                    viewer_right = world_up.cross(en).normalized()
+                    e1_dir = e1.normalized()
+                    if e1_dir.dot(viewer_right) * du1 <= 0.0:
+                        raise RuntimeError(
+                            f"{self.name}: mirrored sign UV (e1.viewer_right={e1_dir.dot(viewer_right):.3f}, du1={du1:.3f})"
+                        )
             mesh = bpy.data.meshes.new(self.name)
             self.bm.to_mesh(mesh)
             self.bm.free()
@@ -785,10 +795,10 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             (-0.71, -0.044, 1.95), (0.61, -0.044, 1.95), (0.61, -0.044, 2.41), (-0.71, -0.044, 2.41),
             (0, -1, 0), "sign_suissemobile",
         )
-        # Back (+Y Blender -> -Z glTF): flip_u=True when ordered right-to-left facing +Y
+        # Back (+Y Blender -> -Z glTF): vertices already ordered left-to-right from -Z viewer
         mb.add_outward_quad(
             (0.61, 0.024, 1.95), (-0.71, 0.024, 1.95), (-0.71, 0.024, 2.41), (0.61, 0.024, 2.41),
-            (0, 1, 0), "sign_suissemobile", flip_u=True,
+            (0, 1, 0), "sign_suissemobile", flip_u=False,
         )
         # Map display lectern frame on front face of totem
         mb.add_box((-0.55, -0.18, 1.18), (0.76, 0.07, 0.52), rot_deg=(-22, 0, 0), mat="dark_steel")
@@ -875,7 +885,7 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         mb.add_box((-0.10, -1.19, 1.16), (0.86, 0.05, 0.34), mat="dark_steel")
         mb.add_outward_quad(
             (0.30, -1.158, 1.01), (-0.50, -1.158, 1.01), (-0.50, -1.158, 1.31), (0.30, -1.158, 1.31),
-            (0, 1, 0), "sign_overlook", flip_u=True,
+            (0, 1, 0), "sign_overlook", flip_u=False,
         )
         # Also outward plaque on front river-facing side (-Y)
         mb.add_outward_quad(
@@ -935,7 +945,7 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         # Back (+Y Blender -> -Z glTF)
         mb.add_outward_quad(
             (-0.75, -1.124, 1.29), (-1.55, -1.124, 1.29), (-1.55, -1.124, 1.83), (-0.75, -1.124, 1.83),
-            (0, 1, 0), "sign_vita", flip_u=True,
+            (0, 1, 0), "sign_vita", flip_u=False,
         )
         return mb.finish()
 
