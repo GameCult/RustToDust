@@ -1450,32 +1450,34 @@ def build_jesuites_church(mats: dict[str, bpy.types.Material], world_space: bool
     for wu in (31.0, 36.2, 41.4):
         b.add_wall_panel_detail((wu, 26.8), (0.0, 1.0), 44.2, 3.8, 2.4, 0.18, "round_arch", "stone_trim", "belfry_dark", add_mullion=False)
 
-    # 5. South-East Corner Pavilion & Main Entrance Auvent Porch (u in [42.0, 54.2], v in [3.2, 23.6])
-    Y_SE_PLINTH = 48.0
-    Y_SE_EAVE = 57.6
-    Y_SE_RIDGE = 61.4
-    b.add_box(42.0, 54.2, Y_S_FOUND, Y_SE_PLINTH, 3.2, 23.6, "plinth_stone", 4.2)
-    b.add_box(41.8, 54.4, Y_SE_PLINTH - 0.14, Y_SE_PLINTH + 0.24, 3.0, 23.8, "stone_trim", 3.0)
-    b.add_box(42.0, 54.2, Y_SE_PLINTH, Y_SE_EAVE, 3.2, 23.6, "plaster_warm", 4.8)
-    b.add_box(41.8, 54.4, Y_SE_EAVE - 0.40, Y_SE_EAVE + 0.06, 3.0, 23.8, "stone_trim", 2.8)
+    # 5. South-East Corner Pavilion & Main Entrance Auvent Porch (u in [42.0, 50.4], v in [3.2, 19.6])
+    #    Pulled inside bid=107 south boundary (Z <= -131.6) with zero overlap into neighbor bid=250.
+    Y_SE_PLINTH = 52.4
+    Y_SE_EAVE = 60.2
+    Y_SE_RIDGE = 63.8
+    b.add_box(42.0, 50.4, Y_S_FOUND, Y_SE_PLINTH, 3.2, 19.6, "plinth_stone", 4.2)
+    b.add_box(41.8, 50.6, Y_SE_PLINTH - 0.14, Y_SE_PLINTH + 0.24, 3.0, 19.8, "stone_trim", 3.0)
+    b.add_box(42.0, 50.4, Y_SE_PLINTH, Y_SE_EAVE, 3.2, 19.6, "plaster_warm", 4.8)
+    b.add_box(41.8, 50.6, Y_SE_EAVE - 0.40, Y_SE_EAVE + 0.06, 3.0, 19.8, "stone_trim", 2.8)
     b.add_gable_roof(
-        42.0, 54.2, 3.2, 23.6,
+        42.0, 50.4, 3.2, 19.6,
         Y_SE_EAVE, Y_SE_RIDGE, along_u=False, overhang=0.58, thick=0.28,
         roof_mat="lauze_roof", gable_mat="plaster_warm", trim_mat="stone_trim", ridge_mat="metal_dark",
     )
-    # Main entrance portal with classic auvent slate canopy (south Rue du Vieux-College facade!)
-    b.add_wall_panel_detail((54.2, 13.4), (1.0, 0.0), 46.2, 3.8, 2.35, 0.22, "portal_neo", "stone_trim", "glass_pane", accent_mat="timber_larch")
-    for fy in (50.8, 54.3):
-        for wv in (6.4, 10.6, 16.4, 20.6):
-            b.add_wall_panel_detail((54.2, wv), (1.0, 0.0), fy, 2.0, 1.25, 0.16, "rect", "stone_trim", "glass_pane", accent_mat="shutter_slate", shutters=True)
+    # Main entrance portal with classic auvent slate canopy (east face, clear of bid=250 & local DTM!)
+    b.add_wall_panel_detail((50.4, 15.2), (1.0, 0.0), 53.0, 3.6, 2.25, 0.22, "portal_neo", "stone_trim", "glass_pane", accent_mat="timber_larch")
+    for fy in (53.8, 57.0):
+        for wv in (6.4, 10.6):
+            b.add_wall_panel_detail((50.4, wv), (1.0, 0.0), fy, 2.0, 1.25, 0.16, "rect", "stone_trim", "glass_pane", accent_mat="shutter_slate", shutters=True)
+        for wv in (6.4, 10.6, 15.2):
             b.add_wall_panel_detail((42.0, wv), (-1.0, 0.0), fy, 2.0, 1.25, 0.16, "rect", "stone_trim", "glass_pane", accent_mat="shutter_slate", shutters=True)
-        for wu in (46.0, 50.2):
-            b.add_wall_panel_detail((wu, 23.6), (0.0, 1.0), fy, 2.0, 1.25, 0.16, "rect", "stone_trim", "glass_pane", accent_mat="shutter_slate", shutters=True)
+        for wu in (45.2, 48.2):
+            b.add_wall_panel_detail((wu, 19.6), (0.0, 1.0), fy, 2.0, 1.25, 0.16, "rect", "stone_trim", "glass_pane", accent_mat="shutter_slate", shutters=True)
             b.add_wall_panel_detail((wu, 3.2), (0.0, -1.0), fy, 2.0, 1.25, 0.16, "rect", "stone_trim", "glass_pane", accent_mat="shutter_slate", shutters=True)
 
-    # 6. East Courtyard Stone Retaining Parapet Wall (matches thin swisstopo terrace wall!)
-    b.add_box(53.4, 55.2, 42.0, 54.8, -1.5, 3.5, "plinth_stone", 3.6)
-    b.add_box(53.2, 55.4, 54.7, 55.1, -1.7, 3.7, "stone_trim", 2.4)
+    # 6. East Courtyard Stone Retaining Parapet Wall (flush with SE pavilion NE corner)
+    b.add_box(49.6, 51.4, 42.0, 54.8, -1.5, 3.3, "plinth_stone", 3.6)
+    b.add_box(49.4, 51.6, 54.7, 55.1, -1.7, 3.5, "stone_trim", 2.4)
     # Stone courtyard terrace apron beneath college court (grounds all courtyard angles solidly)
     b.add_box(18.0, 44.0, 42.0, 52.8, 2.0, 15.0, "plinth_stone", 4.5)
 
@@ -1638,6 +1640,7 @@ def parse_args():
     ap.add_argument("--out-dir", default="assets/kits/sion/landmarks/oldtown_churches")
     ap.add_argument("--render-dir", default="")
     ap.add_argument("--skip-export", action="store_true")
+    ap.add_argument("--only", default="", help="Optional single asset name to export (e.g. oldtown_jesuites_church)")
     return ap.parse_args(argv)
 
 
@@ -1655,13 +1658,17 @@ def main():
             ("oldtown_saint_theodule", build_materials_theodule, build_saint_theodule),
         ]
         for name, mat_fn, build_fn in specs:
+            glb_path = out_dir / f"{name}.glb"
+            if args.only and name != args.only:
+                if glb_path.exists():
+                    total_bytes += glb_path.stat().st_size
+                continue
             bpy.ops.wm.read_factory_settings(use_empty=True)
             mats = mat_fn()
             obj = build_fn(mats, world_space=False)
             bpy.ops.object.select_all(action="DESELECT")
             obj.select_set(True)
             bpy.context.view_layer.objects.active = obj
-            glb_path = out_dir / f"{name}.glb"
             bpy.ops.export_scene.gltf(
                 filepath=str(glb_path),
                 export_format="GLB",
