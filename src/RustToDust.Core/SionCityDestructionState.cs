@@ -3603,9 +3603,10 @@ namespace RustToDust.Core
                                 continue;
                             }
 
-                            if (collapsed == 0UL && !_bldgUseZoneBounds[bId] && !HasBuildingDecomposedCells(bId))
+                            bool isCatenary = b.Name.StartsWith("SBB Catenary", StringComparison.OrdinalIgnoreCase);
+                            if (collapsed == 0UL && !isCatenary && !HasBuildingDecomposedCells(bId))
                             {
-                                if (_catalog.TryResolveIntactBuildingFootprintOverlapXz(bId, curX, curZ, pad, out float rx, out float rz, out Vector2 pn))
+                                if (_catalog.TryResolveIntactBuildingFootprintOverlapXz(bId, curX, yBottom, yTop, curZ, pad, out float rx, out float rz, out Vector2 pn))
                                 {
                                     curX = rx;
                                     curZ = rz;
@@ -3646,15 +3647,23 @@ namespace RustToDust.Core
                                 {
                                     continue;
                                 }
-                                if (zm.Kind == CgaZoneKind.WallBay &&
-                                    !IsPointOverWallBaySegmentPrism(bId, zi, curX, curZ, pad))
+                                if (zm.Kind == CgaZoneKind.WallBay)
                                 {
-                                    continue;
+                                    if (_catalog.TryGetConstructiveZoneData(bId, zi, out var wallZData) && wallZData.Segments.Length > 0)
+                                    {
+                                        if (TryResolveWallBaySegmentOverlap(bId, zi, yBottom, yTop, ref curX, ref curZ, pad, ref pushNormal))
+                                        {
+                                            moved = true;
+                                            anyResolved = true;
+                                            break;
+                                        }
+                                        continue;
+                                    }
                                 }
-                                if (!_bldgUseZoneBounds[bId] &&
+                                if (!isCatenary &&
                                     zm.Kind != CgaZoneKind.WallBay &&
                                     zm.Kind != CgaZoneKind.InteriorCore &&
-                                    !_catalog.IsPointInsideIntactBuildingFootprintOrInteriorXz(bId, curX, curZ, pad))
+                                    !_catalog.IsPointInsideIntactBuildingFootprintOrInteriorXz(bId, curX, yBottom, yTop, curZ, pad))
                                 {
                                     continue;
                                 }
@@ -4049,6 +4058,98 @@ namespace RustToDust.Core
             bool upperOpen = !quadBoxes[subIdx].IsValid || qCell.IsMissing(subIdx);
             bool lowerOpen = !quadBoxes[9 + subIdx].IsValid || qCell.IsMissing(9 + subIdx);
             return upperOpen && lowerOpen;
+        }
+
+        private bool TryResolveWallBaySegmentOverlap(
+            ushort buildingId,
+            int zoneIndex,
+            float yBottom,
+            float yTop,
+            ref float curX,
+            ref float curZ,
+            float pad,
+            ref Vector2 pushNormal)
+        {
+            if (!_catalog.TryGetConstructiveZoneData(buildingId, zoneIndex, out var zData) || zData.Segments.Length == 0)
+            {
+                return false;
+            }
+
+            var pt = new Vector3(curX, 0f, curZ);
+            var segs = zData.Segments;
+            int bestIdx = -1;
+            float bestDistSq = float.PositiveInfinity;
+            float bestU = 0f;
+            float bestD = 0f;
+
+            for (int si = 0; si < segs.Length; si++)
+            {
+                ref readonly var seg = ref segs[si];
+                if (yBottom >= seg.YTop - 0.10f || yTop <= seg.YBot + 0.10f)
+                {
+                    continue;
+                }
+                seg.WorldToLocal(pt, out float u, out _, out float d);
+                if (d < -seg.WallThicknessM - pad || d > pad)
+                {
+                    continue;
+                }
+                seg.GetURangeAtDepth(d, out float uLo, out float uHi);
+                if (u < uLo - pad || u > uHi + pad)
+                {
+                    continue;
+                }
+
+                float uClamped = Math.Clamp(u, uLo, uHi);
+                float du = u - uClamped;
+                float dd = d < 0f ? 0f : d;
+                float distSq = du * du + dd * dd;
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    bestIdx = si;
+                    bestU = uClamped;
+                    bestD = d;
+                }
+            }
+
+            if (bestIdx < 0)
+            {
+                return false;
+            }
+
+            ref readonly var bestSeg = ref segs[bestIdx];
+            Vector2 nOut = new(bestSeg.N_Out.X, bestSeg.N_Out.Z);
+            Vector3 edgePt = bestSeg.LocalToWorld(bestU, 0f, 0f);
+            Vector2 outDir = nOut;
+            if (bestD > 0f)
+            {
+                Vector2 radial = new(curX - edgePt.X, curZ - edgePt.Z);
+                float lenSq = radial.LengthSquared();
+                if (lenSq > 1e-8f)
+                {
+                    radial /= MathF.Sqrt(lenSq);
+                    if (Vector2.Dot(radial, nOut) > 0.25f)
+                    {
+                        outDir = radial;
+                    }
+                }
+            }
+
+            float clearPad = pad + 0.06f;
+            float candX = edgePt.X + outDir.X * clearPad;
+            float candZ = edgePt.Z + outDir.Y * clearPad;
+            if ((candX - curX) * nOut.X + (candZ - curZ) * nOut.Y <= 0f)
+            {
+                outDir = nOut;
+                candX = edgePt.X + nOut.X * clearPad;
+                candZ = edgePt.Z + nOut.Y * clearPad;
+            }
+
+            curX = candX;
+            curZ = candZ;
+            pushNormal = outDir;
+            return true;
         }
 
         private bool IsPointOverWallBaySegmentPrism(ushort buildingId, int zoneIndex, float x, float z, float pad)
