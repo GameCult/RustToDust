@@ -472,6 +472,11 @@ public partial class Smoke : Node
             await VerifyCut65MenuTransitionsAsync();
             return;
         }
+        if (string.Equals(System.Environment.GetEnvironmentVariable("RTD_SMOKE_ONLY"), "cut68b", StringComparison.OrdinalIgnoreCase))
+        {
+            await VerifyCut68bAftershockAssembliesAsync(isHeadless);
+            return;
+        }
 
         await VerifyHudAndShadersAsync(isHeadless);
         await VerifyCut16aInputAndControlsOverlayAsync(isHeadless);
@@ -10130,6 +10135,313 @@ public partial class Smoke : Node
             _main.WorldCity.SynchronousStreaming = prevCitySync;
             _main.Streets.SynchronousStreaming = prevStreetSync;
         }
+    }
+
+    private async Task VerifyCut68bAftershockAssembliesAsync(bool isHeadless)
+    {
+        bool prevHud = _main.Hud.Visible;
+        bool prevCitySync = _main.WorldCity.SynchronousStreaming;
+        bool prevStreetSync = _main.Streets.SynchronousStreaming;
+        Vector3 prevCamPos = _main.Camera.GlobalPosition;
+        Basis prevCamBasis = _main.Camera.GlobalBasis;
+        _main.SetProcess(false);
+        _main.SetPhysicsProcess(false);
+        _main.Hud.Visible = false;
+
+        try
+        {
+            if (_main.MapKind != ArenaMapKind.Sion)
+            {
+                _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+            }
+
+            if (_main.Session is not LocalArenaSession localSession ||
+                localSession.ViewState.SionCity is not { } sionCity)
+            {
+                Check(false, "Cut68b: expected active LocalArenaSession on Sion with SionCity.");
+                return;
+            }
+
+            var sionState = localSession.ViewState;
+            var catalog = sionCity.Catalog;
+            var terrain = sionState.Terrain;
+
+            bool foundTarget = TryFindCut68bTargetBuilding(
+                sionState,
+                catalog,
+                terrain,
+                out ushort targetBid,
+                out Vector3 shotCamPos,
+                out Vector3 shotLookPt,
+                out Vector3 baseHitPt);
+
+            Check(foundTarget, "Cut68b: expected to locate a 4-story Sion Brokkr-kit building with unobstructed vantage.");
+            if (!foundTarget)
+            {
+                return;
+            }
+
+            _main.Camera.GlobalPosition = shotCamPos;
+            _main.Camera.LookAt(shotLookPt, Vector3.Up);
+            _main.Terrain.UpdateTileLod(shotCamPos);
+            _main.Terrain.Sync(terrain, sionState.SionMap);
+            _main.WorldCity.SetDemContext(_main.Terrain.SionDemTex, _main.Terrain.SionDemMinY, _main.Terrain.SionDemScaleSpan, _main.Terrain.SionDemGridRes, _main.Terrain.MapSizeMeters);
+            _main.WorldCity.FlushPendingTilesSync(sionState, shotCamPos);
+            _main.Streets.FlushVisibleTilesSync(sionState, _main.Terrain, shotCamPos);
+            _main.Foliage.Sync(sionState, shotCamPos);
+            _main.Props.Sync(sionState, shotCamPos);
+            _main.Arena.Sync(_main.Session, 1.0f, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            string shotDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT68B_SHOT_DIR")
+                ?? @"C:\Users\Meta\.gemini\antigravity\brain\8ede95ac-5249-4823-bf2f-c679ac9a1a67\scratch\cut68b";
+            if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+            {
+                System.IO.Directory.CreateDirectory(shotDir);
+                var beforeImg = GetViewport().GetTexture()?.GetImage();
+                if (beforeImg is not null)
+                {
+                    string p = System.IO.Path.Combine(shotDir, "cut68b_01_before.png");
+                    var err = beforeImg.SavePng(p);
+                    GD.Print($"SMOKE INFO: Saved {p} ({beforeImg.GetWidth()}x{beforeImg.GetHeight()}, err={err})");
+                }
+            }
+
+            // Switch to async streaming to test real frame-exact AwaitingHide -> Visible handoff
+            _main.WorldCity.SynchronousStreaming = false;
+            _main.Arena.Debris.ClearAll();
+            _main.Arena.BuildingCollapse.ClearAll();
+
+            var targetMeta = catalog.Buildings[targetBid];
+            localSession.Inner.TileSync.EnsureBuildingTileResidentForWorldPos(localSession.Inner.World, sionCity, baseHitPt.X, baseHitPt.Z);
+
+            var fracs = new List<BuildingFractureEvent>(8);
+            var stamps = new List<TerrainStampEvent>(8);
+            var hitCenter = new System.Numerics.Vector3(baseHitPt.X, baseHitPt.Y, baseHitPt.Z);
+            bool collapsed = false;
+            for (int shot = 0; shot < 10 && !collapsed; shot++)
+            {
+                fracs.Clear();
+                stamps.Clear();
+                sionCity.ApplyBlastDamage(hitCenter, splashRadius: 12.0f, rawDamage: 1800f, fracs, stamps, outBreaches: null, terrain);
+                foreach (var st in stamps)
+                {
+                    sionState.ApplyTerrainStamp(st, recordInLedger: true);
+                }
+                for (int i = 0; i < fracs.Count; i++)
+                {
+                    if (fracs[i].BuildingId == targetBid && fracs[i].NewlyCollapsedMask != 0UL)
+                    {
+                        collapsed = true;
+                        break;
+                    }
+                }
+            }
+            Check(collapsed, $"Cut68b: expected target building {targetBid} to emit NewlyCollapsedMask != 0.");
+
+            var simEvents = new List<ISimEvent>(fracs.Count);
+            foreach (var f in fracs)
+            {
+                if (f.NewlyCollapsedMask != 0UL)
+                {
+                    simEvents.Add(f);
+                }
+            }
+
+            _main.Arena.ConsumeEvents(_main.Session, simEvents, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
+            Check(_main.Arena.BuildingCollapse.ActiveCount >= 1,
+                $"Cut68b: expected >= 1 active collapsing assembly after BuildingFractureEvent, got {_main.Arena.BuildingCollapse.ActiveCount}");
+            Check(_main.Arena.Debris.ActiveCount == 0,
+                $"Cut68b: expected 0 tiny brown BoxMesh debris chunks on building collapse, got {_main.Arena.Debris.ActiveCount}");
+
+            // Step until static tile hides collapsed zones and handoff flips visible (within <= 20 frames)
+            int handoffFrames = 0;
+            while (_main.Arena.BuildingCollapse.AwaitingHideCount > 0 && handoffFrames < 25)
+            {
+                _main.WorldCity.Sync(sionState, shotCamPos);
+                _main.Arena.Sync(_main.Session, 1.05f + handoffFrames * (1f / 60f), 1f / 60f, 1f);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                handoffFrames++;
+            }
+            Check(_main.Arena.BuildingCollapse.VisibleActiveCount >= 1,
+                $"Cut68b: expected assembly to flip visible after static tile hide (handoffFrames={handoffFrames}, active={_main.Arena.BuildingCollapse.ActiveCount}, awaiting={_main.Arena.BuildingCollapse.AwaitingHideCount})");
+
+            // Step forward ~0.62s (37 frames) to capture dramatic mid-fall tilt/shear
+            for (int f = 0; f < 37; f++)
+            {
+                _main.WorldCity.Sync(sionState, shotCamPos);
+                _main.Arena.Sync(_main.Session, 1.2f + f * (1f / 60f), 1f / 60f, 1f);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            bool sawMidFallTilt = false;
+            for (int s = 0; s < BuildingCollapseRenderer.MaxActiveAssemblies; s++)
+            {
+                if (_main.Arena.BuildingCollapse.TryGetSlotDebugPose(s, out _, out var basis, out bool vis, out bool awaiting) &&
+                    vis && !awaiting && basis.Y.Dot(Vector3.Up) < 0.995f)
+                {
+                    sawMidFallTilt = true;
+                    break;
+                }
+            }
+            Check(_main.Arena.BuildingCollapse.VisibleActiveCount >= 1 && sawMidFallTilt,
+                $"Cut68b: expected mid-fall tilting assembly at t~0.55s (visActive={_main.Arena.BuildingCollapse.VisibleActiveCount}, tilted={sawMidFallTilt})");
+
+            if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+            {
+                var midFallImg = GetViewport().GetTexture()?.GetImage();
+                if (midFallImg is not null)
+                {
+                    string p = System.IO.Path.Combine(shotDir, "cut68b_02_mid_fall.png");
+                    var err = midFallImg.SavePng(p);
+                    GD.Print($"SMOKE INFO: Saved {p} ({midFallImg.GetWidth()}x{midFallImg.GetHeight()}, active={_main.Arena.BuildingCollapse.VisibleActiveCount}, handoffFrames={handoffFrames}, err={err})");
+                }
+            }
+
+            // Step until all assemblies slam into terrain cleanly
+            int slamWait = 0;
+            while (_main.Arena.BuildingCollapse.ActiveCount > 0 && slamWait < 260)
+            {
+                _main.Arena.Sync(_main.Session, 2.0f + slamWait * (1f / 60f), 1f / 60f, 1f);
+                slamWait++;
+            }
+            Check(_main.Arena.BuildingCollapse.ActiveCount == 0 && _main.Arena.BuildingCollapse.TotalSlamCount >= 1,
+                $"Cut68b: expected all assemblies to slam & retire cleanly (active={_main.Arena.BuildingCollapse.ActiveCount}, slams={_main.Arena.BuildingCollapse.TotalSlamCount})");
+
+            // Repair arena scars and verify clean restoration
+            localSession.Inner.RepairArenaScars();
+            _main.Arena.ConsumeEvents(_main.Session, new ISimEvent[] { new ArenaRepairEvent() }, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
+            _main.Arena.Volumetrics.ClearAll();
+            _main.WorldCity.FlushPendingTilesSync(sionState, shotCamPos);
+            _main.Arena.Sync(_main.Session, 6.5f, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            Check(_main.Arena.BuildingCollapse.ActiveCount == 0,
+                $"Cut68b: expected 0 active collapsing assemblies after ArenaRepairEvent, got {_main.Arena.BuildingCollapse.ActiveCount}");
+
+            if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+            {
+                var repairImg = GetViewport().GetTexture()?.GetImage();
+                if (repairImg is not null)
+                {
+                    string p = System.IO.Path.Combine(shotDir, "cut68b_03_after_repair.png");
+                    var err = repairImg.SavePng(p);
+                    GD.Print($"SMOKE INFO: Saved {p} ({repairImg.GetWidth()}x{repairImg.GetHeight()}, err={err})");
+                }
+            }
+
+            GD.Print($"SMOKE INFO: Cut68b verified (bid={targetBid}, roofY={targetMeta.RoofY:F1}, groundY={targetMeta.GroundY:F1}, handoffFrames={handoffFrames}, spawned={_main.Arena.BuildingCollapse.TotalSpawnedCount}, slams={_main.Arena.BuildingCollapse.TotalSlamCount})");
+        }
+        finally
+        {
+            _main.WorldCity.SynchronousStreaming = prevCitySync;
+            _main.Streets.SynchronousStreaming = prevStreetSync;
+            _main.Hud.Visible = prevHud;
+            _main.Camera.GlobalPosition = prevCamPos;
+            _main.Camera.GlobalBasis = prevCamBasis;
+            _main.Arena.BuildingCollapse.ClearAll();
+            _main.SetProcess(true);
+            _main.SetPhysicsProcess(true);
+        }
+    }
+
+    private static bool TryFindCut68bTargetBuilding(
+        MatchState sionState,
+        SionCityCatalog catalog,
+        TerrainField terrain,
+        out ushort targetBid,
+        out Vector3 shotCamPos,
+        out Vector3 shotLookPt,
+        out Vector3 baseHitPt)
+    {
+        targetBid = 0;
+        shotCamPos = Vector3.Zero;
+        shotLookPt = Vector3.Zero;
+        baseHitPt = Vector3.Zero;
+
+        for (int bi = 0; bi < catalog.Buildings.Count; bi++)
+        {
+            var bm = catalog.Buildings[bi];
+            if (bm.RoofY - bm.GroundY < 13.0f || bm.ZoneCount < 10)
+            {
+                continue;
+            }
+            if (!SionTileMeshStaging.IsBuildingKitEligible(in bm, out var kitId) ||
+                (kitId != SionKitId.OldTownHeritage && kitId != SionKitId.SwissCrepis))
+            {
+                continue;
+            }
+            ulong kitMask = SionTileMeshStaging.GetKitCoveredZoneMask(catalog, bm.BuildingId);
+            if (System.Numerics.BitOperations.PopCount(kitMask) < 4)
+            {
+                continue;
+            }
+
+            var zones = catalog.GetZonesForBuilding(bm.BuildingId);
+            int baseWallCount = 0;
+            int firstBaseWall = -1;
+            float maxWallTopY = float.NegativeInfinity;
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                ulong bit = 1UL << zi;
+                if (zones[zi].Kind == CgaZoneKind.WallBay)
+                {
+                    if (zones[zi].BoundsMax.Y > maxWallTopY) maxWallTopY = zones[zi].BoundsMax.Y;
+                    ulong eff = (zones[zi].SupportMask & ~bm.GroundAnchoredMask) != 0UL
+                        ? (zones[zi].SupportMask & ~bm.GroundAnchoredMask)
+                        : zones[zi].SupportMask;
+                    if (((eff | bit) & bm.GroundAnchoredMask) != 0UL)
+                    {
+                        baseWallCount++;
+                        if (firstBaseWall < 0) firstBaseWall = zi;
+                    }
+                }
+            }
+            if (baseWallCount < 3 || firstBaseWall < 0 || maxWallTopY - bm.GroundY < 10.5f)
+            {
+                continue;
+            }
+
+            Vector3 bCenter = new(
+                0.5f * (bm.BoundsMin.X + bm.BoundsMax.X),
+                0.5f * (bm.GroundY + bm.RoofY),
+                0.5f * (bm.BoundsMin.Z + bm.BoundsMax.Z));
+            float footprintR = 0.5f * MathF.Max(bm.BoundsMax.X - bm.BoundsMin.X, bm.BoundsMax.Z - bm.BoundsMin.Z);
+            float camDist = Math.Clamp(footprintR + 24.0f, 26.0f, 38.0f);
+
+            for (int a = 0; a < 8; a++)
+            {
+                float ang = a * (MathF.PI * 0.25f);
+                float cx = bCenter.X + MathF.Sin(ang) * camDist;
+                float cz = bCenter.Z + MathF.Cos(ang) * camDist;
+                float mx0 = bCenter.X + MathF.Sin(ang) * (camDist * 0.38f);
+                float mz0 = bCenter.Z + MathF.Cos(ang) * (camDist * 0.38f);
+                float mx1 = bCenter.X + MathF.Sin(ang) * (camDist * 0.65f);
+                float mz1 = bCenter.Z + MathF.Cos(ang) * (camDist * 0.65f);
+                float mx2 = bCenter.X + MathF.Sin(ang) * (camDist * 0.85f);
+                float mz2 = bCenter.Z + MathF.Cos(ang) * (camDist * 0.85f);
+                if (!sionState.IsSolidBuildingAtXz(cx, cz, 2.5f) &&
+                    !sionState.IsSolidBuildingAtXz(mx0, mz0, 1.5f) &&
+                    !sionState.IsSolidBuildingAtXz(mx1, mz1, 2.0f) &&
+                    !sionState.IsSolidBuildingAtXz(mx2, mz2, 2.0f))
+                {
+                    targetBid = bm.BuildingId;
+                    float camGround = terrain.SampleHeight(cx, cz);
+                    shotCamPos = new Vector3(cx, MathF.Max(camGround, bm.GroundY) + 7.5f, cz);
+                    shotLookPt = new Vector3(bCenter.X, bm.GroundY + 0.50f * (bm.RoofY - bm.GroundY), bCenter.Z);
+                    var bz = zones[firstBaseWall];
+                    baseHitPt = new Vector3(
+                        0.5f * (bz.BoundsMin.X + bz.BoundsMax.X),
+                        bm.GroundY + 1.8f,
+                        0.5f * (bz.BoundsMin.Z + bz.BoundsMax.Z));
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private void Check(bool condition, string message)

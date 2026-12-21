@@ -26,12 +26,16 @@ uniform vec3 pbr_layer_means[10];
 uniform float pbr_layer_scales[10];
 uniform float has_pbr_array = 0.0;
 uniform float building_quality_tier = 1.0;
+uniform bool use_local_space_coords = false;
+uniform vec3 chunk_rest_offset = vec3(0.0);
 
 global uniform vec4 rtd_weather_surface;
 global uniform vec4 rtd_lighting_env;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_normal;
+varying vec3 v_rest_pos;
+varying vec3 v_rest_normal;
 varying vec2 v_uv;
 varying flat int v_zone_idx;
 varying flat int v_pal_id;
@@ -46,6 +50,8 @@ varying float v_edge_ao;
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	v_rest_pos = use_local_space_coords ? (VERTEX + chunk_rest_offset) : v_world_pos;
+	v_rest_normal = use_local_space_coords ? normalize(NORMAL) : v_world_normal;
 	v_uv = UV;
 	v_zone_idx = int(clamp(floor(COLOR.r * 255.0 + 0.5), 0.0, 63.0));
 	int pal_raw = int(clamp(floor(COLOR.g * 255.0 + 0.5), 0.0, 255.0));
@@ -68,9 +74,11 @@ void fragment() {
 	float terrain_y;
 
 	vec3 wn_geo = normalize(v_world_normal);
+	vec3 wp_eval = use_local_space_coords ? v_rest_pos : v_world_pos;
+	vec3 wn_eval = use_local_space_coords ? normalize(v_rest_normal) : wn_geo;
 	eval_sion_building_fragment(
-		v_world_pos,
-		wn_geo,
+		wp_eval,
+		wn_eval,
 		v_uv,
 		v_pal_id,
 		v_has_win,

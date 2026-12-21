@@ -66,6 +66,7 @@ public partial class WorldCityRenderer : Node3D
         public byte[]? BaseIndexBytes;
         public byte[]? LiveIndexBytes;
         public ulong[]? AppliedCollapsedMasks;
+        public ulong[]? AppliedKitCollapsedMasks;
         public HashSet<ushort>? AppliedDecomposedBldgs;
     }
 
@@ -121,6 +122,8 @@ public partial class WorldCityRenderer : Node3D
 
     internal SionAsyncTileStageQueue StageQueue => _stageQueue;
     internal Vector3 LastCamPos => _lastCamPos;
+    internal SionKitAssets? KitAssets => _kitAssets;
+    public int MaterialContextVersion { get; private set; }
 
     public bool SynchronousStreaming { get; set; }
     public bool IsBuilt { get; private set; }
@@ -158,6 +161,90 @@ public partial class WorldCityRenderer : Node3D
             return false;
         }
         return true;
+    }
+
+    public bool IsBuildingCollapsedMaskHidden(int tileIdx, ushort buildingId, ulong requiredMask)
+    {
+        if (requiredMask == 0UL || !_tileByIdx.TryGetValue(tileIdx, out var t))
+        {
+            return false;
+        }
+        if (!Visible || !t.Instance.Visible)
+        {
+            return true;
+        }
+        if (_boundCatalog is null || buildingId >= _boundCatalog.Buildings.Count)
+        {
+            return false;
+        }
+        if (!_boundCatalog.TryGetTileGeometry(t.Tx, t.Tz, out var tile) || tile is null)
+        {
+            return false;
+        }
+
+        int slotIdx = -1;
+        for (int i = 0; i < tile.Buildings.Length; i++)
+        {
+            if (tile.Buildings[i].BuildingId == buildingId)
+            {
+                slotIdx = i;
+                break;
+            }
+        }
+        if (slotIdx < 0)
+        {
+            return false;
+        }
+
+        if (t.AllCollapsed && !t.Instance.Visible)
+        {
+            return true;
+        }
+        if (t.RcgaMesh is null || !ReferenceEquals(t.Instance.Mesh, t.RcgaMesh))
+        {
+            return false;
+        }
+        if (t.AppliedCollapsedMasks is null ||
+            (uint)slotIdx >= (uint)t.AppliedCollapsedMasks.Length ||
+            (t.AppliedCollapsedMasks[slotIdx] & requiredMask) != requiredMask)
+        {
+            return false;
+        }
+
+        var bm = _boundCatalog.Buildings[buildingId];
+        if (_kitAssets is not null && SionTileMeshStaging.IsBuildingKitEligible(in bm, out _))
+        {
+            if (t.HasKitBuilt && t.KitInstances is { Count: > 0 })
+            {
+                if (t.AppliedKitCollapsedMasks is null ||
+                    (uint)slotIdx >= (uint)t.AppliedKitCollapsedMasks.Length ||
+                    (t.AppliedKitCollapsedMasks[slotIdx] & requiredMask) != requiredMask)
+                {
+                    return false;
+                }
+            }
+            else if (!t.HasKitBuilt && SionTileMeshStaging.GetKitCoveredZoneMask(_boundCatalog, buildingId) != 0UL)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal void PopulateFallingMaterialParams(ShaderMaterial mat, bool includeDamageNeutral)
+    {
+        EnsureSharedShaderResources();
+        if (includeDamageNeutral)
+        {
+            mat.SetShaderParameter("damage_tex", _neutralDamageTex!);
+            mat.SetShaderParameter("has_damage_tex", 0f);
+        }
+        mat.SetShaderParameter("is_lod2", false);
+        ApplyDemParams(mat);
+        ApplyValereWallParams(mat);
+        ApplyBuildingPbrParams(mat);
+        ApplyQualityParams(mat);
     }
 
     public override void _ExitTree()
@@ -229,6 +316,7 @@ public partial class WorldCityRenderer : Node3D
                 ApplyQualityParams(kmat);
             }
         }
+        MaterialContextVersion++;
     }
 
     public void Sync(MatchState state, Vector3 camPos)
@@ -350,6 +438,7 @@ public partial class WorldCityRenderer : Node3D
                 ApplyDemParams(kmat);
             }
         }
+        MaterialContextVersion++;
     }
 
     private void ApplyDemParams(ShaderMaterial mat)
@@ -506,6 +595,7 @@ public partial class WorldCityRenderer : Node3D
             Visible = false,
         };
         AddChild(_damagePrewarmInstance);
+        MaterialContextVersion++;
     }
 
     /// <summary>
@@ -1754,6 +1844,7 @@ public partial class WorldCityRenderer : Node3D
 
     private void UploadStagedKitTile(CityTileEntry entry, StagedKitTile staged)
     {
+        entry.AppliedKitCollapsedMasks = staged.BuildingCollapsedMasks;
         if (staged.IsEmpty || _kitAssets is null)
         {
             entry.LastStagedKit = null;
