@@ -23,6 +23,7 @@ public readonly struct SettingsStateSnapshot
     public required TerrainQuality TerrainQuality { get; init; }
     public required bool VolumetricCloudsEnabled { get; init; }
     public required bool BorderlessFullscreen { get; init; }
+    public bool PhysicsDebrisGarnish { get; init; }
     public required int ControlsCategoryFilter { get; init; }
     public int ControlsInputMode { get; init; }
     public required string ControlsSearchQuery { get; init; }
@@ -80,6 +81,7 @@ public static class SettingsSurfaceBuilder
         "ter_ultra", "ter_ultra_off",
         "clouds_on", "clouds_off",
         "disp_fs", "disp_win",
+        "debris_on", "debris_off",
         // Controls pane (39)
         "ctrl_mode_kbm", "ctrl_mode_pad",
         "ctrl_cat_all", "ctrl_cat_all_off",
@@ -166,6 +168,8 @@ public static class SettingsSurfaceBuilder
         WriteBool(ref w, !s.VolumetricCloudsEnabled);
         WriteBool(ref w, s.BorderlessFullscreen);
         WriteBool(ref w, !s.BorderlessFullscreen);
+        WriteBool(ref w, s.PhysicsDebrisGarnish);
+        WriteBool(ref w, !s.PhysicsDebrisGarnish);
 
         // Controls pane (39)
         WriteBool(ref w, s.ControlsInputMode == 0);
@@ -335,8 +339,14 @@ public static class SettingsSurfaceBuilder
             {
                 SegmentedButton("st_btn_disp_fs", "Borderless Fullscreen", "st_disp_fs", ImperialThingPalette.OrangeCol, StateBindBool(st, "disp_fs"), StateBindBool(st, "disp_win")),
                 SegmentedButton("st_btn_disp_w", "Windowed", "st_disp_win", ImperialThingPalette.OrangeCol, StateBindBool(st, "disp_win"), StateBindBool(st, "disp_fs"))
+            }),
+
+            SettingRow("st_debris", "PROP DEBRIS PHYSICS", "Launch shattered prop sub-parts as physical debris garnish (disable on low-core CPUs)", new[]
+            {
+                SegmentedButton("st_btn_deb_on", "On", "st_debris_on", ImperialThingPalette.CyanCol, StateBindBool(st, "debris_on"), StateBindBool(st, "debris_off")),
+                SegmentedButton("st_btn_deb_off", "Off", "st_debris_off", ImperialThingPalette.OrangeCol, StateBindBool(st, "debris_off"), StateBindBool(st, "debris_on"))
             })
-        }, gap: 9.0, width: Px(700.0), visible: StateBindBool(st, "show_graphics"));
+        }, gap: 8.0, width: Px(700.0), visible: StateBindBool(st, "show_graphics"));
 
         var ctrlFilterRow = Row("ctrl_top_row", new ThingNode[]
         {
@@ -464,6 +474,7 @@ public static class SettingsSurfaceBuilder
                 Cmd("st_ter_med"), Cmd("st_ter_high"), Cmd("st_ter_ultra"),
                 Cmd("st_clouds_on"), Cmd("st_clouds_off"),
                 Cmd("st_disp_fs"), Cmd("st_disp_win"),
+                Cmd("st_debris_on"), Cmd("st_debris_off"),
                 Cmd("ctrl_mode_kbm", "ctrl_search"),
                 Cmd("ctrl_mode_pad", "ctrl_search"),
                 Cmd("ctrl_cat_all", "ctrl_search"),

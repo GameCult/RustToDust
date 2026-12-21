@@ -13,7 +13,18 @@ public readonly record struct AssemblySlamInfo(
     Vector3 BoundsMin,
     Vector3 BoundsMax,
     float ImpactSpeed,
-    uint CollapseSeed);
+    uint CollapseSeed,
+    float EstimatedMassKg = 45000f,
+    Vector3 ImpactVelocity = default,
+    int DominantPaletteId = 7);
+
+public readonly record struct AssemblyDetachedInfo(
+    ushort BuildingId,
+    ulong ZoneMask,
+    CgaMaterialClass MaterialClass,
+    Vector3 SeamPosition,
+    float RadiusM,
+    float CollapseStrength);
 
 /// <summary>
 /// Pooled 16-slot hybrid RCGA + Brokkr-kit collapsing structural assembly renderer (Cut 68b).
@@ -48,6 +59,8 @@ public partial class BuildingCollapseRenderer : Node3D
         public ulong ZoneMask;
         public CgaMaterialClass MaterialClass;
         public uint CollapseSeed;
+        public float EstimatedMassKg;
+        public int DominantPaletteId;
         public float BuildingGroundY;
         public float Age;
 
@@ -97,10 +110,12 @@ public partial class BuildingCollapseRenderer : Node3D
     private Shader? _fallingKitShader;
     private WorldCityRenderer? _worldCity;
     private VolumetricEmitterPool? _volumetrics;
+    private GpuSparksSystem? _gpuSparks;
     private bool _poolInitialized;
     private ulong _nextSpawnSeq = 1;
 
     public event Action<AssemblySlamInfo>? OnAssemblySlam;
+    public event Action<AssemblyDetachedInfo>? OnAssemblyDetached;
 
     public int ActiveCount
     {
@@ -147,6 +162,7 @@ public partial class BuildingCollapseRenderer : Node3D
 
     public void BindWorldCityRenderer(WorldCityRenderer worldCity) => _worldCity = worldCity;
     public void BindVolumetrics(VolumetricEmitterPool volumetrics) => _volumetrics = volumetrics;
+    public void BindGpuSparks(GpuSparksSystem gpuSparks) => _gpuSparks = gpuSparks;
 
     public override void _Ready()
     {
@@ -562,6 +578,8 @@ public partial class BuildingCollapseRenderer : Node3D
         slot.ZoneMask = cluster.ZoneMask;
         slot.MaterialClass = materialClass;
         slot.CollapseSeed = clusterSeed;
+        slot.EstimatedMassKg = ComputeClusterMassKg(catalog, bm.BuildingId, cluster.ZoneMask, worldMin, worldMax);
+        slot.DominantPaletteId = InferDominantPaletteId(materialClass);
         slot.BuildingGroundY = bm.GroundY;
         slot.Age = 0f;
         slot.RestPivot = restPivot;
@@ -738,6 +756,84 @@ public partial class BuildingCollapseRenderer : Node3D
         slot.AwaitingHide = !alreadyHidden;
         slot.Root.Visible = alreadyHidden;
         TotalSpawnedCount++;
+
+        float seamRadiusM = Math.Clamp(0.5f * MathF.Max(worldMax.X - worldMin.X, worldMax.Z - worldMin.Z), 3.0f, 12.0f);
+        Vector3 seamPos = new(center.X, MathF.Max(bm.GroundY + 0.4f, worldMin.Y + 0.6f), center.Z);
+        _volumetrics?.EmitBuildingCollapseDust(
+            seamPos,
+            seamRadiusM,
+            materialClass,
+            isFullCollapse: false,
+            isDetachmentStage: true,
+            impactMomentum: 0f,
+            gpuSparks: _gpuSparks);
+        OnAssemblyDetached?.Invoke(new AssemblyDetachedInfo(
+            bm.BuildingId,
+            cluster.ZoneMask,
+            materialClass,
+            seamPos,
+            seamRadiusM,
+            collapseStrength));
+    }
+
+    private static float ComputeClusterMassKg(SionCityCatalog catalog, ushort buildingId, ulong zoneMask, Vector3 min, Vector3 max)
+    {
+        float sum = 0f;
+        var zones = catalog.GetZonesForBuilding(buildingId);
+        for (int z = 0; z < zones.Length && z < 64; z++)
+        {
+            if ((zoneMask & (1UL << z)) != 0UL)
+            {
+                sum += MathF.Max(1000f, zones[z].MassKg);
+            }
+        }
+        if (sum > 0f)
+        {
+            return sum;
+        }
+        Vector3 sz = (max - min).Max(Vector3.One);
+        return Math.Clamp(sz.X * sz.Y * sz.Z * 180f, 8000f, 450000f);
+    }
+
+    private int InferDominantPaletteId(CgaMaterialClass materialClass)
+    {
+        if (_scratchCol.Count > 0)
+        {
+            Span<int> counts = stackalloc int[32];
+            int step = Math.Max(1, _scratchCol.Count / 192);
+            for (int i = 0; i < _scratchCol.Count; i += step)
+            {
+                int pal = (int)MathF.Round(_scratchCol[i].G * 255f) & 31;
+                if (pal != 11 && (uint)pal < 32u)
+                {
+                    counts[pal]++;
+                }
+            }
+            int bestPal = -1;
+            int bestCount = 0;
+            for (int p = 0; p < 29; p++)
+            {
+                if (counts[p] > bestCount)
+                {
+                    bestCount = counts[p];
+                    bestPal = p;
+                }
+            }
+            if (bestPal >= 0)
+            {
+                return bestPal;
+            }
+        }
+
+        return materialClass switch
+        {
+            CgaMaterialClass.FortressStone => 26,
+            CgaMaterialClass.Concrete => 7,
+            CgaMaterialClass.Masonry => 3,
+            CgaMaterialClass.Steel => 9,
+            CgaMaterialClass.TimberOrGlass => 1,
+            _ => 7
+        };
     }
 
     private void ExtractRcgaClusterGeometry(
@@ -1078,12 +1174,22 @@ public partial class BuildingCollapseRenderer : Node3D
             slot.BoundsMin,
             slot.BoundsMax,
             impactSpeed,
-            slot.CollapseSeed);
+            slot.CollapseSeed,
+            slot.EstimatedMassKg,
+            slot.ComVel,
+            slot.DominantPaletteId);
 
         RetireSlot(slot);
         TotalSlamCount++;
 
-        _volumetrics?.EmitBuildingCollapseDust(slamPos, radiusM, info.MaterialClass, isFullCollapse: System.Numerics.BitOperations.PopCount(info.ZoneMask) >= 4);
+        _volumetrics?.EmitBuildingCollapseDust(
+            slamPos,
+            radiusM,
+            info.MaterialClass,
+            isFullCollapse: System.Numerics.BitOperations.PopCount(info.ZoneMask) >= 4,
+            isDetachmentStage: false,
+            impactMomentum: info.EstimatedMassKg * MathF.Max(1f, info.ImpactSpeed),
+            gpuSparks: _gpuSparks);
         OnAssemblySlam?.Invoke(info);
     }
 

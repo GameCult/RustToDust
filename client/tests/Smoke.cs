@@ -210,6 +210,12 @@ public partial class Smoke : Node
             $"Expected 49.152km Desert outer quadtree loaded, got outer={_main.Terrain.OuterLoaded} root={_main.Terrain.RootSizeMeters} leaves={_main.Terrain.ActiveLeafCount}");
         Check(_main.Terrain.OuterGpuScarSlots == 0, $"Expected 0 outer GPU scar slots on Desert, got {_main.Terrain.OuterGpuScarSlots}");
 
+        if (string.Equals(System.Environment.GetEnvironmentVariable("RTD_SMOKE_ONLY"), "cut68c", StringComparison.OrdinalIgnoreCase))
+        {
+            await VerifyCut68cAftershockRubbleAsync(DisplayServer.GetName() == "headless");
+            return;
+        }
+
         var player = _main.Session.ViewState.Contenders[0];
         float startX = player.X;
         float startZ = player.Z;
@@ -10344,6 +10350,308 @@ public partial class Smoke : Node
             _main.Arena.BuildingCollapse.ClearAll();
             _main.SetProcess(true);
             _main.SetPhysicsProcess(true);
+        }
+    }
+
+    private async Task VerifyCut68cAftershockRubbleAsync(bool isHeadless)
+    {
+        bool prevProc = _main.IsProcessing();
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        bool prevHud = _main.Hud.Visible;
+        bool prevCitySync = _main.WorldCity.SynchronousStreaming;
+        bool prevStreetSync = _main.Streets.SynchronousStreaming;
+        bool prevDebrisGarnish = _main.GraphicsSettings.PhysicsDebrisGarnish;
+        Vector3 prevCamPos = _main.Camera.GlobalPosition;
+        Basis prevCamBasis = _main.Camera.GlobalBasis;
+        _main.SetProcess(false);
+        _main.SetPhysicsProcess(false);
+        _main.Hud.Visible = false;
+
+        try
+        {
+            if (_main.MapKind != ArenaMapKind.Sion)
+            {
+                _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+            }
+
+            if (_main.Session is not LocalArenaSession localSession ||
+                localSession.ViewState.SionCity is not { } sionCity ||
+                localSession.ViewState.SionCuratedProps is not { } propsState)
+            {
+                Check(false, "Cut68c: expected active LocalArenaSession on Sion with SionCity and SionCuratedProps.");
+                return;
+            }
+
+            var sionState = localSession.ViewState;
+            var terrain = sionState.Terrain;
+            var catalog = sionCity.Catalog;
+
+            if (!TryFindCut68bTargetBuilding(sionState, catalog, terrain, out ushort targetBid, out Vector3 shotCamPos, out Vector3 shotLookPt, out Vector3 baseHitPt))
+            {
+                Check(false, "Cut68c: failed to locate unobstructed 4-story kit-eligible Sion building.");
+                return;
+            }
+
+            // Pull camera slightly back/higher so the massive billowing plume & slabs fit cleanly in frame
+            Vector3 toCam = (shotCamPos - shotLookPt).Normalized();
+            shotCamPos = shotLookPt + toCam * 36f + Vector3.Up * 3.5f;
+            float camGround = terrain.SampleHeight(shotCamPos.X, shotCamPos.Z);
+            if (shotCamPos.Y < camGround + 7.5f) shotCamPos.Y = camGround + 7.5f;
+
+            _main.WorldCity.SynchronousStreaming = true;
+            _main.Streets.SynchronousStreaming = true;
+            _main.GraphicsSettings.SetPhysicsDebrisGarnish(true, persist: false);
+            _main.Camera.GlobalPosition = shotCamPos;
+            _main.Camera.LookAt(shotLookPt, Vector3.Up);
+            _main.Terrain.UpdateTileLod(shotCamPos);
+            _main.Terrain.Sync(terrain, sionState.SionMap);
+            _main.WorldCity.SetDemContext(_main.Terrain.SionDemTex, _main.Terrain.SionDemMinY, _main.Terrain.SionDemScaleSpan, _main.Terrain.SionDemGridRes, _main.Terrain.MapSizeMeters);
+            _main.WorldCity.FlushPendingTilesSync(sionState, shotCamPos);
+            _main.Streets.FlushVisibleTilesSync(sionState, _main.Terrain, shotCamPos);
+            _main.Foliage.Sync(sionState, shotCamPos);
+            _main.Props.Sync(sionState, shotCamPos);
+            _main.Arena.RubblePool.ClearAll();
+            _main.Arena.BuildingCollapse.ClearAll();
+            _main.Arena.Volumetrics.ClearAll();
+            _main.Arena.Sync(_main.Session, 1.0f, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            // Position local contender near building (within 40m) so camera slam shake triggers measurably
+            var player = sionState.Contenders[0];
+            player.X = shotCamPos.X;
+            player.Y = terrain.SampleHeight(shotCamPos.X, shotCamPos.Z);
+            player.Z = shotCamPos.Z;
+            _main.CameraJuice.Reset();
+            _main.Audio.ResetStatsForTest();
+            _main.Audio.UpdateFrame(_main.Session, Array.Empty<ISimEvent>(), Array.Empty<FootstepPulse>(), shotCamPos, 1f / 60f, 1f);
+
+            // 1. Trigger building collapse -> detachment groan + seam dust
+            localSession.Inner.TileSync.EnsureBuildingTileResidentForWorldPos(localSession.Inner.World, sionCity, baseHitPt.X, baseHitPt.Z);
+            var fracs = new List<BuildingFractureEvent>(8);
+            var stamps = new List<TerrainStampEvent>(8);
+            var hitCenter = new System.Numerics.Vector3(baseHitPt.X, baseHitPt.Y, baseHitPt.Z);
+            bool collapsed = false;
+            for (int shot = 0; shot < 10 && !collapsed; shot++)
+            {
+                fracs.Clear();
+                stamps.Clear();
+                sionCity.ApplyBlastDamage(hitCenter, splashRadius: 12.0f, rawDamage: 1800f, fracs, stamps, outBreaches: null, terrain);
+                foreach (var st in stamps)
+                {
+                    sionState.ApplyTerrainStamp(st, recordInLedger: true);
+                }
+                for (int i = 0; i < fracs.Count; i++)
+                {
+                    if (fracs[i].BuildingId == targetBid && fracs[i].NewlyCollapsedMask != 0UL)
+                    {
+                        collapsed = true;
+                        break;
+                    }
+                }
+            }
+            Check(collapsed, $"Cut68c: expected target building {targetBid} to collapse.");
+
+            var simEvents = new List<ISimEvent>(fracs.Count);
+            foreach (var f in fracs)
+            {
+                if (f.NewlyCollapsedMask != 0UL)
+                {
+                    simEvents.Add(f);
+                }
+            }
+
+            _main.Arena.ConsumeEvents(_main.Session, simEvents, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
+            _main.WorldCity.FlushPendingTilesSync(sionState, shotCamPos);
+            _main.Arena.Sync(_main.Session, 1.05f, 1f / 60f, 1f);
+            Check(_main.Audio.Total3DPlaysRequested >= 1,
+                $"Cut68c: expected detachment groan audio play on collapse spawn, got {_main.Audio.Total3DPlaysRequested}");
+
+            // Step until assemblies slam into terrain -> secondary fracture + billowing dust + impact audio + camera shake
+            int slamWait = 0;
+            while (_main.Arena.BuildingCollapse.ActiveCount > 0 && slamWait < 280)
+            {
+                _main.Arena.Sync(_main.Session, 1.1f + slamWait * (1f / 60f), 1f / 60f, 1f);
+                _main.Arena.Volumetrics.Step(1f / 60f);
+                slamWait++;
+            }
+            Check(_main.Arena.BuildingCollapse.TotalSlamCount >= 1,
+                $"Cut68c: expected >= 1 assembly ground slam, got {_main.Arena.BuildingCollapse.TotalSlamCount}");
+            Check(_main.Arena.RubblePool.TotalSlabsSpawnedCount >= 12,
+                $"Cut68c: expected >= 12 secondary fracture slabs/chunks spawned on slam, got {_main.Arena.RubblePool.TotalSlabsSpawnedCount}");
+            Check(_main.Arena.RubblePool.RubbleMoundCount >= 1,
+                $"Cut68c: expected >= 1 persistent rubble mound spawned on slam, got {_main.Arena.RubblePool.RubbleMoundCount}");
+            Check(_main.Arena.Volumetrics.ActiveEmitterCount >= 6,
+                $"Cut68c: expected central + 5 radial dust emitters (>= 6) on slam, got {_main.Arena.Volumetrics.ActiveEmitterCount}");
+            Check(_main.CameraJuice.Trauma > 0.01f,
+                $"Cut68c: expected camera slam shake trauma > 0.01 on nearby building slam, got {_main.CameraJuice.Trauma:F4}");
+
+            // Advance 14 frames (~0.23s) so slabs are splashing outward inside the expanding billowing dust plume
+            for (int f = 0; f < 14; f++)
+            {
+                _main.Arena.Sync(_main.Session, 4.0f + f * (1f / 60f), 1f / 60f, 1f);
+                _main.Arena.Volumetrics.Step(1f / 60f);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            string shotDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT68C_SHOT_DIR")
+                ?? @"C:\Users\Meta\.gemini\antigravity\brain\8ede95ac-5249-4823-bf2f-c679ac9a1a67\scratch\cut68c";
+            if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+            {
+                System.IO.Directory.CreateDirectory(shotDir);
+                var impactImg = GetViewport().GetTexture()?.GetImage();
+                if (impactImg is not null)
+                {
+                    string p = System.IO.Path.Combine(shotDir, "cut68c_01_impact_dust.png");
+                    var err = impactImg.SavePng(p);
+                    GD.Print($"SMOKE INFO: Saved {p} ({impactImg.GetWidth()}x{impactImg.GetHeight()}, slabs={_main.Arena.RubblePool.TotalRubbleVisualCount}, emitters={_main.Arena.Volumetrics.ActiveEmitterCount}, err={err})");
+                }
+            }
+
+            // 2. Step >= 15s simulation time and prove slabs + mound NEVER vanish (0 fade-out!)
+            for (int step = 0; step < 960; step++)
+            {
+                _main.Arena.Sync(_main.Session, 5.0f + step * (1f / 60f), 1f / 60f, 1f);
+                _main.Arena.Volumetrics.Step(1f / 60f);
+            }
+            for (int f = 0; f < 3; f++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            Check(_main.Arena.RubblePool.DynamicSlabCount == 0,
+                $"Cut68c: expected all dynamic slabs to settle after 16s, got DynamicSlabCount={_main.Arena.RubblePool.DynamicSlabCount}");
+            Check(_main.Arena.RubblePool.SettledChunkCount >= 12,
+                $"Cut68c: expected >= 12 persistent settled slabs after 16s (never fade out), got {_main.Arena.RubblePool.SettledChunkCount}");
+            Check(_main.Arena.RubblePool.RubbleMoundCount >= 1,
+                $"Cut68c: expected persistent rubble mound after 16s, got {_main.Arena.RubblePool.RubbleMoundCount}");
+
+            if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+            {
+                var settledImg = GetViewport().GetTexture()?.GetImage();
+                if (settledImg is not null)
+                {
+                    string p = System.IO.Path.Combine(shotDir, "cut68c_02_settled_rubble.png");
+                    var err = settledImg.SavePng(p);
+                    GD.Print($"SMOKE INFO: Saved {p} ({settledImg.GetWidth()}x{settledImg.GetHeight()}, settled={_main.Arena.RubblePool.SettledChunkCount}, mounds={_main.Arena.RubblePool.RubbleMoundCount}, err={err})");
+                }
+            }
+
+            // 3. Component-part prop debris garnish (prefer multi-part Vehicle on pass 0, TimberMarket on pass 1)
+            SionCuratedPropPlacement targetProp = default;
+            Vector3 propCamPos = Vector3.Zero;
+            Vector3 propLookPt = Vector3.Zero;
+            bool foundProp = false;
+            for (int pass = 0; pass < 2 && !foundProp; pass++)
+            {
+                var targetMat = pass == 0 ? CuratedPropMaterial.Vehicle : CuratedPropMaterial.TimberMarket;
+                for (int i = 0; i < propsState.Catalog.Count && !foundProp; i++)
+                {
+                    var p = propsState.Catalog.Props[i];
+                    if (p.Material != targetMat)
+                    {
+                        continue;
+                    }
+                    if (propsState.GetState(p.PropId) != CuratedPropState.Intact)
+                    {
+                        continue;
+                    }
+                    for (int a = 0; a < 8; a++)
+                    {
+                        float ang = a * (MathF.PI * 0.25f);
+                        float cx = p.X + MathF.Sin(ang) * 9.5f;
+                        float cz = p.Z + MathF.Cos(ang) * 9.5f;
+                        float mx = p.X + MathF.Sin(ang) * 4.5f;
+                        float mz = p.Z + MathF.Cos(ang) * 4.5f;
+                        if (!sionState.IsSolidBuildingAtXz(cx, cz, 1.8f) &&
+                            !sionState.IsSolidBuildingAtXz(mx, mz, 1.2f))
+                        {
+                            targetProp = p;
+                            float pg = terrain.SampleHeight(cx, cz);
+                            propCamPos = new Vector3(cx, MathF.Max(pg, p.GroundY) + 3.2f, cz);
+                            propLookPt = new Vector3(p.X, p.GroundY + 1.2f, p.Z);
+                            foundProp = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            Check(foundProp, "Cut68c: expected unobstructed curated vehicle or market stall for prop component debris test.");
+            if (foundProp)
+            {
+                _main.Camera.GlobalPosition = propCamPos;
+                _main.Camera.LookAt(propLookPt, Vector3.Up);
+                _main.Terrain.UpdateTileLod(propCamPos);
+                _main.WorldCity.FlushPendingTilesSync(sionState, propCamPos);
+                _main.Streets.FlushVisibleTilesSync(sionState, _main.Terrain, propCamPos);
+                _main.Props.Sync(sionState, propCamPos);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                int beforePartsSpawned = _main.Arena.RubblePool.TotalPropPartsSpawnedCount;
+                var propEvents = new List<ISimEvent>(8);
+                ulong tileStableId = Box3DPhysicsTileSync.CuratedPropTileStableIdBase + (ulong)targetProp.TileIndex;
+                var propHit = new System.Numerics.Vector3(targetProp.X, targetProp.GroundY + 0.8f, targetProp.Z);
+                ((IOrdnanceTargetSink)localSession.Inner).ApplyCuratedPropImpact(tileStableId, propHit, 2.5f, 220f);
+                localSession.Inner.DrainStepEvents(propEvents);
+
+                _main.Arena.ConsumeEvents(_main.Session, propEvents, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
+                Check(_main.Arena.RubblePool.TotalPropPartsSpawnedCount > beforePartsSpawned,
+                    $"Cut68c: expected GLB prop component parts spawned for '{targetProp.Asset}', got delta={_main.Arena.RubblePool.TotalPropPartsSpawnedCount - beforePartsSpawned}");
+                Check(_main.Arena.RubblePool.ActivePropPartCount >= 2,
+                    $"Cut68c: expected >= 2 active tumbling prop component parts, got {_main.Arena.RubblePool.ActivePropPartCount}");
+
+                for (int f = 0; f < 6; f++)
+                {
+                    _main.Arena.Sync(_main.Session, 22.0f + f * (1f / 60f), 1f / 60f, 1f);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
+
+                if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+                {
+                    var propImg = GetViewport().GetTexture()?.GetImage();
+                    if (propImg is not null)
+                    {
+                        string p = System.IO.Path.Combine(shotDir, "cut68c_03_prop_parts.png");
+                        var err = propImg.SavePng(p);
+                        GD.Print($"SMOKE INFO: Saved {p} ({propImg.GetWidth()}x{propImg.GetHeight()}, prop='{targetProp.Asset}', activeParts={_main.Arena.RubblePool.ActivePropPartCount}, err={err})");
+                    }
+                }
+            }
+
+            // 4. Verify /repair resets PersistentRubblePool counts cleanly to 0
+            localSession.Inner.RepairArenaScars();
+            _main.Arena.ConsumeEvents(_main.Session, new ISimEvent[] { new ArenaRepairEvent() }, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
+            _main.Arena.Volumetrics.ClearAll();
+            _main.WorldCity.FlushPendingTilesSync(sionState, shotCamPos);
+            _main.Arena.Sync(_main.Session, 25.0f, 1f / 60f, 1f);
+
+            Check(_main.Arena.RubblePool.DynamicSlabCount == 0 &&
+                  _main.Arena.RubblePool.SettledChunkCount == 0 &&
+                  _main.Arena.RubblePool.RubbleMoundCount == 0 &&
+                  _main.Arena.RubblePool.ActivePropPartCount == 0,
+                $"Cut68c: expected PersistentRubblePool counts == 0 after ArenaRepairEvent (dyn={_main.Arena.RubblePool.DynamicSlabCount}, settled={_main.Arena.RubblePool.SettledChunkCount}, mounds={_main.Arena.RubblePool.RubbleMoundCount}, propParts={_main.Arena.RubblePool.ActivePropPartCount})");
+
+            // 5. Verify late-join deterministic seeding directly populates settled mound + chunks without dynamic fall
+            _main.Arena.RubblePool.SeedLateJoinCollapsedBuilding(catalog, targetBid, 0xFUL, terrain);
+            Check(_main.Arena.RubblePool.DynamicSlabCount == 0 &&
+                  _main.Arena.RubblePool.SettledChunkCount >= 10 &&
+                  _main.Arena.RubblePool.RubbleMoundCount == 1,
+                $"Cut68c: expected SeedLateJoinCollapsedBuilding to place settled mound + >=10 chunks with 0 dynamic slabs (dyn={_main.Arena.RubblePool.DynamicSlabCount}, settled={_main.Arena.RubblePool.SettledChunkCount}, mounds={_main.Arena.RubblePool.RubbleMoundCount})");
+            _main.Arena.RubblePool.ClearAll();
+
+            GD.Print($"SMOKE INFO: Cut68c verified (bid={targetBid}, slabsSpawned={_main.Arena.RubblePool.TotalSlabsSpawnedCount}, moundsSpawned={_main.Arena.RubblePool.TotalMoundsSpawnedCount}, propPartsSpawned={_main.Arena.RubblePool.TotalPropPartsSpawnedCount})");
+        }
+        finally
+        {
+            _main.GraphicsSettings.SetPhysicsDebrisGarnish(prevDebrisGarnish, persist: false);
+            _main.WorldCity.SynchronousStreaming = prevCitySync;
+            _main.Streets.SynchronousStreaming = prevStreetSync;
+            _main.Hud.Visible = prevHud;
+            _main.Camera.GlobalPosition = prevCamPos;
+            _main.Camera.GlobalBasis = prevCamBasis;
+            _main.Arena.BuildingCollapse.ClearAll();
+            _main.Arena.RubblePool.ClearAll();
+            _main.SetProcess(prevProc);
+            _main.SetPhysicsProcess(prevPhysics);
         }
     }
 

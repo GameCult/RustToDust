@@ -1981,7 +1981,14 @@ public sealed class VolumetricEmitterPool
             priority: isContender ? 10 : 7);
     }
 
-    public void EmitBuildingCollapseDust(Vector3 pos, float radiusM, CgaMaterialClass matClass, bool isFullCollapse)
+    public void EmitBuildingCollapseDust(
+        Vector3 pos,
+        float radiusM,
+        CgaMaterialClass matClass,
+        bool isFullCollapse,
+        bool isDetachmentStage = false,
+        float impactMomentum = 0f,
+        GpuSparksSystem? gpuSparks = null)
     {
         float scale = Math.Clamp(radiusM / 4.5f, 0.75f, 2.2f);
         Color dustTint0 = matClass switch
@@ -1994,72 +2001,153 @@ public sealed class VolumetricEmitterPool
         };
         Color dustTint1 = dustTint0 * 0.65f;
 
+        if (isDetachmentStage)
+        {
+            // Light fracture-seam puff as structural assembly tilts/shears away from intact base.
+            for (int p = 0; p < 2; p++)
+            {
+                float ang = p * MathF.PI + NextFloat() * 1.4f;
+                Vector3 seamDir = new(MathF.Cos(ang), 0f, MathF.Sin(ang));
+                Vector3 sPos = pos + seamDir * (0.8f * scale) + new Vector3(0f, 0.3f, 0f);
+                SpawnEmitter(
+                    EmitterSmoke,
+                    startPos: sPos,
+                    endPos: sPos + seamDir * (1.2f * scale) + Vector3.Up * (1.1f * scale),
+                    velStart: seamDir * (2.2f * scale) + Vector3.Up * 0.8f,
+                    velEnd: seamDir * (1.1f * scale) + Vector3.Up * 1.5f,
+                    radiusA0: 0.95f * scale,
+                    radiusA1: Math.Clamp(3.6f * scale, 2.8f, 6.0f),
+                    radiusB0: 1.15f * scale,
+                    radiusB1: Math.Clamp(4.2f * scale, 3.2f, 6.8f),
+                    density0: 0.82f,
+                    density1: 0.08f,
+                    temp0: 0.05f,
+                    temp1: 0f,
+                    tint0: dustTint0,
+                    tint1: dustTint1,
+                    lifetime: 2.3f + NextFloat() * 0.6f,
+                    flowSpeed: 0.55f,
+                    softness: 0.52f,
+                    drag: 1.45f,
+                    buoyancy: 0.32f,
+                    priority: 6);
+            }
+            gpuSparks?.EmitDustMotes(
+                pos,
+                Vector3.Up,
+                24,
+                new Color(dustTint0.R, dustTint0.G, dustTint0.B, 0.84f),
+                4.8f,
+                0.068f);
+            return;
+        }
+
+        float momentumNorm = impactMomentum > 0f
+            ? Math.Clamp(MathF.Pow(impactMomentum / 160_000f, 0.35f), 0.85f, 1.55f)
+            : (isFullCollapse ? 1.25f : 0.95f);
+        float centralRadiusA1 = Math.Clamp(9.0f + 5.0f * ((momentumNorm - 0.85f) / 0.70f), 9.0f, 14.0f);
+        float centralLife = 6.2f + NextFloat() * 1.2f; // 6.2 - 7.4s
+
         SpawnEmitter(
             EmitterSmoke,
-            startPos: pos + new Vector3(NextSigned() * 1.2f, 0.5f, NextSigned() * 1.2f),
-            endPos: pos + new Vector3(NextSigned() * 1.6f, 2.4f * scale, NextSigned() * 1.6f),
-            velStart: new Vector3(NextSigned() * 1.5f, 1.8f * scale, NextSigned() * 1.5f),
-            velEnd: new Vector3(NextSigned() * 2.2f, 3.2f * scale, NextSigned() * 2.2f),
-            radiusA0: 1.8f * scale,
-            radiusA1: 5.8f * scale,
-            radiusB0: 2.2f * scale,
-            radiusB1: 6.8f * scale,
-            density0: isFullCollapse ? 2.05f : 1.55f,
-            density1: 0.18f,
-            temp0: isFullCollapse ? 0.35f : 0.15f,
+            startPos: pos + new Vector3(NextSigned() * 1.4f, 0.6f, NextSigned() * 1.4f),
+            endPos: pos + new Vector3(NextSigned() * 2.0f, 4.2f * scale * momentumNorm, NextSigned() * 2.0f),
+            velStart: new Vector3(NextSigned() * 1.8f, 2.8f * scale * momentumNorm, NextSigned() * 1.8f),
+            velEnd: new Vector3(NextSigned() * 2.6f, 4.4f * scale * momentumNorm, NextSigned() * 2.6f),
+            radiusA0: 2.4f * scale,
+            radiusA1: centralRadiusA1,
+            radiusB0: 2.8f * scale,
+            radiusB1: centralRadiusA1 * 1.14f,
+            density0: isFullCollapse ? 2.45f : 1.95f,
+            density1: 0.14f,
+            temp0: isFullCollapse ? 0.38f : 0.18f,
             temp1: 0f,
             tint0: dustTint0,
             tint1: dustTint1,
-            lifetime: isFullCollapse ? 3.2f : 2.2f,
-            flowSpeed: 0.75f,
-            softness: 0.48f,
-            drag: 1.25f,
-            buoyancy: 0.45f,
-            priority: isFullCollapse ? 9 : 7);
+            lifetime: centralLife,
+            flowSpeed: 0.78f,
+            softness: 0.50f,
+            drag: 1.15f,
+            buoyancy: 0.52f,
+            priority: isFullCollapse ? 9 : 8);
 
-        // Street-level rolling dust surge beneath rising stone column.
-        for (int s = 0; s < 3; s++)
+        // 5 radial street-level rolling dust surge plumes beneath the rising masonry column.
+        for (int s = 0; s < 5; s++)
         {
-            float ang = s * (MathF.Tau / 3f) + NextFloat() * 0.6f;
+            float ang = s * (MathF.Tau / 5f) + NextFloat() * 0.45f;
             Vector3 outDir = new(MathF.Cos(ang), 0f, MathF.Sin(ang));
-            Vector3 sPos = pos + outDir * (1.5f * scale) + new Vector3(0f, 0.35f, 0f);
+            Vector3 sPos = pos + outDir * (1.8f * scale) + new Vector3(0f, 0.45f, 0f);
+            float surgeRadiusA1 = Math.Clamp(6.2f * scale * momentumNorm, 5.4f, 10.5f);
             SpawnEmitter(
                 EmitterSmoke,
-                startPos: sPos - outDir * (0.4f * scale),
-                endPos: sPos + outDir * (0.9f * scale),
-                velStart: outDir * (5.2f * scale) + Vector3.Up * 0.4f,
-                velEnd: outDir * (2.6f * scale) + Vector3.Up * 1.1f,
-                radiusA0: 1.35f * scale,
-                radiusA1: 4.8f * scale,
-                radiusB0: 1.55f * scale,
-                radiusB1: 5.4f * scale,
-                density0: isFullCollapse ? 1.55f : 1.15f,
-                density1: 0.14f,
-                temp0: 0.08f,
+                startPos: sPos - outDir * (0.5f * scale),
+                endPos: sPos + outDir * (1.6f * scale),
+                velStart: outDir * (6.4f * scale * momentumNorm) + Vector3.Up * 0.55f,
+                velEnd: outDir * (2.6f * scale * momentumNorm) + Vector3.Up * 1.35f,
+                radiusA0: 1.75f * scale,
+                radiusA1: surgeRadiusA1,
+                radiusB0: 2.05f * scale,
+                radiusB1: surgeRadiusA1 * 1.12f,
+                density0: isFullCollapse ? 1.85f : 1.45f,
+                density1: 0.12f,
+                temp0: 0.10f,
                 temp1: 0f,
                 tint0: dustTint0,
                 tint1: dustTint1,
-                lifetime: isFullCollapse ? 3.0f : 2.1f,
+                lifetime: 6.0f + NextFloat() * 1.3f,
                 flowSpeed: 0.72f,
-                softness: 0.50f,
-                drag: 1.5f,
-                buoyancy: 0.25f,
-                priority: isFullCollapse ? 8 : 6);
+                softness: 0.52f,
+                drag: 1.35f,
+                buoyancy: 0.28f,
+                priority: isFullCollapse ? 8 : 7);
         }
 
         SpawnFlowImpulse(
             FlowShockShell,
             pos + Vector3.Up * 0.6f,
             Vector3.Up,
-            radius0: 1.4f,
-            radius1: Math.Clamp(radiusM * 3.0f, 10f, 26f),
-            strength0: 52f * scale,
-            strength1: 9f,
-            shellThickness: 2.8f,
-            shockPressure0: 0.65f,
+            radius0: 1.6f,
+            radius1: Math.Clamp(radiusM * 3.2f * momentumNorm, 12f, 30f),
+            strength0: 58f * scale * momentumNorm,
+            strength1: 10f,
+            shellThickness: 3.2f,
+            shockPressure0: 0.75f,
             shockPressure1: 0f,
-            lifetime: 0.32f,
+            lifetime: 0.38f,
             priority: 8);
+
+        SpawnVortexRing(
+            center0: pos + Vector3.Up * 1.2f,
+            axis: Vector3.Up,
+            majorRadius0: Math.Clamp(radiusM * 0.65f, 2.8f, 6.5f),
+            radialVel: 5.5f * momentumNorm,
+            driftVel: 1.8f,
+            gamma: 34f * momentumNorm,
+            coreEpsilon: 1.8f * scale,
+            decayRate: 0.45f,
+            lifetime: 3.2f,
+            priority: isFullCollapse ? 8 : 7);
+
+        if (gpuSparks is not null)
+        {
+            int moteCount = Math.Clamp((int)MathF.Round(105f * momentumNorm), 80, 160);
+            int ashCount = Math.Clamp((int)MathF.Round(74f * momentumNorm), 60, 100);
+            gpuSparks.EmitDustMotes(
+                pos + Vector3.Up * 0.5f,
+                Vector3.Up,
+                moteCount,
+                new Color(dustTint0.R, dustTint0.G, dustTint0.B, 0.90f),
+                8.5f * momentumNorm,
+                0.088f);
+            gpuSparks.EmitAshFlakes(
+                pos + Vector3.Up * 1.4f,
+                ashCount,
+                spreadRadius: Math.Clamp(radiusM * 0.85f, 2.2f, 5.5f),
+                speed: 3.4f * momentumNorm,
+                widthM: 0.082f,
+                lifeMin: 2.6f,
+                lifeMax: 5.2f);
+        }
     }
 
     public void EmitThermalVentPlume(Vector3 pos, float thermalRatio)

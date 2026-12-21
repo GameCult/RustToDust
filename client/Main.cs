@@ -634,6 +634,20 @@ public partial class Main : Node3D
         worldParent.AddChild(_audio);
         _arena.BindWorldPropRenderer(_props);
         _arena.BindAudioSystem(_audio);
+        _arena.BindCameraJuice(_camJuice, () =>
+        {
+            if (_session is not null)
+            {
+                var c = _session.LocalContender;
+                return new System.Numerics.Vector3(c.X, c.Y, c.Z);
+            }
+            if (_camera is not null && _camera.IsInsideTree())
+            {
+                var p = _camera.GlobalPosition;
+                return new System.Numerics.Vector3(p.X, p.Y, p.Z);
+            }
+            return System.Numerics.Vector3.Zero;
+        });
 
         _precip = new GpuWeatherPrecipitation { Name = "GpuWeatherPrecipitation" };
         worldParent.AddChild(_precip);
@@ -731,11 +745,12 @@ public partial class Main : Node3D
             _graphicsSettings.VolumetricSamples,
             _graphicsSettings.BorderlessFullscreen,
             _graphicsSettings.VolumetricCloudsEnabled,
-            _graphicsSettings.TerrainQuality);
+            _graphicsSettings.TerrainQuality,
+            _graphicsSettings.PhysicsDebrisGarnish);
         _settingsOverlay.GameChanged += (callsign, radarMode, showDropBrackets, killCam, weatherMode) =>
             _gameSettings.Apply(callsign, killCam, radarMode, showDropBrackets, weatherMode, persist: !IsAutomatedRun);
-        _settingsOverlay.GraphicsChanged += (res, samples, fullscreen, cloudsEnabled, terrainQuality) =>
-            _graphicsSettings.Apply(res, samples, fullscreen, cloudsEnabled, terrainQuality, persist: !IsAutomatedRun);
+        _settingsOverlay.GraphicsChanged += (res, samples, fullscreen, cloudsEnabled, terrainQuality, physicsDebris) =>
+            _graphicsSettings.Apply(res, samples, fullscreen, cloudsEnabled, terrainQuality, physicsDebris, persist: !IsAutomatedRun);
         _settingsOverlay.ResetDefaultsRequested += category =>
         {
             if (category == SettingsOverlay.SettingsCategory.Game)
@@ -2393,7 +2408,8 @@ public partial class Main : Node3D
                     _graphicsSettings.VolumetricSamples,
                     _graphicsSettings.BorderlessFullscreen,
                     _graphicsSettings.VolumetricCloudsEnabled,
-                    _graphicsSettings.TerrainQuality);
+                    _graphicsSettings.TerrainQuality,
+                    _graphicsSettings.PhysicsDebrisGarnish);
                 _settingsOverlay.SetSettingsVisible(true);
                 break;
         }
@@ -3592,7 +3608,8 @@ public partial class Main : Node3D
             settings.VolumetricSamples,
             settings.BorderlessFullscreen,
             settings.VolumetricCloudsEnabled,
-            settings.TerrainQuality);
+            settings.TerrainQuality,
+            settings.PhysicsDebrisGarnish);
         if (!IsAutomatedRun && DisplayServer.GetName() != "headless")
         {
             ApplyWindowMode(settings.BorderlessFullscreen);

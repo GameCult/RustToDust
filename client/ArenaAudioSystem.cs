@@ -20,6 +20,7 @@ public partial class ArenaAudioSystem : Node3D
     public const int UiVoiceCount = 4;
 
     public const float MaxAudioDistance = 260f;
+    public const float BuildingImpactMaxAudioDistance = 360f;
     public const float MaxLoopDistance = 160f;
     public const float LoopHysteresisMeters = 12f;
     public const float ShotDedupeWindowSec = 0.035f;
@@ -118,6 +119,8 @@ public partial class ArenaAudioSystem : Node3D
     private readonly Dictionary<int, float> _waterSplashNextTime = new();
     private readonly List<(float X, float Z, float Expiry)> _recentExplosionPoints = new(16);
     private readonly List<float> _recentPropShatterTimes = new(8);
+    private readonly List<float> _recentBuildingGroanTimes = new(8);
+    private readonly List<float> _recentBuildingImpactTimes = new(8);
     private readonly List<TerrainStampEvent> _pendingCraterStamps = new(8);
     private readonly List<LoopCandidate> _loopCandidates = new(32);
 
@@ -1516,13 +1519,15 @@ public partial class ArenaAudioSystem : Node3D
         float volumeDb,
         float pitchScale,
         bool isLocalSource,
-        int sourceEntityId)
+        int sourceEntityId,
+        float maxDistanceOverride = -1f)
     {
         EnsureInitialized();
         Total3DPlaysRequested++;
 
+        float maxDist = maxDistanceOverride > 0f ? maxDistanceOverride : MaxAudioDistance;
         float distSq = worldPos.DistanceSquaredTo(listenerPos);
-        if (distSq > MaxAudioDistance * MaxAudioDistance)
+        if (distSq > maxDist * maxDist)
         {
             RejectedDistanceCount++;
             return false;
@@ -1590,6 +1595,7 @@ public partial class ArenaAudioSystem : Node3D
 
         slot.Player.Stream = stream;
         slot.Player.GlobalPosition = worldPos;
+        slot.Player.MaxDistance = maxDist;
         slot.Player.VolumeDb = volumeDb;
         slot.Player.PitchScale = pitchScale * _pitchMultiplier;
         if (!_isDummyAudio)
@@ -1836,6 +1842,95 @@ public partial class ArenaAudioSystem : Node3D
                 isLocalSource: false,
                 sourceEntityId: -1);
         }
+    }
+
+    public void PlayBuildingCollapseGroan(Vector3 worldPos, float strength)
+    {
+        EnsureInitialized();
+        if (!worldPos.IsFinite())
+        {
+            return;
+        }
+        const float throttleWindowSec = 0.09f;
+        const int maxPlaysPerWindow = 3;
+        for (int i = _recentBuildingGroanTimes.Count - 1; i >= 0; i--)
+        {
+            if (_audioTime - _recentBuildingGroanTimes[i] > throttleWindowSec)
+            {
+                _recentBuildingGroanTimes.RemoveAt(i);
+            }
+        }
+        if (_recentBuildingGroanTimes.Count >= maxPlaysPerWindow)
+        {
+            DedupedCount++;
+            return;
+        }
+        _recentBuildingGroanTimes.Add(_audioTime);
+
+        Vector3 listenerPos = _hasLastListenerPos
+            ? _lastListenerPos
+            : (GetViewport()?.GetCamera3D() is { } cam && cam.IsInsideTree() ? cam.GlobalPosition : worldPos);
+
+        float clampedStrength = Math.Clamp(strength, 0.1f, 1.5f);
+        float distSq = worldPos.DistanceSquaredTo(listenerPos);
+        int priority = distSq <= 90f * 90f ? PriorityLocalImpactOrKill : PriorityNearCombat;
+        float volDb = Math.Clamp(-3.8f + clampedStrength * 2.4f, -5.0f, 0.0f);
+
+        PlayOneShot3D(
+            "building_collapse_groan",
+            worldPos,
+            listenerPos,
+            priority,
+            volDb,
+            NextPitchJitter(0.88f, 1.04f),
+            isLocalSource: false,
+            sourceEntityId: -1);
+    }
+
+    public void PlayBuildingCollapseImpact(Vector3 worldPos, float strength)
+    {
+        EnsureInitialized();
+        if (!worldPos.IsFinite())
+        {
+            return;
+        }
+        const float throttleWindowSec = 0.08f;
+        const int maxPlaysPerWindow = 3;
+        for (int i = _recentBuildingImpactTimes.Count - 1; i >= 0; i--)
+        {
+            if (_audioTime - _recentBuildingImpactTimes[i] > throttleWindowSec)
+            {
+                _recentBuildingImpactTimes.RemoveAt(i);
+            }
+        }
+        if (_recentBuildingImpactTimes.Count >= maxPlaysPerWindow)
+        {
+            DedupedCount++;
+            return;
+        }
+        _recentBuildingImpactTimes.Add(_audioTime);
+
+        Vector3 listenerPos = _hasLastListenerPos
+            ? _lastListenerPos
+            : (GetViewport()?.GetCamera3D() is { } cam && cam.IsInsideTree() ? cam.GlobalPosition : worldPos);
+
+        float clampedStrength = Math.Clamp(strength, 0.1f, 1.5f);
+        float distSq = worldPos.DistanceSquaredTo(listenerPos);
+        int priority = distSq <= 120f * 120f
+            ? PriorityLocalAction
+            : (distSq <= 240f * 240f ? PriorityLocalImpactOrKill : PriorityNearCombat);
+        float volDb = Math.Clamp(-1.5f + clampedStrength * 2.6f, -2.5f, 1.5f);
+
+        PlayOneShot3D(
+            "building_collapse_impact",
+            worldPos,
+            listenerPos,
+            priority,
+            volDb,
+            NextPitchJitter(0.84f, 0.98f),
+            isLocalSource: false,
+            sourceEntityId: -1,
+            maxDistanceOverride: BuildingImpactMaxAudioDistance);
     }
 
     private void RecordExplosionPoint(float x, float z)

@@ -37,7 +37,9 @@ namespace RustToDust.Core.Audio
         ComponentDestroyed,
         PropMetalCrunch,
         PropWoodSplinter,
-        PropStoneShatter
+        PropStoneShatter,
+        BuildingCollapseGroan,
+        BuildingCollapseImpact
     }
 
     public sealed record PcmClipData(
@@ -180,7 +182,9 @@ namespace RustToDust.Core.Audio
             (ProceduralCueId.ComponentDestroyed, "component_destroyed"),
             (ProceduralCueId.PropMetalCrunch, "prop_metal_crunch"),
             (ProceduralCueId.PropWoodSplinter, "prop_wood_splinter"),
-            (ProceduralCueId.PropStoneShatter, "prop_stone_shatter")
+            (ProceduralCueId.PropStoneShatter, "prop_stone_shatter"),
+            (ProceduralCueId.BuildingCollapseGroan, "building_collapse_groan"),
+            (ProceduralCueId.BuildingCollapseImpact, "building_collapse_impact")
         };
 
         public static IReadOnlyList<(ProceduralCueId Cue, string Key)> CueRegistry => AllCues;
@@ -495,6 +499,16 @@ namespace RustToDust.Core.Audio
                     key = "prop_stone_shatter";
                     isLoop = false;
                     buf = GenPropStoneShatter();
+                    break;
+                case ProceduralCueId.BuildingCollapseGroan:
+                    key = "building_collapse_groan";
+                    isLoop = false;
+                    buf = GenBuildingCollapseGroan();
+                    break;
+                case ProceduralCueId.BuildingCollapseImpact:
+                    key = "building_collapse_impact";
+                    isLoop = false;
+                    buf = GenBuildingCollapseImpact();
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(cue), cue, null);
@@ -1212,6 +1226,108 @@ namespace RustToDust.Core.Audio
                 s[i] = attack * (sub * 0.68f + crumble * 0.58f + rubble2 * 0.36f) * fadeOut;
             }
             NormalizePeak(s, 0.88f);
+            return s;
+        }
+
+        private static float[] GenBuildingCollapseGroan()
+        {
+            int n = (int)(0.92f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x68C0A101u;
+            float phase = 0f;
+            float lpLow = 0f;
+            float lpMid = 0f;
+            float hpPrev = 0f;
+            float hpOut = 0f;
+
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float attack = MathF.Min(1f, t / 0.018f);
+
+                // Low concrete shear groan (52 Hz -> 36 Hz with slow stress modulation)
+                float shearFreq = 36f + 16f * MathF.Exp(-t * 1.8f) + 3.5f * MathF.Sin(MathF.Tau * 7.5f * t);
+                phase += MathF.Tau * shearFreq / SampleRate;
+                float groanEnv = (0.55f + 0.45f * MathF.Sin(MathF.Tau * 3.2f * t)) * MathF.Exp(-t * 1.35f);
+                float groanSub = (MathF.Sin(phase) + 0.42f * MathF.Sin(phase * 1.5f)) * groanEnv;
+
+                float white = NextSignedNoise(ref rng);
+                lpLow = lpLow * 0.94f + white * 0.06f;
+                lpMid = lpMid * 0.76f + white * 0.24f;
+                hpOut = 0.84f * (hpOut + white - hpPrev);
+                hpPrev = white;
+
+                float grind = (lpLow * 1.85f + lpMid * 0.45f) * (0.45f + 0.55f * MathF.Exp(-t * 2.1f));
+
+                // Metallic rebar snaps at 0.14s, 0.39s, and 0.66s
+                float t1 = t - 0.14f;
+                float snap1 = t1 >= 0f
+                    ? (MathF.Sin(MathF.Tau * 680f * t1) * 0.45f + MathF.Sin(MathF.Tau * 1240f * t1) * 0.30f + hpOut * 0.55f) * MathF.Exp(-t1 * 34f)
+                    : 0f;
+                float t2 = t - 0.39f;
+                float snap2 = t2 >= 0f
+                    ? (MathF.Sin(MathF.Tau * 540f * t2) * 0.48f + MathF.Sin(MathF.Tau * 1020f * t2) * 0.28f + hpOut * 0.48f) * MathF.Exp(-t2 * 29f)
+                    : 0f;
+                float t3 = t - 0.66f;
+                float snap3 = t3 >= 0f
+                    ? (MathF.Sin(MathF.Tau * 760f * t3) * 0.42f + hpOut * 0.42f) * MathF.Exp(-t3 * 26f)
+                    : 0f;
+
+                float fadeOut = u > 0.84f ? (1f - 0.82f * ((u - 0.84f) / 0.16f)) : 1f;
+                s[i] = attack * (groanSub * 0.58f + grind * 0.56f + snap1 * 0.36f + snap2 * 0.38f + snap3 * 0.30f) * fadeOut;
+            }
+
+            NormalizePeak(s, 0.86f);
+            return s;
+        }
+
+        private static float[] GenBuildingCollapseImpact()
+        {
+            int n = (int)(1.62f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x68C0B202u;
+            float phaseSub = 0f;
+            float phaseBody = 0f;
+            float lpDeep = 0f;
+            float lpRumble = 0f;
+            float lpMasonry = 0f;
+
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float attack = MathF.Min(1f, t / 0.004f);
+
+                // Heavy 28-65 Hz ground slam pitch drop + sustained earth shudder
+                float subFreq = 28f + 37f * MathF.Exp(-t * 8.5f);
+                phaseSub += MathF.Tau * subFreq / SampleRate;
+                float subHit = MathF.Sin(phaseSub) * MathF.Exp(-t * 3.1f);
+
+                float bodyFreq = 46f + 42f * MathF.Exp(-t * 11f);
+                phaseBody += MathF.Tau * bodyFreq / SampleRate;
+                float bodyThump = MathF.Sin(phaseBody) * MathF.Exp(-t * 4.4f);
+
+                float white = NextSignedNoise(ref rng);
+                lpDeep = lpDeep * 0.965f + white * 0.035f;
+                lpRumble = lpRumble * 0.88f + white * 0.12f;
+                lpMasonry = lpMasonry * 0.68f + white * 0.32f;
+
+                // Cascading masonry roar: main slam + rolling rubble surges
+                float cascadeEnv = 0.68f * MathF.Exp(-t * 1.45f) + 0.32f * MathF.Exp(-t * 0.72f);
+                float tS1 = t - 0.14f;
+                float surge1 = tS1 >= 0f ? MathF.Exp(-tS1 * 4.2f) * (0.65f * lpRumble + 0.45f * lpMasonry) : 0f;
+                float tS2 = t - 0.38f;
+                float surge2 = tS2 >= 0f ? MathF.Exp(-tS2 * 3.1f) * (0.55f * lpRumble + 0.40f * lpMasonry) : 0f;
+                float tS3 = t - 0.74f;
+                float surge3 = tS3 >= 0f ? MathF.Exp(-tS3 * 2.2f) * (0.48f * lpRumble + 0.32f * lpMasonry) : 0f;
+
+                float roar = (lpDeep * 2.2f + lpRumble * 1.15f + lpMasonry * 0.42f) * cascadeEnv;
+                float fadeOut = u > 0.86f ? (1f - 0.85f * ((u - 0.86f) / 0.14f)) : 1f;
+                s[i] = attack * (subHit * 0.78f + bodyThump * 0.46f + roar * 0.62f + surge1 * 0.42f + surge2 * 0.36f + surge3 * 0.28f) * fadeOut;
+            }
+
+            NormalizePeak(s, 0.90f);
             return s;
         }
 
