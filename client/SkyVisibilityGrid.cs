@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using RustToDust.Core;
 
 namespace RustToDust.Client;
@@ -74,28 +75,29 @@ public sealed class SkyVisibilityGrid
         Array.Clear(_dirtyTileQueued);
 
         float half = HalfMapSizeMeters;
-        for (int pz = 0; pz < GridRes; pz++)
+        int res = GridRes;
+        Half[] baseHeights = BaseTerrainHeights;
+        Parallel.For(0, res, pz =>
         {
             float wz = -half + (pz + 0.5f) * TexelSizeMeters;
-            int row = pz * GridRes;
-            for (int px = 0; px < GridRes; px++)
+            int row = pz * res;
+            for (int px = 0; px < res; px++)
             {
                 float wx = -half + (px + 0.5f) * TexelSizeMeters;
-                BaseTerrainHeights[row + px] = (Half)terrain.SampleBaseHeight(wx, wz);
+                baseHeights[row + px] = (Half)terrain.SampleBaseHeight(wx, wz);
             }
-        }
+        });
 
         Array.Copy(BaseTerrainHeights, HOccHeights, total);
 
         if (mapKind == ArenaMapKind.Sion && cityCatalog is not null)
         {
-            for (int tz = 0; tz < SionTileGrid; tz++)
+            Parallel.For(0, SionTileGrid * SionTileGrid, tileIdx =>
             {
-                for (int tx = 0; tx < SionTileGrid; tx++)
-                {
-                    RasterizeSionTileBuildingsOnly(tx, tz, cityCatalog, destruction);
-                }
-            }
+                int tz = tileIdx / SionTileGrid;
+                int tx = tileIdx % SionTileGrid;
+                RasterizeSionTileBuildingsOnly(tx, tz, cityCatalog, destruction);
+            });
 
             if (destruction is not null)
             {

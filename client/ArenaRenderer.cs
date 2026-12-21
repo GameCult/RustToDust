@@ -815,15 +815,16 @@ public partial class ArenaRenderer : Node3D
         ConsumeFloodlightEvents(state, events, camPos, hasCam);
         ConsumeCuratedPropEvents(state, events, camPos, hasCam);
         ConsumeCameraDroneEvents(events, camPos, hasCam);
+        bool repairedThisBatch = false;
         for (int i = 0; i < events.Count; i++)
         {
-            if (events[i] is ArenaRepairEvent)
+            if (events[i] is ArenaRepairEvent && !repairedThisBatch)
             {
+                repairedThisBatch = true;
                 ClearFallingTrees();
                 ClearFallingLanterns();
                 _worldPropRenderer?.RepairAllCuratedProps();
                 _worldPropRenderer?.RepairAllStreetLanterns();
-                break;
             }
             if (events[i] is MatchResetEvent)
             {

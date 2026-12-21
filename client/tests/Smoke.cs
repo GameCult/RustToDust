@@ -467,6 +467,11 @@ public partial class Smoke : Node
             await VerifyCut64bCuratedPropDestructionAsync(isHeadless);
             return;
         }
+        if (string.Equals(System.Environment.GetEnvironmentVariable("RTD_SMOKE_ONLY"), "cut65", StringComparison.OrdinalIgnoreCase))
+        {
+            await VerifyCut65MenuTransitionsAsync();
+            return;
+        }
 
         await VerifyHudAndShadersAsync(isHeadless);
         await VerifyCut16aInputAndControlsOverlayAsync(isHeadless);
@@ -500,6 +505,7 @@ public partial class Smoke : Node
         await VerifyCut30DragDropAndJettisonAsync(isHeadless);
         await VerifyCut36cRespawnDropAndOfflinePauseAsync(isHeadless);
         await VerifyCut37h2RedropAndResetAsync();
+        await VerifyCut65MenuTransitionsAsync();
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -10001,6 +10007,128 @@ public partial class Smoke : Node
             _main.Hud.Visible = prevHud;
             _main.SetPhysicsProcess(prevPhysics);
             _main.SetProcess(prevProc);
+        }
+    }
+
+    private async Task VerifyCut65MenuTransitionsAsync()
+    {
+        bool prevCitySync = _main.WorldCity.SynchronousStreaming;
+        bool prevStreetSync = _main.Streets.SynchronousStreaming;
+        _main.WorldCity.SynchronousStreaming = false;
+        _main.Streets.SynchronousStreaming = false;
+        try
+        {
+            // 1. Reusable SplashScreen lifecycle (ShowTransition -> SetState -> BeginFadeOut -> StepAnimation -> HideImmediate)
+            var splash = new SplashScreen { Name = "SmokeTestSplash" };
+            _main.AddChild(splash);
+            try
+            {
+                splash.ShowTransition("SOLO LOBBY", "SMOKE TEST DETAIL...", -1f);
+                Check(splash.Visible && splash.IsActive, "Cut65: expected SplashScreen.ShowTransition to make overlay active/visible");
+                splash.SetState(0.5f, "HALFWAY", 0.016f);
+                Check(splash.IsActive, "Cut65: expected SplashScreen.SetState to keep overlay active");
+                splash.BeginFadeOut();
+                splash.StepAnimation(0.5f);
+                Check(!splash.Visible && !splash.IsActive, "Cut65: expected SplashScreen fade-out to finish cleanly into HideImmediate()");
+            }
+            finally
+            {
+                splash.QueueFree();
+            }
+
+            // 2. Warm Sion Main Menu backdrop and capture baseline counters
+            _main.ReturnToMainMenu();
+            for (int i = 0; i < 6; i++)
+            {
+                await ToSignal(_main.GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            Check(_main.ScreenMode == ClientScreenMode.MainMenu, $"Cut65: expected MainMenu screen mode, got {_main.ScreenMode}");
+            Check(_main.Terrain.BakedTileCount == 256, $"Cut65: expected 256 Sion terrain tiles on menu, got {_main.Terrain.BakedTileCount}");
+
+            int invBaseline = _main.Terrain.InvalidateAllCount;
+            int kitResetBaseline = _main.WorldCity.KitResetCount;
+            int cityRebuildsBaseline = _main.WorldCity.TileRebuilds;
+            long skyRebuildBaseline = _main.Atmosphere.SkyVisibility.RebuildGridCount;
+            long skyForceSyncBaseline = _main.Atmosphere.SkyVisibility.ForceSyncCount;
+
+            // 3. Menu -> Solo Lobby (Sion -> Sion)
+            long tMenuToLobby0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            _main.StartSoloLobby(42, ArenaMapKind.Sion, squadSize: 1);
+            double menuToLobbyMs = (System.Diagnostics.Stopwatch.GetTimestamp() - tMenuToLobby0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            for (int i = 0; i < 2; i++)
+            {
+                await ToSignal(_main.GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            Check(_main.ScreenMode == ClientScreenMode.Lobby, $"Cut65: expected Lobby screen mode, got {_main.ScreenMode}");
+
+            // 4. Solo Lobby -> InMatch (Sion -> Sion)
+            long tLobbyToMatch0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            Check(_main.Session.RequestLobbyStart(), "Cut65: expected RequestLobbyStart to succeed from Solo Lobby");
+            for (int i = 0; i < 3; i++)
+            {
+                await ToSignal(_main.GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            double lobbyToMatchMs = (System.Diagnostics.Stopwatch.GetTimestamp() - tLobbyToMatch0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Check(_main.ScreenMode == ClientScreenMode.InMatch, $"Cut65: expected InMatch screen mode after Lobby launch, got {_main.ScreenMode}");
+
+            // 5. InMatch -> Return to Main Menu (Sion -> Sion)
+            long tMatchToMenu0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            _main.ReturnToMainMenu();
+            double matchToMenuMs = (System.Diagnostics.Stopwatch.GetTimestamp() - tMatchToMenu0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            for (int i = 0; i < 2; i++)
+            {
+                await ToSignal(_main.GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            Check(_main.ScreenMode == ClientScreenMode.MainMenu, $"Cut65: expected MainMenu after ReturnToMainMenu, got {_main.ScreenMode}");
+
+            // Assert ZERO redundant invalidations/rebuilds/ForceSyncs across Sion -> Solo Lobby -> InMatch -> Main Menu!
+            Check(_main.Terrain.InvalidateAllCount == invBaseline,
+                $"Cut65: expected 0 TerrainRenderer.InvalidateAll() calls across Sion->Sion transitions (before={invBaseline}, after={_main.Terrain.InvalidateAllCount})");
+            Check(_main.WorldCity.KitResetCount == kitResetBaseline,
+                $"Cut65: expected 0 WorldCityRenderer pristine kit resets across Sion->Sion transitions (before={kitResetBaseline}, after={_main.WorldCity.KitResetCount})");
+            Check(_main.WorldCity.TileRebuilds == cityRebuildsBaseline,
+                $"Cut65: expected 0 WorldCityRenderer TileRebuilds across pristine Sion->Sion transitions (before={cityRebuildsBaseline}, after={_main.WorldCity.TileRebuilds})");
+            Check(_main.Atmosphere.SkyVisibility.RebuildGridCount == skyRebuildBaseline,
+                $"Cut65: expected 0 SkyVisibility grid rebuilds across Sion->Sion transitions (before={skyRebuildBaseline}, after={_main.Atmosphere.SkyVisibility.RebuildGridCount})");
+            Check(_main.Atmosphere.SkyVisibility.ForceSyncCount == skyForceSyncBaseline,
+                $"Cut65: expected 0 SkyVisibility ForceSync() calls across Sion->Sion transitions (before={skyForceSyncBaseline}, after={_main.Atmosphere.SkyVisibility.ForceSyncCount})");
+            Check(_main.Terrain.BakedTileCount == 256,
+                $"Cut65: expected 256 terrain tiles preserved after Match->Menu, got {_main.Terrain.BakedTileCount}");
+
+            int invDeltaSion = _main.Terrain.InvalidateAllCount - invBaseline;
+            int kitResetDeltaSion = _main.WorldCity.KitResetCount - kitResetBaseline;
+            long skyRebuildDeltaSion = _main.Atmosphere.SkyVisibility.RebuildGridCount - skyRebuildBaseline;
+            long skyForceSyncDeltaSion = _main.Atmosphere.SkyVisibility.ForceSyncCount - skyForceSyncBaseline;
+
+            // 6. Sion -> Desert -> Sion round-trip must rebuild cleanly without stale terrain or missing city/occluders
+            _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
+            for (int i = 0; i < 2; i++)
+            {
+                await ToSignal(_main.GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            Check(_main.MapKind == ArenaMapKind.Desert && !_main.WorldCity.Visible,
+                $"Cut65: expected Desert switch to hide WorldCity and load Desert (map={_main.MapKind}, cityVis={_main.WorldCity.Visible})");
+            Check(_main.Atmosphere.SkyVisibility.RebuildGridCount > skyRebuildBaseline,
+                "Cut65: expected Sion->Desert to rebuild SkyVisibility for Desert");
+
+            long desertSkyRebuilds = _main.Atmosphere.SkyVisibility.RebuildGridCount;
+            _main.ReturnToMainMenu();
+            for (int i = 0; i < 2; i++)
+            {
+                await ToSignal(_main.GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            Check(_main.Atmosphere.SkyVisibility.Grid.MapKind == ArenaMapKind.Sion && _main.WorldCity.Visible && _main.Terrain.BakedTileCount == 256,
+                $"Cut65: expected Desert->Menu to restore Sion terrain (256), SkyVisibility (Sion), and WorldCity (skyVisMap={_main.Atmosphere.SkyVisibility.Grid.MapKind}, cityVis={_main.WorldCity.Visible}, tiles={_main.Terrain.BakedTileCount})");
+            Check(_main.Atmosphere.SkyVisibility.RebuildGridCount > desertSkyRebuilds,
+                "Cut65: expected Desert->Sion Menu return to rebuild SkyVisibility for Sion");
+
+            GD.Print($"SMOKE INFO: Cut65 verified (menuToLobbyMs={menuToLobbyMs:F1}, lobbyToMatchMs={lobbyToMatchMs:F1}, matchToMenuMs={matchToMenuMs:F1}, sionInvDelta={invDeltaSion}, sionKitResetDelta={kitResetDeltaSion}, sionSkyRebuildDelta={skyRebuildDeltaSion}, sionSkyForceSyncDelta={skyForceSyncDeltaSion})");
+        }
+        finally
+        {
+            _main.WorldCity.SynchronousStreaming = prevCitySync;
+            _main.Streets.SynchronousStreaming = prevStreetSync;
         }
     }
 

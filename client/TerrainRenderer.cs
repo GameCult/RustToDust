@@ -311,6 +311,9 @@ public partial class TerrainRenderer : Node3D
         : (_lastTerrain is not null && _desertEdgeDemTex is not null);
     public bool HasActiveSionOuterDem => _lastSionMap is not null && _hasSionOuterDem && _sionOuterDemTexRd is not null;
     public int SionAssetLoadCount { get; private set; }
+    public int InvalidateAllCount { get; private set; }
+    public bool IsSameSionMapBound(SionMapData? sionMap) =>
+        sionMap is not null && ReferenceEquals(_lastSionMap, sionMap) && _tiles is not null;
     public bool ActiveHasOuterDemUniform
     {
         get
@@ -550,6 +553,7 @@ public partial class TerrainRenderer : Node3D
 
     public void InvalidateAll()
     {
+        InvalidateAllCount++;
         if (_tiles is not null)
         {
             for (int tz = 0; tz < _gridCount; tz++)
@@ -598,8 +602,43 @@ public partial class TerrainRenderer : Node3D
 
     public void Sync(TerrainField terrain, SionMapData? sionMap = null)
     {
-        bool mapChanged = !ReferenceEquals(_lastTerrain, terrain) || !ReferenceEquals(_lastSionMap, sionMap);
-        if (mapChanged)
+        bool terrainRefChanged = !ReferenceEquals(_lastTerrain, terrain);
+        bool sionRefChanged = !ReferenceEquals(_lastSionMap, sionMap);
+        bool sameSionMapRebind = terrainRefChanged &&
+                                 !sionRefChanged &&
+                                 sionMap is not null &&
+                                 _lastSionMap is not null &&
+                                 _tiles is not null &&
+                                 _gridCount == terrain.TileGridCount &&
+                                 MathF.Abs(_tileSize - terrain.MapTileSize) <= 0.01f;
+        bool mapChanged = terrainRefChanged || sionRefChanged;
+        if (sameSionMapRebind)
+        {
+            var prevTerrain = _lastTerrain;
+            _lastTerrain = terrain;
+            int gridCount = terrain.TileGridCount;
+            for (int tz = 0; tz < gridCount; tz++)
+            {
+                for (int tx = 0; tx < gridCount; tx++)
+                {
+                    var t = _tiles![tx, tz];
+                    bool prevScarred = prevTerrain is not null && prevTerrain.GetTileBrushIndices(tx, tz).Count > 0;
+                    bool nextScarred = terrain.GetTileBrushIndices(tx, tz).Count > 0;
+                    if (prevScarred || nextScarred || t.LruSlotIndex >= 0)
+                    {
+                        // Sentinel -2 marks a scarred/slot-holding tile for selective rebind without resetting BakedTileCount.
+                        t.BakedStructuralVersion = -2;
+                        t.BakedVisualVersion = -2;
+                    }
+                    else
+                    {
+                        t.BakedStructuralVersion = terrain.StructuralTileVersions[tx, tz];
+                        t.BakedVisualVersion = terrain.VisualTileVersions[tx, tz];
+                    }
+                }
+            }
+        }
+        else if (mapChanged)
         {
             InvalidateAll();
             EnsureGridAllocated(terrain, sionMap);
@@ -671,6 +710,10 @@ public partial class TerrainRenderer : Node3D
                         ReleaseTileSlot(tile);
                         tile.SurfaceMat.SetShaderParameter("delta_height_tex", _neutralDeltaHeightTex);
                         tile.SurfaceMat.SetShaderParameter("delta_albedo_tex", _neutralDeltaAlbedoTex);
+                        if (tile.BakedVisualVersion == -2)
+                        {
+                            DirtyRebakes++;
+                        }
                     }
                 }
             }
@@ -685,7 +728,8 @@ public partial class TerrainRenderer : Node3D
                 var tile = _tiles[tx, tz];
                 int structVer = terrain.StructuralTileVersions[tx, tz];
                 int visVer = terrain.VisualTileVersions[tx, tz];
-                bool isUninit = tile.BakedVisualVersion < 0;
+                bool isUninit = tile.BakedVisualVersion == -1;
+                bool isDirtyRebind = tile.BakedVisualVersion == -2;
 
                 if (!wantSlot[idx])
                 {
@@ -701,7 +745,7 @@ public partial class TerrainRenderer : Node3D
                 bool isStructDirty = tile.BakedStructuralVersion != structVer;
                 bool needsSlotReacquire = tile.LruSlotIndex < 0;
 
-                if (isUninit || isStructDirty || needsSlotReacquire)
+                if (isUninit || isDirtyRebind || isStructDirty || needsSlotReacquire)
                 {
                     EnqueueTileBake(tx, tz, tile, terrain, isSion);
                     if (isUninit)

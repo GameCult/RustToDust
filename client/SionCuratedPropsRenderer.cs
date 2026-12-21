@@ -69,6 +69,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
     private SionCuratedPropCatalog? _boundCatalog;
     private (int BatchIdx, int ItemIdx)[] _slotByPropId = Array.Empty<(int, int)>();
     private byte[] _propStates = Array.Empty<byte>();
+    private SionCuratedPropDestructionState? _syncedState;
     private int _syncedRenderVersion = -1;
     private string? _boundDir;
     private bool _manifestLoaded;
@@ -147,14 +148,15 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
 
         if (destruction is not null)
         {
-            if (_syncedRenderVersion != destruction.RenderVersion)
+            if (!ReferenceEquals(_syncedState, destruction) || _syncedRenderVersion != destruction.RenderVersion)
             {
                 SyncAllStates(destruction);
             }
         }
-        else if (_syncedRenderVersion != -1)
+        else if (_syncedState is not null || _syncedRenderVersion != -1)
         {
             RepairAll();
+            _syncedState = null;
             _syncedRenderVersion = -1;
         }
 
@@ -257,6 +259,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         _boundCatalog = null;
         _slotByPropId = Array.Empty<(int, int)>();
         _propStates = Array.Empty<byte>();
+        _syncedState = null;
         _syncedRenderVersion = -1;
         TotalPropCount = 0;
         VisiblePropCount = 0;
@@ -393,7 +396,13 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
 
     public void SyncAllStates(SionCuratedPropDestructionState? state)
     {
-        if (state is null || _propStates.Length == 0)
+        if (state is null)
+        {
+            _syncedState = null;
+            _syncedRenderVersion = -1;
+            return;
+        }
+        if (_propStates.Length == 0)
         {
             return;
         }
@@ -437,6 +446,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         }
 
         DestroyedPropCount = destroyed;
+        _syncedState = state;
         _syncedRenderVersion = state.RenderVersion;
         if (needsVisibilityRefresh)
         {
@@ -517,6 +527,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         _slotByPropId = new (int, int)[catalog.Count];
         Array.Fill(_slotByPropId, (-1, -1));
         _propStates = new byte[catalog.Count];
+        _syncedState = null;
         _syncedRenderVersion = -1;
         DestroyedPropCount = 0;
 

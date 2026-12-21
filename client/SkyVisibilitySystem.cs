@@ -142,10 +142,69 @@ public sealed class SkyVisibilitySystem
     private float _pendingHalfMap;
     private float _pendingMapSize;
 
+    private bool _hasBakedStaticKey;
+    private ArenaMapKind _bakedStaticMapKind;
+    private SionCityCatalog? _bakedSionCatalog;
+    private ulong _bakedTerrainSeed;
+    private int _bakedCoverHash;
+    private bool _bakedIsPristine;
+
     public SkyVisibilityGrid Grid => _grid;
     public long FullBakeCount { get; private set; }
     public long DirtyBakeCount { get; private set; }
+    public long RebuildGridCount { get; private set; }
+    public long ForceSyncCount { get; private set; }
     public float CurrentStrength => _strength;
+
+    public bool NeedsPristineRebuildForSion(SionCityCatalog? cityCatalog) =>
+        !(_hasBakedStaticKey &&
+          _bakedStaticMapKind == ArenaMapKind.Sion &&
+          cityCatalog is not null &&
+          ReferenceEquals(_bakedSionCatalog, cityCatalog) &&
+          _bakedIsPristine);
+
+    private static bool IsPristineSionCity(SionCityDestructionState? destruction)
+    {
+        if (destruction is null)
+        {
+            return true;
+        }
+        if (destruction.RenderVersion != 0 || destruction.DamagedBuildings.Count != 0)
+        {
+            return false;
+        }
+        int[] tileVers = destruction.TileColVersions;
+        for (int i = 0; i < tileVers.Length; i++)
+        {
+            if (tileVers[i] != 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int ComputeCoverHash(IReadOnlyList<ArenaBoxSpec>? arenaCoverBoxes)
+    {
+        if (arenaCoverBoxes is null || arenaCoverBoxes.Count == 0)
+        {
+            return 0;
+        }
+        var hc = new HashCode();
+        hc.Add(arenaCoverBoxes.Count);
+        for (int i = 0; i < arenaCoverBoxes.Count; i++)
+        {
+            var b = arenaCoverBoxes[i];
+            hc.Add(b.X);
+            hc.Add(b.Y);
+            hc.Add(b.Z);
+            hc.Add(b.HalfX);
+            hc.Add(b.HalfY);
+            hc.Add(b.HalfZ);
+            hc.Add(b.IsBoundary);
+        }
+        return hc.ToHashCode();
+    }
 
     public void EnsureInitialized(Action<StringName, RenderingServer.GlobalShaderParameterType, Variant> registerGlobal)
     {
@@ -208,6 +267,27 @@ public sealed class SkyVisibilitySystem
     {
         ArgumentNullException.ThrowIfNull(terrain);
 
+        bool targetPristine = IsPristineSionCity(destruction);
+        int coverHash = mapKind == ArenaMapKind.Desert ? ComputeCoverHash(arenaCoverBoxes) : 0;
+        if (_hasBakedStaticKey && _bakedStaticMapKind == mapKind)
+        {
+            if (mapKind == ArenaMapKind.Sion &&
+                cityCatalog is not null &&
+                ReferenceEquals(_bakedSionCatalog, cityCatalog) &&
+                targetPristine &&
+                _bakedIsPristine)
+            {
+                return;
+            }
+            if (mapKind == ArenaMapKind.Desert &&
+                _bakedTerrainSeed == terrain.Seed &&
+                _bakedCoverHash == coverHash &&
+                _bakedIsPristine)
+            {
+                return;
+            }
+        }
+
         lock (_workerLock)
         {
             Interlocked.Increment(ref _mapGeneration);
@@ -219,6 +299,13 @@ public sealed class SkyVisibilitySystem
         }
 
         _grid.RebuildForMap(mapKind, terrain, cityCatalog, destruction, arenaCoverBoxes);
+        RebuildGridCount++;
+        _hasBakedStaticKey = true;
+        _bakedStaticMapKind = mapKind;
+        _bakedSionCatalog = mapKind == ArenaMapKind.Sion ? cityCatalog : null;
+        _bakedTerrainSeed = terrain.Seed;
+        _bakedCoverHash = coverHash;
+        _bakedIsPristine = targetPristine;
         PublishParamsGlobal();
 
         if (RenderingServer.GetRenderingDevice() is null)
@@ -242,6 +329,7 @@ public sealed class SkyVisibilitySystem
 
         RenderingServer.CallOnRenderThread(Callable.From(BakeFullOnRenderThread));
         RenderingServer.ForceSync();
+        ForceSyncCount++;
 
         if (_hasActiveMapTextures && _globalsRegistered && RenderingServer.Singleton is not null)
         {
@@ -266,6 +354,7 @@ public sealed class SkyVisibilitySystem
 
         if (_grid.CollectDirtyTiles(catalog, destruction))
         {
+            _bakedIsPristine = false;
             bool spawnWorker = false;
             Half[] baseHeights = _grid.BaseTerrainHeights;
             float halfMap = _grid.HalfMapSizeMeters;
