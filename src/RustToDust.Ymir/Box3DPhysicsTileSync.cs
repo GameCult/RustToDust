@@ -201,6 +201,55 @@ namespace RustToDust.Ymir
             return count;
         }
 
+        public bool AreAllActivatedTilesSynced(
+            SionCityDestructionState? city,
+            SionTreeDestructionState? trees,
+            SionFloodlightDestructionState? floodlights,
+            SionStreetCatalog? streets,
+            TerrainField? terrain)
+        {
+            const int grid = SionCityCatalog.TileGrid;
+            for (int i = 0; i < MaxTiles; i++)
+            {
+                if (city is not null && _buildingTileActivated[i] && _syncedBuildingVersions[i] != city.TileColVersions[i])
+                {
+                    return false;
+                }
+                if (trees is not null && _treeTileActivated[i] && _syncedTreeVersions[i] != trees.TileColVersions[i])
+                {
+                    return false;
+                }
+                if (floodlights is not null && _floodlightTileActivated[i] && _syncedFloodlightVersions[i] != floodlights.TileColVersions[i])
+                {
+                    return false;
+                }
+                if (terrain is not null && terrain.IsHeightmapMode)
+                {
+                    int tx = i % grid;
+                    int tz = i / grid;
+                    int stVer = terrain.StructuralTileVersions[tx, tz];
+                    if (_residentFlags[i] && _syncedStructuralVersions[i] != stVer)
+                    {
+                        return false;
+                    }
+                    if (streets is not null && _streetTileActivated[i] && _syncedStreetStructuralVersions[i] != stVer)
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        public void ClearAllPendingDirtyTiles()
+        {
+            ClearAllPendingDirtyBuildings();
+            ClearAllPendingDirtyTrees();
+            ClearAllPendingDirtyFloodlights();
+            ClearAllPendingDirtyStreets();
+            ClearAllPendingDirtyHeightfields();
+        }
+
         /// <summary>
         /// Fires a bounded background off-thread BVH pre-compilation of intact Sion building and street
         /// collision meshes radially outward from <c>(focusX, focusZ)</c>. Strictly a cache warm with
@@ -1601,6 +1650,11 @@ namespace RustToDust.Ymir
                 }
 
                 var pending = _pendingDirtyBuildings[idx];
+                if (pending is not null && pending.SnapshotVer != curVer)
+                {
+                    ClearPendingDirtyBuilding(idx);
+                    pending = null;
+                }
                 if (pending is null)
                 {
                     pending = SchedulePendingDirtyBuilding(city, idx, curVer, simTick + DirtyBuildingSwapLagTicks, asyncWorkerEnabled);
@@ -2283,6 +2337,11 @@ namespace RustToDust.Ymir
                 }
 
                 var pending = _pendingDirtyTrees[idx];
+                if (pending is not null && pending.SnapshotVer != curVer)
+                {
+                    ClearPendingDirtyTree(idx);
+                    pending = null;
+                }
                 if (pending is null)
                 {
                     pending = SchedulePendingDirtyTree(trees, idx, curVer, simTick, asyncWorkerEnabled);
@@ -2914,6 +2973,11 @@ namespace RustToDust.Ymir
                 }
 
                 var pending = _pendingDirtyFloodlights[idx];
+                if (pending is not null && pending.SnapshotVer != curVer)
+                {
+                    ClearPendingDirtyFloodlight(idx);
+                    pending = null;
+                }
                 if (pending is null)
                 {
                     pending = SchedulePendingDirtyFloodlight(floodlights, idx, curVer, simTick, asyncWorkerEnabled);
@@ -3650,6 +3714,11 @@ namespace RustToDust.Ymir
                 }
 
                 var pending = _pendingDirtyStreets[idx];
+                if (pending is not null && pending.SnapshotVer != curVer)
+                {
+                    ClearPendingDirtyStreet(idx);
+                    pending = null;
+                }
                 if (pending is null)
                 {
                     if (newSchedulesThisTick >= maxNewSchedulesThisTick ||
@@ -4913,6 +4982,7 @@ namespace RustToDust.Ymir
                 }
                 else if (bestKind == 2)
                 {
+                    ClearPendingDirtyTree(bestIdx);
                     world.RemoveBody(_treeHandles[bestIdx]);
                     _treeHandles[bestIdx] = default;
                     _treeResidentFlags[bestIdx] = false;
@@ -4922,6 +4992,7 @@ namespace RustToDust.Ymir
                 }
                 else if (bestKind == 3)
                 {
+                    ClearPendingDirtyStreet(bestIdx);
                     world.RemoveBody(_streetHandles[bestIdx]);
                     _streetHandles[bestIdx] = default;
                     _streetResidentFlags[bestIdx] = false;
@@ -4931,6 +5002,7 @@ namespace RustToDust.Ymir
                 }
                 else
                 {
+                    ClearPendingDirtyFloodlight(bestIdx);
                     world.RemoveBody(_floodlightHandles[bestIdx]);
                     _floodlightHandles[bestIdx] = default;
                     _floodlightResidentFlags[bestIdx] = false;

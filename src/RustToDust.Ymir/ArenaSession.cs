@@ -321,6 +321,7 @@ namespace RustToDust.Ymir
 
         public void RepairArenaScars()
         {
+            _tileSync.ClearAllPendingDirtyTiles();
             State.RepairArenaScars();
             if (State.Terrain.IsHeightmapMode)
             {

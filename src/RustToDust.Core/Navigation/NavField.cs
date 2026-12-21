@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace RustToDust.Core.Navigation
@@ -193,7 +194,8 @@ namespace RustToDust.Core.Navigation
         private int[][]? _backComponentId;
         private byte[]? _backGiantComponentMask;
         private int[]? _backBfsQueue;
-        private Task<AsyncNavRefreshResult>? _navRefreshTask;
+        private Task<AsyncNavRefreshResult?>? _navRefreshTask;
+        private CancellationTokenSource? _navRefreshCts;
 
         private sealed class AsyncNavRefreshResult
         {
@@ -681,7 +683,29 @@ namespace RustToDust.Core.Navigation
         public void Refresh(MatchState state, int maxRebuildPopsPerTick = DefaultRebuildPopsPerTick)
         {
             ArgumentNullException.ThrowIfNull(state);
-            _navRefreshTask = null;
+            if (_navRefreshTask is { } inFlight)
+            {
+                try
+                {
+                    _navRefreshCts?.Cancel();
+                }
+                catch
+                {
+                }
+                try
+                {
+                    if (!inFlight.IsCompleted)
+                    {
+                        inFlight.Wait();
+                    }
+                }
+                catch
+                {
+                }
+                _navRefreshTask = null;
+                _navRefreshCts?.Dispose();
+                _navRefreshCts = null;
+            }
             long t0 = Stopwatch.GetTimestamp();
             LastRefreshResampledCells = 0;
 
@@ -759,6 +783,8 @@ namespace RustToDust.Core.Navigation
                 }
 
                 _navRefreshTask = null;
+                _navRefreshCts?.Dispose();
+                _navRefreshCts = null;
                 if (inFlight.IsCompletedSuccessfully && inFlight.Result is { } res)
                 {
                     bool committed = res.OccupancyPayload is null ||
@@ -870,6 +896,23 @@ namespace RustToDust.Core.Navigation
             {
                 terrainSnap.CaptureTilesForRect(-_halfExtent, -_halfExtent, _halfExtent, _halfExtent);
             }
+            else if (extraDirtyCells.Length > 0)
+            {
+                float minX = float.PositiveInfinity;
+                float minZ = float.PositiveInfinity;
+                float maxX = float.NegativeInfinity;
+                float maxZ = float.NegativeInfinity;
+                for (int i = 0; i < extraDirtyCells.Length; i++)
+                {
+                    CellToWorld(extraDirtyCells[i], out float wx, out float wz);
+                    if (wx < minX) minX = wx;
+                    if (wx > maxX) maxX = wx;
+                    if (wz < minZ) minZ = wz;
+                    if (wz > maxZ) maxZ = wz;
+                }
+                float cellPad = CellSizeMeters + 4f;
+                terrainSnap.CaptureTilesForRect(minX - cellPad, minZ - cellPad, maxX + cellPad, maxZ + cellPad);
+            }
 
             _backOpenMask ??= new byte[CellCount];
             var workOpenMask = _backOpenMask;
@@ -914,6 +957,9 @@ namespace RustToDust.Core.Navigation
             float halfExtent = _halfExtent;
             int[] dirCellOffsets = _dirCellOffsets;
 
+            var cts = new CancellationTokenSource();
+            var ct = cts.Token;
+            _navRefreshCts = cts;
             _navRefreshTask = Task.Run(() => RunAsyncNavRefreshOffThread(
                 occupancy,
                 occPayload,
@@ -930,12 +976,13 @@ namespace RustToDust.Core.Navigation
                 gridRes,
                 cellCount,
                 halfExtent,
-                dirCellOffsets));
+                dirCellOffsets,
+                ct));
 
             LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
         }
 
-        private static AsyncNavRefreshResult RunAsyncNavRefreshOffThread(
+        private static AsyncNavRefreshResult? RunAsyncNavRefreshOffThread(
             StaticOccupancy occupancy,
             AsyncOccupancyRefreshPayload? occPayload,
             TerrainTileHeightSnapshot terrainSnap,
@@ -951,11 +998,20 @@ namespace RustToDust.Core.Navigation
             int gridRes,
             int cellCount,
             float halfExtent,
-            int[] dirCellOffsets)
+            int[] dirCellOffsets,
+            CancellationToken ct)
         {
+            if (ct.IsCancellationRequested)
+            {
+                return null;
+            }
             if (occPayload is not null)
             {
                 occupancy.ExecuteAsyncRefreshOffThread(occPayload);
+            }
+            if (ct.IsCancellationRequested)
+            {
+                return null;
             }
 
             var isDirty = new bool[cellCount];

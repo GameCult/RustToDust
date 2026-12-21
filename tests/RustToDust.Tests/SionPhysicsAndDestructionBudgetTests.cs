@@ -13,6 +13,7 @@ using Ymir.Box3D;
 
 namespace RustToDust.Tests
 {
+    [Collection("SionPerfSerial")]
     public sealed class SionPhysicsAndDestructionBudgetTests
     {
         private readonly ITestOutputHelper _output;
@@ -855,7 +856,7 @@ namespace RustToDust.Tests
                 Assert.Equal(BitConverter.SingleToInt32Bits(a.Yaw), BitConverter.SingleToInt32Bits(b.Yaw));
             }
 
-            // Converged static collision geometry matches between sync and async warm sessions
+            // Converged static collision geometry matches between sync, sync2, and async warm sessions
             var origin = new Vector3(0.5f * (b0.BoundsMin.X + b0.BoundsMax.X), b0.BoundsMax.Y + 4.0f, 0.5f * (b0.BoundsMin.Z + b0.BoundsMax.Z));
             for (int r = 0; r < 16; r++)
             {
@@ -863,7 +864,9 @@ namespace RustToDust.Tests
                 var delta = new Vector3(MathF.Cos(ang) * 40f, -12f, MathF.Sin(ang) * 40f);
                 Box3DSoaRayHit hitA = syncSession.CastWorldRayClosest(origin, delta);
                 Box3DSoaRayHit hitB = syncSession2.CastWorldRayClosest(origin, delta);
+                Box3DSoaRayHit hitWarm = warmSession.CastWorldRayClosest(origin, delta);
                 Assert.Equal(hitA.Hit, hitB.Hit);
+                Assert.Equal(hitA.Hit, hitWarm.Hit);
                 if (hitA.Hit)
                 {
                     Assert.Equal(hitA.StableId, hitB.StableId);
@@ -871,6 +874,12 @@ namespace RustToDust.Tests
                     Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.X), BitConverter.SingleToInt32Bits(hitB.Point.X));
                     Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Y), BitConverter.SingleToInt32Bits(hitB.Point.Y));
                     Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Z), BitConverter.SingleToInt32Bits(hitB.Point.Z));
+
+                    Assert.Equal(hitA.StableId, hitWarm.StableId);
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Fraction), BitConverter.SingleToInt32Bits(hitWarm.Fraction));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.X), BitConverter.SingleToInt32Bits(hitWarm.Point.X));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Y), BitConverter.SingleToInt32Bits(hitWarm.Point.Y));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Z), BitConverter.SingleToInt32Bits(hitWarm.Point.Z));
                 }
             }
         }

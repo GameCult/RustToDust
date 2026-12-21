@@ -10,6 +10,12 @@ using Xunit.Abstractions;
 
 namespace RustToDust.Tests
 {
+    [CollectionDefinition("SionPerfSerial", DisableParallelization = true)]
+    public sealed class SionPerfSerialCollection
+    {
+    }
+
+    [Collection("SionPerfSerial")]
     public sealed class Cut63AsyncDestructionStressTests
     {
         private readonly ITestOutputHelper _output;
@@ -292,11 +298,17 @@ namespace RustToDust.Tests
 
         private static bool HasAnyUnsyncedActivatedTiles(ArenaSession session)
         {
-            var city = session.State.SionCity;
-            if (city is null) return false;
-            // CountPendingDirtyTiles() covers all scheduled dirty building/tree/floodlight/street/heightfield tiles.
-            // Because StepDirty* schedules every unsynced activated tile on each tick, 0 pending after a Step means synced.
-            return session.TileSync.CountPendingDirtyTiles() > 0;
+            var state = session.State;
+            if (session.TileSync.CountPendingDirtyTiles() > 0)
+            {
+                return true;
+            }
+            return !session.TileSync.AreAllActivatedTilesSynced(
+                state.SionCity,
+                state.SionTrees,
+                state.SionFloodlights,
+                state.SionMap?.Streets,
+                state.Terrain);
         }
     }
 }
