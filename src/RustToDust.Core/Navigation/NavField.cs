@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace RustToDust.Core.Navigation
 {
@@ -175,16 +177,43 @@ namespace RustToDust.Core.Navigation
         private float _finalCenterZ;
         private float _finalRadius;
 
-        private readonly byte[] _openMask;
-        private readonly byte[][] _edgeMask;
-        private readonly byte[] _giantComponentMask;
-        private readonly int[][] _componentId;
-        private readonly int[] _nextComponentId;
-        private readonly int[] _giantComponentId;
-        private readonly List<int>[] _componentSizes;
+        private byte[] _openMask;
+        private byte[][] _edgeMask;
+        private byte[] _giantComponentMask;
+        private int[][] _componentId;
+        private int[] _nextComponentId;
+        private int[] _giantComponentId;
+        private List<int>[] _componentSizes;
         private readonly List<int>[] _mergeEdgeCellsScratch;
         private readonly int[] _bfsQueue;
-        private readonly float[] _cellHeight;
+        private float[] _cellHeight;
+
+        private byte[]? _backOpenMask;
+        private byte[][]? _backEdgeMask;
+        private float[]? _backCellHeight;
+        private int[][]? _backComponentId;
+        private byte[]? _backGiantComponentMask;
+        private int[]? _backBfsQueue;
+        private Task<AsyncNavRefreshResult?>? _navRefreshTask;
+        private CancellationTokenSource? _navRefreshCts;
+
+        private sealed class AsyncNavRefreshResult
+        {
+            public AsyncOccupancyRefreshPayload? OccupancyPayload;
+            public byte[] OpenMask = Array.Empty<byte>();
+            public byte[][] EdgeMask = Array.Empty<byte[]>();
+            public float[] CellHeight = Array.Empty<float>();
+            public int[][]? ComponentId;
+            public byte[]? GiantComponentMask;
+            public int[]? NextComponentId;
+            public int[]? GiantComponentId;
+            public List<int>[]? ComponentSizes;
+            public int ResampledCells;
+            public bool AnyTopologyChanged;
+            public bool RanComponentBfs;
+        }
+
+        public bool IsAsyncRefreshInFlight => _navRefreshTask is not null && !_navRefreshTask.IsCompleted;
 
         private float[][] _ringCost;
         private sbyte[][] _ringDir;
@@ -276,10 +305,18 @@ namespace RustToDust.Core.Navigation
             {
                 _backRingCost = new float[GroundMobilityCount][];
                 _backRingDir = new sbyte[GroundMobilityCount][];
+                _backOpenMask = new byte[CellCount];
+                _backEdgeMask = new byte[GroundMobilityCount][];
+                _backCellHeight = new float[CellCount];
+                _backComponentId = new int[GroundMobilityCount][];
+                _backGiantComponentMask = new byte[CellCount];
+                _backBfsQueue = new int[CellCount];
                 for (int m = 0; m < GroundMobilityCount; m++)
                 {
                     _backRingCost[m] = new float[CellCount];
                     _backRingDir[m] = new sbyte[CellCount];
+                    _backEdgeMask[m] = new byte[CellCount];
+                    _backComponentId[m] = new int[CellCount];
                 }
                 _rebuildHeap = new NavMinHeap(2048);
                 InitializeRingFieldInternal(state);
@@ -646,6 +683,29 @@ namespace RustToDust.Core.Navigation
         public void Refresh(MatchState state, int maxRebuildPopsPerTick = DefaultRebuildPopsPerTick)
         {
             ArgumentNullException.ThrowIfNull(state);
+            if (_navRefreshTask is { } inFlight)
+            {
+                try
+                {
+                    _navRefreshCts?.Cancel();
+                }
+                catch
+                {
+                }
+                try
+                {
+                    if (!inFlight.IsCompleted)
+                    {
+                        inFlight.Wait();
+                    }
+                }
+                catch
+                {
+                }
+                _navRefreshTask = null;
+                _navRefreshCts?.Dispose();
+                _navRefreshCts = null;
+            }
             long t0 = Stopwatch.GetTimestamp();
             LastRefreshResampledCells = 0;
 
@@ -691,6 +751,619 @@ namespace RustToDust.Core.Navigation
             }
 
             LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+        }
+
+        /// <summary>
+        /// Zero-hitch coalesced single-flight async refresh for live simulation ticks.
+        /// When <paramref name="asyncEnabled"/> is false, falls back to deterministic synchronous <see cref="Refresh"/>.
+        /// Never blocks on in-flight background work: swaps completed arrays atomically on the next tick when ready.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public void StepAsyncRefresh(
+            MatchState state,
+            bool asyncEnabled,
+            int maxRebuildPopsPerTick = DefaultRebuildPopsPerTick)
+        {
+            ArgumentNullException.ThrowIfNull(state);
+            if (!asyncEnabled || !state.Occupancy.IsTiledSion)
+            {
+                Refresh(state, maxRebuildPopsPerTick);
+                return;
+            }
+
+            long t0 = Stopwatch.GetTimestamp();
+            LastRefreshResampledCells = 0;
+
+            if (_navRefreshTask is { } inFlight)
+            {
+                if (!inFlight.IsCompleted)
+                {
+                    LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+                    return;
+                }
+
+                _navRefreshTask = null;
+                _navRefreshCts?.Dispose();
+                _navRefreshCts = null;
+                if (inFlight.IsCompletedSuccessfully && inFlight.Result is { } res)
+                {
+                    bool committed = res.OccupancyPayload is null ||
+                                     state.Occupancy.CommitAsyncRefresh(state, res.OccupancyPayload);
+                    if (committed)
+                    {
+                        (_openMask, _backOpenMask) = (res.OpenMask, _openMask);
+                        (_edgeMask, _backEdgeMask) = (res.EdgeMask, _edgeMask);
+                        (_cellHeight, _backCellHeight) = (res.CellHeight, _cellHeight);
+                        if (res.RanComponentBfs &&
+                            res.ComponentId is not null &&
+                            res.GiantComponentMask is not null &&
+                            res.NextComponentId is not null &&
+                            res.GiantComponentId is not null &&
+                            res.ComponentSizes is not null)
+                        {
+                            (_componentId, _backComponentId) = (res.ComponentId, _componentId);
+                            (_giantComponentMask, _backGiantComponentMask) = (res.GiantComponentMask, _giantComponentMask);
+                            _nextComponentId = res.NextComponentId;
+                            _giantComponentId = res.GiantComponentId;
+                            _componentSizes = res.ComponentSizes;
+                            _pendingComponentRecomputeMask = 0;
+                        }
+
+                        _lastOccupancyVersion = state.Occupancy.Version;
+                        _lastAppliedDirtySeq = state.Occupancy.AppliedDirtySeq;
+                        _lastOccupancyResetEpoch = state.Occupancy.ResetEpoch;
+
+                        if (res.ResampledCells > 0)
+                        {
+                            LastRefreshResampledCells = res.ResampledCells;
+                        }
+
+                        if (res.AnyTopologyChanged)
+                        {
+                            Version++;
+                            if (!_rebuildActive)
+                            {
+                                StartRingRebuild();
+                            }
+                            else
+                            {
+                                _rebuildQueued = true;
+                            }
+                        }
+
+                        if (_rebuildActive &&
+                            !res.RanComponentBfs &&
+                            (res.ResampledCells == 0 || maxRebuildPopsPerTick == int.MaxValue))
+                        {
+                            StepRingRebuild(maxRebuildPopsPerTick);
+                        }
+                    }
+                }
+
+                LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+                return;
+            }
+
+            bool occHasPending = state.Occupancy.HasPendingDirtyWork(state);
+            bool occVersionAdvanced = state.Occupancy.Version != _lastOccupancyVersion;
+            if (!occHasPending && !occVersionAdvanced && _dirtyCells.Count == 0 && _pendingComponentRecomputeMask == 0)
+            {
+                if (_rebuildActive)
+                {
+                    StepRingRebuild(maxRebuildPopsPerTick);
+                }
+                LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+                return;
+            }
+
+            var terrainSnap = new TerrainTileHeightSnapshot(state.Terrain);
+            var occPayload = occHasPending
+                ? state.Occupancy.CaptureAsyncRefreshPayload(state, terrainSnap)
+                : null;
+
+            bool fullReset = occPayload is { AnyReset: true } ||
+                             (occVersionAdvanced && state.Occupancy.ResetEpoch != _lastOccupancyResetEpoch);
+
+            const float pad = GroundTraversal.ObstaclePadMeters + CellSizeMeters;
+            if (!fullReset && occVersionAdvanced)
+            {
+                var rects = state.Occupancy.AppliedDirtyRects;
+                int targetSeq = state.Occupancy.AppliedDirtySeq;
+                for (int i = _lastAppliedDirtySeq; i < targetSeq; i++)
+                {
+                    var r = rects[i];
+                    MarkRectDirty(r.MinX - pad, r.MinZ - pad, r.MaxX + pad, r.MaxZ + pad);
+                    terrainSnap.CaptureTilesForRect(r.MinX - pad - 4f, r.MinZ - pad - 4f, r.MaxX + pad + 4f, r.MaxZ + pad + 4f);
+                }
+            }
+
+            int[] extraDirtyCells;
+            if (_dirtyCells.Count > 0)
+            {
+                extraDirtyCells = _dirtyCells.ToArray();
+                for (int i = 0; i < extraDirtyCells.Length; i++)
+                {
+                    _isCellDirty[extraDirtyCells[i]] = false;
+                }
+                _dirtyCells.Clear();
+            }
+            else
+            {
+                extraDirtyCells = Array.Empty<int>();
+            }
+
+            if (fullReset)
+            {
+                terrainSnap.CaptureTilesForRect(-_halfExtent, -_halfExtent, _halfExtent, _halfExtent);
+            }
+            else if (extraDirtyCells.Length > 0)
+            {
+                float minX = float.PositiveInfinity;
+                float minZ = float.PositiveInfinity;
+                float maxX = float.NegativeInfinity;
+                float maxZ = float.NegativeInfinity;
+                for (int i = 0; i < extraDirtyCells.Length; i++)
+                {
+                    CellToWorld(extraDirtyCells[i], out float wx, out float wz);
+                    if (wx < minX) minX = wx;
+                    if (wx > maxX) maxX = wx;
+                    if (wz < minZ) minZ = wz;
+                    if (wz > maxZ) maxZ = wz;
+                }
+                float cellPad = CellSizeMeters + 4f;
+                terrainSnap.CaptureTilesForRect(minX - cellPad, minZ - cellPad, maxX + cellPad, maxZ + cellPad);
+            }
+
+            _backOpenMask ??= new byte[CellCount];
+            var workOpenMask = _backOpenMask;
+            Buffer.BlockCopy(_openMask, 0, workOpenMask, 0, CellCount);
+
+            if (_backEdgeMask is null)
+            {
+                _backEdgeMask = new byte[GroundMobilityCount][];
+                for (int m = 0; m < GroundMobilityCount; m++)
+                {
+                    _backEdgeMask[m] = new byte[CellCount];
+                }
+            }
+            var workEdgeMask = _backEdgeMask;
+            for (int m = 0; m < GroundMobilityCount; m++)
+            {
+                Buffer.BlockCopy(_edgeMask[m], 0, workEdgeMask[m], 0, CellCount);
+            }
+
+            _backCellHeight ??= new float[CellCount];
+            var workCellHeight = _backCellHeight;
+            Buffer.BlockCopy(_cellHeight, 0, workCellHeight, 0, CellCount * sizeof(float));
+
+            if (_backComponentId is null)
+            {
+                _backComponentId = new int[GroundMobilityCount][];
+                for (int m = 0; m < GroundMobilityCount; m++)
+                {
+                    _backComponentId[m] = new int[CellCount];
+                }
+            }
+            var workComponentId = _backComponentId;
+            _backGiantComponentMask ??= new byte[CellCount];
+            var workGiantMask = _backGiantComponentMask;
+            _backBfsQueue ??= new int[CellCount];
+            var workBfsQueue = _backBfsQueue;
+
+            int pendingCompMask = _pendingComponentRecomputeMask;
+            var occupancy = state.Occupancy;
+            int gridRes = GridRes;
+            int cellCount = CellCount;
+            float halfExtent = _halfExtent;
+            int[] dirCellOffsets = _dirCellOffsets;
+
+            var cts = new CancellationTokenSource();
+            var ct = cts.Token;
+            _navRefreshCts = cts;
+            _navRefreshTask = Task.Run(() => RunAsyncNavRefreshOffThread(
+                occupancy,
+                occPayload,
+                terrainSnap,
+                fullReset,
+                extraDirtyCells,
+                pendingCompMask,
+                workOpenMask,
+                workEdgeMask,
+                workCellHeight,
+                workComponentId,
+                workGiantMask,
+                workBfsQueue,
+                gridRes,
+                cellCount,
+                halfExtent,
+                dirCellOffsets,
+                ct));
+
+            LastRefreshMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+        }
+
+        private static AsyncNavRefreshResult? RunAsyncNavRefreshOffThread(
+            StaticOccupancy occupancy,
+            AsyncOccupancyRefreshPayload? occPayload,
+            TerrainTileHeightSnapshot terrainSnap,
+            bool fullReset,
+            int[] extraDirtyCells,
+            int pendingCompMask,
+            byte[] workOpenMask,
+            byte[][] workEdgeMask,
+            float[] workCellHeight,
+            int[][] workCompIds,
+            byte[] workGiantMask,
+            int[] workBfsQueue,
+            int gridRes,
+            int cellCount,
+            float halfExtent,
+            int[] dirCellOffsets,
+            CancellationToken ct)
+        {
+            if (ct.IsCancellationRequested)
+            {
+                return null;
+            }
+            if (occPayload is not null)
+            {
+                occupancy.ExecuteAsyncRefreshOffThread(occPayload);
+            }
+            if (ct.IsCancellationRequested)
+            {
+                return null;
+            }
+
+            var isDirty = new bool[cellCount];
+            var dirtyList = new List<int>(Math.Max(256, extraDirtyCells.Length));
+
+            if (fullReset)
+            {
+                for (int i = 0; i < cellCount; i++)
+                {
+                    isDirty[i] = true;
+                    dirtyList.Add(i);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < extraDirtyCells.Length; i++)
+                {
+                    int idx = extraDirtyCells[i];
+                    if ((uint)idx < (uint)cellCount && !isDirty[idx])
+                    {
+                        isDirty[idx] = true;
+                        dirtyList.Add(idx);
+                    }
+                }
+
+                if (occPayload is not null)
+                {
+                    const float pad = GroundTraversal.ObstaclePadMeters + CellSizeMeters;
+                    for (int rIdx = 0; rIdx < occPayload.RectSnapshots.Length; rIdx++)
+                    {
+                        var r = occPayload.RectSnapshots[rIdx].Rect;
+                        float minX = r.MinX - pad;
+                        float minZ = r.MinZ - pad;
+                        float maxX = r.MaxX + pad;
+                        float maxZ = r.MaxZ + pad;
+                        int cx0 = Math.Clamp((int)MathF.Floor((minX + halfExtent) / CellSizeMeters), 0, gridRes - 1);
+                        int cx1 = Math.Clamp((int)MathF.Floor((maxX + halfExtent) / CellSizeMeters), 0, gridRes - 1);
+                        int cz0 = Math.Clamp((int)MathF.Floor((minZ + halfExtent) / CellSizeMeters), 0, gridRes - 1);
+                        int cz1 = Math.Clamp((int)MathF.Floor((maxZ + halfExtent) / CellSizeMeters), 0, gridRes - 1);
+                        for (int cz = cz0; cz <= cz1; cz++)
+                        {
+                            int row = cz * gridRes;
+                            for (int cx = cx0; cx <= cx1; cx++)
+                            {
+                                int idx = row + cx;
+                                if (!isDirty[idx])
+                                {
+                                    isDirty[idx] = true;
+                                    dirtyList.Add(idx);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            float openBound = halfExtent - GroundTraversal.ObstaclePadMeters;
+            ulong[]?[]? detachedBlocked = occPayload?.DetachedBlocked;
+            bool anyTopologyChanged = false;
+            int n = dirtyList.Count;
+
+            for (int i = 0; i < n; i++)
+            {
+                int idx = dirtyList[i];
+                int cx = idx % gridRes;
+                int cz = idx / gridRes;
+                float wx = -halfExtent + (cx + 0.5f) * CellSizeMeters;
+                float wz = -halfExtent + (cz + 0.5f) * CellSizeMeters;
+
+                byte oldOpen = workOpenMask[idx];
+                bool isOpen = MathF.Abs(wx) <= openBound &&
+                              MathF.Abs(wz) <= openBound &&
+                              (detachedBlocked is not null
+                                  ? !occupancy.IsBlockedDetached(wx, wz, GroundTraversal.ObstaclePadMeters, detachedBlocked)
+                                  : !occupancy.IsBlocked(wx, wz, GroundTraversal.ObstaclePadMeters));
+                byte newOpen = isOpen ? (byte)1 : (byte)0;
+                workOpenMask[idx] = newOpen;
+                workCellHeight[idx] = terrainSnap.SampleHeight(wx, wz);
+                if (oldOpen != newOpen)
+                {
+                    anyTopologyChanged = true;
+                }
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                int idx = dirtyList[i];
+                int cx = idx % gridRes;
+                int cz = idx / gridRes;
+                float curX = -halfExtent + (cx + 0.5f) * CellSizeMeters;
+                float curZ = -halfExtent + (cz + 0.5f) * CellSizeMeters;
+                bool curOpen = workOpenMask[idx] != 0;
+
+                for (int d = 0; d < 8; d++)
+                {
+                    int nx = cx + Dx[d];
+                    int nz = cz + Dz[d];
+                    byte dirBit = (byte)(1 << d);
+
+                    if ((uint)nx >= (uint)gridRes || (uint)nz >= (uint)gridRes)
+                    {
+                        for (int m = 0; m < GroundMobilityCount; m++)
+                        {
+                            if ((workEdgeMask[m][idx] & dirBit) != 0)
+                            {
+                                workEdgeMask[m][idx] &= (byte)~dirBit;
+                                anyTopologyChanged = true;
+                            }
+                        }
+                        continue;
+                    }
+
+                    int nb = nz * gridRes + nx;
+                    bool nbOpen = workOpenMask[nb] != 0;
+                    if (curOpen && nbOpen && isDirty[nb] && nb < idx)
+                    {
+                        continue;
+                    }
+
+                    byte newMobMask = 0;
+                    if (curOpen && nbOpen)
+                    {
+                        float nbX = -halfExtent + (nx + 0.5f) * CellSizeMeters;
+                        float nbZ = -halfExtent + (nz + 0.5f) * CellSizeMeters;
+                        newMobMask = EvaluateOpenStepMobilityMaskFromSnapshot(terrainSnap, curX, curZ, nbX, nbZ);
+                    }
+
+                    byte oppBit = (byte)(1 << OppositeDir[d]);
+                    for (int m = 0; m < GroundMobilityCount; m++)
+                    {
+                        byte[] edges = workEdgeMask[m];
+                        bool oldEdge = (edges[idx] & dirBit) != 0;
+                        bool newEdge = (newMobMask & (1 << m)) != 0;
+                        if (newEdge)
+                        {
+                            edges[idx] |= dirBit;
+                            edges[nb] |= oppBit;
+                        }
+                        else
+                        {
+                            edges[idx] &= (byte)~dirBit;
+                            edges[nb] &= (byte)~oppBit;
+                        }
+                        if (oldEdge != newEdge)
+                        {
+                            anyTopologyChanged = true;
+                        }
+                    }
+                }
+            }
+
+            var result = new AsyncNavRefreshResult
+            {
+                OccupancyPayload = occPayload,
+                OpenMask = workOpenMask,
+                EdgeMask = workEdgeMask,
+                CellHeight = workCellHeight,
+                ResampledCells = n,
+                AnyTopologyChanged = anyTopologyChanged,
+                RanComponentBfs = false,
+            };
+
+            if (anyTopologyChanged || pendingCompMask != 0)
+            {
+                Array.Clear(workGiantMask);
+                var nextCompIds = new int[GroundMobilityCount];
+                var giantCompIds = new int[GroundMobilityCount];
+                var compSizes = new List<int>[GroundMobilityCount];
+
+                for (int m = 0; m < GroundMobilityCount; m++)
+                {
+                    Array.Clear(workCompIds[m]);
+                    compSizes[m] = new List<int>(64);
+                    ComputeComponentsForMobilityStatic(
+                        m,
+                        gridRes,
+                        cellCount,
+                        workOpenMask,
+                        workEdgeMask[m],
+                        dirCellOffsets,
+                        workBfsQueue,
+                        workCompIds[m],
+                        workGiantMask,
+                        compSizes[m],
+                        out nextCompIds[m],
+                        out giantCompIds[m]);
+                }
+
+                result.ComponentId = workCompIds;
+                result.GiantComponentMask = workGiantMask;
+                result.NextComponentId = nextCompIds;
+                result.GiantComponentId = giantCompIds;
+                result.ComponentSizes = compSizes;
+                result.RanComponentBfs = true;
+            }
+
+            return result;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void ComputeComponentsForMobilityStatic(
+            int m,
+            int gridRes,
+            int cellCount,
+            byte[] openMask,
+            byte[] edges,
+            int[] dirOffsets,
+            int[] queue,
+            int[] compIds,
+            byte[] giantMask,
+            List<int> sizes,
+            out int nextCompIdOut,
+            out int giantCompIdOut)
+        {
+            sizes.Clear();
+            sizes.Add(0);
+            byte bit = (byte)(1 << m);
+            int nextCompId = 1;
+            int bestCompId = 0;
+            int bestSize = 0;
+
+            for (int start = 0; start < cellCount; start++)
+            {
+                if (openMask[start] == 0 || compIds[start] != 0)
+                {
+                    continue;
+                }
+
+                int compId = nextCompId++;
+                int head = 0;
+                int tail = 0;
+                compIds[start] = compId;
+                queue[tail++] = start;
+
+                while (head < tail)
+                {
+                    int cur = queue[head++];
+                    uint edgeBits = edges[cur];
+                    while (edgeBits != 0)
+                    {
+                        int d = BitOperations.TrailingZeroCount(edgeBits);
+                        edgeBits &= edgeBits - 1;
+                        int nb = cur + dirOffsets[d];
+                        if (compIds[nb] != 0)
+                        {
+                            continue;
+                        }
+                        if (d >= 4 &&
+                            (openMask[cur + Dx[d]] == 0 || openMask[cur + Dz[d] * gridRes] == 0))
+                        {
+                            continue;
+                        }
+                        compIds[nb] = compId;
+                        queue[tail++] = nb;
+                    }
+                }
+
+                sizes.Add(tail);
+                if (tail > bestSize)
+                {
+                    bestSize = tail;
+                    bestCompId = compId;
+                }
+            }
+
+            nextCompIdOut = nextCompId;
+            giantCompIdOut = bestCompId;
+
+            if (bestCompId > 0)
+            {
+                for (int i = 0; i < cellCount; i++)
+                {
+                    if (compIds[i] == bestCompId)
+                    {
+                        giantMask[i] |= bit;
+                    }
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static byte EvaluateOpenStepMobilityMaskFromSnapshot(
+            TerrainTileHeightSnapshot terrain,
+            float x0,
+            float z0,
+            float x1,
+            float z1)
+        {
+            if (x0 > x1 || (x0 == x1 && z0 > z1))
+            {
+                (x0, x1) = (x1, x0);
+                (z0, z1) = (z1, z0);
+            }
+
+            float dx = x1 - x0;
+            float dz = z1 - z0;
+            float dist = MathF.Sqrt(dx * dx + dz * dz);
+            float maxRise2m;
+            float overallGrade;
+            if (dist <= 1e-4f)
+            {
+                maxRise2m = 0f;
+                overallGrade = 0f;
+            }
+            else
+            {
+                int steps = Math.Max(1, (int)MathF.Ceiling(dist * (1f / GroundTraversal.StepSampleIntervalMeters)));
+                float step = dist / steps;
+                int windowSteps = Math.Min(steps, Math.Max(1, (int)MathF.Round(GroundTraversal.StepWindowMeters / step)));
+                int bufSize = windowSteps + 1;
+                Span<float> ring = stackalloc float[bufSize];
+
+                float h0 = terrain.SampleHeight(x0, z0);
+                float hLast = terrain.SampleHeight(x1, z1);
+                ring[0] = h0;
+
+                float invSteps = 1f / steps;
+                float maxRise = 0f;
+                for (int s = 1; s <= steps; s++)
+                {
+                    float hs = s == steps
+                        ? hLast
+                        : terrain.SampleHeight(x0 + dx * (s * invSteps), z0 + dz * (s * invSteps));
+                    ring[s % bufSize] = hs;
+                    if (s >= windowSteps)
+                    {
+                        float rise = MathF.Abs(hs - ring[(s - windowSteps) % bufSize]);
+                        if (rise > maxRise)
+                        {
+                            maxRise = rise;
+                        }
+                    }
+                }
+
+                maxRise2m = maxRise;
+                overallGrade = MathF.Abs(hLast - h0) / dist;
+            }
+
+            byte mask = 0;
+            if (maxRise2m <= GroundTraversal.ClimbRise2m(MobilityKind.Wheeled) && overallGrade <= GroundTraversal.MaxGrade(MobilityKind.Wheeled))
+            {
+                mask |= 1 << 0;
+            }
+            if (maxRise2m <= GroundTraversal.ClimbRise2m(MobilityKind.Tracked) && overallGrade <= GroundTraversal.MaxGrade(MobilityKind.Tracked))
+            {
+                mask |= 1 << 1;
+            }
+            if (maxRise2m <= GroundTraversal.ClimbRise2m(MobilityKind.Walker) && overallGrade <= GroundTraversal.MaxGrade(MobilityKind.Walker))
+            {
+                mask |= 1 << 2;
+            }
+            return mask;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]

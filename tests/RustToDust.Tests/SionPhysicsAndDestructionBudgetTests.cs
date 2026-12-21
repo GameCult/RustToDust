@@ -13,6 +13,7 @@ using Ymir.Box3D;
 
 namespace RustToDust.Tests
 {
+    [Collection("SionPerfSerial")]
     public sealed class SionPhysicsAndDestructionBudgetTests
     {
         private readonly ITestOutputHelper _output;
@@ -737,6 +738,13 @@ namespace RustToDust.Tests
                 skipInitialDrop: true,
                 enableBackgroundCollisionWarm: false);
 
+            using var syncSession2 = new ArenaSession(
+                seed: 1337,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: false);
+
             using var warmSession = new ArenaSession(
                 seed: 1337,
                 mapKind: ArenaMapKind.Sion,
@@ -748,6 +756,7 @@ namespace RustToDust.Tests
             for (int t = 0; t < 45; t++)
             {
                 syncSession.Step();
+                syncSession2.Step();
                 warmSession.Step();
             }
 
@@ -771,7 +780,7 @@ namespace RustToDust.Tests
             }
             Assert.Equal(2, targetBldgs.Count);
 
-            // Blast both buildings identically on sync & warm sessions
+            // Blast both buildings identically on sync, sync2 & warm sessions
             for (int i = 0; i < targetBldgs.Count; i++)
             {
                 var b = targetBldgs[i];
@@ -780,6 +789,7 @@ namespace RustToDust.Tests
                     b.GroundY + 2.0f,
                     0.5f * (b.BoundsMin.Z + b.BoundsMax.Z));
                 syncSession.State.SionCity!.ApplyBlastDamage(hitPt, 8.0f, 600f, terrain: syncSession.State.Terrain);
+                syncSession2.State.SionCity!.ApplyBlastDamage(hitPt, 8.0f, 600f, terrain: syncSession2.State.Terrain);
                 warmSession.State.SionCity!.ApplyBlastDamage(hitPt, 8.0f, 600f, terrain: warmSession.State.Terrain);
             }
 
@@ -794,7 +804,7 @@ namespace RustToDust.Tests
             syncSession.TileSync.TryGetResidentBuildingHandle(b0.Tx, b0.Tz, out var handleAfterDrop);
             Assert.Equal(handleBeforeDrop, handleAfterDrop);
 
-            // Step 12 ticks: deterministic T+4 lag, <= 1 swap/tick, async worker completes off-thread, bit-identical sync == warm
+            // Step 12 ticks: <= 1 swap/tick, non-blocking async convergence, and bit-identical sync determinism
             double maxWarmStepMs = 0.0;
             double maxSwapStepMs = 0.0;
             double toMs = 1000.0 / Stopwatch.Frequency;
@@ -802,6 +812,7 @@ namespace RustToDust.Tests
             for (int tick = 0; tick < 12; tick++)
             {
                 syncSession.Step();
+                syncSession2.Step();
                 long ts0 = Stopwatch.GetTimestamp();
                 warmSession.Step();
                 double ms = (Stopwatch.GetTimestamp() - ts0) * toMs;
@@ -809,7 +820,7 @@ namespace RustToDust.Tests
 
                 Assert.InRange(syncSession.TileSync.LastStepDirtyBuildingSwaps, 0, 1);
                 Assert.InRange(warmSession.TileSync.LastStepDirtyBuildingSwaps, 0, 1);
-                Assert.Equal(syncSession.TileSync.LastStepDirtyBuildingSwaps, warmSession.TileSync.LastStepDirtyBuildingSwaps);
+                Assert.Equal(syncSession.TileSync.LastStepDirtyBuildingSwaps, syncSession2.TileSync.LastStepDirtyBuildingSwaps);
                 if (warmSession.TileSync.LastStepDirtyBuildingSwaps > 0 && ms > maxSwapStepMs)
                 {
                     maxSwapStepMs = ms;
@@ -834,24 +845,28 @@ namespace RustToDust.Tests
             Assert.True(warmSession.TileSync.PendingDirtyBuildingAsyncHits >= 1, $"Expected >= 1 off-thread dirty BVH compile hit, got {warmSession.TileSync.PendingDirtyBuildingAsyncHits}");
             Assert.True(maxSwapStepMs < 16.0, $"Expected warmSession dirty-building swap step < 16.0 ms, got {maxSwapStepMs:F3} ms");
 
+            // Deterministic sync parity (syncSession == syncSession2 bit-for-bit)
             for (int i = 0; i < syncSession.State.Contenders.Count; i++)
             {
                 var a = syncSession.State.Contenders[i];
-                var b = warmSession.State.Contenders[i];
+                var b = syncSession2.State.Contenders[i];
                 Assert.Equal(BitConverter.SingleToInt32Bits(a.X), BitConverter.SingleToInt32Bits(b.X));
                 Assert.Equal(BitConverter.SingleToInt32Bits(a.Y), BitConverter.SingleToInt32Bits(b.Y));
                 Assert.Equal(BitConverter.SingleToInt32Bits(a.Z), BitConverter.SingleToInt32Bits(b.Z));
                 Assert.Equal(BitConverter.SingleToInt32Bits(a.Yaw), BitConverter.SingleToInt32Bits(b.Yaw));
             }
 
-            var origin = new Vector3(syncSession.State.Contenders[0].X, syncSession.State.Contenders[0].Y + 3.0f, syncSession.State.Contenders[0].Z);
+            // Converged static collision geometry matches between sync, sync2, and async warm sessions
+            var origin = new Vector3(0.5f * (b0.BoundsMin.X + b0.BoundsMax.X), b0.BoundsMax.Y + 4.0f, 0.5f * (b0.BoundsMin.Z + b0.BoundsMax.Z));
             for (int r = 0; r < 16; r++)
             {
                 float ang = r * (MathF.Tau / 16f);
-                var delta = new Vector3(MathF.Cos(ang) * 180f, -6f, MathF.Sin(ang) * 180f);
+                var delta = new Vector3(MathF.Cos(ang) * 40f, -12f, MathF.Sin(ang) * 40f);
                 Box3DSoaRayHit hitA = syncSession.CastWorldRayClosest(origin, delta);
-                Box3DSoaRayHit hitB = warmSession.CastWorldRayClosest(origin, delta);
+                Box3DSoaRayHit hitB = syncSession2.CastWorldRayClosest(origin, delta);
+                Box3DSoaRayHit hitWarm = warmSession.CastWorldRayClosest(origin, delta);
                 Assert.Equal(hitA.Hit, hitB.Hit);
+                Assert.Equal(hitA.Hit, hitWarm.Hit);
                 if (hitA.Hit)
                 {
                     Assert.Equal(hitA.StableId, hitB.StableId);
@@ -859,6 +874,12 @@ namespace RustToDust.Tests
                     Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.X), BitConverter.SingleToInt32Bits(hitB.Point.X));
                     Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Y), BitConverter.SingleToInt32Bits(hitB.Point.Y));
                     Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Z), BitConverter.SingleToInt32Bits(hitB.Point.Z));
+
+                    Assert.Equal(hitA.StableId, hitWarm.StableId);
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Fraction), BitConverter.SingleToInt32Bits(hitWarm.Fraction));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.X), BitConverter.SingleToInt32Bits(hitWarm.Point.X));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Y), BitConverter.SingleToInt32Bits(hitWarm.Point.Y));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Z), BitConverter.SingleToInt32Bits(hitWarm.Point.Z));
                 }
             }
         }

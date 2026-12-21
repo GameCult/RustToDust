@@ -14,10 +14,189 @@ namespace RustToDust.Core
     }
 
     /// <summary>
+    /// Thread-safe read-only projection of Sion city destruction state used by collision mesh builders.
+    /// Implemented by live <see cref="SionCityDestructionState"/> (sync paths) and immutable
+    /// <see cref="SionTileCollisionSnapshot"/> (off-thread async builders).
+    /// </summary>
+    public interface ISionDestructionReadView
+    {
+        ulong GetCollapsedMask(ushort buildingId);
+        bool IsZoneCollapsed(ushort buildingId, int zoneIndex);
+        bool HasDecomposedCellsInTile(int tx, int tz);
+        bool HasBuildingDecomposedCells(ushort buildingId);
+        bool HasZoneDecomposedCells(ushort buildingId, byte zoneIndex);
+        bool HasSegmentDecomposedCells(ushort buildingId, byte zoneIndex, byte segIndex);
+        bool HasCornerQuoinDecomposedAt(ushort buildingId, ushort quoinIndex, short cellV);
+        bool IsCornerQuoinPeerWingDecomposed(ushort buildingId, ushort quoinIndex, byte selfZoneIndex, byte selfSegIndex);
+        bool TryGetWallCellState(in WallCellKey key, out WallCellState? cell);
+    }
+
+    /// <summary>
+    /// Immutable point-in-time snapshot of collapsed zone masks and decomposed wall cells for a tile or XZ rect.
+    /// Safe to read concurrently from background physics/nav worker threads with zero live state access.
+    /// </summary>
+    public sealed class SionTileCollisionSnapshot : ISionDestructionReadView
+    {
+        private readonly SionCityCatalog _catalog;
+        private readonly Dictionary<ushort, ulong>? _collapsedMasks;
+        private readonly Dictionary<WallCellKey, WallCellState>? _decomposedCells;
+        private readonly Dictionary<ushort, WallCellKey[]>? _cellsByBuilding;
+
+        internal SionTileCollisionSnapshot(
+            SionCityCatalog catalog,
+            ushort[] buildingIds,
+            Dictionary<ushort, ulong>? collapsedMasks,
+            Dictionary<WallCellKey, WallCellState>? decomposedCells,
+            Dictionary<ushort, WallCellKey[]>? cellsByBuilding)
+        {
+            _catalog = catalog;
+            BuildingIds = buildingIds;
+            _collapsedMasks = collapsedMasks;
+            _decomposedCells = decomposedCells;
+            _cellsByBuilding = cellsByBuilding;
+        }
+
+        public SionCityCatalog Catalog => _catalog;
+        public ushort[] BuildingIds { get; }
+
+        public ulong GetCollapsedMask(ushort buildingId) =>
+            _collapsedMasks is not null && _collapsedMasks.TryGetValue(buildingId, out ulong mask) ? mask : 0UL;
+
+        public bool IsZoneCollapsed(ushort buildingId, int zoneIndex) =>
+            (uint)zoneIndex < 64u && (GetCollapsedMask(buildingId) & (1UL << zoneIndex)) != 0UL;
+
+        public bool HasDecomposedCellsInTile(int tx, int tz) =>
+            _decomposedCells is not null && _decomposedCells.Count > 0;
+
+        public bool HasBuildingDecomposedCells(ushort buildingId) =>
+            _cellsByBuilding is not null && _cellsByBuilding.ContainsKey(buildingId);
+
+        public bool HasZoneDecomposedCells(ushort buildingId, byte zoneIndex)
+        {
+            if (_cellsByBuilding is null || !_cellsByBuilding.TryGetValue(buildingId, out var list))
+            {
+                return false;
+            }
+            var topo = _catalog.GetConstructiveTopology(buildingId);
+            for (int i = 0; i < list.Length; i++)
+            {
+                var k = list[i];
+                if (k.ZoneIndex == zoneIndex)
+                {
+                    return true;
+                }
+                if (k.Kind == ConstructiveMemberKind.CornerQuoinColumn &&
+                    topo.TryGetQuoinNode(k.CornerQuoinIndex, out var qn) &&
+                    qn.ZoneB == zoneIndex &&
+                    _decomposedCells is not null &&
+                    _decomposedCells.TryGetValue(k, out var qst) &&
+                    qst.MissingCount > 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool HasSegmentDecomposedCells(ushort buildingId, byte zoneIndex, byte segIndex)
+        {
+            if (_cellsByBuilding is null || !_cellsByBuilding.TryGetValue(buildingId, out var list))
+            {
+                return false;
+            }
+            var topo = _catalog.GetConstructiveTopology(buildingId);
+            for (int i = 0; i < list.Length; i++)
+            {
+                var k = list[i];
+                if (k.ZoneIndex == zoneIndex &&
+                    k.SegIndex == segIndex &&
+                    (k.Kind == ConstructiveMemberKind.WallCell || k.Kind == ConstructiveMemberKind.FramedWindowUnit))
+                {
+                    return true;
+                }
+                if (k.Kind == ConstructiveMemberKind.CornerQuoinColumn &&
+                    topo.TryGetQuoinNode(k.CornerQuoinIndex, out var qn) &&
+                    ((qn.ZoneA == zoneIndex && qn.SegA == segIndex) || (qn.ZoneB == zoneIndex && qn.SegB == segIndex)) &&
+                    _decomposedCells is not null &&
+                    _decomposedCells.TryGetValue(k, out var qst) &&
+                    qst.MissingCount > 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool HasCornerQuoinDecomposedAt(ushort buildingId, ushort quoinIndex, short cellV)
+        {
+            if (quoinIndex == ConstructiveKitCatalog.QuoinIndexNone ||
+                _cellsByBuilding is null ||
+                _decomposedCells is null ||
+                !_cellsByBuilding.TryGetValue(buildingId, out var list))
+            {
+                return false;
+            }
+            for (int i = 0; i < list.Length; i++)
+            {
+                var k = list[i];
+                if (k.Kind == ConstructiveMemberKind.CornerQuoinColumn &&
+                    k.CornerQuoinIndex == quoinIndex &&
+                    k.CellV == cellV &&
+                    _decomposedCells.TryGetValue(k, out var st) &&
+                    st.MissingCount > 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool IsCornerQuoinPeerWingDecomposed(ushort buildingId, ushort quoinIndex, byte selfZoneIndex, byte selfSegIndex)
+        {
+            if (quoinIndex == ConstructiveKitCatalog.QuoinIndexNone)
+            {
+                return false;
+            }
+            var topo = _catalog.GetConstructiveTopology(buildingId);
+            if (!topo.TryGetQuoinNode(quoinIndex, out var qn))
+            {
+                return false;
+            }
+            byte peerZone;
+            byte peerSeg;
+            if (qn.ZoneA == selfZoneIndex && qn.SegA == selfSegIndex)
+            {
+                peerZone = qn.ZoneB;
+                peerSeg = qn.SegB;
+            }
+            else if (qn.ZoneB == selfZoneIndex && qn.SegB == selfSegIndex)
+            {
+                peerZone = qn.ZoneA;
+                peerSeg = qn.SegA;
+            }
+            else
+            {
+                return false;
+            }
+            return IsZoneCollapsed(buildingId, peerZone) || HasSegmentDecomposedCells(buildingId, peerZone, peerSeg);
+        }
+
+        public bool TryGetWallCellState(in WallCellKey key, out WallCellState? cell)
+        {
+            if (_decomposedCells is not null)
+            {
+                return _decomposedCells.TryGetValue(key, out cell);
+            }
+            cell = null;
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Authoritative match-lifetime structural damage and cascading collapse state for the Sion RCGA city.
     /// Sparse per-building allocation: untouched buildings consume 0 extra RAM until struck.
     /// </summary>
-    public sealed class SionCityDestructionState
+    public sealed class SionCityDestructionState : ISionDestructionReadView
     {
         private const int SpatialGridRes = 64;
         private const float ArenaSizeMeters = SionCityCatalog.TileGrid * SionCityCatalog.TileSizeMeters;
@@ -3651,6 +3830,75 @@ namespace RustToDust.Core
                 }
             }
             return false;
+        }
+
+        public SionTileCollisionSnapshot CaptureTileCollisionSnapshot(int tx, int tz)
+        {
+            if (!_catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null || tile.Buildings.Length == 0)
+            {
+                return new SionTileCollisionSnapshot(_catalog, Array.Empty<ushort>(), null, null, null);
+            }
+
+            var bldgs = tile.Buildings;
+            var ids = new ushort[bldgs.Length];
+            for (int i = 0; i < bldgs.Length; i++)
+            {
+                ids[i] = bldgs[i].BuildingId;
+            }
+            bool tileHasDecomposed = HasDecomposedCellsInTile(tx, tz);
+            return CaptureSnapshotForBuildings(ids, checkDecomposed: tileHasDecomposed);
+        }
+
+        public SionTileCollisionSnapshot CaptureRectCollisionSnapshot(float minX, float minZ, float maxX, float maxZ)
+        {
+            var idsList = new List<ushort>(16);
+            CollectBuildingIdsInXzBounds(minX, minZ, maxX, maxZ, idsList);
+            if (idsList.Count == 0)
+            {
+                return new SionTileCollisionSnapshot(_catalog, Array.Empty<ushort>(), null, null, null);
+            }
+            return CaptureSnapshotForBuildings(idsList.ToArray(), checkDecomposed: _decomposedCells.Count > 0);
+        }
+
+        private SionTileCollisionSnapshot CaptureSnapshotForBuildings(ushort[] buildingIds, bool checkDecomposed)
+        {
+            Dictionary<ushort, ulong>? collapsedMasks = null;
+            Dictionary<WallCellKey, WallCellState>? decomposedCells = null;
+            Dictionary<ushort, WallCellKey[]>? cellsByBuilding = null;
+
+            for (int i = 0; i < buildingIds.Length; i++)
+            {
+                ushort bId = buildingIds[i];
+                ulong mask = bId < _collapsedMasks.Length ? _collapsedMasks[bId] : 0UL;
+                if (mask != 0UL)
+                {
+                    collapsedMasks ??= new Dictionary<ushort, ulong>(8);
+                    collapsedMasks[bId] = mask;
+                }
+
+                if (checkDecomposed &&
+                    bId < _bldgHasDecomposed.Length &&
+                    _bldgHasDecomposed[bId] &&
+                    _cellsByBuilding.TryGetValue(bId, out var keys) &&
+                    keys.Count > 0)
+                {
+                    cellsByBuilding ??= new Dictionary<ushort, WallCellKey[]>(4);
+                    decomposedCells ??= new Dictionary<WallCellKey, WallCellState>(keys.Count);
+                    var keyCopy = new WallCellKey[keys.Count];
+                    for (int k = 0; k < keys.Count; k++)
+                    {
+                        var key = keys[k];
+                        keyCopy[k] = key;
+                        if (_decomposedCells.TryGetValue(key, out var cell))
+                        {
+                            decomposedCells[key] = new WallCellState(cell.Key, cell.MissingLo, cell.MissingHi);
+                        }
+                    }
+                    cellsByBuilding[bId] = keyCopy;
+                }
+            }
+
+            return new SionTileCollisionSnapshot(_catalog, buildingIds, collapsedMasks, decomposedCells, cellsByBuilding);
         }
 
         private static void WorldToCell(float x, float z, out int cx, out int cz)

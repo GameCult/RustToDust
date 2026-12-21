@@ -185,6 +185,23 @@ namespace RustToDust.Core
         float HeightM);
 
     /// <summary>
+    /// Immutable point-in-time snapshot of standing tree placements for a tile or XZ rect.
+    /// Safe to read on background physics/nav worker threads with zero live state access.
+    /// </summary>
+    public readonly struct SionTileTreeSnapshot
+    {
+        public static readonly SionTileTreeSnapshot Empty = new(Array.Empty<SionTreePlacement>());
+
+        public SionTileTreeSnapshot(SionTreePlacement[] activeTrees)
+        {
+            ActiveTrees = activeTrees ?? Array.Empty<SionTreePlacement>();
+        }
+
+        public SionTreePlacement[] ActiveTrees { get; }
+        public bool IsEmpty => ActiveTrees is null || ActiveTrees.Length == 0;
+    }
+
+    /// <summary>
     /// Authoritative match-lifetime destruction state for Sion trees (2 bits/tree, ~1.6 KiB).
     /// </summary>
     public sealed class SionTreeDestructionState
@@ -811,6 +828,105 @@ namespace RustToDust.Core
 
         public bool BuildTileTrunkCollisionMesh(int tx, int tz, List<Vector3> outVerts, List<int> outIndices) =>
             BuildTileTrunkCollisionMeshCore(tx, tz, nonTrampleableOnly: false, outVerts, outIndices);
+
+        public SionTileTreeSnapshot CaptureTileTrunkSnapshot(int tx, int tz, bool nonTrampleableOnly = false)
+        {
+            ReadOnlySpan<int> indices = _catalog.GetTileTreeIndices(tx, tz);
+            if (indices.IsEmpty)
+            {
+                return SionTileTreeSnapshot.Empty;
+            }
+
+            ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
+            List<SionTreePlacement>? list = null;
+            for (int i = 0; i < indices.Length; i++)
+            {
+                ref readonly var t = ref trees[indices[i]];
+                if (t.TrunkRadiusM < MinColliderTrunkRadiusM || GetState(t.TreeId) == SionTreeState.Snapped)
+                {
+                    continue;
+                }
+                if (nonTrampleableOnly && !IsNonTrampleableCollider(in t))
+                {
+                    continue;
+                }
+                list ??= new List<SionTreePlacement>(indices.Length);
+                list.Add(t);
+            }
+
+            return list is null || list.Count == 0
+                ? SionTileTreeSnapshot.Empty
+                : new SionTileTreeSnapshot(list.ToArray());
+        }
+
+        public SionTileTreeSnapshot CaptureRectNonTrampleableTrunkSnapshot(
+            float minX,
+            float minZ,
+            float maxX,
+            float maxZ)
+        {
+            if (_catalog.Count == 0)
+            {
+                return SionTileTreeSnapshot.Empty;
+            }
+
+            const float tileSize = SionTreeCatalog.TileSizeMeters;
+            const float half = SionTreeCatalog.ArenaHalfExtent;
+            const int grid = SionTreeCatalog.TileGrid;
+            const float margin = 4f;
+            int minTx = Math.Clamp((int)MathF.Floor((minX - margin + half) / tileSize), 0, grid - 1);
+            int maxTx = Math.Clamp((int)MathF.Floor((maxX + margin + half) / tileSize), 0, grid - 1);
+            int minTz = Math.Clamp((int)MathF.Floor((minZ - margin + half) / tileSize), 0, grid - 1);
+            int maxTz = Math.Clamp((int)MathF.Floor((maxZ + margin + half) / tileSize), 0, grid - 1);
+
+            ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
+            List<SionTreePlacement>? list = null;
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    ReadOnlySpan<int> indices = _catalog.GetTileTreeIndices(tx, tz);
+                    for (int i = 0; i < indices.Length; i++)
+                    {
+                        ref readonly var t = ref trees[indices[i]];
+                        if (!IsNonTrampleableCollider(in t) || GetState(t.TreeId) == SionTreeState.Snapped)
+                        {
+                            continue;
+                        }
+                        float r = t.TrunkRadiusM * 1.10f + 1.0f;
+                        if (t.X + r < minX || t.X - r > maxX || t.Z + r < minZ || t.Z - r > maxZ)
+                        {
+                            continue;
+                        }
+                        list ??= new List<SionTreePlacement>(16);
+                        list.Add(t);
+                    }
+                }
+            }
+
+            return list is null || list.Count == 0
+                ? SionTileTreeSnapshot.Empty
+                : new SionTileTreeSnapshot(list.ToArray());
+        }
+
+        public static bool BuildTileTrunkCollisionMesh(
+            in SionTileTreeSnapshot snapshot,
+            List<Vector3> outVerts,
+            List<int> outIndices)
+        {
+            outVerts.Clear();
+            outIndices.Clear();
+            var trees = snapshot.ActiveTrees;
+            if (trees is null || trees.Length == 0)
+            {
+                return false;
+            }
+            for (int i = 0; i < trees.Length; i++)
+            {
+                AppendTrunkPrism(in trees[i], outVerts, outIndices);
+            }
+            return outIndices.Count > 0;
+        }
 
         public bool BuildTileNonTrampleableTrunkCollisionMesh(int tx, int tz, List<Vector3> outVerts, List<int> outIndices) =>
             BuildTileTrunkCollisionMeshCore(tx, tz, nonTrampleableOnly: true, outVerts, outIndices);

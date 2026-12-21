@@ -321,6 +321,7 @@ namespace RustToDust.Ymir
 
         public void RepairArenaScars()
         {
+            _tileSync.ClearAllPendingDirtyTiles();
             State.RepairArenaScars();
             if (State.Terrain.IsHeightmapMode)
             {
@@ -1567,7 +1568,7 @@ namespace RustToDust.Ymir
             if (!PerfEnabled)
             {
                 UpdateRingClearance();
-                State.Nav.Refresh(State);
+                State.Nav.StepAsyncRefresh(State, asyncEnabled: _enableBackgroundCollisionWarm);
                 LastNavRefreshMs = State.Nav.LastRefreshMs;
                 if (LastNavRefreshMs > MaxNavRefreshMs) MaxNavRefreshMs = LastNavRefreshMs;
                 ApplyAllHumanInputs();
@@ -1601,7 +1602,7 @@ namespace RustToDust.Ymir
             long t0 = Stopwatch.GetTimestamp();
             UpdateRingClearance();
             long tNav0 = Stopwatch.GetTimestamp();
-            State.Nav.Refresh(State);
+            State.Nav.StepAsyncRefresh(State, asyncEnabled: _enableBackgroundCollisionWarm);
             long t1 = Stopwatch.GetTimestamp();
             double navRefreshMs = (t1 - tNav0) * toMs;
             LastNavRefreshMs = navRefreshMs;
@@ -2079,24 +2080,43 @@ namespace RustToDust.Ymir
                 asyncWorkerEnabled: _enableBackgroundCollisionWarm);
             if (State.SionCity is not null)
             {
-                _tileSync.SyncNeededBuildingTiles(_world, State.SionCity, neededBldg, immediateBldg, maxNewPrefetchPerTick: 2, maxImmediatePerTick: 2, focus);
+                _tileSync.SyncNeededBuildingTiles(_world, State.SionCity, neededBldg, immediateBldg, maxNewPrefetchPerTick: 2, maxImmediatePerTick: 2, focus, asyncPrefetchFallback: _enableBackgroundCollisionWarm);
             }
             if (State.SionTrees is not null)
             {
                 _tileSync.SyncNeededTreeTiles(_world, State.SionTrees, needed, immediate, maxNewPrefetchPerTick: 1, maxImmediatePerTick: 2, focus);
-                _tileSync.FlushDirtyTreeTiles(_world, State.SionTrees, maxTilesPerTick: 4);
+                _tileSync.StepDirtyTreeTiles(
+                    _world,
+                    State.SionTrees,
+                    _simStepTick,
+                    focus,
+                    maxSwapsPerTick: 1,
+                    asyncWorkerEnabled: _enableBackgroundCollisionWarm);
             }
             if (State.SionFloodlights is not null)
             {
                 _tileSync.SyncNeededFloodlightTiles(_world, State.SionFloodlights, needed, immediate, maxNewPrefetchPerTick: 2, maxImmediatePerTick: 2, focus);
-                _tileSync.FlushDirtyFloodlightTiles(_world, State.SionFloodlights, maxTilesPerTick: 4);
+                _tileSync.StepDirtyFloodlightTiles(
+                    _world,
+                    State.SionFloodlights,
+                    _simStepTick,
+                    focus,
+                    maxSwapsPerTick: 1,
+                    asyncWorkerEnabled: _enableBackgroundCollisionWarm);
             }
             if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
                 Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                 MarkStreetOccupancyTiles(State, streetNeeded);
-                _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Streets, streetNeeded, immediate, maxNewPrefetchPerTick: 1, State.Terrain, maxImmediatePerTick: 2, focus);
-                _tileSync.FlushDirtyStreetTiles(_world, State.SionMap.Streets, State.Terrain, maxTilesPerTick: 4);
+                _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Streets, streetNeeded, immediate, maxNewPrefetchPerTick: 1, State.Terrain, maxImmediatePerTick: 2, focus, asyncPrefetchFallback: _enableBackgroundCollisionWarm);
+                _tileSync.StepDirtyStreetTiles(
+                    _world,
+                    State.SionMap.Streets,
+                    State.Terrain,
+                    _simStepTick,
+                    focus,
+                    maxSwapsPerTick: 1,
+                    asyncWorkerEnabled: _enableBackgroundCollisionWarm);
             }
             if (_world.FreeBodySlots < 128)
             {
@@ -3650,13 +3670,9 @@ namespace RustToDust.Ymir
                 }
             }
 
-            if (anySnapped)
+            if (anySnapped && _world.FreeBodySlots < 16)
             {
-                if (_world.FreeBodySlots < 16)
-                {
-                    _tileSync.EvictExcessDistantTilesIfLowSlots(_world, minFreeSlots: 32, maxEvict: 4);
-                }
-                _tileSync.FlushDirtyTreeTiles(_world, trees, maxTilesPerTick: 8);
+                _tileSync.EvictExcessDistantTilesIfLowSlots(_world, minFreeSlots: 32, maxEvict: 4);
             }
         }
 
@@ -9236,20 +9252,11 @@ namespace RustToDust.Ymir
 
         private void EmitFloodlightStateEvents(List<FloodlightStateEvent> events)
         {
-            bool anyCollapsed = false;
             for (int i = 0; i < events.Count; i++)
             {
                 var ev = events[i];
                 State.ScarLedger.RecordFloodlightState(ev.TowerId, ev.State, ev.CollapseYaw);
-                if (ev.State == (byte)FloodlightState.Collapsed)
-                {
-                    anyCollapsed = true;
-                }
                 EmitStepEvent(ev);
-            }
-            if (anyCollapsed && State.SionFloodlights is { } floodlights)
-            {
-                _tileSync.FlushDirtyFloodlightTiles(_world, floodlights, maxTilesPerTick: 8);
             }
         }
 
