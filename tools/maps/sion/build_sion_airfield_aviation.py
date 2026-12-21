@@ -1119,9 +1119,9 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None,
         mb.add_box((fx, fy + 0.02, 0.20), (0.30, 0.30, 0.04), mat="dark_steel")
         mb.add_cyl((fx, fy, 0.68), 0.15, 0.15, 0.92, segs=12, mat="ag_red")
         mb.add_cyl((fx, fy, 1.18), 0.08, 0.06, 0.14, segs=10, mat="galv_steel")
-        mb.add_beam_between((fx - 0.18, fy + 0.20, 0.20), (fx - 0.18, fy + 0.36, 1.12), 0.025, 0.025, mat="dark_steel")
-        mb.add_beam_between((fx + 0.18, fy + 0.20, 0.20), (fx + 0.18, fy + 0.36, 1.12), 0.025, 0.025, mat="dark_steel")
-        mb.add_beam_between((fx - 0.18, fy + 0.36, 1.12), (fx + 0.18, fy + 0.36, 1.12), 0.028, 0.028, mat="dark_steel")
+        mb.add_beam_between((fx - 0.14, fy + 0.14, 0.22), (fx - 0.14, fy + 0.36, 1.12), 0.025, 0.025, mat="dark_steel")
+        mb.add_beam_between((fx + 0.14, fy + 0.14, 0.22), (fx + 0.14, fy + 0.36, 1.12), 0.025, 0.025, mat="dark_steel")
+        mb.add_beam_between((fx - 0.14, fy + 0.36, 1.12), (fx + 0.14, fy + 0.36, 1.12), 0.028, 0.028, mat="dark_steel")
 
         # Crisp non-mirrored JET A-1 · LSGS side placards on BOTH flanks of tank
         for sx, fn, mk in ((1.06, mb.add_side_livery_quad_px, "livery_px_jeta1"), (-1.06, mb.add_side_livery_quad_nx, "livery_nx_jeta1")):
