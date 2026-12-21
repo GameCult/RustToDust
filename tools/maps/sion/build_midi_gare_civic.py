@@ -587,12 +587,12 @@ class SolidBuilder:
             sf.material_index = mi_s
             side_faces.append(sf)
         self._orient_faces_outward([f_front, f_back] + side_faces)
-        # Re-assign crisp UVs in case orientation reversed winding
-        for f in (f_front, f_back):
+        # Re-assign crisp UVs in case orientation reversed winding (flip U on back face so text reads left-to-right from -Z)
+        for f, is_back in ((f_front, False), (f_back, True)):
             coords = [xf.inverted() @ Vector((l.vert.co.x, l.vert.co.z, -l.vert.co.y)) for l in f.loops]
             for l, c in zip(f.loops, coords):
                 u = (c.x + hw) / max(width, 1e-4)
-                if flip_u:
+                if flip_u ^ is_back:
                     u = 1.0 - u
                 v = (c.y + hh) / max(height, 1e-4)
                 l[uv_l].uv = (u, v)
@@ -1213,9 +1213,9 @@ def build_gare_bus_hub_totem(mats: dict[str, bpy.types.Material]) -> tuple[bpy.t
     # Signature PostAuto Swiss Yellow top crown cap & cobalt accent collar
     sb.add_box((1.00, 0.16, 0.32), (0.0, 3.46, 0.0), "post_yellow", bevel=0.02)
     sb.add_box((0.96, 0.05, 0.30), (0.0, 3.36, 0.0), "cobalt_blue")
-    # Illuminated CarPostal / Bus Sedunois front & rear printed panels
+    # Illuminated CarPostal / Bus Sedunois front & rear printed panels (f_back auto-flips U in add_uv_panel)
     sb.add_uv_panel(0.84, 3.04, 0.04, (0.0, 1.78,  0.125), "bus_totem_tex", "dark_steel")
-    sb.add_uv_panel(0.84, 3.04, 0.04, (0.0, 1.78, -0.125), "bus_totem_tex", "dark_steel", flip_u=True)
+    sb.add_uv_panel(0.84, 3.04, 0.04, (0.0, 1.78, -0.125), "bus_totem_tex", "dark_steel")
     # Thin metallic perimeter bezel framing the illuminated timetable vitrine (never blocks printed face!)
     for sgn in (-1.0, 1.0):
         fz = sgn * 0.148
@@ -1675,9 +1675,10 @@ def generate_placements(out_path: pathlib.Path) -> tuple[list[dict], list[tuple[
             print(f"SKIP blocked railcar {asset} at ({px:.1f},{pz:.1f})")
 
     # --- 5. SBB Galvanized Steel 4-Track Catenary Portal Gantries (4 North + 4 South) ---
-    # Gantry local X spans tracks, so yawDeg = rail_yaw - 90.0 aligns local +Z along rails!
+    # Gantry local X spans across tracks and local Z holds contact wire stubs,
+    # so yawDeg = rail_yaw_deg aligns local +Z along rails and local X perpendicular across all 4 tracks.
     def try_place_gantry(cx: float, cz: float, rail_yaw_deg: float, default_y: float) -> None:
-        rad = math.radians(rail_yaw_deg - 90.0)
+        rad = math.radians(rail_yaw_deg)
         rx, rz = math.cos(rad), -math.sin(rad)
         ly = default_y
         # Validate both legs clear of buildings
@@ -1692,7 +1693,7 @@ def generate_placements(out_path: pathlib.Path) -> tuple[list[dict], list[tuple[
                 ys.append(ls[0])
         if ys:
             ly = min(ys) - 0.06
-        add_rail_item("sbb_catenary_portal_gantry", cx, ly, cz, rail_yaw_deg - 90.0, "gare_cff_rail_yard")
+        add_rail_item("sbb_catenary_portal_gantry", cx, ly, cz, rail_yaw_deg, "gare_cff_rail_yard")
 
     # North 4-track bank (tracks 0..3) exact fitted centers from probe_tracks.py
     for cx, cz, gy in [
