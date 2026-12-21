@@ -859,6 +859,48 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
                     f"Floating RoofSegment minY={z.bounds_min[1]:.2f} > max wall/slab Y={max_wall_slab_y:.2f}",
                 )
 
+    def test_wall_supported_wing_roof_without_floor_slab_preserved(self) -> None:
+        """WallBay-supported roofs (e.g. BID=1213 east wing z=30,31 without a wing-top FloorSlab) must stay preserved while BID=1178 stays grounded."""
+        import hashlib, struct, zlib
+        cga_bin = Path(__file__).resolve().parents[3] / "assets" / "maps" / "sion" / "buildings_cga.bin"
+        if not cga_bin.exists():
+            self.skipTest(f"Baked catalog not present: {cga_bin}")
+        raw = cga_bin.read_bytes()
+        _, _, bldg_cnt, _, _, _, digest, flags, uncomp_len = struct.unpack_from("<4sIIIIf32sII", raw, 0)
+        body = zlib.decompress(raw[64:]) if (flags & 1) else raw[64:]
+        self.assertEqual(len(body), uncomp_len)
+        self.assertEqual(hashlib.sha256(body).digest(), digest)
+        bldg_recs_end = bldg_cnt * 64
+        # BID=1213: z=12 WallBay carries east wing roofs z=30, 31
+        rec1213 = struct.unpack_from("<HBBBBBBII3f3fffQIHH", body, 1213 * 64)
+        z_cnt1213, first_z1213 = rec1213[6], rec1213[7]
+        east_wing_roofs = 0
+        total_roofs1213 = 0
+        for zi in range(z_cnt1213):
+            zrec = struct.unpack_from("<QBBBBff3f3f", body, bldg_recs_end + (first_z1213 + zi) * 44)
+            z_kind = zrec[1]
+            bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z = zrec[7:13]
+            if z_kind == cga_builder.ZONE_ROOF_SEGMENT:
+                total_roofs1213 += 1
+                if bmax_x >= -214.0 and 32.0 <= bmin_y <= 36.0:
+                    east_wing_roofs += 1
+        self.assertGreaterEqual(total_roofs1213, 6)
+        self.assertGreaterEqual(east_wing_roofs, 2)
+        # BID=1178: every RoofSegment still has supporting zone underneath
+        rec1178 = struct.unpack_from("<HBBBBBBII3f3fffQIHH", body, 1178 * 64)
+        z_cnt1178, first_z1178 = rec1178[6], rec1178[7]
+        zones1178 = [struct.unpack_from("<QBBBBff3f3f", body, bldg_recs_end + (first_z1178 + zi) * 44) for zi in range(z_cnt1178)]
+        for zi, zr in enumerate(zones1178):
+            if zr[1] == cga_builder.ZONE_ROOF_SEGMENT:
+                bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z = zr[7:13]
+                has_sup = any(
+                    ozi != zi and oz[11] >= bmin_y - 0.60 and oz[8] < bmax_y - 0.10
+                    and oz[10] >= bmin_x - 0.60 and oz[7] <= bmax_x + 0.60
+                    and oz[12] >= bmin_z - 0.60 and oz[9] <= bmax_z + 0.60
+                    for ozi, oz in enumerate(zones1178)
+                )
+                self.assertTrue(has_sup, f"BID=1178 floating RoofSegment z={zi} y=[{bmin_y:.2f},{bmax_y:.2f}]")
+
 
 if __name__ == "__main__":
     unittest.main()

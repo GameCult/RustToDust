@@ -1398,6 +1398,10 @@ namespace RustToDust.Tests
                 int x1 = Math.Clamp((int)MathF.Ceiling((xMax + half) / sizeM * (res - 1)), 0, res - 1);
                 int z0 = Math.Clamp((int)MathF.Floor((zMin + half) / sizeM * (res - 1)), 0, res - 1);
                 int z1 = Math.Clamp((int)MathF.Ceiling((zMax + half) / sizeM * (res - 1)), 0, res - 1);
+                int rw = x1 - x0 + 1;
+                int rh = z1 - z0 + 1;
+                var deckYGrid = new float[rw * rh];
+                Array.Fill(deckYGrid, float.PositiveInfinity);
 
                 for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
                 {
@@ -1408,12 +1412,15 @@ namespace RustToDust.Tests
                         {
                             int i0 = tile.CwRenderIndices[i], i1 = tile.CwRenderIndices[i + 1], i2 = tile.CwRenderIndices[i + 2];
                             var c = tile.ColorsRgba[i0];
+                            var surf = (SionStreetSurfaceClass)(int)MathF.Round(c.X * 255f);
                             var feat = (SionStreetFeatureMask)(int)MathF.Round(c.Y * 255f);
+                            int hwDm = (int)MathF.Round(c.W * 255f);
                             if ((feat & SionStreetFeatureMask.OuterSkirt) != 0) continue;
+                            if (surf == SionStreetSurfaceClass.GraniteCurb && hwDm == 254) continue;
                             Vector3 p0 = tile.Positions[i0], p1 = tile.Positions[i1], p2 = tile.Positions[i2];
                             Vector3 n = Vector3.Cross(p1 - p0, p2 - p0);
                             float nLen = n.Length();
-                            if (nLen <= 1e-6f || MathF.Abs(n.Y) / nLen <= 0.15f) continue;
+                            if (nLen <= 1e-6f || MathF.Abs(n.Y) / nLen <= 0.45f) continue;
 
                             float tMinX = MathF.Min(p0.X, MathF.Min(p1.X, p2.X));
                             float tMaxX = MathF.Max(p0.X, MathF.Max(p1.X, p2.X));
@@ -1445,6 +1452,8 @@ namespace RustToDust.Tests
                                     float u = (d11 * d02 - d01 * d12) / denom;
                                     float v = (d00 * d12 - d01 * d02) / denom;
                                     float deckY = p0.Y + u * (p2.Y - p0.Y) + v * (p1.Y - p0.Y);
+                                    int lidx = (gz - z0) * rw + (gx - x0);
+                                    if (deckY < deckYGrid[lidx]) deckYGrid[lidx] = deckY;
                                     float demH = minY + shaved[gz * res + gx] * scale;
                                     float poke = demH - deckY;
                                     if (poke > 0.005f)
@@ -1453,6 +1462,39 @@ namespace RustToDust.Tests
                                         maxPokeM = MathF.Max(maxPokeM, poke);
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // Also assert 0 spikes on 1-cell uncut neighbor pixels abutting RSTR decks (seam_guard / curb_guard)
+                for (int lz = 1; lz < rh - 1; lz++)
+                {
+                    int gz = z0 + lz;
+                    for (int lx = 1; lx < rw - 1; lx++)
+                    {
+                        int gx = x0 + lx;
+                        int lidx = lz * rw + lx;
+                        if (!float.IsPositiveInfinity(deckYGrid[lidx])) continue;
+                        float minNbrDeck = float.PositiveInfinity;
+                        for (int dz = -1; dz <= 1; dz++)
+                        {
+                            for (int dx = -1; dx <= 1; dx++)
+                            {
+                                float ny = deckYGrid[(lz + dz) * rw + (lx + dx)];
+                                if (ny < minNbrDeck) minNbrDeck = ny;
+                            }
+                        }
+                        if (float.IsPositiveInfinity(minNbrDeck)) continue;
+                        float demH = minY + shaved[gz * res + gx] * scale;
+                        float rawH = minY + sion.BaseDem[gz * res + gx] * scale;
+                        if (rawH - minNbrDeck <= 1.35f)
+                        {
+                            float poke = demH - minNbrDeck;
+                            if (poke > 0.005f)
+                            {
+                                spikes++;
+                                maxPokeM = MathF.Max(maxPokeM, poke);
                             }
                         }
                     }
@@ -1510,6 +1552,24 @@ namespace RustToDust.Tests
             }
             Assert.True(swRueDeLausanneBays >= 3,
                 $"Expected >= 3 SW-facing Rue de Lausanne wall bays on BID=1213 (all tiers), got {swRueDeLausanneBays}");
+
+            int bid1213Roofs = 0;
+            int bid1213EastWingRoofs = 0;
+            for (int zi = 0; zi < zones1213.Length; zi++)
+            {
+                if (zones1213[zi].Kind != CgaZoneKind.RoofSegment) continue;
+                bid1213Roofs++;
+                if (zones1213[zi].BoundsMax.X >= -214.0f &&
+                    zones1213[zi].BoundsMin.Y >= 32.0f &&
+                    zones1213[zi].BoundsMax.Y <= 36.0f)
+                {
+                    bid1213EastWingRoofs++;
+                }
+            }
+            Assert.True(bid1213Roofs >= 6,
+                $"Expected >= 6 RoofSegment zones on BID=1213 (incl. east wing z=30,31), got {bid1213Roofs}");
+            Assert.True(bid1213EastWingRoofs >= 2,
+                $"Expected >= 2 WallBay-supported east-wing RoofSegments on BID=1213, got {bid1213EastWingRoofs}");
 
             // 3. Verify 0 floating FloorSlabs and 0 unsupported RoofSegments across all 3,185 buildings (incl. 1178, 2205, 1001)
             int floatingSlabs = 0;

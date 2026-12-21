@@ -7123,7 +7123,14 @@ def build_cga_building(
             for l_poly, l_y0, l_y1 in tier_roof_plate_layers
         ]
 
-        def _matching_decks_for_comp(comp: dict, gap_h: float) -> list[Polygon | MultiPolygon]:
+        def _fill_enclosed_wall_loops(poly_u: Polygon | MultiPolygon) -> Polygon | MultiPolygon:
+            if poly_u.is_empty:
+                return poly_u
+            geoms = list(poly_u.geoms) if isinstance(poly_u, MultiPolygon) else [poly_u]
+            filled = [Polygon(g.exterior) if isinstance(g, Polygon) and not g.is_empty else g for g in geoms]
+            return unary_union(filled) if filled else Polygon()
+
+        def _matching_decks_for_comp(comp: dict, gap_h: float) -> tuple[list[Polygon | MultiPolygon], list[Polygon | MultiPolygon]]:
             cy0_c = comp["y0"]
             cy1_c = comp["y1"]
             cx0_c, cz0_c, cx1_c, cz1_c = comp["x0"], comp["z0"], comp["x1"], comp["z1"]
@@ -7131,8 +7138,10 @@ def build_cga_building(
                 sp for sp, sy0, sy1 in static_deck_polys
                 if sy1 >= cy0_c - gap_h and sy0 <= cy1_c + 0.30
             ]
+            wall_decks: list[Polygon | MultiPolygon] = []
+            wall_sup_polys: list[Polygon | MultiPolygon] = []
             for sx0, sz0, sx1, sz1, sy0, sy1, st, z_kind in static_sup_zones:
-                if z_kind not in (ZONE_PLINTH, ZONE_FLOOR_SLAB, ZONE_INTERIOR_CORE):
+                if z_kind not in (ZONE_PLINTH, ZONE_WALL_BAY, ZONE_FLOOR_SLAB, ZONE_INTERIOR_CORE):
                     continue
                 if (
                     sy1 < cy0_c - gap_h
@@ -7143,8 +7152,8 @@ def build_cga_building(
                     or sz0 > cz1_c + 0.85
                 ):
                     continue
-                # Partition upward faces by local elevation band so a tall hillside plinth
-                # cannot pretend its downhill lower surface reaches an uphill roof at cy0_c.
+                # Partition upward faces by local elevation band so a tall hillside plinth or lower wall
+                # tier cannot pretend its downhill surface reaches an uphill roof at cy0_c.
                 st_min_y = st[:, :, 1].min(axis=1)
                 st_max_y = st[:, :, 1].max(axis=1)
                 st_band = st[(st_max_y >= cy0_c - gap_h) & (st_min_y <= cy1_c + 0.30)]
@@ -7152,8 +7161,21 @@ def build_cga_building(
                     continue
                 su = _comp_xz_union(st_band, upward_only=True)
                 if not su.is_empty:
-                    decks.append(su)
-            return decks
+                    if z_kind == ZONE_WALL_BAY:
+                        wall_decks.append(su)
+                    else:
+                        decks.append(su)
+            if wall_decks:
+                decks.extend(wall_decks)
+                wall_sup_polys.extend(wall_decks)
+                # Closed wall-bay loops (or wall wings abutting same-elevation slabs/cores) genuinely
+                # carry roof spans across wall-only tiers that lack a separate FloorSlab zone.
+                combined_u = unary_union([d for d in (decks + wall_decks) if not d.is_empty]).buffer(0.45, join_style="bevel")
+                enclosed = _fill_enclosed_wall_loops(combined_u)
+                if not enclosed.is_empty:
+                    decks.append(enclosed)
+                    wall_sup_polys.append(enclosed)
+            return decks, wall_sup_polys
 
         def _check_comp_area_supported(comp: dict, sup_polys_xz: list[Polygon | MultiPolygon]) -> bool:
             cpoly = comp.get("poly_xz")
@@ -7188,6 +7210,10 @@ def build_cga_building(
             for s_poly, sy0, sy1 in static_layer_polys:
                 if sy0 - flat_gap <= cy0 <= sy1 + flat_gap:
                     sup_ok |= shapely.contains_xy(s_poly, low_xz[:, 0], low_xz[:, 1])
+            matching_decks, wall_sup_polys = _matching_decks_for_comp(comp, flat_gap)
+            for wp in wall_sup_polys:
+                if not np.all(sup_ok):
+                    sup_ok |= shapely.contains_xy(wp.buffer(0.75, join_style="bevel"), low_xz[:, 0], low_xz[:, 1])
             if not np.all(sup_ok):
                 cand_static = [
                     st for sx0, sz0, sx1, sz1, sy0, sy1, st, _ in static_sup_zones
@@ -7196,7 +7222,6 @@ def build_cga_building(
                     and sz1 >= cz0 - 0.55 and sz0 <= cz1 + 0.55
                 ]
                 _mark_supported_by_upward_tris(comp, cand_static, max_gap=flat_gap)
-            matching_decks = _matching_decks_for_comp(comp, flat_gap)
             sup_ratio = float(np.mean(sup_ok)) if len(sup_ok) > 0 else 0.0
             n_sup_pts = int(np.count_nonzero(sup_ok))
             if sup_ratio >= (0.70 if is_flat_comp else 0.40) and (n_sup_pts >= 2 or len(low_xz) <= 1):
@@ -7237,7 +7262,7 @@ def build_cga_building(
                 else:
                     _mark_supported_by_upward_tris(comp, [oc["tris"] for oc in cand_sup], max_gap=gap_bfs)
                 if float(np.mean(comp["sup_ok"])) >= (0.70 if is_flat_comp else 0.40):
-                    matching_decks = _matching_decks_for_comp(comp, gap_bfs) + [
+                    matching_decks = _matching_decks_for_comp(comp, gap_bfs)[0] + [
                         oc.get("poly_xz") or _comp_xz_union(oc["tris"])
                         for oc in cand_sup
                     ]

@@ -399,7 +399,14 @@ namespace RustToDust.Core
             float sizeMeters)
         {
             var shaved = (ushort[])baseDem.Clone();
-            if (PopulatedTileCount == 0 || gridRes < 2 || scale <= 0f || sizeMeters <= 0f || baseDem.Length != gridRes * gridRes)
+            if (PopulatedTileCount == 0
+                || gridRes < 2
+                || !float.IsFinite(minY)
+                || !float.IsFinite(scale)
+                || scale <= 0f
+                || !float.IsFinite(sizeMeters)
+                || sizeMeters <= 0f
+                || baseDem.Length != gridRes * gridRes)
             {
                 return shaved;
             }
@@ -421,7 +428,6 @@ namespace RustToDust.Core
             var exactDeckY = new float[gridRes * gridRes];
             var padDeckY = new float[gridRes * gridRes];
             var curbDeckY = new float[gridRes * gridRes];
-            var retainingWallMask = new bool[gridRes * gridRes];
             Array.Fill(exactDeckY, float.PositiveInfinity);
             Array.Fill(padDeckY, float.PositiveInfinity);
             Array.Fill(curbDeckY, float.PositiveInfinity);
@@ -455,23 +461,6 @@ namespace RustToDust.Core
                         int hwDm = (int)MathF.Round(cols[i0].W * 255f);
                         if (isCurbSurf && hwDm == 254)
                         {
-                            Vector3 wp0 = pos[i0], wp1 = pos[i1], wp2 = pos[i2];
-                            int wx0 = Math.Clamp((int)MathF.Floor((MathF.Min(wp0.X, MathF.Min(wp1.X, wp2.X)) + halfExtent) * invStep) - 1, 0, gridRes - 1);
-                            int wx1 = Math.Clamp((int)MathF.Ceiling((MathF.Max(wp0.X, MathF.Max(wp1.X, wp2.X)) + halfExtent) * invStep) + 1, 0, gridRes - 1);
-                            int wz0 = Math.Clamp((int)MathF.Floor((MathF.Min(wp0.Z, MathF.Min(wp1.Z, wp2.Z)) + halfExtent) * invStep) - 1, 0, gridRes - 1);
-                            int wz1 = Math.Clamp((int)MathF.Ceiling((MathF.Max(wp0.Z, MathF.Max(wp1.Z, wp2.Z)) + halfExtent) * invStep) + 1, 0, gridRes - 1);
-                            for (int gz = wz0; gz <= wz1; gz++)
-                            {
-                                int wRow = gz * gridRes;
-                                for (int gx = wx0; gx <= wx1; gx++)
-                                {
-                                    retainingWallMask[wRow + gx] = true;
-                                }
-                            }
-                            continue;
-                        }
-                        if (isCurbSurf && nrm[i0].Y < 0.70f)
-                        {
                             continue;
                         }
                         int feat = (int)MathF.Round(cols[i0].Y * 255f);
@@ -479,18 +468,20 @@ namespace RustToDust.Core
                         {
                             continue;
                         }
-                        if (nrm[i0].Y < 0.45f)
-                        {
-                            continue;
-                        }
 
                         Vector3 p0 = pos[i0];
                         Vector3 p1 = pos[i1];
                         Vector3 p2 = pos[i2];
+                        Vector3 triN = Vector3.Cross(p1 - p0, p2 - p0);
+                        float triNLen = triN.Length();
+                        if (triNLen <= 1e-6f || MathF.Abs(triN.Y) / triNLen <= 0.45f)
+                        {
+                            continue;
+                        }
                         float v0x = p1.X - p0.X, v0z = p1.Z - p0.Z;
                         float v1x = p2.X - p0.X, v1z = p2.Z - p0.Z;
                         float denom = v0x * v1z - v0z * v1x;
-                        if (MathF.Abs(denom) < 1e-6f)
+                        if (!float.IsFinite(denom) || MathF.Abs(denom) < 1e-6f)
                         {
                             continue;
                         }
@@ -534,12 +525,19 @@ namespace RustToDust.Core
                                 int idx = row + gx;
                                 if (isCurbSurf)
                                 {
-                                    if (y < curbDeckY[idx])
+                                    if (u >= -1e-3f && v >= -1e-3f && u + v <= 1.001f)
                                     {
-                                        curbDeckY[idx] = y;
+                                        if (y < curbDeckY[idx])
+                                        {
+                                            curbDeckY[idx] = y;
+                                        }
+                                    }
+                                    else if (y < padDeckY[idx])
+                                    {
+                                        padDeckY[idx] = y;
                                     }
                                 }
-                                else if (u >= 0f && v >= 0f && u + v <= 1f)
+                                else if (u >= -1e-3f && v >= -1e-3f && u + v <= 1.001f)
                                 {
                                     if (y < exactDeckY[idx])
                                     {
@@ -562,6 +560,7 @@ namespace RustToDust.Core
             var sunkFlags = new bool[gridRes * gridRes];
             for (int i = 0; i < shaved.Length; i++)
             {
+                bool hasExactSurface = !float.IsPositiveInfinity(exactDeckY[i]) || !float.IsPositiveInfinity(curbDeckY[i]);
                 float deckY = !float.IsPositiveInfinity(exactDeckY[i])
                     ? exactDeckY[i]
                     : (!float.IsPositiveInfinity(padDeckY[i]) ? padDeckY[i] : curbDeckY[i]);
@@ -571,30 +570,39 @@ namespace RustToDust.Core
                     continue;
                 }
                 float h = minY + shaved[i] * scale;
-                if (h > deckY - 0.04f && h - deckY <= maxPokeClearanceM)
+                if (h - deckY <= maxPokeClearanceM)
                 {
-                    float target = deckY - sinkDepthM;
-                    if (target < h)
+                    // Every cell strictly inside an exact road/plaza/curb triangle seeds the 3-cell collar,
+                    // while pad-only halo cells stay eligible for collar clamping by adjacent lower decks.
+                    if (hasExactSurface)
                     {
-                        int q = Math.Clamp((int)MathF.Floor((target - minY) * invScale), 0, 65535);
-                        shaved[i] = (ushort)q;
                         sunkFlags[i] = true;
+                    }
+                    if (h > deckY - 0.04f)
+                    {
+                        float target = deckY - sinkDepthM;
+                        if (target < h)
+                        {
+                            int q = Math.Clamp((int)MathF.Floor((target - minY) * invScale), 0, 65535);
+                            shaved[i] = (ushort)q;
+                        }
                     }
                 }
             }
 
-            // Smooth 3-cell (1.5 m) transition collar outside non-wall decks: prevents LOD terrain quads
-            // straddling eroded cutout edges / tile seams / ballast shoulders from spiking above paving,
-            // while leaving steep cliffs (> 1.35 m) and terrain behind retaining walls untouched.
-            var collarMask = (bool[])sunkFlags.Clone();
-            var collarRefY = new float[gridRes * gridRes];
-            Array.Copy(exactDeckY, collarRefY, collarRefY.Length);
-            float[] passOffsets = { -0.04f, 0.04f, 0.14f };
+            // Smooth 4-cell (2.0 m) min-deck distance collar outside decks: covers eroded cutout edges,
+            // full 2.0 m tile seam_guard, curb_guard, and multi-terrace junctions. Propagate minDeckAt
+            // unconditionally across all neighbors (never blocked by intermediate curbs/steps), while
+            // clamping each uncut cell only when rawH - minNbrDeck <= 1.35 m (preserving > 1.35 m cliffs).
+            var minDeckAt = new float[gridRes * gridRes];
+            for (int i = 0; i < minDeckAt.Length; i++)
+            {
+                minDeckAt[i] = sunkFlags[i] ? exactDeckY[i] : float.PositiveInfinity;
+            }
+            float[] passOffsets = { -0.10f, -0.08f, -0.05f, -0.02f };
             for (int pass = 0; pass < passOffsets.Length; pass++)
             {
-                var nextMask = (bool[])collarMask.Clone();
-                var nextRefY = (float[])collarRefY.Clone();
-                var origCopy = (ushort[])shaved.Clone();
+                var nextMinDeck = (float[])minDeckAt.Clone();
                 float clampBias = passOffsets[pass];
                 for (int gz = 1; gz < gridRes - 1; gz++)
                 {
@@ -602,10 +610,6 @@ namespace RustToDust.Core
                     for (int gx = 1; gx < gridRes - 1; gx++)
                     {
                         int idx = row + gx;
-                        if (collarMask[idx] || retainingWallMask[idx])
-                        {
-                            continue;
-                        }
                         float minNbrDeck = float.PositiveInfinity;
                         for (int dz = -1; dz <= 1; dz++)
                         {
@@ -613,31 +617,70 @@ namespace RustToDust.Core
                             for (int dx = -1; dx <= 1; dx++)
                             {
                                 if (dx == 0 && dz == 0) continue;
-                                int nIdx = nRow + (gx + dx);
-                                if (collarMask[nIdx] && !float.IsPositiveInfinity(collarRefY[nIdx]))
-                                {
-                                    if (collarRefY[nIdx] < minNbrDeck) minNbrDeck = collarRefY[nIdx];
-                                }
+                                float nd = minDeckAt[nRow + (gx + dx)];
+                                if (nd < minNbrDeck) minNbrDeck = nd;
                             }
                         }
-                        if (!float.IsPositiveInfinity(minNbrDeck))
+                        if (float.IsPositiveInfinity(minNbrDeck))
                         {
-                            float h = minY + origCopy[idx] * scale;
-                            if (h > minNbrDeck - 0.04f && h - minNbrDeck <= 1.35f)
+                            continue;
+                        }
+                        if (minNbrDeck < nextMinDeck[idx])
+                        {
+                            nextMinDeck[idx] = minNbrDeck;
+                        }
+                        if (sunkFlags[idx])
+                        {
+                            continue;
+                        }
+                        float rawH = minY + baseDem[idx] * scale;
+                        float curH = minY + shaved[idx] * scale;
+                        if (curH > minNbrDeck - 0.04f && rawH - minNbrDeck <= 1.35f)
+                        {
+                            float clampY = minNbrDeck + clampBias;
+                            if (clampY < curH)
                             {
-                                float clampY = minNbrDeck + clampBias;
-                                if (clampY < h)
-                                {
-                                    shaved[idx] = (ushort)Math.Clamp((int)MathF.Floor((clampY - minY) * invScale), 0, 65535);
-                                    nextMask[idx] = true;
-                                    nextRefY[idx] = minNbrDeck;
-                                }
+                                shaved[idx] = (ushort)Math.Clamp((int)MathF.Floor((clampY - minY) * invScale), 0, 65535);
                             }
                         }
                     }
                 }
-                collarMask = nextMask;
-                collarRefY = nextRefY;
+                minDeckAt = nextMinDeck;
+            }
+
+            // Final 1-cell safety cap directly adjacent to exact lower decks: guarantees that even
+            // steep curb/ramp transition cells (rawH - minNbrDeck <= 1.35 m) can never poke > minNbrDeck.
+            for (int gz = 1; gz < gridRes - 1; gz++)
+            {
+                int row = gz * gridRes;
+                for (int gx = 1; gx < gridRes - 1; gx++)
+                {
+                    int idx = row + gx;
+                    float rawH = minY + baseDem[idx] * scale;
+                    float minNbrDeck = float.PositiveInfinity;
+                    for (int dz = -1; dz <= 1; dz++)
+                    {
+                        int nRow = (gz + dz) * gridRes;
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            if (dx == 0 && dz == 0) continue;
+                            int nIdx = nRow + (gx + dx);
+                            if (sunkFlags[nIdx] && !float.IsPositiveInfinity(exactDeckY[nIdx]))
+                            {
+                                if (exactDeckY[nIdx] < minNbrDeck) minNbrDeck = exactDeckY[nIdx];
+                            }
+                        }
+                    }
+                    if (!float.IsPositiveInfinity(minNbrDeck) && rawH - minNbrDeck <= 1.35f)
+                    {
+                        float curH = minY + shaved[idx] * scale;
+                        float capY = minNbrDeck - 0.02f;
+                        if (curH > capY)
+                        {
+                            shaved[idx] = (ushort)Math.Clamp((int)MathF.Floor((capY - minY) * invScale), 0, 65535);
+                        }
+                    }
+                }
             }
 
             return shaved;
