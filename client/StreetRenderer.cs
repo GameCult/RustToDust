@@ -15,11 +15,10 @@ namespace RustToDust.Client;
 public partial class StreetRenderer : Node3D
 {
     public const float RenderDistanceM = 460f;
+    public const float CutoutSafeInnerRadiusM = RenderDistanceM - 24f;
     public const float PreloadDistanceM = RenderDistanceM + 120f;
     public const int MaxUploadsPerFrame = 2;
     public const double MaxUploadBudgetMs = 1.5;
-    private const float FrustumCullMinDistSq = 130f * 130f;
-    private const float FrustumRearConeCosSq = 0.22f * 0.22f;
 
     private sealed class StreetTileEntry
     {
@@ -47,8 +46,6 @@ public partial class StreetRenderer : Node3D
     private TerrainPbrAssets? _pbrAssets;
     private string? _builtForDir;
     private Vector3 _lastCamPos = new(float.NaN, float.NaN, float.NaN);
-    private Vector2 _lastCamFwdXz = new(0f, 1f);
-    private bool _lastCamConeActive;
     private int _lastSyncedDirtyRebakes = -1;
     private bool _hasUnloadedVisibleTile;
 
@@ -165,29 +162,10 @@ public partial class StreetRenderer : Node3D
 
         const float cullSq = RenderDistanceM * RenderDistanceM;
         const float preloadSq = PreloadDistanceM * PreloadDistanceM;
-        Vector2 camFwdXz = new(0f, 1f);
-        bool useCamCone = false;
-        var cam = GetViewport()?.GetCamera3D();
-        if (cam is not null)
-        {
-            Vector3 fwd = -cam.GlobalTransform.Basis.Z;
-            if (MathF.Abs(fwd.Y) <= 0.50f)
-            {
-                float lenSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
-                if (lenSq > 1e-4f)
-                {
-                    float inv = 1f / MathF.Sqrt(lenSq);
-                    camFwdXz = new Vector2(fwd.X * inv, fwd.Z * inv);
-                    useCamCone = true;
-                }
-            }
-        }
 
         int dirtyRebakes = terrainRenderer.DirtyRebakes + terrainRenderer.BakedTileCount;
         bool moved = !_lastCamPos.IsFinite() || _lastCamPos.DistanceSquaredTo(camPos) >= 1.0f;
-        bool coneChanged = useCamCone != _lastCamConeActive;
-        bool turned = useCamCone && (_lastCamFwdXz.X * camFwdXz.X + _lastCamFwdXz.Y * camFwdXz.Y) < 0.9994f;
-        if (!moved && !coneChanged && !turned &&
+        if (!moved &&
             dirtyRebakes == _lastSyncedDirtyRebakes &&
             uploadedThisFrame == 0 &&
             !_hasUnloadedVisibleTile &&
@@ -196,13 +174,10 @@ public partial class StreetRenderer : Node3D
             return;
         }
         _lastCamPos = camPos;
-        _lastCamConeActive = useCamCone;
-        _lastCamFwdXz = camFwdXz;
         _lastSyncedDirtyRebakes = dirtyRebakes;
 
         int active = 0;
         bool anyUnloadedVisible = false;
-        const float halfTile = SionStreetCatalog.TileSizeMeters * 0.5f;
 
         for (int i = 0; i < _tiles.Count; i++)
         {
@@ -213,20 +188,10 @@ public partial class StreetRenderer : Node3D
                 _stageQueue.EnqueueStreet(sionMap.Streets, t.Tx, t.Tz, t.TileIdx, d2);
             }
 
+            // Never rear-cone cull street tiles inside RenderDistanceM: 192m tiles have a 136m half-diagonal
+            // that can enter wide-FOV/steep-pitch screen edges while terrain_surface.gdshader discards beneath
+            // CutoutSafeInnerRadiusM. Godot's GPU frustum culler handles per-tile visibility accurately.
             bool culled = d2 > cullSq;
-            if (!culled && useCamCone && d2 > FrustumCullMinDistSq)
-            {
-                float cx = -SionStreetCatalog.ArenaHalfExtent + t.Tx * SionStreetCatalog.TileSizeMeters + halfTile;
-                float cz = -SionStreetCatalog.ArenaHalfExtent + t.Tz * SionStreetCatalog.TileSizeMeters + halfTile;
-                float dx = cx - camPos.X;
-                float dz = cz - camPos.Z;
-                float cDistSq = dx * dx + dz * dz;
-                float dot = dx * camFwdXz.X + dz * camFwdXz.Y;
-                if (dot < 0f && dot * dot > cDistSq * FrustumRearConeCosSq)
-                {
-                    culled = true;
-                }
-            }
             if (culled)
             {
                 if (t.Instance.Visible)

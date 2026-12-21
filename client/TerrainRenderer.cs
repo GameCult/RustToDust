@@ -1648,6 +1648,7 @@ public partial class TerrainRenderer : Node3D
         mat.SetShaderParameter("base_mask_tex", isSion && _sionMaskTex is not null ? _sionMaskTex : _zeroMask1x1Tex);
         mat.SetShaderParameter("cutout_mask_tex", isSion && _sionCutoutMaskTex is not null ? _sionCutoutMaskTex : _zeroMask1x1Tex);
         mat.SetShaderParameter("has_cutout_mask", isSion && _sionCutoutMaskTex is not null ? 1.0f : 0.0f);
+        mat.SetShaderParameter("cutout_max_dist_m", StreetRenderer.CutoutSafeInnerRadiusM);
         mat.SetShaderParameter("veg_density_tex", isSion && _sionVegDensityTex is not null ? _sionVegDensityTex : _blankVegDensity1x1Tex);
 
         if (_pbrAssets is not null)
