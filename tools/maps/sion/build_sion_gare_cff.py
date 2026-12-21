@@ -667,6 +667,10 @@ class StationMeshBuilder:
         self.mat_idx: dict[str, int] = {}
         self.bm = bmesh.new()
         self.uv_layer = self.bm.loops.layers.uv.new("UVMap")
+        # Track detached explicit-winding graphic faces (signs, clocks, track markers)
+        # so recalc_face_normals can NEVER flip them inward for CullModeEnum.Back.
+        self.explicit_outward_layer = self.bm.faces.layers.int.new("_explicit_dir")
+        # 1=+u, 2=-u, 3=+v, 4=-v (station-local outward code)
 
     def _mi(self, mat_key: str) -> int:
         if mat_key not in self.mat_idx:
@@ -677,15 +681,32 @@ class StationMeshBuilder:
     def _pt(self, u: float, v: float, y: float) -> Vector:
         return uvy_to_blender(u, v, y)
 
-    def _add_face_uv(self, pts: Sequence[tuple[float, float, float]], uvs: Sequence[tuple[float, float]], mat: str):
+    def _dir_vec(self, dir_code: int) -> Vector:
+        if dir_code == 1:
+            return uvy_to_blender(1.0, 0.0, ANCHOR_Y) - uvy_to_blender(0.0, 0.0, ANCHOR_Y)
+        if dir_code == 2:
+            return uvy_to_blender(-1.0, 0.0, ANCHOR_Y) - uvy_to_blender(0.0, 0.0, ANCHOR_Y)
+        if dir_code == 3:
+            return uvy_to_blender(0.0, 1.0, ANCHOR_Y) - uvy_to_blender(0.0, 0.0, ANCHOR_Y)
+        if dir_code == 4:
+            return uvy_to_blender(0.0, -1.0, ANCHOR_Y) - uvy_to_blender(0.0, 0.0, ANCHOR_Y)
+        return Vector((0.0, 0.0, 1.0))
+
+    def _add_face_uv(self, pts: Sequence[tuple[float, float, float]], uvs: Sequence[tuple[float, float]],
+                     mat: str, outward_dir: int = 0):
         verts = [self.bm.verts.new(self._pt(*p)) for p in pts]
         try:
             f = self.bm.faces.new(verts)
         except ValueError:
             return None
         f.material_index = self._mi(mat)
+        f[self.explicit_outward_layer] = outward_dir
         for loop, uv in zip(f.loops, uvs):
             loop[self.uv_layer].uv = uv
+        if outward_dir:
+            f.normal_update()
+            if f.normal.dot(self._dir_vec(outward_dir)) < 0.0:
+                f.normal_flip()
         return f
 
     def _add_box_uv_face(self, pts: Sequence[tuple[float, float, float]], mat: str, uv_scale: float = 4.0):
@@ -793,6 +814,7 @@ class StationMeshBuilder:
                     [(uc + hw, vn, yc - hh), (uc - hw, vn, yc - hh), (uc - hw, vn, yc + hh), (uc + hw, vn, yc + hh)],
                     [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
                     mat_face,
+                    outward_dir=4,  # -v (North)
                 )
             if facing in ("S", "NS"):
                 vs = vc + hd + 0.015
@@ -800,6 +822,7 @@ class StationMeshBuilder:
                     [(uc - hw, vs, yc - hh), (uc + hw, vs, yc - hh), (uc + hw, vs, yc + hh), (uc - hw, vs, yc + hh)],
                     [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
                     mat_face,
+                    outward_dir=3,  # +v (South)
                 )
         elif facing in ("E", "W", "EW"):
             self.box(uc - hd, uc + hd, vc - hw - 0.05, vc + hw + 0.05, yc - hh - 0.05, yc + hh + 0.05, mat_back, 2.0)
@@ -809,6 +832,7 @@ class StationMeshBuilder:
                     [(ue, vc + hw, yc - hh), (ue, vc - hw, yc - hh), (ue, vc - hw, yc + hh), (ue, vc + hw, yc + hh)],
                     [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
                     mat_face,
+                    outward_dir=1,  # +u (East)
                 )
             if facing in ("W", "EW"):
                 uw = uc - hd - 0.015
@@ -816,6 +840,7 @@ class StationMeshBuilder:
                     [(uw, vc - hw, yc - hh), (uw, vc + hw, yc - hh), (uw, vc + hw, yc + hh), (uw, vc - hw, yc + hh)],
                     [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
                     mat_face,
+                    outward_dir=2,  # -u (West)
                 )
 
     def sbb_clock(self, uc: float, vc: float, yc: float, radius: float, thickness: float,
@@ -840,7 +865,7 @@ class StationMeshBuilder:
                         yc + math.sin(2.0 * math.pi * i / segs) * radius * 0.96) for i in range(segs)]
                 uvs = [(0.5 + 0.49 * math.cos(2.0 * math.pi * i / segs),
                         0.5 + 0.49 * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
-                self._add_face_uv(pts, uvs, "sbb_clock")
+                self._add_face_uv(pts, uvs, "sbb_clock", outward_dir=4)  # -v (North)
             else:
                 self._add_box_uv_face(list(reversed(ring0)), "steel_galv", 1.0)
             if facing in ("S", "NS"):
@@ -849,7 +874,7 @@ class StationMeshBuilder:
                         yc + math.sin(2.0 * math.pi * i / segs) * radius * 0.96) for i in range(segs)]
                 uvs = [(0.5 + 0.49 * math.cos(2.0 * math.pi * i / segs),
                         0.5 + 0.49 * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
-                self._add_face_uv(pts, uvs, "sbb_clock")
+                self._add_face_uv(pts, uvs, "sbb_clock", outward_dir=3)  # +v (South)
             else:
                 self._add_box_uv_face(ring1, "steel_galv", 1.0)
         elif facing == "EW":
@@ -868,11 +893,11 @@ class StationMeshBuilder:
                       yc + math.sin(2.0 * math.pi * i / segs) * radius * 0.96) for i in range(segs)]
             uvs = [(0.5 + 0.49 * math.cos(2.0 * math.pi * i / segs),
                     0.5 + 0.49 * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
-            self._add_face_uv(pts_e, uvs, "sbb_clock")
+            self._add_face_uv(pts_e, uvs, "sbb_clock", outward_dir=1)  # +u (East)
             # West (-u)
             pts_w = [(u0 - 0.012, vc + math.cos(2.0 * math.pi * i / segs) * radius * 0.96,
                       yc + math.sin(2.0 * math.pi * i / segs) * radius * 0.96) for i in range(segs)]
-            self._add_face_uv(pts_w, uvs, "sbb_clock")
+            self._add_face_uv(pts_w, uvs, "sbb_clock", outward_dir=2)  # -u (West)
 
     def arched_opening_facade(self, uc: float, v_wall: float, y_sill: float, y_spring: float,
                               width: float, depth: float, outward_sign: float,
@@ -1042,7 +1067,27 @@ class StationMeshBuilder:
 
     def finalize(self) -> bpy.types.Object:
         bmesh.ops.remove_doubles(self.bm, verts=self.bm.verts, dist=1e-4)
-        bmesh.ops.recalc_face_normals(self.bm, faces=self.bm.faces)
+        # Only run recalc_face_normals on closed solid faces; NEVER let it flip open graphic quads!
+        solid_faces = [f for f in self.bm.faces if f[self.explicit_outward_layer] == 0]
+        if solid_faces:
+            bmesh.ops.recalc_face_normals(self.bm, faces=solid_faces)
+        # Enforce and verify every explicit outward-facing sign / clock / track face
+        explicit_count = 0
+        for f in self.bm.faces:
+            dcode = int(f[self.explicit_outward_layer])
+            if dcode != 0:
+                explicit_count += 1
+                expected = self._dir_vec(dcode)
+                f.normal_update()
+                if f.normal.dot(expected) < 0.0:
+                    f.normal_flip()
+                    f.normal_update()
+                assert f.normal.dot(expected) > 0.95, (
+                    f"{self.name}: explicit face mat={self.mat_list[f.material_index]} "
+                    f"normal {tuple(f.normal)} disagrees with expected {tuple(expected)}"
+                )
+        # Drop internal helper layer before mesh conversion
+        self.bm.faces.layers.int.remove(self.explicit_outward_layer)
         mesh = bpy.data.meshes.new(self.name)
         self.bm.to_mesh(mesh)
         self.bm.free()
@@ -1050,6 +1095,7 @@ class StationMeshBuilder:
             mesh.materials.append(self.mats[mk])
         obj = bpy.data.objects.new(self.name, mesh)
         bpy.context.collection.objects.link(obj)
+        print(f"[FINALIZE] {self.name}: enforced {explicit_count} outward graphic faces")
         return obj
 
 
@@ -1521,16 +1567,102 @@ def verify_glb(path: Path) -> dict:
     jlen, jtype = struct.unpack_from("<II", raw, 12)
     assert jtype == 0x4E4F534A
     doc = json.loads(raw[20:20 + jlen].decode("utf-8"))
+    blen, btype = struct.unpack_from("<II", raw, 20 + jlen)
+    assert btype == 0x004E4942
+    bc = raw[28 + jlen:28 + jlen + blen]
     exts = set(doc.get("extensionsUsed", []))
     forbidden = exts & {"KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_texture_basisu"}
     assert not forbidden, f"Forbidden extensions in {path}: {forbidden}"
     double_sided = [m.get("name") for m in doc.get("materials", []) if m.get("doubleSided", False)]
     assert not double_sided, f"doubleSided=true materials in {path}: {double_sided}"
+
+    def _read_acc_np(acc_idx: int) -> np.ndarray:
+        acc = doc["accessors"][acc_idx]
+        bv = doc["bufferViews"][acc["bufferView"]]
+        off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+        comp_dtype = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}[acc["componentType"]]
+        ncomp = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[acc["type"]]
+        stride = bv.get("byteStride")
+        cnt = int(acc["count"])
+        if stride and stride != ncomp * np.dtype(comp_dtype).itemsize:
+            arr = np.empty((cnt, ncomp), dtype=comp_dtype)
+            item_sz = ncomp * np.dtype(comp_dtype).itemsize
+            for i in range(cnt):
+                arr[i] = np.frombuffer(bc, dtype=comp_dtype, count=ncomp, offset=off + i * stride)
+            return arr
+        return np.frombuffer(bc, dtype=comp_dtype, count=cnt * ncomp, offset=off).reshape(cnt, ncomp)
+
+    # Check outward winding & normals on EVERY gare_sign_*, gare_sbb_clock, gare_track_* face!
+    # Cast exact rays from each graphic triangle centroid along -n (must hit backing frame/drum
+    # within 0.005..0.40m) and verify exported vertex NORMAL matches geometric winding normal.
+    back_tris_list: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    graphic_prims: list[tuple[str, np.ndarray, np.ndarray, np.ndarray]] = []
     tri_total = 0
+    mats_doc = doc.get("materials", [])
     for mesh in doc.get("meshes", []):
         for prim in mesh.get("primitives", []):
-            acc = doc["accessors"][prim["indices"]]
-            tri_total += int(acc["count"]) // 3
+            idx = _read_acc_np(prim["indices"]).reshape(-1, 3)
+            pos = _read_acc_np(prim["attributes"]["POSITION"])
+            nrm = _read_acc_np(prim["attributes"]["NORMAL"])
+            tri_total += len(idx)
+            mname = mats_doc[prim["material"]].get("name", "") if "material" in prim else ""
+            if mname in ("gare_steel_dark", "gare_steel_galv"):
+                back_tris_list.append((pos[idx[:, 0]], pos[idx[:, 1]], pos[idx[:, 2]]))
+            if any(mname.startswith(pref) for pref in ("gare_sign_", "gare_sbb_clock", "gare_track_")):
+                graphic_prims.append((mname, pos, nrm, idx))
+
+    if graphic_prims:
+        assert back_tris_list, f"{path}: missing backing frame/drum geometry for graphic outward-normal check"
+        bt0 = np.vstack([t[0] for t in back_tris_list])
+        bt1 = np.vstack([t[1] for t in back_tris_list])
+        bt2 = np.vstack([t[2] for t in back_tris_list])
+        e1 = bt1 - bt0
+        e2 = bt2 - bt0
+
+        def _ray_hits_backing(orig: np.ndarray, direction: np.ndarray, t_min: float, t_max: float) -> bool:
+            h = np.cross(direction, e2)
+            a = np.sum(e1 * h, axis=1)
+            valid = np.abs(a) > 1e-7
+            if not np.any(valid):
+                return False
+            f = 1.0 / a[valid]
+            s = orig[None, :] - bt0[valid]
+            u = f * np.sum(s * h[valid], axis=1)
+            m = (u >= -1e-4) & (u <= 1.0 + 1e-4)
+            if not np.any(m):
+                return False
+            q = np.cross(s[m], e1[valid][m])
+            v = f[m] * np.sum(direction[None, :] * q, axis=1)
+            m2 = (v >= -1e-4) & (u[m] + v <= 1.0 + 1e-4)
+            if not np.any(m2):
+                return False
+            t = f[m][m2] * np.sum(e2[valid][m][m2] * q[m2], axis=1)
+            return bool(np.any((t >= t_min) & (t <= t_max)))
+
+        checked_tris = 0
+        inverted_tris = 0
+        for mname, pos, nrm, idx in graphic_prims:
+            p0, p1, p2 = pos[idx[:, 0]], pos[idx[:, 1]], pos[idx[:, 2]]
+            gn = np.cross(p1 - p0, p2 - p0)
+            gn_len = np.linalg.norm(gn, axis=1, keepdims=True)
+            gn = gn / np.maximum(gn_len, 1e-8)
+            vn = (nrm[idx[:, 0]] + nrm[idx[:, 1]] + nrm[idx[:, 2]]) / 3.0
+            vn = vn / np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-8)
+            centroids = (p0 + p1 + p2) / 3.0
+            agree = np.sum(gn * vn, axis=1)
+            for ti in range(len(idx)):
+                c = centroids[ti]
+                n = gn[ti]
+                hit_behind = _ray_hits_backing(c, -n, 0.005, 0.42)
+                hit_front = _ray_hits_backing(c, n, 0.005, 0.42)
+                checked_tris += 1
+                if agree[ti] < 0.95 or (hit_front and not hit_behind):
+                    inverted_tris += 1
+                    print(f"[INVERTED] {path.name} mat={mname} tri={ti} agree={agree[ti]:.3f} "
+                          f"hit_behind={hit_behind} hit_front={hit_front} n={n} c={c}")
+        assert inverted_tris == 0, f"{path.name}: {inverted_tris}/{checked_tris} graphic tris inverted!"
+        print(f"[NORMALS OK] {path.name}: {checked_tris} sign/clock/track tris verified strictly outward (0 inverted)")
+
     return {
         "file": path.name,
         "bytes": len(raw),
