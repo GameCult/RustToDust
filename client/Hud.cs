@@ -94,6 +94,10 @@ public partial class Hud : CanvasLayer
     private ColorRect _vignetteRect = null!;
     private ShaderMaterial _vignetteMat = null!;
     private ColorRect _bottomLeftBg = null!;
+    private ColorRect _radarMapRect = null!;
+    private ShaderMaterial _radarMapMat = null!;
+    private ImageTexture? _sionRadarTex;
+    private bool _sionRadarLoadAttempted;
     private InventoryGridControl _schematic = null!;
     private HbGpuCanvas _hbCanvas = null!;
 
@@ -713,6 +717,23 @@ public partial class Hud : CanvasLayer
         _schematic.HoverChanged += OnSchematicHoverChanged;
         AddChild(_schematic);
 
+        // Tactical top-down Sion minimap disc sits directly behind _hbCanvas inside _topRightRect
+        Shader radarShader = GD.Load<Shader>("res://tactical_minimap.gdshader")
+            ?? throw new InvalidOperationException("Failed to load res://tactical_minimap.gdshader");
+        _radarMapMat = new ShaderMaterial { Shader = radarShader };
+        _radarMapMat.SetShaderParameter("bg_dark", BgDark);
+        _radarMapMat.SetShaderParameter("bg_inner", BgInner);
+        _radarMapMat.SetShaderParameter("border_col", BorderCol);
+        _radarMapMat.SetShaderParameter("accent_col", CyanCol);
+        _radarMapRect = new ColorRect
+        {
+            Name = "RadarMapBackdrop",
+            Material = _radarMapMat,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false
+        };
+        AddChild(_radarMapRect);
+
         // Single-draw-call HarfBuzz hb-gpu overlay sits strictly ABOVE _schematic's bilinear thermal backdrop
         _hbCanvas = new HbGpuCanvas
         {
@@ -905,6 +926,10 @@ public partial class Hud : CanvasLayer
         if (_bottomLeftBg is not null)
         {
             _bottomLeftBg.Visible = !active;
+        }
+        if (_radarMapRect is not null)
+        {
+            _radarMapRect.Visible = !active;
         }
         if (_schematic is not null)
         {
@@ -1724,6 +1749,10 @@ public partial class Hud : CanvasLayer
             {
                 _bottomLeftBg.Visible = false;
             }
+            if (_radarMapRect is not null && _radarMapRect.Visible)
+            {
+                _radarMapRect.Visible = false;
+            }
             if (_schematic is not null && _schematic.Visible)
             {
                 _schematic.Visible = false;
@@ -1741,6 +1770,10 @@ public partial class Hud : CanvasLayer
         if (_bottomLeftBg.Visible != !_killCamActive)
         {
             _bottomLeftBg.Visible = !_killCamActive;
+        }
+        if (_radarMapRect.Visible != !_killCamActive)
+        {
+            _radarMapRect.Visible = !_killCamActive;
         }
         if (_schematic.Visible != !_killCamActive)
         {
@@ -1922,6 +1955,11 @@ public partial class Hud : CanvasLayer
         const float trW = 224f;
         const float trH = 224f;
         _topRightRect = new Rect2(vw - 14f - trW, 14f, trW, trH);
+        if (_radarMapRect is not null)
+        {
+            if (_radarMapRect.Position != _topRightRect.Position) _radarMapRect.Position = _topRightRect.Position;
+            if (_radarMapRect.Size != _topRightRect.Size) _radarMapRect.Size = _topRightRect.Size;
+        }
 
         // Top-Center Target Paperdoll & Telemetry panel (x=455..825, y=14..146 at 1280x720)
         const float tpW = 370f;
@@ -2678,10 +2716,41 @@ public partial class Hud : CanvasLayer
     // -------------------------------------------------------------------------
     // 2. Top-Right Radar Panel (0 GC allocs)
     // -------------------------------------------------------------------------
+    private void EnsureSionRadarTextureLoaded()
+    {
+        if (_sionRadarLoadAttempted)
+        {
+            return;
+        }
+        _sionRadarLoadAttempted = true;
+        try
+        {
+            string sionDir = SionMapLoader.LocateSionDirectory();
+            string mapPath = System.IO.Path.Combine(sionDir, "sion_tactical_map.png");
+            if (!System.IO.File.Exists(mapPath))
+            {
+                GD.Print($"Hud: Sion tactical minimap texture not found at {mapPath}; using fallback radar disc.");
+                return;
+            }
+            var img = Image.LoadFromFile(mapPath);
+            if (img is null || img.IsEmpty())
+            {
+                GD.PushWarning($"Hud: failed to decode Sion tactical minimap from {mapPath}");
+                return;
+            }
+            img.GenerateMipmaps();
+            _sionRadarTex = ImageTexture.CreateFromImage(img);
+            _radarMapMat.SetShaderParameter("map_tex", _sionRadarTex);
+            GD.Print($"Hud: loaded Sion tactical minimap ({img.GetWidth()}x{img.GetHeight()}) from {mapPath}");
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"Hud: exception loading Sion tactical minimap: {ex.Message}");
+        }
+    }
+
     private void EmitTopRightRadarPanel(IClientArenaSession session, MatchState state)
     {
-        _hbCanvas.DrawPanelFrame(_topRightRect, BgDark, BorderCol, OrangeCol, cornerLen: 12f, borderPx: 1.5f);
-
         TacticalRadarMode radarMode = _gameSettings?.RadarMode ?? TacticalRadarMode.PlayerRelative;
         bool playerRelative = radarMode == TacticalRadarMode.PlayerRelative;
 
@@ -2702,14 +2771,43 @@ public partial class Hud : CanvasLayer
             playerZ = lPos.Z;
         }
 
-        _hbCanvas.DrawCircleFilled(center.X, center.Y, radius, BgInner);
-        _hbCanvas.DrawCircleRing(center.X, center.Y, radius, 1.5f, BorderCol);
+        bool isSion = state.MapKind == ArenaMapKind.Sion;
+        if (isSion)
+        {
+            EnsureSionRadarTextureLoaded();
+        }
+        bool hasMap = isSion && _sionRadarTex is not null;
+
+        if (_radarMapRect is not null && _radarMapMat is not null)
+        {
+            if (_radarMapRect.Position != _topRightRect.Position) _radarMapRect.Position = _topRightRect.Position;
+            if (_radarMapRect.Size != _topRightRect.Size) _radarMapRect.Size = _topRightRect.Size;
+            _radarMapRect.Visible = Visible && !_killCamActive;
+            _radarMapMat.SetShaderParameter("has_map", hasMap);
+            _radarMapMat.SetShaderParameter("world_center", playerRelative ? new Vector2(playerX, playerZ) : Vector2.Zero);
+            _radarMapMat.SetShaderParameter("world_radius", playerRelative ? TacticalRadarMath.TacticalRadiusMeters : arenaHalf);
+            _radarMapMat.SetShaderParameter("map_half_extent", arenaHalf);
+            _radarMapMat.SetShaderParameter("cam_sin", MathF.Sin(cameraYaw));
+            _radarMapMat.SetShaderParameter("cam_cos", MathF.Cos(cameraYaw));
+            _radarMapMat.SetShaderParameter("north_up", !playerRelative);
+            _radarMapMat.SetShaderParameter("panel_size_px", _topRightRect.Size.X);
+            _radarMapMat.SetShaderParameter("disc_radius_px", radius);
+            _radarMapMat.SetShaderParameter("time_sec", _vignetteTime);
+
+            _hbCanvas.DrawPanelFrame(_topRightRect, BgDark, BorderCol, OrangeCol, cornerLen: 12f, borderPx: 1.5f, drawBg: false);
+        }
+        else
+        {
+            _hbCanvas.DrawPanelFrame(_topRightRect, BgDark, BorderCol, OrangeCol, cornerLen: 12f, borderPx: 1.5f);
+            _hbCanvas.DrawCircleFilled(center.X, center.Y, radius, BgInner);
+        }
+        _hbCanvas.DrawCircleRing(center.X, center.Y, radius, 1.5f, hasMap ? new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.92f) : BorderCol);
 
         if (playerRelative)
         {
             // Faint 200 m inner range ring
             float innerRingR = TacticalRadarMath.InnerRangeRingMeters * scale;
-            _hbCanvas.DrawCircleRing(center.X, center.Y, innerRingR, 1.0f, new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.48f));
+            _hbCanvas.DrawCircleRing(center.X, center.Y, innerRingR, 1.0f, new Color(BorderCol.R, BorderCol.G, BorderCol.B, hasMap ? 0.34f : 0.48f));
 
             // Subtle forward camera FOV wedge pointing strictly UP (-Y)
             const float halfFovRad = 29f * MathF.PI / 180f;
