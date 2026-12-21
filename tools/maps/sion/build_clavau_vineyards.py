@@ -903,7 +903,7 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             ex1 = hl + 0.08 if sx > 0 else sx * (hl - 0.45)
             add_battered_box(
                 bm_wall, ex0, ex1,
-                -0.64, 0.72, -0.64 + batter * 0.92, 0.72,
+                -0.64, 0.92, -0.64 + batter * 0.92, 0.92,
                 -skirt, height - 0.08,
             )
         # Intermediate stone pilaster buttresses on 10m wall
@@ -946,16 +946,30 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         box_project_uvs(bm_cope, scale=0.55)
         create_mesh_obj("WallCopingSlabs", bm_cope, mat_cope)
 
-        # Sloped terrace earth shelf extending uphill (+Y) behind the wall crest
+        # Compact recessed backfill wedge tucked strictly inside stone end-returns
+        # (never juts out the sides or back of curved hillsides!).
         bm_soil = bmesh.new()
-        depth = 2.6 if length <= 7.0 else 3.2
-        add_battered_box(
-            bm_soil, -hl + 0.05, hl - 0.05,
-            0.48, 0.48 + depth, 0.48, 0.48 + depth,
-            -skirt, height - 0.18,
-        )
-        box_project_uvs(bm_soil, scale=0.35)
-        create_mesh_obj("TerraceSoilShelf", bm_soil, mat_soil)
+        sx0, sx1 = -hl + 0.34, hl - 0.34
+        sy_front, sy_back = 0.38, 1.05
+        sz_top_f = height - 0.22
+        sz_top_b = max(0.15, height - 1.15)
+        sz_bot = -skirt
+        v_fl_b = bm_soil.verts.new((sx0, sy_front, sz_bot))
+        v_fr_b = bm_soil.verts.new((sx1, sy_front, sz_bot))
+        v_bl_b = bm_soil.verts.new((sx0, sy_back, sz_bot))
+        v_br_b = bm_soil.verts.new((sx1, sy_back, sz_bot))
+        v_fl_t = bm_soil.verts.new((sx0, sy_front, sz_top_f))
+        v_fr_t = bm_soil.verts.new((sx1, sy_front, sz_top_f))
+        v_bl_t = bm_soil.verts.new((sx0, sy_back, sz_top_b))
+        v_br_t = bm_soil.verts.new((sx1, sy_back, sz_top_b))
+        bm_soil.faces.new((v_fl_t, v_fr_t, v_br_t, v_bl_t))  # sloped top lip plunging into hill
+        bm_soil.faces.new((v_bl_b, v_br_b, v_fr_b, v_fl_b))  # bottom
+        bm_soil.faces.new((v_br_b, v_bl_b, v_bl_t, v_br_t))  # back
+        bm_soil.faces.new((v_fl_b, v_fr_b, v_fr_t, v_fl_t))  # front (inside wall)
+        bm_soil.faces.new((v_bl_b, v_fl_b, v_fl_t, v_bl_t))  # left (tucked inside stone wing)
+        bm_soil.faces.new((v_fr_b, v_br_b, v_br_t, v_fr_t))  # right (tucked inside stone wing)
+        box_project_uvs(bm_soil, scale=0.45)
+        create_mesh_obj("TerraceSoilLip", bm_soil, mat_soil)
 
         export_glb(out_path)
 
@@ -1638,10 +1652,50 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     # Load exact RSTR street & bisse path index
     rstr = pcp.RstrIndex(SION_MAP_DIR / "streets_sion.rstr")
 
+    # Load graded terrain-carving brushes: tracks_sion.rdtk (GradedTrack) & crossings_sion.json (Ramp)
+    rdtk_raw = (SION_MAP_DIR / "tracks_sion.rdtk").read_bytes()
+    r_magic, r_ver, r_cnt, _, _, _ = struct.unpack_from("<4sIIffI", rdtk_raw, 0)
+    if r_magic != b"RDTK" or r_ver != 1:
+        raise RuntimeError(f"Unsupported tracks_sion.rdtk header: {r_magic} v{r_ver}")
+    graded_tracks: list[tuple[float, float, float, float, float]] = []
+    for i in range(r_cnt):
+        cx, cz, yaw, hl, hw = struct.unpack_from("<5f", rdtk_raw, 24 + i * 44)
+        if 120.0 <= cx <= 680.0 and -780.0 <= cz <= -360.0:
+            graded_tracks.append((cx, cz, yaw, hl, hw))
+
+    crossings_doc = json.loads((SION_MAP_DIR / "crossings_sion.json").read_text(encoding="utf-8"))
+    graded_ramps: list[tuple[float, float, float, float, float]] = [
+        (float(r["x"]), float(r["z"]), float(r["yawRad"]), float(r["halfLen"]), float(r["halfWidth"]))
+        for r in crossings_doc.get("ramps", [])
+        if 120.0 <= float(r["x"]) <= 680.0 and -780.0 <= float(r["z"]) <= -360.0
+    ]
+
+    def _obb_dist(x: float, z: float, cx: float, cz: float, yaw: float, hl: float, hw: float) -> float:
+        c, s = math.cos(yaw), math.sin(yaw)
+        dx, dz = x - cx, z - cz
+        u = dx * c + dz * s
+        v = -dx * s + dz * c
+        return math.hypot(max(0.0, abs(u) - hl), max(0.0, abs(v) - hw))
+
+    def min_graded_cut_dist(x: float, z: float) -> float:
+        d_trk = min((_obb_dist(x, z, cx, cz, yaw, hl, hw) for cx, cz, yaw, hl, hw in graded_tracks), default=999.0)
+        # Check both yaw and -yaw for crossings_sion ramps to stay strictly conservative across conventions
+        d_rmp = min(
+            (min(_obb_dist(x, z, cx, cz, yaw, hl, hw), _obb_dist(x, z, cx, cz, -yaw, hl, hw))
+             for cx, cz, yaw, hl, hw in graded_ramps),
+            default=999.0,
+        )
+        return min(d_trk, d_rmp)
+
+    GRADED_CUT_PAD_M = 14.0
+
     def is_clear(x: float, z: float, bldg_pad: float = 6.0, road_pad: float = 3.5, require_south: bool = False) -> bool:
         if not (184.0 <= x <= 616.0 and -716.0 <= z <= -424.0):
             return False
         if not is_green_vineyard(x, z):
+            return False
+        # Strict graded track/ramp brush clearance (never float over terrain-carving cuts!)
+        if min_graded_cut_dist(x, z) < GRADED_CUT_PAD_M:
             return False
         # Building AABB clearance
         for bx0, bx1, bz0, bz1 in bldgs:
@@ -1712,14 +1766,14 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
         occupied.append((x, z, space_r, cat))
         return True
 
-    # Trace authentic elevation-contour terrace segments across Clavau's sunny slopes!
-    # Plus scenic terraces on the northeast vineyard shoulder so the whole Tourbillon hill reads terraced.
+    # Trace authentic elevation-contour terrace segments across Clavau's clear green slopes!
+    # Every candidate point and wall endpoint strictly clears tracks_sion.rdtk & crossings_sion.json by >= 14m.
     zones = [
         # (group, x_range, z_range, target_elevations, require_south, wall_spacing, max_walls)
-        ("clavau_south_central",    (265, 438), (-485, -424), [96, 102, 108, 114, 120, 126, 132, 138, 144, 150], True,  10.2, 16),
-        ("clavau_south_west",       (186, 275), (-488, -426), [104, 112, 120, 128, 136, 144],                      True,  10.2, 8),
-        ("clavau_southeast_saddle", (390, 504), (-545, -456), [118, 124, 130, 136, 142, 148, 154, 160],            True,  10.5, 11),
-        ("clavau_northeast_terrace",(330, 520), (-630, -562), [74, 82, 90, 98, 106, 114],                          False, 16.0, 5),
+        ("clavau_south_central",     (265, 438), (-485, -424), [96, 102, 108, 114, 120, 126, 132, 138, 144, 150], True,  10.0, 18),
+        ("clavau_south_west",        (186, 275), (-488, -426), [104, 112, 120, 128, 136, 144],                      True,  10.0, 10),
+        ("clavau_southeast_saddle",  (390, 504), (-545, -456), [118, 124, 130, 136, 142, 148, 154, 160],            True,  10.2, 14),
+        ("clavau_northeast_terrace", (260, 520), (-632, -558), [72, 78, 84, 90, 96, 102, 108, 114],                 False, 12.5, 16),
     ]
 
     rng = random.Random(20261221)
@@ -1862,6 +1916,13 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                 sign_added += 1
                 break
 
+    # Hard safety gate: verify 0 placements within GRADED_CUT_PAD_M of any track/ramp brush
+    graded_dists = [min_graded_cut_dist(p["x"], p["z"]) for p in placed]
+    min_gdist = min(graded_dists) if graded_dists else 999.0
+    overlaps = sum(1 for d_val in graded_dists if d_val < GRADED_CUT_PAD_M)
+    if overlaps > 0:
+        raise RuntimeError(f"Graded track/ramp clearance FAILED: {overlaps} placements < {GRADED_CUT_PAD_M}m (min={min_gdist:.2f}m)")
+
     # Summary & manifest export
     from collections import Counter
     counts = Counter(p["asset"] for p in placed)
@@ -1869,9 +1930,10 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
         "version": 1,
         "zone": "clavau_vineyards",
         "bounds": {"wx": [180, 620], "wz": [-720, -420]},
-        "notes": "Contour-aligned UNESCO-style Valais terraced vineyard props on sunny Tourbillon/Clavau slopes. Grounded strictly to heightmap_05m.u16z (grounding='terrain'), clear of RCGA buildings & RSTR roads.",
+        "notes": "Contour-aligned UNESCO-style Valais terraced vineyard props on sunny Tourbillon/Clavau slopes. Grounded strictly to heightmap_05m.u16z (grounding='terrain'), clear of RCGA buildings, RSTR roads, tracks_sion.rdtk brushes, and crossings_sion.json ramps (>= 14 m).",
         "total_bytes": total_bytes,
         "count": len(placed),
+        "min_graded_cut_dist_m": round(min_gdist, 2),
         "counts_by_asset": dict(counts),
         "placements": placed,
     }
@@ -1887,6 +1949,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
         print(f"  - {k}: {v}")
     print(f"  Slope range: [{min(slopes):.1f}°, {max(slopes):.1f}°] (median {np.median(slopes):.1f}°)")
     print(f"  yOffset range: [{min_y_off:.3f} m, {max_y_off:.3f} m] (every placement embedded <= 0)")
+    print(f"  Graded cut clearance: min={min_gdist:.2f} m (overlaps < {GRADED_CUT_PAD_M:.0f} m = {overlaps})")
     print(f"  Total GLB footprint: {total_bytes:,} bytes ({total_bytes/(1024*1024):.3f} MiB)")
 
     # Write top-down placement verification overlay onto Clavau terrain RGB
