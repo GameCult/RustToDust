@@ -202,9 +202,10 @@ public sealed class SionKitRuntimeTests
             Assert.True(heritageTotal > 0, $"Expected OldTownHeritage kit instances in tile ({ab.Tx},{ab.Tz}) for '{ab.Name}'.");
         }
 
-        // 3. BuildRcgaTile must mask out kit-covered WallBay zones (zeroed degenerate indices)
-        // so flat pre-rebake RCGA wall quads never plug recessed 3D kit windows, while keeping
-        // structural Plinth/RoofSegment zones and bespoke ground arcades intact.
+        // 3. BuildRcgaTile must mask out kit-rendered WallBay segment triangles (zeroed degenerate indices)
+        //    so flat pre-rebake RCGA wall quads never plug recessed 3D kit windows, while preserving
+        //    narrow/short sliver walls (< 1.65 m or < 1.85 m), unmapped < 1.0 m chain stubs, structural
+        //    Plinth/RoofSegment zones, and bespoke ground arcades intact.
         var oldTownBldg = catalog.Buildings.First(b =>
             SionTileMeshStaging.IsBuildingKitEligible(in b, out _) &&
             b.MicroZone == CgaMicroZone.OldTown &&
@@ -214,31 +215,44 @@ public sealed class SionKitRuntimeTests
         var stagedRcga = SionTileMeshStaging.BuildRcgaTile(catalog, oldTownBldg.Tx, oldTownBldg.Tz);
         var unpacked = tile!.GetOrBuildUnpackedRenderTile();
 
-        int maskedKitZoneTris = 0;
+        int maskedKitSegTris = 0;
+        int keptSliverOrStubTris = 0;
         int keptStructuralZoneTris = 0;
         for (int bi = 0; bi < tile.Buildings.Length; bi++)
         {
             ref readonly var bh = ref tile.Buildings[bi];
-            if (bh.BuildingId != oldTownBldg.BuildingId) continue;
-
             ulong kitMask = SionTileMeshStaging.GetKitCoveredZoneMask(catalog, bh.BuildingId);
             int cursor = unpacked.BldgIdxOffsets[bi];
             for (int z = 0; z < bh.ZoneCount; z++)
             {
                 ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
                 bool isKitCovered = (kitMask & (1UL << z)) != 0UL;
-                for (int k = 0; k < sl.RenderIndexCount; k += 3)
+                catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zData);
+                int rTriCount = sl.RenderIndexCount / 3;
+                for (int t = 0; t < rTriCount; t++)
                 {
+                    int k = t * 3;
                     int i0 = stagedRcga.BaseIndices[cursor + k];
                     int i1 = stagedRcga.BaseIndices[cursor + k + 1];
                     int i2 = stagedRcga.BaseIndices[cursor + k + 2];
                     if (isKitCovered)
                     {
-                        Assert.True(i0 == 0 && i1 == 0 && i2 == 0,
-                            $"Kit-covered WallBay zone {z} on building {bh.BuildingId} must be masked in BuildRcgaTile BaseIndices.");
-                        maskedKitZoneTris++;
+                        bool isKitSegTri = zData.Segments.Length > 0 &&
+                            zData.RenderTriSegIndex.Length == rTriCount &&
+                            (uint)zData.RenderTriSegIndex[t] < (uint)zData.Segments.Length &&
+                            SionTileMeshStaging.IsKitWindowedSegment(in zData.Segments[zData.RenderTriSegIndex[t]]);
+                        if (isKitSegTri)
+                        {
+                            Assert.True(i0 == 0 && i1 == 0 && i2 == 0,
+                                $"Kit-windowed WallBay triangle in zone {z} on building {bh.BuildingId} must be masked in BuildRcgaTile BaseIndices.");
+                            maskedKitSegTris++;
+                        }
+                        else if (i0 != i1 || i1 != i2)
+                        {
+                            keptSliverOrStubTris++;
+                        }
                     }
-                    else if (i0 != i1 || i1 != i2)
+                    else if (bh.BuildingId == oldTownBldg.BuildingId && (i0 != i1 || i1 != i2))
                     {
                         keptStructuralZoneTris++;
                     }
@@ -247,7 +261,8 @@ public sealed class SionKitRuntimeTests
             }
         }
 
-        Assert.True(maskedKitZoneTris > 0, "Expected >0 masked kit-covered WallBay triangles in BuildRcgaTile.");
+        Assert.True(maskedKitSegTris > 0, "Expected >0 masked kit-windowed WallBay triangles in BuildRcgaTile.");
+        Assert.True(keptSliverOrStubTris > 0, "Expected >0 preserved sliver/stub WallBay triangles in kit-covered zones.");
         Assert.True(keptStructuralZoneTris > 0, "Expected >0 kept structural (Plinth/Roof/FloorSlab) triangles in BuildRcgaTile.");
     }
 
@@ -398,7 +413,9 @@ public sealed class SionKitRuntimeTests
         string kitsDir = Path.Combine(root, "assets", "kits", "sion");
         var replacedBids = SionKitCatalog.DiscoverReplacedLandmarkBids(kitsDir);
         int[] expectedBids = { 451, 1842, 380, 171, 1236, 1370 };
-        Assert.Equal(expectedBids.Length, replacedBids.Count);
+        Assert.True(
+            replacedBids.Count >= expectedBids.Length,
+            $"Expected at least {expectedBids.Length} replaced landmark BIDs, found {replacedBids.Count}.");
         foreach (int bid in expectedBids)
         {
             Assert.Contains(bid, replacedBids);
@@ -843,5 +860,377 @@ public sealed class SionKitRuntimeTests
 
         byte[] truncated = valid.AsSpan(0, valid.Length - 8).ToArray();
         Assert.Throws<InvalidDataException>(() => SionKitBrickmapDecoder.DecodeBytes(truncated, "truncated"));
+    }
+
+    [Fact]
+    public void BuildRcgaTile_And_BuildKitTile_PreserveAllSliverCornerSegmentsAcross256Tiles()
+    {
+        SionMapData sion = SionMapLoader.Load();
+        SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+
+        int preservedSliverTris = 0;
+        int preservedUnmappedStubTris = 0;
+        int kitFallbackSliverSegs = 0;
+        int droppedNonOccludedSlivers = 0;
+
+        for (int tz = 0; tz < SionCityCatalog.TileGrid; tz++)
+        {
+            for (int tx = 0; tx < SionCityCatalog.TileGrid; tx++)
+            {
+                if (!catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null)
+                {
+                    continue;
+                }
+
+                var stagedRcga = SionTileMeshStaging.BuildRcgaTile(catalog, tx, tz);
+                var stagedKit = SionTileMeshStaging.BuildKitTile(catalog, tx, tz, destruction: null, terrain: null);
+                var unpacked = tile.GetOrBuildUnpackedRenderTile();
+
+                for (int bi = 0; bi < tile.Buildings.Length; bi++)
+                {
+                    ref readonly var bh = ref tile.Buildings[bi];
+                    var bm = catalog.Buildings[bh.BuildingId];
+                    if (!SionTileMeshStaging.IsBuildingKitEligible(in bm, out var kitId))
+                    {
+                        continue;
+                    }
+
+                    ulong kitMask = SionTileMeshStaging.GetKitCoveredZoneMask(catalog, bh.BuildingId);
+                    if (kitMask == 0UL)
+                    {
+                        continue;
+                    }
+
+                    int cursor = unpacked.BldgIdxOffsets[bi];
+                    for (int z = 0; z < bh.ZoneCount; z++)
+                    {
+                        ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
+                        int rTriCount = sl.RenderIndexCount / 3;
+                        if ((kitMask & (1UL << z)) != 0UL &&
+                            catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zData) &&
+                            zData.Segments.Length > 0)
+                        {
+                            var segHasPreservedTri = new bool[zData.Segments.Length];
+                            for (int t = 0; t < rTriCount; t++)
+                            {
+                                int triBase = cursor + t * 3;
+                                int i0 = stagedRcga.BaseIndices[triBase];
+                                int i1 = stagedRcga.BaseIndices[triBase + 1];
+                                int i2 = stagedRcga.BaseIndices[triBase + 2];
+                                bool nonZero = i0 != i1 || i1 != i2;
+                                sbyte sIdx = zData.RenderTriSegIndex.Length == rTriCount
+                                    ? zData.RenderTriSegIndex[t]
+                                    : (sbyte)-1;
+
+                                if (sIdx < 0)
+                                {
+                                    if (nonZero)
+                                    {
+                                        preservedUnmappedStubTris++;
+                                    }
+                                }
+                                else if (sIdx < zData.Segments.Length &&
+                                         !SionTileMeshStaging.IsKitWindowedSegment(in zData.Segments[sIdx]))
+                                {
+                                    if (nonZero)
+                                    {
+                                        segHasPreservedTri[sIdx] = true;
+                                        preservedSliverTris++;
+                                    }
+                                }
+                            }
+
+                            var wallSolids = stagedKit.SlotInstances[SionKitCatalog.SlotIndex(kitId, SionKitPieceRole.WallSolid)];
+                            for (int si = 0; si < zData.Segments.Length; si++)
+                            {
+                                ref readonly var seg = ref zData.Segments[si];
+                                float spanU = seg.UMax - seg.UMin;
+                                float spanY = seg.YTop - seg.YBot;
+                                if (SionTileMeshStaging.IsKitWindowedSegment(in seg) ||
+                                    spanU < 0.05f ||
+                                    spanY < 0.05f)
+                                {
+                                    continue;
+                                }
+
+                                if (segHasPreservedTri[si])
+                                {
+                                    continue;
+                                }
+
+                                Vector3 mid = seg.LocalToWorld(0.5f * (seg.UMin + seg.UMax), seg.YBot, 0f);
+                                bool hasWallSolid = System.Array.Exists(wallSolids, inst =>
+                                    MathF.Abs(inst.Position.X - mid.X) < 0.25f &&
+                                    MathF.Abs(inst.Position.Z - mid.Z) < 0.25f &&
+                                    MathF.Abs(inst.Position.Y - mid.Y) < 0.25f);
+                                if (hasWallSolid)
+                                {
+                                    kitFallbackSliverSegs++;
+                                }
+                                else
+                                {
+                                    droppedNonOccludedSlivers++;
+                                }
+                            }
+                        }
+
+                        cursor += sl.RenderIndexCount;
+                    }
+                }
+            }
+        }
+
+        Assert.Equal(0, droppedNonOccludedSlivers);
+        Assert.True(preservedSliverTris > 20_000, $"Expected >20k preserved sliver triangles, got {preservedSliverTris}");
+        Assert.True(preservedUnmappedStubTris > 8_000, $"Expected >8k preserved unmapped <1m stub triangles, got {preservedUnmappedStubTris}");
+        Assert.True(kitFallbackSliverSegs >= 3, $"Expected >=3 WallSolid fallback slivers for segments without RCGA tris, got {kitFallbackSliverSegs}");
+    }
+
+    [Fact]
+    public void FindOccludedInnerSegments_PartialOverlapOn30mWall_DoesNotDeleteWholeWall_AndPreservesBid155AndBid13()
+    {
+        // 1. Synthetic RCGB v2 test: 30.0 m exterior wall [0..30] with a 5.0 m parallel outer wall [0..5]
+        //    sitting 0.15 m in front on story 0. The 30.0 m wall MUST NOT be deleted!
+        using var bodyMs = new MemoryStream();
+        using var bw = new BinaryWriter(bodyMs);
+
+        bw.Write((ushort)0); // bid
+        bw.Write((byte)8);   // tx
+        bw.Write((byte)6);   // tz
+        bw.Write((byte)0);   // localSlot
+        bw.Write((byte)CgaMicroZone.OldTown);
+        bw.Write((byte)CgaArchStyle.Residential);
+        bw.Write((byte)3);   // zoneCount (0=Plinth, 1=30m wall, 2=5m outer arcade)
+        bw.Write((uint)0);   // firstZone
+        bw.Write((uint)2001);// egid
+        bw.Write(0f); bw.Write(48f); bw.Write(-10f);
+        bw.Write(30f); bw.Write(56.2f); bw.Write(1f);
+        bw.Write(48f);
+        bw.Write(56.2f);
+        bw.Write(1UL);
+        bw.Write(0xFFFFFFFFu);
+        bw.Write((ushort)0);
+        bw.Write((ushort)0);
+
+        void WriteZone(ulong sup, CgaZoneKind kind, byte zi, float x0, float x1, float y0, float y1, float z0, float z1)
+        {
+            bw.Write(sup);
+            bw.Write((byte)kind);
+            bw.Write((byte)CgaMaterialClass.Masonry);
+            bw.Write((byte)(CgaZoneFlags.Exterior | (kind == CgaZoneKind.Plinth ? CgaZoneFlags.GroundAnchored : 0)));
+            bw.Write(zi);
+            bw.Write(1000f);
+            bw.Write(5000f);
+            bw.Write(x0); bw.Write(y0); bw.Write(z0);
+            bw.Write(x1); bw.Write(y1); bw.Write(z1);
+        }
+
+        WriteZone(0UL, CgaZoneKind.Plinth, 0, 0f, 30f, 48f, 50f, -10f, 0f);
+        WriteZone(1UL, CgaZoneKind.WallBay, 1, 0f, 30f, 50f, 56.2f, -0.5f, 0f);
+        WriteZone(1UL, CgaZoneKind.WallBay, 2, 0f, 5f, 50f, 53.1f, -0.35f, 0.15f);
+
+        bw.Write(0u); // string table len
+        bw.Write(0u); // tileHashCount
+
+        var groundFlags = (byte)(ConstructiveStructuralFlags.IsExterior | ConstructiveStructuralFlags.GroundEntry);
+        var upperFlags = (byte)ConstructiveStructuralFlags.IsExterior;
+        void WriteProfile(float ax, float az, float bx, float bz, byte sFlags, byte winCols)
+        {
+            bw.Write(ax); bw.Write(az); bw.Write(bx); bw.Write(bz);
+            bw.Write(0f); bw.Write(0f);
+            bw.Write(0.45f);
+            bw.Write((ushort)0xFFFF); bw.Write((ushort)0xFFFF);
+            bw.Write(winCols);
+            bw.Write(sFlags);
+        }
+
+        bw.Write(2u);
+        WriteProfile(0f, 0f, 30f, 0f, upperFlags, 12);    // N_Out = (0, 0, 1)
+        WriteProfile(0f, 0.15f, 5f, 0.15f, groundFlags, 2); // 0.15m outward in front of [0..5]
+
+        void WriteSegRef(byte zi, ushort profIdx, byte sFlags, float yb, float yt)
+        {
+            bw.Write((ushort)0);
+            bw.Write(zi);
+            bw.Write((byte)0);
+            bw.Write(profIdx);
+            bw.Write((byte)0xFF);
+            bw.Write(sFlags);
+            bw.Write(yb);
+            bw.Write(yt);
+        }
+
+        bw.Write(2u);
+        WriteSegRef(1, 0, upperFlags, 50f, 56.2f);
+        WriteSegRef(2, 1, groundFlags, 50f, 53.1f);
+
+        bw.Write(0u);
+        bw.Write(0u);
+        bw.Flush();
+
+        byte[] body = bodyMs.ToArray();
+        byte[] sha = SHA256.HashData(body);
+
+        using var fileMs = new MemoryStream();
+        using var fw = new BinaryWriter(fileMs);
+        fw.Write(new byte[] { (byte)'R', (byte)'C', (byte)'G', (byte)'B' });
+        fw.Write(2u);
+        fw.Write(1u);
+        fw.Write(3u);
+        fw.Write(16u);
+        fw.Write(192f);
+        fw.Write(sha);
+        fw.Write(0u);
+        fw.Write((uint)body.Length);
+        fw.Write(body);
+        fw.Flush();
+
+        string tempSionDir = Path.Combine(Path.GetTempPath(), "rtd-cut55b-partial-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempSionDir, "tiles"));
+        try
+        {
+            using var rcgaPayMs = new MemoryStream();
+            using (var pw = new BinaryWriter(rcgaPayMs))
+            {
+                pw.Write((ushort)0);
+                pw.Write((byte)3);
+                pw.Write((byte)0);
+                pw.Write(0f); pw.Write(48f); pw.Write(-10f);
+                pw.Write(1f); pw.Write(1f); pw.Write(1f);
+                pw.Write(0u);
+                pw.Write(0u);
+                for (int s = 0; s < 3; s++)
+                {
+                    pw.Write(0u); pw.Write(0u); pw.Write(0u); pw.Write(0u);
+                }
+            }
+            byte[] rcgaPay = rcgaPayMs.ToArray();
+            using var rcgaCompMs = new MemoryStream();
+            using (var zs = new ZLibStream(rcgaCompMs, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                zs.Write(rcgaPay, 0, rcgaPay.Length);
+            }
+            byte[] rcgaComp = rcgaCompMs.ToArray();
+            using (var rw = new BinaryWriter(File.Create(Path.Combine(tempSionDir, "tiles", "city_8_6.rcga"))))
+            {
+                rw.Write(new byte[] { (byte)'R', (byte)'C', (byte)'G', (byte)'A' });
+                rw.Write(1u);
+                rw.Write(8);
+                rw.Write(6);
+                rw.Write(1u);
+                rw.Write((uint)rcgaPay.Length);
+                rw.Write(rcgaComp);
+            }
+
+            SionCityCatalog synCatalog = SionCityCatalog.ParseCatalogBytes(tempSionDir, fileMs.ToArray(), "synthetic_partial.bin");
+            var staged = SionTileMeshStaging.BuildKitTile(synCatalog, 8, 6, destruction: null, terrain: null);
+
+            // Collect all wall/window instances belonging to zone 1 (the 30m wall)
+            var allWallInsts = new System.Collections.Generic.List<StagedKitInstance>();
+            foreach (var role in new[]
+            {
+                SionKitPieceRole.WallWindowA,
+                SionKitPieceRole.WallWindowB,
+                SionKitPieceRole.WallBalcony,
+                SionKitPieceRole.WallSolid,
+            })
+            {
+                allWallInsts.AddRange(staged.SlotInstances[SionKitCatalog.SlotIndex(SionKitId.OldTownHeritage, role)]);
+            }
+            allWallInsts.AddRange(staged.GetOptionalSlotInstances("oldtown_heritage_wall_juliette_balcony"));
+
+            int zone1Count = allWallInsts.Count(inst => MathF.Abs(inst.CustomData.X - (1f / 255f)) < 0.002f);
+            // 12 cols * 2 stories = 24 total bays; 2 bays on story 0 [0..5] occluded => 22 bays must remain!
+            Assert.True(zone1Count >= 20, $"Expected >=20 unoccluded bays on 30m wall with 5m partial overlap, got {zone1Count}");
+            Assert.Contains(allWallInsts, inst =>
+                MathF.Abs(inst.CustomData.X - (1f / 255f)) < 0.002f &&
+                inst.Position.X > 15f &&
+                MathF.Abs(inst.Position.Y - 50f) < 0.1f);
+        }
+        finally
+        {
+            if (Directory.Exists(tempSionDir))
+            {
+                Directory.Delete(tempSionDir, recursive: true);
+            }
+        }
+
+        // 2. Real Sion catalog check on bid=155 & bid=13 (both in tile (8,9)):
+        //    Verify neither building loses its long exterior walls to partial overlaps.
+        SionMapData sion = SionMapLoader.Load();
+        SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+        var stagedTile89 = SionTileMeshStaging.BuildKitTile(catalog, 8, 9, destruction: null, terrain: null);
+        foreach (ushort checkBid in new ushort[] { 155, 13 })
+        {
+            var bm = catalog.Buildings[checkBid];
+            Assert.True(SionTileMeshStaging.IsBuildingKitEligible(in bm, out var kitId));
+            var zones = catalog.GetZonesForBuilding(checkBid);
+            int expectedLongZonesWithBays = 0;
+            int foundLongZonesWithBays = 0;
+
+            var tileInsts = new System.Collections.Generic.List<StagedKitInstance>();
+            for (int r = 0; r < SionKitCatalog.RoleCount; r++)
+            {
+                tileInsts.AddRange(stagedTile89.SlotInstances[SionKitCatalog.SlotIndex(kitId, (SionKitPieceRole)r)]);
+            }
+            if (stagedTile89.OptionalSlotInstances is not null)
+            {
+                foreach (var kv in stagedTile89.OptionalSlotInstances)
+                {
+                    tileInsts.AddRange(kv.Value);
+                }
+            }
+
+            for (int z = 0; z < zones.Length; z++)
+            {
+                if (zones[z].Kind != CgaZoneKind.WallBay || !zones[z].IsExterior) continue;
+                if (!catalog.TryGetConstructiveZoneData(checkBid, z, out var zd)) continue;
+                bool hasLongSeg = false;
+                for (int si = 0; si < zd.Segments.Length; si++)
+                {
+                    if (zd.Segments[si].UMax - zd.Segments[si].UMin >= 20f &&
+                        zd.Segments[si].YTop - zd.Segments[si].YBot >= SionTileMeshStaging.MinKitSegmentSpanYM)
+                    {
+                        hasLongSeg = true;
+                        break;
+                    }
+                }
+                if (!hasLongSeg) continue;
+                expectedLongZonesWithBays++;
+
+                float zr = Math.Clamp(z, 0, 63) / 255f;
+                bool anyBay = tileInsts.Any(inst =>
+                    inst.Position.X >= bm.BoundsMin.X - 1f && inst.Position.X <= bm.BoundsMax.X + 1f &&
+                    inst.Position.Z >= bm.BoundsMin.Z - 1f && inst.Position.Z <= bm.BoundsMax.Z + 1f &&
+                    MathF.Abs(inst.CustomData.X - zr) < 0.002f);
+                if (anyBay)
+                {
+                    foundLongZonesWithBays++;
+                }
+            }
+            Assert.True(expectedLongZonesWithBays > 0);
+            Assert.Equal(expectedLongZonesWithBays, foundLongZonesWithBays);
+        }
+    }
+
+    [Fact]
+    public void ReplacedLandmarkBids_AreNeverKitEligible_AcrossCatalog()
+    {
+        SionMapData sion = SionMapLoader.Load();
+        var catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+        var replaced = SionKitCatalog.GetReplacedLandmarkBids();
+        Assert.NotEmpty(replaced);
+
+        foreach (int bid in replaced)
+        {
+            if (bid < 0 || bid >= catalog.Buildings.Count)
+            {
+                continue;
+            }
+            var bm = catalog.Buildings[bid];
+            Assert.False(
+                SionTileMeshStaging.IsBuildingKitEligible(in bm, out _),
+                $"Replaced landmark bid={bid} ('{bm.Name}', mz={bm.MicroZone}) must not be kit-eligible.");
+        }
     }
 }

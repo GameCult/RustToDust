@@ -49,13 +49,20 @@ namespace RustToDust.Core
         public const float MinFootprintAreaSqM = 25.0f;
         public const float MinHeightMeters = 5.0f;
         public const float MinBoxSpanMeters = 0.25f;
+        public const float MaxVerticalWallGapMeters = 1.5f;
 
         private readonly record struct Tri3D(
             float X0, float Y0, float Z0,
             float X1, float Y1, float Z1,
             float X2, float Y2, float Z2);
 
-        private readonly record struct Edge2D(float Ax, float Az, float Bx, float Bz);
+        private readonly record struct Edge2D(
+            float Ax,
+            float Az,
+            float Bx,
+            float Bz,
+            float Y0 = float.NegativeInfinity,
+            float Y1 = float.PositiveInfinity);
         private readonly record struct EdgeUv(float Au, float Av, float Bu, float Bv);
 
         public static TileOccluderGeometry BuildTileOccluder(
@@ -231,6 +238,98 @@ namespace RustToDust.Core
             return float.IsFinite(minLocalCapY);
         }
 
+        /// <summary>
+        /// Audits that a conservative occluder box's 5x5 horizontal sample grid is 100% inside the
+        /// building's closed exterior <c>WallBay</c> XZ perimeter with &gt;= <see cref="HorizontalInsetMeters"/>
+        /// corner clearance and has zero vertical <c>WallBay</c> gaps &gt;= <see cref="MaxVerticalWallGapMeters"/>.
+        /// </summary>
+        public static bool ValidateBoxAgainstWallBayEnclosure(
+            SionCityCatalog catalog,
+            ushort buildingId,
+            in ConservativeOccluderBox box,
+            out float minWallCornerClearanceM,
+            out float maxVerticalGapM)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+            minWallCornerClearanceM = 0f;
+            maxVerticalGapM = float.PositiveInfinity;
+            if (buildingId >= catalog.Buildings.Count)
+            {
+                return false;
+            }
+
+            ReadOnlySpan<CgaZoneMeta> zones = catalog.GetZonesForBuilding(buildingId);
+            CgaBuildingMeta b = catalog.Buildings[buildingId];
+            if (!catalog.TryGetTileGeometry(b.Tx, b.Tz, out RcgaTileGeometry? tile) || tile is null ||
+                b.LocalSlot >= tile.Buildings.Length)
+            {
+                return false;
+            }
+            ref readonly RcgaBuildingHeader bh = ref tile.Buildings[b.LocalSlot];
+            if (!TryExtractWallBayEnclosure(
+                    catalog, tile, in bh, buildingId, zones,
+                    out List<Edge2D> allWallSegs,
+                    out List<Edge2D> outerWallSegs,
+                    out List<(float Y0, float Y1)> wallIntervals,
+                    out float minWallY,
+                    out float maxWallY))
+            {
+                return false;
+            }
+
+            if (box.MaxY > maxWallY + 0.35f)
+            {
+                return false;
+            }
+
+            float enclosureMaxSegY = MathF.Max(box.MaxY + VerticalInsetMeters, minWallY) + 1.0f;
+            for (int iv = 0; iv <= 4; iv++)
+            {
+                float sv = -1f + iv * 0.5f;
+                for (int iu = 0; iu <= 4; iu++)
+                {
+                    float su = -1f + iu * 0.5f;
+                    Vector2 pt = box.GetCornerXz(su, sv);
+                    if (!IsPointEnclosedByWallSegments(allWallSegs, pt.X, pt.Y, enclosureMaxSegY))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            float worstCornerDist = HorizontalInsetMeters;
+            if (outerWallSegs.Count > 0)
+            {
+                float cornerBest = float.PositiveInfinity;
+                for (int su = -1; su <= 1; su += 2)
+                {
+                    for (int sv = -1; sv <= 1; sv += 2)
+                    {
+                        Vector2 pt = box.GetCornerXz(su, sv);
+                        float dSq = MinDistSqToEdges2D(outerWallSegs, pt.X, pt.Y, enclosureMaxSegY);
+                        if (float.IsFinite(dSq))
+                        {
+                            float d = MathF.Sqrt(dSq);
+                            if (d < cornerBest)
+                            {
+                                cornerBest = d;
+                            }
+                        }
+                    }
+                }
+                if (float.IsFinite(cornerBest))
+                {
+                    worstCornerDist = cornerBest;
+                }
+            }
+            minWallCornerClearanceM = worstCornerDist;
+
+            float checkStartY = MathF.Max(box.MinY, minWallY);
+            maxVerticalGapM = ComputeMaxVerticalGap(wallIntervals, checkStartY, box.MaxY);
+            return worstCornerDist >= HorizontalInsetMeters - 0.05f &&
+                   maxVerticalGapM < MaxVerticalWallGapMeters;
+        }
+
         private static bool IsExcludedStructure(in CgaBuildingMeta b)
         {
             if (b.ZoneCount == 0 ||
@@ -238,7 +337,8 @@ namespace RustToDust.Core
                 b.Name.StartsWith("SBB Catenary", StringComparison.OrdinalIgnoreCase) ||
                 b.Name.StartsWith("hero:", StringComparison.OrdinalIgnoreCase) ||
                 b.Name.Contains("Stade", StringComparison.OrdinalIgnoreCase) ||
-                b.Name.Contains("Stand", StringComparison.OrdinalIgnoreCase))
+                b.Name.Contains("Stand", StringComparison.OrdinalIgnoreCase) ||
+                b.Name.Contains("Canopy", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -278,6 +378,9 @@ namespace RustToDust.Core
             }
 
             bool hasPlinth = false;
+            bool hasFloorSlab = false;
+            bool hasInteriorCore = false;
+            int wallBayZoneCount = 0;
             float plinthMinY = float.PositiveInfinity;
             var plinthUnionTris = new List<Tri3D>(16);
 
@@ -294,6 +397,43 @@ namespace RustToDust.Core
                     plinthMinY = MathF.Min(plinthMinY, zm.BoundsMin.Y);
                     ExtractUpwardCapTriangles3D(tile, in bh, z, plinthUnionTris);
                 }
+                else if (zm.Kind == CgaZoneKind.FloorSlab)
+                {
+                    hasFloorSlab = true;
+                }
+                else if (zm.Kind == CgaZoneKind.InteriorCore)
+                {
+                    hasInteriorCore = true;
+                }
+                else if (zm.Kind == CgaZoneKind.WallBay)
+                {
+                    wallBayZoneCount++;
+                }
+            }
+
+            // Open-air canopies/shelters with FloorSlab/InteriorCore and zero enclosing WallBays must emit 0 occluders.
+            if (wallBayZoneCount == 0 && (hasFloorSlab || hasInteriorCore))
+            {
+                return false;
+            }
+
+            List<Edge2D>? allWallSegs = null;
+            List<Edge2D>? outerWallSegs = null;
+            List<(float Y0, float Y1)>? wallBayIntervals = null;
+            float minWallBayY = float.PositiveInfinity;
+            float maxWallBayY = float.NegativeInfinity;
+            if (wallBayZoneCount > 0)
+            {
+                if (!TryExtractWallBayEnclosure(
+                        catalog, tile, in bh, b.BuildingId, zones,
+                        out allWallSegs,
+                        out outerWallSegs,
+                        out wallBayIntervals,
+                        out minWallBayY,
+                        out maxWallBayY))
+                {
+                    return false;
+                }
             }
 
             bool hasBest = false;
@@ -302,7 +442,7 @@ namespace RustToDust.Core
 
             var zoneTris = new List<Tri3D>(16);
 
-            // Evaluate each solid Plinth zone (clamped strictly to <= min(localCapY) - 0.35 m).
+            // Evaluate each solid Plinth zone (clamped strictly to <= min(localCapY) - 0.35 m and inside WallBay XZ).
             for (int z = 0; z < zones.Length && z < bh.ZoneCount; z++)
             {
                 ref readonly CgaZoneMeta zm = ref zones[z];
@@ -321,8 +461,14 @@ namespace RustToDust.Core
                     zoneTris,
                     zm.BoundsMin.Y,
                     supportBaseTris: null,
+                    allWallSegs,
+                    outerWallSegs,
+                    minWallBayY,
                     out ConservativeOccluderBox candBox,
                     out float candVol) &&
+                    IsVerticallyEnclosedByWallBays(
+                        in candBox, isFromFloorSlab: false, plinthSupportTris: null,
+                        wallBayZoneCount, wallBayIntervals, minWallBayY, maxWallBayY) &&
                     (!hasBest || candVol > bestVol))
                 {
                     hasBest = true;
@@ -331,7 +477,7 @@ namespace RustToDust.Core
                 }
             }
 
-            // Evaluate each solid FloorSlab zone (clamped strictly to <= min(localSlabCapY) - 0.35 m).
+            // Evaluate each solid FloorSlab zone (clamped strictly to <= min(localSlabCapY) - 0.35 m and inside WallBay XZ).
             for (int z = 0; z < zones.Length && z < bh.ZoneCount; z++)
             {
                 ref readonly CgaZoneMeta zm = ref zones[z];
@@ -352,8 +498,14 @@ namespace RustToDust.Core
                     zoneTris,
                     baseMinY,
                     supportTris,
+                    allWallSegs,
+                    outerWallSegs,
+                    minWallBayY,
                     out ConservativeOccluderBox candBox,
                     out float candVol) &&
+                    IsVerticallyEnclosedByWallBays(
+                        in candBox, isFromFloorSlab: true, supportTris,
+                        wallBayZoneCount, wallBayIntervals, minWallBayY, maxWallBayY) &&
                     (!hasBest || candVol > bestVol))
                 {
                     hasBest = true;
@@ -375,6 +527,9 @@ namespace RustToDust.Core
             List<Tri3D> capTris,
             float baseMinY,
             List<Tri3D>? supportBaseTris,
+            List<Edge2D>? wallEnclosureSegs,
+            List<Edge2D>? outerWallSegs,
+            float minWallY,
             out ConservativeOccluderBox box,
             out float volume)
         {
@@ -447,7 +602,7 @@ namespace RustToDust.Core
 
             void TrySeed(float wx, float wz)
             {
-                if (!TrySampleMinCapYAt(capTris, wx, wz, out _))
+                if (!TrySampleMinCapYAt(capTris, wx, wz, out float capY))
                 {
                     return;
                 }
@@ -455,7 +610,20 @@ namespace RustToDust.Core
                 {
                     return;
                 }
+                float maxSegBaseY = float.IsFinite(minWallY) ? MathF.Max(capY, minWallY) + 1.0f : capY + 1.0f;
+                if (wallEnclosureSegs is not null && !IsPointEnclosedByWallSegments(wallEnclosureSegs, wx, wz, maxSegBaseY))
+                {
+                    return;
+                }
                 float dSq = MinDistSqToEdges2D(edges, wx, wz);
+                if (outerWallSegs is not null && outerWallSegs.Count > 0)
+                {
+                    float wallDSq = MinDistSqToEdges2D(outerWallSegs, wx, wz, maxSegBaseY);
+                    if (float.IsFinite(wallDSq))
+                    {
+                        dSq = MathF.Min(dSq, wallDSq);
+                    }
+                }
                 if (dSq > bestSeedDistSq)
                 {
                     bestSeedDistSq = dSq;
@@ -507,6 +675,41 @@ namespace RustToDust.Core
                 }
             }
 
+            float capMinYBound = float.PositiveInfinity;
+            for (int t = 0; t < capTris.Count; t++)
+            {
+                Tri3D tr = capTris[t];
+                capMinYBound = MathF.Min(capMinYBound, MathF.Min(tr.Y0, MathF.Min(tr.Y1, tr.Y2)));
+            }
+
+            float outerSegCutoffY = float.IsFinite(minWallY) ? MathF.Max(capMinYBound, minWallY) + 1.0f : capMinYBound + 1.0f;
+            EdgeUv[]? wallEdgesUv = null;
+            if (outerWallSegs is { Count: > 0 })
+            {
+                var filteredOuter = new List<Edge2D>(outerWallSegs.Count);
+                for (int i = 0; i < outerWallSegs.Count; i++)
+                {
+                    Edge2D e = outerWallSegs[i];
+                    if (e.Y0 <= outerSegCutoffY)
+                    {
+                        filteredOuter.Add(e);
+                    }
+                }
+                if (filteredOuter.Count > 0)
+                {
+                    wallEdgesUv = new EdgeUv[filteredOuter.Count];
+                    for (int i = 0; i < filteredOuter.Count; i++)
+                    {
+                        Edge2D e = filteredOuter[i];
+                        wallEdgesUv[i] = new EdgeUv(
+                            e.Ax * uAxis.X + e.Az * uAxis.Y,
+                            e.Ax * vAxis.X + e.Az * vAxis.Y,
+                            e.Bx * uAxis.X + e.Bz * uAxis.Y,
+                            e.Bx * vAxis.X + e.Bz * vAxis.Y);
+                    }
+                }
+            }
+
             bool IsBoxValid(float u0, float u1, float v0, float v1)
             {
                 if (!IsRectConservativeInside(edgesUv, u0, u1, v0, v1, padSq))
@@ -514,6 +717,10 @@ namespace RustToDust.Core
                     return false;
                 }
                 if (supportEdgesUv is not null && !IsRectConservativeInside(supportEdgesUv, u0, u1, v0, v1, padSq))
+                {
+                    return false;
+                }
+                if (wallEdgesUv is not null && !IsRectConservativeInside(wallEdgesUv, u0, u1, v0, v1, padSq))
                 {
                     return false;
                 }
@@ -626,6 +833,23 @@ namespace RustToDust.Core
             {
                 return false;
             }
+            if (wallEnclosureSegs is not null)
+            {
+                float maxCheckSegY = float.IsFinite(minWallY) ? MathF.Max(minLocalCapY, minWallY) + 1.0f : minLocalCapY + 1.0f;
+                for (int iv = 0; iv <= 4; iv++)
+                {
+                    float sv = -1f + iv * 0.5f;
+                    for (int iu = 0; iu <= 4; iu++)
+                    {
+                        float su = -1f + iu * 0.5f;
+                        Vector2 pt = candidate.GetCornerXz(su, sv);
+                        if (!IsPointEnclosedByWallSegments(wallEnclosureSegs, pt.X, pt.Y, maxCheckSegY))
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
 
             float rawHeight = minLocalCapY - baseMinY;
             if (!float.IsFinite(rawHeight) || rawHeight < MinHeightMeters)
@@ -697,6 +921,283 @@ namespace RustToDust.Core
             {
                 minLocalCapY = vy;
             }
+        }
+
+        private static bool TryExtractWallBayEnclosure(
+            SionCityCatalog catalog,
+            RcgaTileGeometry tile,
+            in RcgaBuildingHeader bh,
+            ushort buildingId,
+            ReadOnlySpan<CgaZoneMeta> zones,
+            out List<Edge2D> allWallSegs,
+            out List<Edge2D> outerWallSegs,
+            out List<(float Y0, float Y1)> wallIntervals,
+            out float minWallY,
+            out float maxWallY)
+        {
+            allWallSegs = new List<Edge2D>(64);
+            outerWallSegs = new List<Edge2D>(32);
+            wallIntervals = new List<(float Y0, float Y1)>();
+            minWallY = float.PositiveInfinity;
+            maxWallY = float.NegativeInfinity;
+
+            for (int z = 0; z < bh.ZoneCount && z < zones.Length; z++)
+            {
+                ref readonly var zm = ref zones[z];
+                if (zm.Kind != CgaZoneKind.WallBay || zm.IsOverpassDeck || zm.IsElevatedSpan)
+                {
+                    continue;
+                }
+
+                ref readonly RcgaZoneSlice sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
+                int vOff = sl.ColIndexCount > 0 ? sl.ColVertOffset : sl.RenderVertOffset;
+                int iOff = sl.ColIndexCount > 0 ? sl.ColIndexOffset : sl.RenderIndexOffset;
+                int iCnt = sl.ColIndexCount > 0 ? sl.ColIndexCount : sl.RenderIndexCount;
+
+                for (int ii = 0; ii + 2 < iCnt; ii += 3)
+                {
+                    Vector3 p0 = tile.DecodePosition(in bh, in tile.Vertices[vOff + tile.Indices[iOff + ii]]);
+                    Vector3 p1 = tile.DecodePosition(in bh, in tile.Vertices[vOff + tile.Indices[iOff + ii + 1]]);
+                    Vector3 p2 = tile.DecodePosition(in bh, in tile.Vertices[vOff + tile.Indices[iOff + ii + 2]]);
+
+                    Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
+                    float len = cross.Length();
+                    if (len < 1e-4f)
+                    {
+                        continue;
+                    }
+                    Vector3 n = cross / len;
+                    if (MathF.Abs(n.Y) > 0.7f)
+                    {
+                        continue;
+                    }
+
+                    float y0 = MathF.Min(p0.Y, MathF.Min(p1.Y, p2.Y));
+                    float y1 = MathF.Max(p0.Y, MathF.Max(p1.Y, p2.Y));
+                    if (y1 - y0 > 0.02f)
+                    {
+                        wallIntervals.Add((y0, y1));
+                        if (y0 < minWallY) minWallY = y0;
+                        if (y1 > maxWallY) maxWallY = y1;
+                    }
+
+                    float nxzLen = MathF.Sqrt(n.X * n.X + n.Z * n.Z);
+                    if (nxzLen < 1e-4f)
+                    {
+                        continue;
+                    }
+                    Vector2 n2 = new Vector2(n.X / nxzLen, n.Z / nxzLen);
+                    Vector2 t2 = new Vector2(-n2.Y, n2.X);
+                    float t0 = p0.X * t2.X + p0.Z * t2.Y;
+                    float t1 = p1.X * t2.X + p1.Z * t2.Y;
+                    float t2v = p2.X * t2.X + p2.Z * t2.Y;
+                    float tMin = MathF.Min(t0, MathF.Min(t1, t2v));
+                    float tMax = MathF.Max(t0, MathF.Max(t1, t2v));
+                    if (tMax - tMin < 0.05f)
+                    {
+                        continue;
+                    }
+
+                    float d = ((p0.X + p1.X + p2.X) * n2.X + (p0.Z + p1.Z + p2.Z) * n2.Y) / 3f;
+                    Vector2 a = n2 * d + t2 * tMin;
+                    Vector2 b = n2 * d + t2 * tMax;
+                    allWallSegs.Add(new Edge2D(a.X, a.Y, b.X, b.Y, y0, y1));
+                }
+            }
+
+            var topo = catalog.GetConstructiveTopology(buildingId);
+            var segRefs = topo.SegRefs;
+            for (int i = 0; i < segRefs.Length; i++)
+            {
+                ref readonly var sr = ref segRefs[i];
+                if (sr.ZoneIndex >= zones.Length)
+                {
+                    continue;
+                }
+                ref readonly var zm = ref zones[sr.ZoneIndex];
+                if (zm.Kind != CgaZoneKind.WallBay || zm.IsOverpassDeck || zm.IsElevatedSpan)
+                {
+                    continue;
+                }
+
+                float y0 = MathF.Min(sr.YBot, sr.YTop);
+                float y1 = MathF.Max(sr.YBot, sr.YTop);
+                if (y1 - y0 > 0.02f)
+                {
+                    wallIntervals.Add((y0, y1));
+                    if (y0 < minWallY) minWallY = y0;
+                    if (y1 > maxWallY) maxWallY = y1;
+                }
+
+                var prof = catalog.ConstructiveProfiles[sr.ProfileIdx];
+                float dx = prof.OutBx - prof.OutAx;
+                float dz = prof.OutBz - prof.OutAz;
+                if (dx * dx + dz * dz < 1e-4f)
+                {
+                    continue;
+                }
+                var seg = new Edge2D(prof.OutAx, prof.OutAz, prof.OutBx, prof.OutBz, y0, y1);
+                allWallSegs.Add(seg);
+                if ((sr.Flags & ConstructiveStructuralFlags.IsExterior) != 0)
+                {
+                    outerWallSegs.Add(seg);
+                }
+            }
+
+            return allWallSegs.Count >= 3 && wallIntervals.Count > 0 && float.IsFinite(minWallY);
+        }
+
+        private static bool IsVerticallyEnclosedByWallBays(
+            in ConservativeOccluderBox box,
+            bool isFromFloorSlab,
+            List<Tri3D>? plinthSupportTris,
+            int wallBayZoneCount,
+            List<(float Y0, float Y1)>? wallIntervals,
+            float minWallY,
+            float maxWallY)
+        {
+            if (wallBayZoneCount == 0)
+            {
+                return !isFromFloorSlab;
+            }
+            if (wallIntervals is null || wallIntervals.Count == 0 || !float.IsFinite(minWallY))
+            {
+                return false;
+            }
+            if (box.MaxY > maxWallY + 0.35f)
+            {
+                return false;
+            }
+
+            if (isFromFloorSlab)
+            {
+                if (plinthSupportTris is { Count: > 0 } &&
+                    SampleBoxGridAgainstCaps(in box, plinthSupportTris, out float plinthCapMinY))
+                {
+                    if (plinthCapMinY < minWallY - MaxVerticalWallGapMeters)
+                    {
+                        return false;
+                    }
+                }
+                else if (box.MinY < minWallY - MaxVerticalWallGapMeters)
+                {
+                    return false;
+                }
+            }
+
+            float checkStartY = MathF.Max(box.MinY, minWallY);
+            if (box.MaxY <= checkStartY + 0.05f)
+            {
+                return true;
+            }
+
+            return ComputeMaxVerticalGap(wallIntervals, checkStartY, box.MaxY) < MaxVerticalWallGapMeters;
+        }
+
+        private static float ComputeMaxVerticalGap(
+            List<(float Y0, float Y1)> intervals,
+            float rangeMinY,
+            float rangeMaxY)
+        {
+            if (rangeMaxY <= rangeMinY)
+            {
+                return 0f;
+            }
+            if (intervals.Count == 0)
+            {
+                return rangeMaxY - rangeMinY;
+            }
+
+            intervals.Sort(static (a, b) => a.Y0.CompareTo(b.Y0));
+            float coveredUntil = rangeMinY;
+            float maxGap = 0f;
+
+            for (int i = 0; i < intervals.Count; i++)
+            {
+                (float y0, float y1) = intervals[i];
+                if (y1 <= rangeMinY || y0 >= rangeMaxY)
+                {
+                    continue;
+                }
+                if (y0 > coveredUntil)
+                {
+                    float gap = y0 - coveredUntil;
+                    if (gap > maxGap)
+                    {
+                        maxGap = gap;
+                    }
+                }
+                if (y1 > coveredUntil)
+                {
+                    coveredUntil = MathF.Min(rangeMaxY, y1);
+                }
+            }
+
+            if (rangeMaxY > coveredUntil)
+            {
+                float tailGap = rangeMaxY - coveredUntil;
+                if (tailGap > maxGap)
+                {
+                    maxGap = tailGap;
+                }
+            }
+
+            return maxGap;
+        }
+
+        private static bool IsPointEnclosedByWallSegments(
+            IReadOnlyList<Edge2D> wallSegs,
+            float x,
+            float z,
+            float maxSegBaseY)
+        {
+            const int RayCount = 32;
+            const float AngleStep = (2f * MathF.PI) / RayCount;
+            const float AngleOffset = 7f * MathF.PI / 180f;
+
+            for (int r = 0; r < RayCount; r++)
+            {
+                float ang = AngleOffset + r * AngleStep;
+                float dx = MathF.Cos(ang);
+                float dz = MathF.Sin(ang);
+                bool hit = false;
+
+                for (int i = 0; i < wallSegs.Count; i++)
+                {
+                    Edge2D e = wallSegs[i];
+                    if (e.Y0 > maxSegBaseY)
+                    {
+                        continue;
+                    }
+                    float abx = e.Bx - e.Ax;
+                    float abz = e.Bz - e.Az;
+                    float denom = dx * abz - dz * abx;
+                    if (MathF.Abs(denom) < 1e-6f)
+                    {
+                        continue;
+                    }
+                    float acx = e.Ax - x;
+                    float acz = e.Az - z;
+                    float t = (acx * abz - acz * abx) / denom;
+                    if (t <= 0f)
+                    {
+                        continue;
+                    }
+                    float u = (acx * dz - acz * dx) / denom;
+                    if (u >= -1e-3f && u <= 1f + 1e-3f)
+                    {
+                        hit = true;
+                        break;
+                    }
+                }
+
+                if (!hit)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private static void ExtractUpwardCapTriangles3D(
@@ -816,12 +1317,20 @@ namespace RustToDust.Core
             return hit;
         }
 
-        private static float MinDistSqToEdges2D(List<Edge2D> edges, float px, float pz)
+        private static float MinDistSqToEdges2D(
+            List<Edge2D> edges,
+            float px,
+            float pz,
+            float maxSegBaseY = float.PositiveInfinity)
         {
             float best = float.PositiveInfinity;
             for (int i = 0; i < edges.Count; i++)
             {
                 Edge2D e = edges[i];
+                if (e.Y0 > maxSegBaseY)
+                {
+                    continue;
+                }
                 float dSq = DistanceSqPointToSegment(px, pz, e.Ax, e.Az, e.Bx, e.Bz);
                 if (dSq < best)
                 {
