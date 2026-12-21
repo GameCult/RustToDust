@@ -142,6 +142,7 @@ public partial class TerrainRenderer : Node3D
     }
 
     private TileNode[,]? _tiles;
+    private float[]? _playableTileRelief;
     private int _gridCount;
     private float _tileSize = TerrainField.TileSize;
     private float _mapSize = TerrainField.ArenaSize;
@@ -822,7 +823,10 @@ public partial class TerrainRenderer : Node3D
         }
 
         float halfRoot = _rootSizeMeters * 0.5f;
-        _quadtree.Rebuild(camPos.X, camPos.Z, _rootSizeMeters, _arenaHalfExtent, _tileSize, _maxDepth);
+        ReadOnlySpan<float> reliefSpan = (_lastSionMap is not null && _playableTileRelief is not null)
+            ? _playableTileRelief.AsSpan()
+            : ReadOnlySpan<float>.Empty;
+        _quadtree.Rebuild(camPos.X, camPos.Z, _rootSizeMeters, _arenaHalfExtent, _tileSize, _maxDepth, reliefSpan, _gridCount);
         var leaves = _quadtree.Leaves;
         ActiveLeafCount = leaves.Count;
 
@@ -1512,6 +1516,11 @@ public partial class TerrainRenderer : Node3D
 
         Span<float> qMin = stackalloc float[4];
         Span<float> qMax = stackalloc float[4];
+        int totalPlayableTiles = _gridCount * _gridCount;
+        if (_playableTileRelief is null || _playableTileRelief.Length != totalPlayableTiles)
+        {
+            _playableTileRelief = new float[totalPlayableTiles];
+        }
 
         for (int tz = 0; tz < _gridCount; tz++)
         {
@@ -1580,6 +1589,8 @@ public partial class TerrainRenderer : Node3D
                 }
                 tile.MinY = MathF.Max(minY, (float.IsFinite(tMin) ? tMin : minY) - 6f);
                 tile.MaxY = MathF.Min(maxY, (float.IsFinite(tMax) ? tMax : maxY) + 6f);
+                _playableTileRelief[tz * _gridCount + tx] =
+                    (float.IsFinite(tMin) && float.IsFinite(tMax)) ? MathF.Max(0f, tMax - tMin) : 0f;
                 for (int qi = 0; qi < 4; qi++)
                 {
                     tile.SubMinY[qi] = MathF.Max(minY, (float.IsFinite(qMin[qi]) ? qMin[qi] : tile.MinY) - 2.5f);

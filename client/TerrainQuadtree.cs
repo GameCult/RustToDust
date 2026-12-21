@@ -52,7 +52,9 @@ public sealed class TerrainQuadtree
         float rootSizeMeters,
         float arenaHalfExtent,
         float tileSize,
-        int maxDepth)
+        int maxDepth,
+        ReadOnlySpan<float> playableTileRelief = default,
+        int playableGridCount = 0)
     {
         _rootSizeMeters = rootSizeMeters;
         _arenaHalfExtent = arenaHalfExtent;
@@ -62,11 +64,11 @@ public sealed class TerrainQuadtree
         _nodePoolCursor = 0;
         float halfRoot = rootSizeMeters * 0.5f;
         _quadRoot = AllocNode(-halfRoot, -halfRoot, rootSizeMeters, 0);
-        SubdivideRecursive(_quadRoot, camX, camZ);
+        SubdivideRecursive(_quadRoot, camX, camZ, playableTileRelief, playableGridCount);
 
         _leaves.Clear();
         CollectLeaves(_quadRoot);
-        SplitPlayableBuffersAroundHalfMeter(camX, camZ);
+        SplitPlayableBuffersAroundHalfMeter(camX, camZ, playableTileRelief, playableGridCount);
         BalanceQuadtree2To1();
 
         // 1. Assign per-leaf mesh quad resolution & geomorph parameters
@@ -76,9 +78,31 @@ public sealed class TerrainQuadtree
             float d = DistanceToBoxXz(camX, camZ, leaf.OriginX, leaf.OriginZ, leaf.Size);
             if (leaf.IsInPlayableArena)
             {
+                bool highRelief = IsHighReliefPlayable(leaf.OriginX, leaf.OriginZ, leaf.Size, playableTileRelief, playableGridCount);
                 if (leaf.Size <= _tileSize * 0.5f + 0.1f)
                 {
-                    if (d <= 52f)
+                    if (highRelief)
+                    {
+                        if (d <= 90f)
+                        {
+                            leaf.TileQuads = 192f;
+                            leaf.MorphStart = 64f;
+                            leaf.MorphInvRange = 1f / 26f;
+                        }
+                        else if (d <= 240f)
+                        {
+                            leaf.TileQuads = 96f;
+                            leaf.MorphStart = 180f;
+                            leaf.MorphInvRange = 1f / 60f;
+                        }
+                        else
+                        {
+                            leaf.TileQuads = 48f;
+                            leaf.MorphStart = 0f;
+                            leaf.MorphInvRange = 0f;
+                        }
+                    }
+                    else if (d <= 52f)
                     {
                         leaf.TileQuads = 192f;
                         leaf.MorphStart = 34f;
@@ -87,6 +111,27 @@ public sealed class TerrainQuadtree
                     else
                     {
                         leaf.TileQuads = 48f;
+                        leaf.MorphStart = 0f;
+                        leaf.MorphInvRange = 0f;
+                    }
+                }
+                else if (highRelief)
+                {
+                    if (d <= 420f)
+                    {
+                        leaf.TileQuads = 96f;
+                        leaf.MorphStart = 320f;
+                        leaf.MorphInvRange = 1f / 100f;
+                    }
+                    else if (d <= 820f)
+                    {
+                        leaf.TileQuads = 48f;
+                        leaf.MorphStart = 660f;
+                        leaf.MorphInvRange = 1f / 160f;
+                    }
+                    else
+                    {
+                        leaf.TileQuads = 24f;
                         leaf.MorphStart = 0f;
                         leaf.MorphInvRange = 0f;
                     }
@@ -118,11 +163,11 @@ public sealed class TerrainQuadtree
                     leaf.MorphStart = 120f;
                     leaf.MorphInvRange = 1f / 60f;
                 }
-                else if (d <= 750f)
+                else if (d <= 3600f)
                 {
                     leaf.TileQuads = 24f;
-                    leaf.MorphStart = 550f;
-                    leaf.MorphInvRange = 1f / 200f;
+                    leaf.MorphStart = 2800f;
+                    leaf.MorphInvRange = 1f / 800f;
                 }
                 else
                 {
@@ -131,21 +176,49 @@ public sealed class TerrainQuadtree
                     leaf.MorphInvRange = 0f;
                 }
             }
-            else
+            else if (leaf.Size <= 768.1f)
             {
-                float splitEnd = leaf.Size * 1.35f;
-                if (d <= splitEnd)
+                if (d <= 2800f)
                 {
-                    leaf.TileQuads = 24f;
-                    leaf.MorphStart = splitEnd * 0.78f;
-                    leaf.MorphInvRange = 1f / MathF.Max(1f, splitEnd * 0.22f);
+                    leaf.TileQuads = 48f;
+                    leaf.MorphStart = 2100f;
+                    leaf.MorphInvRange = 1f / 700f;
                 }
                 else
                 {
-                    leaf.TileQuads = 12f;
+                    leaf.TileQuads = 24f;
                     leaf.MorphStart = 0f;
                     leaf.MorphInvRange = 0f;
                 }
+            }
+            else if (leaf.Size <= 1536.1f)
+            {
+                // Exact 32 m/vertex matching SwissTopo outer_dem_tex (1537x1537 over 49.152 km)
+                leaf.TileQuads = 48f;
+                leaf.MorphStart = 0f;
+                leaf.MorphInvRange = 0f;
+            }
+            else if (leaf.Size <= 3072.1f)
+            {
+                if (d <= 18500f)
+                {
+                    // Exact 32 m/vertex on Haut de Cry & Pennine/Bernese Alps skyline peaks
+                    leaf.TileQuads = 96f;
+                    leaf.MorphStart = 15500f;
+                    leaf.MorphInvRange = 1f / 3000f;
+                }
+                else
+                {
+                    leaf.TileQuads = 48f;
+                    leaf.MorphStart = 0f;
+                    leaf.MorphInvRange = 0f;
+                }
+            }
+            else
+            {
+                leaf.TileQuads = 96f;
+                leaf.MorphStart = 0f;
+                leaf.MorphInvRange = 0f;
             }
         }
 
@@ -247,7 +320,32 @@ public sealed class TerrainQuadtree
         return n;
     }
 
-    private bool ShouldSubdivide(QuadNode node, float camX, float camZ)
+    private bool IsHighReliefPlayable(float ox, float oz, float size, ReadOnlySpan<float> tileRelief, int gridCount)
+    {
+        if (tileRelief.IsEmpty || gridCount <= 0 || tileRelief.Length < gridCount * gridCount)
+        {
+            return false;
+        }
+        float invTile = 1f / MathF.Max(1f, _tileSize);
+        int tx0 = Math.Clamp((int)MathF.Floor((ox + _arenaHalfExtent + 0.5f) * invTile), 0, gridCount - 1);
+        int tx1 = Math.Clamp((int)MathF.Floor((ox + size + _arenaHalfExtent - 0.5f) * invTile), 0, gridCount - 1);
+        int tz0 = Math.Clamp((int)MathF.Floor((oz + _arenaHalfExtent + 0.5f) * invTile), 0, gridCount - 1);
+        int tz1 = Math.Clamp((int)MathF.Floor((oz + size + _arenaHalfExtent - 0.5f) * invTile), 0, gridCount - 1);
+        for (int tz = tz0; tz <= tz1; tz++)
+        {
+            int row = tz * gridCount;
+            for (int tx = tx0; tx <= tx1; tx++)
+            {
+                if (tileRelief[row + tx] >= 22f)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private bool ShouldSubdivide(QuadNode node, float camX, float camZ, ReadOnlySpan<float> tileRelief, int gridCount)
     {
         float size = node.Size;
         if (node.Depth >= _maxDepth || size <= _tileSize * 0.5f + 0.1f)
@@ -255,7 +353,7 @@ public sealed class TerrainQuadtree
             return false;
         }
 
-        // Any node overlapping the playable arena splits down to 192m tiles, and close 192m tiles split to 96m sub-leaves
+        // Any node overlapping the playable arena splits down to 192m tiles, and close/high-relief 192m tiles split to 96m sub-leaves
         bool overlapsPlayable =
             node.OriginX < _arenaHalfExtent - 0.1f &&
             node.OriginX + size > -_arenaHalfExtent + 0.1f &&
@@ -268,31 +366,28 @@ public sealed class TerrainQuadtree
             {
                 return true;
             }
-            return DistanceToBoxXz(camX, camZ, node.OriginX, node.OriginZ, size) <= 52f;
+            float splitDist = IsHighReliefPlayable(node.OriginX, node.OriginZ, size, tileRelief, gridCount) ? 220f : 52f;
+            return DistanceToBoxXz(camX, camZ, node.OriginX, node.OriginZ, size) <= splitDist;
         }
 
         // Strictly outer node: NEVER subdivide down to LOD0 (192m) outside playable arena!
         float borderDist = DistanceOutsideArena(node.OriginX, node.OriginZ, size, _arenaHalfExtent);
         float minOuterSize;
-        if (borderDist < 512f)
+        if (borderDist < 768f)
         {
             minOuterSize = 384f;
         }
-        else if (borderDist < 1920f)
+        else if (borderDist < 3072f)
         {
             minOuterSize = 768f;
         }
-        else if (borderDist < 5376f)
+        else if (borderDist < 8192f)
         {
             minOuterSize = 1536f;
         }
-        else if (borderDist < 10752f)
-        {
-            minOuterSize = 3072f;
-        }
         else
         {
-            minOuterSize = 6144f;
+            minOuterSize = 3072f;
         }
 
         if (size <= minOuterSize + 0.1f)
@@ -306,8 +401,14 @@ public sealed class TerrainQuadtree
             return true;
         }
 
+        // Always refine >= 6144m outer nodes down to 3072m so distant Alpine ridges never collapse to 512m edges
+        if (size > 3072.1f)
+        {
+            return true;
+        }
+
         float dist = DistanceToBoxXz(camX, camZ, node.OriginX, node.OriginZ, size);
-        return dist < size * 1.25f;
+        return dist < size * 2.6f;
     }
 
     private void SplitNode(QuadNode node)
@@ -321,15 +422,15 @@ public sealed class TerrainQuadtree
         node.C11 = AllocNode(node.OriginX + half, node.OriginZ + half, half, nextDepth);
     }
 
-    private void SubdivideRecursive(QuadNode node, float camX, float camZ)
+    private void SubdivideRecursive(QuadNode node, float camX, float camZ, ReadOnlySpan<float> tileRelief, int gridCount)
     {
-        if (ShouldSubdivide(node, camX, camZ))
+        if (ShouldSubdivide(node, camX, camZ, tileRelief, gridCount))
         {
             SplitNode(node);
-            SubdivideRecursive(node.C00!, camX, camZ);
-            SubdivideRecursive(node.C10!, camX, camZ);
-            SubdivideRecursive(node.C01!, camX, camZ);
-            SubdivideRecursive(node.C11!, camX, camZ);
+            SubdivideRecursive(node.C00!, camX, camZ, tileRelief, gridCount);
+            SubdivideRecursive(node.C10!, camX, camZ, tileRelief, gridCount);
+            SubdivideRecursive(node.C01!, camX, camZ, tileRelief, gridCount);
+            SubdivideRecursive(node.C11!, camX, camZ, tileRelief, gridCount);
         }
     }
 
@@ -399,9 +500,9 @@ public sealed class TerrainQuadtree
         }
     }
 
-    private void SplitPlayableBuffersAroundHalfMeter(float camX, float camZ)
+    private void SplitPlayableBuffersAroundHalfMeter(float camX, float camZ, ReadOnlySpan<float> tileRelief, int gridCount)
     {
-        // Any 192m playable tile directly bordering a close (d <= 52m, 0.50m-step) 96m sub-leaf splits
+        // Any 192m playable tile directly bordering a close (0.50m-step) 96m sub-leaf splits
         // into 96m sub-leaves so only the touching 96m quarter needs 1.0m (Q96 = 18k tris) instead of
         // promoting the entire 192m tile to Q192 (73k tris) and cascading Q96 onto its neighbors.
         _balanceScratch.Clear();
@@ -412,21 +513,21 @@ public sealed class TerrainQuadtree
             {
                 continue;
             }
-            if (DistanceToBoxXz(camX, camZ, n.OriginX, n.OriginZ, n.Size) > 152f)
+            if (DistanceToBoxXz(camX, camZ, n.OriginX, n.OriginZ, n.Size) > 300f)
             {
                 continue;
             }
 
             float q1 = n.Size * 0.25f;
             float q3 = n.Size * 0.75f;
-            if (IsHalfMeterSubLeaf(FindLeafAt(n.OriginX - 1f, n.OriginZ + q1), camX, camZ) ||
-                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX - 1f, n.OriginZ + q3), camX, camZ) ||
-                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + n.Size + 1f, n.OriginZ + q1), camX, camZ) ||
-                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + n.Size + 1f, n.OriginZ + q3), camX, camZ) ||
-                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q1, n.OriginZ - 1f), camX, camZ) ||
-                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q3, n.OriginZ - 1f), camX, camZ) ||
-                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q1, n.OriginZ + n.Size + 1f), camX, camZ) ||
-                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q3, n.OriginZ + n.Size + 1f), camX, camZ))
+            if (IsHalfMeterSubLeaf(FindLeafAt(n.OriginX - 1f, n.OriginZ + q1), camX, camZ, tileRelief, gridCount) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX - 1f, n.OriginZ + q3), camX, camZ, tileRelief, gridCount) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + n.Size + 1f, n.OriginZ + q1), camX, camZ, tileRelief, gridCount) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + n.Size + 1f, n.OriginZ + q3), camX, camZ, tileRelief, gridCount) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q1, n.OriginZ - 1f), camX, camZ, tileRelief, gridCount) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q3, n.OriginZ - 1f), camX, camZ, tileRelief, gridCount) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q1, n.OriginZ + n.Size + 1f), camX, camZ, tileRelief, gridCount) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q3, n.OriginZ + n.Size + 1f), camX, camZ, tileRelief, gridCount))
             {
                 _balanceScratch.Add(n);
             }
@@ -443,11 +544,11 @@ public sealed class TerrainQuadtree
         }
     }
 
-    private bool IsHalfMeterSubLeaf(QuadNode? nb, float camX, float camZ) =>
+    private bool IsHalfMeterSubLeaf(QuadNode? nb, float camX, float camZ, ReadOnlySpan<float> tileRelief, int gridCount) =>
         nb is not null &&
         nb.IsInPlayableArena &&
         nb.Size <= _tileSize * 0.5f + 0.1f &&
-        DistanceToBoxXz(camX, camZ, nb.OriginX, nb.OriginZ, nb.Size) <= 52f;
+        DistanceToBoxXz(camX, camZ, nb.OriginX, nb.OriginZ, nb.Size) <= (IsHighReliefPlayable(nb.OriginX, nb.OriginZ, nb.Size, tileRelief, gridCount) ? 90f : 52f);
 
     private void BalancePlayableSteps2To1(float camX, float camZ)
     {
@@ -461,7 +562,7 @@ public sealed class TerrainQuadtree
                 {
                     continue;
                 }
-                if (DistanceToBoxXz(camX, camZ, leaf.OriginX, leaf.OriginZ, leaf.Size) > 750f)
+                if (DistanceToBoxXz(camX, camZ, leaf.OriginX, leaf.OriginZ, leaf.Size) > 1200f)
                 {
                     continue;
                 }
