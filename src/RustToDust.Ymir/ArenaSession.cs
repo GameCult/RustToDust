@@ -3728,7 +3728,7 @@ namespace RustToDust.Ymir
 
         private void PreStepCuratedPropTrampleSweep()
         {
-            if (State.SionCuratedProps is not { } props || props.Catalog.Count == 0)
+            if (State.SionCuratedProps is not { } props || !props.HasAnyProps)
             {
                 return;
             }

@@ -22,6 +22,10 @@ public partial class WorldPropRenderer : Node3D
     private const float RebuildTurnCosThreshold = 0.866f;
     private const float FrustumCullMinDistSq = 48.0f * 48.0f;
     private const float FrustumRearConeCosSq = 0.35f * 0.35f;
+    private const float LanternBaseHeightM = 5.2f;
+    private static readonly Transform3D ZeroTransform = new(
+        new Basis(Vector3.Zero, Vector3.Zero, Vector3.Zero),
+        new Vector3(0f, -10000f, 0f));
 
     private sealed class PropBatch
     {
@@ -33,6 +37,8 @@ public partial class WorldPropRenderer : Node3D
     private struct PrecomputedProp
     {
         public SionPropKind Kind;
+        public int LanternIndex;
+        public float Scale;
         public Vector3 Position;
         public Transform3D WorldXform;
         public float Phase;
@@ -42,6 +48,10 @@ public partial class WorldPropRenderer : Node3D
     private SionCuratedPropsRenderer? _curated;
     private SionPropCatalog? _boundCatalog;
     private PrecomputedProp[] _precomputed = Array.Empty<PrecomputedProp>();
+    private int[] _lanternPrecomputedIndices = Array.Empty<int>();
+    private byte[] _lanternStates = Array.Empty<byte>();
+    private int[] _lanternVisibleSlots = Array.Empty<int>();
+    private int _syncedLanternRenderVersion = -1;
     private Shader? _flagShader;
     private StandardMaterial3D? _opaqueVertexMat;
     private StandardMaterial3D? _lanternMat;
@@ -56,6 +66,8 @@ public partial class WorldPropRenderer : Node3D
     public bool IsBuilt => _assetsBuilt && _boundCatalog is not null;
     public int TotalPropCount => _boundCatalog?.Count ?? 0;
     public int VisiblePropCount { get; private set; }
+    public int StreetLanternCount => _lanternStates.Length;
+    public int DestroyedStreetLanternCount { get; private set; }
     public int CuratedPropCount => _curated?.TotalPropCount ?? 0;
     public int CuratedVisiblePropCount => _curated?.VisiblePropCount ?? 0;
     public int CuratedDestroyedPropCount => _curated?.DestroyedPropCount ?? 0;
@@ -69,6 +81,168 @@ public partial class WorldPropRenderer : Node3D
 
     public void RepairAllCuratedProps() =>
         _curated?.RepairAll();
+
+    public ArrayMesh? GetStreetLanternMesh()
+    {
+        EnsureAssetsBuilt();
+        return _batches[3]?.MultiMesh?.Mesh as ArrayMesh;
+    }
+
+    public StandardMaterial3D? GetStreetLanternMaterial()
+    {
+        EnsureAssetsBuilt();
+        return _lanternMat;
+    }
+
+    public bool TryGetStreetLanternTransform(int lanternIdx, out Transform3D worldXform, out float heightM)
+    {
+        if ((uint)lanternIdx < (uint)_lanternPrecomputedIndices.Length)
+        {
+            ref readonly var p = ref _precomputed[_lanternPrecomputedIndices[lanternIdx]];
+            worldXform = p.WorldXform;
+            heightM = LanternBaseHeightM * p.Scale;
+            return true;
+        }
+        worldXform = Transform3D.Identity;
+        heightM = LanternBaseHeightM;
+        return false;
+    }
+
+    public void ApplyStreetLanternDestroyed(int lanternIdx)
+    {
+        if ((uint)lanternIdx >= (uint)_lanternStates.Length ||
+            _lanternStates[lanternIdx] == (byte)CuratedPropState.Destroyed)
+        {
+            return;
+        }
+
+        _lanternStates[lanternIdx] = (byte)CuratedPropState.Destroyed;
+        DestroyedStreetLanternCount++;
+
+        int visSlot = _lanternVisibleSlots[lanternIdx];
+        if (visSlot >= 0 && _batches[3]?.MultiMesh is { } mm && visSlot < mm.InstanceCount)
+        {
+            mm.SetInstanceTransform(visSlot, ZeroTransform);
+        }
+    }
+
+    public void SyncStreetLanternStates(SionCuratedPropDestructionState? state)
+    {
+        if (_lanternStates.Length == 0)
+        {
+            return;
+        }
+
+        if (state is null)
+        {
+            if (_syncedLanternRenderVersion != -1)
+            {
+                RepairAllStreetLanterns();
+                _syncedLanternRenderVersion = -1;
+            }
+            return;
+        }
+
+        if (_syncedLanternRenderVersion == state.RenderVersion)
+        {
+            return;
+        }
+
+        int count = Math.Min(_lanternStates.Length, state.StreetLanternCount);
+        int destroyed = 0;
+        bool needsVisibilityRefresh = false;
+
+        for (int i = 0; i < count; i++)
+        {
+            ushort propId = (ushort)(SionCuratedPropDestructionState.StreetLanternPropIdBase + i);
+            CuratedPropState target = state.GetState(propId);
+            byte next = (byte)target;
+            if (target == CuratedPropState.Destroyed)
+            {
+                destroyed++;
+            }
+
+            if (_lanternStates[i] == next)
+            {
+                continue;
+            }
+
+            _lanternStates[i] = next;
+            int visSlot = _lanternVisibleSlots[i];
+            if (visSlot >= 0 && _batches[3]?.MultiMesh is { } mm && visSlot < mm.InstanceCount)
+            {
+                mm.SetInstanceTransform(
+                    visSlot,
+                    target == CuratedPropState.Destroyed
+                        ? ZeroTransform
+                        : _precomputed[_lanternPrecomputedIndices[i]].WorldXform);
+            }
+            else if (target == CuratedPropState.Intact)
+            {
+                needsVisibilityRefresh = true;
+            }
+        }
+
+        DestroyedStreetLanternCount = destroyed;
+        _syncedLanternRenderVersion = state.RenderVersion;
+        if (needsVisibilityRefresh)
+        {
+            Invalidate();
+        }
+    }
+
+    public void RepairAllStreetLanterns()
+    {
+        if (_lanternStates.Length == 0)
+        {
+            return;
+        }
+
+        bool needsVisibilityRefresh = false;
+        var mm = _batches[3]?.MultiMesh;
+        for (int i = 0; i < _lanternStates.Length; i++)
+        {
+            if (_lanternStates[i] == (byte)CuratedPropState.Intact)
+            {
+                continue;
+            }
+
+            _lanternStates[i] = (byte)CuratedPropState.Intact;
+            int visSlot = _lanternVisibleSlots[i];
+            if (visSlot >= 0 && mm is not null && visSlot < mm.InstanceCount)
+            {
+                mm.SetInstanceTransform(visSlot, _precomputed[_lanternPrecomputedIndices[i]].WorldXform);
+            }
+            else
+            {
+                needsVisibilityRefresh = true;
+            }
+        }
+
+        DestroyedStreetLanternCount = 0;
+        if (needsVisibilityRefresh)
+        {
+            Invalidate();
+        }
+    }
+
+    public bool TryGetCuratedPropToppleVisual(
+        ushort propId,
+        out ArrayMesh? mesh,
+        out Transform3D worldXform,
+        out float heightY,
+        out float radiusXZ)
+    {
+        if (_curated is not null)
+        {
+            return _curated.TryGetToppleVisual(propId, out mesh, out worldXform, out heightY, out radiusXZ);
+        }
+        mesh = null;
+        worldXform = Transform3D.Identity;
+        heightY = 0f;
+        radiusXZ = 0f;
+        return false;
+    }
 
     public bool TryGetCuratedPropMeta(ushort propId, out SionCuratedPropPlacement placement, out Vector3 worldPos)
     {
@@ -121,7 +295,7 @@ public partial class WorldPropRenderer : Node3D
         {
             return;
         }
-        SyncInternal(state.SionMap.Props, camPos);
+        SyncInternal(state.SionMap.Props, camPos, state.SionCuratedProps);
     }
 
     public void SyncBackdrop(SionMapData sionMap, Vector3 camPos)
@@ -133,7 +307,7 @@ public partial class WorldPropRenderer : Node3D
         {
             return;
         }
-        SyncInternal(sionMap.Props, camPos);
+        SyncInternal(sionMap.Props, camPos, null);
     }
 
     private void EnsureCuratedInitialized()
@@ -147,7 +321,7 @@ public partial class WorldPropRenderer : Node3D
         _curated.SetShadowsEnabled(_lodBudget.ShelterShadow);
     }
 
-    private void SyncInternal(SionPropCatalog catalog, Vector3 camPos)
+    private void SyncInternal(SionPropCatalog catalog, Vector3 camPos, SionCuratedPropDestructionState? destruction)
     {
         Visible = true;
         EnsureAssetsBuilt();
@@ -156,6 +330,7 @@ public partial class WorldPropRenderer : Node3D
         {
             BindCatalog(catalog);
         }
+        SyncStreetLanternStates(destruction);
 
         Vector2 camFwdXz = new(0f, 1f);
         bool useCamCone = false;
@@ -269,6 +444,7 @@ public partial class WorldPropRenderer : Node3D
         _boundCatalog = catalog;
         var span = catalog.AsSpan();
         var filtered = new List<PrecomputedProp>(span.Length);
+        var lanternPreIndices = new List<int>(800);
         for (int i = 0; i < span.Length; i++)
         {
             ref readonly var p = ref span[i];
@@ -280,22 +456,37 @@ public partial class WorldPropRenderer : Node3D
             {
                 continue;
             }
+            float sc = (p.Scale > 0.01f && float.IsFinite(p.Scale)) ? p.Scale : 1f;
             var basis = new Basis(Vector3.Up, p.YawRad);
             if ((p.Kind is SionPropKind.ValaisFlag13Star or SionPropKind.SionFlag2Star) && (p.VariantFlags & 0x80) != 0)
             {
                 basis *= new Basis(Vector3.Back, -0.22f);
             }
-            basis *= Basis.FromScale(new Vector3(p.Scale, p.Scale, p.Scale));
+            basis *= Basis.FromScale(new Vector3(sc, sc, sc));
             var pos = new Vector3(p.X, p.Y, p.Z);
+            int lanternIdx = -1;
+            if (p.Kind == SionPropKind.StreetLantern)
+            {
+                lanternIdx = lanternPreIndices.Count;
+                lanternPreIndices.Add(filtered.Count);
+            }
             filtered.Add(new PrecomputedProp
             {
                 Kind = p.Kind,
+                LanternIndex = lanternIdx,
+                Scale = sc,
                 Position = pos,
                 WorldXform = new Transform3D(basis, pos),
                 Phase = ((p.VariantFlags * 73 + i * 19) & 255) / 255f
             });
         }
         _precomputed = filtered.ToArray();
+        _lanternPrecomputedIndices = lanternPreIndices.ToArray();
+        _lanternStates = new byte[_lanternPrecomputedIndices.Length];
+        _lanternVisibleSlots = new int[_lanternPrecomputedIndices.Length];
+        Array.Fill(_lanternVisibleSlots, -1);
+        _syncedLanternRenderVersion = -1;
+        DestroyedStreetLanternCount = 0;
         Invalidate();
     }
 
@@ -304,6 +495,10 @@ public partial class WorldPropRenderer : Node3D
         for (int b = 0; b < _batches.Length; b++)
         {
             _batches[b].Indices.Clear();
+        }
+        if (_lanternVisibleSlots.Length > 0)
+        {
+            Array.Fill(_lanternVisibleSlots, -1);
         }
 
         const float trellisSq = TrellisMaxDistM * TrellisMaxDistM;
@@ -314,6 +509,12 @@ public partial class WorldPropRenderer : Node3D
         for (int i = 0; i < _precomputed.Length; i++)
         {
             ref readonly var p = ref _precomputed[i];
+            if (p.Kind == SionPropKind.StreetLantern &&
+                (uint)p.LanternIndex < (uint)_lanternStates.Length &&
+                _lanternStates[p.LanternIndex] == (byte)CuratedPropState.Destroyed)
+            {
+                continue;
+            }
             float dx = p.Position.X - camPos.X;
             float dz = p.Position.Z - camPos.Z;
             float d2 = dx * dx + dz * dz;
@@ -368,10 +569,15 @@ public partial class WorldPropRenderer : Node3D
             }
             batch.MultiMesh.InstanceCount = cnt;
             bool useCustom = batch.MultiMesh.UseCustomData;
+            bool isLanternBatch = b == (int)SionPropKind.StreetLantern;
             for (int j = 0; j < cnt; j++)
             {
                 ref readonly var pr = ref _precomputed[batch.Indices[j]];
                 batch.MultiMesh.SetInstanceTransform(j, pr.WorldXform);
+                if (isLanternBatch && (uint)pr.LanternIndex < (uint)_lanternVisibleSlots.Length)
+                {
+                    _lanternVisibleSlots[pr.LanternIndex] = j;
+                }
                 if (useCustom)
                 {
                     batch.MultiMesh.SetInstanceCustomData(j, new Color(0f, pr.Phase, 0f, 1f));

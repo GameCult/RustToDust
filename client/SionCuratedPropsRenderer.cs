@@ -268,6 +268,58 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         Invalidate();
     }
 
+    public static bool IsTopplablePoleAsset(string? asset)
+    {
+        if (string.IsNullOrWhiteSpace(asset))
+        {
+            return false;
+        }
+        return asset.Contains("streetlamp", StringComparison.OrdinalIgnoreCase) ||
+               asset.Contains("promenade_lamp", StringComparison.OrdinalIgnoreCase) ||
+               asset.Contains("pedestal_lamp", StringComparison.OrdinalIgnoreCase) ||
+               asset.Contains("prismatic_lamp", StringComparison.OrdinalIgnoreCase) ||
+               asset.Contains("lantern_post", StringComparison.OrdinalIgnoreCase) ||
+               asset.Contains("wrought_iron_lantern", StringComparison.OrdinalIgnoreCase) ||
+               asset.Contains("traffic_signal", StringComparison.OrdinalIgnoreCase) ||
+               asset.Contains("flagpole", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public bool TryGetToppleVisual(
+        ushort propId,
+        out ArrayMesh? mesh,
+        out Transform3D worldXform,
+        out float heightY,
+        out float radiusXZ)
+    {
+        if (_boundCatalog is not null &&
+            propId < _boundCatalog.Count &&
+            propId < _slotByPropId.Length)
+        {
+            var placement = _boundCatalog.Props[propId];
+            if (IsTopplablePoleAsset(placement.Asset))
+            {
+                var (bIdx, iIdx) = _slotByPropId[propId];
+                if ((uint)bIdx < (uint)_batches.Count && (uint)iIdx < (uint)_batches[bIdx].Items.Count)
+                {
+                    var batch = _batches[bIdx];
+                    if (batch.MultiMesh?.Mesh is ArrayMesh am)
+                    {
+                        mesh = am;
+                        worldXform = batch.Items[iIdx].WorldXform;
+                        heightY = placement.HeightY;
+                        radiusXZ = placement.BoundingRadiusXZ;
+                        return true;
+                    }
+                }
+            }
+        }
+        mesh = null;
+        worldXform = Transform3D.Identity;
+        heightY = 0f;
+        radiusXZ = 0f;
+        return false;
+    }
+
     public bool TryGetPropMeta(ushort propId, out SionCuratedPropPlacement placement, out Godot.Vector3 worldPos)
     {
         if (_boundCatalog is not null && propId < _boundCatalog.Count)
