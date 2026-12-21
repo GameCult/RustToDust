@@ -696,11 +696,19 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         mb.add_cyl((-0.10, -1.055, 0.92), 0.035, 0.035, 0.02, segs=10, rot_deg=(90, 0, 0), mat="iron")
         # Threshold step
         mb.add_box((-0.42, -1.20, 0.18), (1.08, 0.34, 0.10), mat="flagstone", uv_scale=0.8)
-        # Small wooden shuttered window on front right
-        mb.add_box((0.68, -1.01, 1.24), (0.58, 0.09, 0.60), mat="stone_dark", uv_scale=0.8)
-        mb.add_box((0.68, -1.02, 1.24), (0.44, 0.02, 0.46), mat="window_glass")
-        mb.add_box((0.68, -1.035, 1.24), (0.04, 0.02, 0.46), mat="larch")
-        mb.add_box((0.68, -1.035, 1.24), (0.44, 0.02, 0.04), mat="larch")
+        # Small wooden shuttered window on front right (4-piece stone frame around recessed dark interior)
+        # Left/right jambs, sill, and lintel leaving a clean 0.44 x 0.46 opening for glass & mullions
+        mb.add_box((0.425, -1.01, 1.24), (0.07, 0.09, 0.46), mat="stone_dark", uv_scale=0.8)
+        mb.add_box((0.935, -1.01, 1.24), (0.07, 0.09, 0.46), mat="stone_dark", uv_scale=0.8)
+        mb.add_box((0.68, -1.01, 0.975), (0.58, 0.11, 0.07), mat="stone_dark", uv_scale=0.8)
+        mb.add_box((0.68, -1.01, 1.505), (0.58, 0.10, 0.07), mat="stone_dark", uv_scale=0.8)
+        # Recessed dark interior backing (Y in [-1.005, -0.985])
+        mb.add_box((0.68, -0.995, 1.24), (0.44, 0.02, 0.46), mat="niche_dark")
+        # Translucent window_glass (Y in [-1.030, -1.015], untextured alphaMode=BLEND)
+        mb.add_box((0.68, -1.0225, 1.24), (0.44, 0.015, 0.46), mat="window_glass")
+        # Larch cross mullions (slightly staggered Y depth to prevent center coplanar z-fighting)
+        mb.add_box((0.68, -1.0390, 1.24), (0.04, 0.015, 0.46), mat="larch")
+        mb.add_box((0.68, -1.0375, 1.24), (0.44, 0.012, 0.04), mat="larch")
         # Open timber shutters
         mb.add_box((0.34, -1.05, 1.24), (0.20, 0.03, 0.48), rot_deg=(0, 0, 12), mat="larch", uv_scale=0.9)
         mb.add_box((1.02, -1.05, 1.24), (0.20, 0.03, 0.48), rot_deg=(0, 0, -12), mat="larch", uv_scale=0.9)
