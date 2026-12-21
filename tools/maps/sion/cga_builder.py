@@ -5531,6 +5531,14 @@ def build_cga_building(
             min_sof: float | None = None
             strip_area = float(strip.area)
             mid_in = shapely.geometry.Point(float(mid[0] + n_cand[0] * min(0.45, in_d * 0.7)), float(mid[1] + n_cand[1] * min(0.45, in_d * 0.7)))
+            # Do not cap a wall strip by a lower-wing roof if a distinct upper-story roof sits above y_top_cur here
+            has_hi_strip = any(
+                rp.area >= 3.5 and rsof >= y_top_cur - 0.25 and rtop >= y_top_cur + 0.35
+                and (rp.contains(mid_in) or float(rp.intersection(strip).area) >= 0.45 * strip_area)
+                for rp, rsof, rtop in roof_plane_info
+            )
+            if has_hi_strip:
+                return None
             for r_poly, r_sof, r_top in roof_plane_info:
                 if r_poly.area < 3.5 or r_top < plinth_top_y + 0.6 or (r_top - r_sof) > 8.0:
                     continue
@@ -5725,21 +5733,25 @@ def build_cga_building(
             tier_slab_polys_uv = slab_polys_uv
             tier_slab_polys_xz = list(slab_polys_xz)
             tier_is_roof_clipped = False
+            slab_clip_lr = None
             if roof_plane_info and t_idx >= 1 and not is_mauer and not is_tourbillon_keep:
+                hi_roof_polys = [
+                    rp for rp, rsof, rtop in roof_plane_info
+                    if rp.area >= 3.5 and rsof >= bay_y_top - 0.25 and rtop >= bay_y_top + 0.35
+                ]
+                hi_roof_u = unary_union(hi_roof_polys) if hi_roof_polys else None
+                # Only carve away tier t_idx walls under roofs whose soffit sits at/near y0
+                # (leaving < 0.55 m of wall height above y0). Mid-tier roofs (y0 + 0.55 <= rsof < bay_y_top - 0.15)
+                # must KEEP their supporting walls below (capped at rsof via _edge_roof_soffit_y) so flat terrace
+                # roofs never cantilever over missing walls!
                 low_roof_polys = [
                     rp for rp, rsof, rtop in roof_plane_info
-                    if rp.area >= 3.5 and rtop >= plinth_top_y + 0.6 and (rtop - rsof) <= 8.0 and rsof < bay_y_top - 0.15
+                    if rp.area >= 3.5 and rtop >= plinth_top_y + 0.6 and (rtop - rsof) <= 8.0 and rsof < y0 + 0.55
                 ]
                 if low_roof_polys:
                     lr_u_tier = unary_union(low_roof_polys)
-                    # Do not carve away upper tier walls/slabs directly beneath distinct upper-story roofs
-                    # whose eaves/soffits begin at or above this tier top (never exclude a sloped roof itself!).
-                    hi_roof_polys = [
-                        rp for rp, rsof, rtop in roof_plane_info
-                        if rp.area >= 3.5 and rsof >= bay_y_top - 0.25 and rtop >= bay_y_top + 0.35
-                    ]
-                    if hi_roof_polys:
-                        lr_u_tier = lr_u_tier.difference(unary_union(hi_roof_polys))
+                    if hi_roof_u is not None:
+                        lr_u_tier = lr_u_tier.difference(hi_roof_u)
                     if not lr_u_tier.is_empty and float(plinth_fp.intersection(lr_u_tier).area) >= 0.50:
                         diff_t = plinth_fp.difference(lr_u_tier)
                         d_geoms_t = [g for g in (diff_t.geoms if hasattr(diff_t, "geoms") else [diff_t]) if isinstance(g, Polygon)]
@@ -5757,7 +5769,18 @@ def build_cga_building(
                             lr_u_tier = None
                     else:
                         lr_u_tier = None
-            slab_clip_lr = lr_u_tier
+                # Floor slab at top of tier t_idx (y1 = bay_y_top) still clips against any roof
+                # whose soffit is below bay_y_top - 0.15 so upper slabs never poke through mid-tier roofs.
+                slab_low_roof_polys = [
+                    rp for rp, rsof, rtop in roof_plane_info
+                    if rp.area >= 3.5 and rtop >= plinth_top_y + 0.6 and (rtop - rsof) <= 8.0 and rsof < bay_y_top - 0.15
+                ]
+                if slab_low_roof_polys:
+                    slr = unary_union(slab_low_roof_polys)
+                    if hi_roof_u is not None:
+                        slr = slr.difference(hi_roof_u)
+                    if not slr.is_empty and float(plinth_fp.intersection(slr).area) >= 0.50:
+                        slab_clip_lr = slr
 
             emitted_clipped_tfp = False
             if tier_is_roof_clipped:
@@ -5789,6 +5812,22 @@ def build_cga_building(
                 else:
                     tfp_sup = plinth_bit | core_bit
 
+                carried_prev_subs: list[tuple[LineString, np.ndarray, float, dict]] = []
+                if use_slope_grounding:
+                    for sub_list in bay_subsegs_by_bi:
+                        for sub_prev in sub_list:
+                            if sub_prev.get("carried_y_bot") is not None:
+                                pa_p, pb_p = sub_prev["sa"], sub_prev["sb"]
+                                dv_p = pb_p - pa_p
+                                dl_p = float(np.linalg.norm(dv_p))
+                                if dl_p >= 0.05:
+                                    carried_prev_subs.append((
+                                        LineString([(float(pa_p[0]), float(pa_p[1])), (float(pb_p[0]), float(pb_p[1]))]),
+                                        dv_p / dl_p,
+                                        float(sub_prev["carried_y_bot"]),
+                                        sub_prev,
+                                    ))
+
                 for tfp in tier_fps_cur:
                     tfp_chain_poly = tfp
                     if len(tfp.exterior.coords) - 1 > bays_per_tfp:
@@ -5801,6 +5840,7 @@ def build_cga_building(
                     if len(zones) + len(tfp_chains) > MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve - 1:
                         continue
                     staged_tfp_zones: list[tuple] = []
+                    consumed_carried_refs: list[dict] = []
                     tfp_failed_open = False
                     for ch_pts in tfp_chains:
                         if use_slope_grounding:
@@ -5810,23 +5850,50 @@ def build_cga_building(
                                 sb_e = np.array(ch_pts[ei + 1], dtype=np.float64)
                                 for ss in _subdivide_edge_slope(sa_e, sb_e, tfp_chain_poly, ground_edge_fn, allow_subdivide=True):
                                     seg_gy = ss["seg_ground_y"]
-                                    if bay_y_top <= seg_gy + 0.35:
+                                    eff_top_t = float(bay_y_top)
+                                    if roof_plane_info:
+                                        seg_sof_t = _edge_roof_soffit_y(ss["sa"], ss["sb"], bay_y_top)
+                                        if seg_sof_t is not None and seg_sof_t >= y0 + 0.50:
+                                            eff_top_t = min(bay_y_top, seg_sof_t)
+                                    if eff_top_t <= seg_gy + 0.35:
                                         continue
                                     seg_yb = max(y0, seg_gy)
-                                    if t_idx == 1 and seg_gy < y0:
+                                    matched_carried = False
+                                    if carried_prev_subs:
+                                        sa_c, sb_c = ss["sa"], ss["sb"]
+                                        dv_c = sb_c - sa_c
+                                        dl_c = float(np.linalg.norm(dv_c))
+                                        if dl_c >= 0.05:
+                                            dir_c = dv_c / dl_c
+                                            mid_pt_c = shapely.geometry.Point(
+                                                0.5 * float(sa_c[0] + sb_c[0]),
+                                                0.5 * float(sa_c[1] + sb_c[1]),
+                                            )
+                                            best_cyb: float | None = None
+                                            hit_refs: list[dict] = []
+                                            for c_line, c_dir, c_yb, c_ref in carried_prev_subs:
+                                                if abs(float(np.dot(dir_c, c_dir))) >= 0.85 and float(c_line.distance(mid_pt_c)) <= 0.45:
+                                                    if best_cyb is None or c_yb < best_cyb:
+                                                        best_cyb = c_yb
+                                                    hit_refs.append(c_ref)
+                                            if best_cyb is not None:
+                                                seg_yb = min(seg_yb, best_cyb)
+                                                matched_carried = True
+                                                consumed_carried_refs.extend(hit_refs)
+                                    if (not matched_carried) and t_idx == 1 and seg_gy < y0:
                                         mid_e = 0.5 * (ss["sa"] + ss["sb"])
                                         if not prev_bay_mids or min(float(np.linalg.norm(mid_e - pm)) for pm in prev_bay_mids) > 1.2:
                                             if float(plinth_fp.exterior.distance(shapely.geometry.Point(float(mid_e[0]), float(mid_e[1])))) < 0.45:
                                                 seg_yb = max(plinth_top_y, seg_gy)
-                                    if (bay_y_top - seg_yb) < 0.45:
+                                    if (eff_top_t - seg_yb) < 0.45:
                                         continue
                                     surv_tfp.append({
                                         "sa": ss["sa"],
                                         "sb": ss["sb"],
                                         "n_out": ss["n_out"],
                                         "seg_y_bot": seg_yb,
-                                        "eff_top": float(bay_y_top),
-                                        "is_ground_entry": (seg_yb <= seg_gy + 0.35),
+                                        "eff_top": eff_top_t,
+                                        "is_ground_entry": (seg_yb <= seg_gy + 0.35) or matched_carried,
                                     })
                             if not surv_tfp:
                                 tfp_failed_open = True
@@ -5883,6 +5950,11 @@ def build_cga_building(
                     if tfp_failed_open or len(staged_tfp_zones) < 3:
                         continue
                     emitted_clipped_tfp = True
+                    if consumed_carried_refs:
+                        tfp_sup |= plinth_bit
+                        for c_ref in consumed_carried_refs:
+                            c_ref["carried_y_bot"] = None
+                            c_ref["emitted_above_ground"] = True
                     for rp_t, cp_t, hw_t, segs_t, bmid_t, single_rec in staged_tfp_zones:
                         zf_t = ZONE_FLAG_EXTERIOR | (ZONE_FLAG_HAS_WINDOWS if hw_t else 0)
                         bz_idx = add_zone(ZONE_WALL_BAY, pal["wall_class"], zf_t, tfp_sup, rp_t, cp_t)
@@ -5933,9 +6005,9 @@ def build_cga_building(
                             sa_s, sb_s = ss["sa"], ss["sb"]
                             seg_gy = ss["seg_ground_y"]
                             eff_top_s = bay_y_top
-                            if roof_plane_info and t_idx == 0:
+                            if roof_plane_info:
                                 seg_sof = _edge_roof_soffit_y(sa_s, sb_s, bay_y_top)
-                                if seg_sof is not None:
+                                if seg_sof is not None and (t_idx == 0 or seg_sof >= y0 + 0.50):
                                     eff_top_s = max(y0 + 0.50, min(bay_y_top, seg_sof))
                             if eff_top_s <= seg_gy:
                                 continue
@@ -5949,6 +6021,7 @@ def build_cga_building(
                             # EXCEPT when tier t_idx + 1 is clipped away here by a low podium roof (otherwise wall vanishes!).
                             next_low_roof = False
                             if roof_plane_info and (t_idx + 1 < n_tiers):
+                                next_y0_c = plinth_top_y + (t_idx + 1) * tier_h
                                 next_bay_top_c = plinth_top_y + (t_idx + 2) * tier_h
                                 mid_s_pt = shapely.geometry.Point(
                                     0.5 * float(sa_s[0] + sb_s[0]), 0.5 * float(sa_s[1] + sb_s[1])
@@ -5961,7 +6034,7 @@ def build_cga_building(
                                 if not has_hi_above:
                                     next_low_roof = any(
                                         rp.area >= 3.5 and rtop >= plinth_top_y + 0.6 and (rtop - rsof) <= 8.0
-                                        and rsof < next_bay_top_c - 0.15 and rp.distance(mid_s_pt) <= 0.65
+                                        and rsof < next_y0_c + 0.55 and rp.distance(mid_s_pt) <= 0.65
                                         for rp, rsof, rtop in roof_plane_info
                                     )
                             if (not ss["emitted_above_ground"]) and (t_idx + 1 < n_tiers) and ((eff_top_s - seg_yb) < 2.2) and (not next_low_roof):
@@ -6016,9 +6089,9 @@ def build_cga_building(
                         sa = np.array(chain_pts[0], dtype=np.float64)
                         sb = np.array(chain_pts[1], dtype=np.float64)
                         blen = float(np.linalg.norm(sb - sa))
-                        if roof_plane_info and t_idx == 0:
+                        if roof_plane_info:
                             seg_sof = _edge_roof_soffit_y(sa, sb, bay_y_top)
-                            if seg_sof is not None:
+                            if seg_sof is not None and (t_idx == 0 or seg_sof >= y0 + 0.50):
                                 eff_bay_y_top = max(y0 + 0.50, min(bay_y_top, seg_sof))
                         if is_arcade_hero and t_idx == 0 and blen >= 5.0 and b_i in (0, 1, 2):
                             r_parts, c_parts, has_win = _build_arcade_ground_bay_geometry(
@@ -6041,12 +6114,12 @@ def build_cga_building(
                             )
                         bay_mid = 0.5 * (sa + sb)
                     else:
-                        if roof_plane_info and t_idx == 0:
+                        if roof_plane_info:
                             edge_sofs = [
                                 _edge_roof_soffit_y(np.array(chain_pts[ei], dtype=np.float64), np.array(chain_pts[ei + 1], dtype=np.float64), bay_y_top)
                                 for ei in range(len(chain_pts) - 1)
                             ]
-                            hit_sofs = [s for s in edge_sofs if s is not None]
+                            hit_sofs = [s for s in edge_sofs if s is not None and (t_idx == 0 or s >= y0 + 0.50)]
                             if hit_sofs:
                                 eff_bay_y_top = max(y0 + 0.50, min(bay_y_top, min(hit_sofs)))
                         c_parts = _build_multi_edge_wall_bay_geometry(
@@ -6144,6 +6217,7 @@ def build_cga_building(
             if not is_mauer and not is_tourbillon_keep and cur_bay_indices and tier_slab_polys_uv and len(zones) < MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve:
                 slab_y0 = max(y0 + 0.4, y1 - slab_thick)
                 slab_part_list: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+                px0_b, pz0_b, px1_b, pz1_b = plinth_fp.bounds
                 for suv in tier_slab_polys_uv:
                     sp = None
                     for cand_raw in (
@@ -6151,6 +6225,7 @@ def build_cga_building(
                         suv.buffer(-0.04, join_style="bevel"),
                         suv.buffer(-0.08, join_style="bevel"),
                         suv.buffer(-0.06, join_style="bevel").buffer(0.03, join_style="bevel"),
+                        suv.simplify(0.25, preserve_topology=True).intersection(suv),
                     ):
                         cand_s = _clean_polygon_2d(cand_raw, min_area=1.0)
                         if cand_s is None:
@@ -6161,7 +6236,18 @@ def build_cga_building(
                             mat_top=pal["slab"], mat_bot=pal["interior"], mat_side=pal["trim"],
                             ao_top=205, ao_bot=165, ao_side=195,
                         )
-                        if _parts_pass_watertight_grids(sp_try[0]):
+                        t_sp = sp_try[0]
+                        if len(t_sp) == 0:
+                            continue
+                        # Reject minimum_rotated_rectangle fallbacks that expand outside plinth_fp
+                        if (
+                            float(t_sp[:, :, 0].min()) < px0_b - 0.04
+                            or float(t_sp[:, :, 0].max()) > px1_b + 0.04
+                            or float(t_sp[:, :, 2].min()) < pz0_b - 0.04
+                            or float(t_sp[:, :, 2].max()) > pz1_b + 0.04
+                        ):
+                            continue
+                        if _parts_pass_watertight_grids(t_sp):
                             sp = sp_try
                             break
                     if sp is not None:

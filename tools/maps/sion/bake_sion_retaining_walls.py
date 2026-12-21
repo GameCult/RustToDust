@@ -413,10 +413,22 @@ def _build_urban_setback_aprons(
     t0 = time.perf_counter()
     sm_path = sion_dir / "terrain_surface_mask.png"
     urb_2k = np.zeros((2048, 2048), dtype=bool)
+    water_2k = np.zeros((2048, 2048), dtype=bool)
     if sm_path.exists():
         sm = imagecodecs.imread(str(sm_path))
         if sm.ndim == 3 and sm.shape[2] >= 4:
             urb_2k = (sm[:, :, 0] < 16) & (sm[:, :, 1] < 16) & (sm[:, :, 2] >= 100) & (sm[:, :, 2] <= 160) & (sm[:, :, 3] < 16)
+            water_2k = sm[:, :, 3] >= 32
+
+    # Conservative 2 m water mask: exclude any 2 m cell whose footprint touches any water pixel (sm A >= 32)
+    c_lo = np.clip(np.floor(np.arange(1536) * (2048.0 / 1536.0)).astype(np.int32), 0, 2047)
+    c_hi = np.clip(np.ceil((np.arange(1536) + 1.0) * (2048.0 / 1536.0)).astype(np.int32) - 1, 0, 2047)
+    water_ds_2m = (
+        water_2k[np.ix_(c_lo, c_lo)]
+        | water_2k[np.ix_(c_lo, c_hi)]
+        | water_2k[np.ix_(c_hi, c_lo)]
+        | water_2k[np.ix_(c_hi, c_hi)]
+    )
 
     # Work on 2 m (1536x1536) grid for fast, clean morphological closing & smooth elevation solve
     ds = 4
@@ -471,7 +483,7 @@ def _build_urban_setback_aprons(
     # bare-earth DEM strips while preserving zero apron-over-deck overlaps & zero Box3D collision spikes.
     pure_gap_ds = (~deck_ds) & (~bldg_ds)
     partial_bldg_ds = bldg_ds & (~bldg_ds_full) & (~deck_ds)
-    apron_ds_emit = (flat_forecourt_ds | infill_closed_ds | ot_terrace_ds) & (pure_gap_ds | partial_bldg_ds)
+    apron_ds_emit = (flat_forecourt_ds | infill_closed_ds | ot_terrace_ds) & (pure_gap_ds | partial_bldg_ds) & (~water_ds_2m)
     # Drop isolated 1-cell noise specks
     lbl, _n_lbl = ndimage.label(apron_ds_emit, structure=np.ones((3, 3), dtype=bool))
     sizes = np.bincount(lbl.ravel())
@@ -556,18 +568,20 @@ def _build_urban_setback_aprons(
         vy,
     )
 
-    # Guarantee sloped/terrace aprons never dip below native 0.5m DEM (prevents terrain blobs slicing cobble slopes)
-    hm_v_max = np.full((1537, 1537), -1e9, dtype=np.float64)
+    # Keep sloped/terrace aprons snugly above local 0.5 m DTM without cantilevering over steep slopes
     hm_pad = np.pad(hm.astype(np.float64), ((2, 8), (2, 8)), mode="edge")
-    for dz in (-1, 0, 1, 2):
-        for dx in (-1, 0, 1, 2):
-            hm_v_max = np.maximum(hm_v_max, hm_pad[2 + dz :: 4, 2 + dx :: 4][:1537, :1537])
+    hm_v_local = 0.25 * (
+        hm_pad[1::4, 1::4][:1537, :1537]
+        + hm_pad[1::4, 2::4][:1537, :1537]
+        + hm_pad[2::4, 1::4][:1537, :1537]
+        + hm_pad[2::4, 2::4][:1537, :1537]
+    )
     flat_v = np.zeros((1537, 1537), dtype=bool)
     for dz in (0, 1):
         for dx in (0, 1):
             flat_v[dz : dz + 1536, dx : dx + 1536] |= (flat_w > 0.5)
     need_lift = (ap_v_cnt > 0) & (~v_touches_compat_deck) & (~flat_v)
-    vy = np.where(need_lift, np.maximum(vy, hm_v_max + 0.04), vy)
+    vy = np.where(need_lift, np.clip(vy, hm_v_local + 0.05, hm_v_local + 0.25), vy)
 
     # Pre-filter apron triangles (drop any triangle with dy > 0.85 m) and accumulate
     # area-weighted smooth vertex normals on the continuous 1537x1537 grid BEFORE emitting.
@@ -595,6 +609,13 @@ def _build_urban_setback_aprons(
         for g0, g1, g2, pa, pb, pc, us, vs in cell_tris:
             dy_t = max(float(pa[1]), float(pb[1]), float(pc[1])) - min(float(pa[1]), float(pb[1]), float(pc[1]))
             if dy_t > MAX_APRON_TRI_DY:
+                continue
+            cx_t = (float(pa[0]) + float(pb[0]) + float(pc[0])) / 3.0
+            cy_t = (float(pa[1]) + float(pb[1]) + float(pc[1])) / 3.0
+            cz_t = (float(pa[2]) + float(pb[2]) + float(pc[2])) / 3.0
+            ix_t = max(0, min(C2_GRID_RES - 1, int((cx_t + HALF_EXTENT_M) / C2_CELL_M)))
+            iz_t = max(0, min(C2_GRID_RES - 1, int((cz_t + HALF_EXTENT_M) / C2_CELL_M)))
+            if abs(cy_t - float(hm[iz_t, ix_t])) > 1.00:
                 continue
             cp = np.cross(pb - pa, pc - pa)
             if float(np.linalg.norm(cp)) < 1e-6:
@@ -645,6 +666,66 @@ def _build_urban_setback_aprons(
             r_surf=b["r_surf"], surf=surf_q, r_hw=b["r_hw"], hw=SETBACK_APRON_HW_DM,
         )
         b["r_vn"].append((grid_vn[g0[0], g0[1]], grid_vn[g1[0], g1[1]], grid_vn[g2[0], g2[1]]))
+
+    # Emit vertical stone skirt quads along any outer exposed apron boundary edge that sits > 0.12 m above local DTM
+    # so no apron edge can ever cantilever over an open dark void.
+    covered_ds = apron_emitted_ds | deck_ds | bldg_ds
+    skirt_edges = 0
+    er_s, ec_s = np.nonzero(apron_emitted_ds)
+    for r, c in zip(er_s.tolist(), ec_s.tolist()):
+        x0 = c * 2.0 - HALF_EXTENT_M
+        x1 = x0 + 2.0
+        z0 = r * 2.0 - HALF_EXTENT_M
+        z1 = z0 + 2.0
+        nbr_specs = (
+            (-1, 0, (x0 - 0.05, z0 - 0.05, r, c), (x1 + 0.05, z0 - 0.05, r, c + 1), (0.0, -1.0)),
+            (1, 0, (x1 + 0.05, z1 + 0.05, r + 1, c + 1), (x0 - 0.05, z1 + 0.05, r + 1, c), (0.0, 1.0)),
+            (0, -1, (x0 - 0.05, z1 + 0.05, r + 1, c), (x0 - 0.05, z0 - 0.05, r, c), (-1.0, 0.0)),
+            (0, 1, (x1 + 0.05, z0 - 0.05, r, c + 1), (x1 + 0.05, z1 + 0.05, r + 1, c + 1), (1.0, 0.0)),
+        )
+        tx = max(0, min(TILE_GRID - 1, int(math.floor((x0 + 1.0 + HALF_EXTENT_M) / TILE_SIZE_M))))
+        tz = max(0, min(TILE_GRID - 1, int(math.floor((z0 + 1.0 + HALF_EXTENT_M) / TILE_SIZE_M))))
+        b = per_tile.get((tx, tz))
+        if b is None:
+            continue
+        for dr, dc, (ax, az, ra, ca), (bx, bz, rb, cb), (onx, onz) in nbr_specs:
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < 1536 and 0 <= nc < 1536 and covered_ds[nr, nc]:
+                continue
+            ya = float(vy[ra, ca])
+            yb = float(vy[rb, cb])
+            ha = float(hm_v_local[ra, ca])
+            hb = float(hm_v_local[rb, cb])
+            if max(ya - ha, yb - hb) <= 0.12:
+                continue
+            y_bot = min(ha, hb) - 0.55
+            batter = 0.08
+            ta = np.array([ax, ya, az], dtype=np.float64)
+            tb = np.array([bx, yb, bz], dtype=np.float64)
+            ba = np.array([ax + onx * batter, y_bot, az + onz * batter], dtype=np.float64)
+            bb = np.array([bx + onx * batter, y_bot, bz + onz * batter], dtype=np.float64)
+            out_dir = np.array([onx, 0.12, onz], dtype=np.float64)
+            out_dir /= float(np.linalg.norm(out_dir))
+            edge_len = math.hypot(bx - ax, bz - az)
+            prev_n = len(b["r_tris"])
+            _add_tri_ccw(
+                b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
+                ta, tb, bb, 0.0, edge_len, edge_len, 0.0, 0.0, max(0.2, ya - y_bot),
+                out_dir, (212, 212, 165), add_col=True,
+                r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
+            )
+            if len(b["r_tris"]) > prev_n:
+                b["r_vn"].append((out_dir, out_dir, out_dir))
+            prev_n = len(b["r_tris"])
+            _add_tri_ccw(
+                b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
+                ta, bb, ba, 0.0, edge_len, 0.0, 0.0, max(0.2, yb - y_bot), max(0.2, ya - y_bot),
+                out_dir, (212, 165, 165), add_col=True,
+                r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
+            )
+            if len(b["r_tris"]) > prev_n:
+                b["r_vn"].append((out_dir, out_dir, out_dir))
+            skirt_edges += 1
 
     apron_mask_6k = np.repeat(np.repeat(apron_emitted_ds, ds, axis=0), ds, axis=1)
     stats = {
@@ -1467,6 +1548,8 @@ def main() -> None:
     union_cov = rstr_deck_cov | apron_safe_slope | rcga_bldg_mask
     # Never binary_close union_cov before eroding: bridging uncovered gaps between angled decks
     # and 2 m apron cells creates sky-void cutouts (cut=255 with no geometry above).
+    # Use 8-connected erosion uniformly so diagonal deck/apron/building edges (e.g. bid=1213, Majorie stairs)
+    # never discard terrain triangles outside covered geometry.
     union_safe = ndimage.binary_erosion(union_cov, structure=struct8, iterations=1)
     # Interior stair risers / alleyway curbs surrounded by RSTR deck must never un-cut road/stair interiors.
     outer_curb = curb_edges & (~ndimage.binary_erosion(rstr_deck_cov | curb_edges, structure=struct8, iterations=1))
@@ -1481,9 +1564,9 @@ def main() -> None:
         seam_guard[p - 2 : p + 2, :] = True
         seam_guard[:, p - 2 : p + 2] = True
 
-    cut_mask_safe = (union_safe & (~curb_guard) & (~seam_guard)) | rcga_bldg_mask
+    bldg_safe = ndimage.binary_erosion(rcga_bldg_mask, structure=struct8, iterations=1)
+    cut_mask_safe = (union_safe & (~curb_guard) & (~seam_guard)) | bldg_safe
     deck_safe = ndimage.binary_erosion(rstr_deck_cov | apron_mask_6k, structure=struct8, iterations=1)
-    bldg_safe = rcga_bldg_mask
     # Also ensure outer 1 px border of arena is never cut out
     cut_mask_safe[:2, :] = False
     cut_mask_safe[-2:, :] = False

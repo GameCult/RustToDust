@@ -632,6 +632,113 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         self.assertGreater(len(rp[0]), 0)
         self.assertGreater(float(rp[0][:, :, 2].max()), 4.5)
 
+    def test_mid_tier_flat_terrace_roof_keeps_supporting_wall(self) -> None:
+        # Regression for bid=467 (cut-60): a flat terrace roof whose soffit sits in the upper half of
+        # tier 1 (y0 + 0.55 < rsof < bay_y_top - 0.15) must NOT carve away the tier-1 wall beneath it.
+        # Build a 20m x 12m building with a 3-story main block (x=[0..12], y_eave=10.5) and a
+        # 2-story flat-roofed left wing (x=[-8..0], flat terrace roof at y=6.2..6.32, mid-tier-1).
+        cx, cz = 2.0, 0.0
+        center_e, center_n = 2594150.0, 1120050.0
+        x0, xm, x1 = -8.0, 0.0, 12.0
+        z0, z1 = -6.0, 6.0
+        y0 = 0.0
+        y_terrace = 6.2
+        y_eave = 10.5
+        y_ridge = 13.0
+        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        fl_rtd = [np.array([[x, y0, z] for x, z in corners], dtype=np.float64)]
+        w_rtd = [
+            np.array([[ax, y0, az], [bx, y0, bz], [bx, y_eave, bz], [ax, y_eave, az]], dtype=np.float64)
+            for (ax, az), (bx, bz) in zip(corners, corners[1:] + corners[:1])
+        ]
+        # Left wing flat terrace roof at y=6.2 (sits mid-way through tier 1), main block pitched roof at y=10.5..13.0
+        r_rtd = [
+            np.array([[x0, y_terrace, z0], [xm, y_terrace, z0], [xm, y_terrace, z1], [x0, y_terrace, z1]], dtype=np.float64),
+            np.array([[xm, y_eave, z0], [x1, y_eave, z0], [x1, y_ridge, 0.0], [xm, y_ridge, 0.0]], dtype=np.float64),
+            np.array([[x1, y_eave, z1], [xm, y_eave, z1], [xm, y_ridge, 0.0], [x1, y_ridge, 0.0]], dtype=np.float64),
+        ]
+        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
+        pts_enz = np.column_stack([center_e + all_rtd[:, 0], center_n - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
+        bldg = cga_builder.build_cga_building(
+            building_id=4670,
+            egid=4670,
+            uuid="{DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD}",
+            name="",
+            objektart="Gebaeude Einzelhaus",
+            pts_enz=pts_enz,
+            w_rtd=w_rtd,
+            r_rtd=r_rtd,
+            fl_rtd=fl_rtd,
+            s_rtd=[],
+            sample_terrain_fn=flat_terrain,
+            tx=7,
+            tz=6,
+            local_slot=0,
+        )
+        self.assertIsNotNone(bldg)
+        # Verify tier-1 wall collision geometry reaches the left wing outer wall (x <= -7.2)
+        # up to near y_terrace (~5.8..6.2), so the flat terrace roof is never cantilevered over missing walls!
+        left_wing_walls = [
+            z for z in bldg.zones
+            if z.zone_kind == cga_builder.ZONE_WALL_BAY
+            and z.bounds_min[0] <= -7.2
+            and z.bounds_max[1] >= y_terrace - 0.5
+            and z.bounds_min[1] <= y_terrace - 1.5
+        ]
+        self.assertTrue(left_wing_walls, "Mid-tier flat terrace roof lost its supporting outer wall below y_terrace!")
+
+    def test_roof_clipped_tier1_preserves_carried_y_bot(self) -> None:
+        # Regression for BID=1988 (cut-60): on a sloped site where Tier 0 carries a thin (< 2.2 m)
+        # uphill corner via carried_y_bot, a roof-clipped Tier 1 must inherit carried_y_bot
+        # instead of starting at y1 and leaving a floating vertical wall gap above the plinth!
+        x0, xm, x1 = -12.0, 0.0, 12.0
+        z0, z1 = -6.0, 6.0
+        # Sloped terrain (> 2.5 m delta activates use_slope_grounding): y=0 at x=-12 rising to y=3.2 at x=+12.
+        # Tier 0 spans ~[0.5..4.5], so uphill east edge has 4.5 - 3.2 = 1.3m < 2.2m -> carried_y_bot = 3.2!
+        sloped_terrain = lambda xs, zs: np.clip((np.asarray(xs, dtype=np.float64) - x0) / (x1 - x0) * 3.2, 0.0, 3.2)
+        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        fl_rtd = [np.array([[x, 0.0, z] for x, z in corners], dtype=np.float64)]
+        w_rtd = [
+            np.array([[ax, 0.0, az], [bx, 0.0, bz], [bx, 12.5, bz], [ax, 12.5, az]], dtype=np.float64)
+            for (ax, az), (bx, bz) in zip(corners, corners[1:] + corners[:1])
+        ]
+        # Low podium roof over the WEST half at y=4.3 (triggers tier_is_roof_clipped=True on Tier 1!)
+        # Main tall roof over the EAST half at y=12.5..15.0
+        r_rtd = [
+            np.array([[x0, 4.3, z0], [xm, 4.3, z0], [xm, 4.3, z1], [x0, 4.3, z1]], dtype=np.float64),
+            np.array([[xm, 12.5, z0], [x1, 12.5, z0], [x1, 15.0, 0.0], [xm, 15.0, 0.0]], dtype=np.float64),
+            np.array([[x1, 12.5, z1], [xm, 12.5, z1], [xm, 15.0, 0.0], [x1, 15.0, 0.0]], dtype=np.float64),
+        ]
+        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
+        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        bldg = cga_builder.build_cga_building(
+            building_id=19880,
+            egid=19880,
+            uuid="{EEEEEEEE-EEEE-EEEE-EEEE-EEEEEEEEEEEE}",
+            name="",
+            objektart="Gebaeude Einzelhaus",
+            pts_enz=pts_enz,
+            w_rtd=w_rtd,
+            r_rtd=r_rtd,
+            fl_rtd=fl_rtd,
+            s_rtd=[],
+            sample_terrain_fn=sloped_terrain,
+            tx=5,
+            tz=9,
+            local_slot=0,
+        )
+        self.assertIsNotNone(bldg)
+        # On the uphill east edge (x ~ 12.0, ground_y = 3.2), verify a wall bay reaches down to <= 3.45m
+        # (zero floating vertical gap between ground_y=3.2 and Tier 1 y0~4.5!)
+        east_walls = [
+            z for z in bldg.zones
+            if z.zone_kind == cga_builder.ZONE_WALL_BAY and z.bounds_max[0] >= x1 - 0.5
+        ]
+        self.assertTrue(east_walls)
+        min_east_wall_y = min(float(z.bounds_min[1]) for z in east_walls)
+        self.assertLessEqual(min_east_wall_y, 3.45, f"Roof-clipped Tier 1 dropped carried_y_bot: min east wall y={min_east_wall_y:.2f} > 3.45")
+
 
 if __name__ == "__main__":
     unittest.main()
