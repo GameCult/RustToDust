@@ -2375,15 +2375,15 @@ namespace RustToDust.Core
             public ushort[][] QuoinIndicesMax { get; }
 
             [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            public bool HasAnyActiveQuoinMin(int segIdx, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1) =>
+            public bool HasAnyActiveQuoinMin(int segIdx, ISionDestructionReadView destruction, ushort buildingId, float cellY0, float cellY1) =>
                 HasAnyActiveQuoin(QuoinIndicesMin[segIdx], destruction, buildingId, cellY0, cellY1);
 
             [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            public bool HasAnyActiveQuoinMax(int segIdx, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1) =>
+            public bool HasAnyActiveQuoinMax(int segIdx, ISionDestructionReadView destruction, ushort buildingId, float cellY0, float cellY1) =>
                 HasAnyActiveQuoin(QuoinIndicesMax[segIdx], destruction, buildingId, cellY0, cellY1);
 
             [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            private static bool HasAnyActiveQuoin(ushort[] quoins, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1)
+            private static bool HasAnyActiveQuoin(ushort[] quoins, ISionDestructionReadView destruction, ushort buildingId, float cellY0, float cellY1)
             {
                 if (quoins.Length == 0) return false;
                 short minQv = (short)MathF.Floor(cellY0 / ConstructiveGeometryKernel.CellHeightM);
@@ -2403,15 +2403,15 @@ namespace RustToDust.Core
             }
 
             [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            public bool AreAllQuoinPeersDecomposedMin(int segIdx, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex) =>
+            public bool AreAllQuoinPeersDecomposedMin(int segIdx, ISionDestructionReadView destruction, ushort buildingId, byte selfZoneIndex) =>
                 AreAllQuoinPeersDecomposed(QuoinIndicesMin[segIdx], destruction, buildingId, selfZoneIndex, (byte)segIdx);
 
             [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            public bool AreAllQuoinPeersDecomposedMax(int segIdx, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex) =>
+            public bool AreAllQuoinPeersDecomposedMax(int segIdx, ISionDestructionReadView destruction, ushort buildingId, byte selfZoneIndex) =>
                 AreAllQuoinPeersDecomposed(QuoinIndicesMax[segIdx], destruction, buildingId, selfZoneIndex, (byte)segIdx);
 
             [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            private static bool AreAllQuoinPeersDecomposed(ushort[] quoins, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex, byte selfSegIndex)
+            private static bool AreAllQuoinPeersDecomposed(ushort[] quoins, ISionDestructionReadView destruction, ushort buildingId, byte selfZoneIndex, byte selfSegIndex)
             {
                 if (quoins.Length == 0) return false;
                 for (int i = 0; i < quoins.Length; i++)
@@ -2923,6 +2923,15 @@ namespace RustToDust.Core
             SionCityDestructionState? destructionState = null)
             => BuildTileCollisionMeshCore(tx, tz, getCollapsedMask, outVerts, outIndices, destructionState, interiorZonesOnly: false);
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public void BuildTileCollisionMesh(
+            int tx,
+            int tz,
+            SionTileCollisionSnapshot snapshot,
+            List<Vector3> outVerts,
+            List<int> outIndices)
+            => BuildTileCollisionMeshCore(tx, tz, snapshot.GetCollapsedMask, outVerts, outIndices, snapshot, interiorZonesOnly: false);
+
         public void BuildTileBuildingInteriorMesh(
             int tx,
             int tz,
@@ -2979,11 +2988,44 @@ namespace RustToDust.Core
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal void AppendBuildingCollisionAndInteriorMeshes(
             ushort bId,
+            SionTileCollisionSnapshot snapshot,
+            List<Vector3> outColVerts,
+            List<int> outColIndices,
+            List<int> outIntIndices,
+            List<int>? outPlinthIndices = null,
+            float clipMinX = float.NegativeInfinity,
+            float clipMaxX = float.PositiveInfinity,
+            float clipMinZ = float.NegativeInfinity,
+            float clipMaxZ = float.PositiveInfinity,
+            float clipColMinY = float.NegativeInfinity,
+            float clipColMaxY = float.PositiveInfinity,
+            float clipIntMinY = float.NegativeInfinity,
+            float clipAllAboveIntY = float.PositiveInfinity)
+            => AppendBuildingCollisionAndInteriorMeshes(
+                bId,
+                snapshot.GetCollapsedMask,
+                outColVerts,
+                outColIndices,
+                outIntIndices,
+                (ISionDestructionReadView)snapshot,
+                outPlinthIndices,
+                clipMinX,
+                clipMaxX,
+                clipMinZ,
+                clipMaxZ,
+                clipColMinY,
+                clipColMaxY,
+                clipIntMinY,
+                clipAllAboveIntY);
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal void AppendBuildingCollisionAndInteriorMeshes(
+            ushort bId,
             Func<ushort, ulong>? getCollapsedMask,
             List<Vector3> outColVerts,
             List<int> outColIndices,
             List<int> outIntIndices,
-            SionCityDestructionState? destructionState = null,
+            ISionDestructionReadView? destructionState = null,
             List<int>? outPlinthIndices = null,
             float clipMinX = float.NegativeInfinity,
             float clipMaxX = float.PositiveInfinity,
@@ -3096,6 +3138,16 @@ namespace RustToDust.Core
             PreparePrivateMethod(typeof(TerrainField), "SampleHeightWithOptionalExtraRamp", BindingFlags.Instance);
             PreparePrivateMethod(typeof(TerrainField), "EvaluateBrushHeightFast", BindingFlags.Static);
             PreparePrivateMethod(typeof(Navigation.NavField), "Refresh", BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(Navigation.NavField), "StepAsyncRefresh", BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "CaptureAsyncRefreshPayload", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.StaticOccupancy), "CommitAsyncRefresh", BindingFlags.Instance);
+            PreparePrivateMethod(typeof(Navigation.TerrainTileHeightSnapshot), "CaptureTilesForRect", BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(SionCityDestructionState), nameof(SionCityDestructionState.CaptureTileCollisionSnapshot), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(SionCityDestructionState), nameof(SionCityDestructionState.CaptureRectCollisionSnapshot), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(SionTreeDestructionState), nameof(SionTreeDestructionState.CaptureTileTrunkSnapshot), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(SionTreeDestructionState), nameof(SionTreeDestructionState.CaptureRectNonTrampleableTrunkSnapshot), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(SionFloodlightDestructionState), nameof(SionFloodlightDestructionState.CaptureTileFloodlightSnapshot), BindingFlags.Instance | BindingFlags.Public);
+            PreparePrivateMethod(typeof(SionFloodlightDestructionState), nameof(SionFloodlightDestructionState.CaptureRectFloodlightSnapshot), BindingFlags.Instance | BindingFlags.Public);
             PreparePrivateMethod(typeof(Navigation.NavField), "ResampleDirtyAndTileColChanges", BindingFlags.Instance);
             PreparePrivateMethod(typeof(Navigation.NavField), "TryPropagateOpenedComponentsForMobility", BindingFlags.Instance);
             PreparePrivateMethod(typeof(Navigation.NavField), "TryVerifyLocalClosureNoSplit", BindingFlags.Instance);
@@ -3108,10 +3160,13 @@ namespace RustToDust.Core
                 var flags = (kind & BindingFlags.Public) != 0
                     ? kind
                     : BindingFlags.NonPublic | kind;
-                var mi = type.GetMethod(name, flags);
-                if (mi is not null)
+                var methods = type.GetMethods(flags);
+                for (int i = 0; i < methods.Length; i++)
                 {
-                    RuntimeHelpers.PrepareMethod(mi.MethodHandle);
+                    if (methods[i].Name == name && !methods[i].IsGenericMethodDefinition)
+                    {
+                        RuntimeHelpers.PrepareMethod(methods[i].MethodHandle);
+                    }
                 }
             }
         }
@@ -3127,7 +3182,7 @@ namespace RustToDust.Core
             List<Vector3> outColVerts,
             List<int> outColIndices,
             List<int> outIntIndices,
-            SionCityDestructionState? destructionState,
+            ISionDestructionReadView? destructionState,
             List<int>? outPlinthIndices,
             float clipMinX = float.NegativeInfinity,
             float clipMaxX = float.PositiveInfinity,
@@ -3295,7 +3350,7 @@ namespace RustToDust.Core
             Func<ushort, ulong>? getCollapsedMask,
             List<Vector3> outVerts,
             List<int> outIndices,
-            SionCityDestructionState? destructionState,
+            ISionDestructionReadView? destructionState,
             bool interiorZonesOnly)
         {
             outVerts.Clear();
@@ -3389,7 +3444,7 @@ namespace RustToDust.Core
             ushort buildingId,
             byte zoneIndex,
             in CgaZoneMeta slabZone,
-            SionCityDestructionState destruction,
+            ISionDestructionReadView destruction,
             List<Vector3> outVerts,
             List<int> outIndices)
         {
@@ -3426,7 +3481,7 @@ namespace RustToDust.Core
             byte zoneIndex,
             FortressWallZoneData zoneData,
             WallAssemblyRecipe recipe,
-            SionCityDestructionState destruction,
+            ISionDestructionReadView destruction,
             List<Vector3> outVerts,
             List<int> outIndices)
         {

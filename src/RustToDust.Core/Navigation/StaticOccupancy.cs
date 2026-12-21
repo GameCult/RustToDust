@@ -14,6 +14,147 @@ using System.Threading.Tasks;
 namespace RustToDust.Core.Navigation
 {
     /// <summary>
+    /// Immutable point-in-time height snapshot of touched dirty rects for race-free off-thread
+    /// occupancy rasterisation and nav-cell slope evaluation.
+    /// Samples a compact 4 m grid strictly covering each dirty rect (instead of entire 192 m tiles)
+    /// so sim-thread capture takes microseconds.
+    /// </summary>
+    internal sealed class TerrainTileHeightSnapshot
+    {
+        private const float PatchCellSize = 8f;
+
+        private readonly struct HeightPatch
+        {
+            public readonly float MinX;
+            public readonly float MinZ;
+            public readonly float MaxX;
+            public readonly float MaxZ;
+            public readonly int W;
+            public readonly int H;
+            public readonly float[] Heights;
+
+            public HeightPatch(float minX, float minZ, float maxX, float maxZ, int w, int h, float[] heights)
+            {
+                MinX = minX;
+                MinZ = minZ;
+                MaxX = maxX;
+                MaxZ = maxZ;
+                W = w;
+                H = h;
+                Heights = heights;
+            }
+        }
+
+        private readonly TerrainField _baseTerrain;
+        private readonly float _halfExtent;
+        private readonly List<HeightPatch> _patches = new(4);
+
+        public TerrainTileHeightSnapshot(TerrainField terrain)
+        {
+            _baseTerrain = terrain;
+            _halfExtent = terrain.MapHalfExtent;
+        }
+
+        public TerrainField BaseTerrain => _baseTerrain;
+
+        public void CaptureTilesForRect(float minX, float minZ, float maxX, float maxZ)
+        {
+            float cMinX = Math.Clamp(MathF.Floor(minX / PatchCellSize) * PatchCellSize, -_halfExtent, _halfExtent);
+            float cMinZ = Math.Clamp(MathF.Floor(minZ / PatchCellSize) * PatchCellSize, -_halfExtent, _halfExtent);
+            float cMaxX = Math.Clamp(MathF.Ceiling(maxX / PatchCellSize) * PatchCellSize, -_halfExtent, _halfExtent);
+            float cMaxZ = Math.Clamp(MathF.Ceiling(maxZ / PatchCellSize) * PatchCellSize, -_halfExtent, _halfExtent);
+            if (cMinX > cMaxX || cMinZ > cMaxZ)
+            {
+                return;
+            }
+
+            // Skip if already covered by an existing patch.
+            for (int i = 0; i < _patches.Count; i++)
+            {
+                var p = _patches[i];
+                if (p.MinX <= cMinX && p.MinZ <= cMinZ && p.MaxX >= cMaxX && p.MaxZ >= cMaxZ)
+                {
+                    return;
+                }
+            }
+
+            int w = Math.Max(2, (int)MathF.Ceiling((cMaxX - cMinX) / PatchCellSize) + 1);
+            int h = Math.Max(2, (int)MathF.Ceiling((cMaxZ - cMinZ) / PatchCellSize) + 1);
+            var arr = new float[w * h];
+            for (int iz = 0; iz < h; iz++)
+            {
+                float wz = Math.Min(_halfExtent, cMinZ + iz * PatchCellSize);
+                int row = iz * w;
+                for (int ix = 0; ix < w; ix++)
+                {
+                    float wx = Math.Min(_halfExtent, cMinX + ix * PatchCellSize);
+                    arr[row + ix] = _baseTerrain.SampleHeight(wx, wz);
+                }
+            }
+
+            _patches.Add(new HeightPatch(cMinX, cMinZ, cMinX + (w - 1) * PatchCellSize, cMinZ + (h - 1) * PatchCellSize, w, h, arr));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public float SampleHeight(float x, float z)
+        {
+            float cx = Math.Clamp(x, -_halfExtent, _halfExtent);
+            float cz = Math.Clamp(z, -_halfExtent, _halfExtent);
+            for (int i = 0; i < _patches.Count; i++)
+            {
+                var p = _patches[i];
+                if (cx < p.MinX || cx > p.MaxX || cz < p.MinZ || cz > p.MaxZ)
+                {
+                    continue;
+                }
+                float fx = Math.Clamp((cx - p.MinX) * (1f / PatchCellSize), 0f, p.W - 1f);
+                float fz = Math.Clamp((cz - p.MinZ) * (1f / PatchCellSize), 0f, p.H - 1f);
+                int ix = Math.Clamp((int)fx, 0, p.W - 2);
+                int iz = Math.Clamp((int)fz, 0, p.H - 2);
+                float ux = Math.Clamp(fx - ix, 0f, 1f);
+                float uz = Math.Clamp(fz - iz, 0f, 1f);
+                int row0 = iz * p.W;
+                int row1 = row0 + p.W;
+                var arr = p.Heights;
+                float h00 = arr[row0 + ix];
+                float h10 = arr[row0 + ix + 1];
+                float h01 = arr[row1 + ix];
+                float h11 = arr[row1 + ix + 1];
+                return (h00 * (1f - ux) + h10 * ux) * (1f - uz) + (h01 * (1f - ux) + h11 * ux) * uz;
+            }
+            return _baseTerrain.SampleBaseHeight(cx, cz);
+        }
+    }
+
+    internal sealed class AsyncOccupancyDirtyRectSnapshot
+    {
+        public OccupancyDirtyRect Rect;
+        public SionTileCollisionSnapshot? CitySnapshot;
+        public SionTileTreeSnapshot TreeSnapshot;
+        public SionTileFloodlightSnapshot FloodlightSnapshot;
+    }
+
+    internal sealed class AsyncOccupancyRefreshPayload
+    {
+        public bool AnyReset;
+        public int TargetCitySeq;
+        public int TargetTreeSeq;
+        public int TargetFloodlightSeq;
+        public int TargetCityResetSeq;
+        public int TargetTreeResetSeq;
+        public int TargetFloodlightResetSeq;
+        public AsyncOccupancyDirtyRectSnapshot[] RectSnapshots = Array.Empty<AsyncOccupancyDirtyRectSnapshot>();
+        public int[] TouchedTileIndices = Array.Empty<int>();
+        public ulong[]?[] DetachedBlocked = Array.Empty<ulong[]>();
+        public ulong[]?[] DetachedInterior = Array.Empty<ulong[]>();
+        public ulong[]?[] DetachedCityWalls = Array.Empty<ulong[]>();
+        public SionCityCatalog? CityCatalog;
+        public SionStreetCatalog? Streets;
+        public ArenaBoxSpec[]? CoverBoxes;
+        public TerrainTileHeightSnapshot TerrainSnapshot = null!;
+    }
+
+    /// <summary>
     /// Single-authority 1 m static occupancy raster derived from Box3D's real collision mesh
     /// sources (city walls + non-overpass building interior fill + enclosed-cavity flood fill,
     /// streets, floodlights, non-trampleable tree trunks, and cover boxes).
@@ -601,6 +742,677 @@ namespace RustToDust.Core.Navigation
 
             Version++;
             return true;
+        }
+
+        internal bool HasPendingDirtyWork(MatchState state)
+        {
+            if (!IsTiledSion)
+            {
+                return false;
+            }
+            var city = state.SionCity;
+            var trees = state.SionTrees;
+            var fl = state.SionFloodlights;
+            int cityReset = city?.OccupancyResetSeq ?? 0;
+            int treeReset = trees?.OccupancyResetSeq ?? 0;
+            int flReset = fl?.OccupancyResetSeq ?? 0;
+            if (cityReset != _lastCityResetSeq || treeReset != _lastTreeResetSeq || flReset != _lastFloodlightResetSeq)
+            {
+                return true;
+            }
+            int citySeq = city?.OccupancyDirtySeq ?? 0;
+            int treeSeq = trees?.OccupancyDirtySeq ?? 0;
+            int flSeq = fl?.OccupancyDirtySeq ?? 0;
+            return citySeq != _lastCityDirtySeq || treeSeq != _lastTreeDirtySeq || flSeq != _lastFloodlightDirtySeq;
+        }
+
+        internal AsyncOccupancyRefreshPayload? CaptureAsyncRefreshPayload(
+            MatchState state,
+            TerrainTileHeightSnapshot terrainSnapshot)
+        {
+            if (!IsTiledSion)
+            {
+                return null;
+            }
+
+            var city = state.SionCity;
+            var trees = state.SionTrees;
+            var fl = state.SionFloodlights;
+
+            int cityReset = city?.OccupancyResetSeq ?? 0;
+            int treeReset = trees?.OccupancyResetSeq ?? 0;
+            int flReset = fl?.OccupancyResetSeq ?? 0;
+            bool anyReset = cityReset != _lastCityResetSeq ||
+                            treeReset != _lastTreeResetSeq ||
+                            flReset != _lastFloodlightResetSeq;
+
+            int citySeq = city?.OccupancyDirtySeq ?? 0;
+            int treeSeq = trees?.OccupancyDirtySeq ?? 0;
+            int flSeq = fl?.OccupancyDirtySeq ?? 0;
+
+            if (!anyReset &&
+                citySeq == _lastCityDirtySeq &&
+                treeSeq == _lastTreeDirtySeq &&
+                flSeq == _lastFloodlightDirtySeq)
+            {
+                return null;
+            }
+
+            int startCitySeq = anyReset ? 0 : _lastCityDirtySeq;
+            int startTreeSeq = anyReset ? 0 : _lastTreeDirtySeq;
+            int startFlSeq = anyReset ? 0 : _lastFloodlightDirtySeq;
+
+            _pendingDirtyRects.Clear();
+
+            static void AddDedupedAsync(List<OccupancyDirtyRect> dst, in OccupancyDirtyRect r)
+            {
+                if (r.MaxX < r.MinX || r.MaxZ < r.MinZ)
+                {
+                    return;
+                }
+                for (int i = dst.Count - 1; i >= 0; i--)
+                {
+                    var existing = dst[i];
+                    if (existing.MinX <= r.MinX && existing.MinZ <= r.MinZ &&
+                        existing.MaxX >= r.MaxX && existing.MaxZ >= r.MaxZ)
+                    {
+                        return;
+                    }
+                    if (r.MinX <= existing.MinX && r.MinZ <= existing.MinZ &&
+                        r.MaxX >= existing.MaxX && r.MaxZ >= existing.MaxZ)
+                    {
+                        dst.RemoveAt(i);
+                    }
+                }
+                dst.Add(r);
+            }
+
+            if (city is not null && startCitySeq < citySeq)
+            {
+                var rects = city.OccupancyDirtyRects;
+                for (int i = startCitySeq; i < citySeq; i++)
+                {
+                    AddDedupedAsync(_pendingDirtyRects, rects[i]);
+                }
+            }
+
+            if (trees is not null && startTreeSeq < treeSeq)
+            {
+                var rects = trees.OccupancyDirtyRects;
+                for (int i = startTreeSeq; i < treeSeq; i++)
+                {
+                    AddDedupedAsync(_pendingDirtyRects, rects[i]);
+                }
+            }
+
+            if (fl is not null && startFlSeq < flSeq)
+            {
+                var rects = fl.OccupancyDirtyRects;
+                for (int i = startFlSeq; i < flSeq; i++)
+                {
+                    AddDedupedAsync(_pendingDirtyRects, rects[i]);
+                }
+            }
+
+            bool merged;
+            do
+            {
+                merged = false;
+                for (int i = 0; i < _pendingDirtyRects.Count && !merged; i++)
+                {
+                    var a = _pendingDirtyRects[i];
+                    float areaA = (a.MaxX - a.MinX) * (a.MaxZ - a.MinZ);
+                    for (int j = i + 1; j < _pendingDirtyRects.Count; j++)
+                    {
+                        var b = _pendingDirtyRects[j];
+                        if (a.MinX > b.MaxX || b.MinX > a.MaxX || a.MinZ > b.MaxZ || b.MinZ > a.MaxZ)
+                        {
+                            continue;
+                        }
+                        float uMinX = MathF.Min(a.MinX, b.MinX);
+                        float uMinZ = MathF.Min(a.MinZ, b.MinZ);
+                        float uMaxX = MathF.Max(a.MaxX, b.MaxX);
+                        float uMaxZ = MathF.Max(a.MaxZ, b.MaxZ);
+                        float areaB = (b.MaxX - b.MinX) * (b.MaxZ - b.MinZ);
+                        float areaU = (uMaxX - uMinX) * (uMaxZ - uMinZ);
+                        if (areaU <= 1.25f * (areaA + areaB))
+                        {
+                            _pendingDirtyRects[i] = new OccupancyDirtyRect(uMinX, uMinZ, uMaxX, uMaxZ);
+                            _pendingDirtyRects.RemoveAt(j);
+                            merged = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            while (merged);
+
+            var detachedBlocked = new ulong[]?[SionTileCount];
+            var detachedInterior = new ulong[]?[SionTileCount];
+            var detachedCityWalls = new ulong[]?[SionTileCount];
+            if (!anyReset)
+            {
+                Array.Copy(_overlayBlocked, detachedBlocked, SionTileCount);
+                Array.Copy(_overlayInterior, detachedInterior, SionTileCount);
+                Array.Copy(_overlayCityWalls, detachedCityWalls, SionTileCount);
+            }
+
+            Span<bool> touchedMask = stackalloc bool[SionTileCount];
+            var touchedList = new List<int>(8);
+            var rectSnapshots = new AsyncOccupancyDirtyRectSnapshot[_pendingDirtyRects.Count];
+            const float navPad = GroundTraversal.ObstaclePadMeters + NavField.CellSizeMeters + 4f;
+
+            for (int i = 0; i < _pendingDirtyRects.Count; i++)
+            {
+                var rect = _pendingDirtyRects[i];
+                int clipMinGx = Math.Clamp((int)MathF.Floor(rect.MinX + HalfExtent), 0, GridRes - 1);
+                int clipMaxGx = Math.Clamp((int)MathF.Floor(rect.MaxX + HalfExtent), 0, GridRes - 1);
+                int clipMinGz = Math.Clamp((int)MathF.Floor(rect.MinZ + HalfExtent), 0, GridRes - 1);
+                int clipMaxGz = Math.Clamp((int)MathF.Floor(rect.MaxZ + HalfExtent), 0, GridRes - 1);
+
+                if (clipMinGx <= clipMaxGx && clipMinGz <= clipMaxGz)
+                {
+                    int minTx = clipMinGx / SionTileCells;
+                    int maxTx = clipMaxGx / SionTileCells;
+                    int minTz = clipMinGz / SionTileCells;
+                    int maxTz = clipMaxGz / SionTileCells;
+                    for (int tz = minTz; tz <= maxTz; tz++)
+                    {
+                        for (int tx = minTx; tx <= maxTx; tx++)
+                        {
+                            int tileIdx = tz * SionTileGrid + tx;
+                            if (!touchedMask[tileIdx])
+                            {
+                                touchedMask[tileIdx] = true;
+                                touchedList.Add(tileIdx);
+                                ulong[] srcBlk = (!anyReset ? _overlayBlocked[tileIdx] : null) ?? _pristine.BlockedTiles![tileIdx];
+                                ulong[] srcInt = (!anyReset ? _overlayInterior[tileIdx] : null) ?? _pristine.InteriorTiles![tileIdx];
+                                ulong[] srcWall = (!anyReset ? _overlayCityWalls[tileIdx] : null) ?? _pristine.CityWallTiles![tileIdx];
+                                detachedBlocked[tileIdx] = (ulong[])srcBlk.Clone();
+                                detachedInterior[tileIdx] = (ulong[])srcInt.Clone();
+                                detachedCityWalls[tileIdx] = (ulong[])srcWall.Clone();
+                            }
+                        }
+                    }
+                }
+
+                float queryMinX = -HalfExtent + clipMinGx - 1.5f;
+                float queryMaxX = -HalfExtent + clipMaxGx + 2.5f;
+                float queryMinZ = -HalfExtent + clipMinGz - 1.5f;
+                float queryMaxZ = -HalfExtent + clipMaxGz + 2.5f;
+
+                terrainSnapshot.CaptureTilesForRect(rect.MinX - navPad, rect.MinZ - navPad, rect.MaxX + navPad, rect.MaxZ + navPad);
+
+                rectSnapshots[i] = new AsyncOccupancyDirtyRectSnapshot
+                {
+                    Rect = rect,
+                    CitySnapshot = city?.CaptureRectCollisionSnapshot(queryMinX, queryMinZ, queryMaxX, queryMaxZ),
+                    TreeSnapshot = trees is not null
+                        ? trees.CaptureRectNonTrampleableTrunkSnapshot(queryMinX, queryMinZ, queryMaxX, queryMaxZ)
+                        : SionTileTreeSnapshot.Empty,
+                    FloodlightSnapshot = fl is not null
+                        ? fl.CaptureRectFloodlightSnapshot(queryMinX - 4f, queryMinZ - 4f, queryMaxX + 4f, queryMaxZ + 4f)
+                        : SionTileFloodlightSnapshot.Empty,
+                };
+            }
+
+            ArenaBoxSpec[]? coverCopy = null;
+            if (state.ArenaCoverBoxes.Count > 0)
+            {
+                coverCopy = new ArenaBoxSpec[state.ArenaCoverBoxes.Count];
+                for (int i = 0; i < coverCopy.Length; i++)
+                {
+                    coverCopy[i] = state.ArenaCoverBoxes[i];
+                }
+            }
+
+            return new AsyncOccupancyRefreshPayload
+            {
+                AnyReset = anyReset,
+                TargetCitySeq = citySeq,
+                TargetTreeSeq = treeSeq,
+                TargetFloodlightSeq = flSeq,
+                TargetCityResetSeq = cityReset,
+                TargetTreeResetSeq = treeReset,
+                TargetFloodlightResetSeq = flReset,
+                RectSnapshots = rectSnapshots,
+                TouchedTileIndices = touchedList.ToArray(),
+                DetachedBlocked = detachedBlocked,
+                DetachedInterior = detachedInterior,
+                DetachedCityWalls = detachedCityWalls,
+                CityCatalog = city?.Catalog,
+                Streets = state.SionMap?.Streets,
+                CoverBoxes = coverCopy,
+                TerrainSnapshot = terrainSnapshot,
+            };
+        }
+
+        internal void ExecuteAsyncRefreshOffThread(AsyncOccupancyRefreshPayload payload)
+        {
+            if (payload.RectSnapshots.Length == 0)
+            {
+                return;
+            }
+
+            var verts = new List<Vector3>(1024);
+            var colIndices = new List<int>(2048);
+            var intIndices = new List<int>(1024);
+            var plinthIndices = new List<int>(512);
+            var standingIds = new List<ushort>(16);
+            var bfsScratch = new FloodFillScratch();
+            float[] terrainCache = Array.Empty<float>();
+            float[] blockMinY = Array.Empty<float>();
+            float[] blockMaxY = Array.Empty<float>();
+            float[] blockSampleBuf = Array.Empty<float>();
+
+            for (int r = 0; r < payload.RectSnapshots.Length; r++)
+            {
+                RasteriseSionDirtyRectDetached(
+                    payload,
+                    payload.RectSnapshots[r],
+                    verts,
+                    colIndices,
+                    intIndices,
+                    plinthIndices,
+                    standingIds,
+                    bfsScratch,
+                    ref terrainCache,
+                    ref blockMinY,
+                    ref blockMaxY,
+                    ref blockSampleBuf);
+            }
+        }
+
+        internal bool CommitAsyncRefresh(MatchState state, AsyncOccupancyRefreshPayload payload)
+        {
+            var city = state.SionCity;
+            var trees = state.SionTrees;
+            var fl = state.SionFloodlights;
+            int curCityReset = city?.OccupancyResetSeq ?? 0;
+            int curTreeReset = trees?.OccupancyResetSeq ?? 0;
+            int curFlReset = fl?.OccupancyResetSeq ?? 0;
+            if (curCityReset != payload.TargetCityResetSeq ||
+                curTreeReset != payload.TargetTreeResetSeq ||
+                curFlReset != payload.TargetFloodlightResetSeq)
+            {
+                return false;
+            }
+
+            if (payload.AnyReset)
+            {
+                Array.Clear(_overlayBlocked);
+                Array.Clear(_overlayInterior);
+                Array.Clear(_overlayCityWalls);
+                _appliedDirtyRects.Clear();
+                ResetEpoch++;
+            }
+
+            for (int i = 0; i < payload.TouchedTileIndices.Length; i++)
+            {
+                int tileIdx = payload.TouchedTileIndices[i];
+                _overlayBlocked[tileIdx] = payload.DetachedBlocked[tileIdx];
+                _overlayInterior[tileIdx] = payload.DetachedInterior[tileIdx];
+                _overlayCityWalls[tileIdx] = payload.DetachedCityWalls[tileIdx];
+            }
+
+            for (int i = 0; i < payload.RectSnapshots.Length; i++)
+            {
+                _appliedDirtyRects.Add(payload.RectSnapshots[i].Rect);
+            }
+
+            _lastCityDirtySeq = payload.TargetCitySeq;
+            _lastTreeDirtySeq = payload.TargetTreeSeq;
+            _lastFloodlightDirtySeq = payload.TargetFloodlightSeq;
+            _lastCityResetSeq = payload.TargetCityResetSeq;
+            _lastTreeResetSeq = payload.TargetTreeResetSeq;
+            _lastFloodlightResetSeq = payload.TargetFloodlightResetSeq;
+            Version++;
+            return true;
+        }
+
+        internal bool IsBlockedDetached(float x, float z, float padding, ulong[]?[] detachedBlocked)
+        {
+            if (!float.IsFinite(x) || !float.IsFinite(z) ||
+                x < -HalfExtent || x >= HalfExtent || z < -HalfExtent || z >= HalfExtent)
+            {
+                return true;
+            }
+
+            float pad = float.IsFinite(padding) ? MathF.Max(0f, padding) : 0f;
+            if (pad <= 0f)
+            {
+                int gx = Math.Clamp((int)MathF.Floor(x + HalfExtent), 0, GridRes - 1);
+                int gz = Math.Clamp((int)MathF.Floor(z + HalfExtent), 0, GridRes - 1);
+                return GetBlockedCellDetached(gx, gz, detachedBlocked);
+            }
+
+            int minGx = Math.Clamp((int)MathF.Floor(x - pad + HalfExtent), 0, GridRes - 1);
+            int maxGx = Math.Clamp((int)MathF.Floor(x + pad + HalfExtent), 0, GridRes - 1);
+            int minGz = Math.Clamp((int)MathF.Floor(z - pad + HalfExtent), 0, GridRes - 1);
+            int maxGz = Math.Clamp((int)MathF.Floor(z + pad + HalfExtent), 0, GridRes - 1);
+            float padSq = pad * pad;
+
+            for (int gz = minGz; gz <= maxGz; gz++)
+            {
+                float cellMinZ = -HalfExtent + gz;
+                float cellMaxZ = cellMinZ + 1f;
+                float dz = z < cellMinZ ? cellMinZ - z : (z > cellMaxZ ? z - cellMaxZ : 0f);
+                float dzSq = dz * dz;
+                if (dzSq > padSq)
+                {
+                    continue;
+                }
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    float cellMinX = -HalfExtent + gx;
+                    float cellMaxX = cellMinX + 1f;
+                    float dx = x < cellMinX ? cellMinX - x : (x > cellMaxX ? x - cellMaxX : 0f);
+                    if (dx * dx + dzSq <= padSq && GetBlockedCellDetached(gx, gz, detachedBlocked))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool GetBlockedCellDetached(int gx, int gz, ulong[]?[] detachedBlocked)
+        {
+            if (IsTiledSion)
+            {
+                int tx = gx / SionTileCells;
+                int tz = gz / SionTileCells;
+                int tileIdx = tz * SionTileGrid + tx;
+                ulong[] bits = detachedBlocked[tileIdx] ?? _pristine.BlockedTiles![tileIdx];
+                int localIdx = (gz - tz * SionTileCells) * SionTileCells + (gx - tx * SionTileCells);
+                return (bits[localIdx >> 6] & (1UL << (localIdx & 63))) != 0;
+            }
+            int idx = gz * GridRes + gx;
+            return (_pristine.FlatBlocked![idx >> 6] & (1UL << (idx & 63))) != 0;
+        }
+
+        private void RasteriseSionDirtyRectDetached(
+            AsyncOccupancyRefreshPayload payload,
+            AsyncOccupancyDirtyRectSnapshot snap,
+            List<Vector3> verts,
+            List<int> colIndices,
+            List<int> intIndices,
+            List<int> plinthIndices,
+            List<ushort> standingIds,
+            FloodFillScratch bfsScratch,
+            ref float[] terrainCache,
+            ref float[] blockMinY,
+            ref float[] blockMaxY,
+            ref float[] blockSampleBuf)
+        {
+            var rect = snap.Rect;
+            int clipMinGx = Math.Clamp((int)MathF.Floor(rect.MinX + HalfExtent), 0, GridRes - 1);
+            int clipMaxGx = Math.Clamp((int)MathF.Floor(rect.MaxX + HalfExtent), 0, GridRes - 1);
+            int clipMinGz = Math.Clamp((int)MathF.Floor(rect.MinZ + HalfExtent), 0, GridRes - 1);
+            int clipMaxGz = Math.Clamp((int)MathF.Floor(rect.MaxZ + HalfExtent), 0, GridRes - 1);
+            if (clipMinGx > clipMaxGx || clipMinGz > clipMaxGz)
+            {
+                return;
+            }
+
+            var overlayBlocked = payload.DetachedBlocked;
+            var overlayInterior = payload.DetachedInterior;
+            var overlayCityWalls = payload.DetachedCityWalls;
+
+            int minTx = clipMinGx / SionTileCells;
+            int maxTx = clipMaxGx / SionTileCells;
+            int minTz = clipMinGz / SionTileCells;
+            int maxTz = clipMaxGz / SionTileCells;
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                int tMinGz = Math.Max(clipMinGz, tz * SionTileCells);
+                int tMaxGz = Math.Min(clipMaxGz, (tz + 1) * SionTileCells - 1);
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    int tileIdx = tz * SionTileGrid + tx;
+                    ulong[] blk = overlayBlocked[tileIdx]!;
+                    ulong[] intr = overlayInterior[tileIdx]!;
+                    ulong[] cwall = overlayCityWalls[tileIdx]!;
+
+                    int tMinGx = Math.Max(clipMinGx, tx * SionTileCells);
+                    int tMaxGx = Math.Min(clipMaxGx, (tx + 1) * SionTileCells - 1);
+                    int baseGx = tx * SionTileCells;
+                    int baseGz = tz * SionTileCells;
+
+                    for (int gz = tMinGz; gz <= tMaxGz; gz++)
+                    {
+                        int rowOff = (gz - baseGz) * SionTileCells;
+                        for (int gx = tMinGx; gx <= tMaxGx; gx++)
+                        {
+                            int localIdx = rowOff + (gx - baseGx);
+                            int word = localIdx >> 6;
+                            ulong invBit = ~(1UL << (localIdx & 63));
+                            blk[word] &= invBit;
+                            intr[word] &= invBit;
+                            cwall[word] &= invBit;
+                        }
+                    }
+                }
+            }
+
+            var terrainSnap = payload.TerrainSnapshot;
+            var terrain = terrainSnap.BaseTerrain;
+            var catalog = payload.CityCatalog;
+            var streets = payload.Streets;
+            var citySnap = snap.CitySnapshot;
+
+            int blockBaseBx = clipMinGx >> 2;
+            int blockBaseBz = clipMinGz >> 2;
+            int blockW = (clipMaxGx >> 2) - blockBaseBx + 1;
+            int blockH = (clipMaxGz >> 2) - blockBaseBz + 1;
+            int cacheBaseGx = blockBaseBx << 2;
+            int cacheBaseGz = blockBaseBz << 2;
+            int cacheW = (blockW << 2) + 1;
+            int cacheH = (blockH << 2) + 1;
+            int blockCount = blockW * blockH;
+            int sampleCount = (blockW + 1) * (blockH + 1);
+            int cacheSize = cacheW * cacheH;
+            if (blockMinY.Length < blockCount)
+            {
+                blockMinY = new float[blockCount];
+                blockMaxY = new float[blockCount];
+            }
+            if (blockSampleBuf.Length < sampleCount)
+            {
+                blockSampleBuf = new float[sampleCount];
+            }
+            if (terrainCache.Length < cacheSize)
+            {
+                terrainCache = new float[cacheSize];
+            }
+            Array.Fill(terrainCache, float.NaN, 0, cacheSize);
+
+            ComputeBlock4TerrainMinMax(
+                terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, HalfExtent, GridRes,
+                blockBaseBx, blockBaseBz, blockW, blockH, blockMinY, blockMaxY, blockSampleBuf,
+                out float globalMinY, out float globalMaxY, terrainSnap);
+
+            float queryMinX = -HalfExtent + clipMinGx - 1.5f;
+            float queryMaxX = -HalfExtent + clipMaxGx + 2.5f;
+            float queryMinZ = -HalfExtent + clipMinGz - 1.5f;
+            float queryMaxZ = -HalfExtent + clipMaxGz + 2.5f;
+
+            if (citySnap is not null && catalog is not null && citySnap.BuildingIds.Length > 0)
+            {
+                standingIds.Clear();
+                var bIds = citySnap.BuildingIds;
+                for (int bi = 0; bi < bIds.Length; bi++)
+                {
+                    ushort bId = bIds[bi];
+                    ulong collapsed = citySnap.GetCollapsedMask(bId);
+                    var bm = catalog.Buildings[bId];
+                    ulong allMask = bm.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
+                    if ((collapsed & allMask) == allMask)
+                    {
+                        continue;
+                    }
+                    standingIds.Add(bId);
+                }
+
+                if (standingIds.Count > 0)
+                {
+                    verts.Clear();
+                    colIndices.Clear();
+                    intIndices.Clear();
+                    plinthIndices.Clear();
+
+                    float clipColMinY = globalMinY + GroundBandMinOffsetM;
+                    float clipColMaxY = globalMaxY + GroundBandMaxOffsetM;
+                    float clipIntMinY = globalMinY + InteriorMinOffsetM;
+                    float allAboveOffset = MathF.Max(InteriorMinOffsetM, GroundBandMaxOffsetM) + 0.05f;
+                    for (int bi = 0; bi < standingIds.Count; bi++)
+                    {
+                        ushort standId = standingIds[bi];
+                        var standBm = catalog.Buildings[standId];
+                        int bGx0 = Math.Clamp((int)MathF.Floor(standBm.BoundsMin.X - CellHitRadiusM + HalfExtent), clipMinGx, clipMaxGx);
+                        int bGx1 = Math.Clamp((int)MathF.Floor(standBm.BoundsMax.X + CellHitRadiusM + HalfExtent), clipMinGx, clipMaxGx);
+                        int bGz0 = Math.Clamp((int)MathF.Floor(standBm.BoundsMin.Z - CellHitRadiusM + HalfExtent), clipMinGz, clipMaxGz);
+                        int bGz1 = Math.Clamp((int)MathF.Floor(standBm.BoundsMax.Z + CellHitRadiusM + HalfExtent), clipMinGz, clipMaxGz);
+                        float bldgMaxY = globalMaxY;
+                        if (bGx0 <= bGx1 && bGz0 <= bGz1)
+                        {
+                            int bx0 = Math.Clamp((bGx0 >> 2) - blockBaseBx, 0, blockW - 1);
+                            int bx1 = Math.Clamp((bGx1 >> 2) - blockBaseBx, 0, blockW - 1);
+                            int bz0 = Math.Clamp((bGz0 >> 2) - blockBaseBz, 0, blockH - 1);
+                            int bz1 = Math.Clamp((bGz1 >> 2) - blockBaseBz, 0, blockH - 1);
+                            float localMax = float.NegativeInfinity;
+                            for (int bz = bz0; bz <= bz1; bz++)
+                            {
+                                int row = bz * blockW;
+                                for (int bx = bx0; bx <= bx1; bx++)
+                                {
+                                    float v = blockMaxY[row + bx];
+                                    if (v > localMax) localMax = v;
+                                }
+                            }
+                            if (float.IsFinite(localMax))
+                            {
+                                bldgMaxY = localMax;
+                            }
+                        }
+                        catalog.AppendBuildingCollisionAndInteriorMeshes(
+                            standId,
+                            citySnap,
+                            verts,
+                            colIndices,
+                            intIndices,
+                            outPlinthIndices: plinthIndices,
+                            clipMinX: queryMinX,
+                            clipMaxX: queryMaxX,
+                            clipMinZ: queryMinZ,
+                            clipMaxZ: queryMaxZ,
+                            clipColMinY: clipColMinY,
+                            clipColMaxY: clipColMaxY,
+                            clipIntMinY: clipIntMinY,
+                            clipAllAboveIntY: bldgMaxY + allAboveOffset);
+                    }
+
+                    if (colIndices.Count > 0)
+                    {
+                        RasteriseGroundBandTrianglesTiled(
+                            verts, colIndices, terrain, terrainCache,
+                            cacheBaseGx, cacheBaseGz, cacheW, HalfExtent,
+                            overlayBlocked, overlayCityWalls,
+                            blockMinY, blockMaxY, blockBaseBx, blockBaseBz, blockW, blockH,
+                            clipMinGx, clipMaxGx, clipMinGz, clipMaxGz, globalMinY, globalMaxY, terrainSnap);
+                    }
+                    if (intIndices.Count > 0)
+                    {
+                        RasteriseBuildingInteriorTrianglesTiled(
+                            verts, intIndices, terrain, terrainCache,
+                            cacheBaseGx, cacheBaseGz, cacheW, HalfExtent,
+                            overlayBlocked, overlayInterior, overlayCityWalls,
+                            blockMinY, blockMaxY, blockBaseBx, blockBaseBz, blockW, blockH,
+                            InteriorMinOffsetM,
+                            clipMinGx, clipMaxGx, clipMinGz, clipMaxGz, globalMinY, terrainSnap);
+                    }
+                    if (plinthIndices.Count > 0)
+                    {
+                        RasteriseBuildingInteriorTrianglesTiled(
+                            verts, plinthIndices, terrain, terrainCache,
+                            cacheBaseGx, cacheBaseGz, cacheW, HalfExtent,
+                            overlayBlocked, overlayInterior, overlayCityWalls,
+                            blockMinY, blockMaxY, blockBaseBx, blockBaseBz, blockW, blockH,
+                            GroundBandMinOffsetM,
+                            clipMinGx, clipMaxGx, clipMinGz, clipMaxGz, globalMinY, terrainSnap);
+                    }
+
+                    for (int bi = 0; bi < standingIds.Count; bi++)
+                    {
+                        ushort bId = standingIds[bi];
+                        if (IsAllOverpassOrElevated(catalog, bId, citySnap.GetCollapsedMask(bId)))
+                        {
+                            continue;
+                        }
+                        var bm = catalog.Buildings[bId];
+                        RunBuildingEnclosedCavityFloodFillTiled(
+                            in bm, HalfExtent, GridRes,
+                            overlayCityWalls, _pristine.CityWallTiles,
+                            overlayBlocked, overlayInterior, bfsScratch,
+                            clipMinGx, clipMaxGx, clipMinGz, clipMaxGz);
+                    }
+                }
+            }
+
+            if (streets is not null)
+            {
+                int qMinTx = Math.Clamp((int)MathF.Floor((queryMinX - 4f + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
+                int qMaxTx = Math.Clamp((int)MathF.Floor((queryMaxX + 4f + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
+                int qMinTz = Math.Clamp((int)MathF.Floor((queryMinZ - 4f + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
+                int qMaxTz = Math.Clamp((int)MathF.Floor((queryMaxZ + 4f + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
+                for (int ntz = qMinTz; ntz <= qMaxTz; ntz++)
+                {
+                    for (int ntx = qMinTx; ntx <= qMaxTx; ntx++)
+                    {
+                        if (streets.BuildTileCollisionMesh(ntx, ntz, verts, colIndices))
+                        {
+                            RasteriseStreetGroundBandTrianglesTiled(
+                                verts, colIndices, terrain, terrainCache,
+                                cacheBaseGx, cacheBaseGz, cacheW, HalfExtent,
+                                overlayBlocked, blockMinY, blockMaxY,
+                                blockBaseBx, blockBaseBz, blockW, blockH,
+                                clipMinGx, clipMaxGx, clipMinGz, clipMaxGz, globalMinY, globalMaxY, terrainSnap);
+                        }
+                    }
+                }
+            }
+
+            if (!snap.FloodlightSnapshot.IsEmpty &&
+                SionFloodlightDestructionState.BuildTileCollisionMesh(in snap.FloodlightSnapshot, verts, colIndices))
+            {
+                RasteriseGroundBandTrianglesTiled(
+                    verts, colIndices, terrain, terrainCache,
+                    cacheBaseGx, cacheBaseGz, cacheW, HalfExtent,
+                    overlayBlocked, secondTiles: null,
+                    blockMinY, blockMaxY, blockBaseBx, blockBaseBz, blockW, blockH,
+                    clipMinGx, clipMaxGx, clipMinGz, clipMaxGz, globalMinY, globalMaxY, terrainSnap);
+            }
+
+            if (!snap.TreeSnapshot.IsEmpty &&
+                SionTreeDestructionState.BuildTileTrunkCollisionMesh(in snap.TreeSnapshot, verts, colIndices))
+            {
+                RasteriseGroundBandTrianglesTiled(
+                    verts, colIndices, terrain, terrainCache,
+                    cacheBaseGx, cacheBaseGz, cacheW, HalfExtent,
+                    overlayBlocked, secondTiles: null,
+                    blockMinY, blockMaxY, blockBaseBx, blockBaseBz, blockW, blockH,
+                    clipMinGx, clipMaxGx, clipMinGz, clipMaxGz, globalMinY, globalMaxY, terrainSnap);
+            }
+
+            if (payload.CoverBoxes is { Length: > 0 } coverBoxes)
+            {
+                RasteriseCoverBoxesTiled(
+                    coverBoxes, HalfExtent, GridRes, overlayBlocked,
+                    clipMinGx, clipMaxGx, clipMinGz, clipMaxGz);
+            }
         }
 
         private bool GetBlockedCell(int gx, int gz)
@@ -1472,7 +2284,8 @@ namespace RustToDust.Core.Navigation
             float[] maxY,
             float[] samples,
             out float globalMinY,
-            out float globalMaxY)
+            out float globalMaxY,
+            TerrainTileHeightSnapshot? terrainSnapshot = null)
         {
             int sampleW = blockW + 1;
             int sampleH = blockH + 1;
@@ -1485,7 +2298,8 @@ namespace RustToDust.Core.Navigation
                 for (int sx = 0; sx < sampleW; sx++)
                 {
                     int gx = Math.Min((blockBaseBx + sx) << 2, gridRes - 1);
-                    float h = terrain.SampleHeight(-half + gx + 0.5f, wz);
+                    float wx = -half + gx + 0.5f;
+                    float h = terrainSnapshot is not null ? terrainSnapshot.SampleHeight(wx, wz) : terrain.SampleHeight(wx, wz);
                     samples[sRow + sx] = h;
                     terrainCache[cRow + (gx - cacheBaseGx)] = h;
                 }
@@ -1529,7 +2343,8 @@ namespace RustToDust.Core.Navigation
             int gx,
             int gz,
             float cx,
-            float cz)
+            float cz,
+            TerrainTileHeightSnapshot? terrainSnapshot = null)
         {
             int idx = (gz - cacheBaseGz) * cacheW + (gx - cacheBaseGx);
             float cached = cache[idx];
@@ -1537,7 +2352,7 @@ namespace RustToDust.Core.Navigation
             {
                 return cached;
             }
-            float h = terrain.SampleHeight(cx, cz);
+            float h = terrainSnapshot is not null ? terrainSnapshot.SampleHeight(cx, cz) : terrain.SampleHeight(cx, cz);
             cache[idx] = h;
             return h;
         }
@@ -1845,7 +2660,8 @@ namespace RustToDust.Core.Navigation
             int clipMinGz,
             int clipMaxGz,
             float globalMinY = float.NegativeInfinity,
-            float globalMaxY = float.PositiveInfinity)
+            float globalMaxY = float.PositiveInfinity,
+            TerrainTileHeightSnapshot? terrainSnapshot = null)
         {
             ulong[]?[] checkSkipTiles = secondTiles ?? blockedTiles;
             ReadOnlySpan<Vector3> vSpan = CollectionsMarshal.AsSpan(verts);
@@ -2017,7 +2833,9 @@ namespace RustToDust.Core.Navigation
                                                     float g = terrainCache[cacheRow + gx];
                                                     if (float.IsNaN(g))
                                                     {
-                                                        g = terrain.SampleHeight(-half + gx + 0.5f, cz);
+                                                        g = terrainSnapshot is not null
+                                                            ? terrainSnapshot.SampleHeight(-half + gx + 0.5f, cz)
+                                                            : terrain.SampleHeight(-half + gx + 0.5f, cz);
                                                         terrainCache[cacheRow + gx] = g;
                                                     }
                                                     if (triMaxY >= g + GroundBandMinOffsetM && triMinY <= g + GroundBandMaxOffsetM)
@@ -2055,7 +2873,9 @@ namespace RustToDust.Core.Navigation
                                     }
                                     if (needSample)
                                     {
-                                        g = terrain.SampleHeight(cx, cz);
+                                        g = terrainSnapshot is not null
+                                            ? terrainSnapshot.SampleHeight(cx, cz)
+                                            : terrain.SampleHeight(cx, cz);
                                         terrainCache[cacheRow + gx] = g;
                                         if (triMaxY < g + GroundBandMinOffsetM || triMinY > g + GroundBandMaxOffsetM)
                                         {
@@ -2102,7 +2922,7 @@ namespace RustToDust.Core.Navigation
                                 }
                                 if (!alwaysInBand)
                                 {
-                                    float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz);
+                                    float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz, terrainSnapshot);
                                     if (triMaxY < g + GroundBandMinOffsetM || triMinY > g + GroundBandMaxOffsetM)
                                     {
                                         continue;
@@ -2150,7 +2970,7 @@ namespace RustToDust.Core.Navigation
                                 {
                                     continue;
                                 }
-                                float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz);
+                                float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz, terrainSnapshot);
                                 if (triYAtClosest < g + GroundBandMinOffsetM || triYAtClosest > g + GroundBandMaxOffsetM)
                                 {
                                     continue;
@@ -2186,7 +3006,7 @@ namespace RustToDust.Core.Navigation
                                 {
                                     continue;
                                 }
-                                float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz);
+                                float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz, terrainSnapshot);
                                 if (triYAtClosest < g + GroundBandMinOffsetM || triYAtClosest > g + GroundBandMaxOffsetM)
                                 {
                                     continue;
@@ -2223,7 +3043,8 @@ namespace RustToDust.Core.Navigation
             int clipMinGz,
             int clipMaxGz,
             float globalMinY = float.NegativeInfinity,
-            float globalMaxY = float.PositiveInfinity)
+            float globalMaxY = float.PositiveInfinity,
+            TerrainTileHeightSnapshot? terrainSnapshot = null)
         {
             ReadOnlySpan<Vector3> vSpan = CollectionsMarshal.AsSpan(verts);
             ReadOnlySpan<int> iSpan = CollectionsMarshal.AsSpan(indices);
@@ -2345,7 +3166,7 @@ namespace RustToDust.Core.Navigation
                             }
                             if (!alwaysInBand)
                             {
-                                float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz);
+                                float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz, terrainSnapshot);
                                 if (triMaxY < g + GroundBandMinOffsetM || triMinY > g + GroundBandMaxOffsetM)
                                 {
                                     continue;
@@ -2386,7 +3207,7 @@ namespace RustToDust.Core.Navigation
                             }
                             if (!alwaysInBand)
                             {
-                                float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz);
+                                float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz, terrainSnapshot);
                                 if (triMaxY < g + GroundBandMinOffsetM || triMinY > g + GroundBandMaxOffsetM)
                                 {
                                     continue;
@@ -2424,7 +3245,8 @@ namespace RustToDust.Core.Navigation
             int clipMaxGx,
             int clipMinGz,
             int clipMaxGz,
-            float globalMinY = float.NegativeInfinity)
+            float globalMinY = float.NegativeInfinity,
+            TerrainTileHeightSnapshot? terrainSnapshot = null)
         {
             ReadOnlySpan<Vector3> vSpan = CollectionsMarshal.AsSpan(verts);
             ReadOnlySpan<int> iSpan = CollectionsMarshal.AsSpan(indices);
@@ -2610,7 +3432,9 @@ namespace RustToDust.Core.Navigation
                                                     g = terrainCache[cacheRow + gx];
                                                     if (float.IsNaN(g))
                                                     {
-                                                        g = terrain.SampleHeight(-half + gx + 0.5f, cz);
+                                                        g = terrainSnapshot is not null
+                                                            ? terrainSnapshot.SampleHeight(-half + gx + 0.5f, cz)
+                                                            : terrain.SampleHeight(-half + gx + 0.5f, cz);
                                                         terrainCache[cacheRow + gx] = g;
                                                     }
                                                 }
@@ -2660,7 +3484,9 @@ namespace RustToDust.Core.Navigation
                                 }
                                 if ((checkIntH || checkWallH) && !hasG)
                                 {
-                                    g = terrain.SampleHeight(cx, cz);
+                                    g = terrainSnapshot is not null
+                                        ? terrainSnapshot.SampleHeight(cx, cz)
+                                        : terrain.SampleHeight(cx, cz);
                                     terrainCache[cacheRow + gx] = g;
                                 }
                                 if (needInt && (alwaysAboveTerrain || triMaxY >= g + minOffsetM))
@@ -2716,7 +3542,7 @@ namespace RustToDust.Core.Navigation
                             float g = 0f;
                             if ((needInt && !alwaysAboveTerrain) || (needWall && !wallAlways))
                             {
-                                g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz);
+                                g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz, terrainSnapshot);
                             }
                             bool markInt = needInt && (alwaysAboveTerrain || triMaxY >= g + minOffsetM);
                             bool markWall = needWall && (wallAlways || (triMaxY >= g + GroundBandMinOffsetM && triMinY <= g + GroundBandMaxOffsetM));
@@ -2757,7 +3583,7 @@ namespace RustToDust.Core.Navigation
                             {
                                 continue;
                             }
-                            float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz);
+                            float g = SampleTerrainCached(terrain, terrainCache, cacheBaseGx, cacheBaseGz, cacheW, gx, gz, cx, cz, terrainSnapshot);
                             if (triYAtClosest < g + GroundBandMinOffsetM || triYAtClosest > g + GroundBandMaxOffsetM)
                             {
                                 continue;

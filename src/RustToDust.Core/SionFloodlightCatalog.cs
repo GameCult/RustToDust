@@ -252,6 +252,27 @@ namespace RustToDust.Core
         }
     }
 
+    public readonly record struct SionFloodlightSnapshotEntry(
+        SionFloodlightPlacement Tower,
+        bool IsCollapsed);
+
+    /// <summary>
+    /// Immutable point-in-time snapshot of floodlight tower placements and collapse states for a tile or XZ rect.
+    /// Safe to read on background physics/nav worker threads with zero live state access.
+    /// </summary>
+    public readonly struct SionTileFloodlightSnapshot
+    {
+        public static readonly SionTileFloodlightSnapshot Empty = new(Array.Empty<SionFloodlightSnapshotEntry>());
+
+        public SionTileFloodlightSnapshot(SionFloodlightSnapshotEntry[] entries)
+        {
+            Entries = entries ?? Array.Empty<SionFloodlightSnapshotEntry>();
+        }
+
+        public SionFloodlightSnapshotEntry[] Entries { get; }
+        public bool IsEmpty => Entries is null || Entries.Length == 0;
+    }
+
     /// <summary>
     /// Authoritative destruction &amp; hitbox state for all Sion Imperial corner floodlight towers.
     /// </summary>
@@ -518,6 +539,116 @@ namespace RustToDust.Core
                 return tower.AimYaw;
             }
             return MathF.Atan2(dx, dz);
+        }
+
+        public SionTileFloodlightSnapshot CaptureTileFloodlightSnapshot(int tx, int tz)
+        {
+            ReadOnlySpan<int> indices = _catalog.GetTileTowerIndices(tx, tz);
+            if (indices.IsEmpty)
+            {
+                return SionTileFloodlightSnapshot.Empty;
+            }
+            ReadOnlySpan<SionFloodlightPlacement> towers = _catalog.AsSpan();
+            var entries = new SionFloodlightSnapshotEntry[indices.Length];
+            for (int i = 0; i < indices.Length; i++)
+            {
+                ref readonly var t = ref towers[indices[i]];
+                entries[i] = new SionFloodlightSnapshotEntry(t, GetState(t.TowerId) == FloodlightState.Collapsed);
+            }
+            return new SionTileFloodlightSnapshot(entries);
+        }
+
+        public SionTileFloodlightSnapshot CaptureRectFloodlightSnapshot(float minX, float minZ, float maxX, float maxZ)
+        {
+            if (_catalog.Count == 0)
+            {
+                return SionTileFloodlightSnapshot.Empty;
+            }
+
+            const float tileSize = SionFloodlightCatalog.TileSizeMeters;
+            const float half = SionFloodlightCatalog.ArenaHalfExtent;
+            const int grid = SionFloodlightCatalog.TileGrid;
+            int minTx = Math.Clamp((int)MathF.Floor((minX - 4f + half) / tileSize), 0, grid - 1);
+            int maxTx = Math.Clamp((int)MathF.Floor((maxX + 4f + half) / tileSize), 0, grid - 1);
+            int minTz = Math.Clamp((int)MathF.Floor((minZ - 4f + half) / tileSize), 0, grid - 1);
+            int maxTz = Math.Clamp((int)MathF.Floor((maxZ + 4f + half) / tileSize), 0, grid - 1);
+
+            ReadOnlySpan<SionFloodlightPlacement> towers = _catalog.AsSpan();
+            List<SionFloodlightSnapshotEntry>? list = null;
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    ReadOnlySpan<int> indices = _catalog.GetTileTowerIndices(tx, tz);
+                    for (int i = 0; i < indices.Length; i++)
+                    {
+                        ref readonly var t = ref towers[indices[i]];
+                        list ??= new List<SionFloodlightSnapshotEntry>(4);
+                        list.Add(new SionFloodlightSnapshotEntry(t, GetState(t.TowerId) == FloodlightState.Collapsed));
+                    }
+                }
+            }
+            return list is null || list.Count == 0
+                ? SionTileFloodlightSnapshot.Empty
+                : new SionTileFloodlightSnapshot(list.ToArray());
+        }
+
+        public static bool BuildTileCollisionMesh(
+            in SionTileFloodlightSnapshot snapshot,
+            List<Vector3> outVerts,
+            List<int> outIndices)
+        {
+            outVerts.Clear();
+            outIndices.Clear();
+            var entries = snapshot.Entries;
+            if (entries is null || entries.Length == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < entries.Length; i++)
+            {
+                ref readonly var entry = ref entries[i];
+                var t = entry.Tower;
+                AppendBox(
+                    outVerts,
+                    outIndices,
+                    t.X,
+                    t.GroundY - BasePedestalFootingDepthM,
+                    t.GroundY + t.HingeY,
+                    t.Z,
+                    BasePedestalHalfExtentM,
+                    BasePedestalHalfExtentM);
+
+                if (!entry.IsCollapsed)
+                {
+                    float headBot = t.GroundY + t.HeightM - 2.1f;
+                    float headTop = t.GroundY + t.HeightM + 0.1f;
+                    AppendBox(
+                        outVerts,
+                        outIndices,
+                        t.X,
+                        t.GroundY + t.HingeY,
+                        headBot,
+                        t.Z,
+                        MastHalfExtentM,
+                        MastHalfExtentM);
+
+                    float hx = t.X + MathF.Sin(t.AimYaw) * 0.45f;
+                    float hz = t.Z + MathF.Cos(t.AimYaw) * 0.45f;
+                    AppendBox(
+                        outVerts,
+                        outIndices,
+                        hx,
+                        headBot,
+                        headTop,
+                        hz,
+                        HeadCowlHalfExtentM,
+                        HeadCowlHalfExtentM);
+                }
+            }
+
+            return outIndices.Count >= 3;
         }
 
         /// <summary>
