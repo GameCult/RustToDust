@@ -1,0 +1,44 @@
+{
+  "landmark": "oldtown_churches",
+  "kit": "landmarks/oldtown_churches",
+  "coordinate_space": "sion_gltf_yup_meters",
+  "replaces_cga_bids": [
+    107,
+    1135
+  ],
+  "replaces_notes": "Replaces blank swisstopo CGA monoliths bid=107 (Eglise des Jesuites & Old College courtyard complex, Rue du Vieux-College) and bid=1135 (Eglise Saint-Theodule, Flamboyant Gothic 1514-1516, beside Place de la Planta & Cathedrale).",
+  "placements": [
+    {
+      "kit": "landmarks/oldtown_churches",
+      "asset": "oldtown_jesuites_church",
+      "glb": "oldtown_jesuites_church.glb",
+      "x": -55.4,
+      "y": 55.0,
+      "z": -168.2,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2200.0,
+      "shadow": true,
+      "note": "Eglise des Jesuites neoclassical nave, Byzantine silvery-domed campanile, wooden gallery & Ancien College courtyard wings (bid=107)"
+    },
+    {
+      "kit": "landmarks/oldtown_churches",
+      "asset": "oldtown_saint_theodule",
+      "glb": "oldtown_saint_theodule.glb",
+      "x": -299.7,
+      "y": 35.0,
+      "z": -184.8,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2200.0,
+      "shadow": true,
+      "note": "Eglise Saint-Theodule late-Gothic single nave, 5-sided apse, stepped buttresses, lancets, SW stair turret & crossing ridge fleche (bid=1135)"
+    }
+  ]
+}
