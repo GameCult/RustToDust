@@ -498,6 +498,140 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
                 dz = float(z.bounds_max[2] - z.bounds_min[2])
                 self.assertFalse(abs(dx - 0.36) < 0.04 and abs(dz - 0.36) < 0.04)
 
+    def test_upper_wing_walls_preserved_under_high_roof_and_floating_flat_disc_pruned(self) -> None:
+        flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
+        # Building with a low canopy at y=4.0 covering the east half AND a full-height hall roof
+        # at y=12.0..14.0 over the same east half, plus a mid-air orphan flat disc at y=7.6.
+        x0, x1, z0, z1 = -220.0, -196.0, 560.0, 578.0
+        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        fl_rtd = [np.array([[x, 0.0, z] for x, z in corners], dtype=np.float64)]
+        w_rtd = [
+            np.array([
+                [corners[i][0], 0.0, corners[i][1]],
+                [corners[(i + 1) % 4][0], 0.0, corners[(i + 1) % 4][1]],
+                [corners[(i + 1) % 4][0], 12.0, corners[(i + 1) % 4][1]],
+                [corners[i][0], 12.0, corners[i][1]],
+            ], dtype=np.float64)
+            for i in range(4)
+        ]
+        xm = 0.5 * (x0 + x1)
+        zm = 0.5 * (z0 + z1)
+        r_rtd = [
+            # Low canopy over east half
+            np.array([[xm, 4.0, z0], [x1, 4.0, z0], [x1, 4.0, z1], [xm, 4.0, z1]], dtype=np.float64),
+            # Mid-height floating flat disc (not matching any slab plate)
+            np.array([[x0 + 2.0, 7.6, z0 + 2.0], [x1 - 2.0, 7.6, z0 + 2.0], [x1 - 2.0, 7.6, z1 - 2.0], [x0 + 2.0, 7.6, z1 - 2.0]], dtype=np.float64),
+            # High pitched gable over full east-west span (y=12.0..14.0)
+            np.array([[x0, 12.0, z0], [x1, 12.0, z0], [x1, 14.0, zm], [x0, 14.0, zm]], dtype=np.float64),
+            np.array([[x0, 14.0, zm], [x1, 14.0, zm], [x1, 12.0, z1], [x0, 12.0, z1]], dtype=np.float64),
+        ]
+        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
+        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        bldg = cga_builder.build_cga_building(
+            building_id=0, egid=4002, uuid="{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}",
+            name="", objektart="Gebaeude Einzelhaus",
+            pts_enz=pts_enz, w_rtd=w_rtd, r_rtd=r_rtd, fl_rtd=fl_rtd, s_rtd=[],
+            sample_terrain_fn=flat_terrain, tx=6, tz=10, local_slot=0,
+        )
+        # Upper tier wall bays (y_top >= 11.5) must still reach east end x >= x1 - 0.5 despite low y=4.0 canopy
+        upper_walls = [z for z in bldg.zones if z.zone_kind == cga_builder.ZONE_WALL_BAY and float(z.bounds_max[1]) >= 11.5]
+        self.assertTrue(upper_walls, "Expected upper wall bays at y >= 11.5m")
+        self.assertGreaterEqual(max(float(z.bounds_max[0]) for z in upper_walls), x1 - 0.5)
+        # Mid-air flat disc at y=7.6 must be pruned; upper roofs must remain
+        roofs = [z for z in bldg.zones if z.zone_kind == cga_builder.ZONE_ROOF_SEGMENT]
+        self.assertTrue(roofs)
+        for rz in roofs:
+            is_mid_disc = (float(rz.bounds_min[1]) >= 7.0 and float(rz.bounds_max[1]) <= 8.0)
+            self.assertFalse(is_mid_disc, f"Mid-air flat roof disc at y=[{rz.bounds_min[1]:.2f}..{rz.bounds_max[1]:.2f}] was not pruned")
+
+    def test_collinear_quantized_pack_preserves_watertight(self) -> None:
+        from shapely.geometry import Polygon
+
+        # 1) 2D polygon with a sub-millimeter boundary deflection on an edge: extrusion + anisotropic int16 quant
+        # must never emit open edges or quantized collinear triangles.
+        poly = Polygon([
+            (0.0, 0.0),
+            (2.0, 0.0),
+            (2.0, 1.0),
+            (1.0, 1.0004),
+            (0.0, 1.0),
+        ])
+        origin = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+        u_xz = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        v_xz = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+        n_up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        tris, mats, ao, uvs = cga_builder.extrude_2d_poly_prism(
+            origin, u_xz, v_xz, n_up, poly, 0.0, 3.0,
+            mat_top=0, mat_bot=0, mat_side=0,
+        )
+        pos_origin = np.array([1.0, 1.5, -0.5], dtype=np.float64)
+        pos_scale = np.array([0.0020, 0.0005, 0.0015], dtype=np.float64)
+        vb, ib, vc, ic = cga_builder._pack_zone_mesh_16b(
+            tris, mats, ao, uvs, pos_origin, pos_scale, zone_index=0, bldg_slot=0, position_only=True,
+        )
+        qpos = np.frombuffer(vb, dtype="<i2").reshape(vc, 8)[:, :3]
+        idx = np.frombuffer(ib, dtype="<u2")
+        o, nm, d = cga_builder.check_mesh_watertight(qpos, idx)
+        self.assertEqual((o, nm, d), (0, 0, 0))
+
+        # 2) Even if an already-extruded closed mesh happens to snap 3 distinct cap vertices onto an exact
+        # quantized line (cross_q == 0), _pack_zone_mesh_16b nudges the middle vertex cleanly instead of dropping it.
+        pts_bot = np.array([
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0002],
+            [2.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+        ], dtype=np.float64)
+        pts_top = pts_bot + np.array([0.0, 2.0, 0.0])
+        p_all = np.vstack([pts_bot, pts_top])
+        raw_idx = np.array([
+            [0, 1, 2], [0, 2, 3],
+            [4, 6, 5], [4, 7, 6],
+            [0, 3, 7], [0, 7, 4],
+            [3, 2, 6], [3, 6, 7],
+            [2, 1, 5], [2, 5, 6],
+            [1, 0, 4], [1, 4, 5],
+        ], dtype=np.int32)
+        t_raw = p_all[raw_idx]
+        vb2, ib2, vc2, ic2 = cga_builder._pack_zone_mesh_16b(
+            t_raw,
+            np.zeros(len(t_raw), dtype=np.uint8),
+            np.full((len(t_raw), 3), 220, dtype=np.uint8),
+            np.zeros((len(t_raw), 3, 2), dtype=np.float32),
+            np.array([1.0, 1.0, 0.5], dtype=np.float64),
+            np.array([0.0020, 0.0010, 0.0020], dtype=np.float64),
+            zone_index=0, bldg_slot=0, position_only=True,
+        )
+        o2, nm2, d2 = cga_builder.check_mesh_watertight(
+            np.frombuffer(vb2, dtype="<i2").reshape(vc2, 8)[:, :3],
+            np.frombuffer(ib2, dtype="<u2"),
+        )
+        self.assertEqual((o2, nm2, d2), (0, 0, 0))
+
+    def test_multi_edge_unextracted_long_edge_still_renders(self) -> None:
+        from shapely.geometry import Polygon
+
+        # If a long exterior edge (>= 1.65m) was omitted from ConstructiveSegmentRecord extraction,
+        # _build_multi_edge_render_parts must NOT blind-omit render triangles for it.
+        chain_pts = [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0)]
+        fp = Polygon([(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0)])
+        cp = cga_builder._build_multi_edge_wall_bay_geometry(chain_pts, fp, 0.0, 3.0, 0.45, cga_builder._choose_building_palette(0, cga_builder.MICRO_OLD_TOWN, "Gebaeude Einzelhaus"))
+        kit_seg = cga_builder.ConstructiveSegmentRecord(
+            zone_index=1, seg_index=0,
+            out_ax=5.0, out_az=0.0, out_bx=0.0, out_bz=0.0,
+            u_min_inner_delta=0.0, u_max_inner_delta=0.0,
+            wall_thick_m=0.45, y_bot=0.0, y_top=3.0,
+            proc_win_cols=1, structural_flags=cga_builder.CONSTRUCTIVE_FLAG_IS_EXTERIOR,
+        )
+        rp = cga_builder._build_multi_edge_render_parts(
+            chain_pts, [kit_seg], cp, 0.0, 3.0, 0.45,
+            cga_builder._choose_building_palette(0, cga_builder.MICRO_OLD_TOWN, "Gebaeude Einzelhaus"),
+            cga_builder.MICRO_OLD_TOWN, "{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}", False,
+        )
+        # Edge (5,0)->(5,5) is 5m long and NOT in [kit_seg], so render_tris must cover x ~ 5.0, z in [0..5]
+        self.assertGreater(len(rp[0]), 0)
+        self.assertGreater(float(rp[0][:, :, 2].max()), 4.5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -143,6 +143,8 @@ def _rasterize_rcga_building_mask(
     """
     t0 = time.perf_counter()
     mask = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
+    gy05, gx05 = np.gradient(hm.astype(np.float64), C2_CELL_M, C2_CELL_M)
+    slope_05m = np.hypot(gx05, gy05)
     rcga_files = sorted((sion_dir / "tiles").glob("city_*_*.rcga"))
     bldg_total = 0
     skipped_replaced = 0
@@ -214,15 +216,31 @@ def _rasterize_rcga_building_mask(
                 skipped_elevated += 1
                 continue
 
-            for is_s0, wx, wy, wz, htris in b_slices:
-                gx = (wx + HALF_EXTENT_M) / C2_CELL_M
-                gz = (wz + HALF_EXTENT_M) / C2_CELL_M
+            if not b_slices:
+                continue
+            bx0 = C2_GRID_RES - 1
+            bx1 = 0
+            bz0 = C2_GRID_RES - 1
+            bz1 = 0
+            for _, wx, _, wz, htris in b_slices:
+                used = np.unique(htris.ravel())
+                gx_u = (wx[used] + HALF_EXTENT_M) / C2_CELL_M
+                gz_u = (wz[used] + HALF_EXTENT_M) / C2_CELL_M
+                bx0 = min(bx0, max(0, int(math.floor(float(gx_u.min())))))
+                bx1 = max(bx1, min(C2_GRID_RES - 1, int(math.ceil(float(gx_u.max())))))
+                bz0 = min(bz0, max(0, int(math.floor(float(gz_u.min())))))
+                bz1 = max(bz1, min(C2_GRID_RES - 1, int(math.ceil(float(gz_u.max())))))
+            if bx1 < bx0 or bz1 < bz0:
+                continue
+            bw = bx1 - bx0 + 1
+            bh = bz1 - bz0 + 1
+            local_min_y = np.full((bh, bw), np.inf, dtype=np.float32)
+            local_max_y = np.full((bh, bw), -np.inf, dtype=np.float32)
+
+            for _is_s0, wx, wy, wz, htris in b_slices:
+                gx = (wx + HALF_EXTENT_M) / C2_CELL_M - bx0
+                gz = (wz + HALF_EXTENT_M) / C2_CELL_M - bz0
                 for i0, i1, i2 in htris:
-                    if not is_s0:
-                        cx_i = max(0, min(C2_GRID_RES - 1, int((gx[i0] + gx[i1] + gx[i2]) / 3.0)))
-                        cz_i = max(0, min(C2_GRID_RES - 1, int((gz[i0] + gz[i1] + gz[i2]) / 3.0)))
-                        if min(float(wy[i0]), float(wy[i1]), float(wy[i2])) > float(hm[cz_i, cx_i]) + 1.5:
-                            continue
                     ax, az = float(gx[i0]), float(gz[i0])
                     bx, bz = float(gx[i1]), float(gz[i1])
                     cx, cz = float(gx[i2]), float(gz[i2])
@@ -232,9 +250,9 @@ def _rasterize_rcga_building_mask(
                     if abs(den) < 1e-6:
                         continue
                     x0 = max(0, int(math.floor(min(ax, bx, cx))))
-                    x1 = min(C2_GRID_RES - 1, int(math.ceil(max(ax, bx, cx))))
+                    x1 = min(bw - 1, int(math.ceil(max(ax, bx, cx))))
                     z0 = max(0, int(math.floor(min(az, bz, cz))))
-                    z1 = min(C2_GRID_RES - 1, int(math.ceil(max(az, bz, cz))))
+                    z1 = min(bh - 1, int(math.ceil(max(az, bz, cz))))
                     if x1 < x0 or z1 < z0:
                         continue
                     xs = np.arange(x0, x1 + 1, dtype=np.float64) + 0.5
@@ -246,12 +264,19 @@ def _rasterize_rcga_building_mask(
                     v = (v0x * dz - v0z * dx) * inv_d
                     ins = (u >= -1e-4) & (v >= -1e-4) & (u + v <= 1.0001)
                     if np.any(ins):
-                        if not is_s0:
-                            ty = wy[i0] + u * (wy[i1] - wy[i0]) + v * (wy[i2] - wy[i0])
-                            ins &= (ty <= hm[z0 : z1 + 1, x0 : x1 + 1] + 1.5)
-                        if np.any(ins):
-                            mask[z0 : z1 + 1, x0 : x1 + 1] |= ins
-                            tri_total += 1
+                        ty = (wy[i0] + u * (wy[i1] - wy[i0]) + v * (wy[i2] - wy[i0])).astype(np.float32)
+                        smin = local_min_y[z0 : z1 + 1, x0 : x1 + 1]
+                        smax = local_max_y[z0 : z1 + 1, x0 : x1 + 1]
+                        local_min_y[z0 : z1 + 1, x0 : x1 + 1] = np.where(ins, np.minimum(smin, ty), smin)
+                        local_max_y[z0 : z1 + 1, x0 : x1 + 1] = np.where(ins, np.maximum(smax, ty), smax)
+                        tri_total += 1
+
+            sub_hm = hm[bz0 : bz1 + 1, bx0 : bx1 + 1]
+            sub_slp = slope_05m[bz0 : bz1 + 1, bx0 : bx1 + 1]
+            req_top = np.where(sub_slp > 1.25, sub_hm + 0.10, sub_hm - 0.35)
+            emerges = (local_min_y <= sub_hm + 1.5) & (local_max_y >= req_top)
+            if np.any(emerges):
+                mask[bz0 : bz1 + 1, bx0 : bx1 + 1] |= emerges
 
     print(
         f"[RCGA Footprint] Rasterized {len(rcga_files)} tiles / {bldg_total:,} bldgs "
@@ -294,8 +319,11 @@ def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndar
             c1 = rv_arr["c1"][ridx[:, 0]]
             c3 = rv_arr["c3"][ridx[:, 0]]
             is_skirt = (c1 & 0x40) != 0
-            is_curb = (c0 == SURF_GRANITE_CURB) & (c3 != RETAINING_WALL_HW_DM) & (~is_skirt)
+            # Street/roundabout curbs use hw_dm >= 20 (35/40); stepped kun==900 stone stairs use hw_dm <= 15 (treads+risers).
+            is_stair_riser = (c0 == SURF_GRANITE_CURB) & (c3 <= 15) & (~is_skirt)
+            is_curb = (c0 == SURF_GRANITE_CURB) & (c3 >= 20) & (c3 != RETAINING_WALL_HW_DM) & (~is_skirt)
             is_deck = (c0 != SURF_GRANITE_CURB) & (~is_skirt)
+            stair_pts_tile = []
 
             for ti in np.flatnonzero(is_deck):
                 i0, i1, i2 = int(ridx[ti, 0]), int(ridx[ti, 1]), int(ridx[ti, 2])
@@ -326,6 +354,22 @@ def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndar
                     ty = (ay + u * (by - ay) + v * (cy - ay)).astype(np.float32)
                     sub_y = deck_y[z0 : z1 + 1, x0 : x1 + 1]
                     deck_y[z0 : z1 + 1, x0 : x1 + 1] = np.where(ins, np.where(np.isnan(sub_y), ty, np.maximum(sub_y, ty)), sub_y)
+
+            for ti in np.flatnonzero(is_stair_riser):
+                i0, i1, i2 = int(ridx[ti, 0]), int(ridx[ti, 1]), int(ridx[ti, 2])
+                pts = ((gx[i0], gz[i0]), (gx[i1], gz[i1]), (gx[i2], gz[i2]))
+                ym = float((wy[i0] + wy[i1] + wy[i2]) / 3.0)
+                for (px0, pz0), (px1, pz1) in ((pts[0], pts[1]), (pts[1], pts[2]), (pts[2], pts[0])):
+                    dist = math.hypot(px1 - px0, pz1 - pz0)
+                    steps = max(1, int(math.ceil(dist * 2.0)))
+                    ts = np.linspace(0.0, 1.0, steps + 1)
+                    ix = np.clip(np.floor(px0 + (px1 - px0) * ts).astype(np.int32), 0, C2_GRID_RES - 1)
+                    iz = np.clip(np.floor(pz0 + (pz1 - pz0) * ts).astype(np.int32), 0, C2_GRID_RES - 1)
+                    deck_cov[iz, ix] = True
+                    stair_pts_tile.append((iz, ix, ym))
+            for iz_s, ix_s, ym in stair_pts_tile:
+                cur_sy = deck_y[iz_s, ix_s]
+                deck_y[iz_s, ix_s] = np.where(np.isnan(cur_sy), ym, np.maximum(cur_sy, ym))
 
             for ti in np.flatnonzero(is_curb):
                 i0, i1, i2 = int(ridx[ti, 0]), int(ridx[ti, 1]), int(ridx[ti, 2])
@@ -404,18 +448,23 @@ def _build_urban_setback_aprons(
     hm_ds = hm.reshape(1536, ds, 1536, ds).mean(axis=(1, 3))
     gy_z, gy_x = np.gradient(hm_ds, 2.0, 2.0)
     slope_ds = np.hypot(gy_x, gy_z)
+    gy05, gx05 = np.gradient(hm.astype(np.float64), C2_CELL_M, C2_CELL_M)
+    slope_05m = np.hypot(gx05, gy05)
+    max_slope_2m = slope_05m.reshape(1536, ds, 1536, ds).max(axis=(1, 3))
+    hm_ptp_2m = np.ptp(hm.reshape(1536, ds, 1536, ds), axis=(1, 3))
+    gentle_slope_2m = (slope_ds <= 0.65) & (max_slope_2m <= 1.05) & (hm_ptp_2m <= 1.60)
 
-    # Cap apron slope at <= 0.75 (~37 deg) BOTH inside and outside Old Town so cobble aprons
-    # never drape over steep rock cliffs or retaining-wall drops.
+    # Cap apron slope on BOTH 2 m average and native 0.5 m DTM so aprons never drape over
+    # steep Rhone riverbanks or sheer Majorie/Valere rock cliffs.
     xc_2m = (np.arange(1536) + 0.5) * 2.0 - HALF_EXTENT_M
     zc_2m = (np.arange(1536) + 0.5) * 2.0 - HALF_EXTENT_M
     ot_x = (xc_2m >= OLD_TOWN_XMIN) & (xc_2m <= OLD_TOWN_XMAX)
     ot_z = (zc_2m >= OLD_TOWN_ZMIN) & (zc_2m <= OLD_TOWN_ZMAX)
     ot_ds = ot_z[:, None] & ot_x[None, :]
 
-    flat_forecourt_ds = near_forecourt_ds & urb_ds_2m & (np.abs(hm_ds - y_near_ds) <= 0.85) & (slope_ds <= 0.22)
-    infill_closed_ds = closed_ds & (slope_ds <= 0.75)
-    ot_terrace_ds = ot_ds & urb_ds_2m & (dist_deck_ds <= 14.0) & (dist_bldg_ds <= 14.0) & (slope_ds <= 0.75)
+    flat_forecourt_ds = near_forecourt_ds & urb_ds_2m & (np.abs(hm_ds - y_near_ds) <= 0.85) & (slope_ds <= 0.22) & (max_slope_2m <= 0.65)
+    infill_closed_ds = closed_ds & gentle_slope_2m
+    ot_terrace_ds = ot_ds & urb_ds_2m & (dist_deck_ds <= 14.0) & (dist_bldg_ds <= 14.0) & gentle_slope_2m
 
     # Extend aprons ONLY into partial building boundary cells (never into deck_ds!)
     # so angled facades (Place des Theatres bid=985, Rue des Chateaux bid=1444) leave zero
@@ -432,16 +481,16 @@ def _build_urban_setback_aprons(
     if not np.any(apron_ds_final):
         return {}, np.zeros_like(rstr_deck_cov), {"apron_cells": 0, "apron_tiles": 0}
 
-    # Continuous elevation blend (zero hard regime jumps) + masked smoothing inside apron/deck domain
+    # Height-compatible elevation blend + masked Laplacian relaxation (zero cliff/terrace bleed!)
     hm_smooth = ndimage.gaussian_filter(hm_ds, sigma=1.0)
     flat_w = (
         np.clip(1.0 - (slope_ds - 0.15) / 0.20, 0.0, 1.0)
-        * np.clip(1.0 - (np.abs(hm_smooth - y_near_ds) - 0.50) / 0.50, 0.0, 1.0)
+        * np.clip(1.0 - (np.abs(hm_smooth - y_near_ds) - 0.50) / 0.45, 0.0, 1.0)
     )
     edge_w = np.where(
-        partial_bldg_ds,
+        partial_bldg_ds & (np.abs(hm_smooth - y_near_ds) <= 0.90),
         np.clip(1.0 - (dist_deck_ds - 1.5) / 2.5, 0.0, 1.0)
-        * np.clip(1.0 - (np.abs(hm_smooth - y_near_ds) - 1.0) / 0.80, 0.0, 1.0),
+        * np.clip(1.0 - (np.abs(hm_smooth - y_near_ds) - 0.45) / 0.45, 0.0, 1.0),
         0.0,
     )
     shaved_y = np.minimum(hm_smooth, y_near_ds)
@@ -449,13 +498,10 @@ def _build_urban_setback_aprons(
     apron_y_ds = apron_y_ds * (1.0 - edge_w) + y_near_ds * edge_w
 
     valid_ref = deck_ds | apron_ds_final
-    ys_ref = np.where(deck_ds, y_ds_fill, apron_y_ds)
-    w_mask = valid_ref.astype(np.float64)
-    ys_blur = ndimage.gaussian_filter(np.where(valid_ref, ys_ref, 0.0), sigma=1.0)
-    w_blur = np.maximum(1e-6, ndimage.gaussian_filter(w_mask, sigma=1.0))
-    ys_smooth = np.where(deck_ds, y_ds_fill, ys_blur / w_blur)
-    # 2-pass masked Laplacian relaxation on apron cells while anchoring deck_ds at y_ds_fill
-    for _ in range(2):
+    ys_smooth = np.where(deck_ds, y_ds_fill, apron_y_ds)
+    # 4-pass height-compatible masked Laplacian relaxation: smooths along continuous streets/terraces
+    # without ever bleeding sunken lower-road heights up into hillside terraces (zero DEM clipping).
+    for _ in range(4):
         nbr_sum = np.zeros_like(ys_smooth)
         nbr_cnt = np.zeros_like(ys_smooth)
         for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
@@ -463,43 +509,69 @@ def _build_urban_setback_aprons(
             tr0, tr1 = max(0, -dr), 1536 + min(0, -dr)
             sc0, sc1 = max(0, dc), 1536 + min(0, dc)
             tc0, tc1 = max(0, -dc), 1536 + min(0, -dc)
-            m_n = valid_ref[sr0:sr1, sc0:sc1]
-            nbr_sum[tr0:tr1, tc0:tc1] += np.where(m_n, ys_smooth[sr0:sr1, sc0:sc1], 0.0)
+            v_nbr = ys_smooth[sr0:sr1, sc0:sc1]
+            v_cur = ys_smooth[tr0:tr1, tc0:tc1]
+            m_n = valid_ref[sr0:sr1, sc0:sc1] & (np.abs(v_nbr - v_cur) <= 0.90)
+            nbr_sum[tr0:tr1, tc0:tc1] += np.where(m_n, v_nbr, 0.0)
             nbr_cnt[tr0:tr1, tc0:tc1] += m_n.astype(np.float64)
         avg_n = np.where(nbr_cnt > 0.0, nbr_sum / np.maximum(1.0, nbr_cnt), ys_smooth)
         ys_smooth = np.where(apron_ds_final, 0.5 * ys_smooth + 0.5 * avg_n, ys_smooth)
 
-    # Blend vertex heights smoothly across apron + touching RSTR deck boundary
+    # Blend vertex heights smoothly ONLY across height-compatible apron + touching RSTR deck cells
+    ap_v_sum = np.zeros((1537, 1537), dtype=np.float64)
+    ap_v_cnt = np.zeros((1537, 1537), dtype=np.float64)
+    for dz in (0, 1):
+        for dx in (0, 1):
+            ap_v_sum[dz : dz + 1536, dx : dx + 1536] += np.where(apron_ds_final, ys_smooth, 0.0)
+            ap_v_cnt[dz : dz + 1536, dx : dx + 1536] += apron_ds_final.astype(np.float64)
+    ap_v_mean = np.where(ap_v_cnt > 0, ap_v_sum / np.maximum(1.0, ap_v_cnt), 0.0)
+
     vy = np.zeros((1537, 1537), dtype=np.float64)
     w_sum = np.zeros((1537, 1537), dtype=np.float64)
     for dz in (0, 1):
         for dx in (0, 1):
-            vy[dz : dz + 1536, dx : dx + 1536] += np.where(valid_ref, ys_smooth, 0.0)
-            w_sum[dz : dz + 1536, dx : dx + 1536] += valid_ref.astype(np.float64)
+            compat_d = deck_ds & ((ap_v_cnt[dz : dz + 1536, dx : dx + 1536] == 0) | (np.abs(ys_smooth - ap_v_mean[dz : dz + 1536, dx : dx + 1536]) <= 0.90))
+            use_c = apron_ds_final | compat_d
+            vy[dz : dz + 1536, dx : dx + 1536] += np.where(use_c, ys_smooth, 0.0)
+            w_sum[dz : dz + 1536, dx : dx + 1536] += use_c.astype(np.float64)
     vy = np.where(w_sum > 0, vy / np.maximum(1.0, w_sum), 0.0)
 
-    # Clamp vertices touching any RSTR deck cell <= min neighbor cell mean deck Y (-0.005 m)
-    # so the 0.05 m tuck lip stays below adjacent decks (zero Box3D walls, zero z-fighting)
-    # without tearing 20-50 cm vertical sky-void cracks at sloped plaza/street edges.
+    # Clamp vertices touching a height-compatible RSTR deck cell <= min compatible neighbor deck Y (-0.005 m)
+    # without slamming elevated terrace vertices down to sunken roads beneath a cliff.
     y_ds_fill_opt = np.where(dy_cnt > 0, y_ds_fill, np.inf)
-    v_touches_deck = np.zeros((1537, 1537), dtype=bool)
+    v_touches_compat_deck = np.zeros((1537, 1537), dtype=bool)
     v_min_deck_mean_y = np.full((1537, 1537), np.inf, dtype=np.float64)
     for dz in (0, 1):
         for dx in (0, 1):
-            v_touches_deck[dz : dz + 1536, dx : dx + 1536] |= deck_ds
+            v_slice = vy[dz : dz + 1536, dx : dx + 1536]
+            compat_snap = deck_ds & (np.abs(y_ds_fill_opt - v_slice) <= 0.90)
+            v_touches_compat_deck[dz : dz + 1536, dx : dx + 1536] |= compat_snap
             v_min_deck_mean_y[dz : dz + 1536, dx : dx + 1536] = np.minimum(
                 v_min_deck_mean_y[dz : dz + 1536, dx : dx + 1536],
-                y_ds_fill_opt,
+                np.where(compat_snap, y_ds_fill_opt, np.inf),
             )
     vy = np.where(
-        v_touches_deck & np.isfinite(v_min_deck_mean_y),
+        v_touches_compat_deck & np.isfinite(v_min_deck_mean_y),
         np.minimum(vy, v_min_deck_mean_y - 0.005),
         vy,
     )
 
+    # Guarantee sloped/terrace aprons never dip below native 0.5m DEM (prevents terrain blobs slicing cobble slopes)
+    hm_v_max = np.full((1537, 1537), -1e9, dtype=np.float64)
+    hm_pad = np.pad(hm.astype(np.float64), ((2, 8), (2, 8)), mode="edge")
+    for dz in (-1, 0, 1, 2):
+        for dx in (-1, 0, 1, 2):
+            hm_v_max = np.maximum(hm_v_max, hm_pad[2 + dz :: 4, 2 + dx :: 4][:1537, :1537])
+    flat_v = np.zeros((1537, 1537), dtype=bool)
+    for dz in (0, 1):
+        for dx in (0, 1):
+            flat_v[dz : dz + 1536, dx : dx + 1536] |= (flat_w > 0.5)
+    need_lift = (ap_v_cnt > 0) & (~v_touches_compat_deck) & (~flat_v)
+    vy = np.where(need_lift, np.maximum(vy, hm_v_max + 0.04), vy)
+
     # Pre-filter apron triangles (drop any triangle with dy > 0.85 m) and accumulate
     # area-weighted smooth vertex normals on the continuous 1537x1537 grid BEFORE emitting.
-    MAX_APRON_TRI_DY = 0.85
+    MAX_APRON_TRI_DY = 1.65
     grid_vn = np.zeros((1537, 1537, 3), dtype=np.float64)
     apron_emitted_ds = np.zeros_like(apron_ds_final)
     kept_tris: list[tuple[int, int, tuple, tuple, tuple, tuple, tuple, tuple, tuple, tuple]] = []
@@ -1389,11 +1461,18 @@ def main() -> None:
     #    `curb_guard` and `seam_guard`), while `rcga_bldg_mask` cuts cleanly to the full solid
     #    building footprint (no inward erosion, no `seam_guard` slicing through buildings).
     struct8 = np.ones((3, 3), dtype=bool)
-    union_cov = rstr_deck_cov | apron_mask_6k | rcga_bldg_mask
+    gy05_s5, gx05_s5 = np.gradient(hm.astype(np.float64), C2_CELL_M, C2_CELL_M)
+    slope_05m_s5 = np.hypot(gx05_s5, gy05_s5)
+    apron_safe_slope = apron_mask_6k & (slope_05m_s5 <= 1.85)
+    union_cov = rstr_deck_cov | apron_safe_slope | rcga_bldg_mask
     # Never binary_close union_cov before eroding: bridging uncovered gaps between angled decks
     # and 2 m apron cells creates sky-void cutouts (cut=255 with no geometry above).
     union_safe = ndimage.binary_erosion(union_cov, structure=struct8, iterations=1)
-    curb_guard = ndimage.binary_dilation(curb_edges, structure=struct8, iterations=1)
+    # Interior stair risers / alleyway curbs surrounded by RSTR deck must never un-cut road/stair interiors.
+    outer_curb = curb_edges & (~ndimage.binary_erosion(rstr_deck_cov | curb_edges, structure=struct8, iterations=1))
+    curb_guard = ndimage.binary_dilation(outer_curb, structure=struct8, iterations=1) & (
+        ~ndimage.binary_erosion(rstr_deck_cov, structure=struct8, iterations=1)
+    )
 
     seam_guard = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
     tile_step_px = C2_GRID_RES // TILE_GRID  # 384 px = 192 m
