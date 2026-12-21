@@ -1558,6 +1558,7 @@ public partial class WorldCityRenderer : Node3D
                 MaterialOverride = mat,
                 CastShadow = shadowSetting,
                 Visible = false,
+                PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             };
             AddChild(mmi);
             dict[key] = mmi;

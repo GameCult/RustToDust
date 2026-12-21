@@ -360,7 +360,24 @@ internal sealed class AgentPlaytestHarness
         float ascend;
         if (cmd.HoverAlt.HasValue && float.IsFinite(cmd.HoverAlt.Value) && spec.IsVtol)
         {
-            float groundY = state.Terrain.SampleHeight(local.X, local.Z);
+            float horizSpeedSq = local.VelX * local.VelX + local.VelZ * local.VelZ;
+            float fwdX, fwdZ;
+            if (horizSpeedSq > 0.25f)
+            {
+                float invSpeed = 1f / MathF.Sqrt(horizSpeedSq);
+                fwdX = local.VelX * invSpeed;
+                fwdZ = local.VelZ * invSpeed;
+            }
+            else
+            {
+                fwdX = MathF.Sin(main.CameraYaw);
+                fwdZ = MathF.Cos(main.CameraYaw);
+            }
+
+            float groundHere = state.Terrain.SampleHeight(local.X, local.Z);
+            float groundAhead15 = state.Terrain.SampleHeight(local.X + fwdX * 15f, local.Z + fwdZ * 15f);
+            float groundAhead30 = state.Terrain.SampleHeight(local.X + fwdX * 30f, local.Z + fwdZ * 30f);
+            float groundY = MathF.Max(groundHere, MathF.Max(groundAhead15, groundAhead30));
             float targetBottomY = groundY + MathF.Max(0f, cmd.HoverAlt.Value);
             float currBottomY = local.Y - spec.HalfHeight;
             float altErr = targetBottomY - currBottomY;
