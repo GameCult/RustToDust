@@ -63,9 +63,9 @@ void apply_sky_visibility_and_bounce(
 	float sky_vis = clamp(1.0 - dot(w_hemi, blocked), 0.0, 1.0);
 
 	// 5. Apply macro sky_vis strictly to indirect/ambient AO while preserving exact direct-light micro-AO
-	//    and local SSAO/base_ao contact shadows. Floors account for residual multi-bounce in Alpine stone/stucco canyons.
-	float macro_ao = mix(1.0, clamp(sky_vis, 0.40, 1.0), strength * edge_fade);
-	float total_ao = clamp(base_ao * macro_ao, 0.28, 1.0);
+	//    and local SSAO/base_ao contact shadows. Deepened floors ground narrow Old Town alleys & courtyards.
+	float macro_ao = mix(1.0, clamp(sky_vis, 0.14, 1.0), strength * edge_fade);
+	float total_ao = clamp(base_ao * macro_ao, 0.10, 1.0);
 	out_ao = total_ao;
 	out_ao_light_affect = base_ao_light_affect * (1.0 - base_ao) / max(1e-4, 1.0 - total_ao);
 

@@ -405,9 +405,15 @@ void fragment() {
 
 			float lw = v_m / max(1.6, w_road * 0.48);
 			float lane_wear = (v_surf == 1) ? exp(-(lw * lw)) : smoothstep(0.35, 0.85, macro_h) * 0.55;
-			float dry_rough = clamp(p_ormh.g, 0.50, 0.92);
-			dry_rough = mix(dry_rough, clamp(dry_rough - 0.22 - 0.08 * lane_wear, 0.46, 0.82), crown);
-			rough = mix(dry_rough, 0.95, joint_mask * 0.85);
+			if (v_surf == 4) {
+				float plaza_stain = vnoise2(wp.xz * 0.19 + vec2(5.1, -3.7)) * 0.55 + macro_h * 0.45;
+				float stain_mask = smoothstep(0.44, 0.82, plaza_stain);
+				alb *= mix(1.06, 0.80, stain_mask * 0.55);
+				lane_wear = clamp(lane_wear + (1.0 - stain_mask) * 0.35, 0.0, 1.0);
+			}
+			float dry_rough = clamp(p_ormh.g, 0.55, 0.92);
+			dry_rough = mix(dry_rough, clamp(dry_rough - 0.20 - 0.10 * lane_wear, 0.55, 0.86), crown);
+			rough = mix(dry_rough, 0.94, joint_mask * 0.85);
 			spec_val = mix(mix(p_ormh.b, 0.58, crown * (0.45 + 0.40 * lane_wear)), 0.22, joint_mask * 0.80);
 			world_normal = apply_xz_tangent_normal(wn, p_n_rg, 1.12 * normal_fade);
 
@@ -430,13 +436,13 @@ void fragment() {
 					sample_street_pbr(0, wp.xz, dpx_xz, dpy_xz, 0.42, g_alb, g_n_rg, g_ormh);
 					vec3 granite_hue = mix(vec3(0.96, 0.96, 0.99), vec3(1.04, 1.00, 0.95), smoothstep(0.92, 1.07, slab_tint));
 					// Restraint: cohesive grey-warm dressed Valais granite aligned gently with the porphyry cobble value
-					vec3 granite_col = anchor_pbr_albedo(vec3(0.242, 0.232, 0.218) * slab_tint * granite_hue, g_alb, 0, 0.16);
-					vec3 granite_wn = apply_xz_tangent_normal(wn, g_n_rg, 0.36 * normal_fade);
+					vec3 granite_col = anchor_pbr_albedo(vec3(0.242, 0.232, 0.218) * slab_tint * granite_hue, g_alb, 0, (v_surf == 4) ? 0.38 : 0.24);
+					vec3 granite_wn = apply_xz_tangent_normal(wn, g_n_rg, 0.48 * normal_fade);
 
 					alb = mix(alb, granite_col, inlay_w);
 					alb = mix(alb, mix(alb * 0.72, vec3(0.118, 0.102, 0.084), 0.50), mortar_w);
-					rough = mix(rough, clamp(g_ormh.g - 0.08 * lane_wear, 0.58, 0.88), inlay_w);
-					rough = mix(rough, 0.95, mortar_w);
+					rough = mix(rough, clamp(g_ormh.g - 0.12 * lane_wear, 0.55, 0.90), inlay_w);
+					rough = mix(rough, 0.94, mortar_w);
 					spec_val = mix(spec_val, mix(g_ormh.b, 0.50, 0.30 + 0.20 * lane_wear), inlay_w);
 					pbr_ao = mix(pbr_ao, g_ormh.r, inlay_w);
 					pbr_ao = mix(pbr_ao, 0.62, mortar_w);
@@ -451,8 +457,10 @@ void fragment() {
 			vec4 asph_ormh;
 			sample_street_pbr(4, wp.xz, dpx_xz, dpy_xz, 0.60, asph_alb, asph_n_rg, asph_ormh);
 
-			vec3 fine_alb = anchor_pbr_albedo(vec3(0.146, 0.149, 0.155), asph_alb, 4, 0.12);
-			fine_alb *= mix(0.95, 1.05, macro_h);
+			vec3 fine_alb = anchor_pbr_albedo(vec3(0.146, 0.149, 0.155), asph_alb, 4, 0.38);
+			float sw_stain = vnoise2(wp.xz * 0.24 + vec2(3.7, 9.1)) * 0.58 + macro_h * 0.42;
+			float stain_d = smoothstep(0.42, 0.84, sw_stain);
+			fine_alb *= mix(1.06, 0.82, stain_d * 0.55);
 
 			// Crisp 2.0m sidewalk expansion joints along street & 1.8m transverse joint (in meters)
 			float ju_m = (1.0 - abs(fract(u_m / 2.0) - 0.5) * 2.0) * 1.0;
@@ -460,17 +468,17 @@ void fragment() {
 			float joint_u = smoothstep(0.012, 0.012 + aa_u, ju_m);
 			float joint_v = smoothstep(0.012, 0.012 + aa_v, jv_m);
 			float joint_mask = joint_u * joint_v;
-			float slab_tint = mix(0.96, 1.04, hash21(vec2(floor(u_m / 2.0), floor((abs(v_m) - w_road) / 1.8))));
+			float slab_tint = mix(0.95, 1.05, hash21(vec2(floor(u_m / 2.0), floor((abs(v_m) - w_road) / 1.8))));
 
-			float curb_seam = smoothstep(0.0, 0.14, abs(abs(v_m) - w_road));
-			alb = fine_alb * slab_tint * mix(0.76, 1.0, joint_mask) * mix(0.84, 1.0, curb_seam);
-			rough = clamp(asph_ormh.g, 0.78, 0.93);
-			rough = mix(0.94, rough, joint_mask);
-			spec_val = asph_ormh.b;
-			pbr_ao = mix(0.65, asph_ormh.r, joint_mask);
+			float curb_seam = smoothstep(0.0, 0.24, abs(abs(v_m) - w_road));
+			alb = fine_alb * slab_tint * mix(0.68, 1.0, joint_mask) * mix(0.68, 1.0, curb_seam);
+			float base_sw_r = mix(clamp(asph_ormh.g, 0.62, 0.92), 0.55, (1.0 - stain_d) * 0.52);
+			rough = clamp(mix(0.92, base_sw_r, joint_mask) + (1.0 - curb_seam) * 0.12, 0.55, 0.92);
+			spec_val = mix(asph_ormh.b, 0.52, (1.0 - stain_d) * 0.35);
+			pbr_ao = mix(0.54, asph_ormh.r * mix(0.70, 1.0, curb_seam), joint_mask);
 			surf_h = mix(0.20, asph_ormh.a, joint_mask);
 
-			world_normal = apply_xz_tangent_normal(wn, asph_n_rg, 0.65 * normal_fade);
+			world_normal = apply_xz_tangent_normal(wn, asph_n_rg, 0.92 * normal_fade);
 		} else if (v_surf == 3) {
 			// Crisp Pale Dressed Valais Granite Curbstones (layer 0: 00_valais_cliff, biplanar on curb risers)
 			bool use_side = wn.y < 0.65;
@@ -715,7 +723,8 @@ void fragment() {
 		}
 
 		NORMAL = normalize((VIEW_MATRIX * vec4(world_normal, 0.0)).xyz);
-		ALBEDO = clamp(alb * mix(0.75, 1.02, v_ao), 0.0, 1.0);
+		float gutter_ao = pow(max(clamp(v_ao, 0.0, 1.0), 0.0001), 1.45);
+		ALBEDO = clamp(alb * mix(0.50, 1.02, gutter_ao), 0.0, 1.0);
 		float street_terrain_y = wp.y;
 		if (has_base_dem > 0.5 && rtd_sky_vis_params.w > 0.001) {
 			float max_idx = dem_grid_res - 1.0;
@@ -724,8 +733,8 @@ void fragment() {
 		}
 		vec3 bounce_gi;
 		apply_sky_visibility_and_bounce(
-			wp, wn, ALBEDO, street_terrain_y,
-			clamp(pbr_ao, 0.25, 1.0), 0.35,
+			wp, world_normal, ALBEDO, street_terrain_y,
+			clamp(pbr_ao * mix(0.45, 1.0, gutter_ao), 0.12, 1.0), 0.48,
 			AO, AO_LIGHT_AFFECT, bounce_gi);
 		EMISSION = bounce_gi;
 		ROUGHNESS = clamp(rough, 0.12, 1.0);

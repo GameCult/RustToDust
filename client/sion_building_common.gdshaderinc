@@ -119,68 +119,68 @@ int resolve_building_pbr_layer(int pal, bool is_flat_roof, bool is_wall, out flo
 	direct_pbr_w = 0.28;
 	n_strength = 1.0;
 	if (is_flat_roof) {
-		direct_pbr_w = 0.62;
-		n_strength = 0.85;
+		direct_pbr_w = 0.66;
+		n_strength = 1.35;
 		return 8; // 08_bitumen_roof
 	}
 	if ((pal >= 2 && pal <= 6) || pal == 18) {
-		direct_pbr_w = 0.34;
-		n_strength = 1.15;
+		direct_pbr_w = 0.42;
+		n_strength = 1.75;
 		return 0; // 00_crepis_plaster
 	}
 	if (pal == 25) {
 		direct_pbr_w = 0.68;
-		n_strength = 1.15;
+		n_strength = 1.60;
 		return 1; // 01_valais_moellons
 	}
 	if (pal == 0 || pal == 10 || pal == 19 || pal == 26) {
-		direct_pbr_w = (pal == 19) ? 0.24 : 0.56;
-		n_strength = 1.08;
+		direct_pbr_w = (pal == 19) ? 0.28 : 0.58;
+		n_strength = 1.55;
 		return 2; // 02_limestone_ashlar
 	}
 	if (pal == 7 || pal == 8) {
-		direct_pbr_w = 0.65;
-		n_strength = 0.95;
+		direct_pbr_w = 0.68;
+		n_strength = 1.55;
 		return 4; // 04_board_concrete
 	}
 	if (pal == 24) {
-		direct_pbr_w = is_wall ? 0.58 : 0.48;
-		n_strength = 0.90;
+		direct_pbr_w = is_wall ? 0.62 : 0.52;
+		n_strength = is_wall ? 1.45 : 1.25;
 		return is_wall ? 4 : 8; // concrete bridge piers / asphalt bridge deck
 	}
 	if (pal == 9 || pal == 20 || pal == 23) {
-		direct_pbr_w = (pal == 9) ? 0.50 : 0.34;
-		n_strength = (pal == 9) ? 1.15 : 0.72;
+		direct_pbr_w = (pal == 9) ? 0.52 : 0.36;
+		n_strength = (pal == 9) ? 1.45 : 0.95;
 		return 5; // 05_corrugated_metal
 	}
 	if (pal == 15) {
-		direct_pbr_w = 0.65;
-		n_strength = 1.12;
+		direct_pbr_w = 0.66;
+		n_strength = 1.40;
 		return 6; // 06_clay_roof_tiles
 	}
 	if (pal == 16) {
-		direct_pbr_w = 0.65;
-		n_strength = 1.12;
+		direct_pbr_w = 0.66;
+		n_strength = 1.40;
 		return 7; // 07_slate_roof_lauzes
 	}
 	if (pal == 17) {
-		direct_pbr_w = 0.65;
-		n_strength = 0.90;
+		direct_pbr_w = 0.66;
+		n_strength = 1.35;
 		return 8; // 08_bitumen_roof
 	}
 	if (pal >= 12 && pal <= 14) {
-		direct_pbr_w = 0.22;
-		n_strength = 1.05;
+		direct_pbr_w = 0.26;
+		n_strength = 1.45;
 		return 9; // 09_weathered_timber
 	}
 	if (pal == 27) {
-		direct_pbr_w = 0.16;
-		n_strength = 0.75;
+		direct_pbr_w = 0.18;
+		n_strength = 1.05;
 		return 0;
 	}
 	if (pal == 1 && has_valere_tex <= 0.5) {
-		direct_pbr_w = 0.65;
-		n_strength = 1.15;
+		direct_pbr_w = 0.68;
+		n_strength = 1.60;
 		return 1;
 	}
 	return -1;
@@ -205,19 +205,32 @@ void sample_building_pbr_layer(
 	out_ormh = textureGrad(pbr_ormh_tex, vec3(uv, fl), ddx, ddy);
 }
 
+float eval_pbr_layer_detail_factor(vec3 pbr_alb, int layer, float contrast_gain) {
+	vec3 layer_mean = max(pbr_layer_means[layer], vec3(0.035));
+	float pbr_lum = dot(pbr_alb, vec3(0.2126, 0.7152, 0.0722));
+	float mean_lum = max(0.04, dot(layer_mean, vec3(0.2126, 0.7152, 0.0722)));
+	return clamp(1.0 + (pbr_lum / mean_lum - 1.0) * contrast_gain, 0.52, 1.58);
+}
+
 vec3 blend_luminance_anchored_albedo(vec3 pal_albedo, vec3 pbr_alb, int layer, float direct_pbr_weight) {
 	vec3 layer_mean = max(pbr_layer_means[layer], vec3(0.035));
 	float pbr_lum = dot(pbr_alb, vec3(0.2126, 0.7152, 0.0722));
 	float mean_lum = max(0.04, dot(layer_mean, vec3(0.2126, 0.7152, 0.0722)));
-	float lum_ratio = clamp(pbr_lum / mean_lum, 0.45, 1.85);
-	vec3 rgb_ratio = clamp(pbr_alb / max(layer_mean, vec3(0.06)), vec3(0.70), vec3(1.40));
+	// Boost micro-contrast around 1.0 for low-std wall/roof photogrammetry layers (plaster, board concrete, bitumen)
+	float contrast_gain = (layer == 0 || layer == 4 || layer == 8) ? 2.10 : 1.35;
+	float lum_ratio = clamp(1.0 + (pbr_lum / mean_lum - 1.0) * contrast_gain, 0.42, 1.88);
+	vec3 rgb_ratio = clamp(vec3(1.0) + (pbr_alb / max(layer_mean, vec3(0.06)) - vec3(1.0)) * contrast_gain, vec3(0.55), vec3(1.65));
 	vec3 detail_ratio = mix(vec3(lum_ratio), rgb_ratio, 0.25);
-	return mix(pal_albedo * detail_ratio, pbr_alb, direct_pbr_weight);
+	return mix(pal_albedo * detail_ratio, pbr_alb * mix(vec3(1.0), detail_ratio / max(pbr_alb / max(layer_mean, vec3(0.06)), vec3(0.25)), (layer == 0 || layer == 4 || layer == 8) ? 0.45 : 0.0), direct_pbr_weight);
 }
 
 vec3 apply_tangent_normal_rg(vec3 t_u, vec3 t_v, vec3 wn, vec2 n_rg, float strength) {
 	vec2 xy = (n_rg * 2.0 - 1.0) * strength;
-	float z = sqrt(max(0.08, 1.0 - clamp(dot(xy, xy), 0.0, 0.92)));
+	float len2 = dot(xy, xy);
+	if (len2 > 0.90) {
+		xy *= inversesqrt(len2) * 0.9486833;
+	}
+	float z = sqrt(max(0.08, 1.0 - dot(xy, xy)));
 	return normalize(t_u * xy.x + t_v * xy.y + wn * z);
 }
 
@@ -595,6 +608,7 @@ void eval_sion_building_fragment(
 	int strat_id,
 	bool enable_damage_peel,
 	vec3 cam_world_pos,
+	float max_uv_grad_m,
 	out vec3 out_albedo,
 	out float out_metal,
 	out float out_rough,
@@ -640,7 +654,18 @@ void eval_sion_building_fragment(
 	vec2 ddx_m = dFdx(uv_m);
 	vec2 ddy_m = dFdy(uv_m);
 	float fw_wp_y = fwidth(wp.y);
+	if (max_uv_grad_m > 0.0) {
+		float lx = length(ddx_m);
+		float ly = length(ddy_m);
+		if (lx > max_uv_grad_m) ddx_m *= (max_uv_grad_m / lx);
+		if (ly > max_uv_grad_m) ddy_m *= (max_uv_grad_m / ly);
+		fw_wp_y = min(fw_wp_y, max_uv_grad_m);
+	}
 	float wall_u = dot(wp, t_u);
+	float pbr_crepis_detail = 1.0;
+	float macro_var = value_noise(uv_m * 0.11 + vec2(float(bldg_slot) * 0.37, float(pal_id) * 1.13));
+	float blotch_var = value_noise(uv_m * 0.34 + vec2(float(zone_idx) * 2.13, float(bldg_slot) * 1.71));
+	float macro_weather = macro_var * 0.58 + blotch_var * 0.42;
 
 	// 1. Valere dressed masonry (pal 1) retains exact baked height_joint alignment (Smoke.cs:2518)
 	vec2 val_uv = vec2(0.0);
@@ -693,11 +718,17 @@ void eval_sion_building_fragment(
 			sample_building_pbr_layer(pbr_layer, sample_uv_m, ddx_m, ddy_m, pbr_alb, pbr_n_rg, pbr_ormh);
 
 			albedo = blend_luminance_anchored_albedo(albedo, pbr_alb, pbr_layer, direct_pbr_w);
+			pbr_crepis_detail = eval_pbr_layer_detail_factor(pbr_alb, pbr_layer, (pbr_layer == 0 || pbr_layer == 4 || pbr_layer == 8) ? 1.85 : 1.35);
 			// Macro weathering variation breaks any periodic tiling across long walls/roofs
-			float macro_var = value_noise(uv_m * 0.11 + vec2(float(bldg_slot) * 0.37, float(pal_id) * 1.13));
-			albedo *= mix(0.88, 1.09, macro_var);
-			surf_ao = clamp(pbr_ormh.r, 0.24, 1.0);
-			rough = clamp(mix(rough, pbr_ormh.g, 0.78), 0.18, 0.98);
+			albedo *= mix(0.84, 1.12, macro_weather);
+			surf_ao = clamp(pbr_ormh.r, 0.18, 1.0);
+			bool is_metal_cladding = (pbr_layer == 5 || pal_id == 9 || pal_id == 20 || pal_id == 23);
+			if (is_metal_cladding) {
+				rough = clamp(mix(rough, pbr_ormh.g, 0.78), 0.18, 0.96);
+			} else {
+				float r_contrast = clamp(0.80 + (pbr_ormh.g - 0.80) * 1.80, 0.46, 0.97);
+				rough = clamp(mix(rough, r_contrast, 0.82) + (macro_weather - 0.5) * 0.24, 0.56, 0.96);
+			}
 			spec = mix(spec, pbr_ormh.b, 0.65);
 
 			float n_fade = 1.0 - smoothstep(85.0, 195.0, cam_dist);
@@ -786,16 +817,12 @@ void eval_sion_building_fragment(
 					target_plaster = vec3(0.55, 0.37, 0.30); // Venetian rose
 				}
 			}
-			// Subtle mineral hue shift between adjacent buildings
+			// Subtle mineral hue shift between adjacent buildings + true layer-mean normalized crepis micro-contrast
 			target_plaster *= mix(vec3(0.96, 0.99, 1.02), vec3(1.03, 0.99, 0.95), h_var);
-			vec3 base_pal;
-			float _m_unused;
-			float _r_unused;
-			get_palette_pbr(pal_id, base_pal, _m_unused, _r_unused);
-			float tex_lum = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-			float base_lum = max(0.06, dot(base_pal, vec3(0.2126, 0.7152, 0.0722)));
-			float crepis_detail = clamp(tex_lum / base_lum, 0.70, 1.28);
-			albedo = target_plaster * crepis_detail * mix(0.91, 1.08, h_lum);
+			albedo = target_plaster * pbr_crepis_detail * mix(0.86, 1.12, macro_weather) * mix(0.91, 1.08, h_lum);
+			if (!is_lod2 || building_quality_tier >= 1.5) {
+				rough = clamp(rough + (macro_weather - 0.5) * 0.20, 0.58, 0.96);
+			}
 		}
 		// Crisp horizontal louver slats on Old Town wooden shutters (pal 12, 13)
 		if ((pal_id == 12 || pal_id == 13) && abs(base_wn.y) < 0.5 && cam_dist < 75.0) {
@@ -946,9 +973,9 @@ void eval_sion_building_fragment(
 					float plinth_m = (1.0 - smoothstep(0.42 - aa_y, 0.50 + aa_y, h_local)) * band_fade;
 					if (plinth_m > 0.005) {
 						vec3 plinth_col = mix(vec3(0.32, 0.31, 0.29), vec3(0.42, 0.40, 0.37), step(0.5, base_style_h));
-						float ash_tex = 0.88 + 0.24 * value_noise(vec2(wall_u * 1.4, h_local * 3.8));
-						albedo = mix(albedo, plinth_col * ash_tex, plinth_m * 0.85);
-						rough = mix(rough, 0.88, plinth_m);
+						float ash_tex = 0.86 + 0.28 * value_noise(vec2(wall_u * 1.4, h_local * 3.8));
+						albedo = mix(albedo, plinth_col * ash_tex * mix(1.0, pbr_crepis_detail, 0.70), plinth_m * 0.85);
+						rough = mix(rough, clamp(0.84 + (macro_weather - 0.5) * 0.16, 0.68, 0.94), plinth_m);
 					}
 
 					// 2) Contrasting ground-floor facade base (0.48..3.08m) on ~62% of OldTownHeritage buildings
@@ -964,11 +991,11 @@ void eval_sion_building_fragment(
 							float course_f = fract(h_local / 0.52);
 							float course_nyq = 1.0 - smoothstep(0.18, 0.52, fw_wp_y / 0.52);
 							float groove = (1.0 - smoothstep(0.02, 0.085, min(course_f, 1.0 - course_f))) * course_nyq;
-							float gf_noise = 0.92 + 0.16 * value_noise(vec2(wall_u * 0.75, h_local * 1.8));
-							vec3 rust_col = gf_col * gf_noise * mix(1.0, 0.84, groove * 0.45);
+							float gf_noise = 0.90 + 0.20 * value_noise(vec2(wall_u * 0.75, h_local * 1.8));
+							vec3 rust_col = gf_col * gf_noise * mix(1.0, pbr_crepis_detail, 0.75) * mix(1.0, 0.74, groove * 0.55);
 							albedo = mix(albedo, rust_col, gf_mask * 0.72);
 							if (near_detail) {
-								bump_v += (course_f < 0.085 ? -0.34 : (course_f > 0.915 ? 0.34 : 0.0)) * groove * gf_mask;
+								bump_v += (course_f < 0.085 ? -0.42 : (course_f > 0.915 ? 0.42 : 0.0)) * groove * gf_mask;
 							}
 						}
 					}
@@ -979,13 +1006,14 @@ void eval_sion_building_fragment(
 					float belt_top_lit = (1.0 - smoothstep(0.0, 0.07 + aa_y, abs(belt_d - 0.09))) * band_fade;
 					float belt_under_ao = (1.0 - smoothstep(0.0, 0.11 + aa_y, abs(belt_d + 0.13))) * band_fade;
 					if (belt_m > 0.005 || belt_under_ao > 0.005) {
-						vec3 mold_stone = vec3(0.68, 0.66, 0.60);
-						albedo *= mix(1.0, 0.70, belt_under_ao * 0.72);
+						vec3 mold_stone = vec3(0.68, 0.66, 0.60) * mix(1.0, pbr_crepis_detail, 0.55);
+						albedo *= mix(1.0, 0.52, belt_under_ao * 0.80);
+						surf_ao *= mix(1.0, 0.45, belt_under_ao * 0.85);
 						albedo = mix(albedo, mold_stone, belt_m * 0.84);
 						albedo = mix(albedo, vec3(0.76, 0.74, 0.68), belt_top_lit * 0.40);
-						rough = mix(rough, 0.78, belt_m);
+						rough = mix(rough, clamp(0.76 + (macro_weather - 0.5) * 0.14, 0.62, 0.92), belt_m);
 						if (near_detail) {
-							bump_v += clamp(-belt_d * 8.5, -1.0, 1.0) * belt_m * 0.82;
+							bump_v += clamp(-belt_d * 8.5, -1.0, 1.0) * belt_m * 0.92;
 						}
 					}
 
@@ -1060,25 +1088,30 @@ void eval_sion_building_fragment(
 			rough = mix(rough, 0.65, paint);
 		}
 
-		// 3. Vertical Swiss rainwater runoff streaks, under-sill/eave AO & subtle capillary base-plinth darkening
-		// Restrained on crisp Old Town / Civic plaster so bright ivory, yellow & rose facades stay lively!
-		if (is_wall && pal_id != 11 && pal_id != 21 && pal_id != 24 && pal_id != 28 && cam_dist < 185.0) {
-			float weather_fade = 1.0 - smoothstep(120.0, 185.0, cam_dist);
-			float style_grime_scale = (facade_style == 0 && (pal_id >= 2 && pal_id <= 6)) ? 0.50 : 0.82;
-			float streak_lo = value_noise(vec2(wall_u * 0.68, wp.y * 0.09 + 3.1));
-			float streak_hi = (cam_dist < 90.0) ? value_noise(vec2(wall_u * 2.85, wp.y * 0.28 + 11.7)) : streak_lo;
-			float drip = smoothstep(0.42, 0.86, streak_lo * 0.56 + streak_hi * 0.44);
+		// 3. Vertical Swiss rainwater runoff streaks, under-sill/cornice staining & ground-splash damp zone (0..1.6m)
+		if (is_wall && pal_id != 11 && pal_id != 21 && pal_id != 24 && pal_id != 28 && cam_dist < 210.0) {
+			float weather_fade = 1.0 - smoothstep(140.0, 210.0, cam_dist);
+			float style_grime_scale = (facade_style == 0 && (pal_id >= 2 && pal_id <= 6)) ? 0.95 : 1.05;
+			float streak_lo = value_noise(vec2(wall_u * 0.68, wp.y * 0.08 + 3.1));
+			float streak_hi = (cam_dist < 105.0) ? value_noise(vec2(wall_u * 2.95, wp.y * 0.26 + 11.7)) : streak_lo;
+			float blotch = value_noise(vec2(wall_u * 0.28 + float(bldg_slot) * 0.71, wp.y * 0.22 + 5.9));
+			float drip = smoothstep(0.36, 0.84, streak_lo * 0.52 + streak_hi * 0.48);
 			float story_phase = fract(wp.y / 3.10);
-			float under_sill = smoothstep(0.02, 0.18, story_phase) * (1.0 - smoothstep(0.18, 0.46, story_phase));
-			float sill_drip = under_sill * smoothstep(0.38, 0.80, streak_hi) * 0.30;
-			float eave_ao = (1.0 - smoothstep(0.76, 0.96, edge_ao)) * 0.28;
-			float splash_h = 0.72 + 0.36 * streak_lo;
+			float under_sill = smoothstep(0.01, 0.16, story_phase) * (1.0 - smoothstep(0.16, 0.52, story_phase));
+			float sill_drip = under_sill * smoothstep(0.30, 0.76, streak_hi) * 0.44;
+			float cornice_stain = smoothstep(0.78, 0.99, story_phase) * smoothstep(0.34, 0.78, streak_lo) * 0.26;
+			float eave_ao = (1.0 - smoothstep(0.68, 0.96, edge_ao)) * 0.42;
+			float splash_h = 1.05 + 0.55 * streak_lo;
 			float damp_zone = (has_dem_tex > 0.5) ? (1.0 - smoothstep(0.0, splash_h, h_local)) : 0.0;
-			float grime = clamp((drip * 0.30 + sill_drip + eave_ao + damp_zone * (0.42 + 0.32 * drip)) * weather_fade * style_grime_scale, 0.0, 0.68);
+			float grime = clamp((drip * 0.36 + blotch * 0.16 + sill_drip + cornice_stain + eave_ao + damp_zone * (0.56 + 0.36 * drip)) * weather_fade * style_grime_scale, 0.0, 0.82);
 			if (grime > 0.01) {
-				vec3 grime_tint = mix(vec3(0.56, 0.56, 0.52), vec3(0.44, 0.45, 0.39), damp_zone);
-				albedo = mix(albedo, albedo * grime_tint + vec3(0.008, 0.009, 0.007), grime * 0.58);
-				rough = mix(rough, mix(0.94, 0.78, damp_zone * 0.40), grime * 0.68);
+				vec3 grime_tint = mix(vec3(0.46, 0.45, 0.41), vec3(0.32, 0.34, 0.29), damp_zone);
+				albedo = mix(albedo, albedo * grime_tint + vec3(0.006, 0.007, 0.005), grime * 0.68);
+				float streak_rough = mix(0.95, 0.58, clamp(damp_zone * 0.75 + sill_drip * 1.15 + (1.0 - blotch) * 0.25, 0.0, 1.0));
+				rough = clamp(mix(rough, streak_rough, grime * 0.78), 0.58, 0.95);
+			}
+			if (damp_zone > 0.01) {
+				surf_ao *= mix(1.0, 0.52, damp_zone * 0.80);
 			}
 		}
 
@@ -1225,10 +1258,10 @@ void eval_sion_building_fragment(
 					plinth_clear = smoothstep(0.85, 1.30, h_local);
 				}
 				if (far_weather_fade > 0.01) {
-					float far_streak = smoothstep(0.36, 0.84, value_noise(vec2(u_m * 0.68, y_m * 0.09 + 3.1)));
-					float far_grime = clamp((far_streak * 0.34 + (1.0 - smoothstep(0.76, 0.96, edge_ao)) * 0.24) * far_weather_fade, 0.0, 0.72);
-					albedo = mix(albedo, albedo * vec3(0.46, 0.47, 0.42) + vec3(0.012, 0.013, 0.010), far_grime * 0.58);
-					rough = mix(rough, 0.94, far_grime * 0.65);
+					float far_streak = smoothstep(0.34, 0.82, value_noise(vec2(u_m * 0.68, y_m * 0.08 + 3.1)));
+					float far_grime = clamp((far_streak * 0.40 + (1.0 - smoothstep(0.68, 0.96, edge_ao)) * 0.34) * far_weather_fade, 0.0, 0.78);
+					albedo = mix(albedo, albedo * vec3(0.42, 0.43, 0.38) + vec3(0.008, 0.009, 0.007), far_grime * 0.65);
+					rough = mix(rough, 0.94, far_grime * 0.70);
 				}
 
 				float u_phase = u_m / 2.70 + b_seed * 1.37;
@@ -1291,8 +1324,11 @@ void eval_sion_building_fragment(
 		}
 	}
 
-	// Baked cavity/edge AO
-	albedo *= mix(0.68, 1.04, edge_ao);
+	// Exaggerated baked corner/cavity AO (sucks light out of window reveals, shutter pockets, under-cornices, and bases)
+	float safe_edge_ao = clamp(edge_ao, 0.0, 1.0);
+	float punch_ao = pow(max(safe_edge_ao, 0.0001), 1.85);
+	albedo *= mix(0.38, 1.03, pow(max(safe_edge_ao, 0.0001), 1.60));
+	surf_ao = clamp(surf_ao * mix(0.10, 1.0, punch_ao), 0.08, 1.0);
 
 	// Dynamic wetness, roof puddles & snow cover
 	if (rtd_weather_surface.x + rtd_weather_surface.y > 0.002 && pal_id != 11 && pal_id != 21 && pal_id != 28) {
@@ -1339,4 +1375,156 @@ void eval_sion_building_fragment(
 	out_world_normal = surf_world_normal;
 	out_custom_normal = custom_normal;
 	out_terrain_y = terrain_y;
+}
+
+// Shared kit & brickmap semantic slot detailing: modulates shutters (30), casements (18),
+// awnings (29), and civic stone surrounds (10/0) with BuildingPbrLibrary detail + cavity AO.
+void apply_kit_slot_surface(
+	vec3 wp,
+	vec3 base_wn,
+	vec3 cam_world_pos,
+	int kit_slot,
+	int resolved_pal,
+	int facade_style,
+	int is_civic,
+	float edge_ao,
+	float max_uv_grad_m,
+	inout vec3 albedo,
+	inout float metal,
+	inout float rough,
+	inout float spec,
+	inout float surf_ao,
+	inout vec3 surf_world_normal,
+	inout bool custom_normal
+) {
+	bool is_wall = abs(base_wn.y) < 0.35;
+	vec3 t_u = (abs(base_wn.y) > 0.92)
+		? vec3(1.0, 0.0, 0.0)
+		: normalize(cross(vec3(0.0, 1.0, 0.0), base_wn));
+	t_u = normalize(t_u - base_wn * dot(t_u, base_wn));
+	vec3 t_v = normalize(cross(base_wn, t_u));
+	vec2 uv_m = is_wall
+		? vec2(dot(wp, t_u), -wp.y)
+		: vec2(dot(wp, t_u), -dot(wp, t_v));
+	vec2 ddx_m = dFdx(uv_m);
+	vec2 ddy_m = dFdy(uv_m);
+	if (max_uv_grad_m > 0.0) {
+		float lx = length(ddx_m);
+		float ly = length(ddy_m);
+		if (lx > max_uv_grad_m) ddx_m *= (max_uv_grad_m / lx);
+		if (ly > max_uv_grad_m) ddy_m *= (max_uv_grad_m / ly);
+	}
+
+	float kit_cam_dist = length(wp - cam_world_pos);
+	float n_fade = 1.0 - smoothstep(75.0, 165.0, kit_cam_dist);
+	float safe_edge = clamp(edge_ao, 0.0, 1.0);
+	float punch_ao = pow(max(safe_edge, 0.0001), 1.85);
+	float cavity_alb = mix(0.38, 1.03, pow(max(safe_edge, 0.0001), 1.60));
+	float inv_cavity = 1.0 / max(cavity_alb, 0.20);
+
+	if (kit_slot == 30 && facade_style <= 1) {
+		vec3 sh_col;
+		if (resolved_pal == 12) {
+			sh_col = vec3(0.088, 0.220, 0.112);
+		} else if (resolved_pal == 13) {
+			sh_col = vec3(0.32, 0.068, 0.060);
+		} else if (resolved_pal == 16) {
+			sh_col = vec3(0.21, 0.30, 0.41);
+		} else if (resolved_pal == 14) {
+			sh_col = vec3(0.155, 0.095, 0.056);
+		} else if (resolved_pal == 24) {
+			sh_col = vec3(0.095, 0.102, 0.112);
+		} else {
+			sh_col = albedo * inv_cavity;
+		}
+		float timber_detail = 1.0;
+		float timber_rough = 0.72;
+		float timber_ao = 1.0;
+		if (has_pbr_array > 0.5) {
+			vec3 t_alb;
+			vec2 t_n_rg;
+			vec4 t_ormh;
+			sample_building_pbr_layer(9, uv_m, ddx_m, ddy_m, t_alb, t_n_rg, t_ormh);
+			timber_detail = eval_pbr_layer_detail_factor(t_alb, 9, 1.65);
+			timber_rough = t_ormh.g;
+			timber_ao = t_ormh.r;
+			if (n_fade > 0.01) {
+				surf_world_normal = apply_tangent_normal_rg(t_u, t_v, base_wn, t_n_rg, 1.35 * n_fade);
+				custom_normal = true;
+			}
+		}
+		float slat_fade = 1.0 - smoothstep(28.0, 80.0, kit_cam_dist);
+		float slat = 0.5 + 0.5 * sin(wp.y * 105.0);
+		float rail = step(0.92, abs(sin(wp.y * 2.2)));
+		sh_col *= mix(1.0, mix(0.76 + 0.32 * slat, 1.06, rail * 0.5), slat_fade);
+		albedo = sh_col * timber_detail * cavity_alb;
+		metal = 0.02;
+		rough = clamp(mix(0.66, timber_rough, 0.70) + (1.0 - safe_edge) * 0.14, 0.48, 0.94);
+		spec = 0.44;
+		surf_ao = clamp(min(surf_ao, timber_ao) * mix(0.10, 1.0, punch_ao), 0.08, 1.0);
+	} else if (kit_slot == 18 && facade_style <= 1) {
+		float frame_detail = 1.0;
+		float frame_rough = 0.76;
+		float frame_ao = 1.0;
+		if (has_pbr_array > 0.5) {
+			vec3 f_alb;
+			vec2 f_n_rg;
+			vec4 f_ormh;
+			sample_building_pbr_layer(2, uv_m, ddx_m, ddy_m, f_alb, f_n_rg, f_ormh);
+			frame_detail = eval_pbr_layer_detail_factor(f_alb, 2, 1.20);
+			frame_rough = f_ormh.g;
+			frame_ao = f_ormh.r;
+			if (n_fade > 0.01) {
+				surf_world_normal = apply_tangent_normal_rg(t_u, t_v, base_wn, f_n_rg, 0.85 * n_fade);
+				custom_normal = true;
+			}
+		}
+		albedo = vec3(0.70, 0.68, 0.63) * frame_detail * cavity_alb;
+		metal = 0.00;
+		rough = clamp(mix(0.74, frame_rough, 0.60) + (1.0 - safe_edge) * 0.12, 0.54, 0.94);
+		spec = 0.42;
+		surf_ao = clamp(min(surf_ao, frame_ao) * mix(0.10, 1.0, punch_ao), 0.08, 1.0);
+	} else if (kit_slot == 29 && facade_style <= 1) {
+		vec3 aw_col = albedo * inv_cavity;
+		if (resolved_pal == 16) aw_col = vec3(0.16, 0.24, 0.34);
+		else if (resolved_pal == 14) aw_col = vec3(0.19, 0.11, 0.065);
+		else if (resolved_pal == 18) aw_col = vec3(0.66, 0.62, 0.54);
+		else if (resolved_pal == 27) aw_col = vec3(0.78, 0.52, 0.06);
+		float cloth_detail = 1.0;
+		float cloth_rough = 0.86;
+		if (has_pbr_array > 0.5) {
+			vec3 a_alb;
+			vec2 a_n_rg;
+			vec4 a_ormh;
+			sample_building_pbr_layer(0, uv_m, ddx_m, ddy_m, a_alb, a_n_rg, a_ormh);
+			cloth_detail = eval_pbr_layer_detail_factor(a_alb, 0, 1.45);
+			cloth_rough = a_ormh.g;
+		}
+		float stripe_fade = 1.0 - smoothstep(25.0, 75.0, kit_cam_dist);
+		float stripe_u = dot(wp.xz, vec2(base_wn.z, -base_wn.x));
+		float stripe = step(0.5, fract(stripe_u / 0.22));
+		float weave = sin(stripe_u * 85.0) * cos(wp.y * 85.0);
+		float cloth_macro = value_noise(wp.xz * 0.85 + vec2(3.1, 7.7));
+		aw_col = mix(aw_col, mix(aw_col, vec3(0.74, 0.71, 0.64), 0.38), stripe * stripe_fade * 0.55);
+		aw_col *= cloth_detail * (1.0 + 0.05 * weave * stripe_fade) * mix(0.86, 1.10, cloth_macro);
+		albedo = aw_col * cavity_alb;
+		metal = 0.00;
+		rough = clamp(mix(0.84, cloth_rough, 0.45) + (cloth_macro - 0.5) * 0.18 + (1.0 - safe_edge) * 0.10, 0.64, 0.96);
+		spec = 0.28;
+		surf_ao = clamp(surf_ao * mix(0.10, 1.0, punch_ao), 0.08, 1.0);
+	} else if (is_civic == 1 && (kit_slot == 10 || kit_slot == 0)) {
+		float c_detail = 1.0;
+		float c_rough = 0.82;
+		if (has_pbr_array > 0.5) {
+			vec3 c_alb;
+			vec2 c_n_rg;
+			vec4 c_ormh;
+			sample_building_pbr_layer(2, uv_m, ddx_m, ddy_m, c_alb, c_n_rg, c_ormh);
+			c_detail = eval_pbr_layer_detail_factor(c_alb, 2, 1.45);
+			c_rough = c_ormh.g;
+		}
+		vec3 civic_stone = vec3(0.56, 0.54, 0.49) * c_detail * cavity_alb;
+		albedo = mix(albedo, civic_stone, 0.35);
+		rough = clamp(mix(rough, c_rough, 0.30), 0.56, 0.95);
+	}
 }

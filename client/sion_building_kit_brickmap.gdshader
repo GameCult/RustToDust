@@ -257,7 +257,7 @@ void fragment() {
 			v_model_y * (local_n.y * inv_scale_sq.y) +
 			v_model_z * (local_n.z * inv_scale_sq.z)
 		);
-		float edge_ao = clamp(hit_vox.b, 0.25, 1.0);
+		float edge_ao = clamp(hit_vox.b, 0.05, 1.0);
 
 		vec3 box_extent = max(brick_bounds_max - brick_bounds_min, vec3(0.01));
 		vec2 hit_uv = clamp((hit_local.xy - brick_bounds_min.xy) / box_extent.xy, vec2(0.0), vec2(1.0));
@@ -288,6 +288,12 @@ void fragment() {
 		vec3 emiss;
 		float terrain_y;
 
+		// Clamp screen-space UV gradients against pixel world footprint so DDA voxel-step jumps
+		// across 2x2 quads never force textureGrad into blurry coarse mips.
+		float hit_dist = length(hit_world - CAMERA_POSITION_WORLD);
+		float px_world = max(0.001, hit_dist * (2.0 / max(1e-4, PROJECTION_MATRIX[1][1])) / max(1.0, VIEWPORT_SIZE.y));
+		float max_uv_grad_m = px_world * 3.0;
+
 		eval_sion_building_fragment(
 			hit_world,
 			hit_world_normal,
@@ -302,6 +308,7 @@ void fragment() {
 			infer_stratigraphy_from_palette(resolved_pal),
 			false,
 			CAMERA_POSITION_WORLD,
+			max_uv_grad_m,
 			albedo,
 			metal,
 			rough,
@@ -313,65 +320,37 @@ void fragment() {
 			terrain_y
 		);
 
+		apply_kit_slot_surface(
+			hit_world,
+			hit_world_normal,
+			CAMERA_POSITION_WORLD,
+			hit_mat_id,
+			resolved_pal,
+			facade_style,
+			is_civic,
+			edge_ao,
+			max_uv_grad_m,
+			albedo,
+			metal,
+			rough,
+			spec,
+			surf_ao,
+			surf_world_normal,
+			custom_normal
+		);
+
 		vec3 final_wn = custom_normal ? surf_world_normal : hit_world_normal;
 		NORMAL = normalize((VIEW_MATRIX * vec4(final_wn, 0.0)).xyz);
-
-		float kit_cam_dist = length(hit_world - CAMERA_POSITION_WORLD);
-		if (hit_mat_id == 30 && facade_style <= 1) {
-			vec3 sh_col;
-			if (resolved_pal == 12) {
-				sh_col = vec3(0.088, 0.220, 0.112);
-			} else if (resolved_pal == 13) {
-				sh_col = vec3(0.32, 0.068, 0.060);
-			} else if (resolved_pal == 16) {
-				sh_col = vec3(0.21, 0.30, 0.41);
-			} else if (resolved_pal == 14) {
-				sh_col = vec3(0.155, 0.095, 0.056);
-			} else if (resolved_pal == 24) {
-				sh_col = vec3(0.095, 0.102, 0.112);
-			} else {
-				sh_col = albedo;
-			}
-			float slat_fade = 1.0 - smoothstep(28.0, 80.0, kit_cam_dist);
-			float slat = 0.5 + 0.5 * sin(hit_world.y * 105.0);
-			float rail = step(0.92, abs(sin(hit_world.y * 2.2)));
-			sh_col *= mix(1.0, mix(0.80 + 0.28 * slat, 1.06, rail * 0.5), slat_fade);
-			albedo = sh_col * mix(0.72, 1.04, edge_ao);
-			metal = 0.02;
-			rough = 0.68;
-			spec = 0.44;
-		} else if (hit_mat_id == 18 && facade_style <= 1) {
-			albedo = vec3(0.70, 0.68, 0.63) * mix(0.76, 1.04, edge_ao);
-			metal = 0.00;
-			rough = 0.76;
-			spec = 0.42;
-		} else if (hit_mat_id == 29 && facade_style <= 1) {
-			vec3 aw_col = albedo;
-			if (resolved_pal == 16) aw_col = vec3(0.16, 0.24, 0.34);
-			else if (resolved_pal == 14) aw_col = vec3(0.19, 0.11, 0.065);
-			else if (resolved_pal == 18) aw_col = vec3(0.66, 0.62, 0.54);
-			else if (resolved_pal == 27) aw_col = vec3(0.78, 0.52, 0.06);
-			float stripe_fade = 1.0 - smoothstep(25.0, 75.0, kit_cam_dist);
-			float stripe_u = dot(hit_world.xz, vec2(hit_world_normal.z, -hit_world_normal.x));
-			float stripe = step(0.5, fract(stripe_u / 0.22));
-			aw_col = mix(aw_col, mix(aw_col, vec3(0.74, 0.71, 0.64), 0.38), stripe * stripe_fade * 0.55);
-			albedo = aw_col * mix(0.72, 1.04, edge_ao);
-			metal = 0.00;
-			rough = 0.86;
-			spec = 0.28;
-		} else if (is_civic == 1 && (hit_mat_id == 10 || hit_mat_id == 0)) {
-			albedo = mix(albedo, vec3(0.56, 0.54, 0.49) * mix(0.74, 1.04, edge_ao), 0.35);
-			rough = mix(rough, 0.82, 0.30);
-		}
 
 		ALBEDO = albedo;
 		METALLIC = metal;
 		ROUGHNESS = rough;
 		SPECULAR = spec;
+		float bldg_ao_affect = (resolved_pal == 1) ? 0.68 : mix(0.72, 0.52, smoothstep(0.20, 0.90, edge_ao));
 		vec3 bounce_gi;
 		apply_sky_visibility_and_bounce(
-			hit_world, hit_world_normal, albedo, terrain_y,
-			surf_ao, (resolved_pal == 1) ? 0.55 : 0.25,
+			hit_world, final_wn, albedo, terrain_y,
+			surf_ao, bldg_ao_affect,
 			AO, AO_LIGHT_AFFECT, bounce_gi);
 		EMISSION = emiss + bounce_gi;
 	}
