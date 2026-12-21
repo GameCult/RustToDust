@@ -1374,11 +1374,29 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     sys.path.insert(0, str(REPO_ROOT / "tools" / "maps" / "sion" / "kits"))
     import place_curated_props as pcp
 
-    # 1) Audit every GLB file before placing
+    # 1) Audit every GLB file before placing & read exact GLB XZ bounds (single source of truth!)
+    def read_glb_bounds(glb_path: pathlib.Path) -> tuple[float, float, float, float, float]:
+        d = glb_path.read_bytes()
+        jl, _ = struct.unpack_from("<II", d, 12)
+        g = json.loads(d[20:20 + jl].decode("utf-8"))
+        accs = g["accessors"]
+        mins, maxs = [], []
+        for m in g["meshes"]:
+            for pr in m["primitives"]:
+                a = accs[pr["attributes"]["POSITION"]]
+                mins.append(a["min"])
+                maxs.append(a["max"])
+        mn = np.min(mins, axis=0)
+        mx = np.max(maxs, axis=0)
+        return float(mn[0]), float(mx[0]), float(mn[2]), float(mx[2]), float(mn[1])
+
     total_bytes = 0
+    glb_bounds: dict[str, tuple[float, float, float, float, float]] = {}
     for n in PROP_NAMES:
-        st = audit_glb(out_dir / f"{n}.glb")
+        gp = out_dir / f"{n}.glb"
+        st = audit_glb(gp)
         total_bytes += st["bytes"]
+        glb_bounds[n] = read_glb_bounds(gp)
     if total_bytes > MAX_TOTAL_GLB_BYTES:
         raise RuntimeError(f"Total GLB size {total_bytes:,} exceeds 1.5 MiB budget!")
 
@@ -1394,26 +1412,62 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     q[:, 0] = col0
     q[:, 1:] = (col0[:, None] + np.cumsum(diff[:, 1:], axis=1)) & 0xFFFF
     hm = (min_y + q.astype(np.float32) * scale).astype(np.float32)
-    cell = 3072.0 / gr
+    # Match SionMapLoader.SampleBaseDemBilinear bit-for-bit!
+    dem_step = 3072.0 / (gr - 1)
 
     def sample_hm(x: float, z: float) -> float:
-        fx = float(np.clip((x + 1536.0) / cell - 0.5, 0.0, gr - 1.001))
-        fz = float(np.clip((z + 1536.0) / cell - 0.5, 0.0, gr - 1.001))
-        ix, iz = int(fx), int(fz)
+        fx = float(np.clip((x + 1536.0) / dem_step, 0.0, gr - 1.0001))
+        fz = float(np.clip((z + 1536.0) / dem_step, 0.0, gr - 1.0001))
+        ix, iz = int(math.floor(fx)), int(math.floor(fz))
         tx, tz = fx - ix, fz - iz
+        x1 = min(ix + 1, gr - 1)
+        z1 = min(iz + 1, gr - 1)
         return float(
-            (hm[iz, ix] * (1.0 - tx) + hm[iz, ix + 1] * tx) * (1.0 - tz)
-            + (hm[iz + 1, ix] * (1.0 - tx) + hm[iz + 1, ix + 1] * tx) * tz
+            (hm[iz, ix] * (1.0 - tx) + hm[iz, x1] * tx) * (1.0 - tz)
+            + (hm[z1, ix] * (1.0 - tx) + hm[z1, x1] * tx) * tz
         )
 
-    def sample_9_pts(x: float, z: float, yaw_deg: float, hx: float, hz: float) -> list[tuple[float, float]]:
+    def sample_hm_batch(pts: list[tuple[float, float]]) -> np.ndarray:
+        arr = np.asarray(pts, dtype=np.float64)
+        fx = np.clip((arr[:, 0] + 1536.0) / dem_step, 0.0, gr - 1.0001)
+        fz = np.clip((arr[:, 1] + 1536.0) / dem_step, 0.0, gr - 1.0001)
+        ix = np.floor(fx).astype(np.int32)
+        iz = np.floor(fz).astype(np.int32)
+        tx = (fx - ix).astype(np.float32)
+        tz = (fz - iz).astype(np.float32)
+        x1 = np.minimum(ix + 1, gr - 1)
+        z1 = np.minimum(iz + 1, gr - 1)
+        return (
+            (hm[iz, ix] * (1.0 - tx) + hm[iz, x1] * tx) * (1.0 - tz)
+            + (hm[z1, ix] * (1.0 - tx) + hm[z1, x1] * tx) * tz
+        )
+
+    def _local_to_world(x: float, z: float, yaw_deg: float, lx: float, lz: float) -> tuple[float, float]:
         yr = math.radians(yaw_deg)
-        fx, fz = math.sin(yr), math.cos(yr)
-        rx, rz = math.cos(yr), -math.sin(yr)
-        pts = []
-        for sx in (-hx, 0.0, hx):
-            for sz in (-hz, 0.0, hz):
-                pts.append((x + sx * rx + sz * fx, z + sx * rz + sz * fz))
+        c, s = math.cos(yr), math.sin(yr)
+        # Matches Godot Basis(Vector3.Up, yawRad) on (lx, 0, lz)
+        return (x + lx * c + lz * s, z - lx * s + lz * c)
+
+    def sample_footprint_corners_and_edges(x: float, z: float, yaw_deg: float,
+                                           xmin: float, xmax: float, zmin: float, zmax: float) -> list[tuple[float, float]]:
+        xmid, zmid = 0.5 * (xmin + xmax), 0.5 * (zmin + zmax)
+        return [
+            _local_to_world(x, z, yaw_deg, lx, lz)
+            for lx in (xmin, xmid, xmax)
+            for lz in (zmin, zmid, zmax)
+        ]
+
+    def sample_dense_grid_pts(x: float, z: float, yaw_deg: float,
+                              xmin: float, xmax: float, zmin: float, zmax: float,
+                              grid_step: float = 0.5) -> list[tuple[float, float]]:
+        nx = max(2, int(math.ceil((xmax - xmin) / grid_step)))
+        nz = max(2, int(math.ceil((zmax - zmin) / grid_step)))
+        xs = np.linspace(xmin, xmax, nx + 1)
+        zs = np.linspace(zmin, zmax, nz + 1)
+        pts: list[tuple[float, float]] = []
+        for lx in xs:
+            for lz in zs:
+                pts.append(_local_to_world(x, z, yaw_deg, float(lx), float(lz)))
         return pts
 
     # 3) Load surface mask (green park lawn + alpha water channel!)
@@ -1568,52 +1622,61 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
         if math.hypot(x - STADE_CENTER_XZ[0], z - STADE_CENTER_XZ[1]) < STADE_EXCL_RADIUS:
             return None
         sp = PROP_SPECS[asset]
-        hx, hz = sp["hx"] * sc, sp["hz"] * sc
+        bxmin, bxmax, bzmin, bzmax, bymin = glb_bounds[asset]
+        xmin, xmax = bxmin * sc, bxmax * sc
+        zmin, zmax = bzmin * sc, bzmax * sc
         pad_top = sp["pad_top"] * sc
-        skirt = sp["skirt"] * sc
-        rad = math.hypot(hx, hz)
+        skirt = (-bymin) * sc
+        rad = max(
+            math.hypot(xmin, zmin), math.hypot(xmin, zmax),
+            math.hypot(xmax, zmin), math.hypot(xmax, zmax),
+        )
 
         # Pairwise clearance vs our own already-placed park props
         for px, pz, prad, _ in placed_bounds:
             if math.hypot(x - px, z - pz) < (rad + prad + 1.4):
                 return None
 
-        pts = sample_9_pts(x, z, yaw_deg, hx, hz)
-        ys = []
-        for px, pz in pts:
+        # Fast rejections first: green lawn, existing props, buildings, trees, water, graded cuts
+        key_pts = sample_footprint_corners_and_edges(x, z, yaw_deg, xmin, xmax, zmin, zmax)
+        for px, pz in key_pts:
             if not is_green_lawn(px, pz):
                 return None
-            if rstr.sample(px, pz) is not None:
-                return None
-            if water_alpha_radius(px, pz, 5.0):
+            if min_existing_dist(px, pz) < 4.0:
                 return None
             if min_bldg_dist(px, pz) < 4.5:
                 return None
             if min_tree_dist(px, pz) < 3.5:
                 return None
+            if water_alpha_radius(px, pz, 5.0):
+                return None
             if min_graded_cut_dist(px, pz) < 10.0:
                 return None
-            if min_existing_dist(px, pz) < 4.0:
-                return None
-            ys.append(sample_hm(px, pz))
 
+        # Vectorized dense 0.5 m interior grid across ENTIRE actual GLB XZ footprint (no interior mounds!)
+        dense_pts = sample_dense_grid_pts(x, z, yaw_deg, xmin, xmax, zmin, zmax, grid_step=0.5)
+        ys = sample_hm_batch(dense_pts)
         cy = sample_hm(x, z)
-        min_y, max_y = min(ys), max(ys)
+        min_y, max_y = float(ys.min()), float(ys.max())
         max_dem_dy = max_y - min_y
         if max_dem_dy > 0.20:
             return None
 
-        # Hard-won Soul contract: never sink top pad underground!
-        # yOffset in [0.0, +0.08], deck_margin >= 0.04 m, worst_skirt_margin > 0.25 m
-        y_off = max(0.0, max_y - cy + 0.04 - pad_top)
+        # Hard-won Soul contract: pad_top + yOffset >= max_dense_dem_y + 0.045 m!
+        y_off = max(0.0, max_y - cy + 0.045 - pad_top)
         if y_off > 0.08:
             return None
         deck_y = cy + y_off + pad_top
         deck_margin = deck_y - max_y
         skirt_bot = cy + y_off - skirt
         worst_skirt_margin = min_y - skirt_bot
-        if deck_margin < 0.04 or worst_skirt_margin <= 0.25:
+        if deck_margin < 0.045 or worst_skirt_margin <= 0.25:
             return None
+
+        # Fast RSTR gate on perimeter/center; interior dense RSTR is verified on the selected best candidate.
+        for px, pz in key_pts:
+            if rstr.sample(px, pz) is not None:
+                return None
 
         return {
             "kit": "props/sion_civic_parks",
@@ -1789,28 +1852,35 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                 placed.append(c)
                 placed_bounds.append((c["x"], c["z"], rad, c["asset"]))
                 z_placed += 1
-        print(f"  zone {zname:28s}: {z_placed:2d} / {len(asset_list):2d} placed")
+        print(f"  zone {zname:28s}: {z_placed:2d} / {len(asset_list):2d} placed", flush=True)
 
     # 7) HARD CONTRACT ASSERTIONS (MUST PASS 100% BEFORE WRITING MANIFEST!)
     assert 70 <= len(placed) <= 95, f"Placement count {len(placed)} outside target 70..95!"
     min_yoff = min(p["yOffset"] for p in placed)
     max_yoff = max(p["yOffset"] for p in placed)
-    worst_skirt = min(p["skirtMarginM"] for p in placed)
-    worst_deck = min(p["deckMarginM"] for p in placed)
-    worst_dy = max(p["maxDemDyM"] for p in placed)
-    # Re-verify ALL 9 footprint points independently across final placed items
+    # Re-verify ALL actual GLB corners + dense 0.5 m interior grid independently using EXACT C# DEM formula!
     min_gdist = 999.0
     min_edist = 999.0
     min_tdist = 999.0
     min_bdist = 999.0
     min_stade = 999.0
+    worst_skirt = 999.0
+    worst_deck = 999.0
+    worst_dy = 0.0
     water_hits = 0
     road_hits = 0
     for p in placed:
         sp = PROP_SPECS[p["asset"]]
         sc = p["scale"]
+        bxmin, bxmax, bzmin, bzmax, bymin = glb_bounds[p["asset"]]
+        xmin, xmax, zmin, zmax = bxmin * sc, bxmax * sc, bzmin * sc, bzmax * sc
+        pad_top = sp["pad_top"] * sc
+        skirt = (-bymin) * sc
+        cy = sample_hm(p["x"], p["z"])
         min_stade = min(min_stade, math.hypot(p["x"] - STADE_CENTER_XZ[0], p["z"] - STADE_CENTER_XZ[1]))
-        for px, pz in sample_9_pts(p["x"], p["z"], p["yawDeg"], sp["hx"] * sc, sp["hz"] * sc):
+
+        key_pts = sample_footprint_corners_and_edges(p["x"], p["z"], p["yawDeg"], xmin, xmax, zmin, zmax)
+        for px, pz in key_pts:
             if rstr.sample(px, pz) is not None:
                 road_hits += 1
             if water_alpha_radius(px, pz, 5.0):
@@ -1820,12 +1890,25 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             min_tdist = min(min_tdist, min_tree_dist(px, pz))
             min_bdist = min(min_bdist, min_bldg_dist(px, pz))
 
+        dense_pts = sample_dense_grid_pts(p["x"], p["z"], p["yawDeg"], xmin, xmax, zmin, zmax, grid_step=0.5)
+        ys = sample_hm_batch(dense_pts)
+        for px, pz in dense_pts[::3]:
+            if rstr.sample(px, pz) is not None:
+                road_hits += 1
+        d_min, d_max = float(ys.min()), float(ys.max())
+        d_dy = d_max - d_min
+        d_deck = (cy + p["yOffset"] + pad_top) - d_max
+        d_skirt = d_min - (cy + p["yOffset"] - skirt)
+        worst_dy = max(worst_dy, d_dy)
+        worst_deck = min(worst_deck, d_deck)
+        worst_skirt = min(worst_skirt, d_skirt)
+
     assert 0.0 <= min_yoff and max_yoff <= 0.08, f"yOffset out of [0.0,+0.08]: [{min_yoff}, {max_yoff}]"
     assert worst_skirt > 0.25, f"worst_skirt_margin {worst_skirt:.3f} <= 0.25 m!"
-    assert worst_deck >= 0.04, f"worst_deck_margin {worst_deck:.3f} < 0.04 m!"
-    assert worst_dy <= 0.20, f"max_dem_dy {worst_dy:.3f} > 0.20 m!"
+    assert worst_deck >= 0.040, f"worst_dense_deck_margin {worst_deck:.3f} < 0.040 m!"
+    assert worst_dy <= 0.20, f"max_dense_dem_dy {worst_dy:.3f} > 0.20 m!"
     assert min_gdist >= 10.0, f"graded cut clearance {min_gdist:.2f} < 10.0 m!"
-    assert min_edist >= 4.0, f"existing prop clearance {min_edist:.2f} < 4.0 m!"
+    assert min_edist >= 4.0, f"existing prop corner clearance {min_edist:.2f} < 4.0 m!"
     assert min_tdist >= 3.5, f"tree clearance {min_tdist:.2f} < 3.5 m!"
     assert min_bdist >= 4.5, f"building clearance {min_bdist:.2f} < 4.5 m!"
     assert min_stade >= STADE_EXCL_RADIUS, f"stade pitch clearance {min_stade:.1f} < {STADE_EXCL_RADIUS} m!"
@@ -1837,15 +1920,15 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     manifest = {
         "version": 1,
         "zone": "sion_civic_parks",
-        "notes": "Wave 9-A: Sion Alpine Civic Parks, Bandstand & Formal Garden Pack (-0.60..-0.80 m skirts, pads >= +0.10 m). Zero C# edits; auto-loaded by SionCuratedPropsRenderer.",
+        "notes": "Wave 9-A: Sion Alpine Civic Parks, Bandstand & Formal Garden Pack (-0.60..-0.80 m skirts, pads >= +0.10 m). Verified with exact SionMapLoader.SampleBaseDemBilinear and 0.5 m dense interior grid across actual GLB bounds. Zero C# edits; auto-loaded by SionCuratedPropsRenderer.",
         "total_bytes": total_bytes,
         "count": len(placed),
         "y_offset_range": [min_yoff, max_yoff],
-        "worst_deck_margin_m": round(worst_deck, 3),
+        "worst_dense_deck_margin_m": round(worst_deck, 3),
         "worst_skirt_margin_m": round(worst_skirt, 3),
-        "max_dem_dy_m": round(worst_dy, 3),
+        "max_dense_dem_dy_m": round(worst_dy, 3),
         "min_graded_cut_dist_m": round(min_gdist, 2),
-        "min_existing_prop_dist_m": round(min_edist, 2),
+        "min_existing_prop_corner_dist_m": round(min_edist, 2),
         "min_tree_dist_m": round(min_tdist, 2),
         "min_bldg_dist_m": round(min_bdist, 2),
         "min_stade_dist_m": round(min_stade, 1),
@@ -1862,11 +1945,11 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     for k, v in sorted(counts.items()):
         print(f"  - {k}: {v}")
     print(f"  yOffset range: [{min_yoff:+.3f}, {max_yoff:+.3f}] m (contract [0.0, +0.08])")
-    print(f"  worst_deck_margin: {worst_deck:.3f} m (contract >= 0.040 m)")
+    print(f"  worst_dense_deck_margin: {worst_deck:.3f} m (contract >= 0.040 m)")
     print(f"  worst_skirt_margin: {worst_skirt:.3f} m (contract > 0.250 m)")
-    print(f"  max_dem_dy: {worst_dy:.3f} m (contract <= 0.200 m)")
+    print(f"  max_dense_dem_dy: {worst_dy:.3f} m (contract <= 0.200 m)")
     print(f"  min_graded_cut_dist: {min_gdist:.2f} m (contract >= 10.0 m)")
-    print(f"  min_existing_prop_dist: {min_edist:.2f} m (contract >= 4.0 m)")
+    print(f"  min_existing_prop_corner_dist: {min_edist:.2f} m (contract >= 4.0 m)")
     print(f"  min_tree_dist: {min_tdist:.2f} m (contract >= 3.5 m)")
     print(f"  min_bldg_dist: {min_bdist:.2f} m (contract >= 4.5 m)")
     print(f"  min_stade_dist: {min_stade:.1f} m (contract >= {STADE_EXCL_RADIUS:.0f} m)")
