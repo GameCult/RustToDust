@@ -1353,35 +1353,15 @@ def place_and_validate(out_dir: pathlib.Path) -> None:
         return _rcga_cache[key]
 
     def min_bldg_dist(x: float, z: float, max_d: float = 8.0) -> float:
-        # Fast AABB pre-check from RCGB catalog first
-        gx0, gx1 = int(math.floor((x - max_d) / 24.0)), int(math.floor((x + max_d) / 24.0))
-        gz0, gz1 = int(math.floor((z - max_d) / 24.0)), int(math.floor((z + max_d) / 24.0))
+        # Always check the full 3x3 192 m tile neighborhood so cross-tile buildings
+        # anchored in an adjacent tile whose geometry crosses the boundary are NEVER missed!
         best = max_d
-        near_any = False
-        for gx in range(gx0, gx1 + 1):
-            for gz in range(gz0, gz1 + 1):
-                for bx0, bx1, bz0, bz1 in b_grid.get((gx, gz), ()):
-                    dx_b = max(0.0, max(bx0 - x, x - bx1))
-                    dz_b = max(0.0, max(bz0 - z, z - bz1))
-                    d = math.hypot(dx_b, dz_b)
-                    if d < best:
-                        near_any = True
-                        break
-                if near_any:
-                    break
-            if near_any:
-                break
-        if not near_any:
-            return max_d
-        # Refine against real RCGA triangle edges + interior check
-        tx0 = int(math.floor((x - max_d + 1536.0) / 192.0))
-        tx1 = int(math.floor((x + max_d + 1536.0) / 192.0))
-        tz0 = int(math.floor((z - max_d + 1536.0) / 192.0))
-        tz1 = int(math.floor((z + max_d + 1536.0) / 192.0))
+        tx_c = int(math.floor((x + 1536.0) / 192.0))
+        tz_c = int(math.floor((z + 1536.0) / 192.0))
         tgx0, tgx1 = int(math.floor((x - max_d) / 16.0)), int(math.floor((x + max_d) / 16.0))
         tgz0, tgz1 = int(math.floor((z - max_d) / 16.0)), int(math.floor((z + max_d) / 16.0))
-        for tx in range(tx0, tx1 + 1):
-            for tz in range(tz0, tz1 + 1):
+        for tx in range(tx_c - 1, tx_c + 2):
+            for tz in range(tz_c - 1, tz_c + 2):
                 if not (0 <= tx < 16 and 0 <= tz < 16):
                     continue
                 tg = _get_tile_tri_grid(tx, tz)
@@ -1536,7 +1516,7 @@ def place_and_validate(out_dir: pathlib.Path) -> None:
         if c_rstr is None or c_rstr[1] not in (1, 2, 4) or c_rstr[2] != 0:
             return False
         cy = float(c_rstr[0])
-        bldg_req = 1.85 if asset == "sion_wayfinding_totem_pillar" else 1.25
+        bldg_req = 1.85 if asset == "sion_wayfinding_totem_pillar" else 1.50
         pts = sample_dense_grid(x, z, yaw_deg, xmin, xmax, zmin, zmax, step=0.5)
         ys = []
         for px, pz in pts:
@@ -1594,10 +1574,11 @@ def place_and_validate(out_dir: pathlib.Path) -> None:
             if math.hypot(x - px, z - pz) < gap:
                 return False
         pts = sample_dense_grid(x, z, yaw_deg, xmin, xmax, zmin, zmax, step=0.5)
-        # Fast coarse reject on corners + center
-        for px, pz in [(x, z), _local_to_world(x, z, yaw_deg, xmin, zmin), _local_to_world(x, z, yaw_deg, xmax, zmax),
-                       _local_to_world(x, z, yaw_deg, xmin, zmax), _local_to_world(x, z, yaw_deg, xmax, zmin)]:
+        # Full dense interior clearance checks across ENTIRE footprint (including 15m x 15m helipads!)
+        for px, pz in pts:
             if rstr.sample(px, pz) is not None:
+                return False
+            if min_exist_dist(px, pz) < 5.0:
                 return False
             if min_bldg_dist(px, pz, bldg_req + 1.0) < bldg_req:
                 return False
@@ -1605,13 +1586,7 @@ def place_and_validate(out_dir: pathlib.Path) -> None:
                 return False
             if min_tree_dist(px, pz) < 4.5:
                 return False
-            if min_exist_dist(px, pz) < 5.0:
-                return False
             if near_water(px, pz, 5.5):
-                return False
-        # Full interior RSTR check
-        for px, pz in pts:
-            if rstr.sample(px, pz) is not None:
                 return False
         ys = sample_hm_batch(pts)
         cy = sample_hm(x, z)
@@ -1732,6 +1707,11 @@ def place_and_validate(out_dir: pathlib.Path) -> None:
     # 4) Independent FULL re-audit of every saved placement
     worst_deck = 999.0
     worst_skirt = 999.0
+    min_bldg_wall = 999.0
+    min_exist_street = 999.0
+    min_exist_terrain = 999.0
+    bldg_hits = 0
+    exist_hits = 0
     street_bad_surf = 0
     street_bad_flag = 0
     terrain_rstr_hits = 0
@@ -1752,6 +1732,14 @@ def place_and_validate(out_dir: pathlib.Path) -> None:
                 if sr[2] != 0:
                     street_bad_flag += 1
                 ys.append(float(sr[0]))
+                db = min_bldg_dist(px, pz, 6.0)
+                min_bldg_wall = min(min_bldg_wall, db)
+                if db < 1.50:
+                    bldg_hits += 1
+                de = min_exist_dist(px, pz)
+                min_exist_street = min(min_exist_street, de)
+                if de < 4.0:
+                    exist_hits += 1
             ymin, ymax = min(ys), max(ys)
         else:
             cy = sample_hm(it["x"], it["z"])
@@ -1760,6 +1748,14 @@ def place_and_validate(out_dir: pathlib.Path) -> None:
                     terrain_rstr_hits += 1
                 if near_water(px, pz, 4.5):
                     water_hits += 1
+                db = min_bldg_dist(px, pz, 12.0)
+                min_bldg_wall = min(min_bldg_wall, db)
+                if db < 4.5:
+                    bldg_hits += 1
+                de = min_exist_dist(px, pz)
+                min_exist_terrain = min(min_exist_terrain, de)
+                if de < 5.0:
+                    exist_hits += 1
             ys = sample_hm_batch(pts)
             ymin, ymax = float(ys.min()), float(ys.max())
         worst_deck = min(worst_deck, (cy + it["yOffset"] + sp["pad_top"]) - ymax)
@@ -1769,17 +1765,24 @@ def place_and_validate(out_dir: pathlib.Path) -> None:
     assert street_bad_surf == 0 and street_bad_flag == 0, f"street bad surf={street_bad_surf} flag={street_bad_flag}"
     assert terrain_rstr_hits == 0, f"terrain_rstr_hits={terrain_rstr_hits}"
     assert water_hits == 0, f"water_hits={water_hits}"
+    assert bldg_hits == 0, f"bldg_hits={bldg_hits} (min_bldg_wall={min_bldg_wall:.3f} m)"
+    assert exist_hits == 0, f"exist_hits={exist_hits} (street={min_exist_street:.3f}, terrain={min_exist_terrain:.3f})"
     assert worst_deck >= 0.045, f"worst_deck_margin={worst_deck:.3f} < 0.045"
     assert worst_skirt > 0.25, f"worst_skirt_margin={worst_skirt:.3f} <= 0.25"
 
     manifest = {
         "version": 1,
         "zone": "sion_transit_civic",
-        "notes": "Wave 12-B: Sion Transit Corridors, PubliBike & Civic Utility Streetscape Pack. Dense 0.5 m interior grounding audit passed (street: surfaceClass==1, flags==0; terrain: SionMapLoader.SampleBaseDemBilinear w/ zigzag un-mapping). Zero C# edits; auto-loaded by SionCuratedPropsRenderer.",
+        "notes": "Wave 12-B: Sion Transit Corridors, PubliBike & Civic Utility Streetscape Pack. Dense 0.5 m interior grounding & clearance audit passed (street: surfaceClass in {1, 2, 4}, flags==0; terrain: SionMapLoader.SampleBaseDemBilinear w/ zigzag un-mapping; full 3x3 RCGA tile neighborhood). Zero C# edits; auto-loaded by SionCuratedPropsRenderer.",
         "total_bytes": total_bytes,
         "count": len(placed),
         "worst_dense_deck_margin_m": round(worst_deck, 4),
         "worst_skirt_margin_m": round(worst_skirt, 4),
+        "min_bldg_wall_m": round(min_bldg_wall, 4),
+        "min_exist_street_m": round(min_exist_street, 4),
+        "min_exist_terrain_m": round(min_exist_terrain, 4),
+        "bldg_hits": bldg_hits,
+        "exist_hits": exist_hits,
         "street_bad_surf_hits": street_bad_surf,
         "street_bad_flag_hits": street_bad_flag,
         "terrain_rstr_hits": terrain_rstr_hits,
