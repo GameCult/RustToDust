@@ -3852,10 +3852,14 @@ namespace RustToDust.Core
         }
 
         /// <summary>
+        public const float WallBayBearingFailureThreshold = 0.50f;
+        private const float CenterOfMassOverhangMarginM = 0.75f;
+
+        /// <summary>
         /// Flood-check over SupportMask DAG: returns updated collapsed mask including any
-        /// above-ground zones that can no longer transitively reach an IsGroundAnchored zone.
-        /// If the building has WallBays and InteriorCore and surviving supported WallBays drop to &lt;= half,
-        /// InteriorCore and RoofSegment zones are stripped from alive and re-flooded so roofs cannot hang in mid-air.
+        /// above-ground zones that can no longer transitively reach an IsGroundAnchored zone,
+        /// with a bounded fixed-point stability loop (global wall loss, base bearing loss,
+        /// and mass-weighted Center-of-Mass overhang).
         /// </summary>
         public ulong ComputeUnsupportedCollapsedMask(ushort buildingId, ulong collapsedMask)
         {
@@ -3875,40 +3879,117 @@ namespace RustToDust.Core
             ulong alive = (~collapsedMask) & allMask;
             ulong supported = FloodSupportedZones(zones, alive, b.GroundAnchoredMask);
 
-            int wallTotal = 0;
-            int supportedWallBays = 0;
-            ulong interiorCoreMask = 0UL;
-            ulong roofMask = 0UL;
-            for (int i = 0; i < n; i++)
+            for (int iter = 0; iter < 4; iter++)
             {
-                ulong bit = 1UL << i;
-                CgaZoneKind kind = zones[i].Kind;
-                if (kind == CgaZoneKind.WallBay)
+                int wallTotal = 0;
+                int supportedWallBays = 0;
+                int baseWallTotal = 0;
+                int supportedBaseWalls = 0;
+                ulong wallMask = 0UL;
+                ulong supportedBaseWallMask = 0UL;
+                ulong interiorCoreMask = 0UL;
+                ulong floorSlabMask = 0UL;
+                ulong roofMask = 0UL;
+
+                float baseMinX = float.PositiveInfinity, baseMaxX = float.NegativeInfinity;
+                float baseMinZ = float.PositiveInfinity, baseMaxZ = float.NegativeInfinity;
+                float sumMassX = 0f, sumMassZ = 0f, totalNonPlinthMass = 0f;
+
+                for (int i = 0; i < n; i++)
                 {
-                    wallTotal++;
-                    if ((supported & bit) != 0UL)
+                    ulong bit = 1UL << i;
+                    ref readonly var zm = ref zones[i];
+                    CgaZoneKind kind = zm.Kind;
+                    bool isSupported = (supported & bit) != 0UL;
+
+                    if (kind == CgaZoneKind.WallBay)
                     {
-                        supportedWallBays++;
+                        wallMask |= bit;
+                        wallTotal++;
+                        if (isSupported)
+                        {
+                            supportedWallBays++;
+                        }
+
+                        ulong effSupport = (zm.SupportMask & ~b.GroundAnchoredMask) != 0UL
+                            ? (zm.SupportMask & ~b.GroundAnchoredMask)
+                            : zm.SupportMask;
+                        if (((effSupport | bit) & b.GroundAnchoredMask) != 0UL)
+                        {
+                            baseWallTotal++;
+                            if (isSupported)
+                            {
+                                supportedBaseWalls++;
+                                supportedBaseWallMask |= bit;
+                                if (zm.BoundsMin.X < baseMinX) baseMinX = zm.BoundsMin.X;
+                                if (zm.BoundsMax.X > baseMaxX) baseMaxX = zm.BoundsMax.X;
+                                if (zm.BoundsMin.Z < baseMinZ) baseMinZ = zm.BoundsMin.Z;
+                                if (zm.BoundsMax.Z > baseMaxZ) baseMaxZ = zm.BoundsMax.Z;
+                            }
+                        }
+                    }
+                    else if (kind == CgaZoneKind.InteriorCore)
+                    {
+                        interiorCoreMask |= bit;
+                    }
+                    else if (kind == CgaZoneKind.FloorSlab)
+                    {
+                        floorSlabMask |= bit;
+                    }
+                    else if (kind == CgaZoneKind.RoofSegment)
+                    {
+                        roofMask |= bit;
+                    }
+
+                    if (isSupported && kind != CgaZoneKind.Plinth)
+                    {
+                        float mass = MathF.Max(100f, zm.MassKg);
+                        float midX = 0.5f * (zm.BoundsMin.X + zm.BoundsMax.X);
+                        float midZ = 0.5f * (zm.BoundsMin.Z + zm.BoundsMax.Z);
+                        sumMassX += midX * mass;
+                        sumMassZ += midZ * mass;
+                        totalNonPlinthMass += mass;
                     }
                 }
-                else if (kind == CgaZoneKind.InteriorCore)
-                {
-                    interiorCoreMask |= bit;
-                }
-                else if (kind == CgaZoneKind.RoofSegment)
-                {
-                    roofMask |= bit;
-                }
-            }
 
-            if (wallTotal > 0 && supportedWallBays * 2 <= wallTotal && interiorCoreMask != 0UL)
-            {
-                ulong cascadeStrip = interiorCoreMask | roofMask;
-                if ((alive & cascadeStrip) != 0UL)
+                bool unstable = false;
+                if (wallTotal > 0 && supportedWallBays * 2 <= wallTotal)
                 {
-                    alive &= ~cascadeStrip;
-                    supported = FloodSupportedZones(zones, alive, b.GroundAnchoredMask);
+                    unstable = true;
                 }
+                else if (baseWallTotal >= 3 && supportedBaseWalls * 2 <= baseWallTotal)
+                {
+                    unstable = true;
+                }
+                else if (baseWallTotal >= 3 &&
+                         supportedBaseWalls > 0 &&
+                         supportedBaseWalls < baseWallTotal &&
+                         totalNonPlinthMass > 0f)
+                {
+                    float cx = sumMassX / totalNonPlinthMass;
+                    float cz = sumMassZ / totalNonPlinthMass;
+                    if (cx < baseMinX - CenterOfMassOverhangMarginM ||
+                        cx > baseMaxX + CenterOfMassOverhangMarginM ||
+                        cz < baseMinZ - CenterOfMassOverhangMarginM ||
+                        cz > baseMaxZ + CenterOfMassOverhangMarginM)
+                    {
+                        unstable = true;
+                    }
+                }
+
+                if (!unstable)
+                {
+                    break;
+                }
+
+                ulong cascadeStrip = interiorCoreMask | roofMask | floorSlabMask | (wallMask & ~supportedBaseWallMask);
+                if ((alive & cascadeStrip) == 0UL)
+                {
+                    break;
+                }
+
+                alive &= ~cascadeStrip;
+                supported = FloodSupportedZones(zones, alive, b.GroundAnchoredMask);
             }
 
             return collapsedMask | (allMask & ~supported);
@@ -3939,7 +4020,10 @@ namespace RustToDust.Core
                     }
                     else
                     {
-                        stands = (zones[i].SupportMask & supported) != 0;
+                        ulong effSupport = zones[i].Kind == CgaZoneKind.WallBay && (zones[i].SupportMask & ~groundAnchoredMask) != 0UL
+                            ? (zones[i].SupportMask & ~groundAnchoredMask)
+                            : zones[i].SupportMask;
+                        stands = (effSupport & supported) != 0;
                     }
                     if (stands)
                     {
@@ -3954,7 +4038,7 @@ namespace RustToDust.Core
 
         /// <summary>
         /// Evaluates which quadrants (bits 0..3 = NW/NE/SE/SW) of <paramref name="slabZoneIdx"/> have
-        /// lost all perimeter WallBay bearing support (either via CollapsedMask or bayBearingIntegrity &lt; 0.28f).
+        /// lost all perimeter WallBay bearing support (either via CollapsedMask or bayBearingIntegrity &lt; WallBayBearingFailureThreshold).
         /// </summary>
         public byte EvaluateSlabQuadrantSupport(
             ushort buildingId,
@@ -3976,7 +4060,7 @@ namespace RustToDust.Core
             int n = Math.Min(bayBearingIntegrity.Length, 64);
             for (int z = 0; z < n; z++)
             {
-                if (bayBearingIntegrity[z] < 0.28f)
+                if (bayBearingIntegrity[z] < WallBayBearingFailureThreshold)
                 {
                     bearingBays &= ~(1UL << z);
                 }

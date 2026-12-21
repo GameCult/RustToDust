@@ -3537,7 +3537,12 @@ namespace RustToDust.Net
                                     ImpactX = be.ImpactX,
                                     ImpactY = be.ImpactY,
                                     ImpactZ = be.ImpactZ,
-                                    MaterialClass = be.MaterialClass
+                                    MaterialClass = be.MaterialClass,
+                                    LeanDirX = be.LeanDirX,
+                                    LeanDirZ = be.LeanDirZ,
+                                    CollapseStrength = be.CollapseStrength,
+                                    CollapseSeed = be.CollapseSeed,
+                                    CollapseFlags = be.CollapseFlags
                                 });
                             }
                         }
