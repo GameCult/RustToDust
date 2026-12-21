@@ -569,7 +569,7 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             "accent_red": make_tex_mat("VissigenAccentRed", base_col=(0.66, 0.06, 0.05, 1.0), metallic=0.05, roughness=0.42),
             "rubber_black": make_tex_mat("VissigenRubberBlack", base_col=(0.035, 0.035, 0.038, 1.0), metallic=0.0, roughness=0.84),
             "soil": make_tex_mat("VissigenSoil", base_col=(0.085, 0.055, 0.035, 1.0), metallic=0.0, roughness=0.97),
-            "safety_glass": make_tex_mat("VissigenSafetyGlass", base_col=(0.62, 0.80, 0.84, 0.28), metallic=0.10, roughness=0.08, alpha=0.28),
+            "safety_glass": make_tex_mat("window_glass", base_col=(0.56, 0.71, 0.78, 0.34), metallic=0.06, roughness=0.08, alpha=0.34),
             "reflective_white": make_tex_mat("VissigenReflectWhite", base_col=(0.90, 0.91, 0.92, 1.0), metallic=0.1, roughness=0.28),
             "amber_beacon": make_tex_mat("VissigenAmberBeacon", base_col=(1.0, 0.52, 0.04, 1.0), metallic=0.05, roughness=0.18, emissive=(1.0, 0.55, 0.08), emissive_strength=1.4),
             "bus_header": make_tex_mat("VissigenBusHeader", tex["bus_header"]["bc"], roughness=0.36),
@@ -781,84 +781,81 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
 
     def build_playground_set_clean(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         sb = SolidBuilder("vissigen_larch_playground_set", mats)
-        # 1) Woodchip-filled precast concrete kerbed pad (5.8 x 4.4 m, skirted -0.18m)
-        sb.add_box((5.60, 0.22, 4.20), (0.0, -0.07, 0.0), "woodchip", uv_scale=0.65)
-        sb.add_box((5.88, 0.28, 0.16), (0.0, -0.04, 2.18), "concrete", bevel=0.025, uv_scale=0.5)
-        sb.add_box((5.88, 0.28, 0.16), (0.0, -0.04, -2.18), "concrete", bevel=0.025, uv_scale=0.5)
-        sb.add_box((0.16, 0.28, 4.22), (-2.86, -0.04, 0.0), "concrete", bevel=0.025, uv_scale=0.5)
-        sb.add_box((0.16, 0.28, 4.22), (2.86, -0.04, 0.0), "concrete", bevel=0.025, uv_scale=0.5)
+        # 1) Woodchip-filled precast concrete kerbed pad (5.8 x 4.4 m, top +0.12m, kerb +0.16m, skirted -0.45m!)
+        sb.add_box((5.60, 0.57, 4.20), (0.0, -0.165, 0.0), "woodchip", uv_scale=0.65)
+        sb.add_box((5.88, 0.61, 0.16), (0.0, -0.145, 2.18), "concrete", bevel=0.025, uv_scale=0.5)
+        sb.add_box((5.88, 0.61, 0.16), (0.0, -0.145, -2.18), "concrete", bevel=0.025, uv_scale=0.5)
+        sb.add_box((0.16, 0.61, 4.22), (-2.86, -0.145, 0.0), "concrete", bevel=0.025, uv_scale=0.5)
+        sb.add_box((0.16, 0.61, 4.22), (2.86, -0.145, 0.0), "concrete", bevel=0.025, uv_scale=0.5)
 
-        # 2) Elevated Larch Climbing Tower (back-left: X=-1.35, Z=-0.75)
+        # 2) Elevated Larch Climbing Tower (back-left: X=-1.35, Z=-0.75, seated on Y=+0.12m pad)
+        dy_pad = 0.08
         tx, tz = -1.35, -0.75
         hw = 0.72
         for sx in (-1.0, 1.0):
             for sz in (-1.0, 1.0):
                 px, pz = tx + sx * hw, tz + sz * hw
-                sb.add_box((0.16, 0.14, 0.16), (px, 0.08, pz), "galv_steel", bevel=0.01)
-                sb.add_box((0.12, 2.74, 0.12), (px, 1.49, pz), "larch", bevel=0.015, uv_scale=0.8)
+                sb.add_box((0.16, 0.14, 0.16), (px, 0.08 + dy_pad, pz), "galv_steel", bevel=0.01)
+                sb.add_box((0.12, 2.74, 0.12), (px, 1.49 + dy_pad, pz), "larch", bevel=0.015, uv_scale=0.8)
         # Deck + slats
-        sb.add_box((1.56, 0.10, 1.56), (tx, 1.38, tz), "larch", bevel=0.01, uv_scale=0.7)
+        sb.add_box((1.56, 0.10, 1.56), (tx, 1.38 + dy_pad, tz), "larch", bevel=0.01, uv_scale=0.7)
         for j in range(7):
-            sb.add_box((1.48, 0.035, 0.17), (tx, 1.45, tz - 0.60 + j * 0.20), "larch", bevel=0.006, uv_scale=0.9)
+            sb.add_box((1.48, 0.035, 0.17), (tx, 1.45 + dy_pad, tz - 0.60 + j * 0.20), "larch", bevel=0.006, uv_scale=0.9)
         # Guardrails (back -Z, left -X) + vertical safety slats
         for ry in (1.72, 1.98, 2.24):
-            sb.add_box((1.44, 0.09, 0.04), (tx, ry, tz - hw), "larch", bevel=0.005)
-            sb.add_box((0.04, 0.09, 1.44), (tx - hw, ry, tz), "larch", bevel=0.005)
+            sb.add_box((1.44, 0.09, 0.04), (tx, ry + dy_pad, tz - hw), "larch", bevel=0.005)
+            sb.add_box((0.04, 0.09, 1.44), (tx - hw, ry + dy_pad, tz), "larch", bevel=0.005)
         for i in range(5):
-            sb.add_box((0.10, 0.72, 0.03), (tx - 0.50 + i * 0.25, 1.84, tz - hw - 0.03), "larch", bevel=0.005)
-            sb.add_box((0.03, 0.72, 0.10), (tx - hw - 0.03, 1.84, tz - 0.50 + i * 0.25), "larch", bevel=0.005)
+            sb.add_box((0.10, 0.72, 0.03), (tx - 0.50 + i * 0.25, 1.84 + dy_pad, tz - hw - 0.03), "larch", bevel=0.005)
+            sb.add_box((0.03, 0.72, 0.10), (tx - hw - 0.03, 1.84 + dy_pad, tz - 0.50 + i * 0.25), "larch", bevel=0.005)
         # Swiss red accent panel under deck rail
-        sb.add_box((0.46, 0.34, 0.05), (tx + 0.38, 1.96, tz + hw + 0.01), "accent_red", bevel=0.01)
+        sb.add_box((0.46, 0.34, 0.05), (tx + 0.38, 1.96 + dy_pad, tz + hw + 0.01), "accent_red", bevel=0.01)
         # Pitched Alpine gable canopy roof
-        sb.add_box((1.96, 0.08, 1.18), (tx, 2.98, tz + 0.44), "larch", rot_deg=(28.0, 0.0, 0.0), bevel=0.012, uv_scale=0.6)
-        sb.add_box((1.96, 0.08, 1.18), (tx, 2.98, tz - 0.44), "larch", rot_deg=(-28.0, 0.0, 0.0), bevel=0.012, uv_scale=0.6)
-        sb.add_box((2.04, 0.09, 0.14), (tx, 3.27, tz), "accent_red", bevel=0.015)
+        sb.add_box((1.96, 0.08, 1.18), (tx, 2.98 + dy_pad, tz + 0.44), "larch", rot_deg=(28.0, 0.0, 0.0), bevel=0.012, uv_scale=0.6)
+        sb.add_box((1.96, 0.08, 1.18), (tx, 2.98 + dy_pad, tz - 0.44), "larch", rot_deg=(-28.0, 0.0, 0.0), bevel=0.012, uv_scale=0.6)
+        sb.add_box((2.04, 0.09, 0.14), (tx, 3.27 + dy_pad, tz), "accent_red", bevel=0.015)
 
         # 3) Sloped climbing ramp/ladder on -X front/left side (clear of slide!)
-        sb.add_beam((tx - 0.78, 0.04, tz + 0.36), (tx - 0.78, 1.44, tz + 0.36), 0.04, "larch", segs=8)
-        sb.add_beam((tx - 0.78, 0.04, tz - 0.18), (tx - 0.78, 1.44, tz - 0.18), 0.04, "larch", segs=8)
+        sb.add_beam((tx - 0.78, 0.04 + dy_pad, tz + 0.36), (tx - 0.78, 1.44 + dy_pad, tz + 0.36), 0.04, "larch", segs=8)
+        sb.add_beam((tx - 0.78, 0.04 + dy_pad, tz - 0.18), (tx - 0.78, 1.44 + dy_pad, tz - 0.18), 0.04, "larch", segs=8)
         for k in range(5):
-            ly = 0.24 + k * 0.26
+            ly = 0.24 + k * 0.26 + dy_pad
             sb.add_beam((tx - 0.78, ly, tz - 0.18), (tx - 0.78, ly, tz + 0.36), 0.024, "galv_steel", segs=8)
 
         # 4) Brushed stainless-steel slide descending toward +Z well inside pad (Z=-0.02..+1.82!)
-        sb.add_box((0.56, 0.06, 2.08), (tx, 0.78, tz + 1.56), "brushed_slide", rot_deg=(35.0, 0.0, 0.0), bevel=0.01)
+        sb.add_box((0.56, 0.06, 2.08), (tx, 0.78 + dy_pad, tz + 1.56), "brushed_slide", rot_deg=(35.0, 0.0, 0.0), bevel=0.01)
         for sgn in (-1.0, 1.0):
-            sb.add_box((0.055, 0.18, 2.10), (tx + sgn * 0.28, 0.85, tz + 1.56), "brushed_slide", rot_deg=(35.0, 0.0, 0.0), bevel=0.012)
-        sb.add_box((0.68, 0.11, 0.22), (tx, 1.44, tz + 0.76), "accent_red", bevel=0.015)
-        sb.add_box((0.58, 0.14, 0.42), (tx, 0.11, tz + 2.48), "brushed_slide", bevel=0.02)
-        sb.add_cyl(0.035, 0.035, 0.18, (tx, 0.06, tz + 2.54), "galv_steel", segs=8)
+            sb.add_box((0.055, 0.18, 2.10), (tx + sgn * 0.28, 0.85 + dy_pad, tz + 1.56), "brushed_slide", rot_deg=(35.0, 0.0, 0.0), bevel=0.012)
+        sb.add_box((0.68, 0.11, 0.22), (tx, 1.44 + dy_pad, tz + 0.76), "accent_red", bevel=0.015)
+        sb.add_box((0.58, 0.14, 0.42), (tx, 0.11 + dy_pad, tz + 2.48), "brushed_slide", bevel=0.02)
+        sb.add_cyl(0.035, 0.035, 0.18, (tx, 0.06 + dy_pad, tz + 2.54), "galv_steel", segs=8)
 
         # 5) Twin Swing A-frame bay extending along +X (X=-0.55..+2.35)
-        top_y = 2.44
+        top_y = 2.44 + dy_pad
         sw_z = tz + 0.10
         sb.add_beam((tx + hw, top_y, sw_z), (2.35, top_y, sw_z), 0.068, "larch", segs=10)
-        # Galvanized steel ridge collar + A-frame apex bracket
         sb.add_box((0.18, 0.18, 0.18), (tx + hw, top_y, sw_z), "galv_steel", bevel=0.01)
         sb.add_box((0.20, 0.18, 0.22), (2.35, top_y, sw_z), "galv_steel", bevel=0.01)
-        # Twin angled A-frame larch legs grounded in steel shoes (Z spread +/- 1.05m inside pad!)
         for leg_z in (sw_z - 1.05, sw_z + 1.05):
-            sb.add_beam((2.38, 0.04, leg_z), (2.35, top_y, sw_z), 0.058, "larch", segs=8)
-            sb.add_box((0.15, 0.12, 0.15), (2.38, 0.06, leg_z), "galv_steel", bevel=0.01)
-        # Horizontal tie brace between A-frame legs
-        sb.add_beam((2.37, 0.90, sw_z - 0.68), (2.37, 0.90, sw_z + 0.68), 0.038, "larch", segs=8)
-        # Two swings with solid octagonal suspender chains & molded seats
+            sb.add_beam((2.38, 0.04 + dy_pad, leg_z), (2.35, top_y, sw_z), 0.058, "larch", segs=8)
+            sb.add_box((0.15, 0.12, 0.15), (2.38, 0.06 + dy_pad, leg_z), "galv_steel", bevel=0.01)
+        sb.add_beam((2.37, 0.90 + dy_pad, sw_z - 0.68), (2.37, 0.90 + dy_pad, sw_z + 0.68), 0.038, "larch", segs=8)
         for sx_c, seat_mat in ((0.42, "accent_red"), (1.42, "post_yellow")):
             for sgn in (-0.23, 0.23):
                 sb.add_cyl(0.025, 0.025, 0.10, (sx_c + sgn, top_y - 0.08, sw_z), "galv_steel", segs=8)
-                sb.add_beam((sx_c + sgn, 0.56, sw_z), (sx_c + sgn, top_y - 0.10, sw_z), 0.012, "galv_steel", segs=6)
-            sb.add_box((0.48, 0.055, 0.22), (sx_c, 0.55, sw_z), seat_mat, bevel=0.015)
+                sb.add_beam((sx_c + sgn, 0.56 + dy_pad, sw_z), (sx_c + sgn, top_y - 0.10, sw_z), 0.012, "galv_steel", segs=6)
+            sb.add_box((0.48, 0.055, 0.22), (sx_c, 0.55 + dy_pad, sw_z), seat_mat, bevel=0.015)
 
         # 6) Playful Swiss timber stepping bollards & yellow balance box in front-right
         for bx, bz, bh in ((0.55, 1.38, 0.26), (1.12, 1.54, 0.36), (1.68, 1.34, 0.30)):
-            sb.add_cyl(0.14, 0.13, bh, (bx, bh * 0.5, bz), "larch", segs=10)
-            sb.add_cyl(0.142, 0.142, 0.04, (bx, bh + 0.01, bz), "post_yellow" if bh > 0.32 else "accent_red", segs=10)
+            sb.add_cyl(0.14, 0.13, bh, (bx, bh * 0.5 + 0.10, bz), "larch", segs=10)
+            sb.add_cyl(0.142, 0.142, 0.04, (bx, bh + 0.11, bz), "post_yellow" if bh > 0.32 else "accent_red", segs=10)
         return sb.finalize()
 
     def build_bus_shelter(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         sb = SolidBuilder("vissigen_bus_shelter_sedunois", mats)
-        # Concrete kerb apron base (4.5 x 1.95 m, skirted -0.18m so never floats!)
-        sb.add_box((4.52, 0.22, 1.96), (0.0, -0.07, 0.0), "concrete", bevel=0.02, uv_scale=0.5)
+        # Concrete kerb apron base (4.5 x 1.95 m, top +0.06m, skirted -0.45m so never floats!)
+        sb.add_box((4.52, 0.51, 1.96), (0.0, -0.195, 0.0), "concrete", bevel=0.02, uv_scale=0.5)
 
         # 4 Anthracite structural rear uprights along Z = -0.78
         for px in (-1.92, -0.64, 0.64, 1.92):
@@ -912,51 +909,50 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
 
     def build_post_kiosk_pad(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         sb = SolidBuilder("vissigen_post_kiosk_pad", mats)
-        # 1) Chamfered Valais granite/gneiss stone plinth (2.65 x 1.25 m, skirted -0.18m!)
-        sb.add_box((2.65, 0.24, 1.25), (0.0, -0.06, 0.0), "stone", bevel=0.03, uv_scale=0.7)
+        # 1) Chamfered Valais granite/gneiss stone plinth (2.65 x 1.25 m, top +0.12m, skirted -0.45m!)
+        sb.add_box((2.65, 0.57, 1.25), (0.0, -0.165, 0.0), "stone", bevel=0.03, uv_scale=0.7)
+        dy_p = 0.06
 
         # 2) Classic bright-yellow Swiss Post Vetica-style freestanding mailbox (X=-0.78)
         mx = -0.78
-        sb.add_box((0.40, 0.14, 0.34), (mx, 0.12, 0.0), "anthracite", bevel=0.015)  # kick-base
-        sb.add_box((0.46, 1.06, 0.38), (mx, 0.71, 0.0), "post_yellow", bevel=0.055, bevel_segs=2)  # rounded monolith
+        sb.add_box((0.40, 0.14, 0.34), (mx, 0.12 + dy_p, 0.0), "anthracite", bevel=0.015)  # kick-base
+        sb.add_box((0.46, 1.06, 0.38), (mx, 0.71 + dy_p, 0.0), "post_yellow", bevel=0.055, bevel_segs=2)  # rounded monolith
         # Sloped rain hood crown
-        sb.add_box((0.48, 0.10, 0.44), (mx, 1.25, 0.02), "post_yellow", rot_deg=(8.0, 0.0, 0.0), bevel=0.025)
+        sb.add_box((0.48, 0.10, 0.44), (mx, 1.25 + dy_p, 0.02), "post_yellow", rot_deg=(8.0, 0.0, 0.0), bevel=0.025)
         # Recessed dark C4/B4 envelope mail slot mouth + red trim bar
-        sb.add_box((0.34, 0.065, 0.06), (mx, 0.99, 0.185), "rubber_black")
-        sb.add_box((0.38, 0.025, 0.06), (mx, 1.04, 0.195), "accent_red")
+        sb.add_box((0.34, 0.065, 0.06), (mx, 0.99 + dy_p, 0.185), "rubber_black")
+        sb.add_box((0.38, 0.025, 0.06), (mx, 1.04 + dy_p, 0.195), "accent_red")
         # Front & back crisp printed "LA POSTE / DIE POST" graphic panels (non-mirrored, proud of bevel!)
-        sb.add_uv_panel(0.36, 0.48, 0.02, (mx, 0.62, 0.198), "post_mailbox", "post_yellow", back_face=False)
-        sb.add_uv_panel(0.36, 0.48, 0.02, (mx, 0.62, -0.198), "post_mailbox", "post_yellow", back_face=True)
+        sb.add_uv_panel(0.36, 0.48, 0.02, (mx, 0.62 + dy_p, 0.198), "post_mailbox", "post_yellow", back_face=False)
+        sb.add_uv_panel(0.36, 0.48, 0.02, (mx, 0.62 + dy_p, -0.198), "post_mailbox", "post_yellow", back_face=True)
 
         # 3) Forest-green Swiss municipal parcel & notice kiosk (X=+0.45)
-        kx = 0.45
-        # Notice vitrine left section (X=+0.15)
         for px in (-0.28, 0.68):
-            sb.add_box((0.08, 1.98, 0.10), (px, 1.04, 0.0), "kiosk_green", bevel=0.01)
-            sb.add_box((0.14, 0.06, 0.18), (px, 0.08, 0.0), "galv_steel", bevel=0.01)
+            sb.add_box((0.08, 1.98, 0.10), (px, 1.04 + dy_p, 0.0), "kiosk_green", bevel=0.01)
+            sb.add_box((0.14, 0.06, 0.18), (px, 0.08 + dy_p, 0.0), "galv_steel", bevel=0.01)
         # Main framed bulletin cabinet
-        sb.add_box((0.92, 1.28, 0.16), (0.20, 1.24, 0.0), "kiosk_green", bevel=0.015)
+        sb.add_box((0.92, 1.28, 0.16), (0.20, 1.24 + dy_p, 0.0), "kiosk_green", bevel=0.015)
         # Front & back crisp Swiss notice board graphic (non-mirrored!)
-        sb.add_uv_panel(0.80, 1.12, 0.03, (0.20, 1.24, 0.088), "notice_board", "kiosk_green", back_face=False)
-        sb.add_uv_panel(0.80, 1.12, 0.03, (0.20, 1.24, -0.088), "notice_board", "kiosk_green", back_face=True)
+        sb.add_uv_panel(0.80, 1.12, 0.03, (0.20, 1.24 + dy_p, 0.088), "notice_board", "kiosk_green", back_face=False)
+        sb.add_uv_panel(0.80, 1.12, 0.03, (0.20, 1.24 + dy_p, -0.088), "notice_board", "kiosk_green", back_face=True)
         # Mini parcel locker cabinet attached on right (+0.96)
-        sb.add_box((0.46, 1.38, 0.42), (0.96, 0.74, 0.0), "kiosk_green", bevel=0.02)
+        sb.add_box((0.46, 1.38, 0.42), (0.96, 0.74 + dy_p, 0.0), "kiosk_green", bevel=0.02)
         for dy in (0.34, 0.70, 1.06):
-            sb.add_box((0.38, 0.28, 0.02), (0.96, dy, 0.212), "kiosk_door", bevel=0.004)
-            sb.add_box((0.03, 0.08, 0.02), (1.10, dy, 0.224), "galv_steel")
+            sb.add_box((0.38, 0.28, 0.02), (0.96, dy + dy_p, 0.212), "kiosk_door", bevel=0.004)
+            sb.add_box((0.03, 0.08, 0.02), (1.10, dy + dy_p, 0.224), "galv_steel")
         # Yellow keypad panel accent
-        sb.add_box((0.12, 0.14, 0.02), (0.96, 1.26, 0.218), "post_yellow", bevel=0.005)
+        sb.add_box((0.12, 0.14, 0.02), (0.96, 1.26 + dy_p, 0.218), "post_yellow", bevel=0.005)
         # Continuous overhanging zinc/anthracite drip roof spanning vitrine + parcel locker
-        sb.add_box((1.68, 0.08, 0.62), (0.48, 2.04, 0.0), "anthracite", rot_deg=(6.0, 0.0, 0.0), bevel=0.015)
+        sb.add_box((1.68, 0.08, 0.62), (0.48, 2.04 + dy_p, 0.0), "anthracite", rot_deg=(6.0, 0.0, 0.0), bevel=0.015)
         return sb.finalize()
 
     def build_alpine_courtyard_grove(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         sb = SolidBuilder("vissigen_alpine_courtyard_grove", mats)
-        # 1) Low granite-cobble curb ring around soil/mulch bed (3.2 x 2.3 m, skirted -0.18m!)
-        sb.add_cyl(1.42, 1.48, 0.20, (-0.15, -0.04, 0.0), "soil", segs=14, smooth=False, uv_scale=0.6)
+        # 1) Low granite-cobble curb ring around soil/mulch bed (3.2 x 2.3 m, skirted -0.42m!)
+        sb.add_cyl(1.42, 1.48, 0.48, (-0.15, -0.18, 0.0), "soil", segs=14, smooth=False, uv_scale=0.6)
         for i in range(14):
             a = (i / 14.0) * math.tau
-            sb.add_box((0.64, 0.24, 0.18), (-0.15 + math.cos(a) * 1.46, -0.02, math.sin(a) * 1.46),
+            sb.add_box((0.64, 0.52, 0.18), (-0.15 + math.cos(a) * 1.46, -0.16, math.sin(a) * 1.46),
                        "stone", rot_deg=(0.0, -math.degrees(a) + 90.0, 0.0), bevel=0.02, uv_scale=0.7)
         # Flat stepping stone at front edge
         sb.add_box((0.52, 0.08, 0.38), (0.32, 0.05, 0.92), "stone", rot_deg=(0.0, 14.0, 0.0), bevel=0.02)
@@ -1006,8 +1002,8 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         # 1) Precast concrete architectural bench (X=-0.82, length 1.92m)
         bx = -0.82
         for lx in (bx - 0.76, bx + 0.76):
-            # Skirted concrete leg plinths (-0.16m below Y=0)
-            sb.add_box((0.18, 0.58, 0.54), (lx, 0.13, 0.0), "concrete", bevel=0.018, uv_scale=0.7)
+            # Skirted concrete leg plinths (-0.42m below Y=0)
+            sb.add_box((0.18, 0.84, 0.54), (lx, 0.0, 0.0), "concrete", bevel=0.018, uv_scale=0.7)
         # Galvanized steel seat & backrest support ribs
         for lx in (bx - 0.76, bx, bx + 0.76):
             sb.add_box((0.045, 0.06, 0.52), (lx, 0.43, 0.02), "galv_steel")
@@ -1024,9 +1020,9 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             sb.add_box((0.045, 0.04, 0.36), (lx, 0.64, 0.02), "anthracite", bevel=0.006)
             sb.add_box((0.045, 0.20, 0.045), (lx, 0.54, 0.16), "anthracite")
 
-        # 2) Precast concrete trough planter (X=+1.06, 1.56 x 0.76 x 0.54 m, skirted -0.16m!)
+        # 2) Precast concrete trough planter (X=+1.06, 1.56 x 0.76 x 0.54 m, skirted -0.42m!)
         px = 1.06
-        sb.add_box((1.56, 0.16, 0.76), (px, -0.08, 0.0), "concrete", bevel=0.015, uv_scale=0.6)  # skirted base reveal
+        sb.add_box((1.56, 0.42, 0.76), (px, -0.21, 0.0), "concrete", bevel=0.015, uv_scale=0.6)  # skirted base reveal
         sb.add_box((1.62, 0.48, 0.80), (px, 0.24, 0.0), "concrete", bevel=0.022, uv_scale=0.6)
         sb.add_box((1.42, 0.08, 0.60), (px, 0.46, 0.0), "soil", uv_scale=0.9)
         # Organic multi-lobed trimmed Swiss boxwood hedge (NOT a smooth box!)
@@ -1039,10 +1035,10 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
 
     def build_crosswalk_zone30_beacon(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         sb = SolidBuilder("vissigen_crosswalk_zone30_beacon", mats)
-        # 1) Low tactile Valais granite refuge island kerb pad (1.35 x 0.86 m, skirted -0.18m!)
-        sb.add_box((1.35, 0.26, 0.86), (0.0, -0.05, 0.0), "stone", bevel=0.035, uv_scale=0.7)
+        # 1) Low tactile Valais granite refuge island kerb pad (1.35 x 0.86 m, top +0.10m, skirted -0.45m!)
+        sb.add_box((1.35, 0.55, 0.86), (0.0, -0.175, 0.0), "stone", bevel=0.035, uv_scale=0.7)
         # Small white curb reflector nose bar on front
-        sb.add_box((0.86, 0.045, 0.06), (0.0, 0.085, 0.38), "reflective_white", bevel=0.008)
+        sb.add_box((0.86, 0.045, 0.06), (0.0, 0.105, 0.38), "reflective_white", bevel=0.008)
 
         # 2) Tapered black-and-white striped Swiss flexible safety bollard (X=-0.38)
         bx = -0.38
@@ -1567,6 +1563,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                 pts.append((x + sx * rx + sz * fx, z + sx * rz + sz * fz))
 
         walk_count = 0
+        rstr_hit_count = 0
         dem_ys = []
         rstr_ys = []
         for px, pz in pts:
@@ -1576,6 +1573,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                 return False, "water", "terrain", 0.0, 0.0
             rs = rstr.sample(px, pz)
             if rs is not None:
+                rstr_hit_count += 1
                 if rs[1] in FORBIDDEN_SURFS or (rs[2] & CARRIAGEWAY_FEAT_MASK):
                     return False, f"rstr_{rs[1]}", "terrain", 0.0, 0.0
                 if rs[1] in (2, 4):
@@ -1601,21 +1599,26 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                 return False, "steep", "terrain", 0.0, 0.0
             dem_ys.append(sample_hm(px, pz))
 
-        # Ground consistently to sidewalk deck if center & most samples sit on RSTR sidewalk/plaza
-        rs_c = rstr.sample(x, z)
-        use_street = (rs_c is not None and rs_c[1] in (2, 4) and walk_count >= 6 and allow_rstr_walk)
-        if use_street:
+        # Strict non-straddling rule: either ALL 9 points on RSTR walkable deck OR ALL 9 points off RSTR on flat terrain!
+        if walk_count == len(pts) and allow_rstr_walk:
+            rs_c = rstr.sample(x, z)
+            if rs_c is None or rs_c[1] not in (2, 4):
+                return False, "straddle", "street", 0.0, 0.0
             cy = float(rs_c[0])
             ys = rstr_ys
             grounding = "street"
-        else:
+            if (max(ys) - min(ys)) > 0.12:
+                return False, "uneven_street", grounding, cy, 0.0
+        elif rstr_hit_count == 0:
             cy = sample_hm(x, z)
             ys = dem_ys
             grounding = "terrain"
-        if max(abs(py - cy) for py in ys) > max_corner_drop:
-            return False, "uneven", grounding, cy, 0.0
+            if (max(ys) - min(ys)) > 0.15:
+                return False, "uneven_terrain", grounding, cy, 0.0
+        else:
+            return False, "straddle", "terrain", 0.0, 0.0
         min_y = min(ys)
-        y_off = min(0.0, min_y - cy) - 0.05
+        y_off = min(0.0, min_y - cy) - 0.03
         return True, "ok", grounding, round(cy, 3), round(y_off, 3)
 
     # Sub-district label helper for clean neighborhood organization
