@@ -1559,11 +1559,29 @@ def build_all_ronquoz(mats: dict[str, bpy.types.Material]) -> tuple[list[dict], 
     # Programmatically validate & scatter grounded props across Ronquoz asphalt/plaza lots
     rstr = RstrIndex(SION_DIR / "streets_sion.rstr")
     rcga_boxes = load_ronquoz_rcga_boxes()
+    trees_xyr: list[tuple[float, float, float]] = []
+    trees_bin = SION_DIR / "trees_sion.bin"
+    if trees_bin.exists():
+        tb = trees_bin.read_bytes()
+        _, _, tcnt, _ = struct.unpack_from("<4sIII", tb, 0)
+        for ti in range(tcnt):
+            _, _, _, tx, _, tz, _, _, tr, _, _ = struct.unpack_from("<HBBffffffBB", tb, 16 + ti * 30)
+            if -520.0 <= tx <= -120.0 and 520.0 <= tz <= 740.0:
+                trees_xyr.append((tx, tz, tr))
 
     def try_place(asset: str, x: float, z: float, yaw_deg: float, placed_aabbs: list) -> dict | None:
         hw, hd = PROP_HALF_EXTENTS[asset]
         rad = math.radians(yaw_deg)
         ca, sa = math.cos(rad), math.sin(rad)
+        # Reject any prop intersecting a baked tree trunk/crown clearance in trees_sion.bin
+        for tx, tz, tr in trees_xyr:
+            dx, dz = tx - x, tz - z
+            lx = dx * ca - dz * sa
+            lz = dx * sa + dz * ca
+            ox = max(0.0, abs(lx) - hw)
+            oz = max(0.0, abs(lz) - hd)
+            if math.hypot(ox, oz) < tr + 0.5:
+                return None
         ys = []
         surfs = set()
         for lx in (-hw, 0.0, hw):
@@ -1625,8 +1643,6 @@ def build_all_ronquoz(mats: dict[str, bpy.types.Material]) -> tuple[list[dict], 
         # Cluster 1: Central-North industrial yard (X:-340..-265, Z:560..592)
         ("ronquoz_container_40ft", -308.0, 578.0, 0.0),
         ("ronquoz_flatbed_gantry", -324.0, 574.0, 0.0),
-        ("ronquoz_container_20ft", -290.0, 580.0, 0.0),
-        ("ronquoz_silo_pair",      -276.0, 578.0, 0.0),
         ("ronquoz_cargo_pallets",  -296.0, 573.0, 12.0),
         ("ronquoz_cargo_pallets",  -316.0, 583.0, -8.0),
         ("ronquoz_security_fence", -300.0, 585.0, 0.0),
