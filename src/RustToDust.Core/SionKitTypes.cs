@@ -53,7 +53,8 @@ namespace RustToDust.Core
             int renderVer,
             StagedKitInstance[][] slotInstances,
             int totalInstanceCount,
-            IReadOnlyDictionary<string, StagedKitInstance[]>? optionalSlotInstances = null)
+            IReadOnlyDictionary<string, StagedKitInstance[]>? optionalSlotInstances = null,
+            ulong[]? buildingCollapsedMasks = null)
         {
             Tx = tx;
             Tz = tz;
@@ -61,6 +62,7 @@ namespace RustToDust.Core
             SlotInstances = slotInstances;
             TotalInstanceCount = totalInstanceCount;
             OptionalSlotInstances = optionalSlotInstances;
+            BuildingCollapsedMasks = buildingCollapsedMasks;
         }
 
         public int Tx { get; }
@@ -68,6 +70,7 @@ namespace RustToDust.Core
         public int RenderVer { get; }
         public StagedKitInstance[][] SlotInstances { get; }
         public IReadOnlyDictionary<string, StagedKitInstance[]>? OptionalSlotInstances { get; }
+        public ulong[]? BuildingCollapsedMasks { get; }
         public int TotalInstanceCount { get; }
         public bool IsEmpty => TotalInstanceCount == 0;
 

@@ -92,6 +92,15 @@ namespace RustToDust.Core
         public bool IsEmpty => Positions.Length == 0 || CwIndices.Length == 0;
     }
 
+    public delegate void KitSlotInstanceEmitter(int slotIndex, in StagedKitInstance inst);
+    public delegate void KitOptionalInstanceEmitter(string variantKey, in StagedKitInstance inst);
+
+    public readonly record struct CollapsedZoneCluster(
+        ulong ZoneMask,
+        Vector3 BoundsMin,
+        Vector3 BoundsMax,
+        bool IsBaseCluster);
+
     /// <summary>
     /// Pure-C# Sion visual tile staging builders shared by both async background workers and
     /// synchronous main-thread flushes (<c>Smoke.tscn</c>, <c>--showcase</c>, <c>--ref-pose</c>).
@@ -565,10 +574,10 @@ namespace RustToDust.Core
             Dictionary<string, List<StagedKitInstance>>? optionalSlotLists = null;
             NearbyWallIndex? wallIndex = null;
             int totalCount = 0;
+            var buildingCollapsedMasks = new ulong[tile.Buildings.Length];
 
-            void EmitInstance(SionKitId kit, SionKitPieceRole role, in StagedKitInstance inst)
+            void EmitSlot(int slot, in StagedKitInstance inst)
             {
-                int slot = SionKitCatalog.SlotIndex(kit, role);
                 var list = slotLists[slot];
                 if (list is null)
                 {
@@ -595,18 +604,444 @@ namespace RustToDust.Core
             {
                 ref readonly var bh = ref tile.Buildings[bi];
                 ushort buildingId = bh.BuildingId;
+                ulong collapsedMask = snapshot is not null
+                    ? snapshot.GetCollapsedMaskForTileSlot(bi, buildingId)
+                    : (destruction is not null ? destruction.GetCollapsedMask(buildingId) : 0UL);
+                buildingCollapsedMasks[bi] = collapsedMask;
+
+                int zoneCount = bh.ZoneCount;
+                ulong allMask = zoneCount >= 64 ? ulong.MaxValue : (zoneCount <= 0 ? 0UL : ((1UL << zoneCount) - 1UL));
+                ulong targetZoneMask = allMask & ~collapsedMask;
+                if (targetZoneMask == 0UL)
+                {
+                    continue;
+                }
+
+                StageBuildingZoneKitInstancesCore(
+                    catalog,
+                    tile,
+                    bi,
+                    targetZoneMask,
+                    occlusionCollapsedMask: collapsedMask,
+                    deferQuoinZoneMask: 0UL,
+                    destruction,
+                    snapshot,
+                    terrain,
+                    ref wallIndex,
+                    EmitSlot,
+                    EmitOptionalInstance);
+            }
+
+            var finalSlots = new StagedKitInstance[SionKitCatalog.TotalSlotCount][];
+            for (int i = 0; i < finalSlots.Length; i++)
+            {
+                finalSlots[i] = slotLists[i] is { Count: > 0 } list
+                    ? list.ToArray()
+                    : Array.Empty<StagedKitInstance>();
+            }
+
+            Dictionary<string, StagedKitInstance[]>? finalOptionalSlots = null;
+            if (optionalSlotLists is { Count: > 0 })
+            {
+                finalOptionalSlots = new Dictionary<string, StagedKitInstance[]>(optionalSlotLists.Count, StringComparer.Ordinal);
+                foreach (var kv in optionalSlotLists)
+                {
+                    if (kv.Value.Count > 0)
+                    {
+                        finalOptionalSlots[kv.Key] = kv.Value.ToArray();
+                    }
+                }
+            }
+
+            return new StagedKitTile(tx, tz, renderVer, finalSlots, totalCount, finalOptionalSlots, buildingCollapsedMasks);
+        }
+
+        /// <summary>
+        /// Single-authority Brokkr architectural kit placement helper shared by static city tiles
+        /// (<see cref="BuildKitTileCore"/>) and collapsing structural assemblies.
+        /// </summary>
+        public static void StageBuildingZoneKitInstances(
+            SionCityCatalog catalog,
+            int buildingId,
+            ulong zoneMask,
+            TerrainField? terrain,
+            KitSlotInstanceEmitter emitSlot,
+            KitOptionalInstanceEmitter emitOptional,
+            SionCityDestructionState? destruction = null,
+            ulong previouslyCollapsedMask = 0UL,
+            ulong newlyCollapsedTotalMask = 0UL)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+            ArgumentNullException.ThrowIfNull(emitSlot);
+            ArgumentNullException.ThrowIfNull(emitOptional);
+            if ((uint)buildingId >= (uint)catalog.Buildings.Count || zoneMask == 0UL)
+            {
+                return;
+            }
+
+            var bm = catalog.Buildings[buildingId];
+            if (!catalog.TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) || tile is null)
+            {
+                return;
+            }
+
+            int bi = -1;
+            for (int i = 0; i < tile.Buildings.Length; i++)
+            {
+                if (tile.Buildings[i].BuildingId == buildingId)
+                {
+                    bi = i;
+                    break;
+                }
+            }
+            if (bi < 0)
+            {
+                return;
+            }
+
+            ulong totalCollapsedNow = destruction is not null ? destruction.GetCollapsedMask((ushort)buildingId) : 0UL;
+            ulong standingMask = destruction is not null ? ~totalCollapsedNow : 0UL;
+            ulong deferQuoinMask = newlyCollapsedTotalMask != 0UL
+                ? (standingMask | (newlyCollapsedTotalMask & ~zoneMask))
+                : 0UL;
+
+            NearbyWallIndex? wallIndex = null;
+            StageBuildingZoneKitInstancesCore(
+                catalog,
+                tile,
+                bi,
+                targetZoneMask: zoneMask,
+                occlusionCollapsedMask: previouslyCollapsedMask,
+                deferQuoinZoneMask: deferQuoinMask,
+                destruction,
+                snapshot: null,
+                terrain,
+                ref wallIndex,
+                emitSlot,
+                emitOptional);
+        }
+
+        /// <summary>
+        /// Deterministically partitions <paramref name="newlyCollapsedMask"/> into 1..4 connected
+        /// (or sheared) structural zone clusters for hybrid falling assemblies.
+        /// </summary>
+        public static int ClusterCollapsedZones(
+            SionCityCatalog catalog,
+            ushort buildingId,
+            ulong newlyCollapsedMask,
+            Vector3 leanDirXz,
+            uint collapseSeed,
+            Span<CollapsedZoneCluster> outClusters)
+        {
+            if (newlyCollapsedMask == 0UL || outClusters.Length == 0 || buildingId >= catalog.Buildings.Count)
+            {
+                return 0;
+            }
+
+            var bm = catalog.Buildings[buildingId];
+            var zones = catalog.GetZonesForBuilding(buildingId);
+            int zoneCount = Math.Min((int)bm.ZoneCount, zones.Length);
+            if (zoneCount <= 0)
+            {
+                return 0;
+            }
+
+            Span<int> zoneIndices = stackalloc int[64];
+            int activeCount = 0;
+            ulong validMask = 0UL;
+            for (int z = 0; z < zoneCount; z++)
+            {
+                ulong bit = 1UL << z;
+                if ((newlyCollapsedMask & bit) != 0UL)
+                {
+                    zoneIndices[activeCount++] = z;
+                    validMask |= bit;
+                }
+            }
+            if (activeCount == 0)
+            {
+                return 0;
+            }
+
+            // 1. Connected components via SupportMask within newlyCollapsedMask
+            Span<ulong> compMasks = stackalloc ulong[64];
+            Span<Vector3> compMins = stackalloc Vector3[64];
+            Span<Vector3> compMaxs = stackalloc Vector3[64];
+            int compCount = 0;
+            ulong visited = 0UL;
+            Span<int> queue = stackalloc int[64];
+
+            for (int i = 0; i < activeCount; i++)
+            {
+                int startZ = zoneIndices[i];
+                ulong startBit = 1UL << startZ;
+                if ((visited & startBit) != 0UL)
+                {
+                    continue;
+                }
+
+                int qHead = 0;
+                int qTail = 0;
+                queue[qTail++] = startZ;
+                visited |= startBit;
+                ulong cMask = 0UL;
+                var cMin = new Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+                var cMax = new Vector3(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+
+                while (qHead < qTail)
+                {
+                    int cur = queue[qHead++];
+                    ulong curBit = 1UL << cur;
+                    cMask |= curBit;
+                    ref readonly var cz = ref zones[cur];
+                    cMin = Vector3.Min(cMin, cz.BoundsMin);
+                    cMax = Vector3.Max(cMax, cz.BoundsMax);
+
+                    ulong curSup = cz.SupportMask & validMask;
+                    for (int j = 0; j < activeCount; j++)
+                    {
+                        int other = zoneIndices[j];
+                        ulong otherBit = 1UL << other;
+                        if ((visited & otherBit) != 0UL)
+                        {
+                            continue;
+                        }
+                        if ((curSup & otherBit) != 0UL || (zones[other].SupportMask & curBit) != 0UL)
+                        {
+                            visited |= otherBit;
+                            queue[qTail++] = other;
+                        }
+                    }
+                }
+
+                compMasks[compCount] = cMask;
+                compMins[compCount] = cMin;
+                compMaxs[compCount] = cMax;
+                compCount++;
+            }
+
+            // 2. Merge smallest component into nearest neighbor if > 4 components
+            while (compCount > 4)
+            {
+                int smallestIdx = 0;
+                int smallestPop = int.MaxValue;
+                for (int i = 0; i < compCount; i++)
+                {
+                    int pop = System.Numerics.BitOperations.PopCount(compMasks[i]);
+                    if (pop < smallestPop)
+                    {
+                        smallestPop = pop;
+                        smallestIdx = i;
+                    }
+                }
+
+                Vector3 sCenter = 0.5f * (compMins[smallestIdx] + compMaxs[smallestIdx]);
+                int bestNeighbor = smallestIdx == 0 ? 1 : 0;
+                float bestDistSq = float.PositiveInfinity;
+                for (int i = 0; i < compCount; i++)
+                {
+                    if (i == smallestIdx) continue;
+                    Vector3 nCenter = 0.5f * (compMins[i] + compMaxs[i]);
+                    float d2 = Vector3.DistanceSquared(sCenter, nCenter);
+                    if (d2 < bestDistSq)
+                    {
+                        bestDistSq = d2;
+                        bestNeighbor = i;
+                    }
+                }
+
+                compMasks[bestNeighbor] |= compMasks[smallestIdx];
+                compMins[bestNeighbor] = Vector3.Min(compMins[bestNeighbor], compMins[smallestIdx]);
+                compMaxs[bestNeighbor] = Vector3.Max(compMaxs[bestNeighbor], compMaxs[smallestIdx]);
+
+                int last = compCount - 1;
+                if (smallestIdx != last)
+                {
+                    compMasks[smallestIdx] = compMasks[last];
+                    compMins[smallestIdx] = compMins[last];
+                    compMaxs[smallestIdx] = compMaxs[last];
+                }
+                compCount--;
+            }
+
+            // 3. Deterministic split of giant component (>= 6 zones) into 2..4 shearing assemblies
+            Vector3 leanNorm = new Vector3(leanDirXz.X, 0f, leanDirXz.Z);
+            float leanLenSq = leanNorm.LengthSquared();
+            leanNorm = leanLenSq > 1e-6f ? leanNorm / MathF.Sqrt(leanLenSq) : Vector3.UnitX;
+            Vector3 perpNorm = new Vector3(-leanNorm.Z, 0f, leanNorm.X);
+
+            if (compCount == 1 && System.Numerics.BitOperations.PopCount(compMasks[0]) >= 6 && outClusters.Length >= 2)
+            {
+                ulong giantMask = compMasks[0];
+                int totalZonesInGiant = System.Numerics.BitOperations.PopCount(giantMask);
+                int maxAllowed = Math.Min(4, outClusters.Length);
+                int targetParts = totalZonesInGiant >= 12 && maxAllowed >= 3
+                    ? (int)(2u + (collapseSeed % (uint)(maxAllowed - 1)))
+                    : Math.Min(2 + (int)(collapseSeed & 1u), maxAllowed);
+                if (targetParts < 2) targetParts = 2;
+
+                float yMin = float.PositiveInfinity, yMax = float.NegativeInfinity;
+                float pMin = float.PositiveInfinity, pMax = float.NegativeInfinity;
+                Span<int> gZones = stackalloc int[64];
+                int gCount = 0;
+                for (int z = 0; z < zoneCount; z++)
+                {
+                    if ((giantMask & (1UL << z)) == 0UL) continue;
+                    gZones[gCount++] = z;
+                    Vector3 zc = 0.5f * (zones[z].BoundsMin + zones[z].BoundsMax);
+                    if (zc.Y < yMin) yMin = zc.Y;
+                    if (zc.Y > yMax) yMax = zc.Y;
+                    float p = Vector3.Dot(zc, perpNorm);
+                    if (p < pMin) pMin = p;
+                    if (p > pMax) pMax = p;
+                }
+
+                float yMid = 0.5f * (yMin + yMax);
+                float pMid = 0.5f * (pMin + pMax);
+                bool canSplitY = (yMax - yMin) >= 4.2f;
+                bool canSplitPerp = (pMax - pMin) >= 3.2f;
+
+                Span<ulong> subMasks = stackalloc ulong[4];
+                subMasks.Clear();
+                if (targetParts >= 3 && canSplitY && canSplitPerp)
+                {
+                    for (int i = 0; i < gCount; i++)
+                    {
+                        int z = gZones[i];
+                        Vector3 zc = 0.5f * (zones[z].BoundsMin + zones[z].BoundsMax);
+                        int bucket = (zc.Y >= yMid ? 2 : 0) | (Vector3.Dot(zc, perpNorm) >= pMid ? 1 : 0);
+                        subMasks[bucket] |= 1UL << z;
+                    }
+                }
+                else
+                {
+                    bool splitByY = canSplitY && (!canSplitPerp || ((collapseSeed & 1u) == 0u));
+                    for (int i = 0; i < gCount; i++)
+                    {
+                        int z = gZones[i];
+                        Vector3 zc = 0.5f * (zones[z].BoundsMin + zones[z].BoundsMax);
+                        bool upper = splitByY ? (zc.Y >= yMid) : (Vector3.Dot(zc, perpNorm) >= pMid);
+                        subMasks[upper ? 1 : 0] |= 1UL << z;
+                    }
+                }
+
+                // Pack non-empty sub-clusters
+                int packed = 0;
+                for (int b = 0; b < 4; b++)
+                {
+                    if (subMasks[b] != 0UL)
+                    {
+                        compMasks[packed++] = subMasks[b];
+                    }
+                }
+
+                // Merge if more than targetParts (e.g. 4->3 when targetParts==3)
+                while (packed > targetParts)
+                {
+                    int smallA = packed - 1;
+                    int smallB = packed - 2;
+                    for (int i = 0; i < packed; i++)
+                    {
+                        if (System.Numerics.BitOperations.PopCount(compMasks[i]) < System.Numerics.BitOperations.PopCount(compMasks[smallA]))
+                        {
+                            smallA = i;
+                        }
+                    }
+                    smallB = smallA == 0 ? 1 : 0;
+                    for (int i = 0; i < packed; i++)
+                    {
+                        if (i != smallA && System.Numerics.BitOperations.PopCount(compMasks[i]) < System.Numerics.BitOperations.PopCount(compMasks[smallB]))
+                        {
+                            smallB = i;
+                        }
+                    }
+                    compMasks[smallB] |= compMasks[smallA];
+                    if (smallA != packed - 1)
+                    {
+                        compMasks[smallA] = compMasks[packed - 1];
+                    }
+                    packed--;
+                }
+
+                // Guaranteed deterministic fallback split if spatial midpoint collapsed everything into 1 bucket
+                if (packed < 2)
+                {
+                    ulong lo = 0UL;
+                    ulong hi = 0UL;
+                    int half = gCount / 2;
+                    for (int i = 0; i < gCount; i++)
+                    {
+                        if (i < half) lo |= 1UL << gZones[i];
+                        else hi |= 1UL << gZones[i];
+                    }
+                    if (lo != 0UL && hi != 0UL)
+                    {
+                        compMasks[0] = lo;
+                        compMasks[1] = hi;
+                        packed = 2;
+                    }
+                }
+
+                compCount = packed;
+            }
+
+            int outCount = Math.Min(compCount, outClusters.Length);
+            for (int c = 0; c < outCount; c++)
+            {
+                ulong m = compMasks[c];
+                var bMin = new Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+                var bMax = new Vector3(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+                for (int z = 0; z < zoneCount; z++)
+                {
+                    if ((m & (1UL << z)) == 0UL) continue;
+                    bMin = Vector3.Min(bMin, zones[z].BoundsMin);
+                    bMax = Vector3.Max(bMax, zones[z].BoundsMax);
+                }
+                bool isBase = bMin.Y <= bm.GroundY + 5.5f;
+                outClusters[c] = new CollapsedZoneCluster(m, bMin, bMax, isBase);
+            }
+            return outCount;
+        }
+
+        private static void StageBuildingZoneKitInstancesCore(
+            SionCityCatalog catalog,
+            RcgaTileGeometry tile,
+            int bi,
+            ulong targetZoneMask,
+            ulong occlusionCollapsedMask,
+            ulong deferQuoinZoneMask,
+            SionCityDestructionState? destruction,
+            SionTileKitSnapshot? snapshot,
+            TerrainField? terrain,
+            ref NearbyWallIndex? wallIndex,
+            KitSlotInstanceEmitter emitSlot,
+            KitOptionalInstanceEmitter emitOptional)
+        {
+            void EmitInstance(SionKitId kit, SionKitPieceRole role, in StagedKitInstance inst)
+            {
+                emitSlot(SionKitCatalog.SlotIndex(kit, role), in inst);
+            }
+
+            void EmitOptionalInstance(string variantKey, in StagedKitInstance inst)
+            {
+                emitOptional(variantKey, in inst);
+            }
+
+            {
+                ref readonly var bh = ref tile.Buildings[bi];
+                ushort buildingId = bh.BuildingId;
                 var bm = catalog.Buildings[buildingId];
 
                 if (!IsBuildingKitEligible(in bm, out var kitId))
                 {
-                    continue;
+                    return;
                 }
 
                 var zones = catalog.GetZonesForBuilding(buildingId);
                 int zoneCount = Math.Min((int)bh.ZoneCount, zones.Length);
                 if (zoneCount == 0)
                 {
-                    continue;
+                    return;
                 }
 
                 // Identify lowest exterior WallBay (across ALL exterior walls, including bespoke arcades)
@@ -635,12 +1070,9 @@ namespace RustToDust.Core
                 }
                 if (eligibleZoneMask == 0UL || !float.IsFinite(minExteriorWallY))
                 {
-                    continue;
+                    return;
                 }
 
-                ulong collapsedMask = snapshot is not null
-                    ? snapshot.GetCollapsedMaskForTileSlot(bi, buildingId)
-                    : (destruction is not null ? destruction.GetCollapsedMask(buildingId) : 0UL);
                 bool bldgHasDecomp = snapshot is not null
                     ? snapshot.HasBuildingDecomposedCellsForTileSlot(bi, buildingId)
                     : (destruction is not null && destruction.HasBuildingDecomposedCells(buildingId));
@@ -673,12 +1105,12 @@ namespace RustToDust.Core
                 List<WallBaySegment>? topStoryWallSegs = null;
                 ulong kitCoveredMask = GetKitCoveredZoneMask(catalog, buildingId);
                 HashSet<int>? occludedSegKeys = FindOccludedInnerSegments(
-                    catalog, buildingId, topo, zoneCount, eligibleZoneMask, collapsedMask,
+                    catalog, buildingId, topo, zoneCount, eligibleZoneMask, occlusionCollapsedMask,
                     buildingHasAnyGroundEntryFlag, minExteriorWallY, out var partialOccludedSpans);
 
                 for (int z = 0; z < zoneCount; z++)
                 {
-                    if ((eligibleZoneMask & (1UL << z)) == 0UL || (collapsedMask & (1UL << z)) != 0UL)
+                    if ((eligibleZoneMask & (1UL << z)) == 0UL || (targetZoneMask & (1UL << z)) == 0UL)
                     {
                         continue;
                     }
@@ -812,7 +1244,7 @@ namespace RustToDust.Core
                                 Vector3 pos = seg.LocalToWorld(0.5f * (u0 + u1), y0, 0f);
                                 if (noAwningKey is not null)
                                 {
-                                    wallIndex ??= NearbyWallIndex.BuildForTile(catalog, tx, tz);
+                                    wallIndex ??= NearbyWallIndex.BuildForTile(catalog, tile.Tx, tile.Tz);
                                     isNarrowAlley = wallIndex.HasOpposingWallWithin(buildingId, pos, seg.N_Out, y0, y1, NarrowAlleyNoAwningClearWidthM);
                                 }
 
@@ -985,7 +1417,7 @@ namespace RustToDust.Core
                 }
 
                 StageRoofAccessories(
-                    tile, bi, in bm, kitId, buildingId, zones, zoneCount, collapsedMask,
+                    tile, bi, in bm, kitId, buildingId, zones, zoneCount, targetZoneMask,
                     topStoryWallSegs, firstResolvedWallPal, isCivic, facadeStyle, shutterAwningB, slotA,
                     EmitOptionalInstance);
 
@@ -997,11 +1429,22 @@ namespace RustToDust.Core
                     for (int qi = 0; qi < quoins.Length; qi++)
                     {
                         ref readonly var qn = ref quoins[qi];
-                        bool aValid = qn.ZoneA < zoneCount && (eligibleZoneMask & (1UL << qn.ZoneA)) != 0UL && (collapsedMask & (1UL << qn.ZoneA)) == 0UL;
-                        bool bValid = qn.ZoneB < zoneCount && (eligibleZoneMask & (1UL << qn.ZoneB)) != 0UL && (collapsedMask & (1UL << qn.ZoneB)) == 0UL;
+                        bool aEligible = qn.ZoneA < zoneCount && (eligibleZoneMask & (1UL << qn.ZoneA)) != 0UL;
+                        bool bEligible = qn.ZoneB < zoneCount && (eligibleZoneMask & (1UL << qn.ZoneB)) != 0UL;
+                        bool aValid = aEligible && (targetZoneMask & (1UL << qn.ZoneA)) != 0UL;
+                        bool bValid = bEligible && (targetZoneMask & (1UL << qn.ZoneB)) != 0UL;
                         if (!aValid && !bValid)
                         {
                             continue;
+                        }
+                        if (deferQuoinZoneMask != 0UL)
+                        {
+                            bool aDefer = aEligible && (deferQuoinZoneMask & (1UL << qn.ZoneA)) != 0UL;
+                            bool bDefer = bEligible && (deferQuoinZoneMask & (1UL << qn.ZoneB)) != 0UL;
+                            if (aDefer || bDefer)
+                            {
+                                continue;
+                            }
                         }
 
                         float qSpanY = qn.YTop - qn.YBot;
@@ -1044,29 +1487,6 @@ namespace RustToDust.Core
                     }
                 }
             }
-
-            var finalSlots = new StagedKitInstance[SionKitCatalog.TotalSlotCount][];
-            for (int i = 0; i < finalSlots.Length; i++)
-            {
-                finalSlots[i] = slotLists[i] is { Count: > 0 } list
-                    ? list.ToArray()
-                    : Array.Empty<StagedKitInstance>();
-            }
-
-            Dictionary<string, StagedKitInstance[]>? finalOptionalSlots = null;
-            if (optionalSlotLists is { Count: > 0 })
-            {
-                finalOptionalSlots = new Dictionary<string, StagedKitInstance[]>(optionalSlotLists.Count, StringComparer.Ordinal);
-                foreach (var kv in optionalSlotLists)
-                {
-                    if (kv.Value.Count > 0)
-                    {
-                        finalOptionalSlots[kv.Key] = kv.Value.ToArray();
-                    }
-                }
-            }
-
-            return new StagedKitTile(tx, tz, renderVer, finalSlots, totalCount, finalOptionalSlots);
         }
 
         private static bool IsKitEligibleWallZone(in CgaZoneMeta zm) =>
@@ -1353,7 +1773,7 @@ namespace RustToDust.Core
             ushort buildingId,
             ReadOnlySpan<CgaZoneMeta> zones,
             int zoneCount,
-            ulong collapsedMask,
+            ulong targetZoneMask,
             List<WallBaySegment>? topStoryWallSegs,
             byte wallPal,
             bool isCivic,
@@ -1374,7 +1794,7 @@ namespace RustToDust.Core
             int firstRoofIdx = -1;
             for (int z = 0; z < zoneCount; z++)
             {
-                if (zones[z].Kind == CgaZoneKind.RoofSegment && (collapsedMask & (1UL << z)) == 0UL)
+                if (zones[z].Kind == CgaZoneKind.RoofSegment && (targetZoneMask & (1UL << z)) != 0UL)
                 {
                     firstRoofIdx = z;
                     break;
@@ -1407,7 +1827,7 @@ namespace RustToDust.Core
 
                 for (int z = firstRoofIdx; z < zoneCount; z++)
                 {
-                    if (zones[z].Kind != CgaZoneKind.RoofSegment || (collapsedMask & (1UL << z)) != 0UL)
+                    if (zones[z].Kind != CgaZoneKind.RoofSegment || (targetZoneMask & (1UL << z)) == 0UL)
                     {
                         continue;
                     }
@@ -1538,7 +1958,7 @@ namespace RustToDust.Core
             // Flat roofs (RonquozIndustrial, ModernCommercial, VissigenConcrete)
             for (int z = firstRoofIdx; z < zoneCount; z++)
             {
-                if (zones[z].Kind != CgaZoneKind.RoofSegment || (collapsedMask & (1UL << z)) != 0UL)
+                if (zones[z].Kind != CgaZoneKind.RoofSegment || (targetZoneMask & (1UL << z)) == 0UL)
                 {
                     continue;
                 }

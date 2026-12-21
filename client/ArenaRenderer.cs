@@ -145,6 +145,7 @@ public partial class ArenaRenderer : Node3D
     private GpuSparksSystem _gpuSparks = null!;
     private FloodlightRenderer _floodlights = null!;
     private CameraDroneRenderer _cameraDrones = null!;
+    private BuildingCollapseRenderer _buildingCollapse = null!;
     private MeshInstance3D _safeRingMesh = null!;
     private ImmediateMesh _safeRingImm = null!;
 
@@ -251,6 +252,7 @@ public partial class ArenaRenderer : Node3D
     public GpuSparksSystem GpuSparks => _gpuSparks;
     public FloodlightRenderer Floodlights => _floodlights;
     public CameraDroneRenderer CameraDrones => _cameraDrones;
+    public BuildingCollapseRenderer BuildingCollapse => _buildingCollapse;
     internal MultiMeshPartPool PartPool => _partPool;
     internal MultiMesh? PodBowShockMultimesh => _podBowShockMm;
     internal (ArrayMesh CoreMesh, ArrayMesh PetalMesh) GetDropPodMeshesForTest()
@@ -362,6 +364,7 @@ public partial class ArenaRenderer : Node3D
     public void BindFoliageRenderer(FoliageRenderer foliage) => _foliage = foliage;
     public void BindWorldPropRenderer(WorldPropRenderer worldPropRenderer) => _worldPropRenderer = worldPropRenderer;
     public void BindAudioSystem(ArenaAudioSystem audio) => _audio = audio;
+    public void BindWorldCityRenderer(WorldCityRenderer worldCity) => _buildingCollapse?.BindWorldCityRenderer(worldCity);
 
     internal bool TryGetChassisDropVisual(int dropId, out VehicleVisualInstance? visual, out float baseY)
     {
@@ -392,6 +395,8 @@ public partial class ArenaRenderer : Node3D
         _floodlights = new FloodlightRenderer { Name = "Floodlights" };
         _cameraDrones = new CameraDroneRenderer { Name = "CameraDrones" };
         _desertOutposts = new DesertOutpostRenderer { Name = "DesertOutposts" };
+        _buildingCollapse = new BuildingCollapseRenderer { Name = "BuildingCollapse" };
+        _buildingCollapse.BindVolumetrics(_volumetrics);
         _particles.BindTargets(_volumetrics, _gpuSparks);
         AddChild(_staticGroup);
         AddChild(_actorsGroup);
@@ -405,6 +410,7 @@ public partial class ArenaRenderer : Node3D
         AddChild(_floodlights);
         AddChild(_cameraDrones);
         AddChild(_desertOutposts);
+        AddChild(_buildingCollapse);
 
         for (int i = 0; i < _fallingTrees.Length; i++)
         {
@@ -726,6 +732,7 @@ public partial class ArenaRenderer : Node3D
         _partPool.EndFrame();
         StepFallingTrees(dt, camPos, hasCam);
         StepFallingLanterns(dt, camPos, hasCam);
+        _buildingCollapse.Step(dt, state.Terrain);
         _floodlights.Sync(state, dt, camPos, hasCam);
         _cameraDrones.Sync(session, dt, alpha, cam, hasCam, camPos, _gpuSparks);
 
@@ -823,12 +830,14 @@ public partial class ArenaRenderer : Node3D
                 repairedThisBatch = true;
                 ClearFallingTrees();
                 ClearFallingLanterns();
+                _buildingCollapse.ClearAll();
                 _worldPropRenderer?.RepairAllCuratedProps();
                 _worldPropRenderer?.RepairAllStreetLanterns();
             }
             if (events[i] is MatchResetEvent)
             {
                 ClearFallingLanterns();
+                _buildingCollapse.ClearAll();
                 _worldPropRenderer?.SyncCuratedPropStates(state.SionCuratedProps);
                 _worldPropRenderer?.SyncStreetLanternStates(state.SionCuratedProps);
             }
@@ -870,37 +879,7 @@ public partial class ArenaRenderer : Node3D
                     new Vector3(impactPos.X, state.Terrain.SampleHeight(impactPos.X, impactPos.Z), impactPos.Z),
                     Math.Clamp(radiusM * 0.9f, 3.2f, 9.0f));
 
-                int chunkCount = Math.Clamp(6 + newlyCount * 2, 6, 14);
-                ArrayMesh primaryMesh = ResolveArchitecturalDebrisMesh(matClass);
-                ArrayMesh secondaryMesh = matClass == CgaMaterialClass.FortressStone
-                    ? ResolveArchitecturalDebrisMesh(CgaMaterialClass.Masonry)
-                    : ResolveArchitecturalDebrisMesh(CgaMaterialClass.TimberOrGlass);
-
-                for (int k = 0; k < chunkCount; k++)
-                {
-                    ArrayMesh chunkMesh = (k % 3 == 0) ? secondaryMesh : primaryMesh;
-                    Vector3 off = new(
-                        (NextCityDebrisFloat() - 0.5f) * 4.2f,
-                        0.4f + NextCityDebrisFloat() * 3.5f,
-                        (NextCityDebrisFloat() - 0.5f) * 4.2f);
-                    float sx = 0.45f + NextCityDebrisFloat() * 0.85f;
-                    float sy = 0.25f + NextCityDebrisFloat() * 0.65f;
-                    float sz = 0.45f + NextCityDebrisFloat() * 0.85f;
-                    Basis rot = Basis.FromEuler(new Vector3(
-                        NextCityDebrisFloat() * MathF.Tau,
-                        NextCityDebrisFloat() * MathF.Tau,
-                        NextCityDebrisFloat() * MathF.Tau)).Scaled(new Vector3(sx, sy, sz));
-                    Transform3D xf = new(rot, impactPos + off);
-                    _debris.SpawnDetachedPart(
-                        chunkMesh,
-                        xf,
-                        impactPos,
-                        Vector3.Up * (2.2f + NextCityDebrisFloat() * 2.5f),
-                        roleIndex: 2f,
-                        impulseScale: 1.05f,
-                        applyScorch: true,
-                        lifetime: 5.5f);
-                }
+                _buildingCollapse.SpawnFromFractureEvent(state, bfe);
             }
             else if (bfe.DamagedMask != 0UL)
             {
@@ -1737,6 +1716,7 @@ public partial class ArenaRenderer : Node3D
         _partPool.ClearAll();
         _pomDecals.ClearAll();
         _debris.ClearAll();
+        _buildingCollapse.ClearAll();
         _particles.ClearAll();
         _volumetrics.ClearAll();
         _gpuSparks.ClearAll();
