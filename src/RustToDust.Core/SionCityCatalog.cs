@@ -777,7 +777,8 @@ namespace RustToDust.Core
             {
                 return false;
             }
-            if (zm.MaterialClass == CgaMaterialClass.Concrete && bm.MicroZone != CgaMicroZone.Vissigen)
+            if (zm.MaterialClass == CgaMaterialClass.Concrete &&
+                bm.MicroZone is not (CgaMicroZone.Vissigen or CgaMicroZone.ModernCommercial))
             {
                 return false;
             }

@@ -1944,8 +1944,14 @@ public partial class TerrainRenderer : Node3D
         if (RenderingServer.GetRenderingDevice() is not null)
         {
             _sionDemTexRd ??= new Texture2Drd();
-            byte[] demBytes = new byte[sionMap.BaseDem.Length * 2];
-            Buffer.BlockCopy(sionMap.BaseDem, 0, demBytes, 0, demBytes.Length);
+            ushort[] visualDem = sionMap.Streets.BuildVisualShavedDem(
+                sionMap.BaseDem,
+                sionMap.Metadata.GridRes,
+                sionMap.BaseDemMinY,
+                sionMap.BaseDemScale,
+                sionMap.Metadata.SizeMeters);
+            byte[] demBytes = new byte[visualDem.Length * 2];
+            Buffer.BlockCopy(visualDem, 0, demBytes, 0, demBytes.Length);
             _pendingSionDemUpload = demBytes;
             _pendingSionDemRes = sionMap.Metadata.GridRes;
 

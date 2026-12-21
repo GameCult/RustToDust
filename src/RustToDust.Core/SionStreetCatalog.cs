@@ -384,6 +384,265 @@ namespace RustToDust.Core
             return sunk;
         }
 
+        /// <summary>
+        /// Produces a copy of the 0.5 m base DEM with horizontal RSTR street/plaza/alley/apron
+        /// coverage shaved to <c>deckY - 0.14 m</c> (padded by ~0.28 m at deck edges so every
+        /// DEM quad overlapping a deck stays cleanly underneath), preventing uncut 1 px erosion,
+        /// curb_guard, and seam_guard gaps in terrain_cutout_mask.png from poking raw DEM spikes
+        /// through paved urban ground while leaving terrain outside decks and under bridges intact.
+        /// </summary>
+        public ushort[] BuildVisualShavedDem(
+            ushort[] baseDem,
+            int gridRes,
+            float minY,
+            float scale,
+            float sizeMeters)
+        {
+            var shaved = (ushort[])baseDem.Clone();
+            if (PopulatedTileCount == 0 || gridRes < 2 || scale <= 0f || sizeMeters <= 0f || baseDem.Length != gridRes * gridRes)
+            {
+                return shaved;
+            }
+
+            float step = sizeMeters / (gridRes - 1);
+            float invStep = 1f / step;
+            float halfExtent = sizeMeters * 0.5f;
+            float invScale = 1f / scale;
+
+            // Per-tile 0.5 m rasterization of horizontal non-retaining-wall RSTR deck triangles.
+            // Using 0.55-cell barycentric padding ensures every 0.5 m vertex of any terrain quad
+            // touching a paved deck edge is clamped <= deckY - 0.14 m.
+            const float curbSurfNorm = (float)SionStreetSurfaceClass.GraniteCurb / 255f;
+            const float curbEps = 0.5f / 255f;
+            const float padUv = 0.08f; // subtle barycentric pad in triangle space + 0.55 px bbox pad
+            const float sinkDepthM = 0.14f;
+            const float maxPokeClearanceM = 3.20f; // clears up to 2.92 m Place de la Planta terrace spikes while preserving >= 4.5 m railway underpass embankments
+
+            var exactDeckY = new float[gridRes * gridRes];
+            var padDeckY = new float[gridRes * gridRes];
+            var curbDeckY = new float[gridRes * gridRes];
+            var retainingWallMask = new bool[gridRes * gridRes];
+            Array.Fill(exactDeckY, float.PositiveInfinity);
+            Array.Fill(padDeckY, float.PositiveInfinity);
+            Array.Fill(curbDeckY, float.PositiveInfinity);
+
+            for (int tz = 0; tz < TileGrid; tz++)
+            {
+                for (int tx = 0; tx < TileGrid; tx++)
+                {
+                    if (!HasTile(tx, tz) || !TryGetTile(tx, tz, out var tile) || tile is null)
+                    {
+                        continue;
+                    }
+                    int[] indices = tile.CwRenderIndices;
+                    if (indices.Length < 3)
+                    {
+                        continue;
+                    }
+                    Vector3[] pos = tile.Positions;
+                    Vector3[] nrm = tile.Normals;
+                    Vector4[] cols = tile.ColorsRgba;
+
+                    for (int i = 0; i + 2 < indices.Length; i += 3)
+                    {
+                        int i0 = indices[i];
+                        int i1 = indices[i + 1];
+                        int i2 = indices[i + 2];
+
+                        // Skip retaining walls and vertical curbs; keep walkable horizontal decks and curb coping separately
+                        // so 0.14m curb copings never mask lower asphalt/sidewalk deck elevations inside overlap margins.
+                        bool isCurbSurf = MathF.Abs(cols[i0].X - curbSurfNorm) < curbEps;
+                        int hwDm = (int)MathF.Round(cols[i0].W * 255f);
+                        if (isCurbSurf && hwDm == 254)
+                        {
+                            Vector3 wp0 = pos[i0], wp1 = pos[i1], wp2 = pos[i2];
+                            int wx0 = Math.Clamp((int)MathF.Floor((MathF.Min(wp0.X, MathF.Min(wp1.X, wp2.X)) + halfExtent) * invStep) - 1, 0, gridRes - 1);
+                            int wx1 = Math.Clamp((int)MathF.Ceiling((MathF.Max(wp0.X, MathF.Max(wp1.X, wp2.X)) + halfExtent) * invStep) + 1, 0, gridRes - 1);
+                            int wz0 = Math.Clamp((int)MathF.Floor((MathF.Min(wp0.Z, MathF.Min(wp1.Z, wp2.Z)) + halfExtent) * invStep) - 1, 0, gridRes - 1);
+                            int wz1 = Math.Clamp((int)MathF.Ceiling((MathF.Max(wp0.Z, MathF.Max(wp1.Z, wp2.Z)) + halfExtent) * invStep) + 1, 0, gridRes - 1);
+                            for (int gz = wz0; gz <= wz1; gz++)
+                            {
+                                int wRow = gz * gridRes;
+                                for (int gx = wx0; gx <= wx1; gx++)
+                                {
+                                    retainingWallMask[wRow + gx] = true;
+                                }
+                            }
+                            continue;
+                        }
+                        if (isCurbSurf && nrm[i0].Y < 0.70f)
+                        {
+                            continue;
+                        }
+                        int feat = (int)MathF.Round(cols[i0].Y * 255f);
+                        if ((feat & (int)SionStreetFeatureMask.OuterSkirt) != 0)
+                        {
+                            continue;
+                        }
+                        if (nrm[i0].Y < 0.45f)
+                        {
+                            continue;
+                        }
+
+                        Vector3 p0 = pos[i0];
+                        Vector3 p1 = pos[i1];
+                        Vector3 p2 = pos[i2];
+                        float v0x = p1.X - p0.X, v0z = p1.Z - p0.Z;
+                        float v1x = p2.X - p0.X, v1z = p2.Z - p0.Z;
+                        float denom = v0x * v1z - v0z * v1x;
+                        if (MathF.Abs(denom) < 1e-6f)
+                        {
+                            continue;
+                        }
+                        float invD = 1f / denom;
+
+                        float minX = MathF.Min(p0.X, MathF.Min(p1.X, p2.X));
+                        float maxX = MathF.Max(p0.X, MathF.Max(p1.X, p2.X));
+                        float minZ = MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z));
+                        float maxZ = MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z));
+
+                        int x0 = Math.Clamp((int)MathF.Floor((minX + halfExtent) * invStep - 0.55f), 0, gridRes - 1);
+                        int x1 = Math.Clamp((int)MathF.Ceiling((maxX + halfExtent) * invStep + 0.55f), 0, gridRes - 1);
+                        int z0 = Math.Clamp((int)MathF.Floor((minZ + halfExtent) * invStep - 0.55f), 0, gridRes - 1);
+                        int z1 = Math.Clamp((int)MathF.Ceiling((maxZ + halfExtent) * invStep + 0.55f), 0, gridRes - 1);
+
+                        // Also enforce <= 0.30 m world-space margin from triangle edges
+                        float edgeLenMax = MathF.Max(
+                            MathF.Sqrt(v0x * v0x + v0z * v0z),
+                            MathF.Max(
+                                MathF.Sqrt(v1x * v1x + v1z * v1z),
+                                MathF.Sqrt((p2.X - p1.X) * (p2.X - p1.X) + (p2.Z - p1.Z) * (p2.Z - p1.Z))));
+                        float worldPadUv = MathF.Min(0.35f, MathF.Max(padUv, 0.32f / MathF.Max(0.4f, edgeLenMax)));
+
+                        for (int gz = z0; gz <= z1; gz++)
+                        {
+                            float wz = -halfExtent + gz * step;
+                            float dz = wz - p0.Z;
+                            int row = gz * gridRes;
+                            for (int gx = x0; gx <= x1; gx++)
+                            {
+                                float wx = -halfExtent + gx * step;
+                                float dx = wx - p0.X;
+                                float u = (dx * v1z - dz * v1x) * invD;
+                                if (u < -worldPadUv || u > 1f + worldPadUv) continue;
+                                float v = (v0x * dz - v0z * dx) * invD;
+                                if (v < -worldPadUv || u + v > 1f + worldPadUv) continue;
+
+                                float uc = Math.Clamp(u, 0f, 1f);
+                                float vc = Math.Clamp(v, 0f, 1f - uc);
+                                float y = p0.Y + uc * (p1.Y - p0.Y) + vc * (p2.Y - p0.Y);
+                                int idx = row + gx;
+                                if (isCurbSurf)
+                                {
+                                    if (y < curbDeckY[idx])
+                                    {
+                                        curbDeckY[idx] = y;
+                                    }
+                                }
+                                else if (u >= 0f && v >= 0f && u + v <= 1f)
+                                {
+                                    if (y < exactDeckY[idx])
+                                    {
+                                        exactDeckY[idx] = y;
+                                    }
+                                }
+                                else
+                                {
+                                    if (y < padDeckY[idx])
+                                    {
+                                        padDeckY[idx] = y;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            var sunkFlags = new bool[gridRes * gridRes];
+            for (int i = 0; i < shaved.Length; i++)
+            {
+                float deckY = !float.IsPositiveInfinity(exactDeckY[i])
+                    ? exactDeckY[i]
+                    : (!float.IsPositiveInfinity(padDeckY[i]) ? padDeckY[i] : curbDeckY[i]);
+                exactDeckY[i] = deckY;
+                if (float.IsPositiveInfinity(deckY))
+                {
+                    continue;
+                }
+                float h = minY + shaved[i] * scale;
+                if (h > deckY - 0.04f && h - deckY <= maxPokeClearanceM)
+                {
+                    float target = deckY - sinkDepthM;
+                    if (target < h)
+                    {
+                        int q = Math.Clamp((int)MathF.Floor((target - minY) * invScale), 0, 65535);
+                        shaved[i] = (ushort)q;
+                        sunkFlags[i] = true;
+                    }
+                }
+            }
+
+            // Smooth 3-cell (1.5 m) transition collar outside non-wall decks: prevents LOD terrain quads
+            // straddling eroded cutout edges / tile seams / ballast shoulders from spiking above paving,
+            // while leaving steep cliffs (> 1.35 m) and terrain behind retaining walls untouched.
+            var collarMask = (bool[])sunkFlags.Clone();
+            var collarRefY = new float[gridRes * gridRes];
+            Array.Copy(exactDeckY, collarRefY, collarRefY.Length);
+            float[] passOffsets = { -0.04f, 0.04f, 0.14f };
+            for (int pass = 0; pass < passOffsets.Length; pass++)
+            {
+                var nextMask = (bool[])collarMask.Clone();
+                var nextRefY = (float[])collarRefY.Clone();
+                var origCopy = (ushort[])shaved.Clone();
+                float clampBias = passOffsets[pass];
+                for (int gz = 1; gz < gridRes - 1; gz++)
+                {
+                    int row = gz * gridRes;
+                    for (int gx = 1; gx < gridRes - 1; gx++)
+                    {
+                        int idx = row + gx;
+                        if (collarMask[idx] || retainingWallMask[idx])
+                        {
+                            continue;
+                        }
+                        float minNbrDeck = float.PositiveInfinity;
+                        for (int dz = -1; dz <= 1; dz++)
+                        {
+                            int nRow = (gz + dz) * gridRes;
+                            for (int dx = -1; dx <= 1; dx++)
+                            {
+                                if (dx == 0 && dz == 0) continue;
+                                int nIdx = nRow + (gx + dx);
+                                if (collarMask[nIdx] && !float.IsPositiveInfinity(collarRefY[nIdx]))
+                                {
+                                    if (collarRefY[nIdx] < minNbrDeck) minNbrDeck = collarRefY[nIdx];
+                                }
+                            }
+                        }
+                        if (!float.IsPositiveInfinity(minNbrDeck))
+                        {
+                            float h = minY + origCopy[idx] * scale;
+                            if (h > minNbrDeck - 0.04f && h - minNbrDeck <= 1.35f)
+                            {
+                                float clampY = minNbrDeck + clampBias;
+                                if (clampY < h)
+                                {
+                                    shaved[idx] = (ushort)Math.Clamp((int)MathF.Floor((clampY - minY) * invScale), 0, 65535);
+                                    nextMask[idx] = true;
+                                    nextRefY[idx] = minNbrDeck;
+                                }
+                            }
+                        }
+                    }
+                }
+                collarMask = nextMask;
+                collarRefY = nextRefY;
+            }
+
+            return shaved;
+        }
+
         public static SionStreetCatalog LoadBinary(string path)
         {
             byte[] raw = File.ReadAllBytes(path);

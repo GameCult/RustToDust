@@ -1375,5 +1375,207 @@ namespace RustToDust.Tests
             Assert.True(terrain.SampleHeight(525.7f, 386.7f) < 2.0f,
                 "Expected La Borgne riverbed to remain open (< 2.0m) underneath the 3D rail bridge deck");
         }
+
+        [Fact]
+        public void Cut67b_VisualShavedDem_EliminatesGroundDoritosInOldTownAndPlanta()
+        {
+            var sion = SionMapLoader.Load();
+            var streets = sion.Streets;
+            int res = sion.Metadata.GridRes;
+            float sizeM = sion.Metadata.SizeMeters;
+            float half = sizeM * 0.5f;
+            float minY = sion.BaseDemMinY;
+            float scale = sion.BaseDemScale;
+            ushort[] shaved = streets.BuildVisualShavedDem(sion.BaseDem, res, minY, scale, sizeM);
+
+            Assert.Equal(sion.BaseDem.Length, shaved.Length);
+
+            int CountVisualSpikes(float xMin, float xMax, float zMin, float zMax, out float maxPokeM)
+            {
+                int spikes = 0;
+                maxPokeM = 0f;
+                int x0 = Math.Clamp((int)MathF.Floor((xMin + half) / sizeM * (res - 1)), 0, res - 1);
+                int x1 = Math.Clamp((int)MathF.Ceiling((xMax + half) / sizeM * (res - 1)), 0, res - 1);
+                int z0 = Math.Clamp((int)MathF.Floor((zMin + half) / sizeM * (res - 1)), 0, res - 1);
+                int z1 = Math.Clamp((int)MathF.Ceiling((zMax + half) / sizeM * (res - 1)), 0, res - 1);
+
+                for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
+                {
+                    for (int tx = 0; tx < SionStreetCatalog.TileGrid; tx++)
+                    {
+                        if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
+                        for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
+                        {
+                            int i0 = tile.CwRenderIndices[i], i1 = tile.CwRenderIndices[i + 1], i2 = tile.CwRenderIndices[i + 2];
+                            var c = tile.ColorsRgba[i0];
+                            var feat = (SionStreetFeatureMask)(int)MathF.Round(c.Y * 255f);
+                            if ((feat & SionStreetFeatureMask.OuterSkirt) != 0) continue;
+                            Vector3 p0 = tile.Positions[i0], p1 = tile.Positions[i1], p2 = tile.Positions[i2];
+                            Vector3 n = Vector3.Cross(p1 - p0, p2 - p0);
+                            float nLen = n.Length();
+                            if (nLen <= 1e-6f || MathF.Abs(n.Y) / nLen <= 0.15f) continue;
+
+                            float tMinX = MathF.Min(p0.X, MathF.Min(p1.X, p2.X));
+                            float tMaxX = MathF.Max(p0.X, MathF.Max(p1.X, p2.X));
+                            float tMinZ = MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z));
+                            float tMaxZ = MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z));
+                            if (tMaxX < xMin || tMinX > xMax || tMaxZ < zMin || tMinZ > zMax) continue;
+
+                            int gx0 = Math.Max(x0, (int)MathF.Floor((tMinX + half) / sizeM * (res - 1)));
+                            int gx1 = Math.Min(x1, (int)MathF.Ceiling((tMaxX + half) / sizeM * (res - 1)));
+                            int gz0 = Math.Max(z0, (int)MathF.Floor((tMinZ + half) / sizeM * (res - 1)));
+                            int gz1 = Math.Min(z1, (int)MathF.Ceiling((tMaxZ + half) / sizeM * (res - 1)));
+                            for (int gz = gz0; gz <= gz1; gz++)
+                            {
+                                float wz = -half + (gz / (float)(res - 1)) * sizeM;
+                                for (int gx = gx0; gx <= gx1; gx++)
+                                {
+                                    float wx = -half + (gx / (float)(res - 1)) * sizeM;
+                                    if (!PointInTriangleXz(wx, wz, p0, p1, p2)) continue;
+                                    float v0x = p2.X - p0.X, v0z = p2.Z - p0.Z;
+                                    float v1x = p1.X - p0.X, v1z = p1.Z - p0.Z;
+                                    float v2x = wx - p0.X, v2z = wz - p0.Z;
+                                    float d00 = v0x * v0x + v0z * v0z;
+                                    float d01 = v0x * v1x + v0z * v1z;
+                                    float d02 = v0x * v2x + v0z * v2z;
+                                    float d11 = v1x * v1x + v1z * v1z;
+                                    float d12 = v1x * v2x + v1z * v2z;
+                                    float denom = d00 * d11 - d01 * d01;
+                                    if (MathF.Abs(denom) < 1e-8f) continue;
+                                    float u = (d11 * d02 - d01 * d12) / denom;
+                                    float v = (d00 * d12 - d01 * d02) / denom;
+                                    float deckY = p0.Y + u * (p2.Y - p0.Y) + v * (p1.Y - p0.Y);
+                                    float demH = minY + shaved[gz * res + gx] * scale;
+                                    float poke = demH - deckY;
+                                    if (poke > 0.005f)
+                                    {
+                                        spikes++;
+                                        maxPokeM = MathF.Max(maxPokeM, poke);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return spikes;
+            }
+
+            int oldTownSpikes = CountVisualSpikes(-235f, -190f, -135f, -90f, out float otMaxPoke);
+            int plantaSpikes = CountVisualSpikes(-420f, -330f, -110f, -40f, out float plMaxPoke);
+            Assert.Equal(0, oldTownSpikes);
+            Assert.Equal(0, plantaSpikes);
+            Assert.True(otMaxPoke <= 0.005f);
+            Assert.True(plMaxPoke <= 0.005f);
+            Assert.True(ConstructiveGeometryKernel.ComputeProceduralWindowCols(
+                8f, 3f, CgaMicroZone.ModernCommercial, CgaArchStyle.Residential, CgaMaterialClass.Concrete, 8, false, 4.21f) > 0);
+        }
+
+        [Fact]
+        public void Cut67b_BuildingsAndRhoneBridge_VerifyAllInvariants()
+        {
+            var sion = SionMapLoader.Load();
+            var catalog = sion.CityCatalog!;
+            Assert.NotNull(catalog);
+
+            // 1. Verify assets/maps/sion total size <= 256 MiB
+            long totalBytes = 0;
+            foreach (string file in Directory.EnumerateFiles(sion.DirectoryPath, "*", SearchOption.AllDirectories))
+            {
+                totalBytes += new FileInfo(file).Length;
+            }
+            Assert.True(totalBytes <= 256L * 1024L * 1024L,
+                $"Expected assets/maps/sion <= 256 MiB, got {totalBytes / (1024.0 * 1024.0):F2} MiB");
+
+            // 2. Verify BID=1213 SW Rue de Lausanne wall bays (across lower and upper tiers y=[28..41])
+            //    never invert N_Out 180 deg inward toward (+0.58, -0.82); outward SW bays must exist on all tiers.
+            var zones1213 = catalog.GetZonesForBuilding(1213);
+            int swRueDeLausanneBays = 0;
+            for (int zi = 0; zi < zones1213.Length; zi++)
+            {
+                if (zones1213[zi].Kind != CgaZoneKind.WallBay || !catalog.TryGetConstructiveZoneData(1213, zi, out var zd))
+                {
+                    continue;
+                }
+                foreach (var seg in zd.Segments)
+                {
+                    Vector3 a = seg.LocalToWorld(seg.UMin, seg.YBot, 0f);
+                    Vector3 b = seg.LocalToWorld(seg.UMax, seg.YBot, 0f);
+                    float mx = 0.5f * (a.X + b.X);
+                    float mz = 0.5f * (a.Z + b.Z);
+                    if (mx >= -246f && mx <= -233f && mz >= -82f && mz <= -73f && seg.N_Out.X < -0.35f && seg.N_Out.Z > 0.55f)
+                    {
+                        swRueDeLausanneBays++;
+                    }
+                }
+            }
+            Assert.True(swRueDeLausanneBays >= 3,
+                $"Expected >= 3 SW-facing Rue de Lausanne wall bays on BID=1213 (all tiers), got {swRueDeLausanneBays}");
+
+            // 3. Verify 0 floating FloorSlabs and 0 unsupported RoofSegments across all 3,185 buildings (incl. 1178, 2205, 1001)
+            int floatingSlabs = 0;
+            int floatingRoofs = 0;
+            for (ushort bid = 0; bid < catalog.Buildings.Count; bid++)
+            {
+                var zones = catalog.GetZonesForBuilding(bid);
+                float maxWallY = float.NegativeInfinity;
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind == CgaZoneKind.WallBay)
+                    {
+                        maxWallY = MathF.Max(maxWallY, zones[zi].BoundsMax.Y);
+                    }
+                }
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    ref readonly var z = ref zones[zi];
+                    if (z.Kind == CgaZoneKind.FloorSlab && !float.IsNegativeInfinity(maxWallY) && z.BoundsMin.Y > maxWallY + 0.35f)
+                    {
+                        floatingSlabs++;
+                    }
+                    if (z.Kind == CgaZoneKind.RoofSegment)
+                    {
+                        bool hasBelow = false;
+                        for (int ozi = 0; ozi < zones.Length; ozi++)
+                        {
+                            if (ozi == zi) continue;
+                            ref readonly var oz = ref zones[ozi];
+                            if (oz.BoundsMax.Y >= z.BoundsMin.Y - 0.60f &&
+                                oz.BoundsMin.Y < z.BoundsMax.Y - 0.10f &&
+                                oz.BoundsMax.X >= z.BoundsMin.X - 0.60f && oz.BoundsMin.X <= z.BoundsMax.X + 0.60f &&
+                                oz.BoundsMax.Z >= z.BoundsMin.Z - 0.60f && oz.BoundsMin.Z <= z.BoundsMax.Z + 0.60f)
+                            {
+                                hasBelow = true;
+                                break;
+                            }
+                        }
+                        if (!hasBelow)
+                        {
+                            floatingRoofs++;
+                        }
+                    }
+                }
+            }
+            Assert.Equal(0, floatingSlabs);
+            Assert.Equal(0, floatingRoofs);
+
+            // 4. Verify ModernCommercial (mz=7: BID=39, 405, 251, 1385, 402) has ProcWinCols > 0
+            foreach (ushort mcBid in new ushort[] { 39, 405, 251, 1385, 402 })
+            {
+                Assert.Equal(CgaMicroZone.ModernCommercial, catalog.Buildings[mcBid].MicroZone);
+                var zones = catalog.GetZonesForBuilding(mcBid);
+                int winColsTotal = 0;
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind == CgaZoneKind.WallBay && catalog.TryGetConstructiveZoneData(mcBid, zi, out var zd))
+                    {
+                        foreach (int profIdx in zd.ProfileIndices)
+                        {
+                            winColsTotal += catalog.ConstructiveProfiles[profIdx].ProcWinCols;
+                        }
+                    }
+                }
+                Assert.True(winColsTotal > 0, $"Expected ModernCommercial BID={mcBid} to have windowed bays (ProcWinCols > 0)");
+            }
+        }
     }
 }

@@ -131,6 +131,53 @@ class TestSionPlanarStreetsCut43c(unittest.TestCase):
         self.assertEqual(bsp.SURF_ROUNDABOUT_ISLAND, 8)
         self.assertEqual(bsp.FEAT_ROUNDABOUT_MARKING, 1 << 7)
 
+    def test_rail_bridge_emits_girder_soffit_and_ballast_shoulders(self) -> None:
+        # Regression for Cut 67b Bug 5: rail bridge across water must emit solid girder sides + downward soffit,
+        # and ground-level rail segments must emit sloped ballast shoulder skirts.
+        field = _make_flat_field(8.0)
+        water_2048 = np.zeros((2048, 2048), dtype=bool)
+        # Water channel covering X in [-20, 20], Z near 0
+        ix0 = int((-20.0 + bsp.HALF_EXTENT_M) / bsp.ARENA_SIZE_M * 2047)
+        ix1 = int((20.0 + bsp.HALF_EXTENT_M) / bsp.ARENA_SIZE_M * 2047)
+        iz0 = int((-10.0 + bsp.HALF_EXTENT_M) / bsp.ARENA_SIZE_M * 2047)
+        iz1 = int((10.0 + bsp.HALF_EXTENT_M) / bsp.ARENA_SIZE_M * 2047)
+        water_2048[iz0:iz1, ix0:ix1] = True
+        # Dip lidar field inside river channel so bridge deck elevates above channel
+        gx0 = int((-15.0 + bsp.HALF_EXTENT_M) / bsp.C2_CELL_M)
+        gx1 = int((15.0 + bsp.HALF_EXTENT_M) / bsp.C2_CELL_M)
+        gz0 = int((-10.0 + bsp.HALF_EXTENT_M) / bsp.C2_CELL_M)
+        gz1 = int((10.0 + bsp.HALF_EXTENT_M) / bsp.C2_CELL_M)
+        field.smooth[gz0:gz1, gx0:gx1] = 2.0
+        field.raw[gz0:gz1, gx0:gx1] = 2.0
+
+        rail = np.array([[-60.0, 0.0], [60.0, 0.0]], dtype=np.float64)
+        res = bsp.build_planar_streets(
+            field, [], [], [], [], [], [], [], [rail], None, water_mask_2048=water_2048, emit_collision=True
+        )
+        girder_tris = 0
+        soffit_tris = 0
+        ballast_skirt_tris = 0
+        for tb in res["tiles"].values():
+            for tri, surf, feat in zip(tb.r_tris, tb.r_surf, tb.r_feat):
+                if (feat & bsp.FEAT_OUTER_SKIRT) == 0:
+                    continue
+                cr = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+                nlen = float(np.linalg.norm(cr))
+                if nlen <= 1e-6:
+                    continue
+                ny = float(cr[1]) / nlen
+                if surf == bsp.SURF_GRANITE_CURB:
+                    if ny < -0.5:
+                        soffit_tris += 1
+                    elif abs(ny) < 0.25:
+                        girder_tris += 1
+                elif surf == bsp.SURF_RAIL_BALLAST:
+                    ballast_skirt_tris += 1
+
+        self.assertGreater(girder_tris, 0, "Expected vertical bridge girder side triangles across water span")
+        self.assertGreater(soffit_tris, 0, "Expected downward-facing bridge soffit triangles across water span")
+        self.assertGreater(ballast_skirt_tris, 0, "Expected ground-level rail ballast shoulder skirt triangles")
+
 
 if __name__ == "__main__":
     unittest.main()
