@@ -1,0 +1,46 @@
+{
+  "landmark": "hotel_de_ville_and_tour_des_sorciers",
+  "kit": "landmarks/hotel_de_ville",
+  "coordinate_space": "sion_gltf_yup_meters",
+  "replaces_cga_bids": [
+    615,
+    17
+  ],
+  "replaces_notes": "Replaces blank swisstopo CGA monoliths bid=615 (Hotel de Ville de Sion, 1657-1665 Renaissance Town Hall on Rue du Grand-Pont) and bid=17 (Tour des Sorciers, medieval fortified watchtower on the west ridge of Valere).",
+  "total_bytes": 1236884,
+  "total_tris": 12782,
+  "placements": [
+    {
+      "kit": "landmarks/hotel_de_ville",
+      "asset": "hotel_de_ville_sion",
+      "glb": "hotel_de_ville_sion.glb",
+      "x": -161.41,
+      "y": 37.2,
+      "z": -319.92,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2200.0,
+      "shadow": true,
+      "note": "Hotel de Ville de Sion (bid=615): 1657-1665 Tuscan-Renaissance facade, Corinthian west portal with broken pediment & Valais arms, recessed mullioned windows & green shutters, steep lauze hipped roof with dormers, octagonal belfry clock tower with astronomical clock, lunar sub-dials & gilded weathervane"
+    },
+    {
+      "kit": "landmarks/hotel_de_ville",
+      "asset": "tour_des_sorciers",
+      "glb": "tour_des_sorciers.glb",
+      "x": -31.23,
+      "y": 81.5,
+      "z": -348.46,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2200.0,
+      "shadow": true,
+      "note": "Tour des Sorciers (bid=17): medieval fortified Valais schist watchtower keep on the west ridge of Valere, battered base grounded to y=69.5m, deep arrow slits, stepped stone machicolation corbels, cantilevered timber hoarding & steep lauze roof"
+    }
+  ]
+}
