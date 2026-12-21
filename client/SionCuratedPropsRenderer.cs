@@ -1090,6 +1090,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             {
                 mat.EmissionEnabled = true;
                 mat.EmissionTexture = emTex;
+                mat.EmissionOperator = BaseMaterial3D.EmissionOperatorEnum.Multiply;
             }
         }
         if (el.TryGetProperty("emissiveFactor", out var ef) && ef.ValueKind == JsonValueKind.Array && ef.GetArrayLength() >= 3)
