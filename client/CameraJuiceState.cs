@@ -217,6 +217,28 @@ public sealed class CameraJuiceState
         }
     }
 
+    public void ApplyBuildingSlamShake(Vector3 slamPos, Vector3 localPos, float massKg, float impactSpeedMps)
+    {
+        const float maxRangeM = 145f;
+        if (!float.IsFinite(slamPos.X) || !float.IsFinite(slamPos.Y) || !float.IsFinite(slamPos.Z) ||
+            !float.IsFinite(localPos.X) || !float.IsFinite(localPos.Y) || !float.IsFinite(localPos.Z))
+        {
+            return;
+        }
+        float dist = Vector3.Distance(slamPos, localPos);
+        if (dist >= maxRangeM)
+        {
+            return;
+        }
+        float falloff = MathF.Pow(1f - dist / maxRangeM, 1.55f);
+        float momentum = MathF.Max(1f, massKg) * MathF.Max(1f, impactSpeedMps);
+        float scale = Math.Clamp(momentum / 180_000f, 0.35f, 1.35f) * falloff;
+
+        AddTrauma(0.32f * scale);
+        FootstepBumpY = Math.Clamp(FootstepBumpY - 0.11f * scale, -0.22f, 0f);
+        ApplyDirectionalKick(new Vector3(0f, -1f, 0.22f), 0.11f * scale);
+    }
+
     private void ApplyDeathTrauma(
         bool isContender,
         int entityId,

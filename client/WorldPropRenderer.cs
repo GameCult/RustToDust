@@ -254,6 +254,17 @@ public partial class WorldPropRenderer : Node3D
         worldPos = default;
         return false;
     }
+
+    public bool TryExtractPropComponentMeshes(ushort propId, out Mesh[] parts, out Transform3D baseTransform)
+    {
+        if (_curated is not null)
+        {
+            return _curated.TryExtractPropComponentMeshes(propId, out parts, out baseTransform);
+        }
+        parts = Array.Empty<Mesh>();
+        baseTransform = Transform3D.Identity;
+        return false;
+    }
     public bool HasTransparentShelterGlass =>
         _glassMat is not null &&
         _glassMat.Transparency == BaseMaterial3D.TransparencyEnum.Alpha &&

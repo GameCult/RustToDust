@@ -45,9 +45,10 @@ public sealed partial class SettingsOverlay : Godot.Node
     private bool _borderlessFullscreen = true;
     private bool _volumetricCloudsEnabled = true;
     private TerrainQuality _terrainQuality = TerrainQuality.High;
+    private bool _physicsDebrisGarnish = GraphicsSettings.DefaultPhysicsDebrisGarnish;
 
     public event Action<string, TacticalRadarMode, bool, bool, WeatherMode>? GameChanged;
-    public event Action<VfxResolutionScale, VolumetricSamples, bool, bool, TerrainQuality>? GraphicsChanged;
+    public event Action<VfxResolutionScale, VolumetricSamples, bool, bool, TerrainQuality, bool>? GraphicsChanged;
     public event Action<SettingsCategory>? ResetDefaultsRequested;
     public event Action? BackRequested;
 
@@ -225,13 +226,15 @@ public sealed partial class SettingsOverlay : Godot.Node
         VolumetricSamples volSamples,
         bool borderlessFullscreen,
         bool volumetricCloudsEnabled = true,
-        TerrainQuality terrainQuality = TerrainQuality.High)
+        TerrainQuality terrainQuality = TerrainQuality.High,
+        bool physicsDebrisGarnish = true)
     {
         _vfxRes = vfxRes;
         _volSamples = volSamples;
         _borderlessFullscreen = borderlessFullscreen;
         _volumetricCloudsEnabled = volumetricCloudsEnabled;
         _terrainQuality = Enum.IsDefined(terrainQuality) ? terrainQuality : TerrainQuality.High;
+        _physicsDebrisGarnish = physicsDebrisGarnish;
         PushSettingsState();
     }
 
@@ -301,6 +304,7 @@ public sealed partial class SettingsOverlay : Godot.Node
             TerrainQuality = _terrainQuality,
             VolumetricCloudsEnabled = _volumetricCloudsEnabled,
             BorderlessFullscreen = _borderlessFullscreen,
+            PhysicsDebrisGarnish = _physicsDebrisGarnish,
             ControlsCategoryFilter = _controlsPane?.ActiveCategoryFilter ?? -1,
             ControlsInputMode = (int)(_controlsPane?.InputMode ?? ControlsInputMode.KeyboardMouse),
             ControlsSearchQuery = _controlsPane?.SearchQuery ?? string.Empty,
@@ -465,6 +469,8 @@ public sealed partial class SettingsOverlay : Godot.Node
             case "st_clouds_off": OnGraphicsOptionSelected(volumetricCloudsEnabled: false); break;
             case "st_disp_fs": OnGraphicsOptionSelected(borderlessFullscreen: true); break;
             case "st_disp_win": OnGraphicsOptionSelected(borderlessFullscreen: false); break;
+            case "st_debris_on": OnGraphicsOptionSelected(physicsDebrisGarnish: true); break;
+            case "st_debris_off": OnGraphicsOptionSelected(physicsDebrisGarnish: false); break;
 
             case "ctrl_mode_kbm": _controlsPane?.SetInputMode(ControlsInputMode.KeyboardMouse); break;
             case "ctrl_mode_pad": _controlsPane?.SetInputMode(ControlsInputMode.Gamepad); break;
@@ -532,19 +538,22 @@ public sealed partial class SettingsOverlay : Godot.Node
         VolumetricSamples? volSamples = null,
         bool? borderlessFullscreen = null,
         bool? volumetricCloudsEnabled = null,
-        TerrainQuality? terrainQuality = null)
+        TerrainQuality? terrainQuality = null,
+        bool? physicsDebrisGarnish = null)
     {
         VfxResolutionScale nextRes = vfxRes ?? _vfxRes;
         VolumetricSamples nextSamples = volSamples ?? _volSamples;
         bool nextFullscreen = borderlessFullscreen ?? _borderlessFullscreen;
         bool nextClouds = volumetricCloudsEnabled ?? _volumetricCloudsEnabled;
         TerrainQuality nextTerrain = terrainQuality ?? _terrainQuality;
+        bool nextDebris = physicsDebrisGarnish ?? _physicsDebrisGarnish;
 
         if (nextRes == _vfxRes
             && nextSamples == _volSamples
             && nextFullscreen == _borderlessFullscreen
             && nextClouds == _volumetricCloudsEnabled
-            && nextTerrain == _terrainQuality)
+            && nextTerrain == _terrainQuality
+            && nextDebris == _physicsDebrisGarnish)
         {
             return;
         }
@@ -554,8 +563,9 @@ public sealed partial class SettingsOverlay : Godot.Node
         _borderlessFullscreen = nextFullscreen;
         _volumetricCloudsEnabled = nextClouds;
         _terrainQuality = nextTerrain;
+        _physicsDebrisGarnish = nextDebris;
         PushSettingsState();
-        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _borderlessFullscreen, _volumetricCloudsEnabled, _terrainQuality);
+        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _borderlessFullscreen, _volumetricCloudsEnabled, _terrainQuality, _physicsDebrisGarnish);
     }
 
     private static bool TryGetCapturedText(CommandInvocation inv, string nodeId, out string? value)

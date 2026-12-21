@@ -146,6 +146,7 @@ public partial class ArenaRenderer : Node3D
     private FloodlightRenderer _floodlights = null!;
     private CameraDroneRenderer _cameraDrones = null!;
     private BuildingCollapseRenderer _buildingCollapse = null!;
+    private PersistentRubblePool _rubblePool = null!;
     private MeshInstance3D _safeRingMesh = null!;
     private ImmediateMesh _safeRingImm = null!;
 
@@ -212,6 +213,10 @@ public partial class ArenaRenderer : Node3D
     private FoliageRenderer? _foliage;
     private WorldPropRenderer? _worldPropRenderer;
     private ArenaAudioSystem? _audio;
+    private CameraJuiceState? _cameraJuice;
+    private Func<System.Numerics.Vector3>? _getCameraShakeListenerPos;
+    private TerrainField? _activeTerrain;
+    private bool _physicsDebrisGarnishEnabled = GraphicsSettings.DefaultPhysicsDebrisGarnish;
     private Node3D _fallingTreesGroup = null!;
     private readonly FallingTreeEntry[] _fallingTrees = new FallingTreeEntry[MaxFallingTrees];
     private Node3D _fallingLanternsGroup = null!;
@@ -253,6 +258,7 @@ public partial class ArenaRenderer : Node3D
     public FloodlightRenderer Floodlights => _floodlights;
     public CameraDroneRenderer CameraDrones => _cameraDrones;
     public BuildingCollapseRenderer BuildingCollapse => _buildingCollapse;
+    public PersistentRubblePool RubblePool => _rubblePool;
     internal MultiMeshPartPool PartPool => _partPool;
     internal MultiMesh? PodBowShockMultimesh => _podBowShockMm;
     internal (ArrayMesh CoreMesh, ArrayMesh PetalMesh) GetDropPodMeshesForTest()
@@ -312,6 +318,7 @@ public partial class ArenaRenderer : Node3D
     {
         ArgumentNullException.ThrowIfNull(settings);
         _lodBudget = GraphicsSettings.GetWorldLodBudget(settings.TerrainQuality);
+        _physicsDebrisGarnishEnabled = settings.PhysicsDebrisGarnish;
         _floodlights?.ApplyGraphicsSettings(settings);
         _cameraDrones?.ApplyGraphicsSettings(settings);
         _gpuSparks?.ApplyGraphicsSettings(settings);
@@ -364,6 +371,11 @@ public partial class ArenaRenderer : Node3D
     public void BindFoliageRenderer(FoliageRenderer foliage) => _foliage = foliage;
     public void BindWorldPropRenderer(WorldPropRenderer worldPropRenderer) => _worldPropRenderer = worldPropRenderer;
     public void BindAudioSystem(ArenaAudioSystem audio) => _audio = audio;
+    public void BindCameraJuice(CameraJuiceState cameraJuice, Func<System.Numerics.Vector3>? getListenerPos = null)
+    {
+        _cameraJuice = cameraJuice;
+        _getCameraShakeListenerPos = getListenerPos;
+    }
     public void BindWorldCityRenderer(WorldCityRenderer worldCity) => _buildingCollapse?.BindWorldCityRenderer(worldCity);
 
     internal bool TryGetChassisDropVisual(int dropId, out VehicleVisualInstance? visual, out float baseY)
@@ -397,6 +409,10 @@ public partial class ArenaRenderer : Node3D
         _desertOutposts = new DesertOutpostRenderer { Name = "DesertOutposts" };
         _buildingCollapse = new BuildingCollapseRenderer { Name = "BuildingCollapse" };
         _buildingCollapse.BindVolumetrics(_volumetrics);
+        _buildingCollapse.BindGpuSparks(_gpuSparks);
+        _buildingCollapse.OnAssemblyDetached += OnBuildingAssemblyDetached;
+        _buildingCollapse.OnAssemblySlam += OnBuildingAssemblySlam;
+        _rubblePool = new PersistentRubblePool { Name = "PersistentRubblePool" };
         _particles.BindTargets(_volumetrics, _gpuSparks);
         AddChild(_staticGroup);
         AddChild(_actorsGroup);
@@ -411,6 +427,7 @@ public partial class ArenaRenderer : Node3D
         AddChild(_cameraDrones);
         AddChild(_desertOutposts);
         AddChild(_buildingCollapse);
+        AddChild(_rubblePool);
 
         for (int i = 0; i < _fallingTrees.Length; i++)
         {
@@ -693,12 +710,26 @@ public partial class ArenaRenderer : Node3D
     public void Sync(IClientArenaSession session, float elapsedSeconds, float dt = 1f / 60f, float alpha = 1f)
     {
         var state = session.ViewState;
+        _activeTerrain = state.Terrain;
         if (!ReferenceEquals(_builtForState, state))
         {
             RebuildStaticArena(state);
             ClearDynamicVisuals();
             _worldPropRenderer?.SyncCuratedPropStates(state.SionCuratedProps);
             _worldPropRenderer?.SyncStreetLanternStates(state.SionCuratedProps);
+            if (state.SionCity is not null)
+            {
+                var buildings = state.SionCity.Catalog.Buildings;
+                for (int i = 0; i < buildings.Count; i++)
+                {
+                    ushort bId = buildings[i].BuildingId;
+                    ulong mask = state.SionCity.GetCollapsedMask(bId);
+                    if (mask != 0UL)
+                    {
+                        _rubblePool.SeedLateJoinCollapsedBuilding(state.SionCity.Catalog, bId, mask, state.Terrain);
+                    }
+                }
+            }
             _builtForState = state;
         }
 
@@ -733,6 +764,7 @@ public partial class ArenaRenderer : Node3D
         StepFallingTrees(dt, camPos, hasCam);
         StepFallingLanterns(dt, camPos, hasCam);
         _buildingCollapse.Step(dt, state.Terrain);
+        _rubblePool.Step(dt, state.Terrain, camPos, hasCam);
         _floodlights.Sync(state, dt, camPos, hasCam);
         _cameraDrones.Sync(session, dt, alpha, cam, hasCam, camPos, _gpuSparks);
 
@@ -831,6 +863,7 @@ public partial class ArenaRenderer : Node3D
                 ClearFallingTrees();
                 ClearFallingLanterns();
                 _buildingCollapse.ClearAll();
+                _rubblePool.ClearAll();
                 _worldPropRenderer?.RepairAllCuratedProps();
                 _worldPropRenderer?.RepairAllStreetLanterns();
             }
@@ -838,6 +871,7 @@ public partial class ArenaRenderer : Node3D
             {
                 ClearFallingLanterns();
                 _buildingCollapse.ClearAll();
+                _rubblePool.ClearAll();
                 _worldPropRenderer?.SyncCuratedPropStates(state.SionCuratedProps);
                 _worldPropRenderer?.SyncStreetLanternStates(state.SionCuratedProps);
             }
@@ -845,6 +879,35 @@ public partial class ArenaRenderer : Node3D
         UpdateExplosiveRingsAndCores(events, stepDt);
         _particles.AdvanceAndCommit(stepDt);
         _volumetrics.Step(stepDt);
+    }
+
+    private void OnBuildingAssemblyDetached(AssemblyDetachedInfo info)
+    {
+        _audio?.PlayBuildingCollapseGroan(info.SeamPosition, info.CollapseStrength);
+    }
+
+    private void OnBuildingAssemblySlam(AssemblySlamInfo info)
+    {
+        Camera3D? cam = GetViewport()?.GetCamera3D();
+        bool hasCam = cam is not null && cam.IsInsideTree();
+        Vector3 camPos = hasCam ? cam!.GlobalPosition : Vector3.Zero;
+
+        _rubblePool.SpawnSecondaryFracture(in info, _activeTerrain, camPos, hasCam);
+
+        float momentumStrength = Math.Clamp((info.EstimatedMassKg * info.ImpactSpeed) / 180_000f, 0.35f, 1.45f);
+        _audio?.PlayBuildingCollapseImpact(info.SlamPosition, momentumStrength);
+
+        if (_cameraJuice is not null)
+        {
+            var listenerPos = _getCameraShakeListenerPos is not null
+                ? _getCameraShakeListenerPos()
+                : new System.Numerics.Vector3(camPos.X, camPos.Y, camPos.Z);
+            _cameraJuice.ApplyBuildingSlamShake(
+                new System.Numerics.Vector3(info.SlamPosition.X, info.SlamPosition.Y, info.SlamPosition.Z),
+                listenerPos,
+                info.EstimatedMassKg,
+                info.ImpactSpeed);
+        }
     }
 
     private void ConsumeBuildingFractureEvents(MatchState state, IReadOnlyList<ISimEvent> events, Vector3 camPos, bool hasCam)
@@ -1234,6 +1297,27 @@ public partial class ArenaRenderer : Node3D
                 continue;
             }
 
+            float propImpulseScale = ev.IsCrackOnly
+                ? 0.65f
+                : (matClass is CuratedPropMaterial.Vehicle or CuratedPropMaterial.Industrial
+                    ? (ev.IsExplosive ? 1.35f : 1.10f)
+                    : (matClass == CuratedPropMaterial.HeavyStone ? 0.90f : 1.05f));
+
+            bool launchedPropParts = false;
+            if (isDestroyed &&
+                _physicsDebrisGarnishEnabled &&
+                _worldPropRenderer is not null &&
+                _worldPropRenderer.TryExtractPropComponentMeshes(ev.PropId, out var propParts, out var propBaseXf))
+            {
+                _rubblePool.SpawnPropComponentDebris(
+                    propParts,
+                    propBaseXf,
+                    burstPos,
+                    Vector3.Up * (ev.IsExplosive ? 2.6f : 1.3f),
+                    propImpulseScale);
+                launchedPropParts = true;
+            }
+
             int remainingChunks = MaxDebrisChunksPerFrame - debrisChunks;
             if (remainingChunks <= 0)
             {
@@ -1242,24 +1326,22 @@ public partial class ArenaRenderer : Node3D
 
             int desiredChunks = ev.IsCrackOnly
                 ? 4
-                : matClass switch
-                {
-                    CuratedPropMaterial.LightStreet => 6,
-                    CuratedPropMaterial.TimberMarket => 9,
-                    CuratedPropMaterial.Vehicle => ev.IsExplosive ? 11 : 9,
-                    CuratedPropMaterial.HeavyStone => 9,
-                    CuratedPropMaterial.Industrial => ev.IsExplosive ? 11 : 9,
-                    _ => 5
-                };
+                : (launchedPropParts
+                    ? 6
+                    : matClass switch
+                    {
+                        CuratedPropMaterial.LightStreet => 6,
+                        CuratedPropMaterial.TimberMarket => 9,
+                        CuratedPropMaterial.Vehicle => ev.IsExplosive ? 11 : 9,
+                        CuratedPropMaterial.HeavyStone => 9,
+                        CuratedPropMaterial.Industrial => ev.IsExplosive ? 11 : 9,
+                        _ => 5
+                    });
             int spawnCount = Math.Min(desiredChunks, remainingChunks);
             debrisChunks += spawnCount;
 
             (ArrayMesh primaryMesh, ArrayMesh secondaryMesh) = ResolveCuratedPropDebrisMeshes(matClass);
-            float impulseScale = ev.IsCrackOnly
-                ? 0.65f
-                : (matClass is CuratedPropMaterial.Vehicle or CuratedPropMaterial.Industrial
-                    ? (ev.IsExplosive ? 1.35f : 1.10f)
-                    : (matClass == CuratedPropMaterial.HeavyStone ? 0.90f : 1.05f));
+            float impulseScale = propImpulseScale;
             bool scorch = !ev.IsCrackOnly && (ev.IsExplosive || matClass is CuratedPropMaterial.Vehicle or CuratedPropMaterial.Industrial);
             float spreadXz = ev.IsCrackOnly ? 0.85f : 1.55f * scaleHint;
 
@@ -1717,6 +1799,7 @@ public partial class ArenaRenderer : Node3D
         _pomDecals.ClearAll();
         _debris.ClearAll();
         _buildingCollapse.ClearAll();
+        _rubblePool.ClearAll();
         _particles.ClearAll();
         _volumetrics.ClearAll();
         _gpuSparks.ClearAll();

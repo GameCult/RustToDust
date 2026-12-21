@@ -114,6 +114,9 @@ public sealed record GraphicsSettingsData
 
     [JsonPropertyName("terrainQuality")]
     public TerrainQuality TerrainQuality { get; init; } = TerrainQuality.High;
+
+    [JsonPropertyName("physicsDebrisGarnish")]
+    public bool PhysicsDebrisGarnish { get; init; } = GraphicsSettings.DefaultPhysicsDebrisGarnish;
 }
 
 /// <summary>
@@ -123,6 +126,7 @@ public sealed record GraphicsSettingsData
 public sealed class GraphicsSettings
 {
     public const string DefaultFileName = "graphics_settings.json";
+    public static bool DefaultPhysicsDebrisGarnish => Environment.ProcessorCount >= 4;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -144,6 +148,7 @@ public sealed class GraphicsSettings
     public bool BorderlessFullscreen { get; private set; }
     public bool VolumetricCloudsEnabled { get; private set; } = true;
     public TerrainQuality TerrainQuality { get; private set; } = TerrainQuality.High;
+    public bool PhysicsDebrisGarnish { get; private set; } = DefaultPhysicsDebrisGarnish;
 
     public string? StoragePath => _storagePath;
 
@@ -155,7 +160,8 @@ public sealed class GraphicsSettings
         VolumetricSamples = VolumetricSamples,
         BorderlessFullscreen = BorderlessFullscreen,
         VolumetricCloudsEnabled = VolumetricCloudsEnabled,
-        TerrainQuality = TerrainQuality
+        TerrainQuality = TerrainQuality,
+        PhysicsDebrisGarnish = PhysicsDebrisGarnish
     };
 
     public static GraphicsSettings Load(string? storagePath)
@@ -209,6 +215,7 @@ public sealed class GraphicsSettings
             TerrainQuality = Enum.IsDefined(parsed.TerrainQuality)
                 ? parsed.TerrainQuality
                 : TerrainQuality.High;
+            PhysicsDebrisGarnish = parsed.PhysicsDebrisGarnish;
             return true;
         }
         catch
@@ -284,6 +291,25 @@ public sealed class GraphicsSettings
         bool volumetricCloudsEnabled,
         TerrainQuality terrainQuality,
         bool persist = true,
+        bool forcePersist = false) =>
+        Apply(
+            vfxResolution,
+            volumetricSamples,
+            borderlessFullscreen,
+            volumetricCloudsEnabled,
+            terrainQuality,
+            PhysicsDebrisGarnish,
+            persist: persist,
+            forcePersist: forcePersist);
+
+    public void Apply(
+        VfxResolutionScale vfxResolution,
+        VolumetricSamples volumetricSamples,
+        bool borderlessFullscreen,
+        bool volumetricCloudsEnabled,
+        TerrainQuality terrainQuality,
+        bool physicsDebrisGarnish,
+        bool persist = true,
         bool forcePersist = false)
     {
         VfxResolutionScale safeRes = Enum.IsDefined(vfxResolution) ? vfxResolution : VfxResolutionScale.Half;
@@ -294,7 +320,8 @@ public sealed class GraphicsSettings
             || VolumetricSamples != safeSamples
             || BorderlessFullscreen != borderlessFullscreen
             || VolumetricCloudsEnabled != volumetricCloudsEnabled
-            || TerrainQuality != safeTerrain;
+            || TerrainQuality != safeTerrain
+            || PhysicsDebrisGarnish != physicsDebrisGarnish;
 
         if (!changed)
         {
@@ -310,6 +337,7 @@ public sealed class GraphicsSettings
         BorderlessFullscreen = borderlessFullscreen;
         VolumetricCloudsEnabled = volumetricCloudsEnabled;
         TerrainQuality = safeTerrain;
+        PhysicsDebrisGarnish = physicsDebrisGarnish;
 
         if (persist)
         {
@@ -319,19 +347,22 @@ public sealed class GraphicsSettings
     }
 
     public void SetVfxResolution(VfxResolutionScale value, bool persist = true) =>
-        Apply(value, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
+        Apply(value, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, PhysicsDebrisGarnish, persist: persist);
 
     public void SetVolumetricSamples(VolumetricSamples value, bool persist = true) =>
-        Apply(VfxResolution, value, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
+        Apply(VfxResolution, value, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, PhysicsDebrisGarnish, persist: persist);
 
     public void SetBorderlessFullscreen(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, value, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, value, VolumetricCloudsEnabled, TerrainQuality, PhysicsDebrisGarnish, persist: persist);
 
     public void SetVolumetricCloudsEnabled(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, value, TerrainQuality, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, value, TerrainQuality, PhysicsDebrisGarnish, persist: persist);
 
     public void SetTerrainQuality(TerrainQuality value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, value, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, value, PhysicsDebrisGarnish, persist: persist);
+
+    public void SetPhysicsDebrisGarnish(bool value, bool persist = true) =>
+        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, value, persist: persist);
 
     public void ResetToDefaults(bool persist = true) =>
         Apply(
@@ -340,6 +371,7 @@ public sealed class GraphicsSettings
             borderlessFullscreen: true,
             volumetricCloudsEnabled: true,
             terrainQuality: TerrainQuality.High,
+            physicsDebrisGarnish: DefaultPhysicsDebrisGarnish,
             persist: persist,
             forcePersist: persist);
 
@@ -490,5 +522,6 @@ public sealed class GraphicsSettings
         BorderlessFullscreen = true;
         VolumetricCloudsEnabled = true;
         TerrainQuality = TerrainQuality.High;
+        PhysicsDebrisGarnish = DefaultPhysicsDebrisGarnish;
     }
 }

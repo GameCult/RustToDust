@@ -62,6 +62,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
     }
 
     private readonly Dictionary<string, StandardMaterial3D> _materialCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Mesh[]> _componentMeshCache = new(StringComparer.Ordinal);
     private readonly List<Texture2D> _ownedTextures = new(48);
     private PropPbrPack? _pbrPack;
     private readonly List<AssetBatch> _batches = new(32);
@@ -236,6 +237,19 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         _batches.Clear();
         _batchByKey.Clear();
 
+        foreach (var kv in _componentMeshCache)
+        {
+            if (kv.Value is null) continue;
+            for (int i = 0; i < kv.Value.Length; i++)
+            {
+                if (kv.Value[i] is { } pm && IsInstanceValid(pm))
+                {
+                    pm.Dispose();
+                }
+            }
+        }
+        _componentMeshCache.Clear();
+
         foreach (var kv in _materialCache)
         {
             if (kv.Value is not null && IsInstanceValid(kv.Value))
@@ -343,6 +357,200 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         placement = default;
         worldPos = default;
         return false;
+    }
+
+    /// <summary>
+    /// Extracts up to 4 cached sub-surface <see cref="ArrayMesh"/> parts for a curated prop
+    /// (sliced once per unique <c>AssetKey</c> so repeat smashes cost 0 ms).
+    /// </summary>
+    public bool TryExtractPropComponentMeshes(ushort propId, out Mesh[] parts, out Transform3D baseTransform)
+    {
+        if (_boundCatalog is not null &&
+            propId < _boundCatalog.Count &&
+            propId < _slotByPropId.Length)
+        {
+            var (bIdx, iIdx) = _slotByPropId[propId];
+            if ((uint)bIdx < (uint)_batches.Count && (uint)iIdx < (uint)_batches[bIdx].Items.Count)
+            {
+                var batch = _batches[bIdx];
+                baseTransform = batch.Items[iIdx].WorldXform;
+                if (_componentMeshCache.TryGetValue(batch.AssetKey, out var cached))
+                {
+                    parts = cached;
+                    return parts.Length > 0;
+                }
+
+                if (batch.MultiMesh?.Mesh is ArrayMesh srcMesh && srcMesh.GetSurfaceCount() > 0)
+                {
+                    parts = ExtractAndCacheComponentMeshes(batch.AssetKey, srcMesh);
+                    return parts.Length > 0;
+                }
+            }
+        }
+
+        parts = Array.Empty<Mesh>();
+        baseTransform = Transform3D.Identity;
+        return false;
+    }
+
+    private Mesh[] ExtractAndCacheComponentMeshes(string assetKey, ArrayMesh srcMesh)
+    {
+        const int MaxParts = 4;
+        int surfCount = srcMesh.GetSurfaceCount();
+        var extracted = new List<Mesh>(MaxParts);
+
+        if (surfCount >= 2)
+        {
+            // Order surfaces by triangle/vertex count descending so major structural parts
+            // (body, wheels, canopy, windshield) win over tiny trim surfaces when > 4 exist.
+            var surfaceOrder = new (int SurfIdx, int VertCount)[surfCount];
+            for (int s = 0; s < surfCount; s++)
+            {
+                int vc = srcMesh.SurfaceGetArrayLen(s);
+                surfaceOrder[s] = (s, vc);
+            }
+            if (surfCount > MaxParts)
+            {
+                Array.Sort(surfaceOrder, static (a, b) => b.VertCount.CompareTo(a.VertCount));
+            }
+
+            int take = Math.Min(MaxParts, surfCount);
+            for (int i = 0; i < take; i++)
+            {
+                int s = surfaceOrder[i].SurfIdx;
+                var arrays = srcMesh.SurfaceGetArrays(s);
+                if (arrays is null || arrays.Count <= (int)Mesh.ArrayType.Vertex)
+                {
+                    continue;
+                }
+                var verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+                if (verts is null || verts.Length < 3)
+                {
+                    continue;
+                }
+
+                var part = new ArrayMesh();
+                part.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+                if (srcMesh.SurfaceGetMaterial(s) is { } mat)
+                {
+                    part.SurfaceSetMaterial(0, mat);
+                }
+                extracted.Add(part);
+            }
+        }
+        else
+        {
+            // Single-surface prop: slice triangles into 2-3 spatial chunks along its longest axis.
+            SliceSingleSurfaceIntoParts(srcMesh, maxSlices: 3, extracted);
+        }
+
+        Mesh[] result = extracted.ToArray();
+        _componentMeshCache[assetKey] = result;
+        return result;
+    }
+
+    private static void SliceSingleSurfaceIntoParts(ArrayMesh srcMesh, int maxSlices, List<Mesh> dest)
+    {
+        var arrays = srcMesh.SurfaceGetArrays(0);
+        if (arrays is null || arrays.Count <= (int)Mesh.ArrayType.Vertex)
+        {
+            return;
+        }
+        var verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+        if (verts is null || verts.Length < 3)
+        {
+            return;
+        }
+        var norms = arrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
+        var uvs = arrays[(int)Mesh.ArrayType.TexUV].AsVector2Array();
+        var indices = arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
+        bool hasNorms = norms is not null && norms.Length == verts.Length;
+        bool hasUvs = uvs is not null && uvs.Length == verts.Length;
+        int triCount = (indices is not null && indices.Length >= 3) ? indices.Length / 3 : verts.Length / 3;
+        if (triCount < 6)
+        {
+            var whole = new ArrayMesh();
+            whole.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+            if (srcMesh.SurfaceGetMaterial(0) is { } matWhole)
+            {
+                whole.SurfaceSetMaterial(0, matWhole);
+            }
+            dest.Add(whole);
+            return;
+        }
+
+        Aabb aabb = srcMesh.GetAabb();
+        int axis = 0;
+        if (aabb.Size.Y > aabb.Size.X && aabb.Size.Y >= aabb.Size.Z) axis = 1;
+        else if (aabb.Size.Z > aabb.Size.X && aabb.Size.Z >= aabb.Size.Y) axis = 2;
+
+        float minA = axis == 0 ? aabb.Position.X : (axis == 1 ? aabb.Position.Y : aabb.Position.Z);
+        float spanA = MathF.Max(1e-4f, axis == 0 ? aabb.Size.X : (axis == 1 ? aabb.Size.Y : aabb.Size.Z));
+        Material? sharedMat = srcMesh.SurfaceGetMaterial(0);
+
+        var posBuckets = new List<Godot.Vector3>[maxSlices];
+        var normBuckets = new List<Godot.Vector3>[maxSlices];
+        var uvBuckets = new List<Godot.Vector2>[maxSlices];
+        var idxBuckets = new List<int>[maxSlices];
+        var mapBuckets = new Dictionary<int, int>[maxSlices];
+        for (int b = 0; b < maxSlices; b++)
+        {
+            posBuckets[b] = new List<Godot.Vector3>(verts.Length / maxSlices + 8);
+            normBuckets[b] = new List<Godot.Vector3>(verts.Length / maxSlices + 8);
+            uvBuckets[b] = new List<Godot.Vector2>(verts.Length / maxSlices + 8);
+            idxBuckets[b] = new List<int>(triCount);
+            mapBuckets[b] = new Dictionary<int, int>();
+        }
+
+        for (int t = 0; t < triCount; t++)
+        {
+            int i0 = indices is not null && indices.Length >= 3 ? indices[t * 3] : t * 3;
+            int i1 = indices is not null && indices.Length >= 3 ? indices[t * 3 + 1] : t * 3 + 1;
+            int i2 = indices is not null && indices.Length >= 3 ? indices[t * 3 + 2] : t * 3 + 2;
+            if ((uint)i0 >= (uint)verts.Length || (uint)i1 >= (uint)verts.Length || (uint)i2 >= (uint)verts.Length)
+            {
+                continue;
+            }
+            Godot.Vector3 c = (verts[i0] + verts[i1] + verts[i2]) * (1f / 3f);
+            float coord = axis == 0 ? c.X : (axis == 1 ? c.Y : c.Z);
+            int slice = Math.Clamp((int)MathF.Floor(((coord - minA) / spanA) * maxSlices), 0, maxSlices - 1);
+
+            for (int k = 0; k < 3; k++)
+            {
+                int srcIdx = k == 0 ? i0 : (k == 1 ? i1 : i2);
+                if (!mapBuckets[slice].TryGetValue(srcIdx, out int dstIdx))
+                {
+                    dstIdx = posBuckets[slice].Count;
+                    mapBuckets[slice][srcIdx] = dstIdx;
+                    posBuckets[slice].Add(verts[srcIdx]);
+                    normBuckets[slice].Add(hasNorms ? norms![srcIdx] : Godot.Vector3.Up);
+                    uvBuckets[slice].Add(hasUvs ? uvs![srcIdx] : Godot.Vector2.Zero);
+                }
+                idxBuckets[slice].Add(dstIdx);
+            }
+        }
+
+        for (int b = 0; b < maxSlices; b++)
+        {
+            if (idxBuckets[b].Count < 3)
+            {
+                continue;
+            }
+            var subArr = new Godot.Collections.Array();
+            subArr.Resize((int)Mesh.ArrayType.Max);
+            subArr[(int)Mesh.ArrayType.Vertex] = posBuckets[b].ToArray();
+            subArr[(int)Mesh.ArrayType.Normal] = normBuckets[b].ToArray();
+            subArr[(int)Mesh.ArrayType.TexUV] = uvBuckets[b].ToArray();
+            subArr[(int)Mesh.ArrayType.Index] = idxBuckets[b].ToArray();
+
+            var part = new ArrayMesh();
+            part.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, subArr);
+            if (sharedMat is not null)
+            {
+                part.SurfaceSetMaterial(0, sharedMat);
+            }
+            dest.Add(part);
+        }
     }
 
     public void ApplyPropState(ushort propId, CuratedPropState state)
