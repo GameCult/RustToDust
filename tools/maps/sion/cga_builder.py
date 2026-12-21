@@ -163,9 +163,10 @@ def compute_procedural_window_cols(
         return 0
     if mat_class == MAT_CLASS_CONCRETE:
         eff_wall_h = bay_h if total_wall_h < 0.0 else total_wall_h
+        min_wall_h = 3.5 if micro_zone == MICRO_MODERN_COMMERCIAL else 8.5
         if (
-            micro_zone != MICRO_VISSIGEN
-            or eff_wall_h < 8.5
+            micro_zone not in (MICRO_VISSIGEN, MICRO_MODERN_COMMERCIAL)
+            or eff_wall_h < min_wall_h
             or bay_len < 4.0
             or bay_h < 1.8
             or wall_pal not in (PAL_CONCRETE_AGGREGATE, PAL_CONCRETE_SLAB)
@@ -1621,6 +1622,7 @@ def _extract_segments_from_2d_polys(
     all_edges: list[tuple[tuple[float, float], tuple[float, float], int]] = []
 
     for kp in polys:
+        kp = shapely.geometry.polygon.orient(kp, 1.0)
         rings = [list(kp.exterior.coords)] + [list(r.coords) for r in kp.interiors]
         for ring in rings:
             for i in range(len(ring) - 1):
@@ -1656,11 +1658,13 @@ def _extract_segments_from_2d_polys(
                         "u_min": float("inf"),
                         "u_max": float("-inf"),
                         "verts": [],
+                        "edges": [],
                         "sum_x": 0.0,
                         "sum_z": 0.0,
                         "count": 0,
                     })
                 g = groups[g_idx]
+                g["edges"].append((p0, p1, elen))
                 for pt in (p0, p1):
                     g["verts"].append(pt)
                     g["sum_x"] += pt[0]
@@ -1681,18 +1685,64 @@ def _extract_segments_from_2d_polys(
         if used_as_inner[gi] or group_to_seg[gi] >= 0:
             continue
         span_u = ga["u_max"] - ga["u_min"]
-        if span_u < 1.0:
+        if span_u < 1.0 or not ga["edges"]:
             continue
-        mid_x = ga["sum_x"] / ga["count"]
-        mid_z = ga["sum_z"] / ga["count"]
-        if source_line is not None and float(source_line.distance(shapely.geometry.Point(mid_x, mid_z))) > 0.35:
-            continue
+        edges_sorted = sorted(ga["edges"], key=lambda e: e[2], reverse=True)
+        e0_a, e0_b, _ = edges_sorted[0]
+        mid_x = 0.5 * (e0_a[0] + e0_b[0])
+        mid_z = 0.5 * (e0_a[1] + e0_b[1])
+        if source_line is not None:
+            min_src_d = min(
+                float(source_line.distance(shapely.geometry.Point(0.5 * (ea[0] + eb[0]), 0.5 * (ea[1] + eb[1]))))
+                for ea, eb, _ in edges_sorted[:3]
+            )
+            if min_src_d > 0.35:
+                continue
+            # Reject the opposite/inner face of a thin wall ribbon whose outward normal opposes source_chain's ring outward normal.
+            best_dot = -2.0
+            ccw_sign = 1.0 if (plinth_fp.exterior is not None and plinth_fp.exterior.is_ccw) else -1.0
+            for ci in range(len(source_chain) - 1):
+                ca, cb = source_chain[ci], source_chain[ci + 1]
+                cdx, cdz = float(cb[0] - ca[0]), float(cb[1] - ca[1])
+                clen = math.hypot(cdx, cdz)
+                if clen < 1e-4:
+                    continue
+                if LineString([ca, cb]).distance(shapely.geometry.Point(mid_x, mid_z)) <= 0.45:
+                    cnx, cnz = (cdz / clen) * ccw_sign, (-cdx / clen) * ccw_sign
+                    d_n = ga["nx"] * cnx + ga["nz"] * cnz
+                    if d_n > best_dot:
+                        best_dot = d_n
+            if best_dot > -1.5 and best_dot < 0.25:
+                continue
+        sample_pts: list[tuple[float, float]] = []
+        for ea, eb, elen_e in edges_sorted[:3]:
+            sample_pts.append((0.5 * (ea[0] + eb[0]), 0.5 * (ea[1] + eb[1])))
+            if elen_e >= 0.8 and len(sample_pts) == 1:
+                sample_pts.append((0.25 * ea[0] + 0.75 * eb[0], 0.25 * ea[1] + 0.75 * eb[1]))
+                sample_pts.append((0.75 * ea[0] + 0.25 * eb[0], 0.75 * ea[1] + 0.25 * eb[1]))
         a_is_outer: bool | None = None
-        for d in (0.02, 0.06, 0.12, 0.25):
-            out_free = not plinth_fp.contains(shapely.geometry.Point(mid_x + ga["nx"] * d, mid_z + ga["nz"] * d))
-            in_free = not plinth_fp.contains(shapely.geometry.Point(mid_x - ga["nx"] * d, mid_z - ga["nz"] * d))
-            if out_free != in_free:
-                a_is_outer = out_free
+        for d in (0.02, 0.06, 0.12, 0.25, 0.45):
+            outer_votes = 0
+            inner_votes = 0
+            both_inside = 0
+            for sx, sz in sample_pts:
+                out_free = not plinth_fp.contains(shapely.geometry.Point(sx + ga["nx"] * d, sz + ga["nz"] * d))
+                in_free = not plinth_fp.contains(shapely.geometry.Point(sx - ga["nx"] * d, sz - ga["nz"] * d))
+                if out_free and not in_free:
+                    outer_votes += 1
+                elif in_free and not out_free:
+                    inner_votes += 1
+                elif (not out_free) and (not in_free):
+                    both_inside += 1
+            if outer_votes > inner_votes and outer_votes > 0:
+                a_is_outer = True
+                break
+            if inner_votes > outer_votes and inner_votes > 0:
+                a_is_outer = False
+                break
+            if both_inside == len(sample_pts) and d >= 0.12:
+                # Moving along +n and -n both remain strictly inside the current tier polygon -> inner ribbon face.
+                a_is_outer = False
                 break
         if a_is_outer is None:
             a_is_outer = (mid_x - plinth_cx) * ga["nx"] + (mid_z - plinth_cz) * ga["nz"] >= 0.0
@@ -3504,7 +3554,8 @@ def _build_roof_zones(
         # Flat roof slab cap over footprints (use LiDAR Class 6 median height if available!)
         cap_top_y = eave_y + roof_thick
         if lidar_c6_pts is not None and len(lidar_c6_pts) >= 8:
-            cap_top_y = float(np.median(lidar_c6_pts[:, 1]))
+            c6_med_y = float(np.median(lidar_c6_pts[:, 1]))
+            cap_top_y = max(eave_y + 0.12, min(c6_med_y, eave_y + roof_thick + 0.15))
         origin = np.array([0.0, cap_top_y - roof_thick, 0.0], dtype=np.float64)
         u_axis = np.array([1.0, 0.0, 0.0], dtype=np.float64)
         v_axis = np.array([0.0, 0.0, -1.0], dtype=np.float64)
@@ -4565,6 +4616,7 @@ def _build_tourbillon_lidar_stepped_ruins(
                     segs_t = _extract_segments_from_2d_polys(
                         kept_t, tp, base_eave_y, tier_top,
                         MICRO_FORTRESS, ARCH_FORTRESS, MAT_CLASS_FORTRESS_STONE, pal["wall"], is_multi_edge=True,
+                        source_chain=ch,
                     )
                     for sm in segs_t:
                         sm.zone_index = wid
@@ -5558,6 +5610,8 @@ def build_cga_building(
         is_arcade_hero = (u_up == UUID_GARE_SBB)
         use_slope_grounding = (not is_hero_preserve) and (not is_stade_stand) and (not is_mauer) and (not is_tourbillon_keep)
         band0_roof_zone_idxs: list[int] = []
+        stories_capped_early = False
+        max_emitted_wall_y = float(plinth_top_y)
 
         bay_subsegs_by_bi: list[list[dict]] = []
         if use_slope_grounding:
@@ -5838,6 +5892,7 @@ def build_cga_building(
                     if len(tfp_chains) < 3:
                         continue
                     if len(zones) + len(tfp_chains) > MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve - 1:
+                        stories_capped_early = True
                         continue
                     staged_tfp_zones: list[tuple] = []
                     consumed_carried_refs: list[dict] = []
@@ -5988,9 +6043,11 @@ def build_cga_building(
 
             if not tier_is_roof_clipped:
                 if t_idx >= 1 and len(zones) + len(bay_chains) > MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve - 1:
+                    stories_capped_early = True
                     break
                 for b_i, chain_pts in enumerate(bay_chains):
                     if len(zones) >= MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve - 1:
+                        stories_capped_early = True
                         break
                     kept_multi: list[Polygon] = []
                     win_meta_out: list[tuple[int, int, int, float, float, float, float]] = []
@@ -6128,7 +6185,7 @@ def build_cga_building(
                         segs_m = _extract_segments_from_2d_polys(
                             kept_multi, plinth_fp, y0, eff_bay_y_top,
                             micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
-                            total_wall_h=wall_h,
+                            total_wall_h=wall_h, source_chain=chain_pts,
                         )
                         r_parts = _build_multi_edge_render_parts(
                             chain_pts, segs_m, c_parts, y0, eff_bay_y_top, wall_thick,
@@ -6204,6 +6261,7 @@ def build_cga_building(
             if cur_bay_indices:
                 plate_lo = min(float(zones[bi].bounds_max[1]) for bi in cur_bay_indices)
                 plate_hi = max(float(zones[bi].bounds_max[1]) for bi in cur_bay_indices)
+                max_emitted_wall_y = max(max_emitted_wall_y, plate_hi)
                 for tfp in tier_fps_cur:
                     tier_coverage_layers.append((tfp, float(y0), float(bay_y_top)))
                     tier_roof_plate_layers.append((tfp, plate_lo, plate_hi))
@@ -6214,7 +6272,14 @@ def build_cga_building(
             for idx_b in cur_bay_indices:
                 tier_wall_mask |= (1 << idx_b)
 
-            if not is_mauer and not is_tourbillon_keep and cur_bay_indices and tier_slab_polys_uv and len(zones) < MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve:
+            if (
+                not is_mauer
+                and not is_tourbillon_keep
+                and cur_bay_indices
+                and plate_hi >= y1 - 0.45
+                and tier_slab_polys_uv
+                and len(zones) < MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve
+            ):
                 slab_y0 = max(y0 + 0.4, y1 - slab_thick)
                 slab_part_list: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
                 px0_b, pz0_b, px1_b, pz1_b = plinth_fp.bounds
@@ -6372,6 +6437,9 @@ def build_cga_building(
         for r_i, (r_render, r_col, r_c3) in enumerate(roof_items):
             if len(zones) >= MAX_ZONES_PER_BUILDING:
                 break
+            r_min_y = float(r_render[0][:, :, 1].min()) if len(r_render[0]) > 0 else float(r_c3[1])
+            if stories_capped_early and r_min_y > max_emitted_wall_y + 0.25:
+                continue
             if prev_bay_indices:
                 r_xz = np.array([r_c3[0], r_c3[2]], dtype=np.float64)
                 dists = [(float(np.linalg.norm(m - r_xz)), idx_b) for idx_b, m in zip(prev_bay_indices, prev_bay_mids)]
@@ -6512,7 +6580,7 @@ def build_cga_building(
                                     segs_w = _extract_segments_from_2d_polys(
                                         kept_w, wing_fp, wing_base_y, hi_eave,
                                         micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
-                                        total_wall_h=hi_eave - wing_base_y,
+                                        total_wall_h=hi_eave - wing_base_y, source_chain=ch,
                                     )
                                     rp = _build_multi_edge_render_parts(
                                         ch, segs_w, cp, wing_base_y, hi_eave, 0.55,
@@ -6783,7 +6851,7 @@ def build_cga_building(
                             segs_sb = _extract_segments_from_2d_polys(
                                 kept_sb, sb_fp_s, sb_yb_use, sb_yt,
                                 micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
-                                total_wall_h=sb_yt - sb_yb_use,
+                                total_wall_h=sb_yt - sb_yb_use, source_chain=ch,
                             )
                             rp_s = _build_multi_edge_render_parts(
                                 ch, segs_sb, cp_s, sb_yb_use, sb_yt, wall_thick,
@@ -6923,7 +6991,7 @@ def build_cga_building(
             (l_poly.buffer(0.55, join_style="bevel"), float(l_y0), float(l_y1))
             for l_poly, l_y0, l_y1 in tier_roof_plate_layers
         ]
-        static_sup_zones: list[tuple[float, float, float, float, float, float, np.ndarray]] = []
+        static_sup_zones: list[tuple[float, float, float, float, float, float, np.ndarray, int]] = []
         for sz in zones:
             if sz.zone_kind in (ZONE_PLINTH, ZONE_WALL_BAY, ZONE_FLOOR_SLAB, ZONE_INTERIOR_CORE):
                 st = sz.col_tris if (sz.col_tris is not None and len(sz.col_tris) > 0) else sz.render_tris
@@ -6933,6 +7001,7 @@ def build_cga_building(
                         float(sz.bounds_max[0]), float(sz.bounds_max[2]),
                         float(sz.bounds_min[1]), float(sz.bounds_max[1]),
                         st,
+                        int(sz.zone_kind),
                     ))
 
         def _mark_supported_by_upward_tris(comp: dict, cand_tris_list: list[np.ndarray], max_gap: float = 0.50) -> None:
@@ -6965,7 +7034,8 @@ def build_cga_building(
                 ins = (uu >= -0.08) & (vv >= -0.08) & (uu + vv <= 1.08)
                 if np.any(ins):
                     y_loc = ay[ins] + uu[ins] * (cy_t[ins] - ay[ins]) + vv[ins] * (by[ins] - ay[ins])
-                    if np.any(y_loc >= low_y[pi] - max_gap):
+                    y_hi_cap = float(comp["y1"]) + 0.35
+                    if np.any((y_loc >= low_y[pi] - max_gap) & (y_loc <= y_hi_cap)):
                         sup_ok[pi] = True
 
         def _split_roof_zone_comps(rz: CgaZoneMesh) -> list[dict]:
@@ -7052,17 +7122,60 @@ def build_cga_building(
             (l_poly, float(l_y0), float(l_y1))
             for l_poly, l_y0, l_y1 in tier_roof_plate_layers
         ]
-        if all_rc:
-            for sx0, sz0, sx1, sz1, sy0, sy1, st in static_sup_zones:
-                # Include horizontal decks (Plinth, FloorSlab, InteriorCore); skip vertical WallBay side hulls
-                # so mid-height intersecting flat discs cannot claim support from perpendicular wall faces.
-                sz_z = next((z for z in zones if z.zone_kind in (ZONE_PLINTH, ZONE_FLOOR_SLAB, ZONE_INTERIOR_CORE)
-                             and abs(float(z.bounds_min[0]) - sx0) < 1e-4 and abs(float(z.bounds_min[1]) - sy0) < 1e-4
-                             and abs(float(z.bounds_max[1]) - sy1) < 1e-4), None)
-                if sz_z is not None:
-                    su = _comp_xz_union(st, upward_only=True)
-                    if not su.is_empty:
-                        static_deck_polys.append((su, sy0, sy1))
+
+        def _fill_enclosed_wall_loops(poly_u: Polygon | MultiPolygon) -> Polygon | MultiPolygon:
+            if poly_u.is_empty:
+                return poly_u
+            geoms = list(poly_u.geoms) if isinstance(poly_u, MultiPolygon) else [poly_u]
+            filled = [Polygon(g.exterior) if isinstance(g, Polygon) and not g.is_empty else g for g in geoms]
+            return unary_union(filled) if filled else Polygon()
+
+        def _matching_decks_for_comp(comp: dict, gap_h: float) -> tuple[list[Polygon | MultiPolygon], list[Polygon | MultiPolygon]]:
+            cy0_c = comp["y0"]
+            cy1_c = comp["y1"]
+            cx0_c, cz0_c, cx1_c, cz1_c = comp["x0"], comp["z0"], comp["x1"], comp["z1"]
+            decks = [
+                sp for sp, sy0, sy1 in static_deck_polys
+                if sy1 >= cy0_c - gap_h and sy0 <= cy1_c + 0.30
+            ]
+            wall_decks: list[Polygon | MultiPolygon] = []
+            wall_sup_polys: list[Polygon | MultiPolygon] = []
+            for sx0, sz0, sx1, sz1, sy0, sy1, st, z_kind in static_sup_zones:
+                if z_kind not in (ZONE_PLINTH, ZONE_WALL_BAY, ZONE_FLOOR_SLAB, ZONE_INTERIOR_CORE):
+                    continue
+                if (
+                    sy1 < cy0_c - gap_h
+                    or sy0 > cy1_c + 0.30
+                    or sx1 < cx0_c - 0.85
+                    or sx0 > cx1_c + 0.85
+                    or sz1 < cz0_c - 0.85
+                    or sz0 > cz1_c + 0.85
+                ):
+                    continue
+                # Partition upward faces by local elevation band so a tall hillside plinth or lower wall
+                # tier cannot pretend its downhill surface reaches an uphill roof at cy0_c.
+                st_min_y = st[:, :, 1].min(axis=1)
+                st_max_y = st[:, :, 1].max(axis=1)
+                st_band = st[(st_max_y >= cy0_c - gap_h) & (st_min_y <= cy1_c + 0.30)]
+                if len(st_band) == 0:
+                    continue
+                su = _comp_xz_union(st_band, upward_only=True)
+                if not su.is_empty:
+                    if z_kind == ZONE_WALL_BAY:
+                        wall_decks.append(su)
+                    else:
+                        decks.append(su)
+            if wall_decks:
+                decks.extend(wall_decks)
+                wall_sup_polys.extend(wall_decks)
+                # Closed wall-bay loops (or wall wings abutting same-elevation slabs/cores) genuinely
+                # carry roof spans across wall-only tiers that lack a separate FloorSlab zone.
+                combined_u = unary_union([d for d in (decks + wall_decks) if not d.is_empty]).buffer(0.45, join_style="bevel")
+                enclosed = _fill_enclosed_wall_loops(combined_u)
+                if not enclosed.is_empty:
+                    decks.append(enclosed)
+                    wall_sup_polys.append(enclosed)
+            return decks, wall_sup_polys
 
         def _check_comp_area_supported(comp: dict, sup_polys_xz: list[Polygon | MultiPolygon]) -> bool:
             cpoly = comp.get("poly_xz")
@@ -7090,32 +7203,29 @@ def build_cga_building(
                 sy1 >= cy0 - flat_gap
                 and sx1 >= cx0 - 0.85 and sx0 <= cx1 + 0.85
                 and sz1 >= cz0 - 0.85 and sz0 <= cz1 + 0.85
-                for sx0, sz0, sx1, sz1, _sy0, sy1, _ in static_sup_zones
+                for sx0, sz0, sx1, sz1, _sy0, sy1, _, _ in static_sup_zones
             )
             if not has_static_under:
                 continue
             for s_poly, sy0, sy1 in static_layer_polys:
                 if sy0 - flat_gap <= cy0 <= sy1 + flat_gap:
                     sup_ok |= shapely.contains_xy(s_poly, low_xz[:, 0], low_xz[:, 1])
+            matching_decks, wall_sup_polys = _matching_decks_for_comp(comp, flat_gap)
+            for wp in wall_sup_polys:
+                if not np.all(sup_ok):
+                    sup_ok |= shapely.contains_xy(wp.buffer(0.75, join_style="bevel"), low_xz[:, 0], low_xz[:, 1])
             if not np.all(sup_ok):
                 cand_static = [
-                    st for sx0, sz0, sx1, sz1, sy0, sy1, st in static_sup_zones
+                    st for sx0, sz0, sx1, sz1, sy0, sy1, st, _ in static_sup_zones
                     if sy0 <= cy0 + 0.60 and sy1 >= cy0 - flat_gap
                     and sx1 >= cx0 - 0.55 and sx0 <= cx1 + 0.55
                     and sz1 >= cz0 - 0.55 and sz0 <= cz1 + 0.55
                 ]
                 _mark_supported_by_upward_tris(comp, cand_static, max_gap=flat_gap)
-            matching_decks = [
-                sp for sp, sy0, sy1 in static_deck_polys
-                if sy1 >= cy0 - flat_gap and sy0 <= cy1 + 0.30
-            ]
-            if float(np.mean(sup_ok)) >= 0.70:
+            sup_ratio = float(np.mean(sup_ok)) if len(sup_ok) > 0 else 0.0
+            n_sup_pts = int(np.count_nonzero(sup_ok))
+            if sup_ratio >= (0.70 if is_flat_comp else 0.40) and (n_sup_pts >= 2 or len(low_xz) <= 1):
                 if _check_comp_area_supported(comp, matching_decks):
-                    comp["supported"] = True
-            else:
-                # Only keep overhanging pitched eaves if >= 70% of horizontal footprint sits within 0.85m
-                # of an actual floor slab / tier plate at compatible elevation (zero 3-14m cantilevers!).
-                if not is_flat_comp and _check_comp_area_supported(comp, matching_decks):
                     comp["supported"] = True
 
         for _ in range(8):
@@ -7151,11 +7261,8 @@ def build_cga_building(
                     _mark_supported_by_upward_tris(comp, [oc["tris"] for oc in cand_under], max_gap=0.14)
                 else:
                     _mark_supported_by_upward_tris(comp, [oc["tris"] for oc in cand_sup], max_gap=gap_bfs)
-                if float(np.mean(comp["sup_ok"])) >= 0.70:
-                    matching_decks = [
-                        sp for sp, sy0, sy1 in static_deck_polys
-                        if sy1 >= cy0 - gap_bfs and sy0 <= cy1 + 0.30
-                    ] + [
+                if float(np.mean(comp["sup_ok"])) >= (0.70 if is_flat_comp else 0.40):
+                    matching_decks = _matching_decks_for_comp(comp, gap_bfs)[0] + [
                         oc.get("poly_xz") or _comp_xz_union(oc["tris"])
                         for oc in cand_sup
                     ]

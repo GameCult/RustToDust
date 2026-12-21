@@ -59,6 +59,8 @@ C2_CELL_M = ARENA_SIZE_M / C2_GRID_RES  # 0.5 m
 SURF_OLD_TOWN_PAVES = 1
 SURF_SIDEWALK_GRANITE = 2
 SURF_GRANITE_CURB = 3
+SURF_RAIL_BALLAST = 5
+SURF_STEEL_RAIL_TIMBER = 6
 SETBACK_APRON_HW_DM = 253
 RETAINING_WALL_HW_DM = 254
 
@@ -286,13 +288,15 @@ def _rasterize_rcga_building_mask(
     return mask
 
 
-def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     Rasterize rendered non-curb/non-wall/non-skirt RSTR horizontal deck triangles,
-    their deck elevation grid (for smooth setback apron anchoring), and full curb edges.
+    their deck elevation grid (for smooth setback apron anchoring), full curb edges,
+    and rail-ribbon coverage (to keep riverbanks uncut beneath rail bridges).
     """
     t0 = time.perf_counter()
     deck_cov = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
+    rail_cov = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
     deck_y = np.full((C2_GRID_RES, C2_GRID_RES), np.nan, dtype=np.float32)
     curb_cov = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
 
@@ -323,6 +327,7 @@ def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndar
             is_stair_riser = (c0 == SURF_GRANITE_CURB) & (c3 <= 15) & (~is_skirt)
             is_curb = (c0 == SURF_GRANITE_CURB) & (c3 >= 20) & (c3 != RETAINING_WALL_HW_DM) & (~is_skirt)
             is_deck = (c0 != SURF_GRANITE_CURB) & (~is_skirt)
+            is_rail = (c0 == SURF_RAIL_BALLAST) | (c0 == SURF_STEEL_RAIL_TIMBER)
             stair_pts_tile = []
 
             for ti in np.flatnonzero(is_deck):
@@ -351,6 +356,8 @@ def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndar
                 ins = (u >= -0.005) & (v >= -0.005) & (u + v <= 1.005)
                 if np.any(ins):
                     deck_cov[z0 : z1 + 1, x0 : x1 + 1] |= ins
+                    if bool(is_rail[ti]):
+                        rail_cov[z0 : z1 + 1, x0 : x1 + 1] |= ins
                     ty = (ay + u * (by - ay) + v * (cy - ay)).astype(np.float32)
                     sub_y = deck_y[z0 : z1 + 1, x0 : x1 + 1]
                     deck_y[z0 : z1 + 1, x0 : x1 + 1] = np.where(ins, np.where(np.isnan(sub_y), ty, np.maximum(sub_y, ty)), sub_y)
@@ -383,10 +390,10 @@ def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndar
                     curb_cov[iz, ix] = True
 
     print(
-        f"[RSTR Raster] deck={deck_cov.mean() * 100:.2f}% "
+        f"[RSTR Raster] deck={deck_cov.mean() * 100:.2f}% rail={rail_cov.mean() * 100:.2f}% "
         f"curb_edges={int(curb_cov.sum()):,} px in {time.perf_counter() - t0:.2f}s"
     )
-    return deck_cov, deck_y, curb_cov
+    return deck_cov, deck_y, curb_cov, rail_cov
 
 
 def _build_urban_setback_aprons(
@@ -395,6 +402,7 @@ def _build_urban_setback_aprons(
     rstr_deck_cov: np.ndarray,
     rstr_deck_y: np.ndarray,
     rcga_bldg_mask: np.ndarray,
+    rstr_rail_cov: np.ndarray | None = None,
 ) -> tuple[dict[tuple[int, int], dict], np.ndarray, dict]:
     """
     Constructed urban ground envelope infill (operator ruling 2026-12-20: "No DEM in the city"):
@@ -432,7 +440,12 @@ def _build_urban_setback_aprons(
 
     # Work on 2 m (1536x1536) grid for fast, clean morphological closing & smooth elevation solve
     ds = 4
+    rail_cov_eff = rstr_rail_cov if rstr_rail_cov is not None else np.zeros_like(rstr_deck_cov)
+    nonrail_cov = rstr_deck_cov & (~rail_cov_eff)
     deck_ds = rstr_deck_cov.reshape(1536, ds, 1536, ds).any(axis=(1, 3))
+    nonrail_deck_ds = nonrail_cov.reshape(1536, ds, 1536, ds).any(axis=(1, 3))
+    rail_ds = rail_cov_eff.reshape(1536, ds, 1536, ds).any(axis=(1, 3))
+    rail_ds_full = rail_cov_eff.reshape(1536, ds, 1536, ds).all(axis=(1, 3))
     bldg_ds = rcga_bldg_mask.reshape(1536, ds, 1536, ds).any(axis=(1, 3))
     bldg_ds_full = rcga_bldg_mask.reshape(1536, ds, 1536, ds).all(axis=(1, 3))
     solid_ds = deck_ds | bldg_ds
@@ -483,7 +496,23 @@ def _build_urban_setback_aprons(
     # bare-earth DEM strips while preserving zero apron-over-deck overlaps & zero Box3D collision spikes.
     pure_gap_ds = (~deck_ds) & (~bldg_ds)
     partial_bldg_ds = bldg_ds & (~bldg_ds_full) & (~deck_ds)
-    apron_ds_emit = (flat_forecourt_ds | infill_closed_ds | ot_terrace_ds) & (pure_gap_ds | partial_bldg_ds) & (~water_ds_2m)
+    elevated_rail_ds = rail_ds & (y_near_ds > hm_ds + 0.40)
+    bridge_rail_ds = ndimage.binary_dilation(rail_ds & (water_ds_2m | elevated_rail_ds), iterations=3) & rail_ds
+    near_nonrail_or_gap = ndimage.binary_dilation(nonrail_deck_ds | (pure_gap_ds & infill_closed_ds), iterations=1)
+    partial_rail_ds = (
+        rail_ds
+        & (~rail_ds_full)
+        & (~nonrail_deck_ds)
+        & (~bldg_ds)
+        & (~bridge_rail_ds)
+        & near_nonrail_or_gap
+        & (np.abs(hm_ds - y_near_ds) <= 0.85)
+    )
+    apron_ds_emit = (
+        (flat_forecourt_ds | infill_closed_ds | ot_terrace_ds | partial_rail_ds)
+        & (pure_gap_ds | partial_bldg_ds | partial_rail_ds)
+        & (~water_ds_2m)
+    )
     # Drop isolated 1-cell noise specks
     lbl, _n_lbl = ndimage.label(apron_ds_emit, structure=np.ones((3, 3), dtype=bool))
     sizes = np.bincount(lbl.ravel())
@@ -508,6 +537,8 @@ def _build_urban_setback_aprons(
     shaved_y = np.minimum(hm_smooth, y_near_ds)
     apron_y_ds = hm_smooth * (1.0 - flat_w) + shaved_y * flat_w
     apron_y_ds = apron_y_ds * (1.0 - edge_w) + y_near_ds * edge_w
+    # Tuck ground-level rail-crossing apron edges 2.5 cm below ballast shoulder so diagonal crossings never z-fight
+    apron_y_ds = np.where(partial_rail_ds, np.minimum(apron_y_ds, y_near_ds - 0.025), apron_y_ds)
 
     valid_ref = deck_ds | apron_ds_final
     ys_smooth = np.where(deck_ds, y_ds_fill, apron_y_ds)
@@ -1457,17 +1488,28 @@ def main() -> None:
     # 1. Rasterize actual rendered RCGA building footprints + actual rendered RSTR decks & curb edges
     replaced_bids = _load_replaced_cga_bids(repo_root)
     rcga_bldg_mask = _rasterize_rcga_building_mask(out_dir, hm, replaced_bids)
-    rstr_deck_cov, rstr_deck_y, curb_edges = _rasterize_rstr_deck_and_curbs(raw_base)
+    rstr_deck_cov, rstr_deck_y, curb_edges, rstr_rail_cov = _rasterize_rstr_deck_and_curbs(raw_base)
 
     # 2. Build flat granite urban setback aprons (fixes `av_de_france` buried ground-floor doors)
     per_tile_aprons, apron_mask_6k, _apron_stats = _build_urban_setback_aprons(
-        out_dir, hm, rstr_deck_cov, rstr_deck_y, rcga_bldg_mask
+        out_dir, hm, rstr_deck_cov, rstr_deck_y, rcga_bldg_mask, rstr_rail_cov=rstr_rail_cov
     )
+
+    sm_path = out_dir / "terrain_surface_mask.png"
+    water_6k = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
+    if sm_path.exists():
+        sm_6 = imagecodecs.imread(str(sm_path))
+        if sm_6.ndim == 3 and sm_6.shape[2] >= 4:
+            water_6k = np.repeat(np.repeat(sm_6[:, :, 3] >= 32, 3, axis=0), 3, axis=1)
+
+    # Exclude water/bridge-span rail approaches from retaining wall envelope and terrain cutout mask
+    elevated_rail_6k = rstr_rail_cov & np.isfinite(rstr_deck_y) & (rstr_deck_y > hm + 0.40)
+    bridge_rail_6k = ndimage.binary_dilation(rstr_rail_cov & (water_6k | elevated_rail_6k), iterations=8) & rstr_rail_cov
 
     # 3. Extract & emit real-RCGA-clipped Valais stone retaining walls along open constructed-envelope -> hillside/cliff cuts
     #    Use the FULL constructed ground envelope (RSTR decks | constructed urban infill) so stepped terraces
     #    inside Old Town (e.g. Rue des Chateaux 67m -> 64m) and outer edges get vertical masonry walls.
-    constructed_ground_cov = rstr_deck_cov | apron_mask_6k
+    constructed_ground_cov = (rstr_deck_cov & (~bridge_rail_6k)) | apron_mask_6k
     chains, c_stats = _extract_wall_chains(constructed_ground_cov, rcga_bldg_mask, hm, h_urban)
     print(f"[RetainingWalls] Extracted chains: {c_stats}")
     per_tile_walls, w_stats = _build_retaining_walls_per_tile(chains, hm, h_urban, constructed_ground_cov, rcga_bldg_mask)
@@ -1544,17 +1586,18 @@ def main() -> None:
     struct8 = np.ones((3, 3), dtype=bool)
     gy05_s5, gx05_s5 = np.gradient(hm.astype(np.float64), C2_CELL_M, C2_CELL_M)
     slope_05m_s5 = np.hypot(gx05_s5, gy05_s5)
-    apron_safe_slope = apron_mask_6k & (slope_05m_s5 <= 1.85)
-    union_cov = rstr_deck_cov | apron_safe_slope | rcga_bldg_mask
+    apron_safe_slope = apron_mask_6k & (slope_05m_s5 <= 1.85) & (~water_6k)
+    nonrail_deck_cov = rstr_deck_cov & (~rstr_rail_cov) & (~water_6k)
+    union_cov = nonrail_deck_cov | apron_safe_slope | rcga_bldg_mask
     # Never binary_close union_cov before eroding: bridging uncovered gaps between angled decks
     # and 2 m apron cells creates sky-void cutouts (cut=255 with no geometry above).
     # Use 8-connected erosion uniformly so diagonal deck/apron/building edges (e.g. bid=1213, Majorie stairs)
     # never discard terrain triangles outside covered geometry.
     union_safe = ndimage.binary_erosion(union_cov, structure=struct8, iterations=1)
     # Interior stair risers / alleyway curbs surrounded by RSTR deck must never un-cut road/stair interiors.
-    outer_curb = curb_edges & (~ndimage.binary_erosion(rstr_deck_cov | curb_edges, structure=struct8, iterations=1))
+    outer_curb = curb_edges & (~ndimage.binary_erosion(nonrail_deck_cov | curb_edges, structure=struct8, iterations=1))
     curb_guard = ndimage.binary_dilation(outer_curb, structure=struct8, iterations=1) & (
-        ~ndimage.binary_erosion(rstr_deck_cov, structure=struct8, iterations=1)
+        ~ndimage.binary_erosion(nonrail_deck_cov, structure=struct8, iterations=1)
     )
 
     seam_guard = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
@@ -1565,8 +1608,8 @@ def main() -> None:
         seam_guard[:, p - 2 : p + 2] = True
 
     bldg_safe = ndimage.binary_erosion(rcga_bldg_mask, structure=struct8, iterations=1)
-    cut_mask_safe = (union_safe & (~curb_guard) & (~seam_guard)) | bldg_safe
-    deck_safe = ndimage.binary_erosion(rstr_deck_cov | apron_mask_6k, structure=struct8, iterations=1)
+    cut_mask_safe = ((union_safe & (~curb_guard) & (~seam_guard)) | bldg_safe) & (~bridge_rail_6k) & (~water_6k)
+    deck_safe = ndimage.binary_erosion(nonrail_deck_cov | apron_mask_6k, structure=struct8, iterations=1)
     # Also ensure outer 1 px border of arena is never cut out
     cut_mask_safe[:2, :] = False
     cut_mask_safe[-2:, :] = False

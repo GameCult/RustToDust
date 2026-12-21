@@ -1286,8 +1286,29 @@ def _emit_rail_beds(
     lidar_field: LidarGroundField,
     rail_lines: list[np.ndarray],
     water_mask: np.ndarray | None,
+    hm_05m: np.ndarray | None = None,
 ) -> None:
+    def _sample_min_ground(px: np.ndarray, pz: np.ndarray) -> np.ndarray:
+        g = lidar_field.sample(px, pz)
+        if hm_05m is not None:
+            h_res = hm_05m.shape[0]
+            fx = np.clip((px + HALF_EXTENT_M) / ARENA_SIZE_M * (h_res - 1), 0.0, float(h_res - 1.001))
+            fz = np.clip((pz + HALF_EXTENT_M) / ARENA_SIZE_M * (h_res - 1), 0.0, float(h_res - 1.001))
+            ix0 = fx.astype(np.int32)
+            iz0 = fz.astype(np.int32)
+            tx = fx - ix0
+            tz = fz - iz0
+            h00 = hm_05m[iz0, ix0].astype(np.float64)
+            h10 = hm_05m[iz0, ix0 + 1].astype(np.float64)
+            h01 = hm_05m[iz0 + 1, ix0].astype(np.float64)
+            h11 = hm_05m[iz0 + 1, ix0 + 1].astype(np.float64)
+            h_bi = (1.0 - tx) * (1.0 - tz) * h00 + tx * (1.0 - tz) * h10 + (1.0 - tx) * tz * h01 + tx * tz * h11
+            g = np.minimum(g, h_bi)
+        return g
+
     w_bal, w_trk = 2.35, 1.15
+    w_shoulder = w_bal + 0.35
+    girder_depth = 1.35
     for rpts in rail_lines:
         if len(rpts) < 2:
             continue
@@ -1302,7 +1323,10 @@ def _emit_rail_beds(
             tang[i] = d / max(1e-6, float(np.hypot(d[0], d[1])))
         nr = np.column_stack([-tang[:, 1], tang[:, 0]])
         s_cum = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1])))])
+        y_ground = _sample_min_ground(pts[:, 0], pts[:, 1])
         y_base = lidar_field.sample(pts[:, 0], pts[:, 1])
+        wf = np.zeros(n, dtype=bool)
+        is_bridge_pt = np.zeros(n, dtype=bool)
 
         # Bridge chord lift across Rhône / water channels
         if water_mask is not None:
@@ -1323,19 +1347,35 @@ def _emit_rail_beds(
                     if a1 > a0:
                         t = (s_cum[a0 : a1 + 1] - s_cum[a0]) / max(1e-6, s_cum[a1] - s_cum[a0])
                         y_base[a0 : a1 + 1] = np.maximum(y_base[a0 : a1 + 1], y_base[a0] + t * (y_base[a1] - y_base[a0]))
+                    b0, b1 = max(0, i - 3), min(n - 1, j + 3)
+                    is_bridge_pt[b0 : b1 + 1] = True
                     i = j + 1
 
-        # Remove old +0.12/+0.18 m float hacks: ballast at exact Class 2, rail crown +0.025 m
+        is_bridge_pt |= (y_base > y_ground + 0.30)
+
+        # Ballast at exact Class 2 / bridge chord, rail crown +0.025 m
         y_bal = y_base
         y_trk = y_base + 0.025
+        g_l = _sample_min_ground(pts[:, 0] - nr[:, 0] * w_shoulder, pts[:, 1] - nr[:, 1] * w_shoulder)
+        g_r = _sample_min_ground(pts[:, 0] + nr[:, 0] * w_shoulder, pts[:, 1] + nr[:, 1] * w_shoulder)
+        y_toe_l = np.minimum(y_bal - 0.45, np.minimum(y_ground, g_l) - 0.45)
+        y_toe_r = np.minimum(y_bal - 0.45, np.minimum(y_ground, g_r) - 0.45)
+        y_girder_l = np.where(wf, y_bal - girder_depth, np.minimum(y_bal - girder_depth, g_l - 0.85))
+        y_girder_r = np.where(wf, y_bal - girder_depth, np.minimum(y_bal - girder_depth, g_r - 0.85))
+
+        prev_was_bridge = False
         for i in range(n - 1):
             mx = 0.5 * float(pts[i, 0] + pts[i + 1, 0])
             mz = 0.5 * float(pts[i, 1] + pts[i + 1, 1])
             tb = _tile_for_xz(tiles, mx, mz)
             if tb is None:
+                prev_was_bridge = False
                 continue
             p0, p1 = pts[i], pts[i + 1]
             nr0, nr1 = nr[i], nr[i + 1]
+            nr_mid = 0.5 * (nr0 + nr1)
+            nr_len = max(1e-6, float(np.hypot(nr_mid[0], nr_mid[1])))
+            nr_mid = nr_mid / nr_len
             u0, u1 = float(s_cum[i]) % 3000.0, float(s_cum[i + 1]) % 3000.0
 
             def _p(b, nv, lat, y):
@@ -1350,6 +1390,41 @@ def _emit_rail_beds(
             tb.add_quad_up(bl0, tl0, tl1, bl1, u0, u1, -w_bal, -w_trk, SURF_RAIL_BALLAST, 0, 24, 212, 228, add_collision=False)
             tb.add_quad_up(tr0, br0, br1, tr1, u0, u1, w_trk, w_bal, SURF_RAIL_BALLAST, 0, 24, 228, 212, add_collision=False)
             tb.add_col_quad_up(bl0, br0, br1, bl1)
+
+            is_bridge_seg = bool(is_bridge_pt[i] or is_bridge_pt[i + 1])
+            if is_bridge_seg:
+                gl0 = _p(p0, nr0, -w_bal, float(y_girder_l[i]))
+                gr0 = _p(p0, nr0, w_bal, float(y_girder_r[i]))
+                gl1 = _p(p1, nr1, -w_bal, float(y_girder_l[i + 1]))
+                gr1 = _p(p1, nr1, w_bal, float(y_girder_r[i + 1]))
+                dir_l = np.array([-nr_mid[0], 0.0, -nr_mid[1]], dtype=np.float64)
+                dir_r = np.array([nr_mid[0], 0.0, nr_mid[1]], dtype=np.float64)
+                dir_dn = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+                tb.add_quad_oriented(bl0, bl1, gl1, gl0, u0, u1, 0.0, girder_depth, dir_l, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 205, 165, add_collision=False)
+                tb.add_quad_oriented(br1, br0, gr0, gr1, u1, u0, 0.0, girder_depth, dir_r, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 205, 165, add_collision=False)
+                tb.add_quad_oriented(gl0, gr0, gr1, gl1, u0, u1, -w_bal, w_bal, dir_dn, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 155, 155, add_collision=False)
+                t_dir = p1 - p0
+                t_len = max(1e-6, float(np.hypot(t_dir[0], t_dir[1])))
+                t_dir = t_dir / t_len
+                if not prev_was_bridge:
+                    ab_l = _p(p0, nr0, -w_bal, min(float(y_girder_l[i]), float(y_ground[i]) - 1.0))
+                    ab_r = _p(p0, nr0, w_bal, min(float(y_girder_r[i]), float(y_ground[i]) - 1.0))
+                    tb.add_quad_oriented(bl0, br0, ab_r, ab_l, -w_bal, w_bal, 0.0, girder_depth, np.array([-t_dir[0], 0.0, -t_dir[1]]), SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 195, 155, add_collision=False)
+                next_is_bridge = (i + 1 < n - 1) and bool(is_bridge_pt[i + 1] or is_bridge_pt[i + 2])
+                if not next_is_bridge:
+                    ab_l = _p(p1, nr1, -w_bal, min(float(y_girder_l[i + 1]), float(y_ground[i + 1]) - 1.0))
+                    ab_r = _p(p1, nr1, w_bal, min(float(y_girder_r[i + 1]), float(y_ground[i + 1]) - 1.0))
+                    tb.add_quad_oriented(br1, bl1, ab_l, ab_r, -w_bal, w_bal, 0.0, girder_depth, np.array([t_dir[0], 0.0, t_dir[1]]), SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 195, 155, add_collision=False)
+            else:
+                sl0 = _p(p0, nr0, -w_shoulder, float(y_toe_l[i]))
+                sr0 = _p(p0, nr0, w_shoulder, float(y_toe_r[i]))
+                sl1 = _p(p1, nr1, -w_shoulder, float(y_toe_l[i + 1]))
+                sr1 = _p(p1, nr1, w_shoulder, float(y_toe_r[i + 1]))
+                dir_l = np.array([-nr_mid[0], 0.35, -nr_mid[1]], dtype=np.float64)
+                dir_r = np.array([nr_mid[0], 0.35, nr_mid[1]], dtype=np.float64)
+                tb.add_quad_oriented(bl0, bl1, sl1, sl0, u0, u1, 0.0, 0.5, dir_l, SURF_RAIL_BALLAST, FEAT_OUTER_SKIRT, 24, 200, 170, add_collision=False)
+                tb.add_quad_oriented(br1, br0, sr0, sr1, u1, u0, 0.0, 0.5, dir_r, SURF_RAIL_BALLAST, FEAT_OUTER_SKIRT, 24, 200, 170, add_collision=False)
+            prev_was_bridge = is_bridge_seg
 
 
 def _emit_stade_pitch(
@@ -1465,6 +1540,7 @@ def build_planar_streets(
     stade_pitch: Polygon | None,
     water_mask_2048: np.ndarray | None = None,
     emit_collision: bool = True,
+    hm_05m: np.ndarray | None = None,
 ) -> dict:
     """Build all disjoint planar street layers and emit RSTR tiles."""
     t0 = time.perf_counter()
@@ -1697,7 +1773,7 @@ def build_planar_streets(
     )
 
     # SBB rail beds & Stade de Tourbillon Pitch (Class 2 LiDAR fitted)
-    _emit_rail_beds(tiles, lidar_field, rail_lines, water_mask_2048)
+    _emit_rail_beds(tiles, lidar_field, rail_lines, water_mask_2048, hm_05m=hm_05m)
     pitch_y = _emit_stade_pitch(tiles, lidar_field, stade_pitch)
 
     paved_union = unary_union([g for g in (poly_cw, poly_ot, poly_plaza, poly_sw, poly_island, *stair_polys) if not g.is_empty])
@@ -2030,6 +2106,7 @@ def main() -> None:
         stade_pitch=stade_pitch,
         water_mask_2048=water_mask_2048,
         emit_collision=True,
+        hm_05m=hm,
     )
 
     rstr_path = out_dir / "streets_sion.rstr"

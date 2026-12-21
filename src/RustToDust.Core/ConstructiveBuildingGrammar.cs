@@ -974,8 +974,9 @@ public static class ConstructiveGeometryKernel
         if (matClass == CgaMaterialClass.Concrete)
         {
             float effWallH = totalWallHeightM < 0f ? bayH : totalWallHeightM;
-            if (microZone != CgaMicroZone.Vissigen ||
-                effWallH < 8.5f ||
+            float minWallH = microZone == CgaMicroZone.ModernCommercial ? 3.5f : 8.5f;
+            if ((microZone != CgaMicroZone.Vissigen && microZone != CgaMicroZone.ModernCommercial) ||
+                effWallH < minWallH ||
                 bayLen < 4.0f ||
                 bayH < SegmentCellGrid.MinProceduralWindowBayHeightM ||
                 (wallPal != 7 && wallPal != 8))

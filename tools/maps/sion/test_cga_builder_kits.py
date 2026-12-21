@@ -739,6 +739,168 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         min_east_wall_y = min(float(z.bounds_min[1]) for z in east_walls)
         self.assertLessEqual(min_east_wall_y, 3.45, f"Roof-clipped Tier 1 dropped carried_y_bot: min east wall y={min_east_wall_y:.2f} > 3.45")
 
+    def test_modern_commercial_concrete_gets_procedural_windows(self) -> None:
+        # Regression for Cut 67b Bug 4 (BID=39 at 4.21 m, BID=405, 251, 1385, 402):
+        # ModernCommercial precast walls must emit procedural window cols even at 3.5..8.5 m total height.
+        self.assertGreater(
+            cga_builder.compute_procedural_window_cols(
+                bay_len=10.0,
+                bay_h=3.2,
+                micro_zone=cga_builder.MICRO_MODERN_COMMERCIAL,
+                arch_style=cga_builder.ARCH_RESIDENTIAL,
+                mat_class=cga_builder.MAT_CLASS_CONCRETE,
+                wall_pal=cga_builder.PAL_CONCRETE_SLAB,
+                has_geom_windows=False,
+                total_wall_h=4.21,
+            ),
+            0,
+        )
+        # Short concrete piers (< 3.5 m) remain solid.
+        self.assertEqual(
+            cga_builder.compute_procedural_window_cols(
+                bay_len=10.0,
+                bay_h=2.5,
+                micro_zone=cga_builder.MICRO_MODERN_COMMERCIAL,
+                arch_style=cga_builder.ARCH_RESIDENTIAL,
+                mat_class=cga_builder.MAT_CLASS_CONCRETE,
+                wall_pal=cga_builder.PAL_CONCRETE_SLAB,
+                has_geom_windows=False,
+                total_wall_h=2.5,
+            ),
+            0,
+        )
+
+    def test_concave_l_tier_extract_segments_orients_n_out_outward(self) -> None:
+        # Regression for Cut 67b Bug 2 (BID=1213): concave tier polygons must NEVER invert N_Out
+        # inward on recessed or diagonally facing courtyard/street edges.
+        from shapely.geometry import Point, Polygon
+        l_poly = Polygon([(0.0, 0.0), (20.0, 0.0), (20.0, 8.0), (8.0, 8.0), (8.0, 22.0), (0.0, 22.0)])
+        pal = cga_builder._choose_building_palette(
+            1213, cga_builder.MICRO_OLD_TOWN, "Gebaeude Einzelhaus", "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}"
+        )
+        coords = list(l_poly.exterior.coords)
+        kept_all: list[Polygon] = []
+        _ = cga_builder._build_multi_edge_wall_bay_geometry(
+            coords, l_poly, 0.0, 3.5, 0.45, pal, out_kept_polys=kept_all
+        )
+        segs = cga_builder._extract_segments_from_2d_polys(
+            kept_all, l_poly, 0.0, 3.5, cga_builder.MICRO_OLD_TOWN, 0, pal["wall_class"], pal["wall"],
+            is_multi_edge=True, total_wall_h=12.0,
+        )
+        self.assertGreaterEqual(len(segs), 5)
+        for seg in segs:
+            dx = seg.out_bx - seg.out_ax
+            dz = seg.out_bz - seg.out_az
+            elen = float(np.hypot(dx, dz))
+            self.assertGreater(elen, 0.5)
+            n_out_x = -dz / elen
+            n_out_z = dx / elen
+            mid_x = 0.5 * (seg.out_ax + seg.out_bx)
+            mid_z = 0.5 * (seg.out_az + seg.out_bz)
+            self.assertTrue(
+                l_poly.contains(Point(mid_x - 0.15 * n_out_x, mid_z - 0.15 * n_out_z)),
+                f"Expected inner point inside poly for seg=({seg.out_ax:.2f},{seg.out_az:.2f})->({seg.out_bx:.2f},{seg.out_bz:.2f}) n=({n_out_x:.2f},{n_out_z:.2f})",
+            )
+            self.assertFalse(
+                l_poly.contains(Point(mid_x + 0.15 * n_out_x, mid_z + 0.15 * n_out_z)),
+                f"Inverted N_Out detected pointing INTO concave poly! seg=({seg.out_ax:.2f},{seg.out_az:.2f})->({seg.out_bx:.2f},{seg.out_bz:.2f}) n=({n_out_x:.2f},{n_out_z:.2f})",
+            )
+
+    def test_64_zone_cap_skips_orphaned_band0_roof_on_hillside(self) -> None:
+        # Regression for Cut 67b Bug 3 (BID=1178 / 2205): when many wall bays saturate the 64-zone cap
+        # on a tall sloped hillside building, Band 0 roofs belonging to skipped upper tiers must NOT
+        # be emitted floating in midair above capped lower tiers, nor pass support via downhill Plinth bbox.
+        # Build a 24-vertex sawtooth polygon with many tiers so MAX_ZONES_PER_BUILDING triggers mid-tower.
+        pts = [
+            (0.0, 0.0), (5.0, 0.0), (5.0, 3.0), (10.0, 3.0), (10.0, 0.0), (15.0, 0.0),
+            (15.0, 3.0), (20.0, 3.0), (20.0, 0.0), (25.0, 0.0), (25.0, 12.0),
+            (20.0, 12.0), (20.0, 9.0), (15.0, 9.0), (15.0, 12.0), (10.0, 12.0),
+            (10.0, 9.0), (5.0, 9.0), (5.0, 12.0), (0.0, 12.0),
+        ]
+        sloped = lambda xs, zs: np.clip((np.asarray(xs, dtype=np.float64)) * 0.6, 0.0, 15.0)
+        fl_rtd = [np.array([[x, 0.0, z] for x, z in pts], dtype=np.float64)]
+        w_rtd = [
+            np.array([[ax, 0.0, az], [bx, 0.0, bz], [bx, 28.0, bz], [ax, 28.0, az]], dtype=np.float64)
+            for (ax, az), (bx, bz) in zip(pts, pts[1:] + pts[:1])
+        ]
+        r_rtd = [
+            np.array([[0.0, 28.0, 0.0], [25.0, 28.0, 0.0], [25.0, 31.0, 6.0], [0.0, 31.0, 6.0]], dtype=np.float64),
+            np.array([[25.0, 28.0, 12.0], [0.0, 28.0, 12.0], [0.0, 31.0, 6.0], [25.0, 31.0, 6.0]], dtype=np.float64),
+        ]
+        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
+        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        bldg = cga_builder.build_cga_building(
+            building_id=11780,
+            egid=11780,
+            uuid="{FFFFFFFF-EEEE-DDDD-CCCC-BBBBBBBBBBBB}",
+            name="",
+            objektart="Gebaeude Einzelhaus",
+            pts_enz=pts_enz,
+            w_rtd=w_rtd,
+            r_rtd=r_rtd,
+            fl_rtd=fl_rtd,
+            s_rtd=[],
+            sample_terrain_fn=sloped,
+            tx=5,
+            tz=9,
+            local_slot=0,
+        )
+        self.assertIsNotNone(bldg)
+        max_wall_slab_y = max(
+            float(z.bounds_max[1])
+            for z in bldg.zones
+            if z.zone_kind in (cga_builder.ZONE_WALL_BAY, cga_builder.ZONE_FLOOR_SLAB, cga_builder.ZONE_PLINTH)
+        )
+        for z in bldg.zones:
+            if z.zone_kind == cga_builder.ZONE_ROOF_SEGMENT:
+                self.assertLessEqual(
+                    float(z.bounds_min[1]),
+                    max_wall_slab_y + 0.55,
+                    f"Floating RoofSegment minY={z.bounds_min[1]:.2f} > max wall/slab Y={max_wall_slab_y:.2f}",
+                )
+
+    def test_wall_supported_wing_roof_without_floor_slab_preserved(self) -> None:
+        """WallBay-supported roofs (e.g. BID=1213 east wing z=30,31 without a wing-top FloorSlab) must stay preserved while BID=1178 stays grounded."""
+        import hashlib, struct, zlib
+        cga_bin = Path(__file__).resolve().parents[3] / "assets" / "maps" / "sion" / "buildings_cga.bin"
+        if not cga_bin.exists():
+            self.skipTest(f"Baked catalog not present: {cga_bin}")
+        raw = cga_bin.read_bytes()
+        _, _, bldg_cnt, _, _, _, digest, flags, uncomp_len = struct.unpack_from("<4sIIIIf32sII", raw, 0)
+        body = zlib.decompress(raw[64:]) if (flags & 1) else raw[64:]
+        self.assertEqual(len(body), uncomp_len)
+        self.assertEqual(hashlib.sha256(body).digest(), digest)
+        bldg_recs_end = bldg_cnt * 64
+        # BID=1213: z=12 WallBay carries east wing roofs z=30, 31
+        rec1213 = struct.unpack_from("<HBBBBBBII3f3fffQIHH", body, 1213 * 64)
+        z_cnt1213, first_z1213 = rec1213[6], rec1213[7]
+        east_wing_roofs = 0
+        total_roofs1213 = 0
+        for zi in range(z_cnt1213):
+            zrec = struct.unpack_from("<QBBBBff3f3f", body, bldg_recs_end + (first_z1213 + zi) * 44)
+            z_kind = zrec[1]
+            bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z = zrec[7:13]
+            if z_kind == cga_builder.ZONE_ROOF_SEGMENT:
+                total_roofs1213 += 1
+                if bmax_x >= -214.0 and 32.0 <= bmin_y <= 36.0:
+                    east_wing_roofs += 1
+        self.assertGreaterEqual(total_roofs1213, 6)
+        self.assertGreaterEqual(east_wing_roofs, 2)
+        # BID=1178: every RoofSegment still has supporting zone underneath
+        rec1178 = struct.unpack_from("<HBBBBBBII3f3fffQIHH", body, 1178 * 64)
+        z_cnt1178, first_z1178 = rec1178[6], rec1178[7]
+        zones1178 = [struct.unpack_from("<QBBBBff3f3f", body, bldg_recs_end + (first_z1178 + zi) * 44) for zi in range(z_cnt1178)]
+        for zi, zr in enumerate(zones1178):
+            if zr[1] == cga_builder.ZONE_ROOF_SEGMENT:
+                bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z = zr[7:13]
+                has_sup = any(
+                    ozi != zi and oz[11] >= bmin_y - 0.60 and oz[8] < bmax_y - 0.10
+                    and oz[10] >= bmin_x - 0.60 and oz[7] <= bmax_x + 0.60
+                    and oz[12] >= bmin_z - 0.60 and oz[9] <= bmax_z + 0.60
+                    for ozi, oz in enumerate(zones1178)
+                )
+                self.assertTrue(has_sup, f"BID=1178 floating RoofSegment z={zi} y=[{bmin_y:.2f},{bmax_y:.2f}]")
+
 
 if __name__ == "__main__":
     unittest.main()
