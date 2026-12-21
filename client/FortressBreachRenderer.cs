@@ -1007,7 +1007,7 @@ public partial class FortressBreachRenderer : Node3D
                 isNew = true;
             }
 
-            bool terrainDirty = isNew || (terrainChanged && HasOverlappingTerrainChanged(entry, terrain));
+            bool terrainDirty = isNew || HasOverlappingTerrainChanged(entry, terrain);
             if (entry.RenderVersion == curRenderVer && !terrainDirty)
             {
                 continue;

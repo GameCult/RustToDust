@@ -735,7 +735,10 @@ public partial class WorldCityRenderer : Node3D
             for (int i = 0; i < _tiles.Count; i++)
             {
                 var t = _tiles[i];
-                if (t.RcgaMesh is null)
+                if (t.RcgaMesh is null ||
+                    t.AllCollapsed ||
+                    t.RcgaMesh.GetSurfaceCount() == 0 ||
+                    (_kitAssets is not null && !t.HasKitBuilt))
                 {
                     continue;
                 }
