@@ -106,6 +106,28 @@ public partial class ArenaRenderer : Node3D
     private static readonly float TreeMaxFallAngleRad = Mathf.DegToRad(86f);
     private static readonly float TreeBounceAngleRad = Mathf.DegToRad(4.5f);
 
+    private struct FallingLanternEntry
+    {
+        public MeshInstance3D MeshInstance;
+        public Basis BaseBasis;
+        public Vector3 BasePos;
+        public Vector3 FallAxis;
+        public Vector3 FallDir;
+        public float PoleHeightM;
+        public float Age;
+        public bool Active;
+        public bool GroundHitEmitted;
+    }
+
+    private const int MaxFallingLanterns = 16;
+    private const float LanternFallDuration = 0.75f;
+    private const float LanternBounceDuration = 0.18f;
+    private const float LanternHoldDuration = 3.00f;
+    private const float LanternSinkDuration = 0.85f;
+    private const float LanternTotalToppleDuration = LanternFallDuration + LanternBounceDuration + LanternHoldDuration + LanternSinkDuration;
+    private static readonly float LanternMaxFallAngleRad = Mathf.DegToRad(84f);
+    private static readonly float LanternBounceAngleRad = Mathf.DegToRad(4.0f);
+
     private const int MaxVfxBeams = 512;
     private const int MaxVfxDomes = 64;
     private const int MaxVfxRings = 192;
@@ -191,6 +213,8 @@ public partial class ArenaRenderer : Node3D
     private ArenaAudioSystem? _audio;
     private Node3D _fallingTreesGroup = null!;
     private readonly FallingTreeEntry[] _fallingTrees = new FallingTreeEntry[MaxFallingTrees];
+    private Node3D _fallingLanternsGroup = null!;
+    private readonly FallingLanternEntry[] _fallingLanterns = new FallingLanternEntry[MaxFallingLanterns];
     private ArrayMesh? _debrisFortressStoneMesh;
     private ArrayMesh? _debrisStoneMesh;
     private ArrayMesh? _debrisBrickMesh;
@@ -322,6 +346,19 @@ public partial class ArenaRenderer : Node3D
         }
     }
 
+    internal int ActiveFallingLanternCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < _fallingLanterns.Length; i++)
+            {
+                if (_fallingLanterns[i].Active) count++;
+            }
+            return count;
+        }
+    }
+
     public void BindFoliageRenderer(FoliageRenderer foliage) => _foliage = foliage;
     public void BindWorldPropRenderer(WorldPropRenderer worldPropRenderer) => _worldPropRenderer = worldPropRenderer;
     public void BindAudioSystem(ArenaAudioSystem audio) => _audio = audio;
@@ -346,6 +383,7 @@ public partial class ArenaRenderer : Node3D
         _staticGroup = new Node3D { Name = "StaticArena" };
         _actorsGroup = new Node3D { Name = "Actors" };
         _fallingTreesGroup = new Node3D { Name = "FallingTrees" };
+        _fallingLanternsGroup = new Node3D { Name = "FallingLanterns" };
         _partPool = new MultiMeshPartPool { Name = "PartPool" };
         _pomDecals = new PomDecalPool { Name = "PomDecals" };
         _debris = new DebrisSystem { Name = "Debris" };
@@ -358,6 +396,7 @@ public partial class ArenaRenderer : Node3D
         AddChild(_staticGroup);
         AddChild(_actorsGroup);
         AddChild(_fallingTreesGroup);
+        AddChild(_fallingLanternsGroup);
         AddChild(_partPool);
         AddChild(_pomDecals);
         AddChild(_debris);
@@ -378,6 +417,19 @@ public partial class ArenaRenderer : Node3D
             };
             _fallingTreesGroup.AddChild(mi);
             _fallingTrees[i].MeshInstance = mi;
+        }
+
+        for (int i = 0; i < _fallingLanterns.Length; i++)
+        {
+            var mi = new MeshInstance3D
+            {
+                Name = $"FallingLantern_{i}",
+                Visible = false,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+            };
+            _fallingLanternsGroup.AddChild(mi);
+            _fallingLanterns[i].MeshInstance = mi;
         }
 
         Shader safeRingShader = GD.Load<Shader>("res://safe_ring_veil.gdshader")
@@ -640,6 +692,7 @@ public partial class ArenaRenderer : Node3D
             RebuildStaticArena(state);
             ClearDynamicVisuals();
             _worldPropRenderer?.SyncCuratedPropStates(state.SionCuratedProps);
+            _worldPropRenderer?.SyncStreetLanternStates(state.SionCuratedProps);
             _builtForState = state;
         }
 
@@ -672,6 +725,7 @@ public partial class ArenaRenderer : Node3D
         _debris.SubmitToPool(_partPool);
         _partPool.EndFrame();
         StepFallingTrees(dt, camPos, hasCam);
+        StepFallingLanterns(dt, camPos, hasCam);
         _floodlights.Sync(state, dt, camPos, hasCam);
         _cameraDrones.Sync(session, dt, alpha, cam, hasCam, camPos, _gpuSparks);
 
@@ -766,12 +820,16 @@ public partial class ArenaRenderer : Node3D
             if (events[i] is ArenaRepairEvent)
             {
                 ClearFallingTrees();
+                ClearFallingLanterns();
                 _worldPropRenderer?.RepairAllCuratedProps();
+                _worldPropRenderer?.RepairAllStreetLanterns();
                 break;
             }
             if (events[i] is MatchResetEvent)
             {
+                ClearFallingLanterns();
                 _worldPropRenderer?.SyncCuratedPropStates(state.SionCuratedProps);
+                _worldPropRenderer?.SyncStreetLanternStates(state.SionCuratedProps);
             }
         }
         UpdateExplosiveRingsAndCores(events, stepDt);
@@ -1039,11 +1097,21 @@ public partial class ArenaRenderer : Node3D
                 continue;
             }
 
+            bool isStreetLantern = SionCuratedPropDestructionState.IsStreetLanternPropId(ev.PropId);
             var newState = (CuratedPropState)ev.State;
-            if (!ev.IsCrackOnly && newState == CuratedPropState.Destroyed)
+            bool isDestroyed = !ev.IsCrackOnly && newState == CuratedPropState.Destroyed;
+            if (isDestroyed)
             {
-                // Always hide destroyed props in O(1) regardless of distance or VFX budget.
-                _worldPropRenderer?.ApplyCuratedPropState(ev.PropId, CuratedPropState.Destroyed);
+                // Always hide destroyed props/lanterns in O(1) regardless of distance or VFX budget.
+                if (isStreetLantern)
+                {
+                    _worldPropRenderer?.ApplyStreetLanternDestroyed(
+                        SionCuratedPropDestructionState.GetStreetLanternIndex(ev.PropId));
+                }
+                else
+                {
+                    _worldPropRenderer?.ApplyCuratedPropState(ev.PropId, CuratedPropState.Destroyed);
+                }
             }
 
             var matClass = (CuratedPropMaterial)ev.Material;
@@ -1053,15 +1121,65 @@ public partial class ArenaRenderer : Node3D
             }
 
             Vector3 burstPos = new(ev.ImpactX, ev.ImpactY, ev.ImpactZ);
+            Vector3 sparkHeadPos = Vector3.Zero;
+            bool hasSparkHead = false;
+            bool spawnedTopplePole = false;
             float scaleHint = 1.0f;
-            if (_worldPropRenderer is not null &&
-                _worldPropRenderer.TryGetCuratedPropMeta(ev.PropId, out var meta, out var propWorldPos))
+
+            if (isStreetLantern)
+            {
+                int lanternIdx = SionCuratedPropDestructionState.GetStreetLanternIndex(ev.PropId);
+                if (_worldPropRenderer is not null &&
+                    _worldPropRenderer.TryGetStreetLanternTransform(lanternIdx, out var lanternXf, out float lanternH))
+                {
+                    burstPos = lanternXf.Origin + Vector3.Up * 0.65f;
+                    sparkHeadPos = lanternXf.Origin + Vector3.Up * (lanternH * 0.96f);
+                    hasSparkHead = true;
+                    if (isDestroyed &&
+                        _worldPropRenderer.GetStreetLanternMesh() is { } lanternMesh)
+                    {
+                        spawnedTopplePole = TrySpawnFallingPoleMesh(
+                            lanternMesh,
+                            _worldPropRenderer.GetStreetLanternMaterial(),
+                            lanternXf,
+                            lanternH,
+                            ev.ImpactX,
+                            ev.ImpactZ,
+                            camPos,
+                            hasCam);
+                    }
+                }
+            }
+            else if (_worldPropRenderer is not null &&
+                     _worldPropRenderer.TryGetCuratedPropMeta(ev.PropId, out var meta, out var propWorldPos))
             {
                 if (!ev.IsCrackOnly || ev.IsTrample)
                 {
                     burstPos = propWorldPos + Vector3.Up * MathF.Min(meta.HeightY * 0.45f, 1.35f);
                 }
                 scaleHint = Math.Clamp(MathF.Max(meta.BoundingRadiusXZ, meta.HeightY * 0.5f) * 0.45f, 0.55f, 1.65f);
+
+                if (isDestroyed &&
+                    _worldPropRenderer.TryGetCuratedPropToppleVisual(
+                        ev.PropId,
+                        out var poleMesh,
+                        out var poleXf,
+                        out float poleHeightY,
+                        out _) &&
+                    poleMesh is not null)
+                {
+                    spawnedTopplePole = TrySpawnFallingPoleMesh(
+                        poleMesh,
+                        materialOverride: null,
+                        poleXf,
+                        poleHeightY,
+                        ev.ImpactX,
+                        ev.ImpactZ,
+                        camPos,
+                        hasCam);
+                    sparkHeadPos = poleXf.Origin + Vector3.Up * (MathF.Max(2.5f, poleHeightY) * 0.92f);
+                    hasSparkHead = true;
+                }
             }
 
             if (!burstPos.IsFinite())
@@ -1079,7 +1197,21 @@ public partial class ArenaRenderer : Node3D
             if (vfxBursts < MaxVfxBurstsPerFrame)
             {
                 vfxBursts++;
-                _particles.EmitCuratedPropBurst(burstPos, matClass, ev.IsExplosive, ev.IsCrackOnly, camPos, hasCam);
+                if (isStreetLantern || spawnedTopplePole)
+                {
+                    // Crisp yellow-white electric sparks at lamp head + base snap
+                    _particles.EmitStreetLanternSparkBurst(
+                        burstPos,
+                        sparkHeadPos,
+                        hasSparkHead,
+                        ev.IsCrackOnly,
+                        camPos,
+                        hasCam);
+                }
+                else
+                {
+                    _particles.EmitCuratedPropBurst(burstPos, matClass, ev.IsExplosive, ev.IsCrackOnly, camPos, hasCam);
+                }
 
                 if (!ev.IsCrackOnly && ev.IsExplosive)
                 {
@@ -1115,6 +1247,11 @@ public partial class ArenaRenderer : Node3D
                         Intensity = 1.3f
                     });
                 }
+            }
+
+            if (isStreetLantern || spawnedTopplePole)
+            {
+                continue;
             }
 
             int remainingChunks = MaxDebrisChunksPerFrame - debrisChunks;
@@ -1437,6 +1574,146 @@ public partial class ArenaRenderer : Node3D
         }
     }
 
+    private bool TrySpawnFallingPoleMesh(
+        ArrayMesh mesh,
+        Material? materialOverride,
+        Transform3D worldXform,
+        float poleHeightM,
+        float impactX,
+        float impactZ,
+        Vector3 camPos,
+        bool hasCam)
+    {
+        Vector3 basePos = worldXform.Origin;
+        if (hasCam && basePos.DistanceSquaredTo(camPos) > 280f * 280f)
+        {
+            return false;
+        }
+
+        int slot = -1;
+        float oldestAge = -1f;
+        int oldestSlot = 0;
+        for (int i = 0; i < _fallingLanterns.Length; i++)
+        {
+            if (!_fallingLanterns[i].Active)
+            {
+                slot = i;
+                break;
+            }
+            if (_fallingLanterns[i].Age > oldestAge)
+            {
+                oldestAge = _fallingLanterns[i].Age;
+                oldestSlot = i;
+            }
+        }
+        if (slot < 0)
+        {
+            slot = oldestSlot;
+        }
+
+        Vector3 fallDir = new(basePos.X - impactX, 0f, basePos.Z - impactZ);
+        if (fallDir.LengthSquared() < 1e-5f)
+        {
+            Vector3 fwd = worldXform.Basis.Z;
+            fallDir = new Vector3(fwd.X, 0f, fwd.Z);
+            if (fallDir.LengthSquared() < 1e-5f)
+            {
+                fallDir = Vector3.Back;
+            }
+        }
+        fallDir = fallDir.Normalized();
+        Vector3 fallAxis = Vector3.Up.Cross(fallDir);
+        fallAxis = fallAxis.LengthSquared() < 1e-5f ? Vector3.Right : fallAxis.Normalized();
+
+        ref FallingLanternEntry entry = ref _fallingLanterns[slot];
+        entry.BaseBasis = worldXform.Basis;
+        entry.BasePos = basePos;
+        entry.FallAxis = fallAxis;
+        entry.FallDir = fallDir;
+        entry.PoleHeightM = MathF.Max(2.5f, poleHeightM);
+        entry.Age = 0f;
+        entry.Active = true;
+        entry.GroundHitEmitted = false;
+        entry.MeshInstance.Mesh = mesh;
+        entry.MeshInstance.MaterialOverride = materialOverride;
+        entry.MeshInstance.Transform = worldXform;
+        entry.MeshInstance.Visible = true;
+        return true;
+    }
+
+    private void StepFallingLanterns(float dt, Vector3 camPos, bool hasCam)
+    {
+        float stepDt = float.IsFinite(dt) && dt > 0f ? Math.Clamp(dt, 0f, 0.05f) : 0f;
+        const float bounceEnd = LanternFallDuration + LanternBounceDuration;
+        const float holdEnd = bounceEnd + LanternHoldDuration;
+
+        for (int i = 0; i < _fallingLanterns.Length; i++)
+        {
+            ref FallingLanternEntry entry = ref _fallingLanterns[i];
+            if (!entry.Active)
+            {
+                continue;
+            }
+
+            if (stepDt > 0f)
+            {
+                entry.Age += stepDt;
+            }
+
+            if (entry.Age >= LanternTotalToppleDuration)
+            {
+                entry.Active = false;
+                entry.MeshInstance.Visible = false;
+                entry.MeshInstance.Mesh = null;
+                entry.MeshInstance.MaterialOverride = null;
+                continue;
+            }
+
+            if (!entry.GroundHitEmitted && entry.Age >= LanternFallDuration)
+            {
+                entry.GroundHitEmitted = true;
+                Vector3 headLandingPos = entry.BasePos + entry.FallDir * (entry.PoleHeightM * 0.92f) + Vector3.Up * 0.25f;
+                if (!hasCam || headLandingPos.DistanceSquaredTo(camPos) <= 260f * 260f)
+                {
+                    _gpuSparks.EmitSparkBurst(
+                        headLandingPos,
+                        Vector3.Up,
+                        count: 14,
+                        hdrColor: new Color(5.2f, 4.4f, 1.8f, 0.96f),
+                        speed: 7.5f,
+                        widthM: 0.022f);
+                    _volumetrics.EmitFootstepOrTirePuff(headLandingPos, new Color(0.45f, 0.44f, 0.41f, 1f), 0.85f);
+                }
+            }
+
+            float theta;
+            float sinkY = 0f;
+            if (entry.Age < LanternFallDuration)
+            {
+                float u = entry.Age / LanternFallDuration;
+                theta = LanternMaxFallAngleRad * (u * u);
+            }
+            else if (entry.Age < bounceEnd)
+            {
+                float bu = (entry.Age - LanternFallDuration) / LanternBounceDuration;
+                theta = LanternMaxFallAngleRad - LanternBounceAngleRad * MathF.Sin(bu * MathF.PI) * (1f - bu);
+            }
+            else if (entry.Age < holdEnd)
+            {
+                theta = LanternMaxFallAngleRad;
+            }
+            else
+            {
+                float su = (entry.Age - holdEnd) / LanternSinkDuration;
+                theta = LanternMaxFallAngleRad;
+                sinkY = -su * 1.15f;
+            }
+
+            Basis fallRot = new(entry.FallAxis, theta);
+            entry.MeshInstance.Transform = new Transform3D(fallRot * entry.BaseBasis, entry.BasePos + new Vector3(0f, sinkY, 0f));
+        }
+    }
+
     private VehicleVisualInstance? ResolveEntityVisual(bool isContender, int id) =>
         isContender ? GetContenderVisual(id) : GetSpectatorVisual(id);
 
@@ -1531,6 +1808,7 @@ public partial class ArenaRenderer : Node3D
         _lastSafeRingCenterX = 0f;
         _lastSafeRingCenterZ = 0f;
         ClearFallingTrees();
+        ClearFallingLanterns();
     }
 
     private void ClearFallingTrees()
@@ -1544,6 +1822,22 @@ public partial class ArenaRenderer : Node3D
             {
                 mi.Visible = false;
                 mi.Mesh = null;
+            }
+        }
+    }
+
+    private void ClearFallingLanterns()
+    {
+        for (int i = 0; i < _fallingLanterns.Length; i++)
+        {
+            _fallingLanterns[i].Active = false;
+            _fallingLanterns[i].GroundHitEmitted = false;
+            _fallingLanterns[i].Age = 0f;
+            if (_fallingLanterns[i].MeshInstance is { } mi && GodotObject.IsInstanceValid(mi))
+            {
+                mi.Visible = false;
+                mi.Mesh = null;
+                mi.MaterialOverride = null;
             }
         }
     }

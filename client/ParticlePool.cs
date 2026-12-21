@@ -549,6 +549,52 @@ public partial class ParticlePool : Node3D
         }
     }
 
+    public void EmitStreetLanternSparkBurst(
+        Vector3 basePos,
+        Vector3 headPos,
+        bool hasHeadPos,
+        bool isCrackOnly,
+        Vector3 camPos,
+        bool hasCam)
+    {
+        EnsureInitialized();
+        if (hasCam && basePos.DistanceSquaredTo(camPos) > 260f * 260f)
+        {
+            return;
+        }
+
+        _gpuSparks?.EmitSparkBurst(
+            basePos,
+            Vector3.Up,
+            isCrackOnly ? 10 : 20,
+            new Color(5.0f, 3.9f, 1.3f, 0.96f),
+            isCrackOnly ? 7.0f : 10.5f,
+            0.024f);
+
+        if (hasHeadPos)
+        {
+            _gpuSparks?.EmitSparkBurst(
+                headPos,
+                Vector3.Up,
+                isCrackOnly ? 12 : 26,
+                new Color(5.6f, 5.2f, 2.2f, 0.98f),
+                isCrackOnly ? 6.5f : 11.5f,
+                0.026f);
+            SpawnFlashLight(
+                headPos,
+                new Color(1.0f, 0.92f, 0.58f),
+                isCrackOnly ? 2.4f : 4.2f,
+                14f,
+                0.12f,
+                priority: 6);
+        }
+
+        if (!isCrackOnly)
+        {
+            _volumetrics?.EmitFootstepOrTirePuff(basePos, new Color(0.45f, 0.44f, 0.41f, 1f), 0.75f);
+        }
+    }
+
     public void EmitPodReentryRibbon(int podId, Vector3 podPos, Vector3 podVel, Vector3 podUp, float heatGlow, bool isContender, Vector3 camPos, bool hasCam, bool emitSparks)
     {
         EnsureInitialized();

@@ -883,7 +883,8 @@ namespace RustToDust.Core
                 SionFloodlights = new SionFloodlightDestructionState(
                     SionFloodlightCatalog.CreateSionDefault(Terrain, SionMap.Streets));
                 SionCuratedProps = new SionCuratedPropDestructionState(
-                    SionCuratedPropCatalog.LoadOrCreateForSion(SionMap));
+                    SionCuratedPropCatalog.LoadOrCreateForSion(SionMap),
+                    SionMap.Props);
                 ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
                 ArenaCoverBoxes = Array.Empty<ArenaBoxSpec>();
                 DesertOutposts = Array.Empty<DesertOutpostSpec>();

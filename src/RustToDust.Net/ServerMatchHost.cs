@@ -1319,13 +1319,14 @@ namespace RustToDust.Net
                     var placement = floodlights.Catalog.Towers[fe.TowerId];
                     _tileFloodlightChanges[placement.Tx, placement.Tz].Add(fe.TowerId);
                 }
-                else if (_stepEvents[i] is CuratedPropStateEvent cpe && _session.State.SionCuratedProps is { } cprops && cpe.PropId < cprops.Catalog.Count)
+                else if (_stepEvents[i] is CuratedPropStateEvent cpe &&
+                         _session.State.SionCuratedProps is { } cprops &&
+                         cprops.TryGetPropTileAndPosition(cpe.PropId, out byte cTx, out byte cTz, out _, out _, out _))
                 {
                     if (!cpe.IsCrackOnly)
                     {
                         _curatedPropChangeHistory[cpe.PropId] = cpe;
-                        var placement = cprops.Catalog.Props[cpe.PropId];
-                        _tileCuratedPropChanges[placement.Tx, placement.Tz].Add(cpe.PropId);
+                        _tileCuratedPropChanges[cTx, cTz].Add(cpe.PropId);
                     }
                 }
             }
@@ -2411,10 +2412,9 @@ namespace RustToDust.Net
                             // Transient IsCrackOnly bumps/sparks are forwarded live when inside peer PVS.
                             if (cpe.IsCrackOnly &&
                                 _session.State.SionCuratedProps is { } sProps &&
-                                cpe.PropId < sProps.Catalog.Count)
+                                sProps.TryGetPropTileAndPosition(cpe.PropId, out _, out _, out float pX, out float pGroundY, out float pZ))
                             {
-                                ref readonly var pp = ref sProps.Catalog.AsSpan()[cpe.PropId];
-                                if (_session.IsPointInPeerPvs(obsId, pp.X, pp.GroundY + 1.0f, pp.Z))
+                                if (_session.IsPointInPeerPvs(obsId, pX, pGroundY + 1.0f, pZ))
                                 {
                                     filtered.Add(cpe);
                                 }
@@ -3650,9 +3650,12 @@ namespace RustToDust.Net
                             {
                                 continue;
                             }
-                            var placement = curatedProps.Catalog.Props[propId];
-                            float dx = obs.X - placement.X;
-                            float dz = obs.Z - placement.Z;
+                            if (!curatedProps.TryGetPropTileAndPosition(propId, out _, out _, out float pX, out _, out float pZ))
+                            {
+                                continue;
+                            }
+                            float dx = obs.X - pX;
+                            float dz = obs.Z - pZ;
                             if (dx * dx + dz * dz <= bubbleRadiusSq)
                             {
                                 peer.SentCuratedPropStates[propId] = cpe.State;

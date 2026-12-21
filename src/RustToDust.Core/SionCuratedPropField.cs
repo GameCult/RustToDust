@@ -634,11 +634,15 @@ namespace RustToDust.Core
     }
 
     /// <summary>
-    /// Authoritative match-lifetime destruction state for Sion curated props.
+    /// Authoritative match-lifetime destruction state for Sion curated props and
+    /// <c>props_sion.rdpr</c> <see cref="SionPropKind.StreetLantern"/> light poles.
     /// Zero Box3D physics bodies: all trample, raycast, and splash queries run on the 16x16 spatial grid.
     /// </summary>
     public sealed class SionCuratedPropDestructionState
     {
+        public const ushort StreetLanternPropIdBase = 32_768;
+        public const float StreetLanternRadiusM = 0.45f;
+        public const float StreetLanternHeightM = 7.5f;
         public const float VerticalOverlapPadM = 0.5f;
         public const float HeavyTorqueMassKg = 3_200f;
         public const float HeavyTorqueSpeedCredit = 1.25f;
@@ -647,72 +651,244 @@ namespace RustToDust.Core
         public const float CrackMomentumFraction = 0.35f;
         public const double CrackCooldownSeconds = 0.40;
 
+        public static readonly CuratedPropMaterialProfile StreetLanternProfile = new(
+            MaxHp: 12f,
+            CrushMomentum: 2_500f,
+            MinSpeedMps: 1.0f,
+            SpeedBiteMin: 0.015f,
+            SpeedBiteMax: 0.03f);
+
         private readonly SionCuratedPropCatalog _catalog;
         private readonly byte[] _states;
+        private readonly SionCuratedPropPlacement[] _lanterns;
+        private readonly int[][] _lanternTileIndices;
+        private readonly byte[] _lanternStates;
+        private readonly float _maxDestructibleRadiusXZ;
         private readonly Dictionary<ushort, float> _damageFraction = new();
         private readonly Dictionary<ushort, double> _crackCooldownUntil = new();
 
-        public SionCuratedPropDestructionState(SionCuratedPropCatalog catalog)
+        public SionCuratedPropDestructionState(SionCuratedPropCatalog catalog, SionPropCatalog? sionProps = null)
         {
             _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
             _states = new byte[catalog.Count];
+
+            if (sionProps is { Count: > 0 })
+            {
+                ReadOnlySpan<SionPropPlacement> all = sionProps.AsSpan();
+                var lanternList = new List<SionCuratedPropPlacement>(800);
+                var buckets = new List<int>[SionCuratedPropCatalog.TileCount];
+                for (int i = 0; i < buckets.Length; i++)
+                {
+                    buckets[i] = new List<int>(4);
+                }
+
+                float maxLanternRadius = 0f;
+                for (int i = 0; i < all.Length; i++)
+                {
+                    ref readonly var sp = ref all[i];
+                    if (sp.Kind != SionPropKind.StreetLantern)
+                    {
+                        continue;
+                    }
+                    int idx = lanternList.Count;
+                    if (StreetLanternPropIdBase + idx > ushort.MaxValue)
+                    {
+                        break;
+                    }
+
+                    float sc = (sp.Scale > 0.01f && float.IsFinite(sp.Scale)) ? sp.Scale : 1f;
+                    float r = StreetLanternRadiusM * sc;
+                    float h = StreetLanternHeightM * sc;
+                    float boundR = r * MathF.Sqrt(2f);
+                    if (boundR > maxLanternRadius)
+                    {
+                        maxLanternRadius = boundR;
+                    }
+                    SionCuratedPropCatalog.MapWorldToTile(sp.X, sp.Z, out byte tx, out byte tz);
+
+                    var placement = new SionCuratedPropPlacement(
+                        PropId: (ushort)(StreetLanternPropIdBase + idx),
+                        Tx: tx,
+                        Tz: tz,
+                        X: sp.X,
+                        GroundY: sp.Y,
+                        Z: sp.Z,
+                        YawRad: sp.YawRad,
+                        CosYaw: MathF.Cos(sp.YawRad),
+                        SinYaw: MathF.Sin(sp.YawRad),
+                        HalfExtentX: r,
+                        HeightY: h,
+                        HalfExtentZ: r,
+                        BoundingRadiusXZ: boundR,
+                        Material: CuratedPropMaterial.LightStreet,
+                        Flags: CuratedPropFlags.None,
+                        Kit: "props_sion",
+                        Asset: "street_lantern",
+                        Scale: sc);
+                    lanternList.Add(placement);
+                    buckets[placement.TileIndex].Add(idx);
+                }
+
+                _lanterns = lanternList.ToArray();
+                _lanternStates = new byte[_lanterns.Length];
+                _lanternTileIndices = new int[SionCuratedPropCatalog.TileCount][];
+                for (int i = 0; i < buckets.Length; i++)
+                {
+                    _lanternTileIndices[i] = buckets[i].Count == 0 ? Array.Empty<int>() : buckets[i].ToArray();
+                }
+                _maxDestructibleRadiusXZ = MathF.Max(catalog.MaxDestructibleRadiusXZ, maxLanternRadius);
+            }
+            else
+            {
+                _lanterns = Array.Empty<SionCuratedPropPlacement>();
+                _lanternStates = Array.Empty<byte>();
+                _lanternTileIndices = Array.Empty<int[]>();
+                _maxDestructibleRadiusXZ = catalog.MaxDestructibleRadiusXZ;
+            }
         }
 
         public SionCuratedPropCatalog Catalog => _catalog;
+        public int StreetLanternCount => _lanterns.Length;
+        public bool HasAnyProps => _catalog.Count > 0 || _lanterns.Length > 0;
+        public ReadOnlySpan<SionCuratedPropPlacement> LanternsAsSpan() => _lanterns;
         public int RenderVersion { get; private set; }
         public int DestroyedCount { get; private set; }
+        public int DestroyedStreetLanternCount { get; private set; }
 
-        public CuratedPropState GetState(ushort propId) =>
-            propId < _states.Length ? (CuratedPropState)_states[propId] : CuratedPropState.Intact;
+        public static bool IsStreetLanternPropId(ushort propId) => propId >= StreetLanternPropIdBase;
+        public static int GetStreetLanternIndex(ushort propId) => propId - StreetLanternPropIdBase;
+
+        public bool TryGetPropTileAndPosition(ushort propId, out byte tx, out byte tz, out float x, out float groundY, out float z)
+        {
+            if (propId < _catalog.Count)
+            {
+                ref readonly var p = ref _catalog.AsSpan()[propId];
+                tx = p.Tx;
+                tz = p.Tz;
+                x = p.X;
+                groundY = p.GroundY;
+                z = p.Z;
+                return true;
+            }
+            if (IsStreetLanternPropId(propId))
+            {
+                int idx = GetStreetLanternIndex(propId);
+                if ((uint)idx < (uint)_lanterns.Length)
+                {
+                    ref readonly var l = ref _lanterns[idx];
+                    tx = l.Tx;
+                    tz = l.Tz;
+                    x = l.X;
+                    groundY = l.GroundY;
+                    z = l.Z;
+                    return true;
+                }
+            }
+            tx = 0;
+            tz = 0;
+            x = 0f;
+            groundY = 0f;
+            z = 0f;
+            return false;
+        }
+
+        public CuratedPropState GetState(ushort propId)
+        {
+            if (propId < _states.Length)
+            {
+                return (CuratedPropState)_states[propId];
+            }
+            if (IsStreetLanternPropId(propId))
+            {
+                int idx = GetStreetLanternIndex(propId);
+                if ((uint)idx < (uint)_lanternStates.Length)
+                {
+                    return (CuratedPropState)_lanternStates[idx];
+                }
+            }
+            return CuratedPropState.Intact;
+        }
 
         public float GetDamageFraction(ushort propId) =>
             _damageFraction.TryGetValue(propId, out float frac) ? frac : 0f;
 
         public bool SetState(ushort propId, CuratedPropState newState)
         {
-            if (propId >= _states.Length || newState > CuratedPropState.Destroyed)
-            {
-                return false;
-            }
-            ref readonly var p = ref _catalog.AsSpan()[propId];
-            if (p.IsIndestructible)
+            if (newState > CuratedPropState.Destroyed)
             {
                 return false;
             }
 
-            var prev = (CuratedPropState)_states[propId];
-            if (prev == newState)
+            if (propId < _states.Length)
             {
-                return false;
-            }
-            // Monotonic within a match: Intact -> Destroyed only (use RepairAll to reset).
-            if (prev == CuratedPropState.Destroyed)
-            {
-                return false;
+                ref readonly var p = ref _catalog.AsSpan()[propId];
+                if (p.IsIndestructible)
+                {
+                    return false;
+                }
+
+                var prev = (CuratedPropState)_states[propId];
+                if (prev == newState || prev == CuratedPropState.Destroyed)
+                {
+                    return false;
+                }
+
+                _states[propId] = (byte)newState;
+                _damageFraction.Remove(propId);
+                _crackCooldownUntil.Remove(propId);
+                DestroyedCount++;
+                RenderVersion++;
+                return true;
             }
 
-            _states[propId] = (byte)newState;
-            _damageFraction.Remove(propId);
-            _crackCooldownUntil.Remove(propId);
-            DestroyedCount++;
-            RenderVersion++;
-            return true;
+            if (IsStreetLanternPropId(propId))
+            {
+                int idx = GetStreetLanternIndex(propId);
+                if ((uint)idx >= (uint)_lanternStates.Length)
+                {
+                    return false;
+                }
+
+                var prev = (CuratedPropState)_lanternStates[idx];
+                if (prev == newState || prev == CuratedPropState.Destroyed)
+                {
+                    return false;
+                }
+
+                _lanternStates[idx] = (byte)newState;
+                _damageFraction.Remove(propId);
+                _crackCooldownUntil.Remove(propId);
+                DestroyedCount++;
+                DestroyedStreetLanternCount++;
+                RenderVersion++;
+                return true;
+            }
+
+            return false;
         }
 
         public void RepairAll()
         {
-            if (_states.Length == 0)
+            if (_states.Length == 0 && _lanternStates.Length == 0)
             {
                 return;
             }
 
-            bool anyChanged = DestroyedCount > 0;
+            bool anyChanged = DestroyedCount > 0 || DestroyedStreetLanternCount > 0;
             _damageFraction.Clear();
             _crackCooldownUntil.Clear();
             if (anyChanged)
             {
-                Array.Clear(_states);
+                if (_states.Length > 0)
+                {
+                    Array.Clear(_states);
+                }
+                if (_lanternStates.Length > 0)
+                {
+                    Array.Clear(_lanternStates);
+                }
                 DestroyedCount = 0;
+                DestroyedStreetLanternCount = 0;
                 RenderVersion++;
             }
         }
@@ -732,6 +908,17 @@ namespace RustToDust.Core
             }
         }
 
+        private ReadOnlySpan<int> GetLanternTileIndices(int tx, int tz)
+        {
+            if (_lanternTileIndices.Length == 0 ||
+                (uint)tx >= SionCuratedPropCatalog.TileGrid ||
+                (uint)tz >= SionCuratedPropCatalog.TileGrid)
+            {
+                return ReadOnlySpan<int>.Empty;
+            }
+            return _lanternTileIndices[tz * SionCuratedPropCatalog.TileGrid + tx];
+        }
+
         public CuratedPropTrampleResult ApplyWalkerTrample(
             float worldX,
             float walkerMinY,
@@ -746,7 +933,7 @@ namespace RustToDust.Core
             double simTimeSeconds = -1.0)
         {
             float horizSpeed = MathF.Sqrt(velX * velX + velZ * velZ);
-            if (_catalog.Count == 0 ||
+            if (!HasAnyProps ||
                 !float.IsFinite(massKg) || massKg <= 0f ||
                 !float.IsFinite(horizSpeed) || horizSpeed < AbsoluteMinTrampleSpeedMps)
             {
@@ -760,7 +947,7 @@ namespace RustToDust.Core
             float midX = worldX + 0.5f * stepDx;
             float midZ = worldZ + 0.5f * stepDz;
 
-            float searchRadius = walkerRadius + _catalog.MaxDestructibleRadiusXZ + sweepHalfLen + 0.5f;
+            float searchRadius = walkerRadius + _maxDestructibleRadiusXZ + sweepHalfLen + 0.5f;
             GetTileRange(midX, midZ, searchRadius, out int minTx, out int maxTx, out int minTz, out int maxTz);
 
             float rawMomentum = massKg * horizSpeed;
@@ -768,8 +955,11 @@ namespace RustToDust.Core
                 ? massKg * HeavyTorqueSpeedCredit
                 : 0f;
             float effectiveMomentum = rawMomentum + staticTorqueCredit;
+            float velDirX = velX / horizSpeed;
+            float velDirZ = velZ / horizSpeed;
 
             ReadOnlySpan<SionCuratedPropPlacement> props = _catalog.AsSpan();
+            ReadOnlySpan<SionCuratedPropPlacement> lanterns = _lanterns;
             int destroyed = 0;
             int cracked = 0;
             float speedRetention = 1f;
@@ -778,103 +968,23 @@ namespace RustToDust.Core
             {
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
-                    ReadOnlySpan<int> indices = _catalog.GetTilePropIndices(tx, tz);
-                    for (int i = 0; i < indices.Length; i++)
+                    if (_catalog.Count > 0)
                     {
-                        int id = indices[i];
-                        ref readonly var p = ref props[id];
-                        if (p.IsIndestructible || _states[id] == (byte)CuratedPropState.Destroyed)
-                        {
-                            continue;
-                        }
-
-                        // Strict vertical Y-band overlap (street walkers NEVER crush rooftop HVAC through ceilings!)
-                        if (walkerMaxY < p.GroundY - VerticalOverlapPadM ||
-                            walkerMinY > p.GroundY + p.HeightY + VerticalOverlapPadM)
-                        {
-                            continue;
-                        }
-
-                        var profile = SionCuratedPropClassifier.GetProfile(p.Material);
-                        bool heavyTorqueOverride = massKg >= HeavyTorqueMassKg &&
-                                                   horizSpeed >= HeavyTorqueMinSpeedMps &&
-                                                   effectiveMomentum >= profile.CrushMomentum;
-                        if (horizSpeed < profile.MinSpeedMps && !heavyTorqueOverride)
-                        {
-                            continue;
-                        }
-
-                        // Coarse XZ bounding-circle reject against sweep midpoint
-                        float coarseR = walkerRadius + p.BoundingRadiusXZ + sweepHalfLen + 0.25f;
-                        float mdx = p.X - midX;
-                        float mdz = p.Z - midZ;
-                        if (mdx * mdx + mdz * mdz > coarseR * coarseR)
-                        {
-                            continue;
-                        }
-
-                        // Exact local-yaw OBB sweep test
-                        if (!TestCircleSweepAgainstObbXZ(worldX, worldZ, stepDx, stepDz, walkerRadius, in p))
-                        {
-                            continue;
-                        }
-
-                        float incomingFrac = effectiveMomentum / profile.CrushMomentum;
-                        float priorFrac = _damageFraction.TryGetValue(p.PropId, out float prev) ? prev : 0f;
-                        float impactY = p.GroundY + MathF.Min(p.HeightY * 0.5f, 1.25f);
-
-                        if (incomingFrac < 1.0f &&
-                            simTimeSeconds >= 0.0 &&
-                            _crackCooldownUntil.TryGetValue(p.PropId, out double cdUntil) &&
-                            simTimeSeconds < cdUntil)
-                        {
-                            continue;
-                        }
-
-                        if (incomingFrac + priorFrac >= 1.0f)
-                        {
-                            if (SetState(p.PropId, CuratedPropState.Destroyed))
-                            {
-                                destroyed++;
-                                float massRatio = Math.Clamp(profile.CrushMomentum / MathF.Max(1f, effectiveMomentum), 0f, 1f);
-                                float bite = profile.SpeedBiteMin + (profile.SpeedBiteMax - profile.SpeedBiteMin) * massRatio;
-                                speedRetention *= (1f - bite);
-
-                                outEvents?.Add(new CuratedPropStateEvent
-                                {
-                                    PropId = p.PropId,
-                                    State = (byte)CuratedPropState.Destroyed,
-                                    ImpactX = p.X,
-                                    ImpactY = impactY,
-                                    ImpactZ = p.Z,
-                                    Material = (byte)p.Material,
-                                    IsCrackOnly = false,
-                                    IsTrample = true,
-                                    IsExplosive = p.IsExplosive
-                                });
-                            }
-                        }
-                        else if (incomingFrac >= CrackMomentumFraction)
-                        {
-                            _damageFraction[p.PropId] = MathF.Min(0.99f, priorFrac + incomingFrac);
-                            if (simTimeSeconds >= 0.0)
-                            {
-                                _crackCooldownUntil[p.PropId] = simTimeSeconds + CrackCooldownSeconds;
-                            }
-                            cracked++;
-                            outEvents?.Add(new CuratedPropStateEvent
-                            {
-                                PropId = p.PropId,
-                                State = (byte)CuratedPropState.Intact,
-                                ImpactX = p.X,
-                                ImpactY = impactY,
-                                ImpactZ = p.Z,
-                                Material = (byte)p.Material,
-                                IsCrackOnly = true,
-                                IsTrample = true,
-                                IsExplosive = false
-                            });
-                        }
+                        ApplyWalkerTrampleTile(
+                            props, _states, _catalog.GetTilePropIndices(tx, tz), isLantern: false,
+                            worldX, walkerMinY, walkerMaxY, worldZ, walkerRadius, massKg,
+                            horizSpeed, velDirX, velDirZ, stepDx, stepDz, sweepHalfLen, midX, midZ,
+                            effectiveMomentum, simTimeSeconds, outEvents,
+                            ref destroyed, ref cracked, ref speedRetention);
+                    }
+                    if (_lanterns.Length > 0)
+                    {
+                        ApplyWalkerTrampleTile(
+                            lanterns, _lanternStates, GetLanternTileIndices(tx, tz), isLantern: true,
+                            worldX, walkerMinY, walkerMaxY, worldZ, walkerRadius, massKg,
+                            horizSpeed, velDirX, velDirZ, stepDx, stepDz, sweepHalfLen, midX, midZ,
+                            effectiveMomentum, simTimeSeconds, outEvents,
+                            ref destroyed, ref cracked, ref speedRetention);
                     }
                 }
             }
@@ -884,6 +994,179 @@ namespace RustToDust.Core
                 speedRetention = Math.Clamp(speedRetention, 0.55f, 0.98f);
             }
             return new CuratedPropTrampleResult(destroyed, cracked, speedRetention);
+        }
+
+        private void ApplyWalkerTrampleTile(
+            ReadOnlySpan<SionCuratedPropPlacement> props,
+            byte[] states,
+            ReadOnlySpan<int> indices,
+            bool isLantern,
+            float worldX,
+            float walkerMinY,
+            float walkerMaxY,
+            float worldZ,
+            float walkerRadius,
+            float massKg,
+            float horizSpeed,
+            float velDirX,
+            float velDirZ,
+            float stepDx,
+            float stepDz,
+            float sweepHalfLen,
+            float midX,
+            float midZ,
+            float effectiveMomentum,
+            double simTimeSeconds,
+            List<CuratedPropStateEvent>? outEvents,
+            ref int destroyed,
+            ref int cracked,
+            ref float speedRetention)
+        {
+            for (int i = 0; i < indices.Length; i++)
+            {
+                int id = indices[i];
+                ref readonly var p = ref props[id];
+                if (p.IsIndestructible || states[id] == (byte)CuratedPropState.Destroyed)
+                {
+                    continue;
+                }
+
+                // Strict vertical Y-band overlap (street walkers NEVER crush rooftop HVAC through ceilings!)
+                if (walkerMaxY < p.GroundY - VerticalOverlapPadM ||
+                    walkerMinY > p.GroundY + p.HeightY + VerticalOverlapPadM)
+                {
+                    continue;
+                }
+
+                var profile = isLantern ? StreetLanternProfile : SionCuratedPropClassifier.GetProfile(p.Material);
+                bool heavyTorqueOverride = massKg >= HeavyTorqueMassKg &&
+                                           horizSpeed >= HeavyTorqueMinSpeedMps &&
+                                           effectiveMomentum >= profile.CrushMomentum;
+                if (horizSpeed < profile.MinSpeedMps && !heavyTorqueOverride)
+                {
+                    continue;
+                }
+
+                // Coarse XZ bounding-circle reject against sweep midpoint
+                float coarseR = walkerRadius + p.BoundingRadiusXZ + sweepHalfLen + 0.25f;
+                float mdx = p.X - midX;
+                float mdz = p.Z - midZ;
+                if (mdx * mdx + mdz * mdz > coarseR * coarseR)
+                {
+                    continue;
+                }
+
+                // Exact local-yaw OBB sweep test
+                if (!TestCircleSweepAgainstObbXZ(worldX, worldZ, stepDx, stepDz, walkerRadius, in p))
+                {
+                    continue;
+                }
+
+                float incomingFrac = effectiveMomentum / profile.CrushMomentum;
+                float priorFrac = _damageFraction.TryGetValue(p.PropId, out float prev) ? prev : 0f;
+                float impactY = p.GroundY + MathF.Min(p.HeightY * 0.5f, 1.25f);
+
+                if (incomingFrac < 1.0f &&
+                    simTimeSeconds >= 0.0 &&
+                    _crackCooldownUntil.TryGetValue(p.PropId, out double cdUntil) &&
+                    simTimeSeconds < cdUntil)
+                {
+                    continue;
+                }
+
+                float impactX = p.X;
+                float impactZ = p.Z;
+                if (isLantern || (!p.IsExplosive && p.Material == CuratedPropMaterial.LightStreet))
+                {
+                    ComputeTrampleImpactOrigin(in p, worldX, worldZ, velDirX, velDirZ, out impactX, out impactZ);
+                }
+
+                if (incomingFrac + priorFrac >= 1.0f)
+                {
+                    if (SetState(p.PropId, CuratedPropState.Destroyed))
+                    {
+                        destroyed++;
+                        float massRatio = Math.Clamp(profile.CrushMomentum / MathF.Max(1f, effectiveMomentum), 0f, 1f);
+                        float bite = profile.SpeedBiteMin + (profile.SpeedBiteMax - profile.SpeedBiteMin) * massRatio;
+                        speedRetention *= (1f - bite);
+
+                        outEvents?.Add(new CuratedPropStateEvent
+                        {
+                            PropId = p.PropId,
+                            State = (byte)CuratedPropState.Destroyed,
+                            ImpactX = impactX,
+                            ImpactY = impactY,
+                            ImpactZ = impactZ,
+                            Material = (byte)p.Material,
+                            IsCrackOnly = false,
+                            IsTrample = true,
+                            IsExplosive = p.IsExplosive
+                        });
+                    }
+                }
+                else if (incomingFrac >= CrackMomentumFraction)
+                {
+                    _damageFraction[p.PropId] = MathF.Min(0.99f, priorFrac + incomingFrac);
+                    if (simTimeSeconds >= 0.0)
+                    {
+                        _crackCooldownUntil[p.PropId] = simTimeSeconds + CrackCooldownSeconds;
+                    }
+                    cracked++;
+                    outEvents?.Add(new CuratedPropStateEvent
+                    {
+                        PropId = p.PropId,
+                        State = (byte)CuratedPropState.Intact,
+                        ImpactX = impactX,
+                        ImpactY = impactY,
+                        ImpactZ = impactZ,
+                        Material = (byte)p.Material,
+                        IsCrackOnly = true,
+                        IsTrample = true,
+                        IsExplosive = false
+                    });
+                }
+            }
+        }
+
+        private static void ComputeTrampleImpactOrigin(
+            in SionCuratedPropPlacement p,
+            float walkerX,
+            float walkerZ,
+            float velDirX,
+            float velDirZ,
+            out float impactX,
+            out float impactZ)
+        {
+            float radX = p.X - walkerX;
+            float radZ = p.Z - walkerZ;
+            float radLen = MathF.Sqrt(radX * radX + radZ * radZ);
+            if (radLen > 1e-4f)
+            {
+                radX /= radLen;
+                radZ /= radLen;
+            }
+            else
+            {
+                radX = velDirX;
+                radZ = velDirZ;
+            }
+
+            float fallX = velDirX * 0.70f + radX * 0.30f;
+            float fallZ = velDirZ * 0.70f + radZ * 0.30f;
+            float fallLen = MathF.Sqrt(fallX * fallX + fallZ * fallZ);
+            if (fallLen > 1e-4f)
+            {
+                fallX /= fallLen;
+                fallZ /= fallLen;
+            }
+            else
+            {
+                fallX = velDirX;
+                fallZ = velDirZ;
+            }
+
+            impactX = p.X - fallX * 2.0f;
+            impactZ = p.Z - fallZ * 2.0f;
         }
 
         public bool TryRaycastProps(
@@ -902,7 +1185,7 @@ namespace RustToDust.Core
             hitNormal = default;
             hitDistance = maxDistance;
 
-            if (_catalog.Count == 0 || maxDistance <= 0f || !float.IsFinite(maxDistance))
+            if (!HasAnyProps || maxDistance <= 0f || !float.IsFinite(maxDistance))
             {
                 return false;
             }
@@ -942,6 +1225,7 @@ namespace RustToDust.Core
             float tMaxZ = stepZ != 0 ? (nextBoundZ - oz) / dz : float.PositiveInfinity;
 
             ReadOnlySpan<SionCuratedPropPlacement> props = _catalog.AsSpan();
+            ReadOnlySpan<SionCuratedPropPlacement> lanterns = _lanterns;
             bool anyHit = false;
             float bestDist = maxDistance;
             float curT = tMin;
@@ -953,27 +1237,19 @@ namespace RustToDust.Core
                     break;
                 }
 
-                ReadOnlySpan<int> indices = _catalog.GetTilePropIndices(tx, tz);
-                for (int i = 0; i < indices.Length; i++)
+                if (_catalog.Count > 0)
                 {
-                    int id = indices[i];
-                    ref readonly var p = ref props[id];
-                    if (p.IsIndestructible || _states[id] == (byte)CuratedPropState.Destroyed)
-                    {
-                        continue;
-                    }
-
-                    if (TryRaycastPropObb(ox, oy, oz, dx, dy, dz, bestDist, in p, out float d, out Vector3 n) &&
-                        d < bestDist)
-                    {
-                        bestDist = d;
-                        hitTileIndex = p.TileIndex;
-                        hitPropId = p.PropId;
-                        hitPoint = new Vector3(ox + dx * d, oy + dy * d, oz + dz * d);
-                        hitNormal = n;
-                        hitDistance = d;
-                        anyHit = true;
-                    }
+                    RaycastPropSpan(
+                        props, _states, _catalog.GetTilePropIndices(tx, tz),
+                        ox, oy, oz, dx, dy, dz,
+                        ref bestDist, ref hitTileIndex, ref hitPropId, ref hitPoint, ref hitNormal, ref hitDistance, ref anyHit);
+                }
+                if (_lanterns.Length > 0)
+                {
+                    RaycastPropSpan(
+                        lanterns, _lanternStates, GetLanternTileIndices(tx, tz),
+                        ox, oy, oz, dx, dy, dz,
+                        ref bestDist, ref hitTileIndex, ref hitPropId, ref hitPoint, ref hitNormal, ref hitDistance, ref anyHit);
                 }
 
                 if (tx == endTx && tz == endTz)
@@ -1003,6 +1279,43 @@ namespace RustToDust.Core
             return anyHit;
         }
 
+        private static void RaycastPropSpan(
+            ReadOnlySpan<SionCuratedPropPlacement> props,
+            byte[] states,
+            ReadOnlySpan<int> indices,
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            ref float bestDist,
+            ref int hitTileIndex,
+            ref ushort hitPropId,
+            ref Vector3 hitPoint,
+            ref Vector3 hitNormal,
+            ref float hitDistance,
+            ref bool anyHit)
+        {
+            for (int i = 0; i < indices.Length; i++)
+            {
+                int id = indices[i];
+                ref readonly var p = ref props[id];
+                if (p.IsIndestructible || states[id] == (byte)CuratedPropState.Destroyed)
+                {
+                    continue;
+                }
+
+                if (TryRaycastPropObb(ox, oy, oz, dx, dy, dz, bestDist, in p, out float d, out Vector3 n) &&
+                    d < bestDist)
+                {
+                    bestDist = d;
+                    hitTileIndex = p.TileIndex;
+                    hitPropId = p.PropId;
+                    hitPoint = new Vector3(ox + dx * d, oy + dy * d, oz + dz * d);
+                    hitNormal = n;
+                    hitDistance = d;
+                    anyHit = true;
+                }
+            }
+        }
+
         public int ApplyDirectImpact(
             int tx,
             int tz,
@@ -1010,13 +1323,14 @@ namespace RustToDust.Core
             float damage,
             List<CuratedPropStateEvent>? outEvents = null)
         {
-            if (_catalog.Count == 0 || damage <= 0f || !float.IsFinite(damage))
+            if (!HasAnyProps || damage <= 0f || !float.IsFinite(damage))
             {
                 return 0;
             }
 
             ReadOnlySpan<SionCuratedPropPlacement> props = _catalog.AsSpan();
-            int bestId = -1;
+            ReadOnlySpan<SionCuratedPropPlacement> lanterns = _lanterns;
+            int bestPropId = -1;
             float bestDistSq = float.MaxValue;
 
             // Search target tile and immediate neighbors if near tile border
@@ -1029,36 +1343,53 @@ namespace RustToDust.Core
             {
                 for (int x = minTx; x <= maxTx; x++)
                 {
-                    ReadOnlySpan<int> indices = _catalog.GetTilePropIndices(x, z);
-                    for (int i = 0; i < indices.Length; i++)
+                    if (_catalog.Count > 0)
                     {
-                        int id = indices[i];
-                        ref readonly var p = ref props[id];
-                        if (p.IsIndestructible || _states[id] == (byte)CuratedPropState.Destroyed)
-                        {
-                            continue;
-                        }
-                        if (hitPoint.Y < p.GroundY - 1.0f || hitPoint.Y > p.GroundY + p.HeightY + 1.0f)
-                        {
-                            continue;
-                        }
-
-                        float dSq = DistanceSqPointToPropObb(hitPoint, in p);
-                        if (dSq <= 1.25f * 1.25f && dSq < bestDistSq)
-                        {
-                            bestDistSq = dSq;
-                            bestId = id;
-                        }
+                        ConsiderDirectImpactSpan(props, _states, _catalog.GetTilePropIndices(x, z), hitPoint, ref bestPropId, ref bestDistSq);
+                    }
+                    if (_lanterns.Length > 0)
+                    {
+                        ConsiderDirectImpactSpan(lanterns, _lanternStates, GetLanternTileIndices(x, z), hitPoint, ref bestPropId, ref bestDistSq);
                     }
                 }
             }
 
-            if (bestId < 0)
+            if (bestPropId < 0)
             {
                 return 0;
             }
 
-            return ApplyDamageToProp((ushort)bestId, damage, hitPoint, isTrample: false, outEvents);
+            return ApplyDamageToProp((ushort)bestPropId, damage, hitPoint, isTrample: false, outEvents);
+        }
+
+        private static void ConsiderDirectImpactSpan(
+            ReadOnlySpan<SionCuratedPropPlacement> props,
+            byte[] states,
+            ReadOnlySpan<int> indices,
+            Vector3 hitPoint,
+            ref int bestPropId,
+            ref float bestDistSq)
+        {
+            for (int i = 0; i < indices.Length; i++)
+            {
+                int id = indices[i];
+                ref readonly var p = ref props[id];
+                if (p.IsIndestructible || states[id] == (byte)CuratedPropState.Destroyed)
+                {
+                    continue;
+                }
+                if (hitPoint.Y < p.GroundY - 1.0f || hitPoint.Y > p.GroundY + p.HeightY + 1.0f)
+                {
+                    continue;
+                }
+
+                float dSq = DistanceSqPointToPropObb(hitPoint, in p);
+                if (dSq <= 1.25f * 1.25f && dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    bestPropId = p.PropId;
+                }
+            }
         }
 
         public int ApplyBlast(
@@ -1067,58 +1398,79 @@ namespace RustToDust.Core
             float blastDamage,
             List<CuratedPropStateEvent>? outEvents = null)
         {
-            if (_catalog.Count == 0 || blastDamage <= 0f || splashRadius <= 0.1f)
+            if (!HasAnyProps || blastDamage <= 0f || splashRadius <= 0.1f)
             {
                 return 0;
             }
 
             float effRadius = MathF.Max(1.8f, splashRadius);
-            float searchRadius = effRadius + _catalog.MaxDestructibleRadiusXZ + 0.5f;
+            float searchRadius = effRadius + _maxDestructibleRadiusXZ + 0.5f;
             GetTileRange(center.X, center.Z, searchRadius, out int minTx, out int maxTx, out int minTz, out int maxTz);
 
             ReadOnlySpan<SionCuratedPropPlacement> props = _catalog.AsSpan();
+            ReadOnlySpan<SionCuratedPropPlacement> lanterns = _lanterns;
             int affected = 0;
 
             for (int tz = minTz; tz <= maxTz; tz++)
             {
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
-                    ReadOnlySpan<int> indices = _catalog.GetTilePropIndices(tx, tz);
-                    for (int i = 0; i < indices.Length; i++)
+                    if (_catalog.Count > 0)
                     {
-                        int id = indices[i];
-                        ref readonly var p = ref props[id];
-                        if (p.IsIndestructible || _states[id] == (byte)CuratedPropState.Destroyed)
-                        {
-                            continue;
-                        }
-
-                        // Vertical isolation for blast as well
-                        if (center.Y + effRadius < p.GroundY - 0.5f ||
-                            center.Y - effRadius > p.GroundY + p.HeightY + 0.5f)
-                        {
-                            continue;
-                        }
-
-                        float dSq = DistanceSqPointToPropObb(center, in p);
-                        if (dSq > effRadius * effRadius)
-                        {
-                            continue;
-                        }
-
-                        float dist = MathF.Sqrt(dSq);
-                        float atten = MathF.Max(0f, 1f - dist / effRadius);
-                        float dmg = blastDamage * atten;
-                        if (dmg <= 0.01f)
-                        {
-                            continue;
-                        }
-
-                        affected += ApplyDamageToProp(p.PropId, dmg, center, isTrample: false, outEvents);
+                        affected += ApplyBlastSpan(props, _states, _catalog.GetTilePropIndices(tx, tz), center, effRadius, blastDamage, outEvents);
+                    }
+                    if (_lanterns.Length > 0)
+                    {
+                        affected += ApplyBlastSpan(lanterns, _lanternStates, GetLanternTileIndices(tx, tz), center, effRadius, blastDamage, outEvents);
                     }
                 }
             }
 
+            return affected;
+        }
+
+        private int ApplyBlastSpan(
+            ReadOnlySpan<SionCuratedPropPlacement> props,
+            byte[] states,
+            ReadOnlySpan<int> indices,
+            Vector3 center,
+            float effRadius,
+            float blastDamage,
+            List<CuratedPropStateEvent>? outEvents)
+        {
+            int affected = 0;
+            for (int i = 0; i < indices.Length; i++)
+            {
+                int id = indices[i];
+                ref readonly var p = ref props[id];
+                if (p.IsIndestructible || states[id] == (byte)CuratedPropState.Destroyed)
+                {
+                    continue;
+                }
+
+                // Vertical isolation for blast as well
+                if (center.Y + effRadius < p.GroundY - 0.5f ||
+                    center.Y - effRadius > p.GroundY + p.HeightY + 0.5f)
+                {
+                    continue;
+                }
+
+                float dSq = DistanceSqPointToPropObb(center, in p);
+                if (dSq > effRadius * effRadius)
+                {
+                    continue;
+                }
+
+                float dist = MathF.Sqrt(dSq);
+                float atten = MathF.Max(0f, 1f - dist / effRadius);
+                float dmg = blastDamage * atten;
+                if (dmg <= 0.01f)
+                {
+                    continue;
+                }
+
+                affected += ApplyDamageToProp(p.PropId, dmg, center, isTrample: false, outEvents);
+            }
             return affected;
         }
 
@@ -1129,13 +1481,32 @@ namespace RustToDust.Core
             bool isTrample,
             List<CuratedPropStateEvent>? outEvents)
         {
-            ref readonly var p = ref _catalog.AsSpan()[propId];
-            if (p.IsIndestructible || _states[propId] == (byte)CuratedPropState.Destroyed)
+            SionCuratedPropPlacement p;
+            CuratedPropMaterialProfile profile;
+            if (propId < _catalog.Count)
+            {
+                p = _catalog.AsSpan()[propId];
+                if (p.IsIndestructible || _states[propId] == (byte)CuratedPropState.Destroyed)
+                {
+                    return 0;
+                }
+                profile = SionCuratedPropClassifier.GetProfile(p.Material);
+            }
+            else if (IsStreetLanternPropId(propId))
+            {
+                int idx = GetStreetLanternIndex(propId);
+                if ((uint)idx >= (uint)_lanterns.Length || _lanternStates[idx] == (byte)CuratedPropState.Destroyed)
+                {
+                    return 0;
+                }
+                p = _lanterns[idx];
+                profile = StreetLanternProfile;
+            }
+            else
             {
                 return 0;
             }
 
-            var profile = SionCuratedPropClassifier.GetProfile(p.Material);
             float incomingFrac = damage / profile.MaxHp;
             float priorFrac = _damageFraction.TryGetValue(propId, out float prev) ? prev : 0f;
             float totalFrac = priorFrac + incomingFrac;
