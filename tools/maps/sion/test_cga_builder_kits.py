@@ -498,6 +498,247 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
                 dz = float(z.bounds_max[2] - z.bounds_min[2])
                 self.assertFalse(abs(dx - 0.36) < 0.04 and abs(dz - 0.36) < 0.04)
 
+    def test_upper_wing_walls_preserved_under_high_roof_and_floating_flat_disc_pruned(self) -> None:
+        flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
+        # Building with a low canopy at y=4.0 covering the east half AND a full-height hall roof
+        # at y=12.0..14.0 over the same east half, plus a mid-air orphan flat disc at y=7.6.
+        x0, x1, z0, z1 = -220.0, -196.0, 560.0, 578.0
+        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        fl_rtd = [np.array([[x, 0.0, z] for x, z in corners], dtype=np.float64)]
+        w_rtd = [
+            np.array([
+                [corners[i][0], 0.0, corners[i][1]],
+                [corners[(i + 1) % 4][0], 0.0, corners[(i + 1) % 4][1]],
+                [corners[(i + 1) % 4][0], 12.0, corners[(i + 1) % 4][1]],
+                [corners[i][0], 12.0, corners[i][1]],
+            ], dtype=np.float64)
+            for i in range(4)
+        ]
+        xm = 0.5 * (x0 + x1)
+        zm = 0.5 * (z0 + z1)
+        r_rtd = [
+            # Low canopy over east half
+            np.array([[xm, 4.0, z0], [x1, 4.0, z0], [x1, 4.0, z1], [xm, 4.0, z1]], dtype=np.float64),
+            # Mid-height floating flat disc (not matching any slab plate)
+            np.array([[x0 + 2.0, 7.6, z0 + 2.0], [x1 - 2.0, 7.6, z0 + 2.0], [x1 - 2.0, 7.6, z1 - 2.0], [x0 + 2.0, 7.6, z1 - 2.0]], dtype=np.float64),
+            # High pitched gable over full east-west span (y=12.0..14.0)
+            np.array([[x0, 12.0, z0], [x1, 12.0, z0], [x1, 14.0, zm], [x0, 14.0, zm]], dtype=np.float64),
+            np.array([[x0, 14.0, zm], [x1, 14.0, zm], [x1, 12.0, z1], [x0, 12.0, z1]], dtype=np.float64),
+        ]
+        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
+        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        bldg = cga_builder.build_cga_building(
+            building_id=0, egid=4002, uuid="{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}",
+            name="", objektart="Gebaeude Einzelhaus",
+            pts_enz=pts_enz, w_rtd=w_rtd, r_rtd=r_rtd, fl_rtd=fl_rtd, s_rtd=[],
+            sample_terrain_fn=flat_terrain, tx=6, tz=10, local_slot=0,
+        )
+        # Upper tier wall bays (y_top >= 11.5) must still reach east end x >= x1 - 0.5 despite low y=4.0 canopy
+        upper_walls = [z for z in bldg.zones if z.zone_kind == cga_builder.ZONE_WALL_BAY and float(z.bounds_max[1]) >= 11.5]
+        self.assertTrue(upper_walls, "Expected upper wall bays at y >= 11.5m")
+        self.assertGreaterEqual(max(float(z.bounds_max[0]) for z in upper_walls), x1 - 0.5)
+        # Mid-air flat disc at y=7.6 must be pruned; upper roofs must remain
+        roofs = [z for z in bldg.zones if z.zone_kind == cga_builder.ZONE_ROOF_SEGMENT]
+        self.assertTrue(roofs)
+        for rz in roofs:
+            is_mid_disc = (float(rz.bounds_min[1]) >= 7.0 and float(rz.bounds_max[1]) <= 8.0)
+            self.assertFalse(is_mid_disc, f"Mid-air flat roof disc at y=[{rz.bounds_min[1]:.2f}..{rz.bounds_max[1]:.2f}] was not pruned")
+
+    def test_collinear_quantized_pack_preserves_watertight(self) -> None:
+        from shapely.geometry import Polygon
+
+        # 1) 2D polygon with a sub-millimeter boundary deflection on an edge: extrusion + anisotropic int16 quant
+        # must never emit open edges or quantized collinear triangles.
+        poly = Polygon([
+            (0.0, 0.0),
+            (2.0, 0.0),
+            (2.0, 1.0),
+            (1.0, 1.0004),
+            (0.0, 1.0),
+        ])
+        origin = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+        u_xz = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        v_xz = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+        n_up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        tris, mats, ao, uvs = cga_builder.extrude_2d_poly_prism(
+            origin, u_xz, v_xz, n_up, poly, 0.0, 3.0,
+            mat_top=0, mat_bot=0, mat_side=0,
+        )
+        pos_origin = np.array([1.0, 1.5, -0.5], dtype=np.float64)
+        pos_scale = np.array([0.0020, 0.0005, 0.0015], dtype=np.float64)
+        vb, ib, vc, ic = cga_builder._pack_zone_mesh_16b(
+            tris, mats, ao, uvs, pos_origin, pos_scale, zone_index=0, bldg_slot=0, position_only=True,
+        )
+        qpos = np.frombuffer(vb, dtype="<i2").reshape(vc, 8)[:, :3]
+        idx = np.frombuffer(ib, dtype="<u2")
+        o, nm, d = cga_builder.check_mesh_watertight(qpos, idx)
+        self.assertEqual((o, nm, d), (0, 0, 0))
+
+        # 2) Even if an already-extruded closed mesh happens to snap 3 distinct cap vertices onto an exact
+        # quantized line (cross_q == 0), _pack_zone_mesh_16b nudges the middle vertex cleanly instead of dropping it.
+        pts_bot = np.array([
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0002],
+            [2.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+        ], dtype=np.float64)
+        pts_top = pts_bot + np.array([0.0, 2.0, 0.0])
+        p_all = np.vstack([pts_bot, pts_top])
+        raw_idx = np.array([
+            [0, 1, 2], [0, 2, 3],
+            [4, 6, 5], [4, 7, 6],
+            [0, 3, 7], [0, 7, 4],
+            [3, 2, 6], [3, 6, 7],
+            [2, 1, 5], [2, 5, 6],
+            [1, 0, 4], [1, 4, 5],
+        ], dtype=np.int32)
+        t_raw = p_all[raw_idx]
+        vb2, ib2, vc2, ic2 = cga_builder._pack_zone_mesh_16b(
+            t_raw,
+            np.zeros(len(t_raw), dtype=np.uint8),
+            np.full((len(t_raw), 3), 220, dtype=np.uint8),
+            np.zeros((len(t_raw), 3, 2), dtype=np.float32),
+            np.array([1.0, 1.0, 0.5], dtype=np.float64),
+            np.array([0.0020, 0.0010, 0.0020], dtype=np.float64),
+            zone_index=0, bldg_slot=0, position_only=True,
+        )
+        o2, nm2, d2 = cga_builder.check_mesh_watertight(
+            np.frombuffer(vb2, dtype="<i2").reshape(vc2, 8)[:, :3],
+            np.frombuffer(ib2, dtype="<u2"),
+        )
+        self.assertEqual((o2, nm2, d2), (0, 0, 0))
+
+    def test_multi_edge_unextracted_long_edge_still_renders(self) -> None:
+        from shapely.geometry import Polygon
+
+        # If a long exterior edge (>= 1.65m) was omitted from ConstructiveSegmentRecord extraction,
+        # _build_multi_edge_render_parts must NOT blind-omit render triangles for it.
+        chain_pts = [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0)]
+        fp = Polygon([(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0)])
+        cp = cga_builder._build_multi_edge_wall_bay_geometry(chain_pts, fp, 0.0, 3.0, 0.45, cga_builder._choose_building_palette(0, cga_builder.MICRO_OLD_TOWN, "Gebaeude Einzelhaus"))
+        kit_seg = cga_builder.ConstructiveSegmentRecord(
+            zone_index=1, seg_index=0,
+            out_ax=5.0, out_az=0.0, out_bx=0.0, out_bz=0.0,
+            u_min_inner_delta=0.0, u_max_inner_delta=0.0,
+            wall_thick_m=0.45, y_bot=0.0, y_top=3.0,
+            proc_win_cols=1, structural_flags=cga_builder.CONSTRUCTIVE_FLAG_IS_EXTERIOR,
+        )
+        rp = cga_builder._build_multi_edge_render_parts(
+            chain_pts, [kit_seg], cp, 0.0, 3.0, 0.45,
+            cga_builder._choose_building_palette(0, cga_builder.MICRO_OLD_TOWN, "Gebaeude Einzelhaus"),
+            cga_builder.MICRO_OLD_TOWN, "{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}", False,
+        )
+        # Edge (5,0)->(5,5) is 5m long and NOT in [kit_seg], so render_tris must cover x ~ 5.0, z in [0..5]
+        self.assertGreater(len(rp[0]), 0)
+        self.assertGreater(float(rp[0][:, :, 2].max()), 4.5)
+
+    def test_mid_tier_flat_terrace_roof_keeps_supporting_wall(self) -> None:
+        # Regression for bid=467 (cut-60): a flat terrace roof whose soffit sits in the upper half of
+        # tier 1 (y0 + 0.55 < rsof < bay_y_top - 0.15) must NOT carve away the tier-1 wall beneath it.
+        # Build a 20m x 12m building with a 3-story main block (x=[0..12], y_eave=10.5) and a
+        # 2-story flat-roofed left wing (x=[-8..0], flat terrace roof at y=6.2..6.32, mid-tier-1).
+        cx, cz = 2.0, 0.0
+        center_e, center_n = 2594150.0, 1120050.0
+        x0, xm, x1 = -8.0, 0.0, 12.0
+        z0, z1 = -6.0, 6.0
+        y0 = 0.0
+        y_terrace = 6.2
+        y_eave = 10.5
+        y_ridge = 13.0
+        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        fl_rtd = [np.array([[x, y0, z] for x, z in corners], dtype=np.float64)]
+        w_rtd = [
+            np.array([[ax, y0, az], [bx, y0, bz], [bx, y_eave, bz], [ax, y_eave, az]], dtype=np.float64)
+            for (ax, az), (bx, bz) in zip(corners, corners[1:] + corners[:1])
+        ]
+        # Left wing flat terrace roof at y=6.2 (sits mid-way through tier 1), main block pitched roof at y=10.5..13.0
+        r_rtd = [
+            np.array([[x0, y_terrace, z0], [xm, y_terrace, z0], [xm, y_terrace, z1], [x0, y_terrace, z1]], dtype=np.float64),
+            np.array([[xm, y_eave, z0], [x1, y_eave, z0], [x1, y_ridge, 0.0], [xm, y_ridge, 0.0]], dtype=np.float64),
+            np.array([[x1, y_eave, z1], [xm, y_eave, z1], [xm, y_ridge, 0.0], [x1, y_ridge, 0.0]], dtype=np.float64),
+        ]
+        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
+        pts_enz = np.column_stack([center_e + all_rtd[:, 0], center_n - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
+        bldg = cga_builder.build_cga_building(
+            building_id=4670,
+            egid=4670,
+            uuid="{DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD}",
+            name="",
+            objektart="Gebaeude Einzelhaus",
+            pts_enz=pts_enz,
+            w_rtd=w_rtd,
+            r_rtd=r_rtd,
+            fl_rtd=fl_rtd,
+            s_rtd=[],
+            sample_terrain_fn=flat_terrain,
+            tx=7,
+            tz=6,
+            local_slot=0,
+        )
+        self.assertIsNotNone(bldg)
+        # Verify tier-1 wall collision geometry reaches the left wing outer wall (x <= -7.2)
+        # up to near y_terrace (~5.8..6.2), so the flat terrace roof is never cantilevered over missing walls!
+        left_wing_walls = [
+            z for z in bldg.zones
+            if z.zone_kind == cga_builder.ZONE_WALL_BAY
+            and z.bounds_min[0] <= -7.2
+            and z.bounds_max[1] >= y_terrace - 0.5
+            and z.bounds_min[1] <= y_terrace - 1.5
+        ]
+        self.assertTrue(left_wing_walls, "Mid-tier flat terrace roof lost its supporting outer wall below y_terrace!")
+
+    def test_roof_clipped_tier1_preserves_carried_y_bot(self) -> None:
+        # Regression for BID=1988 (cut-60): on a sloped site where Tier 0 carries a thin (< 2.2 m)
+        # uphill corner via carried_y_bot, a roof-clipped Tier 1 must inherit carried_y_bot
+        # instead of starting at y1 and leaving a floating vertical wall gap above the plinth!
+        x0, xm, x1 = -12.0, 0.0, 12.0
+        z0, z1 = -6.0, 6.0
+        # Sloped terrain (> 2.5 m delta activates use_slope_grounding): y=0 at x=-12 rising to y=3.2 at x=+12.
+        # Tier 0 spans ~[0.5..4.5], so uphill east edge has 4.5 - 3.2 = 1.3m < 2.2m -> carried_y_bot = 3.2!
+        sloped_terrain = lambda xs, zs: np.clip((np.asarray(xs, dtype=np.float64) - x0) / (x1 - x0) * 3.2, 0.0, 3.2)
+        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        fl_rtd = [np.array([[x, 0.0, z] for x, z in corners], dtype=np.float64)]
+        w_rtd = [
+            np.array([[ax, 0.0, az], [bx, 0.0, bz], [bx, 12.5, bz], [ax, 12.5, az]], dtype=np.float64)
+            for (ax, az), (bx, bz) in zip(corners, corners[1:] + corners[:1])
+        ]
+        # Low podium roof over the WEST half at y=4.3 (triggers tier_is_roof_clipped=True on Tier 1!)
+        # Main tall roof over the EAST half at y=12.5..15.0
+        r_rtd = [
+            np.array([[x0, 4.3, z0], [xm, 4.3, z0], [xm, 4.3, z1], [x0, 4.3, z1]], dtype=np.float64),
+            np.array([[xm, 12.5, z0], [x1, 12.5, z0], [x1, 15.0, 0.0], [xm, 15.0, 0.0]], dtype=np.float64),
+            np.array([[x1, 12.5, z1], [xm, 12.5, z1], [xm, 15.0, 0.0], [x1, 15.0, 0.0]], dtype=np.float64),
+        ]
+        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
+        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        bldg = cga_builder.build_cga_building(
+            building_id=19880,
+            egid=19880,
+            uuid="{EEEEEEEE-EEEE-EEEE-EEEE-EEEEEEEEEEEE}",
+            name="",
+            objektart="Gebaeude Einzelhaus",
+            pts_enz=pts_enz,
+            w_rtd=w_rtd,
+            r_rtd=r_rtd,
+            fl_rtd=fl_rtd,
+            s_rtd=[],
+            sample_terrain_fn=sloped_terrain,
+            tx=5,
+            tz=9,
+            local_slot=0,
+        )
+        self.assertIsNotNone(bldg)
+        # On the uphill east edge (x ~ 12.0, ground_y = 3.2), verify a wall bay reaches down to <= 3.45m
+        # (zero floating vertical gap between ground_y=3.2 and Tier 1 y0~4.5!)
+        east_walls = [
+            z for z in bldg.zones
+            if z.zone_kind == cga_builder.ZONE_WALL_BAY and z.bounds_max[0] >= x1 - 0.5
+        ]
+        self.assertTrue(east_walls)
+        min_east_wall_y = min(float(z.bounds_min[1]) for z in east_walls)
+        self.assertLessEqual(min_east_wall_y, 3.45, f"Roof-clipped Tier 1 dropped carried_y_bot: min east wall y={min_east_wall_y:.2f} > 3.45")
+
 
 if __name__ == "__main__":
     unittest.main()

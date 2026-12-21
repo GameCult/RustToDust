@@ -2273,12 +2273,7 @@ def _build_multi_edge_render_parts(
         elen = float(np.linalg.norm(sb - sa))
         if elen < 0.05 or h < 0.05:
             continue
-        if is_kit_covered_wall_bay(
-            micro_zone, uuid, elen, h, is_exterior=True, is_hero=is_hero,
-            mat_class=mat_cls, name=name, arch_style=arch_style,
-        ):
-            continue
-        if _edge_represented_in_segs(sa, sb, segs):
+        if _edge_represented_in_segs(sa, sb, kit_segs) or _edge_represented_in_segs(sa, sb, segs):
             continue
         slivers.append((float(sb[0]), float(sb[1]), float(sa[0]), float(sa[1]), float(y_bot), float(y_top), float(wall_thick)))
 
@@ -5536,6 +5531,14 @@ def build_cga_building(
             min_sof: float | None = None
             strip_area = float(strip.area)
             mid_in = shapely.geometry.Point(float(mid[0] + n_cand[0] * min(0.45, in_d * 0.7)), float(mid[1] + n_cand[1] * min(0.45, in_d * 0.7)))
+            # Do not cap a wall strip by a lower-wing roof if a distinct upper-story roof sits above y_top_cur here
+            has_hi_strip = any(
+                rp.area >= 3.5 and rsof >= y_top_cur - 0.25 and rtop >= y_top_cur + 0.35
+                and (rp.contains(mid_in) or float(rp.intersection(strip).area) >= 0.45 * strip_area)
+                for rp, rsof, rtop in roof_plane_info
+            )
+            if has_hi_strip:
+                return None
             for r_poly, r_sof, r_top in roof_plane_info:
                 if r_poly.area < 3.5 or r_top < plinth_top_y + 0.6 or (r_top - r_sof) > 8.0:
                     continue
@@ -5638,7 +5641,7 @@ def build_cga_building(
                     run_yt_mesh = run_yb_mesh + 0.40
                 placed_runs.append((rx0, rz0, rx1, rz1, run_yb_mesh, run_yt_mesh))
 
-                if len(run) == 1 and not is_multi_orig:
+                if len(run) == 1 and (not is_multi_orig or float(np.linalg.norm(run[0]["sb"] - run[0]["sa"])) >= 0.25):
                     ss0 = run[0]
                     sa_s, sb_s = ss0["sa"], ss0["sb"]
                     slen = float(np.linalg.norm(sb_s - sa_s))
@@ -5708,8 +5711,8 @@ def build_cga_building(
 
             for idx_s, sm in enumerate(zone_segs):
                 sm.seg_index = idx_s
-            r_merged = _concat_parts(r_list) if len(r_list) > 1 else (r_list[0] if r_list else _empty_mesh_parts())
-            c_merged = _concat_parts(c_list) if len(c_list) > 1 else (c_list[0] if c_list else _empty_mesh_parts())
+            r_merged = _separate_and_concat_solid_parts(r_list) if len(r_list) > 1 else (r_list[0] if r_list else _empty_mesh_parts())
+            c_merged = _separate_and_concat_solid_parts(c_list) if len(c_list) > 1 else (c_list[0] if c_list else _empty_mesh_parts())
             return r_merged, c_merged, any_hw, zone_segs
 
         for t_idx in range(n_tiers):
@@ -5730,14 +5733,26 @@ def build_cga_building(
             tier_slab_polys_uv = slab_polys_uv
             tier_slab_polys_xz = list(slab_polys_xz)
             tier_is_roof_clipped = False
+            slab_clip_lr = None
             if roof_plane_info and t_idx >= 1 and not is_mauer and not is_tourbillon_keep:
+                hi_roof_polys = [
+                    rp for rp, rsof, rtop in roof_plane_info
+                    if rp.area >= 3.5 and rsof >= bay_y_top - 0.25 and rtop >= bay_y_top + 0.35
+                ]
+                hi_roof_u = unary_union(hi_roof_polys) if hi_roof_polys else None
+                # Only carve away tier t_idx walls under roofs whose soffit sits at/near y0
+                # (leaving < 0.55 m of wall height above y0). Mid-tier roofs (y0 + 0.55 <= rsof < bay_y_top - 0.15)
+                # must KEEP their supporting walls below (capped at rsof via _edge_roof_soffit_y) so flat terrace
+                # roofs never cantilever over missing walls!
                 low_roof_polys = [
                     rp for rp, rsof, rtop in roof_plane_info
-                    if rp.area >= 3.5 and rtop >= plinth_top_y + 0.6 and (rtop - rsof) <= 8.0 and rsof < bay_y_top - 0.15
+                    if rp.area >= 3.5 and rtop >= plinth_top_y + 0.6 and (rtop - rsof) <= 8.0 and rsof < y0 + 0.55
                 ]
                 if low_roof_polys:
                     lr_u_tier = unary_union(low_roof_polys)
-                    if float(plinth_fp.intersection(lr_u_tier).area) >= 0.50:
+                    if hi_roof_u is not None:
+                        lr_u_tier = lr_u_tier.difference(hi_roof_u)
+                    if not lr_u_tier.is_empty and float(plinth_fp.intersection(lr_u_tier).area) >= 0.50:
                         diff_t = plinth_fp.difference(lr_u_tier)
                         d_geoms_t = [g for g in (diff_t.geoms if hasattr(diff_t, "geoms") else [diff_t]) if isinstance(g, Polygon)]
                         cleaned_tfps: list[Polygon] = []
@@ -5752,6 +5767,20 @@ def build_cga_building(
                             tier_is_roof_clipped = True
                         else:
                             lr_u_tier = None
+                    else:
+                        lr_u_tier = None
+                # Floor slab at top of tier t_idx (y1 = bay_y_top) still clips against any roof
+                # whose soffit is below bay_y_top - 0.15 so upper slabs never poke through mid-tier roofs.
+                slab_low_roof_polys = [
+                    rp for rp, rsof, rtop in roof_plane_info
+                    if rp.area >= 3.5 and rtop >= plinth_top_y + 0.6 and (rtop - rsof) <= 8.0 and rsof < bay_y_top - 0.15
+                ]
+                if slab_low_roof_polys:
+                    slr = unary_union(slab_low_roof_polys)
+                    if hi_roof_u is not None:
+                        slr = slr.difference(hi_roof_u)
+                    if not slr.is_empty and float(plinth_fp.intersection(slr).area) >= 0.50:
+                        slab_clip_lr = slr
 
             emitted_clipped_tfp = False
             if tier_is_roof_clipped:
@@ -5783,6 +5812,22 @@ def build_cga_building(
                 else:
                     tfp_sup = plinth_bit | core_bit
 
+                carried_prev_subs: list[tuple[LineString, np.ndarray, float, dict]] = []
+                if use_slope_grounding:
+                    for sub_list in bay_subsegs_by_bi:
+                        for sub_prev in sub_list:
+                            if sub_prev.get("carried_y_bot") is not None:
+                                pa_p, pb_p = sub_prev["sa"], sub_prev["sb"]
+                                dv_p = pb_p - pa_p
+                                dl_p = float(np.linalg.norm(dv_p))
+                                if dl_p >= 0.05:
+                                    carried_prev_subs.append((
+                                        LineString([(float(pa_p[0]), float(pa_p[1])), (float(pb_p[0]), float(pb_p[1]))]),
+                                        dv_p / dl_p,
+                                        float(sub_prev["carried_y_bot"]),
+                                        sub_prev,
+                                    ))
+
                 for tfp in tier_fps_cur:
                     tfp_chain_poly = tfp
                     if len(tfp.exterior.coords) - 1 > bays_per_tfp:
@@ -5795,6 +5840,7 @@ def build_cga_building(
                     if len(zones) + len(tfp_chains) > MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve - 1:
                         continue
                     staged_tfp_zones: list[tuple] = []
+                    consumed_carried_refs: list[dict] = []
                     tfp_failed_open = False
                     for ch_pts in tfp_chains:
                         if use_slope_grounding:
@@ -5804,23 +5850,50 @@ def build_cga_building(
                                 sb_e = np.array(ch_pts[ei + 1], dtype=np.float64)
                                 for ss in _subdivide_edge_slope(sa_e, sb_e, tfp_chain_poly, ground_edge_fn, allow_subdivide=True):
                                     seg_gy = ss["seg_ground_y"]
-                                    if bay_y_top <= seg_gy + 0.35:
+                                    eff_top_t = float(bay_y_top)
+                                    if roof_plane_info:
+                                        seg_sof_t = _edge_roof_soffit_y(ss["sa"], ss["sb"], bay_y_top)
+                                        if seg_sof_t is not None and seg_sof_t >= y0 + 0.50:
+                                            eff_top_t = min(bay_y_top, seg_sof_t)
+                                    if eff_top_t <= seg_gy + 0.35:
                                         continue
                                     seg_yb = max(y0, seg_gy)
-                                    if t_idx == 1 and seg_gy < y0:
+                                    matched_carried = False
+                                    if carried_prev_subs:
+                                        sa_c, sb_c = ss["sa"], ss["sb"]
+                                        dv_c = sb_c - sa_c
+                                        dl_c = float(np.linalg.norm(dv_c))
+                                        if dl_c >= 0.05:
+                                            dir_c = dv_c / dl_c
+                                            mid_pt_c = shapely.geometry.Point(
+                                                0.5 * float(sa_c[0] + sb_c[0]),
+                                                0.5 * float(sa_c[1] + sb_c[1]),
+                                            )
+                                            best_cyb: float | None = None
+                                            hit_refs: list[dict] = []
+                                            for c_line, c_dir, c_yb, c_ref in carried_prev_subs:
+                                                if abs(float(np.dot(dir_c, c_dir))) >= 0.85 and float(c_line.distance(mid_pt_c)) <= 0.45:
+                                                    if best_cyb is None or c_yb < best_cyb:
+                                                        best_cyb = c_yb
+                                                    hit_refs.append(c_ref)
+                                            if best_cyb is not None:
+                                                seg_yb = min(seg_yb, best_cyb)
+                                                matched_carried = True
+                                                consumed_carried_refs.extend(hit_refs)
+                                    if (not matched_carried) and t_idx == 1 and seg_gy < y0:
                                         mid_e = 0.5 * (ss["sa"] + ss["sb"])
                                         if not prev_bay_mids or min(float(np.linalg.norm(mid_e - pm)) for pm in prev_bay_mids) > 1.2:
                                             if float(plinth_fp.exterior.distance(shapely.geometry.Point(float(mid_e[0]), float(mid_e[1])))) < 0.45:
                                                 seg_yb = max(plinth_top_y, seg_gy)
-                                    if (bay_y_top - seg_yb) < 0.45:
+                                    if (eff_top_t - seg_yb) < 0.45:
                                         continue
                                     surv_tfp.append({
                                         "sa": ss["sa"],
                                         "sb": ss["sb"],
                                         "n_out": ss["n_out"],
                                         "seg_y_bot": seg_yb,
-                                        "eff_top": float(bay_y_top),
-                                        "is_ground_entry": (seg_yb <= seg_gy + 0.35),
+                                        "eff_top": eff_top_t,
+                                        "is_ground_entry": (seg_yb <= seg_gy + 0.35) or matched_carried,
                                     })
                             if not surv_tfp:
                                 tfp_failed_open = True
@@ -5877,6 +5950,11 @@ def build_cga_building(
                     if tfp_failed_open or len(staged_tfp_zones) < 3:
                         continue
                     emitted_clipped_tfp = True
+                    if consumed_carried_refs:
+                        tfp_sup |= plinth_bit
+                        for c_ref in consumed_carried_refs:
+                            c_ref["carried_y_bot"] = None
+                            c_ref["emitted_above_ground"] = True
                     for rp_t, cp_t, hw_t, segs_t, bmid_t, single_rec in staged_tfp_zones:
                         zf_t = ZONE_FLAG_EXTERIOR | (ZONE_FLAG_HAS_WINDOWS if hw_t else 0)
                         bz_idx = add_zone(ZONE_WALL_BAY, pal["wall_class"], zf_t, tfp_sup, rp_t, cp_t)
@@ -5927,9 +6005,9 @@ def build_cga_building(
                             sa_s, sb_s = ss["sa"], ss["sb"]
                             seg_gy = ss["seg_ground_y"]
                             eff_top_s = bay_y_top
-                            if roof_plane_info and t_idx == 0:
+                            if roof_plane_info:
                                 seg_sof = _edge_roof_soffit_y(sa_s, sb_s, bay_y_top)
-                                if seg_sof is not None:
+                                if seg_sof is not None and (t_idx == 0 or seg_sof >= y0 + 0.50):
                                     eff_top_s = max(y0 + 0.50, min(bay_y_top, seg_sof))
                             if eff_top_s <= seg_gy:
                                 continue
@@ -5939,13 +6017,32 @@ def build_cga_building(
                             else:
                                 seg_yb = max(y0, seg_gy)
                             # Avoid thin (< 2.2m) straddling slivers below y1 when a next tier exists above:
-                            # carry seg_yb up into tier t_idx + 1 so GroundShop starts flush at seg_gy with full story height.
-                            if (not ss["emitted_above_ground"]) and (t_idx + 1 < n_tiers) and ((eff_top_s - seg_yb) < 2.2):
+                            # carry seg_yb up into tier t_idx + 1 so GroundShop starts flush at seg_gy with full story height,
+                            # EXCEPT when tier t_idx + 1 is clipped away here by a low podium roof (otherwise wall vanishes!).
+                            next_low_roof = False
+                            if roof_plane_info and (t_idx + 1 < n_tiers):
+                                next_y0_c = plinth_top_y + (t_idx + 1) * tier_h
+                                next_bay_top_c = plinth_top_y + (t_idx + 2) * tier_h
+                                mid_s_pt = shapely.geometry.Point(
+                                    0.5 * float(sa_s[0] + sb_s[0]), 0.5 * float(sa_s[1] + sb_s[1])
+                                )
+                                has_hi_above = any(
+                                    rp.area >= 3.5 and rsof >= next_bay_top_c - 0.25 and rtop >= next_bay_top_c + 0.35
+                                    and rp.distance(mid_s_pt) <= 0.65
+                                    for rp, rsof, rtop in roof_plane_info
+                                )
+                                if not has_hi_above:
+                                    next_low_roof = any(
+                                        rp.area >= 3.5 and rtop >= plinth_top_y + 0.6 and (rtop - rsof) <= 8.0
+                                        and rsof < next_y0_c + 0.55 and rp.distance(mid_s_pt) <= 0.65
+                                        for rp, rsof, rtop in roof_plane_info
+                                    )
+                            if (not ss["emitted_above_ground"]) and (t_idx + 1 < n_tiers) and ((eff_top_s - seg_yb) < 2.2) and (not next_low_roof):
                                 next_sof = _edge_roof_soffit_y(sa_s, sb_s, y1 + tier_h) if roof_plane_info else None
                                 if next_sof is None or (next_sof - y1) >= 0.50:
                                     ss["carried_y_bot"] = seg_yb
                                     continue
-                            min_clear_above_gy = 1.10 if t_idx == 0 else 0.35
+                            min_clear_above_gy = 0.50 if next_low_roof else (1.10 if t_idx == 0 else 0.35)
                             if eff_top_s <= seg_gy + min_clear_above_gy:
                                 continue
                             if (eff_top_s - seg_yb) < 0.45:
@@ -5992,9 +6089,9 @@ def build_cga_building(
                         sa = np.array(chain_pts[0], dtype=np.float64)
                         sb = np.array(chain_pts[1], dtype=np.float64)
                         blen = float(np.linalg.norm(sb - sa))
-                        if roof_plane_info and t_idx == 0:
+                        if roof_plane_info:
                             seg_sof = _edge_roof_soffit_y(sa, sb, bay_y_top)
-                            if seg_sof is not None:
+                            if seg_sof is not None and (t_idx == 0 or seg_sof >= y0 + 0.50):
                                 eff_bay_y_top = max(y0 + 0.50, min(bay_y_top, seg_sof))
                         if is_arcade_hero and t_idx == 0 and blen >= 5.0 and b_i in (0, 1, 2):
                             r_parts, c_parts, has_win = _build_arcade_ground_bay_geometry(
@@ -6017,12 +6114,12 @@ def build_cga_building(
                             )
                         bay_mid = 0.5 * (sa + sb)
                     else:
-                        if roof_plane_info and t_idx == 0:
+                        if roof_plane_info:
                             edge_sofs = [
                                 _edge_roof_soffit_y(np.array(chain_pts[ei], dtype=np.float64), np.array(chain_pts[ei + 1], dtype=np.float64), bay_y_top)
                                 for ei in range(len(chain_pts) - 1)
                             ]
-                            hit_sofs = [s for s in edge_sofs if s is not None]
+                            hit_sofs = [s for s in edge_sofs if s is not None and (t_idx == 0 or s >= y0 + 0.50)]
                             if hit_sofs:
                                 eff_bay_y_top = max(y0 + 0.50, min(bay_y_top, min(hit_sofs)))
                         c_parts = _build_multi_edge_wall_bay_geometry(
@@ -6087,12 +6184,12 @@ def build_cga_building(
                             sm.zone_index = bz_idx
                             constructive_segments.append(sm)
 
-            if slab_polys_xz and (lr_u_tier is not None or tier_is_roof_clipped):
+            if slab_polys_xz and (slab_clip_lr is not None or tier_is_roof_clipped):
                 clipped_uv: list[Polygon] = []
                 clipped_xz: list[Polygon] = []
                 tier_u = unary_union(tier_fps_cur).buffer(-min(slab_inset, 0.10), join_style="bevel") if tier_fps_cur else None
                 for sxz in slab_polys_xz:
-                    diff_s = sxz.difference(lr_u_tier) if lr_u_tier is not None else sxz
+                    diff_s = sxz.difference(slab_clip_lr) if slab_clip_lr is not None else sxz
                     if tier_u is not None:
                         diff_s = diff_s.intersection(tier_u)
                     d_geoms = [g for g in (diff_s.geoms if hasattr(diff_s, "geoms") else [diff_s]) if isinstance(g, Polygon)]
@@ -6120,6 +6217,7 @@ def build_cga_building(
             if not is_mauer and not is_tourbillon_keep and cur_bay_indices and tier_slab_polys_uv and len(zones) < MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve:
                 slab_y0 = max(y0 + 0.4, y1 - slab_thick)
                 slab_part_list: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+                px0_b, pz0_b, px1_b, pz1_b = plinth_fp.bounds
                 for suv in tier_slab_polys_uv:
                     sp = None
                     for cand_raw in (
@@ -6127,6 +6225,7 @@ def build_cga_building(
                         suv.buffer(-0.04, join_style="bevel"),
                         suv.buffer(-0.08, join_style="bevel"),
                         suv.buffer(-0.06, join_style="bevel").buffer(0.03, join_style="bevel"),
+                        suv.simplify(0.25, preserve_topology=True).intersection(suv),
                     ):
                         cand_s = _clean_polygon_2d(cand_raw, min_area=1.0)
                         if cand_s is None:
@@ -6137,7 +6236,18 @@ def build_cga_building(
                             mat_top=pal["slab"], mat_bot=pal["interior"], mat_side=pal["trim"],
                             ao_top=205, ao_bot=165, ao_side=195,
                         )
-                        if _parts_pass_watertight_grids(sp_try[0]):
+                        t_sp = sp_try[0]
+                        if len(t_sp) == 0:
+                            continue
+                        # Reject minimum_rotated_rectangle fallbacks that expand outside plinth_fp
+                        if (
+                            float(t_sp[:, :, 0].min()) < px0_b - 0.04
+                            or float(t_sp[:, :, 0].max()) > px1_b + 0.04
+                            or float(t_sp[:, :, 2].min()) < pz0_b - 0.04
+                            or float(t_sp[:, :, 2].max()) > pz1_b + 0.04
+                        ):
+                            continue
+                        if _parts_pass_watertight_grids(t_sp):
                             sp = sp_try
                             break
                     if sp is not None:
@@ -6921,63 +7031,92 @@ def build_cga_building(
         for r_idx in elig_r_idxs:
             all_rc.extend(_split_roof_zone_comps(zones[r_idx]))
 
+        def _comp_xz_union(ctris: np.ndarray, upward_only: bool = False) -> Polygon | MultiPolygon:
+            if len(ctris) == 0:
+                return Polygon()
+            cr = np.cross(ctris[:, 1] - ctris[:, 0], ctris[:, 2] - ctris[:, 0])
+            nl = np.linalg.norm(cr, axis=1)
+            ny_chk = cr[:, 1] if upward_only else np.abs(cr[:, 1])
+            mask = (nl > 1e-6) & (ny_chk / np.maximum(1e-9, nl) > 0.15)
+            sel = ctris[mask]
+            if len(sel) == 0:
+                return Polygon()
+            polys = shapely.polygons(sel[:, :, [0, 2]])
+            v_mask = shapely.is_valid(polys)
+            if not np.all(v_mask):
+                polys = np.where(v_mask, polys, shapely.buffer(polys, 0.0))
+            polys = polys[(~shapely.is_empty(polys)) & (shapely.area(polys) > 0.01)]
+            return unary_union(polys) if len(polys) > 0 else Polygon()
+
+        static_deck_polys: list[tuple[Polygon | MultiPolygon, float, float]] = [
+            (l_poly, float(l_y0), float(l_y1))
+            for l_poly, l_y0, l_y1 in tier_roof_plate_layers
+        ]
+        if all_rc:
+            for sx0, sz0, sx1, sz1, sy0, sy1, st in static_sup_zones:
+                # Include horizontal decks (Plinth, FloorSlab, InteriorCore); skip vertical WallBay side hulls
+                # so mid-height intersecting flat discs cannot claim support from perpendicular wall faces.
+                sz_z = next((z for z in zones if z.zone_kind in (ZONE_PLINTH, ZONE_FLOOR_SLAB, ZONE_INTERIOR_CORE)
+                             and abs(float(z.bounds_min[0]) - sx0) < 1e-4 and abs(float(z.bounds_min[1]) - sy0) < 1e-4
+                             and abs(float(z.bounds_max[1]) - sy1) < 1e-4), None)
+                if sz_z is not None:
+                    su = _comp_xz_union(st, upward_only=True)
+                    if not su.is_empty:
+                        static_deck_polys.append((su, sy0, sy1))
+
+        def _check_comp_area_supported(comp: dict, sup_polys_xz: list[Polygon | MultiPolygon]) -> bool:
+            cpoly = comp.get("poly_xz")
+            if cpoly is None:
+                cpoly = _comp_xz_union(comp["tris"])
+                comp["poly_xz"] = cpoly
+            c_area = float(cpoly.area)
+            if c_area <= 0.05:
+                return True
+            if not sup_polys_xz:
+                return False
+            sup_u = unary_union(sup_polys_xz).buffer(0.85, join_style="bevel")
+            uncov = float(cpoly.difference(sup_u).area)
+            return uncov <= max(1.5, 0.30 * c_area)
+
         for comp in all_rc:
             low_xz = comp["low_xz"]
             sup_ok = comp["sup_ok"]
             cy0 = comp["y0"]
             cy1 = comp["y1"]
             cx0, cz0, cx1, cz1 = comp["x0"], comp["z0"], comp["x1"], comp["z1"]
+            is_flat_comp = (cy1 - cy0) <= 0.45
+            flat_gap = 0.14 if is_flat_comp else 0.60
             has_static_under = any(
-                sy1 >= cy0 - 0.60
-                and sx1 >= cx0 - 0.55 and sx0 <= cx1 + 0.55
-                and sz1 >= cz0 - 0.55 and sz0 <= cz1 + 0.55
+                sy1 >= cy0 - flat_gap
+                and sx1 >= cx0 - 0.85 and sx0 <= cx1 + 0.85
+                and sz1 >= cz0 - 0.85 and sz0 <= cz1 + 0.85
                 for sx0, sz0, sx1, sz1, _sy0, sy1, _ in static_sup_zones
             )
             if not has_static_under:
                 continue
             for s_poly, sy0, sy1 in static_layer_polys:
-                if sy0 - 0.60 <= cy0 <= sy1 + 0.60:
+                if sy0 - flat_gap <= cy0 <= sy1 + flat_gap:
                     sup_ok |= shapely.contains_xy(s_poly, low_xz[:, 0], low_xz[:, 1])
             if not np.all(sup_ok):
                 cand_static = [
                     st for sx0, sz0, sx1, sz1, sy0, sy1, st in static_sup_zones
-                    if sy0 <= cy0 + 0.60 and sy1 >= cy0 - 0.60
+                    if sy0 <= cy0 + 0.60 and sy1 >= cy0 - flat_gap
                     and sx1 >= cx0 - 0.55 and sx0 <= cx1 + 0.55
                     and sz1 >= cz0 - 0.55 and sz0 <= cz1 + 0.55
                 ]
-                _mark_supported_by_upward_tris(comp, cand_static, max_gap=0.60)
+                _mark_supported_by_upward_tris(comp, cand_static, max_gap=flat_gap)
+            matching_decks = [
+                sp for sp, sy0, sy1 in static_deck_polys
+                if sy1 >= cy0 - flat_gap and sy0 <= cy1 + 0.30
+            ]
             if float(np.mean(sup_ok)) >= 0.70:
-                comp["supported"] = True
+                if _check_comp_area_supported(comp, matching_decks):
+                    comp["supported"] = True
             else:
-                # An intact overhanging roof resting flush on a FloorSlab/WallBay top has its outer
-                # eave vertices outside the wall footprint while supporting deck triangles sit directly
-                # beneath comp's underside within (xz_pad=0.55m, y_tol=0.60m).
-                rz_comp = CgaZoneMesh(
-                    zone_index=comp["r_idx"], zone_kind=ZONE_ROOF_SEGMENT, material_class=0, flags=0,
-                    support_mask=0, max_hp=1.0, mass_kg=1.0,
-                    render_tris=comp["tris"], render_mats=np.zeros((0,), dtype=np.uint8),
-                    render_ao=np.zeros((0, 3), dtype=np.uint8), render_uvs=np.zeros((0, 3, 2), dtype=np.float32),
-                    col_tris=comp["tris"], col_mats=np.zeros((0,), dtype=np.uint8),
-                    bounds_min=np.array([cx0, cy0, cz0], dtype=np.float64),
-                    bounds_max=np.array([cx1, cy1, cz1], dtype=np.float64),
-                )
-                for sx0, sz0, sx1, sz1, sy0, sy1, st in static_sup_zones:
-                    if sy1 < cy0 - 0.60 or sy0 > cy1 + 0.60:
-                        continue
-                    if sx1 < cx0 - 0.55 or sx0 > cx1 + 0.55 or sz1 < cz0 - 0.55 or sz0 > cz1 + 0.55:
-                        continue
-                    sz_wrap = CgaZoneMesh(
-                        zone_index=-1, zone_kind=ZONE_FLOOR_SLAB, material_class=0, flags=0,
-                        support_mask=0, max_hp=1.0, mass_kg=1.0,
-                        render_tris=st, render_mats=np.zeros((0,), dtype=np.uint8),
-                        render_ao=np.zeros((0, 3), dtype=np.uint8), render_uvs=np.zeros((0, 3, 2), dtype=np.float32),
-                        col_tris=st, col_mats=np.zeros((0,), dtype=np.uint8),
-                        bounds_min=np.array([sx0, sy0, sz0], dtype=np.float64),
-                        bounds_max=np.array([sx1, sy1, sz1], dtype=np.float64),
-                    )
-                    if _zone_xz_y_within(sz_wrap, rz_comp, xz_pad=0.55, y_tol=0.60):
-                        comp["supported"] = True
-                        break
+                # Only keep overhanging pitched eaves if >= 70% of horizontal footprint sits within 0.85m
+                # of an actual floor slab / tier plate at compatible elevation (zero 3-14m cantilevers!).
+                if not is_flat_comp and _check_comp_area_supported(comp, matching_decks):
+                    comp["supported"] = True
 
         for _ in range(8):
             sup_comps = [c for c in all_rc if c["supported"]]
@@ -6988,19 +7127,41 @@ def build_cga_building(
                 if comp["supported"]:
                     continue
                 cy0 = comp["y0"]
+                cy1 = comp["y1"]
                 cx0, cz0, cx1, cz1 = comp["x0"], comp["z0"], comp["x1"], comp["z1"]
-                cand_ltris = [
-                    oc["tris"] for oc in sup_comps
-                    if oc["y0"] <= cy0 + 0.25 and oc["y1"] >= cy0 - 0.50
+                is_flat_comp = (cy1 - cy0) <= 0.45
+                gap_bfs = 0.14 if is_flat_comp else 0.50
+                cand_sup = [
+                    oc for oc in sup_comps
+                    if oc["y0"] <= cy0 + 0.25 and oc["y1"] >= cy0 - gap_bfs
                     and oc["x1"] >= cx0 - 0.50 and oc["x0"] <= cx1 + 0.50
                     and oc["z1"] >= cz0 - 0.50 and oc["z0"] <= cz1 + 0.50
                 ]
-                if not cand_ltris:
+                if not cand_sup:
                     continue
-                _mark_supported_by_upward_tris(comp, cand_ltris, max_gap=0.50)
+                if is_flat_comp:
+                    # A flat slab hovering >0.14m above any floor/roof surface cannot claim sideways support
+                    # from a neighboring gable ridge; require direct vertical contact beneath low_xz.
+                    cand_under = [
+                        oc for oc in cand_sup
+                        if oc["y0"] <= cy0 - 0.01 and oc["y1"] >= cy0 - 0.14
+                    ]
+                    if not cand_under:
+                        continue
+                    _mark_supported_by_upward_tris(comp, [oc["tris"] for oc in cand_under], max_gap=0.14)
+                else:
+                    _mark_supported_by_upward_tris(comp, [oc["tris"] for oc in cand_sup], max_gap=gap_bfs)
                 if float(np.mean(comp["sup_ok"])) >= 0.70:
-                    comp["supported"] = True
-                    progressed = True
+                    matching_decks = [
+                        sp for sp, sy0, sy1 in static_deck_polys
+                        if sy1 >= cy0 - gap_bfs and sy0 <= cy1 + 0.30
+                    ] + [
+                        oc.get("poly_xz") or _comp_xz_union(oc["tris"])
+                        for oc in cand_sup
+                    ]
+                    if _check_comp_area_supported(comp, matching_decks):
+                        comp["supported"] = True
+                        progressed = True
             if not progressed:
                 break
 
@@ -7103,10 +7264,25 @@ def build_cga_building(
     def _rewire_upper_wall_support_masks() -> None:
         # Ensure upper WallBays and RoofSegments point support_mask to immediately supporting
         # zones (<= 0.55m below bounds_min.y) rather than leaping across lower stories to plinth.
+        def _reaches(src_idx: int, target_idx: int) -> bool:
+            seen: set[int] = {src_idx}
+            stack: list[int] = [src_idx]
+            while stack:
+                cur_i = stack.pop()
+                if cur_i == target_idx:
+                    return True
+                sm_i = zones[cur_i].support_mask
+                for cand_i in range(len(zones)):
+                    if cand_i not in seen and ((sm_i >> cand_i) & 1):
+                        seen.add(cand_i)
+                        stack.append(cand_i)
+            return False
+
         for z in zones:
             if z.zone_kind not in (ZONE_WALL_BAY, ZONE_ROOF_SEGMENT):
                 continue
             yb = float(z.bounds_min[1])
+            yt = float(z.bounds_max[1])
             if z.zone_kind == ZONE_WALL_BAY and yb <= plinth_top_y + 0.50:
                 continue
             cur_sups = [sz for sz in zones if sz.zone_index != z.zone_index and ((z.support_mask >> sz.zone_index) & 1)]
@@ -7119,8 +7295,10 @@ def build_cga_building(
                 and sz.zone_kind in (ZONE_PLINTH, ZONE_WALL_BAY, ZONE_FLOOR_SLAB, ZONE_INTERIOR_CORE)
                 and float(sz.bounds_min[1]) < yb - 0.02
                 and float(sz.bounds_max[1]) >= yb - 0.55
+                and float(sz.bounds_max[1]) <= max(yb + 0.55, yt - 0.15)
                 and sz.bounds_max[0] >= z.bounds_min[0] - 0.50 and sz.bounds_min[0] <= z.bounds_max[0] + 0.50
                 and sz.bounds_max[2] >= z.bounds_min[2] - 0.50 and sz.bounds_min[2] <= z.bounds_max[2] + 0.50
+                and not _reaches(sz.zone_index, z.zone_index)
             ]
             if non_roof_cands:
                 # Prefer FloorSlab / WallBay closest to yb
@@ -7129,7 +7307,8 @@ def build_cga_building(
                 chosen = [sz for sz in non_roof_cands if float(sz.bounds_max[1]) >= top_ref - 0.55]
                 new_m = 0
                 for sz in chosen:
-                    new_m |= (1 << sz.zone_index)
+                    if not _reaches(sz.zone_index, z.zone_index):
+                        new_m |= (1 << sz.zone_index)
                 if new_m != 0:
                     z.support_mask = new_m
                 continue
@@ -7139,13 +7318,16 @@ def build_cga_building(
                 and sz.zone_kind == ZONE_ROOF_SEGMENT
                 and float(sz.bounds_min[1]) < yb - 0.02
                 and float(sz.bounds_max[1]) >= yb - 0.55
+                and float(sz.bounds_max[1]) <= max(yb + 0.55, yt + 0.25)
                 and sz.bounds_max[0] >= z.bounds_min[0] - 0.50 and sz.bounds_min[0] <= z.bounds_max[0] + 0.50
                 and sz.bounds_max[2] >= z.bounds_min[2] - 0.50 and sz.bounds_min[2] <= z.bounds_max[2] + 0.50
+                and not _reaches(sz.zone_index, z.zone_index)
             ]
             if roof_cands:
                 new_m = 0
                 for sz in roof_cands:
-                    new_m |= (1 << sz.zone_index)
+                    if not _reaches(sz.zone_index, z.zone_index):
+                        new_m |= (1 << sz.zone_index)
                 if new_m != 0:
                     z.support_mask = new_m
 
@@ -8415,21 +8597,67 @@ def _pack_zone_mesh_16b(
     cross_q = np.cross(v1 - v0, v2 - v0)
     valid = np.any(cross_q != 0, axis=1)
     if not np.all(valid):
-        # Drop triangles whose vertices collapsed to the same quantized coordinate (preserves closed 2-manifold)
+        # Drop ONLY triangles whose vertices collapsed onto the same quantized coordinate (preserves closed 2-manifold);
+        # never drop 3-distinct-vertex collinear triangles, which would open 3 boundary edges!
         same_v = np.all(v0 == v1, axis=1) | np.all(v1 == v2, axis=1) | np.all(v2 == v0, axis=1)
-        keep_mask = valid & (~same_v)
-        if np.any(keep_mask) and np.all(valid | same_v):
+        if np.any(same_v) and np.any(~same_v):
+            keep_mask = ~same_v
             tris = tris[keep_mask]
             qpos_all = qpos_all[keep_mask]
             mats = mats[keep_mask]
             ao = ao[keep_mask]
             uvs = uvs[keep_mask]
-        elif np.any(keep_mask):
-            tris = tris[keep_mask]
-            qpos_all = qpos_all[keep_mask]
-            mats = mats[keep_mask]
-            ao = ao[keep_mask]
-            uvs = uvs[keep_mask]
+            v0 = qpos_all[:, 0, :].astype(np.int64)
+            v1 = qpos_all[:, 1, :].astype(np.int64)
+            v2 = qpos_all[:, 2, :].astype(np.int64)
+            cross_q = np.cross(v1 - v0, v2 - v0)
+            valid = np.any(cross_q != 0, axis=1)
+        if not np.all(valid):
+            used_qv = {(int(r[0]), int(r[1]), int(r[2])) for r in qpos_all.reshape(-1, 3)}
+            nudge_cands = (
+                (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1),
+                (1, 0, 1), (-1, 0, -1), (1, 0, -1), (-1, 0, 1),
+                (0, 1, 0), (0, -1, 0),
+                (2, 0, 0), (-2, 0, 0), (0, 0, 2), (0, 0, -2),
+            )
+            for ti in np.flatnonzero(~valid):
+                q_t = qpos_all[ti].astype(np.int64)
+                if np.any(np.cross(q_t[1] - q_t[0], q_t[2] - q_t[0]) != 0):
+                    continue
+                if np.array_equal(q_t[0], q_t[1]) or np.array_equal(q_t[1], q_t[2]) or np.array_equal(q_t[2], q_t[0]):
+                    continue
+                # Pick interior vertex along the collinear triple first so endpoints stay pinned
+                order_k = [1, 0, 2]
+                for k_cand in (0, 1, 2):
+                    oa, ob = (k_cand + 1) % 3, (k_cand + 2) % 3
+                    if int(np.dot(q_t[oa] - q_t[k_cand], q_t[ob] - q_t[k_cand])) <= 0:
+                        order_k = [k_cand, oa, ob]
+                        break
+                nudged = False
+                for k_pick in order_k:
+                    q_old = qpos_all[ti, k_pick].copy()
+                    occ_mask = np.all(qpos_all == q_old[None, None, :], axis=2)
+                    inc_tris = np.any(occ_mask, axis=1)
+                    for dx, dy, dz in nudge_cands:
+                        nx_q, ny_q, nz_q = int(q_old[0]) + dx, int(q_old[1]) + dy, int(q_old[2]) + dz
+                        if not (-32767 <= nx_q <= 32767 and -32767 <= ny_q <= 32767 and -32767 <= nz_q <= 32767):
+                            continue
+                        q_new_t = (nx_q, ny_q, nz_q)
+                        if q_new_t in used_qv:
+                            continue
+                        q_sub = qpos_all[inc_tris].copy()
+                        q_sub[occ_mask[inc_tris]] = np.array(q_new_t, dtype=np.int16)
+                        sv0 = q_sub[:, 0, :].astype(np.int64)
+                        sv1 = q_sub[:, 1, :].astype(np.int64)
+                        sv2 = q_sub[:, 2, :].astype(np.int64)
+                        if np.all(np.any(np.cross(sv1 - sv0, sv2 - sv0) != 0, axis=1)):
+                            qpos_all[occ_mask] = np.array(q_new_t, dtype=np.int16)
+                            used_qv.discard((int(q_old[0]), int(q_old[1]), int(q_old[2])))
+                            used_qv.add(q_new_t)
+                            nudged = True
+                            break
+                    if nudged:
+                        break
 
     # Compute face normals from post-quantization positions so decoded normals match quantized geometry
     deq_tris = pos_origin[None, None, :] + qpos_all.astype(np.float64) * pos_scale[None, None, :]
