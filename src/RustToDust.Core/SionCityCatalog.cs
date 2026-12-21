@@ -543,16 +543,35 @@ namespace RustToDust.Core
         private float _baseDemMinY;
         private float _baseDemScale;
 
-        private readonly record struct FootprintEdge2D(float Ax, float Az, float Bx, float Bz);
-        private readonly record struct Rect2D(float MinX, float MaxX, float MinZ, float MaxZ);
+        private readonly record struct FootprintEdge2D(
+            float Ax,
+            float Az,
+            float Bx,
+            float Bz,
+            float OutNx,
+            float OutNz,
+            float YMin,
+            float YMax,
+            ushort ClusterA,
+            ushort ClusterB);
+        private readonly record struct Rect2D(
+            float MinX,
+            float MaxX,
+            float MinZ,
+            float MaxZ,
+            float YMin,
+            float YMax);
         private sealed record BuildingFootprint2D(
             FootprintEdge2D[] Edges,
             bool IsClosed,
+            int ClusterCount,
             Rect2D[] InteriorCoreRects,
             Rect2D[] NeighborFallbackRects);
         private readonly record struct InteriorTri2D(
             float X0, float Z0, float X1, float Z1, float X2, float Z2,
-            float MinX, float MaxX, float MinZ, float MaxZ);
+            float MinX, float MaxX, float MinZ, float MaxZ,
+            float YMin, float YMax,
+            bool IsRoofSegment);
         private const int FootprintGridRes = 64;
         private readonly object _footprintLock = new();
         private List<ushort>[]? _footprintGrid;
@@ -1015,11 +1034,23 @@ namespace RustToDust.Core
             return true;
         }
 
-        private static bool ContainsAnyRect(ReadOnlySpan<Rect2D> rects, float x, float z, float pad)
+        private static bool ContainsAnyRect(
+            ReadOnlySpan<Rect2D> rects,
+            float x,
+            float z,
+            float pad,
+            float bodyMinY = float.NegativeInfinity,
+            float bodyMaxY = float.PositiveInfinity,
+            bool filterByY = false,
+            float yTol = 0.15f)
         {
             for (int i = 0; i < rects.Length; i++)
             {
                 ref readonly var r = ref rects[i];
+                if (filterByY && (r.YMax <= bodyMinY + yTol || r.YMin >= bodyMaxY - yTol))
+                {
+                    continue;
+                }
                 if (x >= r.MinX - pad && x <= r.MaxX + pad && z >= r.MinZ - pad && z <= r.MaxZ + pad)
                 {
                     return true;
@@ -1116,40 +1147,69 @@ namespace RustToDust.Core
             };
         }
 
-        public bool IsPointInsideIntactBuildingFootprintOrInteriorXz(ushort buildingId, float x, float z, float padding = 0f)
+        public bool IsPointInsideIntactBuildingFootprintOrInteriorXz(ushort buildingId, float x, float z, float padding = 0f) =>
+            IsPointInsideIntactBuildingFootprintOrInteriorXzCore(
+                buildingId, x, float.NegativeInfinity, float.PositiveInfinity, z, padding,
+                filterByY: false, excludeRoofSegments: false);
+
+        public bool IsPointInsideIntactBuildingFootprintOrInteriorXz(
+            ushort buildingId,
+            float x,
+            float bodyMinY,
+            float bodyMaxY,
+            float z,
+            float padding = 0f) =>
+            IsPointInsideIntactBuildingFootprintOrInteriorXzCore(
+                buildingId, x, bodyMinY, bodyMaxY, z, padding,
+                filterByY: float.IsFinite(bodyMinY) && float.IsFinite(bodyMaxY),
+                excludeRoofSegments: true);
+
+        private bool IsPointInsideIntactBuildingFootprintOrInteriorXzCore(
+            ushort buildingId,
+            float x,
+            float bodyMinY,
+            float bodyMaxY,
+            float z,
+            float padding,
+            bool filterByY,
+            bool excludeRoofSegments)
         {
             if (buildingId >= _buildings.Length)
             {
                 return false;
             }
 
+            const float yTol = 0.10f;
             EnsureFootprintSpatialIndex();
             var fp = GetOrBuildBuildingFootprint(buildingId);
             float pad = MathF.Max(0f, padding);
             float padSq = pad * pad;
 
-            if (fp.IsClosed)
+            bool activeClosed = fp.IsClosed &&
+                (!filterByY || AreEdgesClosed(fp.Edges, fp.ClusterCount, bodyMinY, bodyMaxY, yTol));
+
+            if (activeClosed)
             {
-                if (IsPointInsidePolygonWinding(fp.Edges, x, z))
+                if (IsPointInsidePolygonWinding(fp.Edges, x, z, bodyMinY, bodyMaxY, filterByY, yTol))
                 {
                     return true;
                 }
-                if (pad > 0f && MinDistSqToEdges(fp.Edges, x, z) <= padSq)
+                if (pad > 0f && MinDistSqToEdges(fp.Edges, x, z, bodyMinY, bodyMaxY, filterByY, yTol) <= padSq)
                 {
                     return true;
                 }
-                if (ContainsAnyRect(fp.InteriorCoreRects, x, z, pad))
+                if (ContainsAnyRect(fp.InteriorCoreRects, x, z, pad, bodyMinY, bodyMaxY, filterByY, yTol))
                 {
                     return true;
                 }
                 return false;
             }
 
-            if (fp.Edges.Length > 0 && pad > 0f && MinDistSqToEdges(fp.Edges, x, z) <= padSq)
+            if (fp.Edges.Length > 0 && pad > 0f && MinDistSqToEdges(fp.Edges, x, z, bodyMinY, bodyMaxY, filterByY, yTol) <= padSq)
             {
                 return true;
             }
-            if (ContainsAnyRect(fp.InteriorCoreRects, x, z, pad))
+            if (ContainsAnyRect(fp.InteriorCoreRects, x, z, pad, bodyMinY, bodyMaxY, filterByY, yTol))
             {
                 return true;
             }
@@ -1158,6 +1218,14 @@ namespace RustToDust.Core
             for (int i = 0; i < tris.Length; i++)
             {
                 ref readonly var t = ref tris[i];
+                if (excludeRoofSegments && t.IsRoofSegment)
+                {
+                    continue;
+                }
+                if (filterByY && (t.YMax <= bodyMinY + yTol || t.YMin >= bodyMaxY - yTol))
+                {
+                    continue;
+                }
                 if (x < t.MinX - pad || x > t.MaxX + pad ||
                     z < t.MinZ - pad || z > t.MaxZ + pad)
                 {
@@ -1182,29 +1250,54 @@ namespace RustToDust.Core
             float padding,
             out float outX,
             out float outZ,
+            out Vector2 pushNormal) =>
+            TryResolveIntactBuildingFootprintOverlapXz(
+                buildingId, x, float.NegativeInfinity, float.PositiveInfinity, z, padding,
+                out outX, out outZ, out pushNormal);
+
+        public bool TryResolveIntactBuildingFootprintOverlapXz(
+            ushort buildingId,
+            float x,
+            float bodyMinY,
+            float bodyMaxY,
+            float z,
+            float padding,
+            out float outX,
+            out float outZ,
             out Vector2 pushNormal)
         {
             outX = x;
             outZ = z;
             pushNormal = Vector2.Zero;
-            if (!IsPointInsideIntactBuildingFootprintOrInteriorXz(buildingId, x, z, padding))
+            bool filterByY = float.IsFinite(bodyMinY) && float.IsFinite(bodyMaxY);
+            if (!IsPointInsideIntactBuildingFootprintOrInteriorXzCore(
+                    buildingId, x, bodyMinY, bodyMaxY, z, padding,
+                    filterByY: filterByY, excludeRoofSegments: filterByY))
             {
                 return false;
             }
 
+            const float yTol = 0.10f;
             float pad = MathF.Max(0f, padding);
+            float padSq = pad * pad;
             float clearPad = pad + 0.06f;
             var fp = GetOrBuildBuildingFootprint(buildingId);
+            bool activeClosed = fp.IsClosed &&
+                (!filterByY || AreEdgesClosed(fp.Edges, fp.ClusterCount, bodyMinY, bodyMaxY, yTol));
 
             if (fp.Edges.Length > 0)
             {
                 float bestDistSq = float.PositiveInfinity;
                 float bestCx = x;
                 float bestCz = z;
-                int bestEdgeIdx = 0;
+                int bestEdgeIdx = -1;
                 for (int i = 0; i < fp.Edges.Length; i++)
                 {
                     ref readonly var e = ref fp.Edges[i];
+                    if (filterByY && (e.YMax <= bodyMinY + yTol || e.YMin >= bodyMaxY - yTol))
+                    {
+                        continue;
+                    }
                     float dx = e.Bx - e.Ax;
                     float dz = e.Bz - e.Az;
                     float lenSq = dx * dx + dz * dz;
@@ -1232,48 +1325,51 @@ namespace RustToDust.Core
                     }
                 }
 
-                bool insidePoly = fp.IsClosed && IsPointInsidePolygonWinding(fp.Edges, x, z);
-                Vector2 outDir = Vector2.Zero;
-                if (bestDistSq > 1e-8f)
-                {
-                    float invD = 1f / MathF.Sqrt(bestDistSq);
-                    outDir = insidePoly
-                        ? new Vector2((bestCx - x) * invD, (bestCz - z) * invD)
-                        : new Vector2((x - bestCx) * invD, (z - bestCz) * invD);
-                }
-
-                if (outDir == Vector2.Zero ||
-                    (fp.IsClosed && IsPointInsidePolygonWinding(fp.Edges, bestCx + outDir.X * clearPad, bestCz + outDir.Y * clearPad)))
+                if (bestEdgeIdx >= 0)
                 {
                     ref readonly var be = ref fp.Edges[bestEdgeIdx];
-                    float edx = be.Bx - be.Ax;
-                    float edz = be.Bz - be.Az;
-                    float eLen = MathF.Sqrt(edx * edx + edz * edz);
-                    if (eLen > 1e-5f)
-                    {
-                        Vector2 nA = new(edz / eLen, -edx / eLen);
-                        Vector2 nB = -nA;
-                        if (!fp.IsClosed || !IsPointInsidePolygonWinding(fp.Edges, bestCx + nA.X * 0.25f, bestCz + nA.Y * 0.25f))
-                        {
-                            outDir = nA;
-                        }
-                        else if (!IsPointInsidePolygonWinding(fp.Edges, bestCx + nB.X * 0.25f, bestCz + nB.Y * 0.25f))
-                        {
-                            outDir = nB;
-                        }
-                    }
-                }
+                    Vector2 edgeOut = new(be.OutNx, be.OutNz);
+                    bool insidePoly = activeClosed && IsPointInsidePolygonWinding(fp.Edges, x, z, bodyMinY, bodyMaxY, filterByY, yTol);
+                    float signedDist = (x - bestCx) * edgeOut.X + (z - bestCz) * edgeOut.Y;
 
-                if (outDir != Vector2.Zero)
-                {
-                    float candX = bestCx + outDir.X * clearPad;
-                    float candZ = bestCz + outDir.Y * clearPad;
-                    if (!fp.IsClosed || !IsPointInsidePolygonWinding(fp.Edges, candX, candZ))
+                    if (bestDistSq <= padSq || insidePoly || signedDist < 0f)
                     {
-                        outX = candX;
-                        outZ = candZ;
-                        pushNormal = outDir;
-                        return true;
+                        Vector2 outDir;
+                        if (signedDist < 0f)
+                        {
+                            if (insidePoly && bestDistSq > 1e-8f)
+                            {
+                                float invD = 1f / MathF.Sqrt(bestDistSq);
+                                Vector2 toEdge = new((bestCx - x) * invD, (bestCz - z) * invD);
+                                outDir = Vector2.Dot(toEdge, edgeOut) > 0.25f ? toEdge : edgeOut;
+                            }
+                            else
+                            {
+                                outDir = edgeOut;
+                            }
+                        }
+                        else if (bestDistSq > 1e-8f)
+                        {
+                            float invD = 1f / MathF.Sqrt(bestDistSq);
+                            Vector2 radial = new((x - bestCx) * invD, (z - bestCz) * invD);
+                            outDir = Vector2.Dot(radial, edgeOut) > 0.25f ? radial : edgeOut;
+                        }
+                        else
+                        {
+                            outDir = edgeOut;
+                        }
+
+                        float candX = bestCx + outDir.X * clearPad;
+                        float candZ = bestCz + outDir.Y * clearPad;
+                        Vector2 move = new(candX - x, candZ - z);
+                        if (Vector2.Dot(move, edgeOut) > 0f &&
+                            (!activeClosed || !IsPointInsidePolygonWinding(fp.Edges, candX, candZ, bodyMinY, bodyMaxY, filterByY, yTol)))
+                        {
+                            outX = candX;
+                            outZ = candZ;
+                            pushNormal = outDir;
+                            return true;
+                        }
                     }
                 }
             }
@@ -1282,10 +1378,14 @@ namespace RustToDust.Core
                 ? fp.InteriorCoreRects
                 : (fp.NeighborFallbackRects.Length > 0
                     ? fp.NeighborFallbackRects
-                    : new[] { new Rect2D(_buildings[buildingId].BoundsMin.X, _buildings[buildingId].BoundsMax.X, _buildings[buildingId].BoundsMin.Z, _buildings[buildingId].BoundsMax.Z) });
+                    : new[] { new Rect2D(_buildings[buildingId].BoundsMin.X, _buildings[buildingId].BoundsMax.X, _buildings[buildingId].BoundsMin.Z, _buildings[buildingId].BoundsMax.Z, _buildings[buildingId].GroundY, _buildings[buildingId].RoofY) });
             for (int r = 0; r < rects.Length; r++)
             {
                 ref readonly var rc = ref rects[r];
+                if (filterByY && (rc.YMax <= bodyMinY + yTol || rc.YMin >= bodyMaxY - yTol))
+                {
+                    continue;
+                }
                 if (x >= rc.MinX - pad && x <= rc.MaxX + pad &&
                     z >= rc.MinZ - pad && z <= rc.MaxZ + pad)
                 {
@@ -1345,6 +1445,7 @@ namespace RustToDust.Core
                     {
                         continue;
                     }
+                    bool isRoof = zm.Kind == CgaZoneKind.RoofSegment;
                     ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
                     int triCount = sl.ColIndexCount / 3;
                     for (int t = 0; t < triCount; t++)
@@ -1357,9 +1458,11 @@ namespace RustToDust.Core
                         Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i2]);
                         float minX = MathF.Min(p0.X, MathF.Min(p1.X, p2.X));
                         float maxX = MathF.Max(p0.X, MathF.Max(p1.X, p2.X));
+                        float minY = MathF.Min(p0.Y, MathF.Min(p1.Y, p2.Y));
+                        float maxY = MathF.Max(p0.Y, MathF.Max(p1.Y, p2.Y));
                         float minZ = MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z));
                         float maxZ = MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z));
-                        list.Add(new InteriorTri2D(p0.X, p0.Z, p1.X, p1.Z, p2.X, p2.Z, minX, maxX, minZ, maxZ));
+                        list.Add(new InteriorTri2D(p0.X, p0.Z, p1.X, p1.Z, p2.X, p2.Z, minX, maxX, minZ, maxZ, minY, maxY, isRoof));
                     }
                 }
                 if (list.Count > 0)
@@ -1383,11 +1486,14 @@ namespace RustToDust.Core
 
             var topo = GetConstructiveTopology(buildingId);
             var segRefs = topo.SegRefs;
+            ref readonly var bMeta = ref _buildings[buildingId];
+            bool deferPlinth = ShouldDeferPlinthToWalls(in bMeta);
             var list = new List<FootprintEdge2D>(Math.Min(segRefs.Length, 16));
             if (segRefs.Length > 0)
             {
-                // Deduplicate stacked floor tiers by 2 cm quantized directed outer endpoints (preserving winding!)
-                var seen = new HashSet<(int, int, int, int)>(segRefs.Length);
+                // Merge stacked floor tiers that share 2 cm quantized directed outer endpoints and contiguous/overlapping Y bands,
+                // while preserving separate Y bands for stepped/overhanging tiers or vertical gaps.
+                var seenByKey = new Dictionary<(int, int, int, int), List<int>>(segRefs.Length);
                 for (int i = 0; i < segRefs.Length; i++)
                 {
                     ref readonly var sr = ref segRefs[i];
@@ -1395,10 +1501,16 @@ namespace RustToDust.Core
                     {
                         continue;
                     }
+                    ref readonly var srZone = ref _zones[bMeta.FirstZoneIndex + sr.ZoneIndex];
+                    if (srZone.IsElevatedSpan || srZone.IsOverpassDeck)
+                    {
+                        continue;
+                    }
                     ref readonly var prof = ref _constructiveProfiles[sr.ProfileIdx];
                     float dx = prof.OutBx - prof.OutAx;
                     float dz = prof.OutBz - prof.OutAz;
-                    if (dx * dx + dz * dz < 1e-4f)
+                    float lenSq = dx * dx + dz * dz;
+                    if (lenSq < 1e-4f)
                     {
                         continue;
                     }
@@ -1407,15 +1519,44 @@ namespace RustToDust.Core
                         (int)MathF.Round(prof.OutAz * 50f),
                         (int)MathF.Round(prof.OutBx * 50f),
                         (int)MathF.Round(prof.OutBz * 50f));
-                    if (seen.Add(key))
+                    if (!seenByKey.TryGetValue(key, out var idxList))
                     {
-                        list.Add(new FootprintEdge2D(prof.OutAx, prof.OutAz, prof.OutBx, prof.OutBz));
+                        idxList = new List<int>(2);
+                        seenByKey[key] = idxList;
+                    }
+
+                    bool merged = false;
+                    for (int li = 0; li < idxList.Count; li++)
+                    {
+                        int existingIdx = idxList[li];
+                        var ex = list[existingIdx];
+                        if (sr.YBot <= ex.YMax + 0.05f && sr.YTop >= ex.YMin - 0.05f)
+                        {
+                            list[existingIdx] = ex with
+                            {
+                                YMin = MathF.Min(ex.YMin, sr.YBot),
+                                YMax = MathF.Max(ex.YMax, sr.YTop),
+                            };
+                            merged = true;
+                            break;
+                        }
+                    }
+                    if (!merged)
+                    {
+                        var seg = ConstructiveGeometryKernel.BuildWallBaySegment((byte)(i & 0xFF), in prof, sr.YBot, sr.YTop);
+                        idxList.Add(list.Count);
+                        list.Add(new FootprintEdge2D(
+                            prof.OutAx, prof.OutAz, prof.OutBx, prof.OutBz,
+                            seg.N_Out.X, seg.N_Out.Z,
+                            sr.YBot, sr.YTop,
+                            ClusterA: 0, ClusterB: 0));
                     }
                 }
             }
 
             // Cluster endpoints within 0.12m and verify directed cycle balance (outDeg == inDeg at every vertex)
             bool isClosed = false;
+            int clusterCount = 0;
             FootprintEdge2D[] edges;
             if (list.Count >= 3)
             {
@@ -1455,6 +1596,7 @@ namespace RustToDust.Core
                     }
                 }
 
+                clusterCount = cx.Count;
                 isClosed = true;
                 for (int k = 0; k < netDeg.Count; k++)
                 {
@@ -1473,12 +1615,28 @@ namespace RustToDust.Core
                     {
                         int a = edgeStartCluster[i];
                         int b = edgeEndCluster[i];
-                        edges[i] = new FootprintEdge2D(cx[a], cz[a], cx[b], cz[b]);
+                        var src = list[i];
+                        edges[i] = src with
+                        {
+                            Ax = cx[a],
+                            Az = cz[a],
+                            Bx = cx[b],
+                            Bz = cz[b],
+                            ClusterA = (ushort)a,
+                            ClusterB = (ushort)b,
+                        };
                     }
                 }
                 else
                 {
-                    list.CopyTo(edges);
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        edges[i] = list[i] with
+                        {
+                            ClusterA = (ushort)edgeStartCluster[i],
+                            ClusterB = (ushort)edgeEndCluster[i],
+                        };
+                    }
                 }
             }
             else
@@ -1492,13 +1650,18 @@ namespace RustToDust.Core
             for (int zi = 0; zi < zones.Length; zi++)
             {
                 ref readonly var zm = ref zones[zi];
+                if (zm.IsElevatedSpan || zm.IsOverpassDeck)
+                {
+                    continue;
+                }
                 if (zm.Kind == CgaZoneKind.InteriorCore)
                 {
-                    cores.Add(new Rect2D(zm.BoundsMin.X, zm.BoundsMax.X, zm.BoundsMin.Z, zm.BoundsMax.Z));
+                    cores.Add(new Rect2D(zm.BoundsMin.X, zm.BoundsMax.X, zm.BoundsMin.Z, zm.BoundsMax.Z, zm.BoundsMin.Y, zm.BoundsMax.Y));
                 }
-                else if (slabs is not null && zm.Kind is CgaZoneKind.FloorSlab or CgaZoneKind.Plinth)
+                else if (slabs is not null &&
+                         (zm.Kind == CgaZoneKind.FloorSlab || (zm.Kind == CgaZoneKind.Plinth && !deferPlinth)))
                 {
-                    slabs.Add(new Rect2D(zm.BoundsMin.X, zm.BoundsMax.X, zm.BoundsMin.Z, zm.BoundsMax.Z));
+                    slabs.Add(new Rect2D(zm.BoundsMin.X, zm.BoundsMax.X, zm.BoundsMin.Z, zm.BoundsMax.Z, zm.BoundsMin.Y, zm.BoundsMax.Y));
                 }
             }
             Rect2D[] coreRects = cores.Count > 0 ? cores.ToArray() : Array.Empty<Rect2D>();
@@ -1516,21 +1679,75 @@ namespace RustToDust.Core
                 else
                 {
                     ref readonly var bm = ref _buildings[buildingId];
-                    fallbackRects = new[] { new Rect2D(bm.BoundsMin.X, bm.BoundsMax.X, bm.BoundsMin.Z, bm.BoundsMax.Z) };
+                    fallbackRects = new[] { new Rect2D(bm.BoundsMin.X, bm.BoundsMax.X, bm.BoundsMin.Z, bm.BoundsMax.Z, bm.GroundY, bm.RoofY) };
                 }
             }
 
-            var built = new BuildingFootprint2D(edges, isClosed, coreRects, fallbackRects);
+            var built = new BuildingFootprint2D(edges, isClosed, clusterCount, coreRects, fallbackRects);
             Volatile.Write(ref cache[buildingId], built);
             return built;
         }
 
-        private static bool IsPointInsidePolygonWinding(ReadOnlySpan<FootprintEdge2D> edges, float px, float pz)
+        private static bool AreEdgesClosed(
+            ReadOnlySpan<FootprintEdge2D> edges,
+            int clusterCount,
+            float bodyMinY,
+            float bodyMaxY,
+            float yTol)
+        {
+            if (clusterCount <= 0 || edges.Length < 3)
+            {
+                return false;
+            }
+            int[]? rented = clusterCount > 128 ? new int[clusterCount] : null;
+            Span<int> netDeg = rented is not null ? rented.AsSpan() : stackalloc int[clusterCount];
+            netDeg.Clear();
+            int count = 0;
+            for (int i = 0; i < edges.Length; i++)
+            {
+                ref readonly var e = ref edges[i];
+                if (e.YMax <= bodyMinY + yTol || e.YMin >= bodyMaxY - yTol)
+                {
+                    continue;
+                }
+                count++;
+                if (e.ClusterA != e.ClusterB)
+                {
+                    netDeg[e.ClusterA]++;
+                    netDeg[e.ClusterB]--;
+                }
+            }
+            if (count < 3)
+            {
+                return false;
+            }
+            for (int k = 0; k < clusterCount; k++)
+            {
+                if (netDeg[k] != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool IsPointInsidePolygonWinding(
+            ReadOnlySpan<FootprintEdge2D> edges,
+            float px,
+            float pz,
+            float bodyMinY = float.NegativeInfinity,
+            float bodyMaxY = float.PositiveInfinity,
+            bool filterByY = false,
+            float yTol = 0.15f)
         {
             int winding = 0;
             for (int i = 0; i < edges.Length; i++)
             {
                 ref readonly var e = ref edges[i];
+                if (filterByY && (e.YMax <= bodyMinY + yTol || e.YMin >= bodyMaxY - yTol))
+                {
+                    continue;
+                }
                 if (e.Az <= pz)
                 {
                     if (e.Bz > pz)
@@ -1551,12 +1768,23 @@ namespace RustToDust.Core
             return winding != 0;
         }
 
-        private static float MinDistSqToEdges(ReadOnlySpan<FootprintEdge2D> edges, float px, float pz)
+        private static float MinDistSqToEdges(
+            ReadOnlySpan<FootprintEdge2D> edges,
+            float px,
+            float pz,
+            float bodyMinY = float.NegativeInfinity,
+            float bodyMaxY = float.PositiveInfinity,
+            bool filterByY = false,
+            float yTol = 0.15f)
         {
             float best = float.PositiveInfinity;
             for (int i = 0; i < edges.Length; i++)
             {
                 ref readonly var e = ref edges[i];
+                if (filterByY && (e.YMax <= bodyMinY + yTol || e.YMin >= bodyMaxY - yTol))
+                {
+                    continue;
+                }
                 float dx = e.Bx - e.Ax;
                 float dz = e.Bz - e.Az;
                 float lenSq = dx * dx + dz * dz;
