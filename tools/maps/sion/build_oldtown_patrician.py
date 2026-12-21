@@ -1020,11 +1020,22 @@ def build_maison_supersaxo(mats: dict[str, bpy.types.Material]) -> bpy.types.Obj
     mu0, mu1, mv0, mv1 = -6.8, 8.2, 0.2, 6.8        # Main 3-story Patrician Wing (15.0 x 6.6 m)
     cu0, cu1, cv0, cv1 = -8.2, -1.0, -4.0, 1.0      # SW Courtyard Return Wing (7.2 x 5.0 m)
 
-    # 1. Submerged Stone Plinth + Paved Renaissance Courtyard
+    # 1. Submerged Stone Plinth + Full Grounded Courtyard Cobblestone Apron (seals bid=3182 cutout void!)
+    apron_poly = [
+        (-216.18, -196.36),
+        (-209.98, -202.18),
+        (-191.60, -205.48),
+        (-190.85, -205.14),
+        (-189.24, -201.73),
+        (-187.34, -196.10),
+        (-202.90, -183.58),
+        (-203.47, -183.58),
+    ]
+    mb.add_prism(apron_poly, y_base, 34.40, "courtyard", uv_scale=0.34)
     box_uv(mu0 - 0.12, mu1 + 0.12, mv0 - 0.12, mv1 + 0.12, y_base, y_plinth_top, "plinth", 0.30)
     box_uv(cu0 - 0.12, cu1 + 0.12, cv0 - 0.12, cv1 + 0.12, y_base, y_plinth_top, "plinth", 0.30)
     # Stone-flagged interior courtyard deck (solid down to y_base so zero gaps on slopes)
-    box_uv(-1.2, 7.6, -5.6, 0.4, y_base, 34.45, "courtyard", 0.32)
+    box_uv(-1.2, 7.6, -5.6, 0.4, y_base, 34.42, "courtyard", 0.32)
 
     # 2. Main Limewashed Patrician Wing & Return Courtyard Wing
     box_uv(mu0, mu1, mv0, mv1, y_plinth_top, y_eave, "limewash", 0.22)
@@ -1046,8 +1057,11 @@ def build_maison_supersaxo(mats: dict[str, bpy.types.Material]) -> bpy.types.Obj
 
     # 3. Walled Courtyard Enclosure + Grand Arched Limestone Entry Portal ("1505")
     # SE street-front enclosure wall (v in [-5.6, -4.6]) with grand portal centered at u = 3.2
+    # Plinth split cleanly LEFT and RIGHT of portal opening so door_oak runs unburied to the threshold!
     w_top = 39.05
-    box_uv(-1.2, 7.6, -5.6, -4.6, y_base, 35.60, "plinth", 0.30)
+    box_uv(-1.2, 2.02, -5.6, -4.6, y_base, 35.60, "plinth", 0.30)
+    box_uv(4.38, 7.6, -5.6, -4.6, y_base, 35.60, "plinth", 0.30)
+    box_uv(2.02, 4.38, -5.6, -4.6, y_base, 34.44, "plinth", 0.30)
     box_uv(-1.2, 1.85, -5.55, -4.65, 35.60, w_top, "limewash", 0.24)
     box_uv(4.55, 7.6, -5.55, -4.65, 35.60, w_top, "limewash", 0.24)
     box_uv(1.85, 4.55, -5.55, -4.65, 37.30, w_top, "limewash", 0.24)
@@ -1074,8 +1088,8 @@ def build_maison_supersaxo(mats: dict[str, bpy.types.Material]) -> bpy.types.Obj
     # Top semicircular door tympanum (dark recessed panel)
     mb.add_oriented_arch_voussoirs(pt3(3.2, 37.25, -5.30), u_ax, neg_v, 0.05, 1.22, 0.12, 9, "door_oak", 0.0)
     # Stone threshold steps submerged cleanly down to y_base so portal NEVER floats!
-    box_uv(1.55, 4.85, -6.15, -5.45, y_base, 34.50, "plinth", 0.38)
-    box_uv(1.75, 4.65, -5.85, -5.45, 34.48, 34.68, "limestone", 0.45)
+    box_uv(1.55, 4.85, -6.15, -5.45, y_base, 34.44, "plinth", 0.38)
+    box_uv(1.75, 4.65, -6.02, -5.52, 34.38, 34.50, "limestone", 0.45)
     # Heraldic Supersaxo escutcheon + "1505" tablet seated CLEANLY ABOVE the coping cap!
     mb.add_oriented_box(pt3(3.2, 40.02, -5.18), u_ax, neg_v, 1.38, 1.46, 0.68, "limestone", 0.45)
     mb.add_oriented_box(pt3(3.2, 39.32, -5.22), u_ax, neg_v, 1.56, 0.18, 0.80, "limestone", 0.45)

@@ -159,8 +159,17 @@ public sealed class SionKitRuntimeTests
         // 2. Named Old Town / Civic row-house landmarks (e.g. Arcades du Grand-Pont, Hôtel de Ville)
         // MUST be kit-eligible on their !HasWindowOpenings exterior WallBay zones while preserving their
         // bespoke HasWindowOpenings == true ground-floor arcades untouched in BuildRcgaTile.
+        // Note: bid=226 (La Grenette) is replaced by its dedicated hero landmark GLB.
+        var replacedLandmarkBids = SionKitCatalog.GetReplacedLandmarkBids();
+        var laGrenette = namedBuildings.Single(b => b.BuildingId == 226);
+        Assert.Contains(226, replacedLandmarkBids);
+        Assert.False(
+            SionTileMeshStaging.IsBuildingKitEligible(in laGrenette, out _),
+            "Replaced hero landmark La Grenette (id=226) must be suppressed from OldTownHeritage kit staging.");
+
         var arcadeBldgs = namedBuildings
-            .Where(b => b.Name.Contains("Arcades du Grand-Pont", StringComparison.OrdinalIgnoreCase))
+            .Where(b => b.Name.Contains("Arcades du Grand-Pont", StringComparison.OrdinalIgnoreCase)
+                     && !replacedLandmarkBids.Contains(b.BuildingId))
             .ToArray();
         Assert.NotEmpty(arcadeBldgs);
         foreach (var ab in arcadeBldgs)
@@ -191,7 +200,7 @@ public sealed class SionKitRuntimeTests
                 }
             }
             Assert.True(hasKitUpperZone, $"Expected kit-covered upper WallBay zones on '{ab.Name}' (id={ab.BuildingId}).");
-            Assert.True(hasUntouchedArcadeZone || ab.BuildingId == 2205 || ab.BuildingId == 1233 || ab.BuildingId == 226 || ab.BuildingId == 2006);
+            Assert.True(hasUntouchedArcadeZone || ab.BuildingId == 2205 || ab.BuildingId == 1233 || ab.BuildingId == 2006);
 
             var stagedKit = SionTileMeshStaging.BuildKitTile(catalog, ab.Tx, ab.Tz, destruction: null, terrain: null);
             int heritageTotal = 0;
