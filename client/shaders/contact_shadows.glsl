@@ -1,9 +1,9 @@
 #version 450
 
 // Bend-style IGN-dithered screen-space contact shadows (Cut 48b).
-// Runs at PostOpaque immediately after opaque geometry (before ground cover & volumetrics)
-// so mech feet, curbs, bollards, benches, poles, parasols, and building plinths lock tightly
-// onto the ground without darkening grass blades against terrain depth.
+// Runs at PostOpaque after ground cover (before volumetrics) so grass writes depth and both
+// casts & receives crisp screen-space contact shadows alongside mech feet, curbs, bollards,
+// benches, poles, parasols, vineyard trellises, and building plinths.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -61,7 +61,7 @@ void main() {
         return;
     }
 
-    float distFade = 1.0 - smoothstep(maxDistM * 0.62, maxDistM, linearZ);
+    float distFade = 1.0 - smoothstep(maxDistM * 0.6667, maxDistM, linearZ);
     if (distFade <= 0.005) {
         return;
     }
@@ -73,20 +73,29 @@ void main() {
     }
     vec3 sunDirView = sunRaw * inversesqrt(sunLen2);
 
-    float rayLen = max(0.05, u_frame.params0.x);
-    float baseThick = max(0.05, u_frame.params0.y);
+    // Calibrate view-space ray length to a constant ~36 px at 720p (scaled with fullRes.y)
+    // so near-field grass/trellis wires and 60-300 m trees/walls both receive ~1.8 px/step coverage.
+    float eps = max(0.02, linearZ * 0.01);
+    vec4 clipTest = u_frame.proj * vec4(viewPos + sunDirView * eps, 1.0);
+    vec2 uvTest = (clipTest.xy / max(1e-5, clipTest.w)) * 0.5 + 0.5;
+    float pxPerMeter = length((uvTest - fullUv) * vec2(fullRes)) / eps;
+    float targetPx = 36.0 * (float(fullRes.y) / 720.0);
+    float minRayM = max(0.16, u_frame.params0.x * 0.32);
+    float maxRayM = clamp(linearZ * 0.09, 0.35, 14.0);
+    float rayLen = clamp(targetPx / max(pxPerMeter, 1e-3), minRayM, maxRayM);
+
     float strength = clamp(u_frame.params0.z, 0.0, 1.0);
 
-    float ign = interleavedGradientNoise(vec2(px));
-    float bias = max(0.012, linearZ * 0.0018);
-    float maxThick = mix(baseThick, baseThick * 2.1, clamp(linearZ / 40.0, 0.0, 1.0));
+    float ign = clamp(interleavedGradientNoise(vec2(px)), 0.01, 0.99);
+    float bias = max(0.012, linearZ * 0.0022);
+    float maxThick = clamp(linearZ * 0.045, 0.18, 6.0);
 
     float occlusion = 0.0;
-    const int STEPS = 12;
+    const int STEPS = 20;
     const float INV_STEPS = 1.0 / float(STEPS);
 
     for (int i = 0; i < STEPS; ++i) {
-        float fracT = (float(i) + 0.40 + ign * 0.40) * INV_STEPS;
+        float fracT = (float(i) + ign) * INV_STEPS;
         vec3 sampleViewPos = viewPos + sunDirView * (fracT * rayLen);
         vec4 clip = u_frame.proj * vec4(sampleViewPos, 1.0);
         if (clip.w <= 1e-5) {
@@ -99,6 +108,9 @@ void main() {
         float edgeFade = smoothstep(0.0, 0.04, sUv.x) * smoothstep(1.0, 0.96, sUv.x)
                        * smoothstep(0.0, 0.04, sUv.y) * smoothstep(1.0, 0.96, sUv.y);
         ivec2 sPx = clamp(ivec2(sUv * vec2(fullRes)), ivec2(0), fullRes - ivec2(1));
+        if (all(equal(sPx, px))) {
+            continue;
+        }
         float sDepth = texelFetch(u_depthTex, sPx, 0).r;
         if (sDepth <= 0.0) {
             continue;
