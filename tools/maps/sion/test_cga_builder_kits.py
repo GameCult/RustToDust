@@ -441,6 +441,63 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         )
         self.assertEqual(mz_calvaire, cga_builder.MICRO_CLAVAU)
 
+    def test_named_bespoke_landmarks_and_fortress_classification(self) -> None:
+        # Patinoire & Eglise in CIVIC must NOT omit RCGA render tris (synced with IsBuildingKitEligible)
+        self.assertFalse(cga_builder.is_kit_covered_wall_bay(
+            cga_builder.MICRO_CIVIC, "{99999999-9999-9999-9999-999999999999}",
+            8.0, 3.0, name="Patinoire de l'ancien Stand", arch_style=cga_builder.ARCH_RESIDENTIAL,
+        ))
+        self.assertFalse(cga_builder.is_kit_covered_wall_bay(
+            cga_builder.MICRO_CIVIC, "{99999999-9999-9999-9999-999999999998}",
+            8.0, 3.0, name="Eglise de la Sainte Famille", arch_style=cga_builder.ARCH_RESIDENTIAL,
+        ))
+        # Lower Valere Mauer gross (gy=38.8m) and Valere hill fortification (gy=61.5m) -> FORTRESS
+        mz_mauer, arch_mauer = cga_builder.classify_sion_micro_zone(
+            "Mauer gross", "",
+            np.array([[2594122.0, 1120185.0, 522.0], [2594132.0, 1120195.0, 533.0]], dtype=np.float64),
+            [], 38.8, 50.5, uuid="{1C4A069D-5F68-4DE5-A0D1-5C66CED5AAE6}",
+        )
+        self.assertEqual((mz_mauer, arch_mauer), (cga_builder.MICRO_FORTRESS, cga_builder.ARCH_FORTRESS))
+        mz_hill, arch_hill = cga_builder.classify_sion_micro_zone(
+            "Gebaeude Einzelhaus", "",
+            np.array([[2594206.0, 1120400.0, 545.0], [2594216.0, 1120410.0, 560.0]], dtype=np.float64),
+            [], 61.5, 76.5, uuid="{BFEAE78F-ACDB-40DA-947E-F22AA909AFCF}",
+        )
+        self.assertEqual((mz_hill, arch_hill), (cga_builder.MICRO_FORTRESS, cga_builder.ARCH_FORTRESS))
+
+    def test_protruding_core_clamped_and_no_bearing_posts(self) -> None:
+        flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
+        # Building with lower roof soffit over core (8.0m) than main eave (12.0m): core must clamp <= roof
+        cx, cz = 40.0, 40.0
+        x0, x1, z0, z1 = cx - 8.0, cx + 8.0, cz - 8.0, cz + 8.0
+        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        fl_rtd = [np.array([[x, 0.0, z] for x, z in corners], dtype=np.float64)]
+        w_rtd = [
+            np.array([
+                [corners[i][0], 0.0, corners[i][1]],
+                [corners[(i + 1) % 4][0], 0.0, corners[(i + 1) % 4][1]],
+                [corners[(i + 1) % 4][0], 12.0, corners[(i + 1) % 4][1]],
+                [corners[i][0], 12.0, corners[i][1]],
+            ], dtype=np.float64)
+            for i in range(4)
+        ]
+        r_rtd = [np.array([[x0, 7.5, z0], [x1, 7.5, z0], [x1, 7.5, z1], [x0, 7.5, z1]], dtype=np.float64)]
+        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
+        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        bldg = cga_builder.build_cga_building(
+            building_id=0, egid=4001, uuid="{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}",
+            name="", objektart="Gebaeude Einzelhaus",
+            pts_enz=pts_enz, w_rtd=w_rtd, r_rtd=r_rtd, fl_rtd=fl_rtd, s_rtd=[],
+            sample_terrain_fn=flat_terrain, tx=8, tz=8, local_slot=0,
+        )
+        max_wall = max((float(z.bounds_max[1]) for z in bldg.zones if z.zone_kind == cga_builder.ZONE_WALL_BAY), default=0.0)
+        for z in bldg.zones:
+            if z.zone_kind == cga_builder.ZONE_INTERIOR_CORE:
+                self.assertLessEqual(float(z.bounds_max[1]), max_wall + 0.05)
+                dx = float(z.bounds_max[0] - z.bounds_min[0])
+                dz = float(z.bounds_max[2] - z.bounds_min[2])
+                self.assertFalse(abs(dx - 0.36) < 0.04 and abs(dz - 0.36) < 0.04)
+
 
 if __name__ == "__main__":
     unittest.main()
