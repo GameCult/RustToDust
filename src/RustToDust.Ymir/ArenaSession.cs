@@ -12,6 +12,16 @@ using Ymir.Box3D;
 
 namespace RustToDust.Ymir
 {
+    public readonly record struct ContenderCollisionRecord(
+        ulong OtherStableId,
+        string Kind,
+        float ApproachSpeed,
+        float Impulse,
+        float PointX,
+        float PointY,
+        float PointZ,
+        float SimTimeSec);
+
     public sealed class ArenaSession : IDisposable, IOrdnanceTargetSink
     {
         public const float FixedDt = 1f / 60f;
@@ -866,6 +876,95 @@ namespace RustToDust.Ymir
 
         public Box3DSoaBodyHandle? GetSpectatorBody(int spectatorId) =>
             _spectatorBodies.TryGetValue(spectatorId, out var h) ? h : null;
+
+        public bool IsContenderGrounded(int contenderId)
+        {
+            if (contenderId < 0 || contenderId >= State.Contenders.Count)
+            {
+                return false;
+            }
+            var c = State.Contenders[contenderId];
+            if (!c.IsGroundedActive)
+            {
+                return false;
+            }
+            if (c.Grid.Spec.IsWalker && _contenderWalkers.TryGetValue(contenderId, out var ws))
+            {
+                return ws.Grounded;
+            }
+            float groundY = State.Terrain.SampleHeight(c.X, c.Z);
+            float bottomY = c.Y - c.Grid.Spec.HalfHeight;
+            if (c.Grid.Spec.IsVtol)
+            {
+                return (bottomY - groundY) <= 0.35f &&
+                       _contenderBodies.TryGetValue(contenderId, out var vh) &&
+                       _world.View.ContactCount[vh.Lane] > 0;
+            }
+            return (_contenderBodies.TryGetValue(contenderId, out var h) && _world.View.ContactCount[h.Lane] > 0) ||
+                   (bottomY - groundY) <= 0.45f;
+        }
+
+        public void CollectContenderCollisionHits(int contenderId, List<ContenderCollisionRecord> dest, int maxEvents = 32)
+        {
+            if (dest.Count >= maxEvents || !_contenderBodies.TryGetValue(contenderId, out var handle))
+            {
+                return;
+            }
+            int lane = handle.Lane;
+            var hits = _world.Facts.Hit;
+            for (int i = 0; i < hits.Length && dest.Count < maxEvents; i++)
+            {
+                ref readonly var hit = ref hits[i];
+                ulong otherId;
+                if (hit.LaneA == lane)
+                {
+                    otherId = hit.StableIdB;
+                }
+                else if (hit.LaneB == lane)
+                {
+                    otherId = hit.StableIdA;
+                }
+                else
+                {
+                    continue;
+                }
+
+                dest.Add(new ContenderCollisionRecord(
+                    OtherStableId: otherId,
+                    Kind: ClassifyCollisionStableId(otherId),
+                    ApproachSpeed: hit.ApproachSpeed,
+                    Impulse: hit.Impulse,
+                    PointX: hit.PointX,
+                    PointY: hit.PointY,
+                    PointZ: hit.PointZ,
+                    SimTimeSec: State.Time));
+            }
+        }
+
+        private static string ClassifyCollisionStableId(ulong stableId)
+        {
+            if (stableId == GroundStableId || Box3DPhysicsTileSync.IsHeightfieldTileStableId(stableId))
+            {
+                return "terrain";
+            }
+            if (Box3DPhysicsTileSync.IsStreetTileStableId(stableId))
+            {
+                return "street";
+            }
+            if (Box3DPhysicsTileSync.IsTreeTileStableId(stableId))
+            {
+                return "tree";
+            }
+            if (IsStaticBuildingOrCoverStableId(stableId))
+            {
+                return "building";
+            }
+            if (TargetStableIds.TryDecode(stableId, out var kind, out _))
+            {
+                return kind == TargetKind.Contender ? "contender" : "spectator";
+            }
+            return "static";
+        }
 
         public void SetContenderPose(int contenderId, float x, float z, float? yaw = null, float? vtolHoverAgl = null)
         {
