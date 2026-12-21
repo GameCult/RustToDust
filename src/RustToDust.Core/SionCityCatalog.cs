@@ -3851,7 +3851,6 @@ namespace RustToDust.Core
             outIndices.Add(b + 7); outIndices.Add(b + 2); outIndices.Add(b + 3);
         }
 
-        /// <summary>
         public const float WallBayBearingFailureThreshold = 0.50f;
         private const float CenterOfMassOverhangMarginM = 0.75f;
 

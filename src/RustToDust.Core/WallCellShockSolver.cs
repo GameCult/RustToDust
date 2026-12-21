@@ -1008,9 +1008,13 @@ public static class WallCellShockSolver
             var key = batchKeys[slot];
             var st = batchStates[slot];
             short leftCu = (short)(key.CellU - 1);
+            short belowLeftCv = (short)(key.CellV - 1);
             bool leftNeighborIntact = seg.OverlapsCell(leftCu, key.CellV, recipe.CellWidthM, recipe.CellHeightM) &&
                 ws.FindSlotFast(leftCu, key.CellV) < 0 &&
-                !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, leftCu, key.CellV));
+                !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, leftCu, key.CellV)) &&
+                (!seg.OverlapsCell(leftCu, belowLeftCv, recipe.CellWidthM, recipe.CellHeightM) ||
+                 (ws.FindSlotFast(leftCu, belowLeftCv) < 0 &&
+                  !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, leftCu, belowLeftCv))));
 
             for (int pid = 0; pid < primCount; pid++)
             {
@@ -1029,8 +1033,7 @@ public static class WallCellShockSolver
                 bool isAnchor = ws.IsPrimGrounded(slot, pid) ||
                     (ws.IsPrimEdgePinned(slot, pid) && ws.PrimY0[gIdx] <= seg.YBot + 0.35f);
 
-                if (!isAnchor && recipe.Primitives[pid].AnchoredToIntactNeighbor && leftNeighborIntact &&
-                    ws.PrimY0[gIdx] <= seg.YBot + 1.0f)
+                if (!isAnchor && recipe.Primitives[pid].AnchoredToIntactNeighbor && leftNeighborIntact)
                 {
                     isAnchor = true;
                 }
@@ -1578,7 +1581,11 @@ public static class WallCellShockSolver
                     int offClippedMask = ResolveBatchNeighbors(
                         recipe, in seg, buildingId, zoneIndex, slot, in key, st,
                         cellDict, ref ws, nOverlaps, nCuArr, nCvArr, nSlotArr, nIntactArr, nCellArr);
-                    bool leftNeighborIntact = nOverlaps[2] && nSlotArr[2] < 0 && nIntactArr[2];
+                    short belowLeftCv = (short)(key.CellV - 1);
+                    bool leftBelowIntact = !seg.OverlapsCell(nCuArr[2], belowLeftCv, recipe.CellWidthM, recipe.CellHeightM) ||
+                        (ws.FindSlotFast(nCuArr[2], belowLeftCv) < 0 &&
+                         !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, nCuArr[2], belowLeftCv)));
+                    bool leftNeighborIntact = nOverlaps[2] && nSlotArr[2] < 0 && nIntactArr[2] && leftBelowIntact;
                     bool directSlotChanged = false;
 
                     for (int pid = 0; pid < primCount; pid++)
@@ -1768,7 +1775,7 @@ public static class WallCellShockSolver
         float d0 = ws.PrimD0[selfG];
         float d1 = ws.PrimD1[selfG];
         ref readonly var prim = ref recipe.Primitives[pid];
-        if (prim.AnchoredToIntactNeighbor && leftNeighborIntact && y0 <= seg.YBot + 1.0f)
+        if (prim.AnchoredToIntactNeighbor && leftNeighborIntact)
         {
             return true;
         }
@@ -2098,8 +2105,10 @@ public static class WallCellShockSolver
             }
         }
         if (prim.AnchoredToIntactNeighbor &&
-            y0 <= seg.YBot + 1.0f &&
-            IsCellIntact(seg, buildingId, zoneIndex, (short)(cu - 1), cv, recipe, batchKeys, batchCount, allCells))
+            IsCellIntact(seg, buildingId, zoneIndex, (short)(cu - 1), cv, recipe, batchKeys, batchCount, allCells) &&
+            (y0 <= seg.YBot + 1.0f ||
+             !seg.OverlapsCell((short)(cu - 1), (short)(cv - 1), recipe.CellWidthM, recipe.CellHeightM) ||
+             IsCellIntact(seg, buildingId, zoneIndex, (short)(cu - 1), (short)(cv - 1), recipe, batchKeys, batchCount, allCells)))
         {
             return true;
         }

@@ -2359,8 +2359,7 @@ namespace RustToDust.Core
             var topo = _catalog.GetConstructiveTopology(buildingId);
             int totalBaseCells = 0;
             float survivingFractionSum = 0f;
-            float minSegIntegrity = 1f;
-            bool anyEndCornerPairGone = false;
+            int endCornerGoneBaseCells = 0;
 
             for (int si = 0; si < zData.Segments.Length; si++)
             {
@@ -2422,7 +2421,6 @@ namespace RustToDust.Core
                 }
 
                 int segBaseCells = 0;
-                float segSurvSum = 0f;
                 float firstCellSurv = 1f;
                 float lastCellSurv = 1f;
 
@@ -2461,20 +2459,11 @@ namespace RustToDust.Core
                     }
                     lastCellSurv = cellSurv;
                     segBaseCells++;
-                    segSurvSum += cellSurv;
                 }
 
-                if (segBaseCells > 0)
+                if (segBaseCells >= 3 && firstCellSurv <= 0.15f && lastCellSurv <= 0.15f)
                 {
-                    float segIntegrity = segSurvSum / segBaseCells;
-                    if (segIntegrity < minSegIntegrity)
-                    {
-                        minSegIntegrity = segIntegrity;
-                    }
-                    if (segBaseCells >= 3 && firstCellSurv <= 0.15f && lastCellSurv <= 0.15f)
-                    {
-                        anyEndCornerPairGone = true;
-                    }
+                    endCornerGoneBaseCells += segBaseCells;
                 }
             }
 
@@ -2482,14 +2471,11 @@ namespace RustToDust.Core
             {
                 return 1f;
             }
-            if (anyEndCornerPairGone)
+            if (endCornerGoneBaseCells * 2 >= totalBaseCells)
             {
                 return 0f;
             }
-            float overallIntegrity = survivingFractionSum / totalBaseCells;
-            return minSegIntegrity < SionCityCatalog.WallBayBearingFailureThreshold
-                ? MathF.Min(overallIntegrity, minSegIntegrity)
-                : overallIntegrity;
+            return survivingFractionSum / totalBaseCells;
         }
 
         private bool RaycastDecomposedFloorSlab(
