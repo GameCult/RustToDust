@@ -143,9 +143,10 @@ public partial class Main : Node3D
     private ContenderLifecycle _prevLocalLifecycle = ContenderLifecycle.Active;
     private float _pausedRenderAlpha = 1f;
     internal bool IsSoloSimulationPaused =>
-        _session is LocalArenaSession &&
-        (_screenMode == ClientScreenMode.PauseOverlay ||
-         (_screenMode == ClientScreenMode.Settings && _settingsReturnMode == ClientScreenMode.PauseOverlay));
+        (_session is LocalArenaSession &&
+         (_screenMode == ClientScreenMode.PauseOverlay ||
+          (_screenMode == ClientScreenMode.Settings && _settingsReturnMode == ClientScreenMode.PauseOverlay)))
+        || (_agentPlaytest?.IsSimulationPaused ?? false);
     private MeshInstance3D _dropReticleMesh = null!;
     private Vector3 _baseCamPos;
     private Vector3 _baseLookDir = Vector3.Forward;
@@ -212,6 +213,7 @@ public partial class Main : Node3D
     private readonly List<double> _perfTimePhysicsProcess = new();
     private readonly List<double> _perfViewportGpuMs = new();
     private CleanFeedMirror? _cleanFeed;
+    private AgentPlaytestHarness? _agentPlaytest;
     private bool _hudHiddenForCapture;
     private double _perfPendingStepMs;
     private double _perfPendingTerrainMs;
@@ -330,6 +332,14 @@ public partial class Main : Node3D
         string? cliMapTour = GetCliArg("--map-tour", allowBareFlag: true);
         string? cliGeotagPose = GetCliArg("--geotag-pose", allowBareFlag: true);
         string? cliTourOut = GetCliArg("--tour-out");
+        string? cliAgentPlaytestDir = GetCliArg("--agent-playtest");
+        if (!string.IsNullOrWhiteSpace(cliAgentPlaytestDir))
+        {
+            string? cliHull = GetCliArg("--hull");
+            float? spawnX = TryGetCliFloatArg("--spawn-x");
+            float? spawnZ = TryGetCliFloatArg("--spawn-z");
+            _agentPlaytest = new AgentPlaytestHarness(cliAgentPlaytestDir, cliHull, spawnX, spawnZ);
+        }
         _showcaseShot = (cliShowcase
             ?? cliRefPose
             ?? System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT")
@@ -515,13 +525,14 @@ public partial class Main : Node3D
         }
 
         _launchPerfCombat = _perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1" && string.IsNullOrEmpty(_showcaseShot) && !HasTourRun;
-        _launchSkipInitialDrop = InitialSkipDropOverride || _launchPerfCombat || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun;
+        _launchSkipInitialDrop = InitialSkipDropOverride || _launchPerfCombat || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun || _agentPlaytest is not null;
         _launchAutoBypassMenu = InitialMapKindOverride.HasValue
             || InitialSkipDropOverride
             || InitialSkipMenuOverride
             || _perfTargetFrames > 0
             || !string.IsNullOrEmpty(_showcaseShot)
             || HasTourRun
+            || _agentPlaytest is not null
             || !string.IsNullOrWhiteSpace(_launchConnectTarget)
             || _launchHostTarget is not null
             || _launchCliSolo;
@@ -855,6 +866,10 @@ public partial class Main : Node3D
         else if (HasTourRun && _session is not null)
         {
             SetupTourRun(_session);
+        }
+        else if (_agentPlaytest is not null && _session is not null)
+        {
+            _agentPlaytest.SetupSession(this);
         }
     }
 
@@ -2942,6 +2957,8 @@ public partial class Main : Node3D
         || !string.IsNullOrEmpty(GetCliArg("--ref-pose"))
         || !string.IsNullOrEmpty(GetCliArg("--map-tour"))
         || GetCliArg("--geotag-pose", allowBareFlag: true) is not null
+        || _agentPlaytest is not null
+        || !string.IsNullOrEmpty(GetCliArg("--agent-playtest"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_REF_POSE"));
 
@@ -3558,9 +3575,20 @@ public partial class Main : Node3D
         }
     }
 
-    internal static string? GetCliArg(string flag, bool allowBareFlag = false)
+    internal static string? GetCliArg(string flag, bool allowBareFlag = false) =>
+        GetCliArgCore(flag, allowBareFlag, allowNegativeNumber: false);
+
+    internal static float? TryGetCliFloatArg(string flag)
     {
-        static string? SearchArgs(string[] args, string flagName, bool bare, int startIndex = 0)
+        string? raw = GetCliArgCore(flag, allowBareFlag: false, allowNegativeNumber: true);
+        return float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out float v) && float.IsFinite(v)
+            ? v
+            : null;
+    }
+
+    private static string? GetCliArgCore(string flag, bool allowBareFlag, bool allowNegativeNumber)
+    {
+        static string? SearchArgs(string[] args, string flagName, bool bare, bool allowNeg, int startIndex = 0)
         {
             string prefix = flagName + "=";
             for (int i = startIndex; i < args.Length; i++)
@@ -3572,7 +3600,9 @@ public partial class Main : Node3D
                 }
                 if (a.Equals(flagName, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (i + 1 < args.Length && !args[i + 1].StartsWith("-", StringComparison.Ordinal))
+                    if (i + 1 < args.Length &&
+                        (!args[i + 1].StartsWith("-", StringComparison.Ordinal) ||
+                         (allowNeg && float.TryParse(args[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out _))))
                     {
                         return args[i + 1];
                     }
@@ -3585,9 +3615,58 @@ public partial class Main : Node3D
             return null;
         }
 
-        return SearchArgs(OS.GetCmdlineUserArgs(), flag, allowBareFlag)
-            ?? SearchArgs(OS.GetCmdlineArgs(), flag, allowBareFlag)
-            ?? SearchArgs(System.Environment.GetCommandLineArgs(), flag, allowBareFlag, startIndex: 1);
+        return SearchArgs(OS.GetCmdlineUserArgs(), flag, allowBareFlag, allowNegativeNumber)
+            ?? SearchArgs(OS.GetCmdlineArgs(), flag, allowBareFlag, allowNegativeNumber)
+            ?? SearchArgs(System.Environment.GetCommandLineArgs(), flag, allowBareFlag, allowNegativeNumber, startIndex: 1);
+    }
+
+    internal void ApplyPlaytestCameraState(float yawRad, float pitchRad, bool resetRig)
+    {
+        _cameraYaw = yawRad;
+        _cameraPitch = pitchRad;
+        if (resetRig)
+        {
+            _camRigState.Reset(_cameraPitch, initialPodBlend: 0f);
+            _hasBaseCamPose = false;
+            _hasLastNormalAim = false;
+        }
+        if (_session is not null)
+        {
+            UpdateCamera(0f, 1f);
+        }
+    }
+
+    internal void SyncPlaytestPauseState(float pausedRenderAlpha)
+    {
+        _pausedRenderAlpha = pausedRenderAlpha;
+        SyncPausePresentationState();
+    }
+
+    internal void FlushPlaytestWorldAndRender(float alpha)
+    {
+        if (_session is null)
+        {
+            return;
+        }
+        var state = _session.ViewState;
+        UpdateCamera(0f, alpha);
+        _terrain.UpdateTileLod(_camera.GlobalPosition);
+        _terrain.Sync(state.Terrain, state.SionMap);
+        _arena.Sync(_session, _elapsedSeconds, 0f, alpha);
+        if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
+        {
+            _atmosphere.SyncSkyVisibility(state);
+            _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
+            _worldCity.FlushPendingTilesSync(state, _camera.GlobalPosition);
+            _sionOccluders.Sync(state, _camera.GlobalPosition);
+            _fortressBreach.Sync(state, 0f);
+            _streets.FlushVisibleTilesSync(state, _terrain, _camera.GlobalPosition);
+            _sionWater.Sync(state, _camera.GlobalPosition);
+            _foliage.Sync(state, _camera.GlobalPosition);
+            _props.Sync(state, _camera.GlobalPosition);
+            _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
+        }
+        _hud.Sync(_session, alpha);
     }
 
     private static void ParseBindAndPort(string? raw, IPAddress defaultIp, int defaultPort, out IPAddress bindIp, out int port)
@@ -4013,7 +4092,11 @@ public partial class Main : Node3D
 
         _elapsedSeconds += (float)delta;
         PlayerInput input;
-        if (_screenMode == ClientScreenMode.InMatch)
+        if (_agentPlaytest is not null && _screenMode == ClientScreenMode.InMatch)
+        {
+            input = _agentPlaytest.BuildStepInput(this);
+        }
+        else if (_screenMode == ClientScreenMode.InMatch)
         {
             input = _scriptedInput ?? GatherPlayerInput();
         }
@@ -4040,6 +4123,8 @@ public partial class Main : Node3D
         {
             _session.SubmitLocalInput(in input, isPhysicsTick: true);
         }
+
+        _agentPlaytest?.OnAfterPhysicsStep(this, delta);
     }
 
     public override void _Process(double delta)
@@ -4480,6 +4565,10 @@ public partial class Main : Node3D
             else if (HasTourRun)
             {
                 StepTourPoseAndCapture();
+            }
+            else if (_agentPlaytest is not null)
+            {
+                _agentPlaytest.OnProcessFrame(this, realDt);
             }
         }
     }
