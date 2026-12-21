@@ -15,7 +15,7 @@ layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
     vec4 sunDirEnergy;
     vec4 sunColorHorizon;
     vec4 hazeColorAerial;
-    vec4 fogParams;
+    vec4 fogParams;         // x=fullW, y=fullH, z=zNear, w=zFar (screen-space depth raymarch params)
     vec4 demParams;
     vec4 outerDemParams;
     vec4 deltaTiles[4];
@@ -34,6 +34,81 @@ layout(set = 0, binding = 4) uniform sampler2D u_surfaceTex;
 layout(set = 0, binding = 5) uniform sampler2DArray u_foliageAlbedoArr;
 layout(set = 0, binding = 6) uniform sampler2DArray u_foliageNormalArr;
 layout(set = 0, binding = 7) uniform sampler2DArray u_foliageOrmtArr;
+layout(set = 0, binding = 8) uniform sampler2D u_opaqueDepth;
+
+float linearizeReverseZ(float rawDepth, float zN, float zF) {
+    if (rawDepth <= 0.0) {
+        return zF;
+    }
+    return (zN * zF) / max(1e-5, zN + rawDepth * (zF - zN));
+}
+
+float interleavedGradientNoise(vec2 px) {
+    return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
+}
+
+// Fast bounded 12-step screen-space shadow raymarch along sunDir against the pre-grass opaque scene depth buffer.
+// Gives grass crisp pixel-accurate contact & building/wall/tree/ridge shadows with ZERO extra shadow cascades.
+float evalScreenSpaceGrassShadow(vec3 worldPos, vec3 sunDir, float camDist, float nightFactor) {
+    float zNear = max(0.01, u_frame.fogParams.z);
+    float zFar = max(zNear + 1.0, u_frame.fogParams.w);
+    if (camDist > 110.0 || sunDir.y < 0.04 || nightFactor > 0.85) {
+        return 1.0;
+    }
+    float distFade = 1.0 - smoothstep(68.0, 110.0, camDist);
+    if (distFade <= 0.005) {
+        return 1.0;
+    }
+
+    float rayLen = clamp(8.0 + camDist * 0.14, 8.0, 20.0);
+    float ign = interleavedGradientNoise(gl_FragCoord.xy);
+    vec3 rayOrigin = worldPos + vec3(0.0, 0.08, 0.0);
+
+    float occ = 0.0;
+    const int STEPS = 12;
+    const float INV_STEPS = 1.0 / float(STEPS);
+
+    // Start beyond ContactShadowsCompositorEffect's 0..0.65m near contact range so mid-range building/wall/tree
+    // shadows blend smoothly without double-darkening or coarse near-field IGN stipple.
+    for (int i = 0; i < STEPS; ++i) {
+        float s = (float(i) + 0.42 + ign * 0.36) * INV_STEPS;
+        float stepDist = 0.70 + rayLen * (0.22 * s + 0.78 * s * s);
+        vec3 sampleWorld = rayOrigin + sunDir * stepDist;
+        vec4 clip = u_frame.viewProj * vec4(sampleWorld, 1.0);
+        if (clip.w <= zNear) {
+            break;
+        }
+        vec2 sUv = (clip.xy / clip.w) * 0.5 + 0.5;
+        if (sUv.x <= 0.0 || sUv.x >= 1.0 || sUv.y <= 0.0 || sUv.y >= 1.0) {
+            break;
+        }
+        float edgeFade = smoothstep(0.0, 0.06, sUv.x) * smoothstep(1.0, 0.94, sUv.x)
+                       * smoothstep(0.0, 0.06, sUv.y) * smoothstep(1.0, 0.94, sUv.y);
+        if (edgeFade <= 0.005) {
+            break;
+        }
+        float sDepth = textureLod(u_opaqueDepth, sUv, 0.0).r;
+        if (sDepth <= 0.0) {
+            continue;
+        }
+        float sampleLinearZ = linearizeReverseZ(sDepth, zNear, zFar);
+        float rayLinearZ = clip.w;
+        float delta = rayLinearZ - sampleLinearZ;
+        float bias = max(0.09, rayLinearZ * 0.005 + stepDist * 0.015);
+        float maxThick = clamp(0.65 + stepDist * 0.45 + rayLinearZ * 0.025, 0.65, 6.5);
+        if (delta > bias && delta < maxThick) {
+            float hitNear = smoothstep(bias, bias * 3.2, delta);
+            float hitFar = 1.0 - smoothstep(maxThick * 0.62, maxThick, delta);
+            float rayFade = 1.0 - s * 0.28;
+            occ = max(occ, hitNear * hitFar * rayFade * edgeFade);
+            if (occ > 0.90) {
+                break;
+            }
+        }
+    }
+
+    return 1.0 - occ * 0.80 * distFade;
+}
 
 float hash21(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -118,8 +193,14 @@ void main() {
         vec2 sampleUv = vec2(flipU ? (1.0 - v_uv.x) : v_uv.x, v_uv.y);
         albA = texture(u_foliageAlbedoArr, vec3(sampleUv, atlasLayer));
         // Castano mip-preserving alpha scissor keeps grass blades & shrub twigs full at 25..150m
+        // Smooth overhead-angle dissolve for grass tussocks so looking straight down blends cleanly into terrain turf
         float mipBoost = 1.0 + smoothstep(10.0, 85.0, camDist) * 0.65;
-        if (albA.a * mipBoost < 0.44) {
+        float overheadFade = 1.0;
+        if (biomeKind < 0.50) {
+            vec3 toCam = -camVec / max(camDist, 1e-4);
+            overheadFade = 1.0 - smoothstep(0.76, 0.96, toCam.y) * 0.72;
+        }
+        if (albA.a * mipBoost * overheadFade < 0.44) {
             discard;
         }
         if (camDist < 42.0) {
@@ -288,19 +369,33 @@ void main() {
     vec3 sunColor = u_frame.sunColorHorizon.rgb;
     float horizonElev = u_frame.sunColorHorizon.w;
 
-    // Ground & botanical self-AO darkening near roots/interior (lifted shrub floor prevents charcoal blotches in shade)
-    float aoFloor = isRock ? 0.68 : (isShrub ? 0.66 : 0.56);
-    float ao = mix(aoFloor, 1.0, smoothstep(0.0, 0.78, tip)) * mix(0.68, 1.0, atlasAo);
+    // Ground & botanical self-AO darkening near roots/interior: deep grounded grass roots (0.24 -> 1.0)
+    // prevent flat pastel-sticker look while lifted shrub floor resists charcoal blotches in understory shade.
+    float aoFloor = isRock ? 0.68 : (isShrub ? 0.54 : 0.24);
+    float aoRamp = isShrub ? smoothstep(0.0, 0.72, tip) : smoothstep(0.0, 0.65, tip);
+    float atlasAoFloor = isShrub ? 0.68 : 0.55;
+    float ao = mix(aoFloor, 1.0, aoRamp) * mix(atlasAoFloor, 1.0, atlasAo);
 
-    // Diffuse sun + terrain self-shadow (matte bark & faceted stone vs soft wrap on chlorophyll blades/leaves)
-    float wrapNdotL = clamp(dot(n, sunDir) * 0.55 + 0.45, 0.0, 1.0);
+    // SkyView LUT hemisphere IBL scaled by live skyExposure + matching nocturnal ambient floor from AtmosphereSystem
+    float skyExposure = max(0.05, u_frame.liveAtmoParams.x);
+    float nightFactor = clamp(u_frame.liveAtmoParams.z, 0.0, 1.0);
+
+    // Mid-range screen-space building/wall/tree/ridge shadows against pre-grass opaque depth buffer
+    float ssShadow = evalScreenSpaceGrassShadow(v_worldPos, sunDir, camDist, nightFactor);
+    float directVis = max(0.18, terrainSunTerm) * ssShadow;
+
+    // Diffuse sun + terrain/screen-space shadow: tightened wrap (0.22 on grass) for crisp sunlit-vs-shaded 3D blade contrast
+    float wrapFloor = isShrub ? 0.30 : 0.22;
+    float wrapNdotL = clamp(dot(n, sunDir) * (1.0 - wrapFloor) + wrapFloor, 0.0, 1.0);
     float lambert = max(dot(n, sunDir), 0.0);
     float diffTerm = isRock
         ? (lambert * 0.65 + 0.35 * wrapNdotL)
         : mix(lambert * 0.55 + 0.45 * wrapNdotL, wrapNdotL, leafMask);
-    vec3 directSun = sunColor * sunEnergy * (diffTerm * max(0.18, terrainSunTerm));
+    // Grounded basal self-shadowing: roots receive reduced direct sun so blades emerge from dark turf shadow
+    float rootSunOcc = isRock ? 1.0 : mix(isShrub ? 0.62 : 0.38, 1.0, smoothstep(0.0, 0.55, tip));
+    vec3 directSun = sunColor * sunEnergy * (diffTerm * directVis * rootSunOcc);
 
-    // Chlorophyll subsurface translucency when backlit by the sun (modulated by ormt.a; ZERO on wood & scree rocks)
+    // Chlorophyll subsurface translucency when backlit by the sun (modulated by ormt.a & ssShadow; ZERO on wood & scree rocks)
     vec3 subsurface = vec3(0.0);
     if (!isRock && atlasSss > 0.01) {
         float backDot = pow(clamp(dot(viewDir, sunDir), 0.0, 1.0), 3.0);
@@ -308,12 +403,27 @@ void main() {
         vec3 sssTint = isWildScrub
             ? vec3(0.19, 0.25, 0.07)
             : (isVineyard ? vec3(0.26, 0.36, 0.06) : ((biomeKind < 4.5) ? vec3(0.18, 0.34, 0.05) : vec3(0.32, 0.24, 0.10)));
-        subsurface = sssTint * sunColor * sunEnergy * (backDot * 0.60 + 0.14 * wrapNdotL) * (0.35 + 0.65 * tip) * atlasSss * max(0.18, terrainSunTerm);
+        subsurface = sssTint * sunColor * sunEnergy * (backDot * 0.60 + 0.14 * wrapNdotL) * (0.35 + 0.65 * tip) * atlasSss * directVis;
     }
 
-    // SkyView LUT hemisphere IBL scaled by live skyExposure + matching nocturnal ambient floor from AtmosphereSystem
-    float skyExposure = max(0.05, u_frame.liveAtmoParams.x);
-    float nightFactor = clamp(u_frame.liveAtmoParams.z, 0.0, 1.0);
+    // Sun-grazing waxy tip specular glint on upper chlorophyll blade cuticles (suppressed in shadow & beyond 82m)
+    vec3 waxyGlint = vec3(0.0);
+    if (!isRock && leafMask > 0.01 && camDist < 84.0 && nightFactor < 0.85) {
+        vec3 toCamV = -viewDir;
+        vec3 halfV = normalize(sunDir + toCamV);
+        float ndoth = max(dot(n, halfV), 0.0);
+        float ndotv = max(dot(n, toCamV), 0.0);
+        float tipGlintMask = smoothstep(0.32, 0.96, tip) * leafMask;
+        float specSharp = pow(ndoth, isShrub ? 28.0 : 42.0);
+        float fresnel = pow(max(1.0 - ndotv, 0.0), 3.0);
+        float sunGrazing = smoothstep(-0.15, 0.65, sunDir.y + 0.25) * max(0.0, dot(n, sunDir) * 0.5 + 0.5);
+        float glintDistFade = 1.0 - smoothstep(38.0, 82.0, camDist);
+        vec3 glintTint = mix(sunColor, vec3(1.0, 0.96, 0.78), 0.35);
+        float glintStrength = isShrub ? 0.32 : 0.78;
+        waxyGlint = glintTint * sunEnergy * (specSharp * 1.05 + fresnel * sunGrazing * 0.40)
+            * tipGlintMask * glintStrength * (0.72 + 0.56 * rndSeed) * glintDistFade * directVis * (1.0 - nightFactor);
+    }
+
     vec3 skyZenith = textureLod(u_skyviewLut, vec2(0.0, 127.5 / 128.0), 0.0).rgb * skyExposure;
     vec3 skyIbl;
     if (camDist < 45.0) {
@@ -325,62 +435,8 @@ void main() {
     // Match AtmosphereSystem's night AmbientLightColor=(0.14,0.20,0.34) + moon sky bounce so night grass matches terrain (~21-31 sRGB, never pitch-black or glowing)
     skyIbl += vec3(0.075, 0.115, 0.165) * nightFactor;
 
-    vec3 radiance = albedo * (directSun + skyIbl * ao) + subsurface * ao;
-
-    // Match AtmosphereSystem live DepthFog + VolumetricFog + ValleyMistVolume (Beer-Lambert extinction)
-    float fogBegin = u_frame.fogParams.x;
-    float fogEnd = max(fogBegin + 1.0, u_frame.fogParams.y);
-    float fogCurve = max(0.1, u_frame.fogParams.z);
-    float fogDensity = u_frame.fogParams.w;
-    float volFogDensity = max(0.0, u_frame.deltaTexParams.w);
-    float volFogLen = max(60.0, u_frame.liveAtmoParams.y);
-
-    // Match Godot FogMaterial height falloff: pow(1 - h, heightFalloff) with edgeFade=0.12 box envelope
-    float valleyDens = max(0.0, u_frame.valleyFogParams.x);
-    float valleyBotY = u_frame.valleyFogParams.y;
-    float valleyTopY = max(valleyBotY + 1.0, u_frame.valleyFogParams.z);
-    float valleyFalloff = max(0.05, u_frame.valleyFogParams.w);
-    float invValleySpan = 1.0 / (valleyTopY - valleyBotY);
-
-    float camY = u_frame.camPosTime.y;
-    float pxY = v_worldPos.y;
-    float hCam = clamp((camY - valleyBotY) * invValleySpan, 0.0, 1.0);
-    float hPx = clamp((pxY - valleyBotY) * invValleySpan, 0.0, 1.0);
-    float edgeCam = smoothstep(0.0, 0.12, hCam) * smoothstep(1.0, 0.88, hCam);
-    float edgePx = smoothstep(0.0, 0.12, hPx) * smoothstep(1.0, 0.88, hPx);
-    float valleySigmaCam = edgeCam * valleyDens * pow(max(0.0, 1.0 - hCam), valleyFalloff);
-    float valleySigmaPx = edgePx * valleyDens * pow(max(0.0, 1.0 - hPx), valleyFalloff);
-    float valleySigma = 0.5 * (valleySigmaCam + valleySigmaPx);
-
-    float volDist = min(camDist, volFogLen);
-    float nearVolAlpha = clamp(1.0 - exp(-(volFogDensity + valleySigma) * volDist), 0.0, 0.985);
-
-    float depthFogT = clamp((camDist - fogBegin) / (fogEnd - fogBegin), 0.0, 1.0);
-    float depthFogAlpha = clamp(pow(depthFogT, fogCurve) * fogDensity, 0.0, 0.98);
-    float totalFog = clamp(1.0 - (1.0 - depthFogAlpha) * (1.0 - nearVolAlpha), 0.0, 0.985);
-
-    // Match Godot Forward+ VolumetricFog (haze * sun + SDFGI sky-light injection) & DepthFog neutral mist radiance:
-    // Normalizing fogTint luminance against stormHaze darkening prevents OvercastFog distant shrubs from darkening to
-    // charcoal on top of pale sky-lit mist, while keeping ClearAlpine warm-neutral and NightClear pitch-dark (< 25 sRGB).
-    vec3 hazeLin = pow(max(u_frame.hazeColorAerial.rgb, vec3(0.0)), vec3(2.2));
-    vec3 sunColLin = pow(max(sunColor, vec3(0.0)), vec3(2.2));
-    vec3 fogTint = hazeLin * mix(sunColLin, vec3(1.0), 0.25);
-    float fogTintLum = max(0.08, dot(fogTint, vec3(0.2126, 0.7152, 0.0722)));
-    vec3 normMistTint = fogTint / fogTintLum;
-    float forwardScatter = pow(clamp(dot(viewDir, sunDir) * 0.5 + 0.5, 0.0, 1.0), 2.0);
-    float dayVolLum = skyExposure * mix(0.22, 0.34, clamp(sunEnergy * 0.35, 0.0, 1.0)) * mix(0.90, 1.18, forwardScatter);
-    vec3 dayVolFogCol = normMistTint * dayVolLum;
-    vec3 nightVolFogCol = vec3(0.018, 0.025, 0.032);
-    vec3 volFogCol = mix(dayVolFogCol, nightVolFogCol, nightFactor);
-
-    float dayDepthLum = skyExposure * mix(0.28, 0.42, clamp(sunEnergy * 0.35, 0.0, 1.0));
-    vec3 dayDepthFogCol = normMistTint * dayDepthLum;
-    vec3 nightDepthFogCol = vec3(0.036, 0.044, 0.048);
-    vec3 depthFogCol = mix(dayDepthFogCol, nightDepthFogCol, nightFactor);
-
-    float depthWeight = (totalFog > 1e-4) ? clamp(depthFogAlpha * (1.0 - nearVolAlpha) / totalFog, 0.0, 1.0) : 0.0;
-    vec3 hazeCol = mix(volFogCol, depthFogCol, depthWeight);
-    radiance = mix(radiance, hazeCol, totalFog);
+    // Unified 0..far aerial perspective & cloud ground shadows are applied downstream by volumetric_composite.glsl (single owner, zero double-fogging).
+    vec3 radiance = albedo * (directSun + skyIbl * ao) + (subsurface + waxyGlint) * ao;
 
     out_color = vec4(max(radiance, vec3(0.0)), 1.0);
 }

@@ -82,20 +82,22 @@ void main() {
     float maxThick = mix(baseThick, baseThick * 2.1, clamp(linearZ / 40.0, 0.0, 1.0));
 
     float occlusion = 0.0;
-    const int STEPS = 10;
+    const int STEPS = 12;
     const float INV_STEPS = 1.0 / float(STEPS);
 
     for (int i = 0; i < STEPS; ++i) {
-        float fracT = (float(i) + 0.30 + ign * 0.70) * INV_STEPS;
+        float fracT = (float(i) + 0.40 + ign * 0.40) * INV_STEPS;
         vec3 sampleViewPos = viewPos + sunDirView * (fracT * rayLen);
         vec4 clip = u_frame.proj * vec4(sampleViewPos, 1.0);
         if (clip.w <= 1e-5) {
             break;
         }
         vec2 sUv = (clip.xy / clip.w) * 0.5 + 0.5;
-        if (sUv.x < 0.0 || sUv.x > 1.0 || sUv.y < 0.0 || sUv.y > 1.0) {
+        if (sUv.x <= 0.0 || sUv.x >= 1.0 || sUv.y <= 0.0 || sUv.y >= 1.0) {
             break;
         }
+        float edgeFade = smoothstep(0.0, 0.04, sUv.x) * smoothstep(1.0, 0.96, sUv.x)
+                       * smoothstep(0.0, 0.04, sUv.y) * smoothstep(1.0, 0.96, sUv.y);
         ivec2 sPx = clamp(ivec2(sUv * vec2(fullRes)), ivec2(0), fullRes - ivec2(1));
         float sDepth = texelFetch(u_depthTex, sPx, 0).r;
         if (sDepth <= 0.0) {
@@ -105,10 +107,10 @@ void main() {
         float rayLinearZ = -sampleViewPos.z;
         float delta = rayLinearZ - sampleLinearZ;
         if (delta > bias && delta < maxThick) {
-            float hitNear = smoothstep(bias, bias * 2.4, delta);
-            float hitFar = 1.0 - smoothstep(maxThick * 0.62, maxThick, delta);
-            float rayFade = 1.0 - fracT * 0.55;
-            occlusion = max(occlusion, hitNear * hitFar * rayFade);
+            float hitNear = smoothstep(bias, bias * 2.6, delta);
+            float hitFar = 1.0 - smoothstep(maxThick * 0.60, maxThick, delta);
+            float rayFade = 1.0 - fracT * 0.50;
+            occlusion = max(occlusion, hitNear * hitFar * rayFade * edgeFade);
             if (occlusion > 0.90) {
                 break;
             }

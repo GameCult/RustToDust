@@ -205,10 +205,17 @@ public partial class AtmosphereSystem : Node
             _flowTexRd = new Texture3Drd();
             _volumetricEffect = new VolumetricCompositorEffect(_flowTexRd, _emitterPool);
             _groundCoverEffect = new GroundCoverCompositorEffect(_flowTexRd, _volumetricEffect);
-            _contactShadowsEffect = new ContactShadowsCompositorEffect();
+            _contactShadowsEffect = new ContactShadowsCompositorEffect
+            {
+                RayLengthMeters = 0.65f,
+                BaseMaxThicknessMeters = 0.28f,
+                Strength = 0.58f
+            };
             _compositor = new Compositor
             {
-                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _contactShadowsEffect, _groundCoverEffect, _volumetricEffect }
+                // Run _groundCoverEffect BEFORE _contactShadowsEffect so grass writes depth and both casts & receives
+                // crisp screen-space contact shadows onto terrain, concrete, walls, and neighboring tufts.
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _groundCoverEffect, _contactShadowsEffect, _volumetricEffect }
             };
             _worldEnv.Compositor = _compositor;
         }
@@ -615,7 +622,7 @@ public partial class AtmosphereSystem : Node
         EnsureInitialized();
 
         _volumetricEffect?.ApplyGraphicsSettings(settings);
-        _contactShadowsEffect?.SetActive(settings.TerrainQuality != TerrainQuality.Medium);
+        _contactShadowsEffect?.SetActive(true);
         ApplyAtmosphereConfig(GraphicsSettings.GetAtmosphereQualityConfig(settings.TerrainQuality));
 
         UpdateAmbientLight();

@@ -124,6 +124,14 @@ void main() {
             + travelWave * 0.030 * windScale;
         bendXz = windDir * (gust * tip * tip * min(1.5, scale) * windDamp);
 
+        // Subtle per-blade high-frequency tip flutter orthogonal to the main wind wave (TAA-safe, near-field only)
+        float flutterDamp = (1.0 - smoothstep(14.0, 42.0, camDist)) * smoothstep(0.30, 1.0, tip);
+        float flutterFreq = 5.4 + rndSeed * 2.8;
+        float flutterPhase = windPhase * 2.7 + rndSeed * 19.3 + in_uv.x * 3.14159;
+        float flutterAmt = sin(t * flutterFreq + flutterPhase) * (0.008 + 0.010 * windScale) * flutterDamp * min(1.3, scale);
+        vec2 windPerp = vec2(-windDir.y, windDir.x);
+        bendXz += windPerp * flutterAmt;
+
         if (tip > 0.05 && camDist < 90.0) {
             vec3 flowUv = (baseWorld - u_frame.flowOriginVoxel.xyz) * u_frame.flowInvExtentFlags.xyz;
             if (all(greaterThan(flowUv, vec3(0.0))) && all(lessThan(flowUv, vec3(1.0)))) {

@@ -143,10 +143,30 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
 
     private Rid _cullShaderRid;
     private Rid _cullPipeRid;
+    private Rid _depthCopyShaderRid;
+    private Rid _depthCopyPipeRid;
+    private Rid _opaqueDepthCopyRid;
+    private Vector2I _opaqueDepthCopySize;
     private Rid _renderShaderRid;
     private Rid _renderPipeRid;
     private long _cachedFbFormat = RenderingDevice.InvalidFormatId;
     private readonly List<ViewFramebufferEntry> _viewFramebuffers = new(4);
+
+    private const string DepthCopyComputeGlsl = """
+        #version 450
+        layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+        layout(set = 0, binding = 0) uniform sampler2D u_srcDepth;
+        layout(set = 0, binding = 1, r32f) uniform writeonly image2D u_dstDepth;
+        void main() {
+            ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+            ivec2 sz = imageSize(u_dstDepth);
+            if (any(greaterThanEqual(px, sz))) {
+                return;
+            }
+            float d = texelFetch(u_srcDepth, px, 0).r;
+            imageStore(u_dstDepth, px, vec4(d, 0.0, 0.0, 0.0));
+        }
+        """;
 
     private long _vertexFormatId = RenderingDevice.InvalidFormatId;
     private Rid _vertexBufferRid;
@@ -406,7 +426,15 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             }
 
             Projection rawProj = sceneData.GetViewProjection(v);
-            Projection vp = BuildVulkanReverseZViewProj(rawProj, viewMat);
+            Projection revProj = BuildVulkanReverseZProj(rawProj);
+            Projection vp = revProj * viewMat;
+            Projection invProj = revProj.Inverse();
+            Vector4 nearView = invProj * new Vector4(0f, 0f, 1f, 1f);
+            Vector4 farView = invProj * new Vector4(0f, 0f, 0f, 1f);
+            float zNear = MathF.Max(0.01f, MathF.Abs(nearView.W) > 1e-6f ? -nearView.Z / nearView.W : 0.05f);
+            float zFar = MathF.Abs(farView.W) > 1e-6f && (-farView.Z / farView.W) > zNear + 1f
+                ? -farView.Z / farView.W
+                : 4800f;
             ExtractFrustumPlanes(vp, out Vector4 f0, out Vector4 f1, out Vector4 f2, out Vector4 f3, out Vector4 f4, out Vector4 f5);
 
             var ubo = new GroundCoverFrameUbo
@@ -425,7 +453,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 SunDirEnergy = new Vector4(snap.SunDir.X, snap.SunDir.Y, snap.SunDir.Z, snap.SunEnergy),
                 SunColorHorizon = new Vector4(snap.SunColor.R, snap.SunColor.G, snap.SunColor.B, snap.HorizonElevRad),
                 HazeColorAerial = new Vector4(snap.HazeColor.R, snap.HazeColor.G, snap.HazeColor.B, snap.AerialPerspective),
-                FogParams = new Vector4(snap.DepthFogBegin, snap.DepthFogEnd, snap.DepthFogCurve, snap.DepthFogDensity),
+                FogParams = new Vector4(fullSize.X, fullSize.Y, zNear, zFar),
                 DemParams = new Vector4(snap.DemMinY, snap.DemScaleSpan, snap.DemGridRes, snap.MapSizeMeters),
                 OuterDemParams = new Vector4(snap.OuterDemMinY, snap.OuterDemScaleSpan, snap.OuterDemGridRes, snap.OuterSizeMeters),
                 DeltaTile0 = snap.DeltaTile0,
@@ -473,6 +501,23 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
 
             rd.ComputeListAddBarrier(cl);
             DispatchCullStage(rd, cl, stage: 2u, ringId: 0u, snapX: 0f, snapZ: 0f, spacing: 1f, minR: 0f, maxR: 0f, bladeScale: 1f, densityKeep: 1f, cullR: 1f, gridSide: 1u);
+
+            // Snapshot pre-grass opaque depth into a dedicated R32F texture so ground_cover_indirect_frag
+            // can raymarch screen-space shadows without a Vulkan read-write hazard on the depth attachment.
+            Rid opaqueDepthRd = EnsureOpaqueDepthCopy(rd, fullSize);
+            if (opaqueDepthRd.IsValid && _depthCopyPipeRid.IsValid)
+            {
+                Rid copySet = GetDepthCopyUniformSet(depthLayer, opaqueDepthRd);
+                rd.ComputeListBindComputePipeline(cl, _depthCopyPipeRid);
+                rd.ComputeListBindUniformSet(cl, copySet, 0);
+                uint dgx = (uint)((fullSize.X + 15) / 16);
+                uint dgy = (uint)((fullSize.Y + 15) / 16);
+                rd.ComputeListDispatch(cl, dgx, dgy, 1u);
+            }
+            else
+            {
+                opaqueDepthRd = _fallbackR16fRid;
+            }
             rd.ComputeListEnd();
 
             if (captureThisView)
@@ -481,7 +526,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             }
 
             // Pass 2: Graphics DrawListDrawIndirect into PostOpaque color + depth
-            Rid renderSet = GetRenderUniformSet(flowRd, skyViewRd, surfaceRd);
+            Rid renderSet = GetRenderUniformSet(flowRd, skyViewRd, surfaceRd, opaqueDepthRd);
             long dl = rd.DrawListBegin(fbRid, RenderingDevice.DrawFlags.DefaultAll);
             rd.DrawListBindRenderPipeline(dl, _renderPipeRid);
             rd.DrawListBindUniformSet(dl, renderSet, 0);
@@ -553,7 +598,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         rd.ComputeListDispatch(cl, groups, 1u, 1u);
     }
 
-    private static Projection BuildVulkanReverseZViewProj(Projection rawProj, Projection viewMat)
+    private static Projection BuildVulkanReverseZProj(Projection rawProj)
     {
         Vector4 testNear = rawProj * new Vector4(0f, 0f, -0.05f, 1f);
         Projection revProj = (testNear.W != 0f && (testNear.Z / testNear.W) < 0f)
@@ -569,7 +614,44 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             revProj.W = new Vector4(revProj.W.X, -revProj.W.Y, revProj.W.Z, revProj.W.W);
         }
 
-        return revProj * viewMat;
+        return revProj;
+    }
+
+    private Rid EnsureOpaqueDepthCopy(RenderingDevice rd, Vector2I size)
+    {
+        if (_opaqueDepthCopyRid.IsValid && _opaqueDepthCopySize == size && rd.TextureIsValid(_opaqueDepthCopyRid))
+        {
+            return _opaqueDepthCopyRid;
+        }
+        if (_opaqueDepthCopyRid.IsValid && rd.TextureIsValid(_opaqueDepthCopyRid))
+        {
+            rd.FreeRid(_opaqueDepthCopyRid);
+        }
+        var texFmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R32Sfloat,
+            Width = (uint)size.X,
+            Height = (uint)size.Y,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.StorageBit | RenderingDevice.TextureUsageBits.SamplingBit
+        };
+        _opaqueDepthCopyRid = rd.TextureCreate(texFmt, new RDTextureView());
+        _opaqueDepthCopySize = _opaqueDepthCopyRid.IsValid ? size : Vector2I.Zero;
+        return _opaqueDepthCopyRid;
+    }
+
+    private Rid GetDepthCopyUniformSet(Rid srcDepthRd, Rid dstDepthRd)
+    {
+        var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 0 };
+        u0.AddId(_nearestSamplerRid);
+        u0.AddId(srcDepthRd);
+        var u1 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 1 };
+        u1.AddId(dstDepthRd);
+        return UniformSetCacheRD.GetCache(_depthCopyShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1 });
     }
 
     private static void ExtractFrustumPlanes(
@@ -711,6 +793,10 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         _rd = rd;
 
         if (!TryCompileCompute(rd, GroundCoverLayout.CullShaderPath, "ground_cover_cull", out _cullShaderRid, out _cullPipeRid))
+        {
+            return false;
+        }
+        if (!TryCompileComputeFromSource(rd, DepthCopyComputeGlsl, "ground_cover_depth_copy", out _depthCopyShaderRid, out _depthCopyPipeRid))
         {
             return false;
         }
@@ -1078,7 +1164,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13 });
     }
 
-    private Rid GetRenderUniformSet(Rid flowRd, Rid skyViewRd, Rid surfaceRd)
+    private Rid GetRenderUniformSet(Rid flowRd, Rid skyViewRd, Rid surfaceRd, Rid opaqueDepthRd)
     {
         var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
         u0.AddId(_frameUboRid);
@@ -1102,8 +1188,46 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         var u7 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 7 };
         u7.AddId(_atlasSamplerRid);
         u7.AddId(_foliageOrmtArrRid);
+        var u8 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 8 };
+        u8.AddId(_nearestSamplerRid);
+        u8.AddId(opaqueDepthRd);
 
-        return UniformSetCacheRD.GetCache(_renderShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7 });
+        return UniformSetCacheRD.GetCache(_renderShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8 });
+    }
+
+    private static bool TryCompileComputeFromSource(
+        RenderingDevice rd,
+        string source,
+        string debugName,
+        out Rid shaderRid,
+        out Rid pipeRid)
+    {
+        shaderRid = new Rid();
+        pipeRid = new Rid();
+        using var rdSrc = new RDShaderSource
+        {
+            Language = RenderingDevice.ShaderLanguage.Glsl,
+            SourceCompute = source
+        };
+        using RDShaderSpirV spirv = rd.ShaderCompileSpirVFromSource(rdSrc, allowCache: true);
+        if (!string.IsNullOrEmpty(spirv.CompileErrorCompute))
+        {
+            GD.PrintErr($"GroundCoverCompositorEffect: SPIR-V compile error in '{debugName}': {spirv.CompileErrorCompute}");
+            return false;
+        }
+        shaderRid = rd.ShaderCreateFromSpirV(spirv, debugName);
+        if (!shaderRid.IsValid)
+        {
+            GD.PrintErr($"GroundCoverCompositorEffect: ShaderCreateFromSpirV failed for '{debugName}'");
+            return false;
+        }
+        pipeRid = rd.ComputePipelineCreate(shaderRid);
+        if (!pipeRid.IsValid)
+        {
+            GD.PrintErr($"GroundCoverCompositorEffect: ComputePipelineCreate failed for '{debugName}'");
+            return false;
+        }
+        return true;
     }
 
     private static bool TryCompileCompute(
@@ -1340,12 +1464,15 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         _viewFramebuffers.Clear();
         _cachedFbFormat = RenderingDevice.InvalidFormatId;
 
-        otherRids = new List<Rid>(24)
+        otherRids = new List<Rid>(27)
         {
             _renderPipeRid,
             _cullPipeRid,
+            _depthCopyPipeRid,
             _renderShaderRid,
             _cullShaderRid,
+            _depthCopyShaderRid,
+            _opaqueDepthCopyRid,
             _vertexArrayRid,
             _indexArrayRid,
             _vertexBufferRid,
@@ -1368,8 +1495,12 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
 
         _renderPipeRid = new Rid();
         _cullPipeRid = new Rid();
+        _depthCopyPipeRid = new Rid();
         _renderShaderRid = new Rid();
         _cullShaderRid = new Rid();
+        _depthCopyShaderRid = new Rid();
+        _opaqueDepthCopyRid = new Rid();
+        _opaqueDepthCopySize = Vector2I.Zero;
         _vertexArrayRid = new Rid();
         _indexArrayRid = new Rid();
         _vertexBufferRid = new Rid();
