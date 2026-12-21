@@ -888,14 +888,14 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         add_box(bm, uv, (3.16, 0.09, 0.40), (0.0, 0.745, 0.26), M_CONC, bevel=0.014, uv_scale=0.45)
 
         # Vertical hydrological staff gauge monolith pylon on right riverside corner (+X, +Z)
-        add_box(bm, uv, (0.76, 3.05, 0.48), (1.06, 0.35, 0.84), M_CONC, bevel=0.02, uv_scale=0.45)
-        add_box(bm, uv, (0.84, 0.14, 0.56), (1.06, 1.92, 0.84), M_CONC, bevel=0.02, uv_scale=0.50)
+        add_box(bm, uv, (0.76, 3.92, 0.48), (1.06, 0.46, 0.84), M_CONC, bevel=0.02, uv_scale=0.45)
+        add_box(bm, uv, (0.84, 0.14, 0.56), (1.06, 2.49, 0.84), M_CONC, bevel=0.02, uv_scale=0.50)
 
         # Crisp enameled FOEN/OFEV flood gauge board (480m..484m) on +Z water face!
-        add_box(bm, uv, (0.58, 1.96, 0.03), (1.06, 0.86, 1.095), M_IRON, bevel=0.005)
+        add_box(bm, uv, (0.58, 1.96, 0.03), (1.06, 1.18, 1.095), M_IRON, bevel=0.005)
         add_oriented_quad(
             bm, uv,
-            center_g=(1.06, 0.86, 1.116),
+            center_g=(1.06, 1.18, 1.116),
             right_g=(1.0, 0.0, 0.0),   # facing +Z, normal=+Z
             up_g=(0.0, 1.0, 0.0),
             width=0.54, height=1.90,
@@ -903,14 +903,15 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             mat_idx=M_GAUGE,
             label="gauge_front_480_484",
         )
-        # Back -Z readable inspection gauge board (flipped right_g = -X, normal = -Z!)
-        add_box(bm, uv, (0.58, 1.96, 0.03), (1.06, 0.86, 0.585), M_IRON, bevel=0.005)
+        # Back -Z readable inspection gauge board raised cleanly above the +0.79m coping deck!
+        # Flipped right_g = -X, normal = -Z, text reads left-to-right; 480m..484m fully unoccluded!
+        add_box(bm, uv, (0.58, 1.54, 0.03), (1.06, 1.65, 0.585), M_IRON, bevel=0.005)
         add_oriented_quad(
             bm, uv,
-            center_g=(1.06, 0.86, 0.564),
+            center_g=(1.06, 1.65, 0.564),
             right_g=(-1.0, 0.0, 0.0),  # facing -Z, normal=-Z, text reads left-to-right!
             up_g=(0.0, 1.0, 0.0),
-            width=0.54, height=1.90,
+            width=0.54, height=1.48,
             u0=0.0, v0=0.0, u1=1.0, v1=1.0,
             mat_idx=M_GAUGE,
             label="gauge_back_480_484",
@@ -1290,8 +1291,8 @@ def _render_previews(out_dir: pathlib.Path, preview_dir: pathlib.Path) -> None:
         plaque_views = [
             ("bridge_abutment_pylon",  (0.0, -2.55, 1.42), (0.0, -0.60, 1.38), "FRONT +Z: LE RHÔNE"),
             ("bridge_abutment_pylon",  (0.0,  2.55, 1.42), (0.0,  0.60, 1.38), "BACK -Z: LA BORGNE"),
-            ("river_flood_gauge_pier", (1.06, -3.55, 0.90), (1.06, -1.10, 0.88), "GAUGE +Z: 480-484m"),
-            ("footbridge_obs_balcony", (0.0,  0.30, 2.15), (0.0, -1.56, 1.18), "BALCONY: RHÔNE & BORGNE"),
+            ("river_flood_gauge_pier", (1.06, -3.55, 1.20), (1.06, -1.10, 1.18), "GAUGE +Z: 480-484m"),
+            ("river_flood_gauge_pier", (1.06,  2.65, 1.68), (1.06, -0.56, 1.65), "GAUGE -Z: ABOVE DECK"),
         ]
         ptiles = []
         for idx, (name, cpos, ctgt, label) in enumerate(plaque_views):
@@ -1574,19 +1575,43 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                 return False, "uneven_drop"
         return True, "ok"
 
-    def corner_embed_offset(x: float, z: float, yaw_deg: float, half_len: float, half_depth: float,
-                            base_sink: float = 0.08) -> tuple[float, float]:
+    # Local geometry grounding metrics: (skirt_bottom_y, deck_top_y_or_None)
+    # Decked/apron props lift slightly ABOVE max corner DEM while keeping buried skirt > 0.25m underground!
+    ASSET_GROUNDING = {
+        "bridge_parapet_bay_8m":      (-1.50, None),
+        "bridge_abutment_pylon":      (-1.20, None),
+        "bridge_twin_luminaire":      (-0.80, None),
+        "river_flood_gauge_pier":     (-1.50, 0.40),
+        "canal_parapet_bench_bay_6m": (-1.00, 0.10),
+        "footbridge_obs_balcony":     (-1.50, 0.13),
+    }
+
+    def footprint_dem_minmax(x: float, z: float, yaw_deg: float, half_len: float, half_depth: float) -> tuple[float, float, float]:
         cy = sample_hm(x, z)
         yr = math.radians(yaw_deg)
         fx, fz = math.sin(yr), math.cos(yr)
         rx, rz = math.cos(yr), -math.sin(yr)
-        min_y = cy
+        min_y = max_y = cy
         for sx in (-half_len, 0.0, half_len):
             for sz in (-half_depth, 0.0, half_depth):
                 py = sample_hm(x + sx * rx + sz * fx, z + sx * rz + sz * fz)
                 if py < min_y:
                     min_y = py
-        return round(min(0.0, min_y - cy) - base_sink, 3), round(cy, 3)
+                if py > max_y:
+                    max_y = py
+        return cy, min_y, max_y
+
+    def compute_y_offset(asset: str, x: float, z: float, yaw_deg: float, half_len: float, half_depth: float,
+                         base_sink: float = 0.08) -> tuple[float, float, float, float]:
+        cy, min_y, max_y = footprint_dem_minmax(x, z, yaw_deg, half_len, half_depth)
+        skirt_y, deck_top = ASSET_GROUNDING[asset]
+        if deck_top is not None:
+            # Lift deck/apron cleanly above EVERY footprint corner (+0.05m margin, at least +0.08m)
+            y_off = round(max(0.08, (max_y - cy) + 0.05 - deck_top), 3)
+        else:
+            y_off = round(min(0.0, min_y - cy) - base_sink, 3)
+        skirt_margin = min_y - (cy + y_off + skirt_y)
+        return y_off, round(cy, 3), skirt_margin, (cy + y_off + (deck_top if deck_top is not None else 0.0)) - max_y
 
     # Trace main Rhone banks inside Z in [-195, 1090]
     bank_rows: list[tuple[float, float, float]] = []
@@ -1673,8 +1698,12 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
 
     def add_prop(asset: str, group: str, x: float, z: float, yaw_deg: float,
                  hl: float, hd: float, sink: float, scale: float, cull_m: float,
-                 cat: str, space_r: float) -> None:
-        y_off, dem_y = corner_embed_offset(x, z, yaw_deg, hl * scale, hd * scale, base_sink=sink)
+                 cat: str, space_r: float) -> bool:
+        y_off, dem_y, skirt_margin, deck_margin = compute_y_offset(asset, x, z, yaw_deg, hl * scale, hd * scale, base_sink=sink)
+        if skirt_margin <= 0.25:
+            return False
+        if ASSET_GROUNDING[asset][1] is not None and deck_margin <= 0.04:
+            return False
         sl = sample_slope(x, z, 2.0)
         placed.append({
             "kit": "props/sion_bridges_waterfront",
@@ -1693,6 +1722,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             "slopeDeg": round(sl, 1),
         })
         occupied.append((x, z, space_r, cat))
+        return True
 
     targets = {
         "parapet": 20,
@@ -1722,10 +1752,10 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                     continue
                 ok, _ = footprint_clear(px, pz, yw, 4.02, 0.35, water_pad=2.8, max_slope=15.0, max_corner_drop=1.05)
                 if ok and can_space(px, pz, 4.2):
-                    add_prop("bridge_parapet_bay_8m", grp, px, pz, yw, 4.02, 0.32, sink=0.14, scale=1.0, cull_m=850.0, cat="parapet", space_r=4.2)
-                    made["parapet"] += 1
-                    local_made["parapet"] += 1
-                    break
+                    if add_prop("bridge_parapet_bay_8m", grp, px, pz, yw, 4.02, 0.32, sink=0.14, scale=1.0, cull_m=850.0, cat="parapet", space_r=4.2):
+                        made["parapet"] += 1
+                        local_made["parapet"] += 1
+                        break
 
         # B) Historic dressed-limestone bridge abutment & corner pylons
         for bx, bz, tx, tz, nix, niz, nwx, nwz in frames:
@@ -1738,10 +1768,10 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                     continue
                 ok, _ = footprint_clear(px, pz, yw, 0.86, 0.78, water_pad=2.6, max_slope=15.5, max_corner_drop=0.90)
                 if ok and can_space(px, pz, 2.2):
-                    add_prop("bridge_abutment_pylon", grp, px, pz, yw, 0.86, 0.76, sink=0.12, scale=1.0, cull_m=900.0, cat="pylon", space_r=2.2)
-                    made["pylon"] += 1
-                    local_made["pylon"] += 1
-                    break
+                    if add_prop("bridge_abutment_pylon", grp, px, pz, yw, 0.86, 0.76, sink=0.12, scale=1.0, cull_m=900.0, cat="pylon", space_r=2.2):
+                        made["pylon"] += 1
+                        local_made["pylon"] += 1
+                        break
 
         # C) Tall twin-arm Swiss alpine bridge luminaires
         for bx, bz, tx, tz, nix, niz, nwx, nwz in frames:
@@ -1754,10 +1784,10 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                     continue
                 ok, _ = footprint_clear(px, pz, yw, 2.15, 0.55, water_pad=3.2, max_slope=14.0, max_corner_drop=0.80)
                 if ok and can_space(px, pz, 2.4):
-                    add_prop("bridge_twin_luminaire", grp, px, pz, yw, 0.45, 0.45, sink=0.10, scale=1.0, cull_m=950.0, cat="luminaire", space_r=2.4)
-                    made["luminaire"] += 1
-                    local_made["luminaire"] += 1
-                    break
+                    if add_prop("bridge_twin_luminaire", grp, px, pz, yw, 0.45, 0.45, sink=0.10, scale=1.0, cull_m=950.0, cat="luminaire", space_r=2.4):
+                        made["luminaire"] += 1
+                        local_made["luminaire"] += 1
+                        break
 
         # D) Concrete & gneiss stepped mooring / flood-gauge piers (hug closest legal crest!)
         for bx, bz, tx, tz, nix, niz, nwx, nwz in frames:
@@ -1770,10 +1800,10 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                     continue
                 ok, _ = footprint_clear(px, pz, yw, 1.62, 1.15, water_pad=2.5, max_slope=16.0, max_corner_drop=1.10)
                 if ok and can_space(px, pz, 2.8):
-                    add_prop("river_flood_gauge_pier", grp, px, pz, yw, 1.60, 1.12, sink=0.18, scale=1.0, cull_m=720.0, cat="gauge", space_r=2.8)
-                    made["gauge"] += 1
-                    local_made["gauge"] += 1
-                    break
+                    if add_prop("river_flood_gauge_pier", grp, px, pz, yw, 1.60, 1.12, sink=0.18, scale=1.0, cull_m=720.0, cat="gauge", space_r=2.8):
+                        made["gauge"] += 1
+                        local_made["gauge"] += 1
+                        break
 
         # E) Swiss canal-bank stone parapet & pedestrian bench bays (6 m)
         for bx, bz, tx, tz, nix, niz, nwx, nwz in frames:
@@ -1786,10 +1816,10 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                     continue
                 ok, _ = footprint_clear(px, pz, yw, 3.02, 0.96, water_pad=2.8, max_slope=14.0, max_corner_drop=0.90)
                 if ok and can_space(px, pz, 3.6):
-                    add_prop("canal_parapet_bench_bay_6m", grp, px, pz, yw, 3.02, 0.95, sink=0.14, scale=1.0, cull_m=760.0, cat="canal_bench", space_r=3.6)
-                    made["canal_bench"] += 1
-                    local_made["canal_bench"] += 1
-                    break
+                    if add_prop("canal_parapet_bench_bay_6m", grp, px, pz, yw, 3.02, 0.95, sink=0.14, scale=1.0, cull_m=760.0, cat="canal_bench", space_r=3.6):
+                        made["canal_bench"] += 1
+                        local_made["canal_bench"] += 1
+                        break
 
         # F) Cantilevered timber-and-steel observation balconies
         for bx, bz, tx, tz, nix, niz, nwx, nwz in frames:
@@ -1802,10 +1832,10 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                     continue
                 ok, _ = footprint_clear(px, pz, yw, 2.42, 1.65, water_pad=2.8, max_slope=15.5, max_corner_drop=1.10)
                 if ok and can_space(px, pz, 3.4):
-                    add_prop("footbridge_obs_balcony", grp, px, pz, yw, 2.42, 1.60, sink=0.18, scale=1.0, cull_m=820.0, cat="balcony", space_r=3.4)
-                    made["balcony"] += 1
-                    local_made["balcony"] += 1
-                    break
+                    if add_prop("footbridge_obs_balcony", grp, px, pz, yw, 2.42, 1.60, sink=0.18, scale=1.0, cull_m=820.0, cat="balcony", space_r=3.4):
+                        made["balcony"] += 1
+                        local_made["balcony"] += 1
+                        break
 
     for grp, side, z0, z1, caps in corridors:
         try_place_corridor(grp, side, z0, z1, caps)
@@ -1833,9 +1863,9 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                             continue
                         ok, _ = footprint_clear(px, pz, yw, hl, hd, water_pad=2.5, max_slope=16.0, max_corner_drop=1.10)
                         if ok and can_space(px, pz, sr):
-                            add_prop(asset, grp, px, pz, yw, hl, hd, sink=sink, scale=1.0, cull_m=cm, cat=cat, space_r=sr)
-                            made[cat] += 1
-                            break
+                            if add_prop(asset, grp, px, pz, yw, hl, hd, sink=sink, scale=1.0, cull_m=cm, cat=cat, space_r=sr):
+                                made[cat] += 1
+                                break
 
     # Hard assertion gate on EVERY placed instance!
     asset_fp = {
@@ -1848,6 +1878,8 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     }
     failures = []
     min_water_d = min_bldg_d = min_cut_d = min_tree_d = min_exist_d = 999.0
+    worst_skirt_margin = 999.0
+    worst_deck_margin = 999.0
     for idx, p in enumerate(placed):
         hl, hd = asset_fp[p["asset"]]
         sc = p["scale"]
@@ -1858,6 +1890,17 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
         cd = min_graded_cut_dist(p["x"], p["z"])
         td = min_tree_dist(p["x"], p["z"])
         ed = min_existing_dist(p["x"], p["z"])
+        cy, min_y, max_y = footprint_dem_minmax(p["x"], p["z"], p["yawDeg"], hl * sc, hd * sc)
+        skirt_y, deck_top = ASSET_GROUNDING[p["asset"]]
+        skirt_margin = min_y - (cy + p["yOffset"] + skirt_y)
+        worst_skirt_margin = min(worst_skirt_margin, skirt_margin)
+        if deck_top is not None:
+            deck_margin = (cy + p["yOffset"] + deck_top) - max_y
+            worst_deck_margin = min(worst_deck_margin, deck_margin)
+            if deck_margin <= 0.04:
+                failures.append((idx, p["asset"], p["x"], p["z"], f"low_deck_{deck_margin:.3f}"))
+        if skirt_margin <= 0.25:
+            failures.append((idx, p["asset"], p["x"], p["z"], f"shallow_skirt_{skirt_margin:.3f}"))
         min_water_d = min(min_water_d, wd)
         min_bldg_d = min(min_bldg_d, bd)
         min_cut_d = min(min_cut_d, cd)
@@ -1865,7 +1908,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
         min_exist_d = min(min_exist_d, ed)
         if not ok:
             failures.append((idx, p["asset"], p["x"], p["z"], why))
-        if p["yOffset"] > 0.0:
+        if deck_top is None and p["yOffset"] > 0.0:
             failures.append((idx, p["asset"], p["x"], p["z"], f"positive_yOffset_{p['yOffset']}"))
     if failures:
         raise RuntimeError(f"Clearance audit FAILED ({len(failures)} issues): {failures[:6]}")
@@ -1874,6 +1917,8 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     assert min_bldg_d >= 3.5, f"Building clearance {min_bldg_d:.2f} < 3.5m!"
     assert min_tree_d >= 3.5, f"Tree clearance {min_tree_d:.2f} < 3.5m!"
     assert min_exist_d >= 3.5, f"Existing prop clearance {min_exist_d:.2f} < 3.5m!"
+    assert worst_skirt_margin > 0.25, f"Worst skirt margin {worst_skirt_margin:.3f} <= 0.25m!"
+    assert worst_deck_margin > 0.04, f"Worst deck margin {worst_deck_margin:.3f} <= 0.04m!"
 
     counts_by_asset = Counter(p["asset"] for p in placed)
     counts_by_group = Counter(p["group"] for p in placed)
@@ -1886,9 +1931,13 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             "wx": [round(min(xs), 1), round(max(xs), 1)],
             "wz": [round(min(zs), 1), round(max(zs), 1)],
         },
-        "notes": "Wave 6-B Sion Rhone & Borgne bridges, canal parapets & waterfront lighting pack (steel-arch 8m parapet bays, dressed-limestone abutment pylons with LE RHONE / LA BORGNE bronze plaques, twin-arm alpine bridge luminaires, FOEN/OFEV 480-484m flood-gauge piers, 6m stone canal-bank bench bays, cantilevered larch-and-steel observation balconies). Grounded strictly to heightmap_05m.u16z (yOffset <= 0, buried skirts -0.8m..-1.5m), verified >=3.5m clearance from buildings, trees, and existing curated props (incl. rhone_promenade), 0 road/water overlaps.",
+        "notes": "Wave 6-B Sion Rhone & Borgne bridges, canal parapets & waterfront lighting pack (steel-arch 8m parapet bays, dressed-limestone abutment pylons with LE RHONE / LA BORGNE bronze plaques, twin-arm alpine bridge luminaires, FOEN/OFEV 480-484m flood-gauge piers with unoccluded front & raised back gauges, 6m stone canal-bank bench bays, cantilevered larch-and-steel observation balconies). Grounded to heightmap_05m.u16z: decked/apron props lifted above max corner DEM (deck_margin > +0.04m) while buried skirts (-0.8m..-1.5m) stay >0.25m underground on every corner. Verified >=3.5m clearance from buildings, trees, and existing curated props (incl. rhone_promenade), 0 road/water overlaps.",
         "total_bytes": total_bytes,
         "count": len(placed),
+        "grounding_margins_min_m": {
+            "worst_skirt_margin": round(worst_skirt_margin, 3),
+            "worst_deck_margin": round(worst_deck_margin, 3),
+        },
         "clearances_min_m": {
             "water": round(min_water_d, 2),
             "building": round(min_bldg_d, 2),
@@ -1908,6 +1957,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
         print(f"  - {k}: {v}")
     print("  Groups:", dict(counts_by_group))
     print(f"  Min clearances: water={min_water_d:.2f}m bldg={min_bldg_d:.2f}m cut={min_cut_d:.2f}m tree={min_tree_d:.2f}m existing={min_exist_d:.2f}m")
+    print(f"  Grounding margins: worst_skirt_margin={worst_skirt_margin:.3f}m (>0.25m) worst_deck_margin={worst_deck_margin:.3f}m (>0.04m)")
     slopes = [p["slopeDeg"] for p in placed]
     yoffs = [p["yOffset"] for p in placed]
     print(f"  Slope range: [{min(slopes):.1f}°, {max(slopes):.1f}°] (median {np.median(slopes):.1f}°)")
