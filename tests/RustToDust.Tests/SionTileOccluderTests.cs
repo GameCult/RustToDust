@@ -136,8 +136,8 @@ public sealed class SionTileOccluderTests
         IReadOnlySet<int> replacedBids = SionKitCatalog.GetReplacedLandmarkBids();
 
         // Open-air stadium bleachers, hero shell structures, Perron canopies, and unenclosed Plinth/FloorSlab
-        // overhangs (e.g. bid=1317) must emit 0 occluders.
-        foreach (ushort excludedBid in new ushort[] { 371, 250, 1317, 2327, 2328 })
+        // overhangs (e.g. bid=48) must emit 0 occluders.
+        foreach (ushort excludedBid in new ushort[] { 371, 250, 48, 2327, 2328 })
         {
             CgaBuildingMeta ex = catalog.Buildings[excludedBid];
             Assert.False(

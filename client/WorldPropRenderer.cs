@@ -246,10 +246,18 @@ public partial class WorldPropRenderer : Node3D
     {
         _boundCatalog = catalog;
         var span = catalog.AsSpan();
-        _precomputed = new PrecomputedProp[span.Length];
+        var filtered = new List<PrecomputedProp>(span.Length);
         for (int i = 0; i < span.Length; i++)
         {
             ref readonly var p = ref span[i];
+            // Retire legacy blocky Prop_VineTrellises inside the Clavau Helium vineyard envelope
+            // so only the high-craft Helium clavau_vineyards terraces render there.
+            if (p.Kind == SionPropKind.VineTrellisRow4m &&
+                p.X >= 160f && p.X <= 640f &&
+                p.Z >= -740f && p.Z <= -370f)
+            {
+                continue;
+            }
             var basis = new Basis(Vector3.Up, p.YawRad);
             if ((p.Kind is SionPropKind.ValaisFlag13Star or SionPropKind.SionFlag2Star) && (p.VariantFlags & 0x80) != 0)
             {
@@ -257,14 +265,15 @@ public partial class WorldPropRenderer : Node3D
             }
             basis *= Basis.FromScale(new Vector3(p.Scale, p.Scale, p.Scale));
             var pos = new Vector3(p.X, p.Y, p.Z);
-            _precomputed[i] = new PrecomputedProp
+            filtered.Add(new PrecomputedProp
             {
                 Kind = p.Kind,
                 Position = pos,
                 WorldXform = new Transform3D(basis, pos),
                 Phase = ((p.VariantFlags * 73 + i * 19) & 255) / 255f
-            };
+            });
         }
+        _precomputed = filtered.ToArray();
         Invalidate();
     }
 

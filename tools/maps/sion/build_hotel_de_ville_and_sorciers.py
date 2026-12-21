@@ -1188,12 +1188,25 @@ def build_hotel_de_ville(mats: dict[str, bpy.types.Material]) -> bpy.types.Objec
             v = (out_n[0], 0.0, out_n[1])
             y_st = 37.18
 
-            # 3 dressed limestone entry steps (staying strictly <= 0.55m proud of wall_poly)
-            for si in range(3):
-                sw = 3.55 - si * 0.24
-                sd = 0.56 - si * 0.14
-                sy = y_st + si * 0.18 + 0.09
-                mb.add_oriented_box(v_add((px, sy, pz), v_scale(v, sd * 0.5)), u, v, sw, 0.18, sd, "limestone")
+            # Grounded limestone entrance steps + flanking cheek walls descending to -2.0 m below door sill
+            # (strictly inside bid=615 RCGA AABB & clear of neighbor bid=1178)
+            y_sill = y_st + 0.43
+            y_step_bot = y_sill - 2.00
+            y_step_top = y_sill + 0.04
+            n_steps = 11
+            step_h = (y_step_top - y_step_bot) / n_steps
+            for si in range(n_steps):
+                # si=0 is lowest step (widest projection 0.96m), si=n_steps-1 is top sill threshold (0.36m)
+                sd = 0.96 - si * 0.06
+                sy = y_step_bot + (si + 0.5) * step_h
+                mb.add_oriented_box(v_add((px, sy, pz), v_scale(v, sd * 0.5)), u, v, 2.58, step_h, sd, "limestone")
+            # Stepped dressed-limestone cheek walls under the Corinthian column pedestals
+            for sgn in (-1.0, 1.0):
+                cw_xz = v_add((px, 0.0, pz), v_scale(u, sgn * 1.52))
+                # Upper cheek pier supporting column pedestal down to mid-flight
+                mb.add_oriented_box(v_add((cw_xz[0], 0.5 * (y_step_top + (y_sill - 0.95)), cw_xz[2]), v_scale(v, 0.32)), u, v, 0.54, (y_step_top - (y_sill - 0.95)), 0.64, "limestone")
+                # Lower cheek wall descending to -2.0m below sill
+                mb.add_oriented_box(v_add((cw_xz[0], 0.5 * ((y_sill - 0.95) + y_step_bot), cw_xz[2]), v_scale(v, 0.49)), u, v, 0.54, ((y_sill - 0.95) - y_step_bot) + 0.08, 0.98, "limestone")
 
             # Carved walnut double doors proud of plinth_poly (+0.14m outward from wall_poly)!
             door_c = v_add((px, y_st + 1.88, pz), v_scale(v, 0.21))
@@ -1867,6 +1880,7 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--render-dir", default="")
     ap.add_argument("--skip-export", action="store_true")
+    ap.add_argument("--target", choices=("all", "hdv", "sorciers"), default="all")
     args = ap.parse_args(argv)
 
     repo_root = Path(args.repo_root)
@@ -1875,9 +1889,15 @@ def main():
     map_dir = repo_root / "assets" / "maps" / "sion"
 
     if not args.skip_export:
-        specs = [
+        all_specs = [
             ("hotel_de_ville_sion", 615, HDV_ORIGIN, build_materials_hdv, build_hotel_de_ville),
             ("tour_des_sorciers", 17, SORC_ORIGIN, build_materials_sorciers, build_tour_des_sorciers),
+        ]
+        specs = [
+            s for s in all_specs
+            if args.target == "all"
+            or (args.target == "hdv" and s[0] == "hotel_de_ville_sion")
+            or (args.target == "sorciers" and s[0] == "tour_des_sorciers")
         ]
         results = {}
         for name, bid, origin, mat_fn, build_fn in specs:
@@ -1903,17 +1923,18 @@ def main():
             sz, tris, verts, _ = verify_glb_and_neighbors(glb_path, origin, bid, map_dir)
             results[name] = (sz, tris, verts)
 
-        total_bytes = sum(v[0] for v in results.values())
-        print(f"[w4-a] TOTAL GLB bundle: {total_bytes / (1024 * 1024):.2f} MiB (limit <= 2.50 MiB)")
-        assert total_bytes <= 2.50 * 1024 * 1024, f"Exceeded 2.50 MiB budget: {total_bytes} bytes!"
+        if args.target == "all":
+            total_bytes = sum(v[0] for v in results.values())
+            print(f"[w4-a] TOTAL GLB bundle: {total_bytes / (1024 * 1024):.2f} MiB (limit <= 2.50 MiB)")
+            assert total_bytes <= 2.50 * 1024 * 1024, f"Exceeded 2.50 MiB budget: {total_bytes} bytes!"
 
-        pl_path = out_dir / "placements.json"
-        pl = build_placements(
-            results["hotel_de_ville_sion"][0], results["hotel_de_ville_sion"][1],
-            results["tour_des_sorciers"][0], results["tour_des_sorciers"][1],
-        )
-        pl_path.write_text(json.dumps(pl, indent=2) + "\n", encoding="utf-8")
-        print(f"[w4-a] Wrote {pl_path}")
+            pl_path = out_dir / "placements.json"
+            pl = build_placements(
+                results["hotel_de_ville_sion"][0], results["hotel_de_ville_sion"][1],
+                results["tour_des_sorciers"][0], results["tour_des_sorciers"][1],
+            )
+            pl_path.write_text(json.dumps(pl, indent=2) + "\n", encoding="utf-8")
+            print(f"[w4-a] Wrote {pl_path}")
 
     if args.render_dir:
         render_verification_shots(Path(args.render_dir), map_dir, out_dir)

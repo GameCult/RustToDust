@@ -740,7 +740,9 @@ namespace RustToDust.Core
                             ? SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, catalog.GetSegmentVisYBot(in seg, terrain), allowProceduralWindows: isWindowedThreshold && kitId != SionKitId.RonquozIndustrial)
                             : default;
 
-                        int nCols = Math.Max(1, (int)MathF.Round(spanU / bayW));
+                        // Non-windowed fallback slivers emit a single centered WallSolid covering the segment span
+                        // so narrow/short wall patches never split across even columns away from segment mid.
+                        int nCols = isWindowedThreshold ? Math.Max(1, (int)MathF.Round(spanU / bayW)) : 1;
                         float colW = spanU / nCols;
                         float scaleX = colW / bayW;
 

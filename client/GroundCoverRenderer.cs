@@ -469,8 +469,53 @@ public partial class GroundCoverRenderer : Node3D
             }
         }
 
+        // Suppress ground-cover grass tufts & shrubs across the Stade de Tourbillon FIFA pitch + track apron OBB
+        StampStadeTourbillonPitchExclusion(maskBytes, halfMap, pxPerMeter, invPxPerMeter);
+
         var img = Image.CreateFromData(ExclTexSize, ExclTexSize, false, Image.Format.R8, maskBytes);
         _bldgExclTex = ImageTexture.CreateFromImage(img);
+    }
+
+    private static void StampStadeTourbillonPitchExclusion(
+        byte[] maskBytes,
+        float halfMap,
+        float pxPerMeter,
+        float invPxPerMeter)
+    {
+        const float centerX = 1014.924f;
+        const float centerZ = -161.846f;
+        float ux = 0.83611f, uz = 0.54856f;
+        float uNorm = MathF.Sqrt(ux * ux + uz * uz);
+        ux /= uNorm;
+        uz /= uNorm;
+        float vx = -uz, vz = ux;
+
+        // Mowed FIFA pitch [-56..56, -37..37] + track apron [-60.5..60.5, -41.5..41.5] + 1.5m bilinear texel pad
+        const float halfU = 62.0f;
+        const float halfV = 43.0f;
+        float extX = MathF.Abs(ux) * halfU + MathF.Abs(vx) * halfV + invPxPerMeter;
+        float extZ = MathF.Abs(uz) * halfU + MathF.Abs(vz) * halfV + invPxPerMeter;
+
+        int px0 = Math.Clamp((int)MathF.Floor((centerX - extX + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+        int px1 = Math.Clamp((int)MathF.Ceiling((centerX + extX + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+        int pz0 = Math.Clamp((int)MathF.Floor((centerZ - extZ + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+        int pz1 = Math.Clamp((int)MathF.Ceiling((centerZ + extZ + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+
+        for (int pz = pz0; pz <= pz1; pz++)
+        {
+            float dz = (-halfMap + (pz + 0.5f) * invPxPerMeter) - centerZ;
+            int rowOff = pz * ExclTexSize;
+            for (int px = px0; px <= px1; px++)
+            {
+                float dx = (-halfMap + (px + 0.5f) * invPxPerMeter) - centerX;
+                float du = MathF.Abs(dx * ux + dz * uz);
+                float dv = MathF.Abs(dx * vx + dz * vz);
+                if (du <= halfU && dv <= halfV)
+                {
+                    maskBytes[rowOff + px] = 255;
+                }
+            }
+        }
     }
 
     private static void RasterizeLocalExclusionTriXz(
