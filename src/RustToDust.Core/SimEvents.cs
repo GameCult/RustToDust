@@ -590,6 +590,15 @@ namespace RustToDust.Core
         [Key(1)] public LobbySnapshotDto Snapshot { get; set; } = new();
     }
 
+    [Flags]
+    public enum BuildingCollapseFlags : byte
+    {
+        None = 0,
+        BaseFailureTopple = 1 << 0,
+        UpperShearDrop = 1 << 1,
+        TotalCollapse = 1 << 2
+    }
+
     [MessagePackObject]
     public sealed class BuildingFractureEvent : ISimEvent
     {
@@ -601,6 +610,11 @@ namespace RustToDust.Core
         [Key(5)] public float ImpactY { get; set; }
         [Key(6)] public float ImpactZ { get; set; }
         [Key(7)] public byte MaterialClass { get; set; }
+        [Key(8)] public float LeanDirX { get; set; } = 0f;
+        [Key(9)] public float LeanDirZ { get; set; } = 0f;
+        [Key(10)] public float CollapseStrength { get; set; } = 0f;
+        [Key(11)] public uint CollapseSeed { get; set; } = 0u;
+        [Key(12)] public byte CollapseFlags { get; set; } = 0;
     }
 
     [MessagePackObject]

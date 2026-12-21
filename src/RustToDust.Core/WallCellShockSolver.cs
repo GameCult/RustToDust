@@ -951,22 +951,27 @@ public static class WallCellShockSolver
                 ws.PrimD0[g] = d0;
                 ws.PrimD1[g] = d1;
 
+                bool isGrounded = false;
                 if (y0 <= seg.YBot + 0.35f)
                 {
-                    ws.GroundedMask[maskOff + word] |= bit;
+                    isGrounded = true;
                 }
                 else if (terrain is not null)
                 {
                     Vector3 wp = seg.LocalToWorld(0.5f * (u0 + u1), y0, 0.5f * (d0 + d1));
                     if (y0 <= terrain.SampleHeight(wp.X, wp.Z) + 0.25f)
                     {
-                        ws.GroundedMask[maskOff + word] |= bit;
+                        isGrounded = true;
                     }
                 }
 
-                if (u0 <= seg.UMin + 0.28f || u1 >= seg.UMax - 0.28f)
+                if (isGrounded)
                 {
-                    ws.EdgePinMask[maskOff + word] |= bit;
+                    ws.GroundedMask[maskOff + word] |= bit;
+                    if (y0 <= seg.YBot + 0.35f && (u0 <= seg.UMin + 0.28f || u1 >= seg.UMax - 0.28f))
+                    {
+                        ws.EdgePinMask[maskOff + word] |= bit;
+                    }
                 }
             }
         }
@@ -1003,9 +1008,13 @@ public static class WallCellShockSolver
             var key = batchKeys[slot];
             var st = batchStates[slot];
             short leftCu = (short)(key.CellU - 1);
+            short belowLeftCv = (short)(key.CellV - 1);
             bool leftNeighborIntact = seg.OverlapsCell(leftCu, key.CellV, recipe.CellWidthM, recipe.CellHeightM) &&
                 ws.FindSlotFast(leftCu, key.CellV) < 0 &&
-                !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, leftCu, key.CellV));
+                !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, leftCu, key.CellV)) &&
+                (!seg.OverlapsCell(leftCu, belowLeftCv, recipe.CellWidthM, recipe.CellHeightM) ||
+                 (ws.FindSlotFast(leftCu, belowLeftCv) < 0 &&
+                  !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, leftCu, belowLeftCv))));
 
             for (int pid = 0; pid < primCount; pid++)
             {
@@ -1021,7 +1030,8 @@ public static class WallCellShockSolver
                     continue;
                 }
 
-                bool isAnchor = ws.IsPrimGrounded(slot, pid) || ws.IsPrimEdgePinned(slot, pid);
+                bool isAnchor = ws.IsPrimGrounded(slot, pid) ||
+                    (ws.IsPrimEdgePinned(slot, pid) && ws.PrimY0[gIdx] <= seg.YBot + 0.35f);
 
                 if (!isAnchor && recipe.Primitives[pid].AnchoredToIntactNeighbor && leftNeighborIntact)
                 {
@@ -1040,6 +1050,10 @@ public static class WallCellShockSolver
                             continue;
                         }
                         ref readonly var link = ref recipe.BoundaryLinks[lId];
+                        if (link.NeighborDy > 0)
+                        {
+                            continue;
+                        }
                         short nCu = (short)(key.CellU + link.NeighborDx);
                         short nCv = (short)(key.CellV + link.NeighborDy);
                         if (!seg.OverlapsCell(nCu, nCv, recipe.CellWidthM, recipe.CellHeightM))
@@ -1050,9 +1064,20 @@ public static class WallCellShockSolver
                         {
                             continue;
                         }
-                        if (!seg.TryClipPrimitive(recipe, link.NodeNeighbor, nCu, nCv, out _, out _, out _, out _, out _, out _))
+                        if (!seg.TryClipPrimitive(recipe, link.NodeNeighbor, nCu, nCv, out _, out _, out float ny0, out _, out _, out _))
                         {
                             continue;
+                        }
+                        if (link.NeighborDy == 0 && ny0 > seg.YBot + 1.0f)
+                        {
+                            short belowCv = (short)(nCv - 1);
+                            bool belowIntact = !seg.OverlapsCell(nCu, belowCv, recipe.CellWidthM, recipe.CellHeightM) ||
+                                (ws.FindSlotFast(nCu, belowCv) < 0 &&
+                                 !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, nCu, belowCv)));
+                            if (!belowIntact)
+                            {
+                                continue;
+                            }
                         }
                         if (!cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, nCu, nCv)))
                         {
@@ -1556,7 +1581,11 @@ public static class WallCellShockSolver
                     int offClippedMask = ResolveBatchNeighbors(
                         recipe, in seg, buildingId, zoneIndex, slot, in key, st,
                         cellDict, ref ws, nOverlaps, nCuArr, nCvArr, nSlotArr, nIntactArr, nCellArr);
-                    bool leftNeighborIntact = nOverlaps[2] && nSlotArr[2] < 0 && nIntactArr[2];
+                    short belowLeftCv = (short)(key.CellV - 1);
+                    bool leftBelowIntact = !seg.OverlapsCell(nCuArr[2], belowLeftCv, recipe.CellWidthM, recipe.CellHeightM) ||
+                        (ws.FindSlotFast(nCuArr[2], belowLeftCv) < 0 &&
+                         !cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, nCuArr[2], belowLeftCv)));
+                    bool leftNeighborIntact = nOverlaps[2] && nSlotArr[2] < 0 && nIntactArr[2] && leftBelowIntact;
                     bool directSlotChanged = false;
 
                     for (int pid = 0; pid < primCount; pid++)
@@ -1738,12 +1767,6 @@ public static class WallCellShockSolver
         {
             return true;
         }
-        ref readonly var prim = ref recipe.Primitives[pid];
-        if (prim.AnchoredToIntactNeighbor && leftNeighborIntact)
-        {
-            return true;
-        }
-
         int selfG = slot * PrimCount + pid;
         float u0 = ws.PrimU0[selfG];
         float u1 = ws.PrimU1[selfG];
@@ -1751,6 +1774,11 @@ public static class WallCellShockSolver
         float y1 = ws.PrimY1[selfG];
         float d0 = ws.PrimD0[selfG];
         float d1 = ws.PrimD1[selfG];
+        ref readonly var prim = ref recipe.Primitives[pid];
+        if (prim.AnchoredToIntactNeighbor && leftNeighborIntact)
+        {
+            return true;
+        }
         float selfMidU = 0.5f * (u0 + u1);
         float selfMidY = 0.5f * (y0 + y1);
         float selfMidD = 0.5f * (d0 + d1);
@@ -1944,8 +1972,8 @@ public static class WallCellShockSolver
         float d0 = ws.PrimD0[selfG];
         float d1 = ws.PrimD1[selfG];
         float selfMidU = 0.5f * (u0 + u1);
-        bool hasGroundedLeftPin = u0 <= seg.UMin + 0.28f;
-        bool hasGroundedRightPin = u1 >= seg.UMax - 0.28f;
+        bool hasGroundedLeftPin = u0 <= seg.UMin + 0.28f && y0 <= seg.YBot + 0.35f;
+        bool hasGroundedRightPin = u1 >= seg.UMax - 0.28f && y0 <= seg.YBot + 0.35f;
 
         // Lateral passes map to NeighborPass indices: lateral 0 -> pass 0 (0,0), lateral 1 -> pass 2 (-1,0), lateral 2 -> pass 3 (+1,0)
         for (int latPass = 0; latPass < 3; latPass++)
@@ -2077,7 +2105,10 @@ public static class WallCellShockSolver
             }
         }
         if (prim.AnchoredToIntactNeighbor &&
-            IsCellIntact(seg, buildingId, zoneIndex, (short)(cu - 1), cv, recipe, batchKeys, batchCount, allCells))
+            IsCellIntact(seg, buildingId, zoneIndex, (short)(cu - 1), cv, recipe, batchKeys, batchCount, allCells) &&
+            (y0 <= seg.YBot + 1.0f ||
+             !seg.OverlapsCell((short)(cu - 1), (short)(cv - 1), recipe.CellWidthM, recipe.CellHeightM) ||
+             IsCellIntact(seg, buildingId, zoneIndex, (short)(cu - 1), (short)(cv - 1), recipe, batchKeys, batchCount, allCells)))
         {
             return true;
         }
@@ -2279,8 +2310,8 @@ public static class WallCellShockSolver
         }
 
         float selfMidU = 0.5f * (u0 + u1);
-        bool hasGroundedLeftPin = u0 <= seg.UMin + 0.28f;
-        bool hasGroundedRightPin = u1 >= seg.UMax - 0.28f;
+        bool hasGroundedLeftPin = u0 <= seg.UMin + 0.28f && y0 <= seg.YBot + 0.35f;
+        bool hasGroundedRightPin = u1 >= seg.UMax - 0.28f && y0 <= seg.YBot + 0.35f;
         int primCount = Math.Min(recipe.Primitives.Length, PrimCount);
 
         // Grounded lateral pins (1-stone keystone / lintel only: pinning neighbor must have direct bearing or be intact)

@@ -1192,7 +1192,7 @@ namespace RustToDust.Core
                                     else if (zones[z].Kind == CgaZoneKind.WallBay && HasZoneDecomposedCells(bId, (byte)z))
                                     {
                                         bayBearing[z] = ComputeWallBayBearingIntegrity(bId, (byte)z, terrain);
-                                        if (bayBearing[z] < 0.28f)
+                                        if (bayBearing[z] < SionCityCatalog.WallBayBearingFailureThreshold)
                                         {
                                             nextCollapsed |= 1UL << z;
                                             nextDamaged |= 1UL << z;
@@ -1329,17 +1329,15 @@ namespace RustToDust.Core
                             RenderVersion++;
                             changedBuildings++;
 
-                            outFractures?.Add(new BuildingFractureEvent
-                            {
-                                BuildingId = bId,
-                                CollapsedMask = nextCollapsed,
-                                DamagedMask = nextDamaged,
-                                NewlyCollapsedMask = newlyCollapsed,
-                                ImpactX = hitPt.X,
-                                ImpactY = hitPt.Y,
-                                ImpactZ = hitPt.Z,
-                                MaterialClass = (byte)hitMatClass
-                            });
+                            outFractures?.Add(BuildBuildingFractureEvent(
+                                in b,
+                                zones,
+                                nextCollapsed,
+                                nextDamaged,
+                                newlyCollapsed,
+                                hitPt,
+                                hitMatClass,
+                                rawDamage));
 
                             if (newlyCollapsed != 0UL && outRubbleStamps is not null)
                             {
@@ -1353,6 +1351,187 @@ namespace RustToDust.Core
             return changedBuildings;
         }
 
+        private static BuildingFractureEvent BuildBuildingFractureEvent(
+            in CgaBuildingMeta b,
+            ReadOnlySpan<CgaZoneMeta> zones,
+            ulong nextCollapsed,
+            ulong nextDamaged,
+            ulong newlyCollapsed,
+            Vector3 hitPt,
+            CgaMaterialClass hitMatClass,
+            float rawDamage)
+        {
+            float leanDirX = 0f;
+            float leanDirZ = 0f;
+            float collapseStrength = 0f;
+            uint collapseSeed = 0u;
+            byte collapseFlags = 0;
+
+            if (newlyCollapsed != 0UL)
+            {
+                int baseWallTotal = 0;
+                int survivingBaseWalls = 0;
+                int destroyedBaseWalls = 0;
+                int newlyCollapsedBaseWalls = 0;
+                int newlyCollapsedUpperZones = 0;
+                bool plinthExists = false;
+                bool plinthAlive = false;
+
+                float survSumX = 0f, survSumZ = 0f, survMass = 0f;
+                float destSumX = 0f, destSumZ = 0f, destMass = 0f;
+                float newlyCollapsedMass = 0f;
+                float totalBuildingMass = 0f;
+
+                for (int z = 0; z < zones.Length; z++)
+                {
+                    ulong bit = 1UL << z;
+                    ref readonly var zm = ref zones[z];
+                    float mass = MathF.Max(100f, zm.MassKg);
+                    totalBuildingMass += mass;
+                    bool isCollapsed = (nextCollapsed & bit) != 0UL;
+                    bool isNewlyCollapsed = (newlyCollapsed & bit) != 0UL;
+                    if (isNewlyCollapsed)
+                    {
+                        newlyCollapsedMass += mass;
+                    }
+
+                    if (zm.Kind == CgaZoneKind.Plinth)
+                    {
+                        plinthExists = true;
+                        if (!isCollapsed)
+                        {
+                            plinthAlive = true;
+                        }
+                        continue;
+                    }
+
+                    bool isBaseWall = false;
+                    if (zm.Kind == CgaZoneKind.WallBay)
+                    {
+                        ulong effSupport = (zm.SupportMask & ~b.GroundAnchoredMask) != 0UL
+                            ? (zm.SupportMask & ~b.GroundAnchoredMask)
+                            : zm.SupportMask;
+                        isBaseWall = ((effSupport | bit) & b.GroundAnchoredMask) != 0UL;
+                    }
+
+                    if (isBaseWall)
+                    {
+                        baseWallTotal++;
+                        float mx = 0.5f * (zm.BoundsMin.X + zm.BoundsMax.X);
+                        float mz = 0.5f * (zm.BoundsMin.Z + zm.BoundsMax.Z);
+                        if (isCollapsed)
+                        {
+                            destroyedBaseWalls++;
+                            destSumX += mx * mass;
+                            destSumZ += mz * mass;
+                            destMass += mass;
+                            if (isNewlyCollapsed)
+                            {
+                                newlyCollapsedBaseWalls++;
+                            }
+                        }
+                        else
+                        {
+                            survivingBaseWalls++;
+                            survSumX += mx * mass;
+                            survSumZ += mz * mass;
+                            survMass += mass;
+                        }
+                    }
+                    else if (isNewlyCollapsed)
+                    {
+                        newlyCollapsedUpperZones++;
+                    }
+                }
+
+                ulong allMask = zones.Length == 64 ? ulong.MaxValue : ((1UL << zones.Length) - 1UL);
+                bool plinthLost = plinthExists && !plinthAlive;
+                bool totalCollapse = nextCollapsed == allMask ||
+                    plinthLost ||
+                    (baseWallTotal > 0 && survivingBaseWalls == 0);
+
+                BuildingCollapseFlags flags = BuildingCollapseFlags.None;
+                if (newlyCollapsedBaseWalls > 0 || (destroyedBaseWalls > 0 && newlyCollapsedUpperZones > 0))
+                {
+                    flags |= BuildingCollapseFlags.BaseFailureTopple;
+                }
+                if (newlyCollapsedUpperZones > 0 && newlyCollapsedBaseWalls == 0)
+                {
+                    flags |= BuildingCollapseFlags.UpperShearDrop;
+                }
+                if (totalCollapse)
+                {
+                    flags |= BuildingCollapseFlags.TotalCollapse;
+                }
+                collapseFlags = (byte)flags;
+
+                Vector2 leanDir = Vector2.Zero;
+                if (!totalCollapse && survivingBaseWalls > 0 && destroyedBaseWalls > 0 && survMass > 0f && destMass > 0f)
+                {
+                    Vector2 survCentroid = new(survSumX / survMass, survSumZ / survMass);
+                    Vector2 destCentroid = new(destSumX / destMass, destSumZ / destMass);
+                    leanDir = destCentroid - survCentroid;
+                }
+
+                if (leanDir.LengthSquared() <= 1e-4f)
+                {
+                    float bx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                    float bz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                    leanDir = new Vector2(bx - hitPt.X, bz - hitPt.Z);
+                    if (leanDir.LengthSquared() <= 1e-4f)
+                    {
+                        float angle = (b.BuildingId * 2.3999632f) % MathF.Tau;
+                        leanDir = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+                    }
+                }
+
+                leanDir = Vector2.Normalize(leanDir);
+                leanDirX = leanDir.X;
+                leanDirZ = leanDir.Y;
+
+                float massFrac = totalBuildingMass > 0f
+                    ? Math.Clamp(newlyCollapsedMass / totalBuildingMass, 0f, 1f)
+                    : Math.Clamp(BitOperations.PopCount(newlyCollapsed) / (float)Math.Max(1, zones.Length), 0f, 1f);
+                float dmgFactor = Math.Clamp(rawDamage / 250f, 0f, 1f);
+                collapseStrength = Math.Clamp(0.65f * massFrac + 0.35f * dmgFactor, 0.10f, 1f);
+                if (totalCollapse)
+                {
+                    collapseStrength = MathF.Max(collapseStrength, 0.75f);
+                }
+
+                collapseSeed = HashCollapseSeed(b.BuildingId, nextCollapsed, newlyCollapsed);
+            }
+
+            return new BuildingFractureEvent
+            {
+                BuildingId = b.BuildingId,
+                CollapsedMask = nextCollapsed,
+                DamagedMask = nextDamaged,
+                NewlyCollapsedMask = newlyCollapsed,
+                ImpactX = hitPt.X,
+                ImpactY = hitPt.Y,
+                ImpactZ = hitPt.Z,
+                MaterialClass = (byte)hitMatClass,
+                LeanDirX = leanDirX,
+                LeanDirZ = leanDirZ,
+                CollapseStrength = collapseStrength,
+                CollapseSeed = collapseSeed,
+                CollapseFlags = collapseFlags
+            };
+        }
+
+        private static uint HashCollapseSeed(ushort buildingId, ulong collapsedMask, ulong newlyCollapsedMask)
+        {
+            ulong h = 0x9E3779B97F4A7C15UL ^ ((ulong)buildingId * 0xBF58476D1CE4E5B9UL);
+            h ^= collapsedMask * 0x94D049BB133111EBUL;
+            h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9UL;
+            h ^= newlyCollapsedMask * 0xD6E8FEB86659FD93UL;
+            h = (h ^ (h >> 27)) * 0x94D049BB133111EBUL;
+            h ^= h >> 31;
+            uint seed = (uint)(h ^ (h >> 32));
+            return seed == 0u ? 1u : seed;
+        }
+
         private static void EmitRubbleStampsForNewlyCollapsed(
             in CgaBuildingMeta b,
             ReadOnlySpan<CgaZoneMeta> zones,
@@ -1361,13 +1540,14 @@ namespace RustToDust.Core
             TerrainField? terrain,
             List<TerrainStampEvent> outRubbleStamps)
         {
-            const float MaxRubblePerBuildingMeters = 1.05f;
+            const float MaxRubblePerBuildingMeters = 1.85f;
 
             Vector3 sumPos = Vector3.Zero;
             float totalMass = 0f;
             float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
             float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
             int groundZoneHits = 0;
+            int newlyUpperCount = 0;
 
             for (int z = 0; z < zones.Length; z++)
             {
@@ -1379,6 +1559,10 @@ namespace RustToDust.Core
                 bool isGroundAdjacent = zm.Kind == CgaZoneKind.Plinth ||
                     zm.Kind == CgaZoneKind.InteriorCore ||
                     zm.BoundsMin.Y <= b.GroundY + 5.5f;
+                if (!isGroundAdjacent)
+                {
+                    newlyUpperCount++;
+                }
                 if (!isGroundAdjacent && !fullyCollapsed)
                 {
                     continue;
@@ -1393,6 +1577,27 @@ namespace RustToDust.Core
                 if (zm.BoundsMax.X > maxX) maxX = zm.BoundsMax.X;
                 if (zm.BoundsMin.Z < minZ) minZ = zm.BoundsMin.Z;
                 if (zm.BoundsMax.Z > maxZ) maxZ = zm.BoundsMax.Z;
+            }
+
+            if (groundZoneHits == 0 && newlyUpperCount >= 2)
+            {
+                for (int z = 0; z < zones.Length; z++)
+                {
+                    if ((newlyCollapsed & (1UL << z)) == 0UL)
+                    {
+                        continue;
+                    }
+                    ref readonly var zm = ref zones[z];
+                    groundZoneHits++;
+                    Vector3 c = 0.5f * (zm.BoundsMin + zm.BoundsMax);
+                    float w = MathF.Max(100f, zm.MassKg);
+                    sumPos += c * w;
+                    totalMass += w;
+                    if (zm.BoundsMin.X < minX) minX = zm.BoundsMin.X;
+                    if (zm.BoundsMax.X > maxX) maxX = zm.BoundsMax.X;
+                    if (zm.BoundsMin.Z < minZ) minZ = zm.BoundsMin.Z;
+                    if (zm.BoundsMax.Z > maxZ) maxZ = zm.BoundsMax.Z;
+                }
             }
 
             if (groundZoneHits == 0 || totalMass <= 0f)
@@ -1412,8 +1617,8 @@ namespace RustToDust.Core
             float halfSpanZ = 0.5f * (maxZ - minZ);
             float radius = Math.Clamp(MathF.Max(halfSpanX, halfSpanZ) * 0.92f, 3.0f, 15.0f);
             float rawDelta = fullyCollapsed
-                ? Math.Clamp(0.65f + MathF.Min(0.45f, (b.RoofY - b.GroundY) * 0.025f), 0.55f, 1.05f)
-                : Math.Clamp(0.45f + groundZoneHits * 0.08f, 0.45f, 0.95f);
+                ? Math.Clamp(0.85f + MathF.Min(1.00f, (b.RoofY - b.GroundY) * 0.055f), 0.75f, MaxRubblePerBuildingMeters)
+                : Math.Clamp(0.50f + groundZoneHits * 0.12f, 0.50f, 1.45f);
             float heightDelta = MathF.Min(rawDelta, remainingRubbleBudget);
 
             outRubbleStamps.Add(new TerrainStampEvent
@@ -2137,6 +2342,15 @@ namespace RustToDust.Core
             }
             if (!_catalog.TryGetConstructiveZoneData(buildingId, zoneIndex, out var zData) || zData.Segments.Length == 0)
             {
+                var zonesNoData = _catalog.GetZonesForBuilding(buildingId);
+                if (zoneIndex < zonesNoData.Length &&
+                    _buildings.TryGetValue(buildingId, out var bState) &&
+                    bState.ZoneHp is not null &&
+                    zoneIndex < bState.ZoneHp.Length)
+                {
+                    float maxHp = MathF.Max(1f, zonesNoData[zoneIndex].MaxHp);
+                    return Math.Clamp(bState.ZoneHp[zoneIndex] / maxHp, 0f, 1f);
+                }
                 return 1f;
             }
             var zones = _catalog.GetZonesForBuilding(buildingId);
@@ -2145,6 +2359,7 @@ namespace RustToDust.Core
             var topo = _catalog.GetConstructiveTopology(buildingId);
             int totalBaseCells = 0;
             float survivingFractionSum = 0f;
+            int endCornerGoneBaseCells = 0;
 
             for (int si = 0; si < zData.Segments.Length; si++)
             {
@@ -2204,6 +2419,11 @@ namespace RustToDust.Core
                 {
                     continue;
                 }
+
+                int segBaseCells = 0;
+                float firstCellSurv = 1f;
+                float lastCellSurv = 1f;
+
                 for (short cu = minCu; cu <= maxCu; cu++)
                 {
                     if (!grid.OverlapsCell(in seg, cu, baseCv))
@@ -2211,27 +2431,51 @@ namespace RustToDust.Core
                         continue;
                     }
                     totalBaseCells++;
+                    float cellSurv;
                     var winKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, baseCv, (byte)ConstructiveMemberKind.FramedWindowUnit);
                     if (_decomposedCells.TryGetValue(winKey, out var winCell))
                     {
                         // Count masonry primitives only (exclude glass 38..43 & shutters 44..47)
                         int masonryMissing = BitOperations.PopCount(winCell.MissingLo & ((1UL << 38) - 1UL));
-                        survivingFractionSum += Math.Clamp(1f - masonryMissing / 38f, 0f, 1f);
-                        continue;
-                    }
-                    var wallKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, baseCv);
-                    if (_decomposedCells.TryGetValue(wallKey, out var wallCell))
-                    {
-                        survivingFractionSum += Math.Clamp(1f - wallCell.MissingCount / (float)WallAssemblyRecipe.ExpectedPrimitiveCount, 0f, 1f);
+                        cellSurv = Math.Clamp(1f - masonryMissing / 38f, 0f, 1f);
                     }
                     else
                     {
-                        survivingFractionSum += 1f;
+                        var wallKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, baseCv);
+                        if (_decomposedCells.TryGetValue(wallKey, out var wallCell))
+                        {
+                            cellSurv = Math.Clamp(1f - wallCell.MissingCount / (float)WallAssemblyRecipe.ExpectedPrimitiveCount, 0f, 1f);
+                        }
+                        else
+                        {
+                            cellSurv = 1f;
+                        }
                     }
+
+                    survivingFractionSum += cellSurv;
+                    if (segBaseCells == 0)
+                    {
+                        firstCellSurv = cellSurv;
+                    }
+                    lastCellSurv = cellSurv;
+                    segBaseCells++;
+                }
+
+                if (segBaseCells >= 3 && firstCellSurv <= 0.15f && lastCellSurv <= 0.15f)
+                {
+                    endCornerGoneBaseCells += segBaseCells;
                 }
             }
 
-            return totalBaseCells > 0 ? survivingFractionSum / totalBaseCells : 1f;
+            if (totalBaseCells <= 0)
+            {
+                return 1f;
+            }
+            if (endCornerGoneBaseCells * 2 >= totalBaseCells)
+            {
+                return 0f;
+            }
+            return survivingFractionSum / totalBaseCells;
         }
 
         private bool RaycastDecomposedFloorSlab(
