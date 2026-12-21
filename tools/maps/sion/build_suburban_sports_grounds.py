@@ -1342,28 +1342,86 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
                         best = d
         return best
 
+    # ALL props_sion.rdpr entries (including k == 0 vineyard trellis rows!)
+    rdpr_raw = (SION_MAP_DIR / "props_sion.rdpr").read_bytes()
+    rp_magic, rp_ver, _rp_kinds, rp_cnt, rp_cbytes, _rp_crc = struct.unpack_from("<4sIIIII", rdpr_raw, 0)
+    if rp_magic != b"RDPR" or rp_ver != 1:
+        raise RuntimeError(f"Unsupported props_sion.rdpr header: {rp_magic} v{rp_ver}")
+    rp_unp = zlib.decompress(rdpr_raw[24:24 + rp_cbytes])
+    rdpr_grid: dict[tuple[int, int], list[tuple[float, float, int]]] = {}
+    rdpr_trellis_cnt = 0
+    for i in range(rp_cnt):
+        rk, _rtx, _rtz, _rvf, rx, _ry, rz, _ryaw, _rsc = struct.unpack_from("<4B5f", rp_unp, i * 24)
+        if rk == 0:
+            rdpr_trellis_cnt += 1
+        rdpr_grid.setdefault((int(math.floor(rx / 20.0)), int(math.floor(rz / 20.0))), []).append((rx, rz, rk))
+    print(f"  Loaded props_sion.rdpr: {rp_cnt:,} entries ({rdpr_trellis_cnt:,} vineyard trellis k==0)")
+
+    def _pt_to_cand_obb_dist(wx: float, wz: float, cx: float, cz: float, yaw_deg: float,
+                             xmin: float, xmax: float, zmin: float, zmax: float) -> float:
+        yr = math.radians(yaw_deg)
+        c, s = math.cos(yr), math.sin(yr)
+        dx, dz = wx - cx, wz - cz
+        lx = dx * c - dz * s
+        lz = dx * s + dz * c
+        return math.hypot(max(0.0, xmin - lx, lx - xmax), max(0.0, zmin - lz, lz - zmax))
+
+    def min_rdpr_obb_dist(cx: float, cz: float, yaw_deg: float,
+                          xmin: float, xmax: float, zmin: float, zmax: float,
+                          rad: float, pad: float = 4.0) -> float:
+        reach = rad + pad
+        gx0 = int(math.floor((cx - reach) / 20.0))
+        gx1 = int(math.floor((cx + reach) / 20.0))
+        gz0 = int(math.floor((cz - reach) / 20.0))
+        gz1 = int(math.floor((cz + reach) / 20.0))
+        best = 999.0
+        for gx in range(gx0, gx1 + 1):
+            for gz in range(gz0, gz1 + 1):
+                for rx, rz, _rk in rdpr_grid.get((gx, gz), ()):
+                    d = _pt_to_cand_obb_dist(rx, rz, cx, cz, yaw_deg, xmin, xmax, zmin, zmax)
+                    if d < best:
+                        best = d
+        return best
+
     # ALL prior curated manifests (props + landmarks + sion_curated_placements.json)
-    exist_grid: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    _WIDE_PROP_TOKENS = ("turboprop", "heli", "carport", "glider", "crane", "hangar", "helipad")
+    exist_grid: dict[tuple[int, int], list[tuple[float, float, float, str]]] = {}
+    exist_manifests = 0
+    exist_count = 0
     for p in sorted(KITS_DIR.rglob("placements.json")) + [KITS_DIR / "sion_curated_placements.json"]:
         if p.parent == out_dir or not p.exists():
             continue
+        exist_manifests += 1
         data = json.loads(p.read_text(encoding="utf-8"))
         items = data if isinstance(data, list) else data.get("placements", [])
         for it in items:
             if "x" in it and "z" in it:
                 ex, ez = float(it["x"]), float(it["z"])
-                exist_grid.setdefault((int(math.floor(ex / 20.0)), int(math.floor(ez / 20.0))), []).append((ex, ez))
+                aname = str(it.get("asset", "")).lower()
+                min_clr = 6.5 if any(tok in aname for tok in _WIDE_PROP_TOKENS) else 4.5
+                exist_grid.setdefault((int(math.floor(ex / 20.0)), int(math.floor(ez / 20.0))), []).append((ex, ez, min_clr, aname))
+                exist_count += 1
+    print(f"  Loaded {exist_manifests} prior curated manifests ({exist_count:,} placements)")
 
-    def min_existing_dist(x: float, z: float) -> float:
-        gx, gz = int(math.floor(x / 20.0)), int(math.floor(z / 20.0))
-        best = 999.0
-        for dx in (-1, 0, 1):
-            for dz in (-1, 0, 1):
-                for ex, ez in exist_grid.get((gx + dx, gz + dz), ()):
-                    d = math.hypot(x - ex, z - ez)
-                    if d < best:
-                        best = d
-        return best
+    def check_existing_obb(cx: float, cz: float, yaw_deg: float,
+                           xmin: float, xmax: float, zmin: float, zmax: float,
+                           rad: float) -> tuple[bool, float]:
+        reach = rad + 8.0
+        gx0 = int(math.floor((cx - reach) / 20.0))
+        gx1 = int(math.floor((cx + reach) / 20.0))
+        gz0 = int(math.floor((cz - reach) / 20.0))
+        gz1 = int(math.floor((cz + reach) / 20.0))
+        worst_margin = 999.0
+        for gx in range(gx0, gx1 + 1):
+            for gz in range(gz0, gz1 + 1):
+                for ex, ez, req, _aname in exist_grid.get((gx, gz), ()):
+                    d = _pt_to_cand_obb_dist(ex, ez, cx, cz, yaw_deg, xmin, xmax, zmin, zmax)
+                    margin = d - req
+                    if margin < worst_margin:
+                        worst_margin = margin
+                    if margin < 0.0:
+                        return False, worst_margin
+        return True, worst_margin
 
     # 5) Candidate evaluator with ALL hard Soul contracts
     placed: list[dict[str, Any]] = []
@@ -1392,6 +1450,13 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
             if math.hypot(x - px, z - pz) < (rad + prad + 2.2):
                 return None
 
+        # Strict rotated-OBB clearance vs ALL prior curated manifests & props_sion.rdpr (incl. k==0 trellises)
+        ok_exist, _ = check_existing_obb(x, z, yaw_deg, xmin, xmax, zmin, zmax, rad)
+        if not ok_exist:
+            return None
+        if min_rdpr_obb_dist(x, z, yaw_deg, xmin, xmax, zmin, zmax, rad, pad=3.0) < 2.5:
+            return None
+
         key_pts = sample_key_pts(x, z, yaw_deg, xmin, xmax, zmin, zmax)
         for px, pz in key_pts:
             if rstr.sample(px, pz) is not None:
@@ -1403,8 +1468,6 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
             if water_alpha_radius(px, pz, 5.0):
                 return None
             if min_graded_cut_dist(px, pz) < 10.0:
-                return None
-            if min_existing_dist(px, pz) < 4.5:
                 return None
 
         dense_pts = sample_dense_grid_pts(x, z, yaw_deg, xmin, xmax, zmin, zmax, grid_step=0.5)
@@ -1542,7 +1605,8 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
     min_bdist = 999.0
     min_tdist = 999.0
     min_gdist = 999.0
-    min_edist = 999.0
+    min_edist_margin = 999.0
+    min_rdpr_dist = 999.0
     min_stade = 999.0
     road_hits = 0
     water_hits = 0
@@ -1555,10 +1619,17 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
         sc = p["scale"]
         bxmin, bxmax, bzmin, bzmax, bymin = glb_bounds[p["asset"]]
         xmin, xmax, zmin, zmax = bxmin * sc, bxmax * sc, bzmin * sc, bzmax * sc
+        rad = max(math.hypot(xmin, zmin), math.hypot(xmin, zmax),
+                  math.hypot(xmax, zmin), math.hypot(xmax, zmax))
         pad_top = sp["pad_top"] * sc
         skirt = (-bymin) * sc
         cy = sample_hm(p["x"], p["z"])
         min_stade = min(min_stade, math.hypot(p["x"] - STADE_CENTER_XZ[0], p["z"] - STADE_CENTER_XZ[1]))
+
+        ok_e, e_margin = check_existing_obb(p["x"], p["z"], p["yawDeg"], xmin, xmax, zmin, zmax, rad)
+        assert ok_e, f"Prior prop OBB overlap at {p['asset']} ({p['x']}, {p['z']}): margin={e_margin:.2f} m"
+        min_edist_margin = min(min_edist_margin, e_margin)
+        min_rdpr_dist = min(min_rdpr_dist, min_rdpr_obb_dist(p["x"], p["z"], p["yawDeg"], xmin, xmax, zmin, zmax, rad, pad=4.0))
 
         for px, pz in sample_key_pts(p["x"], p["z"], p["yawDeg"], xmin, xmax, zmin, zmax):
             if rstr.sample(px, pz) is not None:
@@ -1568,7 +1639,6 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
             min_bdist = min(min_bdist, min_bldg_dist(px, pz))
             min_tdist = min(min_tdist, min_tree_dist(px, pz))
             min_gdist = min(min_gdist, min_graded_cut_dist(px, pz))
-            min_edist = min(min_edist, min_existing_dist(px, pz))
 
         dense_pts = sample_dense_grid_pts(p["x"], p["z"], p["yawDeg"], xmin, xmax, zmin, zmax, grid_step=0.5)
         for px, pz in dense_pts:
@@ -1594,14 +1664,15 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
     assert min_bdist >= 4.5, f"min_bldg_dist {min_bdist:.2f} < 4.5 m!"
     assert min_tdist >= 3.5, f"min_tree_dist {min_tdist:.2f} < 3.5 m!"
     assert min_gdist >= 10.0, f"min_graded_cut_dist {min_gdist:.2f} < 10.0 m!"
-    assert min_edist >= 4.5, f"min_existing_prop_dist {min_edist:.2f} < 4.5 m!"
+    assert min_edist_margin >= 0.0, f"min_existing_prop_obb_margin {min_edist_margin:.2f} < 0.0 m!"
+    assert min_rdpr_dist >= 2.5, f"min_rdpr_obb_dist {min_rdpr_dist:.2f} < 2.5 m!"
     assert min_stade >= STADE_EXCL_RADIUS, f"min_stade_dist {min_stade:.1f} < {STADE_EXCL_RADIUS} m!"
 
     counts = Counter(p["asset"] for p in placed)
     manifest = {
         "version": 1,
         "zone": "suburban_sports_grounds",
-        "notes": "Wave 11-B: Sion Outer Suburban & School/Sports Grounds Pack. Courts: -1.2 m skirt, slope <= 0.85 m. Pads: -1.0 m skirt, slope <= 1.10 m. Verified with exact SionMapLoader.SampleBaseDemBilinear and 0.5 m dense interior grid across actual GLB bounds. Auto-loaded by SionCuratedPropsRenderer (props/*/placements.json); zero C# edits.",
+        "notes": "Wave 11-B: Sion Outer Suburban & School/Sports Grounds Pack. Courts: -1.2 m skirt, slope <= 0.85 m. Pads: -1.0 m skirt, slope <= 1.10 m. Verified with exact SionMapLoader.SampleBaseDemBilinear, 0.5 m dense interior grid, all merged origin/main curated manifests (>=4.5 m OBB, >=6.5 m wide props), and props_sion.rdpr (>=2.5 m OBB incl. k==0 vineyard trellises). Auto-loaded by SionCuratedPropsRenderer; zero C# edits.",
         "total_bytes": total_bytes,
         "count": len(placed),
         "zone_counts": zone_counts,
@@ -1613,8 +1684,10 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
         "min_bldg_dist_m": round(min_bdist, 2),
         "min_tree_dist_m": round(min_tdist, 2),
         "min_graded_cut_dist_m": round(min_gdist, 2),
-        "min_existing_prop_dist_m": round(min_edist, 2),
+        "min_existing_prop_obb_margin_m": round(min_edist_margin, 2),
+        "min_rdpr_obb_dist_m": round(min_rdpr_dist, 2),
         "min_stade_dist_m": round(min_stade, 1),
+        "prior_manifests_checked": exist_manifests,
         "road_hits": road_hits,
         "water_hits": water_hits,
         "placements": placed,
@@ -1636,7 +1709,8 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
     print(f"  min_bldg_dist:           {min_bdist:.2f} m (>= 4.5 m)")
     print(f"  min_tree_dist:           {min_tdist:.2f} m (>= 3.5 m)")
     print(f"  min_graded_cut_dist:     {min_gdist:.2f} m (>= 10.0 m)")
-    print(f"  min_existing_prop_dist:  {min_edist:.2f} m (>= 4.5 m)")
+    print(f"  min_existing_obb_margin: {min_edist_margin:.2f} m (>= 0.0 m above 4.5/6.5 m req, {exist_manifests} manifests)")
+    print(f"  min_rdpr_obb_dist:       {min_rdpr_dist:.2f} m (>= 2.5 m incl. k==0 vineyard trellises)")
     print(f"  min_stade_dist:          {min_stade:.1f} m (>= {STADE_EXCL_RADIUS:.0f} m)")
 
 
