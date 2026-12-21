@@ -14,7 +14,14 @@
     <CMakeExe Condition="'$(CMakeExe)' == ''">cmake</CMakeExe>
   </PropertyGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(UsePrebuiltHbGpuNative)' == 'true'">
+    <None Include="$(RtdVendorDir)\native\win-x64\rtd_hbgpu.dll"
+          Link="rtd_hbgpu.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UsePrebuiltHbGpuNative)' != 'true'">
     <None Include="$(NativeBuildDir)\bin\$(HbGpuNativeConfiguration)\rtd_hbgpu.dll"
           Link="rtd_hbgpu.dll"
           CopyToOutputDirectory="Always"
@@ -34,7 +41,7 @@
 
   <Target Name="BuildHbGpuNative"
           BeforeTargets="PrepareForBuild;GetCopyToOutputDirectoryItems;GetCopyToPublishDirectoryItems"
-          Condition="'$(DesignTimeBuild)' != 'true'">
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(UsePrebuiltHbGpuNative)' != 'true'">
     <Exec Command="&quot;$(CMakeExe)&quot; -S &quot;$(NativeSourceDir)&quot; -B &quot;$(NativeBuildDir)&quot; -DCMAKE_BUILD_TYPE=$(HbGpuNativeConfiguration)" />
     <Exec Command="&quot;$(CMakeExe)&quot; --build &quot;$(NativeBuildDir)&quot; --config $(HbGpuNativeConfiguration) --target rtd_hbgpu --parallel" />
   </Target>

@@ -237,6 +237,7 @@ if (-not (Test-Path $TemplateDir)) {
 $env:YMIR_ROOT = $YmirRoot
 $env:CULTLIB_ROOT = $CultLibRoot
 $env:THING_ROOT = $ThingRoot
+$env:RTD_BUILD_NATIVE = "1"
 if ($Tag -match '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
     $env:RTD_RELEASE_VERSION = $Matches[1]
 } else {
