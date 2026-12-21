@@ -91,6 +91,7 @@ public partial class Main : Node3D
     private Task? _pendingTransitionTask;
     private Func<Task>? _pendingTransitionLauncher;
     private Action<Task?>? _pendingTransitionComplete;
+    private Action<Exception>? _pendingTransitionOnError;
     private long _pendingTransitionStartTick;
     private string _pendingTransitionLabel = string.Empty;
     private bool _hasBoundMapKind;
@@ -2971,17 +2972,11 @@ public partial class Main : Node3D
             },
             onComplete: _ =>
             {
-                try
-                {
-                    var hostSession = buildTask!.GetAwaiter().GetResult();
-                    FinalizeListenHostSession(
-                        hostSession, bindIp, mapKind, cleanServerName, startInLobby, listOnPublicDirectory, nextCallsign);
-                }
-                catch (Exception ex)
-                {
-                    HandleListenHostFailure(ex, fallbackToLocalOnFailure);
-                }
-            });
+                var hostSession = buildTask!.GetAwaiter().GetResult();
+                FinalizeListenHostSession(
+                    hostSession, bindIp, mapKind, cleanServerName, startInLobby, listOnPublicDirectory, nextCallsign);
+            },
+            onError: ex => HandleListenHostFailure(ex, fallbackToLocalOnFailure));
     }
 
     private void OnLobbyLaunchRequested()
@@ -4513,7 +4508,8 @@ public partial class Main : Node3D
         string detail,
         string label,
         Func<Task>? backgroundLauncher,
-        Action<Task?> onComplete)
+        Action<Task?> onComplete,
+        Action<Exception>? onError = null)
     {
         if (_transitionStage != TransitionStage.None)
         {
@@ -4527,6 +4523,7 @@ public partial class Main : Node3D
         _pendingTransitionStartTick = Stopwatch.GetTimestamp();
         _pendingTransitionLauncher = backgroundLauncher;
         _pendingTransitionComplete = onComplete;
+        _pendingTransitionOnError = onError;
         _pendingTransitionTask = null;
         _transitionStage = TransitionStage.WaitingFramePaint;
         _splashScreen?.ShowTransition(heading, detail);
@@ -4563,12 +4560,14 @@ public partial class Main : Node3D
     {
         Task? completedTask = _pendingTransitionTask;
         Action<Task?>? onComplete = _pendingTransitionComplete;
+        Action<Exception>? onError = _pendingTransitionOnError;
         string label = _pendingTransitionLabel;
         long t0 = _pendingTransitionStartTick;
 
         _pendingTransitionTask = null;
         _pendingTransitionLauncher = null;
         _pendingTransitionComplete = null;
+        _pendingTransitionOnError = null;
         _pendingTransitionLabel = string.Empty;
         _transitionStage = TransitionStage.None;
 
@@ -4580,7 +4579,14 @@ public partial class Main : Node3D
         catch (Exception ex)
         {
             Failure = ex.Message;
-            GD.PushError($"Transition '{label}' failed: {ex}");
+            if (onError is not null)
+            {
+                onError(ex);
+            }
+            else
+            {
+                GD.PushError($"Transition '{label}' failed: {ex}");
+            }
         }
         finally
         {
